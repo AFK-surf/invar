@@ -145,6 +145,7 @@ pub struct FakeHost {
   priv mut local_fonts : String
   priv mut local_fonts_info : String
   priv face_ligatures : collections::OrderedMap[Int, Bool]
+  priv face_features : collections::OrderedMap[Int, Option[String]]
   priv face_fallback : FixedArray[Int]
   priv mut host_autospace : Bool
   priv mut win_text_tuning : Bool
@@ -774,6 +775,11 @@ fn h_face_clear(face : Int) -> Unit {
 ///|
 fn h_face_set_ligatures(face : Int, on : Bool) -> Unit {
   hostapi::face_set_ligatures(face, on)
+}
+
+///|
+fn h_face_set_features(face : Int, declared : Int, spec : String) -> Unit {
+  hostapi::face_set_features(face, declared, spec)
 }
 
 ///|
@@ -1517,6 +1523,14 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
   }
   if kind == hostapi::outside_layer_lost {
     layer_lost_heard(id)
+    return
+  }
+  if kind == hostapi::outside_a11y {
+    a11y_now(id) |> ignore
+    return
+  }
+  if kind == hostapi::outside_gpu3d_failed {
+    gpu3d_on_failures()
     return
   }
   if kind == hostapi::outside_layer_import {

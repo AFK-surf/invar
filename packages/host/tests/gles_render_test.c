@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -146,6 +148,8 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
   epoxy_glBufferData(target, size, data, usage);
 }
 
+static GLenum sim_gl_err;
+static int fail_sub_image; // (the next that many out of memory: the error found after)
 static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                                      GLenum type, const void *data) {
   if (target == GL_TEXTURE_2D && format == GL_RGBA && type == GL_FLOAT) {
@@ -168,6 +172,10 @@ static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint 
     }
   }
   epoxy_glTexSubImage2D(target, level, x, y, w, h, format, type, data);
+  if (fail_sub_image > 0) {
+    fail_sub_image--;
+    sim_gl_err = GL_OUT_OF_MEMORY;
+  }
 }
 
 // (each glBindFramebuffer as it was called, target and framebuffer, while bind_log_on: gpu_stages)
@@ -462,10 +470,14 @@ static void checked_tex_level(GLenum target, GLint level, GLenum pname, GLint *v
   epoxy_glGetTexLevelParameteriv(target, level, pname, value);
 }
 
-static int fb_status_checks;
+static int fb_status_checks, fail_fb_status; // (`fail_fb_status`: the next that many said unsupported)
 static GLenum checked_check_fb_status(GLenum target) {
   fb_status_checks++;
   GLenum status = epoxy_glCheckFramebufferStatus(target);
+  if (fail_fb_status > 0) {
+    fail_fb_status--;
+    return GL_FRAMEBUFFER_UNSUPPORTED;
+  }
   if (storage_at && lost_tex && status != GL_FRAMEBUFFER_COMPLETE) {
     incomplete++;
     lost_fb = current_draw_fb;
@@ -725,14 +737,13 @@ static void checked_use_program(GLuint p) {
 static int sync3(int kind, int id, const void *request, ...);
 #define MB_GL3D_SYNC sync3
 #endif
+#define MB_PROGS_AHEAD 1  // (as Android's host: here the test starts the threads itself)
 #include "gles_render.h"
-#ifdef MB_PROGS_AHEAD
 static unsigned test_progs_ahead_started;
 static void progs_ahead_start(unsigned gen) {
   (void)gen;
   test_progs_ahead_started++;
 }
-#endif
 #include "frame_mail.h"
 
 // The test's native view (test_view_tid) as Android's host shows a tall page's (android_host.c view_parts_in): each
@@ -1006,6 +1017,7 @@ static double now_ms(void) {
   X(scroll_density_3_1, 138) \
   X(scroll_density_3_6_1, 157) \
   X(vertex_attrib_budget, 80) \
+  X(flat_either_vertex, 5) \
   X(inst_ring, 9) \
   X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
@@ -3573,6 +3585,357 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
   printf("gles_render_test: surface_part_gate_fixes ok\n");
 }
 
+// A frame showing an offscreen layer is drawn in part while that layer is unchanged, its pixels those of the whole
+// frame, on surfaces of 1, 2 and 3 buffers (each buffer's age that many). `scene`: 0 the layer alone, 1 under liquid
+// glass, 2 under a progressive blur. A change of the layer is made at frame LAYER_AT:
+enum {
+  LT_STILL,    // none
+  LT_MOVED,    // the quad alone moves, a point a frame, both its places told
+  LT_FADED,    // the quad alone changes opacity each frame, told
+  LT_APPEARS,  // the quad shown from then on, told
+  LT_LEAVES,   // the quad shown until then, told
+  LT_DRAWN,    // drawn again, as large
+  LT_RESIZED,  // drawn again, of another size
+  LT_REMADE,   // destroyed, then made again before the frame
+  LT_GONE,     // destroyed, made again three frames later
+  LT_CONTEXT,  // every layer and the canvas lost with the GL context, then made again before the frame
+  LT_KEPT_RUN, // drawn again and told, the run kept as if nothing had forgotten it: what was told must cover it
+  LT_UNTOLD,   // the same and not told: stale pixels, which this test must see
+  LT_COUNT
+};
+#define LAYER_AT 5
+#define LAYER_FRAMES 12
+#define LAYER_ID 4242
+
+static void layer_test_draw(int look, int large) {
+  const double w = large ? 60 : 40, h = large ? 45 : 30;
+  float q[2 * MB_INST];
+  rect_at(q, 0, 0, w, h, 0, look ? 0.1 : 0.9, 0.5, look ? 0.9 : 0.2, 0, w, h);
+  rect_at(q + MB_INST, 4, 4, w / 2, h / 3, 0, 1.0, look ? 0.9 : 0.1, 0.3, 0, w, h);
+  CHECK(gl_layer_render(LAYER_ID, large ? 120 : 80, large ? 90 : 60, 2.0, q, 2) == 1);
+}
+
+static int layer_write_render(void) {
+  layer_test_draw(1, 0);
+  return 1;
+}
+static int layer_write_shader(void) { return gl_shader_run(LAYER_ID, LAYER_ID, 80, 60, NULL, 0, NULL, 0, 0); }
+static int layer_test_mesh(int w, int h) {
+  const float verts[] = {0, 0, 0, 0, 40, 0, 1, 0, 40, 40, 1, 1, 0, 40, 0, 1};
+  const int32_t idx[] = {0, 1, 2, 0, 2, 3};
+  float cmd[24] = {0, 6, 0, 0, 0, 0, 0, 1, 16, 16, 1.0f / 16, 1.0f / 16};
+  cmd[21] = 1;
+  return gl_mesh_draw_batch(LAYER_ID, w, h, 1, verts, 4, idx, 6, cmd, 1);
+}
+static int layer_write_mesh(void) { return layer_test_mesh(80, 60); }
+static int layer_write_upload(void) {
+  static uint8_t px[80 * 60 * 4];
+  memset(px, 0x7f, sizeof px);
+  return gl_layer_upload_rgba(LAYER_ID, 80, 60, px, sizeof px);
+}
+static int layer_write_destroy(void) {
+  gl_layer_destroy(LAYER_ID);
+  return 0;
+}
+// (another size: the old texture gone before the new one's framebuffer is refused)
+static int layer_write_render_refused(void) {
+  float q[MB_INST];
+  rect_at(q, 0, 0, 20, 20, 0, 1, 1, 1, 0, 20, 20);
+  fail_fb_status = 1;
+  return gl_layer_render(LAYER_ID, 40, 40, 2.0, q, 1);
+}
+static int layer_write_shader_refused(void) {
+  fail_fb_status = 1;
+  return gl_shader_run(LAYER_ID, LAYER_ID, 40, 40, NULL, 0, NULL, 0, 0);
+}
+static int layer_write_mesh_refused(void) {
+  fail_fb_status = 1;
+  return layer_test_mesh(40, 40);
+}
+static int layer_write_upload_refused(void) {
+  fail_sub_image = 1;
+  int seen = gl_oom_seen, wrote = layer_write_upload();
+  gl_oom_seen = seen;
+  return wrote;
+}
+
+// `write` changes layer LAYER_ID between two frames of a run drawn in part. Where it says so (`ok`), the next frame is
+// whole, counted as one for a layer written, and the one after in part again; where it fails, nothing drawn of the
+// layer is kept (the run, and a canvas, which a host asking no buffer age draws into).
+static void layer_write_test(const char *what, int (*write)(void), int ok) {
+  int saved_whole = gl_parts_whole, saved_age = test_age, f0 = failed;
+  uint32_t saved_scan = active_scan_flags;
+  const double w = cur_w, h = cur_h;
+  if (!mb_layer_gl_tex(LAYER_ID)) layer_test_draw(0, 0);
+  gl_parts_whole = 1;
+  active_scan_flags = ~0u;
+  glass_forget();
+  canvas_invalidate();
+  pictures_missing = 0;
+  for (int i = 0; i < 5; i++) {
+    if (i == 3) {
+      if (!ok) {
+        CHECK(surface_run.shown == 3);
+        canvas_ok = 1;
+        CHECK(!write());
+        CHECK(!canvas_ok && !surface_run.shown && !surface_run.pending);
+        CHECK(!fail_fb_status && !fail_sub_image);
+        break;
+      }
+      CHECK(write());
+    }
+    float sc[3 * MB_INST];
+    rect_at(sc, 0, 0, w, h, 0, 1, 1, 1, 0, w, h);
+    rect_at(sc + MB_INST, 0, 0, w / 2, h / 2, 4, 1, 1, 1, MB_LAYER_TEX + LAYER_ID, w, h);
+    rect_at(sc + 2 * MB_INST, 0, h - 4, 4, 4, 0, i * 0.2, 0, 0, 0, w, h);
+    test_age = i ? 1 : 0;
+    gl_surface_part_diag_reset();
+    if (i) gl_dirty_add(0, h - 4, 4, 4);
+    else gl_dirty_add(0, 0, -1, -1);
+    tiler_present(sc, 3, 1, 1, 1);
+    MBGlSurfacePartDiag d;
+    gl_surface_part_diag_take(&d);
+    int hit = i && i != 3;
+    CHECK(d.hits == (uint32_t)hit && d.hits_with_layer == (uint32_t)hit && dmg_calls == hit);
+    CHECK(d.miss_layer_written == (uint32_t)(i == 3));
+  }
+  if (failed && !f0) fprintf(stderr, "surface_part_layers: %s\n", what);
+  canvas_invalidate();
+  gl_parts_whole = saved_whole;
+  active_scan_flags = saved_scan;
+  test_age = saved_age;
+}
+
+// miss_layer_written counts the frames after a write refused at the run or at vhp alone, whatever else would have had
+// them drawn whole; one more precondition failed, and the frame is not counted. Each is one miss, of one reason.
+static void layer_miss_mixed_test(void) {
+  const int saved_whole = gl_parts_whole, saved_age = test_age;
+  const uint32_t saved_scan = active_scan_flags;
+  const double w = cur_w, h = cur_h;
+  const struct {
+    int (*write)(void);
+    double part, ground; // of the window told, the ground's blue
+    int missing, reason, counted;
+  } cases[] = {
+      {layer_write_render, 0.6, 1, 0, MB_SP_PRECOND, 1},
+      {layer_write_upload, 0.6, 1, 0, MB_SP_CUR_AREA, 0},
+      {layer_write_upload, 0.05, 0.5, 0, MB_SP_RUN_KEY, 1},
+      {NULL, 0.05, 0.5, 0, MB_SP_RUN_KEY, 0},
+      {layer_write_render, 0.05, 1, 1, MB_SP_PRECOND, 0},
+  };
+  gl_parts_whole = 1;
+  active_scan_flags = ~0u;
+  for (int c = 0; c < (int)(sizeof cases / sizeof *cases); c++) {
+    if (!mb_layer_gl_tex(LAYER_ID)) layer_test_draw(0, 0);
+    glass_forget();
+    canvas_invalidate();
+    pictures_missing = 0;
+    for (int i = 0; i < 3; i++) {
+      float sc[2 * MB_INST];
+      rect_at(sc, 0, 0, w, h, 0, 1, 1, 1, 0, w, h);
+      rect_at(sc + MB_INST, 0, 0, w / 2, h / 2, 4, 1, 1, 1, MB_LAYER_TEX + LAYER_ID, w, h);
+      if (i == 2 && cases[c].write) CHECK(cases[c].write());
+      if (i == 2) pictures_missing = cases[c].missing;
+      test_age = i ? 1 : 0;
+      gl_surface_part_diag_reset();
+      if (i) gl_dirty_add(0, 0, w, h * (i == 2 ? cases[c].part : 0.05));
+      else gl_dirty_add(0, 0, -1, -1);
+      tiler_present(sc, 2, 1, 1, i == 2 ? cases[c].ground : 1);
+      MBGlSurfacePartDiag d;
+      gl_surface_part_diag_take(&d);
+      if (i == 1) CHECK(d.hits == 1);
+      if (i < 2) continue;
+      CHECK(!d.hits && d.misses == 1 && d.last_reason == cases[c].reason);
+      CHECK(d.miss_by_reason[cases[c].reason] == 1);
+      CHECK(d.miss_layer_written == (uint32_t)cases[c].counted);
+    }
+  }
+  pictures_missing = 0;
+  canvas_invalidate();
+  gl_parts_whole = saved_whole;
+  active_scan_flags = saved_scan;
+  test_age = saved_age;
+}
+
+static void surface_part_layers_test(const GLuint *fb) {
+  const double W = 150.0, H = 300.0, scale = 2.0, LX = 20, LY = 12, LW = 40, LH = 30;
+  int saved_age = test_age, stale_seen = 0;
+  for (int buffers = 1; buffers <= 3; buffers++)
+  for (int scene = 0; scene < 3; scene++)
+  for (int change = 0; change < LT_COUNT; change++)
+  for (int inside = 0; inside < 2; inside++) {
+    unsigned char *cold[LAYER_FRAMES] = {0};
+    int differ = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      glass_forget();
+      canvas_invalidate();
+      surface_forget();
+      pictures_missing = 0;
+      fm_shown(0);
+      age_queries = 0;
+      layer_test_draw(0, 0);
+      int since = 0; // the first frame of the run
+      for (int i = 0; i < LAYER_FRAMES; i++) {
+        int changed = i == LAYER_AT && change >= LT_DRAWN, gone = 0;
+        // (made before frame 0)
+        int written = !i || (changed && change < LT_KEPT_RUN);
+        int shown = change == LT_APPEARS ? i >= LAYER_AT : change == LT_LEAVES ? i < LAYER_AT : 1;
+        if (changed) {
+          __typeof__(surface_run) run = surface_run;
+          const int run_vhp = vhp, run_vy0 = vy0;
+          if (change == LT_REMADE || change == LT_GONE) gl_layer_destroy(LAYER_ID);
+          if (change == LT_CONTEXT) {
+            gl_layers_lost();
+            canvas_lost();
+            surface_forget();
+          }
+          if (change != LT_GONE) layer_test_draw(1, change == LT_RESIZED);
+          if (change >= LT_KEPT_RUN) surface_run = run, vhp = run_vhp, vy0 = run_vy0;
+          else since = i;
+        }
+        if (change == LT_GONE && i >= LAYER_AT) {
+          gone = i < LAYER_AT + 3;
+          if (i == LAYER_AT + 3) {
+            layer_test_draw(1, 0);
+            changed = written = 1;
+            since = i;
+          }
+        }
+        target_fb = fb[i % buffers];
+        test_age = i < buffers ? 0 : buffers;
+        float sc[16 * MB_INST];
+        int n = 0;
+        double lx = LX + (change == LT_MOVED ? i : 0);
+        rect_at(sc + n++ * MB_INST, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+        rect_at(sc + n++ * MB_INST, 10, 30, 60, 6, 0, 0.1, 0.2, 0.3, 0, W, H);
+        if (shown) {
+          rect_at(sc + n * MB_INST, lx, LY, LW, LH, 4, 1, 1, 1, (double)(MB_LAYER_TEX + LAYER_ID), W, H);
+          if (change == LT_FADED) sc[n * MB_INST + 11] = 1.0f - 0.07f * (float)i;
+          n++;
+        }
+        // this frame's own change, over the layer or far from it
+        double dx = inside ? 34 : 90, dy = inside ? 22 : 220;
+        rect_at(sc + n++ * MB_INST, dx, dy, 10, 8, 0, (i % 5) * 0.2, 0.4, 0.8, 0, W, H);
+        if (scene == 1) liquid_at(sc + n++ * MB_INST, 28, 18, 52, 30, 15, -21, W, H, 0);
+        if (scene == 2) chain_progressive_at(sc + n++ * MB_INST, 0, 50, 1, -20, 0);
+        if (!pass) {
+          glass_forget();
+          cur_w = W; cur_h = H; cur_scale = scale;
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(sc, n, 0.97, 0.97, 0.98);
+          cold[i] = pixels_of_fb(target_fb);
+          continue;
+        }
+        fm_said(dx - 2, dy - 2, 14, 12);
+        if ((changed && change != LT_UNTOLD) || change == LT_FADED ||
+            (i == LAYER_AT && (change == LT_APPEARS || change == LT_LEAVES))) fm_said(lx, LY, LW, LH);
+        if (change == LT_MOVED && i) fm_said(lx - 1, LY, LW + 1, LH);
+        handed_frame got;
+        float *f = fm_present(gl_frame_floats(n), n, 0.97, 0.97, 0.98, W, H, scale);
+        fm_made.count = mb_groups_floats_scan(f, sc, n, 1, &fm_made.scan_flags);
+        CHECK(fm_publish());
+        CHECK(fm_take(&got));
+        fm_keep(&got, 1);
+
+        chat_stats_begin(target_fb);
+        current_draw_fb = (GLuint)-1;
+        age_target = target_fb;
+        age_ground = 0;
+        age_target_ops = 0;
+        age_grounds_n = 0;
+        dmg_calls = dmg_bad = dmg_n = 0;
+        dmg_q0 = age_queries;
+        int before = blurs_made;
+        gl_surface_part_diag_reset();
+        gl_present_window_damage(40, query_age, spy_set_damage);
+        fm_shown(!encode_missing);
+        surface_swapped();
+        chat_stats st;
+        chat_stats_end(&st, 1, before, 0);
+        age_target = 0;
+
+        MBGlSurfacePartDiag diag;
+        gl_surface_part_diag_take(&diag);
+        int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
+        int want = !gone && i - since >= buffers;
+        unsigned char *pix = pixels_of_fb(target_fb);
+        int same = memcmp(pix, cold[i], (size_t)fb_w * fb_h * 4) == 0;
+        free(pix);
+        if (hit != want || (!same && change != LT_UNTOLD))
+          fprintf(stderr, "surface_part_layers buffers=%d scene=%d change=%d inside=%d frame=%d hit=%d want=%d same=%d "
+                  "reason=%d sub=0x%x\n", buffers, scene, change, inside, i, hit, want, same, diag.last_reason,
+                  diag.last_sub);
+        CHECK(hit == want);
+        CHECK(dmg_calls == want && !dmg_bad);
+        if (want) CHECK(diag.last_reason == MB_SP_HIT && dmg_n >= 1);
+        // (what the frame counts: for a layer written this frame alone, or showing one)
+        CHECK(diag.miss_layer_written == (uint32_t)(written && !gone));
+        CHECK(diag.miss_layer_written <= diag.misses);
+        CHECK(diag.hits_with_layer == (uint32_t)(hit && shown));
+        if (change == LT_UNTOLD) differ += !same;
+        else CHECK(same);
+        CHECK(glGetError() == GL_NO_ERROR);
+      }
+    }
+    if (change == LT_UNTOLD) {
+      // (this frame's own change under the glass or the blur has all of it drawn again, the layer beneath with it)
+      if (!scene || !inside) CHECK(differ > 0);
+      stale_seen += differ;
+    }
+    for (int i = 0; i < LAYER_FRAMES; i++) free(cold[i]);
+  }
+  gl_layer_destroy(LAYER_ID);
+
+  // Every path that writes a layer: the frame after is drawn whole and counted so, the one after that in part.
+  CHECK(gl_shader_create(LAYER_ID, "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.5, 1.0); }") == 1);
+  layer_test_draw(0, 0);
+  layer_write_test("layer_render", layer_write_render, 1);
+  layer_write_test("shader_run", layer_write_shader, 1);
+  layer_write_test("mesh_draw_batch", layer_write_mesh, 1);
+  layer_write_test("layer_upload_rgba", layer_write_upload, 1);
+  layer_miss_mixed_test();
+  // One failing once the layer is no longer what it was forgets what was drawn of it too, as its end does.
+  layer_write_test("layer_destroy", layer_write_destroy, 0);
+  layer_write_test("layer_render refused", layer_write_render_refused, 0);
+  layer_write_test("shader_run refused", layer_write_shader_refused, 0);
+  layer_write_test("mesh_draw_batch refused", layer_write_mesh_refused, 0);
+  layer_write_test("layer_upload_rgba refused", layer_write_upload_refused, 0);
+  gl_shader_destroy(LAYER_ID);
+  gl_layer_destroy(LAYER_ID);
+
+  // What stays refused: a layer not there (its id kept), a video stream's picture.
+  const int refused[] = {MB_LAYER_TEX + LAYER_ID, MB_STREAM_TEX + 1};
+  for (int c = 0; c < 2; c++) {
+    glass_forget();
+    canvas_invalidate();
+    surface_forget();
+    cur_w = W; cur_h = H; cur_scale = scale;
+    target_fb = fb[0];
+    float sc[2 * MB_INST];
+    rect_at(sc, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+    rect_at(sc + MB_INST, LX, LY, LW, LH, 4, 1, 1, 1, refused[c], W, H);
+    test_age = 0;
+    pictures_missing = 0;
+    gl_dirty_add(0, 0, -1, -1);
+    tiler_present(sc, 2, 1, 1, 1);
+    test_age = 1;
+    pictures_missing = 0; // (as if the frame before had missed none: the gate's own answer)
+    gl_surface_part_diag_reset();
+    gl_dirty_add(90, 220, 10, 8);
+    tiler_present(sc, 2, 1, 1, 1);
+    MBGlSurfacePartDiag diag;
+    gl_surface_part_diag_take(&diag);
+    CHECK(dmg_calls == 0 && diag.last_reason == MB_SP_INST_KIND &&
+          diag.last_sub == (4u | ((uint32_t)(refused[c] & 0xffffff) << 8)));
+  }
+  pictures_missing = 0;
+  test_age = saved_age;
+  glass_forget();
+  canvas_invalidate();
+  surface_forget();
+  printf("gles_render_test: surface_part_layers ok (stale frames seen untold: %d)\n", stale_seen);
+}
+
 static void surface_part_diag_test(const GLuint *fb) {
   int saved_age = test_age;
   CHECK(MB_SP_AB_DEFAULT == 6u && gl_surface_part_ab_mask() == MB_SP_AB_DEFAULT);
@@ -4027,6 +4390,7 @@ static void surface_age_test(void) {
     // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
     age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
     surface_part_gate_fixes_test(fb);
+    surface_part_layers_test(fb);
     surface_part_diag_test(fb);
     tiler_damage_test(fb);
     tiler_redraw_test(fb);
@@ -5114,6 +5478,123 @@ static void vertex_attrib_budget_test(GLuint fb) {
   if (failed == f0) printf("gles_render: vertex_attrib_budget ok\n");
 }
 
+// What the main vertex shader works out for an instance (adaptive glass's state, adaptive ink) reaches its pixels in
+// flat varyings: a triangle's last vertex's in GLES, its first one's on ANGLE over a Vulkan without
+// VK_EXT_provoking_vertex. So both say the same: a quad's vertices read back (transform feedback), its state's slot a
+// value no instance carries.
+static void flat_either_vertex_test(void) {
+  int f0 = failed;
+  enum { VARYINGS = 3, FLOATS = 6 * VARYINGS * 4 };
+  static const char *const names[VARYINGS] = {"v_pad", "v_packed", "v_color"};
+  static const struct {
+    const char *name;
+    int slot, kind;
+    float pad_w;
+  } cases[] = {{"liquid_plain", MB_PROG_LIQUID_PLAIN, 6, 0.0f},
+               {"liquid_single", MB_PROG_LIQUID_SINGLE, 6, 0.0f},
+               {"liquid_merged", MB_PROG_LIQUID_MERGED, 6, 2.0f},
+               {"ink fill", MB_PROG_UI_AD, 0, -24.0f},
+               {"ink glyph", MB_PROG_UI_AD, 7, 24.0f},
+               {"ink line", MB_PROG_UI_AD, 10, 24.0f},
+               {"ink shape", MB_PROG_UI_AD, 11, 24.0f},
+               {"ink quad", MB_PROG_UI_AD, 18, 24.0f}};
+  GLuint inst = 0, state = 0, buf = 0;
+  glGenTextures(1, &inst);
+  glGenTextures(1, &state);
+  glGenBuffers(1, &buf);
+  glBindVertexArray(vao);
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, buf);
+  glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, FLOATS * sizeof(float), NULL, GL_STREAM_READ);
+  glEnable(GL_RASTERIZER_DISCARD);
+  for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+    char fs_head[MB_FS_HEAD];
+    prog_src src = prog_src_of(cases[c].slot, fs_head, sizeof fs_head);
+    GLuint vs = compile2(GL_VERTEX_SHADER, src.vs_head, src.vs_body, src.tag);
+    GLuint fs = compile2(GL_FRAGMENT_SHADER, src.fs_head, src.fs_body, src.tag);
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glTransformFeedbackVaryings(p, VARYINGS, names, GL_INTERLEAVED_ATTRIBS);
+    glLinkProgram(p);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    CHECK(linked == GL_TRUE);
+    if (linked != GL_TRUE) {
+      glDeleteProgram(p);
+      continue;
+    }
+    int glass = cases[c].kind == 6;
+    // a dark ink, or a light adaptive glass (slot 14 below -0.5), its state looked up round (50, 50)
+    float a[MB_INST];
+    rect_at(a, 20, 30, 60, 40, cases[c].kind, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+    a[11] = glass ? 0.4f : 0.8f;
+    if (glass) a[8] = a[9] = a[10] = 0.99f;
+    a[14] = glass ? -1.0f : a[14];
+    a[20] = -5.0f;
+    a[21] = a[22] = 50.0f;
+    a[23] = cases[c].pad_w;
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, inst);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 16, 1, 0, GL_RGBA, GL_FLOAT, a);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    // (the slot: 0x4000 of 0xffff for glass, light; whole for ink, of a light slot turned dark, code 255)
+    const uint8_t px[4] = {glass ? 0x40 : 0xff, glass ? 0 : 0xff, glass ? 0 : 0xff, 0};
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, state);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glUseProgram(p);
+    static const struct {
+      const char *name;
+      int unit;
+    } samplers[] = {{"u_atlas", 0}, {"u_img", 1}, {"u_bd", 2}, {"u_catlas", 4}, {"u_ad", 5}, {"u_veil", 6}, {"u_inst", 7}};
+    for (size_t i = 0; i < sizeof samplers / sizeof samplers[0]; i++)
+      glUniform1i(glGetUniformLocation(p, samplers[i].name), samplers[i].unit);
+    glUniform2f(glGetUniformLocation(p, "u_vp"), 150.0f, 300.0f);
+    glUniform1f(glGetUniformLocation(p, "u_scale"), 2.0f);
+    glUniform4f(glGetUniformLocation(p, "u_gb"), 20.0f, 30.0f, 80.0f, 70.0f);
+    glUniform4f(glGetUniformLocation(p, "u_ad_box"), 50.0f, 50.0f, 30.0f, 20.0f);
+    glUniform1i(glGetUniformLocation(p, "u_ad_n"), 1);
+    glUniform1i(glGetUniformLocation(p, "u_ad_cur"), 1);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, buf);
+    glBeginTransformFeedback(GL_TRIANGLES);
+    epoxy_glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+    glEndTransformFeedback();
+    const float *v = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, FLOATS * sizeof(float), GL_MAP_READ_BIT);
+    CHECK(v != NULL);
+    if (v) {
+      for (int t = 0; t < 2; t++) {
+        const float *first = v + t * 3 * VARYINGS * 4, *last = first + 2 * VARYINGS * 4;
+        int same = memcmp(first, last, VARYINGS * 4 * sizeof(float)) == 0;
+        // (worked out, not as the instance has it: the slot's state, or the dark ink made light)
+        int made = glass ? fabsf(last[0] - 16384.0f / 65535.0f) < 1e-4f : last[8] > 0.5f;
+        if (!same || !made)
+          fprintf(stderr, "gles_render_test: flat %s triangle %d: first pad.x %.4f ink %.4f, last pad.x %.4f ink %.4f\n",
+                  cases[c].name, t, first[0], first[8], last[0], last[8]);
+        CHECK(same);
+        CHECK(made);
+      }
+      glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+    }
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+    glUseProgram(0);
+    glDeleteProgram(p);
+  }
+  glDisable(GL_RASTERIZER_DISCARD);
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+  glDeleteBuffers(1, &buf);
+  glDeleteTextures(1, &inst);
+  glDeleteTextures(1, &state);
+  gl_use(0);
+  main_bindings();
+  CHECK(epoxy_glGetError() == GL_NO_ERROR);
+  if (failed == f0) printf("gles_render: flat_either_vertex ok\n");
+}
+
 // texel (x, y) of an RGBA32F texture read back (its own framebuffer); 0 where it cannot be read
 static int inst_texel(GLuint tex, int x, int y, float out[4]) {
   GLuint rfb = 0;
@@ -5362,6 +5843,123 @@ static int usage(void) {
 #include "gles_gpu3d_test.h"
 #endif
 
+// A process that exits while programs are made ahead as Android's host makes them (INVAR_TEST_AHEAD_EXIT), watched by
+// the one that started it: `stuck` a thread that never comes back, `unsaid` the same with the exit code not said to
+// the host, `quick` one that ends soon after it is told to stop, <n> the real programs, n microseconds into them.
+#define AHEAD_TEST_CODE 7
+typedef struct {
+  EGLDisplay dpy;
+  EGLContext ctx;
+  const char *kind;
+  FILE *said;
+  atomic_int runs, over, crossed, made, app, app_left, started, driver, driver_left;
+  _Atomic uint64_t exit_ns, app_ns;
+} ahead_test_state;
+static ahead_test_state *ahead_test;  // (shared by the two processes)
+static unsigned ahead_test_gen;
+static int ahead_test_left(void) { return atomic_load(&ahead_test->runs) - atomic_load(&ahead_test->over); }
+static void *ahead_test_run(void *arg) {
+  int before = atomic_fetch_add(&ahead_test->runs, 1);
+  if (atomic_load(&ahead_test->over) != before) atomic_store(&ahead_test->crossed, 1);
+  const char *kind = arg;
+  if (!strcmp(kind, "brief")) {
+    usleep(20000);
+  } else if (!strcmp(kind, "stuck") || !strcmp(kind, "unsaid")) {
+    for (;;) pause();
+  } else if (!strcmp(kind, "quick")) {
+    while (gl_progs_ahead_live(ahead_test_gen)) usleep(1000);
+    usleep(20000);
+  } else {
+    eglBindAPI(EGL_OPENGL_ES_API);
+    eglMakeCurrent(ahead_test->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ahead_test->ctx);
+    atomic_store(&ahead_test->made, gl_progs_ahead(ahead_test_gen));
+    eglMakeCurrent(ahead_test->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglReleaseThread();
+  }
+  atomic_fetch_add(&ahead_test->over, 1);
+  return NULL;
+}
+// The app's own exit handler: run whichever way the process ends, what it prints written.
+static void ahead_test_app(void) {
+  atomic_store(&ahead_test->app_ns, ahead_monotonic_ns());
+  atomic_store(&ahead_test->app_left, ahead_test_left());
+  atomic_fetch_add(&ahead_test->app, 1);
+  if (ahead_thread_start(ahead_test_run, "brief")) atomic_store(&ahead_test->started, 1);
+  fputc('x', ahead_test->said);
+}
+// A driver's (another library's, there before the app's).
+static void ahead_test_driver(void *arg) {
+  (void)arg;
+  atomic_store(&ahead_test->driver_left, ahead_test_left());
+  atomic_fetch_add(&ahead_test->driver, 1);
+}
+static int ahead_exit_test(EGLDisplay dpy, EGLConfig cfg, EGLContext share, const EGLint *attrs) {
+  extern int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+  static int driver_dso;
+  __cxa_atexit(ahead_test_driver, NULL, &driver_dso);
+#ifdef __SANITIZE_THREAD__
+  // (TSan's `atexit` does not keep whose the handler is)
+  extern void *__dso_handle __attribute__((visibility("hidden")));
+  __cxa_atexit((void (*)(void *))ahead_test_app, NULL, &__dso_handle);
+#else
+  atexit(ahead_test_app);
+#endif
+  char *kind = (char *)ahead_test->kind;
+  ahead_test_gen = ahead_gen;
+  ahead_test->dpy = dpy;
+  ahead_test->ctx = eglCreateContext(dpy, cfg, share, attrs);
+  if (ahead_test->ctx == EGL_NO_CONTEXT) return 1;
+  // (as long as it takes on a busy machine: that it comes back sooner is what is asked)
+  if (!strcmp(kind, "quick")) ahead_exit_wait_ns = 60000000000ull;
+  // (two that make nothing, then the one asked for: each after the one before)
+  if (!ahead_thread_start(ahead_test_run, "brief") || !ahead_thread_start(ahead_test_run, "brief") ||
+      !ahead_thread_start(ahead_test_run, kind))
+    return 1;
+  while (atomic_load(&ahead_test->runs) < 3) usleep(100);
+  usleep((useconds_t)atoi(kind));
+  if (strcmp(kind, "unsaid")) {
+    ahead_exit_with(AHEAD_TEST_CODE);
+    ahead_exit_with(1);  // (said too late)
+  }
+  atomic_store(&ahead_test->exit_ns, ahead_monotonic_ns());
+  exit(AHEAD_TEST_CODE);
+}
+// Forks the process that exits, before any thread or driver. 0 in it; else 1 + what this one returns.
+static int ahead_exit_watch(const char *kind) {
+  ahead_test = mmap(NULL, sizeof *ahead_test, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (ahead_test == MAP_FAILED || !(ahead_test->said = tmpfile())) return 2;
+  ahead_test->kind = kind;
+  pid_t pid = fork();
+  if (pid == 0) {
+    alarm(120);  // (one that never ends is a failure, not a wait)
+    return 0;
+  }
+  int st = 0;
+  if (pid < 0 || waitpid(pid, &st, 0) != pid) return 2;
+  uint64_t end = ahead_monotonic_ns(), t0 = atomic_load(&ahead_test->exit_ns);
+  int code = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st), cut = !ahead_test->driver;
+  int ms = (int)((end - t0) / 1000000), wait_ms = (int)((ahead_test->app_ns - t0) / 1000000);
+  struct stat sb = {0};
+  fstat(fileno(ahead_test->said), &sb);
+  printf("gles_render: exit %s: code %d, %d ms (app's handler after %d ms), threads left %d, driver's handler %s\n", kind,
+         code, ms, wait_ms, ahead_test->app_left, cut ? "left out" : "run");
+  CHECK(code == AHEAD_TEST_CODE);
+  CHECK(ahead_test->app == 1 && sb.st_size == 1);
+  CHECK(!ahead_test->started && !ahead_test->crossed);
+  if (!strcmp(kind, "stuck")) {
+    CHECK(cut && wait_ms >= 300 && ms < 5000);
+  } else if (!strcmp(kind, "unsaid")) {
+    CHECK(!cut && ahead_test->driver_left == 1 && wait_ms >= 300 && ms < 5000);
+  } else if (!strcmp(kind, "quick")) {
+    CHECK(!cut && !ahead_test->driver_left && ms < 30000);
+  } else {
+    // (the driver's handlers never with a thread in it, never left out without one; not every program waited for)
+    CHECK(cut ? ahead_test->app_left == 1 : !ahead_test->driver_left);
+    CHECK(ahead_test->made < MB_SLOTS);
+  }
+  return 1 + failed;
+}
+
 int main(int argc, char **argv) {
   // (no argument, or exactly one of them)
   int list_n = 0;
@@ -5390,7 +5988,11 @@ int main(int argc, char **argv) {
     return 0;
   }
   seg_times = getenv("GLES_RENDER_TEST_SEG_TIMES") != NULL;
-  SEG(surface_thread) {
+  const char *ahead_exit = getenv("INVAR_TEST_AHEAD_EXIT");
+  if (ahead_exit) {
+    int rc = ahead_exit_watch(ahead_exit);
+    if (rc) return rc - 1;
+  } else SEG(surface_thread) {
     surface_thread_test();
     if (!failed) puts("gles_render: surface_thread ok");
   }
@@ -5417,6 +6019,7 @@ int main(int argc, char **argv) {
 
   atlas_storage_bytes = 0;
   gl_setup();
+  if (ahead_exit) return ahead_exit_test(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx, ctx_attrs);
 
 #ifdef MB_TEST_GPU3D
   if (getenv("INVAR_TEST_GPU3D")) return test_gpu3d(dpy, cfg, ctx, ctx_attrs);
@@ -7663,7 +8266,6 @@ int main(int argc, char **argv) {
             ahead_busy_until_ns == ahead_last_frame_end_ns + MB_AHEAD_IDLE_YIELD_NS);
       pthread_mutex_unlock(&ahead_mu);
       offscreen = saved_offscreen;
-#ifdef MB_PROGS_AHEAD
       // Exercise gl_progs_ahead() binary-cache hit path (prog_cache_load before link_source).
       if (prog_bin_capable()) {
         char adir[] = "/tmp/gles_render_ahead_cache.XXXXXX";
@@ -7706,7 +8308,6 @@ int main(int argc, char **argv) {
           rmdir(adir);
         }
       }
-#endif
     }
     printf("gles_render: prog_cache_dir_and_ahead_fence ok\n");
     CHECK(feedback_loops == 0);
@@ -12823,9 +13424,11 @@ int main(int argc, char **argv) {
       free(px[0]);
       free(px[1]);
     }
-    // over a surface that is not opaque (over_other: what the window shows under it composited after): the glass's
-    // alpha 0 at the top bar's cut, whole where its blur is, its rise from row to row changing no more than whole
-    // size's
+    // over a surface that is not opaque (over_other: what the window shows under it composited after):
+    // top-level clear progressive kind 5 enables through=1 and disables half-res (m->half == 0), so:
+    //  (a) over an empty transparent surface, the band writes nothing (alpha == 0);
+    //  (b) over an opaque white backing, the band + its rounded top corners stay alpha == 255 (no dark seam);
+    //  (c) inside an internal offscreen layer (in_layer_render=1), through stays 0.
     {
       int n = 0;
       for (int i = 0; i < 40; i++)
@@ -12833,51 +13436,433 @@ int main(int argc, char **argv) {
       float *g = a + n++ * MB_INST;
       prog_top_at(g, 0, W, TOP, -1, W, H);
       g[7] = 8.5f;
+      g[11] = 0.0f;
       for (int i = 0; i < n - 1; i++) a[i * MB_INST + 11] = 0.0f;
-      int a_cut[2], jump[2], whole[2], a_rim[2];
-      for (int off = 1; off >= 0; off--) {
-        prog_half_off = off;
-        int prev_over = over_other;
-        over_other = 1;
-        // (with its edge's rim lit: the pixel at the cut as whole size's, the rim faded out with the glass there)
-        g[12] = 1.0f;
+      int prev_over = over_other;
+      over_other = 1;
+      prog_half_off = 0;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, n, 0.0, 0.0, 0.0);
+      int found_slot = 0, got_through = 0, got_half = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) {
+          found_slot = 1;
+          got_through = slots[i].grab.through;
+          got_half = slots[i].grab.half;
+        }
+      }
+      unsigned char *px = pixels_of_fb(target_fb);
+      int cut = PH - (int)(TOP * 3.0);
+      int max_empty_a = 0;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          int al = px[((size_t)y * PW + x) * 4 + 3];
+          if (al > max_empty_a) max_empty_a = al;
+        }
+      }
+      free(px);
+      // (b) Opaque white backing covering the band with rounded corners (r=16) to test antialiased cover division in Pass 1
+      //     and verify RGB stays white (catches dark opaque seams that alpha==255 alone would miss):
+      int nb = 0;
+      rect_at(a + nb++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+      float *gb = a + nb++ * MB_INST;
+      prog_top_at(gb, 0, W, TOP, -2, W, H);
+      gb[7] = 8.5f;
+      gb[11] = 0.0f;
+      gb[36] = 16.0f; gb[37] = 16.0f; gb[38] = 16.0f; gb[39] = 16.0f;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nb, 0.0, 0.0, 0.0);
+      px = pixels_of_fb(target_fb);
+      int min_opaque_a = 255, min_opaque_rgb = 255;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+          if (q[3] < min_opaque_a) min_opaque_a = q[3];
+          for (int c = 0; c < 3; c++)
+            if (q[c] < min_opaque_rgb) min_opaque_rgb = q[c];
+        }
+      }
+      free(px);
+      // (b2) Uniform 0.5-alpha white backing + rounded clip (rclip=20pt, so `cover` is fractional on the curved edge):
+      //      Pass 1 eraseK must divide by `cover` so the antialiased clip edge keeps alpha==128 (+-2), no bulge.
+      int nc = 0;
+      rect_at(a + nc++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+      a[11] = 0.5f;
+      float *gc = a + nc++ * MB_INST;
+      prog_top_at(gc, 0, W, TOP, -3, W, H);
+      gc[7] = 8.5f;
+      gc[11] = 0.0f;
+      gc[24] = 20.0f; gc[25] = 20.0f; gc[26] = 20.0f; gc[27] = 20.0f;
+      round_clip_of(gc);
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nc, 0.0, 0.0, 0.0);
+      px = pixels_of_fb(target_fb);
+      int max_half_a = 0, min_half_a = 255;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          int al = px[((size_t)y * PW + x) * 4 + 3];
+          if (al > max_half_a) max_half_a = al;
+          if (al < min_half_a) min_half_a = al;
+        }
+      }
+      free(px);
+      // (c) Internal layer isolation (in_layer_render=1): through must stay 0.
+      int prev_layer = in_layer_render;
+      in_layer_render = 1;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nb, 0.0, 0.0, 0.0);
+      int layer_through = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) layer_through = slots[i].grab.through;
+      }
+      in_layer_render = prev_layer;
+      // (d) Opaque vs transparent equivalence (tint + rim + saturation all on) and active-rim check:
+      //     rim at the band foot follows the same edge_a fade as the opaque path (unchanged by this commit).
+      int nd = 0;
+      rect_at(a + nd++ * MB_INST, 0, 0, W, H, 0, 0.12, 0.22, 0.42, 0, W, H);
+      float *gd = a + nd++ * MB_INST;
+      prog_top_at(gd, 0, W, TOP, -4, W, H);
+      gd[55] = 20.0f; // keep fade ramp fixed even when dump mode raises TOP from 40 to 100
+      gd[6] = 1.3f;
+      gd[7] = 16.0f;
+      gd[8] = 0.95f; gd[9] = 0.97f; gd[10] = 1.0f; gd[11] = 0.55f;
+      gd[12] = 0.25f; gd[13] = 0.45f; gd[14] = 0.25f; gd[15] = 1.0f;
+      // 1) Opaque surface (old path): through must be 0
+      over_other = 0;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.12, 0.22, 0.42);
+      int opaque_through = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) opaque_through = slots[i].grab.through;
+      }
+      unsigned char *op_px = pixels_of_fb(target_fb);
+      // 2) Transparent surface (through path)
+      over_other = 1;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.0, 0.0, 0.0);
+      unsigned char *tr_px = pixels_of_fb(target_fb);
+      int mid_x = PW / 2;
+      int equiv_max_diff = 0;
+      for (int y = cut - 1; y < PH; y++) {
+        const unsigned char *p0 = op_px + ((size_t)y * PW + mid_x) * 4;
+        const unsigned char *p1 = tr_px + ((size_t)y * PW + mid_x) * 4;
+        for (int c = 0; c < 4; c++) {
+          int d = abs((int)p1[c] - (int)p0[c]);
+          if (d > equiv_max_diff) equiv_max_diff = d;
+        }
+      }
+      // 3) Transparent surface with rim zeroed: cut+1 must differ >= 20/255 from the rim-lit render
+      gd[12] = 0.0f; gd[13] = 0.0f; gd[14] = 0.0f;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.0, 0.0, 0.0);
+      unsigned char *norim_px = pixels_of_fb(target_fb);
+      int rim_cut1_diff = 0;
+      {
+        const unsigned char *p_rim = tr_px + ((size_t)(cut + 1) * PW + mid_x) * 4;
+        const unsigned char *p_no = norim_px + ((size_t)(cut + 1) * PW + mid_x) * 4;
+        for (int c = 0; c < 3; c++) {
+          int d = abs((int)p_rim[c] - (int)p_no[c]);
+          if (d > rim_cut1_diff) rim_cut1_diff = d;
+        }
+      }
+      free(op_px);
+      free(tr_px);
+      free(norim_px);
+      // (e) In-frame blur/composition layers (kind 14 -> 50%-opaque sharp-edged block -> progressive kind 5 -> kind 15)
+      //     on transparent surface: both sigma == 0 (slot 6 = 1) and sigma > 0 follow top-level replace rule:
+      //     - Untinted pass: green half matches outside green byte-for-byte, empty probe stays (0,0,0,0), 50% block
+      //       interior has alpha in [124,132] (skipping erase yields ~191), and sharp edge +-1pt shows outward blur.
+      //     - Tinted pass vs no-glass baseline (separates "glass drew" from "glass skipped" even when sigma > 0 blurs
+      //       the block edge by itself): block premul RGBA is (0.1, 0.3, 0.45, 0.5) => baseline R - G = -0.2 (-51/255).
+      //       Pure red tint (1, 0, 0, ta=0.5) at fade_r=1 (soft_w=1, sat=1) gives g3 = b4.rgb*(1-ta) + col*ta =
+      //       (0.55, 0.15, 0.225) => R - G = +0.40 (~102/255, delta ~153/255 over baseline), and empty gap ga = 0.5 (~128).
+      float layer_sigmas[2] = {0.0f, 4.0f};
+      for (int si = 0; si < 2; si++) {
+        int ne = 0;
+        rect_at(a + ne++ * MB_INST, 0, 0, 60.0, H, 0, 0.1, 0.8, 0.2, 0, W, H);
+        float *l14 = a + ne++ * MB_INST;
+        rect_at(l14, 0, 0, W, TOP, 14, 0, 0, 0, 0, W, H);
+        l14[6] = 1.0f; l14[7] = layer_sigmas[si]; l14[11] = 1.0f;
+        float *hb = a + ne++ * MB_INST;
+        rect_at(hb, 104.0, 0.0, 44.0, 28.0, 0, 0.2, 0.6, 0.9, 0, W, H);
+        hb[11] = 0.5f;
+        float *ge = a + ne++ * MB_INST;
+        prog_top_at(ge, 0, W, TOP, -10 - si, W, H);
+        ge[6] = 1.0f; ge[7] = 6.0f; ge[11] = 0.0f;
+        float *l15 = a + ne++ * MB_INST;
+        rect_at(l15, 0, 0, W, TOP, 15, 0, 0, 0, 0, W, H);
+        l15[7] = layer_sigmas[si]; l15[11] = 1.0f;
         glass_forget();
         canvas_lost();
-        gl_present(a, n, 0.0, 0.0, 0.0);
-        unsigned char *px = pixels_of_fb(target_fb);
-        int cut = PH - (int)(TOP * 3.0);
-        a_rim[off] = px[((size_t)cut * PW + PW / 2) * 4 + 3];
-        free(px);
-        g[12] = 0.0f;
-        glass_forget();
-        canvas_lost();
-        gl_present(a, n, 0.0, 0.0, 0.0);
-        over_other = prev_over;
+        gl_present(a, ne, 0.0, 0.0, 0.0);
         px = pixels_of_fb(target_fb);
-        // (GL's rows from the foot: the top bar's cut at row PH - 3 TOP, its whole from PH - 1.5 TOP)
-        a_cut[off] = px[((size_t)(cut + 1) * PW + PW / 2) * 4 + 3];
-        whole[off] = px[((size_t)(PH - 10) * PW + PW / 2) * 4 + 3];
-        int prev_a = -1, prev_rise = 0;
-        jump[off] = 0;
-        for (int y = cut + 1; y < PH - (int)(TOP * 1.5); y++) {
-          int al = px[((size_t)y * PW + PW / 2) * 4 + 3];
-          if (prev_a >= 0) {
-            int rise = al - prev_a;
-            if (rise < -1) jump[off] = 999;
-            if (abs(rise - prev_rise) > jump[off]) jump[off] = abs(rise - prev_rise);
-            prev_rise = rise;
+        int gy = PH - 10 * 3;
+        const unsigned char *out_g = px + ((size_t)24 * PW + 25 * 3) * 4;
+        const unsigned char *in_g = px + ((size_t)gy * PW + 25 * 3) * 4;
+        const unsigned char *in_e = px + ((size_t)gy * PW + 78 * 3) * 4;
+        size_t half_off = ((size_t)gy * PW + 126 * 3) * 4;
+        size_t empty_off = ((size_t)gy * PW + 78 * 3) * 4;
+        int half_a = px[half_off + 3];
+        int edge_out_a = px[((size_t)gy * PW + 103 * 3) * 4 + 3];
+        int edge_in_a = px[((size_t)gy * PW + 105 * 3) * 4 + 3];
+
+        // Tinted pass: same layer & sigma with pure red tint (1, 0, 0, alpha 0.5)
+        ge[8] = 1.0f; ge[9] = 0.0f; ge[10] = 0.0f; ge[11] = 0.5f;
+        ge[20] = (float)(-14 - si);
+        glass_forget();
+        canvas_lost();
+        gl_present(a, ne, 0.0, 0.0, 0.0);
+        unsigned char *tpx = pixels_of_fb(target_fb);
+        int tint_rg = (int)tpx[half_off + 0] - (int)tpx[half_off + 1];
+        int tint_empty_a = tpx[empty_off + 3];
+
+        // No-glass baseline: same layer & sigma with progressive kind 5 removed
+        int nb0 = 0;
+        rect_at(a + nb0++ * MB_INST, 0, 0, 60.0, H, 0, 0.1, 0.8, 0.2, 0, W, H);
+        l14 = a + nb0++ * MB_INST;
+        rect_at(l14, 0, 0, W, TOP, 14, 0, 0, 0, 0, W, H);
+        l14[6] = 1.0f; l14[7] = layer_sigmas[si]; l14[11] = 1.0f;
+        hb = a + nb0++ * MB_INST;
+        rect_at(hb, 104.0, 0.0, 44.0, 28.0, 0, 0.2, 0.6, 0.9, 0, W, H);
+        hb[11] = 0.5f;
+        l15 = a + nb0++ * MB_INST;
+        rect_at(l15, 0, 0, W, TOP, 15, 0, 0, 0, 0, W, H);
+        l15[7] = layer_sigmas[si]; l15[11] = 1.0f;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, nb0, 0.0, 0.0, 0.0);
+        unsigned char *bpx = pixels_of_fb(target_fb);
+        int base_rg = (int)bpx[half_off + 0] - (int)bpx[half_off + 1];
+        int tint_delta = tint_rg - base_rg;
+        const unsigned char *base_e = bpx + empty_off;
+
+        printf("gles_render: prog_half inframe_layer sigma=%.0f out_g=(%u,%u,%u,%u) in_g=(%u,%u,%u,%u) in_e=(%u,%u,%u,%u) half_a=%d edge_out=%d edge_in=%d tint_rg=%d base_rg=%d delta=%d tint_empty_a=%d base_e=(%u,%u,%u,%u)\n",
+               layer_sigmas[si], out_g[0], out_g[1], out_g[2], out_g[3],
+               in_g[0], in_g[1], in_g[2], in_g[3], in_e[0], in_e[1], in_e[2], in_e[3],
+               half_a, edge_out_a, edge_in_a,
+               tint_rg, base_rg, tint_delta, tint_empty_a,
+               base_e[0], base_e[1], base_e[2], base_e[3]);
+        CHECK(memcmp(in_g, out_g, 4) == 0);
+        CHECK(in_e[0] == 0 && in_e[1] == 0 && in_e[2] == 0 && in_e[3] == 0);
+        CHECK(half_a >= 124 && half_a <= 132);
+        CHECK(edge_out_a >= 8 && edge_in_a <= 120);
+        CHECK(base_rg <= 4);
+        CHECK(tint_delta >= 75);
+        CHECK(tint_empty_a > 0);
+        CHECK(base_e[0] == 0 && base_e[1] == 0 && base_e[2] == 0 && base_e[3] == 0);
+        free(px);
+        free(tpx);
+        free(bpx);
+      }
+      // (g) Saturation alpha legalization, synchronized dither (flat + white tail), and non-progressive kind 5
+      //     opaque guard on transparent surface:
+      int a_plain = 0, a_sat13 = 0;
+      for (int si = 0; si < 2; si++) {
+        int ng = 0;
+        float *rb = a + ng++ * MB_INST;
+        rect_at(rb, 0, 0, 48.0, TOP, 0, 1.0, 0.0, 0.0, 0, W, H);
+        rb[11] = 0.85f;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -30 - si, W, H);
+        gg[6] = si ? 1.3f : 1.0f;
+        gg[7] = 8.5f; gg[11] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        int al = px[((size_t)(PH - 10 * 3) * PW + 50 * 3) * 4 + 3];
+        if (si == 0) a_plain = al; else a_sat13 = al;
+        free(px);
+      }
+      // Flat-region sync dither (white ta = 128.5/255 over empty transparent surface: r==g==b==a and 128/129 split)
+      // + white-tail r==g==b==a
+      int dither_128 = 0, dither_129 = 0, dither_other = 0, dither_total = 0;
+      {
+        int ng = 0;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -32, W, H);
+        gg[6] = 1.0f; gg[7] = 8.5f;
+        gg[8] = 1.0f; gg[9] = 1.0f; gg[10] = 1.0f; gg[11] = 128.5f / 255.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        for (int y = PH - 16 * 3; y < PH - 4 * 3; y++) {
+          for (int x = 16; x < PW - 16; x++) {
+            const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+            int al = q[3];
+            if (q[0] != al || q[1] != al || q[2] != al) dither_other++;
+            else if (al == 128) dither_128++;
+            else if (al == 129) dither_129++;
+            else dither_other++;
+            dither_total++;
           }
-          prev_a = al;
         }
         free(px);
       }
-      prog_half_off = 0;
-      printf("gles_render: prog_half over_other alpha at the cut %d -> %d (its rim lit %d -> %d), whole %d -> %d, "
-             "largest change of its rise %d -> %d\n", a_cut[1], a_cut[0], a_rim[1], a_rim[0], whole[1], whole[0],
-             jump[1], jump[0]);
-      CHECK(a_cut[0] <= 8 && whole[0] == 255);
-      CHECK(a_rim[0] <= a_rim[1] + 2);
-      CHECK(jump[0] <= jump[1]);
+      int tail_px = 0, tail_bad = 0;
+      {
+        int ng = 0;
+        rect_at(a + ng++ * MB_INST, 0, 0, 48.0, TOP, 0, 1.0, 1.0, 1.0, 0, W, H);
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -33, W, H);
+        gg[6] = 1.0f; gg[7] = 8.5f; gg[11] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        for (int y = PH - 16 * 3; y < PH - 4 * 3; y++) {
+          for (int x = 50 * 3; x < 64 * 3; x++) {
+            const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+            if (q[3] > 0 && q[3] < 255) {
+              tail_px++;
+              if (q[0] != q[3] || q[1] != q[3] || q[2] != q[3]) tail_bad++;
+            }
+          }
+        }
+        free(px);
+      }
+      int nonprog_a = 0, nonprog_through = -1;
+      {
+        int ng = 0;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -34, W, H);
+        gg[7] = 8.5f; gg[11] = 0.0f; gg[22] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+          if (slots[i].valid && slots[i].tid == -34) nonprog_through = slots[i].grab.through;
+        }
+        px = pixels_of_fb(target_fb);
+        nonprog_a = px[((size_t)(PH - 10 * 3) * PW + PW / 2) * 4 + 3];
+        free(px);
+      }
+      // (f) Real partial redraw on transparent surface (over_other=1): place progressive glass in top-left
+      //     (x=0..60, y=0..30, blur=6) and a sentinel rect at (110..142, 76..92) well outside both dirty and
+      //     glass capture. After cold draw, mutate both bar 2 (inside dirty) and the sentinel's color (outside
+      //     dirty), report only (0, 0, 64, 34) dirty, and present:
+      //     1) sentinel pixel must keep its old color (proves partial redraw, not a full-frame fallback);
+      //     2) restoring sentinel to old color and cold-drawing must match pixel-for-pixel.
+      int prev_off = offscreen, prev_pw = gl_parts_whole, prev_vhp = vhp, prev_vy0 = vy0;
+      offscreen = 1; gl_parts_whole = 0; vhp = PH; vy0 = 0;
+      int nf = 0;
+      rect_at(a + nf++ * MB_INST, 8, 8, 44, 5, 0, 0.1, 0.3, 0.9, 0, W, H);
+      rect_at(a + nf++ * MB_INST, 8, 18, 44, 5, 0, 0.9, 0.2, 0.2, 0, W, H);
+      rect_at(a + nf++ * MB_INST, 110, 76, 32, 16, 0, 0.2, 0.8, 0.2, 0, W, H);
+      float *gf = a + nf++ * MB_INST;
+      prog_top_at(gf, 0, 60, 30, -20, W, H);
+      gf[7] = 6.0f; gf[11] = 0.0f;
+      glass_forget();
+      canvas_lost();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *init_px = pixels_of_fb(target_fb);
+      int sent_off = ((PH - 84 * 3) * PW + 126 * 3) * 4;
+      unsigned char sent_old[4];
+      memcpy(sent_old, init_px + sent_off, 4);
+      free(init_px);
+      // Mutate bar 2 inside dirty and sentinel color outside dirty; mark only top-left dirty
+      a[1 * MB_INST + 1] = 22.0f;
+      a[2 * MB_INST + 8] = 0.9f; a[2 * MB_INST + 9] = 0.1f; a[2 * MB_INST + 10] = 0.8f;
+      gl_dirty_add(0.0, 0.0, 64.0, 34.0);
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *part_px = pixels_of_fb(target_fb);
+      unsigned char sent_after[4];
+      memcpy(sent_after, part_px + sent_off, 4);
+      int sent_kept = (memcmp(sent_after, sent_old, 4) == 0);
+      // Restore sentinel to old color and cold-draw full frame; must match partial frame pixel-for-pixel
+      a[2 * MB_INST + 8] = 0.2f; a[2 * MB_INST + 9] = 0.8f; a[2 * MB_INST + 10] = 0.2f;
+      glass_forget();
+      canvas_lost();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *cold_px = pixels_of_fb(target_fb);
+      int part_diff = 0;
+      for (int i = 0; i < PW * PH; i++) {
+        if (memcmp(part_px + (size_t)i * 4, cold_px + (size_t)i * 4, 4) != 0) part_diff++;
+      }
+      free(part_px);
+      free(cold_px);
+      offscreen = prev_off; gl_parts_whole = prev_pw; vhp = prev_vhp; vy0 = prev_vy0;
+      over_other = prev_over;
+      printf("gles_render: prog_half over_other through=%d half=%d max_empty_a=%d min_opaque_a=%d min_opaque_rgb=%d half_a=[%d,%d] layer_through=%d opaque_through=%d equiv_max_diff=%d rim_cut1_diff=%d sat_lift=%d->%d dither=(%d,%d,%d/%d) tail=(%d/%d) nonprog=(a=%d,thr=%d) partial(sent_old=(%u,%u,%u,%u),sent_after=(%u,%u,%u,%u),kept=%d,diff=%d)\n",
+             got_through, got_half, max_empty_a, min_opaque_a, min_opaque_rgb, min_half_a, max_half_a, layer_through,
+             opaque_through, equiv_max_diff, rim_cut1_diff, a_plain, a_sat13,
+             dither_128, dither_129, dither_other, dither_total, tail_bad, tail_px, nonprog_a, nonprog_through,
+             sent_old[0], sent_old[1], sent_old[2], sent_old[3],
+             sent_after[0], sent_after[1], sent_after[2], sent_after[3],
+             sent_kept, part_diff);
+      CHECK(found_slot == 1 && got_through == 1 && got_half == 0);
+      CHECK(max_empty_a == 0);
+      CHECK(min_opaque_a == 255 && min_opaque_rgb >= 254);
+      CHECK(min_half_a >= 126 && max_half_a <= 130);
+      CHECK(layer_through == 0);
+      CHECK(opaque_through == 0);
+      CHECK(equiv_max_diff <= 3 && rim_cut1_diff >= 20);
+      CHECK(a_sat13 > a_plain);
+      CHECK(dither_other == 0 && dither_128 * 100 >= dither_total * 35 && dither_129 * 100 >= dither_total * 35);
+      CHECK(tail_px > 0 && tail_bad == 0);
+      CHECK(nonprog_through == 0 && nonprog_a == 255);
+      CHECK(sent_kept == 1 && part_diff == 0);
+    }
+    // over a native view's hole in an opaque surface (a page under a bar's scroll edge): the band's veil alone stays in
+    // the canvas there, its alpha falling evenly to none at the band's foot, so the view shows under it; opaque, the
+    // hole's nothing was frosted into a black band. Beside the hole the canvas stays opaque and white, and a view the
+    // canvas draws itself (none under it) lets nothing through.
+    {
+      const int prev_over = over_other;
+      over_other = 0;
+      int top_a = -1, no_view_a = -1, foot_a = -1, below_a = -1, rise = 0, bad_premul = 0, beside_a = 255, beside_rgb = 255;
+      for (int pass = 0; pass < 2; pass++) {
+        test_under_tid = pass == 0 ? MB_VIEW_TEX + 1 : 0;
+        int nh = 0;
+        rect_at(a + nh++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+        rect_at(a + nh++ * MB_INST, W / 2.0, 0, W / 2.0, H, 9, 1.0, 1.0, 1.0, MB_VIEW_TEX + 1, W, H);
+        float *gh = a + nh++ * MB_INST;
+        prog_top_at(gh, 0, W, TOP, -9, W, H);
+        gh[8] = gh[9] = gh[10] = 1.0f;
+        gh[11] = 0.5f;
+        gh[55] = (float)TOP;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, nh, 1.0, 1.0, 1.0);
+        unsigned char *hp = pixels_of_fb(target_fb);
+        const int foot = PH - (int)(TOP * 3.0), hx = PW * 7 / 8;
+        if (pass) {
+          no_view_a = hp[((size_t)(PH - 1) * PW + hx) * 4 + 3];
+          free(hp);
+          break;
+        }
+        top_a = hp[((size_t)(PH - 1) * PW + hx) * 4 + 3];
+        foot_a = hp[((size_t)(foot + 1) * PW + hx) * 4 + 3];
+        below_a = hp[((size_t)(foot - 6) * PW + hx) * 4 + 3];
+        for (int y = foot; y < PH; y++) {
+          const unsigned char *q = hp + ((size_t)y * PW + hx) * 4;
+          if (q[0] > q[3] || q[1] > q[3] || q[2] > q[3]) bad_premul++;
+          if (y > foot && (int)q[3] < (int)q[3 - 4 * PW] - 1) rise++;
+          const unsigned char *b = hp + ((size_t)y * PW + PW / 16) * 4;
+          if (b[3] < beside_a) beside_a = b[3];
+          for (int c = 0; c < 3; c++)
+            if (b[c] < beside_rgb) beside_rgb = b[c];
+        }
+        free(hp);
+      }
+      test_under_tid = 0;
+      over_other = prev_over;
+      glass_forget();
+      canvas_lost();
+      printf("gles_render: prog over a view's hole alpha top=%d foot=%d below=%d rises=%d bad_premul=%d beside a=%d "
+             "rgb=%d, no view under a=%d\n", top_a, foot_a, below_a, rise, bad_premul, beside_a, beside_rgb,
+             no_view_a);
+      CHECK(no_view_a == 255);
+      CHECK(top_a >= 120 && top_a <= 136);
+      CHECK(foot_a <= 4 && below_a == 0);
+      CHECK(rise == 0 && bad_premul == 0);
+      CHECK(beside_a == 255 && beside_rgb >= 254);
     }
     // the soft edge's halo half size as whole: a blue band just under the top bar's foot (blur 32: a 32 pt halo, the
     // capture reaching 64 pt past the foot) comes up into the bar's fading half no less than whole size's (the halo
@@ -14212,6 +15197,7 @@ int main(int argc, char **argv) {
   SEG(scroll_density_3_1) scroll_density_test(3, 1);
   SEG(scroll_density_3_6_1) scroll_density_test(3.6, 1);
   SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
+  SEG(flat_either_vertex) flat_either_vertex_test();
   SEG(inst_ring) inst_ring_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);

@@ -49,59 +49,59 @@ extern "C" fn c_film_ensure_parent_dir(path : Ptr, path_len : Int64) -> Int = "p
 extern "C" fn c_film_run_dir(out : Ptr, cap : Int64) -> Int64 = "pion_film_run_dir"
 
 pub fn is_supported() -> Bool {
-  c_film_supported() != 0
+  unsafe { c_film_supported() } != 0
 }
 
 pub fn init_offscreen(w : Double, h : Double, scale : Double) -> Bool {
   if !host::init_offscreen(w, h, scale) {
     return false
   }
-  c_film_set_view(w, h, scale)
+  unsafe { c_film_set_view(w, h, scale) }
   true
 }
 
 pub fn set_offscreen_view(w : Double, h : Double, scale : Double) -> Unit {
-  c_film_set_view(w, h, scale)
+  unsafe { c_film_set_view(w, h, scale) }
 }
 
 pub fn mark_dirty_full() -> Unit {
-  c_film_dirty(0.0, 0.0, -1.0, -1.0)
+  unsafe { c_film_dirty(0.0, 0.0, -1.0, -1.0) }
 }
 
 pub fn now_ms() -> Double {
-  c_film_now_ms()
+  unsafe { c_film_now_ms() }
 }
 
 pub fn spin(ms : Double) -> Unit {
-  c_film_spin(ms)
+  unsafe { c_film_spin(ms) }
 }
 
 pub fn film_open(path : String, w : Int, h : Int, fps : Int) -> Bool {
-  c_film_open(str_data_ptr(path), path.length().to_int64(), w, h, fps) != 0
+  unsafe { c_film_open(str_data_ptr(path), path.length().to_int64(), w, h, fps) } != 0
 }
 
 pub fn film_draw(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Bool {
-  c_film_draw(array_data_ptr(inst), count, r, g, b) != 0
+  count >= 0 && count <= inst.length() / 64 && unsafe { c_film_draw(array_data_ptr(inst), count, r, g, b) } != 0
 }
 
 pub fn film_put_frame(k : Int) -> Bool {
-  c_film_put(k) != 0
+  unsafe { c_film_put(k) } != 0
 }
 
 pub fn film_close(frames : Int) -> Bool {
-  c_film_close(frames) != 0
+  unsafe { c_film_close(frames) } != 0
 }
 
 pub fn film_finish(publish : Bool) -> Bool {
-  c_film_finish(if publish { 1 } else { 0 }) != 0
+  unsafe { c_film_finish(if publish { 1 } else { 0 }) } != 0
 }
 
 pub fn save_snapshot(path : String, transparent~ : Bool = false) -> Bool {
-  c_film_snapshot(str_data_ptr(path), path.length().to_int64(), if transparent { 1 } else { 0 }) != 0
+  unsafe { c_film_snapshot(str_data_ptr(path), path.length().to_int64(), if transparent { 1 } else { 0 }) } != 0
 }
 
 pub fn save_snapshot_drawn(path : String) -> Bool {
-  c_film_snapshot_drawn(str_data_ptr(path), path.length().to_int64()) != 0
+  unsafe { c_film_snapshot_drawn(str_data_ptr(path), path.length().to_int64()) } != 0
 }
 
 /// Draw `inst` into the retained offscreen target honoring the current dirty rect (`c_film_dirty` / `mark_dirty_full`).
@@ -112,7 +112,7 @@ pub fn draw_offscreen(inst : FixedArray[Float], count : Int, r : Double, g : Dou
     return false
   }
   let out : FixedArray[Double] = [0.0, 0.0]
-  c_render_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(out))
+  unsafe { c_render_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(out)) }
   true
 }
 
@@ -129,7 +129,10 @@ pub fn save_snapshot_inst(
   transparent~ : Bool = false,
   async_write~ : Bool = false,
 ) -> Bool {
-  c_film_snapshot_inst(
+  if count < 0 || count > inst.length() / 64 {
+    return false
+  }
+  unsafe { c_film_snapshot_inst(
     array_data_ptr(inst),
     count,
     r,
@@ -139,19 +142,19 @@ pub fn save_snapshot_inst(
     if async_write { 1 } else { 0 },
     str_data_ptr(path),
     path.length().to_int64(),
-  ) !=
+  ) } !=
   0
 }
 
 /// Waits for every PNG written behind and tells whether all were written since the last call.
 pub fn flush_snapshots() -> Bool {
-  c_film_flush_snapshots() != 0
+  unsafe { c_film_flush_snapshots() } != 0
 }
 
 /// Writes premultiplied BGRA `bgra` (`w` x `h`) as a PNG twice, by the snapshot writer to `fast_path` and by ImageIO
 /// to `ref_path`, for a test to compare their pixels: 1 when both were written, 0 when not, -1 off Apple.
 fn png_pair_for_test(bgra : FixedArray[Byte], w : Int, h : Int, fast_path : String, ref_path : String) -> Int {
-  c_film_png_pair(
+  unsafe { c_film_png_pair(
     array_data_ptr(bgra),
     w,
     h,
@@ -159,60 +162,60 @@ fn png_pair_for_test(bgra : FixedArray[Byte], w : Int, h : Int, fast_path : Stri
     fast_path.length().to_int64(),
     str_data_ptr(ref_path),
     ref_path.length().to_int64(),
-  )
+  ) }
 }
 
 /// Draws the last frame again as a snapshot draws it and writes it by ImageIO to `path` (Apple only): the reference a
 /// test holds a snapshot's PNG to: 1 when written, 0 when not, -1 off Apple.
 fn snapshot_reference_for_test(path : String, transparent~ : Bool = false) -> Int {
-  c_film_snapshot_reference(str_data_ptr(path), path.length().to_int64(), if transparent { 1 } else { 0 })
+  unsafe { c_film_snapshot_reference(str_data_ptr(path), path.length().to_int64(), if transparent { 1 } else { 0 }) }
 }
 
 /// Checks the PNG at `path` strictly (every chunk's CRC-32, chunk order, the joined IDATs inflated as one zlib stream
 /// with its header and Adler-32, to exactly the rows its IHDR says): 1 when it holds, 0 when not, -1 off Apple.
 fn png_verify_strict_for_test(path : String) -> Int {
-  c_film_png_verify_strict(str_data_ptr(path), path.length().to_int64())
+  unsafe { c_film_png_verify_strict(str_data_ptr(path), path.length().to_int64()) }
 }
 
 pub fn say(s : String) -> Unit {
-  c_film_say(str_data_ptr(s), s.length().to_int64())
+  unsafe { c_film_say(str_data_ptr(s), s.length().to_int64()) }
 }
 
 pub fn read_file_bytes(path : String) -> Option[Bytes] {
-  let sz = c_film_file_size(str_data_ptr(path), path.length().to_int64())
+  let sz = unsafe { c_film_file_size(str_data_ptr(path), path.length().to_int64()) }
   if sz <= 0L || sz > 2147483647L {
     return None
   }
   let n = sz.to_int()
   let buf = Array::make(n, 0 as Byte)
-  let got = c_film_read_file(str_data_ptr(path), path.length().to_int64(), array_data_ptr(buf), n.to_int64())
+  let got = unsafe { c_film_read_file(str_data_ptr(path), path.length().to_int64(), array_data_ptr(buf), n.to_int64()) }
   if got <= 0L || got > n.to_int64() {
     return None
   }
-  Some(bytes_from_ptr(array_data_ptr(buf), got.to_int()))
+  Some(unsafe { bytes_from_ptr(array_data_ptr(buf), got.to_int()) })
 }
 
 pub fn process_id() -> Int {
-  c_film_pid()
+  unsafe { c_film_pid() }
 }
 
 /// Write UTF-8 text bytes to `path`, returning `true` when every byte is flushed and closed cleanly.
 pub fn write_file_string(path : String, text : String) -> Bool {
-  c_film_write_file(
+  unsafe { c_film_write_file(
     str_data_ptr(path),
     path.length().to_int64(),
     str_data_ptr(text),
     text.length().to_int64(),
-  ) !=
+  ) } !=
   0
 }
 
 pub fn remove_file(path : String) -> Bool {
-  c_film_remove_file(str_data_ptr(path), path.length().to_int64()) != 0
+  unsafe { c_film_remove_file(str_data_ptr(path), path.length().to_int64()) } != 0
 }
 
 pub fn ensure_parent_dir(path : String) -> Bool {
-  c_film_ensure_parent_dir(str_data_ptr(path), path.length().to_int64()) != 0
+  unsafe { c_film_ensure_parent_dir(str_data_ptr(path), path.length().to_int64()) } != 0
 }
 
 ///|
@@ -221,9 +224,9 @@ pub fn ensure_parent_dir(path : String) -> Bool {
 pub fn run_dir() -> String {
   let cap = 4096
   let buf = Array::make(cap, 0 as Byte)
-  let n = c_film_run_dir(array_data_ptr(buf), cap.to_int64())
+  let n = unsafe { c_film_run_dir(array_data_ptr(buf), cap.to_int64()) }
   if n <= 0L || n > cap.to_int64() {
     return ""
   }
-  bytes_from_ptr(array_data_ptr(buf), n.to_int()).to_string()
+  unsafe { bytes_from_ptr(array_data_ptr(buf), n.to_int()) }.to_string()
 }

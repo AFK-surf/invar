@@ -717,7 +717,7 @@ pub fn Pixmap::apply_mask(self : Pixmap, mask : Mask) -> Unit {
   // Public pixmaps and masks may carry separately supplied backing arrays.
   // Only read a word when it fits both the logical span and the mask buffer.
   let end = if n < mdata.length() { n } else { mdata.length() }
-  let bytes = fixed_array_data_ptr(mdata)
+  let bytes = unsafe { fixed_array_data_ptr(mdata) }
   let mut i = 0
   while i < n {
     let alpha = mdata[i].to_int()
@@ -725,7 +725,7 @@ pub fn Pixmap::apply_mask(self : Pixmap, mask : Mask) -> Unit {
       let start = i
       let word = if alpha == 0 { 0L } else { -1L }
       i += 1
-      while i <= end - 8 && ptr_read_i64(bytes, i.to_int64()) == word { i += 8 }
+      while i <= end - 8 && (unsafe { ptr_read_i64(bytes, i.to_int64()) }) == word { i += 8 }
       while i < n && mdata[i].to_int() == alpha { i += 1 }
       if alpha == 0 { simd_fill_rgba8(data, start * 4, i - start, 0U) }
     } else {

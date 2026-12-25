@@ -173,3 +173,48 @@ test "direct property: glyph resources survive initial commit and run after the 
     t.dispose()
   }
 }
+
+///|
+/// The nodes each opacity is told bound for (Tree::alpha_bound_each, Tree::group_alpha_bound_each) are those a look at
+/// every node finds.
+fn direct_alphas_told(t : Tree) -> Int {
+  let mut n = 0
+  for group in [false, true] {
+    let ord = if group { Prop::GroupAlpha.ord() } else { Prop::Alpha.ord() }
+    let told : Array[Int] = []
+    if group { t.group_alpha_bound_each(fn(id, _) { told.push(id.at) }) } else { t.alpha_bound_each(fn(id, _) { told.push(id.at) }) }
+    let all : Array[Int] = []
+    for at in 0..<t.nodes.length() {
+      if t.nodes[at].is_live() && t.nodes[at].prop_is_live_bound(ord) { all.push(at) }
+    }
+    debug_assert(told == all, "group=\{group}: told \{told.length()}, all \{all.length()}")
+    n = n + told.length()
+  }
+  n
+}
+
+test "direct property: an opacity bound late, let go, or on a node made in another's place is told" {
+  debug_assert(alpha_ord == Prop::Alpha.ord() && group_alpha_ord == Prop::GroupAlpha.ord())
+  let src = signals::signal(0.25)
+  let shown = signals::signal(true)
+  let held : Array[View] = []
+  let t = bnc_tree(fn(root : View) {
+    root.box(fn(v : View) { held.push(v) })
+    root.box(fn(v : View) { held.push(v) })
+    root.box(fn(v : View) { v.show(fn() { shown.get() }, fn(w : View) { w.box(fn(k : View) { k.alpha(src) }) }) })
+  })
+  debug_assert(direct_alphas_told(t) == 1, "one as made")
+  held[0].owning(fn() { held[0].group_alpha(src) })
+  debug_assert(direct_alphas_told(t) == 2, "a group's bound late")
+  held[1].owning(fn() { held[1].alpha(src) })
+  debug_assert(direct_alphas_told(t) == 3, "its own bound late")
+  shown.set(false)
+  t.frame(100.0, 100.0, now=16.0)
+  let gone = direct_alphas_told(t)
+  shown.set(true)
+  t.frame(100.0, 100.0, now=32.0)
+  debug_assert(gone == 2 && direct_alphas_told(t) == 3, "gone \{gone}, then made again")
+  t.nodes[held[0].at].prop_stop(t, Prop::GroupAlpha.ord())
+  debug_assert(direct_alphas_told(t) == 2, "stopped")
+  t.dispose()
+}

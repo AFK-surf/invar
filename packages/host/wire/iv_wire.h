@@ -166,8 +166,9 @@ typedef enum {
 } iv_op_fail_reason;
 
 // Values are fixed: new results are appended. IV_DEVICE_LOST is returned only by a device service (iv_gpu.h).
+// IV_BUSY: asked from within what it would change; nothing done, and nothing wrong with it asked again later.
 typedef enum {
-  IV_OK, IV_INVALID, IV_UNSUPPORTED, IV_LIMIT, IV_NO_SPACE, IV_STALE, IV_NEED_FULL, IV_DEVICE_LOST
+  IV_OK, IV_INVALID, IV_UNSUPPORTED, IV_LIMIT, IV_NO_SPACE, IV_STALE, IV_NEED_FULL, IV_DEVICE_LOST, IV_BUSY
 } iv_result;
 
 typedef struct {

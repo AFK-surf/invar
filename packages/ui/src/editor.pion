@@ -185,13 +185,15 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 
 ///|
 /// Commit marked text only once a press actually places or extends the selection. On iOS the keyboard
-/// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime.
+/// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime; in a browser
+/// (4) the composition goes on in the host's own field, and its words would be put in a second time.
 fn EditorState::commit_composing_by_hand(self : EditorState, now : Double) -> Unit {
   if tree_field_read_only_st(self) {
     return
   }
   if self.marked != "" {
-    if h_platform() == 1 {
+    let host = h_platform()
+    if host == 1 || host == 4 {
       self.let_go = true
     }
     self.text_input(2, "", 0, 0, now)
@@ -1069,15 +1071,37 @@ fn EditorState::orphan_composing_told(self : EditorState) -> Unit {
 }
 
 ///|
-/// The fields whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
+/// The fields and key catchers whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
 /// state is kept and the host told: what reads them (an effect that moves the focus, Field::focus) syncs the input
 /// method anew from there, never under a sync still under way that would then tell the host what it had.
 fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
+  if !self.ime_catchers_owed.is_empty() {
+    let owed = self.ime_catchers_owed
+    self.ime_catchers_owed = []
+    for st in owed {
+      st.composing_sig.set(st.composing)
+    }
+  }
   guard !self.ime_orphans_owed.is_empty() else { return }
   let owed = self.ime_orphans_owed
   self.ime_orphans_owed = []
   for st in owed {
     st.orphan_composing_told()
+  }
+}
+
+///|
+/// Whether key `code` (as key_in has it: a copy, a cut, select all by their own codes) does something here, not only
+/// falls among the codes a field is handed (Page Up; ⌥⌘←).
+fn EditorState::takes_key(self : EditorState, code : Int, mods : Int) -> Bool {
+  if mods == 0 && self.leaves.contains(code) {
+    return false
+  }
+  let read_only = tree_field_read_only_st(self)
+  match edit_of(code, mods, h_keys()) {
+    Some(.Erase(_)) => !read_only
+    Some(_) => true
+    Option::None => code == key_select_all || code == key_copy || (!read_only && (code == key_cut || code == key_enter))
   }
 }
 
@@ -1822,7 +1846,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
 /// line where there can be one and the keyboard has no key of its own for the field (a message's: Send is a button),
 /// else it is that key (a search's, an address's go) or the one line's end, giving them up.
 pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
-  pointing() is Pointing::Mouse || max_lines <= 1 || ime_action != 0
+  pointing() is Pointing::Mouse || max_lines <= 1 || hostapi::ime_action_own_key(ime_action)
 }
 
 ///|
@@ -1897,6 +1921,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (Some(s), None) if taken && given is Some(f) && physical_equal(f.st, s) => {
       let s = EditorState::fresh("", self.clock)
       self.editors.set(id, s)
+      self.typed_in_put(id)
       s
     }
     // what the app keeps (Field): this editor shows it from now on
@@ -1904,6 +1929,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (Some(s), Some(f)) if physical_equal(s, f.st) => s
     (had, Some(f)) => {
       self.editors.set(id, f.st)
+      self.typed_in_put(id)
       if had is Option::None {
         self.own(id)
       }
@@ -1913,6 +1939,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (None, None) => {
       let s = EditorState::fresh("", self.clock)
       self.editors.set(id, s)
+      self.typed_in_put(id)
       self.own(id)
       s
     }
@@ -2157,13 +2184,41 @@ fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines :
 }
 
 ///|
+/// A field's words laid out: the one way any of them are (measured, placed, its placeholder, other words as it would show
+/// them, its glyphs made ahead), so that its caret, what is picked, its presses, its scroll and the input method's place,
+/// read off the layout, are where its letters are drawn. Every part of how they are set is said by whoever asks, none
+/// left to a default: `spacing` its letter spacing (field_spacing), as a node's words' (view_spacing).
+fn layout_field_words(
+  shown : String,
+  font_size : Double,
+  weight : Int,
+  w : Double,
+  wrap : Bool,
+  line~ : Double,
+  trim~ : Bool,
+  spacing~ : Double,
+  style~ : Int,
+  set~ : Array[WordsSet],
+  inl~ : Array[WordsInline],
+  rtl~ : Bool,
+) -> TextLayout {
+  layout_text(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl~)
+}
+
+///|
+/// A field's letter spacing as it is said (`tracking`, points): none where it is no number.
+fn field_spacing(tracking : Double) -> Double {
+  if tracking.is_finite() { tracking } else { 0.0 }
+}
+
+///|
 /// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
 /// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
-fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
+fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, spacing~ : Double, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
-  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, style=style, set=set, inl=inl)
+  let tl = layout_field_words(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl=false)
   (tl.w, tl.h)
 }
 
@@ -2186,12 +2241,17 @@ pub fn Field::composed_said(self : Field) -> String {
 /// Whether the input method currently holds nonempty marked text. Followed independently of displayed words: a
 /// commit can leave those words unchanged while ending composition. Told together with the field's text.
 pub fn Field::composing(self : Field) -> Bool {
-  let st = self.st
-  match st.said_composing {
+  self.st.composing_said()
+}
+
+///|
+/// Field::composing, of its state.
+fn EditorState::composing_said(self : EditorState) -> Bool {
+  match self.said_composing {
     Some(s) => s.get()
     Option::None => {
-      let s = signals::signal(st.marked != "")
-      st.said_composing = Some(s)
+      let s = signals::signal(self.marked != "")
+      self.said_composing = Some(s)
       s.get()
     }
   }
@@ -2202,7 +2262,7 @@ pub fn Field::composing(self : Field) -> Bool {
 /// it is laid out by (FieldLaid::size): its words with what is composed in them, their size and line (as said to
 /// Ctx::editor, before the system's size of words; none said, the theme's share of its size), how many lines at least
 /// and at most,
-/// `trim`.
+/// `trim`, its letter spacing (`tracking`, points).
 
 #derive(Eq)
 pub struct FieldLaid {
@@ -2214,12 +2274,13 @@ pub struct FieldLaid {
   pub min_lines : Int
   pub max_lines : Int
   pub trim : Bool
+  pub tracking : Double
 }
 
 ///|
 /// What `field` shows, followed (Field::composed_said), as a plain Ctx::editor of it set so lays it out: for a node of
 /// the window's tree holding the old view it is built in, measured by it (View::measured, FieldLaid::size).
-pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> FieldLaid {
+pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> FieldLaid {
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
   let line = line.unwrap_or(0.0)
@@ -2229,7 +2290,7 @@ pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Dou
 
   // (its line, where none is said, the theme's of the tree that holds it, followed: as its editor's is, built in it)
   let text_line = if line > 0.0 { 0.0 } else { tree_theme().text_line }
-  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim }
+  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim, tracking: field_spacing(tracking.unwrap_or(0.0)) }
 }
 
 ///|
@@ -2250,7 +2311,7 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
   let (tw, th) = editor_words_laid(self.words, z.font_size, self.weight, match w {
     Some(w) => w
     Option::None => 1.0e9
-  }, z.wrap, z.line, self.trim, style=style, set=set, inl=inl)
+  }, z.wrap, z.line, self.trim, spacing=self.tracking, style=style, set=set, inl=inl)
   (match w {
     Some(w) => w
     Option::None => tw
@@ -2274,7 +2335,7 @@ fn EditorState::face_style(self : EditorState) -> Int {
 ///|
 /// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
 /// composed text, and `mono` / `words` face style applied (the exact measure `ui::field` lays out by).
-pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
+pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> (Double, Double) {
   let st = self.st
   match st.sets_sig {
     Some(s) => {
@@ -2282,7 +2343,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     }
     Option::None => ()
   }
-  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim)
+  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim, tracking?=tracking)
   let _ = self.text()
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
@@ -2298,6 +2359,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     min_lines: laid.min_lines,
     max_lines: laid.max_lines,
     trim: laid.trim,
+    tracking: laid.tracking,
   }.size_set(w, set, style=style, inl=inl)
 }
 
@@ -2599,13 +2661,13 @@ fn FieldBox::hint_style(self : FieldBox) -> Int {
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
   let style = self.hint_style()
-  fn(s) { layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
+  fn(s) { layout_field_words(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.trim, spacing=self.spacing, style~, set=empty_words_set, inl=empty_words_inlines, rtl=self.rtl) }
 }
 
 ///|
 /// A field as it is placed, what its words are laid out and drawn by (whatever holds it: an old view's node, Node::
 /// field_box): what it is known by (its editor's, its focus's, its scroll's id), its box (x, y, w, h) and the room round
-/// its words in it, its words' size, weight, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
+/// its words in it, its words' size, weight, letter spacing, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
 /// say it.
 struct FieldBox {
   id : Int
@@ -2619,6 +2681,7 @@ struct FieldBox {
   pad_b : Double
   font_size : Double
   weight : Int
+  spacing : Double
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -2650,6 +2713,7 @@ fn Node::field_box(self : Node) -> FieldBox {
     pad_b: self.pad_b,
     font_size: self.font_size,
     weight: self.weight,
+    spacing: 0.0,
     line_h: self.line_h,
     wrap: self.wrap,
     trim: self.line_trim,
@@ -3126,7 +3190,10 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       signals::end_batch()
       st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
     }
-    _ => doc_surface_hook_ime_resync(self, typing)
+    _ => {
+      catcher_commit_composing(self)
+      doc_surface_hook_ime_resync(self, typing)
+    }
   }
   self.ime_sig = "-"
   match self.editors.get(typing) {
@@ -3179,6 +3246,7 @@ fn Ctx::ime_session_follow(self : Ctx, focus : Int, st : EditorState, editor_cha
 /// field left (the focus elsewhere, gone, a key catcher's or a document's, its secret changed) kept showing words
 /// composed that no input method will finish, and a Backspace there deleted the words before them.
 fn Ctx::ime_session_leaving(self : Ctx, next : Option[EditorState], next_secret : Bool) -> Unit {
+  self.ime_catcher_leaving()
   guard self.ime_session_editor is Some(prev) && prev.marked != "" else { return }
   match next {
     Some(st) if physical_equal(prev, st) && self.ime_session_was_secret == next_secret => return
@@ -3211,6 +3279,23 @@ fn ime_sig_coord(v : Double) -> Int64 {
   let scaled = v * 64.0
   if !scaled.is_finite() || scaled.abs() >= 9223372036854775808.0 { return 0L }
   scaled.round().to_int64()
+}
+
+///|
+/// Where the input method of key catcher `st` is told it types (x, y, h): where the app said (key_catcher_place), else
+/// the window's bottom, out of the way. In a browser on Android, the catcher's own top left as it is drawn now, kept in
+/// the window: that browser pushes the whole page up by the keyboard's height to show the field it types into where
+/// the keyboard covers it, the window's bottom always, and presses then land that far off. `self.height` is the room
+/// above the keyboard, so a catcher that fills the window, scrolls or is laid out anew has its field above it too.
+fn Ctx::catcher_ime_place(self : Ctx, st : Catcher) -> (Double, Double, Double) {
+  if st.place is Some(place) {
+    return place
+  }
+  if h_platform() == 4 && h_keys() == 2 && st.node is Some(id) && view_app.v is Some(tree) &&
+  tree.drawn_place(id) is Some((x, y, _, _)) {
+    return (x.min(self.width - 1.0).max(0.0), y.min(self.height - 1.0).max(0.0), 1.0)
+  }
+  (0.0, self.height, 1.0)
 }
 
 ///|
@@ -3290,11 +3375,12 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
       self.ime_session_told = next_sess
       self.ime_session_focus = focus
       self.ime_session_editor = Option::None
+      self.ime_session_catcher = self.dev.catchers.get(focus)
       self.ime_session_editor_rev = 0
       self.ime_session_was_secret = false
       h_ime_field_session(next_sess)
     }
-    let (x, y, h) = collections::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
+    let (x, y, h) = self.catcher_ime_place(collections::opt_unwrap(self.dev.catchers.get(focus)))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
     let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()} \{window_zoom_drawn.v.to_string()}"
     if sig != self.ime_sig || need_new_epoch || action_changed {
@@ -3502,6 +3588,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     built_key: "",
     built_id: 0,
     tree_node: Option::None,
+    tree_in: Option::None,
     focus_asked: false,
     placed_x: 0.0,
     placed_y: 0.0,
@@ -3650,6 +3737,15 @@ fn field_sets_forget() -> Unit {
 }
 
 ///|
+/// An editor or a key catcher come to stand under `id`: what follows what the focus is on told so where that is `id`'s
+/// (the focus put there before what takes it was built, or its editor given another Field).
+fn Ctx::typed_in_put(self : Ctx, id : Int) -> Unit {
+  if id == self.focus {
+    self.typed_in_put_sig.set(self.typed_in_put_sig.untracked() + 1)
+  }
+}
+
+///|
 /// The field owned by the editor named `key` in the current scope. It is forgotten with its page, along with the
 /// editor's layout, selection and scrolling. Use the same key and scope when giving it to Ctx::editor.
 pub fn Ctx::editor_field(self : Ctx, key : String) -> Field {
@@ -3665,6 +3761,7 @@ pub fn Ctx::editor_field(self : Ctx, key : String) -> Field {
     Option::None => {
       let field = Field::new()
       self.editors.set(id, field.st)
+      self.typed_in_put(id)
       self.own(id)
       field
     }
@@ -4133,6 +4230,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
     Option::None => {
       let st = EditorState::fresh(text, self.clock)
       self.editors.set(id, st)
+      self.typed_in_put(id)
       self.own(id)
     }
   }

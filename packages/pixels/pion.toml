@@ -5,13 +5,13 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 collections = { path = "../collections" }
-utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
+utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.2", subdir = "packages/utf16" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.14", subdir = "packages/flate" }
-jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "jpeg-v0.1.1", subdir = "packages/jpeg" }
-png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.4", subdir = "packages/png" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate" }
+jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "jpeg-v0.1.2", subdir = "packages/jpeg" }
+png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.6", subdir = "packages/png" }
 thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.1", subdir = "packages/thumbhash" }
-webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.3", subdir = "packages/webp" }
+webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.6", subdir = "packages/webp" }
 
 [dev-dependencies]
 halt = { path = "../halt" }

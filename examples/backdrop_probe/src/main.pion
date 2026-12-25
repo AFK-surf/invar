@@ -93,13 +93,13 @@ pub fn main(world : World) -> Int {
       if acks == 0 {
         let qn = if ks == 1 { query_name(wd_last_query.load()) } else { "none" }
         io_eprintln(world, "FAIL: backdrop probe: UI thread blocked \{stalled} ms at stage=\{ks} (last query=\{qn}; knock not answered; hooks=\{hooks} probe_ticks=\{ticks})")
-        _exit(4)
+        unsafe { _exit(4) }
       } else if ans_ms >= 0 && ans_ms <= 250 {
         io_eprintln(world, "FAIL: backdrop probe: resumed only after an external wake (stalled \{stalled} ms at stage=\{ks}; first knock answered after \{ans_ms} ms; hooks=\{hooks} probe_ticks=\{ticks} ui_acks=\{acks})")
-        _exit(3)
+        unsafe { _exit(3) }
       } else {
         io_eprintln(world, "FAIL: backdrop probe: UI thread busy outside the probe hook (stalled \{stalled} ms at stage=\{ks}; first knock answered after \{ans_ms} ms; hooks=\{hooks} probe_ticks=\{ticks} ui_acks=\{acks})")
-        _exit(5)
+        unsafe { _exit(5) }
       }
     }
   }
@@ -403,13 +403,13 @@ pub fn main(world : World) -> Int {
               if acks == 0 {
                 let qn = if knock_stage == 1 { query_name(wd_last_query.load()) } else { "none" }
                 io_eprintln(world, "FAIL: backdrop probe: UI thread blocked \{stalled_ms} ms at stage=\{knock_stage} (last query=\{qn}; knock not answered; hooks=\{hooks} probe_ticks=\{cur_ticks})")
-                _exit(4)
+                unsafe { _exit(4) }
               } else if ans_ms >= 0 && ans_ms <= 250 {
                 io_eprintln(world, "FAIL: backdrop probe: resumed only after an external wake (stalled \{stalled_ms} ms at stage=\{knock_stage}; first knock answered after \{ans_ms} ms; hooks=\{hooks} probe_ticks=\{cur_ticks} ui_acks=\{acks})")
-                _exit(3)
+                unsafe { _exit(3) }
               } else {
                 io_eprintln(world, "FAIL: backdrop probe: UI thread busy outside the probe hook (stalled \{stalled_ms} ms at stage=\{knock_stage}; first knock answered after \{ans_ms} ms; hooks=\{hooks} probe_ticks=\{cur_ticks} ui_acks=\{acks})")
-                _exit(5)
+                unsafe { _exit(5) }
               }
             }
             return
@@ -435,7 +435,7 @@ pub fn main(world : World) -> Int {
               let qn = if cur_stage == 1 { query_name(wd_last_query.load()) } else { "none" }
               let max_gap = wd_max_hook_gap_ms.load()
               io_eprintln(world, "FAIL: backdrop probe: watchdog (stalled \{stalled_ms} ms, 2000ms after first knock; stage=\{cur_stage} last query=\{qn} max_hook_gap_ms=\{max_gap} hooks=\{hooks} probe_ticks=\{cur_ticks} overlay_hooks=\{ov_hooks} last_hook_ms=\{last_ms} ui_acks=\{acks} last_ui_ack_age_ms=\{ack_age} last_hook_win_state=\{ws} win_visible=\{vis} win_state_valid=\{ws_valid} cap_ok=\{cap_ok} cap_ends=\{cap_ends})")
-              _exit(2)
+              unsafe { _exit(2) }
             }
             return
           } else if stalled_ms >= 10000 {

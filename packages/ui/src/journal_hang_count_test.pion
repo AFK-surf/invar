@@ -88,3 +88,33 @@ test "hang count: both APIs replace and clear one listener without changing the 
   set_work_clock(None)
   t.dispose()
 }
+
+///|
+test "hang report: a wait the host kept until asked is among the parts of the piece it was in" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let now = signals::ref_new(100.0)
+  let mut waited = 0.0
+  set_work_clock(Some(fn() { now.v }))
+  hostapi::work_untold_by(Some(fn() {
+    let ms = waited
+    waited = 0.0
+    hostapi::work_took("gl_sync shader_run not begun", ms / 4.0)
+    hostapi::work_took("gl_sync shader_run", ms * 3.0 / 4.0)
+  }))
+  on_app_change(fn(_, _) {
+    now.v += 80.0
+    waited = 80.0
+  })
+  let told : Array[Hang] = []
+  hangs_told(Some(fn(h) { told.push(h) }))
+  t.app_state(true, false)
+  hostapi::work_untold_by(None)
+  hang_count_assert(told.length() == 1, "one hang")
+  let said = told[0].said()
+  hang_count_assert(said.contains("gl_sync shader_run 60ms") && said.contains("gl_sync shader_run not begun 20ms"), "the wait named: \{said}")
+  let json = told[0].json().stringify()
+  hang_count_assert(json.contains("\"gl_sync shader_run\"") && json.contains("\"gl_sync shader_run not begun\""), "in what an app sends: \{json}")
+  hang_count_assert(frame_note_name("gl_sync shader_run") == "gl_sync", "a summary says the kind of part alone")
+  set_work_clock(None)
+  t.dispose()
+}

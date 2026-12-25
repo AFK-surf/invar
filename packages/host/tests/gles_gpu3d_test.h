@@ -73,6 +73,22 @@ static void pause3(EGLDisplay dpy) {
   REQUIRE3(gl3d_n_pending == 1);
 }
 
+static int layer_write_pass3(void) {
+  pass3(LAYER_ID, BANDS3, 0);
+  return 1;
+}
+
+// (its color drawn, its mip chain then refused)
+static int layer_write_pass_refused3(void) {
+  Wire3 b = {0};
+  INTS3(&b, 1,0,0,0,0,0,0x3f800000,0,0,SIDE3,SIDE3,1);
+  INTS3(&b, HALF3,1,1,0,0,3,0,1,0,0,0,0,0,4,4);
+  sim_gl_err = GL_OUT_OF_MEMORY;
+  int ok = mb_host_gpu3d_pass_run(LAYER_ID, SIDE3, SIDE3, MB_GPU3D_TARGET_FLOAT16 | MB_GPU3D_TARGET_MIPMAPS, b.bytes, b.n);
+  REQUIRE3(sim_gl_err == GL_NO_ERROR);
+  return ok;
+}
+
 static int test_gpu3d(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx, const EGLint *attrs) {
   fb_w = fb_h = cur_w = cur_h = SIDE3;
   cur_scale = 1;
@@ -157,6 +173,12 @@ static int test_gpu3d(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx, const EGLin
   REQUIRE3(gl_shader_run(1,3,SIDE3,SIDE3,NULL,0,&tid,1,0));
   REQUIRE3(!gl_layer_find(3)->top_down);
   bands3(3, 0);
+  layer_write_test("gpu3d_pass_run", layer_write_pass3, 1);
+  layer_write_test("gpu3d_pass_run, as large", layer_write_pass3, 1);
+  pass3(LAYER_ID, HALF3, 0);
+  layer_write_test("gpu3d_pass_run refused", layer_write_pass_refused3, 0);
+  gl_layer_destroy(LAYER_ID);
+  REQUIRE3(!failed);
   take3(3);
   pass3(4, COPY3, 3);
   redraw3();

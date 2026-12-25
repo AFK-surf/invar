@@ -228,6 +228,8 @@ static struct {
   char files[128];
   int has;
   int no_lig;
+  int feat_set;
+  char *feat_spec;
   int fallback;
 } faces[MB_FACES];
 
@@ -405,11 +407,16 @@ void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
   pthread_mutex_lock(&key_lock);
   faces[f].no_lig = 0;
-  int had = faces[f].has || faces[f].fallback;
+  int had_feats = faces[f].feat_set;
+  faces[f].feat_set = 0;
+  char *old_spec = faces[f].feat_spec;
+  faces[f].feat_spec = NULL;
+  int had = faces[f].has || had_feats || faces[f].fallback;
   faces[f].has = 0;
   faces[f].fallback = 0;
   if (had) face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
+  g_free(old_spec);
   if (had) face_changed_after();
 }
 
@@ -421,6 +428,38 @@ void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
+  face_changed_after();
+}
+
+void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spec) {
+  if (f <= 0 || f >= MB_FACES) return;
+  int next_set = declared ? 1 : 0;
+  char *next_spec = NULL;
+  if (next_set) {
+    int32_t len = spec ? Moonbit_array_length(spec) : 0;
+    if (len > 0) {
+      utf8_text u = to_utf8((const uint16_t *)spec, len);
+      if (!u.s) return;
+      next_spec = g_strndup(u.s, (gsize)u.n);
+      utf8_free(&u);
+    } else {
+      next_spec = g_strdup("");
+    }
+  }
+  pthread_mutex_lock(&key_lock);
+  int same = faces[f].feat_set == next_set &&
+             (!next_set || strcmp(faces[f].feat_spec ? faces[f].feat_spec : "", next_spec ? next_spec : "") == 0);
+  if (same) {
+    pthread_mutex_unlock(&key_lock);
+    g_free(next_spec);
+    return;
+  }
+  char *old_spec = faces[f].feat_spec;
+  faces[f].feat_set = next_set;
+  faces[f].feat_spec = next_spec;
+  face_changed_locked(f);
+  pthread_mutex_unlock(&key_lock);
+  g_free(old_spec);
   face_changed_after();
 }
 
@@ -648,8 +687,13 @@ typedef struct {
   char family[390];
   char own_family[260];
   char latin_of[128];
-  int no_lig, fg;
+  int no_lig, fg, feat_set;
+  char *feat_spec;
 } face_pick;
+static void face_pick_clear(face_pick *p) {
+  g_free(p->feat_spec);
+  p->feat_spec = NULL;
+}
 static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
@@ -663,7 +707,51 @@ static void pick_face(int style, face_pick *p) {
   p->latin_of[0] = 0;
   if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
   p->no_lig = face > 0 && faces[face].no_lig;
+  p->feat_set = face > 0 && faces[face].feat_set;
+  p->feat_spec = p->feat_set && faces[face].feat_spec ? g_strdup(faces[face].feat_spec) : NULL;
   p->fg = face_gen[face];
+}
+
+typedef struct {
+  char tag[5];
+  int val;
+} ot_feat_kv;
+
+static void ot_feat_upsert(GArray *arr, const char *tag, int val) {
+  for (guint i = 0; i < arr->len; i++) {
+    ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
+    if (memcmp(kv->tag, tag, 4) == 0) {
+      kv->val = val;
+      return;
+    }
+  }
+  ot_feat_kv next;
+  memcpy(next.tag, tag, 4);
+  next.tag[4] = 0;
+  next.val = val;
+  g_array_append_val(arr, next);
+}
+
+static void ot_feat_parse_csv(GArray *arr, const char *spec) {
+  if (!spec || !spec[0]) return;
+  const char *p = spec;
+  while (*p) {
+    const char *comma = strchr(p, ',');
+    size_t len = comma ? (size_t)(comma - p) : strlen(p);
+    if (len > 5 && p[4] == '=') {
+      char num[32];
+      size_t nlen = len - 5;
+      if (nlen > 0 && nlen < sizeof(num)) {
+        memcpy(num, p + 5, nlen);
+        num[nlen] = 0;
+        char *end = NULL;
+        long v = strtol(num, &end, 10);
+        if (end && *end == 0) ot_feat_upsert(arr, p, (int)v);
+      }
+    }
+    if (!comma) break;
+    p = comma + 1;
+  }
 }
 
 static PangoFontDescription *desc_with(const char *family, double size, int weight, int style) {
@@ -679,12 +767,13 @@ static PangoFontDescription *desc_with(const char *family, double size, int weig
 static PangoFontDescription *desc_for(double size, int weight, int style) {
   face_pick p;
   pick_face(style, &p);
-  return desc_with(p.own_family, size, weight, style);
+  PangoFontDescription *d = desc_with(p.own_family, size, weight, style);
+  face_pick_clear(&p);
+  return d;
 }
 
-// style & 8: no ligatures (words with letter spacing, each cluster spaced on its own); style & 32: digits all one
-// width (style.pion style_tabular); style & 64: a CJK face's marks narrow among Latin letters (style_proportional);
-// style & 128: fractions set diagonally (hostapi style_diagonal_fractions)
+// Priority (low -> high): declared slot features (no host default on Linux) -> explicit face_set_ligatures(false) ->
+// run-level style flags (style & 8: liga=0,clig=0; style & 32: tnum=1; style & 64: pwid=1; style & 128: frac=1).
 // (in context `pc`, the face `fp`: any thread's)
 static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const char *s, int n, double size, int weight,
                                 int style) {
@@ -693,18 +782,34 @@ static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const cha
   pango_layout_set_font_description(l, d);
   pango_font_description_free(d);
   int no_lig = fp->no_lig;
-  if ((style & (8 | 32 | 64 | 128)) || no_lig) {
-    PangoAttrList *a = pango_attr_list_new();
-    char f[64] = "";
-    if (no_lig) strcat(f, "calt=0,liga=0,clig=0,");
-    else if (style & 8) strcat(f, "liga=0,clig=0,");
-    if (style & 32) strcat(f, "tnum=1,");
-    if (style & 64) strcat(f, "pwid=1,");
-    if (style & 128) strcat(f, "frac=1,");
-    f[strlen(f) - 1] = 0;
-    pango_attr_list_insert(a, pango_attr_font_features_new(f));
-    pango_layout_set_attributes(l, a);
-    pango_attr_list_unref(a);
+  if ((style & (8 | 32 | 64 | 128)) || no_lig || (fp->feat_set && fp->feat_spec && fp->feat_spec[0])) {
+    GArray *arr = g_array_new(FALSE, FALSE, sizeof(ot_feat_kv));
+    if (fp->feat_set) ot_feat_parse_csv(arr, fp->feat_spec);
+    if (no_lig) {
+      ot_feat_upsert(arr, "calt", 0);
+      ot_feat_upsert(arr, "liga", 0);
+      ot_feat_upsert(arr, "clig", 0);
+    } else if (style & 8) {
+      ot_feat_upsert(arr, "liga", 0);
+      ot_feat_upsert(arr, "clig", 0);
+    }
+    if (style & 32) ot_feat_upsert(arr, "tnum", 1);
+    if (style & 64) ot_feat_upsert(arr, "pwid", 1);
+    if (style & 128) ot_feat_upsert(arr, "frac", 1);
+    if (arr->len > 0) {
+      GString *gs = g_string_new(NULL);
+      for (guint i = 0; i < arr->len; i++) {
+        ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
+        if (i > 0) g_string_append_c(gs, ',');
+        g_string_append_printf(gs, "%s=%d", kv->tag, kv->val);
+      }
+      PangoAttrList *a = pango_attr_list_new();
+      pango_attr_list_insert(a, pango_attr_font_features_new(gs->str));
+      pango_layout_set_attributes(l, a);
+      pango_attr_list_unref(a);
+      g_string_free(gs, TRUE);
+    }
+    g_array_free(arr, TRUE);
   }
   pango_layout_set_text(l, s, n);
   return l;
@@ -714,7 +819,9 @@ static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const cha
 static PangoLayout *make_layout(const char *s, int n, double size, int weight, int style) {
   face_pick p;
   pick_face(style, &p);
-  return layout_with(ctx, &p, s, n, size, weight, style);
+  PangoLayout *l = layout_with(ctx, &p, s, n, size, weight, style);
+  face_pick_clear(&p);
+  return l;
 }
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
@@ -1130,6 +1237,7 @@ int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_
   int32_t k = shape_clusters(&main_ctx, ctx, &fp, &t, size, weight, style)
                   ? clusters_out(&main_ctx, &t, s, len, size, weight, style, fp.fg, out, cap)
                   : 0;
+  face_pick_clear(&fp);
   utf8_free(&t);
   return k;
 }
@@ -1593,7 +1701,10 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
   if (!holds) return -1;
   const uint16_t *s = (const uint16_t *)text;
   utf8_text t = to_utf8(s, len);
-  if (!t.s) return -1;
+  if (!t.s) {
+    face_pick_clear(&fp);
+    return -1;
+  }
   // (Pango and fontconfig asked under fc_lock read, key_lock not held: the context made anew where the faces changed
   // since this thread last shaped, so a face given or the words' family set is shaped in as the frames' thread does)
   pthread_rwlock_rdlock(&fc_lock);
@@ -1623,6 +1734,7 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
     c->guard = NULL;
   }
   utf8_free(&t);
+  face_pick_clear(&fp);
   if (k < 0 || c->aborted) {
     c->aborted = 0;
     return -1;
@@ -1654,7 +1766,10 @@ int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int3
   if (!holds) return -1;
   const uint16_t *s = (const uint16_t *)text;
   utf8_text t = to_utf8(s, len);
-  if (!t.s) return -1;
+  if (!t.s) {
+    face_pick_clear(&fp);
+    return -1;
+  }
   // (Pango and fontconfig asked under fc_lock read, key_lock not held: the context made anew where the faces changed
   // since this thread last shaped, so a face given or the words' family set is shaped in as the frames' thread does)
   pthread_rwlock_rdlock(&fc_lock);
@@ -1693,6 +1808,7 @@ int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int3
     pos = end;
   }
   utf8_free(&t);
+  face_pick_clear(&fp);
   return shaped && pos == len && guard_holds(&g) ? k : -1;
 }
 

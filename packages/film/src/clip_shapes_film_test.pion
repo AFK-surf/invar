@@ -333,13 +333,17 @@ test "a rounded clip cut by a square one with a rounded rect cut out of it cuts 
 ///|
 /// A box rounded by 12 at fractional points (20.3, 15.6, 120.45 x 60.35) that clips round and holds a fill, or (not
 /// `as_clip`) a ground of that shape, in a box that clips square well round it.
-fn cs_edge_tree(as_clip : Bool) -> (view::View) -> Unit {
+fn cs_edge_tree(as_clip : Bool, off~ : Double = 0.0) -> (view::View) -> Unit {
   fn(root : view::View) {
     root.ground(cs_page)
     root.box(fn(view : view::View) {
       view.over_xy(4.0, 4.0).width(170.0).height(90.0).clips(true)
       view.box(fn(b : view::View) {
         b.over_xy(16.3, 11.6).width(120.45).height(60.35).radius(12.0)
+        // (drawn a little bigger by a look: its edges off the pixels it is set on at rest, ui's edge_set.pion)
+        if off != 0.0 {
+          b.scale(1.0 + off) |> ignore
+        }
         if as_clip {
           b.clips(true)
           b.box(fn(fill : view::View) { fill.fill().ground(cs_fill) |> ignore }) |> ignore
@@ -351,41 +355,61 @@ fn cs_edge_tree(as_clip : Bool) -> (view::View) -> Unit {
   }
 }
 
-test "a rounded clip's straight edges at fractional points keep their covered fringe outside them" {
+test "a rounded clip's straight edges at fractional points: whole pixels at rest, their covered fringe kept outside them as a look draws it bigger" {
   if !is_supported() {
     return
   }
+  let page = ((cs_page >> 24) & 0xFFL).to_int()
+  let fill = ((cs_fill >> 24) & 0xFFL).to_int()
   for sc in [2.0, 3.0] {
-    let ground = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(false))
-    let clip = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(true))
-    let pw = (180.0 * sc).to_int()
-    let ph = (100.0 * sc).to_int()
-    let page = ((cs_page >> 24) & 0xFFL).to_int()
-    // (a pixel whose middle is past the box's straight edge that its ground covers in part: the clip there covers it in
-    // part too, not cut hard at its rect, which would leave the page)
-    let mut fringe = 0
-    let mut cut = 0
-    for py in 0..<ph {
-      for px in 0..<pw {
-        let x = (px.to_double() + 0.5) / sc
-        let y = (py.to_double() + 0.5) / sc
-        let along_y = y > 15.6 + 14.0 && y < 15.6 + 60.35 - 14.0
-        let along_x = x > 20.3 + 14.0 && x < 20.3 + 120.45 - 14.0
-        let past = (along_y && (x < 20.3 || x > 140.75)) || (along_x && (y < 15.6 || y > 75.95))
-        if !past {
-          continue
-        }
-        let i = (py * pw + px) * 4
-        if ground[i].to_int() != page {
-          fringe += 1
-          if clip[i].to_int() == page {
-            cut += 1
+    for off in [0.0, 0.0037] {
+      let ground = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(false, off=off))
+      let clip = cs_picture("", 180.0, 100.0, sc, cs_edge_tree(true, off=off))
+      let pw = (180.0 * sc).to_int()
+      let ph = (100.0 * sc).to_int()
+      // (a pixel along a straight edge its ground covers less than half of: the clip there covers it in part too, not
+      // cut hard at its rect, which would leave the page)
+      let mut fringe = 0
+      let mut cut = 0
+      for py in 0..<ph {
+        for px in 0..<pw {
+          let x = (px.to_double() + 0.5) / sc
+          let y = (py.to_double() + 0.5) / sc
+          let along_y = y > 15.6 + 14.0 && y < 15.6 + 60.35 - 14.0
+          let along_x = x > 20.3 + 14.0 && x < 20.3 + 120.45 - 14.0
+          if !along_x && !along_y {
+            continue
+          }
+          let i = (py * pw + px) * 4
+          let v = ground[i].to_int()
+          if v != page && (v - page).abs() * 2 < (fill - page).abs() {
+            fringe += 1
+            if clip[i].to_int() == page {
+              cut += 1
+            }
           }
         }
       }
+      if off == 0.0 {
+        cs_check(fringe == 0, "at \{sc}x at rest its ground covers \{fringe} pixels in part along its straight edges")
+        // (one step of a channel is how a GPU rounds a corner's blend)
+        let mut apart = 0
+        let mut most = 0
+        for i in 0..<(pw * ph * 4) {
+          let d = (ground[i].to_int() - clip[i].to_int()).abs()
+          if d > most {
+            most = d
+          }
+          if d > 1 {
+            apart += 1
+          }
+        }
+        cs_check(apart == 0, "at \{sc}x at rest its clip cuts what fills it otherwise than its ground: \{apart} channel values, \{most} at most")
+      } else {
+        cs_check(fringe > 0, "at \{sc}x drawn bigger its ground covers pixels past its edges")
+      }
+      cs_check(cut == 0, "at \{sc}x a rounded clip's edge cut hard: \{cut} of \{fringe} of its fringe's pixels the page's")
     }
-    cs_check(fringe > 0, "at \{sc}x its ground covers pixels past its edges")
-    cs_check(cut == 0, "at \{sc}x a rounded clip's edge cut hard: \{cut} of \{fringe} of its fringe's pixels the page's")
   }
 }
 

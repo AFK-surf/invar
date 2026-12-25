@@ -21,12 +21,16 @@ pub struct NodeWay {
   priv mut prev_path : Option[view::HeadPath]
   // (the measures of nodes it drives (NodeWay::drives), each with its own number to let go by: none till one is said)
   priv mut targets : Option[Array[(Int, view::View, view::WayAxis)]]
+  // (the paths it goes and went on, each going on from the one before, for what it puts by a function (NodeWay::drives'
+  // `place`, view::WayPlaced): kept only once one is said)
+  priv path : Array[view::HeadPath]
+  priv mut places : Bool
 }
 
 ///|
 /// At `v`, still.
 pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None, prev_path: Option::None, targets: Option::None }
+  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
 }
 
 ///|
@@ -68,8 +72,40 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
 /// measure (View::note_way_turn) with the paths it was on before and after, for sizes_steady to tell its speed crest
 /// across the turn from a spike; forgotten as it goes otherwise (put, set off anew, a way that cannot turn) and as
 /// `n` is let go.
-pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis) -> Unit {
+///
+/// `place`: where its value puts that measure, in points, where that is not its value itself (an angle a node goes round
+/// by: `fn(a) { x + r * a.cos() }`), said once as the node is made; said again, the newer is kept. sizes_steady then lets
+/// a stop or a spike of that measure pass where every frame went as far as the way put through `place` did, a pixel's
+/// rounding aside. `marks_turn` is not needed for it, turning back or not. It is asked only as such a fault is about to be
+/// said, so it reads what it needs as it is then: no more than the binding that draws the node reads.
+/// What the node holds is judged by what is left of its going as the node's is taken out: a stop, a step or a shake of its
+/// own is said, a smooth way of its own is not, but for one so fast from rest that it holds what it moves all but still on
+/// the screen in one frame: that is as a stop seen.
+/// It is said all the same where `place` has a kink or a jump (a clamp run into); where anything else moved the node
+/// itself in those frames (its holder's own way, a layout, a scale of it); where the way was put, started again, given a
+/// speed of its own or set on other than a spring with no delay since the first of them; or as a shake: turned back again
+/// soon, but for once by the way and once by the bend of `place`. A `Translate*` tells of all the node holds, an `Own*` of it alone.
+///
+/// `place_at`: the same, asked of the value and of the moment it is wanted at, for what other ways move too (read them
+/// `value_at` it). The moment is the tree's own clock, that of `View::cause_at` and of what a frame is drawn at, in ms,
+/// never counted from 0 as the way sets out: a frame is asked of at the moment it was drawn for, whatever the display's
+/// rate and whichever frames were missed. It is for a node that carries what its library knows nothing of (a page sliding
+/// with whatever an app put on it) and for what moves in one: it tells nothing alone. A stop or a spike is let pass by it
+/// only where two or more nodes, from the one judged out, are said to be put so, each went as far as all said from it out
+/// did, and the one judged did nothing more, a pixel's rounding aside: two springs one against the other make a turn on the
+/// screen neither makes itself. Where anything there moves that is not said, or goes otherwise than said, all is judged as
+/// if it were not said. Two ways said of one node are not added up (nothing passes by them): what grows about its middle in
+/// what is carried says its own `OwnLeft` on a node inside. A way says either `place` or `place_at` of a measure, never both.
+pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis, place? : (Double) -> Double, place_at? : (Double, Double) -> Double) -> Unit {
+  debug_assert(place is Option::None || place_at is Option::None, "drives: place or place_at, not both")
   guard n.alive() else { return }
+  if place_at is Some(place) {
+    self.places = true
+    n.note_way_placed(axis, way_id=self.way.id, place~, whole=true, path=self.path)
+  } else if place is Some(place) {
+    self.places = true
+    n.note_way_placed(axis, way_id=self.way.id, place=fn(v, _t) { place(v) }, whole=false, path=self.path)
+  }
   let ts = match self.targets {
     Some(ts) => ts
     Option::None => {
@@ -123,6 +159,39 @@ fn NodeWay::clear_target_turns(self : NodeWay) -> Unit {
 }
 
 ///|
+/// (on a path of its own from now on: what went before tells nothing of it)
+fn NodeWay::path_cut(self : NodeWay) -> Unit {
+  if !self.path.is_empty() {
+    self.path.clear()
+  }
+}
+
+///|
+/// How many paths a way keeps: more than turns come in the five frames judged.
+let node_way_paths_most : Int = 8
+
+///|
+/// (on the path it was just told, from where the last had it and as fast)
+fn NodeWay::path_on(self : NodeWay) -> Unit {
+  guard self.way.head_path() is Some(next) else {
+    self.path_cut()
+    return
+  }
+  let n = self.path.length()
+  if n > 0 && self.path[n - 1].start >= next.start {
+    if self.path[n - 1].start > next.start {
+      self.path_cut()
+    } else {
+      // (told twice at one moment: the first went nowhere)
+      self.path.pop() |> ignore
+    }
+  } else if n >= node_way_paths_most {
+    self.path.remove(0) |> ignore
+  }
+  self.path.push(next)
+}
+
+///|
 /// Cancel any pending end moment without changing the way's value.
 pub fn NodeWay::stop(self : NodeWay) -> Unit {
   match self.due {
@@ -162,11 +231,12 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   }
   let at = n.cause_at()
   // (a C1 spring's own turn: opted in, no speed given, no delay, motion not reduced)
-  let turns = marks_turn &&
+  let goes_on = (marks_turn || self.places) &&
   (match (velocity, spec) {
     (Option::None, Spec::Spring(_, _, _, delay)) => delay <= 0.0 && !n.is_motion_reduced() && !signals::untracked(ui::reduced_motion)
     _ => false
   })
+  let turns = marks_turn && goes_on
   let going = turns && self.way.goes_at(at)
   let reversed = going &&
   {
@@ -177,6 +247,9 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   let before = if going { self.way.head_path() } else { Option::None }
   self.stop()
   self.way.go(to, spec, at=at, velocity?=velocity, reduced_fade_ms?=reduced_fade_ms, loc=loc)
+  if self.places {
+    if goes_on { self.path_on() } else { self.path_cut() }
+  }
   if reversed {
     n.note_way_reversed(at)
   }
@@ -224,6 +297,7 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 
 pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, loc~ : String = "") -> Unit {
   self.stop()
+  self.path_cut()
   if self.prev_path is Some(_) || self.targets is Some(_) {
     self.turns_cleared()
   }
@@ -249,6 +323,7 @@ pub fn NodeWay::go_from(self : NodeWay, n : view::View, from : Double, to : Doub
 
 pub fn NodeWay::put(self : NodeWay, v : Double, loc~ : String = "") -> Unit {
   self.stop()
+  self.path_cut()
   if self.prev_path is Some(_) || self.targets is Some(_) {
     self.turns_cleared()
   }

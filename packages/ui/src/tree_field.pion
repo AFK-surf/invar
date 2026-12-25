@@ -36,6 +36,7 @@ struct FieldPaintCache {
   pad_y : Double
   font_size : Double
   weight : Int
+  spacing : Double
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -67,6 +68,7 @@ struct TreeField {
   font_size : () -> Double
   weight : () -> Int
   line : () -> Double
+  tracking : () -> Double
   max_lines : () -> Int
   hint : () -> String
   shorter : Array[String]
@@ -102,6 +104,7 @@ struct TreeField {
   mut measured_font_size : Double
   mut measured_weight : Int
   mut measured_line : Double
+  mut measured_tracking : Double
   mut measured_max_lines : Int
 }
 
@@ -305,9 +308,13 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). `read_only` /
 /// `read_only_by`: keeps the field focusable, scrollable, selectable, and copyable while blocking edits, IME, paste,
 /// cut, undo/redo, Enter, and `Action::SetText` (`read_only_by` takes precedence over `read_only` when provided).
+/// `tracking`: letter spacing in points, as a node's words' (view::Spacing::Points: added to each letter, half before it
+/// and half after, not made bigger with the system's size of words; below 0 closer), of its words, a secret's dots, its
+/// placeholder and what is composed alike (default 0; a value that is no number is 0). `tracking_by`: its letter spacing
+/// as it is now, followed (in place of `tracking`).
 /// `caret_width`: insertion caret thickness in points (default `2.0`; non-finite or `<= 0` falls back to `2.0`).
 /// The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -348,6 +355,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let line_fn = match line_by {
     Some(f) => f
     Option::None => fn() { line }
+  }
+  let tracking = field_spacing(tracking.unwrap_or(0.0))
+  let tracking_fn = match tracking_by {
+    Some(f) => fn() { field_spacing(f()) }
+    Option::None => fn() { tracking }
   }
   // (what it says it is while empty as said once, or followed as it changes (`placeholder_by`: in the words as they
   // are now), its node and its editor kept
@@ -391,6 +403,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       }
     })
     st.tree_node = Some(id)
+    st.tree_in = Some(f.tree)
     st.color = color
     st.ph_color = placeholder_color
     match (placeholder_by, shown_hint) {
@@ -416,7 +429,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     let mut enter_sends_auto = false
     match enter_sends {
       Some(sends) => st.enter_sends = sends
-      Option::None if ime_action != 0 || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
+      Option::None if hostapi::ime_action_own_key(ime_action) || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
       Option::None => {
         enter_sends_auto = true
         st.enter_sends = signals::untracked(fn() { enter_sends_by(most(), ime_action) })
@@ -458,6 +471,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       font_size: size,
       weight: weight_fn,
       line: line_fn,
+      tracking: tracking_fn,
       max_lines: most,
       hint: hint,
       shorter: shorter,
@@ -489,10 +503,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       enter_sends_auto: enter_sends_auto,
       off: disabled,
       ro: ro,
-      has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || max_lines_by is Some(_),
+      has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || tracking_by is Some(_) || max_lines_by is Some(_),
       measured_font_size: font_size,
       measured_weight: weight,
       measured_line: line,
+      measured_tracking: tracking,
       measured_max_lines: max_lines,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
@@ -551,10 +566,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         entry.measured_rev = entry.measured_rev + 1
-        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
+        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim, tracking=tracking_fn())
         entry.measured_font_size = laid.font_size
         entry.measured_weight = laid.weight
         entry.measured_line = laid.line
+        entry.measured_tracking = laid.tracking
         entry.measured_max_lines = laid.max_lines
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
@@ -572,6 +588,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
             min_lines: laid.min_lines,
             max_lines: laid.max_lines,
             trim: laid.trim,
+            tracking: laid.tracking,
           },
           spans,
           st.sets_shown(),
@@ -719,7 +736,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     if st.focus_asked {
       st.focus_asked = false
       clear_pending_focus_field(st)
-      in_tree_window(f.tree, fn() { tree_field_focus(id) })
+      focus_ask(f.tree, id, fn() { tree_field_focus(id) })
     }
   })
 }
@@ -729,42 +746,27 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
 /// window's tree holds it, at once; where an old view's editor drawn now holds it (a composer an old view hosted in a
 /// page made as nodes draws), at once too, as Ctx::focus_field gives it, not as that old view is next built (which may
 /// be never: nothing it reads changed); else as one comes to hold it (words begun over a picture, a note opened: its
-/// node made as what says so changes).
+/// node made as what says so changes). While its window is being built or windows are being switched, once the window is
+/// ready: the last asked for in it is given. In the window the field is of, whichever is in place, whose own focus stays.
 pub fn Field::focus(self : Field) -> Unit {
-  match self.st.tree_node {
-    Some(id) =>
-    match tree_fields.get(id) {
-      Some(tf) if physical_equal(tf.st, self.st) => {
-        if tf.is_disabled() {
-          tf.st.focus_asked = false
-          clear_pending_focus_field(tf.st)
-          return
-        }
-        let in_current = match view_app.v {
-          Some(t) => physical_equal(tf.view.tree, t)
-          Option::None => false
-        }
-        if in_current {
-          tree_field_focus(id)
-          if tf.st.focus_asked && no_modal_blocks_pending_focus() {
-            g().focus_moved(0)
-            pending_focus_field.v = Some(self.st)
-          }
-        } else {
-          tf.view.tree.focus_to(Some(id))
-          self.st.focus_asked = true
-        }
-      }
-      // Mounted in another window's tree: do not move this window's focus or arm pending focus.
-      _ => ()
+  let pending = fn() {
+    if no_modal_blocks_pending_focus() {
+      g().focus_moved(0)
+      pending_focus_field.v = Some(self.st)
     }
-    Option::None => {
+  }
+  match (self.st.tree_node, self.st.tree_in) {
+    (Some(id), Some(tree)) =>
+    focus_ask(tree, id, fn() {
+      tree_field_focus(id)
+      if self.st.focus_asked { pending() }
+    })
+    _ => {
       self.st.focus_asked = true
-      if no_modal_blocks_pending_focus() {
-        g().focus_moved(0)
-        pending_focus_field.v = Some(self.st)
-      }
-      g().focus_field(self)
+      focus_ask_unheld(fn() {
+        pending()
+        g().focus_field(self)
+      })
     }
   }
 }
@@ -772,26 +774,21 @@ pub fn Field::focus(self : Field) -> Unit {
 ///|
 /// The keyboard's focus let go of where field `self` has it (what was written in it done with): no field takes keys,
 /// the keyboard goes, none gives it back (Ctx::blur); a focus asked for it and not given yet, asked no more. Where the
-/// focus is elsewhere, it stays.
+/// focus is elsewhere, or asked for elsewhere, it stays so. In the window the field is of, as Field::focus.
 pub fn Field::let_go(self : Field) -> Unit {
   self.st.focus_asked = false
   clear_pending_focus_field(self.st)
-  let c = g()
-  let id = match self.st.tree_node {
-    Some(n) =>
-    match tree_fields.get(n) {
-      Some(tf) if physical_equal(tf.st, self.st) => {
-        tree_field_ask_drop(n)
-        if modal_forget_editor(n) { tf.redraw() }
-        tree_said_of.get(n).unwrap_or(0)
-      }
-      Some(_) => 0
-      Option::None => self.st.built_id
-    }
-    Option::None => self.st.built_id
+  let blur = fn(said : Int) {
+    if said != 0 && g().focus == said { g().blur() }
   }
-  if id != 0 && c.focus == id {
-    c.blur()
+  match (self.st.tree_node, self.st.tree_in) {
+    (Some(n), Some(tree)) =>
+    focus_let_go(tree, Some(n), fn() {
+      tree_field_ask_drop(n)
+      if modal_forget_editor(n) && tree_fields.get(n) is Some(tf) { tf.redraw() }
+      blur(tree_said_of.get(n).unwrap_or(0))
+    })
+    _ => blur(self.st.built_id)
   }
 }
 
@@ -1287,6 +1284,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
       }
       if tf.st.tree_node == Some(id) {
         tf.st.tree_node = Option::None
+        tf.st.tree_in = Option::None
         // (a point its caret was to be put at as it is laid out (Field::pick_at): not kept for where it is next held)
         tf.st.pick_wait = Option::None
         clear_pending_focus_field(tf.st)
@@ -2013,6 +2011,13 @@ fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
     Option::None => ()
   }
   desk.pasting = Some((said, r))
+  pasting_waits.v = true
+}
+
+///|
+/// Whether the window in place holds a clipboard read not answered yet.
+fn desk_pasting_waits() -> Bool {
+  desk.pasting is Some(_) || !desk.stale_pasting.is_empty()
 }
 
 ///|
@@ -2060,8 +2065,29 @@ fn tree_fields_pasting(now : Double) -> Unit {
     }
   }
   check_here()
+  // (the windows beside it only where one may wait: each is put in place to be asked, all its state, and this is every
+  // frame's)
+  if !pasting_waits.v {
+    return
+  }
   let cur_wid = current_window_id()
-  for_each_built_beside_window(cur_wid, fn(_wid) { check_here() })
+  if cur_wid != 0 {
+    // (the first window is not asked from here: whether any waits stays unknown)
+    for_each_built_beside_window(cur_wid, fn(_wid) { check_here() })
+    return
+  }
+  // (said again by what still waits, what is asked for meanwhile, and a window whose tree is not made yet, which is
+  // not asked)
+  pasting_waits.v = false
+  for_each_built_beside_window(cur_wid, fn(_wid) {
+    check_here()
+    if desk_pasting_waits() {
+      pasting_waits.v = true
+    }
+  })
+  if desk_pasting_waits() || collections::arr_iter(windows_all_beside_ids()).any(fn(wid) { window_trees.get(wid) is Option::None }) {
+    pasting_waits.v = true
+  }
 }
 
 ///|
@@ -2121,6 +2147,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     pad_b: z.pad_y,
     font_size: z.font_size,
     weight: weight,
+    spacing: (tf.tracking)(),
     line_h: z.line,
     wrap: z.wrap,
     trim: tf.trim,
@@ -2250,6 +2277,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let weight = (tf.weight)()
+  let spacing = (tf.tracking)()
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
   let is_empty = st.text == ""
@@ -2269,6 +2297,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       c.h == h &&
       c.font_size == font_size &&
       c.weight == weight &&
+      c.spacing == spacing &&
       c.line_h == line_h &&
       c.wrap == wrap &&
       c.trim == tf.trim &&
@@ -2379,6 +2408,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     pad_b: 0.0,
     font_size: font_size,
     weight: weight,
+    spacing: spacing,
     line_h: line_h,
     wrap: wrap,
     trim: tf.trim,
@@ -2403,10 +2433,10 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   let runs0 = if keep_runs { text_runs.runs.length() } else { 0 }
   let was_kept = glyphs_kept.v
   let kept = if cache_eligible { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
-  let short_before = text_cache.short
+  let short_before = paint_faults.v.short
   if cache_eligible {
     glyphs_kept.v = Some(kept)
-    text_cache.short = false
+    paint_faults.v.short = false
   }
   push_unclipped()
   // (its bar, where its words scroll in it, found where it is drawn as an old view's field's is (Ctx::bar_at): kept for
@@ -2429,9 +2459,9 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     sets=Some(sets),
   )
   pop_clip()
-  let dropped_glyph = if cache_eligible { text_cache.short } else { false }
+  let dropped_glyph = if cache_eligible { paint_faults.v.short } else { false }
   if cache_eligible {
-    text_cache.short = short_before || dropped_glyph
+    paint_faults.v.short = short_before || dropped_glyph
     glyphs_kept.v = was_kept
   }
   let body_end = if dr.tops.length() > tops0 { dr.tops[tops0].0 } else { self.ninst }
@@ -2480,6 +2510,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       pad_y: fb.pad_t,
       font_size: fb.font_size,
       weight: fb.weight,
+      spacing: fb.spacing,
       line_h: fb.line_h,
       wrap: fb.wrap,
       trim: fb.trim,

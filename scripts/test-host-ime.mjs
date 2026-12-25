@@ -32,6 +32,7 @@ class FakeTarget {
     if (!this.listenerOpts.has(type)) this.listenerOpts.set(type, []);
     this.listeners.get(type).push(fn);
     this.listenerOpts.get(type).push(opts);
+    opts?.signal?.addEventListener("abort", () => this.removeEventListener(type, fn));
   }
   removeEventListener(type, fn) {
     const l = this.listeners.get(type) || [];
@@ -123,12 +124,19 @@ class FakeElement extends FakeTarget {
     const i = this.children.indexOf(c);
     if (i >= 0) this.children.splice(i, 1);
     c.parentNode = null;
+    if (this.ownerDocument?.activeElement === c) this.ownerDocument.activeElement = this.ownerDocument.body;
     return c;
   }
   get nextSibling() {
     if (!this.parentNode) return null;
     const s = this.parentNode.children;
     return s[s.indexOf(this) + 1] || null;
+  }
+  cloneNode() {
+    const c = new FakeElement(this.tagName.toLowerCase(), this.ownerDocument);
+    for (const [k, v] of this.attrs) c.attrs.set(k, v);
+    Object.assign(c.style, this.style);
+    return Object.assign(c, { id: this.id, type: this.type, tabIndex: this.tabIndex, value: this.value });
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
@@ -206,7 +214,7 @@ Object.assign(win, {
   queueMicrotask,
   matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop, addListener: noop }),
   getComputedStyle: () => ({ backgroundColor: "", getPropertyValue: () => "" }),
-  URL, URLSearchParams, TextEncoder, TextDecoder, Promise, Map, Set, WeakMap, Math, Date, JSON, Array, Uint8Array,
+  AbortController, URL, URLSearchParams, TextEncoder, TextDecoder, Promise, Map, Set, WeakMap, Math, Date, JSON, Array, Uint8Array,
   Float32Array, Float64Array, Int32Array, Uint32Array, Uint16Array, Int16Array, Uint8ClampedArray, ArrayBuffer,
   DataView, Error, TypeError, Object, String, Number, Boolean, Symbol, Proxy, Reflect, console,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -1120,4 +1128,382 @@ function bubble(type, el, init = {}) {
   }
 }
 
-console.log("test-host-ime: OK (16 cases)");
+// ---- the clipboard's HTML in a paste (H.imeAction's 8, a document that takes it: @hostapi.ime_action_rich) ----
+{
+  const V = [1000 + 118, 8];
+  const data = (o, files = []) => ({ files, getData: (t) => o[t] || "" });
+  const both = { "text/plain": "w", "text/html": "<meta charset='utf-8'><b onclick=\"x()\">w</b>" };
+  // what the app reads as the key comes, as a document does (none: an app that does not read)
+  let reads = true, id = 0;
+  H.onAskKey = (code) => { if (code === V[0] && reads) id = H.clipRead(); };
+  const paste = (clip, files) => {
+    told.length = keys.length = id = 0;
+    const e = ta.dispatch("paste", { clipboardData: data(clip, files) });
+    assert.ok(e.defaultPrevented, "a paste is the app's");
+    return { told: told.filter((t) => t[0] === 0).map((t) => t[1]), keys: keys.filter((k) => k[0] === V[0]) };
+  };
+  const got = async () => {
+    for (let i = 0; i < 20 && H.clipState(id) !== 1; i++) await new Promise((r) => setImmediate(r));
+    const r = [H.clipText(id), H.clipHtml(id), H.clipFiles(id)];
+    H.clipEnd(id);
+    return r;
+  };
+  H.imeAction(0);
+  H.setIme(true, 10, 10, 2, 20, "", 0, 0);
+  ta.focus();
+  // an ordinary field: its words at once, as ever; nothing for HTML alone
+  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field's words at once");
+  assert.deepEqual(paste({ "text/html": "<b>w</b>" }), { told: [], keys: [] }, "nothing of HTML alone in an ordinary field");
+
+  // a document: the same keyboard (nothing let go or focused again, no attribute of the field's changed)
+  const attrs = () => JSON.stringify(ta.attributes);
+  const was = attrs();
+  let blurred = 0;
+  ta.addEventListener("blur", () => blurred++);
+  H.imeAction(8);
+  assert.equal(attrs(), was, "a document's keyboard is a plain field's");
+  assert.equal(blurred, 0, "the field kept its focus");
+  assert.equal(doc.activeElement, ta);
+  assert.deepEqual(paste(both), { told: [], keys: [V] }, "a document's paste with HTML is the app's key");
+  assert.deepEqual(await got(), ["w", both["text/html"], 0], "read with its words, untouched");
+  assert.deepEqual(paste({ "text/html": "<b>only</b>" }), { told: [], keys: [V] }, "HTML alone too");
+  assert.deepEqual(await got(), ["", "<b>only</b>", 0]);
+  // as plain text the browser gives the words alone: at once, as ever
+  assert.deepEqual(paste({ "text/plain": "w" }), { told: ["w"], keys: [] }, "a paste as plain text is words");
+  // past what is read of the clipboard: its words
+  assert.deepEqual(paste({ "text/plain": "w", "text/html": "a".repeat((32 << 20) + 1) }), { told: ["w"], keys: [] }, "HTML too large is none");
+  // files beside it
+  const file = { name: "a.txt", type: "text/plain", size: 1, arrayBuffer: async () => new ArrayBuffer(1) };
+  assert.deepEqual(paste(both, [file]), { told: [], keys: [V] });
+  assert.deepEqual(await got(), ["w", both["text/html"], 1], "files with the HTML beside them");
+  // a document that does not read (read only) leaves nothing for the next paste to find
+  reads = false;
+  paste(both);
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["", "", 0], "a paste not read is not kept");
+  reads = true;
+
+  // the app's own menu: the browser's clipboard read, its HTML with it
+  const blob = (s) => ({ size: s.length, text: async () => s });
+  const clipItem = (o) => ({ types: Object.keys(o), getType: async (t) => { if (o[t] === null) throw new Error("no"); return blob(o[t]); } });
+  win.navigator.clipboard = { read: async () => [clipItem({ "text/plain": "m", "text/html": "<i>m</i>" })] };
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["m", "<i>m</i>", 0], "a menu's paste has the HTML");
+  win.navigator.clipboard = { read: async () => [clipItem({ "text/plain": "m", "text/html": null })] };
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["m", "", 0], "HTML refused leaves the words");
+  delete win.navigator.clipboard;
+
+  // back to an ordinary field, still no blur; to a kind with a keyboard of its own as ever
+  H.imeAction(0);
+  assert.equal(blurred, 0);
+  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field again");
+  H.imeAction(8);
+  H.imeAction(1);
+  assert.equal(ta.getAttribute("inputmode"), "search");
+  assert.equal(blurred, 1, "another keyboard is asked for");
+  H.onAskKey = undefined;
+  H.imeAction(0);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+// 17. What is composed let go by the app (@hostapi.ime_let_go, ime_field_session, a field of another kind): a new input
+//     method field takes the old one's place, and nothing the browser still says of the old one is told.
+{
+  // (the page's timers, and what the browser does of its own, run in turn as the test says time goes by)
+  const timers = [], wasTimeout = win.setTimeout, proto = FakeElement.prototype, was = { focus: proto.focus, blur: proto.blur };
+  let now = 0;
+  const later = (f, ms = 0) => timers.push({ f, at: now + ms });
+  win.setTimeout = later;
+  const pass = (ms = 1000) => {
+    for (const to = now + ms; ;) {
+      const next = timers.reduce((a, b) => (b.at <= to && (!a || b.at < a.at) ? b : a), null);
+      if (!next) { now = to; return; }
+      timers.splice(timers.indexOf(next), 1);
+      now = Math.max(now, next.at);
+      next.f();
+    }
+  };
+  const field = (id = "ime", d = doc) => {
+    const all = d.body.children.filter((el) => el.id === id);
+    assert.equal(all.length, 1, `one #${id} in the page: ${all.length}`);
+    return all[0];
+  };
+  // The composition the browser is in the middle of, and how each ends it, as seen in them: Chromium in the blur; iOS
+  // Safari some 25 ms after it, focusing the old field once more for it, a field focused before that being given no key.
+  // And one never seen, that does not say the end.
+  let browser = "chromium", at = null, deaf = 0;
+  const end = () => {
+    const { el, data } = at;
+    at = null;
+    el.dispatch("input", { isComposing: true, inputType: "deleteCompositionText", data: null });
+    el.dispatch("input", { isComposing: true, inputType: "insertFromComposition", data });
+    el.dispatch("compositionend", { data });
+    el.dispatch("input", { isComposing: false, inputType: "insertText", data });
+  };
+  proto.blur = function () {
+    const had = this.ownerDocument.activeElement === this;
+    was.blur.call(this);
+    if (!had || at?.el !== this || at.blurred) return;
+    if (browser === "chromium") return end();
+    if (browser === "silent") { at = null; return; }
+    at.blurred = true;
+    const mine = at;
+    later(() => {
+      if (at !== mine) return;
+      assert.ok(this.parentNode, "the old field still in the page for the browser to end what it composed");
+      was.focus.call(this);
+      end();
+    }, 25);
+  };
+  proto.focus = function () {
+    if (at && at.el !== this && !at.blurred) at.el.blur();
+    if (at?.blurred) deaf++;
+    was.focus.call(this);
+  };
+  const compose = (el, data) => {
+    assert.equal(el.ownerDocument.activeElement, el, "the field in use has the focus");
+    if (!at) el.dispatch("compositionstart", { data: "" });
+    at = { el, data };
+    el.value += data;
+    el.dispatch("compositionupdate", { data });
+  };
+  const choose = (data) => { const { el } = at; at = null; el.dispatch("compositionend", { data }); };
+  const chosen = (data, to) => [[1, "ma", 2, 0], [1, "", 0, 0], [0, data, 0, 0]].slice(0, to);
+  const begin = (kind = 0) => {
+    H.imeAction(kind);
+    H.setIme(true, 10, 20, 100, 24, "", 0, 0);
+    pass();
+    const el = field(kind === 4 ? "ime-pw" : "ime");
+    compose(el, "nihao");
+    told.length = 0;
+    return el;
+  };
+  const listening = (el) => [...el.listeners.values()].reduce((n, l) => n + l.length, 0);
+  // the words told next, where the field is in use
+  const goesOn = (what, el) => {
+    told.length = 0;
+    compose(el, "ma");
+    choose("吗");
+    assert.deepEqual(told, chosen("吗"), `${what}: composed next: ${JSON.stringify(told)}`);
+    told.length = 0;
+    el.value += "x";
+    el.selectionStart = el.selectionEnd = el.value.length;
+    el.dispatch("input", { isComposing: false, inputType: "insertText", data: "x" });
+    assert.deepEqual(told, [[0, "x", 0, 0]], `${what}: a plain letter after: ${JSON.stringify(told)}`);
+  };
+
+  // a window beside the page (H.windows' 1), its document as bare as the page's
+  const opened = () => {
+    const d = new FakeTarget(), w = new FakeTarget();
+    Object.assign(d, { title: "", visibilityState: "visible", createElement: (tag) => new FakeElement(tag, d), hasFocus: () => true });
+    d.documentElement = new FakeElement("html", d);
+    d.head = new FakeElement("head", d);
+    d.body = d.activeElement = new FakeElement("body", d);
+    Object.assign(w, { document: d, closed: false, devicePixelRatio: 1, innerWidth: 400, innerHeight: 300, screenX: 0, screenY: 0,
+      requestAnimationFrame: () => 0, cancelAnimationFrame: noop, getComputedStyle: win.getComputedStyle, matchMedia: win.matchMedia,
+      close() { this.closed = true; } });
+    win.open = () => w;
+    assert.ok(H.windows(1, "{}") > 0, "a window opened beside the page");
+    return { win: w, doc: d, canvas: d.body.children.find((el) => el.tagName === "CANVAS") };
+  };
+
+  for (browser of ["chromium", "safari"]) {
+    const waits = browser === "safari";
+    // (both fields made anew, with none of this test's own listeners on them)
+    for (const kind of [0, 4]) { begin(kind); H.imeLetGo(); }
+    // another field, of the same kind or another; the password input among them
+    for (const [from, to] of [[0, 0], [0, 3], [3, 0], [0, 4], [4, 0], [0, 8]]) {
+      const what = `${browser}, kind ${from} to ${to}`;
+      const old = begin(from), at0 = listening(old);
+      old.setAttribute("aria-label", "Query");
+      H.imeAction(to);
+      H.imeLetGo();
+      const anew = doc.getElementById(from === 4 ? "ime-pw" : "ime");
+      assert.deepEqual([anew.value, anew.style.width], ["", ""], `${what}: nothing of what was composed in the new one`);
+      H.setIme(true, 30, 60, 100, 24, "12", 2, 2);
+      const el = doc.getElementById(to === 4 ? "ime-pw" : "ime");
+      assert.notEqual(el, old, `${what}: not the old field`);
+      assert.equal(doc.activeElement === el, !waits, `${what}: focused at once only where the end was said`);
+      pass(10);
+      assert.equal(doc.activeElement === el, !waits, `${what}: nor before it is said`);
+      pass(20);
+      assert.equal(doc.activeElement, el, `${what}: focused as it is said`);
+      pass();
+      assert.equal(at, null, `${what}: the browser's composition ended`);
+      assert.equal(doc.activeElement, el, `${what}: focused`);
+      assert.equal(old.parentNode, null, `${what}: the old field gone from the page`);
+      assert.equal(old.value, "", `${what}: its words not kept`);
+      assert.deepEqual(told, to === from || to === 8 ? [] : [[1, "", 0, 0]], `${what}: only called off: ${JSON.stringify(told)}`);
+      assert.deepEqual([el.value, el.style.left, el.style.top, el.style.width], ["12", "30px", "60px", ""], `${what}: the next field's words and place`);
+      assert.equal(el.getAttribute("inputmode"), to === 3 ? "numeric" : null, `${what}: its keyboard`);
+      const next = field(from === 4 ? "ime-pw" : "ime");
+      assert.equal(next.getAttribute("aria-label"), "Query", `${what}: its name goes on with the new one`);
+      assert.equal(listening(next), at0, `${what}: the new one listens as the old one did`);
+      // (the test's own listener for the end apart: an old one's events are nobody's)
+      for (const type of ["compositionstart", "compositionupdate", "compositionend", "input", "keydown", "paste", "blur"]) {
+        old.dispatch(type, { data: "nihao", isComposing: false, key: "Enter", inputType: "insertText", clipboardData: { files: [], getData: () => "p" } });
+      }
+      assert.deepEqual(told, to === from || to === 8 ? [] : [[1, "", 0, 0]], `${what}: nothing the old one says is told`);
+      H.setIme(true, 30, 60, 100, 24, "12", 2, 2);
+      goesOn(what, el);
+    }
+
+    // nothing composed: the same field, never let go, the focus and a phone's keyboard left alone
+    H.imeAction(0);
+    H.setIme(true, 10, 20, 100, 24, "", 0, 0);
+    const same = field();
+    let blurs = 0;
+    same.addEventListener("blur", () => blurs++);
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    assert.equal(field(), same, `${browser}: nothing composed, no new field`);
+    assert.equal(blurs, 0, `${browser}: nor let go`);
+
+    // let go and nothing more said (the field as empty as it was told to be): the new one has the focus
+    begin();
+    H.imeLetGo();
+    pass();
+    assert.equal(doc.activeElement, field(), `${browser}: let go alone: focused`);
+    goesOn(`${browser}, let go alone`, field());
+
+    // over and over: no more fields in the page than before
+    const count = doc.body.children.length;
+    for (let i = 0; i < 20; i++) { begin(i % 2 ? 4 : 0); H.imeLetGo(); H.setIme(true, 10, 20, 100, 24, "", 0, 0); }
+    pass();
+    assert.equal(doc.body.children.length, count, `${browser}: no field left behind`);
+
+    // what the app says while the end is waited for: the last of it stands
+    begin();
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+    pass();
+    assert.equal(doc.activeElement, doc.body, `${browser}: typing given up meanwhile: nothing focused`);
+    assert.equal(doc.body.children.length, count, `${browser}: nor left behind`);
+    assert.deepEqual(told, [], `${browser}: nor told: ${JSON.stringify(told)}`);
+
+    at = null;
+    begin();
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    H.imeLetGo();
+    H.setIme(true, 10, 90, 100, 24, "c", 1, 1);
+    pass();
+    assert.equal(doc.activeElement, field(), `${browser}: a third field meanwhile`);
+    assert.equal(field().value, "c", `${browser}: its words`);
+    goesOn(`${browser}, a third field`, field());
+
+    begin();
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    H.imeAction(4);
+    H.setIme(true, 10, 90, 100, 24, "s", 1, 1);
+    pass();
+    assert.equal(doc.activeElement, field("ime-pw"), `${browser}: a secret's field meanwhile`);
+    assert.equal(field().value, "", `${browser}: the textarea holds nothing of it`);
+    goesOn(`${browser}, a secret's field`, field("ime-pw"));
+
+    // a press that begins while the end is waited for: its own beginning focuses nothing early, and typing goes on
+    const at5 = { pointerId: 1, pointerType: "mouse", button: 0, clientX: 5, clientY: 5 };
+    begin();
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    canvas.dispatch("pointerdown", { ...at5, buttons: 1 });
+    pass();
+    canvas.dispatch("pointerup", { ...at5, buttons: 0 });
+    assert.equal(doc.activeElement, field(), `${browser}: focused after a press`);
+    assert.equal(doc.body.children.length, count, `${browser}: no field left behind by a press`);
+    goesOn(`${browser}, a press meanwhile`, field());
+
+    // a window opened beside the page has fields of its own: each goes on with its own, whichever is handled as the end comes
+    const beside = opened();
+    const asBeside = (f) => { H.onAsk = f; beside.canvas.dispatch("pointerdown", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 5, clientY: 5 }); H.onAsk = undefined; };
+    asBeside(() => { H.imeAction(0); H.setIme(true, 10, 20, 100, 24, "", 0, 0); });
+    const theirs = () => beside.doc.body.children.filter((el) => el.tagName === "TEXTAREA");
+    const page = field(), old = theirs()[0], fields = beside.doc.body.children.length;
+    compose(old, "nihao");
+    told.length = 0;
+    asBeside(() => { H.imeLetGo(); H.setIme(true, 10, 60, 100, 24, "b", 1, 1); });
+    pass();
+    assert.equal(theirs().length, 1, `${browser}, a window beside: one textarea`);
+    assert.notEqual(theirs()[0], old, `${browser}, a window beside: a new one`);
+    assert.equal(theirs()[0].ownerDocument, beside.doc, `${browser}, a window beside: of its own document`);
+    assert.equal(beside.doc.activeElement, theirs()[0], `${browser}, a window beside: focused`);
+    assert.equal(beside.doc.body.children.length, fields, `${browser}, a window beside: no field left behind`);
+    assert.equal(field(), page, `${browser}: the page's own field as it was`);
+    goesOn(`${browser}, a window beside`, theirs()[0]);
+    // closed while the end is waited for: nothing of it focused, nothing thrown, the page typing as before
+    compose(theirs()[0], "nihao");
+    asBeside(() => { H.imeLetGo(); H.setIme(true, 10, 60, 100, 24, "b", 1, 1); });
+    at = null;
+    H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+    H.setIme(true, 10, 20, 100, 24, "", 0, 0);
+    assert.equal(doc.activeElement, field(), `${browser}: the page does not wait for a window beside`);
+    const last = beside.doc.activeElement;
+    beside.win.dispatch("pagehide");
+    pass();
+    assert.equal(beside.doc.activeElement, last, `${browser}, a window closed meanwhile: nothing focused after`);
+    goesOn(`${browser}, the page after a window closed`, field());
+
+    // the app is not told that the focus was lost, a phone's keyboard being up
+    const up = { height: 100, width: 400, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+    win.visualViewport = up;
+    begin();
+    H.imeLetGo();
+    H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+    pass();
+    assert.deepEqual(told, [], `${browser}: not told the keyboard was put away: ${JSON.stringify(told)}`);
+    field().blur();
+    assert.deepEqual(told, [[7, "", 0, 0]], `${browser}: told as the person puts it away: ${JSON.stringify(told)}`);
+    win.visualViewport = null;
+  }
+  // a whole press, begun and ended, within the tens of milliseconds iOS takes: the wait is given up at its end, as it
+  // cannot be told from a browser that never says the end, and iOS gives the field focused then no key. No finger is that
+  // quick after the press or key that let go; held here so that it is known.
+  begin();
+  H.imeLetGo();
+  H.setIme(true, 10, 60, 100, 24, "b", 1, 1);
+  canvas.dispatch("pointerdown", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 5, clientY: 5 });
+  assert.equal(deaf, 0, "a press beginning within the wait does not end it");
+  canvas.dispatch("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 0, clientX: 5, clientY: 5 });
+  assert.equal(deaf, 1, "a whole press within the wait ends it early");
+  assert.equal(doc.activeElement, field(), "and focuses the new field");
+  at = null;
+  deaf = 0;
+  pass();
+
+  // a browser that never says the end: typing is a press away, told of after the wait is given up
+  browser = "silent";
+  const press = (then) => {
+    H.onAsk = then;
+    canvas.dispatch("pointerdown", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 1, clientX: 5, clientY: 5 });
+    H.onAsk = undefined;
+    canvas.dispatch("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 0, clientX: 5, clientY: 5 });
+  };
+  const old = begin(), fields = doc.body.children.length;
+  press(() => { H.imeLetGo(); H.setIme(true, 10, 60, 100, 24, "b", 1, 1); });
+  pass();
+  assert.equal(doc.activeElement, doc.body, "silent: the press that let go does not end the wait for it");
+  assert.equal(old.parentNode, doc.body, "silent: the old field still in the page");
+  press();
+  assert.equal(doc.activeElement, field(), "silent: the next press focuses the new field");
+  assert.equal(doc.body.children.length, fields, "silent: no field left behind");
+  assert.equal(old.value, "", "silent: its words not kept");
+  goesOn("silent, after a press", field());
+  // typing given up meanwhile: a press brings no keyboard up
+  begin();
+  H.imeLetGo();
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  press();
+  assert.equal(doc.activeElement, doc.body, "silent: typing given up: nothing focused by a press");
+  assert.equal(doc.body.children.length, fields, "silent: nor left behind");
+
+  assert.equal(deaf, 0, `no field focused while the browser still composes: ${deaf}`);
+
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  Object.assign(proto, was);
+  win.setTimeout = wasTimeout;
+}
+
+console.log("test-host-ime: OK (17 cases)");

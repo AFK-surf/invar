@@ -1,0 +1,758 @@
+import "signals"
+import "view"
+
+// What is laid in the middle stops where the room round it runs out (view's centred_room.pion). The room is run out
+// here by a spring's frames, as a dialog's card growing past its page does, and each of what may not pass with it said.
+
+///|
+/// A spring's sizes from `from` to `to`, a frame each at 60 a second, `phase` of a frame in: speeding up from rest, then
+/// slowing. `omega` how fast.
+fn room_spring(from : Double, to : Double, omega : Double, phase : Double, n : Int) -> Array[Double] {
+  let out : Array[Double] = [from, from, from, from, from]
+  for i in 0..<n {
+    let t = omega * (i.to_double() + phase) / 60.0
+    out.push(to + (from - to) * (1.0 + t) * dmath::exp(-t))
+  }
+  out
+}
+
+///|
+/// A column 759×600 (turned on its side where `across`), `make` putting in it what follows the sizes handed a frame each:
+/// what the check says of each frame, and where what draws `room_ink` was drawn in each.
+fn room_run(sizes : Array[Double], across : Bool, make : (view::View, signals::Signal[Double]) -> Unit) -> (Array[(Bool, String)], Array[Double]) {
+  let size = signals::signal(sizes[0])
+  let (w, h) = if across { (600.0, 759.0) } else { (759.0, 600.0) }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.size(w, h)
+      if across { root.as_row() }
+      make(root, size)
+    },
+    w~,
+    h~,
+    corners_held=false,
+    transitions_only=false,
+  )
+  motion_unjudged.v = true
+  let tree = match view_tree() { Some(tr) => tr, None => abort("no tree") }
+  let faults : Array[(Bool, String)] = []
+  let places : Array[Double] = []
+  for s in sizes {
+    size.set(s)
+    t.frame()
+    for e in tree.drawn_held() {
+      let (d, _, _) = e
+      if d.ground == room_ink { places.push(if across { d.x } else { d.y }) }
+    }
+    for f in g().sizes_faults(t.fake.time, t.motion_period()) {
+      faults.push(f)
+    }
+  }
+  // (what the last frames left set aside, as a Tester's end says it)
+  for f in rooms_aside_said(true) {
+    faults.push(f)
+  }
+  t.dispose()
+  motion_unjudged.v = false
+  (faults, places)
+}
+
+let room_ink : Int64 = 0x336699FFL
+
+fn room_said(faults : Array[(Bool, String)], across : Bool, what : String) -> Int {
+  let mut n = 0
+  for f in faults {
+    if f.0 == across && f.1.contains(what) { n = n + 1 }
+  }
+  n
+}
+
+fn room_all(faults : Array[(Bool, String)]) -> String {
+  let sb = StringBuilder()
+  for f in faults {
+    sb.write_string(f.1)
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+///|
+/// As long as `s` the way the room runs, 200 the other.
+fn room_box(v : view::View, across : Bool, s : signals::Signal[Double]) -> Unit {
+  let _ = if across { v.height(200.0).width(fn() { Some(s.get()) }) } else { v.width(200.0).height(fn() { Some(s.get()) }) }
+  v.rigid()
+}
+
+///|
+/// A page 600 long at the least, longer as what is in its middle is: 55 in from each side.
+fn room_page(v : view::View, across : Bool) -> Unit {
+  if across { v.as_row().min_width(600.0) } else { v.min_height(600.0) }
+  v.rigid().pad(55.0).center()
+}
+
+test "centred room: a card growing past its page stops where the room runs out" {
+  if test_at_a_rate() {
+    return
+  }
+  for across in [false, true] {
+    for omega in [12.0, 20.0, 30.0] {
+      for phase in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        let sizes = room_spring(400.0, 722.0, omega, phase, 40)
+        let (faults, places) = room_run(sizes, across, fn(root, size) {
+          root.box(fn(page) {
+            room_page(page, across)
+            page.box(fn(card) {
+              room_box(card, across, size)
+              card.ground(room_ink)
+              card.box(fn(line) { line.size(20.0, 20.0).ground(0x112233FFL) })
+            })
+          })
+        })
+        debug_assert(places.length() == sizes.length(), "drawn each frame")
+        for i, s in sizes {
+          debug_assert((places[i] - dmax(55.0, (600.0 - s) / 2.0)).abs() < 0.01, "laid at \{places[i]} for \{s}")
+        }
+        debug_assert(faults.is_empty(), "across=\{across} omega=\{omega} phase=\{phase}: \{room_all(faults)}")
+      }
+    }
+  }
+}
+
+///|
+/// A run of sizes `from` one `to` another and back: nothing said (room_going).
+fn room_steady(what : String, from : Double, to : Double, make : (Bool, view::View, signals::Signal[Double]) -> Unit) -> Unit {
+  room_going(what, from, to, make)
+  room_going(what, to, from, make)
+}
+
+///|
+/// A run of sizes `from` one `to` another, down and across, at some speeds: nothing said.
+fn room_going(what : String, from : Double, to : Double, make : (Bool, view::View, signals::Signal[Double]) -> Unit) -> Unit {
+  for across in [false, true] {
+    for omega in [12.0, 20.0, 30.0] {
+      for phase in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        let (faults, places) = room_run(room_spring(from, to, omega, phase, 40), across, fn(root, size) { make(across, root, size) })
+        debug_assert(places.length() > 0, what + ": drawn")
+        debug_assert(faults.is_empty(), what + ": across=\{across} \{from} to \{to} omega=\{omega} phase=\{phase}: \{room_all(faults)}")
+      }
+    }
+  }
+}
+
+test "centred room: the room come back, what is in the middle sets out from rest" {
+  if test_at_a_rate() {
+    return
+  }
+  room_steady("a card", 400.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      room_page(page, across)
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.ground(room_ink)
+      })
+    })
+  })
+}
+
+test "centred room: margins taking the room on both sides" {
+  if test_at_a_rate() {
+    return
+  }
+  room_steady("margin_auto along the line", 400.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      if across { page.as_row().size(600.0, 759.0) } else { page.size(759.0, 600.0) }
+      page.rigid().pad(55.0)
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.margin_auto(if across { (true, false, true, false) } else { (false, true, false, true) }).ground(room_ink)
+      })
+    })
+  })
+  room_steady("margin_auto across the line", 400.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      if !across { page.as_row() }
+      if across { page.size(600.0, 759.0) } else { page.size(759.0, 600.0) }
+      page.rigid().pad(55.0)
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.margin_auto(if across { (true, false, true, false) } else { (false, true, false, true) }).ground(room_ink)
+      })
+    })
+  })
+}
+
+test "centred room: lined up in the middle across the line, beside what is not" {
+  if test_at_a_rate() {
+    return
+  }
+  room_steady("across the line", 400.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      if across { page.min_width(600.0) } else { page.as_row().min_height(600.0) }
+      page.rigid().pad(55.0).lines_up(Some(view::Along::Middle))
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.margin((8.0, 8.0, 8.0, 8.0)).ground(room_ink)
+      })
+    })
+  })
+  // (one beside it: in the middle of a line that grows with the card, at rest, then on its way)
+  room_going("across the line, two", 400.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      if across { page.min_width(600.0) } else { page.as_row().min_height(600.0) }
+      page.rigid().pad(55.0).lines_up(Some(view::Along::Middle))
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.margin((8.0, 8.0, 8.0, 8.0)).ground(room_ink)
+      })
+      page.box(fn(mark) { mark.size(30.0, 30.0).rigid().ground(0x112233FFL) })
+    })
+  })
+}
+
+test "centred room: several in the middle as one, and one in the middle of another" {
+  if test_at_a_rate() {
+    return
+  }
+  room_steady("several", 300.0, 622.0, fn(across, root, size) {
+    root.box(fn(page) {
+      room_page(page, across)
+      page.gap(12.0)
+      page.box(fn(title) { title.size(40.0, 40.0).rigid().ground(room_ink) })
+      page.box(fn(card) {
+        room_box(card, across, size)
+        card.ground(0x445566FFL)
+      })
+      page.box(fn(foot) { foot.size(24.0, 24.0).rigid().ground(0x112233FFL) })
+    })
+  })
+  // (the inner one's room out first, then the page's)
+  room_steady("nested", 200.0, 722.0, fn(across, root, size) {
+    root.box(fn(page) {
+      room_page(page, across)
+      page.box(fn(mid) {
+        if across { mid.as_row().min_width(380.0) } else { mid.min_height(380.0) }
+        mid.rigid().pad(20.0).center()
+        mid.box(fn(card) {
+          room_box(card, across, size)
+          card.ground(room_ink)
+          card.box(fn(line) { line.size(20.0, 20.0).ground(0x112233FFL) })
+        })
+      })
+    })
+  })
+}
+
+test "centred room: the page growing shorter than what is in its middle" {
+  if test_at_a_rate() {
+    return
+  }
+  // (as tall as the window leaves it, and as what it holds: a keyboard coming up under a card)
+  room_steady("the page's room", 760.0, 440.0, fn(across, root, size) {
+    root.box(fn(port) {
+      room_box(port, across, size)
+      if across { port.as_row() }
+      port.box(fn(page) {
+        if across { page.as_row() } else { page.min_height_share(Some(1.0)) }
+        if across { page.min_width(fn() { Some(size.get()) }) }
+        page.rigid().pad(20.0).center()
+        page.box(fn(card) { card.size(440.0, 440.0).rigid().ground(room_ink) })
+      })
+    })
+  })
+}
+
+test "centred room: held on every frame a Tester draws" {
+  if test_at_a_rate() {
+    return
+  }
+  for phase in [0.1, 0.5, 0.9] {
+    let size = signals::signal(400.0)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.size(759.0, 600.0)
+        root.box(fn(page) {
+          room_page(page, false)
+          page.box(fn(card) {
+            room_box(card, false, size)
+            card.ground(room_ink)
+            card.box(fn(line) { line.words("Emma Collins") })
+          })
+        })
+      },
+      w=759.0,
+      h=600.0,
+      transitions_only=false,
+    )
+    // (at rest first, its frames passed over as nothing in them changes: Ctx::sizes_try_skip_steady)
+    for _ in 0..<20 {
+      t.frame()
+    }
+    let (_, skipped, _) = t.sizes_steady_stats()
+    debug_assert(skipped > 5, "rested: \{skipped}")
+    for way in [(400.0, 722.0), (722.0, 400.0)] {
+      for s in room_spring(way.0, way.1, 20.0, phase, 40) {
+        size.set(s)
+        t.frame()
+      }
+    }
+    debug_assert(sizes_steady.found.is_empty(), "phase=\{phase}")
+    t.dispose()
+  }
+}
+
+///|
+/// Sizes from 400, `step` more each frame while under `to`, then resting at `to`.
+fn room_steps(step : Double, to : Double) -> Array[Double] {
+  let out : Array[Double] = [400.0, 400.0, 400.0, 400.0, 400.0]
+  let mut s = 400.0
+  while s < to {
+    s = dmin(to, s + step)
+    out.push(s)
+  }
+  for _ in 0..<6 { out.push(to) }
+  out
+}
+
+///|
+/// A card in the middle of a page, of these sizes, both ways: how many times `what` is said of a place along that way,
+/// at the least of the two.
+fn room_card_said(sizes : Array[Double], what : String) -> Int {
+  let mut least = 1000
+  for across in [false, true] {
+    let (faults, _) = room_run(sizes, across, fn(root, size) {
+      root.box(fn(page) {
+        room_page(page, across)
+        // (no ground of its own: its size said of nothing, only where what is in it stands)
+        page.box(fn(card) {
+          room_box(card, across, size)
+          card.box(fn(line) { line.size(20.0, 20.0).ground(room_ink) })
+        })
+      })
+    })
+    least = { let n = room_said(faults, across, what); if n < least { n } else { least } }
+  }
+  least
+}
+
+test "centred room: a stop with room left, or of the size itself, is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (40 of the room left)
+  debug_assert(room_card_said(room_steps(10.0, 450.0), "stopped dead") > 0, "room left")
+  // (just as the last of it goes)
+  debug_assert(room_card_said(room_steps(10.0, 490.0), "stopped dead") > 0, "all of it, and no more")
+  // (in the very frame it runs out: 480, 500, 500)
+  debug_assert(room_card_said(room_steps(20.0, 500.0), "stopped dead") > 0, "past it, then still")
+  // (still on its way as it runs out: none)
+  debug_assert(room_card_said(room_steps(10.0, 700.0), "stopped dead") == 0, "on its way")
+}
+
+test "centred room: a jump and a shake as the room runs out are said" {
+  if test_at_a_rate() {
+    return
+  }
+  let jump = [400.0, 400.0, 400.0, 400.0, 410.0, 420.0, 430.0, 440.0, 450.0, 540.0, 550.0, 560.0, 570.0, 580.0]
+  debug_assert(room_card_said(jump, "its ") > 0, "a jump")
+  let shake = [440.0, 440.0, 440.0, 440.0, 440.0, 520.0, 440.0, 520.0, 440.0, 520.0, 440.0, 440.0]
+  debug_assert(room_card_said(shake, "its ") > 0, "a shake")
+}
+
+test "centred room: what is in no middle, and one past both ends, are said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (where the app itself puts it by the same sum: no layout's)
+  for across in [false, true] {
+    let (faults, places) = room_run(room_steps(10.0, 700.0), across, fn(root, size) {
+      root.box(fn(page) {
+        if across { page.as_row() }
+        page.box(fn(gap) {
+          let by = fn() { Some(dmax(55.0, (600.0 - size.get()) / 2.0)) }
+          if across { gap.width(by).height(1.0) } else { gap.height(by).width(1.0) }
+          gap.rigid()
+        })
+        page.box(fn(card) { card.size(100.0, 100.0).rigid().ground(room_ink) })
+      })
+    })
+    debug_assert((places[places.length() - 1] - 55.0).abs() < 0.01, "where it would be")
+    debug_assert(room_said(faults, across, "stopped dead") > 0, "across=\{across}: put there by the app")
+    // (a page of a size of its own: its card goes on past both ends, until it stops of itself)
+    let (faults, places) = room_run(room_steps(10.0, 560.0), across, fn(root, size) {
+      root.box(fn(page) {
+        if across { page.as_row() }
+        page.size(600.0, 600.0).rigid().pad(55.0).center()
+        page.box(fn(card) {
+          room_box(card, across, size)
+          card.box(fn(line) { line.size(20.0, 20.0).ground(room_ink) })
+        })
+      })
+    })
+    debug_assert((places[places.length() - 1] - 20.0).abs() < 0.01, "past the padding")
+    debug_assert(room_said(faults, across, "stopped dead") > 0, "across=\{across}: past both ends")
+  }
+}
+
+test "centred room: a stop of its own, or the other way, in the frame the room runs out is said" {
+  if test_at_a_rate() {
+    return
+  }
+  for across in [false, true] {
+    // (in the card, going up it by itself 10 a frame as the card goes up 5, both still at once)
+    let (own, _) = room_run(room_steps(10.0, 700.0), across, fn(root, size) {
+      root.box(fn(page) {
+        room_page(page, across)
+        page.box(fn(card) {
+          room_box(card, across, size)
+          if across { card.as_row() }
+          card.box(fn(line) {
+            line.size(20.0, 20.0).rigid().ground(room_ink).margin(fn() {
+              let by = 600.0 - dmin(size.get(), 490.0)
+              if across { (by, 0.0, 0.0, 0.0) } else { (0.0, by, 0.0, 0.0) }
+            })
+          })
+        })
+      })
+    })
+    debug_assert(room_said(own, across, "stopped dead") > 0, "across=\{across}: its own stop")
+    // (the page's near side moved in the other way till that frame)
+    let (other, _) = room_run(room_steps(10.0, 700.0), across, fn(root, size) {
+      root.box(fn(page) {
+        if across { page.as_row().min_width(600.0) } else { page.min_height(600.0) }
+        page.rigid().lies_along(view::Lies::Middle).lines_up(Some(view::Along::Start)).padding(fn() {
+          let by = dmin(size.get(), 490.0) - 400.0
+          if across { (55.0, by, 55.0, 0.0) } else { (by, 55.0, 0.0, 55.0) }
+        })
+        page.box(fn(card) {
+          room_box(card, across, size)
+          card.ground(room_ink)
+        })
+      })
+    })
+    debug_assert(room_said(other, !across, "stopped dead") > 0, "across=\{across}: the other way")
+    debug_assert(room_said(other, across, if across { "its left edge" } else { "its place" }) == 0, "across=\{across}: this way the room's: \{room_all(other)}")
+  }
+}
+
+test "centred room: what holds it stopping with room left, in the frame its own runs out, is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (the card goes up 30 a frame and is as long as what holds it at 350. That one, in the middle of a page with room left
+  // throughout, is 350 all along; or goes up 10 a frame to 350 and stops dead in that very frame. Drawn at the same
+  // places either way: the first is the room run out alone, the second hides a stop that is not)
+  for across in [false, true] {
+    let run = fn(grows : Bool) {
+      room_run(room_steps(10.0, 700.0), across, fn(root, size) {
+        root.box(fn(page) {
+          if across { page.as_row() }
+          page.size(600.0, 600.0).rigid().center()
+          page.box(fn(mid) {
+            let long = fn() { Some(if grows { dmin(350.0, size.get() - 150.0) } else { 350.0 }) }
+            if across { mid.as_row().width(long).height(200.0) } else { mid.height(long).width(200.0) }
+            mid.rigid()
+            mid.box(fn(card) {
+              let own = fn() { Some(350.0 + 3.0 * (size.get() - 500.0)) }
+              if across { card.width(own).height(100.0) } else { card.height(own).width(100.0) }
+              card.rigid().margin_auto(if across { (true, false, true, false) } else { (false, true, false, true) })
+              card.box(fn(line) { line.size(20.0, 20.0).ground(room_ink) })
+            })
+          })
+        })
+      })
+    }
+    let (alone, at_rest) = run(false)
+    let (both, stopping) = run(true)
+    debug_assert(at_rest.length() > 0 && at_rest.length() == stopping.length(), "drawn")
+    for i, y in at_rest { debug_assert((y - stopping[i]).abs() < 0.01, "the same places: \{y}, \{stopping[i]}") }
+    debug_assert((at_rest[at_rest.length() - 1] - 125.0).abs() < 0.01, "where the room ran out")
+    debug_assert(alone.is_empty(), "across=\{across}: the room alone: \{room_all(alone)}")
+    debug_assert(room_said(both, across, "stopped dead") > 0, "across=\{across}: its holder's stop")
+  }
+}
+
+test "centred room: overshoot probe" {
+  if test_at_a_rate() {
+    return
+  }
+  let sizes = room_steps(10.0, 489.0)
+  for i in 14..<sizes.length() { sizes[i] = 600.0 }
+  debug_assert(room_card_said(sizes, "its ") > 0, "missed the jump")
+}
+
+test "centred room: what comes the frame after the room runs out tells it" {
+  if test_at_a_rate() {
+    return
+  }
+  // (steadily past it, and on for a while: none, whatever part of a step was left)
+  for from in [400.0, 402.0, 405.0, 409.0] {
+    let sizes : Array[Double] = [from, from, from, from, from]
+    for i in 1..<30 { sizes.push(from + 10.0 * i.to_double()) }
+    debug_assert(room_card_said(sizes, "its ") == 0, "from \{from}: steadily past it")
+  }
+  // (a little further than it went, then dead still: 480, 490, 505, 505)
+  let over = room_steps(10.0, 490.0)
+  for _ in 0..<6 { over.push(505.0) }
+  let little : Array[Double] = []
+  for i, s in over {
+    // (490 once, on its way)
+    if !(s == 490.0 && i > 0 && over[i - 1] == 490.0) { little.push(s) }
+  }
+  debug_assert(room_card_said(little, "stopped dead") > 0, "a little past it, then still")
+}
+
+test "centred room: with no frame after to tell it, a stop is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (steady, its last frame the first still one)
+  let sizes = room_steps(10.0, 500.0)
+  while sizes[sizes.length() - 2] == 500.0 { sizes.pop() |> ignore }
+  debug_assert(sizes[sizes.length() - 1] == 500.0 && sizes[sizes.length() - 2] == 490.0, "ends as it stops")
+  debug_assert(room_card_said(sizes, "stopped dead") > 0, "the last frame")
+  // (not shown the frame after)
+  for across in [false, true] {
+    for hides in [false, true] {
+      let (faults, _) = room_run(room_steps(10.0, 700.0), across, fn(root, size) {
+        root.box(fn(page) {
+          room_page(page, across)
+          page.box(fn(card) {
+            room_box(card, across, size)
+            card.box(fn(line) {
+              line.size(20.0, 20.0).ground(room_ink).alpha(fn() { if hides && size.get() > 505.0 { 0.0 } else { 1.0 } })
+            })
+          })
+        })
+      })
+      debug_assert((room_said(faults, across, "stopped dead") > 0) == hides, "across=\{across} hides=\{hides}: \{room_all(faults)}")
+    }
+  }
+}
+
+test "centred room: one set aside is said as its node is seen no more, or its Tester ends" {
+  if test_at_a_rate() {
+    return
+  }
+  // (1 the node hidden the frame after; 2 let go in it; else the Tester over: 0 disposed, 3 ended, 4 its host let go,
+  // 5 another made over it; 6 its frames judged no more; 7 its app put anew, the same one, and a frame drawn, or 8 none;
+  // 9 a window beside it opened and closed)
+  for how in 0..<10 {
+    let size = signals::signal(400.0)
+    let there = signals::signal(true)
+    let app = fn(root : view::View) -> Unit {
+      root.size(759.0, 600.0)
+      root.box(fn(page) {
+        room_page(page, false)
+        page.box(fn(card) {
+          room_box(card, false, size)
+          card.box(fn(line) {
+            line.size(20.0, 20.0)
+            if how == 2 {
+              line.show(fn() { there.get() }, fn(ink) { ink.size(20.0, 20.0).ground(room_ink) |> ignore }, at_once=true)
+            } else {
+              line.ground(room_ink).alpha(fn() { if there.get() { 1.0 } else { 0.0 } }) |> ignore
+            }
+          })
+        })
+      })
+    }
+    let t = Tester::tree(app, w=759.0, h=600.0, transitions_only=false, windows_beside=how == 9)
+    for s in [400.0, 400.0, 400.0, 400.0, 400.0, 410.0, 420.0, 430.0, 440.0, 450.0, 460.0, 470.0, 480.0, 490.0, 500.0] {
+      size.set(s)
+      t.frame()
+    }
+    debug_assert(rooms_aside.length() == 1 && sizes_steady.found.is_empty(), "how=\{how}: set aside")
+    // (known in this file for as long as it takes: else it fails the test, as it is meant to)
+    let file = sizes_steady.file
+    let was = sizes_steady_bars.get(file)
+    sizes_steady_bars.set(file, 1)
+    if how == 1 || how == 2 {
+      there.set(false)
+      size.set(510.0)
+      t.frame()
+      debug_assert(sizes_steady.found.length() == 1, "how=\{how}: said in the frame after")
+    }
+    if how == 6 { t.motion_unjudged(true) }
+    if how == 7 {
+      set_view_app(app)
+      size.set(510.0)
+      t.frame()
+      debug_assert(sizes_steady.found.length() == 1, "how=\{how}: said in the frame after")
+    }
+    if how == 8 { set_view_app(app) }
+    if how == 9 {
+      set_window_tree(fn(_wid : Int, _kind : String) { fn(root : view::View) { root.fill() |> ignore } })
+      let beside = window_open_here("beside")
+      window_frame(beside, 160.0, 80.0, 1.0, t.fake.time)
+      window_close_here(beside)
+      debug_assert(rooms_aside.length() == 1 && sizes_steady.found.is_empty(), "still set aside")
+    }
+    if how == 3 { t.end_run(hostapi::host()) }
+    if how == 4 { host_let_go() }
+    if how == 5 {
+      let said = signals::ref_new(0)
+      // (as the globals are put back, between the one's end and the other's begin)
+      reset_hooks.push(fn() { said.v = sizes_steady.found.length() })
+      let other = Tester::tree(fn(root : view::View) { root.size(759.0, 600.0) }, w=759.0, h=600.0)
+      reset_hooks.pop() |> ignore
+      debug_assert(said.v == 1, "said before the other begins: \{said.v}")
+      debug_assert(sizes_steady.found.is_empty() && rooms_aside.is_empty(), "the other begins with none")
+      // (the first one's dispose says nothing for the other)
+      t.dispose()
+      other.frame()
+      debug_assert(sizes_steady.found.is_empty(), "none of the other's")
+      other.dispose()
+    }
+    t.dispose()
+    match was {
+      Some(n) => sizes_steady_bars.set(file, n)
+      Option::None => sizes_steady_bars.remove(file)
+    }
+    debug_assert(sizes_steady.found.length() == (if how == 5 { 0 } else { 1 }), "how=\{how}: said once: \{sizes_steady.found.length()}")
+    debug_assert(rooms_aside.is_empty(), "how=\{how}: none left to the next")
+  }
+}
+
+test "centred room: one set aside is counted once, to its own run's lines, however the run ends" {
+  if test_at_a_rate() {
+    return
+  }
+  // (0 disposed; 1 ended, then disposed; 2 its host let go, then disposed; 3 another made over it; 4 itself made over
+  // another, that one disposed first; 5 made over another, that one ended and disposed first)
+  for how in 0..<6 {
+    let blank = fn(root : view::View) -> Unit { root.size(759.0, 600.0) |> ignore }
+    let before = if how >= 4 { Some(Tester::tree(blank, w=759.0, h=600.0)) } else { Option::None }
+    let size = signals::signal(400.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.size(759.0, 600.0)
+      root.box(fn(page) {
+        room_page(page, false)
+        page.box(fn(card) {
+          room_box(card, false, size)
+          card.box(fn(line) { line.size(20.0, 20.0).ground(room_ink) })
+        })
+      })
+    }, w=759.0, h=600.0, transitions_only=false)
+    t.motion = MotionJudged::Count
+    let said = signals::ref_new(0)
+    set_tester_diag_sink(Some(fn(line : String) {
+      if line.starts_with("MOTION sizes_steady ") && line.contains("stopped dead") { said.v = said.v + 1 }
+    }))
+    for s in [400.0, 400.0, 400.0, 400.0, 400.0, 410.0, 420.0, 430.0, 440.0, 450.0, 460.0, 470.0, 480.0, 489.0, 600.0] {
+      size.set(s)
+      t.frame()
+    }
+    debug_assert(rooms_aside.length() == 1 && said.v == 0, "how=\{how}: set aside")
+    if before is Some(old) {
+      if how == 5 { old.end_run(hostapi::host()) }
+      old.dispose()
+      debug_assert(tester_diag_sink.v is Some(_) && said.v == 0, "how=\{how}: the other's end takes nothing of it")
+    }
+    if how == 1 { t.end_run(hostapi::host()) }
+    if how == 2 { host_let_go() }
+    if how == 3 {
+      let other = Tester::tree(blank, w=759.0, h=600.0)
+      let theirs = signals::ref_new(0)
+      set_tester_diag_sink(Some(fn(_) { theirs.v = theirs.v + 1 }))
+      t.dispose()
+      debug_assert(tester_diag_sink.v is Some(_) && theirs.v == 0, "the other's lines left to it")
+      other.dispose()
+    } else {
+      t.dispose()
+    }
+    debug_assert(said.v == 1, "how=\{how}: counted once: \{said.v}")
+    debug_assert(tester_diag_sink.v is Option::None && tester_diag_buf.v.is_empty() && rooms_aside.is_empty(), "how=\{how}: none left")
+  }
+}
+
+test "centred room: its room asked again as a layout or another tree is, not in between" {
+  let make = fn(pad : signals::Signal[Double]) {
+    Tester::tree(fn(root : view::View) {
+      root.size(400.0, 400.0)
+      root.box(fn(page) {
+        page.size(400.0, 400.0).rigid()
+        page.box(fn(b) { b.width(100.0).height(fn() { Some(pad.get()) }).ground(room_ink) })
+      })
+    }, w=400.0, h=400.0, transitions_only=false)
+  }
+  let size = signals::signal(100.0)
+  let t = make(size)
+  t.frame()
+  let book = sizes_steady.centres
+  let at = book.asked.length() - 1
+  let was = book.asked[at]
+  debug_assert(at > 0 && was == book.laid && was >= 0, "asked in the layout drawn")
+  for _ in 0..<8 { t.frame() }
+  debug_assert(book.laid == was, "none laid out: asked no more")
+  size.set(120.0)
+  t.frame()
+  debug_assert(book.laid > was && book.asked[at] == book.laid, "asked again as laid out again")
+  // (another tree's: nothing kept)
+  set_view_app(fn(root : view::View) { root.size(400.0, 400.0).ground(room_ink) |> ignore })
+  t.frame()
+  debug_assert(book.asked.length() <= at, "another tree, of fewer")
+  t.dispose()
+}
+
+test "centred room: drawn smaller with nothing laid out, its room is kept as big as it is drawn" {
+  if test_at_a_rate() { return }
+  let zoom = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(400.0, 400.0)
+    root.box(fn(page) {
+      page.size(400.0, 400.0).rigid().justify(view::Lies::Middle).scale(zoom)
+      page.box(fn(b) { b.width(100.0).height(300.0).ground(room_ink) })
+    })
+  }, w=400.0, h=400.0, transitions_only=false)
+  t.frame()
+  let book = sizes_steady.centres
+  let line = fn() -> Double {
+    for l in book.lines {
+      if l is Some(k) && k.goes_down { return k.lead[k.len - 1] }
+    }
+    -1.0
+  }
+  debug_assert(line() == 50.0, "in its middle: \{line()}")
+  let was = book.laid
+  // (some of its room kept: asked as well where it is shown otherwise)
+  let mut kept = 0
+  for at, k in book.kept {
+    guard k is Some(k) else { continue }
+    kept = kept + 1
+    let same = fn(gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double) { book.as_it_was(at, k.gen + gen, k.epoch + epoch, sx, sy, hx, hy) }
+    debug_assert(same(0, 0, 1.0, 1.0, 1.0, 1.0), "shown as it was: asked no more")
+    debug_assert(!same(1, 0, 1.0, 1.0, 1.0, 1.0) && !same(0, 1, 1.0, 1.0, 1.0, 1.0), "another node, another key's")
+    debug_assert(!same(0, 0, 0.5, 1.0, 1.0, 1.0) && !same(0, 0, 1.0, 0.5, 1.0, 1.0), "drawn smaller")
+    debug_assert(!same(0, 0, 1.0, 1.0, 0.5, 1.0) && !same(0, 0, 1.0, 1.0, 1.0, 0.5), "what holds it drawn smaller")
+  }
+  debug_assert(kept > 0, "some of it kept")
+  zoom.set(0.96)
+  t.frame()
+  debug_assert(book.laid == was, "nothing laid out")
+  debug_assert((line() - 48.0).abs() < 1.0e-9, "as drawn: \{line()}")
+  t.dispose()
+}
+
+test "centred room: another thing shown in its place keeps none of its room" {
+  let book = CentreBook::new()
+  let see = fn(gen : Int, epoch : Int, lead : Double, room : Double, long : Double, now : Double) {
+    book.read[view::centred_lead] = lead
+    book.read[view::centred_room] = room
+    book.read[view::centred_long] = long
+    book.read[view::centred_least] = 0.0
+    book.keep(book.down, 3, gen, epoch, true, true, 1.0, now)
+  }
+  see(1, 0, 20.0, 490.0, 450.0, 0.0)
+  see(1, 0, 0.0, 510.0, 510.0, 16.0)
+  guard centre_track(book.down, 3, 1) is Some(t) else { panic("kept") }
+  debug_assert(t.len == 2 && t.free[1] == -10.0, "the same thing: as far as it would be, \{t.free[1]}")
+  // (taken for another key, no room round that one yet)
+  see(1, 1, 0.0, 510.0, 510.0, 32.0)
+  debug_assert(centre_track(book.down, 3, 1) is Option::None, "taken for another key")
+  see(1, 1, 5.0, 520.0, 510.0, 48.0)
+  guard centre_track(book.down, 3, 1) is Some(t) else { panic("kept anew") }
+  debug_assert(t.len == 1 && t.lead[0] == 5.0, "from here on")
+  // (let go, another node in its place)
+  see(2, 1, 0.0, 510.0, 510.0, 64.0)
+  debug_assert(centre_track(book.down, 3, 2) is Option::None, "another node")
+}

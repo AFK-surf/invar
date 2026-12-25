@@ -84,6 +84,7 @@ pub fn run_let_go() -> Unit {
 pub fn host_let_go() -> Unit {
   match (fake.v, host_outside.v) {
     (Some(f), Some(h)) if f.drawn => {
+      tester_lines_over(f)
       finish_tester_faces(f)
       shapes_persist_pause()
       fake.v = None
@@ -111,6 +112,9 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
           if snap.no_lig[face] {
             h_face_set_ligatures(face, false)
           }
+          if snap.features[face] is Some(spec) {
+            h_face_set_features(face, 1, spec)
+          }
           if snap.fallback[face] != 0 {
             h_face_set_fallback(face, snap.fallback[face])
           }
@@ -118,6 +122,13 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
         } else {
           if faces_no_lig[face] != snap.no_lig[face] {
             h_face_set_ligatures(face, !snap.no_lig[face])
+            had_faces = true
+          }
+          if faces_features[face] != snap.features[face] {
+            match snap.features[face] {
+              Some(spec) => h_face_set_features(face, 1, spec)
+              Option::None => h_face_set_features(face, 0, "")
+            }
             had_faces = true
           }
           if faces_fallback[face] != snap.fallback[face] {
@@ -138,10 +149,11 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
         } else {
           CjkSlotState::ExplicitNone
         }
-        if faces_given[face] || faces_no_lig[face] || faces_fallback[face] != 0 {
+        if faces_given[face] || faces_no_lig[face] || (faces_features[face] is Some(_)) || faces_fallback[face] != 0 {
           h_face_clear(face)
           faces_given[face] = false
           faces_no_lig[face] = false
+          faces_features[face] = Option::None
           faces_fallback[face] = 0
           had_faces = true
         }
@@ -172,10 +184,23 @@ fn reset_feature_switches() -> Unit {
 }
 
 ///|
+/// The one way out of a run for what its Tester says, whichever way it ends (disposed or ended, its host let go, another
+/// made over it): what waits for one more frame said as it was found, then its lines and who takes them let go. Every
+/// end asks this and nothing else of them; of a run that is not the one under way, nothing: those are another's by then.
+fn tester_lines_over(of : FakeHost) -> Unit {
+  guard fake.v is Some(now) && physical_equal(now, of) else { return }
+  sizes_steady_over()
+  tester_diag_buf.v = []
+  tester_diag_sink.v = Option::None
+}
+
+///|
 /// End this test run and restore the host that was current before it began. Release its window tree, bindings and the
 /// faces the run gave to its live host, so a later run starts with its own fonts. An older tester cannot close a newer
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
 fn end_active_tester_run(restore : hostapi::Host) -> Unit {
+  // (first, while what it says of is still there)
+  if fake.v is Some(f) { tester_lines_over(f) }
   reset_feature_switches()
   run_let_go()
   shapes_persist_pause()
@@ -326,16 +351,16 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   } else {
     shapes_forget_all()
   }
-  halos.none = false
+  paint_faults.v.halo_none = false
   halos.blurred = 0
   halos.put = 0
-  halos.refused = 0
-  halos.refused_frame = -1
-  halos.ever_put = false
+  paint_faults.v.halo_refused = 0
+  paint_faults.v.halo_refused_frame = -1
+  paint_faults.v.halo_ever_put = false
   text_cache.generation = -1
   if fake_detached_shaper.v {
     fake_detached_shaper.v = false
-    hostapi::set_native_shape(ptr_null())
+    unsafe { hostapi::set_native_shape(ptr_null()) }
   }
   prewarm_shapes.clear()
   text_cache.frame = 0
@@ -627,10 +652,12 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
 /// `keep_shape_cache` (false by default): keeps an exact-key CPU A8 raster cache warm across
 /// Tester runs while resetting content tables, L1/L2 bindings, pending patches, and counters.
 /// `keep_app_fonts` (false by default): preserves font registrations present before the Tester starts
-/// (`faces_given`, `faces_no_lig`, `faces_fallback`, `face_cjk`), clears only slots that were empty before entry
-/// on dispose, and restores those four tables plus `no_lig`/`fallback` on pre-existing slots. Limitation: if the
-/// tree mutates a slot that was already occupied before entry (`face_add`, `face_add_bytes`, `face_add_family`,
-/// or `face_clear`), native hosts cannot roll that slot back on dispose.
+/// (`faces_given`, `faces_no_lig`, `faces_features`, `faces_fallback`, `face_cjk`), clears only slots that were empty
+/// before entry on dispose, and restores those five tables plus `no_lig`/`features`/`fallback` on pre-existing slots.
+/// Limitation: if the tree mutates a slot that was already occupied before entry (`face_add`, `face_add_bytes`,
+/// `face_add_family`, or `face_clear`), native hosts cannot roll that slot back on dispose. Also, if a previous Tester
+/// has not been disposed and you manually switch back to the native host to register app fonts, the next capture will
+/// finalize that previous Tester and drop those fonts; call `dispose()` or `host_let_go()` first.
 /// `words_beside_held` (true by default): every frame it draws is held to no node laid out by its words holding a
 /// node beside them in its flow (Tester::words_beside_faults), the test stopped saying which and how to mend it.
 
@@ -681,6 +708,8 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
 /// The Tester of Tester::new and Tester::tree: the window's tree `tree`, the old frame `around` it where there is one
 /// (set_view_app's), drawn in `theme`.
 fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, corners_known? : Array[String], presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], display_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fonts~ : Bool = false, words_beside_held~ : Bool, list_motion_overlap_allowed~ : Bool, color_gamut_supported~ : Bool = false, loc~ : String = "") -> Tester {
+  // (the run before, not ended by its test: what it left to say said while it is still that one's)
+  if fake.v is Some(prev) { tester_lines_over(prev) }
   host_settings_given.v = ""
   fake_dues.clear()
   frames_by_clock_on.v = false
@@ -689,6 +718,18 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     Option::None => ()
   }
   let saved_faces = if keep_app_fonts { Some(faces_snapshot()) } else { Option::None }
+  let initial_face_features : collections::OrderedMap[Int, Option[String]] = collections::ordered_map_new()
+  match saved_faces {
+    Some(snap) => {
+      for i in 1..<snap.features.length() {
+        match snap.features[i] {
+          Some(spec) => initial_face_features.set(i, Some(spec))
+          Option::None => ()
+        }
+      }
+    }
+    Option::None => ()
+  }
   let f = FakeHost::{
     time: time,
     late: 0.0,
@@ -725,6 +766,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     local_fonts: "",
     local_fonts_info: "",
     face_ligatures: collections::ordered_map_new(),
+    face_features: initial_face_features,
     face_fallback: FixedArray::make(hostapi::faces_most, 0),
     host_autospace: true,
     win_text_tuning: false,
@@ -1015,6 +1057,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_window_overlay_hooks()
     hostapi::save_desktop_system_hooks()
     hostapi::save_browser_cookie_hooks()
+    hostapi::save_browser_caps_hook()
     hostapi::save_display_capture_hook()
     hostapi::save_render_log_hook()
     hostapi::save_backdrop_warp_hooks()
@@ -1047,6 +1090,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.install_window_overlay_hooks(w, h)
   f.install_desktop_system_hooks()
   f.install_browser_cookie_hooks()
+  hostapi::set_browser_caps_hook(fn() { 31 })
   f.install_display_capture_hook()
   reset_globals(keep_glyph_atlas?=keep_glyph_atlas, keep_shape_cache?=keep_shape_cache, keep_app_fonts=keep_app_fonts)
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)
@@ -1057,12 +1101,10 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   // (each frame painted alone or of its looks alone built whole after it and the two compared: tester_looks.pion)
   frame_look.v = Some(looks_looked)
   // (each shot taken kept, what it says, how big a picture it makes and what it drew: Tester::shot_drawn)
-  shot_watch.v = Some(fn(words, s) {
-    let (x, y, w, h) = s.rect
+  shot_watch.v = Some(fn(words, size, drawn) {
     f.shots.push(words)
-    let sc = if s.scale > 0.0 { s.scale } else { g().scale }
-    f.shot_sizes.push(((w * sc).round().to_int(), (h * sc).round().to_int()))
-    f.shot_drawn.push(shot_drawn_of(s.inst, s.ninst, x, y))
+    f.shot_sizes.push(size)
+    f.shot_drawn.push(drawn)
   })
   corners_hold.v = corners_held
   corners_known_now.v = match corners_known {
@@ -1210,7 +1252,7 @@ pub fn Tester::failed_images(self : Tester) -> Array[Int] {
 pub fn Tester::failed_images_drawn(self : Tester) -> Array[Int] {
   self.reads_own()
   ignore(self)
-  frame_failed_images.copy()
+  paint_faults.v.failed_images.copy()
 }
 
 ///|
@@ -1942,9 +1984,8 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
         gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
-      } else if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+      } else if self.sizes_same_steady(c) {
         let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
-        self.hold_gaps_steady()
         gaps_tree_words_capture.v = false
         gaps_tree_words_valid.v = false
         gaps_tree_words_buf.clear()
@@ -1964,8 +2005,9 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
         self.report_corners(corner_faults)
       }
     } else {
-      self.hold_sizes_steady()
-      self.hold_gaps_steady()
+      if !self.hold_sizes_steady() {
+        self.hold_gaps_steady()
+      }
       gaps_tree_words_capture.v = false
       gaps_tree_words_valid.v = false
       gaps_tree_words_buf.clear()
@@ -2275,6 +2317,38 @@ pub fn Tester::key(self : Tester, code : Int, mods? : Int) -> Unit {
   on_key(code, mods)
   self.draw()
   self.focus_moved_held(code, mods, was)
+}
+
+///|
+/// Press a key with the keyboard in a web page of the window, on the way it goes on this Tester's system
+/// (set_window_key_left_handler): the app's window-wide keys, the page, which keeps it where `page_takes`, then what is
+/// asked of what the page left. True where the app took it, before the page or after. What the page types, and every key
+/// of a page on a system whose page keeps its keys (any but macOS and Windows), is the page's: false.
+pub fn Tester::page_key(self : Tester, code : Int, mods? : Int, page_takes? : Bool) -> Bool {
+  let mods = mods.unwrap_or(0)
+  let (mac, windows) = (h_platform() == 0, h_platform() == 3)
+  guard (mac || windows) && page_key_asked(code, mods) else { return false }
+  posted_tell()
+  let asked = fn(said : Int) {
+    let took = signals::ref_new(false)
+    view_event(fn() { took.v = window_key_asked(code, said) }, what="key", input=view_settle_deferred())
+    took.v
+  }
+  let took = if asked(mods) {
+    true
+  } else if windows {
+    asked(mods | key_left_over)
+  } else if page_takes == Some(true) || code == key_home || code == key_end || code == key_page_up || code == key_page_down {
+    false
+  } else if (code >= key_left && code <= key_down) || ((mods & mod_cmd) == 0 && code >= 1000) {
+    // (what WebKit gives back to the canvas under the page)
+    on_key(code, mods | key_offered)
+    key_app_took.v
+  } else {
+    asked(mods | key_left_over)
+  }
+  self.draw()
+  took
 }
 
 ///|
@@ -4350,9 +4424,9 @@ pub fn Tester::detached_shaper(self : Tester, on : Bool) -> Unit {
   if on {
     hostapi::test_shape_detached_reset()
     hostapi::test_shape_detached_set_gen(self.fake.generation)
-    hostapi::set_native_shape(hostapi::test_shape_detached_ptr())
+    unsafe { hostapi::set_native_shape(hostapi::test_shape_detached_ptr()) }
   } else {
-    hostapi::set_native_shape(ptr_null())
+    unsafe { hostapi::set_native_shape(ptr_null()) }
   }
 }
 

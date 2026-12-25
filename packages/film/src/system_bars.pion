@@ -1,0 +1,902 @@
+// The bars an app hands the system (`hostapi::nav_bar`: an iPhone's tabs and actions, drawn by the system itself), drawn
+// over an offscreen picture as a sketch of what was handed over. Offscreen there is no system to draw them: left out,
+// their place is blank and reads as if the app had none. The sketch shows only what the host was given (icons, words, the
+// one chosen, dots, their order) on a flat hatched ground in a dashed frame, never the system's look, and says so on it;
+// what is missing is said in red, never made up. It is made apart from the app's tree and drawn after everything of the
+// app's, which is drawn exactly as without it.
+
+import "codec"
+import "collections"
+import "color"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+/// The least a bar is across for its items to be drawn in it: a finger's target, as the system's own items are.
+let sysbar_least : Double = 44.0
+let sysbar_icon : Double = 22.0
+let sysbar_tag_line : Double = 12.0
+/// What an item is drawn in at least: an icon's slot with its words under it, and what keeps it off its neighbour.
+let sysbar_cell_w : Double = 52.0
+let sysbar_cell_h : Double = 42.0
+let sysbar_tag_size : Double = 9.0
+let sysbar_note_size : Double = 11.0
+let sysbar_tag : String = "System bar sketch, not the real look, content and order only"
+
+/// How wide words of the sketch are at a size, as the host that draws them shapes them (semibold, its boldest).
+fn sys_measure(words : String, size : Double) -> Double {
+  // (a point over: a line is laid out on whole pixels)
+  ui::measure_text_width(words, size, weight=600) + 1.0
+}
+
+/// `words` broken at spaces into lines no wider than `room`; None where one word alone is wider.
+fn sys_lines(words : String, size : Double, room : Double, measure : (String, Double) -> Double) -> Option[Array[String]] {
+  let out : Array[String] = []
+  let mut line = ""
+  for part in words.split(" ") {
+    let word = part.to_string()
+    if measure(word, size) > room {
+      return None
+    }
+    let longer = if line == "" { word } else { line + " " + word }
+    if line != "" && measure(longer, size) > room {
+      out.push(line)
+      line = word
+    } else {
+      line = longer
+    }
+  }
+  out.push(line)
+  Some(out)
+}
+
+fn sys_widest(lines : Array[String], size : Double, measure : (String, Double) -> Double) -> Double {
+  let mut most = 0.0
+  for line in lines {
+    most = ui::dmax(most, measure(line, size))
+  }
+  most
+}
+
+/// Where an item goes, as the iOS host sorts them (`ios_nav_state.h`).
+#derive(Eq)
+enum SysZone {
+  // `lead/`: the navigation bar's start
+  Lead
+  // a foldable group's: the page's own actions
+  Page
+  // `act/`: the toolbar over the tabs
+  Tool
+  Tab
+  // the prominent item no other rule takes: set apart after the tabs
+  Main
+}
+
+struct SysItem {
+  title : String
+  icon : String
+  dot : Bool
+  prominent : Bool
+  chosen : Bool
+  zone : SysZone
+}
+
+struct SysFloating {
+  item : SysItem
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+}
+
+struct SysSpec {
+  items : Array[SysItem]
+  floating : Array[SysFloating]
+  selected : String
+  selected_found : Bool
+  ink : Int64
+  chosen_ink : Int64
+  bare : Bool
+  title : String
+}
+
+struct SysStrip {
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  column : Bool
+  // where in it the items go, clear of its label
+  cells : (Double, Double, Double, Double)
+  title : String
+  items : Array[SysItem]
+  // how many more there was no room for
+  left_out : Int
+  tag : Array[String]
+}
+
+/// What is drawn: the strips, the buttons placed by the app, and what is said on the window (`true`: a fault).
+struct SysPlan {
+  strips : Array[SysStrip]
+  floating : Array[SysFloating]
+  notes : Array[(String, Bool)]
+}
+
+fn sys_field(j : codec::Json, name : String) -> Option[codec::Json] {
+  match j {
+    codec::Json::Object(m) => m.get(name)
+    _ => None
+  }
+}
+
+fn sys_text(j : codec::Json, name : String) -> String {
+  match sys_field(j, name) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn sys_flag(j : codec::Json, name : String) -> Bool {
+  match sys_field(j, name) {
+    Some(codec::Json::True) => true
+    _ => false
+  }
+}
+
+fn sys_number(j : codec::Json, name : String) -> Double {
+  match sys_field(j, name) {
+    Some(codec::Json::Number(n, _)) => n
+    _ => 0.0
+  }
+}
+
+fn sys_list(j : codec::Json, name : String) -> Array[codec::Json] {
+  match sys_field(j, name) {
+    Some(codec::Json::Array(xs)) => xs
+    _ => []
+  }
+}
+
+fn sys_item(j : codec::Json, zone : SysZone, selected : String) -> SysItem {
+  let id = sys_text(j, "id")
+  let mut chosen = selected != "" && id == selected
+  // (a place in an item's menu chosen lights that item)
+  if selected != "" && !chosen {
+    for row in sys_list(j, "menu") {
+      if sys_text(row, "id") == selected {
+        chosen = true
+      }
+    }
+  }
+  SysItem::{
+    title: sys_text(j, "title").trim(),
+    icon: sys_text(j, "icon"),
+    dot: sys_flag(j, "dot"),
+    prominent: sys_flag(j, "prominent"),
+    chosen,
+    zone,
+  }
+}
+
+/// The bars' JSON (`hostapi::NavBar::to_json`) as the host was handed it; None where it is not that.
+fn sys_spec(said : String) -> Option[SysSpec] {
+  let j = match codec::parse_json(said) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  if sys_field(j, "groups") is None {
+    return None
+  }
+  let selected = sys_text(j, "selected")
+  let items : Array[SysItem] = []
+  for g in sys_list(j, "groups") {
+    let page = sys_flag(g, "foldable")
+    for it in sys_list(g, "items") {
+      let id = sys_text(it, "id")
+      let zone = if page {
+        SysZone::Page
+      } else if has_prefix(id, "lead/") {
+        SysZone::Lead
+      } else if has_prefix(id, "act/") {
+        SysZone::Tool
+      } else if sys_flag(it, "prominent") {
+        SysZone::Main
+      } else {
+        SysZone::Tab
+      }
+      items.push(sys_item(it, zone, selected))
+    }
+  }
+  let floating : Array[SysFloating] = []
+  for f in sys_list(j, "floating") {
+    match sys_field(f, "item") {
+      Some(it) =>
+      floating.push(SysFloating::{
+        item: sys_item(it, SysZone::Page, ""),
+        x: sys_number(f, "x"),
+        y: sys_number(f, "y"),
+        w: sys_number(f, "w"),
+        h: sys_number(f, "h"),
+      })
+      None => ()
+    }
+  }
+  let mut found = selected == ""
+  for it in items {
+    if it.chosen {
+      found = true
+    }
+  }
+  Some(SysSpec::{
+    items,
+    floating,
+    selected,
+    selected_found: found,
+    ink: sys_number(j, "ink").to_int64(),
+    chosen_ink: sys_number(j, "chosen_ink").to_int64(),
+    bare: sys_flag(j, "bare"),
+    title: sys_text(j, "title"),
+  })
+}
+
+fn sys_in_zones(spec : SysSpec, zones : Array[SysZone]) -> Array[SysItem] {
+  let out : Array[SysItem] = []
+  for z in zones {
+    for it in spec.items {
+      if it.zone == z {
+        out.push(it)
+      }
+    }
+  }
+  out
+}
+
+fn sys_pt(v : Double) -> String {
+  preview_format_dim((v * 10.0).round() / 10.0)
+}
+
+/// `items` in a strip, those it has no room for counted; None where it has no room to show any of them whole.
+fn sys_strip(
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  column : Bool,
+  title : String,
+  items : Array[SysItem],
+  guessed : Bool,
+  measure : (String, Double) -> Double,
+) -> Option[SysStrip] {
+  let words = sysbar_tag + (if guessed { ", place inferred from the safe area" } else { "" })
+  let gap = if column { 6.0 } else { 3.0 }
+  // Its label over the items, in as many lines as its width takes; beside them in a bar too low for that.
+  let over = match sys_lines(words, sysbar_tag_size, w - 8.0, measure) {
+    Some(tag) => {
+      let start = sysbar_tag_line * tag.length().to_double() + gap
+      if h - start >= sysbar_cell_h { Some((tag, (0.0, start, w, h - start))) } else { None }
+    }
+    None => None
+  }
+  let (tag, cells) = match over {
+    Some(o) => o
+    None => {
+      if column || h < sysbar_cell_h {
+        return None
+      }
+      let most = ((h - 6.0) / sysbar_tag_line).floor().to_int()
+      // (as narrow as so many lines allow)
+      let mut room = 24.0
+      let mut tag : Array[String] = []
+      while tag.length() == 0 {
+        if room > w - 8.0 {
+          return None
+        }
+        match sys_lines(words, sysbar_tag_size, room, measure) {
+          Some(lines) if lines.length() <= most => tag = lines
+          _ => room += 4.0
+        }
+      }
+      let beside = 4.0 + sys_widest(tag, sysbar_tag_size, measure) + 8.0
+      (tag, (beside, 0.0, w - beside, h))
+    }
+  }
+  if cells.2 < sysbar_cell_w {
+    return None
+  }
+  let along = if column { cells.3 / sysbar_least } else { cells.2 / sysbar_cell_w }
+  // (its title takes an item's place)
+  let room = along.floor().to_int() - (if title != "" { 1 } else { 0 })
+  if items.length() <= room {
+    return Some(SysStrip::{ x, y, w, h, column, cells, title, items, left_out: 0, tag })
+  }
+  if room < 2 {
+    return None
+  }
+  let keep : Array[SysItem] = []
+  // (the last place says how many more)
+  for i in 0..<(room - 1) {
+    keep.push(items[i])
+  }
+  Some(SysStrip::{ x, y, w, h, column, cells, title, items: keep, left_out: items.length() - keep.length(), tag })
+}
+
+/// What is said in the place of an icon there is none of, or that draws nothing.
+fn sys_icon_fault(it : SysItem) -> String {
+  if it.icon == "" {
+    "No icon"
+  } else if sys_marks(it.icon).length() == 0 && sys_icon_shapes(it.icon, sysbar_icon, 0xFFL, 0L) is None {
+    "Bad icon"
+  } else {
+    ""
+  }
+}
+
+/// How wide the dashed slot of a fault is.
+fn sys_fault_width(words : String, measure : (String, Double) -> Double) -> Double {
+  measure(words, sysbar_tag_size) + 6.0
+}
+
+/// How wide an item's icon is drawn, or what is said in its place.
+fn sys_icon_width(it : SysItem, measure : (String, Double) -> Double) -> Double {
+  let fault = sys_icon_fault(it)
+  if fault != "" {
+    return sys_fault_width(fault, measure)
+  }
+  let marks = sys_marks(it.icon).length()
+  if marks > 1 { sysbar_icon + 13.0 * (marks - 1).to_double() } else { sysbar_icon }
+}
+
+/// Whether a button's rect holds what is drawn of it.
+fn SysFloating::fits(self : SysFloating, measure : (String, Double) -> Double) -> Bool {
+  let icon = sys_icon_width(self.item, measure)
+  if self.item.title != "" {
+    return self.w >= icon + 2.0 && self.h >= sysbar_icon + 2.0
+  }
+  let words = sys_fault_width("No label", measure)
+  if self.w >= 2.0 * sysbar_least {
+    self.w >= icon + words + 6.0 && self.h >= sysbar_icon + 2.0
+  } else {
+    self.w >= ui::dmax(icon, words) + 2.0 && self.h >= sysbar_icon + 18.0
+  }
+}
+
+fn sys_count(n : Int) -> String {
+  if n == 1 { "1 item handed over" } else { "\{n} items handed over" }
+}
+
+fn sys_too_small(w : Double, h : Double) -> String {
+  "too small to draw at " + sys_pt(w) + " x " + sys_pt(h) + " pt"
+}
+
+/// Where the bars go in a `w` by `h` window, by how far the host says its bars reach in (`ui::system_bars`), and what
+/// is wrong with them. `said`: the JSON the host was handed, "" where it was handed none.
+fn sys_plan(said : String, bars : ui::SystemBars, w : Double, h : Double, measure : (String, Double) -> Double) -> SysPlan {
+  let strips : Array[SysStrip] = []
+  let notes : Array[(String, Bool)] = []
+  if said == "" {
+    notes.push(("The host draws the bars, but was handed none by the app", true))
+    return SysPlan::{ strips, floating: [], notes }
+  }
+  let spec = match sys_spec(said) {
+    Some(s) => s
+    None => {
+      notes.push(("The bars handed over cannot be read", true))
+      return SysPlan::{ strips, floating: [], notes }
+    }
+  }
+  // (none asked for: the app draws its own)
+  if spec.items.length() == 0 && spec.floating.length() == 0 {
+    return SysPlan::{ strips, floating: [], notes }
+  }
+  let tabs = sys_in_zones(spec, [SysZone::Tab]).length()
+  if tabs == 0 {
+    notes.push(("No tabs handed over: iOS shows no bar", true))
+  }
+  if !spec.selected_found {
+    notes.push(("Selected \"" + spec.selected + "\" is none of the items", true))
+  }
+  // (put away for something over the whole window: the page's own actions alone, no button in the content)
+  let title = if spec.bare { spec.title } else { "" }
+  let head = if spec.bare { sys_in_zones(spec, [SysZone::Page]) } else { sys_in_zones(spec, [SysZone::Lead, SysZone::Page]) }
+  let foot : Array[SysItem] = if spec.bare { [] } else { sys_in_zones(spec, [SysZone::Tool, SysZone::Tab, SysZone::Main]) }
+  let floating : Array[SysFloating] = if spec.bare { [] } else { spec.floating }
+  let shown = head.length() + foot.length()
+  for f in floating {
+    if !f.fits(measure) {
+      notes.push(("Floating button \"" + f.item.title + "\": " + sys_too_small(f.w, f.h), false))
+    }
+  }
+  let placed = fn(name : String, x : Double, y : Double, wide : Double, tall : Double, column : Bool, words : String, items : Array[SysItem]) -> Unit {
+    match sys_strip(x, y, wide, tall, column, words, items, !column && bars.right > 0.0, measure) {
+      Some(s) => strips.push(s)
+      None => notes.push((name + ": " + sys_count(items.length()) + ", " + sys_too_small(wide, tall), false))
+    }
+  }
+  // A phone on its side has its cutout's room at both sides alike; a column of the system's takes one side alone.
+  let column = tabs > 0 && bars.right - bars.left >= sysbar_least
+  if column {
+    if shown > 0 || title != "" {
+      let all = head.copy()
+      all.extend(foot)
+      placed("Side", w - bars.right, bars.top, bars.right, h - bars.top - bars.bottom, true, title, all)
+    }
+    return SysPlan::{ strips, floating, notes }
+  }
+  if bars.top <= 0.0 && bars.bottom <= 0.0 {
+    if shown > 0 || title != "" {
+      notes.push((sys_count(shown) + ", no bar size given", false))
+    }
+    return SysPlan::{ strips, floating, notes }
+  }
+  let edge = fn(name : String, y : Double, tall : Double, words : String, items : Array[SysItem]) -> Unit {
+    if items.length() == 0 && words == "" {
+      return
+    }
+    if tall <= 0.0 {
+      notes.push((name + ": " + sys_count(items.length()) + ", no bar size given", false))
+    } else {
+      placed(name, 0.0, y, w, tall, false, words, items)
+    }
+  }
+  edge("Top", 0.0, bars.top, title, head)
+  edge("Bottom", h - bars.bottom, bars.bottom, "", foot)
+  SysPlan::{ strips, floating, notes }
+}
+
+fn SysPlan::is_empty(self : SysPlan) -> Bool {
+  self.strips.length() == 0 && self.floating.length() == 0 && self.notes.length() == 0
+}
+
+struct SysInks {
+  ground : Int64
+  hatch : Int64
+  frame : Int64
+  words : Int64
+  fault : Int64
+  dot : Int64
+  // the app's own, as handed over
+  ink : Int64
+  chosen : Int64
+}
+
+fn sys_is_light(ink : Int64) -> Bool {
+  let part = fn(shift : Int) -> Double { ((ink >> shift) & 0xFFL).to_double() / 255.0 }
+  0.2126 * part(24) + 0.7152 * part(16) + 0.0722 * part(8) > 0.5
+}
+
+fn sys_inks(dark : Bool, spec_ink : Int64, spec_chosen : Int64) -> SysInks {
+  // (the ground is one the app's own ink is read on: a light ink's is dark whatever the theme)
+  let dark = if (spec_ink & 0xFFL) != 0L { sys_is_light(spec_ink) } else { dark }
+  let words = if dark { 0xF2F4F7FFL } else { 0x1B1F26FFL }
+  let own = fn(k : Int64) -> Int64 { if (k & 0xFFL) != 0L { k & 0xFFFFFFFFL } else { words } }
+  SysInks::{
+    ground: if dark { 0x2B2F36FFL } else { 0xE8EBF0FFL },
+    hatch: if dark { 0x363B44FFL } else { 0xDDE1E8FFL },
+    frame: if dark { 0x8D96A5FFL } else { 0x6B7483FFL },
+    words,
+    fault: if dark { 0xFF9C94FFL } else { 0xB3261EFFL },
+    dot: if dark { 0xFF6961FFL } else { 0xD92D20FFL },
+    ink: own(spec_ink),
+    chosen: own(spec_chosen),
+  }
+}
+
+fn sys_look(size : Double, weight : Int, lines : Int) -> view::WordsLook {
+  view::WordsLook::{ ..view::words_plain, size, weight, line: size + 2.0, wrap: lines != 1, max_lines: lines }
+}
+
+/// `words` in a box of their own, as wide as they are and no wider than `most`: what holds it places it.
+fn sys_words(v : view::View, words : String, ink : Int64, look : view::WordsLook, most : Double) -> Unit {
+  v.box(fn(b) { b.shrink(0.0).max_width(most).words(words, ink=ink, look=look) })
+}
+
+fn sys_dashes(w : Double, h : Double, ink : Int64) -> Array[paint::Rect] {
+  let out : Array[paint::Rect] = []
+  let step = 7.0
+  let dash = 4.0
+  let mut x = 0.0
+  while x < w {
+    let n = ui::dmin(dash, w - x)
+    out.push(paint::rect(x, 0.0, n, 1.0, color=ink))
+    out.push(paint::rect(x, h - 1.0, n, 1.0, color=ink))
+    x += step
+  }
+  let mut y = 0.0
+  while y < h {
+    let n = ui::dmin(dash, h - y)
+    out.push(paint::rect(0.0, y, 1.0, n, color=ink))
+    out.push(paint::rect(w - 1.0, y, 1.0, n, color=ink))
+    y += step
+  }
+  out
+}
+
+fn sys_hatch(w : Double, h : Double, ink : Int64) -> Array[paint::Line] {
+  let out : Array[paint::Line] = []
+  let mut x = 0.0 - h
+  while x < w {
+    out.push(paint::line([(x, h), (x + h, 0.0)], width=1.0, color=ink))
+    x += 9.0
+  }
+  out
+}
+
+fn sys_with_alpha(ink : Int64, alpha : Double) -> Int64 {
+  let a = ((ink & 0xFFL).to_double() * ui::dmin(1.0, ui::dmax(0.0, alpha))).round().to_int64()
+  (ink & 0xFFFFFF00L) | a
+}
+
+/// Whether an outline has any size to stroke, and, to fill, any area: its points not all one, nor all on one line.
+fn sys_outline_draws(points : Array[Double], fill : Bool) -> Bool {
+  let mut far = -1
+  for i in 1..<(points.length() / 2) {
+    let (dx, dy) = (points[2 * i] - points[0], points[2 * i + 1] - points[1])
+    if far < 0 {
+      if dx.abs() + dy.abs() > 0.01 {
+        far = i
+      }
+    } else if fill && ((points[2 * far] - points[0]) * dy - (points[2 * far + 1] - points[1]) * dx).abs() > 0.01 {
+      return true
+    }
+  }
+  far > 0 && !fill
+}
+
+/// An icon as the bars take it (`hostapi::NavItem`'s: groups of a kind, a width, how many points and the points, on a
+/// 24 grid), read as the iOS host's `nav_icon` reads it. None where it is not such data, or draws nothing.
+/// `behind`: what is under it, for a shape cut out of what is drawn.
+fn sys_icon_shapes(data : String, size : Double, ink : Int64, behind : Int64) -> Option[Array[paint::Shape]] {
+  let numbers : Array[Double] = []
+  for part in data.split(" ") {
+    let p = part.to_string()
+    if p == "" {
+      continue
+    }
+    match codec::parse_json(p) {
+      Ok(codec::Json::Number(n, _)) => numbers.push(n)
+      _ => return None
+    }
+  }
+  let shapes : Array[paint::Shape] = []
+  let k = size / 24.0
+  let mut alpha = 1.0
+  // (shapes of no size, clear, or only cut out of others leave nothing to see)
+  let draws = signals::ref_new(false)
+  let compound : Array[(Array[Double], Bool)] = []
+  let mut compound_even = false
+  let compound_done = fn(now : Double, even : Bool) -> Unit {
+    if compound.length() > 0 {
+      shapes.push(paint::shape_of(compound.copy(), fill=sys_with_alpha(ink, now), even_odd=even))
+      compound.clear()
+    }
+  }
+  let mut i = 0
+  while i + 2 < numbers.length() {
+    let kind = numbers[i].to_int()
+    let width = numbers[i + 1]
+    let count = numbers[i + 2].to_int()
+    i += 3
+    if count < 0 || i + 2 * count > numbers.length() {
+      return None
+    }
+    let points : Array[Double] = []
+    for j in 0..<(2 * count) {
+      points.push(numbers[i + j] * k)
+    }
+    i += 2 * count
+    if kind == 7 {
+      if compound.length() == 0 {
+        compound_even = width > 0.5
+      }
+      compound.push((points, true))
+      draws.v = draws.v || alpha > 0.0 && sys_outline_draws(points, true)
+      continue
+    }
+    compound_done(alpha, compound_even)
+    if kind == 4 {
+      alpha = width
+    } else if count > 0 {
+      if kind == 5 {
+        shapes.push(paint::shape_of([(points, true)], fill=behind))
+      } else if kind == 2 {
+        shapes.push(paint::shape_of([(points, true)], fill=sys_with_alpha(ink, alpha)))
+        draws.v = draws.v || alpha > 0.0 && sys_outline_draws(points, true)
+      } else {
+        shapes.push(paint::shape_of([(points, kind >= 1)], stroke=sys_with_alpha(ink, alpha), width=width * k))
+        draws.v = draws.v || alpha > 0.0 && width > 0.0 && sys_outline_draws(points, false)
+      }
+    }
+  }
+  compound_done(alpha, compound_even)
+  if i != numbers.length() || !draws.v { None } else { Some(shapes) }
+}
+
+/// A mark in an icon's place (`badge:rrggbbaa,letter`, `avatars:` of up to three so): each one's colour and letter.
+fn sys_marks(icon : String) -> Array[(Int64, String)] {
+  let out : Array[(Int64, String)] = []
+  let body = if has_prefix(icon, "badge:") {
+    icon.slice(6, icon.length())
+  } else if has_prefix(icon, "avatars:") {
+    icon.slice(8, icon.length())
+  } else {
+    return out
+  }
+  for one in body.split("\u{1d}") {
+    // (a picture's address after it is left out: the sketch loads nothing)
+    let mut mark = one.to_string()
+    for sep in ["\u{1e}", "\u{1f}"] {
+      match mark.index_of(sep) {
+        n if n >= 0 => mark = mark.slice(0, n)
+        _ => ()
+      }
+    }
+    let comma = mark.index_of(",")
+    if comma == 8 && out.length() < 3 {
+      match color::parse_hex("#" + mark.slice(0, 8)) {
+        Some(c) => out.push((c, mark.slice(9, mark.length())))
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+fn sys_fault_slot(v : view::View, words : String, h : Double, inks : SysInks) -> Unit {
+  let w = sys_fault_width(words, sys_measure)
+  v.box(fn(b) {
+    b.width(w).height(h).shrink(0.0).center().bg(inks.ground).rects(sys_dashes(w, h, inks.fault))
+    sys_words(b, words, inks.fault, sys_look(9.0, 600, 1), w)
+  })
+}
+
+fn sys_icon_node(v : view::View, it : SysItem, behind : Int64, inks : SysInks) -> Unit {
+  let ink = if it.chosen || it.prominent { inks.chosen } else { inks.ink }
+  let marks = sys_marks(it.icon)
+  let shapes = if it.icon == "" || marks.length() > 0 { None } else { sys_icon_shapes(it.icon, sysbar_icon, ink, behind) }
+  let across = if marks.length() > 1 { sysbar_icon + 13.0 * (marks.length() - 1).to_double() } else { sysbar_icon }
+  let fault = sys_icon_fault(it)
+  if fault != "" {
+    sys_fault_slot(v, fault, 16.0, inks)
+  } else {
+    v.box(fn(b) {
+      b.width(across).height(sysbar_icon).shrink(0.0)
+      match shapes {
+        Some(s) => b.shapes(s)
+        None => {
+          for i in 0..<marks.length() {
+            let (ground, letter) = marks[i]
+            b.box(fn(m) {
+              m.over_xy(13.0 * i.to_double(), 0.0).width(sysbar_icon).height(sysbar_icon).center()
+              m.bg(ground).r(sysbar_icon / 2.0)
+              sys_words(m, letter, if (ground & 0xFFL) == 0L { ink } else { 0xFFFFFFFFL }, sys_look(11.0, 600, 1), sysbar_icon)
+            })
+          }
+        }
+      }
+    })
+  }
+  if it.dot {
+    v.box(fn(d) { d.over_at((None, Some(0.0), Some(0.0), None)).width(7.0).height(7.0).bg(inks.dot).r(3.5) })
+  }
+}
+
+fn sys_words_node(v : view::View, it : SysItem, w : Double, inks : SysInks) -> Unit {
+  if it.title == "" {
+    sys_fault_slot(v, "No label", 12.0, inks)
+  } else {
+    let ink = if it.chosen { inks.chosen } else { inks.ink }
+    v.box(fn(b) {
+      b.width(w).height(12.0).shrink(0.0).center()
+      sys_words(b, it.title, ink, sys_look(10.0, if it.chosen { 600 } else { 500 }, 1), w)
+    })
+  }
+}
+
+fn sys_cell(v : view::View, it : SysItem, x : Double, y : Double, w : Double, h : Double, inks : SysInks) -> Unit {
+  // (its own ground clears the hatch from under its words)
+  let cw = ui::dmin(w - 4.0, 72.0)
+  let ch = ui::dmin(h, sysbar_cell_h)
+  v.box(fn(b) {
+    b.over_xy(x + (w - cw) / 2.0, y + (h - ch) / 2.0).width(cw).height(ch).center().gap(2.0)
+    b.bg(inks.ground).r(8.0)
+    if it.chosen {
+      b.edge((1.5, inks.chosen))
+    }
+    b.box(fn(slot) {
+      slot.width(48.0).height(24.0).shrink(0.0).center()
+      if it.prominent {
+        // (the one set apart: a solid line under it, a chosen one's all round)
+        slot.rects([paint::rect(10.0, 23.0, 28.0, 1.5, color=inks.chosen)])
+      }
+      sys_icon_node(slot, it, inks.ground, inks)
+    })
+    sys_words_node(b, it, cw - 4.0, inks)
+  })
+}
+
+fn sys_strip_node(v : view::View, s : SysStrip, inks : SysInks) -> Unit {
+  v.box(fn(b) {
+    b.over_xy(s.x, s.y).width(s.w).height(s.h).clips(true).bg(inks.ground)
+    b.box(fn(back) { back.over(true).lines(sys_hatch(s.w, s.h, inks.hatch)) })
+    b.box(fn(tag) {
+      tag.over_xy(4.0, 3.0).bg(inks.ground)
+      for line in s.tag {
+        tag.box(fn(row) {
+          row.height(sysbar_tag_line).shrink(0.0)
+          row.words(line, ink=inks.words, look=sys_look(sysbar_tag_size, 600, 1))
+        })
+      }
+    })
+    let (left, top, wide, tall) = s.cells
+    let cells = s.items.length() + (if s.left_out > 0 { 1 } else { 0 }) + (if s.title != "" { 1 } else { 0 })
+    let each = (if s.column { tall } else { wide }) / ui::dmax(1.0, cells.to_double())
+    let at = fn(i : Int) -> (Double, Double, Double, Double) {
+      if s.column {
+        (left, top + each * i.to_double(), wide, each)
+      } else {
+        (left + each * i.to_double(), top, each, tall)
+      }
+    }
+    let mut n = 0
+    let plain = fn(words : String) -> Unit {
+      let (x, y, w, h) = at(n)
+      b.box(fn(c) {
+        c.over_xy(x, y).width(w).height(h).center()
+        c.box(fn(t) { t.max_width(w - 4.0).bg(inks.ground).words(words, ink=inks.words, look=sys_look(11.0, 600, 2)) })
+      })
+    }
+    if s.title != "" {
+      plain(s.title)
+      n += 1
+    }
+    for it in s.items {
+      let (x, y, w, h) = at(n)
+      sys_cell(b, it, x, y, w, h, inks)
+      n += 1
+    }
+    if s.left_out > 0 {
+      plain("\{s.left_out} more")
+    }
+    b.box(fn(front) { front.over(true).rects(sys_dashes(s.w, s.h, inks.frame)) })
+  })
+}
+
+/// A button's icon and words: beside it where there is room, a round one's not shown (nor does the system).
+fn sys_floating_words(b : view::View, f : SysFloating, inks : SysInks) -> Unit {
+  sys_icon_node(b, f.item, inks.ground, inks)
+  if f.item.title == "" {
+    sys_fault_slot(b, "No label", 12.0, inks)
+  } else if f.w >= 2.0 * sysbar_least {
+    sys_words(b, f.item.title, inks.ink, sys_look(11.0, 500, 1), f.w - sys_icon_width(f.item, sys_measure) - 12.0)
+  }
+}
+
+fn sys_floating_node(v : view::View, f : SysFloating, inks : SysInks) -> Unit {
+  v.box(fn(b) {
+    b.over_xy(f.x, f.y).width(f.w).height(f.h).clips(true).bg(inks.ground).row(f.w >= 2.0 * sysbar_least).center().gap(4.0)
+    if f.fits(sys_measure) {
+      sys_floating_words(b, f, inks)
+    }
+    b.box(fn(front) { front.over(true).rects(sys_dashes(f.w, f.h, inks.frame)) })
+  })
+}
+
+fn sys_plan_node(root : view::View, plan : SysPlan, w : Double, h : Double, inks : SysInks) -> Unit {
+  let mut head = 0.0
+  let mut foot = 0.0
+  let mut side = 0.0
+  for s in plan.strips {
+    sys_strip_node(root, s, inks)
+    if s.column {
+      side = s.w
+    } else if s.y > 0.0 {
+      foot = s.h
+    } else {
+      head = s.h
+    }
+  }
+  // (what is said keeps off the app's own places: at the foot, or at the head where a button is low in the window)
+  let mut low = false
+  for f in plan.floating {
+    sys_floating_node(root, f, inks)
+    low = low || f.y + f.h > h / 2.0
+  }
+  if plan.notes.length() > 0 {
+    let room = w - side - 20.0
+    root.box(fn(b) {
+      b.over_at(if low { (Some(0.0), Some(head), Some(side), None) } else { (Some(0.0), None, Some(side), Some(foot)) })
+      b.padding((10.0, 6.0, 10.0, 6.0)).gap(2.0).bg(inks.ground)
+      sys_words(b, "System bar sketch, not the real look", inks.words, sys_look(sysbar_tag_size, 600, 0), room)
+      for note in plan.notes {
+        sys_words(b, note.0, if note.1 { inks.fault } else { inks.words }, sys_look(sysbar_note_size, 600, 0), room)
+      }
+    })
+  }
+}
+
+/// The sketch of the bars one offscreen capture draws over its frames: kept from frame to frame while what was handed
+/// over stays as it was. `release` it before its Tester is disposed.
+struct SystemBarSketch {
+  // the capture's `nav_able`: with it false nothing is read, asked or drawn
+  on : Bool
+  mut key : String
+  mut made : Option[ui::FrameSnapshot]
+  told : Array[String]
+}
+
+fn SystemBarSketch::new(on : Bool) -> SystemBarSketch {
+  SystemBarSketch::{ on, key: "", made: None, told: [] }
+}
+
+fn SystemBarSketch::release(self : SystemBarSketch) -> Unit {
+  match self.made {
+    Some(s) => s.release()
+    None => ()
+  }
+  self.made = None
+  self.key = ""
+}
+
+/// The frame's instances with the sketch over them, or as they are where the capture is not `nav_able` or the app asked
+/// for none of the system's bars. What was handed over is read from the Tester, the host never asked again.
+fn SystemBarSketch::over(
+  self : SystemBarSketch,
+  t : ui::Tester,
+  w : Double,
+  h : Double,
+  scale : Double,
+  dark : Bool,
+  inst : FixedArray[Float],
+  count : Int,
+) -> (FixedArray[Float], Int) {
+  if !self.on {
+    return (inst, count)
+  }
+  let said = t.nav_said()
+  let bars = signals::untracked(fn() { ui::system_bars() })
+  let (r, g, b) = clear_rgb_from_theme(dark)
+  let on_dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5
+  let key = "\{bars.top} \{bars.bottom} \{bars.left} \{bars.right} \{on_dark} " + said
+  if self.key != key {
+    self.release()
+    self.key = key
+    let plan = sys_plan(said, bars, w, h, sys_measure)
+    for note in plan.notes {
+      if !self.told.contains(note.0) {
+        self.told.push(note.0)
+        say("film: system bars: " + note.0)
+      }
+    }
+    if !plan.is_empty() {
+      let (ink, chosen) = match sys_spec(said) {
+        Some(s) => (s.ink, s.chosen_ink)
+        None => (0L, 0L)
+      }
+      let inks = sys_inks(on_dark, ink, chosen)
+      self.made = ui::capture_subtree_snapshot(w, h, fn(root) { sys_plan_node(root, plan, w, h, inks) }, scale=scale)
+      if self.made is None {
+        say("film: system bars: the sketch could not be drawn; the picture is without it")
+      }
+    }
+  }
+  match self.made {
+    None => (inst, count)
+    Some(snap) => {
+      let base = count * inst_size
+      let out = FixedArray::make(base + inst_size, 0.0f)
+      inst.blit_to(out, len=base)
+      // (one picture the window's size: kind 4, white, all of its texture, no clip)
+      out[base + 2] = w.to_float()
+      out[base + 3] = h.to_float()
+      out[base + 5] = 4.0f
+      for j in [8, 9, 10, 11, 14, 15] {
+        out[base + j] = 1.0f
+      }
+      out[base + 18] = 1.0e9f
+      out[base + 19] = 1.0e9f
+      out[base + 20] = snap.texture_id().to_float()
+      (out, count + 1)
+    }
+  }
+}

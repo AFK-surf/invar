@@ -160,13 +160,13 @@ pub fn picked_read(file : Int, start : Int64, end : Int64) -> Option[Bytes] {
   let max_chunk = 16777216L
   let capped_end = if end - start > max_chunk { start + max_chunk } else { end }
   let meta = FixedArray::make(2, 0)
-  let p = c_call_native_pk_read(file, start, capped_end, array_data_ptr(meta))
+  let p = unsafe { c_call_native_pk_read(file, start, capped_end, array_data_ptr(meta)) }
   let status = meta[0]
   if status == 0 {
     let n = meta[1]
     if n > 0 {
-      let out = bytes_from_ptr(p, n)
-      c_free_buf(p)
+      let out = unsafe { bytes_from_ptr(p, n) }
+      unsafe { c_free_buf(p) }
       return Some(out)
     }
     return Some(Bytes::new(0))
@@ -185,7 +185,7 @@ pub fn picked_release(file : Int) -> Unit {
   if file <= 0 {
     return
   }
-  if c_call_native_pk_release(file) != 0 {
+  if (unsafe { c_call_native_pk_release(file) }) != 0 {
     return
   }
   test_picked_release(file)

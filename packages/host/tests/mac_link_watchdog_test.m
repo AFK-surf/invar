@@ -13,6 +13,10 @@
 //   5. Closed window or stale view replaced in win_slots fires safely with zero crash, zero
 //      rebind, and zero draw.
 //   6. Watchdog defers while in_app_frame or present_now_depth is active and heals once cleared.
+//   7. Embedded surfaces in windows just shown: the window server's word that they are seen, however late, draws one
+//      frame of each and never tells the app it was hidden; no word in time, or a word that they are covered, does.
+//   8. A window's failed frame, as the renderer asks it again: that window's alone, the others drawing none; none of a
+//      window closed since, nor of the one given its place; one hidden meanwhile draws it once, as it is seen.
 //
 //   cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc \
 //     -Ipackages/host/compat -Ipackages/host/native packages/host/tests/mac_link_watchdog_test.m \
@@ -59,125 +63,12 @@ static id mb_watchdog_make_fake_link(NSView *view, id target, SEL sel) {
 
 #define MB_MAKE_DISPLAY_LINK(view, target, sel) ((id<MBDisplayLink>)mb_watchdog_make_fake_link((view), (target), (sel)))
 
+static CFTimeInterval g_clock_ahead;
+#define MB_HOST_MEDIA_TIME() (CACurrentMediaTime() + g_clock_ahead)
+
 #include "mac_app.m"
 
-// Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
-moonbit_string_t moonbit_make_string_raw(int32_t size) {
-  int32_t n = size > 0 ? size : 0;
-  uint32_t *hdr = calloc(1, 2 * sizeof(uint32_t) + (size_t)(n + 1) * sizeof(uint16_t));
-  hdr[0] = (uint32_t)n;
-  hdr[1] = 1u;
-  return (moonbit_string_t)(hdr + 2);
-}
-
-moonbit_string_t moonbit_make_string(int32_t size, uint16_t value) {
-  moonbit_string_t s = moonbit_make_string_raw(size);
-  for (int32_t i = 0; i < size; i++) s[i] = value;
-  return s;
-}
-
-moonbit_bytes_t moonbit_make_bytes(int32_t size, int value) {
-  int32_t n = size > 0 ? size : 0;
-  uint32_t *hdr = calloc(1, 2 * sizeof(uint32_t) + (size_t)(n + 1));
-  hdr[0] = (uint32_t)n;
-  hdr[1] = 1u;
-  moonbit_bytes_t b = (moonbit_bytes_t)(hdr + 2);
-  if (n > 0) memset(b, value, (size_t)n);
-  return b;
-}
-
-void moonbit_incref(void *p) { (void)p; }
-void moonbit_decref(void *p) { (void)p; }
-
-moonbit_string_t mb_string_from_ns(NSString *s) {
-  if (!s.length) return moonbit_make_string_raw(0);
-  NSUInteger len = s.length;
-  moonbit_string_t out = moonbit_make_string_raw((int32_t)len);
-  [s getCharacters:out range:NSMakeRange(0, len)];
-  return out;
-}
-
-NSString *mb_ns_from_string(moonbit_string_t s) {
-  if (!s) return @"";
-  int32_t len = Moonbit_array_length(s);
-  return len > 0 ? [NSString stringWithCharacters:s length:(NSUInteger)len] : @"";
-}
-
-void mb_render_init(CAMetalLayer *layer) { (void)layer; }
-void mb_render_use(int wid) { (void)wid; }
-void mb_render_forget(int wid) { (void)wid; }
-void mb_render_set_size(double w, double h, double scale) { (void)w, (void)h, (void)scale; }
-void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
-  (void)inst, (void)count, (void)r, (void)g, (void)b;
-}
-void mb_render_skip_hidden(void) {}
-int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
-                            int spin_changed) {
-  (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt, (void)spin_changed;
-  return 1;
-}
-void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
-void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
-int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra) {
-  (void)inst, (void)count, (void)pw, (void)ph, (void)scale, (void)bgra;
-  return 0;
-}
-uint64_t mb_render_spin_atlas_epoch(void) { return 0; }
-int32_t mb_render_spin_ready(const float *inst, int32_t count) {
-  (void)inst, (void)count;
-  return 1;
-}
-void mb_render_trim(void) {}
-void mb_render_trim_window(void) {}
-int mb_render_gpu_unhealthy(void) { return 0; }
-void mb_render_set_clear(int wid, int on) { (void)wid, (void)on; }
-int mb_render_set_window_screen_p3(int wid, int screen_p3) { (void)wid, (void)screen_p3; return 0; }
-int32_t mb_host_surface_gamut(void) { return 0; }
-void mb_render_set_bands(double top, double bottom, uint32_t ground) { (void)top, (void)bottom, (void)ground; }
-static int g_present_busy;
-int mb_render_adaptive_settling_of(int wid) { (void)wid; return 0; }
-int mb_render_present_busy_of(int wid) { (void)wid; return g_present_busy; }
-int mb_render_adaptive_step(int wid) { (void)wid; return 0; }
-void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
-  (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
-}
-void mb_render_frame_target(int wid, double target_s) { (void)wid, (void)target_s; }
-void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
-int mb_render_snapshot(const char *path) { (void)path; return 1; }
-int32_t mb_host_layer_supported(void) { return 0; }
-int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
-                                    int32_t row_bytes) {
-  (void)layer_id, (void)phys_w, (void)phys_h, (void)bgra, (void)row_bytes;
-  return 0;
-}
-BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
-  (void)layer, (void)surface, (void)w, (void)h, (void)mips, (void)done;
-  return NO;
-}
-void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { (void)fn; }
-void mb_text_set_scale(double scale) { (void)scale; }
-void mb_text_window(mb_text_refusals *r) { (void)r; }
-void mb_text_trim(void) {}
-NSView *mb_views_root(CGRect frame) { return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)]; }
-NSView *mb_views_root_of(int wid, CGRect frame) {
-  (void)wid;
-  return [[NSView alloc] initWithFrame:NSRectFromCGRect(frame)];
-}
-void mb_views_use(int wid) { (void)wid; }
-void mb_views_forget(int wid) { (void)wid; }
-int mb_views_pass_through(double x, double y) { (void)x, (void)y; return 0; }
-int mb_views_point_in_page(double x, double y) { (void)x, (void)y; return 0; }
-int mb_views_page_tracking(id ta) { (void)ta; return 0; }
-int mb_views_owns_view(id view) { (void)view; return 0; }
-void mb_views_sync_hover(double x, double y, id event) { (void)x, (void)y, (void)event; }
-void mb_views_clear_hover(id event) { (void)event; }
-void mb_views_note_input(int wid, id event) { (void)wid, (void)event; }
-void mb_views_set_window_visible(int wid, int visible) { (void)wid, (void)visible; }
-void mb_views_set_app_hidden(int hidden) { (void)hidden; }
-const char *mb_views_touch_at(double x, double y, double *slop) { (void)x, (void)y, (void)slop; return NULL; }
-void mb_views_snap_all(void) {}
-int mb_views_snapping(void) { return 0; }
-int mb_views_count(void) { return 0; }
+#include "mac_app_stubs.h"
 
 @interface MBWatchdogFakeWindow : NSWindow
 @property(nonatomic) BOOL fakeVisible;
@@ -699,6 +590,200 @@ static void test_frame_and_present_guards(void) {
   (void)win;
 }
 
+static int g_states[16], g_state_n;
+static void embed_state_cb(int32_t s) {
+  if (g_state_n < 16) g_states[g_state_n] = s;
+  g_state_n++;
+  if (s & 1) mb_host_request_frame();  // (as ui does: app_state_taken)
+}
+
+static void drain_main(void) {
+  __block BOOL done = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+  pump_main_until(1.0, ^BOOL { return done; });
+  CHECK(done);
+}
+
+// (each link's tick, the frame asked of it drawn: at any moment the display may give it)
+static void tick_embeds(void) {
+  for (int k = 1; k <= 2; k++) {
+    MBView *v = win_slot_of(k).view;
+    if (v.link && !v.link.paused) fire_fake_tick(v);
+  }
+}
+
+static MBWatchdogFakeWindow *embed_window(void) {
+  MBWatchdogFakeWindow *w = [[MBWatchdogFakeWindow alloc] initWithContentRect:NSMakeRect(100, 100, 320, 240)
+                                                                    styleMask:NSWindowStyleMaskTitled
+                                                                      backing:NSBackingStoreBuffered
+                                                                        defer:NO];
+  w.releasedWhenClosed = NO;
+  w.fakeVisible = YES;  // (ordered in; its occlusion, 0, not said yet)
+  return w;
+}
+
+static void server_says(MBWatchdogFakeWindow *w, BOOL seen) {
+  w.fakeOcc = seen ? NSWindowOcclusionStateVisible : 0;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
+}
+
+static void begin_embeds(MBWatchdogFakeWindow *__strong win[2]) {
+  reset_host_state();
+  told_state = -1;
+  told_windows = UINT64_MAX;
+  g_state_n = 0;
+  mb_host_set_app_state(embed_state_cb);
+  mb_embed_start(watchdog_frame_cb, NULL, NULL, NULL, NULL);
+  mb_cb.frame = watchdog_frame_cb;
+  for (int i = 0; i < 2; i++) {
+    win[i] = embed_window();
+    CHECK(mb_embed_attach((__bridge void *)win[i].contentView, 0) == i + 1);
+  }
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  clear_counters();
+}
+
+static void end_embeds(void) {
+  mb_embed_detach(1);
+  mb_embed_detach(2);
+  drain_main();
+  mb_host_set_app_state(NULL);
+  g_clock_ahead = 0;
+  reset_host_state();
+}
+
+static void test_embed_window_servers_word(void) {
+  MBWatchdogFakeWindow *win[2];
+  // Seen, each window told of apart from the other, a tick at every moment one may come: one frame of each, no more
+  begin_embeds(win);
+  for (int i = 0; i < 2; i++) {
+    server_says(win[i], YES);
+    tick_embeds();
+    drain_main();
+    tick_embeds();
+  }
+  drain_main();
+  tick_embeds();
+  if (g_frame_count_by_wid[1] != 1 || g_frame_count_by_wid[2] != 1)
+    fprintf(stderr, "frames once the windows are said seen: %d and %d (want 1 and 1)\n", g_frame_count_by_wid[1],
+            g_frame_count_by_wid[2]);
+  CHECK(g_frame_count_by_wid[1] == 1);
+  CHECK(g_frame_count_by_wid[2] == 1);
+  CHECK(g_state_n >= 1);
+  for (int i = 0; i < g_state_n && i < 16; i++) CHECK(g_states[i] & 1);  // (never told hidden)
+  // Covered, then seen again: told each time, one frame as they are seen
+  server_says(win[0], NO);
+  server_says(win[1], NO);
+  drain_main();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  tick_embeds();
+  clear_counters();
+  server_says(win[0], YES);
+  server_says(win[1], YES);
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  CHECK((g_states[g_state_n - 1] & 1) == 1);
+  CHECK(g_frame_count_by_wid[1] == 1);
+  CHECK(g_frame_count_by_wid[2] == 1);
+  end_embeds();
+
+  // No word at all (a screen locked): told hidden once it was waited for
+  begin_embeds(win);
+  CHECK((g_states[g_state_n - 1] & 1) == 1);
+  g_clock_ahead = MB_EMBED_OCC_WORD + 0.1;
+  tell_state();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  g_clock_ahead = 0;
+  end_embeds();
+
+  // (and by itself, nothing else asking)
+  begin_embeds(win);
+  pump_main_until(5.0, ^BOOL { return (g_states[g_state_n - 1] & 1) == 0; });
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  end_embeds();
+
+  // Said covered: told so at once, nothing waited for
+  begin_embeds(win);
+  server_says(win[0], NO);
+  server_says(win[1], NO);
+  drain_main();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  end_embeds();
+}
+
+static void tick_wanting(MBView *v) {
+  if (v.wantFrame) fire_fake_tick(v);
+}
+
+static void test_retry_asks_its_window_alone(void) {
+  // Two windows of an app
+  reset_host_state();
+  MBView *v0 = nil, *v1 = nil;
+  MBWatchdogFakeWindow *win[2] = {make_window_view(0, YES, &v0), make_window_view(1, YES, &v1)};
+  MBView *v[2] = {v0, v1};
+  the_view = v0;
+  for (int i = 0; i < 2; i++) attach_slot(i, win[i], v[i]);
+  for (int i = 0; i < 2; i++) {
+    clear_counters();
+    retry_window(i);
+    for (int k = 0; k < 2; k++) tick_wanting(v[k]);
+    drain_watchdog_window();
+    if (g_frame_count_by_wid[1 - i])
+      fprintf(stderr, "window %d's failed frame drew %d of window %d\n", i, g_frame_count_by_wid[1 - i], 1 - i);
+    CHECK(g_frame_count_by_wid[i] == 1 && g_frame_count_by_wid[1 - i] == 0);
+  }
+  // (glass back as the GPU is healthy again: every window's)
+  clear_counters();
+  mb_host_gpu_failed();
+  for (int k = 0; k < 2; k++) tick_wanting(v[k]);
+  drain_watchdog_window();
+  CHECK(g_frame_count_by_wid[0] == 1 && g_frame_count_by_wid[1] == 1);
+  // Hidden as it comes due: nothing drawn, of it or the other; drawn once as it is seen
+  clear_counters();
+  win[1].fakeOcc = 0;
+  retry_window(1);
+  drain_watchdog_window();
+  CHECK(g_frame_calls == 0);
+  win[1].fakeOcc = NSWindowOcclusionStateVisible;
+  [v[1] requestFrame];
+  tick_wanting(v[1]);
+  drain_watchdog_window();
+  CHECK(g_frame_count_by_wid[1] == 1 && g_frame_count_by_wid[0] == 0);
+  // Closed: nobody's
+  clear_counters();
+  win_slot_set(1, nil);
+  retry_window(1);
+  drain_watchdog_window();
+  CHECK(g_frame_calls == 0 && !v[0].wantFrame);
+  reset_host_state();
+
+  // Two surfaces of an embedding app, neither waiting for a receipt
+  MBWatchdogFakeWindow *ewin[2];
+  begin_embeds(ewin);
+  for (int i = 0; i < 2; i++) server_says(ewin[i], YES);
+  for (int i = 0; i < 3; i++) {
+    tick_embeds();
+    drain_main();
+  }
+  CHECK(mb_stub_retry_hook != NULL);
+  for (int i = 1; i <= 2 && mb_stub_retry_hook; i++) {
+    clear_counters();
+    mb_stub_retry_hook(i);
+    tick_embeds();
+    drain_main();
+    tick_embeds();
+    CHECK(g_frame_count_by_wid[i] == 1 && g_frame_count_by_wid[3 - i] == 0);
+  }
+  end_embeds();
+}
+
 int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -715,6 +800,8 @@ int main(void) {
     test_hidden_occluded_sleep_no_trigger();
     test_closed_and_replaced_view_safe();
     test_frame_and_present_guards();
+    test_embed_window_servers_word();
+    test_retry_asks_its_window_alone();
   }
   if (g_failed) {
     fprintf(stderr, "mac_link_watchdog_test: FAILED\n");

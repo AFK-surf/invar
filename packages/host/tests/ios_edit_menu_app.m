@@ -23,6 +23,12 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
 void mb_host_text_menu(int32_t shown, double x, double y, double w, double h, int32_t can);
 void mb_host_ime_action(int32_t kind);
 void mb_host_ime_let_go(void);
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html);
+int32_t mb_host_clip_read(void);
+int32_t mb_host_clip_state(int32_t id);
+moonbit_string_t mb_host_clip_text(int32_t id);
+moonbit_string_t mb_host_clip_html(int32_t id);
+void mb_host_clip_end(int32_t id);
 
 double mb_host_event_time(void);
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg);
@@ -45,6 +51,7 @@ static int wait_until;
 static NSMutableArray<NSString *> *told;       // what the host told the app (text and key callbacks), in order
 static NSMutableArray<NSString *> *suggested;  // the system's suggested actions as the menu was asked for, in order
 static int menus_asked;
+static int32_t html_read;  // the clipboard's read under way
 
 #define CHECK(c, ...)                                                    \
   do {                                                                   \
@@ -500,11 +507,47 @@ static void frame(int32_t wid, double w, double h, double scale, double at) {
       [UIApplication.sharedApplication sendAction:@selector(paste:) to:nil from:nil forEvent:nil];
       CHECK([told containsObject:@"text 8 'PASTED' 0 0"], "paste puts the pasteboard's words: %s",
             [told componentsJoinedByString:@" | "].UTF8String);
+      // HTML on it (hostapi ime_action_rich): the app's ⌘V in a document that takes it, with words beside it or none;
+      // an ordinary field's words (of HTML alone those the system itself makes of it, where it does)
+      NSString *key = [NSString stringWithFormat:@"key %d 8", 1000 + 'v'];
+      NSData *html = [@"<b>W</b>" dataUsingEncoding:NSUTF8StringEncoding];
+      NSArray *clips = @[ @{@"public.utf8-plain-text" : @"W", @"public.html" : html}, @{@"public.html" : html} ];
+      for (int i = 0; i < 2; i++) {
+        UIPasteboard.generalPasteboard.items = @[ clips[i] ];
+        for (int rich = 0; rich < 2; rich++) {
+          field_says(@"hello world", 11, rich ? 8 : 0);
+          NSString *said = UIPasteboard.generalPasteboard.string;
+          CHECK(i || [said isEqualToString:@"W"], "the words beside it: %s", said.UTF8String);
+          NSString *typed = [NSString stringWithFormat:@"text 8 '%@' 0 0", said];
+          BOOL offered = [v canPerformAction:@selector(paste:) withSender:nil];
+          CHECK(offered == (rich || said.length > 0), "Paste offered, HTML%s, document %d: %d", i ? " alone" : " and words", rich, offered);
+          [told removeAllObjects];
+          [v paste:nil];
+          NSString *got = [told componentsJoinedByString:@" | "];
+          CHECK([told containsObject:key] == rich && [told containsObject:typed] == (!rich && said.length > 0),
+                "what the paste tells, HTML%s, document %d: %s", i ? " alone" : " and words", rich, got.UTF8String);
+        }
+      }
+      // words alone in a document: as ever
+      UIPasteboard.generalPasteboard.string = @"PASTED";
+      [told removeAllObjects];
+      [v paste:nil];
+      CHECK([told containsObject:@"text 8 'PASTED' 0 0"] && ![told containsObject:key], "a document's words alone: %s",
+            [told componentsJoinedByString:@" | "].UTF8String);
+      // read back: the HTML the host itself put there, with its words
+      mb_host_clipboard_set_html(mstr(@"你好"), mstr(@"<i>你好</i>"));
+      html_read = mb_host_clip_read();
+      CHECK(html_read > 0, "a read begun");
       mb_host_text_menu(0, 0, 0, 0, 0, 0);
       wait_until = step + 20;
       break;
     }
     case 2: {
+      CHECK(mb_host_clip_state(html_read) == 1, "the clipboard read");
+      NSString *html = nstr(mb_host_clip_html(html_read)), *words = nstr(mb_host_clip_text(html_read));
+      CHECK([html isEqualToString:@"<meta charset=\"utf-8\"><i>你好</i>"] && [words isEqualToString:@"你好"],
+            "HTML read back: %s, %s", html.UTF8String, words.UTF8String);
+      mb_host_clip_end(html_read);
       CHECK(![[v valueForKey:@"menuShown"] boolValue], "the menu put away");
       // the keyboard each kind of field asks for (hostapi ime_action, said before every set_ime): a plain field's, a
       // number's, a number with a fraction's the decimal pad, focus moving between them and back
@@ -518,6 +561,7 @@ static void frame(int32_t wid, double w, double h, double scale, double at) {
           {3, UIKeyboardTypeNumbersAndPunctuation, UIReturnKeyDone, UITextAutocorrectionTypeDefault},
           {7, UIKeyboardTypeDecimalPad, UIReturnKeyDone, UITextAutocorrectionTypeNo},
           {0, UIKeyboardTypeDefault, UIReturnKeyDefault, UITextAutocorrectionTypeDefault},
+          {8, UIKeyboardTypeDefault, UIReturnKeyDefault, UITextAutocorrectionTypeDefault},
           {7, UIKeyboardTypeDecimalPad, UIReturnKeyDone, UITextAutocorrectionTypeNo},
           {3, UIKeyboardTypeNumbersAndPunctuation, UIReturnKeyDone, UITextAutocorrectionTypeDefault},
       };
@@ -530,6 +574,7 @@ static void frame(int32_t wid, double w, double h, double scale, double at) {
               (long)kinds[i].ret);
         CHECK(v.autocorrectionType == kinds[i].correct, "kind %d: corrections %ld", kinds[i].kind,
               (long)v.autocorrectionType);
+        CHECK(kinds[i].kind != 8 || v.spellCheckingType == UITextSpellCheckingTypeDefault, "a document's words checked as a plain field's");
       }
       fprintf(stderr, "EDITMENU keyboards: plain, number, decimal pad as each kind says\n");
       // (a key catcher's keyboard the plain one, whatever kind was said)

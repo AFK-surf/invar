@@ -1,4 +1,4 @@
-// surface_part's frames as @hostapi.present_sample says them (slots 53..92;
+// surface_part's frames as @hostapi.present_sample says them (slots 53..92, 117 and 118;
 // android_host.c): the frames drawn as a part of the surface alone (hits) and drawn whole (misses) since the app's
 // thread last took them, the last frame's reason, sub, age and shown, and the misses of each reason. Fed from gles_render.h's sp_diag counts, which only grow but are put back to 0 as a
 // benchmark begins (gl_surface_part_diag_reset): what was seen of them is put back with them
@@ -22,6 +22,9 @@ typedef struct {
   double acc_pre_bits[17], acc_cur_area[6];
   uint32_t ab_mask;
   int has;
+  // (sp_diag's miss_layer_written and hits_with_layer)
+  uint32_t seen_layers[2];
+  double acc_layers[2];
 } MBSpPresent;
 
 // sp_diag's counts now and its kept frame's (`reason`..`shown`: the last miss once any was seen, gles_render.h's
@@ -83,6 +86,20 @@ static inline void mb_sp_present_note_ex(MBSpPresent *p, uint32_t hits, uint32_t
   p->ab_mask = ab_mask;
 }
 
+// The frames drawn whole for a layer written, and the hits showing a layer: parts of the misses and hits noted above.
+static inline void mb_sp_present_note_layers(MBSpPresent *p, uint32_t miss_written, uint32_t hits_with) {
+  p->acc_layers[0] += (double)(miss_written - p->seen_layers[0]);
+  p->acc_layers[1] += (double)(hits_with - p->seen_layers[1]);
+  p->seen_layers[0] = miss_written;
+  p->seen_layers[1] = hits_with;
+}
+
+// Their counts since last taken into `out` (slots 117 and 118), put back to none (with mb_sp_present_take_diag's).
+static inline void mb_sp_present_take_layers(MBSpPresent *p, double out[2]) {
+  memcpy(out, p->acc_layers, sizeof p->acc_layers);
+  memset(p->acc_layers, 0, sizeof p->acc_layers);
+}
+
 // sp_diag's counts put back to 0 (gl_surface_part_diag_reset, with this under the same lock): seen from 0 again
 static inline void mb_sp_present_reset_seen(MBSpPresent *p) {
   p->seen_hits = 0;
@@ -90,6 +107,7 @@ static inline void mb_sp_present_reset_seen(MBSpPresent *p) {
   memset(p->seen_pre_bits, 0, sizeof p->seen_pre_bits);
   memset(p->seen_cur_area, 0, sizeof p->seen_cur_area);
   memset(p->seen_by_reason, 0, sizeof p->seen_by_reason);
+  memset(p->seen_layers, 0, sizeof p->seen_layers);
 }
 
 // what was added since the last taken into `out` (6) and the misses by reason into `reasons_out` (10, reasons 1..10;

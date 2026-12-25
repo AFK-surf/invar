@@ -25,7 +25,7 @@ import "view"
 // (key_in_alt, key_in_ctrl, key_in_meta, key_in_shift). Text-originated synthetic keys (IME multi-line Enter, delete-around-caret)
 // still arrive as an immediate down+up tap.
 //
-//   CLIPSAID {"text":T,"picture":"none"|"png"|"too_large"|"unreadable","png":HEX}   the clipboard as the app took it
+//   CLIPSAID {"text":T,"html":T,"picture":"none"|"png"|"too_large"|"unreadable","png":HEX}   the clipboard as the app took it
 
 ///|
 /// A haptic (@ui.haptic), as the app's Android app has them: Android's constant for each (Compose's
@@ -286,18 +286,20 @@ pub impl Eq for ClipPicture {
 }
 
 ///|
-/// What the clipboard held: its words ("" none), its picture, its files (copied in macOS's Finder, or by an app that
+/// What the clipboard held: its words ("" none), its HTML as it is there ("" none; never cleaned: @hostapi.ClipGot's),
+/// its picture, its files (copied in macOS's Finder, or by an app that
 /// copies a picture as its file: each its name and bytes, @hostapi.ClipGot's), its folders (each its path, unread).
 
 pub struct Clipboard {
   pub text : String
+  pub html : String
   pub picture : ClipPicture
   pub files : Array[(String, Bytes)]
   pub folders : Array[String]
 }
 pub impl Eq for Clipboard {
   fn equal(self : Clipboard, other : Clipboard) -> Bool {
-    (self.text == other.text) && (self.folders == other.folders) && (self.picture == other.picture) && ({ let __aa_2 = self.files; let __ab_2 = other.files; let __al_2 = __aa_2.length(); let mut __aeq_2 = __al_2 == __ab_2.length(); if __aeq_2 { let mut __ai_2 = 0; while __ai_2 < __al_2 { if !({ let __ta_3 = __aa_2[__ai_2]; let __tb_3 = __ab_2[__ai_2]; (__ta_3.0 == __tb_3.0) && ({ let __ba_32 = __ta_3.1; let __bb_32 = __tb_3.1; let __bl_32 = __ba_32.length(); let mut __beq_32 = __bl_32 == __bb_32.length(); if __beq_32 { let mut __bi_32 = 0; while __bi_32 < __bl_32 { if __ba_32[__bi_32] != __bb_32[__bi_32] { __beq_32 = false; break }; __bi_32 = __bi_32 + 1 } }; __beq_32 }) }) { __aeq_2 = false; break }; __ai_2 = __ai_2 + 1 } }; __aeq_2 })
+    (self.text == other.text) && (self.html == other.html) && (self.folders == other.folders) && (self.picture == other.picture) && ({ let __aa_2 = self.files; let __ab_2 = other.files; let __al_2 = __aa_2.length(); let mut __aeq_2 = __al_2 == __ab_2.length(); if __aeq_2 { let mut __ai_2 = 0; while __ai_2 < __al_2 { if !({ let __ta_3 = __aa_2[__ai_2]; let __tb_3 = __ab_2[__ai_2]; (__ta_3.0 == __tb_3.0) && ({ let __ba_32 = __ta_3.1; let __bb_32 = __tb_3.1; let __bl_32 = __ba_32.length(); let mut __beq_32 = __bl_32 == __bb_32.length(); if __beq_32 { let mut __bi_32 = 0; while __bi_32 < __bl_32 { if __ba_32[__bi_32] != __bb_32[__bi_32] { __beq_32 = false; break }; __bi_32 = __bi_32 + 1 } }; __beq_32 }) }) { __aeq_2 = false; break }; __ai_2 = __ai_2 + 1 } }; __aeq_2 })
   }
 }
 
@@ -422,7 +424,7 @@ fn clipboard_of(h : hostapi::ClipGot) -> Clipboard {
   } else {
     NoPicture
   }
-  Clipboard::{ text: h.text, picture: picture, files: h.files, folders: h.folders }
+  Clipboard::{ text: h.text, html: h.html, picture: picture, files: h.files, folders: h.folders }
 }
 
 ///|
@@ -438,6 +440,9 @@ fn clip_said(c : Clipboard) -> Unit {
     ClipPicture::Unreadable => ("unreadable", "")
   }
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("text", codec::Json::string(c.text)), ("picture", codec::Json::string(kind)), ("png", codec::Json::string(png))])
+  if c.html != "" {
+    m.set("html", codec::Json::string(c.html))
+  }
   if c.files.length() > 0 {
     m.set("files", codec::Json::array(
       collections::arr_map(c.files, fn(f) { codec::Json::object(({ let pairs_1 = [("name", codec::Json::string(f.0)), ("bytes", codec::Json::string(codec::hex(f.1)))]; collections::ordered_map_from_array(pairs_1) })) }),
@@ -488,7 +493,7 @@ fn clip_of_line(line : String) -> Option[Clipboard] {
     })
     _ => []
   }
-  Some(Clipboard::{ text: str("text"), picture: picture, files: files, folders: folders })
+  Some(Clipboard::{ text: str("text"), html: str("html"), picture: picture, files: files, folders: folders })
 }
 
 ///|
@@ -512,7 +517,15 @@ fn fake_clip_give(f : FakeHost, clip : Clipboard) -> Unit {
 /// taken from the next frame, as a host's answer comes at a frame's boundary. Until a read is answered, the app is not
 /// at rest.
 pub fn Tester::clipboard_gives(self : Tester, text : String) -> Unit {
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: [], folders: [] })
+  fake_clip_give(self.fake, Clipboard::{ text: text, html: "", picture: ClipPicture::NoPicture, files: [], folders: [] })
+}
+
+///|
+/// The same, the clipboard holding `html` as another program put it there, and `text` beside it ("" none).
+pub fn Tester::clipboard_gives_html(self : Tester, html : String, text? : String) -> Unit {
+  let text = match text { Some(v) => v, None => "" }
+
+  fake_clip_give(self.fake, Clipboard::{ text: text, html: html, picture: ClipPicture::NoPicture, files: [], folders: [] })
 }
 
 ///|
@@ -520,7 +533,7 @@ pub fn Tester::clipboard_gives(self : Tester, text : String) -> Unit {
 pub fn Tester::clipboard_gives_png(self : Tester, png : Bytes, text? : String) -> Unit {
   let text = match text { Some(v) => v, None => "" }
 
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::Png(png), files: [], folders: [] })
+  fake_clip_give(self.fake, Clipboard::{ text: text, html: "", picture: ClipPicture::Png(png), files: [], folders: [] })
 }
 
 ///|
@@ -530,7 +543,7 @@ pub fn Tester::clipboard_gives_files(self : Tester, files : Array[(String, Bytes
   let text = match text { Some(v) => v, None => "" }
   let folders = match folders { Some(v) => v, None => [] }
 
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: files, folders: folders })
+  fake_clip_give(self.fake, Clipboard::{ text: text, html: "", picture: ClipPicture::NoPicture, files: files, folders: folders })
 }
 
 ///|
@@ -833,6 +846,7 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
         held: collections::ordered_map_new(),
       }
       self.dev.catchers.set(id, st)
+      self.typed_in_put(id)
       st
     }
   }
@@ -1079,6 +1093,34 @@ fn catcher_focus_went(c : Ctx, was : Int) -> Unit {
   match c.dev.catchers.get(was) {
     Option::Some(st) => catcher_release_safe(st)
     Option::None => ()
+  }
+}
+
+///|
+/// The input method's session of a key catcher about to end (Ctx::ime_session_leaving: the focus elsewhere or none, a
+/// modal layer over it, its node gone): what it composes let go of, as a field's is, uncommitted and so sent nowhere.
+/// The host's input method is told to let go of it here: not every host cancels as its session changes. What reads it is
+/// told once the host is (Ctx::ime_orphans_told).
+fn Ctx::ime_catcher_leaving(self : Ctx) -> Unit {
+  guard self.ime_session_catcher is Some(st) else { return }
+  self.ime_session_catcher = Option::None
+  if st.composing != "" {
+    st.composing = ""
+    self.ime_catchers_owed.push(st)
+    h_ime_let_go()
+  }
+}
+
+///|
+/// What the key catcher with the focus composes typed into it as it is (the keyboard put away by the person, the host's
+/// view of its input method made anew), as a field's is then.
+fn catcher_commit_composing(c : Ctx) -> Unit {
+  match c.dev.catchers.get(c.focus_allowed()) {
+    Option::Some(st) if st.composing != "" => {
+      h_ime_let_go()
+      catcher_text(c, 2, "", 0, 0) |> ignore
+    }
+    _ => ()
   }
 }
 

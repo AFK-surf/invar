@@ -156,6 +156,13 @@ static inline int mb_win_rect_fully_covered(MbWinRect target, const MbWinRect *c
   return mb_win_occ_is_covered(&st);
 }
 
+// What of `target` can be seen: clipped to its monitor, or to all of them (`all`, their virtual screen) where there are
+// several, so a partly off-screen window is found covered once the rest of it is, and one across two monitors is never
+// taken for covered by what covers it on one.
+static inline MbWinRect mb_win_occ_on_screens(MbWinRect target, MbWinRect monitor, MbWinRect all, int monitors) {
+  return mb_win_rect_intersect(target, monitors > 1 && !mb_win_rect_empty(all) ? all : monitor);
+}
+
 #endif /* MB_WIN_OCCLUSION_H */
 
 #if defined(_WIN32) && defined(MB_WIN_OCCLUSION_WIN32) && !defined(MB_WIN_OCCLUSION_WIN32_IMPL)
@@ -187,9 +194,6 @@ static inline int mb_win_probe_hwnd_occluded_ex(HWND hwnd, const HWND *skip_hwnd
   MbWinRect target = {(int)tl.x, (int)tl.y, (int)br.x, (int)br.y};
   if (mb_win_rect_empty(target)) return 0;
 
-  // Clip against the monitor rect (or virtual screen when spanning multiple monitors)
-  // so partially off-screen windows can still be detected when their visible portion
-  // is fully covered, without falsely clipping away a second monitor's visible half.
   HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   if (mon) {
     MONITORINFO mi;
@@ -197,21 +201,10 @@ static inline int mb_win_probe_hwnd_occluded_ex(HWND hwnd, const HWND *skip_hwnd
     if (GetMonitorInfoW(mon, &mi)) {
       MbWinRect mon_rc = {(int)mi.rcMonitor.left, (int)mi.rcMonitor.top,
                           (int)mi.rcMonitor.right, (int)mi.rcMonitor.bottom};
-      int mon_count = GetSystemMetrics(SM_CMONITORS);
-      if (mon_count <= 1) {
-        target = mb_win_rect_intersect(target, mon_rc);
-      } else {
-        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-        if (vw > 0 && vh > 0) {
-          MbWinRect vscreen = {vx, vy, vx + vw, vy + vh};
-          target = mb_win_rect_intersect(target, vscreen);
-        } else {
-          target = mb_win_rect_intersect(target, mon_rc);
-        }
-      }
+      int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      MbWinRect vscreen = {vx, vy, vx + GetSystemMetrics(SM_CXVIRTUALSCREEN), vy + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+      target = mb_win_occ_on_screens(target, mon_rc, vscreen, GetSystemMetrics(SM_CMONITORS));
     }
   }
   if (mb_win_rect_empty(target)) return 0;

@@ -104,10 +104,11 @@ final class Device {
 
     // ---- the clipboard read ----
 
-    /** A read: 0 reading, 1 read; its words and its picture. */
+    /** A read: 0 reading, 1 read; its words, its HTML and its picture. */
     static final class Read {
         volatile int state;
         String text = "";
+        String html = "";
         int picture = NONE;
         byte[] png = new byte[0];
     }
@@ -140,7 +141,8 @@ final class Device {
     }
 
     /** As the app's ScreenViewer.kt paste: the first item's picture (its URI, an image as the clip or its provider
-     * says), its words (its text; else, with no picture, what it says as text). */
+     * says), its words (its text; else, with no picture, what it says as text), its HTML as it is there (none past
+     * SOURCE_MAX). */
     private static void readClip(Context c, ClipData clip, Read r) {
         ClipData.Item item = clip.getItemAt(0);
         ClipDescription d = clip.getDescription();
@@ -165,6 +167,8 @@ final class Device {
             }
         }
         r.text = text == null ? "" : text.toString();
+        String html = item.getHtmlText();
+        r.html = html == null || html.length() > SOURCE_MAX ? "" : html;
         if (image != null) readyImage(cr, image, r);
     }
 
@@ -262,6 +266,11 @@ final class Device {
         return r == null ? "" : r.text;
     }
 
+    static String clipHtml(int id) {
+        Read r = reads.get(id);
+        return r == null ? "" : r.html;
+    }
+
     static byte[] clipPng(int id) {
         Read r = reads.get(id);
         return r == null ? new byte[0] : r.png;
@@ -356,7 +365,7 @@ final class Device {
     }
 
     /**
-     * The input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's go, 3 a number's done, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's), read as the view
+     * The input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's go, 3 a number's done, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's, 8 a document's whose paste takes HTML: the keyboard as 0's), read as the view
      * makes its input connection (MBView); another than before, the input method is started again with it.
      */
     static volatile int imeAction;

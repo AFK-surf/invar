@@ -401,7 +401,8 @@ test "lg_menu_reopen_reclose_and_reopen_again_late_keeps_the_trigger_face" {
 test "lg_menu_untouched_open_and_close_draw_as_before" {
   // Every frame of an untouched open and close (instances, words, the keyboard's focus): the morph, solid glass and
   // reduced motion, by hand, by taps and by the keyboard, below and above, at 60 and 120 Hz. Handling reversals
-  // leaves these frames bit for bit as they were.
+  // leaves these frames bit for bit as they were. (The digest is of the frames as drawn: taken anew where how boxes are
+  // drawn changes for all, last as their edges are set on whole pixels, ui's edge_set.pion.)
   let mut h = -3750763034362895579L
   for mode in 0..<3 {
     ui::set_glass_solid(Some(mode == 1))
@@ -437,5 +438,5 @@ test "lg_menu_untouched_open_and_close_draw_as_before" {
   }
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
-  debug_assert(h == 6739034912254661388L, "untouched frames digest \{h}")
+  debug_assert(h == -8643795150589062388L, "untouched frames digest \{h}")
 }

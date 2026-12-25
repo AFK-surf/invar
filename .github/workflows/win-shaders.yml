@@ -972,6 +972,8 @@ jobs:
           /packages/host_remote/native/remote_common.*
           /packages/host_remote/native/remote_ops.*
           /packages/host_remote/native/remote_win.cpp
+          /packages/host_remote/native/iv_ax.*
+          /packages/host_remote/tests/iv_ax_test.c
           /packages/host_remote/tests/remote_common_test.c
           /packages/host_remote/tests/remote_ops_test.c
           /packages/host_remote/tests/remote_win_test.cpp
@@ -998,7 +1000,7 @@ jobs:
           path: |
             build_win_host/bin
             build_win_host/stamps
-          key: win-host-tests-bin-v1-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple.h', '!packages/host/native/linux.h', '!packages/host/native/android/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', '!packages/host/native/audio_session_plan.h', '!packages/host/native/avc.h', '!packages/host/native/egl_age.h', '!packages/host/native/frame_mail.h', '!packages/host/native/gpu_tier.h', '!packages/host/native/groups_test.c', '!packages/host/native/layer_op_queue.h', '!packages/host/native/present_settle.h', '!packages/host/native/scroll_phase.h', 'packages/host/compat/**', 'packages/host/pion.toml', '!packages/host/native/win_render.cpp', '!packages/host/native/win_d3d_core.h', '!packages/host/native/win_d3d_passes.h', '!packages/host/native/win_shaders_baked.h', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', '!packages/host/tests/win_render_test.cpp', '!packages/host/tests/win_vbuf_test.cpp', '!packages/host/tests/win_d3d_core_test.cpp', '!packages/host/tests/win_d3d_passes_test.cpp', '!packages/host/tests/win_v19_portable_hlsl.h', '!packages/host/tests/win_display_capture_stream_test.h', '!packages/host/tests/win_layer_import_test.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/first_window_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/window_place_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/host/tests/locale_parse_test.c', 'packages/host/tests/embed_flags_test.c', 'packages/host/remote/iv_host.c', 'packages/host/remote/iv_host.h', 'packages/host/remote/iv_gpu.h', 'packages/host/remote/iv_layout.h', 'packages/host/wire/iv_wire.c', 'packages/host/wire/iv_wire.h', 'packages/host/tests/iv_win_text_remote_test.cpp', 'packages/host_remote/native/iv_remote.h', 'packages/host_remote/native/remote_common.*', 'packages/host_remote/tests/remote_common_test.c', 'packages/host_remote/native/remote_ops.*', 'packages/host_remote/tests/remote_ops_test.c', 'packages/host_remote/native/remote_win.cpp', 'packages/host_remote/tests/remote_win_test.cpp', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'packages/updater_sys/native/**', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml', 'scripts/ci-win-build.ps1', 'scripts/ci-win-run.ps1', 'scripts/ci-win-live-launch.cs', 'scripts/ci-win-pe-entry-check.ps1') }}
+          key: win-host-tests-bin-v1-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple.h', '!packages/host/native/linux.h', '!packages/host/native/android/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', '!packages/host/native/audio_session_plan.h', '!packages/host/native/avc.h', '!packages/host/native/egl_age.h', '!packages/host/native/frame_mail.h', '!packages/host/native/gpu_tier.h', '!packages/host/native/groups_test.c', '!packages/host/native/layer_op_queue.h', '!packages/host/native/present_settle.h', '!packages/host/native/scroll_phase.h', 'packages/host/compat/**', 'packages/host/pion.toml', '!packages/host/native/win_render.cpp', '!packages/host/native/win_d3d_core.h', '!packages/host/native/win_d3d_passes.h', '!packages/host/native/win_shaders_baked.h', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', '!packages/host/tests/win_render_test.cpp', '!packages/host/tests/win_vbuf_test.cpp', '!packages/host/tests/win_d3d_core_test.cpp', '!packages/host/tests/win_d3d_passes_test.cpp', '!packages/host/tests/win_v19_portable_hlsl.h', '!packages/host/tests/win_display_capture_stream_test.h', '!packages/host/tests/win_layer_import_test.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/first_window_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/window_place_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/host/tests/locale_parse_test.c', 'packages/host/tests/embed_flags_test.c', 'packages/host/remote/iv_host.c', 'packages/host/remote/iv_host.h', 'packages/host/remote/iv_gpu.h', 'packages/host/remote/iv_layout.h', 'packages/host/wire/iv_wire.c', 'packages/host/wire/iv_wire.h', 'packages/host/tests/iv_win_text_remote_test.cpp', 'packages/host_remote/native/iv_remote.h', 'packages/host_remote/native/remote_common.*', 'packages/host_remote/tests/remote_common_test.c', 'packages/host_remote/native/remote_ops.*', 'packages/host_remote/tests/remote_ops_test.c', 'packages/host_remote/native/remote_win.cpp', 'packages/host_remote/native/iv_ax.*', 'packages/host_remote/tests/iv_ax_test.c', 'packages/host_remote/tests/remote_win_test.cpp', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'packages/updater_sys/native/**', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml', 'scripts/ci-win-build.ps1', 'scripts/ci-win-run.ps1', 'scripts/ci-win-live-launch.cs', 'scripts/ci-win-pe-entry-check.ps1') }}
           restore-keys: |
             win-host-tests-bin-v1-${{ steps.win-env.outputs.env_fp }}-
 
@@ -1123,7 +1125,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 3ce68b25c38f0c548c39889f92d0801c31f6e098
+      PION_SHA: b50e85852ecb57100de0e6ab2409bd8c8ebbb797
     steps:
       - name: Record job start & disable Defender real-time scan
         shell: pwsh
@@ -1295,6 +1297,7 @@ jobs:
           /packages/host_remote/native/remote_common.*
           /packages/host_remote/native/remote_ops.*
           /packages/host_remote/native/remote_win.cpp
+          /packages/host_remote/native/iv_ax.*
           /packages/host_remote/tests/guest/pion.lock
           /packages/host_web/pion.lock
           /packages/lg_web/pion.lock
@@ -2053,6 +2056,22 @@ jobs:
           $env:PION_WIN_ABI = "msvc"
           $env:PIONC = "$root\.pion\out\pionc_win_s3.exe"
           $env:PION_QBE = "$root\.pion\out\qbe.exe"
+          # The library is built as an app's is: nothing in it lets the environment feign a busy device or a restoring
+          # missed (host_win.c stands in for the system instead). Two names it does hold, one of bytes and one of UTF-16,
+          # show that the search finds either.
+          $dllText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$root\build_win_embed\embed_guest.dll"))
+          function Test-DllName([string]$name) {
+            $wide = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($name))
+            return $dllText.Contains($name, [StringComparison]::Ordinal) -or $dllText.Contains($wide, [StringComparison]::Ordinal)
+          }
+          foreach ($name in @('INVAR_FLIGHT_TRACE', 'INVAR_NO_DCOMP')) {
+            if (-not (Test-DllName $name)) { throw "embed_guest.dll: the search does not find $name" }
+          }
+          foreach ($name in @('INVAR_EMBED_TEST', 'INVAR_EMBED_BUSY_WID', 'INVAR_EMBED_RESTORE_BY')) {
+            if (Test-DllName $name) { throw "embed_guest.dll holds a test's switch: $name" }
+          }
+          Write-Host 'embed_guest.dll: no test switches'
+          $dllText = $null
           $env:PION_RT_LIB = ""
           $env:CPATH = "$root\.pion\runtime"
           $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
@@ -2118,6 +2137,7 @@ jobs:
                   '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
                   '/Ipackages\host_remote\native', '/Ipackages\host\remote', '/Ipackages\host\wire',
                   'examples\embed_host\remote_smoke_win.c', 'packages\host\wire\iv_wire.c',
+                  'packages\host_remote\native\iv_ax.c',
                   '/Fo:build_win_embed\', '/Fe:build_win_embed\remote_smoke_win.exe'
                 )
               },
@@ -2239,6 +2259,9 @@ jobs:
             foreach ($bad in @('d3d11.dll', 'dxgi.dll', 'dcomp.dll')) {
               if ($remDlls -contains $bad) { throw "remote_guest.dll must not import $bad" }
             }
+            # The reader an embedder compiles, under clang-cl with its warnings as errors.
+            & clang-cl.exe /nologo /c /std:c11 /W4 /WX -Wextra -Wshadow -Wimplicit-fallthrough -Wconversion packages\host_remote\native\iv_ax.c /Fo:build_win_embed\iv_ax_clang.obj
+            if ($LASTEXITCODE -ne 0) { throw "clang-cl iv_ax.c failed ($LASTEXITCODE)" }
             & build_win_embed\remote_smoke_win.exe build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "remote_smoke_win.exe failed ($LASTEXITCODE)" }
 

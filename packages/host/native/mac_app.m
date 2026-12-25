@@ -35,6 +35,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #import "apple.h"
 #include "apple_overlay_panel.h"
 #include "mac_embed.h"
+#include "apple_a11y.h"
 #include "mac_pinch_trackpad.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
@@ -51,6 +52,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "non_mod_keys.h"
 #include "late_event.h"  // an event of a window that has closed: dropped
 #include "hit_rects.h"
+#include "away_frames.h"    // how often an embedded surface out of sight builds for what comes from outside
 #include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
@@ -92,6 +94,7 @@ static int go_back(int wid);
 @property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL imeFocusRecoveryPending;
 @property(nonatomic) int keyCatching;
+@property(nonatomic) BOOL pasteTakesHtml;  // the field focused is a document's whose paste takes HTML (mb_host_ime_action)
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
 @property(nonatomic) NSRange sel;
@@ -142,6 +145,8 @@ static int go_back(int wid);
 @property(nonatomic) BOOL hoverSyncPending;
 // an embedded surface's: its window's `visible` is observed (viewWillMoveToWindow:)
 @property(nonatomic) BOOL watchesWindow;
+@property(nonatomic) BOOL embedSeenDue;  // (embedSeenSoon's telling to come)
+@property(nonatomic) BOOL embedSeenFrame;  // (and a frame asked with it, the window shown: hostWindowTold:)
 // what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
 // @hostapi.ime_owed): imeActive may be out of date till then (frameBeforeKey)
 @property(nonatomic) BOOL imeOwed;
@@ -153,11 +158,11 @@ static int go_back(int wid);
 static MBView *the_view;
 // the app's widgets for VoiceOver (below: mb_host_a11y_tree): the view's children, the one under a point, the one
 // focused
-static NSArray *a11y_children_of_view(void);
+static BOOL a11y_ask_once(void);
+static NSArray *a11y_top_elements(void);
 static id a11y_hit(NSPoint screen);
 static id a11y_focused_element(void);
 static id a11y_selection_focus(int wid, id focused);
-static void a11y_ask_once(void);
 static void notice_start(void);  // the system's notifications (below), before the app runs
 static int bench_mode;
 // The desktop window as the app asks for it (@hostapi.window_setup): its first size and its least, and whether its
@@ -193,6 +198,8 @@ static NSView *the_box;
   // an embedded view's receipt of its next frame presented (mb_embed_request_presented): its slot's own, gone
   // with it
   MbReceipt receipt;
+  // an embedded surface's frames built out of sight (embed_away_frame)
+  MbAwayFrames awayFrames;
 }
 @property(nonatomic) int wid;
 @property(nonatomic, strong) NSWindow *win;
@@ -267,11 +274,22 @@ static NSView *the_box;
 // (brought out (shown, to the front) by the app or the run till then, MB_HOST_MEDIA_TIME's: before the window server
 // says it is uncovered, the window is not taken for hidden and what it draws is not given back (tell_state); 0 none)
 @property(nonatomic) CFTimeInterval revealUntil;
+// an embedded surface's window just put on the screen, or the surface just put in it: till when the window server's
+// first word of it (occlusion) is waited for, the surface taken as seen meanwhile (window_uncovered); 0: said, or
+// waited for long enough
+@property(nonatomic) CFTimeInterval occWordBy;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
 // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0 for
 // every window of the app's own (mb_embed_attach_ex, mb_embed_set_flags)
 @property(nonatomic) int32_t embedFlags;
+// an embedded surface's frames built out of sight (embed_away_frame): whether it has built any, seen or not; the size
+// of its last, as attached before one (one squeezed to nothing is built at it); a frame asked for from outside it has
+// not built; the one put off to come (away_frames.h)
+@property(nonatomic) BOOL framed;
+@property(nonatomic) NSSize framedSize;
+@property(nonatomic) BOOL outsideOwed;
+@property(nonatomic) BOOL awayTimed;
 // Synchronous single-surface present requested by mb_embed_present_now(); isolated from DisplayLink frames.
 @property(nonatomic) BOOL presentNow;
 @property(nonatomic) BOOL presentNowOk;
@@ -706,7 +724,41 @@ static void win_pointer(int32_t wid, int32_t k, double x, double y, int32_t b) {
 static void win_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t ph) {
   IN_EXPLICIT_WINDOW(wid, if (app_cb.wheel) app_cb.wheel(wid_, x, y, dx, dy, ph));
 }
+// What macOS or the app's menu does with a key whatever has the keyboard: ⌘Q, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F.
+static BOOL mac_system_key(NSEventModifierFlags m, NSString *c) {
+  NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  return (m == cmd && ([c isEqualToString:@"q"] || [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
+         (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
+         (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
+}
+// The window cycling's: ⌘` and ⇧⌘`. The physical grave key (50) can produce < and > on ISO layouts.
+static BOOL mac_cycle_key(NSEventModifierFlags m, unsigned short kc, NSString *c) {
+  return (m == NSEventModifierFlagCommand || m == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) &&
+         (kc == 50 || [c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+}
+static NSEventModifierFlags mac_key_flags(NSEvent *e) {
+  return e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption |
+                            NSEventModifierFlagCommand);
+}
+
+// Whether the app was asked about key `e` before a page had it (mac_page_keys.h), and whether the one being handed in now
+// was: said with it (MB_KEY_OFFERED, ui's on_key), so the app's window-wide keys are not asked again.
+static char mac_key_offered_key;
+static BOOL mac_key_offered(NSEvent *e) { return objc_getAssociatedObject(e, &mac_key_offered_key) != nil; }
+static void mac_key_offer(NSEvent *e) {
+  objc_setAssociatedObject(e, &mac_key_offered_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+#define MB_KEY_OFFERED (1 << 16)
+// Asked of the app (mb_window_key_fn) about a key nothing took, last of all (@ui.set_window_key_left_handler): with it
+// and no key, whether anyone is there to ask.
+#define MB_KEY_LEFT_OVER (1 << 17)
+static BOOL key_down_offered;
+// (what a page left, mac_page_keys.h)
+static BOOL mac_page_refused;
+static BOOL mac_page_refuse(MBView *v);
+static BOOL mac_page_typed(NSWindow *w, NSEvent *e);
 static void win_key(int32_t wid, int32_t k, int32_t m) {
+  if (key_down_offered && k) m |= MB_KEY_OFFERED;
   IN_EXPLICIT_WINDOW(wid, if (app_cb.key) app_cb.key(wid_, k, m));
 }
 static void win_text(int32_t wid, int32_t k, moonbit_string_t s, int32_t a, int32_t b) {
@@ -864,6 +916,8 @@ static int window_seen = 1;
 // not given back, 1 given back hidden (kept-warm windows kept), 2 given back with the displays off (all of it).
 static int hidden_trimmed_level;
 static BOOL outside_frame_asked;
+// what comes from outside is being told the app: a frame it asks an embedded surface for is from outside (outsideOwed)
+static BOOL outside_telling;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
 // the first closed by its person and put away (op 8's | 4): set as it is ordered out, let go of as it is brought back
 // or seen shown again; apart from put_away_at, whose time is say_shown's (cleared as any window of the run shows)
@@ -1126,12 +1180,15 @@ static void send_text(int wid, int kind, NSString *s, int a, int b) {
 
 // ⌘V (the key, or the menu bar's 粘贴): files on the clipboard (copied in Finder, or by an app that copies a picture as
 // its file) or a picture are the app's ⌘V (1000 + v), which reads the clipboard for them (@hostapi.clip_read), as a
-// page's paste takes the clipboard's files; else its words, pasted (text kind 8: put in as typed, a step of its own
-// to undo)
-static void paste_now(int wid, int mods) {
-  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+// page's paste takes the clipboard's files; so is HTML on it with ⌘V alone in a document that takes it (hostapi
+// ime_action_rich); else its words, pasted (text kind 8: put in as typed, a step of its own to undo)
+static BOOL paste_reads_html(MBView *v, NSPasteboard *pb, int mods) {
+  return v.imeActive && v.pasteTakesHtml && mods == 8 && [pb availableTypeFromArray:@[ NSPasteboardTypeHTML ]] != nil;
+}
+static void paste_from(MBView *v, int wid, NSPasteboard *pb, int mods) {
   BOOL files = [pb canReadObjectForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
-  if (files || [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
+  if (files || paste_reads_html(v, pb, mods) ||
+      [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
     mac_send_key(wid, 1000 + 'v', mods);
   } else {
     NSString *s = [pb stringForType:NSPasteboardTypeString];
@@ -1556,10 +1613,10 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 // (a non-activating embedded surface never takes the keys: what the host's window gave them to keeps them)
 - (BOOL)acceptsFirstResponder { return mb_embed_should_focus(1, mac_view_embed_flags(self)) ? YES : NO; }
 // Borderless floating windows accept the first click without requiring an activation click first, as a
-// non-activating embedded surface does.
+// non-activating embedded surface does: a panel's too, whose style has the non-activating bit beside.
 - (BOOL)acceptsFirstMouse:(NSEvent *)e {
   (void)e;
-  int borderless = self.window.styleMask == NSWindowStyleMaskBorderless;
+  int borderless = (self.window.styleMask & ~NSWindowStyleMaskNonactivatingPanel) == NSWindowStyleMaskBorderless;
   return mb_embed_accepts_first_mouse(1, mac_view_embed_flags(self), borderless) ? YES : NO;
 }
 // (a press on a non-activating embedded surface does not bring its window forward: mouseDown: prevents it)
@@ -1576,7 +1633,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return @[];
   int back = win_active;
   win_use(self.wid);
-  NSArray *out = a11y_children_of_view();
+  NSArray *out = a11y_ask_once() ? a11y_top_elements() : @[];
   win_use(back);
   return out;
 }
@@ -1584,7 +1641,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
-  id out = a11y_hit(p) ?: self;
+  id out = !self.window || a11y_ask_once() ? a11y_hit(p) ?: mb_a11y_holder(self) : nil;
   win_use(back);
   return out;
 }
@@ -1592,9 +1649,8 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
-  // (what asks for the focus reads the widgets: they are told from the next frame on, as when it asks for them)
-  a11y_ask_once();
-  id out = a11y_selection_focus(self.wid, a11y_focused_element()) ?: self;
+  // (what asks for the focus reads the widgets: they are told as when it asks for them)
+  id out = a11y_ask_once() ? a11y_selection_focus(self.wid, a11y_focused_element()) ?: mb_a11y_holder(self) : nil;
   win_use(back);
   return out;
 }
@@ -1645,13 +1701,80 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 // host only with the frame the first input asked for, that input lost to it. The window's `visible` is watched while
 // the surface is in it, and a frame asked for as the window is shown (as a window of ours is, uncovered).
 static void *const window_visible_watched = (void *)&window_visible_watched;
+// How long the window server's first word of a window just shown is waited for (s): 30 ms on an idle machine, over
+// half a second on one with every core busy.
+#define MB_EMBED_OCC_WORD 1.0
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   if (!w) mac_pinch_cancel_view(self, view_wid(self));
   [super viewWillMoveToWindow:w];
-  if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
+  NSNotificationCenter *told = [NSNotificationCenter defaultCenter];
+  NSArray<NSNotificationName> *names = @[ NSWindowDidChangeOcclusionStateNotification,
+                                          NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification ];
+  if (self.watchesWindow) {
+    [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
+    for (NSNotificationName name in names) [told removeObserver:self name:name object:self.window];
+  }
   self.watchesWindow = w && embed_mode && win_slot_of(self.wid).embedded;
-  if (self.watchesWindow) [w addObserver:self forKeyPath:@"visible" options:0 context:window_visible_watched];
+  if (self.watchesWindow) {
+    [w addObserver:self forKeyPath:@"visible" options:0 context:window_visible_watched];
+    for (NSNotificationName name in names) [told addObserver:self selector:@selector(hostWindowTold:) name:name object:w];
+  }
+}
+
+// What an embedded surface's window or the views over it in the host do (minimized, covered, shown, hidden) changes
+// whether the surface is seen: its web views and the app told what it is now, once, just after the host's own step (it
+// may be moving its views about, and what is told runs the app).
+- (void)embedSeenSoon {
+  if (self.embedSeenDue || !embed_mode || self.wid <= 0) return;
+  self.embedSeenDue = YES;
+  __weak MBView *weak = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBView *v = weak;
+    if (!v) return;
+    v.embedSeenDue = NO;
+    MBWinSlot *slot = win_slot_of(v.wid);
+    if (!slot || !slot.embedded || slot.view != v) return;
+    NSWindow *w = v.window;
+    mb_views_set_window_visible(v.wid, w.isVisible && !w.isMiniaturized && !v.isHiddenOrHasHiddenAncestor ? 1 : 0);
+    tell_state();
+    // (its frame as the window is shown asked here, in the turn that tells the app: asked before, a tick between the
+    // two drew one frame for the window and one more for what the app was told of it)
+    BOOL frame = v.embedSeenFrame;
+    v.embedSeenFrame = NO;
+    if (frame && win_slot_of(v.wid) == slot) [v requestFrame];
+    // (out of sight with a frame asked for from outside not drawn yet, or none ever: built there)
+    away_frame_soon();
+  });
+}
+
+// The surface's window is on the screen and the window server has not said yet whether it is seen: its word waited
+// for (window_uncovered), and what the app is told looked at again should none come (a screen locked, a window that
+// opens behind another: nothing is told of it).
+- (void)embedAwaitOcclusion {
+  MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
+  NSWindow *w = self.window;
+  if (!slot || !slot.embedded || slot.view != self) return;
+  slot.occWordBy = 0;
+  if (!w.isVisible || (w.occlusionState & NSWindowOcclusionStateVisible)) return;
+  CFTimeInterval by = MB_HOST_MEDIA_TIME() + MB_EMBED_OCC_WORD;
+  slot.occWordBy = by;
+  __weak MBView *weak = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MB_EMBED_OCC_WORD + 0.02) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   MBView *v = weak;
+                   MBWinSlot *now = v ? win_slot_of(v.wid) : nil;
+                   if (!now || now.view != v || now.occWordBy != by) return;
+                   now.occWordBy = 0;
+                   [v embedSeenSoon];
+                 });
+}
+
+- (void)hostWindowTold:(NSNotification *)n {
+  if (n.object != self.window) return;
+  if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]) win_slot_of(self.wid).occWordBy = 0;
+  if (self.window.occlusionState & NSWindowOcclusionStateVisible) self.embedSeenFrame = YES;
+  [self embedSeenSoon];
 }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)o change:(NSDictionary *)change context:(void *)ctx {
@@ -1659,7 +1782,15 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     [super observeValueForKeyPath:path ofObject:o change:change context:ctx];
     return;
   }
-  if (o == self.window && self.window.visible) [self requestFrame];
+  if (o != self.window) return;
+  [self embedAwaitOcclusion];
+  if (self.window.visible) self.embedSeenFrame = YES;
+  [self embedSeenSoon];
+}
+
+- (void)viewDidHide {
+  [super viewDidHide];
+  [self embedSeenSoon];
 }
 
 // (shown again, itself or an ancestor: an embedded view's receipt still asked has its frame asked, its frames while
@@ -1668,6 +1799,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   [super viewDidUnhide];
   MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
   if (slot && slot.view == self && slot->receipt.want) [self requestFrame];
+  [self embedSeenSoon];
 }
 
 - (void)viewDidMoveToWindow {
@@ -1685,6 +1817,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (embed_mode && self.wid > 0) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (slot) slot.win = self.window;
+    [self embedAwaitOcclusion];
+    [self embedSeenSoon];
   }
   if (!self.window) {
     self.canvasHovered = NO;
@@ -1879,6 +2013,12 @@ static double record_t0 = -1;
   uint64_t outer_armed = receipt_slot ? receipt_slot->receipt.armed : 0;
   if (receipt_slot) receipt_slot->receipt.armed = 0;
   NSSize s = self.bounds.size;
+  if (slot.embedded && self.wid > 0) {
+    if ((s.width <= 0 || s.height <= 0) && !view_window_shown_slot(self, slot)) s = slot.framedSize;
+    else if (s.width > 0 && s.height > 0) slot.framedSize = s;
+    slot.framed = YES;
+    slot.outsideOwed = NO;
+  }
   double scale = self.window.backingScaleFactor ?: 2.0;
   CAMetalLayer *ml = (CAMetalLayer *)self.layer;
   if (ml.contentsScale != scale) ml.contentsScale = scale;
@@ -2688,8 +2828,7 @@ static NSCursor *cursor_of(int kind) {
   if (e.type != NSEventTypeKeyDown || !(e.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
     return [super performKeyEquivalent:e];
   [self frameBeforeKey];
-  NSEventModifierFlags m = e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
-                                              NSEventModifierFlagOption | NSEventModifierFlagCommand);
+  NSEventModifierFlags m = mac_key_flags(e);
   NSString *c = e.charactersIgnoringModifiers.lowercaseString;
   NSEventModifierFlags cmd = NSEventModifierFlagCommand;
   // In embedded host mode, only claim field-editing Cmd shortcuts while an IME text field is
@@ -2722,14 +2861,9 @@ static NSCursor *cursor_of(int kind) {
   }
   // Only a remote screen (mode >= 2) keeps the window shortcuts. A terminal (mode 1) lets AppKit handle them.
   BOOL remoteKeys = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
-  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!remoteKeys && [c isEqualToString:@"w"]) ||
-                              [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
-                (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
-                (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
+  BOOL system = mac_system_key(m, c) || (!remoteKeys && m == cmd && [c isEqualToString:@"w"]);
   // AppKit handles window cycling after key equivalents, even without a menu bar.
-  // The physical grave key (50) can produce < and > on ISO layouts.
-  BOOL cycle = !remoteKeys && (m == cmd || m == (cmd | NSEventModifierFlagShift)) &&
-               (e.keyCode == 50 || [c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+  BOOL cycle = !remoteKeys && mac_cycle_key(m, e.keyCode, c);
   if (cycle || (system && NSApp.mainMenu)) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
     return NO;
@@ -2775,7 +2909,7 @@ static void mac_tap_key(int wid, int32_t code, int32_t mods) {
     mac_tap_key(wid, 1000 + 'v', 8);
     return;
   }
-  paste_now(wid, 8);
+  paste_from(self, wid, NSPasteboard.generalPasteboard, 8);
 }
 - (void)selectAll:(id)sender {
   int wid = view_wid(self);
@@ -2867,18 +3001,29 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   cur_key_down_active = YES;
   cur_key_down_kc = e.keyCode;
   cur_key_down_slot = win_slot_of(wid) ?: slot_of_window(self.window);
+  BOOL prevOffered = key_down_offered;
+  key_down_offered = mac_key_offered(e) || mac_page_typed(self.window, e);
   if (!mb_mac_keycode_is_modifier(e.keyCode)) {
     mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
                          (uint32_t)e.keyCode);
     (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
   }
   [self handleKeyDown:e];
+  key_down_offered = prevOffered;
   cur_key_down_active = prevActive;
   cur_key_down_kc = prevKc;
   cur_key_down_slot = prevSlot;
 }
 
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
+
+// A key the canvas does not hand the app (a function key, one the text system does nothing with), nothing having taken
+// it: said as the last of them alone, so what the app's own views are told of stays as it was.
+static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
+  int code = mac_named_key_code(e.keyCode);
+  if (!code || !window_key || v.markedLen > 0) return;
+  IN_EXPLICIT_WINDOW(view_wid(v), window_key(wid_, code, mods | MB_KEY_LEFT_OVER));
+}
 
 - (void)keyUp:(NSEvent *)e {
   // (a window that has closed: the key let go of as held, handed to no window)
@@ -2918,8 +3063,12 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
   if (m & NSEventModifierFlagCommand) {
     NSString *c = e.charactersIgnoringModifiers.lowercaseString;
     if (editing) {
-      if (self.imeActive) [self interpretKeyEvents:@[ e ]];
-      else mac_send_key(wid, editing, mods);
+      if (self.imeActive) {
+        NSUInteger wasMarked = self.markedLen;
+        self.imeHandled = NO;
+        [self interpretKeyEvents:@[ e ]];
+        if (!self.imeHandled && wasMarked == 0) mac_canvas_key_left(self, e, mods);
+      } else mac_send_key(wid, editing, mods);
     } else if (e.keyCode == 36 || e.keyCode == 76) {
       // ⌘Return: the Enter key held with ⌘ (a message sent where Enter is a new line); a composition under way keeps it
       if (self.markedLen > 0) [self interpretKeyEvents:@[ e ]];
@@ -2928,8 +3077,11 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     else if ([c isEqualToString:@"a"]) mac_send_key(wid, 12, mods);
     else if ([c isEqualToString:@"c"]) mac_send_key(wid, 13, mods);
     else if ([c isEqualToString:@"x"]) mac_send_key(wid, 14, mods);
-    else if ([c isEqualToString:@"v"]) paste_now(wid, mods);
-    else if (c.length == 1) {
+    else if ([c isEqualToString:@"v"]) paste_from(self, wid, NSPasteboard.generalPasteboard, mods);
+    else if (c.length == 1 && [c characterAtIndex:0] >= 0xF700 && mac_named_key_code(e.keyCode)) {
+      // (Home, End, Page Up, Page Down, F1 to F12: by their own codes, no character's)
+      mac_send_key(wid, mac_named_key_code(e.keyCode), mods);
+    } else if (c.length == 1) {
       // any other ⌘ key: the app's shortcut (1000 + the character)
       mac_send_key(wid, 1000 + [c characterAtIndex:0], mods);
     }
@@ -2963,13 +3115,13 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     [self interpretKeyEvents:@[ e ]];
     // Send Control keys not handled by the text system (such as ⌃1..⌃9) to the app when no composition is active.
     // Cocoa Control editing bindings (⌃A, ⌃E, ⌃K, and user key bindings) already ran in doCommandBySelector:.
-    if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0 && (m & NSEventModifierFlagControl)) {
-      if (arrow) {
-        mac_send_key(wid, arrow, mods);
-      } else if (!editing && e.keyCode != 36 && e.keyCode != 76) {
-        int code = mac_char_key_code(e, m);
-        if (code) mac_send_key(wid, code, mods);
-      }
+    if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0) {
+      int code = !(m & NSEventModifierFlagControl)                    ? 0
+                 : arrow                                              ? arrow
+                 : !editing && e.keyCode != 36 && e.keyCode != 76 ? mac_char_key_code(e, m)
+                                                                      : 0;
+      if (code) mac_send_key(wid, code, mods);
+      else mac_canvas_key_left(self, e, mods);
     }
     return;
   }
@@ -2991,6 +3143,7 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
       // a character with no field to take it (Space, a letter): the app's, as 1000 + it
       int code = mac_char_key_code(e, m);
       if (code) mac_send_key(wid, code, mods);
+      else mac_canvas_key_left(self, e, mods);
     }
   }
 }
@@ -3039,7 +3192,14 @@ static int shift_down(void) {
   if (code == 7 && shift_down()) mods |= 1;
   if (code) {
     self.imeHandled = YES;
+    mac_page_refused = NO;
     mac_send_key(wid, code, mods);
+  } else if (mac_page_refuse(self)) {
+    // (a page's, which WebKit sends up from the page to see whether anything over it has a use for the command: said
+    // honestly, so WebKit gives the key back. The last of the responders is WebKit's own, listening for that.)
+    NSResponder *last = self;
+    while (last.nextResponder) last = last.nextResponder;
+    if (last != self) [last doCommandBySelector:sel];
   }
 }
 
@@ -3366,6 +3526,8 @@ static void mac_pinch_install_embed_monitor(void) {
   }];
 }
 
+#include "mac_page_keys.h"
+
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (pinch_cb && mac_pinch_route_event(slot_of_window(self).view, e)) return YES;
   // Release even if focus moved from the canvas to another responder while held; deduplicated against
@@ -3380,6 +3542,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
        t == NSEventTypeKeyDown) &&
       mb_views_count() > 0)
     mb_views_note_input(win_of(self), e);
+  if (mac_page_key_first(self, e, YES)) return YES;
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
       t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
       t == NSEventTypeOtherMouseDown) {
@@ -3463,6 +3626,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e, NO) || [super performKeyEquivalent:e]; }
 // The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
 // instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
 - (void)miniaturize:(id)sender {
@@ -3515,6 +3679,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e, NO) || [super performKeyEquivalent:e]; }
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
   (void)s;
   return r;
@@ -7171,14 +7336,30 @@ static int active_window_hidden(void) {
   return (!w.isVisible || w.isMiniaturized || !mac_window_occ_visible(w, slot)) ? 1 : 0;
 }
 
+// Whether window `w`, on the screen, is seen as the window server has it (occlusion). Of a window just shown it has said
+// nothing yet, which reads as covered: an embedded surface (`slot`) is seen till it says so, as its frames are drawn
+// (view_window_shown_slot). Else the app was told it is hidden as each surface began and shown again a moment later,
+// a frame of every surface drawn for each.
+static BOOL window_uncovered(NSWindow *w, MBWinSlot *slot) {
+  if (w.occlusionState & NSWindowOcclusionStateVisible) return YES;
+  return slot && slot.embedded && slot.win == w && slot.occWordBy > MB_HOST_MEDIA_TIME();
+}
+
 // What the app is told of window `w` (op 8, tell_state): 1 while it is shown (not hidden, minimized or covered, the
 // displays awake), | 2 while it is also the key window of the app in front.
-static int window_state_bits(NSWindow *w) {
+static int window_state_bits_of(NSWindow *w, MBWinSlot *of) {
   if (!w || displays_off()) return 0;
-  if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) return 0;
+  if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, of)) return 0;
   MBWinSlot *slot = slot_of_window(w);
   BOOL focused = (slot && slot.panel) ? w.isKeyWindow : (MB_APP_IS_ACTIVE() && w.isKeyWindow);
   return 1 | (focused ? 2 : 0);
+}
+static int window_state_bits(NSWindow *w) { return window_state_bits_of(w, nil); }
+// The same of slot `slot`'s: an embedded surface the host has hidden in its window (itself or a view it is in) is not
+// shown.
+static int slot_state_bits(MBWinSlot *slot) {
+  if (slot.embedded && slot.view.isHiddenOrHasHiddenAncestor) return 0;
+  return window_state_bits_of(slot.win, slot);
 }
 
 static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
@@ -7298,6 +7479,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       MBWinSlot *slot = win_slot_of(win_active);
       MBView *v = slot ? slot.view : the_view;
       if (!v) return 0;
+      if (outside_telling) slot.outsideOwed = YES;
       [v requestFrame];
       return 1;
     }
@@ -7309,7 +7491,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       // (| 4: the first closed by its person and put away, the app going on, not shown again since:
       // hostapi::window_state_id)
       if (!w) return 0;
-      int bits = window_state_bits(w);
+      int bits = slot ? slot_state_bits(slot) : window_state_bits(w);
       return 8 | bits | (wid == 0 && first_put_away && !(bits & 1) ? 4 : 0);
     }
     // (whether what the frame under way presents is dropped: mb_host_present's own test, its exemptions with it)
@@ -9605,6 +9787,14 @@ static void presented_tell(void) {
   }
 }
 
+// The renderer's retry of window `wid`'s failed frame as it comes due: its own asked again, no other window's. None of a
+// window closed since; one nobody sees now has its frame kept asked for till it is seen (requestFrame).
+static void retry_window(int wid) {
+  MBWinSlot *slot = win_slot_of(wid);
+  MBView *v = slot ? slot.view : (wid == 0 && !embed_mode && the_view.wid == 0 ? the_view : nil);
+  [v requestFrame];
+}
+
 static void presented_tell_soon(void) {
   if (presented_queued) return;
   presented_queued = YES;
@@ -9615,14 +9805,6 @@ static void presented_tell_soon(void) {
 }
 
 // (the renderer's word, on the main queue: a frame of ticket `t` presented for window `wid`)
-// (the renderer's retry of window `wid`'s failed frame as it comes due: its receipt still asked, that view's frame
-// asked, mb_host_gpu_failed asking the window in place's)
-static void embed_retry(int wid) {
-  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
-  MBWinSlot *slot = win_slot_of(wid);
-  if (slot && slot.view && slot->receipt.want) [slot.view requestFrame];
-}
-
 static void embed_presented(int wid, uint64_t t) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
@@ -9651,7 +9833,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
   mb_render_set_presented_hook(embed_presented);
-  mb_render_set_retry_hook(embed_retry);
+  mb_render_set_retry_hook(retry_window);
   mac_install_key_up_monitor();
   if (!win_slots) {
     win_slots = [NSMutableDictionary new];
@@ -9715,6 +9897,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
   slot.box = box;
   slot.view = v;
   slot.embedded = YES;
+  slot.framedSize = r.size;
   slot.embedFlags = flags;
   slot.clearWindow = clear_bg != 0;
   slot.zoom = 1.0;
@@ -9760,6 +9943,8 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
       [v requestFrame];
     }
   }
+  // (its first frame, where nothing shows it: embed_away_frame, once the host's own step is done)
+  away_frame_soon();
   for (NSNotificationName name in @[ NSWindowDidResignKeyNotification, NSWindowWillCloseNotification,
                                      NSWindowWillMiniaturizeNotification,
                                      NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
@@ -9901,6 +10086,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (input handed to the app as the window it came to: win_pointer and the rest)
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  mb_render_set_retry_hook(retry_window);
   shot_path = invar_getenv("INVAR_SHOT_DIR");
   script = invar_getenv("INVAR_SCRIPT");
   mac_auto_launch_refresh_async();
@@ -10217,11 +10403,14 @@ void mb_host_frame_awaiting(int32_t n, moonbit_string_t what) {
 static void away_frame_soon(void);
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   BOOL was = outside_frame_asked;
+  BOOL telling = outside_telling;
   outside_frame_asked = NO;
+  outside_telling = YES;
   if (outside_cb) outside_cb(kind, id, state);
   if (!outside_cb || (kind == MB_OUTSIDE_IMAGE && settle && awaiting > 0)) {
     mb_host_request_frame();
   }
+  outside_telling = telling;
   if (outside_frame_asked) away_frame_soon();
   outside_frame_asked |= was;
 }
@@ -10245,10 +10434,12 @@ void mb_host_request_frame(void) {
   }
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     (void)k;
+    if (outside_telling) slot.outsideOwed = YES;
     [slot.view requestFrame];
   });
 }
 
+// (glass back in every window as the GPU is healthy again; one window's failed frame is retry_window's)
 void mb_host_gpu_failed(void) {
   if ([NSThread isMainThread]) {
     mb_host_request_frame();
@@ -10265,8 +10456,13 @@ void mb_host_gpu_failed(void) {
 // nothing presented (drawFrameHere, mb_host_present; the app's hostapi::frame_unpresented), as win_app.c's draw_frame
 // builds one asked from outside (outside_asked): one for each telling, so what a frame asks of itself (a motion's
 // frames, its timers) still waits till a window is shown.
+static void embed_away_frames(void);
 static void away_frame(BOOL asked) {
-  if (!asked || embed_mode || !mb_cb.frame) return;
+  if (embed_mode) {
+    embed_away_frames();
+    return;
+  }
+  if (!asked || !mb_cb.frame) return;
   MBView *v = win_slot_of(0).view ?: the_view;
   if (in_app_frame) {
     away_frame_after = YES;
@@ -10293,11 +10489,69 @@ static void away_frame_soon(void) {
   });
 }
 
+// An embedded surface out of sight (its host's window not shown, or it in none), as away_frame has the first window:
+// each its own, whatever the others are. Its first frame is built with nothing asked, as soon as it is attached: a host
+// may keep one hidden from the start, its web page to be ready as it is shown. After it, one for what comes from
+// outside for it (outsideOwed), no more often than away_frames.h has it.
+static void embed_away_frame(MBWinSlot *slot) {
+  MBView *v = slot.view;
+  if (!slot.embedded || slot.wid <= 0 || !v || (slot.framed && !slot.outsideOwed) || slot.awayTimed) return;
+  if (view_window_shown_slot(v, slot)) return;
+  double now = MB_HOST_MEDIA_TIME() * 1000.0;
+  if (!mb_away_frame_take(&slot->awayFrames, now)) {
+    slot.awayTimed = YES;
+    __weak MBWinSlot *weak = slot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((slot->awayFrames.due - now) * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+                     weak.awayTimed = NO;
+                     away_frame_soon();
+                   });
+    return;
+  }
+  slot.outsideOwed = NO;
+  frame_late = 0;
+  v.lastTick = -1.0;
+  int waiting = mb_views_said_count(slot.wid);
+  [v drawFrame];
+  // (a frame takes so many of a page's words at most: the rest, the next's; not words nobody takes)
+  int left = mb_views_said_count(slot.wid);
+  if (left > 0 && left < waiting) {
+    slot.outsideOwed = YES;
+    away_frame_soon();
+  }
+}
+
+static void embed_away_frames(void) {
+  if (!mb_cb.frame || settle || record_dir || looked_at_run()) return;
+  if (in_app_frame || present_now_depth > 0) {
+    away_frame_after = YES;
+    return;
+  }
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    embed_away_frame(slot);
+  });
+}
+
 // A frame asked for by what comes from outside the app on the main thread (a native view's page said something or
 // asks the site, a microphone's or MIDI's input came): as any (mb_host_request_frame), and built where no window is
 // shown (away_frame_soon), not left until one is.
 void mb_host_outside_frame(void) {
+  BOOL telling = outside_telling;
+  outside_telling = YES;
   mb_host_request_frame();
+  outside_telling = telling;
+  away_frame_soon();
+}
+
+// (what a view in window `wid` said: that window's alone to take, the other embedded surfaces' frames only asked)
+void mb_host_outside_frame_in(int32_t wid) {
+  if (!embed_mode) {
+    mb_host_outside_frame();
+    return;
+  }
+  mb_host_request_frame();
+  win_slot_of(wid).outsideOwed = YES;
   away_frame_soon();
 }
 
@@ -10308,7 +10562,9 @@ void mb_host_wake_now(void) {
   if (atomic_exchange_explicit(&wake_now_pending, 1, memory_order_acq_rel)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&wake_now_pending, 0, memory_order_release);
+    outside_telling = YES;
     mb_host_request_frame();
+    outside_telling = NO;
     away_frame(YES);
   });
 }
@@ -10326,8 +10582,10 @@ static void mb_post_wake(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&post_woken, 0, memory_order_release);
     outside_frame_asked = NO;
+    outside_telling = YES;
     if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
     else mb_host_request_frame();
+    outside_telling = NO;
     BOOL asked = outside_frame_asked;
     outside_frame_asked = NO;
     away_frame(asked);
@@ -11516,7 +11774,7 @@ static void tell_state_with_rebind(BOOL already_rebound) {
       MBWinSlot *slot = win_slots[k];
       if (slot.overlay) continue;
       NSWindow *w = slot.win;
-      if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) continue;
+      if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, slot)) continue;
       shown = 1;
       if (w.isKeyWindow) key = 1;
     }
@@ -11539,13 +11797,17 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   // (told only as it changes: the same said again tells the app nothing, and draws nothing; but for which of its
   // windows is shown or in front, each window's own (op 8): focus gone from the first to a window beside it, the app
   // as a whole still in front, is told too, the same said again)
-  int s = (shown ? 1 : 0) | (front ? 2 : 0);
   uint64_t each = 0;
+  int seen = 0;  // (a window shown whose one surface the host has hidden in it is none: slot_state_bits; what drawing
+                 // holds is kept for it all the same, `shown`)
   for (NSNumber *k in win_slots) {
     MBWinSlot *slot = win_slots[k];
     if (slot.overlay) continue;
-    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(slot.win) << (2 * k.intValue);
+    int bits = slot_state_bits(slot);
+    if (bits & 1) seen = 1;
+    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)bits << (2 * k.intValue);
   }
+  int s = seen | (seen && front ? 2 : 0);
   // (and the first put away or brought back, op 8's | 4: seen shown again by any way, it is out)
   if (first_put_away && !first_putting_away && win_slot_of(0) && (window_state_bits(win_slot_of(0).win) & 1))
     first_put_away = 0;
@@ -11582,8 +11844,8 @@ int32_t mb_host_keyboard(void) { return 1; }
 // label, value, help, state and frame on the screen. What is asked of it (press, a step up or down, words put in a
 // field, focus, cancel) goes to the app on @hostapi.a11y_channel for its next frame.
 // The app tells its widgets once something asked the view for them (VoiceOver, Voice Control, Accessibility
-// Inspector); that first ask asks for a frame. As they change, the layout, the focus, a title or a value is said
-// changed. INVAR_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
+// Inspector): that first ask is answered at once, from the last frame (MB_OUTSIDE_A11Y), and asks for one. As they
+// change, the layout, the focus, a title or a value is said changed. INVAR_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
 // told, each said ("A11Y node <role> <label>"), words put in the field named "A11YCHECK field" and the button named
 // "A11YCHECK press" pressed through them.
 
@@ -11639,6 +11901,7 @@ static void a11y_swap(MBWinSlot *from, MBWinSlot *to) {
   a11y_sel = to.a11ySel;
 }
 static BOOL a11y_asked, a11y_selfcheck_done;
+static BOOL a11y_answering;  // the app tells its widgets to what asked for them just now, not as they changed
 
 static BOOL a11y_has(NSString *letters, unichar c) {
   return [letters rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
@@ -11699,6 +11962,10 @@ static NSRect a11y_visible_rect(MBA11yNode *n) {
   return clip;
 }
 
+// a node's words as its element's value has them: a static text's label, else its value
+static BOOL a11y_static(MBA11yNode *n) { return [mb_a11y_role(n.role) isEqualToString:NSAccessibilityStaticTextRole]; }
+static NSString *a11y_words_of(MBA11yNode *n) { return a11y_static(n) && n.label.length ? n.label : n.value; }
+
 // what node `nid` holds as elements: those of no use of their own (flags v: what a column scrolls is held in) left out,
 // what they hold in their place
 static NSArray<NSNumber *> *a11y_shown_kids(int nid) {
@@ -11719,8 +11986,10 @@ static int a11y_shown_holder(MBA11yNode *n) {
   return p ? p.nid : 0;
 }
 
+// the element of node `nid`: none of one of no use of its own
 static MBA11yElement *a11y_element(int nid) {
-  if (!a11y_nodes[@(nid)]) return nil;
+  MBA11yNode *n = a11y_nodes[@(nid)];
+  if (!n || a11y_has(n.flags, 'v')) return nil;
   if (!a11y_elements) a11y_elements = [NSMutableDictionary dictionary];
   MBWinSlot *cur = win_slot_of(win_active);
   uint64_t cur_gen = cur ? cur.a11yGen : 0;
@@ -11744,7 +12013,11 @@ static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids) {
   return out;
 }
 
-static NSArray *a11y_children_of_view(void) {
+// Something asked for the widgets of the window in place: told at once where none are told yet, and from the next frame
+// on. NO where that window is no longer there after, or its view no longer its own: whatever is in place then is not
+// what was asked of, and is not to be read.
+static BOOL a11y_ask_once(void) {
+  if (a11y_asked && a11y_nodes.count) return YES;
   MBView *orig_view = the_view;
   int orig_wid = win_active;
   if (!a11y_asked) {
@@ -11757,16 +12030,33 @@ static NSArray *a11y_children_of_view(void) {
     } else {
       [the_view requestFrame];
     }
-  } else if (a11y_nodes.count == 0) {
+  } else {
     MBWinSlot *cur = win_slot_of(win_active);
     if (!cur || !cur.hiddenByApp) [the_view requestFrame];
   }
   if (win_slots) {
-    if (win_slot_of(orig_wid).view != orig_view) return @[];
+    if (win_slot_of(orig_wid).view != orig_view) return NO;
     win_use(orig_wid);
   }
-  return a11y_elements_of(a11y_shown_kids(0));
+  // (none told yet: told now, as the last frame left them, to what waits for the answer; the frame asked for above
+  // where the app cannot, one of its frames under way or none drawn)
+  if (!a11y_nodes.count && !a11y_answering && outside_cb && !win_slot_of(orig_wid).hiddenByApp) {
+    a11y_answering = YES;
+    MBWinSlot *slot = win_slot_of(orig_wid);
+    uint64_t gen = slot.a11yGen;
+    outside_cb(MB_OUTSIDE_A11Y, orig_wid, 0);
+    a11y_answering = NO;
+    // (the app may have closed the window meanwhile, opened another by its number, or left another in place)
+    if (win_slots) {
+      MBWinSlot *now = win_slot_of(orig_wid);
+      if (!now || now != slot || now.a11yGen != gen || now.view != orig_view) return NO;
+      win_use(orig_wid);
+    }
+  }
+  return YES;
 }
+
+static NSArray *a11y_top_elements(void) { return a11y_elements_of(a11y_shown_kids(0)); }
 
 // Reverse paint-order tree hit-test from node `nid` at view point `p`: later children in `kids` are painted in front
 // of earlier siblings, descendants in front of ancestors, and root viewport plus `hasClip` / non-virtual `ScrollArea`
@@ -11809,7 +12099,6 @@ static int a11y_hit_node(int nid, double ox, double oy, NSPoint p,
 
 static id a11y_hit(NSPoint screen) {
   if (!the_view.window) return nil;
-  if (!a11y_asked || !a11y_nodes.count) (void)a11y_children_of_view();
   NSPoint p = [the_view convertPoint:[the_view.window convertPointFromScreen:screen] fromView:nil];
   if (!a11y_nodes[@0]) return nil;
   int best = a11y_hit_node(0, 0.0, 0.0, p, NO, NSZeroRect, 0);
@@ -11835,13 +12124,6 @@ static int a11y_sel_node(void) {
   return a11y_sel >= 0 && a11y_nodes[@(a11y_sel)].sel ? a11y_sel : -1;
 }
 
-// Something asked for the widgets: told from the next frame on (a11y_children_of_view's ask: the first, or a window's
-// that has none told yet).
-static void a11y_ask_once(void) {
-  if (a11y_asked && a11y_nodes.count) return;
-  (void)a11y_children_of_view();
-}
-
 // Words selected before the widgets are told (or the view told none of its own): the app's words selected
 // (@hostapi.selected_text), the view's
 @interface MBA11ySelectedWords : NSAccessibilityElement
@@ -11857,7 +12139,7 @@ static void a11y_ask_once(void) {
 - (NSString *)words { return self.slot.selectedText ?: @""; }
 - (BOOL)isAccessibilityElement { return self.slot != nil; }
 - (NSAccessibilityRole)accessibilityRole { return self.slot ? NSAccessibilityGroupRole : nil; }
-- (id)accessibilityParent { return self.slot.view; }
+- (id)accessibilityParent { return mb_a11y_holder(self.slot.view); }
 - (NSRect)accessibilityFrame {
   NSView *v = self.slot.view;
   return v.window ? [v.window convertRectToScreen:[v convertRect:v.bounds toView:nil]] : NSZeroRect;
@@ -11918,7 +12200,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (!slot || slot.a11yGen == 0 || slot.a11yGen != self.gen) return nil;
   }
-  return a11y_nodes[@(self.nid)];
+  // (its node's as long as it is the one kept for it: once let go, never again, whatever its number is given to)
+  return a11y_elements[@(self.nid)] == self ? a11y_nodes[@(self.nid)] : nil;
 }
 - (BOOL)isAccessibilityElement {
   A11Y_USE_WIN(self.wid);
@@ -11928,44 +12211,12 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
   if (!n) return nil;
-  static NSDictionary<NSString *, NSString *> *roles;
-  if (!roles)
-    roles = @{
-      @"Text" : NSAccessibilityStaticTextRole, @"Status" : NSAccessibilityStaticTextRole,
-      @"Timer" : NSAccessibilityStaticTextRole, @"Alert" : NSAccessibilityGroupRole,
-      @"Option" : NSAccessibilityStaticTextRole, @"Heading" : @"AXHeading",
-      @"Button" : NSAccessibilityButtonRole, @"Link" : NSAccessibilityLinkRole,
-      @"Checkbox" : NSAccessibilityCheckBoxRole, @"Switch" : NSAccessibilityCheckBoxRole,
-      @"Radio" : NSAccessibilityRadioButtonRole, @"Tab" : NSAccessibilityRadioButtonRole,
-      @"Slider" : NSAccessibilitySliderRole, @"ProgressBar" : NSAccessibilityProgressIndicatorRole,
-      @"Meter" : NSAccessibilityLevelIndicatorRole,
-      @"TabList" : NSAccessibilityTabGroupRole, @"Tooltip" : NSAccessibilityHelpTagRole,
-      @"Menu" : NSAccessibilityMenuRole, @"MenuBar" : NSAccessibilityMenuBarRole,
-      @"MenuItem" : NSAccessibilityMenuItemRole, @"MenuItemCheckbox" : NSAccessibilityMenuItemRole,
-      @"MenuItemRadio" : NSAccessibilityMenuItemRole, @"Listbox" : NSAccessibilityListRole,
-      @"Combobox" : NSAccessibilityComboBoxRole, @"Toolbar" : NSAccessibilityToolbarRole,
-      @"Image" : NSAccessibilityImageRole, @"TextField" : NSAccessibilityTextFieldRole,
-      @"ScrollArea" : NSAccessibilityScrollAreaRole,
-      @"Table" : NSAccessibilityTableRole, @"Row" : NSAccessibilityRowRole,
-      @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
-      @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
-      @"Tree" : NSAccessibilityOutlineRole, @"TreeItem" : NSAccessibilityRowRole,
-      @"Grid" : NSAccessibilityTableRole, @"GridCell" : NSAccessibilityCellRole,
-      @"RowHeader" : NSAccessibilityCellRole,
-    };
-  return roles[n.role] ?: NSAccessibilityGroupRole;
+  return mb_a11y_role(n.role);
 }
 - (NSAccessibilitySubrole)accessibilitySubrole {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  if (!n) return nil;
-  NSString *r = n.role;
-  if ([r isEqualToString:@"Switch"]) return NSAccessibilitySwitchSubrole;
-  if ([r isEqualToString:@"Tab"]) return NSAccessibilityTabButtonSubrole;
-  if ([r isEqualToString:@"Dialog"] || [r isEqualToString:@"AlertDialog"]) return NSAccessibilityDialogSubrole;
-  if ([r isEqualToString:@"Alert"]) return @"AXApplicationAlert";
-  if ([r isEqualToString:@"TreeItem"]) return NSAccessibilityOutlineRowSubrole;
-  return nil;
+  return n ? mb_a11y_subrole(n.role) : nil;
 }
 - (NSString *)accessibilityRoleDescription {
   A11Y_USE_WIN(self.wid);
@@ -12076,7 +12327,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   MBA11yNode *n = self.node;
   if (!n) return nil;
   int p = a11y_shown_holder(n);
-  return p ? (a11y_element(p) ?: (id)the_view) : (id)the_view;
+  return (p ? a11y_element(p) : nil) ?: mb_a11y_holder(the_view);
 }
 - (NSArray *)accessibilityChildren {
   A11Y_USE_WIN(self.wid);
@@ -12111,14 +12362,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   return out;
 }
 // what is selected, told with this node (a11y.pion's head): the words, where in its words (UTF-16), how many there are
-// and which are shown (all: what is laid out is drawn); nothing of a node not told with it
-// (its words: a static text's label, else its value, else its label; none of its own, as the view's, the words
-// selected)
-- (NSString *)a11y_words {
+// (which are shown is not said: how far a field is scrolled is not told); nothing of a node not told with it
+// (its words, as its value has them: a static text's label, else its value; a field's what is typed in it, none where
+// it is empty, never its label. As many at least as where it is selected says: a secret field tells no words)
+- (NSUInteger)a11y_word_count {
   MBA11yNode *n = self.node;
-  NSString *w = [self.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole] ? (n.label.length ? n.label : n.value)
-                                                                                       : (n.value.length ? n.value : n.label);
-  return w.length ? w : (n.selText ?: @"");
+  NSUInteger held = a11y_words_of(n).length;
+  return MAX(held, n.selRange.location == NSNotFound ? n.selText.length : NSMaxRange(n.selRange));
 }
 - (NSString *)accessibilitySelectedText {
   A11Y_USE_WIN(self.wid);
@@ -12138,12 +12388,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 - (NSInteger)accessibilityNumberOfCharacters {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  return n.sel ? (NSInteger)[self a11y_words].length : 0;
-}
-- (NSRange)accessibilityVisibleCharacterRange {
-  A11Y_USE_WIN(self.wid);
-  MBA11yNode *n = self.node;
-  return n.sel ? NSMakeRange(0, [self a11y_words].length) : NSMakeRange(NSNotFound, 0);
+  return n.sel ? (NSInteger)[self a11y_word_count] : 0;
 }
 // what may be asked of it: what its node takes
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
@@ -12157,9 +12402,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if (sel == @selector(setAccessibilityValue:)) return a11y_has(n.actions, 't');
   if (sel == @selector(setAccessibilityFocused:)) return a11y_has(n.actions, 'f');
   if (sel == @selector(setAccessibilityExpanded:)) return a11y_has(n.actions, 'e') || a11y_has(n.actions, 'c');
-  if (sel == @selector(accessibilitySelectedText) || sel == @selector(accessibilityNumberOfCharacters) ||
-      sel == @selector(accessibilityVisibleCharacterRange))
-    return n.sel;
+  if (sel == @selector(accessibilitySelectedText) || sel == @selector(accessibilityNumberOfCharacters)) return n.sel;
+  if (sel == @selector(accessibilityVisibleCharacterRange)) return NO;
   // (where not known, no range: what reads it takes the words alone, never an empty range for none selected)
   if (sel == @selector(accessibilitySelectedTextRange) || sel == @selector(accessibilitySelectedTextRanges))
     return n.sel && n.selRange.location != NSNotFound;
@@ -12239,7 +12483,7 @@ int32_t mb_host_a11y_on(void) {
   static int a11y_selfcheck_env = -1;
   if (!a11y_asked) {
     if (a11y_selfcheck_env < 0) a11y_selfcheck_env = invar_getenv("INVAR_A11Y_SELFCHECK") ? 1 : 0;
-    if (a11y_selfcheck_env) (void)a11y_children_of_view();
+    if (a11y_selfcheck_env) (void)a11y_ask_once();
   }
   return a11y_asked ? 1 : 0;
 }
@@ -12281,29 +12525,6 @@ int32_t mb_host_screen_reader_on(void) {
   return on;
 }
 
-static NSString *a11y_unescape(NSString *s) {
-  if (!s || [s rangeOfString:@"\\"].location == NSNotFound) return s ?: @"";
-  NSUInteger len = s.length;
-  NSMutableString *out = [NSMutableString stringWithCapacity:len];
-  for (NSUInteger i = 0; i < len; i++) {
-    unichar c = [s characterAtIndex:i];
-    if (c == '\\' && i + 1 < len) {
-      unichar nxt = [s characterAtIndex:i + 1];
-      if (nxt == '\\') { [out appendString:@"\\"]; i++; continue; }
-      if (nxt == 'n') { [out appendString:@"\n"]; i++; continue; }
-      if (nxt == 'r') { [out appendString:@"\r"]; i++; continue; }
-      if (nxt == 'u' && i + 5 < len &&
-          [[s substringWithRange:NSMakeRange(i + 2, 4)].lowercaseString isEqualToString:@"001f"]) {
-        [out appendString:@"\x1f"];
-        i += 5;
-        continue;
-      }
-    }
-    [out appendFormat:@"%C", c];
-  }
-  return out;
-}
-
 // What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.pion's head: the nodes that changed, each
 // whole, and the focus), kept; one in nothing that holds it gone with what it holds; what reads them told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
@@ -12314,9 +12535,12 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   BOOL full = [head[1] isEqualToString:@"1"];
   int focus = head[2].intValue;
   if (!a11y_nodes) a11y_nodes = [NSMutableDictionary dictionary];
+  // (told whole again: what is new said by what each was, and the elements still told kept, as what reads them holds
+  // them)
+  NSMutableDictionary<NSNumber *, MBA11yNode *> *before = a11y_nodes;
+  BOOL told_before = before.count > 0;
   if (full) {
-    [a11y_nodes removeAllObjects];
-    [a11y_elements removeAllObjects];
+    a11y_nodes = [NSMutableDictionary dictionary];
     a11y_sel = -1;
   }
   NSMutableArray<MBA11yNode *> *told = [NSMutableArray array];
@@ -12324,19 +12548,21 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSMutableArray<NSNumber *> *let_go = [NSMutableArray array];
   NSMutableArray<MBA11yNode *> *titled = [NSMutableArray array], *valued = [NSMutableArray array],
                           *selmoved = [NSMutableArray array];
+  // (those whose element is another from here on: of another widget, or shown where it was not)
+  NSMutableSet<NSNumber *> *anew = [NSMutableSet set];
   int prev_eff_focus = a11y_focus;
   if (a11y_focus) {
-    MBA11yNode *pf = a11y_nodes[@(a11y_focus)];
-    if (pf && pf.activeDescendant > 0 && a11y_nodes[@(pf.activeDescendant)]) prev_eff_focus = pf.activeDescendant;
+    MBA11yNode *pf = before[@(a11y_focus)];
+    if (pf && pf.activeDescendant > 0 && before[@(pf.activeDescendant)]) prev_eff_focus = pf.activeDescendant;
   }
-  BOOL shape = full;
+  BOOL shape = !told_before;
   for (NSUInteger i = 1; i < lines.count; i++) {
     NSArray<NSString *> *f = [lines[i] componentsSeparatedByString:@"\x1f"];
     if (f.count < 17 || ![f[0] isEqualToString:@"N"]) continue;
     MBA11yNode *n = [MBA11yNode new];
     n.nid = f[1].intValue, n.role = f[2], n.flags = f[3];
     n.rel = NSMakeRect(f[4].doubleValue, f[5].doubleValue, f[6].doubleValue, f[7].doubleValue);
-    n.label = a11y_unescape(f[8]), n.value = a11y_unescape(f[9]), n.help = a11y_unescape(f[10]);
+    n.label = mb_a11y_unescape(f[8]), n.value = mb_a11y_unescape(f[9]), n.help = mb_a11y_unescape(f[10]);
     n.range = f[12].length > 0;
     n.low = f[11].doubleValue, n.at = f[12].doubleValue, n.high = f[13].doubleValue;
     n.actions = f[14], n.widget = f[15].intValue;
@@ -12359,7 +12585,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         n.clipRect = NSZeroRect;
       }
     }
-    n.roleDescription = f.count > 20 ? a11y_unescape(f[20]) : @"";
+    n.roleDescription = f.count > 20 ? mb_a11y_unescape(f[20]) : @"";
     n.current = f.count > 21 ? f[21] : @"";
     n.haspopup = f.count > 22 ? f[22] : @"";
     n.sel = f.count > 24;
@@ -12368,16 +12594,25 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     if (n.sel) {
       NSArray<NSString *> *r = [f[23] componentsSeparatedByString:@","];
       if (r.count == 2) n.selRange = NSMakeRange((NSUInteger)MAX(0, r[0].intValue), (NSUInteger)MAX(0, r[1].intValue));
-      n.selText = a11y_unescape(f[24]);
+      n.selText = mb_a11y_unescape(f[24]);
     }
-    MBA11yNode *o = a11y_nodes[@(n.nid)];
+    MBA11yNode *o = before[@(n.nid)];
     if (o) {
       n.parent = o.parent;
-      for (NSNumber *k in o.kids)
-        if (![n.kids containsObject:k]) [let_go addObject:k];
-      if (![o.kids isEqualToArray:n.kids]) shape = YES;
-      if (![o.label isEqualToString:n.label]) [titled addObject:n];
-      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
+      // (what is still held taken out below; told whole, what is not told is gone as it is)
+      if (!full) [let_go addObjectsFromArray:o.kids];
+      BOOL shown = !a11y_has(n.flags, 'v');
+      if (shown != !a11y_has(o.flags, 'v') || o.widget != n.widget) {
+        [a11y_elements removeObjectForKey:@(n.nid)];
+        if (shown) [anew addObject:@(n.nid)];
+        shape = YES;
+      }
+      if (![o.kids isEqualToArray:n.kids] || !NSEqualRects(o.rel, n.rel) || o.hasClip != n.hasClip ||
+          !NSEqualRects(o.clipRect, n.clipRect))
+        shape = YES;
+      // (as they are read: a static text's words its value, it has no title)
+      if (!a11y_static(n) && ![o.label isEqualToString:n.label]) [titled addObject:n];
+      if (![a11y_words_of(o) isEqualToString:a11y_words_of(n)] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
           o.controls != n.controls || o.activeDescendant != n.activeDescendant || ![o.current isEqualToString:n.current] ||
           ![o.haspopup isEqualToString:n.haspopup] ||
           ![o.roleDescription isEqualToString:n.roleDescription])
@@ -12409,7 +12644,10 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     [a11y_elements removeObjectForKey:k];
     if (k.intValue == a11y_sel) a11y_sel = -1;
   }
-  if (a11y_asked && !full) {
+  if (full)
+    for (NSNumber *k in a11y_elements.allKeys)
+      if (!a11y_nodes[k]) [a11y_elements removeObjectForKey:k];
+  if (a11y_asked && told_before) {
     for (MBA11yNode *n in titled)
       if (a11y_elements[@(n.nid)]) NSAccessibilityPostNotification(a11y_elements[@(n.nid)], NSAccessibilityTitleChangedNotification);
     for (MBA11yNode *n in valued)
@@ -12417,21 +12655,24 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   }
   // (what is selected moved: said of the element it is told with now, else of the one it was, else of the view)
   // (those that lost it said first, then the one that has it)
-  if (a11y_asked && !full)
+  if (a11y_asked && told_before)
     for (int pass = 0; pass < 2; pass++)
       for (MBA11yNode *n in selmoved) {
         if (n.sel != (pass == 1)) continue;
+        if (a11y_has(n.flags, 'v')) continue;
         id e = a11y_elements[@(n.nid)] ?: (n.sel ? a11y_element(n.nid) : nil);
-        NSAccessibilityPostNotification(e ?: (id)the_view, NSAccessibilitySelectedTextChangedNotification);
+        NSAccessibilityPostNotification(e ?: mb_a11y_holder(the_view), NSAccessibilitySelectedTextChangedNotification);
       }
-  if (a11y_asked && shape) NSAccessibilityPostNotification(the_view, NSAccessibilityLayoutChangedNotification);
+  if (a11y_asked && shape && !a11y_answering)
+    NSAccessibilityPostNotification(mb_a11y_holder(the_view), NSAccessibilityLayoutChangedNotification);
   a11y_focus = focus;
   int next_eff_focus = focus;
   if (focus) {
     MBA11yNode *nf = a11y_nodes[@(focus)];
     if (nf && nf.activeDescendant > 0 && a11y_nodes[@(nf.activeDescendant)]) next_eff_focus = nf.activeDescendant;
   }
-  if (a11y_asked && next_eff_focus != prev_eff_focus && next_eff_focus && a11y_element(next_eff_focus))
+  if (a11y_asked && !a11y_answering && next_eff_focus && a11y_element(next_eff_focus) &&
+      (next_eff_focus != prev_eff_focus || [anew containsObject:@(next_eff_focus)]))
     NSAccessibilityPostNotification(a11y_element(next_eff_focus), NSAccessibilityFocusedUIElementChangedNotification);
   if (invar_getenv("INVAR_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();

@@ -68,8 +68,11 @@ int32_t mb_host_copy_shown(void) { return 0; }
 
 // ---- the clipboard read ----
 
+#include "linux_clip_html.h"
+
 enum { CLIP_NONE = 0, CLIP_PNG = 1, CLIP_TOO_LARGE = 2, CLIP_UNREADABLE = 3 };
 #define CLIP_READS 8
+enum { IME_ACTION_RICH = 8 };  // hostapi ime_action_rich: a document's whose paste takes HTML
 typedef struct {
   int32_t id;
   int waiting;  // the reads not answered yet
@@ -77,6 +80,8 @@ typedef struct {
   int picture;
   gunichar2 *text;
   glong text_len;
+  gunichar2 *html;
+  gsize html_len;
   GBytes *png;
   char **files;  // their paths, NULL-ended
 } clip_read;
@@ -91,6 +96,7 @@ static clip_read *clip_of(int32_t id) {
 
 static void clip_free(clip_read *r) {
   g_free(r->text);
+  g_free(r->html);
   if (r->png) g_bytes_unref(r->png);
   g_strfreev(r->files);
   memset(r, 0, sizeof *r);
@@ -128,6 +134,14 @@ static void clip_text_done(GObject *src, GAsyncResult *res, gpointer data) {
   clip_read *r = clip_of(id);
   if (r && s) r->text = app_words(s, &r->text_len);
   g_free(s);
+  clip_answered(id);
+}
+
+static void clip_html_came(gunichar2 *html, gsize len, gpointer data) {
+  int32_t id = GPOINTER_TO_INT(data);
+  clip_read *r = clip_of(id);
+  if (r) r->html = html, r->html_len = len;
+  else g_free(html);
   clip_answered(id);
 }
 
@@ -191,6 +205,11 @@ int32_t mb_host_clip_read(void) {
     r->waiting++;
     gdk_clipboard_read_text_async(cb, NULL, clip_text_done, d);
   }
+  const char *html = clip_html_mime(f);
+  if (html) {
+    r->waiting++;
+    clip_html_ask(cb, html, clip_html_came, d);
+  }
   if (gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST)) {
     r->waiting++;
     gdk_clipboard_read_value_async(cb, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL, clip_files_done, d);
@@ -228,6 +247,14 @@ moonbit_string_t mb_host_clip_text(int32_t id) {
   int n = r ? (int)r->text_len : 0;
   moonbit_string_t s = moonbit_make_string_raw(n);
   if (n) memcpy(s, r->text, (size_t)n * 2);
+  return s;
+}
+
+moonbit_string_t mb_host_clip_html(int32_t id) {
+  clip_read *r = clip_of(id);
+  gsize n = r ? r->html_len : 0;
+  moonbit_string_t s = moonbit_make_string_raw((int32_t)n);
+  if (n) memcpy(s, r->html, n * 2);
   return s;
 }
 
@@ -292,7 +319,7 @@ static const char *app_name(void);  // linux_life.h
 void mb_host_keep_awake(int32_t on) { keep_awake_on(on, app_name); }
 
 void mb_host_haptic(int32_t kind) { (void)kind; }
-void mb_host_ime_action(int32_t kind) { (void)kind; }
+void mb_host_ime_action(int32_t kind) { ws->ime_action = kind; }
 
 // An app's own native calls (packages/hostapi/src/native.pion): none on this host yet.
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) {

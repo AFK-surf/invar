@@ -1789,6 +1789,9 @@ REACTIVE_SAFE_PARTIAL_HANDLE_METHODS = {
         "merge_on",
         "recoil_on",
     },
+    "ui::Gpu3dPipeline": {
+        "status",
+    },
 }
 # Immutable Signal fields on partial-handle types that are safe to read via `.field.get()`.
 REACTIVE_SAFE_PARTIAL_HANDLE_SIGNAL_FIELDS = {
@@ -7617,6 +7620,7 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
             rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
             total_run_ms += run_ms
             combined = (out + "\n" + err).strip()
+            _print_drive_notes(combined, preset)
             pngs, mp4s = _collect_fresh_media(preset_dir, before_snap, t_run_ns)
             fonts, missing_fonts, font_errors = _parse_font_output(combined)
             if rc != 0:
@@ -7696,6 +7700,7 @@ _SHOT_DRIVE_TEXT_VERBS = (
     "type ",
     "tap ",
     "tap1 ",
+    "tap_unique ",
     "until ",
     "untiln ",
     "gone ",
@@ -7779,6 +7784,17 @@ def _parse_preview_output(combined):
     return viewports, preview_errors
 
 
+def _print_drive_notes(combined, preset=""):
+    """Pass on to stderr what a passing drive script said of itself (`DRIVE note:`: words found on several things, and
+    which one the step took), each line once; stdout stays the command's own (its JSON)."""
+    seen = set()
+    for raw_line in combined.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if line.startswith("DRIVE note:") and line not in seen:
+            seen.add(line)
+            print(_safe_str(f"{preset}: {line}" if preset else line), file=sys.stderr)
+
+
 def _parse_font_output(combined):
     """Parse all INVAR_FONT_JSON: snapshot lines; return (last_fonts, missing_union, font_errors)."""
     snapshots = []
@@ -7826,12 +7842,17 @@ def _format_font_entry(item):
     face = item.get("face")
     weight = item.get("weight", 0)
     name = str(item.get("name", ""))
+    feats = item.get("features")
+    feats_decl = bool(item.get("features_declared"))
+    feat_note = ""
+    if isinstance(feats, str) and (feats or feats_decl):
+        feat_note = f", features={feats or 'none'}"
     if kind == "family":
-        return f"{name or '<empty>'} (family, face={face})"
+        return f"{name or '<empty>'} (family, face={face}{feat_note})"
     if kind == "bytes":
         nbytes = item.get("bytes", 0)
-        return f"bytes({nbytes} B, face={face}, weight={weight})"
-    return f"{name or '<empty>'} (face={face}, weight={weight})"
+        return f"bytes({nbytes} B, face={face}, weight={weight}{feat_note})"
+    return f"{name or '<empty>'} (face={face}, weight={weight}{feat_note})"
 
 
 def _format_missing_fonts_error(missing):
@@ -8515,6 +8536,7 @@ def cmd_shot(args):
                     print(combined)
             return 0 if ok else 1
 
+        _print_drive_notes(combined)
         viewports, preview_errors = _parse_preview_output(combined)
         fonts, missing_fonts, font_errors = _parse_font_output(combined)
         is_preview = bool(viewports or preview_errors)

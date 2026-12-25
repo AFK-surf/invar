@@ -14,7 +14,10 @@ struct MbWinCookie {
   std::wstring name, value, domain, path;
   bool secure = false, http_only = false;
   double expires = 0.0;
-  int same_site = 2;  // 1: none, 2: lax, 3: strict
+  int same_site = 2;  // 0: unspecified (do not call put_SameSite), 1: none, 2: lax, 3: strict
+  // A partitioned cookie's (CHIPS) partition key (UTF-8): the cookie manager has no word for it, DevTools has.
+  bool parted = false, part_cross = false;
+  std::string part_site{};
 };
 
 inline std::wstring mb_win_cookie_ascii_lower(const std::wstring &s) {
@@ -33,6 +36,19 @@ inline std::wstring mb_win_cookie_slot_key(const std::wstring &domain, const std
   out.push_back(L'\n');
   out += name;
   return out;
+}
+
+// (a partitioned cookie's: another than one's of the same three in no partition key, or in another)
+inline std::wstring mb_win_cookie_part_slot_key(std::wstring slot_key, bool parted, const std::string &site, bool cross) {
+  if (!parted) return slot_key;
+  slot_key.push_back(L'\n');
+  for (unsigned char c : site) slot_key.push_back((wchar_t)c);
+  slot_key += cross ? L"\n1" : L"\n0";
+  return slot_key;
+}
+
+inline std::wstring mb_win_cookie_key(const MbWinCookie &c) {
+  return mb_win_cookie_part_slot_key(mb_win_cookie_slot_key(c.domain, c.path, c.name), c.parted, c.part_site, c.part_cross);
 }
 
 inline void mb_win_json_append_quoted(std::string &out, const std::string &s) {
@@ -62,6 +78,90 @@ inline void mb_win_json_append_quoted(std::string &out, const std::string &s) {
   out.push_back('"');
 }
 
+// A partition key as DevTools has it.
+inline std::string mb_win_cookie_devtools_partition(const std::string &site, bool cross) {
+  std::string o = "\"partitionKey\":{\"topLevelSite\":";
+  mb_win_json_append_quoted(o, site);
+  return o + ",\"hasCrossSiteAncestor\":" + (cross ? "true" : "false") + "}";
+}
+
+// What `Network.setCookie` is given for a cookie the cookie manager has no word for (all UTF-8), one whose SameSite is
+// left unsaid or one partitioned: every field as the cookie manager would be given it, no "sameSite" for one unsaid, no
+// "partitionKey" for one in none. No "url": a domain without a leading dot is then a host-only cookie's, and Secure is
+// as said. No "expires": a session's.
+inline std::string mb_win_cookie_devtools_params(const std::string &name, const std::string &value,
+                                                 const std::string &domain, const std::string &path, bool secure,
+                                                 bool http_only, double expires, int same_site = 0, bool parted = false,
+                                                 const std::string &part_site = std::string(),
+                                                 bool part_cross = false) {
+  std::string o = "{\"name\":";
+  mb_win_json_append_quoted(o, name);
+  o += ",\"value\":";
+  mb_win_json_append_quoted(o, value);
+  o += ",\"domain\":";
+  mb_win_json_append_quoted(o, domain);
+  o += ",\"path\":";
+  mb_win_json_append_quoted(o, path.empty() ? "/" : path);
+  o += std::string(",\"secure\":") + (secure ? "true" : "false") + ",\"httpOnly\":" + (http_only ? "true" : "false");
+  if (expires > 0.0) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%.6f", expires);
+    o += std::string(",\"expires\":") + b;
+  }
+  if (same_site) o += std::string(",\"sameSite\":\"") + (same_site == 1 ? "None" : same_site == 3 ? "Strict" : "Lax") + "\"";
+  if (parted) o += "," + mb_win_cookie_devtools_partition(part_site, part_cross);
+  o += "}";
+  return o;
+}
+
+// A cookie as the store has it, told by the cookie manager or by DevTools.
+struct MbWinCookieObserved {
+  std::string name_utf8, domain_utf8, path_utf8;
+  std::wstring slot_key;  // (mb_win_cookie_key's)
+  std::wstring value;     // (where it is asked)
+  bool secure = false;
+  bool http_only = false;
+  bool is_session = true;
+  double expires = 0.0;
+  int same_site = 2;  // 0: unsaid (DevTools' word alone), 1: none, 2: lax, 3: strict
+  bool parted = false, part_cross = false;
+  std::string part_site{};
+};
+
+// The cookies the cookie manager told, each as DevTools tells it: it calls an unsaid SameSite Lax, and says nothing of a
+// partition key, so a site's cookie in two of them is there twice alike. By name, domain and path; one DevTools has
+// nothing of (gone meanwhile, or come) as the cookie manager told it. `whole`: the store's all, what DevTools alone has
+// of it too.
+inline std::vector<MbWinCookieObserved> mb_win_cookie_as_told(const std::vector<MbWinCookieObserved> &recs,
+                                                              const std::vector<MbWinCookieObserved> &told, bool whole) {
+  auto base = [](const MbWinCookieObserved &c) {
+    return c.parted ? c.slot_key.substr(0, c.slot_key.rfind(L'\n', c.slot_key.rfind(L'\n') - 1)) : c.slot_key;
+  };
+  std::map<std::wstring, std::vector<const MbWinCookieObserved *>> by, had;
+  for (const auto &c : told) by[base(c)].push_back(&c);
+  for (const auto &c : recs) had[c.slot_key].push_back(&c);
+  std::vector<MbWinCookieObserved> out;
+  std::set<std::wstring> done;
+  for (const auto &c : recs) {
+    auto it = by.find(c.slot_key);
+    if (it == by.end()) {
+      out.push_back(c);
+      continue;
+    }
+    if (!done.insert(c.slot_key).second) continue;
+    const auto &same = had[c.slot_key];
+    for (const auto *t : it->second) {
+      // (a query of an address may leave out one that is Secure, of two alike)
+      bool in = it->second.size() <= same.size();
+      for (const auto *h : same) in = in || h->secure == t->secure;
+      if (in) out.push_back(*t);
+    }
+  }
+  for (const auto &c : told)
+    if (whole && !had.count(base(c))) out.push_back(c);
+  return out;
+}
+
 // Strict fail-closed single-cookie setter pipeline shared by win_views.cpp and unit tests:
 // if creation or ANY security/expiry/SameSite attribute setter fails, commit() is NEVER called.
 template <typename Ops>
@@ -82,7 +182,7 @@ inline bool mb_win_apply_one_cookie_fail_closed(const MbWinCookie &c, Ops &ops, 
     err_out = "put_Expires failed";
     return false;
   }
-  if (!ops.set_same_site(c.same_site)) {
+  if (c.same_site != 0 && !ops.set_same_site(c.same_site)) {
     err_out = "put_SameSite failed";
     return false;
   }
@@ -101,7 +201,7 @@ struct MbWinCookieReadback {
   bool http_only = false;
   bool is_session = true;
   double expires = 0.0;
-  int same_site = 2;  // 1: none, 2: lax, 3: strict
+  int same_site = 2;  // 1: none, 2: lax (or unsaid, the cookie manager's word for both), 3: strict
 };
 
 // Verifies the final observed state in post-write GetCookies readback across all three modes:
@@ -113,7 +213,7 @@ inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
                                            const std::map<std::wstring, MbWinCookieReadback> &observed,
                                            double now_unix_sec,
                                            std::string &err_out) {
-  std::wstring key = mb_win_cookie_slot_key(want.domain, want.path, want.name);
+  std::wstring key = mb_win_cookie_key(want);
   auto it = observed.find(key);
   if (want.expires > 0.0 && want.expires <= now_unix_sec) {
     if (it != observed.end()) {
@@ -132,7 +232,9 @@ inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
     err_out = "cookie value mismatched in post-write readback";
     return false;
   }
-  if (got.secure != want.secure || got.http_only != want.http_only || got.same_site != want.same_site) {
+  bool same_site_ok =
+      (want.same_site == 0) ? (got.same_site == 0 || got.same_site == 2) : (got.same_site == want.same_site);
+  if (got.secure != want.secure || got.http_only != want.http_only || !same_site_ok) {
     err_out = "cookie attributes mismatched in post-write readback";
     return false;
   }
@@ -202,6 +304,19 @@ struct MbWinCookieStore {
   bool has_uncommitted(bool persistent, const std::string &partition) const {
     auto it = uncommitted.find(key_of(persistent, partition));
     return it != uncommitted.end() && !it->second.empty();
+  }
+
+  // Cookies deleted (their slot keys): none of them kept to be written later, a reopened browser's seed included.
+  void forget(bool persistent, const std::string &partition, const std::set<std::wstring> &keys) {
+    for (auto *m : {&pending, &uncommitted}) {
+      auto it = m->find(key_of(persistent, partition));
+      if (it == m->end()) continue;
+      std::vector<MbWinCookie> rem;
+      for (const auto &c : it->second)
+        if (!keys.count(mb_win_cookie_key(c))) rem.push_back(c);
+      if (rem.empty()) m->erase(it);
+      else it->second = std::move(rem);
+    }
   }
 
   void drop_partition(const std::string &partition) {

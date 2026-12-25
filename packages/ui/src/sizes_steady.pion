@@ -40,6 +40,9 @@ import "signals"
 // check `sizes_across`), each file's bar only falling, as they were found when it came. What shakes across on purpose
 // (View::shakes_while: a control refusing a press) is not judged by where its left edge is drawn while it shakes, nor is
 // what it holds: there and back is that way's; its top and its sizes are, and its left edge once it is over.
+//
+// What is laid in the middle of what holds it stops, or sets out, in the frame the room round it runs out or comes back:
+// the layout's own stop, no fault where that room alone tells it (centred_room.pion).
 
 ///|
 struct SizesScratch {
@@ -423,6 +426,10 @@ struct SizesSteady {
   mut steady_skipped : Int
   mut unheld_skipped : Int
   mut scratch : SizesScratch
+  // (the room round what is laid in the middle, for a stop that is that room run out: centred_room.pion)
+  mut centres : CentreBook
+  // (whether the Tester whose frame was judged last counts what it finds, or fails: Tester's `motion`)
+  mut counts : Bool
 }
 
 ///|
@@ -478,6 +485,8 @@ struct SizesSeen {
   mut text : String
   mut at : Double
   mut touched : Int
+  // (a bit for each measure with a fault set aside: centred_room.pion)
+  mut aside : Int
   first_unasked : FixedArray[Bool]
   mut ever : Int
   mut scale_at : Double
@@ -509,6 +518,7 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     text: text,
     at: -1.0e9,
     touched: 0,
+    aside: 0,
     first_unasked: FixedArray::make(6, false),
     ever: 0,
     scale_at: -1.0e9,
@@ -524,6 +534,7 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
 
 ///|
 fn SizesSeen::reset_window(self : SizesSeen, slot : Int) -> Unit {
+  if self.aside != 0 { room_aside_lapse(self, slot) }
   self.seen_len[slot] = 0
   self.accepted = self.accepted & (0x7fffffff ^ (1 << slot))
 }
@@ -631,6 +642,9 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.steady_skipped = 0
   sizes_steady.unheld_skipped = 0
   sizes_steady.scratch.reset()
+  sizes_steady.centres.clear()
+  sizes_steady.counts = false
+  rooms_aside.clear()
   sizes_steady.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -821,7 +835,7 @@ fn steady_braking_fits(grid : Double, period : Double, dtb : Double, dt0 : Doubl
 /// (rows_steady.pion's rows_steady_faults: a list node of an old view's with its state); it is said today only where a
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
-fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double, actions? : FixedArray[Int], first~ : Int = 0) -> (Option[String], Double) {
+fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double, actions? : FixedArray[Int], first~ : Int = 0, node~ : Int = -1, measure~ : Int = MEASURE_TOP) -> (Option[String], Double) {
   let set_out = set_out.unwrap_or(-1.0)
   let reversed = reversed.unwrap_or(-1.0)
   let corner_clamp = corner_clamp.unwrap_or(-1.0)
@@ -936,7 +950,8 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
             steady_whole_step(s3.2 - s2.2) && (dtb == 0.0 || steady_whole_step(s0.2 - all[all_len - 5].2))
             steady_braking_fits(if whole { 1.0 } else { px }, period, dtb, dt0, dt1, dt2, d0, d1, d2)
           }
-          if !fits {
+          // (or a way's own, put where its function says: way_placed.pion)
+          if !fits && !way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first, dead=true) {
             return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
           }
         }
@@ -967,14 +982,19 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       off_net > 0.5 * dmax(v0.abs(), v2.abs()) &&
       !(v0 * v1 < 0.0 && v1 * v2 < 0.0 &&
         (sizes_two_turns(crest_own_turn, all, off, actions, first, px) ||
-          sizes_two_turns(crest_carry_turn, all, off, actions, first, px))) {
+          sizes_two_turns(crest_carry_turn, all, off, actions, first, px))) &&
+      !way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first) {
         return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
   }
   // (only its turning back: what rows_steady_fault says of a speed is the list's way's, where it set out, and of a
   // step under a way's setting out a list's row's)
-  rows_steady_fault_from(all, off, period, set_out=all[off].1 + 0.5 * period, turned=turned, faint=true)
+  match rows_steady_fault_from(all, off, period, set_out=all[off].1 + 0.5 * period, turned=turned, faint=true) {
+    // (turned once by its way, then where that way's function bends back: way_placed.pion)
+    (Some(_), at) if at > turned && way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first, turns=(turned, at)) => (Option::None, at)
+    said => said
+  }
 }
 
 ///|
@@ -1219,6 +1239,9 @@ fn sizes_check_measure(
     }
   }
   let mut flen = slen
+  // (what was set aside is asked again with the next frame's sample, not the same frame's drawn again)
+  let aside = (ns.aside & (1 << slot)) != 0
+  let mut next = false
   if slen > 0 && now - ns.seen_t0[base + slen - 1] < 0.5 * period {
     if slen == 2 && !frame_quiet.v {
       ns.first_unasked[slot] = false
@@ -1230,6 +1253,7 @@ fn sizes_check_measure(
     }
     ns.seen_val[base + slen - 1] = m_val
   } else {
+    next = aside
     if slen == 1 && (ns.ever & (1 << slot)) == 0 {
       ns.first_unasked[slot] = frame_quiet.v && (m_val - ns.seen_val[base]).abs() > 0.01
       ns.ever = ns.ever | (1 << slot)
@@ -1285,7 +1309,24 @@ fn sizes_check_measure(
       } else {
         -1.0
       }
-      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base)
+      let judge = fn(seen : Array[(Double, Double, Double)]) {
+        sizes_steady_fault(seen, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base, node=i, measure=m_kind)
+      }
+      if next && sizes_steady.centres.explains(i, m_kind == MEASURE_TOP, seen_arr, judge) {
+        room_aside_explained(ns, slot)
+        next = false
+      }
+      let mut set_aside = Option::None
+      let (fault, turn) = match judge(seen_arr) {
+        // (a stop, or a step into one, where the room round what is laid in the middle ran out: centred_room.pion)
+        (Some(f), _) if measure_place(m_kind) && flen >= 4 && (f.starts_with("stopped dead") || f.starts_with("went ")) && sizes_steady.centres.explains(i, m_kind == MEASURE_TOP, seen_arr, judge) => {
+          set_aside = Some(f)
+          // (its turning back judged all the same, as sizes_steady_fault's last)
+          let off = flen - 4
+          rows_steady_fault_from(seen_arr, off, period, set_out=seen_arr[off].1 + 0.5 * period, turned=turned, faint=true)
+        }
+        said => said
+      }
       if turn != turned {
         // (a turn found anew: of the doing its furthest sample was taken after)
         let mut seq = cur_action_seq
@@ -1297,15 +1338,18 @@ fn sizes_check_measure(
         ns.turned_seq[slot] = seq
       }
       ns.turned[slot] = turn
+      let went = ns.seen_val[base + flen - 1] - ns.seen_val[base + flen - 2]
+      let said = match m_kind {
+        0 => "its height "
+        2 => "its width "
+        3 => if in_row_i { "its left edge in its row " } else { "its left edge " }
+        _ => if in_row_i { "its place in its row " } else { "its place " }
+      }
+      if set_aside is Some(f) && fault is Option::None {
+        room_aside_put(ns, slot, measure_across(m_kind), i, went, said + f)
+      }
       match fault {
         Some(f) => {
-          let went = ns.seen_val[base + flen - 1] - ns.seen_val[base + flen - 2]
-          let said = match m_kind {
-            0 => "its height "
-            2 => "its width "
-            3 => if in_row_i { "its left edge in its row " } else { "its left edge " }
-            _ => if in_row_i { "its place in its row " } else { "its place " }
-          }
           faults.push((i, said + f, m_kind, went))
         }
         Option::None => {
@@ -1319,6 +1363,7 @@ fn sizes_check_measure(
       }
     }
   }
+  if next { room_aside_lapse(ns, slot) }
 }
 
 ///|
@@ -1507,7 +1552,7 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   let prev_len = self.len
   self.len = 0
   self.box_at.clear()
-  let cap_gaps = gaps_tree_words_capture.v && tr.node_looks_n == 0
+  let cap_gaps = gaps_tree_words_capture.v
   let cap_has_particles = if cap_gaps { tr.has_particle_flights() } else { false }
   let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
   if cap_gaps {
@@ -1581,7 +1626,9 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
     }
     if cap_gaps && bones_zero &&
     (dwords != "" || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
-      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, dx, dy, dw, dh, dalpha, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
+      // (sizes are of where nodes are laid out, rooms between words of where their looks draw them)
+      let (gx, gy, ga) = tr.node_look_drawn(at, dx, dy, dalpha, s)
+      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, gx, gy, dw, dh, ga, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
     }
   })
   if cap_gaps {
@@ -1833,6 +1880,12 @@ fn Ctx::sizes_faults_from_buf(
     Some(tr) => tr.has_lifted()
     Option::None => false
   }
+  let has_placed = match tree {
+    Some(tr) => tr.has_ways_placed()
+    Option::None => false
+  }
+  let centres = sizes_steady.centres
+  centres.begin(tree)
   for i in 0..<k {
     let p = t_parent[i]
     let palpha = if p >= 0 && p < k { al[p] } else { 1.0 }
@@ -1893,6 +1946,10 @@ fn Ctx::sizes_faults_from_buf(
       }
     } else {
       0
+    }
+    if has_fid && centres.due(fat) && tree is Some(tr) {
+      let (hx, hy) = if p >= 0 && p < k { (sx_at[p], sy_at[p]) } else { (1.0, 1.0) }
+      centres.see(tr, fat, fgen, reused_ep[i], sx_at[i], sy_at[i], hx, hy, now)
     }
     let ga = t_group_alpha[i]
     al[i] = palpha * t_opacity[i] * lalpha * (if ga <= 0.002 { 0.0 } else { ga })
@@ -2085,6 +2142,10 @@ fn Ctx::sizes_faults_from_buf(
           _ => ()
         }
       }
+    }
+    // (a node a way puts where a function of its value says: way_placed.pion)
+    if has_placed && has_fid && tree is Some(tr) {
+      placed_see(tr, fat, t_x[i] - col_at[i], ya[i] * t_y[i] + yb[i] - row_at[i], now)
     }
   }
   if !puts_now.is_empty() {
@@ -2508,6 +2569,19 @@ fn Ctx::sizes_faults_from_buf(
       })
     }
   }
+  sizes_steady.centres.tree = Option::None
+  if !rooms_aside.is_empty() && rooms_aside[rooms_aside.length() - 1].said == "" {
+    rooms_aside_by(t_parent, scratch)
+    let say = fn() {
+      for a in rooms_aside {
+        if a.said == "" {
+          let ni = t_orig_idx[a.node]
+          a.said = self.sizes_steady_said(ni) + ": " + a.fault + self.sizes_steady_made(ni)
+        }
+      }
+    }
+    if has_legacy { say() } else { self.with_tree_nodes(ground_drawn=false, say) }
+  }
   if !faults.is_empty() || reach_on || has_particles || has_way_rev || holds_now {
     steady_flags[5] = true
   }
@@ -2584,6 +2658,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       let nxt = ns.next
       if ns.visit_seq != cur_visit_seq {
         steady_ok = false
+        // (seen no more)
+        if ns.aside != 0 {
+          for s in 0..<6 { room_aside_lapse(ns, s) }
+        }
         match prev {
           Some(p) => p.next = nxt
           Option::None => ()
@@ -2647,6 +2725,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   for k in gone {
     sizes_steady.seen.remove(k)
   }
+  if !rooms_aside.is_empty() {
+    steady_ok = false
+    for f in rooms_aside_said(false) { out.push(f) }
+  }
   let had_pruned = !rehead.is_empty() || !gone.is_empty()
   rehead.clear()
   gone.clear()
@@ -2704,22 +2786,55 @@ pub fn Tester::sizes_steady_stats(self : Tester) -> (Int, Int, Int) {
 }
 
 ///|
+/// Whether the frame just drawn is the one judged before again (Ctx::sizes_try_skip_steady): nothing of it to judge, the
+/// room between its lines (gaps_steady) told so too.
+fn Tester::sizes_same_steady(self : Tester, c : Ctx) -> Bool {
+  let before = sizes_steady.judged
+  if !c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+    return false
+  }
+  if gaps_steady.held && !gaps_steady_same(before, self.fake.time) {
+    self.hold_gaps_steady()
+  }
+  true
+}
+
+///|
 /// The rule held on the frame just drawn: a fault not found before by this Tester, past its file's bar, fails the test
-/// at once, with what and where.
-fn Tester::hold_sizes_steady(self : Tester) -> Unit {
+/// at once, with what and where. True where the room between its lines needs no judging more (Tester::sizes_same_steady).
+fn Tester::hold_sizes_steady(self : Tester) -> Bool {
   if !sizes_steady.held {
     sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
-    return
+    return false
   }
+  sizes_steady.counts = self.motion == MotionJudged::Count
   let c = g()
-  if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
-    return
+  if self.sizes_same_steady(c) {
+    return true
   }
   self.report_sizes_steady(c.sizes_faults(self.fake.time, self.motion_period()))
+  false
 }
 
 ///|
 fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) -> Unit {
+  sizes_steady_report(faults, self.w, self.h, self.fake.time, sizes_steady.counts)
+}
+
+///|
+/// No frame after to be judged (the run over, tester_lines_over; or its frames judged no more, Tester::motion_unjudged):
+/// what was set aside in the last ones, none to bear it out, said as it was found.
+fn sizes_steady_over() -> Unit {
+  let faults = rooms_aside_said(true)
+  if faults.is_empty() || motion_unjudged.v {
+    return
+  }
+  let c = g()
+  sizes_steady_report(faults, c.width, c.height, sizes_steady.judged, sizes_steady.counts)
+}
+
+///|
+fn sizes_steady_report(faults : Array[(Bool, String)], w : Double, h : Double, time : Double, counts : Bool) -> Unit {
   if !sizes_steady.held {
     return
   }
@@ -2741,12 +2856,12 @@ fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) ->
     found.insert(who)
     let bar = bars.get(sizes_steady.file).unwrap_or(0)
     motion_known_said(check, sizes_steady.file, found.length(), bar, f)
-    if self.motion == MotionJudged::Count {
+    if counts {
       tester_diag_emit(("MOTION \{check} \{sizes_steady.file}: \{f} (the Tester made at \{looks_made_at.v})").to_string())
       continue
     }
     if found.length() > bar {
-      let said = "sizes not steady (sizes_steady.pion, \{check}), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
+      let said = "sizes not steady (sizes_steady.pion, \{check}), on a frame drawn \{w.to_string()}×\{h.to_string()} at \{time.to_string()}, the Tester made at \{looks_made_at.v}: " +
       "\{f}; \{found.length()} now, \{bar} known in \{sizes_steady.file}"
       halt::saying(said, loc="sizes_steady.pion:1133:7")
     }

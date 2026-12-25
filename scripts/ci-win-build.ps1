@@ -70,7 +70,7 @@ if ($Suite -eq 'shaders-bake') {
   # that starts a compiler or a linker costs seconds of waiting on a slow runner's disk whatever it compiles.
   $smallGroups = [ordered]@{
     'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test','win_logs_test','win_stepdown_test','win_handover_test','win_occlusion_test','win_overlay_test','win_capture_owner_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib','shell32.lib','ole32.lib','dwmapi.lib') }
-    'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test','window_place_test','locale_parse_test','embed_flags_test','win_embed_key_test','wake_slots_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
+    'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test','window_place_test','locale_parse_test','embed_flags_test','win_embed_key_test','win_altgr_test','win_cf_html_test','wake_slots_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
   }
   $smallTargets = @()
   foreach ($g in $smallGroups.Keys) {
@@ -150,6 +150,7 @@ if ($Suite -eq 'shaders-bake') {
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
     @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c') },
     @{ Name = 'win_views_cookie_test'; Out = "$BuildDir\bin\win_views_cookie_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp',"/Fo:$BuildDir\obj\win_views_cookie_test\","/Fe:$BuildDir\bin\win_views_cookie_test.exe",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
+    @{ Name = 'win_views_exit_dll'; Out = "$BuildDir\bin\win_views_exit_dll.dll"; Args = @('/nologo','/Od','/EHsc','/W3','/utf-8','/LD','/D_CRT_SECURE_NO_WARNINGS','/DMB_WIN_VIEWS_EXIT_DLL','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp',"/Fo:$BuildDir\obj\win_views_exit_dll\","/Fe:$BuildDir\bin\win_views_exit_dll.dll",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
     @{ Name = 'win_image_test'; Out = "$BuildDir\bin\win_image_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp',"/Fo:$BuildDir\obj\win_image_test\","/Fe:$BuildDir\bin\win_image_test.exe",'/link','d3d11.lib','d2d1.lib','dwrite.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
     @{ Name = 'win_a11y_compile'; Out = $null; Args = @('/nologo','/Zs','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_a11y.cpp') },
     @{ Name = 'win_text_test'; Out = "$BuildDir\bin\win_text_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','packages\host\tests\win_text_test.cpp',"/Fo:$BuildDir\obj\win_text_test\","/Fe:$BuildDir\bin\win_text_test.exe",'/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib') },
@@ -175,6 +176,7 @@ if ($Suite -eq 'shaders-bake') {
     # The remote host's platform-neutral core as plain C11 (C99 initializers and compound literals: /std:c11).
     @{ Name = 'remote_common_test'; Out = "$BuildDir\bin\remote_common_test.exe"; Args = @('/nologo','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','packages\host_remote\tests\remote_common_test.c','packages\host_remote\native\remote_common.c',"/Fo:$BuildDir\obj\remote_common_test\","/Fe:$BuildDir\bin\remote_common_test.exe") },
     @{ Name = 'remote_ops_test'; Out = "$BuildDir\bin\remote_ops_test.exe"; Args = @('/nologo','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DIVO_TEST_FAULT_INJECT','/Ipackages\host\native','/Ipackages\host\remote','/Ipackages\host\wire','/Ipackages\host_remote\native','packages\host_remote\tests\remote_ops_test.c','packages\host_remote\native\remote_ops.c','packages\host\wire\iv_wire.c',"/Fo:$BuildDir\obj\remote_ops_test\","/Fe:$BuildDir\bin\remote_ops_test.exe") },
+    @{ Name = 'iv_ax_test'; Out = "$BuildDir\bin\iv_ax_test.exe"; Args = @('/nologo','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host_remote\native','packages\host_remote\tests\iv_ax_test.c',"/Fo:$BuildDir\obj\iv_ax_test\","/Fe:$BuildDir\bin\iv_ax_test.exe") },
     @{ Name = 'win_quit_test'; Out = "$BuildDir\bin\win_quit_test.exe"; Args = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_quit_test.c',"/Fo:$BuildDir\obj\win_quit_test\","/Fe:$BuildDir\bin\win_quit_test.exe") },
     @{ Name = 'win_round_panel_test'; Out = "$BuildDir\bin\win_round_panel_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DMB_WIN_PANEL_TEST','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_panel_backdrop.cpp','packages\host\tests\win_round_panel_test.cpp',"/Fo:$BuildDir\obj\win_round_panel_test\","/Fe:$BuildDir\bin\win_round_panel_test.exe",'/link','runtimeobject.lib','ole32.lib','advapi32.lib','d3d11.lib','dxgi.lib','dcomp.lib','dwmapi.lib','gdi32.lib','user32.lib') }
   )
@@ -323,7 +325,12 @@ $estBuildSec = @{
   'small_tests_a' = 12.0
   'win_player_test' = 10.0
   'win_text_test' = 5.3
+  'win_round_panel_test' = 7.5
+  'win_a11y_test' = 7.2
+  'win_views_exit_dll' = 5.9
+  'win_a11y_compile' = 3.9
   'invar_live_launch' = 3.0
+  'win_stream_test' = 2.9
   'win_updater_test' = 2.7
   'win_files_test' = 1.4
 }
@@ -333,6 +340,7 @@ $pendingTests = [System.Collections.Generic.List[object]]::new()
 $readyTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $failedTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $skippedTests = [System.Collections.Generic.List[object]]::new()
+$failedTests = [System.Collections.Generic.List[object]]::new()
 $buildWeights = @{}
 $testFailed = $false
 $testsRan = $false
@@ -344,16 +352,21 @@ if ($OverlapTests) {
   $dirtyNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   foreach ($d in $dirty) { [void]$dirtyNames.Add($d.Target.Name) }
   $maxChildEst = @{}
+  # An AfterBuilds test waits for every build, so each build stands before the longest of them: with a slot free,
+  # a build goes before a test that could run beside it later.
+  $gateEst = 0.0
   foreach ($spec in $suiteRun.Specs) {
     if (-not $spec.ContainsKey('Deps') -or $spec.Deps.Count -eq 0) {
       throw "${jobName}: test spec '$($spec.Name)' has no Deps metadata"
     }
+    $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
     $est = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
+    if ($afterBuilds) { $gateEst = [Math]::Max($gateEst, $est) }
     foreach ($dep in $spec.Deps) {
       if (-not $targetNames.Contains($dep)) {
         throw "${jobName}: test spec '$($spec.Name)' depends on unknown build target '$dep'"
       }
-      if (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep]) {
+      if (-not $afterBuilds -and (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep])) {
         $maxChildEst[$dep] = $est
       }
     }
@@ -365,19 +378,21 @@ if ($OverlapTests) {
     $name = $d.Target.Name
     $base = if ($estBuildSec.ContainsKey($name)) { [double]$estBuildSec[$name] } else { 2.0 }
     $child = if ($maxChildEst.ContainsKey($name)) { [double]$maxChildEst[$name] } else { 0.0 }
-    $buildWeights[$name] = $base + $child
+    $buildWeights[$name] = $base + [Math]::Max($child, $gateEst)
     $pendingBuilds.Add($d)
   }
   foreach ($spec in $suiteRun.Specs) { $pendingTests.Add($spec) }
-  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, maxProcs=$maxProcs)"
+  $afterBuildsCount = @($pendingTests | Where-Object { $_.ContainsKey('AfterBuilds') -and $_.AfterBuilds }).Count
+  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, $afterBuildsCount after builds, maxProcs=$maxProcs)"
 }
-# --- Runner load while the builds run (only when there is something to build) ---------------------------------
+# --- Runner load while the builds run, and the tests started here ---------------------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
-# Started before the builds, stopped after them; printed at the end of this step.
+# Started before the builds, stopped after the last of them (what each process writes asked for no more once the
+# builds are over: asking takes a second of processor time); printed at the end of this step.
 $loadSampler = $null
 $loadFlag = Join-Path $env:RUNNER_TEMP "$jobName-sampling"
-if ($dirty.Count -gt 0) {
-  Set-Content -Path $loadFlag -Value '1'
+if ($dirty.Count -gt 0 -or $OverlapTests) {
+  Set-Content -Path $loadFlag -Value 'builds'
   # Diagnostics only: if the sampler cannot start or report, the step says so and goes on.
   try {
   $loadSampler = Start-ThreadJob -ArgumentList $loadFlag -ScriptBlock {
@@ -451,12 +466,13 @@ if ($dirty.Count -gt 0) {
       $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
         ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
       $io = ''
-      try {
+      $phase = try { [System.IO.File]::ReadAllText($flag).Trim() } catch { '' }
+      if ($phase -eq 'builds') { try {
         $io = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -OperationTimeoutSec 2 -Property Name,IOWriteOperationsPersec,IODataBytesPersec -ErrorAction Stop |
           Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and ($_.IOWriteOperationsPersec -gt 0 -or $_.IODataBytesPersec -gt 0) } |
           Sort-Object IOWriteOperationsPersec -Descending | Select-Object -First 5 |
           ForEach-Object { '{0} w{1:N0}/s {2:N1}MB/s' -f $_.Name, $_.IOWriteOperationsPersec, ($_.IODataBytesPersec / 1MB) }) -join ', '
-      } catch {}
+      } catch {} }
       '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}{6}  cpu grew: {5}{7}' -f $sw.Elapsed.TotalSeconds,
         $q, $cpuPct, $diskBusy, $diskQ, $top, $vol, $(if ($io) { "  io: $io" } else { '' })
     }
@@ -466,7 +482,7 @@ if ($dirty.Count -gt 0) {
     $loadSampler = $null
   }
 }
-$samplerStopped = $false
+$buildsOver = $false
 $buildFailed = $false
 if ($OverlapTests) {
   $testsRan = $true
@@ -482,6 +498,7 @@ if ($OverlapTests) {
       }
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
+    $buildsBusy = ($pendingBuilds.Count -gt 0) -or (@($running | Where-Object { $_.Kind -eq 'build' }).Count -gt 0)
     while ($running.Count -lt $maxProcs) {
       $bestKind = $null
       $bestIdx = -1
@@ -498,6 +515,9 @@ if ($OverlapTests) {
         $spec = $pendingTests[$ti]
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
+        if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
+        $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
+        if ($afterBuilds -and $buildsBusy) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {
           if (-not $readyTargets.Contains($dep)) { $depsReady = $false; break }
@@ -545,19 +565,27 @@ if ($OverlapTests) {
             $buildFailed = $true
           }
         } else {
-          Write-TestResult $r
-          if ($r.Proc.ExitCode -ne 0) { $testFailed = $true }
-          if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) { $testFailed = $true }
+          $res = Write-TestResult $r
+          $failedHere = $false
+          if ($r.Proc.ExitCode -ne 0) { $failedHere = $true }
+          if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) {
+            $res.Note = 'post-check failed'
+            $failedHere = $true
+          }
+          if ($failedHere) {
+            $failedTests.Add($res)
+            $testFailed = $true
+          }
         }
         $running.RemoveAt($i)
         $exited = $true
       }
     }
-    if ($null -ne $loadSampler -and -not $samplerStopped) {
+    if ($null -ne $loadSampler -and -not $buildsOver) {
       $buildsRunning = @($running | Where-Object { $_.Kind -eq 'build' }).Count
       if ($pendingBuilds.Count -eq 0 -and $buildsRunning -eq 0) {
-        Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
-        $samplerStopped = $true
+        try { [System.IO.File]::WriteAllText($loadFlag, 'tests') } catch {}
+        $buildsOver = $true
       }
     }
     if (-not $exited -and $running.Count -gt 0) {
@@ -588,13 +616,13 @@ if ($OverlapTests) {
 }
 
 if ($null -ne $loadSampler) {
-  if (-not $samplerStopped) { Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue }
+  Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
   $cores = 'n/a'
   try {
     $cpus = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
     $cores = '{0} physical, {1} logical' -f ($cpus | Measure-Object NumberOfCores -Sum).Sum, ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
   } catch {}
-  Write-Host "=== runner load while building (every 3 s; the clock starts with the builds; cores: $cores) ==="
+  Write-Host "=== runner load (every 3 s; the clock starts with the builds; cores: $cores) ==="
   try {
     $samplerDone = Wait-Job -Job $loadSampler -Timeout 5
     Receive-Job -Job $loadSampler | ForEach-Object { Write-Host $_ }
@@ -632,6 +660,7 @@ if ($testsRan) {
     Write-Host "${jobName}: skipped $($skippedTests.Count) test(s) due to failed dependency builds: $skipSummary"
   }
   Write-Host "${jobName}: $($completed.Count) built ($skipped cached), $($suiteRun.Specs.Count) tests ($($skippedTests.Count) skipped), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+  Write-FailedTestsSummary $jobName $failedTests
 } else {
   Write-Host "${jobName}: $($completed.Count) built ($skipped cached), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
 }

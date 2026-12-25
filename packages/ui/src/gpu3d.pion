@@ -23,23 +23,136 @@
 //   each `draw_3d` pass (matching `CustomShader::run`).
 // - After a GPU reset (`outside_gpu_reset`), all 3D resource handles become dead (`is_alive() == false`);
 //   apps observe `gpu_surface_epoch()` and recreate their buffers, samplers and pipelines.
+// - A pipeline may still be compiling when `Gpu3dPipeline::new` returns: `Gpu3dPipeline::status()` says whether it
+//   can be drawn with, and is a signal, so what reads it runs again when that changes.
 
 import "hostapi"
 import "collections"
 import "signals"
 import "view"
 
+#derive(Eq)
 enum Gpu3dResKind {
   Buffer
   Sampler
   Pipeline
   Texture
+  // (these two only for gpu_owed.pion)
+  Layer
+  Shader
+}
+
+fn gpu3d_res_kind_code(k : Gpu3dResKind) -> Int {
+  match k {
+    Buffer => 0
+    Sampler => 1
+    Pipeline => 2
+    Texture => 3
+    Layer => 4
+    Shader => 5
+  }
+}
+
+/// Error reported by the most recent 3D GPU operation on this thread when it returns `None` or `false`.
+#derive(Eq)
+pub enum Gpu3dError {
+  /// The async command queue is full. Earlier updates in the same frame may already
+  /// have been accepted; the framework requests another frame automatically so callers can retry
+  /// on the next frame without re-sending already accepted updates.
+  QueueFull
+  /// The framework keeps as many draws waiting for a 3D pipeline as it will, and this one would have to wait
+  /// (`ShaderTarget::draw_3d`). It asks for a frame once there is room: draw it again then.
+  TooManyWaiting
+  /// Invalid arguments, unsupported feature, dead handle, or a single render pass exceeding the
+  /// 16 MiB async limit. Retrying the same call will not succeed. Also said once by the next draw on a target that lacks
+  /// one it had accepted (`ShaderTarget::draw_3d`).
+  Invalid
+  /// The GPU context or surface generation was lost. Recreate resources after observing
+  /// `gpu_surface_epoch()`.
+  ContextLost
+}
+
+// invar-process-global: error code of the most recent 3D GPU call (None on success)
+let gpu3d_err_state : signals::Ref[Option[Gpu3dError]] = signals::ref_new(Option::None)
+
+/// Returns the error from the most recent 3D GPU call on this thread, `CustomShader::run` and
+/// `ShaderTarget::draw_mesh_batch` and `upload_rgba` included, or `None` if it succeeded or was accepted to be drawn
+/// later (`ShaderTarget::draw_3d` has the table).
+pub fn gpu3d_last_error() -> Option[Gpu3dError] {
+  gpu3d_err_state.v
+}
+
+fn gpu3d_err_from_code(code : Int) -> Option[Gpu3dError] {
+  if code == hostapi::gpu3d_err_full {
+    Some(Gpu3dError::QueueFull)
+  } else if code == hostapi::gpu3d_err_invalid {
+    Some(Gpu3dError::Invalid)
+  } else if code == hostapi::gpu3d_err_lost {
+    Some(Gpu3dError::ContextLost)
+  } else {
+    Option::None
+  }
+}
+
+fn gpu3d_record_host_error() -> Unit {
+  let err = match gpu3d_err_from_code(hostapi::gpu3d_last_error()) {
+    Some(e) => e
+    None => Gpu3dError::Invalid
+  }
+  gpu3d_err_state.v = Some(err)
+  if err == Gpu3dError::QueueFull {
+    h_request_frame_for(window_now.now)
+  }
+}
+
+fn gpu3d_clear_error() -> Unit {
+  gpu3d_err_state.v = Option::None
+}
+
+fn gpu3d_fail_invalid() -> Unit {
+  gpu3d_err_state.v = Some(Gpu3dError::Invalid)
+}
+
+/// Drains asynchronous `(kind, id)` failure notifications reported via `outside_gpu3d_failed`
+/// and marks matching live handles dead (`is_alive() == false`). Pipelines (`kind == 2`) report
+/// compilation status exclusively through `pipeline_status` and are ignored here.
+fn gpu3d_on_failures() -> Unit {
+  let pairs = FixedArray::make(128, 0)
+  while true {
+    let n = hostapi::gpu3d_take_failures(pairs, 64)
+    if n <= 0 {
+      break
+    }
+    for i in 0..<n {
+      let kind_code = pairs[i * 2]
+      let id = pairs[i * 2 + 1]
+      if kind_code == 2 {
+        continue
+      }
+      match gpu3d_live.get(id) {
+        Some(e) => {
+          if gpu3d_res_kind_code(e.kind) == kind_code {
+            (e.mark_dead)()
+            gpu3d_live.remove(id)
+          }
+        }
+        None => ()
+      }
+    }
+    if n < 64 {
+      break
+    }
+  }
 }
 
 struct Gpu3dLiveEntry {
   kind : Gpu3dResKind
   owner_wid : Int
   mark_dead : () -> Unit
+  // its bytes, where they can be many
+  size : Int64
+  // whether the host still holds it: a pipeline that failed has been let go of while its handle lives on
+  mut held : Bool
 }
 
 // invar-process-global: process-wide 3D GPU resource registry (disjoint from layer ids)
@@ -50,6 +163,15 @@ let gpu3d_next_tex_id : signals::Ref[Int] = signals::ref_new(1)
 let gpu3d_next_batch_group_id : signals::Ref[Int] = signals::ref_new(1)
 // invar-process-global: process-wide 3D GPU resource registry keyed by resource id
 let gpu3d_live : collections::OrderedMap[Int, Gpu3dLiveEntry] = collections::ordered_map_new()
+
+// The pipelines of one `new` / `new_batch` call that were still compiling when it returned: ready or failed together.
+struct Gpu3dPipelineRequest {
+  owner_wid : Int
+  pipes : Array[Gpu3dPipeline]
+}
+
+// invar-process-global: 3D pipeline requests the host has not finished, asked about as each frame begins
+let gpu3d_pending : signals::Ref[Array[Gpu3dPipelineRequest]] = signals::ref_new([])
 
 fn alloc_gpu3d_batch_group_id() -> Int {
   let id = gpu3d_next_batch_group_id.v
@@ -89,6 +211,8 @@ fn gpu3d_destroy_native(kind : Gpu3dResKind, id : Int) -> Unit {
     Sampler => hostapi::gpu3d_sampler_destroy(id)
     Pipeline => hostapi::gpu3d_pipeline_destroy(id)
     Texture => hostapi::gpu3d_texture_destroy(id)
+    Layer => hostapi::layer_destroy(id)
+    Shader => hostapi::shader_destroy(id)
   }
 }
 
@@ -135,23 +259,30 @@ pub fn gpu3d_live_count() -> Int {
 
 /// Destroy all live 3D GPU resources (called on `reset_globals` / `Tester::end_run`).
 pub fn gpu3d_clear_all() -> Unit {
+  gpu_owed_refused.v = []
+  gpu_owed_set([])
   if gpu3d_live.is_empty() {
     return
   }
-  let gone : Array[(Gpu3dResKind, Int)] = Array::with_capacity(gpu3d_live.length())
-  for i in 0..<gpu3d_live.slot_len() {
-    if gpu3d_live.slot_live(i) {
-      let id = gpu3d_live.slot_key(i)
-      let e = gpu3d_live.slot_val(i)
-      (e.mark_dead)()
-      gone.push((e.kind, id))
+  // (one batch: what reads a pipeline's status runs again only once all of it is done)
+  signals::batch(fn() {
+    let gone : Array[(Gpu3dResKind, Int)] = Array::with_capacity(gpu3d_live.length())
+    for i in 0..<gpu3d_live.slot_len() {
+      if gpu3d_live.slot_live(i) {
+        let id = gpu3d_live.slot_key(i)
+        let e = gpu3d_live.slot_val(i)
+        (e.mark_dead)()
+        if e.held {
+          gone.push((e.kind, id))
+        }
+      }
     }
-  }
-  gpu3d_live.clear()
-  for item in gone {
-    let (kind, id) = item
-    gpu3d_destroy_native(kind, id)
-  }
+    gpu3d_live.clear()
+    for item in gone {
+      let (kind, id) = item
+      gpu3d_destroy_native(kind, id)
+    }
+  })
 }
 
 /// Destroy live 3D GPU resources created while window `wid` was active (called on `window_gone`).
@@ -159,25 +290,30 @@ fn gpu3d_clear_window(wid : Int) -> Unit {
   if gpu3d_live.is_empty() {
     return
   }
-  let gone : Array[(Gpu3dResKind, Int)] = []
-  for i in 0..<gpu3d_live.slot_len() {
-    if gpu3d_live.slot_live(i) {
-      let e = gpu3d_live.slot_val(i)
-      if e.owner_wid == wid {
-        (e.mark_dead)()
-        gone.push((e.kind, gpu3d_live.slot_key(i)))
+  signals::batch(fn() {
+    let gone : Array[(Gpu3dResKind, Int, Int64, Bool)] = []
+    for i in 0..<gpu3d_live.slot_len() {
+      if gpu3d_live.slot_live(i) {
+        let e = gpu3d_live.slot_val(i)
+        if e.owner_wid == wid {
+          (e.mark_dead)()
+          gone.push((e.kind, gpu3d_live.slot_key(i), e.size, e.held))
+        }
       }
     }
-  }
-  for item in gone {
-    let (kind, id) = item
-    gpu3d_live.remove(id)
-    gpu3d_destroy_native(kind, id)
-  }
+    for item in gone {
+      let (kind, id, size, held) = item
+      gpu3d_live.remove(id)
+      if held {
+        gpu_let_go(kind, id, size)
+      }
+    }
+  })
 }
 
-/// Mark all 3D GPU resources dead on GPU reset (`outside_gpu_reset`) and tear down native state.
+/// Mark all 3D GPU resources dead on GPU reset (`outside_gpu_reset`) and tear down native state. Called in a batch.
 fn gpu3d_on_gpu_reset() -> Unit {
+  gpu_owed_set([])
   if !gpu3d_live.is_empty() {
     for i in 0..<gpu3d_live.slot_len() {
       if gpu3d_live.slot_live(i) {
@@ -638,27 +774,34 @@ pub fn Gpu3dPipelineOptions::default() -> Gpu3dPipelineOptions {
 pub struct Gpu3dBuffer {
   priv mut rid : Int
   priv kind : Gpu3dBufferUsage
+  priv byte_len : Int
   priv mut alive : Bool
 }
 
-/// Allocate a 3D GPU buffer with initial `data` (1 byte .. 256 MiB).
-/// Returns `None` if 3D passes are unsupported, `data` is empty, or allocation fails.
+/// Allocate a 3D GPU buffer with initial `data` (1 byte .. 256 MiB; on async hosts, payloads over
+/// 16 MiB fall back synchronously after draining earlier queued ops to preserve order).
+/// Returns `None` if 3D passes are unsupported, `data` is empty, or allocation fails; check
+/// `gpu3d_last_error()` to distinguish `QueueFull` (retry next frame) from `Invalid` / `ContextLost`.
 ///
-/// Remote/async host note: on asynchronous remote hosts, `Some(buf)` means the request was
-/// accepted; asynchronous backend failures surface later as `is_alive() == false` or subsequent
-/// calls returning `false`. Applications must not depend on synchronous completion.
+/// Remote/async host note: on asynchronous hosts, `Some(buf)` means the request was accepted;
+/// asynchronous backend failures surface later as `is_alive() == false` (via `outside_gpu3d_failed`)
+/// or subsequent calls returning `false`. Applications must not depend on synchronous completion.
 pub fn Gpu3dBuffer::new(usage : Gpu3dBufferUsage, data : Bytes) -> Option[Gpu3dBuffer] {
+  gpu3d_clear_error()
   if !gpu3d_supported() || data.length() <= 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let id = alloc_gpu3d_id()
   if id <= 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   if !hostapi::gpu3d_buffer_create(id, gpu3d_usage_code(usage), data) {
+    gpu3d_record_host_error()
     return Option::None
   }
-  let buf = Gpu3dBuffer::{ rid: id, kind: usage, alive: true }
+  let buf = Gpu3dBuffer::{ rid: id, kind: usage, byte_len: data.length(), alive: true }
   gpu3d_live.set(
     id,
     Gpu3dLiveEntry::{
@@ -668,17 +811,42 @@ pub fn Gpu3dBuffer::new(usage : Gpu3dBufferUsage, data : Bytes) -> Option[Gpu3dB
         buf.alive = false
         buf.rid = 0
       },
+      size: data.length().to_int64(),
+      held: true,
     },
   )
   Some(buf)
 }
 
-/// Overwrite bytes `[offset, offset + data.length())` of this buffer.
+/// Overwrite bytes `[offset, offset + data.length())` of this buffer. A draw accepted before finds the bytes of before,
+/// also one that waits for its pipeline: then this waits for the draw, accepted (`true`) or refused as one
+/// (`ShaderTarget::draw_3d`).
+/// Out-of-bounds updates fail synchronously with `gpu3d_last_error() == Some(Invalid)`.
+/// On async hosts, updates over 16 MiB fall back synchronously after draining earlier queued ops;
+/// `QueueFull` requests a frame and means retry next frame.
 pub fn Gpu3dBuffer::update(self : Gpu3dBuffer, offset : Int, data : Bytes) -> Bool {
+  gpu3d_clear_error()
   if !self.alive || self.rid <= 0 || offset < 0 || data.length() <= 0 {
+    gpu3d_fail_invalid()
     return false
   }
-  hostapi::gpu3d_buffer_update(self.rid, offset, data)
+  if offset > self.byte_len || data.length() > self.byte_len - offset {
+    gpu3d_fail_invalid()
+    return false
+  }
+  if gpu_owed.v.is_empty() {
+    return gpu3d_run_update(self.rid, offset, data)
+  }
+  // (it may have to come after a draw that waits: gpu_owed.pion)
+  gpu_owed_update(self.rid, offset, data)
+}
+
+fn gpu3d_run_update(id : Int, offset : Int, data : Bytes) -> Bool {
+  if !hostapi::gpu3d_buffer_update(id, offset, data) {
+    gpu3d_record_host_error()
+    return false
+  }
+  true
 }
 
 pub fn Gpu3dBuffer::id(self : Gpu3dBuffer) -> Int {
@@ -708,7 +876,7 @@ pub fn Gpu3dBuffer::release(self : Gpu3dBuffer) -> Unit {
   self.rid = 0
   if id > 0 {
     gpu3d_live.remove(id)
-    hostapi::gpu3d_buffer_destroy(id)
+    gpu_let_go(Gpu3dResKind::Buffer, id, self.byte_len.to_int64())
   }
 }
 
@@ -720,11 +888,14 @@ pub struct Gpu3dSampler {
 
 /// Create a 3D GPU sampler. Returns `None` if 3D passes are unsupported or creation fails.
 pub fn Gpu3dSampler::new(desc : Gpu3dSamplerDesc) -> Option[Gpu3dSampler] {
+  gpu3d_clear_error()
   if !gpu3d_supported() {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let id = alloc_gpu3d_id()
   if id <= 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let ok = hostapi::gpu3d_sampler_create(
@@ -736,6 +907,7 @@ pub fn Gpu3dSampler::new(desc : Gpu3dSamplerDesc) -> Option[Gpu3dSampler] {
     gpu3d_compare_code(desc.compare),
   )
   if !ok {
+    gpu3d_record_host_error()
     return Option::None
   }
   let s = Gpu3dSampler::{ rid: id, alive: true }
@@ -748,6 +920,8 @@ pub fn Gpu3dSampler::new(desc : Gpu3dSamplerDesc) -> Option[Gpu3dSampler] {
         s.alive = false
         s.rid = 0
       },
+      size: 0L,
+      held: true,
     },
   )
   Some(s)
@@ -776,7 +950,7 @@ pub fn Gpu3dSampler::release(self : Gpu3dSampler) -> Unit {
   self.rid = 0
   if id > 0 {
     gpu3d_live.remove(id)
-    hostapi::gpu3d_sampler_destroy(id)
+    gpu_let_go(Gpu3dResKind::Sampler, id, 0L)
   }
 }
 
@@ -836,23 +1010,29 @@ pub fn Gpu3dTexture::new(
   data : Bytes,
   mipmaps~ : Bool = false,
 ) -> Option[Gpu3dTexture] {
+  gpu3d_clear_error()
   if !gpu3d_supported() || width <= 0 || height <= 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   if format == Gpu3dTextureFormat::Rgba32Float && mipmaps {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let bpp = gpu3d_texture_format_bpp(format)
   let len = data.length()
   if len <= 0 || len % bpp != 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let max_px = len / bpp
   if max_px < height || max_px % height != 0 || max_px / height != width {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let id = alloc_gpu3d_tex_id()
   if id <= 0 || id >= 4194304 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let ok = hostapi::gpu3d_texture_create(
@@ -864,6 +1044,7 @@ pub fn Gpu3dTexture::new(
     data,
   )
   if !ok {
+    gpu3d_record_host_error()
     return Option::None
   }
   let t = Gpu3dTexture::{
@@ -883,9 +1064,15 @@ pub fn Gpu3dTexture::new(
         t.alive = false
         t.rid = 0
       },
+      size: t.bytes(),
+      held: true,
     },
   )
   Some(t)
+}
+
+fn Gpu3dTexture::bytes(self : Gpu3dTexture) -> Int64 {
+  gpu_picture_bytes(self.w, self.h, gpu3d_texture_format_bpp(self.fmt), self.mipmaps)
 }
 
 pub fn Gpu3dTexture::id(self : Gpu3dTexture) -> Int {
@@ -932,7 +1119,7 @@ pub fn Gpu3dTexture::release(self : Gpu3dTexture) -> Unit {
   self.rid = 0
   if id > 0 {
     gpu3d_live.remove(id)
-    hostapi::gpu3d_texture_destroy(id)
+    gpu_let_go(Gpu3dResKind::Texture, id, self.bytes())
   }
 }
 
@@ -944,10 +1131,145 @@ pub fn Gpu3dTexture::release(self : Gpu3dTexture) -> Unit {
 pub struct Gpu3dPipeline {
   priv mut rid : Int
   priv mut alive : Bool
+  priv state : signals::Signal[Option[Gpu3dPipelineStatus]]
 }
 
+/// Whether a pipeline can be drawn with yet (`Gpu3dPipeline::status`).
+#derive(Eq)
+pub enum Gpu3dPipelineStatus {
+  /// The host is still compiling it.
+  Pending
+  /// It can be drawn with.
+  Ready
+  /// It could not be compiled, or another pipeline of its `new_batch` could not. It stays so: the host log says why.
+  Failed
+}
+
+// invar-process-global: the status of a handle that never stood for a pipeline (never set)
+let gpu3d_no_pipeline : signals::Signal[Option[Gpu3dPipelineStatus]] = signals::signal(Option::None)
+
 fn Gpu3dPipeline::invalid() -> Gpu3dPipeline {
-  Gpu3dPipeline::{ rid: 0, alive: false }
+  Gpu3dPipeline::{ rid: 0, alive: false, state: gpu3d_no_pipeline }
+}
+
+fn Gpu3dPipeline::mark_dead(self : Gpu3dPipeline) -> Unit {
+  self.alive = false
+  self.rid = 0
+  self.state.set(Option::None)
+}
+
+/// The handles of the pipelines the host accepted together under `ids`, followed until the host is done with them.
+fn gpu3d_pipelines_made(ids : Array[Int]) -> Array[Gpu3dPipeline] {
+  let status = gpu3d_ids_status(ids)
+  let wid = window_now.now
+  let pipes : Array[Gpu3dPipeline] = Array::with_capacity(ids.length())
+  for id in ids {
+    let p = Gpu3dPipeline::{ rid: id, alive: true, state: signals::signal(Some(status)) }
+    gpu3d_live.set(
+      id,
+      Gpu3dLiveEntry::{ kind: Gpu3dResKind::Pipeline, owner_wid: wid, mark_dead: fn() { p.mark_dead() }, size: 0L, held: true },
+    )
+    pipes.push(p)
+  }
+  match status {
+    Pending => gpu3d_pending.v.push(Gpu3dPipelineRequest::{ owner_wid: wid, pipes: pipes.copy() })
+    Failed => gpu3d_pipelines_let_go(ids)
+    Ready => ()
+  }
+  pipes
+}
+
+/// Has the host drop pipelines that failed, once. Their handles stay, to say so.
+fn gpu3d_pipelines_let_go(ids : Array[Int]) -> Unit {
+  for id in ids {
+    match gpu3d_live.get(id) {
+      Some(e) => if e.held {
+        e.held = false
+        hostapi::gpu3d_pipeline_destroy(id)
+      }
+      None => ()
+    }
+  }
+}
+
+/// What the host says of pipelines created together: failed once one has, ready once all are.
+fn gpu3d_ids_status(ids : Array[Int]) -> Gpu3dPipelineStatus {
+  let mut status = Gpu3dPipelineStatus::Ready
+  for id in ids {
+    let s = hostapi::gpu3d_pipeline_status(id)
+    if s == hostapi::gpu3d_pipeline_pending {
+      status = Gpu3dPipelineStatus::Pending
+    } else if s != hostapi::gpu3d_pipeline_ready {
+      return Gpu3dPipelineStatus::Failed
+    }
+  }
+  status
+}
+
+/// Pipeline `id` is released. The rest of its batch may have waited for nothing else, and then no host event is left to
+/// bring the frame that says so: this asks for it.
+fn gpu3d_pipeline_leaves_batch(id : Int) -> Unit {
+  for r in gpu3d_pending.v {
+    let mut mine = false
+    let mut others = false
+    for p in r.pipes {
+      if p.alive {
+        if p.rid == id {
+          mine = true
+        } else {
+          others = true
+        }
+        if mine && others {
+          h_request_frame_for(r.owner_wid)
+          return
+        }
+      }
+    }
+  }
+}
+
+/// Asks the host about the pipelines it was still compiling, as a frame begins: before `on_before_frame`, so that what
+/// waited for one draws in this frame.
+fn gpu3d_pipelines_arrive() -> Unit {
+  if gpu3d_pending.v.is_empty() {
+    return
+  }
+  let waiting : Array[Gpu3dPipelineRequest] = []
+  let done : Array[(Gpu3dPipelineRequest, Array[Int], Gpu3dPipelineStatus)] = []
+  for r in gpu3d_pending.v {
+    // (released or gone with their window meanwhile: the others go on without them)
+    let ids : Array[Int] = []
+    for p in r.pipes {
+      if p.alive {
+        ids.push(p.rid)
+      }
+    }
+    if ids.is_empty() {
+      continue
+    }
+    match gpu3d_ids_status(ids) {
+      Pending => waiting.push(r)
+      status => done.push((r, ids, status))
+    }
+  }
+  gpu3d_pending.v = waiting
+  signals::batch(fn() {
+    for d in done {
+      let (r, ids, status) = d
+      if status == Gpu3dPipelineStatus::Failed {
+        gpu3d_pipelines_let_go(ids)
+      }
+      for p in r.pipes {
+        if p.alive {
+          p.state.set(Some(status))
+        }
+      }
+      // (this frame may be another window's than theirs, whose frame hooks draw with them)
+      if r.owner_wid != window_now.now {
+        h_request_frame_for(r.owner_wid)
+      }
+    }
+  })
 }
 
 // Little-endian binary encoder matching `pion_gpu_host.h`.
@@ -1142,39 +1464,30 @@ fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptio
   e.finish()
 }
 
-/// Compile and create a 3D GPU pipeline. Returns `None` if 3D passes are unsupported or creation fails.
+/// Asks the host for a 3D GPU pipeline. Returns `None` if 3D passes are unsupported or the host refuses it at once.
 ///
-/// Remote/async host note: on asynchronous remote hosts, `Some(pipe)` means the request was
-/// accepted; asynchronous compile/validation failures surface later as `is_alive() == false` or
-/// subsequent `draw_3d` returning `false`. Applications must not depend on synchronous completion.
+/// `Some(pipe)` means the host accepted it, not that it is compiled: `pipe.status()` says when it can be drawn with
+/// and whether compiling failed. A scene drawn before that shows once it can be (`ShaderTarget::draw_3d`).
 pub fn Gpu3dPipeline::new(
   desc : Gpu3dPipelineDesc,
   options~ : Option[Gpu3dPipelineOptions] = Option::None,
 ) -> Option[Gpu3dPipeline] {
+  gpu3d_clear_error()
   if !gpu3d_supported() {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let id = alloc_gpu3d_id()
   if id <= 0 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let blob = encode_gpu3d_pipeline(desc, options)
   if !hostapi::gpu3d_pipeline_create(id, blob) {
+    gpu3d_record_host_error()
     return Option::None
   }
-  let p = Gpu3dPipeline::{ rid: id, alive: true }
-  gpu3d_live.set(
-    id,
-    Gpu3dLiveEntry::{
-      kind: Gpu3dResKind::Pipeline,
-      owner_wid: window_now.now,
-      mark_dead: fn() {
-        p.alive = false
-        p.rid = 0
-      },
-    },
-  )
-  Some(p)
+  Some(gpu3d_pipelines_made([id])[0])
 }
 
 fn gpu3d_bytes_append(enc : Gpu3dEnc, b : Bytes) -> Unit {
@@ -1202,11 +1515,14 @@ fn gpu3d_new_batch_with_limits(
   max_batch : Int,
   max_batch_bytes : Int,
 ) -> Option[Array[Gpu3dPipeline]] {
+  gpu3d_clear_error()
   if !gpu3d_supported() || max_batch <= 0 || max_batch_bytes < 8 {
+    gpu3d_fail_invalid()
     return Option::None
   }
   let total = descs.length()
   if options.length() != 0 && options.length() != total {
+    gpu3d_fail_invalid()
     return Option::None
   }
   if total == 0 {
@@ -1238,6 +1554,7 @@ fn gpu3d_new_batch_with_limits(
       let blen = blob.length()
       // Overflow-safe check: framed batch needs 4 (count) + 4 (entry len) + blen bytes.
       if blen > max_batch_bytes - 8 {
+        gpu3d_fail_invalid()
         ok = false
         break
       }
@@ -1248,6 +1565,7 @@ fn gpu3d_new_batch_with_limits(
       }
       let id = alloc_gpu3d_id()
       if id <= 0 || seen_ids.contains(id) {
+        gpu3d_fail_invalid()
         ok = false
         break
       }
@@ -1269,6 +1587,7 @@ fn gpu3d_new_batch_with_limits(
       }
       let frame = enc.finish()
       if !hostapi::gpu3d_pipelines_create(chunk_ids, frame) {
+        gpu3d_record_host_error()
         ok = false
         break
       }
@@ -1279,6 +1598,7 @@ fn gpu3d_new_batch_with_limits(
       for k in 0..<count {
         let cid = chunk_ids[k]
         if !hostapi::gpu3d_pipeline_create(cid, chunk_blobs[k]) {
+          gpu3d_record_host_error()
           ok = false
           break
         }
@@ -1296,37 +1616,17 @@ fn gpu3d_new_batch_with_limits(
     rollback_created_pipelines(created_ids)
     return Option::None
   }
-  let out : Array[Gpu3dPipeline] = Array::with_capacity(total)
-  let wid = window_now.now
-  for id in created_ids {
-    let p = Gpu3dPipeline::{ rid: id, alive: true }
-    gpu3d_live.set(
-      id,
-      Gpu3dLiveEntry::{
-        kind: Gpu3dResKind::Pipeline,
-        owner_wid: wid,
-        mark_dead: fn() {
-          p.alive = false
-          p.rid = 0
-        },
-      },
-    )
-    out.push(p)
-  }
-  Some(out)
+  Some(gpu3d_pipelines_made(created_ids))
 }
 
-/// Compile and create a batch of 3D GPU pipelines atomically (all succeed or all roll back).
+/// Asks the host for a batch of 3D GPU pipelines atomically (all succeed or all roll back).
 /// Uses `hostapi::gpu3d_pipelines_create` with framed `pion_gpu_host.h` §2 bytes in chunks of up
 /// to 256 pipelines and 256 MiB per frame, or transparently falls back to individual
 /// `hostapi::gpu3d_pipeline_create` calls when the active host does not install a batch hook.
 ///
-/// Remote/async host note: on asynchronous hosts (including WebGPU), `Some(pipes)` means the
-/// batch was accepted; the host groups all chunks of a `new_batch` call via
-/// `hostapi::gpu3d_batch_group_set` so the entire batch rolls back atomically (even when split
-/// across multiple 256-pipeline / 256 MiB frames) if any pipeline fails asynchronous
-/// compile/validation, and subsequent `draw_3d` calls return `false` (or the host marks them
-/// dead). Applications must not depend on synchronous completion.
+/// As with `new`, `Some(pipes)` means the host accepted the batch. Its pipelines become `Ready` together once all are
+/// compiled, or `Failed` together if one of them cannot be, even when the batch was split across several frames (which
+/// the host is told by `hostapi::gpu3d_batch_group_set`). One released meanwhile no longer counts for the others.
 pub fn Gpu3dPipeline::new_batch(
   descs : Array[Gpu3dPipelineDesc],
   options~ : Array[Option[Gpu3dPipelineOptions]] = [],
@@ -1338,8 +1638,33 @@ pub fn Gpu3dPipeline::id(self : Gpu3dPipeline) -> Int {
   if self.alive { self.rid } else { 0 }
 }
 
+/// Whether the handle still stands for a pipeline: not released, its window open and the GPU not reset since. It says
+/// nothing of compiling: a `Pending` or `Failed` pipeline is alive.
 pub fn Gpu3dPipeline::is_alive(self : Gpu3dPipeline) -> Bool {
   self.alive
+}
+
+/// Whether the pipeline can be drawn with yet; `None` once the handle is dead (`is_alive() == false`: released, its
+/// window closed or the GPU reset), which is no compile error: make it again as `gpu_surface_epoch()` changes.
+///
+/// A signal: what reads it (a `Live` closure, `View::reacts`, a `computed`) runs again when it changes. What the host
+/// has to say (`Ready`, `Failed`) arrives as a frame begins, before `on_before_frame`; `None` comes at once, with the
+/// release or whatever else ends the handle. To draw a still scene once, as soon as it can be:
+///
+/// ```
+/// root.reacts(fn() { pipe.status() }, fn(status) {
+///   if status == Some(ui::Gpu3dPipelineStatus::Ready) {
+///     target.draw_3d(pass) |> ignore
+///   }
+/// })
+/// ```
+///
+/// The pipelines of one `new_batch` change together, so reading one of them is enough. A scene that draws every frame
+/// needs no more than to skip its pass until then. `Failed` is final: show something else. Hosts that do not tell say
+/// `Ready` as soon as they accept the pipeline: those that compile before `new` returns, offscreen rendering, and for
+/// now WebGPU, where a pipeline may still be compiling, or turn out not to compile, after that.
+pub fn Gpu3dPipeline::status(self : Gpu3dPipeline) -> Option[Gpu3dPipelineStatus] {
+  self.state.get()
 }
 
 /// Bind this pipeline's lifetime to `v` so it is released automatically when `v` unmounts.
@@ -1353,12 +1678,18 @@ pub fn Gpu3dPipeline::release(self : Gpu3dPipeline) -> Unit {
     return
   }
   let id = self.rid
-  self.alive = false
-  self.rid = 0
-  if id > 0 {
-    gpu3d_live.remove(id)
-    hostapi::gpu3d_pipeline_destroy(id)
+  gpu3d_pipeline_leaves_batch(id)
+  let held = match gpu3d_live.get(id) {
+    Some(e) => e.held
+    None => false
   }
+  signals::batch(fn() {
+    self.mark_dead()
+    gpu3d_live.remove(id)
+    if held {
+      gpu_let_go(Gpu3dResKind::Pipeline, id, 0L)
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1471,7 +1802,7 @@ fn encode_gpu3d_pass(
   e.i32(vh)
   e.i32(pass.draws.length())
   for d in pass.draws {
-    if !d.pipeline.alive || d.pipeline.rid <= 0 {
+    if !d.pipeline.alive || d.pipeline.rid <= 0 || d.pipeline.state.untracked() == Some(Gpu3dPipelineStatus::Failed) {
       return Option::None
     }
     let nvb = d.vertex_buffers.length()
@@ -1570,43 +1901,100 @@ fn encode_gpu3d_pass(
 /// Executes a 3D render pass directly into this `ShaderTarget` without CPU readback.
 /// On success, increments the target's reactive revision, bumps layer texture revision, marks the
 /// owning window's texture dirty, and requests a frame so bound `ui::shader_view` nodes repaint.
-/// Returns `false` without drawing if the target is destroyed, 3D passes (or requested MSAA/float16)
-/// are unsupported, any handle is dead, a pass samples its own target, or validation fails.
 ///
-/// Remote/async host note: on asynchronous remote hosts, `true` means the pass was accepted for
-/// execution; asynchronous backend failures surface later as dead handles or subsequent calls
-/// returning `false`. Applications must not rely on synchronous completion.
+/// `true`: accepted. It is drawn once, now or later, and is the framework's from here on: do not draw it again for having
+/// had to wait. `false`: not accepted, and never drawn. `gpu3d_last_error()` says why, right after the call:
+///
+/// | error | why | what to do |
+/// | --- | --- | --- |
+/// | `QueueFull` | no room for it now | draw it again in the next frame (the framework asks for one) |
+/// | `TooManyWaiting` | 256 draws wait for a 3D pipeline already, or they hold 64 MiB | draw it again in the frame the framework asks for once there is room |
+/// | `ContextLost` | the GPU was lost | draw with new resources, once `gpu_surface_epoch()` changes |
+/// | `Invalid` | it cannot be drawn as it is, or a draw accepted before is missing here | see below |
+///
+/// `Invalid` is a destroyed target, 3D passes (or the MSAA or float16 asked for) not supported, a dead handle, a pipeline
+/// that failed to compile, a pass that samples its own target, or a descriptor that does not validate, whether a pipeline
+/// of it is `Pending` or not: the same call fails again.
+///
+/// While one of its pipelines is `Pending`, an accepted pass waits, and the target shows what it did before (`rev()` stays
+/// too; a read back finds just that). It is drawn as a frame begins, after `on_before_frame`. Whatever comes after it and
+/// needs it waits with it, accepted the same: what samples the target, draws there, or writes what the pass is still to
+/// read, be it this, a `CustomShader`, a mesh batch, an upload or `Gpu3dBuffer::update`. So all of it ends as if nothing
+/// had waited, and everything a draw uses may be released right after the call. (Not so a display capture or an imported
+/// texture: it is in the target as soon as it comes, in the place of what was to be drawn there. What was drawn there after
+/// the import was asked for still comes over it.)
+///
+/// A draw replaced before anything sampled it is left out: a scene drawn anew every frame (a `clear_color`, a
+/// `CustomShader`, an upload) keeps one frame waiting, however long. It stays out if the one in its place is lost after all:
+/// with a scene A replaced by B while both compile, and B failing, A is not drawn either. `B.status()` is `Failed`.
+/// A simulation, each step out of the one before, keeps them all, up to 256 draws and up to 64 MiB of what they hold:
+/// the pixels, meshes and buffer bytes they came with, and what the app has released since (a target at the size, and with
+/// the depth, it will have). One draw, however large, is
+/// always kept if those before it hold less than that.
+///
+/// An accepted pass is still lost if one of its pipelines fails, the host refuses it as its turn comes, or the GPU is
+/// lost; what needed it is lost with it. `Gpu3dPipeline::status()` says the first and the last. After the first two the
+/// next draw on the target (an upload aside) returns `false` with `Invalid`, once.
+///
+/// Remote/async host note: `true` means the pass was accepted. Async hosts accept a pass whose
+/// pipeline is still `Pending` and execute compilation before the pass; pipeline failures surface
+/// via `Gpu3dPipeline::status()` (`Failed`), buffer/sampler/texture failures via `outside_gpu3d_failed`
+/// (dead handles), and pass failures via `outside_layer_lost` (marking the target so the next
+/// `draw_3d` returns `false` with `Invalid`; context loss clears that flag). With `QueueFull`, earlier
+/// buffer updates in the same frame may already have been accepted: draw again without re-sending those.
+/// A single pass descriptor exceeding 16 MiB returns `false` with `Invalid`.
 pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool {
+  gpu3d_clear_error()
   if !self.alive || self.lid <= 0 {
+    gpu3d_fail_invalid()
+    return false
+  }
+  if self.pass_failed {
+    self.pass_failed = false
+    self.owed_failed = false
+    gpu3d_fail_invalid()
+    return false
+  }
+  if gpu_owed_failed(self) {
     return false
   }
   let caps = gpu3d_caps()
   if !caps.supported {
+    gpu3d_fail_invalid()
     return false
   }
   if pass.sample_count != 1 && pass.sample_count != 4 {
+    gpu3d_fail_invalid()
     return false
   }
   if pass.sample_count == 4 && pass.clear_color is None {
+    gpu3d_fail_invalid()
     return false
   }
   if pass.has_depth && pass.clear_depth is None {
+    gpu3d_fail_invalid()
     return false
   }
   if pass.sample_count == 4 && !caps.msaa_4x {
+    gpu3d_fail_invalid()
     return false
   }
   if self.f16 && !caps.float_targets {
+    gpu3d_fail_invalid()
     return false
   }
   if self.f16 && pass.sample_count == 4 && !caps.float_msaa {
+    gpu3d_fail_invalid()
     return false
   }
   let tid = hostapi::layer_tex_base + self.lid
   let depth_tid = hostapi::layer_depth_tex_base + self.lid
   let blob = match encode_gpu3d_pass(pass, self.pw, self.ph, tid, depth_tid, caps.depth_sample) {
     Some(b) => b
-    None => return false
+    None => {
+      gpu3d_fail_invalid()
+      return false
+    }
   }
   let mut flags = 0
   if self.f16 {
@@ -1621,23 +2009,95 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   if self.mipmaps {
     flags = flags | hostapi::gpu3d_target_mipmaps
   }
-  let ok = hostapi::gpu3d_pass_run(self.lid, self.pw, self.ph, flags, blob)
-  if ok {
-    self.rendered_w = self.pw
-    self.rendered_h = self.ph
-    self.cleared_empty = false
-    let mut has_draw = false
+  let mut has_draw = false
+  for d in pass.draws {
+    if d.count > 0 && d.instance_count > 0 {
+      has_draw = true
+      break
+    }
+  }
+  let (pw, ph) = (self.pw, self.ph)
+  let lid = self.lid
+  let px = if self.f16 { 8 } else { 4 }
+  let attached = gpu_attached_bytes(pw, ph, px, pass.has_depth, pass.sample_count, caps.depth_resolve_4x)
+  // (each once, however many draws use it)
+  let pipes : Array[(Gpu3dPipeline, Int)] = []
+  if !gpu3d_pending.v.is_empty() {
     for d in pass.draws {
-      if d.count > 0 && d.instance_count > 0 {
-        has_draw = true
-        break
+      let id = d.pipeline.rid
+      if d.pipeline.state.untracked() == Some(Gpu3dPipelineStatus::Pending) && !collections::arr_iter(pipes).any(fn(q) { q.1 == id }) {
+        pipes.push((d.pipeline, id))
       }
     }
-    if has_draw {
-      perf_budget_record_shader_run(area_px=self.pw.to_double() * self.ph.to_double())
-    }
-    let owner_wid = self.mark_updated_and_notify()
-    shader_target_request_frame_if_needed(owner_wid)
   }
-  ok
+  if pipes.is_empty() && gpu_owed.v.is_empty() {
+    return self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, false)
+  }
+  let reads : Array[Int] = []
+  let uses : Array[(Gpu3dResKind, Int)] = []
+  for d in pass.draws {
+    uses.push((Gpu3dResKind::Pipeline, d.pipeline.rid))
+    for b in d.vertex_buffers {
+      reads.push(-b.rid)
+    }
+    match d.index_buffer {
+      Some(b) => reads.push(-b.rid)
+      None => ()
+    }
+    for u in d.uniforms {
+      reads.push(-u.1.rid)
+    }
+    for t in d.textures {
+      reads.push(gpu_owed_layer(t.2))
+      gpu_owed_use_texture(uses, t.2)
+      uses.push((Gpu3dResKind::Sampler, t.3.rid))
+    }
+  }
+  gpu_draw_or_owe(GpuOwedDraw::{
+    target: Some(self),
+    lid,
+    whole: pass.clear_color is Some(_),
+    bytes: (0, 0),
+    reads,
+    uses,
+    pipes,
+    size: blob.length().to_int64(),
+    makes: gpu_picture_bytes(pw, ph, px, self.mipmaps) + attached,
+    n: 0,
+    draw: fn() { self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, !pipes.is_empty()) },
+  })
+}
+
+/// `waits`: one of its pipelines may still be compiling. `false` with no error: it is, and the host has nothing else
+/// against the pass.
+fn ShaderTarget::run_3d(
+  self : ShaderTarget,
+  lid : Int,
+  pw : Int,
+  ph : Int,
+  flags : Int,
+  blob : Bytes,
+  has_draw : Bool,
+  attached : Int64,
+  waits : Bool,
+) -> Bool {
+  if !hostapi::gpu3d_pass_run(lid, pw, ph, flags, blob) {
+    if !waits || hostapi::gpu3d_last_error() != hostapi::gpu3d_err_none {
+      gpu3d_record_host_error()
+    }
+    return false
+  }
+  if !self.alive {
+    return true
+  }
+  self.rendered_w = pw
+  self.rendered_h = ph
+  self.attached = attached
+  self.cleared_empty = false
+  if has_draw {
+    perf_budget_record_shader_run(area_px=pw.to_double() * ph.to_double())
+  }
+  let owner_wid = self.mark_updated_and_notify()
+  shader_target_request_frame_if_needed(owner_wid)
+  true
 }

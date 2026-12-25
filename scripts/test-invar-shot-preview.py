@@ -382,6 +382,23 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
         self.assertIn("bytes(128 B, face=2, weight=500)", msg)
         self.assertIn("fallback font", msg)
         self.assertIn("do not use this image for visual comparison", msg)
+        feat_msg = INVAR_MOD._format_font_entry({
+            "kind": "family",
+            "face": 1,
+            "name": "Inter",
+            "features_declared": True,
+            "features": "",
+        })
+        self.assertIn("features=none", feat_msg)
+        feat_msg2 = INVAR_MOD._format_font_entry({
+            "kind": "path",
+            "face": 1,
+            "name": "Inter.ttf",
+            "weight": 400,
+            "features_declared": False,
+            "features": "cv11=1,ss01=1",
+        })
+        self.assertIn("features=cv11=1,ss01=1", feat_msg2)
 
     def _write_mock_shot_bin(self, path, body):
         with open(path, "w", encoding="utf-8") as f:
@@ -397,6 +414,30 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 + body
             )
         os.chmod(path, 0o755)
+
+    def test_drive_notes_reach_stderr_once_and_leave_stdout_alone(self):
+        note = "DRIVE note: tap Viewer in 2 places: 50,20 50,60; took 50,60 (tap_unique fails instead)"
+        with tempfile.TemporaryDirectory(prefix="invar_shot_notes_") as td:
+            mock = os.path.join(td, "mock_notes.py")
+            self._write_mock_shot_bin(
+                mock,
+                "if os.environ.get('INVAR_LG_LIST') == '1':\n"
+                "    print('shots presets: one')\n"
+                "    sys.exit(0)\n"
+                "out = os.environ.get('INVAR_LG_OUT') or os.environ['INVAR_SHOT_OUT']\n"
+                "mod.encode_png_rgba(os.path.join(out, 'one.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                f"print({note!r})\n"
+                f"print({note!r})\n",
+            )
+            for flags, want in (([], note), (["--all"], "one: " + note)):
+                r = subprocess.run(
+                    [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", mock, *flags, "--out", os.path.join(td, "out"), "--json"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(json.loads(r.stdout)["ok"])
+                self.assertEqual([ln for ln in r.stderr.splitlines() if "DRIVE" in ln], [want])
 
     def test_shot_font_fault_preview_non_preview_and_all_keep_png(self):
         with tempfile.TemporaryDirectory(prefix="invar_shot_fonts_") as td:
@@ -681,7 +722,22 @@ fn semantic_mix(root : view::View) -> Unit {
   })
 }
 
+fn two_viewers(root : view::View) -> Unit {
+  let _ = root.box(fn(b : view::View) {
+    let _ = b.fill()
+    for _k in 0..<2 {
+      let _ = b.box(fn(btn : view::View) {
+        let _ = btn.width(100.0).height(40.0).on_press(fn() { () })
+        let _ = btn.words("Viewer", look=view::words_plain)
+      })
+    }
+  })
+}
+
 pub fn main() -> Int {
+  if host::native_host().env("INVAR_TEST_TWO_VIEWERS") == "1" {
+    return film::preview(two_viewers, name="viewers")
+  }
   if host::native_host().env("INVAR_TEST_SEM_MIX") == "1" {
     return film::preview(semantic_mix, name="semmix")
   }
@@ -864,7 +920,19 @@ pub fn main() -> Int {
                     "--json",
                 ])
 
+                fut_note = pool.submit(_run_shot, [
+                    "--prebuilt-bin", bin_cache,
+                    "--sizes", "200x120",
+                    "--themes", "light",
+                    "--scale", "1",
+                    "--drive", "wait 34\\ntap Viewer\\nwait 34",
+                    "--no-audit",
+                    "--out", os.path.join(td, "out_note"),
+                    "--json",
+                ], {"INVAR_TEST_TWO_VIEWERS": "1"})
+
                 # Collect all results and run every assertion on the main thread.
+                proc_note = fut_note.result()
                 proc_fail = fut_fail.result()
                 proc_stale = fut_stale.result()
                 proc_sheet_err = fut_sheet_err.result()
@@ -872,6 +940,11 @@ pub fn main() -> Int {
                 drive_suffix_results = [(d_name, f.result()) for d_name, f in fut_drive_suffix]
                 proc_sem = fut_sem.result()
                 proc_dot = fut_dot.result()
+
+            # A passing script that tapped one of two things called the same says so, on stderr alone.
+            self.assertEqual(proc_note.returncode, 0, f"stdout={proc_note.stdout}\nstderr={proc_note.stderr}")
+            self.assertTrue(json.loads(proc_note.stdout)["ok"])
+            self.assertRegex(proc_note.stderr, r"(?m)^DRIVE note: tap Viewer in 2 places: \d+,\d+ \d+,\d+; took \d+,\d+ \(tap_unique fails instead\)$")
 
             # Pure CLI validation reuse cases run in-process on the main thread (no redirect_stdout race).
             if proc_seed.returncode == 0:

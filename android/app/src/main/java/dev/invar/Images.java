@@ -346,7 +346,7 @@ final class Images {
     /** {@code now}: said ready to the app before it was uploaded (loadNow). */
     private static void finishUpload(int id, int tex, int mips, int w, int h, int ow, int oh, boolean now) {
         // the app told on its thread (with both on this one, at once: offscreen render waits here for its images)
-        int done = Native.imageDone(id, tex, tex != 0 ? mips : 0);
+        int done = Native.imageDone(id, tex, tex != 0 ? mips : 0, tex != 0 ? w : 0, tex != 0 ? h : 0);
         if (!ImageMips.tells(done)) return;  // freed meanwhile
         // (not kept, ImageMips.DONE_FAILED: its texture let go, told as failed, so it never waits as decoding)
         boolean ok = ImageMips.ready(done, tex);

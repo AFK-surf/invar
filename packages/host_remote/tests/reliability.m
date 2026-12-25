@@ -103,6 +103,7 @@ void ivr_key(int wid, int b, int c) {
   if (key_reschedule) ivr_request_surface(wid);
 }
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
+int ivr_ax_now(int id) { return 0; }
 void ivr_state(int a) {}
 void ivr_shader_sync(int enabled) { shader_sync_val = enabled; }
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
@@ -495,10 +496,20 @@ static void accessibility(void) {
   assert([e accessibilityPerformPress]);
   s->ax_last_query_ms -= 11000;
   assert(ivr_ax_enabled() && ivr_ax_next());
-  assert(!ivr_ax_enabled() && !s->elements && !s->children && !s->focus && !e.surface);
+  // Nothing is told while nothing asks. The elements stay, and the next query asks for them to be brought up to date.
+  assert(!ivr_ax_enabled() && !s->ax_fresh && s->children == roots && s->focus == e && e.surface == s);
   s->pending = 0;
-  ax_children((__bridge void *)s);
+  assert([e.accessibilityLabel isEqual:@"New"]);
   assert(ivr_ax_enabled() && s->pending);
+  // Told whole again, a node is the element it was.
+  ivr_ax_tree(tree, (int)strlen(tree));
+  assert(s->ax_fresh && s->elements[@1] == e && [e.accessibilityLabel isEqual:@"Old"]);
+  // A surface that was asked and has the keyboard is told of.
+  s->ax_last_query_ms -= 11000;
+  s->focused = 1;
+  assert(ivr_ax_enabled());
+  s->focused = 0;
+  assert(!ivr_ax_enabled());
   current = nil;
 }
 

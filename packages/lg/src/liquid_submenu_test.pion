@@ -2020,7 +2020,8 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
 
     let back = sm_rect(t, "‹ Long InPanel")
     let first = sm_rect(t, "InPanel 1")
-    let gap = ovl_hairline_h + 2.0 * (ovl_menu_sep_py + ovl_menu_item_gap_y)
+    // (the separator a line, laid out whole pixels thick: view's line_sizes.pion)
+    let gap = view::line_len(ovl_hairline_h, scale) + 2.0 * (ovl_menu_sep_py + ovl_menu_item_gap_y)
     debug_assert((first.1 - back.1 - ovl_menu_item_h - gap).abs() < 0.01, "even spacing around the separator")
 
     // Scroll to end and click last item.

@@ -315,6 +315,7 @@ static int clip_dib_info(HGLOBAL h, LONG *w, LONG *ht, uint8_t bottom[4], uint8_
 
 int main(void) {
   test_clipboard_files();
+  test_clipboard_html();
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   CHECK(SUCCEEDED(co));
 

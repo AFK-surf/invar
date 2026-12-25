@@ -216,10 +216,28 @@ else
 fi
 trap 'rm -rf "$TMP"' EXIT
 
+# Python compiles a script it is given afresh on every start, which for scripts/invar is most of the start, and
+# this suite starts it dozens of times. INVAR_RUN runs that same file as the same `__main__`, only from bytecode Python
+# keeps under $TMP (checked against the source's time and size each time). Steps 1 and 10 start scripts/invar itself.
+export INVAR_RUN="$TMP/invar_run/invar"
+mkdir -p "$TMP/invar_run"
+cat > "$INVAR_RUN" <<PY
+#!/usr/bin/env python3
+import importlib.machinery, sys
+path = r"""$INVAR"""
+sys.argv[0], sys.path[0] = path, r"""$ROOT/scripts"""
+kept, sys.pycache_prefix = sys.pycache_prefix, r"""$TMP/pycache"""
+code = importlib.machinery.SourceFileLoader("__main__", path).get_code("__main__")
+sys.pycache_prefix = kept
+exec(code, {"__name__": "__main__", "__file__": path})
+PY
+chmod +x "$INVAR_RUN"
+"$INVAR_RUN" --help > /dev/null  # compile once, before the parallel groups start
+
 run_step6_jsx_new() {
   local jsx_dir="$1"
   local new_jsx
-  new_jsx="$("$INVAR" new --template jsx-app --json "$jsx_dir")"
+  new_jsx="$("$INVAR_RUN" new --template jsx-app --json "$jsx_dir")"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -235,7 +253,7 @@ run_step6_jsx_test() {
   # anchor_root and cannot reuse ws-test's CAS entries. Run at nice +10 without waiting on
   # native_cas.ready so ws-test keeps priority while my_jsx_app overlaps ws-test's serial tail
   # (and hits its own CAS across runs when INVAR_CLI_TEST_TMP_DIR is fixed).
-  jsx_tst="$(nice -n 10 "$INVAR" test --pkg "$jsx_dir" --json)"
+  jsx_tst="$(nice -n 10 "$INVAR_RUN" test --pkg "$jsx_dir" --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -335,7 +353,7 @@ run_step11_shot() {
     wait_native_cas
     local shot_bin="$TMP/lg_shots_bin"
     local shot_list
-    shot_list="$("$INVAR" shot --list --out-bin "$shot_bin" --json)"
+    shot_list="$("$INVAR_RUN" shot --list --out-bin "$shot_bin" --json)"
     assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -357,7 +375,7 @@ with open(sys.argv[1], "wb") as f:
 PYEOF
     local bogus_rc=0
     local bogus_json
-    bogus_json="$("$INVAR" shot --only __no_such_preset__ --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)" || bogus_rc=$?
+    bogus_json="$("$INVAR_RUN" shot --only __no_such_preset__ --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)" || bogus_rc=$?
     if [ "$bogus_rc" -eq 0 ]; then
       echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
       exit 1
@@ -371,7 +389,7 @@ print('OK: unknown preset rejected cleanly without leaking stale PNG')
 
     # Render the first frame at the requested logical size and scale.
     local shot_ok
-    shot_ok="$(INVAR_LG_AT=0 "$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
+    shot_ok="$(INVAR_LG_AT=0 "$INVAR_RUN" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
     assert_py "
 import json, os, runpy, sys
 d = json.loads(sys.argv[1])
@@ -387,14 +405,14 @@ print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d 
 
     # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
     local shot_rel
-    shot_rel="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
+    shot_rel="$(cd "$TMP" && "$INVAR_RUN" shot --list --prebuilt-bin ./lg_shots_bin --json)"
     assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
 print('OK: invar shot relative --prebuilt-bin works across cwd')
 " "$shot_rel"
-    if "$INVAR" shot --list --prebuilt-bin "$shot_bin" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
+    if "$INVAR_RUN" shot --list --prebuilt-bin "$shot_bin" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
       echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
       exit 1
     fi
@@ -427,7 +445,7 @@ if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
     run_step6_jsx_new "$JSX_DIR"
     run_step6_scaffold_matches_template "$JSX_DIR" jsx_app
     WORKER_DIR="$TMP/my_worker_app"
-    "$INVAR" new --template worker-app --json "$WORKER_DIR" > /dev/null
+    "$INVAR_RUN" new --template worker-app --json "$WORKER_DIR" > /dev/null
     run_step6_scaffold_matches_template "$WORKER_DIR" worker_app
   ) > "$TMP/log_step6_mac.txt" 2>&1 &
   PID_MAC_STEP6=$!
@@ -483,7 +501,7 @@ SECONDS=0; trap 'cli_timing cli-step1-5b "$?"' EXIT
   echo "OK: --help"
 
   echo "=== 2. invar doctor --json ==="
-  DOC_JSON="$("$INVAR" doctor --json)"
+  DOC_JSON="$("$INVAR_RUN" doctor --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -498,7 +516,7 @@ print('OK: doctor (os=%s, pionc=%s)' % (d['os'], d['pionc']['path']))
   if [ -n "${INVAR_CLI_TEST_AUDIT_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_AUDIT_JSON" ]; then
     AUD_JSON="$(cat "$INVAR_CLI_TEST_AUDIT_JSON")"
   else
-    AUD_JSON="$("$INVAR" audit --json)"
+    AUD_JSON="$("$INVAR_RUN" audit --json)"
   fi
   assert_py "
 import json, sys
@@ -511,7 +529,7 @@ print('OK: audit (0 errors, %d warnings, %d packages m2p-clean)' % (d['warning_c
 " "$AUD_JSON"
 
   # 3b. Verify _run_m2p_artifact_audit rejects legacy mbt2pion sidecars and provenance headers (incl. BOM/examples/stray headers)
-  python3 -B - "$INVAR" <<'PY'
+  python3 -B - "$INVAR_RUN" <<'PY'
 import json, os, subprocess, sys, tempfile
 
 invar_cli = sys.argv[1]
@@ -550,7 +568,7 @@ PY
   #     (`__mbt_*` identifiers, `// origin: *.mbt` / transpiler line-span provenance, `.mbt` file references,
   #     `mbt2pion` mentions, `INVAR-EXT` markers; native and shader sources such as `.c`/`.sl` included)
   #     while keeping clean code, third-party provenance and non-package trees untouched.
-  python3 -B - "$INVAR" <<'PY'
+  python3 -B - "$INVAR_RUN" <<'PY'
 import json, os, subprocess, sys, tempfile
 
 invar_cli = sys.argv[1]
@@ -624,7 +642,7 @@ print("OK: m2p artifact audit forbids __mbt_ identifiers, .mbt origins/reference
 PY
 
   # 3c. Verify INVAR_E012_TEST_ONLY_DEPENDENCY & INVAR_E013_UNUSED_DEPENDENCY audit guards
-  python3 -B - "$INVAR" <<'PY'
+  python3 -B - "$INVAR_RUN" <<'PY'
 import json, os, subprocess, sys, tempfile
 
 invar_cli = sys.argv[1]
@@ -722,7 +740,7 @@ print("OK: INVAR_E012 & INVAR_E013 audit guards (comment strip, nested pion.toml
 PY
 
   # 3d. Verify INVAR_E014_RELEASE_ELIDED_AUDIT_GATE across packages/{ui,lg,glass}/src
-  python3 -B - "$INVAR" <<'PY'
+  python3 -B - "$INVAR_RUN" <<'PY'
 import json, os, subprocess, sys, tempfile
 
 invar_cli = sys.argv[1]
@@ -760,7 +778,7 @@ PY
 
   # 3e. Verify INVAR_E015_TREE_DISPOSE_KEEPS: what a view::Tree keeps that may hold anything let go of by
   # Tree::dispose (or a method of a struct of its own it calls), or named kept with why
-  python3 -B - "$INVAR" <<'PY'
+  python3 -B - "$INVAR_RUN" <<'PY'
 import json, os, subprocess, sys, tempfile
 
 invar_cli = sys.argv[1]
@@ -850,7 +868,7 @@ if precomputed_audit and os.path.isfile(precomputed_audit):
 else:
     # Step 3g checks the implicit root on its identical no-reactive CLI run.
     for target, cwd in ((root, None), (".", root)):
-        _, got = e017(invar_cli, target, cwd)
+        _, got = e017(os.environ["INVAR_RUN"], target, cwd)
         assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
 
 raw = "static void f(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"
@@ -885,7 +903,7 @@ with tempfile.TemporaryDirectory() as td:
     open(os.path.join(app, "pion.toml"), "w").write('[package]\nname = "app"\nversion = "0.1.0"\n')
     open(os.path.join(app, "packages", "host", "native", "other.c"), "w").write(raw)
     assert checkout_hits(app) == set()
-    _, got = e017(invar_cli, app)
+    _, got = e017(os.environ["INVAR_RUN"], app)
     assert got == [], f"external app audited for E017: {got}"
 
     ws = os.path.join(td, "ws")
@@ -893,7 +911,7 @@ with tempfile.TemporaryDirectory() as td:
     os.makedirs(native)
     gles = os.path.join(native, "gles_render.h")
     shutil.copyfile(os.path.join(root, "packages", "host", "native", "gles_render.h"), gles)
-    _, got = e017(invar_cli, ws)
+    _, got = e017(os.environ["INVAR_RUN"], ws)
     assert got == [], f"unexpected E017 on the helpers alone: {got}"
     n_gles = open(gles).read().count("\n")
     open(gles, "a").write(
@@ -923,7 +941,7 @@ with tempfile.TemporaryDirectory() as td:
         "glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0);\n"                      # 16 inside it: not reported
         "static void m(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"  # 17 reported (line kept after both)
     )
-    rc, got = e017(invar_cli, ws)
+    rc, got = e017(os.environ["INVAR_RUN"], ws)
     o = "packages/host/native/other_host.c"
     expected = sorted([
         ("packages/host/native/gles_render.h", n_gles + 3, "error"),
@@ -953,7 +971,7 @@ PID_S1_3=$!
   set -euo pipefail
   SECONDS=0; trap 'cli_timing cli-step4 "$?"' EXIT
   echo "=== 4. invar check --pkg view --json ==="
-  CHK_JSON="$("$INVAR" check --pkg view --json)"
+  CHK_JSON="$("$INVAR_RUN" check --pkg view --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -972,7 +990,7 @@ PID_S4=$!
   [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   SECONDS=0; trap 'cli_timing cli-step5 "$?"' EXIT
   echo "=== 5. invar test --pkg halt --json ==="
-  TST_JSON="$("$INVAR" test --pkg halt --json)"
+  TST_JSON="$("$INVAR_RUN" test --pkg halt --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1064,7 +1082,7 @@ print('OK: a custom --html template keeps its own <title> unless a title is give
   if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
     WS_CHK_JSON="$(cat "$INVAR_CLI_TEST_WS_CHECK_JSON")"
   else
-    WS_CHK_JSON="$("$INVAR" check --json)"
+    WS_CHK_JSON="$("$INVAR_RUN" check --json)"
   fi
   assert_py "
 import json, sys
@@ -1079,7 +1097,7 @@ print('OK: workspace check (%d packages, %d ms)' % (len(d['packages']), d['elaps
     if [ -n "${INVAR_CLI_TEST_WS_TEST_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_TEST_JSON" ]; then
       WS_TST_JSON="$(cat "$INVAR_CLI_TEST_WS_TEST_JSON")"
     else
-      WS_TST_JSON="$("$INVAR" test --json)"
+      WS_TST_JSON="$("$INVAR_RUN" test --json)"
     fi
     check_ws_test_json "$WS_TST_JSON"
   fi
@@ -1093,7 +1111,7 @@ PID_S5B_WS=$!
   SECONDS=0; trap 'cli_timing cli-step5b-multi "$?"' EXIT
   # color depends on halt, which has tests of its own. Counting both catches
   # accidental dependency runs without repeating the workspace damage suite.
-  MULTI_TST_JSON="$("$INVAR" test --pkg color --pkg halt --json)"
+  MULTI_TST_JSON="$("$INVAR_RUN" test --pkg color --pkg halt --json)"
   assert_py "
 import glob, json, sys
 d = json.loads(sys.argv[1])
@@ -1114,7 +1132,7 @@ PID_S5B_MULTI=$!
   wait_pure_cas quiet
   [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   SECONDS=0; trap 'cli_timing cli-step5b-filter "$?"' EXIT
-  ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
+  ZERO_FLT_JSON="$("$INVAR_RUN" test --pkg damage --filter __no_such_test_xyz__ --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1137,7 +1155,7 @@ fi
 printf -- '--only-pkg --jobs\n'
 EOF
   chmod +x "$TMP/fake_pionc.sh"
-  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR" test --pkg damage -D INVAR_TEST_MOTION=count -D INVAR_TEST_FPS=120 --json)"
+  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR_RUN" test --pkg damage -D INVAR_TEST_MOTION=count -D INVAR_TEST_FPS=120 --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1148,7 +1166,7 @@ print('OK: invar test --pkg forwards -D defines')
 " "$DEF_PKG_JSON" "$TMP/fake_pionc_pkg_args.txt"
   # --exclude keeps the one workspace call and names the left-out packages by manifest name (CI's two-stage ws-test).
   PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_ex_args.txt" \
-    "$INVAR" test --exclude damage --exclude examples/jsx_app --json > /dev/null || true
+    "$INVAR_RUN" test --exclude damage --exclude examples/jsx_app --json > /dev/null || true
   assert_py "
 import sys
 args = open(sys.argv[1]).read().split()
@@ -1166,9 +1184,9 @@ print('OK: invar test --exclude forwards workspace excludes')
   # A partial build report must fail without retrying package by package.
   (
     export PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/build_args.txt"
-    "$INVAR" test --pkg damage --no-run --json > "$TMP/build_pkg.json"
+    "$INVAR_RUN" test --pkg damage --no-run --json > "$TMP/build_pkg.json"
     rc=0
-    "$INVAR" test --exclude halt --no-run --json > "$TMP/build_ws.json" || rc=$?
+    "$INVAR_RUN" test --exclude halt --no-run --json > "$TMP/build_ws.json" || rc=$?
     [ "$rc" -eq 1 ] || { echo "FAIL: incomplete workspace build returned $rc" >&2; exit 1; }
     assert_py "
 import json, sys
@@ -1180,10 +1198,10 @@ print('OK: --no-run checks workspace coverage without fallback')
 " "$TMP/build_pkg.json" "$TMP/build_ws.json" "$FAKE_PIONC_ARGS_FILE"
   )
   EX_RC=0
-  "$INVAR" test --pkg damage --exclude halt --json > /dev/null 2>&1 || EX_RC=$?
+  "$INVAR_RUN" test --pkg damage --exclude halt --json > /dev/null 2>&1 || EX_RC=$?
   [ "$EX_RC" -eq 2 ] || { echo "FAIL: invar test --pkg with --exclude must exit 2 (got $EX_RC)" >&2; exit 1; }
   EX_RC=0
-  "$INVAR" test --exclude __no_such_pkg__ --json > /dev/null 2>&1 || EX_RC=$?
+  "$INVAR_RUN" test --exclude __no_such_pkg__ --json > /dev/null 2>&1 || EX_RC=$?
   [ "$EX_RC" -eq 2 ] || { echo "FAIL: invar test --exclude of an unknown package must exit 2 (got $EX_RC)" >&2; exit 1; }
   echo "OK: invar test --exclude refuses --pkg and unknown packages"
 ) > "$TMP/log_s5b_zero.txt" 2>&1 &
@@ -1209,7 +1227,7 @@ JSX_DIR="$TMP/my_jsx_app"
 run_step6_jsx_new "$JSX_DIR"
 
 # Refuse overwrite on second call
-if "$INVAR" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
+if "$INVAR_RUN" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
   echo "FAIL: invar new should refuse to overwrite existing files" >&2
   exit 1
 fi
@@ -1218,7 +1236,7 @@ echo "OK: new refuses overwrite"
 
 (
   set -euo pipefail
-  JSX_CHK="$("$INVAR" check --pkg "$JSX_DIR" --fmt --json)"
+  JSX_CHK="$("$INVAR_RUN" check --pkg "$JSX_DIR" --fmt --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1241,7 +1259,7 @@ PID_S6_TST=$!
 
 (
   set -euo pipefail
-  JSX_AUD="$("$INVAR" audit --json "$JSX_DIR")"
+  JSX_AUD="$("$INVAR_RUN" audit --json "$JSX_DIR")"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -1261,7 +1279,7 @@ PID_S6_AUD=$!
   printf '[package]\nname = "cli_fail_pkg"\nversion = "0.1.0"\n' > "$FAIL_DIR/pion.toml"
   printf 'test "intentional_cli_fail" {\n  debug_assert(false, "cli_fail_sentinel")\n}\n' > "$FAIL_DIR/src/main_test.pion"
   FAIL_RC=0
-  FAIL_TST="$("$INVAR" test --pkg "$FAIL_DIR" --json)" || FAIL_RC=$?
+  FAIL_TST="$("$INVAR_RUN" test --pkg "$FAIL_DIR" --json)" || FAIL_RC=$?
   if [ "$FAIL_RC" -eq 0 ]; then
     echo "FAIL: invar test should exit non-zero on failing test" >&2
     exit 1
@@ -1301,11 +1319,11 @@ LG_WASM_OUT="$TMP/lg_web_step8.wasm"
   wait_ready_file "${INVAR_CLI_WAIT_WEB_CHECK_FILE:-}" "cli-wait-web-step7" "web check"
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step7 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 7. invar new web-app + invar web build ==="
-  "$INVAR" new --template web-app --json "$WEB_DIR" >/dev/null
+  "$INVAR_RUN" new --template web-app --json "$WEB_DIR" >/dev/null
   [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$WEB_DIR/pion.lock"
   # Step 8c exercises wasm-opt thoroughly, and lg_web/website already run full wasm-opt;
   # skip repeating wasm-opt on the 3 MB scaffold binary while keeping full release wasm32 build & import checks.
-  WEB_BLD="$(PION_NO_WASM_OPT=1 "$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
+  WEB_BLD="$(PION_NO_WASM_OPT=1 "$INVAR_RUN" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
   assert_py "
 import json, os, shutil, sys
 d = json.loads(sys.argv[1])
@@ -1337,7 +1355,7 @@ PID_S7=$!
     fi
     cp "$INVAR_CLI_TEST_LG_WASM" "$LG_WASM_OUT"
   else
-    WEB_CHK="$("$INVAR" web check --out-wasm "$LG_WASM_OUT" --json)"
+    WEB_CHK="$("$INVAR_RUN" web check --out-wasm "$LG_WASM_OUT" --json)"
     if [ ! -f "$LG_WASM_OUT" ]; then
       echo "FAIL: invar web check --out-wasm did not create $LG_WASM_OUT" >&2
       exit 1
@@ -1480,7 +1498,7 @@ main = cli["main"]
 
 def run_subproc(args, discard_stdout=False):
     p = subprocess.run(
-        [sys.executable, invar_cli, *args],
+        [sys.executable, os.environ["INVAR_RUN"], *args],
         stdout=subprocess.DEVNULL if discard_stdout else subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -1834,7 +1852,7 @@ main = cli["main"]
 
 def run_cli(args, env, subprocess_mode=False):
     if subprocess_mode:
-        p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
+        p = subprocess.run([sys.executable, os.environ["INVAR_RUN"], *args], capture_output=True, text=True, env=env)
         return p.returncode, json.loads(p.stdout), p.stderr
     out_buf = io.StringIO()
     err_buf = io.StringIO()
@@ -2241,7 +2259,7 @@ set -euo pipefail
 SECONDS=0; trap 'cli_timing cli-step13 "$?"' EXIT
 echo "=== 13. invar docs (topics/catalog/design/symbols/search/misses) ==="
 python3 -B - "$INVAR" <<'PY'
-import contextlib, importlib.machinery, importlib.util, io, json, re, subprocess, sys
+import contextlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys
 
 invar_cli = sys.argv[1]
 LOC = re.compile(r"^[^:\s]+:\d+$")
@@ -2273,7 +2291,7 @@ _mod._docs_scan_symbols = _cached_scan_symbols
 
 def docs(*argv):
     if argv in _SUBPROC_CASES:
-        r = subprocess.run([sys.executable, invar_cli, "docs", *argv, "--json"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.environ["INVAR_RUN"], "docs", *argv, "--json"], capture_output=True, text=True)
         return r.returncode, json.loads(r.stdout)
     ns = _parser.parse_args(["docs", *argv, "--json"])
     buf = io.StringIO()
@@ -2396,7 +2414,7 @@ print("OK: invar docs misses exit 1 with ok=false and suggestions (%s)" % d["sug
 PY
 
 echo "=== 13b. invar shot --all (mock shot binary: one list, 3x default, per-preset dirs, failure, exclusivity) ==="
-python3 -B - "$INVAR" "$TMP/shot_all" <<'PY'
+python3 -B - "$INVAR_RUN" "$TMP/shot_all" <<'PY'
 import json, os, stat, subprocess, sys
 
 invar_cli, work = sys.argv[1], sys.argv[2]
@@ -2523,7 +2541,7 @@ write_png(os.path.join(tmp, "before.png"), w, h, b1)
 write_png(os.path.join(tmp, "after.png"), w, h, b2)
 PYEOF
 
-DIFF_JSON="$("$INVAR" diff "$TMP/before.png" "$TMP/after.png" --out "$TMP/diff.png" --sbs "$TMP/sbs.png" --json)"
+DIFF_JSON="$("$INVAR_RUN" diff "$TMP/before.png" "$TMP/after.png" --out "$TMP/diff.png" --sbs "$TMP/sbs.png" --json)"
 assert_py "
 import json, os, struct, sys
 d = json.loads(sys.argv[1])
@@ -2542,7 +2560,7 @@ assert os.path.isfile(os.path.join(tmp, 'diff.png'))
 print('OK: diff changed=4, max_delta=100, bbox=[4,6,2,2], sbs=%dx%d' % (sw, sh))
 " "$DIFF_JSON" "$TMP"
 
-IDENT_JSON="$("$INVAR" diff "$TMP/before.png" "$TMP/before.png" --json)"
+IDENT_JSON="$("$INVAR_RUN" diff "$TMP/before.png" "$TMP/before.png" --json)"
 assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
@@ -2614,7 +2632,7 @@ PYEOF
 
 # 12a. Full image compare (no --roi)
 CMP_FULL_OUT="$CMP_DIR/out_full"
-CMP_FULL_JSON="$("$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_FULL_OUT" --json)"
+CMP_FULL_JSON="$("$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_FULL_OUT" --json)"
 assert_py "
 import json, os, sys
 d = json.loads(sys.argv[1])
@@ -2629,7 +2647,7 @@ print('OK: invar compare full-image')
 
 # 12b. Multi-ROI @2x logical coords + --roi-file + --zoom 2 + --with-diff + exact p99.5-p5 check
 CMP_ROI_OUT="$CMP_DIR/out_roi"
-CMP_ROI_JSON="$("$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_ROI_OUT" --scale 2 --zoom 2 --with-diff --roi-file "$CMP_DIR/rois.json" --roi "panel=2,2,10,10" --json)"
+CMP_ROI_JSON="$("$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_ROI_OUT" --scale 2 --zoom 2 --with-diff --roi-file "$CMP_DIR/rois.json" --roi "panel=2,2,10,10" --json)"
 assert_py "
 import json, os, struct, sys
 d = json.loads(sys.argv[1])
@@ -2658,21 +2676,21 @@ print('OK: invar compare multi-ROI @2x + zoom 2 + with-diff + exact luma spread 
 " "$CMP_ROI_JSON"
 
 # 12c. Size mismatch exits non-zero by default
-if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/small.png" --out "$CMP_DIR/out_mismatch" --json >/dev/null 2>&1; then
+if "$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/small.png" --out "$CMP_DIR/out_mismatch" --json >/dev/null 2>&1; then
   echo "FAIL: invar compare should fail on size mismatch without --allow-size-diff" >&2
   exit 1
 fi
 echo "OK: invar compare rejects size mismatch"
 
 # 12d. Out-of-bounds ROI exits non-zero
-if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_oob" --roi "bad=30,30,20,20" --json >/dev/null 2>&1; then
+if "$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_oob" --roi "bad=30,30,20,20" --json >/dev/null 2>&1; then
   echo "FAIL: invar compare should fail on out-of-bounds ROI" >&2
   exit 1
 fi
 echo "OK: invar compare rejects out-of-bounds ROI"
 
 # 12e. Malformed --roi syntax exits non-zero
-if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_syntax" --roi "bad_no_equals" --json >/dev/null 2>&1; then
+if "$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_syntax" --roi "bad_no_equals" --json >/dev/null 2>&1; then
   echo "FAIL: invar compare should fail on malformed --roi syntax" >&2
   exit 1
 fi
@@ -2705,7 +2723,7 @@ write_png(os.path.join(d, "hs_ref.png"), w, h, b1)
 write_png(os.path.join(d, "hs_cand.png"), w, h, b2)
 PYEOF
 
-HS_JSON="$("$INVAR" compare "$CMP_DIR/hs_ref.png" "$CMP_DIR/hs_cand.png" --out "$CMP_DIR/out_hs" --roi "left=0,0,64,64" --auto-hotspots 1 --json)"
+HS_JSON="$("$INVAR_RUN" compare "$CMP_DIR/hs_ref.png" "$CMP_DIR/hs_cand.png" --out "$CMP_DIR/out_hs" --roi "left=0,0,64,64" --auto-hotspots 1 --json)"
 assert_py "
 import json, os, sys
 d = json.loads(sys.argv[1])
@@ -2763,7 +2781,7 @@ with open(os.path.join(d, "empty_rois.json"), "w") as f:
     f.write("[]\n")
 PYEOF
 
-HS6_JSON="$("$INVAR" compare "$CMP_DIR/hs6_ref.png" "$CMP_DIR/hs6_cand.png" --out "$CMP_DIR/out_hs6" \
+HS6_JSON="$("$INVAR_RUN" compare "$CMP_DIR/hs6_ref.png" "$CMP_DIR/hs6_cand.png" --out "$CMP_DIR/out_hs6" \
   --roi "c0=0,0,64,64" --roi "c1=64,0,64,64" --roi "c2=128,0,64,64" --roi "c3=192,0,64,64" --roi "c4=256,0,64,64" \
   --auto-hotspots 1 --json)"
 assert_py "
@@ -2778,7 +2796,7 @@ print('OK: invar compare 6th uncovered hotspot detected & auto-cropped despite t
 " "$HS6_JSON"
 
 # 12h. Adversarial hotspot test 2: diff in x=0..32, ROI in x=32..64 (50% area but 0% diff pixels) -> uncovered!
-HALF_JSON="$("$INVAR" compare "$CMP_DIR/half_ref.png" "$CMP_DIR/half_cand.png" --out "$CMP_DIR/out_half" \
+HALF_JSON="$("$INVAR_RUN" compare "$CMP_DIR/half_ref.png" "$CMP_DIR/half_cand.png" --out "$CMP_DIR/out_half" \
   --roi "right_half=32,0,32,64" --auto-hotspots 1 --json)"
 assert_py "
 import json, os, sys
@@ -2792,7 +2810,7 @@ print('OK: invar compare diff-pixel hotspot coverage avoids half-cell blindspot'
 " "$HALF_JSON"
 
 # 12i. Case-insensitive global slug dedup + empty --roi-file rejection
-DEDUP_JSON="$("$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_dedup" \
+DEDUP_JSON="$("$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_dedup" \
   --roi "a=0,0,10,10" --roi "a=10,0,10,10" --roi "a_2=20,0,10,10" --roi "A=30,0,10,10" --json)"
 assert_py "
 import json, os, sys
@@ -2804,7 +2822,7 @@ assert len(set(p.lower() for p in paths)) == 4, f'case-insensitive collision: {p
 print('OK: invar compare case-insensitive slug dedup (%s)' % [os.path.basename(p) for p in paths])
 " "$DEDUP_JSON"
 
-if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_empty_rf" --roi-file "$CMP_DIR/empty_rois.json" --json >/dev/null 2>&1; then
+if "$INVAR_RUN" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_empty_rf" --roi-file "$CMP_DIR/empty_rois.json" --json >/dev/null 2>&1; then
   echo "FAIL: invar compare should fail on empty --roi-file []" >&2
   exit 1
 fi

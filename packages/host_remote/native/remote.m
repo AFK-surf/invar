@@ -43,6 +43,10 @@ extern void ivr_import_sync(int);
   iv_bounds target_bounds;
   iv_remote_slot_state frames;
   double ax_last_query_ms;
+  // painted: a frame was laid out. ax_fresh: the elements are as the last one left them.
+  // ax_telling: its changes are being posted.
+  BOOL painted, ax_fresh, ax_refreshing, ax_telling;
+  NSNumber *ax_selected;
   NSMutableDictionary<NSNumber *, NSNumber *> *bound_images;
   uint64_t image_frame_seq;
   uint64_t committed_scene_seq;
@@ -186,6 +190,14 @@ static int host_surface_state(int wid) {
   return s->paused ? IVO_SURFACE_PAUSED : IVO_SURFACE_ACTIVE;
 }
 
+static int host_next_surface(int after) {
+  int next = 0;
+  for (IVSurface *s in surfaces.allValues) {
+    if (s->host && s->wid > after && (!next || s->wid < next)) next = s->wid;
+  }
+  return next;
+}
+
 static IVSurface *pick_surface(int wid) {
   IVSurface *s = current ?: (wid > 0 ? surfaces[@(wid)] : nil);
   // Global operations can ride any frame. Prefer a surface that can still tick.
@@ -220,6 +232,7 @@ const ivo_host_fns ivo_host = {
     .now_ms = ivr_now,
     .epoch = host_epoch,
     .surface_state = host_surface_state,
+    .next_surface = host_next_surface,
     .arm_timer = host_arm_timer,
     .schedule_any = host_schedule_any,
     .schedule_surface = host_schedule_surface,
@@ -411,9 +424,8 @@ void iv_remote_set_paused(int id, int paused) {
     s->frames.starved_since_ms = s->frames.last_starved_diag_ms = 0;
     return;
   }
-  BOOL owed = ivo_owed(id) ? YES : NO;
+  BOOL owed = ivo_resume_owed(id) ? YES : NO;
   if (s->pending || s->frames.wanted || s->frames.due || owed) schedule(s);
-  if (owed) ivo_resume_owed();
 }
 
 void iv_remote_invalidate(int id) { schedule(surfaces[@(id)]); }
@@ -544,6 +556,7 @@ int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len
   return ivo_gpu3d_pipeline_create(wid, id, desc, desc_len);
 }
 void ivr_gpu3d_pipeline_destroy(int wid, int id) { ivo_gpu3d_pipeline_destroy(wid, id); }
+int ivr_gpu3d_pipeline_status(int id) { return ivo_gpu3d_pipeline_status(id); }
 
 int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len) {
@@ -1458,6 +1471,7 @@ iv_result iv_remote_tick(double ms) {
       last_frame_lost = frame_lost;
       last_frame_text_gen = frame_text_gen;
       ivr_frame(s->wid, s->layout_w, s->layout_h, frame.scale, ms);
+      s->painted = YES;
       iv_remote_abort(s->wid);
       current = nil;
       if (s->host && mb_render_atlas_lost_bumps() != frame_lost) {

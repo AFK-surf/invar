@@ -1320,7 +1320,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
           } else {
             dmax(0.0, all.foot() + under - vh)
           }
-          let raw_x = self.scroll.drawn(tree)
+          let raw_x = self.scroll.drawn_own(tree)
           let clamped_x = if raw_x.is_nan() || raw_x < 0.0 {
             0.0
           } else if raw_x.is_inf() || raw_x > max_x {

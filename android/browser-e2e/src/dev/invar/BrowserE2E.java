@@ -431,7 +431,7 @@ public class BrowserE2E extends Activity {
                 sleep(2000);
                 that("dropped before its first load: refused", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.contains("dropped") && (b.web == null || b.web.getUrl() == null);
+                    return b != null && b.error.why.contains("dropped") && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state", () -> state("d"));
                 // an address asked of it after, and a reload: shown, its refusal said still, nothing loaded
@@ -441,7 +441,7 @@ public class BrowserE2E extends Activity {
                 sleep(500);
                 that("refused still after an address and a reload", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
+                    return b != null && b.error.why.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
                             && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state after", () -> state("d"));
@@ -567,5 +567,15 @@ public class BrowserE2E extends Activity {
                 "{\"partition\":\"a\\ud800\"}"}) {
             that("settings refused: " + bad, () -> NativeViews.open(5, BASE + "/read\n" + bad) == 0);
         }
+        // its page's process ended (last: every WebView of the app shares it): said as that, not as a load that failed
+        open("gone", BASE + "/clear", "{\"partition\":\"f\"}");
+        loaded("gone", null);
+        that("no error before its process ends", () -> state("gone").contains("\"error_kind\":\"none\""));
+        run(() -> br("gone").web.loadUrl("chrome://crash"));
+        sleep(3000);
+        that("its page's process ended: told as renderer_exited", () -> br("gone").web == null
+                && state("gone").contains("\"error_kind\":\"renderer_exited\""));
+        log("gone state", () -> state("gone"));
+        close("gone");
     }
 }

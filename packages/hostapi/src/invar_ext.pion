@@ -274,9 +274,12 @@ struct Gpu3dHooks {
   mut pipelines_create : Option[(Array[Int], Bytes) -> Bool]
   mut batch_group_set : (Int) -> Unit
   mut pipeline_destroy : (Int) -> Unit
+  mut pipeline_status : Option[(Int) -> Int]
   mut pass_run : (Int, Int, Int, Int, Bytes) -> Bool
   mut reset : () -> Unit
   mut backend_name : () -> String
+  mut last_error : () -> Int
+  mut take_failures : (FixedArray[Int], Int) -> Int
 }
 
 struct MicHooks {
@@ -347,6 +350,13 @@ struct BrowserCookieHooks {
   mut set_cookies : (String, Bool, String) -> Bool
   mut get_cookies : (String, Bool) -> Int
   mut set_cookies_async : (String, Bool, Bool, String) -> Int
+  mut cookies_for_url_supported : () -> Bool
+  mut get_cookies_for_url : (String, Bool, String) -> Int
+  mut delete_cookies : (String, Bool, String) -> Int
+}
+
+struct BrowserCapsHooks {
+  mut caps : () -> Int
 }
 
 struct DisplayCaptureHooks {
@@ -355,7 +365,7 @@ struct DisplayCaptureHooks {
   mut stop : (Int) -> Unit
   mut capture : (Int, Int, Int) -> Int
   mut capture_at_cursor : (Int, Int) -> Int
-  mut embed_capture_owner : (Int, Ptr) -> Bool
+  mut embed_capture_owner : (Int, NativeHandle) -> Bool
 }
 
 struct BackdropWarpHooks {
@@ -481,9 +491,12 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
     pipelines_create: None,
     batch_group_set: noop_unit_int,
     pipeline_destroy: noop_unit_int,
+    pipeline_status: None,
     pass_run: fn(_, _, _, _, _) { false },
     reset: noop_unit,
     backend_name: fn() { "" },
+    last_error: fn() { 0 },
+    take_failures: fn(_, _) { 0 },
   }
 }
 
@@ -498,6 +511,7 @@ struct SavedExtHooks {
   mut window_overlay_hooks : Option[WindowOverlayHooks]
   mut desktop_system_hooks : Option[DesktopSystemHooks]
   mut browser_cookie_hooks : Option[BrowserCookieHooks]
+  mut browser_caps_hooks : Option[BrowserCapsHooks]
   mut display_capture_hook : Option[DisplayCaptureHooks]
   mut midi_hooks : Option[MidiHooks]
   mut tilt_hooks : Option[TiltHooks]
@@ -515,6 +529,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
   window_overlay_hooks: None,
   desktop_system_hooks: None,
   browser_cookie_hooks: None,
+  browser_caps_hooks: None,
   display_capture_hook: None,
   midi_hooks: None,
   tilt_hooks: None,
@@ -607,6 +622,11 @@ pub let gpu3d_cap_depth_sample : Int = 16
 pub let gpu3d_cap_depth_resolve_4x : Int = 32
 pub let gpu3d_cap_bgra8_targets : Int = 64
 
+/// What `gpu3d_pipeline_status` says of a pipeline.
+pub let gpu3d_pipeline_failed : Int = -1
+pub let gpu3d_pipeline_pending : Int = 0
+pub let gpu3d_pipeline_ready : Int = 1
+
 /// Target attachment flags passed to `gpu3d_pass_run`.
 pub let gpu3d_target_float16 : Int = 1
 pub let gpu3d_target_depth : Int = 2
@@ -683,6 +703,22 @@ pub let outside_layer_lost : Int = 27
 /// Outside-event kind (`28`) posted by hosts when an asynchronous embedder texture import settles
 /// (`id` = request id, `state` = `1` applied / `0` did not apply).
 pub let outside_layer_import : Int = 28
+
+/// Outside-event kind (`29`) of a host whose accessibility client waits for window `id`'s widgets: `ui` tells them
+/// (`a11y_tree`) before it returns, as the last frame laid them out, or not at all while a frame or an event is under
+/// way or before the window's first frame.
+pub let outside_a11y : Int = 29
+
+/// Outside-event kind (`30`) posted by asynchronous GPU hosts when a queued 3D buffer, texture or
+/// sampler operation fails on the GL thread. Logic drains the failed `(kind, id)` pairs with
+/// `gpu3d_take_failures`. Pipelines answer through `gpu3d_pipeline_status` instead.
+pub let outside_gpu3d_failed : Int = 30
+
+/// Error codes returned by `gpu3d_last_error()` (1:1 with `mb_host_gpu3d_last_error()`).
+pub let gpu3d_err_none : Int = 0
+pub let gpu3d_err_full : Int = 1
+pub let gpu3d_err_invalid : Int = 2
+pub let gpu3d_err_lost : Int = 3
 
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
@@ -826,9 +862,12 @@ pub fn set_gpu3d_hooks(
   reset : () -> Unit,
   pipelines_create~ : Option[(Array[Int], Bytes) -> Bool] = None,
   batch_group_set~ : Option[(Int) -> Unit] = None,
+  pipeline_status~ : Option[(Int) -> Int] = None,
   texture_create~ : Option[(Int, Int, Int, Int, Bool, Bytes) -> Bool] = None,
   texture_destroy~ : Option[(Int) -> Unit] = None,
   backend_name~ : Option[() -> String] = None,
+  last_error~ : Option[() -> Int] = None,
+  take_failures~ : Option[(FixedArray[Int], Int) -> Int] = None,
 ) -> Unit {
   gpu3d_hooks.caps = caps
   gpu3d_hooks.buffer_create = buffer_create
@@ -851,11 +890,20 @@ pub fn set_gpu3d_hooks(
     None => noop_unit_int
   }
   gpu3d_hooks.pipeline_destroy = pipeline_destroy
+  gpu3d_hooks.pipeline_status = pipeline_status
   gpu3d_hooks.pass_run = pass_run
   gpu3d_hooks.reset = reset
   gpu3d_hooks.backend_name = match backend_name {
     Some(f) => f
     None => fn() { "" }
+  }
+  gpu3d_hooks.last_error = match last_error {
+    Some(f) => f
+    None => fn() { 0 }
+  }
+  gpu3d_hooks.take_failures = match take_failures {
+    Some(f) => f
+    None => fn(_, _) { 0 }
   }
 }
 
@@ -874,9 +922,12 @@ pub fn reset_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pipelines_create = n.pipelines_create
   gpu3d_hooks.batch_group_set = n.batch_group_set
   gpu3d_hooks.pipeline_destroy = n.pipeline_destroy
+  gpu3d_hooks.pipeline_status = n.pipeline_status
   gpu3d_hooks.pass_run = n.pass_run
   gpu3d_hooks.reset = n.reset
   gpu3d_hooks.backend_name = n.backend_name
+  gpu3d_hooks.last_error = n.last_error
+  gpu3d_hooks.take_failures = n.take_failures
 }
 
 /// Saves the currently installed 3D pass GPU hooks so a test harness can restore them after `set_host_ext`.
@@ -894,9 +945,12 @@ pub fn save_gpu3d_hooks() -> Unit {
     pipelines_create: gpu3d_hooks.pipelines_create,
     batch_group_set: gpu3d_hooks.batch_group_set,
     pipeline_destroy: gpu3d_hooks.pipeline_destroy,
+    pipeline_status: gpu3d_hooks.pipeline_status,
     pass_run: gpu3d_hooks.pass_run,
     reset: gpu3d_hooks.reset,
     backend_name: gpu3d_hooks.backend_name,
+    last_error: gpu3d_hooks.last_error,
+    take_failures: gpu3d_hooks.take_failures,
   })
 }
 
@@ -916,9 +970,12 @@ pub fn restore_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pipelines_create = saved.pipelines_create
   gpu3d_hooks.batch_group_set = saved.batch_group_set
   gpu3d_hooks.pipeline_destroy = saved.pipeline_destroy
+  gpu3d_hooks.pipeline_status = saved.pipeline_status
   gpu3d_hooks.pass_run = saved.pass_run
   gpu3d_hooks.reset = saved.reset
   gpu3d_hooks.backend_name = saved.backend_name
+  gpu3d_hooks.last_error = saved.last_error
+  gpu3d_hooks.take_failures = saved.take_failures
 }
 
 /// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
@@ -1194,11 +1251,18 @@ pub fn restore_desktop_system_hooks() -> Unit {
   desktop_system_hooks.set_hide_to_tray = saved_desktop_system_hooks.set_hide_to_tray
 }
 
+fn noop_get_cookies_for_url(_partition : String, _persistent : Bool, _url : String) -> Int {
+  0
+}
+
 fn browser_cookie_hooks_noop() -> BrowserCookieHooks {
   BrowserCookieHooks::{
     set_cookies: noop_set_cookies,
     get_cookies: noop_get_cookies,
     set_cookies_async: noop_set_cookies_async,
+    cookies_for_url_supported: noop_false,
+    get_cookies_for_url: noop_get_cookies_for_url,
+    delete_cookies: noop_delete_cookies,
   }
 }
 
@@ -1219,11 +1283,29 @@ pub fn set_browser_cookie_async_hooks(
   browser_cookie_hooks.set_cookies_async = set_cookies_async
 }
 
+/// Installs native async URL-scoped browser cookie query hooks
+/// (`browser_cookies_for_url_supported`, `browser_cookies_for_url`) alongside `HostExt`.
+pub fn set_browser_cookie_for_url_hooks(
+  supported : () -> Bool,
+  get_cookies_for_url : (String, Bool, String) -> Int,
+) -> Unit {
+  browser_cookie_hooks.cookies_for_url_supported = supported
+  browser_cookie_hooks.get_cookies_for_url = get_cookies_for_url
+}
+
+/// Installs the native hook that deletes cookies of a partition (`browser_delete_cookies`) alongside `HostExt`.
+pub fn set_browser_cookie_delete_hook(delete_cookies : (String, Bool, String) -> Int) -> Unit {
+  browser_cookie_hooks.delete_cookies = delete_cookies
+}
+
 /// Resets browser cookie hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies = noop_set_cookies
   browser_cookie_hooks.get_cookies = noop_get_cookies
   browser_cookie_hooks.set_cookies_async = noop_set_cookies_async
+  browser_cookie_hooks.cookies_for_url_supported = noop_false
+  browser_cookie_hooks.get_cookies_for_url = noop_get_cookies_for_url
+  browser_cookie_hooks.delete_cookies = noop_delete_cookies
 }
 
 /// Saves the currently installed browser cookie hooks so a test harness can restore them after `set_host_ext`.
@@ -1232,6 +1314,9 @@ pub fn save_browser_cookie_hooks() -> Unit {
     set_cookies: browser_cookie_hooks.set_cookies,
     get_cookies: browser_cookie_hooks.get_cookies,
     set_cookies_async: browser_cookie_hooks.set_cookies_async,
+    cookies_for_url_supported: browser_cookie_hooks.cookies_for_url_supported,
+    get_cookies_for_url: browser_cookie_hooks.get_cookies_for_url,
+    delete_cookies: browser_cookie_hooks.delete_cookies,
   })
 }
 
@@ -1242,9 +1327,65 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies = saved_browser_cookie_hooks.set_cookies
   browser_cookie_hooks.get_cookies = saved_browser_cookie_hooks.get_cookies
   browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
+  browser_cookie_hooks.cookies_for_url_supported = saved_browser_cookie_hooks.cookies_for_url_supported
+  browser_cookie_hooks.get_cookies_for_url = saved_browser_cookie_hooks.get_cookies_for_url
+  browser_cookie_hooks.delete_cookies = saved_browser_cookie_hooks.delete_cookies
 }
 
-fn noop_embed_capture_owner(_wid : Int, _hwnd : Ptr) -> Bool {
+fn noop_browser_caps() -> Int {
+  0
+}
+
+let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
+
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events).
+pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
+  browser_caps_hooks.caps = caps
+}
+
+/// Resets browser capability hook to no-op (called automatically by `set_host_ext`).
+pub fn reset_browser_caps_hook() -> Unit {
+  browser_caps_hooks.caps = noop_browser_caps
+}
+
+/// Saves the currently installed browser capability hook so a test harness can restore it after `set_host_ext`.
+pub fn save_browser_caps_hook() -> Unit {
+  saved_ext.browser_caps_hooks = Some(BrowserCapsHooks::{ caps: browser_caps_hooks.caps })
+}
+
+/// Restores the browser capability hook previously captured by `save_browser_caps_hook` (if any).
+pub fn restore_browser_caps_hook() -> Unit {
+  guard saved_ext.browser_caps_hooks is Some(saved) else { return }
+  saved_ext.browser_caps_hooks = None
+  browser_caps_hooks.caps = saved.caps
+}
+
+/// Whether the active host emits browser focus/blur callbacks (`on_focus`).
+pub fn browser_focus_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 1) != 0
+}
+
+/// Whether the active host emits browser fullscreen enter/exit callbacks (`on_fullscreen`).
+pub fn browser_fullscreen_event_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 2) != 0
+}
+
+/// Whether the active host keeps browser media/timers active when hidden (`background_playback`).
+pub fn browser_background_playback_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 4) != 0
+}
+
+/// Whether the active host supports per-view browser muting (`muted` / `set_muted`).
+pub fn browser_mute_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 8) != 0
+}
+
+/// Whether the active host reports whether a browser view is playing audio (`on_audio_playing`).
+pub fn browser_audio_playing_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 16) != 0
+}
+
+fn noop_embed_capture_owner(_wid : Int, _hwnd : NativeHandle) -> Bool {
   false
 }
 
@@ -1267,7 +1408,7 @@ pub fn set_display_capture_stream_support_hook(supported : () -> Bool) -> Unit {
 }
 
 /// Installs the Windows embedded capture owner registration hook (`embed_set_capture_owner`).
-pub fn set_embed_capture_owner_hook(set_owner : (Int, Ptr) -> Bool) -> Unit {
+pub fn set_embed_capture_owner_hook(set_owner : (Int, NativeHandle) -> Bool) -> Unit {
   display_capture_hooks.embed_capture_owner = set_owner
 }
 
@@ -1444,24 +1585,24 @@ fn enable_native_bridge_hooks() -> Unit {
   }
   native_bridge_hooks.active = true
   native_bridge_hooks.save_bridges = fn() -> Unit {
-    saved_native_bridges.wake = c_get_native_wake()
-    saved_native_bridges.log = c_get_native_log()
-    saved_native_bridges.pk_read = c_get_native_pk_read()
-    saved_native_bridges.pk_release = c_get_native_pk_release()
-    saved_native_bridges.kp_begin = c_get_native_kp_begin()
-    saved_native_bridges.kp_append = c_get_native_kp_append()
-    saved_native_bridges.kp_finish = c_get_native_kp_finish()
-    saved_native_bridges.kp_state = c_get_native_kp_state()
-    saved_native_bridges.kp_where = c_get_native_kp_where()
-    saved_native_bridges.kp_end = c_get_native_kp_end()
-    saved_native_bridges.idle = c_get_native_idle()
-    saved_native_bridges.capture_prewarm = c_get_native_capture_prewarm()
-    saved_native_bridges.shape = c_get_native_shape()
-    saved_native_bridges.glyph_ink_bbox = c_get_native_glyph_ink_bbox()
+    saved_native_bridges.wake = unsafe { c_get_native_wake() }
+    saved_native_bridges.log = unsafe { c_get_native_log() }
+    saved_native_bridges.pk_read = unsafe { c_get_native_pk_read() }
+    saved_native_bridges.pk_release = unsafe { c_get_native_pk_release() }
+    saved_native_bridges.kp_begin = unsafe { c_get_native_kp_begin() }
+    saved_native_bridges.kp_append = unsafe { c_get_native_kp_append() }
+    saved_native_bridges.kp_finish = unsafe { c_get_native_kp_finish() }
+    saved_native_bridges.kp_state = unsafe { c_get_native_kp_state() }
+    saved_native_bridges.kp_where = unsafe { c_get_native_kp_where() }
+    saved_native_bridges.kp_end = unsafe { c_get_native_kp_end() }
+    saved_native_bridges.idle = unsafe { c_get_native_idle() }
+    saved_native_bridges.capture_prewarm = unsafe { c_get_native_capture_prewarm() }
+    saved_native_bridges.shape = unsafe { c_get_native_shape() }
+    saved_native_bridges.glyph_ink_bbox = unsafe { c_get_native_glyph_ink_bbox() }
   }
   native_bridge_hooks.restore_bridges = fn() -> Unit {
-    c_set_native_wake(saved_native_bridges.wake)
-    c_set_native_log(saved_native_bridges.log)
+    unsafe { c_set_native_wake(saved_native_bridges.wake) }
+    unsafe { c_set_native_log(saved_native_bridges.log) }
     if !render_log_hook.custom {
       if saved_native_bridges.log != ptr_null() {
         render_log_hook.log = forward_log
@@ -1469,29 +1610,29 @@ fn enable_native_bridge_hooks() -> Unit {
         render_log_hook.log = noop_unit_string
       }
     }
-    c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
-    c_set_native_keep(
+    unsafe { c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release) }
+    unsafe { c_set_native_keep(
       saved_native_bridges.kp_begin,
       saved_native_bridges.kp_append,
       saved_native_bridges.kp_finish,
       saved_native_bridges.kp_state,
       saved_native_bridges.kp_where,
       saved_native_bridges.kp_end,
-    )
-    c_set_native_idle(saved_native_bridges.idle)
-    c_set_native_capture_prewarm(saved_native_bridges.capture_prewarm)
-    c_set_native_shape(saved_native_bridges.shape)
-    c_set_native_glyph_ink_bbox(saved_native_bridges.glyph_ink_bbox)
+    ) }
+    unsafe { c_set_native_idle(saved_native_bridges.idle) }
+    unsafe { c_set_native_capture_prewarm(saved_native_bridges.capture_prewarm) }
+    unsafe { c_set_native_shape(saved_native_bridges.shape) }
+    unsafe { c_set_native_glyph_ink_bbox(saved_native_bridges.glyph_ink_bbox) }
   }
   native_bridge_hooks.clear_bridges = fn() -> Unit {
-    c_set_native_wake(ptr_null())
-    c_set_native_log(ptr_null())
-    c_set_native_picked(ptr_null(), ptr_null())
-    c_set_native_keep(ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null())
-    c_set_native_idle(ptr_null())
-    c_set_native_capture_prewarm(ptr_null())
-    c_set_native_shape(ptr_null())
-    c_set_native_glyph_ink_bbox(ptr_null())
+    unsafe { c_set_native_wake(ptr_null()) }
+    unsafe { c_set_native_log(ptr_null()) }
+    unsafe { c_set_native_picked(ptr_null(), ptr_null()) }
+    unsafe { c_set_native_keep(ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null()) }
+    unsafe { c_set_native_idle(ptr_null()) }
+    unsafe { c_set_native_capture_prewarm(ptr_null()) }
+    unsafe { c_set_native_shape(ptr_null()) }
+    unsafe { c_set_native_glyph_ink_bbox(ptr_null()) }
   }
 }
 
@@ -1499,7 +1640,7 @@ fn enable_native_bridge_hooks() -> Unit {
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
-pub fn set_native_wake(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_wake(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_wake(fn_ptr)
 }
@@ -1509,7 +1650,7 @@ pub fn set_native_wake(fn_ptr : Ptr) -> Unit {
 /// from any OS thread without touching Pion closures or biased RC.
 /// When no custom `set_render_log_hook` is installed, also wires `log_render()` to forward to `log()`.
 /// Pass `ptr_null()` to clear.
-pub fn set_native_log(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_log(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_log(fn_ptr)
   if !render_log_hook.custom {
@@ -1526,7 +1667,7 @@ pub fn set_native_log(fn_ptr : Ptr) -> Unit {
 /// (`int (*)(int32_t, int64_t, int64_t, uint8_t **, size_t *)`) and `picked_release()`
 /// (`void (*)(int32_t)`) invoked from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
-pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_picked(read_fn_ptr, release_fn_ptr)
 }
@@ -1534,7 +1675,7 @@ pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
 /// Main-thread host-setup API (not `Send`); the installed C callbacks themselves are invoked lock-free from any OS
 /// thread so `keep_begin`, `Keep::append`, `Keep::finish`, `Keep::kept`, and `Keep::end` are safe from `ui::Worker`
 /// threads without touching `!Send` host globals. Pass `ptr_null()` to clear.
-pub fn set_native_keep(
+pub unsafe fn set_native_keep(
   begin_fn_ptr : Ptr,
   append_fn_ptr : Ptr,
   finish_fn_ptr : Ptr,
@@ -1548,59 +1689,59 @@ pub fn set_native_keep(
 
 fn native_kp_begin(name : String, mime : String, way : Int) -> Option[Int] {
   let handled = FixedArray::make(1, 0)
-  let id = c_call_native_kp_begin(
+  let id = unsafe { c_call_native_kp_begin(
     str_data_ptr(name),
     name.length().to_int64(),
     str_data_ptr(mime),
     mime.length().to_int64(),
     way,
     array_data_ptr(handled),
-  )
+  ) }
   if handled[0] != 0 { Some(id) } else { None }
 }
 
 fn native_kp_append(id : Int, data : Bytes) -> Option[Int] {
   let handled = FixedArray::make(1, 0)
-  let ok = c_call_native_kp_append(id, bytes_data_ptr(data), data.length().to_int64(), array_data_ptr(handled))
+  let ok = unsafe { c_call_native_kp_append(id, bytes_data_ptr(data), data.length().to_int64(), array_data_ptr(handled)) }
   if handled[0] != 0 { Some(ok) } else { None }
 }
 
 fn native_kp_finish(id : Int) -> Bool {
-  c_call_native_kp_finish(id) != 0
+  unsafe { c_call_native_kp_finish(id) } != 0
 }
 
 fn native_kp_state(id : Int) -> Option[Int] {
   let handled = FixedArray::make(1, 0)
-  let st = c_call_native_kp_state(id, array_data_ptr(handled))
+  let st = unsafe { c_call_native_kp_state(id, array_data_ptr(handled)) }
   if handled[0] != 0 { Some(st) } else { None }
 }
 
 fn native_kp_where(id : Int) -> Option[String] {
   let meta = FixedArray::make(2, 0)
   meta[0] = 1
-  let raw = c_call_native_kp_where(id, array_data_ptr(meta))
+  let raw = unsafe { c_call_native_kp_where(id, array_data_ptr(meta)) }
   if meta[0] != 0 {
     return None
   }
   let len = meta[1]
   if raw == ptr_null() || len <= 0 {
-    if raw != ptr_null() { c_free_buf(raw) }
+    if raw != ptr_null() { unsafe { c_free_buf(raw) } }
     return Some("")
   }
-  let out = bytes_from_ptr(raw, len).to_string()
-  c_free_buf(raw)
+  let out = unsafe { bytes_from_ptr(raw, len) }.to_string()
+  unsafe { c_free_buf(raw) }
   Some(out)
 }
 
 fn native_kp_end(id : Int) -> Bool {
-  c_call_native_kp_end(id) != 0
+  unsafe { c_call_native_kp_end(id) } != 0
 }
 
 /// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `double (*)(void)` read by `system_idle_seconds()` from any OS thread
 /// without touching Pion closures or biased RC: the host's reading of the system's idle seconds (-1 when it cannot
 /// tell). Pass `ptr_null()` to clear.
-pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_idle(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_idle(fn_ptr)
 }
@@ -1608,7 +1749,7 @@ pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
 /// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
 /// Installs a lock-free C function pointer `void (*)(void)` called by `display_capture_stream_prewarm()` from any OS
 /// thread without touching Pion closures or biased RC. Pass `ptr_null()` to clear.
-pub fn set_native_capture_prewarm(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_capture_prewarm(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_capture_prewarm(fn_ptr)
 }
@@ -1618,7 +1759,7 @@ pub fn set_native_capture_prewarm(fn_ptr : Ptr) -> Unit {
 /// int32_t style, double *out, int32_t out_cap, int32_t expected_gen)` called by `shape_detached()` from any OS thread
 /// without touching Pion closures or biased RC: the host's shaping off its UI thread (a host that has none installs
 /// none). Pass `ptr_null()` to clear.
-pub fn set_native_shape(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_shape(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_shape(fn_ptr)
 }
@@ -1627,7 +1768,7 @@ pub fn set_native_shape(fn_ptr : Ptr) -> Unit {
 /// Android (MBText's shapeDetached) and any host or test that installed a shaper with `set_native_shape`; none
 /// elsewhere yet (macOS, iOS, Linux, Windows and the Web shape on the UI thread only).
 pub fn shape_detached_able() -> Bool {
-  c_get_native_shape() != ptr_null()
+  unsafe { c_get_native_shape() } != ptr_null()
 }
 
 /// `text` shaped off the UI thread (`Send`-clean: a `ui::Worker`'s, never touching the `!Send` host table), as
@@ -1647,7 +1788,7 @@ pub fn shape_detached(
   if out.length() < 4 {
     return -1
   }
-  c_call_native_shape(
+  unsafe { c_call_native_shape(
     str_data_ptr(text),
     text.length().to_int64(),
     size,
@@ -1656,7 +1797,7 @@ pub fn shape_detached(
     array_data_ptr(out),
     out.length(),
     expected_gen,
-  )
+  ) }
 }
 
 /// A deterministic test shaper for `set_native_shape` (tests and stress harnesses, never a real host): a cluster a
@@ -1664,7 +1805,7 @@ pub fn shape_detached(
 /// or a line end's key -1, else its code point; -1 where `expected_gen` is not the one `test_shape_detached_set_gen`
 /// last set. Thread-safe: its counters and generation are atomics.
 pub fn test_shape_detached_ptr() -> Ptr {
-  c_test_shape_cb_ptr()
+  unsafe { c_test_shape_cb_ptr() }
 }
 
 /// Cluster start and length in UTF-16, advance, and baseline-relative ink edges in points (Y down).
@@ -1674,13 +1815,13 @@ pub fn glyph_ink_bbox(text : String, size : Double, weight : Int, style : Int, o
   (current_host_ext.ext.glyph_ink_bbox)(text, size, weight, style, out)
 }
 
-pub fn set_native_glyph_ink_bbox(fn_ptr : Ptr) -> Unit {
+pub unsafe fn set_native_glyph_ink_bbox(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_glyph_ink_bbox(fn_ptr)
 }
 
 pub fn glyph_ink_bbox_detached_able() -> Bool {
-  c_get_native_glyph_ink_bbox() != ptr_null()
+  unsafe { c_get_native_glyph_ink_bbox() } != ptr_null()
 }
 
 pub fn glyph_ink_bbox_detached(
@@ -1694,7 +1835,7 @@ pub fn glyph_ink_bbox_detached(
   if out.length() < 7 {
     return -1
   }
-  c_call_native_glyph_ink_bbox(
+  unsafe { c_call_native_glyph_ink_bbox(
     str_data_ptr(text),
     text.length().to_int64(),
     size,
@@ -1703,26 +1844,26 @@ pub fn glyph_ink_bbox_detached(
     array_data_ptr(out),
     out.length(),
     expected_gen,
-  )
+  ) }
 }
 
 pub fn test_glyph_ink_bbox_detached_ptr() -> Ptr {
-  c_test_glyph_ink_bbox_cb_ptr()
+  unsafe { c_test_glyph_ink_bbox_cb_ptr() }
 }
 
 /// The glyph generation the test shaper takes as now (`test_shape_detached_ptr`), as a host's moves on.
 pub fn test_shape_detached_set_gen(g : Int) -> Unit {
-  c_test_shape_set_gen(g)
+  unsafe { c_test_shape_set_gen(g) }
 }
 
 /// How many times the test shaper was called (on any thread) since `test_shape_detached_reset`.
 pub fn test_shape_detached_calls() -> Int {
-  c_test_shape_hits().to_int()
+  unsafe { c_test_shape_hits() }.to_int()
 }
 
 /// The test shaper's count and generation put back to 0.
 pub fn test_shape_detached_reset() -> Unit {
-  c_test_shape_reset()
+  unsafe { c_test_shape_reset() }
 }
 
 /// A shape asked of the host's prewarm thread (`prewarm_submit`): words, size, weight, style (`shape_detached`'s).
@@ -1754,7 +1895,7 @@ pub struct PrewarmAnswer {
 /// no `scope`, no Pion closure; its answer wakes the frames once (`wake_now`'s native wake, counted by `wake_count`)
 /// till `prewarm_take` empties it. Close it with `prewarm_close`.
 pub fn prewarm_open() -> Int {
-  c_prewarm_open()
+  unsafe { c_prewarm_open() }
 }
 
 /// Batch `seq` of handle `h` (numbered upward), its `words` shaped off the frames' thread in glyph generation `gen`:
@@ -1782,28 +1923,28 @@ pub fn prewarm_submit(h : Int, seq : Int, gen : Int, words : Array[PrewarmWord])
     off = off + w.text.length()
   }
   let utf8 = sb.to_string()
-  c_prewarm_submit(h, seq, gen, n, str_data_ptr(utf8), utf8.length().to_int64(), array_data_ptr(meta), array_data_ptr(sizes))
+  unsafe { c_prewarm_submit(h, seq, gen, n, str_data_ptr(utf8), utf8.length().to_int64(), array_data_ptr(meta), array_data_ptr(sizes)) }
 }
 
 /// Every batch of handle `h` numbered `floor` or less dropped: waiting, being shaped (given up before its next word)
 /// or answered and not taken; a later submit of one of them refused.
 pub fn prewarm_cancel(h : Int, floor : Int) -> Unit {
   if h > 0 {
-    c_prewarm_cancel(h, floor)
+    unsafe { c_prewarm_cancel(h, floor) }
   }
 }
 
 /// Handle `h` closed: every batch of it let go (one being shaped, by the thread as it ends it), the handle with them.
 pub fn prewarm_close(h : Int) -> Unit {
   if h > 0 {
-    c_prewarm_close(h)
+    unsafe { c_prewarm_close(h) }
   }
 }
 
 /// How many batches of handle `h` the thread answered that are not taken yet.
 pub fn prewarm_ready(h : Int) -> Int {
   if h > 0 {
-    c_prewarm_ready(h)
+    unsafe { c_prewarm_ready(h) }
   } else {
     0
   }
@@ -1817,12 +1958,12 @@ pub fn prewarm_take(h : Int, max_words~ : Int = 64, max_doubles~ : Int = 4096) -
     return None
   }
   let head : FixedArray[Int] = FixedArray::make(6, 0)
-  if c_prewarm_peek(h, max_words, max_doubles, array_data_ptr(head)) == 0 {
+  if (unsafe { c_prewarm_peek(h, max_words, max_doubles, array_data_ptr(head)) }) == 0 {
     return None
   }
   let ns : FixedArray[Int] = FixedArray::make(head[3], 0)
   let data : FixedArray[Double] = FixedArray::make(head[4], 0.0)
-  let got = c_prewarm_take(h, head[0], head[2], head[3], array_data_ptr(ns), array_data_ptr(data), head[4])
+  let got = unsafe { c_prewarm_take(h, head[0], head[2], head[3], array_data_ptr(ns), array_data_ptr(data), head[4]) }
   if got < 0 {
     return None
   }
@@ -1831,13 +1972,13 @@ pub fn prewarm_take(h : Int, max_words~ : Int = 64, max_doubles~ : Int = 4096) -
 
 /// The first batch of handle `h` answered, batch `seq`, let go untaken (what is left of it): true where it was.
 pub fn prewarm_skip(h : Int, seq : Int) -> Bool {
-  h > 0 && c_prewarm_skip(h, seq) != 0
+  h > 0 && unsafe { c_prewarm_skip(h, seq) } != 0
 }
 
 /// The bytes handle `h` holds, all it allocated: words waiting or being shaped, answers not taken.
 pub fn prewarm_bytes(h : Int) -> Int64 {
   if h > 0 {
-    c_prewarm_bytes(h)
+    unsafe { c_prewarm_bytes(h) }
   } else {
     0L
   }
@@ -1845,39 +1986,39 @@ pub fn prewarm_bytes(h : Int) -> Int64 {
 
 /// Whether the prewarm thread was started (by a first `prewarm_submit`).
 pub fn prewarm_started() -> Bool {
-  c_prewarm_started() != 0
+  unsafe { c_prewarm_started() } != 0
 }
 
 /// How many prewarm handles are held: open, or closed with a batch of theirs still being shaped.
 pub fn prewarm_slots() -> Int {
-  c_prewarm_slots()
+  unsafe { c_prewarm_slots() }
 }
 
 /// How many batches the prewarm thread went through, in all (shaped, given up or let go of).
 pub fn prewarm_batches_done() -> Int {
-  c_prewarm_shaped().to_int()
+  unsafe { c_prewarm_shaped() }.to_int()
 }
 
 /// How many times the prewarm thread woke the frames, in all (`wake_count` adds them).
 pub fn prewarm_wakes() -> Int {
-  c_prewarm_wakes().to_int()
+  unsafe { c_prewarm_wakes() }.to_int()
 }
 
 /// Waits at most `ms` till handle `h` has no batch waiting or being shaped, its wake given (`h` 0: none has); true once
 /// so. For tests
 /// and harnesses (it blocks the calling thread): never on the frames' thread of an app.
 pub fn prewarm_wait_idle(h : Int, ms : Int) -> Bool {
-  c_prewarm_wait_idle(h, ms.to_int64()) != 0
+  unsafe { c_prewarm_wait_idle(h, ms.to_int64()) } != 0
 }
 
 /// Tests: the prewarm thread held before each word while `on` (a batch caught being shaped).
 pub fn prewarm_test_hold(on : Bool) -> Unit {
-  c_prewarm_test_hold(if on { 1 } else { 0 })
+  unsafe { c_prewarm_test_hold(if on { 1 } else { 0 }) }
 }
 
 /// Tests: waits at most `ms` till the prewarm thread is held before a word (`prewarm_test_hold`); true once so.
 pub fn prewarm_test_wait_held(ms : Int) -> Bool {
-  c_prewarm_test_wait_held(ms.to_int64()) != 0
+  unsafe { c_prewarm_test_wait_held(ms.to_int64()) } != 0
 }
 
 /// The seconds since the last keyboard or pointing input anywhere on the system (not only in this app's windows), or
@@ -1891,7 +2032,7 @@ pub fn prewarm_test_wait_held(ms : Int) -> Bool {
 /// `GetLastInputInfo` (its 32-bit tick count's wrap taken care of); Linux: GNOME's idle monitor on the session bus,
 /// then on X11 the screen saver extension.
 pub fn system_idle_seconds() -> Double {
-  c_call_native_idle()
+  unsafe { c_call_native_idle() }
 }
 
 /// Saves the currently installed native cross-thread bridge pointers (`wake`, `log`, `picked`, `idle`)
@@ -2312,6 +2453,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_window_overlay_hooks()
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
+  reset_browser_caps_hook()
   reset_display_capture_hook()
   reset_render_log_hook()
   reset_backdrop_warp_hooks()
@@ -2321,13 +2463,13 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
 /// Returns the total number of `wake_now()` calls recorded across all threads, and of the wakes of the host's prewarm
 /// thread (`prewarm_wakes`).
 pub fn wake_count() -> Int {
-  wake_seq.load() + c_prewarm_wakes().to_int()
+  wake_seq.load() + unsafe { c_prewarm_wakes() }.to_int()
 }
 
 /// Resets the cross-thread `wake_now()` counter (for tests and stress harnesses).
 pub fn reset_wake_count() -> Unit {
   wake_seq.store(0)
-  c_prewarm_wakes_reset()
+  unsafe { c_prewarm_wakes_reset() }
 }
 
 /// Thread-safe, lock-free frame wake-up callable from any background OS thread (`Send`-clean).
@@ -2336,7 +2478,7 @@ pub fn reset_wake_count() -> Unit {
 /// without touching any mutable `!Send` Pion globals or closures.
 pub fn wake_now() -> Unit {
   let _ = wake_seq.fetch_add(1)
-  c_call_native_wake()
+  unsafe { c_call_native_wake() }
 }
 
 pub fn back_enabled_for(wid : Int, on : Bool) -> Unit {
@@ -3140,46 +3282,95 @@ pub fn spin_layers_end() -> Unit {
   (current_host_ext.ext.spin_layers_end)()
 }
 
+/// Which partition of a partitioned cookie's (CHIPS, `Partitioned`) it is in: the site at the top of the page it was set
+/// under (`"https://example.com"`), and whether a page of another site was between them (`false` always on Apple's
+/// WebKit, which does not tell). As read: handed back as it is.
+/// Of no relation to the `partition` a browser is opened with.
+#derive(Eq)
+pub struct BrowserCookiePartitionKey {
+  pub top_level_site : String
+  pub cross_site_ancestor : Bool
+}
+
+/// What tells a cookie from the others of its store: its name, its domain (`".example.com"` and `"example.com"` are two),
+/// its path and, of a partitioned one, its partition key. From a cookie read, `BrowserCookieMeta::id` or
+/// `BrowserCookie::id`.
+#derive(Eq)
+pub struct BrowserCookieId {
+  pub name : String
+  pub domain : String
+  pub path : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
+}
+
+/// The identity of the cookie `name` of `domain`, its leading dot kept as written, at `path` (default `"/"`, which an empty one is too).
+pub fn BrowserCookieId::new(
+  name : String,
+  domain : String,
+  path? : String,
+  partition_key? : BrowserCookiePartitionKey,
+) -> BrowserCookieId {
+  BrowserCookieId::{ name: name, domain: domain, path: match path {
+      Some(p) if p != "" => p
+      _ => "/"
+    }, partition_key: partition_key }
+}
+
 /// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).
 /// `value` must consist of unquoted US-ASCII RFC 6265 `cookie-octet` bytes (`0x21..0x7E` excluding `"`, `,`, `;`, `\`;
 /// percent-encode spaces, quotes, commas, backslashes, or non-ASCII bytes before calling).
 /// `expires_unix_sec <= 0.0` creates a session cookie; positive values must be finite and
 /// `<= 253402300799.0` (9999-12-31T23:59:59Z). `same_site` must be `"lax"`, `"strict"`, or `"none"`
-/// (case-insensitive; when `"none"`, `secure` must be `true` per RFC 6265bis).
+/// (case-insensitive; when `"none"`, `secure` must be `true` per RFC 6265bis). `partition_key` is that of a partitioned
+/// cookie: written by `browser_set_cookies_async` alone, which says so where the system's web engine takes none
+/// (WebKitGTK, an older macOS or iOS).
 #derive(Eq)
 pub struct BrowserCookie {
   pub name : String
   pub value : String
   pub domain : String
   pub path : String
+  pub host_only : Bool
   pub secure : Bool
   pub http_only : Bool
   pub expires_unix_sec : Double
   pub same_site : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
 }
 
-/// Constructs a `BrowserCookie` with secure defaults (`path="/"`, `secure=true`, `http_only=true`,
-/// session lifetime `expires_unix_sec=0.0`, `same_site="lax"`).
+/// Constructs a `BrowserCookie` with secure defaults (`path="/"`, `host_only=!domain.starts_with(".")`,
+/// `secure=true`, `http_only=true`, session lifetime `expires_unix_sec=0.0`, `same_site="lax"`).
 pub fn BrowserCookie::new(
   name : String,
   value : String,
   domain : String,
   path? : String,
+  host_only? : Bool,
   secure? : Bool,
   http_only? : Bool,
   expires_unix_sec? : Double,
   same_site? : String,
+  partition_key? : BrowserCookiePartitionKey,
 ) -> BrowserCookie {
+  let ho = host_only.unwrap_or(!domain.starts_with("."))
   BrowserCookie::{
     name: name,
     value: value,
     domain: domain,
     path: match path { Some(v) => v, None => "/" },
+    host_only: ho,
     secure: secure.unwrap_or(true),
     http_only: http_only.unwrap_or(true),
     expires_unix_sec: expires_unix_sec.unwrap_or(0.0),
     same_site: match same_site { Some(v) => v, None => "lax" },
+    partition_key: partition_key,
   }
+}
+
+/// What tells this cookie from the others of its store (`browser_delete_cookies`).
+pub fn BrowserCookie::id(self : BrowserCookie) -> BrowserCookieId {
+  let domain = if !self.host_only && !self.domain.starts_with(".") { "." + self.domain } else { self.domain }
+  BrowserCookieId::{ name: self.name, domain: domain, path: self.path, partition_key: self.partition_key }
 }
 
 let cookie_expires_max : Double = 253402300799.0
@@ -3289,6 +3480,113 @@ fn cookie_same_site_norm(s : String) -> Option[String] {
   }
 }
 
+fn cookie_ascii_lower_byte(b : Int) -> Int {
+  if b >= 0x41 && b <= 0x5A { b + 32 } else { b }
+}
+
+fn cookie_same_site_norm_async(s : String) -> Option[String] {
+  match cookie_same_site_norm(s) {
+    Some(v) => Some(v)
+    None => {
+      let bs = s.to_bytes()
+      if bs.length() != 11 {
+        return None
+      }
+      let want = "unspecified".to_bytes()
+      for i in 0..<11 {
+        if cookie_ascii_lower_byte(bs[i].to_int()) != want[i].to_int() {
+          return None
+        }
+      }
+      Some("unspecified")
+    }
+  }
+}
+
+fn cookie_url_ok(url : String) -> Bool {
+  let bs = url.to_bytes()
+  let n = bs.length()
+  let from = if n > 8 &&
+  cookie_ascii_lower_byte(bs[0].to_int()) == 0x68 &&
+  cookie_ascii_lower_byte(bs[1].to_int()) == 0x74 &&
+  cookie_ascii_lower_byte(bs[2].to_int()) == 0x74 &&
+  cookie_ascii_lower_byte(bs[3].to_int()) == 0x70 &&
+  cookie_ascii_lower_byte(bs[4].to_int()) == 0x73 &&
+  bs[5].to_int() == 0x3A &&
+  bs[6].to_int() == 0x2F &&
+  bs[7].to_int() == 0x2F {
+    8
+  } else if n > 7 &&
+  cookie_ascii_lower_byte(bs[0].to_int()) == 0x68 &&
+  cookie_ascii_lower_byte(bs[1].to_int()) == 0x74 &&
+  cookie_ascii_lower_byte(bs[2].to_int()) == 0x74 &&
+  cookie_ascii_lower_byte(bs[3].to_int()) == 0x70 &&
+  bs[4].to_int() == 0x3A &&
+  bs[5].to_int() == 0x2F &&
+  bs[6].to_int() == 0x2F {
+    7
+  } else {
+    return false
+  }
+  let mut to = n
+  for i in 0..<n {
+    let b = bs[i].to_int()
+    if b <= 0x20 || b == 0x7F || b == 0x5C {
+      return false
+    }
+    if i >= from && to == n && (b == 0x2F || b == 0x3F || b == 0x23) {
+      to = i
+    }
+  }
+  if from >= to {
+    return false
+  }
+  for i in from..<to {
+    if bs[i].to_int() == 0x40 {
+      return false
+    }
+  }
+  let mut host_end = to
+  if bs[from].to_int() == 0x5B {
+    let mut close = -1
+    for i in (from + 1)..<to {
+      if bs[i].to_int() == 0x5D && close < 0 {
+        close = i
+      }
+    }
+    if close < from + 2 {
+      return false
+    }
+    host_end = close + 1
+    if host_end < to && bs[host_end].to_int() != 0x3A {
+      return false
+    }
+  } else {
+    for i in from..<to {
+      if bs[i].to_int() == 0x3A && host_end == to {
+        host_end = i
+      }
+    }
+    if host_end == from {
+      return false
+    }
+  }
+  if host_end < to {
+    let mut port_len = 0
+    for i in (host_end + 1)..<to {
+      let b = bs[i].to_int()
+      if b < 0x30 || b > 0x39 {
+        return false
+      }
+      port_len += 1
+    }
+    if port_len == 0 {
+      return false
+    }
+  }
+  true
+}
+
 /// Injects HTTP cookies into the native browser (`view_open` kind 5) store for `(partition, persistent)`,
 /// applying both to currently open browsers of that partition and to browsers opened subsequently.
 /// Must be called on the main/render thread.
@@ -3318,6 +3616,10 @@ pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Arra
     if !cookie_name_ok(c.name) || !cookie_value_ok(c.value) || !cookie_domain_ok(c.domain) {
       return false
     }
+    if c.host_only && c.domain.starts_with(".") {
+      return false
+    }
+    let wire_domain = if !c.host_only && !c.domain.starts_with(".") { "." + c.domain } else { c.domain }
     let path = if c.path == "" { "/" } else { c.path }
     if !cookie_path_ok(path) {
       return false
@@ -3329,13 +3631,14 @@ pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Arra
       Some(v) => v
       None => return false
     }
-    if ss == "none" && !c.secure {
+    if ss == "none" && !c.secure || c.partition_key is Some(_) {
       return false
     }
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     m.set("name", codec::Json::string(c.name))
     m.set("value", codec::Json::string(c.value))
-    m.set("domain", codec::Json::string(c.domain))
+    m.set("domain", codec::Json::string(wire_domain))
+    m.set("hostOnly", codec::Json::boolean(c.host_only))
     m.set("path", codec::Json::string(path))
     m.set("secure", codec::Json::boolean(c.secure))
     m.set("httpOnly", codec::Json::boolean(c.http_only))
@@ -3362,6 +3665,12 @@ pub struct BrowserCookieMeta {
   pub http_only : Bool
   pub expires_unix_sec : Double
   pub same_site : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
+}
+
+/// What tells this cookie from the others of its store (`browser_delete_cookies`).
+pub fn BrowserCookieMeta::id(self : BrowserCookieMeta) -> BrowserCookieId {
+  BrowserCookieId::{ name: self.name, domain: self.domain, path: self.path, partition_key: self.partition_key }
 }
 
 /// Completion payload delivered on `system_channel` under `"browser_cookies_get"` for `browser_get_cookies`.
@@ -3404,6 +3713,64 @@ pub struct BrowserCookieSetResult {
   pub items : Array[BrowserCookieItemResult]
 }
 
+/// Completion payload delivered on `system_channel` under `"browser_cookies_for_url"`
+/// for `browser_cookies_for_url`. Reuses `BrowserCookie` (including `value` and
+/// `same_site: "unspecified"` when the native store omits an explicit SameSite policy) so
+/// callers can pass returned cookies straight back to `browser_set_cookies_async`.
+#derive(Eq)
+pub struct BrowserCookieForUrlResult {
+  pub id : Int
+  pub ok : Bool
+  pub error : String
+  pub cookies : Array[BrowserCookie]
+}
+
+/// What became of one cookie `browser_delete_cookies` was asked to delete, as the store read after it says.
+#derive(Eq)
+pub enum BrowserCookieDeleteStatus {
+  Deleted
+  NotFound
+  StillThere
+}
+
+/// Per-cookie outcome entry in `BrowserCookieDeleteResult`, aligned by `index` with the cookies asked. `error` says why
+/// one is still there, where that is known.
+#derive(Eq)
+pub struct BrowserCookieDeleteItemResult {
+  pub index : Int
+  pub id : BrowserCookieId
+  pub status : BrowserCookieDeleteStatus
+  pub error : String
+}
+
+/// Completion payload delivered on `system_channel` under `"browser_cookies_delete"` for `browser_delete_cookies`.
+/// `ok=false`: the store could not be asked, or not read afterwards, so nothing is said of any cookie (`items` empty):
+/// some may be gone.
+#derive(Eq)
+pub struct BrowserCookieDeleteResult {
+  pub id : Int
+  pub ok : Bool
+  pub error : String
+  pub items : Array[BrowserCookieDeleteItemResult]
+}
+
+fn cookie_partition_key_json(key : BrowserCookiePartitionKey) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("site", codec::Json::string(key.top_level_site))
+  m.set("cross", codec::Json::boolean(key.cross_site_ancestor))
+  codec::Json::object(m)
+}
+
+fn cookie_partition_key_of(o : collections::OrderedMap[String, codec::Json]) -> Option[BrowserCookiePartitionKey] {
+  match o.get("partitionKey") {
+    Some(.Object(k)) => Some(BrowserCookiePartitionKey::{
+      top_level_site: ext_json_str(k, "site"),
+      cross_site_ancestor: ext_json_bool(k, "cross"),
+    })
+    _ => None
+  }
+}
+
 fn cookie_validate_error(c : BrowserCookie) -> String {
   if !cookie_name_ok(c.name) {
     return "invalid cookie name"
@@ -3414,6 +3781,9 @@ fn cookie_validate_error(c : BrowserCookie) -> String {
   if !cookie_domain_ok(c.domain) {
     return "invalid cookie domain"
   }
+  if c.host_only && c.domain.starts_with(".") {
+    return "host_only conflicts with leading dot in domain"
+  }
   let path = if c.path == "" { "/" } else { c.path }
   if !cookie_path_ok(path) {
     return "invalid cookie path"
@@ -3421,21 +3791,55 @@ fn cookie_validate_error(c : BrowserCookie) -> String {
   if !(c.expires_unix_sec - c.expires_unix_sec == 0.0) || c.expires_unix_sec > cookie_expires_max {
     return "invalid cookie expires"
   }
-  let ss = match cookie_same_site_norm(c.same_site) {
+  let ss = match cookie_same_site_norm_async(c.same_site) {
     Some(v) => v
     None => return "invalid cookie same_site"
   }
   if ss == "none" && !c.secure {
     return "SameSite=None requires Secure"
   }
+  if c.partition_key is Some(_) && !c.secure {
+    return "a partitioned cookie requires Secure"
+  }
   ""
+}
+
+/// Returns whether the active host supports `browser_cookies_for_url`.
+pub fn browser_cookies_for_url_supported() -> Bool {
+  (browser_cookie_hooks.cookies_for_url_supported)()
+}
+
+/// Asynchronously reads cookies (including `value`, `host_only`, `http_only`, `secure`, `same_site`,
+/// and `expires_unix_sec`) stored for `url` in the native browser partition store for
+/// `(partition, persistent)`, even when 0 browser views are open. This is a store lookup (it
+/// includes `HttpOnly` values) without a top-level site context or HTTP method, so it does not
+/// evaluate cross-site `SameSite` delivery or CHIPS partition keys (each cookie says its own). Does not require prior
+/// declaration and allows the default partition `""` (normalized to `persistent=false`).
+/// Native metadata limitations: WebView2's cookie manager reports an unset SameSite as Lax, so
+/// Windows asks DevTools which are `"unspecified"` (`"lax"` where that cannot be told); Apple
+/// `WKHTTPCookieStore` maps unset `sameSitePolicy` (`nil`) to `"none"` internally, so non-Secure `"none"` is normalized back to `"unspecified"` for safe round-tripping through
+/// `browser_set_cookies_async`. Linux, Android, and Web currently report unsupported
+/// (`browser_cookies_for_url_supported() == false`). Hosts never log cookie values or full URLs.
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` or `url` is invalid
+/// or the active host does not support this query (no callback is delivered when `0` is returned).
+/// Delivers `{"browser_cookies_for_url": ...}` on `system_channel`
+/// (parse with `system_browser_cookies_for_url`).
+pub fn browser_cookies_for_url(partition : String, persistent : Bool, url : String) -> Int {
+  if cookie_has_ctl(partition) || !cookie_url_ok(url) {
+    return 0
+  }
+  let eff_persistent = persistent && partition != ""
+  let req_id = (browser_cookie_hooks.get_cookies_for_url)(partition, eff_persistent, url)
+  if req_id > 0 { req_id } else { 0 }
 }
 
 /// Asynchronously queries existing cookie metadata (without values) stored in the native browser
 /// partition store for `(partition, persistent)`, even when 0 browser views are currently open.
 /// Read-only queries on non-existent 0-tab persistent partitions return an empty list without
 /// creating on-disk partition directories. `same_site` reports `"none"`, `"lax"`, `"strict"`, or
-/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`).
+/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`; on
+/// Windows as for `browser_cookies_for_url`). `ok=false` means the store could not be asked, not
+/// that it is empty.
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
 /// active host does not support partitioned browser cookie queries.
 /// Delivers `{"browser_cookies_get": ...}` on `system_channel` (parse with `system_browser_cookies_get`).
@@ -3485,7 +3889,10 @@ pub fn browser_set_cookies_async(
     if err != "" {
       m.set("err", codec::Json::string(err))
     } else {
-      let ss = cookie_same_site_norm(c.same_site).unwrap_or("lax")
+      let wire_domain = if !c.host_only && !c.domain.starts_with(".") { "." + c.domain } else { c.domain }
+      m.set("domain", codec::Json::string(wire_domain))
+      m.set("hostOnly", codec::Json::boolean(c.host_only))
+      let ss = cookie_same_site_norm_async(c.same_site).unwrap_or("lax")
       m.set("value", codec::Json::string(c.value))
       m.set("secure", codec::Json::boolean(c.secure))
       m.set("httpOnly", codec::Json::boolean(c.http_only))
@@ -3493,12 +3900,47 @@ pub fn browser_set_cookies_async(
         m.set("expires", codec::Json::number(c.expires_unix_sec))
       }
       m.set("sameSite", codec::Json::string(ss))
+      match c.partition_key {
+        Some(key) => m.set("partitionKey", cookie_partition_key_json(key))
+        None => ()
+      }
     }
     arr.push(codec::Json::object(m))
     idx = idx + 1
   }
   let json = codec::Json::array(arr).stringify()
   let req_id = (browser_cookie_hooks.set_cookies_async)(partition, eff_persistent, skip_existing, json)
+  if req_id > 0 { req_id } else { 0 }
+}
+
+/// Asynchronously deletes `cookies` from the native browser partition store for `(partition, persistent)`, even when 0
+/// browser views are open, and reads the store again before it says what became of each: deleted, not there to begin
+/// with, or there still. In turn with the partition's other cookie calls. A cookie is told by its name, domain, path and
+/// partition key, exactly as `browser_get_cookies` or `browser_cookies_for_url` reads them (a site's own cookie, and one
+/// whose name or path `browser_set_cookies_async` would refuse, included); no other is touched, one of the same name in
+/// another partition key's included. A page open may set a cookie again at any time.
+/// WebKitGTK tells no cookie's partition key: one asked with a key is `StillThere` on Linux, with why.
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the active host has no such
+/// store (Android, Web). Delivers `{"browser_cookies_delete": ...}` on `system_channel`
+/// (parse with `system_browser_cookies_delete`).
+pub fn browser_delete_cookies(partition : String, persistent : Bool, cookies : Array[BrowserCookieId]) -> Int {
+  if cookie_has_ctl(partition) {
+    return 0
+  }
+  let arr : Array[codec::Json] = []
+  for c in cookies {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    m.set("name", codec::Json::string(c.name))
+    m.set("domain", codec::Json::string(c.domain))
+    m.set("path", codec::Json::string(if c.path == "" { "/" } else { c.path }))
+    match c.partition_key {
+      Some(key) => m.set("partitionKey", cookie_partition_key_json(key))
+      None => ()
+    }
+    arr.push(codec::Json::object(m))
+  }
+  let json = codec::Json::array(arr).stringify()
+  let req_id = (browser_cookie_hooks.delete_cookies)(partition, persistent && partition != "", json)
   if req_id > 0 { req_id } else { 0 }
 }
 
@@ -3555,6 +3997,7 @@ pub fn system_browser_cookies_get(json : String) -> Option[BrowserCookieListResu
                 http_only: ext_json_bool(co, "httpOnly"),
                 expires_unix_sec: ext_json_num(co, "expires"),
                 same_site: ss,
+                partition_key: cookie_partition_key_of(co),
               })
             }
           }
@@ -3562,6 +4005,62 @@ pub fn system_browser_cookies_get(json : String) -> Option[BrowserCookieListResu
         _ => ()
       }
       Some(BrowserCookieListResult::{ id: id, ok: ok, error: err, cookies: cookies })
+    }
+    _ => None
+  }
+}
+
+/// Parses a `"browser_cookies_for_url"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_for_url(json : String) -> Option[BrowserCookieForUrlResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("browser_cookies_for_url") {
+    Some(.Object(o)) => {
+      let id = ext_json_num(o, "id").to_int()
+      if id <= 0 {
+        return None
+      }
+      let ok = ext_json_bool(o, "ok")
+      let err = ext_json_str(o, "error")
+      let cookies : Array[BrowserCookie] = []
+      match o.get("cookies") {
+        Some(.Array(xs)) => {
+          for x in xs {
+            if x is .Object(co) {
+              let dom = ext_json_str(co, "domain")
+              let host_only = match co.get("hostOnly") {
+                Some(.True) => true
+                Some(.False) => false
+                _ => !dom.starts_with(".")
+              }
+              let raw_path = ext_json_str(co, "path")
+              let path = if raw_path == "" { "/" } else { raw_path }
+              let raw_ss = ext_json_str(co, "sameSite")
+              let ss = match cookie_same_site_norm_async(raw_ss) {
+                Some(s) => s
+                None => if raw_ss == "" { "unspecified" } else { "lax" }
+              }
+              cookies.push(BrowserCookie::{
+                name: ext_json_str(co, "name"),
+                value: ext_json_str(co, "value"),
+                domain: dom,
+                path: path,
+                host_only: host_only,
+                secure: ext_json_bool(co, "secure"),
+                http_only: ext_json_bool(co, "httpOnly"),
+                expires_unix_sec: ext_json_num(co, "expires"),
+                same_site: ss,
+                partition_key: cookie_partition_key_of(co),
+              })
+            }
+          }
+        }
+        _ => ()
+      }
+      Some(BrowserCookieForUrlResult::{ id: id, ok: ok, error: err, cookies: cookies })
     }
     _ => None
   }
@@ -3623,6 +4122,83 @@ pub fn system_browser_cookies_set(json : String) -> Option[BrowserCookieSetResul
       })
     }
     _ => None
+  }
+}
+
+/// Parses a `"browser_cookies_delete"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_delete(json : String) -> Option[BrowserCookieDeleteResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  guard m.get("browser_cookies_delete") is Some(.Object(o)) else { return None }
+  let id = ext_json_num(o, "id").to_int()
+  if id <= 0 {
+    return None
+  }
+  let items : Array[BrowserCookieDeleteItemResult] = []
+  match o.get("items") {
+    Some(.Array(xs)) => {
+      for x in xs {
+        if x is .Object(io) {
+          let said = ext_json_str(io, "status")
+          items.push(BrowserCookieDeleteItemResult::{
+            index: ext_json_num(io, "i").to_int(),
+            id: BrowserCookieId::{
+              name: ext_json_str(io, "name"),
+              domain: ext_json_str(io, "domain"),
+              path: ext_json_str(io, "path"),
+              partition_key: cookie_partition_key_of(io),
+            },
+            status: if said == "deleted" {
+              BrowserCookieDeleteStatus::Deleted
+            } else if said == "not_found" {
+              BrowserCookieDeleteStatus::NotFound
+            } else {
+              BrowserCookieDeleteStatus::StillThere
+            },
+            error: ext_json_str(io, "error"),
+          })
+        }
+      }
+    }
+    _ => ()
+  }
+  Some(BrowserCookieDeleteResult::{ id: id, ok: ext_json_bool(o, "ok"), error: ext_json_str(o, "error"), items: items })
+}
+
+/// Classified failure kind for a browser view (`NativeView::page_error_kind`).
+#derive(Eq)
+pub enum BrowserErrorKind {
+  None
+  LoadFailed
+  RendererUnresponsive
+  RendererExited
+  BrowserExited
+}
+
+/// Wire string for a `BrowserErrorKind` (matching native host `"error_kind"` payloads).
+pub fn browser_error_kind_wire(kind : BrowserErrorKind) -> String {
+  match kind {
+    BrowserErrorKind::None => "none"
+    BrowserErrorKind::LoadFailed => "load_failed"
+    BrowserErrorKind::RendererUnresponsive => "renderer_unresponsive"
+    BrowserErrorKind::RendererExited => "renderer_exited"
+    BrowserErrorKind::BrowserExited => "browser_exited"
+  }
+}
+
+/// Parses a native host `"error_kind"` string alongside the companion `error` message so
+/// `page_error()` and `page_error_kind()` stay coherent across new and older hosts.
+pub fn browser_error_kind_from_wire(wire : String, error : String) -> BrowserErrorKind {
+  match wire {
+    "none" => if error == "" { BrowserErrorKind::None } else { BrowserErrorKind::LoadFailed }
+    "load_failed" => BrowserErrorKind::LoadFailed
+    "renderer_unresponsive" => BrowserErrorKind::RendererUnresponsive
+    "renderer_exited" => BrowserErrorKind::RendererExited
+    "browser_exited" => BrowserErrorKind::BrowserExited
+    _ => if error == "" { BrowserErrorKind::None } else { BrowserErrorKind::LoadFailed }
   }
 }
 
@@ -3688,7 +4264,7 @@ fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Boo
 /// finish. No-op on other platforms; optional (calling `display_capture_stream_supported()`
 /// without prewarming works as before).
 pub fn display_capture_stream_prewarm() -> Unit {
-  c_call_native_capture_prewarm()
+  unsafe { c_call_native_capture_prewarm() }
 }
 
 /// Whether the active host has a display capture stream backend.
@@ -3699,9 +4275,9 @@ pub fn display_capture_stream_supported() -> Bool {
 }
 
 /// Registers the top-level window that owns embedded surface `wid` for Windows Graphics Capture
-/// (`display_capture_stream_start`). Pass `ptr_null()` to clear. Always returns `false` on
+/// (`display_capture_stream_start`). Pass `NativeHandle::none()` to clear. Always returns `false` on
 /// non-Windows or non-embedded hosts.
-pub fn embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Bool {
+pub fn embed_set_capture_owner(wid : Int, hwnd : NativeHandle) -> Bool {
   (display_capture_hooks.embed_capture_owner)(wid, hwnd)
 }
 
@@ -3979,6 +4555,17 @@ pub fn system_display_changed(json : String) -> Bool {
   }
 }
 
+/// Whether a `"nav"` event (`{"nav": id, "again": true}`) from a `system_channel` JSON payload is the place the app is
+/// on (nav_bar's `selected`) pressed again: false for any other press, and where the host does not say.
+pub fn system_nav_again(json : String) -> Bool {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return false
+  }
+  guard v is .Object(m) else { return false }
+  m.get("nav") is Some(codec::Json::String(_)) && m.get("again") is Some(.True)
+}
+
 /// Parses a `"menu"` event's window (`{"menu": action, "wid": wid}`) from a `system_channel` JSON payload: the window
 /// of the run that was in front (the key window) as the item was chosen, so what it does is done in that window
 /// (@ui's as_window); None where it says none (`wid` -1 or left out: an older host's, a tray's menu, the app behind)
@@ -4071,17 +4658,17 @@ fn process_env_one(name : String) -> String {
   let mut cap = 256
   let mut tries = 0
   while tries < 3 {
-    let buf = ptr_alloc(cap.to_int64())
+    let buf = unsafe { ptr_alloc(cap.to_int64()) }
     if ptr_is_null(buf) {
       return ""
     }
-    let got = c_env_get(name.as_cstr(), n.to_int64(), buf, cap.to_int64())
+    let got = unsafe { c_env_get(name.as_cstr(), n.to_int64(), buf, cap.to_int64()) }
     if got <= cap.to_int64() {
-      let v = if got > 0L { bytes_from_ptr(buf, got.to_int()).to_string() } else { "" }
-      ptr_free(buf)
+      let v = if got > 0L { unsafe { bytes_from_ptr(buf, got.to_int()) }.to_string() } else { "" }
+      unsafe { ptr_free(buf) }
       return v
     }
-    ptr_free(buf)
+    unsafe { ptr_free(buf) }
     if got > 2147483647L {
       return ""
     }
@@ -4543,6 +5130,22 @@ pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
   }
 }
 
+/// Whether 3D GPU pipeline `id` can be drawn with yet (`gpu3d_pipeline_*`). A host that installs no status hook
+/// has its pipelines taken as ready once created.
+///
+/// A host that installs the hook answers from what it knows, without waiting, and asks for a frame when a pending
+/// pipeline becomes ready or fails: `ui` asks again only as a frame begins. A pipeline whose result can no longer
+/// arrive must be reported failed unless a GPU reset is certain to follow. An id the host does not know is failed.
+pub fn gpu3d_pipeline_status(id : Int) -> Int {
+  if id <= 0 {
+    return gpu3d_pipeline_failed
+  }
+  match gpu3d_hooks.pipeline_status {
+    Some(f) => f(id)
+    None => gpu3d_pipeline_ready
+  }
+}
+
 /// Executes a serialized 3D render pass into offscreen layer `target_layer_id` (`> 0`) of physical
 /// dimensions `phys_w x phys_h` with `target_flags` (`gpu3d_target_*`).
 pub fn gpu3d_pass_run(
@@ -4561,4 +5164,18 @@ pub fn gpu3d_pass_run(
 /// Releases all native 3D GPU resources on the active host (called on GPU reset / teardown).
 pub fn gpu3d_reset() -> Unit {
   (gpu3d_hooks.reset)()
+}
+
+/// Returns the error code (`gpu3d_err_*`) recorded by the most recent 3D operation on this thread.
+pub fn gpu3d_last_error() -> Int {
+  (gpu3d_hooks.last_error)()
+}
+
+/// Drains up to `max_pairs` asynchronous `(kind, id)` 3D failure entries into `out_pairs`
+/// (`2 * max_pairs` Ints). Returns the number of pairs written.
+pub fn gpu3d_take_failures(out_pairs : FixedArray[Int], max_pairs : Int) -> Int {
+  if max_pairs <= 0 || out_pairs.length() < max_pairs * 2 {
+    return 0
+  }
+  (gpu3d_hooks.take_failures)(out_pairs, max_pairs)
 }

@@ -171,6 +171,12 @@ static int at_gamut_p3 = 0;
 static atomic_int offscreen_gamut_mode = -1;
 static os_unfair_lock present_mu = OS_UNFAIR_LOCK_INIT;
 
+// Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
+// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning). Bumped before
+// the slot's reset under present_mu, so a handler that finds it unchanged under present_mu (gpu_record_frame) writes
+// before that reset, never after it.
+static atomic_uint win_forget_epoch[MB_WINS];
+
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // non-atomically zeroing the epoch under an in-flight Metal completion handler.
 static atomic_uint win_ad_rb_epoch[MB_WINS];
@@ -2310,6 +2316,9 @@ MB_CORNER_SL
 "    float3 g3 = max(mix(float3(luma(b4.rgb)), b4.rgb, sat), 0.0);\n"
 "    float ta = prog_glass ? (col.a * soft_w) : col.a;\n"
 "    float ga = g.misc.y > 0.5 ? b4.a : 1.0;\n"
+"    if (prog_glass && g.misc.y > 0.5) {\n"
+"      ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);\n"
+"    }\n"
 "    g3 = g3 * (1.0 - ta) + col.rgb * ta;\n"
 "    ga = ga * (1.0 - ta) + ta;\n"
 "    if (I.c2.x + I.c2.y + I.c2.z > 0.0) {\n"
@@ -2322,8 +2331,21 @@ MB_CORNER_SL
 "      g3 = w4.rgb; ga = w4.a;\n"
 "    }\n"
 "    // dithered as it is written to 8 bits, so its slopes do not band (corner.sl mb_dither)\n"
-"    g3 += mb_dither(p * u.scale) * ps / 255.0;\n"
+"    if (prog_glass && g.misc.y > 0.5) {\n"
+"      float dn = mb_dither(p * u.scale) * ps / 255.0;\n"
+"      if (ga > 0.0 && ga < 1.0) ga = clamp(ga + dn, 0.0, 1.0);\n"
+"      g3 = clamp(g3 + dn, float3(0.0), float3(ga));\n"
+"    } else {\n"
+"      g3 += mb_dither(p * u.scale) * ps / 255.0;\n"
+"    }\n"
 "    float edge_a = prog_glass ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
+"    if (prog_glass && g.misc.y > 1.5) {\n"
+"      float visA = a * I.c2.w * edge_a;\n"
+"      float outA = clamp(visA * ga, 0.0, 1.0) * cover;\n"
+"      float covA = clamp(visA, 0.0, 1.0) * cover;\n"
+"      float eraseK = (1.0 - outA > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) : 0.0;\n"
+"      return float4(0.0, 0.0, 0.0, eraseK);\n"
+"    }\n"
 "    return (float4(g3, ga) * (a * I.c2.w * edge_a)) * cover;\n"
 "  }\n"
 "  float4 fill = float4(col.rgb, 1.0) * col.a;\n"
@@ -3528,7 +3550,21 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     i++;
   }
   m->g.misc[0] = (float)n;
-  m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || (kind == 6 && at_clear_bg)) ? 1.0f : 0.0f;
+  m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || ((kind == 6 || is_progressive) && at_clear_bg)) ? 1.0f : 0.0f;
+  // A progressive frost (a bar's scroll edge) over a view's hole goes through too, told by the hole itself, not by a
+  // place in through_tid: no backdrop of Core Animation's is made for it, so the view shows sharp under its veil
+  // whether the views can frost or not. Opaque, it would frost the hole's nothing: a black band over the view.
+  if (is_progressive && m->g.misc[1] < 0.5f) {
+    for (int32_t i = 0; i < start; i++) {
+      const float *b = f + i * MB_INST;
+      float r[4];
+      if ((int)(b[5] + 0.5f) == 9 && shows_of(b, r) && r[0] < cap_x1 + margin && r[2] > cap_x0 - margin &&
+          r[1] < cap_y1 + margin && r[3] > cap_y0 - margin) {
+        m->g.misc[1] = 1.0f;
+        break;
+      }
+    }
+  }
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
   float sc = (float)at_scale;
   int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
@@ -3833,6 +3869,8 @@ typedef struct {
   int32_t whole, picked;
   Grab grab;
   double key[7];
+  // the window it was made for (slot_owner)
+  uint64_t owner;
   int gamut_p3;
   int valid;
   int tid;
@@ -4940,12 +4978,23 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   return 1;
 }
 
-// The slot whose blur is of what the capture now is (under_now), or -1.
+// Whose a blur made or looked for now is: the window drawn (a layer's or a picture's, drawn on the main thread: the one
+// in place), as it was opened. A window shows only the blurs its own frames made, so one whose commands failed is never
+// another window's, which would hear nothing of it.
+static uint64_t slot_owner(void) {
+  const MBRenderWin *w = at_win ? at_win : rw;
+  if (!w) return UINT64_MAX;
+  ptrdiff_t wid = w - render_wins;
+  return (uint64_t)atomic_load_explicit(&win_forget_epoch[wid], memory_order_relaxed) << 8 | (uint64_t)wid;
+}
+
+// This window's slot whose blur is of what the capture now is (under_now), or -1.
 static int slot_same(const Grab *m, const double key[7]) {
   int cur_p3 = at_gamut_p3 ? 1 : 0;
+  uint64_t owner = slot_owner();
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     GlassSlot *s = &slots[i];
-    if (s->valid && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
+    if (s->valid && s->owner == owner && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
         s->picked == under_picked && memcmp(&s->grab, m, sizeof *m) == 0 &&
         memcmp(s->key, key, sizeof s->key) == 0 &&
         memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
@@ -5402,6 +5451,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   s->gamut_p3 = at_gamut_p3 ? 1 : 0;
+  s->owner = slot_owner();
   s->valid = 1;
 }
 
@@ -6876,7 +6926,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
         int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
         id<MTLRenderPipelineState> kp = kind_pipe(p, gkind);
-        if (kind == 6 && gu.misc[1] > 0.5f) {
+        int is_prog = (kind == 5 && f[start * MB_INST + 22] < -0.5f);
+        if ((kind == 6 || is_prog) && gu.misc[1] > 0.5f) {
           int32_t lim = merged_liquid ? start + 1 : end;
           float saved_through = gu.misc[1];
           for (int32_t j = start; j < lim; j++) {

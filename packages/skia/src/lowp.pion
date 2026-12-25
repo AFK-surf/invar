@@ -242,7 +242,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
   let limit = data.length().to_int64() / 4L - rw.to_int64()
   if first_row < 0L || first_row > limit || last_row < 0L || last_row > limit { return false }
   let pad = direct && spread == 1
-  let bytes = fixed_array_data_ptr(data)
+  let bytes = unsafe { fixed_array_data_ptr(data) }
   for y in ry..<(ry + rh) {
     let fy = fi(y) + 0.5
     let row_tx = if has_transform { fy * ts.kx + ts.tx } else { 0.0 }
@@ -317,7 +317,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
             let r = ((t * fr + br) * 255.0 + 0.5).to_int()
             let g = ((t * fg + bg) * 255.0 + 0.5).to_int()
             let b = ((t * fb + bb) * 255.0 + 0.5).to_int()
-            ptr_write_i32(bytes, o.to_int64(), r | (g << 8) | (b << 16) | 0xff000000)
+            unsafe { ptr_write_i32(bytes, o.to_int64(), r | (g << 8) | (b << 16) | 0xff000000) }
             o += 4
             if next == rend { break }
             t = (fi(next) + 0.5) * sx + row_tx
@@ -369,7 +369,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
           }
         }
       }
-      ptr_write_i32(bytes, o.to_int64(), lowp_pack_rgba(r, g, b, a).reinterpret_as_int())
+      unsafe { ptr_write_i32(bytes, o.to_int64(), lowp_pack_rgba(r, g, b, a).reinterpret_as_int()) }
       o += 4
     }
   }

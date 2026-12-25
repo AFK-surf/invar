@@ -22,6 +22,30 @@ fn film_test_tmp(name : String) -> String {
   path
 }
 
+/// The most any pixel of `text` is coloured (its highest less its lowest channel), drawn by itself in black on white: 0
+/// where the machine has no colour font for it, or colour glyphs are not drawn in colour. A test that measures the colour
+/// of an emoji asks this first.
+fn film_words_chroma(text : String) -> Int {
+  let path = film_test_tmp("invar_film_words_chroma_\{process_id()}.png")
+  let drawn = picture(fn(root : view::View) {
+    root.ground(0xFFFFFFFFL) |> ignore
+    root.box(fn(b : view::View) {
+      b.over_xy(8.0, 8.0).size(48.0, 56.0).words(text, look=view::WordsLook::of(28.0)).ink(0x000000FFL) |> ignore
+    }) |> ignore
+  }, path~, w=64.0, h=72.0, scale=2.0)
+  debug_assert(drawn, "\{text} by itself must be drawn")
+  let (w, h, px) = halo_load_rgba(path)
+  let mut best = 0
+  for y in 0..<h {
+    for x in 0..<w {
+      let c = sat_film_chroma(sat_film_px(px, w, x, y))
+      if c > best { best = c }
+    }
+  }
+  let _ = remove_file(path)
+  best
+}
+
 fn with_image_wait_budget_ms[T](ms : Double, f : () -> T) -> T {
   let prev = image_wait_budget_ms.v
   image_wait_budget_ms.v = ms
@@ -984,6 +1008,437 @@ test "film_picture_transparent_liquid_glass_no_ghosting" {
   debug_assert(min_a == 255, "kind==6 AA edge over opaque white backing must have zero dark seam (min_alpha=\{min_a})")
 }
 
+test "film_picture_transparent_progressive_frost_empty" {
+  // Transparent surface, progressive frosted band with nothing underneath -> every pixel inside band is RGBA (0,0,0,0).
+  let scene = fn(root : view::View) -> Unit {
+    let _ = root.fill().box(fn(stage : view::View) -> Unit {
+      let _ = stage.fill()
+      let _ = stage.box(fn(band : view::View) -> Unit {
+        let _ = band
+          .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+          .fades(view::Live::Is((0.0, 0.0, 0.0, 80.0)))
+        let _ = band.box(fn(fill : view::View) -> Unit {
+          let _ = fill
+            .width_share(view::Live::Is(1.0))
+            .height_share(view::Live::Is(1.0))
+            .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+            .glass(view::Live::Is(Some(paint::Glass::frosted(
+              blur=24.0,
+              tint=0x00000000L,
+              solid=0x00000000L,
+              progressive=true,
+            ))))
+        })
+      })
+    })
+  }
+  let p = film_test_tmp("invar_film_clear_prog_empty.png")
+  debug_assert(picture(scene, path=p, w=160.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "empty transparent progressive frost")
+  let px = decode_png_rgba(p, 320, 240)
+  let mut bad = 0
+  let mut sample_r = 0
+  let mut sample_g = 0
+  let mut sample_b = 0
+  let mut sample_a = 0
+  let mut y = 0
+  while y < 160 {
+    let mut x = 0
+    while x < 320 {
+      let i = (y * 320 + x) * 4
+      let r = px[i].to_int()
+      let g = px[i + 1].to_int()
+      let b = px[i + 2].to_int()
+      let a = px[i + 3].to_int()
+      if r != 0 || g != 0 || b != 0 || a != 0 {
+        if bad == 0 {
+          sample_r = r
+          sample_g = g
+          sample_b = b
+          sample_a = a
+        }
+        bad = bad + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  debug_assert(bad == 0, "empty transparent progressive frost must write RGBA=(0,0,0,0) everywhere (bad_px=\{bad}, first=(\{sample_r},\{sample_g},\{sample_b},\{sample_a}))")
+}
+
+test "film_picture_transparent_progressive_frost_no_ghosting" {
+  // Transparent surface with crisp high-contrast horizontal bars (alpha 1.0 and 0.5) and text
+  // in the upper-middle of the progressive band (where fade_r is clearly > 0):
+  // two-pass replace composite must eliminate crisp ghosting while keeping empty canvas regions transparent.
+  let scene = fn(root : view::View) -> Unit {
+    let _ = root.fill().box(fn(stage : view::View) -> Unit {
+      let _ = stage.fill()
+      // Crisp 2pt solid bar at y=12..14, alpha=0.5 bar at y=22..24, and text at y=28 (all in upper-middle of 80pt band)
+      let _ = stage.box(fn(b1 : view::View) -> Unit {
+        let _ = b1
+          .over_at(view::Live::Is((Some(20.0), Some(12.0), None, None)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(2.0)))
+          .ground(view::Live::Is(ui::rgba(240, 240, 248, 255)))
+      })
+      let _ = stage.box(fn(b2 : view::View) -> Unit {
+        let _ = b2
+          .over_at(view::Live::Is((Some(20.0), Some(22.0), None, None)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(2.0)))
+          .ground(view::Live::Is(ui::rgba(240, 240, 248, 128)))
+      })
+      let _ = stage.box(fn(txt : view::View) -> Unit {
+        let _ = txt.over_at(view::Live::Is((Some(56.0), Some(28.0), None, None)))
+        let _ = txt.words("Sample Headline", look=view::words_plain).ink(view::Live::Is(ui::rgba(240, 240, 248, 255)))
+      })
+      // Progressive band covering y=0..80, fading to 0 at y=80
+      let _ = stage.box(fn(band : view::View) -> Unit {
+        let _ = band
+          .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .fades(view::Live::Is((0.0, 0.0, 0.0, 80.0)))
+        let _ = band.box(fn(fill : view::View) -> Unit {
+          let _ = fill
+            .width_share(view::Live::Is(1.0))
+            .height_share(view::Live::Is(1.0))
+            .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+            .glass(view::Live::Is(Some(paint::Glass::frosted(
+              blur=24.0,
+              tint=0x00000000L,
+              solid=0x00000000L,
+              progressive=true,
+            ))))
+        })
+      })
+    })
+  }
+  let p = film_test_tmp("invar_film_clear_prog_no_ghosting.png")
+  debug_assert(picture(scene, path=p, w=240.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "transparent progressive frost no-ghosting")
+  // 2x = 480x240. Bar 1 at y=24..28px, Bar 2 at y=44..48px, text around y=56..82px.
+  let px = decode_png_rgba(p, 480, 240)
+  let mut max_vstep_solid = 0
+  let mut y = 18
+  while y < 34 {
+    let i0 = (y * 480 + 240) * 4
+    let i1 = ((y + 1) * 480 + 240) * 4
+    let mut c = 0
+    while c < 4 {
+      let v0 = px[i0 + c].to_int()
+      let v1 = px[i1 + c].to_int()
+      let d = if v1 > v0 { v1 - v0 } else { v0 - v1 }
+      if d > max_vstep_solid { max_vstep_solid = d }
+      c = c + 1
+    }
+    y = y + 1
+  }
+  let mut max_vstep_half = 0
+  y = 38
+  while y < 54 {
+    let i0 = (y * 480 + 240) * 4
+    let i1 = ((y + 1) * 480 + 240) * 4
+    let mut c = 0
+    while c < 4 {
+      let v0 = px[i0 + c].to_int()
+      let v1 = px[i1 + c].to_int()
+      let d = if v1 > v0 { v1 - v0 } else { v0 - v1 }
+      if d > max_vstep_half { max_vstep_half = d }
+      c = c + 1
+    }
+    y = y + 1
+  }
+  let mut max_hstep_text = 0
+  y = 56
+  while y < 82 {
+    let mut x = 110
+    while x < 340 {
+      let i0 = (y * 480 + x) * 4
+      let i1 = (y * 480 + x + 1) * 4
+      let mut c = 0
+      while c < 4 {
+        let v0 = px[i0 + c].to_int()
+        let v1 = px[i1 + c].to_int()
+        let d = if v1 > v0 { v1 - v0 } else { v0 - v1 }
+        if d > max_hstep_text { max_hstep_text = d }
+        c = c + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  // Empty region inside glass shape (232pt, 6pt -> 464px, 12px, inside 20pt top-right corner and clear of bars/text)
+  let empty_a = px[(12 * 480 + 464) * 4 + 3].to_int()
+  // Peak alpha across solid bar 1 (x=240, y=24..28px; measured ~47) must stay clearly visible (catches erase-without-draw).
+  let mut bar1_peak_a = 0
+  y = 24
+  while y <= 28 {
+    let al = px[(y * 480 + 240) * 4 + 3].to_int()
+    if al > bar1_peak_a { bar1_peak_a = al }
+    y = y + 1
+  }
+  // A few pixels outside the sharp edge of bar 1 (y=18px, 6px above y=24..28; measured ~21) still inside the band must be > 0 (blurred outward).
+  let spread_a = px[(18 * 480 + 240) * 4 + 3].to_int()
+  debug_assert(empty_a <= 4, "empty region under progressive band must stay transparent (empty_a=\{empty_a})")
+  debug_assert(bar1_peak_a >= 24, "solid bar under progressive band must remain visible (bar1_peak_a=\{bar1_peak_a})")
+  debug_assert(spread_a > 0, "solid bar must blur outward past its sharp edge (spread_a=\{spread_a})")
+  debug_assert(
+    max_vstep_solid <= 10 && max_vstep_half <= 10 && max_hstep_text <= 28,
+    "progressive frost must not leave crisp ghosting (max_vstep_solid=\{max_vstep_solid}, max_vstep_half=\{max_vstep_half}, max_hstep_text=\{max_hstep_text})",
+  )
+}
+
+test "film_picture_transparent_progressive_frost_cutoff_seamless" {
+  // Below fade_r=0 (y >= 80pt) pixels must be byte-for-byte identical to the no-band render;
+  // within 2px above the cutoff line (y = 158..159px at 2x), max channel diff must be <= 2/255.
+  let make_scene = fn(with_band : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().box(fn(stage : view::View) -> Unit {
+        let _ = stage.fill()
+        let _ = stage.box(fn(card : view::View) -> Unit {
+          let _ = card
+            .over_at(view::Live::Is((Some(20.0), Some(16.0), None, None)))
+            .width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(88.0)))
+            .corners(view::Live::Is(Some((12.0, 12.0, 12.0, 12.0))))
+            .ground(view::Live::Is(ui::rgba(70, 130, 210, 255)))
+        })
+        if with_band {
+          let _ = stage.box(fn(band : view::View) -> Unit {
+            let _ = band
+              .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+              .width(view::Live::Is(Some(240.0)))
+              .height(view::Live::Is(Some(80.0)))
+              .fades(view::Live::Is((0.0, 0.0, 0.0, 80.0)))
+            let _ = band.box(fn(fill : view::View) -> Unit {
+              let _ = fill
+                .width_share(view::Live::Is(1.0))
+                .height_share(view::Live::Is(1.0))
+                .glass(view::Live::Is(Some(paint::Glass::frosted(
+                  blur=24.0,
+                  tint=0x00000000L,
+                  solid=0x00000000L,
+                  progressive=true,
+                ))))
+            })
+          })
+        }
+      })
+    }
+  }
+  let p_no = film_test_tmp("invar_film_clear_prog_cutoff_noband.png")
+  let p_yes = film_test_tmp("invar_film_clear_prog_cutoff_band.png")
+  debug_assert(picture(make_scene(false), path=p_no, w=240.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "cutoff no-band")
+  debug_assert(picture(make_scene(true), path=p_yes, w=240.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "cutoff with-band")
+  let a = decode_png_rgba(p_no, 480, 240)
+  let b = decode_png_rgba(p_yes, 480, 240)
+  let mut below_diff = 0
+  let mut y = 160
+  while y < 240 {
+    let mut x = 0
+    while x < 480 {
+      let i = (y * 480 + x) * 4
+      if a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] || a[i + 3] != b[i + 3] {
+        below_diff = below_diff + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut above_max_diff = 0
+  y = 158
+  while y < 160 {
+    let mut x = 0
+    while x < 480 {
+      let i = (y * 480 + x) * 4
+      let mut c = 0
+      while c < 4 {
+        let v0 = a[i + c].to_int()
+        let v1 = b[i + c].to_int()
+        let d = if v1 > v0 { v1 - v0 } else { v0 - v1 }
+        if d > above_max_diff { above_max_diff = d }
+        c = c + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  let mut band_max_diff = 0
+  y = 0
+  while y < 158 {
+    let mut x = 0
+    while x < 480 {
+      let i = (y * 480 + x) * 4
+      let mut c = 0
+      while c < 4 {
+        let v0 = a[i + c].to_int()
+        let v1 = b[i + c].to_int()
+        let d = if v1 > v0 { v1 - v0 } else { v0 - v1 }
+        if d > band_max_diff { band_max_diff = d }
+        c = c + 1
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  debug_assert(below_diff == 0, "below cutoff must be byte-identical to no-band (below_diff=\{below_diff})")
+  debug_assert(above_max_diff <= 2, "within 2px above cutoff must differ by <= 2/255 (above_max_diff=\{above_max_diff})")
+  // Inside the band (y < 158px), the progressive blur must visibly alter the card (measured ~154).
+  debug_assert(band_max_diff >= 75, "progressive band must visibly change the card inside y < 158 (band_max_diff=\{band_max_diff})")
+}
+
+test "film_picture_transparent_progressive_frost_premul_valid" {
+  // Every pixel inside the progressive band must satisfy r,g,b <= a (8-bit, zero tolerance)
+  // across three configs: zero tint, tint 0xFFFFFF80, and zero tint with saturation=1.3.
+  let configs = [
+    ("zero_tint", paint::Glass::frosted(blur=24.0, tint=0x00000000L, solid=0x00000000L, progressive=true)),
+    ("half_white_tint", paint::Glass::frosted(blur=24.0, tint=0xFFFFFF80L, solid=0x00000000L, progressive=true)),
+    ("sat_1_3", paint::Glass::frosted(blur=24.0, tint=0x00000000L, solid=0x00000000L, saturation=1.3, progressive=true)),
+  ]
+  let mut a_plain = -1
+  let mut a_sat13 = -1
+  for cfg in configs {
+    let label = cfg.0
+    let g = cfg.1
+    let scene = fn(root : view::View) -> Unit {
+      let _ = root.fill().box(fn(stage : view::View) -> Unit {
+        let _ = stage.fill()
+        // Opaque white block overlapping top-left rounded corner (r=20) and full fade region
+        let _ = stage.box(fn(s0 : view::View) -> Unit {
+          let _ = s0
+            .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+            .width(view::Live::Is(Some(24.0)))
+            .height(view::Live::Is(Some(80.0)))
+            .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+        })
+        // High-saturation red block + semi-transparent white block over transparent canvas
+        let _ = stage.box(fn(s1 : view::View) -> Unit {
+          let _ = s1
+            .over_at(view::Live::Is((Some(48.0), Some(16.0), None, None)))
+            .width(view::Live::Is(Some(88.0)))
+            .height(view::Live::Is(Some(48.0)))
+            .ground(view::Live::Is(ui::rgba(255, 24, 24, 255)))
+        })
+        let _ = stage.box(fn(s2 : view::View) -> Unit {
+          let _ = s2
+            .over_at(view::Live::Is((Some(164.0), Some(20.0), None, None)))
+            .width(view::Live::Is(Some(48.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(ui::rgba(255, 255, 255, 160)))
+        })
+        let _ = stage.box(fn(band : view::View) -> Unit {
+          let _ = band
+            .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+            .width(view::Live::Is(Some(240.0)))
+            .height(view::Live::Is(Some(80.0)))
+            .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+            .fades(view::Live::Is((0.0, 0.0, 0.0, 80.0)))
+          let _ = band.box(fn(fill : view::View) -> Unit {
+            let _ = fill
+              .width_share(view::Live::Is(1.0))
+              .height_share(view::Live::Is(1.0))
+              .glass(view::Live::Is(Some(g)))
+          })
+        })
+      })
+    }
+    let p = film_test_tmp("invar_film_clear_prog_premul_\{label}.png")
+    debug_assert(picture(scene, path=p, w=240.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "premul \{label}")
+    let px = decode_png_rgba(p, 480, 240)
+    let mut bad = 0
+    let mut max_over = 0
+    let mut y = 0
+    while y < 160 {
+      let mut x = 0
+      while x < 480 {
+        let i = (y * 480 + x) * 4
+        let r = px[i].to_int()
+        let gch = px[i + 1].to_int()
+        let b = px[i + 2].to_int()
+        let a = px[i + 3].to_int()
+        let m = if r > gch { if r > b { r } else { b } } else { if gch > b { gch } else { b } }
+        if m > a {
+          bad = bad + 1
+          if m - a > max_over { max_over = m - a }
+        }
+        x = x + 1
+      }
+      y = y + 1
+    }
+    // Sample alpha on the blurred edge of the red block (x=140pt=280px, y=24pt=48px)
+    let edge_a = px[(48 * 480 + 280) * 4 + 3].to_int()
+    if label == "zero_tint" { a_plain = edge_a }
+    if label == "sat_1_3" { a_sat13 = edge_a }
+    // Also verify empty top-right corner is genuinely transparent (not opaque black) for zero-tint configs
+    let empty_a = px[(20 * 480 + 460) * 4 + 3].to_int()
+    if label != "half_white_tint" {
+      debug_assert(empty_a < 32, "premul \{label} empty region must stay transparent (got alpha=\{empty_a})")
+    }
+    debug_assert(bad == 0, "premul \{label} violation: bad_px=\{bad}, max_over=\{max_over}")
+  }
+  debug_assert(a_sat13 > a_plain, "saturation=1.3 must lift alpha on blurred red edge: a_sat13=\{a_sat13}, a_plain=\{a_plain}")
+}
+
+test "film_picture_transparent_progressive_frost_no_seam_opaque_backing" {
+  // Transparent surface with opaque white backing covering the entire band -> every pixel
+  // across the band (including all 4 edges and rounded corner AA pixels) must have alpha == 255.
+  let scene = fn(root : view::View) -> Unit {
+    let _ = root.fill().box(fn(stage : view::View) -> Unit {
+      let _ = stage.fill().ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+      let _ = stage.box(fn(band : view::View) -> Unit {
+        let _ = band
+          .over_at(view::Live::Is((Some(20.0), Some(16.0), None, None)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+          .fades(view::Live::Is((0.0, 0.0, 0.0, 80.0)))
+        let _ = band.box(fn(fill : view::View) -> Unit {
+          let _ = fill
+            .width_share(view::Live::Is(1.0))
+            .height_share(view::Live::Is(1.0))
+            .corners(view::Live::Is(Some((20.0, 20.0, 0.0, 0.0))))
+            .glass(view::Live::Is(Some(paint::Glass::frosted(
+              blur=24.0,
+              tint=0x00000000L,
+              solid=0x00000000L,
+              progressive=true,
+            ))))
+        })
+      })
+    })
+  }
+  let p = film_test_tmp("invar_film_clear_prog_opaque_seam.png")
+  debug_assert(picture(scene, path=p, w=240.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "opaque white backing")
+  let px = decode_png_rgba(p, 480, 240)
+  let mut min_a = 255
+  let mut min_r = 255
+  let mut min_g = 255
+  let mut min_b = 255
+  let mut y = 28
+  while y <= 196 {
+    let mut x = 36
+    while x <= 444 {
+      let i = (y * 480 + x) * 4
+      let r = px[i].to_int()
+      let g = px[i + 1].to_int()
+      let b = px[i + 2].to_int()
+      let a = px[i + 3].to_int()
+      if r < min_r { min_r = r }
+      if g < min_g { min_g = g }
+      if b < min_b { min_b = b }
+      if a < min_a { min_a = a }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  debug_assert(
+    min_a == 255 && min_r >= 254 && min_g >= 254 && min_b >= 254,
+    "progressive band over opaque white backing must stay opaque white everywhere (min_rgba=(\{min_r},\{min_g},\{min_b},\{min_a}))",
+  )
+}
+
 // ---- batch pictures: kept glyph atlas, snapshot PNG writer, pictures written behind ----
 
 /// A card of words (several sizes and weights) on a coloured field, a frosted panel and a liquid pill over it: what a
@@ -1165,9 +1620,13 @@ test "film_snapshot_png_writer_matches_imageio_pixels" {
 
 test "film_picture_written_behind_tells_a_failed_write" {
   let scene = batch_scene("Not written", ui::rgba(214, 92, 60, 255))
-  // a directory that cannot be made: refused at once, before anything is queued
-  let refused = picture(scene, path="/nonexistent_invar_film_dir/out.png", w=320.0, h=200.0, scale=2.0, async_write=true)
+  // a directory that cannot be made, not by root either, as it would be under a file: refused at once, before anything
+  // is queued
+  let file = film_test_tmp("invar_film_not_a_dir")
+  debug_assert(write_file_string(file, "a file"), "the file in the directory's place must be written")
+  let refused = picture(scene, path=file + "/made/out.png", w=320.0, h=200.0, scale=2.0, async_write=true)
   let flushed_refused = flush_pictures()
+  debug_assert(remove_file(file), "the file in the directory's place must still be there, and go")
   debug_assert(!(refused && flushed_refused), "a picture whose directory cannot be made must not be told written")
   // a directory where the PNG is to be: the PNG is written beside it, and putting it in place fails (behind on Apple,
   // at once elsewhere), told by picture or by flush_pictures
@@ -4642,4 +5101,15 @@ test "picture_writes_perf_sidecar_and_picture_bytes_omits_it" {
   let read_back = read_file_bytes(esc_path)
   film_check(read_back is Some(_), "written file must be readable")
   let _ = remove_file(esc_path)
+}
+
+test "film refuses a count its instances do not hold" {
+  let inst = FixedArray::make(64, 0.0f)
+  for n in [2, -1, 67108864] {
+    debug_assert(!film_draw(inst, n, 0.0, 0.0, 0.0), "film_draw refuses \{n}")
+    debug_assert(!draw_offscreen(inst, n, 0.0, 0.0, 0.0), "draw_offscreen refuses \{n}")
+    let path = film_test_tmp("count_refused.png")
+    debug_assert(!save_snapshot_inst(inst, n, 0.0, 0.0, 0.0, path), "save_snapshot_inst refuses \{n}")
+    debug_assert(read_file_bytes(path) is Option::None, "nothing written")
+  }
 }

@@ -1196,6 +1196,8 @@
   const OUTSIDE_GPU_RESET = 22; // Offscreen GPU surfaces/contexts reset (e.g. WebGL contextRestored).
   const OUTSIDE_PDF = 23; // Async PDF document open settled (id = doc, state = 1 ready / -1 failed).
   const OUTSIDE_LAYER_READ = 26; // Async GPU layer RGBA readback settled (id = reqId, state = byteLength or -1).
+  const OUTSIDE_LAYER_LOST = 27; // A layer write accepted before failed after all (id = the layer).
+  const OUTSIDE_GPU3D_FAILED = 30; // 3D buffers or textures accepted before failed after all: H.gpu3dTakeFailures.
   const OUTSIDE_MIDI = 25; // MIDI messages queued, inputs plugged in/out or MIDI state changed, id = state, state = inputs seq.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
@@ -1780,8 +1782,9 @@ ${makeVSBody('', '')}`;
     return mb_bare_ink_for(rgb, r.x);
   }
 `;
-  // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink once on the
-  // two provoking vertices (vid == 2 || vid == 5 in WebGL2 / GLES3) instead of per-fragment.
+  // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink at the first
+  // and last vertex of each triangle instead of per-fragment: a flat varying is the last one's in WebGL2 / GLES3, the
+  // first one's on ANGLE over a Vulkan without VK_EXT_provoking_vertex.
   const VS_AD_DECLS = `
   uniform highp sampler2D u_bd;
   uniform vec4 u_map;
@@ -1963,7 +1966,7 @@ ${makeVSBody('', '')}`;
     return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
   }`;
   const VS_AD_BODY = `
-    if (vid == 2 || vid == 5) {
+    if (vid % 3 != 1) {
       if (kind == 7) {
         // inked by how light what is under its glass is, looked at round the glass's middle and locally
         // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
@@ -3921,6 +3924,48 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,
       // the foot and right less), 0.5 wide
       bool prog_glass = (v_pad.z < -0.5);
+      if (prog_glass && u_through > 0.5) {
+        vec4 b4 = backdrop4(p);
+        vec3 g3 = b4.rgb;
+        float ga = b4.a;
+        float f_clamped = clamp(fade_r, 0.0, 1.0);
+        float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+        float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+        float m_soft = 0.52 * s3 + 0.48 * s5;
+        float soft_w = pow(max(m_soft, 0.0), 0.92);
+        float ps = soft_w;
+        float sat = mix(1.0, v_p.z, ps);
+        g3 = max(mix(vec3(luma(g3)), g3, sat), vec3(0.0));
+        ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);
+        float ta = col.a * soft_w;
+        g3 = g3 * (1.0 - ta) + col.rgb * ta;
+        ga = ga * (1.0 - ta) + ta;
+        if (v_c2.x + v_c2.y + v_c2.z > 0.0) {
+          float edge = clamp(0.5 + (d + 0.5) * u_scale, 0.0, 1.0);
+          float lit = clamp(0.5 + (tail_05 ? sd_bubble_shape(p - 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p - 0.5, v_rect, v_rr), p - 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);
+          float back = clamp(0.5 + (tail_05 ? sd_bubble_shape(p + 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p + 0.5, v_rect, v_rr), p + 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);
+          vec4 w4 = vec4(g3, ga);
+          w4 = mix(w4, vec4(1.0), v_c2.x * edge);
+          w4 = mix(w4, vec4(1.0), v_c2.y * lit);
+          w4 = mix(w4, vec4(1.0), v_c2.z * back);
+          g3 = w4.rgb;
+          ga = w4.a;
+        }
+        float dn = mb_dither(p * u_scale) * ps / 255.0;
+        if (ga > 0.0 && ga < 1.0) ga = clamp(ga + dn, 0.0, 1.0);
+        g3 = clamp(g3 + dn, vec3(0.0), vec3(ga));
+        float edge_a = smoothstep(0.0, 0.04, fade_r);
+        float visA = a * v_c2.w * edge_a;
+        if (u_through > 1.5) {
+          float outA = clamp(visA * ga, 0.0, 1.0) * cover;
+          float covA = clamp(visA, 0.0, 1.0) * cover;
+          float eraseK = (1.0 - outA > 1e-4 && cover > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) / cover : 0.0;
+          o = vec4(0.0, 0.0, 0.0, eraseK);
+          return;
+        }
+        o = vec4(g3, ga) * visA;
+        return;
+      }
       vec3 g3 = backdrop(p);
       // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
       // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
@@ -6175,6 +6220,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
     // (as many layers as the context's arrays take, asked once before any shader compile queues behind it)
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
+    // (what draws it likewise: asked after the first draws, it waits for the GPU process to make all their pipelines.
+    // A context given back may be another GPU's)
+    glNames.delete(gl);
+    try {
+      const name = askRendererName();
+      if (name) glNames.set(gl, name);
+    } catch (e) { /* asked as it is wanted, webglRenderInfo */ }
     cv = null;
     cv2 = null;
     cvOk = false;
@@ -7134,6 +7186,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       glassFree();
     }
     glassDrawn = false;
+    // Reclaim spare opposite-orientation layer targets after ORIENT_FLIP_IDLE presented main-window frames without reuse.
+    if (winActive === 0 && glFlipLayers.size > 0 && gl && !(gl.isContextLost && gl.isContextLost())) {
+      for (const L of glFlipLayers) {
+        if (!L.flip || glassFrameSeq - L.flip.lastFrame >= ORIENT_FLIP_IDLE) {
+          glLayerDropFlip(L);
+        }
+      }
+    }
   }
   // every open window's glass and partial-redraw canvas given back (the page hidden), the one in place as it was after
   function trimRender() {
@@ -7342,9 +7402,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     return { w, h, px: out };
   }
-  function webglRenderInfo() {
+  // What draws each window's context, by its own words: asked once, as the context is made (setupGL).
+  const glNames = new WeakMap();
+  function askRendererName() {
     const x = gl.getExtension('WEBGL_debug_renderer_info');
     return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }
+  function webglRenderInfo() {
+    return (!webglIsLost() && glNames.get(gl)) || askRendererName();
   }
   function webglDrive(kind) {
     if (kind === 11) return contextAnew;
@@ -7712,8 +7777,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (vy1 <= vy0) { vy0 = 0; vy1 = h; }
       visX = vx0; visY = vy0; visW = vx1 - vx0; visH = vy1 - vy0;
     }
-    let through = kind === 6 && clearBg;
-    if (kind === 6) {
+    let through = (kind === 6 || isProgressive) && clearBg;
+    // (a progressive frost too: a view's hole is nothing in the canvas, and frosted opaque it is a black band)
+    if (kind === 6 || isProgressive) {
       const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
       // (the holes before it: frameIndex's)
       for (let q = 0; q < ix.holesN; q++) {
@@ -7883,6 +7949,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function grabBlurred(m) {
     const dualCut = m.k > 0 ? 0.55 : 0.3;
+    if (m.useRgba8Py) return blPy[4];
     if (m.progressive || (m.contained && m.k === 0)) return lv[4];
     if (m.dualScale && m.sg <= dualCut) return lvScratch(m.k);
     return lv[m.k];
@@ -7936,13 +8003,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const w = m.w, h = m.h, k = m.k, contained = m.contained;
     const fusedOn = H.env('INVAR_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
     const directCv = !!(target && cv && target === cv.fb && cv.t && k >= 1 && !m.progressive && !contained);
-    ensureLevels(w, h);
+    const useRgba8Py = !!(m.progressive && m.through && !(blPy && target === blPy[0].fb));
+    m.useRgba8Py = useRgba8Py;
+    if (useRgba8Py) {
+      ensureBlurPy(w, h);
+      blPyCache = null;
+    } else {
+      ensureLevels(w, h);
+    }
+    const py = useRgba8Py ? blPy : lv;
+    const pyScratch = useRgba8Py ? blPyScratch : lvScratch;
     gl.disable(gl.BLEND);
     // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
     gl.disable(gl.SCISSOR_TEST);
     if (!directCv) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, py[0].fb);
       if (!isWebKitBrowser() && typeof gl.invalidateFramebuffer === 'function') {
         gl.invalidateFramebuffer(gl.DRAW_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
       }
@@ -7994,10 +8070,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (m.progressive) {
       if (contained) {
         // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back
-        // in lv[0], which the levels and mode 4 read; lv[4] the levels' scratch after)
-        if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, lv[4].fb);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+        // in py[0], which the levels and mode 4 read; py[4] the levels' scratch after)
+        if (!postPass(py[0], w, h, py[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, py[4].fb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, py[0].fb);
         gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       }
       let prevVar = 0;
@@ -8008,16 +8084,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const sgJ = Math.sqrt(needVar) / (1 << j);
         const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
         const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
-        const sj = lvScratch(j);
+        const sj = pyScratch(j);
         if (onePass) {
-          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], sj, lw[j], lh[j], 1, 0, 0, 0)) return;
+          if (!postPass(py[j - 1], lw[j - 1], lh[j - 1], sj, lw[j], lh[j], 1, 0, 0, 0)) return;
           blur2dLooks(sgJ, !small, blurParams);
-          if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
+          if (!postPass(sj, lw[j], lh[j], py[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
         } else {
-          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
+          if (!postPass(py[j - 1], lw[j - 1], lh[j - 1], py[j], lw[j], lh[j], 1, 0, 0, 0)) return;
           if (sgJ > 0.3) {
-            if (!postPass(lv[j], lw[j], lh[j], sj, lw[j], lh[j], 2, sgJ, 1, 0)) return;
-            if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
+            if (!postPass(py[j], lw[j], lh[j], sj, lw[j], lh[j], 2, sgJ, 1, 0)) return;
+            if (!postPass(sj, lw[j], lh[j], py[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
           }
         }
         prevVar = Math.max(haveVar, targetPx * targetPx);
@@ -8030,18 +8106,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
       prog[12] = m.sp; prog[13] = k;
       for (let j = 0; j < 4; j++) {
-        const dj = 1 << j, tw = lv[j].w, th = lv[j].h;
+        const dj = 1 << j, tw = py[j].w, th = py[j].h;
         prog[16 + j * 4 + 0] = 1 / (dj * tw);
         prog[16 + j * 4 + 1] = 1 / (dj * th);
         prog[16 + j * 4 + 2] = (lw[j] - 0.5) / tw;
         prog[16 + j * 4 + 3] = (lh[j] - 0.5) / th;
       }
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, py[1].t);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, py[2].t);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, py[3].t);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(m.visX, m.visY, m.visW, m.visH);
-      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0, false, prog);
+      postPass(py[0], w, h, py[4], w, h, 4, 0, 0, 0, false, prog);
       gl.disable(gl.SCISSOR_TEST);
       unbindPostExtra();
       return;
@@ -9379,6 +9455,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const GPU3D_CAP_DEPTH_SAMPLE = 16;
   const GPU3D_CAP_DEPTH_RESOLVE_4X = 32;
   const GPU3D_CAP_BGRA8_TARGETS = 64;
+  const GPU3D_PASS_WAITS = -1;  // a pass's answer: nothing against it but a pipeline still compiled
   const GPU3D_TARGET_FLOAT16 = 1;
   const GPU3D_TARGET_DEPTH = 2;
   const GPU3D_TARGET_MSAA_4X = 4;
@@ -9448,6 +9525,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
           if (L) {
             glGpu3dDestroyAttachments(L);
+            glLayerDropFlip(L);
             if (L.fb) gl.deleteFramebuffer(L.fb);
             if (L.tex) gl.deleteTexture(L.tex);
           }
@@ -9543,6 +9621,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         wgpuState.backend.gpu3dDestroyLayer(L);
       }
       glGpu3dDestroyAttachments(L);
+      glLayerDropFlip(L);
       if (L.wgpuTex) {
         destroyWgpuTex(L.wgpuTex);
       }
@@ -9704,6 +9783,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else {
         if (L) {
           glGpu3dDestroyAttachments(L);
+          glLayerDropFlip(L);
           if (rebind === L.tex) rebind = null;
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
@@ -9987,6 +10067,7 @@ void main() {
       const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
         glGpu3dDestroyAttachments(L);
+        glLayerDropFlip(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10240,6 +10321,7 @@ void main() {
       fresh = true;
       if (L) {
         glGpu3dDestroyAttachments(L);
+        glLayerDropFlip(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10787,6 +10869,10 @@ void main() {
 
   let glGpu3dCtx = null;
   let glGpu3dMaxSamples = 0;
+  let glGpu3dMaxTexSize = 0;
+  let glGpu3dMaxUboBindings = 0;
+  let glGpu3dMaxTexUnits = 0;
+  let glGpu3dMaxVertexAttribs = 0;
   let glGpu3dF16Msaa = null;
   let glGpu3dDepthResolve4x = null;
   let glGpu3dDepthFmt = null;
@@ -10794,15 +10880,28 @@ void main() {
   const glGpu3dBuffers = new Map();
   const glGpu3dSamplers = new Map();
   const glGpu3dPipelines = new Map();
+  const glGpu3dJobs = [];  // batches still compiled, the oldest first
   const glGpu3dTextures = new Map();
 
+  function glGpu3dDebug() {
+    return H.env('INVAR_GPU3D_DEBUG') === '1';
+  }
+
+  const ORIENT_FLIP_IDLE = 60;
+  const glFlipLayers = new Set();
+
   function glGpu3dResetStateOnly() {
+    glGpu3dJobs.length = 0;
     glGpu3dBuffers.clear();
     glGpu3dSamplers.clear();
     glGpu3dPipelines.clear();
     glGpu3dTextures.clear();
     glGpu3dCtx = null;
     glGpu3dMaxSamples = 0;
+    glGpu3dMaxTexSize = 0;
+    glGpu3dMaxUboBindings = 0;
+    glGpu3dMaxTexUnits = 0;
+    glGpu3dMaxVertexAttribs = 0;
     glGpu3dF16Msaa = null;
     glGpu3dDepthResolve4x = null;
     glGpu3dDepthFmt = null;
@@ -10824,15 +10923,30 @@ void main() {
     }
   }
 
+  function glLayerDropFlip(L) {
+    glFlipLayers.delete(L);
+    if (!L || !L.flip) return;
+    const f = L.flip;
+    L.flip = null;
+    if (gl && !(gl.isContextLost && gl.isContextLost())) {
+      if (f.fb) gl.deleteFramebuffer(f.fb);
+      if (f.tex) gl.deleteTexture(f.tex);
+    }
+  }
+
   function glGpu3dReset() {
     const live = gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost());
     for (const L of layers.values()) {
       glGpu3dDestroyAttachments(L);
+      glLayerDropFlip(L);
     }
     if (live) {
       for (const b of glGpu3dBuffers.values()) { if (b.buf) gl.deleteBuffer(b.buf); }
       for (const s of glGpu3dSamplers.values()) { if (s.samp) gl.deleteSampler(s.samp); }
-      for (const p of glGpu3dPipelines.values()) { if (p.prog) gl.deleteProgram(p.prog); }
+      for (const p of glGpu3dPipelines.values()) {
+        glGpu3dFree(p);
+        if (p.was) glGpu3dFree(p.was);
+      }
       for (const tx of glGpu3dTextures.values()) { if (tx.tex) gl.deleteTexture(tx.tex); }
       if (glGpu3dVao) gl.deleteVertexArray(glGpu3dVao);
     }
@@ -10848,6 +10962,10 @@ void main() {
       glGpu3dResetStateOnly();
       glGpu3dCtx = gl;
       glGpu3dMaxSamples = gl.getParameter(gl.MAX_SAMPLES) | 0;
+      glGpu3dMaxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+      glGpu3dMaxUboBindings = gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS) | 0;
+      glGpu3dMaxTexUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) | 0;
+      glGpu3dMaxVertexAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) | 0;
       if (shaderF16Ok === null) {
         shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
       }
@@ -10960,10 +11078,54 @@ void main() {
       : gl.ARRAY_BUFFER;
   }
 
+  function glGpu3dIndexSize(usage) {
+    return usage === 1 ? 2 : usage === 2 ? 4 : 0;
+  }
+
+  function glGpu3dToU8(data) {
+    if (data instanceof Uint8Array) return data;
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    return new Uint8Array(data);
+  }
+
+  function glGpu3dMaxIndexOf(u8, isz, first, count) {
+    let m = -1;
+    const end = first + count;
+    if (isz === 2) {
+      for (let i = first; i < end; i++) {
+        const o = i * 2;
+        const v = u8[o] | (u8[o + 1] << 8);
+        if (v !== 0xffff && v > m) m = v;
+      }
+    } else {
+      for (let i = first; i < end; i++) {
+        const o = i * 4;
+        const v = (u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16) | (u8[o + 3] << 24)) >>> 0;
+        if (v !== 0xffffffff && v > m) m = v;
+      }
+    }
+    return m;
+  }
+
+  function glGpu3dCachedSliceMax(b, isz, first, count) {
+    const cache = b.sliceMaxCache;
+    if (!cache) return glGpu3dMaxIndexOf(b.shadow, isz, first, count);
+    const key = first + ':' + count;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit.max;
+    const max = glGpu3dMaxIndexOf(b.shadow, isz, first, count);
+    if (cache.size >= 256) cache.clear();
+    cache.set(key, { first, end: first + count, max });
+    return max;
+  }
+
   function glGpu3dBufferCreate(id, usage, data) {
     if (!glGpu3dEnsureCtx() || id <= 0 || usage < 0 || usage > 3 || !data || data.byteLength <= 0) return 0;
     if (data.byteLength > GPU3D_MAX_BATCH_BYTES) return 0;
+    const isz = glGpu3dIndexSize(usage);
     const target = glGpu3dBufTarget(usage);
+    const shadow = isz ? glGpu3dToU8(data).slice() : null;
+    const uploadData = shadow || data;
     const prev = gl.getParameter(target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
     const buf = gl.createBuffer();
     if (!buf) return 0;
@@ -10971,7 +11133,7 @@ void main() {
     try {
       glDrainError(gl);
       gl.bindBuffer(target, buf);
-      gl.bufferData(target, data, gl.DYNAMIC_DRAW);
+      gl.bufferData(target, uploadData, gl.DYNAMIC_DRAW);
       if (gl.getError() !== gl.NO_ERROR) ok = false;
     } catch {
       ok = false;
@@ -10981,7 +11143,15 @@ void main() {
     if (!ok) { gl.deleteBuffer(buf); return 0; }
     const old = glGpu3dBuffers.get(id);
     if (old && old.buf) gl.deleteBuffer(old.buf);
-    glGpu3dBuffers.set(id, { buf, usage, target, byteLen: data.byteLength });
+    glGpu3dBuffers.set(id, {
+      buf,
+      usage,
+      target,
+      byteLen: uploadData.byteLength,
+      shadow,
+      maxIndex: isz ? glGpu3dMaxIndexOf(shadow, isz, 0, Math.floor(shadow.byteLength / isz)) : 0,
+      sliceMaxCache: isz ? new Map() : null,
+    });
     return 1;
   }
 
@@ -10989,16 +11159,57 @@ void main() {
     if (!glGpu3dEnsureCtx() || id <= 0 || offset < 0 || !data || data.byteLength <= 0) return 0;
     const b = glGpu3dBuffers.get(id);
     if (!b || !b.buf || offset > b.byteLen || data.byteLength > b.byteLen - offset) return 0;
-    const prev = gl.getParameter(b.target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : b.target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
+    const isz = glGpu3dIndexSize(b.usage);
+    const patch = isz ? glGpu3dToU8(data).slice() : null;
+    const uploadData = patch || data;
+    const dbg = glGpu3dDebug();
     try {
-      glDrainError(gl);
+      if (dbg) glDrainError(gl);
+      if (b.target === gl.ELEMENT_ARRAY_BUFFER) gl.bindVertexArray(null);
       gl.bindBuffer(b.target, b.buf);
-      gl.bufferSubData(b.target, offset, data);
-      return gl.getError() === gl.NO_ERROR ? 1 : 0;
+      gl.bufferSubData(b.target, offset, uploadData);
+      if (dbg) {
+        const err = gl.getError();
+        if (err !== gl.NO_ERROR) {
+          H.log('invar webgl2 gpu3d GL error at bufferUpdate: 0x' + err.toString(16));
+          while (gl.getError() !== gl.NO_ERROR) {}
+          return 0;
+        }
+      }
+      if (isz) {
+        const nIdx = Math.floor(b.byteLen / isz);
+        if (offset === 0 && patch.byteLength === b.byteLen) {
+          b.shadow.set(patch, 0);
+          b.maxIndex = glGpu3dMaxIndexOf(b.shadow, isz, 0, nIdx);
+          if (b.sliceMaxCache) b.sliceMaxCache.clear();
+        } else {
+          const loIdx = Math.floor(offset / isz);
+          const hiIdx = Math.min(nIdx, Math.ceil((offset + patch.byteLength) / isz));
+          if (hiIdx > loIdx) {
+            const prevMax = b.maxIndex;
+            const oldSliceMax = glGpu3dMaxIndexOf(b.shadow, isz, loIdx, hiIdx - loIdx);
+            b.shadow.set(patch, offset);
+            const newSliceMax = glGpu3dMaxIndexOf(b.shadow, isz, loIdx, hiIdx - loIdx);
+            if (newSliceMax >= prevMax) {
+              b.maxIndex = newSliceMax;
+            } else if (oldSliceMax === prevMax) {
+              b.maxIndex = glGpu3dMaxIndexOf(b.shadow, isz, 0, nIdx);
+            }
+            if (b.sliceMaxCache && b.sliceMaxCache.size > 0) {
+              for (const [k, entry] of b.sliceMaxCache) {
+                if (entry.first < hiIdx && loIdx < entry.end) b.sliceMaxCache.delete(k);
+              }
+            }
+          } else {
+            b.shadow.set(patch, offset);
+          }
+        }
+      }
+      return 1;
     } catch {
       return 0;
     } finally {
-      gl.bindBuffer(b.target, prev);
+      gl.bindBuffer(b.target, null);
     }
   }
 
@@ -11260,7 +11471,8 @@ void main() {
     );
   }
 
-  function glGpu3dCompilePipeline(desc) {
+  // What can be said against a pipeline without its compile, or a new one: `prog` null until it is asked for.
+  function glGpu3dNewPipeline(desc) {
     if (!desc.glslVs || !desc.glslFs) return null;
     if (desc.colorFormat === 3 && !shaderF16Ok) return null;
     if (desc.sampleCount === 4 && glGpu3dMaxSamples < 4) return null;
@@ -11269,94 +11481,346 @@ void main() {
     if (!vsSrc) return null;
     const fsSrc = glGpu3dWrapFragment(desc.glslFs);
     if (!fsSrc) return null;
-    const vs = gl.createShader(gl.VERTEX_SHADER);
-    gl.shaderSource(vs, vsSrc);
-    gl.compileShader(vs);
-    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
-      console.error('invar gpu3d GLSL VS compile failed:', gl.getShaderInfoLog(vs));
-      gl.deleteShader(vs);
-      return null;
-    }
-    const fs = gl.createShader(gl.FRAGMENT_SHADER);
-    gl.shaderSource(fs, fsSrc);
-    gl.compileShader(fs);
-    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
-      console.error('invar gpu3d GLSL FS compile failed:', gl.getShaderInfoLog(fs));
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      return null;
-    }
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
+    return { prog: null, desc, job: null, was: null, src: [vsSrc, fsSrc], shaders: null, fence: null, since: 0, step: GL3_ASK };
+  }
+
+  // Has the driver compile and link it, and asks nothing: any answer before the end would wait for it.
+  function glGpu3dAsk(p) {
+    p.shaders = [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].map((kind, i) => {
+      const sh = gl.createShader(kind);
+      gl.shaderSource(sh, p.src[i]);
+      gl.compileShader(sh);
+      return sh;
+    });
+    p.src = null;
+    p.prog = gl.createProgram();
+    for (const sh of p.shaders) gl.attachShader(p.prog, sh);
+    gl.linkProgram(p.prog);
+  }
+
+  function glGpu3dFree(p) {
+    if (p.shaders) for (const sh of p.shaders) gl.deleteShader(sh);
+    if (p.prog) gl.deleteProgram(p.prog);
+    if (p.fence) releaseFence(p.fence, true);
+    p.shaders = p.prog = p.fence = null;
+    p.step = GL3_DONE;
+  }
+
+  // Takes what the driver made of it. false: it could not, and the console says why.
+  function glGpu3dTake(p) {
+    const { prog, desc, shaders } = p;
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.error('invar gpu3d GLSL link failed:', gl.getProgramInfoLog(prog));
-      gl.deleteProgram(prog);
-      return null;
+      const at = shaders.findIndex((sh) => !gl.getShaderParameter(sh, gl.COMPILE_STATUS));
+      if (at >= 0) console.error('invar gpu3d GLSL ' + (at ? 'FS' : 'VS') + ' compile failed:', gl.getShaderInfoLog(shaders[at]));
+      else console.error('invar gpu3d GLSL link failed:', gl.getProgramInfoLog(prog));
+      glGpu3dFree(p);
+      return false;
     }
+    for (const sh of shaders) gl.deleteShader(sh);
+    p.shaders = null;
     for (let i = 0; i < desc.uniformBlocks.length; i++) {
       const ub = desc.uniformBlocks[i];
       if (!ub.name) continue;
       const idx = gl.getUniformBlockIndex(prog, ub.name);
       if (idx !== gl.INVALID_INDEX) gl.uniformBlockBinding(prog, idx, ub.slot);
     }
-    const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
-    gl.useProgram(prog);
+    useGl(prog);
     for (let i = 0; i < desc.textureBindings.length; i++) {
       const tb = desc.textureBindings[i];
       if (!tb.name) continue;
       const loc = gl.getUniformLocation(prog, tb.name);
       if (loc) gl.uniform1i(loc, tb.texSlot);
     }
-    gl.useProgram(prevProg);
     progNow = null;
     progGen++;
-    return { prog, desc };
+    glGpu3dInitPipeMeta(p);
+    return true;
+  }
+
+  function glGpu3dAttribSlots(type) {
+    switch (type) {
+      case gl.FLOAT_MAT2:
+      case gl.FLOAT_MAT2x3:
+      case gl.FLOAT_MAT2x4:
+        return 2;
+      case gl.FLOAT_MAT3:
+      case gl.FLOAT_MAT3x2:
+      case gl.FLOAT_MAT3x4:
+        return 3;
+      case gl.FLOAT_MAT4:
+      case gl.FLOAT_MAT4x2:
+      case gl.FLOAT_MAT4x3:
+        return 4;
+      default:
+        return 1;
+    }
+  }
+
+  function glGpu3dInitPipeMeta(p) {
+    const desc = p.desc;
+    const uboMinSizes = new Map();
+    const nBlocks = gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORM_BLOCKS) | 0;
+    for (let i = 0; i < nBlocks; i++) {
+      const binding = gl.getActiveUniformBlockParameter(p.prog, i, gl.UNIFORM_BLOCK_BINDING) | 0;
+      const sz = gl.getActiveUniformBlockParameter(p.prog, i, gl.UNIFORM_BLOCK_DATA_SIZE) | 0;
+      const prev = uboMinSizes.get(binding);
+      if (prev === undefined || sz > prev) uboMinSizes.set(binding, sz > 0 ? sz : 0);
+    }
+    const activeAttrLocs = new Set();
+    const nAttrs = gl.getProgramParameter(p.prog, gl.ACTIVE_ATTRIBUTES) | 0;
+    for (let i = 0; i < nAttrs; i++) {
+      const info = gl.getActiveAttrib(p.prog, i);
+      if (!info || !info.name || info.name.startsWith('gl_')) continue;
+      const loc = gl.getAttribLocation(p.prog, info.name);
+      if (loc < 0) continue;
+      const count = (info.size > 0 ? info.size : 1) * glGpu3dAttribSlots(info.type);
+      for (let k = 0; k < count; k++) activeAttrLocs.add(loc + k);
+    }
+    const streamChecks = [];
+    for (let s = 0; s < desc.streams.length; s++) {
+      const st = desc.streams[s];
+      let activeMaxEnd = 0;
+      for (let a = 0; a < st.attrs.length; a++) {
+        const at = st.attrs[a];
+        if (!activeAttrLocs.has(at.location)) continue;
+        const end = at.offset + GPU3D_ATTR_SIZES[at.format];
+        if (end > activeMaxEnd) activeMaxEnd = end;
+      }
+      streamChecks.push({ stride: st.stride, stepMode: st.stepMode, activeMaxEnd });
+    }
+    p.samplers = [];
+    // (with a sampler of a kind the host has no texture for, no draw is right: its first says so)
+    p.warms = !/\b([iu]sampler|sampler(?!2D\b|2DShadow\b))/.test(desc.glslVs + desc.glslFs);
+    const nUniforms = desc.textureBindings.length ? gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORMS) | 0 : 0;
+    for (let i = 0; i < nUniforms; i++) {
+      const { name, type } = gl.getActiveUniform(p.prog, i);
+      const tb = desc.textureBindings.find((t) => t.name === name);
+      if (tb) p.samplers.push({ texSlot: tb.texSlot, shadow: type === gl.SAMPLER_2D_SHADOW });
+    }
+    p.uboMinSizes = uboMinSizes;
+    p.streamChecks = streamChecks;
+    p.drawSigs = new Set();
+    p.loggedSigFails = new Set();
+  }
+
+  // ---- Pipelines compiled aside ----
+  // Each takes these steps, a frame apart at least where one has to wait for the driver. A batch is ready, or fails, as
+  // a whole.
+  const GL3_ASK = 0;   // to be compiled and linked
+  const GL3_TAKE = 1;  // the driver compiles it: with KHR_parallel_shader_compile it says when it is through, else a fence does
+  const GL3_DRAWN = 2; // drawn with once, out of sight: many drivers finish a program only then. A fence says when
+  const GL3_DONE = 3;
+  const GL3_STEP_MS = 4;  // of a frame, beside what one pipeline takes
+  const GL3_FRAME_MS = 100;  // the next step comes without a frame after this: a busy GPU holds frames back, a hidden page has none
+  let glGpu3dStepNext = null;
+
+  // (a shot's frames are drawn with what is there: the call that asks compiles)
+  const glGpu3dAside = () => shotAt < 0 && !globalThis.__mbrender && hasFenceSync();
+
+  function glGpu3dPipelinesStart(ids, descs) {
+    for (const id of ids) if (glGpu3dPipelineStatus(id | 0) === 0) return 0;  // (still compiled: not replaced meanwhile)
+    const pipes = [];
+    for (const desc of descs) {
+      const p = glGpu3dNewPipeline(desc);
+      if (!p) return 0;
+      pipes.push(p);
+    }
+    const aside = glGpu3dAside();
+    if (!aside) {
+      for (let i = 0; i < pipes.length; i++) {
+        glGpu3dAsk(pipes[i]);
+        if (glGpu3dTake(pipes[i])) continue;
+        for (let j = 0; j < i; j++) glGpu3dFree(pipes[j]);
+        return 0;
+      }
+    }
+    const job = { ids: Array.from(ids, (id) => id | 0), pipes };
+    for (let i = 0; i < pipes.length; i++) {
+      pipes[i].job = job;
+      pipes[i].was = glGpu3dPipelines.get(job.ids[i]) || null;
+      glGpu3dPipelines.set(job.ids[i], pipes[i]);
+    }
+    if (aside) {
+      glGpu3dJobs.push(job);
+      if (!glGpu3dStepNext) glGpu3dStep();  // (else in the next frame: this one has had its step)
+    } else {
+      glGpu3dEnd(job, false);
+    }
+    return 1;
+  }
+
+  // A batch is over: what each of its pipelines replaced goes, or is there again where the batch failed.
+  function glGpu3dEnd(job, failed) {
+    job.pipes.forEach((p, i) => {
+      const { was } = p;
+      p.job = p.was = null;
+      if (!failed) {
+        if (was) glGpu3dFree(was);
+        return;
+      }
+      glGpu3dFree(p);
+      if (glGpu3dPipelines.get(job.ids[i]) !== p) return;
+      if (was) glGpu3dPipelines.set(job.ids[i], was);
+      else glGpu3dPipelines.delete(job.ids[i]);
+    });
+  }
+
+  // Moves the batches on, once a frame until none is left: one pipeline at least, more within GL3_STEP_MS. What the driver
+  // made is asked for only with nothing under way that the answer would wait behind: no draw ahead (one at a time, all
+  // batches together), and no compile either where the driver does not say when each is through (one asked for a frame,
+  // one batch after the other).
+  function glGpu3dStep() {
+    if (!glGpu3dJobs.length) return;
+    if (!glGpu3dEnsureCtx()) return;
+    const t0 = performance.now();
+    const parallel = hasParallelExt();
+    let moved = false, asked = false, over = false;
+    const room = () => !moved || performance.now() - t0 < GL3_STEP_MS;
+    const jobs = parallel ? glGpu3dJobs.slice() : glGpu3dJobs.slice(0, 1);
+    // (what the driver never says is not waited for without end: asked for all the same, which waits as long as it takes)
+    const late = (p) => t0 - p.since > SHADER_WAIT_MAX_MS;
+    const among = (step) => jobs.some((job) => job.pipes.some((p) => p.step === step && (step === GL3_ASK || !fenceReady(p.fence) && !late(p))));
+    let busy = among(GL3_DRAWN) || !parallel && (among(GL3_ASK) || among(GL3_TAKE));
+    for (const job of jobs) {
+      let left = 0, failed = false;
+      for (const p of job.pipes) {
+        if (p.step === GL3_ASK && room() && (parallel || !asked)) {
+          glGpu3dAsk(p);
+          if (!parallel) p.fence = issueFence();
+          p.since = t0;
+          p.step = GL3_TAKE;
+          moved = asked = true;
+        } else if (p.step === GL3_TAKE && !busy && room() &&
+                   (!parallel || gl.getProgramParameter(p.prog, extParallel.COMPLETION_STATUS_KHR) || late(p))) {
+          if (p.fence) releaseFence(p.fence, true);
+          p.fence = null;
+          moved = true;
+          if (!glGpu3dTake(p)) {
+            failed = true;
+            break;
+          }
+          busy = true;
+          if (p.warms) glGpu3dWarm(p);
+          p.fence = issueFence();
+          p.since = t0;
+          p.step = GL3_DRAWN;
+        } else if (p.step === GL3_DRAWN && (fenceReady(p.fence) || late(p))) {
+          releaseFence(p.fence, true);
+          p.fence = null;
+          p.step = GL3_DONE;
+        }
+        if (p.step !== GL3_DONE) left++;
+      }
+      if (left && !failed) continue;
+      glGpu3dJobs.splice(glGpu3dJobs.indexOf(job), 1);
+      glGpu3dEnd(job, failed);
+      over = true;
+    }
+    if (over) H.requestFrame();
+    if (glGpu3dJobs.length && !glGpu3dStepNext) {
+      const go = () => {
+        cancelAnimationFrame(next.raf);
+        clearTimeout(next.timer);
+        glGpu3dStepNext = null;
+        inWin(0, glGpu3dStep);
+      };
+      const next = glGpu3dStepNext = { raf: requestAnimationFrame(go), timer: setTimeout(go, GL3_FRAME_MS) };
+    }
+  }
+
+  // Draws one degenerate primitive with it into a target of its kind, from zeros. What goes wrong is only said.
+  function glGpu3dWarm(p) {
+    const pd = p.desc;
+    const slots = new Set(p.uboMinSizes.keys());
+    const units = new Set([0]);
+    const made = { fb: null, rbs: [], bufs: [], texs: [], samps: [] };
+    const zeros = (target, n) => {
+      const b = gl.createBuffer();
+      made.bufs.push(b);
+      gl.bindBuffer(target, b);
+      gl.bufferData(target, n, gl.STATIC_DRAW);
+      return b;
+    };
+    const attach = (at, fmt) => {
+      const rb = gl.createRenderbuffer();
+      made.rbs.push(rb);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      if (pd.sampleCount === 4) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, fmt, 1, 1);
+      else gl.renderbufferStorage(gl.RENDERBUFFER, fmt, 1, 1);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
+    };
+    try {
+      if (!glGpu3dVao) glGpu3dVao = gl.createVertexArray();
+      gl.bindVertexArray(null);
+      made.fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, made.fb);
+      attach(gl.COLOR_ATTACHMENT0, pd.colorFormat === 3 ? gl.RGBA16F : gl.RGBA8);
+      if (pd.hasDepth) attach(gl.DEPTH_ATTACHMENT, glGpu3dDepthFmt);
+      gl.viewport(0, 0, 1, 1);
+      gl.disable(gl.SCISSOR_TEST);
+      useGl(p.prog);
+      gl.bindVertexArray(glGpu3dVao);
+      glGpu3dPipeState(pd, pd.hasDepth);
+      glGpu3dStreams(pd, pd.streams.map((st) => ({ buf: zeros(gl.ARRAY_BUFFER, Math.max(4, st.stride * 3)) })));
+      if (slots.size) {
+        const ub = zeros(gl.UNIFORM_BUFFER, Math.max(16, ...p.uboMinSizes.values()));
+        for (const slot of slots) gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, ub);
+      }
+      for (const { texSlot, shadow } of p.samplers) {
+        units.add(texSlot);
+        gl.activeTexture(gl.TEXTURE0 + texSlot);
+        gl.bindSampler(texSlot, null);
+        if (!shadow) {
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
+          continue;
+        }
+        const tex = glGpu3dMakeDepthTex(1, 1);
+        made.texs.push(tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      }
+      gl.drawArraysInstanced(glGpu3dTopology(pd), 0, 3, 1);
+    } catch (err) {
+      H.log('invar webgl2 gpu3d first draw ahead: ' + err);
+    } finally {
+      glGpu3dBaseline(slots, units);
+      progNow = null;
+      progGen++;
+      gl.deleteFramebuffer(made.fb);
+      for (const rb of made.rbs) gl.deleteRenderbuffer(rb);
+      for (const b of made.bufs) gl.deleteBuffer(b);
+      for (const t of made.texs) gl.deleteTexture(t);
+    }
   }
 
   function glGpu3dPipelineCreate(id, bytes) {
     if (!glGpu3dEnsureCtx() || id <= 0) return 0;
     const desc = parseGpu3dPipelineDesc(bytes);
-    if (!desc) return 0;
-    const p = glGpu3dCompilePipeline(desc);
-    if (!p) return 0;
-    const old = glGpu3dPipelines.get(id);
-    if (old && old.prog) gl.deleteProgram(old.prog);
-    glGpu3dPipelines.set(id, p);
-    return 1;
+    return desc ? glGpu3dPipelinesStart([id], [desc]) : 0;
   }
 
   function glGpu3dPipelinesCreate(ids, frameBytes) {
     if (!glGpu3dEnsureCtx()) return 0;
     const descs = parseGpu3dBatchFrame(ids, frameBytes);
     if (!descs) return 0;
-    if (descs.length === 0) return 1;
-    const created = [];
-    for (let i = 0; i < descs.length; i++) {
-      const p = glGpu3dCompilePipeline(descs[i]);
-      if (!p) {
-        for (let j = 0; j < created.length; j++) gl.deleteProgram(created[j].prog);
-        return 0;
-      }
-      created.push(p);
-    }
-    for (let i = 0; i < created.length; i++) {
-      const id = ids[i] | 0;
-      const old = glGpu3dPipelines.get(id);
-      glGpu3dPipelines.set(id, created[i]);
-      if (old && old.prog) gl.deleteProgram(old.prog);
-    }
-    return 1;
+    return descs.length === 0 ? 1 : glGpu3dPipelinesStart(ids, descs);
+  }
+
+  // 1: can be drawn with. 0: it, or another of its batch, is still compiled. -1: failed, released, or never made.
+  function glGpu3dPipelineStatus(id) {
+    const p = glGpu3dPipelines.get(id);
+    return !p ? -1 : p.job ? 0 : p.prog ? 1 : -1;
   }
 
   function glGpu3dPipelineDestroy(id) {
     const p = glGpu3dPipelines.get(id);
     if (!p) return;
     glGpu3dPipelines.delete(id);
-    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && p.prog) gl.deleteProgram(p.prog);
+    // (its batch goes on without it)
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost())) {
+      glGpu3dFree(p);
+      if (p.was) glGpu3dFree(p.was);
+    }
+    p.was = null;
   }
 
   function glGpu3dMakeDepthTex(w, h) {
@@ -11436,6 +11900,7 @@ void main() {
   }
 
   // Preserve old pixels when switching between 3D (top-down) and 2D (bottom-up) destinations.
+  // Reuse the previous opposite-orientation texture/framebuffer when dimensions, format, and mips match.
   function glOrientLayer(L, layerId, topDown) {
     if (!L || !L.tex || !L.fb || !!L.topDown === topDown) return true;
     const w = L.w | 0, h = L.h | 0;
@@ -11443,6 +11908,40 @@ void main() {
     const levels = L.mipmaps ? mipCount(w, h) : 1;
     const isF16 = !!L.isF16;
     const oldTex = L.tex;
+    const oldFb = L.fb;
+    const spare = L.flip;
+    if (spare && spare.tex && spare.fb &&
+        spare.w === w && spare.h === h &&
+        !!spare.isF16 === isF16 &&
+        !!spare.mipmaps === !!L.mipmaps &&
+        (spare.mips || 1) === levels) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, spare.fb);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
+      gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      if (L.mipmaps) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, spare.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      glGpu3dDestroyAttachments(L);
+      L.tex = spare.tex;
+      L.fb = spare.fb;
+      L.mips = levels;
+      L.topDown = topDown;
+      L.flip = { tex: oldTex, fb: oldFb, w, h, isF16, mipmaps: !!L.mipmaps, mips: levels, lastFrame: glassFrameSeq };
+      glFlipLayers.add(L);
+      const normTid = LAYER_TEX + layerId;
+      if (winsOpen) invalidatePopupImage(normTid);
+      else slotsInvalidateLayer(normTid);
+      cvOk = false;
+      return true;
+    }
+    glLayerDropFlip(L);
     const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
     const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
@@ -11462,7 +11961,7 @@ void main() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       newFb = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldFb);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, newFb);
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, newTex, 0);
       if (newTex && newFb &&
@@ -11496,17 +11995,105 @@ void main() {
       return false;
     }
     glGpu3dDestroyAttachments(L);
-    if (L.fb) gl.deleteFramebuffer(L.fb);
-    if (L.tex) gl.deleteTexture(L.tex);
     L.tex = newTex;
     L.fb = newFb;
     L.mips = levels;
     L.topDown = topDown;
+    L.flip = { tex: oldTex, fb: oldFb, w, h, isF16, mipmaps: !!L.mipmaps, mips: levels, lastFrame: glassFrameSeq };
+    glFlipLayers.add(L);
     const normTid = LAYER_TEX + layerId;
     if (winsOpen) invalidatePopupImage(normTid);
     else slotsInvalidateLayer(normTid);
     cvOk = false;
     return true;
+  }
+
+  // ---- What a pass and a pipeline's first draw ahead share ----
+  const glGpu3dTopology = (pd) => pd.topology === 1 ? gl.LINES : pd.topology === 2 ? gl.POINTS : gl.TRIANGLES;
+
+  function glGpu3dPipeState(pd, hasDepth) {
+    if (pd.cullMode === 0) {
+      gl.disable(gl.CULL_FACE);
+    } else {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
+    }
+    // Clip-space y is negated (top-left origin), which mirrors winding.
+    gl.frontFace(pd.frontFace === 1 ? gl.CCW : gl.CW);
+    if (hasDepth && (pd.depthTest || pd.depthWrite)) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
+    } else {
+      gl.disable(gl.DEPTH_TEST);
+    }
+    gl.depthMask(hasDepth && pd.depthWrite);
+    if (pd.polygonOffsetEnabled) {
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(pd.polygonOffsetFactor, pd.polygonOffsetUnits);
+    } else {
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+    }
+    if (pd.blendEnabled) {
+      gl.enable(gl.BLEND);
+      gl.blendEquationSeparate(glGpu3dBlendOp(pd.opRgb), glGpu3dBlendOp(pd.opAlpha));
+      gl.blendFuncSeparate(glGpu3dBlendFactor(pd.srcRgb), glGpu3dBlendFactor(pd.dstRgb), glGpu3dBlendFactor(pd.srcAlpha), glGpu3dBlendFactor(pd.dstAlpha));
+    } else {
+      gl.disable(gl.BLEND);
+    }
+  }
+
+  function glGpu3dStreams(pd, vbs) {
+    for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
+    for (let s = 0; s < pd.streams.length; s++) {
+      const st = pd.streams[s];
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbs[s].buf);
+      const div = st.stepMode === 1 ? 1 : 0;
+      for (let a = 0; a < st.attrs.length; a++) {
+        const at = st.attrs[a];
+        gl.enableVertexAttribArray(at.location);
+        if (at.format === 4) {
+          gl.vertexAttribIPointer(at.location, 1, gl.UNSIGNED_INT, st.stride, at.offset);
+        } else {
+          gl.vertexAttribPointer(at.location, at.format + 1, gl.FLOAT, false, st.stride, at.offset);
+        }
+        gl.vertexAttribDivisor(at.location, div);
+      }
+    }
+  }
+
+  // The host's known 2D state again, without asking WebGL for any.
+  function glGpu3dBaseline(usedUboSlots, usedTexUnits) {
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(0, 0);
+    gl.disable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.frontFace(gl.CCW);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1);
+    gl.enable(gl.BLEND);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (const slot of usedUboSlots) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
+    }
+    gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+    for (const unit of usedTexUnits) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindSampler(unit, null);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    useGl(null);
   }
 
   function glGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
@@ -11517,8 +12104,8 @@ void main() {
     };
     const fail = () => { invalidateTarget(); return 0; };
     if (!glGpu3dEnsureCtx()) return fail();
-    const maxDim = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
-    if (physW <= 0 || physH <= 0 || physW > maxDim || physH > maxDim) return fail();
+    const maxDim = glGpu3dMaxTexSize;
+    if (maxDim <= 0 || physW <= 0 || physH <= 0 || physW > maxDim || physH > maxDim) return fail();
     const wantF16 = (targetFlags & GPU3D_TARGET_FLOAT16) !== 0;
     const hasDepth = (targetFlags & GPU3D_TARGET_DEPTH) !== 0;
     const sampleCount = (targetFlags & GPU3D_TARGET_MSAA_4X) !== 0 ? 4 : 1;
@@ -11536,10 +12123,13 @@ void main() {
     const needNew = !L || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels;
 
     const resolvedDraws = [];
+    let waits = false;
     for (let d = 0; d < pass.draws.length; d++) {
       const dr = pass.draws[d];
       const pipe = glGpu3dPipelines.get(dr.pipeId);
-      if (!pipe || !pipe.prog) return fail();
+      const status = glGpu3dPipelineStatus(dr.pipeId);
+      if (status < 0) return fail();
+      if (status === 0) waits = true;
       const pd = pipe.desc;
       if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
       if (dr.vbIds.length < pd.streams.length) return fail();
@@ -11564,17 +12154,69 @@ void main() {
       for (let u = 0; u < dr.uniforms.length; u++) {
         const ub = glGpu3dBuffers.get(dr.uniforms[u].bufId);
         if (!ub || !ub.buf || ub.usage !== 3) return fail();
-        uMap.set(dr.uniforms[u].slot, ub.buf);
+        uMap.set(dr.uniforms[u].slot, ub);
       }
       const ubs = [];
+      const boundUboSizes = new Map();
+      // UBOs are always bound via bindBufferBase at offset 0 (satisfies UNIFORM_BUFFER_OFFSET_ALIGNMENT).
       for (let u = 0; u < pd.uniformBlocks.length; u++) {
         const slot = pd.uniformBlocks[u].slot;
-        const buf = uMap.get(slot);
-        if (!buf) return fail();
-        ubs.push({ slot, buf });
+        if (glGpu3dMaxUboBindings > 0 && slot >= glGpu3dMaxUboBindings) return fail();
+        const ub = uMap.get(slot);
+        if (!ub) return fail();
+        boundUboSizes.set(slot, ub.byteLen);
+        ubs.push({ slot, buf: ub.buf });
+      }
+      if (dr.count > 0 && dr.instCount > 0) {
+        if (pipe.uboMinSizes) {
+          for (const [slot, minSz] of pipe.uboMinSizes) {
+            const boundLen = boundUboSizes.get(slot);
+            if (boundLen === undefined) {
+              H.log('invar webgl2 gpu3d missing active UBO binding at slot ' + slot);
+              return fail();
+            }
+            if (boundLen < minSz) {
+              H.log('invar webgl2 gpu3d UBO size too small at slot ' + slot + ': ' + boundLen + ' < ' + minSz);
+              return fail();
+            }
+          }
+        }
+      }
+      if (dr.count > 0 && dr.instCount > 0 && pipe.streamChecks) {
+        let nverts = Infinity;
+        for (let s = 0; s < pipe.streamChecks.length; s++) {
+          const sc = pipe.streamChecks[s];
+          if (sc.activeMaxEnd === 0) continue;
+          const vbLen = vbs[s].byteLen;
+          if (sc.stepMode === 1) {
+            const need = (dr.instCount - 1) * sc.stride + sc.activeMaxEnd;
+            if (vbLen < need) {
+              H.log('invar webgl2 gpu3d instance stream too small at stream ' + s + ': ' + vbLen + ' < ' + need);
+              return fail();
+            }
+          } else if (!ib) {
+            const need = (dr.first + dr.count - 1) * sc.stride + sc.activeMaxEnd;
+            if (vbLen < need) {
+              H.log('invar webgl2 gpu3d vertex stream too small at stream ' + s + ': ' + vbLen + ' < ' + need);
+              return fail();
+            }
+          } else {
+            const held = vbLen < sc.activeMaxEnd ? 0 : 1 + Math.floor((vbLen - sc.activeMaxEnd) / sc.stride);
+            if (held < nverts) nverts = held;
+          }
+        }
+        if (ib && ib.maxIndex >= nverts) {
+          const isz = dr.ibU32 ? 4 : 2;
+          const sliceMax = glGpu3dCachedSliceMax(ib, isz, dr.first, dr.count);
+          if (sliceMax >= nverts) {
+            H.log('invar webgl2 gpu3d index out of bounds: ' + sliceMax + ' >= ' + nverts);
+            return fail();
+          }
+        }
       }
       const tMap = new Map();
       const tFmtMap = new Map();
+      const tKindMap = new Map();
       const tLayerMap = new Map();
       const sMap = new Map();
       const sIdMap = new Map();
@@ -11585,6 +12227,7 @@ void main() {
         if (sIdMap.has(te.sslot) && sIdMap.get(te.sslot) !== te.sid) return fail();
         let texObj = null;
         let texFmt = -1;
+        let texKind = 0;
         let srcLayerInfo = null;
         if (te.tid >= GPU3D_TEX_BASE) {
           if (te.tid === GPU3D_TEX_BASE || te.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
@@ -11592,6 +12235,7 @@ void main() {
           if (!tx || !tx.tex) return fail();
           texObj = tx.tex;
           texFmt = tx.fmt;
+          texKind = tx.fmt === 0 ? 0 : tx.fmt === 1 ? 1 : tx.fmt === 2 ? 2 : tx.fmt === 3 ? 3 : 4;
         } else if (te.tid >= LAYER_DEPTH_TEX) {
           const srcLid = te.tid - LAYER_DEPTH_TEX;
           const srcL = layers.get(srcLid);
@@ -11607,90 +12251,54 @@ void main() {
             if (!sg.depthTex) return fail();
             texObj = sg.depthTex;
           }
+          texKind = 5;
         } else {
           const src = texSourceOf(te.tid);
-          if (!src || !src.tex || (L && src.tex === L.tex)) return fail();
+          if (!src || !src.tex) return fail();
           texObj = src.tex;
           if (te.tid > LAYER_TEX && te.tid < LAYER_DEPTH_TEX) {
             srcLayerInfo = { id: te.tid - LAYER_TEX, layer: src };
+            texKind = src.isF16 ? 3 : 0;
           }
         }
+        // Reject feedback loops against the target's color or depth attachments by GL object identity.
+        if (L && (texObj === L.tex || (L.gpu3dGl && (texObj === L.gpu3dGl.depthTex || texObj === L.gpu3dGl.resolvedDepthTex)))) return fail();
         tMap.set(te.tslot, texObj);
         tFmtMap.set(te.tslot, texFmt);
+        tKindMap.set(te.tslot, texKind);
         tLayerMap.set(te.tslot, srcLayerInfo);
         sIdMap.set(te.sslot, te.sid);
         sMap.set(te.sslot, samp);
       }
       const texs = [];
+      // Static signature omits mipmap/filter completeness flags because those never raise a GL error.
+      let sigKey = (wantF16 ? 1 : 0) + (hasDepth ? 2 : 0) + (sampleCount === 4 ? 4 : 0) + (ib ? (dr.ibU32 ? 16 : 8) : 0);
+      const packIntSig = pd.textureBindings.length <= 11;
+      if (!packIntSig) sigKey = '' + sigKey;
       for (let t = 0; t < pd.textureBindings.length; t++) {
         const tb = pd.textureBindings[t];
+        if (glGpu3dMaxTexUnits > 0 && (tb.texSlot >= glGpu3dMaxTexUnits || tb.sampSlot >= glGpu3dMaxTexUnits)) return fail();
         const texObj = tMap.get(tb.texSlot);
         const samp = sMap.get(tb.sampSlot);
         if (!texObj || !samp || !samp.samp) return fail();
         if (tFmtMap.get(tb.texSlot) === 6 && (samp.compare || !samp.nearest)) return fail();
         const srcLayerInfo = tLayerMap.get(tb.texSlot);
+        const sigCode = tKindMap.get(tb.texSlot) * 2 + (samp.compare ? 1 : 0);
+        if (packIntSig) sigKey = sigKey * 16 + sigCode;
+        else sigKey += ':' + sigCode;
         texs.push({ tslot: tb.texSlot, tex: texObj, samp: samp.samp, srcLayerInfo });
       }
-      resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs });
+      resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs, sigKey });
     }
 
-    const saved = {
-      drawFb: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
-      readFb: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
-      rb: gl.getParameter(gl.RENDERBUFFER_BINDING),
-      vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
-      vbo: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
-      ebo: gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
-      ubo: gl.getParameter(gl.UNIFORM_BUFFER_BINDING),
-      prog: gl.getParameter(gl.CURRENT_PROGRAM),
-      activeTex: gl.getParameter(gl.ACTIVE_TEXTURE),
-      viewport: gl.getParameter(gl.VIEWPORT),
-      scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
-      scissorBox: gl.getParameter(gl.SCISSOR_BOX),
-      colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
-      clearColor: gl.getParameter(gl.COLOR_CLEAR_VALUE),
-      clearDepth: gl.getParameter(gl.DEPTH_CLEAR_VALUE),
-      depthTest: gl.isEnabled(gl.DEPTH_TEST),
-      depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
-      depthFunc: gl.getParameter(gl.DEPTH_FUNC),
-      polyOffsetFill: gl.isEnabled(gl.POLYGON_OFFSET_FILL),
-      polyOffsetFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
-      polyOffsetUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS),
-      cullFace: gl.isEnabled(gl.CULL_FACE),
-      cullFaceMode: gl.getParameter(gl.CULL_FACE_MODE),
-      frontFace: gl.getParameter(gl.FRONT_FACE),
-      blend: gl.isEnabled(gl.BLEND),
-      blendEqRgb: gl.getParameter(gl.BLEND_EQUATION_RGB),
-      blendEqAlpha: gl.getParameter(gl.BLEND_EQUATION_ALPHA),
-      blendSrcRgb: gl.getParameter(gl.BLEND_SRC_RGB),
-      blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
-      blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
-      blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
-    };
-    const savedTexUnits = new Map();
-    const saveTexUnit = (unit) => {
-      if (savedTexUnits.has(unit)) return;
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      savedTexUnits.set(unit, {
-        tex: gl.getParameter(gl.TEXTURE_BINDING_2D),
-        samp: gl.getParameter(gl.SAMPLER_BINDING),
-      });
-    };
-    const savedUboSlots = new Map();
-    for (let d = 0; d < resolvedDraws.length; d++) {
-      const ubs = resolvedDraws[d].ubs;
-      for (let u = 0; u < ubs.length; u++) {
-        const slot = ubs[u].slot;
-        if (!savedUboSlots.has(slot)) {
-          savedUboSlots.set(slot, {
-            buf: gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, slot),
-            start: gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, slot),
-            size: gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, slot),
-          });
-        }
-      }
-    }
+    // Nothing against it but a pipeline still compiled: the target stays as it is.
+    if (waits) return GPU3D_PASS_WAITS;
+
+    const dbg = glGpu3dDebug();
+    const usedTexUnits = new Set();
+    const usedUboSlots = new Set();
     const checkGlErr = (stage) => {
+      if (!dbg) return true;
       const err = gl.getError();
       if (err === gl.NO_ERROR) return true;
       H.log('invar webgl2 gpu3d GL error at ' + stage + ': 0x' + err.toString(16));
@@ -11699,10 +12307,8 @@ void main() {
     };
 
     let ok = false;
-    const replacedTexs = new Set();
-    const replacedFbs = new Set();
     try {
-      glDrainError(gl);
+      if (dbg) glDrainError(gl);
 
       const normSeen = new Set();
       for (let d = 0; d < resolvedDraws.length; d++) {
@@ -11713,23 +12319,20 @@ void main() {
           const { id: srcLid, layer: srcL } = tx.srcLayerInfo;
           if (!srcL.topDown && !normSeen.has(srcLid)) {
             normSeen.add(srcLid);
-            saveTexUnit(0);
-            const oldSrcTex = srcL.tex;
-            const oldSrcFb = srcL.fb;
+            usedTexUnits.add(0);
             if (!glOrientLayer(srcL, srcLid, true)) {
               invalidateTarget();
               return 0;
             }
-            replacedTexs.add(oldSrcTex);
-            if (oldSrcFb) replacedFbs.add(oldSrcFb);
           }
           tx.tex = srcL.tex;
         }
       }
 
       if (needNew) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
         gl.activeTexture(gl.TEXTURE0);
+        glDrainError(gl);
         let tex = null, fb = null;
         try {
           tex = gl.createTexture();
@@ -11758,8 +12361,7 @@ void main() {
         }
         if (L) {
           glGpu3dDestroyAttachments(L);
-          if (L.tex) replacedTexs.add(L.tex);
-          if (L.fb) replacedFbs.add(L.fb);
+          glLayerDropFlip(L);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
           slotsForget(LAYER_TEX + targetLayerId);
@@ -11768,19 +12370,15 @@ void main() {
         L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
       } else if (!pass.hasCc && !L.topDown) {
-        saveTexUnit(0);
-        const oldTgtTex = L.tex;
-        const oldTgtFb = L.fb;
+        usedTexUnits.add(0);
         if (!glOrientLayer(L, targetLayerId, true)) {
           invalidateTarget();
           return 0;
         }
-        replacedTexs.add(oldTgtTex);
-        if (oldTgtFb) replacedFbs.add(oldTgtFb);
       }
 
       if (hasDepth || sampleCount === 4) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
       }
       if (!glGpu3dEnsureAttachments(L, physW, physH, wantF16, levels, hasDepth, sampleCount)) {
         invalidateTarget();
@@ -11816,41 +12414,20 @@ void main() {
         return 0;
       }
 
+      if (usedTexUnits.has(0)) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindSampler(0, null);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
       gl.bindVertexArray(glGpu3dVao);
       let drewOk = true;
       for (let d = 0; d < resolvedDraws.length; d++) {
-        const { dr, pipe, vbs, ib, ubs, texs } = resolvedDraws[d];
+        const { dr, pipe, vbs, ib, ubs, texs, sigKey } = resolvedDraws[d];
         if (dr.count === 0 || dr.instCount === 0) continue;
+        const needSigProbe = !pipe.drawSigs || !pipe.drawSigs.has(sigKey);
         const pd = pipe.desc;
         useGl(pipe.prog);
-        if (pd.cullMode === 0) {
-          gl.disable(gl.CULL_FACE);
-        } else {
-          gl.enable(gl.CULL_FACE);
-          gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
-        }
-        // Clip-space y is negated (top-left origin), which mirrors winding.
-        gl.frontFace(pd.frontFace === 1 ? gl.CCW : gl.CW);
-        if (hasDepth && (pd.depthTest || pd.depthWrite)) {
-          gl.enable(gl.DEPTH_TEST);
-          gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
-        } else {
-          gl.disable(gl.DEPTH_TEST);
-        }
-        gl.depthMask(hasDepth && pd.depthWrite);
-        if (pd.polygonOffsetEnabled) {
-          gl.enable(gl.POLYGON_OFFSET_FILL);
-          gl.polygonOffset(pd.polygonOffsetFactor, pd.polygonOffsetUnits);
-        } else {
-          gl.disable(gl.POLYGON_OFFSET_FILL);
-        }
-        if (pd.blendEnabled) {
-          gl.enable(gl.BLEND);
-          gl.blendEquationSeparate(glGpu3dBlendOp(pd.opRgb), glGpu3dBlendOp(pd.opAlpha));
-          gl.blendFuncSeparate(glGpu3dBlendFactor(pd.srcRgb), glGpu3dBlendFactor(pd.dstRgb), glGpu3dBlendFactor(pd.srcAlpha), glGpu3dBlendFactor(pd.dstAlpha));
-        } else {
-          gl.disable(gl.BLEND);
-        }
+        glGpu3dPipeState(pd, hasDepth);
         if (dr.hasSc) {
           gl.enable(gl.SCISSOR_TEST);
           gl.scissor(dr.sx, dr.sy, dr.sw, dr.sh);
@@ -11858,41 +12435,49 @@ void main() {
           gl.disable(gl.SCISSOR_TEST);
         }
 
-        for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
-        for (let s = 0; s < pd.streams.length; s++) {
-          const st = pd.streams[s];
-          gl.bindBuffer(gl.ARRAY_BUFFER, vbs[s].buf);
-          const div = st.stepMode === 1 ? 1 : 0;
-          for (let a = 0; a < st.attrs.length; a++) {
-            const at = st.attrs[a];
-            gl.enableVertexAttribArray(at.location);
-            if (at.format === 4) {
-              gl.vertexAttribIPointer(at.location, 1, gl.UNSIGNED_INT, st.stride, at.offset);
-            } else {
-              gl.vertexAttribPointer(at.location, at.format + 1, gl.FLOAT, false, st.stride, at.offset);
-            }
-            gl.vertexAttribDivisor(at.location, div);
-          }
-        }
+        if (needSigProbe) glDrainError(gl);
+        glGpu3dStreams(pd, vbs);
         for (let u = 0; u < ubs.length; u++) {
+          usedUboSlots.add(ubs[u].slot);
           gl.bindBufferBase(gl.UNIFORM_BUFFER, ubs[u].slot, ubs[u].buf);
         }
         for (let t = 0; t < texs.length; t++) {
-          saveTexUnit(texs[t].tslot);
+          usedTexUnits.add(texs[t].tslot);
           gl.activeTexture(gl.TEXTURE0 + texs[t].tslot);
           gl.bindTexture(gl.TEXTURE_2D, texs[t].tex);
           gl.bindSampler(texs[t].tslot, texs[t].samp);
         }
-        const mode = pd.topology === 1 ? gl.LINES : pd.topology === 2 ? gl.POINTS : gl.TRIANGLES;
+        const mode = glGpu3dTopology(pd);
         if (ib) {
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib.buf);
           const idxType = dr.ibU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
           const idxSize = dr.ibU32 ? 4 : 2;
+          // dr.first is a non-negative element index, so dr.first * idxSize is always idxSize-aligned.
           gl.drawElementsInstanced(mode, dr.count, idxType, dr.first * idxSize, dr.instCount);
         } else {
           gl.drawArraysInstanced(mode, dr.first, dr.count, dr.instCount);
         }
-        if (!checkGlErr('draw')) {
+        if (needSigProbe) {
+          const err = gl.getError();
+          if (err === gl.NO_ERROR) {
+            if (pipe.drawSigs) {
+              // No cap/clear: sigKey encodes only format buckets and booleans (never texture IDs),
+              // so a pipeline's valid set is finite and freed on pipeline replace/destroy or GL reset.
+              pipe.drawSigs.add(sigKey);
+            }
+          } else {
+            while (gl.getError() !== gl.NO_ERROR) {}
+            // loggedSigFails only deduplicates console logs; clearing it never skips a GL probe.
+            if (err !== gl.OUT_OF_MEMORY && err !== gl.CONTEXT_LOST_WEBGL &&
+                pipe.loggedSigFails && !pipe.loggedSigFails.has(sigKey)) {
+              if (pipe.loggedSigFails.size >= 64) pipe.loggedSigFails.clear();
+              pipe.loggedSigFails.add(sigKey);
+              H.log('invar webgl2 gpu3d GL error at first draw (sig ' + sigKey + '): 0x' + err.toString(16));
+            }
+            drewOk = false;
+            break;
+          }
+        } else if (!checkGlErr('draw')) {
           drewOk = false;
           break;
         }
@@ -11929,7 +12514,7 @@ void main() {
         }
       }
       if (mipmaps) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, L.tex);
         gl.generateMipmap(gl.TEXTURE_2D);
@@ -11945,51 +12530,7 @@ void main() {
       ok = false;
     } finally {
       if (!(gl.isContextLost && gl.isContextLost())) {
-        if (saved.scissorTest) gl.enable(gl.SCISSOR_TEST);
-        else gl.disable(gl.SCISSOR_TEST);
-        gl.scissor(saved.scissorBox[0], saved.scissorBox[1], saved.scissorBox[2], saved.scissorBox[3]);
-        gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
-        if (saved.depthTest) gl.enable(gl.DEPTH_TEST);
-        else gl.disable(gl.DEPTH_TEST);
-        gl.depthMask(saved.depthMask);
-        gl.depthFunc(saved.depthFunc);
-        if (saved.polyOffsetFill) gl.enable(gl.POLYGON_OFFSET_FILL);
-        else gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(saved.polyOffsetFactor, saved.polyOffsetUnits);
-        if (saved.cullFace) gl.enable(gl.CULL_FACE);
-        else gl.disable(gl.CULL_FACE);
-        gl.cullFace(saved.cullFaceMode);
-        gl.frontFace(saved.frontFace);
-        gl.colorMask(saved.colorMask[0], saved.colorMask[1], saved.colorMask[2], saved.colorMask[3]);
-        gl.clearColor(saved.clearColor[0], saved.clearColor[1], saved.clearColor[2], saved.clearColor[3]);
-        gl.clearDepth(saved.clearDepth);
-        if (saved.blend) gl.enable(gl.BLEND);
-        else gl.disable(gl.BLEND);
-        gl.blendEquationSeparate(saved.blendEqRgb, saved.blendEqAlpha);
-        gl.blendFuncSeparate(saved.blendSrcRgb, saved.blendDstRgb, saved.blendSrcAlpha, saved.blendDstAlpha);
-        for (const [slot, prev] of savedUboSlots) {
-          if (prev.buf && (prev.size > 0 || prev.start > 0)) {
-            gl.bindBufferRange(gl.UNIFORM_BUFFER, slot, prev.buf, prev.start, prev.size);
-          } else if (prev.buf) {
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, prev.buf);
-          } else {
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
-          }
-        }
-        gl.bindBuffer(gl.UNIFORM_BUFFER, saved.ubo);
-        for (const [unit, prev] of savedTexUnits) {
-          gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindSampler(unit, prev.samp);
-          gl.bindTexture(gl.TEXTURE_2D, replacedTexs.has(prev.tex) ? null : prev.tex);
-        }
-        gl.activeTexture(saved.activeTex);
-        gl.bindVertexArray(saved.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, saved.vbo);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved.ebo);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, saved.rb);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, replacedFbs.has(saved.readFb) ? null : saved.readFb);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, replacedFbs.has(saved.drawFb) ? null : saved.drawFb);
-        gl.useProgram(saved.prog);
+        glGpu3dBaseline(usedUboSlots, usedTexUnits);
       }
       progNow = null;
       progGen++;
@@ -12036,6 +12577,7 @@ void main() {
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b && b.gpu3dTextureDestroy) b.gpu3dTextureDestroy(id | 0);
+      gpu3dFailedForget(3, id | 0);
       glGpu3dTextureDestroy(id | 0);
     });
   };
@@ -12059,6 +12601,7 @@ void main() {
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b) b.gpu3dBufferDestroy(id | 0);
+      gpu3dFailedForget(0, id | 0);
       glGpu3dBufferDestroy(id | 0);
     });
   };
@@ -12111,15 +12654,49 @@ void main() {
       glGpu3dPipelineDestroy(id | 0);
     });
   };
-  H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => inWin(0, () => {
+  H.gpu3dPipelineStatus = (id) => inWin(0, () => {
     if (activeBackendKind === 'webgpu') {
       const b = wgpuGpu3dBackend();
-      return b ? (b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0) : 0;
+      return b ? b.gpu3dPipelineStatus(id | 0) : -1;
     }
-    if (activeBackendKind === 'pending') return 0;
-    return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0;
-  }) || 0;
+    return activeBackendKind === 'pending' ? -1 : glGpu3dPipelineStatus(id | 0);
+  }) ?? -1;
+  // Of the last pass: none (0) for one that only waits for its pipelines, else what refuses it is `invalid` (2).
+  let gpu3dLastErr = 0;
+  H.gpu3dLastError = () => gpu3dLastErr;
+  H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => {
+    const ran = inWin(0, () => {
+      if (activeBackendKind === 'webgpu') {
+        const b = wgpuGpu3dBackend();
+        return b ? b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) : 0;
+      }
+      if (activeBackendKind === 'pending') return 0;
+      return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes);
+    });
+    gpu3dLastErr = ran ? 0 : 2;
+    return ran && ran !== GPU3D_PASS_WAITS ? 1 : 0;
+  };
+  // What WebGPU finds wrong after the call that asked for it has answered (WebGL2 says it in the call). A resource's:
+  // kept until the app has taken it or let go of the handle.
+  let gpu3dFails = [];  // [kind, id]
+  function gpu3dFailed(kind, id) {
+    gpu3dFails.push([kind, id]);
+    queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_GPU3D_FAILED, 0, 0); });
+  }
+  function gpu3dFailedForget(kind, id) {
+    gpu3dFails = gpu3dFails.filter((f) => f[0] !== kind || f[1] !== id);
+  }
+  function layerLost(id) {
+    queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_LAYER_LOST, id, 0); });
+  }
+  // `out`: (kind, id) pairs; how many of them.
+  H.gpu3dTakeFailures = (out, max) => {
+    const some = gpu3dFails.splice(0, max);
+    for (let i = 0; i < some.length; i++) out.set(some[i], i * 2);
+    return some.length;
+  };
   H.gpu3dReset = () => {
+    gpu3dFails = [];
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b) b.gpu3dReset();
@@ -14667,7 +15244,7 @@ void main() {
           } else {
             const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : MB_KINDS);
             useProg(gkind);
-            drawGlassRun(start, mergedLiquid ? 1 : end - start, kind === 6 && gthrough > 0.5);
+            drawGlassRun(start, mergedLiquid ? 1 : end - start, (kind === 6 || (kind === 5 && f32[start * INST + 22] < -0.5)) && gthrough > 0.5);
           }
         }
         start = end;
@@ -17198,8 +17775,8 @@ void main() {
   // `faces`: which faces are loaded so (true: drawn with; false: being loaded; null: none of its files would load so,
   // its digits kept one width by hand, tabShift). `cjk`: each face's CJK companions loaded so (tabCjkOnce).
   const TAB_COPIES = [
-    { suffix: 't', feats: '"tnum" 1', kind: 2, faces: new Map(), cjk: new Map() },
-    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', kind: 3, faces: new Map(), cjk: new Map() },
+    { suffix: 't', feats: '"tnum" 1', featsCsv: 'tnum=1', kind: 2, faces: new Map(), cjk: new Map() },
+    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', featsCsv: 'tnum=1,pwid=1', kind: 3, faces: new Map(), cjk: new Map() },
   ];
   const tabCopy = (style) => TAB_COPIES[style & 64 ? 1 : 0];
   // whether a style is set in its face's tabular copy: else its digits made one width by hand (shape's tabW,
@@ -17212,7 +17789,9 @@ void main() {
   };
   const tabDescriptors = (face, weight, tab) => {
     const d = faceDescriptors(face, weight);
-    d.featureSettings = d.featureSettings ? `${d.featureSettings}, ${tab.feats}` : tab.feats;
+    const merged = mergeFeatureSettings(faceFeatureList(face), tab.featsCsv);
+    if (merged) d.featureSettings = merged;
+    else delete d.featureSettings;
     return d;
   };
   const tabFontFace = (face, entry, tab) => {
@@ -17322,7 +17901,9 @@ void main() {
     let added = false;
     const loads = entries.map((entry) => {
       const d = faceDescriptors(face, entry.weight);
-      d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+      const merged = mergeFeatureSettings(faceFeatureList(face), 'pwid=1');
+      if (merged) d.featureSettings = merged;
+      else delete d.featureSettings;
       const ff = madeFace(`mbface${face}n`, entry.src, d);
       return ff.load().then(() => {
         if (installEntryFace(face, entry, 1, ff, gen, ligGen)) {
@@ -17448,6 +18029,32 @@ void main() {
   const faceLigGen = new Map();
   const faceKeyGen = new Map();
   const faceNoLig = new Set();
+  const faceFeats = new Map();
+  const otFeatureUpsert = (list, tag, val) => {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i][0] === tag) {
+        list[i][1] = val;
+        return;
+      }
+    }
+    list.push([tag, val]);
+  };
+  const otFeatureParseCsv = (list, spec) => {
+    if (!spec) return;
+    for (const part of String(spec).split(',')) {
+      const eq = part.indexOf('=');
+      if (eq !== 4 || eq + 1 >= part.length) continue;
+      const val = Number(part.slice(eq + 1));
+      if (!Number.isInteger(val)) continue;
+      otFeatureUpsert(list, part.slice(0, 4), val);
+    }
+  };
+  const otFeatureFormatCss = (list) => list.map(([tag, val]) => `"${tag}" ${val}`).join(', ');
+  const mergeFeatureSettings = (baseList, extraCsv) => {
+    const out = baseList.map(([tag, val]) => [tag, val]);
+    otFeatureParseCsv(out, extraCsv);
+    return otFeatureFormatCss(out);
+  };
   const nextFaceCancelGen = (face) => {
     const g = (faceCancelGen.get(face) || 0) + 1;
     faceCancelGen.set(face, g);
@@ -17498,15 +18105,28 @@ void main() {
     document.fonts.add(ff);
     return true;
   };
-  // a face's descriptors: its weight (0: variable, all of them); the words' faces (1, 2) with Inter's single-storey a and
-  // open digits, as the Mac's host sets them (apple_text.m face_font: cv11, ss01; a face without them is as it is)
+  // Priority (low -> high): host default (cv11=1, ss01=1 on slots 1/2 when undeclared) -> declared slot features ->
+  // explicit faceSetLigatures(false) (calt=0, liga=0, clig=0).
+  const faceFeatureList = (face) => {
+    const list = [];
+    if (faceFeats.has(face)) {
+      otFeatureParseCsv(list, faceFeats.get(face));
+    } else if (face === 1 || face === 2) {
+      otFeatureUpsert(list, 'cv11', 1);
+      otFeatureUpsert(list, 'ss01', 1);
+    }
+    if (faceNoLig.has(face)) {
+      otFeatureUpsert(list, 'calt', 0);
+      otFeatureUpsert(list, 'liga', 0);
+      otFeatureUpsert(list, 'clig', 0);
+    }
+    return list;
+  };
   const faceDescriptors = (face, weight) => {
-    const feats = [];
-    if (face === 1 || face === 2) feats.push('"cv11" 1, "ss01" 1');
-    if (faceNoLig.has(face)) feats.push('"calt" 0, "liga" 0, "clig" 0');
+    const feats = otFeatureFormatCss(faceFeatureList(face));
     return {
       weight: weight ? String(weight) : '1 1000',
-      ...(feats.length ? { featureSettings: feats.join(', ') } : {}),
+      ...(feats ? { featureSettings: feats } : {}),
     };
   };
   // a face's file (`src`: a CSS url() or the file's bytes), for a weight (0: variable, all of them): drawn in once the
@@ -17589,15 +18209,9 @@ void main() {
     if (!faceTaken(face)) return Promise.resolve(false);
     return faceLoad(face, typeof srcOrData === 'string' ? `url(${JSON.stringify(srcOrData)})` : srcOrData, weight);
   };
-  // Per-face ligature toggle via FontFace featureSettings ("calt" 0, "liga" 0, "clig" 0): preloads replacement primary
-  // FontFaces per registered entry (regular + narrow if active) and installs monotonically via installEntryFace
-  // (preserving registration order via repinOrder, keeping mid-flight added entries and fallback entries on rejection).
-  H.faceSetLigatures = (face, on) => {
-    if (!(face > 0 && face < 32)) return;
-    const noLig = !on;
-    if (faceNoLig.has(face) === noLig) return;
-    if (noLig) faceNoLig.add(face);
-    else faceNoLig.delete(face);
+  // Preload replacement primary/narrow/tab FontFaces for `face` after its ligature or OpenType feature settings change
+  // and install them monotonically via installEntryFace.
+  const faceReloadForFeatures = (face) => {
     const files = faceFiles.get(face);
     if (!files || !files.length || typeof FontFace !== 'function') return;
     const gen = faceCancelGen.get(face) || 0;
@@ -17640,7 +18254,9 @@ void main() {
     if (hasNarrow) {
       for (const entry of snap) {
         const d = faceDescriptors(face, entry.weight);
-        d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+        const merged = mergeFeatureSettings(faceFeatureList(face), 'pwid=1');
+        if (merged) d.featureSettings = merged;
+        else delete d.featureSettings;
         let ff;
         try {
           ff = madeFace(`mbface${face}n`, entry.src, d);
@@ -17681,6 +18297,23 @@ void main() {
       textChanged();
       H.requestFrame();
     });
+  };
+  H.faceSetLigatures = (face, on) => {
+    if (!(face > 0 && face < 32)) return;
+    const noLig = !on;
+    if (faceNoLig.has(face) === noLig) return;
+    if (noLig) faceNoLig.add(face);
+    else faceNoLig.delete(face);
+    faceReloadForFeatures(face);
+  };
+  H.faceSetFeatures = (face, declared, spec) => {
+    if (!(face > 0 && face < 32)) return;
+    const nextSet = Boolean(declared);
+    const nextSpec = nextSet ? String(spec || '') : '';
+    if (faceFeats.has(face) === nextSet && (!nextSet || faceFeats.get(face) === nextSpec)) return;
+    if (nextSet) faceFeats.set(face, nextSpec);
+    else faceFeats.delete(face);
+    faceReloadForFeatures(face);
   };
   // What face `face` falls back to for a character it has none of (@hostapi.face_set_fallback): `fallback` another
   // face (1..31), or 0 for none; what was shaped in `face` (and what falls back to it) shaped again.
@@ -17775,6 +18408,7 @@ void main() {
     nextFaceKeyGen(face);
     const prevFiles = faceFiles.get(face);
     faceNoLig.delete(face);
+    faceFeats.delete(face);
     faceFiles.delete(face);
     if (prevFiles) {
       for (const entry of prevFiles) {
@@ -19333,6 +19967,12 @@ void main() {
 
   // ---- input ----
   let imeActive = false, composing = false, compHasData = false;
+  // The window's input method field given up while it composed (imeAnew), while the browser has not ended the
+  // composition: nothing is focused till it has. null: none.
+  let imeEnding = null;
+  // sets a new input method field to work (setupInput's), and what takes each one's listeners off again
+  let imeWire = null;
+  const imeWired = new WeakMap();
   // Last applied caret anchor [x, y, h] and [x, y, h] deferred while composing so the browser's
   // OS IME candidate window stays anchored where composition started instead of chasing the
   // moving end of the preedit on every frame.
@@ -19442,8 +20082,10 @@ void main() {
       }
       if (isImeEl(doc.activeElement)) doc.activeElement.blur();
     }
-    if (active && doc.activeElement !== el) el.focus({ preventScroll: true });
+    if (active && doc.activeElement !== el) imeFocus();
   };
+  // (one just made waits for the browser to be done with the last: imeAnew)
+  const imeFocus = () => { if (!imeEnding) imeEl().focus({ preventScroll: true }); };
 
   // The input method's keyboard for the field about to type (@hostapi.ime_action, said before setIme: 0 none, 1 a
   // search's, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a
@@ -19452,8 +20094,10 @@ void main() {
   // whether the keyboard corrects, spells or capitalises. A keyboard up for another field takes them only as it comes up
   // again, so the textarea focused is let go and focused again by setIme after (the tap that moved the field still
   // handled, frameInGesture: iOS keeps its keyboard up).
+  // (a document's whose paste takes HTML, 8: the plain keyboard itself, only `pasted` looks at it)
+  const plainKeyboard = {}, imeRich = 8;
   const imeKinds = [
-    {},
+    plainKeyboard,
     { inputmode: 'search', enterkeyhint: 'search' },
     { inputmode: 'url', enterkeyhint: 'go', autocorrect: 'off' },
     { inputmode: 'numeric', enterkeyhint: 'done', autocorrect: 'off' },
@@ -19461,11 +20105,18 @@ void main() {
     { inputmode: 'email', autocorrect: 'off' },
     { autocorrect: 'off' },
     { inputmode: 'decimal', enterkeyhint: 'done', autocorrect: 'off' },
+    plainKeyboard,
   ];
   let imeKind = 0, imeRefocus = false;
   H.imeAction = (k) => {
     const kind = imeKinds[k] ? k : 0;
     if (kind === imeKind) return;
+    // (the same keyboard: nothing of the field let go or focused again)
+    if (imeKinds[kind] === imeKinds[imeKind]) { imeKind = kind; return; }
+    // (what was composed is called off, never put in by the browser's end of it: the field of the new kind has the app's
+    // focus already, and a word half typed in the last one would be put in there)
+    const was = composing;
+    if (was) imeAnew(false);
     const prevEl = imeEl();
     imeKind = kind;
     const nextEl = imeEl();
@@ -19492,7 +20143,64 @@ void main() {
       prevEl.blur();
       imeRefocus = false;
     }
+    if (was) cb.text(1, '', 0, 0);
   };
+
+  // What the input method was composing let go by the app (@hostapi.ime_let_go: the field's words sent or set;
+  // @hostapi.ime_field_session: another field takes the keys), said just before setIme. The browser ends a composition
+  // only as its field loses the focus: kept, the words would go on into the field told next, and the candidate picked be
+  // put in there.
+  H.imeLetGo = () => { if (composing) imeAnew(true); };
+
+  // A new input method field in the place of the one composing, as it is but for its words: what the browser still does
+  // with the old one and says of it, at once or later, is nobody's. `focus`: the new one is focused here, else by setIme.
+  //
+  // Chromium ends the composition as the old one is blurred, and the new one is focused in the same call. iOS Safari
+  // ends it 10 to 40 ms after, focusing the old one once more by itself for it; a field focused before that is given no
+  // key at all. So where the end was not said in the blur the new one is focused as it is (imeEnding till then), however
+  // long that takes, and the old one is kept in the page for it. A browser that never says it is waited for till the
+  // end of the next press (pointerup), so that typing is a press away at most.
+  function imeAnew(focus) {
+    const old = imeEl();
+    const el = old.cloneNode(false);
+    el.value = '';
+    if (old === ta) el.style.width = '';
+    imeWired.get(old)?.abort();
+    // (before it: what looks for the field by its id finds the new one)
+    old.parentNode.insertBefore(el, old);
+    if (old === ta) ta = el;
+    else pw = el;
+    if (imeWire) imeWire(el);
+    composing = false;
+    compHasData = false;
+    imePendingPos = null;
+    taHad = '';
+    const wid = winActive;
+    let ended = false, waits = false;
+    old.addEventListener('compositionend', () => {
+      ended = true;
+      if (waits) inWin(wid, () => imeDone(old));
+    }, { once: true });
+    old.blur();
+    if (!ended) {
+      waits = true;
+      imeEnding = old;
+      return;
+    }
+    imeDone(old);
+    if (focus) imeFocus();
+  }
+
+  // The browser done with the field `old`: gone from the page, and the one in its place focused where that waited for it.
+  function imeDone(old) {
+    if (imeEnding === old) {
+      imeEnding = null;
+      // (as the app has it by now: another field, the password input, or none)
+      if (imeActive) imeFocus();
+    }
+    old.value = '';
+    old.remove();
+  }
 
   // What an edit changed of the textarea's words `was`, to `now` with the caret at `caret`: [from, to, put], the words
   // of `was` from `from` to `to` replaced by `put`. What is after the caret is what it left alone, where `was` ends so
@@ -19572,7 +20280,6 @@ void main() {
       if (!inputReady()) return;
       f(e);
     }), opts);
-    const onIme = onInput;
     const withSignal = (opts, signal) => {
       if (!signal) return opts;
       if (typeof opts === 'boolean') return { capture: opts, signal };
@@ -19615,7 +20322,8 @@ void main() {
         const cap = el === canvas ? canvas : under || el;
         const pid = e.pointerId | 0;
         const btn = btnOf(e);
-        activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY });
+        // (`ending`: the field waited for as it began, before the app hears of it and lets go of another: pointerup's)
+        activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY, ending: imeEnding });
         fingersTold();
         if (wid === 0) fingers.delete(e.pointerId);
         menuAsk = { kept: true, pid };
@@ -19626,7 +20334,7 @@ void main() {
         else if (btn === 2) askMenu(() => ptr(0, e, 2), pid);
         else if (e.button === 0 || e.button === 1) ptr(0, e, btn);
         // keep the keyboard on the input method's field while an editor has focus
-        if (imeActive) imeEl().focus({ preventScroll: true });
+        if (imeActive) imeFocus();
       }, withSignal(undefined, signal));
       onInput(el, 'pointermove', (e) => {
         if (touch(e)) {
@@ -19666,6 +20374,10 @@ void main() {
         // (the button it went down as, Control let go before it or not)
         else if (e.button === 0) ptr(2, e, was && was.btn === 2 ? 2 : 0);
         else if (e.button === 1 || e.button === 2) ptr(2, e, btnOf(e));
+        // a whole press gone by and the browser still not done with the field let go of before it: waited for no more
+        // (at its end, not as it begins: one that begins in iOS's 10 to 40 ms ends after them, the field focused by then
+        // as it should be; focused too early it would be given no key)
+        if (was && was.ending && was.ending === imeEnding) imeDone(imeEnding);
       }, withSignal(undefined, signal));
       // On iOS WebKit, preventing pointerdown suppresses mouse compatibility events from down,
       // but an un-prevented touchend on the canvas still triggers synthetic tap activation/click
@@ -19931,9 +20643,10 @@ void main() {
         ArrowLeft: 22, ArrowRight: 23, ArrowUp: 15, ArrowDown: 16 })[c] || 0;
     };
     // (the window's input method fields: its textarea, and its password input for a secret's field)
-    const imeEls = [ta, pw].filter(Boolean);
-    for (const field of imeEls) {
-      onIme(field, 'keydown', (e) => {
+    // (each given to the field in use and to every one made after it: imeAnew)
+    const imeEvents = [];
+    const onIme = (name, f, listen = onInput) => imeEvents.push([name, f, listen]);
+    onIme('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
@@ -19974,7 +20687,6 @@ void main() {
       if (code === 54) { emitMenuKey(e, code, mods); return; }
       if (code) { emitKey(e, code, mods); e.preventDefault(); }
     });
-    }
     // with no field focused, the keys are the app's (its shortcuts, Escape, the arrows; a character as 1000 + it)
     onInput(win, 'keydown', (e) => {
       const keptEsc = e === escKept;
@@ -20007,7 +20719,7 @@ void main() {
     // the next over it; another's keyboard may delete it key by key and type the next), corrections and suggestions
     // replace a word, each an event whose data is only the new words. (The textarea is given the field's words again
     // as the app says them, setIme.)
-    for (const field of imeEls) onIme(field, 'input', (e) => {
+    onIme('input', (e, field) => {
       if (e.isComposing || composing) return;
       const was = taHad, now = field.value;
       taHad = now;
@@ -20020,20 +20732,26 @@ void main() {
     // The keyboard put away by the person (Safari's Done over it), not by the app: the field lets go of the focus, as
     // the phones' apps' do (or setIme would take the focus back and the keyboard come up again). (The page sent behind
     // blurs the textarea too, and leaves it the focused element.)
-    for (const field of imeEls) on(field, 'blur', () => {
+    onIme('blur', () => {
       if (!imeRefocus && imeActive && keyboardOver() > 0 && !isImeEl(doc.activeElement)) {
         cb.text(7, '', 0, 0);
         H.requestFrame();
       }
-    });
+    }, on);
     // ⌘V (the browser's paste): files on the clipboard (copied in Finder, a screenshot's picture) are the app's ⌘V
     // (1000 + v), which reads the clipboard for them (H.clipRead: this paste's, as the page may not read files off the
-    // clipboard itself), as the Mac's host's paste_now; else its words, put in as typed
+    // clipboard itself), as the Mac's host's paste_from; so is HTML in a document that takes it (H.imeAction's 8; a
+    // paste as plain text has none, the browser's own doing); else its words, put in as typed
     const pasted = (e) => {
       const files = [...(e.clipboardData?.files || [])];
-      if (files.length) {
-        pasteHeld = { files, text: e.clipboardData.getData('text/plain') || '' };
+      const rich = imeKind === imeRich && imeActive && isImeEl(e.target);
+      const html = files.length || rich ? clipHtmlKept(e.clipboardData?.getData('text/html')) : '';
+      if (files.length || html) {
+        const held = { files, html, text: e.clipboardData.getData('text/plain') || '' };
+        pasteHeld = held;
         tapKey(1000 + 'v'.charCodeAt(0), keysCmd());
+        // (a document reads it within the key, if it reads at all: never kept for another paste)
+        if (!files.length && pasteHeld === held) pasteHeld = null;
       } else {
         const t = e.clipboardData?.getData('text/plain') || '';
         if (t && isImeEl(e.target)) cb.text(0, t, 0, 0);
@@ -20041,32 +20759,30 @@ void main() {
       }
       e.preventDefault();
     };
-    for (const field of imeEls) onIme(field, 'paste', pasted);
+    onIme('paste', pasted);
     // (with no field focused, what is pasted goes to the page: a chat's ⌘V of a picture with the composer not focused)
     onInput(win, 'paste', (e) => { if (!isImeEl(e.target)) pasted(e); });
-    for (const field of imeEls) {
-      onIme(field, 'compositionstart', () => {
-        composing = true;
-        compHasData = false;
-        imePendingPos = null;
-        if (field === ta) {
-          // Expand width during composition and shift left by the prefix width on the caret's line
-          // so scrollLeft stays 0 as the preedit grows; otherwise a 2px textarea scrolls horizontally
-          // on every keystroke and pulls the browser's marked-text anchor rect left.
-          const px = measureImePrefix(field);
-          const w = Math.max(field.scrollWidth || 0, px) + 1024;
-          field.style.left = `${imeX - px}px`;
-          field.style.width = `${w}px`;
-          field.scrollLeft = 0;
-        }
-      });
-      onIme(field, 'compositionupdate', (e) => {
-        const data = e.data || '';
-        if (data) compHasData = true;
-        cb.text(1, data, data.length, 0);
-      });
-    }
-    for (const field of imeEls) onIme(field, 'compositionend', (e) => {
+    onIme('compositionstart', (_, field) => {
+      composing = true;
+      compHasData = false;
+      imePendingPos = null;
+      if (field === ta) {
+        // Expand width during composition and shift left by the prefix width on the caret's line
+        // so scrollLeft stays 0 as the preedit grows; otherwise a 2px textarea scrolls horizontally
+        // on every keystroke and pulls the browser's marked-text anchor rect left.
+        const px = measureImePrefix(field);
+        const w = Math.max(field.scrollWidth || 0, px) + 1024;
+        field.style.left = `${imeX - px}px`;
+        field.style.width = `${w}px`;
+        field.scrollLeft = 0;
+      }
+    });
+    onIme('compositionupdate', (e) => {
+      const data = e.data || '';
+      if (data) compHasData = true;
+      cb.text(1, data, data.length, 0);
+    });
+    onIme('compositionend', (e, field) => {
       const hadData = compHasData;
       composing = false;
       compHasData = false;
@@ -20091,6 +20807,12 @@ void main() {
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
     });
+    imeWire = (field) => {
+      const off = typeof AbortController === 'function' ? new AbortController() : null;
+      if (off) imeWired.set(field, off);
+      for (const [name, f, listen] of imeEvents) listen(field, name, (e) => f(e, field), off ? { signal: off.signal } : undefined);
+    };
+    for (const field of [ta, pw]) if (field) imeWire(field);
     const sizeChanged = () => inWin(wid, () => { sizeDirty = true; rectValid = false; H.requestFrame(); });
     on(win, 'resize', sizeChanged);
     on(win, 'scroll', () => { rectValid = false; });
@@ -20715,6 +21437,7 @@ void main() {
     e.preventDefault();
     clearLayerReadReqs(true);
     glGpu3dResetStateOnly();
+    glFlipLayers.clear();
     inWin(0, resetPendingState);
     // (one lost by H.drive gives itself back; not within this event: allowed only once preventDefault has been seen)
     if (contextLoser) requestAnimationFrame(() => contextLoser.restoreContext());
@@ -20737,6 +21460,7 @@ void main() {
     glassLost();
     glGpu3dResetStateOnly();
     layers.clear();
+    glFlipLayers.clear();
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
     shaderF16Ok = null;
@@ -21940,6 +22664,7 @@ void main() {
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,
@@ -21947,6 +22672,8 @@ void main() {
       gpu3dTexFormatInfo,
       gpu3dValidateTexArgs,
       gpu3dBuildMipChain,
+      gpu3dFailed,
+      layerLost,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
@@ -22317,6 +23044,7 @@ void main() {
       glassLost();
       glGpu3dResetStateOnly();
       layers.clear();
+      glFlipLayers.clear();
       for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;
       shaderF16Ok = null;
@@ -22760,7 +23488,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     });
   }
@@ -22771,7 +23499,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     } = s);
   }
@@ -23214,7 +23942,7 @@ void main() {
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false, glassLightAngle: 0,
-      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
       surfaceGamutP3: 0, glGamutApplied: false, wgpuGamutApplied: false,
@@ -23541,7 +24269,9 @@ void main() {
   const PNG_MAX = 1 << 30, SOURCE_MAX = 32 << 20, PIXELS_MAX = 16 * 1024 * 1024;
   const clips = new Map();
   let clipNext = 1;
-  // what the browser's last paste had of files, for the app's read of the clipboard it set off (setupInput's `pasted`)
+  // (HTML past what is read of the clipboard is none)
+  const clipHtmlKept = (s) => (s && s.length <= SOURCE_MAX ? s : '');
+  // what the browser's last paste had of files and HTML, for the app's read of the clipboard it set off (setupInput's `pasted`)
   let pasteHeld = null;
   // the command key of the system the page is on, as the app's ⌘V is said (@hostapi.keys_platform: ⌘ on Apple's)
   const keysCmd = () => (/mac|iphone|ipad|ipod|ios/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '') ? 8 : 2);
@@ -23564,7 +24294,7 @@ void main() {
   }
   H.clipRead = () => {
     const id = clipNext++;
-    const r = { state: 0, text: '', picture: 0, png: new Uint8Array(0), files: [] };
+    const r = { state: 0, text: '', html: '', picture: 0, png: new Uint8Array(0), files: [] };
     clips.set(id, r);
     const held = pasteHeld;
     pasteHeld = null;
@@ -23575,6 +24305,7 @@ void main() {
           // the paste's own files (the browser's paste event: H's `pasted`), read whole up to the most a file is read
           // (@hostapi.clip_file_max); its words beside them
           r.text = held.text;
+          r.html = held.html;
           for (const f of held.files) {
             if (f.size > 1024 * 1024 * 1024) continue;
             r.files.push([f.name || (f.type.startsWith('image/') ? 'image.png' : 'file'), new Uint8Array(await f.arrayBuffer())]);
@@ -23582,6 +24313,14 @@ void main() {
         } else if (cl && cl.read) {
           for (const item of await cl.read()) {
             if (item.types.includes('text/plain')) r.text = await (await item.getType('text/plain')).text();
+            if (item.types.includes('text/html')) {
+              try {
+                const b = await item.getType('text/html');
+                if (b.size <= SOURCE_MAX) r.html = await b.text();
+              } catch (e) {
+                // (its words and its picture still read)
+              }
+            }
             const t = item.types.find((x) => x.startsWith('image/'));
             if (t) {
               try {
@@ -23617,6 +24356,7 @@ void main() {
   H.clipState = (id) => (clips.has(id) ? clips.get(id).state : -1);
   H.clipPicture = (id) => (clips.get(id) || {}).picture || 0;
   H.clipText = (id) => (clips.get(id) || {}).text || '';
+  H.clipHtml = (id) => (clips.get(id) || {}).html || '';
   H.clipPng = (id) => (clips.get(id) || {}).png || new Uint8Array(0);
   // (a page reads files off the clipboard only in a paste: the browser's paste event has them, not navigator.clipboard)
   H.clipFiles = (id) => (clips.get(id) || {}).files?.length || 0;

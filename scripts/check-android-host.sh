@@ -34,6 +34,13 @@ if [ "$STATIC_ONLY" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
   exit 2
 fi
 
+# (asked for with a directory of jars that is not whole: said before anything is compiled)
+if [ "$REQUIRE_AARS" -eq 1 ] && [ -n "${INVAR_ANDROID_JARS_DIR:-}" ] \
+  && ! python3 scripts/fetch-android-compile-jars.py --check --out "$INVAR_ANDROID_JARS_DIR" >&2; then
+  echo "ERROR: --require-aars specified, but the compile jars in $INVAR_ANDROID_JARS_DIR are missing or not the pinned ones (run: python3 scripts/fetch-android-compile-jars.py)" >&2
+  exit 1
+fi
+
 TMP_DIRS=()
 cleanup() {
   for d in "${TMP_DIRS[@]:-}"; do
@@ -61,10 +68,13 @@ elif [ -x /usr/libexec/java_home ]; then
   fi
 fi
 
+# javac and javap live for a second or two: the first compiler alone costs a quarter of the CPU, for the same classes.
+JAVAC=("$JAVAC_BIN" -J-XX:TieredStopAtLevel=1)
+
 if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   DENSITY_TEST_OUT="$(mktemp -d /tmp/invar-android-density.XXXXXX)"
   TMP_DIRS+=("$DENSITY_TEST_OUT")
-  "$JAVAC_BIN" -d "$DENSITY_TEST_OUT" \
+  "${JAVAC[@]}" -d "$DENSITY_TEST_OUT" \
     android/app/src/main/java/dev/invar/CameraLuma.java \
     android/app/src/main/java/dev/invar/CameraPreview.java \
     android/camera/CameraLumaTest.java \
@@ -78,13 +88,16 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/keeps/KeepStageTest.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/SitePolicy.java \
-    android/url/SitePolicyTest.java
+    android/url/SitePolicyTest.java \
+    android/app/src/main/java/dev/invar/PageError.java \
+    android/url/PageErrorTest.java
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.CameraLumaTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HostInputCacheTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.SitePolicyTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.PageErrorTest
 fi
 
 if [ "$STATIC_ONLY" -eq 0 ] && [ "$CI_FAST" -eq 0 ]; then
@@ -93,7 +106,7 @@ echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 if [ -n "$JAVAC_BIN" ]; then
   TEST_OUT="$(mktemp -d /tmp/invar-android-tests.XXXXXX)"
   TMP_DIRS+=("$TEST_OUT")
-  "$JAVAC_BIN" -d "$TEST_OUT" \
+  "${JAVAC[@]}" -d "$TEST_OUT" \
     android/app/src/main/java/dev/invar/FramePacer.java \
     android/app/src/main/java/dev/invar/FrameScheduler.java \
     android/app/src/main/java/dev/invar/RateVoter.java \
@@ -102,6 +115,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ImeRequest.java \
     android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
+    android/app/src/main/java/dev/invar/GlSyncCoordinator.java \
     android/app/src/main/java/dev/invar/PresentTracker.java \
     android/app/src/main/java/dev/invar/ThermalState.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
@@ -212,7 +226,7 @@ if [ -n "$JAVAC_BIN" ]; then
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")
-  "$JAVAC_BIN" -d "$API_TEST_OUT" \
+  "${JAVAC[@]}" -d "$API_TEST_OUT" \
     android/app/src/main/java/dev/invar/Natives.java \
     android/app/src/main/java/dev/invar/Loopback.java \
     android/api/stubs/dev/invar/Host.java \
@@ -262,6 +276,33 @@ if [ -n "$NDK_CC" ]; then
     echo "  Checking android_host.c for API 24"
     "$NDK_CC24" "${HOST_FLAGS[@]}" -fsyntax-only -Werror=implicit-function-declaration packages/host/native/android_host.c
   fi
+fi
+
+# A library linked with the host package's [link.android] flags, its segments' alignment read back (--ci too: a few
+# lines of C of its own, nothing of the host compiled).
+if [ -n "$NDK_CC" ]; then
+  PAGES_TMP="$(mktemp -d /tmp/invar-android-pages.XXXXXX)"
+  TMP_DIRS+=("$PAGES_TMP")
+  LINK_FLAGS=()
+  while IFS= read -r f; do
+    if [ -n "$f" ]; then LINK_FLAGS+=("$f"); fi
+  done < <(python3 -c '
+import re
+s = open("packages/host/pion.toml", encoding="utf-8").read().split("[link.android]", 1)[1].split("\n[", 1)[0]
+m = re.search(r"^flags\s*=\s*\[(.*?)\]", s, re.M | re.S)
+print("\n".join(re.findall(r"\"([^\"]+)\"", m.group(1)) if m else []))')
+  echo 'int pages_probe = 1; int pages_get(void) { return pages_probe; }' > "$PAGES_TMP/pages.c"
+  "$NDK_CC" -O2 -fPIC -shared "$PAGES_TMP/pages.c" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$PAGES_TMP/pages.so"
+  "$PREBUILT/bin/llvm-readelf" -lW "$PAGES_TMP/pages.so" > "$PAGES_TMP/segments"
+  if ! awk '$1 == "LOAD" { n++; if ($NF != "0x4000") bad = 1 } END { exit !n || bad }' "$PAGES_TMP/segments"; then
+    echo "ERROR: a library linked with packages/host's [link.android] flags is not aligned to 16 KB pages:" >&2
+    cat "$PAGES_TMP/segments" >&2
+    exit 1
+  fi
+  echo "  OK   a library linked with [link.android] flags is aligned to 16 KB pages"
+elif [ "${CI:-}" = true ]; then
+  echo "ERROR: no NDK found on CI: [link.android]'s page size was not checked" >&2
+  exit 1
 fi
 
 if [ -z "$NDK_CC" ]; then
@@ -361,6 +402,7 @@ elif [ "$CI_FAST" -eq 0 ]; then
     mb_host_thread_run_delay_ms
     mb_host_present_sample
     mb_host_present_stages
+    mb_host_gl_sync_took
     mb_host_present_classes
     mb_host_recent
     mb_host_web_auth
@@ -626,6 +668,12 @@ def toml_array_strings(section_text, key):
     m = re.search(rf'\b{re.escape(key)}\s*=\s*\[(.*?)\]', section_text, re.S)
     return re.findall(r'"([^"]+)"', m.group(1)) if m else []
 
+host_link = toml_array_strings(read_toml_section("packages/host/pion.toml", "link.android"), "flags")
+if "-Wl,-z,max-page-size=16384" not in host_link:
+    print("ERROR: packages/host/pion.toml [link.android] flags must include -Wl,-z,max-page-size=16384 (devices with 16 KB pages refuse a library aligned to 4 KB)", file=sys.stderr)
+    sys.exit(1)
+print("  OK   packages/host/pion.toml [link.android] links for 16 KB pages")
+
 link_android = read_toml_section("packages/film/pion.toml", "link.android")
 if "native/film_bridge.c" not in toml_array_strings(link_android, "c_sources"):
     print("ERROR: packages/film/pion.toml [link.android] must list native/film_bridge.c", file=sys.stderr)
@@ -658,9 +706,12 @@ if [ -n "$HOST_CC" ]; then
   "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
     packages/host/tests/android_sp_present_test.c -o "$EGL_AGE_TMP/android_sp_present_test"
   "$EGL_AGE_TMP/android_sp_present_test"
+  "$HOST_CC" -std=c11 -Wall -Wextra -Werror -O1 -g -Ipackages/host/native \
+    packages/host/tests/android_glsync_job_test.c -o "$EGL_AGE_TMP/android_glsync_job_test" -lpthread
+  "$EGL_AGE_TMP/android_glsync_job_test"
 
-  # android_host.c's image loads with Java's side faked: needs JNI's headers (the JDK's) and EGL's and GLES' (the NDK's,
-  # else the system's), calls neither.
+  # android_host.c's image loads, 3D pipeline statuses, waits, and 2D shader and mesh writes with Java's side faked:
+  # needs JNI's headers (the JDK's) and EGL's and GLES' (the NDK's, else the system's), calls neither.
   JNI_INC=""
   if [ -n "$JAVAC_BIN" ]; then
     JNI_HOME="$("$JAVA_BIN" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')"
@@ -677,15 +728,22 @@ if [ -n "$HOST_CC" ]; then
       Darwin) JNI_OS=darwin; UNRESOLVED=-Wl,-undefined,dynamic_lookup ;;
       *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
     esac
-    "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
-      -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/android_image_test.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/android_image_test"
-    "$EGL_AGE_TMP/android_image_test"
+    # (each compiles all of android_host.c, so unoptimised: a sixth of the time; built side by side, run one by one)
+    HOST_TESTS=(android_image_test android_gpu3d_status_test android_glsync_wait_test android_layer_writes_test)
+    HOST_PIDS=()
+    for t in "${HOST_TESTS[@]}"; do
+      "$HOST_CC" -O0 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
+        -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
+        packages/host/tests/$t.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/$t" &
+      HOST_PIDS+=($!)
+    done
+    for p in "${HOST_PIDS[@]}"; do wait "$p"; done
+    for t in "${HOST_TESTS[@]}"; do "$EGL_AGE_TMP/$t"; done
   elif [ "$CI_FAST" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
-    echo "ERROR: android_image_test needs jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
+    echo "ERROR: android_image_test and android_gpu3d_status_test need jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
     exit 1
   else
-    echo "  SKIP: android_image_test (no jni.h, or no EGL/GLES3 headers)"
+    echo "  SKIP: android_image_test and the other tests of android_host.c (no jni.h, or no EGL/GLES3 headers)"
   fi
 fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
@@ -749,9 +807,8 @@ EOF
   JAVAP_BIN="$(dirname "$JAVAC_BIN")/javap"
   HAS_AARS=0
   if [ "$EXTRA_COUNT" -gt 0 ] && [ -x "$JAVAP_BIN" ] \
-    && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
-    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1 \
-    && "$JAVAP_BIN" -cp "$CP" androidx.webkit.WebViewCompat >/dev/null 2>&1; then
+    && "$JAVAP_BIN" -J-XX:TieredStopAtLevel=1 -cp "$CP" androidx.media3.exoplayer.ExoPlayer \
+      androidx.window.layout.WindowInfoTracker androidx.webkit.WebViewCompat >/dev/null 2>&1; then
     HAS_AARS=1
   fi
 
@@ -808,10 +865,10 @@ final class NativeViews {
 }
 EOF
     sdk_files+=("$sdk_gen/dev/invar/Folds.java" "$sdk_gen/dev/invar/NativeViews.java")
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$sdk_cp" -d "$sdk_classes" "${sdk_files[@]}"
     echo "  OK   javac compiled ${#sdk_files[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$sdk_cp:$sdk_classes" -d "$sdk_ext_classes" \
       android/api/ExternalHostApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
@@ -819,10 +876,10 @@ EOF
 
   mkdir -p "$JAVAC_TMP/ext-classes"
   if [ "$HAS_AARS" -eq 1 ]; then
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
     echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
       android/api/ExternalHostApiCompileTest.java \
       android/api/ExternalNativeViewsApiCompileTest.java
@@ -836,7 +893,7 @@ EOF
   # The keyboard asked for each hostapi ime_action (ImeKinds), against android.jar's own constants: compiled with them,
   # run on this JVM (constants alone, no Android class loaded).
   mkdir -p "$JAVAC_TMP/ime-kinds"
-  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/ime-kinds" \
+  "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/ime-kinds" \
     android/app/src/main/java/dev/invar/ImeKinds.java android/ime/ImeKindsTest.java
   JAVA_RUN="${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}"
   "$JAVA_RUN" -cp "$JAVAC_TMP/ime-kinds" dev.invar.ImeKindsTest
@@ -845,7 +902,7 @@ EOF
   # A page's icons all in the first frame that asks for them (Images.loadNow): Images over the real FrameMail and
   # ImageUploadQueue, GLES30 and the rest of the host stubs ahead of android.jar.
   mkdir -p "$JAVAC_TMP/images-now"
-  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/images-now" \
+  "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/images-now" \
     android/images/stubs/android/opengl/GLES30.java android/images/stubs/dev/invar/*.java \
     android/app/src/main/java/dev/invar/{Images,ImageMips,ImageUploadQueue,FrameMail,RawPremul}.java \
     android/images/ImagesNowTest.java
@@ -873,10 +930,17 @@ for st, kind, cv, name, sig in re.findall(r'Get(Static)?(Method|Field)ID\(env,\s
     if c and c.startswith("dev/invar/") and c not in stubbed:
         need[c].add((bool(st), kind, name, sig))
 missing = []
+# (one javap for all of them; what it says of each starts with that class's own line)
+said, of = collections.defaultdict(list), None
+for line in subprocess.run([javap, "-J-XX:TieredStopAtLevel=1", "-s", "-p", "-cp", classes, *(c.replace("/", ".") for c in sorted(need))], capture_output=True, text=True).stdout.split("\n"):
+    head = re.match(r"\S.*?\b(?:class|interface) ([\w.$]+).*\{$", line)
+    if head:
+        of = head.group(1).replace(".", "/")
+    elif of:
+        said[of].append(line)
 for c, items in sorted(need.items()):
-    out = subprocess.run([javap, "-s", "-p", "-cp", classes, c.replace("/", ".")], capture_output=True, text=True).stdout
     have, cur = set(), None
-    for line in out.split("\n"):
+    for line in said[c]:
         l = line.strip()
         if l.startswith("descriptor:") and cur:
             have.add((*cur, l.split(":", 1)[1].strip()))
@@ -973,10 +1037,18 @@ if has_aars:
         "public static dev.invar.NativeViews$Direct direct();",
     }
 
+# (one javap for all of them, failing where a class is not there; what it says of each starts with that class's own line)
+said, of = {}, None
+for line in subprocess.check_output([javap, "-J-XX:TieredStopAtLevel=1", "-public", "-cp", cls_dir, *(f"dev.invar.{c}" for c in sorted(allowlist))], text=True).splitlines():
+    head = re.match(r"\S.*?\b(?:class|interface) dev\.invar\.([\w$]+).*\{$", line)
+    if head:
+        of = head.group(1)
+        said[of] = []
+    elif of:
+        said[of].append(line)
 for cls, expected in sorted(allowlist.items()):
-    out = subprocess.check_output([javap, "-public", "-cp", cls_dir, f"dev.invar.{cls}"], text=True)
     actual = set()
-    for line in out.splitlines():
+    for line in said[cls]:
         s = line.strip()
         if not s or s.startswith("Compiled from ") or s.startswith("public ") and (s.endswith("{") or " class " in s or " interface " in s) or s == "}":
             continue
@@ -1011,6 +1083,8 @@ if grep -rnEi "$BAD_PATTERN" \
   packages/host/tests/android_corners_test.c \
   packages/host/native/android_sp_present.h \
   packages/host/tests/android_sp_present_test.c \
+  packages/host/native/android_glsync_job.h \
+  packages/host/tests/android_glsync_job_test.c \
   packages/host_web/ \
   web/pion_host_bridge.mjs; then
   echo "ERROR: Found forbidden brand/internal identifiers!" >&2

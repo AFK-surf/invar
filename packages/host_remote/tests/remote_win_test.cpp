@@ -123,7 +123,8 @@ static int heard_has(const std::string &line) {
   return 0;
 }
 
-static int frames, put_gen = -1, draw_image, outputs, ax_seen, flood_id, animate_id, animate_left, detach_on_cancel,
+static const iv_remote_input_v1 *ax_register;  // set from within the next frame
+static int frames, put_gen = -1, draw_image, outputs, ax_hook, ax_on, ax_seen, flood_id, animate_id, animate_left, detach_on_cancel,
     reattached;
 static int frames_of[8];
 static double frame_w, frame_h, frame_scale;
@@ -170,6 +171,13 @@ extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
     animate_left--;
     ivr_request_surface(id);
   }
+  if (ax_hook) {
+    ax_on = ivr_ax_enabled();
+    ax_seen += ivr_ax_count();
+    while (const char *asked = ivr_ax_next()) ax_message = asked;
+    if (ax_register) CHECK(iv_remote_set_input_callbacks(ax_register) == IV_OK);
+    ax_register = NULL;
+  }
   if (outputs) {
     ivr_cursor(3);
     ivr_ime(1, 1, 2, 3, 4, "ab", 2, 1, 2);
@@ -211,6 +219,20 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   hear("outside %d %d %d", kind, id, state);
   if (kind == 1 && id > 0 && id < 32) image_state[id] = state;
   if (v2_outside_hook) v2_outside_hook(kind, id, state);
+}
+// The ui told of a reader between frames: it asks whether there is one, and tells all or lets go of what it kept. What
+// it told and still keeps, it does not tell again.
+static int ax_now_refused, ax_kept;
+static iv_result ax_within = IV_OK;
+extern "C" int ivr_ax_now(int id) {
+  hear("ax_now %d %d", id, ivr_ax_enabled());
+  CHECK(ivr_current() == id);
+  if (ax_now_refused) return 0;
+  if (!ivr_ax_enabled()) return ax_kept = 0;
+  if (ax_kept) return 0;
+  ax_kept = 1;
+  ivr_ax_tree("T\x1f" "1\x1f" "0\n", 6);
+  return 1;
 }
 extern "C" void ivr_state(int state) { hear("state %d", state); }
 extern "C" void ivr_shader_sync(int enabled) { sync_shader_val = enabled; }
@@ -265,7 +287,10 @@ static int out_clipboard(void *, const char *p, size_t n) {
 static void out_hit_rects(void *, int id, const double *rects, int count) {
   hear("hit_rects %d %d %g", id, count, count ? rects[2] : 0.0);
 }
-static void out_ax_tree(void *, int id, const uint8_t *p, size_t n) { hear("ax_tree %d %zu %c", id, n, n ? p[0] : '-'); }
+static void out_ax_tree(void *, int id, const uint8_t *p, size_t n) {
+  hear("ax_tree %d %zu %c", id, n, n ? p[0] : '-');
+  ax_within = iv_remote_set_ax_active(0);
+}
 static void out_drag(void *, int id) { hear("drag %d", id); }
 
 static iv_base base;
@@ -1559,6 +1584,12 @@ int main(void) {
   sink.packet = on_packet;
   sink.hit = on_hit;
 
+  // Whether anything reads the widgets may be said before all else, and is kept.
+  iv_remote_ax_counts at_first = {};
+  iv_remote_get_ax_counts(&at_first);
+  CHECK(at_first.active == 1 && at_first.passes == 0 && at_first.updates == 0 && at_first.bytes == 0);
+  CHECK(iv_remote_set_ax_active(0) == IV_OK);
+
   // 1. a logical surface: no view, sized, asked for, ticked: text and an instance on the wire
   CHECK(ivr_platform() == 3);
   CHECK(ivr_attach(NULL, 0, 0) == -1);  // not configured yet
@@ -1717,6 +1748,9 @@ int main(void) {
   CHECK(iv_remote_hit_test(id, 5, 5) == 1 && iv_remote_hit_test(id + 1, 5, 5) == 0);
   // an AX action asks for a frame; in it the app reads the action and gives its outputs
   const char *action = "{\"id\":4,\"action\":\"activate\"}";
+  iv_remote_get_ax_counts(&at_first);
+  CHECK(at_first.active == 0 && at_first.passes == 0 && at_first.updates == 0);
+  CHECK(iv_remote_set_ax_active(1) == IV_OK && heard_has("ax_tree " + std::to_string(id) + " 6 T"));
   outputs = 1;
   iv_remote_input_ax_action(id, action, strlen(action));
   heard.clear();
@@ -1725,7 +1759,68 @@ int main(void) {
   CHECK(ax_seen == 1 && ax_message == action);
   CHECK(HEARD("cursor %d 3", id) && HEARD("ime %d 1 1 2 3 4 ab 1 1", id) && HEARD("clipboard hey") &&
         HEARD("ax_tree %d 5 T", id));
+  CHECK(ax_within == IV_BUSY);  // (not from a callback)
   iv_remote_retire(&packets.back().lease, IV_RELEASED);
+
+  // Nothing reads it any more: what was kept let go of at once, nothing told, an action still the app's.
+  iv_remote_ax_counts had = {}, has = {};
+  iv_remote_get_ax_counts(&had);
+  CHECK(had.updates == 2 && had.bytes == 6 + 5 && had.passes >= 1 && had.active == 1);
+  heard.clear();
+  CHECK(iv_remote_set_ax_active(1) == IV_OK && heard.empty());  // (as it was)
+  CHECK(iv_remote_set_ax_active(0) == IV_OK && heard.size() == 1 && HEARD("ax_now %d 0", id));
+  CHECK(iv_remote_set_ax_active(0) == IV_OK && heard.size() == 1);
+  ax_hook = 1;
+  ax_seen = 0;
+  iv_remote_input_ax_action(id, action, strlen(action));
+  heard.clear();
+  CHECK(tick() == 1);
+  CHECK(ax_seen == 1 && ax_on == 0 && heard.empty());
+  iv_remote_retire(&packets.back().lease, IV_RELEASED);
+  iv_remote_get_ax_counts(&has);
+  CHECK(has.active == 0 && has.passes == had.passes && has.updates == had.updates && has.bytes == had.bytes);
+  // Something does again: told whole before the call returns.
+  CHECK(iv_remote_set_ax_active(1) == IV_OK && HEARD("ax_tree %d 6 T", id));
+  iv_remote_get_ax_counts(&has);
+  CHECK(has.updates == had.updates + 1 && has.bytes == had.bytes + 6 && has.passes > had.passes);
+  // Where the app cannot yet, its next frame does.
+  CHECK(iv_remote_set_ax_active(0) == IV_OK);
+  ax_now_refused = 1;
+  CHECK(iv_remote_set_ax_active(1) == IV_OK);
+  ax_now_refused = 0;
+  CHECK(tick() == 1 && ax_on == 1);
+  iv_remote_retire(&packets.back().lease, IV_RELEASED);
+
+  // What takes the tree gone first, then said to be inactive: let go of all the same, so the next is told whole.
+  CHECK(iv_remote_set_ax_active(0) == IV_OK && iv_remote_set_ax_active(1) == IV_OK && ax_kept);
+  CHECK(iv_remote_set_input_callbacks(NULL) == IV_OK && iv_remote_set_ax_active(0) == IV_OK && !ax_kept);
+  heard.clear();
+  CHECK(iv_remote_set_input_callbacks(&in) == IV_OK && heard.empty());
+  CHECK(iv_remote_set_ax_active(1) == IV_OK && HEARD("ax_tree %d 6 T", id));
+  // Said to be active first, what takes the tree given after: told whole as it is.
+  CHECK(iv_remote_set_input_callbacks(NULL) == IV_OK && iv_remote_set_ax_active(0) == IV_OK);
+  heard.clear();
+  CHECK(iv_remote_set_ax_active(1) == IV_OK && heard.empty());
+  CHECK(iv_remote_set_input_callbacks(&in) == IV_OK && HEARD("ax_tree %d 6 T", id));
+  // Active all along: another is told whole, the same one nothing.
+  heard.clear();
+  CHECK(iv_remote_set_input_callbacks(&in) == IV_OK && heard.empty());
+  CHECK(iv_remote_set_input_callbacks(NULL) == IV_OK && heard.empty());
+  CHECK(iv_remote_set_input_callbacks(&in) == IV_OK && HEARD("ax_tree %d 6 T", id));
+  iv_remote_input_v1 another = in;
+  another.context = &another;
+  heard.clear();
+  CHECK(iv_remote_set_input_callbacks(&another) == IV_OK && HEARD("ax_tree %d 6 T", id));
+  // Given from within a frame: the app is asked for all of it, and tells it with the next.
+  ax_register = &in;
+  ax_message.clear();
+  iv_remote_input_ax_action(id, action, strlen(action));
+  heard.clear();
+  CHECK(tick() == 1 && ax_message == action && !HEARD("ax_tree %d 6 T", id));
+  iv_remote_retire(&packets.back().lease, IV_RELEASED);
+  CHECK(tick() == 1 && ax_message == "{\"action\":\"resend\",\"wid\":" + std::to_string(id) + "}");
+  iv_remote_retire(&packets.back().lease, IV_RELEASED);
+  ax_hook = 0;
 
   // 4. images decoded off the main thread: WIC's PNG, MBRAWPRE and a picture of nothing
   const uint8_t bgra[3 * 2 * 4] = {0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255,

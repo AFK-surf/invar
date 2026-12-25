@@ -65,8 +65,8 @@ extern void (*mb_render_drive_seen)(double at, const float *inst, int32_t n);
 // one shown; receipt 0: none, as mb_render_present
 typedef void (*mb_render_presented_fn)(int wid, uint64_t receipt);
 void mb_render_set_presented_hook(mb_render_presented_fn fn);
-// A window's frame asked again after a failed one (gpu_schedule_retry's, as it comes due): told `wid` too, on the main
-// thread, beside mb_host_gpu_failed
+// A window's frame asked again after a failed one (gpu_schedule_retry's, as it comes due): told `wid`, on the main
+// thread, in place of mb_host_gpu_failed (every window's)
 void mb_render_set_retry_hook(void (*fn)(int wid));
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt);
 // A host-owned layer (a spinner, or the window's backdrop material) changed inside the current frame transaction,
@@ -183,10 +183,18 @@ void mb_host_gpu3d_sampler_destroy(int32_t id);
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                        int64_t frame_len);
+// The same, compiled off the calling thread where the host can: `mb_host_gpu3d_pipeline_status` then says when it can be
+// drawn with (1), is still being compiled (0), or failed (-1), and a frame of every window comes as that changes.
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len);
+int32_t mb_host_gpu3d_pipeline_status(int32_t id);
 void mb_host_gpu3d_pipeline_destroy(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);
 void mb_host_gpu3d_reset(void);
+int32_t mb_host_gpu3d_last_error(void);
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs);
 uint64_t mb_host_gpu3d_rt_mem_bytes(void);
 void mb_host_gpu3d_live_counts(int32_t *out5);
 void mb_host_gpu3d_set_timing(int32_t on);
@@ -290,12 +298,18 @@ enum {
   MB_OUTSIDE_NOTICE = 24,
   MB_OUTSIDE_MIDI = 25,
   MB_OUTSIDE_CLIP_WRITE = 26,
+  // window id's widgets asked for between frames, by what waits for the answer: told now (mb_host_a11y_tree), before
+  // it returns, or not at all
+  MB_OUTSIDE_A11Y = 29,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // A frame asked for by what came from outside the app (a native view's page said something or asks its site, a
 // microphone's or MIDI's input), on the main thread: the Mac builds it while no window is on the screen too, its frame
 // not presented (mac_app.m's away_frame), as Windows does; iOS asks it as any frame (ios_app.m).
 void mb_host_outside_frame(void);
+// the same, by a native view in window `wid` (-1 in none): an embedded surface's page is that surface's to take, no
+// other's
+void mb_host_outside_frame_in(int32_t wid);
 
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it
 int mb_views_snapping(void);
@@ -332,9 +346,10 @@ void mb_views_clear_hover(id event);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);
-// update whether window `wid` is visible (not miniaturized or ordered out) so page media suspends when hidden
+// whether window `wid` is visible (not miniaturized or ordered out): a page in one that is not is hovered no more and
+// takes no focus (its sound goes on: sync_page_media)
 void mb_views_set_window_visible(int wid, int visible);
-// update whether the application itself is hidden (⌘H) so all page media suspends while hidden
+// whether the application itself is hidden (⌘H): the same of every page
 void mb_views_set_app_hidden(int hidden);
 #endif
 // who takes a finger (or the wheel) at (x, y) over a page under the canvas: "all", "through", "pinch" or "vertical"
@@ -343,6 +358,8 @@ const char *mb_views_touch_at(double x, double y, double *slop);
 // how many views are open; their current content drawn into ctx (a bitmap of
 // the canvas's size in pixels, scale pixels per point), for snapshots
 int mb_views_count(void);
+// what the views in window `wid` said that the app has not taken: more than one frame takes, a frame more (mac_app.m)
+int mb_views_said_count(int32_t wid);
 void mb_views_draw_under(CGContextRef ctx, double scale);
 // whether a view was put elsewhere on the screen of the window in place (mb_views_use; moved, shown, hidden, closed,
 // gone to or from it) since this was last asked for that window: the frame presented now shows its hole there, so it

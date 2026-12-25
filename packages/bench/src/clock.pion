@@ -5,16 +5,16 @@ extern "C" fn c_bench_rss_kb() -> Int64 = "invar_bench_rss_kb"
 extern "C" fn c_bench_parse_vmhwm_kb(buf : Ptr, len : Int64) -> Int64 = "invar_bench_parse_vmhwm_kb"
 
 pub fn now_ms() -> Double {
-  c_bench_now_ms()
+  unsafe { c_bench_now_ms() }
 }
 
 pub fn rss_peak_kb() -> Int64 {
-  c_bench_rss_kb()
+  unsafe { c_bench_rss_kb() }
 }
 
 // Package-private test hook exercising `invar_parse_proc_status_vmhwm_kb` in `bench_test.pion`.
 fn parse_linux_vmhwm_kb(status_text : String) -> Int64 {
-  c_bench_parse_vmhwm_kb(str_data_ptr(status_text), status_text.length().to_int64())
+  unsafe { c_bench_parse_vmhwm_kb(str_data_ptr(status_text), status_text.length().to_int64()) }
 }
 
 // Zero-privilege hardware instruction / cycle counters (macOS proc_pid_rusage,
@@ -29,23 +29,23 @@ extern "C" fn c_bench_hw_cycles() -> Int64 = "invar_bench_hw_cycles"
 
 /// True when user-space retired-instruction and cycle counters are readable in this process.
 pub fn hw_counters_ok() -> Bool {
-  c_bench_hw_ok() != 0
+  unsafe { c_bench_hw_ok() } != 0
 }
 
 /// Retired user-space instructions of this process so far, or -1L when unavailable.
 pub fn hw_instructions() -> Int64 {
-  c_bench_hw_instructions()
+  unsafe { c_bench_hw_instructions() }
 }
 
 /// User-space CPU cycles of this process so far, or -1L when unavailable.
 pub fn hw_cycles() -> Int64 {
-  c_bench_hw_cycles()
+  unsafe { c_bench_hw_cycles() }
 }
 
 /// Reads instructions and cycles together (one read); `(-1L, -1L)` when unavailable.
 pub fn hw_read() -> (Int64, Int64) {
-  if c_bench_hw_sample() != 0 {
-    (c_bench_hw_last_instructions(), c_bench_hw_last_cycles())
+  if (unsafe { c_bench_hw_sample() }) != 0 {
+    (unsafe { c_bench_hw_last_instructions() }, unsafe { c_bench_hw_last_cycles() })
   } else {
     (-1L, -1L)
   }

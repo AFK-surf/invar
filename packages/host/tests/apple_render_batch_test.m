@@ -5139,6 +5139,8 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   GlassSlot saved_slot = slots[0];
   int saved_kept = kept_ok;
   int saved_shown = shown_ok;
+  int saved_shown1 = render_wins[1].win_shown_ok;
+  render_wins[1].win_shown_ok = 1;
   slots[0].valid = 1;
   slots[0].under = under_inst;
   slots[0].picked = 1;
@@ -5160,9 +5162,12 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
             slots[0].valid, kept_ok, shown_ok, (void *)rw);
     failed++;
   }
+  // (the windows share the layers: another one's frame of the same numbers is not the one it shows either)
+  CHECK(render_wins[1].win_shown_ok == 0);
   slots[0] = saved_slot;
   kept_ok = saved_kept;
   shown_ok = saved_shown;
+  render_wins[1].win_shown_ok = saved_shown1;
   mb_host_layer_destroy(test_lid);
 
   // NULL uninstall clears native tables and allows installing api_b cleanly.
@@ -5183,6 +5188,217 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   if (failed == f0) {
     printf("apple_render_batch_test: gpu3d_set_api_and_slot_invalidation ok\n");
   }
+}
+
+// Pipelines compiled aside. Each job waits in `run` until it is let go, or
+// dropped: the bridge's own stop then too.
+enum { G3D_J_MAX = 16 };
+static dispatch_semaphore_t g3d_j_go[G3D_J_MAX], g3d_j_begun, g3d_j_ended, g3d_j_woken;
+static atomic_int g3d_j_n, g3d_j_dropped, g3d_j_fails, g3d_j_finished;
+static atomic_int g3d_j_draws, g3d_j_targets;
+
+static int64_t g3d_j_new(int64_t d, const void *p, int64_t l, char **e) {
+  (void)d;
+  (void)p;
+  (void)l;
+  (void)e;
+  int n = atomic_fetch_add(&g3d_j_n, 1);
+  if (n >= G3D_J_MAX) abort();
+  g3d_j_go[n] = dispatch_semaphore_create(0);
+  return n + 1;
+}
+static int g3d_j_run(int64_t j) {
+  dispatch_semaphore_signal(g3d_j_begun);
+  dispatch_semaphore_wait(g3d_j_go[j - 1], DISPATCH_TIME_FOREVER);
+  dispatch_semaphore_signal(g3d_j_ended);
+  return 0;
+}
+static int g3d_j_finish(int64_t d, int64_t j, int64_t *out, int64_t cap, int32_t *failed_index, char **e) {
+  (void)d;
+  (void)j;
+  atomic_fetch_add(&g3d_j_finished, 1);
+  if (atomic_load(&g3d_j_fails)) {
+    *failed_index = 0;
+    *e = strdup("does not compile");
+    return -1;
+  }
+  for (int64_t i = 0; i < cap; i++) out[i] = 100 + i;
+  return (int)cap;
+}
+static void g3d_j_drop(int64_t j) {
+  atomic_fetch_add(&g3d_j_dropped, 1);
+  dispatch_semaphore_signal(g3d_j_go[j - 1]);
+}
+static int g3d_j_pnews(int64_t d, const void *p, int64_t l, int64_t *out, int64_t cap, int32_t *failed_index, char **e) {
+  (void)d;
+  (void)p;
+  (void)l;
+  (void)out;
+  (void)cap;
+  (void)failed_index;
+  (void)e;
+  // (never here: nothing is compiled by the thread that draws)
+  abort();
+}
+static int64_t g3d_j_rwrap(int64_t d, const mb_gpu3d_host_texture *t, int df, int s, char **e) {
+  atomic_fetch_add(&g3d_j_targets, 1);
+  return g3d_t_rwrap(d, t, df, s, e);
+}
+static int g3d_j_pass(int64_t d, int64_t rt, const void *p, int64_t l, void *cmd, char **e) {
+  atomic_fetch_add(&g3d_j_draws, 1);
+  return g3d_t_pass(d, rt, p, l, cmd, e);
+}
+static void g3d_j_wake(void) { dispatch_semaphore_signal(g3d_j_woken); }
+static int g3d_j_got(dispatch_semaphore_t s, double secs) {
+  return dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(secs * 1e9))) == 0;
+}
+
+static void g3d_j_i32(NSMutableData *d, int32_t v) { [d appendBytes:&v length:4]; }
+static void g3d_j_str(NSMutableData *d, const char *s) {
+  g3d_j_i32(d, (int32_t)strlen(s));
+  [d appendBytes:s length:strlen(s)];
+}
+static NSData *g3d_j_desc(void) {
+  NSMutableData *d = [NSMutableData data];
+  const char *strs[] = {"", "", "m", "vs", "fs"};
+  for (int i = 0; i < 5; i++) g3d_j_str(d, strs[i]);
+  // no uniforms or textures, one Float32x2 of 8 bytes, 8-bit color, no depth, 1 sample, plain triangles, no blending
+  const int32_t rest[] = {0, 0, 8, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0};
+  [d appendBytes:rest length:sizeof(rest)];
+  return d;
+}
+static NSData *g3d_j_frame(int n) {
+  NSMutableData *d = [NSMutableData data];
+  NSData *desc = g3d_j_desc();
+  g3d_j_i32(d, n);
+  for (int i = 0; i < n; i++) {
+    g3d_j_i32(d, (int32_t)desc.length);
+    [d appendData:desc];
+  }
+  return d;
+}
+// Draws a triangle with pipeline `id` and buffer `vb` on a 16 x 16 layer, out of texture `tid` (0: none).
+static int g3d_j_draw_of(int lid, int32_t id, int32_t vb, int32_t tid) {
+  int32_t w[32] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 1, id, 1, vb, 0, 0, 3, 0, 1, 0, tid ? 1 : 0};
+  float one = 1.0f;
+  memcpy(&w[4], &one, 4);
+  memcpy(&w[6], &one, 4);
+  if (tid) w[24] = tid, w[25] = 1;
+  return mb_host_gpu3d_pass_run(lid, 16, 16, 0, (const uint8_t *)w, tid ? 31 * 4 : 27 * 4);
+}
+static int g3d_j_draw(int lid, int32_t id) { return g3d_j_draw_of(lid, id, 1, 0); }
+
+static void test_gpu3d_pipelines_aside(CAMetalLayer *layer) {
+  int f0 = failed;
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_gpu3d_host_api api = {
+      .struct_size = sizeof(mb_gpu3d_host_api),
+      .version = 1,
+      .backend_name = g3d_t_bn,
+      .free_fn = g3d_t_free,
+      .device_adopt = g3d_t_adopt,
+      .device_caps = g3d_t_caps,
+      .device_close = g3d_t_close,
+      .buffer_new = g3d_t_bnew,
+      .buffer_update = g3d_t_bupd,
+      .buffer_destroy = g3d_t_bdel,
+      .texture_wrap = g3d_t_twrap,
+      .texture_destroy = g3d_t_tdel,
+      .sampler_new = g3d_t_snew,
+      .sampler_destroy = g3d_t_sdel,
+      .rt_wrap = g3d_j_rwrap,
+      .rt_destroy = g3d_t_rdel,
+      .pipeline_new = g3d_t_pnew,
+      .pipelines_new = g3d_j_pnews,
+      .pipeline_destroy = g3d_t_pdel,
+      .render_pass_host = g3d_j_pass,
+      .pipeline_job_new = g3d_j_new,
+      .pipeline_job_run = g3d_j_run,
+      .pipeline_job_finish = g3d_j_finish,
+      .pipeline_job_drop = g3d_j_drop,
+  };
+  const int lid = 4000101;
+  g3d_j_begun = dispatch_semaphore_create(0);
+  g3d_j_ended = dispatch_semaphore_create(0);
+  g3d_j_woken = dispatch_semaphore_create(0);
+  CHECK(mb_host_gpu3d_set_api(&api) == 1);
+  uint8_t tri[24] = {0};
+  CHECK(mb_host_gpu3d_buffer_create(1, 0, tri, sizeof tri) == 1);
+  CHECK(gpu3d_exec.ways.spawn == apple_gpu3d_spawn && gpu3d_exec.ways.wake == mb_host_wake_now);
+  gpu3d_exec.ways.wake = g3d_j_wake;
+
+  // 1. until they are compiled a pass that draws with them is refused, with no target made for it and none given back
+  const int32_t two[2] = {1, 2};
+  NSData *f2 = g3d_j_frame(2), *f1 = g3d_j_frame(1), *one = g3d_j_desc();
+  CHECK(mb_host_gpu3d_pipelines_start(two, 2, f2.bytes, (int64_t)f2.length) == 1);
+  CHECK(mb_host_gpu3d_pipeline_status(1) == 0 && mb_host_gpu3d_pipeline_status(2) == 0);
+  // (no error: that is all there is against it)
+  CHECK(g3d_j_draw(lid, 2) == 0 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  CHECK(layer_tex_of(lid) == nil && atomic_load(&g3d_j_targets) == 0 && atomic_load(&g3d_j_draws) == 0);
+  CHECK(!g3d_j_got(g3d_j_woken, 0));
+  dispatch_semaphore_signal(g3d_j_go[0]);
+  CHECK(g3d_j_got(g3d_j_woken, 30));
+  CHECK(atomic_load(&g3d_j_finished) == 0);
+  CHECK(mb_host_gpu3d_pipeline_status(1) == 1 && mb_host_gpu3d_pipeline_status(2) == 1);
+  CHECK(atomic_load(&g3d_j_finished) == 1);
+  CHECK(g3d_j_draw(lid, 99) == 0 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  CHECK(g3d_j_draw(lid, 2) == 1 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  CHECK(layer_tex_of(lid) != nil && atomic_load(&g3d_j_draws) == 1);
+
+  // 2. one that does not compile asks for a frame as well: whoever waits for it has to be told
+  atomic_store(&g3d_j_fails, 1);
+  CHECK(mb_host_gpu3d_pipeline_start(3, one.bytes, (int64_t)one.length) == 1);
+  // (a refused pass leaves its target all it had made for it: the next one that is drawn wraps nothing again)
+  CHECK(g3d_j_draw(lid, 3) == 0 && g3d_j_draw(lid, 2) == 1 && atomic_load(&g3d_j_targets) == 1);
+  // (what else is against it is said while it compiles: a buffer or a layer that is not there, its own target)
+  CHECK(mb_host_gpu3d_sampler_create(1, 0, 0, 0, 0, 0) == 1);
+  const struct { int lid, vb, tid, err; } odd[] = {
+      {lid + 1, 1, MB_LAYER_TEX + lid, MB_GPU3D_ERR_NONE}, {lid + 1, 99, 0, MB_GPU3D_ERR_INVALID},
+      {lid + 1, 1, MB_LAYER_TEX + lid + 2, MB_GPU3D_ERR_INVALID}, {lid, 1, MB_LAYER_TEX + lid, MB_GPU3D_ERR_INVALID},
+      {0, 1, 0, MB_GPU3D_ERR_INVALID}};
+  for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {
+    CHECK(g3d_j_draw_of(odd[i].lid, 3, odd[i].vb, odd[i].tid) == 0);
+    if (mb_host_gpu3d_last_error() != odd[i].err) fprintf(stderr, "odd %zu: %d\n", i, mb_host_gpu3d_last_error());
+    CHECK(mb_host_gpu3d_last_error() == odd[i].err);
+  }
+  dispatch_semaphore_signal(g3d_j_go[1]);
+  CHECK(g3d_j_got(g3d_j_woken, 30));
+  CHECK(mb_host_gpu3d_pipeline_status(3) == -1);
+  atomic_store(&g3d_j_fails, 0);
+
+  // 3. in the background the app may be stopped at any moment: the compile is let go of, and begun again in front
+  CHECK(mb_host_gpu3d_pipelines_start((int32_t[]){4}, 1, f1.bytes, (int64_t)f1.length) == 1);
+  int dropped = atomic_load(&g3d_j_dropped);
+  mb_render_background();
+  CHECK(atomic_load(&g3d_j_dropped) == dropped + 1 && atomic_load(&g3d_j_n) == 3);
+  CHECK(mb_host_gpu3d_pipeline_status(4) == 0);
+  CHECK(mb_host_gpu3d_pipeline_start(5, one.bytes, (int64_t)one.length) == 1);
+  CHECK(mb_host_gpu3d_pipeline_status(5) == 0 && atomic_load(&g3d_j_n) == 3);
+  mb_render_foreground();
+  CHECK(atomic_load(&g3d_j_n) == 5);
+  CHECK(mb_host_gpu3d_pipeline_status(4) == 0 && mb_host_gpu3d_pipeline_status(5) == 0);
+  dispatch_semaphore_signal(g3d_j_go[3]);
+  dispatch_semaphore_signal(g3d_j_go[4]);
+  CHECK(g3d_j_got(g3d_j_woken, 30) && g3d_j_got(g3d_j_woken, 30));
+  CHECK(mb_host_gpu3d_pipeline_status(4) == 1 && mb_host_gpu3d_pipeline_status(5) == 1);
+
+  // 4. released, or everything reset, during the compile: the worker ends, nothing of it is taken, no frame asked for
+  CHECK(mb_host_gpu3d_pipeline_start(6, one.bytes, (int64_t)one.length) == 1);
+  CHECK(mb_host_gpu3d_pipeline_start(7, one.bytes, (int64_t)one.length) == 1);
+  // (the two of them at once, as the five before them have begun)
+  for (int i = 0; i < 7; i++) CHECK(g3d_j_got(g3d_j_begun, 30));
+  int finished = atomic_load(&g3d_j_finished);
+  mb_host_gpu3d_pipeline_destroy(6);
+  CHECK(mb_host_gpu3d_pipeline_status(6) == -1 && mb_host_gpu3d_pipeline_status(7) == 0);
+  mb_host_gpu3d_reset();
+  CHECK(mb_host_gpu3d_pipeline_status(7) == -1 && mb_host_gpu3d_pipeline_status(1) == -1);
+  for (int i = 0; i < 7; i++) CHECK(g3d_j_got(g3d_j_ended, 30));
+  CHECK(!g3d_j_got(g3d_j_woken, 0.05) && atomic_load(&g3d_j_finished) == finished);
+
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  mb_host_layer_destroy(lid);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_pipelines_aside ok\n");
 }
 
 // Closed-loop presenting (mb_render_present_busy_of, asked by mac_app.m's tick before it builds a frame): a window is
@@ -5340,6 +5556,108 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: present_busy_of ok\n");
 }
 
+// A layer two windows show, written while window 0 is the one drawn: window 1's next frame, its numbers the same as
+// before and only the layer's box said to differ, is drawn, not let go of as the one shown, and what its canvas then
+// holds is the same bytes as the frame drawn whole. With nothing written, that frame is still let go of.
+static void layer_two_frame(Scene *s, int lid, double y) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.95, 0.95, 0.96, 0);
+  for (int i = 0; i < 12; i++) add(s, 10, 6 + i * 24, 160, 18, 0, 0.2 + 0.05 * i, 0.5, 0.8, 0)[4] = 6;
+  enc_image(s, 200, y, 60, 40, MB_LAYER_TEX + lid);
+}
+
+static int layer_two_show(int wid, const Scene *s, double y) {
+  mb_render_use(wid);
+  mb_host_render_dirty(200, y, 60, 40);
+  return mb_render_present_receipt(s->d, s->n, 1, 1, 1, 0);
+}
+
+static void test_layer_write_two_windows(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  enum { LID = 4000101, PW = 120, PH = 80 };
+  static uint8_t rgba[PW * PH * 4];
+  static const char *const name[] = {"upload", "render", "shader", "mesh", "destroy"};
+  CHECK(mb_host_shader_create(4000101, "float4 invar_frag(float2 uv) { return float4(uv.x, 0.1, uv.y, 1.0); }", NULL,
+                              NULL) == 1);
+  Scene s[2] = {{.W = 400, .H = 300}, {.W = 400, .H = 300}};
+  for (int i = 0; i < 2; i++) {
+    mb_render_use(i);
+    mb_render_init(i ? layer2 : layer);
+    mb_render_set_size(400, 300, 2);
+    mlayer.drawableSize = CGSizeMake(800, 600);
+    layer_two_frame(&s[i], LID, i ? 150 : 40);
+  }
+  for (int k = 0; k < 5; k++) {
+    mb_render_use(0);
+    for (int i = 0; i < PW * PH; i++) {
+      rgba[i * 4] = 230; rgba[i * 4 + 1] = (uint8_t)(i % PW); rgba[i * 4 + 2] = 20; rgba[i * 4 + 3] = 255;
+    }
+    CHECK(mb_host_layer_upload_rgba(LID, PW, PH, rgba, sizeof rgba) == 1);
+    for (int i = 0; i < 2; i++) {
+      // (the first said whole; the second in part, so the canvas holds it)
+      mb_render_use(i);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(s[i].d, s[i].n, 1, 1, 1);
+      present_drain();
+      add(&s[i], 300, 10, 8, 8, 0, 0.1 * k, 0.9, 0.3, 0);
+      mb_host_render_dirty(300, 10, 8, 8);
+      CHECK(mb_render_present_receipt(s[i].d, s[i].n, 1, 1, 1, 0) == 1);
+      present_drain();
+      CHECK(rw->cv_ok && shown_ok);
+      CHECK(layer_two_show(i, &s[i], i ? 150 : 40) == 0);
+    }
+    int w = 0, h = 0;
+    uint8_t *before = read_texture(render_wins[1].cv, &w, &h);
+    mb_render_use(0);
+    float one[MB_INST] = {0};
+    one[2] = 60; one[3] = 40; one[9] = 0.8f; one[11] = 1; one[18] = 60; one[19] = 40;
+    if (k == 0) {
+      for (int i = 0; i < PW * PH; i++) { rgba[i * 4] = 10; rgba[i * 4 + 2] = 240; }
+      CHECK(mb_host_layer_upload_rgba(LID, PW, PH, rgba, sizeof rgba) == 1);
+    } else if (k == 1) {
+      CHECK(mb_host_layer_render(LID, PW, PH, 2, one, 1) == 1);
+    } else if (k == 2) {
+      CHECK(mb_host_shader_run(4000101, LID, PW, PH, NULL, 0, NULL, 0, 0) == 1);
+    } else if (k == 3) {
+      CHECK(mb_host_mesh_draw_batch(LID, PW, PH, 1, NULL, 0, NULL, 0, NULL, 0) == 1);
+    } else {
+      mb_host_layer_destroy(LID);
+    }
+    CHECK(render_wins[0].win_shown_ok == 0 && render_wins[1].win_shown_ok == 0);
+    for (int i = 0; i < 2; i++) {
+      int shown = layer_two_show(i, &s[i], i ? 150 : 40);
+      present_drain();
+      if (!shown) fprintf(stderr, "layer_write_two_windows: %s: window %d's frame let go of\n", name[k], i);
+      CHECK(shown == 1);
+    }
+    if (k < 4) {
+      uint8_t *part = read_texture(render_wins[1].cv, &w, &h);
+      mb_render_use(1);
+      MBDirty whole = {.told = 1, .whole = 1};
+      uint8_t *ref = enc_frame(&s[1], render_wins[1].cv, 0, &whole, 0, NULL);
+      size_t bytes = (size_t)w * h * 4;
+      CHECK(before && part && ref && w == 800 && h == 600);
+      if (before && part && ref) {
+        CHECK(memcmp(before, part, bytes) != 0);
+        long apart = 0;
+        for (size_t i = 0; i < bytes; i++) apart += part[i] != ref[i];
+        if (apart) fprintf(stderr, "layer_write_two_windows: %s: %ld bytes apart\n", name[k], apart);
+        CHECK(apart == 0);
+      }
+      free(part);
+      free(ref);
+    }
+    free(before);
+    for (int i = 0; i < 2; i++) layer_two_frame(&s[i], LID, i ? 150 : 40);
+  }
+  mb_host_shader_destroy(4000101);
+  mb_render_forget(1);
+  mb_render_use(0);
+  free(s[0].d);
+  free(s[1].d);
+  if (failed == f0) printf("apple_render_batch_test: layer_write_two_windows ok\n");
+}
+
 static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   int f0 = failed;
   // 1. Boundary matrix for mb_apple_effective_max_hz: {0, -1, 48, 60, 120, 144} x {low_power=0, 1}.
@@ -5383,7 +5701,7 @@ static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
     int64_t end = start + 2 * MS;
     int64_t shows = start + P60;
     mb_ps_submit(&t, i + 1, start, end, 2 * MS, shows, P60, (float)eff_hz, 1, 0, 0, 1, 1, i > 0, 0, end);
-    mb_ps_settle(&t, mb_ps_slot(&t, 0), shows);
+    mb_ps_settle(&t, mb_ps_slot(&t, 0), shows, end);
     mb_ps_retire(&t, 0);
   }
   CHECK(t.present_frames == 3);
@@ -5430,6 +5748,7 @@ int main(void) {
       test_forget_stale_job(layer, layer2);
       test_stale_gpu_record(layer, layer2);
       test_present_busy_of(layer, layer2);
+      test_layer_write_two_windows(layer, layer2);
     }
     test_ad_rb_stale_completion();
     test_ad_converge();
@@ -5463,6 +5782,7 @@ int main(void) {
     test_fused_scan();
     test_inst_buf_zero_copy(layer);
     test_gpu3d_set_api_and_slot_invalidation();
+    test_gpu3d_pipelines_aside(layer);
     test_low_power_effective_max_hz(layer);
   }
   if (failed) {

@@ -1853,7 +1853,7 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
     scale=2.0,
     keep_shape_cache=true,
   )
-  debug_assert(shapes_cache.rasterized >= 1 && shapes_cache.ever_put, "first run rasterized and uploaded shape")
+  debug_assert(shapes_cache.rasterized >= 1 && paint_faults.v.shape_ever_put, "first run rasterized and uploaded shape")
   debug_assert(shapes_cache.persist_on && shapes_cache.persist_rasters.length() >= 1 && shapes_cache.persist_raster_bytes > 0, "first run populated exact-key persistent cache")
   let cov1 = t1.shape_cover(11.0, 10.0)
   debug_assert(cov1 > 0.5, "first run sample point must hit triangle interior (got \{cov1})")
@@ -1873,7 +1873,7 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
         shapes_cache.lru_hits == 0 &&
         shapes_cache.put_count == 0 &&
         shapes_cache.gpu_emits == 0 &&
-        !shapes_cache.ever_put &&
+        !paint_faults.v.shape_ever_put &&
         shapes_cache.patches.is_empty() &&
         shapes_cache.glyph_to_tile.is_empty() &&
         shapes_cache.tile_to_glyph.is_empty() &&
@@ -1894,7 +1894,7 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
   )
   debug_assert(shapes_cache.rasterized == 0, "second run must reuse exact-key persistent raster without re-rasterizing (got \{shapes_cache.rasterized})")
   debug_assert(shapes_cache.lru_hits >= 1, "second run must record L1 cache hit (got \{shapes_cache.lru_hits})")
-  debug_assert(shapes_cache.ever_put && shapes_cache.next_glyph_key == shape_glyph_key_base - 1, "second run re-uploaded tile with restarted L2 key")
+  debug_assert(paint_faults.v.shape_ever_put && shapes_cache.next_glyph_key == shape_glyph_key_base - 1, "second run re-uploaded tile with restarted L2 key")
   let cov2 = t2.shape_cover(11.0, 10.0)
   debug_assert((cov2 - cov1).abs() < 1.0e-6, "coverage must match across runs (cov1=\{cov1}, cov2=\{cov2})")
   t2.dispose()

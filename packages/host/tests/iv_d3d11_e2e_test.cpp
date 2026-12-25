@@ -71,6 +71,7 @@ int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f,
 void ivr_gpu3d_sampler_destroy(int wid, int id);
 int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
 void ivr_gpu3d_pipeline_destroy(int wid, int id);
+int ivr_gpu3d_pipeline_status(int id);
 int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len);
 void ivr_gpu3d_reset(int wid);
@@ -238,6 +239,7 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 27) outside_layer_lost_count++;
   if (kind == 28) outside_import_events.push_back({id, state});
 }
+extern "C" int ivr_ax_now(int) { return 0; }
 extern "C" void ivr_state(int) {}
 extern "C" void ivr_shader_sync(int) {}
 extern "C" void ivr_mesh_sync(int) {}
@@ -2002,6 +2004,7 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
     CHECK(ivr_gpu3d_pass_run(id, l_s1, 16, 16, 0, pass_s1.p, (int)pass_s1.len) == 1);
     CHECK(ivr_gpu3d_pass_run(id, l_s2, 16, 16, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X, pass_s2.p,
                              (int)pass_s2.len) == 1);
+    for (int p : {p_solid, p_tex, p_inst}) CHECK(ivr_gpu3d_pipeline_status(p) == 0);  // pending
 
     // Pump ticks until all queued ops are flushed (3 pipelines exceed per-packet compile quota of 2).
     for (int step = 0; step < 6; ++step) {
@@ -2012,6 +2015,7 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
       if (step == 0) CHECK(ivr_gpu3d_caps() == (int)dev_caps);
     }
     CHECK(ivr_gpu3d_caps() == (int)dev_caps);
+    for (int p : {p_solid, p_tex, p_inst}) CHECK(ivr_gpu3d_pipeline_status(p) == 1);  // ready
 
     // Direct executor on the same adapter/device for byte-for-byte comparison of the 3 scenes.
     mb_gpu3d_exec dex = {};

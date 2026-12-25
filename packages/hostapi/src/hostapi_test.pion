@@ -147,6 +147,14 @@ test "Atlas shelf packing, LRU eviction, and before_full callback" {
   a.clear()
 }
 
+test "url_failed: which link nothing took, from a host that says it and from one that does not" {
+  ha_assert(url_failed("{\"url_failed\":true,\"url_said\":\"myapp://back\"}") == Some("myapp://back"), "the link it names")
+  ha_assert(url_failed("{\"url_failed\":true}") == Some(""), "no name said")
+  ha_assert(url_failed("{\"shown\":{\"away\":5}}") is None, "another event")
+  ha_assert(url_failed("not json") is None, "not json")
+}
+
+///|
 test "system_said JSON decoding and NavBar JSON serialization + dedup" {
   let msg = "{\"link\":\"https://example.com/c/1\",\"over\":true,\"bars\":{\"top\":44,\"bottom\":34,\"left\":0,\"right\":0},\"size_class\":{\"width\":\"expanded\",\"height\":\"medium\"},\"fold\":{\"hinge\":\"half\",\"divisions\":[{\"x\":100,\"y\":0,\"w\":12,\"h\":800}]},\"shown\":{\"away\":1500},\"install\":{\"name\":\"a.apk\",\"allow\":true},\"network\":true,\"menu\":\"new_chat\",\"nav_action\":{\"x\":10,\"y\":20,\"w\":40,\"h\":40},\"nav\":\"tab_home\",\"at\":[1,2,3,4],\"share_failed\":{\"name\":\"doc.pdf\",\"reason\":\"NotAllowedError\"},\"pick_skipped\":{\"pick\":7,\"names\":[\"big.mp4\",\"locked\"]},\"splash\":true}"
   let events = system_said(msg)
@@ -367,37 +375,37 @@ extern "C" fn c_test_capture_prewarm_reset_hostapi() -> Unit = "invar_hostapi_te
 
 test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
-  c_test_wake_reset_hostapi()
-  c_test_log_reset_hostapi()
-  c_test_pk_reset_hostapi()
-  c_test_capture_prewarm_reset_hostapi()
+  unsafe { c_test_wake_reset_hostapi() }
+  unsafe { c_test_log_reset_hostapi() }
+  unsafe { c_test_pk_reset_hostapi() }
+  unsafe { c_test_capture_prewarm_reset_hostapi() }
   set_host_ext(HostExt::noop())
   set_test_log_capture(false)
   clear_test_logs()
   test_picked_clear()
 
-  set_native_wake(c_test_wake_cb_ptr_hostapi())
-  set_native_log(c_test_log_cb_ptr_hostapi())
-  set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi())
+  unsafe { set_native_wake(c_test_wake_cb_ptr_hostapi()) }
+  unsafe { set_native_log(c_test_log_cb_ptr_hostapi()) }
+  unsafe { set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == -1.0, "no idle reader: -1")
-  set_native_idle(c_test_idle_bad_cb_ptr_hostapi())
+  unsafe { set_native_idle(c_test_idle_bad_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == -1.0, "a negative reading: -1")
-  set_native_idle(c_test_idle_cb_ptr_hostapi())
+  unsafe { set_native_idle(c_test_idle_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == 42.5, "native idle reading 42.5")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 0L, "unset native capture prewarm is no-op")
-  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 0L, "unset native capture prewarm is no-op")
+  unsafe { set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi()) }
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm hits == 1")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "native capture prewarm hits == 1")
 
   wake_now()
   wake_now()
   debug_assert(wake_count() == 2, "wake_count == 2")
-  debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake hits == 2")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2.to_int64(), "native wake hits == 2")
 
   log("hello")
   log("world!")
-  debug_assert(c_test_log_hits_hostapi() == 2.to_int64() && c_test_log_bytes_hostapi() == 11.to_int64(), "native log hits == 2, bytes == 11")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 2.to_int64() && unsafe { c_test_log_bytes_hostapi() } == 11.to_int64(), "native log hits == 2, bytes == 11")
 
   match picked_read(77, 1L, 5L) {
     Some(b) => debug_assert(b.length() == 4 && b[0] == b'b' && b[3] == b'e', "native picked_read [1,5) == bcde")
@@ -409,7 +417,7 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   }
   debug_assert(picked_read(99, 0L, 4L) is Option::None, "native picked_read unknown handle returns None")
   picked_release(77)
-  debug_assert(c_test_pk_read_hits_hostapi() == 3.to_int64() && c_test_pk_release_hits_hostapi() == 1.to_int64(), "native picked read/release hits recorded")
+  debug_assert(unsafe { c_test_pk_read_hits_hostapi() } == 3.to_int64() && unsafe { c_test_pk_release_hits_hostapi() } == 1.to_int64(), "native picked read/release hits recorded")
 
   // save_native_bridges / set_host_ext / restore_native_bridges round-trip
   save_native_bridges()
@@ -418,37 +426,37 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   wake_now()
   log("buffered-line")
   debug_assert(wake_count() == 3, "wake_count == 3")
-  debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake cleared by set_host_ext")
-  debug_assert(c_test_log_hits_hostapi() == 2.to_int64(), "native log cleared by set_host_ext")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2.to_int64(), "native wake cleared by set_host_ext")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 2.to_int64(), "native log cleared by set_host_ext")
   let captured = take_test_logs()
   debug_assert(captured.length() == 1 && captured[0] == "buffered-line", "test log buffer captured line while native cleared")
   debug_assert(picked_read(77, 0L, 4L) is Option::None, "native picked_read cleared by set_host_ext")
   debug_assert(system_idle_seconds() == -1.0, "native idle cleared by set_host_ext")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm cleared by set_host_ext")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "native capture prewarm cleared by set_host_ext")
 
   restore_native_bridges()
   log("restored")
-  debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 3.to_int64(), "restore_native_bridges restored native log callback")
   debug_assert(system_idle_seconds() == 42.5, "restore_native_bridges restored native idle reader")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 2L, "restore_native_bridges restored native capture prewarm")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 2L, "restore_native_bridges restored native capture prewarm")
   set_host_ext(HostExt::noop())
 }
 
 test "set_native_keep works across OS worker threads and saves/restores on set_host_ext" (w : World) {
-  c_test_kp_reset_hostapi()
-  c_test_capture_prewarm_reset_hostapi()
+  unsafe { c_test_kp_reset_hostapi() }
+  unsafe { c_test_capture_prewarm_reset_hostapi() }
   set_host_ext(HostExt::noop())
-  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
-  set_native_keep(
+  unsafe { set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi()) }
+  unsafe { set_native_keep(
     c_test_kp_begin_cb_ptr_hostapi(),
     c_test_kp_append_cb_ptr_hostapi(),
     c_test_kp_finish_cb_ptr_hostapi(),
     c_test_kp_state_cb_ptr_hostapi(),
     c_test_kp_where_cb_ptr_hostapi(),
     c_test_kp_end_cb_ptr_hostapi(),
-  )
+  ) }
 
   let ok_flag = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
@@ -470,11 +478,11 @@ test "set_native_keep works across OS worker threads and saves/restores on set_h
     })
   })
   debug_assert(ok_flag.load() == 1, "worker thread keep_begin/append/finish/kept/end succeeded")
-  debug_assert(c_test_kp_begin_hits_hostapi() == 1L, "native keep begin hits == 1")
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "worker thread display_capture_stream_prewarm hits == 1")
-  debug_assert(c_test_kp_append_bytes_hostapi() == 12L, "native keep append bytes == 12")
-  debug_assert(c_test_kp_finish_hits_hostapi() == 1L, "native keep finish hits == 1")
-  debug_assert(c_test_kp_end_hits_hostapi() == 1L, "native keep end hits == 1")
+  debug_assert(unsafe { c_test_kp_begin_hits_hostapi() } == 1L, "native keep begin hits == 1")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "worker thread display_capture_stream_prewarm hits == 1")
+  debug_assert(unsafe { c_test_kp_append_bytes_hostapi() } == 12L, "native keep append bytes == 12")
+  debug_assert(unsafe { c_test_kp_finish_hits_hostapi() } == 1L, "native keep finish hits == 1")
+  debug_assert(unsafe { c_test_kp_end_hits_hostapi() } == 1L, "native keep end hits == 1")
 
   save_native_bridges()
   set_host_ext(HostExt::noop())
@@ -760,6 +768,17 @@ test "system_display_changed parses system_channel display_changed payloads" {
   ha_assert(!system_display_changed("{\"network\":true}"), "missing field rejected")
   ha_assert(!system_display_changed("[true]"), "non-object json rejected")
   ha_assert(!system_display_changed("not-json"), "invalid json rejected")
+}
+
+test "system_nav_again: the place the app is on pressed again" {
+  let again = "{\"nav\":\"place/a\",\"again\":true}"
+  ha_assert(system_nav_again(again), "pressed again")
+  ha_assert(!system_nav_again("{\"nav\":\"place/a\"}"), "gone to")
+  ha_assert(!system_nav_again("{\"nav\":\"place/a\",\"again\":false}"), "said not")
+  ha_assert(!system_nav_again("{\"menu\":\"new\",\"again\":true}"), "not a place's")
+  ha_assert(!system_nav_again("{"), "malformed json")
+  // (an app that does not ask: the press as any other)
+  ha_assert(system_said(again) == [SystemSaid::NavTapped("place/a")], "SystemSaid::NavTapped unchanged")
 }
 
 test "system_menu_window parses the key window a menu item was chosen in" {
@@ -1682,7 +1701,9 @@ test "browser_set_cookies: validation, serialization, normalization, and save/re
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=nan)]), "NaN expires rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=inf)]), "Inf expires rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", expires_unix_sec=1.0e20)]), "out-of-range expires rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", ".example.com", host_only=true)]), "host_only conflicts with leading dot rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="")]), "empty SameSite rejected")
+  debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="unspecified")]), "unspecified SameSite rejected on legacy sync set")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", secure=false, same_site="none")]), "SameSite=None without Secure rejected")
   debug_assert(!browser_set_cookies("acct", false, [BrowserCookie::new("a", "v", "example.com", same_site="bogus")]), "unknown SameSite rejected")
   debug_assert(calls.length() == 2, "invalid calls never invoke host hook")
@@ -1758,6 +1779,53 @@ test "display capture hook: guards, system_display_capture parser, and save/rest
   set_host_ext(prev)
 }
 
+test "browser_delete_cookies & partition keys: as read, handed back, and told" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  let id = BrowserCookieId::new("sid", ".Example.com", path="/a b")
+  debug_assert(browser_delete_cookies("acct", true, [id]) == 0, "a host with no store returns 0")
+  debug_assert(BrowserCookieId::new("sid", "x.test", path="") == BrowserCookieId::new("sid", "x.test"), "no path is /")
+  let calls : Array[(String, Bool, String)] = []
+  set_browser_cookie_delete_hook(fn(part : String, pers : Bool, json : String) -> Int {
+    calls.push((part, pers, json))
+    calls.length()
+  })
+  let got = system_browser_cookies_get("{\"browser_cookies_get\":{\"id\":3,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":0,\"sameSite\":\"none\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true}},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\"}]}}")
+  let ids : Array[BrowserCookieId] = [id]
+  match got {
+    Some(r) => {
+      for c in r.cookies {
+        ids.push(c.id())
+      }
+    }
+    None => debug_assert(false, "parses the read")
+  }
+  debug_assert(ids.length() == 3 && ids[1] != ids[2], "one in a partition key is another cookie")
+  debug_assert(browser_delete_cookies("bad\npart", true, ids) == 0 && calls.length() == 0, "ctl partition rejected")
+  debug_assert(browser_delete_cookies("", true, ids) == 1 && !calls[0].1, "empty partition normalizes persistent=false")
+  debug_assert(calls[0].2 == "[{\"name\":\"sid\",\"domain\":\".Example.com\",\"path\":\"/a b\"},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true}},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\"}]", "as read, unchanged")
+  match system_browser_cookies_delete("{\"browser_cookies_delete\":{\"id\":4,\"ok\":true,\"error\":\"\",\"items\":[{\"i\":0,\"name\":\"sid\",\"domain\":\".Example.com\",\"path\":\"/a b\",\"status\":\"deleted\",\"error\":\"\"},{\"i\":1,\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true},\"status\":\"still_there\",\"error\":\"why\"},{\"i\":2,\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"status\":\"not_found\",\"error\":\"\"}]}}") {
+    Some(r) => {
+      debug_assert(r.id == 4 && r.ok && r.items.length() == 3, "parses the end of a deletion")
+      debug_assert(r.items[0].status == Deleted && r.items[1].status == StillThere && r.items[2].status == NotFound, "each status")
+      debug_assert(r.items[0].id == ids[0] && r.items[1].id == ids[1] && r.items[2].id == ids[2] && r.items[1].error == "why", "each by what it was asked by")
+    }
+    None => debug_assert(false, "parses the end of a deletion")
+  }
+  debug_assert(system_browser_cookies_delete("{\"browser_cookies_get\":{\"id\":4}}") is None, "another event is none of its")
+  let by_domain = BrowserCookie::new("k", "v", "x.test", host_only=false)
+  debug_assert(by_domain.id() == BrowserCookieId::new("k", ".x.test"), "one of a domain is named with its dot")
+  debug_assert(BrowserCookie::new("k", "v", "x.test").id() == BrowserCookieId::new("k", "x.test"), "a host's own without")
+  let with_key = BrowserCookie::new("k", "v", "x.test", secure=true, same_site="none", partition_key=BrowserCookiePartitionKey::{ top_level_site: "https://top.test", cross_site_ancestor: true })
+  debug_assert(!browser_set_cookies("acct", true, [with_key]), "the synchronous write takes no partition key")
+  save_browser_cookie_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(browser_delete_cookies("acct", true, ids) == 0, "set_host_ext resets the delete hook")
+  restore_browser_cookie_hooks()
+  debug_assert(browser_delete_cookies("acct", true, ids) == 2, "restore restores the delete hook")
+  set_host_ext(prev)
+}
+
 test "browser_get_cookies & browser_set_cookies_async: per-item validation, parsers, and save/restore" {
   let prev = host_ext()
   set_host_ext(HostExt::noop())
@@ -1784,14 +1852,54 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   debug_assert(browser_get_cookies("", true) == 2, "empty partition get normalizes persistent=false")
   debug_assert(get_calls[0] == ("acct-1", true) && get_calls[1] == ("", false), "get args normalized")
 
-  // Mixed batch: invalid item gets `"err"` (without secret `"value"`) while valid sibling still serializes cleanly.
+  // Mixed batch: invalid item gets `"err"` (without secret `"value"`) while valid sibling and
+  // `"unspecified"` SameSite cookie still serialize cleanly.
   let bad = BrowserCookie::new("bad", "secret_must_not_leak", "example.com", secure=false, same_site="none")
-  let req = browser_set_cookies_async("acct-1", true, true, [c0, bad])
+  let unset = BrowserCookie::new("u", "uval", "example.com", same_site="Unspecified")
+  let open_part = BrowserCookie::new("op", "secret_must_not_leak", "example.com", secure=false, partition_key=BrowserCookiePartitionKey::{ top_level_site: "https://top.test", cross_site_ancestor: false })
+  let req = browser_set_cookies_async("acct-1", true, true, [c0, bad, unset, open_part])
   debug_assert(req == 101, "mixed batch dispatches")
   debug_assert(set_calls[0].0 == "acct-1" && set_calls[0].1 && set_calls[0].2, "set_async args forwarded")
   debug_assert(set_calls[0].3.contains("\"name\":\"sid\"") && set_calls[0].3.contains("\"value\":\"tok123\""), "valid item serialized")
   debug_assert(set_calls[0].3.contains("\"err\":\"SameSite=None requires Secure\""), "invalid item carries err")
+  debug_assert(set_calls[0].3.contains("\"err\":\"a partitioned cookie requires Secure\""), "one partitioned is Secure")
   debug_assert(!set_calls[0].3.contains("secret_must_not_leak"), "invalid item omits value")
+  debug_assert(set_calls[0].3.contains("\"name\":\"u\"") && set_calls[0].3.contains("\"sameSite\":\"unspecified\""), "unspecified sameSite preserved for async write")
+
+  // browser_cookies_for_url: guards, dispatch, parser, and save/restore
+  debug_assert(!browser_cookies_for_url_supported(), "noop cookies_for_url_supported is false")
+  debug_assert(browser_cookies_for_url("acct-1", true, "https://example.com/") == 0, "noop cookies_for_url returns 0")
+  let url_calls : Array[(String, Bool, String)] = []
+  set_browser_cookie_for_url_hooks(
+    fn() { true },
+    fn(part : String, pers : Bool, url : String) -> Int {
+      url_calls.push((part, pers, url))
+      200 + url_calls.length()
+    },
+  )
+  debug_assert(browser_cookies_for_url_supported(), "installed cookies_for_url_supported is true")
+  debug_assert(browser_cookies_for_url("bad\npart", true, "https://example.com/") == 0, "ctl partition rejected on url get")
+  debug_assert(browser_cookies_for_url("acct-1", true, "ftp://example.com/") == 0, "non-http url rejected")
+  debug_assert(browser_cookies_for_url("acct-1", true, "https://user:pass@example.com/") == 0, "userinfo url rejected")
+  debug_assert(browser_cookies_for_url("acct-1", true, "https://example.com/a b") == 0, "space url rejected")
+  debug_assert(browser_cookies_for_url("acct-1", true, "https://example.com/path?x=1") == 201, "valid url dispatches")
+  debug_assert(browser_cookies_for_url("", true, "http://127.0.0.1:8080/p") == 202, "default partition normalizes persistent=false")
+  debug_assert(url_calls[0] == ("acct-1", true, "https://example.com/path?x=1") && url_calls[1] == ("", false, "http://127.0.0.1:8080/p"), "url get args normalized")
+  let url_json = "{\"browser_cookies_for_url\":{\"id\":11,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"sid\",\"value\":\"sec=1\",\"domain\":\".example.com\",\"hostOnly\":false,\"path\":\"/app\",\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},{\"name\":\"unset\",\"value\":\"uv\",\"domain\":\"example.com\",\"hostOnly\":true,\"path\":\"/\",\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"unspecified\"}]}}"
+  match system_browser_cookies_for_url(url_json) {
+    Some(r) => {
+      debug_assert(r.id == 11 && r.ok && r.error == "" && r.cookies.length() == 2, "url cookies parsed")
+      debug_assert(r.cookies[0].name == "sid" && r.cookies[0].value == "sec=1" && r.cookies[0].domain == ".example.com" && !r.cookies[0].host_only && r.cookies[0].path == "/app" && r.cookies[0].secure && r.cookies[0].http_only && r.cookies[0].expires_unix_sec == 1900000000.0 && r.cookies[0].same_site == "strict", "full cookie fields preserved")
+      debug_assert(r.cookies[1].name == "unset" && r.cookies[1].value == "uv" && r.cookies[1].host_only && r.cookies[1].same_site == "unspecified", "unspecified same_site and host_only preserved")
+    }
+    None => debug_assert(false, "expected BrowserCookieForUrlResult")
+  }
+  let ho_false = BrowserCookie::new("domx", "dv", "example.com", host_only=false)
+  let ho_bad = BrowserCookie::new("badho", "xv", ".example.com", host_only=true)
+  let _ = browser_set_cookies_async("acct-1", true, false, [ho_false, ho_bad])
+  debug_assert(set_calls[1].3.contains("\"domain\":\".example.com\"") && set_calls[1].3.contains("\"hostOnly\":false"), "host_only=false prepends dot")
+  debug_assert(set_calls[1].3.contains("host_only conflicts with leading dot"), "host_only=true with leading dot rejected")
+  debug_assert(system_browser_cookies_for_url("{\"browser_cookies_for_url\":{\"id\":0,\"ok\":true,\"cookies\":[]}}") is None, "url id<=0 rejected")
 
   // system_browser_cookies_get parser (including "unspecified" SameSite preservation)
   let get_json = "{\"browser_cookies_get\":{\"id\":7,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"sid\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},{\"name\":\"dom\",\"domain\":\".example.com\",\"path\":\"/app\",\"hostOnly\":false,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"},{\"name\":\"unset\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"unspecified\"}]}}"
@@ -1820,9 +1928,32 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
 
   save_browser_cookie_hooks()
   set_host_ext(HostExt::noop())
-  debug_assert(browser_get_cookies("acct-1", true) == 0 && browser_set_cookies_async("acct-1", true, false, [c0]) == 0, "set_host_ext resets async hooks")
+  debug_assert(browser_get_cookies("acct-1", true) == 0 && browser_set_cookies_async("acct-1", true, false, [c0]) == 0 && !browser_cookies_for_url_supported() && browser_cookies_for_url("acct-1", true, "https://example.com/") == 0, "set_host_ext resets async hooks")
   restore_browser_cookie_hooks()
-  debug_assert(browser_get_cookies("acct-1", true) == 3 && browser_set_cookies_async("acct-1", true, false, [c0]) == 102, "restore restores async hooks")
+  debug_assert(browser_get_cookies("acct-1", true) == 3 && browser_set_cookies_async("acct-1", true, false, [c0]) == 103 && browser_cookies_for_url_supported() && browser_cookies_for_url("acct-1", true, "https://example.com/") == 203, "restore restores async hooks")
+  set_host_ext(prev)
+}
+
+test "browser caps & BrowserErrorKind wire helpers" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  debug_assert(view_op_browser_focus == 40, "focus op clear of camera ops")
+  debug_assert(view_op_browser_mute == 41, "mute op clear of focus op")
+  debug_assert(!browser_focus_supported() && !browser_fullscreen_event_supported() && !browser_background_playback_supported() && !browser_mute_supported() && !browser_audio_playing_supported(), "noop caps false")
+  set_browser_caps_hook(fn() { 31 })
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported() && browser_background_playback_supported() && browser_mute_supported() && browser_audio_playing_supported(), "bitmask caps true")
+  save_browser_caps_hook()
+  set_host_ext(HostExt::noop())
+  debug_assert(!browser_focus_supported() && !browser_fullscreen_event_supported() && !browser_background_playback_supported() && !browser_mute_supported() && !browser_audio_playing_supported(), "set_host_ext resets caps")
+  restore_browser_caps_hook()
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported() && browser_background_playback_supported() && browser_mute_supported() && browser_audio_playing_supported(), "restore restores caps")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.None), "") == .None, "none")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.LoadFailed), "err") == .LoadFailed, "load_failed")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.RendererUnresponsive), "hung") == .RendererUnresponsive, "renderer_unresponsive")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.RendererExited), "gone") == .RendererExited, "renderer_exited")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.BrowserExited), "dead") == .BrowserExited, "browser_exited")
+  debug_assert(browser_error_kind_from_wire("none", "stale") == .LoadFailed, "non-empty error never maps to None")
+  debug_assert(browser_error_kind_from_wire("", "") == .None && browser_error_kind_from_wire("", "x") == .LoadFailed, "missing wire falls back coherently")
   set_host_ext(prev)
 }
 
@@ -2321,7 +2452,7 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
 }
 
 test "present_sample: rate diagnostics require all six slots after the first 93 and decode optional surface/display tail" {
-  debug_assert(present_sample_slots == 108, "host sample size")
+  debug_assert(present_sample_slots == 119, "host sample size")
   let read = fn(a : FixedArray[Double]) -> RateDiag {
     match PresentSample::of_slots(a) {
       Some(s) => s.rate_diag
@@ -2501,6 +2632,47 @@ test "present_sample: measured period diagnostics extend the 103 slots as one bl
   )
 }
 
+test "present_sample: the active jank's causes extend the 108 slots as one block" {
+  let read = fn(a : FixedArray[Double]) -> JankCauses {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.jank_causes
+      None => JankCauses::unsaid()
+    }
+  }
+  let full = FixedArray::make(117, 1.0)
+  for i in 0..<9 {
+    full[108 + i] = (i + 1).to_double()
+  }
+  let c = read(full)
+  debug_assert(
+    c == JankCauses::{
+      never_shown: 1,
+      rate_change: 2,
+      cpu_late: 3,
+      gpu_late: 4,
+      skipped_beat: 5,
+      system_late: 6,
+      unknown: 7,
+      host_drawn: 8,
+      draw_blocked: 9,
+    },
+    "117-slot order",
+  )
+  debug_assert(!read(FixedArray::make(108, 1.0)).known(), "108-slot host: not said")
+  debug_assert(!read(FixedArray::make(116, 1.0)).known(), "an incomplete tail ignored")
+  let buf = FixedArray::make(present_sample_slots, 7.0)
+  match present_sample_read(buf, fn(b) {
+    b[0] = 1.0
+    true
+  }) {
+    Some(s) => debug_assert(!s.jank_causes.known(), "left alone by the host: not said")
+    None => debug_assert(false, "read")
+  }
+  debug_assert(c.add(JankCauses::unsaid()) == c && JankCauses::unsaid().add(c) == c, "not said adds nothing")
+  let two = c.add(c)
+  debug_assert(two.never_shown == 2 && two.unknown == 14 && two.draw_blocked == 18, "summed")
+}
+
 test "present_sample: surface diagnostics extend the 69 slots as one block" {
   let read = fn(a : FixedArray[Double]) -> SurfacePart {
     match PresentSample::of_slots(a) {
@@ -2529,6 +2701,24 @@ test "present_sample: surface diagnostics extend the 69 slots as one block" {
   for i in 0..<6 {
     debug_assert(split[i] == 2 * (i + 18) && old.cur_area_split()[i] == -1, "area order")
   }
+}
+
+test "present_sample: the surface's part's layer counts are the last two slots" {
+  let read = fn(a : FixedArray[Double]) -> SurfacePart {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.surface_part
+      None => SurfacePart::unknown()
+    }
+  }
+  let old = read(FixedArray::make(117, 1.0))
+  debug_assert(old.hits == 1 && old.miss_layer_written == -1 && old.hits_with_layer == -1, "an older host's 117")
+  let a = FixedArray::make(present_sample_slots, 1.0)
+  a[117] = 3.0
+  a[118] = 4.0
+  let now = read(a)
+  debug_assert(now.miss_layer_written == 3 && now.hits_with_layer == 4 && now.ab_mask == old.ab_mask, "119 slots")
+  let sum = now.add(old).add(now)
+  debug_assert(sum.miss_layer_written == 6 && sum.hits_with_layer == 8, "summed, unknown skipped")
 }
 
 test "present_sample: the misses by reason from slot 59 (Android's); an older host's 59 slots or -1 there leave them unknown" {
@@ -2730,7 +2920,7 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
   let previous = host()
   let h = Host::noop()
   set_host(h)
-  ha_assert(embed_attach(ptr_null(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
+  ha_assert(embed_attach(NativeHandle::none(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
   ha_assert(render_composed(1), "no render_composed: true")
   let said : Array[Int] = []
   h.embed_attach = Some(fn(_p, clear_bg) {
@@ -2743,10 +2933,10 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
     wid != 2
   })
   let got = [
-    embed_attach(ptr_null(), false),
-    embed_attach(ptr_null(), false, opaque_fallback=true),
-    embed_attach(ptr_null(), true),
-    embed_attach(ptr_null(), true, opaque_fallback=true),
+    embed_attach(NativeHandle::none(), false),
+    embed_attach(NativeHandle::none(), false, opaque_fallback=true),
+    embed_attach(NativeHandle::none(), true),
+    embed_attach(NativeHandle::none(), true, opaque_fallback=true),
   ]
   let one = render_composed(1)
   let two = render_composed(2)
@@ -2761,7 +2951,7 @@ test "embed_attach_ex hands clear_bg as embed_attach does and only known flags; 
   let h = Host::noop()
   set_host(h)
   ha_assert(embed_non_activating == 1 && embed_click_through == 2, "the flags are embed_flags.h's")
-  ha_assert(embed_attach_ex(ptr_null(), true, embed_click_through) == -1, "no embed_attach_ex: -1")
+  ha_assert(embed_attach_ex(NativeHandle::none(), true, embed_click_through) == -1, "no embed_attach_ex: -1")
   embed_set_flags(3, embed_non_activating)
   let clears : Array[Int] = []
   let flags : Array[Int] = []
@@ -2773,15 +2963,15 @@ test "embed_attach_ex hands clear_bg as embed_attach does and only known flags; 
   let set : Array[(Int, Int)] = []
   h.embed_set_flags = Some(fn(wid, f) { set.push((wid, f)) })
   let got = [
-    embed_attach_ex(ptr_null(), false, 0),
-    embed_attach_ex(ptr_null(), true, embed_non_activating),
-    embed_attach_ex(ptr_null(), true, embed_non_activating | embed_click_through, opaque_fallback=true),
-    embed_attach_ex(ptr_null(), false, 0x7FFF_FFF0 | embed_click_through),
+    embed_attach_ex(NativeHandle::none(), false, 0),
+    embed_attach_ex(NativeHandle::none(), true, embed_non_activating),
+    embed_attach_ex(NativeHandle::none(), true, embed_non_activating | embed_click_through, opaque_fallback=true),
+    embed_attach_ex(NativeHandle::none(), false, 0x7FFF_FFF0 | embed_click_through),
   ]
   embed_set_flags(4, embed_click_through)
   embed_set_flags(4, -1)
   embed_set_flags(5, 0)
-  let plain = embed_attach(ptr_null(), true)
+  let plain = embed_attach(NativeHandle::none(), true)
   set_host(previous)
   ha_assert(got == [9, 9, 9, 9], "the host's wid handed back")
   ha_assert(clears == [0, 1, 2, 0], "clear_bg and opaque_fallback said as embed_attach says them")
@@ -2820,20 +3010,20 @@ test "render_log_hook save/restore/reset and native_bridge_hooks save/restore wi
   set_test_log_capture(false)
 
   // Custom host calling ONLY set_native_log (never set_render_log_hook) still receives log_render across save/restore
-  c_test_log_reset_hostapi()
+  unsafe { c_test_log_reset_hostapi() }
   reset_render_log_hook()
-  set_native_log(c_test_log_cb_ptr_hostapi())
+  unsafe { set_native_log(c_test_log_cb_ptr_hostapi()) }
   log_render("custom-host")
-  ha_assert(c_test_log_hits_hostapi() == 1L, "custom host with only set_native_log receives log_render")
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 1L, "custom host with only set_native_log receives log_render")
   save_native_bridges()
   set_host_ext(HostExt::noop())
   log_render("suppressed-during-host-ext-reset")
-  ha_assert(c_test_log_hits_hostapi() == 1L, "set_host_ext clears native log bridge and render log hook")
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 1L, "set_host_ext clears native log bridge and render log hook")
   restore_native_bridges()
   log_render("after-restore")
-  ha_assert(c_test_log_hits_hostapi() == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
-  set_native_log(ptr_null())
-  c_test_log_reset_hostapi()
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
+  unsafe { set_native_log(ptr_null()) }
+  unsafe { c_test_log_reset_hostapi() }
 }
 
 test "notice_claim asks only for the current tap and requires an explicit yes" {
@@ -2897,7 +3087,7 @@ test "shape_detached: no shaper says -1, the native shaper answers off any threa
   let out = FixedArray::make(64, 0.0)
   debug_assert(!shape_detached_able(), "no shaper installed: not able")
   debug_assert(shape_detached("ab", 10.0, 400, 0, out, 0) == -1, "no shaper: -1")
-  set_native_shape(test_shape_detached_ptr())
+  unsafe { set_native_shape(test_shape_detached_ptr()) }
   debug_assert(shape_detached_able(), "a shaper installed: able")
   test_shape_detached_set_gen(7)
   let k = shape_detached("a 国\n", 10.0, 400, 0, out, 7)
@@ -2923,7 +3113,7 @@ test "glyph ink boxes reject incomplete results and stale generations, including
   set_host_ext(ext)
   debug_assert(glyph_ink_bbox("", 12.0, 400, 0, out) == 0, "empty")
   debug_assert(glyph_ink_bbox("", 12.0, 400, 0, FixedArray::make(6, 0.0)) == -1, "too short")
-  set_native_glyph_ink_bbox(test_glyph_ink_bbox_detached_ptr())
+  unsafe { set_native_glyph_ink_bbox(test_glyph_ink_bbox_detached_ptr()) }
   test_shape_detached_set_gen(3)
   debug_assert(glyph_ink_bbox_detached_able(), "installed")
   let finished : Channel[Bool] = Channel::new(1)
@@ -2963,10 +3153,10 @@ fn pwt_seq(a : Option[PrewarmAnswer]) -> Option[Int] {
 fn pwt_begin() -> Unit {
   set_host_ext(HostExt::noop())
   reset_wake_count()
-  c_test_wake_reset_hostapi()
-  set_native_wake(c_test_wake_cb_ptr_hostapi())
+  unsafe { c_test_wake_reset_hostapi() }
+  unsafe { set_native_wake(c_test_wake_cb_ptr_hostapi()) }
   test_shape_detached_reset()
-  set_native_shape(test_shape_detached_ptr())
+  unsafe { set_native_shape(test_shape_detached_ptr()) }
   test_shape_detached_set_gen(7)
 }
 
@@ -2975,7 +3165,7 @@ fn pwt_end() -> Unit {
   set_host_ext(HostExt::noop())
   test_shape_detached_reset()
   reset_wake_count()
-  c_test_wake_reset_hostapi()
+  unsafe { c_test_wake_reset_hostapi() }
 }
 
 test "prewarm thread: open starts nothing, answers come back in order, one wake till taken, a generation gone says -1" {
@@ -2994,7 +3184,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
   debug_assert(prewarm_started(), "the first submit started the thread")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped")
   debug_assert(prewarm_ready(a) == 2 && prewarm_ready(b) == 0, "two answered for a, none for b")
-  debug_assert(c_test_wake_hits_hostapi() == 1L, "two answers, one native wake: \{c_test_wake_hits_hostapi()}")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 1L, "two answers, one native wake: \{unsafe { c_test_wake_hits_hostapi() }}")
   debug_assert(wake_count() == 1, "counted by wake_count: \{wake_count()}")
   debug_assert(prewarm_bytes(a) > 0L, "answers held")
   match prewarm_take(a) {
@@ -3011,7 +3201,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
     }
     None => debug_assert(false, "batch 1 answered")
   }
-  debug_assert(c_test_wake_hits_hostapi() == 1L, "still one wake while answers are left")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 1L, "still one wake while answers are left")
   match prewarm_take(a) {
     Some(ans) => debug_assert(ans.seq == 2 && ans.ns.length() == 1 && ans.ns[0] == 1, "batch 2 next")
     None => debug_assert(false, "batch 2 answered")
@@ -3020,7 +3210,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
   // (taken empty: the next answer wakes the frames again)
   debug_assert(prewarm_submit(a, 3, 7, pwt_words(["q"])) == 1, "batch 3 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped again")
-  debug_assert(c_test_wake_hits_hostapi() == 2L, "the next answer woke again")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2L, "the next answer woke again")
   // (asked in a generation gone: none of it)
   debug_assert(prewarm_submit(a, 4, 6, pwt_words(["gone"])) == 1, "batch 4 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped batch 4")
@@ -3060,7 +3250,7 @@ test "prewarm thread: cancel gives up the batch being shaped and drops what wait
   debug_assert(pwt_seq(prewarm_take(b)) == Some(1), "b 1: a's cancel did not reach b")
   debug_assert(test_shape_detached_calls() - calls0 <= 3, "a cancelled batch given up: \{test_shape_detached_calls() - calls0} shapes")
   // (closed while the thread shapes a batch of it: let go by the thread as it ends it, never woken for)
-  let wakes0 = c_test_wake_hits_hostapi()
+  let wakes0 = unsafe { c_test_wake_hits_hostapi() }
   prewarm_test_hold(true)
   debug_assert(prewarm_submit(b, 2, 7, pwt_words(["b two", "b three"])) == 1, "b 2 queued")
   debug_assert(prewarm_test_wait_held(10000), "held in b 2")
@@ -3069,7 +3259,7 @@ test "prewarm thread: cancel gives up the batch being shaped and drops what wait
   prewarm_test_hold(false)
   debug_assert(prewarm_wait_idle(0, 10000), "the thread at rest")
   debug_assert(prewarm_slots() == slots0 + 1, "b let go by the thread")
-  debug_assert(c_test_wake_hits_hostapi() == wakes0, "no wake for a handle closed")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == wakes0, "no wake for a handle closed")
   // (answers not taken let go at close)
   debug_assert(prewarm_submit(a, 4, 7, pwt_words(["left"])) == 1, "a 4 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a 4 shaped")
@@ -3141,7 +3331,7 @@ test "prewarm thread: a big batch taken a bounded piece at a time, its wake kept
   }
   debug_assert(prewarm_submit(h, 1, 7, pwt_words(words)) == 1, "200 words queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-  let hits0 = c_test_wake_hits_hostapi()
+  let hits0 = unsafe { c_test_wake_hits_hostapi() }
   let ats : Array[Int] = []
   let mut words_taken = 0
   let mut lasts = 0
@@ -3172,7 +3362,7 @@ test "prewarm thread: a big batch taken a bounded piece at a time, its wake kept
   // (taken empty: the next answer wakes again)
   debug_assert(prewarm_submit(h, 2, 7, pwt_words(["again"])) == 1, "batch 2 queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-  debug_assert(c_test_wake_hits_hostapi() == hits0 + 1L, "woken again")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == hits0 + 1L, "woken again")
   // (skipped untaken: let go, nothing held)
   debug_assert(prewarm_submit(h, 3, 7, pwt_words(["skipped"])) == 1, "batch 3 queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
@@ -3230,10 +3420,10 @@ test "prewarm thread: wait_idle returns only once the wake was given, batch afte
   pwt_begin()
   let h = prewarm_open()
   for i in 0..<200 {
-    let hits = c_test_wake_hits_hostapi()
+    let hits = unsafe { c_test_wake_hits_hostapi() }
     debug_assert(prewarm_submit(h, i + 1, 7, pwt_words(["round \{i}"])) == 1, "queued")
     debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-    debug_assert(c_test_wake_hits_hostapi() == hits + 1L, "round \{i}: woken before at rest")
+    debug_assert(unsafe { c_test_wake_hits_hostapi() } == hits + 1L, "round \{i}: woken before at rest")
     debug_assert(prewarm_take(h) is Some(_), "taken")
   }
   prewarm_close(h)

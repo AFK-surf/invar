@@ -68,11 +68,25 @@ static void host_arm_timer(int which, double delay_ms, uint64_t gen) {
   timers[timer_count].fired = false;
   ++timer_count;
 }
+static int host_next_surface(int after) {
+  for (int i = after + 1; i < MAX_SURFACES; ++i) {
+    if (fake_surface_states[i] != IVO_SURFACE_NONE) return i;
+  }
+  return 0;
+}
+// A frame asked for, as the hosts keep it: until the surface ticks, however long it is paused before that.
+static bool fake_pending[MAX_SURFACES];
 static void host_schedule_any(int wid) {
   if (sched_any_count < MAX_SCHED) sched_any_log[sched_any_count++] = wid;
+  // (any one, rather one that can tick)
+  for (int i = 1; wid <= 0 && i < MAX_SURFACES; ++i) {
+    if (fake_surface_states[i] == IVO_SURFACE_ACTIVE) wid = i;
+  }
+  if (wid > 0 && wid < MAX_SURFACES) fake_pending[wid] = true;
 }
 static void host_schedule_surface(int wid) {
   if (sched_surf_count < MAX_SCHED) sched_surf_log[sched_surf_count++] = wid;
+  if (wid > 0 && wid < MAX_SURFACES) fake_pending[wid] = true;
 }
 static void host_outside(int kind, int a, int b) {
   if (outside_count < MAX_OUTSIDE) {
@@ -88,6 +102,7 @@ const ivo_host_fns ivo_host = {
     .now_ms = host_now_ms,
     .epoch = host_epoch,
     .surface_state = host_surface_state,
+    .next_surface = host_next_surface,
     .arm_timer = host_arm_timer,
     .schedule_any = host_schedule_any,
     .schedule_surface = host_schedule_surface,
@@ -98,6 +113,7 @@ static void reset_harness(uint32_t caps, uint64_t epoch_val) {
   fake_now_ms = 1000.0;
   fake_epoch = epoch_val;
   memset(fake_surface_states, 0, sizeof(fake_surface_states));
+  memset(fake_pending, 0, sizeof(fake_pending));
   fake_surface_states[1] = IVO_SURFACE_ACTIVE;
   timer_count = 0;
   outside_count = 0;
@@ -476,7 +492,7 @@ static void test_owed_two_surfaces_pause_detach(void) {
 
   fake_surface_states[1] = IVO_SURFACE_ACTIVE;
   assert(ivo_owed(1));
-  ivo_resume_owed();
+  assert(ivo_resume_owed(1));
   assert(ivo_g.owed_timer_armed && timer_count == t_before + 1);
 
   // Detach surface 1 and re-attach same wid: wid 1 is no longer owed.
@@ -492,7 +508,7 @@ static void test_owed_two_surfaces_pause_detach(void) {
   assert(ivo_owed(2));
   ivo_g.owed_timer_armed = false;
   int t_empty = timer_count;
-  ivo_resume_owed();
+  assert(ivo_resume_owed(2) && !ivo_resume_owed(1));
   assert(!ivo_g.owed_timer_armed && timer_count == t_empty);
 }
 
@@ -1535,6 +1551,533 @@ static void test_head_settle_and_helpers(void) {
   ivo_configure(IV_WIRE_V1, 0, 0, 0, IV_GPU_LIVE_BYTES, true);
 }
 
+// Reads ivo_gpu3d_pipeline_status, sched_any_count and outside_log as reports tell of pipelines.
+static void test_pipeline_status(void) {
+  const uint8_t desc[16] = {1};
+  const uint32_t pipe_kind = IV_G3D_OBJ_PIPELINE;
+  reset_harness(ALL_CAPS, 1);
+  assert(ivo_gpu3d_pipeline_status(0) == IVO_G3D_PIPELINE_FAILED);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED);
+
+  // Acknowledged one by one: each ready as the device has it, and a frame asked for each time.
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  assert(ivo_gpu3d_pipeline_create(1, 8, desc, 16) == 1);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+  fake_pending[1] = false;
+  send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(fake_pending[1]);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_PENDING);
+
+  // A report of an older epoch says nothing.
+  send_report(999, 10, 2, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_PENDING);
+
+  // A compile error: failed, no reset, and the others stay ready. The last op leaves no unacknowledged one behind to
+  // ask for a frame in its place.
+  uint32_t seq = 2, content = IV_OP_FAIL_G3D_OBJECT_CONTENT, id = 8;
+  fake_pending[1] = false;
+  outside_count = 0;
+  send_report(1, 10, 2, 0, 0, 1, 1, &content, &seq, &pipe_kind, &id);
+  assert(ivo_g.unacked_ops.count == 0 && fake_pending[1]);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_FAILED);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+  assert(outside_count == 0);
+  ivo_gpu3d_pipeline_destroy(1, 8);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_FAILED);
+
+  // Released before the device was asked, then made again under the same id: only the newest counts.
+  assert(ivo_gpu3d_pipeline_create(1, 9, desc, 16) == 1);  // seq 4 (3 is the drop above)
+  ivo_gpu3d_pipeline_destroy(1, 9);                        // seq 5
+  assert(ivo_gpu3d_pipeline_create(1, 9, desc, 16) == 1);  // seq 6
+  send_report(1, 10, 4, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(9) == IVO_G3D_PIPELINE_PENDING);
+  send_report(1, 10, 6, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(9) == IVO_G3D_PIPELINE_READY);
+
+  // A second start of the device: everything made before is gone, whatever it said.
+  send_report(1, 11, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED);
+  assert(outside_count == 1 && outside_log[0].kind == 22);
+
+  // Four reports that end in a reset. It is throttled by one just before: meanwhile the pipeline is neither ready
+  // (the device may not have it) nor failed (it is not its shader), and it is no longer known once the reset is told.
+  for (int how = 0; how < 4; ++how) {
+    reset_harness(ALL_CAPS, 1);
+    send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    ivo_request_reset(0.0);
+    assert(outside_count == 1);
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    outside_count = 0;
+    uint32_t internal = IV_OP_FAIL_G3D_OBJECT_INTERNAL, one = (uint32_t)ivo_g.next_op_seq, seven = 7;
+    if (how == 0) send_report(1, 10, one, 0, 0, 1, 1, &internal, &one, &pipe_kind, &seven);
+    if (how == 1) send_report(1, 10, one, 1, 0, 0, 0, NULL, NULL, NULL, NULL);
+    if (how == 2) send_report(1, 10, one, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+    if (how == 3) send_report(1, 10, one, 0, 0, 3, 0, NULL, NULL, NULL, NULL);
+    assert(outside_count == 0);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    // one made after the report does not wait for that reset to be ready
+    assert(ivo_gpu3d_pipeline_create(1, 8, desc, 16) == 1);
+    send_report(1, 10, ivo_g.next_op_seq, how == 1 ? 1 : 0, 0, how == 0 ? 1 : how == 3 ? 3 : 0, 0, NULL, NULL, NULL,
+                NULL);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_READY);
+    fake_now_ms += 2.0 * ivo_g.layer_cooldown_base_ms;
+    assert(timer_count > 0);
+    for (int i = 0, n = timer_count; i < n; ++i) {
+      if (!timers[i].fired && timers[i].which == IVO_TIMER_RESET) fire_timer_at(i);
+    }
+    assert(outside_count == 1 && outside_log[0].kind == 22);
+    ivo_gpu3d_reset(1);  // what the app side does when it hears that
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED);
+    // and the same id made again after it is judged by its own report alone
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    send_report(1, 10, ivo_g.next_op_seq, how == 1 ? 1 : 0, 0, how == 0 ? 1 : how == 3 ? 3 : 0, 0, NULL, NULL, NULL,
+                NULL);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+  }
+
+  // The device starts again, counting its ops from 0, while such a reset is owed: what is made then is not taken for
+  // something that ends with it.
+  reset_harness(ALL_CAPS, 1);
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  ivo_request_reset(0.0);
+  for (int id2 = 1; id2 <= 4; ++id2) assert(ivo_gpu3d_pipeline_create(1, id2, desc, 16) == 1);
+  send_report(1, 10, ivo_g.next_op_seq, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(4) == IVO_G3D_PIPELINE_PENDING);
+  uint64_t before = ivo_g.next_op_seq;
+  send_report(1, 11, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  ivo_gpu3d_reset(1);
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  assert(ivo_g.next_op_seq < before);
+  send_report(1, 11, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+}
+
+// The frames asked for, as a host's tick makes them. Returns the surfaces that sent the definition, as bits; `ticked` has
+// all that had a frame.
+static unsigned ticked;
+static unsigned tick_surfaces(void) {
+  unsigned sent = 0;
+  ticked = 0;
+  for (int wid = 1; wid < MAX_SURFACES; ++wid) {
+    if (!fake_pending[wid] || fake_surface_states[wid] != IVO_SURFACE_ACTIVE) continue;
+    fake_pending[wid] = false;
+    ticked |= 1U << wid;
+    ivo_present_batch batch;
+    ivo_fill(&batch);
+    if (batch.op_count > 0U && batch.ops[0].kind == IV_OP_G3D_PIPELINE) sent |= 1U << wid;
+    ivo_sent(&batch, batch.op_count, wid);
+  }
+  return sent;
+}
+static void pause_surface(int wid) { fake_surface_states[wid] = IVO_SURFACE_PAUSED; }
+static void resume_surface(int wid) {
+  fake_surface_states[wid] = IVO_SURFACE_ACTIVE;
+  if (ivo_resume_owed(wid)) fake_pending[wid] = true;
+}
+static bool owed_timer_waits(void) {
+  return ivo_g.owed_timer_armed && timer_count > 0 && timers[timer_count - 1].gen == ivo_g.owed_timer_gen &&
+         !timers[timer_count - 1].fired;
+}
+
+// Only what the hosts do: pause, resume, fire the timer, tick. Surface 1 makes the pipeline, 3 waits for it too.
+static void test_pipeline_retry_handoff(void) {
+  const uint8_t desc[16] = {1};
+  // Surface 1 pauses after its frame, whose report is lost, or before it. Every surface that can tick is asked, so it does
+  // not matter that one of them pauses, goes or has no free buffer before its frame; and the timer runs on.
+  for (int how = 0; how < 6; ++how) {
+    reset_harness(ALL_CAPS, 1);
+    fake_surface_states[2] = fake_surface_states[3] = IVO_SURFACE_ACTIVE;
+    send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    if (how < 3) assert(tick_surfaces() == 1U << 1);
+    pause_surface(1);
+    assert(owed_timer_waits());
+    fire_timer_at(timer_count - 1);
+    assert(fake_pending[2] && fake_pending[3] && owed_timer_waits());
+    if (how % 3 == 0) pause_surface(2);
+    if (how % 3 == 1) fake_surface_states[2] = IVO_SURFACE_NONE, ivo_surface_detached(2);
+    if (how % 3 == 2) fake_pending[2] = false;
+    assert(tick_surfaces() == 1U << 3 && owed_timer_waits());
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    fire_timer_at(timer_count - 1);  // that report is lost too
+    assert(fake_pending[3] && (tick_surfaces() & (1U << 3)) && owed_timer_waits());
+    send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY && fake_pending[3]);
+  }
+
+  // All paused: the timer goes to sleep, and whichever is resumed first sends and starts it again, from any of them.
+  for (int first = 1; first <= 3; ++first) {
+    for (int sent = 0; sent < 2; ++sent) {
+      reset_harness(ALL_CAPS, 1);
+      fake_surface_states[2] = fake_surface_states[3] = IVO_SURFACE_ACTIVE;
+      send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+      assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+      if (sent) assert(tick_surfaces() == 1U << 1);
+      for (int wid = 1; wid <= 3; ++wid) pause_surface(wid);
+      int armed = timer_count;
+      sched_surf_count = sched_any_count = 0;
+      fire_timer_at(timer_count - 1);
+      assert(timer_count == armed && !ivo_g.owed_timer_armed && sched_surf_count == 0 && sched_any_count == 0);
+      resume_surface(first);
+      assert(owed_timer_waits() && tick_surfaces() == 1U << first && owed_timer_waits());
+      send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+      assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+      (void)tick_surfaces();
+      // Acknowledged: nothing is owed, by the timer or by a surface that resumes.
+      armed = timer_count;
+      if (ivo_g.owed_timer_armed) fire_timer_at(timer_count - 1);
+      for (int wid = 1; wid <= 3; ++wid) {
+        if (wid == first) continue;
+        fake_pending[wid] = false;
+        resume_surface(wid);
+        assert(!fake_pending[wid] || ivo_owed(wid));
+      }
+      assert(timer_count == armed && !ivo_g.owed_timer_armed);
+    }
+  }
+}
+
+// The report came, and the app has yet to hear of it: in a frame of any surface. Surface 1 sent the definition and is
+// paused; the others never sent it, so they owe the device nothing.
+static void test_pipeline_report_handoff(void) {
+  const uint8_t desc[16] = {1};
+  uint32_t seq = 1, content = IV_OP_FAIL_G3D_OBJECT_CONTENT, kind = IV_G3D_OBJ_PIPELINE, id = 7;
+  for (int failed = 0; failed < 2; ++failed) {
+    // how 0: 2 pauses after the report; 1: 2 closes; 2..4: all paused before the report, and only one is resumed
+    for (int how = 0; how < 5; ++how) {
+      reset_harness(ALL_CAPS, 1);
+      fake_surface_states[2] = fake_surface_states[3] = IVO_SURFACE_ACTIVE;
+      send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+      assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+      assert(tick_surfaces() == 1U << 1);
+      pause_surface(1);
+      if (how >= 2) pause_surface(2), pause_surface(3);
+      send_report(1, 10, 1, 0, 0, (uint64_t)failed, (uint32_t)failed, &content, &seq, &kind, &id);
+      assert(ivo_gpu3d_pipeline_status(7) == (failed ? IVO_G3D_PIPELINE_FAILED : IVO_G3D_PIPELINE_READY));
+      if (how == 0) pause_surface(2);
+      if (how == 1) fake_surface_states[2] = IVO_SURFACE_NONE, ivo_surface_detached(2);
+      if (how >= 2) resume_surface(how - 1);
+      assert(tick_surfaces() == 0U && ticked == 1U << (how < 2 ? 3 : how - 1));
+
+      // Heard: each surface has the one frame it was asked for, and the device is asked for nothing more.
+      for (int wid = 1; wid <= 3; ++wid) {
+        if (fake_surface_states[wid] == IVO_SURFACE_PAUSED) resume_surface(wid);
+      }
+      assert(tick_surfaces() == 0U);
+      if (ivo_g.owed_timer_armed) fire_timer_at(timer_count - 1);
+      assert(!ivo_g.owed_timer_armed);
+      assert(tick_surfaces() == 0U && ticked == 0U);
+    }
+  }
+}
+
+// ---- Who waits for a pipeline, and who wakes it: every case ----
+//
+// Three surfaces, two pipelines, and all that can happen between the first definition and the app hearing of both:
+// a surface pauses, resumes, closes, opens or ticks; its packet arrives or is lost; so is the report; the timer fires.
+// Every state the core can come to by any order of these is visited (breadth first, each reached again by its shortest
+// path, since the core's state is not copied). From each, once nothing more is lost, paused or closed, and with no frame
+// asked for by the app, both pipelines must be heard of: by any surface that can tick, or if none can, by whichever is
+// resumed or opened first. And then all is still: no frame owed to one that can tick, no timer running.
+
+enum { PM_SURFACES = 3, PM_STATES = 1 << 18 };
+enum { PM_PAUSE, PM_RESUME, PM_CLOSE, PM_OPEN, PM_TICK, PM_TICK_LOST, PM_PER_SURFACE };
+enum { PM_FIRE = PM_PER_SURFACE * PM_SURFACES, PM_REPORT_1, PM_REPORT_2, PM_DROP_1, PM_DROP_2, PM_DEFINE, PM_ACTIONS };
+
+typedef struct {
+  unsigned heard;    // pipelines the app has seen an end of, as bits
+  unsigned told;     // ops acknowledged by the reports that came
+  unsigned reports;  // on their way: 1 << how many ops they acknowledge
+  uint64_t applied;  // by the device
+} pm_world;
+
+typedef struct {
+  uint32_t key;
+  int32_t parent;
+  int32_t action;
+} pm_state;
+
+static pm_world pm;
+static pm_state pm_states[PM_STATES];
+static int32_t pm_index[PM_STATES * 2];
+static int pm_count;
+
+static void pm_start(void) {
+  const uint8_t desc[16] = {1};
+  reset_harness(ALL_CAPS, 1);
+  for (int wid = 1; wid <= PM_SURFACES; ++wid) fake_surface_states[wid] = IVO_SURFACE_ACTIVE;
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  memset(&pm, 0, sizeof(pm));
+  assert(ivo_gpu3d_pipeline_create(1, 1, desc, 16) == 1);
+}
+
+static bool pm_timer(void) { return ivo_g.owed_timer_armed; }
+
+static void pm_tick(int wid, bool arrives) {
+  fake_pending[wid] = false;
+  for (int id = 1; id <= (int)ivo_g.next_op_seq; ++id) {  // (as ui's frame begins)
+    bool pending = ivo_gpu3d_pipeline_status(id) == IVO_G3D_PIPELINE_PENDING;
+    assert(pending == ((unsigned)id > pm.told));
+    if (!pending) pm.heard |= 1U << id;
+  }
+  ivo_present_batch batch;
+  ivo_fill(&batch);
+  if (arrives && batch.op_count > 0U) {
+    uint64_t last = batch.ops_first_seq + batch.op_count - 1U;
+    if (last > pm.applied) pm.applied = last;
+    pm.reports |= 1U << pm.applied;
+  }
+  ivo_sent(&batch, batch.op_count, wid);
+}
+
+static bool pm_can(int action) {
+  if (action < PM_FIRE) {
+    int wid = action / PM_PER_SURFACE + 1, state = fake_surface_states[wid];
+    switch (action % PM_PER_SURFACE) {
+      case PM_PAUSE: return state == IVO_SURFACE_ACTIVE;
+      case PM_RESUME: return state == IVO_SURFACE_PAUSED;
+      case PM_CLOSE: return state != IVO_SURFACE_NONE;
+      case PM_OPEN: return state == IVO_SURFACE_NONE;
+      default: return state == IVO_SURFACE_ACTIVE && fake_pending[wid];
+    }
+  }
+  if (action == PM_FIRE) return pm_timer();
+  if (action == PM_DEFINE) return ivo_g.next_op_seq < 2U;
+  return (pm.reports & (1U << (1 + (action - PM_REPORT_1) % 2))) != 0U;
+}
+
+static void pm_do(int action) {
+  const uint8_t desc[16] = {1};
+  if (action < PM_FIRE) {
+    int wid = action / PM_PER_SURFACE + 1;
+    switch (action % PM_PER_SURFACE) {
+      case PM_PAUSE: pause_surface(wid); return;
+      case PM_RESUME: resume_surface(wid); return;
+      case PM_CLOSE:
+        fake_surface_states[wid] = IVO_SURFACE_NONE;
+        fake_pending[wid] = false;
+        ivo_surface_detached(wid);
+        return;
+      case PM_OPEN:  // (a surface opens with its first frame asked for)
+        fake_surface_states[wid] = IVO_SURFACE_ACTIVE;
+        fake_pending[wid] = true;
+        return;
+      default: pm_tick(wid, action % PM_PER_SURFACE == PM_TICK); return;
+    }
+  }
+  if (action == PM_FIRE) {
+    fire_timer_at(timer_count - 1);
+    return;
+  }
+  if (action == PM_DEFINE) {
+    assert(ivo_gpu3d_pipeline_create(3, 2, desc, 16) == 1);
+    return;
+  }
+  unsigned ops = 1U + (unsigned)(action - PM_REPORT_1) % 2U;
+  pm.reports &= ~(1U << ops);
+  if (action >= PM_DROP_1) return;
+  if (ops > pm.told) pm.told = ops;
+  send_report(1, 10, ops, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+}
+
+static uint32_t pm_key(void) {
+  uint32_t key = 0;
+  for (int wid = 1; wid <= PM_SURFACES; ++wid) {
+    key = key << 4 | (uint32_t)fake_surface_states[wid] << 2 | (uint32_t)fake_pending[wid] << 1 | (uint32_t)ivo_owed(wid);
+  }
+  key = key << 1 | (uint32_t)pm_timer();
+  key = key << 2 | (uint32_t)ivo_g.next_op_seq;
+  key = key << 2 | (uint32_t)ivo_g.sent_op_seq;
+  key = key << 2 | (uint32_t)ivo_g.acked_op_seq;
+  key = key << 2 | (uint32_t)pm.applied;
+  key = key << 2 | pm.reports >> 1;
+  return key << 2 | pm.heard >> 1;
+}
+
+static void pm_add(int parent, int action) {
+  uint32_t key = pm_key();
+  size_t at = (size_t)(key * 2654435761U) % (PM_STATES * 2);
+  for (; pm_index[at]; at = (at + 1U) % (PM_STATES * 2)) {
+    if (pm_states[pm_index[at] - 1].key == key) return;
+  }
+  assert(pm_count < PM_STATES);
+  pm_states[pm_count] = (pm_state){key, parent, action};
+  pm_index[at] = ++pm_count;
+}
+
+static void pm_goto(int state) {
+  int path[128], n = 0;
+  for (int at = state; pm_states[at].parent >= 0; at = pm_states[at].parent) {
+    assert(n < 128);
+    path[n++] = pm_states[at].action;
+  }
+  pm_start();
+  while (n > 0) pm_do(path[--n]);
+  assert(pm_key() == pm_states[state].key);
+}
+
+static bool pm_any(int state) {
+  for (int wid = 1; wid <= PM_SURFACES; ++wid) {
+    if (fake_surface_states[wid] == state) return true;
+  }
+  return false;
+}
+
+// Nothing is lost any more and nobody touches a surface: runs until all is still. False if it never is.
+static bool pm_settles(void) {
+  for (int step = 0; step < 32; ++step) {
+    bool ran = false;
+    for (int action = 0; action < PM_DROP_1; ++action) {
+      bool goes_on = action < PM_FIRE ? action % PM_PER_SURFACE == PM_TICK : action != PM_FIRE;
+      if (goes_on && pm_can(action)) pm_do(action), ran = true;
+    }
+    if (ran) continue;
+    if (!pm_timer()) return true;
+    pm_do(PM_FIRE);
+  }
+  return false;
+}
+
+static bool pm_heard(void) { return pm.heard == (ivo_g.next_op_seq == 1U ? 2U : 6U); }
+
+static void pm_fail(int state, const char *what) {
+  static const char *names[] = {"pause", "resume", "close", "open", "tick", "tick, packet lost"};
+  static const char *others[] = {"timer", "report of 1", "report of 2", "report of 1 lost", "report of 2 lost", "define 2"};
+  int path[128], n = 0;
+  for (int at = state; pm_states[at].parent >= 0; at = pm_states[at].parent) path[n++] = pm_states[at].action;
+  fprintf(stderr, "pipelines: %s, after: surface 1 defines 1", what);
+  while (n-- > 0) {
+    if (path[n] < PM_FIRE) fprintf(stderr, "; %d %s", path[n] / PM_PER_SURFACE + 1, names[path[n] % PM_PER_SURFACE]);
+    else fprintf(stderr, "; %s", others[path[n] - PM_FIRE]);
+  }
+  fprintf(stderr, "\n");
+  assert(!"a pipeline is not heard of");
+}
+
+static void test_pipeline_every_case(void) {
+  int slept = 0;
+  pm_count = 0;
+  memset(pm_index, 0, sizeof(pm_index));
+  pm_start();
+  pm_add(-1, 0);
+  for (int state = 0; state < pm_count; ++state) {
+    pm_goto(state);
+    if (!pm_settles()) pm_fail(state, "never still");
+    if (pm_any(IVO_SURFACE_ACTIVE)) {
+      if (!pm_heard()) pm_fail(state, "not heard of");
+    } else {
+      ++slept;
+      int by = pm_any(IVO_SURFACE_PAUSED) ? PM_RESUME : PM_OPEN;
+      for (int wid = 1; wid <= PM_SURFACES; ++wid) {
+        int action = (wid - 1) * PM_PER_SURFACE + by;
+        pm_goto(state);
+        if (!pm_can(action)) continue;
+        pm_do(action);
+        if (!pm_settles()) pm_fail(state, "never still once one is back");
+        if (!pm_heard()) pm_fail(state, "not heard of once one is back");
+      }
+    }
+    for (int action = 0; action < PM_ACTIONS; ++action) {
+      pm_goto(state);
+      if (!pm_can(action)) continue;
+      pm_do(action);
+      pm_add(state, action);
+    }
+  }
+  printf("pipelines: %d states, %d with no surface that can tick\n", pm_count, slept);
+}
+
+// Reads sched_surf_log, sched_any_count, ivo_owed and timers where the report that covers a pipeline never comes.
+static void test_pipeline_report_lost(void) {
+  const uint8_t desc[16] = {1};
+  ivo_present_batch batch;
+  // The last packet carried everything, and nothing else is drawn: the surface that sent it owes it again, later and
+  // later, until a report covers it.
+  reset_harness(ALL_CAPS, 1);
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  ivo_fill(&batch);
+  assert(batch.op_count == 1);
+  ivo_sent(&batch, 1, 1);
+  uint32_t delay = 100U;
+  for (int i = 0; i < 9; ++i) {
+    assert(ivo_owed(1) && ivo_g.owed_timer_armed && ivo_owed_timer_delay_ms() == delay);
+    sched_surf_count = 0;
+    fire_timer_at(timer_count - 1);
+    assert(sched_surf_count == 1 && sched_surf_log[0] == 1);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    ivo_fill(&batch);
+    assert(batch.op_count == 1 && batch.ops_first_seq == 1 && batch.ops[0].kind == IV_OP_G3D_PIPELINE);
+    ivo_sent(&batch, 1, 1);
+    delay = delay < 6400U ? delay * 2U : 6400U;
+  }
+  // The device had it all along and answers the repeated op with where it stands.
+  fake_pending[1] = false;
+  send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY && fake_pending[1]);
+  ivo_fill(&batch);
+  ivo_sent(&batch, batch.op_count, 1);
+  assert(!ivo_owed(1));
+  int armed = timer_count;
+  sched_surf_count = sched_any_count = 0;
+  fire_timer_at(timer_count - 1);
+  assert(timer_count == armed && sched_surf_count == 0 && sched_any_count == 0);
+
+  // The lost report was the one that told of a compile error: the next one shows a failure was missed, and a reset
+  // ends the handle.
+  assert(ivo_gpu3d_pipeline_create(1, 8, desc, 16) == 1);
+  ivo_fill(&batch);
+  ivo_sent(&batch, batch.op_count, 1);
+  outside_count = 0;
+  send_report(1, 10, 2, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+  assert(outside_count == 1 && outside_log[0].kind == 22);
+
+  // Paused, then gone, with the definition sent by surface 1 alone: any other surface takes over.
+  for (int gone = 0; gone < 2; ++gone) {
+    reset_harness(ALL_CAPS, 1);
+    fake_surface_states[1] = fake_surface_states[2] = IVO_SURFACE_ACTIVE;
+    send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    ivo_fill(&batch);
+    ivo_sent(&batch, 1, 1);
+    fake_surface_states[1] = gone ? IVO_SURFACE_NONE : IVO_SURFACE_PAUSED;
+    if (gone) ivo_surface_detached(1);
+    sched_any_count = sched_surf_count = 0;
+    fire_timer_at(timer_count - 1);
+    assert(sched_any_count == 0 && sched_surf_count == 1 && sched_surf_log[0] == 2);
+    fake_pending[1] = false;
+    assert(tick_surfaces() == 1U << 2 && ivo_owed(2) && owed_timer_waits());
+    send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+  }
+
+  // The connection ends before the report: the new stream ends the handle, and the old timer does nothing.
+  reset_harness(ALL_CAPS, 1);
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  ivo_fill(&batch);
+  ivo_sent(&batch, 1, 1);
+  outside_count = 0;
+  fake_epoch = 2;
+  ivo_restart();
+  assert(outside_count == 1 && outside_log[0].kind == 22);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED && !ivo_owed(1));
+  armed = timer_count;
+  sched_surf_count = sched_any_count = 0;
+  fire_timer_at(timer_count - 1);
+  assert(timer_count == armed && sched_surf_count == 0 && sched_any_count == 0);
+
+  // Nobody waits for a shader or a layer in this way: sent in full, they owe nothing.
+  assert(ivo_shader_create(1, 1, "fragment float4 f() { return 1; }", 33) == 1);
+  ivo_fill(&batch);
+  ivo_sent(&batch, batch.op_count, 1);
+  assert(!ivo_owed(1) && timer_count == armed);
+}
+
 int main(void) {
   test_pre_configure_reports();
   assert_no_leaked_blobs();
@@ -1581,6 +2124,14 @@ int main(void) {
   test_layer_render_logical_size();
   assert_no_leaked_blobs();
   test_head_settle_and_helpers();
+  assert_no_leaked_blobs();
+  test_pipeline_status();
+  assert_no_leaked_blobs();
+  test_pipeline_report_lost();
+  assert_no_leaked_blobs();
+  test_pipeline_retry_handoff();
+  test_pipeline_report_handoff();
+  test_pipeline_every_case();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;

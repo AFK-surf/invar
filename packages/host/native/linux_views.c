@@ -90,6 +90,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void, webkit_web_view_go_back, (void *))                                                                         \
   X(void, webkit_web_view_go_forward, (void *))                                                                      \
   X(void, webkit_web_view_reload, (void *))                                                                          \
+  X(void, webkit_web_view_reload_bypass_cache, (void *))                                                             \
   X(void, webkit_web_view_stop_loading, (void *))                                                                    \
   X(gboolean, webkit_web_view_can_go_back, (void *))                                                                 \
   X(gboolean, webkit_web_view_can_go_forward, (void *))                                                              \
@@ -143,6 +144,8 @@ static void *(*wk_cookie_manager)(void *);
 static void (*wk_cookie_persist)(void *, const char *, int);
 static void (*wk_cookie_add)(void *, void *, GCancellable *, GAsyncReadyCallback, gpointer);
 static gboolean (*wk_cookie_add_finish)(void *, GAsyncResult *, GError **);
+static void (*wk_cookie_delete)(void *, void *, GCancellable *, GAsyncReadyCallback, gpointer);
+static gboolean (*wk_cookie_delete_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_cookie_get_all)(void *, GCancellable *, GAsyncReadyCallback, gpointer);
 static GList *(*wk_cookie_get_all_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_credentials_kept)(void *, gboolean);
@@ -249,6 +252,8 @@ static int wk_here(void) {
   *(void **)&wk_cookie_persist = dlsym(h, "webkit_cookie_manager_set_persistent_storage");
   *(void **)&wk_cookie_add = dlsym(h, "webkit_cookie_manager_add_cookie");
   *(void **)&wk_cookie_add_finish = dlsym(h, "webkit_cookie_manager_add_cookie_finish");
+  *(void **)&wk_cookie_delete = dlsym(h, "webkit_cookie_manager_delete_cookie");
+  *(void **)&wk_cookie_delete_finish = dlsym(h, "webkit_cookie_manager_delete_cookie_finish");
   *(void **)&wk_cookie_get_all = dlsym(h, "webkit_cookie_manager_get_all_cookies");
   *(void **)&wk_cookie_get_all_finish = dlsym(h, "webkit_cookie_manager_get_all_cookies_finish");
   *(void **)&wk_credentials_kept = dlsym(h, "webkit_network_session_set_persistent_credential_storage_enabled");
@@ -489,7 +494,7 @@ typedef struct View {
   int wid;
   double x, y, w, h, cx0, cy0, cx1, cy1;
   double r[4];  // its corners (top left, then round it)
-  int shown, placed, muted;
+  int shown, placed, muted, held, user_muted;
   double band_x, band_y, zoom;  // where its widget's part of a page too big for one begins (device pixels); its zoom
   int loaded, failed, told, loading, there, load_broke;
   // opened before the run's first frame was drawn (the app's first tree): its web view made only once that frame is
@@ -502,7 +507,8 @@ typedef struct View {
   char *html;  // a page's
   int html_len;
   char *start;  // a site's first path; a browser's first address
-  char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
+  char *error;  // a browser's (kind 5): why its last page did not load (NULL none), and its kind as told
+  const char *error_kind;
   char *icon;   // a browser's (kind 5): validated http(s) favicon URL (NULL none)
   unsigned int icon_gen;
   // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones)
@@ -689,12 +695,6 @@ static void moved_here(View *v) {
   g_object_unref(v->box);
 }
 
-static int win_hidden[MB_WINS];
-
-static int win_is_visible(int wid) {
-  return wid >= 0 && wid < MB_WINS && !win_hidden[wid];
-}
-
 static void eval_page_audio(View *v, const char *mode) {
   if (!v || !v->web || !v->audio_tok[0]) return;
   char *js = g_strdup_printf("window.__invarAudio&&window.__invarAudio('%s','%s')", mode, v->audio_tok);
@@ -702,17 +702,26 @@ static void eval_page_audio(View *v, const char *mode) {
   g_free(js);
 }
 
-static void sync_audio_mute(View *v, int mute) {
-  if (!v || !v->web || v->muted == mute) return;
-  v->muted = mute;
-  if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
-  if (v->there) {
-    eval_page_audio(v, mute ? "suspend" : "resume");
-  }
+// Whether the app has the view put away: not placed yet, placed with nothing of it shown, or its window closed. That
+// alone quiets a page: one only out of sight with its window (minimized, hidden) plays on, as a browser's does, WebKitGTK
+// seeing by itself that its widget is not on the screen.
+static int put_away(const View *v) {
+  return v->wid < 0 || !v->placed || !v->shown || !(v->cx1 > v->cx0 && v->cy1 > v->cy0);
 }
 
-static int view_audible(const View *v) {
-  return v->placed && v->shown && v->cx1 > v->cx0 && v->cy1 > v->cy0 && win_is_visible(v->wid);
+// Muted by the app (`muted`, `set_muted`) or put away: nothing of it heard. Put away, its page's own audio stopped too;
+// the app's mute alone leaves that running.
+static void sync_audio(View *v) {
+  if (!v || !v->web) return;
+  int held = put_away(v), mute = held || v->user_muted;
+  if (v->muted != mute) {
+    v->muted = mute;
+    if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
+  }
+  if (v->held != held) {
+    v->held = held;
+    if (v->there) eval_page_audio(v, held ? "suspend" : "resume");
+  }
 }
 
 // Placed as it was last told: its box at the clip (its edges on device pixels), its page at its rect within it,
@@ -747,7 +756,7 @@ static void apply_place(View *v) {
   int vis = v->shown && bw > 0 && bh > 0;
   gtk_fixed_move(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(b), bx / s, by / s);
   gtk_widget_set_visible(GTK_WIDGET(b), vis);
-  sync_audio_mute(v, !(vis && win_is_visible(v->wid)));
+  sync_audio(v);
   gtk_widget_queue_resize(GTK_WIDGET(b));
   // where it is now, in device pixels (scripts/host_contract.sh HOST views compares it with VIEWTOLD)
   if (v->shown)
@@ -909,7 +918,7 @@ static void on_said(void *ucm, void *value, gpointer data) {
   say(v, e);
   int first = !v->there;
   v->there = 1;
-  if (first && v->muted && v->web) {
+  if (first && v->held && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
@@ -996,11 +1005,14 @@ static int browser_addr_ok(const char *u) {
   return u && browser_rule_of(u, 0) == 'g' && g_ascii_strncasecmp(u, "about:", 6);
 }
 
-static void set_error(View *v, const char *why) {
+static void set_error_of(View *v, const char *why, const char *kind) {
   g_free(v->error);
   v->error = why && *why ? g_strdup(why) : NULL;
+  v->error_kind = v->error ? kind : NULL;
   mb_host_request_frame();
 }
+
+static void set_error(View *v, const char *why) { set_error_of(v, why, "load_failed"); }
 
 // whether a site's page may be at `u`: its own scheme's, or about:
 static int site_own(const char *u) {
@@ -1486,7 +1498,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     fetch_page_icon(v);
   }
   v->there = 1;
-  if (v->muted && v->web) {
+  if (v->held && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
@@ -1537,7 +1549,7 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   if (v->kind == 5) {
     v->icon_gen++;
     set_icon(v, NULL);
-    set_error(v, "the page's process ended");
+    set_error_of(v, "the page's process ended", "renderer_exited");
     dismiss_dialogs(v, 1);
   }
 }
@@ -2207,13 +2219,16 @@ typedef struct {
   char *path;
   char *slot_key;
   SoupCookie *cookie;
-  int status;  // 0: pending/written, 1: skipped, 2: failed
+  int status;  // 0: pending/written, 1: skipped, 2: failed; of a deletion: 0 not found, 1 deleted, 2 there still
   char *error;
+  char *key_site;  // (a deletion's: the partition key it was asked with, which this store tells of no cookie)
+  int key_cross;
 } LinuxCookieItem;
 
 typedef struct LinuxCookieOp {
   int32_t req_id;
   int is_set;
+  int is_delete, deleted;  // (deleted: asked of all it has, the store being read again)
   char *partition;
   char *qkey;
   int want_persistent;
@@ -2239,6 +2254,7 @@ static void linux_cookie_op_free(LinuxCookieOp *op) {
     g_free(op->items[i].path);
     g_free(op->items[i].slot_key);
     g_free(op->items[i].error);
+    g_free(op->items[i].key_site);
   }
   g_free(op->items);
   if (op->cm) g_object_unref(op->cm);
@@ -2320,6 +2336,95 @@ static void linux_cookie_finish_set(LinuxCookieOp *op, int ok, const char *err) 
   mb_post("system", msg, strlen(msg), NULL, 0);
   g_free(msg);
   linux_cookie_op_done(op);
+}
+
+// ---- a deletion (mb_host_browser_delete_cookies) ----
+static void linux_cookie_finish_delete(LinuxCookieOp *op, const char *err) {
+  static const char *const said[] = {"not_found", "deleted", "still_there"};
+  GString *o = g_string_new(NULL);
+  g_string_append_printf(o, "{\"browser_cookies_delete\":{\"id\":%d,\"ok\":%s,\"error\":", op->req_id, err ? "false" : "true");
+  jquote(o, err ? err : "");
+  g_string_append(o, ",\"items\":[");
+  for (int i = 0; !err && i < op->count; i++) {
+    const LinuxCookieItem *it = &op->items[i];
+    g_string_append_printf(o, "%s{\"i\":%d,\"name\":", i ? "," : "", i);
+    jquote(o, it->name);
+    g_string_append(o, ",\"domain\":");
+    jquote(o, it->domain);
+    g_string_append(o, ",\"path\":");
+    jquote(o, it->path);
+    if (it->key_site) {
+      g_string_append(o, ",\"partitionKey\":{\"site\":");
+      jquote(o, it->key_site);
+      g_string_append_printf(o, ",\"cross\":%s}", it->key_cross ? "true" : "false");
+    }
+    g_string_append_printf(o, ",\"status\":\"%s\",\"error\":", said[it->status]);
+    jquote(o, it->error ? it->error : "");
+    g_string_append_c(o, '}');
+  }
+  g_string_append(o, "]}}");
+  linux_cookie_finish_get_msg(op, g_string_free(o, FALSE));
+}
+
+static void linux_on_delete_read(GObject *src, GAsyncResult *res, gpointer data);
+
+static void linux_on_delete_one(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src;
+  LinuxCookieOp *op = data;
+  GError *err = NULL;
+  // (what the store has once all are asked is what is told, not this)
+  if (!wk_cookie_delete_finish(op->cm, res, &err)) vlog("view: a cookie not deleted: %s", err ? err->message : "?");
+  if (err) g_error_free(err);
+  if (--op->remaining == 0) {
+    op->deleted = 1;
+    wk_cookie_get_all(op->cm, NULL, linux_on_delete_read, op);
+  }
+}
+
+// The store read: first for the cookies asked, each deleted as it is there; then again, for what became of them.
+static void linux_on_delete_read(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src;
+  LinuxCookieOp *op = data;
+  GError *err = NULL;
+  GList *list = wk_cookie_get_all_finish(op->cm, res, &err);
+  int dropped = browser_drop_gen_of(op->partition) != op->drop_gen ||
+                (op->want_persistent && browser_being_deleted(op->partition));
+  char *why = dropped ? g_strdup("partition dropped") : err ? g_strdup(err->message) : NULL;
+  if (err) g_error_free(err);
+  GPtrArray *ask = g_ptr_array_new();
+  GHashTable *there = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  for (GList *l = why ? NULL : list; l; l = l->next) {
+    if (!l->data) continue;
+    char *k = linux_cookie_slot_key(op->soup->soup_cookie_get_domain(l->data), op->soup->soup_cookie_get_path(l->data),
+                                    op->soup->soup_cookie_get_name(l->data));
+    int asked = 0;
+    for (int i = 0; i < op->count; i++) asked |= !op->items[i].key_site && !strcmp(op->items[i].slot_key, k);
+    if (asked) g_ptr_array_add(ask, l->data);
+    g_hash_table_add(there, k);
+  }
+  for (int i = 0; i < op->count; i++) {
+    LinuxCookieItem *it = &op->items[i];
+    if (it->key_site) {
+      it->status = 2;
+      if (!it->error) it->error = g_strdup("WebKitGTK tells no cookie's partition key");
+    } else if (g_hash_table_contains(there, it->slot_key)) {
+      it->status = 2;
+    } else if (it->status == 2) {
+      it->status = 1;
+    }
+  }
+  g_hash_table_destroy(there);
+  if (why || op->deleted || ask->len == 0) {
+    linux_cookie_finish_delete(op, why);
+  } else {
+    // (held while they are asked: one's end may come before the next is)
+    op->remaining = (int)ask->len;
+    void *cm = op->cm;
+    for (guint i = 0; i < ask->len; i++) wk_cookie_delete(cm, g_ptr_array_index(ask, i), NULL, linux_on_delete_one, op);
+  }
+  g_free(why);
+  g_ptr_array_free(ask, TRUE);
+  if (list) g_list_free_full(list, (GDestroyNotify)linux_cookie_soup()->soup_cookie_free);
 }
 
 static void linux_on_get_all_cookies(GObject *src, GAsyncResult *res, gpointer data) {
@@ -2486,16 +2591,37 @@ static void linux_cookie_pump_queue(const char *qkey) {
   if (browser_drop_gen_of(op->partition) != op->drop_gen ||
       (op->want_persistent && browser_being_deleted(op->partition))) {
     if (op->is_set) linux_cookie_finish_set(op, 0, "partition dropped");
+    else if (op->is_delete) linux_cookie_finish_delete(op, "partition dropped");
     else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "partition dropped"));
     return;
   }
   const MbSoupApi *soup = op->soup ? op->soup : linux_cookie_soup();
   if (!soup) {
     if (op->is_set) linux_cookie_finish_set(op, 0, "libsoup-3.0 unavailable");
+    else if (op->is_delete) linux_cookie_finish_delete(op, "libsoup-3.0 unavailable");
     else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "libsoup-3.0 unavailable"));
     return;
   }
   op->soup = soup;
+  if (op->is_delete) {
+    if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish || !wk_cookie_delete ||
+        !wk_cookie_delete_finish) {
+      linux_cookie_finish_delete(op, "webkit_cookie_manager_delete_cookie unavailable");
+      return;
+    }
+    int is_empty = 0;
+    const char *err = NULL;
+    void *sess = linux_cookie_open_session(op->partition, op->want_persistent, 0, &is_empty, &err);
+    void *cm = !is_empty && sess ? wk_cookie_manager(sess) : NULL;
+    if (!cm) {
+      linux_cookie_finish_delete(op, is_empty ? NULL : err ? err : "cookie manager unavailable");
+      return;
+    }
+    op->session = g_object_ref(sess);
+    op->cm = g_object_ref(cm);
+    wk_cookie_get_all(cm, NULL, linux_on_delete_read, op);
+    return;
+  }
   if (!op->is_set) {
     if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish) {
       linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "webkit_cookie_manager_get_all_cookies unavailable"));
@@ -2558,6 +2684,8 @@ static void linux_cookie_enqueue(LinuxCookieOp *op) {
   }
 }
 
+int32_t mb_host_browser_caps(void) { return 8; }  // (`muted`, set_muted: in every WebKitGTK 6.0)
+
 int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
     if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
@@ -2571,6 +2699,53 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent)
   op->drop_gen = browser_drop_gen_of(p);
   int32_t req_id = op->req_id;
   linux_cookie_enqueue(op);
+  return req_id;
+}
+
+int32_t mb_host_browser_cookies_for_url_supported(void) { return 0; }
+
+int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t persistent, moonbit_string_t url_s) {
+  (void)part_s;
+  (void)persistent;
+  (void)url_s;
+  return 0;
+}
+
+int32_t mb_host_browser_delete_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
+  for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
+    if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
+  char *js = utf8(json_s);
+  const char *p = js ? js : "";
+  jv root;
+  int read = jparse(&p, &root, 0) && root.kind == 'a';
+  LinuxCookieOp *op = read ? g_new0(LinuxCookieOp, 1) : NULL;
+  int32_t req_id = 0;
+  if (op) {
+    char *partition = utf8(part_s);
+    op->req_id = req_id = linux_cookie_alloc_req();
+    op->is_delete = 1;
+    op->partition = partition ? partition : g_strdup("");
+    op->want_persistent = (persistent != 0) && *op->partition;
+    op->drop_gen = browser_drop_gen_of(op->partition);
+    op->count = root.n;
+    op->items = root.n > 0 ? g_new0(LinuxCookieItem, (gsize)root.n) : NULL;
+    for (int i = 0; i < root.n; i++) {
+      LinuxCookieItem *it = &op->items[i];
+      const jv *item = &root.at[i], *key = item->kind == 'o' ? jget(item, "partitionKey") : NULL;
+      it->name = g_strdup(item->kind == 'o' ? jtext(item, "name") : "");
+      it->domain = g_strdup(item->kind == 'o' ? jtext(item, "domain") : "");
+      it->path = g_strdup(item->kind == 'o' && *jtext(item, "path") ? jtext(item, "path") : "/");
+      it->slot_key = linux_cookie_slot_key(it->domain, it->path, it->name);
+      if (key && key->kind == 'o') {
+        const jv *cross = jget(key, "cross");
+        it->key_site = g_strdup(jtext(key, "site"));
+        it->key_cross = cross && cross->kind == 't';
+      }
+    }
+    linux_cookie_enqueue(op);
+  }
+  jv_free(&root);
+  g_free(js);
   return req_id;
 }
 
@@ -2631,17 +2806,50 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     const char *dom = jtext(item, "domain");
     const char *path = jtext(item, "path");
     if (!*path) path = "/";
+    const jv *hov = jget(item, "hostOnly");
+    char *dom_buf = NULL;
+    if (hov) {
+      if (hov->kind != 't' && hov->kind != 'f') {
+        it->name = g_strdup(name);
+        it->domain = g_strdup(dom);
+        it->path = g_strdup(path);
+        it->status = 2;
+        it->error = g_strdup("invalid cookie hostOnly");
+        continue;
+      }
+      int ho = (hov->kind == 't');
+      if (ho && dom[0] == '.') {
+        it->name = g_strdup(name);
+        it->domain = g_strdup(dom);
+        it->path = g_strdup(path);
+        it->status = 2;
+        it->error = g_strdup("hostOnly conflicts with leading dot in domain");
+        continue;
+      }
+      if (!ho && dom[0] != '.' && *dom) {
+        dom_buf = g_strconcat(".", dom, NULL);
+        dom = dom_buf;
+      }
+    }
     it->name = g_strdup(name);
     it->domain = g_strdup(dom);
     it->path = g_strdup(path);
     const jv *perr = jget(item, "err");
     if (perr && perr->kind == 's' && perr->s && *perr->s) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup(perr->s);
       continue;
     }
+    if (jget(item, "partitionKey")) {
+      g_free(dom_buf);
+      it->status = 2;
+      it->error = g_strdup("WebKitGTK takes no cookie's partition key");
+      continue;
+    }
     const jv *vv = jget(item, "value");
     if (!vv || vv->kind != 's') {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie value");
       continue;
@@ -2649,6 +2857,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     const char *val = vv->s ? vv->s : "";
     if (!*name || !*dom || path[0] != '/' || linux_cookie_has_ctl(name) || linux_cookie_has_ctl(val) ||
         linux_cookie_has_ctl(dom) || linux_cookie_has_ctl(path)) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie fields");
       continue;
@@ -2661,12 +2870,14 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     if (ev && ev->kind == 'n') {
       expires = strtod(ev->s, NULL);
       if (!isfinite(expires) || expires > kBrowserCookieMaxExpires) {
+        g_free(dom_buf);
         it->status = 2;
         it->error = g_strdup("invalid cookie expires");
         continue;
       }
     }
     MbSoupSameSitePolicy ss = MB_SOUP_SAME_SITE_LAX;
+    int set_ss = 1;
     int ss_ok = 1;
     if (ssv) {
       if (ssv->kind != 's' || !ssv->s || !*ssv->s) ss_ok = 0;
@@ -2675,15 +2886,19 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       else if (!g_ascii_strcasecmp(ssv->s, "none")) {
         if (!secure) ss_ok = 0;
         else ss = MB_SOUP_SAME_SITE_NONE;
+      } else if (!g_ascii_strcasecmp(ssv->s, "unspecified")) {
+        set_ss = 0;
       } else ss_ok = 0;
     }
     if (!ss_ok) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie sameSite");
       continue;
     }
     SoupCookie *ck = op->soup->soup_cookie_new(name, val, dom, path, -1);
     if (!ck) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("soup_cookie_new failed");
       continue;
@@ -2693,6 +2908,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     if (expires > 0.0) {
       GDateTime *dt = g_date_time_new_from_unix_utc((gint64)llround(expires));
       if (!dt) {
+        g_free(dom_buf);
         op->soup->soup_cookie_free(ck);
         it->status = 2;
         it->error = g_strdup("invalid cookie expires");
@@ -2701,9 +2917,10 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       op->soup->soup_cookie_set_expires(ck, dt);
       g_date_time_unref(dt);
     }
-    op->soup->soup_cookie_set_same_site_policy(ck, ss);
+    if (set_ss) op->soup->soup_cookie_set_same_site_policy(ck, ss);
     it->cookie = ck;
     it->slot_key = linux_cookie_slot_key(dom, path, name);
+    g_free(dom_buf);
     it->status = 0;
     valid_count++;
   }
@@ -2853,7 +3070,7 @@ static void make_web(View *v) {
   g_signal_connect(events, "event", G_CALLBACK(on_event), id);
   gtk_widget_add_controller(GTK_WIDGET(v->box), events);
   gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
-  sync_audio_mute(v, 1);
+  sync_audio(v);
   // over the views opened before it
   GtkWidget *under = mb_app_under_of(v->wid);
   if (under) gtk_fixed_put(GTK_FIXED(under), GTK_WIDGET(v->box), 0, 0);
@@ -2935,6 +3152,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {
     v->start = first;
+    v->user_muted = v->opts.muted;
     if (!later) vlog("view %d: open browser", v->vid);
   } else {
     v->start = site_start;
@@ -3066,6 +3284,12 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     grab_page(v);
     return;
   }
+  // (the app's own mute, kept for a web view not made yet)
+  if (v && op == 41) {
+    v->user_muted = value != 0;
+    sync_audio(v);
+    return;
+  }
   if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 23) {
     if (v->still_state == 1) {
       v->grab_gen++;
@@ -3084,7 +3308,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   switch (op) {
     case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
     case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
-    case 7: wk.webkit_web_view_reload(v->web); break;
+    case 7: value != 0 ? wk.webkit_web_view_reload_bypass_cache(v->web) : wk.webkit_web_view_reload(v->web); break;
     case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
     // laid out at its rect over the scale, drawn at the scale
     case 8:
@@ -3415,6 +3639,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, v->icon ? v->icon : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
+    g_string_append_printf(e, ",\"error_kind\":\"%s\"", v->error_kind ? v->error_kind : "none");
     // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a
     // decimal comma would make the whole state no JSON)
     double p = v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0);
@@ -3553,7 +3778,6 @@ void mb_views_rescale(void) {
 // Window `wid` closing (linux_app.c win_closed), before its widgets go: each view in it taken off its GtkFixed (held
 // here, hidden) till the app closes it (as it lets go of what the window showed) or another window's frames place it.
 void mb_views_forget(int wid) {
-  if (wid >= 0 && wid < MB_WINS) win_hidden[wid] = 0;
   GtkWidget *under = mb_app_under_of(wid);
   for (View *v = views; v; v = v->next) {
     if (v->wid != wid) continue;
@@ -3562,24 +3786,13 @@ void mb_views_forget(int wid) {
       if (x->asked) transfer_event(v, x->id, "cancelled", 0, "");
       transfer_end(v, x, 0, 1);
     }
-    sync_audio_mute(v, 1);
     if (v->box && under) {
       g_object_ref(v->box);
       gtk_fixed_remove(GTK_FIXED(under), GTK_WIDGET(v->box));
       gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
     }
     v->wid = -1;
-  }
-}
-
-void mb_views_set_window_visible(int wid, int visible) {
-  if (wid < 0 || wid >= MB_WINS) return;
-  int now_hidden = visible ? 0 : 1;
-  if (win_hidden[wid] == now_hidden) return;
-  win_hidden[wid] = now_hidden;
-  for (View *v = views; v; v = v->next) {
-    if (v->wid != wid) continue;
-    sync_audio_mute(v, !view_audible(v));
+    sync_audio(v);
   }
 }
 

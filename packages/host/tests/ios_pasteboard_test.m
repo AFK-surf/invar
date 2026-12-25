@@ -255,13 +255,15 @@ static void test_shadow_kinds_clear_ms_and_expired_secret_skip(void) {
   MBIosPasteboardWrite *p = nil;
   CHECK([q copyPendingWrite:&p] && mb_ios_pasteboard_shadow_has_pasteable(p) &&
             [mb_ios_pasteboard_shadow_strings(p) isEqualToString:@"hello"] &&
-            mb_ios_pasteboard_shadow_image_data(p) == nil,
+            mb_ios_pasteboard_shadow_image_data(p) == nil && mb_ios_pasteboard_shadow_html_data(p) == nil,
         "string shadow visible");
 
   CHECK([q enqueue:mb_ios_pasteboard_write_html(@"", @"<p>only</p>") reqId:0] == 1, "html-only queued");
   CHECK([q copyPendingWrite:&p] && !mb_ios_pasteboard_shadow_has_pasteable(p) &&
             mb_ios_pasteboard_shadow_strings(p) == nil && mb_ios_pasteboard_shadow_image_data(p) == nil,
         "html-only shadow reports no pasteable string/image");
+  NSData *only = [@"<meta charset=\"utf-8\"><p>only</p>" dataUsingEncoding:NSUTF8StringEncoding];
+  CHECK([mb_ios_pasteboard_shadow_html_data(p) isEqualToData:only], "html-only shadow says its HTML");
 
   NSData *img = valid_1x1_png();
   CHECK([q enqueue:mb_ios_pasteboard_write_image(img) reqId:0] == 1, "image queued");

@@ -1,5 +1,5 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
-// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `download_ask`, `media_ask`, `dialog_ask`, `bg`,
+// browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `download_ask`, `media_ask`, `dialog_ask`, `background_playback`, `muted`, `bg`,
 // `user_agent_app`, `bridge`, `preload_b64`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
 // BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
@@ -41,7 +41,7 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
 // preload script runs at each document's start (`preload`: the script itself is mb_browser_settings_ex's, kept apart
 // so that this struct holds nothing to free and is copied freely). Neither asked: nothing of the app's in its page.
 typedef struct {
-  int persistent, open_tab, hover, download, download_ask, media_ask, dialog_ask, has_bg, bridge, preload;
+  int persistent, open_tab, hover, download, download_ask, media_ask, dialog_ask, background_playback, muted, has_bg, bridge, preload;
   unsigned long bg;
   char user_agent_app[MB_BROWSER_UA_APP_MAX + 1];
 } mb_browser_opts;
@@ -116,6 +116,8 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
          mb_bs_flag(jget(&o, "hover"), &opts->hover) && mb_bs_flag(jget(&o, "download"), &opts->download) &&
          mb_bs_flag(jget(&o, "download_ask"), &opts->download_ask) &&
          mb_bs_flag(jget(&o, "media_ask"), &opts->media_ask) && mb_bs_flag(jget(&o, "dialog_ask"), &opts->dialog_ask) &&
+         mb_bs_flag(jget(&o, "background_playback"), &opts->background_playback) &&
+         mb_bs_flag(jget(&o, "muted"), &opts->muted) &&
          mb_bs_flag(jget(&o, "bridge"), &opts->bridge) &&
          (!bg || mb_bs_colour(bg, &opts->bg)) && (!ua || (ua->kind == 's' && mb_bs_ua_app_ok(ua->s))) &&
          (!pb || (pb->kind == 's' && mb_browser_preload_decode(pb->s, &pre, &pre_len)));

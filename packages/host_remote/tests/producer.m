@@ -11,6 +11,8 @@ extern void guest_change(int);
 extern int guest_status(int);
 
 extern void guest_ax(NSView *);
+extern NSArray<NSArray *> *guest_ax_posted(void);
+extern void guest_ax_reads(NSView *);
 static NSView *testTree;
 static NSData *packet;
 static iv_gpu_lease lease;
@@ -200,6 +202,27 @@ static void check_fallback_wake(const char *label) {
   }
 }
 
+// Ticks and loses every packet. Returns the surfaces whose packet carried ops, as bits.
+static unsigned lose_packets(uint32_t caps) {
+  unsigned sent = 0;
+  assert(iv_remote_tick(now()) == IV_OK);
+  while (pop_packet()) {
+    decode_current(IV_WIRE_V2, caps);
+    if (frame.op_count > 0) sent |= 1U << lease.surface;
+    packet = nil;
+    iv_remote_retire(&lease, IV_RELEASED);
+  }
+  return sent;
+}
+
+// Runs the main queue, without a tick, until the timer asks for frames.
+static void await_owed_timer(void) {
+  uint64_t fires = iv_remote_owed_timer_fires_for_test();
+  double start = now();
+  while (iv_remote_owed_timer_fires_for_test() == fires && now() - start < 10000.0) pump_runloop(0.01);
+  assert(iv_remote_owed_timer_fires_for_test() > fires);
+}
+
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static BOOL v2_use_layer = NO;
@@ -372,6 +395,12 @@ static id button(NSArray *children) {
   return nil;
 }
 
+static unsigned count_of(NSArray<NSArray *> *posted, NSString *name, id target) {
+  unsigned n = 0;
+  for (NSArray *p in posted) n += [p[0] isEqual:name] && p[1] == target;
+  return n;
+}
+
 static void input(NSView<NSTextInputClient> *v) {
   assert(!v.window && !v.wantsLayer && v.trackingAreas.count == 1);
   assert([v hitTest:NSMakePoint(24, 104)] == v && ![v hitTest:NSMakePoint(180, 104)]);
@@ -402,9 +431,11 @@ static void input(NSView<NSTextInputClient> *v) {
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert(guest_status(0) == 2);
+  guest_ax_posted();
   guest_change(2);
   iv_remote_request(1);
   draw();
+  assert(count_of(guest_ax_posted(), NSAccessibilityFocusedUIElementChangedNotification, v.accessibilityFocusedUIElement) == 1);
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert([[v.accessibilityFocusedUIElement accessibilityRole] isEqual:NSAccessibilityTextFieldRole]);
@@ -419,7 +450,7 @@ static void input(NSView<NSTextInputClient> *v) {
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert(guest_status(7));
-  assert([[field accessibilityValue] isEqual:@"\"\\文 字"]);
+  assert([[field accessibilityValue] isEqual:@"\"\\文\n字"]);
   // A board of the test's own stands in for the system clipboard, which is never touched.
   NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
   Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
@@ -452,6 +483,124 @@ static void input(NSView<NSTextInputClient> *v) {
   method_setImplementation(general, system);
   [pb releaseGlobally];
   puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME, paste, cut ok");
+}
+
+static void frame_now(void) {
+  iv_remote_request(1);
+  draw();
+  packet = nil;
+  iv_remote_retire(&lease, IV_HIDDEN);
+}
+// Frames until surface `id` has drawn one, every packet given back.
+static void frame_of(uint32_t id) {
+  iv_remote_request(id);
+  for (BOOL drawn = NO; !drawn || q_head != q_tail;) {
+    draw();
+    drawn |= frame.surface == id;
+    packet = nil;
+    iv_remote_retire(&lease, IV_HIDDEN);
+  }
+}
+// The surface as it is once nothing has asked it for `ms`.
+static void unasked(id element, double ms) {
+  id surface = [element valueForKey:@"surface"];
+  Ivar at = class_getInstanceVariable([surface class], "ax_last_query_ms");
+  assert(surface && at);
+  *(double *)((char *)(__bridge void *)surface + ivar_getOffset(at)) = now() - ms;
+}
+
+static void accessible(NSView *v) {
+  id action = button(v.accessibilityChildren);
+  id field = v.accessibilityFocusedUIElement;
+  assert(action && [[field accessibilityRole] isEqual:NSAccessibilityTextFieldRole]);
+  // One element has the focus only while its surface has the keyboard.
+  assert(![field isAccessibilityFocused] && [v becomeFirstResponder] && [field isAccessibilityFocused]);
+  frame_now();
+  guest_ax_posted();
+  guest_change(110);
+  frame_now();
+  NSArray *posted = guest_ax_posted();
+  assert(count_of(posted, NSAccessibilityTitleChangedNotification, action) == 1);
+  [field setAccessibilityValue:@"abcd"];
+  frame_now();
+  posted = guest_ax_posted();
+  assert(count_of(posted, NSAccessibilityValueChangedNotification, field) == 1 &&
+         count_of(posted, NSAccessibilitySelectedTextChangedNotification, field) == 1);
+  assert([field accessibilityNumberOfCharacters] == 4 && [[field accessibilitySelectedText] isEqual:@""]);
+  assert(NSEqualRanges([field accessibilitySelectedTextRange], NSMakeRange(4, 0)));
+  // Which words of a field show is not known, and not said.
+  assert(![field isAccessibilitySelectorAllowed:@selector(accessibilityVisibleCharacterRange)]);
+  assert([field isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)]);
+  assert(![action isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)]);
+  // The value, its length and the caret are of the same words, in UTF-16, whatever is in them; none where it is empty.
+  for (NSString *words in @[@"", @"a\\nb\\\\", @"one\ntwo\r\x1f", @"文😀e\u0301", @"abcd"]) {
+    [field setAccessibilityValue:words];
+    frame_now();
+    NSString *read = [field accessibilityValue] ?: @"";
+    if (![words containsString:@"\r"]) assert([read isEqual:words]);
+    else assert([read hasPrefix:@"one\ntwo"]);
+    assert([field accessibilityNumberOfCharacters] == (NSInteger)read.length);
+    assert(NSEqualRanges([field accessibilitySelectedTextRange], NSMakeRange(read.length, 0)));
+  }
+  // A surface not read before, first read as another tells a change: its own tree comes with its next frame.
+  NSView *parent2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
+  assert(iv_remote_attach((__bridge void *)parent2, "cold", 0) == 2 && iv_remote_resize(2, 192, 128, 2) == IV_OK);
+  NSView *cold = (__bridge NSView *)iv_remote_view(2);
+  frame_of(2);
+  guest_ax_posted();
+  guest_ax_reads(cold);
+  guest_change(111);
+  frame_of(1);
+  guest_ax_reads(nil);
+  // (the other surface can draw in the same tick)
+  NSArray *heard = guest_ax_posted();
+  assert(count_of(heard, NSAccessibilityTitleChangedNotification, action) == 1);
+  frame_of(2);
+  heard = [heard arrayByAddingObjectsFromArray:guest_ax_posted()];
+  assert(count_of(heard, NSAccessibilityLayoutChangedNotification, cold) == 1);
+  assert(button(cold.accessibilityChildren) && button(cold.accessibilityChildren) != action);
+  iv_remote_detach(2);
+  guest_change(110);
+  frame_now();
+  guest_ax_posted();
+  guest_ax_posted();
+  // Unread for 10 s, a surface with the keyboard still tells its changes.
+  unasked(action, 11000);
+  guest_change(111);
+  frame_now();
+  assert(count_of(guest_ax_posted(), NSAccessibilityTitleChangedNotification, action) == 1);
+  // Without it nothing is made, and what a client holds is brought up to date as it asks, with no frame.
+  assert([v resignFirstResponder]);
+  frame_now();
+  guest_ax_posted();
+  unasked(action, 11000);
+  guest_change(110);
+  frame_now();
+  assert(!guest_ax_posted().count);
+  int before = wakes;
+  assert([[action accessibilityLabel] isEqual:@"Renamed action"] && button(v.accessibilityChildren) == nil);
+  assert(wakes == before && q_head == q_tail);
+  assert(v.accessibilityFocusedUIElement == field && [[field accessibilityValue] isEqual:@"abcd"]);
+  guest_change(111);
+  frame_now();
+  assert(button(v.accessibilityChildren) == action);
+  // AppKit passes the view over: the window holds its children, and says so both ways.
+  NSView *parent = v.superview;
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 192, 128) styleMask:NSWindowStyleMaskBorderless
+                                              backing:NSBackingStoreBuffered defer:YES];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:parent];
+  id top = v.accessibilityChildren[0];
+  assert([top accessibilityParent] == NSAccessibilityUnignoredAncestor(v) && [top accessibilityParent] != v);
+  // A query never moves the keyboard. A client that asks for the focus of a widget does.
+  assert(w.firstResponder != v);
+  [field setAccessibilityFocused:YES];
+  assert(w.firstResponder == v);
+  [w makeFirstResponder:nil];
+  [parent removeFromSuperview];
+  frame_now();
+  assert([v becomeFirstResponder]);
+  puts("AX first query, notifications, selection, idle and holder ok");
 }
 
 static void region(NSView *v) {
@@ -519,11 +668,13 @@ int main(int argc, char **argv) {
     assert(iv_remote_attach((__bridge void *)parent, "test", 0) == 1 && wakes);
     NSView *v = (__bridge NSView *)iv_remote_view(1);
     assert(v.superview == parent);
-    (void)v.accessibilityChildren;
     assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
     uint64_t ticket = iv_remote_request(1);
     draw();
     assert(frame.ticket == ticket && frame.flags == 3 && updated(IV_ATLAS_MASK, IV_R8));
+    // The first query is answered at once, from the frame that was drawn before it.
+    int asked = wakes;
+    assert(button(v.accessibilityChildren) && wakes == asked && q_head == q_tail);
     render(0);
     iv_remote_retire(&lease, IV_HIDDEN);
     assert(!iv_remote_take(1));
@@ -591,6 +742,7 @@ int main(int argc, char **argv) {
     assert(guest_status(4) > 0);
     region(v);
     input((NSView<NSTextInputClient> *)v);
+    accessible(v);
     testTree = v;
     assert(iv_remote_resize_with_target(1, 192, 128, 2, NULL) == IV_OK);
     draw();
@@ -1811,15 +1963,80 @@ int main(int argc, char **argv) {
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       v2_use_gpu3d = 1;
 
+      NSView *more[2];
+      for (int i = 0; i < 2; ++i) {
+        more[i] = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
+        assert(iv_remote_attach((__bridge void *)more[i], "v2gpu3d-more", 0) == 2 + i);
+        assert(iv_remote_resize(2 + i, 192, 128, 2) == IV_OK);
+      }
+      (void)lose_packets(gcaps);
+
       // Red 3D quad into box3 -> center pixel (356, 192) is RED (BGRA: B=0, G=0, R=255, A=255).
       guest_change(80);
       assert(guest_status(32) == 1);
+      assert(guest_status(45) == 1);  // pending until the device reports the pipeline
+
+      // Nothing that is sent arrives, and one surface after another pauses before the frame it was asked for: the ops go
+      // out from whichever is left. With all three paused nothing runs, and the first one resumed sends them.
+      iv_remote_set_paused(2, 1);
+      iv_remote_set_paused(3, 1);
+      iv_remote_invalidate(1);
+      assert(lose_packets(gcaps) == 1U << 1);
+      iv_remote_set_paused(2, 0);
+      iv_remote_set_paused(3, 0);
+      (void)lose_packets(gcaps);
+      iv_remote_set_paused(1, 1);
+      await_owed_timer();
+      iv_remote_set_paused(2, 1);
+      assert(lose_packets(gcaps) == 1U << 3);
+      iv_remote_set_paused(3, 1);
+      while (iv_remote_owed_timer_inflight_for_test() > 0) pump_runloop(0.01);
+      assert(lose_packets(gcaps) == 0U);
+      iv_remote_set_paused(2, 0);
+      assert(lose_packets(gcaps) == 1U << 2 && iv_remote_owed_timer_inflight_for_test() > 0);
+      assert(guest_status(45) == 1);
+      iv_remote_set_paused(2, 1);
+      iv_remote_set_paused(1, 0);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);  // (its frames were lost as well: from the start again)
+      puts("v2gpu3d: ops sent again by the surface left, and by the first one resumed");
+
       iv_remote_invalidate(1);
       draw_abi(IV_WIRE_V2, gcaps);
+      assert(guest_status(45) == 1);
+      // The report is lost and nothing else happens: the guest sends the ops again by itself, for another report.
+      assert(frame.op_count > 0);
+      uint32_t lost_ops = frame.op_count;
+      assert(render_v2_ex(NO));
+      assert(last_rep_len > 0);
+      iv_remote_retire(&lease, IV_RELEASED);
+      double lost_at = now();
+      while (now() - lost_at < 5000.0) {
+        pump_runloop(0.01);
+        if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+        if (!pop_packet()) continue;
+        decode_current(IV_WIRE_V2, gcaps);
+        if (frame.op_count == lost_ops) break;
+        packet = nil;
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      printf("v2gpu3d: ops sent again %.1f ms after their report was lost\n", now() - lost_at);
+      assert(packet && frame.op_count == lost_ops && guest_status(45) == 1);
+      // The report comes with every surface paused. The one resumed after it has not sent these ops last, and nothing is
+      // left to send: its frame still tells the app.
+      iv_remote_set_paused(1, 1);
       NSData *ans = render_v2();
       iv_remote_retire(&lease, IV_RELEASED);
       const uint8_t *p3 = (const uint8_t *)ans.bytes + 41;
       assert(p3[2] > 200 && p3[0] == 0 && p3[3] == 255);
+      while (iv_remote_owed_timer_inflight_for_test() > 0) pump_runloop(0.01);
+      assert(lose_packets(gcaps) == 0U && guest_status(45) == 1);
+      iv_remote_set_paused(3, 0);
+      (void)lose_packets(gcaps);
+      assert(guest_status(45) == 2);
+      puts("v2gpu3d: the app hears of the report from another surface than the one that sent the ops");
+      iv_remote_detach(2);
+      iv_remote_detach(3);
+      iv_remote_set_paused(1, 0);
 
       // Uniform update to BLUE -> center pixel becomes BLUE (BGRA: B=255, G=0, R=0, A=255).
       guest_change(81);
@@ -1868,6 +2085,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       assert(guest_status(33) == 0 && guest_status(31) == 0);
       assert(guest_status(113) > ep_before_drop);
+      assert(guest_status(45) == 4);  // the device is gone, and the handle with it: no compile error
 
       guest_change(83);
       iv_remote_invalidate(1);

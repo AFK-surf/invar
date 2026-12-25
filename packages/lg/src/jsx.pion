@@ -521,7 +521,7 @@ pub fn Stepper(
   )
 }
 
-/// 17. Single-layer Liquid Glass text field.
+/// 17. Single-layer Liquid Glass text field. `tracking` / `tracking_by`: its letter spacing in points (`ui::field`).
 pub fn TextField(
   parent : view::View,
   field~ : ui::Field,
@@ -534,6 +534,8 @@ pub fn TextField(
   flat? : Bool,
   radius? : Double,
   on_submit? : (String) -> Unit,
+  tracking? : Double,
+  tracking_by? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   liquid_text_field_node(
@@ -546,6 +548,8 @@ pub fn TextField(
     flat?=flat,
     radius?=radius,
     submitted?=on_submit,
+    tracking?=tracking,
+    tracking_by?=tracking_by,
     loc=loc,
   )
 }

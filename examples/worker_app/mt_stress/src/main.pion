@@ -2,6 +2,7 @@
 // Exercises cross-package generic Channel[Cmd] + Mutex[Array[Ev]] deep-freeze, `hostapi::wake_now()`,
 // strict per-item String payload integrity, and clean `scope` exit after `worker.close()`.
 
+import "causal"
 import "hostapi"
 import "text"
 import "ui"
@@ -41,19 +42,63 @@ fn handle_cmd(cmd : Cmd, emit : (Ev) -> Unit) -> Unit {
   }
 }
 
+/// `run_loop_in`: each command's handler starts a task on the loop's own `Scope`. Every task holds until the loop has
+/// ended (so `Worker::close` waited for none of them), then emits: each event arrives once, under its command's cause.
+fn scoped_tasks(world : World) -> Bool {
+  let n = 8
+  let ring = ui::causal_ring()
+  ring.enable()
+  let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
+  let ended : Channel[Int] = Channel::new(0)
+  let finished = AtomicInt::new(0)
+  let causes : Array[Int64] = []
+  let left_running = AtomicInt::new(0)
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      ctx.run_loop_in(s, fn(tasks : Scope, cmd : Cmd, reply : ui::WorkerReply[Ev]) -> Unit {
+        spawn(tasks, fn() -> Unit {
+          ended.recv()
+          handle_cmd(cmd, fn(ev : Ev) -> Unit { reply.emit(ev) })
+          finished.fetch_add(1)
+        })
+      })
+      left_running.store(if finished.load() == 0 { 1 } else { 0 })
+      ended.close()
+    })
+    for i in 0..<n {
+      ring.with_fact(causal::FactKind::Input, "btn:" + i.to_string(), "click", fn(cid : causal::CauseId) -> Unit {
+        causes.push(cid.seq)
+        worker.send(Cmd::Compute(i + 1, "scoped"))
+      })
+    }
+    worker.close()
+  })
+  ring.disable()
+  let seen : Array[Int] = []
+  for item in worker.take_events() {
+    let (cid, ev) = item
+    match ev {
+      Ev::Done(id, got) => if cid.seq == causes[id - 1] && got == "job#" + id.to_string() + ":scoped:ok" && !seen.contains(id) {
+        seen.push(id)
+      }
+    }
+  }
+  left_running.load() == 1 && finished.load() == n && seen.length() == n
+}
+
 pub fn main(world : World) -> Int {
   let rounds = 500
   hostapi::reset_wake_count()
-  c_test_wake_reset()
-  c_test_log_reset()
-  c_test_pk_reset()
-  c_test_capture_prewarm_reset()
+  unsafe { c_test_wake_reset() }
+  unsafe { c_test_log_reset() }
+  unsafe { c_test_pk_reset() }
+  unsafe { c_test_capture_prewarm_reset() }
   hostapi::set_host(hostapi::Host::noop())
   hostapi::set_host_ext(hostapi::HostExt::noop())
-  hostapi::set_native_wake(c_test_wake_cb_ptr())
-  hostapi::set_native_log(c_test_log_cb_ptr())
-  hostapi::set_native_picked(c_test_pk_read_cb_ptr(), c_test_pk_release_cb_ptr())
-  hostapi::set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr())
+  unsafe { hostapi::set_native_wake(c_test_wake_cb_ptr()) }
+  unsafe { hostapi::set_native_log(c_test_log_cb_ptr()) }
+  unsafe { hostapi::set_native_picked(c_test_pk_read_cb_ptr(), c_test_pk_release_cb_ptr()) }
+  unsafe { hostapi::set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr()) }
 
   let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
   let aux_q : ui::EventQueue[Int] = ui::EventQueue::new()
@@ -125,11 +170,11 @@ pub fn main(world : World) -> Int {
   let got_mismatches = mismatches.load()
   let got_failed_send = failed_send.load()
   let wake_count = hostapi::wake_count()
-  let native_wake_hits = c_test_wake_hits().to_int()
-  let native_log_hits = c_test_log_hits().to_int()
-  let native_pk_read_hits = c_test_pk_read_hits().to_int()
-  let native_pk_release_hits = c_test_pk_release_hits().to_int()
-  let native_cap_prewarm_hits = c_test_capture_prewarm_hits().to_int()
+  let native_wake_hits = unsafe { c_test_wake_hits() }.to_int()
+  let native_log_hits = unsafe { c_test_log_hits() }.to_int()
+  let native_pk_read_hits = unsafe { c_test_pk_read_hits() }.to_int()
+  let native_pk_release_hits = unsafe { c_test_pk_release_hits() }.to_int()
+  let native_cap_prewarm_hits = unsafe { c_test_capture_prewarm_hits() }.to_int()
 
   // Coalesced wakes: at least 2 (explicit ui::wake_now + aux_q + worker), native callbacks match 1:1.
   if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 7 || native_pk_read_hits != 1 || native_pk_release_hits != 1 || native_cap_prewarm_hits != 1 {
@@ -137,6 +182,11 @@ pub fn main(world : World) -> Int {
       world,
       "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " cap_prewarm=" + native_cap_prewarm_hits.to_string() + " aux_ok=" + worker_aux_ok.load().to_string(),
     )
+    return 1
+  }
+
+  if !scoped_tasks(world) {
+    io_println(world, "FAIL scoped tasks: an event lost, twice, under another cause, or the loop waited for a task")
     return 1
   }
 

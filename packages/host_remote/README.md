@@ -174,7 +174,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
 2. In the guest, call `host_remote::install()` once, then
    `ui::embed_start(make_surface)`. Use `ui::embed_attach(parent, what)` or
    `iv_remote_attach(parent, utf8_label, clear)`. Both return the window ID
-   used as the wire surface ID, or -1 on failure. The parent is an NSView.
+   used as the wire surface ID, or -1 on failure. The parent is an NSView,
+   given to `ui::embed_attach` as `unsafe { ui::NativeHandle::from_ptr(view) }`.
    The borrowed input view has no drawing layer. Set input policy with
    `iv_remote_flags` and update layout with `iv_remote_resize` (points and
    backing scale) when the parent's size or backing scale changes.
@@ -219,7 +220,13 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    subsequent encodes with `IV_NO_SPACE`). Ops piggyback on frames: a truncated
    surface (whose packet could not carry the full unacknowledged window)
    reschedules itself on the next report, or via a 100 ms fallback timer backing
-   off to 6.4 s if reports stop arriving; if the host accepts a packet without
+   off to 6.4 s if reports stop arriving. A 3D pipeline definition keeps that
+   timer running until a report covers it, because the app may be waiting for
+   `Gpu3dPipeline::status()` with nothing else to draw: every surface that is not
+   paused is asked for a frame with the ops, whichever sent them before, and the
+   device answers ops it has already applied with a fresh cumulative report.
+   With all surfaces paused the timer sleeps; the first one resumed sends the ops
+   and starts it again. Otherwise, if the host accepts a packet without
    delivering it to the device, the protocol does not retransmit it on its own,
    relying on the host to later drive a full replay on that surface (as already
    required for frames) or a subsequent frame to carry the remaining
@@ -308,6 +315,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      without emitting a reset; `INTERNAL` failures emit a throttled `OUTSIDE_GPU_RESET(0)`,
      which marks all `ui::gpu3d` handles dead so the app recreates its buffers, samplers,
      and pipelines on its reset / `gpu_surface_epoch()` handler).
+   - **Pipeline status**: the guest reads `ui::Gpu3dPipeline::status()` as `Pending` until the device's report
+     acknowledges the op that defines the pipeline, then as `Ready`, or as `Failed` after an
+     `IV_OP_FAIL_G3D_OBJECT_CONTENT`; a report that does either asks every surface for a
+     frame, paused ones for when they are resumed. A reset is no failure: the handle
+     dies and its status is `None`. The device still compiles inside `iv_gpu_encode`, so the embedder's encoding
+     thread is held for as long as that takes; only the guest does not wait.
    - Manual 125k-strand instanced hair benchmarks (not run in CI):
      - macOS / Metal: `bash packages/host_remote/tests/bench_hair/run.sh [width height]`
        (defaults to `1280 720`; also tested at `2560 1440` and `3456 2234`).
@@ -330,6 +343,15 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      - Re-entrant delivery of `iv_remote_ops_report` from inside a listener callback is queued (FIFO, at most 64 reports) and read once the outer report is done, before the outermost call returns, so order is kept; overflowing the queue with a current-epoch report settles imports not settled by then with `false` (unknown outcome; each keeps its `IV_MAX_IMPORTS` place until acknowledged or the stream restarts) and requests a throttled reset.
      - Calling `ui::texture_import_to_target` on a target that still has an import in flight from inside a GPU reset listener returns `false`; to retry after a reset, submit the retry from that request's `on_done` callback.
      - `on_done(false)` has three distinct causes: (a) nothing written on a soft failure (missing frame, size mismatch, or unusable/aliasing texture — target unchanged), (b) target removed on a hard device failure (limit/budget/allocation/internal — handled as layer loss), or (c) unknown outcome (dropped report records, `content_lost`, device restart, reconfiguration, or target destroyed before settlement). Callers must not assume `false` leaves the target pixels untouched.
+9. **Reading the widgets out on Windows** (on macOS the borrowed input view answers accessibility clients itself):
+   - Set `iv_remote_input_v1.set_ax_tree` and compile [`native/iv_ax.c`](native/iv_ax.h) into the embedder, with one
+     `iv_ax_tree` for each surface. Give each call to `iv_ax_tree_apply`, then raise the platform's events from
+     `iv_ax_tree_changes`. On any result but `IV_AX_OK` the tree is as it was: send `iv_ax_resend_json`'s words to
+     `iv_remote_input_ax_action`, and the next frame tells all of it. The reader passes over what a newer host adds.
+   - Call `iv_remote_set_ax_active(0)` while nothing reads the screen, then `1` when something does: each surface
+     that has drawn is told whole before the call returns, so the first query has an answer. An embedder that never
+     calls it is told with every frame that changes something. `iv_remote_get_ax_counts` says what it cost, and
+     whether it is active.
 
 See [the C interface](native/iv_remote.h), [Pion guest](tests/guest/src/guest.pion)
 and [offscreen host](tests/producer.m). The workspace test exercises slot

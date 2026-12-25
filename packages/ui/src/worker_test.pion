@@ -1,6 +1,5 @@
 // Deterministic unit tests for `ui::Worker`, `WorkerCtx`, `EventQueue`,
 // `hostapi::wake_now`, `FakeHost.wake_count`, and `on_before_frame`.
-// Note: Pion `test "..."` blocks do not receive a `World` capability (needed for `scope`/`spawn`).
 
 import "causal"
 import "hostapi"
@@ -296,6 +295,86 @@ test "worker propagates causal CauseId from send through run_loop to drain" {
 
   t.dispose()
   debug_assert(!ring.is_enabled() && ring.entries().length() == 0, "Tester::dispose resets causal ring")
+}
+
+/// What a queue shows of a burst of three events and one more after it was taken: each event's cause, and the wakes.
+fn burst_seen(events : () -> Array[(causal::CauseId, TestEv)], burst : () -> Unit, one : () -> Unit) -> String {
+  let wakes = hostapi::wake_count()
+  let mut seen = ""
+  for emit in [burst, one] {
+    emit()
+    seen = seen + "wakes=" + (hostapi::wake_count() - wakes).to_string()
+    for item in events() {
+      seen = seen + (if item.0.is_none() { " none" } else { " " + item.0.seq.to_string() }) + (match item.1 {
+        TestEv::Added(n) => ":" + n.to_string()
+        TestEv::Tagged(s) => ":" + s
+      })
+    }
+    seen = seen + "; "
+  }
+  seen
+}
+
+test "a command sent under no cause emits as a plain emit does, through run_loop and run_loop_in" (world : World) {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::Is("no cause"), look=view::words_plain)
+  })
+  // on: a command sent outside every fact has no cause either
+  causal_ring().enable()
+  let q : EventQueue[TestEv] = EventQueue::new()
+  let plain = burst_seen(
+    fn() { q.take_chunk() },
+    fn() {
+      for i in 1..<4 {
+        q.emit(TestEv::Added(i))
+      }
+    },
+    fn() { q.emit(TestEv::Added(4)) },
+  )
+  debug_assert(plain == "wakes=1 none:1 none:2 none:3; wakes=2 none:4; ", "plain emit: " + plain)
+
+  let (worker, ctx) : (Worker[TestCmd, TestEv], WorkerCtx[TestCmd, TestEv]) = Worker::pair()
+  let (worker_in, ctx_in) : (Worker[TestCmd, TestEv], WorkerCtx[TestCmd, TestEv]) = Worker::pair()
+  let wakes = hostapi::wake_count()
+  for w in [worker, worker_in] {
+    for i in 1..<4 {
+      w.send(TestCmd::Add(i))
+    }
+    w.close()
+  }
+  debug_assert(hostapi::wake_count() == wakes, "sending wakes nothing")
+  let late : Array[(TestEv) -> Unit] = []
+  let looped = burst_seen(
+    fn() { worker.take_events() },
+    fn() {
+      ctx.run_loop(fn(cmd : TestCmd, emit : (TestEv) -> Unit) -> Unit {
+        if cmd is TestCmd::Add(n) {
+          emit(TestEv::Added(n))
+        }
+        late.push(emit)
+      })
+    },
+    fn() { late[0](TestEv::Added(4)) },
+  )
+  debug_assert(looped == plain, "run_loop: " + looped)
+
+  let replies : Array[WorkerReply[TestEv]] = []
+  let looped_in = burst_seen(
+    fn() { worker_in.take_events() },
+    fn() {
+      scope(world, fn(s : Scope) -> Unit {
+        ctx_in.run_loop_in(s, fn(_s : Scope, cmd : TestCmd, reply : WorkerReply[TestEv]) -> Unit {
+          if cmd is TestCmd::Add(n) {
+            reply.emit(TestEv::Added(n))
+          }
+          replies.push(reply)
+        })
+      })
+    },
+    fn() { replies[0].emit(TestEv::Added(4)) },
+  )
+  debug_assert(looped_in == plain, "run_loop_in: " + looped_in)
+  t.dispose()
 }
 
 test "worker wake_now immediately reflects across Tester rest/owed/run_as_host predicates" {

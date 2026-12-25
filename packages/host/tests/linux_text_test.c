@@ -1813,10 +1813,66 @@ static void glyph_ink_boxes(void) {
   mfree(c.text);
 }
 
+static moonbit_string_t make_ascii_mb(const char *s) {
+  int n = (int)strlen(s);
+  moonbit_string_t out = moonbit_make_string_raw(n);
+  for (int i = 0; i < n; i++) out[i] = (uint16_t)(unsigned char)s[i];
+  return out;
+}
+
+static void face_features(void) {
+  int before = failures;
+  char *fam = some_family();
+  check(fam != NULL, "face_features: no font family installed");
+  if (!fam) return;
+  moonbit_string_t mf = make_ascii_mb(fam);
+  mb_host_face_add_family(1, mf);
+  mb_host_face_add_family(17, mf);
+  int gen = generation, fg = face_gen[17];
+
+  // Try slot declaration only bumps face_gen[17] and stores spec.
+  moonbit_string_t spec = make_ascii_mb("calt=1,clig=1,frac=0,liga=1,pwid=0,tnum=0,zero=1");
+  mb_host_face_set_features(17, 1, spec);
+  check(generation == gen && face_gen[17] == fg + 1, "try slot 17 features bumped wrong gen");
+  check(faces[17].feat_set == 1 && faces[17].feat_spec && strcmp(faces[17].feat_spec, "calt=1,clig=1,frac=0,liga=1,pwid=0,tnum=0,zero=1") == 0,
+        "face 17 feat_spec mismatch");
+
+  // Layout attribute contains merged priority result: no_lig and style flags win over declared features.
+  mb_host_face_set_ligatures(17, 0);
+  face_pick fp;
+  pick_face((17 << 8) | 32 | 64 | 128, &fp);
+  PangoLayout *l = layout_with(ctx, &fp, "office 123 1/2", 14, 15.0, 400, (17 << 8) | 32 | 64 | 128);
+  PangoAttrList *al = pango_layout_get_attributes(l);
+  check(al != NULL, "layout missing font feature attr list");
+  if (al) {
+    PangoAttrIterator *it = pango_attr_list_get_iterator(al);
+    PangoAttribute *at = pango_attr_iterator_get(it, PANGO_ATTR_FONT_FEATURES);
+    check(at != NULL, "missing PANGO_ATTR_FONT_FEATURES");
+    if (at) {
+      const char *val = ((PangoAttrString *)at)->value;
+      check(strstr(val, "calt=0") && strstr(val, "liga=0") && strstr(val, "clig=0"), "no_lig override missing: %s", val);
+      check(strstr(val, "tnum=1") && strstr(val, "pwid=1") && strstr(val, "frac=1"), "style override missing: %s", val);
+      check(strstr(val, "zero=1") != NULL, "declared zero=1 missing: %s", val);
+      check(!strstr(val, "liga=1") && !strstr(val, "tnum=0"), "overridden values still present: %s", val);
+    }
+    pango_attr_iterator_destroy(it);
+  }
+  g_object_unref(l);
+  face_pick_clear(&fp);
+
+  // Clearing resets feat_set/feat_spec.
+  mb_host_face_clear(17);
+  mb_host_face_clear(1);
+  check(!faces[17].feat_set && !faces[17].feat_spec && !faces[1].feat_set, "face_clear did not reset feat_set/feat_spec");
+  g_free(fam);
+  printf("face_features: %s\n", failures == before ? "ok" : "FAILED");
+}
+
 int main(void) {
   detached_first();
   ligatures_before_init();
   face_slots();
+  face_features();
   face_fallback_chain();
   faces_of_one_name();
   atlas_lost();

@@ -212,3 +212,56 @@ test "a linear scale is d3-scale's continuous.js, bit for bit" {
   let nan = 0.0 / 0.0
   assert(y.map(nan).is_nan() && y.map_clamped(nan).is_nan() && y.invert(nan).is_nan() && y.invert_clamped(nan).is_nan(), "NaN in, NaN out")
 }
+
+test "the first widening that ends is found wherever it is, in a few tries" {
+  for first in [0, 1, 2, 3, 4, 5, 7, 8, 9, 63, 64, 65, 1299, 2047, 2048, 2049, 4094, 4095, 4096, 9000] {
+    let mut tries = 0
+    let at = first_step_try(fn(c) {
+      tries = tries + 1
+      c >= first
+    })
+    // (none ends: the last one there is, which does not)
+    assert(at == (if first < step_tries_most { first } else { step_tries_most - 1 }), "first \{first}: \{at}")
+    assert(tries <= 26, "first \{first}: \{tries} tries")
+  }
+}
+
+fn dec_of(x : Double) -> Dec {
+  match dec(x) {
+    Some(d) => d
+    None => panic("\{x} is no decimal")
+  }
+}
+
+test "over 0 a wider step never takes more ticks, so what is found is what trying each in turn finds" {
+  for domain in [(-37.0, 83.0), (-1.0, 1.0), (0.0, 305.0), (-0.0, 1.7e308), (-1.0e-20, 1.0), (-5.0e-324, 5.0e-324), (-250.0, 0.0), (-1.0e15, 1.0e15 + 1.0)] {
+    let (lo, hi) = domain
+    let dlo = dec_of(lo)
+    let dhi = dec_of(hi)
+    for count in 2..<8 {
+      let rough = match ddiv(dminus(dhi, dlo), dint(count - 1)) {
+        Some(d) => d
+        None => panic("divided by \{count - 1}")
+      }
+      let log = log10_floor(dnum(rough))
+      for whole in [false, true] {
+        for snap in [false, true] {
+          let mode = if snap { NiceTicks::Snap125 } else { NiceTicks::Auto }
+          let ends = fn(c : Int) -> Bool {
+            !(step_try(dlo, dhi, dzero(), hi > 0.0, rough, log, count, !whole, mode, c) is Some(StepTry::Wider))
+          }
+          let mut first = -1
+          for c in 0..<48 {
+            if ends(c) {
+              if first < 0 { first = c }
+            } else {
+              assert(first < 0, "\{lo} … \{hi} by \{count}, whole \{whole}, snap \{snap}: ends at \{first}, not at \{c}")
+            }
+          }
+          let found = first_step_try(ends)
+          assert(if first < 0 { found >= 48 } else { found == first }, "\{lo} … \{hi} by \{count}, whole \{whole}, snap \{snap}: \{first} in turn, \{found} found")
+        }
+      }
+    }
+  }
+}

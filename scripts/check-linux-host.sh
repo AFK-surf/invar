@@ -133,6 +133,8 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_before_quit_test" ] \
   && [ -x "$OUT_DIR/linux_rusage_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
+  && [ -x "$OUT_DIR/linux_gpu_retry_test" ] \
+  && [ -x "$OUT_DIR/linux_windows_layer_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
@@ -206,7 +208,12 @@ if [ "$REUSE_OK" -ne 1 ]; then
   EPOXY_ZLIB_LIBS="$(pkg-config --libs epoxy zlib)"
   # Link the real adopted backend into the renderer and GTK tests only. Prefer the Pion checkout.
   [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]
-  gpu="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$GPU_REV/packages/gpu/native"
+  gpu=""
+  if [ -n "$PIONC" ]; then
+    gpu="$("$PIONC" fetch --locked --offline --json 2>/dev/null | python3 -c '
+import json, sys
+print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gpu") + "/native")' 2>/dev/null || true)"
+  fi
   if [ ! -f "$gpu/pion_gpu_host.h" ]; then
     dep="$OUT_DIR/gpu-$GPU_REV"
     gpu="$dep/packages/gpu/native"
@@ -247,6 +254,14 @@ fi
     LP_NUM_THREADS="${INVAR_GLES_LP_NUM_THREADS:-${LP_NUM_THREADS:-1}}"
     "$OUT_DIR/gles_render_test")
   INVAR_TEST_GPU3D=1 "${GLES_RUN[@]}"
+  # A process that exits while programs are made ahead waits for the one the driver is making (Mesa's exit handlers take
+  # its compiler down, and a thread in it crashes), up to 300 ms, then ends without them: at 4 moments, and with a thread
+  # that ends soon or never.
+  if ! printf '%s\n' 5000 20000 35000 50000 quick stuck unsaid |
+    xargs -P "$GLES_SHARDS" -I{} env INVAR_TEST_AHEAD_EXIT={} "${GLES_RUN[@]}"; then
+    echo "ERROR: gles_render_test: a process that exited while programs were made ahead did not end well" >&2
+    exit 1
+  fi
   # (a count of parts the program cannot make refused before any is started)
   if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
     echo "ERROR: INVAR_GLES_TEST_SHARDS=$GLES_SHARDS: gles_render_test cannot run in that many parts" >&2
@@ -456,11 +471,11 @@ REQUIRED_SYMS=(
   # GIO launch context
   mb_linux_stream_tick
   mb_host_face_set_ligatures
+  mb_host_face_set_features
   mb_host_face_set_fallback
   mb_host_local_font_info
   mb_host_local_font_families
   mb_text_atlas_lost
-  mb_views_set_window_visible
   mb_linux_launch_context
   mb_host_frames_paced
   mb_host_display_hz
@@ -469,6 +484,7 @@ REQUIRED_SYMS=(
   mb_host_thread_run_delay_ms
   mb_host_present_sample
   mb_host_present_stages
+  mb_host_gl_sync_took
   mb_host_open_url
   mb_host_reveal_file
   mb_host_browser_login_open
@@ -810,6 +826,15 @@ linux_away_test() {
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_rusage_test"
+  echo "==> Linux windows sharing an offscreen layer, written while another's frame is held (linux_render.c RenderWin) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_windows_layer_test.c "$OUT_DIR/linux_windows_layer_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  run_t env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$OUT_DIR/linux_windows_layer_test"
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
@@ -826,6 +851,23 @@ linux_away_test() {
     run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_glyph_heal_test"
   else
     run_t "$OUT_DIR/linux_glyph_heal_test"
+  fi
+  echo "==> Linux a window's frame out of GPU memory: that window alone drawn again (linux_app.c linux_gpu_errors) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_gpu_retry_test.c "$OUT_DIR/linux_gpu_retry_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -Wl,--wrap=mb_render_take_gpu_error -Wl,--wrap=g_timeout_add \
+      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  if [ -n "${DISPLAY:-}" ]; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_gpu_retry_test"
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_gpu_retry_test"
+  else
+    run_t "$OUT_DIR/linux_gpu_retry_test"
   fi
   echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -844,7 +886,7 @@ linux_single_instance_test() {
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_single_instance_test.c "$OUT_DIR/linux_single_instance_test" \
-      -O2 -Wall -Wextra -Werror -Wno-unused-function \
+      -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
       -- $(pkg-config --libs gtk4) -lm -ldl
   fi
@@ -926,7 +968,7 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_updater_test.c "$OUT_DIR/linux_updater_test" \
-      -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+      -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
       $(pkg-config --cflags glib-2.0 gio-2.0 gobject-2.0 zlib) \
       -- $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
     cc_link "$CC" packages/host/tests/update_delta_test.c "$OUT_DIR/update_delta_test" \
@@ -946,7 +988,8 @@ pace_launch_test() {
     cc_link "$CC" packages/host/tests/gpu_tier_test.c "$OUT_DIR/gpu_tier_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/layer_op_queue_test.c "$OUT_DIR/layer_op_queue_test" \
-      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
+      -O2 -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+      -Ipackages/host/native -- -fsanitize=address,undefined
     cc_link "$CC" packages/host/tests/wake_slots_test.c "$OUT_DIR/wake_slots_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     if [ "$gpu3d_pre_apt_ok" -ne 1 ]; then

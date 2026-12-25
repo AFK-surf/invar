@@ -335,7 +335,7 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   self.rooming = was_room
   // (what is bound outside it, told meanwhile, worked out once all of it is laid out, in this same pass; what was
   // marked outside it marked then: `scroll_spill` before `laid_waits`, `room_spill` after it)
-  if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.scroll_spill.is_empty() || !self.room_spill.is_empty()) {
+  if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.moves_due.is_empty() || !self.scroll_spill.is_empty() || !self.room_spill.is_empty()) {
     self.marked()
   }
   // (what takes input changed by what it made, told once all of it is laid out, not in the middle of that layout)

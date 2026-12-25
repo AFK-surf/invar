@@ -102,6 +102,10 @@ static CTFontRef serif_font(double size, int weight) {
 static NSMutableArray<NSNumber *> *face_weights[MB_FACES];
 static NSMutableArray *face_descs[MB_FACES];  // CTFontDescriptorRef, as id
 static bool face_no_lig[MB_FACES];
+static bool face_feat_set[MB_FACES];
+static bool face_feat_frac[MB_FACES];
+static NSString *face_feat_spec[MB_FACES];
+static NSArray<NSDictionary *> *face_feats[MB_FACES];  // immutable parsed tag/value dicts
 // the face each face falls back to for a character it has none of, ahead of Han's and the system's
 // (mb_host_face_set_fallback), 0 none; under key_lock as the other faces' state
 static int face_fallback[MB_FACES];
@@ -239,6 +243,102 @@ static CTFontDescriptorRef fallback_desc(NSArray *descs, NSArray<NSNumber *> *ws
   return at ? at : (CTFontDescriptorRef)CFRetain(d);
 }
 
+static void upsert_ct_feature(NSMutableArray<NSDictionary *> *fs, NSString *tag, NSNumber *val) {
+  NSDictionary *entry = @{(__bridge id)kCTFontOpenTypeFeatureTag : tag, (__bridge id)kCTFontOpenTypeFeatureValue : val};
+  for (NSUInteger i = 0; i < fs.count; i++) {
+    NSString *have = fs[i][(__bridge id)kCTFontOpenTypeFeatureTag];
+    if ([have isEqualToString:tag]) {
+      fs[i] = entry;
+      return;
+    }
+  }
+  [fs addObject:entry];
+}
+
+static NSArray<NSDictionary *> *parse_ot_features_ns(NSString *spec) {
+  if (!spec || spec.length == 0) return @[];
+  NSMutableArray<NSDictionary *> *out = [NSMutableArray new];
+  for (NSString *part in [spec componentsSeparatedByString:@","]) {
+    NSRange eq = [part rangeOfString:@"="];
+    if (eq.location != 4 || eq.location + 1 >= part.length) continue;
+    NSString *tag = [part substringToIndex:4];
+    NSString *raw = [part substringFromIndex:eq.location + 1];
+    char *end = NULL;
+    long v = strtol(raw.UTF8String, &end, 10);
+    if (!end || *end != 0) continue;
+    upsert_ct_feature(out, tag, @((int)v));
+  }
+  return [out copy];
+}
+
+static bool ct_feats_has_frac(NSArray<NSDictionary *> *feats) {
+  for (NSDictionary *item in feats) {
+    if ([item[(__bridge id)kCTFontOpenTypeFeatureTag] isEqualToString:@"frac"]) {
+      return [item[(__bridge id)kCTFontOpenTypeFeatureValue] intValue] != 0;
+    }
+  }
+  return false;
+}
+
+static NSArray<NSDictionary *> *build_face_feature_settings(int face, bool no_lig, bool run_no_lig, bool feat_set,
+                                                            NSArray<NSDictionary *> *feats, bool tabular,
+                                                            bool proportional, bool fractions) {
+  // Priority (low -> high): host default (cv11/ss01 on slots 1/2 when undeclared) -> declared slot features ->
+  // explicit face_set_ligatures(false) -> run-level style flags (no_lig, tnum, pwid, frac).
+  NSMutableArray<NSDictionary *> *fs = [NSMutableArray new];
+  if (!feat_set) {
+    if (face == 1 || face == 2) {
+      upsert_ct_feature(fs, @"cv11", @1);
+      upsert_ct_feature(fs, @"ss01", @1);
+    }
+  } else if (feats) {
+    for (NSDictionary *item in feats) {
+      upsert_ct_feature(fs, item[(__bridge id)kCTFontOpenTypeFeatureTag], item[(__bridge id)kCTFontOpenTypeFeatureValue]);
+    }
+  }
+  if (no_lig) {
+    upsert_ct_feature(fs, @"calt", @0);
+    upsert_ct_feature(fs, @"liga", @0);
+    upsert_ct_feature(fs, @"clig", @0);
+  } else if (feat_set && run_no_lig) {
+    upsert_ct_feature(fs, @"liga", @0);
+    upsert_ct_feature(fs, @"clig", @0);
+  }
+  if (tabular) {
+    for (NSDictionary *item in tabular_figures()) {
+      NSString *tag = item[(__bridge id)kCTFontOpenTypeFeatureTag];
+      if (tag) upsert_ct_feature(fs, tag, item[(__bridge id)kCTFontOpenTypeFeatureValue]);
+      else [fs addObject:item];
+    }
+  }
+  if (proportional) {
+    bool has_kern = false;
+    for (NSDictionary *existing in fs) {
+      if ([existing[(__bridge id)kCTFontOpenTypeFeatureTag] isEqualToString:@"kern"]) {
+        has_kern = true;
+        break;
+      }
+    }
+    for (NSDictionary *item in proportional_widths()) {
+      NSString *tag = item[(__bridge id)kCTFontOpenTypeFeatureTag];
+      if (tag) {
+        if ([tag isEqualToString:@"kern"] && has_kern) continue;
+        upsert_ct_feature(fs, tag, item[(__bridge id)kCTFontOpenTypeFeatureValue]);
+      } else {
+        [fs addObject:item];
+      }
+    }
+  }
+  if (fractions) {
+    for (NSDictionary *item in diagonal_fractions()) {
+      NSString *tag = item[(__bridge id)kCTFontOpenTypeFeatureTag];
+      if (tag) upsert_ct_feature(fs, tag, item[(__bridge id)kCTFontOpenTypeFeatureValue]);
+      else [fs addObject:item];
+    }
+  }
+  return fs;
+}
+
 // Face `face` at this size and weight: its file for the nearest weight, a variable one at the weight itself; its digits
 // all one width where `tabular`, its marks narrow where `proportional`, its fractions diagonal where `fractions`; what
 // it lacks drawn first in the face it falls back to (`fb_descs`, `fb_ws`, `fb_no_lig`: mb_host_face_set_fallback's,
@@ -248,8 +348,9 @@ static CTFontDescriptorRef fallback_desc(NSArray *descs, NSArray<NSNumber *> *ws
 // (`descs`, `ws` and `no_lig`: face `face`'s, as face_descs, face_weights and face_no_lig say it, or a copy taken of
 // them under key_lock off the frames' thread: font_snap; `c`: the thread's tables the Han fallback is kept in, NULL for
 // none: ctx_han_fallback)
-static CTFontRef face_font_of(shape_ctx *c, int face, NSArray *descs, NSArray<NSNumber *> *ws, bool no_lig, double size,
-                              int weight, bool tabular, bool proportional, bool fractions, bool mono, bool cascade,
+static CTFontRef face_font_of(shape_ctx *c, int face, NSArray *descs, NSArray<NSNumber *> *ws, bool no_lig,
+                              bool run_no_lig, bool feat_set, NSArray<NSDictionary *> *feats, double size, int weight,
+                              bool tabular, bool proportional, bool fractions, bool mono, bool cascade,
                               NSArray *fb_descs, NSArray<NSNumber *> *fb_ws, bool fb_no_lig) {
   NSUInteger best = nearest_weight(ws, weight);
   CTFontDescriptorRef d = (__bridge CTFontDescriptorRef)descs[best];
@@ -258,22 +359,9 @@ static CTFontRef face_font_of(shape_ctx *c, int face, NSArray *descs, NSArray<NS
     // 'wght': the variable file at this weight
     at = CTFontDescriptorCreateCopyWithVariation(d, (__bridge CFNumberRef)@(0x77676874), (CGFloat)weight);
   }
-  // the app's words and what people wrote with the web's alternates (global.css.ts: font-feature-settings "cv11",
-  // "ss01": Inter's single-storey a, its open digits; a face without them is as it is)
   CTFontDescriptorRef feat = NULL;
-  NSMutableArray *fs = [NSMutableArray new];
-  if (face == 1 || face == 2) {
-    [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"cv11", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
-    [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"ss01", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
-  }
-  if (no_lig) {
-    [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"calt", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
-    [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"liga", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
-    [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"clig", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
-  }
-  if (tabular) [fs addObjectsFromArray:tabular_figures()];
-  if (proportional) [fs addObjectsFromArray:proportional_widths()];
-  if (fractions) [fs addObjectsFromArray:diagonal_fractions()];
+  NSArray<NSDictionary *> *fs =
+      build_face_feature_settings(face, no_lig, run_no_lig, feat_set, feats, tabular, proportional, fractions);
   NSMutableDictionary *extra = [NSMutableDictionary new];
   if (fs.count) extra[(__bridge id)kCTFontFeatureSettingsAttribute] = fs;
   if (cascade) {
@@ -313,9 +401,10 @@ typedef struct {
   int weight, style;
   uint64_t used;  // when last asked (font_tick, 64 bits: never wraps): the least recently used let go first
   CTFontRef font;
-  // what the font was made in, as the faces were then (font_snap): the face it is set in, its line flags (line_flags)
-  // and the face's generation (face_gen)
+  // what the font was made in, as the faces were then (font_snap): the face it is set in, its line flags (line_flags),
+  // whether its slot declares non-zero OpenType 'frac', and the face's generation (face_gen)
   int face, lflags, fg;
+  bool feat_frac;
   double metrics[6];
   uint8_t metrics_ready;  // 1: its own metrics measured (metrics[0..2, 5]); 2: Han's fallback's (metrics[3..4])
   // (its cap height, mb_host_font_cap_height, once asked)
@@ -397,8 +486,9 @@ static shape_ctx main_ctx = {.last_font_idx = -1, .last_bmp = -1};
 // (the frames' thread's) face_font_of in face `face` as it is now
 static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions,
                            bool mono, bool cascade) {
-  return face_font_of(&main_ctx, face, face_descs[face], face_weights[face], face_no_lig[face], size, weight, tabular,
-                      proportional, fractions, mono, cascade, nil, nil, false);
+  return face_font_of(&main_ctx, face, face_descs[face], face_weights[face], face_no_lig[face], false,
+                      face_feat_set[face], face_feats[face], size, weight, tabular, proportional, fractions, mono,
+                      cascade, nil, nil, false);
 }
 // fonts made on the frames' thread (make_font) since the start: a test's count of what was made again
 static int fonts_made;
@@ -695,8 +785,13 @@ void mb_host_face_clear(int32_t face) {
   if (face <= 0 || face >= MB_FACES) return;
   pthread_mutex_lock(&key_lock);
   face_no_lig[face] = false;
+  bool had_feats = face_feat_set[face];
+  face_feat_set[face] = false;
+  face_feat_frac[face] = false;
+  face_feat_spec[face] = nil;
+  face_feats[face] = nil;
   bool loaded = face_descs[face].count > 0;
-  bool had = loaded || face_fallback[face] != 0;
+  bool had = loaded || had_feats || face_fallback[face] != 0;
   face_fallback[face] = 0;
   if (loaded) {
     [face_descs[face] removeAllObjects];
@@ -713,6 +808,28 @@ void mb_host_face_set_ligatures(int32_t face, int32_t on) {
   if (face_no_lig[face] == no_lig) return;
   pthread_mutex_lock(&key_lock);
   face_no_lig[face] = no_lig;
+  uint32_t changed = face_changed_locked(face);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after(changed);
+}
+
+void mb_host_face_set_features(int32_t face, int32_t declared, moonbit_string_t spec) {
+  if (face <= 0 || face >= MB_FACES) return;
+  bool next_set = declared != 0;
+  NSString *next_spec = next_set ? mb_ns_from_string(spec) : nil;
+  NSArray<NSDictionary *> *next_feats = next_set ? parse_ot_features_ns(next_spec) : nil;
+  bool next_frac = next_set && ct_feats_has_frac(next_feats);
+  pthread_mutex_lock(&key_lock);
+  bool same = face_feat_set[face] == next_set &&
+              (!next_set || (face_feat_spec[face] == next_spec || [face_feat_spec[face] isEqualToString:next_spec]));
+  if (same) {
+    pthread_mutex_unlock(&key_lock);
+    return;
+  }
+  face_feat_set[face] = next_set;
+  face_feat_frac[face] = next_frac;
+  face_feat_spec[face] = next_spec;
+  face_feats[face] = next_feats;
   uint32_t changed = face_changed_locked(face);
   pthread_mutex_unlock(&key_lock);
   face_changed_after(changed);
@@ -829,10 +946,11 @@ moonbit_string_t mb_host_local_font_info(void) {
 // (`face`, `descs`, `ws`, `no_lig`: the face the style is set in and what it is, font_snap)
 // (`fb_descs`, `fb_ws`, `fb_no_lig`: the face it falls back to, font_snap; nil for none)
 static CTFontRef make_font_of(shape_ctx *c, double size, int weight, int style, int face, NSArray *descs,
-                              NSArray<NSNumber *> *ws, bool no_lig, NSArray *fb_descs, NSArray<NSNumber *> *fb_ws,
-                              bool fb_no_lig) {
-  CTFontRef base = face ? face_font_of(c, face, descs, ws, no_lig, size, weight, (style & 32) != 0, (style & 64) != 0,
-                                       (style & 128) != 0, (style & 2) != 0, true, fb_descs, fb_ws, fb_no_lig)
+                              NSArray<NSNumber *> *ws, bool no_lig, bool feat_set, NSArray<NSDictionary *> *feats,
+                              NSArray *fb_descs, NSArray<NSNumber *> *fb_ws, bool fb_no_lig) {
+  CTFontRef base = face ? face_font_of(c, face, descs, ws, no_lig, (style & 8) != 0, feat_set, feats, size, weight,
+                                       (style & 32) != 0, (style & 64) != 0, (style & 128) != 0, (style & 2) != 0,
+                                       true, fb_descs, fb_ws, fb_no_lig)
                         : NULL;
   if (!base && (style & 32) && !(style & (1 | 2 | 4 | 64 | 128))) {
     // the upright system face with its digits all one width, as the platform gives it (monospacedDigitSystemFont): the
@@ -878,13 +996,16 @@ static int unspaced(void);
 // where that one is given: `fb`, its files and weights in `fb_descs` and `fb_ws`, whether it takes no ligatures).
 typedef struct {
   int face, lflags, fg, fb;
-  bool no_lig, fb_no_lig;
+  bool no_lig, fb_no_lig, feat_set, feat_frac;
 } font_snap;
 static font_snap font_snap_of(int style, NSArray *__strong *descs, NSArray<NSNumber *> *__strong *ws,
-                              NSArray *__strong *fb_descs, NSArray<NSNumber *> *__strong *fb_ws, bool copy) {
+                              NSArray<NSDictionary *> *__strong *feats, NSArray *__strong *fb_descs,
+                              NSArray<NSNumber *> *__strong *fb_ws, bool copy) {
   font_snap fs;
   fs.face = face_id(style);
   fs.no_lig = fs.face > 0 && face_no_lig[fs.face];
+  fs.feat_set = fs.face > 0 && face_feat_set[fs.face];
+  fs.feat_frac = fs.feat_set && face_feat_frac[fs.face];
   fs.lflags = ((style & 8) || fs.no_lig ? 1 : 0) | (unspaced() ? 2 : 0);
   fs.fg = face_gen[fs.face];
   fs.fb = 0;
@@ -892,6 +1013,7 @@ static font_snap font_snap_of(int style, NSArray *__strong *descs, NSArray<NSNum
   if (fs.face > 0) {
     *descs = copy ? [face_descs[fs.face] copy] : face_descs[fs.face];
     *ws = copy ? [face_weights[fs.face] copy] : face_weights[fs.face];
+    *feats = fs.feat_set ? face_feats[fs.face] : nil;
     int fb = face_fallback[fs.face];
     if (fb > 0 && fb < MB_FACES && fb != fs.face && face_descs[fb].count) {
       fs.fb = fb;
@@ -907,8 +1029,10 @@ static font_snap font_snap_of(int style, NSArray *__strong *descs, NSArray<NSNum
 static CTFontRef make_font(double size, int weight, int style) {
   NSArray *descs = nil, *fb_descs = nil;
   NSArray<NSNumber *> *ws = nil, *fb_ws = nil;
-  font_snap fs = font_snap_of(style, &descs, &ws, &fb_descs, &fb_ws, false);
-  return make_font_of(&main_ctx, size, weight, style, fs.face, descs, ws, fs.no_lig, fb_descs, fb_ws, fs.fb_no_lig);
+  NSArray<NSDictionary *> *feats = nil;
+  font_snap fs = font_snap_of(style, &descs, &ws, &feats, &fb_descs, &fb_ws, false);
+  return make_font_of(&main_ctx, size, weight, style, fs.face, descs, ws, fs.no_lig, fs.feat_set, feats, fb_descs,
+                      fb_ws, fs.fb_no_lig);
 }
 
 static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int style) {
@@ -931,20 +1055,22 @@ static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int
   // its shape began in, the font made once the lock is let go)
   NSArray *descs = nil, *fb_descs = nil;
   NSArray<NSNumber *> *ws = nil, *fb_ws = nil;
+  NSArray<NSDictionary *> *feats = nil;
   font_snap fs;
   if (c->guard) {
     pthread_mutex_lock(&key_lock);
     bool held = guard_holds(c->guard);
-    if (held) fs = font_snap_of(style, &descs, &ws, &fb_descs, &fb_ws, true);
+    if (held) fs = font_snap_of(style, &descs, &ws, &feats, &fb_descs, &fb_ws, true);
     pthread_mutex_unlock(&key_lock);
     if (!held) {
       c->aborted = 1;
       return NULL;
     }
   } else {
-    fs = font_snap_of(style, &descs, &ws, &fb_descs, &fb_ws, false);
+    fs = font_snap_of(style, &descs, &ws, &feats, &fb_descs, &fb_ws, false);
   }
-  CTFontRef font = make_font_of(c, size, weight, style, fs.face, descs, ws, fs.no_lig, fb_descs, fb_ws, fs.fb_no_lig);
+  CTFontRef font = make_font_of(c, size, weight, style, fs.face, descs, ws, fs.no_lig, fs.feat_set, feats, fb_descs,
+                                fb_ws, fs.fb_no_lig);
   int at;
   if (c->n_fonts < FONT_CACHE_CAP) {
     if (c->n_fonts == c->cap_fonts) {
@@ -974,6 +1100,7 @@ static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int
   e->face = fs.face;
   e->lflags = fs.lflags;
   e->fg = fs.fg;
+  e->feat_frac = fs.feat_frac;
   if (c == &main_ctx) fonts_made++;
   c->last_font_idx = at;
   return e;
@@ -1757,10 +1884,11 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   font_entry *fe = ctx_font_entry_for(cx, size, weight, style);
   if (!fe) return -1;
   CTFontRef f = fe->font;
+  int frac_on = (style & 128) != 0 || fe->feat_frac;
   // (each font's probes made as it is first shaped in, never after some calls: a line comes out the same to the bit
   // whatever was shaped before it, on whichever thread, so a thread shaping off the frames' one, its tables new, gives
   // what the frames' thread does with its tables long kept)
-  if ((flags & SCAN_MONO_ASCII) && (style & 2) && !(style & 128)) {
+  if ((flags & SCAN_MONO_ASCII) && (style & 2) && !frac_on) {
     if (bk->mono_ascii_state == 0) probe_mono_ascii(bk, fe, style);
     if (bk->mono_ascii_state == 1) {
       int32_t limit = len < cap ? len : cap;
@@ -1788,8 +1916,8 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   // its nominal advance whatever is beside it (diagonal fractions, style & 128, join digits into one glyph)
   // (proven or refused as the font is first shaped in, whatever its words: mixed lines take its digits' carets from
   // the shaped glyphs once proven, tab_ok)
-  if ((style & 32) && !(style & (2 | 128)) && bk->tab_num_state == 0) probe_tab_num(bk, fe, style);
-  if ((flags & SCAN_TAB_NUM) && (style & 32) && !(style & (2 | 128))) {
+  if ((style & 32) && !(style & 2) && !frac_on && bk->tab_num_state == 0) probe_tab_num(bk, fe, style);
+  if ((flags & SCAN_TAB_NUM) && (style & 32) && !(style & 2) && !frac_on) {
     if (bk->tab_num_state == 1) {
       int32_t limit = len < cap ? len : cap;
       for (int32_t i = 0; i < limit; i++) {
@@ -1854,10 +1982,10 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   // A user-configured face with style & 2 may still be proportional.
   // Keep diagonal fractions (style & 128) off the ASCII nominal-advance path so fraction ligatures stay intact.
   int mono = (style & 2) != 0 && fe->face == 0;
-  const double *nom = (!has_no_room && !mono && !(style & 128)) ? bmp_ascii_nom(bk, f) : NULL;
+  const double *nom = (!has_no_room && !mono && !frac_on) ? bmp_ascii_nom(bk, f) : NULL;
   // TAB_NUM_CHARS in a font probe_tab_num proved: their shaped glyphs and advances are its, not the cmap's nominal ones
   // (the proportional digits' glyphs a tabular font does not draw)
-  int tab_ok = (style & 32) && bk->tab_num_state == 1;
+  int tab_ok = (style & 32) && !frac_on && bk->tab_num_state == 1;
   int any_rtl = 0;
   int any_nonpos = 0;
   int nonincreasing_run = 0;
@@ -1988,7 +2116,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   // Leading punctuation can start away from zero. A previous run can also end with
   // zero advance. Both rule out fast_caret, but neither changes an ASCII pair's
   // positions inside a one-to-one run.
-  int ascii_pairs = !has_no_room && !any_rtl && !nonincreasing_run && !(style & 128);
+  int ascii_pairs = !has_no_room && !any_rtl && !nonincreasing_run && !frac_on;
   // Ink boxes need exactly the same origin as the drawing. On these LTR lines the scratch
   // for RTL advances is free. Its lifetime extends to the next shape on this thread.
   if (origins && (fast_caret || ascii_pairs)) *origins = glyph_adv;

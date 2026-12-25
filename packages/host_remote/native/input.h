@@ -72,7 +72,7 @@ static int key_code(NSEvent *e) {
   return c >= 32 && c < 0xf700 ? 1000 + c : 0;
 }
 
-// Cmd+V as the windowed host's paste_now: the clipboard's words go in as typed (text kind 8, one
+// Cmd+V as the windowed host's paste_from: the clipboard's words go in as typed (text kind 8, one
 // step to undo). Files or a picture are left to the app's shortcut: 0, the key goes on as any other.
 static int paste(int id) {
   NSPasteboard *pb = NSPasteboard.generalPasteboard;

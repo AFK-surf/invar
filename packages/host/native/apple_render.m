@@ -198,6 +198,12 @@ void mb_render_use(int wid) {
   if (wid >= 0 && wid < MB_WINS) rw = &render_wins[wid];
 }
 
+// A layer's pixels changed: no window's next frame is the one it shows, whatever its numbers. Windows share the layers,
+// and the one that wrote need not be the only one showing it.
+static void shown_forget_all(void) {
+  for (int i = 0; i < MB_WINS; i++) render_wins[i].win_shown_ok = 0;
+}
+
 // Window `wid` drawn on transparent ground (its layer not opaque): drawn whole each frame.
 void mb_render_set_clear(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) {
@@ -409,11 +415,9 @@ typedef struct {
 } MBGpuRetryState;
 static os_unfair_lock gpu_retry_mu = OS_UNFAIR_LOCK_INIT;
 static MBGpuRetryState gpu_retry_state[MB_WINS];
-// Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
-// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning). Bumped before
-// the slot's reset under present_mu, so a handler that finds it unchanged under present_mu (gpu_record_frame) writes
-// before that reset, never after it.
-static atomic_uint win_forget_epoch[MB_WINS];
+// The windows asked a frame while the GPU is unhealthy as another's failure took their glass's state (glass_free_out_of_memory).
+static _Atomic uint32_t glass_lost_asked;
+_Static_assert(MB_WINS <= 32, "glass_lost_asked: a bit a window");
 
 // The host's receipts of frames presented (mb_render_present_receipt): said by the frame's completed handler (its
 // commands, the canvas's too, completed; a drawable had, the frame not degraded), told the main thread's hook
@@ -421,8 +425,8 @@ static atomic_uint win_forget_epoch[MB_WINS];
 // window the frame was made for is still the one in its slot (win_forget_epoch: as the frame was made, as the handler
 // runs, and again on the main queue).
 static mb_render_presented_fn presented_hook;
-// (a window's frame asked again after a failure, by the window: mb_host_gpu_failed asks the window in place's, which in
-// an embedding host is not the one that failed; mac_app.m's asks it of the window whose receipt waits)
+// (a window's frame asked again after a failure, of that window alone: what the others show is still right. A host with
+// one window sets none: mb_host_gpu_failed asks it)
 static void (*retry_hook)(int wid);
 
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { presented_hook = fn; }
@@ -1663,6 +1667,7 @@ void mb_render_forget(int wid) {
   // (before the reset of `*w` under present_mu and the retry's cancel under gpu_retry_mu: gpu_record_frame and
   // gpu_schedule_retry_for look at it under those locks)
   atomic_fetch_add(&win_forget_epoch[wid], 1);
+  atomic_fetch_and(&glass_lost_asked, ~(1u << wid));
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
   gpu_retry_state[wid].gen++;
@@ -1877,6 +1882,7 @@ void mb_render_trim_window(void) {
 // keeps the last valid full-size App Switcher snapshot.
 void mb_render_background(void) {
   if (atomic_exchange(&render_bg, 1)) return;
+  mb_gpu3d_exec_jobs_hold(&gpu3d_exec);
   // (what comes after the app is back is a continuity of its own: nothing chained across, present_settle.h; what the
   // screen said of the frames before it counted, those in flight let go of uncounted: ps_wind_down below)
   for (int i = 0; i < MB_WINS; i++) render_wins[i].ps_gen++;
@@ -1944,6 +1950,7 @@ static void gpu_mark_unhealthy(void) {
     uint64_t exp_us = atomic_load_explicit(&gpu_unhealthy_until_us, memory_order_relaxed);
     if (exp_us > 0 && cur_us >= exp_us) {
       atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+      atomic_store(&glass_lost_asked, 0);
       mb_host_gpu_failed();
     }
   });
@@ -1958,9 +1965,11 @@ int mb_render_gpu_unhealthy(void) {
 
 void mb_render_foreground(void) {
   if (!atomic_exchange(&render_bg, 0)) return;
+  mb_gpu3d_exec_jobs_resume(&gpu3d_exec);
   present_drain();
   glass_forget();
   atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
+  atomic_store(&glass_lost_asked, 0);
   atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed);
   for (int i = 0; i < MB_WINS; i++) {
     atomic_store(&render_wins[i].gpu_fail_streak, 0);
@@ -2019,8 +2028,8 @@ static void gpu_schedule_retry_for(MBRenderWin *win, uint64_t delay_ms, uint64_t
       gpu_schedule_retry_for(win, rem_ms, b_us, fep);
       return;
     }
-    mb_host_gpu_failed();
     if (retry_hook) retry_hook((int)wid);
+    else mb_host_gpu_failed();
   });
 }
 
@@ -2092,12 +2101,41 @@ static atomic_int present_busy;
 static atomic_int present_resource_failed;
 enum { DROP_BUSY = 0, DROP_RESOURCE = 1 };
 
+// glass_free, a frame of window `failed` out of memory. Another window whose glass was easing out loses its state part
+// way, and nothing else would ask the frame that ends it: its next frame is drawn whole, never let go of as the one
+// shown, and is asked for once while the GPU stays unhealthy (gpu_mark_unhealthy, moved on by each failure), so windows
+// out of memory over and over never keep asking frames of each other. What eases and is lost again meanwhile is drawn
+// as that ends, with every window's frame.
+static void glass_free_out_of_memory(const MBRenderWin *failed) {
+  unsigned fep[MB_WINS];
+  uint32_t easing = 0;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++) {
+    fep[i] = atomic_load(&win_forget_epoch[i]);
+    if (&render_wins[i] != failed && atomic_load(&render_wins[i].ad_settling)) easing |= 1u << i;
+  }
+  os_unfair_lock_unlock(&present_mu);
+  glass_free();
+  for (int i = 0; easing >> i; i++) {
+    if (!(easing >> i & 1u)) continue;
+    os_unfair_lock_lock(&present_mu);
+    int alive = atomic_load(&win_forget_epoch[i]) == fep[i];
+    if (alive) {
+      render_wins[i].cv_ok = 0;
+      atomic_store(&render_wins[i].missed, 1);
+    }
+    os_unfair_lock_unlock(&present_mu);
+    if (alive && !(atomic_fetch_or(&glass_lost_asked, 1u << i) >> i & 1u))
+      gpu_schedule_retry_for(&render_wins[i], gpu_backoff_delay_ms(1), 0, fep[i]);
+  }
+}
+
 // Unified dropped-frame exit: invalidates the retained canvas so any dirty rects from the dropped frame cannot be lost
 // on subsequent partial redraws, optionally frees transient caches on OOM, returns the held `inflight` permit when
 // `release_permit` is set, and schedules a host redraw so even an idle app recovers automatically.
 static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   if (oom) {
-    glass_free();
+    glass_free_out_of_memory(w);
     glass_idle_frames = 0;
     read_tex = nil;
   }
@@ -3684,7 +3722,7 @@ BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
   [cb commit];
   slots_invalidate_layer(layer);
-  if (rw) shown_ok = 0;
+  shown_forget_all();
   return YES;
 }
 #endif
@@ -3737,7 +3775,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     at_gamut_p3 = saved_gamut_p3;
     at_texs = saved_texs;
     slots_invalidate_layer(layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -3947,7 +3985,7 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
     [cb commit];
     slots_invalidate_layer(layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -3976,7 +4014,7 @@ void mb_host_layer_destroy(int32_t layer_id) {
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   tex_set(&layer_texs, layer_id, nil);
   slots_invalidate_layer(layer_id);
-  if (rw) shown_ok = 0;
+  shown_forget_all();
 }
 
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len) {
@@ -4156,7 +4194,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -4269,7 +4307,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -4386,11 +4424,32 @@ static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture 
   return apple_gpu3d_fill_host_tex(t, out);
 }
 
+// From any thread: a frame of every window (the app's: mac_app.m, ios_app.m).
+__attribute__((weak)) void mb_host_wake_now(void) {}
+
+// As many pipeline jobs at once as there are cores: each waits on the system's compiler, and one apiece on a global
+// queue would take the threads other work of the app waits for.
+static int apple_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
+  static NSOperationQueue *jobs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    jobs = [NSOperationQueue new];
+    jobs.name = @"invar.gpu3d.pipelines";
+    jobs.qualityOfService = NSQualityOfServiceUserInitiated;
+    jobs.maxConcurrentOperationCount = MAX(2, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount);
+  });
+  [jobs addOperationWithBlock:^{ fn(arg); }];
+  return 1;
+}
+
+static void apple_gpu3d_say(const char *line) { NSLog(@"%s", line); }
+
 static int apple_gpu3d_ensure_ready(void) {
   if (!gpu3d_api) return 0;
   if (prepared) dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev) return 0;
   if (gpu3d_exec.dev > 0) return 1;
+  gpu3d_exec.ways = (mb_gpu3d_ways){apple_gpu3d_spawn, mb_host_wake_now, apple_gpu3d_say};
   return mb_gpu3d_exec_init(&gpu3d_exec, gpu3d_api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
                             MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX);
 }
@@ -4549,26 +4608,49 @@ int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const 
   return mb_gpu3d_exec_pipelines_create_batch(&gpu3d_exec, ids, count, descs_frame, frame_len);
 }
 
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipeline_start(&gpu3d_exec, id, desc, len);
+}
+
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipelines_start(&gpu3d_exec, ids, count, descs_frame, frame_len);
+}
+
+int32_t mb_host_gpu3d_pipeline_status(int32_t id) { return mb_gpu3d_exec_pipeline_status(&gpu3d_exec, id); }
+
 void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_pipeline_destroy(&gpu3d_exec, id);
 }
 
+// of the last pass: no error for one that only waits for its pipelines
+static int32_t gpu3d_last_err;
+
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
+  gpu3d_last_err = MB_GPU3D_ERR_INVALID;
   if (target_layer_id <= 0 || target_layer_id >= (MB_LAYER_DEPTH_TEX - MB_LAYER_TEX) ||
       phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0)
     return 0;
   if (!apple_gpu3d_ensure_ready() || !queue) return 0;
   int32_t ok = 0;
   @autoreleasepool {
-    present_drain();
     int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0;
     int has_depth = (target_flags & MB_GPU3D_TARGET_DEPTH) != 0;
     int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
     BOOL mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (phys_w > 1 || phys_h > 1);
     MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
+    int waits = mb_gpu3d_exec_pass_waits(&gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
+                                         MB_LAYER_TEX + target_layer_id, apple_gpu3d_lookup_tex, NULL);
+    if (waits) {
+      if (waits > 0) gpu3d_last_err = MB_GPU3D_ERR_NONE;
+      return 0;
+    }
+    present_drain();
 
     id<MTLTexture> prev_dst = layer_tex_of(target_layer_id);
     id<MTLTexture> dst = prev_dst;
@@ -4615,14 +4697,22 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       gpu3d_last_gpu_ms = (ge > gs && gs > 0.0) ? (ge - gs) * 1000.0 : 0.0;
     }
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
+  gpu3d_last_err = MB_GPU3D_ERR_NONE;
   return ok;
 }
 
 void mb_host_gpu3d_reset(void) {
   present_drain();
   mb_gpu3d_exec_reset(&gpu3d_exec);
+}
+
+int32_t mb_host_gpu3d_last_error(void) { return gpu3d_last_err; }
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
+  (void)out_pairs;
+  (void)max_pairs;
+  return 0;
 }
 
 uint64_t mb_host_gpu3d_rt_mem_bytes(void) {

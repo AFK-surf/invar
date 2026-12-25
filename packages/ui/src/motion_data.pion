@@ -386,9 +386,11 @@ pub fn Ctx::loop_at(self : Ctx, length : Double, ends : Array[Double], loc~ : St
 
 ///|
 /// Whether something said to move is not at rest at this frame's end (the next frame is owed to it); what is, is
-/// forgotten.
-fn Ctx::motion_owed(self : Ctx) -> Bool {
+/// forgotten. `glides` false: the glides of the window's tree's columns, none of them seen (glides_unseen), kept but owed
+/// nothing.
+fn Ctx::motion_owed(self : Ctx, glides~ : Bool = true) -> Bool {
   let mut left = 0
+  let mut unowed = 0
   self.motion_unstarted = false
   let movers = self.movers
   for i in 0..<movers.length() {
@@ -397,13 +399,14 @@ fn Ctx::motion_owed(self : Ctx) -> Bool {
     if r > self.clock {
       if left != i { movers[left] = e }
       left += 1
+      if !glides && tree_glide_told(e.who) { unowed += 1 }
       if r == Double::from_bits(0x7ff0000000000000L) {
         self.motion_unstarted = true
       }
     }
   }
   movers.truncate(left)
-  left > 0
+  left > unowed
 }
 
 // ── a spring, solved ─────────────────────────────────────────────────────────

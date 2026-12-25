@@ -442,7 +442,7 @@ pub fn View::list_uniform(
       let rg = rg_now()
       let hh = head_h.get()
       let fh = foot_h.get()
-      apply(list_uniform_want(n, rh, rg, hh, fh, s.drawn(tree), vh_now(), over))
+      apply(list_uniform_want(n, rh, rg, hh, fh, s.drawn_own(tree), vh_now(), over))
     })
   }
   s.whole = Some((whole_now, fn() { 0.0 }))
@@ -492,7 +492,7 @@ pub fn View::list_uniform(
     let rg = rg_now()
     let hh = head_h.get()
     let fh = foot_h.get()
-    list_uniform_want(n, rh, rg, hh, fh, s.drawn(tree), vh_now(), over)
+    list_uniform_want(n, rh, rg, hh, fh, s.drawn_own(tree), vh_now(), over)
   }, fn(w) { apply(w) })
   self.owns(fn() {
     for r in spare {

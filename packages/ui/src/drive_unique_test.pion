@@ -1,0 +1,385 @@
+import "signals"
+import "view"
+
+// `tap_unique TEXT`: taps the one place TEXT is in, and fails the run where it is in more, saying where each is; `tap`
+// goes on taking the lowest, and says which of them it took.
+
+fn du_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("drive_unique_test: " + msg)
+  }
+}
+
+fn du_button(root : view::View, name : String, y : Double, clicks : signals::Ref[Int]) -> Unit {
+  root.box(fn(b) {
+    b.over(true).offset((40.0, y)).width(120.0).height(40.0).on_press(fn() { clicks.v = clicks.v + 1 })
+    b.words(name, look=view::words_plain)
+  })
+  |> ignore
+}
+
+/// Two buttons called Viewer (20..60 and 100..140 down the window) and one called Other.
+fn du_window(first : signals::Ref[Int], second : signals::Ref[Int], other : signals::Ref[Int]) -> Tester {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=240.0)
+  set_view_app(fn(root) {
+    root.width(400.0).height(240.0)
+    // (the lower one made first: the places are said from the top whatever order they are found in)
+    du_button(root, "Viewer", 100.0, second)
+    du_button(root, "Viewer", 20.0, first)
+    du_button(root, "Other", 180.0, other)
+  })
+  t.draw()
+  t
+}
+
+/// The places as a step's log says them.
+fn du_said(at : (Double, Double)) -> String {
+  "\{at.0.to_int()},\{at.1.to_int()}"
+}
+
+fn du_two(t : Tester) -> (String, String) {
+  let at = t.reachable("Viewer")
+  du_assert(at.length() == 2, "Viewer must be in two places, got \{at.length()}")
+  let (a, b) = if at[0].1 < at[1].1 { (at[0], at[1]) } else { (at[1], at[0]) }
+  du_assert(a.1 < 60.0 && b.1 >= 100.0, "one in each button, got \{du_said(a)} and \{du_said(b)}")
+  (du_said(a), du_said(b))
+}
+
+fn du_line(log : Array[String], start : String) -> String {
+  for l in log {
+    if l.starts_with(start) {
+      return l
+    }
+  }
+  ""
+}
+
+test "drive_unique 01: tap_unique on words in two places fails at once, says both and presses neither" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let (a, b) = du_two(t)
+  let log = t.drive("tap_unique Viewer", max=5)
+  du_assert(log.contains("EXIT 1") && !log.contains("DRIVE PASS"), "must fail within its first frames, log=" + log.join("; "))
+  let why = du_line(log, "DRIVE FAIL line 1: tap_unique Viewer: ")
+  du_assert(why.contains("in 2 places, not one: \{a} \{b} "), "must say both places from the top, log=" + log.join("; "))
+  du_assert(first.v == 0 && second.v == 0 && other.v == 0, "must press nothing, got \{first.v} \{second.v} \{other.v}")
+  t.dispose()
+}
+
+test "drive_unique 02: tapxy on the second of two called the same presses the second alone" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let log = t.drive("tapxy 60 120")
+  du_assert(log.contains("DRIVE PASS"), "must pass, log=" + log.join("; "))
+  du_assert(first.v == 0 && second.v == 1 && other.v == 0, "the second alone, got \{first.v} \{second.v} \{other.v}")
+  t.dispose()
+}
+
+test "drive_unique 03: tap_unique on words in one place taps it" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let log = t.drive("tap_unique Other")
+  du_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "must pass, log=" + log.join("; "))
+  du_assert(first.v == 0 && second.v == 0 && other.v == 1, "Other alone, got \{first.v} \{second.v} \{other.v}")
+  du_assert(du_line(log, "DRIVE note") == "", "nothing to note of one place, log=" + log.join("; "))
+  t.dispose()
+}
+
+test "drive_unique 04: tap_unique on words nowhere waits, then fails as tap does" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let log = t.drive("timeout 100\ntap_unique Nowhere")
+  du_assert(log.contains("DRIVE FAIL line 2: tap_unique Nowhere: not on screen after 100 ms"), "tap's words, log=" + log.join("; "))
+  t.dispose()
+}
+
+test "drive_unique 05: tap still takes the lowest and tap1 the highest, each noting the places and which it took" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let (a, b) = du_two(t)
+  let low = t.drive("tap Viewer")
+  du_assert(low.contains("DRIVE PASS") && first.v == 0 && second.v == 1, "tap: the lowest, got \{first.v} \{second.v}")
+  du_assert(low.contains("DRIVE note: tap Viewer in 2 places: \{a} \{b}; took \{b} (tap_unique fails instead)"), "tap's note, log=" + low.join("; "))
+  du_assert(low.contains("DRIVE tap Viewer at \{b}"), "tap's own line as it was, log=" + low.join("; "))
+  let high = t.drive("tap1 Viewer")
+  du_assert(high.contains("DRIVE PASS") && first.v == 1 && second.v == 1, "tap1: the highest, got \{first.v} \{second.v}")
+  du_assert(high.contains("DRIVE note: tap1 Viewer in 2 places: \{a} \{b}; took \{a}"), "tap1's note, log=" + high.join("; "))
+  t.dispose()
+}
+
+test "drive_unique 06: the other steps on words note the places too" {
+  let (first, second, other) = (signals::ref_new(0), signals::ref_new(0), signals::ref_new(0))
+  let t = du_window(first, second, other)
+  let (a, b) = du_two(t)
+  for step in ["hold 50", "holdon 50 0 0 50", "dragon 0 0 50", "hover", "rightclick", "wheelat 10", "wheelxat 10"] {
+    let cmd = step.split(" ")[0]
+    let log = t.drive(step + " Viewer")
+    du_assert(log.contains("DRIVE PASS"), "\{step} must pass, log=" + log.join("; "))
+    du_assert(log.contains("DRIVE note: \{cmd} Viewer in 2 places: \{a} \{b}; took \{b}"), "\{step} must note them, log=" + log.join("; "))
+  }
+  t.dispose()
+}
+
+test "drive_unique 07: a button called what an icon in it is called is one place; a button of its own in it is another" {
+  for own in [false, true] {
+    let (outer, inner) = (signals::ref_new(0), signals::ref_new(0))
+    let t = Tester::new(fn(_c) { }, w=400.0, h=240.0)
+    set_view_app(fn(root) {
+      root.width(400.0).height(240.0)
+      root.box(fn(b) {
+        b.width(200.0).height(80.0).says(Some(view::said(view::Role::Button, label="Save")))
+        b.on_press(fn() { outer.v = outer.v + 1 })
+        b.box(fn(i) {
+          i.width(24.0).height(24.0).says(Some(view::said(view::Role::Button, label="Save")))
+          if own {
+            i.on_press(fn() { inner.v = inner.v + 1 })
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    t.draw()
+    du_assert(t.reachable("Save").length() == 2, "found by both labels, got \{t.reachable("Save").length()}")
+    let log = t.drive("tap_unique Save", max=5)
+    if own {
+      du_assert(log.contains("EXIT 1") && outer.v == 0 && inner.v == 0, "two things to press must fail, log=" + log.join("; "))
+    } else {
+      du_assert(log.contains("DRIVE PASS") && outer.v == 1, "one thing to press must pass, log=" + log.join("; "))
+    }
+    t.dispose()
+  }
+}
+
+/// A press target `y` down the window, 160x40, holding what `holds` makes.
+fn du_target(root : view::View, y : Double, clicks : signals::Ref[Int], holds : (view::View) -> Unit) -> Unit {
+  root.box(fn(b) {
+    b.over(true).offset((40.0, y)).width(160.0).height(40.0).on_press(fn() { clicks.v = clicks.v + 1 })
+    holds(b)
+  })
+  |> ignore
+}
+
+fn du_tree(build : (view::View) -> Unit) -> Tester {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=240.0)
+  set_view_app(fn(root) {
+    root.width(400.0).height(240.0)
+    build(root)
+  })
+  t.draw()
+  t
+}
+
+test "drive_unique 08: a button called what the words of a button in it are is another; tap goes where it did and says so" {
+  let (outer, inner) = (signals::ref_new(0), signals::ref_new(0))
+  let build = fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(200.0).height(80.0).says(Some(view::said(view::Role::Button, label="Save")))
+      b.on_press(fn() { outer.v = outer.v + 1 })
+      b.box(fn(i) {
+        i.width(40.0).height(24.0).on_press(fn() { inner.v = inner.v + 1 })
+        i.words("Save", look=view::words_plain)
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  let t = du_tree(build)
+  let log = t.drive("tap_unique Save", max=5)
+  du_assert(log.contains("EXIT 1") && outer.v == 0 && inner.v == 0, "two things to press must fail, pressing neither, log=" + log.join("; "))
+  t.dispose()
+  let t = du_tree(build)
+  let log = t.drive("tap Save")
+  du_assert(log.contains("DRIVE PASS") && outer.v == 0 && inner.v == 1, "tap: the words, as ever, got \{outer.v} \{inner.v}")
+  du_assert(du_line(log, "DRIVE note: tap Save in 2 places: ") != "", "and says there are two, log=" + log.join("; "))
+  t.dispose()
+}
+
+test "drive_unique 09: two words in one button are one thing; words that press nothing are each their own" {
+  for cmd in ["tap_unique", "tap"] {
+    let clicks = signals::ref_new(0)
+    let t = du_tree(fn(root) {
+      du_target(root, 20.0, clicks, fn(b) {
+        b.box(fn(w) { w.words("Save draft", look=view::words_plain) }) |> ignore
+        b.box(fn(w) { w.words("Save copy", look=view::words_plain) }) |> ignore
+      })
+    })
+    du_assert(t.reachable("Save").length() == 2, "both words found")
+    let log = t.drive(cmd + " Save")
+    du_assert(log.contains("DRIVE PASS") && clicks.v == 1 && du_line(log, "DRIVE note") == "", "\{cmd}: one press, no note, got \{clicks.v}, log=" + log.join("; "))
+    t.dispose()
+  }
+  // (on nothing, and on what a finger drags by any point of it: a sheet)
+  for dragged in [false, true] {
+    let t = du_tree(fn(root) {
+      if dragged {
+        root.on_drag(fn(_d) { () })
+      }
+      root.box(fn(w) { w.words("Save draft", look=view::words_plain) }) |> ignore
+      root.box(fn(w) { w.words("Save copy", look=view::words_plain) }) |> ignore
+    })
+    let log = t.drive("tap_unique Save", max=5)
+    du_assert(du_line(log, "DRIVE FAIL line 1: tap_unique Save: in 2 places") != "", "dragged=\{dragged}: two words, log=" + log.join("; "))
+    t.dispose()
+  }
+}
+
+test "drive_unique 10: the place tap took is among those it says, whichever of a button's own it is" {
+  let (above, outer) = (signals::ref_new(0), signals::ref_new(0))
+  let t = du_tree(fn(root) {
+    du_target(root, 0.0, above, fn(b) { b.words("Save", look=view::words_plain) })
+    root.box(fn(b) {
+      b.over(true).offset((0.0, 100.0)).width(200.0).height(80.0).says(Some(view::said(view::Role::Button, label="Save")))
+      b.on_press(fn() { outer.v = outer.v + 1 })
+      b.box(fn(i) { i.width(24.0).height(24.0).says(Some(view::said(view::Role::Image, label="Save"))) }) |> ignore
+    })
+    |> ignore
+  })
+  let log = t.drive("tap Save")
+  let note = du_line(log, "DRIVE note: tap Save in 2 places: ")
+  du_assert(outer.v == 1 && above.v == 0, "the lowest, got \{above.v} \{outer.v}")
+  du_assert(note.contains(" 100,140; took 100,140 "), "its middle said and taken, log=" + log.join("; "))
+  t.dispose()
+}
+
+/// A second Save no finger reaches, by `how`, beside one that is there (`there`).
+fn du_unreached(how : String, there : Bool, clicks : signals::Ref[Int], away : signals::Ref[Int]) -> Tester {
+  let gone = signals::signal(false)
+  let save = fn(b : view::View) { b.words("Save", look=view::words_plain) |> ignore }
+  let t = du_tree(fn(root) {
+    if there {
+      du_target(root, 0.0, clicks, save)
+    }
+    match how {
+      // (under a panel that takes the press)
+      "covered" => {
+        du_target(root, 100.0, away, save)
+        root.box(fn(p) { p.over(true).offset((0.0, 90.0)).width(400.0).height(80.0).on_press(fn() { () }) }) |> ignore
+      }
+      // (scrolled past, in a row that takes the press wherever it is pressed)
+      "clipped" =>
+      du_target(root, 100.0, away, fn(b) {
+        b.box(fn(cut) {
+          cut.width(160.0).height(10.0).clips(true)
+          cut.box(fn(w) {
+            w.over(true).offset((0.0, 16.0)).width(60.0).height(20.0)
+            save(w)
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      "outside" => du_target(root, 300.0, away, save)
+      "hidden" =>
+      root.box(fn(b) {
+        b.laid_nowhere(true).on_press(fn() { away.v = away.v + 1 })
+        save(b)
+      })
+      |> ignore
+      _ =>
+      root.show(fn() { !gone.get() }, fn(b) {
+        b.over(true).offset((40.0, 100.0)).width(160.0).height(40.0).on_press(fn() { away.v = away.v + 1 })
+        save(b)
+      }, leave=2000.0)
+      |> ignore
+    }
+  })
+  if how == "leaving" {
+    view::transition(fn() { gone.set(true) })
+    t.frame(ms=16.0)
+  }
+  t
+}
+
+test "drive_unique 11: what no finger reaches is not counted; nothing else there, the run says why" {
+  let whys = [
+    ("covered", "on screen but under something else to press"),
+    ("clipped", "out of sight after 100 ms: at "),
+    ("outside", "not on screen after 100 ms: at "),
+    ("hidden", "not on screen after 100 ms"),
+    ("leaving", "not on screen after 100 ms: at "),
+  ]
+  for w in whys {
+    let (how, why) = w
+    let (clicks, away) = (signals::ref_new(0), signals::ref_new(0))
+    let t = du_unreached(how, true, clicks, away)
+    let log = t.drive("tap_unique Save", max=20)
+    du_assert(log.contains("DRIVE PASS") && clicks.v == 1 && away.v == 0, "\{how}: the one there alone, got \{clicks.v} \{away.v}, log=" + log.join("; "))
+    t.dispose()
+    let t = du_unreached(how, false, clicks, away)
+    let log = t.drive("timeout 100\ntap_unique Save", max=40)
+    let fail = du_line(log, "DRIVE FAIL line 2: tap_unique Save: ")
+    du_assert(fail.contains(why), "\{how}: must say why, log=" + log.join("; "))
+    let more = match how {
+      "clipped" => "cut off by what clips it"
+      "outside" => "outside the window"
+      "leaving" => "on its way out"
+      _ => ""
+    }
+    du_assert(fail.contains(more) && away.v == 0, "\{how}: \{more}, pressing nothing, log=" + log.join("; "))
+    t.dispose()
+  }
+}
+
+test "drive_unique 12: words faded out in a button are still its words" {
+  let clicks = signals::ref_new(0)
+  let t = du_tree(fn(root) {
+    du_target(root, 20.0, clicks, fn(b) { b.box(fn(w) { w.alpha(0.0).words("Save", look=view::words_plain) }) |> ignore })
+  })
+  let log = t.drive("tap_unique Save")
+  du_assert(log.contains("DRIVE PASS") && clicks.v == 1, "faded, not gone, got \{clicks.v}, log=" + log.join("; "))
+  t.dispose()
+}
+
+test "drive_unique 13: tap keeps to words cut off where it did, and says tap_unique goes to the ones in sight" {
+  let (clicks, away) = (signals::ref_new(0), signals::ref_new(0))
+  let t = du_unreached("clipped", true, clicks, away)
+  let low = t.drive("tap Save", max=20)
+  du_assert(low.contains("DRIVE PASS") && clicks.v == 0 && away.v == 1, "tap: the lowest, as ever, got \{clicks.v} \{away.v}")
+  let note = du_line(low, "DRIVE note: tap Save in 2 places: ")
+  du_assert(note.contains(", cut off there (tap_unique goes elsewhere: ") && !note.contains("fails"), "what tap_unique does, log=" + low.join("; "))
+  let one = t.drive("tap_unique Save", max=20)
+  du_assert(one.contains("DRIVE PASS") && clicks.v == 1 && away.v == 1, "tap_unique: the one in sight, got \{clicks.v} \{away.v}")
+  let at = du_line(one, "DRIVE tap_unique Save at ")
+  du_assert(note.ends_with("(tap_unique goes elsewhere: " + at.slice("DRIVE tap_unique Save at ".length(), at.length()) + ")"), "where it said, note=\{note} at=\{at}")
+  t.dispose()
+}
+
+test "drive_unique 14: a step whose numbers are written wrong fails its line at once, saying how it is written" {
+  let wrong = [
+    ("holdon 50 0 0 50 @10", "@10 is no place: write @X,Y"),
+    ("holdon 50 0 0 50 @10,b", "@10,b is no place: write @X,Y"),
+    ("latency scroll @10", "@10 is no place: write @X,Y"),
+    ("latency scroll @10,20,30", "@10,20,30 is no place: write @X,Y"),
+    ("tapxy 10", "tapxy X Y: too few numbers"),
+    ("tapxy 10,20", "tapxy X Y: \"10,20\" is no number"),
+    ("tapxy - 20", "tapxy X Y: \"-\" is no number"),
+    ("move 10 y", "move X Y: \"y\" is no number"),
+    ("drag 10 20 30", "drag X Y DX DY [MS]: too few numbers"),
+    ("drag 10 20 30 4.0.1", "drag X Y DX DY [MS]: \"4.0.1\" is no number"),
+    ("drag 10 20 30 40 fast", "drag X Y DX DY [MS]: \"fast\" is no number"),
+    ("dragon 10 down 300 Save", "dragon DX DY MS TEXT: \"down\" is no number"),
+    ("holdon 50 0 up 50 Save", "holdon MS DX DY MOVE TEXT: \"up\" is no number"),
+    ("swipe left", "swipe DX [MS]: \"left\" is no number"),
+    ("backswipe right", "backswipe DX [MS] [right] [off]: \"right\" is no number"),
+    ("trackpad 10 y", "trackpad begin | DX DY | end: \"y\" is no number"),
+    ("resize 400", "resize W H: too few numbers"),
+    ("drop 10,20 /a.png", "drop X Y PATH|PATH…: \"10,20\" is no number"),
+  ]
+  for w in wrong {
+    let (step, why) = w
+    let t = du_tree(fn(_root) { () })
+    let log = t.drive("timeout 100\n" + step, max=5)
+    du_assert(log.contains("DRIVE FAIL line 2: \{step}: \{why}") && log.contains("EXIT 1"), "\{step}: must fail at once, log=" + log.join("; "))
+    t.dispose()
+  }
+  // (as they were: negative from the far side, a fraction)
+  let clicks = signals::ref_new(0)
+  let t = du_tree(fn(root) { du_target(root, 100.0, clicks, fn(_b) { () }) })
+  for step in ["tapxy 60.5 120", "tapxy -300 -120", "holdon 20 0 0 20 @60, 120"] {
+    let log = t.drive(step)
+    du_assert(log.contains("DRIVE PASS"), "\{step} must pass, log=" + log.join("; "))
+  }
+  du_assert(clicks.v >= 2, "both taps land, got \{clicks.v}")
+  t.dispose()
+}

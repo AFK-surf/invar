@@ -7,6 +7,8 @@
  */
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2801,6 +2803,641 @@ static void test_texture_and_backend_name(void) {
   printf("gpu3d_exec_test: texture_and_backend_name OK\n");
 }
 
+// ---- Pipelines compiled by a worker (`mb_gpu3d_exec_pipelines_start`) ----
+//
+// The bridge's jobs are played by a table that holds each one to its rules: run at most once, ended exactly once (by
+// `finish`, only after its run, or by `drop`), never touched after. `spawn` keeps the work for the test to run at the
+// moment it wants, or gives it to a thread.
+
+enum { JT_MAX = 65536, JT_NEW = 1, JT_RUNNING, JT_RAN, JT_ENDED };
+typedef struct {
+  int state;
+  int count;
+  int fail;
+} jt_job;
+static jt_job jt_jobs[JT_MAX];
+static pthread_mutex_t jt_mu = PTHREAD_MUTEX_INITIALIZER;
+static int jt_asks, jt_cap, jt_live, jt_now, jt_refuse_once;
+static int jt_n, jt_refuse, jt_fail, jt_finishes, jt_drops, jt_threads, jt_refuse_spawn;
+static int jt_wakes, jt_working;  // atomics
+static char jt_said[1200];
+static int jt_says;
+static void (*jt_during)(void);
+static struct {
+  void (*fn)(void *);
+  void *arg;
+} jt_kept[JT_MAX];
+static int jt_kept_n, jt_kept_at;
+
+static char *jt_str(const char *s) {
+  char *p = (char *)malloc(strlen(s) + 1);
+  CHECK(p != NULL);
+  strcpy(p, s);
+  return p;
+}
+static int64_t jt_new(int64_t dev, const void *descs, int64_t len, char **err) {
+  CHECK(dev == 999999 && descs && len >= 4);
+  jt_asks++;
+  int no = jt_refuse ? jt_refuse : jt_refuse_once;
+  jt_refuse_once = 0;
+  pthread_mutex_lock(&jt_mu);
+  if (!no && jt_cap && jt_live >= jt_cap) no = -7;
+  pthread_mutex_unlock(&jt_mu);
+  if (no) {
+    *err = jt_str("too many");
+    return no;
+  }
+  int32_t count = 0;
+  memcpy(&count, descs, 4);
+  pthread_mutex_lock(&jt_mu);
+  jt_live++;
+  CHECK(jt_n + 1 < JT_MAX);
+  int64_t j = ++jt_n;
+  jt_jobs[j] = (jt_job){JT_NEW, count, jt_fail};
+  pthread_mutex_unlock(&jt_mu);
+  return j;
+}
+static int jt_run(int64_t j) {
+  pthread_mutex_lock(&jt_mu);
+  CHECK(jt_jobs[j].state == JT_NEW || jt_jobs[j].state == JT_ENDED);
+  int go = jt_jobs[j].state == JT_NEW;
+  if (go) jt_jobs[j].state = JT_RUNNING;
+  pthread_mutex_unlock(&jt_mu);
+  if (!go) return -2;
+  if (jt_during) jt_during();
+  if (jt_threads) sched_yield();
+  pthread_mutex_lock(&jt_mu);
+  if (jt_jobs[j].state == JT_RUNNING) jt_jobs[j].state = JT_RAN;
+  int fail = jt_jobs[j].fail;
+  pthread_mutex_unlock(&jt_mu);
+  return fail ? -4 : 0;
+}
+static int jt_finish(int64_t dev, int64_t j, int64_t *out, int64_t cap, int32_t *failed, char **err) {
+  CHECK(dev == 999999);
+  pthread_mutex_lock(&jt_mu);
+  CHECK(jt_jobs[j].state == JT_RAN && cap >= jt_jobs[j].count);
+  jt_jobs[j].state = JT_ENDED;
+  jt_live--;
+  int fail = jt_jobs[j].fail, count = jt_jobs[j].count;
+  pthread_mutex_unlock(&jt_mu);
+  jt_finishes++;
+  if (fail) {
+    *failed = 0;
+    *err = jt_str("pipeline 0: no such function");
+    return -4;
+  }
+  for (int i = 0; i < count; i++) out[i] = mock_mk(3);
+  return count;
+}
+static void jt_drop(int64_t j) {
+  pthread_mutex_lock(&jt_mu);
+  CHECK(jt_jobs[j].state != JT_ENDED && jt_jobs[j].state != 0);
+  jt_jobs[j].state = JT_ENDED;
+  jt_live--;
+  pthread_mutex_unlock(&jt_mu);
+  jt_drops++;
+}
+static int jt_batch_now(int64_t dev, const void *descs, int64_t len, int64_t *out, int64_t cap, int32_t *failed,
+                        char **err) {
+  (void)dev;
+  (void)len;
+  int32_t count = 0;
+  memcpy(&count, descs, 4);
+  // (never by a host that has workers, but for what is asked for as made at once)
+  CHECK(cap >= count && jt_now);
+  g_batch_calls++;
+  if (jt_fail) {
+    *failed = 0;
+    *err = jt_str("pipeline 0: no such function");
+    return -4;
+  }
+  for (int i = 0; i < count; i++) out[i] = mock_mk(3);
+  return count;
+}
+static void *jt_thread(void *arg) {
+  int k = (int)(intptr_t)arg;
+  jt_kept[k].fn(jt_kept[k].arg);
+  __atomic_sub_fetch(&jt_working, 1, __ATOMIC_ACQ_REL);
+  return NULL;
+}
+static int jt_spawn(void (*fn)(void *), void *arg) {
+  if (jt_refuse_spawn) return 0;
+  CHECK(jt_kept_n < JT_MAX);
+  int k = jt_kept_n++;
+  jt_kept[k].fn = fn;
+  jt_kept[k].arg = arg;
+  if (jt_threads) {
+    pthread_t t;
+    __atomic_add_fetch(&jt_working, 1, __ATOMIC_ACQ_REL);
+    CHECK(pthread_create(&t, NULL, jt_thread, (void *)(intptr_t)k) == 0);
+    pthread_detach(t);
+  }
+  return 1;
+}
+static mb_gpu3d_run *jt_running;  // whose worker `jt_work` runs
+static void jt_wake(void) {
+  // (the frame it brings may ask at once, on another thread)
+  CHECK(!jt_running || mb_gpu3d_flag_get(&jt_running->over));
+  __atomic_add_fetch(&jt_wakes, 1, __ATOMIC_ACQ_REL);
+}
+static void jt_say(const char *line) {
+  snprintf(jt_said, sizeof(jt_said), "%s", line);
+  jt_says++;
+}
+static int jt_work(void) {  // the oldest work kept; 0: none
+  if (jt_kept_at == jt_kept_n) return 0;
+  int k = jt_kept_at++;
+  jt_running = (mb_gpu3d_run *)jt_kept[k].arg;
+  jt_kept[k].fn(jt_kept[k].arg);
+  jt_running = NULL;
+  return 1;
+}
+
+static mb_gpu3d_host_api jt_api;
+static mb_gpu3d_exec jt_ex;
+static int jt_dev = 1;
+
+static void jt_init(void) {
+  CHECK(mb_gpu3d_exec_init(&jt_ex, &jt_api, MB_GPU3D_HOST_METAL, &jt_dev, NULL, MB_GPU3D_FMT_RGBA8_UNORM, 1000));
+}
+static void jt_begin(void) {
+  mock_reset_state();
+  memset(jt_jobs, 0, sizeof(jt_jobs));
+  jt_asks = jt_cap = jt_live = jt_now = jt_refuse_once = 0;
+  jt_n = jt_refuse = jt_fail = jt_finishes = jt_drops = jt_wakes = jt_says = jt_refuse_spawn = 0;
+  jt_kept_n = jt_kept_at = 0;
+  jt_said[0] = 0;
+  jt_during = NULL;
+  g_batch_calls = 0;
+  jt_api = MOCK_API;
+  jt_api.pipelines_new = jt_batch_now;
+  jt_api.pipeline_job_new = jt_new;
+  jt_api.pipeline_job_run = jt_run;
+  jt_api.pipeline_job_finish = jt_finish;
+  jt_api.pipeline_job_drop = jt_drop;
+  memset(&jt_ex, 0, sizeof(jt_ex));
+  jt_ex.ways = (mb_gpu3d_ways){jt_spawn, jt_wake, jt_say};
+  jt_init();
+}
+// Every worker has run, every job ended once, nothing is left on the device.
+static void jt_end(void) {
+  while (jt_work()) {}
+  mb_gpu3d_exec_reset(&jt_ex);
+  for (int j = 1; j <= jt_n; j++) CHECK(jt_jobs[j].state == JT_ENDED);
+  CHECK(g_live[3] == 0 && jt_ex.batches == NULL && jt_ex.waiting.count == 0);
+}
+static int jt_start(int32_t first, int32_t n) {
+  wbuf_t w = {0};
+  int32_t ids[64];
+  CHECK(n <= 64);
+  w_i32(&w, n);
+  for (int32_t i = 0; i < n; i++) {
+    ids[i] = first + i;
+    w_i32(&w, 4);
+    w_i32(&w, 7);
+  }
+  return mb_gpu3d_exec_pipelines_start(&jt_ex, ids, n, w.b, (int64_t)w.n);
+}
+static int jt_all(int32_t first, int32_t n, int want) {
+  for (int32_t i = 0; i < n; i++) {
+    if (mb_gpu3d_exec_pipeline_status(&jt_ex, first + i) != want) return 0;
+  }
+  return 1;
+}
+static int jt_pass(int32_t pipe) {
+  int tex = 0, cmd = 1;
+  int32_t vb = 900;
+  uint8_t data[36] = {0};
+  if (!mb_gpu3d_map_get(&jt_ex.buffers, vb)) CHECK(mb_gpu3d_exec_buffer_create(&jt_ex, vb, 0, data, sizeof(data)));
+  mb_gpu3d_host_texture target = {sizeof(target), &tex, 32, 32, MB_GPU3D_FMT_RGBA8_UNORM, 1};
+  wbuf_t w = {0};
+  w_pass_hdr(&w, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+  w_draw_simple(&w, pipe, 1, &vb, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+  int waits = mb_gpu3d_exec_pass_waits(&jt_ex, w.b, (int64_t)w.n, 32, 32, MB_GPU3D_FMT_NONE, 1, 1001, test_lookup_tex,
+                                       &tex) > 0;
+  int drawn = mb_gpu3d_exec_pass(&jt_ex, 1, &target, 0, MB_GPU3D_FMT_NONE, 1, w.b, (int64_t)w.n, test_lookup_tex, &tex,
+                                 &cmd);
+  CHECK(!(waits && drawn));
+  return drawn ? 1 : waits ? 0 : -1;
+}
+
+static void test_jobs_compile_aside(void) {
+  jt_begin();
+  uint8_t desc[4] = {1};
+  CHECK(mb_gpu3d_exec_pipeline_start(&jt_ex, 7, desc, sizeof(desc)));
+  CHECK(jt_start(10, 34));
+  CHECK(jt_n == 2 && jt_jobs[1].count == 1 && jt_jobs[2].count == 34);
+  CHECK(mb_gpu3d_exec_live_counts(&jt_ex).pipelines == 35);
+  CHECK(jt_all(7, 1, 0) && jt_all(10, 34, 0) && jt_all(9, 1, -1) && jt_all(0, 1, -1));
+  CHECK(jt_pass(7) == 0 && jt_pass(43) == 0 && jt_pass(99) == -1);
+  CHECK(jt_wakes == 0 && g_created[3] == 0);
+
+  // Its end wakes the host once. Until somebody asks, nothing is taken from the bridge.
+  CHECK(jt_work() && jt_wakes == 1 && jt_finishes == 0);
+  CHECK(jt_all(7, 1, 1) && jt_finishes == 1 && jt_pass(7) == 1);
+  CHECK(jt_all(10, 34, 0) && jt_pass(20) == 0);
+  CHECK(jt_work() && jt_wakes == 2);
+  CHECK(jt_all(10, 34, 1) && jt_finishes == 2 && jt_pass(43) == 1);
+  CHECK(jt_all(7, 1, 1) && jt_all(10, 34, 1) && jt_finishes == 2 && jt_wakes == 2);
+  CHECK(mb_gpu3d_exec_live_counts(&jt_ex).pipelines == 35 && g_live[3] == 35);
+  CHECK(jt_ex.batches == NULL && jt_says == 0 && jt_drops == 0);
+  jt_end();
+}
+
+// A pass that cannot be drawn anyway does not wait for its pipeline: the app is told so at once.
+static void test_jobs_wait_only_for_the_pipeline(void) {
+  jt_begin();
+  CHECK(jt_start(1, 1) && jt_start(2, 1));
+  CHECK(jt_work() && jt_all(1, 1, 1) && jt_all(2, 1, 0));
+  uint8_t data[64] = {0};
+  CHECK(mb_gpu3d_exec_buffer_create(&jt_ex, 5, 0, data, 36) && mb_gpu3d_exec_buffer_create(&jt_ex, 6, 3, data, 64));
+  CHECK(mb_gpu3d_exec_sampler_create(&jt_ex, 7, 0, 0, 0, 0, 0));
+  jt_api.texture_new = mock_tex_new;
+  CHECK(mb_gpu3d_exec_texture_create(&jt_ex, 8, 4, 4, MB_GPU3D_FMT_RGBA8_UNORM, 0, data, 64));
+  jt_ex.layer_tex_base = 1000;
+  jt_ex.layer_depth_tex_base = 2000;
+  mb_gpu3d_rt_entry rts[2] = {{.layer_id = 3, .depth_fmt = MB_GPU3D_FMT_DEPTH32_FLOAT},
+                              {.layer_id = 4, .depth_fmt = MB_GPU3D_FMT_NONE}};
+  enum { PIPES, VB, IB, UB, SAMP, TEX, WAITS };
+  const int32_t base = MB_GPU3D_TEX_BASE;
+  const struct { int32_t v[7]; } cases[] = {
+      {{2, 5, 0, 6, 7, 42, 1}},        // a layer's color
+      {{2, 5, 5, 6, 7, base + 8, 1}},  // a texture of its own
+      {{2, 5, 0, 6, 7, 2003, 1}},      // a layer's depth
+      {{1, 5, 0, 6, 7, 42, 0}},        // its pipeline is done
+      {{2, 99, 0, 6, 7, 42, -1}}, {{2, 5, 99, 6, 7, 42, -1}}, {{2, 5, 0, 99, 7, 42, -1}},
+      {{2, 5, 0, 6, 99, 42, -1}}, {{2, 5, 0, 6, 7, 43, -1}},  {{2, 5, 0, 6, 7, base + 9, -1}},
+      {{2, 5, 0, 6, 7, 2004, -1}}, {{2, 5, 0, 6, 7, 2005, -1}},
+      {{2, 5, 0, 6, 7, 1001, -1}},     // the target's own
+      {{99, 5, 0, 6, 7, 42, -1}},      // (beside one that waits)
+  };
+  int tex = 0;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const int32_t *c = cases[i].v, slot = 0, one = 5, other = c[PIPES] == 99 ? 2 : c[PIPES];
+    wbuf_t w = {0};
+    w_pass_hdr(&w, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 2);
+    w_draw_simple(&w, other, 1, &one, 0, 0, 3, 0, 1, 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0);
+    w_draw_simple(&w, c[PIPES], 1, &c[VB], c[IB], 0, 3, 0, 1, 1, &slot, &c[UB], 1, &slot, &slot, &c[TEX], &c[SAMP], 0, 0,
+                  0, 0, 0);
+    jt_ex.rts = rts;
+    jt_ex.rt_len = 2;
+    int waits = mb_gpu3d_exec_pass_waits(&jt_ex, w.b, (int64_t)w.n, 32, 32, MB_GPU3D_FMT_NONE, 1, 1001, test_lookup_tex,
+                                         &tex);
+    if (waits != c[WAITS]) fprintf(stderr, "case %zu: %d\n", i, waits);
+    CHECK(waits == c[WAITS]);
+    if (c[WAITS] > 0) {
+      CHECK(mb_gpu3d_exec_pass_waits(&jt_ex, w.b, (int64_t)w.n - 4, 32, 32, MB_GPU3D_FMT_NONE, 1, 1001, test_lookup_tex,
+                                     &tex) == -1);
+    }
+    jt_ex.rts = NULL;
+    jt_ex.rt_len = 0;
+  }
+  jt_end();
+}
+
+// Asking every frame about a scene's pipelines reads this executor's tables alone: a table whose every call aborts.
+static void jt_never(void) { abort(); }
+static void test_jobs_asking_calls_nothing(void) {
+  jt_begin();
+  CHECK(jt_start(1, 34) && jt_start(101, 34));
+  CHECK(jt_work() && jt_all(1, 34, 1));
+  mb_gpu3d_host_api none;
+  void (*never)(void) = jt_never;
+  memcpy(&none, &jt_api, sizeof(none));
+  for (size_t at = offsetof(mb_gpu3d_host_api, backend_name); at < sizeof(none); at += sizeof(never)) {
+    memcpy((char *)&none + at, &never, sizeof(never));
+  }
+  jt_ex.api = &none;
+  for (int frame = 0; frame < 100; frame++) {
+    CHECK(jt_all(1, 34, 1) && jt_all(101, 34, 0) && jt_all(201, 34, -1));
+  }
+  jt_ex.api = &jt_api;
+  jt_end();
+}
+
+static void test_jobs_fail_as_one(void) {
+  jt_begin();
+  jt_fail = 1;
+  CHECK(jt_start(1, 3));
+  jt_fail = 0;
+  CHECK(jt_start(4, 2));
+  CHECK(jt_work() && jt_wakes == 1);  // (a failure too)
+  CHECK(jt_all(1, 3, -1) && jt_all(4, 2, 0));
+  CHECK(jt_says == 1 && strstr(jt_said, "3D pipeline 1: failed: pipeline 0: no such function"));
+  CHECK(jt_pass(1) == -1 && g_live[3] == 0);
+  for (int32_t id = 1; id <= 3; id++) mb_gpu3d_exec_pipeline_destroy(&jt_ex, id);
+  CHECK(jt_work() && jt_all(4, 2, 1));
+  jt_end();
+}
+
+static void jt_release_two(void) {
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 1);
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 2);
+}
+static void test_jobs_released_meanwhile(void) {
+  // before its run, during it, and after it: nobody is woken for what nobody waits for, except by what had ended
+  for (int when = 0; when < 3; when++) {
+    jt_begin();
+    CHECK(jt_start(1, 2));
+    if (when == 0) jt_release_two();
+    if (when == 1) jt_during = jt_release_two;
+    CHECK(jt_work());
+    jt_during = NULL;
+    if (when == 2) jt_release_two();
+    CHECK(jt_all(1, 2, -1) && jt_drops == 1 && jt_finishes == 0 && g_created[3] == 0);
+    CHECK(jt_wakes == (when == 2) && jt_ex.batches == NULL && jt_ex.waiting.count == 0);
+    jt_end();
+  }
+  // one of three: the others go on, and what was made for it is given back
+  jt_begin();
+  CHECK(jt_start(1, 3));
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 2);
+  CHECK(jt_all(2, 1, -1) && jt_drops == 0 && mb_gpu3d_exec_live_counts(&jt_ex).pipelines == 2);
+  CHECK(jt_work() && jt_all(1, 1, 1) && jt_all(3, 1, 1) && jt_all(2, 1, -1));
+  CHECK(g_created[3] == 3 && g_destroyed[3] == 1);
+  jt_end();
+}
+
+static void test_jobs_id_used_again(void) {
+  jt_begin();
+  CHECK(jt_start(5, 1));
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 5);
+  CHECK(jt_start(5, 1));
+  CHECK(jt_work() && jt_all(5, 1, 0) && jt_wakes == 0);  // the first one's end says nothing of the second
+  CHECK(jt_work() && jt_all(5, 1, 1) && jt_wakes == 1);
+  // over a live one, and over one still compiling
+  CHECK(jt_start(4, 3) && g_live[3] == 0 && jt_all(4, 3, 0));
+  CHECK(jt_start(5, 1) && jt_ex.waiting.count == 3);
+  CHECK(jt_work() && jt_all(4, 1, 1) && jt_all(6, 1, 1) && jt_all(5, 1, 0));
+  CHECK(jt_work() && jt_all(4, 3, 1) && g_live[3] == 3);
+  // made at once over one still compiling: the late result is given back
+  CHECK(jt_start(8, 2));
+  uint8_t desc[4] = {1};
+  CHECK(mb_gpu3d_exec_pipeline_create(&jt_ex, 8, desc, sizeof(desc)) && jt_all(8, 1, 1));
+  CHECK(jt_work() && jt_all(8, 2, 1) && g_live[3] == 5);
+  // the same for a batch made at once
+  int32_t ids[2] = {21, 22};
+  wbuf_t w = {0};
+  w_i32(&w, 2);
+  for (int i = 0; i < 4; i++) w_i32(&w, i & 1 ? 7 : 4);
+  jt_now = 1;
+  CHECK(jt_start(20, 2) && mb_gpu3d_exec_pipelines_create_batch(&jt_ex, ids, 2, w.b, (int64_t)w.n));
+  CHECK(jt_all(20, 1, 0) && jt_all(21, 2, 1) && jt_ex.waiting.count == 1);
+  CHECK(jt_work() && jt_all(20, 3, 1) && g_live[3] == 8);
+  jt_end();
+}
+
+// The device closed while a batch compiles, and another made with the same ids in use again.
+static void test_jobs_device_gone(void) {
+  for (int how = 0; how < 3; how++) {
+    jt_begin();
+    CHECK(jt_start(1, 2) && jt_start(3, 2));
+    CHECK(jt_work());  // (the first has ended, unasked)
+    int wakes = jt_wakes;
+    if (how == 0) mb_gpu3d_exec_reset(&jt_ex);
+    if (how == 1) mb_gpu3d_exec_clear(&jt_ex);
+    if (how != 1) jt_init();  // (how 2: adopted again without a reset of its own)
+    CHECK(jt_drops == 2 && jt_all(1, 4, -1) && jt_ex.waiting.count == 0);
+    CHECK(jt_ex.ways.spawn == jt_spawn);
+    CHECK(jt_start(3, 1));
+    CHECK(jt_work() && jt_wakes == wakes);
+    CHECK(jt_all(3, 1, 0) && jt_finishes == 0 && g_created[3] == 0);
+    CHECK(jt_work() && jt_all(3, 1, 1) && jt_all(4, 1, -1));
+    jt_end();
+  }
+}
+
+static void jt_hold(void) { mb_gpu3d_exec_jobs_hold(&jt_ex); }
+static void test_jobs_held(void) {
+  jt_begin();
+  CHECK(jt_start(1, 2) && jt_start(3, 3) && jt_start(6, 1));
+  CHECK(jt_work());        // ended before: its result stands
+  jt_during = jt_hold;     // the second is being compiled, the third has not begun
+  CHECK(jt_work());
+  jt_during = NULL;
+  CHECK(jt_drops == 2 && jt_wakes == 1);
+  CHECK(jt_all(1, 2, 1) && jt_all(3, 3, 0) && jt_all(6, 1, 0));
+  CHECK(jt_start(7, 1) && jt_n == 3 && jt_all(7, 1, 0));  // none is begun meanwhile
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 4);
+  mb_gpu3d_exec_pipeline_destroy(&jt_ex, 6);
+  jt_hold();
+  CHECK(jt_work() && !jt_work());  // (the third's worker, its job gone)
+  CHECK(jt_all(3, 1, 0) && jt_all(5, 1, 0) && jt_wakes == 1);
+  mb_gpu3d_exec_jobs_resume(&jt_ex);
+  CHECK(jt_n == 5 && jt_all(3, 1, 0) && jt_all(7, 1, 0));
+  while (jt_work()) {}
+  CHECK(jt_wakes == 3 && jt_all(3, 1, 1) && jt_all(4, 1, -1) && jt_all(5, 1, 1) && jt_all(6, 1, -1) && jt_all(7, 1, 1));
+  mb_gpu3d_exec_jobs_resume(&jt_ex);
+  CHECK(jt_n == 5 && g_live[3] == 5);
+  CHECK(jt_start(30, 1) && jt_n == 6 && jt_work() && jt_all(30, 1, 1));
+
+  // no job to be had when it resumes: the host is woken, and it goes on waiting
+  jt_hold();
+  CHECK(jt_start(20, 2));
+  jt_refuse = -7;
+  int wakes = jt_wakes;
+  mb_gpu3d_exec_jobs_resume(&jt_ex);
+  CHECK(jt_wakes == wakes + 1 && jt_all(20, 2, 0) && jt_wakes == wakes + 2);
+  jt_refuse = 0;
+  CHECK(jt_all(20, 2, 0) && jt_work() && jt_all(20, 2, 1));
+  jt_end();
+}
+
+// More batches than the bridge takes jobs at once: they wait their turn, and none is ever compiled here.
+static void test_jobs_more_than_there_is_room_for(void) {
+  enum { N = 1500, CAP = 1024 };
+  for (int way = 0; way < 3; way++) {
+    jt_begin();
+    jt_cap = CAP;
+    if (way == 2) jt_hold();
+    for (int32_t i = 0; i < N; i++) CHECK(jt_start(1 + i * 4, 1 + i % 3));
+    if (way == 2) {
+      CHECK(jt_n == 0);
+      mb_gpu3d_exec_jobs_resume(&jt_ex);
+    }
+    CHECK(jt_n == CAP && jt_asks == CAP + 1 && jt_wakes == 0);  // (asked no more once refused)
+    for (int32_t i = 0; i < N; i++) CHECK(jt_all(1 + i * 4, 1 + i % 3, 0));
+    CHECK(jt_asks == CAP + 1);
+    // one place given back, by an end or by a release: the oldest that waits has it
+    if (way == 0) CHECK(jt_work() && jt_n == CAP && jt_all(1, 1, 1));
+    if (way != 0) mb_gpu3d_exec_pipeline_destroy(&jt_ex, 1);
+    CHECK(jt_n == CAP + 1 && jt_jobs[CAP + 1].count == 1 + CAP % 3);
+    // one that waits is released: its turn is the next one's
+    for (int32_t p = 0; p < 1 + (CAP + 1) % 3; p++) mb_gpu3d_exec_pipeline_destroy(&jt_ex, 1 + (CAP + 1) * 4 + p);
+    CHECK(jt_n == CAP + 1);
+    // as frames do: whatever ended is asked about
+    int wakes = -1;
+    while (wakes != jt_wakes) {
+      wakes = jt_wakes;
+      for (int k = 0; k < 300; k++) (void)jt_work();
+      for (int32_t i = 1; i < N; i++) (void)mb_gpu3d_exec_pipeline_status(&jt_ex, 1 + i * 4);
+    }
+    for (int32_t i = 1; i < N; i++) CHECK(jt_all(1 + i * 4, 1 + i % 3, i == CAP + 1 ? -1 : 1));
+    for (int j = CAP + 2; j <= jt_n; j++) CHECK(jt_jobs[j].count == 1 + j % 3);
+    CHECK(jt_n == N - 1 && jt_says == 0);
+    jt_end();
+  }
+}
+
+static void test_jobs_not_to_be_had(void) {
+  // No room, and no job of this executor whose end would make some; or no thread. Asked for again once a frame.
+  for (int thread = 0; thread < 2; thread++) {
+    jt_begin();
+    int *refuse = thread ? &jt_refuse_spawn : &jt_refuse;
+    *refuse = -7;
+    CHECK(jt_start(1, 3) && jt_start(4, 2) && jt_asks == 1 && jt_wakes == 1);
+    mb_gpu3d_exec_pipeline_destroy(&jt_ex, 1);
+    for (int frame = 2; frame < 50; frame++) {
+      CHECK(jt_all(2, 4, 0) && jt_asks == frame && jt_wakes == frame);
+    }
+    // (one released before it had a job made no room)
+    CHECK(jt_start(6, 1) && jt_asks == 49);
+    mb_gpu3d_exec_pipeline_destroy(&jt_ex, 6);
+    CHECK(jt_asks == 49 && jt_wakes == 49);
+    *refuse = 0;
+    CHECK(jt_all(2, 4, 0) && jt_asks == 50 && jt_wakes == 49);
+    // (the first's end makes room for the second)
+    CHECK(jt_work() && !jt_work() && jt_all(2, 2, 1) && jt_work() && jt_all(4, 2, 1));
+    CHECK(jt_says == 0 && jt_drops == (thread ? 49 : 0));
+
+    // never any: failed in the end, and said, which leaves the next its own tries
+    *refuse = -7;
+    CHECK(jt_start(1, 1) && jt_start(2, 1));
+    int frames = 1;
+    while (jt_all(1, 1, 0)) frames++;
+    CHECK(frames == MB_GPU3D_MAX_JOB_TRIES - 1 && jt_says == 1 && jt_all(1, 1, -1) && jt_all(2, 1, 0));
+    CHECK(strstr(jt_said, thread ? "3D pipeline 1: failed: no reason given" : "3D pipeline 1: failed: too many"));
+    *refuse = 0;
+    CHECK(jt_all(2, 1, 0) && jt_work() && jt_all(2, 1, 1));
+    jt_end();
+  }
+  // refused for good: before `start` returns
+  jt_begin();
+  jt_refuse = -4;
+  CHECK(!jt_start(1, 2) && jt_all(1, 2, -1) && jt_says == 1 && jt_ex.batches == NULL);
+  // or when its turn comes: the host is told, and the next has the place
+  jt_refuse = 0;
+  jt_cap = 1;
+  CHECK(jt_start(1, 1) && jt_start(2, 2) && jt_start(4, 1) && jt_n == 1);
+  jt_refuse_once = -4;
+  CHECK(jt_work());
+  int wakes = jt_wakes;
+  CHECK(jt_all(1, 1, 1) && jt_wakes == wakes + 1 && jt_all(2, 2, -1) && jt_says == 2 && jt_n == 2);
+  CHECK(jt_work() && jt_all(4, 1, 1));
+  // held: nothing is asked for
+  jt_refuse = -7;
+  jt_hold();
+  int asks = jt_asks;
+  CHECK(jt_start(5, 1) && jt_all(5, 1, 0) && jt_asks == asks);
+  jt_end();
+  // a host with no way to, and a table that ends before the jobs, with rubbish after it
+  for (int old = 0; old < 2; old++) {
+    jt_begin();
+    if (old) {
+      memset((char *)&jt_api + MB_GPU3D_HOST_API_MIN_SIZE, 0x5a, sizeof(jt_api) - MB_GPU3D_HOST_API_MIN_SIZE);
+      jt_api.struct_size = (uint32_t)MB_GPU3D_HOST_API_MIN_SIZE;
+      CHECK(mb_gpu3d_api_valid(&jt_api));
+      mb_gpu3d_host_api copy;
+      mb_gpu3d_api_copy_without_jobs(&copy, &jt_api);
+      CHECK(mb_gpu3d_api_valid(&copy) && !copy.pipeline_job_new && !copy.pipeline_job_drop);
+      jt_api.struct_size--;
+      CHECK(!mb_gpu3d_api_valid(&jt_api));
+      jt_api.struct_size++;
+    } else {
+      memset(&jt_ex.ways, 0, sizeof(jt_ex.ways));
+    }
+    uint8_t desc[4] = {1};
+    jt_now = 1;
+    CHECK(jt_start(1, 3) && mb_gpu3d_exec_pipeline_start(&jt_ex, 4, desc, sizeof(desc)));
+    CHECK(jt_all(1, 4, 1) && jt_n == 0 && jt_kept_n == 0 && g_batch_calls == 1);
+    jt_end();
+  }
+  // what is no batch
+  jt_begin();
+  int32_t id = 1, zero = 0;
+  uint8_t desc[4] = {1};
+  CHECK(!mb_gpu3d_exec_pipelines_start(&jt_ex, &id, 1, desc, sizeof(desc)));
+  CHECK(!mb_gpu3d_exec_pipelines_start(&jt_ex, &id, 2, desc, sizeof(desc)));
+  CHECK(!mb_gpu3d_exec_pipelines_start(&jt_ex, NULL, 1, desc, sizeof(desc)));
+  CHECK(mb_gpu3d_exec_pipelines_start(&jt_ex, NULL, 0, &zero, 4));
+  CHECK(!mb_gpu3d_exec_pipeline_start(&jt_ex, 0, desc, sizeof(desc)));
+  CHECK(!mb_gpu3d_exec_pipeline_start(&jt_ex, 1, desc, 0) && !mb_gpu3d_exec_pipeline_start(&jt_ex, 1, NULL, 4));
+  CHECK(jt_n == 0 && jt_ex.batches == NULL && jt_all(1, 1, -1));
+  // out of memory at each allocation
+  int ok = 0;
+  for (int at = 1; at < 10 && !ok; at++) {
+    g_test_malloc_fail_at = at;
+    ok = mb_gpu3d_exec_pipeline_start(&jt_ex, 1, desc, sizeof(desc));
+    CHECK(ok || (jt_ex.batches == NULL && jt_ex.waiting.count == 0));
+  }
+  g_test_malloc_fail_at = 0;
+  CHECK(ok);
+  jt_end();
+}
+
+// Workers on threads of their own against everything the render thread does.
+static void test_jobs_threads(void) {
+  jt_begin();
+  jt_threads = 1;
+  jt_cap = 12;
+  srand(20261224);
+  int seen_ready = 0, seen_failed = 0;
+  // (until each thing has happened often enough, however slowly the workers come to run)
+  for (int i = 0; i < 6000 || seen_ready < 50 || seen_failed < 50 || jt_drops < 50 || jt_finishes < 50; i++) {
+    if (jt_kept_n > JT_MAX - 100) break;
+    int32_t id = 1 + rand() % 40;
+    switch (rand() % 12) {
+      case 0:
+      case 1:
+      case 2:
+        jt_fail = rand() % 5 == 0;
+        jt_refuse = rand() % 20 == 0 ? -7 : 0;
+        jt_refuse_spawn = rand() % 20 == 0;
+        if (__atomic_load_n(&jt_working, __ATOMIC_ACQUIRE) < 24) (void)jt_start(id, 1 + rand() % 6);
+        break;
+      case 3:
+      case 4:
+        mb_gpu3d_exec_pipeline_destroy(&jt_ex, id);
+        break;
+      case 5:
+        (void)jt_pass(id);
+        break;
+      case 6:
+        if (rand() % 8 == 0) {
+          mb_gpu3d_exec_reset(&jt_ex);
+          jt_init();
+        }
+        break;
+      case 7:
+        if (rand() % 4 == 0) mb_gpu3d_exec_jobs_hold(&jt_ex);
+        break;
+      case 8:
+        if (__atomic_load_n(&jt_working, __ATOMIC_ACQUIRE) < 24) mb_gpu3d_exec_jobs_resume(&jt_ex);
+        break;
+      case 9:
+        sched_yield();
+        break;
+      default: {
+        int s = mb_gpu3d_exec_pipeline_status(&jt_ex, id);
+        seen_ready += s == 1;
+        seen_failed += s == -1;
+      }
+    }
+  }
+  // At rest: whatever still waits becomes ready or failed, and the last end of a job is followed by a wake.
+  jt_refuse = jt_refuse_spawn = 0;
+  mb_gpu3d_exec_jobs_resume(&jt_ex);
+  while (jt_ex.batches) {
+    CHECK(mb_gpu3d_exec_any_run(&jt_ex));
+    while (__atomic_load_n(&jt_working, __ATOMIC_ACQUIRE)) sched_yield();
+    for (int32_t id = 1; id <= 50; id++) (void)mb_gpu3d_exec_pipeline_status(&jt_ex, id);
+  }
+  CHECK(seen_ready >= 50 && seen_failed >= 50 && jt_drops >= 50 && jt_finishes >= 50 && jt_wakes >= 50);
+  jt_threads = 0;
+  jt_kept_at = jt_kept_n;
+  jt_end();
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -2815,6 +3452,17 @@ int main(void) {
   test_depth_sample_and_batch_pipelines();
   test_pipeline_v05_wgsl_strip();
   test_texture_and_backend_name();
+  test_jobs_compile_aside();
+  test_jobs_wait_only_for_the_pipeline();
+  test_jobs_asking_calls_nothing();
+  test_jobs_fail_as_one();
+  test_jobs_released_meanwhile();
+  test_jobs_id_used_again();
+  test_jobs_device_gone();
+  test_jobs_held();
+  test_jobs_more_than_there_is_room_for();
+  test_jobs_not_to_be_had();
+  test_jobs_threads();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);

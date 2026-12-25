@@ -58,6 +58,18 @@ let window_host_detached : signals::Ref[Bool] = signals::ref_new(false)
 let host_said_detached : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_switching : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: what a reaction turned away in the middle of a switch between windows follows until it is over
+// (window_switch_awaited): told once by the next window_waits_told, only where one was turned away
+let window_switch_over : signals::Signal[Int] = signals::signal(0)
+// invar-process-global: whether a reaction follows window_switch_over since it was last told
+let window_switch_waited : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: what a reaction turned away as the tree it asks of is not up yet follows until one is
+// (window_tree_awaited): apart from window_switch_over, as a window may go unbuilt through any number of switches
+let window_tree_up : signals::Signal[Int] = signals::signal(0)
+// invar-process-global: whether a reaction follows window_tree_up since it was last told
+let window_tree_waited : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: whether a tree has come up since, what waited for one yet to be told (window_tree_up_said)
+let window_tree_up_owed : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_open_seq : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
@@ -586,7 +598,7 @@ fn build_secondary_tree_here(
           let prev_disp = disposing_window_instance.v
           disposing_window_instance.v = Some((wid, open_gen))
           disposing_window_detached[open_gen] = window_host_detached.v
-          tree.dispose()
+          dispose_window_tree(tree)
           if view_app.v is Some(a) && physical_equal(a, tree) {
             view_app.v = None
           }
@@ -611,7 +623,10 @@ fn build_secondary_tree_here(
       if opening_off() {
         failed = true
       } else {
-        doc_surface_hook_asked_told()
+        focus_waits_told(tree)
+        if !opening_off() {
+          doc_surface_hook_asked_told()
+        }
         if opening_off() {
           failed = true
         } else {
@@ -641,6 +656,9 @@ fn build_secondary_tree_here(
     None => ()
   }
   window_opening_saved_slot.remove(open_gen)
+  if !failed {
+    window_tree_up_said()
+  }
   if failed {
     if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
       dispose_secondary_window_runtime()
@@ -660,6 +678,87 @@ fn build_secondary_tree_here(
     return false
   }
   true
+}
+
+/// What reads this is turned away only because windows are being switched: read again once that is over. A read that
+/// follows nothing (an event's) is not: nobody to tell.
+fn window_switch_awaited() -> Unit {
+  if signals::has_active_sub() {
+    window_switch_waited.v = true
+    window_switch_over.get()
+  }
+}
+
+/// What reads this is turned away only because the tree it asks of is not up yet (being built or wired, or its window
+/// open and never drawn): read again once a tree is up.
+fn window_tree_awaited() -> Unit {
+  if signals::has_active_sub() {
+    window_tree_waited.v = true
+    window_tree_up.get()
+  }
+}
+
+/// A window's tree is up (wired, or back in place): what waited for one is told by the next window_waits_told. Nobody
+/// told where all that waited has been let go of since (with a build that failed).
+fn window_tree_up_said() -> Unit {
+  if window_tree_waited.v {
+    window_tree_waited.v = false
+    if window_tree_up.watched() {
+      window_tree_up_owed.v = true
+    }
+  }
+}
+
+/// The windows begin to be switched: what each keeps is taken out and put back, and till window_switch_end the globals
+/// are no one window's. What a package's own keeping (window_kept) writes meanwhile is held: what follows it is read
+/// once the window is whole in place, never in the middle (its focus read as gone, and told so).
+/// in_window's alone, and always ended by window_switch_end on every way out of it: a batch left open tells nothing ever
+/// again. (An app replaced or a tree let go of switches without holding: what follows its windows goes with them.)
+fn window_switch_begin() -> Unit {
+  window_switching.v = true
+  signals::start_batch()
+}
+
+/// The window is whole in place: what was written meanwhile is told. Nothing written, nothing told. (Read in the middle
+/// all the same, a computed asked for by what a package keeps: turned away, window_switch_awaited.)
+fn window_switch_end() -> Unit {
+  window_switching.v = false
+  signals::end_batch_in_turn()
+}
+
+/// Tell what was turned away before its window was ready (window_switch_awaited, window_tree_awaited) to read again:
+/// called as in_window and set_view_app end, one of which every switch and every build is in. Nothing waited: two flags
+/// read, no signal written, no frame asked for. Written as the first window, out of any frame, event or read under way
+/// (after_frame_app).
+fn window_waits_told() -> Unit {
+  if !window_switch_waited.v && !window_tree_up_owed.v && !focus_waits_owed.v {
+    return
+  }
+  let tell = fn() {
+    let switched = window_switch_waited.v
+    let up = window_tree_up_owed.v
+    window_switch_waited.v = false
+    window_tree_up_owed.v = false
+    signals::batch(fn() {
+      if switched {
+        window_switch_over.set(window_switch_over.untracked() + 1)
+      }
+      if up {
+        window_tree_up.set(window_tree_up.untracked() + 1)
+      }
+    })
+    if focus_waits_owed.v {
+      focus_waits_owed.v = false
+      focus_waits_all_told()
+    }
+  }
+  if signals::has_active_sub() {
+    // (a read that itself went to another window: never written in the middle of it)
+    app_afters.push((ui_ctx_epoch.v, tell))
+    hostapi::request_frame()
+  } else {
+    after_frame_app(tell)
+  }
 }
 
 pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
@@ -737,7 +836,11 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
       return
     }
   } else {
-    window_switching.v = true
+    // (whether the window is open as it is asked for: one being closed is not, its letting go always done)
+    let target_open = target_gen > 0 && window_gen_is(wid, target_gen)
+    window_switch_begin()
+    // (whether the switch back has begun: each begun is ended, whatever is left in between)
+    let mut put_back = false
     let mut prev_saved : Array[() -> Unit] = []
     with_room_for(prev, prev_gen, effective_wid, effective_gen, fn() -> Unit {
       prev_saved = take_all_window_slots()
@@ -790,9 +893,11 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
           clear_window_dirty_tids(wid)
         }
       }
-      window_switching.v = false
-      let mut built_ok = true
-      if wid > 0 && !target_is_disposing && window_trees.get(wid) is None && window_gen_is(wid, target_gen) {
+      window_switch_end()
+      // (what was held may have closed the window: what was meant for it is dropped, one opened since under its number
+      // another's)
+      let mut built_ok = !target_open || window_gen_is(wid, target_gen)
+      if built_ok && wid > 0 && !target_is_disposing && window_trees.get(wid) is None && window_gen_is(wid, target_gen) {
         match windows_framework.get(wid) {
           Some(fw) => {
             if !window_is_building(wid, target_gen) {
@@ -820,7 +925,8 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
         window_switching.v = false
         return
       }
-      window_switching.v = true
+      window_switch_begin()
+      put_back = true
       let target_saved = take_all_window_slots()
       if target_is_disposing {
         disposing_window_slots[target_gen] = target_saved
@@ -829,7 +935,11 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
       }
     })
     if ui_ctx_epoch.v != entered_epoch {
-      window_switching.v = false
+      if put_back {
+        window_switch_end()
+      } else {
+        window_switching.v = false
+      }
       return
     }
     window_now.now = prev
@@ -875,7 +985,11 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
         glyphs_moved_since()
       }
     })
-    window_switching.v = false
+    window_switch_end()
+    // (what was held may have replaced the app: nothing of the one before put back)
+    if ui_ctx_epoch.v != entered_epoch {
+      return
+    }
   }
   window_host_detached.v = prev_host_det
   match suspended_overlay {
@@ -889,6 +1003,7 @@ fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> 
       host_said_detached.v = prev_host_said_det
     }
   }
+  window_waits_told()
 }
 
 fn dispose_secondary_window_runtime() -> Unit {
@@ -943,7 +1058,7 @@ fn dispose_detached_tree(
     if gen > 0 {
       disposing_window_detached[gen] = window_host_detached.v
     }
-    view::without_tree_room(fn() -> Unit { t.dispose() })
+    view::without_tree_room(fn() -> Unit { dispose_window_tree(t) })
     if wid > 0 && ui_ctx_epoch.v == fallback_epoch {
       dispose_secondary_window_runtime()
     }
@@ -1003,7 +1118,7 @@ fn dispose_detached_tree(
   if gen > 0 {
     disposing_window_detached[gen] = true
   }
-  view::without_tree_room(fn() -> Unit { t.dispose() })
+  view::without_tree_room(fn() -> Unit { dispose_window_tree(t) })
   if wid > 0 && ui_ctx_epoch.v == fallback_epoch {
     dispose_secondary_window_runtime()
   }
@@ -1068,7 +1183,7 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
     None
   }
   if window_now.now == 0 {
-    view::without_tree_room(fn() -> Unit { t.dispose() })
+    view::without_tree_room(fn() -> Unit { dispose_window_tree(t) })
     if ui_ctx_epoch.v == start_epoch {
       match suspended_overlay {
         Some(overlay) => {
@@ -1110,7 +1225,7 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
   }
   window_switching.v = false
   view_app.v = None
-  view::without_tree_room(fn() -> Unit { t.dispose() })
+  view::without_tree_room(fn() -> Unit { dispose_window_tree(t) })
   if ui_ctx_epoch.v == start_epoch {
     window_switching.v = true
     let updated0 = take_all_window_slots()
@@ -1300,7 +1415,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
       in_window_for_gen(wid, forced_close_gen, fn() -> Unit {
         let prev_disp = disposing_window_instance.v
         disposing_window_instance.v = Some((wid, live_gen))
-        t.dispose()
+        dispose_window_tree(t)
         view_skip_let_go(t.phys_id())
         occlude_let_go(t.phys_id())
         alpha_zero_let_go(t.phys_id())
@@ -1610,7 +1725,7 @@ pub fn in_reactive_window(body : () -> Unit) -> Unit {
 /// Evaluates a boolean query in the current reactive closure's logical window, switching via
 /// `in_window` only when cross-window and returning `false` if the logical window instance is
 /// closed, mismatched in generation/instance, unbuilt (avoiding eager tree creation), or
-/// currently mid-switch across windows.
+/// currently mid-switch across windows; the last two read again once that is over.
 fn reactive_window_read_bool(body : () -> Bool) -> Bool {
   match logical_window_now.v {
     Some((wid, gen, inst)) => {
@@ -1622,7 +1737,10 @@ fn reactive_window_read_bool(body : () -> Bool) -> Bool {
           return false
         }
         body()
-      } else if window_switching.v || wid < 0 {
+      } else if wid < 0 {
+        false
+      } else if window_switching.v {
+        window_switch_awaited()
         false
       } else if wid == 0 {
         let primary_inst = match disposing_primary_epoch.v {
@@ -1636,15 +1754,16 @@ fn reactive_window_read_bool(body : () -> Bool) -> Bool {
         in_window(0, fn() { out.v = body() })
         out.v
       } else {
-        if window_trees.get(wid) is None {
-          return false
-        }
         match window_live_gen.get(wid) {
           Some(live_gen) =>
           if (gen != 0 && live_gen != gen) || (inst != 0 && live_gen != inst) {
             return false
           }
           None => return false
+        }
+        if window_trees.get(wid) is None {
+          window_tree_awaited()
+          return false
         }
         let out = signals::ref_new(false)
         in_window(wid, fn() { out.v = body() })
@@ -1656,7 +1775,9 @@ fn reactive_window_read_bool(body : () -> Bool) -> Bool {
 }
 
 /// Runs `body` in `v`'s owning window when both the caller's logical window instance (if any) and
-/// `v`'s tree are live and not mid-switch across windows; returns whether `body` ran.
+/// `v`'s tree are live and not mid-switch across windows; returns whether `body` ran. `v`'s tree still being built in
+/// the window in place counts as live (tree_building_here). Turned away only for now (windows being switched, `v`'s tree
+/// not up yet), what reads it is told once that is over; of a closed window or an earlier one of its number, never.
 fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
   let log = logical_window_now.v
   match log {
@@ -1665,6 +1786,7 @@ fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
         return false
       }
       if window_switching.v && logical_wid != window_now.now {
+        window_switch_awaited()
         return false
       }
       if logical_wid == window_now.now &&
@@ -1705,11 +1827,16 @@ fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
             body()
             true
           }
-          _ => false
+          _ => {
+            view_window_awaited()
+            false
+          }
         }
-      } else if window_switching.v || (wid > 0 && window_trees.get(wid) is None) {
+      } else if window_switching.v {
+        window_switch_awaited()
         false
       } else {
+        // (`wid` has its tree: window_id_by_tree says a window only while window_trees or window_zero_tree holds it)
         let ran = signals::ref_new(false)
         in_window(wid, fn() {
           match view_app.v {
@@ -1720,6 +1847,9 @@ fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
             _ => ()
           }
         })
+        if !ran.v {
+          window_tree_awaited()
+        }
         ran.v
       }
     }
@@ -1729,8 +1859,27 @@ fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
         body()
         true
       }
-      _ => false
+      _ if tree_building_here(v.tree) => {
+        body()
+        true
+      }
+      _ => {
+        // (no window's: being built, another window or a switch in the middle of it; else closed, never to be again)
+        if building_tree.v is Some(_) && v.tree.alive() > 0 {
+          view_window_awaited()
+        }
+        false
+      }
     }
+  }
+}
+
+/// Turned away as `view_app` is not the tree asked of: in the middle of a switch, or till the tree is up.
+fn view_window_awaited() -> Unit {
+  if window_switching.v {
+    window_switch_awaited()
+  } else {
+    window_tree_awaited()
   }
 }
 
@@ -1905,3 +2054,17 @@ let ime_said : WindowSlot[Double] = WindowSlot::new(
 let ime_up : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {
   signals::computed(fn(_) { ime_said.get() > 0.0 }, same=fn(a, b) { a == b }, loc="device.pion:639:40")
 })
+
+// (made as window_composing is first read in a window, worked out again only as what it read changes)
+let window_composing_said : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {
+  // (what reads it may outlive the window, an effect of the app's: told as the window closes, false from then on)
+  let inst = reactive_window_inst_id()
+  let open = signals::signal(window_inst_is_live_or_closing(inst))
+  if open.untracked() {
+    register_window_instance_cleanup(inst, window_composing_close_id, fn() { open.set(false) })
+  }
+  signals::computed(fn(_) { open.get() && reactive_window_read_bool(window_composing_here) })
+})
+
+// (its place among a window's cleanups, beside the slots': window_slot_seq counts up from 1)
+let window_composing_close_id : Int = -1

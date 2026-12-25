@@ -41,7 +41,7 @@ test "analytic arc pixels at triple scale and partial repaint match a fresh fram
   debug_assert(init_offscreen(120.0, 80.0, 3.0), "initial canvas")
   mark_dirty_full()
   hostapi::present(first.0, first.1, 0.0, 0.0, 0.0)
-  c_film_dirty(2.0, 7.0, 16.0, 17.0)
+  unsafe { c_film_dirty(2.0, 7.0, 16.0, 17.0) }
   hostapi::present(last.0, last.1, 0.0, 0.0, 0.0)
   debug_assert(save_snapshot(partial, transparent=false), "partial snapshot")
   debug_assert(init_offscreen(120.0, 80.0, 3.0), "fresh canvas")

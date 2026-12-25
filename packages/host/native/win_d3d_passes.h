@@ -356,6 +356,15 @@ static inline void level_release(WinD3DLevel *l) {
   *l = WinD3DLevel{};
 }
 
+// The one way a level gsrv may be on is let go of (the capture's own lv, the lens's lens_lv, the pyramid bl_py):
+// gsrv goes with it where it is the level's, so main_state binds the stand-in after it, never a view that is gone.
+// Nothing is drawn from what is let go: a level is let go of to be made larger, for a capture taken anew (a layer's
+// edge has the next glass captured anew: glass_damage.h mb_glass_binding_boundary).
+static inline void level_release_shown(WinD3DPasses *p, WinD3DLevel *l) {
+  if (p->gsrv && p->gsrv == l->srv) p->gsrv = NULL;
+  level_release(l);
+}
+
 static inline WinD3DLevel level_tex(WinD3DPasses *p, DXGI_FORMAT format, int w, int h) {
   ID3D11Device *dev = p->e->dev;
   if (!dev) return WinD3DLevel{};
@@ -394,12 +403,7 @@ static inline void glass_free(WinD3DPasses *p);
 static inline int ensure_lens_levels(WinD3DPasses *p, int w, int h) {
   const WinD3DPassEnv *env = p->e;
   if (p->lens_lv[0].t && p->lens_w >= w && p->lens_h >= h) return 1;
-  for (int j = 0; j < 4; j++) {
-    if (p->lens_lv[j].srv) p->lens_lv[j].srv->Release();
-    if (p->lens_lv[j].rt) p->lens_lv[j].rt->Release();
-    if (p->lens_lv[j].t) p->lens_lv[j].t->Release();
-    p->lens_lv[j] = WinD3DLevel{};
-  }
+  for (int j = 0; j < 4; j++) level_release_shown(p, &p->lens_lv[j]);
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int max_w = env->fb_w > 2048 ? env->fb_w : 2048;
@@ -424,12 +428,7 @@ static inline int ensure_lens_levels(WinD3DPasses *p, int w, int h) {
 
 static inline int ensure_levels(WinD3DPasses *p, int w, int h, int rt_w, int rt_h) {
   if (p->lv[0].t && p->lv_w >= w && p->lv_h >= h) return 1;
-  for (int j = 0; j < 5; j++) {
-    if (p->lv[j].srv) p->lv[j].srv->Release();
-    if (p->lv[j].rt) p->lv[j].rt->Release();
-    if (p->lv[j].t) p->lv[j].t->Release();
-    p->lv[j] = WinD3DLevel{};
-  }
+  for (int j = 0; j < 5; j++) level_release_shown(p, &p->lv[j]);
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   if (rt_w > 0 && nw > rt_w) nw = rt_w;
@@ -1039,12 +1038,7 @@ static inline void win_d3d_passes_blur_layers_release(WinD3DPasses *p) {
     p->bl_lv[j] = WinD3DLevel{};
   }
   p->bl_w = p->bl_h = 0;
-  for (int j = 0; j < 5; j++) {
-    if (p->bl_py[j].srv) p->bl_py[j].srv->Release();
-    if (p->bl_py[j].rt) p->bl_py[j].rt->Release();
-    if (p->bl_py[j].t) p->bl_py[j].t->Release();
-    p->bl_py[j] = WinD3DLevel{};
-  }
+  for (int j = 0; j < 5; j++) level_release_shown(p, &p->bl_py[j]);
   p->bl_py_w = p->bl_py_h = 0;
 }
 
@@ -1057,7 +1051,7 @@ static inline void blur_py_release(WinD3DPasses *p) {
     ctx->PSSetShaderResources(0, 3, none);
     ctx->VSSetShaderResources(0, 3, none);
   }
-  for (int j = 0; j < 5; j++) level_release(&p->bl_py[j]);
+  for (int j = 0; j < 5; j++) level_release_shown(p, &p->bl_py[j]);
   p->bl_py_w = p->bl_py_h = 0;
 }
 
@@ -1100,7 +1094,7 @@ static inline int ensure_blur_py(WinD3DPasses *p, int w, int h) {
   if (!dev || w <= 0 || h <= 0) return 0;
   if (p->bl_py[0].t && p->bl_py_w >= w && p->bl_py_h >= h) return 1;
   int was_w = p->bl_py_w, was_h = p->bl_py_h;
-  for (int j = 0; j < 5; j++) level_release(&p->bl_py[j]);
+  for (int j = 0; j < 5; j++) level_release_shown(p, &p->bl_py[j]);
   p->bl_py_w = w > was_w ? w : was_w;
   p->bl_py_h = h > was_h ? h : was_h;
   for (int j = 0; j < 4; j++) {
@@ -1304,7 +1298,7 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
     i++;
   }
   g->misc[0] = (float)n;
-  float through_hole = (kind == 6 && clear_surface) ? 1.0f : 0.0f;
+  float through_hole = ((kind == 6 || is_progressive) && clear_surface) ? 1.0f : 0.0f;
   if (kind == 5 || kind == 6) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
     for (int32_t hi = 0; hi < start; hi++) {
@@ -1327,7 +1321,8 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
         } else {
           sh->uv[0] = 0.0f; sh->uv[1] = 0.0f; sh->uv[2] = 1.0f; sh->uv[3] = 1.0f;
         }
-      } else if (kind == 6) {
+      } else if (kind == 6 || is_progressive) {
+        // (a progressive frost too: a view's hole is nothing in the canvas, and frosted opaque it is a black band)
         through_hole = 1.0f;
       }
     }
@@ -1470,7 +1465,10 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
   p->glass_blurs++;
   int px0 = m->px0, py0 = m->py0, w = m->w, h = m->h, k = m->k;
   float sc = (float)env->vscale;
+  if (m->progressive && m->g.misc[1] > 0.5f && !m->prog) return NULL;
   if (!ensure_levels(p, w, h, pw, ph)) return NULL;
+  int use_rgba8_py = (m->progressive && m->prog && m->g.misc[1] > 0.5f);
+  if (use_rgba8_py && !ensure_blur_py(p, w, h)) return NULL;
   ID3D11Resource *res = NULL;
   target->GetResource(&res);
   if (!res) return NULL;
@@ -1589,26 +1587,29 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
     ctx->Draw(3, 0);
     ctx->PSSetShaderResources(0, 4, none4);
   } else if (is_progressive && m->prog) {
+    WinD3DLevel *py = use_rgba8_py ? p->bl_py : p->lv;
+    WinD3DLevel *lv0 = &p->lv[0];
     if (contained && core->edge_ps) {
       // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
-      // lv[0], which the levels and mode 4 read; lv[4] is mode 4's own. Back by a pass, not a copy: lv[4]'s format,
+      // lv0, which the levels and mode 4 read; py[4] is mode 4's own. Back by a pass, not a copy: lv[4]'s format,
       // R10G10B10A2, is of another group than lv[0]'s B8G8R8A8, which CopySubresourceRegion cannot cross; a Gaussian
       // along no direction looks at the one point, the same texel, each 8-bit value back as it was)
       ctx->PSSetShader(core->edge_ps, NULL, 0);
-      post_pass(p, &p->lv[0], w, h, &p->lv[4], w, h, 3, 0, 0, 0);
+      post_pass(p, lv0, w, h, &py[4], w, h, 3, 0, 0, 0);
       ctx->PSSetShader(core->pps, NULL, 0);
-      post_pass(p, &p->lv[4], w, h, &p->lv[0], w, h, 2, 0.25f, 0, 0);
+      post_pass(p, &py[4], w, h, lv0, w, h, 2, 0.25f, 0, 0);
     }
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
-      post_pass(p, &p->lv[j - 1], lw[j - 1], lh[j - 1], &p->lv[j], lw[j], lh[j], 1, 0, 0, 0);
+      WinD3DLevel *src_prev = (j == 1) ? lv0 : &py[j - 1];
+      post_pass(p, src_prev, lw[j - 1], lh[j - 1], &py[j], lw[j], lh[j], 1, 0, 0, 0);
       float target_px = mb_prog_level_px(sp, j, k);
       float have_var = prev_var + 0.75f * (float)(1 << (2 * j - 2));
       float need_var = fmaxf(target_px * target_px - have_var, 0.0f);
       float sg_j = sqrtf(need_var) / (float)(1 << j);
       if (sg_j > 0.3f) {
-        post_pass(p, &p->lv[j], lw[j], lh[j], &p->lv[4], lw[j], lh[j], 2, sg_j, 1, 0);
-        post_pass(p, &p->lv[4], lw[j], lh[j], &p->lv[j], lw[j], lh[j], 2, sg_j, 0, 1);
+        post_pass(p, &py[j], lw[j], lh[j], &py[4], lw[j], lh[j], 2, sg_j, 1, 0);
+        post_pass(p, &py[4], lw[j], lh[j], &py[j], lw[j], lh[j], 2, sg_j, 0, 1);
       }
       prev_var = fmaxf(have_var, target_px * target_px);
     }
@@ -1619,7 +1620,8 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
     p->post_edge.clip[0] = sp; p->post_edge.clip[1] = (float)k;
     float *ms[4] = {p->post_edge.rc, p->post_edge.rs, p->post_edge.outer, p->post_edge.orc};
     for (int j = 0; j < 4; j++) {
-      float dj = (float)(1 << j), tw = (float)p->lv[j].w, th = (float)p->lv[j].h;
+      WinD3DLevel *lj = (j == 0) ? lv0 : &py[j];
+      float dj = (float)(1 << j), tw = (float)lj->w, th = (float)lj->h;
       ms[j][0] = 1.0f / (dj * tw); ms[j][1] = 1.0f / (dj * th);
       ms[j][2] = ((float)lw[j] - 0.5f) / tw; ms[j][3] = ((float)lh[j] - 0.5f) / th;
     }
@@ -1627,14 +1629,14 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
     ctx->PSSetShaderResources(0, 4, none4);
     ctx->VSSetShaderResources(0, 4, none4);
     ctx->PSSetShader(core->prog_ps, NULL, 0);
-    ctx->OMSetRenderTargets(1, &p->lv[4].rt, NULL);
+    ctx->OMSetRenderTargets(1, &py[4].rt, NULL);
     D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
     ctx->RSSetViewports(1, &vp);
     struct { float a[4], b[4]; MBContained edge; } u = {
-      {1.0f / p->lv[0].w, 1.0f / p->lv[0].h, 4.0f, 0.0f}, {(w - 0.5f) / p->lv[0].w, (h - 0.5f) / p->lv[0].h, 0.0f, 0.0f}, p->post_edge};
+      {1.0f / lv0->w, 1.0f / lv0->h, 4.0f, 0.0f}, {(w - 0.5f) / lv0->w, (h - 0.5f) / lv0->h, 0.0f, 0.0f}, p->post_edge};
     ctx->UpdateSubresource(core->pbuf, 0, NULL, &u, 0, 0);
     ctx->PSSetConstantBuffers(0, 1, &core->pbuf);
-    ID3D11ShaderResourceView *srvs[4] = {p->lv[0].srv, p->lv[1].srv, p->lv[2].srv, p->lv[3].srv};
+    ID3D11ShaderResourceView *srvs[4] = {lv0->srv, py[1].srv, py[2].srv, py[3].srv};
     ctx->PSSetShaderResources(0, 4, srvs);
     ctx->RSSetState(core->raster_cut);
     D3D11_RECT vsc = {m->vis_x, m->vis_y, m->vis_x + m->vis_w, m->vis_y + m->vis_h};
@@ -1642,6 +1644,7 @@ static inline WinD3DLevel *blur_grab(WinD3DPasses *p, ID3D11RenderTargetView *ta
     ctx->Draw(3, 0);
     ctx->RSSetState(core->raster);
     ctx->PSSetShaderResources(0, 4, none4);
+    return &py[4];
   } else {
     if (contained) {
       ctx->PSSetShader(core->edge_ps, NULL, 0);
@@ -2858,7 +2861,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
             ad_fill_gu(p, sf);
             ctx->UpdateSubresource(core->gbuf, 0, NULL, &p->gu, 0, 0);
           }
-          if (gkind_raw == 6 && p->gu.misc[1] > 0.5f) {
+          int is_prog = (gkind_raw == 5 && f[start * MB_INST + 22] < -0.5f);
+          if ((gkind_raw == 6 || is_prog) && p->gu.misc[1] > 0.5f) {
             int32_t lim = merged_liquid ? start + 1 : end;
             float saved_through = p->gu.misc[1];
             for (int32_t j = start; j < lim; j++) {

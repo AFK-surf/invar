@@ -2,7 +2,7 @@
 //
 // Directly includes `linux_life.h` (including its `__attribute__((constructor)) life_begin()`)
 // and spawns itself under a real `dbus-run-session` bus (with Xvfb / active X11 or Wayland display
-// for GTK4 `GtkApplication` registration) to verify all 8 lifecycle cases:
+// for GTK4 `GtkApplication` registration) to verify all 9 lifecycle cases:
 //   1. Primary unique instance registers `life_app` in constructor (`is_remote == FALSE`), and a
 //      subsequent `life_ensure_single()` call in `main()` (simulating `mb_host_run()`) is idempotent.
 //   2. Duplicate unique launch hands over via `g_application_activate()` and `_exit(0)`s pre-`main`.
@@ -18,10 +18,15 @@
 //   7. `INVAR_WINDOW=secondary` skips single-instance registration (`life_app == NULL`, reaches `main()`)
 //      without waking primary.
 //   8. Clean primary shutdown with zero leaked child processes.
+//   9. A run that is closing while its folder is replaced (`closing_hold`, `life_out_of_sight`): its window is off the
+//      screen though it goes on; two launches meanwhile hand nothing to it, and once it is gone one of them is the app's
+//      one run and the other is handed to it.
 // Before any of them, in the orchestrator: a notification clicked fronts the app once, and one shown says its words on
 // stdout only in a run someone stands for (looked_at_run), else its tag and how long its title and body are.
 
-#define _POSIX_C_SOURCE 200809L
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <gtk/gtk.h>
@@ -271,6 +276,40 @@ static int run_primary(const char *ready_path, const char *events_path, const ch
   g_main_loop_run(loop);
   g_main_loop_unref(loop);
   return g_primary_timed_out ? 16 : 0;
+}
+
+// An app closing with its folder replaced: its window shown, then off the screen while this thread is held for 2 s.
+static int run_closing(const char *ready_path) {
+  if (!life_app || g_application_get_is_remote(G_APPLICATION(life_app))) return 70;
+  GtkWidget *w = win_slots[0].win = gtk_window_new();
+  gtk_window_present(GTK_WINDOW(w));
+  gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+  while (!gtk_widget_get_mapped(w) && g_get_monotonic_time() < until) g_main_context_iteration(NULL, FALSE);
+  if (!gtk_widget_get_mapped(w)) return 71;
+  closing_hold();
+  life_out_of_sight();
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
+  if (gtk_widget_get_mapped(w) || (surface && gdk_surface_get_mapped(surface))) return 72;
+  FILE *f = fopen(ready_path, "w");
+  if (!f) return 73;
+  fclose(f);
+  g_usleep(2 * G_USEC_PER_SEC);
+  return 0;
+}
+
+static void on_again_activate(GApplication *a, gpointer data) {
+  (void)a;
+  g_main_loop_quit((GMainLoop *)data);
+}
+
+// Opened again while one was closing: this one is the app's one run; well once the other launch was handed to it.
+static int run_opened_again(void) {
+  if (!life_app || g_application_get_is_remote(G_APPLICATION(life_app)) || closing_held()) return 80;
+  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+  g_signal_connect(life_app, "activate", G_CALLBACK(on_again_activate), loop);
+  g_timeout_add(8000, safety_timeout, loop);
+  g_main_loop_run(loop);
+  return g_primary_timed_out ? 81 : 0;
 }
 
 static int wait_for_file(const char *path, int timeout_ms) {
@@ -572,6 +611,51 @@ static int run_orchestrator(const char *argv0) {
     }
   }
 
+  // 9. closing, its window gone, and opened again twice meanwhile
+  {
+    FILE *sf = fopen(stop_path, "w");
+    if (sf) fclose(sf);
+    int st = 0;
+    if (waitpid(primary_pid, &st, 0) < 0 || st != 0) rc = 60;
+    g_spawn_close_pid(primary_pid);
+    unlink(stop_path), unlink(ready_path);
+    char *closing_argv[] = {(char *)self_exe, "--closing", ready_path, NULL};
+    char *again_argv[] = {(char *)self_exe, "--opened-again", NULL};
+    char **env = g_environ_setenv(make_child_env(NULL, NULL, NULL, 0), "XDG_DATA_HOME", dir, TRUE);
+    char *updater = g_build_filename(dir, "dev.invar.SingleInstanceE2E", "updater", NULL);
+    g_mkdir_with_parents(updater, 0700);
+    g_free(updater);
+    GPid closing = 0, again[2] = {0, 0};
+    if (!rc && !g_spawn_async(NULL, closing_argv, env, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &closing, NULL)) rc = 61;
+    if (!rc && !wait_for_file(ready_path, 8000)) rc = 62;
+    gint64 t0 = g_get_monotonic_time();
+    for (int i = 0; i < 2 && !rc; i++)
+      if (!g_spawn_async(NULL, again_argv, env, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &again[i], NULL)) rc = 63;
+    if (closing && (waitpid(closing, &st, 0) < 0 || st != 0) && !rc) {
+      fprintf(stderr, "ERROR: case 9 the closing run ended with status %d\n", st);
+      rc = 64;
+    }
+    // (one is handed to the other and ends before main; the other ends well only once it was handed it)
+    for (int i = 0; i < 2; i++) {
+      if (again[i] && (waitpid(again[i], &st, 0) < 0 || st != 0) && !rc) {
+        fprintf(stderr, "ERROR: case 9 launch %d ended with status %d\n", i, st);
+        rc = 65;
+      }
+    }
+    if (!rc && g_get_monotonic_time() - t0 < 1500 * 1000) rc = 66;  // (not before the closing one was gone)
+    g_strfreev(env);
+    char *lock_path = g_build_filename(dir, "dev.invar.SingleInstanceE2E", "updater", "closing.lock", NULL);
+    unlink(lock_path);
+    for (int i = 0; i < 2; i++) {
+      char *slash = strrchr(lock_path, '/');
+      *slash = 0;
+      rmdir(lock_path);
+    }
+    g_free(lock_path);
+    if (rc) fprintf(stderr, "ERROR: case 9 (rc=%d)\n", rc);
+    goto gone;
+  }
+
 cleanup: {
   FILE *sf = fopen(stop_path, "w");
   if (sf) {
@@ -584,6 +668,8 @@ cleanup: {
     if (rc == 0) rc = 15;
   }
   g_spawn_close_pid(primary_pid);
+}
+gone: {
   unlink(ready_path);
   unlink(events_path);
   unlink(stop_path);
@@ -594,15 +680,32 @@ cleanup: {
 }
 
   if (rc == 0) {
-    printf("PASS: linux_single_instance_test (7 real D-Bus lifecycle cases)\n");
+    printf("PASS: linux_single_instance_test (8 real D-Bus lifecycle cases)\n");
   }
   return rc;
+}
+
+// logind's word that the system goes down, and that it does not after all (on_shutdown): what an update's install asks.
+static int test_shutdown_told(void) {
+  const gboolean going[] = {TRUE, FALSE};
+  for (int i = 0; i < 2; i++) {
+    GVariant *v = g_variant_ref_sink(g_variant_new("(b)", going[i]));
+    on_shutdown(NULL, NULL, NULL, NULL, "PrepareForShutdown", v, NULL);
+    g_variant_unref(v);
+    if (life_shutting_down != (going[i] ? 1 : 0)) {
+      fprintf(stderr, "ERROR: PrepareForShutdown(%d) left life_shutting_down=%d\n", going[i], life_shutting_down);
+      return 0;
+    }
+  }
+  return 1;
 }
 
 int main(int argc, char **argv) {
   if (argc >= 5 && !strcmp(argv[1], "--primary")) {
     return run_primary(argv[2], argv[3], argv[4]);
   }
+  if (argc >= 3 && !strcmp(argv[1], "--closing")) return run_closing(argv[2]);
+  if (argc >= 2 && !strcmp(argv[1], "--opened-again")) return run_opened_again();
   if (argc >= 2 && !strcmp(argv[1], "--expect-no-main")) {
     printf("REACHED_MAIN\n");
     return 99;
@@ -659,5 +762,6 @@ int main(int argc, char **argv) {
   }
   if (!test_notice_clicked_front_seq()) return 50;
   if (!test_notice_log_words()) return 51;
+  if (!test_shutdown_told()) return 52;
   return run_orchestrator(argv[0]);
 }

@@ -32,12 +32,8 @@ struct Halos {
   keyed : collections::OrderedMap[String, Int]
   mut next : Int
   pictures : collections::OrderedMap[Int, HaloPicture]
-  mut none : Bool
   mut blurred : Int
   mut put : Int
-  mut refused : Int
-  mut refused_frame : Int
-  mut ever_put : Bool
   mut gather : Option[Array[Int]]
 }
 
@@ -72,7 +68,7 @@ fn halo_told(at : Int, key : Int) -> Unit {
 /// The instance a halo is drawn by, made before the glyphs it is under (filled once they are: Ctx::halo_fill), in
 /// `ink`, nothing drawn till then; and what gathers them started. -1 where none is drawn.
 fn Ctx::halo_start(self : Ctx, blur : Double, ink : Int64) -> Int {
-  if halos.none || blur <= 0.0 || (ink & 0xFFL) == 0L {
+  if paint_faults.v.halo_none || blur <= 0.0 || (ink & 0xFFL) == 0L {
     return -1
   }
   // (in its own colour: no ink worked out for what is painted (Ctx::ink_by) nor a glyph's own look (glyphs_by) on it)
@@ -115,7 +111,7 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
     }
     k += 2
   }
-  if glyphs.is_empty() || halos.none || sc <= 0.0 {
+  if glyphs.is_empty() || paint_faults.v.halo_none || sc <= 0.0 {
     return
   }
   let (x0, y0) = (a[glyphs[0].0 * inst_size].to_double(), a[glyphs[0].0 * inst_size + 1].to_double())
@@ -241,7 +237,7 @@ fn halo_blurred(a : FixedArray[Float], glyphs : Array[(Int, Int)], x0 : Double, 
     h_glyph(key, o)
     let pic = FixedArray::make(cw * ch * 4, 0.to_byte())
     if !h_glyph_picture(key, pic) {
-      halos.none = true
+      paint_faults.v.halo_none = true
       return Option::None
     }
     // (each of its pixels added where it is drawn, by how much of a pixel here it is)
@@ -362,7 +358,8 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
   // frame short, atlas_ran_short, so that next is drawn): a place taken for a halo not put would push the shelves on
   // for nothing. Told not there (-1, -1) all the same, as the one refused is, so what draws it is made again in that
   // next frame, not kept without it; the frame said short once, by that one)
-  if halos.refused_frame == text_cache.frame {
+  let f = paint_faults.v
+  if f.halo_refused_frame == text_cache.frame {
     glyph_kept(key, { let base_2 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_2.gw, gh: base_2.gh, ox: base_2.ox, oy: base_2.oy, color: base_2.color, plot: base_2.plot, in_colour: base_2.in_colour, sc: base_2.sc } })
     return Option::None
   }
@@ -379,18 +376,18 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
       // (its queue short of memory): asked again frame after frame. One that has taken none and refuses on
       // halos_refused_most frames running takes none: no halo for the rest of the run)
       if !h_atlas_put_cover(x, y, p.w, p.h, p.cover) {
-        halos.refused_frame = text_cache.frame
-        halos.refused += 1
-        if !halos.ever_put && halos.refused >= halos_refused_most {
-          halos.none = true
+        f.halo_refused_frame = text_cache.frame
+        f.halo_refused += 1
+        if !f.halo_ever_put && f.halo_refused >= halos_refused_most {
+          f.halo_none = true
         } else {
           atlas_ran_short(key, p.w, p.h)
           glyph_kept(key, { let base_0 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_0.gw, gh: base_0.gh, ox: base_0.ox, oy: base_0.oy, color: base_0.color, plot: base_0.plot, in_colour: base_0.in_colour, sc: base_0.sc } })
         }
         return Option::None
       }
-      halos.ever_put = true
-      halos.refused = 0
+      f.halo_ever_put = true
+      f.halo_refused = 0
       halos.put += 1
       let g = Glyph::{
         u: x.to_double(),

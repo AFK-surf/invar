@@ -293,7 +293,8 @@ static UIImage *nav_letter(NSString *title, CGFloat size) {
 // apart as the system sets search apart), which does what it says and is never chosen. Each tab a
 // UINavigationController over a slot the app's controller moves into as its tab is chosen, its bar hidden: what a page
 // does is the page's own, in its content. No tabs (the app's own frame on a phone): none, the app's view the whole
-// window as before. Chosen, a tab is said to the app on the system channel (`{"nav": id}`).
+// window as before. Chosen, a tab is said to the app on the system channel (`{"nav": id}`; the one the app is on, pressed
+// again: `"again": true` with it).
 
 // A tab's page: the app's controller in it while its tab is chosen, the status bar, the home indicator and the turns
 // asked of it.
@@ -445,6 +446,11 @@ API_AVAILABLE(ios(18.0))
 }
 @end
 
+// A place pressed, told to the app: `again` where it is the one the app is on.
+static void say_nav(NSString *ident, BOOL again) {
+  say_system(again ? @{@"nav" : ident, @"again" : @YES} : @{@"nav" : ident});
+}
+
 API_AVAILABLE(ios(18.0))
 @interface MBTabs : UITabBarController <UITabBarControllerDelegate, UIPopoverPresentationControllerDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, copy) NSString *spec;
@@ -550,6 +556,9 @@ API_AVAILABLE(ios(18.0))
 // The tabs that carry a dot, drawn over the bar (the system's own badge is a far larger disc), and the views that draw
 // them.
 @property(nonatomic, copy) NSSet<NSString *> *dotTabIds;
+// What stands over the bar now was put there for: these dots, the bar up or away (settleOverBar).
+@property(nonatomic, copy) NSSet<NSString *> *placedDotIds;
+@property(nonatomic) BOOL placedBarUp;
 @property(nonatomic, strong) CADisplayLink *dotLink;
 @property(nonatomic) CFTimeInterval dotLinkUntil;
 - (void)selectWantedTab;
@@ -565,6 +574,7 @@ API_AVAILABLE(ios(18.0))
 - (void)openOverflowFromTab;
 - (void)refreshMoreTab;
 - (void)dotsSaid:(NSSet<NSString *> *)tabIds;
+- (void)settleOverBar;
 - (NSDictionary *)overflowShownPlace;
 - (void)animateMoreSlotTransitionToSelected:(BOOL)toSelected place:(NSDictionary *)place;
 - (void)cancelMoreSlotTransition;
@@ -1703,6 +1713,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   slot.navigationItem.rightBarButtonItems = nil;
   [nav setNavigationBarHidden:YES animated:NO];
   if (slot) nav_put(slot);
+#ifdef __IPHONE_26_0
+  [self settleOverBar];
+#endif
 }
 - (void)apply:(NSDictionary *)b {
   // the places: the items of the groups not folded (the card's own are its page's); the one most wanted apart
@@ -1833,6 +1846,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     }
   }
   [self selectWantedTab];
+#ifdef __IPHONE_26_0
+  [self settleOverBar];
+#endif
 }
 - (BOOL)tabBarController:(UITabBarController *)c shouldSelectTab:(UITab *)tab {
   // Our own overflow tab opens a native popover listing the hidden places instead of UIKit's full-screen More table.
@@ -1858,11 +1874,11 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     }
     return NO;
   }
-  // When the active place is outside the tab bar (e.g. `selected: ""`), UIKit keeps the previous tab selected and
-  // does not fire `didSelectTab:` when the user taps it again. Forward the tap so the app can return to that tab.
-  if (!self.choosing && tab == c.selectedTab &&
-      mb_ios_nav_should_emit_retap(tab.identifier, self.selectedPlaceId)) {
-    say_system(@{@"nav" : tab.identifier});
+  // The tab UIKit has selected, pressed again: told here and not left to UIKit, which goes on to `didSelectTab:` for
+  // some of these presses and not for others (told there too, a press would be told twice). `again` where the app is
+  // on it; without where the app is elsewhere (`selected` none of the tabs, UIKit still lighting the last one).
+  if (!self.choosing && tab == c.selectedTab && tab.identifier.length) {
+    say_nav(tab.identifier, [tab.identifier isEqualToString:self.selectedPlaceId]);
     return NO;
   }
   [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];

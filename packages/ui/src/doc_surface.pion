@@ -90,7 +90,9 @@ pub struct DocModel {
   pub on_delete : (DocDelete) -> Unit
   /// Called on Enter (block split).
   pub on_split : () -> Unit
-  /// Unified native & Web clipboard paste: `(plain_text, html, files)`.
+  /// Unified native & Web clipboard paste: `(plain_text, html, files)`. `html` is what the clipboard holds, neither
+  /// cleaned nor parsed ("" none, also of a paste as plain text); `plain_text` is "" where only HTML or
+  /// files are there (iOS gives the HTML's own words).
   pub on_paste : (String, String, Array[(String, Bytes)]) -> Unit
   /// Optional custom copy/cut serialization returning `(plain_text, html)`.
   /// When `None`, `DocSurface` joins selected block slices with `"\n"` and empty HTML.
@@ -219,12 +221,16 @@ pub struct DocSurface {
   priv mut read_only : () -> Bool
   priv focused_sig : signals::Signal[Bool]
   priv drawn : signals::Signal[Int]
+  // (whether it composes, followed: made as it is first read, DocSurface::composing_said)
+  priv mut said_composing : Option[signals::Signal[Bool]]
   priv mut drawn_rev : Int
   priv mut marked_rev : Int
   priv mut marked_block : String
   priv mut app_edit_rev : Int
   priv mut cut_token : Int
   priv mut paste_rev : Option[Int]
+  /// Whether the clipboard read under way is a paste as plain text: its words alone, never their HTML.
+  priv mut paste_plain : Bool
   priv mut paste_seq : Int
   priv mut retell : Bool
   priv mut let_go : Bool
@@ -428,12 +434,14 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     read_only: fn() { false },
     focused_sig: signals::signal(false),
     drawn: signals::signal(0),
+    said_composing: Option::None,
     drawn_rev: 0,
     marked_rev: 0,
     marked_block: "",
     app_edit_rev: 0,
     cut_token: 0,
     paste_rev: Option::None,
+    paste_plain: false,
     paste_seq: 0,
     retell: false,
     let_go: false,
@@ -512,7 +520,7 @@ pub fn DocSurface::selection(self : DocSurface) -> Option[DocSelection] {
 }
 
 ///|
-/// Whether an IME composition is currently active on this surface.
+/// Whether an IME composition is currently active on this surface, as it is now: not followed (window_composing is).
 pub fn DocSurface::is_composing(self : DocSurface) -> Bool {
   utf16::len(self.marked) > 0
 }
@@ -521,6 +529,19 @@ pub fn DocSurface::is_composing(self : DocSurface) -> Bool {
 /// Current uncommitted IME composition string (empty when not composing).
 pub fn DocSurface::marked_text(self : DocSurface) -> String {
   self.marked
+}
+
+///|
+/// DocSurface::is_composing, followed: told as it begins and ends, not at each letter.
+fn DocSurface::composing_said(self : DocSurface) -> Bool {
+  match self.said_composing {
+    Some(s) => s.get()
+    Option::None => {
+      let s = signals::signal(self.is_composing())
+      self.said_composing = Some(s)
+      s.get()
+    }
+  }
 }
 
 ///|
@@ -535,6 +556,10 @@ fn DocSurface::bump_marked(self : DocSurface) -> Unit {
     ""
   }
   self.marked_block = cur_key
+  match self.said_composing {
+    Some(s) => s.set(self.is_composing())
+    Option::None => ()
+  }
   self.marked_rev = self.marked_rev + 1
   if prev_key != "" && prev_key != cur_key {
     match self.mounted_blocks.get(prev_key) {
@@ -618,30 +643,20 @@ fn doc_surface_ask_drop(id : view::NodeId) -> Unit {
 fn doc_surface_focus_node(id : view::NodeId) -> Unit {
   guard tree_doc_surfaces.get(id) is Some(ds) else { return }
   doc_surface_ask_drop(id)
-  match view_app.v {
-    Some(tree) =>
-    if tree.can_focus(id) {
-      ds.focus_asked = false
-      g().focus_moved(tree_said_id(id))
-      ds.redraw()
-      if !building.v {
-        g().sync_ime()
-      }
-    } else if tree.holds(tree.root().id(), id) && tree.presses_here(id) && !tree.in_use(id) {
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    } else if !tree.holds(tree.root().id(), id) {
-      // Still being attached during tree construction.
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    } else {
-      ds.focus_asked = false
+  guard view_app.v is Some(tree) else { return }
+  if tree.can_focus(id) {
+    ds.focus_asked = false
+    g().focus_moved(tree_said_id(id))
+    ds.redraw()
+    if !building.v {
+      g().sync_ime()
     }
-    Option::None => {
-      // `view_build_tree` has not wired `view_app.v` yet; retry in `doc_surfaces_asked_told`.
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    }
+    return
+  }
+  // (kept asked: in a part not in use, or still being attached to the tree)
+  ds.focus_asked = !tree.holds(tree.root().id(), id) || (tree.presses_here(id) && !tree.in_use(id))
+  if ds.focus_asked {
+    doc_surfaces_asked.push(id)
   }
 }
 
@@ -687,33 +702,26 @@ fn doc_surfaces_asked_told() -> Unit {
 }
 
 ///|
-/// Give keyboard & IME focus to this document surface (or queue until mounted / in_use).
+/// Give keyboard & IME focus to this document surface (or queue until mounted / in_use). While its window is being
+/// built or windows are being switched, once the window is ready: the last asked for in it is given.
 pub fn DocSurface::focus(self : DocSurface) -> Unit {
   match (self.surface_node, self.tree) {
-    (Some(id), Some(tr)) =>
-    in_tree_window(tr, fn() {
-      if tree_doc_surfaces.contains(id) {
-        doc_surface_focus_node(id)
-      } else {
-        self.focus_asked = true
-      }
-    })
+    (Some(id), Some(tr)) => focus_ask(tr, id, fn() { doc_surface_focus_node(id) })
     _ => self.focus_asked = true
   }
 }
 
 ///|
-/// Release keyboard & IME focus if currently held by this document surface.
+/// Release keyboard & IME focus if currently held by this document surface, or asked for it and not given yet. Where the
+/// focus is elsewhere, or asked for elsewhere, it stays so.
 pub fn DocSurface::blur(self : DocSurface) -> Unit {
   self.focus_asked = false
   match (self.surface_node, self.tree) {
     (Some(id), Some(tr)) =>
-    in_tree_window(tr, fn() {
+    focus_let_go(tr, Some(id), fn() {
       doc_surface_ask_drop(id)
-      let c = g()
-      let said = tree_said_id(id)
-      if c.focus == said {
-        c.focus_moved(0, visible=false)
+      if g().focus == tree_said_id(id) {
+        g().focus_moved(0, visible=false)
       }
     })
     _ => ()
@@ -1135,7 +1143,8 @@ pub fn doc_surface(
     })
   })
   if surface.focus_asked {
-    in_tree_window(v.tree, fn() { doc_surface_focus_node(id) })
+    surface.focus_asked = false
+    surface.focus()
   }
   v
 }
@@ -2201,10 +2210,11 @@ fn doc_surface_focus_went(was : Int) -> Unit {
 
 ///|
 fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : () -> Int) -> Unit {
-  let action_changed = c.ime_action_told != 0
+  // (its paste takes HTML: a native host asks for a clipboard read where there is some)
+  let action_changed = c.ime_action_told != hostapi::ime_action_rich
   if action_changed {
-    c.ime_action_told = 0
-    h_ime_action(0)
+    c.ime_action_told = hostapi::ime_action_rich
+    h_ime_action(hostapi::ime_action_rich)
   }
   // Keep ONE continuous IME field session across all blocks of this DocSurface (never reset on cross-block navigation
   // or virtualized block unmount). Only advance session when entering this DocSurface or after an authoritative external edit.
@@ -3214,11 +3224,14 @@ fn doc_surface_copy(ds : DocSurface) -> Bool {
 }
 
 ///|
-fn doc_surface_start_paste(ds : DocSurface, said : Int) -> Unit {
+/// Reads the clipboard for a paste. `plain`: as plain text, its words without their HTML (what is there without words,
+/// files or a picture, as ever).
+fn doc_surface_start_paste(ds : DocSurface, said : Int, plain : Bool) -> Unit {
   match clipboard_read() {
     Some(r) => {
       ds.paste_seq = ds.paste_seq + 1
       ds.paste_rev = Some(ds.app_edit_rev)
+      ds.paste_plain = plain
       desk_start_pasting(said, r)
     }
     Option::None => ()
@@ -3429,7 +3442,7 @@ fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     if !(ds.read_only)() {
-      doc_surface_start_paste(ds, said)
+      doc_surface_start_paste(ds, said, false)
     }
     ds.redraw()
     true
@@ -3462,12 +3475,14 @@ fn doc_surface_apply_clipboard(said : Int, got : Clipboard) -> Bool {
     ds.let_go = true
     ds.bump_marked()
   }
+  let html = if ds.paste_plain { "" } else { got.html }
   match (got.files, got.picture) {
-    (fs, _) if fs.length() >= 1 => (ds.model.on_paste)(got.text, "", fs)
-    (arr, Png(png)) if arr.length() == 0 => (ds.model.on_paste)(got.text, "", [(pasted_picture_name, png)])
+    _ if ds.paste_plain && got.text != "" => (ds.model.on_paste)(got.text, "", [])
+    (fs, _) if fs.length() >= 1 => (ds.model.on_paste)(got.text, html, fs)
+    (arr, Png(png)) if arr.length() == 0 => (ds.model.on_paste)(got.text, html, [(pasted_picture_name, png)])
     _ =>
-    if got.text != "" {
-      (ds.model.on_paste)(got.text, "", [])
+    if got.text != "" || html != "" {
+      (ds.model.on_paste)(got.text, html, [])
     }
   }
   ds.app_edit_rev = ds.app_edit_rev + 1
@@ -3703,14 +3718,14 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
     doc_surface_invoke_cut(ds) |> ignore
     return true
   }
-  if primary_held && !shift && code == key_of_char('v') {
+  if primary_held && code == key_of_char('v') {
     ds.touch_menu = false
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     if !ro {
       let said = doc_surface_said_of(ds)
       if said != 0 {
-        doc_surface_start_paste(ds, said)
+        doc_surface_start_paste(ds, said, shift)
       }
     }
     ds.redraw()

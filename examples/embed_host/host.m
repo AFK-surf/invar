@@ -20,6 +20,7 @@ typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_view, const char *label, int clear_bg);
 typedef void (*detach_fn)(int wid);
 typedef void *(*view_fn)(int wid);
+typedef int (*frames_fn0)(void);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
@@ -610,22 +611,31 @@ int main(int argc, const char **argv) {
 #define RC_STEP(name) \
   printf("Gate 4e %s at %.0f ms\n", name, (NSProcessInfo.processInfo.systemUptime - rc_t0) * 1000.0), fflush(stdout)
       pump_runloop_ms(150);
-      // (1)
-      RC_STEP("(1)");
-      rc_n = 0;
-      rc_in_call = 1;
-      uint64_t t1 = request_presented(widB);
-      rc_in_call = 0;
-      int fB0 = guest_frames(widB);
-      (void)rc_wait(^BOOL { return rc_n > 0; });
-      int fB1 = guest_frames(widB);
-      pump_runloop_ms(250);
-      if (t1 == 0 || request_presented(0) != 0 || request_presented(9999) != 0 || rc_n != 1 ||
-          rc_count(widB, t1) != 1 || fB1 <= fB0 || guest_frames(widB) - fB1 > 1) {
-        fprintf(stderr, "FAIL: Gate 4e(1) — at rest: ticket %llu told %d of %d, frames %d -> %d -> %d" RC_WAITED "\n",
-                (unsigned long long)t1, rc_count(widB, t1), rc_n, fB0, fB1, guest_frames(widB), rc_waited_ms,
-                RC_WAIT_MS);
-        return 1;
+      // (1) (twice: at rest, and with a frame asked before the ticket 0.3 s overdue, as a runner stalled for so long
+      // leaves one: the ask itself draws that frame (requestFrame's wedged link), begun after it and so the ticket's.
+      // The frames are counted from before the ask, then)
+      for (int overdue = 0; overdue < 2; overdue++) {
+        RC_STEP(overdue ? "(1) overdue" : "(1)");
+        if (overdue) {
+          guest_poke(widB);
+          usleep(300 * 1000);
+        }
+        rc_n = 0;
+        int fB0 = guest_frames(widB);
+        rc_in_call = 1;
+        uint64_t t1 = request_presented(widB);
+        rc_in_call = 0;
+        int in_call = guest_frames(widB) - fB0;
+        (void)rc_wait(^BOOL { return rc_n > 0; });
+        int fB1 = guest_frames(widB);
+        pump_runloop_ms(250);
+        if (t1 == 0 || request_presented(0) != 0 || request_presented(9999) != 0 || rc_n != 1 ||
+            rc_count(widB, t1) != 1 || fB1 <= fB0 || guest_frames(widB) - fB1 > 1 || (overdue && in_call != 1)) {
+          fprintf(stderr, "FAIL: Gate 4e(1) — %s: ticket %llu told %d of %d, frames %d (+%d in the ask) -> %d -> %d"
+                  RC_WAITED "\n", overdue ? "a frame overdue" : "at rest", (unsigned long long)t1, rc_count(widB, t1),
+                  rc_n, fB0, in_call, fB1, guest_frames(widB), rc_waited_ms, RC_WAIT_MS);
+          return 1;
+        }
       }
       // (2)
       RC_STEP("(2)");
@@ -797,6 +807,118 @@ int main(int argc, const char **argv) {
       pump_runloop_ms(50);
       printf("Gate 4f present_now ok (invalid wids -> 0, warm-hidden orderOut -> 1, frames %d -> %d)\n",
              fB_pre, fB_post);
+    }
+
+    // Gate 4g: app_visible follows the host's window, as it does a window of the app's own: minimized, hidden, the
+    // surface's view hidden in it. Told with no word from the host, and drawn again once back.
+    {
+      frames_fn0 guest_app_visible = (frames_fn0)dlsym(lib, "guest_embed_app_visible");
+      if (!guest_app_visible) {
+        fprintf(stderr, "FAIL: Gate 4g — missing guest_embed_app_visible\n");
+        return 1;
+      }
+      [winA orderOut:nil];
+      winB.styleMask |= NSWindowStyleMaskMiniaturizable;
+      [winB makeKeyAndOrderFront:nil];
+      // (a screen locked or with no window shown on it says each window covered: only what hides it is asked then)
+      for (int i = 0; i < 100 && !(winB.occlusionState & NSWindowOcclusionStateVisible); i++) pump_runloop_ms(20);
+      int seen = (winB.occlusionState & NSWindowOcclusionStateVisible) != 0;
+      NSView *viewB = (__bridge NSView *)guest_view(widB);
+      const char *said[] = {"minimized", "hidden", "its view hidden"};
+      int bad = 0;
+      for (int c = 0; c < 3; c++) {
+        for (int i = 0; i < 100 && guest_app_visible() != seen; i++) pump_runloop_ms(20);
+        int before = guest_app_visible();
+        if (c == 0) [winB miniaturize:nil];
+        else if (c == 1) [winB orderOut:nil];
+        else viewB.hidden = YES;
+        for (int i = 0; i < 100 && guest_app_visible() != 0; i++) pump_runloop_ms(20);
+        int away = guest_app_visible(), f = guest_frames(widB);
+        if (c == 0) [winB deminiaturize:nil];
+        else if (c == 1) [winB orderFront:nil];
+        else viewB.hidden = NO;
+        for (int i = 0; i < 100 && (guest_app_visible() != seen || guest_frames(widB) <= f); i++) pump_runloop_ms(20);
+        int back = guest_app_visible();
+        printf("Gate 4g app_visible, window %s: %d -> %d -> %d (want %d, 0, %d), %d frame(s) once back\n", said[c], before,
+               away, back, seen, seen, guest_frames(widB) - f);
+        // (its view back in a window said covered all along: nothing changed for the app, no frame asked)
+        bad |= before != seen || away != 0 || back != seen || ((seen || c < 2) && guest_frames(widB) <= f);
+      }
+      if (bad) {
+        fprintf(stderr, "FAIL: Gate 4g — app_visible did not follow the host's window\n");
+        return 1;
+      }
+      [winA orderFront:nil];
+    }
+
+    // Gate 4h: a surface its host keeps out of sight from the start, a web page in it: its tree made and the page up,
+    // sized and heard with nothing asking, nothing presented and nothing built at rest; a page that does not stop
+    // talking building no more often than away_frames.h has it; what it shows changed there, its size too, then shown:
+    // its first frame presented whole, the page told its size. In a window not shown, and in one of no size.
+    {
+      frames_fn guest_made = (frames_fn)dlsym(lib, "guest_embed_made");
+      frames_fn guest_page_width = (frames_fn)dlsym(lib, "guest_embed_page_width");
+      frames_fn guest_page_said = (frames_fn)dlsym(lib, "guest_embed_page_said");
+      focus_fn guest_page_chat = (focus_fn)dlsym(lib, "guest_embed_page_chat");
+      frames_fn guest_presents = (frames_fn)dlsym(lib, "guest_embed_presents");
+      frames_fn guest_first_whole = (frames_fn)dlsym(lib, "guest_embed_first_whole");
+      if (!guest_made || !guest_page_width || !guest_page_said || !guest_page_chat || !guest_presents || !guest_first_whole) {
+        fprintf(stderr, "FAIL: Gate 4h — missing guest_embed_page_* symbols\n");
+        return 1;
+      }
+      NSWindow *winH = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 320, 400) styleMask:style
+                                                     backing:NSBackingStoreBuffered defer:NO];
+      winH.releasedWhenClosed = NO;
+      NSView *none = [[NSView alloc] initWithFrame:NSZeroRect];
+      int widH = guest_attach((__bridge void *)winH.contentView, "HiddenPage", 0);
+      int widN = guest_attach((__bridge void *)none, "HiddenPage", 0);
+      if (widH <= 0 || widN <= 0) {
+        fprintf(stderr, "FAIL: Gate 4h — attach out of sight failed (%d, %d)\n", widH, widN);
+        return 1;
+      }
+      BOOL up = pump_until(15000.0, ^BOOL { return guest_page_width(widH) == 320 && guest_page_width(widN) == 240; });
+      if (!up || guest_made(widH) != 1 || guest_made(widN) != 1 || guest_presents(widH) + guest_presents(widN) != 0) {
+        fprintf(stderr, "FAIL: Gate 4h — out of sight: trees made %d, %d (want 1, 1), pages %d, %d wide (want 320, 240), "
+                "frames %d, %d, presented %d, %d (want 0)\n", guest_made(widH), guest_made(widN), guest_page_width(widH),
+                guest_page_width(widN), guest_frames(widH), guest_frames(widN), guest_presents(widH), guest_presents(widN));
+        return 1;
+      }
+      pump_runloop_ms(300);
+      int restH = guest_frames(widH), restN = guest_frames(widN);
+      pump_runloop_ms(300);
+      if (guest_frames(widH) != restH || guest_frames(widN) != restN) {
+        fprintf(stderr, "FAIL: Gate 4h — at rest out of sight, built %d and %d frames more (want 0)\n",
+                guest_frames(widH) - restH, guest_frames(widN) - restN);
+        return 1;
+      }
+      int saidH = guest_page_said(widH);
+      NSTimeInterval talk0 = NSProcessInfo.processInfo.systemUptime;
+      guest_page_chat(widH, 2000);
+      pump_runloop_ms(2300);
+      double talked = NSProcessInfo.processInfo.systemUptime - talk0;
+      int builtH = guest_frames(widH) - restH, wordsH = guest_page_said(widH) - saidH;
+      if (wordsH < 100 || builtH > 62 + (int)(10.0 * talked) || guest_frames(widN) != restN ||
+          guest_presents(widH) != 0) {
+        fprintf(stderr, "FAIL: Gate 4h — a page talking for %.1f s: %d words heard (want 100 at least), %d frames built "
+                "(at most %d), %d of the other surface's (want 0), %d presented (want 0)\n", talked, wordsH, builtH,
+                62 + (int)(10.0 * talked), guest_frames(widN) - restN, guest_presents(widH));
+        return 1;
+      }
+      guest_poke(widH);
+      [winH setContentSize:NSMakeSize(420, 460)];
+      pump_runloop_ms(60);
+      [winH orderFront:nil];
+      BOOL shown = pump_until(8000.0, ^BOOL { return guest_presents(widH) > 0 && guest_page_width(widH) == 420; });
+      if (!shown || !guest_first_whole(widH)) {
+        fprintf(stderr, "FAIL: Gate 4h — shown: %d presented (want 1 at least), the first %s, the page %d wide (want 420)\n",
+                guest_presents(widH), guest_first_whole(widH) ? "whole" : "a part only", guest_page_width(widH));
+        return 1;
+      }
+      guest_detach(widN);
+      guest_detach(widH);
+      [winH close];
+      printf("Gate 4h out of sight ok (pages 320 and 240 wide, %d words in %d frames, first presented whole at 420)\n",
+             wordsH, builtH);
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).

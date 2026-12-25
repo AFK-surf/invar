@@ -1056,7 +1056,6 @@ struct TextCache {
   mut cur_scale : Double
   mut cur_scale_sq : Int
   mut cur_scale_slot : Int
-  mut scale_overflow : Bool
   mut atlas : Option[hostapi::PagedAtlas]
   mut colour_atlas : Option[hostapi::PagedAtlas]
   fresh : Array[Int]
@@ -1064,15 +1063,6 @@ struct TextCache {
   mut forget_gen : Int
   mut frame : Int
   mut thinned : Int
-  mut short : Bool
-  mut started_over : Int
-  mut too_much : Bool
-  mut short_sig : Int64
-  mut short_count : Int
-  mut frame_short_sig : Int64
-  mut too_much_sig : Int64
-  mut last_sig : Int64
-  mut sig_stable : Bool
   // each shape's most recently used layout (Shaped::lay0_id: its slot)
   lay0s : Lay0Table
   mut buf : Option[FixedArray[Double]]
@@ -1155,7 +1145,7 @@ fn text_arrive(scale~ : Double = -1.0) -> Unit {
   let z = words_zoom.v
   let sc_now = if z == 1.0 || z <= 0.0 { sc_base } else { sc_base / z }
   let has_sc = glyph_scale_valid(sc_now)
-  if text_cache.scale_overflow || (has_sc && glyph_scale_slot_peek(sc_now) < 0 && glyph_scale_slots_full()) {
+  if paint_faults.v.scale_overflow || (has_sc && glyph_scale_slot_peek(sc_now) < 0 && glyph_scale_slots_full()) {
     text_short_reset()
     glyphs_forget(told=false, reason=Other)
     halos_forget()
@@ -1167,28 +1157,30 @@ fn text_arrive(scale~ : Double = -1.0) -> Unit {
 }
 
 fn text_short_reset() -> Unit {
-  text_cache.short = false
-  text_cache.started_over = -1
-  text_cache.too_much = false
-  text_cache.short_sig = -3750763034362895579L
-  text_cache.short_count = 0
-  text_cache.frame_short_sig = 0L
-  text_cache.too_much_sig = 0L
-  text_cache.last_sig = 0L
-  text_cache.sig_stable = false
+  let f = paint_faults.v
+  f.short = false
+  f.started_over = -1
+  f.too_much = false
+  f.short_sig = -3750763034362895579L
+  f.short_count = 0
+  f.frame_short_sig = 0L
+  f.too_much_sig = 0L
+  f.last_sig = 0L
+  f.sig_stable = false
 }
 
 fn atlas_ran_short(key : Int, w : Int, h : Int) -> Unit {
-  text_cache.short = true
+  let f = paint_faults.v
+  f.short = true
   glyphs_lost.v = true
   glyph_moves.v += 1
   if !looks_ref_pass.v {
-    text_cache.short_count = text_cache.short_count + 1
-    let mut h0 = text_cache.short_sig
+    f.short_count = f.short_count + 1
+    let mut h0 = f.short_sig
     h0 = hash_mix(h0, key.to_int64())
     h0 = hash_mix(h0, w.to_int64())
     h0 = hash_mix(h0, h.to_int64())
-    text_cache.short_sig = h0
+    f.short_sig = h0
   }
 }
 
@@ -1236,27 +1228,29 @@ fn hash_glyph_insts(a : FixedArray[Float], first : Int, n : Int, h0 : Int64, cnt
 }
 
 fn compute_short_frame_sig(c : Ctx) -> Int64 {
-  let h0 = hash_mix(text_cache.short_sig, text_cache.short_count.to_int64())
+  let f = paint_faults.v
+  let h0 = hash_mix(f.short_sig, f.short_count.to_int64())
   let (h1, cnt) = hash_glyph_insts(c.inst, 0, c.ninst, h0, 0, false, 0)
   hash_mix(h1, cnt.to_int64())
 }
 
 fn text_frame_end(c : Ctx) -> Unit {
-  if !text_cache.short {
-    text_cache.too_much = false
-    text_cache.too_much_sig = 0L
-    text_cache.frame_short_sig = 0L
-    text_cache.last_sig = 0L
-    text_cache.sig_stable = false
+  let f = paint_faults.v
+  if !f.short {
+    f.too_much = false
+    f.too_much_sig = 0L
+    f.frame_short_sig = 0L
+    f.last_sig = 0L
+    f.sig_stable = false
     return
   }
   let sig = compute_short_frame_sig(c)
-  text_cache.frame_short_sig = sig
-  text_cache.sig_stable = sig == text_cache.last_sig
-  text_cache.last_sig = sig
-  if text_cache.started_over == text_cache.frame {
-    text_cache.too_much = true
-    text_cache.too_much_sig = sig
+  f.frame_short_sig = sig
+  f.sig_stable = sig == f.last_sig
+  f.last_sig = sig
+  if f.started_over == text_cache.frame {
+    f.too_much = true
+    f.too_much_sig = sig
   }
 }
 
@@ -1269,32 +1263,33 @@ fn text_frame_end(c : Ctx) -> Unit {
 /// at a different value (so navigating from an overflow screen to a fragmented-but-fittable screen recovers once
 /// without thrashing restarts while scrolling an overflowing screen).
 fn none_short() -> Unit {
-  let short = text_cache.short
-  let sig = text_cache.frame_short_sig
-  let stable = text_cache.sig_stable
-  text_cache.short = false
-  text_cache.short_sig = -3750763034362895579L
-  text_cache.short_count = 0
-  text_cache.frame_short_sig = 0L
-  text_cache.sig_stable = false
+  let f = paint_faults.v
+  let short = f.short
+  let sig = f.frame_short_sig
+  let stable = f.sig_stable
+  f.short = false
+  f.short_sig = -3750763034362895579L
+  f.short_count = 0
+  f.frame_short_sig = 0L
+  f.sig_stable = false
   if !short {
-    text_cache.too_much = false
-    text_cache.too_much_sig = 0L
-    text_cache.last_sig = 0L
-  } else if text_cache.started_over == text_cache.frame - 1 {
-    text_cache.too_much = true
-    text_cache.too_much_sig = sig
-  } else if !text_cache.too_much || (sig != text_cache.too_much_sig && stable) {
+    f.too_much = false
+    f.too_much_sig = 0L
+    f.last_sig = 0L
+  } else if f.started_over == text_cache.frame - 1 {
+    f.too_much = true
+    f.too_much_sig = sig
+  } else if !f.too_much || (sig != f.too_much_sig && stable) {
     let ms = match text_cache.atlas { Some(a) => a.shelf_count(); Option::None => 0 }
     let cs = match text_cache.colour_atlas { Some(a) => a.shelf_count(); Option::None => 0 }
     if ms <= 1 && cs <= 1 {
-      text_cache.too_much = true
-      text_cache.too_much_sig = sig
+      f.too_much = true
+      f.too_much_sig = sig
       return
     }
-    text_cache.too_much = false
-    text_cache.too_much_sig = 0L
-    text_cache.started_over = text_cache.frame
+    f.too_much = false
+    f.too_much_sig = 0L
+    f.started_over = text_cache.frame
     glyphs_forget(reason=Short)
     // (the same numbers may come out of other pixels, as where the generation moves on)
     presented.forget()
@@ -1305,9 +1300,10 @@ fn none_short() -> Unit {
 /// Whether the frame just drawn left a glyph out that the next, starting the atlases over, will draw: a frame owed
 /// though nothing else changes.
 fn glyphs_short_owed() -> Bool {
-  text_cache.short &&
-  text_cache.started_over != text_cache.frame &&
-  (!text_cache.too_much || text_cache.frame_short_sig != text_cache.too_much_sig)
+  let f = paint_faults.v
+  f.short &&
+  f.started_over != text_cache.frame &&
+  (!f.too_much || f.frame_short_sig != f.too_much_sig)
 }
 
 ///|
@@ -1551,6 +1547,9 @@ fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, draw : Bool, scan_all : Boo
       let g = glyphs.val_at(slot)
       let p = i * 2
       if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) {
+        if g.plot == -2 && shot_guard.v {
+          atlas_ran_short(keys[i], 0, 0)
+        }
         if draw && g.plot >= 0 {
           if g.in_colour {
             atlas_of(true).drawn(g.plot)
@@ -1586,6 +1585,9 @@ fn glyphs_still_range(kept : KeptGlyphs, sc : Double, lo : Int, hi : Int) -> Boo
     let g = glyphs.val_at(slot)
     let p = i * 2
     if g.u != uv[p] || g.v != uv[p + 1] || glyph_other_scale(g, sc) { return false }
+    if g.plot == -2 && shot_guard.v {
+      atlas_ran_short(keys[i], 0, 0)
+    }
     if g.plot >= 0 {
       if g.in_colour {
         atlas_of(true).drawn(g.plot)
@@ -5151,6 +5153,21 @@ fn text_atlas_painted() -> Unit {
 }
 
 ///|
+/// Advances both glyph atlases to a new usage cycle without stepping `text_cache.frame` (so offscreen shots cannot
+/// pin their shelves against the window's own paint in the same frame, without disturbing `none_short()`).
+fn text_atlas_next_frame() -> Unit {
+  for a in [text_cache.atlas, text_cache.colour_atlas] {
+    match a {
+      Some(a) => {
+        a.next_frame()
+        a.painted_now()
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
 /// When the atlases' pages should be looked at next though nothing else asks for a frame (a moment of the frame's
 /// clock), or -1: what gives a page back to the host while the app is idle.
 fn text_atlas_due() -> Double {
@@ -5251,7 +5268,7 @@ fn glyph_scales_reset() -> Unit {
   tc.cur_scale = -1.0
   tc.cur_scale_sq = -1
   tc.cur_scale_slot = 0
-  tc.scale_overflow = false
+  paint_faults.v.scale_overflow = false
 }
 
 fn glyph_scale_slot_peek(sc : Double) -> Int {
@@ -5322,8 +5339,8 @@ fn glyph_scale_slot_try_slow(sc : Double) -> Int {
   }
   // Never clear the shared atlas mid-frame while earlier shapes or glyphs may hold UVs.
   // Defer the reset to the next frame's text_arrive() and let callers mark the frame short.
-  if paint_phase.v == 1 || g().ninst > 0 {
-    tc.scale_overflow = true
+  if shot_guard.v || paint_phase.v == 1 || g().ninst > 0 {
+    paint_faults.v.scale_overflow = true
     return -1
   }
   // Outside painting with zero emitted instances, reset once before reusing slot 0 so no
@@ -5384,11 +5401,20 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
   view::meter_add(if hostapi::glyphs_ahead_able() { view::WorkCount::GlyphAheadTaken } else { view::WorkCount::GlyphSyncRaster }, 1)
   if !a.holds(w, h) {
     view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
-    if w > 0 && h > 0 && !glyph_big_told.v {
-      glyph_big_told.v = true
-      h_log("GLYPHBIG \{w}x\{h} px at \{sc.to_string()} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
+    if w > 0 && h > 0 {
+      if !glyph_big_told.v {
+        glyph_big_told.v = true
+        h_log("GLYPHBIG \{w}x\{h} px at \{sc.to_string()} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
+      }
+      // `plot: -2` distinguishes an unplaceable positive-area glyph from a legitimate empty/whitespace glyph (`plot: -1`);
+      // keep `gw`/`gh` zero so callers checking `g.gw > 0.0` never emit a bogus (0, 0) atlas sample.
+      text_cache.glyphs.set(ck, Glyph::{ u: 0.0, v: 0.0, gw: 0.0, gh: 0.0, ox: 0.0, oy: 0.0, color: color, plot: -2, in_colour: color, sc: sc })
+      if shot_guard.v {
+        atlas_ran_short(ck, w, h)
+      }
+    } else {
+      text_cache.glyphs.set(ck, no_glyph)
     }
-    text_cache.glyphs.set(ck, no_glyph)
     return no_glyph
   }
   match a.place(ck, w, h, glyph_gone) {
@@ -5506,6 +5532,9 @@ fn glyph(key : Int, sc : Double) -> Glyph {
         view::meter_add(view::WorkCount::GlyphReadyHit, 1)
       } else {
         view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
+        if g.plot == -2 && shot_guard.v {
+          atlas_ran_short(ck, 0, 0)
+        }
       }
       glyph_kept(ck, g)
       return g
@@ -5750,6 +5779,7 @@ struct SetShaped {
   size : Double
   weight : Int
   style : Int
+  spacing : Double
   rtl : Bool
   shaped : Shaped
 }
@@ -5923,7 +5953,7 @@ fn same_set_shape(a : Array[WordsSet], b : Array[WordsSet]) -> Bool {
 /// `text`, shaped in `pieces` (each its stretch, weight and style, in order, over all of it) none of them right to left,
 /// as a paragraph right to left: its levels, and each bracket it reads right to left drawn as its mirror (L4) in its
 /// piece's own face. What a stretch of `inl` shows is not its words: read left to right where they stand, no mirror.
-fn set_bidi(text : String, size : Double, pieces : Array[(Int, Int, Int, Int)], inl : Array[WordsInline], parts : SetClusters) -> text::Bidi {
+fn set_bidi(text : String, size : Double, spacing : Double, pieces : Array[(Int, Int, Int, Int)], inl : Array[WordsInline], parts : SetClusters) -> text::Bidi {
   let bd = text::Bidi::new(text, dir=1)
   for it in inl {
     if inline_runs_show(it.runs) { bd.keep_ltr(it.from, it.to) }
@@ -5934,7 +5964,7 @@ fn set_bidi(text : String, size : Double, pieces : Array[(Int, Int, Int, Int)], 
     // (its own character: none of the pieces was mirrored)
     if c == utf16::code_unit_at(text, at).to_int() { return -1 }
     while pieces[p].1 <= at { p = p + 1 }
-    let one = shape(c.unsafe_to_char().to_string(), size, pieces[p].2, style=pieces[p].3)
+    let one = shape(c.unsafe_to_char().to_string(), size, pieces[p].2, style=pieces[p].3, spacing=spacing)
     if one.count() == 1 { one.keys[0] } else { -1 }
   })
   bd
@@ -5954,9 +5984,12 @@ fn set_bidi(text : String, size : Double, pieces : Array[(Int, Int, Int, Int)], 
 ///
 /// `rtl`: read as a paragraph right to left (View::dir), as `shape`'s: the levels of the whole text over its pieces, what
 /// a stretch shows as something else kept in its own order.
-fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines, rtl~ : Bool = false) -> Shaped {
+///
+/// `spacing`: letter spacing, each piece's words and those of what a stretch shows spaced as `shape` spaces them; a
+/// drawing among them is not, as a paragraph's is not (Rich).
+fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], spacing~ : Double, inl~ : Array[WordsInline] = empty_words_inlines, rtl~ : Bool = false) -> Shaped {
   for i, k in set_shapes.v {
-    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.rtl == rtl && same_set_shape(k.set, set) && k.inl == inl {
+    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.spacing == spacing && k.rtl == rtl && same_set_shape(k.set, set) && k.inl == inl {
       if i + 1 < set_shapes.v.length() {
         collections::arr_remove(set_shapes.v, i)
         set_shapes.v.push(k)
@@ -5989,7 +6022,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       for part in set {
         if part.leads { leads = true; break }
       }
-      if !leads { return shape(text, size, weight, style=style, rtl=rtl) }
+      if !leads { return shape(text, size, weight, style=style, spacing=spacing, rtl=rtl) }
     }
     pieces.push((0, n, weight, style))
     at = n
@@ -6037,8 +6070,8 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       let next_from = if ii < inl.length() { imax(inl[ii].from, x) } else { n }
       if next_from > x {
         let e = imin(next_from, b)
-        if parts.put(shape(utf16::substr(text, start=x, end=e), size, w, style=st), x, -1, -1, 0L) {
-          return shape(text, size, weight, style=style, rtl=rtl)
+        if parts.put(shape(utf16::substr(text, start=x, end=e), size, w, style=st, spacing=spacing), x, -1, -1, 0L) {
+          return shape(text, size, weight, style=style, spacing=spacing, rtl=rtl)
         }
         x = e
         continue
@@ -6097,7 +6130,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
           Option::None =>
           if utf16::len(run.text) > 0 {
             let rw = if run.weight > 0 { run.weight } else { w }
-            parts.put(shape(run.text, rsize, rw, style=st | run_style(run)), 0, it.from, first, run.color)
+            parts.put(shape(run.text, rsize, rw, style=st | run_style(run), spacing=spacing), 0, it.from, first, run.color)
           }
         }
         if run.bg != 0L {
@@ -6127,15 +6160,15 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   } else {
     no_shaped_inl
   }
-  let bd = if rtl { Some(set_bidi(text, size, pieces, inl, parts)) } else { None }
-  let shaped = shaped_make(text, parts.starts, parts.lens, parts.adv, parts.keys, parts.cu, empty_shape_ints, n, bd, parts.simple, 0.0, parts.has_cjk, parts.shift, parts.trail, parts.lead, parts.has_nl, inl=sinl)
+  let bd = if rtl { Some(set_bidi(text, size, spacing, pieces, inl, parts)) } else { None }
+  let shaped = shaped_make(text, parts.starts, parts.lens, parts.adv, parts.keys, parts.cu, empty_shape_ints, n, bd, parts.simple, spacing / 2.0, parts.has_cjk, parts.shift, parts.trail, parts.lead, parts.has_nl, inl=sinl)
   if !parts.mono_clamped.is_empty() {
     shaped.set_mono_clamped(parts.mono_clamped)
   }
   if set_shapes.v.length() >= set_shapes_most {
     collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
   }
-  set_shapes.v.push(SetShaped::{ text: text, set: set, inl: words_inlines_kept(inl), size: size, weight: weight, style: style, rtl: rtl, shaped: shaped })
+  set_shapes.v.push(SetShaped::{ text: text, set: set, inl: words_inlines_kept(inl), size: size, weight: weight, style: style, spacing: spacing, rtl: rtl, shaped: shaped })
   shaped
 }
 
@@ -6364,7 +6397,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   let s = if plain {
     shape(text, size, weight, style=style, spacing=spacing, cjk_override=cjk_override, rtl=rtl, widths=widths)
   } else {
-    shape_set(text, size, weight, style, set, inl=inl, rtl=rtl)
+    shape_set(text, size, weight, style, set, spacing=spacing, inl=inl, rtl=rtl)
   }
   // greedy wrapping gives the same lines in any width from the widest
   // line up to the one they were made in (as Node::text_layout)

@@ -40,10 +40,11 @@ extern "C" fn wheel(id : Int, x : Double, y : Double, dx : Double, dy : Double, 
 extern "C" fn key(id : Int, k : Int, m : Int) -> Unit = "ivr_key" { (cb.key)(id, k, m) }
 
 extern "C" fn text(id : Int, k : Int, p : Ptr, n : Int, a : Int, b : Int) -> Unit = "ivr_text" {
-  (cb.text)(id, k, if n > 0 { bytes_from_ptr(p, n).to_string() } else { "" }, a, b)
+  (cb.text)(id, k, if n > 0 { unsafe { bytes_from_ptr(p, n) }.to_string() } else { "" }, a, b)
 }
 
 extern "C" fn outside(k : Int, id : Int, st : Int) -> Unit = "ivr_outside" { (cb.outside)(k, id, st) }
+extern "C" fn ax_now(id : Int) -> Int = "ivr_ax_now" { bit(cb.started && ui::embed_a11y_now(id)) }
 extern "C" fn state(st : Int) -> Unit = "ivr_state" { (cb.state)(st) }
 extern "C" fn shader_sync(enabled : Int) -> Unit = "ivr_shader_sync" {
   if cb.installed { sync_shader_hooks(enabled != 0) }
@@ -120,6 +121,7 @@ extern "C" fn gpu3d_sampler_create(wid : Int, id : Int, ws : Int, wt : Int, mag 
 extern "C" fn gpu3d_sampler_destroy(wid : Int, id : Int) -> Unit = "ivr_gpu3d_sampler_destroy"
 extern "C" fn gpu3d_pipeline_create(wid : Int, id : Int, desc : Ptr, len : Int) -> Int = "ivr_gpu3d_pipeline_create"
 extern "C" fn gpu3d_pipeline_destroy(wid : Int, id : Int) -> Unit = "ivr_gpu3d_pipeline_destroy"
+extern "C" fn gpu3d_pipeline_status(id : Int) -> Int = "ivr_gpu3d_pipeline_status"
 extern "C" fn gpu3d_pass_run(wid : Int, layer : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int) -> Int = "ivr_gpu3d_pass_run"
 extern "C" fn gpu3d_reset(wid : Int) -> Unit = "ivr_gpu3d_reset"
 extern "C" fn layer_render(wid : Int, id : Int, pw : Int, ph : Int, scale : Double, inst : Ptr, count : Int) -> Int = "ivr_layer_render"
@@ -172,12 +174,13 @@ extern "C" fn face_bytes(id : Int, data : Ptr, n : Int64, weight : Int) -> Int =
 extern "C" fn face_family(id : Int, p : Ptr, n : Int64) -> Int = "pion_host_face_add_family"
 extern "C" fn face_clear(id : Int) -> Unit = "mb_host_face_clear"
 extern "C" fn ligatures(id : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
+extern "C" fn features(id : Int, declared : Int, p : Ptr, n : Int64) -> Unit = "pion_host_face_set_features"
 extern "C" fn fallback(id : Int, fb : Int) -> Unit = "pion_host_face_set_fallback"
 extern "C" fn autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
 
 fn bit(value : Bool) -> Int { if value { 1 } else { 0 } }
 
-fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
+unsafe fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
   if cb.started { attach_native(parent, clear, bits) } else { -1 }
 }
 
@@ -186,13 +189,13 @@ fn sync_shader_hooks(enabled : Bool) -> Unit {
     hostapi::set_shader_hooks(
       fn(id, msl, _glsl, hlsl) {
         let src = select_shader_source(msl, hlsl)
-        shader_create(ui::current_window_id(), id, str_data_ptr(src), src.length()) != 0
+        unsafe { shader_create(ui::current_window_id(), id, str_data_ptr(src), src.length()) } != 0
       },
-      shader_destroy,
+      fn(a) { unsafe { shader_destroy(a) } },
       fn(prog, layer, w, h, u, nu, t, nt, flags) {
         let safe_nu = if nu < 0 { 0 } else if nu > u.length() { u.length() } else { nu }
         let safe_nt = if nt < 0 { 0 } else if nt > t.length() { t.length() } else { nt }
-        shader_run(ui::current_window_id(), prog, layer, w, h, array_data_ptr(u), safe_nu, array_data_ptr(t), safe_nt, flags) != 0
+        unsafe { shader_run(ui::current_window_id(), prog, layer, w, h, array_data_ptr(u), safe_nu, array_data_ptr(t), safe_nt, flags) } != 0
       },
     )
   } else {
@@ -207,10 +210,10 @@ fn sync_mesh_hook(enabled : Bool) -> Unit {
       n_verts > verts.length() / 4 || n_indices > indices.length() || n_cmds > cmds.length() / 24 {
         false
       } else {
-        let vp = if n_verts == 0 { ptr_null() } else { array_data_ptr(verts) }
-        let ip = if n_indices == 0 { ptr_null() } else { array_data_ptr(indices) }
-        let cp = if n_cmds == 0 { ptr_null() } else { array_data_ptr(cmds) }
-        mesh_draw_batch(
+        let vp = if n_verts == 0 { ptr_null() } else { unsafe { array_data_ptr(verts) } }
+        let ip = if n_indices == 0 { ptr_null() } else { unsafe { array_data_ptr(indices) } }
+        let cp = if n_cmds == 0 { ptr_null() } else { unsafe { array_data_ptr(cmds) } }
+        unsafe { mesh_draw_batch(
           ui::current_window_id(),
           target_layer_id,
           phys_w,
@@ -222,7 +225,7 @@ fn sync_mesh_hook(enabled : Bool) -> Unit {
           n_indices,
           cp,
           n_cmds,
-        ) != 0
+        ) } != 0
       }
     })
   } else {
@@ -233,30 +236,31 @@ fn sync_mesh_hook(enabled : Bool) -> Unit {
 fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
   if enabled {
     hostapi::set_gpu3d_hooks(
-      gpu3d_caps,
+      fn() { unsafe { gpu3d_caps() } },
       fn(id, usage, data) {
         let len = data.length()
-        if len <= 0 { false } else { gpu3d_buffer_create(ui::current_window_id(), id, usage, bytes_data_ptr(data), len) != 0 }
+        if len <= 0 { false } else { unsafe { gpu3d_buffer_create(ui::current_window_id(), id, usage, bytes_data_ptr(data), len) } != 0 }
       },
       fn(id, offset, data) {
         let len = data.length()
-        if len <= 0 { false } else { gpu3d_buffer_update(ui::current_window_id(), id, offset, bytes_data_ptr(data), len) != 0 }
+        if len <= 0 { false } else { unsafe { gpu3d_buffer_update(ui::current_window_id(), id, offset, bytes_data_ptr(data), len) } != 0 }
       },
-      fn(id) { gpu3d_buffer_destroy(ui::current_window_id(), id) },
+      fn(id) { unsafe { gpu3d_buffer_destroy(ui::current_window_id(), id) } },
       fn(id, ws, wt, mag, min, cmp) {
-        gpu3d_sampler_create(ui::current_window_id(), id, ws, wt, mag, min, cmp) != 0
+        unsafe { gpu3d_sampler_create(ui::current_window_id(), id, ws, wt, mag, min, cmp) } != 0
       },
-      fn(id) { gpu3d_sampler_destroy(ui::current_window_id(), id) },
+      fn(id) { unsafe { gpu3d_sampler_destroy(ui::current_window_id(), id) } },
       fn(id, desc) {
         let len = desc.length()
-        if len <= 0 { false } else { gpu3d_pipeline_create(ui::current_window_id(), id, bytes_data_ptr(desc), len) != 0 }
+        if len <= 0 { false } else { unsafe { gpu3d_pipeline_create(ui::current_window_id(), id, bytes_data_ptr(desc), len) } != 0 }
       },
-      fn(id) { gpu3d_pipeline_destroy(ui::current_window_id(), id) },
+      fn(id) { unsafe { gpu3d_pipeline_destroy(ui::current_window_id(), id) } },
       fn(layer, pw, ph, flags, pass) {
         let len = pass.length()
-        if len <= 0 { false } else { gpu3d_pass_run(ui::current_window_id(), layer, pw, ph, flags, bytes_data_ptr(pass), len) != 0 }
+        if len <= 0 { false } else { unsafe { gpu3d_pass_run(ui::current_window_id(), layer, pw, ph, flags, bytes_data_ptr(pass), len) } != 0 }
       },
-      fn() { gpu3d_reset(ui::current_window_id()) },
+      fn() { unsafe { gpu3d_reset(ui::current_window_id()) } },
+      pipeline_status=Some(fn(a) { unsafe { gpu3d_pipeline_status(a) } }),
     )
   } else {
     hostapi::reset_gpu3d_hooks()
@@ -266,9 +270,9 @@ fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
 fn sync_import_hooks(enabled : Bool) -> Unit {
   if enabled {
     hostapi::set_layer_import_hooks(
-      fn() { import_supported() != 0 },
+      fn() { unsafe { import_supported() } != 0 },
       fn(frame, layer_id, width, height, mipmaps) {
-        layer_import(ui::current_window_id(), frame, layer_id, width, height, bit(mipmaps))
+        unsafe { layer_import(ui::current_window_id(), frame, layer_id, width, height, bit(mipmaps)) }
       },
     )
   } else {
@@ -280,7 +284,7 @@ pub fn install() -> Unit {
   let h = hostapi::Host::noop()
   let ext = hostapi::HostExt::noop()
   ext.glyph_ink_bbox = fn(v, s, w, t, out) {
-    glyph_ink_bbox(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length())
+    unsafe { glyph_ink_bbox(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length()) }
   }
   h.embed_start = Some(fn(f, p, w, k, t) {
     cb.frame = f
@@ -290,63 +294,64 @@ pub fn install() -> Unit {
     cb.text = t
     cb.started = true
   })
-  h.embed_attach = Some(fn(p, c) { attach(p, c, 0) })
-  h.embed_attach_ex = Some(attach)
-  h.embed_set_flags = Some(flags)
-  h.embed_detach = Some(detach)
-  h.embed_view = Some(surface_view)
-  h.embed_container = Some(surface_view)
-  h.embed_tick = Some(fn() { tick(now()) |> ignore })
+  h.embed_attach = Some(fn(p, c) { unsafe { attach(p.as_ptr(), c, 0) } })
+  h.embed_attach_ex = Some(fn(p, c, bits) { unsafe { attach(p.as_ptr(), c, bits) } })
+  h.embed_set_flags = Some(fn(a, b) { unsafe { flags(a, b) } })
+  h.embed_detach = Some(fn(a) { unsafe { detach(a) } })
+  h.embed_view = Some(fn(a) { unsafe { surface_view(a) } })
+  h.embed_container = Some(fn(a) { unsafe { surface_view(a) } })
+  h.embed_tick = Some(fn() { unsafe { tick(now()) } |> ignore })
   h.set_outside = fn(f) { cb.outside = f; true }
   h.set_app_state = fn(f) { cb.state = f }
-  h.window_current = current
-  h.window_drag = window_drag
+  h.window_current = fn() { unsafe { current() } }
+  h.window_drag = fn() { unsafe { window_drag() } }
   h.windows_in_process = fn() { true }
-  h.window_state_id = Some(window_state)
-  h.platform = platform
-  h.now = now
-  h.wall_ms = wall
-  h.event_time = event_time
-  h.mods_held = mods
+  h.window_state_id = Some(fn(a) { unsafe { window_state(a) } })
+  h.platform = fn() { unsafe { platform() } }
+  h.now = fn() { unsafe { now() } }
+  h.wall_ms = fn() { unsafe { wall() } }
+  h.event_time = fn() { unsafe { event_time() } }
+  h.mods_held = fn() { unsafe { mods() } }
   h.keyboard = fn() { 1 }
   h.native_pointing = fn() { 2 }
-  h.request_frame = request_all
-  h.request_frame_for = Some(request_surface)
-  h.request_frame_here = Some(fn() { request_surface(ui::current_window_id()) })
-  h.request_frame_on = Some(fn() { request_surface(ui::current_window_id()) })
-  h.wake_after = wake_after
-  h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { metrics(s, w, t, array_data_ptr(out)) } }
-  h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { base(s, w, t, array_data_ptr(out)) } })
-  h.font_cap_height = Some(cap)
+  h.request_frame = fn() { unsafe { request_all() } }
+  h.request_frame_for = Some(fn(a) { unsafe { request_surface(a) } })
+  h.request_frame_here = Some(fn() { unsafe { request_surface(ui::current_window_id()) } })
+  h.request_frame_on = Some(fn() { unsafe { request_surface(ui::current_window_id()) } })
+  h.wake_after = fn(a) { unsafe { wake_after(a) } }
+  h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { unsafe { metrics(s, w, t, array_data_ptr(out)) } } }
+  h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { unsafe { base(s, w, t, array_data_ptr(out)) } } })
+  h.font_cap_height = Some(fn(a, b, c) { unsafe { cap(a, b, c) } })
   h.shape = fn(v, s, w, t, out) {
-    shape(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length())
+    unsafe { shape(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length()) }
   }
-  h.text_key = fn(v, s, w, t) { text_key(str_data_ptr(v), v.length().to_int64(), s, w, t) }
-  h.glyph = fn(k, out) { if out.length() >= 7 { glyph(k, array_data_ptr(out)) } }
-  h.glyph_put = glyph_put
-  h.glyph_picture = fn(k, out) { picture(k, array_data_ptr(out), out.length()) != 0 }
-  h.atlas_put_cover = fn(x, y, w, height, px) { cover(x, y, w, height, array_data_ptr(px), px.length()) != 0 }
-  h.atlas_size = fn(c) { side(bit(c)) }
-  h.atlas_generation = generation
+  h.text_key = fn(v, s, w, t) { unsafe { text_key(str_data_ptr(v), v.length().to_int64(), s, w, t) } }
+  h.glyph = fn(k, out) { if out.length() >= 7 { unsafe { glyph(k, array_data_ptr(out)) } } }
+  h.glyph_put = fn(a, b, c) { unsafe { glyph_put(a, b, c) } }
+  h.glyph_picture = fn(k, out) { unsafe { picture(k, array_data_ptr(out), out.length()) } != 0 }
+  h.atlas_put_cover = fn(x, y, w, height, px) { unsafe { cover(x, y, w, height, array_data_ptr(px), px.length()) } != 0 }
+  h.atlas_size = fn(c) { unsafe { side(bit(c)) } }
+  h.atlas_generation = fn() { unsafe { generation() } }
   h.glyphs_ahead_able = fn() { true }
-  h.glyphs_ahead = fn(keys, n) { if n > 0 && n <= keys.length() { ahead(array_data_ptr(keys), n) } }
-  h.face_add_bytes = fn(id, data, w) { face_bytes(id, bytes_data_ptr(data), data.length().to_int64(), w) != 0 }
-  h.face_add_family = fn(id, v) { face_family(id, str_data_ptr(v), v.length().to_int64()) != 0 }
-  h.face_clear = face_clear
-  h.face_set_ligatures = fn(id, on) { ligatures(id, bit(on)) }
-  h.face_set_fallback = fallback
-  h.set_host_autospace = fn(on) { autospace(bit(on)) }
-  ext.atlas_pages_now = fn(c) { pages(bit(c)) }
+  h.glyphs_ahead = fn(keys, n) { if n > 0 && n <= keys.length() { unsafe { ahead(array_data_ptr(keys), n) } } }
+  h.face_add_bytes = fn(id, data, w) { unsafe { face_bytes(id, bytes_data_ptr(data), data.length().to_int64(), w) } != 0 }
+  h.face_add_family = fn(id, v) { unsafe { face_family(id, str_data_ptr(v), v.length().to_int64()) } != 0 }
+  h.face_clear = fn(a) { unsafe { face_clear(a) } }
+  h.face_set_ligatures = fn(id, on) { unsafe { ligatures(id, bit(on)) } }
+  h.face_set_features = fn(id, declared, spec) { unsafe { features(id, declared, str_data_ptr(spec), spec.length().to_int64()) } }
+  h.face_set_fallback = fn(a, b) { unsafe { fallback(a, b) } }
+  h.set_host_autospace = fn(on) { unsafe { autospace(bit(on)) } }
+  ext.atlas_pages_now = fn(c) { unsafe { pages(bit(c)) } }
   ext.atlas_pages_most = ext.atlas_pages_now
-  ext.atlas_pages = fn(c, n) { n > 0 && n <= pages(bit(c)) }
+  ext.atlas_pages = fn(c, n) { n > 0 && n <= unsafe { pages(bit(c)) } }
   ext.atlas_initial_size = h.atlas_size
-  ext.layer_supported = fn() { layer_supported() != 0 }
-  ext.layer_render_supported = Some(fn() { layer_render_supported() != 0 })
+  ext.layer_supported = fn() { unsafe { layer_supported() } != 0 }
+  ext.layer_render_supported = Some(fn() { unsafe { layer_render_supported() } != 0 })
   ext.layer_render = fn(id, pw, ph, sc, inst, count) {
-    if count < 0 || (count > 0 && inst.length() < count * 64) {
+    if count < 0 || count > inst.length() / 64 {
       false
     } else {
-      layer_render(
+      unsafe { layer_render(
         ui::current_window_id(),
         id,
         pw,
@@ -354,57 +359,59 @@ pub fn install() -> Unit {
         sc,
         array_data_ptr(inst),
         count,
-      ) != 0
+      ) } != 0
     }
   }
-  ext.layer_destroy = fn(id) { layer_destroy(ui::current_window_id(), id) }
-  h.rn_dirty = dirty
+  ext.layer_destroy = fn(id) { unsafe { layer_destroy(ui::current_window_id(), id) } }
+  h.rn_dirty = fn(a, b, c, d) { unsafe { dirty(a, b, c, d) } }
   h.present = fn(buf, n, r, g, b) {
-    if n >= 0 && n <= buf.length() / 64 { present(array_data_ptr(buf), n, r, g, b) }
+    if n >= 0 && n <= buf.length() / 64 { unsafe { present(array_data_ptr(buf), n, r, g, b) } }
   }
-  h.groups_here = fn() { groups_here() != 0 }
+  h.groups_here = fn() { unsafe { groups_here() } != 0 }
   h.group_set = fn(id, buf, moves, n) {
     if n >= 0 && n <= moves.length() && n <= buf.length() / 64 {
-      group_set(id, array_data_ptr(buf), array_data_ptr(moves), n)
+      unsafe { group_set(id, array_data_ptr(buf), array_data_ptr(moves), n) }
     }
   }
-  h.group_drop = group_drop
-  h.image_load_bytes = fn(data, px) { image_load(bytes_data_ptr(data), data.length(), px) }
-  h.image_info = fn(id, out) { if out.length() >= 4 { image_info(id, array_data_ptr(out)) } else { -1 } }
-  h.image_free = image_free
-  h.image_pixels = fn(id, out) { image_pixels(id, array_data_ptr(out), out.length()) != 0 }
+  h.group_drop = fn(a) { unsafe { group_drop(a) } }
+  h.image_load_bytes = fn(data, px) { unsafe { image_load(bytes_data_ptr(data), data.length(), px) } }
+  h.image_info = fn(id, out) { if out.length() >= 4 { unsafe { image_info(id, array_data_ptr(out)) } } else { -1 } }
+  h.image_free = fn(a) { unsafe { image_free(a) } }
+  h.image_pixels = fn(id, out) { unsafe { image_pixels(id, array_data_ptr(out), out.length()) } != 0 }
   h.set_ime = fn(on, x, y, w, height, v, a, b) {
-    ime(bit(on), x, y, w, height, str_data_ptr(v), v.length(), a, b)
+    unsafe { ime(bit(on), x, y, w, height, str_data_ptr(v), v.length(), a, b) }
   }
-  h.set_cursor = cursor
-  h.dv_haptic = haptic
-  h.clipboard_set = fn(v) { clipboard_set(str_data_ptr(v), v.length()) |> ignore }
-  h.clipboard_set_then = Some(fn(v, done) { done(clipboard_set(str_data_ptr(v), v.length()) != 0) })
-  h.a11y_on = fn() { ax_enabled() != 0 }
-  h.a11y_tree = fn(v) { ax_tree(str_data_ptr(v), v.length()) }
-  h.post_take = ax_count
+  h.set_cursor = fn(a) { unsafe { cursor(a) } }
+  h.dv_haptic = fn(a) { unsafe { haptic(a) } }
+  h.clipboard_set = fn(v) { unsafe { clipboard_set(str_data_ptr(v), v.length()) } |> ignore }
+  h.clipboard_set_then = Some(fn(v, done) { done(unsafe { clipboard_set(str_data_ptr(v), v.length()) } != 0) })
+  h.a11y_on = fn() { unsafe { ax_enabled() } != 0 }
+  h.a11y_tree = fn(v) { unsafe { ax_tree(str_data_ptr(v), v.length()) } }
+  h.post_take = fn() { unsafe { ax_count() } }
   h.post_next = fn() {
-    let p = ax_next()
-    if ptr_is_null(p) { None } else { Some((hostapi::a11y_channel, cstr_to_str(p), "".to_bytes())) }
+    let p = unsafe { ax_next() }
+    if ptr_is_null(p) { None } else { Some((hostapi::a11y_channel, unsafe { cstr_to_str(p) }, "".to_bytes())) }
   }
   hostapi::set_host(h)
   hostapi::set_host_ext(ext)
-  hostapi::set_native_wake(wake_ptr())
-  hostapi::set_native_shape(detached())
-  hostapi::set_native_glyph_ink_bbox(bbox_detached())
+  unsafe { hostapi::set_native_wake(wake_ptr()) }
+  unsafe { hostapi::set_native_shape(detached()) }
+  unsafe { hostapi::set_native_glyph_ink_bbox(bbox_detached()) }
   install_backdrop_warp_hooks()
   hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
   cb.installed = true
-  sync_shader_hooks(shader_supported() != 0)
-  sync_mesh_hook(mesh_supported() != 0)
-  sync_gpu3d_hooks(gpu3d_enabled() != 0)
-  sync_import_hooks(import_supported() != 0)
+  sync_shader_hooks(unsafe { shader_supported() } != 0)
+  sync_mesh_hook(unsafe { mesh_supported() } != 0)
+  sync_gpu3d_hooks(unsafe { gpu3d_enabled() } != 0)
+  sync_import_hooks(unsafe { import_supported() } != 0)
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {
   // (a null parent: a logical surface where the host has no OS view, refused where it needs one)
   if !cb.started { return -1 }
-  ui::embed_attach(parent, if ptr_is_null(label) { "" } else { cstr_to_str(label) }, clear_bg=clear != 0)
+  let view = unsafe { ui::NativeHandle::from_ptr(parent) }
+  let what = if ptr_is_null(label) { "" } else { unsafe { cstr_to_str(label) } }
+  ui::embed_attach(view, what, clear_bg=clear != 0)
 }
 
 pub extern "C" fn iv_remote_detach(id : Int) -> Unit {
@@ -417,7 +424,7 @@ fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double
   if wid < 0 { return }
   let n = rects.length()
   if n == 0 {
-    win_set_hit_rects(wid, ptr_null(), 0)
+    unsafe { win_set_hit_rects(wid, ptr_null(), 0) }
     return
   }
   let buf = FixedArray::make(n * 4, 0.0)
@@ -429,7 +436,7 @@ fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double
     buf[base + 2] = w
     buf[base + 3] = h
   }
-  win_set_hit_rects(wid, array_data_ptr(buf), n)
+  unsafe { win_set_hit_rects(wid, array_data_ptr(buf), n) }
 }
 
 extern "C" fn bw_supported() -> Int = "mb_backdrop_warp_supported"
@@ -444,22 +451,22 @@ extern "C" fn bw_close(handle : Int) -> Unit = "mb_backdrop_warp_close"
 
 fn install_backdrop_warp_hooks() -> Unit {
   hostapi::set_backdrop_warp_hooks(
-    fn() { bw_supported() != 0 },
-    fn(at_win, cols, rows, below, scale) { bw_open_fullscreen(at_win, cols, rows, below, scale) },
-    fn(id, x, y, w, h) { bw_set_rect(id, x, y, w, h) },
+    fn() { unsafe { bw_supported() } != 0 },
+    fn(at_win, cols, rows, below, scale) { unsafe { bw_open_fullscreen(at_win, cols, rows, below, scale) } },
+    fn(id, x, y, w, h) { unsafe { bw_set_rect(id, x, y, w, h) } },
     fn(id, cols, rows, src, blur, dim, opacity) {
-      bw_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) != 0
+      unsafe { bw_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) } != 0
     },
     fn(id, cols, rows, count, src, bdo, dur) {
-      bw_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) != 0
+      unsafe { bw_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) } != 0
     },
-    fn(id) { bw_stop(id) },
-    fn(id) { bw_close(id) },
+    fn(id) { unsafe { bw_stop(id) } },
+    fn(id) { unsafe { bw_close(id) } },
     set_frame_rgb=fn(id, cols, rows, src, blur, dim, opacity, rgb) {
-      bw_set_frame_rgb(id, cols, rows, array_data_ptr(src), blur, dim, opacity, array_data_ptr(rgb)) != 0
+      unsafe { bw_set_frame_rgb(id, cols, rows, array_data_ptr(src), blur, dim, opacity, array_data_ptr(rgb)) } != 0
     },
     play_rgb=fn(id, cols, rows, count, src, bdo, rgb, dur) {
-      bw_play_rgb(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), array_data_ptr(rgb), dur) != 0
+      unsafe { bw_play_rgb(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), array_data_ptr(rgb), dur) } != 0
     },
   )
 }

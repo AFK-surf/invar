@@ -68,15 +68,6 @@ static inline BOOL mb_ios_nav_tab_bar_uses_accent(NSString *wantId, NSString *ac
   return YES;
 }
 
-// Whether tapping an already-selected regular tab must emit a nav event from `shouldSelectTab:` because
-// UIKit does not call `didSelectTab:` when the tab is already selected, yet the active destination
-// (`selectedPlaceId`) is elsewhere (e.g. empty for an out-of-bar destination).
-static inline BOOL mb_ios_nav_should_emit_retap(NSString *tabId, NSString *selectedPlaceId) {
-  if (!tabId.length) return NO;
-  if (!selectedPlaceId.length) return YES;
-  return ![selectedPlaceId isEqualToString:tabId];
-}
-
 // Whether overflow handoff should anchor the morph glyph at the live pressed lens. True only when the
 // live snapshot actually captured accented artwork inside the overflow slot; otherwise `overflowGlyphImage:`
 // falls back to slot-centered `drawSlot:` and `handoffGlyphAtLens` must stay NO so both paths agree.
@@ -169,6 +160,14 @@ static inline BOOL mb_ios_nav_wash_async_needed(BOOL tabsChanged, BOOL hiddenCha
                                                 BOOL washInWindow) {
   if (!hasActionInk || bare) return NO;
   return tabsChanged || hiddenChanged || !washInWindow;
+}
+
+// Whether the tabs' dots must be placed again: they were last placed for the dots `placed` with the bar up or away
+// (`placedUp`), and now `said` are said and the bar is `up`. The same dots with the bar come up since are placed again:
+// said while it was away, none could be.
+static inline BOOL mb_ios_nav_dots_stale(NSSet<NSString *> *placed, BOOL placedUp, NSSet<NSString *> *said, BOOL up) {
+  if (placedUp != up) return YES;
+  return placed.count != said.count || (said.count && ![placed isEqualToSet:said]);
 }
 
 // Whether a tab slot needs its navigation bar items synchronized to the latest `actsKey`.

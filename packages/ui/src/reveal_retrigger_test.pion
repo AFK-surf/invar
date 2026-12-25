@@ -1128,7 +1128,7 @@ test "rr_snap: a window opened over no opaque ground by its JSON, or an embedded
   rr_check(log.length() == 2, "a picture for the panel said not clear: \{rr_said(log)}")
   // an embedded surface on a clear ground
   hostapi::host().embed_attach = Some(fn(_p, _clear) { 9 })
-  let wid_e = embed_attach(ptr_null(), "embedded", clear_bg=true)
+  let wid_e = embed_attach(hostapi::NativeHandle::none(), "embedded", clear_bg=true)
   rr_check(wid_e == 9 && window_clear_ids.contains(wid_e), "the embedded surface on a clear ground: \{wid_e}")
   embed_detach(wid_e)
   rr_check(!window_clear_ids.contains(wid_e), "forgotten as it is detached")

@@ -98,6 +98,8 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
   if !is_supported() {
     return
   }
+  let own = film_words_chroma("🌈")
+  debug_assert(own > 60, "🌈 by itself is drawn without colour (chroma \{own}): no colour emoji font on this machine, or colour glyphs are not drawn in colour")
   let out_dir = hostapi::process_env("INVAR_SATURATION_SHOT_DIR")
   let png = sat_film_png_quad()
   let img_key = "mem:sat-film-quad"
@@ -302,7 +304,7 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
     }
   }
   debug_assert(mut_btn, "must find untouched button rect outside partial dirty rect")
-  c_film_dirty(dx0, dy0, dw, dh)
+  unsafe { c_film_dirty(dx0, dy0, dw, dh) }
   debug_assert(draw_offscreen(inst1_probe, count1, cr, cg, cb), "draw same-frame partial saturation + outside probe")
   debug_assert(save_snapshot_drawn(partial_path), "read retained canvas after same-frame partial draw")
   // Cold full frame of clean `inst1` (s=0.35, original button color) on a fresh offscreen target.

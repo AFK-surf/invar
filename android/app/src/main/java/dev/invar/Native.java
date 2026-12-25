@@ -29,6 +29,12 @@ public final class Native {
     static native void redraw(int viewGen);
     /** The frame the app made handed over (its thread, under MBView's lock): whether it made one. */
     static native boolean publish();
+    /** Whether the last published frame carried at least one queued 3D operation (under MBView's lock). */
+    static native boolean lastPublishedHad3d();
+    /** Current GL context generation for the queued layer/3D ops (GL thread, after contextMade). */
+    static native long glCtxGen();
+    /** Advances the logic thread's stamped context generation after resetting old-context handles. */
+    static native void appCtxGen(long gen);
     /**
      * Whether the frame the app made shows nothing new (its thread, under MBView's lock: frame_mail.h fm_quiet): said to
      * differ nowhere, as the one handed over before, nothing waiting, the surface showing the frame kept whole, no
@@ -75,8 +81,20 @@ public final class Native {
      * JNI also sets 4 (FramePacer.SolidWake.STARTED) only when a new 15-second window opens.
      * This bit schedules the app frames for entry and expiry. It carries no error information. */
     static native int takeGpuError();
-    /** What the app's thread waits for of the GL context done (GL thread: MBView.glSync). */
-    static native void glSync();
+    /** The GL thread took up {@code job}: first of all it does for it, before the frame and uploads that go ahead of it. */
+    static native void glSyncBegan(long job);
+    /** The app's thread still waits for a synchronous GL job ({@link GlSyncCoordinator}): said to the system's log. */
+    static native void glSyncStillWaiting();
+    /**
+     * Runs a queued synchronous GL job (GL thread: MBView.glSyncJob) without releasing its native
+     * handle yet; {@link #glSyncFinish(long, boolean)} runs after commit/abort arbitration.
+     */
+    static native void glSyncRun(long job);
+    /**
+     * Releases the GL thread's reference on {@code job}. When {@code undo} is true (explicit abort
+     * won after GL work began), deletes any GL resource created by that job while context is current.
+     */
+    static native void glSyncFinish(long job, boolean undo);
     static native void pointer(int kind, float x, float y, double time);
     /** A touch screen's finger (kind 10 down, 11 moved, 12 up, 13 called off), by its pointer id, at its own time. */
     static native void touch(int kind, int id, float x, float y, double time);
@@ -129,7 +147,7 @@ public final class Native {
      * Image `id` uploaded as `tex` (0: not decoded) with `mips` mipmap levels, GL thread: ImageMips.DONE_KEPT,
      * DONE_GONE (freed meanwhile: not told) or DONE_FAILED (no room to keep it, `tex` let go: told as failed).
      */
-    static native int imageDone(int id, int tex, int mips);
+    static native int imageDone(int id, int tex, int mips, int w, int h);
     /** Image `id` decoded, its upload queued for the GL thread: on the log with INVAR_IMAGE_LOG=1 (any thread). */
     static native void imageQueued(int id);
     /** How many GL contexts lost the images' textures so far (GL thread). */
@@ -147,7 +165,8 @@ public final class Native {
     static final int OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_PICK = 3, OUTSIDE_GALLERY = 4, OUTSIDE_MARKS = 5,
             OUTSIDE_GRAB = 6, OUTSIDE_UPDATE = 7, OUTSIDE_CLIP = 9, OUTSIDE_NATIVE = 10, OUTSIDE_POSTED = 11,
             OUTSIDE_STREAMED = 12, OUTSIDE_STOOD = 13, OUTSIDE_AUTOFILL = 16, OUTSIDE_SPACE = 18,
-            OUTSIDE_KEY_UP = 19, OUTSIDE_MIC = 20, OUTSIDE_TILT = 21;
+            OUTSIDE_KEY_UP = 19, OUTSIDE_MIC = 20, OUTSIDE_TILT = 21, OUTSIDE_LAYER_LOST = 27,
+            OUTSIDE_GPU3D_FAILED = 30;
 
     /** Feeds captured mono PCM-16 samples into the native microphone DSP snapshot for session `gen`. */
     static native void micPcm(short[] samples, int count, int sampleRate, int gen);

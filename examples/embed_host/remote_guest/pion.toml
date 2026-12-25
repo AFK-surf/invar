@@ -23,6 +23,8 @@ flags = [
   "-Wl,/EXPORT:remote_smoke_import_done_count",
   "-Wl,/EXPORT:remote_smoke_import_last_ok",
   "-Wl,/EXPORT:remote_smoke_g3d_buffer_create",
+  "-Wl,/EXPORT:remote_smoke_reader_rename",
+  "-Wl,/EXPORT:remote_smoke_reader_presses",
   "-Wl,/EXPORT:remote_pixels_start",
   "-Wl,/EXPORT:remote_pixels_select",
   "-Wl,/EXPORT:remote_pixels_last_ok",
@@ -37,4 +39,8 @@ flags = [
   "-Wl,/EXPORT:iv_remote_invalidate",
   "-Wl,/EXPORT:iv_remote_retire",
   "-Wl,/EXPORT:iv_remote_ops_report",
+  "-Wl,/EXPORT:iv_remote_set_input_callbacks",
+  "-Wl,/EXPORT:iv_remote_input_ax_action",
+  "-Wl,/EXPORT:iv_remote_set_ax_active",
+  "-Wl,/EXPORT:iv_remote_get_ax_counts",
 ]

@@ -43,6 +43,6 @@ test "remote embed preserves demand under back pressure and ignores stale receip
       }
     }
   })
-  let rc = exercise()
+  let rc = unsafe { exercise() }
   if rc != 1 { panic("remote surface contract rc=\{rc}") }
 }

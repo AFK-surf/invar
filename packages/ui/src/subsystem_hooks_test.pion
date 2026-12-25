@@ -46,6 +46,7 @@ test "lazy subsystem hooks are safe no-ops when uninstalled and activate on firs
   native_view_hook_stood(0, 0)
   native_view_hook_views_arrive()
   native_view_hook_sites_arrive()
+  native_view_hook_sites_after_frame()
   pdf_opened_hook_call(999999, -1)
 
   // First construction of DocSurface installs doc_surface_hooks.

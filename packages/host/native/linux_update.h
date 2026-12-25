@@ -8,9 +8,13 @@
 // when it is for this machine (its name says its
 // architecture: -x64-linux, -arm64-linux), this app (its folder holds this program, by its name, and its installer,
 // install.sh) and newer (its VERSION). It is put in place as a person puts it: its own installer run (the folder copied
-// where the app lives, its desktop entry written again), and the program opened again as this one quits (a shell waits
-// for this process to end first: two cores never share the data, nor the bus's name); the app quit with one ready, it
-// is put in place as it goes (update_at_quit), not opened again. How it goes the app reads
+// where the app lives, its desktop entry written again), by a process of its own (update_install_start) that goes on
+// where the app has gone, and the program opened again as this one quits (the slot launcher waits for this process to
+// end first: two cores never share the data, nor the bus's name); the app quit with one ready, that process is started
+// and the app is gone at once (update_on_quit), not opened again; one whose own folder is replaced (no slots) is out of
+// sight at once and gone once that is done (linux_closing.h). One such process at a time, and none while what it
+// reads is cleared away: update_lock. Ended at any step it leaves an app that opens, the old build or the new
+// (DESKTOP.md: what install.sh has to keep to). How it goes the app reads
 // (`update_state`: the phase, how far, what went wrong, the build), told each time it changes (MB_OUTSIDE_UPDATE, id 1:
 // 0 while the host works at it, 1 once it is ready, -1 failed). Included by linux_app.c after linux_life.h (app_id, quit_now).
 // Where the core says a delta from this build (update_fetch's `delta`), that is tried first: downloaded as the archive
@@ -18,8 +22,12 @@
 // before it was gzipped (`<name>.raw`; tar reads either), checked against the size and SHA-256 the feed says for it, and
 // ready in the archive's place. Anything wrong with it is said on the update's log and the archive downloaded whole as
 // ever. The made tar, kept until it is in place or another build is asked for, is taken again by a later start.
+#include <fcntl.h>
 #include <glib/gstdio.h>
+#include <signal.h>
+#include <sys/file.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include "linux_soup.h"
 #include "invar_env.h"
 #include "linux_spawn_env.h"
@@ -35,6 +43,8 @@ static char *update_error;
 static int update_working, update_told = 1;
 static gint update_app_ready;
 static int update_health_sent, update_applying_now;
+static gint update_install_over;  // the install update_apply began has ended
+static int update_in_place;  // the one ready is installed already: only the app opened again is left (main thread's)
 
 // Contract: every Linux app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
 // core/app initialization completes so the first healthy frame commits update health; otherwise the slot
@@ -88,29 +98,60 @@ static long long update_build_from_filename(const char *name) {
   return v;
 }
 
-static int update_is_bad_build(long long build) {
-  if (build <= 0) return 0;
+// The builds quarantined after a failed update (`state.json["badBuilds"]`): ",2040,2099,", "," none.
+static char *update_bad_builds(void) {
   char *jpath = update_dir("state.json"), *text = NULL;
-  int bad = 0;
+  GString *bad = g_string_new(",");
   if (g_file_get_contents(jpath, &text, NULL, NULL) && text) {
     const char *p = text;
     jv root;
     memset(&root, 0, sizeof root);
     if (jparse(&p, &root, 0) && root.kind == 'o') {
       const jv *arr = jget(&root, "badBuilds");
-      if (arr && arr->kind == 'a') {
-        for (int i = 0; i < arr->n; i++) {
-          if (arr->at[i].kind == 'n' && arr->at[i].s && strtoll(arr->at[i].s, NULL, 10) == build) {
-            bad = 1;
-            break;
-          }
-        }
-      }
+      for (int i = 0; arr && arr->kind == 'a' && i < arr->n; i++)
+        if (arr->at[i].kind == 'n' && arr->at[i].s)
+          g_string_append_printf(bad, "%lld,", (long long)strtoll(arr->at[i].s, NULL, 10));
     }
     jv_free(&root);
   }
   g_free(text), g_free(jpath);
-  return bad;
+  return g_string_free(bad, FALSE);
+}
+
+static int update_is_bad_build(long long build) {
+  if (build <= 0) return 0;
+  char *bad = update_bad_builds(), *one = g_strdup_printf(",%lld,", build);
+  int is = strstr(bad, one) != NULL;
+  g_free(bad), g_free(one);
+  return is;
+}
+
+// The one lock (`updater/apply.lock`) an install holds from its check to its end, and a download while it clears away
+// and writes what an install reads. flock's belongs to the open file, not to a process: given to the install's process
+// (update_install_start) it is held until that one lets it go at its end, or, killed, until it and all it started are
+// gone, whatever became of this one. Its descriptor (close it to let go); -1 another has it; -2 none to be had here, and why on the log.
+static void update_log(const char *s);
+static int update_lock_take(void) {
+  char *path = update_dir("apply.lock"), *dir = g_path_get_dirname(path);
+  g_mkdir_with_parents(dir, 0700);
+  int low = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600), fd = -1, e = errno;
+  // (never one of the three standard ones, which the process it is given to has for others)
+  if (low >= 0) fd = fcntl(low, F_DUPFD_CLOEXEC, 3), e = errno, close(low);
+  int got = -2;
+  if (fd >= 0) {
+    int r;
+    while ((r = flock(fd, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {}
+    e = errno;
+    got = r == 0 ? fd : e == EWOULDBLOCK ? -1 : -2;
+    if (r != 0) close(fd);
+  }
+  if (got == -2) {
+    char *said = g_strdup_printf("%s: no lock: %s", path, g_strerror(e));
+    update_log(said);
+    g_free(said);
+  }
+  g_free(path), g_free(dir);
+  return got;
 }
 
 // Discover bundled `*-updater` helper in `dir` (zero app-specific names in shared host code).
@@ -146,8 +187,6 @@ static char *update_find_helper(void) {
   }
   return h;
 }
-
-static void update_log(const char *s);
 
 static gpointer update_commit_health_work(gpointer data) {
   (void)data;
@@ -234,7 +273,7 @@ static gboolean update_said(gpointer p) {
   update_percent = w->percent;
   g_free(update_error);
   update_error = w->error;
-  if (!strcmp(w->phase, "failed") || !strcmp(w->phase, "ready")) update_working = 0;
+  if (!strcmp(w->phase, "failed") || !strcmp(w->phase, "ready") || !strcmp(w->phase, "idle")) update_working = 0;
   g_free(w);
   if (changed) {
     update_told = 0;
@@ -588,65 +627,88 @@ static int update_for_here(const char *name) {
   return here;
 }
 
-// The archive (gzipped as released, or the tar a delta made) re-verified against its signed SHA-256,
-// unpacked beside it, checked to be this app's newer build, and its installer run: NULL, or why not.
-static char *update_put(const char *tgz, const char *want_sha256) {
-  if (!want_sha256 || !*want_sha256) return g_strdup("missing expected SHA-256");
-  char *cur_sha = update_sha256(tgz);
-  int sha_ok = cur_sha && !g_ascii_strcasecmp(cur_sha, want_sha256);
-  g_free(cur_sha);
-  if (!sha_ok) {
-    g_unlink(tgz);
-    return g_strdup("archive changed before apply (SHA-256)");
+// The install, by a process of its own that needs nothing of the app's: the archive (gzipped as released, or the tar a
+// delta made) checked against its SHA-256, unpacked into a folder of this run's own, checked to be this app's newer
+// build and none quarantined, and its installer run. The archive is taken away once it is in place, or where it is not
+// the one checked before. What it does goes to update.log; how it ended is its status (update_install_why).
+// $1 the archive, $2 its SHA-256 (lower case), $3 the program's name, $4 the build installed, $5 update_bad_builds,
+// $6 the lock's descriptor, let go of at the end for whatever the installer left running too (flock, util-linux's; where
+// there is none it goes with the last that has it).
+static const char update_install_script[] =
+    "say() { echo \"$(date -Iseconds) $1\"; }\n"
+    "end() { say \"not installed: $2\"; exit \"$1\"; }\n"
+    "dir=${1%/*} stage=\n"
+    "trap '[ -z \"$stage\" ] || rm -rf \"$stage\"; flock -u \"$6\" 2>/dev/null' EXIT\n"
+    // (what a run ended before its end left: the lock says no other is under way)
+    "rm -rf \"$dir/stage\" \"$dir\"/stage.*\n"
+    "sum=$(sha256sum < \"$1\") || end 16 'the archive could not be read'\n"
+    "[ \"${sum%% *}\" = \"$2\" ] || { rm -f \"$1\"; end 10 'archive changed before apply (SHA-256)'; }\n"
+    "stage=$(mktemp -d \"$dir/stage.XXXXXX\") || end 16 'no folder to unpack into'\n"
+    // (-xf: GNU tar and bsdtar both find a gzipped archive gzipped as they read it)
+    "tar -xf \"$1\" -C \"$stage\" || end 11 'incomplete'\n"
+    // its one folder (invar-app/)
+    "for folder in \"$stage\"/*; do break; done\n"
+    "[ -f \"$folder/$3\" ] && [ -x \"$folder/$3\" ] && [ -f \"$folder/install.sh\" ] ||\n"
+    "  end 12 \"not this app (no $3 and install.sh in it)\"\n"
+    "version=$(cat \"$folder/VERSION\") build=\n"
+    "case $version in *.*) build=${version##*.} build=${build%%[!0-9]*};; esac\n"
+    "[ \"${build:-0}\" -gt \"$4\" ] || end 13 \"$version is not newer than build $4\"\n"
+    "case $5 in *\",$build,\"*) end 14 \"build $build was quarantined after a previous failed update\";; esac\n"
+    "(cd \"$folder\" && exec sh \"$folder/install.sh\") || end 15 \"its installer failed ($?)\"\n"
+    "rm -f \"$1\"\n"
+    "say \"build $build is in place\"\n";
+
+// Why an install did not come to its end, by the status it ended with: NULL, it did.
+static const char *update_install_why(int status) {
+  if (!WIFEXITED(status)) return "the install was ended";
+  switch (WEXITSTATUS(status)) {
+    case 0: return NULL;
+    case 10: return "archive changed before apply (SHA-256)";
+    case 11: return "incomplete";
+    case 12: return "not this app";
+    case 13: return "not newer";
+    case 14: return "quarantined after a previous failed update";
+    case 15: return "its installer failed";
+    default: return "the install failed";
   }
-  char *why = NULL;
-  char *dir = g_path_get_dirname(tgz), *stage = g_build_filename(dir, "stage", NULL);
-  char *exe = g_path_get_basename(own_exe), *folder = NULL, *program = NULL, *installer = NULL, *version = NULL;
-  int status = -1;
-  char *rm[] = {"rm", "-rf", stage, NULL}, *mk[] = {"mkdir", "-p", stage, NULL};
-  // (-xf: GNU tar and bsdtar both find a gzipped archive gzipped as they read it)
-  char *untar[] = {"tar", "-xf", (char *)tgz, "-C", stage, NULL};
-  g_spawn_sync(NULL, rm, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
-  g_spawn_sync(NULL, mk, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
-  if (!g_spawn_sync(NULL, untar, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &status, NULL) ||
-      !g_spawn_check_wait_status(status, NULL)) {
-    why = g_strdup("incomplete");
-    goto end;
+}
+
+typedef struct {
+  int lock, log;
+} update_install_fds;
+
+// (between fork and exec: only what is safe there. A session of its own: no signal to the app's group or terminal
+// reaches it. GLib marked every descriptor but the standard ones to be closed; the lock alone is kept)
+static void update_install_setup(gpointer p) {
+  const update_install_fds *f = p;
+  setsid();
+  if (f->log >= 0) dup2(f->log, 1), dup2(f->log, 2);
+  fcntl(f->lock, F_SETFD, 0);
+}
+
+// The install started, with the lock taken for it (update_lock_take), which is let go here either way: its process, 0
+// where it could not be started.
+static GPid update_install_start(const char *tgz, const char *want_sha256, int lock) {
+  char current[16], held[16], *want = g_ascii_strdown(want_sha256 ? want_sha256 : "", -1), *bad = update_bad_builds();
+  char *exe = g_path_get_basename(own_exe), *log = update_dir("update.log");
+  snprintf(current, sizeof current, "%d", (int)mb_host_app_version());
+  update_install_fds f = {lock, open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600)};
+  snprintf(held, sizeof held, "%d", lock);
+  char *argv[] = {"/bin/sh", "-c",    (char *)update_install_script, "update", (char *)tgz, want, exe,
+                  current,   bad,     held, NULL};
+  GPid pid = 0;
+  GError *e = NULL;
+  if (!g_spawn_async("/", argv, NULL,
+                     G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                     update_install_setup, &f, &pid, &e)) {
+    pid = 0;
+    update_log(e ? e->message : "the install was not started");
   }
-  // its one folder (invar-app/)
-  GDir *d = g_dir_open(stage, 0, NULL);
-  const char *first = d ? g_dir_read_name(d) : NULL;
-  if (first) folder = g_build_filename(stage, first, NULL);
-  if (d) g_dir_close(d);
-  if (folder) {
-    program = g_build_filename(folder, exe, NULL);
-    installer = g_build_filename(folder, "install.sh", NULL);
-    char *vpath = g_build_filename(folder, "VERSION", NULL);
-    g_file_get_contents(vpath, &version, NULL, NULL);
-    g_free(vpath);
-  }
-  const char *dot = version ? strrchr(g_strstrip(version), '.') : NULL;
-  if (!folder || !g_file_test(program, G_FILE_TEST_IS_EXECUTABLE) || !g_file_test(installer, G_FILE_TEST_EXISTS)) {
-    why = g_strdup_printf("not this app (no %s and install.sh in it)", exe);
-  } else if (!dot || atoi(dot + 1) <= mb_host_app_version()) {
-    why = g_strdup("not newer");
-  } else if (update_is_bad_build((long long)atoi(dot + 1))) {
-    why = g_strdup_printf("build %d was quarantined after a previous failed update", atoi(dot + 1));
-  } else {
-    char *argv[] = {"sh", installer, NULL}, *out = NULL;
-    if (!g_spawn_sync(folder, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
-                      &status, NULL) ||
-        !g_spawn_check_wait_status(status, NULL))
-      why = g_strdup("its installer failed");
-    else if (out)
-      update_log(g_strstrip(out));
-    g_free(out);
-  }
-  g_spawn_sync(NULL, rm, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
-end:
-  g_free(dir), g_free(stage), g_free(exe), g_free(folder), g_free(program), g_free(installer);
-  g_free(version);
-  return why;
+  g_clear_error(&e);
+  if (f.log >= 0) close(f.log);
+  close(lock);
+  g_free(want), g_free(bad), g_free(exe), g_free(log);
+  return pid;
 }
 
 typedef struct {
@@ -656,8 +718,17 @@ typedef struct {
 
 // New immutable slot staged: delegate relaunch to `<root>/*-updater launch-slot --wait-pid <pid>` so it waits
 // for this process to exit cleanly, activates the new slot under 20s health-gate, and auto-rolls back on failure.
+// The app or the machine on its way out meanwhile: not opened again; ready still, in place already, for the person
+// where the quit or the shutdown is called off.
 static gboolean update_again(gpointer data) {
   (void)data;
+  update_in_place = 1;
+  if (life_leaving() || life_shutting_down) {
+    update_log("in place; not opened again: the app or the system is on its way out");
+    update_say("ready", -1, NULL);
+    return G_SOURCE_REMOVE;
+  }
+  update_log("in place; opened again as this one quits");
   update_applying_now = 1;
   char *helper = update_find_helper();
   char *root = update_root_dir();
@@ -755,19 +826,64 @@ typedef struct {
   char *sha256;
 } update_ready_item;
 
-// Clean quit-time staging (called explicitly on clean quit, NEVER from `atexit()`):
-// re-verifies SHA-256, extracts and registers the new immutable slot via `install.sh` without touching the running slot;
-// the next launch via the slot launcher activates it under full watchdog + auto-rollback.
+// An app with no slots begins to wait for its install. Its loop runs no more: whatever took SIGTERM on it would hold up a
+// log out or a shutdown, so that ends it at once again (the install, a session of its own, goes on).
+static void update_stay_begin(void) {
+  signal(SIGTERM, SIG_DFL);
+  closing_hold();
+  life_out_of_sight();
+}
+
+// The install waited for, CLOSING_WAIT_MS at most: `pid`, or 0 the one update_install_wait waits for.
+static void update_stay(GPid pid) {
+  gint64 until = g_get_monotonic_time() + (gint64)CLOSING_WAIT_MS * 1000;
+  while (pid ? waitpid(pid, NULL, WNOHANG) == 0 : !g_atomic_int_get(&update_install_over)) {
+    if (g_get_monotonic_time() >= until) {
+      update_log("the install has not ended: not waited for any longer, it goes on by itself");
+      return;
+    }
+    g_usleep(20 * 1000);
+  }
+}
+
+// The app quits (called explicitly on a clean quit, NEVER from `atexit()`) with an update ready: its install is started
+// and goes on by itself (update_install_start), nothing waited for; it registers the new immutable slot via `install.sh`
+// without touching the running slot, and the next launch via the slot launcher activates it under full watchdog +
+// auto-rollback. One under way already (`installing`) goes on the same, and the app is not opened again: update_again
+// is this thread's, which does not come back from here. An app with no slots has its very folder replaced: it is out of
+// sight at once, but gone only once the install has ended (or CLOSING_WAIT_MS have passed), and one opened again meanwhile waits for that
+// (linux_closing.h). None is started as the machine goes down (it would be ended
+// midway), nor beside another's: the archive is kept, and found again by the next run.
 static void update_on_quit(void) {
-  if (update_applying_now || update_is_child_window() || !update_ready || strcmp(update_phase, "ready")) return;
-  char *tgz = update_ready;
-  char *sha = update_ready_sha256;
-  update_ready = NULL;
-  update_ready_sha256 = NULL;
-  char *why = update_put(tgz, sha);
-  update_log(why ? why : "staged immutable slot as this one quits");
-  if (!why) g_unlink(tgz);
-  g_free(why), g_free(tgz), g_free(sha);
+  if (update_applying_now || update_is_child_window()) return;
+  int stay = !linux_in_slot(own_exe);
+  if (!strcmp(update_phase, "installing")) {
+    update_log("the install goes on as this one quits");
+    if (stay) {
+      life_quitting = 1;
+      update_stay_begin();
+      update_stay(0);
+    }
+    return;
+  }
+  if (!update_ready || update_in_place || strcmp(update_phase, "ready")) return;
+  if (life_shutting_down) {
+    update_log("not installed as this one quits: the system is on its way down");
+    return;
+  }
+  int lock = update_lock_take();
+  if (lock < 0) {
+    update_log("not installed as this one quits: another install is under way");
+    return;
+  }
+  if (stay) update_stay_begin();
+  GPid pid = update_install_start(update_ready, update_ready_sha256, lock);
+  if (!pid) return;
+  update_log(stay ? "the install is started, waited for out of sight: it replaces this one's folder"
+                  : "the install is started as this one quits");
+  g_clear_pointer(&update_ready, g_free);
+  g_clear_pointer(&update_ready_sha256, g_free);
+  if (stay) update_stay(pid);
 }
 
 // the archive downloaded and checked: kept as ready (on the main thread, where it is read)
@@ -781,12 +897,31 @@ static gboolean update_readied(gpointer p) {
   return G_SOURCE_REMOVE;
 }
 
+// The lock for a download: waited for while an install the run before this one left is under way (seconds).
+#ifndef UPDATE_LOCK_WAIT_MS
+#define UPDATE_LOCK_WAIT_MS 60000
+#endif
+static int update_lock_wait(void) {
+  gint64 until = g_get_monotonic_time() + (gint64)UPDATE_LOCK_WAIT_MS * 1000;
+  int lock;
+  while ((lock = update_lock_take()) == -1 && g_get_monotonic_time() < until) g_usleep(200 * 1000);
+  return lock;
+}
+
 static gpointer update_work(gpointer data) {
   update_ask *a = data;
   char *dir = update_dir("updates"), *why = NULL, *tgz = NULL, *ready_sha = NULL;
+  int lock = -1;
   // (another machine's not downloaded at all)
   if (!update_for_here(a->name)) {
     why = g_strdup_printf("another machine's (%s)", a->name);
+  } else if ((lock = update_lock_wait()) == -1) {
+    // (no failure: there is none yet, and the app's next look asks again)
+    update_log("another install is under way: not downloaded yet");
+    update_say("idle", -1, NULL);
+    goto end;
+  } else if (lock < 0) {
+    why = g_strdup("the updater's folder can't be locked");
   } else {
     // the delta first, where there is one: on any trouble, said and left for the archive downloaded whole
     if (*a->delta) {
@@ -804,6 +939,8 @@ static gpointer update_work(gpointer data) {
       if (tgz) ready_sha = g_strdup(a->sha256);
     }
   }
+  // (let go before it is said ready: installing it takes the lock)
+  if (lock >= 0) close(lock);
   if (why) {
     char *said = g_strdup_printf("failed: %s", why);
     update_log(said);
@@ -820,6 +957,7 @@ static gpointer update_work(gpointer data) {
     g_main_context_invoke(NULL, update_readied, it);
     update_say("ready", -1, NULL);
   }
+end:
   g_free(why), g_free(dir);
   g_free(a->url), g_free(a->sha256), g_free(a->name), g_free(a->delta), g_free(a);
   return NULL;
@@ -861,6 +999,7 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   update_ready = NULL;
   g_free(update_ready_sha256);
   update_ready_sha256 = NULL;
+  update_in_place = 0;
   update_working = 1;
   update_phase = "downloading";
   update_percent = -1;
@@ -872,39 +1011,61 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   g_thread_unref(g_thread_new("update", update_work, a));
 }
 
-// the archive ready re-verified, unpacked, checked and installed; in place, opened again as this one quits
-static gpointer update_put_work(gpointer p) {
-  update_ready_item *it = p;
-  char *why = update_put(it->tgz, it->sha256);
+// (main thread: what was ready is no more)
+static gboolean update_unready(gpointer p) {
+  (void)p;
+  g_clear_pointer(&update_ready, g_free);
+  g_clear_pointer(&update_ready_sha256, g_free);
+  return G_SOURCE_REMOVE;
+}
+
+// the install's process waited for: in place, the app opened again as this one quits
+static gpointer update_install_wait(gpointer p) {
+  GPid pid = (GPid)GPOINTER_TO_INT(p);
+  int status = -1, r;
+  while ((r = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}
+  g_atomic_int_set(&update_install_over, 1);
+  const char *why = r == pid ? update_install_why(status) : "the install failed";
   if (why) {
     char *said = g_strdup_printf("failed: %s", why);
     update_log(said);
     g_free(said);
+    g_main_context_invoke(NULL, update_unready, NULL);
     update_say("failed", -1, why);
   } else {
-    g_unlink(it->tgz);
-    update_log("in place; opened again as this one quits");
     g_main_context_invoke(NULL, update_again, NULL);
   }
-  g_free(why), g_free(it->tgz), g_free(it->sha256), g_free(it);
   return NULL;
 }
 
+// The update put in place now and the app opened again. Its install is the very one a quit starts: the app closed
+// meanwhile, it goes on, and the app stays closed (update_on_quit).
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;  // (opened again here: nothing to say)
-  if (!update_ready || strcmp(update_phase, "ready")) return;
-  update_ready_item *it = g_new0(update_ready_item, 1);
-  it->tgz = update_ready;
-  it->sha256 = update_ready_sha256;
-  update_ready = NULL;
-  update_ready_sha256 = NULL;
+  if (!update_ready || strcmp(update_phase, "ready") || life_leaving() || life_shutting_down) return;
+  // (installed already, the quit or the shutdown it was left for called off)
+  if (update_in_place) {
+    update_again(NULL);
+    return;
+  }
+  int lock = update_lock_take();
+  if (lock == -1) {
+    update_log("another install is under way: still ready, not applied");
+    return;
+  }
+  GPid pid = lock >= 0 ? update_install_start(update_ready, update_ready_sha256, lock) : 0;
+  if (!pid) {
+    update_say("failed", -1, "the install was not started");
+    return;
+  }
+  g_atomic_int_set(&update_install_over, 0);
   update_working = 1;
   update_phase = "installing";
   update_percent = -1;
   update_told = 0;
   schedule();
   away_frame_soon();  // (built while no window is on the screen too: away_frame)
-  g_thread_unref(g_thread_new("update", update_put_work, it));
+  g_thread_unref(g_thread_new("update", update_install_wait, GINT_TO_POINTER((int)pid)));
 }
 
 moonbit_string_t mb_host_update_state(void) {

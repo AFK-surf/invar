@@ -30,6 +30,7 @@
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,
@@ -37,6 +38,8 @@
       gpu3dTexFormatInfo,
       gpu3dValidateTexArgs,
       gpu3dBuildMipChain,
+      gpu3dFailed,
+      layerLost,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
@@ -4599,6 +4602,58 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
   if (kind == 5) {
+    if (prog_glass && u.opt_f.x > 0.5) {
+      let b4 = backdrop4(p);
+      var g3 = b4.rgb;
+      var ga = b4.a;
+      let f_clamped = clamp(fade_r, 0.0, 1.0);
+      let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+      let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+      let m_soft = 0.52 * s3 + 0.48 * s5;
+      let soft_w = pow(max(m_soft, 0.0), 0.92);
+      let ps = soft_w;
+      let sat = mix(1.0, v_p.z, ps);
+      g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
+      ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);
+      let ta = col.a * soft_w;
+      g3 = g3 * (1.0 - ta) + col.rgb * ta;
+      ga = ga * (1.0 - ta) + ta;
+      if (in.v_c2.x + in.v_c2.y + in.v_c2.z > 0.0) {
+        let edge = clamp(0.5 + (d + 0.5) * u.scale, 0.0, 1.0);
+        var dLit: f32 = sd_rr(p - vec2<f32>(0.5), in.v_rect, in.v_rr);
+        var dBack: f32 = sd_rr(p + vec2<f32>(0.5), in.v_rect, in.v_rr);
+        if (!SHORT_CLIP) {
+          dLit = select(notch_cut(dLit, p - vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p - vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+          dBack = select(notch_cut(dBack, p + vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p + vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+        }
+        let lit = clamp(0.5 + dLit * u.scale, 0.0, 1.0);
+        let back = clamp(0.5 + dBack * u.scale, 0.0, 1.0);
+        var w4 = vec4<f32>(g3, ga);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.x * edge);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.y * lit);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.z * back);
+        g3 = w4.rgb;
+        ga = w4.a;
+      }
+      let dn = mb_dither(p * u.scale) * ps / 255.0;
+      if (ga > 0.0 && ga < 1.0) {
+        ga = clamp(ga + dn, 0.0, 1.0);
+      }
+      g3 = clamp(g3 + vec3<f32>(dn), vec3<f32>(0.0), vec3<f32>(ga));
+      let edge_a = smoothstep(0.0, 0.04, fade_r);
+      let visA = a * in.v_c2.w * edge_a;
+      if (u.opt_f.x > 1.5) {
+        let outA = clamp(visA * ga, 0.0, 1.0) * cover;
+        let covA = clamp(visA, 0.0, 1.0) * cover;
+        var eraseK = 0.0;
+        if (1.0 - outA > 1e-4) {
+          eraseK = clamp((covA - outA) / (1.0 - outA), 0.0, 1.0);
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, eraseK);
+      }
+      o = vec4<f32>(g3, ga) * visA;
+      return o * cover;
+    }
     var g3 = backdrop(p);
     // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
     // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
@@ -8076,7 +8131,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const csP = csReady ? st.blurCsPipes : null;
       const canSkipBlit = csReady && !contained && !m.progressive && (k >= 1 || ((m.dualScale || m.sg > 0.3) && canComputeBlurSg(m.sg)));
       const lv0Fmt = m.through ? targetFmt : 'rgba8unorm';
-      const pyFmt = m.through ? 'rgb10a2unorm' : 'rgba8unorm';
+      const pyFmt = (m.through && !m.progressive) ? 'rgb10a2unorm' : 'rgba8unorm';
       ensureWgpuLevels(ww, w, h, lv0Fmt, pyFmt, state);
       if (!canSkipBlit) {
         if (wgpuBlitPass(enc, state, targetView, ww.lv[0].view, ww.lv[0].fmt, w, h, m.px0, py0) < 0) return -1;
@@ -9252,7 +9307,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                     if (!isShortClipInst(arr, gi * INST, kind, sc)) { gShort = false; break; }
                   }
                 }
-                const res = drawGlass(kind, gShort, start, drawCount, end, kind === 6 && B.gthrough > 0.5);
+                const res = drawGlass(kind, gShort, start, drawCount, end, (kind === 6 || (kind === 5 && arr[start * INST + 22] < -0.5)) && B.gthrough > 0.5);
                 if (res !== 1) { endPass(); return res; }
               }
             }
@@ -9911,8 +9966,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (!getPipelineFor(k, fmt, blendMode, false, false, useCore)) ready = false;
       };
       // A frame does not wait for a glass pipeline: a plain fill takes the shape's place (glassStandIn).
-      const checkGlass = (k, isRgba8, sc) => {
-        const maybeThrough = k !== 5 && (seenHole || clearBg);
+      const checkGlass = (k, isRgba8, sc, isProg = false) => {
+        const maybeThrough = (isProg || k !== 5) && (seenHole || clearBg);
         if (pictureKept()) {
           checkPipe(k, isRgba8, 'premul', sc, true);
           if (maybeThrough) checkPipe(k, isRgba8, 'destout', sc, true);
@@ -10013,7 +10068,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             checkGlass(gk, isRgba8, isShortClipInst(arr, b, gk, B.dpr));
           } else {
             if (kind !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = kind; prevRunTid = tid; prevRunSub = 0; }
-            if (kind === 5 || kind === 6) checkGlass(kind, isRgba8, isShortClipInst(arr, b, kind, B.dpr));
+            if (kind === 5 || kind === 6) checkGlass(kind, isRgba8, isShortClipInst(arr, b, kind, B.dpr), kind === 5 && arr[b + 22] < -0.5);
             else checkPipe(kind, isRgba8, kind === 9 ? 'destout' : 'premul', kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), true);
           }
           i++;
@@ -11893,18 +11948,40 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       const shadow = new Uint8Array(allocSize);
       shadow.set(src);
       let buf = null;
+      let scopesPushed = false;
       try {
+        pushScopes();
+        scopesPushed = customScopes;
         buf = device.createBuffer({ size: allocSize, usage: wUsage });
         queue.writeBuffer(buf, 0, shadow, 0, allocSize);
       } catch (err) {
         H.log('invar webgpu gpu3d buffer create error: ' + err);
         if (buf) { try { buf.destroy(); } catch {} }
+        if (scopesPushed) { try { popScopesAll().catch(() => {}); } catch {} }
         return false;
       }
       const old = wgpuGpu3dBuffers.get(id);
       if (old && old.buf) { try { old.buf.destroy(); } catch {} }
-      wgpuGpu3dBuffers.set(id, { buf, usage, byteLen: data.byteLength, allocSize, shadow });
+      const rec = { buf, usage, byteLen: data.byteLength, allocSize, shadow };
+      wgpuGpu3dBuffers.set(id, rec);
+      if (scopesPushed) wgpuGpu3dMadeWatch('buffer', 0, wgpuGpu3dBuffers, id, rec, buf);
       return true;
+    }
+
+    // What was made (out of memory, say) is known to have failed only after the call: `rec` is dropped then, and the app
+    // told its handle is dead, if it is still the one of `id`. `kind`: ui's gpu3d_res_kind_code.
+    function wgpuGpu3dMadeWatch(what, kind, all, id, rec, res) {
+      const failed = (why) => {
+        if (st.lost || all.get(id) !== rec) return;
+        H.log('invar webgpu gpu3d ' + what + ' scope ' + why);
+        all.delete(id);
+        try { res.destroy(); } catch {}
+        gpu3dFailed(kind, id);
+      };
+      popScopesAll().then((errs) => {
+        const hit = errs.find(Boolean);
+        if (hit) failed('error: ' + (hit.message || hit));
+      }, (err) => failed('rejected: ' + err));
     }
 
     function wgpuGpu3dBufferUpdate(id, offset, data) {
@@ -11999,33 +12076,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           );
         }
         view = tex.createView();
-        rec = {
-          tex, view, w, h, fmt, levels: chain.length,
-          failed: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen,
-        };
+        rec = { tex, view, w, h, fmt, levels: chain.length };
         const old = wgpuGpu3dTextures.get(id);
         if (old && old.tex) { try { old.tex.destroy(); } catch {} }
         wgpuGpu3dTextures.set(id, rec);
         if (scopesPushed) {
-          const createdRec = rec;
-          const p = popScopesAll();
           scopesPushed = false;
-          p.then((errs) => {
-            const hit = errs.find(Boolean);
-            if (hit && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
-              createdRec.failed = true;
-              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
-              try { createdRec.tex.destroy(); } catch {}
-              H.log('invar webgpu gpu3d texture scope error: ' + (hit.message || hit));
-            }
-          }, (err) => {
-            if (!st.lost && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
-              createdRec.failed = true;
-              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
-              try { createdRec.tex.destroy(); } catch {}
-              H.log('invar webgpu gpu3d texture scope rejected: ' + err);
-            }
-          });
+          wgpuGpu3dMadeWatch('texture', 3, wgpuGpu3dTextures, id, rec, tex);
         }
         return true;
       } catch (err) {
@@ -12473,15 +12530,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       }
       wgpuGpu3dActiveBatchGroup = gid;
       if (!wgpuGpu3dBatchGroups.has(gid)) {
-        wgpuGpu3dBatchGroups.set(gid, {
-          failed: false,
-          settled: false,
-          sealed: false,
-          pendingChecks: 0,
-          entries: [],
-          gen: B.deviceGen,
-          resetGen: wgpuGpu3dResetGen,
-        });
+        wgpuGpu3dBatchGroups.set(gid, wgpuGpu3dNewBatch(false));
       }
     }
 
@@ -12507,14 +12556,15 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
       }
       H.log('invar webgpu gpu3d pipeline batch rolled back: ' + reason);
+      H.requestFrame();
     }
 
     function wgpuGpu3dFinishBatchCheck(batch) {
-      if (!batch) return;
       batch.pendingChecks--;
       if (batch.sealed && batch.pendingChecks <= 0) {
         batch.settled = true;
         if (!batch.failed) batch.entries = null;
+        H.requestFrame();
       }
     }
 
@@ -12640,16 +12690,10 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         pipeDesc.depthStencil = ds;
       }
 
-      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, mod: null, pipeDescBase: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch: batch || null, variants: null };
+      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, mod: null, pipeDescBase: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch, variants: null };
       const onCompileFailure = (kind, msg) => {
         if (B.deviceGen !== rec.gen || wgpuGpu3dResetGen !== rec.resetGen) return;
-        if (rec.batch) {
-          wgpuGpu3dFailBatch(rec.batch, 'pipe ' + rec.id + ' ' + kind + ': ' + msg);
-        } else if (wgpuGpu3dPipelines.get(rec.id) === rec) {
-          rec.failed = true;
-          rec.pipe = null;
-          H.log('invar webgpu gpu3d ' + kind + ' pipe ' + rec.id + ': ' + msg);
-        }
+        wgpuGpu3dFailBatch(batch, 'pipe ' + rec.id + ' ' + kind + ': ' + msg);
       };
       let scopesPushed = false;
       try {
@@ -12664,10 +12708,10 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         rec.bgl = bgl;
         rec.mod = mod;
         rec.pipeDescBase = pipeDesc;
-        rec.pipe = device.createRenderPipeline(pipeDesc);
+        let shaderSaid = Promise.resolve();
         if (typeof mod.getCompilationInfo === 'function') {
-          if (batch) batch.pendingChecks++;
-          mod.getCompilationInfo().then((info) => {
+          batch.pendingChecks++;
+          shaderSaid = mod.getCompilationInfo().then((info) => {
             const errs = info && Array.isArray(info.messages) ? info.messages.filter((m) => m && m.type === 'error') : [];
             if (errs.length > 0) {
               onCompileFailure('WGSL error', errs.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
@@ -12678,13 +12722,27 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
             wgpuGpu3dFinishBatchCheck(batch);
           });
         }
+        // (a shot's frames are drawn with what is there: the call that asks makes it, checked after)
+        if (shotAt >= 0 || globalThis.__mbrender || typeof device.createRenderPipelineAsync !== 'function') {
+          rec.pipe = device.createRenderPipeline(pipeDesc);
+        } else {
+          batch.pendingChecks++;
+          batch.compiling = true;
+          device.createRenderPipelineAsync(pipeDesc).then((pipe) => {
+            rec.pipe = pipe;
+            wgpuGpu3dFinishBatchCheck(batch);
+          }, (err) => shaderSaid.then(() => {  // (what is wrong with the shader said first: this only says that it is)
+            onCompileFailure('pipeline error', (err && err.message) || err);
+            wgpuGpu3dFinishBatchCheck(batch);
+          }));
+        }
       } catch (err) {
         H.log('invar webgpu gpu3d pipeline create error: ' + err);
         rec.failed = true;
         rec.pipe = null;
       }
       if (scopesPushed) {
-        if (batch) batch.pendingChecks++;
+        batch.pendingChecks++;
         popScopesAll().then((errs) => {
           const hit = errs.find(Boolean);
           if (hit) {
@@ -12696,17 +12754,35 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           wgpuGpu3dFinishBatchCheck(batch);
         });
       }
-      return rec.pipe ? rec : null;
+      return rec.failed ? null : rec;
+    }
+
+    // 1: can be drawn with. 0: it, or another of its batch, is still compiled. -1: failed, released, or never made.
+    function wgpuGpu3dPipelineStatus(id) {
+      const rec = wgpuGpu3dPipelines.get(id);
+      if (!rec || rec.failed || rec.gen !== B.deviceGen || rec.resetGen !== wgpuGpu3dResetGen) return -1;
+      if (rec.batch.compiling && !rec.batch.settled) return 0;
+      return rec.pipe ? 1 : -1;
     }
 
     function wgpuGpu3dPipelineCreate(id, bytes) {
       if (st.lost || id <= 0) return false;
       const desc = parseGpu3dPipelineDesc(bytes);
       if (!desc) return false;
-      const rec = wgpuGpu3dCompilePipeline(desc, id, null);
-      if (!rec) return false;
-      wgpuGpu3dPipelines.set(id, rec);
-      return true;
+      return wgpuGpu3dBatchStart([id], [desc], wgpuGpu3dNewBatch(true));
+    }
+
+    function wgpuGpu3dNewBatch(sealed) {
+      return {
+        failed: false,
+        settled: false,
+        sealed,
+        compiling: false,  // asked for with createRenderPipelineAsync: not to be drawn with before it is settled
+        pendingChecks: 0,
+        entries: [],
+        gen: B.deviceGen,
+        resetGen: wgpuGpu3dResetGen,
+      };
     }
 
     function wgpuGpu3dPipelinesCreate(ids, frameBytes) {
@@ -12722,15 +12798,11 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         return false;
       }
       if (descs.length === 0) return true;
-      const batch = groupBatch || {
-        failed: false,
-        settled: false,
-        sealed: true,
-        pendingChecks: 0,
-        entries: [],
-        gen: B.deviceGen,
-        resetGen: wgpuGpu3dResetGen,
-      };
+      return wgpuGpu3dBatchStart(ids, descs, groupBatch || wgpuGpu3dNewBatch(true));
+    }
+
+    function wgpuGpu3dBatchStart(ids, descs, batch) {
+      const groupBatch = batch.sealed ? null : batch;
       // Reject overlapping IDs while an earlier batch for that ID is still validating asynchronously.
       for (let i = 0; i < descs.length; i++) {
         const id = ids[i] | 0;
@@ -12854,10 +12926,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
 
       // Pre-validate every draw, binding, index bounds, and sampled depth texture before touching target layer.
       const resolvedDraws = [];
+      let waits = false;
       for (let d = 0; d < pass.draws.length; d++) {
         const dr = pass.draws[d];
         const rec = wgpuGpu3dPipelines.get(dr.pipeId);
-        if (!rec || rec.failed || !rec.pipe) return fail();
+        const status = wgpuGpu3dPipelineStatus(dr.pipeId);
+        if (status < 0) return fail();
+        if (status === 0) waits = true;
         const pd = rec.desc;
         if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
         if (dr.vbIds.length < pd.streams.length) return fail();
@@ -12927,7 +13002,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           if (entry.tid >= GPU3D_TEX_BASE) {
             if (entry.tid === GPU3D_TEX_BASE || entry.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
             const tx = wgpuGpu3dTextures.get(entry.tid - GPU3D_TEX_BASE);
-            if (!tx || tx.failed || !tx.view) return fail();
+            if (!tx || !tx.view) return fail();
             entry.view = tx.view;
             if (tx.fmt === 6) {
               const tslot = entry.binding - 16;
@@ -12974,7 +13049,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
         rd.bgl = rd.rec.bgl;
         rd.pipe = rd.rec.pipe;
-        if (unfiltMask !== 0) {
+        if (unfiltMask !== 0 && !waits) {
           for (const tb of rd.rec.desc.textureBindings) {
             if ((nfSampMask & (1 << tb.sampSlot)) !== 0) {
               const samp = sMap.get(tb.sampSlot);
@@ -13038,6 +13113,9 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           rd.pipe = v.pipe;
         }
       }
+
+      // Nothing against it but a pipeline still compiled: the target stays as it is.
+      if (waits) return GPU3D_PASS_WAITS;
 
       let myDepthSeq = 0;
       const submitGen = B.deviceGen;
@@ -13196,22 +13274,18 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
       }
       if (scopePromise) {
+        // (known only now, the call having answered that it is drawn: the app is told the target lacks it)
+        const passFailed = (why) => {
+          if (st.lost || B.deviceGen !== submitGen || wgpuGpu3dResetGen !== submitResetGen) return;
+          H.log('invar webgpu gpu3d pass scope ' + why);
+          if (layers.get(targetLayerId) !== curL) return;
+          if (curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) wgpuGpu3dDestroyAttachments(curL);
+          layerLost(targetLayerId);
+        };
         scopePromise.then((errs) => {
           const hit = errs.find(Boolean);
-          if (hit && !st.lost && B.deviceGen === submitGen && wgpuGpu3dResetGen === submitResetGen) {
-            if (layers.get(targetLayerId) === curL && curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) {
-              wgpuGpu3dDestroyAttachments(curL);
-            }
-            H.log('invar webgpu gpu3d pass scope error: ' + (hit.message || hit));
-          }
-        }, (err) => {
-          if (!st.lost && B.deviceGen === submitGen && wgpuGpu3dResetGen === submitResetGen) {
-            if (layers.get(targetLayerId) === curL && curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) {
-              wgpuGpu3dDestroyAttachments(curL);
-            }
-            H.log('invar webgpu gpu3d pass scope rejected: ' + err);
-          }
-        });
+          if (hit) passFailed('error: ' + (hit.message || hit));
+        }, (err) => passFailed('rejected: ' + err));
       }
       if (mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
       if (mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
@@ -13275,6 +13349,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       gpu3dSamplerDestroy: wgpuGpu3dSamplerDestroy,
       gpu3dPipelineCreate: wgpuGpu3dPipelineCreate,
       gpu3dPipelinesCreate: wgpuGpu3dPipelinesCreate,
+      gpu3dPipelineStatus: wgpuGpu3dPipelineStatus,
       gpu3dBatchGroupSet: wgpuGpu3dBatchGroupSet,
       gpu3dPipelineDestroy: wgpuGpu3dPipelineDestroy,
       gpu3dPassRun: wgpuGpu3dPassRun,

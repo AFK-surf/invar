@@ -20,7 +20,7 @@ This file holds rules only and stays under 16 KB, because every rules file a ses
 - Always isolate IO/compute in a background OS thread using `ui::Worker::pair()` + `ui::WorkerCtx::run_loop()` + `worker.bind()` + `ui::wake_now()` (and mark render-thread view code with `#render_thread`).
 - For `wasm32` and deterministic `ui::Tester` unit tests, use `ui::Worker::inline(handle_cmd)` so view and command logic are 100% shared without OS threads.
 
-Start from [the dual-thread template](examples/worker_app/).
+Start from [the dual-thread template](examples/worker_app/). A command that starts tasks of its own needs `ctx.run_loop_in(s, fn(s, cmd, reply) { ... })`: a closure may not capture the outer `Scope`, nor a task an `emit` closure.
 
 ### 1.2 Never hand-roll `Glass::liquid` in downstream app code
 - Downstream application and business packages **MUST NEVER** call `paint::Glass::liquid(...)` directly.
@@ -112,7 +112,7 @@ PIONC=$PIONC bash scripts/check-linux-host.sh # Linux: compiles 11 EGL/GLES3+GTK
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
 ```
 
-> **Offscreen rendering (`packages/film`)**: supports **macOS Metal** and **Linux EGL/GLES3** (`llvmpipe`); omits OS `NativeView` (`site`/`page`/`video` — pages with WebViews/OS video need real-window recording).
+> **Offscreen rendering (`packages/film`)**: supports **macOS Metal** and **Linux EGL/GLES3** (`llvmpipe`); omits OS `NativeView` (`site`/`page`/`video` — pages with WebViews/OS video need real-window recording). An app that hands its bars to the system (`hostapi::nav_bar`) needs `nav_able=true` and its bars' room (a `system {"bars":{…}}` step in `prepare`; `preview`: in the script): they are drawn as a marked sketch, never the system's look; without it the picture shows the app's own bars.
 
 ---
 

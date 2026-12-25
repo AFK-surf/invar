@@ -62,6 +62,7 @@ fn ctrl_clear_button(
   )
 }
 
+/// `tracking` and `tracking_by`: the letter spacing of what is written and of its placeholder, in points (`ui::field`).
 pub fn liquid_text_field_node(
   parent : view::View,
   field : ui::Field,
@@ -86,6 +87,8 @@ pub fn liquid_text_field_node(
   submitted? : (String) -> Unit,
   edited? : (String) -> Unit,
   leaves~ : Array[Int] = [],
+  tracking? : Double,
+  tracking_by? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
@@ -223,6 +226,8 @@ pub fn liquid_text_field_node(
           submitted=fn(s : String) -> Unit { match submitted { Some(f) => f(s); None => () } },
           edited=on_edited,
           leaves=leaves,
+          tracking?=tracking,
+          tracking_by?=tracking_by,
           colors_by=fn() {
             let d = is_dark_in(fwrap)
             (colors_for(d).content, ctrl_placeholder_ink(d), colors_for(d).accent)

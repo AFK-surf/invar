@@ -52,6 +52,7 @@ fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? :
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
     rate_diag: hostapi::RateDiag::unknown(),
+    jank_causes: hostapi::JankCauses::unsaid(),
   }
 }
 
@@ -606,6 +607,10 @@ test "present_stats: surface diagnostics are sparse and the old sample is unchan
   }
   check(old, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3}}")
   check(diag, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3},\"precond_bits\":{\"dirty_whole\":1,\"dirty_n\":1,\"parts_whole\":1},\"cur_area_split\":{\"shift\":0,\"non_shift\":3,\"45_70\":1,\"gt_90\":2},\"ab_mask\":0}")
+  check(
+    { ..old, miss_layer_written: 2, hits_with_layer: 1 },
+    "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3},\"miss_layer_written\":2,\"hits_with_layer\":1}",
+  )
   hang_summary_told(None)
   t.dispose()
 }
@@ -751,6 +756,7 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
     rate_diag: hostapi::RateDiag::unknown(),
+    jank_causes: hostapi::JankCauses::unsaid(),
   })
   ps_step(t, tick)
   journal_said_shown(t.fake.time + 1.0)
@@ -767,5 +773,69 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
   ps_check(digests[1].present.late_frames == 0 && digests[1].present.missed_vsync == 0, "known once said")
   hang_summary_told(None)
   window_digests_told(None)
+  t.dispose()
+}
+
+test "present_stats: the active jank's causes sum to it in every window, and are left out where the host says none" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let c = hostapi::JankCauses::{
+    never_shown: 1,
+    rate_change: 2,
+    cpu_late: 3,
+    gpu_late: 4,
+    skipped_beat: 5,
+    system_late: 6,
+    unknown: 7,
+    host_drawn: 8,
+    draw_blocked: 9,
+  }
+  // (the window's exported active_jank, its causes and what they sum to: -1 where they are left out)
+  let said = fn() -> (Int, String, Int) {
+    let num = fn(o : collections::OrderedMap[String, codec::Json], k : String) -> Int {
+      match o.get(k) {
+        Some(codec::Json::Number(d, _)) => d.to_int()
+        _ => -1000000
+      }
+    }
+    match present_window_take() {
+      Some(p) =>
+      match p.json() {
+        codec::Json::Object(o) =>
+        match o.get("jank_causes") {
+          Some(codec::Json::Object(j)) => {
+            let mut sum = 0
+            for k in [
+              "never_shown", "rate_change", "cpu_late", "gpu_late", "skipped_beat", "system_late", "unknown", "host_drawn", "draw_blocked",
+            ] {
+              sum = sum + num(j, k)
+            }
+            (num(o, "active_jank"), codec::Json::Object(j).stringify(), sum)
+          }
+          _ => (num(o, "active_jank"), "none", -1)
+        }
+        _ => (-1, "no object", -1)
+      }
+      None => (-1, "no sample", -1)
+    }
+  }
+  t.push_present_sample({ ..ps_sample(60, 45, 45), jank_causes: c })
+  t.push_present_sample({ ..ps_sample(60, 45, 45), jank_causes: c })
+  ps_step(t, tick)
+  t.push_present_sample({ ..ps_sample(60, 38, 38), jank_causes: { ..c, unknown: 0 } })
+  let (jank, all, sum) = said()
+  ps_check(
+    all == "{\"never_shown\":3,\"rate_change\":6,\"cpu_late\":9,\"gpu_late\":12,\"skipped_beat\":15,\"system_late\":18,\"unknown\":14,\"host_drawn\":24,\"draw_blocked\":27}",
+    "causes: \{all}",
+  )
+  ps_check(jank == 128 && sum == jank, "the window's causes sum to its active jank: \{sum} of \{jank}")
+  t.push_present_sample({ ..ps_sample(60, 45, 45), jank_causes: c })
+  let (jank2, _, sum2) = said()
+  ps_check(jank2 == 45 && sum2 == jank2, "the next window's its own: \{sum2} of \{jank2}")
+  t.push_present_sample(ps_sample(4, 2, 2))
+  let (jank3, none, _) = said()
+  ps_check(jank3 == 2 && none == "none", "a host that says no causes: jank \{jank3}, causes \{none}")
   t.dispose()
 }

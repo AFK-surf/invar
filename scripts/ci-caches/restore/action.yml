@@ -1,0 +1,21 @@
+name: Restore caches together
+description: >-
+  Runs actions/cache/restore once per cache, all at the same time and within one deadline. A cache that is not there by
+  then is left out whole: the job builds what it holds.
+inputs:
+  caches:
+    description: >-
+      JSON array of {"id", "path": [...], "key", "restore-keys": [...]}. Paths lie under runner.temp. Where two caches
+      hold the same file, the earlier one's stays.
+    required: true
+  seconds:
+    description: How long the restores may take
+    required: true
+outputs:
+  matched:
+    description: JSON object from each id to the key its cache was restored from, "" where it was not
+  exact:
+    description: JSON object from each id to whether that key is the one asked for
+runs:
+  using: node24
+  main: index.js

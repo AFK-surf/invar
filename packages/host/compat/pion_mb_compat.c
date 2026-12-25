@@ -340,6 +340,7 @@ extern moonbit_string_t mb_host_local_font_families(void);
 // (every native host's text sets a face's ligatures: Apple, Windows, Linux, Android; the local fonts' metadata is the
 // desktops' own, scanned off the main thread: Apple, Windows, Linux)
 extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
+extern void mb_host_face_set_features(int32_t face, int32_t declared, moonbit_string_t spec);
 extern void mb_host_face_set_fallback(int32_t face, int32_t fallback);
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 #define INVAR_HOST_LOCAL_FONT_INFO 1
@@ -498,6 +499,9 @@ extern void mb_host_view_tell(int32_t id, int32_t what, moonbit_string_t text);
 extern void mb_host_browser_drop_partition(moonbit_string_t partition);
 extern int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persistent, moonbit_string_t cookies_json);
 extern int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent);
+extern int32_t mb_host_browser_cookies_for_url_supported(void);
+extern int32_t mb_host_browser_delete_cookies(moonbit_string_t partition, int32_t persistent, moonbit_string_t cookies_json);
+extern int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t partition, int32_t persistent, moonbit_string_t url);
 extern int32_t mb_host_browser_set_cookies_async(moonbit_string_t partition, int32_t persistent, int32_t skip_existing, moonbit_string_t cookies_json);
 extern int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target);
 extern int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target);
@@ -516,6 +520,7 @@ extern void mb_host_hotkey_clear(moonbit_string_t id);
 
 // device_native
 extern moonbit_string_t mb_host_clip_text(int32_t id);
+extern moonbit_string_t mb_host_clip_html(int32_t id);
 extern moonbit_bytes_t mb_host_clip_png(int32_t id);
 extern moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i);
 extern moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i);
@@ -1091,6 +1096,12 @@ void *pion_host_local_font_families(void) {
 
 void pion_host_face_set_ligatures(int32_t face, int32_t on) {
   mb_host_face_set_ligatures(face, on);
+}
+
+void pion_host_face_set_features(int32_t face, int32_t declared, const char *spec, int64_t spec_len) {
+  moonbit_string_t ms = pion_mb_str_from_utf8(spec, spec_len);
+  mb_host_face_set_features(face, declared, ms);
+  moonbit_decref(ms);
 }
 
 void pion_host_face_set_fallback(int32_t face, int32_t fallback) {
@@ -1913,6 +1924,24 @@ int32_t pion_host_browser_get_cookies(const char *partition, int64_t plen, int32
   return r;
 }
 
+int32_t pion_host_browser_get_cookies_for_url(const char *partition, int64_t plen, int32_t persistent, const char *url, int64_t ulen) {
+  moonbit_string_t mp = pion_mb_str_from_utf8(partition, plen);
+  moonbit_string_t mu = pion_mb_str_from_utf8(url, ulen);
+  int32_t r = mb_host_browser_get_cookies_for_url(mp, persistent, mu);
+  moonbit_decref(mp);
+  moonbit_decref(mu);
+  return r;
+}
+
+int32_t pion_host_browser_delete_cookies(const char *partition, int64_t plen, int32_t persistent, const char *json, int64_t jlen) {
+  moonbit_string_t mp = pion_mb_str_from_utf8(partition, plen);
+  moonbit_string_t mj = pion_mb_str_from_utf8(json, jlen);
+  int32_t r = mb_host_browser_delete_cookies(mp, persistent, mj);
+  moonbit_decref(mp);
+  moonbit_decref(mj);
+  return r;
+}
+
 int32_t pion_host_browser_set_cookies_async(const char *partition, int64_t plen, int32_t persistent, int32_t skip_existing, const char *json, int64_t jlen) {
   moonbit_string_t mp = pion_mb_str_from_utf8(partition, plen);
   moonbit_string_t mj = pion_mb_str_from_utf8(json, jlen);
@@ -1995,6 +2024,10 @@ void pion_host_hotkey_clear(const char *id, int64_t id_len) {
 
 void *pion_host_clip_text(int32_t id) {
   return mb_str_to_pion(mb_host_clip_text(id));
+}
+
+void *pion_host_clip_html(int32_t id) {
+  return mb_str_to_pion(mb_host_clip_html(id));
 }
 
 void *pion_host_clip_png(int32_t id) {
@@ -2193,6 +2226,15 @@ int32_t mb_host_present_sample(double *out) {
 #endif
 
 
+// The app's thread's slow waits on the GL thread (@host gl_sync_waits, for the journal's hangs): only Android's host has
+// them (android_host.c gl_sync).
+#if !defined(__ANDROID__)
+int32_t mb_host_gl_sync_took(double *out) {
+  (void)out;
+  return 0;
+}
+#endif
+
 // The parts of the frame just presented (@host present, for the journal's hangs): only Windows' renderer times them
 // (win_render.cpp); every other host says none.
 #if !defined(_WIN32)
@@ -2299,6 +2341,16 @@ int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const 
   (void)ids; (void)count; (void)descs_frame; (void)frame_len;
   return 0;
 }
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
+  (void)id; (void)desc; (void)len;
+  return 0;
+}
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len) {
+  (void)ids; (void)count; (void)descs_frame; (void)frame_len;
+  return 0;
+}
+int32_t mb_host_gpu3d_pipeline_status(int32_t id) { (void)id; return -1; }
 void mb_host_gpu3d_pipeline_destroy(int32_t id) { (void)id; }
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
@@ -2306,6 +2358,12 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   return 0;
 }
 void mb_host_gpu3d_reset(void) {}
+int32_t mb_host_gpu3d_last_error(void) { return 0; }
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
+  (void)out_pairs;
+  (void)max_pairs;
+  return 0;
+}
 uint64_t mb_host_gpu3d_rt_mem_bytes(void) { return 0; }
 void mb_host_gpu3d_live_counts(int32_t *out5) {
   if (!out5) return;

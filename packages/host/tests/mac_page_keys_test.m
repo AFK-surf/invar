@@ -1,0 +1,476 @@
+// The app's window-wide keys over a web page with the keyboard (native/mac_page_keys.h): a real WKWebView in the
+// host's own windows, keys sent through [NSApp sendEvent:] as the system's come, who has each one first and how often.
+//
+//   cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc \
+//     -Ipackages/host/compat -Ipackages/host/native packages/host/tests/mac_page_keys_test.m \
+//     -framework Cocoa -framework WebKit -framework QuartzCore -framework Metal -framework UserNotifications \
+//     -framework Security -o target/mac_page_keys_test && target/mac_page_keys_test
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+#include "mac_app.m"
+#include "mac_app_stubs.h"
+
+static int g_failed;
+#define CHECK_SAID(want)                                                                           \
+  do {                                                                                             \
+    NSString *want_ = (want), *got_ = [said componentsJoinedByString:@" "];                        \
+    if (![got_ isEqualToString:want_]) {                                                           \
+      fprintf(stderr, "%s:%d: failed: \"%s\", not \"%s\"\n", __FILE__, __LINE__, got_.UTF8String,  \
+              want_.UTF8String);                                                                   \
+      g_failed = 1;                                                                                \
+    }                                                                                              \
+  } while (0)
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      g_failed = 1;                                                   \
+    }                                                                 \
+  } while (0)
+
+// What happened to a key, in order: `app<wid>:code/mods` the app asked of it, `page:key` and `page-up:key` the page
+// hearing it, `canvas:code/mods` the canvas (`+` after it: told the app was asked already), `item` a menu item's action.
+static NSMutableArray<NSString *> *said;
+static BOOL app_takes;
+static BOOL app_wants_left;  // (set_window_key_left_handler set: `left<wid>:code/mods`, which it never leaves)
+static NSView *app_focuses;  // (given the keyboard as the app is asked)
+
+static int32_t app_asked(int32_t wid, int32_t code, int32_t mods) {
+  if (mods & MB_KEY_LEFT_OVER) {
+    if (code && app_wants_left)
+      [said addObject:[NSString stringWithFormat:@"left%d:%d/%d", wid, code, mods & ~MB_KEY_LEFT_OVER]];
+    return app_wants_left;
+  }
+  [said addObject:[NSString stringWithFormat:@"app%d:%d/%d", wid, code, mods]];
+  if (app_focuses) [app_focuses.window makeFirstResponder:app_focuses];
+  return app_takes;
+}
+static void canvas_key(int32_t wid, int32_t code, int32_t mods) {
+  (void)wid;
+  [said addObject:[NSString stringWithFormat:@"canvas:%d/%d%s", code, mods & 0xFFFF, mods & MB_KEY_OFFERED ? "+" : ""]];
+}
+static void nothing_typed(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)wid, (void)kind, (void)a, (void)b;
+  if (s) moonbit_decref(s);
+}
+// (on an unlocked screen the windows' display links run, and draw)
+static void nothing_drawn(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
+}
+
+@interface KeysHeard : NSObject <WKScriptMessageHandler>
+@end
+@implementation KeysHeard
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
+  (void)c;
+  [said addObject:m.body];
+}
+- (void)item:(id)sender {
+  (void)sender;
+  [said addObject:@"item"];
+}
+@end
+
+// A session with its screen locked gives no app a key window: one is stood in for then, so AppKit routes keys as it
+// does to a real one. (On an unlocked screen, as CI's, nothing here is put on.)
+static NSWindow *stand_in;
+@interface KeysApp : NSApplication
+@end
+@implementation KeysApp
+- (NSWindow *)keyWindow { return stand_in ?: [super keyWindow]; }
+@end
+@interface NSWindow (KeysAsked)  // (AppKit's own: whether its routing asks this window for a key)
+- (BOOL)_containedMenusAreEligibleForKeyEquivalents;
+@end
+#define STAND_IN_KEY                                                                                    \
+  -(BOOL)isKeyWindow { return stand_in ? stand_in == self : [super isKeyWindow]; }                      \
+  -(BOOL)_containedMenusAreEligibleForKeyEquivalents {                                                  \
+    return stand_in ? stand_in == self : [super _containedMenusAreEligibleForKeyEquivalents];           \
+  }
+@interface KeysWindow : MBWindow
+@end
+@implementation KeysWindow
+STAND_IN_KEY
+@end
+@interface KeysPanel : MBPanel
+@end
+@implementation KeysPanel
+STAND_IN_KEY
+@end
+
+static BOOL pump_until(double max_s, BOOL (^done)(void)) {
+  for (CFTimeInterval end = CACurrentMediaTime() + max_s; !done();) {
+    if (CACurrentMediaTime() > end) return NO;
+    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]
+                                       inMode:NSDefaultRunLoopMode
+                                      dequeue:YES];
+    if (e) [NSApp sendEvent:e];
+  }
+  return YES;
+}
+// Runs `js` in the page: back once it has, so once the page has had every key sent before.
+static id page_run(WKWebView *page, NSString *js) {
+  __block BOOL done = NO;
+  __block id got = nil;
+  [page evaluateJavaScript:[js stringByAppendingString:@";0"]
+         completionHandler:^(id r, NSError *e) {
+           (void)e;
+           got = r;
+           done = YES;
+         }];
+  BOOL ran = pump_until(10, ^BOOL { return done; });
+  CHECK(ran);
+  return got;
+}
+static void make_key(NSWindow *w) {
+  [w makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  if (!stand_in && pump_until(2, ^BOOL { return w.isKeyWindow && NSApp.isActive; })) return;
+  stand_in = w;
+  Ivar key = class_getInstanceVariable(NSApplication.class, "_keyWindow");
+  if (key) object_setIvar(NSApp, key, w);
+}
+
+typedef struct {
+  unsigned short kc;
+  NSString *__unsafe_unretained chars;
+  NSEventModifierFlags held;
+} Key;
+#define CMD NSEventModifierFlagCommand
+#define CTRL NSEventModifierFlagControl
+#define ALT NSEventModifierFlagOption
+#define SHIFT NSEventModifierFlagShift
+#define FN NSEventModifierFlagFunction
+static const Key CMD_T = {17, @"t", CMD}, CMD_W = {13, @"w", CMD}, CTRL_T = {17, @"t", CTRL};
+static const Key ESC = {53, @"\x1b", 0}, LEFT = {123, @"\uF702", FN};
+
+// The key pressed and let go in window `w`, through the app; then all the page and what it leaves make of it.
+static void press_as(NSWindow *w, WKWebView *page, Key k, BOOL repeat) {
+  for (int up = 0; up < 2; up++) {
+    if (up && (k.held & CMD)) break;  // (AppKit keeps the release of a key with ⌘ held to itself)
+    NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown
+                                  location:NSZeroPoint
+                             modifierFlags:k.held
+                                 timestamp:NSProcessInfo.processInfo.systemUptime
+                              windowNumber:w.windowNumber
+                                   context:nil
+                                characters:k.chars
+               charactersIgnoringModifiers:k.chars
+                                 isARepeat:!up && repeat
+                                   keyCode:k.kc];
+    [NSApp sendEvent:e];
+    // (what the page leaves WebKit has sent on by the time a script run after it answers)
+    if (page) page_run(page, @"1");
+  }
+}
+// Pressed, `times` its repeats counted. Another program may come to the front meanwhile (CI runs the tests side by side,
+// some with windows): a window that is not the key one is asked about nothing, so the key is pressed over.
+static int key_lost;
+static void press_times(NSWindow *w, WKWebView *page, Key k, int times) {
+  for (int tries = 0; tries < 10; tries++) {
+    if (!stand_in && !(w.isKeyWindow && NSApp.isActive)) make_key(w);
+    int lost = key_lost;
+    [said removeAllObjects];
+    for (int i = 0; i < times; i++) press_as(w, page, k, i > 0);
+    if (stand_in || (key_lost == lost && w.isKeyWindow && NSApp.isActive)) return;
+    puts("mac_page_keys_test: another program came to the front: pressed over");
+  }
+}
+static void press(NSWindow *w, WKWebView *page, Key k) { press_times(w, page, k, 1); }
+
+static NSWindow *window_open(Class of, int wid, NSString *html, KeysHeard *heard, WKWebView **page_out) {
+  NSWindow *w = [[of alloc] initWithContentRect:NSMakeRect(80 + wid * 60, 80, 360, 240)
+                                      styleMask:NSWindowStyleMaskTitled
+                                        backing:NSBackingStoreBuffered
+                                          defer:NO];
+  w.releasedWhenClosed = NO;
+  win_making = wid;
+  MBView *v = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 360, 240)];
+  win_making = 0;
+  v.wid = wid;
+  w.contentView = v;
+  MBWinSlot *slot = [MBWinSlot new];
+  slot.wid = wid;
+  slot.win = w;
+  slot.view = v;
+  win_slot_set(wid, slot);
+  WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+  [c.userContentController addScriptMessageHandler:heard name:@"k"];
+  WKWebView *page = [[WKWebView alloc] initWithFrame:v.bounds configuration:c];
+  [v addSubview:page];
+  [page loadHTMLString:html baseURL:nil];
+  BOOL loaded = pump_until(20, ^BOOL { return !page.loading; });
+  CHECK(loaded);
+  *page_out = page;
+  return w;
+}
+
+int main(void) {
+  @autoreleasepool {
+    said = [NSMutableArray new];
+    [KeysApp sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [NSApp finishLaunching];
+    KeysHeard *heard = [KeysHeard new];
+    NSString *html =
+        @"<input id=i><script>let eat=1;const say=(w,e)=>{webkit.messageHandlers.k.postMessage(w+e.key);"
+         "if(eat)e.preventDefault()};addEventListener('keydown',e=>say('page:',e));"
+         "addEventListener('keyup',e=>say('page-up:',e))</script>";
+    mb_cb.frame = nothing_drawn;
+    mb_cb.text = nothing_typed;
+    WKWebView *page = nil, *page2 = nil;
+    NSWindow *w = window_open(KeysWindow.class, 0, html, heard, &page);
+    NSWindow *panel = window_open(KeysPanel.class, 1, html, heard, &page2);
+    MBView *canvas = win_slot_of(0).view;
+    win_use(0);
+    window_key = app_asked;
+    mb_cb.key = win_key;
+    app_cb.key = canvas_key;
+    for (NSNotificationName gone in @[ NSWindowDidResignKeyNotification, NSApplicationDidResignActiveNotification ])
+      [NSNotificationCenter.defaultCenter addObserverForName:gone object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n;
+        key_lost++;
+      }];
+    make_key(w);
+    printf("mac_page_keys_test: %s key window\n", stand_in ? "a stand-in" : "a real");
+
+    // The app's menu bar (`"role": "actions"`), and none: the same of both.
+    NSMenu *bar = [NSMenu new], *actions = [[MBShownKeysMenu alloc] initWithTitle:@"Go"];
+    NSMenuItem *top = [NSMenuItem new];
+    top.submenu = actions;
+    [bar addItem:top];
+    for (int with_menu = 0; with_menu < 2; with_menu++) {
+      NSApp.mainMenu = with_menu ? bar : nil;
+      [w makeFirstResponder:page];
+      page_run(page, @"eat=1;document.activeElement.blur()");
+      CHECK(mac_page_with_keys(w) == page);
+
+      // the app takes it: nothing of it in the page, its release neither
+      app_takes = YES;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8");
+      press(w, page, CTRL_T);
+      CHECK_SAID(@"app0:1116/2");
+      press(w, page, ESC);
+      CHECK_SAID(@"app0:17/0");
+      press(w, page, LEFT);
+      CHECK_SAID(@"app0:3/0");
+      press_times(w, page, LEFT, 2);
+      CHECK_SAID(@"app0:3/0 app0:3/0");
+
+      // the app leaves it: the page's, asked once and first, whether the page takes it…
+      app_takes = NO;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8 page:t");
+      press(w, page, CTRL_T);
+      CHECK_SAID(@"app0:1116/2 page:t page-up:t");
+      press(w, page, ESC);
+      CHECK_SAID(@"app0:17/0 page:Escape page-up:Escape");
+      press(w, page, LEFT);
+      CHECK_SAID(@"app0:3/0 page:ArrowLeft page-up:ArrowLeft");
+      // …or leaves it: WebKit sends it through the app again, on to the canvas, said there to be asked about already
+      page_run(page, @"eat=0");
+      press(w, page, CTRL_T);
+      CHECK_SAID(@"app0:1116/2 page:t canvas:1116/2+ page-up:t");
+      press(w, page, LEFT);
+      CHECK_SAID(@"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft");
+      page_run(page, @"eat=1");
+
+      // …and where the app wants what is left: the keys WebKit keeps quiet about come to it, once, no view told of them
+      app_wants_left = YES;
+      page_run(page, @"eat=0");
+      struct {
+        Key k;
+        NSString *__unsafe_unretained want;
+      } lefts[] = {
+          {CMD_T, @"app0:1116/8 page:t left0:1116/8"},
+          {CMD_W, @"app0:1119/8 page:w left0:1119/8"},
+          {{24, @"=", CMD}, @"app0:1061/8 page:= left0:1061/8"},
+          {{36, @"\r", CMD}, @"app0:7/8 page:Enter left0:7/8"},
+          {{96, @"\uF708", FN}, @"app0:46/0 page:F5 left0:46/0 page-up:F5"},
+          {ESC, @"app0:17/0 page:Escape left0:17/0 page-up:Escape"},
+          {{48, @"\t", CTRL}, @"app0:18/2 page:Tab left0:18/2 page-up:Tab"},
+          // (given back to the canvas, whose ui asks of what it leaves)
+          {CTRL_T, @"app0:1116/2 page:t canvas:1116/2+ page-up:t"},
+          {LEFT, @"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft"},
+          // (typed: nothing asked, before or after)
+          {{0, @"a", 0}, @"page:a canvas:1097/0+ page-up:a"},
+          // (the page's own scrolling)
+          {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
+      };
+      for (size_t i = 0; i < sizeof lefts / sizeof lefts[0]; i++) {
+        press(w, page, lefts[i].k);
+        CHECK_SAID(lefts[i].want);
+      }
+      press_times(w, page, CMD_T, 2);
+      CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8 page:t left0:1116/8");
+      page_run(page, @"eat=1");
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8 page:t");
+      press(w, page, (Key){12, @"q", CMD});
+      CHECK_SAID(@"page:q");
+      page_run(page, @"eat=0");
+      app_takes = YES;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8");
+      app_takes = NO;
+      app_wants_left = NO;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8 page:t");
+      page_run(page, @"eat=1");
+
+      // which keys: with ⌘ or ⌃ any, else those that type nothing
+      struct {
+        Key k;
+        NSString *__unsafe_unretained want;
+      } keys[] = {
+          {CMD_W, @"app0:1119/8 page:w"},
+          {{37, @"l", CMD}, @"app0:1108/8 page:l"},
+          {{8, @"c", CMD}, @"app0:1099/8 page:c"},
+          {{36, @"\r", CMD}, @"app0:7/8 page:Enter"},
+          {{48, @"\t", CTRL}, @"app0:18/2 page:Tab page-up:Tab"},
+          {{126, @"\uF700", FN}, @"app0:5/0 page:ArrowUp page-up:ArrowUp"},
+          {{123, @"\uF702", FN | ALT}, @"app0:3/4 page:ArrowLeft page-up:ArrowLeft"},
+          {{96, @"\uF708", FN}, @"app0:46/0 page:F5 page-up:F5"},
+          {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
+          {{0, @"a", 0}, @"page:a page-up:a"},
+          {{0, @"A", SHIFT}, @"page:A page-up:A"},
+          {{31, @"\u00f8", ALT}, @"page:\u00f8 page-up:\u00f8"},
+          {{49, @" ", 0}, @"page:  page-up: "},
+          {{36, @"\r", 0}, @"page:Enter page-up:Enter"},
+          {{48, @"\t", 0}, @"page:Tab page-up:Tab"},
+          {{51, @"\x7f", 0}, @"page:Backspace page-up:Backspace"},
+      };
+      for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        press(w, page, keys[i].k);
+        CHECK_SAID(keys[i].want);
+      }
+      // the system's own: not asked about before the page
+      app_takes = YES;
+      Key systems[] = {{12, @"q", CMD}, {4, @"h", CMD}, {4, @"h", CMD | ALT}, {46, @"m", CMD}, {3, @"f", CMD | CTRL}};
+      for (size_t i = 0; i < sizeof systems / sizeof systems[0]; i++) {
+        press(w, page, systems[i]);
+        CHECK(said.count == 1 && [said[0] hasPrefix:@"page:"]);
+      }
+
+      // an input method composing: its keys go to it; ⌘T is the app's still
+      page_run(page, @"document.body.innerHTML='<input id=i>';i.focus()");
+      NSRange none = NSMakeRange(NSNotFound, 0);
+      id<NSTextInputClient> typing = (id<NSTextInputClient>)page;
+      [typing setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:none];
+      page_run(page, @"1");
+      Key composing[] = {ESC, LEFT, CTRL_T, {36, @"\r", 0}};
+      for (size_t i = 0; i < sizeof composing / sizeof composing[0]; i++) {
+        press(w, page, composing[i]);
+        CHECK(said.count > 0 && ![[said componentsJoinedByString:@" "] containsString:@"app"]);
+      }
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8");
+      [typing insertText:@"\u4f60" replacementRange:none];
+      page_run(page, @"1");
+      press(w, page, ESC);
+      CHECK_SAID(@"app0:17/0");
+      // (one the page ended itself: the page is asked, and the key after it is the app's)
+      [typing setMarkedText:@"hao" selectedRange:NSMakeRange(3, 0) replacementRange:none];
+      page_run(page, @"1");
+      page_run(page, @"i.blur()");
+      press(w, page, ESC);
+      press(w, page, ESC);
+      CHECK_SAID(@"app0:17/0");
+
+      // asked, the app takes the keyboard to its canvas and leaves the key: there it is not asked again
+      app_takes = NO;
+      app_focuses = canvas;
+      press(w, page, CMD_W);
+      CHECK_SAID(@"app0:1119/8 canvas:1119/8+");
+      app_focuses = nil;
+
+      // the canvas with the keyboard: its own keys, the app not asked here
+      [w makeFirstResponder:canvas];
+      press(w, nil, CMD_T);
+      CHECK_SAID(@"canvas:1116/8");
+      press(w, nil, ESC);
+      CHECK_SAID(@"canvas:17/0");
+      // (a function key, no view told of it: what is left alone, and only where the app wants that)
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"");
+      app_wants_left = YES;
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"left0:52/0");
+      press(w, nil, (Key){96, @"\uF708", FN | CMD});
+      CHECK_SAID(@"canvas:46/8");
+      // ⌘W with no Close in the menu: a key as any other
+      press(w, nil, CMD_W);
+      CHECK_SAID(with_menu ? @"app0:1119/8 canvas:1119/8" : @"canvas:1119/8");
+      // a field of the canvas: what it has no use for, not what it edits with, nor what composes
+      canvas.imeActive = YES;
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"left0:52/0");
+      press(w, nil, LEFT);
+      CHECK_SAID(@"canvas:3/0");
+      [canvas setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"");
+      [canvas unmarkText];
+      canvas.imeActive = NO;
+      app_wants_left = NO;
+    }
+
+    // The system's Close: asked before it, and it closes nothing the app takes.
+    NSMenu *window_menu = [[NSMenu alloc] initWithTitle:@"Window"];
+    NSMenuItem *window_top = [NSMenuItem new], *close = [[NSMenuItem alloc] initWithTitle:@"Close"
+                                                                                  action:@selector(performClose:)
+                                                                           keyEquivalent:@"w"];
+    [window_menu addItem:close];
+    window_top.submenu = window_menu;
+    [bar addItem:window_top];
+    NSApp.mainMenu = bar;
+    [w makeFirstResponder:canvas];
+    app_wants_left = YES;
+    press(w, nil, CMD_W);
+    CHECK_SAID(@"app0:1119/8 left0:1119/8");
+    CHECK(w.visible);
+    app_wants_left = NO;
+    [bar removeItem:window_top];
+
+    // An item of a menu of AppKit's own with ⌘T: the app taking the key, not chosen; leaving it, once at most.
+    NSMenu *plain = [[NSMenu alloc] initWithTitle:@"File"];
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"New tab" action:@selector(item:) keyEquivalent:@"t"];
+    item.target = heard;
+    [plain addItem:item];
+    top.submenu = plain;
+    [w makeFirstResponder:page];
+    app_takes = YES;
+    press(w, page, CMD_T);
+    CHECK_SAID(@"app0:1116/8");
+    app_takes = NO;
+    page_run(page, @"eat=0");
+    press(w, page, CMD_T);
+    printf("mac_page_keys_test: a menu item's key the page leaves: %s\n", [said componentsJoinedByString:@" "].UTF8String);
+    CHECK([[said componentsJoinedByString:@" "] hasPrefix:@"app0:1116/8 page:t"] && said.count <= 3);
+    top.submenu = actions;
+
+    // Embedded in another app's window: that app's keys, not asked about.
+    embed_mode = YES;
+    page_run(page, @"eat=1");
+    press(w, page, CTRL_T);
+    CHECK_SAID(@"page:t page-up:t");
+    embed_mode = NO;
+
+    // The other window with the keyboard, a floating panel: asked as that window.
+    make_key(panel);
+    [panel makeFirstResponder:page2];
+    press(panel, page2, CMD_T);
+    CHECK_SAID(@"app1:1116/8 page:t");
+    app_takes = YES;
+    press(panel, page2, ESC);
+    CHECK_SAID(@"app1:17/0");
+    CHECK(win_active == 0);
+
+    if (!g_failed) puts("mac_page_keys_test: OK");
+    fflush(stdout);
+    _exit(g_failed);
+  }
+}

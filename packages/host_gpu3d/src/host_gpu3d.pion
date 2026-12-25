@@ -11,5 +11,5 @@ import "host"
 /// Installs the native 3D GPU backend (`gpu::host_api_v1()`) into the active `host` renderer.
 /// Returns `true` when the function table was accepted by the host.
 pub fn install() -> Bool {
-  host::install_gpu3d_api(gpu::host_api_v1())
+  unsafe { host::install_gpu3d_api(gpu::host_api_v1()) }
 }

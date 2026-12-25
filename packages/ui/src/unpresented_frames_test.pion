@@ -1,7 +1,8 @@
 // A frame the host puts nothing of on the screen (hostapi::frame_unpresented: a window put away, minimized, covered)
 // is built and laid out, what the app does as frames go done, and nothing painted: no glyph drawn or put in the atlas
-// the windows share, nothing handed to the host. The window's next presented frame paints whole what it owes; a frame
-// a shot reads back, or a window's first, is painted as ever.
+// the windows share, nothing handed to the host. The window's next presented frame paints whole what it owes. A frame a
+// shot reads back is painted and handed over as ever; a window's first is painted (its native views are placed by it),
+// handed to no host, and owed whole all the same.
 
 import "hostapi"
 import "signals"
@@ -131,7 +132,7 @@ test "unpresented frames: nothing new to build, an unpresented frame builds no m
   t.dispose()
 }
 
-test "unpresented frames: a window's first frame and a frame a shot reads back are painted" {
+test "unpresented frames: a window's first frame is painted and not presented, a frame a shot reads back is both" {
   let tick = signals::signal(0)
   let built = ref_new(0)
   let built_side = ref_new(0)
@@ -158,10 +159,14 @@ test "unpresented frames: a window's first frame and a frame a shot reads back a
   let wid = window_open_here("chat")
   debug_assert(wid > 0, "the window beside opened")
   t.draw()
-  debug_assert(presents_side.v == 1, "the window's first frame was handed to the host \{presents_side.v} times")
+  // (painted, where its native views are read from what it painted, and not presented: handed to no host)
+  debug_assert(presents_side.v == 0, "the window's first frame, unpresented, was handed to the host \{presents_side.v} times")
+  let painted = ref_new(0)
+  in_host_window_id(wid, fn() { painted.v = g().ninst })
+  debug_assert(painted.v > 0, "the window's first frame, unpresented, painted nothing")
   tick.set(1)
   t.draw()
-  debug_assert(presents_side.v == 1, "the window's second, unpresented, frame was handed to the host")
+  debug_assert(presents_side.v == 0, "the window's second, unpresented, frame was handed to the host")
   // (a shot taken in the first window: the frame it reads back painted)
   h.drawn_pixels_of = fn(_inst, _count, _r, _g, _b, _sc, _w, _hh, out) {
     for i in 0..<out.length() {
@@ -217,4 +222,94 @@ test "unpresented frames: the layers an unpresented build opened or closed stand
   debug_assert(g().last_layers.length() == 0, "the layer closed while hidden still stands for the frames after it: \{g().last_layers.length()} kept")
   h.frame_unpresented = None
   t.dispose()
+}
+
+test "unpresented frames: a web page in a window never shown has its place, and its new one as the window is shown at another size" {
+  let page : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { let _ = root.fill() }, w=300.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      let made = NativeView::page("<p>page</p>")
+      page.v = Some(made)
+      let _ = native(root.fill(), made).fill()
+    }
+  })
+  t.draw()
+  let h = hostapi::host()
+  let hidden = ref_new(true)
+  h.frame_unpresented = Some(fn() { hidden.v })
+  let wid = window_open_here("chat")
+  t.draw()
+  t.draw()
+  let made = match page.v { Some(v) => v, None => halt::halt("no page made") }
+  match t.view_stands(made) {
+    Some((x0, y0, x1, y1, shown)) => debug_assert(shown && x1 - x0 == 480.0 && y1 - y0 == 720.0, "out of sight, the page stands \{x1 - x0} by \{y1 - y0}, shown \{shown}")
+    None => debug_assert(false, "out of sight, the page was never placed")
+  }
+  t.fake.window_sizes.set(wid, (420.0, 260.0))
+  hidden.v = false
+  t.draw()
+  match t.view_stands(made) {
+    Some((x0, y0, x1, y1, _)) => debug_assert(x1 - x0 == 420.0 && y1 - y0 == 260.0, "shown, the page stands \{x1 - x0} by \{y1 - y0}")
+    None => debug_assert(false, "shown, the page has no place")
+  }
+  h.frame_unpresented = None
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "unpresented frames: a window first built out of sight, changed there, is presented whole as it is first shown" {
+  // (what it says as it is first built, changed out of sight or not: the frame shown is whole either way)
+  for changed in [true, false] {
+    let tick = signals::signal(0)
+    let built = ref_new(0)
+    let built_side = ref_new(0)
+    let t = Tester::tree(fn(root : view::View) { upf_tree(root, tick, "one", built) }, w=800.0, h=900.0, windows_beside=true)
+    set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+      fn(root : view::View) { upf_tree(root, tick, "side", built_side) }
+    })
+    t.draw()
+    let h = hostapi::host()
+    let hidden = ref_new(true)
+    h.frame_unpresented = Some(fn() { hidden.v && window_now.now != 0 })
+    // (what the window beside hands the host: how often, what, and how much of it the host draws again: nothing
+    // presented before it, all of it)
+    let presents = ref_new(0)
+    let share = ref_new(-1.0)
+    let handed : signals::Ref[Array[Float]] = ref_new([])
+    let present_was = h.present
+    h.present = fn(buf, n, r, g, b) {
+      if window_now.now != 0 {
+        presents.v = presents.v + 1
+        share.v = presented_share.v
+        let out : Array[Float] = []
+        for i in 0..<(n * inst_size) {
+          out.push(buf[i])
+        }
+        handed.v = out
+      }
+      present_was(buf, n, r, g, b)
+    }
+    let wid = window_open_here("chat")
+    t.draw()
+    if changed {
+      tick.set(7)
+      t.draw()
+    }
+    debug_assert(presents.v == 0 && built_side.v > 0, "out of sight: built \{built_side.v} times, handed to the host \{presents.v}")
+    hidden.v = false
+    t.draw()
+    debug_assert(presents.v == 1, "first shown, the window handed the host \{presents.v} frames")
+    debug_assert(share.v == 1.0, "first shown, the host was told to draw \{share.v} of the window again")
+    let shown = handed.v
+    in_host_window_id(wid, fn() { watch_said.v = "the test builds it whole" })
+    t.draw()
+    debug_assert(presents.v == 2, "built whole again: \{presents.v} presents")
+    debug_assert(shown.length() > 0 && shown == handed.v, "the first frame shown is not the window built whole (changed out of sight: \{changed})")
+    h.frame_unpresented = None
+    window_close_here(wid)
+    t.draw()
+    t.dispose()
+  }
 }

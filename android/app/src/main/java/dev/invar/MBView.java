@@ -246,6 +246,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (!ONE && !imageUploads.isEmpty()) {
             requestUploadDrain();
         }
+        if (!ONE && mail.pending()) {
+            requestRender();
+        }
         wantFrame();
     }
 
@@ -307,6 +310,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** The frame waiting, the GL thread's queue and what is let go once no frame on the screen uses it (FrameMail). */
     private static final FrameMail<MBText.Placed> mail = new FrameMail<>(new FrameMail.Frames<MBText.Placed>() {
         @Override public boolean publish() { return Native.publish(); }
+
+        @Override public boolean lastPublishedHad3d() { return Native.lastPublishedHad3d(); }
 
         @Override public boolean quiet() {
             return Native.quiet() && !Latency.running() && !MBText.frameAsked() && Host.shotAt < 0;
@@ -546,6 +551,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // (the frame waiting let go: its glyphs are in the old atlas; so are those of any the app hands over till it is
         // told, FrameMail)
         long gen = mail.contextMade();
+        long cgen = Native.glCtxGen();
         logic.post(() -> {
             MBText.reset();
             if (lost) {
@@ -553,6 +559,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 // (decoded again after the told are cleared: an upload's telling can only come after, on this thread)
                 Images.reload();
             }
+            Native.appCtxGen(cgen);
             mail.contextTold(gen);
             pacer.appWanted.set(true);
             wantFrame();
@@ -851,6 +858,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void frameOnApp() {
         making.set(false);
         if (Host.view != this || paused) return;
+        if (mail.pauseIf3dBacklogFull()) {
+            if (!paused && glAlive) requestRender();
+            return;
+        }
         FramePacer.Taken tk = pacer.takeRender();
         boolean app = tk.app, pictured = tk.pictured;
         if (!app && !pictured) return;
@@ -895,7 +906,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             FrameMail.Motion motion = new FrameMail.Motion(more || later || driving || b.following || pacer.touching,
                     more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate,
                     pacer.topRate > 0 && pacer.rateSaid() >= pacer.topRate - 0.5f, glSettling,
-                    modeHz > 0f ? modeHz : 0f);
+                    modeHz > 0f ? modeHz : 0f, b.vsync, b.deadline);
             // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
             // only as a frame is drawn, NativeViews.latch)
             handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
@@ -1065,6 +1076,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     // Pending post-eglSwapBuffers timing (GL thread only): GLSurfaceView.GLThread drains mEventQueue right after
     // mEglHelper.swap() without triggering another render, so afterSwap captures GPU backpressure in eglSwapBuffers.
     private boolean swapPending;
+    /** The frame swapped is the one PresentTracker was told of last. */
+    private boolean swapTracked;
     private boolean swapHadApp;
     private boolean firstAppFrameSwapped;
     private volatile Runnable onFirstFrame;
@@ -1121,6 +1134,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), paced, true);
         recordGlTiming(timing, dropped);
         lastSwapNs = s1;
+        if (swapTracked) present.swappedLast(s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1));
         presentPoll();
         drainImageUploads();
     }
@@ -1230,6 +1244,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         long cpu0 = android.os.Debug.threadCpuTimeNanos();
         boolean pacedAtStart = pacer.isPacedActive();
         FrameMail.Taken<MBText.Placed> t = mail.take();
+        if (t.wakeForBacklog) wantFrame();
         boolean framePaced = FramePacer.isPacedTiming(
                 (t.took || t.redraw) ? t.paced : pacedAtStart, pacer.framePeriod, pacer.topRate);
         // what the app asked of the context before this frame: done first (a stream's frame latched, a texture made)
@@ -1253,6 +1268,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (res == 1) {
                     pacer.telemetry.noteDrivenAt(atMs);
                     driveShows = dp.showsNs;
+                    present.noteHostFrame();
                     long nextGen = driveScheduler.afterDriveDrawn(dp.gen, !paused && glAlive && Native.driveActive(), pacer.appWanted.get());
                     if (nextGen > 0L) postDriveVsync(nextGen);
                 } else if (res == 0) {
@@ -1309,13 +1325,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
+        swapTracked = frameId >= 0;
         if (frameId >= 0) {
             FrameMail.Motion mo = t.motion;
             // (jank: never for a frame made under the low-rate vote itself, its own; the GPU's time: the sleep of any
             // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
                     mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
-                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling, mo.displayModeHz);
+                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling, mo.displayModeHz, mo.deadlineNs, mo.vsyncNs,
+                    t.replaced);
             present.timedLast(Native.gpuStagesTimedLast());
         }
         swapDropped = mailDropped;
@@ -1325,85 +1343,75 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         queueEvent(afterSwap);
     }
 
-    // Active glSync() monitor so surfaceDestroyed() / onPause() can immediately wake a blocked logic thread.
-    private static final Object glSyncLock = new Object();
-    private static Object activeGlSyncDone;
-    private static boolean[] activeGlSyncState;
+    // Per-call glSync coordinator so surfaceDestroyed() / onPause() wake blocked waiters immediately without
+    // holding a lock across Native.glSyncJob().
+    private static final GlSyncCoordinator glSyncCoord = new GlSyncCoordinator(Native::glSyncStillWaiting);
 
     private static void abortGlSync() {
-        synchronized (glSyncLock) {
-            if (activeGlSyncDone != null && activeGlSyncState != null) {
-                synchronized (activeGlSyncDone) {
-                    activeGlSyncState[1] = true;
-                    activeGlSyncDone.notifyAll();
-                }
-            }
-        }
+        glSyncCoord.abortAll();
     }
 
     /**
-     * What the app's thread waits for of the GL context (android_host.c gl_sync: a read back): done on the GL thread,
-     * the frame pending taken first as the one presented last, to read back (drawn on the screen as the next frame:
-     * FrameMail.takeForSync); false where there is no GL thread to do it (no surface, paused) or it did not in a while
-     * (it waits on the app's: no frame comes), which the app reads as nothing read.
+     * What the app's thread waits for of the GL context (android_host.c gl_sync: readbacks and queries): executed on
+     * the GL thread with an owned native job handle so timeout/pause can return immediately without aliasing caller
+     * memory. Returns {@link GlSyncCoordinator#NOT_ENQUEUED} (0) if not queued (caller drops both refs),
+     * {@link GlSyncCoordinator#COMPLETED} (1) if completed, or {@link GlSyncCoordinator#ABORTED_OR_TIMED_OUT} (2) if
+     * aborted or timed out after enqueue (caller cancels and drops its ref; GL task frees on completion).
      */
-    static boolean glSync() {
-        MBView v = Host.view;
-        if (v == null) return false;
-        final Object done = new Object();
-        final boolean[] state = {false, false};  // ran, given up / aborted
-        synchronized (glSyncLock) {
-            activeGlSyncDone = done;
-            activeGlSyncState = state;
-            if (!v.glAlive || v.paused) {
-                activeGlSyncDone = null;
-                activeGlSyncState = null;
-                return false;
-            }
+    static int glSyncJob(final long job) {
+        final MBView v = Host.view;
+        if (v == null) return GlSyncCoordinator.NOT_ENQUEUED;
+        // Hand unpublished glyphs through FrameMail's ordered glyph queue so they stay strictly
+        // after any pending frame's glyphs (page-count ops and reused slots) and survive timeouts.
+        if (!MBText.placed.isEmpty()) {
+            mail.glyphsOnly(MBText.placed);
         }
-        v.queueEvent(() -> {
-            synchronized (done) {
-                if (state[1]) return;
-                // (its context not current, the view paused meanwhile: nothing read)
-                if (!glCurrent()) {
-                    state[0] = true;
-                    done.notify();
-                    return;
-                }
-                FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
-                if (t.took) {
-                    Latency.frameEnds(t.lat);
-                }
-                mail.runForRead(t);
-                if (t.took) MBText.upload(t.glyphs);
-                imageUploads.drainAll(MBView::logGlTaskError);
-                Native.glSync();
-                state[0] = true;
-                done.notify();
+        final java.util.concurrent.atomic.AtomicBoolean glRefReleased =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean ranNative =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable releaseSkip = () -> {
+            if (glRefReleased.compareAndSet(false, true)) {
+                Native.glSyncFinish(job, false);
             }
-            v.requestRender();
-        });
-        try {
-            synchronized (done) {
-                long until = System.nanoTime() + 2_000_000_000L;
-                for (long left = 2000; !state[0] && !state[1] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
-                    try {
-                        done.wait(left);
-                    } catch (InterruptedException e) {
-                        break;
+        };
+        int rc = glSyncCoord.submit(
+                () -> v.glAlive && !v.paused,
+                2_000L,
+                r -> {
+                    v.queueEvent(r);
+                    return true;
+                },
+                () -> {
+                    Native.glSyncBegan(job);
+                    if (!glCurrent()) {
+                        return false;
                     }
-                }
-                if (!state[0]) state[1] = true;
-                return state[0];
-            }
-        } finally {
-            synchronized (glSyncLock) {
-                if (activeGlSyncDone == done) {
-                    activeGlSyncDone = null;
-                    activeGlSyncState = null;
-                }
-            }
-        }
+                    FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
+                    if (t.took) {
+                        Latency.frameEnds(t.lat);
+                    }
+                    mail.runForRead(t);
+                    MBText.upload(t.glyphs);
+                    imageUploads.drainAll(MBView::logGlTaskError);
+                    ranNative.set(true);
+                    Native.glSyncRun(job);
+                    if (mail.clear3dBacklog()) v.wantFrame();
+                    return true;
+                },
+                releaseSkip,
+                () -> {
+                    if (glRefReleased.compareAndSet(false, true)) {
+                        Native.glSyncFinish(job, ranNative.get() && glCurrent());
+                    }
+                },
+                () -> {
+                    if (glRefReleased.compareAndSet(false, true)) {
+                        Native.glSyncFinish(job, false);
+                    }
+                },
+                v::requestRender);
+        return rc;
     }
 
     // ---- the drawing threads, as the system's own ----
@@ -1682,6 +1690,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     protected void onDetachedFromWindow() {
         stopDrive(false);
+        abortGlSync();
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
@@ -1691,6 +1700,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         lastDisplayModeId = -1;
         lastDisplayModeHz = -1f;
         super.onDetachedFromWindow();
+        glSyncCoord.discardUnstarted();
     }
 
     /**
@@ -1752,7 +1762,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final class Timelines {
         static void post(MBView v, long gen) {
             Choreographer.getInstance().postVsyncCallback(d -> {
-                long shows = d.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                Choreographer.FrameTimeline own = d.getPreferredFrameTimeline();
+                long shows = own.getExpectedPresentationTimeNanos(), deadline = own.getDeadlineNanos();
                 // the display's frame now, as far apart as its timelines are: the rate the app's frames are shown
                 // at (since Android 16 the display's listener is told no change of rate unless it asks, so the
                 // frame read as the view was shown, at 60 Hz, stayed while the display went to 120 as the app
@@ -1761,7 +1772,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 long period = tl.length > 1
                         ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
                 if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
-                v.pacer.vsyncCame(d.getFrameTimeNanos(), shows, gen);
+                v.pacer.vsyncCame(d.getFrameTimeNanos(), shows, deadline, gen);
             });
         }
 
@@ -1781,12 +1792,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 @Override
                 public void onVsync(Choreographer.FrameData d) {
                     if (v.shotTaken) return;
-                    long shows = d.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                    Choreographer.FrameTimeline own = d.getPreferredFrameTimeline();
+                    long shows = own.getExpectedPresentationTimeNanos(), deadline = own.getDeadlineNanos();
                     Choreographer.FrameTimeline[] tl = d.getFrameTimelines();
                     long period = tl.length > 1
                             ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
                     if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
-                    if (v.pacer.fireWake(req, d.getFrameTimeNanos(), shows) == 1) {
+                    if (v.pacer.fireWake(req, d.getFrameTimeNanos(), shows, deadline) == 1) {
                         Choreographer.getInstance().postVsyncCallback(this);
                     }
                 }
@@ -2048,7 +2060,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     return true;
                 }
                 // as the input method's own (MBInput.performContextMenuAction): the keys and the paste the field takes
-                if (id == android.R.id.paste) paste(boundEpoch);
+                if (id == android.R.id.paste) paste(boundEpoch, false);
                 else if (id == android.R.id.selectAll) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(12, 0); });
                 else if (id == android.R.id.copy) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(13, 0); });
                 else if (id == android.R.id.cut) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; typedNow(); Native.key(14, 0); });
@@ -2080,11 +2092,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return cm != null && cm.hasPrimaryClip();
     }
 
-    void paste() {
-        paste(Host.imeSession.mainSession);
+    /** {@code plain}: as plain text, words alone. */
+    void paste(boolean plain) {
+        paste(Host.imeSession.mainSession, plain);
     }
 
-    void paste(int targetEpoch) {
+    void paste(int targetEpoch, boolean plain) {
         final int vgen = this.viewGen;
         if (targetEpoch == 0 || vgen == 0 || vgen != Host.activeViewGen) return;
         android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -2092,6 +2105,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (cm == null) return;
         android.content.ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
+        String html = clip.getItemAt(0).getHtmlText();
+        if (ImeSession.pasteReadsHtml(Host.imeSession.mainImeAction, html != null && !html.isEmpty(), plain)) {
+            // (the app's Ctrl+V, which reads the clipboard for its HTML and its words: hostapi clip_read)
+            toApp(() -> {
+                if (Host.appImeEpoch != targetEpoch || Host.activeViewGen != vgen) return;
+                typedNow();
+                tapNativeKey(1000 + 'v', 2);
+            });
+            return;
+        }
         CharSequence t = clip.getItemAt(0).coerceToText(getContext());
         if (t == null || t.length() == 0) return;
         String s = t.toString();
@@ -2166,7 +2189,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (code == KeyEvent.KEYCODE_PASTE || (code == KeyEvent.KEYCODE_V && e.isCtrlPressed())) {
             if (Host.imeSession.mainActive) {
                 if (hwKey) Host.hardwareKeyActive();
-                paste();
+                // (Ctrl+Shift+V: as plain text)
+                paste(code == KeyEvent.KEYCODE_V && (e.isShiftPressed() || e.isAltPressed()));
             }
             return true;
         }
@@ -2523,7 +2547,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 view.catchKey(e, false);
                 return true;
             }
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(false); return true; }
             final int epoch = this.sessionEpoch;
             final int vgen = this.viewGen;
             int k = keyCode(e.getKeyCode());
@@ -2553,7 +2577,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         public boolean performContextMenuAction(int id) {
             if (isStale()) return false;
             if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
-                view.paste();
+                view.paste(id == android.R.id.pasteAsPlainText);
                 return true;
             }
             // a key catcher has no text of its own to select, copy or cut
@@ -2930,7 +2954,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(false); return true; }
             if ((e.getKeyCode() == KeyEvent.KEYCODE_DEL || e.getKeyCode() == KeyEvent.KEYCODE_FORWARD_DEL)
                     && !e.isShiftPressed() && !e.isCtrlPressed() && !e.isAltPressed()) {
                 deleteKey(e.getKeyCode() == KeyEvent.KEYCODE_DEL);
@@ -2952,7 +2976,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (isStale()) return false;
             final int epoch = this.sessionEpoch;
             final int vgen = this.viewGen;
-            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste();
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste(id == android.R.id.pasteAsPlainText);
             else if (id == android.R.id.selectAll) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(12, 0); });
             else if (id == android.R.id.copy) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(13, 0); });
             else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; view.typedNow(); Native.key(14, 0); });

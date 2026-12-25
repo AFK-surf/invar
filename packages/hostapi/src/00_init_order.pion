@@ -17,6 +17,7 @@ let noop_layer_upload : (Int, Int, Int, Bytes) -> Bool = fn(_, _, _, _) { false 
 let noop_false_int : (Int) -> Bool = fn(_) { false }
 let noop_false_int_string : (Int, String) -> Bool = fn(_, _) { false }
 let noop_get_cookies : (String, Bool) -> Int = fn(_, _) { 0 }
+let noop_delete_cookies : (String, Bool, String) -> Int = fn(_, _, _) { 0 }
 let noop_midi_inputs : () -> String = fn() { "[]" }
 let noop_read_pcm : (FixedArray[Byte], Int) -> Int = fn(_, _) { 0 }
 let noop_shader_run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool = fn(_, _, _, _, _, _, _, _, _) { false }
@@ -83,6 +84,8 @@ pub let ime_action_email : Int = 5
 pub let ime_action_plain : Int = 6
 
 pub let ime_action_decimal : Int = 7
+
+pub let ime_action_rich : Int = 8
 
 pub let haptic_long_press : Int = 0
 
@@ -157,6 +160,13 @@ pub let view_op_camera_front : Int = 30
 /// `view_control`'s op asking a camera view for one frame of its brightness alone (`view_luma` gives it): `value` the
 /// most pixels on its longer side, its own size where <= 0.
 pub let view_op_camera_luma : Int = 31
+
+/// `view_control`'s op asking a browser view (`NativeView::browser`) to take keyboard focus when visible (`value` 0), or
+/// letting go of such a request its host still has queued (`value` 1).
+pub let view_op_browser_focus : Int = 40
+
+/// `view_control`'s op setting a browser view's app-requested mute state (`value != 0.0` muted, `0.0` unmuted).
+pub let view_op_browser_mute : Int = 41
 
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
@@ -251,6 +261,8 @@ pub let term_mode_viewport_active : Int = 128
 let work_noting : collections::Cell[Option[(() -> Double, (String, Double) -> Unit)]] = collections::cell(Option::None)
 
 let work_noted_ms : Double = 0.1
+
+let work_untold : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
 
 let work_taps : Array[(() -> Double, (String, Double) -> Unit)] = []
 

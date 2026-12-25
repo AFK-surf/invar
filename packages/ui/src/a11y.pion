@@ -18,7 +18,9 @@ import "view"
 // again only where its words or what it holds changed); of an old view, built again each frame, all of what it says,
 // told where it differs. Nothing is put in one text to be compared whole.
 //
-// An update is lines, its fields split by U+001F (none of them holds one, nor a line's end). The first:
+// An update is lines, its fields split by U+001F. None holds one, nor a line's end: in words (`label`, `value`,
+// `description`, `role_description`, `selected`) a backslash, a line's end, a return and U+001F are `\\` `\n` `\r`
+// `\u001f`. The first:
 //
 //   T  full  focus
 //
@@ -43,8 +45,8 @@ import "view"
 // `listbox`, `tree`, `grid`, `dialog` or `true`; empty none), then `selection` and `selected`: what is selected, told
 // with one node at a time (A11yTold::sel_node; the view itself where no node of its own holds it): where in the node's
 // words (its value, else its label) as `at,len` in UTF-16 code units (empty: where is not known, as for words picked
-// across what no node says) and the words selected (`\\` `\n` `\r` `\u001f` for a backslash, a line's end, a return and
-// U+001F; empty for a caret, and for a secret field's), both said only while it has a selection (a focused field's
+// across what no node says) and the words selected (empty for a caret, and for a secret field's), both said only while
+// it has a selection (a focused field's
 // caret: `at,0`). A host that reads no `selection` sees none, as before it was told.
 //
 // A node is told whole whenever anything of it changed, what it holds too: the host keeps what it was told and replaces
@@ -290,7 +292,7 @@ fn a11y_write_refs(
     }
     if named {
       sb.write_char(a11y_sep_char)
-      sb.write_string(role_description)
+      a11y_escape(sb, role_description)
       // (a line ends at its last said field: `current` and `haspopup` only where they or one after is said)
       if current != "" || haspopup != "" || sel is Some(_) {
         sb.write_char(a11y_sep_char)
@@ -309,7 +311,7 @@ fn a11y_write_refs(
             a11y_write_int(sb, len)
           }
           sb.write_char(a11y_sep_char)
-          a11y_sel_escape(sb, words)
+          a11y_escape(sb, words)
         }
         Option::None => ()
       }
@@ -318,9 +320,9 @@ fn a11y_write_refs(
 }
 
 ///|
-/// The words selected as `selected` holds them (the file's head): a backslash, a line's end, a return and U+001F
-/// escaped, the rest as they are.
-fn a11y_sel_escape(sb : StringBuilder, s : String) -> Unit {
+/// Words as a field holds them (the file's head): a backslash, a line's end, a return and U+001F escaped, the rest as
+/// they are.
+fn a11y_escape(sb : StringBuilder, s : String) -> Unit {
   if !s.contains("\\") && !s.contains("\n") && !s.contains("\r") && !s.contains(a11y_sep) {
     sb.write_string(s)
     return
@@ -341,8 +343,8 @@ fn a11y_sel_escape(sb : StringBuilder, s : String) -> Unit {
 }
 
 ///|
-/// The words selected read back from `selected` (a11y_sel_escape's).
-fn a11y_sel_unescape(s : String) -> String {
+/// Words read back from a field (a11y_escape's).
+fn a11y_unescape(s : String) -> String {
   if !s.contains("\\") {
     return s
   }
@@ -414,11 +416,11 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
   sb.write_char(a11y_sep_char)
   a11y_write_length(sb, self.h)
   sb.write_char(a11y_sep_char)
-  sb.write_string(self.label)
+  a11y_escape(sb, self.label)
   sb.write_char(a11y_sep_char)
-  sb.write_string(self.value)
+  a11y_escape(sb, self.value)
   sb.write_char(a11y_sep_char)
-  sb.write_string(self.description)
+  a11y_escape(sb, self.description)
   sb.write_char(a11y_sep_char)
   a11y_write_range(sb, self.range)
   sb.write_char(a11y_sep_char)
@@ -477,9 +479,9 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       y: real(f[5]),
       w: real(f[6]),
       h: real(f[7]),
-      label: f[8],
-      value: f[9],
-      description: f[10],
+      label: a11y_unescape(f[8]),
+      value: a11y_unescape(f[9]),
+      description: a11y_unescape(f[10]),
       range: if f[12] == "" { Option::None } else { Some((real(f[11]), real(f[12]), real(f[13]))) },
       actions: f[14],
       widget: num(f[15]),
@@ -507,15 +509,15 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       } else {
         Option::None
       },
-      role_description: if f.length() > 20 { f[20] } else { "" },
+      role_description: if f.length() > 20 { a11y_unescape(f[20]) } else { "" },
       current: if f.length() > 21 { f[21] } else { "" },
       haspopup: if f.length() > 22 { f[22] } else { "" },
       sel: if f.length() > 24 {
         let r = f[23].split(",")
         if r.length() == 2 {
-          Some((num(r[0]), num(r[1]), a11y_sel_unescape(f[24])))
+          Some((num(r[0]), num(r[1]), a11y_unescape(f[24])))
         } else {
-          Some((-1, 0, a11y_sel_unescape(f[24])))
+          Some((-1, 0, a11y_unescape(f[24])))
         }
       } else {
         Option::None
@@ -643,9 +645,9 @@ fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_
       y: a11y_round(ay - holder_at.1),
       w: a11y_at(w),
       h: a11y_at(h),
-      label: a11y_clean(s.label),
-      value: a11y_clean(s.value),
-      description: a11y_clean(s.description),
+      label: s.label,
+      value: s.value,
+      description: s.description,
       range: s.range,
       actions: if disabled { "" } else { a11y_actions(s.actions) },
       widget: s.id,
@@ -712,7 +714,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
           (
             a11y_resolve_tree_ref(vtree, sd.controls, om),
             a11y_resolve_tree_ref(vtree, sd.active_descendant, om),
-            a11y_clean(sd.role_description),
+            sd.role_description,
             a11y_current(sd.current),
             a11y_haspopup(sd.haspopup),
           )
@@ -739,11 +741,11 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     sb.write_char(a11y_sep_char)
     a11y_write_length(sb, a11y_at(h))
     sb.write_char(a11y_sep_char)
-    sb.write_string(a11y_clean(s.label))
+    a11y_escape(sb, s.label)
     sb.write_char(a11y_sep_char)
-    sb.write_string(a11y_clean(s.value))
+    a11y_escape(sb, s.value)
     sb.write_char(a11y_sep_char)
-    sb.write_string(a11y_clean(s.description))
+    a11y_escape(sb, s.description)
     sb.write_char(a11y_sep_char)
     a11y_write_range(sb, s.range)
     sb.write_char(a11y_sep_char)
@@ -859,19 +861,6 @@ fn a11y_actions_for(base : Array[view::Action], disabled : Bool, presses : Bool,
 }
 
 ///|
-/// Words as a field holds them: what would end it, or the line, a space.
-fn a11y_clean(s : String) -> String {
-  if !s.contains("\n") && !s.contains(a11y_sep) {
-    return s
-  }
-  let sb = StringBuilder()
-  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let ch = cp_1;
-    sb.write_char(if ch == '\n' || ch == '\u{1F}' { ' ' } else { ch })
-  } }
-  sb.to_string()
-}
-
-///|
 /// FNV-1a over the words' code units (a number of their own from frame to frame, not the runtime's hash).
 fn a11y_hash(s : String) -> Int {
   let mut h = 0x811C9DC5U
@@ -948,6 +937,29 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
   }
   told.passes = told.passes + 1
   h_a11y_tree(a11y_update_text(full, focus, changed))
+}
+
+///|
+/// The host told of window `wid`'s widgets now, between frames, as its last frame laid them out: for a reader that asks
+/// and waits for the answer. `false` where nothing was told: a frame or an event is under way, a window is being put in
+/// place, the window has drawn no frame, or there is none such.
+fn a11y_now(wid : Int) -> Bool {
+  if wid < 0 || (wid > 0 && !windows_beside.contains(wid)) || frame_depth.v > 0 || event_depth.v > 0 ||
+  window_switching.v {
+    return false
+  }
+  let mut told = false
+  in_host_window_id(wid, fn() {
+    if !frame_running.v && !in_frame.v && painted_once.v {
+      let c = g()
+      let before = c.a11y.passes
+      c.a11y_after_paint()
+      told = c.a11y.passes != before
+      // (what an event changed since that frame is read before it is laid out: all told again once it is)
+      c.a11y.again = true
+    }
+  })
+  told
 }
 
 ///|
@@ -1325,7 +1337,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     let ay = a11y_at(y)
     let was = told.mirror.nodes.get(n)
     let label = match (e.label, was) {
-      (Some(l), _) => a11y_clean(l)
+      (Some(l), _) => l
       (None, Some(w)) => w.label
       (None, None) => ""
     }
@@ -1360,8 +1372,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           w: a11y_at(w),
           h: a11y_at(h),
           label: label,
-          value: a11y_clean(s.value),
-          description: a11y_clean(s.description),
+          value: s.value,
+          description: s.description,
           range: s.range,
           actions: a11y_actions_for(s.actions, e.disabled, e.presses, e.focus),
           widget: tree_said_id(e.id),
@@ -1369,7 +1381,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           controls: a11y_resolve_tree_ref(tree, s.controls, old_modal),
           active_descendant: a11y_resolve_tree_ref(tree, s.active_descendant, old_modal),
           clip: vp_clip,
-          role_description: a11y_clean(s.role_description),
+          role_description: s.role_description,
           current: a11y_current(s.current),
           haspopup: a11y_haspopup(s.haspopup),
           sel: Option::None,
@@ -1735,11 +1747,11 @@ fn a11y_mirror_lines_put(sb_cap_1 : StringBuilder, self_cap_2 : A11yMirror, k : 
     sb_cap_1.write_char(a11y_sep_char)
     a11y_write_length(sb_cap_1, n.h)
     sb_cap_1.write_char(a11y_sep_char)
-    sb_cap_1.write_string(n.label)
+    a11y_escape(sb_cap_1, n.label)
     sb_cap_1.write_char(a11y_sep_char)
-    sb_cap_1.write_string(n.value)
+    a11y_escape(sb_cap_1, n.value)
     sb_cap_1.write_char(a11y_sep_char)
-    sb_cap_1.write_string(n.description)
+    a11y_escape(sb_cap_1, n.description)
     sb_cap_1.write_char(a11y_sep_char)
     a11y_write_range(sb_cap_1, n.range)
     sb_cap_1.write_char(a11y_sep_char)

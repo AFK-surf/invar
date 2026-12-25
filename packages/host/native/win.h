@@ -62,8 +62,14 @@ typedef struct {
 } mb_callbacks;
 
 extern mb_callbacks mb_cb;
-int32_t mb_host_window_key(int32_t code, int32_t mods);
+// The app asked about a key of window `wid`'s (@hostapi.set_window_key), that window in place meanwhile: a web view tells
+// its keys between frames and input, whichever window is in place. Nonzero where the app took it.
+int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods);
+// (with it in `mods`: a key nothing took, asked of last of all, @ui.set_window_key_left_handler)
+#define MB_KEY_LEFT_OVER (1 << 17)
 int32_t mb_host_mods_held(void);
+// Whether key `vk`, down now, types a character with AltGr (win_altgr.h): never a shortcut. `mods`: what is held.
+int mb_win_key_types(uint32_t vk, int32_t *mods);
 int32_t mb_host_non_mod_keys_held(void);
 int32_t mb_host_non_mod_key_down_seq(void);
 
@@ -75,6 +81,8 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg);
 // dropped): non-activating, a press neither activates the root window (WM_MOUSEACTIVATE: MA_NOACTIVATE) nor gives the
 // child the focus (no SetFocus); click-through, the child's WM_NCHITTEST HTTRANSPARENT, the press the window's under it
 // in the same thread (a window of another thread, and a web view's own child window, are not reached through it).
+// A surface whose root window is minimized is off the screen as one hidden is: none of its frames is presented (its first
+// is built all the same, and what comes from outside for it: DESKTOP.md); what it was asked is drawn once it is back, at the clock's moment then (mb_embed_present_now draws it at once all the same).
 int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags);
 // Surface `wid`'s flags now (mb_embed_attach_ex's), on the UI thread; nothing for a wid not an embedded surface (a
 // texture surface keeps them, its input the host's to inject). Non-activating turned on while the child has the
@@ -89,6 +97,7 @@ void *mb_embed_container(int32_t wid);
 // Pass NULL to clear and restore default behavior.
 typedef int32_t (*mb_unhandled_key_handler_fn)(int32_t wid, int32_t vk, int32_t mods, void *context);
 void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context);
+// Runs what the embedded surfaces owe and draws them. Only on the UI thread that called mb_embed_start.
 void mb_embed_tick(void);
 // On the UI thread after a tick, across all surfaces. On zero the host can hand the
 // clock back with mb_embed_set_host_pump(0); future deadlines keep their own timer.
@@ -227,6 +236,8 @@ int32_t mb_embed_import_offer(uint32_t frame, void *nt_handle);
 // import requests. Allowed on the embed UI thread even when suspended or device unpublished.
 void mb_embed_import_revoke(uint32_t frame);
 // Host input injection for headless texture-backed embedded surfaces (logical points / DIPs).
+// Every mb_embed_inject_* runs the surface's handlers before it returns: call them only on the UI thread that runs
+// mb_embed_tick (the one that called mb_embed_start). They take no lock and do not check it.
 // `sel_start` and `sel_len` follow editor UTF-16 offset + length semantics.
 void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button);
 void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t mods);
@@ -505,6 +516,8 @@ void mb_views_window_visible(int wid, int visible);
 int mb_views_pass_through(double x, double y);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
+// the canvas of the window in place pressed at (x, y) and given the keys: a browser's focus still queued let go of
+void mb_views_canvas_pressed(double x, double y);
 // window capture lost externally (WM_CAPTURECHANGED): clear any native view drag capture
 void mb_views_capture_lost(void);
 // window `wid`'s web views given up the pointer (an embedded surface turned click-through): the hovered one and the one
@@ -513,9 +526,13 @@ void mb_views_capture_lost(void);
 int mb_views_clear_pointer(int wid);
 // the button (embed_flags.h MB_EMBED_BTN_*) a mouse message's press or release is of, 0 none
 int mb_views_button_of(unsigned msg, uintptr_t wp);
-// whether a press on the window in place gives it the keys (not a non-activating embedded surface's, embed_flags.h):
+// Window `wid` going out of use, and it having the keyboard again: the system gives it to the window itself, so a page of
+// its that had it is given it back.
+void mb_views_window_left(int wid);
+void mb_views_focus_back(int wid);
+// whether a press on window `wid` gives it the keys (not a non-activating embedded surface's, embed_flags.h):
 // a web view's press moves the keys to its page only where it does
-int mb_app_may_focus(void);
+int mb_app_may_focus(int wid);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);
@@ -532,10 +549,16 @@ void mb_views_tell(mb_outside_fn f);
 // or there is something to tell of a view (mb_views_tell): come from outside, a frame built for it while the window is
 // away (win_app.c's draw_frame), as for what was posted; asked once a frame, as it begins
 int mb_views_waiting(void);
+// a page of window `wid` alone, its words the app has not taken: an embedded surface's, each building its own frames
+int mb_views_said_in(int wid);
 int mb_views_busy(void);       // one still opening, or its picture being taken
 void mb_views_snap_all(void);  // pictures taken anew before a snapshot
 // their pictures into w × h premultiplied BGRA (zeroed), for a snapshot
 void mb_views_draw_under(uint8_t *out, int w, int h, double scale);
+// Test-only UI-thread teardown of views and WebView2 COM objects before CoUninitialize().
+// Standalone quit ends via TerminateProcess (never running static destructors or risking hangs past the 2s failsafe).
+// Not called in production and not part of the embedded DLL public C ABI.
+void mb_views_shutdown(void);
 // streams' system video layers (win_stream.cpp): whether there are any here (a composition, the GPU's video side);
 // stream sid's put in a view's (kind 4: win_views.cpp) content visual (IDCompositionVisual *; NULL, taken off it as the
 // view closes), and that visual placed w × h device pixels at `scale` pixels a point (the views' commit, with the

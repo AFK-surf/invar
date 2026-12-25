@@ -1,0 +1,200 @@
+import "flex"
+
+// The room left round what is laid out in the middle of what holds it, read off the tree as it is laid out now: for a
+// Tester's judge of how what moves goes (ui's sizes_steady.pion). What is in the middle moves by half of what it grows,
+// and stops the moment none of that room is left: laid from the padding on, what holds it growing with it instead, or it
+// going on past the far side (CSS's `margin: auto`). Nothing of it is kept, nothing laid out by it, and it is read only
+// where the judge asks for it.
+
+///|
+/// What Tree::centred_line and Tree::centred_alone write into `out` (`out.length() >= centred_len`), all as laid out, in
+/// points: how far in from its holder's padding what is in the middle starts; the room between that holder's paddings;
+/// how long what is in the middle is, its margins with it; and that room as the holder's least size alone has it (NaN:
+/// none said, or none that can be told).
+pub let centred_lead : Int = 0
+pub let centred_room : Int = 1
+pub let centred_long : Int = 2
+pub let centred_least : Int = 3
+pub let centred_len : Int = 4
+
+///|
+/// How many layouts ran in this tree so far, whole or of a part alone: while it is what it was, what the others say of a
+/// node is too.
+pub fn Tree::layouts_run(self : Tree) -> Int {
+  self.laids
+}
+
+///|
+/// Which of the others may say a middle of node `at` now, by what its style and its holder's say alone (a bit each, 0 as of
+/// most): 1 Tree::centred_line, 2 Tree::centred_alone down, 4 across.
+pub fn Tree::centred_ways(self : Tree, at : Int, gen : Int) -> Int {
+  guard at >= 0 && at < self.nodes.length() else { return 0 }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen && !n.slot() else { return 0 }
+  let st = n.flex.style
+  let line = if st.justify() is .Center { 1 } else { 0 }
+  let h = self.box_holder(at)
+  guard h >= 0 else { return line }
+  let hs = self.nodes[h].flex.style
+  let own = st.align_self()
+  let across_line = if (if own is .Auto { hs.align_items() } else { own }) is .Center {
+    if lays_down(hs) { 4 } else { 2 }
+  } else {
+    0
+  }
+  let down = if st.margin_top_kind() == flex::LEN_AUTO && st.margin_bottom_kind() == flex::LEN_AUTO { 2 } else { 0 }
+  let across = if st.margin_left_kind() == flex::LEN_AUTO && st.margin_right_kind() == flex::LEN_AUTO { 4 } else { 0 }
+  line | across_line | down | across
+}
+
+///|
+/// Which way node `at` lays out what it holds down its middle, and where (`out`): 1 down it, 0 across it; -1 where it
+/// does not (it lines them up otherwise, wraps, holds none in its flow, or a side of one takes the room: View::margin_auto).
+/// They go as one: what is before the first is before each.
+pub fn Tree::centred_line(self : Tree, at : Int, gen : Int, out : FixedArray[Double]) -> Int {
+  guard self.alive_id(NodeId::{ at, gen }) else { return -1 }
+  let n = self.nodes[at]
+  let st = n.flex.style
+  guard st.justify() is .Center && st.wrap() is .NoWrap && !n.slot() else { return -1 }
+  let down = lays_down(st)
+  // (from where the first starts to where the last ends, in `out` meanwhile: NaN with none yet)
+  out[centred_lead] = Double::from_bits(0x7ff8000000000000L)
+  guard self.centred_span(at, down, out) else { return -1 }
+  let lo = out[centred_lead]
+  guard lo == lo else { return -1 }
+  self.centred_put(at, down, lo, out[centred_long] - lo, out)
+  if down { 1 } else { 0 }
+}
+
+///|
+/// What node `at` holds in its flow, a slot's in its place, taken into where they start (`out[centred_lead]`, NaN: none
+/// yet) and end (`out[centred_long]`), their margins with them; false where a side of one is no length of its own.
+fn Tree::centred_span(self : Tree, at : Int, down : Bool, out : FixedArray[Double]) -> Bool {
+  let only = self.kid0(at)
+  let kids = self.nodes[at].kids_arr()
+  for i in 0..<(if only >= 0 { 1 } else { kids.length() }) {
+    let k = if only >= 0 { only } else { kids[i] }
+    guard k >= 0 && k < self.nodes.length() else { continue }
+    let n = self.nodes[k]
+    guard n.is_live() && !n.out() else { continue }
+    if n.slot() {
+      guard self.centred_span(k, down, out) else { return false }
+      continue
+    }
+    let f = n.flex
+    guard flex_takes_room(f) else { continue }
+    let st = f.style
+    guard (if down { st.margin_top_kind() } else { st.margin_left_kind() }) == flex::LEN_PT &&
+    (if down { st.margin_bottom_kind() } else { st.margin_right_kind() }) == flex::LEN_PT else { return false }
+    let a = if down { st.margin_top_value() } else { st.margin_left_value() }
+    let b = if down { st.margin_bottom_value() } else { st.margin_right_value() }
+    guard a == a && b == b else { return false }
+    let from = (if down { f.top } else { f.left }) - a
+    let to = from + a + (if down { f.height } else { f.width }) + b
+    if out[centred_lead] == out[centred_lead] {
+      out[centred_lead] = dmin(out[centred_lead], from)
+      out[centred_long] = dmax(out[centred_long], to)
+    } else {
+      out[centred_lead] = from
+      out[centred_long] = to
+    }
+  }
+  true
+}
+
+///|
+/// Whether node `at` alone is laid in the middle of what holds it (`down` it, else across it), and where (`out`): lined up
+/// so across its holder's line (View::lines_up, View::lined_up), or its margins on both sides taking the room there
+/// (View::margin_auto), along the line only where it is all there is on it.
+pub fn Tree::centred_alone(self : Tree, at : Int, gen : Int, down : Bool, out : FixedArray[Double]) -> Bool {
+  let h = self.flow_holder(at, gen)
+  guard h >= 0 else { return false }
+  let f = self.nodes[at].flex
+  let hs = self.nodes[h].flex.style
+  guard hs.wrap() is .NoWrap else { return false }
+  let (a, b, auto) = margins_along(f.style, down)
+  if lays_down(hs) == down {
+    guard auto == 2 && self.only_laid(h) == at else { return false }
+  } else if auto != 2 {
+    let own = f.style.align_self()
+    guard auto == 0 && a == a && b == b && (if own is .Auto { hs.align_items() } else { own }) is .Center else { return false }
+  }
+  let from = (if down { f.top } else { f.left }) - a
+  self.centred_put(h, down, from, a + (if down { f.height } else { f.width }) + b, out)
+  true
+}
+
+///|
+/// The node that lays out node `at` in its flow (past any slot); -1 where none does, or it is laid over it.
+fn Tree::flow_holder(self : Tree, at : Int, gen : Int) -> Int {
+  guard self.alive_id(NodeId::{ at, gen }) else { return -1 }
+  let n = self.nodes[at]
+  guard !n.slot() && flex_takes_room(n.flex) else { return -1 }
+  self.box_holder(at)
+}
+
+///|
+/// The node on whose line node `at` is laid (Tree::centred_line's), its index and generation; -1 where on none.
+pub fn Tree::on_line_of(self : Tree, at : Int, gen : Int) -> (Int, Int) {
+  let h = self.flow_holder(at, gen)
+  if h >= 0 { (h, self.nodes[h].gen()) } else { (-1, 0) }
+}
+
+///|
+fn lays_down(st : flex::Style) -> Bool {
+  match st.direction() { .Column | .ColumnReverse => true, _ => false }
+}
+
+///|
+/// The margins of a style before and after it, down or across (NaN: a share, not told; 0 one that takes the room left),
+/// and how many of the two take the room left (View::margin_auto).
+fn margins_along(st : flex::Style, down : Bool) -> (Double, Double, Int) {
+  let (ka, a, kb, b) = if down {
+    (st.margin_top_kind(), st.margin_top_value(), st.margin_bottom_kind(), st.margin_bottom_value())
+  } else {
+    (st.margin_left_kind(), st.margin_left_value(), st.margin_right_kind(), st.margin_right_value())
+  }
+  (margin_said(ka, a), margin_said(kb, b), (if ka == flex::LEN_AUTO { 1 } else { 0 }) + (if kb == flex::LEN_AUTO { 1 } else { 0 }))
+}
+
+///|
+fn margin_said(kind : Int, v : Double) -> Double {
+  if kind == flex::LEN_PT { v } else if kind == flex::LEN_AUTO { 0.0 } else { Double::from_bits(0x7ff8000000000000L) }
+}
+
+///|
+/// What `h` holds in its middle, from `from` on in it, `long` long: written into `out` (centred_lead and the rest).
+fn Tree::centred_put(self : Tree, h : Int, down : Bool, from : Double, long : Double, out : FixedArray[Double]) -> Unit {
+  let f = self.nodes[h].flex
+  let st = f.style
+  let (before, after) = self.insets_along(h, down)
+  out[centred_lead] = from - before
+  out[centred_room] = (if down { f.height } else { f.width }) - before - after
+  out[centred_long] = long
+  let kind = if down { st.min_height_kind() } else { st.min_width_kind() }
+  let said = if down { st.min_height_value() } else { st.min_width_value() }
+  let hh = self.box_holder(h)
+  let outer = if hh >= 0 && kind != flex::LEN_PT {
+    let (a, b) = self.insets_along(hh, down)
+    (if down { self.nodes[hh].flex.height } else { self.nodes[hh].flex.width }) - a - b
+  } else {
+    Double::from_bits(0x7ff8000000000000L)
+  }
+  let least = if kind == flex::LEN_AUTO { Double::from_bits(0x7ff8000000000000L) } else { inset_across_raw(kind, said, outer) }
+  out[centred_least] = if outer != outer && kind != flex::LEN_PT { outer } else { least - before - after }
+}
+
+///|
+/// How far in node `at` lays out what it holds, before and after, down or across: its padding and border (a share of how
+/// wide what holds it is, down as across: CSS's).
+fn Tree::insets_along(self : Tree, at : Int, down : Bool) -> (Double, Double) {
+  guard down else { return self.insets_across(at) }
+  let n = self.nodes[at]
+  let st = n.flex.style
+  let hh = self.box_holder(at)
+  let outer = if hh >= 0 { self.nodes[hh].flex.width } else { n.flex.width }
+  (
+    inset_across_raw(st.padding_top_kind(), st.padding_top_value(), outer) + inset_across_raw(st.border_top_kind(), st.border_top_value(), outer),
+    inset_across_raw(st.padding_bottom_kind(), st.padding_bottom_value(), outer) + inset_across_raw(st.border_bottom_kind(), st.border_bottom_value(), outer),
+  )
+}

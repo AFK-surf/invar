@@ -2750,6 +2750,9 @@ fn Ctx::emit_text_line_core(
         ready_hits += 1
       } else {
         no_glyph_hits += 1
+        if cached.plot == -2 && shot_guard.v {
+          atlas_ran_short(key, 0, 0)
+        }
       }
       if kept is Some(record) {
         record.push(key, cached.u, cached.v)

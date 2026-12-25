@@ -13,7 +13,7 @@ test "set_key_up_handler wires web_cb_key_up trampoline" {
     log.last_code = code
     log.last_mods = mods
   })
-  web_cb_key_up(1032, 3)
+  unsafe { web_cb_key_up(1032, 3) }
   debug_assert(log.count == 1, "key_up invoked once")
   debug_assert(log.last_code == 1032, "key_up code matches space (1032)")
   debug_assert(log.last_mods == 3, "key_up mods matches Shift|Ctrl (3)")
@@ -46,6 +46,25 @@ test "view_info rejects short buffers before passing a pointer to JavaScript" {
   }
 }
 
+test "short output arrays are refused before passing a pointer to JavaScript" {
+  let h = web_host()
+  let short = fn(n : Int, ask : (FixedArray[Double]) -> Unit) -> Bool {
+    let out = FixedArray::make(n, -77.0)
+    ask(out)
+    let mut kept = true
+    for i in 0..<n {
+      kept = kept && out[i] == -77.0
+    }
+    kept
+  }
+  debug_assert(short(5, fn(out) { (h.font_metrics)(16.0, 400, 0, out) }), "font_metrics writes 6")
+  debug_assert(short(7, fn(out) { (h.glyph)(65, out) }), "glyph writes 8")
+  debug_assert(short(1, fn(out) { (h.pdf_page_size)(1, 0, out) }), "pdf_page_size writes 2")
+  debug_assert(short(1, fn(out) { (h.pointer_delta)(out) }), "pointer_delta writes 2")
+  debug_assert(short(1, fn(out) { debug_assert((h.view_read_next)(1, out) == 0, "no read told") }), "view_read_next writes 2")
+  debug_assert(short(3, fn(out) { debug_assert((h.image_info)(1, out) == -1, "short image info told apart") }), "image_info writes 4")
+}
+
 test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {
   let told : Array[(String, Bool)] = []
   let before = clip_sets_waiting()
@@ -54,13 +73,13 @@ test "clipboard_set_then: each write's done told once by web_clipboard_set_done,
   debug_assert(a > 0 && b > 0 && a != b, "ids from 1, each its own")
   debug_assert(clip_sets_waiting() == before + 2, "both wait")
   // (answers in any order: the browser's promises settle as they do)
-  web_cb_clipboard_set_done(b, 0)
-  web_cb_clipboard_set_done(a, 1)
+  unsafe { web_cb_clipboard_set_done(b, 0) }
+  unsafe { web_cb_clipboard_set_done(a, 1) }
   debug_assert(told.length() == 2 && told[0] == ("b", false) && told[1] == ("a", true), "told by id")
   debug_assert(clip_sets_waiting() == before, "let go once told")
   // (a second answer, or one for an id never asked, tells nothing)
-  web_cb_clipboard_set_done(a, 0)
-  web_cb_clipboard_set_done(0x3ffffff0, 1)
+  unsafe { web_cb_clipboard_set_done(a, 0) }
+  unsafe { web_cb_clipboard_set_done(0x3ffffff0, 1) }
   debug_assert(told.length() == 2, "told once")
 }
 
@@ -71,7 +90,7 @@ test "clipboard_begin_image_then wait slot cleanup: drop and cancel leave no lea
   debug_assert(clip_sets_waiting() == before + 1, "wait slot added")
   clip_set_drop(w1)
   debug_assert(clip_sets_waiting() == before, "clip_set_drop removes slot synchronously")
-  web_cb_clipboard_set_done(w1, 1)
+  unsafe { web_cb_clipboard_set_done(w1, 1) }
   debug_assert(told.is_empty(), "dropped wait slot never invokes done")
 
   let w2 = clip_set_wait(fn(ok : Bool) { told.push(ok) })
@@ -81,12 +100,12 @@ test "clipboard_begin_image_then wait slot cleanup: drop and cancel leave no lea
   clip_set_drop(taken)
   debug_assert(clip_sets_waiting() == before, "cancel path drops wait slot")
   debug_assert(clip_image_wait_take(77) == 0, "image_waits entry removed")
-  web_cb_clipboard_set_done(w2, 1)
+  unsafe { web_cb_clipboard_set_done(w2, 1) }
   debug_assert(told.is_empty(), "cancelled image wait never invokes done")
 
   let w3 = clip_set_wait(fn(ok : Bool) { told.push(ok) })
   clip_sets.image_waits.push((88, w3))
-  web_cb_clipboard_set_done(w3, 1)
+  unsafe { web_cb_clipboard_set_done(w3, 1) }
   debug_assert(told.length() == 1 && told[0], "normal settle invokes done once")
   debug_assert(clip_sets_waiting() == before, "normal settle frees wait slot")
   debug_assert(clip_image_wait_take(88) == 0, "normal settle also removes image_waits mapping")

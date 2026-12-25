@@ -206,13 +206,16 @@ pub fn Progress(
   progress(parent, read_val, width=width, label=label, look?=look)
 }
 
-/// Text input field (`<TextField field={f} placeholder="Name" width={220.0} />`).
+/// Text input field (`<TextField field={f} placeholder="Name" width={220.0} />`). `tracking` / `tracking_by`: its letter
+/// spacing in points (`ui::field`).
 pub fn TextField(
   parent : view::View,
   field~ : Field,
   placeholder~ : String = "",
   width~ : Double = 220.0,
   on_submit? : (String) -> Unit,
+  tracking? : Double,
+  tracking_by? : () -> Double,
 ) -> view::View {
-  text_field(parent, field, placeholder=placeholder, width=width, on_submit?=on_submit)
+  text_field(parent, field, placeholder=placeholder, width=width, on_submit?=on_submit, tracking?=tracking, tracking_by?=tracking_by)
 }

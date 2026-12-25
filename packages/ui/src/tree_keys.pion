@@ -43,7 +43,8 @@ pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> U
 }
 
 ///|
-/// The input method's current uncommitted preedit text for key catcher `v` (`""` when none), tracked reactively.
+/// The input method's current uncommitted preedit text for key catcher `v` (`""` when none: let go of, sent nowhere, as
+/// the catcher loses the focus or a modal layer covers it), tracked reactively.
 pub fn key_catcher_composing(v : view::View) -> String {
   let out = signals::ref_new("")
   let _ = run_view_window_if_live(v, fn() {
@@ -61,21 +62,27 @@ pub fn key_catcher_composing(v : view::View) -> String {
 
 ///|
 /// Place the input method's candidate window at `(x, y)` (`h` points tall) in window coordinates for key catcher `v`.
+/// Not said, it is at the window's bottom; in a browser on Android, where `v` is drawn.
 pub fn key_catcher_place(v : view::View, x : Double, y : Double, h : Double) -> Unit {
   g().catcher_of(tree_said_id(v.id())).place = Some((x, y, h))
 }
 
 ///|
 /// Key catcher `v` (key_catcher_node) given the keyboard's focus where it can take it now (`on`: the soft keyboard
-/// raised, the keyboard the app's), or, where it has it, let go of it (`on` false: the soft keyboard put away).
+/// raised, the keyboard the app's), or, where it has it, let go of it (`on` false: the soft keyboard put away). Asked
+/// while its window's tree is being built or windows are being switched, given once the window is ready
+/// (focus_waits): the last asked for in that window is, and letting go of `v` undoes only what was asked for `v`. Either
+/// way in the window `v` is of, whichever is in place.
 pub fn key_catcher_focus_set(v : view::View, on : Bool) -> Unit {
+  let id = v.id()
   if on {
-    key_catcher_focus(v.id())
+    focus_ask(v.tree, id, fn() { key_catcher_focus(id) })
   } else {
-    let c = g()
-    if tree_said_ids.get(c.focus) == Some(v.id()) {
-      c.focus_moved(0)
-    }
+    focus_let_go(v.tree, Some(id), fn() {
+      if tree_said_ids.get(g().focus) == Some(id) {
+        g().focus_moved(0)
+      }
+    })
   }
 }
 

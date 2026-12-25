@@ -294,3 +294,33 @@ test "a breadcrumb becoming current keeps its place but cannot be followed again
   debug_assert(disabled_focus_at(t) == "After", "skip the current page")
   t.dispose()
 }
+
+test "disabled focus: a menu item keeps it, and Enter and Space never do what the next item does" {
+  let off = signals::signal(false)
+  let did : Array[String] = []
+  let t = ui::Tester::tree(fn(p : view::View) {
+    headless::menu(p, label=fn() { "File" }, takes_focus=true, fn(v, m) {
+      for name in ["Rename", "Duplicate", "Delete"] {
+        m.item(v, fn() { name }, fn(_) { did.push(name) }, fn(n, _) { n.fixed(100.0, 30.0) |> ignore }, disabled=fn() { name == "Duplicate" && off.get() }) |> ignore
+      }
+    }) |> ignore
+  }, w=400.0, h=400.0)
+  let _ = t.frames(2, ms=8.0)
+  t.tab()
+  t.key(ui::key_code_down)
+  t.key(ui::key_code_down)
+  debug_assert(disabled_focus_at(t) == "Duplicate", "on the second: \{disabled_focus_at(t)}")
+  off.set(true)
+  let _ = t.frames(4, ms=8.0)
+  debug_assert(disabled_focus_at(t) == "Duplicate off", "it keeps the focus: \{disabled_focus_at(t)}")
+  t.key(ui::key_enter)
+  t.key(ui::key_space)
+  debug_assert(did.is_empty(), "nothing done: \{did.join(", ")}")
+  t.key(ui::key_code_down)
+  debug_assert(disabled_focus_at(t) == "Delete", "on from there: \{disabled_focus_at(t)}")
+  t.key(ui::key_code_up)
+  debug_assert(disabled_focus_at(t) == "Rename", "passed by: \{disabled_focus_at(t)}")
+  t.key(ui::key_enter)
+  debug_assert(did.join(", ") == "Rename", "an enabled one as ever: \{did.join(", ")}")
+  t.dispose()
+}

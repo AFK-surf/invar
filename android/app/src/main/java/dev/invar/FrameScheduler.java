@@ -63,10 +63,11 @@ final class FrameScheduler {
     /**
      * The vsync the next frame is drawn for and when the system is to show it (ns, the system's clock; 0: not said): since
      * Android 13, the expected presentation of the vsync's preferred frame timeline (Choreographer.FrameData), the
-     * refresh a frame of the system's own drawn for that vsync is shown at.
+     * refresh a frame of the system's own drawn for that vsync is shown at; then that same timeline's deadline (0: not
+     * said), only read for why a frame came late (PresentTracker).
      * Written under {@link #lock}; volatile for lock-free reads by {@link #vsyncAt()}.
      */
-    private volatile long[] vsyncAt = {0L, 0L};
+    private volatile long[] vsyncAt = {0L, 0L, 0L};
 
     /** Whether the current vsyncAt has been dispatched for an app frame (prevents stealing T+1's appWanted). */
     private boolean appDispatched;
@@ -120,6 +121,7 @@ final class FrameScheduler {
     private boolean deferredWakeExternal;
     private long deferredVsyncT;
     private long deferredVsyncShows;
+    private long deferredVsyncDeadline;
     private long deferredVsyncGen;
 
     // Timed wake state (previously guarded by a separate wakeLock; unified under lock).
@@ -191,7 +193,7 @@ final class FrameScheduler {
                 if (deferredWakeExternal) externalWanted.set(true);
                 appWanted.set(true);
             }
-            vsyncAt = new long[] {0L, 0L};
+            vsyncAt = new long[] {0L, 0L, 0L};
             aheadBeatSeq = 0L;
             appDispatched = false;
             deferredVsync = false;
@@ -266,10 +268,10 @@ final class FrameScheduler {
     }
 
     /** Delivers a due timed wake directly on the current Choreographer vsync (main thread). */
-    void wakeFrameNow(long vsyncNs, long shows, boolean pacedOnly) {
+    void wakeFrameNow(long vsyncNs, long shows, long deadline, boolean pacedOnly) {
         long act;
         synchronized (lock) {
-            act = wakeFrameNowLocked(vsyncNs, shows, pacedOnly);
+            act = wakeFrameNowLocked(vsyncNs, shows, deadline, pacedOnly);
         }
         finishAction(act);
     }
@@ -280,13 +282,13 @@ final class FrameScheduler {
      * Fires strictly on the first vsync with {@code vsyncNs / 1e6 >= req.at}, avoiding early-tolerance or
      * predicted-period pre-arming that would render a wasted early frame near a boundary or across LTPO rate changes.
      */
-    int fireWake(FramePacer.WakeReq req, long vsyncNs, long shows) {
+    int fireWake(FramePacer.WakeReq req, long vsyncNs, long shows, long deadline) {
         long act;
         synchronized (lock) {
             if (req == null || wakeReq != req) return 0;
             if (vsyncNs / 1e6 < req.at) return 1;
             wakeReq = null;
-            act = wakeFrameNowLocked(vsyncNs, shows, req.pacedOnly);
+            act = wakeFrameNowLocked(vsyncNs, shows, deadline, req.pacedOnly);
         }
         finishAction(act);
         return 2;
@@ -309,28 +311,29 @@ final class FrameScheduler {
     /**
      * A vsync asked for came (main thread), at {@code t}, its frame shown at {@code shows} (vsyncAt): drawn for, where a
      * frame is wanted; where only the frame drawing now asked for it ahead (askAhead), kept for that frame to take as it
-     * ends (ask), should it want one. Paired with {@link FramePacer.Platform#postVsync(long)} via {@code gen}.
+     * ends (ask), should it want one. {@code deadline}: the same timeline's (0: not said). Paired with {@link FramePacer.Platform#postVsync(long)} via {@code gen}.
      */
-    void vsyncCame(long t, long shows, long gen) {
+    void vsyncCame(long t, long shows, long deadline, long gen) {
         long act;
         synchronized (lock) {
             if (gen != 0L && gen != activeVsyncGen) {
                 return;
             }
             if (shows != 0L && vsyncAt[0] == t && vsyncAt[1] == 0L) {
-                vsyncAt = new long[] {t, shows};
+                vsyncAt = new long[] {t, shows, deadline};
             }
             if ((!imeMoving || appDispatchedFromWallClock) && isSameDispatchedBeatLocked(t)) {
                 act = handleDuplicateVsyncLocked(gen);
             } else if (imeMoving) {
                 deferredVsyncT = t;
                 deferredVsyncShows = shows;
+                deferredVsyncDeadline = deadline;
                 deferredVsync = true;
                 deferredFromVsync = true;
                 deferredVsyncGen = gen;
                 act = ACT_FLUSH;
             } else {
-                act = dispatchVsyncLocked(t, shows, true, gen);
+                act = dispatchVsyncLocked(t, shows, deadline, true, gen);
             }
         }
         finishAction(act);
@@ -417,12 +420,12 @@ final class FrameScheduler {
                 deferredVsyncGen = 0L;
                 deferredWakeApp = false;
                 deferredWakeExternal = false;
-                vsyncAt = new long[] {deferredVsyncT, deferredVsyncShows};
+                vsyncAt = new long[] {deferredVsyncT, deferredVsyncShows, deferredVsyncDeadline};
                 appDispatchedBeatNs = deferredVsyncT;
                 appDispatchedFromWallClock = false;
                 if (fromVsync) clearActiveVsyncLocked(defGen);
             } else {
-                vsyncAt = new long[] {now, 0L};
+                vsyncAt = new long[] {now, 0L, 0L};
                 appDispatchedBeatNs = now;
                 appDispatchedFromWallClock = true;
             }
@@ -487,7 +490,7 @@ final class FrameScheduler {
         return ACT_NONE;
     }
 
-    private long wakeFrameNowLocked(long vsyncNs, long shows, boolean pacedOnly) {
+    private long wakeFrameNowLocked(long vsyncNs, long shows, long deadline, boolean pacedOnly) {
         if (isSameDispatchedBeatLocked(vsyncNs)) {
             if (!pacedOnly && activeDispatchToken != 0L) externalForToken = activeDispatchToken;
             return ACT_NONE;
@@ -499,13 +502,16 @@ final class FrameScheduler {
             if (!deferredVsync) {
                 deferredVsyncT = vsyncNs;
                 deferredVsyncShows = shows;
+                deferredVsyncDeadline = deadline;
                 deferredVsync = true;
                 deferredFromVsync = false;
                 deferredVsyncGen = 0L;
                 return ACT_FLUSH;
             }
-            if (deferredVsyncShows == 0L && shows != 0L) {
+            // (another vsync's timeline is not this one's: the frame kept is drawn for its own)
+            if (deferredVsyncT == vsyncNs && deferredVsyncShows == 0L && shows != 0L) {
                 deferredVsyncShows = shows;
+                deferredVsyncDeadline = deadline;
             }
             return ACT_NONE;
         }
@@ -526,18 +532,18 @@ final class FrameScheduler {
             deferredVsyncGen = 0L;
             deferredWakeApp = false;
             deferredWakeExternal = false;
-            vsyncAt = new long[] {deferredVsyncT, deferredVsyncShows};
+            vsyncAt = new long[] {deferredVsyncT, deferredVsyncShows, deferredVsyncDeadline};
             appDispatchedBeatNs = deferredVsyncT;
             if (fromVsync) clearActiveVsyncLocked(defGen);
         } else {
-            long s = shows != 0L ? shows : (vsyncAt[0] == vsyncNs ? vsyncAt[1] : 0L);
-            vsyncAt = new long[] {vsyncNs, s};
+            boolean kept = shows == 0L && vsyncAt[0] == vsyncNs;
+            vsyncAt = new long[] {vsyncNs, kept ? vsyncAt[1] : shows, kept ? vsyncAt[2] : deadline};
             appDispatchedBeatNs = vsyncNs;
         }
         return ACT_RENDER;
     }
 
-    private long dispatchVsyncLocked(long t, long shows, boolean fromVsync, long gen) {
+    private long dispatchVsyncLocked(long t, long shows, long deadline, boolean fromVsync, long gen) {
         boolean app = appWanted.get();
         if (isSameDispatchedBeatLocked(t)) {
             if (fromVsync) {
@@ -545,7 +551,7 @@ final class FrameScheduler {
             }
             return (!app && picturesOnly.get()) ? ACT_RENDER : ACT_NONE;
         }
-        vsyncAt = new long[] {t, shows};
+        vsyncAt = new long[] {t, shows, deadline};
         long beat = ++nextBeatSeq;
         currentBeatSeq = beat;
         if (app || picturesOnly.get()) {
@@ -587,13 +593,14 @@ final class FrameScheduler {
         deferredVsyncGen = 0L;
         long t = deferredVsyncT;
         long shows = deferredVsyncShows;
+        long deadline = deferredVsyncDeadline;
         if (deferredWakeApp) {
             if (deferredWakeExternal) externalWanted.set(true);
             appWanted.set(true);
             deferredWakeApp = false;
             deferredWakeExternal = false;
         }
-        return dispatchVsyncLocked(t, shows, fromVsync, defGen);
+        return dispatchVsyncLocked(t, shows, deadline, fromVsync, defGen);
     }
 
     private void flushDeferredVsync() {

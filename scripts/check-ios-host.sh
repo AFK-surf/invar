@@ -84,6 +84,9 @@ fi
 
 # build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
 source scripts/native-build-one.sh
+# A script the shell cannot read to its end leaves by the EXIT trap below, with the trap's own 0: nothing run, and green.
+# macOS' bash 3.2 counts quotes in a here-document inside $(...), its comments' apostrophes too.
+for script in scripts/*.sh; do "$BASH" -n "$script"; done
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
 trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
 native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS"
@@ -215,6 +218,7 @@ REQUIRED_SYMS=(
   _mb_host_window_set_hit_rects
   _mb_host_present_sample
   _mb_host_present_stages
+  _mb_host_gl_sync_took
   _mb_core_pushed
   _mb_core_pushed_info
   _invar_host_app_calls_utf8
@@ -492,6 +496,16 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    build_one apple_render_retry_test "$OUT_DIR/apple_render_retry_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_retry_test"
+    run_t "$OUT_DIR/apple_render_retry_test"
+  ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
+  PID_RETRY=$!
+
+  (
+    set -euo pipefail
     build_one apple_spin_test "$OUT_DIR/apple_spin_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -581,6 +595,26 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     fi
   ) > "$TEST_LOG_DIR/mac-link-watchdog.log" 2>&1 &
   PID_MAC_LINK_WATCHDOG=$!
+
+  (
+    set -euo pipefail
+    build_one mac_page_keys_test "$OUT_DIR/mac_page_keys_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_page_keys_test.m \
+      -framework Cocoa -framework WebKit -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_page_keys_test"
+    if [ "$BUILD_ONLY" = "1" ]; then
+      run_t "$OUT_DIR/mac_page_keys_test"
+    else
+      pk_out="$(run_t "$OUT_DIR/mac_page_keys_test")" || { printf '%s\n' "$pk_out"; exit 1; }
+      printf '%s\n' "$pk_out"
+      if ! printf '%s\n' "$pk_out" | grep -Fxq "mac_page_keys_test: OK" 7<&- 8<&-; then
+        echo "ERROR: mac_page_keys_test exited 0 without printing 'mac_page_keys_test: OK'" >&2
+        exit 1
+      fi
+    fi
+  ) > "$TEST_LOG_DIR/mac-page-keys.log" 2>&1 &
+  PID_MAC_PAGE_KEYS=$!
 
   (
     set -euo pipefail
@@ -686,7 +720,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
     GPU_NATIVE_DIR="$(python3 7<&- 8<&- - "$OUT_DIR" <<'PY'
-import os, pathlib, re, subprocess, sys
+import json, os, pathlib, re, subprocess, sys
 out_dir = pathlib.Path(sys.argv[1])
 s = pathlib.Path("packages/host_gpu3d/pion.toml").read_text()
 m_path = re.search(r'gpu\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', s)
@@ -700,11 +734,16 @@ m_rev = re.search(r'gpu\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-fA-F]+)"', s)
 m_tag = re.search(r'gpu\s*=\s*\{[^}]*tag\s*=\s*"([^"]+)"', s)
 m_sub = re.search(r'gpu\s*=\s*\{[^}]*subdir\s*=\s*"([^"]+)"', s)
 sub = m_sub.group(1) if m_sub else ""
-cache = pathlib.Path(os.environ.get("PION_CACHE_DIR", os.path.expanduser("~/.cache/pion")))
 
 def try_cached_rev(rev):
-    p = cache / "git" / "checkouts" / rev / sub / "native"
-    return p if (p / "pion_gpu_host.h").is_file() else None
+    # (where pionc has it, if there is a pionc and it has it: `rev` is from the lock, which it reads too)
+    try:
+        out = subprocess.run([os.environ.get("PIONC", "pionc"), "fetch", "--locked", "--offline", "--json"],
+                             capture_output=True, text=True, check=True).stdout
+        p = next(pathlib.Path(x["dir"]) for x in json.loads(out)["packages"] if x["name"] == "gpu") / "native"
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, StopIteration):
+        return None
+    return p if rev in p.parts and (p / "pion_gpu_host.h").is_file() else None
 
 if m_rev:
     rev = m_rev.group(1)
@@ -920,6 +959,7 @@ PY
   wait "$PID_OFFSCREEN_LAYER_PIPE" || AN_FAIL=1
   wait "$PID_APPLE_GAMUT" || AN_FAIL=1
   wait "$PID_VEIL" || AN_FAIL=1
+  wait "$PID_RETRY" || AN_FAIL=1
   wait "$PID_BATCH" || AN_FAIL=1
   wait "$PID_VIEWS" || AN_FAIL=1
   wait "$PID_STREAM_ACK" || AN_FAIL=1
@@ -932,6 +972,7 @@ PY
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
   wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
   wait "$PID_MAC_LINK_WATCHDOG" || AN_FAIL=1
+  wait "$PID_MAC_PAGE_KEYS" || AN_FAIL=1
   wait "$PID_MAC_BACKDROP_WARP" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
   wait "$PID_APPLE_MIDI" || AN_FAIL=1
@@ -943,9 +984,9 @@ PY
   cat "$SLOT_DIR/gpu3d-exec.log" >> "$TEST_LOG_DIR/raw-premul.log"
   cat "$IOS_ARCHIVE_LOG"
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
-    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
+    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-retry.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \

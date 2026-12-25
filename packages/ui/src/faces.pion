@@ -1,6 +1,7 @@
 import "hostapi"
 import "collections"
 import "signals"
+import "utf16"
 import "view"
 
 // The faces the app's words are set in (@hostapi.face_add): its own words, what people wrote and code each in a face of
@@ -49,6 +50,11 @@ pub struct FaceLoadEvent {
 /// Whether ligatures are disabled per face slot.
 // kept across runs: put back as a run begins (faces_reset)
 // moved to 00_init_order.pion: faces_no_lig
+
+///|
+/// Declared OpenType feature CSV per face slot (`None`: undeclared host default; `Some("")`: all defaults cleared).
+// kept across runs: put back as a run begins (faces_reset)
+// moved to 00_init_order.pion: faces_features
 
 ///|
 /// Whether CJK/Latin auto-spacing is enabled (controls Pion spacing and host autospace toggle).
@@ -448,6 +454,181 @@ pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 }
 
 ///|
+fn is_valid_ot_tag(tag : String) -> Bool {
+  if tag.length() != 4 {
+    return false
+  }
+  let mut has_non_space = false
+  for i in 0..<4 {
+    let c = tag.code_unit_at(i).to_int()
+    if c < 0x20 || c > 0x7E || c == 0x2C || c == 0x3D || c == 0x22 || c == 0x27 || c == 0x3B || c == 0x5C {
+      return false
+    }
+    if c != 0x20 {
+      has_non_space = true
+    }
+  }
+  has_non_space
+}
+
+///|
+fn ot_features_parse_csv(spec : String) -> Array[(String, Int)] {
+  let out : Array[(String, Int)] = []
+  if spec == "" {
+    return out
+  }
+  for part in spec.split(",") {
+    match utf16::find(part, "=") {
+      Some(eq) => {
+        let tag = utf16::substr(part, start=0, end=eq)
+        let raw_val = utf16::substr(part, start=eq + 1, end=part.length())
+        if is_valid_ot_tag(tag) {
+          match digits(raw_val) {
+            Some(v) => out.push((tag, v))
+            Option::None => ()
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
+/// Sort by tag (stable, keeping the last write for duplicate tags) and format once as canonical CSV without any cap.
+fn ot_features_format_csv(entries : Array[(String, Int)]) -> String {
+  let n = entries.length()
+  if n == 0 {
+    return ""
+  }
+  let mut src = entries.copy()
+  let mut dst = entries.copy()
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + width * 2 < n { lo + width * 2 } else { n }
+      let mut i = lo
+      let mut j = mid
+      let mut k = lo
+      while i < mid && j < hi {
+        if src[i].0 <= src[j].0 {
+          dst[k] = src[i]
+          i += 1
+        } else {
+          dst[k] = src[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        dst[k] = src[i]
+        i += 1
+        k += 1
+      }
+      while j < hi {
+        dst[k] = src[j]
+        j += 1
+        k += 1
+      }
+      lo = hi
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width = width * 2
+  }
+  let sb = StringBuilder()
+  let mut wrote = false
+  for k in 0..<n {
+    if k + 1 == n || src[k + 1].0 != src[k].0 {
+      if wrote {
+        sb.write_string(",")
+      }
+      sb.write_string(src[k].0)
+      sb.write_string("=")
+      sb.write_string(src[k].1.to_string())
+      wrote = true
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Set or clear OpenType feature settings declared for face slot `face`.
+/// `None` leaves the slot undeclared so each host applies its own default (`cv11=1,ss01=1` on slots 1/2 for Apple,
+/// Windows, and Web; none on Linux and Android). `Some([])` declares an empty set and disables those defaults.
+/// `Some(list)` replaces slot defaults with the listed 4-character ASCII OpenType tags and non-negative values
+/// (sorted and deduplicated with no entry cap, last write wins). If any tag in `list` is invalid or any value is
+/// negative, the entire call is ignored so a typo or invalid value never clears slot defaults silently or diverges
+/// across hosts.
+/// Explicit `face_set_ligatures(face, false)` and run-level style flags still take precedence over slot features.
+/// On the Web canvas backend, run-level `frac` (`style_diagonal_fractions`) does not override a slot-declared `frac`
+/// value.
+pub fn face_set_features(face : Int, features : Option[Array[(String, Int)]]) -> Unit {
+  if face <= 0 || face >= hostapi::faces_most {
+    return
+  }
+  let next : Option[String] = match features {
+    Option::None => Option::None
+    Some(list) => {
+      let validated : Array[(String, Int)] = []
+      for item in list {
+        if !is_valid_ot_tag(item.0) || item.1 < 0 {
+          return
+        }
+        validated.push((item.0, item.1))
+      }
+      Some(ot_features_format_csv(validated))
+    }
+  }
+  if faces_features[face] != next {
+    faces_features[face] = next
+    match next {
+      Some(spec) => h_face_set_features(face, 1, spec)
+      Option::None => h_face_set_features(face, 0, "")
+    }
+    face_changed_notify(face)
+  }
+}
+
+///|
+/// Declared OpenType feature CSV for face slot `face` (`None` if undeclared, `Some("")` if cleared).
+pub fn face_features(face : Int) -> Option[String] {
+  if face > 0 && face < hostapi::faces_most {
+    faces_features[face]
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Effective slot-level OpenType feature CSV for `face` (before run-level style flags).
+/// `host_default_cv11` says whether the active host enables `cv11=1,ss01=1` by default on undeclared slots 1 and 2.
+pub fn face_effective_features(face : Int, host_default_cv11 : Bool) -> String {
+  if face <= 0 || face >= hostapi::faces_most {
+    return ""
+  }
+  let entries : Array[(String, Int)] = match faces_features[face] {
+    Some(spec) => ot_features_parse_csv(spec)
+    Option::None =>
+    if host_default_cv11 && (face == hostapi::face_ui || face == hostapi::face_text) {
+      [("cv11", 1), ("ss01", 1)]
+    } else {
+      []
+    }
+  }
+  if faces_no_lig[face] {
+    entries.push(("calt", 0))
+    entries.push(("liga", 0))
+    entries.push(("clig", 0))
+  }
+  ot_features_format_csv(entries)
+}
+
+///|
 /// Enable or disable CJK/Latin automatic spacing across both host shapers (Core Text) and Pion spacing.
 pub fn set_cjk_autospace(on : Bool) -> Unit {
   if cjk_autospace_on.v != on {
@@ -487,9 +668,11 @@ pub fn face_clear(face : Int) -> Unit {
   }
   h_face_clear(face)
   faces_no_lig[face] = false
+  let had_features = faces_features[face] is Some(_)
+  faces_features[face] = Option::None
   let had_fallback = faces_fallback[face] != 0
   faces_fallback[face] = 0
-  if faces_given[face] || had_fallback {
+  if faces_given[face] || had_features || had_fallback {
     faces_given[face] = false
     face_changed_notify(face)
   }
@@ -674,10 +857,11 @@ fn words_forgotten() -> Unit {
 }
 
 ///|
-/// Snapshot of the four per-slot font registration tables preserved across `Tester::tree(keep_app_fonts=true)`.
+/// Snapshot of the per-slot font registration tables preserved across `Tester::tree(keep_app_fonts=true)`.
 struct SavedFaces {
   given : FixedArray[Bool]
   no_lig : FixedArray[Bool]
+  features : FixedArray[Option[String]]
   fallback : FixedArray[Int]
   cjk : FixedArray[CjkSlotState]
 }
@@ -686,6 +870,7 @@ fn faces_snapshot() -> SavedFaces {
   SavedFaces::{
     given: collections::fixed_array_makei(faces_given.length(), fn(i) { faces_given[i] }),
     no_lig: collections::fixed_array_makei(faces_no_lig.length(), fn(i) { faces_no_lig[i] }),
+    features: collections::fixed_array_makei(faces_features.length(), fn(i) { faces_features[i] }),
     fallback: collections::fixed_array_makei(faces_fallback.length(), fn(i) { faces_fallback[i] }),
     cjk: collections::fixed_array_makei(face_cjk.length(), fn(i) { face_cjk[i] }),
   }
@@ -695,6 +880,7 @@ fn faces_restore(snap : SavedFaces) -> Unit {
   for i in 0..<faces_given.length() {
     faces_given[i] = snap.given[i]
     faces_no_lig[i] = snap.no_lig[i]
+    faces_features[i] = snap.features[i]
     faces_fallback[i] = snap.fallback[i]
     face_cjk[i] = snap.cjk[i]
   }
@@ -716,6 +902,7 @@ fn faces_reset(keep_faces~ : Bool = false) -> Unit {
     for i in 0..<faces_given.length() {
       faces_given[i] = false
       faces_no_lig[i] = false
+      faces_features[i] = Option::None
       faces_fallback[i] = 0
       face_cjk[i] = if i == hostapi::face_text { CjkSlotState::Inherit(Option::None, Option::None) } else { CjkSlotState::ExplicitNone }
     }

@@ -471,6 +471,318 @@ test "browser_get_cookies & browser_set_cookies_async through Tester" {
   t.dispose()
 }
 
+test "browser_cookies_for_url matching, unspecified SameSite round-trip, and default partition through Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::Is("cookies-url"))
+  })
+  t.draw()
+  t.set_wall(1700000000000.0)
+  debug_assert(browser_cookies_for_url_supported(), "Tester supports browser_cookies_for_url")
+
+  let c_host = hostapi::BrowserCookie::new("h", "hv", "example.com", path="/app", secure=true, http_only=true, expires_unix_sec=1900000000.0, same_site="strict")
+  let c_dom = hostapi::BrowserCookie::new("d", "dv", "example.com", path="/", host_only=false, secure=false, http_only=false, same_site="unspecified")
+  let c_exp = hostapi::BrowserCookie::new("e", "ev", "example.com", path="/", secure=true, expires_unix_sec=1600000000.0)
+  let c_other = hostapi::BrowserCookie::new("o", "ov", "other.example", path="/", secure=true)
+  let got_set : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+  let sid = browser_set_cookies_async("acct-u", [c_host, c_dom, c_exp, c_other], fn(r) { got_set[0] = Some(r) }, persistent=true)
+  debug_assert(sid > 0, "seed set dispatched")
+  t.draw()
+  match got_set[0] {
+    Some(r) => debug_assert(r.ok && r.written == 4 && r.failed == 0, "all 4 incl unspecified written")
+    Option::None => debug_assert(false, "expected seed set callback")
+  }
+
+  // Exact HTTPS sub-path matches host + domain cookies (expired & other excluded); logs omit values & full URL query.
+  let got_u1 : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let u1 = browser_cookies_for_url("acct-u", "https://example.com/app/page?tok=secretq", fn(r) { got_u1[0] = Some(r) }, persistent=true)
+  debug_assert(u1 > 0, "url query dispatched")
+  for entry in t.window_lifecycle() {
+    debug_assert(!entry.contains("hv") && !entry.contains("dv") && !entry.contains("secretq"), "lifecycle log omits cookie values and query")
+  }
+  t.draw()
+  match got_u1[0] {
+    Some(r) => {
+      debug_assert(r.id == u1 && r.ok && r.cookies.length() == 2, "matched host + domain only")
+      debug_assert(r.cookies[0].name == "h" && r.cookies[0].value == "hv" && r.cookies[0].host_only && r.cookies[0].http_only && r.cookies[0].secure && r.cookies[0].same_site == "strict", "host cookie full fields")
+      debug_assert(r.cookies[1].name == "d" && r.cookies[1].value == "dv" && r.cookies[1].domain == ".example.com" && !r.cookies[1].host_only && r.cookies[1].same_site == "unspecified", "domain cookie unspecified and host_only preserved")
+      // Round-trip returned cookies straight back into browser_set_cookies_async on default partition "".
+      let got_rt : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+      let _ = browser_set_cookies_async("", r.cookies, fn(sr) { got_rt[0] = Some(sr) })
+      t.draw()
+      match got_rt[0] {
+        Some(sr) => debug_assert(sr.ok && sr.written == 2 && sr.failed == 0, "round-trip write succeeds")
+        Option::None => debug_assert(false, "expected round-trip callback")
+      }
+    }
+    Option::None => debug_assert(false, "expected u1 callback")
+  }
+
+  // HTTP subdomain matches only non-secure domain cookie; /apple does not match /app.
+  let got_u2 : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let _ = browser_cookies_for_url("acct-u", "http://sub.example.com/apple", fn(r) { got_u2[0] = Some(r) }, persistent=true)
+  t.draw()
+  match got_u2[0] {
+    Some(r) => debug_assert(r.ok && r.cookies.length() == 1 && r.cookies[0].name == "d", "subdomain HTTP matches domain cookie only")
+    Option::None => debug_assert(false, "expected u2 callback")
+  }
+
+  // Default partition "" readable directly.
+  let got_def : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let _ = browser_cookies_for_url("", "https://example.com/app", fn(r) { got_def[0] = Some(r) })
+  t.draw()
+  match got_def[0] {
+    Some(r) => debug_assert(r.ok && r.cookies.length() == 2, "default partition readable")
+    Option::None => debug_assert(false, "expected default partition callback")
+  }
+
+  browser_drop_partition("acct-u")
+  browser_drop_partition("")
+  t.dispose()
+}
+
+test "browser focus, fullscreen, error_kind (incl RendererUnresponsive recovery), and committed URL through Tester" {
+  let focus_events : Array[Bool] = []
+  let fs_events : Array[Bool] = []
+  let show_view = signals::signal(true)
+  let holder : Array[Option[NativeView]] = [Option::None]
+  // First load failing before commit keeps page_at().0 empty (never reports requested URL).
+  let first_fail : Array[Option[NativeView]] = [Option::None]
+  let t0 = Tester::tree(fn(root : view::View) {
+    let fv = NativeView::browser("https://example.com/never-committed")
+    debug_assert(fv.page_at().0 == "", "before first commit page_at().0 is empty")
+    first_fail[0] = Some(fv)
+    let _ = native(root, fv, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+  })
+  let fv = collections::opt_unwrap(first_fail[0])
+  t0.fake.site_states.set(fv.id(), "{\"path\":\"\",\"back\":false,\"forward\":false,\"loading\":false,\"title\":\"\",\"error\":\"offline\",\"error_kind\":\"load_failed\"}")
+  t0.frame()
+  debug_assert(fv.page_at().0 == "" && fv.page_error() == "offline" && fv.page_error_kind() == hostapi::BrowserErrorKind::LoadFailed, "first provisional failure keeps page_at().0 empty")
+  fv.close()
+
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser(
+      "https://example.com/start",
+      on_focus=fn(on) { focus_events.push(on) },
+      on_fullscreen=fn(on) { fs_events.push(on) },
+    )
+    debug_assert(v.page_at().0 == "", "before first commit page_at().0 is empty")
+    holder[0] = Some(v)
+    // Calling focus() before placement queues pending focus until shown on first draw.
+    v.focus()
+    let _ = root.box(fn(b : view::View) {
+      b.show(fn() { show_view.get() }, fn(inner : view::View) {
+        let _ = native(inner, v, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+    })
+  })
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported(), "Tester caps true")
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "pending focus ran once placed visible")
+  debug_assert(v.page_at().0 == "https://example.com/start", "first committed URL arrives via host state")
+  debug_assert(v.page_error() == "" && v.page_error_kind() == hostapi::BrowserErrorKind::None, "starts error-free")
+
+  // load() does not optimistically overwrite page_at().0 before host state arrives.
+  v.load("https://example.com/next")
+  debug_assert(v.page_at().0 == "https://example.com/start", "URL stays at committed page until host reports")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/next", "URL updates after host commits")
+  // Provisional failure on a subsequent load leaves the committed URL intact.
+  t.browser_fails(v.id(), "offline", kind=hostapi::BrowserErrorKind::LoadFailed)
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/next" && v.page_error_kind() == hostapi::BrowserErrorKind::LoadFailed, "failed second load preserves committed URL")
+  t.browser_recovers(v.id())
+  t.frame()
+
+  // Duplicate focus/fullscreen notifications are suppressed.
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), false)
+  t.browser_set_fullscreen(v.id(), true)
+  t.browser_set_fullscreen(v.id(), true)
+  t.browser_set_fullscreen(v.id(), false)
+  t.frame()
+  debug_assert(focus_events == [true, false], "focus transitions deduped")
+  debug_assert(fs_events == [true, false], "fullscreen transitions deduped")
+
+  // Error message and kind update atomically; RendererUnresponsive recovers back to None.
+  t.browser_fails(v.id(), "hung", kind=hostapi::BrowserErrorKind::RendererUnresponsive)
+  t.frame()
+  debug_assert(v.page_error() == "hung" && v.page_error_kind() == hostapi::BrowserErrorKind::RendererUnresponsive, "unresponsive classified")
+  t.browser_recovers(v.id())
+  t.frame()
+  debug_assert(v.page_error() == "" && v.page_error_kind() == hostapi::BrowserErrorKind::None, "recovered back to None")
+  t.browser_fails(v.id(), "gone", kind=hostapi::BrowserErrorKind::RendererExited)
+  t.frame()
+  debug_assert(v.page_error_kind() == hostapi::BrowserErrorKind::RendererExited, "renderer exited classified")
+  t.browser_fails(v.id(), "dead", kind=hostapi::BrowserErrorKind::BrowserExited)
+  t.frame()
+  debug_assert(v.page_error_kind() == hostapi::BrowserErrorKind::BrowserExited, "browser exited classified")
+
+  // Hidden focus() is a no-op with no callback.
+  show_view.set(false)
+  t.frame()
+  v.focus()
+  t.frame()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "hidden focus ignored")
+  debug_assert(focus_events == [true, false], "hidden focus emits no callback")
+
+  // Closing suppresses further callbacks.
+  let vid = v.id()
+  v.close()
+  t.browser_set_focus(vid, true)
+  t.browser_set_fullscreen(vid, true)
+  t.frame()
+  debug_assert(focus_events == [true, false] && fs_events == [true, false], "no callbacks after close")
+  t.dispose()
+}
+
+test "a browser's queued focus is let go of as the app's own focus comes to a field" {
+  let holder : Array[Option[NativeView]] = [Option::None]
+  let words = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start")
+    holder[0] = Some(v)
+    root.box(fn(b : view::View) {
+      let _ = field(b, words, placeholder="Name", label="Name").width(200.0).height(30.0)
+      let _ = native(b, v, kept=true).width(320.0).height(200.0)
+    })
+  })
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  v.focus()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "focus() reaches the browser on screen")
+  // (its host still making its web view: the request waits there)
+  let b = collections::opt_unwrap(t.fake.browsers.get(v.id()))
+  b.pending_focus = true
+  t.frame()
+  debug_assert(b.pending_focus, "a frame alone keeps it")
+  t.tap_text("Name")
+  t.frame()
+  debug_assert(!b.pending_focus, "the field pressed takes the keys: the queued request is let go of")
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "and never done")
+  v.close()
+  t.dispose()
+}
+
+test "a page that lost the keyboard is let go of as the app's own focus comes to a field" {
+  // (its window went out of use: its host gives it the keyboard back with it, unless told the app put it elsewhere)
+  let holder : Array[Option[NativeView]] = [Option::None]
+  let words = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start")
+    holder[0] = Some(v)
+    root.box(fn(b : view::View) {
+      let _ = field(b, words, placeholder="Name", label="Name").width(200.0).height(30.0)
+      let _ = native(b, v, kept=true).width(320.0).height(200.0)
+    })
+  })
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  let let_go = "control \{v.id()} \{hostapi::view_op_browser_focus} \{(1.0).to_string()}"
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), false)
+  t.frame()
+  debug_assert(!t.fake.views.contains(let_go), "the loss alone lets go of nothing")
+  t.tap_text("Name")
+  t.frame()
+  debug_assert(t.fake.views.contains(let_go), "the field pressed takes the keys: its host is told")
+  v.close()
+  t.dispose()
+}
+
+test "set_muted reaches every web view, and no closed one" {
+  let made : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let views = [NativeView::browser("https://example.com/"), NativeView::site("/", fn(_, _) { }), NativeView::page("<p>words</p>")]
+    for v in views {
+      made.push(v)
+      let _ = native(root, v).width(320.0).height(200.0)
+    }
+  })
+  t.frame()
+  let op = hostapi::view_op_browser_mute
+  for v in made {
+    v.set_muted(true)
+    debug_assert(t.fake.views.contains("control \{v.id()} \{op} \{(1.0).to_string()}"), "muted")
+    v.set_muted(false)
+    debug_assert(t.fake.views.contains("control \{v.id()} \{op} \{(0.0).to_string()}"), "and not")
+    v.close()
+    let said = t.fake.views.length()
+    v.set_muted(true)
+    debug_assert(t.fake.views.length() == said, "closed: nothing told")
+  }
+  t.dispose()
+}
+
+test "browser background_playback, muted/set_muted separation, and audio_playing through Tester" {
+  let audio_events : Array[Bool] = []
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let ha : Array[Option[NativeView]] = [Option::None]
+  let hb : Array[Option[NativeView]] = [Option::None]
+  let t = Tester::tree(fn(root : view::View) {
+    let va = NativeView::browser(
+      "https://example.com/a",
+      background_playback=true,
+      muted=true,
+      on_audio_playing=fn(p) { audio_events.push(p) },
+    )
+    let vb = NativeView::browser("https://example.com/b")
+    ha[0] = Some(va)
+    hb[0] = Some(vb)
+    let _ = root.box(fn(box : view::View) {
+      box.show(fn() { show_a.get() }, fn(inner : view::View) {
+        let _ = native(inner, va, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+      box.show(fn() { show_b.get() }, fn(inner : view::View) {
+        let _ = native(inner, vb, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+    })
+  })
+  debug_assert(browser_background_playback_supported() && browser_mute_supported() && browser_audio_playing_supported(), "Tester audio caps true")
+  let va = collections::opt_unwrap(ha[0])
+  let vb = collections::opt_unwrap(hb[0])
+  t.frame()
+  debug_assert(t.browser_background_playback(va.id()) && !t.browser_background_playback(vb.id()), "background_playback flag kept")
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "initial muted applied")
+  debug_assert(!t.browser_user_muted(vb.id()) && !t.browser_muted(vb.id()), "default unmuted when visible")
+
+  // Hiding vb mutes it without marking user_muted; showing restores unmuted.
+  show_b.set(false)
+  t.frame()
+  debug_assert(!t.browser_user_muted(vb.id()) && t.browser_muted(vb.id()), "default view hide-muted")
+  show_b.set(true)
+  t.frame()
+  debug_assert(!t.browser_muted(vb.id()), "default view unmuted on show")
+
+  // User mute on va stays muted across hide/show; clearing user mute while hidden stays unmuted with background_playback.
+  show_a.set(false)
+  t.frame()
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "hide keeps user mute")
+  va.set_muted(false)
+  t.frame()
+  debug_assert(!t.browser_user_muted(va.id()) && !t.browser_muted(va.id()), "background_playback stays unmuted while hidden")
+  va.set_muted(true)
+  show_a.set(true)
+  t.frame()
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "re-show never clears user mute")
+
+  // Audio playing transitions are deduplicated and suppressed after close.
+  t.browser_set_audio_playing(va.id(), true)
+  t.browser_set_audio_playing(va.id(), true)
+  t.browser_set_audio_playing(va.id(), false)
+  t.frame()
+  debug_assert(audio_events == [true, false], "audio_playing deduped")
+  let aid = va.id()
+  va.close()
+  debug_assert(t.browser_muted(aid), "closed view reports muted")
+  t.browser_set_audio_playing(aid, true)
+  t.frame()
+  debug_assert(audio_events == [true, false], "no audio callback after close")
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {
@@ -663,4 +975,37 @@ test "display capture stream tracks frames and expires on either owner closing" 
   display_capture_stream_stop(next)
   debug_assert(stopped.length() == 2 && stopped[1] == 2 && display_capture_stream_start(0, target) == 0, "destroy stops once")
   t.dispose()
+}
+
+test "browser_delete_cookies tells a cookie by its whole identity, and what became of each" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words("cookies-delete")
+  })
+  t.draw()
+  let key = hostapi::BrowserCookiePartitionKey::{ top_level_site: "https://shop.example", cross_site_ancestor: true }
+  let set = [
+    hostapi::BrowserCookie::new("sid", "one", "example.com"),
+    hostapi::BrowserCookie::new("sid", "two", ".example.com"),
+    hostapi::BrowserCookie::new("sid", "three", "example.com", path="/app"),
+    hostapi::BrowserCookie::new("sid", "four", "example.com", same_site="none", partition_key=key),
+  ]
+  debug_assert(!browser_set_cookies("acct-d", [set[3]], persistent=true), "a partitioned cookie has no call without a result")
+  let _ = browser_set_cookies_async("acct-d", set, fn(_) { () }, persistent=true)
+  let read : Array[Array[hostapi::BrowserCookieMeta]] = []
+  let _ = browser_get_cookies("acct-d", fn(r) { read.push(r.cookies) }, persistent=true)
+  t.draw()
+  debug_assert(read.length() == 1 && read[0].length() == 4, "four cookies, one in a partition key")
+  debug_assert(read[0][3].partition_key == Some(key), "its partition key read back")
+  let told : Array[hostapi::BrowserCookieDeleteResult] = []
+  let gone = [read[0][3].id(), read[0][1].id(), hostapi::BrowserCookieId::new("sid", "example.com", path="/other")]
+  debug_assert(browser_delete_cookies("acct-d", gone, fn(r) { told.push(r) }, persistent=true) > 0, "asked")
+  t.draw()
+  debug_assert(told.length() == 1 && told[0].ok && told[0].items.length() == 3, "told of each")
+  debug_assert(told[0].items[0].status == .Deleted && told[0].items[0].id == gone[0], "the partitioned one")
+  debug_assert(told[0].items[1].status == .Deleted, "the domain's")
+  debug_assert(told[0].items[2].status == .NotFound, "none at that path")
+  let _ = browser_get_cookies("acct-d", fn(r) { read.push(r.cookies) }, persistent=true)
+  t.draw()
+  debug_assert(read[1].length() == 2 && read[1][0].path == "/" && read[1][1].path == "/app", "the two others kept")
+  debug_assert(browser_delete_cookies("bad\npart", gone, fn(_) { () }) == 0, "no such partition")
 }

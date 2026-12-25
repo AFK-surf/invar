@@ -22,14 +22,13 @@ pub struct EventQueue[Ev] {
   wake_pending : AtomicInt
 }
 
-pub fn EventQueue::new[Ev]() -> EventQueue[Ev] {
-  let empty : Array[(causal::CauseId, Ev)] = []
-  EventQueue::{ buf: Mutex::new(empty), wake_pending: AtomicInt::new(0) }
+pub fn EventQueue::new[Ev : Send]() -> EventQueue[Ev] {
+  EventQueue::{ buf: Mutex::new([]), wake_pending: AtomicInt::new(0) }
 }
 
 /// Push an event with an explicit causal `CauseId` from any thread and wake the render loop
 /// (coalesced to at most one `hostapi::wake_now()` call per undrained burst).
-pub fn EventQueue::emit_with_cause[Ev](
+pub fn EventQueue::emit_with_cause[Ev : Send](
   self : EventQueue[Ev],
   cause : causal::CauseId,
   ev : Ev,
@@ -48,38 +47,30 @@ pub fn EventQueue::emit_with_cause[Ev](
 }
 
 /// Push an event onto the queue from any thread and wake the render loop (coalesced).
-pub fn EventQueue::emit[Ev](self : EventQueue[Ev], ev : Ev) -> Unit {
+pub fn EventQueue::emit[Ev : Send](self : EventQueue[Ev], ev : Ev) -> Unit {
   self.emit_with_cause(causal::CauseId::none(), ev)
 }
 
 /// Every event pushed and not drained yet, taken at once (on any thread): the queue's array itself swapped for an
 /// empty one under its lock, no event copied, the coalesced wake let go so the next `emit` wakes again.
-pub fn EventQueue::take_chunk[Ev](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
-  let got : Array[Array[(causal::CauseId, Ev)]] = []
-  self.buf.update(fn(q : Array[(causal::CauseId, Ev)]) -> Array[(causal::CauseId, Ev)] {
+pub fn EventQueue::take_chunk[Ev : Send](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
+  self.buf.replace_with(fn(q : Array[(causal::CauseId, Ev)]) -> (Array[(causal::CauseId, Ev)], Array[(causal::CauseId, Ev)]) {
     self.wake_pending.store(0)
     if q.is_empty() {
-      q
+      (q, [])
     } else {
-      got.push(q)
-      let fresh : Array[(causal::CauseId, Ev)] = []
-      fresh
+      ([], q)
     }
   })
-  if got.is_empty() {
-    []
-  } else {
-    got[0]
-  }
 }
 
 ///|
 /// Whether events were pushed and not drained yet (lock-free: the coalesced wake flag `emit` set).
-pub fn EventQueue::has_pending[Ev](self : EventQueue[Ev]) -> Bool {
+pub fn EventQueue::has_pending[Ev : Send](self : EventQueue[Ev]) -> Bool {
   self.wake_pending.load() != 0
 }
 
-fn EventQueue::take_all[Ev](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
+fn EventQueue::take_all[Ev : Send](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
   let items : Array[(causal::CauseId, Ev)] = []
   self.buf.with_lock(fn(q : Array[(causal::CauseId, Ev)]) -> Unit {
     let mut i = 0
@@ -124,7 +115,7 @@ fn apply_drained_items[Ev](
 /// `apply` runs untracked: read signals with a plain `.get()` there.
 /// Not `Send` (mutates render-thread `signals` / `causal_ring`); background threads that need to
 /// drain a non-signal queue off the render thread should use `EventQueue::drain_raw`.
-pub fn EventQueue::drain[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
+pub fn EventQueue::drain[Ev : Send](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
   let items = self.take_all()
   let n = items.length()
   if n == 0 {
@@ -138,7 +129,7 @@ pub fn EventQueue::drain[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int
 /// `ui::causal_ring()`. Releases the internal queue lock before invoking `apply` for each event.
 /// Callers must NOT read or write reactive signals inside `apply`; use `EventQueue::drain` on the
 /// render thread when updating UI signals.
-pub fn EventQueue::drain_raw[Ev](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
+pub fn EventQueue::drain_raw[Ev : Send](self : EventQueue[Ev], apply : (Ev) -> Unit) -> Int {
   let items = self.take_all()
   let n = items.length()
   let mut i = 0
@@ -156,7 +147,7 @@ pub struct WorkerCtx[Cmd, Ev] {
 }
 
 /// Block until the next command arrives, or return `None` when the worker is closed.
-pub fn WorkerCtx::recv[Cmd, Ev](self : WorkerCtx[Cmd, Ev]) -> Option[Cmd] {
+pub fn WorkerCtx::recv[Cmd : Send, Ev : Send](self : WorkerCtx[Cmd, Ev]) -> Option[Cmd] {
   match self.cmds.recv() {
     Some(pair) => Some(pair.1)
     None => None
@@ -164,19 +155,19 @@ pub fn WorkerCtx::recv[Cmd, Ev](self : WorkerCtx[Cmd, Ev]) -> Option[Cmd] {
 }
 
 /// Block until the next `(CauseId, Cmd)` arrives, or return `None` when the worker is closed.
-pub fn WorkerCtx::recv_with_cause[Cmd, Ev](
+pub fn WorkerCtx::recv_with_cause[Cmd : Send, Ev : Send](
   self : WorkerCtx[Cmd, Ev],
 ) -> Option[(causal::CauseId, Cmd)] {
   self.cmds.recv()
 }
 
 /// Emit an event back to the render thread and wake the host frame loop (coalesced).
-pub fn WorkerCtx::emit[Cmd, Ev](self : WorkerCtx[Cmd, Ev], ev : Ev) -> Unit {
+pub fn WorkerCtx::emit[Cmd : Send, Ev : Send](self : WorkerCtx[Cmd, Ev], ev : Ev) -> Unit {
   self.events.emit(ev)
 }
 
 /// Emit an event with explicit `CauseId` back to the render thread.
-pub fn WorkerCtx::emit_with_cause[Cmd, Ev](
+pub fn WorkerCtx::emit_with_cause[Cmd : Send, Ev : Send](
   self : WorkerCtx[Cmd, Ev],
   cause : causal::CauseId,
   ev : Ev,
@@ -184,29 +175,49 @@ pub fn WorkerCtx::emit_with_cause[Cmd, Ev](
   self.events.emit_with_cause(cause, ev)
 }
 
+/// Where one command's events go, each under the `CauseId` the command was sent with. `Send` whenever `Ev : Send`, so a
+/// task started for the command may capture it (an `emit` closure can not cross threads).
+pub struct WorkerReply[Ev] {
+  priv events : EventQueue[Ev]
+  priv cause : causal::CauseId
+}
+
+/// Emit an event back to the render thread and wake the host frame loop (coalesced), from any thread.
+pub fn WorkerReply::emit[Ev : Send](self : WorkerReply[Ev], ev : Ev) -> Unit {
+  self.events.emit_with_cause(self.cause, ev)
+}
+
+/// Block until the next command arrives, with where its events go, or return `None` when the worker is closed.
+fn WorkerCtx::next[Cmd : Send, Ev : Send](self : WorkerCtx[Cmd, Ev]) -> Option[(Cmd, WorkerReply[Ev])] {
+  match self.cmds.recv() {
+    Some(pair) => Some((pair.1, WorkerReply::{ events: self.events, cause: pair.0 }))
+    None => None
+  }
+}
+
 /// Run the command loop until the render-thread `Worker` is closed.
 /// Automatically propagates each command's captured `CauseId` to every event emitted for it.
-pub fn WorkerCtx::run_loop[Cmd, Ev](
+pub fn WorkerCtx::run_loop[Cmd : Send, Ev : Send](
   self : WorkerCtx[Cmd, Ev],
   handle : (Cmd, (Ev) -> Unit) -> Unit,
 ) -> Unit {
-  let plain_emit = fn(ev : Ev) -> Unit {
-    self.events.emit(ev)
+  while self.next() is Some((cmd, reply)) {
+    handle(cmd, fn(ev : Ev) -> Unit { reply.emit(ev) })
   }
-  while true {
-    match self.cmds.recv() {
-      Some(pair) => {
-        let cid = pair.0
-        if cid.is_none() {
-          handle(pair.1, plain_emit)
-        } else {
-          handle(pair.1, fn(ev : Ev) -> Unit {
-            self.events.emit_with_cause(cid, ev)
-          })
-        }
-      }
-      None => break
-    }
+}
+
+/// `run_loop` for a handler that starts tasks of its own: `s` is handed to it with each command, as a closure may not
+/// capture a `Scope`. The tasks it spawns belong to `s`: `Worker::close` only ends the loop, it neither waits for them
+/// nor cancels them, and the `scope` call returns once they have all ended. A task answers through the `WorkerReply` it is
+/// handed: its events carry the command's `CauseId`, also after the loop ended. After `Worker::close` only `drain` /
+/// `take_events` get them (`bind` is undone).
+pub fn WorkerCtx::run_loop_in[Cmd : Send, Ev : Send](
+  self : WorkerCtx[Cmd, Ev],
+  s : Scope,
+  handle : (Scope, Cmd, WorkerReply[Ev]) -> Unit,
+) -> Unit {
+  while self.next() is Some((cmd, reply)) {
+    handle(s, cmd, reply)
   }
 }
 
@@ -214,7 +225,13 @@ pub fn WorkerCtx::run_loop[Cmd, Ev](
 pub struct Worker[Cmd, Ev] {
   cmds : Channel[(causal::CauseId, Cmd)]
   events : EventQueue[Ev]
+  // Set by `pair` alone, whose `Cmd` and `Ev` cross threads: what needs them `Send` goes through these, so no other method
+  // does.
+  priv post : Option[(causal::CauseId, Cmd) -> Bool]
+  priv take : Option[() -> Array[(causal::CauseId, Ev)]]
   inline_handler : Option[(Cmd, (Ev) -> Unit) -> Unit]
+  // An inline worker's events, never shared with another thread (`events` stays empty), and whether a wake is owed.
+  priv mut kept : Array[(causal::CauseId, Ev)]
   mut closed : Bool
   mut hook_id : Int
   mut bind_gen : Int
@@ -222,13 +239,19 @@ pub struct Worker[Cmd, Ev] {
 
 /// Create a paired render-thread `Worker` and background-thread `WorkerCtx`.
 /// Uses an unbounded channel (`Channel::new(0)`) so `send` never blocks the render thread.
-pub fn Worker::pair[Cmd, Ev]() -> (Worker[Cmd, Ev], WorkerCtx[Cmd, Ev]) {
+pub fn Worker::pair[Cmd : Send, Ev : Send]() -> (Worker[Cmd, Ev], WorkerCtx[Cmd, Ev]) {
   let cmds : Channel[(causal::CauseId, Cmd)] = Channel::new(0)
   let events : EventQueue[Ev] = EventQueue::new()
   let worker = Worker::{
     cmds,
     events,
+    post: Some(fn(cid : causal::CauseId, cmd : Cmd) -> Bool {
+      let pkg = (cid, cmd)
+      cmds.send(move pkg)
+    }),
+    take: Some(fn() -> Array[(causal::CauseId, Ev)] { events.take_chunk() }),
     inline_handler: None,
+    kept: [],
     closed: false,
     hook_id: 0,
     bind_gen: 0,
@@ -237,13 +260,18 @@ pub fn Worker::pair[Cmd, Ev]() -> (Worker[Cmd, Ev], WorkerCtx[Cmd, Ev]) {
   (worker, ctx)
 }
 
-/// Create an inline synchronous worker for `wasm32` and deterministic `Tester` suites.
+/// Create an inline synchronous worker for `wasm32` and deterministic `Tester` suites. Its commands and events stay on
+/// the calling thread, so `Cmd` and `Ev` need not be `Send` (`pair`'s must: use `ImmArray` / `ImmBytes` in them).
+/// `emit` may be kept and called later, on that same thread only.
 pub fn Worker::inline[Cmd, Ev](handle : (Cmd, (Ev) -> Unit) -> Unit) -> Worker[Cmd, Ev] {
   let cmds : Channel[(causal::CauseId, Cmd)] = Channel::new(0)
-  let events : EventQueue[Ev] = EventQueue::new()
+  let events : EventQueue[Ev] = EventQueue::{ buf: Mutex::new([]), wake_pending: AtomicInt::new(0) }
   Worker::{
     cmds,
     events,
+    post: None,
+    take: None,
+    kept: [],
     inline_handler: Some(handle),
     closed: false,
     hook_id: 0,
@@ -264,12 +292,19 @@ pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
   }
   match self.inline_handler {
     Some(handle) => {
-      handle(cmd, fn(ev : Ev) -> Unit { self.events.emit_with_cause(cid, ev) })
+      handle(cmd, fn(ev : Ev) -> Unit {
+        self.kept.push((cid, ev))
+        if self.kept.length() == 1 {
+          hostapi::wake_now()
+        }
+      })
       true
     }
     None => {
-      let pkg = (cid, cmd)
-      self.cmds.send(move pkg)
+      match self.post {
+        Some(post) => post(cid, cmd)
+        None => false
+      }
     }
   }
 }
@@ -277,20 +312,32 @@ pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
 /// Every event the worker emitted and not drained yet, taken at once (EventQueue::take_chunk: no copy), for the caller
 /// to apply as it can (each with the cause it was emitted under).
 pub fn Worker::take_events[Cmd, Ev](self : Worker[Cmd, Ev]) -> Array[(causal::CauseId, Ev)] {
-  self.events.take_chunk()
+  match self.take {
+    Some(take) => take()
+    None => {
+      let got = self.kept
+      self.kept = []
+      got
+    }
+  }
 }
 
 ///|
 /// Whether the worker emitted events not drained yet (lock-free, O(1)).
 pub fn Worker::has_pending[Cmd, Ev](self : Worker[Cmd, Ev]) -> Bool {
-  self.events.has_pending()
+  !self.kept.is_empty() || self.events.wake_pending.load() != 0
 }
 
 ///|
 /// Drain queued worker events and apply each to render-thread signals in one `signals::batch`
 /// (untracked, as `EventQueue::drain`).
 pub fn Worker::drain[Cmd, Ev](self : Worker[Cmd, Ev], apply : (Ev) -> Unit) -> Int {
-  self.events.drain(apply)
+  let items = self.take_events()
+  let n = items.length()
+  if n > 0 {
+    apply_drained_items(items, apply)
+  }
+  n
 }
 
 /// Unbind any active `on_before_frame` hook without closing the command channel.
@@ -351,6 +398,8 @@ pub fn Worker::bind_in[Cmd, Ev](
 }
 
 /// Unbind any `on_before_frame` hook and close the command channel so `WorkerCtx::run_loop` exits.
+/// An event emitted afterwards (by a command still being handled, or a task of `run_loop_in`) is queued, but nothing
+/// bound receives it: take it with `drain` / `take_events`, or it goes with the worker.
 pub fn Worker::close[Cmd, Ev](self : Worker[Cmd, Ev]) -> Unit {
   self.unbind()
   if !self.closed {

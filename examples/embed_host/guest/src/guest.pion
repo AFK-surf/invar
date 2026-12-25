@@ -17,6 +17,8 @@ let labels_by_wid : Map[Int, String] = Map::new()
 let last_key_by_wid : Map[Int, Int] = Map::new()
 let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
+let page_focused_by_wid : Map[Int, Bool] = Map::new()
+let pages_by_wid : Map[Int, ui::NativeView] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
 let space_off_by_wid : Map[Int, Int] = Map::new()
 let btn_pressed_by_wid : Map[Int, Int] = Map::new()
@@ -31,6 +33,11 @@ let cross_src_target : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new
 let cross_src_wid : signals::Ref[Int] = signals::ref_new(0)
 let cross_src_drawn : signals::Ref[Bool] = signals::ref_new(false)
 let cross_status_by_wid : Map[Int, Int] = Map::new()
+// a "Motion" surface's: where its box was last drawn (px), and how often short of where it was going
+let motion_at_by_wid : Map[Int, Int] = Map::new()
+let motion_mids_by_wid : Map[Int, Int] = Map::new()
+// and the poke it was last drawn after, with where the first frame after that one had it
+let motion_first_by_wid : Map[Int, (Int, Int)] = Map::new()
 let before_frame_hooks_by_wid : Map[Int, Array[Int]] = Map::new()
 let gpu3d_install_ok : signals::Ref[Bool] = signals::ref_new(false)
 let gpu3d_status_by_wid : Map[Int, Int] = Map::new()
@@ -57,6 +64,58 @@ let import_b_wid : signals::Ref[Int] = signals::ref_new(-1)
 let import_loop_detached_wid : signals::Ref[Int] = signals::ref_new(0)
 let import_loop_post_frames : signals::Ref[Int] = signals::ref_new(0)
 let started : signals::Ref[Bool] = signals::ref_new(false)
+// a "HiddenPage" surface's: how often its tree was made, its web page, what the page last said its width is, how many
+// words it has said; and any surface's: how many frames were handed to the host for it, and whether the first of them
+// was the whole of it
+let made_by_wid : Map[Int, Int] = Map::new()
+let page_by_wid : Map[Int, ui::NativeView] = Map::new()
+let page_width_by_wid : Map[Int, Int] = Map::new()
+let page_said_by_wid : Map[Int, Int] = Map::new()
+let presents_by_wid : Map[Int, Int] = Map::new()
+let first_whole_by_wid : Map[Int, Bool] = Map::new()
+let dirty_whole : signals::Ref[Bool] = signals::ref_new(false)
+
+// (says its width as it is laid out and as that changes; `chat(ms)`: a word every 5 ms for so long, off a message
+// channel, whose turns a page out of sight has as often as one in sight, its timers held back)
+let hidden_page_html : String =
+"<!doctype html><body>page<script>\n" +
+"const say = t => invarHost.post(t), size = () => say(innerWidth);\n" +
+"addEventListener('resize', size); size();\n" +
+"const ch = new MessageChannel(); let until = 0, last = 0;\n" +
+"ch.port1.onmessage = () => { const n = performance.now(); if (n - last >= 5) { last = n; say('word'); }\n" +
+"  if (n < until) ch.port2.postMessage(0); };\n" +
+"window.chat = ms => { until = performance.now() + ms; ch.port2.postMessage(0); };\n" +
+"</script>"
+
+fn count_of(m : Map[Int, Int], wid : Int) -> Int {
+  match m.get(wid) { Some(n) => n; None => 0 }
+}
+
+fn digits(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    n = n * 10 + s.code_unit_at(i).to_int() - 48
+  }
+  n
+}
+
+/// What each surface's frames hand the host, counted (presents_by_wid, first_whole_by_wid).
+fn watch_presents() -> Unit {
+  let h = hostapi::host()
+  let dirty_was = h.rn_dirty
+  h.rn_dirty = fn(x, y, w, height) {
+    dirty_whole.v = w < 0.0
+    dirty_was(x, y, w, height)
+  }
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    let wid = ui::current_window_id()
+    let was = count_of(presents_by_wid, wid)
+    if was == 0 { first_whole_by_wid[wid] = dirty_whole.v }
+    presents_by_wid[wid] = was + 1
+    present_was(buf, n, r, g, b)
+  }
+}
 
 fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
   let id = ui::on_before_frame(f)
@@ -64,6 +123,18 @@ fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
     Some(arr) => arr.push(id)
     Option::None => before_frame_hooks_by_wid[wid] = [id]
   }
+}
+
+/// A frame of surface `wid`'s own counted: a before-frame hook runs in the frames of every window.
+fn count_frame(wid : Int) -> Unit {
+  if ui::current_window_id() != wid {
+    return
+  }
+  let cur = match frames_by_wid.get(wid) {
+    Some(n) => n
+    None => 0
+  }
+  frames_by_wid[wid] = cur + 1
 }
 
 fn pack_f32s(vals : Array[Float]) -> Bytes {
@@ -109,6 +180,7 @@ fn ensure_started() -> Unit {
   }
   started.v = true
   host::install()
+  watch_presents()
   let _ = ui::on_before_frame(fn() -> Unit {
     if import_loop_detached_wid.v > 0 {
       import_loop_post_frames.v = import_loop_post_frames.v + 1
@@ -141,17 +213,31 @@ fn ensure_started() -> Unit {
             if composed_sig.untracked() != now_composed {
               composed_sig.set(now_composed)
             }
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let _ = root.box(fn(card : view::View) -> Unit {
             card
             .fill()
             .ground(fn() { if composed_sig.get() { 0x29251effL } else { 0xedeae5ffL } })
             .radius(fn() { if composed_sig.get() { 18.0 } else { 0.0 } })
+          })
+          return
+        }
+        if what == "HiddenPage" {
+          made_by_wid[wid] = count_of(made_by_wid, wid) + 1
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          let page = ui::NativeView::page(hidden_page_html, said=fn(text) {
+            page_said_by_wid[wid] = count_of(page_said_by_wid, wid) + 1
+            if text != "word" { page_width_by_wid[wid] = digits(text) }
+          })
+          page_by_wid[wid] = page
+          let _ = root.fill().box(fn(col : view::View) -> Unit {
+            col.fill()
+            let _ = col.box(fn(b : view::View) -> Unit {
+              b.height(24.0).width(fn() { Some(40.0 + pokes.get().to_double() * 10.0) }).ground(ui::rgba(90, 160, 240, 255))
+            })
+            let _ = ui::native(col, page).fill()
           })
           return
         }
@@ -164,11 +250,7 @@ fn ensure_started() -> Unit {
             let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(64.0).height(64.0), tgt)
           })
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -178,22 +260,14 @@ fn ensure_started() -> Unit {
           tgt.bind(root)
           import_target_by_wid[wid] = tgt
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
         if what == "EffectSwap" {
           root.ground(ui::rgba(16, 16, 16, 255))
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let pass = ui::GpuPass::portable(rb_swap_glsl)
           let _ = root.box(fn(card : view::View) -> Unit {
@@ -231,7 +305,7 @@ fn ensure_started() -> Unit {
           let vb_inst = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes)
           let shader_src = ui::Gpu3dShaderSource::per_backend(
             glsl_vertex="#version 300 es\nlayout(location=0) in vec2 pos; layout(location=1) in vec4 off_z; layout(location=2) in vec4 col;\n" +
-              "out vec4 color; void main(){gl_Position=vec4(pos*off_z.w+off_z.xy,2.0*off_z.z-1.0,1.0); color=col;}",
+            "out vec4 color; void main(){gl_Position=vec4(pos*off_z.w+off_z.xy,2.0*off_z.z-1.0,1.0); color=col;}",
             glsl_fragment="#version 300 es\nprecision highp float; in vec4 color; out vec4 frag; void main(){frag=color;}",
             msl=gpu3d_msl_instanced,
             hlsl=gpu3d_hlsl_instanced,
@@ -265,12 +339,12 @@ fn ensure_started() -> Unit {
               ],
             },
           ]
-          let mut status = 0
+          gpu3d_status_by_wid[wid] = 0
           match (vb_tri, vb_inst) {
             (Some(vt), Some(vi)) => {
               vt.bind(root)
               vi.bind(root)
-              status = status + 1
+              gpu3d_status_add(wid, 1)
               let p1x = ui::Gpu3dPipeline::new(
                 ui::Gpu3dPipelineDesc::{
                   ..ui::Gpu3dPipelineDesc::default(),
@@ -288,32 +362,36 @@ fn ensure_started() -> Unit {
               match p1x {
                 Some(pipe) => {
                   pipe.bind(root)
-                  status = status + 2
-                  let ok1 = t1x.draw_3d(ui::Gpu3dPassDesc::{
-                    ..ui::Gpu3dPassDesc::default(),
-                    has_depth: true,
-                    sample_count: 1,
-                    clear_color: Some((0.10, 0.12, 0.16, 1.0)),
-                    clear_depth: Some(1.0),
-                    viewport: None,
-                    draws: [
-                      ui::Gpu3dDrawCall::{
-                        ..ui::Gpu3dDrawCall::default(),
-                        pipeline: pipe,
-                        vertex_buffers: [vt, vi],
-                        index_buffer: None,
-                        count: 3,
-                        first: 0,
-                        instance_count: 3,
-                        uniforms: [],
-                        textures: [],
-                        scissor: None,
-                      },
-                    ],
+                  gpu3d_status_add(wid, 2)
+                  root.reacts(fn() { pipe.status() }, fn(status) {
+                    if status == Some(ui::Gpu3dPipelineStatus::Ready) {
+                      let ok1 = t1x.draw_3d(ui::Gpu3dPassDesc::{
+                        ..ui::Gpu3dPassDesc::default(),
+                        has_depth: true,
+                        sample_count: 1,
+                        clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                        clear_depth: Some(1.0),
+                        viewport: None,
+                        draws: [
+                          ui::Gpu3dDrawCall::{
+                            ..ui::Gpu3dDrawCall::default(),
+                            pipeline: pipe,
+                            vertex_buffers: [vt, vi],
+                            index_buffer: None,
+                            count: 3,
+                            first: 0,
+                            instance_count: 3,
+                            uniforms: [],
+                            textures: [],
+                            scissor: None,
+                          },
+                        ],
+                      })
+                      if ok1 {
+                        gpu3d_status_add(wid, 4)
+                      }
+                    }
                   })
-                  if ok1 {
-                    status = status + 4
-                  }
                 }
                 Option::None => ()
               }
@@ -336,32 +414,36 @@ fn ensure_started() -> Unit {
                   match p4x {
                     Some(pipe4) => {
                       pipe4.bind(root)
-                      status = status + 8
-                      let ok4 = target4.draw_3d(ui::Gpu3dPassDesc::{
-                        ..ui::Gpu3dPassDesc::default(),
-                        has_depth: true,
-                        sample_count: 4,
-                        clear_color: Some((0.10, 0.12, 0.16, 1.0)),
-                        clear_depth: Some(1.0),
-                        viewport: None,
-                        draws: [
-                          ui::Gpu3dDrawCall::{
-                            ..ui::Gpu3dDrawCall::default(),
-                            pipeline: pipe4,
-                            vertex_buffers: [vt, vi],
-                            index_buffer: None,
-                            count: 3,
-                            first: 0,
-                            instance_count: 3,
-                            uniforms: [],
-                            textures: [],
-                            scissor: None,
-                          },
-                        ],
+                      gpu3d_status_add(wid, 8)
+                      root.reacts(fn() { pipe4.status() }, fn(status) {
+                        if status == Some(ui::Gpu3dPipelineStatus::Ready) {
+                          let ok4 = target4.draw_3d(ui::Gpu3dPassDesc::{
+                            ..ui::Gpu3dPassDesc::default(),
+                            has_depth: true,
+                            sample_count: 4,
+                            clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                            clear_depth: Some(1.0),
+                            viewport: None,
+                            draws: [
+                              ui::Gpu3dDrawCall::{
+                                ..ui::Gpu3dDrawCall::default(),
+                                pipeline: pipe4,
+                                vertex_buffers: [vt, vi],
+                                index_buffer: None,
+                                count: 3,
+                                first: 0,
+                                instance_count: 3,
+                                uniforms: [],
+                                textures: [],
+                                scissor: None,
+                              },
+                            ],
+                          })
+                          if ok4 {
+                            gpu3d_status_add(wid, 16)
+                          }
+                        }
                       })
-                      if ok4 {
-                        status = status + 16
-                      }
                     }
                     Option::None => ()
                   }
@@ -371,16 +453,11 @@ fn ensure_started() -> Unit {
             }
             _ => ()
           }
-          gpu3d_status_by_wid[wid] = status
           let _ = root.box(fn(b : view::View) -> Unit {
             let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(128.0).height(128.0), t1x)
           })
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -433,11 +510,7 @@ fn ensure_started() -> Unit {
           }
           try_prepare()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !src_drawn.v || !warp_init.v {
               try_prepare()
             }
@@ -466,11 +539,7 @@ fn ensure_started() -> Unit {
           }
           try_draw()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !cross_src_drawn.v {
               try_draw()
             }
@@ -525,11 +594,7 @@ fn ensure_started() -> Unit {
           }
           try_sync()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !dst_set.v {
               try_sync()
             }
@@ -549,8 +614,7 @@ fn ensure_started() -> Unit {
             Option::None => ()
           }
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -578,8 +642,7 @@ fn ensure_started() -> Unit {
           }
           try_snap()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if snap_cross_src.v is Option::None { try_snap() }
           })
           return
@@ -623,17 +686,60 @@ fn ensure_started() -> Unit {
           }
           try_sync()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !dst_set.v { try_sync() }
+          })
+          return
+        }
+        if what == "PageKeys" {
+          // (a page, given the keyboard by a poke; what the app is asked of its keys taken and counted)
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          ui::set_window_key_handler(fn(code : Int, mods : Int) -> Bool {
+            last_key_by_wid[wid] = code * 16 + mods
+            key_down_by_wid[wid] = 1 + (match key_down_by_wid.get(wid) { Some(n) => n; None => 0 })
+            true
+          })
+          let page = ui::NativeView::browser("http://127.0.0.1:9/", on_focus=fn(on : Bool) -> Unit { page_focused_by_wid[wid] = on })
+          root.fill()
+          pages_by_wid[wid] = page
+          ui::native(root, page).fill()
+          root.reacts(fn() -> Int { pokes.get() }, fn(_n : Int) -> Unit { page.focus() })
+          return
+        }
+        if what == "Motion" {
+          // (each poke takes the box 100 px on, over 300 ms of the frames' clock)
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          let start = signals::signal(0.0)
+          root.reacts(fn() -> Int { pokes.get() }, fn(_n : Int) -> Unit { start.set(ui::clock_now()) })
+          let _ = root.box(fn(b : view::View) -> Unit {
+            b.over_xy(0.0, 16.0).width(40.0).height(40.0).ground(ui::rgba(230, 40, 30, 255))
+            let _ = b.moved_by(
+              fn(_w : Double, _h : Double, now : Double) {
+                let poke = pokes.get()
+                let to = 100.0 * poke.to_double()
+                let left = 1.0 - (now - start.get()) / 300.0
+                let x = if to <= 0.0 || left <= 0.0 { to } else { to - 100.0 * left }
+                let was = match motion_at_by_wid.get(wid) { Some(v) => v; None => 0 }
+                let at = x.round().to_int()
+                if x < to && at != was {
+                  motion_mids_by_wid[wid] = 1 + (match motion_mids_by_wid.get(wid) { Some(v) => v; None => 0 })
+                }
+                motion_at_by_wid[wid] = at
+                let seen = match motion_first_by_wid.get(wid) { Some(v) => v.0; None => -1 }
+                if seen != poke { motion_first_by_wid[wid] = (poke, at) }
+                (x, 0.0)
+              },
+              fn(_w : Double, _h : Double) { start.get() + 300.0 },
+            )
           })
           return
         }
         if what == "EffectWarp" {
           root.ground(ui::rgba(16, 16, 16, 255))
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let _ = root.box(fn(card : view::View) -> Unit {
             card.over_xy(16.0, 16.0).width(128.0).height(64.0)
@@ -653,11 +759,7 @@ fn ensure_started() -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
         // Count every rendered frame for this surface wid.
         add_before_frame_for(wid, fn() -> Unit {
-          let cur = match frames_by_wid.get(wid) {
-            Some(n) => n
-            None => 0
-          }
-          frames_by_wid[wid] = cur + 1
+          count_frame(wid)
         })
         let prev_space = signals::ref_new(false)
         root.reacts(
@@ -752,8 +854,9 @@ pub extern "C" fn guest_embed_init() -> Int {
 
 pub extern "C" fn guest_embed_attach(parent_view : Ptr, label_cstr : Ptr, clear_bg : Int) -> Int {
   ensure_started()
-  let label = cstr_to_str(label_cstr)
-  ui::embed_attach(parent_view, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
+  let label = unsafe { cstr_to_str(label_cstr) }
+  let parent = unsafe { ui::NativeHandle::from_ptr(parent_view) }
+  ui::embed_attach(parent, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
 }
 
 pub extern "C" fn guest_embed_attach_texture() -> Int {
@@ -763,7 +866,7 @@ pub extern "C" fn guest_embed_attach_texture() -> Int {
 
 pub extern "C" fn guest_embed_attach_texture_mode(label_cstr : Ptr) -> Int {
   ensure_started()
-  let label = cstr_to_str(label_cstr)
+  let label = unsafe { cstr_to_str(label_cstr) }
   ui::embed_attach_texture(160, 96, 1.0, label)
 }
 
@@ -823,8 +926,8 @@ pub extern "C" fn guest_embed_effect_read_px(wid : Int, x_permille : Int, y_perm
         let tid = el.texture_id()
         let (pw, ph) = el.phys_size()
         if tid > hostapi::layer_tex_base && pw > 0 && ph > 0 &&
-            x_permille >= 0 && x_permille < 1000 && y_permille >= 0 && y_permille < 1000 &&
-            ch >= 0 && ch < 4 {
+        x_permille >= 0 && x_permille < 1000 && y_permille >= 0 && y_permille < 1000 &&
+        ch >= 0 && ch < 4 {
           let x = x_permille * pw / 1000
           let y = y_permille * ph / 1000
           if x >= 0 && x < pw && y >= 0 && y < ph {
@@ -948,6 +1051,14 @@ pub extern "C" fn guest_embed_gpu3d_caps() -> Int {
   mask
 }
 
+fn gpu3d_status_add(wid : Int, bit : Int) -> Unit {
+  let was = match gpu3d_status_by_wid.get(wid) {
+    Some(v) => v
+    None => 0
+  }
+  gpu3d_status_by_wid[wid] = was | bit
+}
+
 pub extern "C" fn guest_embed_gpu3d_status(wid : Int) -> Int {
   match gpu3d_status_by_wid.get(wid) {
     Some(v) => v
@@ -990,8 +1101,8 @@ pub extern "C" fn guest_embed_composed(wid : Int) -> Int {
 }
 
 pub extern "C" fn guest_embed_env_matches(name_cstr : Ptr, expected_cstr : Ptr) -> Int {
-  let name = cstr_to_str(name_cstr)
-  let expected = cstr_to_str(expected_cstr)
+  let name = unsafe { cstr_to_str(name_cstr) }
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   if hostapi::env(name) == expected { 1 } else { 0 }
 }
 
@@ -1012,12 +1123,23 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
     snap_cross_src_wid.v = 0
   }
   frames_by_wid.remove(wid)
+  made_by_wid.remove(wid)
+  page_by_wid.remove(wid)
+  page_width_by_wid.remove(wid)
+  page_said_by_wid.remove(wid)
+  presents_by_wid.remove(wid)
+  first_whole_by_wid.remove(wid)
+  motion_at_by_wid.remove(wid)
+  motion_mids_by_wid.remove(wid)
+  motion_first_by_wid.remove(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
   labels_by_wid.remove(wid)
   last_key_by_wid.remove(wid)
   key_down_by_wid.remove(wid)
   key_up_by_wid.remove(wid)
+  page_focused_by_wid.remove(wid)
+  pages_by_wid.remove(wid)
   space_on_by_wid.remove(wid)
   space_off_by_wid.remove(wid)
   btn_pressed_by_wid.remove(wid)
@@ -1049,14 +1171,14 @@ fn ensure_cap_listener() -> Unit {
     if json.contains("\"display_capture_stream\"") {
       match hostapi::system_display_capture_stream(json) {
         Some(res) =>
-          if res.ok {
-            cap_ok_frames.v = cap_ok_frames.v + 1
-            cap_last_w.v = res.width
-            cap_last_h.v = res.height
-          } else {
-            cap_end_count.v = cap_end_count.v + 1
-            cap_last_end_id.v = res.id
-          }
+        if res.ok {
+          cap_ok_frames.v = cap_ok_frames.v + 1
+          cap_last_w.v = res.width
+          cap_last_h.v = res.height
+        } else {
+          cap_end_count.v = cap_end_count.v + 1
+          cap_last_end_id.v = res.id
+        }
         Option::None => ()
       }
     }
@@ -1065,7 +1187,8 @@ fn ensure_cap_listener() -> Unit {
 
 pub extern "C" fn guest_embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Int {
   ensure_started()
-  if ui::embed_set_capture_owner(wid, hwnd) { 1 } else { 0 }
+  let owner = unsafe { ui::NativeHandle::from_ptr(hwnd) }
+  if ui::embed_set_capture_owner(wid, owner) { 1 } else { 0 }
 }
 
 pub extern "C" fn guest_embed_capture_reset_counters() -> Unit {
@@ -1142,6 +1265,20 @@ pub extern "C" fn guest_embed_frames(wid : Int) -> Int {
   }
 }
 
+/// A "Motion" surface's box: where it was last drawn (px), and how many times short of where it was going.
+pub extern "C" fn guest_embed_motion_at(wid : Int) -> Int {
+  match motion_at_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+/// Where the first frame drawn after its last poke had it.
+pub extern "C" fn guest_embed_motion_first(wid : Int) -> Int {
+  match motion_first_by_wid.get(wid) { Some(v) => v.1; None => 0 }
+}
+
+pub extern "C" fn guest_embed_motion_mids(wid : Int) -> Int {
+  match motion_mids_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
 /// The field of surface `wid` given the keyboard's focus (`on` != 0) or let go of, from outside that surface's frames
 /// and events, as an embedder's own code does when it hands a surface what it shows.
 pub extern "C" fn guest_embed_focus(wid : Int, on : Int) -> Unit {
@@ -1164,8 +1301,33 @@ pub extern "C" fn guest_embed_poke(wid : Int) -> Unit {
   })
 }
 
+/// Of a "HiddenPage" surface: how often its tree was made, how wide its page last said it is, how many words it said.
+pub extern "C" fn guest_embed_made(wid : Int) -> Int { count_of(made_by_wid, wid) }
+pub extern "C" fn guest_embed_page_width(wid : Int) -> Int { count_of(page_width_by_wid, wid) }
+pub extern "C" fn guest_embed_page_said(wid : Int) -> Int { count_of(page_said_by_wid, wid) }
+
+/// Its page told to say a word every 5 ms for `ms`.
+pub extern "C" fn guest_embed_page_chat(wid : Int, ms : Int) -> Unit {
+  match page_by_wid.get(wid) {
+    Some(p) => p.script("chat(\{ms})")
+    None => ()
+  }
+}
+
+extern "C" fn c_putenv(said : Ptr) -> Int = "putenv"
+
+/// `NAME=value` in the environment of the C runtime this library reads its switches with, which on Windows is not the
+/// host program's (`NAME=`: not said any more). Windows only: elsewhere the text is not copied.
+pub extern "C" fn guest_embed_put_env(said : Ptr) -> Int { unsafe { c_putenv(said) } }
+
+/// How many frames of surface `wid` were handed to the host, and whether the first was the whole of it.
+pub extern "C" fn guest_embed_presents(wid : Int) -> Int { count_of(presents_by_wid, wid) }
+pub extern "C" fn guest_embed_first_whole(wid : Int) -> Int {
+  match first_whole_by_wid.get(wid) { Some(true) => 1; _ => 0 }
+}
+
 pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match fields_by_wid.get(wid) {
     Some(f) => if f.text() == expected { 1 } else { 0 }
     None => 0
@@ -1173,7 +1335,7 @@ pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> In
 }
 
 pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match submits_by_wid.get(wid) {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
@@ -1181,7 +1343,7 @@ pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr)
 }
 
 pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match labels_by_wid.get(wid) {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
@@ -1190,6 +1352,17 @@ pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
 
 pub extern "C" fn guest_embed_last_key(wid : Int) -> Int {
   match last_key_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+/// A "PageKeys" surface's page given the keyboard at once, from outside its frames and events (another window's button,
+/// a call the app's host makes).
+pub extern "C" fn guest_embed_focus_page(wid : Int) -> Unit {
+  match pages_by_wid.get(wid) { Some(page) => page.focus(); None => () }
+}
+
+/// Whether a "PageKeys" surface's page has the keyboard, as its host last said.
+pub extern "C" fn guest_embed_page_focused(wid : Int) -> Int {
+  match page_focused_by_wid.get(wid) { Some(true) => 1; _ => 0 }
 }
 
 pub extern "C" fn guest_embed_key_down_count(wid : Int) -> Int {
@@ -1294,7 +1467,7 @@ pub extern "C" fn guest_embed_import_loop_start(wid : Int, frame_a : Int, frame_
           })
           import_b_accepted.v = if ok_b { 1 } else { 0 }
           import_loop_detached_wid.v = wid
-          guest_embed_detach(wid)
+          unsafe { guest_embed_detach(wid) }
         })
       }
       Option::None => ()

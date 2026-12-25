@@ -12,6 +12,32 @@ import "halt"
 //
 // The methods without docs here are what this package's own wrappers ask (pick.pion's pk_*, keep.pion's kp_*…).
 
+/// A native view or window of the program Invar is embedded in (`NSView*` on macOS, `HWND` on Windows), as
+/// `embed_attach`, `embed_attach_ex` and `embed_set_capture_owner` take it. `from_ptr` is the one place an app says
+/// `unsafe`; `none()` where there is no such view.
+pub struct NativeHandle {
+  priv ptr : Ptr
+}
+
+/// Wraps a pointer the embedding program gave. The caller guarantees that:
+/// - `ptr` is null, or an `NSView*` (macOS) or `HWND` (Windows) of this process, and nothing else;
+/// - it stays alive as long as this handle or a copy of it is used (no call needs it alive after it returns);
+/// - calls given the handle are made on the thread that owns the view or window: the main thread on macOS, the thread
+///   that called `embed_start` on Windows.
+pub unsafe fn NativeHandle::from_ptr(ptr : Ptr) -> NativeHandle {
+  NativeHandle::{ ptr: ptr }
+}
+
+/// No view: `embed_attach` then makes a surface with no parent yet, `embed_set_capture_owner` clears the owner.
+pub fn NativeHandle::none() -> NativeHandle {
+  NativeHandle::{ ptr: ptr_null() }
+}
+
+/// The pointer, for a host to hand to its native side.
+pub fn NativeHandle::as_ptr(self : NativeHandle) -> Ptr {
+  self.ptr
+}
+
 ///|
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
@@ -67,8 +93,8 @@ pub struct Host {
   pub mut non_mod_key_down_seq : () -> Int
   pub mut run : (String, (Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit]
-  pub mut embed_attach : Option[(Ptr, Int) -> Int]
-  pub mut embed_attach_ex : Option[(Ptr, Int, Int) -> Int]
+  pub mut embed_attach : Option[(NativeHandle, Int) -> Int]
+  pub mut embed_attach_ex : Option[(NativeHandle, Int, Int) -> Int]
   pub mut embed_set_flags : Option[(Int, Int) -> Unit]
   pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
@@ -350,6 +376,7 @@ pub struct Host {
   pub mut tm_mouse : (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Bytes
   pub mut tm_close : (Int) -> Unit
   pub mut cl_text : (Int) -> String
+  pub mut cl_html : (Int) -> String
   pub mut cl_png : (Int) -> Bytes
   pub mut cl_files : (Int) -> Int
   pub mut cl_file_name : (Int, Int) -> String
@@ -381,6 +408,7 @@ pub struct Host {
   pub mut glyphs_ahead_able : () -> Bool
   pub mut has_local_fonts : () -> Bool
   pub mut face_set_ligatures : (Int, Bool) -> Unit
+  pub mut face_set_features : (Int, Int, String) -> Unit
   pub mut face_set_fallback : (Int, Int) -> Unit
   pub mut set_host_autospace : (Bool) -> Unit
   pub mut set_win_text_tuning : (Bool) -> Unit
@@ -794,6 +822,7 @@ pub fn Host::noop() -> Host {
     tm_mouse: fn(_, _, _, _, _, _, _, _, _, _) { Bytes::new(0) },
     tm_close: local_unit_int,
     cl_text: local_empty_int,
+    cl_html: local_empty_int,
     cl_png: local_bytes_int,
     cl_files: local_zero_int,
     cl_file_name: local_empty_int_int,
@@ -825,6 +854,7 @@ pub fn Host::noop() -> Host {
     glyphs_ahead_able: local_false,
     has_local_fonts: local_false,
     face_set_ligatures: fn(_, _) { () },
+    face_set_features: fn(_, _, _) { () },
     face_set_fallback: fn(_, _) { () },
     set_host_autospace: local_unit_bool,
     set_win_text_tuning: local_unit_bool,
@@ -1957,7 +1987,7 @@ pub fn embed_start(frame : (Int, Double, Double, Double, Double) -> Unit, pointe
 /// unless `opaque_fallback`: then it is drawn on an opaque chain of its own meanwhile and goes back to a composed one
 /// once that can be made again (`render_composed` says which). Only Windows has this; elsewhere `opaque_fallback`
 /// changes nothing.
-pub fn embed_attach(parent_view : Ptr, clear_bg : Bool, opaque_fallback~ : Bool = false) -> Int {
+pub fn embed_attach(parent_view : NativeHandle, clear_bg : Bool, opaque_fallback~ : Bool = false) -> Int {
   match current.v.embed_attach {
     Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 })
     None => -1
@@ -1978,7 +2008,7 @@ pub let embed_click_through : Int = 2
 ///|
 /// `embed_attach` with `flags` (`embed_non_activating`, `embed_click_through`, or'ed; others dropped): returns
 /// `wid >= 1` or `-1` (`-1` too on every host with no embedded surface: iOS, Android, Linux, a browser, a Tester).
-pub fn embed_attach_ex(parent_view : Ptr, clear_bg : Bool, flags : Int, opaque_fallback~ : Bool = false) -> Int {
+pub fn embed_attach_ex(parent_view : NativeHandle, clear_bg : Bool, flags : Int, opaque_fallback~ : Bool = false) -> Int {
   match current.v.embed_attach_ex {
     Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 }, flags & (embed_non_activating | embed_click_through))
     None => -1
@@ -2402,6 +2432,14 @@ pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 }
 
 ///|
+/// OpenType feature settings for face `face`. `declared == 0` leaves the slot undeclared (each host keeps its default),
+/// while `declared != 0` replaces the slot's default features with the canonical comma-separated `tag=value` pairs in
+/// `spec` (`""` disables slot defaults).
+pub fn face_set_features(face : Int, declared : Int, spec : String) -> Unit {
+  (current.v.face_set_features)(face, declared, spec)
+}
+
+///|
 /// Face `fallback` made what slot `face` falls back to for a character shaped in `face` that `face` has no glyph for:
 /// asked after `face` and before the system's own fallback (its CJK and symbol faces included); a code face missing a
 /// symbol drawn in another code face given. CJK runs ui routes to a companion slot of their own (face_set_cjk) are
@@ -2682,7 +2720,7 @@ pub fn clipboard_cancel_image(req_id : Int) -> Unit {
 /// On Windows, lines logged before `ui::run()` (e.g. under `INVAR_SINGLE_INSTANCE=gui`) are buffered with
 /// their original timestamps and flushed in order once the host log file starts.
 pub fn log(s : String) -> Unit {
-  if c_call_native_log(str_data_ptr(s), s.length().to_int64()) != 0 {
+  if (unsafe { c_call_native_log(str_data_ptr(s), s.length().to_int64()) }) != 0 {
     return
   }
   if test_log_capture.load() != 0 {
@@ -3602,8 +3640,8 @@ pub fn view_close(id : Int) -> Unit {
 ///|
 /// A player told: `op` 1 play, 2 pause, 3 to `value` ms (the frame there, exactly), 4 at `value` times its speed, 11
 /// to about `value` ms at once (the nearest key frame: nothing before it decoded); a site: 5 back, 6 forward, 7
-/// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller); a
-/// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
+/// reload (`value` 1: past the cache; Android has only the plain one), 8 laid out at its rect over `value` and drawn at
+/// `value` times (a viewport's own size shown smaller); a camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
 /// 31 one frame of its brightness asked for, at most `value` pixels on its longer side (`view_op_camera_luma`; past
 /// 2147483647: that many, <= 0: its own size). A camera told 30 for the one it shows already: nothing.
 pub fn view_control(id : Int, op : Int, value : Double) -> Unit {
@@ -4229,6 +4267,11 @@ fn tm_close(id : Int) -> Unit {
 ///|
 fn cl_text(id : Int) -> String {
   (current.v.cl_text)(id)
+}
+
+///|
+fn cl_html(id : Int) -> String {
+  (current.v.cl_html)(id)
 }
 
 ///|

@@ -1,9 +1,19 @@
-// The canvas takes its own keys first. Offer ⌘W to the app before the system's close item; a native page with focus
-// also offers window-wide keys to the app before the page. Included after the_view, window_key and the windows of the run (win_slots) are declared.
-#ifndef MB_KEY_VIEW
-#define MB_KEY_VIEW() the_view
-#define MB_IN_KEY_WINDOW(call) do { int wid_ = 0; call; } while (0)
-#endif
+// The app's own menus, asked last: AppKit goes to the key window's views before the menu bar. With the keyboard on the
+// canvas the app has its keys there, so only ⌘W is offered here, before the system's close item. With it in a web page
+// the app was asked before the page (mac_page_keys.h), so only what that left to the system is offered. With it in
+// another native view, what that view left. Included by mac_app.m after the windows of the run and mac_page_keys.h.
+
+// Whether a menu has the system's Close with ⌘W, there to be chosen.
+static BOOL mac_menu_closes(NSMenu *menu) {
+  for (NSMenuItem *i in menu.itemArray) {
+    if (i.submenu ? mac_menu_closes(i.submenu)
+                  : i.action == @selector(performClose:) && i.keyEquivalentModifierMask == NSEventModifierFlagCommand &&
+                        [i.keyEquivalent isEqualToString:@"w"])
+      return YES;
+  }
+  return NO;
+}
+
 @interface MBShownKeysMenu : NSMenu
 @end
 @implementation MBShownKeysMenu
@@ -13,6 +23,12 @@
   __typeof__(the_view) kv = MB_KEY_VIEW();
   if (!window_key || e.type != NSEventTypeKeyDown || !kv.window.isKeyWindow)
     return NO;
+  if (mac_key_offered(e)) return NO;
+  if (!embed_mode && mac_page_with_keys(kv.window)) {
+    NSEventModifierFlags held = mac_key_flags(e);
+    NSString *c = e.charactersIgnoringModifiers.lowercaseString;
+    if (!mac_system_key(held, c) && !mac_cycle_key(held, e.keyCode, c)) return NO;
+  }
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -26,6 +42,10 @@
   if (!code) return NO;
   __block BOOL taken = NO;
   MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods) != 0);
+  // (⌘W on the canvas closes the window where the menu has the system's item: the last it can be asked. Else it comes
+  // to the canvas as a key, asked of there.)
+  if (!taken && kv.window.firstResponder == kv && mac_menu_closes(NSApp.mainMenu))
+    MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods | MB_KEY_LEFT_OVER) != 0);
   return taken;
 }
 @end

@@ -1,0 +1,331 @@
+// The sketch of the bars an app hands the system (`system_bars.pion`): what it is made of, that it is drawn only where
+// the host draws the app's bars and only over their place, and that what is missing is said.
+
+import "hostapi"
+import "ui"
+import "view"
+
+let bars_w : Double = 390.0
+let bars_h : Double = 480.0
+let bars_foot : String = "system {\"bars\":{\"top\":100,\"bottom\":83}}"
+let bars_side : String = "system {\"bars\":{\"right\":84,\"bottom\":20}}"
+let bars_icon : String = "1 1.75 4 4 11 12 4 20 11 20 20 0 1.75 2 9 20 15 20"
+
+fn bars_item(id : String, title : String, icon~ : String = bars_icon, dot~ : Bool = false, prominent~ : Bool = false) -> hostapi::NavItem {
+  hostapi::NavItem::{ id, title, icon, dot, prominent, menu: [] }
+}
+
+fn bars_of(groups : Array[hostapi::NavGroup], selected~ : String = "home", bare~ : Bool = false) -> hostapi::NavBar {
+  hostapi::NavBar::{
+    floating: [],
+    groups,
+    selected,
+    ink: 0x202329FFL,
+    chosen_ink: 0x2F6BFFFFL,
+    more_icon: bars_icon,
+    bare,
+    title: "",
+  }
+}
+
+fn bars_full() -> hostapi::NavBar {
+  bars_of([
+    hostapi::NavGroup::{ items: [bars_item("lead/back", "Back"), bars_item("act/share", "Share")], foot: false, foldable: false },
+    hostapi::NavGroup::{ items: [bars_item("edit", "Edit")], foot: false, foldable: true },
+    hostapi::NavGroup::{
+      items: [bars_item("home", "Home"), bars_item("inbox", "Inbox", dot=true), bars_item("new", "New", prominent=true)],
+      foot: true,
+      foldable: false,
+    },
+  ])
+}
+
+/// A page handing `bar` over; where the system does not draw it, its own bar of one flat colour at the foot.
+fn bars_page(bar : hostapi::NavBar) -> (view::View) -> Unit {
+  fn(root : view::View) -> Unit {
+    let shown = hostapi::nav_bar(bar)
+    root.box(fn(page) {
+      page.width(bars_w).height(bars_h).bg(0xF4F1EAFFL)
+      page.box(fn(card) { card.over_xy(20.0, 120.0).width(200.0).height(150.0).bg(0x3D7A5AFFL) })
+      if !shown {
+        page.box(fn(own) { own.over_xy(0.0, bars_h - 60.0).width(bars_w).height(60.0).bg(0xC04A3CFFL) })
+      }
+    })
+  }
+}
+
+fn bars_shot(name : String, bar : hostapi::NavBar, prepare~ : String = "", nav_able~ : Bool = true, dark~ : Bool = false) -> String {
+  let path = film_test_tmp("system_bars/" + name + ".png")
+  let ok = picture(bars_page(bar), path=path, w=bars_w, h=bars_h, scale=1.0, dark=dark, prepare=prepare, nav_able=nav_able)
+  film_check(ok, "picture " + name)
+  path
+}
+
+/// How many pixels of `a` and `b` differ inside `x, y, w, h` and outside it.
+fn bars_diff(a : String, b : String, x : Int, y : Int, w : Int, h : Int) -> (Int, Int) {
+  let (aw, ah, ap) = png_rgba(a)
+  let (bw, bh, bp) = png_rgba(b)
+  film_check(aw == bw && ah == bh && aw > 0, "both pictures are of one size")
+  let mut inside = 0
+  let mut outside = 0
+  for i in 0..<(aw * ah) {
+    let mut same = true
+    for c in 0..<4 {
+      if ap[i * 4 + c] != bp[i * 4 + c] {
+        same = false
+      }
+    }
+    if !same {
+      let px = i % aw
+      let py = i / aw
+      if px >= x && px < x + w && py >= y && py < y + h {
+        inside += 1
+      } else {
+        outside += 1
+      }
+    }
+  }
+  (inside, outside)
+}
+
+fn bars_empty() -> hostapi::NavBar {
+  bars_of([], selected="")
+}
+
+/// Words as wide as a wide sans serif sets them, the same on every host.
+fn bars_measure(words : String, size : Double) -> Double {
+  words.length().to_double() * size * 0.6
+}
+
+fn bars_plan(bar : hostapi::NavBar, top : Double, bottom : Double, left : Double, right : Double) -> SysPlan {
+  sys_plan(bar.to_json(), ui::SystemBars::{ top, bottom, left, right }, bars_w, bars_h, bars_measure)
+}
+
+fn bars_titles(s : SysStrip) -> String {
+  let out : Array[String] = []
+  for it in s.items {
+    out.push(it.title)
+  }
+  out.join(" ")
+}
+
+fn bars_shapes(icon : String) -> Int {
+  match sys_icon_shapes(icon, 22.0, 0xFFL, 0L) {
+    Some(s) => s.length()
+    None => 0
+  }
+}
+
+fn bars_says(plan : SysPlan, words : String) -> Bool {
+  for n in plan.notes {
+    if n.0.index_of(words) >= 0 {
+      return true
+    }
+  }
+  false
+}
+
+test "film system bars: items go where the iOS host puts them, upright and beside" {
+  let up = bars_plan(bars_full(), 100.0, 83.0, 0.0, 0.0)
+  film_check(up.strips.length() == 2 && up.notes.length() == 0, "a head and a foot, nothing wrong")
+  film_check(bars_titles(up.strips[0]) == "Back Edit", "the head: " + bars_titles(up.strips[0]))
+  film_check(bars_titles(up.strips[1]) == "Share Home Inbox New", "the foot: " + bars_titles(up.strips[1]))
+  film_check(up.strips[1].y == bars_h - 83.0 && up.strips[1].h == 83.0, "the foot is as tall as the host says")
+  film_check(up.strips[1].items[1].chosen && !up.strips[1].items[2].chosen, "the chosen one alone")
+  film_check(up.strips[1].items[2].dot, "its dot")
+  let side = bars_plan(bars_full(), 0.0, 20.0, 0.0, 84.0)
+  film_check(side.strips.length() == 1 && side.strips[0].column, "one column")
+  film_check(side.strips[0].x == bars_w - 84.0 && side.strips[0].h == bars_h - 20.0, "at the right, over the foot's room")
+  film_check(bars_titles(side.strips[0]) == "Back Edit Share Home Inbox New", bars_titles(side.strips[0]))
+  // (a phone on its side: its cutout's room at both sides, no column)
+  let turned = bars_plan(bars_full(), 0.0, 83.0, 59.0, 59.0)
+  film_check(turned.strips.length() == 1 && !turned.strips[0].column, "both sides alike are no column")
+  film_check(turned.strips[0].tag.join(" ").index_of("place inferred from the safe area") >= 0, "and the place is said to be a guess")
+}
+
+test "film system bars: what is missing is said, never made up" {
+  film_check(bars_says(bars_plan(bars_full(), 0.0, 0.0, 0.0, 0.0), "6 items handed over, no bar size given"), "no size")
+  let low = bars_plan(bars_full(), 100.0, 34.0, 0.0, 0.0)
+  film_check(low.strips.length() == 1 && bars_says(low, "Bottom: 4 items handed over, too small to draw at 390 x 34 pt"), "too low a foot")
+  film_check(bars_says(bars_plan(bars_full(), 0.0, 83.0, 0.0, 0.0), "Top: 2 items handed over, no bar size given"), "a head without its size")
+  let lost = bars_of(bars_full().groups, selected="gone")
+  film_check(bars_says(bars_plan(lost, 100.0, 83.0, 0.0, 0.0), "Selected \"gone\""), "a choice of nothing there")
+  let no_tabs = bars_of([hostapi::NavGroup::{ items: [bars_item("edit", "Edit")], foot: false, foldable: true }], selected="")
+  film_check(bars_says(bars_plan(no_tabs, 100.0, 83.0, 0.0, 0.0), "No tabs handed over"), "no tabs")
+  let none = sys_plan("", ui::SystemBars::{ top: 0.0, bottom: 83.0, left: 0.0, right: 0.0 }, bars_w, bars_h, bars_measure)
+  film_check(bars_says(none, "was handed none by the app"), "nothing handed over")
+  film_check(bars_plan(bars_empty(), 100.0, 83.0, 0.0, 0.0).is_empty(), "none asked for is no fault")
+  let many : Array[hostapi::NavItem] = []
+  for i in 0..<12 {
+    many.push(bars_item("t\{i}", "Tab \{i}"))
+  }
+  let full = bars_plan(bars_of([hostapi::NavGroup::{ items: many, foot: true, foldable: false }], selected="t0"), 0.0, 83.0, 0.0, 0.0)
+  film_check(full.strips[0].items.length() == 6 && full.strips[0].left_out == 6, "those without room are counted")
+}
+
+test "film system bars: a bar shows its items whole or says it cannot" {
+  let whole = fn(plan : SysPlan) -> Unit {
+    for s in plan.strips {
+      let n = s.items.length() + (if s.left_out > 0 { 1 } else { 0 }) + (if s.title != "" { 1 } else { 0 })
+      let (x, y, w, h) = s.cells
+      film_check(x >= 0.0 && y >= 0.0 && x + w <= s.w && y + h <= s.h, "cells inside the bar")
+      let label = sys_widest(s.tag, sysbar_tag_size, bars_measure)
+      film_check(3.0 + sysbar_tag_line * s.tag.length().to_double() <= (if x > 0.0 { s.h } else { y }), "its label no higher than its room")
+      film_check(4.0 + label <= (if x > 0.0 { x } else { s.w }), "nor wider: \{label}")
+      film_check(s.tag.join(" ").index_of(sysbar_tag) == 0, "and whole")
+      let (cw, ch) = if s.column { (w, h / n.to_double()) } else { (w / n.to_double(), h) }
+      film_check(n > 0 && cw >= sysbar_cell_w && ch >= sysbar_cell_h, "room for an icon and words: \{cw} \{ch}")
+      film_check(s.items.length() > 0, "never only a count")
+    }
+  }
+  for t in 0..<130 {
+    let tall = t.to_double()
+    let up = bars_plan(bars_full(), tall, tall, 0.0, 0.0)
+    whole(up)
+    film_check(up.strips.length() + up.notes.length() >= (if tall > 0.0 { 2 } else { 1 }), "both ends told at \{tall}")
+    film_check((up.strips.length() == 2) == (tall >= sysbar_cell_h), "drawn from an item's height on: \{tall}")
+  }
+  for t in 0..<90 {
+    let short = bars_plan(bars_full(), 0.0, bars_h - 4.0 * t.to_double(), 0.0, 84.0)
+    whole(short)
+    film_check(short.strips.length() + short.notes.length() == 1, "a short column is drawn or told: \{t}")
+    let thin = bars_plan(bars_full(), 0.0, 20.0, 0.0, 44.0 + t.to_double())
+    whole(thin)
+    film_check(thin.strips.length() + thin.notes.length() == 1, "a thin column is drawn or told: \{t}")
+  }
+  let one = bars_of([hostapi::NavGroup::{ items: [bars_item("home", "Home")], foot: true, foldable: false }])
+  for t in 0..<100 {
+    // (a window so narrow that the label takes several lines, or has no room for one of its words)
+    let wide = 20.0 + 4.0 * t.to_double()
+    for tall in [44.0, 49.0, 83.0, 120.0] {
+      let plan = sys_plan(one.to_json(), ui::SystemBars::{ top: 0.0, bottom: tall, left: 0.0, right: 0.0 }, wide, bars_h, bars_measure)
+      whole(plan)
+      film_check(plan.strips.length() + plan.notes.length() == 1, "a narrow bar is drawn or told: \{wide} \{tall}")
+    }
+  }
+  let small = hostapi::NavFloating::{ item: bars_item("x", "", icon=""), x: 0.0, y: 200.0, w: 30.0, h: 30.0, blocked: false }
+  film_check(bars_says(bars_plan(hostapi::NavBar::{ ..bars_full(), floating: [small] }, 100.0, 83.0, 0.0, 0.0), "Floating button"), "a button too small for what it lacks")
+}
+
+test "film system bars: a button placed in the page is where the app put it, and none is while the bars are bare" {
+  let button = hostapi::NavFloating::{ item: bars_item("search", "Search"), x: 20.0, y: 300.0, w: 44.0, h: 44.0, blocked: false }
+  let with_button = hostapi::NavBar::{ ..bars_full(), floating: [button] }
+  let plan = bars_plan(with_button, 100.0, 83.0, 0.0, 0.0)
+  film_check(plan.floating.length() == 1 && plan.floating[0].x == 20.0 && plan.floating[0].h == 44.0, "its own place")
+  let bare = bars_plan(hostapi::NavBar::{ ..with_button, bare: true, title: "Photo" }, 100.0, 83.0, 0.0, 0.0)
+  film_check(bare.floating.length() == 0 && bare.strips.length() == 1 && bars_titles(bare.strips[0]) == "Edit" && bare.strips[0].title == "Photo", "bare: the page's actions and its title alone")
+}
+
+test "film system bars: an icon is read as the iOS host reads it, and what is none is not drawn as one" {
+  film_check(bars_shapes(bars_icon) == 2, "two strokes")
+  film_check(bars_shapes("7 1 3 0 0 24 0 12 24 7 1 3 6 4 18 4 12 18") == 1, "pieces of one fill")
+  film_check(bars_shapes("") == 0, "nothing")
+  film_check(bars_shapes("house") == 0, "a name is no drawing")
+  film_check(bars_shapes("0 1.75 9 1 2") == 0, "cut short")
+  film_check(bars_shapes("2 0 1 12 12") == 0 && bars_shapes("2 0 3 2 2 8 8 20 20") == 0, "a fill of no area")
+  film_check(bars_shapes("0 1.75 1 12 12") == 0 && bars_shapes("0 0 2 2 2 9 9") == 0, "a stroke of no size")
+  film_check(bars_shapes("4 0 0 2 0 3 0 0 24 0 12 24") == 0 && bars_shapes("5 0 3 0 0 24 0 12 24") == 0, "clear, or only cut out")
+  film_check(bars_shapes("2 0 1 12 12 2 0 3 0 0 24 0 12 24") > 0, "one that draws is enough")
+  let marks = sys_marks("avatars:3d7a5aff,A\u{1f}https://example.com/a.png\u{1d}c04a3cff,B")
+  film_check(marks.length() == 2 && marks[0].0 == 0x3D7A5AFFL && marks[0].1 == "A" && marks[1].1 == "B", "avatars")
+}
+
+test "film system bars: off, or with nothing handed over, a picture is as it was" {
+  if !is_supported() {
+    return
+  }
+  let own = bars_shot("own", bars_empty(), prepare=bars_foot, nav_able=false)
+  let off = bars_shot("off", bars_full(), prepare=bars_foot, nav_able=false)
+  film_check(png_diff(own, off).0 == 0, "a host that draws none: the app's own bar, no sketch")
+  let none = bars_shot("none", bars_empty(), prepare=bars_foot)
+  let (_, outside) = bars_diff(own, none, 0, bars_h.to_int() - 60, bars_w.to_int(), 60)
+  film_check(outside == 0, "none asked for: no sketch")
+}
+
+test "film system bars: a capture asks nothing more of the host, and off leaves one that answers for itself alone" {
+  if !is_supported() {
+    return
+  }
+  let calls = ui::ref_new(0)
+  // (a picture program's own host: it keeps what it is handed and says it shows the bars)
+  let wrapped = fn(root : view::View) -> Unit {
+    let host = hostapi::host()
+    let inner = host.nv_bar
+    host.nv_bar = fn(spec : String) -> Int {
+      calls.v = calls.v + 1
+      inner(spec) |> ignore
+      1
+    }
+    bars_page(bars_full())(root)
+  }
+  let shot = fn(name : String, nav_able : Bool) -> String {
+    calls.v = 0
+    let path = film_test_tmp("system_bars/" + name + ".png")
+    film_check(picture(wrapped, path=path, w=bars_w, h=bars_h, scale=1.0, dark=false, prepare=bars_foot, nav_able=nav_able), name)
+    film_check(calls.v == 1, "\{name}: handed once, not \{calls.v} times")
+    path
+  }
+  let on = shot("wrapped_on", true)
+  let off = shot("wrapped_off", false)
+  let again = shot("wrapped_on_again", true)
+  let off_again = shot("wrapped_off_again", false)
+  // (the page with neither its own bar nor a sketch)
+  let bare = fn(root : view::View) -> Unit {
+    hostapi::host().nv_bar = fn(_ : String) -> Int { 1 }
+    bars_page(bars_full())(root)
+  }
+  let blank = film_test_tmp("system_bars/wrapped_blank.png")
+  film_check(picture(bare, path=blank, w=bars_w, h=bars_h, scale=1.0, dark=false, prepare=bars_foot), "blank")
+  film_check(png_diff(off, blank).0 == 0 && png_diff(off, off_again).0 == 0, "off: no sketch, before and after one with it")
+  film_check(png_diff(on, again).0 == 0 && png_diff(on, off).0 > 0, "on: the same sketch each time")
+  calls.v = 0
+  let last = film_test_tmp("system_bars/wrapped_last.png")
+  film_check(film(wrapped, script="wait 100", out=film_test_tmp("system_bars/wrapped.mp4"), last=last, w=bars_w, h=bars_h, scale=1.0, dark=false, prepare=bars_foot), "film")
+  film_check(calls.v == 1 && png_diff(last, off).0 == 0, "a film with it off: \{calls.v}")
+}
+
+test "film system bars: the sketch covers the bars' place and nothing else" {
+  if !is_supported() {
+    return
+  }
+  let blank = bars_shot("blank", bars_empty(), prepare=bars_foot)
+  let foot = bars_shot("foot", bars_full(), prepare=bars_foot)
+  let (w, h) = (bars_w.to_int(), bars_h.to_int())
+  let (at_foot, but_foot) = bars_diff(blank, foot, 0, h - 83, w, 83)
+  film_check(at_foot > w * 83 * 9 / 10, "the foot is drawn: \{at_foot}")
+  let (at_head, _) = bars_diff(blank, foot, 0, 0, w, 100)
+  film_check(at_head == but_foot, "nothing between the two: \{at_head} \{but_foot}")
+  let side = bars_shot("side", bars_full(), prepare=bars_side)
+  let (at_side, but_side) = bars_diff(blank, side, w - 84, 0, 84, h - 20)
+  film_check(at_side > 84 * (h - 20) * 9 / 10 && but_side == 0, "the column alone: \{at_side} \{but_side}")
+  let unsized = bars_shot("unsized", bars_full())
+  film_check(png_diff(blank, unsized).0 > 0, "without sizes it is said on the picture")
+  let bad = bars_of([hostapi::NavGroup::{ items: [bars_item("home", "", icon="")], foot: true, foldable: false }])
+  let good = bars_of([hostapi::NavGroup::{ items: [bars_item("home", "Home")], foot: true, foldable: false }])
+  let (missing, _) = bars_diff(bars_shot("good", good, prepare=bars_foot), bars_shot("bad", bad, prepare=bars_foot), 0, h - 83, w, 83)
+  film_check(missing > 0, "a missing icon and words show")
+}
+
+test "film system bars: film and preview draw it too" {
+  if !is_supported() {
+    return
+  }
+  let still = bars_shot("still", bars_full(), prepare=bars_foot)
+  let last = film_test_tmp("system_bars/last.png")
+  let ok = film(bars_page(bars_full()), script="wait 100", out=film_test_tmp("system_bars/film.mp4"), last=last, w=bars_w, h=bars_h, scale=1.0, dark=false, prepare=bars_foot, nav_able=true)
+  film_check(ok, "film")
+  film_check(png_diff(still, last).0 == 0, "a film's last frame is the picture")
+  let dir = film_test_tmp("system_bars/preview")
+  let env = preview_map_env([
+    ("INVAR_SHOT_OUT", dir),
+    ("INVAR_SHOT_NAME", "bars"),
+    ("INVAR_SHOT_SIZES", "390x480"),
+    ("INVAR_SHOT_THEMES", "light"),
+    ("INVAR_SHOT_SCALE", "1"),
+    ("INVAR_SHOT_DRIVE", bars_foot),
+  ])
+  film_check(preview_with_env(bars_page(bars_full()), env, nav_able=true) == 0, "preview")
+  let h = bars_h.to_int()
+  let (_, outside) = bars_diff(still, dir + "/bars_390x480_light.png", 0, 100, bars_w.to_int(), h - 183)
+  film_check(outside == 0, "a preview's bars are the picture's")
+}

@@ -1,0 +1,494 @@
+import "signals"
+import "view"
+
+// Where the room round what is laid in the middle runs out (view's centred_room.pion), for sizes_steady.pion. What is in
+// the middle goes by half of what it grows, and is still the moment no room is left: a dead stop no animation says, the
+// layout's own (`max(padding, (room - long) / 2)`). Its room is read off the tree in each frame judged, kept here only
+// for as many frames as the judge looks back, and asked only of a node about to be said to stop dead or step.
+//
+// A stop is the room's where, over the frames judged, that room was there in one and none in another, and both hold:
+// - gone on as though the room had not run out (by half of what is laid there is past it), the node goes steadily by
+//   the same rule: a size that itself jumps, shakes or stops dead is said as ever;
+// - what the room moved it by taken out, what is left of its way goes steadily too: a stop of its own (or of something
+//   else holding it) in the same frames is said as ever.
+// How it goes on is known only by the frame after: a jump past the end of the room stops there as a steady way does. So
+// what was said is set aside (RoomAside) and both are asked again with the next frame's sample; it is let go only if they
+// still hold. Seen no more before that, or the Tester over, it is said as it was.
+
+///|
+/// The last places of what is in the middle, one way: from when (`at`), how far in it was drawn (`lead`) and how far it
+/// would be had the room not run out (`free`). A new one is kept only where either changed.
+struct CentreTrack {
+  gen : Int
+  // (which key what it is in shows, as it is taken for another: SizesSeen's `reused`)
+  epoch : Int
+  mut len : Int
+  at : FixedArray[Double]
+  lead : FixedArray[Double]
+  free : FixedArray[Double]
+  // (the room as last seen with some left, and whether it was its holder's least size)
+  mut room : Double
+  mut by_least : Bool
+  // (which way it is: down, else across)
+  mut goes_down : Bool
+}
+
+///|
+/// Tracks by the node's index: of what a node lays out down its middle (`lines`), of a node itself in the middle of what
+/// holds it, down (`down`) and across (`across`).
+struct CentreBook {
+  lines : Array[Option[CentreTrack]]
+  down : Array[Option[CentreTrack]]
+  across : Array[Option[CentreTrack]]
+  read : FixedArray[Double]
+  // (by the node's index: the tree's layout, by view's Tree::layouts_run, it was last asked in with none of these kept of it.
+  // Until another, nothing of its room can be new: it is asked no more. -1: ask it)
+  asked : Array[Int]
+  // (by the node's index: how it was laid out and shown when last asked, where any of the tracks is of it)
+  kept : Array[Option[CentreShown]]
+  mut laid : Int
+  // (the window's tree while a frame of it is judged, none between)
+  mut tree : Option[view::Tree]
+  // (whose nodes these are: another tree's, the window's app put anew, have the same places)
+  mut tree_id : Int
+}
+
+///|
+/// What a node's tracks go by: the layout (CentreBook's `laid`), the node and what it shows (CentreTrack's `gen` and `epoch`), and how
+/// big it (`sx`, `sy`) and what holds it (`hx`, `hy`) are drawn. `ways`: which it has, by Tree::centred_ways' bits.
+struct CentreShown {
+  mut ways : Int
+  mut laid : Int
+  mut gen : Int
+  mut epoch : Int
+  mut sx : Double
+  mut sy : Double
+  mut hx : Double
+  mut hy : Double
+}
+
+///|
+/// How many places a track keeps: the five frames judged, with some drawn more than once.
+let centre_kept : Int = 12
+
+///|
+/// Below this no room is left (what a layout's sums leave over).
+let centre_none : Double = 0.001
+
+///|
+fn CentreBook::new() -> CentreBook {
+  CentreBook::{ lines: [], down: [], across: [], read: FixedArray::make(view::centred_len, 0.0), asked: [], kept: [], laid: 0, tree: Option::None, tree_id: -1 }
+}
+
+///|
+fn CentreBook::clear(self : CentreBook) -> Unit {
+  self.lines.clear()
+  self.down.clear()
+  self.across.clear()
+  self.asked.clear()
+  self.kept.clear()
+}
+
+///|
+/// The tree of the frame to be judged: nothing kept of another's.
+fn CentreBook::begin(self : CentreBook, tree : Option[view::Tree]) -> Unit {
+  if tree is Some(tr) && tr.phys_id() != self.tree_id {
+    self.clear()
+    self.tree_id = tr.phys_id()
+  }
+  self.tree = tree
+  self.laid = match tree {
+    Some(tr) => tr.layouts_run()
+    Option::None => 0
+  }
+}
+
+///|
+fn centre_track(all : Array[Option[CentreTrack]], at : Int, gen : Int) -> Option[CentreTrack] {
+  guard at >= 0 && at < all.length() else { return Option::None }
+  match all[at] {
+    Some(t) if t.gen == gen => all[at]
+    _ => Option::None
+  }
+}
+
+///|
+fn CentreTrack::push(self : CentreTrack, now : Double, lead : Double, free : Double) -> Unit {
+  let n = self.len
+  if n > 0 && self.lead[n - 1] == lead && self.free[n - 1] == free {
+    return
+  }
+  if n > 0 && self.at[n - 1] == now {
+    self.lead[n - 1] = lead
+    self.free[n - 1] = free
+    return
+  }
+  let i = if n < centre_kept {
+    self.len = n + 1
+    n
+  } else {
+    for j in 1..<n {
+      self.at[j - 1] = self.at[j]
+      self.lead[j - 1] = self.lead[j]
+      self.free[j - 1] = self.free[j]
+    }
+    n - 1
+  }
+  self.at[i] = now
+  self.lead[i] = lead
+  self.free[i] = free
+}
+
+///|
+/// Which of its places a track was at at `t` (-1: not known).
+fn CentreTrack::index_at(self : CentreTrack, t : Double) -> Int {
+  let mut i = self.len - 1
+  while i >= 0 && self.at[i] > t {
+    i = i - 1
+  }
+  i
+}
+
+///|
+/// The track of node `at` in `all` brought up to `now`: `found`, what `read` says of it, drawn `scale` as big; else in no
+/// middle now. None is made for one that has had no room round it yet: it can run out of none.
+fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : Int, gen : Int, epoch : Int, found : Bool, goes_down : Bool, scale : Double, now : Double) -> Unit {
+  let was = match centre_track(all, at, gen) {
+    Some(t) if t.epoch != epoch => {
+      // (another thing shown there: nothing kept of the one before)
+      all[at] = Option::None
+      Option::None
+    }
+    was => was
+  }
+  if !found {
+    if was is Some(t) {
+      let nan = Double::from_bits(0x7ff8000000000000L)
+      if t.len > 0 && t.lead[t.len - 1] == t.lead[t.len - 1] {
+        t.push(now, nan, nan)
+      }
+    }
+    return
+  }
+  let lead = self.read[view::centred_lead]
+  let room = self.read[view::centred_room]
+  let long = self.read[view::centred_long]
+  let least = self.read[view::centred_least]
+  let some_left = lead > centre_none
+  let t = match was {
+    Some(t) => t
+    Option::None => {
+      guard some_left else { return }
+      let t = CentreTrack::{
+        gen,
+        epoch,
+        len: 0,
+        at: FixedArray::make(centre_kept, 0.0),
+        lead: FixedArray::make(centre_kept, 0.0),
+        free: FixedArray::make(centre_kept, 0.0),
+        room,
+        by_least: false,
+        goes_down,
+      }
+      while all.length() <= at {
+        all.push(Option::None)
+      }
+      all[at] = Some(t)
+      t
+    }
+  }
+  if t.goes_down != goes_down {
+    t.goes_down = goes_down
+    t.len = 0
+  }
+  let free = if some_left {
+    t.room = room
+    t.by_least = (room - least).abs() <= centre_none
+    lead
+  } else if lead < -centre_none {
+    // (past both ends alike: still in the middle, nothing stopped it)
+    lead
+  } else {
+    // (its holder as long as it is: the room it would have, as that was with some left; or it past its holder's far side)
+    let had = if room < long - centre_none {
+      room
+    } else if t.by_least && least == least {
+      least
+    } else {
+      t.room
+    }
+    dmin(0.0, (had - long) / 2.0)
+  }
+  t.push(now, lead * scale, free * scale)
+}
+
+///|
+/// Whether node `at` is to be asked (CentreBook::see): something was laid out since it last was, or some of it is kept.
+fn CentreBook::due(self : CentreBook, at : Int) -> Bool {
+  at >= self.asked.length() || self.asked[at] != self.laid
+}
+
+///|
+/// Whether node `at`, some of its room kept, is laid out and shown as when it was last asked: nothing of it can be new.
+fn CentreBook::as_it_was(self : CentreBook, at : Int, gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double) -> Bool {
+  at < self.kept.length() &&
+  self.kept[at] is Some(k) &&
+  k.laid == self.laid &&
+  k.gen == gen &&
+  k.epoch == epoch &&
+  k.sx == sx &&
+  k.sy == sy &&
+  k.hx == hx &&
+  k.hy == hy
+}
+
+///|
+/// The room round what node `at` lays down its middle, and round itself, as laid out in the frame at `now` (drawn `sx`
+/// and `sy` as big, `hx` and `hy` what holds it).
+fn CentreBook::see(self : CentreBook, tr : view::Tree, at : Int, gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double, now : Double) -> Unit {
+  if self.as_it_was(at, gen, epoch, sx, sy, hx, hy) {
+    return
+  }
+  while self.asked.length() <= at {
+    self.asked.push(-1)
+    self.kept.push(Option::None)
+  }
+  let ways = tr.centred_ways(at, gen)
+  let had = match self.kept[at] {
+    Some(k) => k.ways
+    Option::None => 0
+  }
+  // (each way it may be in a middle now, and each it was: none for most nodes)
+  let asks = ways | had
+  if asks == 0 {
+    self.asked[at] = self.laid
+    return
+  }
+  let mut left = 0
+  if (asks & 1) != 0 {
+    let line = if (ways & 1) != 0 { tr.centred_line(at, gen, self.read) } else { -1 }
+    self.keep(self.lines, at, gen, epoch, line >= 0, line == 1, if line == 1 { sy } else { sx }, now)
+    if centre_track(self.lines, at, gen) is Some(_) { left = left | 1 }
+  }
+  if (asks & 2) != 0 {
+    self.keep(self.down, at, gen, epoch, (ways & 2) != 0 && tr.centred_alone(at, gen, true, self.read), true, hy, now)
+    if centre_track(self.down, at, gen) is Some(_) { left = left | 2 }
+  }
+  if (asks & 4) != 0 {
+    self.keep(self.across, at, gen, epoch, (ways & 4) != 0 && tr.centred_alone(at, gen, false, self.read), false, hx, now)
+    if centre_track(self.across, at, gen) is Some(_) { left = left | 4 }
+  }
+  self.asked[at] = if left == 0 { self.laid } else { -1 }
+  match self.kept[at] {
+    _ if left == 0 => self.kept[at] = Option::None
+    Some(k) => {
+      k.ways = left
+      k.laid = self.laid
+      k.gen = gen
+      k.epoch = epoch
+      k.sx = sx
+      k.sy = sy
+      k.hx = hx
+      k.hy = hy
+    }
+    Option::None => self.kept[at] = Some(CentreShown::{ ways: left, laid: self.laid, gen, epoch, sx, sy, hx, hy })
+  }
+}
+
+///|
+/// Whether the room of `t` ran out, or came back, over the frames judged; if so what it moved what is there by is taken
+/// out of `rest`, and `on` put where it would be had the room not run out.
+fn CentreTrack::ran_out(self : CentreTrack, seen : Array[(Double, Double, Double)], rest : FixedArray[Double], on : FixedArray[Double]) -> Bool {
+  let mut some = false
+  let mut none = false
+  for s in seen {
+    let i = self.index_at(s.1)
+    guard i >= 0 && self.lead[i] == self.lead[i] else { return false }
+    if self.lead[i] > centre_none {
+      some = true
+    } else if self.lead[i] >= -centre_none {
+      none = true
+    }
+  }
+  guard some && none else { return false }
+  for j, s in seen {
+    let i = self.index_at(s.1)
+    rest[j] = rest[j] - self.lead[i]
+    on[j] = on[j] + self.free[i] - self.lead[i]
+  }
+  true
+}
+
+///|
+/// The places `seen` of node `i` of `tb` (down, or across; in its row where `in_row`), its own and what it hangs from
+/// each asked for the room round it, out to what it is measured in: what is left of them without what a room that ran
+/// out moved it by, and as they would be had it not run out. None where none did.
+fn CentreBook::without(self : CentreBook, tb : SizesTreeBuf, tr : view::Tree, i : Int, down : Bool, seen : Array[(Double, Double, Double)]) -> Option[(Array[(Double, Double, Double)], Array[(Double, Double, Double)])] {
+  let n = seen.length()
+  let rest = FixedArray::make(n, 0.0)
+  let on = FixedArray::make(n, 0.0)
+  let mut any = false
+  let mut q = i
+  while q >= 0 && q < tb.len {
+    let p = tb.parent[q]
+    let at = tb.fid_at[q]
+    let gen = tb.fid_gen[q]
+    // (measured from where it is itself, from here out; or drawn over all of it on a way of its own)
+    if at >= 0 && tr.lifted_at(at) {
+      break
+    }
+    if p >= 0 && (tb.tree_rows[p] || tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p]) {
+      break
+    }
+    if at >= 0 {
+      if centre_track(if down { self.down } else { self.across }, at, gen) is Some(t) && t.ran_out(seen, rest, on) {
+        any = true
+      }
+      let (h, hgen) = tr.on_line_of(at, gen)
+      if centre_track(self.lines, h, hgen) is Some(t) && t.goes_down == down && t.ran_out(seen, rest, on) {
+        any = true
+      }
+    }
+    q = p
+  }
+  guard any else { return Option::None }
+  let left = Array::with_capacity(n)
+  let gone_on = Array::with_capacity(n)
+  for j, s in seen {
+    left.push((s.0, s.1, s.2 + rest[j]))
+    gone_on.push((s.0, s.1, s.2 + on[j]))
+  }
+  Some((left, gone_on))
+}
+
+///|
+/// Whether what node `i` (of the frame being judged) was said of its places `seen` is the room round what is laid in the
+/// middle run out, or come back: without it, and as though it had not, `judge` says nothing of them.
+fn CentreBook::explains(self : CentreBook, i : Int, down : Bool, seen : Array[(Double, Double, Double)], judge : (Array[(Double, Double, Double)]) -> (Option[String], Double)) -> Bool {
+  guard self.tree is Some(tr) else { return false }
+  match self.without(sizes_tree_buf, tr, i, down, seen) {
+    Some((rest, on)) => judge(rest).0 is Option::None && judge(on).0 is Option::None
+    Option::None => false
+  }
+}
+
+///|
+/// A fault of a place that the room run out tells so far, until the next frame's sample tells whether it does.
+struct RoomAside {
+  seen : SizesSeen
+  slot : Int
+  across : Bool
+  // (the node in the frame it was found in, and how far its place went in it)
+  node : Int
+  went : Double
+  fault : String
+  // (as it is said, of whom: "" until that frame is judged)
+  mut said : String
+  // (what goes as it did and is said for it: Ctx::sizes_faults' carried and holds)
+  mut by : Option[RoomAside]
+  mut lapsed : Bool
+}
+
+///|
+/// The faults set aside, of every window.
+// invar-process-global: test-only, of every window (each one's own `seen` is in it), begun anew by each Tester (sizes_steady_begin)
+let rooms_aside : Array[RoomAside] = []
+
+///|
+/// Sets a fault of `seen`'s measure `slot` aside, in the place of one of the same frame.
+fn room_aside_put(seen : SizesSeen, slot : Int, across : Bool, node : Int, went : Double, fault : String) -> Unit {
+  room_aside_explained(seen, slot)
+  seen.aside = seen.aside | (1 << slot)
+  rooms_aside.push(RoomAside::{ seen, slot, across, node, went, fault, said: "", by: Option::None, lapsed: false })
+}
+
+///|
+fn room_aside_at(seen : SizesSeen, slot : Int) -> Int {
+  if (seen.aside & (1 << slot)) != 0 {
+    for i, a in rooms_aside {
+      if a.slot == slot && !a.lapsed && physical_equal(a.seen, seen) { return i }
+    }
+  }
+  -1
+}
+
+///|
+/// What was set aside of `seen`'s measure `slot` let go: the room alone told it.
+fn room_aside_explained(seen : SizesSeen, slot : Int) -> Unit {
+  let i = room_aside_at(seen, slot)
+  if i >= 0 { rooms_aside.remove(i) |> ignore }
+  seen.aside = seen.aside & (0x7fffffff ^ (1 << slot))
+}
+
+///|
+/// What was set aside of `seen`'s measure `slot` to be said: the next sample does not bear it out, or none came.
+fn room_aside_lapse(seen : SizesSeen, slot : Int) -> Unit {
+  let i = room_aside_at(seen, slot)
+  if i >= 0 { rooms_aside[i].lapsed = true }
+  seen.aside = seen.aside & (0x7fffffff ^ (1 << slot))
+}
+
+///|
+/// Those set aside in the frame just judged, each told what goes as it did and is said for it, as Ctx::sizes_faults
+/// has the faults it says: what holds it gone as far, else, of one holding another set aside, that one.
+fn rooms_aside_by(parent : FixedArray[Int], scratch : SizesScratch) -> Unit {
+  let at : collections::OrderedMap[(Int, Bool), Double] = collections::ordered_map_new_pair()
+  for i, a in rooms_aside {
+    if a.said == "" { at.set((a.node, a.across), i.to_double()) }
+  }
+  for a in rooms_aside {
+    guard a.said == "" else { continue }
+    let (pos, ratio) = if a.across { (scratch.drawn_pos_x, scratch.scale_ratio_x) } else { (scratch.drawn_pos_y, scratch.scale_ratio_y) }
+    let mut p = parent[a.node]
+    while p >= 0 {
+      if at.get((p, a.across)) is Some(j) {
+        let h = rooms_aside[j.to_int()]
+        if (h.went + (pos[a.node] - pos[p]) * (1.0 - ratio[p]) - a.went).abs() < 0.01 {
+          a.by = Some(h)
+          break
+        }
+      }
+      p = parent[p]
+    }
+  }
+  let alone : Array[RoomAside] = []
+  for a in rooms_aside {
+    if a.said == "" && a.by is Option::None { alone.push(a) }
+  }
+  for a in alone {
+    let mut p = parent[a.node]
+    while p >= 0 {
+      if at.get((p, a.across)) is Some(j) {
+        let h = rooms_aside[j.to_int()]
+        if h.by is Option::None { h.by = Some(a) }
+      }
+      p = parent[p]
+    }
+  }
+}
+
+///|
+/// Those to be said now (every one, where `all`), each but where what is said for it is said too; kept no more.
+fn rooms_aside_said(all : Bool) -> Array[(Bool, String)] {
+  let out : Array[(Bool, String)] = []
+  if rooms_aside.is_empty() {
+    return out
+  }
+  if all {
+    for a in rooms_aside { a.lapsed = true }
+  }
+  for a in rooms_aside {
+    let told = match a.by {
+      Some(h) => h.lapsed
+      Option::None => false
+    }
+    if a.lapsed && !told { out.push((a.across, a.said)) }
+  }
+  let left : Array[RoomAside] = []
+  for a in rooms_aside {
+    if !a.lapsed { left.push(a) }
+  }
+  rooms_aside.clear()
+  for a in left { rooms_aside.push(a) }
+  out
+}

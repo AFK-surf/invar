@@ -1,0 +1,41 @@
+// Where what is laid in the middle starts and how long it is, its margins with it (centred_room.pion): margins no two of
+// which are the same, so that one left out, taken for another or taken the wrong way is told.
+
+///|
+/// What Tree::centred_line says of a box 200 long, down or across, of the boxes of `kids` in it: how long each is, and its
+/// margins before and after. "none" where it says no middle, or that of the other way.
+fn margins_middle(down : Bool, kids : Array[(Double, Double, Double)]) -> String {
+  let tree = Tree::new(fn(_) { })
+  let line = tree.root().box(fn(v) {
+    if down { v.width(40.0).height(200.0) } else { v.as_row().width(200.0).height(40.0) }
+    v.justify(Lies::Middle)
+    for kid in kids {
+      let (long, before, after) = kid
+      v.box(fn(k) {
+        if down {
+          k.width(10.0).height(long).shrink(0.0).margin((1.0, before, 2.0, after))
+        } else {
+          k.width(long).height(10.0).shrink(0.0).margin((before, 1.0, after, 2.0))
+        }
+      })
+    }
+  })
+  tree.frame(300.0, 300.0, now=0.0)
+  let out = FixedArray::make(centred_len, 0.0)
+  let id = line.id()
+  let way = tree.centred_line(id.at, id.gen, out)
+  tree.dispose()
+  if way == (if down { 1 } else { 0 }) { "\{out[centred_long]} long from \{out[centred_lead]} of \{out[centred_room]}" } else { "none" }
+}
+
+///|
+test "centred room: what is in the middle is as long as it is with its margins, and starts before the first of them" {
+  for down in [false, true] {
+    // 10 + 20 + 3 and 5 + 30 + 17: 85 in the middle of 200
+    let two = margins_middle(down, [(20.0, 10.0, 3.0), (30.0, 5.0, 17.0)])
+    debug_assert(two == "\{85.0} long from \{57.5} of \{200.0}", "two, down \{down}: \{two}")
+    // one alone: 12 + 40 + 4
+    let one = margins_middle(down, [(40.0, 12.0, 4.0)])
+    debug_assert(one == "\{56.0} long from \{72.0} of \{200.0}", "one, down \{down}: \{one}")
+  }
+}

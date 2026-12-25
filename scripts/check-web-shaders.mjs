@@ -201,15 +201,25 @@ function buildHtmlPage(programs) {
   }
   const parallel = ${process.platform === 'linux' && os.availableParallelism() >= 4 && !process.argv.includes('--workers=1')};
   const compactOnly = part === 'compact';
+  // Four browsers in parallel, or one for all: main (every other program), compact (their compact variants, compared in
+  // main), liquid (the glass programs and their compact variants, compared there) and host.
+  const alone = !parallel || part === 'liquid';
+  const drawsGlass = alone;
+  const drawsPlain = part !== 'liquid';
+  const drawsMain = drawsPlain && !compactOnly;
+  const isGlass = name => /ONE_KIND=(5|6|13|20|21)[,)]/.test(name) || name === 'AD_FS';
   const programs = ${payload};
   const pixels = [];
   const pending = [];
-  // Compact variants are appended last. Keep the full fallback with V18 so
-  // SwiftShader only has to compile its expensive draw pipeline once.
-  const firstCompact = programs.findIndex(p => p.name.endsWith(' compact'));
-  const compactCount = programs.length - firstCompact;
-  if (compactOnly) programs.splice(0, firstCompact);
-  else if (parallel) programs.splice(firstCompact);
+  // Keep the full fallback with V18 so SwiftShader only has to compile its expensive draw pipeline once.
+  const total = programs.length + 4;
+  const order = new Map(programs.map((p, i) => [p.name, i]));
+  if (parallel) {
+    // (the adaptive ink's program too, which the liquid part draws with: main says how it compiled)
+    const mine = part === 'liquid' ? p => isGlass(p.name) || p.name === 'FS(ONE_KIND=10)'
+      : p => !isGlass(p.name) && p.name.endsWith(' compact') === compactOnly;
+    programs.splice(0, programs.length, ...programs.filter(mine));
+  }
   const canUsePlain = (f32in, sc) => {
     // (its clip's rect its rounded rect too where it has none of its own: withRclip)
     const f32 = Float32Array.from(f32in);
@@ -227,7 +237,7 @@ function buildHtmlPage(programs) {
     // slots live on larger implementations, even when a draw never takes this branch.
     const maxVaryings = gl.getParameter(gl.MAX_VARYING_VECTORS);
     const extra = Math.min(256, Math.max(0, maxVaryings - 15));
-    if (!compactOnly) for (const kind of [0, 4, 10, -1]) {
+    if (drawsMain) for (const kind of [0, 4, 10, -1]) {
       const original = programs.find(p => p.name === 'FS(ONE_KIND=' + kind + ')');
       let { vs, fs } = original;
       if (extra) {
@@ -248,8 +258,10 @@ function buildHtmlPage(programs) {
     // Start both independent contexts before the first compile. The full
     // draws never wait on the compact readbacks until all vectors finish.
     const remote = path => fetch(path).then(r => r.json());
-    const compactResult = !compactOnly && parallel && remote('/compact-check');
-    const hostResult = !compactOnly && parallel && remote('/host-check');
+    const delegate = parallel && part === 'main';
+    const compactResult = delegate && remote('/compact-check');
+    const liquidResult = delegate && remote('/liquid-check');
+    const hostResult = delegate && remote('/host-check');
     const results = [];
     const compiledProgs = new Map();
     let passed = 0;
@@ -446,7 +458,7 @@ function buildHtmlPage(programs) {
         }
         const full = draw(name);
         const centerIndex = ((canvas.height / 2) * canvas.width + canvas.width / 2) * 4 + 3;
-        const local = !parallel ? draw(name + ' compact') : null;
+        const local = alone ? draw(name + ' compact') : null;
         const glErrors = drainErr();
         const index = drawChecks.push(null) - 1;
         pending.push(remote => {
@@ -473,7 +485,7 @@ function buildHtmlPage(programs) {
       };
 
       // 1. FS_FLAT solid rect (1.0, 0.25, 0.5, 1.0) -> [255, 64, 128, 255]
-      if (!compactOnly) {
+      if (drawsMain) {
         const p = linkProg('FS_FLAT');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -497,7 +509,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2. FS_RECT inset rect (0.2, 0.8, 0.3, 1.0) -> center matches, outside corner transparent
-      if (!compactOnly) {
+      if (drawsMain) {
         const p = linkProg('FS_RECT');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -524,7 +536,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2b. FS(ONE_KIND=9) rounded hole bit-exact parity with FS(ONE_KIND=-1)
-      if (!compactOnly) {
+      if (drawsMain) {
         const renderHole = (progName) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -575,7 +587,7 @@ function buildHtmlPage(programs) {
       // 2b'. FS(ONE_KIND=9) hole corner antialiased on a white ground at 3x, a fractional place: alpha strictly between
       // 0 and 255 where the curve crosses a pixel (not a 1-bit step), each pixel erased by as much as a black kind 0 box
       // of the same rect and corners covers it (mb_sd_box: smooth, or circular where the radius is negative).
-      if (!compactOnly) {
+      if (drawsMain) {
         const S = 3;
         const render = (progName, kind, rad) => {
           const p = linkProg(progName);
@@ -634,7 +646,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2c. FS(ONE_KIND=16) linear gradient bit-exact parity with FS(ONE_KIND=-1)
-      if (!compactOnly) {
+      if (drawsMain) {
         const renderGrad = (progName) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -685,7 +697,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2d. FS(ONE_KIND=16) drawing plain kind-0 (rounded solid, border, hollow) bit-exact parity with FS(ONE_KIND=0)
-      if (!compactOnly) {
+      if (drawsMain) {
         const renderBox = (progName, inst) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -812,7 +824,7 @@ function buildHtmlPage(programs) {
         inst.set([0, 0, W, H], 16);
         inst.set([0, 0, 0, 0], 20);
         inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
-        if (!compactOnly) {
+        if (drawsMain) {
           const px1 = render('FS(ONE_KIND=1,ATLAS=8)', inst);
           const px11 = render('FS(ONE_KIND=11,ATLAS=8)', inst);
           let maxDiff = 0;
@@ -837,7 +849,7 @@ function buildHtmlPage(programs) {
           // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 67 / 256 eased (1 - u^3 (4 - 3u), u = 3 / 4).
           // Check each edge in isolation and the product where adjacent edges meet.
           const w = W * scale, h = H * scale;
-          if (!compactOnly) for (let mask = 0; mask < 16; mask++) {
+          if (drawsMain) for (let mask = 0; mask < 16; mask++) {
             const flags = [1, 2, 4, 8].map(bit => !!(mask & bit));
             const [left, top, right, bottom] = flags.map(eased => (eased ? -6 : 6) / scale);
             const gradient = new Float32Array(INST);
@@ -870,7 +882,7 @@ function buildHtmlPage(programs) {
             drawChecks.push({ name: 'draw:fade flags ' + mask + ' @' + scale + 'x',
               ok, samples, expected, identical, slotted, unslotted, glErrors });
           }
-          if (!compactOnly) for (const kind of [0, 1, 11, 16]) {
+          if (drawsMain) for (const kind of [0, 1, 11, 16]) {
             const sample = inst.slice();
             sample[5] = kind;
             sample.set([5, 3, 13, 14], 16);
@@ -901,7 +913,7 @@ function buildHtmlPage(programs) {
           }
           // Only send quads admitted by the host to the plain program. Keep the full
           // shader as the byte-for-byte reference, including straight sides with AA.
-          if (!compactOnly) for (const kind of [0, 1, 11, 16]) {
+          if (drawsMain) for (const kind of [0, 1, 11, 16]) {
             const box = kind === 0 || kind === 16;
             const sample = new Float32Array(INST);
             sample.set([5, 5, 6, 6, 0, kind, 0, 0, 0.9, 0.2, 0.1, 0.8]);
@@ -940,24 +952,26 @@ function buildHtmlPage(programs) {
             sample.fill(3, 24, 28);
             compare('straight edge', true);
           }
-          const box = new Float32Array(INST);
-          box.set([0, 0, W, H, 0, 0, 0, 0, 0.2, 0.5, 0.9, 1]);
-          box.set([1.25, 1.5, 14.75, 14.5], 16);
-          box.set([2, 3, 4, 5], 24);
-          box.set([-1, 0, 0.5, 1], 28);
-          const drawBox = name => render(name, box, scale, true);
-          compareCompact('FS(ONE_KIND=0)', 'unequal smooth corners', scale, drawBox);
-          box.set([2.5, 0.75, 13.5, 15.25], 40);
-          box.set([4, 5, 2, 3], 44);
-          box.set([1, 0.5, 0, -1], 48);
-          compareCompact('FS(ONE_KIND=0)', 'intersection', scale, drawBox);
-          box[45] = -2;
-          compareCompact('FS(ONE_KIND=-1)', 'positive outer radius wins', scale, drawBox);
-          box.set([4.25, 4.5, 11.75, 11.5], 40);
-          box.set([-1, -2, -3, -1.5], 44);
-          compareCompact('FS(ONE_KIND=0)', 'rounded exclusion', scale, drawBox, true);
-          box.fill(0, 24, 28);
-          compareCompact('FS(ONE_KIND=-1)', 'hard edge and exclusion', scale, drawBox, true);
+          if (drawsPlain) {
+            const box = new Float32Array(INST);
+            box.set([0, 0, W, H, 0, 0, 0, 0, 0.2, 0.5, 0.9, 1]);
+            box.set([1.25, 1.5, 14.75, 14.5], 16);
+            box.set([2, 3, 4, 5], 24);
+            box.set([-1, 0, 0.5, 1], 28);
+            const drawBox = name => render(name, box, scale, true);
+            compareCompact('FS(ONE_KIND=0)', 'unequal smooth corners', scale, drawBox);
+            box.set([2.5, 0.75, 13.5, 15.25], 40);
+            box.set([4, 5, 2, 3], 44);
+            box.set([1, 0.5, 0, -1], 48);
+            compareCompact('FS(ONE_KIND=0)', 'intersection', scale, drawBox);
+            box[45] = -2;
+            compareCompact('FS(ONE_KIND=-1)', 'positive outer radius wins', scale, drawBox);
+            box.set([4.25, 4.5, 11.75, 11.5], 40);
+            box.set([-1, -2, -3, -1.5], 44);
+            compareCompact('FS(ONE_KIND=0)', 'rounded exclusion', scale, drawBox, true);
+            box.fill(0, 24, 28);
+            compareCompact('FS(ONE_KIND=-1)', 'hard edge and exclusion', scale, drawBox, true);
+          }
 
           // Compare the host's fixed vertex and short fragment together against the
           // dynamic adaptive vertex and the original two-clip fragment, byte for byte.
@@ -981,14 +995,17 @@ function buildHtmlPage(programs) {
             }
             compareCompact(name + ' short clip', label, scale, prog => render(prog, sample, scale, true));
           };
-          const shadow = new Float32Array(INST);
-          shadow.set([2, 2, 12, 12, 0, 2, 0, 1.5, 0.1, 0.2, 0.3, 0.8]);
-          shadow.set([4.25, 2, 14, 14], 16);
-          compareClip(2, shadow, 'hard edge');
+          if (drawsPlain) {
+            const shadow = new Float32Array(INST);
+            shadow.set([2, 2, 12, 12, 0, 2, 0, 1.5, 0.1, 0.2, 0.3, 0.8]);
+            shadow.set([4.25, 2, 14, 14], 16);
+            compareClip(2, shadow, 'hard edge');
+          }
           // Keep the fragment fixed and compare with the original dynamic VS_AD. For
           // real quads, compare the host's dynamic fallback with the dedicated test program.
           for (const kind of [0, 7, 10, 11, 6, 13, 20, 18]) {
             const liquid = kind === 6 || kind === 13 || kind === 20;
+            if (liquid ? !drawsGlass : !drawsPlain) continue;
             const sample = new Float32Array(INST);
             sample.set([2, 2, 12, 12, 0, liquid ? 6 : kind, 0, 0, 0.1, 0.1, 0.1, 0.8]);
             sample.set([0, 0, W, H], 16);
@@ -1023,6 +1040,20 @@ function buildHtmlPage(programs) {
               const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
               if (ok) drawPassed++;
               drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+              // A flat varying is a triangle's last vertex's in WebGL2, its first one's on ANGLE over a Vulkan without
+              // VK_EXT_provoking_vertex: the same triangles, each turned to end at its first vertex, draw the same pixels.
+              gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+              gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([1, 0, 1, 0, 1, 2, 0, 0, 0, 1, 0, 4, 1, 1, 5, 0, 1, 3]));
+              const first = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
+              gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+              gl.bufferSubData(gl.ARRAY_BUFFER, 0, QUAD);
+              let firstDiff = 0;
+              for (let i = 0; i < first.length; i++) firstDiff = Math.max(firstDiff, Math.abs(first[i] - dynamic[i]));
+              const firstErrors = drainErr();
+              const firstOk = !firstErrors.length && firstDiff === 0;
+              if (firstOk) drawPassed++;
+              drawChecks.push({ name: 'draw:first vertex flat ' + kind + ' @' + scale + 'x', ok: firstOk, maxDiff: firstDiff,
+                rgba: Array.from(first.slice(center, center + 4)), last: rgba, glErrors: firstErrors });
             }
             if (kind === 18 || kind === 6) {
               sample.set([2.25, 2.5, 13.75, 13.5], 16);
@@ -1054,7 +1085,7 @@ function buildHtmlPage(programs) {
       }
 
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
-      if (!compactOnly) {
+      if (drawsMain) {
         const p = linkProg('FS(ONE_KIND=0)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -1106,7 +1137,7 @@ function buildHtmlPage(programs) {
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged
       // liquid (merge radius <= 0, u_n = 0) is drawn by the single liquid's program, as the host's draw loop does;
       // FS(ONE_KIND=6) is the merged group's only (no droplet, no single-shape branch)
-      if (!compactOnly) {
+      if (drawsGlass) {
         const p = linkProg('FS(ONE_KIND=13)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -1171,7 +1202,7 @@ function buildHtmlPage(programs) {
       // 4b. Bit-exact 64x64 patterned-backdrop parity:
       //     FS(ONE_KIND=20) regular single liquid == FS(ONE_KIND=13) across light/transitional/dark-adaptive/overlay/tinted+spot
       //     FS(ONE_KIND=21) clear/droplet single liquid == FS(ONE_KIND=13) across slider-droplet/tab-dispersion/clear-veil
-      {
+      if (drawsGlass) {
         const PW = 64, PH = 64;
         const patData = new Uint8Array(PW * PH * 4);
         for (let y = 0; y < PH; y++) {
@@ -1253,7 +1284,7 @@ function buildHtmlPage(programs) {
           mkLiq((i) => { i.set([0.96, 0.96, 0.98, 0.80], 8); }),
           mkLiq((i) => { i.set([0.10, 0.48, 0.95, 0.55], 8); i[14] = 1.0 + 256.0 * 4096.0 + 256.0; }),
         ];
-        if (!compactOnly) {
+        if (drawsGlass) {
           let dReg = 0;
           for (const inst of regCases) {
             dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=20)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
@@ -1270,7 +1301,7 @@ function buildHtmlPage(programs) {
           mkLiq((i) => { i[7] = -64.16; i.set([1, 1, 1, 0.0], 8); i[12] = 1.0; i[13] = 8.0; i[21] = 9.0; i[22] = 0.16; }),
           mkLiq((i) => { i[7] = 0.0; i.set([1, 1, 1, 0.102], 8); i[12] = 0.70; i[13] = 8.0; i[21] = 6.0; i[22] = 0.0; }),
         ];
-        if (!compactOnly) {
+        if (drawsGlass) {
           let dClr = 0;
           for (const inst of clrCases) {
             dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=21)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
@@ -1308,7 +1339,7 @@ function buildHtmlPage(programs) {
 
       // 5. Atlas pages: an 8-texel two-page array (page 0 red, page 1 blue); a colour glyph (kind 3) whose v is 0 is
       // drawn from page 0, one whose v is 8 (a page down) from page 1
-      if (!compactOnly) {
+      if (drawsMain) {
         const p = linkProg('FS(ONE_KIND=3,ATLAS=8)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -1363,8 +1394,16 @@ function buildHtmlPage(programs) {
     // Real WebGL2 production-shader readback smoke (V1..V9 2D ROI) using FS(ONE_KIND=13), the unmerged liquid's program
     const vectorResults = [];
     let vectorsPassed = 0;
-    const glassItem = programs.find((p) => p.name === 'FS(ONE_KIND=13)');
-    if (glassItem && passed === programs.length) {
+    const pushVec = (name, ok, got, expected) => {
+      if (ok) vectorsPassed++;
+      vectorResults.push({ name, ok, got, expected });
+    };
+    const mkProg = (item) => {
+      const cached = compiledProgs.get(item.name);
+      if (!cached) throw new Error('Missing precompiled WebGL2 program: ' + item.name);
+      return cached;
+    };
+    if (drawsGlass && passed === programs.length) {
       const W = 320, H = 240, SCALE = 2.0;
       canvas.width = W;
       canvas.height = H;
@@ -1577,11 +1616,6 @@ function buildHtmlPage(programs) {
           return Math.floor((r * 2126 + g * 7152 + b * 722) / 10000);
         };
         return { at, rgbaAt, lumaAt, W2, H2 };
-      };
-
-      const pushVec = (name, ok, got, expected) => {
-        if (ok) vectorsPassed++;
-        vectorResults.push({ name, ok, got, expected });
       };
 
       // V8: Slider 2D ROI (Dark + Monotonicity + Light + dropRole=0 magnifier)
@@ -2233,11 +2267,6 @@ function buildHtmlPage(programs) {
       {
         const adItem = programs.find((p) => p.name === 'AD_FS');
         const inkItem = programs.find((p) => p.name === 'FS(ONE_KIND=10)');
-        const mkProg = (item) => {
-          const cached = compiledProgs.get(item.name);
-          if (!cached) throw new Error('Missing precompiled WebGL2 program: ' + item.name);
-          return cached;
-        };
         const adP = mkProg(adItem);
         const inkP = mkProg(inkItem);
         const adT = [gl.createTexture(), gl.createTexture()];
@@ -2687,476 +2716,479 @@ function buildHtmlPage(programs) {
           va4(13, 0.0, 0.0, 0.0, 0.0);
         }
 
-        // V18: Surface layers on WebGL2 via FS(ONE_KIND=-1) (VS_AD):
-        // (1) kind == 16 linear gradient endpoints, midpoint, rounded corner clip, and fractional-edge grow=1.0 AA fringe;
-        // (2) kind == 2 inset shadow (v_c2.x = -1.0) sharp top highlight (zero side leak) and soft inset shadow (zero outer leak).
-        {
-          const monoItem = programs.find((p) => p.name === 'FS(ONE_KIND=-1)');
-          const monoP = mkProg(monoItem);
-          const um = (n) => gl.getUniformLocation(monoP, n);
-          const Ws = 320, Hs = 240, Ss = 2.0;
-          canvas.width = Ws;
-          canvas.height = Hs;
-          gl.viewport(0, 0, Ws, Hs);
-          gl.useProgram(monoP);
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          gl.uniform2f(um('u_vp'), 160.0, 120.0);
-          gl.uniform2f(um('u_origin'), 0.0, 0.0);
-          gl.uniform1f(um('u_scale'), Ss);
-          gl.uniform1f(um('u_top'), Hs);
-          gl.uniform1i(um('u_ad_n'), 0);
-          if (um('u_img')) gl.uniform1i(um('u_img'), 1);
-          if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
-          if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
-          if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
-          if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
-          const resetAttrs = () => {
-            va4(4, 0.0, 0.0, 1e9, 1e9);
-            va4(5, 0.0, 0.0, 0.0, 0.0);
-            va4(6, 0.0, 0.0, 0.0, 0.0);
-            va4(7, 0.0, 0.0, 0.0, 0.0);
-            va4(8, 0.0, 0.0, 0.0, 0.0);
-            va4(9, 0.0, 0.0, 0.0, 0.0);
-            va4(10, 0.0, 0.0, 1e9, 1e9);
-            va4(11, 0.0, 0.0, 0.0, 0.0);
-            va4(12, 0.0, 0.0, 0.0, 0.0);
-            va4(13, 0.0, 0.0, 0.0, 0.0);
-            va4(14, 0.0, 0.0, 0.0, 0.0);
-          };
-          const readPx = () => {
-            const buf = new Uint8Array(Ws * Hs * 4);
-            gl.readPixels(0, 0, Ws, Hs, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-            return (px, py) => {
-              const i = ((Hs - 1 - py) * Ws + px) * 4;
-              return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
-            };
-          };
-
-          // 1a. kind == 16 vertical red->blue gradient at y=20.30 (40.6px): row py=40 (center 40.5px, 0.1px outside top)
-          // requires VS_AD grow=1.0 to rasterize the anti-aliased fringe.
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.30, 80.0, 40.0);
-          va4(1, 0.0, 16.0, 0.0, 0.0);
-          va4(2, 1.0, 0.0, 0.0, 1.0);
-          va4(3, 0.0, 0.0, 1.0, 1.0);
-          va4(5, 0.0, 0.0, 1.0, 0.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atGrad = readPx();
-          const gFringe = atGrad(120, 40)[0];
-          const gTop = atGrad(120, 44);
-          const gMid = atGrad(120, 81);
-          const gBot = atGrad(120, 118);
-
-          // 1b. kind == 16 rounded rect (r=12): outer corner stays black, interior is shaded
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.0, 80.0, 40.0);
-          va4(1, 12.0, 16.0, 0.0, 0.0);
-          va4(2, 1.0, 0.0, 0.0, 1.0);
-          va4(3, 0.0, 0.0, 1.0, 1.0);
-          va4(5, 0.0, 0.0, 1.0, 0.0);
-          va4(9, 12.0, 12.0, 12.0, 12.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atRnd = readPx();
-          const gCornerOut = atRnd(42, 42)[0];
-          const gCornerIn = atRnd(120, 80);
-
-          // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0): top edge lit, side & center 0
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.0, 80.0, 40.0);
-          va4(1, 8.0, 2.0, 0.0, 0.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, -1.0, 0.0, 1.0, 0.0);
-          va4(9, 8.0, 8.0, 8.0, 8.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atSharp = readPx();
-          const inSharpTop = atSharp(120, 40)[0];
-          const inSharpSide = atSharp(40, 80)[0];
-          const inSharpMid = atSharp(120, 80)[0];
-
-          // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0): inside top shaded, outside 0
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.0, 80.0, 40.0);
-          va4(1, 8.0, 2.0, 0.0, 2.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, -1.0, 0.0, 4.0, 0.0);
-          va4(9, 8.0, 8.0, 8.0, 8.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atSoft = readPx();
-          const inSoftTop = atSoft(120, 44)[0];
-          const inSoftOut = atSoft(120, 36)[0];
-
-          // 2c. Specialized single-kind FS(ONE_KIND=2) (VS): must match FS(ONE_KIND=-1) for sharp & soft inset shadow
-          const k2Item = programs.find((p) => p.name === 'FS(ONE_KIND=2)');
-          const k2P = mkProg(k2Item);
-          const uk2 = (n) => gl.getUniformLocation(k2P, n);
-          gl.useProgram(k2P);
-          gl.uniform2f(uk2('u_vp'), 160.0, 120.0);
-          gl.uniform2f(uk2('u_origin'), 0.0, 0.0);
-          gl.uniform1f(uk2('u_scale'), Ss);
-          gl.uniform1f(uk2('u_top'), Hs);
-          if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
-          if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
-          if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
-          if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
-          if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);
-
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.0, 80.0, 40.0);
-          va4(1, 8.0, 2.0, 0.0, 0.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, -1.0, 0.0, 1.0, 0.0);
-          va4(9, 8.0, 8.0, 8.0, 8.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atSharp2 = readPx();
-          const in2SharpTop = atSharp2(120, 40)[0];
-          const in2SharpSide = atSharp2(40, 80)[0];
-          const in2SharpMid = atSharp2(120, 80)[0];
-
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 20.0, 20.0, 80.0, 40.0);
-          va4(1, 8.0, 2.0, 0.0, 2.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, -1.0, 0.0, 4.0, 0.0);
-          va4(9, 8.0, 8.0, 8.0, 8.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          const atSoft2 = readPx();
-          const in2SoftTop = atSoft2(120, 44)[0];
-          const in2SoftOut = atSoft2(120, 36)[0];
-
-          const v18Ok =
-            gFringe >= 85 && gFringe <= 125 &&
-            gTop[0] >= 230 && gTop[2] <= 25 &&
-            gMid[0] >= 115 && gMid[0] <= 140 && gMid[2] >= 115 && gMid[2] <= 140 &&
-            gBot[2] >= 230 && gBot[0] <= 25 &&
-            gCornerOut === 0 &&
-            gCornerIn[0] >= 115 && gCornerIn[0] <= 140 && gCornerIn[2] >= 115 && gCornerIn[2] <= 140 &&
-            inSharpTop >= 230 && inSharpSide <= 2 && inSharpMid === 0 &&
-            inSoftTop >= 100 && inSoftOut === 0 &&
-            in2SharpTop === inSharpTop && in2SharpSide === inSharpSide && in2SharpMid === inSharpMid &&
-            in2SoftTop === inSoftTop && in2SoftOut === inSoftOut;
-          pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset via FS(-1) & FS(2))', v18Ok,
-            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
-            'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
-
-          // V19: Shader-level WebGL2 FBO offscreen layer sampling with flipped-UV (v0=1, dv=-1) + circular clip_out (orc < 0).
-          const layerTex = gl.createTexture();
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, layerTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, Ws, Hs, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          gl.bindTexture(gl.TEXTURE_2D, null); // avoid WebGL2 render-to-texture feedback loop on TEXTURE1
-          const layerFbo = gl.createFramebuffer();
-          gl.bindFramebuffer(gl.FRAMEBUFFER, layerFbo);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layerTex, 0);
-          gl.useProgram(monoP);
-          gl.viewport(0, 0, Ws, Hs);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          // Render previous frame into offscreen layer FBO: red ground + top-left white + bottom-right green.
-          resetAttrs();
-          va4(0, -16.0, -16.0, 192.0, 152.0);
-          va4(1, 0.0, 0.0, 0.0, 0.0);
-          va4(2, 0.92, 0.14, 0.14, 1.0);
-          va4(3, 0.0, 0.0, 0.0, 0.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          va4(0, 8.0, 8.0, 40.0, 40.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-          va4(0, 112.0, 72.0, 40.0, 40.0);
-          va4(2, 0.12, 0.88, 0.24, 1.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-          // Composite back onto default framebuffer: blue new frame + kind==4 layer with flip_layer_uvs + circular clip_out.
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-          gl.viewport(0, 0, Ws, Hs);
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(0, 0.0, 0.0, 160.0, 120.0);
-          va4(1, 0.0, 0.0, 0.0, 0.0);
-          va4(2, 0.08, 0.32, 0.94, 1.0);
-          va4(3, 0.0, 0.0, 0.0, 0.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, layerTex);
-          resetAttrs();
-          va4(0, 0.0, 0.0, 160.0, 120.0);
-          va4(1, 0.0, 4.0, 0.0, 0.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, 0.0, 1.0, 1.0, -1.0); // web/host.js flip_layer_uvs(0, 0, 1, 1) -> (0, 1, 1, -1)
-          va4(10, 50.0, 30.0, 110.0, 90.0);
-          va4(11, -30.0, -30.0, -30.0, -30.0);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-          const atSnap = readPx();
-          const sCenter = atSnap(160, 120);
-          const sTl = atSnap(56, 56);
-          const sBr = atSnap(264, 184);
-          const sBl = atSnap(40, 184);
-          const v19Ok =
-            sCenter[2] > 210 && sCenter[0] < 45 &&
-            sTl[0] > 235 && sTl[1] > 235 && sTl[2] > 235 &&
-            sBr[1] > 200 && sBr[0] < 60 && sBr[2] < 90 &&
-            sBl[0] > 200 && sBl[2] < 60;
-          pushVec('V19 frame snapshot FBO layer (flip_layer_uvs upright orientation + circular clip_out cutout)', v19Ok,
-            [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
-            'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
-
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse,
-          // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
-          const pqTex = gl.createTexture();
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, pqTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 160, 120, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          gl.bindTexture(gl.TEXTURE_2D, null);
-          const pqFbo = gl.createFramebuffer();
-          gl.bindFramebuffer(gl.FRAMEBUFFER, pqFbo);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pqTex, 0);
-          gl.useProgram(monoP);
-          gl.viewport(0, 0, 160, 120);
-          gl.uniform2f(um('u_vp'), 80.0, 60.0);
-          gl.uniform1f(um('u_top'), 120.0);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          resetAttrs();
-          va4(1, 0.0, 0.0, 0.0, 0.0);
-          va4(3, 0.0, 0.0, 0.0, 0.0);
-          va4(0, 0.0, 0.0, 40.0, 30.0); va4(2, 1.0, 0.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          va4(0, 40.0, 0.0, 40.0, 30.0); va4(2, 0.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          va4(0, 0.0, 30.0, 40.0, 30.0); va4(2, 0.0, 0.0, 1.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          va4(0, 40.0, 30.0, 40.0, 30.0); va4(2, 1.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-          gl.viewport(0, 0, Ws, Hs);
-          gl.uniform2f(um('u_vp'), 160.0, 120.0);
-          gl.uniform1f(um('u_top'), Hs);
-          gl.clearColor(0, 0, 0, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, pqTex);
-          resetAttrs();
-          va4(0, 40.0, 10.0, 80.0, 100.0);
-          va4(1, 12.0, 17.0, 80.0, 60.0);
-          va4(2, 1.0, 1.0, 1.0, 1.0);
-          va4(3, 0.0, 1.0, 1.0, -1.0); // flipped-UV matching web/host.js flipLayerUVs
-          va4(8, 40.0, 10.0, 120.0, 30.0);
-          va4(9, 40.0, 110.0, 120.0, 90.0);
-          va4(13, 0.75, 1.25, 0.75, 1.25);
-          gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-          const atPq = readPx();
-          const pqTl82 = atPq(164, 90);
-          const pqBl82 = atPq(164, 150);
-          const pqTr98 = atPq(196, 90);
-          const pqBr98 = atPq(196, 150);
-          const pqCorner = atPq(82, 24);
-          const pqForeL = atPq(90, 44);
-          const pqForeR = atPq(230, 44);
-          const v20Ok =
-            pqTl82[0] > 220 && pqTl82[1] < 30 && pqTl82[2] < 30 &&
-            pqBl82[2] > 220 && pqBl82[0] < 30 && pqBl82[1] < 30 &&
-            pqTr98[1] > 220 && pqTr98[0] < 30 && pqTr98[2] < 30 &&
-            pqBr98[0] > 220 && pqBr98[1] > 220 && pqBr98[2] < 30 &&
-            pqCorner[0] === 0 && pqCorner[1] === 0 && pqCorner[2] === 0 &&
-            pqForeL[0] > 220 && pqForeR[0] === 0 && pqForeR[1] === 0 && pqForeR[2] === 0;
-          pushVec('V20 kind 17 3D perspective quad (true projective midpoint x=82pt, flipped-UV upright, r=12 corner AA)', v20Ok,
-            [pqTl82[0], pqBl82[2], pqTr98[1], pqBr98[0], pqCorner[0], pqForeL[0], pqForeR[0]],
-            'tl82R>220, bl82B>220, tr98G>220, br98R>220, corner==0, foreL>220/foreR==0');
-
-          // Custom fragment shader + RGBA16F ping-pong + u_flip top-left UV + kind==4 display
-          const csInitSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_INIT');
-          const csStepSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_STEP');
-          let csOk = false;
-          let csGot = [];
-          if (csInitSpec && csStepSpec) {
-            const pInit = mkProg(csInitSpec);
-            const pStep = mkProg(csStepSpec);
-            const f16Ext = !!gl.getExtension('EXT_color_buffer_float');
-            const makeTarget = (wantF16) => {
-              const t = gl.createTexture();
-              gl.bindTexture(gl.TEXTURE_2D, t);
-              gl.texStorage2D(gl.TEXTURE_2D, 1, wantF16 ? gl.RGBA16F : gl.RGBA8, 160, 120);
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-              const fb = gl.createFramebuffer();
-              gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-              gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-              const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-              return { t, fb, complete };
-            };
-            let tA = makeTarget(f16Ext);
-            let isF16 = f16Ext && tA.complete;
-            if (!tA.complete) {
-              gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
-              tA = makeTarget(false);
-              isF16 = false;
-            }
-            const tB = makeTarget(false);
-            const cVao = gl.createVertexArray();
-            // Pass 1: init into tA (RGBA16F)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, tA.fb);
-            gl.viewport(0, 0, 160, 120);
-            gl.disable(gl.BLEND);
-            gl.useProgram(pInit);
-            gl.uniform2f(gl.getUniformLocation(pInit, 'invar_res'), 160, 120);
-            gl.bindVertexArray(cVao);
-            gl.drawArrays(gl.TRIANGLES, 0, 3);
-            // Pass 2: step reading tA (u_flip.x = 1.0) + u_data[0].x = 0.25 into tB (RGBA8)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, tB.fb);
-            gl.viewport(0, 0, 160, 120);
-            gl.useProgram(pStep);
-            gl.uniform2f(gl.getUniformLocation(pStep, 'invar_res'), 160, 120);
-            const uData = new Float32Array(64); uData[0] = 0.25;
-            gl.uniform4fv(gl.getUniformLocation(pStep, 'u_data'), uData);
-            gl.uniform4fv(gl.getUniformLocation(pStep, 'u_flip'), new Float32Array([1.0, 0.0, 0.0, 0.0]));
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, tA.t);
-            gl.uniform1i(gl.getUniformLocation(pStep, 'u_tex0'), 0);
-            gl.drawArrays(gl.TRIANGLES, 0, 3);
-            // Composite tB via kind == 4 with flipped UVs onto screen (160x120 at 2x)
-            gl.bindVertexArray(null);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.viewport(0, 0, Ws, Hs);
-            gl.clearColor(0, 0, 0, 1);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.enable(gl.BLEND);
-            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            gl.useProgram(monoP);
-            gl.uniform2f(um('u_vp'), 150.0, 100.0);
-            gl.uniform1f(um('u_scale'), 2.0);
-            gl.uniform1f(um('u_top'), Hs);
-            gl.activeTexture(gl.TEXTURE1);
-            gl.bindTexture(gl.TEXTURE_2D, tB.t);
-            gl.uniform1i(um('u_img'), 1);
-            gl.uniform1i(um('u_img_mips'), 1);
-            resetAttrs();
-            va4(0, 0.0, 0.0, 80.0, 60.0);
-            va4(1, 0.0, 4.0, 0.0, 0.0);
-            va4(2, 1.0, 1.0, 1.0, 1.0);
-            va4(3, 0.0, 1.0, 1.0, -1.0);
-            gl.drawArrays(gl.TRIANGLES, 0, 6);
-            const atCs = readPx();
-            const cTl = atCs(16, 12);
-            const cTr = atCs(144, 12);
-            const cBl = atCs(16, 108);
-            const rLo = isF16 ? 120 : 245, rHi = isF16 ? 136 : 255;
-            csOk =
-              cTl[0] >= rLo && cTl[0] <= rHi && cTl[1] >= 120 && cTl[1] <= 136 && cTl[2] <= 40 &&
-              cTr[0] >= rLo && cTr[0] <= rHi && cTr[1] >= 120 && cTr[1] <= 136 && cTr[2] >= 215 &&
-              cBl[0] >= rLo && cBl[0] <= rHi && cBl[1] >= 215 && cBl[2] <= 40;
-            csGot = [isF16 ? 1 : 0, cTl[0], cTl[1], cTl[2], cTr[2], cBl[1]];
-            gl.deleteVertexArray(cVao);
-            gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
-            gl.deleteFramebuffer(tB.fb); gl.deleteTexture(tB.t);
-          }
-          pushVec('V21 custom fragment shader + RGBA16F ping-pong + u_flip top-left UV parity', csOk, csGot,
-            'f16=1, tl=(128,128,<40), trB>=215, blG>=215');
-
-          // V22: 2-pass border_over / edge_after Porter-Duff inverse compensation parity vs single-pass
-          // (opaque, semi-transparent bg + opaque/translucent border, rounded parent clip cover<1, plus leaf transparent AA)
-          let maxDiff1x = 0, maxDiff2x = 0, leafMid1x = 0;
-          const bCards = [
-            [242 / 255, 1.0, 242 / 255, 1.0, false],
-            [242 / 255, 1.0, 40 / 255, 1.0, false],
-            [242 / 255, 0.5, 40 / 255, 1.0, false],
-            [242 / 255, 0.3, 123 / 255, 0.51, false],
-            [242 / 255, 0.5, 40 / 255, 1.0, true],
-          ];
-          for (const sc of [1.0, 2.0]) {
-            const rw = Math.round(160 * sc), rh = Math.round(120 * sc);
-            canvas.width = rw;
-            canvas.height = rh;
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.viewport(0, 0, rw, rh);
-            gl.useProgram(monoP);
-            gl.uniform2f(um('u_vp'), 160.0, 120.0);
-            gl.uniform1f(um('u_scale'), sc);
-            gl.uniform1f(um('u_top'), rh);
-            gl.clearColor(25 / 255, 25 / 255, 25 / 255, 1.0);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.enable(gl.BLEND);
-            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            const drawBox = (x, y, w, h, r, bg, aBg, bc, aBc, rclip) => {
-              resetAttrs();
-              va4(0, x, y, w, h);
-              va4(1, r, 0.0, 1.0, 0.0);
-              va4(2, bg, bg, bg, aBg);
-              va4(3, bc, bc, bc, aBc);
-              va4(9, r, r, r, r);
-              if (rclip) {
-                va4(4, x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
-                va4(6, r + 1.0, r + 1.0, r + 1.0, r + 1.0);
-              }
-              gl.drawArrays(gl.TRIANGLES, 0, 6);
-            };
-            for (let i = 0; i < bCards.length; i++) {
-              const x = 4.0 + i * 30.0;
-              const [bg, bga, oc, oca, rc] = bCards[i];
-              drawBox(x, 6.0, 26.0, 28.0, 7.0, bg, bga, 0.0, -oca, rc);
-              drawBox(x, 6.0, 26.0, 28.0, 7.0, 0.0, 0.0, oc, oca, rc);
-              drawBox(x, 42.0, 26.0, 28.0, 7.0, bg, bga, oc, oca, rc);
-            }
-            // Leaf transparent border (bw=1, c2.a=0, no Pass 2)
-            drawBox(10.5, 80.0, 30.0, 30.0, 8.0, 242 / 255, 1.0, 0.0, 0.0, false);
-            const buf = new Uint8Array(rw * rh * 4);
-            gl.readPixels(0, 0, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-            let md = 0;
-            const yTop = Math.round(4 * sc), yBot = Math.round(40 * sc), bh = Math.round(32 * sc);
-            for (let dy = 0; dy < bh; dy++) {
-              const rTop = rh - 1 - (yTop + dy);
-              const rBot = rh - 1 - (yBot + dy);
-              for (let x = 0; x < rw; x++) {
-                const d = Math.abs(buf[(rTop * rw + x) * 4] - buf[(rBot * rw + x) * 4]);
-                if (d > md) md = d;
-              }
-            }
-            if (sc === 1.0) {
-              maxDiff1x = md;
-              leafMid1x = buf[((rh - 1 - 95) * rw + 11) * 4];
-            } else {
-              maxDiff2x = md;
-            }
-          }
-          canvas.width = Ws;
-          canvas.height = Hs;
-          pushVec('V22 2-pass border_over Porter-Duff inverse compensation parity (opaque, semi-bg, rclip, leaf AA)',
-            maxDiff1x <= 1 && maxDiff2x <= 1 && leafMid1x >= 120 && leafMid1x <= 148,
-            [maxDiff1x, maxDiff2x, leafMid1x],
-            'maxDiff1x<=1, maxDiff2x<=1, leafMid1x in [120,148]');
-          gl.deleteFramebuffer(pqFbo);
-          gl.deleteTexture(pqTex);
-          gl.deleteFramebuffer(layerFbo);
-          gl.deleteTexture(layerTex);
-        }
       }
 
       gl.deleteTexture(bdTex);
       gl.deleteProgram(bgProg);
       gl.deleteShader(bgVs);
       gl.deleteShader(bgFs);
+    }
+
+    if (drawsMain && passed === programs.length) {
+      // V18: Surface layers on WebGL2 via FS(ONE_KIND=-1) (VS_AD):
+      // (1) kind == 16 linear gradient endpoints, midpoint, rounded corner clip, and fractional-edge grow=1.0 AA fringe;
+      // (2) kind == 2 inset shadow (v_c2.x = -1.0) sharp top highlight (zero side leak) and soft inset shadow (zero outer leak).
+      {
+        const monoItem = programs.find((p) => p.name === 'FS(ONE_KIND=-1)');
+        const monoP = mkProg(monoItem);
+        const um = (n) => gl.getUniformLocation(monoP, n);
+        const Ws = 320, Hs = 240, Ss = 2.0;
+        canvas.width = Ws;
+        canvas.height = Hs;
+        gl.viewport(0, 0, Ws, Hs);
+        gl.useProgram(monoP);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform2f(um('u_vp'), 160.0, 120.0);
+        gl.uniform2f(um('u_origin'), 0.0, 0.0);
+        gl.uniform1f(um('u_scale'), Ss);
+        gl.uniform1f(um('u_top'), Hs);
+        gl.uniform1i(um('u_ad_n'), 0);
+        if (um('u_img')) gl.uniform1i(um('u_img'), 1);
+        if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
+        if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
+        if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
+        if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
+        const resetAttrs = () => {
+          va4(4, 0.0, 0.0, 1e9, 1e9);
+          va4(5, 0.0, 0.0, 0.0, 0.0);
+          va4(6, 0.0, 0.0, 0.0, 0.0);
+          va4(7, 0.0, 0.0, 0.0, 0.0);
+          va4(8, 0.0, 0.0, 0.0, 0.0);
+          va4(9, 0.0, 0.0, 0.0, 0.0);
+          va4(10, 0.0, 0.0, 1e9, 1e9);
+          va4(11, 0.0, 0.0, 0.0, 0.0);
+          va4(12, 0.0, 0.0, 0.0, 0.0);
+          va4(13, 0.0, 0.0, 0.0, 0.0);
+          va4(14, 0.0, 0.0, 0.0, 0.0);
+        };
+        const readPx = () => {
+          const buf = new Uint8Array(Ws * Hs * 4);
+          gl.readPixels(0, 0, Ws, Hs, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return (px, py) => {
+            const i = ((Hs - 1 - py) * Ws + px) * 4;
+            return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
+          };
+        };
+
+        // 1a. kind == 16 vertical red->blue gradient at y=20.30 (40.6px): row py=40 (center 40.5px, 0.1px outside top)
+        // requires VS_AD grow=1.0 to rasterize the anti-aliased fringe.
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.30, 80.0, 40.0);
+        va4(1, 0.0, 16.0, 0.0, 0.0);
+        va4(2, 1.0, 0.0, 0.0, 1.0);
+        va4(3, 0.0, 0.0, 1.0, 1.0);
+        va4(5, 0.0, 0.0, 1.0, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atGrad = readPx();
+        const gFringe = atGrad(120, 40)[0];
+        const gTop = atGrad(120, 44);
+        const gMid = atGrad(120, 81);
+        const gBot = atGrad(120, 118);
+
+        // 1b. kind == 16 rounded rect (r=12): outer corner stays black, interior is shaded
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.0, 80.0, 40.0);
+        va4(1, 12.0, 16.0, 0.0, 0.0);
+        va4(2, 1.0, 0.0, 0.0, 1.0);
+        va4(3, 0.0, 0.0, 1.0, 1.0);
+        va4(5, 0.0, 0.0, 1.0, 0.0);
+        va4(9, 12.0, 12.0, 12.0, 12.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atRnd = readPx();
+        const gCornerOut = atRnd(42, 42)[0];
+        const gCornerIn = atRnd(120, 80);
+
+        // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0): top edge lit, side & center 0
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.0, 80.0, 40.0);
+        va4(1, 8.0, 2.0, 0.0, 0.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, -1.0, 0.0, 1.0, 0.0);
+        va4(9, 8.0, 8.0, 8.0, 8.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atSharp = readPx();
+        const inSharpTop = atSharp(120, 40)[0];
+        const inSharpSide = atSharp(40, 80)[0];
+        const inSharpMid = atSharp(120, 80)[0];
+
+        // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0): inside top shaded, outside 0
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.0, 80.0, 40.0);
+        va4(1, 8.0, 2.0, 0.0, 2.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, -1.0, 0.0, 4.0, 0.0);
+        va4(9, 8.0, 8.0, 8.0, 8.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atSoft = readPx();
+        const inSoftTop = atSoft(120, 44)[0];
+        const inSoftOut = atSoft(120, 36)[0];
+
+        // 2c. Specialized single-kind FS(ONE_KIND=2) (VS): must match FS(ONE_KIND=-1) for sharp & soft inset shadow
+        const k2Item = programs.find((p) => p.name === 'FS(ONE_KIND=2)');
+        const k2P = mkProg(k2Item);
+        const uk2 = (n) => gl.getUniformLocation(k2P, n);
+        gl.useProgram(k2P);
+        gl.uniform2f(uk2('u_vp'), 160.0, 120.0);
+        gl.uniform2f(uk2('u_origin'), 0.0, 0.0);
+        gl.uniform1f(uk2('u_scale'), Ss);
+        gl.uniform1f(uk2('u_top'), Hs);
+        if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
+        if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
+        if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
+        if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
+        if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);
+
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.0, 80.0, 40.0);
+        va4(1, 8.0, 2.0, 0.0, 0.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, -1.0, 0.0, 1.0, 0.0);
+        va4(9, 8.0, 8.0, 8.0, 8.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atSharp2 = readPx();
+        const in2SharpTop = atSharp2(120, 40)[0];
+        const in2SharpSide = atSharp2(40, 80)[0];
+        const in2SharpMid = atSharp2(120, 80)[0];
+
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 20.0, 20.0, 80.0, 40.0);
+        va4(1, 8.0, 2.0, 0.0, 2.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, -1.0, 0.0, 4.0, 0.0);
+        va4(9, 8.0, 8.0, 8.0, 8.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const atSoft2 = readPx();
+        const in2SoftTop = atSoft2(120, 44)[0];
+        const in2SoftOut = atSoft2(120, 36)[0];
+
+        const v18Ok =
+          gFringe >= 85 && gFringe <= 125 &&
+          gTop[0] >= 230 && gTop[2] <= 25 &&
+          gMid[0] >= 115 && gMid[0] <= 140 && gMid[2] >= 115 && gMid[2] <= 140 &&
+          gBot[2] >= 230 && gBot[0] <= 25 &&
+          gCornerOut === 0 &&
+          gCornerIn[0] >= 115 && gCornerIn[0] <= 140 && gCornerIn[2] >= 115 && gCornerIn[2] <= 140 &&
+          inSharpTop >= 230 && inSharpSide <= 2 && inSharpMid === 0 &&
+          inSoftTop >= 100 && inSoftOut === 0 &&
+          in2SharpTop === inSharpTop && in2SharpSide === inSharpSide && in2SharpMid === inSharpMid &&
+          in2SoftTop === inSoftTop && in2SoftOut === inSoftOut;
+        pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset via FS(-1) & FS(2))', v18Ok,
+          [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
+          'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
+
+        // V19: Shader-level WebGL2 FBO offscreen layer sampling with flipped-UV (v0=1, dv=-1) + circular clip_out (orc < 0).
+        const layerTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, layerTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, Ws, Hs, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null); // avoid WebGL2 render-to-texture feedback loop on TEXTURE1
+        const layerFbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layerFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layerTex, 0);
+        gl.useProgram(monoP);
+        gl.viewport(0, 0, Ws, Hs);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        // Render previous frame into offscreen layer FBO: red ground + top-left white + bottom-right green.
+        resetAttrs();
+        va4(0, -16.0, -16.0, 192.0, 152.0);
+        va4(1, 0.0, 0.0, 0.0, 0.0);
+        va4(2, 0.92, 0.14, 0.14, 1.0);
+        va4(3, 0.0, 0.0, 0.0, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        va4(0, 8.0, 8.0, 40.0, 40.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        va4(0, 112.0, 72.0, 40.0, 40.0);
+        va4(2, 0.12, 0.88, 0.24, 1.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        // Composite back onto default framebuffer: blue new frame + kind==4 layer with flip_layer_uvs + circular clip_out.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, Ws, Hs);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(0, 0.0, 0.0, 160.0, 120.0);
+        va4(1, 0.0, 0.0, 0.0, 0.0);
+        va4(2, 0.08, 0.32, 0.94, 1.0);
+        va4(3, 0.0, 0.0, 0.0, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, layerTex);
+        resetAttrs();
+        va4(0, 0.0, 0.0, 160.0, 120.0);
+        va4(1, 0.0, 4.0, 0.0, 0.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, 0.0, 1.0, 1.0, -1.0); // web/host.js flip_layer_uvs(0, 0, 1, 1) -> (0, 1, 1, -1)
+        va4(10, 50.0, 30.0, 110.0, 90.0);
+        va4(11, -30.0, -30.0, -30.0, -30.0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        const atSnap = readPx();
+        const sCenter = atSnap(160, 120);
+        const sTl = atSnap(56, 56);
+        const sBr = atSnap(264, 184);
+        const sBl = atSnap(40, 184);
+        const v19Ok =
+          sCenter[2] > 210 && sCenter[0] < 45 &&
+          sTl[0] > 235 && sTl[1] > 235 && sTl[2] > 235 &&
+          sBr[1] > 200 && sBr[0] < 60 && sBr[2] < 90 &&
+          sBl[0] > 200 && sBl[2] < 60;
+        pushVec('V19 frame snapshot FBO layer (flip_layer_uvs upright orientation + circular clip_out cutout)', v19Ok,
+          [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
+          'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
+
+        // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse,
+        // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
+        const pqTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, pqTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 160, 120, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        const pqFbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pqFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pqTex, 0);
+        gl.useProgram(monoP);
+        gl.viewport(0, 0, 160, 120);
+        gl.uniform2f(um('u_vp'), 80.0, 60.0);
+        gl.uniform1f(um('u_top'), 120.0);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        resetAttrs();
+        va4(1, 0.0, 0.0, 0.0, 0.0);
+        va4(3, 0.0, 0.0, 0.0, 0.0);
+        va4(0, 0.0, 0.0, 40.0, 30.0); va4(2, 1.0, 0.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+        va4(0, 40.0, 0.0, 40.0, 30.0); va4(2, 0.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+        va4(0, 0.0, 30.0, 40.0, 30.0); va4(2, 0.0, 0.0, 1.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+        va4(0, 40.0, 30.0, 40.0, 30.0); va4(2, 1.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, Ws, Hs);
+        gl.uniform2f(um('u_vp'), 160.0, 120.0);
+        gl.uniform1f(um('u_top'), Hs);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, pqTex);
+        resetAttrs();
+        va4(0, 40.0, 10.0, 80.0, 100.0);
+        va4(1, 12.0, 17.0, 80.0, 60.0);
+        va4(2, 1.0, 1.0, 1.0, 1.0);
+        va4(3, 0.0, 1.0, 1.0, -1.0); // flipped-UV matching web/host.js flipLayerUVs
+        va4(8, 40.0, 10.0, 120.0, 30.0);
+        va4(9, 40.0, 110.0, 120.0, 90.0);
+        va4(13, 0.75, 1.25, 0.75, 1.25);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        const atPq = readPx();
+        const pqTl82 = atPq(164, 90);
+        const pqBl82 = atPq(164, 150);
+        const pqTr98 = atPq(196, 90);
+        const pqBr98 = atPq(196, 150);
+        const pqCorner = atPq(82, 24);
+        const pqForeL = atPq(90, 44);
+        const pqForeR = atPq(230, 44);
+        const v20Ok =
+          pqTl82[0] > 220 && pqTl82[1] < 30 && pqTl82[2] < 30 &&
+          pqBl82[2] > 220 && pqBl82[0] < 30 && pqBl82[1] < 30 &&
+          pqTr98[1] > 220 && pqTr98[0] < 30 && pqTr98[2] < 30 &&
+          pqBr98[0] > 220 && pqBr98[1] > 220 && pqBr98[2] < 30 &&
+          pqCorner[0] === 0 && pqCorner[1] === 0 && pqCorner[2] === 0 &&
+          pqForeL[0] > 220 && pqForeR[0] === 0 && pqForeR[1] === 0 && pqForeR[2] === 0;
+        pushVec('V20 kind 17 3D perspective quad (true projective midpoint x=82pt, flipped-UV upright, r=12 corner AA)', v20Ok,
+          [pqTl82[0], pqBl82[2], pqTr98[1], pqBr98[0], pqCorner[0], pqForeL[0], pqForeR[0]],
+          'tl82R>220, bl82B>220, tr98G>220, br98R>220, corner==0, foreL>220/foreR==0');
+
+        // Custom fragment shader + RGBA16F ping-pong + u_flip top-left UV + kind==4 display
+        const csInitSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_INIT');
+        const csStepSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_STEP');
+        let csOk = false;
+        let csGot = [];
+        if (csInitSpec && csStepSpec) {
+          const pInit = mkProg(csInitSpec);
+          const pStep = mkProg(csStepSpec);
+          const f16Ext = !!gl.getExtension('EXT_color_buffer_float');
+          const makeTarget = (wantF16) => {
+            const t = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, wantF16 ? gl.RGBA16F : gl.RGBA8, 160, 120);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            const fb = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+            const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+            return { t, fb, complete };
+          };
+          let tA = makeTarget(f16Ext);
+          let isF16 = f16Ext && tA.complete;
+          if (!tA.complete) {
+            gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
+            tA = makeTarget(false);
+            isF16 = false;
+          }
+          const tB = makeTarget(false);
+          const cVao = gl.createVertexArray();
+          // Pass 1: init into tA (RGBA16F)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, tA.fb);
+          gl.viewport(0, 0, 160, 120);
+          gl.disable(gl.BLEND);
+          gl.useProgram(pInit);
+          gl.uniform2f(gl.getUniformLocation(pInit, 'invar_res'), 160, 120);
+          gl.bindVertexArray(cVao);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // Pass 2: step reading tA (u_flip.x = 1.0) + u_data[0].x = 0.25 into tB (RGBA8)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, tB.fb);
+          gl.viewport(0, 0, 160, 120);
+          gl.useProgram(pStep);
+          gl.uniform2f(gl.getUniformLocation(pStep, 'invar_res'), 160, 120);
+          const uData = new Float32Array(64); uData[0] = 0.25;
+          gl.uniform4fv(gl.getUniformLocation(pStep, 'u_data'), uData);
+          gl.uniform4fv(gl.getUniformLocation(pStep, 'u_flip'), new Float32Array([1.0, 0.0, 0.0, 0.0]));
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tA.t);
+          gl.uniform1i(gl.getUniformLocation(pStep, 'u_tex0'), 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          // Composite tB via kind == 4 with flipped UVs onto screen (160x120 at 2x)
+          gl.bindVertexArray(null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, Ws, Hs);
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.useProgram(monoP);
+          gl.uniform2f(um('u_vp'), 150.0, 100.0);
+          gl.uniform1f(um('u_scale'), 2.0);
+          gl.uniform1f(um('u_top'), Hs);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, tB.t);
+          gl.uniform1i(um('u_img'), 1);
+          gl.uniform1i(um('u_img_mips'), 1);
+          resetAttrs();
+          va4(0, 0.0, 0.0, 80.0, 60.0);
+          va4(1, 0.0, 4.0, 0.0, 0.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, 0.0, 1.0, 1.0, -1.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atCs = readPx();
+          const cTl = atCs(16, 12);
+          const cTr = atCs(144, 12);
+          const cBl = atCs(16, 108);
+          const rLo = isF16 ? 120 : 245, rHi = isF16 ? 136 : 255;
+          csOk =
+            cTl[0] >= rLo && cTl[0] <= rHi && cTl[1] >= 120 && cTl[1] <= 136 && cTl[2] <= 40 &&
+            cTr[0] >= rLo && cTr[0] <= rHi && cTr[1] >= 120 && cTr[1] <= 136 && cTr[2] >= 215 &&
+            cBl[0] >= rLo && cBl[0] <= rHi && cBl[1] >= 215 && cBl[2] <= 40;
+          csGot = [isF16 ? 1 : 0, cTl[0], cTl[1], cTl[2], cTr[2], cBl[1]];
+          gl.deleteVertexArray(cVao);
+          gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
+          gl.deleteFramebuffer(tB.fb); gl.deleteTexture(tB.t);
+        }
+        pushVec('V21 custom fragment shader + RGBA16F ping-pong + u_flip top-left UV parity', csOk, csGot,
+          'f16=1, tl=(128,128,<40), trB>=215, blG>=215');
+
+        // V22: 2-pass border_over / edge_after Porter-Duff inverse compensation parity vs single-pass
+        // (opaque, semi-transparent bg + opaque/translucent border, rounded parent clip cover<1, plus leaf transparent AA)
+        let maxDiff1x = 0, maxDiff2x = 0, leafMid1x = 0;
+        const bCards = [
+          [242 / 255, 1.0, 242 / 255, 1.0, false],
+          [242 / 255, 1.0, 40 / 255, 1.0, false],
+          [242 / 255, 0.5, 40 / 255, 1.0, false],
+          [242 / 255, 0.3, 123 / 255, 0.51, false],
+          [242 / 255, 0.5, 40 / 255, 1.0, true],
+        ];
+        for (const sc of [1.0, 2.0]) {
+          const rw = Math.round(160 * sc), rh = Math.round(120 * sc);
+          canvas.width = rw;
+          canvas.height = rh;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, rw, rh);
+          gl.useProgram(monoP);
+          gl.uniform2f(um('u_vp'), 160.0, 120.0);
+          gl.uniform1f(um('u_scale'), sc);
+          gl.uniform1f(um('u_top'), rh);
+          gl.clearColor(25 / 255, 25 / 255, 25 / 255, 1.0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          const drawBox = (x, y, w, h, r, bg, aBg, bc, aBc, rclip) => {
+            resetAttrs();
+            va4(0, x, y, w, h);
+            va4(1, r, 0.0, 1.0, 0.0);
+            va4(2, bg, bg, bg, aBg);
+            va4(3, bc, bc, bc, aBc);
+            va4(9, r, r, r, r);
+            if (rclip) {
+              va4(4, x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
+              va4(6, r + 1.0, r + 1.0, r + 1.0, r + 1.0);
+            }
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+          };
+          for (let i = 0; i < bCards.length; i++) {
+            const x = 4.0 + i * 30.0;
+            const [bg, bga, oc, oca, rc] = bCards[i];
+            drawBox(x, 6.0, 26.0, 28.0, 7.0, bg, bga, 0.0, -oca, rc);
+            drawBox(x, 6.0, 26.0, 28.0, 7.0, 0.0, 0.0, oc, oca, rc);
+            drawBox(x, 42.0, 26.0, 28.0, 7.0, bg, bga, oc, oca, rc);
+          }
+          // Leaf transparent border (bw=1, c2.a=0, no Pass 2)
+          drawBox(10.5, 80.0, 30.0, 30.0, 8.0, 242 / 255, 1.0, 0.0, 0.0, false);
+          const buf = new Uint8Array(rw * rh * 4);
+          gl.readPixels(0, 0, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          let md = 0;
+          const yTop = Math.round(4 * sc), yBot = Math.round(40 * sc), bh = Math.round(32 * sc);
+          for (let dy = 0; dy < bh; dy++) {
+            const rTop = rh - 1 - (yTop + dy);
+            const rBot = rh - 1 - (yBot + dy);
+            for (let x = 0; x < rw; x++) {
+              const d = Math.abs(buf[(rTop * rw + x) * 4] - buf[(rBot * rw + x) * 4]);
+              if (d > md) md = d;
+            }
+          }
+          if (sc === 1.0) {
+            maxDiff1x = md;
+            leafMid1x = buf[((rh - 1 - 95) * rw + 11) * 4];
+          } else {
+            maxDiff2x = md;
+          }
+        }
+        canvas.width = Ws;
+        canvas.height = Hs;
+        pushVec('V22 2-pass border_over Porter-Duff inverse compensation parity (opaque, semi-bg, rclip, leaf AA)',
+          maxDiff1x <= 1 && maxDiff2x <= 1 && leafMid1x >= 120 && leafMid1x <= 148,
+          [maxDiff1x, maxDiff2x, leafMid1x],
+          'maxDiff1x<=1, maxDiff2x<=1, leafMid1x in [120,148]');
+        gl.deleteFramebuffer(pqFbo);
+        gl.deleteTexture(pqTex);
+        gl.deleteFramebuffer(layerFbo);
+        gl.deleteTexture(layerTex);
+      }
     }
     for (const p of compiledProgs.values()) {
       gl.deleteProgram(p);
@@ -3168,18 +3200,42 @@ function buildHtmlPage(programs) {
       return;
     }
     const other = await compactResult;
-    const total = programs.length + (parallel ? compactCount : 0);
-    if (other) {
-      results.splice(firstCompact, 0, ...other.results);
-      attribChecks.splice(firstCompact, 0, ...other.attribChecks);
-      passed += other.passed;
-      attribPassed += other.attribPassed;
-    }
     pending.forEach((compare, i) => compare(other && other.pixels[i]));
+    if (part === 'liquid') {
+      const own = item => item.name !== 'FS(ONE_KIND=10)' && item.name !== 'attrib budget: FS(ONE_KIND=10)';
+      const owned = { results: results.filter(own), attribChecks: attribChecks.filter(own) };
+      await post({ ...owned, passed: owned.results.filter(r => r.ok).length, attribPassed: owned.attribChecks.filter(c => c.ok).length,
+        drawn: passed === programs.length, drawChecks, drawPassed, vectors: vectorResults, vectorsPassed });
+      return;
+    }
+    const liquid = await liquidResult;
+    for (const from of [other, liquid]) {
+      if (!from) continue;
+      results.push(...from.results);
+      attribChecks.push(...from.attribChecks);
+      passed += from.passed;
+      attribPassed += from.attribPassed;
+    }
+    // (in the order the programs were listed, the varying budgets last, whichever part each was compiled in)
+    const at = name => order.get(name.replace('attrib budget: ', '')) ?? order.size;
+    results.sort((a, b) => at(a.name) - at(b.name));
+    attribChecks.sort((a, b) => at(a.name) - at(b.name));
+    if (liquid) {
+      drawChecks.push(...liquid.drawChecks);
+      drawPassed += liquid.drawPassed;
+      vectorResults.unshift(...liquid.vectors);
+      vectorsPassed += liquid.vectorsPassed;
+    }
     const { hostChecks, hostPassed } = await (hostResult || checkHost());
 
+    // The checks are spread over four pages (or drawn in one): each kind counted, so none is left out unseen. A check added
+    // or taken out changes its number here.
+    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 25;
+    const short = [['draw', drawChecks.length, DRAW_CHECKS], ['vector', vectorResults.length, VECTORS], ['host', hostChecks.length, HOST_CHECKS]]
+      .filter(([, ran, all]) => ran !== all).map(([what, ran, all]) => ran + ' of ' + all + ' ' + what + ' checks');
     report = {
-      ok: passed === total && (!other || other.pixels.length === pending.length) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 25,
+      ok: passed === total && (!other || other.pixels.length === pending.length) && (!liquid || liquid.drawn) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length === DRAW_CHECKS && vectorsPassed === vectorResults.length && vectorResults.length === VECTORS && hostPassed === hostChecks.length && hostChecks.length === HOST_CHECKS,
+      error: short.length ? 'Not every check ran: ' + short.join(', ') : undefined,
       passed,
       total,
       attribPassed,
@@ -4332,12 +4388,13 @@ async function runCheck() {
       res.end(html);
       return;
     }
-    if (req.method === 'GET' && (reqPath === '/compact-check' || reqPath === '/host-check')) {
+    const delegated = req.method === 'GET' && /^\/(compact|liquid|host)-check$/.exec(reqPath);
+    if (delegated) {
       if (closing) {
         res.writeHead(503).end();
         return;
       }
-      const key = reqPath === '/compact-check' ? 'compact' : 'host';
+      const key = delegated[1];
       if (!tasks.has(key)) tasks.set(key, runPart(key));
       tasks.get(key).then(report => res.end(JSON.stringify(report)), err => {
         active.get('main')?.reject(new Error(key + ': ' + err.message));
@@ -4440,7 +4497,9 @@ async function runCheckOnce({ chromeBin, port, active, liveChildren, part, attem
     '--use-gl=angle',
     ...(process.platform === 'darwin' && process.env.INVAR_SWIFTSHADER !== '1'
       ? ['--use-angle=metal']
-      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+      // (SwiftShader compiles on the CPU: each program once, for the first draw with it, not every one, drawn or not, as
+      // it is linked, and again for that draw)
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-angle-features=warmUpPipelineCacheAtLink,supportsGraphicsPipelineLibrary']),
     // Containers often have a tiny /dev/shm, and background networking can stall startup before the page request.
     ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
     '--enable-webgl',
@@ -4517,7 +4576,8 @@ runCheck()
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
-        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}` : d.corner
+        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}`
+          : d.last ? ` maxDiff=${d.maxDiff} first=${JSON.stringify(d.rgba)} last=${JSON.stringify(d.last)}` : d.corner
           ? ` center=${JSON.stringify(d.center)} corner=${JSON.stringify(d.corner)}`
           : d.redCenter
             ? ` blue=${JSON.stringify(d.center)} red=${JSON.stringify(d.redCenter)}`

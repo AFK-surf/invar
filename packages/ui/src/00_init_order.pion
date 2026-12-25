@@ -545,6 +545,12 @@ pub let mod_alt : Int = 4
 
 pub let mod_cmd : Int = 8
 
+// MB_KEY_OFFERED (mac_app.m)
+let key_offered : Int = 65536
+
+// MB_KEY_LEFT (mac_app.m, win.h)
+let key_left_over : Int = 131072
+
 let modifiers_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 let no_spot : SelSpot = SelSpot::{ base: .NoSel, off: 0, at: [], row_depth: -1 }
@@ -588,6 +594,10 @@ let desk : Desk = Desk::{
 
 // invar-process-global: process-wide shared runtime state
 let orphaned_pasting : Array[ClipboardRead] = []
+
+// invar-process-global: whether a window's desk may hold a clipboard read not answered yet, any window's
+// (tree_fields_pasting: which looks into the others only then)
+let pasting_waits : signals::Ref[Bool] = signals::ref_new(false)
 
 let mark_takes : Int = 1
 
@@ -870,6 +880,9 @@ let face_cjk : FixedArray[CjkSlotState] = collections::fixed_array_makei(hostapi
 let faces_no_lig : FixedArray[Bool] = FixedArray::make(hostapi::faces_most, false)
 
 // invar-process-global: process-wide shared runtime state
+let faces_features : FixedArray[Option[String]] = FixedArray::make(hostapi::faces_most, Option::None)
+
+// invar-process-global: process-wide shared runtime state
 let faces_fallback : FixedArray[Int] = FixedArray::make(hostapi::faces_most, 0)
 
 // invar-process-global: scratch of mono_cell_width's probe (never text_cache's buffer: shape_made fills that)
@@ -1121,8 +1134,8 @@ let frame_unseen : signals::Ref[Bool] = signals::ref_new(false)
 // (the window's, frames built and not painted since its last painted: its next presented painted whole, on_frame_body)
 let unseen_owed : signals::Ref[Bool] = signals::ref_new(false)
 
-// (the window's, a frame of its presented: before one is, every frame is painted, unpresented or not)
-let presented_once : signals::Ref[Bool] = signals::ref_new(false)
+// (the window's, a frame of its painted, presented or not: its first is, whatever the host does with it, on_frame_body)
+let painted_once : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_built : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -1289,6 +1302,7 @@ let gaps_steady : GapsSteady = GapsSteady::{
   found: collections::ordered_set_new(),
   window: (-1.0, -1.0),
   words: -1.0,
+  judged: -1.0e9,
 }
 
 // invar-process-global: process-wide shared runtime state
@@ -1373,12 +1387,8 @@ let halos : Halos = Halos::{
   keyed: collections::ordered_map_new(),
   next: -2,
   pictures: collections::ordered_map_new(),
-  none: false,
   blurred: 0,
   put: 0,
-  refused: 0,
-  refused_frame: -1,
-  ever_put: false,
   gather: Option::None,
 }
 
@@ -1648,9 +1658,6 @@ pub let image_fade_ms : Double = 150.0
 
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let images_said : collections::OrderedMap[String, ImageSaid] = collections::ordered_map_new()
-
-// invar-process-global: process-wide shared runtime state
-let frame_failed_images : Array[Int] = []
 
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let images_ahead : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -2816,10 +2823,74 @@ let shooting : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: process-wide shared runtime state
 let shot_waits : signals::Ref[Bool] = signals::ref_new(false)
 
+/// Per-paint fault & refusal state. Outside `Ctx::paint_one_shot()` this points at the window's instance; inside a
+/// shot attempt it is swapped to a fresh instance and restored on the single exit.
+struct PaintFaults {
+  mut short : Bool
+  mut short_count : Int
+  mut short_sig : Int64
+  mut frame_short_sig : Int64
+  mut started_over : Int
+  mut too_much : Bool
+  mut too_much_sig : Int64
+  mut last_sig : Int64
+  mut sig_stable : Bool
+  mut scale_overflow : Bool
+  mut shape_refused_frame : Int
+  mut shape_refused : Int
+  mut shape_ever_put : Bool
+  mut halo_refused_frame : Int
+  mut halo_refused : Int
+  mut halo_ever_put : Bool
+  mut halo_none : Bool
+  failed_images : Array[Int]
+}
+
+fn PaintFaults::new() -> PaintFaults {
+  PaintFaults::{
+    short: false,
+    short_count: 0,
+    short_sig: -3750763034362895579L,
+    frame_short_sig: 0L,
+    started_over: -1,
+    too_much: false,
+    too_much_sig: 0L,
+    last_sig: 0L,
+    sig_stable: false,
+    scale_overflow: false,
+    shape_refused_frame: -1,
+    shape_refused: 0,
+    shape_ever_put: false,
+    halo_refused_frame: -1,
+    halo_refused: 0,
+    halo_ever_put: false,
+    halo_none: false,
+    failed_images: [],
+  }
+}
+
+fn PaintFaults::for_shot(win : PaintFaults) -> PaintFaults {
+  let f = PaintFaults::new()
+  f.shape_ever_put = win.shape_ever_put
+  f.halo_ever_put = win.halo_ever_put
+  f.halo_none = win.halo_none
+  f
+}
+
+// invar-process-global: active per-paint fault state (swapped for the duration of `Ctx::paint_one_shot()`)
+let paint_faults : signals::Ref[PaintFaults] = signals::ref_new(PaintFaults::new())
+
+// invar-process-global: shot-only control flag (forbids mid-shot atlas clears, flags oversized `plot: -2` glyphs,
+// and records awaited image sources into `shot_waiting_srcs`)
+let shot_guard : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: deduplicated image sources awaited while painting the current shot
+let shot_waiting_srcs : Array[String] = []
+
 let shot_tree_room : Double = 1000000.0
 
 // invar-process-global: process-wide shared runtime state
-let shot_watch : signals::Ref[Option[(Array[String], Shot) -> Unit]] = signals::ref_new(None)
+let shot_watch : signals::Ref[Option[(Array[String], (Int, Int), Array[String]) -> Unit]] = signals::ref_new(None)
 
 let clip_way_open : Double = 100000.0
 
@@ -2879,6 +2950,8 @@ let sizes_steady : SizesSteady = SizesSteady::{
   steady_skipped: 0,
   unheld_skipped: 0,
   scratch: SizesScratch::new(),
+  centres: CentreBook::new(),
+  counts: false,
 }
 
 let MEASURE_HEIGHT : Int = 0
@@ -3191,7 +3264,6 @@ let text_cache : TextCache = TextCache::{
   cur_scale: -1.0,
   cur_scale_sq: -1,
   cur_scale_slot: 0,
-  scale_overflow: false,
   atlas: Option::None,
   colour_atlas: Option::None,
   fresh: [],
@@ -3199,15 +3271,6 @@ let text_cache : TextCache = TextCache::{
   forget_gen: 0,
   frame: 0,
   thinned: -1,
-  short: false,
-  started_over: -1,
-  too_much: false,
-  short_sig: -3750763034362895579L,
-  short_count: 0,
-  frame_short_sig: 0L,
-  too_much_sig: 0L,
-  last_sig: 0L,
-  sig_stable: false,
   lay0s: Lay0Table::{ lay0: [], tl: [], free: [] },
   buf: Option::None,
   part_buf: Option::None,
@@ -3598,6 +3661,13 @@ let view_blocks : ByNode[ViewBlock] = ByNode::new()
 // slid, kept for this paint to make them again from where they were set on the pixels (Ctx::view_drawn_at); emptied
 // as the paint ends and with view_blocks
 let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
+
+// where each node's box was last drawn, and how far its edges were moved onto whole pixels there (edge_set.pion)
+let edge_sets : ByNode[EdgeSet] = ByNode::new()
+// and of each line drawn between two, by the second (Ctx::lines_set)
+let line_sets : ByNode[EdgeSet] = ByNode::new()
+// the pixels a point edge_sets and the edge widths in view_blocks were worked out at
+let edge_sets_scale : signals::Ref[Double] = signals::ref_new(0.0)
 let weight_regular : Int = 400
 
 // invar-process-global: process-wide shared runtime state
@@ -3702,6 +3772,13 @@ let frame_depth : signals::Ref[Int] = signals::ref_new(0)
 // current_window_inst_id)), the one before put back as it is done: what a tree no window holds yet tells is done at once
 // only while it is this one (in_tree_wired); one let go of by its window, closing but not yet disposed, never
 let building_tree : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+
+// invar-process-global: the focus asked for before its window is ready, the last of each tree (focus_waits.pion)
+let focus_waits : Array[FocusWait] = []
+
+// invar-process-global: whether one was asked in the middle of a switch between windows, to be told once it is over
+// (window_waits_told)
+let focus_waits_owed : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: how many windows' frames are being drawn now (on_frame_body, from frame_running set to its
 // clearing), whichever window is in place: what is told while one is (a window beside it in place in its frame) waits
@@ -3956,6 +4033,11 @@ let window_zoom_drawn : signals::Ref[Double] = signals::ref_new(1.0)
 
 let window_key_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
 
+let window_key_left_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
+
+// invar-process-global: written by a key as it is taken, read by who handed it in (Tester::page_key)
+let key_app_took : signals::Ref[Bool] = signals::ref_new(false)
+
 let zoom_wheel_kept : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: written and read within one press or key, begun anew by the next (menu_host.pion)
@@ -4020,9 +4102,15 @@ let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_ne
 // invar-process-global: process-wide shared runtime state
 let browser_get_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieListResult) -> Unit] = collections::ordered_map_new()
 // invar-process-global: process-wide shared runtime state
+let browser_get_cookies_for_url_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieForUrlResult) -> Unit] = collections::ordered_map_new()
+// invar-process-global: process-wide shared runtime state
+let browser_delete_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieDeleteResult) -> Unit] = collections::ordered_map_new()
+// invar-process-global: process-wide shared runtime state
 let browser_set_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieSetResult) -> Unit] = collections::ordered_map_new()
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::BrowserCookieMeta]] = collections::ordered_map_new()
+// invar-process-global: FakeHost / Tester / benchmark harness state (kept parallel so BrowserCookieMeta stays value-free)
+let fake_browser_cookie_values : collections::OrderedMap[String, collections::OrderedMap[String, String]] = collections::ordered_map_new()
 
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
 // invar-process-global: process-wide shared runtime state

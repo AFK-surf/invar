@@ -30,6 +30,11 @@ import "view"
 //   tap TEXT                    taps the lowest TEXT on screen (in a chat, the newest), once there (within the
 //                               timeout), holding still and not under something else a press would go to (a
 //                               composer over a list's last row, a sheet); tap1 TEXT the highest
+//   tap_unique TEXT             the one to reach for: taps TEXT as tap does where one thing on screen has it; where
+//                               more do, the run fails at once, saying where each is. tap is for the newest of several,
+//                               meant so. What is counted is what a tap would press, not words: two words in one
+//                               button are one, a button in a button is another, words that press nothing each their
+//                               own; what no finger reaches (cut off, covered, leaving, outside the window) is none
 //   tapxy X Y                   taps there (negative: from the right, the bottom)
 //   hold MS TEXT                pressed on TEXT for MS, then let go (a long press)
 //   type TEXT                   committed by the input method (the next step once they are in a field)
@@ -142,6 +147,8 @@ import "view"
 // go, a `wait`, a shot another takes) is a wake at that time. `wait` stays a pause in real time, for what is outside
 // the app (a command beside the run, the other device, the station) that no `until` can see, and that the runner does
 // not say it has done (`done`).
+// A step that goes to one of several things its TEXT is on (tap, tap1, hold, holdon, dragon, hover, rightclick, wheelat,
+// wheelxat, latency) logs a DRIVE note: where each is and which it took.
 // A step that fails logs DRIVE FAIL (its line, what was on screen), takes a shot "fail" and exits 1.
 
 ///|
@@ -356,7 +363,24 @@ fn drive_start(script : String, dir : String, done_dir? : String) -> Unit {
 /// The words on screen a step looks for: text, rich text, a field's placeholder; `icon:NAME` an @sf icon. Only what
 /// is laid out inside the window counts; what is only drawn (Ctx::draw_only) does not.
 fn on_screen(c : Ctx, what : String) -> Array[(Double, Double)] {
-  collections::arr_concat(collections::arr_map(on_screen_nodes(c, what), fn(p) { (p.0, p.1) }), collections::arr_map(tree_on_screen(c, what), fn(p) { (p.0, p.1) }))
+  collections::arr_map(on_screen_places(c, what), fn(p) { (p.x, p.y) })
+}
+
+///|
+/// A place a step finds its words in, and the node found there.
+struct DrivePlace {
+  x : Double
+  y : Double
+  by : InstBy
+}
+
+///|
+/// on_screen's, each with its node.
+fn on_screen_places(c : Ctx, what : String) -> Array[DrivePlace] {
+  collections::arr_concat(
+    collections::arr_map(on_screen_nodes(c, what), fn(p) { DrivePlace::{ x: p.0, y: p.1, by: InstBy::Old(p.2) } }),
+    collections::arr_map(tree_on_screen(c, what), fn(p) { DrivePlace::{ x: p.0, y: p.1, by: InstBy::Node(p.2) } }),
+  )
 }
 
 ///|
@@ -375,7 +399,8 @@ fn tree_on_screen(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId
 /// tree_on_screen's, each with where it is (x0, y0, x1, y1 in the window: its words in pieces their first line's
 /// words looked for, as on_screen_nodes' box of an old view's rich text; else the node's drawn box): where reachable
 /// looks for a point of it a finger reaches (tree_reach_point).
-fn tree_on_screen_hits(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId, (Double, Double, Double, Double), Bool)] {
+/// `unseen`: those left out instead, on their way out or outside the window (why a step found nothing: not_reachable).
+fn tree_on_screen_hits(c : Ctx, what : String, unseen~ : Bool = false) -> Array[(Double, Double, view::NodeId, (Double, Double, Double, Double), Bool)] {
   guard view_app.v is Some(tree) else { return [] }
   // (each: where, which, where it is, and whether by its words, not its label alone)
   let hits : Array[(Double, Double, view::NodeId, (Double, Double, Double, Double), Bool)] = []
@@ -433,7 +458,8 @@ fn tree_on_screen_hits(c : Ctx, what : String) -> Array[(Double, Double, view::N
       }
       _ => (d.x + d.w / 2.0, d.y + d.h / 2.0, whole)
     }
-    if hit && !tree.leaving(d.id) && d.w > 0.0 && d.h > 0.0 && x >= 0.0 && x <= c.width && y >= 0.0 && y <= c.height {
+    let seen = !tree.leaving(d.id) && x >= 0.0 && x <= c.width && y >= 0.0 && y <= c.height
+    if hit && d.w > 0.0 && d.h > 0.0 && seen != unseen {
       hits.push((x, y, d.id, box, by_words))
     }
   }
@@ -504,10 +530,18 @@ fn step_kind_of(what : String) -> Bool {
 /// (theirs, or what holds them), or nothing; not words under what lies over them (a composer over a list's last row,
 /// a sheet, a scrim): a step waits for them to come out from under it, as someone would.
 fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
-  let at = []
+  collections::arr_map(reachable_places(c, what), fn(p) { (p.x, p.y) })
+}
+
+///|
+/// reachable's, each with its node. `seen`: where they are in sight alone, never at a middle cut off by what clips it (a
+/// press there goes to what holds them all the same), and with them each control called `what` round words found in it,
+/// where a press goes to it and not to theirs.
+fn reachable_places(c : Ctx, what : String, seen~ : Bool = false) -> Array[DrivePlace] {
+  let at : Array[DrivePlace] = []
   for p in on_screen_nodes(c, what) {
-    match reach_point(c, p.2, p.0, p.1, p.3) {
-      Some(q) => at.push(q)
+    match reach_point(c, p.2, p.0, p.1, p.3, seen=seen) {
+      Some(q) => at.push(DrivePlace::{ x: q.0, y: q.1, by: InstBy::Old(p.2) })
       Option::None => ()
     }
   }
@@ -518,18 +552,18 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
       for h in hits {
         let suppressed = !h.4 && arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) })
         if !suppressed {
-          match tree_reach_point(c, tree, h.2, h.0, h.1, h.3) {
-            Some(q) => at.push(q)
+          match tree_reach_point(c, tree, h.2, h.0, h.1, h.3, seen=seen) {
+            Some(q) => at.push(DrivePlace::{ x: q.0, y: q.1, by: InstBy::Node(h.2) })
             Option::None => ()
           }
         } else if tree.press_or_drag_of(h.2) &&
-        !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) }) {
+        (seen || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) })) {
           // a label-matched interactive ancestor whose matching word descendants are all behind points(false)
           // remains tappable only where the press resolves directly to that ancestor itself (never an enclosing container
           // or unrelated child control), while non-interactive containers short-circuit before grid scanning and
           // visibility queries (tree_on_screen_nodes) keep exact 1-hit deduplication.
-          match tree_reach_own_point(c, tree, h.2, h.0, h.1, h.3) {
-            Some(q) => at.push(q)
+          match tree_reach_own_point(c, tree, h.2, h.0, h.1, h.3, seen=seen) {
+            Some(q) => at.push(DrivePlace::{ x: q.0, y: q.1, by: InstBy::Node(h.2) })
             Option::None => ()
           }
         }
@@ -540,6 +574,129 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
   at
 }
 
+///|
+/// Whether node `outer` holds node `inner`, another of the same views.
+fn place_holds(c : Ctx, outer : InstBy, inner : InstBy) -> Bool {
+  match (outer, inner) {
+    (InstBy::Node(a), InstBy::Node(b)) => a != b && view_app.v is Some(tree) && tree.holds(a, b)
+    (InstBy::Old(a), InstBy::Old(b)) => {
+      let mut j = if b >= 0 && b < c.count { c.nodes[b].parent } else { -1 }
+      let mut up = 0
+      while j >= 0 && j < c.count && up < c.count {
+        if j == a {
+          return true
+        }
+        j = c.nodes[j].parent
+        up += 1
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// Whether (x, y), where node `by` is, is cut off by what clips it (a list scrolled past it).
+fn place_cut(c : Ctx, by : InstBy, x : Double, y : Double) -> Bool {
+  match by {
+    InstBy::Node(id) => {
+      guard view_app.v is Some(tree) else { return false }
+      let (x0, y0, x1, y1) = tree.seen_bounds(id)
+      x < x0 || y < y0 || x > x1 || y > y1
+    }
+    InstBy::Old(i) => {
+      let mut j = if i >= 0 && i < c.count { c.nodes[i].parent } else { -1 }
+      let mut up = 0
+      while j >= 0 && j < c.count && up < c.count {
+        let a = c.nodes[j]
+        if a.clip && (x < a.x || y < a.y || x > a.x + a.fw || y > a.y + a.fh) {
+          return true
+        }
+        j = a.parent
+        up += 1
+      }
+      false
+    }
+    InstBy::Nobody => false
+  }
+}
+
+///|
+/// What takes a press at (x, y), and whether it does something pressed: what only drags there (a sheet by any point of
+/// it) takes the presses on all it holds and answers none.
+fn press_taker(c : Ctx, x : Double, y : Double) -> (InstBy, Bool) {
+  match (view_presses_at(x, y), view_app.v) {
+    (Some(id), Some(tree)) => (InstBy::Node(id), tree.presses_do(id))
+    _ => {
+      let k = hit_in(c.hit_ids, c.hit_rects, x, y)
+      if k == 0 { (InstBy::Nobody, false) } else { (InstBy::Old(k), !drags.contains(k)) }
+    }
+  }
+}
+
+///|
+/// Whether two places are one thing to press: a press at either does the same (two words in one button); or, where it
+/// does nothing, the one holds the other (one thing found by its label and by what it holds). Words apart that press
+/// nothing are each their own, whatever drags them both.
+fn same_thing(c : Ctx, a : DrivePlace, b : DrivePlace) -> Bool {
+  let (ta, does) = press_taker(c, a.x, a.y)
+  let (tb, _) = press_taker(c, b.x, b.y)
+  ta == tb && (does || a.by == b.by || place_holds(c, a.by, b.by) || place_holds(c, b.by, a.by))
+}
+
+///|
+/// The things to press among the places `at`, the one a step takes first (`took`, its own place kept for it), a place of
+/// each.
+fn things_at(c : Ctx, at : Array[DrivePlace], took : DrivePlace) -> Array[DrivePlace] {
+  let things = [took]
+  for p in at {
+    if !arr_any(things, fn(q) { same_thing(c, p, q) }) {
+      things.push(p)
+    }
+  }
+  things
+}
+
+///|
+/// Where step `cmd` on words goes: the lowest place `what` is in (`tap1`: the highest), the others said in the log;
+/// `tap_unique`: the one thing it is on, or the run fails. None: nothing to go to in this frame (once past the timeout,
+/// the run failed). A wheel (and `latency`) goes to what is under the words, whatever lies over them: each place counts;
+/// the rest are the finger's, and what counts is what it would press.
+fn step_place(c : Ctx, d : Driver, cmd : String, what : String, waited : Double) -> Option[(Double, Double)] {
+  let under = cmd == "wheelat" || cmd == "wheelxat" || cmd == "latency"
+  let at = if under { on_screen_places(c, what) } else { reachable_places(c, what, seen=cmd == "tap_unique") }
+  if at.length() == 0 {
+    if waited > d.timeout {
+      drive_fail(c, d, not_reachable(c, what, d.timeout))
+    }
+    return Option::None
+  }
+  let took = if cmd == "tap1" { topmost(at) } else { lowest(at) }
+  // (in sight: what tap_unique goes by; a tap may take words cut off, which it does not count)
+  let sight = if under || cmd == "tap_unique" { at } else { reachable_places(c, what, seen=true) }
+  let things = if under { at } else { things_at(c, sight, took) }
+  if things.length() > 1 {
+    // (said from the top down)
+    collections::arr_sort_by(things, fn(a, b) { if a.y == b.y { a.x.compare(b.x) } else { a.y.compare(b.y) } })
+    let places = collections::arr_map(things, fn(p) { "\{p.x.to_int()},\{p.y.to_int()}" }).join(" ")
+    if cmd == "tap_unique" {
+      drive_fail(c, d, "in \{things.length()} places, not one: \{places} (more of its words, =WORDS for all of them, or tapxy X Y)")
+      return Option::None
+    }
+    // (what tap_unique would do here, by its own count: what a tap takes may be words cut off, which it counts none)
+    let hint = if cmd != "tap" {
+      ""
+    } else if things_at(c, sight, lowest(sight)).length() > 1 {
+      " (tap_unique fails instead)"
+    } else {
+      let one = lowest(sight)
+      ", cut off there (tap_unique goes elsewhere: \{one.x.to_int()},\{one.y.to_int()})"
+    }
+    h_log("DRIVE note: \{cmd} \{what} in \{things.length()} places: \{places}; took \{took.x.to_int()},\{took.y.to_int()}\{hint}")
+  }
+  Some((took.x, took.y))
+}
+
 fn tree_reaches_own_at(target : view::NodeId, x : Double, y : Double) -> Bool {
   match view_presses_at(x, y) {
     Some(id) => id == target
@@ -547,8 +704,8 @@ fn tree_reaches_own_at(target : view::NodeId, x : Double, y : Double) -> Bool {
   }
 }
 
-fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, box : (Double, Double, Double, Double)) -> Option[(Double, Double)] {
-  if tree_reaches_own_at(id, x, y) {
+fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, box : (Double, Double, Double, Double), seen~ : Bool = false) -> Option[(Double, Double)] {
+  if (!seen || !place_cut(c, InstBy::Node(id), x, y)) && tree_reaches_own_at(id, x, y) {
     return Some((x, y))
   }
   let (sx0, sy0, sx1, sy1) = tree.seen_bounds(id)
@@ -622,8 +779,8 @@ fn tree_point_in(tree : view::Tree, id : view::NodeId, x : Double, y : Double) -
 /// Tree::seen_bounds, and by the window) nearest it that a finger reaches it at (a picture half under a page's bar),
 /// the same each run (on a grid of reach_step, the nearest first, then the higher, then the one further left). None:
 /// no point of it in sight is reached.
-fn tree_reach_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, box : (Double, Double, Double, Double)) -> Option[(Double, Double)] {
-  if tree_reaches_at(c, tree, id, x, y) {
+fn tree_reach_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, box : (Double, Double, Double, Double), seen~ : Bool = false) -> Option[(Double, Double)] {
+  if (!seen || !place_cut(c, InstBy::Node(id), x, y)) && tree_reaches_at(c, tree, id, x, y) {
     return Some((x, y))
   }
   let (sx0, sy0, sx1, sy1) = tree.seen_bounds(id)
@@ -655,8 +812,8 @@ fn tree_reach_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y
 /// at (part of them out from under what lies over the rest: a link half under a composer), the same each run (on a
 /// grid of reach_step, the nearest first, then the higher, then the one further left). None: no point of them in
 /// sight is theirs to press.
-fn reach_point(c : Ctx, i : Int, x : Double, y : Double, box : (Double, Double, Double, Double)) -> Option[(Double, Double)] {
-  if !under_another(c, i, x, y) {
+fn reach_point(c : Ctx, i : Int, x : Double, y : Double, box : (Double, Double, Double, Double), seen~ : Bool = false) -> Option[(Double, Double)] {
+  if (!seen || !place_cut(c, InstBy::Old(i), x, y)) && !under_another(c, i, x, y) {
     return Some((x, y))
   }
   let n = c.nodes[i]
@@ -845,15 +1002,24 @@ fn on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, Int, (Doubl
 }
 
 ///|
-/// Why a step that presses on `what` found nothing to press, after `ms`: not on screen, or only under something else.
+/// Why a step that presses on `what` found nothing to press, after `ms`: not on screen (on its way out, or outside the
+/// window, where it is so), cut off by what clips it, or only under something else.
 fn not_reachable(c : Ctx, what : String, ms : Double) -> String {
-  if on_screen(c, what).length() == 0 {
-    "not on screen after \{ms.to_int()} ms"
+  let at = on_screen_places(c, what)
+  let said = fn(p : DrivePlace) {
+    if place_cut(c, p.by, p.x, p.y) { "at \{p.x.to_int()},\{p.y.to_int()} cut off by what clips it" } else { over_it(c, p.x, p.y) }
+  }
+  if at.length() == 0 {
+    let away = collections::arr_map(tree_on_screen_hits(c, what, unseen=true), fn(h) {
+      let leaving = view_app.v is Some(tree) && tree.leaving(h.2)
+      "at \{h.0.to_int()},\{h.1.to_int()} " + (if leaving { "on its way out" } else { "outside the window" })
+    })
+    "not on screen after \{ms.to_int()} ms" + (if away.length() == 0 { "" } else { ": " + away.join("; ") })
+  } else if !arr_any(at, fn(p) { !place_cut(c, p.by, p.x, p.y) }) {
+    "out of sight after \{ms.to_int()} ms: " + collections::arr_map(at, said).join("; ")
   } else {
     "on screen but under something else to press (what lies over it: a composer, a sheet, a scrim) after " +
-    "\{ms.to_int()} ms: " +
-    (collections::arr_concat(collections::arr_map(on_screen_nodes(c, what), fn(p) { over_it(c, p.0, p.1) }), collections::arr_map(tree_on_screen(c, what), fn(p) { over_it(c, p.0, p.1) }))).join("; ")
-
+    "\{ms.to_int()} ms: " + collections::arr_map(at, said).join("; ")
   }
 }
 
@@ -988,23 +1154,46 @@ fn number(s : String) -> Double {
 }
 
 ///|
-/// The place a step says as `@X,Y` (none where it says no such place).
-fn point_said(what : String) -> Array[(Double, Double)] {
-  match utf16::find(what, ",") {
-    Some(i) => {
-      let x = number(utf16::substr(what, start=1, end=i))
-      [(x, number(utf16::substr(what, start=i + 1, end=utf16::len(what))))]
+/// A place's or a way's number, in points: a sign or none, digits, a fraction or none; None for anything else.
+fn coordinate(s : String) -> Option[Double] {
+  let digits = if s.starts_with("-") || s.starts_with("+") { utf16::exact_view(s, start=1) } else { s }
+  let known = collections::str_iter(digits).all(fn(ch) { ch == '.' || (ch >= '0' && ch <= '9') })
+  let dots = digits.split(".").length() - 1
+  if known && dots <= 1 && utf16::len(digits) > dots { Some(number(s)) } else { Option::None }
+}
+
+///|
+/// The first `n` of a step's words as numbers; the run failed at once, saying how the step is written, where there are
+/// fewer or one is none.
+fn step_numbers(c : Ctx, d : Driver, words : Array[String], n : Int, form : String) -> Option[Array[Double]] {
+  let out = []
+  for i in 0..<n {
+    guard i < words.length() && coordinate(words[i]) is Some(v) else {
+      drive_fail(c, d, form + (if i < words.length() { ": \"\{words[i]}\" is no number" } else { ": too few numbers" }))
+      return Option::None
     }
-    None => []
+    out.push(v)
   }
+  Some(out)
+}
+
+///|
+/// Where a step says itself it goes (`@X,Y`); the run failed at once where it says no such place.
+fn step_point(c : Ctx, d : Driver, what : String) -> Option[(Double, Double)] {
+  let xy = collections::arr_map(utf16::exact_view(what, start=1).split(","), fn(v) { coordinate(utf16::trim(v, chars=" ")) })
+  if xy.length() == 2 && (xy[0], xy[1]) is (Some(x), Some(y)) {
+    return Some((x, y))
+  }
+  drive_fail(c, d, "\{what} is no place: write @X,Y")
+  Option::None
 }
 
 ///|
 /// The lowest of the places found (a list builds its rows in no order on screen: the newest is the lowest).
-fn lowest(at : Array[(Double, Double)]) -> (Double, Double) {
+fn lowest(at : Array[DrivePlace]) -> DrivePlace {
   let mut best = at[0]
   for p in at {
-    if p.1 > best.1 {
+    if p.y > best.y {
       best = p
     }
   }
@@ -1013,10 +1202,10 @@ fn lowest(at : Array[(Double, Double)]) -> (Double, Double) {
 
 ///|
 /// The highest of the places found.
-fn topmost(at : Array[(Double, Double)]) -> (Double, Double) {
+fn topmost(at : Array[DrivePlace]) -> DrivePlace {
   let mut best = at[0]
   for p in at {
-    if p.1 < best.1 {
+    if p.y < best.y {
       best = p
     }
   }
@@ -1517,22 +1706,15 @@ fn drive_steps(c : Ctx) -> Unit {
           return
         }
       }
-      "tap" | "tap1" => {
-        let at = reachable(c, arg)
-        if at.length() == 0 {
-          if waited > d.timeout {
-            drive_fail(c, d, not_reachable(c, arg, d.timeout))
-          }
-          return
-        }
-        let (x, y) = if cmd == "tap1" { topmost(at) } else { lowest(at) }
+      "tap" | "tap1" | "tap_unique" => {
+        guard step_place(c, d, cmd, arg, waited) is Some((x, y)) else { return }
         h_log("DRIVE \{cmd} \{arg} at \{x.to_int()},\{y.to_int()}")
         press(x, y, true)
         acted()
         return
       }
       "tapxy" => {
-        let xy = collections::arr_map(arg.split(" "), fn(v) { number(v) })
+        guard step_numbers(c, d, collections::arr_map(arg.split(" "), fn(v) { v }), 2, "tapxy X Y") is Some(xy) else { return }
         let x = if xy[0] < 0.0 { c.width + xy[0] } else { xy[0] }
         let y = if xy[1] < 0.0 { c.height + xy[1] } else { xy[1] }
         press(x, y, true)
@@ -1545,14 +1727,7 @@ fn drive_steps(c : Ctx) -> Unit {
           (number(utf16::substr(arg, start=0, end=i)), utf16::substr(arg, start=i + 1, end=utf16::len(arg)))
           None => (600.0, arg)
         }
-        let at = reachable(c, what)
-        if at.length() == 0 {
-          if waited > d.timeout {
-            drive_fail(c, d, not_reachable(c, what, d.timeout))
-          }
-          return
-        }
-        let (x, y) = lowest(at)
+        guard step_place(c, d, cmd, what, waited) is Some((x, y)) else { return }
         tell_step(d.steps[d.at], StepMoment::Acted)
         press(x, y, false)
         d.rx = x
@@ -1567,24 +1742,19 @@ fn drive_steps(c : Ctx) -> Unit {
           drive_fail(c, d, "holdon MS DX DY MOVE TEXT")
           return
         }
+        guard step_numbers(c, d, words, 4, "holdon MS DX DY MOVE TEXT") is Some(ns) else { return }
         let what = collections::array_slice_clamp(words, 4, words.length()).join(" ")
         // (`@X,Y`: there, words in a field being none of what is on screen to find)
-        let at = if what.starts_with("@") { point_said(what) } else { reachable(c, what) }
-        if at.length() == 0 {
-          if waited > d.timeout {
-            drive_fail(c, d, not_reachable(c, what, d.timeout))
-          }
-          return
-        }
-        let (x, y) = lowest(at)
+        let at = if what.starts_with("@") { step_point(c, d, what) } else { step_place(c, d, cmd, what, waited) }
+        guard at is Some((x, y)) else { return }
         d.gx = x
         d.gy = y
-        d.gdx = number(words[1])
-        d.gdy = number(words[2])
-        d.gms = dmax(number(words[3]), 16.0)
-        d.gt0 = now + number(words[0])
+        d.gdx = ns[1]
+        d.gdy = ns[2]
+        d.gms = dmax(ns[3], 16.0)
+        d.gt0 = now + ns[0]
         d.gfrom = 0.0
-        d.gstay = number(words[0])
+        d.gstay = ns[0]
         h_log("DRIVE holdon \{arg} from \{x.to_int()},\{y.to_int()}")
         tell_step(d.steps[d.at], StepMoment::Acted)
         on_pointer(0, x, y, 0)
@@ -1593,38 +1763,30 @@ fn drive_steps(c : Ctx) -> Unit {
       "drag" | "dragon" => {
         let words = collections::arr_map(arg.split(" "), fn(v) { v })
         let (x, y, rest) = if cmd == "drag" {
-          if words.length() < 4 {
-            drive_fail(c, d, "drag X Y DX DY [MS]")
-            return
-          }
-          let x = number(words[0])
-          let y = number(words[1])
+          // (its MS where it says one)
+          let n = if words.length() > 4 { 5 } else { 4 }
+          guard step_numbers(c, d, words, n, "drag X Y DX DY [MS]") is Some(ns) else { return }
+          let (x, y) = (ns[0], ns[1])
           (
             if x < 0.0 { c.width + x } else { x },
             if y < 0.0 { c.height + y } else { y },
-            collections::array_slice_clamp(words, 2, words.length()),
+            collections::array_slice_clamp(ns, 2, n),
           )
         } else {
           if words.length() < 4 {
             drive_fail(c, d, "dragon DX DY MS TEXT")
             return
           }
+          guard step_numbers(c, d, words, 3, "dragon DX DY MS TEXT") is Some(ns) else { return }
           let what = collections::array_slice_clamp(words, 3, words.length()).join(" ")
-          let at = reachable(c, what)
-          if at.length() == 0 {
-            if waited > d.timeout {
-              drive_fail(c, d, not_reachable(c, what, d.timeout))
-            }
-            return
-          }
-          let (x, y) = lowest(at)
-          (x, y, collections::array_slice_clamp(words, 0, 3))
+          guard step_place(c, d, cmd, what, waited) is Some((x, y)) else { return }
+          (x, y, ns)
         }
         d.gx = x
         d.gy = y
-        d.gdx = number(rest[0])
-        d.gdy = if rest.length() > 1 { number(rest[1]) } else { 0.0 }
-        d.gms = if rest.length() > 2 { dmax(number(rest[2]), 16.0) } else { 300.0 }
+        d.gdx = rest[0]
+        d.gdy = rest[1]
+        d.gms = if rest.length() > 2 { dmax(rest[2], 16.0) } else { 300.0 }
         d.gt0 = now
         d.gfrom = 0.0
         h_log("DRIVE \{cmd} \{arg} from \{x.to_int()},\{y.to_int()}")
@@ -1634,7 +1796,8 @@ fn drive_steps(c : Ctx) -> Unit {
       }
       "swipe" => {
         let words = collections::arr_map(arg.split(" "), fn(v) { v })
-        d.sdx = number(words[0])
+        guard step_numbers(c, d, words, 1, "swipe DX [MS]") is Some(ns) else { return }
+        d.sdx = ns[0]
         d.sms = if words.length() > 1 { dmax(number(words[1]), 16.0) } else { 300.0 }
         d.sdone = 0.0
         d.st0 = now
@@ -1644,7 +1807,8 @@ fn drive_steps(c : Ctx) -> Unit {
       }
       "backswipe" => {
         let words = collections::arr_map(arg.split(" "), fn(v) { v })
-        d.bdx = number(words[0])
+        guard step_numbers(c, d, words, 1, "backswipe DX [MS] [right] [off]") is Some(ns) else { return }
+        d.bdx = ns[0]
         d.bms = 300.0
         d.bedge = 0
         d.boff = false
@@ -1764,11 +1928,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "move" => {
-        let xy = collections::arr_map(arg.split(" "), fn(v) { number(v) })
-        if xy.length() < 2 {
-          drive_fail(c, d, "move X Y")
-          return
-        }
+        guard step_numbers(c, d, collections::arr_map(arg.split(" "), fn(v) { v }), 2, "move X Y") is Some(xy) else { return }
         let x = if xy[0] < 0.0 { c.width + xy[0] } else { xy[0] }
         let y = if xy[1] < 0.0 { c.height + xy[1] } else { xy[1] }
         on_pointer(1, x, y, 0)
@@ -1789,14 +1949,7 @@ fn drive_steps(c : Ctx) -> Unit {
           (0.0, arg)
         }
         // (a wheel goes to the list under the words, whatever lies over them; a hover or a click is the finger's)
-        let at = if cmd == "wheelat" || cmd == "wheelxat" { on_screen(c, what) } else { reachable(c, what) }
-        if at.length() == 0 {
-          if waited > d.timeout {
-            drive_fail(c, d, not_reachable(c, what, d.timeout))
-          }
-          return
-        }
-        let (x, y) = lowest(at)
+        guard step_place(c, d, cmd, what, waited) is Some((x, y)) else { return }
         h_log("DRIVE \{cmd} \{what} at \{x.to_int()},\{y.to_int()}")
         match cmd {
           "hover" => on_pointer(1, x, y, 0)
@@ -1821,19 +1974,13 @@ fn drive_steps(c : Ctx) -> Unit {
         }
         // (where a wheel or a key goes: what is under the words, whatever lies over them)
         let at = if what == "" {
-          [(c.width / 2.0, c.height / 2.0)]
+          Some((c.width / 2.0, c.height / 2.0))
         } else if what.starts_with("@") {
-          point_said(what)
+          step_point(c, d, what)
         } else {
-          on_screen(c, what)
+          step_place(c, d, cmd, what, waited)
         }
-        if at.length() == 0 {
-          if waited > d.timeout {
-            drive_fail(c, d, not_reachable(c, what, d.timeout))
-          }
-          return
-        }
-        let (x, y) = lowest(at)
+        guard at is Some((x, y)) else { return }
         h_log("DRIVE latency \{mode} at \{x.to_int()},\{y.to_int()}")
         if !h_drive(12, "\{mode} \{x.to_string()} \{y.to_string()}") {
           drive_fail(c, d, "latency: this host measures no input latency, or not \{mode} (type, scroll, drag, anim)")
@@ -1886,7 +2033,10 @@ fn drive_steps(c : Ctx) -> Unit {
         match words {
           arr_1 if (arr_1).length() == 1 && (match arr_1[0] { "begin" => true, _ => false }) => match arr_1[0] { "begin" => on_text(text_float_begin, "", 0, 0), _ => panic("unreachable") }
           arr_2 if (arr_2).length() == 1 && (match arr_2[0] { "end" => true, _ => false }) => match arr_2[0] { "end" => on_text(text_float_end, "", 0, 0), _ => panic("unreachable") }
-          arr_3 if (arr_3).length() == 2 && (match (arr_3[0], arr_3[1]) { (dx, dy) => true, _ => false }) => match (arr_3[0], arr_3[1]) { (dx, dy) => on_text(text_float_move, "", (number(dx) * u).to_int(), (number(dy) * u).to_int()), _ => panic("unreachable") }
+          arr_3 if arr_3.length() == 2 => {
+            guard step_numbers(c, d, arr_3, 2, "trackpad begin | DX DY | end") is Some(ns) else { return }
+            on_text(text_float_move, "", (ns[0] * u).to_int(), (ns[1] * u).to_int())
+          }
           _ => {
             drive_fail(c, d, "trackpad begin | DX DY | end")
             return
@@ -1896,11 +2046,7 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "resize" => {
-        let wh = collections::arr_map(arg.split(" "), fn(v) { number(v) })
-        if wh.length() < 2 {
-          drive_fail(c, d, "resize W H")
-          return
-        }
+        guard step_numbers(c, d, collections::arr_map(arg.split(" "), fn(v) { v }), 2, "resize W H") is Some(wh) else { return }
         if !h_drive(8, "\{wh[0].to_int()}x\{wh[1].to_int()}") {
           h_log("DRIVE resize: the host cannot")
         }
@@ -1932,13 +2078,15 @@ fn drive_steps(c : Ctx) -> Unit {
         h_log("DRIVE LOG " + arg)
         next()
       }
-      "drop" =>
-      // files let go on the window as the host's own drop takes them (@hostapi.drive 13)
-      if h_drive(13, arg) {
-        h_log("DRIVE ok \{line} (\{waited.to_int()} ms)")
-        acted()
-      } else {
-        drive_fail(c, d, "this host lets no script drop files")
+      "drop" => {
+        // files let go on the window as the host's own drop takes them (@hostapi.drive 13)
+        guard step_numbers(c, d, collections::arr_map(arg.split(" "), fn(v) { v }), 2, "drop X Y PATH|PATH…") is Some(_) else { return }
+        if h_drive(13, arg) {
+          h_log("DRIVE ok \{line} (\{waited.to_int()} ms)")
+          acted()
+        } else {
+          drive_fail(c, d, "this host lets no script drop files")
+        }
       }
       "picks" => {
         // (the pickers' answers a host says as it is told: a Tester's; else its own pickers answer)

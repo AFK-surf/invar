@@ -1915,6 +1915,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.faceSetLigatures) H.faceSetLigatures(face | 0, (on | 0) !== 0);
     },
+    mb_web_face_set_features(face, declared, specPtr, specLen) {
+      const H = host();
+      if (H && H.faceSetFeatures) H.faceSetFeatures(face | 0, declared | 0, rt.readUtf8(specPtr, specLen));
+    },
     mb_web_face_set_fallback(face, fallback) {
       const H = host();
       H?.faceSetFallback?.(face | 0, fallback | 0);
@@ -2177,6 +2181,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.gpu3dPipelineDestroy && (id | 0) > 0) H.gpu3dPipelineDestroy(id | 0);
     },
+    mb_web_gpu3d_pipeline_status(id) {
+      const H = host();
+      return H && H.gpu3dPipelineStatus ? H.gpu3dPipelineStatus(id | 0) | 0 : 1;
+    },
+    mb_web_gpu3d_last_error() {
+      const H = host();
+      return H && H.gpu3dLastError ? H.gpu3dLastError() | 0 : 0;
+    },
     mb_web_gpu3d_pass_run(targetLayerId, physW, physH, targetFlags, passPtr, len) {
       const H = host();
       const lid = targetLayerId | 0, w = physW | 0, h = physH | 0, flags = targetFlags | 0;
@@ -2190,6 +2202,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_gpu3d_reset() {
       const H = host();
       if (H && H.gpu3dReset) H.gpu3dReset();
+    },
+    mb_web_gpu3d_take_failures(outPtr, maxPairs) {
+      const H = host();
+      const p = Number(outPtr), n = maxPairs | 0;
+      if (!H || !H.gpu3dTakeFailures || !p || p < 0 || (p & 3) !== 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n * 8 > mem.buffer.byteLength - p) return 0;
+      return H.gpu3dTakeFailures(new Int32Array(mem.buffer, p, n * 2), n) | 0;
     },
     mb_web_mic_start(bands) {
       const H = host();
@@ -2698,6 +2718,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return rt.mkCStr(H && H.clipText ? H.clipText(id | 0) : "");
     },
+    mb_web_cl_html(id) {
+      const H = host();
+      return rt.mkCStr(H && H.clipHtml ? H.clipHtml(id | 0) : "");
+    },
     mb_web_cl_png(id) {
       const H = host();
       return allocRawBytes(H && H.clipPng ? H.clipPng(id | 0) : new Uint8Array(0));
@@ -3067,6 +3091,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_ime_action(k) {
       const H = host();
       if (H && H.imeAction) H.imeAction(k | 0);
+    },
+    mb_web_ime_let_go() {
+      const H = host();
+      if (H && H.imeLetGo) H.imeLetGo();
     },
     mb_web_haptic(k) {
       const H = host();

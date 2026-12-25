@@ -157,6 +157,9 @@ int mb_win_data_dir_only(void) { return 0; }
 static int test_request_frame_calls = 0;
 static int test_wake_after_calls = 0;
 static double test_last_wake_ms = -1.0;
+// (the window in place, as win_app.c's win_active, and the one the last wake was filed under)
+static int test_win_active = 0;
+static int test_last_wake_win = -1;
 static int test_image_lost_calls = 0;
 static int test_image_restored_calls = 0;
 static int test_stream_lost_calls = 0;
@@ -164,9 +167,11 @@ static int test_stream_restored_calls = 0;
 static int test_views_lost_calls = 0;
 static int test_views_restored_calls = 0;
 void mb_host_request_frame(void) { test_request_frame_calls++; }
+void mb_host_wake_now(void) {}
 void mb_host_wake_after(double ms) {
   test_wake_after_calls++;
   test_last_wake_ms = ms;
+  test_last_wake_win = test_win_active;
 }
 // (a window alone woken: a strict surface's next try for its composed chain, win_chain_wait.h)
 static int test_wake_window_calls = 0;
@@ -699,7 +704,7 @@ static void test_bare_veil_donor(void) {
     WinD3DGrab own, widened;
     CHECK(grab_of_with_donors(win_passes(), &own, last_inst, 3, 4, last_count, W, H, dof, win_passes()->e->clear_surface));
     CHECK(grab_of_with_donors(win_passes(), &widened, last_inst, 3, 4, last_count, W, H, NULL, win_passes()->e->clear_surface));
-    // Verify transparent surface auto-through contract: kind==6 only, <0.999 threshold, kind==5 unaffected.
+    // Verify transparent surface auto-through contract: kind==6 and progressive kind==5 below 0.999 alpha, non-progressive kind==5 unaffected.
     float test_glass[MB_INST];
     memset(test_glass, 0, sizeof test_glass);
     test_glass[0] = 10.0f; test_glass[1] = 10.0f; test_glass[2] = 80.0f; test_glass[3] = 40.0f;
@@ -715,9 +720,31 @@ static void test_bare_veil_donor(void) {
     CHECK(g_off.g.misc[1] == 0.0f);
     CHECK(grab_of_with_donors(win_passes(), &g_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
     CHECK(g_edge.g.misc[1] == 0.0f);
-    test_glass[5] = 5.0f; test_glass[20] = -702.0f;
+    test_glass[5] = 5.0f; test_glass[20] = -702.0f; test_glass[22] = 0.0f;
     CHECK(grab_of_with_donors(win_passes(), &g_frost, test_glass, 0, 1, 1, W, H, NULL, 1));
     CHECK(g_frost.g.misc[1] == 0.0f);
+    // Progressive kind==5 (slot 22 < -0.5) follows clear_surface (< 0.999 alpha), never opaque or >= 0.999.
+    WinD3DGrab g_prog_on, g_prog_off, g_prog_edge;
+    test_glass[20] = -705.0f; test_glass[22] = -1.0f;
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_on, test_glass, 0, 1, 1, W, H, NULL, 1));
+    CHECK(g_prog_on.g.misc[1] == 1.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_off, test_glass, 0, 1, 1, W, H, NULL, 0));
+    CHECK(g_prog_off.g.misc[1] == 0.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
+    CHECK(g_prog_edge.g.misc[1] == 0.0f);
+    // On an opaque surface it goes through over a native view's hole painted before it, not over one it does not reach.
+    float over_hole[2 * MB_INST];
+    memset(over_hole, 0, sizeof over_hole);
+    over_hole[0] = 20.0f; over_hole[1] = 20.0f; over_hole[2] = 40.0f; over_hole[3] = 40.0f;
+    over_hole[5] = 9.0f; over_hole[15] = 1.0f; over_hole[18] = (float)W; over_hole[19] = (float)H;
+    over_hole[20] = (float)(MB_VIEW_TEX + 7);
+    memcpy(over_hole + MB_INST, test_glass, sizeof test_glass);
+    WinD3DGrab g_prog_hole;
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_hole, over_hole, 1, 2, 2, W, H, NULL, 0));
+    CHECK(g_prog_hole.g.misc[1] == 1.0f);
+    over_hole[18] = over_hole[16];
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_hole, over_hole, 1, 2, 2, W, H, NULL, 0));
+    CHECK(g_prog_hole.g.misc[1] == 0.0f);
     CHECK(own.w < widened.w && widened.px0 <= 10);
   }
   uint8_t *px = read_offscreen_bgra(W, H);
@@ -820,6 +847,19 @@ static void test_clear_surface_layer_isolation(void) {
   d3d_passes.donor_plan_ready = 0;
   encode(view, LW, LH, 2, bg, g2, NULL, 1);
   CHECK(d3d_passes.encode_inst_submitted == 2);
+  CHECK(d3d_passes.gu.misc[1] == 0.0f);
+  // Progressive kind==5 (slot 22 < -0.5) on transparent window vs in-process offscreen layer (transparent = 1).
+  float pg[MB_INST];
+  memcpy(pg, g, sizeof g);
+  pg[5] = 5.0f; pg[20] = -706.0f; pg[22] = -1.0f;
+  CHECK(fill_vbuf(pg, 1) == 1);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, pg, NULL, -1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
+  CHECK(d3d_passes.gu.misc[1] == 1.0f);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, pg, NULL, 1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
   CHECK(d3d_passes.gu.misc[1] == 0.0f);
   d3d_passes.donor_plan_ready = 0;
   rw->clear = saved_clear;
@@ -6531,6 +6571,45 @@ int main(int argc, char **argv) {
       CHECK(mb_render_adaptive_step(0) == 1);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0 + 1);
       CHECK(rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0);
+      // Stepped by a round with another window in place (win_app.c frames_round), refused for the GPU busy, held to its
+      // backoff, then refused by Present: each next try is asked of the window stepped, and the one before is put back.
+      {
+        void (*use)(int) = [](int k) {
+          test_win_active = k;
+          mb_render_use(k);
+        };
+        use(1);
+        for (int refused = 0; refused < 3; refused++) {
+          RenderWin *w0 = &render_wins[0];
+          win_present_retry_reset(w0);
+          fence_clear(w0);
+          if (refused == 0) {
+            w0->present_drop_streak = 1;
+            fence_busy(w0);
+          } else if (refused == 1) {
+            w0->present_drop_streak = 1;
+            w0->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+          } else {
+            sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+            sc_res.persist_count = 5;
+          }
+          int wakes0 = test_wake_after_calls;
+          test_last_wake_win = -1;
+          CHECK(mb_win_step_in_place(0, test_win_active, use, use, mb_render_adaptive_step) == 0);
+          if (test_last_wake_win != 0)
+            fprintf(stderr, "win_vbuf_test: window 0's step refused (%d): its next try asked of window %d\n", refused,
+                    test_last_wake_win);
+          CHECK(test_wake_after_calls == wakes0 + 1 && test_last_wake_win == 0);
+          CHECK(test_win_active == 1 && rw == &render_wins[1]);
+          sc_res.persist_count = 0;
+        }
+        use(0);
+        force_fence_busy_count = 0;
+        CHECK(fence_drain(rw) == 1);
+        win_present_retry_reset(rw);
+        rw->present_pending = 0;
+        rw->swap_needs_full = 1;
+      }
       rw->ad_settling = 0;
       memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
     }

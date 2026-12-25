@@ -8,18 +8,17 @@ import "view"
 // layer of its own that is not drawn on the screen, pressed or read out, laid out as wide as it is said (whatever the
 // window's) and as tall as it is. It is painted apart from the frame (Ctx::paint passes a node said `shot` by), all of
 // it, into instances of its own, at as many pixels a point as it is taken at (the window's, or its own: a picture as
-// sharp on any screen, its words' glyphs made that much larger, its pictures decoded so: text.pion words_zoom); once the
-// frame is presented, those are drawn by the host's renderer as frames are, shot_band_most rows of it at a time into a
-// picture of their own, each time moved up by the rows already taken (whole device pixels: its words as crisp), and
-// read back (@hostapi.drawn_pixels_of) into its PNG (@pixels.PngRows), then told: all in that one frame, so what is
-// taken is what the view built in it, however many frames come. While a picture in it is still coming (its bytes, its
-// decode), it is built and painted again at each frame till none is (shot_wait_most at most). Never more of its pixels
-// held than its PNG so far and a band's.
+// sharp on any screen, its words' glyphs made that much larger, its pictures decoded so: text.pion words_zoom). In
+// `frame_paint` before the window paints, due shots are drawn, retried once on a cleared atlas if needed, and read back
+// (@hostapi.drawn_pixels_of) shot_band_most rows at a time while the atlas holds their slots. While a picture in it is
+// still coming, it waits (shot_wait_most at most), waking only when an awaited source changes or the deadline expires.
+// Captured shots within `shot_raw_budget` keep raw RGBA bands until after `h_present` so PNG encoding stays off the
+// frame path; larger shots stream one band at a time straight into `pixels::PngRows` to bound retained memory.
 
 ///|
-/// A shot being taken: what is told once it is, the frame it was asked in, since when it has waited for its pictures;
-/// as the frame built and painted it, its layer and its root, its instances, whether a picture in it is still coming.
-/// A picture made as nodes (take_picture): its tree; its layer and root then say it was laid out this frame.
+/// A shot being taken: what is told once it is, the frame it was asked in, since when it has waited for its pictures
+/// or layout; `waiting` holds the per-source `(src, decodes, has_bytes)` snapshot of the images it actually awaits.
+/// Painting and pixel readback happen atomically in `Ctx::take_pending_shots()`, so no instances are kept across frames.
 pub struct Shot {
   priv done : (Option[Bytes]) -> Unit
   priv asked : Int
@@ -28,11 +27,38 @@ pub struct Shot {
   priv dpi : Double
   priv mut layer : Int
   priv mut node : Int
-  priv mut inst : FixedArray[Float]
-  priv mut ninst : Int
-  priv mut waits : Bool
+  priv mut waiting : Array[(String, Int, Bool)]
   priv tree : Option[ShotTree]
   priv mut rect : (Double, Double, Double, Double)
+  priv mut halo_proven : Bool
+}
+
+///|
+/// Raw RGBA bands read back from the host before `h_present`; encoded to PNG in `Ctx::shots_after_present()`.
+struct ShotRaw {
+  cols : Int
+  rows : Int
+  dpi : Double
+  bands : Array[(Int, FixedArray[Byte])]
+}
+
+///|
+/// Payload detached before `h_present`: raw bands when within `shot_raw_budget`, else already-streamed PNG bytes.
+enum ShotPayload {
+  RawBands(ShotRaw)
+  EncodedPng(Bytes)
+}
+
+///|
+/// Max raw RGBA bytes retained across one frame's captured shots before streaming directly into `pixels::PngRows`.
+let shot_raw_budget : Int = 32 * 1024 * 1024
+
+///|
+/// A completed or failed shot already detached from `Ctx::shots` before any user callback runs.
+struct ShotDelivery {
+  watch : Option[(Array[String], (Int, Int), Array[String])]
+  done : (Option[Bytes]) -> Unit
+  payload : Option[ShotPayload]
 }
 
 ///|
@@ -117,6 +143,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
   let tree = signals::untracked(fn() {
     view::Tree::new(fn(root) {
       made.v = Some(root.tree)
+      root.tree.set_line_grid(if scale > 0.0 { scale } else { g().scale })
       root.tree.drawn_by(
         words_scale=fn() { font_scale() },
         pixel_scale=fn() { if scale > 0.0 { scale } else { g().scale } },
@@ -156,11 +183,10 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
     dpi: dpi,
     layer: -1,
     node: -1,
-    inst: FixedArray::make(0, 0.0f),
-    ninst: 0,
-    waits: false,
+    waiting: [],
     tree: Some(st),
     rect: (0.0, 0.0, 0.0, 0.0),
+    halo_proven: false,
   })
   c.read_changed("a picture taken")
 }
@@ -185,15 +211,70 @@ fn Ctx::pictures_built(self : Ctx) -> Unit {
 }
 
 ///|
-/// Every shot let go untold (a run's end): the trees of the pictures made as nodes with them.
-fn Ctx::shots_let_go(self : Ctx) -> Unit {
-  { let iter_2 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_2.next)() { Some((_, s)) => {
-    match s.tree {
-      Some(st) => st.tree.dispose()
-      Option::None => ()
+/// Clears per-build shot node links before a frame rebuilds so shots no longer built by the view are caught in
+/// `shots_after_present`, while paint-only frames keep live waiting or retrying shots attached.
+fn Ctx::shots_begin_build(self : Ctx) -> Unit {
+  if self.shots.is_empty() {
+    return
+  }
+  { let iter_b = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_b.next)() { Some((_, s)) => {
+    s.layer = -1
+    s.node = -1
+  }, None => break } } }
+}
+
+///|
+/// Whether shot `s` should be painted at frame time `at`: not waiting on images, at least one awaited image changed
+/// (decoded, failed, or bytes arrived), or `shot_wait_most` elapsed.
+fn shot_due(s : Shot, at : Double) -> Bool {
+  if s.layer < 0 || s.node < 0 {
+    return false
+  }
+  if s.waiting.is_empty() || at >= s.since + shot_wait_most {
+    return true
+  }
+  for w in s.waiting {
+    let said = image_said(w.0)
+    if said.decodes.untracked() != w.1 || (w.0.starts_with("mem:") && image_data.contains(w.0) != w.2) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether any live shot needs `frame_paint` at frame time `at`.
+fn Ctx::shots_need_paint(self : Ctx, at : Double) -> Bool {
+  if self.shots.is_empty() {
+    return false
+  }
+  { let iter_r = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_r.next)() { Some((_, s)) => {
+    if shot_due(s, at) {
+      return true
     }
   }, None => break } } }
+  false
+}
+
+///|
+/// Every pending or already-detached shot let go (a run's end or a window closing): cleared first, each caller
+/// notified once with `None` (a `take_picture` callback disposes its own `ShotTree`).
+fn Ctx::shots_let_go(self : Ctx) -> Unit {
+  if self.shots.is_empty() && self.shots_ready.is_empty() {
+    return
+  }
+  let dones : Array[(Option[Bytes]) -> Unit] = []
+  { let iter_2 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_2.next)() { Some((_, s)) => {
+    dones.push(s.done)
+  }, None => break } } }
+  for d in self.shots_ready {
+    dones.push(d.done)
+  }
   self.shots.clear()
+  self.shots_ready.clear()
+  for done in dones {
+    finish_shot_done(done, Option::None)
+  }
 }
 
 ///|
@@ -217,11 +298,10 @@ pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, 
     dpi: dpi,
     layer: -1,
     node: -1,
-    inst: FixedArray::make(0, 0.0f),
-    ninst: 0,
-    waits: false,
+    waiting: [],
     tree: Option::None,
     rect: (0.0, 0.0, 0.0, 0.0),
+    halo_proven: false,
   })
   self.read_changed("a shot taken")
 }
@@ -245,54 +325,59 @@ pub fn Ctx::taking_shot(self : Ctx, key : String) -> Bool {
 }
 
 ///|
-/// The shots built this frame painted, each into instances of its own (the frame's put back after), all of it: cut to
-/// its root, what flies over everything in it over the rest of it, its shapes' pieces after all (Ctx::emit_segs), as a
-/// frame's are; at its own pixels a point where it says (Ctx::take_shot `scale`), its words' glyphs made so.
-fn Ctx::paint_shots(self : Ctx) -> Unit {
-  if self.shots.is_empty() {
-    return
+/// Runs `f(prev_faults, shot_faults)` with `paint_faults.v` swapped to a fresh `PaintFaults::for_shot` instance,
+/// restoring `prev_faults` on return (including across early `return`s inside `f`).
+/// Note: Pion has no `defer`/`catch`/panic unwinding — a panic aborts the process rather than returning to callers.
+fn with_shot_faults[T](f : (PaintFaults, PaintFaults) -> T) -> T {
+  let prev = paint_faults.v
+  let sf = PaintFaults::for_shot(prev)
+  paint_faults.v = sf
+  let out = f(prev, sf)
+  paint_faults.v = prev
+  out
+}
+
+///|
+/// Paints one shot into a scratch instance buffer with full isolation (swapping `paint_faults` via `with_shot_faults`
+/// and saving/restoring `frame_p3`, `scale`, `words_zoom.v`, `shooting`, `shot_guard`, `shot_waits`, and
+/// `shot_waiting_srcs`). Returns `(missed, awaited_snapshots, inst, ninst)`.
+fn Ctx::paint_one_shot(self : Ctx, s : Shot, window_scale : Double) -> (Bool, Array[(String, Int, Bool)], FixedArray[Float], Int) {
+  let (x, y, w, h) = match s.tree {
+    Some(st) => st.held.rect()
+    Option::None => {
+      let n = self.nodes[s.node]
+      (n.x, n.y, n.fw, n.fh)
+    }
   }
-  let inst = self.inst
-  let ninst = self.ninst
-  // (the frame's headers where they are in its instances, none in a shot's: Ctx::ride_copy)
-  let spans = ride_spans.copy()
-  let saved_shape_tile_spans = self.shape_tile_spans.copy()
-  let saved_list_heads = list_heads_lend()
-  let saved_node_looks = node_looks.copy()
-  let saved_node_turns = node_turns.copy()
-  let saved_offsets_flat = offsets_flat.copy()
+  s.rect = (x, y, w, h)
+  self.inst = FixedArray::make(inst_size * 1024, 0.0f)
+  self.ninst = 0
+  let prev_p3 = self.frame_p3
+  let prev_zoom = words_zoom.v
+  self.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
+  self.shape_tile_spans.clear()
   ride_spans.clear()
-  let tops = dr.tops.copy()
-  let raised_tops = dr.raised_tops.copy()
-  let window_scale = self.scale
-  { let iter_3 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_3.next)() { Some((_, s)) => {
-    if s.layer < 0 || s.node < 0 {
-      continue
-    }
-    let (x, y, w, h) = match s.tree {
-      Some(st) => st.held.rect()
-      Option::None => {
-        let n = self.nodes[s.node]
-        (n.x, n.y, n.fw, n.fh)
-      }
-    }
-    s.rect = (x, y, w, h)
-    self.inst = if s.inst.length() >= inst_size * 64 { s.inst } else { FixedArray::make(inst_size * 1024, 0.0f) }
-    self.ninst = 0
-    self.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
-    self.shape_tile_spans.clear()
-    ride_spans.clear()
-    list_heads.clear()
-    node_looks.clear()
-    node_turns.clear()
-    offsets_flat.clear()
-    dr.tops.clear()
-    dr.raised_tops.clear()
-    shooting.v = true
-    shot_waits.v = false
-    if s.scale > 0.0 {
-      self.scale = s.scale
-      words_zoom.v = s.scale / window_scale
+  list_heads.clear()
+  node_looks.clear()
+  node_turns.clear()
+  offsets_flat.clear()
+  dr.tops.clear()
+  dr.raised_tops.clear()
+  let prev_shooting = shooting.v
+  let prev_guard = shot_guard.v
+  let prev_waits = shot_waits.v
+  let saved_waiting = shot_waiting_srcs.copy()
+  shot_waiting_srcs.clear()
+  shooting.v = true
+  shot_guard.v = true
+  shot_waits.v = false
+  if s.scale > 0.0 {
+    self.scale = s.scale
+    words_zoom.v = s.scale / window_scale
+  }
+  let (missed, awaited) = with_shot_faults(fn(prev_faults, sf) {
+    if s.halo_proven {
+      sf.halo_ever_put = true
     }
     push_clip(x, y, x + w, y + h)
     match s.tree {
@@ -307,13 +392,141 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
       Option::None => node_looks_apply(self, apply_wakes=false) |> ignore
     }
     self.cycle_looks()
-    self.scale = window_scale
-    words_zoom.v = 1.0
-    shooting.v = false
-    s.inst = self.inst
-    s.ninst = self.ninst
-    s.waits = shot_waits.v
+    if sf.halo_ever_put && !prev_faults.halo_none {
+      s.halo_proven = true
+    }
+    let missed = sf.short ||
+    sf.scale_overflow ||
+    (sf.halo_none && !prev_faults.halo_none && sf.halo_ever_put)
+    let awaited : Array[(String, Int, Bool)] = []
+    for src in shot_waiting_srcs {
+      let said = image_said(src)
+      let has_bytes = if src.starts_with("mem:") { image_data.contains(src) } else { false }
+      awaited.push((src, said.decodes.untracked(), has_bytes))
+    }
+    (missed, awaited)
+  })
+  shot_waiting_srcs.clear()
+  shot_waiting_srcs.extend(saved_waiting)
+  let shot_inst = self.inst
+  let shot_ninst = self.ninst
+  self.frame_p3 = prev_p3
+  self.scale = window_scale
+  words_zoom.v = prev_zoom
+  shooting.v = prev_shooting
+  shot_guard.v = prev_guard
+  shot_waits.v = prev_waits
+  (missed, awaited, shot_inst, shot_ninst)
+}
+
+///|
+/// Paints and reads back due shots atomically at `frame_paint` start (`self.ninst == 0`, before the window paints).
+/// Each shot clears the atlas at most once (only if it missed and had not already started on a clean atlas), and
+/// if any atlas clear happened (or all 8 scale slots are now full), the atlas is cleared once more before the window
+/// paints. Raw RGBA bands are detached into `self.shots_ready`; PNG compression and callbacks run after `h_present`.
+fn Ctx::take_pending_shots(self : Ctx) -> Unit {
+  if self.shots.is_empty() {
+    return
+  }
+  let at = self.clock
+  let inst = self.inst
+  let ninst = self.ninst
+  let spans = ride_spans.copy()
+  let saved_shape_tile_spans = self.shape_tile_spans.copy()
+  let saved_list_heads = list_heads_lend()
+  let saved_node_looks = node_looks.copy()
+  let saved_node_turns = node_turns.copy()
+  let saved_offsets_flat = offsets_flat.copy()
+  let tops = dr.tops.copy()
+  let raised_tops = dr.raised_tops.copy()
+  let window_scale = self.scale
+  let done_ids : Array[Int] = []
+  let mut any_cleared = false
+  let mut any_painted = false
+  let mut raw_held = 0
+  { let iter_3 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_3.next)() { Some((id, s)) => {
+    if s.layer < 0 || s.node < 0 {
+      continue
+    }
+    let end = s.since + shot_wait_most
+    if self.read_back_moved && at < end {
+      self.wants_frame = true
+      if self.wake_at < 0.0 || end < self.wake_at {
+        self.wake_at = end
+      }
+      continue
+    }
+    if !shot_due(s, at) {
+      // Keep the window's paint_watch subscribed strictly to this shot's awaited image sources.
+      for w in s.waiting {
+        image_decodes_read(w.0)
+        if w.0.starts_with("mem:") {
+          image_said(w.0).bytes.get() |> ignore
+        }
+      }
+      if self.wake_at < 0.0 || end < self.wake_at {
+        self.wake_at = end
+      }
+      continue
+    }
+    let (m1, a1, i1, n1) = self.paint_one_shot(s, window_scale)
+    let mut missed = m1
+    let mut awaited = a1
+    let mut shot_inst = i1
+    let mut shot_ninst = n1
+    any_painted = true
+    if !awaited.is_empty() && at < end {
+      s.waiting = awaited
+      if self.wake_at < 0.0 || end < self.wake_at {
+        self.wake_at = end
+      }
+      continue
+    }
+    if missed {
+      with_shot_faults(fn(_, _) {
+        glyphs_forget(told=false, reason=Other)
+        halos_forget()
+        presented.forget()
+      })
+      any_cleared = true
+      let (m2, a2, i2, n2) = self.paint_one_shot(s, window_scale)
+      missed = m2
+      awaited = a2
+      shot_inst = i2
+      shot_ninst = n2
+      if !awaited.is_empty() && at < end {
+        s.waiting = awaited
+        if self.wake_at < 0.0 || end < self.wake_at {
+          self.wake_at = end
+        }
+        continue
+      }
+    }
+    done_ids.push(id)
+    if missed {
+      // Still missing glyphs on a freshly cleared atlas: fail once with None and skip shot_watch.
+      self.shots_ready.push(ShotDelivery::{ watch: Option::None, done: s.done, payload: Option::None })
+    } else {
+      let watch = match shot_watch.v {
+        Some(_) => {
+          let (x, y, w, h) = s.rect
+          let sc = if s.scale > 0.0 { s.scale } else { window_scale }
+          let words = match s.tree {
+            Some(st) => tree_shot_words(st.tree)
+            Option::None => self.shot_words(s.node)
+          }
+          Some((words, ((w * sc).round().to_int(), (h * sc).round().to_int()), shot_drawn_of(shot_inst, shot_ninst, x, y)))
+        }
+        Option::None => Option::None
+      }
+      let (payload, added_raw) = self.shot_capture_pixels(s, shot_inst, shot_ninst, window_scale, shot_raw_budget - raw_held)
+      raw_held = raw_held + added_raw
+      self.shots_ready.push(ShotDelivery::{ watch: watch, done: s.done, payload: payload })
+    }
   }, None => break } } }
+  for id in done_ids {
+    self.shots.remove(id)
+  }
   self.inst = inst
   self.ninst = ninst
   ride_spans.clear()
@@ -332,25 +545,30 @@ fn Ctx::paint_shots(self : Ctx) -> Unit {
   dr.tops.extend(tops)
   dr.raised_tops.clear()
   dr.raised_tops.extend(raised_tops)
+  if any_painted {
+    if any_cleared || (glyph_scale_slots_full() && glyph_scale_slot_peek(window_scale) < 0) {
+      with_shot_faults(fn(_, _) {
+        glyphs_forget(told=false, reason=Other)
+        halos_forget()
+        presented.forget()
+      })
+    } else {
+      // Advance atlas usage cycle so completed or waiting shot shelves never pin out the window's own frame.
+      text_atlas_next_frame()
+    }
+  }
 }
 
 ///|
-/// Once the frame drawn at `at` (its moment) is presented, each shot built and painted in it with nothing in it still
-/// coming (or waited for long enough by then) taken whole and told: drawn by the host a window's height at a time,
-/// moved up by what is taken, its rows read back into its PNG. One with a picture still coming waits for the frame that
-/// brings it (the host's), or its time's end. One not built in this frame (what built it is gone) is let go untold.
+/// Once the frame drawn at `at` (its moment) is presented, detach any shots that vanished across a rebuild, then
+/// encode PNGs and invoke `shot_watch` + `done` from the detached queue so callbacks cannot collide with new requests.
 fn Ctx::shots_after_present(self : Ctx, at : Double) -> Unit {
-  if self.shots.is_empty() {
+  if self.shots.is_empty() && self.shots_ready.is_empty() {
     return
   }
-  let ended : Array[(Int, Option[Bytes])] = []
   let gone : Array[Int] = []
   { let iter_4 = collections::ordered_map_iter_lazy(self.shots); while true { match (iter_4.next)() { Some((id, s)) => {
-    let (layer, node) = (s.layer, s.node)
-    s.layer = -1
-    s.node = -1
-    if layer < 0 || node < 0 {
-      // (asked for once this frame was built: built from the next)
+    if s.layer < 0 || s.node < 0 {
       if s.asked == self.frame_no {
         self.wants_frame = true
       } else {
@@ -358,72 +576,70 @@ fn Ctx::shots_after_present(self : Ctx, at : Double) -> Unit {
       }
       continue
     }
-    // (its layout read back still moving: taken once it is not)
-    if self.read_back_moved {
-      self.wants_frame = true
-      continue
-    }
     let end = s.since + shot_wait_most
-    if s.waits && at < end {
-      // (the host's frame as a picture comes; its time's end at the latest)
+    if !s.waiting.is_empty() && at < end {
       if self.wake_at < 0.0 || end < self.wake_at {
         self.wake_at = end
       }
-      continue
     }
-    // (told what watches the shots taken: a Tester's, Tester::shot_drawn)
-    match shot_watch.v {
-      Some(w) => {
-        let words = match s.tree {
-          Some(st) => tree_shot_words(st.tree)
-          Option::None => self.shot_words(node)
-        }
-        w(words, s)
-      }
-      Option::None => ()
-    }
-    ended.push((id, self.shot_png(s)))
   }, None => break } } }
   for id in gone {
     match self.shots.get(id) {
-      Option::Some(payload_3) if (match payload_3.tree { Some(st) => true, _ => false }) => match payload_3.tree { Some(st) => st.tree.dispose(), _ => panic("unreachable") }
-      _ => ()
-    }
-    self.shots.remove(id)
-  }
-  for e in ended {
-    match self.shots.get(e.0) {
       Some(s) => {
-        self.shots.remove(e.0)
-        finish_shot_done(s.done, e.1)
-        // (built no more, and what the view does with it shown)
-        self.wants_frame = true
+        self.shots.remove(id)
+        self.shots_ready.push(ShotDelivery::{ watch: Option::None, done: s.done, payload: Option::None })
       }
       Option::None => ()
     }
+  }
+  if self.shots_ready.is_empty() {
+    return
+  }
+  let deliveries = self.shots_ready.copy()
+  self.shots_ready.clear()
+  for d in deliveries {
+    match (d.watch, shot_watch.v) {
+      (Some(payload), Some(w)) => w(payload.0, payload.1, payload.2)
+      _ => ()
+    }
+    let png = match d.payload {
+      Some(ShotPayload::RawBands(raw)) => Some(shot_encode_png(raw))
+      Some(ShotPayload::EncodedPng(bytes)) => Some(bytes)
+      Option::None => Option::None
+    }
+    finish_shot_done(d.done, png)
+    // (built no more, and what the view does with it shown)
+    self.wants_frame = true
   }
 }
 
 ///|
-/// Shot `s` as painted (its root where `rect` says), drawn by the host shot_band_most rows at a time at its pixels a point and read
-/// back into a PNG of them; None where the host cannot.
-fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
+/// Captures shot `s`'s painted instances right after painting while the atlas holds its slots. Returns
+/// `(payload, raw_bytes_retained)`: keeps raw RGBA bands when the whole shot fits within `raw_budget_left`, otherwise
+/// streams one band at a time directly into `pixels::PngRows` to bound retained memory.
+fn Ctx::shot_capture_pixels(self : Ctx, s : Shot, a : FixedArray[Float], ninst : Int, window_scale : Double, raw_budget_left : Int) -> (Option[ShotPayload], Int) {
   let (nx, ny, nw, nh) = s.rect
-  let sc = if s.scale > 0.0 { s.scale } else { self.scale }
+  let sc = if s.scale > 0.0 { s.scale } else { window_scale }
   let rows = (nh * sc).round().to_int()
   let cols = (nw * sc).round().to_int()
   let win = shot_band_most
   if rows <= 0 || cols <= 0 {
-    return Option::None
+    return (Option::None, 0)
   }
-  let png = pixels::PngRows::new(cols, rows)
-  let a = s.inst
+  let total_raw = if raw_budget_left > 0 && cols <= raw_budget_left / 4 && rows <= (raw_budget_left / 4) / cols {
+    cols * rows * 4
+  } else {
+    -1
+  }
+  let keep_raw = total_raw >= 0
   // the pieces of its shapes after everything drawn (kind 12): kept as they are, at the end, in every band
-  let mut pieces = s.ninst
+  let mut pieces = ninst
   while pieces > 0 && a[(pieces - 1) * inst_size + 5] == 12.0f {
     pieces = pieces - 1
   }
-  let band_inst = FixedArray::make(s.ninst * inst_size + inst_size, 0.0f)
+  let band_inst = FixedArray::make(ninst * inst_size + inst_size, 0.0f)
+  let bands : Array[(Int, FixedArray[Byte])] = []
+  let streamed : Option[pixels::PngRows] = if keep_raw { Option::None } else { Some(pixels::PngRows::new(cols, rows)) }
   let mut taken = 0
   while taken < rows {
     let band = if rows - taken < win { rows - taken } else { win }
@@ -447,20 +663,39 @@ fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
       shift_inst(band_inst, o, dx, dy)
       k = k + 1
     }
-    let np = s.ninst - pieces
+    let np = ninst - pieces
     if np > 0 {
       a.blit_to(band_inst, len=np * inst_size, src_offset=pieces * inst_size, dst_offset=k * inst_size)
     }
     let out = FixedArray::make(cols * band * 4, 0.to_byte())
     if !h_drawn_pixels_of(band_inst, k + np, sc, cols, band, out) {
-      return Option::None
+      return (Option::None, 0)
     }
-    png.add(out, band)
+    match streamed {
+      Some(png) => png.add(out, band)
+      Option::None => bands.push((band, out))
+    }
     taken = taken + band
   }
-  // embed PNG pHYs DPI metadata when dpi > 0
-  let raw = png.end()
-  Some(if s.dpi > 0.0 { pixels::png_with_dpi(raw, s.dpi) } else { raw })
+  match streamed {
+    Some(png) => {
+      let encoded = png.end()
+      let final_bytes = if s.dpi > 0.0 { pixels::png_with_dpi(encoded, s.dpi) } else { encoded }
+      (Some(ShotPayload::EncodedPng(final_bytes)), 0)
+    }
+    Option::None => (Some(ShotPayload::RawBands(ShotRaw::{ cols: cols, rows: rows, dpi: s.dpi, bands: bands })), total_raw)
+  }
+}
+
+///|
+/// Pure-CPU PNG encoding of raw RGBA bands, deferred until after `h_present`.
+fn shot_encode_png(raw : ShotRaw) -> Bytes {
+  let png = pixels::PngRows::new(raw.cols, raw.rows)
+  for band in raw.bands {
+    png.add(band.1, band.0)
+  }
+  let encoded = png.end()
+  if raw.dpi > 0.0 { pixels::png_with_dpi(encoded, raw.dpi) } else { encoded }
 }
 
 ///|
@@ -772,6 +1007,13 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     if csat < 1.0 {
       saturating.push((c.id, self.ninst, csat))
     }
+    // (its box's edges on whole pixels, as the window's tree draws it at rest: edge_set.pion)
+    let set = if edges_show(view::PaintNode::of_content(c)) { self.edges_at_rest(ux, uy, c.w, c.h) } else { edge_set_none }
+    self.edges_now(set)
+    self.set_ox = 0.0
+    self.set_oy = 0.0
+    let bx = x + set.dx * s
+    let by = y + set.dy * s
     if c.blur > 0.0 || ga < 0.9999 {
       let need_fallback = gpu_layers.v >= max_gpu_layers || (c.blur <= 0.0 && tree.subtree_has_backdrop(c.id))
       if need_fallback {
@@ -781,10 +1023,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       } else {
         let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
         let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
-        emit_shot_blur(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
+        emit_shot_blur(14.0, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, 1.0)
         let push_idx = self.ninst - 1
         gpu_layers.v += 1
-        blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, pop_alpha, push_idx, a, 1.0))
+        blurring.push((c.id, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, pop_alpha, push_idx, a, 1.0))
         a_eff = 1.0
       }
     }
@@ -797,9 +1039,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let turn = tree.turn_angle_of(c.id)
     // (its outer ring round its ground as that is drawn, ring_ground, its seam sealed under it where it is opaque and
     // flush with it, as the window's tree does: Ctx::emit_flush_outer_ring_seal)
-    let ringed = if c.ring.0 != 0.0 { ring_ground(c, x, y, s, ground_drawn) } else { Option::None }
+    let ringed = if c.ring.0 != 0.0 { ring_ground(c, bx, by, s, ground_drawn) } else { Option::None }
     match ringed {
-      Some((c, x, y)) => self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, turn)
+      Some((c, x, y)) => self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, turn, dw=set.dw, dh=set.dh)
       Option::None => ()
     }
     let block_at = self.ninst
@@ -807,7 +1049,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
     let (outer_ring_at, outer_ring_count) = match ringed {
-      Some((c, x, y)) => self.emit_outer_ring(tree, c, x, y, a_eff, s)
+      Some((c, x, y)) => self.emit_outer_ring(tree, c, x, y, a_eff, s, dw=set.dw, dh=set.dh)
       Option::None => (-1, 0)
     }
     self.corners_round = prev_round
@@ -816,14 +1058,14 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     if c.clips && !c.clips_self {
       let clips_past = tree.clips_past_of(c.id)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
-      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
+      let ch = push_node_clip(c, ground_drawn, bx, by, dmax(0.0, c.h + set.dh + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale, dw=set.dw * s)
       clipping.push(c.id)
       clip_simple = c.clips_way == 0 && clips_past == 0.0 && !ground_drawn.reshaped()
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + ch)
+          push_clip_intersect(x + from * s, by, x + dmax(from, to) * s, by + ch)
           clipping.push(c.id)
           clip_simple = false
         }

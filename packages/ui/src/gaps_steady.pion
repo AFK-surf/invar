@@ -62,6 +62,8 @@ struct GapsSteady {
   mut found : collections::OrderedSet[String]
   mut window : (Double, Double)
   mut words : Double
+  // (the moment of the frame last judged)
+  mut judged : Double
 }
 
 ///|
@@ -90,6 +92,7 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
   gaps_steady.found.clear()
   gaps_steady.window = (-1.0, -1.0)
   gaps_steady.words = -1.0
+  gaps_steady.judged = -1.0e9
   gaps_tree_words_capture.v = false
   gaps_tree_words_valid.v = false
   gaps_tree_words_buf.clear()
@@ -180,6 +183,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   let out : Array[String] = []
   let words = signals::untracked(font_scale)
   let resized = gaps_steady.window != (self.w, self.h) || gaps_steady.words != words
+  gaps_steady.judged = now
   gaps_steady.window = (self.w, self.h)
   gaps_steady.words = words
   // Use physical contact state so modern View drags count as held while up, cancel, and focus loss still clear it.
@@ -416,6 +420,24 @@ fn gaps_crossfading(was : Option[view::NodeId], cur : Option[view::NodeId], was_
     (Some(p), Some(c)) => p != c && (gaps_holds(fading, p) || gaps_holds(was_fading, c))
     _ => false
   }
+}
+
+///|
+/// The frame just drawn, which sizes_steady tells is the one before again (Ctx::sizes_try_skip_steady, `before` the moment
+/// it judged that one at), taken as judged: no line moved, so each pair stands with no way of its own, as
+/// gaps_steady_faults would leave it. False, nothing done, where the frame before was not judged here or the hand is down.
+fn gaps_steady_same(before : Double, now : Double) -> Bool {
+  if gaps_steady.judged != before || pointer_or_touch_down(g()) {
+    return false
+  }
+  gaps_steady.judged = now
+  gaps_steady.ways.each(fn(_, w) {
+    w.at = now
+    w.way = 0.0
+    w.went = 0.0
+    w.back = 0.0
+  })
+  true
 }
 
 ///|

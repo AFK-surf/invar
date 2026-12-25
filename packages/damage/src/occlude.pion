@@ -97,7 +97,7 @@ pub fn Damage::occlude(
     self.occ_ok = true
     return (inst, count)
   }
-  let ip = fixed_array_data_ptr(inst)
+  let ip = unsafe { fixed_array_data_ptr(inst) }
   let mut k = 0
   let mut o = 0
   while k < count {
@@ -105,7 +105,7 @@ pub fn Damage::occlude(
       halt::saying("damage: invalid instance span", loc="occlude.pion:occlude")
     }
     let bytes = k.to_int64() * 256L
-    let kv = Float::from_bits(ptr_read_i32(ip, bytes + 20L))
+    let kv = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 20L) })
     let kind = (kv + f_half).to_int()
     if kind == 12 {
       break
@@ -116,20 +116,20 @@ pub fn Damage::occlude(
     let at = units
     units += 1
     if kind < 8 || (kind != 8 && kind != 13 && kind != 14 && kind != 15) {
-      if !open && kind == 0 && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f1 && Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() * Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() >= least {
+      if !open && kind == 0 && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f1 && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) }).to_double() * Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) }).to_double() >= least {
         last = at
       } else if kind == 1 && !open && glyphs_off && !glass_met {
         // (where it is asked first: most glyphs are in the window)
-        let x = Float::from_bits(ptr_read_i32(ip, bytes))
-        let y = Float::from_bits(ptr_read_i32(ip, bytes + 4L))
-        let gw = Float::from_bits(ptr_read_i32(ip, bytes + 8L))
-        let gh = Float::from_bits(ptr_read_i32(ip, bytes + 12L))
+        let x = Float::from_bits(unsafe { ptr_read_i32(ip, bytes) })
+        let y = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 4L) })
+        let gw = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) })
+        let gh = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) })
         if x > off_x || y > off_y || x + gw < off_lo || y + gh < off_lo {
           // (drawn within its rect alone: not turned (32), tagged or adaptive (20..23: reading or read by what is
           // under it), its size not negative nor not a number; on every renderer kind 1 has no grow (apple_render.m,
           // gles_render.h, win_render.cpp, web/host.js), its clip (16..19) and fades (52..59) only taking from it)
-          let marks = ptr_read_i64(ip, bytes + 80L) | ptr_read_i64(ip, bytes + 88L)
-          if marks == 0L && ptr_read_i32(ip, bytes + 128L) == 0 && gw >= f0 && gh >= f0 {
+          let marks = unsafe { ptr_read_i64(ip, bytes + 80L) } | unsafe { ptr_read_i64(ip, bytes + 88L) }
+          if marks == 0L && (unsafe { ptr_read_i32(ip, bytes + 128L) }) == 0 && gw >= f0 && gh >= f0 {
             hidden[at] = true
             off += 1
           }
@@ -169,7 +169,7 @@ pub fn Damage::occlude(
             off += step
           }
         }
-        if !hidden[at] && !is_layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f0 && !reads && self.group_has_large_cover(gid, least, 0) {
+        if !hidden[at] && !is_layered && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f0 && !reads && self.group_has_large_cover(gid, least, 0) {
           last = at
         }
         k += step
@@ -235,7 +235,7 @@ pub fn Damage::occlude(
     let k = unit_at[u]
     let o = k * inst_size
     let bytes = k.to_int64() * 256L
-    let kind = (Float::from_bits(ptr_read_i32(ip, bytes + 20L)) + f_half).to_int()
+    let kind = (Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 20L) }) + f_half).to_int()
     if kind == 14 || kind == 15 {
       u -= 1
       continue
@@ -247,9 +247,9 @@ pub fn Damage::occlude(
       let in_bounds = if kind == 13 {
         true
       } else {
-        let ix = Float::from_bits(ptr_read_i32(ip, bytes)).to_double()
-        let iy = Float::from_bits(ptr_read_i32(ip, bytes + 4L)).to_double()
-        ix >= all.x0 && iy >= all.y0 && ix + Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() <= all.x1 && iy + Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() <= all.y1
+        let ix = Float::from_bits(unsafe { ptr_read_i32(ip, bytes) }).to_double()
+        let iy = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 4L) }).to_double()
+        ix >= all.x0 && iy >= all.y0 && ix + Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) }).to_double() <= all.x1 && iy + Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) }).to_double() <= all.y1
       }
       if in_bounds && (kind == 0 || kind == 1 || (self.hideable(inst, k, kind) && !(is_glass(kind) && inked_above))) {
         r.clear()
@@ -288,10 +288,10 @@ pub fn Damage::occlude(
         }
       }
     }
-    if (kind == 5 || kind == 6) && Float::from_bits(ptr_read_i32(ip, bytes + 80L)) < f0 {
+    if (kind == 5 || kind == 6) && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 80L) }) < f0 {
       inked_above = false
     } else if !inked_above {
-      inked_above = kind == 7 || (Float::from_bits(ptr_read_i32(ip, bytes + 92L)) != f0 && inst_inked(inst, o, kind)) ||
+      inked_above = kind == 7 || (Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 92L) }) != f0 && inst_inked(inst, o, kind)) ||
       (kind == 13 && self.group_has(inst[o + 12].to_int(), 0, group_ink)) ||
       (kind == 8 && self.lens_has_inked(inst, k, pieces))
     }
@@ -300,14 +300,14 @@ pub fn Damage::occlude(
       continue
     }
     if kind == 0 {
-      if !layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f1 && !(Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() * Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() < least) {
+      if !layered && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f1 && !(Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) }).to_double() * Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) }).to_double() < least) {
         let was = self.cover_log.length()
         covers = self.cover_add(inst, k, w, h, covers)
         if self.cover_log.length() != was {
           refresh_cover_bounds(all, self.covers, covers)
         }
       }
-    } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && Float::from_bits(ptr_read_i32(ip, bytes + 92L)) < f0) {
+    } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 92L) }) < f0) {
       if covers > 0 {
         let g = occ_glass
         g.clear()
@@ -333,7 +333,7 @@ pub fn Damage::occlude(
         all.clear()
         self.cover_logged_clear()
       }
-    } else if kind == 13 && !layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f0 {
+    } else if kind == 13 && !layered && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f0 {
       let gid = inst[o + 12].to_int()
       if self.group_has_large_cover(gid, least, 0) {
         let h0 = inst[o + 16].to_double()
@@ -349,8 +349,8 @@ pub fn Damage::occlude(
           gid,
           inst[o + 13].to_int(),
           eff_span,
-          Float::from_bits(ptr_read_i32(ip, bytes)).to_double(),
-          Float::from_bits(ptr_read_i32(ip, bytes + 4L)).to_double(),
+          Float::from_bits(unsafe { ptr_read_i32(ip, bytes) }).to_double(),
+          Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 4L) }).to_double(),
           has_cut,
           h0,
           h1,
@@ -1181,11 +1181,11 @@ fn refresh_cover_bounds(all : Rect, covers : FixedArray[Double], n : Int) -> Uni
 }
 
 // Float compares both signs of zero equal. Mask the signs after combining the marks.
-fn zero_quad(p : Ptr, off : Int64) -> Bool {
+unsafe fn zero_quad(p : Ptr, off : Int64) -> Bool {
   ((ptr_read_i64(p, off) | ptr_read_i64(p, off + 8L)) & 0x7fffffff7fffffffL) == 0L
 }
 
-fn solid_cover(p : Ptr, off : Int64) -> Bool {
+unsafe fn solid_cover(p : Ptr, off : Int64) -> Bool {
   if ptr_read_i32(p, off + 44L) != 0x3f800000 { return false }
   let marks = ptr_read_i32(p, off + 28L) | ptr_read_i32(p, off + 128L) |
   ptr_read_i32(p, off + 84L) | ptr_read_i32(p, off + 88L) | ptr_read_i32(p, off + 92L) |
@@ -1198,9 +1198,9 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
     halt::saying("damage: an instance past its frame", loc="occlude.pion:cover_add")
   }
   let o = k * inst_size
-  let ip = fixed_array_data_ptr(a)
+  let ip = unsafe { fixed_array_data_ptr(a) }
   let bytes = k.to_int64() * 256L
-  let solid = solid_cover(ip, bytes)
+  let solid = unsafe { solid_cover(ip, bytes) }
   let aw = a[o + 2].to_double()
   let ah = a[o + 3].to_double()
   if !solid || aw * ah < w * h * cover_least {
@@ -1286,9 +1286,9 @@ pub fn inst_covers_window(a : FixedArray[Float], k : Int, w : Double, h : Double
   if (a[o + 5] + f_half).to_int() != 0 {
     return false
   }
-  let ip = fixed_array_data_ptr(a)
+  let ip = unsafe { fixed_array_data_ptr(a) }
   let bytes = k.to_int64() * 256L
-  if !solid_cover(ip, bytes) || !zero_quad(ip, bytes + 96L) || !zero_quad(ip, bytes + 144L) || !zero_quad(ip, bytes + 176L) {
+  if !(unsafe { solid_cover(ip, bytes) }) || !(unsafe { zero_quad(ip, bytes + 96L) }) || !(unsafe { zero_quad(ip, bytes + 144L) }) || !(unsafe { zero_quad(ip, bytes + 176L) }) {
     return false
   }
   let ax = a[o].to_double()
@@ -1306,7 +1306,7 @@ pub fn inst_covers_window(a : FixedArray[Float], k : Int, w : Double, h : Double
   a[o + 19].to_double() >= h &&
   // (its outer clip, where it has one, over the whole window too)
   (
-    zero_quad(ip, bytes + 160L) ||
+    unsafe { zero_quad(ip, bytes + 160L) } ||
     (
       a[o + 40].to_double() <= 0.0 &&
       a[o + 41].to_double() <= 0.0 &&

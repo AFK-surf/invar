@@ -1167,3 +1167,195 @@ test "ui: Gpu3dTexture lifecycle, validation, pass depth-gate isolation, and gpu
   tgt.destroy()
   t.dispose()
 }
+
+test "ui: gpu3d error distinction, buffer bounds check, and async per-object failures" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let err_code : signals::Ref[Int] = signals::ref_new(0)
+  let hook_ok : signals::Ref[Bool] = signals::ref_new(true)
+  let upd_calls : signals::Ref[Int] = signals::ref_new(0)
+  let fail_queue : Array[(Int, Int)] = []
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { hook_ok.v },
+    fn(_, _, _) {
+      upd_calls.v = upd_calls.v + 1
+      hook_ok.v
+    },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { hook_ok.v },
+    fn(_) { () },
+    fn(_, _) { hook_ok.v },
+    fn(_) { () },
+    fn(_, _, _, _, _) { hook_ok.v },
+    fn() { () },
+    last_error=Some(fn() { err_code.v }),
+    take_failures=Some(fn(out, max_pairs) {
+      let mut taken = 0
+      while taken < max_pairs && fail_queue.length() > 0 {
+        let (k, id) = fail_queue[0]
+        let _ = fail_queue.remove(0)
+        out[taken * 2] = k
+        out[taken * 2 + 1] = id
+        taken = taken + 1
+      }
+      taken
+    }),
+  )
+
+  let b1 = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(32)) {
+    Some(b) => b
+    None => panic("b1 failed")
+  }
+  g3d_check(gpu3d_last_error() is None, "success clears error")
+  // Out-of-bounds update is rejected synchronously without calling native hook.
+  g3d_check(!b1.update(24, Bytes::new(16)), "oob update rejected")
+  g3d_check(upd_calls.v == 0, "oob update did not call host hook")
+  g3d_check(gpu3d_last_error() == Some(Gpu3dError::Invalid), "oob sets Invalid")
+  g3d_check(b1.update(8, Bytes::new(16)) && upd_calls.v == 1, "in-bounds update succeeds")
+  g3d_check(gpu3d_last_error() is None, "in-bounds update clears error")
+
+  // Host error mapping: QueueFull vs Invalid vs ContextLost.
+  let _ = t.frame_as_host()
+  hook_ok.v = false
+  err_code.v = hostapi::gpu3d_err_full
+  let tgt = ShaderTarget::new(16, 16)
+  g3d_check(
+    !tgt.draw_3d(Gpu3dPassDesc::{ ..Gpu3dPassDesc::default(), clear_color: Some((0.0, 0.0, 0.0, 1.0)) }),
+    "full pass returns false",
+  )
+  g3d_check(gpu3d_last_error() == Some(Gpu3dError::QueueFull) && tgt.rev() == 0, "QueueFull mapped and rev unchanged")
+  g3d_check(t.frame_as_host(), "QueueFull must request a next frame automatically")
+
+  err_code.v = hostapi::gpu3d_err_lost
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) is None, "lost create returns None")
+  g3d_check(gpu3d_last_error() == Some(Gpu3dError::ContextLost), "ContextLost mapped")
+
+  // Backends without a last_error hook never report QueueFull.
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { false },
+    fn(_, _, _) { false },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { false },
+    fn(_) { () },
+    fn(_, _) { false },
+    fn(_) { () },
+    fn(_, _, _, _, _) { false },
+    fn() { () },
+  )
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) is None, "no-hook failure returns None")
+  g3d_check(gpu3d_last_error() == Some(Gpu3dError::Invalid), "no-hook backend never returns QueueFull")
+
+  // Reinstall hooks with take_failures and test >64 drain + kind check + healthy preservation.
+  hook_ok.v = true
+  err_code.v = 0
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+    take_failures=Some(fn(out, max_pairs) {
+      let mut taken = 0
+      while taken < max_pairs && fail_queue.length() > 0 {
+        let (k, id) = fail_queue[0]
+        let _ = fail_queue.remove(0)
+        out[taken * 2] = k
+        out[taken * 2 + 1] = id
+        taken = taken + 1
+      }
+      taken
+    }),
+  )
+  let healthy = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) {
+    Some(b) => b
+    None => panic("healthy failed")
+  }
+  let dead_list : Array[Gpu3dBuffer] = []
+  for _i in 0..<70 {
+    match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) {
+      Some(b) => dead_list.push(b)
+      None => panic("dead_list create failed")
+    }
+  }
+  // Wrong kind for healthy buffer must NOT kill it; pipeline kind (2) is ignored by outside_gpu3d_failed.
+  let pipe = match Gpu3dPipeline::new(
+    Gpu3dPipelineDesc::{
+      ..Gpu3dPipelineDesc::default(),
+      shader: Gpu3dShaderSource::per_backend(
+        msl="vertex void v() {} fragment float4 f() { return float4(1); }",
+        msl_vertex_entry="v",
+        msl_fragment_entry="f",
+      ),
+      uniform_blocks: [(0, "U")],
+      vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+    },
+  ) {
+    Some(p) => p
+    None => panic("pipeline create failed")
+  }
+  fail_queue.push((3, healthy.id()))
+  fail_queue.push((2, pipe.id()))
+  for b in dead_list {
+    fail_queue.push((0, b.id()))
+  }
+  on_outside(hostapi::outside_gpu3d_failed, 0, 0)
+  g3d_check(healthy.is_alive(), "mismatched kind must not kill healthy buffer")
+  g3d_check(pipe.is_alive(), "kind 2 (pipeline) must be ignored by outside_gpu3d_failed")
+  g3d_check(b1.is_alive(), "unrelated buffer stays alive")
+  for b in dead_list {
+    g3d_check(!b.is_alive() && b.id() == 0, "failed buffer marked dead across >64 drain")
+  }
+  pipe.release()
+  b1.release()
+  healthy.release()
+  tgt.destroy()
+  t.dispose()
+}
+
+test "ui: outside_layer_lost resets ShaderTarget rendered state and bumps rev" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let pass_calls : signals::Ref[Int] = signals::ref_new(0)
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) {
+      pass_calls.v = pass_calls.v + 1
+      true
+    },
+    fn() { () },
+  )
+  let tgt = ShaderTarget::new(32, 24)
+  let pass = Gpu3dPassDesc::{ ..Gpu3dPassDesc::default(), clear_color: Some((0.0, 0.0, 0.0, 1.0)) }
+  g3d_check(tgt.draw_3d(pass) && pass_calls.v == 1, "initial draw_3d accepted")
+  let rev_before = tgt.rev()
+  g3d_check(tgt.rendered_w == 32 && tgt.rendered_h == 24 && !tgt.cleared_empty && rev_before == 1, "rendered state recorded")
+  let _ = t.frame_as_host()
+  g3d_check(!t.frame_as_host(), "idle before outside_layer_lost")
+  on_outside(hostapi::outside_layer_lost, tgt.layer_id(), 0)
+  g3d_check(t.frame_as_host(), "outside_layer_lost must request a repaint on main window (wid == 0)")
+  g3d_check(tgt.rendered_w == 0 && tgt.rendered_h == 0 && tgt.cleared_empty, "layer_lost resets rendered state")
+  g3d_check(tgt.rev() == rev_before + 1, "layer_lost bumps rev so one-shot callers redraw")
+  // Next draw_3d on the failed target returns false/Invalid without sending a pass or bumping rev.
+  g3d_check(!tgt.draw_3d(pass) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "next draw_3d after layer_lost fails Invalid")
+  g3d_check(pass_calls.v == 1 && tgt.rev() == rev_before + 1, "failed target short-circuits without host call or rev bump")
+  // Subsequent draw_3d (after caller handled failure) can proceed again.
+  g3d_check(tgt.draw_3d(pass) && pass_calls.v == 2, "subsequent draw_3d succeeds once failure is reported")
+  // Context loss (outside_gpu_reset) clears pass_failed rather than failing as Invalid.
+  on_outside(hostapi::outside_layer_lost, tgt.layer_id(), 0)
+  on_outside(outside_gpu_reset, 0, 0)
+  g3d_check(tgt.draw_3d(pass) && pass_calls.v == 3, "context loss clears pass_failed")
+  tgt.destroy()
+  t.dispose()
+}

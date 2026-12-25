@@ -14,7 +14,7 @@ permissions:
 
 env:
   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
-  PION_SHA: 3ce68b25c38f0c548c39889f92d0801c31f6e098
+  PION_SHA: b50e85852ecb57100de0e6ab2409bd8c8ebbb797
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "15"
 
@@ -632,6 +632,7 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_key }}
           restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_key }}-run-
             ${{ steps.pion-env.outputs.cstub_prefix }}-
           # Partial and seed archives (even full seeds) may lack native stubs.
           lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
@@ -843,7 +844,7 @@ jobs:
                           finished.append((label, sub_rc, dt_s))
               return finished, killed, unreaped
 
-          # pion@3ce68b25 serializes index.tsv RMW via flock(LOCK_EX) on index.tsv.lock,
+          # pionc serializes index.tsv RMW via flock(LOCK_EX) on index.tsv.lock,
           # publishes CAS objects via exclusive link()/atomic rename, and protects active
           # peers via pin files. Run all three targets in parallel at --jobs 1 (3 cores).
           steps = [
@@ -980,7 +981,7 @@ jobs:
         # The save takes 1-3 s, but what runs after it (the CAS budget check, timing report, post checkout and the
         # runner's own "Complete job", 2-4 s of it orphan-process cleanup) took ~11 s outside JOB_START_EPOCH in job
         # 149305861514, which ended at 184 s with every step green. Past 165 s skip it.
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && !startsWith(steps.cstub-cache.outputs.cache-matched-key, steps.pion-env.outputs.cstub_key) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -le 165 ]; then
@@ -992,13 +993,15 @@ jobs:
 
       - name: Save pion cstub cache
         id: cstub-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' && steps.cstub-save-budget.outputs.allow == 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: ${{ success() && github.ref == 'refs/heads/main' && !startsWith(steps.cstub-cache.outputs.cache-matched-key, steps.pion-env.outputs.cstub_key) && steps.cstub-save-budget.outputs.allow == 'true' }}
+        continue-on-error: true
+        uses: ./scripts/ci-caches/save
         with:
+          seconds: 15
           path: |
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_key }}
+          key: ${{ steps.pion-env.outputs.cstub_key }}-run-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
@@ -1027,10 +1030,10 @@ jobs:
       - name: Save pion CAS cache
         id: cas-save
         if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
-        timeout-minutes: 1
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: ./scripts/ci-caches/save
         with:
+          seconds: 25
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -1360,7 +1363,7 @@ jobs:
           gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' pion.lock)"
           dl_ok=0
           if printf '%s' "$gpu_rev" | grep -Eq '^[0-9a-f]{40}$'; then
-            gpu_dir="$early_cache/git/checkouts/$gpu_rev/packages/gpu/native"
+            gpu_dir="$early_cache/$gpu_rev/packages/gpu/native"
             mkdir -p "$gpu_dir"
             pids=()
             for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_metal.m; do
@@ -1380,7 +1383,7 @@ jobs:
             fi
           fi
           if [ "$dl_ok" -eq 1 ]; then
-            PION_CACHE_DIR="$early_cache" bash packages/host/remote/check_metal.sh &
+            IV_GPU_NATIVE_DIR="$gpu_dir" bash packages/host/remote/check_metal.sh &
             child=$!
             wait "$child"
             rc=$?
@@ -1653,53 +1656,42 @@ jobs:
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore pion CAS cache
-        id: cas-cache
-        timeout-minutes: 1
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Together, and 20 s at most: a cache that is not there by then is compiled instead (scripts/ci-caches/restore).
+      - name: Restore pion CAS and native C/Obj-C .o caches
+        id: caches
+        uses: ./scripts/ci-caches/restore
         with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cas_base }}-full-run-
-            ${{ steps.pion-env.outputs.cas_base }}-full-
-            ${{ steps.pion-env.outputs.cas_base }}
-            ${{ steps.pion-env.outputs.cas_prefix }}-
-
-      - name: Discard incomplete pion CAS
-        id: cas-cleanup
-        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
-        run: |
-          rm -rf "${{ runner.temp }}/pion-cas"
-          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
-
-      - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
-        id: cstub-cache
-        if: ${{ !(contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-')) }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
-            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_key }}
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cstub_prefix }}-
-
-      - name: Restore pion cdylib cstub cache (reuse -fPIC native C/Obj-C .o for embed-host)
-        id: cstub-cdylib-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
-            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_cdylib_key }}
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cstub_cdylib_prefix }}-
+          seconds: 20
+          caches: |
+            [
+              {
+                "id": "cas",
+                "path": ["${{ runner.temp }}/pion-cas"],
+                "key": "${{ steps.pion-env.outputs.cas_base }}-full-run",
+                "restore-keys": [
+                  "${{ steps.pion-env.outputs.cas_base }}-full-run-",
+                  "${{ steps.pion-env.outputs.cas_base }}-full-",
+                  "${{ steps.pion-env.outputs.cas_base }}",
+                  "${{ steps.pion-env.outputs.cas_prefix }}-"
+                ]
+              },
+              {
+                "id": "cstub",
+                "path": ["${{ runner.temp }}/pion-cas/obj/cstub_*.o", "${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps"],
+                "key": "${{ steps.pion-env.outputs.cstub_key }}",
+                "restore-keys": ["${{ steps.pion-env.outputs.cstub_key }}-run-", "${{ steps.pion-env.outputs.cstub_prefix }}-"]
+              },
+              {
+                "id": "cstub-cdylib",
+                "path": ["${{ runner.temp }}/pion-cas/obj/cstub_*.o", "${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps"],
+                "key": "${{ steps.pion-env.outputs.cstub_cdylib_key }}",
+                "restore-keys": ["${{ steps.pion-env.outputs.cstub_cdylib_prefix }}-"]
+              }
+            ]
 
       - name: Run Metal CLI, MT stress, JSX build & embed host (pipelined)
         env:
-          CAS_EXACT_HIT: ${{ steps.cas-cache.outputs.cache-hit == 'true' || startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+          CAS_EXACT_HIT: ${{ startsWith(fromJSON(steps.caches.outputs.matched).cas, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           set -euo pipefail
           exec 3>&1
@@ -1755,6 +1747,9 @@ jobs:
             INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/build_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!
+
+          node scripts/test-ci-caches.mjs > "${{ runner.temp }}/ci-logs/restore-caches.log" 2>&1 &
+          PID_RESTORE_CACHES=$!
 
           (
             set -euo pipefail
@@ -1908,6 +1903,7 @@ jobs:
           exec 4>&-
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
+          wait "$PID_RESTORE_CACHES" || { echo "::error::scripts/ci-caches test failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
           wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
@@ -1922,6 +1918,8 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
           echo "=== macOS-native CLI E2E (scaffold templates + Metal invar shot) ==="
           cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
+          echo "=== Cache restore test ==="
+          cat "${{ runner.temp }}/ci-logs/restore-caches.log"
           echo "=== JSX example build ==="
           cat "${{ runner.temp }}/ci-logs/jsx-build.log"
           echo "=== Embedded host smoke ==="
@@ -1936,7 +1934,7 @@ jobs:
 
       - name: Check pion cdylib cstub cache save budget
         id: cstub-cdylib-save-budget
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && steps.cstub-cdylib-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -gt 165 ]; then
@@ -2010,7 +2008,7 @@ jobs:
 
       - name: Save pion cdylib cstub cache
         id: cstub-cdylib-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && steps.cstub-cdylib-cache.outputs.cache-hit != 'true' && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -2239,22 +2237,35 @@ jobs:
             SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
             IOS_HOST_ARGS=(--with-native-tests)
             # An exact hit: only run here. A miss builds here, beside the other checks at low priority, what changed
-            # since main's restored entry (--incremental): a pull request keeps no stamps and builds and runs in one go
-            # (only main saves the cache); main builds first (--build-only, stamps kept) and marks it built, so "Save
-            # native host cache" below saves it even if a test fails after, then runs the programs (--reuse-archive).
+            # since main's restored entry (--incremental), each program run as soon as it is built. A pull request keeps
+            # no stamps (only main saves the cache). main keeps them, and once every program has run, passed or not,
+            # looks at every target again (--build-only: each output there, each stamp true to its inputs; anything
+            # else is built or fails) and only then marks the whole built, for "Save native host cache" below.
             rm -f "${{ runner.temp }}/apple-native.build-ok"
+            KEEP=0
             if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
               IOS_HOST_ARGS+=(--reuse-archive)
             elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              BUILD_T0=$SECONDS
-              INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
-              echo "apple-native-build $(( SECONDS - BUILD_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-              printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
-              IOS_HOST_ARGS+=(--reuse-archive)
+              IOS_HOST_ARGS+=(--incremental)
+              KEEP=1
             else
               IOS_HOST_ARGS+=(--incremental)
             fi
-            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            RC=0
+            INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            if [ "$KEEP" = 1 ]; then
+              BUILD_T0=$SECONDS
+              if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
+                > "${{ runner.temp }}/ci-logs/apple-native-built.log" 2>&1; then
+                printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
+              else
+                tail -n 40 "${{ runner.temp }}/ci-logs/apple-native-built.log"
+                echo "::notice title=Native host cache not saved::not every Apple native target is built"
+              fi
+              grep '^==> Native targets: ' "${{ runner.temp }}/ci-logs/apple-native-built.log" || true
+              echo "apple-native-built-check $(( SECONDS - BUILD_T0 ))s" >> "$RUNNER_TEMP/timings.txt" || true
+            fi
+            exit "$RC"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 
@@ -2296,7 +2307,7 @@ jobs:
 
       - name: Save native host cache (iOS archive + Apple native test binaries)
         # main only (PRs restore main's, so a prefix restore never picks up a pull request's build), once the pipelined
-        # step's --build-only wrote apple-native.build-ok (a test that fails after it does not keep the build unsaved).
+        # step's look at every target wrote apple-native.build-ok (a failed test does not keep a whole build unsaved).
         id: native-save
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -2529,6 +2540,7 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.keys.outputs.cstub_key || steps.keys-fallback.outputs.cstub_key }}
+          restore-keys: ${{ steps.keys.outputs.cstub_key || steps.keys-fallback.outputs.cstub_key }}-run-
 
       - name: Build workspace test binaries for the CAS, stopping in time to save
         if: (steps.keys.outputs.cas_base != '' || steps.keys-fallback.outputs.cas_base != '') && steps.full-lookup.outputs.cache-matched-key == '' && steps.full-lookup-fallback.outputs.cache-matched-key == ''
@@ -2701,6 +2713,7 @@ jobs:
       linux_native: ${{ steps.decide.outputs.linux_native }}
       linux_web_android: ${{ steps.decide.outputs.linux_web_android }}
       linux_static_js_java: ${{ steps.decide.outputs.linux_static_js_java }}
+      linux_update_kill: ${{ steps.decide.outputs.linux_update_kill }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2729,14 +2742,16 @@ jobs:
           linux_native=true
           linux_web_android=true
           linux_static_js_java=true
+          linux_update_kill=true
           if out=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" \
-            --jobs linux-x86_64=linux_x86_64 linux-native=linux_native linux-web-android=linux_web_android linux-static-js-java=linux_static_js_java); then
+            --jobs linux-x86_64=linux_x86_64 linux-native=linux_native linux-web-android=linux_web_android linux-static-js-java=linux_static_js_java linux-update-kill=linux_update_kill); then
             while IFS='=' read -r k v; do
               case "$k" in
                 linux_x86_64) [ "$v" = false ] && linux_x86_64=false ;;
                 linux_native) [ "$v" = false ] && linux_native=false ;;
                 linux_web_android) [ "$v" = false ] && linux_web_android=false ;;
                 linux_static_js_java) [ "$v" = false ] && linux_static_js_java=false ;;
+                linux_update_kill) [ "$v" = false ] && linux_update_kill=false ;;
               esac
             done <<< "$out"
           fi
@@ -2745,6 +2760,7 @@ jobs:
             echo "linux_native=$linux_native"
             echo "linux_web_android=$linux_web_android"
             echo "linux_static_js_java=$linux_static_js_java"
+            echo "linux_update_kill=$linux_update_kill"
           } | tee -a "$GITHUB_OUTPUT"
 
       # Platform sources still participate in repository-wide static audits.
@@ -2762,7 +2778,7 @@ jobs:
           fi
 
   linux-gate:
-    # Pull-request scope gate for linux-x86_64, linux-native, linux-web-android, and linux-static-js-java.
+    # Pull-request scope gate for linux-x86_64, linux-native, linux-update-kill, linux-web-android, and linux-static-js-java.
     # Runs fast repo-wide structural guards on every PR (even when downstream Linux jobs are skipped)
     # and fails open to running everything on any API or parsing error.
     if: github.event_name == 'pull_request'
@@ -2776,6 +2792,7 @@ jobs:
       run_web_android: ${{ steps.decide.outputs.run_web_android }}
       run_static: ${{ steps.decide.outputs.run_static }}
       run_native: ${{ steps.native-decide.outputs.run_native }}
+      run_update_kill: ${{ steps.decide.outputs.run_update_kill }}
       run_native_incremental: ${{ steps.decide.outputs.run_native_incremental }}
       static_wire: ${{ steps.decide.outputs.static_wire }}
       static_web_js: ${{ steps.decide.outputs.static_web_js }}
@@ -2817,9 +2834,9 @@ jobs:
           PID_FWIN=$!
 
           emit() {
-            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\nlinux_native=%s\nrun_native_incremental=%s\n' \
-              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> "$GITHUB_OUTPUT"
-            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8 (wire=$4 web_js=$5 android_java=$6; $9)"
+            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\nlinux_native=%s\nrun_native_incremental=%s\nrun_update_kill=%s\n' \
+              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" >> "$GITHUB_OUTPUT"
+            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8, linux-update-kill=$9 (wire=$4 web_js=$5 android_java=$6; ${10})"
           }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
 
@@ -2827,25 +2844,25 @@ jobs:
           DECIDED=0
           if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
             || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
-            emit true true true true true true true true "changed files unreadable"
+            emit true true true true true true true true true "changed files unreadable"
             DECIDED=1
           fi
           if [ "$DECIDED" -eq 0 ]; then
             failopen=$(field failopen)
             if [ -n "$failopen" ]; then
-              emit true true true true true true true true "$failopen"
+              emit true true true true true true true true true "$failopen"
               DECIDED=1
             fi
           fi
           if [ "$DECIDED" -eq 0 ]; then
             if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
-              emit true true true true true true true true "pull request unreadable"
+              emit true true true true true true true true true "pull request unreadable"
               DECIDED=1
             elif [ "${now% *}" != "$PR_HEAD" ]; then
-              emit true true true true true true true true "pull request head moved"
+              emit true true true true true true true true true "pull request head moved"
               DECIDED=1
             elif [ "${now#* }" != "$(field count)" ]; then
-              emit true true true true true true true true "changed_files=${now#* } but $(field count) records listed"
+              emit true true true true true true true true true "changed_files=${now#* } but $(field count) records listed"
               DECIDED=1
             fi
           fi
@@ -2858,17 +2875,18 @@ jobs:
             android_java=$(field static_android_java)
             native=$(field linux_native)
             native_incr=$(field native_incremental)
+            update_kill=$(field linux_update_kill)
             valid=1
-            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr"; do
+            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$update_kill"; do
               case "$v" in
                 true|false) ;;
                 *) valid=0 ;;
               esac
             done
             if [ "$valid" -eq 1 ]; then
-              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$(field count) changed files"
+              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$update_kill" "$(field count) changed files"
             else
-              emit true true true true true true true true "invalid scope output"
+              emit true true true true true true true true true "invalid scope output"
             fi
           fi
 
@@ -3270,6 +3288,7 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.pion-env.outputs.cstub_key }}
           restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_key }}-run-
             ${{ steps.pion-env.outputs.cstub_prefix }}-
           lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
@@ -3600,10 +3619,10 @@ jobs:
       - name: Save Mesa shader cache
         id: mesa-save
         if: ${{ !failure() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.mesa-cache-after.outputs.save == 'true' }}
-        timeout-minutes: 1
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: ./scripts/ci-caches/save
         with:
+          seconds: 15
           path: ${{ runner.temp }}/mesa-shader-cache
           key: ${{ steps.pion-env.outputs.mesa_shader_base }}-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -3623,13 +3642,15 @@ jobs:
 
       - name: Save pion cstub cache
         id: cstub-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: ${{ success() && github.ref == 'refs/heads/main' && !startsWith(steps.cstub-cache.outputs.cache-matched-key, steps.pion-env.outputs.cstub_key) }}
+        continue-on-error: true
+        uses: ./scripts/ci-caches/save
         with:
+          seconds: 15
           path: |
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_key }}
+          key: ${{ steps.pion-env.outputs.cstub_key }}-run-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
@@ -3652,10 +3673,10 @@ jobs:
       - name: Save pion CAS cache
         id: cas-save
         if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' && steps.trim-cas.outputs.ok == 'true' }}
-        timeout-minutes: 1
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: ./scripts/ci-caches/save
         with:
+          seconds: 25
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -3856,6 +3877,7 @@ jobs:
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
           key: ${{ steps.keys.outputs.cstub_key }}
+          restore-keys: ${{ steps.keys.outputs.cstub_key }}-run-
 
       - name: Restore Linux apt .deb cache
         if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
@@ -4628,6 +4650,99 @@ jobs:
             echo "::warning title=CI near 180s hard timeout::linux-native script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi
 
+  linux-update-kill:
+    # Its own job: beside linux-native's host checks its time followed that job's, which varies twofold by runner.
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_update_kill == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_update_kill == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Record job start
+        id: job-meta
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # The toolchain linux-x86_64 caches, else the official prebuilt, else a bootstrap below (as in linux-web-android).
+      - name: Restore pion toolchain cache
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *linux-pion-cache
+
+      - name: Fetch official prebuilt on toolchain cache miss
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        id: pion-prebuilt
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Checkout pion
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion
+          persist-credentials: false
+
+      - name: Restore Linux apt .deb cache
+        id: apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-glib
+          key: linux-apt-debs-glib-v1-${{ steps.job-meta.outputs.os_fp }}-glib2-zlib
+          # No restore-keys, as for linux-x86_64's set.
+
+      - name: Build the slot updater beside the apt install
+        env:
+          # All the test program links (none of GTK), kept in a cache of its own.
+          INVAR_CI_APT_PKGS: libglib2.0-dev zlib1g-dev pkg-config
+          APT_HIT: ${{ steps.apt-cache.outputs.cache-hit || 'false' }}
+          PION_NO_FAST_LD: "1" # apt may be putting lld in place meanwhile
+          PION_STRICT_STUB: "1"
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          bash scripts/ci-install-linux-deps.sh --cache-hit "$APT_HIT" --debs-dir /tmp/apt-debs-glib > "$RUNNER_TEMP/apt.log" 2>&1 &
+          APT=$!
+          if [ ! -f .pion/out/pionc2 ]; then bash scripts/ci-bootstrap-pion-linux.sh false; fi
+          PION_QBE="$PWD/.pion/out/qbe" PION_RT_LIB="$PWD/.pion/out/libpionrt.a" \
+            PION_RT_SIMD_LIB="$PWD/.pion/out/libpionrt_simd.a" PION_CACHE_DIR="$RUNNER_TEMP/updater-cas" \
+            "$PWD/.pion/out/pionc2" build packages/updater_cli -o "$RUNNER_TEMP/updater"
+          echo "updater-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
+          wait "$APT" || { cat "$RUNNER_TEMP/apt.log"; echo "::error::Linux apt dependency install failed"; exit 1; }
+          echo "apt+updater-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
+
+      - name: Kill a Linux update at each step of its install
+        # With the real slot updater; the app must open after every one.
+        run: UPDATER_BIN="$RUNNER_TEMP/updater" bash scripts/check-linux-update-kill.sh
+
+      - name: Save Linux apt .deb cache
+        # main only (pull requests restore main's).
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-glib
+          key: linux-apt-debs-glib-v1-${{ steps.job-meta.outputs.os_fp }}-glib2-zlib
+
+      - name: Timing report
+        if: always()
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-update-kill duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-update-kill took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+
   linux-web-android:
     needs: [main-gate, linux-gate]
     if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_web_android == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_web_android == 'true')) }}
@@ -5328,6 +5443,22 @@ jobs:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
+      - name: Read Chrome into memory for the Web checks (background)
+        # A fresh runner reads about 300 MB from a slow disk before Chrome's first WebGPU frame, 7 of its 8 s. Read while
+        # the steps below run, that is time nothing waits for. Only a help: it never fails the job, and says what it did.
+        if: needs.linux-gate.outputs.static_web_js != 'false'
+        run: |
+          nohup bash -c '
+            t0=$(date +%s%N); n=0; bytes=0; missing=""
+            dir="$(dirname "$(readlink -f "$(command -v google-chrome)")")"
+            for f in chrome icudtl.dat v8_context_snapshot.bin resources.pak chrome_100_percent.pak locales/en-US.pak \
+                     libvulkan.so.1 libvk_swiftshader.so vk_swiftshader_icd.json; do
+              if cat "$dir/$f" > /dev/null; then n=$((n + 1)); bytes=$((bytes + $(stat -c %s "$dir/$f"))); else missing="$missing $f"; fi
+            done 2> /dev/null
+            echo "Chrome pre-read: $n files, $((bytes / 1000000))MB in $(( ($(date +%s%N) - t0) / 1000000 ))ms from $dir${missing:+; not read:$missing}" > "$RUNNER_TEMP/chrome-preread.part"
+            mv "$RUNNER_TEMP/chrome-preread.part" "$RUNNER_TEMP/chrome-preread.txt"
+          ' > /dev/null 2>&1 < /dev/null &
+
       - name: Sample CPU use for the timing report
         run: |
           rm -f "$RUNNER_TEMP/cpu-sampler.pid"
@@ -5404,42 +5535,62 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           progress "start parallel checks (linux-static-js-java: web_js=$STATIC_WEB_JS android_java=$STATIC_ANDROID_JAVA)"
+          PID_GPU3D=""
           PID_WEB_JS=""
           PID_ANDROID_JAVA=""
           PID_ANDROID_STATIC=""
 
           if [ "$STATIC_WEB_JS" = "true" ]; then
+            # gpu3d-web starts alone: its first WebGPU frame waits for two pipelines SwiftShader compiles on the CPU, and
+            # beside everything below they once took 51 s, past the 45 s after which the host goes to WebGL2. The rest
+            # starts when that frame is done, when gpu3d-web ends (its trap writes the file), or after 15 s.
+            GPU3D_WARM="$RUNNER_TEMP/gpu3d-warm"
+            rm -f "$GPU3D_WARM"
+            WARM_T0=${EPOCHREALTIME/./}
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; [ -e "$GPU3D_WARM" ] || echo "gpu3d-web ended (rc=$rc)" > "$GPU3D_WARM" || true; echo "gpu3d-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done gpu3d-web (${SECONDS}s, rc=$rc)"' EXIT
+              GPU3D_WARM_FILE="$GPU3D_WARM" WEB_SHADER_TIMEOUT_MS=120000 node scripts/test-host-gpu3d-web.mjs
+            ) > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1 &
+            PID_GPU3D=$!
+            while [ ! -e "$GPU3D_WARM" ] && [ $(( ${EPOCHREALTIME/./} - WARM_T0 )) -lt 15000000 ]; do sleep 0.1; done
+            WARM_MS=$(( (${EPOCHREALTIME/./} - WARM_T0) / 1000 ))
+            if [ -e "$GPU3D_WARM" ]; then
+              progress "gpu3d-web warm-up over after ${WARM_MS}ms: $(cat "$GPU3D_WARM")"
+            else
+              progress "gpu3d-web warm-up not done within 15s (${WARM_MS}ms so far): starting the rest anyway"
+            fi
+            progress "$(cat "$RUNNER_TEMP/chrome-preread.txt" 2>/dev/null || echo "Chrome pre-read: not done yet")"
+            echo "gpu3d-warm-wait $(( WARM_MS / 1000 ))s ${WARM_MS}ms" >> "$RUNNER_TEMP/timings.txt"
+
             (
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
               PIDS=()
-              # Start check-web-shaders and gpu3d Web E2E at t=0 so SwiftShader tests overlap with
-              # the Node test queue (including the fallback test) under xargs -P 2 on 4 vCPU runners.
+              # check-web-shaders and the rest of gpu3d Web E2E overlap with the Node test queue
+              # (including the fallback test) under xargs -P 2 on 4 vCPU runners.
               WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-              (
-                set -euo pipefail
-                SECONDS=0; trap 'rc=$?; echo "gpu3d-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done gpu3d-web (${SECONDS}s, rc=$rc)"' EXIT
-                WEB_SHADER_TIMEOUT_MS=120000 node scripts/test-host-gpu3d-web.mjs
-              ) > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1 &
-              PIDS+=($!)
               WJ_FAIL=0
               # Every script still runs even after one fails; any failure fails the lane.
+              # The longest first, so that none of them is left to run alone at the end.
               printf '%s\n' \
                 scripts/test-wasm-delta.mjs \
+                scripts/test-host-webgpu-fallback.mjs \
                 scripts/test-web-shaders-retry.mjs \
+                scripts/test-host-take-parts-clip.mjs \
+                scripts/test-host-present.mjs \
+                scripts/test-host-shader-prewarm.mjs \
                 scripts/test-a11y-bridge.mjs \
                 scripts/test-host-ime.mjs \
                 scripts/test-host-shape.mjs \
                 scripts/test-host-web-perf.mjs \
                 scripts/test-host-raw-premul.mjs \
-                scripts/test-host-shader-prewarm.mjs \
                 scripts/test-host-circular-corners.mjs \
                 scripts/test-host-stream-error.mjs \
                 scripts/test-host-fonts.mjs \
                 scripts/test-host-bare-ink.mjs \
                 scripts/test-host-boot.mjs \
                 scripts/test-host-bridge-telemetry.mjs \
-                scripts/test-host-present.mjs \
                 scripts/test-host-frame-worker.mjs \
                 scripts/test-host-glass-capture.mjs \
                 scripts/test-host-backend-boundary.mjs \
@@ -5451,15 +5602,10 @@ jobs:
                 scripts/test-pick-web.mjs \
                 scripts/test-host-drop.mjs \
                 scripts/test-host-video-grab.mjs \
-                scripts/test-host-take-parts-clip.mjs \
                 scripts/test-web-rt-sync.mjs \
-                scripts/test-host-webgpu-fallback.mjs \
                 | xargs -P 2 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
+              echo "web-js:queue ${SECONDS}s rc=$WJ_FAIL" >> "$RUNNER_TEMP/timings.txt" || true
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
-              if [ -f "${{ runner.temp }}/ci-logs/gpu3d-web.log" ]; then
-                echo "=== gpu3d Web E2E ==="
-                cat "${{ runner.temp }}/ci-logs/gpu3d-web.log"
-              fi
               exit "$WJ_FAIL"
             ) > "${{ runner.temp }}/ci-logs/web-js.log" 2>&1 &
             PID_WEB_JS=$!
@@ -5472,7 +5618,7 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "android-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-java (${SECONDS}s, rc=$rc)"' EXIT
               mkdir -p target/android_java target/android_api_java
-              javac -d target/android_java \
+              javac -J-XX:TieredStopAtLevel=1 -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/ImageMips.java android/mail/ImageMipsTest.java \
                 android/app/src/main/java/dev/invar/Hvcc.java android/stream/HvccTest.java \
@@ -5483,7 +5629,7 @@ jobs:
                 android/app/src/main/java/dev/invar/KeyTable.java android/app/src/main/java/dev/invar/ClusterKeys.java android/text/ClusterKeysTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/app/src/main/java/dev/invar/BrowserSettings.java android/url/UrlPartsTest.java \
                 android/app/src/main/java/dev/invar/DownloadNames.java android/app/src/main/java/dev/invar/BrowserProfiles.java android/url/BrowserSettingsTest.java android/url/DownloadNamesTest.java android/url/BrowserProfilesTest.java \
-                android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
+                android/app/src/main/java/dev/invar/FrameMail.java android/app/src/main/java/dev/invar/GlSyncCoordinator.java android/mail/FrameMailTest.java \
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/OpenTabState.java android/url/OpenTabStateTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
@@ -5491,7 +5637,7 @@ jobs:
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
                 android/app/src/main/java/dev/invar/ShareStore.java android/app/src/main/java/dev/invar/WebFileChooser.java android/shares/ShareStoreTest.java
-              javac -d target/android_api_java \
+              javac -J-XX:TieredStopAtLevel=1 -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
                 android/app/src/main/java/dev/invar/Loopback.java \
                 android/api/stubs/dev/invar/Host.java \
@@ -5577,6 +5723,9 @@ jobs:
           fi
 
           FAIL=0
+          if [ -n "$PID_GPU3D" ]; then
+            wait "$PID_GPU3D" || { echo "::error::gpu3d Web E2E failed"; FAIL=1; }
+          fi
           if [ -n "$PID_WEB_JS" ]; then
             wait "$PID_WEB_JS" || { echo "::error::Web/JS checks failed"; FAIL=1; }
           fi
@@ -5598,6 +5747,10 @@ jobs:
           if [ -n "$PID_WEB_JS" ]; then
             echo "=== Web & JS checks ==="
             cat "${{ runner.temp }}/ci-logs/web-js.log"
+          fi
+          if [ -n "$PID_GPU3D" ]; then
+            echo "=== gpu3d Web E2E ==="
+            cat "${{ runner.temp }}/ci-logs/gpu3d-web.log"
           fi
           exec 3>&-
           exit "$FAIL"

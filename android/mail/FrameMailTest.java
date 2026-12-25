@@ -22,7 +22,7 @@ public final class FrameMailTest {
 
     /** The native side and the rest, as a log of what was asked of them. */
     static final class Native implements FrameMail.Frames<String> {
-        boolean made, pending;
+        boolean made, pending, opsOnly;
         /** The frame made shows nothing new (frame_mail.h fm_quiet's say: told no part, the surface showing it whole). */
         boolean still;
         int published, takenShown, takenUnshown, droppedPending, frames, droppedMade;
@@ -58,6 +58,7 @@ public final class FrameMailTest {
 
         @Override public boolean take(boolean shown) {
             if (!pending) return false;
+            if (!shown && opsOnly) return false;
             pending = false;
             if (shown) takenShown++;
             else takenUnshown++;
@@ -355,8 +356,10 @@ public final class FrameMailTest {
         check(t1.motion.voteTop && t1.motion.settling, "vote and glass state kept");
         check(t1.motion.following && t1.motion.paced && !t1.motion.active && t1.motion.continuityGen == 4 && t1.motion.periodNs == 16_666_667L,
                 "its fields kept");
+        check(t1.replaced, "B took the place of A, never drawn");
+        check(a.vsyncNs == 0 && a.deadlineNs == 0, "neither said");
         FrameMail.Taken<String> t2 = m.take();
-        check(!t2.took && t2.motion == null, "nothing taken: none");
+        check(!t2.took && t2.motion == null && !t2.replaced, "nothing taken: none");
         check(m.redrawAsked(30, false), "a picture changed");
         FrameMail.Taken<String> t3 = m.take();
         check(t3.redraw && t3.motion == null, "the frame kept drawn again: none");
@@ -520,6 +523,45 @@ public final class FrameMailTest {
         check(frame6Dropped == 0, "next healthy frame sees 0 spilled drops: " + frame6Dropped);
     }
 
+    /** Whether a frame took the place of one never drawn (PresentTracker's): said to the first taken after, once. */
+    static void replacedOwnership() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        FrameMail.Motion said = new FrameMail.Motion(true, true, false, false, 3, 8_333_333L, 120f, false, false, 120f, 40, 50);
+        check(said.vsyncNs == 40 && said.deadlineNs == 50, "its vsync and deadline");
+        n.present();
+        m.handOver(10, glyphs("a"), false, said);
+        check(!m.take().replaced, "none waiting before it");
+        for (int k = 0; k < 3; k++) {
+            n.present();
+            m.handOver(20 + k, glyphs("b"), false, said);
+        }
+        FrameMail.Taken<String> t = m.take();
+        check(t.replaced && t.motion == said, "two before it never drawn");
+        n.present();
+        m.handOver(30, glyphs("c"), false, said);
+        check(!m.take().replaced, "said once");
+        // (the one taken for a read back is drawn as a redraw: what it replaced is not the next's)
+        for (int k = 0; k < 2; k++) {
+            n.present();
+            m.handOver(40 + k, glyphs("d"), false, said);
+        }
+        check(m.takeForSync().took, "read back");
+        n.present();
+        m.handOver(50, glyphs("e"), false, said);
+        check(!m.take().replaced, "nothing waiting as it was handed over");
+        for (int k = 0; k < 2; k++) {
+            n.present();
+            m.handOver(60 + k, glyphs("f"), false, said);
+        }
+        m.contextTold(m.contextMade());
+        n.present();
+        m.handOver(70, glyphs("g"), false, said);
+        check(!m.take().replaced, "nor across a context made anew");
+    }
+
     /** A frame the app made and handed over, its view saying it may be let go as showing nothing new. */
     private static boolean frameQ(FrameMail<String> m, Native n, long shows, String... g) {
         n.present();
@@ -664,8 +706,498 @@ public final class FrameMailTest {
         check(log.equals(Arrays.asList("first")), "textures before the frame they were asked before: " + log);
     }
 
+    /** If a glSync times out before starting, glyphs handed via glyphsOnly keep strict order after pending frames. */
+    private static void glSyncTimeoutKeepsGlyphOrder() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        final java.util.concurrent.atomic.AtomicInteger skipped = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Runnable> queued =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+
+        // Case 1: Frame N waiting with older glyph A, then sync adds newer glyph B (e.g. after atlas growth) and times out.
+        n.present();
+        m.handOver(1, new ArrayList<>(Arrays.asList("A")), false);
+        ArrayList<String> placedB = new ArrayList<>(Arrays.asList("B"));
+        check(m.glyphsOnly(placedB) && placedB.isEmpty(), "glyphsOnly takes newer glyphs");
+        int rc = coord.submit(() -> true, 50L, r -> { queued.set(r); return true; },
+                () -> { fail("timed-out glSync must not run"); return true; },
+                skipped::incrementAndGet, null, null, null);
+        check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "glSync timed out before GL drained");
+        queued.get().run();
+        check(skipped.get() == 1, "skip ran on cancelled glSync");
+        // Recovery path mirrors MBView.glSyncJob: runForRead(t) then MBText.upload(t.glyphs).
+        FrameMail.Taken<String> t1 = m.takeForSync();
+        m.runForRead(t1);
+        check(t1.took && t1.glyphs.equals(Arrays.asList("A", "B")),
+                "older pending glyph A must upload before newer sync glyph B: " + t1.glyphs);
+        check(m.takeGlyphs().isEmpty(), "glyphs uploaded exactly once");
+
+        // Case 2: No pending frame; sync adds C and times out -> takeForSync moves C into t.glyphs once.
+        ArrayList<String> placedC = new ArrayList<>(Arrays.asList("C"));
+        check(m.glyphsOnly(placedC) && placedC.isEmpty(), "glyphsOnly takes C without pending frame");
+        FrameMail.Taken<String> t2 = m.takeForSync();
+        m.runForRead(t2);
+        check(!t2.took && t2.glyphs.equals(Arrays.asList("C")), "idle sync glyph C uploaded once: " + t2.glyphs);
+        check(m.takeGlyphs().isEmpty(), "C not uploaded twice");
+
+        // Case 2b: Ops-only 3D hand-off (pendingSeq stays set because take(false) returns false):
+        // takeForSync must still carry glyphs added by glyphsOnly so GL uploads them before draining ops.
+        Native opsOnlyNative = new Native(new ArrayList<>());
+        opsOnlyNative.opsOnly = true;
+        FrameMail<String> mo = new FrameMail<>(opsOnlyNative);
+        opsOnlyNative.present();
+        check(mo.handOver(10, new ArrayList<>(), false), "ops-only hand-off published");
+        ArrayList<String> placedD = new ArrayList<>(Arrays.asList("D"));
+        check(mo.glyphsOnly(placedD) && placedD.isEmpty(), "glyphsOnly accepts D during ops-only hand-off");
+        FrameMail.Taken<String> t3 = mo.takeForSync();
+        mo.runForRead(t3);
+        check(!t3.took && t3.glyphs.equals(Arrays.asList("D")),
+                "ops-only hand-off must still upload sync glyph D: " + t3.glyphs);
+        check(mo.takeGlyphs().isEmpty() && mo.takeForSync().glyphs.isEmpty(), "D uploaded exactly once");
+        FrameMail.Taken<String> t3Draw = mo.take();
+        check(t3Draw.took && t3Draw.glyphs.isEmpty(), "subsequent draw takes ops-only hand-off without duplicating D");
+
+        // Case 3: Old-context glyphs are rejected by glyphsOnly.
+        m.contextMade();
+        ArrayList<String> stale = new ArrayList<>(Arrays.asList("stale"));
+        check(!m.glyphsOnly(stale) && stale.isEmpty(), "glyphsOnly drops glyphs from old context");
+
+        // Slot contract: abort() after tryFinish() must be a no-op so await() still returns true.
+        GlSyncCoordinator.Slot doneSlot = new GlSyncCoordinator.Slot(null);
+        check(doneSlot.tryBegin() && doneSlot.tryFinish(), "slot committed");
+        doneSlot.abort();
+        check(doneSlot.await(1000L, System::nanoTime), "abort after tryFinish must still observe COMPLETED");
+
+        // Reverse contract: tryFinish() after abort() returns false and await() returns false.
+        GlSyncCoordinator.Slot abortedSlot = new GlSyncCoordinator.Slot(null);
+        abortedSlot.abort();
+        check(!abortedSlot.tryFinish() && !abortedSlot.await(1000L, System::nanoTime),
+                "tryFinish after abort must observe ABORTED");
+    }
+
+    static void glSyncCoordinatorAbortDoesNotWaitForGl() {
+        final java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch glDone = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger skipped = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger undone = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger committed = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger afterRuns = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Runnable> queued =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+
+        // 1) Dead/paused view rejects without enqueuing.
+        int notQueued = coord.submit(() -> false, 2000L, r -> { queued.set(r); return true; },
+                () -> true, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        check(notQueued == GlSyncCoordinator.NOT_ENQUEUED && queued.get() == null, "paused returns NOT_ENQUEUED");
+
+        // 2) AliveCheck evaluated inside lock: pause racing before lock entry returns NOT_ENQUEUED immediately.
+        final java.util.concurrent.atomic.AtomicBoolean alive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        long t0 = System.nanoTime();
+        int raceRc = coord.submit(() -> {
+            alive.set(false);
+            coord.abortAll();
+            return alive.get();
+        }, 2000L, r -> { queued.set(r); return true; },
+                () -> true, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        long raceMs = (System.nanoTime() - t0) / 1_000_000L;
+        check(raceRc == GlSyncCoordinator.NOT_ENQUEUED && raceMs < 500L, "aliveCheck under lock prevents missed abort");
+
+        // 3) Abort before GL starts skips work and fires onSkip exactly once.
+        queued.set(null);
+        Thread preAbortWaiter = new Thread(() -> {
+            int rc = coord.submit(() -> true, 2000L, r -> { queued.set(r); return true; },
+                    () -> { fail("must not run after pre-abort"); return true; },
+                    skipped::incrementAndGet, undone::incrementAndGet,
+                    committed::incrementAndGet, afterRuns::incrementAndGet);
+            check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "pre-abort wakes waiter");
+        });
+        preAbortWaiter.start();
+        while (queued.get() == null) Thread.yield();
+        coord.abortAll();
+        try { preAbortWaiter.join(2000L); } catch (InterruptedException e) { throw new RuntimeException(e); }
+        check(!preAbortWaiter.isAlive(), "pre-abort waiter returned");
+        queued.get().run();
+        check(skipped.get() == 1 && undone.get() == 0 && committed.get() == 0 && afterRuns.get() == 0,
+                "pre-aborted job skipped cleanly");
+
+        // 4) Unstarted timeout fires when GL queue never drains.
+        queued.set(null);
+        t0 = System.nanoTime();
+        int timeoutRc = coord.submit(() -> true, 60L, r -> { queued.set(r); return true; },
+                () -> { fail("must not run after pre-start timeout"); return true; },
+                skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        long timeoutMs = (System.nanoTime() - t0) / 1_000_000L;
+        check(timeoutRc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && timeoutMs < 1000L, "unstarted job times out");
+        // Simulate GL thread exiting without running queued runnable -> discardUnstarted releases once.
+        coord.discardUnstarted();
+        coord.discardUnstarted();
+        check(skipped.get() == 2, "discardUnstarted releases dropped unstarted job exactly once");
+        queued.get().run();
+        check(skipped.get() == 2, "late runnable after discardUnstarted does not double-skip");
+
+        // 5) Started GL work outlasting timeout does NOT time out (cold shader compile succeeds).
+        final java.util.concurrent.atomic.AtomicReference<Thread> slowGlRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        int slowRc = coord.submit(() -> true, 50L, r -> {
+            Thread gt = new Thread(r);
+            slowGlRef.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            try { Thread.sleep(150L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        try { slowGlRef.get().join(2000L); } catch (InterruptedException e) { throw new RuntimeException(e); }
+        check(slowRc == GlSyncCoordinator.COMPLETED && committed.get() == 1 && undone.get() == 0,
+                "started job longer than timeout completes without abort or undo");
+
+        // 6) Slow GL call already running: abortAll() runs on its OWN thread with bounded join so holding
+        //    the slot monitor across GL work fails instead of deadlocking. Waiter returns immediately AND
+        //    GL calls onUndo once it finishes.
+        final java.util.concurrent.atomic.AtomicInteger result = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicReference<Thread> glThreadRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            int rc = coord.submit(() -> true, 2000L, r -> {
+                Thread gt = new Thread(r);
+                glThreadRef.set(gt);
+                gt.start();
+                return true;
+            }, () -> {
+                entered.countDown();
+                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                glDone.countDown();
+                return true;
+            }, skipped::incrementAndGet, undone::incrementAndGet,
+                    committed::incrementAndGet, afterRuns::incrementAndGet);
+            result.set(rc);
+        });
+        waiter.start();
+        try {
+            check(entered.await(2L, java.util.concurrent.TimeUnit.SECONDS), "GL task started");
+            Thread aborter = new Thread(coord::abortAll);
+            aborter.start();
+            aborter.join(1000L);
+            check(!aborter.isAlive(), "abortAll returned immediately without waiting on GL work");
+            waiter.join(1000L);
+            check(!waiter.isAlive() && result.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+                    "waiter returned immediately while GL task still blocked");
+            check(glDone.getCount() == 1, "GL task still blocked when abort and waiter already returned");
+            release.countDown();
+            glThreadRef.get().join(2000L);
+            check(glDone.getCount() == 0 && undone.get() == 1 && committed.get() == 1,
+                    "aborted started job triggers onUndo instead of onCommit");
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+
+        // 7) Concurrent callers do not overwrite each other's slot.
+        final java.util.concurrent.CountDownLatch bothEntered = new java.util.concurrent.CountDownLatch(2);
+        final java.util.concurrent.CountDownLatch releaseBoth = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger rcA = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicInteger rcB = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicReference<Thread> glA = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Thread> glB = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread wA = new Thread(() -> rcA.set(coord.submit(() -> true, 2000L, r -> {
+            Thread gt = new Thread(r);
+            glA.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            bothEntered.countDown();
+            try { releaseBoth.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, null, null, null, null)));
+        Thread wB = new Thread(() -> rcB.set(coord.submit(() -> true, 2000L, r -> {
+            Thread gt = new Thread(r);
+            glB.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            bothEntered.countDown();
+            try { releaseBoth.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, null, null, null, null)));
+        wA.start();
+        wB.start();
+        try {
+            check(bothEntered.await(2L, java.util.concurrent.TimeUnit.SECONDS), "both concurrent calls running");
+            Thread aborter2 = new Thread(coord::abortAll);
+            aborter2.start();
+            aborter2.join(1000L);
+            check(!aborter2.isAlive(), "concurrent abortAll did not block");
+            wA.join(1000L);
+            wB.join(1000L);
+            check(rcA.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && rcB.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+                    "both concurrent waiters aborted immediately");
+            releaseBoth.countDown();
+            glA.get().join(2000L);
+            glB.get().join(2000L);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static void threeDBacklogThrottlesSlowGl() {
+        final boolean[] nextHas3d = {true};
+        final int[] inputWhilePaused = {0};
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made, last3d;
+            final ArrayList<Integer> q = new ArrayList<>();
+            final ArrayList<Integer> got = new ArrayList<>();
+            final ArrayList<Integer> pubAt = new ArrayList<>();
+            int maxPendingAge;
+            int glTick;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                last3d = nextHas3d[0];
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return last3d; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) {
+                for (int t0 : pubAt) {
+                    int age = glTick - t0;
+                    if (age > maxPendingAge) maxPendingAge = age;
+                }
+                pubAt.clear();
+                got.addAll(q);
+                q.clear();
+                return true;
+            }
+            @Override public void dropPending() { q.clear(); pubAt.clear(); }
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        int maxPending = 0;
+        int frameSeq = 0;
+        int woke = 0;
+        // GL takes 3x longer than logic across 300 3D frames.
+        for (int tick = 1; frameSeq < 300 || mail.pending(); tick++) {
+            n.glTick = tick;
+            if (frameSeq < 300) {
+                if (mail.pauseIf3dBacklogFull()) {
+                    // Logic thread stays free to process touch/messages while throttled.
+                    inputWhilePaused[0]++;
+                } else {
+                    frameSeq++;
+                    n.made = true;
+                    n.q.add(frameSeq);
+                    n.pubAt.add(tick);
+                    check(mail.handOver(tick, glyphs(), false), "3D frame handed over");
+                }
+            }
+            int p = mail.pending3dFrames();
+            if (p > maxPending) maxPending = p;
+            check(p <= FrameMail.MAX_PENDING_3D_FRAMES, "3D backlog never exceeds 2: " + p);
+            if (tick % 3 == 0 && mail.pending()) {
+                FrameMail.Taken<String> tk = mail.take();
+                check(tk.took, "GL took pending 3D frame");
+                if (tk.wakeForBacklog) woke++;
+            }
+        }
+        check(maxPending == FrameMail.MAX_PENDING_3D_FRAMES, "backlog reached cap 2");
+        check(inputWhilePaused[0] > 0 && woke > 0, "input processed while paused and GL woke logic");
+        check(n.maxPendingAge <= 6, "latency bounded (did not grow over 300 frames): " + n.maxPendingAge);
+        check(n.got.size() == 300, "all 300 frames' 3D updates preserved: " + n.got.size());
+        for (int i = 0; i < 300; i++) {
+            check(n.got.get(i) == i + 1, "3D update order preserved at " + i);
+        }
+
+        // Plain 2D UI (no 3D ops) must never throttle even across 20 consecutive frames.
+        nextHas3d[0] = false;
+        for (int i = 0; i < 20; i++) {
+            check(!mail.pauseIf3dBacklogFull(), "plain 2D frame must not throttle at " + i);
+            n.made = true;
+            check(mail.handOver(1000 + i, glyphs(), false), "2D frame handed over");
+            check(mail.pending3dFrames() == 0, "plain 2D pending3dFrames stays 0");
+        }
+        mail.take();
+    }
+
+    static void threeDBacklogRaceNoLostWakeup() {
+        final boolean[] has3d = {true};
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return has3d[0]; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) { return true; }
+            @Override public void dropPending() {}
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        for (int iter = 0; iter < 500; iter++) {
+            n.made = true;
+            mail.handOver(iter * 2L, glyphs(), false);
+            n.made = true;
+            mail.handOver(iter * 2L + 1L, glyphs(), false);
+            final java.util.concurrent.CyclicBarrier gate = new java.util.concurrent.CyclicBarrier(2);
+            final boolean[] paused = {false};
+            final boolean[] woke = {false};
+            Thread logicT = new Thread(() -> {
+                try { gate.await(); } catch (Exception e) { throw new RuntimeException(e); }
+                paused[0] = mail.pauseIf3dBacklogFull();
+            });
+            Thread glT = new Thread(() -> {
+                try { gate.await(); } catch (Exception e) { throw new RuntimeException(e); }
+                woke[0] = mail.take().wakeForBacklog;
+            });
+            logicT.start();
+            glT.start();
+            try {
+                logicT.join(2000L);
+                glT.join(2000L);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
+            }
+            if (paused[0]) {
+                // Either GL already woke logic via take(), OR take() ran first so pending3dFrames would be 0.
+                // Since backlog was 2 before both started, pauseIf3dBacklogFull()==true strictly guarantees
+                // it entered the lock BEFORE take(), so take() MUST observe backlogWakePending==true!
+                check(woke[0], "lost wakeup in pauseIf3dBacklogFull/take race at iter " + iter);
+            }
+        }
+    }
+
+    static void threeDBacklogPauseResumeAndClear() {
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return true; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) { return true; }
+            @Override public void dropPending() {}
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        // (a) Preserved context across pause/surfaceDestroyed/onResume at backlog == 2.
+        n.made = true;
+        mail.handOver(1, glyphs(), false);
+        n.made = true;
+        mail.handOver(2, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused at backlog 2");
+        mail.cancelWait();
+        mail.resumeWait();
+        check(mail.pending(), "preserved pending frame survives pause so onResume triggers requestRender");
+        check(mail.take().wakeForBacklog, "GL take after preserved resume wakes logic");
+        check(!mail.pauseIf3dBacklogFull(), "logic unpaused after resume drain");
+
+        // (b) Recreated context resets backlog so logic resumes immediately.
+        n.made = true;
+        mail.handOver(3, glyphs(), false);
+        n.made = true;
+        mail.handOver(4, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused at backlog 2 before ctx loss");
+        mail.contextTold(mail.contextMade());
+        check(mail.pending3dFrames() == 0 && !mail.pauseIf3dBacklogFull(), "contextMade resets backlog");
+
+        // (c) glSync full drain clears backlog and wakes paused logic.
+        n.made = true;
+        mail.handOver(5, glyphs(), false);
+        n.made = true;
+        mail.handOver(6, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused before glSync drain");
+        check(mail.clear3dBacklog(), "clear3dBacklog wakes paused logic");
+        check(mail.pending3dFrames() == 0 && !mail.pauseIf3dBacklogFull(), "clear3dBacklog resets state");
+    }
+
+    /** A wait that goes on is said at 1 s, 4 s and 16 s, and that changes neither the limit nor the end. */
+    static void glSyncWaitsSaid() {
+        check(GlSyncCoordinator.noticeMs(0) == 1_000L && GlSyncCoordinator.noticeMs(1) == 4_000L
+                && GlSyncCoordinator.noticeMs(2) == 16_000L && GlSyncCoordinator.noticeMs(99) > 0L, "when it is said");
+        final long[] now = {0L};
+        final List<String> said = new ArrayList<>();
+
+        // Never begun: said once at 1 s, given up at 2 s as before (the clock moves on by 1.5 s each time it is read, so
+        // nothing here sleeps).
+        GlSyncCoordinator.Slot never = new GlSyncCoordinator.Slot(null);
+        boolean ended = never.await(2_000L, () -> now[0] += 1_500_000_000L, () -> said.add("queued"));
+        check(!ended && said.size() == 1 && !never.tryBegin(), "said once and given up: " + said);
+        check(now[0] == 4_500_000_000L, "given up at the first look past 2 s: " + now[0]);
+
+        // Begun: said again and again, never given up, and its end still seen; the lock is free as it is said.
+        said.clear();
+        now[0] = 0L;
+        final GlSyncCoordinator.Slot slow = new GlSyncCoordinator.Slot(null);
+        check(slow.tryBegin(), "begun");
+        ended = slow.await(2_000L, () -> now[0] += 20_000_000_000L, () -> {
+            check(!Thread.holdsLock(slow), "said outside the lock");
+            said.add("running");
+            if (said.size() == 3) slow.tryFinish();
+        });
+        check(ended && said.size() == 3, "said thrice, then its end: " + said);
+
+        // Aborted as it is said: given up at once.
+        now[0] = 0L;
+        final GlSyncCoordinator.Slot gone = new GlSyncCoordinator.Slot(null);
+        check(gone.tryBegin() && !gone.await(2_000L, () -> now[0] += 1_500_000_000L, gone::abort), "aborted as it is said");
+
+        // Interrupted: given up, the interrupt kept.
+        GlSyncCoordinator.Slot cut = new GlSyncCoordinator.Slot(null);
+        Thread.currentThread().interrupt();
+        check(!cut.await(2_000L, System::nanoTime, () -> fail("not said")) && Thread.interrupted() && !cut.tryBegin(),
+                "interrupted: given up, never begun after");
+
+        // Through submit, on real time: a quick one says nothing, a slow one is said by the thread that waits.
+        final java.util.concurrent.atomic.AtomicReference<Thread> by = new java.util.concurrent.atomic.AtomicReference<>();
+        GlSyncCoordinator coord = new GlSyncCoordinator(() -> by.set(Thread.currentThread()));
+        for (long takes : new long[] {0L, 1_300L}) {
+            check(by.get() == null, "a quick wait says nothing");
+            int rc = coord.submit(() -> true, 2_000L, r -> { new Thread(r).start(); return true; }, () -> {
+                try { Thread.sleep(takes); } catch (InterruptedException e) { return false; }
+                return true;
+            }, null, null, null, null);
+            check(rc == GlSyncCoordinator.COMPLETED, "completed");
+        }
+        check(by.get() == Thread.currentThread(), "said by the waiting thread");
+    }
+
+    private static void fail(String what) {
+        check(false, what);
+    }
+
     public static void main(String[] args) {
         readBackTextures();
+        glSyncTimeoutKeepsGlyphOrder();
         quietFrames();
         newestDrawn();
         droppedCounted();
@@ -674,9 +1206,15 @@ public final class FrameMailTest {
         contextAnew();
         pacedOwnership();
         motionOwnership();
+        replacedOwnership();
         glyphsAlone();
         cancelAwaitFresh();
         swapPhaseDropsAttributedToSameFrame();
+        glSyncCoordinatorAbortDoesNotWaitForGl();
+        threeDBacklogThrottlesSlowGl();
+        threeDBacklogRaceNoLostWakeup();
+        threeDBacklogPauseResumeAndClear();
+        glSyncWaitsSaid();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);

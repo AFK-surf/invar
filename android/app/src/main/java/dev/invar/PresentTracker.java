@@ -26,6 +26,36 @@ package dev.invar;
  * (still pending after 500 ms, its id no longer kept, more than 16 in flight: retired silently, the chain broken so
  * the next is not blamed for it), a device that never says when a frame was shown (-1 before any frame shown since
  * the surface began counts nothing), and anything across a reset (pause, a surface gone or made).
+ *
+ * <p>Each active frame counted as jank is given one cause, the first of these that holds (the causes sum to the active
+ * jank; none changes what is counted). {@code due} is when it had to show: its own {@code shows}, or, linked to the
+ * frame shown before (chained, the host having drawn none between), a period after that one where that is later. Its
+ * limit is its timeline's deadline moved on by as many periods as {@code due} is past {@code shows}: a pipeline a
+ * refresh behind throughout passes every deadline and misses nothing. On time is up to half a period past.
+ * <ol>
+ *   <li>{@link #NEVER_SHOWN}: the display never showed it.
+ *   <li>{@link #HOST_DRAWN}: chained, frames the host drew alone between (never submitted here: the screen was moving),
+ *   and it on time by its own {@code shows}, or none said: the count's gap is no miss. Late by its own {@code shows},
+ *   judged below as unlinked.
+ *   <li>{@link #RATE_CHANGE}: linked, its period over 1/16 off the frame before's, the gap within 1.5 of the longer.
+ *   <li>Unlinked, shown the refresh right after a frame shown so late that it held the one this was due at: that
+ *   frame's cause ({@link #UNKNOWN} where it had none).
+ *   <li>On time, so what was due was itself refreshes on. By the vsyncs the two were drawn for: under 1.5 periods apart,
+ *   the system moved its time ({@link #SYSTEM_LATE}); further, and not following the app's frame before,
+ *   {@link #SKIPPED_BEAT} (UNKNOWN where the display's mode is slower than the period said and the vsyncs one of its
+ *   refreshes apart); following it, but one between replaced as it waited for this thread, this thread's: CPU_LATE or
+ *   DRAW_BLOCKED by the frame before, its swap with it (what held the thread), against the limit of the first refresh
+ *   missed; else UNKNOWN.
+ *   <li>Late, drawn after its limit: {@link #DRAW_BLOCKED} where it would have ended by it without the time its thread
+ *   did not run, else {@link #CPU_LATE}: begun after it, or the thread's CPU time not known, too.
+ *   <li>Late, drawn by its limit: {@link #GPU_LATE} or {@link #SYSTEM_LATE} by whether its GPU work completed after the
+ *   limit, UNKNOWN where that time is not said.
+ * </ol>
+ * With no {@code shows} (before Android 13, the keyboard's frames) {@code due} is the frame before's showing and as many
+ * periods as their vsyncs are apart; with no deadline only a frame still being drawn at {@code due} itself is known to be
+ * late by this thread, CPU_LATE unless the time it did not run would account for it (UNKNOWN). DRAW_BLOCKED is every wait
+ * of the thread together (a free buffer, a lock, a CPU to run on): nothing here tells them apart. The end of drawing is
+ * read right before eglSwapBuffers, a little before the frame is really handed over.
  */
 final class PresentTracker {
     /** When the system says a frame's GPU work completed and when the display showed it (Native.latencyTimes). */
@@ -48,9 +78,16 @@ final class PresentTracker {
     static final long GAP_MOST_NS = 2_000_000_000L;
     /**
      * The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz), then
-     * the rate diagnostics (active frames by measured period, its fewest and most ms, and those off the display's mode).
+     * the rate diagnostics (active frames by measured period, its fewest and most ms, and those off the display's mode),
+     * then the active jank by cause ({@link #CAUSES} from {@link #CAUSE_AT}, in the causes' order: their sum is field 4).
      */
-    static final int FIELDS = 24;
+    static final int FIELDS = 33;
+    static final int CAUSE_AT = 24, CAUSES = 9;
+    /** Why an active frame was jank (above). The order hosts and @hostapi.JankCauses share: only ever appended to. */
+    static final int NEVER_SHOWN = 0, RATE_CHANGE = 1, CPU_LATE = 2, GPU_LATE = 3, SKIPPED_BEAT = 4, SYSTEM_LATE = 5,
+            UNKNOWN = 6, HOST_DRAWN = 7, DRAW_BLOCKED = 8;
+    /** ({@link #handed}: drawn by its limit) */
+    private static final int IN_TIME = -1;
     static final long HZ_60_PERIOD_NS = (long) (1e9 / 65.0); // ThermalState.LOW
     /** Active frames' measured period buckets: 82..96 Hz (a true 90 Hz; 96 Hz is 1.25e9 / 120's bound), 65..82 Hz. */
     static final long HZ_90_PERIOD_NS = (long) (1e9 / 96.0);
@@ -78,6 +115,12 @@ final class PresentTracker {
     private final boolean[] following = new boolean[SLOTS];
     private final boolean[] afterQuiet = new boolean[SLOTS];
     private final boolean[] timed = new boolean[SLOTS];
+    private final long[] deadline = new long[SLOTS];
+    private final long[] vsync = new long[SLOTS];
+    private final boolean[] replaced = new boolean[SLOTS];
+    private final boolean[] hostDrew = new boolean[SLOTS];
+    private final long[] heldEnd = new long[SLOTS];
+    private final long[] heldCpu = new long[SLOTS];
     private int head, count;
     private final long[] t = new long[4];
 
@@ -87,6 +130,12 @@ final class PresentTracker {
     private long prevGen;
     private boolean prevAskedNext;
     private boolean sawPresent;
+    // only for the causes: the rest of that frame (read only where chained to it); then the last frame shown at all, the
+    // chain broken or not, and what made it late (UNKNOWN: nothing known to); whether the host drew since the last submit
+    private long prevPeriod, prevVsync, prevDrawStart, prevHeldEnd, prevHeldCpu;
+    private long lastPresentNs;
+    private int lastCause = UNKNOWN;
+    private boolean hostPending;
 
     // what settled since take last read
     private int presentFrames, presentJank, presentMissedBeats, activeFrames, activeJank, activeLowHz;
@@ -97,6 +146,7 @@ final class PresentTracker {
     private int activeHz60, activeVoteTop, activeSettling, settlingRedraws;
     private int activeHz90, activeHzMid, activeModeMismatch;
     private double activePeriodMinMs, activePeriodMaxMs;
+    private final int[] causes = new int[CAUSES];
     private boolean changed;
 
     /**
@@ -143,6 +193,20 @@ final class PresentTracker {
                 float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
                 boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs,
                 boolean votedTop, boolean wasSettling, float displayModeHz) {
+        submit(frameId, drawStartNs, drawEndNs, cpuDeltaNs, showsNs, framePeriodNs, top, continuityGen, isPaced,
+                isGpuPaced, isActive, isAskedNext, isFollowing, isAfterQuiet, submittedNs, votedTop, wasSettling,
+                displayModeHz, 0L, 0L, false);
+    }
+
+    /**
+     * As the one before, with what only the causes read: the deadline of the timeline {@code showsNs} is of and the
+     * vsync it was drawn for (0 not said), and whether it took the place of a frame never drawn ({@code isReplaced}).
+     */
+    void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs,
+                boolean votedTop, boolean wasSettling, float displayModeHz, long deadlineNs, long vsyncNs,
+                boolean isReplaced) {
         if (frameId < 0) return;
         int i;
         boolean again = false;
@@ -180,6 +244,13 @@ final class PresentTracker {
         // (the same frame said again keeps that frames were let go before it)
         afterQuiet[i] = isAfterQuiet || (again && afterQuiet[i]);
         submitted[i] = submittedNs;
+        deadline[i] = deadlineNs;
+        vsync[i] = vsyncNs;
+        replaced[i] = isReplaced || (again && replaced[i]);
+        hostDrew[i] = hostPending || (again && hostDrew[i]);
+        hostPending = false;
+        heldEnd[i] = drawEndNs;
+        heldCpu[i] = cpuDeltaNs;
     }
 
     /**
@@ -201,7 +272,7 @@ final class PresentTracker {
                 continue;
             }
             gpu(i, t[0]);
-            settle(i, present);
+            settle(i, present, t[0]);
             retire(false);
         }
         return changed;
@@ -222,11 +293,19 @@ final class PresentTracker {
         prevPresentNs = 0L;
         prevAskedNext = false;
         sawPresent = false;
+        lastPresentNs = 0L;
+        lastCause = UNKNOWN;
+        hostPending = false;
         // presentPoll takes present counts after each poll, but a redraw can arrive between polls.
         if (presentFrames == 0 && trueGpuFrames == 0) changed = false;
         activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
         activeHz90 = activeHzMid = activeModeMismatch = 0;
         activePeriodMinMs = activePeriodMaxMs = 0;
+    }
+
+    /** The host drew a frame alone (self-drive: the app's thread asleep, nothing submitted for it), before the next submit. */
+    void noteHostFrame() {
+        hostPending = true;
     }
 
     void noteSettlingRedraw() {
@@ -249,7 +328,7 @@ final class PresentTracker {
      * the frames timed by stage summed (ms) and how many, active frames at 65 Hz or less, with a top vote,
      * or with glass settling, and settling-only redraws, then active frames measured at 82..96 Hz and at 65..82 Hz,
      * the fewest and most ms of an active frame's measured period (0 none), and active frames whose measured rate is
-     * more than 10% off the display's mode said with it. Returns true for a new delta and clears it.
+     * more than 10% off the display's mode said with it, then the active jank by cause. Returns true for a new delta and clears it.
      */
     boolean take(double[] out) {
         if (!changed) return false;
@@ -277,6 +356,10 @@ final class PresentTracker {
         out[21] = activePeriodMinMs;
         out[22] = activePeriodMaxMs;
         out[23] = activeModeMismatch;
+        for (int k = 0; k < CAUSES; k++) {
+            out[CAUSE_AT + k] = causes[k];
+            causes[k] = 0;
+        }
         activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
         activeHz90 = activeHzMid = activeModeMismatch = 0;
         activePeriodMinMs = activePeriodMaxMs = 0;
@@ -287,6 +370,16 @@ final class PresentTracker {
         timedTrueGpuFrames = 0;
         changed = false;
         return true;
+    }
+
+    /**
+     * The swap of the frame submitted last returned at {@code doneNs}, {@code cpuNs} of the thread's CPU since its drawing
+     * began (-1 not known): how long it held the thread, for a frame replaced as it waited behind it.
+     */
+    void swappedLast(long doneNs, long cpuNs) {
+        if (count == 0) return;
+        heldEnd[slot(count - 1)] = doneNs;
+        heldCpu[slot(count - 1)] = cpuNs;
     }
 
     private int slot(int k) {
@@ -328,11 +421,74 @@ final class PresentTracker {
         if (topRate[i] > 0) topHz = topRate[i];
     }
 
-    private void settle(int i, long present) {
+    /** Who kept the frame drawn from {@code start} to {@code end}, {@code cpu} of it running (-1 not known), past {@code limit}. */
+    private static int handed(long start, long end, long cpu, long limit) {
+        if (end <= limit) return IN_TIME;
+        // (without the time it did not run, it would have ended at start + cpu)
+        return cpu >= 0 && start + cpu <= limit ? DRAW_BLOCKED : CPU_LATE;
+    }
+
+    /** Why frame {@code i}, jank, was shown when it was (the class's list, in its order). */
+    private int cause(int i, long present, long renderingComplete, boolean chained) {
+        long p = period[i], s = shows[i];
+        boolean hosted = chained && hostDrew[i], linked = chained && !hosted;
+        boolean onTime = s > 0 && present <= s + p / 2;
+        if (hosted && (s <= 0 || onTime)) return HOST_DRAWN;
+        if (linked && Math.abs(p - prevPeriod) * 16 > prevPeriod
+                && present - prevPresentNs <= Math.max(p, prevPeriod) * 3L / 2L) {
+            return RATE_CHANGE;
+        }
+        if (!chained && lastPresentNs > 0 && present - lastPresentNs <= p * 3L / 2L && lastPresentNs + p > s + p / 2) {
+            return lastCause;
+        }
+        // (from here linked, or its own shows said)
+        long apart = linked && vsync[i] > 0 && prevVsync > 0 ? vsync[i] - prevVsync : -1L;
+        long due;
+        if (s > 0) {
+            due = linked ? Math.max(s, prevPresentNs + p) : s;
+        } else {
+            if (apart < 0) return UNKNOWN;
+            due = prevPresentNs + Math.max(1L, Math.round((double) apart / p)) * p;
+            onTime = present <= due + p / 2;
+        }
+        if (onTime) {
+            if (apart < 0) return UNKNOWN;
+            if (apart < p * 3L / 2L) return SYSTEM_LATE;
+            if (!following[i]) {
+                float mode = modeHz[i];
+                boolean slowMode = mode > 0f && 1e9 / p - mode > MODE_MISMATCH * mode && apart <= 1.5e9 / mode;
+                return slowMode ? UNKNOWN : SKIPPED_BEAT;
+            }
+            if (!replaced[i]) return UNKNOWN;
+            if (s <= 0 || deadline[i] <= 0) return CPU_LATE;
+            // (the frame replaced was due the refresh after the one before; that one held the thread)
+            int held = handed(prevDrawStart, prevHeldEnd, prevHeldCpu, limit(i, prevPresentNs + p));
+            return held == DRAW_BLOCKED ? DRAW_BLOCKED : CPU_LATE;
+        }
+        if (s <= 0 || deadline[i] <= 0) {
+            return handed(drawStart[i], drawEnd[i], cpuDelta[i], due) == CPU_LATE ? CPU_LATE : UNKNOWN;
+        }
+        long limit = limit(i, due);
+        int thread = handed(drawStart[i], drawEnd[i], cpuDelta[i], limit);
+        if (thread != IN_TIME) return thread;
+        if (renderingComplete <= 0 || renderingComplete < drawStart[i]) return UNKNOWN;
+        return renderingComplete > limit ? GPU_LATE : SYSTEM_LATE;
+    }
+
+    /** By when frame {@code i} had to be ready to show at {@code due}: its deadline, as many periods on (or back). */
+    private long limit(int i, long due) {
+        return deadline[i] + Math.round((double) (due - shows[i]) / period[i]) * period[i];
+    }
+
+    private void settle(int i, long present, long renderingComplete) {
         if (present > 0) sawPresent = true;
         if (paced[i]) {
             // (slow on purpose: nothing it does is jank, and nothing after is chained to it)
             prevPresentNs = 0L;
+            if (present > 0) {
+                lastPresentNs = present;
+                lastCause = UNKNOWN;
+            }
             return;
         }
         if (present <= 0) {
@@ -345,6 +501,7 @@ final class PresentTracker {
             if (active[i]) {
                 activeFrames++;
                 activeJank++;
+                causes[NEVER_SHOWN]++;
             }
             topRate(i);
             changed = true;
@@ -387,8 +544,21 @@ final class PresentTracker {
             presentJank++;
             presentMissedBeats += (int) Math.min(missed, Integer.MAX_VALUE);
             if (missMs > worstMissMs) worstMissMs = missMs;
-            if (active[i]) activeJank++;
+            lastCause = cause(i, present, renderingComplete, chained);
+            if (active[i]) {
+                activeJank++;
+                causes[lastCause]++;
+            }
+        } else if (shows[i] <= 0 || present <= shows[i] + p / 2) {
+            // (else late still, by what made the frames before it late: their cause kept)
+            lastCause = UNKNOWN;
         }
+        lastPresentNs = present;
+        prevPeriod = p;
+        prevVsync = vsync[i];
+        prevDrawStart = drawStart[i];
+        prevHeldEnd = heldEnd[i];
+        prevHeldCpu = heldCpu[i];
         prevPresentNs = present;
         prevGen = gen[i];
         prevAskedNext = askedNext[i];

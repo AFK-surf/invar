@@ -511,3 +511,329 @@ test "scroll bar corner: bar_corners_told never reenters bar_clear and build-tim
   })
   debug_assert(t2.thumbs.is_empty(), "disposed tree must not keep or re-register thumbs")
 }
+
+///|
+/// A float opening beside a small box, `open` (0 … 1) of the way along its bar's own way, cut round; in it a column (or a
+/// row, `across`) as long as the float is once open, so the round corner at the far end takes more of the bar's track
+/// the less the float is open.
+/// `about`: the float also grown about it as it opens. `more`: what else the window holds.
+fn corner_opening(across : Bool, rtl : Bool, open : signals::Signal[Double], s : Scroll, about? : Pivot, more? : (View) -> Unit) -> Tree {
+  Tree::new(fn(root : View) {
+    root.dir(Some(if rtl { Direction::Rtl } else { Direction::Ltr }))
+    let opener = root.box(fn(v : View) { v.size(40.0, 40.0).rigid() })
+    root.box(fn(panel : View) {
+      let long = fn() { Some(193.0 + 159.0 * open.get()) }
+      panel.float_beside(Some(opener), side=Side::Bottom, along=Along::Start, offset=4.0, padding=0.0)
+      if across { panel.width(long).height(60.0) } else { panel.height(long).width(60.0) }
+      panel.clips(true).radius(20.0)
+      panel.opens(fn() { Some(open.get()) })
+      if about is Some(p) { panel.scale(fn() { 0.9 + 0.1 * open.get() }, about=p) }
+      panel.box(fn(port : View) {
+        port.clips(true)
+        if across { port.size(352.0, 60.0) } else { port.size(60.0, 352.0) }
+        port.scrolls(s, fn(body : View) {
+          body.box(fn(c : View) {
+            c.rigid()
+            if across { c.size(710.0, 60.0) } else { c.size(60.0, 710.0) }
+          })
+        }, bar=rtl_test_bar())
+        // (as long as it is however little of the float is open)
+        port.rigid()
+      })
+    })
+    if more is Some(f) { f(root) }
+  })
+}
+
+///|
+/// Where the only bar's thumb and its ink are drawn and how big.
+fn corner_bar_boxes(t : Tree) -> Array[(Double, Double, Double, Double)] {
+  let id = t.thumbs_now()[0]
+  let out : Array[(Double, Double, Double, Double)] = []
+  for at in [id.at, t.kid0s[id.at]] {
+    let (x, y, _) = t.placed(at)
+    out.push((x, y, t.nodes[at].lw, t.nodes[at].lh))
+  }
+  out
+}
+
+///|
+test "scroll bar corner: a float opening round a bar is laid out once a frame, the thumb where a new tree has it" {
+  for across in [false, true] {
+    for rtl in [false, true] {
+      for kind in 0..<3 {
+        // (the bar out of sight; out; out, the float also grown about the middle of what it draws)
+        let shown = kind > 0
+        let about = if kind == 2 { Some(Pivot::Drawn) } else { None }
+        let name = "across=\{across} rtl=\{rtl} kind=\{kind}"
+        let open = signals::signal(0.0)
+        let scroll = fn() { if across { Scroll::across() } else { Scroll::new() } }
+        let s = scroll()
+        let t = corner_opening(across, rtl, open, s, about?=about)
+        t.frame(600.0, 600.0, now=0.0)
+        t.frame(600.0, 600.0, now=16.0)
+        let from = if shown { 120.0 } else { 0.0 }
+        if shown {
+          // (the pointer along its edge has it out)
+          s.put(from)
+          let (x0, y0, x1, y1) = rtl_thumb_box(t)
+          t.point_at((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+          t.frame(600.0, 600.0, now=32.0)
+        }
+        let ink = t.kid0s[t.thumbs_now()[0].at]
+        debug_assert(t.nodes[ink].look.alpha == (if shown { 1.0 } else { 0.0 }), "\{name}: the bar shows: \{t.nodes[ink].look.alpha}")
+        let mut last = corner_bar_boxes(t)
+        for i in 1..<21 {
+          let before = t.passes_run()
+          open.set(i.to_double() / 20.0)
+          t.frame(600.0, 600.0, now=32.0 + i.to_double() * 16.0)
+          debug_assert(t.passes_run() - before == 1, "\{name} frame \{i}: \{t.passes_run() - before} passes")
+          let column = t.nodes[t.thumbs.slot_val(0).column.at]
+          debug_assert((if across { column.lw } else { column.lh }) == 352.0, "\{name} frame \{i}: the column as long as ever")
+          let got = corner_bar_boxes(t)
+          debug_assert(got != last, "\{name} frame \{i}: the thumb did not move")
+          last = got
+          let fresh_s = scroll()
+          let fresh = corner_opening(across, rtl, signals::signal(i.to_double() / 20.0), fresh_s, about?=about)
+          fresh.frame(600.0, 600.0, now=0.0)
+          fresh_s.put(from)
+          fresh.frame(600.0, 600.0, now=16.0)
+          let want = corner_bar_boxes(fresh)
+          for k in 0..<2 {
+            let (g, w) = (got[k], want[k])
+            debug_assert(rtl_near(g.0, w.0) && rtl_near(g.1, w.1) && rtl_near(g.2, w.2) && rtl_near(g.3, w.3), "\{name} frame \{i} part \{k}: (\{g.0}, \{g.1}, \{g.2}, \{g.3}), a new tree (\{w.0}, \{w.1}, \{w.2}, \{w.3})")
+          }
+          fresh.dispose()
+        }
+        // (nothing left for a frame after it)
+        let before = t.passes_run()
+        t.frame(600.0, 600.0, now=400.0)
+        debug_assert(t.passes_run() == before, "\{name}: at rest")
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "scroll bar corner: a corner rounded under a still pointer takes the thumb from under it in that frame" {
+  let round = signals::signal(0.0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.size(200.0, 200.0).clips(true).radius(fn() { round.get() })
+      v.scrolls(Scroll::new(), fn(body : View) { body.box(fn(c : View) { c.height(1000.0).rigid() }) }, bar=rtl_test_bar())
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let id = t.thumbs_now()[0]
+  let (x, y, _, _) = rtl_thumb_box(t)
+  t.point_at(x + 7.0, y + 7.0)
+  let within = fn() { signals::untracked(fn() { t.handle(id.at).pointer_within() }) }
+  within() |> ignore
+  t.frame(200.0, 200.0, now=300.0)
+  debug_assert(within(), "the pointer within the thumb")
+  round.set(40.0)
+  t.frame(200.0, 200.0, now=316.0)
+  debug_assert(rtl_near(rtl_thumb_box(t).1, 38.0), "the thumb below the corner: \{rtl_thumb_box(t).1}")
+  debug_assert(!within(), "the pointer within no thumb")
+  t.dispose()
+}
+
+///|
+/// A layer over the window holding what `make` puts beside the first bar's thumb, once `thumb` says it.
+fn corner_beside_layer(root : View, thumb : signals::Signal[Option[NodeId]], make : (View, NodeId) -> Unit) -> Unit {
+  root.box(fn(over : View) {
+    over.over(true).over_all(true)
+    over.show(fn() { thumb.get() is Some(_) }, fn(holds) {
+      guard signals::untracked(fn() { thumb.get() }) is Some(id) else { return }
+      make(holds, id)
+    })
+  })
+}
+
+///|
+/// A column (or a row, `across`) 200 by 200, `top` down the window, cut `round` round, and what `make` puts beside its
+/// bar's thumb. Drawn twice: before the thumb is known, and with what goes beside it.
+fn corner_beside_tree(
+  across : Bool,
+  top : Double,
+  round : signals::Signal[Double],
+  make : (View, NodeId) -> Unit,
+) -> Tree {
+  let thumb : signals::Signal[Option[NodeId]] = signals::signal(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.size(200.0, 200.0).clips(true).radius(fn() { round.get() }).offset((0.0, top))
+      v.scrolls(if across { Scroll::across() } else { Scroll::new() }, fn(body : View) {
+        body.box(fn(c : View) {
+          c.rigid()
+          if across { c.size(1000.0, 200.0) } else { c.size(200.0, 1000.0) }
+        })
+      }, bar=rtl_test_bar())
+    })
+    corner_beside_layer(root, thumb, make)
+  })
+  t.frame(600.0, 600.0, now=0.0)
+  thumb.set(Some(t.thumbs_now()[0]))
+  t.frame(600.0, 600.0, now=16.0)
+  t
+}
+
+///|
+/// Where node `at` is drawn, how big, and whether it is left out.
+fn corner_box_said(t : Tree, at : Int) -> String {
+  let (x, y, _) = t.placed(at)
+  let n = t.nodes[at]
+  let r = fn(v : Double) { (v * 100.0).round() / 100.0 }
+  "(\{r(x)}, \{r(y)}) \{r(n.lw)}x\{r(n.lh)} out=\{n.out()}"
+}
+
+///|
+test "scroll bar corner: what goes beside a thumb follows it as a corner moves it, in one pass" {
+  // (beside the thumb; beside its ink; beside what goes beside the thumb)
+  for kind in 0..<3 { for across in [false, true] {
+    let label = signals::ref_new(-1)
+    let make = fn(holds : View, id : NodeId) -> Unit {
+      let tree = holds.tree
+      let ink = tree.kid0s[id.at]
+      let side = if across { Side::Bottom } else { Side::Right }
+      let first = holds.box(fn(b : View) {
+        label.v = b.at
+        b.size(24.0, 12.0).ground(0x112233FFL).beside(if kind == 1 { NodeId::{ at: ink, gen: tree.nodes[ink].gen() } } else { id }, side~, offset=6.0)
+      })
+      if kind == 2 {
+        holds.box(fn(b : View) {
+          label.v = b.at
+          b.size(16.0, 8.0).ground(0x112233FFL).beside(first.id(), side~, offset=6.0)
+        })
+      }
+    }
+    let round = signals::signal(0.0)
+    let t = corner_beside_tree(across, 0.0, round, make)
+    let at = label.v
+    let mut last = corner_box_said(t, at)
+    for i, r in [40.0, 12.0, 60.0, 0.0] {
+      let before = t.passes_run()
+      round.set(r)
+      t.frame(600.0, 600.0, now=32.0 + i.to_double() * 32.0)
+      debug_assert(t.passes_run() - before <= 1, "kind=\{kind} across=\{across} r=\{r}: \{t.passes_run() - before} passes")
+      let got = corner_box_said(t, at)
+      debug_assert(got != last, "kind=\{kind} across=\{across} r=\{r}: it stayed at \{got}")
+      last = got
+      let fresh = corner_beside_tree(across, 0.0, signals::signal(r), make)
+      let want = corner_box_said(fresh, label.v)
+      debug_assert(got == want, "kind=\{kind} across=\{across} r=\{r}: \{got}, a new tree \{want}")
+      fresh.dispose()
+      t.frame(600.0, 600.0, now=48.0 + i.to_double() * 32.0)
+      debug_assert(corner_box_said(t, at) == want, "kind=\{kind} across=\{across} r=\{r}: at rest")
+    }
+    t.dispose()
+  } }
+}
+
+///|
+test "scroll bar corner: what goes beside the thumb of a bar in an opening float follows it, in one pass a frame" {
+  for across in [true, false] {
+    for about in [Option::None, Some(Pivot::Drawn)] {
+      let name = "across=\{across} drawn=\{about is Some(_)}"
+      let label = signals::ref_new(-1)
+      let make = fn(open : signals::Signal[Double]) {
+        let thumb : signals::Signal[Option[NodeId]] = signals::signal(None)
+        let t = corner_opening(across, false, open, if across { Scroll::across() } else { Scroll::new() }, about?=about, more=fn(root : View) {
+          corner_beside_layer(root, thumb, fn(holds : View, id : NodeId) {
+            holds.box(fn(b : View) {
+              label.v = b.at
+              b.size(24.0, 12.0).ground(0x112233FFL).beside(id, side=Side::Right, offset=6.0)
+            })
+          })
+        })
+        t.frame(600.0, 600.0, now=0.0)
+        thumb.set(Some(t.thumbs_now()[0]))
+        t.frame(600.0, 600.0, now=16.0)
+        t
+      }
+      let open = signals::signal(0.0)
+      let t = make(open)
+      let at = label.v
+      let mut last = corner_box_said(t, at)
+      for i in 1..<21 {
+        let before = t.passes_run()
+        open.set(i.to_double() / 20.0)
+        t.frame(600.0, 600.0, now=16.0 + i.to_double() * 16.0)
+        debug_assert(t.passes_run() - before == 1, "\{name} frame \{i}: \{t.passes_run() - before} passes")
+        let got = corner_box_said(t, at)
+        debug_assert(got != last, "\{name} frame \{i}: it stayed at \{got}")
+        last = got
+        let fresh = make(signals::signal(i.to_double() / 20.0))
+        let want = corner_box_said(fresh, label.v)
+        debug_assert(got == want, "\{name} frame \{i}: \{got}, a new tree \{want}")
+        fresh.dispose()
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "scroll bar corner: what a thumb's corner shows or puts out of sight beside it is told in that frame" {
+  // (the column 50 above the window's top: its thumb wholly above it while the corner is square, part of it in the
+  // window once the corner has pushed it down)
+  let label = signals::ref_new(-1)
+  let make = fn(holds : View, id : NodeId) -> Unit {
+    holds.box(fn(b : View) {
+      label.v = b.at
+      b.size(24.0, 12.0).ground(0x112233FFL).beside(id, side=Side::Right, offset=6.0, while_seen=true)
+    })
+  }
+  let round = signals::signal(0.0)
+  let t = corner_beside_tree(false, -50.0, round, make)
+  let at = label.v
+  debug_assert(t.nodes[at].out(), "beside a thumb out of the window")
+  for i, r in [40.0, 0.0, 40.0] {
+    round.set(r)
+    t.frame(600.0, 600.0, now=32.0 + i.to_double() * 16.0)
+    debug_assert(t.nodes[at].out() == (r == 0.0), "r=\{r}: out=\{t.nodes[at].out()}")
+    debug_assert(!t.outs_changed && t.outs_gone.is_empty(), "r=\{r}: not told in its frame")
+    let fresh = corner_beside_tree(false, -50.0, signals::signal(r), make)
+    if r > 0.0 {
+      let (got, want) = (corner_box_said(t, at), corner_box_said(fresh, label.v))
+      debug_assert(got == want, "r=\{r}: \{got}, a new tree \{want}")
+    }
+    debug_assert(fresh.nodes[label.v].out() == t.nodes[at].out(), "r=\{r}: a new tree has it otherwise")
+    fresh.dispose()
+  }
+  t.dispose()
+}
+
+///|
+test "scroll bar corner: what follows the size of a box as wide as a thumb is told in the frame its corner changes" {
+  let label = signals::ref_new(-1)
+  let tail = signals::ref_new(-1)
+  let make = fn(holds : View, id : NodeId) -> Unit {
+    let wide = holds.box(fn(b : View) {
+      label.v = b.at
+      b.height(12.0).ground(0x112233FFL).beside(id, side=Side::Bottom, offset=6.0, width=BesideWidth::Anchor)
+    })
+    holds.box(fn(b : View) {
+      tail.v = b.at
+      b.height(5.0).rigid().width(fn() { Some(match wide.laid_size_told() { Some((w, _)) => w * 2.0; None => 1.0 }) })
+    })
+  }
+  let round = signals::signal(0.0)
+  let t = corner_beside_tree(true, 0.0, round, make)
+  let (at, after) = (label.v, tail.v)
+  let mut last = 0.0
+  for i, r in [40.0, 12.0, 0.0] {
+    round.set(r)
+    t.frame(600.0, 600.0, now=32.0 + i.to_double() * 16.0)
+    let thumb = t.nodes[t.thumbs_now()[0].at].lw
+    debug_assert(thumb != last && rtl_near(t.nodes[at].lw, thumb), "r=\{r}: \{t.nodes[at].lw} wide beside a thumb \{thumb} long")
+    last = thumb
+    debug_assert(rtl_near(t.nodes[after].lw, thumb * 2.0), "r=\{r}: what follows its size \{t.nodes[after].lw} wide, not \{thumb * 2.0}")
+    let fresh = corner_beside_tree(true, 0.0, signals::signal(r), make)
+    let (got, want) = (corner_box_said(t, at), corner_box_said(fresh, label.v))
+    debug_assert(got == want, "r=\{r}: \{got}, a new tree \{want}")
+    fresh.dispose()
+  }
+  t.dispose()
+}

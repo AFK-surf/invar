@@ -79,6 +79,7 @@ typedef struct WinSlot {
   GtkIMContext *im;
   GtkEventController *keys;
   int want_frame;
+  int oom_retry;  // its last frame ran out of GPU memory: asked again by linux_oom_retry_cb
   int ad_stepping;
   guint tick_id;
   int in_snapshot;
@@ -98,6 +99,7 @@ typedef struct WinSlot {
   } held_keys[32];
   int held_key_count;
   MBNonModKeys phys_non_mod_keys;
+  int ime_action;       // the kind of field taking the keys (hostapi ime_action_*, linux_device.h mb_host_ime_action)
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
@@ -657,7 +659,16 @@ static gboolean linux_solid_expiry_cb(gpointer data) {
 static gboolean linux_oom_retry_cb(gpointer data) {
   (void)data;
   linux_oom_retry_timer_id = 0;
-  schedule_all();
+  int back = win_active;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (!win_slots[k].oom_retry) continue;
+    win_slots[k].oom_retry = 0;
+    // (closed since, its slot cleared; one not on the screen draws its own as it is shown)
+    if (!win_slots[k].win || (k > 0 && (win_slots[k].defer_hide || !gtk_widget_get_visible(win_slots[k].win)))) continue;
+    win_use(k);
+    schedule();
+  }
+  win_put_back(back);
   return G_SOURCE_REMOVE;
 }
 
@@ -677,6 +688,9 @@ static void after_first_frame(void) {
   g_idle_add(after_first_frame_idle, NULL);
 }
 
+// What went wrong drawing the frame of the window in place: that window alone draws again. What the others show is
+// theirs still (canvas_draw's picture of each); each draws its glass solid at its next frame, and all of them draw as
+// the solid ground ends (linux_solid_expiry_cb).
 static void linux_gpu_errors(void) {
   int flags = mb_render_take_gpu_error();
   if (!flags) return;
@@ -687,10 +701,11 @@ static void linux_gpu_errors(void) {
   if (!already_solid) {
     if (linux_solid_timer_id) g_source_remove(linux_solid_timer_id);
     linux_solid_timer_id = g_timeout_add(15050, linux_solid_expiry_cb, NULL);
-    schedule_all();
-  } else if ((flags & 1) && !linux_oom_retry_timer_id) {
+    schedule();
+  } else if (flags & 1) {
     // Back off on persistent OOM. Repeated glass failures need no additional frames.
-    linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
+    ws->oom_retry = 1;
+    if (!linux_oom_retry_timer_id) linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
   }
 }
 
@@ -807,6 +822,14 @@ static int run_away(void) {
   return 1;
 }
 static void away_frame_soon(void);
+static double first_monitor_scale(void) {
+  GdkDisplay *d = gdk_display_get_default();
+  GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
+  GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
+  double k = m ? gdk_monitor_get_scale(m) : 1;
+  if (m) g_object_unref(m);
+  return k > 0 ? k : 1;
+}
 static gboolean away_frame(gpointer data) {
   (void)data;
   away_source = 0;
@@ -816,10 +839,17 @@ static gboolean away_frame(gpointer data) {
   }
   WinSlot *o = &win_slots[0];
   if (!mb_cb.frame || !o->want_frame || !o->area || !gtk_widget_get_realized(o->area)) return G_SOURCE_REMOVE;
-  // (none drawn yet: nothing to build at; a window held as it opens is held_frame's; a scripted or recorded run's
-  // frames are its own)
-  if (o->frame_w <= 0 || o->frame_h <= 0 || (window_held && !window_shown) || looked_at_run() || !run_away())
-    return G_SOURCE_REMOVE;
+  // (a window held as it opens is held_frame's; a scripted or recorded run's frames are its own)
+  if ((window_held && !window_shown) || looked_at_run() || !run_away()) return G_SOURCE_REMOVE;
+  // (none drawn yet, the first window kept hidden from the start (window_hidden): at the size it is to have, the
+  // display's first monitor's scale; else nothing to build at)
+  int first = o->frame_w <= 0 || o->frame_h <= 0;
+  if (first) {
+    if (!window_hidden || held_w <= 0 || held_h <= 0) return G_SOURCE_REMOVE;
+    o->frame_w = held_w;
+    o->frame_h = held_h;
+    o->scale = first_monitor_scale();
+  }
   int back = win_active;
   win_use(0);
   gtk_gl_area_make_current(GTK_GL_AREA(o->area));
@@ -827,6 +857,11 @@ static gboolean away_frame(gpointer data) {
   if (!gtk_gl_area_get_error(GTK_GL_AREA(o->area))) {
     o->want_frame = 0;
     building++;
+    // (painted, where its native views are is read from what it paints, and put on no screen: its words at its scale)
+    if (first) {
+      mb_text_window(&o->refusals);
+      mb_text_set_scale(o->scale);
+    }
     // (what came meanwhile made ready and told as any frame tells it, on_render)
     mb_images_upload();
     mb_streams_upload();
@@ -847,6 +882,7 @@ static gboolean away_frame(gpointer data) {
     mb_cb.frame(0, o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
+    if (first) mb_text_window(NULL);
     after_first_frame();
     away_built = 1;
     building--;
@@ -1131,9 +1167,10 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
       case 'x': linux_emit_key(keycode, 14, mods); return TRUE;
       case 'v': {
         // files or a picture on it: the app's Ctrl+V (1000 + v), which reads the clipboard for it (@hostapi.clip_read),
-        // as a page's paste takes them as files; else its words
+        // as a page's paste takes them as files; so is HTML with Ctrl+V alone in a document that takes it; else its words
         GdkContentFormats *f = clip_formats();
-        int app = gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST) ||
+        int app = (ws->ime_active && ws->ime_action == IME_ACTION_RICH && mods == 2 && clip_html_mime(f)) ||
+                  gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST) ||
                   gdk_content_formats_contain_gtype(f, GDK_TYPE_TEXTURE);
         gdk_content_formats_unref(f);
         if (app) linux_emit_key(keycode, 1000 + 'v', mods);
@@ -1576,21 +1613,6 @@ static void app_state(void) {
   schedule();
 }
 
-// Each window's visibility (shown, and not minimized) told to its web views (linux_views.c), whose page media is
-// suspended and muted while the window is out of sight.
-static void sync_windows_visible(void) {
-  for (int k = 0; k < MB_WINS; k++) {
-    GtkWidget *w = win_slots[k].win;
-    if (!w) continue;
-    int vis = gtk_widget_get_visible(w) ? 1 : 0;
-    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
-    if (vis && surf && GDK_IS_TOPLEVEL(surf) &&
-        (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED))
-      vis = 0;
-    mb_views_set_window_visible(k, vis);
-  }
-}
-
 static void linux_emit_window_blur(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   WinSlot *slot = &win_slots[wid];
@@ -1653,7 +1675,6 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   // that window's closing tells it, win_closed_told)
   int wid = win_of_key(data);
   if (wid < 0) return;
-  sync_windows_visible();
   // (the first minimized by the desktop while the app hides to the tray: to its icon, once this notification is done)
   if (!GTK_IS_WINDOW(o) && wid == 0 && hide_to_tray_enabled && !minimize_to_tray_id && first_minimized())
     minimize_to_tray_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, minimize_to_tray_cb, NULL, NULL);
@@ -2553,8 +2574,6 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   } else if (window_hidden) {
     window_shown = 1;
     gtk_widget_realize(ws->area);
-    // (hidden from the start: its web views' media stays suspended till mb_host_window_show)
-    mb_views_set_window_visible(0, 0);
   } else {
     window_shown = 1;
     primary_place_apply_maximize();
@@ -2579,15 +2598,10 @@ static gboolean held_frame(gpointer data) {
   held_source = 0;
   WinSlot *o = &win_slots[0];
   if (window_shown || !o->want_frame || !o->area || !gtk_widget_get_realized(o->area)) return G_SOURCE_REMOVE;
-  GdkDisplay *d = gdk_display_get_default();
-  GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
-  GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
-  double k = m ? gdk_monitor_get_scale(m) : 1;
-  if (m) g_object_unref(m);
   int back = win_active;
   win_use(0);
   held_drawn_us = g_get_monotonic_time();
-  canvas_draw(o->area, held_w, held_h, k > 0 ? k : 1);
+  canvas_draw(o->area, held_w, held_h, first_monitor_scale());
   win_put_back(back);
   return G_SOURCE_REMOVE;
 }
@@ -3750,7 +3764,6 @@ static int win_open(moonbit_string_t what) {
   } else {
     gtk_widget_realize(o->area);
     linux_apply_window_frame(wid);
-    mb_views_set_window_visible(wid, 0);
   }
   schedule();
   win_put_back(back);
@@ -4738,8 +4751,6 @@ void mb_host_window_hide(void) {
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (win_slots[0].win) {
-    // (its web views' media suspended now, not only as GTK tells notify::visible)
-    mb_views_set_window_visible(0, 0);
     if (win_slots[0].in_snapshot > 0) {
       // Unmapping the primary xdg_toplevel inside GtkWidget::snapshot lets end_frame attach a buffer
       // to the role-less wl_surface, causing Error 71 ("xdg_surface must not have a buffer at creation")
@@ -4781,7 +4792,6 @@ void mb_host_window_show(void) {
     if (minimized) gtk_window_unminimize(GTK_WINDOW(win_slots[0].win));
     bring_back();
     linux_apply_x11_frame(0);
-    sync_windows_visible();
   }
 }
 
@@ -4840,7 +4850,6 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       win_slots[wid].tick_id = 0;
     }
     mb_non_mod_keys_clear(&win_slots[wid].phys_non_mod_keys);
-    mb_views_set_window_visible(wid, 0);
     if (win_slots[wid].in_snapshot > 0) {
       // Unmapping a GtkWindow synchronously inside GtkWidget::snapshot lets GTK4 finish
       // gdk_wayland_surface_end_frame on a role-less surface, sending an orphaned wl_surface.frame
@@ -4869,7 +4878,6 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   win_slots[wid].defer_hide = 0;
   win_slots[wid].layer_blur_sent = 0;
   if (win_slots[wid].area) ((Canvas *)win_slots[wid].area)->needs_render = 1;
-  mb_views_set_window_visible(wid, 1);
   int was_mapped = gtk_widget_get_mapped(w) ? 1 : 0;
   linux_apply_window_frame(wid);
   gtk_widget_set_visible(w, TRUE);
@@ -5015,6 +5023,14 @@ GtkWidget *mb_linux_test_canvas(int32_t wid, double w, double h) {
   o->frame_w = w;
   o->frame_h = h;
   return o->area;
+}
+
+// (a test's: the first window as one kept hidden from the start is, none of its frames drawn, `w` x `h` the size it is
+// to have; `hidden` 0: as before)
+void mb_linux_test_start_hidden(int hidden, int w, int h) {
+  window_hidden = hidden;
+  held_w = w, held_h = h;
+  if (hidden) win_slots[0].frame_w = win_slots[0].frame_h = 0;
 }
 
 // (a test's: the app's wake met as the run's loop meets it; what window `wid` is owed, 1 a frame asked for, | 2 its

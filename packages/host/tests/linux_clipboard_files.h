@@ -37,10 +37,82 @@ static void check_mime(GdkClipboard *cb, const char *mime, const char *expected)
   g_object_unref(out);
 }
 
+#include "linux_clip_html.h"
+static int html_told;
+static gunichar2 *html_got;
+static gsize html_got_len;
+static void html_came(gunichar2 *html, gsize len, gpointer data) {
+  (void)data;
+  html_got = html;
+  html_got_len = len;
+  html_told++;
+}
+
+// `n` bytes offered as `mime` (words beside them), read back as the host reads them: the HTML in UTF-8, NULL none.
+static char *html_read_back(GdkClipboard *cb, const char *mime, const void *bytes, gsize n) {
+  GBytes *b = g_bytes_new(bytes, n);
+  GdkContentProvider *of[] = {gdk_content_provider_new_typed(G_TYPE_STRING, "words"), gdk_content_provider_new_for_bytes(mime, b)};
+  g_bytes_unref(b);
+  GdkContentProvider *all = gdk_content_provider_new_union(of, 2);
+  CHECK(gdk_clipboard_set_content(cb, all));
+  g_object_unref(all);
+  const char *kind = clip_html_mime(gdk_clipboard_get_formats(cb));
+  CHECK(kind && !strcmp(kind, mime));
+  if (!kind) return NULL;
+  html_told = 0;
+  clip_html_ask(cb, kind, html_came, NULL);
+  while (!html_told) g_main_context_iteration(NULL, TRUE);
+  CHECK(html_told == 1);
+  if (!html_got) return NULL;
+  char *s = g_utf16_to_utf8(html_got, (glong)html_got_len, NULL, NULL, NULL);
+  g_free(html_got);
+  return s;
+}
+
+static void test_clipboard_html(GdkClipboard *cb) {
+  const char *page = "<meta charset=\"utf-8\"><b onclick=\"x()\">caf\xC3\xA9 \xE4\xBD\xA0\xF0\x9F\x98\x80</b>\r\n";
+  gsize n = strlen(page), wide = 0;
+  char marked[256] = "\xEF\xBB\xBF";
+  strcat(marked, page);
+  char *le = g_convert(page, -1, "UTF-16LE", "UTF-8", NULL, &wide, NULL), *be = g_convert(page, -1, "UTF-16BE", "UTF-8", NULL, NULL, NULL);
+  char le16[512] = "\xFF\xFE", be16[512] = "\xFE\xFF";
+  memcpy(le16 + 2, le, wide), memcpy(be16 + 2, be, wide);
+  struct {
+    const char *mime;
+    const void *bytes;
+    gsize n;
+    const char *want;
+  } cases[] = {
+      {"text/html", page, n, page},       {"text/html;charset=utf-8", page, n, page}, {"text/html", page, n + 1, page},
+      {"text/html", marked, n + 3, page}, {"text/html", le16, wide + 2, page},        {"text/html", be16, wide + 2, page},
+      {"text/html", "<b>\xC3", 4, NULL},  {"text/html", "", 0, NULL},
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+    char *got = html_read_back(cb, cases[i].mime, cases[i].bytes, cases[i].n);
+    if (g_strcmp0(got, cases[i].want)) {
+      fprintf(stderr, "FAIL clipboard HTML case %zu: %s\n", (size_t)i, got ? got : "(none)");
+      g_failed = 1;
+    }
+    g_free(got);
+  }
+  // as much as is read, and one byte more: none
+  char *big = g_malloc(CLIP_HTML_MOST + 1);
+  memset(big, 'a', CLIP_HTML_MOST + 1);
+  char *got = html_read_back(cb, "text/html", big, CLIP_HTML_MOST);
+  CHECK(got && strlen(got) == CLIP_HTML_MOST);
+  g_free(got);
+  CHECK(!html_read_back(cb, "text/html", big, CLIP_HTML_MOST + 1));
+  // no HTML offered
+  gdk_clipboard_set_text(cb, "words");
+  CHECK(!clip_html_mime(gdk_clipboard_get_formats(cb)));
+  g_free(big), g_free(le), g_free(be);
+}
+
 static int test_clipboard_files(const char *sample) {
   alarm(20);
   gtk_init();
   GdkClipboard *cb = gdk_display_get_clipboard(gdk_display_get_default());
+  test_clipboard_html(cb);
   wakes = g_async_queue_new();
   release_old = g_async_queue_new();
   char *dir = g_dir_make_tmp("clipboard-XXXXXX", NULL);

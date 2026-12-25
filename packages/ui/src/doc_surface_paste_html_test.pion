@@ -1,0 +1,231 @@
+// A paste into a DocSurface with the clipboard's HTML: beside the words, alone, with files or a picture, left out of a
+// paste as plain text; an ordinary field's paste as it ever was.
+
+fn paste_html_page(h : TestDocHarness, ds : DocSurface) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.draw()
+  t
+}
+
+fn paste_html_chord(t : Tester, plain~ : Bool) -> Unit {
+  t.key(key_of_char('v'), mods=if plain { mod_cmd | mod_shift } else { mod_cmd })
+  t.draw()
+}
+
+test "doc_surface_paste_html_beside_words_alone_and_none" {
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model())
+  let t = paste_html_page(h, ds)
+
+  // With words beside it, as the clipboard has it: nothing taken out, nothing put in.
+  let page = "<meta charset=\"utf-8\"><b onclick=\"x()\">caf\u{e9} \u{4f60}\u{597d}</b><script>1</script>\r\n"
+  t.clipboard_gives_html(page, text="caf\u{e9} \u{4f60}\u{597d}")
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 1, "one paste")
+  debug_assert(h.pastes[0] == ("caf\u{e9} \u{4f60}\u{597d}", page, 0), "words and HTML in the one paste, untouched")
+
+  // Words alone: no HTML, never the last paste's.
+  t.clipboard_gives("words")
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 2 && h.pastes[1] == ("words", "", 0), "words alone have no HTML")
+
+  // HTML alone is a paste too.
+  t.clipboard_gives_html("<p>only</p>")
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 3 && h.pastes[2] == ("", "<p>only</p>", 0), "HTML alone is pasted")
+
+  // Nothing at all is none.
+  t.clipboard_gives("")
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 3, "an empty clipboard pastes nothing")
+
+  // The app's own menu (a right click's, a finger's): the same read.
+  t.clipboard_gives_html("<i>m</i>", text="m")
+  field_edit_now(tree_said_id(collections::opt_unwrap(ds.surface_node)), hostapi::text_menu_paste)
+  t.draw()
+  debug_assert(h.pastes.length() == 4 && h.pastes[3] == ("m", "<i>m</i>", 0), "a menu's paste has the HTML")
+  t.dispose()
+}
+
+test "doc_surface_paste_html_beside_a_picture_and_files" {
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model())
+  let t = paste_html_page(h, ds)
+  let bytes = Bytes::new(4)
+
+  t.clipboard_gives_clip(Clipboard::{ text: "1\t2", html: "<table></table>", picture: ClipPicture::Png(bytes), files: [], folders: [] })
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 1 && h.pastes[0] == ("1\t2", "<table></table>", 1), "a picture's paste has its words and HTML")
+
+  t.clipboard_gives_clip(Clipboard::{
+    text: "",
+    html: "<img>",
+    picture: ClipPicture::NoPicture,
+    files: [("a.txt", bytes), ("b.txt", bytes)],
+    folders: [],
+  })
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 2 && h.pastes[1] == ("", "<img>", 2), "files' paste has the HTML beside them")
+
+  // A picture that cannot be read keeps nothing of the rest back.
+  t.clipboard_gives_clip(Clipboard::{ text: "", html: "<p>p</p>", picture: ClipPicture::Unreadable, files: [], folders: [] })
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 3 && h.pastes[2] == ("", "<p>p</p>", 0), "HTML pasted where the picture is unreadable")
+  t.dispose()
+}
+
+test "doc_surface_paste_as_plain_text_has_no_html" {
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model())
+  let t = paste_html_page(h, ds)
+  let bytes = Bytes::new(4)
+
+  // The host gives words alone as a paste of words (kind 8), at once.
+  t.paste("typed")
+  debug_assert(t.clipboard_reads() == 0 && h.pastes.length() == 1 && h.pastes[0] == ("typed", "", 0), "words pasted at once")
+
+  // With a picture beside the words (a spreadsheet's cells) it is the app's key: the words alone.
+  t.clipboard_gives_clip(Clipboard::{ text: "1\t2", html: "<table></table>", picture: ClipPicture::Png(bytes), files: [], folders: [] })
+  paste_html_chord(t, plain=true)
+  debug_assert(h.pastes.length() == 2 && h.pastes[1] == ("1\t2", "", 0), "as plain text: neither HTML nor picture")
+
+  // No words: the picture still, its HTML not.
+  t.clipboard_gives_clip(Clipboard::{ text: "", html: "<img>", picture: ClipPicture::Png(bytes), files: [], folders: [] })
+  paste_html_chord(t, plain=true)
+  debug_assert(h.pastes.length() == 3 && h.pastes[2] == ("", "", 1), "a picture alone is pasted, without HTML")
+
+  t.clipboard_gives_html("<p>only</p>")
+  paste_html_chord(t, plain=true)
+  debug_assert(h.pastes.length() == 3, "HTML alone is no plain text")
+
+  // The next paste is its own.
+  t.clipboard_gives_html("<b>x</b>", text="x")
+  paste_html_chord(t, plain=false)
+  debug_assert(h.pastes.length() == 4 && h.pastes[3] == ("x", "<b>x</b>", 0), "a paste after it has its HTML")
+  t.dispose()
+}
+
+test "doc_surface_paste_html_dropped_when_the_document_moved_on" {
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let read_only = signals::signal(false)
+  let ds = DocSurface::new(h.make_model())
+  let other = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, read_only=fn() { read_only.get() }) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+      field(root, other, max_lines=1, label="Other") |> ignore
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  let begin = fn() {
+    ds.focus()
+    t.draw()
+    paste_html_chord(t, plain=false)
+    debug_assert(desk.pasting is Some(_), "a read under way")
+  }
+  let answered = fn(why : String) {
+    t.clipboard_gives_html("<b>late</b>", text="late")
+    t.draw()
+    debug_assert(h.pastes.is_empty(), why)
+    debug_assert(other.text() == "", why + " (nor in the other field)")
+    debug_assert(desk.pasting is Option::None && outside_tickets.is_empty(), why + " (its read let go of)")
+  }
+  // changed by the app meanwhile
+  begin()
+  ds.model_changed()
+  t.draw()
+  answered("not pasted into a document changed meanwhile")
+  // the focus gone to another field
+  begin()
+  other.focus()
+  t.draw()
+  answered("not pasted once the focus left")
+  // made read only
+  begin()
+  read_only.set(true)
+  t.draw()
+  answered("not pasted into a read-only document")
+  t.dispose()
+}
+
+test "ime_action_rich_is_said_of_a_document_alone_and_changes_no_keyboard" {
+  let h = TestDocHarness::new([("b0", "Alpha")])
+  let ds = DocSurface::new(h.make_model())
+  let plain = Field::new(text="")
+  let search = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+      field(root, plain, max_lines=4, label="Plain") |> ignore
+      field(root, search, max_lines=1, ime_action=hostapi::ime_action_search, label="Search") |> ignore
+    },
+    w=360.0,
+    h=240.0,
+  )
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_none, "nothing focused")
+  ds.focus()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_rich, "a document says it takes HTML")
+  plain.focus()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_none, "an ordinary field does not")
+
+  // An ordinary field's paste: its words at once, no read of the clipboard.
+  t.paste("words")
+  debug_assert(plain.text() == "words" && t.clipboard_reads() == 0, "an ordinary field's words put in at once")
+  // Its read (files or a picture beside them) takes the words, HTML or none.
+  t.clipboard_gives_html("<b>x</b>", text=" more")
+  paste_html_chord(t, plain=false)
+  debug_assert(plain.text() == "words more", "an ordinary field takes the words, got \{plain.text()}")
+  t.clipboard_gives_html("<b>x</b>")
+  paste_html_chord(t, plain=false)
+  debug_assert(plain.text() == "words more", "an ordinary field takes nothing of HTML alone")
+
+  search.focus()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_search, "a search field's its own")
+  ds.focus()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_rich, "the document's again")
+  ds.blur()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_none, "taken back with the focus")
+  t.dispose()
+
+  // (Enter where a finger types: a new line, as with no kind)
+  set_pointing(Some(Pointing::Finger))
+  debug_assert(!enter_sends_by(5, hostapi::ime_action_rich), "Enter is a new line")
+  debug_assert(!hostapi::ime_action_own_key(hostapi::ime_action_none) && !hostapi::ime_action_own_key(hostapi::ime_action_rich), "no key of its own")
+  debug_assert(hostapi::ime_action_own_key(hostapi::ime_action_search), "a search's has one")
+  set_pointing(None)
+}
+
+test "clipboard_html_kept_on_a_runs_tape" {
+  let clip = Clipboard::{ text: "a", html: "<b>\u{4f60}\"</b>\n", picture: ClipPicture::NoPicture, files: [], folders: [] }
+  let line = "CLIPSAID {\"text\":\"a\",\"picture\":\"none\",\"png\":\"\",\"html\":\"<b>\u{4f60}\\\"</b>\\n\"}"
+  debug_assert(clip_of_line(line) == Some(clip), "read off a tape")
+  // (a tape from before it)
+  let old = "CLIPSAID {\"text\":\"a\",\"picture\":\"none\",\"png\":\"\"}"
+  debug_assert(collections::opt_unwrap(clip_of_line(old)).html == "", "none on an older tape")
+  debug_assert(Clipboard::{ ..clip, html: "" } != clip, "two clipboards differ by their HTML")
+}

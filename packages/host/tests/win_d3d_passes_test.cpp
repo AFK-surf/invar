@@ -953,6 +953,224 @@ static void test_shader_disk_cache(Host *h) {
   clear_dir_files(mesh_dir, true);
 }
 
+static void test_clear_progressive_frost(Host *h) {
+  win_d3d_passes_release(&h->passes);
+  win_d3d_surface_state_release(&h->surf);
+  int prev_clear = h->env.clear_surface;
+  int prev_clear_win = h->env.clear_win;
+  h->env.clear_surface = 1;
+  h->env.clear_win = 1;
+
+  auto make_prog = [](float *p, double x, double y, double w, double hh, double blur, double tid) {
+    inst(p, x, y, w, hh, 5, 0.0, 0.0, 0.0, 0.0, tid);
+    p[6] = 1.0f;
+    p[7] = (float)blur;
+    p[15] = 1.0f;
+    p[16] = 0.0f; p[17] = 0.0f; p[18] = (float)W; p[19] = (float)H;
+    p[22] = -1.0f;
+    p[54] = (float)(y + hh);
+    p[55] = (float)hh;
+  };
+
+  float f[MOST * MB_INST];
+
+  // 1) Empty transparent band -> every pixel inside band is RGBA (0,0,0,0).
+  make_prog(f + 0 * MB_INST, 0, 0, W, 64, 12.0, -901.0);
+  draw(h, f, 1);
+  uint8_t *empty_px = pixels(h);
+  CHECK(empty_px != NULL);
+  if (empty_px) {
+    int bad_empty = 0;
+    for (int y = 0; y < 64; y++) {
+      for (int x = 0; x < W; x++) {
+        const uint8_t *q = at(empty_px, x, y);
+        if (q[0] || q[1] || q[2] || q[3]) bad_empty++;
+      }
+    }
+    printf("win_d3d_passes_test: clear_prog_frost empty bad_px=%d\n", bad_empty);
+    CHECK(bad_empty == 0);
+  }
+  free(empty_px);
+
+  // 2) White bar under band + card below cutoff: premul valid (r,g,b <= a), blurred (no crisp ghosting),
+  //    and pixels below cutoff (y >= 64) match the no-glass render byte-for-byte.
+  inst(f + 0 * MB_INST, 16, 16, 96, 2, 0, 1.0, 1.0, 1.0, 1.0, 0);
+  inst(f + 1 * MB_INST, 16, 56, 96, 48, 0, 0.2, 0.5, 0.9, 1.0, 0);
+  draw(h, f, 2);
+  uint8_t *no_glass = pixels(h);
+  make_prog(f + 2 * MB_INST, 0, 0, W, 64, 12.0, -902.0);
+  draw(h, f, 3);
+  uint8_t *with_glass = pixels(h);
+  CHECK(no_glass != NULL && with_glass != NULL);
+  if (no_glass && with_glass) {
+    int bad_premul = 0;
+    for (int y = 0; y < 64; y++) {
+      for (int x = 0; x < W; x++) {
+        const uint8_t *q = at(with_glass, x, y);
+        if (q[0] > q[3] || q[1] > q[3] || q[2] > q[3]) bad_premul++;
+      }
+    }
+    int peak_bar_a = 0;
+    for (int y = 16; y <= 17; y++) {
+      int a = at(with_glass, 64, y)[3];
+      if (a > peak_bar_a) peak_bar_a = a;
+    }
+    int spread_a = at(with_glass, 64, 19)[3];
+    int below_diff = 0;
+    for (int y = 64; y < H; y++) {
+      for (int x = 0; x < W; x++) {
+        if (memcmp(at(no_glass, x, y), at(with_glass, x, y), 4) != 0) below_diff++;
+      }
+    }
+    printf("win_d3d_passes_test: clear_prog_frost bad_premul=%d peak_bar_a=%d spread_a=%d below_diff=%d\n",
+           bad_premul, peak_bar_a, spread_a, below_diff);
+    CHECK(bad_premul == 0);
+    CHECK(peak_bar_a >= 40 && peak_bar_a <= 160);
+    CHECK(spread_a >= 8);
+    CHECK(below_diff == 0);
+  }
+
+  // 3) Failure injection: invalidate slots while keeping lv[] allocated, then refuse bl_py allocation
+  //    via create_tex2d -> blur_grab fails cleanly (capture returns 0, band is not drawn so frame matches
+  //    no_glass byte-for-byte, nothing enters a glass slot), and next frame after recovery matches with_glass.
+  CHECK(h->passes.lv[0].t != NULL);
+  win_d3d_passes_slots_invalidate_all(&h->passes);
+  for (int i = 0; i < 5; i++) level_release(&h->passes.bl_py[i]);
+  h->passes.bl_py_w = 0;
+  h->passes.bl_py_h = 0;
+  make_prog(f + 2 * MB_INST, 0, 0, W, 64, 12.0, -903.0);
+  h->refuse_textures = 1;
+  h->refused = 0;
+  draw(h, f, 3);
+  uint8_t *fail_px = pixels(h);
+  int cached_on_fail = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (h->passes.gslots[i].valid && h->passes.gslots[i].tid == -903) cached_on_fail++;
+  }
+  int fail_diff = (fail_px && no_glass) ? differing(fail_px, no_glass) : -1;
+  printf("win_d3d_passes_test: clear_prog_frost bl_py refused=%d degraded=%d cached=%d fail_diff=%d\n",
+         h->refused, h->passes.encode_degraded, cached_on_fail, fail_diff);
+  CHECK(h->refused > 0);
+  CHECK(h->passes.bl_py[0].t == NULL);
+  CHECK(h->passes.encode_degraded != 0);
+  CHECK(cached_on_fail == 0);
+  CHECK(fail_diff == 0);
+  free(fail_px);
+
+  h->refuse_textures = 0;
+  draw(h, f, 3);
+  uint8_t *recovered = pixels(h);
+  CHECK(h->passes.bl_py[0].t != NULL && h->passes.encode_degraded == 0 && recovered != NULL);
+  if (recovered && with_glass) {
+    int rec_diff = differing(recovered, with_glass);
+    printf("win_d3d_passes_test: clear_prog_frost recovered diff=%d\n", rec_diff);
+    CHECK(rec_diff == 0);
+  }
+  free(recovered);
+
+  // 4) Missing prog_ps failure path: invalidate slots, temporarily clear core.prog_ps -> grab_of_with_donors
+  //    sets m->prog = 0 and blur_grab returns NULL before any copy/draw (capture returns 0, band is omitted
+  //    so frame matches no_glass byte-for-byte, nothing enters a slot); restoring prog_ps recovers with_glass.
+  win_d3d_passes_slots_invalidate_all(&h->passes);
+  make_prog(f + 2 * MB_INST, 0, 0, W, 64, 12.0, -904.0);
+  ID3D11PixelShader *saved_prog_ps = h->core.prog_ps;
+  h->core.prog_ps = NULL;
+  draw(h, f, 3);
+  uint8_t *no_prog_px = pixels(h);
+  int cached_no_prog = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (h->passes.gslots[i].valid && h->passes.gslots[i].tid == -904) cached_no_prog++;
+  }
+  int no_prog_diff = (no_prog_px && no_glass) ? differing(no_prog_px, no_glass) : -1;
+  printf("win_d3d_passes_test: clear_prog_frost no_prog_ps cached=%d diff=%d\n", cached_no_prog, no_prog_diff);
+  CHECK(cached_no_prog == 0);
+  CHECK(no_prog_diff == 0);
+  free(no_prog_px);
+
+  h->core.prog_ps = saved_prog_ps;
+  draw(h, f, 3);
+  uint8_t *restored_px = pixels(h);
+  CHECK(restored_px != NULL);
+  if (restored_px && with_glass) {
+    int rest_diff = differing(restored_px, with_glass);
+    printf("win_d3d_passes_test: clear_prog_frost prog_ps_restored diff=%d\n", rest_diff);
+    CHECK(rest_diff == 0);
+  }
+  free(restored_px);
+
+  // 5) Shown from the pyramid's own level, and let go of with it. A frost not kept in a slot (the window being
+  //    resized; inside a blur layer) is shown from bl_py[4]; a layer's end larger than the frost's capture makes the
+  //    pyramid anew, and gsrv is not left on the view that went.
+  win_d3d_passes_slots_invalidate_all(&h->passes);
+  blur_py_release(&h->passes);
+  inst(f + 0 * MB_INST, 16, 8, 96, 2, 0, 1.0, 1.0, 1.0, 1.0, 0);
+  make_prog(f + 1 * MB_INST, 0, 0, W, 32, 12.0, -905.0);
+  h->env.resizing = 1;
+  draw(h, f, 2);
+  h->env.resizing = 0;
+  int top_shown = h->passes.gsrv != NULL && h->passes.gsrv == h->passes.bl_py[4].srv;
+  int py_h_small = h->passes.bl_py_h;
+  CHECK(top_shown);
+  CHECK(py_h_small > 0 && py_h_small < H);
+
+  inst(f + 0 * MB_INST, 0, 0, W, H, 14, 0, 0, 0, 1.0, 0);
+  f[0 * MB_INST + 7] = 3.0f;
+  inst(f + 1 * MB_INST, 16, 8, 96, 2, 0, 1.0, 1.0, 1.0, 1.0, 0);
+  make_prog(f + 2 * MB_INST, 0, 0, W, 32, 12.0, -905.0);
+  inst(f + 3 * MB_INST, 0, 0, 0, 0, 15, 0, 0, 0, 1.0, 0);
+  draw(h, f, 4);
+  printf("win_d3d_passes_test: clear_prog_frost in_layer py=%dx%d (was h=%d) gsrv=%d degraded=%d\n", h->passes.bl_py_w,
+         h->passes.bl_py_h, py_h_small, h->passes.gsrv != NULL, h->passes.encode_degraded);
+  CHECK(h->passes.bl_py_w >= W && h->passes.bl_py_h >= H);
+  CHECK(h->passes.gsrv == NULL);
+  CHECK(h->passes.encode_degraded == 0);
+
+  // (the same frame again: the pyramid is large enough now, nothing is let go of, and the frost inside the layer
+  // leaves gsrv on the pyramid's own level, as it was when the pyramid was made anew above)
+  draw(h, f, 4);
+  CHECK(h->passes.gsrv != NULL && h->passes.gsrv == h->passes.bl_py[4].srv);
+
+  // (let go of outright, as when it cannot be had, and with the layers: the same)
+  inst(f + 0 * MB_INST, 16, 8, 96, 2, 0, 1.0, 1.0, 1.0, 1.0, 0);
+  make_prog(f + 1 * MB_INST, 0, 0, W, 32, 12.0, -905.0);
+  h->env.resizing = 1;
+  draw(h, f, 2);
+  CHECK(h->passes.gsrv != NULL && h->passes.gsrv == h->passes.bl_py[4].srv);
+  blur_py_release(&h->passes);
+  CHECK(h->passes.gsrv == NULL && h->passes.bl_py[4].srv == NULL);
+  draw(h, f, 2);
+  CHECK(h->passes.gsrv != NULL && h->passes.gsrv == h->passes.bl_py[4].srv);
+  win_d3d_passes_blur_layers_release(&h->passes);
+  CHECK(h->passes.gsrv == NULL && h->passes.bl_py[4].srv == NULL);
+  h->env.resizing = 0;
+
+  free(no_glass);
+  free(with_glass);
+  h->env.clear_surface = prev_clear;
+  h->env.clear_win = prev_clear_win;
+}
+
+// A level let go of does not leave gsrv on its view: the capture's own levels (a glass not kept in a slot, the window
+// being resized, is shown from one of them; they are made anew for a larger capture) and the lens's.
+static void test_shown_level_let_go(Host *h) {
+  WinD3DPasses *p = &h->passes;
+  float f[MOST * MB_INST];
+  int n = glass(f, 5, 0);
+  h->env.resizing = 1;
+  draw(h, f, n);
+  h->env.resizing = 0;
+  int lv_shown = 0;
+  for (int j = 0; j < 5; j++) lv_shown |= p->gsrv != NULL && p->gsrv == p->lv[j].srv;
+  CHECK(lv_shown);
+  CHECK(ensure_levels(p, p->lv_w + 1, p->lv_h + 1, 0, 0));
+  CHECK(p->gsrv == NULL && p->lv[0].t != NULL);
+
+  CHECK(ensure_lens_levels(p, 64, 64));
+  p->gsrv = p->lens_lv[0].srv;
+  CHECK(ensure_lens_levels(p, p->lens_w + 1, p->lens_h + 1));
+  CHECK(p->gsrv == NULL && p->lens_lv[0].t != NULL);
+}
+
 int main(void) {
   Host h;
   if (!host_open(&h)) return 1;
@@ -962,6 +1180,8 @@ int main(void) {
     test_shapes(&h);
     test_part_as_cold(&h);
     test_glass(&h);
+    test_clear_progressive_frost(&h);
+    test_shown_level_let_go(&h);
     test_blur_layer(&h);
     test_refused(&h);
     test_release(&h);

@@ -1,0 +1,63 @@
+import "ui"
+import "signals"
+import "view"
+
+// A run that passed says which of several things called the same its `tap` took: a picture, a film, a scripted Tester and
+// a preview alike.
+
+fn dn_two(root : view::View) -> Unit {
+  for _k in 0..<2 {
+    root.box(fn(b) {
+      b.width(100.0).height(40.0).on_press(fn() { () })
+      b.words("Viewer", look=view::words_plain)
+    })
+    |> ignore
+  }
+}
+
+fn dn_heard(what : String, times : Int, run : () -> Bool) -> Unit {
+  let heard : Array[String] = []
+  drive_note_heard.v = Some(fn(l) { heard.push(l) })
+  let ok = run()
+  drive_note_heard.v = None
+  debug_assert(ok, "\{what} must succeed")
+  debug_assert(heard.length() == times, "\{what} must say \{times} note(s), said: " + heard.join("; "))
+  for l in heard {
+    debug_assert(l.starts_with("DRIVE note: tap Viewer in 2 places: ") && l.ends_with("(tap_unique fails instead)"), "\{what} said: " + l)
+  }
+}
+
+test "drive notes: every successful offscreen run says which of several things a tap took" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let dir = run_dir()
+  let script = "wait 34\ntap Viewer\nwait 34"
+  dn_heard("picture, prepared and driven", 2, fn() {
+    picture(dn_two, path=dir + "/notes.png", w=120.0, h=90.0, scale=1.0, prepare="tap Viewer", script=script)
+  })
+  dn_heard("picture of a frame", 1, fn() {
+    picture(dn_two, path=dir + "/notes_f.png", w=120.0, h=90.0, scale=1.0, script=script, frame=6)
+  })
+  dn_heard("film", 1, fn() {
+    film(dn_two, script=script, out=dir + "/notes.mp4", last=dir + "/notes_last.png", w=120.0, h=90.0, scale=1.0, fps=30)
+  })
+  dn_heard("run_drive_script", 1, fn() {
+    let t = ui::Tester::tree(dn_two, w=120.0, h=90.0)
+    let ok = run_drive_script(t, script, 200, fn(_k) { true }, ui::ref_new(0))
+    t.dispose()
+    ok
+  })
+  dn_heard("preview", 1, fn() {
+    let env = preview_map_env([
+      ("INVAR_SHOT_OUT", dir + "/notes_preview"),
+      ("INVAR_SHOT_SIZES", "120x90"),
+      ("INVAR_SHOT_THEMES", "light"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_AUDIT", "0"),
+      ("INVAR_SHOT_DRIVE", script),
+    ])
+    preview_with_env(dn_two, env) == 0
+  })
+  dn_heard("nothing to note", 0, fn() {
+    picture(fn(root) { root.words("Alone", look=view::words_plain) }, path=dir + "/notes_none.png", w=120.0, h=90.0, scale=1.0, script="tap Alone")
+  })
+}

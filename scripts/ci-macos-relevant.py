@@ -66,6 +66,7 @@ NEED = (
     "scripts/ci-*",
     "scripts/build-*",
     "scripts/ci-macos-relevant.py",
+    "scripts/test-ci-caches.mjs",
     ".github/workflows/ci.yml",
     ".github/workflows/macos-ready.yml",
 )
@@ -361,6 +362,8 @@ SELF_TEST = {
     "examples/embed_host/run_smoke.sh": True,
     "scripts/ci-trim-cas.py": True,
     "scripts/ci-main-reuse.py": True,
+    "scripts/ci-caches/restore/index.js": True,
+    "scripts/test-ci-caches.mjs": True,
     "scripts/ci-install-linux-deps.sh": False,
     "scripts/ci-win-embed.cmd": False,
     "scripts/ci-win-vcvars.py": False,

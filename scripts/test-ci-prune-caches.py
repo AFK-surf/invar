@@ -131,6 +131,7 @@ class Retention(unittest.TestCase):
         mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-"
         for key in ("ccache-v1-" + linux + DIGEST, "native-host-v5-" + linux + DIGEST,
                     "pion-cstub-v1-" + linux + DIGEST,
+                    "pion-cstub-v1-" + linux + DIGEST + "-run-1-1",
                     "pion-cstub-v1-" + mac + "mac15.5--" + DIGEST,
                     "pion-cstub-cdylib-v2-" + mac + "mac15.5--" + DIGEST,
                     "pion-qbe-rt-v3-" + linux + DIGEST,

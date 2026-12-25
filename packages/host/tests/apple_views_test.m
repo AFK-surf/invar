@@ -40,8 +40,12 @@ NSString *mb_ns_from_string(moonbit_string_t s) {
   return [NSString stringWithCharacters:s length:n];
 }
 moonbit_string_t mb_string_from_ns(NSString *s) {
-  (void)s;
-  return NULL;
+  static uint16_t *buf;
+  NSUInteger n = s ? s.length : 0;
+  buf = realloc(buf, (n + 1) * sizeof(uint16_t));
+  if (n) [s getCharacters:buf range:NSMakeRange(0, n)];
+  buf[n] = 0;
+  return (moonbit_string_t)buf;
 }
 moonbit_string_t moonbit_make_string_raw(int32_t n) {
   (void)n;
@@ -75,6 +79,7 @@ void mb_host_request_frame(void) { request_frame_count++; }
 void mb_host_wake_now(void) { request_frame_count++; }
 // (what came from outside: a frame asked as any, mac_app.m builds it off the screen too)
 void mb_host_outside_frame(void) { mb_host_request_frame(); }
+void mb_host_outside_frame_in(int32_t wid) { (void)wid, mb_host_request_frame(); }
 void mb_app_sync_canvas_hover(int wid) {
   canvas_hover_sync_calls++;
   canvas_hover_sync_last_wid = wid;
@@ -1082,6 +1087,20 @@ static void dl_reply(int c, const char *type, const char *extra, const char *bod
   (void)!write(c, body, strlen(body));
 }
 
+// How often /cached and the script in it were asked for, and what the last request of each said of caches: `fresh` that
+// none may answer (Cache-Control: no-cache), `known` that only a change is wanted (If-None-Match).
+typedef struct {
+  int asked, fresh, known;
+} CacheAsk;
+static CacheAsk cache_asks[2];
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static CacheAsk cache_ask(int script) {
+  pthread_mutex_lock(&cache_lock);
+  CacheAsk a = cache_asks[script];
+  pthread_mutex_unlock(&cache_lock);
+  return a;
+}
+
 static void *dl_serve(void *arg) {
   (void)arg;
   for (;;) {
@@ -1134,6 +1153,26 @@ static void *dl_serve(void *arg) {
       (void)!write(c, nc, sizeof nc - 1);
     } else if (!strncmp(path, "/bin", 4)) {
       dl_reply(c, "application/x-invar-test-unknown", "", "secret");
+    } else if (!strcmp(path, "/cached") || !strcmp(path, "/cached.js")) {
+      // (a page and its script, both to be kept for an hour)
+      int script = path[7] == '.';
+      pthread_mutex_lock(&cache_lock);
+      cache_asks[script] = (CacheAsk){cache_asks[script].asked + 1, strcasestr(req, "\r\nCache-Control: no-cache") != NULL,
+                                      strcasestr(req, "\r\nIf-None-Match:") != NULL};
+      pthread_mutex_unlock(&cache_lock);
+      dl_reply(c, script ? "text/javascript" : "text/html", "Cache-Control: max-age=3600\r\nETag: \"1\"\r\n",
+               script ? "window.ran=1" : "<html><head><script src='/cached.js'></script></head><body>ok</body></html>");
+    } else if (!strncmp(path, "/held", 5)) {
+      // (never answered, its connection left open: a page asking for it goes on loading)
+      continue;
+    } else if (!strcmp(path, "/slow") || !strcmp(path, "/slow-app")) {
+      // (a page drawn and at work while one of its pictures never comes; the second gives itself another address)
+      snprintf(body, sizeof body, "<html><body><img src='/held.png'>%s</body></html>",
+               path[5] ? "<script>history.replaceState({},'','/app')</script>" : "");
+      dl_reply(c, "text/html", "", body);
+    } else if (!strcmp(path, "/redir")) {
+      static const char to[] = "HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      (void)!write(c, to, sizeof to - 1);
     } else if (!strcmp(path, "/bridge")) {
       // (a bridged browser's page: what it saw of the preload and of invarHost before any script of its own, said by
       // the preload's kept post; a frame of another origin (localhost, not 127.0.0.1) in it)
@@ -1637,6 +1676,144 @@ static void run_browser_set_cookies(void) {
       if (!set3_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     }
     CHECK(set3_ev != nil && ![set3_ev[@"ok"] boolValue]);
+
+    // 7e. mb_host_browser_get_cookies_for_url: RFC 6265 matching, value + HttpOnly + Secure + SameSite
+    //     ("unspecified" round-trip) + explicit hostOnly, default partition "", and 0-tab missing store.
+    CHECK(mb_host_browser_cookies_for_url_supported() == 1);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(noexist), 1, u16(@"https://example.invalid/")) > 0);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"ftp://example.invalid/")) == 0);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"https://user:pass@example.invalid/")) == 0);
+
+    NSString *upart = [NSString stringWithFormat:@"cookie-url-%d", (int)getpid()];
+    long long exp30d = (long long)[NSDate date].timeIntervalSince1970 + 86400LL * 30LL;
+    NSString *useed = [NSString stringWithFormat:
+        @"[{\"i\":0,\"name\":\"h\",\"value\":\"hv=1\",\"domain\":\"example.invalid\",\"hostOnly\":true,\"path\":\"/app\","
+        @"\"secure\":true,\"httpOnly\":true,\"expires\":%lld,\"sameSite\":\"strict\"},"
+        @"{\"i\":1,\"name\":\"d\",\"value\":\"dv\",\"domain\":\"example.invalid\",\"hostOnly\":false,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"unspecified\"},"
+        @"{\"i\":2,\"name\":\"badho\",\"value\":\"x\",\"domain\":\".example.invalid\",\"hostOnly\":true,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":3,\"name\":\"ip\",\"value\":\"iv\",\"domain\":\"127.0.0.1\",\"hostOnly\":false,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":4,\"name\":\"exp\",\"value\":\"ev\",\"domain\":\"example.invalid\",\"hostOnly\":true,\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":false,\"expires\":1,\"sameSite\":\"lax\"}]",
+        exp30d];
+    int32_t uset = mb_host_browser_set_cookies_async(u16(upart), 1, 0, u16(useed));
+    CHECK(uset > 0);
+    NSDictionary *uset_ev = nil;
+    for (int i = 0; i < 250 && !uset_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == uset) uset_ev = ev[@"browser_cookies_set"];
+      }
+      if (!uset_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(uset_ev != nil && [uset_ev[@"ok"] boolValue] && [uset_ev[@"written"] intValue] == 4 &&
+          [uset_ev[@"failed"] intValue] == 1);
+
+    int32_t uget1 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"https://example.invalid/app/item?q=1"));
+    int32_t uget2 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"http://sub.example.invalid/apple"));
+    CHECK(uget1 > 0 && uget2 > 0);
+    NSDictionary *uget1_ev = nil, *uget2_ev = nil;
+    for (int i = 0; i < 250 && (!uget1_ev || !uget2_ev); i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget1) uget1_ev = ev[@"browser_cookies_for_url"];
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget2) uget2_ev = ev[@"browser_cookies_for_url"];
+      }
+      if (!uget1_ev || !uget2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(uget1_ev != nil && [uget1_ev[@"ok"] boolValue]);
+    BOOL sawH = NO, sawD = NO;
+    for (NSDictionary *m in (NSArray *)uget1_ev[@"cookies"]) {
+      if ([m[@"name"] isEqualToString:@"h"]) {
+        sawH = [m[@"value"] isEqualToString:@"hv=1"] && [m[@"hostOnly"] boolValue] && [m[@"secure"] boolValue] &&
+               [m[@"httpOnly"] boolValue] && [m[@"sameSite"] isEqualToString:@"strict"] &&
+               fabs([m[@"expires"] doubleValue] - (double)exp30d) < 5.0;
+      } else if ([m[@"name"] isEqualToString:@"d"]) {
+        sawD = [m[@"value"] isEqualToString:@"dv"] && ![m[@"hostOnly"] boolValue] &&
+               [m[@"domain"] isEqualToString:@".example.invalid"] &&
+               [m[@"sameSite"] isEqualToString:@"unspecified"] && [m[@"expires"] doubleValue] == 0.0;
+      } else {
+        CHECK(false);
+      }
+    }
+    CHECK(sawH && sawD);
+    CHECK(uget2_ev != nil && [uget2_ev[@"ok"] boolValue]);
+    NSArray *u2list = uget2_ev[@"cookies"];
+    CHECK(u2list.count == 1 && [u2list[0][@"name"] isEqualToString:@"d"]);
+    // Direct unit check on IPv4 exact-only domain rule and path boundary.
+    NSHTTPCookie *ipCk = [NSHTTPCookie cookieWithProperties:@{
+      NSHTTPCookieName : @"ip",
+      NSHTTPCookieValue : @"iv",
+      NSHTTPCookieDomain : @".127.0.0.1",
+      NSHTTPCookiePath : @"/",
+    }];
+    CHECK(ipCk != nil);
+    CHECK(apple_cookie_matches_url(ipCk, NO, @"127.0.0.1", @"/", 100.0));
+    CHECK(!apple_cookie_matches_url(ipCk, NO, @"sub.127.0.0.1", @"/", 100.0));
+    // Path normalization (dot segments, encoded slash, Unicode vs escaped) and IDN host matching.
+    {
+      BOOL https = NO;
+      NSString *ph = nil, *pp = nil;
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/a/../b", &https, &ph, &pp) &&
+            https && [ph isEqualToString:@"example.invalid"] && [pp isEqualToString:@"/b"]);
+      NSHTTPCookie *ckA = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pa", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/a"
+      }];
+      NSHTTPCookie *ckB = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pb", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/b"
+      }];
+      CHECK(!apple_cookie_matches_url(ckA, https, ph, pp, 100.0));
+      CHECK(apple_cookie_matches_url(ckB, https, ph, pp, 100.0));
+
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/a/%2F/b", &https, &ph, &pp) &&
+            [pp isEqualToString:@"/a/%2F/b"]);
+      NSHTTPCookie *ckEnc = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pe", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/a/%2F"
+      }];
+      CHECK(apple_cookie_matches_url(ckEnc, https, ph, pp, 100.0));
+      CHECK(!apple_cookie_matches_url(ckB, https, ph, pp, 100.0));
+
+      NSString *pu1 = nil, *pu2 = nil;
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/caf\u00e9/x", &https, &ph, &pu1));
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/caf%C3%A9/x", &https, &ph, &pu2));
+      CHECK([pu1 isEqualToString:@"/caf%C3%A9/x"] && [pu1 isEqualToString:pu2]);
+
+      NSString *ih1 = nil, *ih2 = nil;
+      CHECK(apple_cookie_parse_url(@"https://b\u00fccher.example/x", &https, &ih1, &pp));
+      CHECK(apple_cookie_parse_url(@"https://xn--bcher-kva.example/x", &https, &ih2, &pp));
+      CHECK([ih1 isEqualToString:@"xn--bcher-kva.example"] && [ih1 isEqualToString:ih2]);
+      NSHTTPCookie *ckIdn = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"idn", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"xn--bcher-kva.example",
+        NSHTTPCookiePath : @"/"
+      }];
+      CHECK(apple_cookie_matches_url(ckIdn, https, ih1, pp, 100.0));
+    }
+    // Default partition "" write & read with 0 views.
+    // Note: WKHTTPCookieStore erases nil sameSitePolicy to @"none" on Secure cookies (still valid on
+    // write-back), while non-Secure @"none" is reported back as @"unspecified" (tested via "d" above).
+    int32_t dset = mb_host_browser_set_cookies_async(
+        u16(@""), 0, 0,
+        u16(@"[{\"i\":0,\"name\":\"def\",\"value\":\"dv0\",\"domain\":\"example.invalid\",\"path\":\"/\","
+            @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"unspecified\"}]"));
+    int32_t dget = mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"https://example.invalid/"));
+    CHECK(dset > 0 && dget > 0);
+    NSDictionary *dget_ev = nil;
+    for (int i = 0; i < 250 && !dget_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == dget) dget_ev = ev[@"browser_cookies_for_url"];
+      }
+      if (!dget_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(dget_ev != nil && [dget_ev[@"ok"] boolValue]);
+    NSArray *dlist = dget_ev[@"cookies"];
+    CHECK(dlist.count == 1 && [dlist[0][@"name"] isEqualToString:@"def"] &&
+          [dlist[0][@"value"] isEqualToString:@"dv0"] &&
+          ([dlist[0][@"sameSite"] isEqualToString:@"unspecified"] || [dlist[0][@"sameSite"] isEqualToString:@"none"]));
+    mb_host_browser_drop_partition(u16(upart));
+    mb_host_browser_drop_partition(u16(@""));
   }
 }
 
@@ -2415,9 +2592,27 @@ static void site_serve(MBNative *v, NSDictionary<NSString *, NSString *> *pages,
   }
 }
 
+// Every navigation the views' own delegate method decided meanwhile: "<address> go" or "<address> stop".
+static NSMutableArray<NSString *> *nav_decided;
+static void (*nav_decide_was)(id, SEL, WKWebView *, WKNavigationAction *, void (^)(WKNavigationActionPolicy));
+static void nav_decide_seen(id self, SEL cmd, WKWebView *web, WKNavigationAction *a, void (^decide)(WKNavigationActionPolicy)) {
+  NSString *to = a.request.URL.absoluteString;
+  nav_decide_was(self, cmd, web, a, ^(WKNavigationActionPolicy p) {
+    [nav_decided addObject:[to stringByAppendingString:p == WKNavigationActionPolicyAllow ? @" go" : @" stop"]];
+    decide(p);
+  });
+}
+
+// Whether a navigation to the loopback's `what` was tried and stopped, and none let go.
+static BOOL nav_stopped(int port, NSString *what) {
+  NSString *to = [NSString stringWithFormat:@"http://127.0.0.1:%d/%@", port, what];
+  return [nav_decided containsObject:[to stringByAppendingString:@" stop"]] &&
+         ![nav_decided containsObject:[to stringByAppendingString:@" go"]];
+}
+
 // An unbridged site (an untrusted offline preview, no CSP of its own) on a real WKWebView: its page's preconnects
-// (static, http and https, and one its script adds), its image, fetch and frame elsewhere (loopback too) open no
-// connection at all; its own document, a frame of its own, its scripts and blob: all work. A bridged site's network as
+// (static, http and https, and one its script adds), its image, fetch and frame elsewhere (loopback too), a frame's
+// own refresh and script's navigation elsewhere open no connection at all, each of those four seen tried and stopped; its own document, a frame of its own, its scripts and blob: all work. A bridged site's network as
 // before: no proxy set on its store.
 static void run_unbridged_site_offline(void) {
   EgressProbe pre, tls, dyn, sub;
@@ -2427,7 +2622,7 @@ static void run_unbridged_site_offline(void) {
       @"<link rel=preconnect href='http://127.0.0.1:%d/preconnect'>"
       @"<link rel=preconnect href='https://127.0.0.1:%d/preconnect-tls'>"
       @"</head><body><img src='http://127.0.0.1:%d/img'><iframe src='http://127.0.0.1:%d/frame'></iframe>"
-      @"<iframe src='/document'></iframe><script>"
+      @"<iframe src='/document'></iframe><iframe src='/refreshes'></iframe><iframe src='/goes'></iframe><script>"
       @"window.addEventListener('message',function(e){window.__doc=String(e.data)});"
       @"var l=document.createElement('link');l.rel='preconnect';l.href='http://127.0.0.1:%d/dyn';"
       @"document.head.appendChild(l);"
@@ -2439,7 +2634,12 @@ static void run_unbridged_site_offline(void) {
   NSDictionary *pages = @{
     @"/" : shell,
     @"/document" : @"<!doctype html><script>parent.postMessage('doc-ok','*')</script>",
+    @"/refreshes" : [NSString stringWithFormat:@"<!doctype html><meta http-equiv=refresh content='0;url=http://127.0.0.1:%d/refresh'>", sub.port],
+    @"/goes" : [NSString stringWithFormat:@"<!doctype html><script>location.href='http://127.0.0.1:%d/script'</script>", sub.port],
   };
+  Method decides = class_getInstanceMethod(MBNative.class, @selector(webView:decidePolicyForNavigationAction:decisionHandler:));
+  nav_decided = [NSMutableArray array];
+  nav_decide_was = (void *)method_setImplementation(decides, (IMP)nav_decide_seen);
   int32_t un = mb_host_view_open(3, u16(@"/\n{\"bridged\":false}"));
   int32_t br = mb_host_view_open(3, u16(@"/"));
   MBNative *vu = views[@(un)], *vb = views[@(br)];
@@ -2452,12 +2652,19 @@ static void run_unbridged_site_offline(void) {
   __block NSString *state = @"";
   site_serve(vu, pages, 15, ^BOOL {
     state = page_eval(vu, @"[window.__js,window.__blob,window.__doc,window.__fetch].join('|')");
-    return [state isEqualToString:@"ran|blob-ok|doc-ok|stopped"];
+    return [state isEqualToString:@"ran|blob-ok|doc-ok|stopped"] && nav_stopped(sub.port, @"frame") &&
+           nav_stopped(sub.port, @"refresh") && nav_stopped(sub.port, @"script");
   });
   CHECK([state isEqualToString:@"ran|blob-ok|doc-ok|stopped"]);
+  for (NSString *what in @[ @"frame", @"refresh", @"script" ])
+    if (!nav_stopped(sub.port, what)) {
+      fprintf(stderr, "unbridged site: %s not seen tried and stopped (%s)\n", what.UTF8String, [nav_decided componentsJoinedByString:@", "].UTF8String);
+      CHECK(NO);
+    }
   // (what WebKit would still open meanwhile: given its while)
   site_serve(vu, pages, 0.8, nil);
   mb_host_view_close(un);
+  method_setImplementation(decides, (IMP)nav_decide_was);
   int n_pre = egress_close(&pre), n_tls = egress_close(&tls), n_dyn = egress_close(&dyn), n_sub = egress_close(&sub);
   CHECK(n_pre == 0 && n_tls == 0 && n_dyn == 0 && n_sub == 0);
   if (n_pre + n_tls + n_dyn + n_sub || getenv("INVAR_EGRESS_VERBOSE"))
@@ -2908,6 +3115,611 @@ static void run_camera_races(void) {
   method_setImplementation(permit, was);
 }
 
+static NSDictionary *json_of(moonbit_string_t ms) {
+  NSString *s = mb_ns_from_string(ms);
+  return s ? [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+}
+
+// A port of this machine nothing listens on (one just let go of): a connection to it is refused at once. (One taken and
+// not listened on would do no such thing: macOS leaves the connection waiting.)
+static int refusing_port(void) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t al = sizeof a;
+  if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || getsockname(fd, (struct sockaddr *)&a, &al)) return 0;
+  close(fd);
+  return ntohs(a.sin_port);
+}
+
+static NSString *address_of(int32_t vid) { return json_of(mb_host_view_site_state(vid))[@"path"]; }
+
+// Browser `vid` told at `want` within `secs`, its state read all along as frames read it.
+static BOOL address_until(int32_t vid, NSString *want, double secs) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
+    if ([address_of(vid) isEqualToString:want]) return YES;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  fprintf(stderr, "  wanted %s, told %s\n", want.UTF8String, json_of(mb_host_view_site_state(vid)).description.UTF8String);
+  return NO;
+}
+
+// `secs` gone by with browser `vid` told at `want` at every frame of them.
+static BOOL address_stays(int32_t vid, NSString *want, double secs) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
+    if (![address_of(vid) isEqualToString:want]) {
+      fprintf(stderr, "  wanted %s kept, told %s\n", want.UTF8String,
+              json_of(mb_host_view_site_state(vid)).description.UTF8String);
+      return NO;
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  return YES;
+}
+
+// The address told is that of the document on screen, whatever its load or another navigation is at: with WebKit's own
+// committed address (macOS), and by the public rule every other system follows (`public_only`).
+static void run_browser_address(BOOL public_only) {
+  address_public_only = public_only;
+  int port = dl_server();
+  NSString *(^at)(NSString *) = ^(NSString *p) { return [NSString stringWithFormat:@"http://127.0.0.1:%d%@", port, p]; };
+  int32_t vid = mb_host_view_open(
+      5, u16([at(@"/one") stringByAppendingString:@"\n{\"partition\":\"\",\"leave_zones\":[\"zone.example\"]}"]));
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil);
+  void (^js)(NSString *) = ^(NSString *code) { [v.web evaluateJavaScript:code completionHandler:nil]; };
+  void (^load)(NSString *) = ^(NSString *u) { mb_host_view_site_load(vid, u16(u)); };
+  CHECK([address_of(vid) isEqualToString:@""]);
+  CHECK(address_until(vid, at(@"/one"), 10));
+  js(@"history.pushState({},'','/pushed')");
+  CHECK(address_until(vid, at(@"/pushed"), 5));
+
+  // Committed and drawn, still loading: its address at once, not the page's before; its own changes too, then as its
+  // load is stopped.
+  load(at(@"/slow-app"));
+  CHECK([address_of(vid) isEqualToString:at(@"/pushed")]);
+  CHECK(address_until(vid, at(@"/app"), 5) && v.web.isLoading);
+  mb_host_view_control(vid, 12, 0);
+  CHECK(address_stays(vid, at(@"/app"), 0.2) && !v.web.isLoading);
+
+  // A load refused by policy (one of its zones, which WebKit tells the delegate nothing more of): the page stays, and
+  // its next changes are seen, whether it had loaded whole or loads still.
+  load(@"https://zone.example/x");
+  CHECK(address_stays(vid, at(@"/app"), 0.3));
+  js(@"location.hash='h'");
+  CHECK(address_until(vid, at(@"/app#h"), 5));
+  load(at(@"/slow"));
+  CHECK(address_until(vid, at(@"/slow"), 5) && v.web.isLoading);
+  load(@"https://zone.example/y");
+  CHECK(address_stays(vid, at(@"/slow"), 0.3) && v.web.isLoading);
+  js(@"history.replaceState({},'','/slow-2')");
+  CHECK(address_until(vid, at(@"/slow-2"), 5) && v.web.isLoading);
+
+  // Away from a page still loading by its own script, to one that never answers: never told before it commits; what the
+  // page calls itself meanwhile known once that is stopped (at once with WebKit's own word).
+  js(@"location.href='/held-page'");
+  CHECK(address_stays(vid, at(@"/slow-2"), 0.4));
+  js(@"history.pushState({},'','/slow-3')");
+  if (!public_only) CHECK(address_until(vid, at(@"/slow-3"), 5));
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+  mb_host_view_control(vid, 12, 0);
+  CHECK(address_until(vid, at(@"/slow-3"), 5));
+
+  // A redirect: only where it ends. A load that fails: nothing. The history walked: as it commits.
+  load(at(@"/redir"));
+  for (int i = 0; i < 500 && ![address_of(vid) isEqualToString:at(@"/two")]; i++) {
+    CHECK([address_of(vid) isEqualToString:at(@"/slow-3")]);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  }
+  CHECK([address_of(vid) isEqualToString:at(@"/two")]);
+  // (a refused connection, not a port WebKit itself lets nobody load, as 1: macOS 15 shows about:blank in its place, a
+  // document of its own and no error)
+  load([NSString stringWithFormat:@"http://127.0.0.1:%d/fail", refusing_port()]);
+  for (int i = 0; i < 250 && v.pageErrorKind != 1; i++) {
+    if (![address_of(vid) isEqualToString:at(@"/two")]) break;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  CHECK(v.pageErrorKind == 1 && address_stays(vid, at(@"/two"), 0.3));
+  js(@"history.pushState({},'','/three')");
+  CHECK(address_until(vid, at(@"/three"), 5));
+  mb_host_view_control(vid, 5, 0);
+  CHECK(address_until(vid, at(@"/two"), 5));
+  // Its process gone: still where it was.
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK([address_of(vid) isEqualToString:at(@"/two")]);
+  mb_host_view_close(vid);
+  address_public_only = NO;
+}
+
+// Fullscreen left while another window draws: back in its own window's root, not in the one in place; its window closed
+// meanwhile: in none.
+static void run_browser_fullscreen_windows(void) {
+  PView *mine = mb_views_root_of(7, NSMakeRect(0, 0, 400, 300)), *other = mb_views_root_of(8, NSMakeRect(0, 0, 400, 300));
+  mb_views_use(7);
+  int32_t vid = mb_host_view_open(5, u16(@"https://example.invalid/start"));
+  MBNative *v = views[@(vid)];
+  mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+  CHECK(v.wid == 7 && v.box.superview == mine);
+  v.browserFullscreen = YES;
+  mb_views_use(8);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && v.wid == 7 && v.box.superview == mine && !v.box.hidden);
+
+  v.browserFullscreen = YES;
+  mb_views_forget(7);
+  mb_views_use(8);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && v.wid == -1 && v.box.superview == nil && v.box.hidden && other.subviews.count == 0);
+  // (placed again by the app, in the window it says: shown there)
+  mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+  CHECK(v.wid == 8 && v.box.superview == other && !v.box.hidden);
+  mb_host_view_close(vid);
+  mb_views_forget(8);
+  mb_views_use(0);
+}
+
+// What the system says of request `id` under `kind`, waited for.
+static NSDictionary *system_said(NSString *kind, int32_t id) {
+  for (int i = 0; i < 400; i++) {
+    for (NSDictionary *ev in posted_system_events) {
+      if ([ev[kind][@"id"] intValue] == id) return ev[kind];
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  return nil;
+}
+
+// Cookies deleted by name, domain, path and partition key, and no other: read back, each as it became.
+static void run_browser_delete_cookies(void) {
+  NSString *part = @"cookie-del", *site = @"https://shop.invalid", *other = @"https://news.invalid";
+  NSArray *(^one)(NSString *, NSString *, NSString *) = ^(NSString *domain, NSString *path, NSString *key) {
+    NSMutableDictionary *d = [@{@"name" : @"sid", @"domain" : domain, @"path" : path} mutableCopy];
+    if (key) d[@"partitionKey"] = @{@"site" : key, @"cross" : @NO};
+    return @[ d ];
+  };
+  NSString *(^json)(NSArray *) = ^(NSArray *a) {
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:a options:0 error:nil]
+                                 encoding:NSUTF8StringEncoding];
+  };
+  NSArray *all = @[
+    one(@"example.invalid", @"/", nil)[0], one(@".example.invalid", @"/", nil)[0],
+    one(@"example.invalid", @"/app", nil)[0], one(@"example.invalid", @"/", site)[0],
+    one(@"example.invalid", @"/", other)[0]
+  ];
+  NSMutableArray *seed = [NSMutableArray array];
+  for (NSDictionary *d in all) {
+    NSMutableDictionary *m = [d mutableCopy];
+    [m addEntriesFromDictionary:@{@"value" : @"v", @"secure" : @YES, @"httpOnly" : @YES, @"expires" : @1900000000,
+                                  @"sameSite" : @"none"}];
+    // (whether a page of another site was between: taken, and not told again)
+    if ([d[@"partitionKey"][@"site"] isEqual:other]) m[@"partitionKey"] = @{@"site" : other, @"cross" : @YES};
+    [seed addObject:m];
+  }
+  [posted_system_events removeAllObjects];
+  // (a partition never opened: none there)
+  NSDictionary *none = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(all))));
+  CHECK([none[@"ok"] boolValue] && [none[@"items"] count] == 5);
+  for (NSDictionary *it in none[@"items"]) CHECK([it[@"status"] isEqual:@"not_found"]);
+  int32_t b = mb_host_view_open(5, u16([NSString stringWithFormat:@"https://example.invalid/\n{\"partition\":\"%@\"}", part]));
+  NSDictionary *set = system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(seed))));
+  int written = [set[@"written"] intValue];
+  // (a system whose WebKit has no partitioned cookies says so of the two, and writes them as nothing else)
+  fprintf(stderr, "apple_views_test: %d cookies of 5 written, two of them partitioned\n", written);
+  CHECK([set[@"ok"] boolValue] && (written == 5 || (written == 3 && [set[@"failed"] intValue] == 2)));
+  if (@available(macOS 27.0, *)) CHECK(written == 5);
+  NSArray *(^left)(void) = ^NSArray * {
+    return system_said(@"browser_cookies_get", mb_host_browser_get_cookies(u16(part), 0))[@"cookies"];
+  };
+  CHECK((int)left().count == written);
+  // What names one is told alike by both queries.
+  NSSet *(^ids)(NSArray *) = ^NSSet *(NSArray *cookies) {
+    NSMutableSet *out = [NSMutableSet set];
+    for (NSDictionary *c in cookies) [out addObject:[c dictionaryWithValuesForKeys:@[ @"name", @"domain", @"path", @"hostOnly", @"partitionKey" ]]];
+    return out;
+  };
+  NSArray *at = system_said(@"browser_cookies_for_url", mb_host_browser_get_cookies_for_url(
+                                                            u16(part), 0, u16(@"https://example.invalid/app")))[@"cookies"];
+  CHECK((int)at.count == written && [ids(at) isEqual:ids(left())]);
+  // Each in turn, handed back as it is read: it alone gone.
+  for (int n = written; n > 0; n--) {
+    NSArray *now = left();
+    if ((int)now.count != n) {
+      CHECK((int)now.count == n);
+      break;
+    }
+    NSDictionary *c = now[0];
+    NSMutableDictionary *named = [c mutableCopy];
+    if ([c[@"partitionKey"][@"site"] isEqual:site]) named[@"partitionKey"] = @{@"site" : site, @"cross" : @YES};
+    NSArray *ask = @[ named, one(@"example.invalid", @"/none", nil)[0] ];
+    NSArray *items =
+        system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(ask))))[@"items"];
+    CHECK(items.count == 2 && [items[0][@"status"] isEqual:@"deleted"] && [items[1][@"status"] isEqual:@"not_found"]);
+    CHECK(c[@"partitionKey"] == nil || [items[0][@"partitionKey"] isEqual:named[@"partitionKey"]]);
+    NSArray *then = left();
+    NSMutableArray *want = [now mutableCopy];
+    [want removeObjectAtIndex:0];
+    CHECK([[NSSet setWithArray:then] isEqual:[NSSet setWithArray:want]]);
+  }
+  // A write is told as the store became too: WebKit calls back alike for one it refused.
+  NSDictionary *(^write)(NSString *, BOOL, int) = ^(NSString *value, BOOL http_only, int expires) {
+    NSArray *w = @[ @{@"name" : @"sid", @"domain" : @"example.invalid", @"path" : @"/", @"value" : value, @"secure" : @YES,
+                      @"httpOnly" : @(http_only), @"expires" : @(expires), @"sameSite" : @"lax"} ];
+    return system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(w))));
+  };
+  CHECK([write(@"kept", YES, 1900000000)[@"written"] intValue] == 1 && left().count == 1);
+  for (int expires = 1; expires < 1900000001; expires += 1900000000 - 1) {
+    NSDictionary *r = write(@"other", NO, expires);
+    CHECK([r[@"ok"] boolValue] && [r[@"written"] intValue] == 0 && [r[@"failed"] intValue] == 1);
+    CHECK([r[@"items"][0][@"status"] isEqual:@"failed"] && [r[@"items"][0][@"error"] length] > 0 && left().count == 1);
+  }
+  // One the store keeps though asked to delete it: told as there still, beside one that never was.
+  Method del = class_getInstanceMethod(WKHTTPCookieStore.class, @selector(deleteCookie:completionHandler:));
+  IMP was = method_setImplementation(del, imp_implementationWithBlock(^(id store, NSHTTPCookie *c, void (^done)(void)) {
+    if (done) dispatch_async(dispatch_get_main_queue(), done);
+  }));
+  NSArray *kept = @[ one(@"example.invalid", @"/", nil)[0], one(@"example.invalid", @"/none", nil)[0] ];
+  NSDictionary *said = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(kept))));
+  imp_removeBlock(method_setImplementation(del, was));
+  CHECK([said[@"ok"] boolValue] && [said[@"items"] count] == 2 && [said[@"items"][0][@"status"] isEqual:@"still_there"] &&
+        [said[@"items"][1][@"status"] isEqual:@"not_found"] && left().count == 1);
+  CHECK([write(@"", YES, 1)[@"written"] intValue] == 1 && left().count == 0);
+  // All of them in one call.
+  set = system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(seed))));
+  CHECK([set[@"written"] intValue] == written);
+  said = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(left()))));
+  CHECK((int)[said[@"items"] count] == written && left().count == 0);
+  for (NSDictionary *it in said[@"items"]) CHECK([it[@"status"] isEqual:@"deleted"]);
+  mb_host_view_close(b);
+  mb_host_browser_drop_partition(u16(part));
+}
+
+static void run_browser_focus_fullscreen_error(void) {
+  mb_views_forget(8);
+  CHECK((mb_host_browser_caps() & 1) != 0);
+  if (@available(macOS 13.0, *)) CHECK((mb_host_browser_caps() & 2) != 0);
+
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  NSView *root = mb_views_root_of(8, NSMakeRect(0, 0, 400, 300));
+  [w.contentView addSubview:root];
+  mb_views_use(8);
+  [w makeKeyAndOrderFront:nil];
+
+  int32_t vid = mb_host_view_open(5, u16(@"https://example.invalid/start"));
+  CHECK(vid > 0);
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil);
+  // Before first commit: error_kind is "none" and committed path is empty (not provisional URL).
+  NSDictionary *st0 = json_of(mb_host_view_site_state(vid));
+  CHECK([st0[@"error"] isEqualToString:@""] && [st0[@"error_kind"] isEqualToString:@"none"]);
+  CHECK([st0[@"path"] isEqualToString:@""]);
+
+  // Call focus() before placement: queued as pendingFocus, applied once placed visible.
+  mb_host_view_control(vid, 40, 0);
+  CHECK(v.pendingFocus);
+  mb_host_view_place(vid, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!v.pendingFocus);
+  CHECK(v.box.window == w);
+
+  // A press on the window's canvas lets go of a focus still queued; so does the app's own focus come to a field.
+  NSEvent *press = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(390, 5) modifierFlags:0
+                                     timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1
+                                      pressure:1];
+  v.pendingFocus = YES;
+  mb_views_note_input(8, press);
+  CHECK(!v.pendingFocus);
+  v.pendingFocus = YES;
+  mb_host_view_control(vid, 40, 1);
+  CHECK(!v.pendingFocus);
+
+  // Simulate committed load and verify provisional bad load does NOT overwrite committedURL.
+  [v.web loadHTMLString:@"<title>one</title>" baseURL:[NSURL URLWithString:@"https://example.invalid/one"]];
+  CHECK(address_until(vid, @"https://example.invalid/one", 3));
+  // Same-document pushState updates committedURL once finished/not provisional.
+  __block BOOL pushed = NO;
+  [v.web evaluateJavaScript:@"history.pushState({}, '', '/two');" completionHandler:^(id r, NSError *e) {
+    (void)r; (void)e; pushed = YES;
+  }];
+  for (int i = 0; i < 100 && !pushed; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  NSDictionary *st1 = json_of(mb_host_view_site_state(vid));
+  CHECK([st1[@"path"] isEqualToString:@"https://example.invalid/two"]);
+
+  // Provisional navigation start does NOT change committedURL.
+  mb_host_view_site_load(vid, u16(@"http://127.0.0.1:1/fail"));
+  NSDictionary *st_prov = json_of(mb_host_view_site_state(vid));
+  CHECK([st_prov[@"path"] isEqualToString:@"https://example.invalid/two"]);
+  // Error + error_kind update atomically (LoadFailed and RendererExited).
+  [v setBrowserError:@"offline" kind:1];
+  NSDictionary *st_lf = json_of(mb_host_view_site_state(vid));
+  CHECK([st_lf[@"error"] isEqualToString:@"offline"] && [st_lf[@"error_kind"] isEqualToString:@"load_failed"]);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  NSDictionary *st_re = json_of(mb_host_view_site_state(vid));
+  CHECK([st_re[@"error"] isEqualToString:@"the page's process ended"] &&
+        [st_re[@"error_kind"] isEqualToString:@"renderer_exited"]);
+
+  // Fullscreen defer/restore: placement updates during fullscreen are cached and applied only on exit.
+  mb_host_view_place(vid, 10, 12, 200, 150, 0, 0, 200, 150, 12, 12, 12, 12, 1);
+  CGRect pre_fs = v.content.frame;
+  v.browserFullscreen = YES;
+  mb_host_view_place(vid, 20, 24, 300, 220, 5, 6, 305, 226, 8, 8, 8, 8, 1);
+  CHECK(NSEqualRects(v.content.frame, pre_fs) && v.fullscreenNeedsRestore);
+  // Renderer termination while fullscreen clears the latch, restores cached geometry, and emits fullscreen:false.
+  [v.said removeAllObjects];
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && !v.fullscreenNeedsRestore);
+  CHECK(fabs(v.content.frame.size.width - 300.0) < 0.5 && fabs(v.content.frame.size.height - 220.0) < 0.5);
+  CHECK(fabs(v.box.frame.origin.x - 5.0) < 0.5 && fabs(v.box.frame.origin.y - 6.0) < 0.5);
+  CHECK(v.said.count == 1 && [v.said[0] containsString:@"\"fullscreen\":false"]);
+  CHECK(v.box.window == w);
+
+  // Hidden focus() is a no-op and emits no focus:true callback.
+  mb_host_view_place(vid, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  [v.said removeAllObjects];
+  mb_host_view_control(vid, 40, 0);
+  CHECK(!v.pendingFocus && v.said.count == 0);
+
+  // Close removes focus observers and emits no callback afterwards.
+  mb_host_view_close(vid);
+  CHECK(v.closed && v.watchedWindow == nil);
+  [w close];
+  mb_views_forget(8);
+  mb_views_use(0);
+}
+
+// A page's number read from it (NAN: it said none in 5 s).
+static double page_number(MBNative *v, NSString *js) {
+  __block double got = NAN;
+  __block BOOL done = NO;
+  [v.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+    (void)e;
+    if ([r isKindOfClass:NSNumber.class]) got = [r doubleValue];
+    done = YES;
+  }];
+  for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  return got;
+}
+// A browser's page loaded again (view_control 7): plainly, as its cache lets it; past the cache (1), the page and its
+// script both asked of the server anew, saying that no cache may answer.
+static void run_browser_reload_past_cache(void) {
+  int port = dl_server();
+  int32_t vid = mb_host_view_open(5, u16([NSString stringWithFormat:@"http://127.0.0.1:%d/cached", port]));
+  MBNative *v = views[@(vid)];
+  CHECK(port && v);
+  BOOL (^loaded)(int) = ^BOOL(int asked) {
+    for (int i = 0; i < 500 && (cache_ask(0).asked < asked || v.web.loading); i++)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    return cache_ask(0).asked == asked && !v.web.loading && page_number(v, @"window.ran") == 1;
+  };
+  CHECK(loaded(1) && cache_ask(1).asked == 1);
+  mb_host_view_control(vid, 7, 0);
+  CHECK(loaded(2) && !cache_ask(0).fresh && !cache_ask(1).fresh);
+  int script_asked = cache_ask(1).asked;
+  mb_host_view_control(vid, 7, 1);
+  CHECK(loaded(3) && cache_ask(1).asked == script_asked + 1);
+  for (int i = 0; i < 2; i++) {
+    CacheAsk a = cache_ask(i);
+    fprintf(stderr, "reload past the cache: %s asked %d times, the last no-cache %d, if-none-match %d\n",
+            i ? "script" : "page", a.asked, a.fresh, a.known);
+    CHECK(a.fresh && !a.known);
+  }
+  mb_host_view_close(vid);
+}
+static void pump_for(double s) {
+  for (double t0 = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t0 < s;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+}
+// How far a page's audio clock goes from here: asked until it is 0.2 s on, 8 s at most (one just started, or started
+// again, stands a while first, longer on a slow machine). Its first reading is behind whatever the host told the page
+// before it.
+static double page_clock_goes(MBNative *v) {
+  double from = page_number(v, @"c.currentTime"), on = 0;
+  for (double t0 = CFAbsoluteTimeGetCurrent(); !(on >= 0.2) && CFAbsoluteTimeGetCurrent() - t0 < 8; pump_for(0.05))
+    on = page_number(v, @"c.currentTime") - from;
+  return on;
+}
+// How far it goes in half a second once it has stopped (two readings 0.1 s apart the same, 8 s at most for that).
+static double page_clock_rests(MBNative *v) {
+  double last = NAN, now = page_number(v, @"c.currentTime");
+  for (double t0 = CFAbsoluteTimeGetCurrent(); now != last && CFAbsoluteTimeGetCurrent() - t0 < 8;) {
+    last = now;
+    pump_for(0.1);
+    now = page_number(v, @"c.currentTime");
+  }
+  pump_for(0.5);
+  return page_number(v, @"c.currentTime") - now;
+}
+// A page's sound: out of sight with its window (minimized, hidden, the app hidden) it plays on, nothing muted, paused or
+// suspended; put away by the app, it is. (Its audio clock read, at no volume.)
+static void run_page_sound_out_of_sight(void) {
+  mb_views_forget(9);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 400, 300))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  int port = dl_server();
+  NSString *site = [NSString stringWithFormat:@"http://127.0.0.1:%d/one", port];
+  const char *kinds[] = {"page", "browser"};
+  MBNative *v[2];
+  for (int k = 0; k < 2; k++) {
+    int32_t vid = k ? mb_host_view_open(5, u16(site)) : mb_host_view_open(2, u16(@"<!doctype html><title>s</title>"));
+    v[k] = views[@(vid)];
+    CHECK(v[k] != nil);
+    mb_host_view_place(vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, 1);
+    for (int i = 0; i < 500 && !v[k].there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(v[k].there);
+    page_number(v[k], @"window.c=new AudioContext();{const o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
+                       "o.connect(g);g.connect(c.destination);o.start();c.resume();}0");
+    for (int i = 0; i < 100 && page_number(v[k], @"c.state=='running'?1:0") != 1; i++)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  enum { SHOWN, MINIMIZED, HIDDEN, APP_HIDDEN, PUT_AWAY, BACK, CASES };
+  const char *said[] = {"shown", "window minimized", "window hidden", "app hidden", "put away by the app", "shown again"};
+  for (int c = 0; c < CASES; c++) {
+    if (c == MINIMIZED) [w miniaturize:nil];
+    if (c == HIDDEN) [w orderOut:nil];
+    if (c == MINIMIZED || c == HIDDEN) mb_views_set_window_visible(9, 0);
+    if (c == APP_HIDDEN) mb_views_set_app_hidden(1);
+    for (int k = 0; k < 2 && c >= PUT_AWAY; k++)
+      mb_host_view_place(v[k].vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, c == BACK);
+    CHECK(win_visible(9) == (c != MINIMIZED && c != HIDDEN && c != APP_HIDDEN));
+    BOOL quiet = c == PUT_AWAY;
+    for (int k = 0; k < 2; k++) {
+      CHECK(v[k].effectiveMuted == quiet && v[k].mediaSuspended == quiet);
+      double t0 = CFAbsoluteTimeGetCurrent(), on = quiet ? page_clock_rests(v[k]) : page_clock_goes(v[k]);
+      fprintf(stderr, "page sound: %s, %s: clock %.2f s on in %.2f s, muted %d, suspended %d\n", kinds[k], said[c], on,
+              CFAbsoluteTimeGetCurrent() - t0, v[k].effectiveMuted, v[k].mediaSuspended);
+      CHECK(quiet ? on == 0 : on >= 0.2);
+      CHECK(v[k].effectiveMuted == quiet && v[k].mediaSuspended == quiet);
+    }
+    if (c == MINIMIZED) [w deminiaturize:nil];
+    if (c == HIDDEN) [w orderFront:nil];
+    if (c == MINIMIZED || c == HIDDEN) mb_views_set_window_visible(9, 1);
+    if (c == APP_HIDDEN) mb_views_set_app_hidden(0);
+  }
+  for (int k = 0; k < 2; k++) mb_host_view_close(v[k].vid);
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
+static void run_browser_background_playback_mute(void) {
+  mb_views_forget(9);
+  int32_t caps = mb_host_browser_caps();
+  CHECK((caps & 4) != 0);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_setPageMuted:")]) CHECK((caps & 8) != 0);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) CHECK((caps & 16) != 0);
+
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  NSView *root = mb_views_root_of(9, NSMakeRect(0, 0, 400, 300));
+  [w.contentView addSubview:root];
+  mb_views_use(9);
+  [w makeKeyAndOrderFront:nil];
+
+  // 1. Initial muted=true + background_playback=true applied before navigation.
+  int32_t va = mb_host_view_open(5, u16(@"https://example.invalid/a\n{\"background_playback\":true,\"muted\":true}"));
+  CHECK(va > 0);
+  MBNative *na = views[@(va)];
+  CHECK(na != nil && na.backgroundPlayback && na.userMuted && na.effectiveMuted);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) CHECK(na.audioPlayingWatched);
+
+  // Hiding keeps background_playback unsuspended and preserves user mute.
+  mb_host_view_place(va, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  CHECK(!na.mediaSuspended && na.userMuted && na.effectiveMuted);
+
+  // Clearing user mute while hidden leaves background_playback unmuted.
+  mb_host_view_control(va, 41, 0);
+  CHECK(!na.userMuted && !na.effectiveMuted && !na.mediaSuspended);
+
+  // Setting user mute while hidden persists after showing.
+  mb_host_view_control(va, 41, 1);
+  mb_host_view_place(va, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(na.userMuted && na.effectiveMuted && !na.mediaSuspended);
+
+  // 2. Default browser (background_playback=false) starts hide-muted/suspended before placement, unmutes when shown,
+  //    suspends & hide-mutes on hide, and restores unmuted on show.
+  int32_t vb = mb_host_view_open(5, u16(@"https://example.invalid/b"));
+  CHECK(vb > 0);
+  MBNative *nb = views[@(vb)];
+  CHECK(nb != nil && !nb.backgroundPlayback && !nb.userMuted && nb.effectiveMuted && nb.mediaSuspended);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!nb.mediaSuspended && !nb.userMuted && !nb.effectiveMuted);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  CHECK(nb.mediaSuspended && !nb.userMuted && nb.effectiveMuted);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!nb.mediaSuspended && !nb.userMuted && !nb.effectiveMuted);
+
+  // 3. Synchronous mute on close() and observer cleanup; audioPlaying resets on process termination (no stale latch).
+  mb_host_view_control(vb, 41, 0);
+  CHECK(!nb.effectiveMuted);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) {
+    // Exercise observeValueForKeyPath -> webViewWebContentProcessDidTerminate -> late NO -> recovery YES -> close.
+    static BOOL g_fake_audio = NO;
+    SEL audio_sel = NSSelectorFromString(@"_isPlayingAudio");
+    Method orig_m = class_getInstanceMethod([WKWebView class], audio_sel);
+    IMP orig_imp = orig_m ? method_getImplementation(orig_m) : NULL;
+    if (orig_m && orig_imp) {
+      IMP fake_imp = imp_implementationWithBlock(^BOOL(id self) {
+        (void)self;
+        return g_fake_audio;
+      });
+      method_setImplementation(orig_m, fake_imp);
+      [nb.said removeAllObjects];
+      g_fake_audio = YES;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":true}"]);
+
+      [nb.said removeAllObjects];
+      [nb webViewWebContentProcessDidTerminate:nb.web];
+      CHECK(!nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":false}"]);
+
+      // Late false KVO update after termination is deduplicated.
+      [nb.said removeAllObjects];
+      g_fake_audio = NO;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(!nb.audioPlaying && nb.said.count == 0);
+
+      // Playback resuming after recovery emits true again.
+      g_fake_audio = YES;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":true}"]);
+
+      method_setImplementation(orig_m, orig_imp);
+      imp_removeBlock(fake_imp);
+    }
+  }
+  [nb.said removeAllObjects];
+  mb_host_view_close(vb);
+  CHECK(nb.closed && nb.effectiveMuted && nb.mediaSuspended && !nb.audioPlayingWatched && !nb.audioPlaying);
+  CHECK(nb.said.count == 0);
+  // Late KVO/termination after close emits nothing.
+  [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+  [nb webViewWebContentProcessDidTerminate:nb.web];
+  CHECK(nb.said.count == 0);
+  mb_host_view_close(va);
+  CHECK(na.closed && na.effectiveMuted && na.mediaSuspended && !na.audioPlayingWatched);
+
+  // 4. WebKit's own word of a page playing (muted by the app, so nothing is heard), then of its end.
+  if (wk_supports_is_playing_audio()) {
+    int port = dl_server();
+    int32_t vp = mb_host_view_open(
+        5, u16([NSString stringWithFormat:@"http://127.0.0.1:%d/one\n{\"background_playback\":true,\"muted\":true}", port]));
+    MBNative *np = views[@(vp)];
+    mb_host_view_place(vp, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+    CHECK(address_until(vp, [NSString stringWithFormat:@"http://127.0.0.1:%d/one", port], 10));
+    BOOL (^told)(NSString *) = ^BOOL(NSString *want) {
+      for (int i = 0; i < 500 && ![np.said containsObject:want]; i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      return [np.said containsObject:want];
+    };
+    [np.web evaluateJavaScript:@"window.c=new AudioContext();const o=c.createOscillator();o.connect(c.destination);"
+                                "o.start();c.resume();0"
+             completionHandler:nil];
+    CHECK(told(@"{\"audio_playing\":true}") && np.audioPlaying);
+    [np.web evaluateJavaScript:@"c.close();0" completionHandler:nil];
+    CHECK(told(@"{\"audio_playing\":false}") && !np.audioPlaying);
+    mb_host_view_close(vp);
+  }
+
+  // 5. Invalid flag types refused.
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/bad\n{\"background_playback\":1}")) <= 0);
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/bad\n{\"muted\":\"yes\"}")) <= 0);
+
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -2923,6 +3735,14 @@ int main(void) {
     run_browser_downloads();
     run_browser_bridge();
     run_browser_set_cookies();
+    run_browser_delete_cookies();
+    run_browser_focus_fullscreen_error();
+    run_browser_address(NO);
+    run_browser_address(YES);
+    run_browser_fullscreen_windows();
+    run_browser_background_playback_mute();
+    run_page_sound_out_of_sight();
+    run_browser_reload_past_cache();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();

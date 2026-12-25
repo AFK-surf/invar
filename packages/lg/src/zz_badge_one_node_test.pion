@@ -128,11 +128,17 @@ fn same_drawn(what : String, a : (Array[(Double, Double, Double, Double)], Array
   debug_assert(a.0.length() > 0 && a.0.length() == b.0.length(), what + ": as many glyphs")
   for i in 0..<a.0.length() {
     let (p, q) = (a.0[i], b.0[i])
-    debug_assert(p == q, what + ": glyph \{i} where it was: \{p.0},\{p.1},\{p.2},\{p.3} vs \{q.0},\{q.1},\{q.2},\{q.3}")
+    // (words of the badge's own stay in its middle as its edges are set on whole pixels, a box of words where it is laid
+    // out: at most a pixel across from it at 2x)
+    debug_assert((p.0 - q.0).abs() <= 0.5 && p.2 - p.0 == q.2 - q.0 && p.1 == q.1 && p.3 == q.3, what + ": glyph \{i} where it was: \{p.0},\{p.1},\{p.2},\{p.3} vs \{q.0},\{q.1},\{q.2},\{q.3}")
   }
   debug_assert(a.1.length() == b.1.length(), what + ": as many instances \{a.1.length()} vs \{b.1.length()}")
   for i in 0..<a.1.length() {
-    debug_assert(a.1[i] == b.1[i], what + ": instance \{i} the same")
+    let (p, q) = (a.1[i], b.1[i])
+    // (a glyph across as above, so from another place in the atlas where it is drawn at another part of a pixel)
+    for k in 0..<p.length() {
+      debug_assert(p[k] == q[k] || ((k == 0 || (k >= 12 && k < 16)) && p[5] == 1.0 && (p[0] - q[0]).abs() <= 0.5), what + ": instance \{i} the same at \{k}: \{p[k]} vs \{q[k]}, kind \{p[5]}")
+    }
   }
   debug_assert(a.3 == b.3 && a.3 != "", what + ": a screen reader told the same: " + a.3 + " vs " + b.3)
   debug_assert(b.2 == a.2 - fewer, what + ": \{fewer} node fewer (\{a.2} vs \{b.2})")

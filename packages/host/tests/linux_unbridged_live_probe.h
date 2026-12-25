@@ -7,6 +7,9 @@
 // being blind); the unbridged one must not, not one connection, while its own script, a blob: script, a blob: frame
 // and an about:srcdoc frame all run (its page reports them to its own scheme).
 //
+// After it, in the same WebKitGTK, a page's sound while its window is out of sight (live_page_sound), and a browser's
+// page loaded again past its cache (live_reload_past_cache).
+//
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
 // nothing of WebKit's or GTK's is left to the deterministic tests after it. Where there is no libwebkitgtk-6.0.so.4
 // or no display it says so in one line ("live unbridged webkit probe: skipped (...)") and the tests go on.
@@ -359,6 +362,194 @@ static int live_run_site(const char *arg, int port, int full, int grace_ms, char
   return 1;
 }
 
+// What the page of live_page_sound last said: its audio clock and state, the step it was last told (live_sound_step), and
+// when it came (us, monotonic; 0: nothing yet).
+typedef struct {
+  double clock;
+  int running, step;
+  gint64 at;
+} LiveSound;
+static void live_sound_pump(View *v, LiveSound *said, int ms) {
+  static const char page[] =
+      "<!doctype html><script>const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
+      "o.connect(g);g.connect(c.destination);o.start();let step=0;"
+      "const say=()=>fetch('/sound?'+c.currentTime+','+(c.state=='running'?1:0)+','+step);setInterval(say,100)</script>";
+  gint64 until = g_get_monotonic_time() + (gint64)ms * 1000;
+  while (g_get_monotonic_time() < until) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    while (!g_queue_is_empty(&v->said)) {
+      char *e = g_queue_pop_head(&v->said);
+      int rid = 0;
+      const char *pp = strstr(e, "\"path\":\"");
+      if (sscanf(e, "{\"req\":%d", &rid) == 1 && rid > 0 && pp) {
+        pp += 8;
+        Req *q = req_of(v, rid, 1);
+        if (q) {
+          LiveSound now = {0, 0, 0, g_get_monotonic_time()};
+          if (sscanf(pp, "/sound?%lf,%d,%d", &now.clock, &now.running, &now.step) == 3) {
+            *said = now;
+            respond(q->request, 204, "text/plain", "", 0);
+          } else {
+            respond(q->request, 200, "text/html; charset=utf-8", page, strlen(page));
+          }
+          req_free(q);
+        }
+      }
+      g_free(e);
+    }
+    g_usleep(5000);
+  }
+}
+// The page told of a step, and the first it says after: behind whatever the host told it before. (0: nothing in 10 s.)
+static int live_sound_step(View *v, LiveSound *said, int step) {
+  char *js = g_strdup_printf("step=%d;say()", step);
+  wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
+  g_free(js);
+  for (int i = 0; i < 200 && said->step != step; i++) live_sound_pump(v, said, 50);
+  return said->step == step;
+}
+// A page's sound in a real WebKitGTK: out of sight with its window it plays on, not muted, its audio not stopped; put
+// away by the app, it is. (At no volume. Where nothing plays sound the clock may stand still even shown: said, and the
+// mute asked alone.)
+static int live_page_sound(GtkWidget *win) {
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(3, make_u16_str("/", &raw));
+  g_free(raw);
+  View *v = vid > 0 ? find(vid) : NULL;
+  if (!v) {
+    printf("live page sound: FAIL (the site was refused)\n");
+    return 0;
+  }
+  mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  LiveSound s = {0, 0, 0, 0};
+  for (int i = 0; i < 100 && !s.at; i++) live_sound_pump(v, &s, 100);
+  // (a page's sound starts at a press: what the host runs in it counts as one)
+  wk.webkit_web_view_evaluate_javascript(v->web, "c.resume()", -1, NULL, NULL, NULL, NULL, NULL);
+  for (int i = 0; i < 30 && !s.running; i++) live_sound_pump(v, &s, 100);
+  enum { SHOWN, WINDOW_AWAY, PUT_AWAY, BACK, CASES };
+  static const char *const said[] = {"shown", "window out of sight", "put away by the app", "shown again"};
+  int ok = 1, clocked = 0, runs = s.running;
+  for (int c = 0; c < CASES; c++) {
+    if (c == WINDOW_AWAY) gtk_widget_set_visible(win, FALSE);
+    if (c >= PUT_AWAY) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, c == BACK);
+    int quiet = c == PUT_AWAY, told = live_sound_step(v, &s, c + 1), done = 0;
+    LiveSound from = s;
+    // (8 s at most. To sound: until its clock is 0.2 s on, one just started standing a while first. To be quiet: until it
+    // has stopped, then half a second of it standing still; a hidden page's timer is one a second)
+    for (gint64 t0 = g_get_monotonic_time(); told && !done && g_get_monotonic_time() - t0 < 8 * (gint64)G_USEC_PER_SEC;) {
+      live_sound_pump(v, &s, 50);
+      if (quiet) {
+        if ((runs && s.running) || s.clock != from.clock) from = s;
+        done = !(runs && s.running) && s.at - from.at >= G_USEC_PER_SEC / 2;
+      } else {
+        done = (!runs || s.running) && (s.clock - from.clock >= 0.2 || (c != SHOWN && !clocked));
+      }
+    }
+    if (c == SHOWN) clocked = done;
+    printf("live page sound: %s: clock %.2f s on in %.2f s, running %d, muted %d\n", said[c], s.clock - from.clock,
+           (double)(s.at - from.at) / G_USEC_PER_SEC, s.running, v->muted);
+    if (!told || v->muted != quiet || (!done && c != SHOWN) || (runs && s.running == quiet)) ok = 0;
+    if (c == WINDOW_AWAY) gtk_window_present(GTK_WINDOW(win));
+  }
+  mb_host_view_close(vid);
+  printf("live page sound: %s%s\n", ok ? "ok" : "FAIL", clocked ? "" : " (no audio clock here: the mute alone asked)");
+  return ok;
+}
+
+// ---- a page loaded again past its cache ----
+
+// A server of /cached and the script in it, both to be kept for an hour: how often each was asked for, and what its last
+// request said of caches: `fresh` that none may answer (Cache-Control: no-cache), `known` that only a change is wanted
+// (If-None-Match).
+typedef struct {
+  int fd, port;
+  gint asked[2], fresh[2], known[2];  // (atomic; the page, its script)
+} LiveCacheServer;
+static gpointer live_cache_serve(gpointer data) {
+  LiveCacheServer *s = data;
+  for (int c; (c = accept(s->fd, NULL, NULL)) >= 0 || errno == EINTR || errno == ECONNABORTED;) {
+    if (c < 0) continue;
+    // (a connection opened ahead and nothing sent on it: let go of after a second)
+    struct timeval wait = {1, 0};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    char req[4096];
+    size_t got = 0;
+    for (ssize_t r; got < sizeof req - 1 && (r = recv(c, req + got, sizeof req - 1 - got, 0)) > 0;) {
+      req[got += (size_t)r] = 0;
+      if (strstr(req, "\r\n\r\n")) break;
+    }
+    req[got] = 0;
+    int script = g_str_has_prefix(req, "GET /cached.js ");
+    if (script || g_str_has_prefix(req, "GET /cached ")) {
+      char *low = g_ascii_strdown(req, -1);
+      const char *body = script ? "window.ran=1" : "<html><head><script src='/cached.js'></script></head><body>ok</body></html>";
+      char *said = g_strdup_printf("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                                   "Cache-Control: max-age=3600\r\nETag: \"1\"\r\nConnection: close\r\n\r\n%s",
+                                   script ? "text/javascript" : "text/html", strlen(body), body);
+      g_atomic_int_set(&s->fresh[script], strstr(low, "\r\ncache-control: no-cache") != NULL);
+      g_atomic_int_set(&s->known[script], strstr(low, "\r\nif-none-match:") != NULL);
+      g_atomic_int_inc(&s->asked[script]);
+      (void)!send(c, said, strlen(said), MSG_NOSIGNAL);
+      g_free(said);
+      g_free(low);
+    }
+    close(c);
+  }
+  return NULL;
+}
+// The page's loads as the server has them, `page` of its own by now, and its web view done: 10 s at most.
+static int live_cache_loaded(LiveCacheServer *s, View *v, int page) {
+  for (gint64 t0 = g_get_monotonic_time(); g_get_monotonic_time() - t0 < 10 * (gint64)G_USEC_PER_SEC;) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    if (v->web && g_atomic_int_get(&s->asked[0]) >= page && !wk.webkit_web_view_is_loading(v->web))
+      return g_atomic_int_get(&s->asked[0]) == page;
+    g_usleep(5000);
+  }
+  return 0;
+}
+// A browser's page loaded again (view_control 7): plainly, as its cache lets it; past the cache (1), the page and its
+// script both asked of the server anew, saying that no cache may answer.
+static int live_reload_past_cache(void) {
+  LiveCacheServer s = {.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t al = sizeof a;
+  if (s.fd < 0 || bind(s.fd, (struct sockaddr *)&a, sizeof a) || listen(s.fd, 16) ||
+      getsockname(s.fd, (struct sockaddr *)&a, &al)) {
+    printf("live reload past the cache: FAIL (no loopback server: %s)\n", strerror(errno));
+    return 0;
+  }
+  GThread *thread = g_thread_new("live-cache", live_cache_serve, &s);
+  char *url = g_strdup_printf("http://127.0.0.1:%d/cached", ntohs(a.sin_port));
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(5, make_u16_str(url, &raw));
+  g_free(raw);
+  g_free(url);
+  View *v = vid > 0 ? find(vid) : NULL;
+  int ok = v != NULL;
+  if (v) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  static const char *const said[] = {"first", "again", "past the cache"};
+  for (int i = 0; ok && i < 3; i++) {
+    int script_before = g_atomic_int_get(&s.asked[1]);
+    if (i) mb_host_view_control(vid, 7, i == 2);
+    ok = live_cache_loaded(&s, v, i + 1);
+    for (int k = 0; k < 2; k++) {
+      int fresh = g_atomic_int_get(&s.fresh[k]), known = g_atomic_int_get(&s.known[k]);
+      printf("live reload past the cache: %s: %s asked %d times, the last no-cache %d, if-none-match %d\n", said[i],
+             k ? "script" : "page", g_atomic_int_get(&s.asked[k]), fresh, known);
+      if (fresh != (i == 2) || (i == 2 && known)) ok = 0;
+    }
+    if (i == 2 && g_atomic_int_get(&s.asked[1]) != script_before + 1) ok = 0;
+  }
+  if (v) mb_host_view_close(vid);
+  shutdown(s.fd, SHUT_RDWR);
+  g_thread_join(thread);
+  close(s.fd);
+  printf("live reload past the cache: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+
 static int live_probe_run(void) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   int must = want && !strcmp(want, "1");
@@ -432,6 +623,8 @@ static int live_probe_run(void) {
     live_free_listener(&l);
     g_free(report);
   }
+  if (!live_page_sound(win)) ok = 0;
+  if (!live_reload_past_cache()) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
   printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");

@@ -65,14 +65,18 @@ fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () 
     let saved = if focused && takes && !is_off {
       Some(FocusHandoff::{ visible: v.focus_shown(), fallback: prepare() })
     } else { None }
-    (saved, takes, is_off)
+    // (off with the focus kept: told as the focus leaves it)
+    (saved, takes, is_off, is_off && focused)
   }, fn(st) {
-    let (saved, takes, is_off) = st
+    let (saved, takes, is_off, kept) = st
     if saved is Some(_) {
       had_focus.v = saved
     } else if !takes || (on_disable && is_off) {
       if on_disable {
         recover()
+      } else if is_off && !kept && v.alive() && !v.leaving_now() {
+        // The focus left a disabled node that had kept it: nothing to hand on once the node goes.
+        had_focus.v = None
       }
     } else if had_focus.v is Some(_) {
       let other_focused = match v.tree.focused_now().0 {

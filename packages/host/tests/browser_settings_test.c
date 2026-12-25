@@ -220,6 +220,11 @@ int main(void) {
     CHECK(mb_browser_settings_opts("{\"dialog_ask\":true}", &pp, &zz, &nn, &o) && o.dialog_ask);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(!mb_browser_settings_opts("{\"dialog_ask\":1}", &pp, &zz, &nn, &o));
+    CHECK(mb_browser_settings_opts("{\"background_playback\":true,\"muted\":true}", &pp, &zz, &nn, &o) &&
+          o.background_playback && o.muted);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(!mb_browser_settings_opts("{\"background_playback\":1}", &pp, &zz, &nn, &o));
+    CHECK(!mb_browser_settings_opts("{\"muted\":\"yes\"}", &pp, &zz, &nn, &o));
     CHECK(mb_browser_settings_opts("{\"media_ask\":true}", &pp, &zz, &nn, &o) && o.media_ask == 1 && !o.download);
     mb_browser_settings_free(pp, zz, nn);
     CHECK(mb_browser_settings_opts("{\"media_ask\":false}", &pp, &zz, &nn, &o) && o.media_ask == 0);

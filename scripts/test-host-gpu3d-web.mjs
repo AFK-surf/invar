@@ -6,6 +6,8 @@
  * Usage:
  *   node scripts/test-host-gpu3d-web.mjs [--json]
  *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/test-host-gpu3d-web.mjs
+ *   GPU3D_WARM_FILE=/path/to/file: written once the first WebGPU frame is read back (or the run ends without one), so
+ *     a caller can keep other work off the CPU until the pipelines that frame needs are compiled.
  */
 
 import fs from 'node:fs';
@@ -21,6 +23,29 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 const JSON_MODE = process.argv.includes('--json');
+const WARM_FILE = process.env.GPU3D_WARM_FILE || '';
+const FIRST_FRAME_STEP = 'webgpu:first-frame';
+
+// Renamed into place: whoever waits for the file never reads half of it.
+function writeWarmFile(text) {
+  if (!WARM_FILE) return;
+  try {
+    const part = `${WARM_FILE}.${process.pid}.part`;
+    fs.writeFileSync(part, text + '\n');
+    fs.renameSync(part, WARM_FILE);
+  } catch (e) {
+    console.error(`GPU3D_WARM_FILE not written: ${e && e.message || e}`);
+  }
+}
+
+// MB the machine has read from its disks since boot, -1 where that is not known (only Linux says it).
+function diskReadMB() {
+  try {
+    const disks = new Set(fs.readdirSync('/sys/block').filter((d) => !/^(loop|ram|zram|dm-|sr)/.test(d)));
+    const rows = fs.readFileSync('/proc/diskstats', 'utf8').split('\n').map((ln) => ln.trim().split(/\s+/));
+    return rows.reduce((sum, f) => sum + (disks.has(f[2]) ? Number(f[5]) * 512 / 1e6 : 0), 0);
+  } catch { return -1; }
+}
 
 function isExecutable(p) {
   if (!p) return false;
@@ -136,10 +161,10 @@ const IFRAME_WRAP_HTML = `<!doctype html>
         const origAsync = dev.createRenderPipelineAsync.bind(dev);
         dev.createRenderPipelineAsync = (desc) => {
           const c = desc.fragment && desc.fragment.constants;
-          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : 'pipeline'), t0: performance.now(), ms: -1 };
+          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : desc.fragment?.entryPoint || 'pipeline'), t0: performance.now(), ms: -1 };
           const p = origAsync(desc);
           const end = () => { job.ms = Math.round(performance.now() - job.t0); };
-          job.done = p.then(end, end);
+          job.done = p.then(() => { end(); job.ok = true; }, end);
           window.__pipes.push(job);
           return p;
         };
@@ -332,6 +357,20 @@ const MAIN_HTML = `<!doctype html>
     return !!fn();
   };
 
+  // A pipeline is compiled off the main thread or a step a frame: made, then waited for. 1 once ready, 0 when it is not
+  // taken or its compile fails.
+  const settled = async (H, ids, maxMs = 45000) => {
+    ids = Array.from(ids);
+    const from = performance.now();
+    await waitUntil(() => ids.every((id) => H.gpu3dPipelineStatus(id) !== 0), maxMs, 4);
+    const st = ids.map((id) => H.gpu3dPipelineStatus(id));
+    if (st.every((s) => s === 1)) return 1;
+    mark('pipelines ' + ids.join() + ' after ' + Math.round(performance.now() - from) + 'ms: ' + st.join());
+    return 0;
+  };
+  const makePipe = async (H, id, desc) => (H.gpu3dPipelineCreate(id, desc) === 1 ? settled(H, [id]) : 0);
+  const makePipes = async (H, ids, descs) => (H.gpu3dPipelinesCreate(ids, descs) === 1 ? settled(H, ids) : 0);
+
   // Presents until the frame is submitted. While it is 'deferred' it waits for a pipeline still compiling (iframe-wrap's
   // list) to end, not for a fixed time. A stuck compile is the host's to end: past INVAR_WEBGPU_TIMEOUT_MS (45 s here) it
   // goes to WebGL2, which ends this too, with nothing presented there; the limit is only for a frame deferred with nothing
@@ -368,6 +407,14 @@ const MAIN_HTML = `<!doctype html>
     return f;
   }
 
+  // Why the host left WebGPU (e.g. 'wgpu-pipeline-timeout:<pipeline>'), with what it logged about its pipelines.
+  const fallbackSaid = (H, logs) => {
+    let reason = '';
+    try { reason = String(H.backendInfo().fallbackReason || ''); } catch {}
+    const said = logs.filter((l) => /wgpu-pipeline-|pipeline.*(timeout|timed out|overdue)/i.test(l)).slice(-4);
+    return (reason ? ' fallbackReason=' + reason : '') + (said.length ? ' logs=' + JSON.stringify(said) : '');
+  };
+
   async function readCanvas(H, isWgpu, cw = 256, ch = 256) {
     if (isWgpu) {
       const res = await H.renderPixelsAsync();
@@ -380,7 +427,7 @@ const MAIN_HTML = `<!doctype html>
     return px;
   }
 
-  async function runBackendSuite(mode, onInitDone) {
+  async function runBackendSuite(mode, onFirstFrame) {
     const W = 64, Hpx = 64;
     const GRID = 4, CW = W * GRID, CH = Hpx * GRID;
     const isWgpu = mode === 'webgpu';
@@ -397,6 +444,8 @@ const MAIN_HTML = `<!doctype html>
     w.addEventListener('unhandledrejection', (e) => errors.push(String(e.reason || e)));
     const origLog = H.log;
     if (origLog) H.log = (s) => { logs.push(String(s)); origLog(s); };
+    const said = w.console.error;
+    w.console.error = (...a) => { mark('console: ' + a.join(' ').slice(0, 300)); said.apply(w.console, a); };
     const expectedLogIndices = new Set();
     const markExpectedLogsFrom = (startIdx) => {
       for (let i = startIdx; i < logs.length; i++) expectedLogIndices.add(i);
@@ -413,17 +462,14 @@ const MAIN_HTML = `<!doctype html>
       });
     }
     mark(mode + ':renderInit');
-    try {
-      if (isWgpu) {
-        await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
-        if (H.backendKind() === 'webgpu') {
-          await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
-        }
-      } else {
-        H.renderInit(CW, CH, 1);
+    if (isWgpu) {
+      await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
+      mark(mode + ':renderInitDone');
+      if (H.backendKind() === 'webgpu') {
+        await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
       }
-    } finally {
-      if (typeof onInitDone === 'function') onInitDone();
+    } else {
+      H.renderInit(CW, CH, 1);
     }
     const actualBackend = H.backendKind();
     if (isWgpu && actualBackend === 'webgpu') {
@@ -511,7 +557,7 @@ const MAIN_HTML = `<!doctype html>
       if (isWgpu) {
         // Only 'deferred' (2D pipelines still compiling on first use) is submitted again; a submitted frame is read once.
         const status = await presentCompiled(w, H, () => H.present(inst, lids.length, 0, 0, 0));
-        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w);
+        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w) + fallbackSaid(H, logs);
         if (!wgpuShown(H, status)) throw new Error('not presented: ' + at);
         full = await readCanvas(H, true, CW, CH);
         if (!full) throw new Error('empty readback: ' + at);
@@ -712,9 +758,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
     record('batch_empty_ok', H.gpu3dPipelinesCreate(new Int32Array(0), encBatch([])) === 1, {});
     record('batch_dup_rejected', H.gpu3dPipelinesCreate(new Int32Array([10, 10]), encBatch([dInst, dDepthSplit])) === 0, {});
-    record('batch_ok', H.gpu3dPipelinesCreate(new Int32Array([1, 2, 3, 4]), encBatch([dInst, dDepthSplit, dTex, dReadDepth])) === 1, {});
+    record('batch_ok', await makePipes(H, new Int32Array([1, 2, 3, 4]), encBatch([dInst, dDepthSplit, dTex, dReadDepth])) === 1, {});
     // Partial failure must fail atomically and keep pipeline 1 working!
-    record('batch_partial_fail', H.gpu3dPipelinesCreate(new Int32Array([1, 99]), encBatch([dDepthSplit, dBad])) === 0, {});
+    record('batch_partial_fail', await makePipes(H, new Int32Array([1, 99]), encBatch([dDepthSplit, dBad])) === 0, {});
 
     // ---- Test 2: Instancing + partial uniform update + multi-stream + scissor + shader_view composition (zero GL readPixels/texImage2D) ----
     if (!isWgpu) { glReadsDuring3d = 0; glUploadsDuring3d = 0; trackGl = true; }
@@ -728,6 +774,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       }],
     }));
     const instCanvas = await presentLayer(1, true);
+    if (onFirstFrame) {
+      // From the first of the pipelines compiled for it to the last, those still compiling for later left out.
+      const done = w.__pipes.filter((j) => j.ms >= 0);
+      onFirstFrame(Math.round(Math.max(...done.map((j) => j.t0 + j.ms)) - Math.min(...done.map((j) => j.t0))));
+    }
     const pxInst0 = pxAt(instCanvas, W, 16, 16); // instance 0 top-left: red
     const pxInst1 = pxAt(instCanvas, W, 44, 16); // instance 1 top-right: blue
     const pxBgBot = pxAt(instCanvas, W, 32, 56); // bottom: clear black
@@ -782,7 +833,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       const rollbackCount = newLogs.filter((l) => /pipeline batch rolled back/i.test(l)).length;
       // After rollback settles, ID 1 is no longer pending so replacing it with a valid batch succeeds.
       const logSettleStart = logs.length;
-      const rebindAfterSettle = H.gpu3dPipelinesCreate(new Int32Array([1]), encBatch([dInst]));
+      const rebindAfterSettle = await makePipes(H, new Int32Array([1]), encBatch([dInst]));
       markExpectedLogsFrom(logSettleStart);
       pendingTest1b = { asyncNewBatchAccepted, asyncOverwriteAccepted, asyncOverlapRejected, rollbackCount, p50After, p51After, p99After, p201After, p1RestoredOk, rebindAfterSettle };
     }
@@ -794,7 +845,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat, wgslVs: 'vs_nonexistent', wgslFs: 'fs_main',
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
       });
-      const base250Ok = H.gpu3dPipelineCreate(250, dInst);
+      const base250Ok = await makePipe(H, 250, dInst);
       const ids256 = new Int32Array(256);
       ids256[0] = 250;
       const descs256 = [dDepthSplit];
@@ -956,8 +1007,8 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         textureBindings: [[0, 0, 'u_tex']],
         streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
       });
-      const p151Ok = H.gpu3dPipelineCreate(151, dFloatTexPipe) === 1;
-      const p152Ok = H.gpu3dPipelineCreate(152, dFloatTexPipe) === 1;
+      const p151Ok = await makePipe(H, 151, dFloatTexPipe) === 1;
+      const p152Ok = await makePipe(H, 152, dFloatTexPipe) === 1;
       const colSrcOk = H.gpu3dPassRun(150, W, Hpx, 0, encPass({
         clearColor: [1, 0, 0, 1], draws: [],
       })) === 1;
@@ -984,7 +1035,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // 4x MSAA depth resolve -> float slot
       let dep4xSrcOk = true, dep4xReadOk = true, dep4xLinRej = true;
       if (hasMsaa && hasDepthRes4x) {
-        const p4xSplit = H.gpu3dPipelineCreate(153, encPipeline({
+        const p4xSplit = await makePipe(H, 153, encPipeline({
           glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
           streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
           hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
@@ -1059,7 +1110,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       textureBindings: [[0, 0, 'u_tex']],
       streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
     });
-    H.gpu3dPipelineCreate(10, pNoDepth);
+    await makePipe(H, 10, pNoDepth);
     H.gpu3dPassRun(2, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [] }));
     const afterNoDepth = trySample2();
 
@@ -1187,7 +1238,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
       });
-      const pBigOk = H.gpu3dPipelineCreate(60, pBigUbo);
+      const pBigOk = await makePipe(H, 60, pBigUbo);
       const smallUboOk = H.gpu3dBufferCreate(60, 3, new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer)); // 16 bytes < 32 bytes required
       // 1) Undersized UBO fails synchronously, invalidates A's depth immediately without await, and recovers after rewrite.
       const prime20 = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
@@ -1267,9 +1318,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
       });
-      const pSpaceOk = H.gpu3dPipelineCreate(61, mkUboPipe(wgslSpaceVar));
-      const pConstOk = H.gpu3dPipelineCreate(62, mkUboPipe(wgslConstArr));
-      const pUnverOk = H.gpu3dPipelineCreate(63, mkUboPipe(wgslUnverified));
+      const pSpaceOk = await makePipe(H, 61, mkUboPipe(wgslSpaceVar));
+      const pConstOk = await makePipe(H, 62, mkUboPipe(wgslConstArr));
+      const pUnverOk = await makePipe(H, 63, mkUboPipe(wgslUnverified));
       const bigUboOk = H.gpu3dBufferCreate(61, 3, new Uint8Array(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0]).buffer)); // 32 bytes
       const testSyncFailDepth = (pipeId, uboId) => {
         const wOk = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
@@ -1373,9 +1424,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
         }));
         return { goodSub, goodSample, badSub, badSample };
       };
-      const pNestedOk = H.gpu3dPipelineCreate(64, mkUboPipe(wgslNestedComment));
-      const pShadowOk = H.gpu3dPipelineCreate(65, mkUboPipe(wgslLocalShadow));
-      const pAmbGroupOk = H.gpu3dPipelineCreate(66, mkUboPipe(wgslAmbGroup));
+      const pNestedOk = await makePipe(H, 64, mkUboPipe(wgslNestedComment));
+      const pShadowOk = await makePipe(H, 65, mkUboPipe(wgslLocalShadow));
+      const pAmbGroupOk = await makePipe(H, 66, mkUboPipe(wgslAmbGroup));
       const rNested = testGoodAndBadUbo(64);
       const rShadow = testGoodAndBadUbo(65);
       const rAmbGroup = testSyncFailDepth(66, 61);
@@ -1405,7 +1456,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
           '}\\n' +
           '@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }';
         const pipeId = 70 + i;
-        const ok = H.gpu3dPipelineCreate(pipeId, mkUboPipe(wgslLb));
+        const ok = await makePipe(H, pipeId, mkUboPipe(wgslLb));
         lbResults.push({ label, ok, ...testGoodAndBadUbo(pipeId) });
       }
       const wgslAliasStruct = \`
@@ -1574,7 +1625,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
       });
-      const pmOk = H.gpu3dPipelineCreate(20, pMsaa);
+      const pmOk = await makePipe(H, 20, pMsaa);
       const noClearRejected = H.gpu3dPassRun(6, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
         clearDepth: 1.0, draws: [{ pipe: 20, vbs: [9], count: 3, inst: 1 }],
       }));
@@ -1620,7 +1671,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         colorFormat: 3,
       });
-      const pfOk = H.gpu3dPipelineCreate(21, pF16);
+      const pfOk = await makePipe(H, 21, pF16);
       const runF16 = H.gpu3dPassRun(8, W, Hpx, TGT_F16 | TGT_MIPMAPS, encPass({
         clearColor: [0, 0, 0, 1], draws: [{ pipe: 21, vbs: [7], count: 12, inst: 1 }],
       }));
@@ -1677,7 +1728,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
       glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
       streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
     });
-    const extraPipesOk = H.gpu3dPipelinesCreate(new Int32Array([30, 31, 32]), encBatch([pBlendIdx, pMinMaxLine, pNoDepthDraw]));
+    const extraPipesOk = await makePipes(H, new Int32Array([30, 31, 32]), encBatch([pBlendIdx, pMinMaxLine, pNoDepthDraw]));
     const idx32Ok = H.gpu3dPassRun(10, W, Hpx, TGT_DEPTH, encPass({
       clearColor: [0, 0, 0, 1], clearDepth: 1.0,
       draws: [
@@ -1786,7 +1837,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
       streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
       hasDepth: true, depthTest: false, depthWrite: true, depthCompare: 2, // Less ignored when depthTest=false
     });
-    const dwPipeOk = H.gpu3dPipelineCreate(40, dWriteNoTest);
+    const dwPipeOk = await makePipe(H, 40, dWriteNoTest);
     const z01Quad = new Float32Array([
       -1,  1, 0.1, 1, 0, 0, 1,  -1, -1, 0.1, 1, 0, 0, 1,   1, -1, 0.1, 1, 0, 0, 1,
       -1,  1, 0.1, 1, 0, 0, 1,   1, -1, 0.1, 1, 0, 0, 1,   1,  1, 0.1, 1, 0, 0, 1,
@@ -1842,7 +1893,7 @@ void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }\`,
 @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\`,
       streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
     });
-    const pPosOnlyOk = H.gpu3dPipelineCreate(41, dPosOnly);
+    const pPosOnlyOk = await makePipe(H, 41, dPosOnly);
     const triRun1 = H.gpu3dPassRun(19, W, Hpx, 0, encPass({
       clearColor: [0, 0, 0, 1],
       draws: [{ pipe: 41, vbs: [42], ib: 43, ibU32: false, count: 3, first: 0, inst: 1 }],
@@ -1909,11 +1960,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }
 @fragment fn fs_m1(v: VOut) -> @location(0) vec4<f32> { return textureSampleLevel(t0, s0, v.uv, 1.0); }\`;
       const texStreams = [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }];
-      const pT0Ok = H.gpu3dPipelineCreate(90, encPipeline({
+      const pT0Ok = await makePipe(H, 90, encPipeline({
         glslVs: glslTexVs, glslFs: glslTexFs, wgsl: wgslTexSample, wgslFs: 'fs_main',
         textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
       }));
-      const pT1Ok = H.gpu3dPipelineCreate(91, encPipeline({
+      const pT1Ok = await makePipe(H, 91, encPipeline({
         glslVs: glslTexVs, glslFs: glslTexM1Fs, wgsl: wgslTexSample, wgslFs: 'fs_m1',
         textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
       }));
@@ -2002,11 +2053,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @fragment fn fs_shared(v: VOut) -> @location(0) vec4<f32> {
   return vec4<f32>(textureSample(t0, s0, v.uv).rgb, textureSample(t1, s0, v.uv).a);
 }\`;
-      const pCrossOk = H.gpu3dPipelineCreate(92, encPipeline({
+      const pCrossOk = await makePipe(H, 92, encPipeline({
         glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslCross, wgslFs: 'fs_cross',
         textureBindings: [[0, 1, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
       }));
-      const pSharedOk = H.gpu3dPipelineCreate(93, encPipeline({
+      const pSharedOk = await makePipe(H, 93, encPipeline({
         glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslShared, wgslFs: 'fs_shared',
         textureBindings: [[0, 0, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
       }));
@@ -2080,7 +2131,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       );
     }
 
-    // ---- Test 10: WebGL2 full GL state preservation (success + fail) & subsequent 2D rendering ----
+    // ---- Test 10: WebGL2 host 2D baseline restoration (success + fail), pre-draw UBO check & subsequent 2D rendering ----
     if (!isWgpu) {
       const cv = w.document.getElementById('c');
       const gl = cv.getContext('webgl2');
@@ -2165,9 +2216,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           prog: gl.getParameter(gl.CURRENT_PROGRAM),
           activeTex: prevA,
           t0, t2, s2,
-          viewport: Array.from(gl.getParameter(gl.VIEWPORT)),
           scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
-          scissorBox: Array.from(gl.getParameter(gl.SCISSOR_BOX)),
           depthTest: gl.isEnabled(gl.DEPTH_TEST),
           depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
           depthFunc: gl.getParameter(gl.DEPTH_FUNC),
@@ -2189,7 +2238,45 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           clearDepth: Math.round(gl.getParameter(gl.DEPTH_CLEAR_VALUE) * 100),
         };
       };
-      const beforeState = snap();
+      const baselineDiff = (st) => {
+        const bad = [];
+        if (st.drawFb !== null) bad.push('drawFb');
+        if (st.readFb !== null) bad.push('readFb');
+        if (st.rb !== null) bad.push('rb');
+        if (st.vao !== null) bad.push('vao');
+        if (st.vbo !== null) bad.push('vbo');
+        if (st.ebo !== null) bad.push('ebo');
+        if (st.ubo !== null) bad.push('ubo');
+        if (st.uboSlot0 !== null) bad.push('uboSlot0');
+        if (st.uboSlot0Start !== 0) bad.push('uboSlot0Start:' + st.uboSlot0Start);
+        if (st.uboSlot0Size !== 0) bad.push('uboSlot0Size:' + st.uboSlot0Size);
+        if (st.prog !== null) bad.push('prog');
+        if (st.activeTex !== gl.TEXTURE0) bad.push('activeTex:' + st.activeTex);
+        if (st.s2 !== dSamp2) bad.push('s2');
+        if (st.scissorTest !== false) bad.push('scissorTest');
+        if (st.depthTest !== false) bad.push('depthTest');
+        if (st.depthMask !== false) bad.push('depthMask');
+        if (st.depthFunc !== gl.LESS) bad.push('depthFunc:' + st.depthFunc);
+        if (st.polyFill !== false) bad.push('polyFill');
+        if (st.polyFactor !== 0) bad.push('polyFactor:' + st.polyFactor);
+        if (st.polyUnits !== 0) bad.push('polyUnits:' + st.polyUnits);
+        if (st.cullFace !== false) bad.push('cullFace');
+        if (st.cullMode !== gl.BACK) bad.push('cullMode:' + st.cullMode);
+        if (st.frontFace !== gl.CCW) bad.push('frontFace:' + st.frontFace);
+        if (st.blend !== true) bad.push('blend');
+        if (st.blendEqRgb !== gl.FUNC_ADD) bad.push('blendEqRgb');
+        if (st.blendEqAlpha !== gl.FUNC_ADD) bad.push('blendEqAlpha');
+        if (st.blendSrcRgb !== gl.ONE) bad.push('blendSrcRgb');
+        if (st.blendDstRgb !== gl.ONE_MINUS_SRC_ALPHA) bad.push('blendDstRgb');
+        if (st.blendSrcAlpha !== gl.ONE) bad.push('blendSrcAlpha');
+        if (st.blendDstAlpha !== gl.ONE_MINUS_SRC_ALPHA) bad.push('blendDstAlpha');
+        if (!st.colorMask.every((v) => v === true)) bad.push('colorMask:' + st.colorMask);
+        if (!st.clearColor.every((v) => v === 0)) bad.push('clearColor:' + st.clearColor);
+        if (st.clearDepth !== 100) bad.push('clearDepth:' + st.clearDepth);
+        return bad;
+      };
+      const isHostBaseline = (st) => baselineDiff(st).length === 0;
+
       const okPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
         draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
@@ -2202,7 +2289,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       }));
       const afterFailState = snap();
       const failErr = gl.getError();
-      // Real finally-entering draw failure: 32-byte std140 UBO block bound to a 16-byte buffer triggers GL_INVALID_OPERATION inside drawArraysInstanced.
+      // Pre-draw UBO size validation: 32-byte std140 UBO block bound to a 16-byte buffer is rejected before drawArraysInstanced.
       const glslBigUboVs = \`#version 300 es
 layout(location=0) in vec3 a_pos;
 layout(location=1) in vec4 a_col;
@@ -2215,7 +2302,7 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
       });
-      const pBigGlOk = H.gpu3dPipelineCreate(61, pBigGl);
+      const pBigGlOk = await makePipe(H, 61, pBigGl);
       const uSmallGlOk = H.gpu3dBufferCreate(61, 3, new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer));
       const prime22 = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
@@ -2228,42 +2315,733 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       }));
       const afterFailDrawState = snap();
       const failDrawErr = gl.getError();
-      const failDrawLogged = logs.slice(failDrawLogStart).some((l) => /webgl2 gpu3d GL error at draw/i.test(l));
+      const failDrawLogged = logs.slice(failDrawLogStart).some((l) => /webgl2 gpu3d UBO size too small/i.test(l));
       markExpectedLogsFrom(failDrawLogStart);
       const afterFailDrawSample = H.gpu3dPassRun(4, W, Hpx, 0, encPass({
         clearColor: [0, 0, 0, 1],
         draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 22, 1]] }],
       }));
-      const sameState = (a, b) => Object.keys(a).every((k) => {
-        const av = a[k], bv = b[k];
-        return Array.isArray(av) ? av.length === bv.length && av.every((x, i) => x === bv[i]) : av === bv;
-      });
-      // Restore neutral host GL state before verifying subsequent 2D rendering.
-      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
-      gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
-      gl.colorMask(true, true, true, true); gl.enable(gl.BLEND);
-      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
-      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      // Pre-draw vertex/instance stream bounds checks (non-indexed vertex count and instance count exceed buffer size).
+      const streamLogStart = logs.length;
+      const shortVbPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 13, inst: 1 }],
+      }));
+      const shortInstPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 3, uniforms: [[0, 5]] }],
+      }));
+      markExpectedLogsFrom(streamLogStart);
+      const streamErr = gl.getError();
+
       gl.activeTexture(gl.TEXTURE2); gl.bindSampler(2, null); gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, null);
-      gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
-      gl.bindBuffer(gl.UNIFORM_BUFFER, null); gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-      gl.useProgram(null);
+      gl.activeTexture(gl.TEXTURE0);
       gl.deleteFramebuffer(dFb); gl.deleteFramebuffer(rFb); gl.deleteRenderbuffer(dRb); gl.deleteVertexArray(dVao);
       gl.deleteBuffer(dVbo); gl.deleteBuffer(dEbo); gl.deleteBuffer(dUbo); gl.deleteBuffer(dUboIndexed);
       gl.deleteTexture(dTex0); gl.deleteTexture(dTex2); gl.deleteTexture(dFbTex); gl.deleteSampler(dSamp2); gl.deleteProgram(dProg);
 
       const post2d = await presentLayer(1);
       const twoDOk = near(pxAt(post2d, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(post2d, W, 44, 16), [0, 0, 255, 255]);
-      record('webgl2_state_preserved_and_2d_ok',
+      record('webgl2_host_2d_baseline_and_2d_ok',
         okPass === 1 && failPass === 0 && pBigGlOk === 1 && uSmallGlOk === 1 && prime22 === 1 &&
         failDrawPass === 0 && failDrawLogged && afterFailDrawSample === 0 &&
+        shortVbPass === 0 && shortInstPass === 0 && streamErr === gl.NO_ERROR &&
         okErr === gl.NO_ERROR && failErr === gl.NO_ERROR && failDrawErr === gl.NO_ERROR &&
-        beforeState.uboSlot0 === dUboIndexed && beforeState.uboSlot0Start === 256 && beforeState.uboSlot0Size === 256 &&
-        sameState(beforeState, afterOkState) && sameState(beforeState, afterFailState) && sameState(beforeState, afterFailDrawState) && twoDOk,
-        { okPass, failPass, pBigGlOk, uSmallGlOk, prime22, failDrawPass, failDrawLogged, afterFailDrawSample, okErr, failErr, failDrawErr, okMatch: sameState(beforeState, afterOkState), failMatch: sameState(beforeState, afterFailState), failDrawMatch: sameState(beforeState, afterFailDrawState), uboSlot0Start: afterFailDrawState.uboSlot0Start, uboSlot0Size: afterFailDrawState.uboSlot0Size, twoDOk }
+        isHostBaseline(afterOkState) && isHostBaseline(afterFailState) && isHostBaseline(afterFailDrawState) && twoDOk,
+        { okPass, failPass, pBigGlOk, uSmallGlOk, prime22, failDrawPass, failDrawLogged, afterFailDrawSample, shortVbPass, shortInstPass, streamErr, okErr, failErr, failDrawErr, okBaseline: isHostBaseline(afterOkState), okDiff: baselineDiff(afterOkState), failBaseline: isHostBaseline(afterFailState), failDiff: baselineDiff(afterFailState), failDrawBaseline: isHostBaseline(afterFailDrawState), failDrawDiff: baselineDiff(afterFailDrawState), twoDOk }
+      );
+
+      // ---- Test 10b: Steady-state zero synchronous WebGL2 queries (12 draws, buffer updates, texture/sampler, depth, 4x MSAA, mipmaps) ----
+      const uboDyn = new Float32Array([0.0, 1.0, 0.0, 1.0]);
+      const vbDyn = new Float32Array([
+        -1, 1, 0, 1, 0, 0, 1,  -1, -1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,
+        -1, 1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,   1,  1, 0, 1, 0, 0, 1,
+      ]);
+      const ibDyn = new Uint16Array([0, 1, 2, 0, 2, 3]);
+      const texRed = new Uint8Array([
+        255, 0, 0, 255,  255, 0, 0, 255,
+        255, 0, 0, 255,  255, 0, 0, 255,
+      ]);
+      const zBufOk =
+        H.gpu3dBufferCreate(190, 3, new Uint8Array(uboDyn.buffer)) === 1 &&
+        H.gpu3dBufferCreate(191, 0, new Uint8Array(vbDyn.buffer)) === 1 &&
+        H.gpu3dBufferCreate(192, 1, new Uint8Array(ibDyn.buffer)) === 1 &&
+        H.gpu3dTextureCreate(190, 2, 2, 0, false, texRed) === 1;
+      const pZ12 = encPipeline({
+        glslVs: glslVsU, glslFs: glslFsU,
+        uniformBlocks: [[0, 'U']],
+        streams: [
+          { stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] },
+          { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] },
+        ],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pZMsaa = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pZMip = encPipeline({
+        glslVs: glslVsTex, glslFs: glslFsTex,
+        textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      });
+      const zPipesOk = await makePipes(H, 
+        new Int32Array([190, 191, 192]),
+        encBatch([pZ12, pZMsaa, pZMip])
+      ) === 1;
+      const draws12 = [];
+      for (let i = 0; i < 12; i++) {
+        draws12.push({
+          pipe: 190, vbs: [1, 4], ib: 192, ibU32: false, count: 6, first: 0, inst: 1,
+          uniforms: [[0, 190]],
+          scissor: [(i % 4) * 16, Math.floor(i / 4) * 16, 16, 16],
+        });
+      }
+      const runSteadyFrame = (flip) => {
+        uboDyn[0] = flip ? 1.0 : 0.0;
+        uboDyn[1] = flip ? 0.0 : 1.0;
+        const uOk = H.gpu3dBufferUpdate(190, 0, new Uint8Array(uboDyn.buffer)) === 1;
+        const vOk = H.gpu3dBufferUpdate(191, 0, new Uint8Array(vbDyn.buffer)) === 1;
+        const iOk = H.gpu3dBufferUpdate(192, 0, new Uint8Array(ibDyn.buffer)) === 1;
+        const p1 = H.gpu3dPassRun(190, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, viewport: [0, 0, W, Hpx], draws: draws12,
+        })) === 1;
+        const p2 = hasMsaa ? (H.gpu3dPassRun(191, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, viewport: [0, 0, W, Hpx],
+          draws: [{ pipe: 191, vbs: [191], count: 6, inst: 1 }],
+        })) === 1) : true;
+        const p3 = H.gpu3dPassRun(192, W, Hpx, TGT_MIPMAPS, encPass({
+          clearColor: [0, 0, 0, 1], viewport: [0, 0, W, Hpx],
+          draws: [{ pipe: 192, vbs: [6], count: 6, inst: 1, textures: [[0, 0, 20971520 + 190, 1]] }],
+        })) === 1;
+        return uOk && vOk && iOk && p1 && p2 && p3;
+      };
+      // Warm up (2 frames) so context caps, attachments, and orientation are cached.
+      const warmOk = runSteadyFrame(false) && runSteadyFrame(true);
+      const syncCounts = {
+        getError: 0,
+        getParameter: 0,
+        getParameterRoundTrip: 0,
+        getIndexedParameter: 0,
+        isEnabled: 0,
+        checkFramebufferStatus: 0,
+        finish: 0,
+        readPixels: 0,
+      };
+      const roundTripParams = new Set([
+        gl.SCISSOR_BOX, gl.COLOR_WRITEMASK, gl.COLOR_CLEAR_VALUE, gl.DEPTH_CLEAR_VALUE,
+        gl.DEPTH_WRITEMASK, gl.DEPTH_FUNC, gl.POLYGON_OFFSET_FACTOR, gl.POLYGON_OFFSET_UNITS,
+        gl.CULL_FACE_MODE, gl.FRONT_FACE, gl.BLEND_EQUATION_RGB, gl.BLEND_EQUATION_ALPHA,
+        gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA,
+      ]);
+      const oGetErr = gl.getError;
+      const oGetParam = gl.getParameter;
+      const oGetIdxParam = gl.getIndexedParameter;
+      const oIsEnabled = gl.isEnabled;
+      const oCheckFb = gl.checkFramebufferStatus;
+      const oFinish = gl.finish;
+      const oReadPx = gl.readPixels;
+      let countActive = false;
+      gl.getError = function () { if (countActive) syncCounts.getError++; return oGetErr.apply(this, arguments); };
+      gl.getParameter = function (p) {
+        if (countActive) {
+          syncCounts.getParameter++;
+          if (roundTripParams.has(p)) syncCounts.getParameterRoundTrip++;
+        }
+        return oGetParam.apply(this, arguments);
+      };
+      gl.getIndexedParameter = function () { if (countActive) syncCounts.getIndexedParameter++; return oGetIdxParam.apply(this, arguments); };
+      gl.isEnabled = function () { if (countActive) syncCounts.isEnabled++; return oIsEnabled.apply(this, arguments); };
+      gl.checkFramebufferStatus = function () { if (countActive) syncCounts.checkFramebufferStatus++; return oCheckFb.apply(this, arguments); };
+      gl.finish = function () { if (countActive) syncCounts.finish++; return oFinish.apply(this, arguments); };
+      gl.readPixels = function () { if (countActive) syncCounts.readPixels++; return oReadPx.apply(this, arguments); };
+      let steadyOk = true;
+      try {
+        countActive = true;
+        for (let f = 0; f < 5; f++) {
+          if (!runSteadyFrame((f & 1) === 0)) { steadyOk = false; break; }
+        }
+      } finally {
+        countActive = false;
+        gl.getError = oGetErr;
+        gl.getParameter = oGetParam;
+        gl.getIndexedParameter = oGetIdxParam;
+        gl.isEnabled = oIsEnabled;
+        gl.checkFramebufferStatus = oCheckFb;
+        gl.finish = oFinish;
+        gl.readPixels = oReadPx;
+      }
+      // Verify output pixels after the last steady frame (f = 4 -> flip=true -> red).
+      const zBatch = await presentBatch(hasMsaa ? [190, 191, 192] : [190, 192]);
+      const z190 = pxAt(zBatch.get(190), W, 8, 8);
+      const z191 = hasMsaa ? pxAt(zBatch.get(191), W, 32, 32) : [255, 0, 0, 255];
+      const z192 = pxAt(zBatch.get(192), W, 32, 32);
+      const postSteadyErr = gl.getError();
+      const zeroSync =
+        syncCounts.getError === 0 &&
+        syncCounts.getParameter === 0 &&
+        syncCounts.getParameterRoundTrip === 0 &&
+        syncCounts.getIndexedParameter === 0 &&
+        syncCounts.isEnabled === 0 &&
+        syncCounts.checkFramebufferStatus === 0 &&
+        syncCounts.finish === 0 &&
+        syncCounts.readPixels === 0;
+      record('webgl2_steady_state_zero_sync',
+        zBufOk && zPipesOk && warmOk && steadyOk && zeroSync &&
+        postSteadyErr === gl.NO_ERROR &&
+        near(z190, [255, 0, 0, 255]) && near(z191, [255, 0, 0, 255]) && near(z192, [255, 0, 0, 255]),
+        { zBufOk, zPipesOk, warmOk, steadyOk, syncCounts, postSteadyErr, z190, z191, z192 }
+      );
+      // Verify opt-in INVAR_GPU3D_DEBUG=1 re-enables getError checks without breaking valid frames.
+      const prevSearch = w.location.search;
+      w.history.replaceState(null, '', w.location.pathname + '?INVAR_GPU3D_DEBUG=1');
+      let dbgGetErr = 0;
+      const oGetErr2 = gl.getError;
+      gl.getError = function () { dbgGetErr++; return oGetErr2.apply(this, arguments); };
+      let dbgOk = false;
+      try {
+        dbgOk = runSteadyFrame(true);
+      } finally {
+        gl.getError = oGetErr2;
+        w.history.replaceState(null, '', w.location.pathname + prevSearch);
+      }
+      record('webgl2_debug_mode_checks_errors', dbgOk && dbgGetErr > 0, { dbgOk, dbgGetErr });
+
+      // ---- Test 10c: Indexed draw bounds checks for u16 and u32 (valid slice, OOB slice, bad->good, good->bad) ----
+      const idxLogStart = logs.length;
+      const runIdxDraw = (ibId, isU32, first, count) => H.gpu3dPassRun(190, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0, viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 190, vbs: [1, 4], ib: ibId, ibU32: isU32, count, first, inst: 1, uniforms: [[0, 190]] }],
+      }));
+      // u16: [0, 1, 99, 0, 2, 3] against nearPos (4 verts: 0..3)
+      const u16BadBuf = new Uint16Array([0, 1, 99, 0, 2, 3]);
+      const u16GoodPatch = new Uint16Array([2]);
+      const u16BadPatch = new Uint16Array([99]);
+      const u16AltBadPatch = new Uint16Array([88]);
+      const u16SliceBadPatch = new Uint16Array([99]);
+      const u16SliceGoodPatch = new Uint16Array([2]);
+      const u16UpBadOk = H.gpu3dBufferUpdate(192, 0, new Uint8Array(u16BadBuf.buffer)) === 1;
+      const u16ValidSliceOk = runIdxDraw(192, false, 3, 3) === 1;
+      const u16ValidSliceErr = gl.getError();
+      const u16OobFullRej = runIdxDraw(192, false, 0, 6) === 0;
+      const u16OobFullErr = gl.getError();
+      const u16OobHeadRej = runIdxDraw(192, false, 0, 3) === 0;
+      const u16OobHeadErr = gl.getError();
+      // Still bad with a different OOB value in [0,3), and cached valid slice [3,6) invalidates on overlap.
+      const u16AltPatchOk = H.gpu3dBufferUpdate(192, 2 * 2, new Uint8Array(u16AltBadPatch.buffer)) === 1;
+      const u16OobAltRej = runIdxDraw(192, false, 0, 3) === 0;
+      const u16SliceBreakOk = H.gpu3dBufferUpdate(192, 4 * 2, new Uint8Array(u16SliceBadPatch.buffer)) === 1;
+      const u16SliceBreakRej = runIdxDraw(192, false, 3, 3) === 0;
+      const u16SlicePatchOk = H.gpu3dBufferUpdate(192, 4 * 2, new Uint8Array(u16SliceGoodPatch.buffer)) === 1;
+      const u16ValidAfterPatchOk = runIdxDraw(192, false, 3, 3) === 1;
+      // Bad -> good: shrinking the sole max index lets the full draw pass again.
+      const u16FixOk = H.gpu3dBufferUpdate(192, 2 * 2, new Uint8Array(u16GoodPatch.buffer)) === 1;
+      const u16FullAfterFixOk = runIdxDraw(192, false, 0, 6) === 1;
+      const u16FixErr = gl.getError();
+      // Good -> bad: raising an index rejects [0,6) while [3,3) remains valid.
+      const u16BreakOk = H.gpu3dBufferUpdate(192, 2 * 2, new Uint8Array(u16BadPatch.buffer)) === 1;
+      const u16FullAfterBreakRej = runIdxDraw(192, false, 0, 6) === 0;
+      const u16ValidAfterBreakOk = runIdxDraw(192, false, 3, 3) === 1;
+      const u16BreakErr = gl.getError();
+
+      // u32: [0, 1, 0xFFFFFFFE, 0, 2, 3] against nearPos (4 verts: 0..3); 0xFFFFFFFF is primitive restart.
+      const u32BadBuf = new Uint32Array([0, 1, 0xfffffffe, 0, 2, 3]);
+      const u32GoodPatch = new Uint32Array([2]);
+      const u32BadPatch = new Uint32Array([0xfffffffe]);
+      const u32CreateOk = H.gpu3dBufferCreate(193, 2, new Uint8Array(u32BadBuf.buffer)) === 1;
+      const u32ValidSliceOk = runIdxDraw(193, true, 3, 3) === 1;
+      const u32ValidSliceErr = gl.getError();
+      const u32OobFullRej = runIdxDraw(193, true, 0, 6) === 0;
+      const u32OobFullErr = gl.getError();
+      const u32OobHeadRej = runIdxDraw(193, true, 0, 3) === 0;
+      const u32OobHeadErr = gl.getError();
+      // Bad -> good
+      const u32FixOk = H.gpu3dBufferUpdate(193, 2 * 4, new Uint8Array(u32GoodPatch.buffer)) === 1;
+      const u32FullAfterFixOk = runIdxDraw(193, true, 0, 6) === 1;
+      const u32FixErr = gl.getError();
+      // Good -> bad
+      const u32BreakOk = H.gpu3dBufferUpdate(193, 2 * 4, new Uint8Array(u32BadPatch.buffer)) === 1;
+      const u32FullAfterBreakRej = runIdxDraw(193, true, 0, 6) === 0;
+      const u32ValidAfterBreakOk = runIdxDraw(193, true, 3, 3) === 1;
+      const u32BreakErr = gl.getError();
+      // Trailing unused bytes at the end of index buffers stay accepted (compatible with GL baseline).
+      const u16TailCreateOk = H.gpu3dBufferCreate(194, 1, new Uint8Array(13)) === 1;
+      const u32TailCreateOk = H.gpu3dBufferCreate(195, 2, new Uint8Array(25)) === 1;
+      const u16Tail6Ok = runIdxDraw(194, false, 0, 6) === 1;
+      const u16Tail7Rej = runIdxDraw(194, false, 0, 7) === 0;
+      const u16TailPatchOk = H.gpu3dBufferUpdate(194, 12, new Uint8Array([0xff])) === 1;
+      const u16Tail6AfterPatchOk = runIdxDraw(194, false, 0, 6) === 1;
+      const u32Tail6Ok = runIdxDraw(195, true, 0, 6) === 1;
+      const u32Tail7Rej = runIdxDraw(195, true, 0, 7) === 0;
+      const u32TailPatchOk = H.gpu3dBufferUpdate(195, 24, new Uint8Array([0xff])) === 1;
+      const u32Tail6AfterPatchOk = runIdxDraw(195, true, 0, 6) === 1;
+      const uTailErr = gl.getError();
+      // Full replacement drops stale max and clears cached slices in one pass.
+      const u16FullRepOk = H.gpu3dBufferUpdate(192, 0, new Uint8Array(new Uint16Array([0, 1, 2, 0, 2, 3]).buffer)) === 1;
+      const u16FullRepDrawOk = runIdxDraw(192, false, 0, 6) === 1;
+      const u16FullRepBadOk = H.gpu3dBufferUpdate(192, 0, new Uint8Array(new Uint16Array([0, 1, 99, 0, 2, 3]).buffer)) === 1;
+      const u16FullRepSliceRej = runIdxDraw(192, false, 0, 6) === 0;
+      const u16FullRepSliceValid = runIdxDraw(192, false, 3, 3) === 1;
+      // Restore buffer 192 and verify valid steady draws remain error-free.
+      const u16RestoreOk = H.gpu3dBufferUpdate(192, 0, new Uint8Array(ibDyn.buffer)) === 1;
+      const u16FinalDrawOk = runIdxDraw(192, false, 0, 6) === 1;
+      markExpectedLogsFrom(idxLogStart);
+      record('webgl2_index_bounds_u16_u32',
+        u16UpBadOk && u16ValidSliceOk && u16OobFullRej && u16OobHeadRej &&
+        u16AltPatchOk && u16OobAltRej && u16SliceBreakOk && u16SliceBreakRej && u16SlicePatchOk && u16ValidAfterPatchOk &&
+        u16FixOk && u16FullAfterFixOk && u16BreakOk && u16FullAfterBreakRej && u16ValidAfterBreakOk &&
+        u32CreateOk && u32ValidSliceOk && u32OobFullRej && u32OobHeadRej &&
+        u32FixOk && u32FullAfterFixOk && u32BreakOk && u32FullAfterBreakRej && u32ValidAfterBreakOk &&
+        u16TailCreateOk && u32TailCreateOk && u16Tail6Ok && u16Tail7Rej && u16TailPatchOk && u16Tail6AfterPatchOk &&
+        u32Tail6Ok && u32Tail7Rej && u32TailPatchOk && u32Tail6AfterPatchOk && uTailErr === 0 &&
+        u16FullRepOk && u16FullRepDrawOk && u16FullRepBadOk && u16FullRepSliceRej && u16FullRepSliceValid &&
+        u16RestoreOk && u16FinalDrawOk &&
+        u16ValidSliceErr === 0 && u16OobFullErr === 0 && u16OobHeadErr === 0 && u16FixErr === 0 && u16BreakErr === 0 &&
+        u32ValidSliceErr === 0 && u32OobFullErr === 0 && u32OobHeadErr === 0 && u32FixErr === 0 && u32BreakErr === 0,
+        {
+          u16ValidSliceOk, u16OobFullRej, u16OobHeadRej, u16OobAltRej, u16ValidAfterPatchOk,
+          u16FullAfterFixOk, u16FullAfterBreakRej, u16ValidAfterBreakOk,
+          u32CreateOk, u32ValidSliceOk, u32OobFullRej, u32OobHeadRej,
+          u32FullAfterFixOk, u32FullAfterBreakRej, u32ValidAfterBreakOk,
+          u16TailCreateOk, u32TailCreateOk, u16Tail6Ok, u16Tail7Rej, u16TailPatchOk, u16Tail6AfterPatchOk,
+          u32Tail6Ok, u32Tail7Rej, u32TailPatchOk, u32Tail6AfterPatchOk, uTailErr,
+          u16FullRepOk, u16FullRepDrawOk, u16FullRepBadOk, u16FullRepSliceRej, u16FullRepSliceValid,
+          u16RestoreOk, u16FinalDrawOk,
+          u16ValidSliceErr, u16OobFullErr, u16OobHeadErr, u16FixErr, u16BreakErr,
+          u32ValidSliceErr, u32OobFullErr, u32OobHeadErr, u32FixErr, u32BreakErr,
+        }
+      );
+
+      // ---- Test 10d: Table-driven GL parity matrix (attributes, active UBOs, last vertex, primitive restart, trailing bytes; u16 + u32, debug off) ----
+      const matLogStart = logs.length;
+      const tblBufOk =
+        H.gpu3dBufferCreate(301, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0, 1, 1, 0]).buffer)) === 1 && // 48B (4 vec3)
+        H.gpu3dBufferCreate(302, 0, new Uint8Array(60)) === 1 && // 60B (stride16 vec3 -> 4 verts, no trailing pad)
+        H.gpu3dBufferCreate(303, 0, new Uint8Array(59)) === 1 && // 59B (stride16 vec3 -> 3 verts)
+        H.gpu3dBufferCreate(304, 0, new Uint8Array(4)) === 1 &&  // 4B (0 vec3)
+        H.gpu3dBufferCreate(305, 3, new Uint8Array(16)) === 1 && // 16B UBO
+        H.gpu3dBufferCreate(306, 3, new Uint8Array(32)) === 1 && // 32B UBO
+        H.gpu3dBufferCreate(310, 1, new Uint8Array(new Uint16Array([0, 1, 2, 0, 2, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(311, 2, new Uint8Array(new Uint32Array([0, 1, 2, 0, 2, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(312, 1, new Uint8Array(new Uint16Array([0, 1, 99, 0, 2, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(313, 2, new Uint8Array(new Uint32Array([0, 1, 99, 0, 2, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(314, 1, new Uint8Array(new Uint16Array([0xffff, 0xffff, 0xffff]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(315, 2, new Uint8Array(new Uint32Array([0xffffffff, 0xffffffff, 0xffffffff]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(316, 1, new Uint8Array(new Uint16Array([0, 1, 2, 0xffff, 0, 1, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(317, 2, new Uint8Array(new Uint32Array([0, 1, 2, 0xffffffff, 0, 1, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(318, 1, new Uint8Array(new Uint16Array([0, 1, 2, 0xfffe]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(319, 2, new Uint8Array(new Uint32Array([0, 1, 2, 0xfffffffe]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(320, 1, new Uint8Array(new Uint16Array([0, 1, 2, 0xffff]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(321, 2, new Uint8Array(new Uint32Array([0, 1, 2, 0xffffffff]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(322, 1, new Uint8Array(13)) === 1 && // 6 u16 + 1 trailing byte
+        H.gpu3dBufferCreate(323, 2, new Uint8Array(25)) === 1 && // 6 u32 + 1 trailing byte
+        H.gpu3dBufferCreate(324, 1, new Uint8Array(new Uint16Array([0, 1, 2, 0xffff, 0, 1, 3]).buffer)) === 1 &&
+        H.gpu3dBufferCreate(325, 2, new Uint8Array(new Uint32Array([0, 1, 2, 0xffffffff, 0, 1, 3]).buffer)) === 1;
+      const fsT = '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = vec4(1.0); }';
+      const vsTF = '#version 300 es\\nlayout(location=0) in vec3 p;\\nvoid main() { gl_Position = vec4(p, 1.0); }';
+      const vsTU = '#version 300 es\\nlayout(location=0) in uvec3 p;\\nvoid main() { gl_Position = vec4(vec3(p), 1.0); }';
+      const vsTI = '#version 300 es\\nlayout(location=0) in ivec3 p;\\nvoid main() { gl_Position = vec4(vec3(p), 1.0); }';
+      const vsTF2 = '#version 300 es\\nlayout(location=0) in vec3 p;\\nlayout(location=1) in vec3 q;\\nvoid main() { gl_Position = vec4(p + q, 1.0); }';
+      const vsTU2 = '#version 300 es\\nlayout(location=0) in vec3 p;\\nlayout(location=1) in uvec2 q;\\nvoid main() { gl_Position = vec4(p + vec3(q, 0.0), 1.0); }';
+      const vsTI2 = '#version 300 es\\nlayout(location=0) in vec3 p;\\nlayout(location=1) in ivec2 q;\\nvoid main() { gl_Position = vec4(p + vec3(q, 0.0), 1.0); }';
+      const vsTMat = '#version 300 es\\nlayout(location=0) in mat2 m;\\nvoid main() { gl_Position = vec4(m[0], m[1]); }';
+      const vsTUbo = '#version 300 es\\nlayout(location=0) in vec3 p;\\nlayout(std140) uniform U { vec4 u; };\\nvoid main() { gl_Position = vec4(p, 1.0) + u; }';
+      const vsTUbo2 = '#version 300 es\\nlayout(location=0) in vec3 p;\\nlayout(std140) uniform U { vec4 u; };\\nlayout(std140) uniform Other { vec4 a; vec4 b; };\\nvoid main() { gl_Position = vec4(p, 1.0) + u + a + b; }';
+      const tblPipes = [
+        [301, { glslVs: vsTF, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [302, { glslVs: vsTF, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 4, off: 0 }] }] }],
+        [303, { glslVs: vsTU, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [304, { glslVs: vsTU, glslFs: fsT, streams: [{ stride: 4, stepMode: 0, attrs: [{ loc: 0, fmt: 4, off: 0 }] }] }],
+        [305, { glslVs: vsTI, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [306, { glslVs: vsTI, glslFs: fsT, streams: [{ stride: 4, stepMode: 0, attrs: [{ loc: 0, fmt: 4, off: 0 }] }] }],
+        [307, { glslVs: vsTF, glslFs: fsT, streams: [{ stride: 4, stepMode: 0, attrs: [{ loc: 0, fmt: 0, off: 0 }] }] }],
+        [308, { glslVs: vsTF2, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [309, { glslVs: vsTU2, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [310, { glslVs: vsTI2, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [311, { glslVs: vsTMat, glslFs: fsT, streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }] }],
+        [312, { glslVs: vsTMat, glslFs: fsT, streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 4, off: 8 }] }] }],
+        [313, { glslVs: vsTUbo, glslFs: fsT, uniformBlocks: [[0, 'U']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [314, { glslVs: vsTUbo, glslFs: fsT, uniformBlocks: [[1, 'U']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [315, { glslVs: vsTUbo, glslFs: fsT, uniformBlocks: [], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [316, { glslVs: vsTUbo, glslFs: fsT, uniformBlocks: [[1, 'Other']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [317, { glslVs: vsTUbo, glslFs: fsT, uniformBlocks: [[0, 'Other']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [318, { glslVs: vsTUbo2, glslFs: fsT, uniformBlocks: [[0, 'U']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [319, { glslVs: vsTF, glslFs: fsT, streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }] }],
+        [320, { glslVs: vsTF, glslFs: fsT, streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 2, off: 0 }] }] }],
+        [321, { glslVs: glslVsU, glslFs: glslFsU, uniformBlocks: [[0, 'U']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 4, off: 0 }] }, { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] }], hasDepth: true }],
+        [322, { glslVs: glslVsU, glslFs: glslFsU, uniformBlocks: [], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }, { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] }], hasDepth: true }],
+        [323, { glslVs: glslVsU, glslFs: glslFsU, uniformBlocks: [[1, 'Other']], streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }, { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] }], hasDepth: true }],
+      ];
+      let tblPipeOk = true;
+      for (const [id, desc] of tblPipes) {
+        if (H.gpu3dPipelineCreate(id, encPipeline(desc)) !== 1) tblPipeOk = false;
+      }
+      if (!await settled(H, tblPipes.map(([id]) => id))) tblPipeOk = false;
+      const tblCases = [
+        { name: 'f_on_vec3', draw: { pipe: 301, vbs: [301], count: 3 }, expect: 1 },
+        { name: 'u_on_vec3', draw: { pipe: 302, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'f_on_uvec3', draw: { pipe: 303, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'u_on_uvec3', draw: { pipe: 304, vbs: [301], count: 3 }, expect: 1 },
+        { name: 'f_on_ivec3', draw: { pipe: 305, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'u_on_ivec3', draw: { pipe: 306, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'float_on_vec3', draw: { pipe: 307, vbs: [301], count: 3 }, expect: 1 },
+        { name: 'missing_float_attr', draw: { pipe: 308, vbs: [301], count: 3 }, expect: 1 },
+        { name: 'missing_uvec2_attr', draw: { pipe: 309, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'missing_ivec2_attr', draw: { pipe: 310, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'mat2_valid', draw: { pipe: 311, vbs: [301], count: 3 }, expect: 1 },
+        { name: 'mat2_col1_uint', draw: { pipe: 312, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'extra_unused_attr_vb4', draw: { pipe: 320, vbs: [304], count: 1 }, expect: 0 },
+        { name: 'count0_bad_attr', draw: { pipe: 302, vbs: [301], count: 0 }, expect: 1 },
+        { name: 'inst0_bad_attr', draw: { pipe: 302, vbs: [301], count: 3, inst: 0 }, expect: 1 },
+        { name: 'ubo_valid_slot0', draw: { pipe: 313, vbs: [301], count: 3, uniforms: [[0, 305]] }, expect: 1 },
+        { name: 'ubo_valid_slot1', draw: { pipe: 314, vbs: [301], count: 3, uniforms: [[1, 305]] }, expect: 1 },
+        { name: 'ubo_omitted', draw: { pipe: 315, vbs: [301], count: 3 }, expect: 0 },
+        { name: 'ubo_wrong_slot1', draw: { pipe: 316, vbs: [301], count: 3, uniforms: [[1, 305]] }, expect: 0 },
+        { name: 'ubo_wrong_slot0_16B', draw: { pipe: 317, vbs: [301], count: 3, uniforms: [[0, 305]] }, expect: 1 },
+        { name: 'ubo_omit_other32_slot0_16B', draw: { pipe: 318, vbs: [301], count: 3, uniforms: [[0, 305]] }, expect: 0 },
+        { name: 'ubo_omit_other32_slot0_32B', draw: { pipe: 318, vbs: [301], count: 3, uniforms: [[0, 306]] }, expect: 1 },
+        { name: 'ubo_unlisted_draw_slot0', draw: { pipe: 315, vbs: [301], count: 3, uniforms: [[0, 305]] }, expect: 0 },
+        { name: 'count0_bad_ubo', draw: { pipe: 315, vbs: [301], count: 0 }, expect: 1 },
+        { name: 'test10b_fmt4_on_vec3', tgtFlags: TGT_DEPTH, draw: { pipe: 321, vbs: [1, 4], ib: 192, ibU32: false, count: 3, first: 3, uniforms: [[0, 190]] }, expect: 0 },
+        { name: 'test10b_omit_U', tgtFlags: TGT_DEPTH, draw: { pipe: 322, vbs: [1, 4], ib: 192, ibU32: false, count: 3, first: 3 }, expect: 0 },
+        { name: 'test10b_other_at_slot1', tgtFlags: TGT_DEPTH, draw: { pipe: 323, vbs: [1, 4], ib: 192, ibU32: false, count: 3, first: 3, uniforms: [[1, 305]] }, expect: 0 },
+      ];
+      for (const isU32 of [false, true]) {
+        const tag = isU32 ? 'u32' : 'u16';
+        const o = isU32 ? 1 : 0;
+        tblCases.push(
+          { name: tag + '_valid_full', draw: { pipe: 301, vbs: [301], ib: 310 + o, ibU32: isU32, count: 6 }, expect: 1 },
+          { name: tag + '_valid_slice', draw: { pipe: 301, vbs: [301], ib: 312 + o, ibU32: isU32, first: 3, count: 3 }, expect: 1 },
+          { name: tag + '_oob_full', draw: { pipe: 301, vbs: [301], ib: 312 + o, ibU32: isU32, count: 6 }, expect: 0 },
+          { name: tag + '_last_vert_60B', draw: { pipe: 319, vbs: [302], ib: 316 + o, ibU32: isU32, count: 7 }, expect: 1 },
+          { name: tag + '_last_vert_59B_idx3', draw: { pipe: 319, vbs: [303], ib: 316 + o, ibU32: isU32, count: 7 }, expect: 0 },
+          { name: tag + '_last_vert_59B_idx2', draw: { pipe: 319, vbs: [303], ib: 320 + o, ibU32: isU32, count: 4 }, expect: 1 },
+          { name: tag + '_all_restart_vb4', draw: { pipe: 301, vbs: [304], ib: 314 + o, ibU32: isU32, count: 3 }, expect: 1 },
+          { name: tag + '_all_restart_vb48', draw: { pipe: 301, vbs: [301], ib: 314 + o, ibU32: isU32, count: 3 }, expect: 1 },
+          { name: tag + '_restart_mixed', draw: { pipe: 301, vbs: [301], ib: 316 + o, ibU32: isU32, count: 7 }, expect: 1 },
+          { name: tag + '_restart_m1', draw: { pipe: 301, vbs: [301], ib: 318 + o, ibU32: isU32, count: 4 }, expect: 0 },
+          { name: tag + '_trailing_6', draw: { pipe: 301, vbs: [301], ib: 322 + o, ibU32: isU32, count: 6 }, expect: 1 },
+          { name: tag + '_trailing_7', draw: { pipe: 301, vbs: [301], ib: 322 + o, ibU32: isU32, count: 7 }, expect: 0 },
+        );
+      }
+      const tblFails = [];
+      for (const tc of tblCases) {
+        const flags = tc.tgtFlags || 0;
+        const got = H.gpu3dPassRun(195, W, Hpx, flags, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: flags & TGT_DEPTH ? 1.0 : null,
+          viewport: [0, 0, W, Hpx], draws: [tc.draw],
+        }));
+        const err = gl.getError();
+        if (got !== tc.expect || err !== gl.NO_ERROR) {
+          tblFails.push({ name: tc.name, got, expect: tc.expect, err });
+        }
+      }
+      // Patching a max index down to restart must also succeed via whole-buffer rescan (u16 and u32).
+      const patchToRestartOk =
+        H.gpu3dBufferUpdate(324, 2 * 2, new Uint8Array(new Uint16Array([0xffff]).buffer)) === 1 &&
+        H.gpu3dBufferUpdate(324, 6 * 2, new Uint8Array(new Uint16Array([0xffff]).buffer)) === 1 &&
+        H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], viewport: [0, 0, W, Hpx], draws: [{ pipe: 301, vbs: [301], ib: 324, ibU32: false, count: 7 }] })) === 1 &&
+        H.gpu3dBufferUpdate(325, 2 * 4, new Uint8Array(new Uint32Array([0xffffffff]).buffer)) === 1 &&
+        H.gpu3dBufferUpdate(325, 6 * 4, new Uint8Array(new Uint32Array([0xffffffff]).buffer)) === 1 &&
+        H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], viewport: [0, 0, W, Hpx], draws: [{ pipe: 301, vbs: [301], ib: 325, ibU32: true, count: 7 }] })) === 1 &&
+        gl.getError() === gl.NO_ERROR;
+      markExpectedLogsFrom(matLogStart);
+      record('webgl2_draw_validation_table_u16_u32',
+        tblBufOk && tblPipeOk && tblFails.length === 0 && patchToRestartOk,
+        { tblBufOk, tblPipeOk, total: tblCases.length, tblFails, patchToRestartOk }
+      );
+
+      // ---- Test 10e: GL-judged extra texture/output/unused-stream parity (cold and warm) ----
+      const extraLogStart = logs.length;
+      const more = {};
+      const moreExpect = {
+        normal: 1, unsignedSampler: 0, signedSampler: 0, shadowOnColor: 0,
+        unsignedOutput: 0, twoTypes: 0, unusedSmallfalse: 1, unusedSmalltrue: 1,
+      };
+      const trialExtra = async (key, fs, bindings = [[0, 0, 'u_tex']]) => {
+        const ok = await makePipe(H, 540, encPipeline({
+          glslVs: glslVsTex, glslFs: fs, textureBindings: bindings,
+          streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+        }));
+        const pre = gl.getError();
+        const runP = () => H.gpu3dPassRun(540, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1],
+          draws: [{ pipe: 540, vbs: [6], count: 6, inst: 1, textures: [[0, 0, 20971520 + 190, 1]] }],
+        }));
+        const cold = runP(), coldErr = gl.getError();
+        const warm = runP(), warmErr = gl.getError();
+        more[key] = [ok, pre, cold, coldErr, warm, warmErr];
+      };
+      await trialExtra('normal', glslFsTex);
+      await trialExtra('unsignedSampler', glslFsTex.replace('sampler2D', 'highp usampler2D').replace('texture(u_tex, v_uv)', 'vec4(texture(u_tex, v_uv))'));
+      await trialExtra('signedSampler', glslFsTex.replace('sampler2D', 'highp isampler2D').replace('texture(u_tex, v_uv)', 'vec4(texture(u_tex, v_uv))'));
+      await trialExtra('shadowOnColor', glslFsTex.replace('sampler2D', 'highp sampler2DShadow').replace('texture(u_tex, v_uv)', 'vec4(texture(u_tex, vec3(v_uv,0.5)))'));
+      await trialExtra('unsignedOutput', glslFsTex.replace('out vec4 o', 'out highp uvec4 o').replace('texture(u_tex, v_uv)', 'uvec4(texture(u_tex, v_uv))'));
+      await trialExtra('twoTypes', glslFsTex.replace('in vec2 v_uv;', 'uniform highp samplerCube second; in vec2 v_uv;').replace('texture(u_tex, v_uv)', 'texture(u_tex,v_uv)+texture(second, vec3(v_uv,1.0))'));
+      for (const inst of [false, true]) {
+        const streams = [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }, { stride: 16, stepMode: inst ? 1 : 0, attrs: [{ loc: 1, fmt: 3, off: 0 }] }];
+        const ok = await makePipe(H, 541, encPipeline({ glslVs: vsTF, glslFs: fsT, streams }));
+        const pre = gl.getError();
+        const runP = () => H.gpu3dPassRun(541, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 541, vbs: [301, 304], count: 3, inst: 1 }] }));
+        const cold = runP(), coldErr = gl.getError();
+        const warm = runP(), warmErr = gl.getError();
+        more['unusedSmall' + inst] = [ok, pre, cold, coldErr, warm, warmErr];
+      }
+      const moreFails = [];
+      for (const [k, exp] of Object.entries(moreExpect)) {
+        const v = more[k]; // (an output no target takes: its draw ahead leaves an error, which nothing here asks for)
+        if (!v || v[0] !== 1 || v[1] !== (k === 'unsignedOutput' ? gl.INVALID_OPERATION : 0) || v[2] !== exp || v[3] !== 0 || v[4] !== exp || v[5] !== 0) {
+          moreFails.push({ k, exp, got: v });
+        }
+      }
+      markExpectedLogsFrom(extraLogStart);
+      record('webgl2_extra_gl_parity_cold_warm', moreFails.length === 0, { more, moreFails });
+
+      // ---- Test 10f: Signature cache transitions (empty draws, same-ID replacement, UBO resize, transient error recovery) ----
+      const cacheLogStart = logs.length;
+      const cacheRows = {}, cacheSetup = [];
+      const cacheCheck = (label, fn) => { cacheRows[label] = [fn(), gl.getError()]; };
+      const cachePass = (target, draws, flags = 0) => H.gpu3dPassRun(target, W, Hpx, flags, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: (flags & TGT_DEPTH) ? 1 : null, draws,
+      }));
+      const cacheUB = (b) => ({ pipe: 190, vbs: [1, 4], ib: 192, count: 6, inst: 1, uniforms: [[0, b]] });
+      cacheCheck('depthSource', () => cachePass(560, [cacheUB(190)], TGT_DEPTH));
+      const cColor = 20971520 + 190, cDepth = LAYER_DEPTH_TEX + 560;
+      const cPipe = async (fs) => cacheSetup.push(await makePipe(H, 561, encPipeline({
+        glslVs: glslVsTex, glslFs: fs, textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      })));
+      const cSampler = (cmp, min = 0) => cacheSetup.push(H.gpu3dSamplerCreate(561, 0, 0, 0, min, cmp));
+      const cTex = (t = cColor, count = 6, inst = 1) => ({ pipe: 561, vbs: [6], count, inst, textures: [[0, 0, t, 561]] });
+      const cRun = (name, ...ds) => cacheCheck(name, () => cachePass(562, ds));
+      cSampler(0);
+      const cShadow = glslFsTex.replace('sampler2D', 'highp sampler2DShadow').replace('texture(u_tex, v_uv)', 'vec4(texture(u_tex, vec3(v_uv,0.5)))');
+      await cPipe(cShadow);
+      cRun('zero', cTex(cColor, 0)); cRun('zeroInst', cTex(cColor, 6, 0));
+      const failLogBefore = logs.length;
+      cRun('actual', cTex());
+      const failLogAfterFirst = logs.length;
+      cRun('repeatBad', cTex());
+      const failLogAfterSecond = logs.length;
+      cSampler(2);
+      cRun('shadowDepthCmp', cTex(cDepth)); cRun('warmShadow', cTex(cDepth));
+      cRun('shadowColorCmp', cTex()); cRun('recoverShadow', cTex(cDepth));
+      cRun('mixedPass', cTex(cDepth), cTex()); cRun('recoverMixed', cTex(cDepth));
+      cSampler(0); cRun('noCmp', cTex(cDepth));
+      cSampler(2); cRun('restoredCmp', cTex(cDepth));
+      await cPipe(glslFsTex);
+      cRun('replaceProgram', cTex(cDepth)); cSampler(0); cRun('nonCmp', cTex(cDepth));
+      cRun('normalColor', cTex()); cSampler(2); cRun('colorCmp', cTex());
+      cSampler(0); cRun('recoverColor', cTex());
+      for (const [i, size] of [4, 16, 16, 4, 16].entries()) {
+        cacheSetup.push(H.gpu3dBufferCreate(566, 3, new Uint8Array(size)));
+        cacheCheck('ubo' + i, () => cachePass(564, [cacheUB(566)], TGT_DEPTH));
+      }
+      await cPipe(glslFsTex);
+      const origDrawAI = gl.drawArraysInstanced;
+      let injected = 0;
+      try {
+        gl.drawArraysInstanced = function (m, f, c, i) { injected++; return origDrawAI.call(this, m, f, -1, i); };
+        cRun('transient', cTex());
+      } finally {
+        gl.drawArraysInstanced = origDrawAI;
+      }
+      cRun('retry', cTex()); cRun('retryWarm', cTex());
+      // GL implementations differ on whether sampler2D + RGBA8 + COMPARE_REF_TO_TEXTURE raises GL_INVALID_OPERATION.
+      const colorCmpExpectOk = (() => {
+        const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
+        const prevFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+        const prevAct = gl.getParameter(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE0);
+        const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        const prevSamp = gl.getParameter(gl.SAMPLER_BINDING);
+        const vs = gl.createShader(gl.VERTEX_SHADER);
+        const fs = gl.createShader(gl.FRAGMENT_SHADER);
+        const prog = gl.createProgram();
+        const tex = gl.createTexture();
+        const samp = gl.createSampler();
+        const fbTex = gl.createTexture();
+        const fb = gl.createFramebuffer();
+        let err = 0;
+        try {
+          gl.shaderSource(vs, '#version 300 es\\nvoid main(){gl_Position=vec4(0,0,0,1);gl_PointSize=1.0;}');
+          gl.compileShader(vs);
+          gl.shaderSource(fs, '#version 300 es\\nprecision highp float;uniform sampler2D s;out vec4 o;void main(){o=texture(s,vec2(0.5));}');
+          gl.compileShader(fs);
+          gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+          gl.useProgram(prog);
+          gl.bindTexture(gl.TEXTURE_2D, fbTex);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 2, 2);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+          gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fbTex, 0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 2, 2);
+          gl.samplerParameteri(samp, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.samplerParameteri(samp, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.samplerParameteri(samp, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+          gl.samplerParameteri(samp, gl.TEXTURE_COMPARE_FUNC, gl.LESS);
+          gl.bindSampler(0, samp);
+          while (gl.getError() !== gl.NO_ERROR) {}
+          gl.drawArrays(gl.POINTS, 0, 1);
+          err = gl.getError();
+          while (gl.getError() !== gl.NO_ERROR) {}
+        } finally {
+          gl.bindSampler(0, prevSamp);
+          gl.bindTexture(gl.TEXTURE_2D, prevTex);
+          gl.activeTexture(prevAct);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevFb);
+          gl.useProgram(prevProg);
+          gl.deleteFramebuffer(fb); gl.deleteTexture(fbTex); gl.deleteSampler(samp);
+          gl.deleteTexture(tex); gl.deleteProgram(prog); gl.deleteShader(vs); gl.deleteShader(fs);
+        }
+        return err === gl.NO_ERROR ? 1 : 0;
+      })();
+      const cacheExpect = {
+        depthSource: [1, 0], zero: [1, 0], zeroInst: [1, 0], actual: [0, 0], repeatBad: [0, 0],
+        shadowDepthCmp: [1, 0], warmShadow: [1, 0], shadowColorCmp: [0, 0], recoverShadow: [1, 0],
+        mixedPass: [0, 0], recoverMixed: [1, 0], noCmp: [0, 0], restoredCmp: [1, 0],
+        replaceProgram: [0, 0], nonCmp: [1, 0], normalColor: [1, 0], colorCmp: [colorCmpExpectOk, 0], recoverColor: [1, 0],
+        ubo0: [0, 0], ubo1: [1, 0], ubo2: [1, 0], ubo3: [0, 0], ubo4: [1, 0],
+        transient: [0, 0], retry: [1, 0], retryWarm: [1, 0],
+      };
+      const cacheFails = [];
+      for (const [k, exp] of Object.entries(cacheExpect)) {
+        const got = cacheRows[k];
+        if (!got || got[0] !== exp[0] || got[1] !== exp[1]) cacheFails.push({ k, exp, got });
+      }
+      const loggedOnce = (failLogAfterFirst - failLogBefore) === 1 && (failLogAfterSecond - failLogAfterFirst) === 0;
+      markExpectedLogsFrom(cacheLogStart);
+      record('webgl2_sig_cache_transitions',
+        cacheSetup.every((x) => x === 1) && injected === 1 && loggedOnce && cacheFails.length === 0,
+        { cacheFails, injected, loggedOnce, firstLogDelta: failLogAfterFirst - failLogBefore, secondLogDelta: failLogAfterSecond - failLogAfterFirst }
+      );
+
+      // ---- Test 10g: Exact cold-hit vs warm-hit sync counts, feedback loop guard, and signature retention (65 and 4097 draws) ----
+      const countGl = (fn) => {
+        const c = { getError: 0, getParameter: 0, getIndexedParameter: 0, isEnabled: 0, checkFramebufferStatus: 0, finish: 0, readPixels: 0 };
+        const oe = gl.getError, op = gl.getParameter, oi = gl.getIndexedParameter, oen = gl.isEnabled, ocf = gl.checkFramebufferStatus, ofn = gl.finish, orp = gl.readPixels;
+        gl.getError = function () { c.getError++; return oe.apply(this, arguments); };
+        gl.getParameter = function () { c.getParameter++; return op.apply(this, arguments); };
+        gl.getIndexedParameter = function () { c.getIndexedParameter++; return oi.apply(this, arguments); };
+        gl.isEnabled = function () { c.isEnabled++; return oen.apply(this, arguments); };
+        gl.checkFramebufferStatus = function () { c.checkFramebufferStatus++; return ocf.apply(this, arguments); };
+        gl.finish = function () { c.finish++; return ofn.apply(this, arguments); };
+        gl.readPixels = function () { c.readPixels++; return orp.apply(this, arguments); };
+        let res;
+        try { res = fn(); } finally {
+          gl.getError = oe; gl.getParameter = op; gl.getIndexedParameter = oi; gl.isEnabled = oen; gl.checkFramebufferStatus = ocf; gl.finish = ofn; gl.readPixels = orp;
+        }
+        return { res, c };
+      };
+      const isExactSync = (c, errN) =>
+        c.getError === errN && c.getParameter === 0 && c.getIndexedParameter === 0 && c.isEnabled === 0 &&
+        c.checkFramebufferStatus === 0 && c.finish === 0 && c.readPixels === 0;
+      const p570Ok = await makePipe(H, 570, encPipeline({
+        glslVs: vsTF, glslFs: fsT,
+        streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+      })) === 1;
+      const coldDraw = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 570, vbs: [301], ib: 310, ibU32: false, count: 6 }] })));
+      const warmDraw = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 570, vbs: [301], ib: 310, ibU32: false, count: 6 }] })));
+      const coldU32 = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 570, vbs: [301], ib: 311, ibU32: true, count: 6 }] })));
+      const warmU32 = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 570, vbs: [301], ib: 311, ibU32: true, count: 6 }] })));
+      // Feedback loop checks (self color and self depth).
+      const fbLogStart = logs.length;
+      const fbColorRej = H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 561, vbs: [6], count: 6, textures: [[0, 0, LAYER_TEX + 195, 561]] }] })) === 0;
+      const fbDepthRej = H.gpu3dPassRun(560, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1, draws: [{ pipe: 561, vbs: [6], count: 6, textures: [[0, 0, LAYER_DEPTH_TEX + 560, 561]] }] })) === 0;
+      const fbErr = gl.getError();
+      markExpectedLogsFrom(fbLogStart);
+      // Verify successful signatures remain cached for the pipeline's lifetime across 64/65/64 and 4096/4097/4096 replays.
+      const fs6 = '#version 300 es\\nprecision highp float;\\nuniform sampler2D t0,t1,t2,t3,t4,t5;\\nin vec2 v_uv;\\nout vec4 o;\\nvoid main(){o=(texture(t0,v_uv)+texture(t1,v_uv)+texture(t2,v_uv)+texture(t3,v_uv)+texture(t4,v_uv)+texture(t5,v_uv))/6.0;}';
+      const capTexOk =
+        H.gpu3dTextureCreate(570, 2, 2, 0, false, texRed) === 1 &&
+        H.gpu3dTextureCreate(571, 2, 2, 1, false, texRed) === 1 &&
+        H.gpu3dSamplerCreate(570, 0, 0, 0, 0, 0) === 1 &&
+        await makePipe(H, 575, encPipeline({
+          glslVs: glslVsTex, glslFs: fs6,
+          textureBindings: [[0, 0, 't0'], [1, 0, 't1'], [2, 0, 't2'], [3, 0, 't3'], [4, 0, 't4'], [5, 0, 't5']],
+          streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+        })) === 1;
+      let capAllOk = true;
+      for (let mask = 0; mask < 64; mask++) {
+        const textures = [];
+        for (let b = 0; b < 6; b++) textures.push([b, 0, 20971520 + ((mask & (1 << b)) ? 571 : 570), 570]);
+        if (H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 575, vbs: [6], count: 6, textures }] })) !== 1) capAllOk = false;
+      }
+      const tex64 = [];
+      for (let b = 0; b < 6; b++) tex64.push([b, 0, 20971520 + 570, 570]);
+      const cap65Cold = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 575, vbs: [6], ib: 310, ibU32: false, count: 6, textures: tex64 }] })));
+      const cap65Warm = countGl(() => H.gpu3dPassRun(195, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 575, vbs: [6], ib: 310, ibU32: false, count: 6, textures: tex64 }] })));
+      // Replay the whole 64/65/64 working set in one pass so a low eviction cap cannot hide behind repeating entry 65 alone.
+      const replayDraws = [];
+      for (let mask = 0; mask < 64; mask++) {
+        const textures = [];
+        for (let b = 0; b < 6; b++) textures.push([b, 0, 20971520 + ((mask & (1 << b)) ? 571 : 570), 570]);
+        replayDraws.push({ pipe: 575, vbs: [6], count: 6, textures });
+      }
+      replayDraws.push({ pipe: 575, vbs: [6], ib: 310, ibU32: false, count: 6, textures: tex64 });
+      const replayRuns = [];
+      let replayOk = true;
+      for (const n of [64, 65, 64]) {
+        const frame = encPass({ clearColor: [0, 0, 0, 1], draws: replayDraws.slice(0, n) });
+        const submit = () => H.gpu3dPassRun(195, W, Hpx, 0, frame);
+        submit(); submit();
+        const timings = [];
+        for (let i = 0; i < 7; i++) {
+          const t0 = performance.now();
+          const r = countGl(submit);
+          const ms = +(performance.now() - t0).toFixed(2);
+          const err = gl.getError();
+          if (r.res !== 1 || !isExactSync(r.c, 0) || err !== 0) replayOk = false;
+          timings.push([r.res, r.c.getError, ms, err]);
+        }
+        replayRuns.push({ n, maxErr: Math.max(...timings.map((t) => t[1])), medianMs: timings.map((t) => t[2]).sort((a, b) => a - b)[3], timings });
+      }
+      // Also replay 4097 distinct format combinations (same pipeline, 6 slots, 4 textures, 1 sampler)
+      // on a 1x1 target so the full signature space stays cached with zero per-frame GL queries.
+      const s4097SetupOk =
+        H.gpu3dTextureCreate(572, 2, 2, 2, false, new Uint8Array(16)) === 1 &&
+        H.gpu3dTextureCreate(573, 2, 2, 3, false, new Uint8Array(32)) === 1;
+      const draws4097 = [];
+      for (let mask = 0; mask < 4096; mask++) {
+        const textures = [];
+        for (let b = 0; b < 6; b++) textures.push([b, 0, 20971520 + 570 + ((mask >>> (2 * b)) & 3), 570]);
+        draws4097.push({ pipe: 575, vbs: [6], count: 6, textures });
+      }
+      draws4097.push({ pipe: 575, vbs: [6], ib: 310, ibU32: false, count: 6, textures: tex64 });
+      const frame4097 = encPass({ clearColor: [0, 0, 0, 1], viewport: [0, 0, 1, 1], draws: draws4097 });
+      const frame4096 = encPass({ clearColor: [0, 0, 0, 1], viewport: [0, 0, 1, 1], draws: draws4097.slice(0, 4096) });
+      const submit4097 = () => H.gpu3dPassRun(576, 1, 1, 0, frame4097);
+      const submit4096 = () => H.gpu3dPassRun(576, 1, 1, 0, frame4096);
+      const warm4097Ok = submit4097() === 1;
+      const runs4097 = [];
+      let replay4097Ok = warm4097Ok;
+      for (const [n, submit, reps] of [[4097, submit4097, 2], [4096, submit4096, 1]]) {
+        const timings = [];
+        for (let i = 0; i < reps; i++) {
+          const t0 = performance.now();
+          const r = countGl(submit);
+          const ms = +(performance.now() - t0).toFixed(2);
+          const err = gl.getError();
+          if (r.res !== 1 || !isExactSync(r.c, 0) || err !== 0) replay4097Ok = false;
+          timings.push([r.res, r.c.getError, ms, err]);
+        }
+        runs4097.push({ n, maxErr: Math.max(...timings.map((t) => t[1])), timings });
+      }
+      record('webgl2_sig_cold_warm_and_cap_counts',
+        p570Ok && coldDraw.res === 1 && warmDraw.res === 1 && coldU32.res === 1 && warmU32.res === 1 &&
+        isExactSync(coldDraw.c, 2) && isExactSync(warmDraw.c, 0) &&
+        isExactSync(coldU32.c, 2) && isExactSync(warmU32.c, 0) &&
+        fbColorRej && fbDepthRej && fbErr === 0 &&
+        capTexOk && capAllOk && cap65Cold.res === 1 && cap65Warm.res === 1 &&
+        isExactSync(cap65Cold.c, 2) && isExactSync(cap65Warm.c, 0) &&
+        replayOk && s4097SetupOk && replay4097Ok,
+        {
+          p570Ok, coldDraw, warmDraw, coldU32, warmU32,
+          fbColorRej, fbDepthRej, fbErr,
+          capTexOk, capAllOk, cap65Cold, cap65Warm,
+          replayOk, replayRuns, s4097SetupOk, replay4097Ok, runs4097,
+        }
       );
     }
 
@@ -2279,11 +3057,11 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       record('reject_bad_buffer_usage', badUsage === 0, { badUsage });
 
       // 2) Wrapper rejects shaders missing #version 300 es; accepts inline comment on #version line, block comment on next line, and no trailing newline.
-      const noVerRejected = H.gpu3dPipelineCreate(120, encPipeline({
+      const noVerRejected = await makePipe(H, 120, encPipeline({
         glslVs: 'layout(location=0) in vec3 a_pos;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); }',
         glslFs: glslFsFlat,
       }));
-      const commentVsOk = H.gpu3dPipelineCreate(121, encPipeline({
+      const commentVsOk = await makePipe(H, 121, encPipeline({
         glslVs: '#version 300 es /* hdr */\\n/* multi\\nline */ layout(location=0) in vec3 a_pos;\\nlayout(location=1) in vec4 a_col;\\nout vec4 v_col;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col; }',
         glslFs: glslFsFlat,
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
@@ -2399,11 +3177,11 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
         streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
         colorFormat: 3,
       });
-      const tlPipesOk = H.gpu3dPipelinesCreate(
+      const tlPipesOk = await makePipes(H, 
         new Int32Array([122, 123, 124, 125, 126]),
         encBatch([pFragCoord, pPoint, pCullCcw, pCullCw, pNoDepthFlat])
       );
-      const tlF16PipeOk = hasF16 ? H.gpu3dPipelineCreate(127, pF16TopDown) : 1;
+      const tlF16PipeOk = hasF16 ? await makePipe(H, 127, pF16TopDown) : 1;
 
       const tlBaseOk = H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
@@ -2617,9 +3395,8 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       const postScEn = gl.isEnabled(gl.SCISSOR_TEST);
       const postScBox = gl.getParameter(gl.SCISSOR_BOX);
       const dirtyStateRestored =
-        postCm[0] === true && postCm[1] === false && postCm[2] === true && postCm[3] === false &&
-        postScEn === true &&
-        postScBox[0] === 0 && postScBox[1] === 0 && postScBox[2] === 4 && postScBox[3] === 4;
+        postCm[0] === true && postCm[1] === true && postCm[2] === true && postCm[3] === true &&
+        postScEn === false;
       gl.colorMask(prevCm[0], prevCm[1], prevCm[2], prevCm[3]);
       if (prevScEn) gl.enable(gl.SCISSOR_TEST);
       else gl.disable(gl.SCISSOR_TEST);
@@ -2728,6 +3505,164 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
           p143T: pxAt(p143, W, 32, 12), p143B: pxAt(p143, W, 32, 52),
         }
       );
+
+      // 5e) Alternating shaderRun + 3D sample on the same layer reuses L.flip (zero alloc / checkFb / delete during steady flips).
+      const shAltA = H.shaderCreate(123, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }', '');
+      const shAltB = H.shaderCreate(124, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 1.0, 0.0, 1.0); }', '');
+      const altFlipOnce = (useB, mipFlags) => {
+        const sOk = H.shaderRun(useB ? 124 : 123, 144, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, mipFlags);
+        const pOk = H.gpu3dPassRun(145, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1],
+          draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 144, 1]] }],
+        }));
+        return sOk === 1 && pOk === 1;
+      };
+      const altWarmOk = shAltA === 1 && shAltB === 1 && altFlipOnce(false, 0) && altFlipOnce(true, 0);
+      const oCreateTex = gl.createTexture, oTexStore = gl.texStorage2D, oCreateFb = gl.createFramebuffer;
+      const oDelTex = gl.deleteTexture, oDelFb = gl.deleteFramebuffer, oCheckFb = gl.checkFramebufferStatus;
+      const altCounts = { createTex: 0, texStore: 0, createFb: 0, delTex: 0, delFb: 0, checkFb: 0, getError: 0, getParameter: 0, getIndexedParameter: 0, isEnabled: 0, finish: 0, readPixels: 0 };
+      const oGetErrA = gl.getError, oGetParamA = gl.getParameter, oGetIdxA = gl.getIndexedParameter;
+      const oIsEnA = gl.isEnabled, oFinA = gl.finish, oReadA = gl.readPixels;
+      let altTrack = false;
+      gl.createTexture = function () { if (altTrack) altCounts.createTex++; return oCreateTex.apply(this, arguments); };
+      gl.texStorage2D = function () { if (altTrack) altCounts.texStore++; return oTexStore.apply(this, arguments); };
+      gl.createFramebuffer = function () { if (altTrack) altCounts.createFb++; return oCreateFb.apply(this, arguments); };
+      gl.deleteTexture = function () { if (altTrack) altCounts.delTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { if (altTrack) altCounts.delFb++; return oDelFb.apply(this, arguments); };
+      gl.checkFramebufferStatus = function () { if (altTrack) altCounts.checkFb++; return oCheckFb.apply(this, arguments); };
+      gl.getError = function () { if (altTrack) altCounts.getError++; return oGetErrA.apply(this, arguments); };
+      gl.getParameter = function () { if (altTrack) altCounts.getParameter++; return oGetParamA.apply(this, arguments); };
+      gl.getIndexedParameter = function () { if (altTrack) altCounts.getIndexedParameter++; return oGetIdxA.apply(this, arguments); };
+      gl.isEnabled = function () { if (altTrack) altCounts.isEnabled++; return oIsEnA.apply(this, arguments); };
+      gl.finish = function () { if (altTrack) altCounts.finish++; return oFinA.apply(this, arguments); };
+      gl.readPixels = function () { if (altTrack) altCounts.readPixels++; return oReadA.apply(this, arguments); };
+      let altOk = true;
+      try {
+        altTrack = true;
+        for (let i = 0; i < 5; i++) {
+          if (!altFlipOnce((i & 1) === 0, 0)) { altOk = false; break; }
+        }
+      } finally {
+        altTrack = false;
+        gl.createTexture = oCreateTex; gl.texStorage2D = oTexStore; gl.createFramebuffer = oCreateFb;
+        gl.deleteTexture = oDelTex; gl.deleteFramebuffer = oDelFb; gl.checkFramebufferStatus = oCheckFb;
+        gl.getError = oGetErrA; gl.getParameter = oGetParamA; gl.getIndexedParameter = oGetIdxA;
+        gl.isEnabled = oIsEnA; gl.finish = oFinA; gl.readPixels = oReadA;
+      }
+      // Last frame i=4 -> useB=true (green top, yellow bottom).
+      const altRead144 = new Uint8Array(W * Hpx * 4);
+      const altRead145 = new Uint8Array(W * Hpx * 4);
+      const altR144 = H.layerReadRgba(144, altRead144) === W * Hpx * 4;
+      const altR145 = H.layerReadRgba(145, altRead145) === W * Hpx * 4;
+      const altPres = await presentBatch([144, 145]);
+      // Repeat with mipmapped shaderRun(flags=2) alternating with 3D sample.
+      const altMipWarmOk = altFlipOnce(false, 2) && altFlipOnce(true, 2);
+      const altMipCounts = { createTex: 0, texStore: 0, createFb: 0, checkFb: 0 };
+      gl.createTexture = function () { if (altTrack) altMipCounts.createTex++; return oCreateTex.apply(this, arguments); };
+      gl.texStorage2D = function () { if (altTrack) altMipCounts.texStore++; return oTexStore.apply(this, arguments); };
+      gl.createFramebuffer = function () { if (altTrack) altMipCounts.createFb++; return oCreateFb.apply(this, arguments); };
+      gl.checkFramebufferStatus = function () { if (altTrack) altMipCounts.checkFb++; return oCheckFb.apply(this, arguments); };
+      let altMipOk = true;
+      try {
+        altTrack = true;
+        for (let i = 0; i < 4; i++) {
+          if (!altFlipOnce((i & 1) === 1, 2)) { altMipOk = false; break; }
+        }
+      } finally {
+        altTrack = false;
+        gl.createTexture = oCreateTex; gl.texStorage2D = oTexStore; gl.createFramebuffer = oCreateFb;
+        gl.checkFramebufferStatus = oCheckFb;
+      }
+      const altMipRead = new Uint8Array(W * Hpx * 4);
+      const altMipReadOk = H.layerReadRgba(145, altMipRead) === W * Hpx * 4;
+      // Destroying layer 144 while active must delete BOTH primary and spare flip texture/framebuffer.
+      let destroyDelTex = 0, destroyDelFb = 0;
+      gl.deleteTexture = function () { destroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { destroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(144);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      // Flush any earlier idle flip targets from Tests 5a-5d before measuring layer 146's exact 60-frame reclaim.
+      const idleEmpty = new Float64Array(0);
+      for (let f = 0; f < 60; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      // Single flip then idle: spare L.flip must be reclaimed at frame 60 without extra allocations.
+      const idleStartOk = H.shaderRun(123, 146, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0) === 1 &&
+        H.gpu3dPassRun(147, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1],
+          draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 146, 1]] }],
+        })) === 1;
+      let idleDelTexBefore = 0, idleDelFbBefore = 0;
+      gl.deleteTexture = function () { idleDelTexBefore++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDelFbBefore++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 59; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let idleDelTexAt60 = 0, idleDelFbAt60 = 0;
+      gl.deleteTexture = function () { idleDelTexAt60++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDelFbAt60++; return oDelFb.apply(this, arguments); };
+      H.present(idleEmpty, 0, 0, 0, 0);
+      let idleDestroyDelTex = 0, idleDestroyDelFb = 0;
+      gl.deleteTexture = function () { idleDestroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDestroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(146);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      // Live-context gpu3dReset followed by a 2D flip and lazy init via gpu3dCaps must keep the new spare tracked.
+      const resetClearOk = H.gpu3dPassRun(148, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [] })) === 1;
+      H.gpu3dReset();
+      const resetFlipOk = H.shaderRun(123, 148, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0) === 1;
+      const resetCapsOk = H.gpu3dCaps() !== 0;
+      let resetIdleDelTexBefore = 0, resetIdleDelFbBefore = 0;
+      gl.deleteTexture = function () { resetIdleDelTexBefore++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbBefore++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 59; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let resetIdleDelTexAt60 = 0, resetIdleDelFbAt60 = 0;
+      gl.deleteTexture = function () { resetIdleDelTexAt60++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbAt60++; return oDelFb.apply(this, arguments); };
+      H.present(idleEmpty, 0, 0, 0, 0);
+      let resetIdleDelTexAfter = 0, resetIdleDelFbAfter = 0;
+      gl.deleteTexture = function () { resetIdleDelTexAfter++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbAfter++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 60; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let resetDestroyDelTex = 0, resetDestroyDelFb = 0;
+      gl.deleteTexture = function () { resetDestroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetDestroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(148);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      H.shaderDestroy(123);
+      H.shaderDestroy(124);
+      const altZeroAlloc =
+        altCounts.createTex === 0 && altCounts.texStore === 0 && altCounts.createFb === 0 &&
+        altCounts.delTex === 0 && altCounts.delFb === 0 && altCounts.checkFb === 0 &&
+        altMipCounts.createTex === 0 && altMipCounts.texStore === 0 && altMipCounts.createFb === 0 &&
+        altMipCounts.checkFb === 0;
+      const altZeroSync =
+        altCounts.getError === 0 && altCounts.getParameter === 0 && altCounts.getIndexedParameter === 0 &&
+        altCounts.isEnabled === 0 && altCounts.finish === 0 && altCounts.readPixels === 0;
+      record('webgl2_orient_layer_reuses_flip_target',
+        altWarmOk && altOk && altMipWarmOk && altMipOk && altZeroAlloc && altZeroSync &&
+        altR144 && altR145 && altMipReadOk &&
+        destroyDelTex === 2 && destroyDelFb === 2 &&
+        idleStartOk && idleDelTexBefore === 0 && idleDelFbBefore === 0 &&
+        idleDelTexAt60 === 1 && idleDelFbAt60 === 1 &&
+        idleDestroyDelTex === 1 && idleDestroyDelFb === 1 &&
+        resetClearOk && resetFlipOk && resetCapsOk &&
+        resetIdleDelTexBefore === 0 && resetIdleDelFbBefore === 0 &&
+        resetIdleDelTexAt60 === 1 && resetIdleDelFbAt60 === 1 &&
+        resetIdleDelTexAfter === 0 && resetIdleDelFbAfter === 0 &&
+        resetDestroyDelTex === 1 && resetDestroyDelFb === 1 &&
+        near(pxAt(altRead144, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(altRead144, W, 32, 52), [255, 255, 0, 255]) &&
+        near(pxAt(altRead145, W, 32, 13), [0, 255, 0, 255]) && near(pxAt(altRead145, W, 32, 51), [255, 255, 0, 255]) &&
+        near(pxAt(altPres.get(144), W, 32, 12), [0, 255, 0, 255]) && near(pxAt(altPres.get(145), W, 32, 51), [255, 255, 0, 255]) &&
+        near(pxAt(altMipRead, W, 32, 13), [0, 255, 0, 255]) && near(pxAt(altMipRead, W, 32, 51), [255, 255, 0, 255]),
+        { altWarmOk, altOk, altMipWarmOk, altMipOk, altZeroSync, altCounts, altMipCounts, destroyDelTex, destroyDelFb,
+          idleStartOk, idleDelTexBefore, idleDelFbBefore, idleDelTexAt60, idleDelFbAt60, idleDestroyDelTex, idleDestroyDelFb,
+          resetClearOk, resetFlipOk, resetCapsOk, resetIdleDelTexBefore, resetIdleDelFbBefore,
+          resetIdleDelTexAt60, resetIdleDelFbAt60, resetIdleDelTexAfter, resetIdleDelFbAfter,
+          resetDestroyDelTex, resetDestroyDelFb,
+          r144T: pxAt(altRead144, W, 32, 12), r144B: pxAt(altRead144, W, 32, 52),
+          r145T: pxAt(altRead145, W, 32, 13), r145B: pxAt(altRead145, W, 32, 51),
+          mipT: pxAt(altMipRead, W, 32, 13), mipB: pxAt(altMipRead, W, 32, 51) }
+      );
     } else {
       const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
@@ -2778,12 +3713,117 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       }
     }
 
+    // What WebGPU finds wrong after the call has answered reaches the app: a resource's failure (OUTSIDE_GPU3D_FAILED, the
+    // pairs taken), a pass's (OUTSIDE_LAYER_LOST). The device's own errors, of a usage of 0 and of a uniform over its limit.
+    if (isWgpu) {
+      const dev = w.__lastDevice;
+      const lateLogStart = logs.length;
+      const told = [];
+      H.setOutside((kind, id) => { if (kind === 27 || kind === 30) told.push([kind, id]); });
+      const take = (max = 4) => {
+        const out = new w.Int32Array(max * 2);
+        return Array.from(out.subarray(0, H.gpu3dTakeFailures(out, max) * 2));
+      };
+      const spoiled = (name, fn) => {
+        const orig = dev[name].bind(dev);
+        dev[name] = (d) => orig({ ...d, usage: 0 });
+        try { return fn(); } finally { dev[name] = orig; }
+      };
+      const bytes = new Uint8Array(new Float32Array(16));
+      const badBuffer = (id) => spoiled('createBuffer', () => H.gpu3dBufferCreate(id, 0, bytes));
+      const said = async (n) => { await waitUntil(() => told.length >= n, 10000, 10); return told.splice(0); };
+      // Not told: made well, let go of, made again as the same id, of before a reset. (The device answers in order: by the
+      // time the bad one after them is told, they have been.)
+      const quiet = [H.gpu3dBufferCreate(901, 0, bytes), badBuffer(902), badBuffer(903)];
+      H.gpu3dBufferDestroy(902);
+      quiet.push(H.gpu3dBufferCreate(903, 0, bytes), badBuffer(904), badBuffer(905));
+      const madeTold = await said(2);
+      const some = take(1), rest = take(), none = take();
+      const live = [901, 903, 904, 905].map((id) => H.gpu3dBufferUpdate(id, 0, bytes));
+      const badTex = spoiled('createTexture', () => H.gpu3dTextureCreate(906, 2, 2, 0, false, new Uint8Array(16)));
+      const texTold = await said(1);
+      const texTaken = take();
+      const badTex2 = spoiled('createTexture', () => H.gpu3dTextureCreate(907, 2, 2, 0, false, new Uint8Array(16)));
+      await said(1);
+      H.gpu3dTextureDestroy(907);  // (told, and let go of before it was taken)
+      const texGone = take();
+      record('wgpu_late_resource_failures_told',
+        quiet.every((r) => r === 1) && JSON.stringify(madeTold) === '[[30,0],[30,0]]' &&
+        some.join() === '0,904' && rest.join() === '0,905' && none.length === 0 && live.join() === '1,1,0,0' &&
+        badTex === 1 && badTex2 === 1 && JSON.stringify(texTold) === '[[30,0]]' && texTaken.join() === '3,906' &&
+        texGone.length === 0,
+        { quiet, madeTold, some, rest, none, live, badTex, badTex2, texTold, texTaken, texGone });
+
+      const over = dev.limits.maxUniformBufferBindingSize + 16;
+      const overOk = H.gpu3dBufferCreate(910, 3, new Uint8Array(over));
+      const drawWith = (lid, ub) => H.gpu3dPassRun(lid, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, ub]] }],
+      }));
+      const passes = [drawWith(160, 5), drawWith(161, 910)];
+      H.layerDestroy(161);
+      passes.push(drawWith(162, 910));
+      const passTold = await said(1);
+      const depthGone = H.gpu3dPassRun(163, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 162, 1]] }],
+      }));
+      passes.push(drawWith(162, 5));
+      await dev.queue.onSubmittedWorkDone();
+      await new Promise((r) => setTimeout(r, 30));
+      record('wgpu_late_pass_failure_told',
+        overOk === 1 && passes.every((r) => r === 1) && JSON.stringify(passTold) === '[[27,162]]' && depthGone === 0 &&
+        told.length === 0 && take().length === 0,
+        { overOk, passes, passTold, depthGone, told });
+      badBuffer(911);
+      H.gpu3dReset();
+      await dev.queue.onSubmittedWorkDone();
+      await new Promise((r) => setTimeout(r, 30));
+      record('wgpu_failure_of_before_a_reset_not_told', told.length === 0 && take().length === 0, { told });
+      H.setOutside(null);
+      markExpectedLogsFrom(lateLogStart);
+    }
+
     H.gpu3dReset();
     const afterReset = H.gpu3dPassRun(9, W, Hpx, 0, encPass({
       clearColor: [0, 0, 0, 1],
       draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 3, 1]] }],
     }));
-    record('reset_invalidates_handles', afterReset === 0, { afterReset });
+    let resetRevalidateOk = true;
+    let resetRevalidateDetail = null;
+    if (!isWgpu) {
+      const gl = w.document.getElementById('c').getContext('webgl2');
+      const rOk =
+        H.gpu3dBufferCreate(580, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0]).buffer)) === 1 &&
+        await makePipe(H, 580, encPipeline({
+          glslVs: '#version 300 es\\nlayout(location=0) in vec3 p;\\nvoid main() { gl_Position = vec4(p, 1.0); }',
+          glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = vec4(1.0); }',
+          streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+        })) === 1;
+      // Prime target 580 first so coldDraw measures only the post-reset signature probe.
+      const prime = H.gpu3dPassRun(580, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [] }));
+      const countErrs = (fn) => {
+        const oe = gl.getError, op = gl.getParameter, oen = gl.isEnabled;
+        let e = 0, p = 0, en = 0;
+        gl.getError = function () { e++; return oe.apply(this, arguments); };
+        gl.getParameter = function () { p++; return op.apply(this, arguments); };
+        gl.isEnabled = function () { en++; return oen.apply(this, arguments); };
+        let res;
+        try { res = fn(); } finally { gl.getError = oe; gl.getParameter = op; gl.isEnabled = oen; }
+        return { res, e, p, en };
+      };
+      const cold = countErrs(() => H.gpu3dPassRun(580, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 580, vbs: [580], count: 3 }] })));
+      const warm = countErrs(() => H.gpu3dPassRun(580, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 580, vbs: [580], count: 3 }] })));
+      resetRevalidateOk = rOk && prime === 1 && cold.res === 1 && cold.e === 2 && cold.p === 0 && cold.en === 0 && warm.res === 1 && warm.e === 0 && warm.p === 0 && warm.en === 0;
+      resetRevalidateDetail = { rOk, prime, cold, warm };
+    }
+    record('reset_invalidates_handles', afterReset === 0 && resetRevalidateOk, { afterReset, resetRevalidateDetail });
+
+    if (isWgpu) {
+      // The host compiled 2D pipelines ahead beside all of the above, on the same device.
+      const ahead = w.__pipes.filter((j) => j.what === 'fs_rect' || j.what === 'fs_flat');
+      await Promise.race([Promise.all(ahead.map((j) => j.done)), new Promise((r) => setTimeout(r, 10000))]);
+      record('wgpu_compiles_ahead_beside_3d', ahead.length === 2 && ahead.every((j) => j.ok), { pipes: pipesSaid(w) });
+    }
 
     // Wait briefly so any async WebGPU validation scopes settle before finishing!
     if (isWgpu) { await readCanvas(H, true, CW, CH); await new Promise((r) => setTimeout(r, 30)); }
@@ -2845,7 +3885,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
   var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
 }
 @fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }\`;
-      const pipeOk = H.gpu3dPipelineCreate(1, encPipeline({
+      const pipeOk = await makePipe(H, 1, encPipeline({
         wgsl, wgslFs: 'fs_main', textureBindings: [[0, 0, 'u_tex']],
         streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
       }));
@@ -2915,7 +3955,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
       colorFormat: 3,
     });
-    const pipeOk = H.gpu3dPipelineCreate(1, pF16);
+    const pipeOk = await makePipe(H, 1, pF16);
     const runOk = H.gpu3dPassRun(1, 64, 64, TGT_F16, encPass({
       clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1 }],
     }));
@@ -2934,19 +3974,260 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     };
   }
 
+  // Pipelines compiled aside, each step held and counted: on WebGPU ('webgpu'), on WebGL2 with a driver that says when it
+  // is through ('khr'), and with one that does not ('fence').
+  async function runAsideGate(kind) {
+    const wgpu = kind === 'webgpu', khr = kind === 'khr';
+    mark('aside-' + kind + ':load');
+    const f = await loadIframe(wgpu ? '/iframe-wrap?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000' : '/iframe?INVAR_WEB_BACKEND=webgl2');
+    const w = f.contentWindow;
+    const H = w.__mbhost;
+    const logs = [];
+    const origLog = H.log;
+    H.log = (s) => { logs.push(String(s)); origLog(s); };
+    const origErr = w.console.error;
+    w.console.error = (...a) => { logs.push(a.join(' ')); };
+    const out = [];
+    const check = (name, ok, detail) => { out.push({ name: 'aside_' + kind + '_' + name, ok: !!ok, detail }); mark('aside-' + kind + ':' + name); };
+    // What is seen of it. 'held': nothing asked for ends. 'early': answers asked for before the end, each a wait for it.
+    const seen = { held: false, asked: [], early: [], draws: [], sync: [], sources: 0, batch: [], uneven: [] };
+    let frame = 0, stop = false, waiting = [];
+    // One step, one callback of the page's: which of them this is.
+    let turns = 0, turn = 0;
+    const thisTurn = () => {
+      if (!turn) {
+        turn = ++turns;
+        w.queueMicrotask(() => { turn = 0; });
+      }
+      return turn;
+    };
+    const raf = w.requestAnimationFrame.bind(w), now = w.performance.now.bind(w.performance);
+    let skew = 0;
+    w.requestAnimationFrame = (fn) => raf((t) => { if (!seen.noFrames) fn(t); });
+    w.performance.now = () => now() + skew;
+    const tick = () => {
+      frame++;
+      const st = seen.batch.map((id) => H.gpu3dPipelineStatus(id));
+      if (st.some((s) => s !== st[0])) seen.uneven.push(st.join());
+      if (!stop) raf(tick);
+    };
+    raf(tick);
+    const frames = async (n) => { const to = frame + n; await waitUntil(() => frame >= to, 5000, 2); };
+    const letGo = () => { seen.held = false; for (const go of waiting.splice(0)) go(); };
+    const busiest = (list) => Math.max(0, ...Object.values(list.reduce((m, at) => { m[at] = (m[at] || 0) + 1; return m; }, {})));
+    if (!wgpu) {
+      const getCtx = w.HTMLCanvasElement.prototype.getContext;
+      w.HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+        const gl = getCtx.call(this, type, ...args);
+        if (type !== 'webgl2' || !gl || gl.__aside) return gl;
+        gl.__aside = true;
+        const ours = new Set(), ready = new Set(), programs = new Set(); // ('ready': through, as far as the host was told)
+        const on = (name, fn) => { const orig = gl[name].bind(gl); gl[name] = (...a) => fn(orig, ...a); };
+        on('getExtension', (orig, n) => (n !== 'KHR_parallel_shader_compile' ? orig(n) : khr ? { COMPLETION_STATUS_KHR: 0x91B1 } : null));
+        on('shaderSource', (orig, sh, src) => { if (/ASIDE/.test(src)) { ours.add(sh); seen.sources++; } return orig(sh, src); });
+        on('attachShader', (orig, p, sh) => { if (ours.has(sh)) { ours.add(p); programs.add(p); } return orig(p, sh); });
+        on('linkProgram', (orig, p) => { if (ours.has(p)) seen.asked.push(thisTurn()); return orig(p); });
+        on('getProgramParameter', (orig, p, what) => {
+          if (what === 0x91B1) {
+            const done = !(ours.has(p) && seen.held);
+            if (done) ready.add(p);
+            return done;
+          }
+          if (ours.has(p) && (khr || seen.held) && !ready.has(p)) seen.early.push('program ' + what);
+          ready.add(p);
+          return orig(p, what);
+        });
+        for (const name of ['getShaderParameter', 'getShaderInfoLog', 'getProgramInfoLog', 'getUniformLocation', 'getActiveUniform', 'getUniformBlockIndex', 'useProgram']) {
+          on(name, (orig, o, ...a) => { if (seen.held && ours.has(o) && !ready.has(o)) seen.early.push(name); return orig(o, ...a); });
+        }
+        on('getSyncParameter', (orig, sync, what) => (seen.held && !khr && what === gl.SYNC_STATUS ? gl.UNSIGNALED : orig(sync, what)));
+        let used = null;
+        on('useProgram', (orig, p) => { used = p; return orig(p); });
+        on('drawArraysInstanced', (orig, ...a) => { if (seen.stepping && programs.has(used)) seen.draws.push(thisTurn()); return orig(...a); });
+        for (const name of ['getError', 'readPixels', 'finish', 'getBufferSubData', 'checkFramebufferStatus']) {
+          on(name, (orig, ...a) => { if (seen.stepping) seen.sync.push(name); return orig(...a); });
+        }
+        on('getParameter', (orig, what) => { if (seen.stepping && what === gl.CURRENT_PROGRAM) seen.sync.push('getParameter'); return orig(what); });
+        return gl;
+      };
+      H.renderInit(64, 64, 1);
+    } else {
+      await H.renderInitAsync(64, 64, 1, { warmPipelines: 'none' });
+      const dev = w.__lastDevice;
+      const made = dev && dev.createRenderPipelineAsync, now = dev && dev.createRenderPipeline;
+      const ours = (d) => /gpu3d/.test(String(d.label || '')) || /ASIDE/.test(String(d.vertex.entryPoint));
+      if (dev) {
+        dev.createRenderPipelineAsync = (d) => {
+          if (!ours(d)) return made.call(dev, d);
+          seen.asked.push(frame);
+          const p = made.call(dev, d);
+          p.catch(() => {});
+          return seen.held ? new Promise((go) => waiting.push(go)).then(() => p) : p;
+        };
+        // What is wrong with a shader is told late: it has to be what the log says all the same.
+        const late = (p) => (seen.late ? p.then(async (v) => { await frames(3); return v; }) : p);
+        const mod = dev.createShaderModule, popScope = dev.popErrorScope;
+        dev.createShaderModule = (d) => {
+          const m = mod.call(dev, d), info = m.getCompilationInfo;
+          m.getCompilationInfo = () => late(info.call(m));
+          return m;
+        };
+        dev.popErrorScope = () => late(popScope.call(dev));
+        dev.createRenderPipeline = (d) => { if (ours(d)) seen.early.push('createRenderPipeline'); return now.call(dev, d); };
+      }
+    }
+    const actual = H.backendKind();
+    check('backend', actual === (wgpu ? 'webgpu' : 'webgl2'), { actual });
+    if (actual !== (wgpu ? 'webgpu' : 'webgl2')) { stop = true; f.remove(); return out; }
+
+    let asks = 0;
+    const askFrame = H.requestFrame;
+    H.requestFrame = (...a) => { asks++; return askFrame(...a); };
+    const pipe = (rgb, bad) => encPipeline({
+      glslVs: '#version 300 es\\n// ASIDE\\nlayout(location=0) in vec3 p; void main(){gl_Position=vec4(p,1.0);}',
+      glslFs: '#version 300 es\\n// ASIDE\\nprecision highp float; out vec4 o; void main(){o=vec4(' + rgb + ',1.0)' + (bad ? ' + nothing' : '') + ';}',
+      wgsl: '@vertex fn vs_ASIDE(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\\n'
+        + '@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(' + rgb + ',1.0)' + (bad ? ' + nothing' : '') + '; }',
+      wgslVs: 'vs_ASIDE',
+      streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+    });
+    H.gpu3dBufferCreate(1, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0]).buffer));
+    const draw = (pipeId, more = {}) => {
+      const ran = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 1, 1], draws: [{ pipe: pipeId, vbs: [1], count: 6, inst: 1, ...more }] }));
+      return ran + '/' + H.gpu3dLastError();
+    };
+    const shown = async () => {
+      const inst = new Float64Array(INST);
+      setLayerImage(inst, 0, 0, 64, 64, 1);
+      if (wgpu) await presentCompiled(w, H, () => H.present(inst, 1, 0, 0, 0));
+      else H.present(inst, 1, 0, 0, 0);
+      return pxAt(await readCanvas(H, wgpu, 64, 64), 64, 32, 32);
+    };
+    const statuses = (ids) => ids.map((id) => H.gpu3dPipelineStatus(id)).join();
+
+    // Ready at once is no part of it: a green one, waited for, is what the target shows below.
+    const green = await makePipe(H, 1, pipe('0.0,1.0,0.0'));
+    const greenRan = draw(1), greenPx = await shown();
+    check('ready_draws', green === 1 && greenRan === '1/0' && near(greenPx, [0, 255, 0, 255]), { green, greenRan, greenPx });
+
+    // Held: taken at once, 'waits' in between. The target keeps what it has, and what is wrong is still said.
+    seen.held = seen.stepping = true;
+    seen.asked.length = 0;
+    seen.draws.length = 0;
+    const asksHeld = asks;
+    const took = H.gpu3dPipelinesCreate(new Int32Array([2, 3, 4]), encBatch([pipe('1.0,0.0,0.0'), pipe('1.0,1.0,0.0'), pipe('1.0,0.0,1.0')]));
+    const tookOne = H.gpu3dPipelineCreate(5, pipe('0.0,1.0,1.0'));
+    const again = H.gpu3dPipelineCreate(5, pipe('0.0,1.0,1.0'));
+    await frames(6);
+    const heldSt = statuses([1, 2, 3, 4, 5]), heldAsks = asks - asksHeld, askedHeld = seen.asked.slice();
+    const waits = draw(2), badVb = draw(2, { vbs: [77] }), noPipe = draw(9);
+    seen.stepping = false;
+    const greenRanAgain = draw(1);
+    const waits2 = draw(2), keptPx = await shown();
+    check('held_waits', took === 1 && tookOne === 1 && again === 0 && heldSt === '1,0,0,0,0' && (wgpu || heldAsks === 0) && waits === '0/0' && waits2 === '0/0' &&
+      badVb === '0/2' && noPipe === '0/2' && greenRanAgain === '1/0' && near(keptPx, [0, 255, 0, 255]),
+      { took, tookOne, again, heldSt, heldAsks, waits, waits2, badVb, noPipe, greenRanAgain, keptPx });
+
+    // Let go: ready, a frame asked for, and drawn with.
+    seen.stepping = true;
+    const asksGo = asks;
+    seen.batch = [2, 3, 4];
+    if (wgpu) {
+      waiting.shift()();
+      await frames(6);
+    }
+    letGo();
+    const ends = await settled(H, [2, 3, 4, 5]);
+    seen.batch = [];
+    const goAsks = asks - asksGo;
+    seen.stepping = false;
+    const redRan = draw(2), redPx = await shown();
+    check('ends_wake', ends === 1 && !seen.uneven.length && goAsks >= 1 && redRan === '1/0' && near(redPx, [255, 0, 0, 255]), { ends, uneven: seen.uneven, goAsks, redRan, redPx });
+    // (without the extension nothing says when a compile is through: one asked for a frame, one batch after the other)
+    check('main_thread_asks_nothing', !seen.early.length && !seen.sync.length && busiest(seen.draws) <= 1 && (wgpu || seen.draws.length === 4) &&
+      askedHeld.length === (kind === 'fence' ? 3 : 4) && (kind !== 'fence' || busiest(askedHeld) <= 1),
+      { early: seen.early, sync: seen.sync, draws: seen.draws, asked: askedHeld });
+
+    // A batch fails as a whole, and what it was to replace is there again.
+    const logsBad = logs.length;
+    const asksBad = asks;
+    seen.late = true;
+    const tookBad = H.gpu3dPipelinesCreate(new Int32Array([1, 11, 12]), encBatch([pipe('1.0,1.0,1.0'), pipe('1.0,1.0,1.0'), pipe('1.0,1.0,1.0', true)]));
+    const badSt0 = statuses([1, 11, 12]);
+    await waitUntil(() => H.gpu3dPipelineStatus(12) < 0, 45000, 4);
+    seen.late = false;
+    const badSt = statuses([1, 11, 12]), backRan = draw(1), backPx = await shown(), failedRan = draw(12);
+    check('batch_fails_whole', tookBad === 1 && badSt0 === '0,0,0' && badSt === '1,-1,-1' && asks > asksBad && failedRan === '0/2' &&
+      backRan === '1/0' && near(backPx, [0, 255, 0, 255]) && logs.slice(logsBad).some((l) => /nothing/.test(l)),
+      { tookBad, badSt0, badSt, backRan, backPx, failedRan, logs: logs.slice(logsBad) });
+
+    // Released as it compiles: its batch goes on. Reset as it compiles: nothing of it comes after.
+    seen.held = true;
+    H.gpu3dPipelinesCreate(new Int32Array([21, 22]), encBatch([pipe('0.5,0.0,0.0'), pipe('0.0,0.0,0.0')]));
+    await frames(2);
+    H.gpu3dPipelineDestroy(21);
+    const relSt = statuses([21, 22]);
+    letGo();
+    const relEnd = await settled(H, [22]);
+    const relRan = draw(22) + ' ' + draw(21);
+    seen.held = true;
+    H.gpu3dPipelinesCreate(new Int32Array([31, 32]), encBatch([pipe('0.5,0.0,0.0'), pipe('0.0,0.0,0.0')]));
+    await frames(2);
+    H.gpu3dReset();
+    const resetSt = statuses([22, 31, 32]), asksReset = asks;
+    letGo();
+    await frames(4);
+    const resetEnd = statuses([22, 31, 32]), resetAsks = asks - asksReset;
+    H.gpu3dBufferCreate(1, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0]).buffer));
+    const after = await makePipe(H, 31, pipe('0.0,1.0,0.0')), afterRan = draw(31);
+    check('released_and_reset', relSt === '-1,0' && relEnd === 1 && relRan === '1/0 0/2' && resetSt === '-1,-1,-1' && resetEnd === '-1,-1,-1' && (wgpu || resetAsks === 0) && after === 1 && afterRan === '1/0',
+      { relSt, relEnd, relRan, resetSt, resetEnd, resetAsks, after, afterRan });
+
+    if (!wgpu) {
+      // No frame comes (a hidden page, a GPU too busy for one): it is compiled all the same.
+      seen.noFrames = true;
+      H.gpu3dPipelineCreate(41, pipe('0.0,1.0,0.0'));
+      const unseen = await settled(H, [41], 20000);
+      seen.noFrames = false;
+      // A driver that never says it is through: asked in the end.
+      seen.held = true;
+      H.gpu3dPipelineCreate(42, pipe('0.0,1.0,0.0'));
+      await frames(6);
+      const mute0 = H.gpu3dPipelineStatus(42);
+      for (let i = 0; i < 4 && H.gpu3dPipelineStatus(42) === 0; i++) {
+        skew += 21000;
+        await frames(6);
+      }
+      const mute = H.gpu3dPipelineStatus(42), muteRan = draw(42);
+      letGo();
+      check('no_frame_no_answer', unseen === 1 && mute0 === 0 && mute === 1 && muteRan === '1/0', { unseen, mute0, mute, muteRan });
+    }
+    stop = true;
+    w.console.error = origErr;
+    f.remove();
+    return out;
+  }
+
   (async () => {
     const capChecks = [];
     const safeRun = async (mode, fn) => {
       try { return await fn(); }
       catch (e) { return { mode, fatal: String(e && e.stack || e), checks: [], capChecks: [], logs: [], errors: [String(e)] }; }
     };
-    let resolveWgpuInit;
-    const wgpuInitDone = new Promise((r) => { resolveWgpuInit = r; });
+    const safeAside = async (kind) => {
+      try { return await runAsideGate(kind); }
+      catch (e) { return [{ name: 'aside_' + kind, ok: false, detail: { err: String(e && e.stack || e) } }]; }
+    };
+    let resolveWgpuFirstFrame;
+    const wgpuFirstFrame = new Promise((r) => { resolveWgpuFirstFrame = r; });
     const [wgpuLane, glLane] = await Promise.all([
       (async () => {
-        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', resolveWgpuInit)).finally(resolveWgpuInit);
+        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', (compileMs) => {
+          mark('${FIRST_FRAME_STEP} compile=' + compileMs + 'ms');
+          resolveWgpuFirstFrame();
+        })).finally(resolveWgpuFirstFrame); // (a suite that ends without a frame lets WebGL2 go too)
         // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) right after the
-        // main WebGPU suite finishes so both lanes stay balanced after wgpuInitDone.
+        // main WebGPU suite finishes so both lanes stay balanced after wgpuFirstFrame.
         let rejCheck, nf32Check;
         try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
         catch (e) {
@@ -2954,17 +4235,17 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err } };
           nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { err } };
         }
-        return { res, rejCheck, nf32Check };
+        return { res, rejCheck, nf32Check, aside: await safeAside('webgpu') };
       })(),
       (async () => {
-        // Wait for the WebGPU iframe to finish cold renderInitAsync before spawning WebGL2 so
-        // the two iframes do not race each other for SwiftShader during startup.
-        await wgpuInitDone;
+        // Spawn WebGL2 only after the first WebGPU frame: that frame needs two 2D pipelines the software renderer
+        // compiles on the CPU, within INVAR_WEBGPU_TIMEOUT_MS, and WebGL2 runs in the same Chrome GPU process.
+        await wgpuFirstFrame;
         const res = await safeRun('webgl2', () => runBackendSuite('webgl2'));
         let hfCheck;
         try { hfCheck = await runWebgl2HalfFloatGate(); }
         catch (e) { hfCheck = { name: 'webgl2_half_float_only_f16_target', ok: false, detail: { err: String(e && e.stack || e) } }; }
-        return { res, hfCheck };
+        return { res, hfCheck, aside: [...await safeAside('khr'), ...await safeAside('fence')] };
       })(),
     ]);
     if (wgpuLane.res.capChecks) capChecks.push(...wgpuLane.res.capChecks);
@@ -2974,6 +4255,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     const results = [
       wgpuLane.res,
       glLane.res,
+      { mode: 'aside', actualBackend: 'mixed', caps: 0, checks: [...wgpuLane.aside, ...glLane.aside], logs: [], errors: [] },
       { mode: 'cap-gates', actualBackend: 'mixed', caps: 0, checks: capChecks, logs: [], errors: [] },
     ];
     const ok = results.every((r) => !r.fatal && r.checks.length > 0 && r.checks.every((c) => c.ok));
@@ -2990,7 +4272,26 @@ async function main() {
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
   const tStart = Date.now();
   let lastStep = 'starting-server';
+  let firstFrameMs = -1; // from the start of this script to the first WebGPU frame read back
   const stepLog = [];
+  // Where the time to the first WebGPU frame went, on one line: Chrome read cold from the disk is most of it, and shows
+  // in the MB read.
+  const readMB0 = diskReadMB();
+  let readMB = -1, pageMs = -1, initMs = -1, compileMs = -1;
+  const firstFrameSaid = () => {
+    const ms = (v) => (v < 0 ? 'not reached' : v + 'ms');
+    if (firstFrameMs < 0) readMB = diskReadMB();
+    return 'First WebGPU frame: ' + (firstFrameMs < 0 ? `none in ${Date.now() - tStart}ms` : `${firstFrameMs}ms`)
+      + ` (page requested at ${ms(pageMs)}, WebGPU ready at ${ms(initMs)}, compiling ${ms(compileMs)}`
+      + (readMB0 < 0 || readMB < 0 ? '' : `, ${Math.round(readMB - readMB0)}MB read from disk`) + ')';
+  };
+
+  // The host as it is, but that of the 2D pipelines it compiles ahead behind the first frame it stops after the first
+  // two: SwiftShader, on the CPU, would still be compiling the rest when the last check ends, and no check draws with them.
+  const AHEAD = 'st.prewarmTimer = setTimeout(step, 32);';
+  const hostWebgpuSrc = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
+  if (hostWebgpuSrc.split(AHEAD).length !== 2) throw new Error('Cannot locate where web/host_webgpu.js goes on compiling ahead');
+  const hostWebgpuJs = hostWebgpuSrc.replace(AHEAD, '');
 
   const server = http.createServer((req, res) => {
     const rawUrl = req.url || '/';
@@ -3001,6 +4302,13 @@ async function main() {
       const s = qs && qs.get('s');
       if (s) {
         lastStep = s;
+        if (firstFrameMs < 0 && s.startsWith(FIRST_FRAME_STEP + ' ')) {
+          firstFrameMs = Date.now() - tStart;
+          compileMs = Number((/compile=(\d+)ms/.exec(s) || [])[1] ?? -1);
+          readMB = diskReadMB();
+          writeWarmFile(`first-frame ${firstFrameMs}ms`);
+        }
+        if (initMs < 0 && s.startsWith('webgpu:renderInitDone ')) initMs = Date.now() - tStart;
         const line = `+${Date.now() - tStart}ms ${s}`;
         stepLog.push(line);
         if (process.env.GPU3D_TRACE === '1') console.error('TRACE ' + line);
@@ -3011,6 +4319,7 @@ async function main() {
       return;
     }
     if (u === '/') {
+      if (pageMs < 0) pageMs = Date.now() - tStart;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(MAIN_HTML);
       return;
@@ -3032,7 +4341,7 @@ async function main() {
     }
     if (u === '/host_webgpu.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      res.end(fs.readFileSync(HOST_WEBGPU_JS_PATH));
+      res.end(hostWebgpuJs);
       return;
     }
     if (u === '/result' && req.method === 'POST') {
@@ -3060,7 +4369,9 @@ async function main() {
     '--use-gl=angle',
     ...(process.platform === 'darwin'
       ? ['--use-angle=metal']
-      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+      // (SwiftShader compiles on the CPU: each WebGL2 program once, for the first draw with it, not as it is linked too)
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        '--disable-angle-features=warmUpPipelineCacheAtLink,supportsGraphicsPipelineLibrary']),
     ...(process.platform === 'linux'
       ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-dev-shm-usage']
       : []),
@@ -3091,6 +4402,9 @@ async function main() {
     report = await resultPromise;
   } finally {
     clearTimeout(timer);
+    if (firstFrameMs < 0) writeWarmFile('no-first-frame');
+    // (stderr with --json, whose stdout is the report alone)
+    (JSON_MODE ? console.error : console.log)(firstFrameSaid());
     try { child.kill('SIGTERM'); } catch {}
     server.close();
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
@@ -3098,7 +4412,7 @@ async function main() {
   const elapsedMs = Date.now() - tStart;
 
   if (JSON_MODE) {
-    console.log(JSON.stringify({ ...report, elapsedMs }, null, 2));
+    console.log(JSON.stringify({ ...report, firstFrameMs, elapsedMs }, null, 2));
   } else {
     for (const r of report.results) {
       console.log(`\n[${r.mode}] actualBackend=${r.actualBackend || 'error'} caps=0x${(r.caps || 0).toString(16)}`);
@@ -3111,6 +4425,7 @@ async function main() {
     }
     console.log(`\nElapsed: ${elapsedMs}ms`);
     if (!report.ok) {
+      console.log('\nSteps:\n  ' + stepLog.join('\n  '));
       const stderrTail = Buffer.concat(stderrChunks).toString('utf8').slice(-2000).trim();
       if (stderrTail) console.log('\nChrome stderr:\n' + stderrTail);
     }

@@ -184,6 +184,11 @@ final class UrlParts {
         return scheme + "://" + host + (hp[1].isEmpty() ? "" : ":" + hp[1]);
     }
 
+    /** The system event (hostapi's system.pion) for a `url` nothing took. `said` holds no character JSON escapes. */
+    static String failed(String url) {
+        return "{\"url_failed\":true,\"url_said\":\"" + said(url) + "\"}";
+    }
+
     /**
      * Whether `p` may name a browser's partition: no control character in it (ui's browser_partition_ok), and no
      * surrogate alone (one of a pair is none of a character: its UTF-8 would be a "?", so that two partitions, each

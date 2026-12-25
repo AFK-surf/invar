@@ -54,7 +54,11 @@ import "collections"
 // - `{"menu": action, "wid": wid}`: one of the app's items in the menu bar chosen (@hostapi.menu_setup: an item's
 //   `action`), `wid` the window of the run in front (the key window) as it was chosen, -1 where none was (the app
 //   behind, a tray's menu): system_menu_window.
-// - `{"nav": id}`: a tab or an item of the system's own bars chosen (nav.pion: iOS's tab bar and navigation bar).
+// - `{"nav": id, "again"?: true}`: a tab or an item of the system's own bars chosen (nav.pion: iOS's tab bar and
+//   navigation bar), once for each press. `again`: the place pressed is the one the app last said it is on
+//   (NavBar.selected), in the tab bar or its overflow menu: nowhere to go, the place's own to do (back to its first
+//   page, to its top): system_nav_again. Never with what is done and not gone to (`act/`, `menu/`, the prominent
+//   action), nor for a place the app chose itself, which is not said at all.
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none
 //   shown); said as it moves.
@@ -66,6 +70,9 @@ import "collections"
 // - `{"splash": true|false}`: on Android 12+, whether the system launch splash screen is covering the app window
 //   (`true` before the first frame while the host holds the splash, `false` after the system exit callback removes it
 //   or the host fallback fires; the fallback only ends host waiting and does not prove OS removal).
+// - `{"url_failed": true, "url_said": "scheme://host"}`: nothing took a link or a tab the app opened (Android, whose
+//   `open_url` and `open_tab` answer before the system does). `url_said` says which: its scheme, host and port alone,
+//   never its path, query or user, "scheme:" where it has no host and "-" where it has no scheme. Read by url_failed.
 //
 // Android's (dev.invar.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
 // where its Info.plist's InvarEdge lays it out edge to edge, as Android's manifest's dev.invar.edge) and macOS's (mac_app.m:
@@ -276,3 +283,16 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
 /// Where the item of the system's bars last chosen that said so is in the app's view (x y w h, points; w 0: none
 /// yet), for what opens from it (a popover at it).
 // moved to 00_init_order.pion: nav_tapped_at
+
+///|
+/// Which link a message on `system_channel` says nothing took, as its `url_said` has it ("" from a host that does not say
+/// which); None for a message that says no such thing.
+pub fn url_failed(json : String) -> Option[String] {
+  match codec::parse_json(json) {
+    Ok(.Object(m)) if m.get("url_failed") is Some(.True) => Some(match m.get("url_said") {
+      Some(String(said)) => said
+      _ => ""
+    })
+    _ => None
+  }
+}

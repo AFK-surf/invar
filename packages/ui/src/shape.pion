@@ -539,9 +539,6 @@ struct ShapeCache {
   mut lru_hits : Int
   mut put_count : Int
   mut gpu_emits : Int
-  mut refused_frame : Int
-  mut refused : Int
-  mut ever_put : Bool
 }
 
 let shape_glyph_key_base : Int = -0x40000000
@@ -572,9 +569,6 @@ fn ShapeCache::new() -> ShapeCache {
     lru_hits: 0,
     put_count: 0,
     gpu_emits: 0,
-    refused_frame: -1,
-    refused: 0,
-    ever_put: false,
   }
 }
 
@@ -620,8 +614,8 @@ fn shapes_atlas_forget() -> Unit {
   shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
   shapes_cache.uv_to_glyph.clear()
-  shapes_cache.refused_frame = -1
-  shapes_cache.refused = 0
+  paint_faults.v.shape_refused_frame = -1
+  paint_faults.v.shape_refused = 0
 }
 
 ///|
@@ -639,7 +633,7 @@ fn shapes_reset_run() -> Unit {
   shapes_cache.lru_hits = 0
   shapes_cache.put_count = 0
   shapes_cache.gpu_emits = 0
-  shapes_cache.ever_put = false
+  paint_faults.v.shape_ever_put = false
   shapes_cache.persist_on = true
 }
 
@@ -670,9 +664,9 @@ fn shapes_forget_all() -> Unit {
   shapes_cache.lru_hits = 0
   shapes_cache.put_count = 0
   shapes_cache.gpu_emits = 0
-  shapes_cache.refused_frame = -1
-  shapes_cache.refused = 0
-  shapes_cache.ever_put = false
+  paint_faults.v.shape_refused_frame = -1
+  paint_faults.v.shape_refused = 0
+  paint_faults.v.shape_ever_put = false
 }
 
 fn shape_alloc_glyph_key() -> Int {
@@ -1425,7 +1419,8 @@ fn shape_tile_put(
   sc : Double,
 ) -> Option[Glyph] {
   let short_key = shape_tile_short_key(tkey)
-  if shapes_cache.refused_frame == text_cache.frame {
+  let f = paint_faults.v
+  if f.shape_refused_frame == text_cache.frame {
     glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
     return Option::None
   }
@@ -1443,14 +1438,14 @@ fn shape_tile_put(
     Some((plot, x, y)) => {
       let bytes = shape_sub_cover(raster.cover, raster.tw, src_sx, src_sy, sw, sh)
       if !h_atlas_put_cover(x, y, sw, sh, bytes) {
-        shapes_cache.refused_frame = text_cache.frame
-        shapes_cache.refused += 1
+        f.shape_refused_frame = text_cache.frame
+        f.shape_refused += 1
         atlas_ran_short(short_key, sw, sh)
         glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
         return Option::None
       }
-      shapes_cache.ever_put = true
-      shapes_cache.refused = 0
+      f.shape_ever_put = true
+      f.shape_refused = 0
       shapes_cache.put_count += 1
       let g = Glyph::{
         u: x.to_double(),
@@ -2805,7 +2800,7 @@ fn Ctx::emit_shape_content(
     }
   }
   if short {
-    text_cache.short = true
+    paint_faults.v.short = true
     ride_spoil()
     list_drawn_anew()
   }
@@ -3076,6 +3071,7 @@ fn Ctx::view_blit_shapes(
   // It may never be cached, leaving the reference paint no history to replay.
   let eligible = post_s == 1.0 && !shooting.v && !rec_whole.v && !dry_run_glyphs.v
   let shapes_only = made.glyphs.is_empty()
+  let stepped = made.want_ux() != x || made.want_uy() != y
   let sliding = if !eligible {
     false
   } else if !shapes_only {
@@ -3085,8 +3081,8 @@ fn Ctx::view_blit_shapes(
   } else if looks_ref_pass.v {
     !fresh && made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
   } else {
-    !fresh && view_slide_moving.v && (made.want_ux() != x || made.want_uy() != y ||
-      (made.rephase_pending() && made.want_at() == self.clock))
+    !fresh && view_slide_moving.v && (stepped ||
+      (made.rephase_pending() && view_slide_on(made.want_at(), self.clock)))
   }
   let mut deferred = false
   let base_inst = base_at / inst_size
@@ -3141,7 +3137,7 @@ fn Ctx::view_blit_shapes(
       ride_spoil()
       list_slide_deferred()
       if !view_slide_clock.v {
-        view_slide_hand_owed.v = true
+        view_slide_hand_wake(if shapes_only && stepped { self.clock } else { made.want_at() })
       } else {
         view_slide_wake_clock(self.clock)
       }
@@ -3233,7 +3229,7 @@ fn Ctx::view_blit_shapes(
     made.set_want_ux(x)
     made.set_want_uy(y)
     made.say(vb_rephase_pending, deferred)
-    if deferred {
+    if deferred && stepped {
       made.set_want_at(self.clock)
     }
   }
@@ -3245,7 +3241,7 @@ fn Ctx::view_blit_shapes(
     }
   }
   if any_short {
-    text_cache.short = true
+    paint_faults.v.short = true
     ride_spoil()
     list_drawn_anew()
   }

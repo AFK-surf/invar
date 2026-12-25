@@ -260,6 +260,13 @@ fn snapshot_notify_gone(key : String) -> Unit {
   }
 }
 
+fn snapshot_bytes(key : String) -> Int64 {
+  match snapshot_entries.get(key) {
+    Some(e) => gpu_picture_bytes(e.w.to_int(), e.h.to_int(), 4, false)
+    None => 0L
+  }
+}
+
 /// Clear all live retained snapshot registries, mark handles released, cancel per-snapshot readbacks,
 /// destroy each layer ID once, and notify image observers (does not cancel unrelated `ShaderTarget` readbacks).
 fn snapshot_clear_live() -> Unit {
@@ -267,13 +274,13 @@ fn snapshot_clear_live() -> Unit {
     return
   }
   let keys : Array[String] = []
-  let ids : Array[Int] = []
+  let ids : Array[(Int, Int64)] = []
   let it = collections::ordered_map_iter_lazy(snapshot_layer_ids)
   while true {
     match (it.next)() {
       Some((k, id)) => {
         keys.push(k)
-        ids.push(id)
+        ids.push((id, snapshot_bytes(k)))
       }
       None => break
     }
@@ -288,9 +295,10 @@ fn snapshot_clear_live() -> Unit {
   snapshot_layer_ids.clear()
   snapshot_window_ids.clear()
   snapshot_live_handles.clear()
-  for id in ids {
+  for r in ids {
+    let (id, size) = r
     snapshot_cancel_layer_reads_for(id)
-    hostapi::layer_destroy(id)
+    gpu_layer_let_go(id, size)
   }
   for k in keys {
     snapshot_notify_gone(k)
@@ -331,7 +339,7 @@ fn snapshot_clear_window(wid : Int) -> Unit {
     return
   }
   let keys : Array[String] = []
-  let ids : Array[Int] = []
+  let ids : Array[(Int, Int64)] = []
   let it = collections::ordered_map_iter_lazy(snapshot_window_ids)
   while true {
     match (it.next)() {
@@ -339,7 +347,7 @@ fn snapshot_clear_window(wid : Int) -> Unit {
       if w == wid {
         keys.push(k)
         match snapshot_layer_ids.get(k) {
-          Some(id) => ids.push(id)
+          Some(id) => ids.push((id, snapshot_bytes(k)))
           Option::None => ()
         }
       }
@@ -359,9 +367,10 @@ fn snapshot_clear_window(wid : Int) -> Unit {
     snapshot_window_ids.remove(k)
     snapshot_live_handles.remove(k)
   }
-  for id in ids {
+  for r in ids {
+    let (id, size) = r
     snapshot_cancel_layer_reads_for(id)
-    hostapi::layer_destroy(id)
+    gpu_layer_let_go(id, size)
   }
   for k in keys {
     snapshot_notify_gone(k)
@@ -644,6 +653,7 @@ pub fn capture_subtree_snapshot(
     view::Tree::new(
       fn(root) {
         made.v = Some(root.tree)
+        root.tree.set_line_grid(sc)
         root.tree.drawn_by(
           words_scale=fn() { font_scale() },
           pixel_scale=fn() { sc },
@@ -798,7 +808,7 @@ pub fn FrameSnapshot::release(self : FrameSnapshot) -> Unit {
   snapshot_live_handles.remove(self.key)
   if was_live {
     snapshot_cancel_layer_reads_for(self.layer_id)
-    hostapi::layer_destroy(self.layer_id)
+    gpu_layer_let_go(self.layer_id, gpu_picture_bytes(self.phys_w, self.phys_h, 4, false))
     snapshot_notify_gone(self.key)
     h_frame_owed()
   }

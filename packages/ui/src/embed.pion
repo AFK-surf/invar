@@ -35,7 +35,7 @@ pub fn embed_start(
   hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_asked(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {
@@ -52,11 +52,13 @@ pub fn embed_start(
   )
 }
 
+pub use hostapi::NativeHandle
+
 ///|
 /// Attaches a new embedded Invar surface inside `parent_view` (NSView* / HWND),
 /// returning its `wid >= 1` (or `-1` if no slots are free or embed mode is inactive).
 /// `clear_bg` and `opaque_fallback` as `hostapi::embed_attach` says (`opaque_fallback`: Windows only).
-pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false, opaque_fallback~ : Bool = false) -> Int {
+pub fn embed_attach(parent_view : hostapi::NativeHandle, what : String, clear_bg~ : Bool = false, opaque_fallback~ : Bool = false) -> Int {
   let wid = hostapi::embed_attach(parent_view, clear_bg, opaque_fallback=opaque_fallback)
   if wid <= 0 {
     return -1
@@ -120,6 +122,14 @@ pub fn embed_detach(wid : Int) -> Unit {
 }
 
 ///|
+/// Tells the host the widgets of surface `wid` now, as its last frame laid them out, for a reader that asks between
+/// frames and waits for the answer. `false` where nothing was told: a frame or an event is under way, or there is no
+/// such surface.
+pub fn embed_a11y_now(wid : Int) -> Bool {
+  wid > 0 && a11y_now(wid)
+}
+
+///|
 /// Returns the native view handle (`NSView*` / `HWND`) of embedded surface `wid`.
 pub fn embed_view(wid : Int) -> Ptr {
   hostapi::embed_view(wid)
@@ -146,8 +156,8 @@ pub fn embed_set_host_pump(active : Bool) -> Unit {
 
 ///|
 /// Registers the top-level window that owns embedded surface `wid` for Windows Graphics Capture
-/// (`ui::display_capture_stream_start`). Pass `ptr_null()` to clear. Returns `false` on
+/// (`ui::display_capture_stream_start`). Pass `NativeHandle::none()` to clear. Returns `false` on
 /// non-Windows hosts or when `wid` / `hwnd` is invalid.
-pub fn embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Bool {
+pub fn embed_set_capture_owner(wid : Int, hwnd : hostapi::NativeHandle) -> Bool {
   hostapi::embed_set_capture_owner(wid, hwnd)
 }

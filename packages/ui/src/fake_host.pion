@@ -292,8 +292,38 @@ fn fake_cookie_bucket_key(partition : String, persistent : Bool) -> String {
   (if persistent { "p:" } else { "e:" }) + partition
 }
 
-fn fake_cookie_slot_key(domain : String, path : String, name : String) -> String {
-  fake_cookie_ascii_lower(domain) + "\n" + path + "\n" + name
+fn fake_cookie_slot_key(
+  domain : String,
+  path : String,
+  name : String,
+  key : Option[hostapi::BrowserCookiePartitionKey],
+) -> String {
+  let kept = match key {
+    Some(k) => "\n" + k.top_level_site + (if k.cross_site_ancestor { "\n1" } else { "\n0" })
+    Option::None => ""
+  }
+  fake_cookie_ascii_lower(domain) + "\n" + path + "\n" + name + kept
+}
+
+fn fake_cookie_partition_key(co : collections::OrderedMap[String, codec::Json]) -> Option[hostapi::BrowserCookiePartitionKey] {
+  match co.get("partitionKey") {
+    Some(.Object(k)) => Some(hostapi::BrowserCookiePartitionKey::{
+      top_level_site: match k.get("site") { Some(.String(v)) => v, _ => "" },
+      cross_site_ancestor: match k.get("cross") { Some(.True) => true, _ => false },
+    })
+    _ => Option::None
+  }
+}
+
+fn fake_cookie_set_partition_key(
+  m : collections::OrderedMap[String, codec::Json],
+  key : Option[hostapi::BrowserCookiePartitionKey],
+) -> Unit {
+  guard key is Some(k) else { return }
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  o.set("site", codec::Json::string(k.top_level_site))
+  o.set("cross", codec::Json::boolean(k.cross_site_ancestor))
+  m.set("partitionKey", codec::Json::object(o))
 }
 
 fn fake_cookie_meta_json(c : hostapi::BrowserCookieMeta) -> codec::Json {
@@ -306,6 +336,118 @@ fn fake_cookie_meta_json(c : hostapi::BrowserCookieMeta) -> codec::Json {
   m.set("httpOnly", codec::Json::boolean(c.http_only))
   m.set("expires", codec::Json::number(c.expires_unix_sec))
   m.set("sameSite", codec::Json::string(c.same_site))
+  fake_cookie_set_partition_key(m, c.partition_key)
+  codec::Json::object(m)
+}
+
+fn fake_cookie_is_ip(h : String) -> Bool {
+  if h == "" {
+    return false
+  }
+  if h.contains(":") {
+    return true
+  }
+  for i in 0..<utf16::len(h) {
+    let c = utf16::code_unit_at(h, i).to_int()
+    if !((c >= 0x30 && c <= 0x39) || c == 0x2E) {
+      return false
+    }
+  }
+  true
+}
+
+fn fake_cookie_canon_host(h : String) -> String {
+  let mut s = fake_cookie_ascii_lower(h)
+  if s.starts_with("[") && s.ends_with("]") && utf16::len(s) >= 2 {
+    s = utf16::substr(s, start=1, end=utf16::len(s) - 1)
+  }
+  while s.ends_with(".") {
+    s = utf16::substr(s, start=0, end=utf16::len(s) - 1)
+  }
+  if s.contains(":") {
+    let c = browser_ip6(s)
+    if c != "" { c } else { "" }
+  } else {
+    s
+  }
+}
+
+fn fake_cookie_matches_url(c : hostapi::BrowserCookie, url : String, now_sec : Double) -> Bool {
+  if !browser_url_allowed(url) {
+    return false
+  }
+  if c.expires_unix_sec > 0.0 && now_sec > 0.0 && c.expires_unix_sec <= now_sec {
+    return false
+  }
+  let n = utf16::len(url)
+  let lower = utf16::to_lower(url)
+  let is_https = lower.starts_with("https://")
+  if c.secure && !is_https {
+    return false
+  }
+  let from = if is_https { 8 } else { 7 }
+  let mut auth_end = n
+  let mut path_start = -1
+  let mut path_end = n
+  for i in from..<n {
+    let ch = utf16::code_unit_at(url, i).to_int()
+    if auth_end == n && (ch == 0x2F || ch == 0x3F || ch == 0x23) {
+      auth_end = i
+      if ch == 0x2F {
+        path_start = i
+      }
+    } else if path_start >= 0 && path_end == n && (ch == 0x3F || ch == 0x23) {
+      path_end = i
+    }
+  }
+  let mut host_end = auth_end
+  if from < auth_end && utf16::code_unit_at(url, from).to_int() == 0x5B {
+    for i in (from + 1)..<auth_end {
+      if utf16::code_unit_at(url, i).to_int() == 0x5D {
+        host_end = i + 1
+        break
+      }
+    }
+  } else {
+    for i in from..<auth_end {
+      if utf16::code_unit_at(url, i).to_int() == 0x3A {
+        host_end = i
+        break
+      }
+    }
+  }
+  let req_host = fake_cookie_canon_host(utf16::substr(url, start=from, end=host_end))
+  if req_host == "" {
+    return false
+  }
+  let raw_dom = fake_cookie_ascii_lower(c.domain)
+  let dom_ok = if raw_dom.starts_with(".") {
+    let base = fake_cookie_canon_host(utf16::substr(raw_dom, start=1, end=utf16::len(raw_dom)))
+    base != "" && (req_host == base || (!fake_cookie_is_ip(req_host) && !fake_cookie_is_ip(base) && req_host.ends_with("." + base)))
+  } else {
+    let base = fake_cookie_canon_host(raw_dom)
+    base != "" && req_host == base
+  }
+  if !dom_ok {
+    return false
+  }
+  let req_path = if path_start >= 0 { utf16::substr(url, start=path_start, end=path_end) } else { "/" }
+  let cp = if c.path == "" { "/" } else { c.path }
+  req_path == cp || (req_path.starts_with(cp) && (cp.ends_with("/") || utf16::code_unit_at(req_path, utf16::len(cp)).to_int() == 0x2F))
+}
+
+fn fake_cookie_json(c : hostapi::BrowserCookie) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("name", codec::Json::string(c.name))
+  m.set("value", codec::Json::string(c.value))
+  m.set("domain", codec::Json::string(c.domain))
+  m.set("hostOnly", codec::Json::boolean(c.host_only))
+  m.set("path", codec::Json::string(c.path))
+  m.set("secure", codec::Json::boolean(c.secure))
+  m.set("httpOnly", codec::Json::boolean(c.http_only))
+  m.set("expires", codec::Json::number(c.expires_unix_sec))
+  m.set("sameSite", codec::Json::string(c.same_site))
+  fake_cookie_set_partition_key(m, c.partition_key)
   codec::Json::object(m)
 }
 
@@ -313,7 +455,7 @@ fn fake_cookie_meta_json(c : hostapi::BrowserCookieMeta) -> codec::Json {
 /// Installs FakeHost browser partition cookie injection & async query/set hooks after `set_host_ext`.
 fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
   let seq : Array[Int] = [0]
-  let upsert_meta = fn(bkey : String, meta : hostapi::BrowserCookieMeta) -> Unit {
+  let upsert_cookie = fn(bkey : String, meta : hostapi::BrowserCookieMeta, cval : String) -> Unit {
     let list = match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
       Some(xs) => xs
       Option::None => {
@@ -322,10 +464,19 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
         xs
       }
     }
-    let sk = fake_cookie_slot_key(meta.domain, meta.path, meta.name)
+    let vals = match collections::ordered_map_get_mapkey(fake_browser_cookie_values, bkey) {
+      Some(m) => m
+      Option::None => {
+        let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
+        fake_browser_cookie_values.set(bkey, m)
+        m
+      }
+    }
+    let sk = fake_cookie_slot_key(meta.domain, meta.path, meta.name, meta.partition_key)
+    vals.set(sk, cval)
     let mut i = 0
     while i < list.length() {
-      if fake_cookie_slot_key(list[i].domain, list[i].path, list[i].name) == sk {
+      if fake_cookie_slot_key(list[i].domain, list[i].path, list[i].name, list[i].partition_key) == sk {
         list[i] = meta
         return
       }
@@ -343,23 +494,31 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
         for x in xs {
           if x is .Object(co) {
             let name = match co.get("name") { Some(.String(s)) => s, _ => "" }
+            let cval = match co.get("value") { Some(.String(s)) => s, _ => "" }
             let dom = match co.get("domain") { Some(.String(s)) => s, _ => "" }
+            let host_only = match co.get("hostOnly") {
+              Some(.True) => true
+              Some(.False) => false
+              _ => !dom.starts_with(".")
+            }
+            let wire_dom = if !host_only && !dom.starts_with(".") && dom != "" { "." + dom } else { dom }
             let path = match co.get("path") { Some(.String(s)) => if s == "" { "/" } else { s }, _ => "/" }
             let secure = match co.get("secure") { Some(.True) => true, _ => false }
             let http_only = match co.get("httpOnly") { Some(.True) => true, _ => false }
             let exp = match co.get("expires") { Some(.Number(n, _)) => n, _ => 0.0 }
             let ss = match co.get("sameSite") { Some(.String(s)) => s, _ => "lax" }
-            if name != "" && dom != "" {
-              upsert_meta(bkey, hostapi::BrowserCookieMeta::{
+            if name != "" && wire_dom != "" && !(host_only && wire_dom.starts_with(".")) {
+              upsert_cookie(bkey, hostapi::BrowserCookieMeta::{
                 name: name,
-                domain: dom,
+                domain: wire_dom,
                 path: path,
-                host_only: !dom.starts_with("."),
+                host_only: host_only,
                 secure: secure,
                 http_only: http_only,
                 expires_unix_sec: exp,
                 same_site: ss,
-              })
+                partition_key: Option::None,
+              }, cval)
             }
           }
         }
@@ -403,7 +562,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
       match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
         Some(xs) => {
           for c in xs {
-            existing.add(fake_cookie_slot_key(c.domain, c.path, c.name))
+            existing.add(fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key))
           }
         }
         Option::None => ()
@@ -431,26 +590,34 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
                 im.set("status", codec::Json::string("failed"))
                 im.set("error", codec::Json::string(err))
               } else {
-                let sk = fake_cookie_slot_key(dom, path, name)
+                let sk = fake_cookie_slot_key(dom, path, name, fake_cookie_partition_key(co))
                 if skip_existing && existing.contains(sk) {
                   skipped = skipped + 1
                   im.set("status", codec::Json::string("skipped"))
                   im.set("error", codec::Json::string(""))
                 } else {
+                  let host_only = match co.get("hostOnly") {
+                    Some(.True) => true
+                    Some(.False) => false
+                    _ => !dom.starts_with(".")
+                  }
+                  let wire_dom = if !host_only && !dom.starts_with(".") && dom != "" { "." + dom } else { dom }
+                  let cval = match co.get("value") { Some(.String(s)) => s, _ => "" }
                   let secure = match co.get("secure") { Some(.True) => true, _ => false }
                   let http_only = match co.get("httpOnly") { Some(.True) => true, _ => false }
                   let exp = match co.get("expires") { Some(.Number(n, _)) => n, _ => 0.0 }
                   let ss = match co.get("sameSite") { Some(.String(s)) => s, _ => "lax" }
-                  upsert_meta(bkey, hostapi::BrowserCookieMeta::{
+                  upsert_cookie(bkey, hostapi::BrowserCookieMeta::{
                     name: name,
-                    domain: dom,
+                    domain: wire_dom,
                     path: path,
-                    host_only: !dom.starts_with("."),
+                    host_only: host_only,
                     secure: secure,
                     http_only: http_only,
                     expires_unix_sec: exp,
                     same_site: ss,
-                  })
+                    partition_key: fake_cookie_partition_key(co),
+                  }, cval)
                   written = written + 1
                   im.set("status", codec::Json::string("written"))
                   im.set("error", codec::Json::string(""))
@@ -475,6 +642,111 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
       inner.set("items", codec::Json::array(items_json))
       let root : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       root.set("browser_cookies_set", codec::Json::object(inner))
+      fake_post(self, hostapi::system_channel, codec::Json::object(root).stringify(), None)
+      id
+    },
+  )
+  hostapi::set_browser_cookie_delete_hook(fn(partition : String, persistent : Bool, json : String) -> Int {
+    seq[0] = seq[0] + 1
+    let id = seq[0]
+    let bkey = fake_cookie_bucket_key(partition, persistent)
+    let items : Array[codec::Json] = []
+    match codec::parse_json(json) {
+      Ok(.Array(xs)) => {
+        for x in xs {
+          guard x is .Object(co) else { continue }
+          let text = fn(k : String) -> String {
+            match co.get(k) { Some(.String(v)) => v, _ => "" }
+          }
+          let key = fake_cookie_partition_key(co)
+          let sk = fake_cookie_slot_key(text("domain"), text("path"), text("name"), key)
+          let mut was = false
+          match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
+            Some(list) => {
+              let left : Array[hostapi::BrowserCookieMeta] = []
+              for c in list {
+                if fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key) == sk { was = true } else { left.push(c) }
+              }
+              fake_browser_cookies.set(bkey, left)
+            }
+            Option::None => ()
+          }
+          match collections::ordered_map_get_mapkey(fake_browser_cookie_values, bkey) {
+            Some(vals) => vals.remove(sk)
+            Option::None => ()
+          }
+          let im : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          im.set("i", codec::Json::number(items.length().to_double()))
+          im.set("name", codec::Json::string(text("name")))
+          im.set("domain", codec::Json::string(text("domain")))
+          im.set("path", codec::Json::string(text("path")))
+          fake_cookie_set_partition_key(im, key)
+          im.set("status", codec::Json::string(if was { "deleted" } else { "not_found" }))
+          im.set("error", codec::Json::string(""))
+          items.push(codec::Json::object(im))
+        }
+      }
+      _ => ()
+    }
+    self.lifecycle_log.push(
+      "browser_delete_cookies:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":n=" + items.length().to_string(),
+    )
+    let inner : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    inner.set("id", codec::Json::number(id.to_double()))
+    inner.set("ok", codec::Json::boolean(true))
+    inner.set("error", codec::Json::string(""))
+    inner.set("items", codec::Json::array(items))
+    let root : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    root.set("browser_cookies_delete", codec::Json::object(inner))
+    fake_post(self, hostapi::system_channel, codec::Json::object(root).stringify(), None)
+    id
+  })
+  hostapi::set_browser_cookie_for_url_hooks(
+    fn() { true },
+    fn(partition : String, persistent : Bool, url : String) -> Int {
+      seq[0] = seq[0] + 1
+      let id = seq[0]
+      let bkey = fake_cookie_bucket_key(partition, persistent)
+      let arr : Array[codec::Json] = []
+      let now_sec = self.wall_ms() / 1000.0
+      let vals = collections::ordered_map_get_mapkey(fake_browser_cookie_values, bkey)
+      match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
+        Some(xs) => {
+          for c in xs {
+            let sk = fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key)
+            let v = match vals {
+              Some(m) => collections::ordered_map_get_mapkey(m, sk).unwrap_or("")
+              Option::None => ""
+            }
+            let full = hostapi::BrowserCookie::{
+              name: c.name,
+              value: v,
+              domain: c.domain,
+              path: c.path,
+              host_only: c.host_only,
+              secure: c.secure,
+              http_only: c.http_only,
+              expires_unix_sec: c.expires_unix_sec,
+              same_site: c.same_site,
+              partition_key: c.partition_key,
+            }
+            if fake_cookie_matches_url(full, url, now_sec) {
+              arr.push(fake_cookie_json(full))
+            }
+          }
+        }
+        Option::None => ()
+      }
+      self.lifecycle_log.push(
+        "browser_cookies_for_url:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":n=" + arr.length().to_string(),
+      )
+      let inner : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      inner.set("id", codec::Json::number(id.to_double()))
+      inner.set("ok", codec::Json::boolean(true))
+      inner.set("error", codec::Json::string(""))
+      inner.set("cookies", codec::Json::array(arr))
+      let root : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      root.set("browser_cookies_for_url", codec::Json::object(inner))
       fake_post(self, hostapi::system_channel, codec::Json::object(root).stringify(), None)
       id
     },
@@ -568,6 +840,7 @@ fn fake_present_take() -> Option[hostapi::PresentSample] {
       timed_true_gpu_frames: if s.true_gpu_ms < 0.0 { out.timed_true_gpu_frames } else if out.true_gpu_ms < 0.0 { s.timed_true_gpu_frames } else { out.timed_true_gpu_frames + s.timed_true_gpu_frames },
       surface_part: out.surface_part.add(s.surface_part),
       rate_diag: out.rate_diag.add(s.rate_diag),
+      jank_causes: out.jank_causes.add(s.jank_causes),
     }
   }
   Some(out)
@@ -1100,6 +1373,64 @@ fn fake_cluster_key(text : String, start : Int, end : Int, cp : Int) -> Int {
 // moved to 00_init_order.pion: fake_shape_calls
 
 ///|
+fn fake_face_id(style : Int) -> Int {
+  let f = hostapi::face_of_style(style)
+  if f > 0 {
+    return if face_given(f) { f } else { 0 }
+  }
+  if (style & hostapi::style_mono) != 0 {
+    return if face_given(hostapi::face_code) { hostapi::face_code } else { 0 }
+  }
+  if (style & hostapi::style_serif) != 0 {
+    return 0
+  }
+  if (style & hostapi::style_words) != 0 && face_given(hostapi::face_text) {
+    return hostapi::face_text
+  }
+  if face_given(hostapi::face_ui) { hostapi::face_ui } else { 0 }
+}
+
+fn fake_ot_csv_has_nonzero(spec : String, tag : String) -> Bool {
+  let n = utf16::len(spec)
+  if utf16::len(tag) != 4 {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let mut end = i
+    while end < n && utf16::code_unit_at(spec, end).to_int() != 44 {
+      end = end + 1
+    }
+    if end - i > 5 && utf16::code_unit_at(spec, i + 4).to_int() == 61 {
+      let mut match_tag = true
+      for j in 0..<4 {
+        if utf16::code_unit_at(spec, i + j).to_int() != utf16::code_unit_at(tag, j).to_int() {
+          match_tag = false
+        }
+      }
+      if match_tag {
+        let mut nonzero = false
+        for j in (i + 5)..<end {
+          let ch = utf16::code_unit_at(spec, j).to_int()
+          if ch >= 49 && ch <= 57 {
+            nonzero = true
+          }
+        }
+        return nonzero
+      }
+    }
+    i = end + 1
+  }
+  false
+}
+
+fn fake_feats_nonzero(slot_feats : Option[Option[String]], tag : String) -> Bool {
+  match slot_feats {
+    Some(Some(spec)) => fake_ot_csv_has_nonzero(spec, tag)
+    _ => false
+  }
+}
+
 fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
   self.shape_log.push((text, style))
   self.last_shape_style = style
@@ -1121,6 +1452,10 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
   }
   let n = utf16::len(text)
   let cap = out.length() / 4
+  let face = fake_face_id(style)
+  let slot_feats = if face > 0 { self.face_features.get(face) } else { Option::None }
+  let has_tnum = (style & hostapi::style_tabular) != 0 || fake_feats_nonzero(slot_feats, "tnum")
+  let has_pwid = (style & hostapi::style_proportional) != 0 || fake_feats_nonzero(slot_feats, "pwid")
   let mut i = 0
   let mut k = 0
   while i < n && k < cap {
@@ -1132,7 +1467,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       Some((regular, bold)) if !mono && c >= 32 && c <= 126 =>
       Some(size * (if weight >= 600 { bold[c - 32] } else { regular[c - 32] }))
       _ if self.inter && !mono => {
-        let em = inter_em(c, weight, (style & hostapi::style_tabular) != 0)
+        let em = inter_em(c, weight, has_tnum)
         if em >= 0.0 { Some(size * em) } else { None }
       }
       _ => None
@@ -1142,7 +1477,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       0.0
     } else if real is Some(a) {
       a
-    } else if self.cjk_marks && c >= 0x2010 && c <= 0x206F && (style & hostapi::style_proportional) == 0 {
+    } else if self.cjk_marks && c >= 0x2010 && c <= 0x206F && !has_pwid {
       size
     } else if c < 0x2E80 {
       if mono {
@@ -1155,7 +1490,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     }
     let adv = if weight >= 600 && !zero_w && real is None { adv + size * self.bold } else { adv }
     let adv = if self.ui_face != 0.0 && !zero_w && in_ui_face(style) { adv + size * self.ui_face } else { adv }
-    let adv = if self.tabular != 0.0 && c >= 48 && c <= 57 && (style & hostapi::style_tabular) != 0 {
+    let adv = if self.tabular != 0.0 && c >= 48 && c <= 57 && has_tnum {
       adv + size * self.tabular
     } else {
       adv
@@ -1338,6 +1673,7 @@ fn FakeHost::face_add_bytes(self : FakeHost, face : Int, data : Bytes, weight : 
 fn FakeHost::face_clear(self : FakeHost, face : Int) -> Unit {
   if face > 0 && face < hostapi::faces_most {
     self.face_fallback[face] = 0
+    self.face_features.remove(face)
   }
   if self.live is Some(l) {
     (l.host.face_clear)(face)
@@ -1371,6 +1707,15 @@ fn FakeHost::face_set_ligatures(self : FakeHost, face : Int, on : Bool) -> Unit 
   self.face_ligatures.set(face, on)
   if self.live is Some(l) {
     (l.host.face_set_ligatures)(face, on)
+  }
+}
+
+///|
+fn FakeHost::face_set_features(self : FakeHost, face : Int, declared : Int, spec : String) -> Unit {
+  let next : Option[String] = if declared != 0 { Some(spec) } else { Option::None }
+  self.face_features.set(face, next)
+  if self.live is Some(l) {
+    (l.host.face_set_features)(face, declared, spec)
   }
 }
 
@@ -2342,6 +2687,14 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       icon: "",
       loading: false,
       error: "",
+      error_kind: "none",
+      focused: false,
+      fullscreen: false,
+      audio_playing: false,
+      focus_calls: 0,
+      pending_focus: false,
+      background_playback: set.background_playback,
+      user_muted: set.muted,
       reloads: 0,
       partition: set.partition,
       zones: set.zones,
@@ -2391,6 +2744,14 @@ struct FakeBrowser {
   mut icon : String
   mut loading : Bool
   mut error : String
+  mut error_kind : String
+  mut focused : Bool
+  mut fullscreen : Bool
+  mut audio_playing : Bool
+  mut focus_calls : Int
+  mut pending_focus : Bool
+  background_playback : Bool
+  mut user_muted : Bool
   mut reloads : Int
   partition : String
   zones : Array[String]
@@ -2476,6 +2837,8 @@ struct FakeBrowserSettings {
   download_ask : Bool
   dialog_ask : Bool
   media_ask : Bool
+  background_playback : Bool
+  muted : Bool
   background : Int64
   user_agent_app : String
   bridge : Bool
@@ -2484,7 +2847,7 @@ struct FakeBrowserSettings {
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
 }
 
 ///|
@@ -2607,6 +2970,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
   guard flag("dialog_ask") is Some(dialog_ask) else { return None }
   guard (flag("persistent"), flag("open_tab"), flag("hover"), flag("download"), flag("media_ask")) is (Some(persistent), Some(open_tab), Some(hover), Some(download), Some(media_ask)) else { return None }
   guard flag("download_ask") is Some(download_ask) else { return None }
+  guard (flag("background_playback"), flag("muted")) is (Some(background_playback), Some(muted)) else { return None }
   let background = match m.get("bg") {
     Option::None => -1L
     Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
@@ -2627,7 +2991,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     }
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
 }
 
 ///|
@@ -2700,6 +3064,8 @@ fn FakeHost::browser_drop_partition(self : FakeHost, partition : String) -> Unit
   self.browser_drops.push(partition)
   fake_browser_cookies.remove(fake_cookie_bucket_key(partition, false))
   fake_browser_cookies.remove(fake_cookie_bucket_key(partition, true))
+  fake_browser_cookie_values.remove(fake_cookie_bucket_key(partition, false))
+  fake_browser_cookie_values.remove(fake_cookie_bucket_key(partition, true))
   self.views.push("drop partition \{utf16::len(partition)}")
   let mut kept_open = false
   for b in self.browsers.values() {
@@ -2740,6 +3106,7 @@ fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   self.title = ""
   self.icon = ""
   self.error = ""
+  self.error_kind = "none"
 }
 
 ///|
@@ -2753,6 +3120,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
     ("title", codec::Json::string(self.title)),
     ("icon", codec::Json::string(self.icon)),
     ("error", codec::Json::string(self.error)),
+    ("error_kind", codec::Json::string(self.error_kind)),
     ("progress", codec::Json::number(self.progress)),
   ])).stringify()
 }
@@ -2781,6 +3149,16 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
   // (the window it is placed in: a finger in another window at the same point is never its, as each window's own
   // views are a host's)
   self.view_wids.set(id, self.window_at)
+  match self.browsers.get(id) {
+    Some(b) if b.pending_focus => {
+      b.pending_focus = false
+      if shown {
+        b.focus_calls += 1
+        self.views.push("focus \{id}")
+      }
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -2869,19 +3247,41 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
       b.at -= 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 6 && b.at + 1 < b.hist.length() {
       fake_dialog_gone(self, id, 0)
       b.at += 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 7 {
       fake_dialog_gone(self, id, 0)
       b.reloads += 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 12 {
       b.stops += 1
       b.loading = false
+    } else if op == hostapi::view_op_browser_focus && value != 0.0 {
+      b.pending_focus = false
+    } else if op == hostapi::view_op_browser_focus {
+      match self.view_at.get(id) {
+        Some((_, _, _, _, true)) => {
+          b.pending_focus = false
+          b.focus_calls += 1
+          self.views.push("focus \{id}")
+        }
+        Some((_, _, _, _, false)) => {
+          b.pending_focus = false
+        }
+        Option::None => {
+          b.pending_focus = true
+        }
+      }
+    } else if op == hostapi::view_op_browser_mute {
+      b.user_muted = value != 0.0
+      self.views.push("mute \{id} " + (if b.user_muted { "1" } else { "0" }))
     }
     Option::None => ()
   }
@@ -4430,6 +4830,14 @@ fn FakeHost::cl_text(self : FakeHost, id : Int) -> String {
 }
 
 ///|
+fn FakeHost::cl_html(self : FakeHost, id : Int) -> String {
+  match self.clip_given(id) {
+    Some(c) => c.html
+    Option::None => ""
+  }
+}
+
+///|
 fn FakeHost::cl_picture(self : FakeHost, id : Int) -> Int {
   match self.clip_given(id) {
     Option::Some(payload_1) if (match payload_1.picture { ClipPicture::Png(_) => true, _ => false }) => hostapi::clip_png
@@ -5062,7 +5470,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     "clip" => {
-      fake_clip_give(self, Clipboard::{ text: arg, picture: ClipPicture::NoPicture, files: [], folders: [] })
+      fake_clip_give(self, Clipboard::{ text: arg, html: "", picture: ClipPicture::NoPicture, files: [], folders: [] })
       ""
     }
     "picks" => {
@@ -5344,6 +5752,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.has_local_fonts = fn() { self.has_local_fonts() }
   h.local_font_families = fn() { self.local_font_families() }
   h.face_set_ligatures = fn(a0, a1) { self.face_set_ligatures(a0, a1) }
+  h.face_set_features = fn(a0, a1, a2) { self.face_set_features(a0, a1, a2) }
   h.face_set_fallback = fn(a0, a1) { self.face_set_fallback(a0, a1) }
   h.set_host_autospace = fn(a0) { self.set_host_autospace(a0) }
   h.set_win_text_tuning = fn(a0) { self.set_win_text_tuning(a0) }
@@ -5532,6 +5941,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.cl_read = fn() { self.cl_read() }
   h.cl_state = fn(a0) { self.cl_state(a0) }
   h.cl_text = fn(a0) { self.cl_text(a0) }
+  h.cl_html = fn(a0) { self.cl_html(a0) }
   h.cl_picture = fn(a0) { self.cl_picture(a0) }
   h.cl_png = fn(a0) { self.cl_png(a0) }
   h.cl_files = fn(a0) { self.cl_files(a0) }

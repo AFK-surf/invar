@@ -153,7 +153,10 @@ static void download_cleanup(int vid, int id, WinDownloadTarget *target, bool pu
 
 // The STA owns the operation until StateChanged or the deadline wins.
 // Neither path needs the originating View. Remove the timer before calling COM.
-static std::map<UINT_PTR, std::shared_ptr<WinDownload>> stopping_downloads;
+// Never destroyed by static destructors under LdrShutdownProcess / DllMain loader lock;
+// released explicitly by mb_views_shutdown() in tests (standalone quit ends via TerminateProcess).
+static std::map<UINT_PTR, std::shared_ptr<WinDownload>> &stopping_downloads =
+    *new std::map<UINT_PTR, std::shared_ptr<WinDownload>>();
 
 static void download_stopped(std::shared_ptr<WinDownload> x) {
   auto *target = x->target;

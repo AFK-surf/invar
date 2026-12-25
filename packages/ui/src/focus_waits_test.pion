@@ -1,0 +1,980 @@
+// The focus asked for before a window is ready to give it (its tree being built, windows being switched) is given once it
+// is, the host told to take the keyboard for it, or dropped where it no longer stands: never lost, never another node's.
+
+import "signals"
+import "view"
+
+enum FwKind {
+  Catcher
+  Field
+  /// A Field asked before a node holds it.
+  FieldFirst
+  Doc
+  /// View::ask_focus of a plain node that takes the focus.
+  Asked
+}
+
+fn fw_name(kind : FwKind) -> String {
+  match kind {
+    FwKind::Catcher => "catcher"
+    FwKind::Field => "field"
+    FwKind::FieldFirst => "field asked first"
+    FwKind::Doc => "document"
+    FwKind::Asked => "ask_focus"
+  }
+}
+
+fn fw_kinds() -> Array[FwKind] {
+  [.Catcher, .Field, .FieldFirst, .Doc, .Asked]
+}
+
+/// One thing that takes the focus, and what asks it to.
+struct FwOne {
+  kind : FwKind
+  field : Field
+  doc : DocSurface
+  node : signals::Ref[Option[view::View]]
+  typed : signals::Ref[Int]
+}
+
+fn fw_one(kind : FwKind) -> FwOne {
+  let doc = DocSurface::new(TestDocHarness::new([("b0", "Hello")]).make_model())
+  FwOne::{ kind, field: Field::new(text="abc"), doc, node: signals::ref_new(Option::None), typed: signals::ref_new(0) }
+}
+
+fn FwOne::view(self : FwOne) -> view::View {
+  mwf_get_view(self.node, fw_name(self.kind))
+}
+
+fn FwOne::make(self : FwOne, p : view::View, on? : view::Live[Bool]) -> Unit {
+  let on = match on { Some(v) => v, None => .Is(true) }
+  let sized = fn(v : view::View) { let _ = v.width(100.0).height(30.0) }
+  self.node.v = Some(match self.kind {
+    FwKind::Catcher => key_catcher_node(p, "Keys", fn(_k) { self.typed.v = self.typed.v + 1 }, sized, on~)
+    FwKind::Field | FwKind::FieldFirst => {
+      let v = field(p, self.field, max_lines=1, label="Field")
+      sized(v)
+      v
+    }
+    FwKind::Doc => p.box(fn(v) {
+      sized(v)
+      let _ = doc_surface(v, self.doc, label=fn() { "Document" })
+    })
+    FwKind::Asked => p.box(fn(v) {
+      sized(v)
+      let _ = v.focusable(on)
+    })
+  })
+}
+
+fn FwOne::ask(self : FwOne) -> Unit {
+  match self.kind {
+    FwKind::Catcher => key_catcher_focus_set(self.view(), true)
+    FwKind::Field | FwKind::FieldFirst => self.field.focus()
+    FwKind::Doc => self.doc.focus()
+    FwKind::Asked => { let _ = self.view().ask_focus() }
+  }
+}
+
+/// Whether it has the focus of its window, the tree's and the runtime's alike, and the host the keyboard for it.
+fn FwOne::given(self : FwOne, t : Tester, wid : Int) -> Bool {
+  let v = self.view()
+  let out = signals::ref_new(false)
+  t.in_window(wid, fn() {
+    let said = g().focus
+    let focus = v.tree.focused_now().0 == Some(v.id()) && tree_said_ids.get(said) == Some(v.id())
+    let host = match self.kind {
+      FwKind::Asked => true
+      FwKind::Catcher => t.fake.ime_active && t.fake.dev.key_catch
+      _ => t.fake.ime_active && !t.fake.dev.key_catch
+    }
+    out.v = focus && host
+  })
+  out.v
+}
+
+fn fw_blank(root : view::View) -> Unit {
+  let _ = root.width(10.0)
+}
+
+fn fw_idle(what : String) -> Unit {
+  debug_assert(focus_waits.is_empty() && !focus_waits_owed.v, "\{what}: nothing left waiting")
+}
+
+/// `page` in the first window (or, `second`, in one beside it), then what `f` does with it.
+fn fw_with(second : Bool, page : (view::View) -> Unit, f : (Tester, Int, Int) -> Unit) -> Unit {
+  let t = Tester::tree(if second { fw_blank } else { page }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { if second { page } else { fw_blank } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  t.draw()
+  f(t, if second { wid } else { 0 }, wid)
+  t.dispose()
+  fw_idle("let go of")
+}
+
+fn fw_built(second : Bool) -> Unit {
+  let faults : Array[String] = []
+  for nested in [false, true] {
+    for kind in fw_kinds() {
+      let one = fw_one(kind)
+      let make = fn(p : view::View) {
+        if kind is FwKind::FieldFirst { one.ask() }
+        one.make(p)
+        if !(kind is FwKind::FieldFirst) { one.ask() }
+      }
+      fw_with(second, fn(root : view::View) { if nested { let _ = root.box(make) } else { make(root) } }, fn(t, at, _wid) {
+        if !one.given(t, at) { faults.push("\{fw_name(kind)}, nested \{nested}") }
+        if kind is FwKind::Catcher && at == 0 {
+          t.key(key_enter)
+          if one.typed.v == 0 { faults.push("no key told") }
+        }
+        fw_idle(fw_name(kind))
+      })
+    }
+  }
+  debug_assert(faults.is_empty(), "lost: \{mwf_strs(faults)}")
+}
+
+test "focus waits: asked as the first window is built, given with the keyboard once it is up" {
+  fw_built(false)
+}
+
+test "focus waits: asked as a second window is built, given with the keyboard once it is up" {
+  fw_built(true)
+}
+
+/// `ask` in the middle of a switch into window `wid` (or, `back`, of the switch back to the first), then `between` in the
+/// same event, before what waits is given.
+fn fw_mid(t : Tester, wid : Int, back : Bool, ask : () -> Unit, between : () -> Unit) -> Unit {
+  let armed = signals::ref_new(false)
+  let asked = signals::ref_new(false)
+  let told = fn() {
+    if armed.v && window_switching.v && (window_now.now == 0) == back {
+      armed.v = false
+      asked.v = true
+      ask()
+    }
+  }
+  window_kept(fn() { told }, told)
+  t.in_window(wid, fn() { () })
+  view_event(fn() {
+    armed.v = true
+    in_window(wid, fn() { () })
+    debug_assert(asked.v, "asked in the middle of a switch")
+    between()
+  }, what="test")
+  let _ = windows_kept.pop()
+  t.draw()
+}
+
+fn fw_switched(second : Bool, back : Bool) -> Unit {
+  let faults : Array[String] = []
+  for kind in fw_kinds() {
+    let one = fw_one(kind)
+    fw_with(second, fn(root : view::View) { one.make(root) }, fn(t, at, wid) {
+      fw_mid(t, wid, back, fn() { one.ask() }, fn() { () })
+      t.draw()
+      if !one.given(t, at) { faults.push(fw_name(kind)) }
+      fw_idle(fw_name(kind))
+    })
+  }
+  debug_assert(faults.is_empty(), "lost: \{mwf_strs(faults)}")
+}
+
+test "focus waits: the first window's asked as it is left for a second is given once that is over" {
+  fw_switched(false, false)
+}
+
+test "focus waits: the first window's asked as it is put back is given once that is over" {
+  fw_switched(false, true)
+}
+
+test "focus waits: a second window's asked as it is put in place is given once that is over" {
+  fw_switched(true, false)
+}
+
+test "focus waits: a second window's asked as the first is put back is given once that is over" {
+  fw_switched(true, true)
+}
+
+test "focus waits: a window closed meanwhile takes what waited with it, one opened under its number given nothing" {
+  for reopen in [false, true] {
+    for kind in fw_kinds() {
+      let ones : Array[FwOne] = []
+      fw_with(true, fn(root : view::View) {
+        let one = fw_one(kind)
+        ones.push(one)
+        one.make(root)
+      }, fn(t, _at, wid) {
+        fw_mid(t, wid, true, fn() { ones[0].ask() }, fn() {
+          window_close_here(wid)
+          if reopen {
+            t.fake.window_ids = wid - 1
+            debug_assert(window_open_here("again") == wid, "opened under the same number")
+          }
+        })
+        t.draw()
+        fw_idle(fw_name(kind))
+        debug_assert(g().focus == 0 && pending_focus_field.v is Option::None, "\{fw_name(kind)}: nothing of the first's")
+        if reopen {
+          debug_assert(ones.length() == 2 && ones[1].view().id() == ones[0].view().id(), "a node of the same id")
+          debug_assert(ones[1].view().tree.focused_now().0 is Option::None, "\{fw_name(kind)}: given to the new window's")
+        }
+      })
+    }
+  }
+}
+
+test "focus waits: a build that fails takes what waited with it" {
+  let one = fw_one(.Catcher)
+  let t = Tester::tree(fw_blank, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(w : Int, _what : String) {
+    fn(root : view::View) {
+      one.make(root, on=.Is(false))
+      one.ask()
+      debug_assert(focus_waits.length() == 1, "waits")
+      window_close_here(w)
+    }
+  })
+  let _ = window_open_here("gone")
+  t.draw()
+  t.draw()
+  debug_assert(!t.fake.dev.key_catch && g().focus == 0, "given nothing")
+  fw_idle("failed")
+  t.dispose()
+}
+
+test "focus waits: a node gone meanwhile is given nothing" {
+  for kind in fw_kinds() {
+    let one = fw_one(kind)
+    let shown = signals::signal(true)
+    fw_with(false, fn(root : view::View) { root.show(fn() { shown.get() }, fn(p : view::View) { one.make(p) }) }, fn(t, _at, wid) {
+      fw_mid(t, wid, false, fn() { one.ask() }, fn() { shown.set(false) })
+      debug_assert(g().focus == 0 && pending_focus_field.v is Option::None && !t.fake.ime_active, fw_name(kind))
+      fw_idle(fw_name(kind))
+    })
+  }
+}
+
+test "focus waits: what can take the focus is asked as it is given, not as it was asked" {
+  // (`on` as it is asked, as it is given)
+  for case in [(false, true), (true, false), (false, false)] {
+    let (first, then) = case
+    // in the middle of a switch
+    let one = fw_one(.Catcher)
+    let on = signals::signal(first)
+    fw_with(false, fn(root : view::View) { one.make(root, on=.By(fn() { on.get() })) }, fn(t, _at, wid) {
+      fw_mid(t, wid, false, fn() { one.ask() }, fn() { on.set(then) })
+      debug_assert(one.given(t, 0) == then && t.fake.dev.key_catch == then, "switched, \{first} then \{then}")
+      fw_idle("switched")
+      // (never given later either)
+      on.set(true)
+      t.draw()
+      debug_assert(one.given(t, 0) == then, "switched, able later")
+    })
+    // in a build
+    for second in [false, true] {
+      let one = fw_one(.Catcher)
+      let on = signals::signal(first)
+      fw_with(second, fn(root : view::View) {
+        one.make(root, on=.By(fn() { on.get() }))
+        one.ask()
+        on.set(then)
+      }, fn(t, at, _wid) {
+        debug_assert(one.given(t, at) == then, "built, second \{second}, \{first} then \{then}")
+        fw_idle("built")
+        on.set(true)
+        t.draw()
+        debug_assert(one.given(t, at) == then, "built, able later")
+      })
+    }
+  }
+}
+
+test "focus waits: the focus come to something else meanwhile stays there" {
+  let one = fw_one(.Catcher)
+  let other = fw_one(.Field)
+  fw_with(false, fn(root : view::View) {
+    one.make(root)
+    other.make(root)
+  }, fn(t, _at, wid) {
+    fw_mid(t, wid, false, fn() { one.ask() }, fn() { other.ask() })
+    debug_assert(other.given(t, 0), "given by the app since")
+    // (to where it was as it was asked, moved away and back: still the later one)
+    fw_mid(t, wid, false, fn() { one.ask() }, fn() { other.ask() })
+    debug_assert(other.given(t, 0), "given again where it was")
+    other.field.let_go()
+    t.draw()
+    fw_mid(t, wid, false, fn() { one.ask() }, fn() {
+      on_pointer(0, 50.0, 45.0, 0)
+      on_pointer(2, 50.0, 45.0, 0)
+    })
+    debug_assert(other.given(t, 0), "pressed by the person since")
+    fw_idle("moved")
+  })
+}
+
+test "focus waits: let go of again meanwhile, given nothing" {
+  for kind in [FwKind::Catcher, FwKind::Field, FwKind::Doc] {
+    for second in [false, true] {
+      let one = fw_one(kind)
+      fw_with(second, fn(root : view::View) {
+        one.make(root)
+        one.ask()
+        one.undo()
+      }, fn(t, at, wid) {
+        let had = fn() -> Bool { one.view().tree.focused_now().0 is Some(_) || t.fake.ime_active }
+        debug_assert(!had(), "\{fw_name(kind)}, built, second \{second}")
+        fw_mid(t, wid, !second, fn() { one.ask() }, fn() { one.undo() })
+        t.draw()
+        debug_assert(!had(), "\{fw_name(kind)}, switched, second \{second}")
+        fw_idle(fw_name(kind))
+        t.in_window(at, fn() { one.ask() })
+        t.draw()
+        debug_assert(one.given(t, at), "asked again")
+      })
+    }
+  }
+}
+
+fn FwOne::undo(self : FwOne) -> Unit {
+  match self.kind {
+    FwKind::Catcher => key_catcher_focus_set(self.view(), false)
+    FwKind::Doc => self.doc.blur()
+    _ => self.field.let_go()
+  }
+}
+
+/// When two things are asked of the focus one after the other.
+enum FwWhen {
+  /// As the window is built.
+  Built
+  /// In the middle of a switch.
+  Switching
+  /// The first in the middle of a switch, the second after it, in the same event.
+  Across
+  /// With the window up.
+  Ready
+}
+
+fn fw_when_name(when : FwWhen) -> String {
+  match when {
+    FwWhen::Built => "built"
+    FwWhen::Switching => "switching"
+    FwWhen::Across => "across"
+    FwWhen::Ready => "ready"
+  }
+}
+
+/// What has the focus (0: neither, 1, 2) after `op` where `had` had it. `op`: 1, 2 asked for; -1, -2 let go of, which is
+/// nothing where another has it.
+fn fw_after(had : Int, op : Int) -> Int {
+  if op > 0 { op } else if had == -op { 0 } else { had }
+}
+
+/// Every two of: either of two asked for, either let go of; the first with the focus since its window was built (`held`)
+/// or neither. Whenever they are asked, the outcome is that of a window that is up, but for one: asked for and let go of
+/// again before it was given, it never had the focus, which stays where it was.
+fn fw_pairs(when : FwWhen) -> Unit {
+  let kinds = [FwKind::Catcher, FwKind::Field, FwKind::Doc]
+  let ops = [1, -1, 2, -2]
+  let faults : Array[String] = []
+  for ka in kinds {
+    for kb in kinds {
+      for second in [false, true] {
+        for held in [false, true] {
+          for x in ops {
+            for y in ops {
+              let a = fw_one(ka)
+              let b = fw_one(kb)
+              let run = fn(op : Int) {
+                let one = if op == 1 || op == -1 { a } else { b }
+                if op > 0 { one.ask() } else { one.undo() }
+              }
+              let built = when is FwWhen::Built
+              fw_with(second, fn(root : view::View) {
+                a.make(root)
+                b.make(root)
+                if held { a.ask() }
+                if built {
+                  run(x)
+                  run(y)
+                }
+              }, fn(t, at, wid) {
+                match when {
+                  FwWhen::Built => ()
+                  FwWhen::Ready => t.in_window(at, fn() {
+                    run(x)
+                    run(y)
+                  })
+                  FwWhen::Switching => fw_mid(t, wid, second, fn() {
+                    run(x)
+                    run(y)
+                  }, fn() { () })
+                  FwWhen::Across => fw_mid(t, wid, second, fn() { run(x) }, fn() { in_window(at, fn() { run(y) }) })
+                }
+                t.draw()
+                let had = if held { 1 } else { 0 }
+                let never = (when is FwWhen::Switching || when is FwWhen::Across) && x > 0 && y == -x
+                let want = if never { fw_after(had, y) } else { fw_after(fw_after(had, x), y) }
+                let got = if a.given(t, at) { 1 } else if b.given(t, at) { 2 } else { 0 }
+                let none = a.view().tree.focused_now().0 is Option::None
+                if got != want || none != (want == 0) {
+                  faults.push("\{fw_name(ka)} \{fw_name(kb)}, second \{second}, held \{held}: \{x} then \{y} is \{got}, not \{want}")
+                }
+                fw_idle(fw_when_name(when))
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.is_empty(), "\{fw_when_name(when)}, \{faults.length()}: \{mwf_strs(faults)}")
+}
+
+test "focus waits: asked for and let go of, any two as a window is built" {
+  fw_pairs(.Built)
+}
+
+test "focus waits: asked for and let go of, any two in the middle of a switch" {
+  fw_pairs(.Switching)
+}
+
+test "focus waits: asked for and let go of, one in the middle of a switch and one after it" {
+  fw_pairs(.Across)
+}
+
+test "focus waits: asked for and let go of, any two in a window that is up" {
+  fw_pairs(.Ready)
+}
+
+test "focus waits: one asked for, another let go of, a third asked for: the third has it" {
+  let kinds = [FwKind::Catcher, FwKind::Field, FwKind::Doc]
+  let faults : Array[String] = []
+  for ka in kinds {
+    for kb in kinds {
+      for kc in kinds {
+        for second in [false, true] {
+          for when in [FwWhen::Built, FwWhen::Switching, FwWhen::Ready] {
+            let a = fw_one(ka)
+            let b = fw_one(kb)
+            let c = fw_one(kc)
+            let run = fn() {
+              b.ask()
+              a.undo()
+              c.ask()
+            }
+            fw_with(second, fn(root : view::View) {
+              a.make(root)
+              b.make(root)
+              c.make(root)
+              a.ask()
+              if when is FwWhen::Built { run() }
+            }, fn(t, at, wid) {
+              match when {
+                FwWhen::Switching => {
+                  debug_assert(a.given(t, at), "the first to begin with")
+                  fw_mid(t, wid, second, run, fn() { () })
+                }
+                FwWhen::Ready => t.in_window(at, run)
+                _ => ()
+              }
+              t.draw()
+              if !c.given(t, at) {
+                faults.push("\{fw_name(ka)} \{fw_name(kb)} \{fw_name(kc)}, second \{second}, \{fw_when_name(when)}")
+              }
+              fw_idle(fw_when_name(when))
+            })
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.is_empty(), "\{faults.length()}: \{mwf_strs(faults)}")
+}
+
+test "focus waits: the third turns out not to take it: the first let go of, the second not given in its place" {
+  let a = fw_one(.Catcher)
+  let b = fw_one(.Catcher)
+  let c = fw_one(.Catcher)
+  let on = signals::signal(true)
+  fw_with(false, fn(root : view::View) {
+    a.make(root)
+    b.make(root)
+    c.make(root, on=.By(fn() { on.get() }))
+    a.ask()
+  }, fn(t, _at, wid) {
+    debug_assert(a.given(t, 0), "the first to begin with")
+    fw_mid(t, wid, false, fn() {
+      b.ask()
+      a.undo()
+      c.ask()
+    }, fn() { on.set(false) })
+    debug_assert(g().focus == 0 && !t.fake.dev.key_catch, "none")
+  })
+}
+
+test "focus waits: what has the focus asked for again as its window is built keeps it over one that could not take it yet" {
+  let faults : Array[String] = []
+  for ka in fw_kinds() {
+    for kb in [FwKind::Catcher, FwKind::Asked] {
+      for second in [false, true] {
+        let a = fw_one(ka)
+        let b = fw_one(kb)
+        let on = signals::signal(false)
+        fw_with(second, fn(root : view::View) {
+          a.make(root)
+          b.make(root, on=.By(fn() { on.get() }))
+          a.ask()
+          b.ask()
+          a.ask()
+          if ka is FwKind::Asked { debug_assert(a.view().ask_focus(), "said to have it") }
+          on.set(true)
+        }, fn(t, at, _wid) {
+          if !a.given(t, at) { faults.push("\{fw_name(ka)} over \{fw_name(kb)}, second \{second}") }
+          fw_idle(fw_name(ka))
+        })
+      }
+    }
+  }
+  debug_assert(faults.is_empty(), mwf_strs(faults))
+}
+
+test "focus waits: what comes to take the focus only later in its window's build is given it, shown as it was asked" {
+  for kind in [FwKind::Catcher, FwKind::Asked] {
+    for second in [false, true] {
+      for visible in [false, true] {
+        let a = fw_one(.Catcher)
+        let one = fw_one(kind)
+        let on = signals::signal(false)
+        fw_with(second, fn(root : view::View) {
+          a.make(root)
+          one.make(root, on=.By(fn() { on.get() }))
+          a.ask()
+          if kind is FwKind::Asked {
+            debug_assert(!one.view().ask_focus(visible~), "not yet")
+          } else {
+            one.ask()
+          }
+          on.set(true)
+        }, fn(t, at, _wid) {
+          debug_assert(one.given(t, at), "\{fw_name(kind)}, second \{second}")
+          debug_assert(!(kind is FwKind::Asked) || one.view().tree.focused_now().1 == visible, "shown, second \{second}")
+          fw_idle(fw_name(kind))
+        })
+      }
+    }
+  }
+}
+
+test "focus waits: a view given the focus at once as its window is built is shown as it was asked" {
+  for second in [false, true] {
+    for visible in [false, true] {
+      let one = fw_one(.Asked)
+      fw_with(second, fn(root : view::View) {
+        one.make(root)
+        debug_assert(one.view().ask_focus(visible~), "at once")
+      }, fn(t, at, _wid) {
+        debug_assert(one.given(t, at) && one.view().tree.focused_now().1 == visible, "second \{second}, visible \{visible}")
+      })
+    }
+  }
+}
+
+test "focus waits: let go of for another that turns out not to take it, the first has it no more" {
+  let one = fw_one(.Catcher)
+  let other = fw_one(.Catcher)
+  let on = signals::signal(true)
+  fw_with(false, fn(root : view::View) {
+    one.make(root)
+    other.make(root, on=.By(fn() { on.get() }))
+    one.ask()
+  }, fn(t, _at, wid) {
+    fw_mid(t, wid, false, fn() {
+      one.undo()
+      other.ask()
+    }, fn() { on.set(false) })
+    debug_assert(g().focus == 0 && !t.fake.dev.key_catch, "neither")
+  })
+}
+
+test "focus waits: a field no node holds, asked in the middle of a switch, has it as one comes to, nothing else moved" {
+  let one = fw_one(.Field)
+  let other = fw_one(.Catcher)
+  let shown = signals::signal(false)
+  fw_with(false, fn(root : view::View) {
+    other.make(root)
+    root.show(fn() { shown.get() }, fn(p : view::View) { one.make(p) })
+  }, fn(t, _at, wid) {
+    other.ask()
+    t.draw()
+    fw_mid(t, wid, false, fn() { one.ask() }, fn() { () })
+    debug_assert(other.given(t, 0), "left where it is")
+    shown.set(true)
+    t.draw()
+    debug_assert(one.given(t, 0), "given as it is held")
+  })
+}
+
+test "focus waits: of what is asked in one window the last is given" {
+  let faults : Array[String] = []
+  for a in fw_kinds() {
+    for b in fw_kinds() {
+      for second in [false, true] {
+        let first = fw_one(a)
+        let last = fw_one(b)
+        let make = fn(one : FwOne, p : view::View) {
+          if one.kind is FwKind::FieldFirst { one.ask() }
+          one.make(p)
+          if !(one.kind is FwKind::FieldFirst) { one.ask() }
+        }
+        let what = "\{fw_name(a)} then \{fw_name(b)}, second \{second}"
+        fw_with(second, fn(root : view::View) {
+          make(first, root)
+          make(last, root)
+        }, fn(t, at, wid) {
+          if !last.given(t, at) { faults.push("built: \{what}") }
+          fw_mid(t, wid, second, fn() {
+            last.ask()
+            first.ask()
+          }, fn() { () })
+          t.draw()
+          if !first.given(t, at) { faults.push("switched: \{what}") }
+          fw_idle(what)
+        })
+      }
+    }
+  }
+  debug_assert(faults.is_empty(), mwf_strs(faults))
+}
+
+test "focus waits: a node that cannot take the focus in a window that is up is ignored as ever" {
+  let one = fw_one(.Catcher)
+  let on = signals::signal(false)
+  fw_with(false, fn(root : view::View) { one.make(root, on=.By(fn() { on.get() })) }, fn(t, _at, _wid) {
+    t.fake.wants = false
+    one.ask()
+    debug_assert(!t.fake.wants, "no frame asked for")
+    fw_idle("ignored")
+    on.set(true)
+    t.draw()
+    debug_assert(g().focus == 0 && !t.fake.dev.key_catch, "not given later")
+  })
+}
+
+test "focus waits: a key catcher asked for from another window has its own window's focus, not a node of the same id" {
+  let ones : Array[FwOne] = []
+  let page = fn(root : view::View) {
+    let one = fw_one(.Catcher)
+    ones.push(one)
+    one.make(root)
+  }
+  let t = Tester::tree(page, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { page })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  debug_assert(ones[0].view().id() == ones[1].view().id(), "nodes of the same id")
+  let held = fn(i : Int) -> Bool { ones[i].view().tree.focused_now().0 is Some(_) }
+  ones[1].ask()
+  t.draw()
+  debug_assert(!held(0) && held(1), "first \{held(0)}, second \{held(1)}")
+  t.in_window(wid, fn() { ones[0].ask() })
+  t.draw()
+  debug_assert(held(0) && held(1), "each its own")
+  key_catcher_focus_set(ones[1].view(), false)
+  t.draw()
+  debug_assert(held(0) && !held(1), "let go of in its own, first \{held(0)}, second \{held(1)}")
+  t.dispose()
+}
+
+/// The state of the window whose nodes are asked, for the table below.
+enum FwState {
+  Building
+  /// Its tree still being built, windows being switched meanwhile.
+  BuildingMid
+  /// Its tree up, in the middle of a switch.
+  UpMid
+  Up
+}
+
+fn fw_state_name(state : FwState) -> String {
+  match state {
+    FwState::Building => "building"
+    FwState::BuildingMid => "building, mid-switch"
+    FwState::UpMid => "up, mid-switch"
+    FwState::Up => "up"
+  }
+}
+
+/// `ops` done with the window in `state`, its nodes made by `make` before; then `f` with the window up and drawn.
+fn fw_in_state(state : FwState, second : Bool, make : (view::View) -> Unit, ops : () -> Unit, f : (Tester, Int) -> Unit) -> Unit {
+  let done = signals::ref_new(false)
+  let ops = fn() {
+    debug_assert(!done.v, "once")
+    done.v = true
+    ops()
+  }
+  match state {
+    FwState::BuildingMid => {
+      let armed = signals::ref_new(false)
+      let told = fn() {
+        if armed.v && window_switching.v {
+          armed.v = false
+          ops()
+        }
+      }
+      let t = Tester::tree(fw_blank, w=400.0, h=300.0, windows_beside=true)
+      window_kept(fn() { told }, told)
+      set_window_tree(fn(_wid : Int, _what : String) {
+        fn(root : view::View) {
+          make(root)
+          armed.v = true
+          in_window(0, fn() { () })
+        }
+      })
+      let wid = mwf_open_sec(t, "sec")
+      t.draw()
+      debug_assert(done.v, "done")
+      f(t, wid)
+      let _ = windows_kept.pop()
+      t.dispose()
+    }
+    _ => fw_with(second, fn(root : view::View) {
+      make(root)
+      if state is FwState::Building { ops() }
+    }, fn(t, at, wid) {
+      match state {
+        FwState::UpMid => fw_mid(t, wid, second, ops, fn() { () })
+        FwState::Up => t.in_window(at, ops)
+        _ => ()
+      }
+      t.draw()
+      debug_assert(done.v, "done")
+      f(t, at)
+    })
+  }
+}
+
+test "focus waits: every way in, whatever its window's state: who has it at once, and who in the end" {
+  let faults : Array[String] = []
+  // (who: 0 none, 1 the one that has it to begin with, 2 the other)
+  let who = fn(a : FwOne, b : FwOne) -> Int {
+    let now = a.view().tree.focused_now().0
+    if now == Some(a.view().id()) { 1 } else if now == Some(b.view().id()) { 2 } else { 0 }
+  }
+  for ka in [FwKind::Catcher, FwKind::Field, FwKind::Doc] {
+    for kb in [FwKind::Catcher, FwKind::Field, FwKind::Doc, FwKind::Asked] {
+      for state in [FwState::Building, FwState::BuildingMid, FwState::UpMid, FwState::Up] {
+        for second in [false, true] {
+          for then in [0, 1, 2] {
+            let a = fw_one(ka)
+            let b = fw_one(kb)
+            let first = signals::ref_new(-1)
+            let last = signals::ref_new(-1)
+            fw_in_state(state, second, fn(root : view::View) {
+              a.make(root)
+              b.make(root)
+              a.ask()
+            }, fn() {
+              b.ask()
+              first.v = who(a, b)
+              match then {
+                1 => a.undo()
+                // (View::focus_let_go is of whichever has it, or was asked for)
+                2 => if kb is FwKind::Asked { b.view().focus_let_go() } else { b.undo() }
+                _ => ()
+              }
+              last.v = who(a, b)
+            }, fn(t, at) {
+              let waits = state is FwState::UpMid
+              let want = if then != 2 { 2 } else if waits && !(kb is FwKind::Asked) { 1 } else { 0 }
+              let end = if a.given(t, at) { 1 } else if b.given(t, at) { 2 } else { 0 }
+              let none = who(a, b) == 0
+              if first.v != (if waits { 1 } else { 2 }) || last.v != (if waits { 1 } else { want }) || end != want || none != (want == 0) {
+                faults.push("\{fw_name(kb)} over \{fw_name(ka)}, \{fw_state_name(state)}, second \{second}, then \{then}: \{first.v}, \{last.v}, \{end}, not \{want}")
+              }
+              fw_idle(fw_state_name(state))
+            })
+          }
+        }
+      }
+    }
+  }
+  debug_assert(faults.is_empty(), "\{faults.length()}: \{mwf_strs(faults)}")
+}
+
+test "focus waits: a disabled field is not given it, whatever its window's state, what has it left with it" {
+  for state in [FwState::Building, FwState::BuildingMid, FwState::UpMid, FwState::Up] {
+    for second in [false, true] {
+      let a = fw_one(.Catcher)
+      let off = Field::new(text="abc")
+      fw_in_state(state, second, fn(root : view::View) {
+        a.make(root)
+        let _ = field(root, off, max_lines=1, label="Off", disabled=fn() { true }).width(100.0).height(30.0)
+        a.ask()
+      }, fn() { off.focus() }, fn(t, at) {
+        debug_assert(a.given(t, at) && !off.is_focus_asked(), "\{fw_state_name(state)}, second \{second}")
+        fw_idle(fw_state_name(state))
+      })
+    }
+  }
+}
+
+test "focus waits: a field asked for or let go of from another window has its own window's focus, that one's left" {
+  let one = fw_one(.Field)
+  let here = fw_one(.Catcher)
+  let t = Tester::tree(fn(root : view::View) { here.make(root) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { one.make(root) } })
+  t.draw()
+  let _ = mwf_open_sec(t, "sec")
+  t.draw()
+  t.in_window(0, fn() {
+    here.ask()
+    one.ask()
+  })
+  t.draw()
+  let has = fn(o : FwOne) -> Bool { o.view().tree.focused_now().0 == Some(o.view().id()) }
+  debug_assert(has(one) && has(here), "asked: \{has(one)}, \{has(here)}")
+  t.in_window(0, fn() { one.undo() })
+  t.draw()
+  debug_assert(!has(one) && has(here), "let go: \{has(one)}, \{has(here)}")
+  t.dispose()
+}
+
+test "focus waits: View::focus_let_go lets go of its own window's, whenever it is asked" {
+  for kind in fw_kinds() {
+    for second in [false, true] {
+      let one = fw_one(kind)
+      let root_of : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let what = "\{fw_name(kind)}, second \{second}"
+      fw_with(second, fn(root : view::View) {
+        root_of.v = Some(root)
+        one.make(root)
+        one.ask()
+        root.focus_let_go()
+      }, fn(t, at, wid) {
+        let root = mwf_get_view(root_of, "root")
+        debug_assert(root.tree.focused_now().0 is Option::None, "\{what}: built")
+        for back in [false, true] {
+          t.in_window(at, fn() { one.ask() })
+          t.draw()
+          debug_assert(one.given(t, at), "\{what}: given")
+          fw_mid(t, wid, back, fn() {
+            one.ask()
+            root.focus_let_go()
+          }, fn() { () })
+          t.draw()
+          debug_assert(root.tree.focused_now().0 is Option::None && !t.fake.ime_active, "\{what}: switched, back \{back}")
+          fw_mid(t, wid, back, fn() {
+            root.focus_let_go()
+            one.ask()
+          }, fn() { () })
+          t.draw()
+          debug_assert(one.given(t, at), "\{what}: asked after, back \{back}")
+        }
+        t.in_window(wid - at, fn() { root.focus_let_go() })
+        t.draw()
+        debug_assert(root.tree.focused_now().0 is Option::None, "\{what}: from the other window")
+        fw_idle(what)
+      })
+    }
+  }
+}
+
+test "focus waits: what a read left for the next frame goes with its tree, whichever way that is let go of" {
+  for how in ["the run", "the app", "the window"] {
+    for off in [false, true] {
+      let one = fw_one(.Catcher)
+      let second = how == "the window"
+      let t = Tester::tree(fn(root : view::View) { if second { fw_blank(root) } else { one.make(root) } }, w=400.0, h=300.0, windows_beside=true)
+      set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { if second { one.make(root) } else { fw_blank(root) } } })
+      t.draw()
+      let wid = mwf_open_sec(t, "sec")
+      let armed = signals::ref_new(false)
+      let told = fn() {
+        if armed.v && window_switching.v {
+          armed.v = false
+          if off { one.undo() } else { one.ask() }
+        }
+      }
+      window_kept(fn() { told }, told)
+      t.in_window(wid, fn() { () })
+      let read = signals::computed(fn(_p : Option[Bool]) {
+        armed.v = true
+        in_window(wid, fn() { () })
+        true
+      })
+      let _ = read.untracked()
+      let _ = windows_kept.pop()
+      debug_assert(focus_waits.length() == 1 && focus_waits_owed.v, "\{how}: left for the next frame")
+      match how {
+        "the app" => set_view_app(fw_blank)
+        "the window" => window_close_here(wid)
+        _ => ()
+      }
+      if how != "the run" { fw_idle(how) }
+      t.dispose()
+      fw_idle(how)
+    }
+  }
+}
+
+test "focus waits: what has the focus as its window is built and can take it no more by its end leaves none, the host told" {
+  for kind in [FwKind::Catcher, FwKind::Asked] {
+    for second in [false, true] {
+      let one = fw_one(kind)
+      let on = signals::signal(true)
+      fw_with(second, fn(root : view::View) {
+        one.make(root, on=.By(fn() { on.get() }))
+        one.ask()
+        on.set(false)
+      }, fn(t, at, _wid) {
+        t.in_window(at, fn() {
+          let none = one.view().tree.focused_now().0 is Option::None && g().focus == 0
+          debug_assert(none && !t.fake.ime_active && !t.fake.dev.key_catch, "\{fw_name(kind)}, second \{second}")
+        })
+        fw_idle(fw_name(kind))
+      })
+    }
+  }
+}
+
+test "focus waits: what is under one that takes no press till later in its window's build is given it" {
+  let faults : Array[String] = []
+  for kind in fw_kinds() {
+    for second in [false, true] {
+      let one = fw_one(kind)
+      let on = signals::signal(false)
+      fw_with(second, fn(root : view::View) {
+        let _ = root.box(fn(p : view::View) {
+          let _ = p.presses(.By(fn() { on.get() }))
+          if kind is FwKind::FieldFirst { one.ask() }
+          one.make(p)
+          if !(kind is FwKind::FieldFirst) { one.ask() }
+        })
+        on.set(true)
+      }, fn(t, at, _wid) {
+        if !one.given(t, at) { faults.push("\{fw_name(kind)}, second \{second}") }
+        fw_idle(fw_name(kind))
+      })
+    }
+  }
+  debug_assert(faults.is_empty(), "lost: \{mwf_strs(faults)}")
+}
+
+test "a column its window's builder sets going on by itself is known to move by the window's runtime" {
+  for second in [false, true] {
+    let scroll = view::Scroll::new()
+    fw_with(second, fn(root : view::View) {
+      let _ = scroll_box(root, fn(c : view::View) { let _ = c.box(fn(v) { let _ = v.width(50.0).height(5000.0) }) }, scroll~)
+      scroll.edge_toward(0.05)
+    }, fn(t, at, _wid) {
+      t.in_window(at, fn() {
+        debug_assert(scroll.glides_till() is Some(_), "goes on, second \{second}")
+        debug_assert(tree_glides_end() is Some(_), "known, second \{second}")
+      })
+    })
+  }
+}

@@ -106,7 +106,7 @@ fn preview_json_escape(s : String) -> String {
   if out.length() == 0 {
     return ""
   }
-  bytes_from_ptr(array_data_ptr(out), out.length()).to_string()
+  unsafe { bytes_from_ptr(array_data_ptr(out), out.length()) }.to_string()
 }
 
 fn preview_json_str(s : String) -> String {
@@ -833,6 +833,7 @@ fn preview_run_viewport(
   transitions_only : Bool,
   fps : Int,
   max : Int,
+  nav_able : Bool,
 ) -> Bool {
   let theme_str = if dark { "dark" } else { "light" }
   let stem = cfg.name + "_" + vp.dim_label + "_" + theme_str
@@ -880,6 +881,7 @@ fn preview_run_viewport(
     false,
     0.0,
     keeps_sources=cfg.audit,
+    nav_able=nav_able,
     on_begun=fn() {
       if cfg.audit && effective_policy.a11y {
         hostapi::host().a11y_on = fn() { true }
@@ -902,6 +904,7 @@ fn preview_run_viewport(
   )
   t.set_frame_period(1000.0 / fps.to_double())
 
+  let bars = SystemBarSketch::new(nav_able)
   let mut drive_ok = true
   let mut frames_ok = true
   let mut video_ok = true
@@ -954,7 +957,8 @@ fn preview_run_viewport(
       let draw_frame = fn(tt : ui::Tester) -> Bool {
         let (r, g, b) = clear_rgb_from_theme(dark)
         let scene = tt.scene()
-        let (inst, count) = prepare_metal_instances(scene)
+        let (app_inst, app_count) = prepare_metal_instances(scene)
+        let (inst, count) = bars.over(tt, vp.w, vp.h, vp.scale, dark, app_inst, app_count)
         last_drawn_count.v = tt.drawn().length()
         if cfg.video {
           let prev_h = hostapi::host()
@@ -1053,10 +1057,9 @@ fn preview_run_viewport(
           false
         }
         None =>
-        if drive_passed(run.logs) {
+        if drive_passed_said(run.logs) {
           true
         } else {
-          log_drive_failures(run.logs)
           vp_error = preview_first_drive_error(run.logs)
           false
         }
@@ -1074,7 +1077,7 @@ fn preview_run_viewport(
         }
       }
 
-      saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false)
+      saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false, bars=bars)
       if !saved_png && vp_error == "" {
         vp_error = "could not write \{png_path}"
       }
@@ -1085,7 +1088,7 @@ fn preview_run_viewport(
     }
   } else {
     drawn_count = t.drawn().length()
-    saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false)
+    saved_png = snapshot_tester(t, vp.w, vp.h, vp.scale, dark, png_path, false, false, bars=bars)
     if !saved_png {
       vp_error = "could not write \{png_path}"
     }
@@ -1136,6 +1139,7 @@ fn preview_run_viewport(
     fault_boxes = preview_collect_fault_boxes(t, faults)
   }
 
+  bars.release()
   dispose_keeping_atlas(t, vp.scale)
   if cfg.audit && effective_policy.fanout {
     signals::fanout_limit.v = 0
@@ -1198,6 +1202,8 @@ fn emit_shot_font_report() -> Unit {
   if !want {
     return
   }
+  let plat = host::host_platform()
+  let host_default_cv11 = plat == 0 || plat == 1 || plat == 3
   let events = ui::face_load_events()
   let mut out = "INVAR_FONT_JSON:["
   let mut i = 0
@@ -1207,6 +1213,11 @@ fn emit_shot_font_report() -> Unit {
     }
     let ev = events[i]
     let ok_str = if ev.ok { "true" } else { "false" }
+    let feats_declared = match ui::face_features(ev.face) {
+      Some(_) => "true"
+      None => "false"
+    }
+    let feats_eff = ui::face_effective_features(ev.face, host_default_cv11)
     out = out +
     "{\"kind\":" + preview_json_str(ev.kind) +
     ",\"face\":" + ev.face.to_string() +
@@ -1214,7 +1225,9 @@ fn emit_shot_font_report() -> Unit {
     ",\"weight\":" + ev.weight.to_string() +
     ",\"bytes\":" + ev.bytes.to_string() +
     ",\"ok\":" + ok_str +
-    ",\"seq\":" + ev.seq.to_string() + "}"
+    ",\"seq\":" + ev.seq.to_string() +
+    ",\"features_declared\":" + feats_declared +
+    ",\"features\":" + preview_json_str(feats_eff) + "}"
     i += 1
   }
   out = out + "]"
@@ -1233,6 +1246,7 @@ fn preview_with_env(
   transitions_only~ : Bool = true,
   fps~ : Int = film_fps,
   max~ : Int = 3000,
+  nav_able~ : Bool = false,
 ) -> Int {
   if !is_supported() {
     say("INVAR_PREVIEW_ERROR:offscreen rendering is not supported on this host")
@@ -1270,6 +1284,7 @@ fn preview_with_env(
         transitions_only,
         fps,
         max,
+        nav_able,
       )
       if !vp_ok {
         all_ok = false
@@ -1282,6 +1297,7 @@ fn preview_with_env(
 /// Render any `view::View` application offscreen across configured viewports and themes (`INVAR_SHOT_*`),
 /// replay optional `.drive` scripts in a single pass with exact frame extraction and optional MP4 capture,
 /// run `ui::Tester::audit_with`, and emit structured `INVAR_PREVIEW_JSON:` lines.
+/// `nav_able`: as `picture`'s, the bars' room given by a `system` step of the script.
 /// Returns `0` only when every viewport renders, passes its script/frame checks, and reports zero audit faults.
 pub fn preview(
   tree : (view::View) -> Unit,
@@ -1294,6 +1310,7 @@ pub fn preview(
   transitions_only~ : Bool = true,
   fps~ : Int = film_fps,
   max~ : Int = 3000,
+  nav_able~ : Bool = false,
 ) -> Int {
   let native_env = host::native_host().env
   preview_with_env(
@@ -1308,5 +1325,6 @@ pub fn preview(
     transitions_only=transitions_only,
     fps=fps,
     max=max,
+    nav_able=nav_able,
   )
 }

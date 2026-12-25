@@ -65,6 +65,9 @@ static WCHAR update_error[300];
 // the build asked for (its file's name), and once ready, where its installer is, its expected SHA-256, and its folder
 static WCHAR update_file[MAX_PATH], update_ready[MAX_PATH * 2], update_ready_dir[MAX_PATH];
 static char update_ready_sha256[65];
+// the one ready, open since before it was checked (update_hold): nobody can write it, take it away or put another in its
+// place till this is closed. NULL: it could not be held so, and is checked again right before it is started
+static HANDLE update_held;
 static volatile LONG update_working, update_untold;
 static volatile LONG update_app_ready, update_health_sent, update_applying_now;
 // (an installer started to run the app again as this one quits: @hostapi.relaunch's, win_life.h)
@@ -99,6 +102,23 @@ static int update_powering_off_now(void) {
 #ifndef UPDATE_SAID
 #define UPDATE_SAID(phase)
 #endif
+// (and stand in for the parts of an apply that take long, or fail)
+#ifndef UPDATE_APPLY_SHA256
+#define UPDATE_APPLY_SHA256 file_sha256
+#endif
+#ifndef UPDATE_CREATE_PROCESS
+#define UPDATE_CREATE_PROCESS CreateProcessW
+#endif
+#ifndef UPDATE_CREATE_JOB
+#define UPDATE_CREATE_JOB() CreateJobObjectW(NULL, NULL)
+#endif
+#ifndef UPDATE_HOLD_OPEN
+#define UPDATE_HOLD_OPEN(path) \
+  CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL)
+#endif
+#ifndef UPDATE_APPLY_THREAD
+#define UPDATE_APPLY_THREAD(work, arg) CreateThread(NULL, 0, work, arg, 0, NULL)
+#endif
 static void update_say(const char *phase, int percent, const WCHAR *error) {
   UPDATE_SAID(phase);
   AcquireSRWLockExclusive(&update_lock);
@@ -106,8 +126,9 @@ static void update_say(const char *phase, int percent, const WCHAR *error) {
   lstrcpynA(update_phase, phase, sizeof update_phase);
   update_percent = percent;
   lstrcpynW(update_error, error ? error : L"", 300);
-  ReleaseSRWLockExclusive(&update_lock);
+  // (with the phase: an apply that finds it ready takes update_working for itself, never to be let go of here after)
   if (!strcmp(phase, "failed") || !strcmp(phase, "ready")) InterlockedExchange(&update_working, 0);
+  ReleaseSRWLockExclusive(&update_lock);
   if (changed) {
     InterlockedExchange(&update_untold, 1);
     mb_app_wake();
@@ -385,25 +406,69 @@ typedef struct {
   char *delta;  // the JSON the core gave for a delta, "" none
 } update_job;
 
-// the file's SHA-256 as hex, "" where it cannot be read
-static void file_sha256(const WCHAR *path, char out[65]) {
+// an open file's SHA-256 as hex, "" where it cannot be read
+static void handle_sha256(HANDLE f, char out[65]) {
   out[0] = 0;
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-  if (f == INVALID_HANDLE_VALUE) return;
   BCRYPT_ALG_HANDLE alg = NULL;
   BCRYPT_HASH_HANDLE h = NULL;
   UCHAR digest[32];
   int ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0)) &&
            BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0));
-  static unsigned char buf[1 << 16];
+  unsigned char buf[1 << 16];
   DWORD n = 0;
-  while (ok && ReadFile(f, buf, sizeof buf, &n, NULL) && n > 0) ok = BCRYPT_SUCCESS(BCryptHashData(h, buf, n, 0));
+  BOOL read = TRUE;
+  while (ok && (read = ReadFile(f, buf, sizeof buf, &n, NULL)) && n > 0) ok = BCRYPT_SUCCESS(BCryptHashData(h, buf, n, 0));
+  ok = ok && read;
   ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(h, digest, 32, 0));
   if (h) BCryptDestroyHash(h);
   if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-  CloseHandle(f);
   if (!ok) return;
   for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", digest[i]);
+}
+
+// the file's (an apply's thread and the app's as it quits may both be at it: nothing shared between two calls)
+static void file_sha256(const WCHAR *path, char out[65]) {
+  out[0] = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (f == INVALID_HANDLE_VALUE) return;
+  handle_sha256(f, out);
+  CloseHandle(f);
+}
+
+// The package held (update_held's handle, into `held`) and then checked against `sha256` through that very handle, on
+// the download's thread: what was checked is what is started later, whenever that is, with nothing to read then. 1 also
+// where it cannot be held, `held` NULL; 0 where it is not the package any more: taken away.
+static int update_hold(const WCHAR *file, const char *sha256, HANDLE *held) {
+  HANDLE f = UPDATE_HOLD_OPEN(file);
+  // (a virus scanner may have a file just written open for a moment)
+  for (int i = 0; f == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION && i < 10; i++) {
+    Sleep(100);
+    f = UPDATE_HOLD_OPEN(file);
+  }
+  *held = NULL;
+  if (f == INVALID_HANDLE_VALUE) {
+    update_log(L"%ls can't be held (%lu): checked again as it is started", file, GetLastError());
+    return 1;
+  }
+  char sum[65];
+  handle_sha256(f, sum);
+  if (sum[0] && !_stricmp(sum, sha256)) {
+    *held = f;
+    return 1;
+  }
+  CloseHandle(f);
+  if (!sum[0]) return 1;
+  DeleteFileW(file);
+  return 0;
+}
+
+// The package let go of, before it is taken away or another takes its place.
+static void update_let_go(void) {
+  AcquireSRWLockExclusive(&update_lock);
+  HANDLE held = update_held;
+  update_held = NULL;
+  ReleaseSRWLockExclusive(&update_lock);
+  if (held) CloseHandle(held);
 }
 
 static ULONGLONG file_size(const WCHAR *path) {
@@ -803,11 +868,18 @@ static DWORD WINAPI update_thread(void *arg) {
     got = update_get(j->url, j->size, j->sha256, file, why);
     if (got) lstrcpynA(expected_sha, j->sha256, 65);
   }
+  // (still "downloading" while it is read once more, held now)
+  HANDLE held = NULL;
+  if (got && !update_hold(file, expected_sha, &held)) {
+    got = 0;
+    lstrcpynW(why, L"mismatch", 300);
+  }
   if (!got) {
     update_log(L"failed: %ls", why);
     update_say("failed", -1, why);
   } else {
     AcquireSRWLockExclusive(&update_lock);
+    update_held = held;  // (none since the fetch began: mb_host_update_fetch)
     lstrcpynW(update_ready, file, MAX_PATH * 2);
     lstrcpynW(update_ready_dir, j->dir, MAX_PATH);
     lstrcpynA(update_ready_sha256, expected_sha, 65);
@@ -1030,53 +1102,111 @@ static int update_helper_lock_held(const WCHAR *sdir) {
   return held;
 }
 
-// Spawn detached updater helper and wait for preflight `--accept-file` handshake before terminating the app.
+// A program an update is handed to, this process's own until it is handed over: in a job that ends it as the job's last
+// handle closes, so however this process ends before then (a quit, its failsafe, a crash, the middle of CreateProcessW)
+// the program ends with it, and never opens again an app the person closed.
+typedef struct {
+  PROCESS_INFORMATION pi;
+  HANDLE job;  // (NULL: none could be had, as inside a job that takes no other within it)
+} update_child;
+
+static int update_job_limit(HANDLE job, DWORD flags) {
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
+  memset(&lim, 0, sizeof lim);
+  lim.BasicLimitInformation.LimitFlags = flags;
+  return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim) != 0;
+}
+
+static int update_child_start(const WCHAR *exe, WCHAR *cmdline, const WCHAR *cwd, DWORD flags, update_child *c,
+                              DWORD *err) {
+  memset(c, 0, sizeof *c);
+  STARTUPINFOEXW si;
+  memset(&si, 0, sizeof si);
+  si.StartupInfo.cb = sizeof si;
+  BOOL ok = FALSE;
+  *err = ERROR_NOT_SUPPORTED;
+  c->job = UPDATE_CREATE_JOB();
+  SIZE_T an = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &an);
+  LPPROC_THREAD_ATTRIBUTE_LIST al = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(an);
+  if (c->job && update_job_limit(c->job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) && al &&
+      InitializeProcThreadAttributeList(al, 1, 0, &an)) {
+    // (in the job from its start: put in after, one made as this process ends would be left)
+    if (UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &c->job, sizeof c->job, NULL, NULL)) {
+      si.lpAttributeList = al;
+      ok = UPDATE_CREATE_PROCESS(exe, cmdline, NULL, NULL, FALSE, flags | EXTENDED_STARTUPINFO_PRESENT, NULL, cwd,
+                                 &si.StartupInfo, &c->pi);
+      *err = ok ? 0 : GetLastError();
+    }
+    DeleteProcThreadAttributeList(al);
+  }
+  free(al);
+  if (ok) return 1;
+  if (c->job) CloseHandle(c->job);
+  c->job = NULL;
+  if (*err != ERROR_NOT_SUPPORTED && *err != ERROR_ACCESS_DENIED && *err != ERROR_INVALID_PARAMETER) return 0;
+  // the job refused, not the program: started without one
+  si.StartupInfo.cb = sizeof si.StartupInfo;
+  si.lpAttributeList = NULL;
+  ok = UPDATE_CREATE_PROCESS(exe, cmdline, NULL, NULL, FALSE, flags, NULL, cwd, &si.StartupInfo, &c->pi);
+  *err = ok ? 0 : GetLastError();
+  return ok != 0;
+}
+
+// (the app on its way out, or the machine: no update handed over now)
+static int update_must_stop(void) { return win_leaving() || update_powering_off_now(); }
+
+// The update handed over: from here the program lives on without this process, and update_applying_now says so. Under
+// update_lock, as update_on_quit takes the update for itself: one of the two has it. 1 done; 0 not, the app or the
+// machine on its way out; -1 not, the program could not be let go of.
+static int update_hand_over(update_child *c) {
+  AcquireSRWLockExclusive(&update_lock);
+  int done = !update_must_stop();
+  // (what it starts, the app opened again among them, is in no job of ours)
+  if (done && c->job && !update_job_limit(c->job, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_BREAKAWAY_OK))
+    done = -1;
+  // (the installer, started held; the helper, running already, is none the different for it)
+  if (done == 1 && ResumeThread(c->pi.hThread) == (DWORD)-1) done = -1;
+  if (done == 1) InterlockedExchange(&update_applying_now, 1);
+  ReleaseSRWLockExclusive(&update_lock);
+  return done;
+}
+
+static void update_child_close(update_child *c, int end) {
+  if (end) {
+    TerminateProcess(c->pi.hProcess, 1);
+    WaitForSingleObject(c->pi.hProcess, 1000);
+  }
+  CloseHandle(c->pi.hThread);
+  CloseHandle(c->pi.hProcess);
+  if (c->job) CloseHandle(c->job);
+}
+
+// Spawn detached updater helper, wait for its preflight `--accept-file` handshake and hand the update over to it.
 // Extends wait while the helper updates `<accept_path>.alive` within the heartbeat window (8s), capped at 60s.
+// 1 handed over (update_applying_now set); 0 not, and why; -1 the app or the machine on its way out, the helper ended
+// (up to the handover it has changed nothing: it waits for this process to be gone first).
 static int update_spawn_accept(const WCHAR *exe, WCHAR *cmdline, const WCHAR *cwd, const WCHAR *accept_path,
                                WCHAR *why) {
   WCHAR alive_path[MAX_PATH * 2];
   int has_alive = update_fmt_path(alive_path, MAX_PATH * 2, L"%ls.alive", accept_path);
   DeleteFileW(accept_path);
   if (has_alive) DeleteFileW(alive_path);
-  STARTUPINFOW si;
-  memset(&si, 0, sizeof si);
-  si.cb = sizeof si;
-  PROCESS_INFORMATION pi;
-  memset(&pi, 0, sizeof pi);
-  if (!CreateProcessW(exe, cmdline, NULL, NULL, FALSE,
-                      CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, NULL, cwd, &si, &pi)) {
-    if (why) _snwprintf(why, 300, L"failed to launch updater helper (%lu)", GetLastError());
+  update_child c;
+  DWORD err = 0;
+  if (!update_child_start(exe, cmdline, cwd, CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, &c, &err)) {
+    _snwprintf(why, 300, L"failed to launch updater helper (%lu)", err);
     return 0;
   }
   ULONGLONG start_ms = GetTickCount64();
   ULONGLONG last_beat_ms = start_ms;
   ULONGLONG max_deadline = start_ms + (ULONGLONG)(MB_WIN_UPDATER_ACCEPT_MAX_MS);
   FILETIME last_ft = {0, 0};
-  int saw_alive = 0;
-  for (;;) {
-    if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
-      DeleteFileW(accept_path);
-      if (has_alive) DeleteFileW(alive_path);
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-      return 1;
-    }
-    if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
-      if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
-        DeleteFileW(accept_path);
-        if (has_alive) DeleteFileW(alive_path);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return 1;
-      }
-      DWORD ec = 1;
-      GetExitCodeProcess(pi.hProcess, &ec);
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-      if (has_alive) DeleteFileW(alive_path);
-      if (why) _snwprintf(why, 300, L"updater helper rejected handoff (status %lu)", (unsigned long)ec);
-      return 0;
-    }
+  int saw_alive = 0, accepted = 0, exited = 0, result = 0;
+  while (!update_must_stop()) {
+    exited = WaitForSingleObject(c.pi.hProcess, 20) == WAIT_OBJECT_0;
+    accepted = GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES;
+    if (accepted || exited) break;
     ULONGLONG now_ms = GetTickCount64();
     if (has_alive) {
       WIN32_FILE_ATTRIBUTE_DATA fa;
@@ -1091,21 +1221,23 @@ static int update_spawn_accept(const WCHAR *exe, WCHAR *cmdline, const WCHAR *cw
     }
     if (now_ms >= max_deadline || (now_ms - last_beat_ms) >= (ULONGLONG)(MB_WIN_UPDATER_ACCEPT_TIMEOUT_MS)) break;
   }
-  if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
-    DeleteFileW(accept_path);
-    if (has_alive) DeleteFileW(alive_path);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return 1;
+  if (accepted) {
+    int handed = update_hand_over(&c);
+    result = handed == 1 ? 1 : handed == 0 ? -1 : 0;
+    if (!result) lstrcpynW(why, L"updater helper could not be let go of", 300);
+  } else if (exited) {
+    DWORD ec = 1;
+    GetExitCodeProcess(c.pi.hProcess, &ec);
+    _snwprintf(why, 300, L"updater helper rejected handoff (status %lu)", (unsigned long)ec);
+  } else if (update_must_stop()) {
+    result = -1;
+  } else {
+    lstrcpynW(why, L"updater helper did not confirm preflight in time", 300);
   }
-  TerminateProcess(pi.hProcess, 1);
-  WaitForSingleObject(pi.hProcess, 1000);
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
+  update_child_close(&c, result != 1 && !exited);
   DeleteFileW(accept_path);
   if (has_alive) DeleteFileW(alive_path);
-  if (why) lstrcpynW(why, L"updater helper did not confirm preflight in time", 300);
-  return 0;
+  return result;
 }
 
 static int update_write_pending_apply(const WCHAR *archive_path, const char *sha256, const WCHAR *target_dir,
@@ -1195,9 +1327,8 @@ static int update_startup_check(void) {
                             ? L"\"%ls\" recover --state-dir \"%ls\" --caller-pid %lu --reopen 1 --force-rollback-trial --exe-name \"%ls\" --accept-file \"%ls\""
                             : L"\"%ls\" recover --state-dir \"%ls\" --caller-pid %lu --reopen 1 --exe-name \"%ls\" --accept-file \"%ls\"",
                         helper, sdir, (unsigned long)GetCurrentProcessId(), exe_name, accept_path)) {
-      if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
+      if (update_spawn_accept(helper, cmd, sdir, accept_path, why) == 1) {
         update_log(L"startup recovery accepted handoff for phase %hs; exiting for restore", phase);
-        InterlockedExchange(&update_applying_now, 1);
         return 1;
       }
       update_log(L"startup recovery finished/rejected for phase %hs (%ls)", phase, why);
@@ -1275,10 +1406,9 @@ static int update_startup_check(void) {
                         L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
                         helper, sdir, root, use_exe, archive_w, sha, new_build, (int)cur,
                         (unsigned long)GetCurrentProcessId(), accept_path)) {
-      if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
+      if (update_spawn_accept(helper, cmd, sdir, accept_path, why) == 1) {
         DeleteFileW(ppath);
         update_log(L"deferred next-launch apply-win accepted for build %lld; exiting", new_build);
-        InterlockedExchange(&update_applying_now, 1);
         return 1;
       }
       if (wcsstr(why, L"in time") && (attempts + 1) < 3) {
@@ -1292,26 +1422,9 @@ static int update_startup_check(void) {
   return 0;
 }
 
-static void update_on_quit(void) {
-  if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
-  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], root[MAX_PATH * 2], command[MAX_PATH * 5];
-  char want_sha[65] = "";
-  AcquireSRWLockExclusive(&update_lock);
-  int ready = !strcmp(update_phase, "ready") && update_ready[0];
-  lstrcpynW(file, update_ready, MAX_PATH * 2);
-  lstrcpynW(dir, update_ready_dir, MAX_PATH);
-  lstrcpynA(want_sha, update_ready_sha256, 65);
-  update_ready[0] = 0;
-  update_ready_sha256[0] = 0;
-  ReleaseSRWLockExclusive(&update_lock);
-  if (!ready) return;
-  char sum[65];
-  file_sha256(file, sum);
-  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
-    DeleteFileW(file);
-    update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
-    return;
-  }
+// The update checked: its installer started, or the next start told of it.
+static void update_quit_start(const WCHAR *file, const WCHAR *dir, const char *want_sha) {
+  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5];
   // Portable `.zip` branch: NEVER call `CreateProcessW` on quit; record `pending-apply.json` for next launch.
   if (update_is_zip_path(file)) {
     WCHAR exe_name[MAX_PATH];
@@ -1346,6 +1459,38 @@ static void update_on_quit(void) {
     CloseHandle(pi.hProcess);
     update_log(L"%ls staging immutable slot as this one quits", file);
   }
+}
+
+// The app's thread, which has 2 s to be gone in (win_quit_failsafe_thread): a package held since it was checked is not
+// read again, only one that could not be is.
+static void update_on_quit(void) {
+  if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
+  WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
+  char want_sha[65] = "";
+  // (one being applied and not handed over yet is taken back: the app was closed, so its update waits for the next
+  // start, as any ready one does; the apply's thread finds the app leaving and hands nothing over)
+  AcquireSRWLockExclusive(&update_lock);
+  int ready = (!strcmp(update_phase, "ready") || !strcmp(update_phase, "installing")) && update_ready[0] &&
+              InterlockedCompareExchange(&update_applying_now, 0, 0) == 0;
+  lstrcpynW(file, update_ready, MAX_PATH * 2);
+  lstrcpynW(dir, update_ready_dir, MAX_PATH);
+  lstrcpynA(want_sha, update_ready_sha256, 65);
+  HANDLE held = update_held;
+  update_ready[0] = 0;
+  update_ready_sha256[0] = 0;
+  update_held = NULL;
+  ReleaseSRWLockExclusive(&update_lock);
+  if (ready && !held) {
+    char sum[65];
+    UPDATE_APPLY_SHA256(file, sum);
+    if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+      DeleteFileW(file);
+      update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
+      ready = 0;
+    }
+  }
+  if (ready) update_quit_start(file, dir, want_sha);
+  if (held) CloseHandle(held);
 }
 
 void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size, moonbit_string_t name, int32_t now,
@@ -1405,6 +1550,7 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   lstrcpynW(update_file, j->name, MAX_PATH);
   update_ready[0] = 0;
   ReleaseSRWLockExclusive(&update_lock);
+  update_let_go();  // (the download clears it away)
   for (int i = 0; i < 64; i++) j->sha256[i] = (char)sha256[i];
   j->size = (ULONGLONG)size;
   // the delta's JSON as UTF-8 ("" none)
@@ -1427,115 +1573,184 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   }
 }
 
+typedef struct {
+  WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
+  char sha256[65];
+} update_apply_job;
+
+// The apply given up: said as failed, and why (nothing left ready).
+static void update_apply_failed(const WCHAR *why) {
+  AcquireSRWLockExclusive(&update_lock);
+  update_ready[0] = 0;
+  update_ready_sha256[0] = 0;
+  ReleaseSRWLockExclusive(&update_lock);
+  update_let_go();
+  update_say("failed", -1, why);
+}
+
+// The apply stopped by the app or the machine on its way out: ready as before it, for update_on_quit, or for the person
+// where the quit or the shutdown is called off.
+static void update_apply_back(const WCHAR *file) {
+  update_log(L"%ls not applied: the app or the system is on its way out", file);
+  update_say("ready", -1, NULL);
+}
+
+// The file checked, right before a program is started with it: 1, or 0 with how it goes said. Where it is held
+// (update_held) it stays so till this process ends, so nothing changes it between this and the program's start.
+static int update_apply_checked(const update_apply_job *j) {
+  char sum[65];
+  UPDATE_APPLY_SHA256(j->file, sum);
+  if (update_must_stop()) {
+    update_apply_back(j->file);
+    return 0;
+  }
+  if (!j->sha256[0] || !sum[0] || _stricmp(sum, j->sha256) != 0) {
+    update_let_go();
+    DeleteFileW(j->file);
+    update_log(L"refusing apply of %ls: SHA-256 mismatch before exec", j->file);
+    update_apply_failed(L"installer changed before apply (SHA-256)");
+    return 0;
+  }
+  return 1;
+}
+
+// Portable `.zip`: copy helper outside install dir, launch `apply-win` with preflight `--accept-file` handshake, and
+// only quit the running app once the helper confirms preflight acceptance.
+static void update_apply_zip(const update_apply_job *j) {
+  WCHAR root[MAX_PATH * 2], why[300] = L"";
+  WCHAR sdir[MAX_PATH * 2], exe_name[MAX_PATH], helper[MAX_PATH * 2], accept_path[MAX_PATH * 2], cmd[MAX_PATH * 10];
+  int32_t cur = mb_host_app_version();
+  long long new_build = update_build_from_filename(j->file);
+  if (new_build <= (long long)cur) {
+    update_log(L"refusing apply of %ls: archive missing valid newer build number", j->file);
+    update_apply_failed(L"update archive missing valid newer build number");
+    return;
+  }
+  if (update_is_bad_build(new_build)) {
+    _snwprintf(why, 300, L"build %lld was quarantined after a previous failed update", new_build);
+    update_log(L"refusing apply of %ls: %ls", j->file, why);
+    update_apply_failed(why);
+    return;
+  }
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
+      !update_self_exe_name(exe_name, MAX_PATH)) {
+    update_log(L"failed: update path too long");
+    update_apply_failed(L"update path too long");
+    return;
+  }
+  if (!update_prepare_helper_copy(helper, MAX_PATH * 2, why)) {
+    update_log(L"failed: %ls", why);
+    update_apply_failed(why);
+    return;
+  }
+  if (!update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
+                       (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) ||
+      !update_fmt_path(cmd, MAX_PATH * 10,
+                       L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
+                       L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
+                       L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
+                       helper, sdir, root, exe_name, j->file, j->sha256, new_build, (int)cur,
+                       (unsigned long)GetCurrentProcessId(), accept_path)) {
+    update_log(L"failed: update command too long");
+    update_apply_failed(L"update command too long");
+    return;
+  }
+  if (!update_apply_checked(j)) return;
+  int handed = update_spawn_accept(helper, cmd, sdir, accept_path, why);
+  if (handed == 1) {
+    update_log(L"apply-win accepted handoff for %ls (build %lld): this one quits", j->file, new_build);
+    post_app(WM_MB_QUIT, 0, 0);
+  } else if (handed < 0) {
+    update_apply_back(j->file);
+  } else {
+    update_log(L"apply-win rejected handoff: %ls", why);
+    update_apply_failed(why);
+  }
+}
+
+// `.exe` installer: run with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact, it stages
+// the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
+static void update_apply_exe(const update_apply_job *j) {
+  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5], why[300] = L"";
+  int has_root = update_install_root(root, MAX_PATH * 2);
+  int ok = has_root
+               ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",
+                                 j->file, (unsigned long)GetCurrentProcessId(), root)
+               : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu", j->file,
+                                 (unsigned long)GetCurrentProcessId());
+  if (!ok) {
+    update_log(L"failed: update path too long");
+    update_apply_failed(L"update path too long");
+    return;
+  }
+  if (!update_apply_checked(j)) return;
+  // (held till it is handed over: CreateProcessW alone can take seconds, and the app may be closed meanwhile)
+  update_child c;
+  DWORD err = 0;
+  if (!update_child_start(j->file, command, j->dir, CREATE_NO_WINDOW | CREATE_SUSPENDED, &c, &err)) {
+    _snwprintf(why, 300, L"the installer did not start (%lu)", err);
+    update_log(L"failed: %ls", why);
+    update_apply_failed(why);
+    return;
+  }
+  int handed = update_hand_over(&c);
+  err = GetLastError();
+  update_child_close(&c, handed != 1);
+  if (handed == 1) {
+    update_log(L"%ls run: this one quits", j->file);
+    post_app(WM_MB_QUIT, 0, 0);
+  } else if (handed == 0) {
+    update_apply_back(j->file);
+  } else {
+    _snwprintf(why, 300, L"the installer did not start (%lu)", err);
+    update_log(L"failed: %ls", why);
+    update_apply_failed(why);
+  }
+}
+
+static DWORD WINAPI update_apply_thread(void *arg) {
+  update_apply_job *j = (update_apply_job *)arg;
+  if (update_is_zip_path(j->file)) update_apply_zip(j);
+  else update_apply_exe(j);
+  free(j);
+  return 0;
+}
+
+// On the app's thread only the phase: a package of a hundred megabytes and more is read whole to be checked, and a
+// program's start can take seconds (update_apply_thread).
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;  // (opened again here: nothing to say)
   if (update_powering_off_now()) {
     update_log(L"refusing update apply during system shutdown/logoff");
     return;
   }
-  WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
-  char want_sha[65] = "";
+  update_apply_job *j = (update_apply_job *)calloc(1, sizeof *j);
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
-  lstrcpynW(file, update_ready, MAX_PATH * 2);
-  lstrcpynW(dir, update_ready_dir, MAX_PATH);
-  lstrcpynA(want_sha, update_ready_sha256, 65);
   if (ready) {
-    update_ready[0] = 0;
-    update_ready_sha256[0] = 0;
+    // (update_ready kept: what update_on_quit takes back where the app is closed before the update is handed over)
+    if (j) {
+      lstrcpynW(j->file, update_ready, MAX_PATH * 2);
+      lstrcpynW(j->dir, update_ready_dir, MAX_PATH);
+      lstrcpynA(j->sha256, update_ready_sha256, 65);
+    }
+    lstrcpynA(update_phase, "installing", sizeof update_phase);
+    update_percent = -1;
+    update_error[0] = 0;
+    InterlockedExchange(&update_working, 1);
   }
   ReleaseSRWLockExclusive(&update_lock);
-  if (!ready) return;
-  char sum[65];
-  file_sha256(file, sum);
-  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
-    DeleteFileW(file);
-    update_log(L"refusing apply of %ls: SHA-256 mismatch before exec", file);
-    update_say("failed", -1, L"installer changed before apply (SHA-256)");
+  if (!ready) {
+    free(j);
     return;
   }
-  update_say("installing", -1, NULL);
-  WCHAR root[MAX_PATH * 2], why[300] = L"";
-  // Portable `.zip` branch: copy helper outside install dir, launch `apply-win` with preflight `--accept-file`
-  // handshake, and only quit the running app once the helper confirms preflight acceptance.
-  if (update_is_zip_path(file)) {
-    WCHAR sdir[MAX_PATH * 2], exe_name[MAX_PATH], helper[MAX_PATH * 2], accept_path[MAX_PATH * 2], cmd[MAX_PATH * 10];
-    int32_t cur = mb_host_app_version();
-    long long new_build = update_build_from_filename(file);
-    if (new_build <= (long long)cur) {
-      update_log(L"refusing apply of %ls: archive missing valid newer build number", file);
-      update_say("failed", -1, L"update archive missing valid newer build number");
-      return;
-    }
-    if (update_is_bad_build(new_build)) {
-      _snwprintf(why, 300, L"build %lld was quarantined after a previous failed update", new_build);
-      update_log(L"refusing apply of %ls: %ls", file, why);
-      update_say("failed", -1, why);
-      return;
-    }
-    if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
-        !update_self_exe_name(exe_name, MAX_PATH)) {
-      update_log(L"failed: update path too long");
-      update_say("failed", -1, L"update path too long");
-      return;
-    }
-    if (!update_prepare_helper_copy(helper, MAX_PATH * 2, why)) {
-      update_log(L"failed: %ls", why);
-      update_say("failed", -1, why);
-      return;
-    }
-    if (!update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
-                         (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) ||
-        !update_fmt_path(cmd, MAX_PATH * 10,
-                         L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
-                         L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
-                         L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
-                         helper, sdir, root, exe_name, file, want_sha, new_build, (int)cur,
-                         (unsigned long)GetCurrentProcessId(), accept_path)) {
-      update_log(L"failed: update command too long");
-      update_say("failed", -1, L"update command too long");
-      return;
-    }
-    if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
-      InterlockedExchange(&update_applying_now, 1);
-      update_log(L"apply-win accepted handoff for %ls (build %lld): this one quits", file, new_build);
-      fflush(stdout);
-      post_app(WM_MB_QUIT, 0, 0);
-    } else {
-      update_log(L"apply-win rejected handoff: %ls", why);
-      update_say("failed", -1, why);
-    }
-    return;
-  }
-  // Existing `.exe` installer path (zero regression):
-  // Run the slot installer with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact,
-  // it stages the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
-  WCHAR command[MAX_PATH * 5];
-  int has_root = update_install_root(root, MAX_PATH * 2);
-  int ok = has_root
-               ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",
-                                 file, (unsigned long)GetCurrentProcessId(), root)
-               : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu", file,
-                                 (unsigned long)GetCurrentProcessId());
-  if (!ok) {
-    update_log(L"failed: update path too long");
-    update_say("failed", -1, L"update path too long");
-    return;
-  }
-  STARTUPINFOW si;
-  memset(&si, 0, sizeof si);
-  si.cb = sizeof si;
-  PROCESS_INFORMATION pi;
-  memset(&pi, 0, sizeof pi);
-  if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    InterlockedExchange(&update_applying_now, 1);
-    update_log(L"%ls run: this one quits", file);
-    fflush(stdout);
-    post_app(WM_MB_QUIT, 0, 0);
-  } else {
-    _snwprintf(why, 300, L"the installer did not start (%lu)", GetLastError());
-    update_say("failed", -1, why);
+  UPDATE_SAID("installing");
+  InterlockedExchange(&update_untold, 1);
+  mb_app_wake();
+  HANDLE t = j ? UPDATE_APPLY_THREAD(update_apply_thread, j) : NULL;
+  if (t) CloseHandle(t);
+  else {
+    free(j);
+    update_apply_failed(L"no thread");
   }
 }

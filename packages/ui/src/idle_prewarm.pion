@@ -481,6 +481,7 @@ fn idle_prewarm_scratch_field(
     font_size: fn() { 14.0 },
     weight: fn() { weight_regular },
     line: fn() { 20.0 },
+    tracking: fn() { 0.0 },
     max_lines: fn() { max_lines },
     hint: fn() { hint },
     shorter: no_words,
@@ -516,6 +517,7 @@ fn idle_prewarm_scratch_field(
     measured_font_size: 14.0,
     measured_weight: weight_regular,
     measured_line: 20.0,
+    measured_tracking: 0.0,
     measured_max_lines: max_lines,
   }
 }
@@ -532,12 +534,12 @@ fn idle_prewarm_field_image_paths() -> Unit {
     let saved_ctx = the_ctx.v
     let saved_view_app = view_app.v
     let saved_rooms = field_rooms.v.copy()
-    let saved_failed = frame_failed_images.copy()
+    let saved_failed = paint_faults.v.failed_images.copy()
     let saved_pic_last = picture_last.copy()
     let saved_said_next = tree_said_next.v
     let saved_fields_rev = tree_fields_rev.v
     let saved_defer = text_cache.defer_glyphs
-    let saved_short = text_cache.short
+    let saved_short = paint_faults.v.short
     let saved_kept = glyphs_kept.v
     let saved_cut_held = glyphs_cut_held.v
     let saved_list_riding = list_riding.v
@@ -766,15 +768,15 @@ fn idle_prewarm_field_image_paths() -> Unit {
       images_said.remove("")
     }
     field_rooms.v = saved_rooms
-    frame_failed_images.clear()
+    paint_faults.v.failed_images.clear()
     for id in saved_failed {
-      frame_failed_images.push(id)
+      paint_faults.v.failed_images.push(id)
     }
     for i in 0..<saved_pic_last.length() {
       picture_last[i] = saved_pic_last[i]
     }
     text_cache.defer_glyphs = saved_defer
-    text_cache.short = saved_short
+    paint_faults.v.short = saved_short
     glyphs_kept.v = saved_kept
     glyphs_cut_held.v = saved_cut_held
     list_riding.v = saved_list_riding
@@ -991,7 +993,7 @@ fn idle_prewarm_queue_tree_field(
         let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
         let wrap = max_lines > 1
         let style = st.face_style()
-        layout_text(shown, font_size, weight, iw, wrap, line=line_h, trim=tf.trim, style=style, rtl=st.rtl)
+        layout_field_words(shown, font_size, weight, iw, wrap, line=line_h, trim=tf.trim, spacing=tf.measured_tracking, style~, set=empty_words_set, inl=empty_words_inlines, rtl=st.rtl)
       }
     }
   } else {
@@ -1016,7 +1018,7 @@ fn idle_prewarm_queue_tree_field(
     let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
     let style = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
     let lay = fn(str : String) -> TextLayout {
-      layout_text(str, font_size, weight, 1.0e9, false, line=line_h, trim=tf.trim, style=style, rtl=st.rtl)
+      layout_field_words(str, font_size, weight, 1.0e9, false, line=line_h, trim=tf.trim, spacing=tf.measured_tracking, style~, set=empty_words_set, inl=empty_words_inlines, rtl=st.rtl)
     }
     said_in(hint, lay(hint), tf.shorter, iw, lay)
   }
@@ -1234,7 +1236,7 @@ fn idle_prewarm_upload_glyphs_step(step : Int) -> Int {
         return
       }
       let gen = text_cache.generation
-      if text_cache.short || gen != h_atlas_generation() || idle_prewarm_atlas_over_watermark() {
+      if paint_faults.v.short || gen != h_atlas_generation() || idle_prewarm_atlas_over_watermark() {
         idle_prewarm_upload_clear()
         return
       }
