@@ -228,6 +228,107 @@ CPUJOB
   echo "OK: INVAR_GPU_WAIT_FILE defers run_gpu_t without blocking run_t"
 )
 
+# Verify native_with_all_and_slot 9 2 8 excludes concurrent native_with_two_slots 9 8 workers,
+# survives failed commands, allows another slot-8 worker to run concurrently, and honors INVAR_GPU_WAIT_FILE.
+(
+  set -euo pipefail
+  sub="$WORK/gpu-excl"
+  mkdir -p "$sub"
+  native_slots "$sub" 1 2 2
+  BUILD_ONLY=0
+  GPU_JOBS=2
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  events="$sub/events"
+  rm -f "$events"
+  cat > "$sub/excl-probe" <<'EPROBE'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "excl-start" >> "$1"
+sleep 0.08
+echo "excl-end" >> "$1"
+exit 19
+EPROBE
+  cat > "$sub/shared-probe" <<'SPROBE'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "shared-start" >> "$1"
+sleep 0.04
+echo "shared-end" >> "$1"
+exit 17
+SPROBE
+  # One exclusive caller at a time on fd 9 (its contract), contending with 6 shared callers.
+  for ((wave=0; wave<2; wave++)); do
+    pids=()
+    (
+      read() { builtin read -t 10 "$@"; }
+      rc=0
+      native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
+      [ "$rc" = 19 ] || { echo "FAIL: gpu exclusive returned $rc" >&2; exit 1; }
+    ) &
+    pids+=($!)
+    for ((i=0; i<6; i++)); do
+      (
+        read() { builtin read -t 10 "$@"; }
+        rc=0
+        native_with_two_slots 9 8 "$BASH" "$sub/shared-probe" "$events" || rc=$?
+        [ "$rc" = 17 ] || { echo "FAIL: gpu shared returned $rc" >&2; exit 1; }
+      ) &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+  done
+  awk '
+    /^excl-start$/   { if (excl || shared) bad=1; excl++; ecount++ }
+    /^excl-end$/     { excl--; if (excl < 0) bad=1 }
+    /^shared-start$/ { if (excl || shared >= 2) bad=1; shared++; scount++ }
+    /^shared-end$/   { shared--; if (shared < 0) bad=1 }
+    END { exit (bad || excl || shared || ecount != 2 || scount != 12) }
+  ' "$events" || { echo "FAIL: gpu exclusive concurrency violated:" >&2; cat "$events" >&2; exit 1; }
+
+  # Verify a plain slot-8 worker runs concurrently while an exclusive (all 9 + one 8) holder waits on it.
+  mkfifo "$sub/sync-a" "$sub/sync-b"
+  (
+    read() { builtin read -t 10 "$@"; }
+    native_with_all_and_slot 9 2 8 "$BASH" "$WORK/gpu-hold" "$sub/sync-a" "$sub/sync-b" "$sub/gpu-hold.pid"
+  ) &
+  p_hold=$!
+  (
+    read() { builtin read -t 10 "$@"; }
+    native_with_slot 8 "$BASH" "$WORK/run-join" "$sub/sync-a" "$sub/sync-b" "$sub/run-join.pid"
+  ) &
+  p_join=$!
+  wait "$p_hold" && wait "$p_join"
+
+  # Verify run_gpu_exclusive_t also honors INVAR_GPU_WAIT_FILE before acquiring slots.
+  gate="$sub/wait-excl.done"
+  rm -f "$gate" "$events"
+  (
+    INVAR_GPU_WAIT_FILE="$gate" run_gpu_exclusive_t "$BASH" "$sub/excl-probe" "$events" || [ $? -eq 19 ]
+  ) &
+  p_e=$!
+  (
+    sleep 0.2
+    if [ -e "$events" ] && grep -qx "excl-start" "$events"; then
+      echo "FAIL: run_gpu_exclusive_t ran before INVAR_GPU_WAIT_FILE existed" >&2
+      exit 1
+    fi
+    echo "cpu-first" >> "$events"
+    : > "$gate"
+  ) &
+  p_c=$!
+  wait "$p_e" && wait "$p_c"
+  [ "$(head -n 1 "$events")" = "cpu-first" ] || { echo "FAIL: unexpected exclusive wait order: $(cat "$events")" >&2; exit 1; }
+
+  # Verify all tokens survived (2 on fd 9, 2 on fd 8).
+  for ((i=0; i<2; i++)); do
+    IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9 after exclusive tests" >&2; exit 1; }
+    IFS= read -r -n 1 -t 5 -u 8 token || { echo "FAIL: lost slot 8 after exclusive tests" >&2; exit 1; }
+  done
+  for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
+  echo "OK: native_with_all_and_slot excludes shared GPU jobs, survives failures, and honors INVAR_GPU_WAIT_FILE"
+)
+
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
 # expect <REBUILD|FRESH> <case>: builds the target once and checks what build_one said.

@@ -85,6 +85,7 @@ function Start-TestProc($spec, $jobName, $root, $buildDir, $stepSw) {
     Kind = 'test'
     Name = $spec.Name
     Desktop = $desk
+    WebView = $spec.ContainsKey('WebView') -and $spec.WebView
     Sleeps = $spec.ContainsKey('Sleeps') -and $spec.Sleeps
     Proc = $p
     Sw = $sw
@@ -261,10 +262,10 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_views_cookie_test_kept'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 32.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=4'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_views_cookie_test_popups'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=5'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = $webEnv; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_webview_test_1'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=1'); Env = $webEnv; After = $firstCookie.Clone() }
-      @{ Name = 'win_webview_test_2'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=2'); Env = $webEnv; After = $firstCookie.Clone() }
-      @{ Name = 'win_webview_test_3'; Deps = @('win_webview_test'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=3'); Env = $webEnv; After = $firstCookie.Clone() }
-      @{ Name = 'win_webview_test_4'; Deps = @('win_webview_test'); EstSec = 30.0; Sleeps = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=4'); Env = $webEnv; After = $firstCookie.Clone() }
+      @{ Name = 'win_webview_test_1'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=1'); Env = $webEnv; After = $firstCookie.Clone() }
+      @{ Name = 'win_webview_test_2'; Deps = @('win_webview_test'); EstSec = 20.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=2'); Env = $webEnv; After = $firstCookie.Clone() }
+      @{ Name = 'win_webview_test_3'; Deps = @('win_webview_test'); EstSec = 25.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=3'); Env = $webEnv; After = $firstCookie.Clone() }
+      @{ Name = 'win_webview_test_4'; Deps = @('win_webview_test'); EstSec = 30.0; Sleeps = $true; WebView = $true; Exe = "$binDir\win_webview_test.exe"; Args = @('--part=4'); Env = $webEnv; After = $firstCookie.Clone() }
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 65.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'win_player_test: first media engine ready|still running after|overslept|hang stacks:' }
       @{ Name = 'win_player_test_threads'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 40.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @('--part=threads'); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|^thread|FAILED|failed waiting'; After = $firstPlayer.Clone() }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
@@ -374,10 +375,12 @@ $failedTests = [System.Collections.Generic.List[object]]::new()
 $failed = $false
 # Tests whose windows take the real desktop (made foreground, put in front, closed: Desktop) run one at a time,
 # the others beside them as before: two at once moved each other's windows (win_occlusion_test's).
+$maxWebView = 2
 $pending = [System.Collections.Generic.List[object]]::new()
 foreach ($t in $specs) { $pending.Add($t) }
 while ($pending.Count -gt 0 -or $running.Count -gt 0) {
   $desktopBusy = @($running | Where-Object { $_.Desktop }).Count -gt 0
+  $webViewRunning = @($running | Where-Object { $_.WebView }).Count
   $taken = Get-PlacesTaken $running
   $j = 0
   while ($j -lt $pending.Count) {
@@ -386,12 +389,15 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
     if ($takes -and $taken -ge $maxProcs) { $j++; continue }
     $desk = $t.ContainsKey('Desktop') -and $t.Desktop
     if ($desk -and $desktopBusy) { $j++; continue }
+    $wv = $t.ContainsKey('WebView') -and $t.WebView
+    if ($wv -and $webViewRunning -ge $maxWebView) { $j++; continue }
     if (-not (Test-AfterOpen $t $pending $running $jobName)) { $j++; continue }
     $r = Start-TestProc $t $jobName $root $BuildDir $stepSw
     $running.Add($r)
     if ($takes) { $taken++ }
     $pending.RemoveAt($j)
     if ($desk) { $desktopBusy = $true }
+    if ($wv) { $webViewRunning++ }
   }
   foreach ($r in $running) {
     if ($r.Live -and $r.Tail) { Read-LiveLines $r $stepSw }
