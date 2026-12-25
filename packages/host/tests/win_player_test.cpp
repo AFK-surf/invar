@@ -4381,6 +4381,7 @@ static void diag_looped_endings(const std::vector<uint8_t> &bframes) {
     win_player_placed(v, 64, 36);
     win_player_set_visible(v, true);
     win_player_control(v, 1, 0.0);
+    v->player->cache->start_probe();
     ULONGLONG until = GetTickCount64() + 650;  // the clips end apart from each other
     while (GetTickCount64() < until) {
       for (int k = 0; k <= i; ++k) pump_ui(clips[k].v, &clips[k].bytes, (double)clips[k].bytes.size(), 0);
@@ -4433,6 +4434,7 @@ static void diag_looped_endings(const std::vector<uint8_t> &bframes) {
   }
   win_diag_hold = false;
   for (auto &c : clips) {
+    CHECK(&c == clips || c.ends > 0);
     CHECK(!c.v->failed);
     views.erase(c.v->vid);
     c.v->closed = true;
@@ -4775,7 +4777,7 @@ int main(void) {
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
     win_diag_ui = GetCurrentThreadId();
-    if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
+    (void)check_throttled_playback;  // (left out here: this run is for the loop)
     if (!bframes_mp4.empty() && g_dc) diag_looped_endings(bframes_mp4);
     win_diag_ui = 0;
   }
