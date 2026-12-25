@@ -7854,6 +7854,9 @@ static void test_role_sizes(void) {
 @implementation MockPrimaryWindow
 - (BOOL)isVisible { return self.mockVisible; }
 - (BOOL)isZoomed { return self.mockZoomed; }
+// (on a display of its own, on none of the machine's: a Dock that changes size while the test runs changes their work
+// area, which a save rightly takes for the system's move and not the user's)
+- (NSScreen *)screen { return self.useMockScreenFrame ? nil : [super screen]; }
 - (BOOL)isMiniaturized { return self.mockMini; }
 - (BOOL)inLiveResize { return self.mockInLiveResize; }
 - (NSWindowStyleMask)styleMask {
