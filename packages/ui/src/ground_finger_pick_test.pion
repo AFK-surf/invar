@@ -1,0 +1,161 @@
+// Touch long-press on selectable words over an `as_ground` surface inside an `on_menu` ancestor must
+// yield to finger text selection (`tree_finger_down` / `finger_pick`), while non-text areas,
+// non-ground controls, and desktop secondary-button clicks still open the context menu.
+
+import "signals"
+import "text"
+import "view"
+
+fn ground_menu_words_tester(
+  menus : Array[view::MenuBy],
+  ground_taps : signals::Ref[Int],
+  as_ground~ : Bool = true,
+  finger~ : Bool = true,
+) -> Tester {
+  let make = fn(root : view::View) {
+    root.pad(16.0)
+    root.box(fn(sheet : view::View) {
+      sheet.size(320.0, 200.0).presses(true).on_press(fn() { ground_taps.v += 1 })
+      if as_ground {
+        sheet.as_ground()
+      }
+      words_picked(sheet)
+      sheet.box(fn(row : view::View) {
+        row
+        .size(300.0, 120.0)
+        .pad(24.0)
+        .on_menu(fn(m : view::Menu) { menus.push(m.by) })
+        |> ignore
+        row.box(fn(words : view::View) {
+          words
+          .width(240.0)
+          .words_runs([text::plain("Hello selectable world")], look=view::WordsLook::of(15.0, line=22.0))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  if finger {
+    Tester::tree(make, w=360.0, h=240.0, platform=2, pointing=Pointing::Finger)
+  } else {
+    Tester::tree(make, w=360.0, h=240.0)
+  }
+}
+
+test "ground_finger_pick: touch long-press on selectable words over as_ground enters finger selection instead of on_menu" {
+  let menus : Array[view::MenuBy] = []
+  let ground_taps = signals::ref_new(0)
+  let t = ground_menu_words_tester(menus, ground_taps, as_ground=true, finger=true)
+  t.draw()
+  let (wx, wy, _, _) = match t.rect_of("Hello selectable world") {
+    Some(r) => r
+    Option::None => {
+      t.dispose()
+      panic("expected rendered selectable text")
+    }
+  }
+  let x = wx + 24.0
+  let y = wy + 10.0
+  t.touch(0, x, y)
+  t.run_for(long_press_ms + 50.0)
+  t.touch(2, x, y)
+  t.draw()
+  let picking = t.picking()
+  t.dispose()
+  match picking {
+    Some(p) if p.finger && p.text != "" => ()
+    _ => panic("expected active finger selection on selectable words over as_ground; menus=\{menus.length()}")
+  }
+  if menus.length() != 0 {
+    panic("expected on_menu not to hijack touch long-press on selectable words over as_ground, got \{menus.length()}")
+  }
+  if ground_taps.v != 0 {
+    panic("expected as_ground on_press to be cancelled on long-press, got \{ground_taps.v}")
+  }
+}
+
+test "ground_finger_pick: touch long-press on non-text margin over as_ground still opens on_menu" {
+  let menus : Array[view::MenuBy] = []
+  let ground_taps = signals::ref_new(0)
+  let t = ground_menu_words_tester(menus, ground_taps, as_ground=true, finger=true)
+  t.draw()
+  let (wx, wy, _, wh) = match t.rect_of("Hello selectable world") {
+    Some(r) => r
+    Option::None => {
+      t.dispose()
+      panic("expected rendered selectable text")
+    }
+  }
+  // Empty row area well below the text line, still inside `row` (`on_menu`) over `sheet` (`as_ground`).
+  let x = wx + 24.0
+  let y = wy + wh + 30.0
+  t.touch(0, x, y)
+  t.run_for(long_press_ms + 50.0)
+  t.touch(2, x, y)
+  t.draw()
+  let picking = t.picking()
+  t.dispose()
+  if !(picking is Option::None) {
+    panic("expected no text selection when long-pressing non-text margin")
+  }
+  if !(menus.length() == 1 && menus[0] == view::MenuBy::Pointer) {
+    panic("expected on_menu on non-text margin over as_ground, got \{menus.length()}")
+  }
+  if ground_taps.v != 0 {
+    panic("expected as_ground on_press to be cancelled when on_menu opens, got \{ground_taps.v}")
+  }
+}
+
+test "ground_finger_pick: touch long-press on non-ground pressable control still opens on_menu" {
+  let menus : Array[view::MenuBy] = []
+  let taps = signals::ref_new(0)
+  let t = ground_menu_words_tester(menus, taps, as_ground=false, finger=true)
+  t.draw()
+  let (wx, wy, _, _) = match t.rect_of("Hello selectable world") {
+    Some(r) => r
+    Option::None => {
+      t.dispose()
+      panic("expected rendered text inside pressable control")
+    }
+  }
+  let x = wx + 24.0
+  let y = wy + 10.0
+  t.touch(0, x, y)
+  t.run_for(long_press_ms + 50.0)
+  t.touch(2, x, y)
+  t.draw()
+  let picking = t.picking()
+  t.dispose()
+  if !(picking is Option::None) {
+    panic("expected non-ground pressable control not to enter finger selection")
+  }
+  if !(menus.length() == 1 && menus[0] == view::MenuBy::Pointer) {
+    panic("expected on_menu on non-ground pressable control, got \{menus.length()}")
+  }
+  if taps.v != 0 {
+    panic("expected non-ground control press to be cancelled when on_menu opens, got \{taps.v}")
+  }
+}
+
+test "ground_finger_pick: desktop secondary click on selectable words over as_ground still opens on_menu" {
+  let menus : Array[view::MenuBy] = []
+  let ground_taps = signals::ref_new(0)
+  let t = ground_menu_words_tester(menus, ground_taps, as_ground=true, finger=false)
+  t.draw()
+  let (wx, wy, _, _) = match t.rect_of("Hello selectable world") {
+    Some(r) => r
+    Option::None => {
+      t.dispose()
+      panic("expected rendered selectable text")
+    }
+  }
+  t.right_click(wx + 24.0, wy + 10.0)
+  t.draw()
+  t.dispose()
+  if !(menus.length() == 1 && menus[0] == view::MenuBy::Pointer) {
+    panic("expected desktop right-click on selectable words over as_ground to open on_menu, got \{menus.length()}")
+  }
+}
