@@ -1525,6 +1525,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     layer_lost_heard(id)
     return
   }
+  if kind == hostapi::outside_layer_ready {
+    nav_page_layer_on_layer_ready(id)
+    return
+  }
   if kind == hostapi::outside_a11y {
     a11y_now(id) |> ignore
     return

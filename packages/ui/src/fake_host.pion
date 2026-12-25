@@ -1858,6 +1858,12 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
     layers.set(id, (phys_w, phys_h, scale, count))
     true
   }
+  ext.layer_ready = fn(id : Int) -> Bool {
+    match outside() {
+      Some(o) => (o.layer_ready)(id)
+      Option::None => true
+    }
+  }
   ext.layer_destroy = fn(id : Int) -> Unit {
     match outside() {
       Some(o) => {

@@ -354,6 +354,32 @@ fn snapshot_clear_window(wid : Int) -> Unit {
       None => break
     }
   }
+  snapshot_forget(keys, ids)
+}
+
+/// A snapshot whose layer `id` (`0`: any) there was no room for after all is no longer live, as after a GPU reset.
+fn snapshot_on_layer_lost(id : Int, wids : Array[Int]) -> Unit {
+  let keys : Array[String] = []
+  let ids : Array[(Int, Int64)] = []
+  let it = collections::ordered_map_iter_lazy(snapshot_layer_ids)
+  while true {
+    match (it.next)() {
+      Some((k, lid)) =>
+      if id == 0 || lid == id {
+        keys.push(k)
+        ids.push((lid, snapshot_bytes(k)))
+        match snapshot_window_ids.get(k) {
+          Some(w) => if !wids.contains(w) { wids.push(w) }
+          Option::None => ()
+        }
+      }
+      None => break
+    }
+  }
+  snapshot_forget(keys, ids)
+}
+
+fn snapshot_forget(keys : Array[String], ids : Array[(Int, Int64)]) -> Unit {
   if keys.is_empty() {
     return
   }
@@ -387,8 +413,9 @@ pub fn snapshot_live_count() -> Int {
 /// Display it with `View::image(view::Live::Is(Some((snap.src(), "", 0))))` (instant render, zero fade-in,
 /// zero CPU readback) and mask or animate it with `View::clip_out`, `View::clips`, `View::dx`/`dy`,
 /// `View::scale`, or `View::alpha`. Release with `snap.release()` or auto-release on unmount with `snap.bind(v)`.
-/// After a GPU reset (`outside_gpu_reset`), snapshots are invalidated (`is_live() == false`, `texture_id() == 0`,
-/// `src() == ""`); callers that still need a snapshot must re-capture one.
+/// After a GPU reset (`outside_gpu_reset`), or where there was no room for one after all (`outside_layer_lost`),
+/// snapshots are invalidated (`is_live() == false`, `texture_id() == 0`, `src() == ""`); callers that still need a
+/// snapshot must re-capture one.
 pub struct FrameSnapshot {
   layer_id : Int
   key : String

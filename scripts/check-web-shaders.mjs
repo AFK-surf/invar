@@ -3230,7 +3230,7 @@ function buildHtmlPage(programs) {
 
     // The checks are spread over four pages (or drawn in one): each kind counted, so none is left out unseen. A check added
     // or taken out changes its number here.
-    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 25;
+    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 27;
     const short = [['draw', drawChecks.length, DRAW_CHECKS], ['vector', vectorResults.length, VECTORS], ['host', hostChecks.length, HOST_CHECKS]]
       .filter(([, ran, all]) => ran !== all).map(([what, ran, all]) => ran + ' of ' + all + ' ' + what + ' checks');
     report = {
@@ -3426,6 +3426,84 @@ function buildHtmlPage(programs) {
           hostChecks.push({ name: 'host:layerRender_liquid_glass_donor', ok, corner, top, bot, glErrors: errs });
         }
 
+        // H4b: a layer whose programs are not compiled yet is not waited for: the page's frame that shows it is held and
+        // both are drawn once they are, the layer as one drawn there and then.
+        {
+          const w = 96, h = 80, buf = new Float64Array(5 * INST);
+          setLayerImage(buf, 0, 0, 0, w, h, 1, 0, 0, 1, 1);
+          for (const [i, kind] of [[1, 2], [2, 0], [3, 5], [4, 10]]) {
+            setRect(buf, i, 6 + 18 * i, 10 + 6 * i, 40, 34, 0.2 * i, 0.9 - 0.2 * i, 0.5, 0.6);
+            buf.set([9, kind, 1.5, 3], i * INST + 4);
+            buf.set([9, 9, 9, 9], i * INST + 36);
+          }
+          buf[3 * INST + 20] = -41;
+          const take = () => {
+            const rgba = new Uint8Array(w * h * 4);
+            return H.layerReadRgba(41, rgba) === rgba.byteLength ? rgba : null;
+          };
+          const show = new Float64Array(INST);
+          setLayerImage(show, 0, 0, 0, w, h, 41, 0, 0, 1, 1);
+          // (as a page's visitor has it: a driven browser draws all at once)
+          const driven = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
+          Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true });
+          const before = H.gpuWaits()[1];
+          const rc = H.layerRender(41, w, h, 1.0, buf, 5);
+          const said = H.present(show, 1, 1, 1, 1);
+          const waited = H.gpuWaits()[1] - before;
+          for (let k = 0; k < 1200 && H.isShaderWaiting(); k++) await new Promise((done) => setTimeout(done, 16));
+          const drawn = !H.isShaderWaiting(), later = take();
+          if (driven) Object.defineProperty(navigator, 'webdriver', driven);
+          else delete navigator.webdriver;
+          H.layerRender(41, w, h, 1.0, buf, 5);
+          const now = take();
+          let diff = -1;
+          if (later && now) { diff = 0; for (let i = 0; i < now.length; i++) if (later[i] !== now[i]) diff++; }
+          const plain = now && now.every((v, i) => v === now[i % 4]);
+          const errs = drainHostErr();
+          // (a software renderer paces its cold draws in the page's frame alone: its layers are drawn at once)
+          const held = said === 'deferred' && waited === 0;
+          const ok = rc === 1 && drawn && diff === 0 && !plain && errs.length === 0;
+          H.layerDestroy(41);
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_held_until_compiled', ok, held, said, waited, diff, glErrors: errs });
+        }
+
+        // H4c: a layer not drawn yet shows a glyph and a picture as they were when it was asked for: another put over the
+        // glyph in the atlas, the picture let go.
+        {
+          const w = 48, h = 16, buf = new Float64Array(3 * INST), show = new Float64Array(INST), dot = new Uint8Array(256).fill(255);
+          const put = (v) => H.atlasPut(1024, 1024, 16, 16, dot.fill(v));
+          const driven = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
+          const take = (id) => {
+            const rgba = new Uint8Array(w * h * 4);
+            return H.layerReadRgba(id, rgba) === rgba.byteLength ? [8, 24, 40].map((x) => rgba[(8 * w + x) * 4 + 3]) : [];
+          };
+          setRect(buf, 0, 0, 0, 16, 16, 1, 1, 1, 1);
+          setRect(buf, 1, 16, 0, 16, 16, 1, 1, 1, 1);
+          setRect(buf, 2, 32, 0, 16, 16, 1, 1, 1, 1);
+          for (const [i, kind] of [1, 7, 11].entries()) { buf[i * INST + 5] = kind; buf.set([1024, 1024, 16, 16], i * INST + 12); }
+          const box = new Float64Array(INST);
+          setRect(box, 0, 0, 0, w, h, 1, 1, 1, 1);
+          H.layerRender(42, w, h, 1.0, box, 1);
+          take(42);
+          setLayerImage(show, 0, 0, 0, w, h, 42, 0, 0, 1, 1);
+          put(255);
+          Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true });
+          const rc = H.layerRender(43, w, h, 1.0, buf, 3) + H.layerRender(44, w, h, 1.0, show, 1);
+          const waits = !H.layerReady(43) && !H.layerReady(44);
+          put(0);
+          H.layerDestroy(42);
+          if (driven) Object.defineProperty(navigator, 'webdriver', driven);
+          else delete navigator.webdriver;
+          const seen = [...take(43), ...take(44)];
+          const errs = drainHostErr();
+          H.layerDestroy(43);
+          H.layerDestroy(44);
+          const ok = rc === 2 && seen.length === 6 && seen.every((v) => v === 255) && errs.length === 0;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_shows_what_was_there', ok, waits, seen, glErrors: errs });
+        }
+
         // A 2x4 black-over-red source has 0 at the top, 1/2 at the last
         // level, and 1/4 halfway from level 1 to 2. Include the GL Y flip.
         {
@@ -3538,6 +3616,7 @@ function buildHtmlPage(programs) {
           }
           // Warm kind=5 (frosted glass) synchronously so parallel shader compilation does not defer H.present.
           const warm = H.layerRender(32, cw, ch, scale, frame, 1);
+          H.layerReadRgba(32, new Uint8Array(cw * ch * 4));
           H.layerDestroy(32);
           const draw = () => {
             H.renderDirty(0, 0, -1, -1);
@@ -3646,6 +3725,8 @@ function buildHtmlPage(programs) {
           whiteInst[18] = 32; whiteInst[19] = 32;
           const lmOk = H.layerRender(6, 64, 64, 2.0, maskInst, 2);
           const lwOk = H.layerRender(7, 64, 64, 2.0, whiteInst, 1);
+          // (read, so that they are drawn now: a frame that shows a layer still waiting for its programs is held)
+          for (const id of [6, 7]) H.layerReadRgba(id, new Uint8Array(64 * 64 * 4));
 
           const cw = hostCanvas.width || 160;
           const ch = hostCanvas.height || 120;

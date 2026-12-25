@@ -1983,6 +1983,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const view = f32View(ptr, n * INST);
       return H.layerRender(id | 0, physW | 0, physH | 0, scale, view, n) ? 1 : 0;
     },
+    mb_web_layer_ready(id) {
+      const H = host();
+      return !H || !H.layerReady || H.layerReady(id | 0) ? 1 : 0;
+    },
     mb_web_layer_destroy(id) {
       const H = host();
       if (H && H.layerDestroy) H.layerDestroy(id | 0);

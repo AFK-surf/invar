@@ -32,9 +32,20 @@ Rules for the hosts' renderers beside the root `AGENTS.md` (§1.5: the five rend
   `getBufferSubData`, `readPixels` or `finish`): each is a synchronous `CommandBufferHelper::Finish` round trip to the
   GPU process (up to ~1 s a frame). A put into the immutable `texStorage3D` pages allocates nothing: out of memory is
   read only where storage is made, at every `texStorage3D` of the atlas (`atlasMake`: the first context, a popup's, a
-  context given back, `H.atlasPages` growing it), image textures and layers. A lost context is `isContextLost()`, a
+  context given back, `H.atlasPages` growing it) and image textures. A lost context is `isContextLost()`, a
   refused upload its throw. A window left with no atlas is tried again (at a put or on a timer, at most every 500 ms);
   whenever one is given an empty atlas, every glyph is put again in every window.
+- A layer (`H.layerRender`) is drawn inside the app's paint, so nothing there may wait either, a program's
+  `LINK_STATUS` or `checkFramebufferStatus` included: either waits for all the GPU process was handed before, shaders
+  being compiled among it. One whose programs are not linked, or whose storage is new, is a job (`L.job`) drawn before a
+  later frame. Whether it got its memory is asked between frames (`layerCheckNow`); one refused is told by
+  `OUTSIDE_LAYER_LOST`. An app that can draw the live content meanwhile asks `H.layerReady` and hears
+  `OUTSIDE_LAYER_READY` (a sliding page does); a frame that shows a job all the same waits with it (`drawCached`), the
+  last picture staying up. Whatever takes a layer to read or sample it outside a frame takes it by `layerNow`.
+  A job names what it draws from by number, so it is drawn before anything else is put there or it is let go: write the
+  atlas by `atlasWrite` alone, let an image, stream, view or layer go by `texTake` alone, draw in a layer by the one
+  `layerOver` gives (a test lists every place).
+  Captures, tests and hidden or many-window pages draw it at once.
 - A frame drawn again the same (settling's, `presentCached(true)`, or one the app told unchanged) over a capture
   that cannot be kept (a stream under it) is no change of backdrop unless a stream showed a frame since: else settling
   never ends.

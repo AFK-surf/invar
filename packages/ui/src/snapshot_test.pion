@@ -1330,3 +1330,33 @@ test "ui: outside_gpu_reset id=1 with live snapshot invalidates snapshot without
   target.destroy()
   t.dispose()
 }
+
+test "ui: outside_layer_lost ends the snapshot of that layer alone" {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255))) }, w=200.0, h=140.0, scale=2.0)
+  let destroy_ids : Array[Int] = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+  let taken = fn() -> FrameSnapshot {
+    match capture_frame_snapshot() {
+      Some(s) => s
+      Option::None => abort("capture_frame_snapshot must succeed")
+    }
+  }
+  let a = taken()
+  let b = taken()
+  let owed_before = frame_owed_count.v
+  on_outside(hostapi::outside_layer_lost, 999999, 0)
+  snap_check(a.is_live() && b.is_live() && frame_owed_count.v == owed_before, "another's layer: nothing")
+  on_outside(hostapi::outside_layer_lost, a.layer_id(), 0)
+  snap_check(!a.is_live() && a.src() == "" && a.texture_id() == 0, "the lost one is no longer live")
+  snap_check(b.is_live() && snapshot_live_count() == 1, "the other is")
+  snap_check(destroy_ids == [a.layer_id()], "its layer alone is let go, once")
+  snap_check(frame_owed_count.v > owed_before, "a frame is owed")
+  a.release()
+  snap_check(destroy_ids.length() == 1, "release after it changes nothing")
+  b.release()
+  t.dispose()
+}
