@@ -170,20 +170,33 @@ static void press_as(NSWindow *w, WKWebView *page, Key k, BOOL repeat) {
     if (page) page_run(page, @"1");
   }
 }
-// Pressed, `times` its repeats counted. Another program may come to the front meanwhile (CI runs the tests side by side,
-// some with windows): a window that is not the key one is asked about nothing, so the key is pressed over.
+// `keys` sent to window `w` with it the key one from the first to the last. Another program may come to the front at any
+// wait (CI runs the tests side by side, some with windows): a window that is not the key one is asked about nothing, so
+// all of it is done over, from the focus there was and with nothing kept of a key. Every key goes by here, and what was
+// made of them is checked after.
 static int key_lost;
-static void press_times(NSWindow *w, WKWebView *page, Key k, int times) {
-  NSResponder *had = w.firstResponder;  // (a press that moved the focus is pressed over from where it was)
+static void with_front(NSWindow *w, void (^keys)(void)) {
+  NSResponder *had = w.firstResponder;
   for (int tries = 0; tries < 10; tries++) {
+    if (tries) {
+      mac_held_release_all(win_slot_of(0));
+      [mac_page_taken removeAllIndexes];
+      mac_page_refused = NO;
+    }
     if (w.firstResponder != had) [w makeFirstResponder:had];
     if (!stand_in && !(w.isKeyWindow && NSApp.isActive)) make_key(w);
     int lost = key_lost;
     [said removeAllObjects];
-    for (int i = 0; i < times; i++) press_as(w, page, k, i > 0);
+    keys();
     if (stand_in || (key_lost == lost && w.isKeyWindow && NSApp.isActive)) return;
     puts("mac_page_keys_test: another program came to the front: pressed over");
   }
+}
+// Pressed, `times` its repeats counted.
+static void press_times(NSWindow *w, WKWebView *page, Key k, int times) {
+  with_front(w, ^{
+    for (int i = 0; i < times; i++) press_as(w, page, k, i > 0);
+  });
 }
 static void press(NSWindow *w, WKWebView *page, Key k) { press_times(w, page, k, 1); }
 
@@ -266,12 +279,13 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   for (int asks = 0; asks < 2; asks++) {
     mb_host_key_catch(asks ? 1 | MB_KEY_CATCH_PHYSICAL : 1);
     CHECK(canvas.keyCatching == 1);
-    [said removeAllObjects];
-    key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
-    key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
-    key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, YES);
-    key_send(w, UP, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
-    key_send(w, FLAGS, 56, nil, nil, 0, NO);
+    with_front(w, ^{
+      key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+      key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
+      key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, YES);
+      key_send(w, UP, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
+      key_send(w, FLAGS, 56, nil, nil, 0, NO);
+    });
     if (!asks) {
       before = [said mutableCopy];
       CHECK(before.count == 5);
@@ -285,20 +299,22 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
     CHECK([[said filteredArrayUsingPredicate:old] isEqual:before]);
   }
   // each Shift its own, the one still held; Caps Lock by its light
-  [said removeAllObjects];
-  key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
-  key_send(w, FLAGS, 60, nil, nil, LSHIFT | RSHIFT, NO);
-  key_send(w, FLAGS, 56, nil, nil, RSHIFT, NO);
-  key_send(w, FLAGS, 60, nil, nil, 0, NO);
-  key_send(w, FLAGS, 57, nil, nil, NSEventModifierFlagCapsLock, NO);
-  key_send(w, FLAGS, 57, nil, nil, 0, NO);
+  with_front(w, ^{
+    key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+    key_send(w, FLAGS, 60, nil, nil, LSHIFT | RSHIFT, NO);
+    key_send(w, FLAGS, 56, nil, nil, RSHIFT, NO);
+    key_send(w, FLAGS, 60, nil, nil, 0, NO);
+    key_send(w, FLAGS, 57, nil, nil, NSEventModifierFlagCapsLock, NO);
+    key_send(w, FLAGS, 57, nil, nil, 0, NO);
+  });
   CHECK_SAID(@"+56/1 canvas:0/1 +60/1 canvas:0/1 -56/1 canvas:0/1 -60/0 canvas:0/0 +57/16 canvas:0/0 -57/0 canvas:0/0");
   // Ctrl's character is its key's; a dead key, a keypad's
-  [said removeAllObjects];
-  key_send(w, FLAGS, 59, nil, nil, LCTRL, NO);
-  key_send(w, DOWN, 8, @"\x03", @"c", LCTRL, NO);
-  key_send(w, UP, 8, @"\x03", @"c", LCTRL, NO);
-  key_send(w, FLAGS, 59, nil, nil, 0, NO);
+  with_front(w, ^{
+    key_send(w, FLAGS, 59, nil, nil, LCTRL, NO);
+    key_send(w, DOWN, 8, @"\x03", @"c", LCTRL, NO);
+    key_send(w, UP, 8, @"\x03", @"c", LCTRL, NO);
+    key_send(w, FLAGS, 59, nil, nil, 0, NO);
+  });
   CHECK_SAID(@"+59/2 canvas:0/2 +8/2:c=c canvas:1099/2 -8/2:c=c up:1099/2 -59/0 canvas:0/0");
   [said removeAllObjects];
   // (AppKit sends on no made-up event of a dead key's: handed to the canvas)
@@ -309,57 +325,65 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   CHECK(said.count > 0 && [said[0] isEqual:@"+32/4:dead=u"]);
   [canvas unmarkText];
   mac_held_release_all(win_slot_of(0));
-  [said removeAllObjects];
-  key_send(w, DOWN, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
-  key_send(w, UP, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
+  with_front(w, ^{
+    key_send(w, DOWN, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
+    key_send(w, UP, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
+  });
   CHECK_SAID(@"+83/0:1=1 -83/0:1=1");
   // ⌘: the release the monitor hears; one nobody does, told as ⌘ is let go of; one held still, not
-  [said removeAllObjects];
-  key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
-  key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
-  key_send(w, UP, 40, @"k", @"k", LCMD, NO);
-  key_send(w, FLAGS, 55, nil, nil, 0, NO);
+  with_front(w, ^{
+    key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
+    key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
+    key_send(w, UP, 40, @"k", @"k", LCMD, NO);
+    key_send(w, FLAGS, 55, nil, nil, 0, NO);
+  });
   CHECK_SAID(@"+55/8 canvas:0/8 +40/8:k=k canvas:1107/8 -40/8:k=k up:1107/8 -55/0 canvas:0/0");
-  [said removeAllObjects];
-  key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
-  key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
-  key_send(w, DOWN, 37, @"l", @"l", LCMD, NO);
-  key_send(w, DOWN, 38, @"j", @"j", LCMD, NO);
-  still_down = 37;
-  [said removeAllObjects];
-  key_send(w, FLAGS, 55, nil, nil, 0, NO);
-  CHECK_SAID(@"-38/0made-up -40/0made-up -55/0 canvas:0/0");
-  [said removeAllObjects];
-  key_send(w, UP, 37, @"l", @"l", 0, NO);
-  CHECK_SAID(@"-37/0:l=l up:1108/0");
+  with_front(w, ^{
+    still_down = 0xFFFF;
+    key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
+    key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
+    key_send(w, DOWN, 37, @"l", @"l", LCMD, NO);
+    key_send(w, DOWN, 38, @"j", @"j", LCMD, NO);
+    still_down = 37;
+    [said removeAllObjects];
+    key_send(w, FLAGS, 55, nil, nil, 0, NO);
+    key_send(w, UP, 37, @"l", @"l", 0, NO);
+  });
+  CHECK_SAID(@"-38/0made-up -40/0made-up -55/0 canvas:0/0 -37/0:l=l up:1108/0");
   mac_held_release_all(win_slot_of(0));
   // composing: said so, the key the input method's still
-  [canvas setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
-  [said removeAllObjects];
-  key_send(w, DOWN, 122, @"\uF704", @"\uF704", FN, NO);
-  key_send(w, UP, 122, @"\uF704", @"\uF704", FN, NO);
+  with_front(w, ^{
+    [canvas setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+    [said removeAllObjects];
+    key_send(w, DOWN, 122, @"\uF704", @"\uF704", FN, NO);
+    key_send(w, UP, 122, @"\uF704", @"\uF704", FN, NO);
+  });
   CHECK_SAID(@"+122/0composing -122/0composing");
   [canvas unmarkText];
   // the window left: all let go of, and nothing of the real release
-  key_send(w, DOWN, 0, @"a", @"a", 0, NO);
-  [said removeAllObjects];
-  window_modifiers(0, NO);
-  key_send(w, UP, 0, @"a", @"a", 0, NO);
+  with_front(w, ^{
+    key_send(w, DOWN, 0, @"a", @"a", 0, NO);
+    [said removeAllObjects];
+    window_modifiers(0, NO);
+    key_send(w, UP, 0, @"a", @"a", 0, NO);
+  });
   CHECK_SAID(@"all-up canvas:0/0");
   // a page with the keyboard, a field of the app's: none of their keys
   [w makeFirstResponder:page];
-  [said removeAllObjects];
-  key_send(w, DOWN, 0, @"a", @"a", 0, NO);
-  key_send(w, UP, 0, @"a", @"a", 0, NO);
-  page_run(page, @"1");
+  with_front(w, ^{
+    key_send(w, DOWN, 0, @"a", @"a", 0, NO);
+    key_send(w, UP, 0, @"a", @"a", 0, NO);
+    page_run(page, @"1");
+  });
   CHECK(![[said componentsJoinedByString:@" "] containsString:@"+0/"]);
   [w makeFirstResponder:canvas];
   mb_host_key_catch(0);
-  [said removeAllObjects];
-  key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
-  key_send(w, DOWN, 0, @"A", @"A", LSHIFT, NO);
-  key_send(w, UP, 0, @"A", @"A", LSHIFT, NO);
-  key_send(w, FLAGS, 56, nil, nil, 0, NO);
+  with_front(w, ^{
+    key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+    key_send(w, DOWN, 0, @"A", @"A", LSHIFT, NO);
+    key_send(w, UP, 0, @"A", @"A", LSHIFT, NO);
+    key_send(w, FLAGS, 56, nil, nil, 0, NO);
+  });
   CHECK_SAID(@"canvas:0/1 canvas:0/0");
   mac_phys_key_is_down = asks_system;
 
@@ -537,16 +561,15 @@ static void embed_page_keys(KeysHeard *heard, NSString *html) {
   app_takes = YES;
   [hostWin makeFirstResponder:ep1];
   page_run(ep1, @"eat=1");
-  [said removeAllObjects];
-  key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
-  page_run(ep1, @"1");
-  CHECK_SAID(@"app1:17/0");
-  [hostWin makeFirstResponder:bare];
   page_run(bare, @"eat=1");
-  [said removeAllObjects];
-  key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
-  page_run(bare, @"1");
-  CHECK_SAID(@"page-up:Escape");
+  with_front(hostWin, ^{
+    key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
+    page_run(ep1, @"1");
+    [hostWin makeFirstResponder:bare];
+    key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
+    page_run(bare, @"1");
+  });
+  CHECK_SAID(@"app1:17/0 page-up:Escape");
 
   // (6) Detaching wid=1 keeps wid=2 active; detaching wid=2 tears down monitor cleanly.
   mb_embed_detach(wid1);
