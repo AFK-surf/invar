@@ -1,0 +1,238 @@
+// What a shape filled comes to, byte for byte: a row against its samples counted one by one, a mask against a pixmap
+// filled with white, and shapes of every kind against one number a kind, which a byte that differs changes.
+
+///|
+struct BytesDice {
+  mut seed : UInt
+}
+
+///|
+/// The next number of the dice, below `n`.
+fn BytesDice::next(self : BytesDice, n : Int) -> Int {
+  self.seed = self.seed * 1664525U + 1013904223U
+  ((self.seed >> 8) % n.reinterpret_as_uint()).reinterpret_as_int()
+}
+
+///|
+fn BytesDice::float(self : BytesDice, lo : Float, hi : Float) -> Float {
+  lo + (hi - lo) * (self.next(1 << 20).to_float() / 1048576.0)
+}
+
+///|
+/// Any path of up to three contours no wider than `size`, by `kind`: 1 off the side, 2 and 3 on a grid, where edges stand
+/// on one another, 4 thin, 5 far wider than what it is drawn on, 6 many lines between two scanlines; else anywhere.
+fn bytes_path(d : BytesDice, size : Float, kind : Int) -> Option[Path] {
+  let pb = PathBuilder::new()
+  let far : Float = if kind == 1 { size } else if kind == 5 { 40.0 * size } else { 0.0 }
+  let at = fn() -> Float {
+    let v = d.float(-far, size + far)
+    match kind {
+      2 | 6 => v.floor()
+      3 => (v * 4.0).floor() / 4.0
+      4 => size / 2.0 + v / 40.0
+      _ => v
+    }
+  }
+  for _ in 0..<(1 + d.next(3)) {
+    pb.move_to(at(), at())
+    if kind == 6 {
+      let (top, bottom) = (at(), at())
+      for k in 0..<(10 + d.next(70)) { pb.line_to(at(), if k % 2 == 0 { top } else { bottom }) }
+      continue
+    }
+    for _ in 0..<(1 + d.next(6)) {
+      match d.next(6) {
+        0 | 1 => pb.line_to(at(), at())
+        2 => {
+          let x = at()
+          for _ in 0..<3 { pb.line_to(x, at()) }
+        }
+        3 | 4 => pb.quad_to(at(), at(), at(), at())
+        _ => pb.cubic_to(at(), at(), at(), at(), at(), at())
+      }
+    }
+    if d.next(3) != 0 { pb.close() }
+  }
+  pb.finish()
+}
+
+///|
+fn bytes_stroke(d : BytesDice) -> Stroke {
+  let stroke = Stroke::default()
+  stroke.width = d.float(0.2, 6.0)
+  stroke.miter_limit = d.float(1.0, 12.0)
+  stroke.line_cap = [LineCap::Butt, LineCap::Round, LineCap::Square][d.next(3)]
+  stroke.line_join = [LineJoin::Miter, LineJoin::MiterClip, LineJoin::Round, LineJoin::Bevel][d.next(4)]
+  stroke
+}
+
+///|
+fn bytes_mask(w : Int, h : Int) -> Mask {
+  collections::opt_unwrap(Mask::new(w, h))
+}
+
+///|
+fn bytes_white(smooth : Bool) -> Paint {
+  let white = Paint::default()
+  white.set_color_rgba8(255, 255, 255, 255)
+  white.anti_alias = smooth
+  white
+}
+
+///|
+test "a row is its samples counted one by one, on a mask and on a pixmap" {
+  let d = BytesDice::{ seed: 1U }
+  for round in 0..<600 {
+    let width = 1 + d.next(40)
+    let left = d.next(3)
+    let past = d.next(3)
+    let mask = bytes_mask(left + width + past, 3)
+    for i in 0..<mask.data.length() {
+      mask.data[i] = [0, 0, 255, d.next(256)][d.next(4)].to_byte()
+    }
+    let want = mask.data.copy()
+    let white = FixedArray::make(want.length(), 0)
+    let pixmap = collections::opt_unwrap(Pixmap::new(mask.width, 3))
+    let sect = IntRect::{ x: left, y: 1, width, height: 2 }
+    let row = CoverRow::new(sect, RasterPipelineBlitter::new_mask(mask.as_subpixmap()))
+    let runs = CoverRow::new(sect, collections::opt_unwrap(RasterPipelineBlitter::new(bytes_white(true), None, pixmap.as_subpixmap())))
+    for y in 1..<3 {
+      let alpha = FixedArray::make(width, 0)
+      for line in 0..<4 {
+        // (a span may begin before the row, end past it, and meet the next one)
+        let cuts = FixedArray::make(24, 0)
+        let mut n = 0
+        let mut x = 4 * left - 6 + d.next(12)
+        while n < 24 && x < 4 * (left + width) + 6 {
+          let to = x + 1 + d.next([3, 9, 60][d.next(3)])
+          cuts[n] = x
+          cuts[n + 1] = to
+          n += 2
+          for p in 0..<width {
+            let samples = (to.min(4 * (left + p) + 4) - x.max(4 * (left + p))).max(0)
+            // the whole of a pixel is worth 64, and 63 on the last line; 256 is 255
+            let more = if samples == 4 && line == 3 { 63 } else { 16 * samples }
+            alpha[p] = alpha[p] + more - ((alpha[p] + more) >> 8)
+          }
+          x = to + d.next([1, 4, 30][d.next(3)])
+        }
+        if n > 0 {
+          row.blit_spans(4 * y + line, cuts, n)
+          runs.blit_spans(4 * y + line, cuts, n)
+        }
+      }
+      for p in 0..<width {
+        let i = y * mask.width + left + p
+        want[i] = lerp16(want[i].to_int(), 255, alpha[p]).to_byte()
+        white[i] = alpha[p]
+      }
+    }
+    row.flush()
+    runs.flush()
+    for i in 0..<want.length() {
+      if mask.data[i] != want[i] { panic("round \{round}: byte \{i} is \{mask.data[i].to_int()} for \{want[i].to_int()}") }
+      if pixmap.data[4 * i + 3].to_int() != white[i] { panic("round \{round}: pixel \{i} is \{pixmap.data[4 * i + 3].to_int()} for \{white[i]}") }
+    }
+  }
+}
+
+///|
+test "a path fills a mask as it fills a pixmap with white" {
+  let d = BytesDice::{ seed: 2U }
+  let mut covered = 0
+  for round in 0..<300 {
+    let w = 1 + d.next(50)
+    let h = 1 + d.next(50)
+    let mask = bytes_mask(w, h)
+    let pixmap = collections::opt_unwrap(Pixmap::new(w, h))
+    for _ in 0..<2 {
+      if bytes_path(d, d.float(2.0, 50.0), round % 6) is Some(path) {
+        let rule = if d.next(2) == 0 { FillRule::Winding } else { FillRule::EvenOdd }
+        let smooth = d.next(4) != 0
+        mask.fill_path(path, rule, smooth, Transform::identity())
+        pixmap.fill_path(path, bytes_white(smooth), rule, Transform::identity(), None)
+      }
+    }
+    for i in 0..<mask.data.length() {
+      if mask.data[i] != pixmap.data[4 * i + 3] { panic("round \{round}: pixel \{i} is \{mask.data[i].to_int()} for \{pixmap.data[4 * i + 3].to_int()}") }
+      covered += if mask.data[i].to_int() == 0 { 0 } else { 1 }
+    }
+  }
+  debug_assert(covered > 50000, "something drawn")
+}
+
+///|
+test "shapes of every kind have the bytes they have" {
+  let sums : Array[Int] = []
+  for kind in 0..<7 {
+    let d = BytesDice::{ seed: 3U }
+    let mut sum = 0x811C9DC5
+    for _ in 0..<150 {
+      let mask = bytes_mask(1 + d.next(60), 1 + d.next(60))
+      if bytes_path(d, d.float(2.0, 60.0), kind) is Some(path) {
+        mask.fill_path(path, if d.next(2) == 0 { FillRule::Winding } else { FillRule::EvenOdd }, d.next(8) != 0, Transform::identity())
+        let turned = Transform::from_row(d.float(-1.5, 1.5), 0.3, -0.4, d.float(-1.5, 1.5), 20.0, 20.0)
+        if path.stroke(bytes_stroke(d), 1.0) is Some(outline) {
+          mask.fill_path(outline, FillRule::Winding, true, turned)
+        }
+      }
+      for b in mask.data { sum = (sum ^ b.to_int()) * 0x01000193 }
+    }
+    sums.push(sum)
+  }
+  debug_assert(
+    sums == [-1508490121, 2010904290, -1092806166, -40424003, -1594292077, 1138234165, -551768724],
+    "a byte differs: \{sums[0]}, \{sums[1]}, \{sums[2]}, \{sums[3]}, \{sums[4]}, \{sums[5]}, \{sums[6]}",
+  )
+}
+
+///|
+test "a shape however far off or broken is filled and done with" {
+  let zero : Float = 0.0
+  let inf = Float::from_bits(0x7f800000)
+  let nan = Float::from_bits(0x7fc00000)
+  let odd : Array[Float] = [zero, 8192.0, -32769.0, 1.0e7, -1.0e7, 1.0e9, -3.0e9, 1.0e18, 3.0e38, -3.0e38, 1.0e-30, inf, -inf, nan]
+  let d = BytesDice::{ seed: 4U }
+  let at = fn() -> Float { if d.next(3) == 0 { odd[d.next(odd.length())] } else { d.float(-20.0, 60.0) } }
+  for round in 0..<600 {
+    let pb = PathBuilder::new()
+    pb.move_to(at(), at())
+    for _ in 0..<(1 + d.next(4)) {
+      match d.next(3) {
+        0 => pb.line_to(at(), at())
+        1 => pb.quad_to(at(), at(), at(), at())
+        _ => pb.cubic_to(at(), at(), at(), at(), at(), at())
+      }
+    }
+    if d.next(2) == 0 { pb.close() }
+    if pb.finish() is Some(path) {
+      let b = path.bounds
+      debug_assert(b.left.is_finite() && b.top.is_finite() && b.right.is_finite() && b.bottom.is_finite(), "round \{round}: a path has bounds")
+      let mask = bytes_mask(1 + d.next(50), 1 + d.next(50))
+      mask.fill_path(path, FillRule::Winding, true, Transform::identity())
+      mask.fill_path(path, FillRule::EvenOdd, false, Transform::identity())
+      mask.fill_path(path, FillRule::Winding, true, Transform::from_scale(0.001, 0.001))
+      if path.stroke(bytes_stroke(d), 1.0) is Some(outline) {
+        mask.fill_path(outline, FillRule::Winding, true, Transform::identity())
+      }
+    }
+  }
+}
+
+///|
+test "what reaches past every side covers all there is, however far it reaches" {
+  let far : Array[Float] = [201.0, 1.0e6, 1.0e9, 1.1e9, 2.2e9, 1.0e20, 8.0e37]
+  for reach in far {
+    let square = collections::opt_unwrap(Rect::from_ltrb(-reach, -reach, reach, reach))
+    for smooth in [true, false] {
+      let mask = bytes_mask(200, 3)
+      mask.fill_path(PathBuilder::from_rect(square), FillRule::Winding, smooth, Transform::identity())
+      let pixmap = collections::opt_unwrap(Pixmap::new(200, 3))
+      pixmap.fill_rect(square, bytes_white(smooth), Transform::identity(), None)
+      for i in 0..<600 {
+        debug_assert(mask.data[i].to_int() == 255, "smooth \{smooth}: pixel \{i} of a mask, \{reach} off")
+        debug_assert(pixmap.data[4 * i + 3].to_int() == 255, "smooth \{smooth}: pixel \{i} of a pixmap, \{reach} off")
+      }
+    }
+  }
+}

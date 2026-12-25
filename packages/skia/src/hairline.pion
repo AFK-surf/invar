@@ -234,7 +234,7 @@ fn extend_pts(line_cap : LineCap, prev_verb : PathVerb, next_verb : Option[PathV
       tangent = Point::from_xy(1.0, 0.0)
       controls = n - 1
     } else {
-      tangent = tangent.normalized().unwrap_or(Point::zero())
+      tangent = tangent.normalized()
     }
     offset = 0
     while true {
@@ -266,7 +266,7 @@ fn extend_pts(line_cap : LineCap, prev_verb : PathVerb, next_verb : Option[PathV
       tangent = Point::from_xy(-1.0, 0.0)
       controls = n - 1
     } else {
-      tangent = tangent.normalized().unwrap_or(Point::zero())
+      tangent = tangent.normalized()
     }
     offset = n - 1
     while true {
@@ -1014,6 +1014,26 @@ fn compute_anti_width(runs : FixedArray[Int]) -> Int {
     i += runs[i]
   }
   width
+}
+
+///|
+/// Has a run begin at `x` (AlphaRuns::break_at, as tiny-skia has it: its runs written from the first).
+fn break_at(alpha : FixedArray[Int], ao : Int, runs : FixedArray[Int], ro : Int, x : Int) -> Unit {
+  let mut x = x
+  let mut alpha_i = ao
+  let mut run_i = ro
+  while x > 0 {
+    let n = runs[run_i]
+    if x < n {
+      alpha[alpha_i + x] = alpha[alpha_i]
+      runs[ro] = x & 0xFFFF
+      runs[ro + x] = (n - x) & 0xFFFF
+      break
+    }
+    run_i += n
+    alpha_i += n
+    x -= n
+  }
 }
 
 ///|

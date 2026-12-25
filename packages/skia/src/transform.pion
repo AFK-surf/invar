@@ -65,11 +65,6 @@ pub fn Transform::from_bbox(bbox : NonZeroRect) -> Transform {
 }
 
 ///|
-fn Transform::from_sin_cos(sin : Float, cos : Float) -> Transform {
-  Transform::from_row(cos, sin, -sin, cos, 0.0, 0.0)
-}
-
-///|
 pub fn Transform::is_finite(self : Transform) -> Bool {
   fin(self.sx) && fin(self.ky) && fin(self.kx) && fin(self.sy) && fin(self.tx) && fin(self.ty)
 }

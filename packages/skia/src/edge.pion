@@ -1,6 +1,6 @@
-// tiny-skia's fixed point and edges (after Skia's SkEdge.cpp): a line,
-// quadratic or cubic stepped down the scanlines in 16.16. One struct for the three (Rust's enum of a line and the
-// curve state around it): a quadratic's q* are its c*.
+// tiny-skia's fixed point, edges and edge builder (after Skia's SkEdge.cpp, SkEdgeBuilder.cpp): a line, quadratic or
+// cubic stepped down the scanlines in 16.16. A path's edges are numbers in two arrays, none an object of its own, and a
+// quadratic is a cubic whose third difference is 0.
 
 ///|
 fn left_shift(value : Int, shift : Int) -> Int {
@@ -108,296 +108,322 @@ fn fdot16_fast_div(a : Int, b : Int) -> Int {
 // moved to 00_init_order.pion: max_coeff_shift
 
 ///|
+/// An edge is `edge_len` numbers of one array: its line now, x and its step a scanline in 16.16, the last scanline it
+/// covers, and which way it winds; then the first scanline, and where its curve stands among the curves, -1 for a line.
+let edge_x : Int = 0
 
-#derive(Eq)
-enum EdgeKind {
-  ELine
-  EQuad
-  ECubic
+let edge_dx : Int = 1
+
+let edge_last_y : Int = 2
+
+let edge_winding : Int = 3
+
+let edge_first_y : Int = 4
+
+///|
+/// The next edge that begins on the scanline this one begins on, once they are walked.
+let edge_next : Int = 4
+
+let edge_curve : Int = 5
+
+let edge_len : Int = 6
+
+///|
+/// A curve is `curve_len` numbers of another: how many lines it still has to give, the shifts of its differences (the
+/// first 0 for a quadratic), where it is, its first and second differences, where it ends, and a cubic's third
+/// differences.
+let curve_lines : Int = 0
+
+let curve_shift : Int = 1
+
+let curve_dshift : Int = 2
+
+let curve_x : Int = 3
+
+let curve_y : Int = 4
+
+let curve_dx : Int = 5
+
+let curve_dy : Int = 6
+
+let curve_ddx : Int = 7
+
+let curve_ddy : Int = 8
+
+let curve_end_x : Int = 9
+
+let curve_end_y : Int = 10
+
+let curve_dddx : Int = 11
+
+let curve_dddy : Int = 12
+
+let curve_len : Int = 13
+
+///|
+/// Number `k` of the row at `at` of `rows`, a place known to be in the array.
+unsafe fn row_get(rows : Ptr, at : Int, k : Int) -> Int {
+  unsafe { ptr_read_i32(rows, (at.to_int64() + k.to_int64()) * 4L) }
 }
 
 ///|
-/// An edge: its line now (x, dx, first and last y, winding; prev and next in the active list, -1 for none), and for
-/// a curve what steps it on.
-struct Edge {
-  kind : EdgeKind
-  mut prev : Int
-  mut next : Int
+unsafe fn row_set(rows : Ptr, at : Int, k : Int, value : Int) -> Unit {
+  unsafe { ptr_write_i32(rows, (at.to_int64() + k.to_int64()) * 4L, value) }
+}
+
+///|
+/// The row at `at` on its own: its numbers are those at 0.
+unsafe fn row_of(rows : Ptr, at : Int) -> Ptr {
+  unsafe { ptr_offset(rows, at.to_int64() * 4L) }
+}
+
+///|
+/// A path's edges in the making (BasicEdgeBuilder), in the space `shift` supersamples: `edges` numbers of `d`, and
+/// `curved` numbers of `curves` for the curves among them. What covers no scanline is no edge. Up to `full` numbers one more
+/// edge has room. The next line or curve goes on from (`x`, `y`), in 26.6.
+struct EdgeBuilder {
+  mut d : FixedArray[Int]
+  mut edges : Int
+  mut full : Int
+  mut curves : FixedArray[Int]
+  mut curved : Int
   mut x : Int
-  mut dx : Int
-  mut first_y : Int
-  mut last_y : Int
-  mut winding : Int
-  mut curve_count : Int
-  curve_shift : Int
-  dshift : Int
-  mut cx : Int
-  mut cy : Int
-  mut cdx : Int
-  mut cdy : Int
-  mut cddx : Int
-  mut cddy : Int
-  cdddx : Int
-  cdddy : Int
-  c_last_x : Int
-  c_last_y : Int
+  mut y : Int
+  shift : Int
+  scale : Float
 }
 
 ///|
-fn Edge::is_vertical(self : Edge) -> Bool {
-  self.dx == 0
-}
-
-///|
-fn line_edge(p0 : Point, p1 : Point, shift : Int) -> Option[Edge] {
-  let scale = fi(1 << (shift + 6))
-  let mut x0 = f2i(p0.x * scale)
-  let mut y0 = f2i(p0.y * scale)
-  let mut x1 = f2i(p1.x * scale)
-  let mut y1 = f2i(p1.y * scale)
-  let mut winding = 1
-  if y0 > y1 {
-    let tx = x0
-    x0 = x1
-    x1 = tx
-    let ty = y0
-    y0 = y1
-    y1 = ty
-    winding = -1
+/// With room for `n` edges, and for more as they come.
+fn EdgeBuilder::new(shift : Int, n : Int) -> EdgeBuilder {
+  EdgeBuilder::{
+    d: FixedArray::make(n * edge_len, 0),
+    edges: 0,
+    full: (n - 1) * edge_len,
+    curves: FixedArray::make((n / 5 + 1) * curve_len, 0),
+    curved: 0,
+    x: 0,
+    y: 0,
+    shift: shift,
+    scale: fi(1 << (shift + 6)),
   }
-  let top = fdot6_round(y0)
-  let bottom = fdot6_round(y1)
-  if top == bottom {
-    return Option::None
-  }
-  let slope = fdot6_div(x1 - x0, y1 - y0)
-  let dy = compute_dy(top, y0)
-  Some(Edge::{
-    kind: .ELine,
-    prev: -1,
-    next: -1,
-    x: fdot6_to_fdot16(x0 + fdot16_mul(slope, dy)),
-    dx: slope,
-    first_y: top,
-    last_y: bottom - 1,
-    winding: winding,
-    curve_count: 0,
-    curve_shift: 0,
-    dshift: 0,
-    cx: 0,
-    cy: 0,
-    cdx: 0,
-    cdy: 0,
-    cddx: 0,
-    cddy: 0,
-    cdddx: 0,
-    cdddy: 0,
-    c_last_x: 0,
-    c_last_y: 0,
-  })
 }
 
 ///|
-/// LineEdge::update: the line from (x0, y0) to (x1, y1) in 16.16; false when it covers no scanline.
-fn Edge::line_update(self : Edge, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Bool {
-  let y0 = y0 >> 10
-  let y1 = y1 >> 10
+/// The first `used` of `a` in twice the room that they and `more` take.
+fn wider(a : FixedArray[Int], used : Int, more : Int) -> FixedArray[Int] {
+  let to = FixedArray::make(2 * (used + more), 0)
+  a.blit_to(to, len=used)
+  to
+}
+
+///|
+/// Makes the line from (x0, y0) down to (x1, y1), in 26.6, the one of the edge at `e`; false where it covers no scanline.
+unsafe fn edge_set_line(d : Ptr, e : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Bool {
   let top = fdot6_round(y0)
   let bottom = fdot6_round(y1)
   if top == bottom {
     return false
   }
-  let x0 = x0 >> 10
-  let x1 = x1 >> 10
   let slope = fdot6_div(x1 - x0, y1 - y0)
-  let dy = compute_dy(top, y0)
-  self.x = fdot6_to_fdot16(x0 + fdot16_mul(slope, dy))
-  self.dx = slope
-  self.first_y = top
-  self.last_y = bottom - 1
+  unsafe {
+    row_set(d, e, edge_x, fdot6_to_fdot16(x0 + fdot16_mul(slope, compute_dy(top, y0))))
+    row_set(d, e, edge_dx, slope)
+    row_set(d, e, edge_last_y, bottom - 1)
+    row_set(d, e, edge_first_y, top)
+  }
   true
 }
 
 ///|
-fn quadratic_edge(points : Array[Point], shift : Int) -> Option[Edge] {
-  match quadratic_edge2(points, shift) {
-    Some(q) => if q.update() { Some(q) } else { Option::None }
-    Option::None => Option::None
+fn EdgeBuilder::move_to(self : EdgeBuilder, p : Point) -> Unit {
+  self.x = f2i(p.x * self.scale)
+  self.y = f2i(p.y * self.scale)
+}
+
+///|
+/// A line (LineEdge::new). An upright one goes on the line before it, or takes from it, where both stand on one x.
+fn EdgeBuilder::line_to(self : EdgeBuilder, p : Point) -> Unit {
+  let x0 = self.x
+  let y0 = self.y
+  let x1 = f2i(p.x * self.scale)
+  let y1 = f2i(p.y * self.scale)
+  self.x = x1
+  self.y = y1
+  if self.edges > self.full {
+    self.widen()
+  }
+  let e = self.edges
+  let d = unsafe { fixed_array_data_ptr(self.d) }
+  let down = y0 < y1
+  let covers = unsafe { if down { edge_set_line(d, e, x0, y0, x1, y1) } else { edge_set_line(d, e, x1, y1, x0, y0) } }
+  if !covers {
+    return
+  }
+  unsafe {
+    row_set(d, e, edge_winding, if down { 1 } else { -1 })
+    row_set(d, e, edge_curve, -1)
+  }
+  self.edges = if e > 0 && unsafe { row_get(d, e, edge_dx) } == 0 {
+    e + edge_len * unsafe { combine_vertical(row_of(d, e), row_of(d, e - edge_len)) }
+  } else {
+    e + edge_len
   }
 }
 
 ///|
-fn quadratic_edge2(points : Array[Point], shift : Int) -> Option[Edge] {
-  let mut shift = shift
-  let scale = fi(1 << (shift + 6))
-  let mut x0 = f2i(points[0].x * scale)
-  let mut y0 = f2i(points[0].y * scale)
-  let x1 = f2i(points[1].x * scale)
-  let y1 = f2i(points[1].y * scale)
-  let mut x2 = f2i(points[2].x * scale)
-  let mut y2 = f2i(points[2].y * scale)
+/// A quadratic that does not turn in y (QuadraticEdge::new).
+fn EdgeBuilder::quad_to(self : EdgeBuilder, p1 : Point, p2 : Point) -> Unit {
+  let scale = self.scale
+  let mut x0 = self.x
+  let mut y0 = self.y
+  let mut x2 = f2i(p2.x * scale)
+  let mut y2 = f2i(p2.y * scale)
+  self.x = x2
+  self.y = y2
+  if fdot6_round(y0) == fdot6_round(y2) {
+    return
+  }
+  let x1 = f2i(p1.x * scale)
+  let y1 = f2i(p1.y * scale)
   let mut winding = 1
   if y0 > y2 {
-    let tx = x0
+    let t = x0
     x0 = x2
-    x2 = tx
-    let ty = y0
+    x2 = t
+    let t = y0
     y0 = y2
-    y2 = ty
+    y2 = t
     winding = -1
-  }
-  let top = fdot6_round(y0)
-  let bottom = fdot6_round(y2)
-  if top == bottom {
-    return Option::None
   }
   let dx = (left_shift(x1, 1) - x0 - x2) >> 2
   let dy = (left_shift(y1, 1) - y0 - y2) >> 2
-  shift = diff_to_shift(dx, dy, shift)
+  let mut shift = diff_to_shift(dx, dy, self.shift)
   if shift == 0 {
     shift = 1
   } else if shift > max_coeff_shift {
     shift = max_coeff_shift
   }
-  let curve_count = 1 << shift
-  let curve_shift = shift - 1
-  let mut a = fdot6_to_fixed_div2(x0 - x1 - x1 + x2)
-  let mut b = fdot6_to_fdot16(x1 - x0)
-  let qx = fdot6_to_fdot16(x0)
-  let qdx = b + (a >> shift)
-  let qddx = a >> (shift - 1)
-  a = fdot6_to_fixed_div2(y0 - y1 - y1 + y2)
-  b = fdot6_to_fdot16(y1 - y0)
-  let qy = fdot6_to_fdot16(y0)
-  let qdy = b + (a >> shift)
-  let qddy = a >> (shift - 1)
-  Some(Edge::{
-    kind: .EQuad,
-    prev: -1,
-    next: -1,
-    x: 0,
-    dx: 0,
-    first_y: 0,
-    last_y: 0,
-    winding: winding,
-    curve_count: curve_count,
-    curve_shift: curve_shift,
-    dshift: 0,
-    cx: qx,
-    cy: qy,
-    cdx: qdx,
-    cdy: qdy,
-    cddx: qddx,
-    cddy: qddy,
-    cdddx: 0,
-    cdddy: 0,
-    c_last_x: fdot6_to_fdot16(x2),
-    c_last_y: fdot6_to_fdot16(y2),
-  })
+  let ax = fdot6_to_fixed_div2(x0 - x1 - x1 + x2)
+  let ay = fdot6_to_fixed_div2(y0 - y1 - y1 + y2)
+  let curve = self.next_curve()
+  unsafe {
+    row_set(curve, 0, curve_lines, 1 << shift)
+    row_set(curve, 0, curve_shift, 0)
+    row_set(curve, 0, curve_dshift, shift - 1)
+    row_set(curve, 0, curve_x, fdot6_to_fdot16(x0))
+    row_set(curve, 0, curve_y, fdot6_to_fdot16(y0))
+    row_set(curve, 0, curve_dx, fdot6_to_fdot16(x1 - x0) + (ax >> shift))
+    row_set(curve, 0, curve_dy, fdot6_to_fdot16(y1 - y0) + (ay >> shift))
+    row_set(curve, 0, curve_ddx, ax >> (shift - 1))
+    row_set(curve, 0, curve_ddy, ay >> (shift - 1))
+    row_set(curve, 0, curve_end_x, fdot6_to_fdot16(x2))
+    row_set(curve, 0, curve_end_y, fdot6_to_fdot16(y2))
+  }
+  self.begin_curve(winding)
 }
 
 ///|
-/// The curve's next line (QuadraticEdge::update, CubicEdge::update); false when it has none left that covers a
-/// scanline.
-fn Edge::update(self : Edge) -> Bool {
-  match self.kind {
-    .ELine => false
-    .EQuad => {
-      let mut success = false
-      let mut count = self.curve_count
-      let mut oldx = self.cx
-      let mut oldy = self.cy
-      let mut dx = self.cdx
-      let mut dy = self.cdy
-      let mut newx = 0
-      let mut newy = 0
-      let shift = self.curve_shift
-      while true {
-        count -= 1
-        if count > 0 {
-          newx = oldx + (dx >> shift)
-          dx += self.cddx
-          newy = oldy + (dy >> shift)
-          dy += self.cddy
-        } else {
-          newx = self.c_last_x
-          newy = self.c_last_y
-        }
-        success = self.line_update(oldx, oldy, newx, newy)
-        oldx = newx
-        oldy = newy
-        if count == 0 || success {
-          break
-        }
-      }
-      self.cx = newx
-      self.cy = newy
-      self.cdx = dx
-      self.cdy = dy
-      self.curve_count = count
-      success
-    }
-    .ECubic => {
-      let mut success = false
-      let mut count = self.curve_count
-      let mut oldx = self.cx
-      let mut oldy = self.cy
-      let mut newx = 0
-      let mut newy = 0
-      let ddshift = self.curve_shift
-      let dshift = self.dshift
-      while true {
-        count += 1
-        if count < 0 {
-          newx = oldx + (self.cdx >> dshift)
-          self.cdx += self.cddx >> ddshift
-          self.cddx += self.cdddx
-          newy = oldy + (self.cdy >> dshift)
-          self.cdy += self.cddy >> ddshift
-          self.cddy += self.cdddy
-        } else {
-          newx = self.c_last_x
-          newy = self.c_last_y
-        }
-        if newy < oldy {
-          newy = oldy
-        }
-        success = self.line_update(oldx, oldy, newx, newy)
-        oldx = newx
-        oldy = newy
-        if count == 0 || success {
-          break
-        }
-      }
-      self.cx = newx
-      self.cy = newy
-      self.curve_count = count
-      success
-    }
+/// Twice the room for edges.
+fn EdgeBuilder::widen(self : EdgeBuilder) -> Unit {
+  self.d = wider(self.d, self.edges, edge_len)
+  self.full = self.d.length() - edge_len
+}
+
+///|
+/// The row of the next curve.
+fn EdgeBuilder::next_curve(self : EdgeBuilder) -> Ptr {
+  if self.curved + curve_len > self.curves.length() {
+    self.curves = wider(self.curves, self.curved, curve_len)
+  }
+  unsafe { row_of(fixed_array_data_ptr(self.curves), self.curved) }
+}
+
+///|
+/// The curve just made, on its first line; nothing where it covers no scanline.
+fn EdgeBuilder::begin_curve(self : EdgeBuilder, winding : Int) -> Unit {
+  if self.edges > self.full {
+    self.widen()
+  }
+  let d = unsafe { fixed_array_data_ptr(self.d) }
+  unsafe {
+    row_set(d, self.edges, edge_winding, winding)
+    row_set(d, self.edges, edge_curve, self.curved)
+  }
+  if unsafe { self.next_line(self.edges, self.curved) } {
+    self.edges += edge_len
+    self.curved += curve_len
   }
 }
 
 ///|
-fn cubic_edge(points : Array[Point], shift : Int) -> Option[Edge] {
-  match cubic_edge2(points, shift, true) {
-    Some(c) => if c.update() { Some(c) } else { Option::None }
-    Option::None => Option::None
+/// The edge at `e` on the next line of its curve at `c` (QuadraticEdge::update, CubicEdge::update); false where none is
+/// left that covers a scanline.
+unsafe fn EdgeBuilder::next_line(self : EdgeBuilder, e : Int, c : Int) -> Bool {
+  let d = unsafe { fixed_array_data_ptr(self.d) }
+  let curve = unsafe { row_of(fixed_array_data_ptr(self.curves), c) }
+  let shift = unsafe { row_get(curve, 0, curve_shift) }
+  let mut lines = unsafe { row_get(curve, 0, curve_lines) }
+  let mut x = unsafe { row_get(curve, 0, curve_x) }
+  let mut y = unsafe { row_get(curve, 0, curve_y) }
+  let mut found = false
+  while !found && lines > 0 {
+    lines -= 1
+    let x0 = x >> 10
+    let y0 = y >> 10
+    if lines > 0 {
+      let dshift = unsafe { row_get(curve, 0, curve_dshift) }
+      let dx = unsafe { row_get(curve, 0, curve_dx) }
+      let dy = unsafe { row_get(curve, 0, curve_dy) }
+      let ddx = unsafe { row_get(curve, 0, curve_ddx) }
+      let ddy = unsafe { row_get(curve, 0, curve_ddy) }
+      let to_y = y + (dy >> dshift)
+      x += dx >> dshift
+      unsafe {
+        row_set(curve, 0, curve_dx, dx + (ddx >> shift))
+        row_set(curve, 0, curve_dy, dy + (ddy >> shift))
+      }
+      if shift == 0 {
+        y = to_y
+      } else {
+        // a cubic does not go back up
+        y = y.max(to_y)
+        unsafe {
+          row_set(curve, 0, curve_ddx, ddx + row_get(curve, 0, curve_dddx))
+          row_set(curve, 0, curve_ddy, ddy + row_get(curve, 0, curve_dddy))
+        }
+      }
+    } else {
+      let to_y = unsafe { row_get(curve, 0, curve_end_y) }
+      x = unsafe { row_get(curve, 0, curve_end_x) }
+      y = if shift == 0 { to_y } else { y.max(to_y) }
+    }
+    found = unsafe { edge_set_line(d, e, x0, y0, x >> 10, y >> 10) }
   }
+  unsafe {
+    row_set(curve, 0, curve_lines, lines)
+    row_set(curve, 0, curve_x, x)
+    row_set(curve, 0, curve_y, y)
+  }
+  found
 }
 
 ///|
-fn cubic_edge2(points : Array[Point], shift : Int, sort_y : Bool) -> Option[Edge] {
-  let scale = fi(1 << (shift + 6))
-  let mut x0 = f2i(points[0].x * scale)
-  let mut y0 = f2i(points[0].y * scale)
-  let mut x1 = f2i(points[1].x * scale)
-  let mut y1 = f2i(points[1].y * scale)
-  let mut x2 = f2i(points[2].x * scale)
-  let mut y2 = f2i(points[2].y * scale)
-  let mut x3 = f2i(points[3].x * scale)
-  let mut y3 = f2i(points[3].y * scale)
+/// A cubic that does not turn in y (CubicEdge::new).
+fn EdgeBuilder::cubic_to(self : EdgeBuilder, p1 : Point, p2 : Point, p3 : Point) -> Unit {
+  let scale = self.scale
+  let mut x0 = self.x
+  let mut y0 = self.y
+  let mut x1 = f2i(p1.x * scale)
+  let mut y1 = f2i(p1.y * scale)
+  let mut x2 = f2i(p2.x * scale)
+  let mut y2 = f2i(p2.y * scale)
+  let mut x3 = f2i(p3.x * scale)
+  let mut y3 = f2i(p3.y * scale)
+  self.x = x3
+  self.y = y3
   let mut winding = 1
-  if sort_y && y0 > y3 {
+  if y0 > y3 {
     let t = x0
     x0 = x3
     x3 = t
@@ -412,10 +438,8 @@ fn cubic_edge2(points : Array[Point], shift : Int, sort_y : Bool) -> Option[Edge
     y2 = t
     winding = -1
   }
-  let top = fdot6_round(y0)
-  let bot = fdot6_round(y3)
-  if sort_y && top == bot {
-    return Option::None
+  if fdot6_round(y0) == fdot6_round(y3) {
+    return
   }
   let dx = cubic_delta_from_line(x0, x1, x2, x3)
   let dy = cubic_delta_from_line(y0, y1, y2, y3)
@@ -429,44 +453,86 @@ fn cubic_edge2(points : Array[Point], shift : Int, sort_y : Bool) -> Option[Edge
     down_shift = 0
     up_shift = 10 - shift
   }
-  let curve_count = left_shift(-1, shift)
+  let curve = self.next_curve()
+  unsafe {
+    row_set(curve, 0, curve_lines, 1 << shift)
+    row_set(curve, 0, curve_shift, shift)
+    row_set(curve, 0, curve_dshift, down_shift)
+  }
   let mut b = fdot6_up_shift(3 * (x1 - x0), up_shift)
   let mut c = fdot6_up_shift(3 * (x0 - x1 - x1 + x2), up_shift)
-  let mut d = fdot6_up_shift(x3 + 3 * (x1 - x2) - x0, up_shift)
-  let cx = fdot6_to_fdot16(x0)
-  let cdx = b + (c >> shift) + (d >> (2 * shift))
-  let cddx = 2 * c + ((3 * d) >> (shift - 1))
-  let cdddx = (3 * d) >> (shift - 1)
+  let mut f = fdot6_up_shift(x3 + 3 * (x1 - x2) - x0, up_shift)
+  unsafe {
+    row_set(curve, 0, curve_x, fdot6_to_fdot16(x0))
+    row_set(curve, 0, curve_dx, b + (c >> shift) + (f >> (2 * shift)))
+    row_set(curve, 0, curve_ddx, 2 * c + ((3 * f) >> (shift - 1)))
+    row_set(curve, 0, curve_dddx, (3 * f) >> (shift - 1))
+  }
   b = fdot6_up_shift(3 * (y1 - y0), up_shift)
   c = fdot6_up_shift(3 * (y0 - y1 - y1 + y2), up_shift)
-  d = fdot6_up_shift(y3 + 3 * (y1 - y2) - y0, up_shift)
-  let cy = fdot6_to_fdot16(y0)
-  let cdy = b + (c >> shift) + (d >> (2 * shift))
-  let cddy = 2 * c + ((3 * d) >> (shift - 1))
-  let cdddy = (3 * d) >> (shift - 1)
-  Some(Edge::{
-    kind: .ECubic,
-    prev: -1,
-    next: -1,
-    x: 0,
-    dx: 0,
-    first_y: 0,
-    last_y: 0,
-    winding: winding,
-    curve_count: curve_count,
-    curve_shift: shift,
-    dshift: down_shift,
-    cx: cx,
-    cy: cy,
-    cdx: cdx,
-    cdy: cdy,
-    cddx: cddx,
-    cddy: cddy,
-    cdddx: cdddx,
-    cdddy: cdddy,
-    c_last_x: fdot6_to_fdot16(x3),
-    c_last_y: fdot6_to_fdot16(y3),
-  })
+  f = fdot6_up_shift(y3 + 3 * (y1 - y2) - y0, up_shift)
+  unsafe {
+    row_set(curve, 0, curve_y, fdot6_to_fdot16(y0))
+    row_set(curve, 0, curve_dy, b + (c >> shift) + (f >> (2 * shift)))
+    row_set(curve, 0, curve_ddy, 2 * c + ((3 * f) >> (shift - 1)))
+    row_set(curve, 0, curve_dddy, (3 * f) >> (shift - 1))
+    row_set(curve, 0, curve_end_x, fdot6_to_fdot16(x3))
+    row_set(curve, 0, curve_end_y, fdot6_to_fdot16(y3))
+  }
+  self.begin_curve(winding)
+}
+
+///|
+/// Takes the upright line `edge` together with `last`, the edge before it (Combine); how many edges that is more: 1 where
+/// they stay two, 0 where `last` is now both, -1 where they cancel.
+unsafe fn combine_vertical(edge : Ptr, last : Ptr) -> Int {
+  if unsafe { row_get(last, 0, edge_curve) } >= 0 || unsafe { row_get(last, 0, edge_dx) } != 0 || unsafe { row_get(edge, 0, edge_x) } != unsafe { row_get(last, 0, edge_x) } {
+    return 1
+  }
+  let first_y = unsafe { row_get(edge, 0, edge_first_y) }
+  let last_y = unsafe { row_get(edge, 0, edge_last_y) }
+  let winding = unsafe { row_get(edge, 0, edge_winding) }
+  let before_first_y = unsafe { row_get(last, 0, edge_first_y) }
+  let before_last_y = unsafe { row_get(last, 0, edge_last_y) }
+  if winding == unsafe { row_get(last, 0, edge_winding) } {
+    return if last_y + 1 == before_first_y {
+      unsafe { row_set(last, 0, edge_first_y, first_y) }
+      0
+    } else if first_y == before_last_y + 1 {
+      unsafe { row_set(last, 0, edge_last_y, last_y) }
+      0
+    } else {
+      1
+    }
+  }
+  if first_y == before_first_y {
+    return if last_y == before_last_y {
+      -1
+    } else if last_y < before_last_y {
+      unsafe { row_set(last, 0, edge_first_y, last_y + 1) }
+      0
+    } else {
+      unsafe {
+        row_set(last, 0, edge_first_y, before_last_y + 1)
+        row_set(last, 0, edge_last_y, last_y)
+        row_set(last, 0, edge_winding, winding)
+      }
+      0
+    }
+  }
+  if last_y == before_last_y {
+    if first_y > before_first_y {
+      unsafe { row_set(last, 0, edge_last_y, first_y - 1) }
+    } else {
+      unsafe {
+        row_set(last, 0, edge_last_y, before_first_y - 1)
+        row_set(last, 0, edge_first_y, first_y)
+        row_set(last, 0, edge_winding, winding)
+      }
+    }
+    return 0
+  }
+  1
 }
 
 ///|

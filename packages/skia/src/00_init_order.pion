@@ -49,11 +49,11 @@ let max_i32_fits_in_f32 : Float = 2147483520.0
 
 let conservative_round_bias : Double = 0.5 + 1.5 / 64.0
 
+let side_max : Double = 1.0e9
+
 let supersample_shift : Int = 2
 
-let ss_scale : Int = 1 << 2
-
-let ss_mask : Int = (1 << 2) - 1
+let cover_each : UInt64 = 0x0101010101010101UL
 
 let degenerate_threshold : Float = 1.0 / 32768.0
 

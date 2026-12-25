@@ -164,8 +164,6 @@ pub struct PathStroker {
   priv mut res_scale : Float
   priv mut inv_res_scale : Float
   priv mut inv_res_scale_squared : Float
-  priv mut first_normal : Point
-  priv mut prev_normal : Point
   priv mut first_unit_normal : Point
   priv mut prev_unit_normal : Point
   priv mut first_pt : Point
@@ -177,7 +175,7 @@ pub struct PathStroker {
   priv mut capper : LineCap
   priv mut joiner : LineJoin
   priv inner : PathBuilder
-  priv mut outer : PathBuilder
+  priv outer : PathBuilder
   priv cusper : PathBuilder
   priv mut stroke_type : StrokeType
   priv mut recursion_depth : Int
@@ -193,8 +191,6 @@ pub fn PathStroker::new() -> PathStroker {
     res_scale: 1.0,
     inv_res_scale: 1.0,
     inv_res_scale_squared: 1.0,
-    first_normal: Point::zero(),
-    prev_normal: Point::zero(),
     first_unit_normal: Point::zero(),
     prev_unit_normal: Point::zero(),
     first_pt: Point::zero(),
@@ -256,8 +252,6 @@ fn PathStroker::stroke_inner(self : PathStroker, path : Path, width : Float, mit
   self.inv_res_scale_squared = sqr(self.inv_res_scale)
   self.radius = half(width)
   self.inv_miter_limit = inv_miter_limit
-  self.first_normal = Point::zero()
-  self.prev_normal = Point::zero()
   self.first_unit_normal = Point::zero()
   self.prev_unit_normal = Point::zero()
   self.first_pt = Point::zero()
@@ -275,28 +269,54 @@ fn PathStroker::stroke_inner(self : PathStroker, path : Path, width : Float, mit
   self.recursion_depth = 0
   self.found_tangents = false
   self.join_completed = false
+  // a line and its round join: a line on each side, two quads round the outside, two lines inside; and the inside gone
+  // back over
+  self.outer.reserve(9 * path.verbs.length() + 8, 13 * path.points.length() + 16)
+  self.inner.reserve(3 * path.verbs.length(), 5 * path.points.length())
   let mut last_segment_is_line = false
-  let iter = path.segments()
-  iter.set_auto_close(true)
-  while iter.next() is Some(segment) {
-    match segment {
-      PathSegment::MoveTo(p) => self.move_to(p)
-      PathSegment::LineTo(p) => {
-        self.line_to(p, Some(iter))
+  let verbs = path.verbs
+  let points = path.points
+  let mut at = 0
+  let mut first = Point::zero()
+  let mut last = Point::zero()
+  for i in 0..<verbs.length() {
+    match verbs[i] {
+      PathVerb::Move => {
+        first = points[at]
+        last = first
+        at += 1
+        self.move_to(first)
+      }
+      PathVerb::Line => {
+        last = points[at]
+        at += 1
+        // a line too short to have a direction leaves it to a curve after it
+        if !self.is_teeny(last) || !curve_ahead(path, i + 1, at) {
+          self.line_to(last)
+        }
         last_segment_is_line = true
       }
-      PathSegment::QuadTo(p1, p2) => {
-        self.quad_to(p1, p2)
+      PathVerb::Quad => {
+        last = points[at + 1]
+        self.quad_to(points[at], last)
+        at += 2
         last_segment_is_line = false
       }
-      PathSegment::CubicTo(p1, p2, p3) => {
-        self.cubic_to(p1, p2, p3)
+      PathVerb::Cubic => {
+        last = points[at + 2]
+        self.cubic_to(points[at], points[at + 1], last)
+        at += 3
         last_segment_is_line = false
       }
-      PathSegment::Close => {
+      PathVerb::Close => {
+        if last != first {
+          self.line_to(first)
+          last_segment_is_line = true
+          last = first
+        }
         if line_cap != LineCap::Butt {
           if self.has_only_move_to() {
-            self.line_to(self.first_pt, Option::None)
+            self.line_to(self.first_pt)
             last_segment_is_line = true
             continue
           }
@@ -313,6 +333,33 @@ fn PathStroker::stroke_inner(self : PathStroker, path : Path, width : Float, mit
 }
 
 ///|
+/// Whether a curve comes before the contour ends, from verb `i` with its points from `at` on
+/// (PathSegmentsIter::has_valid_tangent).
+fn curve_ahead(path : Path, i : Int, at : Int) -> Bool {
+  let points = path.points
+  let mut at = at
+  for i in i..<path.verbs.length() {
+    match path.verbs[i] {
+      PathVerb::Line => at += 1
+      PathVerb::Quad => {
+        if points[at] != points[at + 1] {
+          return true
+        }
+        at += 2
+      }
+      PathVerb::Cubic => {
+        if points[at] != points[at + 2] || points[at + 1] != points[at + 2] {
+          return true
+        }
+        at += 3
+      }
+      PathVerb::Move | PathVerb::Close => return false
+    }
+  }
+  false
+}
+
+///|
 fn PathStroker::move_to(self : PathStroker, p : Point) -> Unit {
   if self.segment_count > 0 {
     self.finish_contour(false, false)
@@ -324,28 +371,21 @@ fn PathStroker::move_to(self : PathStroker, p : Point) -> Unit {
 }
 
 ///|
-fn PathStroker::line_to(self : PathStroker, p : Point, iter : Option[PathSegmentsIter]) -> Unit {
-  let teeny_line = self.prev_pt.equals_within_tolerance(p, scalar_nearly_zero * self.inv_res_scale)
-  if self.capper == LineCap::Butt && teeny_line {
+fn PathStroker::is_teeny(self : PathStroker, p : Point) -> Bool {
+  self.prev_pt.equals_within_tolerance(p, scalar_nearly_zero * self.inv_res_scale)
+}
+
+///|
+fn PathStroker::line_to(self : PathStroker, p : Point) -> Unit {
+  if self.is_teeny(p) && (self.capper == LineCap::Butt || self.join_completed) {
     return
   }
-  if teeny_line &&
-  (
-    self.join_completed ||
-    (match iter {
-      Some(i) => i.has_valid_tangent()
-      Option::None => false
-    })
-  ) {
-    return
-  }
-  match self.pre_join_to(p, true) {
-    Some((normal, unit_normal)) => {
-      self.outer.line_to(p.x + normal.x, p.y + normal.y)
-      self.inner.line_to(p.x - normal.x, p.y - normal.y)
-      self.post_join_to(p, normal, unit_normal)
-    }
-    Option::None => ()
+  let unit_normal = self.pre_join_to(p, true)
+  if !unit_normal.is_zero() {
+    let normal = unit_normal.scaled(self.radius)
+    self.outer.line_to(p.x + normal.x, p.y + normal.y)
+    self.inner.line_to(p.x - normal.x, p.y - normal.y)
+    self.post_join_to(p, unit_normal)
   }
 }
 
@@ -354,34 +394,29 @@ fn PathStroker::quad_to(self : PathStroker, p1 : Point, p2 : Point) -> Unit {
   let quad = [self.prev_pt, p1, p2]
   let (reduction, reduction_type) = check_quad_linear(quad)
   if reduction_type == .RPoint || reduction_type == .RLine {
-    self.line_to(p2, Option::None)
+    self.line_to(p2)
     return
   }
   if reduction_type == .RDegenerate {
-    self.line_to(reduction, Option::None)
+    self.line_to(reduction)
     let save_joiner = self.joiner
     self.joiner = LineJoin::Round
-    self.line_to(p2, Option::None)
+    self.line_to(p2)
     self.joiner = save_joiner
     return
   }
-  let (normal_ab, unit_ab) = match self.pre_join_to(p1, false) {
-    Some(n) => n
-    Option::None => {
-      self.line_to(p2, Option::None)
-      return
-    }
+  let unit_ab = self.pre_join_to(p1, false)
+  if unit_ab.is_zero() {
+    self.line_to(p2)
+    return
   }
   let quad_points = QuadConstruct::new()
   self.init_quad(.Outer, 0.0, 1.0, quad_points)
   ignore(self.quad_stroke(quad, quad_points))
   self.init_quad(.Inner, 0.0, 1.0, quad_points)
   ignore(self.quad_stroke(quad, quad_points))
-  let (normal_bc, unit_bc) = match set_normal_unit_normal(quad[1], quad[2], self.res_scale, self.radius) {
-    Some(n) => n
-    Option::None => (normal_ab, unit_ab)
-  }
-  self.post_join_to(p2, normal_bc, unit_bc)
+  let unit_bc = unit_normal(quad[1], quad[2], self.res_scale)
+  self.post_join_to(p2, if unit_bc.is_zero() { unit_ab } else { unit_bc })
 }
 
 ///|
@@ -390,29 +425,27 @@ fn PathStroker::cubic_to(self : PathStroker, pt1 : Point, pt2 : Point, pt3 : Poi
   let reduction = [Point::zero(), Point::zero(), Point::zero()]
   let (reduction_type, tangent_pt) = check_cubic_linear(cubic, reduction)
   if reduction_type == .RPoint || reduction_type == .RLine {
-    self.line_to(pt3, Option::None)
+    self.line_to(pt3)
     return
   }
   if RDegenerate.rank() <= reduction_type.rank() && RDegenerate3.rank() >= reduction_type.rank() {
-    self.line_to(reduction[0], Option::None)
+    self.line_to(reduction[0])
     let save_joiner = self.joiner
     self.joiner = LineJoin::Round
     if RDegenerate2.rank() <= reduction_type.rank() {
-      self.line_to(reduction[1], Option::None)
+      self.line_to(reduction[1])
     }
     if reduction_type == .RDegenerate3 {
-      self.line_to(reduction[2], Option::None)
+      self.line_to(reduction[2])
     }
-    self.line_to(pt3, Option::None)
+    self.line_to(pt3)
     self.joiner = save_joiner
     return
   }
-  let (normal_ab, unit_ab) = match self.pre_join_to(tangent_pt, false) {
-    Some(n) => n
-    Option::None => {
-      self.line_to(pt3, Option::None)
-      return
-    }
+  let unit_ab = self.pre_join_to(tangent_pt, false)
+  if unit_ab.is_zero() {
+    self.line_to(pt3)
+    return
   }
   let t_values = new_t_values()
   let n = find_cubic_inflections(cubic, t_values)
@@ -433,8 +466,7 @@ fn PathStroker::cubic_to(self : PathStroker, pt1 : Point, pt2 : Point, pt3 : Poi
     }
     Option::None => ()
   }
-  let (normal_cd, unit_cd) = self.set_cubic_end_normal(cubic, normal_ab, unit_ab)
-  self.post_join_to(pt3, normal_cd, unit_cd)
+  self.post_join_to(pt3, cubic_end_normal(cubic, unit_ab))
 }
 
 ///|
@@ -533,13 +565,14 @@ fn PathStroker::cubic_perp_ray(self : PathStroker, cubic : Array[Point], t : Flo
 }
 
 ///|
-fn PathStroker::set_cubic_end_normal(self : PathStroker, cubic : Array[Point], normal_ab : Point, unit_normal_ab : Point) -> (Point, Point) {
+/// The unit normal a cubic ends with (set_cubic_end_normal), `unit_ab`, the one it begins with, where it has none.
+fn cubic_end_normal(cubic : Array[Point], unit_ab : Point) -> Point {
   let mut ab = mbt_op_sub_Point(cubic[1], cubic[0])
   let mut cd = mbt_op_sub_Point(cubic[3], cubic[2])
   let mut degenerate_ab = degenerate_vector(ab)
   let mut degenerate_cb = degenerate_vector(cd)
   if degenerate_ab && degenerate_cb {
-    return (normal_ab, unit_normal_ab)
+    return unit_ab
   }
   if degenerate_ab {
     ab = mbt_op_sub_Point(cubic[2], cubic[0])
@@ -550,12 +583,9 @@ fn PathStroker::set_cubic_end_normal(self : PathStroker, cubic : Array[Point], n
     degenerate_cb = degenerate_vector(cd)
   }
   if degenerate_ab || degenerate_cb {
-    return (normal_ab, unit_normal_ab)
+    return unit_ab
   }
-  match set_normal_unit_normal2(cd, self.radius) {
-    Some(n) => n
-    Option::None => (Point::zero(), Point::zero())
-  }
+  cd.normalized().rotated_ccw()
 }
 
 ///|
@@ -602,9 +632,9 @@ fn PathStroker::finish_contour(self : PathStroker, close : Bool, curr_is_line : 
       self.outer.close()
     } else {
       let pt = self.inner.last_point().unwrap_or(Point::zero())
-      cap(self.capper, self.prev_pt, self.prev_normal, pt, curr_is_line, self.outer)
+      cap(self.capper, self.prev_pt, self.prev_unit_normal.scaled(self.radius), pt, curr_is_line, self.outer)
       self.outer.reverse_path_to(self.inner)
-      cap(self.capper, self.first_pt, mbt_op_neg_Point(self.first_normal), self.first_outer_pt, self.prev_is_line, self.outer)
+      cap(self.capper, self.first_pt, mbt_op_neg_Point(self.first_unit_normal.scaled(self.radius)), self.first_outer_pt, self.prev_is_line, self.outer)
       self.outer.close()
     }
     if !self.cusper.is_empty() {
@@ -614,43 +644,38 @@ fn PathStroker::finish_contour(self : PathStroker, close : Bool, curr_is_line : 
   }
   self.inner.clear()
   self.segment_count = -1
-  self.first_outer_pt_index_in_contour = self.outer.points.length()
+  self.first_outer_pt_index_in_contour = self.outer.point_count
 }
 
 ///|
-/// The normal and unit normal toward `p` (pre_join_to's out-parameters), the join to the last segment made; None
-/// when a butt-capped stroke has no normal there.
-fn PathStroker::pre_join_to(self : PathStroker, p : Point, curr_is_line : Bool) -> Option[(Point, Point)] {
-  let prev_x = self.prev_pt.x
-  let prev_y = self.prev_pt.y
-  let (normal, unit_normal) = match set_normal_unit_normal(self.prev_pt, p, self.res_scale, self.radius) {
-    Some(n) => n
-    Option::None => {
-      if self.capper == LineCap::Butt {
-        return Option::None
-      }
-      (Point::from_xy(self.radius, 0.0), Point::from_xy(1.0, 0.0))
+/// The unit normal toward `p`, the join to the last segment made; zero when a butt-capped stroke has no normal there.
+fn PathStroker::pre_join_to(self : PathStroker, p : Point, curr_is_line : Bool) -> Point {
+  let prev = self.prev_pt
+  let mut unit_normal = unit_normal(prev, p, self.res_scale)
+  if unit_normal.is_zero() {
+    if self.capper == LineCap::Butt {
+      return unit_normal
     }
+    unit_normal = Point::from_xy(1.0, 0.0)
   }
   if self.segment_count == 0 {
-    self.first_normal = normal
+    let normal = unit_normal.scaled(self.radius)
     self.first_unit_normal = unit_normal
-    self.first_outer_pt = Point::from_xy(prev_x + normal.x, prev_y + normal.y)
+    self.first_outer_pt = Point::from_xy(prev.x + normal.x, prev.y + normal.y)
     self.outer.move_to(self.first_outer_pt.x, self.first_outer_pt.y)
-    self.inner.move_to(prev_x - normal.x, prev_y - normal.y)
+    self.inner.move_to(prev.x - normal.x, prev.y - normal.y)
   } else {
-    self.join(self.prev_unit_normal, self.prev_pt, unit_normal, self.prev_is_line, curr_is_line)
+    self.join(self.prev_unit_normal, prev, unit_normal, self.prev_is_line, curr_is_line)
   }
   self.prev_is_line = curr_is_line
-  Some((normal, unit_normal))
+  unit_normal
 }
 
 ///|
-fn PathStroker::post_join_to(self : PathStroker, p : Point, normal : Point, unit_normal : Point) -> Unit {
+fn PathStroker::post_join_to(self : PathStroker, p : Point, unit_normal : Point) -> Unit {
   self.join_completed = true
   self.prev_pt = p
   self.prev_unit_normal = unit_normal
-  self.prev_normal = normal
   self.segment_count += 1
 }
 
@@ -715,9 +740,9 @@ fn PathStroker::compare_quad_quad(self : PathStroker, quad : Array[Point], quad_
 ///|
 /// The point a radius off `tp` across `dxy`, and the tangent point past it (set_ray_points' out-parameters).
 fn PathStroker::set_ray_points(self : PathStroker, tp : Point, dxy : Point) -> (Point, Point) {
-  let dxy = match dxy.with_length(self.radius) {
-    Some(d) => d
-    Option::None => Point::from_xy(self.radius, 0.0)
+  let mut dxy = dxy.with_length(self.radius)
+  if dxy.is_zero() {
+    dxy = Point::from_xy(self.radius, 0.0)
   }
   // go opposite ways for outer, inner
   let axis_flip : Float = if self.stroke_type == .Outer { 1.0 } else { -1.0 }
@@ -817,9 +842,7 @@ fn PathStroker::tangents_meet(self : PathStroker, cubic : Array[Point], quad_poi
 ///|
 fn PathStroker::finish(self : PathStroker, is_line : Bool) -> Option[Path] {
   self.finish_contour(false, is_line)
-  let buf = self.outer
-  self.outer = PathBuilder::new()
-  buf.finish()
+  self.outer.finish()
 }
 
 ///|
@@ -924,34 +947,22 @@ fn bevel_joiner(before_unit_normal : Point, pivot : Point, after_unit_normal : P
 }
 
 ///|
-fn round_joiner(before_unit_normal : Point, pivot : Point, after_unit_normal : Point, radius : Float, inner : PathBuilder, outer : PathBuilder) -> Unit {
-  let dot_prod = before_unit_normal.dot(after_unit_normal)
-  if dot_to_angle_type(dot_prod) == NearlyLine {
+/// The side the path turns away from goes round the pivot, the other through it.
+fn round_joiner(before : Point, pivot : Point, after : Point, radius : Float, inner : PathBuilder, outer : PathBuilder) -> Unit {
+  if dot_to_angle_type(before.dot(after)) == NearlyLine {
     return
   }
-  let mut inner = inner
-  let mut outer = outer
-  let mut before = before_unit_normal
-  let mut after = after_unit_normal
-  let mut dir = CW
-  if !is_clockwise(before, after) {
-    let t = inner
-    inner = outer
-    outer = t
-    before = mbt_op_neg_Point(before)
-    after = mbt_op_neg_Point(after)
-    dir = CCW
+  if is_clockwise(before, after) {
+    round_join(before, pivot, after, .CW, radius, inner, outer)
+  } else {
+    round_join(mbt_op_neg_Point(before), pivot, mbt_op_neg_Point(after), .CCW, radius, outer, inner)
   }
-  let ts = Transform::from_row(radius, 0.0, 0.0, radius, pivot.x, pivot.y)
-  match Conic::build_unit_arc(before, after, dir, ts) {
-    Some(conics) => {
-      for conic in conics {
-        outer.conic_points_to(conic.points[1], conic.points[2], conic.weight)
-      }
-      after = after.scaled(radius)
-      handle_inner_join(pivot, after, inner)
-    }
-    Option::None => ()
+}
+
+///|
+fn round_join(before : Point, pivot : Point, after : Point, dir : PathDirection, radius : Float, inner : PathBuilder, outer : PathBuilder) -> Unit {
+  if outer.arc_to(pivot, before, after, dir, radius) {
+    handle_inner_join(pivot, after.scaled(radius), inner)
   }
 }
 
@@ -963,7 +974,7 @@ fn miter_joiner_inner(before_unit_normal : Point, pivot : Point, after_unit_norm
   let do_blunt_or_clipped = fn(before : Point, mid : Point, after : Point) {
     let after = after.scaled(radius)
     if miter_clip {
-      let mid = mid.normalized().unwrap_or(Point::zero())
+      let mid = mid.normalized()
       let cos_beta = before.dot(mid)
       let sin_beta = before.cross(mid)
       let x : Float = if sin_beta.abs() <= scalar_nearly_zero {
@@ -1040,31 +1051,14 @@ fn miter_joiner_inner(before_unit_normal : Point, pivot : Point, after_unit_norm
     do_blunt_or_clipped(before, mid, after)
     return
   }
-  mid = mid.with_length(radius / sin_half_angle).unwrap_or(Point::zero())
+  mid = mid.with_length(radius / sin_half_angle)
   do_miter(mid, after)
 }
 
 ///|
-/// The normal at `radius` and the unit normal of before→after (scaled first by `scale`), None where it has none.
-fn set_normal_unit_normal(before : Point, after : Point, scale : Float, radius : Float) -> Option[(Point, Point)] {
-  match set_length_from((after.x - before.x) * scale, (after.y - before.y) * scale, 1.0) {
-    Some(u) => {
-      let unit_normal = u.rotated_ccw()
-      Some((unit_normal.scaled(radius), unit_normal))
-    }
-    Option::None => Option::None
-  }
-}
-
-///|
-fn set_normal_unit_normal2(vec : Point, radius : Float) -> Option[(Point, Point)] {
-  match set_length_from(vec.x, vec.y, 1.0) {
-    Some(u) => {
-      let unit_normal = u.rotated_ccw()
-      Some((unit_normal.scaled(radius), unit_normal))
-    }
-    Option::None => Option::None
-  }
+/// The unit normal of before→after (scaled first by `scale`), zero where it has none.
+fn unit_normal(before : Point, after : Point, scale : Float) -> Point {
+  set_length_from((after.x - before.x) * scale, (after.y - before.y) * scale, 1.0).rotated_ccw()
 }
 
 ///|
@@ -1160,10 +1154,7 @@ fn sharp_angle(quad : Array[Point]) -> Bool {
     larger = t
     larger_len = smaller_len
   }
-  match smaller.with_length(larger_len) {
-    Some(s) => s.dot(larger) > 0.0
-    Option::None => false
-  }
+  smaller.with_length(larger_len).dot(larger) > 0.0
 }
 
 ///|
