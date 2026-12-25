@@ -72,6 +72,43 @@ static void check_err(int cond, const char *msg, const char *err) {
 }
 #endif
 
+#ifdef __APPLE__
+// Opens an app of the program `source` (its page `open-case-mark` altered after it was signed where `broken`, which the
+// kernel kills as it starts): it does not run, and `want_end` is how it was seen to end.
+static void mac_open_case(const char *root, const char *name, const char *source, int broken, int64_t want_end) {
+  char app[1024], cmd[4096], src[1100], plist[1100], text[1024];
+  snprintf(app, sizeof app, "%s/%s.app", root, name);
+  snprintf(cmd, sizeof cmd, "mkdir -p '%s/Contents/MacOS'", app);
+  check(system(cmd) == 0, "open case: bundle made");
+  snprintf(src, sizeof src, "%s/%s.c", root, name);
+  check(up_write_file_atomic(src, source, (int64_t)strlen(source), 0) == 0, "open case: source written");
+  snprintf(plist, sizeof plist, "%s/Contents/Info.plist", app);
+  snprintf(text, sizeof text,
+           "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+           "<key>CFBundleIdentifier</key><string>dev.invar.opencase.%s</string>"
+           "<key>CFBundleExecutable</key><string>x</string>"
+           "<key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n", name);
+  check(up_write_file_atomic(plist, text, (int64_t)strlen(text), 0) == 0, "open case: plist written");
+  snprintf(cmd, sizeof cmd,
+           "cc '%s' -o '%s/Contents/MacOS/x' && codesign -f -s - '%s' 2>/dev/null%s", src, app, app,
+           broken ? " && perl -pi -e 's/open-case-mark/open-case-mork/' \"$BIN\"" : "");
+  char bin[1200];
+  snprintf(bin, sizeof bin, "%s/Contents/MacOS/x", app);
+  setenv("BIN", bin, 1);
+  check(system(cmd) == 0, "open case: program built and signed");
+  char err[256] = "";
+  int64_t end = -2;
+  int64_t pid = up_mac_open_app(app, "", 0, "", NULL, 20000, &end, err, sizeof err);
+  if (end > 0) end &= ~(int64_t)0x80;  // (set where the machine keeps core dumps)
+  if (pid >= 0 || end != want_end) {
+    fprintf(stderr, "open case %s: pid=%lld end=%lld (wanted %lld) err=%s\n", name, (long long)pid, (long long)end,
+            (long long)want_end, err);
+  }
+  check(pid < 0 && end == want_end, "open case: how the app ended is told");
+  up_mac_ls_unregister(app);
+}
+#endif
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
   if (argc == 3 && strcmp(argv[1], "--win-sleep-event") == 0) {
@@ -452,6 +489,12 @@ int main(int argc, char **argv) {
   err[0] = '\0';
   check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) < 0,
             "tampered signed bundle rejected by SecStaticCodeCheckValidity", err);
+
+  // What became of an app asked for: LaunchServices says "no error, no process" alike of one that crashed as it started
+  // and of one the kernel would not run, the wait status which.
+  mac_open_case(root, "Abort", "#include <stdlib.h>\nint main(void){abort();}", 0, 6);
+  mac_open_case(root, "Exit", "int main(void){return 3;}", 0, 3 << 8);
+  mac_open_case(root, "Unsigned", "int main(void){return 0;}\nconst char mark[] = \"open-case-mark\";", 1, 9);
 #endif
 
   check(up_rm_rf(root) == 0, "cleanup root");
