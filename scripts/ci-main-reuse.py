@@ -162,6 +162,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/pion.toml",
         "scripts/ci-macos-pkgs.py",
         "scripts/ci-macos-relevant.py",
+        "scripts/ci-warm-smoke-cas.py",
     ),
     "macos-smoke": (
         "packages/host/compat/**",
@@ -256,6 +257,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-relevant.py",
         "scripts/ci-macos-pkgs.py",
+        "scripts/ci-warm-smoke-cas.py",
         "scripts/check-ios-host.sh",
         ".github/workflows/win-shaders.yml",
         ".github/workflows/macos-ready.yml",
@@ -286,6 +288,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-linux-relevant.py",
         "scripts/ci-linux-pkgs.py",
         "scripts/ci-macos-pkgs.py",
+        "scripts/ci-warm-smoke-cas.py",
     ),
     "win-shaders-bake": (
         "packages/host/tools/win_bake_pass1.cpp",
@@ -2159,6 +2162,7 @@ def self_test() -> int:
         # Job-specific scripts and shared host manifests/compat.
         ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-native"], False),
+        ("ci.yml", "scripts/ci-warm-smoke-cas.py", ["macos-arm64", "linux-web-android", "linux-static-js-java"], True),
         ("ci.yml", "scripts/ci-macos-relevant.py", ["macos-arm64", "macos-smoke", "macos-native"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-native", "linux-web-android"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
