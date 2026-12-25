@@ -176,3 +176,201 @@ test "external layered stream uses kind-4 native view and takes same-size frames
   s.close()
   t.dispose()
 }
+
+fn count_stream_drawn_kinds(t : Tester) -> (Int, Int) {
+  let mut tex = 0
+  let mut layer = 0
+  for a in t.drawn_instances() {
+    if a[5] == 4.0 {
+      tex += 1
+    } else if a[5] == 9.0 {
+      layer += 1
+    }
+  }
+  (tex, layer)
+}
+
+test "tree stream external layered stream uses native layer and records island" {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let node_id_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let ready = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(
+        fn() { ready.get() },
+        fn(parent : view::View) {
+          match cell.v {
+            Some(s) => {
+              let v = stream(parent, s, fit=Fit::FitFill, layer=fn() { true })
+              .width(view::Live::Is(Some(320.0)))
+              .height(view::Live::Is(Some(180.0)))
+              node_id_ref.v = Some(v.id())
+            }
+            None => ()
+          }
+        },
+        at_once=true,
+      )
+    },
+    w=400.0,
+    h=240.0,
+    h264=false,
+  )
+  t.set_stream_layers(true)
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=true)
+  cell.v = Some(s)
+  let sid = s.open_external()
+  debug_assert(sid > 0 && s.external && !s.h264, "expected external-only stream, got id=\{sid}")
+  t.stream_shows(sid, 1.0, 640, 360)
+  ready.set(true)
+  t.frame()
+  let (tex, layer) = count_stream_drawn_kinds(t)
+  debug_assert(layer == 1 && tex == 0, "expected native layer hole (9) without texture (4), got tex=\{tex} layer=\{layer}")
+  match (s.view, node_id_ref.v) {
+    (Some(nv), Some(nid)) => {
+      debug_assert(nv.island == Some(nid), "expected native view island to record tree stream node id")
+    }
+    _ => debug_assert(false, "expected native view and tree stream node id")
+  }
+  s.close()
+  t.dispose()
+}
+
+fn run_tree_external_case(layer_on : Bool, fit : Fit, radius : Double, opacity : Double, shoot : Bool, close_before : Bool) -> (Int, Int, Bool) {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let ready = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(
+        fn() { ready.get() },
+        fn(parent : view::View) {
+          match cell.v {
+            Some(s) => {
+              let b = stream(parent, s, fit=fit, layer=fn() { layer_on })
+              .width(view::Live::Is(Some(320.0)))
+              .height(view::Live::Is(Some(180.0)))
+              if radius > 0.0 {
+                b.radius(radius) |> ignore
+              }
+              if opacity < 1.0 {
+                b.alpha(opacity) |> ignore
+              }
+            }
+            None => ()
+          }
+        },
+        at_once=true,
+      )
+    },
+    w=400.0,
+    h=240.0,
+    h264=false,
+  )
+  t.set_stream_layers(true)
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=true)
+  cell.v = Some(s)
+  let sid = s.open_external()
+  t.stream_shows(sid, 1.0, 640, 360)
+  if close_before {
+    s.close()
+  }
+  ready.set(true)
+  let prev_shooting = shooting.v
+  if shoot {
+    shooting.v = true
+  }
+  t.frame()
+  shooting.v = prev_shooting
+  let (tex, layer) = count_stream_drawn_kinds(t)
+  let has_island = match s.view {
+    Some(nv) => nv.island is Some(_)
+    None => false
+  }
+  if !close_before {
+    s.close()
+  }
+  t.dispose()
+  (tex, layer, has_island)
+}
+
+test "tree stream external negative cases stay off native layer" {
+  let (tex, layer, isl) = run_tree_external_case(false, Fit::FitFill, 0.0, 1.0, false, false)
+  debug_assert(tex == 1 && layer == 0 && !isl, "layer=false must use texture: tex=\{tex} layer=\{layer} isl=\{isl}")
+  let (tex, layer, isl) = run_tree_external_case(true, Fit::FitFill, 8.0, 1.0, false, false)
+  debug_assert(tex == 1 && layer == 0 && !isl, "radius>0 must use texture: tex=\{tex} layer=\{layer} isl=\{isl}")
+  let (tex, layer, isl) = run_tree_external_case(true, Fit::FitFill, 0.0, 0.5, false, false)
+  debug_assert(tex == 1 && layer == 0 && !isl, "a<1 must use texture: tex=\{tex} layer=\{layer} isl=\{isl}")
+  let (tex, layer, isl) = run_tree_external_case(true, Fit::FitContain, 0.0, 1.0, false, false)
+  debug_assert(tex == 1 && layer == 0 && !isl, "fit!=FitFill must use texture: tex=\{tex} layer=\{layer} isl=\{isl}")
+  let (tex, layer, isl) = run_tree_external_case(true, Fit::FitFill, 0.0, 1.0, true, false)
+  debug_assert(tex == 1 && layer == 0 && !isl, "shooting must use texture: tex=\{tex} layer=\{layer} isl=\{isl}")
+  let (tex, layer, isl) = run_tree_external_case(true, Fit::FitFill, 0.0, 1.0, false, true)
+  debug_assert(tex == 0 && layer == 0 && !isl, "closed stream must draw nothing: tex=\{tex} layer=\{layer} isl=\{isl}")
+}
+
+fn run_ctx_external_case(layer_on : Bool, fit : Fit, radius : Double) -> (Int, Int) {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0), fit=fit, radius=radius, layer=layer_on) |> ignore
+        None => ()
+      }
+    },
+    h264=false,
+  )
+  t.set_stream_layers(true)
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=true)
+  cell.v = Some(s)
+  let sid = s.open_external()
+  t.stream_shows(sid, 1.0, 640, 360)
+  t.draw()
+  t.draw()
+  let res = count_stream_drawn_kinds(t)
+  s.close()
+  t.dispose()
+  res
+}
+
+test "Ctx::stream and tree stream agree on external layer eligibility" {
+  let (ctx_t, ctx_l) = run_ctx_external_case(true, Fit::FitFill, 0.0)
+  let (tree_t, tree_l, tree_i) = run_tree_external_case(true, Fit::FitFill, 0.0, 1.0, false, false)
+  debug_assert(ctx_l == 1 && ctx_t == 0 && tree_l == 1 && tree_t == 0 && tree_i, "eligible external stream must use layer in both paths")
+
+  let (ctx_t, ctx_l) = run_ctx_external_case(false, Fit::FitFill, 0.0)
+  let (tree_t, tree_l, tree_i) = run_tree_external_case(false, Fit::FitFill, 0.0, 1.0, false, false)
+  debug_assert(ctx_l == 0 && ctx_t == 1 && tree_l == 0 && tree_t == 1 && !tree_i, "layer=false must fall back in both paths")
+
+  let (ctx_t, ctx_l) = run_ctx_external_case(true, Fit::FitFill, 4.0)
+  let (tree_t, tree_l, tree_i) = run_tree_external_case(true, Fit::FitFill, 4.0, 1.0, false, false)
+  debug_assert(ctx_l == 0 && ctx_t == 1 && tree_l == 0 && tree_t == 1 && !tree_i, "radius>0 must fall back in both paths")
+
+  let (ctx_t, ctx_l) = run_ctx_external_case(true, Fit::FitContain, 0.0)
+  let (tree_t, tree_l, tree_i) = run_tree_external_case(true, Fit::FitContain, 0.0, 1.0, false, false)
+  debug_assert(ctx_l == 0 && ctx_t == 1 && tree_l == 0 && tree_t == 1 && !tree_i, "non-FitFill must fall back in both paths")
+}
+
+test "external layered stream reports Stream::layered true while open and shown" {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0), layer=true) |> ignore
+        None => ()
+      }
+    },
+    h264=false,
+  )
+  t.set_stream_layers(true)
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=true)
+  cell.v = Some(s)
+  let sid = s.open_external()
+  debug_assert(sid > 0 && s.external && !s.h264, "expected external-only stream, got id=\{sid}")
+  debug_assert(!s.layered(), "external stream must not report layered before a frame shows")
+  t.stream_shows(sid, 1.0, 640, 360)
+  t.draw()
+  debug_assert(s.layered(), "external stream with open layer and shown frame must report layered")
+  s.close()
+  debug_assert(!s.layered(), "closed external stream must not report layered")
+  t.dispose()
+}
