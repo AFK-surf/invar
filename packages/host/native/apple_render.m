@@ -2396,10 +2396,10 @@ static void (^const ps_shown)(id<MTLDrawable>) = ^(id<MTLDrawable> d) {
 #endif
 
 // (INVAR_MAC_FRAME_TRACE) A frame's `presented` line, said as its drawable's presented handler is called (`told`, s):
-// its showing (`at`, presentedTime) against the link's target it was made for. A display that gives no presentedTime
-// (a virtual one: a headless Mac's dummy screen, a remote desktop's; a screen locked) says 0 for every frame: the line
-// still said, `presented=0` and the handler's call against the target instead (mac_latency.h's clock=told), never
-// dropped, so a trace without a showing time is told apart from frames never presented.
+// its showing (`at`, presentedTime) against the link's target it was made for (`target`, s; 0 when no display link
+// target was given, e.g. external tick, embed mode or resize). A display that gives no presentedTime (a virtual one:
+// a headless Mac's dummy screen, a remote desktop's; a screen locked) says 0 for every frame: the line still said,
+// `presented=0`, never dropped, so a trace without a showing time is told apart from frames never presented.
 #if MB_PS_SHOWN
 #ifdef MB_RENDER_TEST_HOOKS
 static atomic_int frame_trace_test_lines;
@@ -2408,13 +2408,21 @@ static os_unfair_lock frame_trace_test_mu = OS_UNFAIR_LOCK_INIT;
 #endif
 static void frame_trace_presented(int wid, long long fid, double at, double told, double target) {
   char line[192] = {0};
-  if (at > 0)
-    snprintf(line, sizeof line, "invar.trace presented wid=%d fid=%lld presented=%.3f target=%.3f delta=%.3f\n", wid,
-             fid, at * 1000.0, target * 1000.0, (at - target) * 1000.0);
-  else
-    snprintf(line, sizeof line,
-             "invar.trace presented wid=%d fid=%lld presented=0 target=%.3f told=%.3f told_delta=%.3f\n", wid, fid,
-             target * 1000.0, told * 1000.0, (told - target) * 1000.0);
+  if (target > 0) {
+    if (at > 0)
+      snprintf(line, sizeof line, "invar.trace presented wid=%d fid=%lld presented=%.3f target=%.3f delta=%.3f\n", wid,
+               fid, at * 1000.0, target * 1000.0, (at - target) * 1000.0);
+    else
+      snprintf(line, sizeof line,
+               "invar.trace presented wid=%d fid=%lld presented=0 target=%.3f told=%.3f told_delta=%.3f\n", wid, fid,
+               target * 1000.0, told * 1000.0, (told - target) * 1000.0);
+  } else if (at > 0) {
+    snprintf(line, sizeof line, "invar.trace presented wid=%d fid=%lld presented=%.3f target=0.000\n", wid, fid,
+             at * 1000.0);
+  } else {
+    snprintf(line, sizeof line, "invar.trace presented wid=%d fid=%lld presented=0 target=0.000 told=%.3f\n", wid, fid,
+             told * 1000.0);
+  }
   fputs(line, stderr);
 #ifdef MB_RENDER_TEST_HOOKS
   os_unfair_lock_lock(&frame_trace_test_mu);
@@ -2793,7 +2801,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else
 #endif
   if (fid >= 0) [drawable addPresentedHandler:ps_shown];
-  if (drawable && fr->target_s > 0 && frame_trace_on()) {
+  if (drawable && frame_trace_on()) {
     static atomic_llong frame_trace_seq;
     int t_wid = ps_wid;
     long long t_seq = atomic_fetch_add_explicit(&frame_trace_seq, 1, memory_order_relaxed) + 1;

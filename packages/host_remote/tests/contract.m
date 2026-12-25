@@ -17,6 +17,7 @@ extern void ivr_test_request_frame_on(int wid);
 extern void ivr_test_request_frame_here(int wid);
 extern void ivr_test_request_frame_for(int wid);
 extern void ivr_test_haptic(int kind);
+extern void ivr_test_reset_frame_trace(void);
 
 @interface TestHapticPerformer : NSObject <NSHapticFeedbackPerformer> {
  @public
@@ -318,6 +319,85 @@ static int paused_surface(void *parent, double t) {
   return 1;
 }
 
+static int capture_remote_trace(void *parent, double *t, int enabled, char *buf, size_t cap) {
+  const char *orig_env = getenv("INVAR_MAC_FRAME_TRACE");
+  char saved_env[64] = {0};
+  int had_env = orig_env != NULL;
+  if (had_env) strlcpy(saved_env, orig_env, sizeof saved_env);
+
+  char path[] = "/tmp/iv_remote_trace.XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0) return 0;
+  fflush(stderr);
+  int saved_err = dup(STDERR_FILENO);
+  if (saved_err < 0 || dup2(fd, STDERR_FILENO) < 0) {
+    if (saved_err >= 0) close(saved_err);
+    close(fd);
+    unlink(path);
+    return 0;
+  }
+  close(fd);
+
+  if (enabled)
+    setenv("INVAR_MAC_FRAME_TRACE", "1", 1);
+  else
+    unsetenv("INVAR_MAC_FRAME_TRACE");
+  ivr_test_reset_frame_trace();
+
+  int ok = 1;
+  int at = count;
+  if (iv_remote_attach(parent, "Trace", 0) != 1) {
+    ok = 0;
+  } else {
+    for (int i = 0; i < IV_SLOTS; ++i) {
+      iv_remote_invalidate(1);
+      if (iv_remote_tick((*t)++) != IV_OK || count != at + i + 1) ok = 0;
+    }
+    iv_remote_invalidate(1);
+    if (iv_remote_tick((*t)++) != IV_OK || count != at + IV_SLOTS) ok = 0;
+    if (count > at) {
+      iv_remote_presented(&leases[at]);
+      iv_remote_retire(&leases[at], IV_CANCELED);
+    }
+    for (int i = 1; i < IV_SLOTS && at + i < count; ++i) iv_remote_retire(&leases[at + i], IV_RELEASED);
+    iv_remote_detach(1);
+  }
+
+  fflush(stderr);
+  dup2(saved_err, STDERR_FILENO);
+  close(saved_err);
+
+  if (had_env)
+    setenv("INVAR_MAC_FRAME_TRACE", saved_env, 1);
+  else
+    unsetenv("INVAR_MAC_FRAME_TRACE");
+  ivr_test_reset_frame_trace();
+
+  FILE *f = fopen(path, "r");
+  size_t n = 0;
+  if (f) {
+    n = fread(buf, 1, cap - 1, f);
+    fclose(f);
+  }
+  buf[n] = '\0';
+  unlink(path);
+  return ok;
+}
+
+static int frame_trace_contract(void *parent, double *t) {
+  char buf[8192];
+  if (!capture_remote_trace(parent, t, 0, buf, sizeof buf)) return 50;
+  if (strstr(buf, "invar.trace ") != NULL) return 51;
+  if (!capture_remote_trace(parent, t, 1, buf, sizeof buf)) return 52;
+  if (strstr(buf, "invar.trace defer wid=1 reason=slot_busy ms=") == NULL) return 53;
+  if (strstr(buf, "invar.trace tick wid=1 slot=0 ms=") == NULL) return 54;
+  if (strstr(buf, "invar.trace submitted wid=1 slot=0 serial=") == NULL) return 55;
+  if (strstr(buf, "invar.trace presented wid=1 slot=0 serial=") == NULL) return 56;
+  if (strstr(buf, "invar.trace retired wid=1 slot=0 serial=") == NULL) return 57;
+  if (strstr(buf, "outcome=2") == NULL) return 58;
+  return 1;
+}
+
 int ivr_exercise(void) {
   @autoreleasepool {
     if (ivr_platform() != 0) return 0;
@@ -365,6 +445,8 @@ int ivr_exercise(void) {
     iv_remote_detach(2);
     if (parent.subviews.count != 0 || !shortcuts(parent)) return 0;
     int rc = targeted_and_urgent_wake(parent, &t);
-    return rc == 1 ? paused_surface(p, t) : rc;
+    if (rc != 1) return rc;
+    rc = paused_surface(p, t);
+    return rc == 1 ? frame_trace_contract(p, &t) : rc;
   }
 }
