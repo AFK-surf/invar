@@ -1,0 +1,108 @@
+// What `View::clips` cuts is drawn only: turned on and off, on four sides or two, it lays nothing out, and a box it cuts
+// is laid out as one it never cut, in a row with room and in one so crowded that its words give way (flex's last_resort).
+
+/// A row `w` wide of a line of words, a box of an icon and words, and a tail: `clip` told the box.
+fn clz_row(w : Double, clip : (View) -> Unit) -> (Tree, Array[View]) {
+  let all : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.as_row().width(Some(w)).gap(8.0)
+      r.box(fn(sib : View) {
+        all.push(sib)
+        sib.words("Sibling words", look=WordsLook::of(14.0, wrap=false)) |> ignore
+      }) |> ignore
+      r.box(fn(card : View) {
+        all.push(card)
+        card.as_row().gap(6.0).pad(8.0).ground(0x224466FFL)
+        clip(card)
+        card.box(fn(icon : View) {
+          all.push(icon)
+          icon.width(Some(16.0)).height(Some(16.0)).ground(0xFFFFFFFFL) |> ignore
+        }) |> ignore
+        card.box(fn(words : View) {
+          all.push(words)
+          words.words("Section words", look=WordsLook::of(14.0, wrap=false)) |> ignore
+        }) |> ignore
+      }) |> ignore
+      r.box(fn(tail : View) {
+        all.push(tail)
+        tail.width(Some(24.0)).height(Some(24.0)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frame(w, 80.0, now=0.0)
+  (t, all)
+}
+
+fn clz_boxes(t : Tree, all : Array[View]) -> String {
+  let said : Array[String] = []
+  for v in all {
+    said.push(match t.drawn_of(v.id()) {
+      Some(d) => "\{d.x},\{d.y} \{d.w}x\{d.h}"
+      None => "none"
+    })
+  }
+  said.join(" | ")
+}
+
+test "clips laid zero: turned on and off, it lays nothing out" {
+  for w in [600.0, 150.0] {
+    for down in [false, true] {
+      let what = "\{w} wide, down \{down}"
+      let cut = signals::signal(false)
+      let (t, all) = clz_row(w, fn(card) { card.clips(Live::By(fn() { cut.get() }), down~) |> ignore })
+      let was = clz_boxes(t, all)
+      let n = t.nodes[all[1].at]
+      let soft = n.flex.style.soft_min()
+      for i in 1..<7 {
+        let on = i % 2 == 1
+        let laid = t.work.laid
+        cut.set(on)
+        let _ = t.frame(w, 80.0, now=16.0 * i.to_double())
+        debug_assert(t.work.laid == laid, "\{what}, turn \{i}: laid out \{t.work.laid - laid}")
+        debug_assert(n.look.clips() == on && n.interact.motion.clips_said == on && n.interact.motion.clips_down == down, "\{what}, turn \{i}: it cuts as said")
+        debug_assert(n.flex.style.soft_min_is(soft), "\{what}, turn \{i}: its soft least width as it was: \{n.flex.style.soft_min()}")
+        debug_assert(clz_boxes(t, all) == was, "\{what}, turn \{i}: where it was: \{clz_boxes(t, all)}, not \{was}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "clips laid zero: a box cut is laid out as one never cut, said once or followed" {
+  for w in [600.0, 150.0] {
+    let (never, boxes) = clz_row(w, fn(_) { () })
+    let want = clz_boxes(never, boxes)
+    debug_assert((collections::opt_unwrap(never.drawn_of(boxes[4].id())).x + 24.0 - w).abs() < 0.5 || w > 150.0, "tight: the card's words give way, the tail right at the row's end: \{want}")
+    never.dispose()
+    for down in [false, true] {
+      for followed in [false, true] {
+        let on : Live[Bool] = if followed { Live::By(fn() { true }) } else { Live::Is(true) }
+        let (t, all) = clz_row(w, fn(card) { card.clips(on, down~) |> ignore })
+        debug_assert(t.nodes[all[1].at].look.clips(), "it cuts")
+        debug_assert(clz_boxes(t, all) == want, "\{w} wide, down \{down}, followed \{followed}: \{clz_boxes(t, all)}, not \{want}")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "focusable laid zero: taking the focus and not by turns, it lays nothing out, nor what it holds" {
+  for w in [600.0, 150.0] {
+    for first in [true, false] {
+      let what = "\{w} wide, at first \{first}"
+      let takes = signals::signal(first)
+      let (t, all) = clz_row(w, fn(card) { card.focusable(Live::By(fn() { takes.get() })) |> ignore })
+      let was = clz_boxes(t, all)
+      for i in 1..<7 {
+        let laid = t.work.laid
+        takes.toggle()
+        let _ = t.frame(w, 80.0, now=16.0 * i.to_double())
+        debug_assert(t.work.laid == laid, "\{what}, turn \{i}: laid out \{t.work.laid - laid}")
+        debug_assert(t.nodes[all[1].at].interact.input.bit(input_focusable) == takes.untracked(), "\{what}, turn \{i}: it takes the focus as said")
+        debug_assert(clz_boxes(t, all) == was, "\{what}, turn \{i}: where it was: \{clz_boxes(t, all)}, not \{was}")
+      }
+      t.dispose()
+    }
+  }
+}
