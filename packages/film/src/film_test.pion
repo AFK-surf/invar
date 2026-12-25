@@ -22,6 +22,30 @@ fn film_test_tmp(name : String) -> String {
   path
 }
 
+/// The most any pixel of `text` is coloured (its highest less its lowest channel), drawn by itself in black on white: 0
+/// where the machine has no colour font for it, or colour glyphs are not drawn in colour. A test that measures the colour
+/// of an emoji asks this first.
+fn film_words_chroma(text : String) -> Int {
+  let path = film_test_tmp("invar_film_words_chroma_\{process_id()}.png")
+  let drawn = picture(fn(root : view::View) {
+    root.ground(0xFFFFFFFFL) |> ignore
+    root.box(fn(b : view::View) {
+      b.over_xy(8.0, 8.0).size(48.0, 56.0).words(text, look=view::WordsLook::of(28.0)).ink(0x000000FFL) |> ignore
+    }) |> ignore
+  }, path~, w=64.0, h=72.0, scale=2.0)
+  debug_assert(drawn, "\{text} by itself must be drawn")
+  let (w, h, px) = halo_load_rgba(path)
+  let mut best = 0
+  for y in 0..<h {
+    for x in 0..<w {
+      let c = sat_film_chroma(sat_film_px(px, w, x, y))
+      if c > best { best = c }
+    }
+  }
+  let _ = remove_file(path)
+  best
+}
+
 fn with_image_wait_budget_ms[T](ms : Double, f : () -> T) -> T {
   let prev = image_wait_budget_ms.v
   image_wait_budget_ms.v = ms
@@ -1596,9 +1620,13 @@ test "film_snapshot_png_writer_matches_imageio_pixels" {
 
 test "film_picture_written_behind_tells_a_failed_write" {
   let scene = batch_scene("Not written", ui::rgba(214, 92, 60, 255))
-  // a directory that cannot be made: refused at once, before anything is queued
-  let refused = picture(scene, path="/nonexistent_invar_film_dir/out.png", w=320.0, h=200.0, scale=2.0, async_write=true)
+  // a directory that cannot be made, not by root either, as it would be under a file: refused at once, before anything
+  // is queued
+  let file = film_test_tmp("invar_film_not_a_dir")
+  debug_assert(write_file_string(file, "a file"), "the file in the directory's place must be written")
+  let refused = picture(scene, path=file + "/made/out.png", w=320.0, h=200.0, scale=2.0, async_write=true)
   let flushed_refused = flush_pictures()
+  debug_assert(remove_file(file), "the file in the directory's place must still be there, and go")
   debug_assert(!(refused && flushed_refused), "a picture whose directory cannot be made must not be told written")
   // a directory where the PNG is to be: the PNG is written beside it, and putting it in place fails (behind on Apple,
   // at once elsewhere), told by picture or by flush_pictures
