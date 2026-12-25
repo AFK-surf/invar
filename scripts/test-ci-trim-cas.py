@@ -92,6 +92,49 @@ class TrimTests(unittest.TestCase):
         self.assertFalse((self.cas / "pins").exists())
         self.assertIn("indexed", self.summary.read_text())
 
+    def test_unused_git_packages(self):
+        rev, sparse = "a" * 40, "b" * 40
+        checkout = self.cas / "git/checkouts" / rev
+        files = {
+            "pion.toml": "[workspace]",
+            "docs/a.md": "",
+            "packages/app/pion.toml": '[link]\nc_sources = ["../glue/a.c"]\n[dependencies]\nbase = { path = "../base" }',
+            "packages/app/native/a.c": '#include "../../header/a.h"\n#include "../own.h"',
+            "packages/base/pion.toml": '[dev-dependencies]\nleaf = { path = "../leaf" }',
+            "packages/base/bench/deep/pion.toml": '[dependencies]\nbenched = { path = "../../../benched" }',
+            "packages/loose/README.md": "",
+        }
+        for name in ("leaf", "glue", "header", "benched", "locked", "unused", "unused2"):
+            files[f"packages/{name}/pion.toml"] = ""
+        files["packages/unused/src/a.pion"] = ""
+        lock = self.root / "pion.lock"
+
+        def packages(*subdirs, **changed):
+            for name, text in {**files, **{f"packages/{k}/pion.toml": v for k, v in changed.items()}}.items():
+                (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+                (checkout / name).write_text(text)
+            lock.write_text("version = 1\n" + "".join(
+                f'\n[[package]]\nname = "x"\nrev = "{r}"\nsubdir = "{s}"\n' for r, s in subdirs))
+            self.env["PION_CAS_TRIM_LOCKS"] = f"{lock},{lock}"
+            self.invoke()
+            self.assertTrue((checkout / "docs/a.md").is_file())
+            return {path.name for path in (checkout / "packages").iterdir()}
+
+        everything = {name.split("/")[1] for name in files if name.startswith("packages/")}
+        needed = {"app", "base", "leaf", "glue", "header", "benched"}
+        self.assertEqual(packages((rev, "packages/app")), needed | {"loose"})
+        self.assertEqual(packages((rev, "packages/app"), (rev, "packages/locked")), needed | {"loose", "locked"})
+        # What it cannot follow keeps everything.
+        self.assertEqual(packages((sparse, "packages/app")), everything)
+        self.assertEqual(packages((rev, "packages/app"), (rev, "")), everything)
+        self.assertEqual(packages((rev, "packages/app"), (rev, "packages/gone")), everything)
+        self.assertEqual(packages((rev, "packages/app"), leaf="[dependencies]\nx = { workspace = true }"), everything)
+        self.assertEqual(packages((rev, "packages/app"), leaf='[dependencies]\nx = { path = "../../tools/x" }'), everything)
+        self.result = subprocess.CompletedProcess([], 1, "", "")
+        lock.write_text(f'[[package]]\nrev = "{rev}"\nsubdir = "packages/app"\n')
+        self.invoke(ok=False)
+        self.assertEqual({path.name for path in (checkout / "packages").iterdir()}, everything)
+
     def test_web_and_windows(self):
         self.assertEqual(self.invoke()[4:], ["--used-since", "1800000000"])
         self.env.update(PION_CAS_TRIM_DROP_TESTBIN="1", PION_CAS_TRIM_USED_SINCE="")

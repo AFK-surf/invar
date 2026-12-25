@@ -1327,6 +1327,8 @@ def cmd_test(args):
     req_jobs = int(getattr(args, "jobs", 0) or 0)
     jobs = _default_jobs(req_jobs)
 
+    run_jobs = ["--run-jobs", str(args.run_jobs)] if getattr(args, "run_jobs", 0) > 0 and not no_run else []
+
     # Check if we can run the entire workspace in ONE native `pionc test --json <root>` call
     # (builds shared CAS objects once, compiles/links & runs all unique package tests in parallel).
     use_ws = False
@@ -1357,6 +1359,7 @@ def cmd_test(args):
                 cmd.append("--allow-empty")
         if req_jobs > 0 and pionc.get("supports_jobs"):
             cmd += ["--jobs", str(req_jobs)]
+        cmd += run_jobs
         spec_to_dir = {spec: os.path.realpath(resolve_pkg_dir(spec)) for spec in pkgs}
         spec_to_name = {spec: _read_pkg_manifest_name(spec_to_dir[spec]) for spec in pkgs}
         if excluded_specs:
@@ -1511,6 +1514,7 @@ def cmd_test(args):
                     cmd += ["--jobs", str(inner_jobs)]
                 elif req_jobs > 0:
                     cmd += ["--jobs", str(req_jobs)]
+            cmd += run_jobs
             cmd.append(pdir)
 
             rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
@@ -10735,6 +10739,7 @@ def build_parser():
     sp.add_argument("-D", "--define", action="append", default=[], metavar="KEY=VALUE",
                     help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as INVAR_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
+    sp.add_argument("--run-jobs", type=int, default=0, help="Workers that run the tests (0 = as --jobs, which then only builds)")
     sp.add_argument("--no-run", action="store_true", help="Build test binaries without running them")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
     sp.add_argument("--exclude", action="append", default=[], metavar="PKG",
