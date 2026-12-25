@@ -20,8 +20,8 @@
 // site name>.invalid, its requests taken by WebResourceRequested), as Android's WebView does: a page's HTML from here,
 // a site's from the app.
 //
-// Threads: UI thread owns View state, WebView2 events, and DComp presentation; Media Foundation callbacks and
-// background workers in win_player.h marshal back to the UI thread via mb_app_call.
+// Threads: UI thread owns View state, WebView2 events, and DComp presentation. A player (win_player.h) runs on a thread
+// of its own, which tells the UI thread how it stands via mb_app_call.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -246,6 +246,7 @@ static void stack(View *v) {
     if (v->player) v->player->layer_failed = FAILED(hr);
   }
   if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
+  if (v->player && v->player->link) win_player_tell_layer(v);
 }
 
 // Media is black before the first picture. Match WebView2's default background for pages (0xRRGGBBFF),
