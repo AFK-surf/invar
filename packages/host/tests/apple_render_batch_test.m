@@ -3297,26 +3297,41 @@ static void test_frame_trace_presented(CAMetalLayer *layer) {
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
   }
-  // (a frame made with no link's target: no line)
+  // (a frame made with no link's target: still said with target=0.000)
   plain_frame(&s, 76);
   mb_render_present(s.d, s.n, 1, 1, 1);
   present_drain();
-  for (int i = 0; i < 2000 && atomic_load(&frame_trace_test_lines) - lines0 < 3; i++) {
+  for (int i = 0; i < 2000 && atomic_load(&frame_trace_test_lines) - lines0 < 4; i++) {
     main_queue_run();
     usleep(1000);
   }
   usleep(50000);
   main_queue_run();
   int said = atomic_load(&frame_trace_test_lines) - lines0;
-  CHECK(said == 3);
+  CHECK(said == 4);
   CHECK(frame_trace_said("invar.trace presented wid=0 "));
+  CHECK(frame_trace_said("target=0.000"));
   // a display that tells no showing: said all the same, by the handler's call
   frame_trace_presented(2, 7, 0, 1.020, 1.000);
-  CHECK(atomic_load(&frame_trace_test_lines) - lines0 == 4);
+  CHECK(atomic_load(&frame_trace_test_lines) - lines0 == 5);
   CHECK(frame_trace_said("wid=2 fid=7 presented=0 target=1000.000 told=1020.000 told_delta=20.000"));
   // one that does: its showing against the target, as before
   frame_trace_presented(2, 8, 1.010, 1.020, 1.000);
   CHECK(frame_trace_said("wid=2 fid=8 presented=1010.000 target=1000.000 delta=10.000"));
+  // no display link target (target <= 0): still said, with target=0.000
+  frame_trace_presented(2, 9, 0, 1.020, 0);
+  CHECK(frame_trace_said("wid=2 fid=9 presented=0 target=0.000 told=1020.000"));
+  frame_trace_presented(2, 10, 1.010, 1.020, 0);
+  CHECK(frame_trace_said("wid=2 fid=10 presented=1010.000 target=0.000"));
+  // trace off: no line said even with target=0
+  atomic_store(&frame_trace, 0);
+  int lines_off = atomic_load(&frame_trace_test_lines);
+  plain_frame(&s, 80);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  usleep(50000);
+  main_queue_run();
+  CHECK(atomic_load(&frame_trace_test_lines) == lines_off);
   atomic_store(&frame_trace, trace_was);
   if (failed == f0) printf("apple_render_batch_test: frame trace presented ok\n");
 }
