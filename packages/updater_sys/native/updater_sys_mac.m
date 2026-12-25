@@ -75,6 +75,20 @@ char *up_os_version(int64_t *out_len) {
   }
 }
 
+char *up_pid_exe_path(int64_t pid, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (pid <= 0 || pid > (int64_t)INT32_MAX) return NULL;
+  char buf[PROC_PIDPATHINFO_MAXSIZE];
+  int n = proc_pidpath((int)pid, buf, sizeof buf);
+  if (n <= 0) return NULL;
+  char *out = (char *)malloc((size_t)n + 1);
+  if (!out) return NULL;
+  memcpy(out, buf, (size_t)n);
+  out[n] = '\0';
+  if (out_len) *out_len = (int64_t)n;
+  return out;
+}
+
 static int mac_statfs_existing(const char *path, struct statfs *out) {
   if (!path || !*path) return -1;
   if (statfs(path, out) == 0) return 0;

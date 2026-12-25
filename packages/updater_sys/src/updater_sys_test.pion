@@ -102,3 +102,135 @@ test "an app the system did not let run is told from one that crashed as it star
   debug_assert(mac_open_said(42L, -1L, "") is MacOpen::Running(42L), "a process that runs is the app's")
   debug_assert(mac_open_said(0L, -1L, "") is MacOpen::Pending, "no answer in time")
 }
+
+test "updater_sys symlink, signal, pipe, pid_exe_path, range read, streaming write, and list_entries" {
+  let base = if os_name() == "windows" { getenv("TEMP").unwrap_or(".") } else { "/tmp" }
+  let tmp = base + "/invar-updater-sys-ext-test-" + pid().to_string() + "-" + random_hex(4)
+  let _ = rm_rf(tmp)
+  debug_assert(mkdir_p(tmp), "mkdir_p ext test dir")
+
+  // read_file_prefix / read_file_range
+  let sample = tmp + "/range.bin"
+  let opt_str = fn(v : Option[Bytes]) -> String {
+    match v {
+      Some(b) => b.to_string()
+      None => "<none>"
+    }
+  }
+  let opt_len = fn(v : Option[Bytes]) -> Int {
+    match v {
+      Some(b) => b.length()
+      None => -1
+    }
+  }
+  debug_assert(write_text_atomic(sample, "0123456789abcdef"), "write range.bin")
+  debug_assert(opt_str(read_file_prefix(sample, 5)) == "01234", "prefix 5")
+  debug_assert(opt_len(read_file_prefix(sample, 0)) == 0, "prefix 0")
+  debug_assert(opt_str(read_file_prefix(sample, 64)) == "0123456789abcdef", "prefix clamps at EOF")
+  debug_assert(read_file_prefix(sample, -1) is None, "prefix negative")
+  debug_assert(opt_str(read_file_range(sample, 0L, 4)) == "0123", "range 0..4")
+  debug_assert(opt_str(read_file_range(sample, 4L, 6)) == "456789", "range 4..10")
+  debug_assert(opt_str(read_file_range(sample, 12L, 10)) == "cdef", "range cross EOF")
+  debug_assert(opt_len(read_file_range(sample, 16L, 4)) == 0, "range at EOF empty")
+  debug_assert(opt_len(read_file_range(sample, 100L, 4)) == 0, "range past EOF empty")
+  debug_assert(read_file_range(tmp + "/missing.bin", 0L, 4) is None, "range missing None")
+  debug_assert(read_file_range(sample, -1L, 4) is None, "range negative offset None")
+  debug_assert(read_file_range(sample, 0L, -1) is None, "range negative len None")
+
+  // Streaming file writer
+  let stream = tmp + "/stream.bin"
+  debug_assert(!file_write_chunk(0L, "x".to_bytes()), "chunk rejects 0 handle")
+  debug_assert(!file_write_chunk(-1L, "x".to_bytes()), "chunk rejects -1 handle")
+  debug_assert(!file_write_close(0L), "close rejects 0 handle")
+  debug_assert(!file_write_close(-1L), "close rejects -1 handle")
+  let wh = file_write_open(stream, exec=true)
+  debug_assert(wh > 0L, "file_write_open returns positive handle")
+  debug_assert(file_write_chunk(wh, "part1-".to_bytes()), "chunk 1")
+  debug_assert(file_write_chunk(wh, Bytes::new(0)), "empty chunk")
+  debug_assert(file_write_chunk(wh, "part2".to_bytes()), "chunk 2")
+  debug_assert(file_write_close(wh), "file_write_close succeeds")
+  debug_assert(read_file_text(stream).unwrap_or("") == "part1-part2", "streamed content matches")
+  if os_name() != "windows" {
+    debug_assert(is_exec(stream), "exec=true sets execute bit on POSIX")
+    // Reopening an existing non-executable file with exec=true must add execute bits
+    let ow = tmp + "/overwrite_exec.bin"
+    let oh1 = file_write_open(ow, exec=false)
+    debug_assert(oh1 > 0L && file_write_chunk(oh1, "v1".to_bytes()) && file_write_close(oh1), "write non-exec file")
+    debug_assert(!is_exec(ow), "initial file is not executable")
+    let oh2 = file_write_open(ow, exec=true)
+    debug_assert(oh2 > 0L && file_write_chunk(oh2, "v2".to_bytes()) && file_write_close(oh2), "overwrite with exec=true")
+    debug_assert(is_exec(ow), "overwriting existing non-exec file with exec=true sets execute bit")
+  }
+
+  // list_entries
+  let edir = tmp + "/entries"
+  debug_assert(mkdir_p(edir + "/beta"), "mkdir entries/beta")
+  debug_assert(write_text_atomic(edir + "/alpha.txt", "a"), "write alpha.txt")
+  debug_assert(write_text_atomic(edir + "/123", "b"), "write 123")
+  let entries = list_entries(edir)
+  let mut saw_alpha = false
+  let mut saw_num = false
+  let mut saw_beta = false
+  let mut saw_dot = false
+  for name in entries {
+    if name == "alpha.txt" { saw_alpha = true }
+    else if name == "123" { saw_num = true }
+    else if name == "beta" { saw_beta = true }
+    else if name == "." || name == ".." { saw_dot = true }
+  }
+  debug_assert(saw_alpha && saw_num && saw_beta && !saw_dot, "list_entries returns all non-dot entries")
+  debug_assert(list_entries(tmp + "/no-such-dir").length() == 0, "list_entries missing dir empty")
+
+  // pid_exe_path
+  debug_assert(pid_exe_path(pid()).unwrap_or("").length() > 0, "pid_exe_path(self) non-empty")
+  debug_assert(pid_exe_path(0L) is None, "pid_exe_path(0) None")
+  debug_assert(pid_exe_path(-1L) is None, "pid_exe_path(-1) None")
+
+  // Platform-specific symlink, SIGUSR2, and named pipe checks
+  if os_name() != "windows" {
+    let link = tmp + "/sample.link"
+    debug_assert(symlink(sample, link), "symlink succeeds on POSIX")
+    debug_assert(path_kind(link) == PathKind::Link, "path_kind detects symlink")
+    debug_assert(!symlink("", link), "symlink rejects empty target")
+
+    debug_assert(!signal_usr2(0L), "signal_usr2 refuses 0")
+    debug_assert(!signal_usr2(-1L), "signal_usr2 refuses -1")
+    debug_assert(!signal_usr2(4294967296L + pid()), "signal_usr2 refuses int32 overflow")
+    let ready = tmp + "/usr2.ready"
+    let spawned = spawn_detached(
+      "/bin/sh",
+      ["sh", "-c", "trap 'exit 0' USR2; : > \"$1\"; sleep 15 & wait $!", "sh", ready],
+      cwd=tmp,
+    )
+    match spawned {
+      Ok(cpid) => {
+        let mut ready_ok = false
+        for _ in 0..<100 {
+          if exists(ready) {
+            ready_ok = true
+            break
+          }
+          sleep_ms(10L)
+        }
+        let sent = ready_ok && signal_usr2(cpid)
+        let gone = sent && wait_pid_gone(cpid, 3000L)
+        if !gone { let _ = terminate_pid(cpid, 500L) }
+        debug_assert(ready_ok, "SIGUSR2 test child became ready")
+        debug_assert(sent, "signal_usr2(child) succeeded")
+        debug_assert(gone, "SIGUSR2 test child exited on signal")
+      }
+      Err(msg) => debug_assert(false, "failed to spawn SIGUSR2 test child: " + msg)
+    }
+
+    match win_named_pipe_write("\\\\.\\pipe\\test", "x".to_bytes(), timeout_ms=100L) {
+      Err(msg) => debug_assert(msg == "named pipes are only available on Windows", "POSIX pipe error message")
+      Ok(_) => debug_assert(false, "win_named_pipe_write must fail on POSIX")
+    }
+  } else {
+    debug_assert(!symlink(sample, tmp + "/win.link"), "symlink returns false on Windows")
+    debug_assert(!signal_usr2(pid()), "signal_usr2 returns false on Windows")
+    debug_assert(win_named_pipe_write("invalid-pipe", "x".to_bytes(), timeout_ms=100L).is_err(), "invalid pipe rejected")
+  }
+
+  debug_assert(rm_rf(tmp), "cleanup ext test dir")
+}

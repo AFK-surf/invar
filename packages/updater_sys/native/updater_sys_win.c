@@ -412,6 +412,12 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   return ok ? 0 : -1;
 }
 
+int32_t up_symlink(const char *target, const char *link_path) {
+  (void)target;
+  (void)link_path;
+  return -1;
+}
+
 int32_t up_link_or_copy(const char *src, const char *dst) {
   wchar_t *ws = utf8_to_wide(src);
   wchar_t *wd = utf8_to_wide(dst);
@@ -526,6 +532,100 @@ char *up_read_file(const char *path, int64_t *out_len) {
   return buf;
 }
 
+char *up_read_file_range(const char *path, int64_t offset, int64_t len, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!path || !*path || offset < 0 || len < 0) return NULL;
+  wchar_t *w = utf8_to_wide(path);
+  if (!w) return NULL;
+  HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  free(w);
+  if (f == INVALID_HANDLE_VALUE) return NULL;
+  LARGE_INTEGER sz;
+  if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0) {
+    CloseHandle(f);
+    return NULL;
+  }
+  if (offset >= sz.QuadPart || len == 0) {
+    CloseHandle(f);
+    char *empty = (char *)malloc(1);
+    if (!empty) return NULL;
+    empty[0] = '\0';
+    return empty;
+  }
+  int64_t avail = sz.QuadPart - offset;
+  int64_t want = len < avail ? len : avail;
+  if ((uint64_t)want > SIZE_MAX - 1) {
+    CloseHandle(f);
+    return NULL;
+  }
+  char *buf = (char *)malloc((size_t)want + 1);
+  if (!buf) {
+    CloseHandle(f);
+    return NULL;
+  }
+  LARGE_INTEGER pos;
+  pos.QuadPart = offset;
+  if (!SetFilePointerEx(f, pos, NULL, FILE_BEGIN)) {
+    free(buf);
+    CloseHandle(f);
+    return NULL;
+  }
+  size_t got = 0;
+  while (got < (size_t)want) {
+    DWORD chunk = (DWORD)(((size_t)want - got) > (1u << 24) ? (1u << 24) : ((size_t)want - got));
+    DWORD rd = 0;
+    if (!ReadFile(f, buf + got, chunk, &rd, NULL)) {
+      free(buf);
+      CloseHandle(f);
+      return NULL;
+    }
+    if (rd == 0) break;
+    got += (size_t)rd;
+  }
+  CloseHandle(f);
+  buf[got] = '\0';
+  if (out_len) *out_len = (int64_t)got;
+  return buf;
+}
+
+char *up_read_file_prefix(const char *path, int64_t max_bytes, int64_t *out_len) {
+  return up_read_file_range(path, 0, max_bytes, out_len);
+}
+
+int64_t up_file_write_open(const char *path, int32_t exec_mode) {
+  (void)exec_mode;
+  if (!path || !*path) return -1;
+  wchar_t *w = utf8_to_wide(path);
+  if (!w) return -1;
+  HANDLE h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  free(w);
+  if (h == INVALID_HANDLE_VALUE) return -1;
+  return (int64_t)(uintptr_t)h;
+}
+
+int32_t up_file_write_chunk(int64_t handle, const char *data, int64_t len) {
+  if (handle <= 0 || len < 0 || (len > 0 && !data)) return -1;
+  HANDLE h = (HANDLE)(uintptr_t)handle;
+  int64_t put = 0;
+  while (put < len) {
+    DWORD chunk = (DWORD)((len - put) > (1u << 24) ? (1u << 24) : (len - put));
+    DWORD wr = 0;
+    if (!WriteFile(h, data + put, chunk, &wr, NULL) || wr == 0) {
+      return -1;
+    }
+    put += (int64_t)wr;
+  }
+  return 0;
+}
+
+int32_t up_file_write_close(int64_t handle) {
+  if (handle <= 0) return -1;
+  HANDLE h = (HANDLE)(uintptr_t)handle;
+  return CloseHandle(h) ? 0 : -1;
+}
+
 int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms) {
   if (!path || !*path || len < 0 || (len > 0 && !data)) return -1;
   // Ensure parent dir exists
@@ -623,6 +723,216 @@ char *up_list_dir(const char *dir_path, int64_t *out_len) {
   return buf;
 }
 
+char *up_list_entries(const char *dir_path, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!dir_path || !*dir_path) return NULL;
+  wchar_t *wd = utf8_to_wide(dir_path);
+  if (!wd) return NULL;
+  size_t dlen = wcslen(wd);
+  wchar_t *pat = (wchar_t *)malloc((dlen + 4) * sizeof(wchar_t));
+  if (!pat) { free(wd); return NULL; }
+  _snwprintf(pat, dlen + 4, L"%ls\\*", wd);
+  free(wd);
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pat, &fd);
+  free(pat);
+  if (h == INVALID_HANDLE_VALUE) return NULL;
+  size_t cap = 256, used = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) { FindClose(h); return NULL; }
+  do {
+    if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+    int64_t ulen = 0;
+    char *u = wide_to_utf8(fd.cFileName, &ulen);
+    if (!u) continue;
+    size_t need = (size_t)ulen + 1;
+    if (used + need > cap) {
+      size_t nc = cap * 2;
+      while (nc < used + need) nc *= 2;
+      char *nb = (char *)realloc(buf, nc);
+      if (!nb) { free(u); free(buf); FindClose(h); return NULL; }
+      buf = nb;
+      cap = nc;
+    }
+    memcpy(buf + used, u, need);
+    used += need;
+    free(u);
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  if (out_len) *out_len = (int64_t)used;
+  return buf;
+}
+
+int32_t up_signal_usr2(int64_t pid) {
+  (void)pid;
+  return -1;
+}
+
+int32_t up_win_named_pipe_write(
+    const char *pipe_name,
+    const char *data,
+    int64_t len,
+    int64_t timeout_ms,
+    char *err_buf,
+    int64_t err_cap) {
+  if (!pipe_name || strncmp(pipe_name, "\\\\.\\pipe\\", 9) != 0 || pipe_name[9] == '\0') {
+    win_set_err(err_buf, err_cap, "pipe name must start with \\\\.\\pipe\\");
+    return -1;
+  }
+  if (len < 0 || (len > 0 && !data)) {
+    win_set_err(err_buf, err_cap, "invalid pipe payload");
+    return -1;
+  }
+  wchar_t *wpipe = utf8_to_wide(pipe_name);
+  if (!wpipe) {
+    win_set_err(err_buf, err_cap, "invalid pipe name");
+    return -1;
+  }
+  int64_t start = up_mono_ms();
+  DWORD pipe_attrs = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  for (;;) {
+    h = CreateFileW(wpipe, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, pipe_attrs, NULL);
+    if (h != INVALID_HANDLE_VALUE) break;
+    DWORD gle = GetLastError();
+    if (gle != ERROR_PIPE_BUSY) {
+      if (err_buf && err_cap > 0) {
+        snprintf(err_buf, (size_t)err_cap, "CreateFileW pipe failed (%lu)", (unsigned long)gle);
+      }
+      free(wpipe);
+      return -1;
+    }
+    int64_t spent = up_mono_ms() - start;
+    if (timeout_ms <= 0 || spent >= timeout_ms) {
+      if (err_buf && err_cap > 0) {
+        snprintf(err_buf, (size_t)err_cap, "timed out waiting for named pipe (%lu)", (unsigned long)gle);
+      }
+      free(wpipe);
+      return -1;
+    }
+    int64_t rem = timeout_ms - spent;
+    DWORD wait_ms = rem > (int64_t)0xFFFFFFFEu ? (DWORD)0xFFFFFFFEu : (DWORD)rem;
+    if (!WaitNamedPipeW(wpipe, wait_ms)) {
+      DWORD werr = GetLastError();
+      if (werr == ERROR_SEM_TIMEOUT) {
+        if (err_buf && err_cap > 0) {
+          snprintf(err_buf, (size_t)err_cap, "timed out waiting for named pipe (%lu)", (unsigned long)werr);
+        }
+        free(wpipe);
+        return -1;
+      }
+      if (werr != ERROR_PIPE_BUSY) {
+        if (err_buf && err_cap > 0) {
+          snprintf(err_buf, (size_t)err_cap, "WaitNamedPipeW failed (%lu)", (unsigned long)werr);
+        }
+        free(wpipe);
+        return -1;
+      }
+    }
+  }
+  free(wpipe);
+  if (len == 0) {
+    CloseHandle(h);
+    return 0;
+  }
+  HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!ev) {
+    DWORD eerr = GetLastError();
+    CloseHandle(h);
+    if (err_buf && err_cap > 0) {
+      snprintf(err_buf, (size_t)err_cap, "CreateEventW failed (%lu)", (unsigned long)eerr);
+    }
+    return -1;
+  }
+  int64_t put = 0;
+  int ok = 1;
+  DWORD io_err = 0;
+  while (put < len) {
+    int64_t spent = up_mono_ms() - start;
+    if (timeout_ms > 0 && spent >= timeout_ms) {
+      io_err = ERROR_TIMEOUT;
+      ok = 0;
+      break;
+    }
+    int64_t rem = timeout_ms > 0 ? (timeout_ms - spent) : 0;
+    DWORD wait_ms = rem > (int64_t)0xFFFFFFFEu ? (DWORD)0xFFFFFFFEu : (DWORD)rem;
+    ResetEvent(ev);
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    ov.hEvent = ev;
+    DWORD chunk = (DWORD)((len - put) > (1u << 24) ? (1u << 24) : (len - put));
+    DWORD wr = 0;
+    if (!WriteFile(h, data + put, chunk, &wr, &ov)) {
+      DWORD gle = GetLastError();
+      if (gle != ERROR_IO_PENDING) {
+        io_err = gle;
+        ok = 0;
+        break;
+      }
+      DWORD w = WaitForSingleObject(ev, wait_ms);
+      if (w != WAIT_OBJECT_0) {
+        io_err = (w == WAIT_TIMEOUT) ? ERROR_TIMEOUT : GetLastError();
+        (void)CancelIoEx(h, &ov);
+        DWORD cancel_wr = 0;
+        (void)GetOverlappedResult(h, &ov, &cancel_wr, TRUE);
+        ok = 0;
+        break;
+      }
+      if (!GetOverlappedResult(h, &ov, &wr, FALSE)) {
+        io_err = GetLastError();
+        ok = 0;
+        break;
+      }
+    }
+    if (wr == 0) {
+      io_err = ERROR_WRITE_FAULT;
+      ok = 0;
+      break;
+    }
+    put += (int64_t)wr;
+  }
+  CloseHandle(ev);
+  CloseHandle(h);
+  if (!ok) {
+    if (err_buf && err_cap > 0) {
+      snprintf(err_buf, (size_t)err_cap,
+               io_err == ERROR_TIMEOUT ? "timed out writing to named pipe (%lu)" : "named pipe write failed (%lu)",
+               (unsigned long)io_err);
+    }
+    return -1;
+  }
+  return 0;
+}
+
+char *up_pid_exe_path(int64_t pid, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (pid <= 0 || pid > (int64_t)0xFFFFFFFFULL) return NULL;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!h) return NULL;
+  DWORD cap = 512;
+  for (;;) {
+    wchar_t *wbuf = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
+    if (!wbuf) {
+      CloseHandle(h);
+      return NULL;
+    }
+    DWORD sz = cap;
+    if (QueryFullProcessImageNameW(h, 0, wbuf, &sz)) {
+      CloseHandle(h);
+      char *out = wide_to_utf8(wbuf, out_len);
+      free(wbuf);
+      return out;
+    }
+    DWORD err = GetLastError();
+    free(wbuf);
+    if (err != ERROR_INSUFFICIENT_BUFFER || cap >= 65536) {
+      CloseHandle(h);
+      return NULL;
+    }
+    cap *= 2;
+  }
+}
+
 int32_t up_pid_alive(int64_t pid) {
   if (pid <= 0) return 0;
   HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
@@ -718,8 +1028,10 @@ static int win_spawn_impl(
     DWORD extra_flags,
     BOOL inherit_handles,
     PROCESS_INFORMATION *pi_out,
+    DWORD *out_gle,
     char *err_buf,
     int64_t err_cap) {
+  if (out_gle) *out_gle = 0;
   wchar_t *wprog = utf8_to_wide(program);
   wchar_t *wcmd = build_win_cmdline(program, argv_nul, argv_len);
   wchar_t *wcwd = (cwd && *cwd) ? utf8_to_wide(cwd) : NULL;
@@ -758,10 +1070,13 @@ static int win_spawn_impl(
   }
   BOOL ok = CreateProcessW(app_name, wcmd, NULL, NULL, inherit_handles, flags, env, wcwd, &si, pi_out);
   DWORD gle = ok ? 0 : GetLastError();
+  if (out_gle) *out_gle = gle;
   if (env) DestroyEnvironmentBlock(env);
   free(wprog); free(wcmd); free(wcwd);
   if (!ok) {
-    snprintf(err_buf, (size_t)err_cap, "CreateProcessW failed (%lu)", (unsigned long)gle);
+    if (err_buf && err_cap > 0) {
+      snprintf(err_buf, (size_t)err_cap, "CreateProcessW failed (%lu)", (unsigned long)gle);
+    }
     return -1;
   }
   return 0;
@@ -779,9 +1094,23 @@ int64_t up_spawn_detached(
   HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
   DWORD ft = (h_out && h_out != INVALID_HANDLE_VALUE) ? GetFileType(h_out) : FILE_TYPE_UNKNOWN;
   BOOL inherit = (ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK);
-  DWORD flags = inherit ? CREATE_NEW_PROCESS_GROUP : (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+  DWORD flags = inherit
+                    ? CREATE_NEW_PROCESS_GROUP
+                    : (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
   PROCESS_INFORMATION pi;
-  if (win_spawn_impl(program, argv_nul, argv_len, cwd, flags, inherit, &pi, err_buf, err_cap) != 0) {
+  DWORD gle = 0;
+  int rc = -1;
+  if (!inherit) {
+    rc = win_spawn_impl(program, argv_nul, argv_len, cwd, flags | CREATE_BREAKAWAY_FROM_JOB,
+                        inherit, &pi, &gle, err_buf, err_cap);
+    if (rc != 0 && gle == ERROR_ACCESS_DENIED) {
+      if (err_buf && err_cap > 0) err_buf[0] = '\0';
+      rc = win_spawn_impl(program, argv_nul, argv_len, cwd, flags, inherit, &pi, &gle, err_buf, err_cap);
+    }
+  } else {
+    rc = win_spawn_impl(program, argv_nul, argv_len, cwd, flags, inherit, &pi, &gle, err_buf, err_cap);
+  }
+  if (rc != 0) {
     return -1;
   }
   int64_t pid = (int64_t)pi.dwProcessId;
@@ -801,7 +1130,7 @@ int32_t up_spawn_wait(
     int64_t err_cap) {
   if (out_exit_code) *out_exit_code = -1;
   PROCESS_INFORMATION pi;
-  if (win_spawn_impl(program, argv_nul, argv_len, cwd, CREATE_NO_WINDOW, FALSE, &pi, err_buf, err_cap) != 0) {
+  if (win_spawn_impl(program, argv_nul, argv_len, cwd, CREATE_NO_WINDOW, FALSE, &pi, NULL, err_buf, err_cap) != 0) {
     return -1;
   }
   DWORD w = WaitForSingleObject(pi.hProcess, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
