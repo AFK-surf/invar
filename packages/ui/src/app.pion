@@ -3610,11 +3610,12 @@ fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
   // (one event, at its own moment: view_host.pion)
   view_event(fn() {
     let paged = (said & key_offered) != 0
+    let is_repeat = (said & key_repeat) != 0
     // (before anything has it: a key that ends a composition was the input method's)
     let left = (said & key_left_over) == 0 && !keys_composing() && (!paged || page_key_asked(code, mods))
-    key_app_took.v = (!paged && window_key_taken(code, mods, escape=escape)) ||
-      on_key_now(code, mods) ||
-      (left && window_key_left_taken(code, mods))
+    key_app_took.v = (!paged && window_key_taken(code, mods, escape=escape, repeat=is_repeat)) ||
+    on_key_now(code, mods) ||
+    (left && window_key_left_taken(code, mods, repeat=is_repeat))
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
     tree_field_said()
   }, what="key", input=view_settle_deferred())
@@ -3650,10 +3651,15 @@ fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
 
 ///|
 /// A window-wide key takes precedence over a page or modal layer, including a native page with its own focus.
-fn window_key_taken(code : Int, mods : Int, escape~ : Bool = true) -> Bool {
+fn window_key_taken(code : Int, mods : Int, escape~ : Bool = true, repeat~ : Bool = false) -> Bool {
   let cancelled = escape && code == key_escape && mods == 0 && view_cancel_drag()
   if !cancelled {
-    guard window_key_handler.v is Some(handle) && handle(code, mods) else { return false }
+    guard window_key_handler.v is Some(handle) else { return false }
+    let prev = window_key_repeat_now.v
+    window_key_repeat_now.v = repeat
+    let took = handle(code, mods)
+    window_key_repeat_now.v = prev
+    guard took else { return false }
   }
   menu_taken()
   if taping() {

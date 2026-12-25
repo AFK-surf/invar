@@ -51,6 +51,7 @@
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
 #include "hit_rects.h"
 #include "linux_display_watch.h"
+#include "linux_page_keys.h"
 static void lx_pointer_kinds_reread(void);
 
 mb_callbacks mb_cb;
@@ -91,13 +92,11 @@ typedef struct WinSlot {
   int fb_pw, fb_ph;         // the area's framebuffer in pixels, as GTK last sized it
   double frame_w, frame_h;  // the last frame's size in points
   int ime_active;
+  int32_t ime_field_session;
+  int ime_focus_recovery_pending;
   guint space_keycode;  // Match release by physical key even if modifiers changed its symbol.
   // Hardware keycode -> exact framework key code dispatched to mb_cb.key on key-pressed (paired for MB_OUTSIDE_KEY_UP).
-  struct {
-    guint keycode;
-    int32_t code;
-  } held_keys[32];
-  int held_key_count;
+  MBLinuxHeldKeys held_keys;
   MBNonModKeys phys_non_mod_keys;
   int ime_action;       // the kind of field taking the keys (hostapi ime_action_*, linux_device.h mb_host_ime_action)
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
@@ -1096,30 +1095,16 @@ int32_t mb_host_mods_held(void);
 
 // ---- keys ----
 
+static void linux_held_record_flag(guint keycode, int32_t code, int taken) {
+  mb_linux_held_record(&ws->held_keys, (uint32_t)keycode, code, taken);
+}
+
 static void linux_held_record(guint keycode, int32_t code) {
-  if (!keycode || !code) return;
-  for (int i = 0; i < ws->held_key_count; i++) {
-    if (ws->held_keys[i].keycode == keycode) {
-      ws->held_keys[i].code = code;
-      return;
-    }
-  }
-  if (ws->held_key_count < 32) {
-    ws->held_keys[ws->held_key_count].keycode = keycode;
-    ws->held_keys[ws->held_key_count].code = code;
-    ws->held_key_count++;
-  }
+  linux_held_record_flag(keycode, code, 1);
 }
 
 static int32_t linux_held_take(guint keycode) {
-  for (int i = 0; i < ws->held_key_count; i++) {
-    if (ws->held_keys[i].keycode == keycode) {
-      int32_t code = ws->held_keys[i].code;
-      ws->held_keys[i] = ws->held_keys[--ws->held_key_count];
-      return code;
-    }
-  }
-  return 0;
+  return mb_linux_held_take(&ws->held_keys, (uint32_t)keycode);
 }
 
 #include "linux_key_physical.h"
@@ -1127,21 +1112,65 @@ static int32_t linux_held_take(guint keycode) {
 static void linux_held_release_all(void) {
   linux_phys_all_up();
   mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
-  if (!ws->held_key_count) return;
-  int32_t codes[32];
-  int n = ws->held_key_count;
-  for (int i = 0; i < n; i++) codes[i] = ws->held_keys[i].code;
-  ws->held_key_count = 0;
+  int32_t codes[MB_LINUX_HELD_CAP];
+  int n = mb_linux_held_release_all(&ws->held_keys, codes);
   if (outside_cb) {
-    for (int i = 0; i < n; i++) {
-      if (codes[i]) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
-    }
+    for (int i = 0; i < n; i++) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
   }
 }
 
+static int linux_held_has(guint keycode) {
+  return mb_linux_held_has(&ws->held_keys, (uint32_t)keycode);
+}
+
 static void linux_emit_key(guint keycode, int32_t code, int32_t mods) {
+  int is_repeat = code != 0 && linux_held_has(keycode);
   if (code != 0) linux_held_record(keycode, code);
+  if (is_repeat) mods |= MB_KEY_REPEAT;
   mb_cb.key(win_active, code, mods);
+}
+
+static mb_window_key_fn window_key;
+
+static int linux_page_key_code(guint keyval, int mods) {
+  int named = named_key(keyval);
+  if (mods & (2 | 8)) return named ? named : (key_char(keyval) ? 1000 + key_char(keyval) : 0);
+  return (named >= 3 && named <= 6) || named == 8 || named == 9 || (named >= 15 && named <= 17) ||
+                 (named >= 42 && named <= 53)
+             ? named
+             : 0;
+}
+
+int32_t mb_host_page_key(int32_t wid, uint32_t keyval, uint32_t keycode, uint32_t state) {
+  if (!window_key || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slots[wid].win)) return 0;
+  int mods = mods_of((GdkModifierType)state);
+  int code = linux_page_key_code(keyval, mods);
+  if (!code) return 0;
+  int back = win_active;
+  unsigned gen = win_slots[wid].gen;
+  win_use(wid);
+  int is_repeat = linux_held_has(keycode);
+  linux_held_record_flag(keycode, code, 0);
+  int32_t ask_mods = mods | (is_repeat ? MB_KEY_REPEAT : 0);
+  int32_t taken = window_key(wid, code, ask_mods);
+  int alive = win_slots[wid].gen == gen && (wid == 0 || win_slots[wid].win != NULL);
+  if (!taken && window_key && alive) {
+    taken = window_key(wid, code, ask_mods | MB_KEY_LEFT_OVER);
+    alive = win_slots[wid].gen == gen && (wid == 0 || win_slots[wid].win != NULL);
+  }
+  if (taken && alive) linux_held_record_flag(keycode, code, 1);
+  win_put_back(back);
+  return taken != 0;
+}
+
+int32_t mb_host_page_key_up(int32_t wid, uint32_t keycode, uint32_t state) {
+  if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slots[wid].win)) return 0;
+  int back = win_active;
+  win_use(wid);
+  int32_t code = linux_held_take(keycode);
+  if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_of((GdkModifierType)state));
+  win_put_back(back);
+  return code != 0;
 }
 
 static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
@@ -1151,8 +1180,9 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
   if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
     int caught = catch_key_code(keyval, mods);
     if (caught) {
+      int is_repeat = linux_held_has(keycode);
       linux_held_record(keycode, caught);
-      mb_cb.key(win_active, caught, mods);
+      mb_cb.key(win_active, caught, mods | (is_repeat ? MB_KEY_REPEAT : 0));
       return TRUE;
     }
   }
@@ -3954,7 +3984,10 @@ void mb_host_ime_let_go(void) {
 }
 
 void mb_host_ime_field_session(int32_t session) {
-  (void)session;
+  if (!ws || ws->ime_field_session == session) return;
+  ws->ime_field_session = session;
+  ws->ime_focus_recovery_pending = session > 0;
+  mb_host_ime_let_go();
 }
 
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text, int32_t a,
@@ -3975,6 +4008,14 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
     if (i < a) ws->ime_sel_a = (int)(g_utf8_next_char(p) - ws->ime_words);
     if (i < b) ws->ime_sel_b = (int)(g_utf8_next_char(p) - ws->ime_words);
     i += g_utf8_get_char(p) >= 0x10000 ? 2 : 1;
+  }
+  int recover_focus = ws->ime_active && (!was || ws->ime_focus_recovery_pending);
+  ws->ime_focus_recovery_pending = 0;
+  if (recover_focus && ws->win && ws->area && gtk_window_is_active(GTK_WINDOW(ws->win))) {
+    GtkWidget *fw = gtk_window_get_focus(GTK_WINDOW(ws->win));
+    if (fw && fw != ws->area && mb_views_owns_focus(win_active, fw)) {
+      gtk_widget_grab_focus(ws->area);
+    }
   }
   if (ws->ime_active && !was) {
     gtk_event_controller_key_set_im_context(GTK_EVENT_CONTROLLER_KEY(ws->keys), ws->im);
@@ -4439,7 +4480,7 @@ int32_t mb_host_system_dark(void) {
 }
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
-void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
+void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
 void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 

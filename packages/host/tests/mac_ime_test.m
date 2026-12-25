@@ -34,6 +34,10 @@
 static MBView *the_view;
 static int win_active;
 static BOOL may_focus;
+static NSView *fake_page;
+static int fake_page_wid = -1;
+static NSView *mac_page_with_keys(NSWindow *w) { (void)w; return fake_page; }
+static int mac_page_wid(NSWindow *w, NSView *p) { (void)w; return p == fake_page ? fake_page_wid : -1; }
 static int win_slot_of(int wid) { return wid; }
 static BOOL mac_slot_may_focus(int slot) { return may_focus; }
 static int view_wid(MBView *v) { return 0; }
@@ -204,6 +208,52 @@ int main(void) {
     assert(context.invalidations == 5 && context.discards == 2);
     mb_host_set_ime(0, 14, 20, 2, 16, @"world", 2, 5); // steady inactive repeat
     assert(context.invalidations == 5 && context.discards == 2);
+
+    // WebView focus recovery matrix (3x3):
+    // 1. Same-window Invar WebView holding focus yields to newly activated field.
+    may_focus = YES;
+    window.keyWindow = YES;
+    NSView *webView = [NSView new];
+    fake_page = webView;
+    fake_page_wid = 0;
+    win_active = 0;
+    window.firstResponder = (NSResponder *)webView;
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == v);
+
+    // 2. Repeated draw without recoverFocus does not re-steal from the WebView.
+    window.firstResponder = (NSResponder *)webView;
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == (NSResponder *)webView);
+
+    // 3. Cross-window WebView (different wid) must not be stolen from.
+    fake_page_wid = 1;
+    mb_host_ime_field_session(10);
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == (NSResponder *)webView);
+
+    // 4. Non-key window must not steal focus from WebView.
+    fake_page_wid = 0;
+    window.keyWindow = NO;
+    mb_host_ime_field_session(11);
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == (NSResponder *)webView);
+
+    // 5. Non-activating embedded slot must not steal focus from WebView.
+    window.keyWindow = YES;
+    may_focus = NO;
+    mb_host_ime_field_session(12);
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == (NSResponder *)webView);
+
+    // 6. External/non-Invar native control must never be stolen from.
+    may_focus = YES;
+    fake_page = nil;
+    fake_page_wid = -1;
+    window.firstResponder = control;
+    mb_host_ime_field_session(13);
+    mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
+    assert(window.firstResponder == control);
 
     puts("mac_ime_test passed");
   }

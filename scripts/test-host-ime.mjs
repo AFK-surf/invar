@@ -1554,11 +1554,11 @@ function bubble(type, el, init = {}) {
   H.keyCatch(1);
   some();
   const before = said.splice(0);
-  assert.deepEqual(before, ["key 4/0", "key 4/0", "up 4/0", "key 1099/2", "up 1099/2"]);
+  assert.deepEqual(before, ["key 4/0", "key 4/262144", "up 4/0", "key 1099/2", "up 1099/2"]);
   H.keyCatch(5);
   some();
   assert.deepEqual(said.filter((s) => /^(key|up)/.test(s)), before, "the app's own keys the same");
-  want(["+ArrowRight@0:ArrowRight/0#39", "key 4/0", "+ArrowRight@0:ArrowRight/0#39 again", "key 4/0", "-ArrowRight@0:ArrowRight/0#39",
+  want(["+ArrowRight@0:ArrowRight/0#39", "key 4/0", "+ArrowRight@0:ArrowRight/0#39 again", "key 4/262144", "-ArrowRight@0:ArrowRight/0#39",
     "up 4/0", "+KeyC@0:c/2#67", "key 1099/2", "-KeyC@0:c/2#67", "up 1099/2"], "each before the app's own");
   key(true, "ShiftLeft", "Shift", 16, { location: 1, ...shift });
   key(true, "ShiftRight", "Shift", 16, { location: 2, ...shift });

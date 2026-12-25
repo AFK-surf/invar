@@ -38,12 +38,14 @@ static BOOL app_wants_left;  // (set_window_key_left_handler set: `left<wid>:cod
 static NSView *app_focuses;  // (given the keyboard as the app is asked)
 
 static int32_t app_asked(int32_t wid, int32_t code, int32_t mods) {
-  if (mods & MB_KEY_LEFT_OVER) {
+  int32_t clean = mods & ~MB_KEY_REPEAT;
+  const char *rep = (mods & MB_KEY_REPEAT) ? "r" : "";
+  if (clean & MB_KEY_LEFT_OVER) {
     if (code && app_wants_left)
-      [said addObject:[NSString stringWithFormat:@"left%d:%d/%d", wid, code, mods & ~MB_KEY_LEFT_OVER]];
+      [said addObject:[NSString stringWithFormat:@"left%d:%d/%d%s", wid, code, clean & ~MB_KEY_LEFT_OVER, rep]];
     return app_wants_left;
   }
-  [said addObject:[NSString stringWithFormat:@"app%d:%d/%d", wid, code, mods]];
+  [said addObject:[NSString stringWithFormat:@"app%d:%d/%d%s", wid, code, clean, rep]];
   if (app_focuses) [app_focuses.window makeFirstResponder:app_focuses];
   return app_takes;
 }
@@ -904,7 +906,7 @@ int main(void) {
         press(w, page, LEFT);
         CHECK_SAID(@"app0:3/0");
         press_times(w, page, LEFT, 2);
-        CHECK_SAID(@"app0:3/0 app0:3/0");
+        CHECK_SAID(@"app0:3/0 app0:3/0r");
       }
 
       // the app leaves it: the page's, asked once and first, whether the page takes it…
@@ -956,7 +958,7 @@ int main(void) {
         }
         if (!page_is_dead(page)) {
           press_times(w, page, CMD_T, 2);
-          CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8 page:t left0:1116/8");
+          CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8r page:t left0:1116/8r");
           page_run(page, @"eat=1");
           press(w, page, CMD_T);
           CHECK_SAID(@"app0:1116/8 page:t");

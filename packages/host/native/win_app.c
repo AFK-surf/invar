@@ -168,12 +168,14 @@ typedef struct WinSlot {
   MBNonModKeys phys_non_mod_keys;
   uint16_t cur_down_vk;
   int cur_down_active;
+  int cur_down_repeat;
   double caret[4];
   // how tall the system caret this window made is now, in pixels (0: it has none): ime_place makes it again as tall
   // as the caret's line where that changed
   int caret_px;
   int marked_len;
   int32_t ime_field_session;
+  int ime_focus_recovery_pending;
   WCHAR high_surrogate;
   // the kind of field it is (mb_host_ime_action: @hostapi.ime_action_*), and whether the system's input method is
   // given the window now (ime_sync): never while a field of digits or a secret has the keys
@@ -1680,7 +1682,10 @@ void mb_host_ime_let_go(void) {
 }
 
 void mb_host_ime_field_session(int32_t session) {
-  if (mb_win_ime_change_session(&ws->ime_field_session, session)) mb_host_ime_let_go();
+  if (mb_win_ime_change_session(&ws->ime_field_session, session)) {
+    ws->ime_focus_recovery_pending = session > 0;
+    mb_host_ime_let_go();
+  }
 }
 
 static void ime_place(void) {
@@ -2048,6 +2053,7 @@ static void win_held_release_all(void) {
 
 static void win_emit_key(int32_t code, int32_t mods) {
   if (ws->cur_down_active && code != 0) win_held_record(ws->cur_down_vk, code);
+  if (ws->cur_down_active && ws->cur_down_repeat) mods |= MB_KEY_REPEAT;
   // (INVAR_FG_TRACE: the key handed to the app, as which window's; named only from a short list of keys that type
   // nothing, win_key_trace.h: what the person types stays out of the log)
   if (win_fg_trace()) {
@@ -2090,20 +2096,24 @@ static void frame_before_key(void) {
   }
 }
 
-static void key_down(WPARAM vk) {
+static void key_down(WPARAM vk, int is_repeat) {
   uint16_t prev_vk = ws->cur_down_vk;
   int prev_active = ws->cur_down_active;
+  int prev_repeat = ws->cur_down_repeat;
   ws->cur_down_vk = (uint16_t)vk;
   ws->cur_down_active = 1;
+  ws->cur_down_repeat = is_repeat != 0;
   // a key catcher's focus (win_device.h): its keys (a composition under way keeps them)
   if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
     int cmods = 0;
     int caught = catch_vk_code(vk, &cmods);
     if (caught) {
       win_held_record((uint16_t)vk, caught);
+      if (is_repeat) cmods |= MB_KEY_REPEAT;
       mb_cb.key(win_active, caught, cmods);
       ws->cur_down_vk = prev_vk;
       ws->cur_down_active = prev_active;
+      ws->cur_down_repeat = prev_repeat;
       return;
     }
   }
@@ -2116,6 +2126,7 @@ static void key_down(WPARAM vk) {
     paste_key(2);
     ws->cur_down_vk = prev_vk;
     ws->cur_down_active = prev_active;
+    ws->cur_down_repeat = prev_repeat;
     return;
   }
   // a shortcut of Ctrl's, or a character typed with AltGr (win_altgr.h): with a field its WM_CHAR comes by itself
@@ -2126,6 +2137,7 @@ static void key_down(WPARAM vk) {
     else if (say.code) win_emit_key(say.code, say.mods);
     ws->cur_down_vk = prev_vk;
     ws->cur_down_active = prev_active;
+    ws->cur_down_repeat = prev_repeat;
     return;
   }
   int code = mb_win_key_named((uint32_t)vk);
@@ -2138,12 +2150,14 @@ static void key_down(WPARAM vk) {
     win_emit_key(code, mods);
     ws->cur_down_vk = prev_vk;
     ws->cur_down_active = prev_active;
+    ws->cur_down_repeat = prev_repeat;
     return;
   }
   // a character with no field to take it (Space, a letter): the app's, as 1000 + it
   if (!ws->ime_active && base >= 32) win_emit_key(1000 + (int)base, mods);
   ws->cur_down_vk = prev_vk;
   ws->cur_down_active = prev_active;
+  ws->cur_down_repeat = prev_repeat;
 }
 
 // Return whether the window procedure should consume the message.
@@ -2168,7 +2182,8 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
     (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
   }
-  if (!is_sys && outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
+  int is_repeat = (lp & (1L << 30)) != 0;
+  if (!is_sys && outside_cb && wp == VK_SPACE && !is_repeat && !ws->ime_active)
     outside_cb(MB_OUTSIDE_SPACE, 0, 1);
   if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_told());
   if (!is_sys) {
@@ -2178,7 +2193,7 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
           win_active, is_mod, ws->ime_active, (uint32_t)wp, mods_now());
       if (unhandled_res >= 0) return unhandled_res;
     }
-    key_down(wp);
+    key_down(wp, is_repeat);
     return 1;
   }
   // Alt with a key: a key catcher's shortcut (win_device.h)
@@ -2187,6 +2202,7 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     int caught = catch_vk_code(wp, &cmods);
     if (caught) {
       win_held_record((uint16_t)wp, caught);
+      if (is_repeat) cmods |= MB_KEY_REPEAT;
       mb_cb.key(win_active, caught, cmods);
       return 1;
     }
@@ -2195,13 +2211,13 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
   // Alt+Right: forward, the app's key (key_forward)
   if (wp == VK_RIGHT) {
     win_held_record((uint16_t)wp, 40);
-    mb_cb.key(win_active, 40, 0);
+    mb_cb.key(win_active, 40, is_repeat ? MB_KEY_REPEAT : 0);
     return 1;
   }
   // Shift+F10 arrives as WM_SYSKEYDOWN on Win32; dispatch canonical key_code_f10 (51) and suppress system menu bar.
   if (wp == VK_F10 && mods_now() == 1 && ws->marked_len == 0) {
     win_held_record((uint16_t)wp, 51);
-    mb_cb.key(win_active, 51, 1);
+    mb_cb.key(win_active, 51, 1 | (is_repeat ? MB_KEY_REPEAT : 0));
     return 1;
   }
   return 0;
@@ -7240,6 +7256,21 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
   ws->caret[1] = y;
   ws->caret[2] = w;
   ws->caret[3] = h;
+  int recover_focus = ws->ime_active && (!was || ws->ime_focus_recovery_pending);
+  int recovery_pending = ws->ime_focus_recovery_pending;
+  ws->ime_focus_recovery_pending = 0;
+  if (recover_focus && ws->h && GetForegroundWindow() == ws->h && win_may_focus(ws)) {
+    GUITHREADINFO gi;
+    memset(&gi, 0, sizeof gi);
+    gi.cbSize = sizeof gi;
+    HWND focus_hwnd = (GetGUIThreadInfo(0, &gi) && gi.hwndFocus) ? gi.hwndFocus : NULL;
+    int is_child = focus_hwnd && IsChild(ws->h, focus_hwnd);
+    int web_owns = is_child && mb_web_owns_focus(win_active, focus_hwnd);
+    if (mb_win_ime_should_steal_focus(ws->ime_active, was, recovery_pending, 1, 1, ws->h, focus_hwnd, is_child,
+                                      web_owns)) {
+      SetFocus(ws->h);
+    }
+  }
   HWND focused = GetFocus();
   // (the caret made, and made again as tall as the line is now, where it is placed: ime_place)
   if (mb_win_ime_should_destroy_caret(ws->ime_active, was, ws->h, focused)) {

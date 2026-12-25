@@ -190,6 +190,7 @@ struct WebView {
   UINT64 content_nav = 0;      // the navigation whose document is on screen, and whether that is an error page of the
   bool content_error = false;  // browser's own (its address one that did not load: ContentLoading)
   bool browser_focused = false;
+  bool web_focused = false;
   bool browser_fullscreen = false;
   bool pending_focus = false;
   bool focus_back = false;  // the keyboard was in it as its window went out of use: its again as the window has it back

@@ -21202,7 +21202,7 @@ void main() {
     // On macOS browsers, holding Meta suppresses non-modifier keyup events; releasing Meta flushes those entries.
     const emitKey = (e, code, mods) => {
       if (code && e) heldKeys.set(e.code || e.key, { code, meta: !!e.metaKey });
-      cb.key(code, mods);
+      cb.key(code, mods | (e?.repeat ? 262144 : 0));
     };
     // The ContextMenu key and Shift+F10: the browser's to go on with where the app took nothing of it. (Its keyup, by
     // which Windows' Chromium asks for the menu, as the keydown was.)

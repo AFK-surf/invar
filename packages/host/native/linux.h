@@ -11,6 +11,13 @@ typedef void (*mb_key_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
+// Internal modifier bits passed to mb_window_key_fn / mb_key_fn (stripped before app callbacks).
+#ifndef MB_KEY_LEFT_OVER
+#define MB_KEY_LEFT_OVER (1 << 17)
+#endif
+#ifndef MB_KEY_REPEAT
+#define MB_KEY_REPEAT (1 << 18)
+#endif
 // A browser's page (view `opener`) asks for a window: `child` the view its popup would be, `json` what is asked
 // (@hostapi.browser_popup_ask, which says the answers), UTF-8, good for the call alone
 typedef int32_t (*mb_browser_popup_fn)(int32_t opener, int32_t child, const char *json);
@@ -170,6 +177,11 @@ int mb_app_first_frame_done(void);
 void mb_views_after_first_frame(void);
 // whether a press at (x, y), points in the canvas, is a view's (the canvas holds none there)
 int mb_views_pass_through(double x, double y);
+// whether widget `widget` is or lies inside a live Invar-owned WebKitGTK view (kind 2/3/5) in window `wid`
+int mb_views_owns_focus(int wid, void *widget);
+// window-wide key hook for shortcuts arriving on a focused WebKitGTK view (returns nonzero if consumed)
+int32_t mb_host_page_key(int32_t wid, uint32_t keyval, uint32_t keycode, uint32_t state);
+int32_t mb_host_page_key_up(int32_t wid, uint32_t keycode, uint32_t state);
 // each view placed again on the window's new scale
 void mb_views_rescale(void);
 // window `wid` closing: its views taken off it (hidden, under none till the app closes them or places them elsewhere)

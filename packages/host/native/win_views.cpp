@@ -1366,6 +1366,18 @@ extern "C" void mb_views_focus_back(int wid) {
   }
 }
 
+extern "C" int mb_web_owns_focus(int wid, void *hwnd) {
+  HWND target = (HWND)hwnd;
+  if (wid < 0 || !target) return 0;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (!v || v->closed || !is_web(v) || v->wid != wid || !v->ctl || !v->web_focused) continue;
+    HWND parent = NULL;
+    if (SUCCEEDED(v->ctl->get_ParentWindow(&parent)) && parent && IsChild(parent, target)) return 1;
+  }
+  return 0;
+}
+
 extern "C" void mb_views_canvas_pressed(double x, double y) {
   const View *on = NULL;
   for (auto &kv : views) {

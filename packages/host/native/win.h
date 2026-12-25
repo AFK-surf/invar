@@ -76,6 +76,8 @@ int32_t mb_host_window_key_up(int32_t wid, uint16_t vk, int32_t mods);
 int32_t mb_host_browser_popup(int32_t opener, int32_t child, const char *json);
 // (with it in `mods`: a key nothing took, asked of last of all, @ui.set_window_key_left_handler)
 #define MB_KEY_LEFT_OVER (1 << 17)
+// (internal high bit for OS key auto-repeat, stripped before app callbacks)
+#define MB_KEY_REPEAT (1 << 18)
 int32_t mb_host_mods_held(void);
 // Whether key `vk`, down now, types a character with AltGr (win_altgr.h): never a shortcut. `mods`: what is held.
 int mb_win_key_types(uint32_t vk, int32_t *mods);
@@ -568,6 +570,8 @@ int mb_views_prepared(int wid);
 // (win_app.c) a page mb_views_prepared waits for has drawn: to be asked again
 void mb_app_prepared_look(void);
 int mb_views_pass_through(double x, double y);
+// whether `hwnd` belongs to a live Invar-owned web view (kind 2/3/5) currently holding focus in window `wid`
+int mb_web_owns_focus(int wid, void *hwnd);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
 // the canvas of the window in place pressed at (x, y) and given the keys: a browser's focus still queued let go of

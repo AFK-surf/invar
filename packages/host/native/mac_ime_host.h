@@ -41,9 +41,13 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
   v.mirror = newMirror;
   v.sel = newSel;
   NSWindow *window = v.window;
-  // Native controls and embedded pages keep focus until they release it.
-  if (recoverFocus && window.isKeyWindow &&
-      (!window.firstResponder || window.firstResponder == window) && mac_slot_may_focus(win_slot_of(win_active))) {
+  // External native controls keep focus until they release it; an Invar-owned web page in the same window yields to a
+  // focused field activation.
+  NSResponder *fr = window.firstResponder;
+  NSView *page = nil;
+  if (recoverFocus && window.isKeyWindow && mac_slot_may_focus(win_slot_of(win_active)) &&
+      (!fr || fr == window ||
+       ((page = mac_page_with_keys(window)) && mac_page_wid(window, page) == win_active))) {
     [window makeFirstResponder:v];
   }
   if (!nowActive && (wasActive || [v hasMarkedText])) mb_host_ime_let_go();

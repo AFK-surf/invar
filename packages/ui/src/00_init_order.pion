@@ -548,8 +548,11 @@ pub let mod_cmd : Int = 8
 // MB_KEY_OFFERED (mac_app.m)
 let key_offered : Int = 65536
 
-// MB_KEY_LEFT (mac_app.m, win.h)
+// MB_KEY_LEFT (mac_app.m, win.h, linux.h)
 let key_left_over : Int = 131072
+
+// MB_KEY_REPEAT (apple.h, win.h, linux.h)
+let key_repeat : Int = 262144
 
 let modifiers_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
@@ -4075,6 +4078,9 @@ let window_zoom_drawn : signals::Ref[Double] = signals::ref_new(1.0)
 let window_key_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
 
 let window_key_left_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
+
+// invar-process-global: save/restore flag set during window_key callbacks for OS key auto-repeat presses
+let window_key_repeat_now : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: written by a key as it is taken, read by who handed it in (Tester::page_key)
 let key_app_took : signals::Ref[Bool] = signals::ref_new(false)

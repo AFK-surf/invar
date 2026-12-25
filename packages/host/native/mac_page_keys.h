@@ -151,7 +151,8 @@ static void mac_page_key_left(NSView *page, int wid, NSEvent *e) {
   NSEventModifierFlags m = mac_key_flags(e);
   int code = mac_page_key_code(e, m);
   if (!code || !mac_key_offered(e) || mac_page_composing(page)) return;
-  IN_EXPLICIT_WINDOW(wid, (void)mac_ask_window_key(wid_, e.keyCode, code, mac_key_mods(m) | MB_KEY_LEFT_OVER));
+  int mods = mac_key_mods(m) | MB_KEY_LEFT_OVER | (e.isARepeat ? MB_KEY_REPEAT : 0);
+  IN_EXPLICIT_WINDOW(wid, (void)mac_ask_window_key(wid_, e.keyCode, code, mods));
 }
 
 // A key pressed or let go in window `w`, before anything else in it: whether it goes no further.
@@ -187,7 +188,7 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   // (an input method composing keeps its keys, all but a ⌘ character, as over a field of the canvas)
   if (!((m & NSEventModifierFlagCommand) && code >= 1000) && mac_page_composing(page)) return NO;
   mac_key_offer(e);
-  int mods = mac_key_mods(m);
+  int mods = mac_key_mods(m) | (e.isARepeat ? MB_KEY_REPEAT : 0);
   BOOL taken = NO;
   IN_EXPLICIT_WINDOW(wid, taken = mac_ask_window_key(wid_, e.keyCode, code, mods) != 0);
   if (!taken) return NO;

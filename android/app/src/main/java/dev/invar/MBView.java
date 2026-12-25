@@ -2144,11 +2144,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (k != null) {
             if (trackHeld) heldKeys.put(e.getKeyCode(), k[0]);
             final boolean syntheticUp = !trackHeld;
+            final int rep = (!syntheticUp && e.getRepeatCount() > 0) ? 262144 : 0;
             toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
                 if (FramePacer.typingKey(k[0])) typedNow();
                 if (syntheticUp) tapNativeKey(k[0], k[1]);
-                else Native.key(k[0], k[1]);
+                else Native.key(k[0], k[1] | rep);
             });
             return true;
         }
@@ -2203,13 +2204,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
+        final int rep = e.getRepeatCount() > 0 ? 262144 : 0;
         if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) {
             final int vgen = this.viewGen;
             final int mods = Device.keyMods(e);
             heldKeys.put(code, 1032);
             if (e.getRepeatCount() == 0) tellSpace(true);
             toApp(() -> {
-                if (Host.activeViewGen == vgen) Native.key(1032, mods);
+                if (Host.activeViewGen == vgen) Native.key(1032, mods | rep);
             });
             return true;
         }
@@ -2238,7 +2240,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (Host.activeViewGen != vgen) return;
                 if (targeted && Host.appImeEpoch != epoch) return;
                 if (FramePacer.typingKey(sk)) typedNow();
-                Native.key(sk, mods);
+                Native.key(sk, mods | rep);
             });
             return true;
         }
@@ -2251,7 +2253,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (Host.activeViewGen != vgen) return;
                 if (targeted && Host.appImeEpoch != epoch) return;
                 if (FramePacer.typingKey(k)) typedNow();
-                Native.key(k, mods);
+                Native.key(k, mods | rep);
             });
             return true;
         }

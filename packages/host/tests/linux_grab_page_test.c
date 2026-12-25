@@ -8,7 +8,44 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <gtk/gtk.h>
+
+static int fake_ev_active = 0;
+static GdkEventType fake_ev_type = GDK_KEY_PRESS;
+static guint fake_ev_keyval = GDK_KEY_b;
+static guint fake_ev_keycode = 56;
+static GdkModifierType fake_ev_state = GDK_CONTROL_MASK;
+
+static GdkEventType test_gdk_event_get_event_type(GdkEvent *ev) {
+  return fake_ev_active ? fake_ev_type : gdk_event_get_event_type(ev);
+}
+static guint test_gdk_key_event_get_keyval(GdkEvent *ev) {
+  return fake_ev_active ? fake_ev_keyval : gdk_key_event_get_keyval(ev);
+}
+static guint test_gdk_key_event_get_keycode(GdkEvent *ev) {
+  return fake_ev_active ? fake_ev_keycode : gdk_key_event_get_keycode(ev);
+}
+static GdkModifierType test_gdk_event_get_modifier_state(GdkEvent *ev) {
+  return fake_ev_active ? fake_ev_state : gdk_event_get_modifier_state(ev);
+}
+static guint32 fake_ev_time = 100;
+static guint32 test_gdk_event_get_time(GdkEvent *ev) {
+  return fake_ev_active ? fake_ev_time : gdk_event_get_time(ev);
+}
+
+#define gdk_event_get_event_type test_gdk_event_get_event_type
+#define gdk_key_event_get_keyval test_gdk_key_event_get_keyval
+#define gdk_key_event_get_keycode test_gdk_key_event_get_keycode
+#define gdk_event_get_modifier_state test_gdk_event_get_modifier_state
+#define gdk_event_get_time test_gdk_event_get_time
+
 #include "../native/linux_views.c"
+
+#undef gdk_event_get_event_type
+#undef gdk_key_event_get_keyval
+#undef gdk_key_event_get_keycode
+#undef gdk_event_get_modifier_state
+#undef gdk_event_get_time
 
 // ---- Minimal host stubs required to link linux_views.c standalone ----
 static int req_frame_count = 0;
@@ -37,6 +74,32 @@ int mb_app_wid(void) { return 0; }
 static int fake_first_frame_done = 1;
 int mb_app_first_frame_done(void) { return fake_first_frame_done; }
 void mb_app_scroll(void *ev) { (void)ev; }
+static int close_vid_in_page_key = 0;
+static int page_key_calls = 0;
+int32_t mb_host_page_key(int32_t wid, uint32_t keyval, uint32_t keycode, uint32_t state) {
+  (void)wid;
+  (void)keyval;
+  (void)keycode;
+  (void)state;
+  page_key_calls++;
+  if (close_vid_in_page_key) {
+    int id = close_vid_in_page_key;
+    close_vid_in_page_key = 0;
+    mb_host_view_close(id);
+  }
+  return 0;
+}
+int32_t mb_host_page_key_up(int32_t wid, uint32_t keycode, uint32_t state) {
+  (void)wid;
+  (void)keycode;
+  (void)state;
+  if (close_vid_in_page_key) {
+    int id = close_vid_in_page_key;
+    close_vid_in_page_key = 0;
+    mb_host_view_close(id);
+  }
+  return 0;
+}
 void mb_yuv_draw(const mb_yuv *f, unsigned *tex, int *tw, int *th) {
   (void)f;
   (void)tex;
@@ -1274,6 +1337,26 @@ static void test_unbridged_site_session(void) {
 
 #include "linux_unbridged_live_probe.h"
 
+static void test_page_key_close_view_no_uaf(void) {
+  // Closing a view inside mb_host_page_key / mb_host_page_key_up while returning 0 must not UAF v->kind / v->touch.
+  for (int is_release = 0; is_release <= 1; is_release++) {
+    int vid = 9600 + is_release;
+    View *v = make_fake_view(vid, 2, NULL);
+    v->wid = 0;
+    fake_ev_active = 1;
+    fake_ev_time = 100 + (guint32)is_release;
+    fake_ev_type = is_release ? GDK_KEY_RELEASE : GDK_KEY_PRESS;
+    close_vid_in_page_key = vid;
+    page_key_calls = 0;
+    gboolean handled = on_event(NULL, (GdkEvent *)&fake_ev_active, GINT_TO_POINTER(vid));
+    fake_ev_active = 0;
+    close_vid_in_page_key = 0;
+    assert(handled == FALSE);
+    assert(find(vid) == NULL);
+    if (!is_release) assert(page_key_calls == 1);
+  }
+}
+
 int main(void) {
   // (first, in a child of its own: a real WebKitGTK 6.0 where there is one and a display, else one line saying why not)
   if (live_unbridged_webkit_probe()) return 1;
@@ -1285,6 +1368,7 @@ int main(void) {
   test_player_cancel_op23();
   test_linux_async_cookies();
   test_defer_first_frame();
+  test_page_key_close_view_no_uaf();
   printf("linux_grab_page_test: ok\n");
   return 0;
 }
