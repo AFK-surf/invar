@@ -356,9 +356,9 @@ test "span shift cards: a header left among moving cuts drawing a unit not finit
     let d = Damage::new()
     cd_set(d, groups, [500, 501])
     guard d.info(500, false) is Some(g) else { panic("\{name}: no group") }
-    debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+    debug_assert(g.unsafe_reach, "\{name}: its reach cannot be told")
     guard d.info(501, false) is Some(up) else { panic("\{name}: no group above") }
-    debug_assert(!up.fixed.unsafe_reach, "\{name}: the group above draws nothing of its own")
+    debug_assert(!up.unsafe_reach, "\{name}: the group above draws nothing of its own")
     for top in [500, 501] {
       let head = fn(f : SpFrame) { cd_head(f, top, 1, 0.0, 0.0, (0.0, 0.0, sp_w, sp_h)) }
       let none = fn(_ : SpFrame) { () }
@@ -433,7 +433,7 @@ test "scroll shift: a list's header drawing a unit not finite is never moved, it
       cd_set(d, groups, [601])
       cd_set(d, groups, [600], m=15)
       guard d.info(601, false) is Some(g) else { panic("\{name}: no row") }
-      debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+      debug_assert(g.unsafe_reach, "\{name}: its reach cannot be told")
       debug_assert(d.row_untold(group_at(fs[0], 1), -1, false), "\{name}: untold")
       debug_assert(!d.shift_reach(fs[0], 1, Rect::none(), scale), "\{name}: no reach at \{scale}x")
       let _ = sp_next(d, fs[0], scale)

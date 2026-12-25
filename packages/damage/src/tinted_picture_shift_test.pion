@@ -63,23 +63,23 @@ fn tp_info(a : FixedArray[Float]) -> GroupInfo {
 
 test "tinted picture shift: a template-tinted or ringed picture is no live part, a framed or streamed one is" {
   // (template tint: pad.z -1)
-  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.0, -1.0)).fixed.live, "a template-tinted picture is not live")
+  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.0, -1.0)).live, "a template-tinted picture is not live")
   // (the edge it took in: pad.z 0, its alpha pad.y)
-  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.8, 0.0)).fixed.live, "a ringed picture is not live")
+  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.8, 0.0)).live, "a ringed picture is not live")
   // (the edge it took in 2pt wide, at alpha 0.6)
   tp_check(tp_pic(16.0, 8.0, 0.6, 0.0, edge=2.0)[6] > 0.0f, "the ringed sample has a positive edge width")
-  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.6, 0.0, edge=2.0)).fixed.live, "a ringed picture with a 2pt edge is not live")
+  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.6, 0.0, edge=2.0)).live, "a ringed picture with a 2pt edge is not live")
   // (framed: cut by its clip where it falls on the pixels)
-  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 1.0)).fixed.live, "a framed picture stays live")
-  tp_check(tp_info(tp_pic(16.0, 8.0, 0.5, 1.0)).fixed.live, "a framed picture with a ground stays live")
-  tp_check(tp_info(tp_pic(16.0, 8.0, 0.6, 1.0, edge=2.0)).fixed.live, "a framed picture with a 2pt edge stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 1.0)).live, "a framed picture stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.5, 1.0)).live, "a framed picture with a ground stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.6, 1.0, edge=2.0)).live, "a framed picture with a 2pt edge stays live")
   // (from a stream)
-  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, tex=stream_tex_base)).fixed.live, "a streamed template stays live")
-  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 0.0, tex=stream_tex_base + 2.0)).fixed.live, "a streamed picture stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, tex=stream_tex_base)).live, "a streamed template stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 0.0, tex=stream_tex_base + 2.0)).live, "a streamed picture stays live")
   // (a box or a glyph with those numbers set)
   for kind in [0, 1] {
-    tp_check(tp_info(tp_pic(16.0, 8.0, 0.8, 0.0, kind~)).fixed.live, "kind \{kind} with pad.y set stays live")
-    tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, kind~)).fixed.live, "kind \{kind} with pad.z set stays live")
+    tp_check(tp_info(tp_pic(16.0, 8.0, 0.8, 0.0, kind~)).live, "kind \{kind} with pad.y set stays live")
+    tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, kind~)).live, "kind \{kind} with pad.z set stays live")
   }
 }
 
@@ -186,7 +186,7 @@ test "tinted picture shift: a list of rows split by their pictures scrolled shif
     tp_row(d, 10, pz, py, edge~)
     tp_list(d, 100, [10], pz, py, edge~) |> ignore
     match d.groups.get(100) {
-      Some(g) => tp_check(!g.fixed.live && g.own_inst is Some(_), "pz \{pz} edge \{edge}: the list's own comparable")
+      Some(g) => tp_check(!g.live && g.own_inst is Some(_), "pz \{pz} edge \{edge}: the list's own comparable")
       None => tp_check(false, "pz \{pz} edge \{edge}: the list set")
     }
     let (shift, why) = tp_scrolled(pz, py, edge~)

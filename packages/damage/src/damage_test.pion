@@ -171,18 +171,56 @@ test "damage: clip, window bounds, shadow blur, turned circle" {
   debug_assert(rects_eq(next_frame(dt2, t3), [(103.0, 103.0, 14.0, 14.0)]), "turned clipped")
 }
 
-test "damage: band pieces, stream vs native view, glass capture" {
-  let a = mk_frame([(50.0, 50.0, 30.0, 8.0, 11), (0.0, 0.0, 0.0, 0.0, 12), (0.0, 0.0, 0.0, 0.0, 12)])
-  a[12] = 7.0
-  a[13] = 2.0
-  let d = seen_frame(a)
-  let b = copy_frame(a)
-  b[64] = 0.25
-  debug_assert(rects_eq(next_frame(d, b), []), "unrelated piece")
-  let c = copy_frame(b)
-  c[128 + 8] = 0.25
-  debug_assert(rects_eq(next_frame(d, c), [(48.0, 48.0, 34.0, 12.0)]), "band piece changed")
+test "damage: what changes over glass turned, where it stands out of its copy, has the glass drawn again whole" {
+  // (100 x 20 about its middle at a quarter turn, 60 to 160 down; its copy is that of the glass unturned, 100 to 120 down)
+  let at = fn(turn : Double, over : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    let k = f.put(5, 60.0, 100.0, 100.0, 20.0, 0.5, (0.0, 0.0, sp_w, sp_h))
+    f.set(k, 7, 1.0)
+    f.set(k, 20, -1.0)
+    f.set(k, 32, turn)
+    f.set(k, 33, 110.0)
+    f.set(k, 34, 110.0)
+    let _ = f.put(0, 105.0, 62.0, 10.0, 6.0, over, (0.0, 0.0, sp_w, sp_h))
+    f.done()
+  }
+  let told = fn(turn : Double) -> Array[(Double, Double, Double, Double)] {
+    let d = Damage::new()
+    let _ = sp_next(d, at(turn, 0.2), 2.0)
+    sp_next(d, at(turn, 0.4), 2.0)
+  }
+  debug_assert(sp_covers(told(1.5707963), 60.0, 60.0, 160.0, 160.0), "the glass is left out")
+  debug_assert(!sp_whole(told(1.5707963)), "the window whole")
+  debug_assert(!sp_covers(told(0.0), 60.0, 100.0, 160.0, 120.0), "glass not turned is drawn again for what is far over it")
+}
 
+test "damage: glass turned is drawn again as far as its turn takes it" {
+  // (100 x 20 about its middle, kinds 5 and 6: at a quarter turn it stands from 60 to 160 down; cut on the screen at 140)
+  let glass = fn(kind : Double, turn : Double, on_screen : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    let k = f.put(kind.to_int(), 60.0, 100.0, 100.0, 20.0, 0.5, (0.0, 0.0, sp_w, if on_screen { 140.0 } else { sp_h }))
+    f.set(k, 7, 1.0)
+    f.set(k, 20, -1.0)
+    f.set(k, 32, turn)
+    f.set(k, 33, 110.0)
+    f.set(k, 34, 110.0)
+    f.set(k, 35, if on_screen { 1.0 } else { 0.0 })
+    f.done()
+  }
+  for kind in [5.0, 6.0] {
+    for on_screen in [false, true] {
+      let d = Damage::new()
+      let _ = sp_next(d, glass(kind, 0.1, on_screen), 2.0)
+      let parts = sp_next(d, glass(kind, 1.5707963, on_screen), 2.0)
+      debug_assert(sp_covers(parts, 100.0, 60.0, 120.0, if on_screen { 140.0 } else { 160.0 }), "kind \{kind}: not as far as it is drawn")
+      debug_assert(!sp_whole(parts), "kind \{kind}: the window whole")
+    }
+  }
+}
+
+test "damage: stream vs native view, glass capture" {
   let st = mk_frame([(10.0, 10.0, 20.0, 20.0, 4)])
   st[20] = (stream_tex_base + 3.0).to_float()
   let ds = seen_frame(st)
@@ -492,7 +530,7 @@ test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slo
   debug_assert(covers_ins && covers_mutated, "both inserted rect and unhashed slot-53 mutated rect must be dirty")
 
   // 2. Same-hash shift/deletion: all middle instances share identical hashed slots (0..20, 32, 36..39)
-  //    and differ ONLY in unhashed slot 53. Deleting one forces Myers to pair colliding hashes;
+  //    and differ ONLY in unhashed slot 53. Deleting one leaves match_runs hashes all alike to pair;
   //    full 60-slot same_pair verification must still dirty the affected box.
   let c = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
@@ -831,7 +869,6 @@ test "moved skips an unchanged glass header below a moving overlay" {
   let d = Damage::new()
   let full = Damage::new()
   let glass = mk_frame([(15.0, 80.0, 200.0, 50.0, 5)])
-  glass[20] = -1.0
   let dot = mk_frame([(100.0, 95.0, 2.0, 10.0, 0)])
   let scene = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 13)])
   for i in [1, 2] {
@@ -869,10 +906,8 @@ test "damage: group header with rotated local-clip instances keeps protruding co
     c1 : Double,
     c2 : Double,
     c3 : Double,
-    with_piece : Bool,
-    piece_v : Double,
   ) -> (FixedArray[Float], Int) {
-    let count = 1 + n + (if with_piece { 1 } else { 0 })
+    let count = 1 + n
     let s = make_floats(count * 64, f0)
     let bg = mk_frame([(0.0, 0.0, 400.0, 300.0, 0)])
     blit_floats(bg, 0, s, 0, 64)
@@ -886,11 +921,6 @@ test "damage: group header with rotated local-clip instances keeps protruding co
     s[64 + 17] = c1.to_float()
     s[64 + 18] = c2.to_float()
     s[64 + 19] = c3.to_float()
-    if with_piece {
-      let po = (1 + n) * 64
-      s[po + 5] = 12.0
-      s[po] = piece_v.to_float()
-    }
     (s, count)
   }
   let covers_all = fn(got : Array[(Double, Double, Double, Double)], want : Array[(Double, Double, Double, Double)]) -> Bool {
@@ -925,8 +955,8 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   d_local.group_set(1, g_local, 1, moves=m256)
   let gs_local = Groups::new()
   gs_local.set(1, g_local, m256_d, 1)
-  let s_l0 = mk_scene(1, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
-  let s_l1 = mk_scene(1, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_l0 = mk_scene(1, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0)
+  let s_l1 = mk_scene(1, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0)
   let _ = d_local.next(s_l0.0, s_l0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let got_local = d_local.next(s_l1.0, s_l1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want_local = flat_damage(gs_local, s_l0, s_l1)
@@ -943,8 +973,8 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   d_screen.group_set(2, g_screen, 1, moves=m256)
   let gs_screen = Groups::new()
   gs_screen.set(2, g_screen, m256_d, 1)
-  let s_s0 = mk_scene(2, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
-  let s_s1 = mk_scene(2, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_s0 = mk_scene(2, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0)
+  let s_s1 = mk_scene(2, 1, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0)
   let _ = d_screen.next(s_s0.0, s_s0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let got_screen = d_screen.next(s_s1.0, s_s1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want_screen = flat_damage(gs_screen, s_s0, s_s1)
@@ -960,42 +990,12 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   d_mixed.group_set(3, g_mixed, 2, moves=m_mixed)
   let gs_mixed = Groups::new()
   gs_mixed.set(3, g_mixed, m_mixed_d, 2)
-  let s_m0 = mk_scene(3, 2, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
-  let s_m1 = mk_scene(3, 2, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0, false, 0.0)
+  let s_m0 = mk_scene(3, 2, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0)
+  let s_m1 = mk_scene(3, 2, 0.0, 4.0, 100.0, 100.0, 160.0, 140.0)
   let _ = d_mixed.next(s_m0.0, s_m0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let got_mixed = d_mixed.next(s_m1.0, s_m1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want_mixed = flat_damage(gs_mixed, s_m0, s_m1)
   debug_assert(rects_eq(got_mixed, want_mixed), "mixed group must match draw_out and keep far unrotated box clipped")
-
-  // 1d. Moving-pivot rotated kind == 11 band piece change (local-clip vs screen-clip).
-  let g_band = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
-  g_band[13] = 1.0
-  set_rot(g_band, 0, 0.785398f, 130.0f, 120.0f, 0.0f)
-  let d_band = Damage::new()
-  d_band.group_set(4, g_band, 1, moves=m256)
-  let gs_band = Groups::new()
-  gs_band.set(4, g_band, m256_d, 1)
-  let s_b0 = mk_scene(4, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.0)
-  let s_b1 = mk_scene(4, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.25)
-  let _ = d_band.next(s_b0.0, s_b0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let got_band = d_band.next(s_b1.0, s_b1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let want_band = flat_damage(gs_band, s_b0, s_b1)
-  debug_assert(rects_eq(got_band, want_band), "rotated local-clip band piece change must match draw_out reach")
-
-  let g_band_screen = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
-  g_band_screen[13] = 1.0
-  set_rot(g_band_screen, 0, 0.785398f, 130.0f, 120.0f, 1.0f)
-  let d_band_screen = Damage::new()
-  d_band_screen.group_set(5, g_band_screen, 1, moves=m256)
-  let gs_band_screen = Groups::new()
-  gs_band_screen.set(5, g_band_screen, m256_d, 1)
-  let s_bs0 = mk_scene(5, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.0)
-  let s_bs1 = mk_scene(5, 1, 0.0, 0.0, 100.0, 100.0, 160.0, 140.0, true, 0.25)
-  let _ = d_band_screen.next(s_bs0.0, s_bs0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let got_band_screen = d_band_screen.next(s_bs1.0, s_bs1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let want_band_screen = flat_damage(gs_band_screen, s_bs0, s_bs1)
-  debug_assert(rects_eq(got_band_screen, want_band_screen), "screen-clip rotated band piece change must match draw_out reach")
-  debug_assert(rects_eq(got_band_screen, [(98.0, 98.0, 64.0, 44.0)]), "screen-clip rotated band must stay clipped")
 
   // 2a. Fixed pivot (moves=[0] and default moves=None), single-level counterexample:
   // rect (100,100,60,40), angle pi, pivot (130,120), slot 35=0, header clip (170,100)-(245,140), dx=75->79.
@@ -1005,8 +1005,8 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   let m0_d : FixedArray[Double] = [0.0]
   let gs_fix = Groups::new()
   gs_fix.set(6, g_fix, m0_d, 1)
-  let s_f0 = mk_scene(6, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
-  let s_f1 = mk_scene(6, 1, 79.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let s_f0 = mk_scene(6, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0)
+  let s_f1 = mk_scene(6, 1, 79.0, 0.0, 170.0, 100.0, 245.0, 140.0)
   let want_fix = flat_damage(gs_fix, s_f0, s_f1)
   debug_assert(want_fix.length() == 1 && want_fix[0].0 <= 16.85, "expected draw_out left bound <= 16.85")
   // Explicit moves=[0]
@@ -1035,28 +1035,12 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   let gs_nest = Groups::new()
   gs_nest.set(6, g_fix, m0_d, 1)
   gs_nest.set(7, g_outer, m0_d, 1)
-  let s_n0 = mk_scene(7, 1, 50.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
-  let s_n1 = mk_scene(7, 1, 54.0, 0.0, 170.0, 100.0, 245.0, 140.0, false, 0.0)
+  let s_n0 = mk_scene(7, 1, 50.0, 0.0, 170.0, 100.0, 245.0, 140.0)
+  let s_n1 = mk_scene(7, 1, 54.0, 0.0, 170.0, 100.0, 245.0, 140.0)
   let _ = d_nest.next(s_n0.0, s_n0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let got_nest = d_nest.next(s_n1.0, s_n1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   let want_nest = flat_damage(gs_nest, s_n0, s_n1)
   debug_assert(covers_all(got_nest, want_nest) && got_nest[0].0 <= 16.85, "nested fixed-pivot must cover draw_out reach including left <= 16.85")
-
-  // 2c. Fixed pivot kind == 11 band piece change (moves=[0], dx=75).
-  let g_band_fix = mk_frame([(100.0, 100.0, 60.0, 40.0, 11)])
-  g_band_fix[13] = 1.0
-  set_rot(g_band_fix, 0, 3.1415927f, 130.0f, 120.0f, 0.0f)
-  let d_band_fix = Damage::new()
-  d_band_fix.group_set(8, g_band_fix, 1, moves=m0)
-  let gs_band_fix = Groups::new()
-  gs_band_fix.set(8, g_band_fix, m0_d, 1)
-  let s_bf0 = mk_scene(8, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, true, 0.0)
-  let s_bf1 = mk_scene(8, 1, 75.0, 0.0, 170.0, 100.0, 245.0, 140.0, true, 0.25)
-  let _ = d_band_fix.next(s_bf0.0, s_bf0.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let got_band_fix = d_band_fix.next(s_bf1.0, s_bf1.1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let want_band_fix = flat_damage(gs_band_fix, s_bf0, s_bf1)
-  debug_assert(rects_eq(got_band_fix, want_band_fix), "fixed-pivot band piece change must match draw_out reach")
-  debug_assert(got_band_fix[0].0 <= 20.80 && got_band_fix[0].0 + got_band_fix[0].2 >= 239.20, "fixed-pivot band must cover full rotated extent around fixed pivot")
 }
 
 test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0 around collapsed headers" {
@@ -1338,7 +1322,7 @@ test "damage: a kind 18 quad's step stays unknown where it is another piece or p
   let nan = quad18_turned(200.0, 150.0, 60.0, 0.31)
   nan[36] = Float::from_bits(0x7fc00000)
   q18_check(quad18_step(a, nan) is None, "a NaN corner: unknown")
-  // a perspective quad's corners (kind 17) and a shape's segment table (kind 12) stay unknown
+  // a perspective quad's corners (kind 17) stay unknown
   let p = make_floats(inst_size, f0)
   p[2] = 10.0
   p[3] = 10.0
@@ -1347,9 +1331,6 @@ test "damage: a kind 18 quad's step stays unknown where it is another piece or p
   blit_floats(p, 0, q, 0, inst_size)
   q[36] = 0.5
   q18_check(quad18_step(p, q) is None, "kind 17 corners changed: unknown")
-  p[5] = 12.0
-  q[5] = 12.0
-  q18_check(quad18_step(p, q) is None, "kind 12: unknown")
 }
 
 test "damage: a kind 11 shape tile moved, turned or recoloured has a known step" {

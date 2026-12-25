@@ -1,0 +1,455 @@
+// Things put on a window, taken off, moved, turned, coloured, faded and put before one another at random, some in a layer,
+// a lens or a list scrolled in its cut, some of them glass and panels that hide: each frame drawn by the renderer on the
+// picture it has kept, as the damage tells it, and drawn whole. packages/damage/src/told_test.pion holds the same to a
+// picture that is a model of the hosts'; here it is the renderer's own, so what that leaves out by itself is held too.
+// Groups are not here: told_test.pion has them, and packages/damage/parity how the hosts draw them out.
+//
+//   INVAR_JUDGE_FROM=1 INVAR_JUDGE_COUNT=5000 pionc test packages/damage/judge   (seeds 1 to 5000)
+
+import "damage"
+import "halt"
+
+extern "C" fn c_env(which : Int, other : Int) -> Int = "judge_env"
+extern "C" fn c_open(w : Double, h : Double, scale : Double) -> Int = "judge_open"
+extern "C" fn c_forget() -> Unit = "judge_forget"
+extern "C" fn c_shift(x : Double, y : Double, w : Double, h : Double, dx : Int, dy : Int) -> Unit = "judge_shift"
+extern "C" fn c_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "judge_dirty"
+extern "C" fn c_present(a : Ptr, n : Int, slot : Int) -> Unit = "judge_present"
+extern "C" fn c_differ(a : Int, b : Int, by : Int, at : Ptr) -> Int = "judge_differ"
+
+let sz : Int = 64
+let win_w : Double = 200.0
+let win_h : Double = 140.0
+
+/// How far glass stays from the window's edge, its capture whole in the window then: one cut by the edge is blurred there
+/// by how large it is, so glass of its capture shown or hidden somewhere else shows in it (by 23 of 255 at most, in the
+/// first rows or columns). Known, of the renderers and left so: a blur's levels are halved from the copy's own corner, not
+/// from the window's, so the copy's size says how the last pixel there weighs. Nothing the damage could tell mends it.
+let glass_in : Double = 22.0
+
+/// How far a pixel may be off, of 255. Known, of the renderers and left so: a layer blurred and cut by the window's right
+/// edge, in the last column, by 6 as a rule and once by 9 (one pixel, seed 6376 after those before it): drawn back it is
+/// sampled past its level's last pixel, a cleared one where the level is wider, the last one again where it is not, and
+/// how wide the level is hangs on the largest layer drawn before.
+let off_by : Int = 8
+
+struct Rng {
+  mut s : Int64
+}
+
+fn Rng::below(self : Rng, n : Int) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  ((self.s >> 33) & 0x7FFFFFFFL).to_int() % n
+}
+
+fn Rng::one_in(self : Rng, n : Int) -> Bool {
+  self.below(n) == 0
+}
+
+fn Rng::from(self : Rng, least : Int, most : Int) -> Double {
+  (least + self.below(most - least + 1)).to_double()
+}
+
+enum Kind {
+  Box
+  Word
+  Shadow
+  Panel
+  Frost
+  Clear
+  Lens
+  Layer
+  List
+}
+
+/// One thing on the window: its instance's numbers (a layer's and a lens's are of the first of theirs), and what is in it.
+struct Thing {
+  id : Int
+  kind : Kind
+  a : FixedArray[Float]
+  has : Array[Thing]
+}
+
+fn put(a : FixedArray[Float], slot : Int, v : Double) -> Unit {
+  a[slot] = v.to_float()
+}
+
+struct Stage {
+  r : Rng
+  mut ids : Int
+}
+
+fn Stage::thing(self : Stage, kind : Kind, x : Double, y : Double, w : Double, h : Double, has~ : Array[Thing] = []) -> Thing {
+  self.ids += 1
+  let r = self.r
+  let a : FixedArray[Float] = FixedArray::make(sz, 0.0f)
+  for j, v in [x, y, w, h] { put(a, j, v) }
+  for j in 8..<11 { put(a, j, r.from(0, 8) * 0.125) }
+  put(a, 11, 1.0)
+  let round = fn(by : Double) { put(a, 4, by); for j in 36..<40 { put(a, j, by) } }
+  match kind {
+    Box => { if r.one_in(2) { round(3.0) }; if r.one_in(4) { put(a, 6, 1.0) } }
+    Word => {
+      put(a, 5, 1.0)
+      put(a, 12, r.from(1, 400))
+      put(a, 13, r.from(1, 400))
+      put(a, 14, w)
+      put(a, 15, h)
+    }
+    Shadow => { put(a, 5, 2.0); put(a, 7, r.from(1, 4)) }
+    Frost => {
+      // (one of two captures, one blur each)
+      let of = r.below(2)
+      put(a, 5, 5.0)
+      put(a, 6, 1.0)
+      put(a, 7, 3.0 + of.to_double() * 3.0)
+      put(a, 11, 0.5)
+      put(a, 15, 1.0)
+      put(a, 20, -1.0 - of.to_double())
+      round(6.0)
+    }
+    Clear => {
+      put(a, 5, 6.0)
+      put(a, 6, 1.15)
+      put(a, 7, 1.2)
+      put(a, 11, 0.4)
+      put(a, 12, 0.25)
+      put(a, 13, 10.0)
+      put(a, 20, -10.0 - self.ids.to_double())
+      put(a, 21, 12.0)
+      put(a, 22, 0.06)
+      round(6.0)
+    }
+    Lens => {
+      put(a, 5, 8.0)
+      put(a, 7, r.from(0, 2))
+      put(a, 13, 8.0)
+      put(a, 14, r.from(3, 8))
+      put(a, 15, 1.0)
+      round(6.0)
+    }
+    Layer => {
+      let blur = if r.one_in(2) { 0.0 } else { r.from(1, 4) }
+      put(a, 5, 14.0)
+      put(a, 6, if blur == 0.0 { 1.0 } else { 0.0 })
+      put(a, 7, blur)
+      put(a, 11, [1.0, 0.5, 0.25][r.below(3)])
+    }
+    Panel | List => ()
+  }
+  Thing::{ id: self.ids, kind, a, has }
+}
+
+/// A thing within, or about, the box given: in one of its own (`deep`) no other that holds some, and no glass in a lens.
+fn Stage::any(self : Stage, x : Double, y : Double, w : Double, h : Double, deep~ : Bool = false, glass~ : Bool = true) -> Thing {
+  let r = self.r
+  let at = fn(from : Double, size : Double) { from + r.from(0, size.to_int()) + (if r.one_in(3) { 0.25 } else { 0.0 }) }
+  let (px, py) = (at(x, w), at(y, h))
+  match r.below(if deep { if glass { 10 } else { 7 } } else { 16 }) {
+    0 | 1 | 2 => self.thing(Box, px, py, r.from(4, 34), r.from(4, 16))
+    3 | 4 | 5 => self.thing(Word, px, py, r.from(5, 14), r.from(5, 12))
+    6 => self.thing(Shadow, px, py, r.from(6, 24), r.from(5, 14))
+    7 | 8 => self.thing(Frost, px, py, r.from(20, 70), r.from(12, 36))
+    9 => self.thing(Clear, px, py, r.from(20, 70), r.from(12, 36))
+    10 | 11 => self.thing(Panel, px * 0.4, py * 0.4, r.from(50, 110), r.from(50, 90))
+    12 | 13 => {
+      let (w, h) = (r.from(24, 60), r.from(20, 40))
+      let has : Array[Thing] = []
+      for _ in 0..<(1 + r.below(3)) { has.push(self.any(px + 2.0, py + 2.0, w * 0.6, h * 0.5, deep=true, glass=false)) }
+      self.thing(Lens, px, py, w, h, has~)
+    }
+    _ => {
+      let has : Array[Thing] = []
+      for _ in 0..<(1 + r.below(4)) { has.push(self.any(px, py, 40.0, 30.0, deep=true)) }
+      self.thing(Layer, 0.0, 0.0, 0.0, 0.0, has~)
+    }
+  }
+}
+
+fn Thing::with(self : Thing, each : (FixedArray[Float]) -> Unit) -> Thing {
+  let a = self.a.copy()
+  each(a)
+  Thing::{ ..self, a }
+}
+
+/// `self` and all in it moved.
+fn Thing::by(self : Thing, dx : Double, dy : Double) -> Thing {
+  let has : Array[Thing] = []
+  for t in self.has { has.push(t.by(dx, dy)) }
+  let t = self.with(fn(a) {
+    for s in [(0, dx), (1, dy), (33, dx), (34, dy)] { if s.0 < 2 || a[32] != 0.0f { put(a, s.0, a[s.0].to_double() + s.1) } }
+  })
+  Thing::{ ..t, has }
+}
+
+/// One change of `on`, or of what one of them has.
+fn Stage::change(self : Stage, on : Array[Thing], deep : Bool) -> Unit {
+  let r = self.r
+  if on.is_empty() || r.one_in(5) {
+    on.insert(r.below(on.length() + 1), if deep { self.any(20.0, 20.0, 90.0, 60.0, deep=true, glass=false) } else { self.any(-6.0, -6.0, win_w, win_h) })
+    return
+  }
+  let k = r.below(on.length())
+  let t = on[k]
+  if !t.has.is_empty() && r.one_in(2) {
+    let has = t.has.copy()
+    self.change(has, true)
+    on[k] = Thing::{ ..t, has }
+    return
+  }
+  match r.below(8) {
+    0 => { let _ = on.remove(k) }
+    1 => { let _ = on.remove(k); on.insert(r.below(on.length() + 1), t) }
+    2 => {
+      // (against an edge of another, a point over it at most: where what one reaches past its box shows)
+      let of = on[r.below(on.length())].a
+      let (x, y) = if r.one_in(2) {
+        (of[0].to_double() + r.from(0, 20), if r.one_in(2) { (of[1] + of[3]).to_double() } else { (of[1] - t.a[3]).to_double() })
+      } else {
+        (if r.one_in(2) { (of[0] + of[2]).to_double() } else { (of[0] - t.a[2]).to_double() }, of[1].to_double() + r.from(0, 10))
+      }
+      on[k] = t.by(x - t.a[0].to_double() + r.from(-1, 1), y - t.a[1].to_double() + r.from(-1, 1))
+    }
+    3 => on[k] = t.by(r.from(-4, 4), r.from(-4, 4) + (if r.one_in(4) { 0.25 } else { 0.0 }))
+    4 | 5 => on[k] = t.with(fn(a) { put(a, 8 + r.below(3), r.from(0, 8) * 0.125) })
+    6 => on[k] = t.with(fn(a) { put(a, 11, if t.kind is Panel { 1.0 } else { r.from(0, 4) * 0.25 }) })
+    _ => {
+      if t.has.is_empty() && !(t.kind is Panel) {
+        on[k] = t.with(fn(a) {
+          let by = if r.one_in(3) { 0.0 } else { r.from(-6, 6) * 0.3 }
+          put(a, 32, by)
+          put(a, 33, if by == 0.0 { 0.0 } else { (a[0] + a[2] * 0.5f).to_double() })
+          put(a, 34, if by == 0.0 { 0.0 } else { (a[1] + a[3] * 0.5f).to_double() })
+        })
+      }
+    }
+  }
+}
+
+fn place_of_list(on : Array[Thing]) -> Int {
+  for i, t in on { if t.kind is List { return i } }
+  -1
+}
+
+/// List `t` with what it has moved whole points in its cut.
+fn Stage::scrolled(self : Stage, t : Thing) -> Thing {
+  let d = self.r.from(-9, 9)
+  let has : Array[Thing] = []
+  for one in t.has { has.push(one.by(0.0, d)) }
+  Thing::{ ..t, has }
+}
+
+/// The frames of `seed`: a ground and some things, a list among them, then one to three changes a frame.
+fn frames_of(seed : Int, n : Int) -> Array[Array[Thing]] {
+  let s = Stage::{ r: Rng::{ s: seed.to_int64() * 7919L + 13L }, ids: 0 }
+  let on : Array[Thing] = [s.thing(Box, 0.0, 0.0, win_w, win_h)]
+  if s.r.one_in(3) {
+    let rows : Array[Thing] = []
+    for i in 0..<14 {
+      rows.push(s.thing(Box, 14.0, i.to_double() * 12.0 - 20.0, 88.0, 10.0))
+      for k in 0..<3 { rows.push(s.thing(Word, 18.0 + k.to_double() * 11.0, i.to_double() * 12.0 - 19.0, 9.0, 8.0)) }
+    }
+    on.push(s.thing(List, 10.0, 12.0, 100.0, 100.0, has=rows))
+  }
+  for _ in 0..<(3 + s.r.below(12)) { on.push(s.any(-6.0, -6.0, win_w, win_h)) }
+  let out = [on.copy()]
+  while out.length() < n {
+    let list = place_of_list(on)
+    if list >= 0 && s.r.one_in(2) { on[list] = s.scrolled(on[list]) } else { for _ in 0..<(1 + s.r.below(3)) { s.change(on, false) } }
+    out.push(on.copy())
+  }
+  out
+}
+
+/// `on` as instances, cut to `cut`, put after those of `out`.
+fn emit(on : Array[Thing], cut : (Double, Double, Double, Double), names : Map[Int, Int], out : Array[FixedArray[Float]]) -> Unit {
+  for t in on {
+    let from = out.length()
+    if t.kind is List {
+      let (x, y) = (t.a[0].to_double(), t.a[1].to_double())
+      emit(t.has, (x, y, x + t.a[2].to_double(), y + t.a[3].to_double()), names, out)
+      continue
+    }
+    let a = t.a.copy()
+    for j, v in [cut.0, cut.1, cut.2, cut.3] { put(a, 16 + j, v) }
+    if a[20] < 0.0f {
+      for s in [(0, win_w), (1, win_h)] {
+        let most = s.1 - glass_in - a[s.0 + 2].to_double()
+        let at = a[s.0].to_double()
+        put(a, s.0, if at < glass_in { glass_in } else if at > most { most } else { at })
+        if a[32] != 0.0f { put(a, 33 + s.0, (a[s.0] + a[s.0 + 2] * 0.5f).to_double()) }
+      }
+      // (captures named in the order they are taken, as the painter names them)
+      let id = a[20].to_int()
+      if !names.contains(id) { names.set(id, -1 - names.length()) }
+      put(a, 20, names[id].to_double())
+    }
+    out.push(a)
+    emit(t.has, cut, names, out)
+    if t.kind is Lens { put(a, 12, (out.length() - from - 1).to_double()) }
+    if t.kind is Layer {
+      // (as large as what is in it: Ctx::blur_patch_bbox)
+      let (held, n) = flat(out)
+      let (x0, y0, x1, y1) = damage::drawn_box(held, from + 1, n, 1.0e9, 1.0e9, -1.0e9, -1.0e9)
+      let end = a.copy()
+      put(end, 5, 15.0)
+      out.push(end)
+      for a in [a, end] {
+        let some = x1 > x0 && y1 > y0
+        for j, v in if some { [x0, y0, x1 - x0, y1 - y0] } else { [0.0, 0.0, 0.0, 0.0] } { put(a, j, v) }
+      }
+    }
+  }
+}
+
+fn flat(units : Array[FixedArray[Float]]) -> (FixedArray[Float], Int) {
+  let a = FixedArray::make((units.length() + 1) * sz, 0.0f)
+  for i, u in units { u.blit_to(a, len=sz, dst_offset=i * sz) }
+  (a, units.length())
+}
+
+struct Tally {
+  mut parted : Int
+  mut shifts : Int
+  mut hid : Int
+}
+
+/// The first of `frames` a host that keeps its picture shows otherwise than it is drawn whole, and how. Eight of 255 are
+/// let pass: what is moved whole pixels keeps the rounding of where it was drawn, and a blurred layer cut by the window's
+/// edge is drawn there by up to six otherwise after a larger one than before it (gles_render.h, the texel past a level).
+fn play(frames : Array[Array[Thing]], scale : Double, tally : Tally) -> Option[(Int, Int, String)] {
+  let d = damage::Damage::new()
+  let last = 31
+  let drawn : Array[(FixedArray[Float], Int, String)] = []
+  unsafe { c_forget() }
+  for f, on in frames {
+    let units : Array[FixedArray[Float]] = []
+    emit(on, (0.0, 0.0, 1.0e6, 1.0e6), Map::new(), units)
+    let (a, n) = flat(units)
+    let parts = d.next(a, n, win_w, win_h, scale, 0.93, 0.95, 0.97, shift_ok=true)
+    let mut told = ""
+    match d.shift() {
+      Some(sh) => {
+        tally.shifts += 1
+        told += " \{sh.clip_x},\{sh.clip_y},\{sh.clip_w},\{sh.clip_h} moved by \{sh.dx_px},\{sh.dy_px}"
+        unsafe { c_shift(sh.clip_x, sh.clip_y, sh.clip_w, sh.clip_h, sh.dx_px, sh.dy_px) }
+      }
+      None => ()
+    }
+    for p in parts {
+      told += " \{p.0},\{p.1},\{p.2},\{p.3}"
+      unsafe { c_dirty(p.0, p.1, p.2, p.3) }
+    }
+    if parts.is_empty() { unsafe { c_dirty(0.0, 0.0, 0.0, 0.0) } }
+    if !parts.is_empty() && parts[0].2 >= 0.0 { tally.parted += 1 }
+    let (shown, m) = d.occlude(a, n, win_w, win_h)
+    if m < n { tally.hid += 1 }
+    unsafe { c_present(fixed_array_data_ptr(shown), m, f) }
+    drawn.push((a, n, told + "; \{m} of \{n} drawn"))
+  }
+  let at = FixedArray::make(5, 0)
+  for f, fr in drawn {
+    unsafe { c_forget() }
+    unsafe { c_present(fixed_array_data_ptr(fr.0), fr.1, last) }
+    let wrong = unsafe { c_differ(f, last, off_by, fixed_array_data_ptr(at)) }
+    if wrong > 0 {
+      return Some((f, at[0], "\{wrong} pixels, by \{at[0]} at most, in \{at[1]},\{at[2]} to \{at[3]},\{at[4]}; told\{fr.2}"))
+    }
+  }
+  None
+}
+
+fn without(on : Array[Thing], id : Int) -> Array[Thing] {
+  let out : Array[Thing] = []
+  for t in on { if t.id != id { out.push(Thing::{ ..t, has: without(t.has, id) }) } }
+  out
+}
+
+fn ids_of(on : Array[Thing], out : Map[Int, Bool]) -> Unit {
+  for t in on {
+    out.set(t.id, true)
+    ids_of(t.has, out)
+  }
+}
+
+/// `frames` up to the first wrong one, without each frame and each thing it is wrong without.
+fn least(frames : Array[Array[Thing]], scale : Double) -> Array[Array[Thing]] {
+  let mut best = frames
+  let take = fn(next : Array[Array[Thing]]) -> Bool {
+    guard play(next, scale, Tally::{ parted: 0, shifts: 0, hid: 0 }) is Some((f, _, _)) else { return false }
+    while next.length() > f + 1 { let _ = next.pop() }
+    best = next
+    true
+  }
+  let _ = take(frames.copy())
+  let mut f = 0
+  while f < best.length() && best.length() > 1 {
+    let next = best.copy()
+    let _ = next.remove(f)
+    if !take(next) { f += 1 }
+  }
+  let ids : Map[Int, Bool] = Map::new()
+  for on in best { ids_of(on, ids) }
+  for id in ids.keys() {
+    let next : Array[Array[Thing]] = []
+    for on in best { next.push(without(on, id)) }
+    let _ = take(next)
+  }
+  best
+}
+
+/// Each frame's instances: one the frame before it has too as `=` and its place there.
+fn said(frames : Array[Array[Thing]]) -> String {
+  let mut out = ""
+  let mut were : Array[String] = []
+  for f, on in frames {
+    out += "\nframe \{f}"
+    let units : Array[FixedArray[Float]] = []
+    emit(on, (0.0, 0.0, 1.0e6, 1.0e6), Map::new(), units)
+    let now : Array[String] = []
+    for a in units {
+      let mut s = "kind \{a[5]}"
+      for j in 0..<sz { if j != 5 && j != 18 && j != 19 && a[j] != 0.0f { s += " \{j}=\{a[j]}" } }
+      let mut was = -1
+      for k in 0..<were.length() { if were[k] == s { was = k } }
+      out += if was >= 0 { " =\{was}" } else { "\n  " + s }
+      now.push(s)
+    }
+    were = now
+  }
+  out
+}
+
+/// The seeds played: some as they come, and some that are drawn wrong with one of these taken out: the capture of glass
+/// hidden under a cover kept (occlude.pion; 53, 112, 168, 223, 294), a lens left out by its own box and a layer's target
+/// cleared whole (gles_render.h; 55, 383 and 10, 33, 82, 193, 216), glass drawn again as far as it is turned (28, 112,
+/// 258, 290) and for what changes over it (6714, 7245, 8823), a blur kept shown
+/// over glass now drawn with another copy (glass_damage.h MBGlassCopies; 7360); in 42, 58 and 84 a list is moved in its cut.
+let seeds : Array[Int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 28, 33, 42, 53, 55, 58, 82, 84, 112, 168, 193, 216, 223, 258, 290, 294, 383, 6714, 7245, 7360, 8823]
+
+test "judge: frames drawn in parts on the picture kept are the frames drawn whole, by the GLES renderer" {
+  let from = unsafe { c_env(0, 1) }
+  let some = unsafe { c_env(1, 0) }
+  let count = if some > 0 { some } else { seeds.length() }
+  let tally = Tally::{ parted: 0, shifts: 0, hid: 0 }
+  let mut wrong = ""
+  let mut first = ""
+  for i in 0..<count {
+    let seed = if some > 0 { from + i } else { seeds[i] }
+    let scale = [1.0, 2.0, 1.5][seed % 3]
+    // (none here: judge_open has said so)
+    if unsafe { c_open(win_w, win_h, scale) } == 0 { return }
+    let frames = frames_of(seed, 16)
+    guard play(frames, scale, tally) is Some((f, by, how)) else { continue }
+    wrong += ", \{seed} by \{by}"
+    if first == "" {
+      let few = least(frames, scale)
+      let left = match play(few, scale, tally) { Some((_, _, how)) => how, None => how }
+      first = "\nseed \{seed} at \{scale}x, frame \{f}: \{how}\nthe least of it, \{left}\{said(few)}"
+    }
+  }
+  if wrong != "" { halt::saying("seeds drawn otherwise in parts than whole, and by how many of 255 at most:\{wrong}\{first}", loc="judge_test.pion") }
+  if some == 0 && (tally.parted < 100 || tally.shifts < 10 || tally.hid < 40) {
+    halt::saying("\{tally.parted} frames told in parts, \{tally.shifts} by a shift, \{tally.hid} with some hidden", loc="judge_test.pion")
+  }
+}

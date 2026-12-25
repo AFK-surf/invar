@@ -106,7 +106,7 @@ test "shift walk draws a clipped first, middle or last row again and rejects mis
     d.group_set(1, rows, n)
     // (the clip left where it is as the row moves: the row drawn again where it shows)
     let more : Array[Rect] = []
-    debug_assert(d.shift_try(a, 1, b, 1, 0, 2.0, w, more, [], []), "clipped")
+    debug_assert(d.shift_try(a, 1, b, 1, 0, 2.0, w, more, []), "clipped")
     let mut again = false
     for r in more {
       if r.x0 <= 16.0 && r.x1 >= 384.0 && r.y0 <= 98.0 && r.y1 >= 238.0 { again = true }
@@ -116,7 +116,7 @@ test "shift walk draws a clipped first, middle or last row again and rejects mis
   }
   for id in [1, 9999] {
     d.group_set(1, ga_head(id, 2), 1)
-    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], [], []), "cycle or missing")
+    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], []), "cycle or missing")
   }
 }
 
@@ -129,14 +129,14 @@ test "list scratch survives failed matches, insertion, deletion and oversized fr
     let b = ga_head(2, 2 * (n + 1))
     d.group_set(1, ga_rows(n, 10), n)
     d.group_set(2, ga_rows(n + 1, 4000), n + 1)
-    debug_assert(!d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, w, [], [], [], 0, true), "no pair")
-    debug_assert(list_scratch.by_id.length() == 0 && list_scratch.rows_old.is_empty(), "clean on rejection")
+    debug_assert(!d.list_diff_try(a, 1, b, 1, 0, 2.0, w, [], [], 0, true), "no pair")
+    debug_assert(list_scratch.rows_old.is_empty(), "clean on rejection")
     d.group_set(2, ga_rows(n + 1, 10), n + 1)
     b[1] = -2.0f
     let before = list_scratch.rows_new
-    debug_assert(d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, w, [], [], [], 0, true), "insert")
+    debug_assert(d.list_diff_try(a, 1, b, 1, 0, 2.0, w, [], [], 0, true), "insert")
     debug_assert(physical_equal(before, list_scratch.rows_new) == (n <= 1024), "oversize buffer released")
-    debug_assert(d.list_diff_try(b, 1, 1, a, 1, 1, 0, 2.0, w, [], [], [], 0, true), "delete")
-    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty() && list_scratch.glass.is_empty(), "clean on success")
+    debug_assert(d.list_diff_try(b, 1, a, 1, 0, 2.0, w, [], [], 0, true), "delete")
+    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty(), "clean on success")
   }
 }

@@ -313,7 +313,7 @@ test "moved scroll shift: no shift found falls back where Damage::next would ask
   // more than the window's share: drawn whole, no shift
   let (fast, shifted) = msx_run("huge", fn(d) { msx_set_rows(d, 1) }, fn(i) { msx_list_frame(0.0, -350.0 * i.to_double()) }, [1], 1)
   debug_assert(fast == 1 && shifted == 0, "huge: on the fast path, none shifted")
-  // its rows set again since: compared whole (Damage::next's head_same)
+  // its rows set again since: compared whole (Damage::group_same)
   let (fast, _) = msx_run("stale", fn(d) { msx_set_rows(d, 1) }, fn(i) { msx_list_frame(0.0, -15.5 * i.to_double()) }, [1], 3, between=fn(d, _i) {
     msx_set_rows(d, 1)
   })

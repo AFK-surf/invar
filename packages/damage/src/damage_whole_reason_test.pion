@@ -85,10 +85,9 @@ test "whole reason on a moved header when the shift exposes more than half the w
 
 test "whole reason on a moved header when a distant layer rebinds a large glass bar" {
   let d = Damage::new()
-  cr_headed_groups(d, false)
-  d.group_set(13, cr_glass_group(40.0, 76.0, 300.0, 220.0), 1)
-  check_whole_reason(d, gd_next(d, cr_headed()), 1)
+  cr_far_set(d, false)
+  check_whole_reason(d, gd_next(d, cr_headed(h=220.0)), 1)
   cr_far_set(d, true)
-  let parts = gd_moved(d, cr_headed(), [2, 3])
+  let parts = gd_moved(d, cr_headed(h=220.0), [2, 3])
   check_whole_reason(d, parts.unwrap_or([]), 6)
 }

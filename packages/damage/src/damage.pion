@@ -1,5 +1,4 @@
 // Dirty-rect tracking and frame diffing for incremental rendering.
-// Ported from packages/damage/src/damage.pion.
 
 import "halt"
 
@@ -21,9 +20,6 @@ let reach_pad : Double = 2.0
 
 /// A part of the window larger than this share of it is drawn whole.
 let whole_share : Double = 0.5
-
-/// The most edits match_between looks for: more apart than this, the run is drawn again whole.
-let most_edits : Int = 512
 
 /// The most parts a frame is drawn again in: more are merged, the pair that grows least first.
 let most_parts : Int = 8
@@ -47,6 +43,20 @@ fn Rect::none() -> Rect {
 let dmg_was : Rect = Rect::none()
 let dmg_now : Rect = Rect::none()
 let dmg_win : Rect = Rect::none()
+
+/// Units drawn again one after another, near each other, as the one part they make: `box` as far as they reach, `area` of
+/// it (none: 0), `at` the first of them in the order they are drawn.
+struct PartRun {
+  box : Rect
+  mut area : Double
+  mut at : Int
+}
+
+// kept across runs: non-reentrant, emptied as Damage::changed starts: what it has drawn again and not yet put among the
+// parts, where the units were and where they are (Damage::run_add)
+let run_was : PartRun = PartRun::{ box: Rect::none(), area: 0.0, at: 0 }
+let run_now : PartRun = PartRun::{ box: Rect::none(), area: 0.0, at: 0 }
+
 /// No parts known (Damage::next and Damage::moved given none): read alone, never written.
 let empty_known : Array[(Double, Double, Double, Double)] = []
 
@@ -113,8 +123,9 @@ fn Rect::holds(self : Rect, o : Rect) -> Bool {
 let f0 : Float = Float::from_double(0.0)
 let f1 : Float = Float::from_double(1.0)
 let f4_5 : Float = Float::from_double(4.5)
+let f8 : Float = Float::from_double(8.0)
+let f10 : Float = Float::from_double(10.0)
 let f11 : Float = Float::from_double(11.0)
-let f12 : Float = Float::from_double(12.0)
 let f13 : Float = Float::from_double(13.0)
 let f17 : Float = Float::from_double(17.0)
 let f_half : Float = Float::from_double(0.5)
@@ -138,51 +149,9 @@ fn make_bools(n : Int, v : Bool) -> Array[Bool] {
   Array::make(n, v)
 }
 
-fn make_i64s(n : Int, v : Int64) -> Array[Int64] {
-  Array::make(n, v)
-}
-
 fn blit_floats(src : FixedArray[Float], src_offset : Int, dst : FixedArray[Float], dst_offset : Int, len : Int) -> Unit {
   if len > 0 {
     src.blit_to(dst, len=len, src_offset=src_offset, dst_offset=dst_offset)
-  }
-}
-
-fn copy_ints(a : Array[Int]) -> Array[Int] {
-  a.copy()
-}
-
-/// Shell sort gaps, ascending: Ciura's, then each about 2.25 times the last.
-let ciura_gaps : FixedArray[Int] = [
-  1, 4, 10, 23, 57, 132, 301, 701, 1750, 3937, 8858, 19930, 44842, 100894, 227011, 510774, 1149241, 2585792, 5818032,
-  13090572, 29453787, 66271020, 149109795, 335497038, 754868335, 1698453753,
-]
-
-let ciura_most : Int = 26
-
-/// Sorts `a` ascending in place: Shell sort on Ciura's gaps (no recursion, no allocation; about n^1.3 compares where
-/// halving gaps go to n^2 on unlucky input). Any sort of Int64 keys gives the same array, so callers see no change.
-fn sort_i64s(a : Array[Int64]) -> Unit {
-  let n = a.length()
-  if n <= 1 {
-    return
-  }
-  let mut g = 0
-  while g + 1 < ciura_most && ciura_gaps[g + 1] < n {
-    g += 1
-  }
-  while g >= 0 {
-    let gap = ciura_gaps[g]
-    for i in gap..<n {
-      let key = a[i]
-      let mut j = i
-      while j >= gap && a[j - gap] > key {
-        a[j] = a[j - gap]
-        j -= gap
-      }
-      a[j] = key
-    }
-    g -= 1
   }
 }
 
@@ -216,11 +185,9 @@ pub struct Damage {
   mut groups : Map[Int, GroupInfo]
   /// What was known, as the kept frame was drawn, of each group set or let go since (None: nothing).
   mut stale : Map[Int, Option[GroupInfo]]
-  /// How many of `groups` hold glass, and how many layers; of `stale` (each `Some`), the same: none of either, no
-  /// header draws any (Damage::has_group_glass, Damage::has_group_layers).
-  mut groups_glass_n : Int
+  /// How many of `groups` hold layers; of `stale` (each `Some`), the same: none, no header draws any
+  /// (Damage::has_group_layers).
   mut groups_layers_n : Int
-  mut stale_glass_n : Int
   mut stale_layers_n : Int
   mut covers : FixedArray[Double]
   mut unit_at : Array[Int]
@@ -235,7 +202,6 @@ pub struct Damage {
   mut occ_w : Double
   mut occ_h : Double
   mut occ_units : Int
-  mut occ_pieces : Int
   mut occ_last : Int
   mut occ_hid : Int
   mut cover_unit : Int
@@ -248,12 +214,6 @@ pub struct Damage {
   mut occ_clip_r : Array[Float]
   occ_cover_tmp : FixedArray[Float]
   mut units : FixedArray[Float]
-  mut prev_hash : Array[Int64]
-  mut prev_at : Array[Int]
-  mut cur_hash : Array[Int64]
-  mut cur_at : Array[Int]
-  mut stamp : Int
-  mut prev_stamp : Int
   mut given_n : Int
   mut prev_grouped : Bool
   mut heads_at : Array[(Int, Int)]
@@ -261,48 +221,26 @@ pub struct Damage {
   mut kept_streams : Bool
   mut kept_glass : Array[GlassBox]
   mut kept_layers : Array[(Rect, Int, Int)]
-  mut kept_seg : Int
-  mut seg_now : Int
   mut step_far : Double
   mut step_ink : Double
   mut step_known : Bool
   /// Offscreen layer / custom-shader texture IDs (`>= layer_tex_base`) whose GPU contents changed
   /// since the previous presented frame (`Damage::mark_tex_dirty`). Consumed and cleared by `next`.
-  mut dirty_tids : Array[Double]
+  mut dirty_tids : Map[Int, Bool]
   scratch_ha : Array[Int64]
   scratch_hb : Array[Int64]
-  scratch_sa : Array[Int64]
-  scratch_sb : Array[Int64]
-  scratch_in_a : Array[Int]
-  scratch_in_b : Array[Int]
-  scratch_ra : Array[Int64]
-  scratch_rb : Array[Int64]
   mut scratch_exp_a : FixedArray[Float]
   mut scratch_exp_b : FixedArray[Float]
   scratch_exp_orig_a : Array[Int]
   scratch_exp_orig_b : Array[Int]
   scratch_hv : FixedArray[Float]
-  /// The units of the frame Damage::changed compared last (each with the kept frame's of its place, seg == seg_old)
+  /// The units of the frame Damage::changed compared last (each with the kept frame's of its place, as many in both)
   /// whose numbers, or bits, differ from the kept frame's. Where `diff_whole` it holds every one of them and the rest
-  /// are the same to the bit: Damage::keep copies those alone. Where `diff_shapes` it holds every such shape (before
-  /// `seg_now`), the pieces after them not compared: Damage::keep copies those shapes and all the pieces.
+  /// are the same to the bit: Damage::keep copies those alone.
   scratch_diff : Array[Int]
   /// The lists of the frame Damage::changed compares whose rows are compared once all else is (unit, its diff).
   scratch_lists : Array[(Int, Int)]
   mut diff_whole : Bool
-  mut diff_shapes : Bool
-  /// Whether the pieces after the shapes of the frame Damage::changed compares are those of the kept frame
-  /// (same_tail_into), worked out only once a header asks it (Damage::head_same): -1 not yet, 0 no, 1 yes.
-  mut tail_known : Int
-  /// How many numbers of pieces the headers' bands of that frame were compared by, as a share of the pieces whole.
-  mut band_work : Int64
-  /// What the bands of the header of that frame asked last answered (1 one changed, 0 none, -1 none asked yet), by what
-  /// it says (its 12, 13, 14 and 15, as bits).
-  mut asked_changed : Int
-  mut asked_id : Int
-  mut asked_first : Int
-  mut asked_span : Int
-  mut asked_seg_by : Int
   /// The shift said with the parts of the frame compared last (Damage::shift).
   mut shift_now : Option[ScrollShift]
   /// Count of frames that succeeded on the `Damage::moved` fast path.
@@ -313,12 +251,13 @@ pub struct Damage {
   /// (Damage::note_rebind).
   mut rebind : Bool
   /// What Damage::moved, Damage::changed and Damage::units_of_with_skip work with, cleared as each starts, never handed
-  /// out: the headers moved (raw instance, unit, diff), the units seen of them, the parts and their orders, the layers
-  /// and glass of what changed as it was, where each `step_skip` is among the units, and whether the parts grew whole.
+  /// out: the headers moved (raw instance, unit, diff), the units asked of, the parts and their orders,
+  /// the layers and glass of what changed as it was, where each `step_skip` is among the units, and whether the parts grew
+  /// whole.
   scratch_moved_k : Array[Int]
   scratch_moved_u : Array[Int]
   scratch_moved_diff : Array[Int]
-  scratch_moved_seen : Array[Int]
+  scratch_moved_seen : Map[Int, Bool]
   scratch_parts : Array[Rect]
   scratch_orders : Array[Int]
   scratch_layers_were : Array[Rect]
@@ -326,6 +265,8 @@ pub struct Damage {
   scratch_old_changed : Array[GlassBox]
   scratch_skip_mapped : Array[Int]
   mut scratch_whole : Bool
+  /// What the parts cover, as last worked out of the frame compared (Damage::run_end).
+  mut scratch_area : Double
   /// A translated sheet can leave every pixel unchanged. Its new position
   /// still starts the next frame's step and instance comparison.
   mut paper_moved : Bool
@@ -355,9 +296,7 @@ pub fn Damage::new() -> Damage {
     telling: false,
     groups: Map::new(),
     stale: Map::new(),
-    groups_glass_n: 0,
     groups_layers_n: 0,
-    stale_glass_n: 0,
     stale_layers_n: 0,
     covers: make_doubles(cover_most * 4, 0.0),
     unit_at: [],
@@ -370,7 +309,6 @@ pub fn Damage::new() -> Damage {
     occ_w: 0.0,
     occ_h: 0.0,
     occ_units: 0,
-    occ_pieces: 0,
     occ_last: -1,
     occ_hid: 0,
     cover_unit: -1,
@@ -383,12 +321,6 @@ pub fn Damage::new() -> Damage {
     occ_clip_r: [],
     occ_cover_tmp: make_floats(inst_size, f0),
     units: make_floats(0, f0),
-    prev_hash: [],
-    prev_at: [],
-    cur_hash: [],
-    cur_at: [],
-    stamp: 0,
-    prev_stamp: -1,
     given_n: -1,
     prev_grouped: false,
     heads_at: [],
@@ -396,20 +328,12 @@ pub fn Damage::new() -> Damage {
     kept_streams: false,
     kept_glass: [],
     kept_layers: [],
-    kept_seg: -1,
-    seg_now: -1,
     step_far: 0.0,
     step_ink: 0.0,
     step_known: false,
-    dirty_tids: [],
+    dirty_tids: Map::new(),
     scratch_ha: [],
     scratch_hb: [],
-    scratch_sa: [],
-    scratch_sb: [],
-    scratch_in_a: [],
-    scratch_in_b: [],
-    scratch_ra: [],
-    scratch_rb: [],
     scratch_exp_a: make_floats(0, f0),
     scratch_exp_b: make_floats(0, f0),
     scratch_exp_orig_a: [],
@@ -418,14 +342,6 @@ pub fn Damage::new() -> Damage {
     scratch_diff: [],
     scratch_lists: [],
     diff_whole: false,
-    diff_shapes: false,
-    tail_known: -1,
-    band_work: 0L,
-    asked_changed: -1,
-    asked_id: 0,
-    asked_first: 0,
-    asked_span: 0,
-    asked_seg_by: 0,
     shift_now: None,
     moved_hits: 0,
     occlude_moved_hits: 0,
@@ -433,7 +349,7 @@ pub fn Damage::new() -> Damage {
     scratch_moved_k: [],
     scratch_moved_u: [],
     scratch_moved_diff: [],
-    scratch_moved_seen: [],
+    scratch_moved_seen: Map::new(),
     scratch_parts: [],
     scratch_orders: [],
     scratch_layers_were: [],
@@ -441,6 +357,7 @@ pub fn Damage::new() -> Damage {
     scratch_old_changed: [],
     scratch_skip_mapped: [],
     scratch_whole: false,
+    scratch_area: 0.0,
     paper_moved: false,
     scratch_shift_more: [],
     scratch_shift_more_at: [],
@@ -469,28 +386,11 @@ pub fn Damage::forget(self : Damage) -> Unit {
 /// frame so only instances referencing `tid` (and any overlapping glass/blur layers) are repainted,
 /// instead of invalidating the entire window.
 pub fn Damage::mark_tex_dirty(self : Damage, tid : Int) -> Unit {
-  let td = tid.to_double()
-  if td < layer_tex_base {
-    return
-  }
-  for existing in self.dirty_tids {
-    if existing == td {
-      return
-    }
-  }
-  self.dirty_tids.push(td)
+  if tid.to_double() >= layer_tex_base { self.dirty_tids.set(tid, true) }
 }
 
-fn is_dirty_tex(dirty_tids : Array[Double], t : Double) -> Bool {
-  if dirty_tids.is_empty() || t < layer_tex_base {
-    return false
-  }
-  for d in dirty_tids {
-    if d == t {
-      return true
-    }
-  }
-  false
+fn is_dirty_tex(dirty_tids : Map[Int, Bool], t : Double) -> Bool {
+  t >= layer_tex_base && dirty_tids.contains(t.to_int())
 }
 
 /// The parts of the frame `inst` (`count` instances, a window `w` x `h` points at `scale`,
@@ -528,7 +428,6 @@ pub fn Damage::next(
     (inst, count, step_skip)
   }
   self.given_n = given
-  self.stamp += 1
   let same_frame = self.has &&
   w == self.w &&
   h == self.h &&
@@ -544,12 +443,10 @@ pub fn Damage::next(
   } else {
     0
   }
-  self.seg_now = -1
   self.step_far = 0.0
   self.step_ink = 0.0
   self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty()
   self.diff_whole = false
-  self.diff_shapes = false
   self.paper_moved = false
   let out = if same_frame {
     self.changed(
@@ -586,6 +483,11 @@ pub fn Damage::next(
 /// `frozen`: the caller never writes `inst` nor `moves` again while the group is kept, nor after it is set again or let go
 /// until the next `Damage::next` is done; a group holding no headers so set keeps them (not copied) to compare with the
 /// group a row draws instead of it, instance by instance (Damage::leaf_row_diff_try).
+/// That a stream's or a layer's picture changed (slot 20 from `stream_tex_base` on) is told of the frame's own units
+/// alone: what is drawn from one is kept in no group.
+/// Nor is glass of a capture (slot 20 below 0), which is taken by its place in the frame: the painter keeps no row that
+/// holds one (ui's ride_node_at) and draws a list that does out in the frame (ride_scan_range's `groupable`). One given
+/// here ends the program (group_info).
 pub fn Damage::group_set(
   self : Damage,
   id : Int,
@@ -597,9 +499,6 @@ pub fn Damage::group_set(
   self.set_aside(id)
   self.groups_uncount(id)
   let next = group_info(inst, n, moves?=moves, frozen~)
-  if !next.glass.is_empty() {
-    self.groups_glass_n += 1
-  }
   if !next.layers.is_empty() {
     self.groups_layers_n += 1
   }
@@ -615,25 +514,16 @@ pub fn Damage::group_drop(self : Damage, id : Int) -> Unit {
   self.occ_ok = false
 }
 
-/// What group `id`, as kept now, counts for in `groups_glass_n` and `groups_layers_n` taken from them (as it is set again
-/// or let go).
+/// What group `id`, as kept now, counts for in `groups_layers_n` taken from it (as it is set again or let go).
 fn Damage::groups_uncount(self : Damage, id : Int) -> Unit {
   match self.groups.get(id) {
     Some(old_g) => {
-      if !old_g.glass.is_empty() {
-        self.groups_glass_n -= 1
-      }
       if !old_g.layers.is_empty() {
         self.groups_layers_n -= 1
       }
     }
     None => ()
   }
-}
-
-/// Whether any group known holds glass (`old`: or held it as the kept frame was drawn): none, no header draws any.
-fn Damage::has_group_glass(self : Damage, old : Bool) -> Bool {
-  self.groups_glass_n > 0 || (old && self.stale_glass_n > 0)
 }
 
 /// Whether any group known holds a layer (`old`: or held one as the kept frame was drawn): none, no header draws any.
@@ -722,7 +612,9 @@ fn Damage::units_of_with_skip(
   (u, n, mapped)
 }
 
-/// Fast path when only headers at `moved` changed.
+/// As Damage::next, of a frame in which only the instances at `moved` may differ from the frame before: headers, boxes and
+/// shadows (kinds 0 and 2 drawn from no picture), as many instances in both. None: not said so (another kind among them, a
+/// list whose rows changed, another window), nothing of the kept frame touched, for Damage::next to compare all of it.
 pub fn Damage::moved(
   self : Damage,
   inst : FixedArray[Float],
@@ -780,7 +672,7 @@ pub fn Damage::moved(
     if seen_u.contains(u) {
       continue
     }
-    seen_u.push(u)
+    seen_u.set(u, true)
     let kind = kind_at(inst, k)
     if kind == 13 {
       guard kind_at(prev, u) == 13 else { return None }
@@ -790,7 +682,7 @@ pub fn Damage::moved(
       let diff = same_pair_diff(prev, u, inst, k)
       let only = diff >= 0 && offset_only(prev, u, inst, k)
       // (a header only moved, where the host can shift what it keeps: the first such, nothing it draws set or let go
-      // since (Damage::changed asks Damage::head_same first); another, or one whose groups were set: compared whole)
+      // since (Damage::group_same); another, or one whose groups were set: compared whole)
       let shifts = can_shift && only
       if shifts && (shift_slot >= 0 || !self.group_same(prev, u)) {
         return None
@@ -831,17 +723,14 @@ pub fn Damage::moved(
   // (a group of another header set or let go since: compared whole)
   if self.stale.length() > 0 {
     for p in self.heads_at {
-      if !self.group_same(self.prev, p.1) && !moved.contains(p.0) {
+      if !seen_u.contains(p.1) && !self.group_same(self.prev, p.1) {
         return None
       }
     }
   }
   if !self.kept_read {
-    if self.kept_seg < 0 {
-      self.kept_seg = pieces_from(prev, self.n)
-    }
     self.kept_streams = false
-    for k in 0..<self.kept_seg {
+    for k in 0..<self.n {
       let t = prev[k * inst_size + 20].to_double()
       if t >= stream_tex_base && t < view_tex_base {
         self.kept_streams = true
@@ -849,10 +738,10 @@ pub fn Damage::moved(
       }
     }
     self.kept_glass = []
-    for k in 0..<self.kept_seg {
+    for k in 0..<self.n {
       glass_put(self.kept_glass, prev, k)
     }
-    self.kept_layers = blur_layers(prev, self.kept_seg)
+    self.kept_layers = blur_layers(prev, self.n)
     self.kept_read = true
   }
   if self.kept_streams || !self.dirty_tids.is_empty() {
@@ -869,28 +758,24 @@ pub fn Damage::moved(
   more.clear()
   let more_at = self.scratch_shift_more_at
   more_at.clear()
-  let old_changed = self.scratch_old_changed
-  old_changed.clear()
   let mut shift_val : Option[ScrollShift] = None
   if shift_slot >= 0 {
     let u_shift = changed_u[shift_slot]
     let k_shift = changed_k[shift_slot]
     // (what is under it the same in both frames, as the shift asks of it in this one: else compared whole)
-    guard u_shift < self.kept_seg else { return None }
     for i in 0..<changed_u.length() {
       if i != shift_slot && changed_u[i] < u_shift {
         return None
       }
     }
-    shift_val = self.shift_try_moved(prev, self.kept_seg, inst, k_shift, u_shift, changed_u, changed_k, scale, window, more, more_at, old_changed)
+    shift_val = self.shift_try_moved(prev, self.n, inst, k_shift, u_shift, scale, window, more, more_at)
     if shift_val is None &&
     (self.is_list_head_pair(prev, u_shift, inst, k_shift) || self.is_leaf_list_pair(prev, u_shift, inst, k_shift, window)) {
       return None
     }
   }
   let shifted = shift_val is Some(_)
-  let was_bound = if rebinds { Some(self.binds_of(prev, self.kept_seg, true)) } else { None }
-  self.stamp += 1
+  let was_bound = if rebinds { Some(self.binds_of(prev, self.n, true)) } else { None }
   self.why = 0
   if !self.seen.is_empty() {
     self.seen.clear()
@@ -922,22 +807,7 @@ pub fn Damage::moved(
   spans_were.clear()
   // (each changed, in the order Damage::changed takes them: the header only moved last, none of it where it is shifted)
   let n_changed = changed_k.length()
-  if self.has_group_glass(true) {
-    for t in 0..<n_changed {
-      let i = moved_slot_at(t, n_changed, shift_slot)
-      if shifted && i == shift_slot {
-        continue
-      }
-      let u = changed_u[i]
-      if kind_at(prev, u) == 13 {
-        self.group_glass(prev, u, old_changed, true)
-      }
-    }
-  }
   let layers_old = self.has_group_layers(true)
-  if !old_changed.is_empty() {
-    self.old_captures(prev, self.kept_seg, old_changed, layers_were, spans_were)
-  }
   for t in 0..<n_changed {
     let i = moved_slot_at(t, n_changed, shift_slot)
     let k = changed_k[i]
@@ -952,9 +822,6 @@ pub fn Damage::moved(
         self.header_layers(prev, u, layers_were, spans_were, true)
       }
       blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
-      if u < self.prev_at.length() {
-        self.prev_at[u] = -1
-      }
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
       add_parts_batch(parts, more, orders, more_at, limit=most_area)
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
@@ -963,14 +830,22 @@ pub fn Damage::moved(
     }
     was.clear()
     now.clear()
+    // (one a lens past the window's edge holds, shown there though it is out of the window)
+    let mut lens = -1
+    for l, layer in self.kept_layers {
+      if u > layer.1 && u <= layer.2 && kind_at(prev, layer.1) == 8 && !window.holds(layer.0) { lens = l }
+    }
+    let mut shows = lens >= 0 && self.shown_by_lens(prev, u, self.kept_layers[lens].0, true)
     self.reach_of(prev, u, was, old=true)
     was.cut_to(window)
     if layers_old && kind_at(prev, u) == 13 {
       self.header_layers(prev, u, layers_were, spans_were, true)
     }
     blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
-    if u < self.prev_at.length() {
-      self.prev_at[u] = -1
+    shows = shows || (lens >= 0 && self.shown_by_lens(prev, u, self.kept_layers[lens].0, false))
+    if shows {
+      let (of, first, _) = self.kept_layers[lens]
+      let _ = add_part(parts, of.within(window), orders=orders, order=first, limit=most_area)
     }
     self.reach_of(prev, u, now)
     now.cut_to(window)
@@ -985,7 +860,7 @@ pub fn Damage::moved(
   match was_bound {
     Some(wb) => {
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
-      if self.rebound(wb, self.binds_of(prev, self.kept_seg, false), parts, orders, window, -1) {
+      if self.rebound(wb, self.binds_of(prev, self.n, false), parts, orders, window, -1) {
         if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 6 }
         self.step_known = false
       }
@@ -1002,7 +877,6 @@ pub fn Damage::moved(
   // those of the groups, where their headers are now and, the layers, were; none of any: nothing captured)
   if self.kept_glass.is_empty() &&
   self.kept_layers.is_empty() &&
-  !self.has_group_glass(false) &&
   !self.has_group_layers(false) &&
   layers_were.is_empty() {
     if parts_area(parts) > most_area {
@@ -1015,15 +889,8 @@ pub fn Damage::moved(
     }
     return Some(self.moved_out(parts))
   }
-  let glass : Array[GlassBox] = []
-  for g in self.kept_glass {
-    glass.push(g.copy())
-  }
-  for p in self.heads_at {
-    self.group_glass(prev, p.1, glass, false)
-  }
   let spans : Array[(Int, Int)] = []
-  let groups = glass_rects(glass, spans=spans)
+  let groups = glass_rects(self.kept_glass, spans=spans)
   for layer in self.kept_layers {
     let (br, first, last) = layer
     groups.push(br)
@@ -1326,17 +1193,6 @@ fn Damage::keep(
     let was = self.prev
     self.prev = self.units
     self.units = was
-  } else if self.diff_shapes && count == self.n && self.seg_now >= 0 && self.seg_now <= count && self.prev.length() >= len {
-    // (every shape whose numbers differ from the kept frame's is known, the pieces after them not compared: those
-    // shapes copied, and the pieces whole)
-    let prev = self.prev
-    let seg = self.seg_now
-    for k in self.scratch_diff {
-      if k < seg {
-        blit_floats(inst, k * inst_size, prev, k * inst_size, inst_size)
-      }
-    }
-    blit_floats(inst, seg * inst_size, prev, seg * inst_size, (count - seg) * inst_size)
   } else {
     if self.prev.length() < len {
       self.prev = make_floats(len * 2, f0)
@@ -1344,16 +1200,7 @@ fn Damage::keep(
     blit_floats(inst, 0, self.prev, 0, len)
   }
   self.diff_whole = false
-  self.diff_shapes = false
-  let was_hash = self.prev_hash
-  let was_at = self.prev_at
-  self.prev_hash = self.cur_hash
-  self.prev_at = self.cur_at
-  self.cur_hash = was_hash
-  self.cur_at = was_at
-  self.prev_stamp = self.stamp
   self.kept_read = false
-  self.kept_seg = self.seg_now
   self.n = count
   self.prev_grouped = grouped
   self.w = w
@@ -1392,7 +1239,7 @@ pub fn Damage::step(self : Damage) -> Option[(Double, Double)] {
 /// Instance `ka` of `a` against `kb` of `b`, which differ (Damage::changed's, Damage::moved's pairs): how far it moved
 /// and how much its colours changed, added to the frame's (Damage::step), or the step not known where it is another
 /// thing drawn. `first_diff` is the 8-slot chunk offset (`0, 8, 16, ..., 56`) from `same_pair_diff` where the first
-/// numeric difference occurred (`-1` when all 64 numbers matched, e.g., a band whose pieces changed).
+/// numeric difference occurred (`-1` when all 64 numbers matched, e.g., a header whose group was set).
 fn Damage::pair_step_from(
   self : Damage,
   a : FixedArray[Float],
@@ -1411,7 +1258,7 @@ fn Damage::pair_step_from(
     halt::saying("damage: an instance past its frame", loc="damage.pion:pair_step_from")
   }
   let kind = b[ob + 5].to_int()
-  if (first_diff == 0 && a[oa + 5] != b[ob + 5]) || kind == 12 || kind == 13 {
+  if (first_diff == 0 && a[oa + 5] != b[ob + 5]) || kind == 13 {
     self.step_known = false
     return
   }
@@ -1812,16 +1659,15 @@ fn same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : I
 
 /// As same_pair_diff, but `-3` where all 64 numbers match while some are not the same to the bit (`0.0` and `-0.0`):
 /// alike to every comparison, though a copy of one is not the other (Damage::keep).
-/// Kept as a compact 4-slot loop (`64 = 16 * 4`, zero tail branch): fully unrolling all 64 indexed checks emits >2 KB
-/// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
-/// Wasm32) and also hurts native I-cache footprint.
+/// Two instances within their frames are compared sixteen numbers at a time by their bits (pair_diff_bytes); four at a
+/// time, each read checked, only where the second's place is past what an Int holds.
 fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   // Multiplication intentionally wraps to the historical slot offset. Comparing
   // whole-instance capacity before forming byte addresses also handles empty frames.
   if oa >= 0 && ob >= 0 && oa / inst_size < a.length() / inst_size && ob / inst_size < b.length() / inst_size {
-    if a[oa] != b[ob] {
+    if a[oa].reinterpret_as_int() != b[ob].reinterpret_as_int() && a[oa] != b[ob] {
       return 0
     }
     let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L) }
@@ -1848,333 +1694,108 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
   -1
 }
 
-// Both complete instances were checked by the caller. Compare sixteen quads,
-// then resolve signed zeros and NaNs numerically from the first suspect quad.
+// Both complete instances were checked by the caller. Sixteen numbers at a time by their bits: the same bits are drawn
+// the same, whatever they stand for. Where some are not, those one by one, as the two zeroes are one number.
 unsafe fn pair_diff_bytes(pa : Ptr, pb : Ptr, start : Int64) -> Int {
   let end = start + 256L
-  let mut ia = start
-  while ia < end {
-    let lo = ptr_read_i64(pa, ia)
-    let hi = ptr_read_i64(pa, ia + 8L)
-    let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
-    ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
-    let bits = (lo ^ ptr_read_i64(pb, ia)) | (hi ^ ptr_read_i64(pb, ia + 8L))
-    let nan_signs = nan & 0x8000000080000000L
-    if (bits | nan_signs) != 0L {
-      // All four lanes belong to the same reported chunk. Only a sign-only change
-      // can still compare equal as numbers and require inspection of later slots.
-      if ((bits & 0x7fffffff7fffffffL) | nan_signs) != 0L {
-        return ((ia - start).to_int() >> 2) & -8
-      }
-      while ia < end {
-        if Float::from_bits(ptr_read_i32(pa, ia)) != Float::from_bits(ptr_read_i32(pb, ia)) {
-          return ((ia - start).to_int() >> 2) & -8
+  let mut zeroes = false
+  let mut at = start
+  while at < end {
+    let bits = (ptr_read_i64(pa, at) ^ ptr_read_i64(pb, at)) |
+    (ptr_read_i64(pa, at + 8L) ^ ptr_read_i64(pb, at + 8L)) |
+    (ptr_read_i64(pa, at + 16L) ^ ptr_read_i64(pb, at + 16L)) |
+    (ptr_read_i64(pa, at + 24L) ^ ptr_read_i64(pb, at + 24L)) |
+    (ptr_read_i64(pa, at + 32L) ^ ptr_read_i64(pb, at + 32L)) |
+    (ptr_read_i64(pa, at + 40L) ^ ptr_read_i64(pb, at + 40L)) |
+    (ptr_read_i64(pa, at + 48L) ^ ptr_read_i64(pb, at + 48L)) |
+    (ptr_read_i64(pa, at + 56L) ^ ptr_read_i64(pb, at + 56L))
+    if bits != 0L {
+      let mut q = at
+      while q < at + 64L {
+        if ptr_read_i64(pa, q) != ptr_read_i64(pb, q) {
+          if number_differs(pa, pb, q) || number_differs(pa, pb, q + 4L) {
+            return ((q - start).to_int() >> 2) & -8
+          }
+          zeroes = true
         }
-        ia += 4L
+        q += 8L
       }
-      return -3
     }
-    ia += 16L
+    at += 64L
   }
-  -1
+  if zeroes { -3 } else { -1 }
+}
+
+// Whether the numbers at `off` differ: not where their bits are the same.
+unsafe fn number_differs(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let x = ptr_read_i32(pa, off)
+  let y = ptr_read_i32(pb, off)
+  x != y && Float::from_bits(x) != Float::from_bits(y)
+}
+
+/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`: not where their bits are the same, as
+/// pair_diff reads them, else as numbers.
+fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int) -> Bool {
+  if ia >= 0 && ib >= 0 && ia <= a.length() - 4 && ib <= b.length() - 4 {
+    let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), ia.to_int64() * 4L) }
+    let pb = unsafe { ptr_offset(fixed_array_data_ptr(b), ib.to_int64() * 4L) }
+    let bits = unsafe { (ptr_read_i64(pa, 0L) ^ ptr_read_i64(pb, 0L)) | (ptr_read_i64(pa, 8L) ^ ptr_read_i64(pb, 8L)) }
+    if bits == 0L {
+      return false
+    }
+  }
+  a[ia] != b[ib] || a[ia + 1] != b[ib + 1] || a[ia + 2] != b[ib + 2] || a[ia + 3] != b[ib + 3]
 }
 
 fn same_pair(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
   same_pair_diff(a, ka, b, kb) < 0
 }
 
-fn seg_slot_at(i : Int) -> Int {
-  if i == 0 { 0 }
-  else if i == 1 { 2 }
-  else if i == 2 { 3 }
-  else if i == 3 { 4 }
-  else if i == 4 { 6 }
-  else { 7 }
+/// `v` taken into hash `h`: of one `h`, no two `v` alike.
+fn hash_with(h : Int64, v : Int64) -> Int64 {
+  let x = (h ^ v) * hash_by
+  x ^ ((x >> 32) & 0xFFFFFFFFL)
 }
 
-/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`, as numbers: the same bits and none NaN
-/// (their sum is not) is the same, as pair_diff reads them; else compared as numbers. Branch-free in the common case:
-/// on Wasm32 (V8) it compares a band's pieces about twice as fast as a chain of 24 comparisons.
-fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int) -> Bool {
-  let a0 = a[ia]
-  let a1 = a[ia + 1]
-  let a2 = a[ia + 2]
-  let a3 = a[ia + 3]
-  let b0 = b[ib]
-  let b1 = b[ib + 1]
-  let b2 = b[ib + 2]
-  let b3 = b[ib + 3]
-  let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-  (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-  (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-  (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
-  let sum = a0 + a1 + (a2 + a3)
-  (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3)
-}
+let hash_by : Int64 = 0x2545F4914F6CDD1DL
 
-fn same_pieces(
-  a : FixedArray[Float],
-  seg_a : Int,
-  count_a : Int,
-  b : FixedArray[Float],
-  seg_b : Int,
-  count_b : Int,
-  first : Int,
-  n : Int,
-) -> Bool {
-  if n <= 0 {
-    return true
-  }
-  let first_grp = first / 6
-  let last_grp = (first + n - 1) / 6
-  if first < 0 ||
-  seg_a < 0 ||
-  seg_b < 0 ||
-  seg_a + last_grp >= count_a ||
-  seg_b + last_grp >= count_b ||
-  (seg_a + last_grp + 1) * inst_size > a.length() ||
-  (seg_b + last_grp + 1) * inst_size > b.length() {
-    return false
-  }
-  let mut base_a = (seg_a + first_grp) * inst_size
-  let mut base_b = (seg_b + first_grp) * inst_size
-  let mut rem = first - first_grp * 6
-  let mut left = n
-  while left > 0 {
-    if rem == 0 && left >= 6 {
-      // (the six pieces of an instance, four numbers each, at its 0, 8, 12, 16, 24 and 28)
-      if quad_differs(a, base_a, b, base_b) ||
-      quad_differs(a, base_a + 8, b, base_b + 8) ||
-      quad_differs(a, base_a + 12, b, base_b + 12) ||
-      quad_differs(a, base_a + 16, b, base_b + 16) ||
-      quad_differs(a, base_a + 24, b, base_b + 24) ||
-      quad_differs(a, base_a + 28, b, base_b + 28) {
-        return false
-      }
-      base_a = base_a + inst_size
-      base_b = base_b + inst_size
-      left = left - 6
-      continue
-    }
-    let slot_off = seg_slot_at(rem) * 4
-    let oa = base_a + slot_off
-    let ob = base_b + slot_off
-    if a[oa] != b[ob] ||
-    a[oa + 1] != b[ob + 1] ||
-    a[oa + 2] != b[ob + 2] ||
-    a[oa + 3] != b[ob + 3] {
-      return false
-    }
-    rem = rem + 1
-    if rem == 6 {
-      rem = 0
-      base_a = base_a + inst_size
-      base_b = base_b + inst_size
-    }
-    left = left - 1
-  }
-  true
-}
-
-let fnv_offset_val : Int64 = (0xCBF2.to_int64() << 48) | (0x9CE4.to_int64() << 32) | (0x8422.to_int64() << 16) | 0x2325.to_int64()
-let fnv_prime_val : Int64 = (0x0100.to_int64() << 32) | 0x01B3.to_int64()
-let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to_int64() << 32) | (0x7F4A.to_int64() << 16) | 0x7C15.to_int64())
-let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
-let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
-
-/// Four-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
-/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
-/// when `seg != seg_old` for `having_into()` pre-filtering, `common_sorted()`'s `most_edits` check, and
-/// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
-/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 64
-/// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
-fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
+/// What instance `k` of `a` is but for where it is and what cuts and fades it: a hash of its slots 2 to 15 (size, radius,
+/// kind, colours, place in the atlas) and 20 to 23 (picture, ink), two at a time. What units moved are found by
+/// (unit_move.pion); two alike by it are compared whole after.
+fn look_hash(a : FixedArray[Float], k : Int) -> Int64 {
   guard k >= 0 && k < a.length() / inst_size else {
-    halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
+    halt::saying("damage: an instance past its frame", loc="damage.pion:look_hash")
   }
-  let prime = fnv_prime_val
-  let mut h0 = fnv_offset_val
-  let mut h1 = fnv_seed1
-  let mut h2 = fnv_seed2
-  let mut h3 = fnv_seed3
-  let p = unsafe { fixed_array_data_ptr(a) }
-  let mut off = k.to_int64() * 256L
-  let end = off + 96L
-  while off < end {
-    h0 = (h0 ^ unsafe { ptr_read_i32(p, off) }.to_int64()) * prime
-    h1 = (h1 ^ unsafe { ptr_read_i32(p, off + 4L) }.to_int64()) * prime
-    h2 = (h2 ^ unsafe { ptr_read_i32(p, off + 8L) }.to_int64()) * prime
-    h3 = (h3 ^ unsafe { ptr_read_i32(p, off + 12L) }.to_int64()) * prime
-    off += 16L
+  let by = hash_by
+  unsafe {
+    let p = ptr_offset(fixed_array_data_ptr(a), k.to_int64() * 256L)
+    let mut h = ptr_read_i64(p, 8L) * by
+    h = (h + ptr_read_i64(p, 16L)) * by
+    h = (h + ptr_read_i64(p, 24L)) * by
+    h = (h + ptr_read_i64(p, 32L)) * by
+    h = (h + ptr_read_i64(p, 40L)) * by
+    h = (h + ptr_read_i64(p, 48L)) * by
+    h = (h + ptr_read_i64(p, 56L)) * by
+    h = (h + ptr_read_i64(p, 80L)) * by
+    h = (h + ptr_read_i64(p, 88L)) * by
+    h ^ ((h >> 32) & 0xFFFFFFFFL)
   }
-  let mut h = (h0 ^ h1) * prime
-  h = (h ^ h2) * prime
-  (h ^ h3) * prime
 }
 
-/// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, the kept frame's where `prev`, into `out` (emptied
-/// first): each worked out once a frame and kept for the next (`prev_hash`/`cur_hash` by `prev_at`/`cur_at` stamps).
-fn Damage::hashes_into(self : Damage, prev : Bool, inst : FixedArray[Float], from : Int, n : Int, out : Array[Int64]) -> Unit {
+/// What instance `k` of `a` is and where (look_hash, its place taken in): what units of unlike number are matched by
+/// (match_runs). One that differs in its cuts or its last slots alone pairs with what it was, and each pair is compared
+/// whole after (`Damage::unit_diff`).
+fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
+  let look = look_hash(a, k)
+  hash_with(look, unsafe { ptr_read_i64(fixed_array_data_ptr(a), k.to_int64() * 256L) })
+}
+
+/// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, put in `out` (emptied first).
+fn hashes_into(inst : FixedArray[Float], from : Int, n : Int, out : Array[Int64]) -> Unit {
   out.clear()
-  if n <= 0 {
-    return
+  for k in from..<(from + n) {
+    out.push(inst_hash(inst, k))
   }
-  let last = from + n - 1
-  if prev {
-    if last >= self.prev_at.length() {
-      self.prev_at = grown_at(self.prev_at, last)
-      self.prev_hash = grown_hash(self.prev_hash, last)
-    }
-  } else if last >= self.cur_at.length() {
-    self.cur_at = grown_at(self.cur_at, last)
-    self.cur_hash = grown_hash(self.cur_hash, last)
-  }
-  let stamp = if prev { self.prev_stamp } else { self.stamp }
-  let at = if prev { self.prev_at } else { self.cur_at }
-  let hs = if prev { self.prev_hash } else { self.cur_hash }
-  for k in from..=last {
-    if at[k] == stamp {
-      out.push(hs[k])
-    } else {
-      let h = inst_hash(inst, k)
-      hs[k] = h
-      at[k] = stamp
-      out.push(h)
-    }
-  }
-}
-
-fn grown_at(a : Array[Int], k : Int) -> Array[Int] {
-  let b = make_ints((k + 1) * 2, -1)
-  for i in 0..<a.length() {
-    b[i] = a[i]
-  }
-  b
-}
-
-fn grown_hash(a : Array[Int64], k : Int) -> Array[Int64] {
-  let b = make_i64s((k + 1) * 2, 0.to_int64())
-  for i in 0..<a.length() {
-    b[i] = a[i]
-  }
-  b
-}
-
-/// Number of matching elements (counting multiplicity) between two already-sorted hash arrays.
-fn common_sorted(sa : Array[Int64], sb : Array[Int64]) -> Int {
-  let la = sa.length()
-  let lb = sb.length()
-  let mut i = 0
-  let mut j = 0
-  let mut same = 0
-  while i < la && j < lb {
-    let a = sa[i]
-    let b = sb[j]
-    if a == b {
-      same += 1
-      i += 1
-      j += 1
-    } else if a < b {
-      i += 1
-    } else {
-      j += 1
-    }
-  }
-  same
-}
-
-fn having_into(h : Array[Int64], sorted : Array[Int64], out : Array[Int]) -> Unit {
-  out.clear()
-  let slen = sorted.length()
-  if slen == 0 {
-    return
-  }
-  let hlen = h.length()
-  for i in 0..<hlen {
-    let x = h[i]
-    let mut lo = 0
-    let mut hi = slen
-    while lo < hi {
-      let mid = (lo + hi) >> 1
-      if sorted[mid] < x {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    if lo < slen && sorted[lo] == x {
-      out.push(i)
-    }
-  }
-}
-
-/// Two runs of instances, by their hashes `ha` and `hb` (inst_hash), matched in order where they are equal, the fewest
-/// left over (Myers's O(ND) diff), assuming the caller already proved via `common_sorted(sa, sb)` that the unmatched
-/// edit lower bound is `<= most_edits`: each pair (place in `ha`, place in `hb`), one of them -1 where the other has
-/// no match. None past `most_edits`.
-fn match_between_checked(ha : Array[Int64], hb : Array[Int64]) -> Option[Array[(Int, Int)]] {
-  let n = ha.length()
-  let m = hb.length()
-  let most = if n + m < most_edits { n + m } else { most_edits }
-  let off = most + 1
-  let v = make_ints(2 * off + 1, 0)
-  let trace : Array[Array[Int]] = []
-  let mut found = -1
-  for d in 0..=most {
-    trace.push(copy_ints(v))
-    let mut k = -d
-    while k <= d {
-      let mut x = if k == -d || (k != d && v[off + k - 1] < v[off + k + 1]) {
-        v[off + k + 1]
-      } else {
-        v[off + k - 1] + 1
-      }
-      let mut y = x - k
-      while x < n && y < m && ha[x] == hb[y] {
-        x += 1
-        y += 1
-      }
-      v[off + k] = x
-      if x >= n && y >= m {
-        found = d
-        break
-      }
-      k += 2
-    }
-    if found >= 0 {
-      break
-    }
-  }
-  if found < 0 {
-    return None
-  }
-  let out : Array[(Int, Int)] = []
-  let mut x = n
-  let mut y = m
-  let mut d = found
-  while d >= 0 {
-    let tv = trace[d]
-    let k = x - y
-    let pk = if k == -d || (k != d && tv[off + k - 1] < tv[off + k + 1]) { k + 1 } else { k - 1 }
-    let px = if d == 0 { 0 } else { tv[off + pk] }
-    let py = if d == 0 { 0 } else { px - pk }
-    while x > px && y > py {
-      out.push((x - 1, y - 1))
-      x -= 1
-      y -= 1
-    }
-    if d > 0 {
-      if x == px {
-        out.push((-1, py))
-      } else {
-        out.push((px, -1))
-      }
-    }
-    x = px
-    y = py
-    d -= 1
-  }
-  Some(out)
 }
 
 fn kind_at(a : FixedArray[Float], k : Int) -> Int {
@@ -2227,39 +1848,48 @@ fn glass_margin(a : FixedArray[Float], k : Int) -> Double {
   reach_pad
 }
 
-/// `cut`: to its clip (not, for a group: its clip may stay where it is as the group moves).
-fn glass_box(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
+/// `cut`: to its clip (not, for a group: its clip may stay where it is as the group moves). Of glass turned, where it is
+/// drawn as well as where it stands unturned, which is what the hosts copy for it (grab_of); not `turned`: that alone.
+fn glass_box(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true, turned~ : Bool = true) -> Unit {
   let o = k * inst_size
   let kind = kind_at(a, k)
   let x = a[o].to_double()
   let y = a[o + 1].to_double()
   let w = a[o + 2].to_double()
   let h = a[o + 3].to_double()
-  if kind == 6 {
-    let e = glass_rim(a, o)
+  let e = if kind == 6 { glass_rim(a, o) } else if kind == 5 && has_tail(a, o) { tail_reach(a[o + 23].to_double()) } else { 0.0 }
+  if kind == 6 || !cut {
     into.add(x - e, y - e, x + w + e, y + h + e)
-  } else if kind == 5 && has_tail(a, o) {
-    let e = tail_reach(a[o + 23].to_double())
-    if !cut {
-      into.add(x - e, y - e, x + w + e, y + h + e)
-    } else {
-      into.add(
-        dmax(x - e, a[o + 16].to_double()),
-        dmax(y - e, a[o + 17].to_double()),
-        dmin(x + w + e, a[o + 18].to_double()),
-        dmin(y + h + e, a[o + 19].to_double()),
-      )
-    }
-  } else if !cut {
-    into.add(x, y, x + w, y + h)
   } else {
     into.add(
-      dmax(x, a[o + 16].to_double()),
-      dmax(y, a[o + 17].to_double()),
-      dmin(x + w, a[o + 18].to_double()),
-      dmin(y + h, a[o + 19].to_double()),
+      dmax(x - e, a[o + 16].to_double()),
+      dmax(y - e, a[o + 17].to_double()),
+      dmin(x + w + e, a[o + 18].to_double()),
+      dmin(y + h + e, a[o + 19].to_double()),
     )
   }
+  if turned && a[o + 32] != f0 {
+    let px = a[o + 33].to_double()
+    let py = a[o + 34].to_double()
+    let rr = turned_far(px, py, x - e, y - e, x + w + e, y + h + e)
+    if kind == 6 || !cut || a[o + 35] <= f_half {
+      into.add(px - rr, py - rr, px + rr, py + rr)
+    } else {
+      into.add(
+        dmax(px - rr, a[o + 16].to_double()),
+        dmax(py - rr, a[o + 17].to_double()),
+        dmin(px + rr, a[o + 18].to_double()),
+        dmin(py + rr, a[o + 19].to_double()),
+      )
+    }
+  }
+}
+
+/// How far from (`px`, `py`) the box is drawn, turned about it by whatever angle.
+fn turned_far(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Double {
+  let dx = dmax((x0 - px).abs(), (x1 - px).abs())
+  let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+  (dx * dx + dy * dy).sqrt()
 }
 
 fn reach_grow(a : FixedArray[Float], o : Int, kind : Int) -> Double {
@@ -2288,9 +1918,7 @@ fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Uni
 
 fn reach_kind(a : FixedArray[Float], k : Int, kind : Int, into : Rect, cut : Bool) -> Unit {
   let o = k * inst_size
-  if kind == 12 {
-    return
-  } else if is_glass(kind) {
+  if is_glass(kind) {
     let m = glass_margin(a, k)
     let g = Rect::none()
     glass_box(a, k, g, cut=cut)
@@ -2310,9 +1938,7 @@ fn reach_kind(a : FixedArray[Float], k : Int, kind : Int, into : Rect, cut : Boo
   if turned {
     let px = a[o + 33].to_double()
     let py = a[o + 34].to_double()
-    let dx = dmax((x0 - px).abs(), (x1 - px).abs())
-    let dy = dmax((y0 - py).abs(), (y1 - py).abs())
-    let rr = (dx * dx + dy * dy).sqrt()
+    let rr = turned_far(px, py, x0, y0, x1, y1)
     x0 = px - rr
     y0 = py - rr
     x1 = px + rr
@@ -2344,147 +1970,107 @@ fn reach_kind(a : FixedArray[Float], k : Int, kind : Int, into : Rect, cut : Boo
   into.add(x0, y0, x1, y1)
 }
 
+/// The box round (`x0`, `y0`) to (`x1`, `y1`) and all that instances `from` until `to` of `a` draw, each as far as it is
+/// cut and turned (reach, less what that is grown by for what cannot be told to a pixel): what an offscreen layer they
+/// are in is to hold. That box given back where none of them draws. What a header draws is not asked: the slots it
+/// reserves are passed over with it.
+pub fn drawn_box(a : FixedArray[Float], from : Int, to : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> (Double, Double, Double, Double) {
+  guard from >= 0 && frame_fits(to, a.length()) else {
+    halt::saying("damage: drawn_box out of bounds", loc="damage.pion:drawn_box")
+  }
+  let all = Rect::none()
+  all.add(x0, y0, x1, y1)
+  let one = Rect::none()
+  let mut k = from
+  while k < to {
+    let o = k * inst_size
+    let kind = kind_at(a, k)
+    if kind == 13 {
+      k += span_of(a, k)
+      continue
+    }
+    // (a box or a glyph, neither turned nor with a tail, that lies in what is held already: most of a page's)
+    if kind <= 1 && a[o + 32] == f0 && a[o + 23] >= f0 {
+      let x = a[o].to_double()
+      let y = a[o + 1].to_double()
+      if x >= all.x0 && y >= all.y0 && x + a[o + 2].to_double() <= all.x1 && y + a[o + 3].to_double() <= all.y1 {
+        k += 1
+        continue
+      }
+    }
+    // (the empty clip, its far edges before its near ones, shows none of what it cuts; one of four zeros is none, as an
+    // instance made by hand has it)
+    let c0 = a[o + 16]
+    let c1 = a[o + 17]
+    let c2 = a[o + 18]
+    let c3 = a[o + 19]
+    if !(c2 < c0 || c3 < c1) {
+      let cut = c0 != f0 || c1 != f0 || c2 != f0 || c3 != f0
+      one.clear()
+      if is_glass(kind) {
+        glass_box(a, k, one, cut~)
+        if cut && kind == 6 && (a[o + 32] == f0 || a[o + 35] > f_half) {
+          one.x0 = dmax(one.x0, c0.to_double())
+          one.y0 = dmax(one.y0, c1.to_double())
+          one.x1 = dmin(one.x1, c2.to_double())
+          one.y1 = dmin(one.y1, c3.to_double())
+        }
+      } else {
+        reach_kind(a, k, kind, one, cut)
+        one.x0 += reach_pad
+        one.y0 += reach_pad
+        one.x1 -= reach_pad
+        one.y1 -= reach_pad
+      }
+      all.add(one.x0, one.y0, one.x1, one.y1)
+    }
+    k += 1
+  }
+  if all.empty() { (x0, y0, x1, y1) } else { (all.x0, all.y0, all.x1, all.y1) }
+}
+
 fn frame_fits(count : Int, slots : Int) -> Bool {
   count <= slots / inst_size
 }
 
-fn pieces_from(a : FixedArray[Float], count : Int) -> Int {
-  guard count >= 0 && frame_fits(count, a.length()) else {
-    halt::saying("damage: pieces_from out of bounds", loc="damage.pion:pieces_from")
-  }
-  let mut d = count
-  let mut off = (count - 1) * inst_size + 5
-  while d > 0 && a[off] == f12 {
-    d -= 1
-    off -= inst_size
-  }
-  d
-}
-
-/// Whether the pieces after the shapes of `inst` (from `seg` of `count`) are all those of the kept frame `prev` (from
-/// `seg_old` of `n_old`): same_tail_into, worked out once for the frame Damage::changed compares (`tail_known`).
-fn Damage::tail_same(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-) -> Bool {
-  if self.tail_known < 0 {
-    self.tail_known = if same_tail_into(prev, seg_old, n_old, inst, seg, count, self.scratch_diff) { 1 } else { 0 }
-  }
-  self.tail_known == 1
-}
-
-/// Whether header unit `k` of `inst`, its numbers those of unit `k_old` of the kept frame `prev`, draws what it drew:
-/// nothing of its groups set or let go since, and the pieces after the shapes all the same or none of its bands'
-/// pieces changed. The bands are asked first, as they are far fewer than the pieces after the shapes (most frames'
-/// headers hold no band whose pieces changed); the pieces whole only where one changed, or once the bands asked come to
-/// as many numbers as the pieces whole (`band_work`: many headers of their own pieces, or no pieces at all), once a
-/// frame (Damage::tail_same). A header saying all the one asked last said (headers sharing one path) takes its answer.
-fn Damage::head_same(
-  self : Damage,
-  prev : FixedArray[Float],
-  k_old : Int,
-  inst : FixedArray[Float],
-  k : Int,
-  seg_old : Int,
-  n_old : Int,
-  seg : Int,
-  count : Int,
-) -> Bool {
-  if !self.group_same(prev, k_old) {
-    return false
-  }
-  if self.tail_known == 1 {
-    return true
-  }
-  // (the headers' bands asked so far as many numbers as the pieces whole, or more: the pieces compared once, so that
-  // no frame asks more than about twice what comparing them first did, however many headers share the same pieces or
-  // however few the pieces are)
-  if self.tail_known < 0 && self.band_work * band_cost >= (count - seg).to_int64() * inst_size.to_int64() && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
-    return true
-  }
-  // (a header saying what the one asked last said of its group, its room and where its pieces are: the same bands,
-  // the same answer)
-  let o = k * inst_size
-  let id = inst[o + 12].reinterpret_as_int()
-  let first = inst[o + 13].reinterpret_as_int()
-  let span = inst[o + 14].reinterpret_as_int()
-  let seg_by = inst[o + 15].reinterpret_as_int()
-  if self.asked_changed < 0 || id != self.asked_id || first != self.asked_first || span != self.asked_span ||
-  seg_by != self.asked_seg_by {
-    self.band_work += inst_size.to_int64()
-    self.asked_changed = if self.bands_differ(prev, seg_old, n_old, inst, seg, count, k) { 1 } else { 0 }
-    self.asked_id = id
-    self.asked_first = first
-    self.asked_span = span
-    self.asked_seg_by = seg_by
-  }
-  if self.asked_changed == 0 {
-    return true
-  }
-  self.tail_same(prev, seg_old, n_old, inst, seg, count)
-}
-
-/// Kind 11 stores either a band's first piece and count or an atlas tile's u, v, width and height.
-/// Only a positive source size in both dimensions identifies a tile. Its v is not a piece count.
-fn is_kind11_band(inst : FixedArray[Float], o : Int) -> Bool {
-  inst[o + 13] > f0 && !(inst[o + 14] > f0 && inst[o + 15] > f0)
-}
-
-/// Compare unit `k_old` of `prev` against unit `k` of `inst`: `-2` when identical (including group/band
-/// pieces and non-dirty texture), `-1` when numbers match but referenced group/band pieces changed, or
-/// the 8-slot chunk offset (`0, 8, ..., 56`) of the first numeric difference.
 /// Single source of truth for whether an instance's texture slot (`slot 20`) forces a redraw even when all 64 floats
 /// are identical: video streams (`[stream_tex_base, view_tex_base)`) redraw every frame, and offscreen layers/textures
 /// in `dirty_tids` redraw when marked dirty. Shared by `Damage::unit_diff` and `Damage::try_expanded_diff`.
-fn inst_tex_dirty(buf : FixedArray[Float], k : Int, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
+fn inst_tex_dirty(buf : FixedArray[Float], k : Int, dirty_tids : Map[Int, Bool]) -> Bool {
   let tf = buf[k * inst_size + 20]
   if tf >= f_stream_tex_base {
-    tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))
+    tf < f_view_tex_base || is_dirty_tex(dirty_tids, tf.to_double())
   } else {
     false
   }
 }
 
+/// Compare unit `k_old` of `prev` against unit `k` of `inst`: `-2` where both draw the same (their numbers the same, or
+/// apart only in cuts that take the same of both: idle_cuts, Damage::idle_head_cut; the
+/// group they draw not set since, and no picture drawn anew), `-1` where the numbers are the same but the group was set
+/// or let go, else the 8-slot chunk offset (`0, 8, ..., 56`) of the first number that differs. `-2` says nothing of the bits: what the kept frame has to
+/// copy goes by pair_diff (Damage::changed's `scratch_diff`).
 fn Damage::unit_diff(
   self : Damage,
   prev : FixedArray[Float],
   k_old : Int,
   inst : FixedArray[Float],
   k : Int,
-  seg_old : Int,
-  n_old : Int,
-  seg : Int,
-  count : Int,
-  dirty_tids : Array[Double],
-  has_dirty_tids : Bool,
+  dirty_tids : Map[Int, Bool],
 ) -> Int {
   let o = k * inst_size
-  if inst_tex_dirty(inst, k, dirty_tids, has_dirty_tids) {
+  if inst_tex_dirty(inst, k, dirty_tids) {
     return 0
   }
   let diff = pair_diff(prev, k_old, inst, k)
-  if diff >= 0 {
+  if diff >= 0 && !idle_cuts(prev, k_old, inst, k, diff) && !self.idle_head_cut(prev, k_old, inst, k, diff) {
     return diff
   }
   let kind = inst[o + 5]
   if kind < f4_5 {
     return -2
   }
-  if kind == f13 {
-    return if self.head_same(prev, k_old, inst, k, seg_old, n_old, seg, count) { -2 } else { -1 }
-  }
-  if kind != f11 ||
-  !is_kind11_band(inst, o) ||
-  same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
-    -2
-  } else {
-    -1
-  }
+  if kind == f13 && !self.group_same(prev, k_old) { -1 } else { -2 }
 }
 
 // A square fill has no local coordinates in its paint. Exclude both kinds of
@@ -2560,23 +2146,14 @@ fn paper_sweeps(a : FixedArray[Float], b : FixedArray[Float], k : Int, scale : D
   }
 }
 
-fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, seg_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
+fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   let prev = self.prev
-  let seg = self.seg_now
-  let n_old = self.n
-  let window = dmg_win
   let was = dmg_was
   let now = dmg_now
-  let parts = self.scratch_parts
-  let orders = self.scratch_orders
   let old_changed = self.scratch_old_changed
-  let order = if seg == seg_old && k >= 0 { k } else { common_prefix }
+  let order = if count == n_old && k >= 0 { k } else { common_prefix }
   if k_old >= 0 {
-    if kind_at(prev, k_old) == 13 {
-      self.group_glass(prev, k_old, old_changed, true)
-    } else {
-      glass_put(old_changed, prev, k_old)
-    }
+    glass_put(old_changed, prev, k_old)
   }
   if self.telling && self.seen.length() < 400 && k >= 0 {
     self.seen.push(
@@ -2589,22 +2166,22 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
   } else if self.step_known && !step_skipped(step_skip, k) {
     self.pair_step_from(prev, k_old, inst, k, diff)
   }
+  self.changed_reach(inst, k_old, k, was, now)
+  if !was.empty() { self.run_add(run_was, was, order, most_area) }
+  self.run_add(run_now, now, order, most_area)
+}
+
+/// What is drawn again where unit `k_old` of the kept frame became unit `k` of this one (-1: none): where it was put in `was` and where it is in `now`, or both in `now` where they are near.
+fn Damage::changed_reach(self : Damage, inst : FixedArray[Float], k_old : Int, k : Int, was : Rect, now : Rect) -> Unit {
+  let prev = self.prev
+  let window = dmg_win
   was.clear()
   now.clear()
-  // (a header the same but for its bands' pieces: those bands alone)
-  let bands_only = k_old >= 0 &&
-  k >= 0 &&
-  kind_at(inst, k) == 13 &&
-  diff == -1 &&
-  self.group_same(prev, k_old)
   if k >= 0 && k == k_old && inst[k * inst_size + 5] == f0 &&
   self.scale >= 1.0 && paper_pair(prev, inst, k * inst_size) {
     self.paper_moved = true
     paper_sweeps(prev, inst, k, self.scale, was, now)
     if was.empty() && now.empty() { return }
-  } else if bands_only {
-    self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, Some(now))
-    now.cut_to(window)
   } else {
     if k_old >= 0 {
       self.reach_of(prev, k_old, was, old=true)
@@ -2615,39 +2192,112 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
       now.cut_to(window)
     }
   }
-  let grew = if !was.empty() && !now.empty() && was.near(now) {
-    was.add(now.x0, now.y0, now.x1, now.y1)
-    add_part(parts, was, orders=orders, order=order, limit=most_area)
-  } else {
-    let a = add_part(parts, was, orders=orders, order=order, limit=most_area)
-    add_part(parts, now, orders=orders, order=order, limit=most_area) || a
+  if !was.empty() && !now.empty() && was.near(now) {
+    now.add(was.x0, was.y0, was.x1, was.y1)
+    was.clear()
   }
-  if grew && parts_area(parts) > most_area {
-    self.scratch_whole = true
-    if self.whole_sub == 0 { self.whole_sub = 4 }
+}
+
+/// `r`, as far as a unit drawn at `order` reaches, drawn again: joined to `run` where the two make one part (as
+/// merge_near joins them), else the start of another, `run` put among the parts. So a thousand glyphs beside each other
+/// are among the parts once, or as soon as all drawn again may come to more than `most_area`: known drawn whole, no more
+/// of what changed is worked out.
+fn Damage::run_add(self : Damage, run : PartRun, r : Rect, order : Int, most_area : Double) -> Unit {
+  let area = r.area()
+  if area <= 0.0 {
+    return
   }
+  let box = run.box
+  if run.area > 0.0 {
+    if box.near(r) {
+      let x0 = dmin(box.x0, r.x0)
+      let y0 = dmin(box.y0, r.y0)
+      let x1 = dmax(box.x1, r.x1)
+      let y1 = dmax(box.y1, r.y1)
+      let joined = (x1 - x0) * (y1 - y0)
+      if joined <= most_area && compact(joined, run.area + area) {
+        box.x0 = x0
+        box.y0 = y0
+        box.x1 = x1
+        box.y1 = y1
+        run.area = joined
+        if order < run.at { run.at = order }
+        self.runs_ask(most_area)
+        return
+      }
+    }
+    self.run_end(run, most_area)
+  }
+  box.x0 = r.x0
+  box.y0 = r.y0
+  box.x1 = r.x1
+  box.y1 = r.y1
+  run.area = area
+  run.at = order
+  self.runs_ask(most_area)
+}
+
+/// `run` put among the parts, and emptied; the frame to be drawn whole where they come to more than `most_area`.
+fn Damage::run_end(self : Damage, run : PartRun, most_area : Double) -> Unit {
+  if run.area <= 0.0 {
+    return
+  }
+  let parts = self.scratch_parts
+  let grew = add_part(parts, run.box, orders=self.scratch_orders, order=run.at, limit=most_area)
+  run.area = 0.0
+  if grew {
+    self.scratch_area = parts_area(parts)
+    if self.scratch_area > most_area {
+      self.scratch_whole = true
+      if self.whole_sub == 0 { self.whole_sub = 4 }
+    }
+  }
+}
+
+/// The runs put among the parts once all drawn again so far, their areas added up, may come to more than `most_area`
+/// (Damage::run_end asks whether it does).
+fn Damage::runs_ask(self : Damage, most_area : Double) -> Unit {
+  if self.scratch_area + run_was.area + run_now.area > most_area {
+    self.runs_end(most_area)
+  }
+}
+
+/// All that is drawn again so far among the parts.
+fn Damage::runs_end(self : Damage, most_area : Double) -> Unit {
+  self.run_end(run_was, most_area)
+  self.run_end(run_now, most_area)
 }
 
 fn exp_draw(tag : Int) -> Int {
   if tag < 0 { -(tag + 1) } else { tag }
 }
 
+/// The units the `n` draws from `from` on are of (exp_draw of their `tags`), put in `units`, each once.
+fn exp_units(tags : Array[Int], from : Int, n : Int, units : Array[Int]) -> Unit {
+  for k in from..<(from + n) {
+    let unit = exp_draw(tags[k])
+    if units.is_empty() || units[units.length() - 1] != unit { units.push(unit) }
+  }
+}
+
 /// Compare flat leaves and opaque draws in paint order. Return whether the
-/// edit was handled and the first possibly changed draw in each frame.
+/// edit was handled and the first possibly changed draw in each frame. `span`:
+/// the units of draws in one frame alone put in `span_olds` and `span_news`,
+/// all of them though the frame is known drawn whole.
 fn Damage::try_expanded_diff(
   self : Damage,
   prev : FixedArray[Float],
   inst : FixedArray[Float],
   count : Int,
-  seg_old : Int,
+  n_old : Int,
   step_skip : Option[Array[Int]],
   head : Int,
   n_a : Int,
   n_b : Int,
   common_prefix : Int,
   most_area : Double,
-  dirty_tids : Array[Double],
-  has_dirty_tids : Bool,
+  dirty_tids : Map[Int, Bool],
+  span~ : Bool = false,
 ) -> (Bool, Int, Int) {
   let mut any_h = false
   for i in 0..<n_a {
@@ -2672,19 +2322,18 @@ fn Damage::try_expanded_diff(
   if !expanded_a && !expanded_b { return (false, common_prefix, common_prefix) }
   let ta = self.scratch_exp_orig_a
   let tb = self.scratch_exp_orig_b
-  let seg = self.seg_now
   let exp_same = fn(ia : Int, ib : Int) -> Bool {
-    if inst_tex_dirty(eb, ib, dirty_tids, has_dirty_tids) || same_pair_diff(ea, ia, eb, ib) != -1 {
+    if inst_tex_dirty(eb, ib, dirty_tids) {
+      return false
+    }
+    let diff = same_pair_diff(ea, ia, eb, ib)
+    if diff != -1 && !idle_cuts(ea, ia, eb, ib, diff) {
       return false
     }
     let o = ib * inst_size
     let kind = eb[o + 5]
     if kind < f4_5 { return true }
-    if kind == f13 {
-      return ta[ia] >= 0 && tb[ib] >= 0 && self.head_same(prev, ta[ia], inst, tb[ib], seg_old, self.n, seg, count)
-    }
-    kind != f11 || !is_kind11_band(eb, o) ||
-    same_pieces(prev, seg_old, self.n, inst, seg, count, eb[o + 12].to_int(), eb[o + 13].to_int())
+    kind != f13 || (ta[ia] >= 0 && tb[ib] >= 0 && self.group_same(prev, ta[ia]))
   }
   let least = if na < nb { na } else { nb }
   let mut p = 0
@@ -2702,16 +2351,14 @@ fn Damage::try_expanded_diff(
   }
   // A shift, list edit or paper sweep already consumed at the boundary
   // must remain below every later capture. Never advance past that edit.
-  let advance = seg != seg_old && head == common_prefix && p > 0
+  let advance = count != n_old && head == common_prefix && p > 0
   let old_prefix = if !advance { common_prefix } else if p < na { exp_draw(ta[p]) } else { head + n_a }
   let emit_order = if !advance { common_prefix } else if p < nb { exp_draw(tb[p]) } else { head + n_b }
   let window = dmg_win
-  let parts = self.scratch_parts
-  let orders = self.scratch_orders
   let r = dmg_was
   let emit_one = fn(buf : FixedArray[Float], k : Int, tag : Int, old : Bool) -> Unit {
     if tag >= 0 {
-      self.next_changed_far(inst, count, seg_old, emit_order, most_area, step_skip,
+      self.next_changed_far(inst, count, n_old, emit_order, most_area, step_skip,
         if old { tag } else { -1 }, if old { -1 } else { tag }, 0)
       return
     }
@@ -2720,26 +2367,8 @@ fn Damage::try_expanded_diff(
     r.cut_to(window)
     if !r.empty() {
       self.step_known = false
-      let grew = add_part(parts, r, orders=orders, order=emit_order, limit=most_area)
-      if grew && parts_area(parts) > most_area {
-        self.scratch_whole = true
-        if self.whole_sub == 0 { self.whole_sub = 4 }
-      }
+      self.run_add(if old { run_was } else { run_now }, r, emit_order, most_area)
     }
-  }
-  if ra_n == 0 {
-    for j in 0..<rb_n {
-      if self.scratch_whole { break }
-      emit_one(eb, p + j, tb[p + j], false)
-    }
-    return (true, old_prefix, emit_order)
-  }
-  if rb_n == 0 {
-    for i in 0..<ra_n {
-      if self.scratch_whole { break }
-      emit_one(ea, p + i, ta[p + i], true)
-    }
-    return (true, old_prefix, emit_order)
   }
   let ha = self.scratch_ha
   ha.clear()
@@ -2751,102 +2380,134 @@ fn Damage::try_expanded_diff(
   for j in 0..<rb_n {
     hb.push(inst_hash(eb, p + j))
   }
-  let sa = self.scratch_sa
-  sa.clear()
-  for i in 0..<ra_n {
-    sa.push(ha[i])
-  }
-  let sb = self.scratch_sb
-  sb.clear()
-  for j in 0..<rb_n {
-    sb.push(hb[j])
-  }
-  sort_i64s(sa)
-  sort_i64s(sb)
-  let in_a = self.scratch_in_a
-  let in_b = self.scratch_in_b
-  having_into(ha, sb, in_a)
-  having_into(hb, sa, in_b)
-  let mut x = 0
-  for i in 0..<ra_n {
-    if self.scratch_whole { break }
-    if x < in_a.length() && in_a[x] == i {
-      x += 1
-    } else {
-      emit_one(ea, p + i, ta[p + i], true)
-    }
-  }
-  let mut y = 0
-  for j in 0..<rb_n {
-    if self.scratch_whole { break }
-    if y < in_b.length() && in_b[y] == j {
-      y += 1
-    } else {
-      emit_one(eb, p + j, tb[p + j], false)
-    }
-  }
-  if !self.scratch_whole {
-    let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
-    let matched = if min_edits > most_edits {
-      None
-    } else {
-      let ra = self.scratch_ra
-      ra.clear()
-      for i in 0..<in_a.length() {
-        ra.push(ha[in_a[i]])
+  match_runs(ha, hb, fn(i, j, n) {
+    let ko = p + i
+    let kn = p + j
+    if j < 0 {
+      if span { exp_units(ta, ko, n, span_olds) }
+      self.alone_changed(ea, ko, n, true, emit_order, most_area, fn(k) { emit_one(ea, k, ta[k], true) })
+    } else if i < 0 {
+      if span { exp_units(tb, kn, n, span_news) }
+      self.alone_changed(eb, kn, n, false, emit_order, most_area, fn(k) { emit_one(eb, k, tb[k], false) })
+    } else if self.scratch_whole {
+      ()
+    } else if ta[ko] >= 0 && tb[kn] >= 0 {
+      let diff = self.unit_diff(prev, ta[ko], inst, tb[kn], dirty_tids)
+      if diff != -2 {
+        self.next_changed_far(inst, count, n_old, emit_order, most_area, step_skip, ta[ko], tb[kn], diff)
       }
-      let rb = self.scratch_rb
-      rb.clear()
-      for j in 0..<in_b.length() {
-        rb.push(hb[in_b[j]])
-      }
-      match_between_checked(ra, rb)
-    }
-    match matched {
-      Some(ps) => {
-        for pair in ps {
-          if self.scratch_whole { break }
-          let ko = if pair.0 < 0 { -1 } else { p + in_a[pair.0] }
-          let kn = if pair.1 < 0 { -1 } else { p + in_b[pair.1] }
-          if ko < 0 {
-            emit_one(eb, kn, tb[kn], false)
-          } else if kn < 0 {
-            emit_one(ea, ko, ta[ko], true)
-          } else if ta[ko] >= 0 && tb[kn] >= 0 {
-            let diff = self.unit_diff(prev, ta[ko], inst, tb[kn], seg_old, self.n, seg, count, dirty_tids, has_dirty_tids)
-            if diff != -2 {
-              self.next_changed_far(inst, count, seg_old, emit_order, most_area, step_skip, ta[ko], tb[kn], diff)
-            }
-          } else if !exp_same(ko, kn) {
-            emit_one(ea, ko, ta[ko], true)
-            if !self.scratch_whole {
-              emit_one(eb, kn, tb[kn], false)
-            }
-          }
-        }
-      }
-      None => {
-        for i in in_a {
-          if self.scratch_whole { break }
-          emit_one(ea, p + i, ta[p + i], true)
-        }
-        for j in in_b {
-          if self.scratch_whole { break }
-          emit_one(eb, p + j, tb[p + j], false)
-        }
+    } else if !exp_same(ko, kn) {
+      emit_one(ea, ko, ta[ko], true)
+      if !self.scratch_whole {
+        emit_one(eb, kn, tb[kn], false)
       }
     }
-  }
+    span || !self.scratch_whole
+  })
   (true, old_prefix, emit_order)
 }
 
-fn Damage::next_changed_far(self : Damage, inst : FixedArray[Float], count : Int, seg_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
+/// `n` units of `a` from `from` on, alone in it: gone, `a` the kept frame (`old`), or come. Each drawn again as far as it
+/// reaches, at `order`; one holding glass, a blur layer, a lens or a group left to `other`, which is told where it is.
+fn Damage::alone_changed(self : Damage, a : FixedArray[Float], from : Int, n : Int, old : Bool, order : Int, most_area : Double, other : (Int) -> Unit) -> Unit {
+  self.step_known = false
+  let run = if old { run_was } else { run_now }
+  let r = dmg_was
+  for k in from..<(from + n) {
+    if self.scratch_whole {
+      return
+    }
+    let kind = kind_at(a, k)
+    if is_glass(kind) || is_layer(kind) || kind == 13 || self.telling {
+      other(k)
+    } else {
+      r.clear()
+      reach_kind(a, k, kind, r, true)
+      r.cut_to(dmg_win)
+      self.run_add(run, r, order, most_area)
+    }
+  }
+}
+
+/// What each lens (kind 8) holds against what the one of the kept frame held, one after the other as they are drawn: a
+/// unit not the same drawn again as far as it reaches by itself, where it was and where it is, the frame whole where a
+/// shift is said too. A lens shows what it holds in its own box alone, so a unit let out of it or taken in is another
+/// picture beyond the box, though none of its numbers changed. `order`: where the frames begin to differ (as many units
+/// in both: each at its own place); `was`, `now`: the lenses of each frame (lens_spans).
+fn Damage::lenses_changed(self : Damage, prev : FixedArray[Float], n_old : Int, inst : FixedArray[Float], count : Int, was : Array[(Int, Int)], now : Array[(Int, Int)], order : Int, most_area : Double) -> Unit {
+  let r = dmg_was
+  for i in 0..<(if was.length() > now.length() { was.length() } else { now.length() }) {
+    let (a, a_end) = if i < was.length() { was[i] } else { (0, 0) }
+    let (b, b_end) = if i < now.length() { now[i] } else { (0, 0) }
+    for j in 1..=(if a_end - a > b_end - b { a_end - a } else { b_end - b }) {
+      let held = a + j <= a_end
+      let holds = b + j <= b_end
+      if held && holds && same_pair_diff(prev, a + j, inst, b + j) < 0 { continue }
+      // (glass draws with another capture in a lens than out of it)
+      self.note_rebind(prev, if held { a + j } else { -1 }, inst, if holds { b + j } else { -1 })
+      if self.shift_now is Some(_) {
+        self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 5 }
+        return
+      }
+      if held {
+        r.clear()
+        self.reach_of(prev, a + j, r, old=true)
+        r.cut_to(dmg_win)
+        self.run_add(run_was, r, if count == n_old { a + j } else { order }, most_area)
+      }
+      if holds {
+        r.clear()
+        self.reach_of(inst, b + j, r)
+        r.cut_to(dmg_win)
+        self.run_add(run_now, r, if count == n_old { b + j } else { order }, most_area)
+      }
+    }
+  }
+  self.runs_end(most_area)
+}
+
+/// Whether unit `u` of `a`, changed, shows in the window though it is out of it by itself: lens `lens` (its reach) holds it,
+/// which is drawn apart with all that is in its reach, and shows it blurred and refracted. `was`: `u` as the kept frame had
+/// it.
+fn Damage::shown_by_lens(self : Damage, a : FixedArray[Float], u : Int, lens : Rect, was : Bool) -> Bool {
+  let r = Rect::none()
+  self.reach_of(a, u, r, old=was)
+  !dmg_win.holds(r) && r.meets(lens)
+}
+
+/// Each lens that reaches past the window whose content changed out of it (Damage::shown_by_lens) taken in: the lenses of
+/// the two frames (`was`, `now`: lens_spans) one after the other as they are drawn, what they hold likewise.
+fn Damage::lenses_past(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], was : Array[(Int, Int)], now : Array[(Int, Int)], parts : Array[Rect], orders : Array[Int], most_area : Double) -> Unit {
+  for i in 0..<(if was.length() < now.length() { was.length() } else { now.length() }) {
+    let (a, a_end) = was[i]
+    let (b, b_end) = now[i]
+    let ra = Rect::none()
+    reach(prev, a, ra)
+    let rb = Rect::none()
+    reach(inst, b, rb)
+    if dmg_win.holds(ra) && dmg_win.holds(rb) { continue }
+    for j in 1..=(if a_end - a > b_end - b { a_end - a } else { b_end - b }) {
+      let held = a + j <= a_end
+      let holds = b + j <= b_end
+      if held && holds && self.unit_diff(prev, a + j, inst, b + j, self.dirty_tids) == -2 { continue }
+      if (held && self.shown_by_lens(prev, a + j, ra, true)) || (holds && self.shown_by_lens(inst, b + j, rb, false)) {
+        for r in [ra, rb] { let _ = add_part(parts, r.within(dmg_win), orders=orders, order=if a < b { a } else { b }, limit=most_area) }
+        break
+      }
+    }
+  }
+}
+
+/// As Damage::next_changed, of units that may lie anywhere in either frame, noted where the binding of glass may differ
+/// (Damage::note_rebind).
+fn Damage::next_changed_far(self : Damage, inst : FixedArray[Float], count : Int, n_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
   let prev = self.prev
   if !self.rebind &&
   ((k_old >= 0 && prev[k_old * inst_size + 5] >= f4_5) || (k >= 0 && inst[k * inst_size + 5] >= f4_5)) {
     self.note_rebind(prev, k_old, inst, k)
   }
-  self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k_old, k, diff)
+  self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k_old, k, diff)
 }
 
 fn Damage::changed(
@@ -2875,6 +2536,8 @@ fn Damage::changed(
   parts.clear()
   let orders = self.scratch_orders
   orders.clear()
+  run_was.area = 0.0
+  run_now.area = 0.0
   let most_area = whole_share * w * h
   for r in known {
     let (x0, y0, x1, y1) = r
@@ -2887,19 +2550,12 @@ fn Damage::changed(
       return [(0.0, 0.0, -1.0, -1.0)]
     }
   }
-  let seg = pieces_from(inst, count)
-  self.seg_now = seg
-  let seg_old = if self.kept_seg >= 0 { self.kept_seg } else { pieces_from(prev, n_old) }
   self.scratch_whole = false
-  // (the pieces after the shapes compared only once a header asks it: Damage::head_same)
+  self.scratch_area = 0.0
   let diffs = self.scratch_diff
   diffs.clear()
-  self.tail_known = -1
-  self.band_work = 0L
-  self.asked_changed = -1
   self.rebind = false
   let dirty_tids = self.dirty_tids
-  let has_dirty_tids = !dirty_tids.is_empty()
   // An edit between unequal-length lists is above their unchanged prefix in both frames.
   let mut common_prefix = 0
   let mut old_prefix = 0
@@ -2912,40 +2568,54 @@ fn Damage::changed(
   let mut flags_known = false
   let mut any_glass_now = false
   let mut any_layer_now = false
+  let mut any_lens = false
   let mut any_head_now = false
   let mut any_layer_old = false
   let mut any_head_old = false
   let list_diffs = self.scratch_lists
   list_diffs.clear()
-  // (units moved, where a shift may be said: the first unit that differs, and how many moved (their first numbers
-  // differing: a header's place or a box's, glyph's or picture's), two or more asking whether they move as one,
-  // Damage::span_shift_try)
+  // (units moved, where a shift may be said: the first unit that differs and the end of the last, those that differ in
+  // each frame, and how many moved (their first numbers differing: a header's place or a box's, glyph's or picture's),
+  // two or more asking whether they move as one, Damage::span_find)
   let span_ok = shift_ok && scale > 0.0
   let mut span_first = -1
+  let mut span_end = 0
   let mut span_moves = 0
   let mut spanned = false
-  if seg == seg_old {
-    let complete = seg > 0 && seg <= prev.length() / inst_size && seg <= inst.length() / inst_size
+  // (a lens may hold other units than it did: Damage::lenses_changed)
+  let mut lenses = count != n_old
+  let olds = span_olds
+  olds.clear()
+  let news = span_news
+  news.clear()
+  if count == n_old {
+    let complete = count > 0 && count <= prev.length() / inst_size && count <= inst.length() / inst_size
     let pa = unsafe { fixed_array_data_ptr(prev) }
     let pb = unsafe { fixed_array_data_ptr(inst) }
     let mut off = 0L
     let mut o = 0
-    for k in 0..<seg {
-      if self.scratch_whole {
+    for k in 0..<count {
+      // (known drawn whole: gone on with only where units moved, as they may move as one; the first is often the ground
+      // of a card, more than half the window by itself)
+      if self.scratch_whole && (!span_ok || span_moves == 0) {
         break
       }
       let mut bits_moved = false
       let tf = inst[o + 20]
       let kv = inst[o + 5]
       let diff = if tf >= f_stream_tex_base &&
-      (tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))) {
+      (tf < f_view_tex_base || is_dirty_tex(dirty_tids, tf.to_double())) {
         0
       } else {
-        let d = if complete { unsafe { pair_diff_bytes(pa, pb, off) } } else { pair_diff(prev, k, inst, k) }
+        let mut d = if complete { unsafe { pair_diff_bytes(pa, pb, off) } } else { pair_diff(prev, k, inst, k) }
         if d == -1 && kv < f4_5 {
           o += inst_size
           off += 256L
           continue
+        }
+        // (drawn as it was, its numbers alone to be kept)
+        if d >= 16 && (idle_cuts(prev, k, inst, k, d) || self.idle_head_cut(prev, k, inst, k, d)) {
+          d = -3
         }
         if d >= 0 {
           d
@@ -2953,29 +2623,10 @@ fn Damage::changed(
           bits_moved = d == -3
           if kv < f4_5 {
             -2
-          } else if kv == f13 {
-            // (the pieces known the same, or the bands of a header saying all the one asked last said known unchanged:
-            // its groups alone asked)
-            if self.tail_known == 1 ||
-            (
-              self.asked_changed == 0 &&
-              inst[o + 12].reinterpret_as_int() == self.asked_id &&
-              inst[o + 13].reinterpret_as_int() == self.asked_first &&
-              inst[o + 14].reinterpret_as_int() == self.asked_span &&
-              inst[o + 15].reinterpret_as_int() == self.asked_seg_by
-            ) {
-              if self.group_same(prev, k) { -2 } else { -1 }
-            } else if self.head_same(prev, k, inst, k, seg_old, n_old, seg, count) {
-              -2
-            } else {
-              -1
-            }
-          } else if kv != f11 ||
-          !is_kind11_band(inst, o) ||
-          same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
-            -2
-          } else {
+          } else if kv == f13 && !self.group_same(prev, k) {
             -1
+          } else {
+            -2
           }
         }
       }
@@ -2985,6 +2636,7 @@ fn Damage::changed(
           any_glass_now = true
         } else if ki == 8 || ki == 14 || ki == 15 {
           any_layer_now = true
+          if ki == 8 { any_lens = true }
           if diff == -2 {
             any_layer_old = true
           }
@@ -3003,10 +2655,23 @@ fn Damage::changed(
         if span_first < 0 {
           span_first = k
         }
-        if span_ok && diff >= 0 && diff < 8 && (kv < f4_5 || kv == f13) {
-          span_moves += 1
+        span_end = k + 1
+        if span_ok && (kv < f4_5 || kv == f13) {
+          news.push(k)
+          if diff >= 0 && diff < 8 {
+            span_moves += 1
+          }
+        }
+        if self.scratch_whole {
+          o += inst_size
+          off += 256L
+          continue
         }
         let pk = prev[o + 5]
+        // (what a lens holds goes by the kinds, its own 12 and the headers' 14: lens_last)
+        if pk != kv || (kv == f8 && prev[o + 12] != inst[o + 12]) || (kv == f13 && prev[o + 14] != inst[o + 14]) {
+          lenses = true
+        }
         if pk >= f4_5 {
           let pki = (pk + f_half).to_int()
           if pki == 8 || pki == 14 || pki == 15 {
@@ -3042,20 +2707,20 @@ fn Damage::changed(
           list_diffs.push((k, diff))
         } else if (kv == f13 || prev[o + 5] == f13) &&
         (prev[o + 5] != kv || prev[o + 12] != inst[o + 12]) &&
-        self.try_expanded_diff(prev, inst, count, seg_old, step_skip, k, 1, 1, k, most_area, dirty_tids, has_dirty_tids).0 {
+        self.try_expanded_diff(prev, inst, count, n_old, step_skip, k, 1, 1, k, most_area, dirty_tids).0 {
           ()
         } else {
-          self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
+          self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
         }
       }
       o += inst_size
       off += 256L
     }
   } else {
-    let least = if seg < seg_old { seg } else { seg_old }
+    let least = if count < n_old { count } else { n_old }
     let mut head = 0
     while head < least &&
-    self.unit_diff(prev, head, inst, head, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
+    self.unit_diff(prev, head, inst, head, dirty_tids) == -2 {
       head += 1
     }
     common_prefix = head
@@ -3066,7 +2731,7 @@ fn Damage::changed(
       head += 1
     } else if head < least &&
     (self.is_list_head_pair(prev, head, inst, head) || (shift_ok && self.is_leaf_list_pair(prev, head, inst, head, window))) &&
-    self.list_diff_try(prev, seg_old, n_old, inst, seg, count, head, scale, window, parts, orders, old_changed, head, shift_ok) {
+    self.list_diff_try(prev, n_old, inst, count, head, scale, window, parts, orders, head, shift_ok) {
       // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
       self.note_rebind(prev, head, inst, head)
       self.step_known = false
@@ -3078,145 +2743,60 @@ fn Damage::changed(
     }
     let mut tail = 0
     while tail < least - head &&
-    self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
+    self.unit_diff(prev, n_old - 1 - tail, inst, count - 1 - tail, dirty_tids) == -2 {
       tail += 1
     }
-    // (the units from the first that differs, none said by their list nor a shift of their own yet, moved as one:
-    // said as one shift before they are matched one by one)
-    spanned = span_ok &&
-    (head == common_prefix || shift_k == common_prefix) &&
-    self.span_shift_try(prev, seg_old, n_old, inst, seg, count, common_prefix, tail, scale, window, most_area, step_skip)
+    span_first = common_prefix
+    span_end = count - tail
+    if shift_k >= 0 {
+      olds.push(shift_k)
+      news.push(shift_k)
+    }
     // Pair only at the common edit boundary, before the position hash
     // can split a translation into a deletion and an insertion. No unit
     // matched later can cross this pair in either drawing order.
-    while !spanned && !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size) {
-      self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head, head, 0)
+    while !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size) {
+      self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, head, head, 0)
       head += 1
     }
-    let n_a = seg_old - tail - head
-    let n_b = seg - tail - head
-    let (handled, before, after) = if !spanned && n_a > 0 && n_b > 0 {
-      self.try_expanded_diff(prev, inst, count, seg_old, step_skip, head, n_a, n_b, common_prefix, most_area, dirty_tids, has_dirty_tids)
+    let n_a = n_old - tail - head
+    let n_b = count - tail - head
+    let (handled, before, after) = if n_a > 0 && n_b > 0 {
+      self.try_expanded_diff(prev, inst, count, n_old, step_skip, head, n_a, n_b, common_prefix, most_area, dirty_tids, span=span_ok)
     } else { (false, common_prefix, common_prefix) }
     old_prefix = before
     new_prefix = after
-    if spanned {
-      shift_k = -1
-    } else if n_a == 0 {
-      for j in 0..<n_b {
-        if self.scratch_whole {
-          break
-        }
-        self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
-      }
-    } else if n_b == 0 {
-      for i in 0..<n_a {
-        if self.scratch_whole {
-          break
-        }
-        self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
-      }
-    } else if !handled {
+    if !handled && (span_ok || !self.scratch_whole) {
       let ha = self.scratch_ha
-      self.hashes_into(true, prev, head, n_a, ha)
+      hashes_into(prev, head, n_a, ha)
       let hb = self.scratch_hb
-      self.hashes_into(false, inst, head, n_b, hb)
-      let sa = self.scratch_sa
-      sa.clear()
-      for i in 0..<n_a {
-        sa.push(ha[i])
-      }
-      let sb = self.scratch_sb
-      sb.clear()
-      for i in 0..<n_b {
-        sb.push(hb[i])
-      }
-      sort_i64s(sa)
-      sort_i64s(sb)
-      let in_a = self.scratch_in_a
-      let in_b = self.scratch_in_b
-      having_into(ha, sb, in_a)
-      having_into(hb, sa, in_b)
-      let mut x = 0
-      for i in 0..<n_a {
-        if self.scratch_whole {
-          break
-        }
-        if x < in_a.length() && in_a[x] == i {
-          x += 1
-        } else {
-          self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
-        }
-      }
-      let mut y = 0
-      for j in 0..<n_b {
-        if self.scratch_whole {
-          break
-        }
-        if y < in_b.length() && in_b[y] == j {
-          y += 1
-        } else {
-          self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
-        }
-      }
-      if !self.scratch_whole {
-        // Every element in `ra`/`rb` is present in both `sa` and `sb`, so the multiplicity intersection of `(ra, rb)`
-        // equals `common_sorted(sa, sb)` without re-copying or re-sorting `ra` and `rb`.
-        let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
-        let matched = if min_edits > most_edits {
-          None
-        } else {
-          let ra = self.scratch_ra
-          ra.clear()
-          for i in 0..<in_a.length() {
-            ra.push(ha[in_a[i]])
-          }
-          let rb = self.scratch_rb
-          rb.clear()
-          for j in 0..<in_b.length() {
-            rb.push(hb[in_b[j]])
-          }
-          match_between_checked(ra, rb)
-        }
-        match matched {
-          Some(ps) => {
-            for p in ps {
-              if self.scratch_whole {
-                break
-              }
-              let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
-              let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-              if ko < 0 || kn < 0 {
-                self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, ko, kn, 0)
-              } else {
-                let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids)
-                if diff != -2 {
-                  self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, ko, kn, diff)
-                }
-              }
-            }
-          }
-          None => {
-            for i in in_a {
-              if self.scratch_whole {
-                break
-              }
-              self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
-            }
-            for j in in_b {
-              if self.scratch_whole {
-                break
-              }
-              self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
-            }
+      hashes_into(inst, head, n_b, hb)
+      match_runs(ha, hb, fn(i, j, n) {
+        if j < 0 {
+          if span_ok { for q in 0..<n { olds.push(head + i + q) } }
+          self.alone_changed(prev, head + i, n, true, common_prefix, most_area, fn(k) {
+            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, k, -1, 0)
+          })
+        } else if i < 0 {
+          if span_ok { for q in 0..<n { news.push(head + j + q) } }
+          self.alone_changed(inst, head + j, n, false, common_prefix, most_area, fn(k) {
+            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, -1, k, 0)
+          })
+        } else if !self.scratch_whole {
+          let diff = self.unit_diff(prev, head + i, inst, head + j, dirty_tids)
+          if diff != -2 {
+            self.next_changed_far(inst, count, n_old, common_prefix, most_area, step_skip, head + i, head + j, diff)
           }
         }
-      }
+        span_ok || !self.scratch_whole
+      })
     }
+    span_moves = if olds.length() < news.length() { olds.length() } else { news.length() }
   }
+  self.runs_end(most_area)
   if shift_k >= 0 && !self.scratch_whole {
-    if self.head_same(prev, shift_k, inst, shift_k, seg_old, n_old, seg, count) &&
-    self.shift_try(prev, seg_old, inst, seg, shift_k, scale, window, parts, orders, old_changed) {
+    if self.group_same(prev, shift_k) &&
+    self.shift_try(prev, n_old, inst, count, shift_k, scale, window, parts, orders) {
       if self.step_known && !step_skipped(step_skip, shift_k) {
         self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
       }
@@ -3225,7 +2805,7 @@ fn Damage::changed(
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
     } else if (self.is_list_head_pair(prev, shift_k, inst, shift_k) || self.is_leaf_list_pair(prev, shift_k, inst, shift_k, window)) &&
-    self.list_diff_try(prev, seg_old, n_old, inst, seg, count, shift_k, scale, window, parts, orders, old_changed, shift_k, shift_ok && self.shift_now is None) {
+    self.list_diff_try(prev, n_old, inst, count, shift_k, scale, window, parts, orders, shift_k, shift_ok && self.shift_now is None) {
       // (a list moved whole as rows of it came, went or changed: said by its rows)
       self.note_rebind(prev, shift_k, inst, shift_k)
       self.step_known = false
@@ -3235,7 +2815,7 @@ fn Damage::changed(
       }
     } else {
       self.note_rebind(prev, shift_k, inst, shift_k)
-      self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, shift_k, shift_k, shift_diff)
+      self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, shift_k, shift_k, shift_diff)
     }
   }
   for one in list_diffs {
@@ -3243,7 +2823,7 @@ fn Damage::changed(
       break
     }
     let (k, diff) = one
-    if self.list_diff_try(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, k, shift_ok && self.shift_now is None) {
+    if self.list_diff_try(prev, n_old, inst, count, k, scale, window, parts, orders, k, shift_ok && self.shift_now is None) {
       self.note_rebind(prev, k, inst, k)
       self.step_known = false
       if parts_area(parts) > most_area {
@@ -3252,32 +2832,45 @@ fn Damage::changed(
       }
     } else if prev[k * inst_size + 12] != inst[k * inst_size + 12] &&
     !self.is_list_head_pair(prev, k, inst, k) &&
-    self.try_expanded_diff(prev, inst, count, seg_old, step_skip, k, 1, 1, k, most_area, dirty_tids, has_dirty_tids).0 {
+    self.try_expanded_diff(prev, inst, count, n_old, step_skip, k, 1, 1, k, most_area, dirty_tids).0 {
       // (one kept as a group of no headers that no shift says: what of it changed where it is)
       ()
     } else {
-      self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
+      self.next_changed(inst, count, n_old, common_prefix, most_area, step_skip, k, k, diff)
     }
   }
-  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one; of
-  // a frame known drawn whole no unit past that one was compared, so one moved asks it as two do: the first is often the
-  // ground of a card, more than half the window by itself)
-  if seg == seg_old && (span_moves >= 2 || (span_moves == 1 && self.scratch_whole)) && (self.scratch_whole || self.shift_now is None) {
-    // As in span_shift_try, but inspect the winning pairs before reset.
-    // span_moves already requires a positive scale and a changed unit.
-    spanned = self.span_find(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip)
-    if spanned && !self.scratch_whole &&
-    span_order_kept(prev, inst, span_first, seg, list_scratch.run_old, list_scratch.run_new) {
-      span_first = seg
+  self.runs_end(most_area)
+  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
+  if span_ok && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+    spanned = self.span_find(prev, n_old, inst, count, span_first, span_end, scale, window, most_area, step_skip)
+    if spanned {
+      if count != n_old {
+        old_prefix = common_prefix
+        new_prefix = common_prefix
+      } else if !self.scratch_whole && span_order_kept(prev, inst, span_first, count, list_scratch.run_old, list_scratch.run_new) {
+        span_first = count
+      }
     }
     list_scratch.reset()
+  }
+  if (lenses || any_lens) && !self.scratch_whole {
+    let were = lens_spans(prev, n_old)
+    let are = lens_spans(inst, count)
+    if lenses { self.lenses_changed(prev, n_old, inst, count, were, are, common_prefix, most_area) }
+    if !self.scratch_whole && !were.is_empty() && !are.is_empty() {
+      self.lenses_past(prev, inst, were, are, parts, orders, most_area)
+      if parts_area(parts) > most_area {
+        self.scratch_whole = true
+        if self.whole_sub == 0 { self.whole_sub = 8 }
+      }
+    }
   }
   if self.rebind && !self.scratch_whole {
     // (a unit that binds glass to captures changed: the glass that so draws with another capture drawn again)
     self.rebind = false
-    let was_bound = self.binds_of(prev, seg_old, true)
-    let now_bound = self.binds_of(inst, seg, false)
-    if self.rebound(was_bound, now_bound, parts, orders, window, if seg == seg_old { -1 } else { new_prefix }) {
+    let was_bound = self.binds_of(prev, n_old, true)
+    let now_bound = self.binds_of(inst, count, false)
+    if self.rebound(was_bound, now_bound, parts, orders, window, if count == n_old { -1 } else { new_prefix }) {
       self.step_known = false
       if parts_area(parts) > most_area {
         self.scratch_whole = true
@@ -3285,20 +2878,18 @@ fn Damage::changed(
       }
     }
   }
-  if seg == seg_old {
+  if count == n_old {
     flags_known = !self.scratch_whole
-    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ; not compared:
-    // those shapes that differ and the pieces whole)
-    self.diff_whole = !self.scratch_whole && !spanned && self.tail_known == 1 && count == n_old
-    self.diff_shapes = !self.scratch_whole && !spanned && count == n_old
+    // (all compared: Damage::keep need copy only those that differ)
+    self.diff_whole = !self.scratch_whole && !spanned
   }
   if spanned {
     flags_known = false
   }
   if !self.scratch_whole && light_changed {
     // (the light turned: all glass drawn again, of this frame and of the last)
-    let lit = self.glass_groups(inst, seg, false)
-    for gr in self.glass_groups(prev, seg_old, true) {
+    let lit = glass_groups(inst, count)
+    for gr in glass_groups(prev, n_old) {
       lit.push(gr)
     }
     for gr in lit {
@@ -3317,12 +2908,10 @@ fn Damage::changed(
   if parts.length() == 0 {
     return []
   }
-  // (headers asked of their groups' glass and layers only where some group holds them: else no header draws any)
-  let has_glass_groups = self.groups_glass_n > 0
+  // (headers asked of their groups' layers only where some group holds them: else no header draws any)
   let has_layer_groups = self.groups_layers_n > 0
   let has_old_layer_groups = has_layer_groups || self.stale_layers_n > 0
-  let need_glass_now = if flags_known { any_glass_now || (any_head_now && has_glass_groups) } else { true }
-  let need_head_glass_now = has_glass_groups && (!flags_known || any_head_now)
+  let need_glass_now = if flags_known { any_glass_now } else { true }
   let need_layer_now = if flags_known { any_layer_now } else { true }
   let need_head_layer_now = has_layer_groups && (!flags_known || any_head_now)
   let need_layer_old = if flags_known { any_layer_old } else { true }
@@ -3333,9 +2922,8 @@ fn Damage::changed(
     let opens : Array[(Int, Int)] = []
     let head_ks_now : Array[Int] = []
     if need_glass_now || need_layer_now || need_head_layer_now {
-      let want_heads_now = need_head_glass_now || need_head_layer_now
       let mut o = 0
-      for k in 0..<seg {
+      for k in 0..<count {
         let kv = inst[o + 5]
         if kv >= f4_5 {
           let ki = (kv + f_half).to_int()
@@ -3345,26 +2933,21 @@ fn Damage::changed(
             }
           } else if ki == 8 || ki == 14 || ki == 15 {
             if need_layer_now {
-              layer_put(inst, k, ki, seg, layers, opens)
+              layer_put(inst, k, ki, count, layers, opens)
             }
-          } else if ki == 13 && want_heads_now {
+          } else if ki == 13 && need_head_layer_now {
             head_ks_now.push(k)
           }
         }
         o += inst_size
       }
-      if need_head_glass_now {
-        for k in head_ks_now {
-          self.group_glass(inst, k, glass, false)
-        }
-      }
     }
     let spans : Array[(Int, Int)] = []
     let groups = glass_rects(glass, spans=spans)
-    let prefix = capture_prefix(seg, seg_old, spanned, span_first, old_prefix)
-    let mapped = if seg == seg_old || spanned { prefix } else { new_prefix }
+    let prefix = capture_prefix(count, n_old, spanned, span_first, old_prefix)
+    let mapped = if count == n_old || spanned { prefix } else { new_prefix }
     if !old_changed.is_empty() {
-      self.old_captures(prev, seg_old, old_changed, groups, spans, prefix=prefix, mapped=mapped, end=seg)
+      old_captures(prev, n_old, old_changed, groups, spans, prefix=prefix, mapped=mapped, end=count)
     }
     for layer in layers {
       let (br, first, last) = layer
@@ -3376,13 +2959,13 @@ fn Damage::changed(
     let head_ks_old : Array[Int] = []
     if need_layer_old || need_head_layer_old {
       let mut o = 0
-      for k in 0..<seg_old {
+      for k in 0..<n_old {
         let kv = prev[o + 5]
         if kv >= f4_5 {
           let ki = (kv + f_half).to_int()
           if ki == 8 || ki == 14 || ki == 15 {
             if need_layer_old {
-              layer_put(prev, k, ki, seg_old, layers, opens)
+              layer_put(prev, k, ki, n_old, layers, opens)
             }
           } else if ki == 13 && need_head_layer_old {
             head_ks_old.push(k)
@@ -3394,7 +2977,7 @@ fn Damage::changed(
     for layer in layers {
       let (br, first, last) = layer
       groups.push(br)
-      spans.push(old_span(first, last, prefix, seg, mapped=mapped))
+      spans.push(old_span(first, last, prefix, count, mapped=mapped))
     }
     if need_head_layer_now {
       for k in head_ks_now {
@@ -3403,7 +2986,7 @@ fn Damage::changed(
     }
     if need_head_layer_old {
       for k in head_ks_old {
-        self.header_layers(prev, k, groups, spans, true, prefix=prefix, mapped=mapped, end=seg)
+        self.header_layers(prev, k, groups, spans, true, prefix=prefix, mapped=mapped, end=count)
       }
     }
     if groups.length() > 0 {
@@ -3595,7 +3178,12 @@ fn joined_area(a : Rect, b : Rect) -> Double {
 // Merging a fractional edge strip with a bar can dirty the entire
 // viewport. Allow a fixed overhead for nearby edits. Fewer enforces the cap.
 fn compact_pair(a : Rect, b : Rect) -> Bool {
-  joined_area(a, b) <= (a.area() + b.area()) * 1.5 + 4096.0
+  compact(joined_area(a, b), a.area() + b.area())
+}
+
+/// Whether two of areas `sum` in all are drawn as one of area `joined` (compact_pair).
+fn compact(joined : Double, sum : Double) -> Bool {
+  joined <= sum * 1.5 + 4096.0
 }
 
 // Zero means no bound computed yet. A negative result rejects this pair.
@@ -3706,11 +3294,6 @@ struct GlassBox {
   mut margin : Double
 }
 
-fn GlassBox::copy(self : GlassBox) -> GlassBox {
-  let b = self.box
-  GlassBox::{ id: self.id, box: Rect::{ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }, first: self.first, last: self.last, margin: self.margin }
-}
-
 /// The one of `out` of capture `id`, put there where none is.
 fn glass_of(out : Array[GlassBox], id : Double) -> GlassBox {
   for g in out {
@@ -3723,6 +3306,9 @@ fn glass_of(out : Array[GlassBox], id : Double) -> GlassBox {
   g
 }
 
+/// The last place of a capture that whatever is drawn over it takes in too.
+let over_all : Int = 2147483647
+
 /// Instance `k` of `a` put in `out` where it is glass of a capture.
 fn glass_put(out : Array[GlassBox], a : FixedArray[Float], k : Int, cut~ : Bool = true) -> Unit {
   let id = a[k * inst_size + 20].to_double()
@@ -3731,7 +3317,10 @@ fn glass_put(out : Array[GlassBox], a : FixedArray[Float], k : Int, cut~ : Bool 
   }
   let g = glass_of(out, id)
   if k < g.first { g.first = k }
-  if k > g.last { g.last = k }
+  // (glass turned is drawn out of what the hosts copy for it (grab_of), and they leave out glass whose copy the part drawn
+  // does not meet: what changes over it takes it in as well, as what changes under it does)
+  let last = if a[k * inst_size + 32] != f0 { over_all } else { k }
+  if last > g.last { g.last = last }
   glass_box(a, k, g.box, cut=cut)
   g.margin = dmax(g.margin, glass_margin(a, k))
 }
@@ -3756,11 +3345,10 @@ fn glass_rects(glass : Array[GlassBox], spans~ : Array[(Int, Int)] = []) -> Arra
 
 // A former member can be far from another shape sharing its capture. Restore
 // their old union when that member changes or disappears.
-fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, changed : Array[GlassBox], out : Array[Rect], spans : Array[(Int, Int)], prefix~ : Int = -1, mapped~ : Int = -1, end~ : Int = 0) -> Unit {
+fn old_captures(prev : FixedArray[Float], count : Int, changed : Array[GlassBox], out : Array[Rect], spans : Array[(Int, Int)], prefix~ : Int = -1, mapped~ : Int = -1, end~ : Int = 0) -> Unit {
   let old : Array[GlassBox] = []
-  for k in 0..<seg {
+  for k in 0..<count {
     glass_put(old, prev, k)
-    self.group_glass(prev, k, old, true)
   }
   for g in old {
     for c in changed {
@@ -3775,14 +3363,11 @@ fn Damage::old_captures(self : Damage, prev : FixedArray[Float], seg : Int, chan
   }
 }
 
-/// What each capture of glass in the frame's first `seg` units copies, its headers' groups' glass with its own.
-fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : Bool) -> Array[Rect] {
+/// What each capture of glass in the frame's first `count` units copies.
+fn glass_groups(a : FixedArray[Float], count : Int) -> Array[Rect] {
   let glass : Array[GlassBox] = []
-  for k in 0..<seg {
+  for k in 0..<count {
     glass_put(glass, a, k)
-  }
-  for k in 0..<seg {
-    self.group_glass(a, k, glass, old)
   }
   glass_rects(glass)
 }
@@ -3792,11 +3377,11 @@ fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : B
 // span_changes compares equal gaps positionally. Require matching capture
 // boundaries too, including the stationary tail. A displaced pair, regroup
 // or changed capture falls back to the entire edit in both directions.
-fn span_order_kept(prev : FixedArray[Float], inst : FixedArray[Float], head : Int, seg : Int, old : Array[Int], now : Array[Int]) -> Bool {
+fn span_order_kept(prev : FixedArray[Float], inst : FixedArray[Float], head : Int, count : Int, old : Array[Int], now : Array[Int]) -> Bool {
   for p in 0..<old.length() {
     if old[p] != now[p] { return false }
   }
-  for k in head..<seg {
+  for k in head..<count {
     let o = k * inst_size
     if prev[o + 5] != inst[o + 5] { return false }
     if inst[o + 5] < f4_5 { continue }
@@ -3813,9 +3398,9 @@ fn span_order_kept(prev : FixedArray[Float], inst : FixedArray[Float], head : In
 }
 
 // A scroll span can remap draws even when the frame length stays the same.
-fn capture_prefix(seg : Int, seg_old : Int, spanned : Bool, span_first : Int, common_prefix : Int) -> Int {
-  if seg == seg_old && !spanned {
-    seg_old
+fn capture_prefix(count : Int, n_old : Int, spanned : Bool, span_first : Int, common_prefix : Int) -> Int {
+  if count == n_old && !spanned {
+    n_old
   } else if spanned && span_first >= 0 {
     span_first
   } else {
@@ -3846,23 +3431,31 @@ fn Damage::header_layers(self : Damage, a : FixedArray[Float], k : Int, groups :
   }
 }
 
+/// The last unit lens `k` of `a` holds, of `count` in all: its 12 says how many instances after it, a header standing for all
+/// it draws (span_of). None, not a number or past the last: as many as there are.
+fn lens_last(a : FixedArray[Float], k : Int, count : Int) -> Int {
+  let mut left = a[k * inst_size + 12].to_double()
+  let mut last = k
+  while left >= 1.0 && last + 1 < count {
+    last += 1
+    left -= (if a[last * inst_size + 5] == f13 { span_of(a, last) } else { 1 }).to_double()
+  }
+  last
+}
+
 // Keep both endpoint reaches in draw order. Stack entries hold the opening
 // unit and its output slot (-1 if clipped). An unmatched push stays open
 // through the frame, an unmatched pop may depend on anything before it.
-fn layer_put(a : FixedArray[Float], k : Int, kind : Int, seg : Int, out : Array[(Rect, Int, Int)], opens : Array[(Int, Int)]) -> Unit {
+fn layer_put(a : FixedArray[Float], k : Int, kind : Int, count : Int, out : Array[(Rect, Int, Int)], opens : Array[(Int, Int)]) -> Unit {
   let r = Rect::none()
   reach(a, k, r)
   let mut first = k
   let mut last = k
   if kind == 8 {
-    // The lens samples its following child run (slot 12), not later siblings.
-    // Bound the count before integer conversion, including infinity and NaN.
-    let raw = a[k * inst_size + 12].to_double()
-    let lim = (seg - k - 1).to_double()
-    last = if raw >= lim { seg - 1 } else if raw > 0.0 { k + raw.to_int() } else { k }
+    last = lens_last(a, k, count)
   } else if kind == 14 {
     opens.push((k, if r.empty() { -1 } else { out.length() }))
-    last = seg - 1
+    last = count - 1
   } else if kind == 15 {
     first = 0
     if !opens.is_empty() {
@@ -3877,13 +3470,28 @@ fn layer_put(a : FixedArray[Float], k : Int, kind : Int, seg : Int, out : Array[
   if !r.empty() { out.push((r, first, last)) }
 }
 
-fn blur_layers(a : FixedArray[Float], seg : Int) -> Array[(Rect, Int, Int)] {
+// Never write to this shared array: lens_spans.
+let no_lens_spans : Array[(Int, Int)] = []
+
+/// Each lens (kind 8) among the first `count` units of `a`, with the last it holds.
+fn lens_spans(a : FixedArray[Float], count : Int) -> Array[(Int, Int)] {
+  let mut out = no_lens_spans
+  for k in 0..<count {
+    if a[k * inst_size + 5] == f8 {
+      if out.is_empty() { out = [] }
+      out.push((k, lens_last(a, k, count)))
+    }
+  }
+  out
+}
+
+fn blur_layers(a : FixedArray[Float], count : Int) -> Array[(Rect, Int, Int)] {
   let out : Array[(Rect, Int, Int)] = []
   let opens : Array[(Int, Int)] = []
-  for k in 0..<seg {
+  for k in 0..<count {
     let kind = kind_at(a, k)
     if is_layer(kind) {
-      layer_put(a, k, kind, seg, out, opens)
+      layer_put(a, k, kind, count, out, opens)
     }
   }
   out
@@ -3925,9 +3533,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     telling: self.telling,
     groups: self.groups,
     stale,
-    groups_glass_n: self.groups_glass_n,
     groups_layers_n: self.groups_layers_n,
-    stale_glass_n: self.stale_glass_n,
     stale_layers_n: self.stale_layers_n,
     covers: self.covers,
     unit_at: self.unit_at,
@@ -3940,7 +3546,6 @@ fn Damage::clone_state(self : Damage) -> Damage {
     occ_w: self.occ_w,
     occ_h: self.occ_h,
     occ_units: self.occ_units,
-    occ_pieces: self.occ_pieces,
     occ_last: self.occ_last,
     occ_hid: self.occ_hid,
     cover_unit: self.cover_unit,
@@ -3954,12 +3559,6 @@ fn Damage::clone_state(self : Damage) -> Damage {
     occ_clip_r: if self.occ_clip_r.is_empty() { [] } else { self.occ_clip_r.copy() },
     occ_cover_tmp: make_floats(inst_size, f0),
     units: self.units,
-    prev_hash: self.prev_hash,
-    prev_at: self.prev_at,
-    cur_hash: self.cur_hash,
-    cur_at: self.cur_at,
-    stamp: self.stamp,
-    prev_stamp: self.prev_stamp,
     given_n: self.given_n,
     prev_grouped: self.prev_grouped,
     heads_at: if self.heads_at.is_empty() { [] } else { self.heads_at.copy() },
@@ -3967,20 +3566,12 @@ fn Damage::clone_state(self : Damage) -> Damage {
     kept_streams: self.kept_streams,
     kept_glass: self.kept_glass,
     kept_layers: self.kept_layers,
-    kept_seg: self.kept_seg,
-    seg_now: self.seg_now,
     step_far: self.step_far,
     step_ink: self.step_ink,
     step_known: self.step_known,
     dirty_tids: self.dirty_tids,
     scratch_ha: [],
     scratch_hb: [],
-    scratch_sa: [],
-    scratch_sb: [],
-    scratch_in_a: [],
-    scratch_in_b: [],
-    scratch_ra: [],
-    scratch_rb: [],
     scratch_exp_a: make_floats(0, f0),
     scratch_exp_b: make_floats(0, f0),
     scratch_exp_orig_a: [],
@@ -3989,14 +3580,6 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_diff: [],
     scratch_lists: [],
     diff_whole: false,
-    diff_shapes: false,
-    tail_known: -1,
-    band_work: 0L,
-    asked_changed: -1,
-    asked_id: 0,
-    asked_first: 0,
-    asked_span: 0,
-    asked_seg_by: 0,
     shift_now: None,
     moved_hits: self.moved_hits,
     occlude_moved_hits: self.occlude_moved_hits,
@@ -4004,7 +3587,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_moved_k: [],
     scratch_moved_u: [],
     scratch_moved_diff: [],
-    scratch_moved_seen: [],
+    scratch_moved_seen: Map::new(),
     scratch_parts: [],
     scratch_orders: [],
     scratch_layers_were: [],
@@ -4012,6 +3595,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_old_changed: [],
     scratch_skip_mapped: [],
     scratch_whole: false,
+    scratch_area: 0.0,
     paper_moved: false,
     scratch_shift_more: [],
     scratch_shift_more_at: [],
@@ -4047,9 +3631,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.telling = o.telling
   self.groups = o.groups
   self.stale = o.stale
-  self.groups_glass_n = o.groups_glass_n
   self.groups_layers_n = o.groups_layers_n
-  self.stale_glass_n = o.stale_glass_n
   self.stale_layers_n = o.stale_layers_n
   self.covers = o.covers
   self.unit_at = o.unit_at
@@ -4062,7 +3644,6 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.occ_w = o.occ_w
   self.occ_h = o.occ_h
   self.occ_units = o.occ_units
-  self.occ_pieces = o.occ_pieces
   self.occ_last = o.occ_last
   self.occ_hid = o.occ_hid
   self.cover_unit = o.cover_unit
@@ -4074,12 +3655,6 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.occ_clip_u = o.occ_clip_u
   self.occ_clip_r = o.occ_clip_r
   self.units = o.units
-  self.prev_hash = o.prev_hash
-  self.prev_at = o.prev_at
-  self.cur_hash = o.cur_hash
-  self.cur_at = o.cur_at
-  self.stamp = o.stamp
-  self.prev_stamp = o.prev_stamp
   self.given_n = o.given_n
   self.prev_grouped = o.prev_grouped
   self.heads_at = o.heads_at
@@ -4087,8 +3662,6 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.kept_streams = o.kept_streams
   self.kept_glass = o.kept_glass
   self.kept_layers = o.kept_layers
-  self.kept_seg = o.kept_seg
-  self.seg_now = o.seg_now
   self.step_far = o.step_far
   self.step_ink = o.step_ink
   self.step_known = o.step_known

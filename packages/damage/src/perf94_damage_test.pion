@@ -3,7 +3,7 @@
 // - `Damage::changed` single-pass special-kind tracking (`any_glass/layer/head` on `inst` and `prev` including replaced
 //   blur layers / replaced headers / stale-only groups / `stream_tex_base` / `dirty_tids` / `seg != seg_old` pure
 //   insert & delete) and exact `groups` / `self.seen` expansion order against a 6-pass reference.
-// - `Damage::occlude` + `Damage::occlude_moved` parity across mixed kinds (0, 1, 4, 5, 6, 8, 12, 13, 14, 15) and NaN.
+// - `Damage::occlude` + `Damage::occlude_moved` parity across mixed kinds (0, 1, 4, 5, 6, 8, 13, 14, 15) and NaN.
 
 fn d94_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -18,10 +18,10 @@ fn d94_pair_diff_ref(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb 
   for j in 0..<inst_size {
     let av = a[oa + j]
     let bv = b[ob + j]
-    if av != bv {
-      return j & -8
-    }
     if av.reinterpret_as_int() != bv.reinterpret_as_int() {
+      if av != bv {
+        return j & -8
+      }
       bits_differ = true
     }
   }
@@ -76,7 +76,7 @@ test "perf94: pair_diff matches naive 60-slot reference on earlier NaN, overflow
   let nan = (0.0 / 0.0).to_float()
   let inf = (1.0 / 0.0).to_float()
   let big = Float::from_double(3.0e38)
-  // 1. Earlier same-bit NaN in chunk 0 + later numeric diff in chunk 8..56 must report chunk 0.
+  // 1. Earlier same-bit NaN in chunk 0 + later numeric diff in chunk 8..56 must report the later one's chunk.
   for diff_slot in [8, 12, 24, 33, 59] {
     let a = make_floats(inst_size, Float::from_double(1.0))
     let b = make_floats(inst_size, Float::from_double(1.0))
@@ -85,9 +85,9 @@ test "perf94: pair_diff matches naive 60-slot reference on earlier NaN, overflow
     b[diff_slot] = Float::from_double(9.0)
     let got = pair_diff(a, 0, b, 0)
     let want = d94_pair_diff_ref(a, 0, b, 0)
-    d94_check(got == want && got == 0, "earlier NaN + later diff at " + diff_slot.to_string())
+    d94_check(got == want && got == (diff_slot & -8), "earlier NaN + later diff at " + diff_slot.to_string())
   }
-  // 2. Earlier same-bit NaN in chunk 8 + later -0.0 in chunk 16 must report chunk 8 (not -3).
+  // 2. Earlier same-bit NaN in chunk 8 + later -0.0 in chunk 16 must report the zero's sign alone.
   {
     let a = make_floats(inst_size, Float::from_double(1.0))
     let b = make_floats(inst_size, Float::from_double(1.0))
@@ -97,7 +97,7 @@ test "perf94: pair_diff matches naive 60-slot reference on earlier NaN, overflow
     b[17] = -0.0
     let got = pair_diff(a, 0, b, 0)
     let want = d94_pair_diff_ref(a, 0, b, 0)
-    d94_check(got == want && got == 8, "earlier NaN + later -0.0")
+    d94_check(got == want && got == -3, "earlier NaN + later -0.0")
   }
   // 3. Large finite floats overflowing sum to +Inf then cancelling with -Inf to NaN -> exact fallback.
   for mode in 0..<3 {
@@ -230,11 +230,9 @@ test "perf94: Damage::changed texture bases (stream, view, dirty layer, NaN) and
   d94_check(d94_rects_eq(pins, pdel), "pure mid-deletion damages exact same two rects")
 }
 
-test "perf94: Damage::changed telling order preserves glass -> blur_now -> blur_old -> group_layers" {
-  // Verify fused post-diff scan produces the exact same `groups` expansion and `self.seen` log.
+test "perf94: what changed under glass, a blur layer and a group's own of either has each drawn again whole" {
   let g = make_floats(2 * inst_size, f0)
   d94_put(g, 0, 30.0, 30.0, 40.0, 40.0, 6, 1.0)
-  g[20] = Float::from_double(-2.0)
   d94_put(g, 1, 50.0, 50.0, 50.0, 50.0, 14, 1.0)
   g[1 * inst_size + 7] = Float::from_double(3.0)
 
@@ -311,7 +309,7 @@ fn d94_expand_ref(
     let (rx, ry, rw, rh) = r
     parts.push(Rect::{ x0: rx, y0: ry, x1: rx + rw, y1: ry + rh })
   }
-  let groups = d.glass_groups(inst, seg, false)
+  let groups = glass_groups(inst, seg)
   for br in blur_layers(inst, seg) {
     groups.push(br.0)
   }
@@ -361,7 +359,6 @@ test "perf94: randomized 100-frame differential parity against 6-pass glass/blur
   let rng = D93Rng::{ s: 9401L }
   let g_glass = make_floats(2 * inst_size, f0)
   d94_put(g_glass, 0, 10.0, 10.0, 40.0, 40.0, 6, 1.0)
-  g_glass[20] = Float::from_double(-7.0)
   d94_put(g_glass, 1, 20.0, 20.0, 45.0, 45.0, 14, 1.0)
   g_glass[1 * inst_size + 7] = Float::from_double(2.0)
 
@@ -434,8 +431,7 @@ test "perf94: randomized 100-frame differential parity against 6-pass glass/blur
     // capture in the current scene, even when the ordinary diff was strictly above it.
     if got.length() > 0 && got[0].2 >= 0.0 {
       let _ = ref_d.next(s1, n1, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0, groups=true)
-      let seg = pieces_from(ref_d.prev, ref_d.n)
-      let (expected, _) = d94_expand_ref(ref_d, ref_d.prev, seg, ref_d.prev, seg, got, 400.0, 800.0)
+      let (expected, _) = d94_expand_ref(ref_d, ref_d.prev, ref_d.n, ref_d.prev, ref_d.n, got, 400.0, 800.0)
       let known : Array[(Double, Double, Double, Double)] = []
       for r in got {
         known.push((r.0, r.1, r.0 + r.2, r.1 + r.3))

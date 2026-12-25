@@ -1,0 +1,363 @@
+// The picture of told_test.pion: a pixel is a hash of what is drawn on it, in order, by what of each unit it is, so that one
+// not drawn again where anything on it changed is another pixel, whatever it would look like.
+
+struct TdRng {
+  mut s : Int64
+}
+
+fn TdRng::below(self : TdRng, n : Int) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  if n <= 0 { 0 } else { ((self.s >> 33) & 0x7FFFFFFFL).to_int() % n }
+}
+
+fn TdRng::one_in(self : TdRng, n : Int) -> Bool {
+  self.below(n) == 0
+}
+
+let td_w : Int = 200
+let td_h : Int = 140
+
+fn td_mix(h : Int64, v : Int64) -> Int64 {
+  let x = (h ^ v) * 0x2545F4914F6CDD1DL + 0x1234567L
+  x ^ ((x >> 31) & 0x1FFFFFFFFL)
+}
+
+fn td_mix_float(h : Int64, v : Float) -> Int64 {
+  td_mix(h, v.reinterpret_as_int().to_int64())
+}
+
+/// A number in sixteenths of a point, as every place and size here is a whole number of them.
+fn td_16(v : Float) -> Int {
+  (v.to_double() * 16.0).to_int()
+}
+
+/// A group as a host has it: its instances, which of each one's cuts and fades move with it (group_info.pion's
+/// `raw_inst_out`), and how many instances it draws, those of its headers in their place.
+struct TdGroup {
+  inst : FixedArray[Float]
+  moves : FixedArray[Int]
+  n : Int
+  room : Int
+}
+
+/// A picture, `s` pixels a point; what it is drawn with, the groups set and how often each picture was drawn anew; and
+/// what its glass took of what is under it, by its capture and how many times that was taken before it in the frame,
+/// kept from frame to frame, with the one glass draws with now.
+struct TdPic {
+  s : Int
+  w : Int
+  h : Int
+  mut px : FixedArray[Int64]
+  all : FixedArray[Bool]
+  groups : Map[Int, TdGroup]
+  drawn : Map[Int, Int]
+  taken : Map[Int, FixedArray[Int64]]
+  times : Map[Int, Int]
+  mut bound : Int
+  mut with : FixedArray[Int64]
+  /// The pictures under those drawn apart now, layers and lenses (TdPic::apart), and whether one is a lens.
+  under : Array[FixedArray[Int64]]
+  mut through : Bool
+}
+
+fn TdPic::new(s : Int) -> TdPic {
+  let n = td_w * s * td_h * s
+  TdPic::{ s, w: td_w * s, h: td_h * s, px: FixedArray::make(n, 0L), all: FixedArray::make(n, true), groups: Map::new(), drawn: Map::new(), taken: Map::new(), times: Map::new(), bound: 0, with: FixedArray::make(0, 0L), under: [], through: false }
+}
+
+/// What the rounded cut of radii at `r`, smoothness at `sm`, box at `b` of `a` leaves of the pixel whose middle is at
+/// `x`, `y` (sixteenths), the edges of its box `bits` says moved by `mx` `my`: 0 all of it, 1 none, else what of a corner
+/// it is.
+fn td_round(a : FixedArray[Float], r : Int, sm : Int, b : Int, x : Int, y : Int, bits : Int, mx : Int, my : Int) -> Int64 {
+  let most = dmax(dmax(a[r].to_double(), a[r + 1].to_double()), dmax(a[r + 2].to_double(), a[r + 3].to_double()))
+  let least = dmin(dmin(a[r].to_double(), a[r + 1].to_double()), dmin(a[r + 2].to_double(), a[r + 3].to_double()))
+  if most <= 0.0 && least >= 0.0 {
+    return 0L
+  }
+  let x0 = td_16(a[b]) + (if (bits & 1) != 0 { mx } else { 0 })
+  let y0 = td_16(a[b + 1]) + (if (bits & 2) != 0 { my } else { 0 })
+  let x1 = td_16(a[b + 2]) + (if (bits & 4) != 0 { mx } else { 0 })
+  let y1 = td_16(a[b + 3]) + (if (bits & 8) != 0 { my } else { 0 })
+  let inside = x >= x0 && x < x1 && y >= y0 && y < y1
+  if most > 0.0 && !inside {
+    return 1L
+  }
+  // (from the top left on, the way round)
+  for c in 0..<4 {
+    let rad = a[r + c].to_double().abs()
+    let smooth = a[sm + c].to_double()
+    let reach = (rad * 16.0 * (if smooth < 0.0 { 1.0 } else if smooth >= 1.0 { 1.25 } else { 1.75 })).to_int()
+    let dx = if c == 0 || c == 3 { x - x0 } else { x1 - x }
+    let dy = if c < 2 { y - y0 } else { y1 - y }
+    if inside && dx < reach && dy < reach {
+      return td_mix(td_mix(dx.to_int64() * 65536L + dy.to_int64(), a[r + c].reinterpret_as_int().to_int64()), a[sm + c].reinterpret_as_int().to_int64()) | 2L
+    }
+  }
+  if most > 0.0 || !inside { 0L } else { 1L }
+}
+
+/// Where a unit is drawn: moved by `mx`, `my` (sixteenths), cut also to `x0` to `y1`, and faded out by `faded` with all of
+/// the header of the frame drawing it (below 0: none).
+struct TdAt {
+  mx : Int
+  my : Int
+  x0 : Int
+  y0 : Int
+  x1 : Int
+  y1 : Int
+  faded : Float
+}
+
+/// The first `n` instances of `a` drawn in their order where `mask` holds, their cuts
+/// and fades moving as `moves` say. `spread`: a header has room after it for what its group draws, as in a frame.
+fn TdPic::run(self : TdPic, a : FixedArray[Float], n : Int, moves : FixedArray[Int], at : TdAt, mask : FixedArray[Bool], spread : Bool) -> Unit {
+  let mut lens = -1
+  let mut lens_end = 0
+  let mut k = 0
+  while k <= n {
+    if lens >= 0 && (k >= lens_end || k == n) {
+      self.put_on(a, lens, moves[lens], at, mask)
+      self.through = false
+      lens = -1
+    }
+    if k == n { break }
+    let o = k * inst_size
+    let kind = a[o + 5].to_int()
+    let inner = if self.under.is_empty() { mask } else { self.all }
+    if kind == 14 || kind == 8 {
+      self.apart()
+      if kind == 8 {
+        lens = k
+        lens_end = k + 1 + a[o + 12].to_int()
+        self.through = true
+      }
+    } else if kind == 15 {
+      self.put_on(a, k, moves[k], at, mask)
+    } else if kind == 13 {
+      self.group(a, o, at, inner)
+    } else {
+      self.unit(a, k, moves[k], at, inner)
+    }
+    k += if spread && kind == 13 && a[o + 14] > f1 { a[o + 14].to_int() } else { 1 }
+  }
+}
+
+/// The group the header at `o` of `a` draws, where it moves and cuts it.
+fn TdPic::group(self : TdPic, a : FixedArray[Float], o : Int, at : TdAt, mask : FixedArray[Bool]) -> Unit {
+  guard self.groups.get(a[o + 12].to_int()) is Some(g) else { return }
+  let cuts = a[o + 16] != f0 || a[o + 17] != f0 || a[o + 18] != f0 || a[o + 19] != f0
+  let edge = fn(j : Int, of : Int) -> Int {
+    let v = td_16(a[o + 16 + j])
+    if !cuts || (if j < 2 { v < of } else { v > of }) { of } else { v }
+  }
+  self.run(g.inst, g.n, g.moves, TdAt::{
+    mx: at.mx + td_16(a[o]),
+    my: at.my + td_16(a[o + 1]),
+    x0: edge(0, at.x0),
+    y0: edge(1, at.y0),
+    x1: edge(2, at.x1),
+    y1: edge(3, at.y1),
+    faded: if at.faded < f0 { a[o + 11] } else { at.faded },
+  }, mask, false)
+}
+
+/// What is drawn from here on is drawn apart, on nothing, all of it (a host's layer holds what it draws whole, whatever
+/// part of the frame is asked), until TdPic::put_on.
+fn TdPic::apart(self : TdPic) -> Unit {
+  self.under.push(self.px)
+  self.px = FixedArray::make(self.px.length(), 0L)
+  self.bound = 0
+}
+
+/// What was drawn apart put on what is under it, in the box of the layer or lens `k` of `a`, each pixel by those round it.
+fn TdPic::put_on(self : TdPic, a : FixedArray[Float], k : Int, bits : Int, at : TdAt, mask : FixedArray[Bool]) -> Unit {
+  let o = k * inst_size
+  let held = self.px
+  let px = self.under[self.under.length() - 1]
+  let _ = self.under.pop()
+  self.px = px
+  self.bound = 0
+  let mask = if self.under.is_empty() { mask } else { self.all }
+  let (px0, py0, px1, py1) = self.box(a, o, 0, bits, at)
+  let mut look = td_mix_float(2L, at.faded)
+  for j in 5..<16 { if j != 12 { look = td_mix_float(look, a[o + j]) } }
+  let far = self.far(a, o)
+  for py in py0..<py1 {
+    for qx in px0..<px1 {
+      let i = py * self.w + qx
+      if !mask[i] { continue }
+      let mut any = false
+      let mut h = look
+      for e in 0..<5 {
+        let v = self.beside(held, qx, py, e, far)
+        any = any || v != 0L
+        h = td_mix(h, v)
+      }
+      if any { px[i] = td_mix(px[i], h) }
+    }
+  }
+}
+
+/// How far away the glass or layer at `o` of `a` reads each of its pixels, by its blur (slot 7).
+fn TdPic::far(self : TdPic, a : FixedArray[Float], o : Int) -> Int {
+  self.s * (2 + 3 * a[o + 7].to_int())
+}
+
+/// The pixel of `of` at `x`, `y`, or (`e` 1 to 4) one `far` beside it: none past the picture.
+fn TdPic::beside(self : TdPic, of : FixedArray[Int64], x : Int, y : Int, e : Int, far : Int) -> Int64 {
+  let gx = x + (if e == 1 { far } else if e == 2 { -far } else { 0 })
+  let gy = y + (if e == 3 { far } else if e == 4 { -far } else { 0 })
+  if gx >= 0 && gx < self.w && gy >= 0 && gy < self.h { of[gy * self.w + gx] } else { 0L }
+}
+
+/// The pixels whose middles are in the box at `o` of `a`, `grow` wider all round, cut by its square cut (each edge moving
+/// as `bits` say) and as `at` cuts all; on an edge too, on either side of it, as in the hosts.
+fn TdPic::box(self : TdPic, a : FixedArray[Float], o : Int, grow : Int, bits : Int, at : TdAt) -> (Int, Int, Int, Int) {
+  let step = 16 / self.s
+  let edge = fn(j : Int, own : Int, of : Int, window : Int) -> Int {
+    let cut = td_16(a[o + 16 + j]) + (if (bits & (1 << j)) == 0 { 0 } else if j % 2 == 0 { at.mx } else { at.my })
+    let mut v = own
+    for c in [cut, of, window] { if if j < 2 { c > v } else { c < v } { v = c } }
+    (v + step / 2 - (if j < 2 { 1 } else { 0 })) / step
+  }
+  let x = td_16(a[o]) + at.mx
+  let y = td_16(a[o + 1]) + at.my
+  (
+    edge(0, x - grow, at.x0, 0),
+    edge(1, y - grow, at.y0, 0),
+    edge(2, x + td_16(a[o + 2]) + grow, at.x1, td_w * 16),
+    edge(3, y + td_16(a[o + 3]) + grow, at.y1, td_h * 16),
+  )
+}
+
+/// The instance at `k` of `a` drawn where `mask` holds, its cuts and fades moving as `bits` say.
+fn TdPic::unit(self : TdPic, a : FixedArray[Float], k : Int, bits : Int, at : TdAt, mask : FixedArray[Bool]) -> Unit {
+  let o = k * inst_size
+  let kind = a[o + 5].to_int()
+  // (glass of another capture than the one bound takes its own of all under it: where nothing is drawn again, what it
+  // took the frame before; in a lens always, for itself)
+  let glass = kind == 6
+  if glass && self.through {
+    self.with = self.px.copy()
+  } else if glass && a[o + 20].to_int() != self.bound {
+    self.bound = a[o + 20].to_int()
+    let time = self.times.get(self.bound).unwrap_or(0)
+    self.times.set(self.bound, time + 1)
+    let key = time * 100 - self.bound
+    let was = self.taken.get(key)
+    let now = self.px.copy()
+    for i in 0..<now.length() {
+      if !mask[i] { now[i] = match was { Some(w) => w[i], None => -99L } }
+    }
+    self.taken.set(key, now)
+    self.with = now
+  }
+  let (px0, py0, px1, py1) = self.box(a, o, if kind == 2 { (a[o + 7].to_double() * 48.0).to_int() } else { 0 }, bits, at)
+  if px1 <= px0 || py1 <= py0 {
+    return
+  }
+  let x = td_16(a[o]) + at.mx
+  let y = td_16(a[o + 1]) + at.my
+  // (what it is, wherever it is: one flat colour is the same however big it is)
+  let flat = kind == 0 && a[o + 4] == f0
+  let mut look = 1L
+  for j in (if flat { 4 } else { 2 })..<16 { look = td_mix_float(look, a[o + j]) }
+  for j in 20..<24 { look = td_mix_float(look, a[o + j]) }
+  let tid = a[o + 20].to_int()
+  if tid > 0 { look = td_mix(look, self.drawn.get(tid).unwrap_or(0).to_int64()) }
+  if at.faded > f0 { look = td_mix_float(look, at.faded) }
+  // (one flat colour that covers what is under it, or one that lets it through)
+  let over = flat && a[o + 11] == f1 && at.faded <= f0
+  let taken = self.with
+  let fades = a[o + 53] != f0 || a[o + 55] != f0 || a[o + 57] != f0 || a[o + 59] != f0
+  let far = self.far(a, o)
+  let step = 16 / self.s
+  for py in py0..<py1 {
+    for qx in px0..<px1 {
+      let i = py * self.w + qx
+      if !mask[i] {
+        continue
+      }
+      let cx = qx * step + step / 2
+      let cy = py * step + step / 2
+      let mut h = if flat { look } else { td_mix(look, (cx - x).to_int64() * 65536L + (cy - y).to_int64()) }
+      let mut part = false
+      let first = td_round(a, o + 24, o + 28, o + 60, cx, cy, bits >> 14, at.mx, at.my)
+      let outer = td_round(a, o + 44, o + 48, o + 40, cx, cy, bits >> 4, at.mx, at.my)
+      if first == 1L || outer == 1L {
+        continue
+      }
+      if first != 0L || outer != 0L {
+        h = td_mix(td_mix(h, first), outer)
+        part = true
+      }
+      if fades {
+        let mut gone = false
+        for f in 0..<4 {
+          let width = (a[o + 53 + f * 2].to_double().abs() * 16.0).to_int()
+          if width == 0 { continue }
+          let place = td_16(a[o + 52 + f * 2]) + (if (bits & (512 << f)) == 0 { 0 } else if f < 2 { at.my } else { at.mx })
+          let into = if f == 0 { cy - place } else if f == 1 { place - cy } else if f == 2 { cx - place } else { place - cx }
+          if into <= 0 {
+            gone = true
+          } else if into < width {
+            h = td_mix(h, into.to_int64() * 4096L + width.to_int64() + f.to_int64() * 0x1000000L)
+            part = true
+          }
+        }
+        if gone { continue }
+      }
+      let mut under = self.px[i]
+      if glass {
+        under = 0L
+        for e in 0..<5 { under = td_mix(under, self.beside(taken, qx, py, e, far)) }
+      }
+      self.px[i] = if over && !part { h } else { td_mix(under, h) }
+    }
+  }
+}
+
+/// The frame `a` (`count` instances) drawn where `mask` holds, the rest left as it was.
+fn TdPic::frame(self : TdPic, a : FixedArray[Float], count : Int, mask : FixedArray[Bool]) -> Unit {
+  for i in 0..<mask.length() {
+    if mask[i] { self.px[i] = 0L }
+  }
+  self.bound = 0
+  self.times.clear()
+  let at = TdAt::{ mx: 0, my: 0, x0: 0, y0: 0, x1: td_w * 16, y1: td_h * 16, faded: -1.0f }
+  self.run(a, count, FixedArray::make(count + 1, 0), at, mask, true)
+}
+
+/// The pixels the shift `sh` moves, moved.
+fn TdPic::shift(self : TdPic, sh : ScrollShift) -> Unit {
+  let s = self.s.to_double()
+  let x0 = (sh.clip_x * s - 1.0e-6).ceil().to_int()
+  let y0 = (sh.clip_y * s - 1.0e-6).ceil().to_int()
+  let x1 = ((sh.clip_x + sh.clip_w) * s + 1.0e-6).floor().to_int()
+  let y1 = ((sh.clip_y + sh.clip_h) * s + 1.0e-6).floor().to_int()
+  let was = self.px.copy()
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let fx = x - sh.dx_px
+      let fy = y - sh.dy_px
+      // (what the move bares is unknown)
+      self.px[y * self.w + x] = if fx >= x0 && fx < x1 && fy >= y0 && fy < y1 { was[fy * self.w + fx] } else { -77L }
+    }
+  }
+}
+
+fn TdPic::mask(self : TdPic, parts : Array[(Double, Double, Double, Double)]) -> FixedArray[Bool] {
+  let m = FixedArray::make(self.w * self.h, false)
+  let s = self.s.to_double()
+  for p in parts {
+    let whole = p.2 < 0.0
+    let x0 = if whole { 0 } else { dmax((p.0 * s).floor(), 0.0).to_int() }
+    let y0 = if whole { 0 } else { dmax((p.1 * s).floor(), 0.0).to_int() }
+    let x1 = if whole { self.w } else { dmin(((p.0 + p.2) * s).ceil(), self.w.to_double()).to_int() }
+    let y1 = if whole { self.h } else { dmin(((p.1 + p.3) * s).ceil(), self.h.to_double()).to_int() }
+    for y in y0..<y1 {
+      for x in x0..<x1 { m[y * self.w + x] = true }
+    }
+  }
+  m
+}

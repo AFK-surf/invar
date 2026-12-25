@@ -154,6 +154,24 @@ test "capture order: an overlapping sibling after lens content stays local" {
   debug_assert(rects_eq(next_frame(d, a), [(113.0, 93.0, 8.0, 8.0)]), "after the child run")
 }
 
+test "capture order: a header in a lens counts for all it draws, what is after the lens stays local" {
+  // (a lens of a header standing for three, in the frame with its room; a unit over the lens after it, glass after that)
+  let d = Damage::new()
+  d.group_set(7, mk_frame([(110.0, 90.0, 4.0, 4.0, 0), (110.0, 95.0, 4.0, 4.0, 0), (110.0, 100.0, 4.0, 4.0, 0)]), 3)
+  let a = mk_frame([
+    (100.0, 80.0, 60.0, 40.0, 8), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 0), (0.0, 0.0, 0.0, 0.0, 0),
+    (115.0, 95.0, 4.0, 4.0, 0), (300.0, 80.0, 20.0, 20.0, 5),
+  ])
+  gd_head(a, 1, 7, 3, 0.0, 0.0)
+  a[12] = 3.0
+  a[5 * 64 + 20] = -1.0
+  let _ = gd_next(d, a)
+  let b = copy_frame(a)
+  b[4 * 64 + 8] = 0.5
+  debug_assert(rects_eq(gd_next(d, b), [(113.0, 93.0, 8.0, 8.0)]), "after what the lens holds")
+  debug_assert(d.binds_of(d.prev, 4, true).length() == 1, "the glass after the lens is not in it")
+}
+
 test "capture order: old intervals before, across and after the edit" {
   debug_assert(old_span(56, 62, 96, 189) == (56, 62), "stable prefix")
   debug_assert(old_span(90, 130, 96, 189) == (90, 189), "straddles insertion")
@@ -197,7 +215,7 @@ test "capture order: equal-length scroll preserves only the prefix before the sp
   debug_assert(b.length() == a.length(), "same frame length")
   sp_next(d, a, 2.0)
   let parts = sp_next(d, b, 2.0)
-  debug_assert(d.shift() is Some(_) && !d.diff_shapes && !sp_whole(parts), "span shift")
+  debug_assert(d.shift() is Some(_) && !d.diff_whole && !sp_whole(parts), "span shift")
   let prefix = capture_prefix(n, n, true, 4, 0)
   debug_assert(old_span(1, 2, prefix, n) == (1, 2), "unchanged blur")
   debug_assert(old_span(4, 4, prefix, n) == (4, n), "first moving row")

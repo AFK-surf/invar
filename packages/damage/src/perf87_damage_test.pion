@@ -1,8 +1,7 @@
 // Perf-87 parity tests for `packages/damage`:
 // - `Damage::group_set` single-pass reach (glyph kind==1, box kind==0, glass kind==5/6, header kind==13).
 // - `Damage::pair_step` 8-double fast-skip (slots 4..59 after 0..3 upfront) across differing slots 0..59.
-// - `same_pair` 8-way unrolled comparison across all 60 slots (including tail slots 56..59).
-// - `same_pieces` 6-segment unrolled comparison across aligned/unaligned starts and every segment slot.
+// - `same_pair` across all 60 slots (including tail slots 56..59).
 
 fn d87_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -10,7 +9,7 @@ fn d87_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "perf87: same_pair 8-way unroll detects single-slot changes at all 60 positions including tail" {
+test "perf87: same_pair detects single-slot changes at all 60 positions including tail" {
   let a = make_floats(inst_size * 2, f0)
   let b = make_floats(inst_size * 2, f0)
   for j in 0..<inst_size {
@@ -28,45 +27,6 @@ test "perf87: same_pair 8-way unroll detects single-slot changes at all 60 posit
   d87_assert(same_pair(a, 0, b, 1), "restored instances must match")
 }
 
-test "perf87: same_pieces 6-segment chunk unroll matches aligned and unaligned spans" {
-  let a = make_floats(inst_size * 5, f0)
-  let b = make_floats(inst_size * 5, f0)
-  // Fill 20 segments across 4 instances starting at seg_a = 1, seg_b = 1.
-  for s in 0..<20 {
-    let grp = s / 6
-    let rem = s % 6
-    let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
-    for c in 0..<4 {
-      let v = Float::from_int(s * 4 + c + 1)
-      a[off + c] = v
-      b[off + c] = v
-    }
-  }
-  // Exact multiples of 6, aligned + tail, unaligned crossing multiple 6-segment chunks.
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 6), "span [0..6) must match")
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 12), "span [0..12) must match")
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 18), "span [0..18) must match")
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 20), "span [0..20) must match")
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 3, 15), "unaligned span [3..18) must match")
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 6, 12), "aligned span [6..18) must match")
-  // Mutate every single coordinate of all 20 segments and verify detection.
-  for s in 0..<20 {
-    let grp = s / 6
-    let rem = s % 6
-    let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
-    for c in 0..<4 {
-      let orig = b[off + c]
-      b[off + c] = orig + 1.0
-      d87_assert(!same_pieces(a, 1, 5, b, 1, 5, 0, 20), "full span missed seg " + s.to_string() + " coord " + c.to_string())
-      if s >= 3 && s < 18 {
-        d87_assert(!same_pieces(a, 1, 5, b, 1, 5, 3, 15), "unaligned span missed seg " + s.to_string() + " coord " + c.to_string())
-      }
-      b[off + c] = orig
-    }
-  }
-  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 20), "restored segments must match")
-}
-
 test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot 0..59" {
   let base_a = make_floats(inst_size, f0)
   base_a[0] = 20.0
@@ -74,10 +34,7 @@ test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot
   base_a[2] = 40.0
   base_a[3] = 20.0
   base_a[5] = 0.0
-  base_a[16] = 0.0
-  base_a[17] = 0.0
-  base_a[18] = 400.0
-  base_a[19] = 400.0
+  ic_cut_close(base_a, 0)
   for slot in 0..<inst_size {
     if slot == 5 {
       continue
@@ -108,7 +65,7 @@ test "perf87: Damage::group_set single pass tracks glyph, box, glass, and header
   child[18] = 300.0
   child[19] = 300.0
   d.group_set(42, child, 1)
-  let g = make_floats(4 * inst_size, f0)
+  let g = make_floats(3 * inst_size, f0)
   // 0: glyph (kind == 1), unrotated, clipped to 0..300x0..300
   g[0] = 10.0
   g[1] = 20.0
@@ -134,10 +91,7 @@ test "perf87: Damage::group_set single pass tracks glyph, box, glass, and header
   let o2 = 2 * inst_size
   g[o2 + 5] = 13.0
   g[o2 + 12] = 42.0
-  // 3: shape pieces (kind == 12, ignored)
-  let o3 = 3 * inst_size
-  g[o3 + 5] = 12.0
-  d.group_set(7, g, 4)
+  d.group_set(7, g, 3)
   match d.groups.get(7) {
     Some(info) => {
       d87_assert(info.own.x0 == 8.0, "expected own.x0 == 8.0")

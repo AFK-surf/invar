@@ -63,6 +63,7 @@ EMBED_EXCLUDED = (
     "*_test.pion",
     "*_wbtest.pion",
     # Nested workspace packages outside EMBED_PION_PACKAGES.
+    "packages/damage/judge/**",
     "packages/damage/parity/**",
     "packages/host_remote/tests/**",
 )

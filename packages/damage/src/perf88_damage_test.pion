@@ -2,10 +2,10 @@
 // - `same_pair_diff` returns `-1` on match and the exact 8-slot chunk offset (`0, 8, ..., 56`) on single/multi-slot
 //   mutations across all 60 slots (including NaN).
 // - `Damage::pair_step_from` unrolled slot classification matches an independent reference across all kinds
-//   (`0, 1, 2, 4, 5, 6, 10, 11, 12, 13`) and all 60 slots, plus `first_diff = -1`, `> 1e6` clip sentinel,
+//   (`0, 1, 2, 4, 5, 6, 10, 11, 13`) and all 60 slots, plus `first_diff = -1`, `> 1e6` clip sentinel,
 //   line-endpoint (`kind == 10`), and rotation arc reach.
 // - `Damage::next` / `Damage::moved` with `track_step=false` produce identical dirty rects while yielding `step() == None`.
-// - `group_info` register-accumulated `rx0..ry1` + inlined `kind == 0` (plain, bubble-tail, rotated) + `kind == 12`
+// - `group_info` register-accumulated `rx0..ry1` + inlined `kind == 0` (plain, bubble-tail, rotated)
 //   matches `reach(cut=false)` bit-for-bit.
 
 fn d88_check(cond : Bool, msg : String) -> Unit {
@@ -56,7 +56,7 @@ fn d88_ref_pair_step(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb 
   let oa = ka * inst_size
   let ob = kb * inst_size
   let kind = b[ob + 5].to_int()
-  if a[oa + 5] != b[ob + 5] || kind == 12 || kind == 13 {
+  if a[oa + 5] != b[ob + 5] || kind == 13 {
     return None
   }
   let mut far = 0.0
@@ -158,7 +158,7 @@ test "perf88: same_pair_diff returns exact 8-slot chunk offset across all 60 slo
 }
 
 test "perf88: pair_step_from matches reference across all kinds and all 60 slots" {
-  let kinds : Array[Int] = [0, 1, 2, 4, 5, 6, 10, 11, 12, 13]
+  let kinds : Array[Int] = [0, 1, 2, 4, 5, 6, 10, 11, 13]
   for kind in kinds {
     let base = make_floats(inst_size, f0)
     base[0] = 20.0
@@ -246,8 +246,8 @@ test "perf88: track_step=false skips step tracking without changing dirty rects"
   d88_check(d_off.step() is None, "track_step=false must yield None")
 }
 
-test "perf88: group_info inlined kind 0 (plain, tail, rotated) and kind 12 matches reach" {
-  let inst = make_floats(inst_size * 5, f0)
+test "perf88: group_info inlined kind 0 (plain, tail, rotated) matches reach" {
+  let inst = make_floats(inst_size * 4, f0)
   // 0: kind 1 glyph
   inst[0] = 20.0
   inst[1] = 25.0
@@ -279,17 +279,9 @@ test "perf88: group_info inlined kind 0 (plain, tail, rotated) and kind 12 match
   inst[b3 + 32] = 0.7
   inst[b3 + 33] = 20.0
   inst[b3 + 34] = 95.0
-  // 4: kind 12 (no-op reach)
-  let b4 = inst_size * 4
-  inst[b4] = -500.0
-  inst[b4 + 1] = -500.0
-  inst[b4 + 2] = 2000.0
-  inst[b4 + 3] = 2000.0
-  inst[b4 + 5] = 12.0
-
-  let info = group_info(inst, 5)
+  let info = group_info(inst, 4)
   let ref_rect = Rect::none()
-  for k in 0..<5 {
+  for k in 0..<4 {
     reach(inst, k, ref_rect, cut=false)
   }
   d88_check(info.own.x0 == ref_rect.x0, "own.x0 mismatch")
