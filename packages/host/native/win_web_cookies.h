@@ -475,6 +475,9 @@ struct WinCookieSetItem {
 typedef std::function<void(HRESULT, const std::string &)> WinDevToolsDone;
 typedef std::function<void(const wchar_t *, const std::string &, WinDevToolsDone)> WinDevTools;
 
+struct WinCookieJob;
+static void win_cookie_cancel_delete_retry(WinCookieJob *job);
+
 struct WinCookieJob {
   int32_t req_id = 0;
   bool is_set = false;
@@ -497,6 +500,7 @@ struct WinCookieJob {
   unsigned run = 0;
   bool lost = false;
   WinDevTools devtools;
+  UINT_PTR delete_retry_timer = 0;
   HWND temp_hwnd = NULL;
   DWORD browser_pid = 0;  // the browser process asked
   ComPtr<ICoreWebView2Controller> temp_ctrl;
@@ -531,7 +535,10 @@ struct WinCookieJob {
     }
   }
 
-  ~WinCookieJob() { release_temp_ctrl(); }
+  ~WinCookieJob() {
+    win_cookie_cancel_delete_retry(this);
+    release_temp_ctrl();
+  }
 };
 
 static std::map<std::string, std::deque<std::shared_ptr<WinCookieJob>>> &win_cookie_queues =
@@ -689,8 +696,31 @@ static void win_cookie_post_deferred_close(WinCookieDeferredClose *d) {
   }
 }
 
+// Bounded timer-based retry for post-delete readback: DeleteCookiesWithDomainAndPath is fire-and-forget async
+// (it reads before deleting), so a read issued right after it can overtake the deletion under high load.
+static UINT win_cookie_delete_wait_ms = 1500;
+static UINT win_cookie_delete_step_ms = 15;
+struct WinCookieDeleteRetry {
+  std::weak_ptr<WinCookieJob> job;
+  ComPtr<ICoreWebView2CookieManager> cm;
+  unsigned run = 0;
+  ULONGLONG deadline = 0;
+  UINT delay_ms = 0;
+};
+static std::map<UINT_PTR, WinCookieDeleteRetry> &win_cookie_delete_retries =
+    *new std::map<UINT_PTR, WinCookieDeleteRetry>();
+
+static void win_cookie_cancel_delete_retry(WinCookieJob *job) {
+  if (!job || !job->delete_retry_timer) return;
+  UINT_PTR id = job->delete_retry_timer;
+  job->delete_retry_timer = 0;
+  KillTimer(NULL, id);
+  win_cookie_delete_retries.erase(id);
+}
+
 // Its web view watched no more.
 static void win_cookie_unwatch(WinCookieJob *job) {
+  win_cookie_cancel_delete_retry(job);
   bool ended = job->web && !win_cookie_cm_of(job->web.Get());
   if (job->web && !ended) job->web->remove_ProcessFailed(job->watch_tok);
   job->web.Reset();
@@ -1070,24 +1100,84 @@ static bool win_cookie_there(const std::shared_ptr<WinCookieJob> &job, const std
   return true;
 }
 
+static void win_cookie_deleted_read_step(const std::shared_ptr<WinCookieJob> &job,
+                                         ComPtr<ICoreWebView2CookieManager> cm,
+                                         ULONGLONG deadline, UINT next_delay_ms, int sync_left);
+
+static VOID CALLBACK win_cookie_delete_retry_proc(HWND, UINT, UINT_PTR id, DWORD) {
+  KillTimer(NULL, id);
+  auto it = win_cookie_delete_retries.find(id);
+  if (it == win_cookie_delete_retries.end()) return;
+  WinCookieDeleteRetry r = std::move(it->second);
+  win_cookie_delete_retries.erase(it);
+  auto job = r.job.lock();
+  if (!job) return;
+  if (job->delete_retry_timer == id) job->delete_retry_timer = 0;
+  if (win_cookie_past(job, r.run)) return;
+  if (job->is_dropped()) {
+    win_cookie_finish_err(job, "partition dropped");
+    return;
+  }
+  win_cookie_deleted_read_step(job, r.cm, r.deadline, r.delay_ms, 0);
+}
+
 // The store read once its cookies were asked to go, each told as it is then. The cookie manager finds what it deletes by a
-// read of its own first, so a read asked right after it is answered before they are gone: still there is only told of one
-// that is in the last of `reads`.
-static void win_cookie_deleted_read(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm, int reads) {
-  win_cookie_read(job, cm, "", false, [job, cm, reads](std::vector<WinCookieObserved> &recs, bool told, const std::string &err) {
-    std::set<std::wstring> keys;
-    if (!win_cookie_there(job, recs, told, err, keys)) return;
-    bool left = false;
-    for (const auto &it : job->items) left = left || keys.count(it.slot_key);
-    if (left && reads > 1) {
-      win_cookie_deleted_read(job, cm, reads - 1);
-      return;
-    }
-    for (auto &it : job->items)
-      if (keys.count(it.slot_key)) it.status = 2;
-    job->session = win_cookie_any_session(recs);
-    win_cookie_finish_msg(job, win_cookie_build_delete_json(*job, true, ""), true);
-  });
+// read of its own first, so a read asked right after it can be answered before they are gone: retry with a bounded timer
+// backoff (immediate first read, then 15 -> 30 -> 60 ms up to win_cookie_delete_wait_ms), falling back to a few immediate
+// reads only if SetTimer fails.
+static void win_cookie_deleted_read_step(const std::shared_ptr<WinCookieJob> &job,
+                                         ComPtr<ICoreWebView2CookieManager> cm,
+                                         ULONGLONG deadline, UINT next_delay_ms, int sync_left) {
+  unsigned run = job->run;
+  win_cookie_read(job, cm, "", false,
+                  [job, cm, run, deadline, next_delay_ms, sync_left](std::vector<WinCookieObserved> &recs, bool told,
+                                                                     const std::string &err) {
+                    if (win_cookie_past(job, run)) return;
+                    std::set<std::wstring> keys;
+                    if (!win_cookie_there(job, recs, told, err, keys)) return;
+                    bool left = false;
+                    for (const auto &it : job->items)
+                      if (it.status == 1 && it.error.empty() && keys.count(it.slot_key)) {
+                        left = true;
+                        break;
+                      }
+                    if (left) {
+                      ULONGLONG now = GetTickCount64();
+                      if (now < deadline) {
+                        ULONGLONG rem = deadline - now;
+                        UINT step = next_delay_ms ? next_delay_ms : 15;
+                        UINT delay = (UINT)(rem < (ULONGLONG)step ? rem : (ULONGLONG)step);
+                        if (delay < 1) delay = 1;
+                        UINT next_step = step < 60 ? (step * 2 < 60 ? step * 2 : 60) : 60;
+                        win_cookie_cancel_delete_retry(job.get());
+                        UINT_PTR timer = SetTimer(NULL, 0, delay, win_cookie_delete_retry_proc);
+                        if (timer) {
+                          job->delete_retry_timer = timer;
+                          WinCookieDeleteRetry r;
+                          r.job = job;
+                          r.cm = cm;
+                          r.run = run;
+                          r.deadline = deadline;
+                          r.delay_ms = next_step;
+                          win_cookie_delete_retries[timer] = std::move(r);
+                          return;
+                        }
+                        if (sync_left > 0) {
+                          win_cookie_deleted_read_step(job, cm, deadline, next_step, sync_left - 1);
+                          return;
+                        }
+                      }
+                    }
+                    for (auto &it : job->items)
+                      if (keys.count(it.slot_key)) it.status = 2;
+                    job->session = win_cookie_any_session(recs);
+                    win_cookie_finish_msg(job, win_cookie_build_delete_json(*job, true, ""), true);
+                  });
+}
+
+static void win_cookie_deleted_read(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm) {
+  ULONGLONG deadline = GetTickCount64() + (ULONGLONG)win_cookie_delete_wait_ms;
+  win_cookie_deleted_read_step(job, cm, deadline, win_cookie_delete_step_ms, 3);
 }
 
 // Cookies deleted: those the store has asked to go, and the store read again. One in a partition key by DevTools, which
@@ -1105,7 +1195,7 @@ static void win_cookie_delete_on_cm(const std::shared_ptr<WinCookieJob> &job, Co
     auto left = std::make_shared<int>(1);
     unsigned run = job->run;
     auto one_done = [job, cm, left, run] {
-      if (--*left == 0 && !win_cookie_past(job, run)) win_cookie_deleted_read(job, cm, 4);
+      if (--*left == 0 && !win_cookie_past(job, run)) win_cookie_deleted_read(job, cm);
     };
     for (size_t i = 0; i < job->items.size(); i++) {
       auto &it = job->items[i];

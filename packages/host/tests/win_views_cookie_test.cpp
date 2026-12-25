@@ -4821,6 +4821,42 @@ static void test_shutdown_temp_ctrl(void) {
     for (const PendingAppCall &c : g_calls) n += c.fn == kept_rm_done || c.fn == kept_left_done;
     return n;
   };
+  // Arm a delete-retry timer on a job not registered in win_cookie_queues to verify shutdown clears it too.
+  ComPtr<FakeCookieManager> del_cm;
+  del_cm.Attach(new FakeCookieManager());
+  del_cm->keep_on_delete = true;
+  ComPtr<FakeCookie> del_ck;
+  del_ck.Attach(new FakeCookie());
+  del_ck->name = L"u";
+  del_ck->value = L"v";
+  del_ck->domain = L"example.com";
+  del_ck->path = L"/";
+  del_cm->jar.push_back(del_ck);
+  auto del_reads = std::make_shared<int>(0);
+  auto del_job = std::make_shared<WinCookieJob>();
+  del_job->req_id = win_cookie_alloc_req();
+  del_job->is_delete = true;
+  del_job->partition = "shutdown-delete-retry";
+  del_job->req_gen = browser_gen_of(del_job->partition);
+  {
+    WinCookieSetItem it;
+    it.name_utf8 = "u";
+    it.domain_utf8 = "example.com";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"u", L"", L"example.com", L"/", false, false, 0.0, 2};
+    it.slot_key = mb_win_cookie_key(it.cookie);
+    del_job->items.push_back(it);
+  }
+  del_job->devtools = [del_reads](const wchar_t *, const std::string &, WinDevToolsDone done) {
+    ++*del_reads;
+    done(S_OK, "{\"cookies\":[{\"name\":\"u\",\"domain\":\"example.com\",\"path\":\"/\",\"value\":\"v\","
+               "\"secure\":false,\"httpOnly\":false,\"session\":true,\"sameSite\":\"Lax\"}]}");
+  };
+  win_cookie_run_on_cm(del_job, del_cm);
+  UINT_PTR del_timer = del_job->delete_retry_timer;
+  int del_reads_before_shutdown = *del_reads;
+  CHECK(del_timer != 0 && win_cookie_delete_retries.size() == 1);
+
   g_posted_system.clear();
   size_t calls_before = calls_here(), kept_during = 0;
   CHECK(calls_before == 1);
@@ -4845,6 +4881,7 @@ static void test_shutdown_temp_ctrl(void) {
   CHECK(!IsWindow(def_hw));
   CHECK(calls_after == calls_before);
   CHECK(win_cookie_pending_closes.empty());
+  CHECK(win_cookie_delete_retries.empty());
   CHECK(win_cookie_queues.empty());
   CHECK(kept_cookie_waiters.empty());
   CHECK(ephemeral_cookie_waiters.empty());
@@ -4862,9 +4899,27 @@ static void test_shutdown_temp_ctrl(void) {
     }
   }
   CHECK(saw_shutdown);
+  CHECK(del_job->finished && del_job->delete_retry_timer == 0);
+  std::string want_del_id = "\"id\":" + std::to_string(del_job->req_id);
+  size_t del_msgs = 0;
+  bool saw_del_shutdown = false;
+  for (const auto &msg : g_posted_system) {
+    if (msg.find(want_del_id) != std::string::npos) {
+      del_msgs++;
+      if (msg.find("\"shutdown\"") != std::string::npos) saw_del_shutdown = true;
+    }
+  }
+  CHECK(saw_del_shutdown && del_msgs == 1);
 
-  // Draining queued app calls after shutdown must not double-close.
+  // Draining queued app calls and pumping messages after shutdown must not double-close or re-fire delete retries.
   drain_calls_and_messages();
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 120; Sleep(5)) drain_calls_and_messages();
+  win_cookie_delete_retry_proc(NULL, WM_TIMER, del_timer, 0);
+  size_t del_msgs_after = 0;
+  for (const auto &msg : g_posted_system)
+    if (msg.find(want_del_id) != std::string::npos) del_msgs_after++;
+  CHECK(del_msgs_after == 1 && *del_reads == del_reads_before_shutdown);
+  CHECK(win_cookie_delete_retries.empty());
   CHECK(job_ctrl->close_calls == 1);
   CHECK(def_ctrl->close_calls == 1);
   CHECK(win_cookie_queues.empty());
@@ -5254,6 +5309,8 @@ static std::mutex g_asked_mutex;
 static std::string g_asked;  // the last page asked for, its headers with it
 
 static void answer_each(SOCKET ls, const char *said) {
+  static const char kFavicon404[] =
+      "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
   std::vector<std::thread> threads;
   std::vector<SOCKET> open;
   for (;;) {
@@ -5263,11 +5320,16 @@ static void answer_each(SOCKET ls, const char *said) {
     threads.emplace_back([c, said] {
       char b[4096];
       int got = recv(c, b, (int)sizeof b, 0);
-      if (got > 12 && memcmp(b, "GET /favicon", 12)) {
+      bool is_favicon = got >= 12 && memcmp(b, "GET /favicon", 12) == 0;
+      if (got > 12 && !is_favicon) {
         std::lock_guard<std::mutex> lock(g_asked_mutex);
         g_asked.assign(b, got);
       }
-      if (got > 0) send(c, said, (int)strlen(said), 0);
+      if (is_favicon) {
+        send(c, kFavicon404, (int)sizeof(kFavicon404) - 1, 0);
+      } else if (got > 0) {
+        send(c, said, (int)strlen(said), 0);
+      }
       shutdown(c, SD_SEND);
     });
   }
@@ -6758,13 +6820,21 @@ static void test_cookie_unsaid_doubles(void) {
       };
       g_posted_system.clear();
       win_cookie_run_on_cm(job, cm);
+      if (cm->keep_on_delete) CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 2000));
       CHECK(g_posted_system.size() == 1);
       return g_posted_system.empty() ? std::string() : g_posted_system[0];
     };
     std::string m = del(false);
     CHECK(m.find("\"ok\":false") != std::string::npos && m.find("\"items\":[]") != std::string::npos && cm->jar.size() == 1);
-    cm->keep_on_delete = true;
-    m = del(true);
+    {
+      struct WaitGuard {
+        UINT wait = win_cookie_delete_wait_ms;
+        ~WaitGuard() { win_cookie_delete_wait_ms = wait; }
+      } wg;
+      win_cookie_delete_wait_ms = 80;
+      cm->keep_on_delete = true;
+      m = del(true);
+    }
     CHECK(m.find("\"ok\":true") != std::string::npos && m.find("\"status\":\"still_there\"") != std::string::npos &&
           m.find("\"status\":\"not_found\"") != std::string::npos);
     cm->keep_on_delete = false;
@@ -6794,6 +6864,128 @@ static void test_cookie_unsaid_doubles(void) {
   CHECK(q->finished && g_posted_system.size() == 1 &&
         g_posted_system[0].find("browser process ended") != std::string::npos);
   drain_calls_and_messages();
+}
+
+// Deterministic COM/DevTools double tests for bounded timer backoff on post-delete readback.
+static void test_cookie_delete_retry_doubles(void) {
+  struct RetryTimes {
+    UINT wait = win_cookie_delete_wait_ms, step = win_cookie_delete_step_ms;
+    ~RetryTimes() { win_cookie_delete_wait_ms = wait, win_cookie_delete_step_ms = step; }
+  } times;
+  CHECK(win_cookie_delete_wait_ms == 1500 && win_cookie_delete_step_ms == 15);
+  CHECK(win_cookie_delete_retries.empty());
+
+  auto make_cm = [] {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    ComPtr<FakeCookie> ck;
+    ck.Attach(new FakeCookie());
+    ck->name = L"u";
+    ck->value = L"v";
+    ck->domain = L"example.com";
+    ck->path = L"/";
+    cm->jar.push_back(ck);
+    return cm;
+  };
+  auto make_del_job = [](const char *part) {
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_delete = true;
+    job->partition = part;
+    job->req_gen = browser_gen_of(job->partition);
+    WinCookieSetItem it;
+    it.name_utf8 = "u";
+    it.domain_utf8 = "example.com";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"u", L"", L"example.com", L"/", false, false, 0.0, 2};
+    it.slot_key = mb_win_cookie_key(it.cookie);
+    job->items.push_back(it);
+    return job;
+  };
+  static const char kStillCookie[] =
+      "{\"cookies\":[{\"name\":\"u\",\"domain\":\"example.com\",\"path\":\"/\",\"value\":\"v\","
+      "\"secure\":false,\"httpOnly\":false,\"session\":true,\"sameSite\":\"Lax\"}]}";
+
+  // 1. Delayed disappearance: first 6 post-delete Network.getAllCookies calls still report the cookie,
+  //    7th reports it gone -> returns "status":"deleted" (old reads=4 tight loop failed at read 4).
+  {
+    auto cm = make_cm();
+    auto job = make_del_job("del-retry-delayed");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      int n = ++*reads;
+      // n == 1: pre-delete read; n == 2..7: first 6 post-delete reads; n == 8: 7th post-delete read (gone).
+      done(S_OK, n < 8 ? kStillCookie : "{\"cookies\":[]}");
+    };
+    g_posted_system.clear();
+    ULONGLONG t0 = GetTickCount64();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.empty() && job->delete_retry_timer != 0 && win_cookie_delete_retries.size() == 1);
+    CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 3000));
+    ULONGLONG elapsed = GetTickCount64() - t0;
+    CHECK(*reads == 8 && elapsed >= 40);
+    CHECK(job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos &&
+          g_posted_system[0].find("\"status\":\"deleted\"") != std::string::npos);
+    printf("  delete_retry delayed: reads=%d elapsed=%llu ms\n", *reads, (unsigned long long)elapsed);
+  }
+
+  // 2. Cookie that never disappears stops at the bounded deadline and reports "still_there".
+  {
+    RetryTimes scoped;
+    win_cookie_delete_wait_ms = 80;
+    win_cookie_delete_step_ms = 15;
+    auto cm = make_cm();
+    cm->keep_on_delete = true;
+    auto job = make_del_job("del-retry-bound");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      ++*reads;
+      done(S_OK, kStillCookie);
+    };
+    g_posted_system.clear();
+    ULONGLONG t0 = GetTickCount64();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.empty() && job->delete_retry_timer != 0 && win_cookie_delete_retries.size() == 1);
+    CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 3000));
+    ULONGLONG elapsed = GetTickCount64() - t0;
+    CHECK(*reads >= 3 && job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos &&
+          g_posted_system[0].find("\"status\":\"still_there\"") != std::string::npos);
+    printf("  delete_retry bounded: reads=%d elapsed=%llu ms\n", *reads, (unsigned long long)elapsed);
+  }
+
+  // 3. Browser process ended while retry timer is armed: timer cleared immediately, no second callback/UAF.
+  {
+    RetryTimes scoped;
+    win_cookie_delete_wait_ms = 1000;
+    win_cookie_delete_step_ms = 40;
+    auto cm = make_cm();
+    cm->keep_on_delete = true;
+    auto job = make_del_job("del-retry-ended");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      ++*reads;
+      done(S_OK, kStillCookie);
+    };
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    UINT_PTR armed = job->delete_retry_timer;
+    int reads_at_end = *reads;
+    CHECK(armed != 0 && win_cookie_delete_retries.size() == 1 && g_posted_system.empty());
+    win_cookie_browser_ended(job);
+    CHECK(job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":false") != std::string::npos &&
+          g_posted_system[0].find("browser process ended") != std::string::npos);
+    pump_for(120);
+    win_cookie_delete_retry_proc(NULL, WM_TIMER, armed, 0);
+    CHECK(g_posted_system.size() == 1 && *reads == reads_at_end && win_cookie_delete_retries.empty());
+  }
+  drain_calls_and_messages();
+  CHECK(win_cookie_delete_retries.empty());
 }
 
 static std::string cookie_answer(int32_t id, DWORD ms = 30000) {
@@ -6891,7 +7083,11 @@ static void live_cookie_delete(View *v, U16Arg &pu, int kept) {
   // A site's own, by what is told of it.
   CHECK(has("sitelax") == 1);
   m = del(item("sitelax", "127.0.0.1", "/", ""));
-  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && has("sitelax") == 0 && has("site") == 1);
+  size_t deleted_n = count_of(m, "\"status\":\"deleted\""), sitelax_n = has("sitelax"), site_n = has("site");
+  if (deleted_n != 1 || sitelax_n != 0 || site_n != 1)
+    printf("  sitelax delete mismatch: deleted=%zu sitelax=%zu site=%zu msg=%s\n",
+           deleted_n, sitelax_n, site_n, m.c_str());
+  CHECK(deleted_n == 1 && sitelax_n == 0 && site_n == 1);
 }
 
 // A process that has a kept partition's cookies open, as what a browser process leaves behind may for a while: counted from
@@ -6973,6 +7169,11 @@ static int run_kept_child(char **a) {
 // partition by `open` and waited for; `tag` is this process's, for its partitions' names.
 typedef std::function<View *(const std::string &part, bool kept)> LiveOpen;
 typedef std::function<void(const std::string &tag, const std::string &url, const LiveOpen &open)> LiveBody;
+static const char kLiveSiteSaid[] =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: site=1; Path=/; Max-Age=86400\r\n"
+    "Set-Cookie: sitelax=1; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
+    "<title>ready</title>";
+
 static void live_with_site(const char *what, const LiveBody &body) {
   if (!env) return;
   printf("win_views_cookie_test: running live %s...\n", what);
@@ -6990,11 +7191,7 @@ static void live_with_site(const char *what, const LiveBody &body) {
   int la_len = (int)sizeof la;
   CHECK(bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 16) == 0 &&
         getsockname(ls, (sockaddr *)&la, &la_len) == 0);
-  static const char kSaid[] =
-      "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: site=1; Path=/; Max-Age=86400\r\n"
-      "Set-Cookie: sitelax=1; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
-      "<title>ready</title>";
-  std::thread server([ls] { answer_each(ls, kSaid); });
+  std::thread server([ls] { answer_each(ls, kLiveSiteSaid); });
   // A connection opened ahead of the page's and never asked on, as Chromium's own now and then are.
   SOCKET ahead = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   CHECK(connect(ahead, (sockaddr *)&la, sizeof la) == 0);
@@ -7545,7 +7742,81 @@ static void live_unsaid_and_ended(const std::string &tag, const std::string &url
     mb_host_browser_drop_partition(pu.ptr());
   }
 }
+static void check_answer_each_favicon(void) {
+  WSADATA wsa;
+  bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+  CHECK(wsa_ok);
+  if (!wsa_ok) return;
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in la = {};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int la_len = (int)sizeof la;
+  bool listening = ls != INVALID_SOCKET && bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 8) == 0 &&
+                   getsockname(ls, (sockaddr *)&la, &la_len) == 0;
+  CHECK(listening);
+  if (listening) {
+    std::thread server([ls] { answer_each(ls, kLiveSiteSaid); });
+    auto ask = [&](const char *req) -> std::string {
+      SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      CHECK(s != INVALID_SOCKET);
+      if (s == INVALID_SOCKET) return "";
+      DWORD ms = 5000;
+      setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms);
+      bool connected = connect(s, (sockaddr *)&la, sizeof la) == 0;
+      CHECK(connected);
+      if (!connected) {
+        closesocket(s);
+        return "";
+      }
+      int rlen = (int)strlen(req);
+      CHECK(send(s, req, rlen, 0) == rlen);
+      std::string resp;
+      char buf[1024];
+      for (;;) {
+        int n = recv(s, buf, (int)sizeof buf, 0);
+        if (n <= 0) break;
+        resp.append(buf, n);
+      }
+      closesocket(s);
+      return resp;
+    };
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      g_asked = "KEEP";
+    }
+    std::string fav = ask("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    if (fav.find("HTTP/1.1 404 Not Found") == std::string::npos || fav.find("Set-Cookie") != std::string::npos) {
+      printf("  answer_each favicon unexpected: [%s]\n", fav.c_str());
+    }
+    CHECK(fav.find("HTTP/1.1 404 Not Found") != std::string::npos);
+    CHECK(fav.find("Set-Cookie") == std::string::npos);
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      CHECK(g_asked == "KEEP");
+    }
+    std::string root = ask("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    if (root.find("HTTP/1.1 200 OK") == std::string::npos ||
+        root.find("Set-Cookie: sitelax=1") == std::string::npos) {
+      printf("  answer_each root unexpected: [%s]\n", root.c_str());
+    }
+    CHECK(root.find("HTTP/1.1 200 OK") != std::string::npos);
+    CHECK(root.find("Set-Cookie: sitelax=1") != std::string::npos);
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      CHECK(!g_asked.compare(0, 6, "GET / "));
+      g_asked.clear();
+    }
+    closesocket(ls);
+    server.join();
+  } else if (ls != INVALID_SOCKET) {
+    closesocket(ls);
+  }
+  WSACleanup();
+}
+
 static void test_live_cookie_unsaid_and_ended(void) {
+  check_answer_each_favicon();
   live_with_site("SameSite left unsaid, browser process ended", live_unsaid_and_ended);
 }
 static void test_live_kept_left(void) {
@@ -8064,6 +8335,7 @@ static const struct {
     TEST(test_com_double_invariants, "1"),
     TEST(test_win_web_ensure_com, "1"),
     TEST(test_cookie_unsaid_doubles, "1"),
+    TEST(test_cookie_delete_retry_doubles, "1"),
     TEST(test_native_view_backing, "1"),
     TEST(test_site_media, "1"),
     TEST(test_page_needs_tap_started, "1"),
