@@ -56,7 +56,7 @@ function pionStringConst(file, decl) {
 }
 
 const CUSTOM_GLSL = {
-  field: pionStringConst('website/app/src/shaders.pion', 'pub let field_shader : String = '),
+  field: pionStringConst('packages/shader_source/src/wgsl_test.pion', 'let wg_field : String = '),
   wallpaper: pionStringConst('packages/lg_pages/src/pages.pion', 'let wallpaper_shader_src : String = '),
   // where (0, 0) is: red grows right, green grows down
   orient: 'vec4 invar_frag(vec2 uv) { return vec4(uv.x, uv.y, 0.25, 1.0); }\n',

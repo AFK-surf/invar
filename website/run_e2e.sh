@@ -52,26 +52,14 @@ step "fmt"
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build`: `menu_probe` (a small app of `ui`'s wasm32 CAS entries), then `menu_host` (the right click's menu)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: balanced hero_open, players and phone_rm checks (a and b on smaller pools); listed before `menu_host`
+#     on `bundle_page`: the page's desktop, phone and failures checks; listed before `menu_host`
 #                       so they take browser slots ahead of the short right-click probe once ready (keeping `slider_hand` early)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-# Run the shader-wait + desktop/language check on one load alongside players and phone/reduced-motion
-# on four-core Linux, dropping one full 1440x900 English load with the same assertions.
 browser_slots=2
 if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null; then
   if [ "$(nproc)" -ge 4 ]; then browser_slots=3; else browser_slots=1; fi
-fi
-if [ "$browser_slots" -eq 3 ]; then
-  set -- \
-    browser/hero_open@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" hero_open :: \
-    browser/players@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" players :: \
-    browser/phone_rm@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" phone_rm
-else
-  set -- \
-    browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
-    browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b
 fi
 together --pool browser="$browser_slots" --pool background=2 \
   app_build@lg_web sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
@@ -118,7 +106,9 @@ together --pool browser="$browser_slots" --pool background=2 \
   ' sh "$TMPD" "$ROOT_DIR" :: \
   browser/slider_hand@lg_web node website/e2e/slider_hand.mjs "$TMPD/lg_web" :: \
   menu_probe@app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg scripts/web_menu_probe --out "$2/menu_probe" --json >/dev/null' sh "$PIONC" "$TMPD" :: \
-  "$@" :: \
+  browser/desktop@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" desktop :: \
+  browser/phone@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" phone :: \
+  browser/failures@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" failures :: \
   browser/menu_host@menu_probe node website/e2e/menu_host.mjs "$TMPD/menu_probe" :: \
   browser/ime_host@menu_probe node website/e2e/ime_host.mjs "$TMPD/menu_probe" :: \
   bundle_page@app_build,site_bundler,lg_web sh -c '

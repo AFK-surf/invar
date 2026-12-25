@@ -71,7 +71,8 @@ retain their respective copyright notices and licenses:
 - **Files**: `web/inter.woff2` (subset variable font, loaded by `web/index.html`
   and `packages/site/src/main.pion`) and `website/web/assets/inter.woff2` (a smaller
   subset for the official website: Latin plus the `→` `↗` arrows, weight axis 400–700,
-  only the OpenType features the site turns on).
+  only the OpenType features the site turns on) and `website/web/assets/inter-display.woff2` (its title's:
+  printable ASCII at optical size 32, weight axis 400–500).
 - **Source**: <https://github.com/rsms/inter/tree/9221beed3>
 - **License**: SIL Open Font License 1.1 (full text in
   [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt))

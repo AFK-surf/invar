@@ -1,0 +1,241 @@
+// Where things are and how the page gets to them: the nodes by name, the glide of a link, the address's `?at=`; and
+// the mark.
+
+import "motion"
+import "paint"
+import "signals"
+import "view"
+
+///|
+/// Where `e` is as `n` is drawn, as a reader made once (what a reactive closure reads: followed as it moves).
+pub fn shown_by(e : motion::Eased, n : view::View) -> () -> Double {
+  fn() { e.shown(n) }
+}
+
+///|
+/// The node a chapter's anchor names, its top this far under the bar as the page glides to it.
+pub fn Site::anchor(self : Site, key : String, v : view::View) -> Unit {
+  // (one node a key: a part made again takes its key over, and lets it go as it goes, so the list stays bounded)
+  self.forget(key, None)
+  self.anchors.push((key, v))
+  let id = v.id()
+  v.owns(fn() { self.forget(key, Some(id)) })
+}
+
+///|
+/// Drops `key`'s anchor (only while it is still the node `id`, where one is given).
+fn Site::forget(self : Site, key : String, id : Option[view::NodeId]) -> Unit {
+  let kept : Array[(String, view::View)] = []
+  for a in self.anchors {
+    let gone = a.0 == key &&
+    (match id {
+      Some(i) => a.1.id() == i
+      None => true
+    })
+    if !gone {
+      kept.push(a)
+    }
+  }
+  if kept.length() != self.anchors.length() {
+    self.anchors.clear()
+    for a in kept {
+      self.anchors.push(a)
+    }
+  }
+}
+
+///|
+/// The node registered under `key` (a chapter's anchor, or a control the tests press), if made.
+pub fn Site::node(self : Site, key : String) -> Option[view::View] {
+  let mut found : Option[view::View] = None
+  for a in self.anchors {
+    if a.0 == key {
+      found = Some(a.1)
+    }
+  }
+  found
+}
+
+///|
+/// Goes where the page was asked to before all of it was made (none where a hand has scrolled it since): a link's
+/// glide, or the address's chapter put at once and put there again twice as what is under it settles.
+pub fn Site::settle_pending(self : Site, at : view::View) -> Unit {
+  guard self.pending.v is Some((key, glide, from)) else { return }
+  self.pending.v = None
+  let moved = fn() { self.scroll.in_hand() || (self.scroll.at(self.root.tree) - from).abs() > 1.0 }
+  if moved() {
+    return
+  }
+  if glide {
+    at.at_moment(at.cause_at() + 1.0, fn() { if !moved() { self.go_to(key) } })
+    return
+  }
+  at.at_moment(at.cause_at() + 1.0, fn() { self.place_chapter(at, key, from, 0) }) |> ignore
+}
+
+///|
+/// Arm each correction only after the last put. A late host frame can otherwise exhaust
+/// all three deadlines before the next layout. Stop as soon as the hand takes over.
+fn Site::place_chapter(self : Site, at : view::View, key : String, expected : Double, step : Int) -> Unit {
+  if self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected).abs() > 1.0 {
+    return
+  }
+  self.jump(key)
+  if step < 2 {
+    let left = self.scroll.at(self.root.tree)
+    let delay = if step == 0 { 200.0 } else { 400.0 }
+    at.at_moment(at.cause_at() + delay, fn() { self.place_chapter(at, key, left, step + 1) }) |> ignore
+  }
+}
+
+///|
+/// Measure both ends in the same layout, independent of any scroll just requested.
+fn Site::chapter_offset(self : Site, key : String) -> Option[Double] {
+  guard self.node("body") is Some(body) else { return None }
+  guard self.node(key) is Some(v) else { return None }
+  let (_, by, _, _) = body.laid_window_now()
+  let (_, y, _, _) = v.laid_window_now()
+  Some(y - by - anchor_top)
+}
+
+///|
+/// Puts the page at `key`'s chapter at once (its top just under the floating bar).
+pub fn Site::jump(self : Site, key : String) -> Unit {
+  self.glides.v = self.glides.v + 1
+  self.glide.v = None
+  if self.chapter_offset(key) is Some(to) {
+    self.scroll.put(to)
+  }
+}
+
+///|
+/// Glides the page to `key`'s chapter (its top just under the floating bar); at once where motion is reduced.
+pub fn Site::go_to(self : Site, key : String) -> Unit {
+  // (pressed before its chapter is made: gone to once it is)
+  if self.made.untracked() < made_all {
+    self.pending.v = Some((key, true, self.scroll.at(self.root.tree)))
+    return
+  }
+  self.glide_to(self.chapter_offset(key).unwrap_or(0.0))
+}
+
+///|
+/// Glides the page's scroll to `to` (clamped to where it can go) over a moment eased out, or puts it there at once
+/// where motion is reduced.
+pub fn Site::glide_to(self : Site, to : Double) -> Unit {
+  let most = self.scroll.most()
+  let end = if to < 0.0 { 0.0 } else if most > 0.0 && to > most { most } else { to }
+  let from = self.scroll.at(self.root.tree)
+  // (a new glide, or a put at once, ends the one before it: its next step finds a newer number and stops)
+  self.glides.v = self.glides.v + 1
+  let mine = self.glides.v
+  self.glide.v = None
+  if (self.cfg.reduce_motion)() || (end - from).abs() < 1.0 {
+    self.scroll.put(end)
+    return
+  }
+  let t0 = self.root.cause_at()
+  self.glide.v = Some((from, end, t0))
+  // (where the glide left the page; a hand on it, or a page moved from there, gives the glide up)
+  let expected : signals::Ref[Double] = signals::ref_new(from)
+  self.root.at_moment(t0 + 16.0, fn() { self.glide_step(mine, t0, expected) })
+}
+
+///|
+/// One step of the glide numbered `mine`, begun at `t0`, and the next one after it.
+fn Site::glide_step(self : Site, mine : Int, t0 : Double, expected : signals::Ref[Double]) -> Unit {
+  match self.glide.v {
+    Some((a, b, s)) if s == t0 && self.glides.v == mine => {
+      if self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected.v).abs() > 1.0 {
+        self.glide.v = None
+        return
+      }
+      let t = self.root.cause_at()
+      let p = (t - s) / 560.0
+      if p >= 1.0 {
+        self.scroll.put(b)
+        self.glide.v = None
+      } else {
+        // (ease out quint: quick to leave, long to settle)
+        let q = 1.0 - p
+        let e = 1.0 - q * q * q * q * q
+        self.scroll.put(a + (b - a) * e)
+        expected.v = self.scroll.at(self.root.tree)
+        self.root.at_moment(t + 16.0, fn() { self.glide_step(mine, t0, expected) })
+      }
+    }
+    _ => ()
+  }
+}
+
+// ── The mark ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// The Invar mark, as `assets/invar-favicon.svg` draws it on a 100 unit square: a diamond cut into four petals by a
+/// ring of radius 16.2 round its middle, and a dot of radius 8.2 in it; `size` points square, all in `color`.
+pub fn mark_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let k = size / 100.0
+  // (an arc round (50, 50) of radius 16.2 from (x0, y0) to (x1, y1), the short way, its inner points only)
+  let arc = fn(pts : Array[Double], x0 : Double, y0 : Double, x1 : Double, y1 : Double) {
+    let a0 = (y0 - 50.0).atan2(x0 - 50.0)
+    let a1 = (y1 - 50.0).atan2(x1 - 50.0)
+    let n = 16
+    let mut i = 1
+    while i < n {
+      let a = a0 + (a1 - a0) * i.to_double() / n.to_double()
+      pts.push((50.0 + 16.2 * a.cos()) * k)
+      pts.push((50.0 + 16.2 * a.sin()) * k)
+      i = i + 1
+    }
+  }
+  let at = fn(pts : Array[Double], x : Double, y : Double) {
+    pts.push(x * k)
+    pts.push(y * k)
+  }
+  let p1 : Array[Double] = []
+  at(p1, 48.0, 6.5)
+  at(p1, 20.0, 41.5)
+  at(p1, 36.2, 41.5)
+  arc(p1, 36.2, 41.5, 48.0, 34.0)
+  at(p1, 48.0, 34.0)
+  let p2 : Array[Double] = []
+  at(p2, 52.0, 6.5)
+  at(p2, 52.0, 34.0)
+  arc(p2, 52.0, 34.0, 63.8, 41.5)
+  at(p2, 63.8, 41.5)
+  at(p2, 80.0, 41.5)
+  let p3 : Array[Double] = []
+  at(p3, 20.0, 58.5)
+  at(p3, 36.2, 58.5)
+  arc(p3, 36.2, 58.5, 48.0, 66.0)
+  at(p3, 48.0, 66.0)
+  at(p3, 48.0, 93.5)
+  let p4 : Array[Double] = []
+  at(p4, 52.0, 66.0)
+  arc(p4, 52.0, 66.0, 63.8, 58.5)
+  at(p4, 63.8, 58.5)
+  at(p4, 80.0, 58.5)
+  at(p4, 52.0, 93.5)
+  let dot : Array[Double] = []
+  let mut i = 0
+  while i < 48 {
+    let a = i.to_double() * 6.283185307179586 / 48.0
+    at(dot, 50.0 + 8.2 * a.cos(), 50.0 + 8.2 * a.sin())
+    i = i + 1
+  }
+  [
+    paint::shape_of([(p1, true)], fill=color),
+    paint::shape_of([(p2, true)], fill=color),
+    paint::shape_of([(p3, true)], fill=color),
+    paint::shape_of([(p4, true)], fill=color),
+    paint::shape_of([(dot, true)], fill=color),
+  ]
+}
+
+///|
+/// The mark as a node `size` points square.
+pub fn mark(parent : view::View, size : Double, color~ : Int64 = ink) -> view::View {
+  parent.box(fn(m : view::View) {
+    m.width(Some(size)).height(Some(size)).shrink(0.0).shapes(mark_shapes(size, color)).points(false)
+  })
+}

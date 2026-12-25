@@ -1,0 +1,380 @@
+// What stands under the first screen: a section's name in the first column, what it says in the second.
+
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// A section: its name in the first column (over it on a phone), `body` in the second, at most `most` wide.
+fn section(site : Site, slot : view::View, key : String, name : () -> String, body : (view::View) -> Unit, most~ : Double = 640.0) -> Unit {
+  let root = site.root
+  slot.box(fn(s : view::View) {
+    site.anchor(key, s)
+    s.width_share(1.0).row(fn() { site.roomy.get() }).gap(fn() { if site.roomy.get() { 0.0 } else { 20.0 } }).lines_up(fn() { if site.roomy.get() { Some(view::Along::Start) } else { None } })
+    s.box(fn(l : view::View) {
+      let (roomy, side) = (site.roomy, site.sides())
+      l.shrink(0.0).width(fn() { if roomy.get() { Some(second(root.window_w()) - side()) } else { None } }).padding(fn() { (0.0, 0.0, if roomy.get() { 24.0 } else { 0.0 }, 0.0) })
+      l.says(fn() { Some(view::said(view::Role::Heading, label=name())) })
+      words(site, l, Type::Body, name) |> ignore
+    })
+    s.box(fn(b : view::View) {
+      b.min_width(Some(0.0)).max_width(Some(most)).grow(fn() { if site.roomy.get() { 1.0 } else { 0.0 } }).basis(fn() { if site.roomy.get() { Some(0.0) } else { None } })
+      body(b)
+    })
+  })
+}
+
+///|
+fn what(site : Site, slot : view::View) -> Unit {
+  section(site, slot, "what", site.tr("How it works", "它怎么工作"), fn(b : view::View) {
+    b.gap(18.0)
+    words(site, b, Type::Body, site.tr(
+      "The interface is a tree that stays in place, and its data are signals. When a value changes, only what reads it is drawn again.",
+      "界面是一棵常驻的树，数据是信号。一个值变了，只有读它的那一处重画。",
+    ))
+    words(site, b, Type::Body, site.tr(
+      "Try it on the wall above. Another look sends new colours and corners to every card, and nothing is built or laid out a second time.",
+      "上面那面墙就能试。换一种风格，新的颜色和圆角会送到每张卡片，没有任何东西被重建或重新排版。",
+    ))
+    words(site, b, Type::Body, site.tr(
+      "This page is an Invar app too. The letters you are reading are drawn by the same code that draws them in a window or on a phone.",
+      "这个网页本身也是一个 Invar 应用。你正在读的字，和它在桌面窗口、手机上的字，由同一份代码画出来。",
+    )) |> ignore
+  })
+}
+
+// ── Shipped apps ───────────────────────────────────────────────────────────────────────────────────────────────
+
+///|
+/// A shipped app: its name, page, what it is, where it runs, its picture in each language.
+pub struct Shipped {
+  pub name : String
+  pub href : String
+  pub en : String
+  pub zh : String
+  pub on_en : String
+  pub on_zh : String
+  pub shot_en : String
+  pub shot_zh : String
+}
+
+///|
+pub fn shipped() -> Array[Shipped] {
+  let it = fn(name : String, href : String, en : String, zh : String, on_en : String, on_zh : String, shot_en : String, shot_zh : String) -> Shipped {
+    Shipped::{ name, href, en, zh, on_en, on_zh, shot_en, shot_zh }
+  }
+  [
+    it("PinShot", "https://pin-shot.pages.dev", "Screenshots, markup, offline OCR and recording.", "截图、标注、离线 OCR 与录屏。", "Windows, macOS", "Windows、macOS", "pinshot-markup-en.webp", "pinshot-markup-zh.webp"),
+    it("ScreenReplay", "https://screenreplay.pages.dev", "Always-on screen replay: rewind, clip, share.", "常驻录屏回放：倒回、剪辑、分享。", "Windows, macOS", "Windows、macOS", "screenreplay-clips-en.webp", "screenreplay-clips-zh.webp"),
+    it("Mujica Studio", "https://mujica.studio", "Multitrack music, with a piano roll.", "多轨编曲，带钢琴卷帘。", "Windows, macOS, Linux, web", "Windows、macOS、Linux、网页", "mujica-daw.webp", "mujica-daw.webp"),
+    it("Kitebar", "https://github.com/AFK-surf/kitebar", "A keyboard launcher with a calculator and clipboard history.", "键盘启动器，带计算器和剪贴板历史。", "macOS, Windows", "macOS、Windows", "kitebar-poster.webp", "kitebar-poster.webp"),
+    it("Kozo", "https://github.com/AFK-surf/Kozo", "A quiet Markdown writing app.", "安静的 Markdown 写作应用。", "Web, Android, iOS", "网页、Android、iOS", "kozo-editor.webp", "kozo-editor.webp"),
+    it("PrismVR", "https://prismvr.pages.dev", "A cinema for 8K VR180, 3D and 2D film.", "8K VR180、3D 与 2D 影院播放器。", "Meta Quest 3", "Meta Quest 3", "prismvr-en.webp", "prismvr-zh.webp"),
+    it("Droppass", "https://github.com/AFK-surf/droppass", "A password vault that agents can use safely.", "agent 也能安全使用的密码库。", "Linux, Windows", "Linux、Windows", "droppass-agents.webp", "droppass-agents.webp"),
+    it("Glance", "https://github.com/pengx17/glance", "Select text and read its translation beside it.", "划词即译，译文就在旁边。", "Windows", "Windows", "glance-popup.webp", "glance-popup.webp"),
+  ]
+}
+
+///|
+/// The shipped apps: their names in the first column, the one chosen shown in the second, wiped over the one before it.
+fn apps(site : Site, slot : view::View) -> Unit {
+  let root = site.root
+  let all = shipped()
+  let names = fn(at : view::View, across : Bool) {
+    headless::radio_group(at, site.tr("Made with Invar", "用 Invar 做的"), fn() { site.app.get() }, fn(i : Int) { site.app.set(i) }, fn(g : view::View, rg : headless::RadioGroup[Int]) {
+      g.row(across).gap(if across { 20.0 } else { 0.0 }).lines_up(Some(view::Along::Start))
+      for i in 0..<all.length() {
+        site.anchor(
+          "app:\{i}",
+          rg.item(g, fn() { i }, fn() { all[i].name }, fn(b : view::View, it : headless::RadioItem) {
+            b.row(true).height(Some(if across { 44.0 } else { 36.0 })).shrink(0.0).lines_up(Some(view::Along::Middle)).cursor(Some(view::Cursor::Hand)).radius(4.0)
+            b.edge(fn() { if it.focus_shown() { (2.0, ink) } else { (0.0, none) } })
+            let on = motion::hover_fade(b, fn() { it.chosen() || b.pointed_in() }, duration_ms=200.0)
+            words(site, b, Type::Body, fn() { all[i].name }, one_line=true, color=fn() { mix(ink_2, ink, on()) })
+            // (pointed at, its picture is asked for: there as it is pressed)
+            b.reacts(fn() { b.pointed_in() }, fn(over : Bool) { if over { site.ask(b, all[i]) } }, at_start=false)
+          }),
+        )
+      }
+    }) |> ignore
+  }
+  slot.box(fn(s : view::View) {
+    site.anchor("apps", s)
+    s.width_share(1.0).row(fn() { site.roomy.get() }).gap(fn() { if site.roomy.get() { 0.0 } else { 16.0 } }).lines_up(fn() { if site.roomy.get() { Some(view::Along::Start) } else { None } })
+    s.box(fn(l : view::View) {
+      let (roomy, side) = (site.roomy, site.sides())
+      let name = site.tr("Made with Invar", "用 Invar 做的")
+      l.shrink(0.0).width(fn() { if roomy.get() { Some(second(root.window_w()) - side()) } else { None } })
+      l.box(fn(h : view::View) {
+        h.says(fn() { Some(view::said(view::Role::Heading, label=name())) })
+        words(site, h, Type::Body, name) |> ignore
+      })
+      l.pick(fn() { site.roomy.get() }, fn(at : view::View, wide : Bool) {
+        if wide {
+          at.padding((0.0, 24.0, 0.0, 0.0))
+          names(at, false)
+        } else {
+          at.padding((0.0, 8.0, 0.0, 0.0)).margin((-20.0, 0.0, -20.0, 0.0))
+          ui::scroll_row(at, fn(r : view::View) {
+            r.padding((20.0, 0.0, 20.0, 0.0))
+            names(r, true)
+          }, bar=false, fill=false) |> ignore
+        }
+      }, at_once=true)
+    })
+    s.box(fn(b : view::View) {
+      b.min_width(Some(0.0)).grow(fn() { if site.roomy.get() { 1.0 } else { 0.0 } }).basis(fn() { if site.roomy.get() { Some(0.0) } else { None } })
+      stage(site, b, all)
+      b.box(fn(cap : view::View) {
+        cap.width_share(1.0).row(fn() { site.roomy.get() }).gap(fn() { if site.roomy.get() { 32.0 } else { 2.0 } }).padding((0.0, 14.0, 0.0, 0.0)).lines_up(fn() { if site.roomy.get() { Some(view::Along::Middle) } else { Some(view::Along::Start) } })
+        let now = fn() { all[site.app.get()] }
+        words(site, cap, Type::Row, fn() { if site.zh.get() { now().zh } else { now().en } }).shrink(1.0)
+        cap.box(fn(on : view::View) {
+          on.grow(1.0).shrink(1.0).min_width(Some(0.0))
+          words(site, on, Type::Row, fn() { if site.zh.get() { now().on_zh } else { now().on_en } }, color=fn() { ink_2 }) |> ignore
+        })
+        link(site, cap, "app:open", fn() { if site.zh.get() { "打开 " + now().name } else { "Open " + now().name } }, fn() { site.open(all[site.app.untracked()].href) }) |> ignore
+      })
+    })
+  })
+}
+
+///|
+/// Asks for `app`'s picture ahead of showing it.
+fn Site::ask(self : Site, v : view::View, app : Shipped) -> Unit {
+  v.image_ask(self.media(if self.zh.untracked() { app.shot_zh } else { app.shot_en }), 4096.0)
+}
+
+///|
+/// The picture shown: the new one wiped across the one before it, from the side its name lies on.
+fn stage(site : Site, parent : view::View, all : Array[Shipped]) -> Unit {
+  parent.box(fn(st : view::View) {
+    st.width_share(1.0).aspect(1.6).radius(6.0).ground(well).clips(true).points(false)
+    site.anchor("stage", st)
+    let near = near_once(st)
+    let before = signals::signal(site.app.untracked())
+    let now = signals::signal(site.app.untracked())
+    let k = motion::Eased::new(1.0)
+    let wide = signals::signal(0.0)
+    st.on_layout(fn(_x : Double, _y : Double, w : Double, _h : Double) { if wide.untracked() != w { wide.set(w) } })
+    st.reacts(fn() { site.app.get() }, fn(i : Int) {
+      if i == now.untracked() {
+        return
+      }
+      before.set(now.untracked())
+      now.set(i)
+      if (site.cfg.reduce_motion)() {
+        k.put(1.0)
+      } else {
+        k.put(0.0)
+        k.go(st, 1.0, 760.0, ease=ease_page)
+      }
+    }, at_start=false)
+    let shot = fn(which : signals::Signal[Int]) -> () -> String { fn() { if site.zh.get() { all[which.get()].shot_zh } else { all[which.get()].shot_en } } }
+    let layer = fn(which : signals::Signal[Int], over : Bool) {
+      st.box(fn(cut : view::View) {
+        cut.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).clips(true)
+        let down = fn() { now.get() > before.get() }
+        if over {
+          let shown = shown_by(k, cut)
+          cut.cut_across(fn() {
+            let t = shown()
+            if t >= 1.0 { None } else if down() { Some((wide.get() * (1.0 - t), wide.get())) } else { Some((0.0, wide.get() * t)) }
+          })
+        }
+        cut.box(fn(p : view::View) {
+          p.width_share(1.0).height_share(1.0)
+          // (both lean the way it goes: the new one arriving, the old one giving way)
+          let shown = shown_by(k, p)
+          p.offset(fn() {
+            let t = shown()
+            let way = if down() { 1.0 } else { -1.0 }
+            if over { (way * 48.0 * (1.0 - t), 0.0) } else { (0.0 - way * 48.0 * t, 0.0) }
+          })
+          picture(site, p, shot(which), 1.6, fn() { near.get() }, ground=well, fill=true) |> ignore
+        })
+      })
+    }
+    layer(before, false)
+    layer(now, true)
+    st.box(fn(e : view::View) { e.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).points(false).radius(6.0).edge((1.0, 0x0000000FL)) })
+  })
+}
+
+// ── Facts, the way in, questions ───────────────────────────────────────────────────────────────────────────────
+
+///|
+/// A ruled row: `left` in the first half, `right` in the second.
+fn pair(site : Site, b : view::View, left : (view::View) -> Unit, right : () -> String) -> Unit {
+  rule(site, b)
+  b.box(fn(r : view::View) {
+    r.width_share(1.0).row(true).gap(24.0).padding((0.0, 11.0, 0.0, 11.0)).lines_up(Some(view::Along::Start))
+    r.box(fn(l : view::View) {
+      l.grow(2.0).basis(Some(0.0)).min_width(Some(0.0)).lines_up(Some(view::Along::Start))
+      left(l)
+    })
+    r.box(fn(n : view::View) {
+      n.grow(3.0).basis(Some(0.0)).min_width(Some(0.0))
+      words(site, n, Type::Body, right, color=fn() { ink_2 }) |> ignore
+    })
+  })
+}
+
+///|
+fn platforms(site : Site, slot : view::View) -> Unit {
+  section(site, slot, "platforms", site.tr("Six platforms, one codebase", "六个平台，一份代码"), fn(b : view::View) {
+    for p in [("macOS", "Metal"), ("iOS", "Metal"), ("Android", "OpenGL ES"), ("Windows", "Direct3D 11"), ("Linux", "OpenGL ES"), ("Web", "WebGPU, WebGL2")] {
+      pair(site, b, fn(l : view::View) { words(site, l, Type::Body, fn() { p.0 }, one_line=true) |> ignore }, fn() { p.1 })
+    }
+    rule(site, b)
+  })
+}
+
+///|
+fn libraries(site : Site, slot : view::View) -> Unit {
+  section(site, slot, "libraries", site.tr("Component libraries", "组件库"), fn(b : view::View) {
+    let row = fn(key : String, name : String, url : String, en : String, zh : String) {
+      pair(site, b, fn(l : view::View) {
+        l.box(fn(at : view::View) {
+          // (the link's target is taller than its line: the row keeps the line's height)
+          at.height(Some(27.0)).lies_along(view::Lies::Middle).lines_up(Some(view::Along::Start))
+          link(site, at, key, fn() { name }, fn() { site.open(url) }, kind=Type::Body) |> ignore
+        })
+      }, site.tr(en, zh))
+    }
+    row("lib:ui", "Invar UI", url_ui, "Desktop and mobile components that take on any look", "桌面与移动组件，可换成任何风格")
+    row("lib:arc", "Invar Arc", "https://github.com/AFK-surf/invar-arc", "Components rich in motion, with a live theme console", "动效丰富的组件，带实时主题控制台")
+    row("lib:shadcn", "Invar shadcn", "https://shadcn.invar.style", "shadcn/ui, rebuilt in Pion", "用 Pion 重写的 shadcn/ui")
+    rule(site, b)
+  })
+}
+
+pub let prompt_en : String = "Read https://github.com/AFK-surf/invar, follow its AGENTS.md, and build me an app with Invar."
+pub let prompt_zh : String = "读 https://github.com/AFK-surf/invar，按里面的 AGENTS.md，用 Invar 帮我做一个应用。"
+pub let cli : Array[String] = [
+  "git clone https://github.com/AFK-surf/invar",
+  "cd invar && bash scripts/install.sh",
+  "invar new my_app --template web-app",
+  "invar web dev --pkg my_app",
+]
+
+///|
+fn start(site : Site, slot : view::View) -> Unit {
+  section(site, slot, "start", site.tr("Get started", "开始使用"), fn(b : view::View) {
+    b.gap(40.0)
+    b.box(fn(a : view::View) {
+      a.gap(4.0).lines_up(Some(view::Along::Start))
+      words(site, a, Type::Body, site.tr("Give this to your agent", "交给你的 agent"), color=fn() { ink_2 })
+      words(site, a, Type::Body, site.tr(prompt_en, prompt_zh))
+      copy(site, a, "copy:prompt", fn() { if site.zh.untracked() { prompt_zh } else { prompt_en } })
+    })
+    b.box(fn(a : view::View) {
+      a.gap(4.0).lines_up(Some(view::Along::Start))
+      words(site, a, Type::Body, site.tr("Or start by hand, with the Pion compiler installed", "或者自己动手，需要先装好 Pion 编译器"), color=fn() { ink_2 })
+      a.box(fn(code : view::View) {
+        code.padding((0.0, 4.0, 0.0, 0.0))
+        for l in cli {
+          mono(code, fn() { l })
+        }
+      })
+      copy(site, a, "copy:cli", fn() { cli.join("\n") })
+    })
+  })
+}
+
+///|
+/// Copies `said`, and says so for two seconds, the one word wiped into the other.
+fn copy(site : Site, parent : view::View, key : String, said : () -> String) -> Unit {
+  let done = signals::signal(false)
+  link(site, parent, key, fn() {
+    if done.get() { if site.zh.get() { "已复制" } else { "Copied" } } else if site.zh.get() { "复制" } else { "Copy" }
+  }, fn() {
+    ui::clipboard_set_then(said(), fn(ok : Bool) {
+      if ok {
+        done.set(true)
+        parent.at_moment(parent.cause_at() + 2000.0, fn() { done.set(false) }) |> ignore
+      }
+    })
+  }) |> ignore
+}
+
+///|
+fn questions() -> Array[(String, String, String, String)] {
+  [
+    ("What is Pion?", "Pion 是什么？", "The language Invar and everything on this page are written in. It is memory-safe and compiles in milliseconds, to small native programs or to WebAssembly.", "Invar 和这个页面上的一切都用它写成。它内存安全，毫秒级编译，产出体积很小的原生程序或 WebAssembly。"),
+    ("How does it differ from Electron or a web view?", "它和 Electron、WebView 有什么不同？", "There is no browser inside. An app is one native program that talks to Metal, Direct3D or OpenGL ES itself. On the web it runs as WebAssembly in a canvas.", "里面没有浏览器。应用是一个原生程序，自己调用 Metal、Direct3D 或 OpenGL ES。在网页上，它以 WebAssembly 的形式画在 canvas 里。"),
+    ("Do screen readers work?", "读屏软件能用吗？", "Yes. Every control says its name, role and state to the system, and the keyboard reaches all of them.", "能。每个控件都会把名称、角色和状态告诉系统，也都能用键盘操作。"),
+    ("How does an agent check what it has drawn?", "agent 怎么检查自己画的界面？", "Invar renders any screen to a picture without opening a window, compares two of them, and tests layout, contrast and motion from the command line.", "Invar 不开窗口就能把界面渲染成图片，能比较两张图，也能在命令行里测试排版、对比度和动效。"),
+    ("Can I use it commercially?", "可以商用吗？", "Yes. Invar is MIT licensed.", "可以，Invar 使用 MIT 许可证。"),
+  ]
+}
+
+///|
+fn asked(site : Site, slot : view::View) -> Unit {
+  let open = signals::signal(-1)
+  section(site, slot, "asked", site.tr("Questions", "常见问题"), fn(b : view::View) {
+    headless::accordion(b, fn(i : Int) { open.get() == i }, fn(i : Int) { open.set(if open.untracked() == i { -1 } else { i }) }, fn(a : view::View, acc : headless::Accordion[Int]) {
+      let all = questions()
+      for i in 0..<all.length() {
+        let q = all[i]
+        rule(site, a)
+        let k = motion::Eased::new(0.0)
+        a.reacts(fn() { open.get() == i }, fn(on : Bool) {
+          let to = if on { 1.0 } else { 0.0 }
+          if (site.cfg.reduce_motion)() { k.put(to) } else { k.go(a, to, 420.0, ease=ease_page) }
+        }, at_start=false)
+        site.anchor(
+          "asked:\{i}",
+          acc.trigger(a, i, site.tr(q.0, q.1), fn(t : view::View, d : headless::Disclosure) {
+            t.width_share(1.0).row(true).gap(24.0).lines_up(Some(view::Along::Middle)).padding((0.0, 11.0, 0.0, 11.0)).cursor(Some(view::Cursor::Hand))
+            t.edge(fn() { if d.focus_shown() { (2.0, ink) } else { (0.0, none) } })
+            t.box(fn(w : view::View) {
+              w.grow(1.0).shrink(1.0).min_width(Some(0.0))
+              words(site, w, Type::Body, site.tr(q.0, q.1)) |> ignore
+            })
+            t.box(fn(x : view::View) {
+              x.width(Some(14.0)).height(Some(14.0)).shrink(0.0).points(false)
+              let shown = shown_by(k, x)
+              x.shapes(fn() {
+                // (the upright turns down onto the level one)
+                let turn = 1.5707963267948966 * (1.0 - shown())
+                let (c, s) = (7.0 * turn.cos(), 7.0 * turn.sin())
+                [
+                  paint::shape_of([([0.0, 7.0, 14.0, 7.0], false)], stroke=ink, width=1.2),
+                  paint::shape_of([([7.0 - c, 7.0 - s, 7.0 + c, 7.0 + s], false)], stroke=ink, width=1.2),
+                ]
+              })
+            })
+          }),
+        )
+        a.box(fn(room : view::View) {
+          let shown = shown_by(k, room)
+          room.width_share(1.0).clips(true).opens(fn() { Some(shown()) })
+          acc.panel(room, i, site.tr(q.0, q.1), fn(p : view::View) {
+            let seen = shown_by(k, p)
+            p.width_share(1.0).padding((0.0, 0.0, 48.0, 22.0)).alpha(fn() { seen() })
+            words(site, p, Type::Body, site.tr(q.2, q.3), color=fn() { ink_2 }) |> ignore
+          }) |> ignore
+        })
+      }
+      rule(site, a)
+    }) |> ignore
+  })
+}
+
+///|
+/// The foot: the licence, and the ways on.
+fn foot(site : Site, slot : view::View) -> Unit {
+  slot.show(fn() { site.made.get() >= made_all }, fn(f : view::View) {
+    f.width_share(1.0).padding((0.0, 0.0, 0.0, 56.0))
+    section(site, f, "foot", site.tr("MIT licensed", "MIT 许可证"), fn(b : view::View) {
+      b.lines_up(Some(view::Along::Start))
+      link(site, b, "foot:github", fn() { "GitHub" }, fn() { site.open(url_repo) })
+      link(site, b, "foot:studio", site.tr("Studio", "Studio"), fn() { site.open(site.cfg.studio_url) })
+      link(site, b, "foot:pion", fn() { "Pion" }, fn() { site.open(site.cfg.pion_url) }) |> ignore
+    })
+  }, at_once=true)
+}
