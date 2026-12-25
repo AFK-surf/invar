@@ -25,6 +25,8 @@ static int gpu_backoff_max_ms = 1000;
 static atomic_int mb_test_fail_alloc;
 // (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
 static atomic_int mb_test_cb_fail;
+// (canvas command buffers that complete taken as failed before join: counted down)
+static atomic_int mb_test_ccb_fail;
 // (frames given no drawable, as nextDrawable's 1 s timeout leaves one on a loaded machine: counted down)
 static atomic_int mb_test_no_drawable;
 // (why each frame was asked again since `mb_test_why_n` was last 0, a line each: a test that finds one it did not expect
@@ -61,6 +63,12 @@ static _Atomic(draw_gate_fn) mb_test_draw_gate;
 // (published atomically: installed and cleared on the main thread, read on Metal's)
 typedef int (*cb_gate_fn)(int wid, int done);
 static _Atomic(cb_gate_fn) cb_record_test_gate;
+// (optional hook invoked when a canvas command buffer completes; returning 1 defers calling `finish_ccb` until later)
+typedef int (*ccb_defer_fn)(int wid, void (^finish_ccb)(void));
+static _Atomic(ccb_defer_fn) mb_test_ccb_defer;
+// (optional hook invoked after the paired presentation command buffer records its own completion into `MBFrameJoin`)
+typedef void (*pcb_arrived_fn)(int wid);
+static _Atomic(pcb_arrived_fn) mb_test_pcb_arrived;
 #else
 #define MB_TEST_AT(at) ((void)0)
 #define MB_TEST_WHY(...) ((void)0)
@@ -2425,6 +2433,31 @@ static int ps_test_no_handler;
 static atomic_int mb_test_single_cb_partial_hits;
 #endif
 
+static void mb_frame_join_complete_ccb(MBFrameJoin *join, int wid, id<MTLCommandBuffer> done) {
+  (void)wid;
+  int st = (int)done.status;
+  int bad = 0;
+  double g_sec = (st == MTLCommandBufferStatusCompleted) ? apple_cb_gpu_sec(done, &bad) : 0.0;
+  NSString *err = (st != MTLCommandBufferStatusCompleted) ? [done.error.localizedDescription copy] : nil;
+#ifdef MB_RENDER_TEST_HOOKS
+  if (st == MTLCommandBufferStatusCompleted && atomic_load(&mb_test_ccb_fail) > 0 &&
+      atomic_fetch_sub(&mb_test_ccb_fail, 1) > 0) {
+    st = MTLCommandBufferStatusError;
+    err = @"simulated canvas command buffer failure";
+    g_sec = 0.0;
+    bad = 0;
+  }
+  ccb_defer_fn defer = atomic_load_explicit(&mb_test_ccb_defer, memory_order_acquire);
+  if (defer) {
+    int d_st = st, d_bad = bad;
+    double d_gsec = g_sec;
+    NSString *d_err = err;
+    if (defer(wid, ^{ mb_frame_join_record_ccb(join, d_st, d_err, d_gsec, d_bad); })) return;
+  }
+#endif
+  mb_frame_join_record_ccb(join, st, err, g_sec, bad);
+}
+
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (a settle step's frame once all its glass has settled, read back as such since it was asked for: nothing of it
   // would differ from the frame on the screen, so nothing is drawn, the settling ended)
@@ -2505,8 +2538,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (held while the frame's textures are drawn from, let go of by each way out)
   __attribute__((cleanup(frame_texs_unlock))) os_unfair_lock_t texs_held = NULL;
   id<MTLCommandBuffer> cb = nil;
-  // (the canvas's command buffer once committed: its failure is the frame's, though a resize draws the canvas again)
-  id<MTLCommandBuffer> ccb = nil;
+  // (shared completion join for the committed canvas command buffer; nil when the frame uses only `pcb`)
+  MBFrameJoin *ccb_join = nil;
   if (direct) {
     w->cv_ok = 0;
   } else if (!single_cb_partial && tw > 0 && th > 0) {
@@ -2528,8 +2561,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         w->cv_ok = frame_degraded ? 0 : 1;
         if (at_texs) MB_TEST_AT(MB_TEST_READING);
         if (checked != 0) {
+          ccb_join = mb_frame_join_new();
+          int ccb_wid = (int)(w - render_wins);
+          [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            mb_frame_join_complete_ccb(ccb_join, ccb_wid, done);
+          }];
           [cb commit];
-          ccb = cb;
         }
         // (a layer written while the drawable is waited for costs no copy; where the drawable is known to be of another
         // size, the frame is still to be drawn again)
@@ -2658,12 +2695,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     atomic_store(&w->drop_streak, 0);
   }
   ad_finalize_frame(w, direct || checked < 0, ad_serial);
-  // (the state's read back after all the frame draws: pcb is committed after cb)
-  ad_rb_finish(pcb, ccb, w, ad_serial);
+  // (the state's read back after all the frame draws: joined with `ccb_join` when the canvas had its own command buffer)
+  ad_rb_finish(pcb, ccb_join, w, ad_serial);
   at_win = NULL;
   at_frame_no_glass = 0;
   at_frame_no_veil = 0;
-  __block dispatch_semaphore_t sem = inflight;
+  dispatch_semaphore_t sem = inflight;
   // (the frame's number for what the screen does with it, its drawable put in the window's table before it is
   // presented: present_settle.h. Only on a display faster than 60 Hz, where frames are missed: Metal keeps each
   // presented handler in an allocation of its own (one malloc_type_malloc a call, measured with dtrace on macOS 27,
@@ -2682,17 +2719,16 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // says nothing, the frame after it (gpu_record_frame's retry) carrying the receipt again)
   uint64_t rc_ticket = fr->receipt && drawable && !frame_degraded ? fr->receipt : 0;
   unsigned rc_fep = fr->receipt_fep;
-  [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+  void (^frame_done)(const MBFrameDone *) = ^(const MBFrameDone *fd) {
     int slot_alive = (cb_wid >= 0 && cb_wid < MB_WINS &&
                       atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) == cb_fep);
-    int cb_failed = done.status != MTLCommandBufferStatusCompleted ||
-                    (ccb && ccb.status != MTLCommandBufferStatusCompleted);
+    int cb_failed = !fd->pcb_ok || (fd->has_ccb && !fd->ccb_ok);
 #ifdef MB_RENDER_TEST_HOOKS
     int by_test = !cb_failed && atomic_load(&mb_test_cb_fail) > 0 && atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
     if (cb_failed || by_test)
       MB_TEST_WHY("  window %d: commands failed%s, status %d (%s), its canvas's %d (%s)\n", cb_wid,
-                  by_test ? " as the test asked" : "", (int)done.status, done.error.localizedDescription.UTF8String ?: "-",
-                  ccb ? (int)ccb.status : -1, ccb.error.localizedDescription.UTF8String ?: "-");
+                  by_test ? " as the test asked" : "", fd->pcb_status, fd->pcb_err ?: "-",
+                  fd->has_ccb ? fd->ccb_status : -1, (fd->has_ccb && fd->ccb_err) ? fd->ccb_err : "-");
     cb_failed |= by_test;
 #endif
 #ifdef MB_RENDER_TEST_HOOKS
@@ -2705,17 +2741,51 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
 #endif
     if (!cb_failed) {
       if (slot_alive && rc_ticket) presented_say(cb_wid, rc_fep, rc_ticket);
-      int bad = 0;
-      double g_sec = apple_cb_gpu_sec(ccb, &bad) + apple_cb_gpu_sec(done, &bad);
+      int bad = fd->pcb_gpu_bad || (fd->has_ccb && fd->ccb_gpu_bad);
+      double g_sec = (fd->has_ccb ? fd->ccb_gpu_sec : 0.0) + fd->pcb_gpu_sec;
       // (by the frame's number, never begun again for the slot: late for a window let go of, it names no frame kept)
-      if (slot_alive && fid >= 0 && done.GPUEndTime > 0) mb_ps_said_gpu(&win_ps_said[cb_wid], fid, ps_ns(done.GPUEndTime));
+      if (slot_alive && fid >= 0 && fd->pcb_gpu_end > 0) mb_ps_said_gpu(&win_ps_said[cb_wid], fid, ps_ns(fd->pcb_gpu_end));
       if (!bad && isfinite(g_sec) && g_sec >= 0.0 && g_sec <= MB_APPLE_GPU_SEC_MAX) {
         atomic_store_explicit(&last_gpu, g_sec * 1000.0, memory_order_relaxed);
         if (g_sec > 0.0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
       }
     }
     if (sem) dispatch_semaphore_signal(sem);
-  }];
+  };
+  if (ccb_join) {
+    ccb_join->frame_done = frame_done;
+    [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      int st = (int)done.status;
+      int bad = 0;
+      double g_sec = (st == MTLCommandBufferStatusCompleted) ? apple_cb_gpu_sec(done, &bad) : 0.0;
+      double g_end = (st == MTLCommandBufferStatusCompleted) ? done.GPUEndTime : 0.0;
+      NSString *err = (st != MTLCommandBufferStatusCompleted) ? [done.error.localizedDescription copy] : nil;
+#ifdef MB_RENDER_TEST_HOOKS
+      pcb_arrived_fn pcb_hook = atomic_load_explicit(&mb_test_pcb_arrived, memory_order_acquire);
+      mb_frame_join_record_pcb(ccb_join, st, err, g_sec, bad, g_end);
+      if (pcb_hook) pcb_hook(cb_wid);
+#else
+      mb_frame_join_record_pcb(ccb_join, st, err, g_sec, bad, g_end);
+#endif
+    }];
+  } else {
+    [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      int st = (int)done.status;
+      int bad = 0;
+      double g_sec = (st == MTLCommandBufferStatusCompleted) ? apple_cb_gpu_sec(done, &bad) : 0.0;
+      double g_end = (st == MTLCommandBufferStatusCompleted) ? done.GPUEndTime : 0.0;
+      NSString *err = (st != MTLCommandBufferStatusCompleted) ? [done.error.localizedDescription copy] : nil;
+      MBFrameDone fd = {
+          .pcb_status = st,
+          .pcb_ok = (st == MTLCommandBufferStatusCompleted),
+          .pcb_gpu_bad = bad,
+          .pcb_gpu_sec = g_sec,
+          .pcb_gpu_end = g_end,
+          .pcb_err = err ? err.UTF8String : NULL,
+      };
+      frame_done(&fd);
+    }];
+  }
   if (drawable) mb_latency_presenting(drawable, fr->lat, p0, p1, p2, p3);
 #if MB_PS_SHOWN
 #ifdef MB_RENDER_TEST_HOOKS

@@ -4354,11 +4354,117 @@ static void ad_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const AdPend
   ad_run_updates_batch(cb, w, items, m, dt);
 }
 
+#ifdef MB_REMOTE_UPLOAD
+#define MB_FRAME_JOIN IVFrameJoin
+#else
+#define MB_FRAME_JOIN MBFrameJoin
+#endif
+
+// Snapshot passed synchronously to `frame_done` once all command buffers of a frame have completed.
+// String pointers are borrowed from the caller's stack or live `MB_FRAME_JOIN` for the duration of the call.
+typedef struct {
+  int has_ccb;
+  int ccb_status;
+  int pcb_status;
+  int ccb_ok;
+  int pcb_ok;
+  int ccb_gpu_bad;
+  int pcb_gpu_bad;
+  double ccb_gpu_sec;
+  double pcb_gpu_sec;
+  double pcb_gpu_end;
+  const char *ccb_err;
+  const char *pcb_err;
+} MBFrameDone;
+
+// Shared completion state for a frame spanning two Metal command buffers (the canvas buffer `ccb` committed before
+// nextDrawable and the presentation buffer `pcb` committed after). Metal only orders GPU execution on a queue, not
+// when each buffer's CPU-side status/timestamps become visible in another buffer's completion handler. Each buffer
+// writes only its own fields inside its own completion handler and atomically decrements `pending`; the handler that
+// transitions `pending` from 1 to 0 runs `ad_done` and `frame_done` once.
+@interface MB_FRAME_JOIN : NSObject {
+ @public
+  atomic_int pending;
+  int has_ccb;
+  int ccb_status;
+  int pcb_status;
+  int ccb_ok;
+  int pcb_ok;
+  int ccb_gpu_bad;
+  int pcb_gpu_bad;
+  double ccb_gpu_sec;
+  double pcb_gpu_sec;
+  double pcb_gpu_end;
+  NSString *ccb_err;
+  NSString *pcb_err;
+  void (^ad_done)(int all_ok);
+  void (^frame_done)(const MBFrameDone *d);
+}
+@end
+@implementation MB_FRAME_JOIN
+@end
+
+static inline MB_FRAME_JOIN *mb_frame_join_new(void) {
+  MB_FRAME_JOIN *j = [MB_FRAME_JOIN new];
+  atomic_init(&j->pending, 2);
+  j->has_ccb = 1;
+  j->ccb_status = -1;
+  j->pcb_status = -1;
+  return j;
+}
+
+static inline void mb_frame_join_step(MB_FRAME_JOIN *j) {
+  if (atomic_fetch_sub_explicit(&j->pending, 1, memory_order_acq_rel) != 1) return;
+  int all_ok = j->pcb_ok && (!j->has_ccb || j->ccb_ok);
+  void (^ad_done)(int) = j->ad_done;
+  void (^frame_done)(const MBFrameDone *) = j->frame_done;
+  j->ad_done = nil;
+  j->frame_done = nil;
+  if (ad_done) ad_done(all_ok);
+  if (frame_done) {
+    MBFrameDone out = {
+        .has_ccb = j->has_ccb,
+        .ccb_status = j->ccb_status,
+        .pcb_status = j->pcb_status,
+        .ccb_ok = j->ccb_ok,
+        .pcb_ok = j->pcb_ok,
+        .ccb_gpu_bad = j->ccb_gpu_bad,
+        .pcb_gpu_bad = j->pcb_gpu_bad,
+        .ccb_gpu_sec = j->ccb_gpu_sec,
+        .pcb_gpu_sec = j->pcb_gpu_sec,
+        .pcb_gpu_end = j->pcb_gpu_end,
+        .ccb_err = j->ccb_err ? j->ccb_err.UTF8String : NULL,
+        .pcb_err = j->pcb_err ? j->pcb_err.UTF8String : NULL,
+    };
+    frame_done(&out);
+  }
+}
+
+static inline void mb_frame_join_record_ccb(MB_FRAME_JOIN *j, int status, NSString *err, double gpu_sec, int gpu_bad) {
+  j->ccb_status = status;
+  j->ccb_ok = (status == MTLCommandBufferStatusCompleted);
+  j->ccb_err = err;
+  j->ccb_gpu_sec = gpu_sec;
+  j->ccb_gpu_bad = gpu_bad;
+  mb_frame_join_step(j);
+}
+
+static inline void mb_frame_join_record_pcb(MB_FRAME_JOIN *j, int status, NSString *err, double gpu_sec, int gpu_bad,
+                                            double gpu_end) {
+  j->pcb_status = status;
+  j->pcb_ok = (status == MTLCommandBufferStatusCompleted);
+  j->pcb_err = err;
+  j->pcb_gpu_sec = gpu_sec;
+  j->pcb_gpu_bad = gpu_bad;
+  j->pcb_gpu_end = gpu_end;
+  mb_frame_join_step(j);
+}
+
 // The frame's adaptive state read back where an update of it was asked to be (ad_run_updates_batch), its slots' after
-// set beside before in the buffer and compared once `cb` (the frame's last command buffer, committed after every one its
-// updates are in; `ccb` the other one, nil none) completes: a slot whose 16-bit state and latch are as they were has
-// settled as of `serial` (ad_conv, its settling ended at its next update or the frame's end). Nothing waits for
-// it; the ring's buffer is the handler's till it is done.
+// set beside before in the buffer and compared once `cb` (and, when `join` is non-nil, the paired canvas command buffer
+// tracked by `join`) completes: a slot whose 16-bit state and latch are as they were has settled as of `serial`
+// (ad_conv, its settling ended at its next update or the frame's end). Nothing waits for it; the ring's buffer is the
+// handler's till it is done.
 #ifdef MB_RENDER_TEST_HOOKS
 static _Atomic int ad_rb_test_hold;
 static _Atomic uint32_t ad_rb_test_held_mask;
@@ -4366,7 +4472,7 @@ static _Atomic uint64_t ad_rb_test_held_serial;
 static _Atomic int ad_rb_test_starts;
 #endif
 
-static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRenderWin *w, uint64_t serial) {
+static void ad_rb_finish(id<MTLCommandBuffer> cb, MB_FRAME_JOIN *join, MBRenderWin *w, uint64_t serial) {
   if (!w || w->ad_rb_cur < 0) return;
   int idx = w->ad_rb_cur;
   uint32_t mask = w->ad_track_mask;
@@ -4399,10 +4505,8 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
   w->ad_rb_i = (idx + 1) % MB_AD_RB_N;
   int wid = (int)(w - render_wins);
   unsigned epoch = (wid >= 0 && wid < MB_WINS) ? atomic_load(&win_ad_rb_epoch[wid]) : 0;
-  [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-    // (the frame's other command buffer, the canvas's its updates may be in, completed too)
-    if (done.status == MTLCommandBufferStatusCompleted && (!ccb || ccb.status == MTLCommandBufferStatusCompleted) &&
-        wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
+  void (^ad_done)(int) = ^(int all_ok) {
+    if (all_ok && wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
       uint8_t rows[MB_ADAPTIVE_MAX * 4 * 2];
       const uint8_t *prev = NULL;
       const uint8_t *next = NULL;
@@ -4443,7 +4547,14 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
       }
     }
     ad_rb_give(busy, tok);
-  }];
+  };
+  if (join) {
+    join->ad_done = ad_done;
+  } else {
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      ad_done(done.status == MTLCommandBufferStatusCompleted);
+    }];
+  }
 }
 
 static double ad_next_dt(MBRenderWin *w) {

@@ -339,6 +339,241 @@ static void test_atlas_started_over(void) {
   if (failed == f0) printf("apple_render_retry_test: atlas_started_over ok\n");
 }
 
+static os_unfair_lock join_test_mu = OS_UNFAIR_LOCK_INIT;
+static void (^join_test_ccb_finish)(void);
+static atomic_int join_test_ccb_deferred;
+static atomic_int join_test_pcb_arrived;
+static int join_test_watch_wid;
+
+static int join_test_defer_ccb(int wid, void (^finish_ccb)(void)) {
+  if (wid != join_test_watch_wid) return 0;
+  os_unfair_lock_lock(&join_test_mu);
+  join_test_ccb_finish = [finish_ccb copy];
+  os_unfair_lock_unlock(&join_test_mu);
+  atomic_fetch_add(&join_test_ccb_deferred, 1);
+  return 1;
+}
+
+static void join_test_on_pcb(int wid) {
+  if (wid == join_test_watch_wid) atomic_fetch_add(&join_test_pcb_arrived, 1);
+}
+
+static void join_test_release_ccb(void) {
+  void (^finish)(void) = nil;
+  os_unfair_lock_lock(&join_test_mu);
+  finish = join_test_ccb_finish;
+  join_test_ccb_finish = nil;
+  os_unfair_lock_unlock(&join_test_mu);
+  CHECK(finish != nil);
+  if (finish) finish();
+}
+
+static BOOL wait_atomic_ge(atomic_int *var, int target, double secs) {
+  double end = CACurrentMediaTime() + secs;
+  while (atomic_load(var) < target && CACurrentMediaTime() < end) usleep(1000);
+  return atomic_load(var) >= target;
+}
+
+static void ad_rb_test_arm_zeroed(MBRenderWin *w, int idx) {
+  ensure_ad_tex(w);
+  id<MTLCommandBuffer> zcb = [queue commandBuffer];
+  if (ad_rb_uses_shared_tex()) {
+    MTLTextureDescriptor *rtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:MB_ADAPTIVE_MAX
+                                                                                  height:2
+                                                                               mipmapped:NO];
+    rtd.usage = MTLTextureUsageRenderTarget;
+    rtd.storageMode = MTLStorageModeShared;
+    w->ad_rb_tex[idx] = mb_new_tex(rtd);
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = w->ad_tex[w->ad_cur];
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    [[zcb renderCommandEncoderWithDescriptor:rp] endEncoding];
+    rp.colorAttachments[0].texture = w->ad_rb_tex[idx];
+    [[zcb renderCommandEncoderWithDescriptor:rp] endEncoding];
+  } else {
+    w->ad_rb[idx] = mb_new_buf(MB_ADAPTIVE_MAX * 4 * 2, MTLResourceStorageModeShared);
+    memset(w->ad_rb[idx].contents, 0, MB_ADAPTIVE_MAX * 4 * 2);
+    id<MTLBlitCommandEncoder> bl = [zcb blitCommandEncoder];
+    [bl fillBuffer:w->ad_rb[idx] range:NSMakeRange(0, MB_ADAPTIVE_MAX * 4 * 2) value:0];
+    [bl endEncoding];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = w->ad_tex[w->ad_cur];
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    [[zcb renderCommandEncoderWithDescriptor:rp] endEncoding];
+  }
+  [zcb commit];
+  [zcb waitUntilCompleted];
+  CHECK(zcb.status == MTLCommandBufferStatusCompleted);
+  w->ad_rb_cur = idx;
+  w->ad_rb_cur_tok = ad_rb_take(ad_rb_busy_slot(w, idx));
+  w->ad_track_mask = 1;
+}
+
+static void test_ccb_pcb_completion_order(void) {
+  int f0 = failed;
+  const int wid = 0;
+  gpu_unhealthy_window_us = 400000;
+  mb_render_set_fixed_dt(1.0 / 60.0);
+
+  // 1. pcb completion arrives before ccb (Completed): no false gpu_failed, no backoff, no retry; inflight held until both finish.
+  open_windows();
+  Scene s = glass_scene(0.85, 20);
+  present_whole(wid, &s);
+  present_whole(1 - wid, &s);
+  frames_done();
+  // Drain 2 of 3 inflight permits so draw_frame holds the single remaining permit until joined completion runs.
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  join_test_watch_wid = wid;
+  atomic_store(&join_test_ccb_deferred, 0);
+  atomic_store(&join_test_pcb_arrived, 0);
+  atomic_store(&mb_test_ccb_fail, 0);
+  atomic_store_explicit(&mb_test_ccb_defer, join_test_defer_ccb, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, join_test_on_pcb, memory_order_release);
+  s = glass_scene(0.85, 60);
+  present_whole(wid, &s);
+  CHECK(wait_atomic_ge(&join_test_ccb_deferred, 1, 5.0));
+  CHECK(wait_atomic_ge(&join_test_pcb_arrived, 1, 5.0));
+  CHECK(dispatch_semaphore_wait(inflight, DISPATCH_TIME_NOW) != 0);
+  CHECK(atomic_load(&render_wins[wid].gpu_failed) == 0);
+  CHECK(atomic_load(&render_wins[wid].gpu_backoff_until_us) == 0);
+  CHECK(asked[wid] == 0 && asked[1 - wid] == 0 && asked_all == 0);
+  join_test_release_ccb();
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  dispatch_semaphore_signal(inflight);
+  dispatch_semaphore_signal(inflight);
+  dispatch_semaphore_signal(inflight);
+  atomic_store_explicit(&mb_test_ccb_defer, NULL, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, NULL, memory_order_release);
+  pump(0.15);
+  CHECK(atomic_load(&render_wins[wid].gpu_failed) == 0);
+  CHECK(atomic_load(&render_wins[wid].gpu_fail_streak) == 0);
+  CHECK(atomic_load(&render_wins[wid].gpu_backoff_until_us) == 0);
+  CHECK(asked[wid] == 0 && asked[1 - wid] == 0 && asked_all == 0);
+
+  // 2. pcb completion arrives before ccb (real failure): gpu_failed and single-window retry still fire once ccb arrives.
+  open_windows();
+  s = glass_scene(0.85, 20);
+  present_whole(wid, &s);
+  present_whole(1 - wid, &s);
+  frames_done();
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  join_test_watch_wid = wid;
+  atomic_store(&join_test_ccb_deferred, 0);
+  atomic_store(&join_test_pcb_arrived, 0);
+  atomic_store(&mb_test_ccb_fail, 1);
+  atomic_store_explicit(&mb_test_ccb_defer, join_test_defer_ccb, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, join_test_on_pcb, memory_order_release);
+  s = glass_scene(0.85, 60);
+  present_whole(wid, &s);
+  CHECK(wait_atomic_ge(&join_test_ccb_deferred, 1, 5.0));
+  CHECK(wait_atomic_ge(&join_test_pcb_arrived, 1, 5.0));
+  CHECK(dispatch_semaphore_wait(inflight, DISPATCH_TIME_NOW) != 0);
+  CHECK(atomic_load(&render_wins[wid].gpu_failed) == 0);
+  CHECK(asked[wid] == 0 && asked[1 - wid] == 0 && asked_all == 0);
+  join_test_release_ccb();
+  CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  dispatch_semaphore_signal(inflight);
+  dispatch_semaphore_signal(inflight);
+  dispatch_semaphore_signal(inflight);
+  atomic_store_explicit(&mb_test_ccb_defer, NULL, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, NULL, memory_order_release);
+  CHECK(atomic_load(&render_wins[wid].gpu_failed) == 1);
+  CHECK(atomic_load(&render_wins[wid].gpu_fail_streak) == 1);
+  CHECK(atomic_load(&render_wins[wid].gpu_backoff_until_us) > 0);
+  pump_until(5.0, ^BOOL { return asked[wid] > 0 || asked_all > 0; });
+  pump(0.1);
+  if (asked[wid] != 1 || asked[1 - wid] != 0 || asked_all != 0) {
+    os_unfair_lock_lock(&mb_test_why_mu);
+    fprintf(stderr, "ccb fail out-of-order: asked[%d]=%d asked[%d]=%d all=%d:\n%s",
+            wid, asked[wid], 1 - wid, asked[1 - wid], asked_all, mb_test_why);
+    os_unfair_lock_unlock(&mb_test_why_mu);
+  }
+  CHECK(asked[wid] == 1 && asked[1 - wid] == 0 && asked_all == 0);
+  {
+    os_unfair_lock_lock(&mb_test_why_mu);
+    int saw_ccb_err = strstr(mb_test_why, "its canvas's 5") != NULL;
+    os_unfair_lock_unlock(&mb_test_why_mu);
+    CHECK(saw_ccb_err);
+  }
+
+  // 3a. Direct ad_rb_finish join: pcb completes while paired ccb has not completed yet; readback waits for join
+  // instead of reading ccb.status, accepts valid readback on ccb Completed, and drops it on ccb Error.
+  open_windows();
+  MBRenderWin *w = &render_wins[wid];
+  for (int ccb_ok = 1; ccb_ok >= 0; ccb_ok--) {
+    atomic_store(&ad_conv(w)[0], 0);
+    ad_rb_test_arm_zeroed(w, 0);
+    atomic_uint *busy = ad_rb_busy_slot(w, 0);
+    unsigned tok = atomic_load(busy);
+    CHECK(tok != 0);
+    uint64_t serial = ++w->ad_frame_serial;
+    MBFrameJoin *join = mb_frame_join_new();
+    id<MTLCommandBuffer> pcb = [queue commandBuffer];
+    ad_rb_finish(pcb, join, w, serial);
+    dispatch_semaphore_t pcb_done = dispatch_semaphore_create(0);
+    [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      mb_frame_join_record_pcb(join, (int)done.status, nil, 0.0, 0, 0.0);
+      dispatch_semaphore_signal(pcb_done);
+    }];
+    [pcb commit];
+    CHECK(dispatch_semaphore_wait(pcb_done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    CHECK(atomic_load(busy) == tok);
+    CHECK(atomic_load(&ad_conv(w)[0]) == 0);
+    mb_frame_join_record_ccb(join, ccb_ok ? MTLCommandBufferStatusCompleted : MTLCommandBufferStatusError,
+                             ccb_ok ? nil : @"simulated ccb error", 0.0, 0);
+    CHECK(atomic_load(busy) == 0);
+    CHECK(atomic_load(&ad_conv(w)[0]) == (ccb_ok ? serial : 0));
+  }
+
+  // 3b. End-to-end dual-CB frame with adaptive readback armed while pcb arrives before ccb (Completed).
+  open_windows();
+  int saved_ad_rb_off = ad_rb_force_off;
+  ad_rb_force_off = 0;
+  atomic_store(&ad_rb_test_hold, 0);
+  mb_render_set_fixed_dt(0.065);
+  s = glass_scene(0.85, 20);
+  present_whole(wid, &s);
+  frames_done();
+  // Invalidate cached blur slots without forgetting adaptive state so the next frame recaptures the same
+  // 0.85 backdrop (backdrop_changed=1) and ad_rb_at_change tracks the already-settled adaptive glass slot.
+  slots_invalidate();
+  atomic_store(&ad_rb_test_starts, 0);
+  atomic_store(&ad_conv(w)[0], 0);
+  join_test_watch_wid = wid;
+  atomic_store(&join_test_ccb_deferred, 0);
+  atomic_store(&join_test_pcb_arrived, 0);
+  atomic_store(&mb_test_ccb_fail, 0);
+  atomic_store_explicit(&mb_test_ccb_defer, join_test_defer_ccb, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, join_test_on_pcb, memory_order_release);
+  s = glass_scene(0.85, 60);
+  present_whole(wid, &s);
+  CHECK(atomic_load(&ad_rb_test_starts) >= 1);
+  CHECK(wait_atomic_ge(&join_test_ccb_deferred, 1, 5.0));
+  CHECK(wait_atomic_ge(&join_test_pcb_arrived, 1, 5.0));
+  int any_busy = 0;
+  for (int i = 0; i < MB_AD_RB_N; i++) any_busy |= (atomic_load(ad_rb_busy_slot(w, i)) != 0);
+  CHECK(any_busy);
+  CHECK(atomic_load(&ad_conv(w)[0]) == 0);
+  join_test_release_ccb();
+  atomic_store_explicit(&mb_test_ccb_defer, NULL, memory_order_release);
+  atomic_store_explicit(&mb_test_pcb_arrived, NULL, memory_order_release);
+  any_busy = 0;
+  for (int i = 0; i < MB_AD_RB_N; i++) any_busy |= (atomic_load(ad_rb_busy_slot(w, i)) != 0);
+  CHECK(!any_busy);
+  CHECK(atomic_load(&ad_conv(w)[0]) == w->ad_frame_serial);
+  ad_rb_force_off = saved_ad_rb_off;
+
+  mb_render_set_fixed_dt(0);
+  if (failed == f0) printf("apple_render_retry_test: ccb_pcb_completion_order ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -356,6 +591,7 @@ int main(void) {
     test_easing_glass_ends();
     test_failed_blur_not_shared();
     test_atlas_started_over();
+    test_ccb_pcb_completion_order();
   }
   if (failed) {
     fprintf(stderr, "apple_render_retry_test: %d failed\n", failed);
