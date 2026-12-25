@@ -967,24 +967,21 @@ fn shape_rasterize_subtile_pure(
     Option::None => return Option::None
   }
   let pb = skia::PathBuilder::new()
+  // a point stroked is a dot
   let dots_pb = skia::PathBuilder::new()
-  let mut has_main = false
-  let mut has_dots = false
+  let stroked = !fill && hw > 0.0
   for o in outlines {
     let (pts, closed) = o
     let n = pts.length() / 2
     if n == 0 || (fill && n < 2) {
       continue
     }
-    if n == 1 && !fill && hw > 0.0 {
-      let rx = ((pts[0] - bx0) * sc + 1.0 + phx).to_float()
-      let ry = ((pts[1] - by0) * sc + 1.0 + phy).to_float()
-      dots_pb.push_circle(rx, ry, (hw * sc).to_float())
-      has_dots = true
-      continue
-    }
     let x0 = ((pts[0] - bx0) * sc + 1.0 + phx).to_float()
     let y0 = ((pts[1] - by0) * sc + 1.0 + phy).to_float()
+    if n == 1 && stroked {
+      dots_pb.push_circle(x0, y0, (hw * sc).to_float())
+      continue
+    }
     pb.move_to(x0, y0)
     for k in 1..<n {
       let xk = ((pts[2 * k] - bx0) * sc + 1.0 + phx).to_float()
@@ -994,52 +991,36 @@ fn shape_rasterize_subtile_pure(
     if fill || closed {
       pb.close()
     }
-    has_main = true
   }
-  if !fill && hw > 0.0 {
-    let combined = skia::PathBuilder::new()
-    let mut any = false
-    if has_main {
-      match pb.finish() {
-        Some(path) => {
-          let st = skia::Stroke::default()
-          st.width = (2.0 * hw * sc).to_float()
-          st.line_cap = skia::LineCap::Round
-          st.line_join = skia::LineJoin::Round
-          match path.stroke(st, 1.0f) {
-            Some(sp) => {
-              combined.push_path(sp)
-              any = true
-            }
-            Option::None => ()
-          }
+  let mut path = pb.finish()
+  if stroked {
+    let st = skia::Stroke::default()
+    st.width = (2.0 * hw * sc).to_float()
+    st.line_cap = skia::LineCap::Round
+    st.line_join = skia::LineJoin::Round
+    path = match path {
+      Some(line) => line.stroke(st, 1.0f)
+      Option::None => Option::None
+    }
+    match dots_pb.finish() {
+      Some(dots) =>
+      path = match path {
+        Some(line) => {
+          pb.push_path(line)
+          pb.push_path(dots)
+          pb.finish()
         }
-        Option::None => ()
-      }
-    }
-    if has_dots {
-      match dots_pb.finish() {
-        Some(dp) => {
-          combined.push_path(dp)
-          any = true
-        }
-        Option::None => ()
-      }
-    }
-    if any {
-      match combined.finish() {
-        Some(fp) => mask.fill_path(fp, skia::FillRule::Winding, true, transform)
-        Option::None => ()
-      }
-    }
-  } else if has_main {
-    match pb.finish() {
-      Some(path) => {
-        let rule = if even_odd { skia::FillRule::EvenOdd } else { skia::FillRule::Winding }
-        mask.fill_path(path, rule, true, transform)
+        Option::None => Some(dots)
       }
       Option::None => ()
     }
+  }
+  match path {
+    Some(path) => {
+      let rule = if even_odd && !stroked { skia::FillRule::EvenOdd } else { skia::FillRule::Winding }
+      mask.fill_path(path, rule, true, transform)
+    }
+    Option::None => ()
   }
   Some(mask.data)
 }

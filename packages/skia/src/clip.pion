@@ -1,6 +1,5 @@
 import "collections"
 
-
 // tiny-skia's curve chopping at extrema, line and edge clipping (src/line_clipper.rs,
 // src/edge_clipper.rs) and edge building, after Skia's SkGeometry, SkLineClipper,
 // SkEdgeClipper and SkEdgeBuilder.
@@ -23,14 +22,15 @@ fn swap_pts(p : Array[Point], i : Int, j : Int) -> Unit {
 }
 
 ///|
-fn chop_quad_at_x_extrema(src : Array[Point], dst : Array[Point]) -> Int {
-  let a = src[0].x
-  let mut b = src[1].x
-  let c = src[2].x
+/// The quadratic of `src` from `s` on cut into `dst` where it turns in x; how often.
+fn chop_quad_at_x_extrema(src : Array[Point], s : Int, dst : Array[Point]) -> Int {
+  let a = src[s].x
+  let mut b = src[s + 1].x
+  let c = src[s + 2].x
   if is_not_monotonic(a, b, c) {
     match valid_unit_divide(a - b, a - b - b + c) {
       Some(t) => {
-        chop_quad_at(src, 0, t, dst, 0)
+        chop_quad_at(src, s, t, dst, 0)
         set_x(dst, 1, dst[2].x)
         set_x(dst, 3, dst[2].x)
         return 1
@@ -39,21 +39,22 @@ fn chop_quad_at_x_extrema(src : Array[Point], dst : Array[Point]) -> Int {
     }
     b = if (a - b).abs() < (b - c).abs() { a } else { c }
   }
-  dst[0] = Point::from_xy(a, src[0].y)
-  dst[1] = Point::from_xy(b, src[1].y)
-  dst[2] = Point::from_xy(c, src[2].y)
+  dst[0] = Point::from_xy(a, src[s].y)
+  dst[1] = Point::from_xy(b, src[s + 1].y)
+  dst[2] = Point::from_xy(c, src[s + 2].y)
   0
 }
 
 ///|
-fn chop_quad_at_y_extrema(src : Array[Point], dst : Array[Point]) -> Int {
-  let a = src[0].y
-  let mut b = src[1].y
-  let c = src[2].y
+/// The same where it turns in y.
+fn chop_quad_at_y_extrema(src : Array[Point], s : Int, dst : Array[Point]) -> Int {
+  let a = src[s].y
+  let mut b = src[s + 1].y
+  let c = src[s + 2].y
   if is_not_monotonic(a, b, c) {
     match valid_unit_divide(a - b, a - b - b + c) {
       Some(t) => {
-        chop_quad_at(src, 0, t, dst, 0)
+        chop_quad_at(src, s, t, dst, 0)
         set_y(dst, 1, dst[2].y)
         set_y(dst, 3, dst[2].y)
         return 1
@@ -62,9 +63,9 @@ fn chop_quad_at_y_extrema(src : Array[Point], dst : Array[Point]) -> Int {
     }
     b = if (a - b).abs() < (b - c).abs() { a } else { c }
   }
-  dst[0] = Point::from_xy(src[0].x, a)
-  dst[1] = Point::from_xy(src[1].x, b)
-  dst[2] = Point::from_xy(src[2].x, c)
+  dst[0] = Point::from_xy(src[s].x, a)
+  dst[1] = Point::from_xy(src[s + 1].x, b)
+  dst[2] = Point::from_xy(src[s + 2].x, c)
   0
 }
 
@@ -79,10 +80,11 @@ fn is_not_monotonic(a : Float, b : Float, c : Float) -> Bool {
 }
 
 ///|
-fn chop_cubic_at_x_extrema(src : Array[Point], dst : Array[Point]) -> Int {
+/// The cubic of `src` from `s` on cut into `dst` where it turns in x; how often.
+fn chop_cubic_at_x_extrema(src : Array[Point], s : Int, dst : Array[Point]) -> Int {
   let t_values = new_t_values()
-  let n = find_cubic_extrema(src[0].x, src[1].x, src[2].x, src[3].x, t_values)
-  chop_cubic_at(src, t_values, n, dst)
+  let n = find_cubic_extrema(src[s].x, src[s + 1].x, src[s + 2].x, src[s + 3].x, t_values)
+  chop_cubic_at(src, s, t_values, n, dst)
   if n > 0 {
     set_x(dst, 2, dst[3].x)
     set_x(dst, 4, dst[3].x)
@@ -95,10 +97,11 @@ fn chop_cubic_at_x_extrema(src : Array[Point], dst : Array[Point]) -> Int {
 }
 
 ///|
-fn chop_cubic_at_y_extrema(src : Array[Point], dst : Array[Point]) -> Int {
+/// The same where it turns in y.
+fn chop_cubic_at_y_extrema(src : Array[Point], s : Int, dst : Array[Point]) -> Int {
   let t_values = new_t_values()
-  let n = find_cubic_extrema(src[0].y, src[1].y, src[2].y, src[3].y, t_values)
-  chop_cubic_at(src, t_values, n, dst)
+  let n = find_cubic_extrema(src[s].y, src[s + 1].y, src[s + 2].y, src[s + 3].y, t_values)
+  chop_cubic_at(src, s, t_values, n, dst)
   if n > 0 {
     set_y(dst, 2, dst[3].y)
     set_y(dst, 4, dst[3].y)
@@ -111,32 +114,25 @@ fn chop_cubic_at_y_extrema(src : Array[Point], dst : Array[Point]) -> Int {
 }
 
 ///|
-/// `src` cut at the first `n` of `t_values` into `dst`.
-fn chop_cubic_at(src : Array[Point], t_values : Array[Float], n : Int, dst : Array[Point]) -> Unit {
+/// The cubic of `src` from `s` on cut at the first `n` of `t_values` into `dst`.
+fn chop_cubic_at(src : Array[Point], s : Int, t_values : Array[Float], n : Int, dst : Array[Point]) -> Unit {
   if n == 0 {
     for i in 0..<4 {
-      dst[i] = src[i]
+      dst[i] = src[s + i]
     }
-  } else {
-    let mut t = t_values[0]
-    let mut src = src
-    let mut dst_offset = 0
-    for i in 0..<n {
-      chop_cubic_at2(src, 0, t, dst, dst_offset)
-      if i == n - 1 {
-        break
-      }
-      dst_offset += 3
-      let tmp = [dst[dst_offset], dst[dst_offset + 1], dst[dst_offset + 2], dst[dst_offset + 3]]
-      src = tmp
-      match valid_unit_divide(t_values[i + 1] - t_values[i], 1.0 - t_values[i]) {
-        Some(nt) => t = nt
-        Option::None => {
-          dst[dst_offset + 4] = src[3]
-          dst[dst_offset + 5] = src[3]
-          dst[dst_offset + 6] = src[3]
-          break
+    return
+  }
+  chop_cubic_at2(src, s, t_values[0], dst, 0)
+  for i in 1..<n {
+    // What is past the last cut is cut again where it stands.
+    let at = 3 * i
+    match valid_unit_divide(t_values[i] - t_values[i - 1], 1.0 - t_values[i - 1]) {
+      Some(t) => chop_cubic_at2(dst, at, t, dst, at)
+      Option::None => {
+        for k in 4..<7 {
+          dst[at + k] = dst[at + 3]
         }
+        return
       }
     }
   }
@@ -159,7 +155,7 @@ fn chop_cubic_at_max_curvature(src : Array[Point], t_values : Array[Float], dst 
       dst[i] = src[i]
     }
   } else {
-    chop_cubic_at(src, t_values, count, dst)
+    chop_cubic_at(src, 0, t_values, count, dst)
   }
   count + 1
 }
@@ -183,113 +179,89 @@ fn cubic_dchop_at_intercept(src : Array[Point], intercept : Float, is_vertical :
 // ── the line clipper ──────────────────────────────────────────────────
 
 ///|
-/// The line `src` clipped to `clip` (line_clipper::clip): its points (up to 4: vertical pieces at the sides kept),
-/// none where it is above, below or culled to the right.
-fn line_clip(src : Array[Point], clip : Rect, can_cull_to_the_right : Bool) -> Array[Point] {
-  let mut index0 = if src[0].y < src[1].y { 0 } else { 1 }
-  let mut index1 = 1 - index0
-  if src[index1].y <= clip.top {
-    return []
+/// The line from `p0` to `p1` clipped to `clip` (line_clipper::clip): its points into `dst` (up to 4: vertical pieces
+/// at the sides kept) and how many, 0 where it is above or below.
+fn line_clip(p0 : Point, p1 : Point, clip : Rect, dst : Array[Point]) -> Int {
+  let falls = p0.y < p1.y
+  let upper = if falls { p0 } else { p1 }
+  let lower = if falls { p1 } else { p0 }
+  if lower.y <= clip.top || upper.y >= clip.bottom {
+    return 0
   }
-  if src[index0].y >= clip.bottom {
-    return []
+  let mut a = p0
+  let mut b = p1
+  if upper.y < clip.top {
+    let cut = Point::from_xy(sect_with_horizontal(p0, p1, clip.top), clip.top)
+    if falls { a = cut } else { b = cut }
   }
-  let tmp = [src[0], src[1]]
-  if src[index0].y < clip.top {
-    tmp[index0] = Point::from_xy(sect_with_horizontal(src, clip.top), clip.top)
+  if (if falls { b.y } else { a.y }) > clip.bottom {
+    let cut = Point::from_xy(sect_with_horizontal(p0, p1, clip.bottom), clip.bottom)
+    if falls { b = cut } else { a = cut }
   }
-  if tmp[index1].y > clip.bottom {
-    tmp[index1] = Point::from_xy(sect_with_horizontal(src, clip.bottom), clip.bottom)
+  let ahead = p0.x < p1.x
+  let left = if ahead { a } else { b }
+  let right = if ahead { b } else { a }
+  if right.x <= clip.left || left.x >= clip.right {
+    let x = if right.x <= clip.left { clip.left } else { clip.right }
+    dst[0] = Point::from_xy(x, a.y)
+    dst[1] = Point::from_xy(x, b.y)
+    return 2
   }
-  let result_storage = Array::make(4, Point::zero())
-  let mut line_count = 1
-  let mut reverse = false
-  if src[0].x < src[1].x {
-    index0 = 0
-    index1 = 1
-    reverse = false
+  let mut n = 1
+  if left.x < clip.left {
+    dst[0] = Point::from_xy(clip.left, left.y)
+    dst[1] = Point::from_xy(clip.left, sect_clamp_with_vertical(a, b, clip.left))
+    n = 2
   } else {
-    index0 = 1
-    index1 = 0
-    reverse = true
+    dst[0] = left
   }
-  let result = if tmp[index1].x <= clip.left {
-    set_x(tmp, 0, clip.left)
-    set_x(tmp, 1, clip.left)
-    reverse = false
-    tmp
-  } else if tmp[index0].x >= clip.right {
-    if can_cull_to_the_right {
-      return []
-    }
-    set_x(tmp, 0, clip.right)
-    set_x(tmp, 1, clip.right)
-    reverse = false
-    tmp
+  if right.x > clip.right {
+    dst[n] = Point::from_xy(clip.right, sect_clamp_with_vertical(a, b, clip.right))
+    n += 1
+    dst[n] = Point::from_xy(clip.right, right.y)
   } else {
-    let mut offset = 0
-    if tmp[index0].x < clip.left {
-      result_storage[offset] = Point::from_xy(clip.left, tmp[index0].y)
-      offset += 1
-      result_storage[offset] = Point::from_xy(clip.left, sect_clamp_with_vertical(tmp, clip.left))
-    } else {
-      result_storage[offset] = tmp[index0]
-    }
-    offset += 1
-    if tmp[index1].x > clip.right {
-      result_storage[offset] = Point::from_xy(clip.right, sect_clamp_with_vertical(tmp, clip.right))
-      offset += 1
-      result_storage[offset] = Point::from_xy(clip.right, tmp[index1].y)
-    } else {
-      result_storage[offset] = tmp[index1]
-    }
-    line_count = offset
-    result_storage
+    dst[n] = right
   }
-  let points = Array::make(line_count + 1, Point::zero())
-  if reverse {
-    for i in 0..=line_count {
-      points[line_count - i] = result[i]
-    }
-  } else {
-    for i in 0..=line_count {
-      points[i] = result[i]
+  n += 1
+  if !ahead {
+    for i in 0..<(n / 2) {
+      swap_pts(dst, i, n - 1 - i)
     }
   }
-  points
+  n
 }
 
 ///|
-fn sect_with_horizontal(src : Array[Point], y : Float) -> Float {
-  let dy = src[1].y - src[0].y
+fn sect_with_horizontal(p0 : Point, p1 : Point, y : Float) -> Float {
+  let dy = p1.y - p0.y
   if is_nearly_zero(dy) {
-    ave(src[0].x, src[1].x)
+    ave(p0.x, p1.x)
   } else {
-    let x0 = src[0].x.to_double()
-    let y0 = src[0].y.to_double()
-    let x1 = src[1].x.to_double()
-    let y1 = src[1].y.to_double()
+    let x0 = p0.x.to_double()
+    let y0 = p0.y.to_double()
+    let x1 = p1.x.to_double()
+    let y1 = p1.y.to_double()
     let result = x0 + (y.to_double() - y0) * (x1 - x0) / (y1 - y0)
     fd(pin_unsorted_f64(result, x0, x1))
   }
 }
 
 ///|
-fn sect_clamp_with_vertical(src : Array[Point], x : Float) -> Float {
-  let y = sect_with_vertical(src, x)
-  pin_unsorted_f32(y, src[0].y, src[1].y)
+fn sect_clamp_with_vertical(p0 : Point, p1 : Point, x : Float) -> Float {
+  let y = sect_with_vertical(p0, p1, x)
+  pin_unsorted_f32(y, p0.y, p1.y)
 }
 
 ///|
-fn sect_with_vertical(src : Array[Point], x : Float) -> Float {
-  let dx = src[1].x - src[0].x
+fn sect_with_vertical(p0 : Point, p1 : Point, x : Float) -> Float {
+  let dx = p1.x - p0.x
   if is_nearly_zero(dx) {
-    ave(src[0].y, src[1].y)
+    ave(p0.y, p1.y)
   } else {
-    let x0 = src[0].x.to_double()
-    let y0 = src[0].y.to_double()
-    let x1 = src[1].x.to_double()
-    let y1 = src[1].y.to_double()
+    let x0 = p0.x.to_double()
+    let y0 = p0.y.to_double()
+    let x1 = p1.x.to_double()
+    let y1 = p1.y.to_double()
     fd(y0 + (x.to_double() - x0) * (y1 - y0) / (x1 - x0))
   }
 }
@@ -341,10 +313,10 @@ fn line_intersect(src : Array[Point], clip : Rect, dst : Array[Point]) -> Bool {
   let (index0, index1) = if src[0].y < src[1].y { (0, 1) } else { (1, 0) }
   let tmp = [src[0], src[1]]
   if tmp[index0].y < clip.top {
-    tmp[index0] = Point::from_xy(sect_with_horizontal(src, clip.top), clip.top)
+    tmp[index0] = Point::from_xy(sect_with_horizontal(src[0], src[1], clip.top), clip.top)
   }
   if tmp[index1].y > clip.bottom {
-    tmp[index1] = Point::from_xy(sect_with_horizontal(src, clip.bottom), clip.bottom)
+    tmp[index1] = Point::from_xy(sect_with_horizontal(src[0], src[1], clip.bottom), clip.bottom)
   }
   let (index0, index1) = if tmp[0].x < tmp[1].x { (0, 1) } else { (1, 0) }
   if tmp[index1].x <= clip.left || tmp[index0].x >= clip.right {
@@ -353,10 +325,10 @@ fn line_intersect(src : Array[Point], clip : Rect, dst : Array[Point]) -> Bool {
     }
   }
   if tmp[index0].x < clip.left {
-    tmp[index0] = Point::from_xy(clip.left, sect_with_vertical(src, clip.left))
+    tmp[index0] = Point::from_xy(clip.left, sect_with_vertical(src[0], src[1], clip.left))
   }
   if tmp[index1].x > clip.right {
-    tmp[index1] = Point::from_xy(clip.right, sect_with_vertical(src, clip.right))
+    tmp[index1] = Point::from_xy(clip.right, sect_with_vertical(src[0], src[1], clip.right))
   }
   dst[0] = tmp[0]
   dst[1] = tmp[1]
@@ -373,146 +345,114 @@ fn contains_no_empty_check(outer : Rect, inner : Rect) -> Bool {
   outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
 }
 
-// ── path edges ────────────────────────────────────────────────────────
-
-///|
-enum PathEdge {
-  ELineTo(Point, Point)
-  EQuadTo(Point, Point, Point)
-  ECubicTo(Point, Point, Point, Point)
-}
-
-///|
-/// A path's edges, each contour closed by a line back to its start (edge_builder::edge_iter).
-struct PathEdgeIter {
-  path : Path
-  mut verb_index : Int
-  mut points_index : Int
-  mut move_to : Point
-  mut needs_close_line : Bool
-}
-
-///|
-fn edge_iter(path : Path) -> PathEdgeIter {
-  PathEdgeIter::{ path: path, verb_index: 0, points_index: 0, move_to: Point::zero(), needs_close_line: false }
-}
-
-///|
-fn PathEdgeIter::close_line(self : PathEdgeIter) -> Option[PathEdge] {
-  self.needs_close_line = false
-  Some(.ELineTo(self.path.points[self.points_index - 1], self.move_to))
-}
-
-///|
-fn PathEdgeIter::next(self : PathEdgeIter) -> Option[PathEdge] {
-  let pts = self.path.points
-  while self.verb_index < self.path.verbs.length() {
-    let verb = self.path.verbs[self.verb_index]
-    self.verb_index += 1
-    match verb {
-      PathVerb::Move => {
-        if self.needs_close_line {
-          let res = self.close_line()
-          self.move_to = pts[self.points_index]
-          self.points_index += 1
-          return res
-        }
-        self.move_to = pts[self.points_index]
-        self.points_index += 1
-      }
-      PathVerb::Close => if self.needs_close_line { return self.close_line() }
-      PathVerb::Line => {
-        self.needs_close_line = true
-        let e = ELineTo(pts[self.points_index - 1], pts[self.points_index])
-        self.points_index += 1
-        return Some(e)
-      }
-      PathVerb::Quad => {
-        self.needs_close_line = true
-        let e = EQuadTo(pts[self.points_index - 1], pts[self.points_index], pts[self.points_index + 1])
-        self.points_index += 2
-        return Some(e)
-      }
-      PathVerb::Cubic => {
-        self.needs_close_line = true
-        let e = ECubicTo(pts[self.points_index - 1], pts[self.points_index], pts[self.points_index + 1], pts[self.points_index + 2])
-        self.points_index += 3
-        return Some(e)
-      }
-    }
-  }
-  if self.needs_close_line {
-    self.close_line()
-  } else {
-    Option::None
-  }
-}
-
 // ── the edge clipper ──────────────────────────────────────────────────
 
 ///|
+/// Clips a path's edges to `clip` on their way to `out` (SkEdgeClipper): a curve is cut where it turns, in y and then in
+/// x, and each part of it where it leaves the clip; what is past a side goes up or down along that side. The arrays are
+/// the room it does this in. An edge that is not finite leaves nothing to fill.
 struct EdgeClipper {
   clip : Rect
-  can_cull_to_the_right : Bool
-  edges : Array[PathEdge]
+  out : EdgeBuilder
+  mono_y : Array[Point]
+  mono_x : Array[Point]
+  pts : Array[Point]
+  tmp : Array[Point]
+  edge : Array[Point]
+  mut finite : Bool
 }
 
 ///|
-fn EdgeClipper::clip_line(self : EdgeClipper, p0 : Point, p1 : Point) -> Option[Array[PathEdge]] {
-  let points = line_clip([p0, p1], self.clip, self.can_cull_to_the_right)
-  if !points.is_empty() {
-    for i in 0..<(points.length() - 1) {
-      self.edges.push(.ELineTo(points[i], points[i + 1]))
-    }
+fn EdgeClipper::new(clip : Rect, out : EdgeBuilder) -> EdgeClipper {
+  EdgeClipper::{
+    clip: clip,
+    out: out,
+    mono_y: Array::make(10, Point::zero()),
+    mono_x: Array::make(10, Point::zero()),
+    pts: Array::make(4, Point::zero()),
+    tmp: Array::make(7, Point::zero()),
+    edge: Array::make(4, Point::zero()),
+    finite: true,
   }
-  if self.edges.is_empty() {
-    Option::None
-  } else {
-    Some(self.edges)
+}
+
+///|
+/// The line, quadratic or cubic of the first `n` of `pts` as an edge, from its last to its first where `reverse`.
+fn EdgeClipper::push(self : EdgeClipper, pts : Array[Point], n : Int, reverse : Bool) -> Unit {
+  for i in 0..<n {
+    let p = pts[if reverse { n - 1 - i } else { i }]
+    if !p.is_finite() {
+      self.finite = false
+      return
+    }
+    self.edge[i] = p
+  }
+  let edge = self.edge
+  self.out.move_to(edge[0])
+  match n {
+    2 => self.out.line_to(edge[1])
+    3 => self.out.quad_to(edge[1], edge[2])
+    _ => self.out.cubic_to(edge[1], edge[2], edge[3])
   }
 }
 
 ///|
 fn EdgeClipper::push_vline(self : EdgeClipper, x : Float, y0 : Float, y1 : Float, reverse : Bool) -> Unit {
-  let (y0, y1) = if reverse { (y1, y0) } else { (y0, y1) }
-  self.edges.push(.ELineTo(Point::from_xy(x, y0), Point::from_xy(x, y1)))
+  let from = Point::from_xy(x, if reverse { y1 } else { y0 })
+  let to = Point::from_xy(x, if reverse { y0 } else { y1 })
+  if from.is_finite() && to.is_finite() {
+    self.out.move_to(from)
+    self.out.line_to(to)
+  } else {
+    self.finite = false
+  }
 }
 
 ///|
-fn EdgeClipper::clip_quad(self : EdgeClipper, p0 : Point, p1 : Point, p2 : Point) -> Option[Array[PathEdge]] {
-  let pts = [p0, p1, p2]
-  let bounds = match Rect::from_points(pts) {
-    Some(b) => b
-    Option::None => return Option::None
-  }
-  if !quick_reject(bounds, self.clip) {
-    let mono_y = Array::make(5, Point::zero())
-    let count_y = chop_quad_at_y_extrema(pts, mono_y)
-    for y in 0..=count_y {
-      let mono_x = Array::make(5, Point::zero())
-      let y_points = [mono_y[y * 2], mono_y[y * 2 + 1], mono_y[y * 2 + 2]]
-      let count_x = chop_quad_at_x_extrema(y_points, mono_x)
-      for x in 0..=count_x {
-        self.clip_mono_quad([mono_x[x * 2], mono_x[x * 2 + 1], mono_x[x * 2 + 2]])
-      }
+fn EdgeClipper::clip_line(self : EdgeClipper, p0 : Point, p1 : Point) -> Unit {
+  let cut = self.tmp
+  let n = line_clip(p0, p1, self.clip, cut)
+  for i in 0..<n {
+    if !cut[i].is_finite() {
+      self.finite = false
+      return
+    }
+    if i == 0 {
+      self.out.move_to(cut[0])
+    } else {
+      self.out.line_to(cut[i])
     }
   }
-  if self.edges.is_empty() {
-    Option::None
-  } else {
-    Some(self.edges)
+}
+
+///|
+/// The quadratic of `src` from `s` on.
+fn EdgeClipper::clip_quad(self : EdgeClipper, src : Array[Point], s : Int) -> Unit {
+  let bounds = match bounds_of(src, s, 3) {
+    Some(b) => b
+    Option::None => return
+  }
+  if quick_reject(bounds, self.clip) {
+    return
+  }
+  for y in 0..=chop_quad_at_y_extrema(src, s, self.mono_y) {
+    for x in 0..=chop_quad_at_x_extrema(self.mono_y, y * 2, self.mono_x) {
+      self.mono_quad(x * 2)
+    }
   }
 }
 
 ///|
-fn EdgeClipper::clip_mono_quad(self : EdgeClipper, src : Array[Point]) -> Unit {
-  let pts = Array::make(3, Point::zero())
-  let mut reverse = sort_increasing_y(src, pts)
+/// The quadratic of `mono_x` from `s` on, which turns nowhere.
+fn EdgeClipper::mono_quad(self : EdgeClipper, s : Int) -> Unit {
+  let pts = self.pts
+  let tmp = self.tmp
   let clip = self.clip
+  let mut reverse = sort_increasing_y(self.mono_x, s, 3, pts)
   if pts[2].y <= clip.top || pts[0].y >= clip.bottom {
     return
   }
-  chop_quad_in_y(clip, pts)
+  chop_quad_in_y(clip, pts, tmp)
   if pts[0].x > pts[2].x {
     swap_pts(pts, 0, 2)
     reverse = !reverse
@@ -522,12 +462,9 @@ fn EdgeClipper::clip_mono_quad(self : EdgeClipper, src : Array[Point]) -> Unit {
     return
   }
   if pts[0].x >= clip.right {
-    if !self.can_cull_to_the_right {
-      self.push_vline(clip.right, pts[0].y, pts[2].y, reverse)
-    }
+    self.push_vline(clip.right, pts[0].y, pts[2].y, reverse)
     return
   }
-  let tmp = Array::make(5, Point::zero())
   if pts[0].x < clip.left {
     match chop_mono_quad_at(pts[0].x, pts[1].x, pts[2].x, clip.left) {
       Some(t) => {
@@ -550,68 +487,52 @@ fn EdgeClipper::clip_mono_quad(self : EdgeClipper, src : Array[Point]) -> Unit {
         chop_quad_at(pts, 0, t, tmp, 0)
         set_x(tmp, 1, fmin(tmp[1].x, clip.right))
         set_x(tmp, 2, clip.right)
-        self.push_quad([tmp[0], tmp[1], tmp[2]], reverse)
+        self.push(tmp, 3, reverse)
         self.push_vline(clip.right, tmp[2].y, tmp[4].y, reverse)
       }
       Option::None => {
         set_x(pts, 1, fmin(pts[1].x, clip.right))
         set_x(pts, 2, fmin(pts[2].x, clip.right))
-        self.push_quad(pts, reverse)
+        self.push(pts, 3, reverse)
       }
     }
   } else {
-    self.push_quad(pts, reverse)
+    self.push(pts, 3, reverse)
   }
 }
 
 ///|
-fn EdgeClipper::push_quad(self : EdgeClipper, pts : Array[Point], reverse : Bool) -> Unit {
-  if reverse {
-    self.edges.push(.EQuadTo(pts[2], pts[1], pts[0]))
-  } else {
-    self.edges.push(.EQuadTo(pts[0], pts[1], pts[2]))
-  }
-}
-
-///|
-fn EdgeClipper::clip_cubic(self : EdgeClipper, p0 : Point, p1 : Point, p2 : Point, p3 : Point) -> Option[Array[PathEdge]] {
-  let pts = [p0, p1, p2, p3]
-  let bounds = match Rect::from_points(pts) {
+/// The cubic of `src` from `s` on.
+fn EdgeClipper::clip_cubic(self : EdgeClipper, src : Array[Point], s : Int) -> Unit {
+  let bounds = match bounds_of(src, s, 4) {
     Some(b) => b
-    Option::None => return Option::None
+    Option::None => return
   }
-  if bounds.bottom > self.clip.top && bounds.top < self.clip.bottom {
-    if too_big_for_reliable_float_math(bounds) {
-      return self.clip_line(p0, p3)
-    } else {
-      let mono_y = Array::make(10, Point::zero())
-      let count_y = chop_cubic_at_y_extrema(pts, mono_y)
-      for y in 0..=count_y {
-        let mono_x = Array::make(10, Point::zero())
-        let y_points = [mono_y[y * 3], mono_y[y * 3 + 1], mono_y[y * 3 + 2], mono_y[y * 3 + 3]]
-        let count_x = chop_cubic_at_x_extrema(y_points, mono_x)
-        for x in 0..=count_x {
-          self.clip_mono_cubic([mono_x[x * 3], mono_x[x * 3 + 1], mono_x[x * 3 + 2], mono_x[x * 3 + 3]])
-        }
-      }
+  if quick_reject(bounds, self.clip) {
+    return
+  }
+  if too_big_for_reliable_float_math(bounds) {
+    self.clip_line(src[s], src[s + 3])
+    return
+  }
+  for y in 0..=chop_cubic_at_y_extrema(src, s, self.mono_y) {
+    for x in 0..=chop_cubic_at_x_extrema(self.mono_y, y * 3, self.mono_x) {
+      self.mono_cubic(x * 3)
     }
-  }
-  if self.edges.is_empty() {
-    Option::None
-  } else {
-    Some(self.edges)
   }
 }
 
 ///|
-fn EdgeClipper::clip_mono_cubic(self : EdgeClipper, src : Array[Point]) -> Unit {
-  let pts = Array::make(4, Point::zero())
-  let mut reverse = sort_increasing_y(src, pts)
+/// The cubic of `mono_x` from `s` on, which turns nowhere.
+fn EdgeClipper::mono_cubic(self : EdgeClipper, s : Int) -> Unit {
+  let pts = self.pts
+  let tmp = self.tmp
   let clip = self.clip
+  let mut reverse = sort_increasing_y(self.mono_x, s, 4, pts)
   if pts[3].y <= clip.top || pts[0].y >= clip.bottom {
     return
   }
-  chop_cubic_in_y(clip, pts)
+  chop_cubic_in_y(clip, pts, tmp)
   if pts[0].x > pts[3].x {
     swap_pts(pts, 0, 3)
     swap_pts(pts, 1, 2)
@@ -622,13 +543,10 @@ fn EdgeClipper::clip_mono_cubic(self : EdgeClipper, src : Array[Point]) -> Unit 
     return
   }
   if pts[0].x >= clip.right {
-    if !self.can_cull_to_the_right {
-      self.push_vline(clip.right, pts[0].y, pts[3].y, reverse)
-    }
+    self.push_vline(clip.right, pts[0].y, pts[3].y, reverse)
     return
   }
   if pts[0].x < clip.left {
-    let tmp = Array::make(7, Point::zero())
     chop_mono_cubic_at_x(pts, clip.left, tmp)
     self.push_vline(clip.left, tmp[0].y, tmp[3].y, reverse)
     set_x(tmp, 3, clip.left)
@@ -638,43 +556,14 @@ fn EdgeClipper::clip_mono_cubic(self : EdgeClipper, src : Array[Point]) -> Unit 
     pts[2] = tmp[5]
   }
   if pts[3].x > clip.right {
-    let tmp = Array::make(7, Point::zero())
     chop_mono_cubic_at_x(pts, clip.right, tmp)
     set_x(tmp, 3, clip.right)
     set_x(tmp, 2, fmin(tmp[2].x, clip.right))
-    self.push_cubic([tmp[0], tmp[1], tmp[2], tmp[3]], reverse)
+    self.push(tmp, 4, reverse)
     self.push_vline(clip.right, tmp[3].y, tmp[6].y, reverse)
   } else {
-    self.push_cubic(pts, reverse)
+    self.push(pts, 4, reverse)
   }
-}
-
-///|
-fn EdgeClipper::push_cubic(self : EdgeClipper, pts : Array[Point], reverse : Bool) -> Unit {
-  if reverse {
-    self.edges.push(.ECubicTo(pts[3], pts[2], pts[1], pts[0]))
-  } else {
-    self.edges.push(.ECubicTo(pts[0], pts[1], pts[2], pts[3]))
-  }
-}
-
-///|
-/// The path's edges clipped to `clip`, a group per edge of the path (EdgeClipperIter).
-fn clipped_edges(path : Path, clip : Rect, can_cull_to_the_right : Bool, each : (Array[PathEdge]) -> Bool) -> Bool {
-  let iter = edge_iter(path)
-  while iter.next() is Some(edge) {
-    let clipper : EdgeClipper = EdgeClipper::{ clip: clip, can_cull_to_the_right: can_cull_to_the_right, edges: [] }
-    let edges = match edge {
-      .ELineTo(p0, p1) => clipper.clip_line(p0, p1)
-      .EQuadTo(p0, p1, p2) => clipper.clip_quad(p0, p1, p2)
-      .ECubicTo(p0, p1, p2, p3) => clipper.clip_cubic(p0, p1, p2, p3)
-    }
-    match edges {
-      Some(es) => if !each(es) { return false }
-      Option::None => ()
-    }
-  }
-  true
 }
 
 ///|
@@ -683,24 +572,17 @@ fn quick_reject(bounds : Rect, clip : Rect) -> Bool {
 }
 
 ///|
-fn sort_increasing_y(src : Array[Point], dst : Array[Point]) -> Bool {
-  let n = src.length()
-  if src[0].y > src[n - 1].y {
-    for i in 0..<n {
-      dst[i] = src[n - 1 - i]
-    }
-    true
-  } else {
-    for i in 0..<n {
-      dst[i] = src[i]
-    }
-    false
+/// The `n` points of `src` from `s` on into `dst`, from the top one down; whether that turned them round.
+fn sort_increasing_y(src : Array[Point], s : Int, n : Int, dst : Array[Point]) -> Bool {
+  let reverse = src[s].y > src[s + n - 1].y
+  for i in 0..<n {
+    dst[i] = src[if reverse { s + n - 1 - i } else { s + i }]
   }
+  reverse
 }
 
 ///|
-fn chop_quad_in_y(clip : Rect, pts : Array[Point]) -> Unit {
-  let tmp = Array::make(5, Point::zero())
+fn chop_quad_in_y(clip : Rect, pts : Array[Point], tmp : Array[Point]) -> Unit {
   if pts[0].y < clip.top {
     match chop_mono_quad_at(pts[0].y, pts[1].y, pts[2].y, clip.top) {
       Some(t) => {
@@ -757,9 +639,8 @@ fn too_big_for_reliable_float_math(r : Rect) -> Bool {
 }
 
 ///|
-fn chop_cubic_in_y(clip : Rect, pts : Array[Point]) -> Unit {
+fn chop_cubic_in_y(clip : Rect, pts : Array[Point], tmp : Array[Point]) -> Unit {
   if pts[0].y < clip.top {
-    let tmp = Array::make(7, Point::zero())
     chop_mono_cubic_at_y(pts, clip.top, tmp)
     if tmp[3].y < clip.top && tmp[4].y < clip.top && tmp[5].y < clip.top {
       let tmp2 = [tmp[3], tmp[4], tmp[5], tmp[6]]
@@ -772,7 +653,6 @@ fn chop_cubic_in_y(clip : Rect, pts : Array[Point]) -> Unit {
     pts[2] = tmp[5]
   }
   if pts[3].y > clip.bottom {
-    let tmp = Array::make(7, Point::zero())
     chop_mono_cubic_at_y(pts, clip.bottom, tmp)
     set_y(tmp, 3, clip.bottom)
     set_y(tmp, 2, fmin(tmp[2].y, clip.bottom))
@@ -852,144 +732,141 @@ fn ShiftedIntRect::recover(self : ShiftedIntRect) -> ScreenIntRect {
 }
 
 ///|
-/// The edges of `path` (clipped to `clip` where there is one) in the space `clip_shift` supersamples; None when they
-/// are not finite or fewer than 2 (BasicEdgeBuilder::build_edges).
-fn build_edges(path : Path, clip : Option[ShiftedIntRect], clip_shift : Int) -> Option[Array[Edge]] {
-  let edges : Array[Edge] = []
-  let push_line = fn(p0 : Point, p1 : Point) {
-    match line_edge(p0, p1, clip_shift) {
-      Some(edge) => {
-        let combine = if edge.is_vertical() && !edges.is_empty() {
-          let last = edges[edges.length() - 1]
-          if last.kind == EdgeKind::ELine {
-            combine_vertical(edge, last)
-          } else {
-            0
-          }
-        } else {
-          0
-        }
-        match combine {
-          2 => ignore(edges.pop())
-          1 => ()
-          _ => edges.push(edge)
-        }
-      }
-      Option::None => ()
-    }
-  }
-  let push_quad = fn(p : Array[Point]) {
-    match quadratic_edge(p, clip_shift) {
-      Some(e) => edges.push(e)
-      Option::None => ()
-    }
-  }
-  let push_cubic = fn(p : Array[Point]) {
-    match cubic_edge(p, clip_shift) {
-      Some(e) => edges.push(e)
-      Option::None => ()
-    }
-  }
-  match clip {
+/// The edges of `path` (clipped to `clip` where there is one) in the space `clip_shift` supersamples, each contour closed
+/// by a line back to its start; None when they are not finite or fewer than 2 (BasicEdgeBuilder::build_edges).
+fn build_edges(path : Path, clip : Option[ShiftedIntRect], clip_shift : Int) -> Option[EdgeBuilder] {
+  let out = EdgeBuilder::new(clip_shift, path.verbs.length() + 1)
+  let finite = match clip {
     Some(clip) => {
-      let clip = clip.recover().to_rect()
-      let ok = clipped_edges(path, clip, false, fn(es) {
-        for e in es {
-          match e {
-            .ELineTo(p0, p1) => {
-              if !p0.is_finite() || !p1.is_finite() {
-                return false
-              }
-              push_line(p0, p1)
-            }
-            .EQuadTo(p0, p1, p2) => {
-              if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
-                return false
-              }
-              push_quad([p0, p1, p2])
-            }
-            .ECubicTo(p0, p1, p2, p3) => {
-              if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() || !p3.is_finite() {
-                return false
-              }
-              push_cubic([p0, p1, p2, p3])
-            }
-          }
-        }
-        true
-      })
-      if !ok {
-        return Option::None
-      }
+      let clipper = EdgeClipper::new(clip.recover().to_rect(), out)
+      edges_of(path, clipper)
+      clipper.finite
     }
     Option::None => {
-      let iter = edge_iter(path)
-      while iter.next() is Some(e) {
-        match e {
-          .ELineTo(p0, p1) => push_line(p0, p1)
-          .EQuadTo(p0, p1, p2) => {
-            let mono_x = Array::make(5, Point::zero())
-            let n = chop_quad_at_y_extrema([p0, p1, p2], mono_x)
-            for i in 0..=n {
-              push_quad([mono_x[i * 2], mono_x[i * 2 + 1], mono_x[i * 2 + 2]])
-            }
-          }
-          .ECubicTo(p0, p1, p2, p3) => {
-            let mono_y = Array::make(10, Point::zero())
-            let n = chop_cubic_at_y_extrema([p0, p1, p2, p3], mono_y)
-            for i in 0..=n {
-              push_cubic([mono_y[i * 3], mono_y[i * 3 + 1], mono_y[i * 3 + 2], mono_y[i * 3 + 3]])
-            }
-          }
-        }
-      }
+      edges_of(path, WholeEdges::{ out: out, mono: Array::make(10, Point::zero()) })
+      true
     }
   }
-  if edges.length() < 2 {
-    return Option::None
+  if finite && out.edges >= 2 * edge_len {
+    Some(out)
+  } else {
+    Option::None
   }
-  Some(edges)
 }
 
 ///|
-/// Combines the vertical `edge` into `last`: 0 not, 1 partly (`last` changed), 2 they cancel (Combine).
-fn combine_vertical(edge : Edge, last : Edge) -> Int {
-  if last.dx != 0 || edge.x != last.x {
-    return 0
-  }
-  if edge.winding == last.winding {
-    return if edge.last_y + 1 == last.first_y {
-      last.first_y = edge.first_y
-      1
-    } else if edge.first_y == last.last_y + 1 {
-      last.last_y = edge.last_y
-      1
-    } else {
-      0
+/// What makes a path's lines and curves edges: a curve is the points of `src` from `s` on.
+trait Edges {
+  move_to(self : Self, p : Point) -> Unit
+  line(self : Self, p0 : Point, p1 : Point) -> Unit
+  quad(self : Self, src : Array[Point], s : Int) -> Unit
+  cubic(self : Self, src : Array[Point], s : Int) -> Unit
+}
+
+///|
+fn edges_of[E : Edges](path : Path, to : E) -> Unit {
+  let verbs = path.verbs
+  let pts = path.points
+  let mut at = 0
+  let mut start = Point::zero()
+  let mut last = Point::zero()
+  let mut open = false
+  for i in 0..<verbs.length() {
+    match verbs[i] {
+      PathVerb::Line => {
+        let p = pts[at]
+        to.line(last, p)
+        last = p
+        at += 1
+        open = true
+      }
+      PathVerb::Quad => {
+        to.quad(pts, at - 1)
+        last = pts[at + 1]
+        at += 2
+        open = true
+      }
+      PathVerb::Cubic => {
+        to.cubic(pts, at - 1)
+        last = pts[at + 2]
+        at += 3
+        open = true
+      }
+      PathVerb::Move => {
+        if open {
+          to.line(last, start)
+          open = false
+        }
+        start = pts[at]
+        last = start
+        at += 1
+        to.move_to(start)
+      }
+      PathVerb::Close =>
+      if open {
+        to.line(last, start)
+        open = false
+      }
     }
   }
-  if edge.first_y == last.first_y {
-    return if edge.last_y == last.last_y {
-      2
-    } else if edge.last_y < last.last_y {
-      last.first_y = edge.last_y + 1
-      1
+  if open {
+    to.line(last, start)
+  }
+}
+
+///|
+/// The edges of a path that is whole within what it is drawn in: a curve is cut where it turns in y, and no more.
+struct WholeEdges {
+  out : EdgeBuilder
+  mono : Array[Point]
+}
+
+///|
+impl Edges for WholeEdges {
+  fn move_to(self : WholeEdges, p : Point) -> Unit {
+    self.out.move_to(p)
+  }
+
+  fn line(self : WholeEdges, _p0 : Point, p1 : Point) -> Unit {
+    self.out.line_to(p1)
+  }
+
+  fn quad(self : WholeEdges, src : Array[Point], s : Int) -> Unit {
+    let p1 = src[s + 1]
+    let p2 = src[s + 2]
+    if is_not_monotonic(src[s].y, p1.y, p2.y) {
+      let mono = self.mono
+      for i in 0..=chop_quad_at_y_extrema(src, s, mono) {
+        self.out.quad_to(mono[i * 2 + 1], mono[i * 2 + 2])
+      }
     } else {
-      last.first_y = last.last_y + 1
-      last.last_y = edge.last_y
-      last.winding = edge.winding
-      1
+      self.out.quad_to(p1, p2)
     }
   }
-  if edge.last_y == last.last_y {
-    if edge.first_y > last.first_y {
-      last.last_y = edge.first_y - 1
-    } else {
-      last.last_y = last.first_y - 1
-      last.first_y = edge.first_y
-      last.winding = edge.winding
+
+  fn cubic(self : WholeEdges, src : Array[Point], s : Int) -> Unit {
+    let mono = self.mono
+    for i in 0..=chop_cubic_at_y_extrema(src, s, mono) {
+      self.out.cubic_to(mono[i * 3 + 1], mono[i * 3 + 2], mono[i * 3 + 3])
     }
-    return 1
   }
-  0
+}
+
+///|
+impl Edges for EdgeClipper {
+  fn move_to(self : EdgeClipper, _p : Point) -> Unit {
+    ()
+  }
+
+  fn line(self : EdgeClipper, p0 : Point, p1 : Point) -> Unit {
+    self.clip_line(p0, p1)
+  }
+
+  fn quad(self : EdgeClipper, src : Array[Point], s : Int) -> Unit {
+    self.clip_quad(src, s)
+  }
+
+  fn cubic(self : EdgeClipper, src : Array[Point], s : Int) -> Unit {
+    self.clip_cubic(src, s)
+  }
 }

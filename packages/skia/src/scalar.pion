@@ -30,7 +30,7 @@ import "dmath"
 
 ///|
 fn fin(x : Float) -> Bool {
-  !(x.is_nan() || x.is_inf())
+  (x.reinterpret_as_int() & 0x7F800000) != 0x7F800000
 }
 
 ///|
@@ -127,15 +127,7 @@ fn almost_dequal_ulps(a : Float, b : Float) -> Bool {
 ///|
 /// Rust's `x as i32`: saturating, NaN to 0.
 fn f2i(x : Float) -> Int {
-  if x.is_nan() {
-    0
-  } else if x >= 2147483648.0 {
-    2147483647
-  } else if x <= -2147483648.0 {
-    -2147483648
-  } else {
-    x.to_double().to_int()
-  }
+  x.to_int()
 }
 
 ///|

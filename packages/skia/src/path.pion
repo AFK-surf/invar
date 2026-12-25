@@ -188,18 +188,6 @@ pub struct PathSegmentsIter {
 }
 
 ///|
-fn PathSegmentsIter::clone(self : PathSegmentsIter) -> PathSegmentsIter {
-  PathSegmentsIter::{
-    path: self.path,
-    verb_index: self.verb_index,
-    points_index: self.points_index,
-    is_auto_close: self.is_auto_close,
-    last_move_to: self.last_move_to,
-    last_point: self.last_point,
-  }
-}
-
-///|
 pub fn PathSegmentsIter::set_auto_close(self : PathSegmentsIter, flag : Bool) -> Unit {
   self.is_auto_close = flag
 }
@@ -212,36 +200,6 @@ fn PathSegmentsIter::auto_close(self : PathSegmentsIter) -> PathSegment {
   } else {
     PathSegment::Close
   }
-}
-
-///|
-fn PathSegmentsIter::has_valid_tangent(self : PathSegmentsIter) -> Bool {
-  let iter = self.clone()
-  while iter.next() is Some(segment) {
-    match segment {
-      PathSegment::MoveTo(_) => return false
-      PathSegment::LineTo(p) => {
-        if iter.last_point == p {
-          continue
-        }
-        return true
-      }
-      PathSegment::QuadTo(p1, p2) => {
-        if iter.last_point == p1 && iter.last_point == p2 {
-          continue
-        }
-        return true
-      }
-      PathSegment::CubicTo(p1, p2, p3) => {
-        if iter.last_point == p1 && iter.last_point == p2 && iter.last_point == p3 {
-          continue
-        }
-        return true
-      }
-      PathSegment::Close => return false
-    }
-  }
-  false
 }
 
 ///|
