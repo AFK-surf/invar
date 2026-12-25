@@ -1000,6 +1000,31 @@ test "ui: gpu3d owed: a pass waits too for a pipeline that was ready and is comp
   t.dispose()
 }
 
+test "ui: gpu3d owed: a pass that waited for another draw waits on for its pipeline, compiled once more for it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let (a, b) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  let (first, pipe) = (god_pipe(), god_pipe())
+  h.ready(pipe)
+  t.frame()
+  h.again.set(pipe.id(), false)
+  god_check(a.draw_3d(god_pass(first, 1, true, [])), "one whose pipeline is compiled")
+  let refused = h.refused
+  god_check(b.draw_3d(god_pass(pipe, 2, true, [a])) && h.refused == refused, "what samples it: the host is not asked yet")
+  h.ready(first)
+  t.frame()
+  let made = god_after(0, true, 1, [])
+  god_check(h.on(a) == made && gpu_owed.v.length() == 1 && h.refused == refused + 1, "its turn comes: refused, and kept")
+  for _ in 0..<3 {
+    t.frame()
+  }
+  god_check(gpu_owed.v.length() == 1 && h.refused == refused + 1, "not run again in every frame")
+  h.again.remove(pipe.id()) |> ignore
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.on(b) == god_after(0, true, 2, [made]) && h.passes == 2, "drawn once it is there")
+  t.dispose()
+}
+
 test "ui: gpu3d owed: a pass is kept that its pipeline is done for just as it is refused" {
   let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
   let h = god_install()

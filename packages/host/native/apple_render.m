@@ -4826,8 +4826,10 @@ __attribute__((weak)) int mb_host_quitting(void) {
 }
 
 // Layer `layer_id` told as lost (@hostapi.outside_layer_lost): its picture is not what the app drew, which draws it
-// again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew.
+// again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew. What the target's own
+// depth and samples hold is let go of with it.
 static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   l->settled = l->passes;
   l->owed = atomic_load(&render_bg);
   if (!l->owed && !mb_host_quitting()) mb_host_outside(MB_OUTSIDE_LAYER_LOST, layer_id, 0);
@@ -4835,10 +4837,9 @@ static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
 
 // Pass `n` into layer `layer_id` failed on the GPU (main thread, after). Nothing where the layer was destroyed since or
 // everything 3D reset (`l` no longer its), or everything in it replaced; a pass drawn over what this one left is no such
-// thing. What the target's own depth and samples hold is let go of with it.
+// thing.
 static void gpu3d_pass_lost(int32_t layer_id, MBPassLayer *l, uint64_t n) {
   if (pass_layers[@(layer_id)] != l || n <= l->settled) return;
-  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   gpu3d_tell_lost(layer_id, l);
 }
 
@@ -4920,7 +4921,8 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     }
     if (!allocated_new) layer_keep_for_frames(dst);
     dst.label = nil;
-    // (its first word: whether it clears the picture first; the pass was read whole above)
+    // (its first word: whether it clears the picture first; the pass was read whole above. Its depth it always clears: one
+    // that does not is refused there)
     int32_t clears = 0;
     memcpy(&clears, pass_bytes, sizeof clears);
     if (allocated_new || clears) layer_replaced(target_layer_id);
