@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build, for the pion CAS main saves, what macos-smoke and the external preview look up there.
 
-macos-arm64 starts this beside its tests on main. It waits until the `film` and `rest` lanes have passed: from then on
-the `stage1` lane runs alone on one of the three cores. It builds two targets at a time while stage1 runs, and may use
-the third core once stage1 is over. Each lane says how it ended in `$RUNNER_TEMP/ws-test-<lane>.rc`.
+macos-arm64 starts this beside its tests on main. The `stage1`, `film` and `rest` lanes keep the three cores busy, and each
+that passes frees one: as many targets build at a time as lanes have passed. Each lane says how it ended in
+`$RUNNER_TEMP/ws-test-<lane>.rc`.
 
 Best effort: a build that fails, or is stopped at the deadline, costs the next run some time and nothing else, so the
 caller ignores the exit code. A lane that fails, a signal, or the caller's end stops the builds, each with all of its
@@ -26,8 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SIDE_LANES = ("film", "rest")
-LAST_LANE = "stage1"
+LANES = ("stage1", "film", "rest")
 # Seconds from the job's start: no build starts past the first, and none runs past the second (10 s before the CAS
 # save's own 135 s budget). No warmup takes more than MAX_SECONDS either.
 START_CUTOFF = 115
@@ -65,7 +64,7 @@ def kill_groups(active: list) -> None:
 
 
 def warm(targets: list, lane_dir: Path, start_cutoff: float, hard_deadline: float, max_seconds: float = MAX_SECONDS) -> tuple[int, float]:
-    """Build `targets` ((label, argv, cwd, env)) once the side lanes have passed: (exit code, seconds it built for)."""
+    """Build `targets` ((label, argv, cwd, env)) on the cores the lanes leave: (exit code, seconds it built for)."""
     parent = os.getppid()
     active: list = []
     pending = list(targets)
@@ -74,7 +73,7 @@ def warm(targets: list, lane_dir: Path, start_cutoff: float, hard_deadline: floa
     try:
         while True:
             now = time.time()
-            ended = {lane: lane_rc(lane_dir, lane) for lane in (*SIDE_LANES, LAST_LANE)}
+            ended = {lane: lane_rc(lane_dir, lane) for lane in LANES}
             if any(ended.values()) or os.getppid() != parent:
                 print("smoke-cas-warm: the tests failed or were stopped, nothing to warm for", flush=True)
                 return 1, now - (started or now)
@@ -82,7 +81,7 @@ def warm(targets: list, lane_dir: Path, start_cutoff: float, hard_deadline: floa
                 if now >= start_cutoff:
                     print("::notice title=Skip smoke CAS warmup::the tests ran past its start cutoff", flush=True)
                     return 0, 0.0
-                if any(ended[lane] is None for lane in SIDE_LANES):
+                if all(lane is None for lane in ended.values()):
                     time.sleep(POLL)
                     continue
                 started = now
@@ -101,7 +100,7 @@ def warm(targets: list, lane_dir: Path, start_cutoff: float, hard_deadline: floa
                 left = ", ".join([label for label, _p, _t in active] + [t[0] for t in pending])
                 print(f"::notice title=Smoke CAS warmup timed out::not built by its deadline: {left}", flush=True)
                 return 124, now - started
-            slots = len(targets) if ended[LAST_LANE] is not None else 2
+            slots = sum(lane is not None for lane in ended.values())
             while pending and len(active) < slots:
                 label, argv, cwd, env = pending.pop(0)
                 active.append((label, subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, start_new_session=True), time.time()))
@@ -187,11 +186,13 @@ def self_test() -> list[str]:
     passed = {"film": 0, "rest": 0}
     with ThreadPoolExecutor() as pool:
         for done in [
-            pool.submit(case, "two at a time beside stage1", passed, 0, every, most=2),
-            pool.submit(case, "three once stage1 is over", {**passed, "stage1": 0}, 0, every, sleep="0.6", most=3),
-            pool.submit(case, "waits for both side lanes", {"film": 0}, 0, set(), seconds=0.4),
-            pool.submit(case, "starts when the last side lane passes", {"film": 0}, 0, every, late={"rest": 0}),
-            pool.submit(case, "a side lane failed", {"film": 0, "rest": 1}, 1, set()),
+            pool.submit(case, "one at a time beside two lanes", {"stage1": 0}, 0, every, most=1),
+            pool.submit(case, "two at a time beside one lane", passed, 0, every, most=2),
+            pool.submit(case, "three once all lanes are over", {**passed, "stage1": 0}, 0, every, sleep="0.6", most=3),
+            pool.submit(case, "waits for a lane", {}, 0, set(), seconds=0.4),
+            pool.submit(case, "starts when the first lane passes", {}, 0, every, late={"rest": 0}),
+            pool.submit(case, "takes the core a second lane frees", {"stage1": 0}, 0, every, sleep="1.2", late={"film": 0}, most=2),
+            pool.submit(case, "a lane failed", {"film": 0, "rest": 1}, 1, set()),
             pool.submit(case, "stage1 fails under way", passed, 1, set(), sleep="30", late={"stage1": 1}),
             pool.submit(case, "deadline", passed, 124, set(), seconds=1.0, sleep="30"),
         ]:

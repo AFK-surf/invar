@@ -343,9 +343,9 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                 if any("--no-run" in line or "__invar_cas_warm__" in line for line in exact_lines):
                     errors.append("ci.yml:macos-arm64 exact-CAS branch must not run a warmup")
                 test_slices = (
-                    ("stage1", '"${STAGE1_ARGS[@]}"', 1),
+                    ("stage1", '"${STAGE1_ARGS[@]}"', "1 --run-jobs 2"),
                     ("film", "--pkg film", 2),
-                    ("rest", '"${REST_ARGS[@]}"', 1),
+                    ("rest", '"${REST_ARGS[@]}"', "1 --run-jobs 2"),
                 )
                 exact_launches = []
                 for part, args, jobs in test_slices:
@@ -955,8 +955,13 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             for branch, pos in (("exact", ci_text.find(film, start)), ("cold", ci_text.rfind(film, start))):
                 broken = ci_text[:pos] + ci_text[pos:].replace(film, film.replace("--jobs 2", "--jobs 1"), 1)
                 cases.append((f"macOS {branch}-CAS film serialized", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
             cases.append(("macos-arm64 exact-CAS branch --no-run reintroduced", {**workflows, "ci.yml": broken}))
+            for part in ("stage1", "rest"):
+                runs = f'test --jobs 1 --run-jobs 2 "${{{part.upper()}_ARGS[@]}}"'
+                for branch, pos in (("exact", ci_text.find(runs, start)), ("cold", ci_text.rfind(runs, start))):
+                    broken = ci_text[:pos] + ci_text[pos:].replace(" --run-jobs 2", "", 1)
+                    cases.append((f"macOS {branch}-CAS {part} tests in one process", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace("STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
             cases.append(("macOS Stage 1 serialized in exact-CAS branch", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('ws-test-stage1.err" &', 'ws-test-stage1.err"', 1)
@@ -969,7 +974,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             if else_pos >= 0:
                 broken = ci_text[:else_pos] + ci_text[else_pos:].replace('ws-test-stage1.err" &\n              STAGE1_PID=$!', 'ws-test-stage1.err" &\n              STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
                 cases.append(("macOS cold-CAS stage1 serialized before film/rest", {**workflows, "ci.yml": broken}))
-                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('test --jobs 1 "${REST_ARGS[@]}"', 'test --jobs 2 "${REST_ARGS[@]}"', 1)
+                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('test --jobs 1 --run-jobs 2 "${REST_ARGS[@]}"', 'test --jobs 2 "${REST_ARGS[@]}"', 1)
                 cases.append(("macOS cold-CAS rest --jobs 1 changed", {**workflows, "ci.yml": broken}))
         broken = ci_text[:start] + ci_text[start:].replace("--pkg film", "", 1)
         cases.append((f"{job_name} film removed", {**workflows, "ci.yml": broken}))
