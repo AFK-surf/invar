@@ -218,7 +218,7 @@ static bool win_scrub_extract_bgra(const uint8_t *scan0, int pitch, int crop_x, 
 static bool win_player_present_bgra(View *v, int w, int h, const uint8_t *bgra) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !bgra || w <= 0 || h <= 0) return false;
-  if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting || !p->visible || !p->has_layer() ||
+  if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting || !p->visible || !p->layer_there ||
       !win_player_device()) {
     return false;
   }
@@ -253,7 +253,6 @@ static bool win_player_present_bgra(View *v, int w, int h, const uint8_t *bgra) 
   HRESULT hr = upload_and_present();
   if (FAILED(hr)) {
     if (win_player_device_removed(p)) return false;
-    if (p->pic) p->pic->SetContent(NULL);
     p->chain.Reset();
     p->chain_w = p->chain_h = 0;
     hr = upload_and_present();
