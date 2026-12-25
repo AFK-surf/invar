@@ -306,6 +306,11 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   return up_rename(src, dst);
 }
 
+int32_t up_symlink(const char *target, const char *link_path) {
+  if (!target || !*target || !link_path || !*link_path) return -1;
+  return symlink(target, link_path) == 0 ? 0 : -1;
+}
+
 int32_t up_link_or_copy(const char *src, const char *dst) {
   if (!src || !*src || !dst || !*dst) return -EINVAL;
   if (link(src, dst) == 0) return 0;
@@ -415,6 +420,91 @@ char *up_read_file(const char *path, int64_t *out_len) {
   return buf;
 }
 
+char *up_read_file_range(const char *path, int64_t offset, int64_t len, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!path || !*path || offset < 0 || len < 0) return NULL;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return NULL;
+  }
+  int64_t fsz = (int64_t)st.st_size;
+  if (fsz < 0 || offset >= fsz || len == 0) {
+    close(fd);
+    char *empty = (char *)malloc(1);
+    if (!empty) return NULL;
+    empty[0] = '\0';
+    return empty;
+  }
+  int64_t avail = fsz - offset;
+  int64_t want = len < avail ? len : avail;
+  if ((uint64_t)want > SIZE_MAX - 1) {
+    close(fd);
+    return NULL;
+  }
+  char *buf = (char *)malloc((size_t)want + 1);
+  if (!buf) {
+    close(fd);
+    return NULL;
+  }
+  size_t got = 0;
+  while (got < (size_t)want) {
+    ssize_t r = pread(fd, buf + got, (size_t)want - got, (off_t)(offset + (int64_t)got));
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      free(buf);
+      close(fd);
+      return NULL;
+    }
+    if (r == 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  buf[got] = '\0';
+  if (out_len) *out_len = (int64_t)got;
+  return buf;
+}
+
+char *up_read_file_prefix(const char *path, int64_t max_bytes, int64_t *out_len) {
+  return up_read_file_range(path, 0, max_bytes, out_len);
+}
+
+int64_t up_file_write_open(const char *path, int32_t exec_mode) {
+  if (!path || !*path) return -1;
+  mode_t mode = exec_mode ? 0755 : 0644;
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+  if (fd < 0) return -1;
+  if (exec_mode != 0 && fchmod(fd, 0755) != 0) {
+    close(fd);
+    return -1;
+  }
+  return (int64_t)(fd + 1); // shift by +1 so fd 0 stays > 0, matching up_lock_try
+}
+
+int32_t up_file_write_chunk(int64_t handle, const char *data, int64_t len) {
+  if (handle <= 0 || handle > (int64_t)INT32_MAX + 1 || len < 0 || (len > 0 && !data)) return -1;
+  int fd = (int)(handle - 1);
+  int64_t put = 0;
+  while (put < len) {
+    ssize_t w = write(fd, data + put, (size_t)(len - put));
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    if (w == 0) return -1;
+    put += (int64_t)w;
+  }
+  return 0;
+}
+
+int32_t up_file_write_close(int64_t handle) {
+  if (handle <= 0 || handle > (int64_t)INT32_MAX + 1) return -1;
+  int fd = (int)(handle - 1);
+  return close(fd) == 0 ? 0 : -1;
+}
+
 int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms) {
   (void)retry_ms; // rename(2) replaces a file others hold open
   if (!path || !*path || len < 0 || (len > 0 && !data)) return -EINVAL;
@@ -505,6 +595,61 @@ char *up_list_dir(const char *dir_path, int64_t *out_len) {
   closedir(d);
   if (out_len) *out_len = (int64_t)used;
   return buf;
+}
+
+char *up_list_entries(const char *dir_path, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (!dir_path || !*dir_path) return NULL;
+  DIR *d = opendir(dir_path);
+  if (!d) return NULL;
+  size_t cap = 256, used = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    closedir(d);
+    return NULL;
+  }
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+    size_t n = strlen(ent->d_name) + 1;
+    if (used + n > cap) {
+      size_t next_cap = cap * 2;
+      while (next_cap < used + n) next_cap *= 2;
+      char *nb = (char *)realloc(buf, next_cap);
+      if (!nb) {
+        free(buf);
+        closedir(d);
+        return NULL;
+      }
+      buf = nb;
+      cap = next_cap;
+    }
+    memcpy(buf + used, ent->d_name, n);
+    used += n;
+  }
+  closedir(d);
+  if (out_len) *out_len = (int64_t)used;
+  return buf;
+}
+
+int32_t up_signal_usr2(int64_t pid) {
+  if (pid <= 0 || pid > (int64_t)INT32_MAX) return -1;
+  return kill((pid_t)pid, SIGUSR2) == 0 ? 0 : -1;
+}
+
+int32_t up_win_named_pipe_write(
+    const char *pipe_name,
+    const char *data,
+    int64_t len,
+    int64_t timeout_ms,
+    char *err_buf,
+    int64_t err_cap) {
+  (void)pipe_name;
+  (void)data;
+  (void)len;
+  (void)timeout_ms;
+  set_err(err_buf, err_cap, "named pipes are only available on Windows");
+  return -1;
 }
 
 int32_t up_pid_alive(int64_t pid) {
@@ -785,6 +930,37 @@ int32_t up_spawn_wait(
 #ifndef __APPLE__
 
 #include <sys/statvfs.h>
+
+char *up_pid_exe_path(int64_t pid, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (pid <= 0 || pid > (int64_t)INT32_MAX) return NULL;
+  char link_path[64];
+  snprintf(link_path, sizeof link_path, "/proc/%lld/exe", (long long)pid);
+  size_t cap = 512;
+  for (;;) {
+    char *buf = (char *)malloc(cap);
+    if (!buf) return NULL;
+    ssize_t n = readlink(link_path, buf, cap);
+    if (n < 0) {
+      free(buf);
+      return NULL;
+    }
+    if ((size_t)n < cap) {
+      buf[n] = '\0';
+      static const char deleted_suffix[] = " (deleted)";
+      size_t slen = sizeof(deleted_suffix) - 1;
+      if ((size_t)n > slen && memcmp(buf + (size_t)n - slen, deleted_suffix, slen) == 0) {
+        n -= (ssize_t)slen;
+        buf[n] = '\0';
+      }
+      if (out_len) *out_len = (int64_t)n;
+      return buf;
+    }
+    free(buf);
+    if (cap >= 65536) return NULL;
+    cap *= 2;
+  }
+}
 
 int32_t up_same_volume(const char *path_a, const char *path_b) {
   struct stat sa, sb;

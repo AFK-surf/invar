@@ -37,14 +37,31 @@ extern "C" fn up_rm_rf(path : Ptr) -> Int
 extern "C" fn up_rename(src : Ptr, dst : Ptr) -> Int
 extern "C" fn up_rename_retry(src : Ptr, dst : Ptr, timeout_ms : Int64) -> Int
 extern "C" fn up_link_or_copy(src : Ptr, dst : Ptr) -> Int
+extern "C" fn up_symlink(target : Ptr, link_path : Ptr) -> Int
 extern "C" fn up_exe_in_use(path : Ptr, env_prefix : Ptr) -> Int
 extern "C" fn up_read_file(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn up_read_file_prefix(path : Ptr, max_bytes : Int64, out_len : Ptr) -> Ptr
+extern "C" fn up_read_file_range(path : Ptr, offset : Int64, len : Int64, out_len : Ptr) -> Ptr
+extern "C" fn up_file_write_open(path : Ptr, exec_mode : Int) -> Int64
+extern "C" fn up_file_write_chunk(handle : Int64, data : Ptr, len : Int64) -> Int
+extern "C" fn up_file_write_close(handle : Int64) -> Int
 extern "C" fn up_write_file_atomic(path : Ptr, data : Ptr, len : Int64, retry_ms : Int64) -> Int
 extern "C" fn up_file_sha256(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn up_list_dir(dir_path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn up_list_entries(dir_path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn up_log_append(log_path : Ptr, line : Ptr, len : Int64) -> Int
 
 extern "C" fn up_pid_alive(pid : Int64) -> Int
+extern "C" fn up_pid_exe_path(pid : Int64, out_len : Ptr) -> Ptr
+extern "C" fn up_signal_usr2(pid : Int64) -> Int
+extern "C" fn up_win_named_pipe_write(
+  pipe_name : Ptr,
+  data : Ptr,
+  len : Int64,
+  timeout_ms : Int64,
+  err_buf : Ptr,
+  err_cap : Int64,
+) -> Int
 extern "C" fn up_wait_pid_gone(pid : Int64, timeout_ms : Int64) -> Int
 extern "C" fn up_terminate_pid(pid : Int64, grace_ms : Int64) -> Int
 extern "C" fn up_spawn_detached(
@@ -371,6 +388,14 @@ pub fn link_or_copy(src : String, dst : String) -> Bool {
   r == 0
 }
 
+/// Create a symbolic link at `link_path` pointing to `target`. Returns false on failure (and always on Windows).
+pub fn symlink(target : String, link_path : String) -> Bool {
+  let r = up_symlink(target.as_cstr(), link_path.as_cstr())
+  let _ = target.length()
+  let _ = link_path.length()
+  r == 0
+}
+
 /// 1 in use, 0 free or missing, -1 unknown (or `env_prefix` malformed; "" is the default).
 /// `<env_prefix>_TEST_IN_USE_PATH` names a path told in use on POSIX (tests).
 pub fn exe_in_use_status(path : String, env_prefix : String = DEFAULT_ENV_PREFIX) -> Int {
@@ -398,15 +423,57 @@ pub fn read_file_text(path : String) -> Option[String] {
   }
 }
 
-/// `retry_ms`: how long Windows retries the rename while another process holds `path` open (0: tried once).
-pub fn write_file_atomic(path : String, data : Bytes, retry_ms : Int64 = 0L) -> Bool {
+/// Read up to `max_bytes` bytes from the start of `path`. Returns `None` on invalid args, open error, or I/O error.
+pub fn read_file_prefix(path : String, max_bytes : Int) -> Option[Bytes] {
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = up_read_file_prefix(path.as_cstr(), max_bytes.to_int64(), out_len)
+  let _ = path.length()
+  let n = ptr_read_i64(out_len, 0L)
+  up_free(out_len)
+  take_owned_bytes(p, n)
+}
+
+/// Read up to `len` bytes starting at `offset` from `path`. An `offset` past EOF returns `Some(empty bytes)`.
+pub fn read_file_range(path : String, offset : Int64, len : Int) -> Option[Bytes] {
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = up_read_file_range(path.as_cstr(), offset, len.to_int64(), out_len)
+  let _ = path.length()
+  let n = ptr_read_i64(out_len, 0L)
+  up_free(out_len)
+  take_owned_bytes(p, n)
+}
+
+/// Open `path` for streaming writes (creating or truncating it). Returns handle > 0 on success, -1 on failure.
+pub fn file_write_open(path : String, exec~ : Bool = false) -> Int64 {
+  let h = up_file_write_open(path.as_cstr(), if exec { 1 } else { 0 })
+  let _ = path.length()
+  h
+}
+
+/// Write a full chunk of bytes to an open streaming write handle.
+pub fn file_write_chunk(handle : Int64, data : Bytes) -> Bool {
+  let r = up_file_write_chunk(handle, bytes_data_ptr(data), data.length().to_int64())
+  let _ = data.length()
+  r == 0
+}
+
+/// Close a streaming write handle and return whether closing succeeded.
+pub fn file_write_close(handle : Int64) -> Bool {
+  up_file_write_close(handle) == 0
+}
+
+/// `retry_ms`: how long Windows retries the rename while another process holds `path` open and does not share it for
+/// deleting (0: tried once). A scanner or a script that reads a file for a moment is no reason for a write to fail.
+pub fn write_file_atomic(path : String, data : Bytes, retry_ms : Int64 = 5000L) -> Bool {
   let r = up_write_file_atomic(path.as_cstr(), bytes_data_ptr(data), data.length().to_int64(), retry_ms)
   let _ = path.length()
   let _ = data.length()
   r == 0
 }
 
-pub fn write_text_atomic(path : String, text : String, retry_ms : Int64 = 0L) -> Bool {
+pub fn write_text_atomic(path : String, text : String, retry_ms : Int64 = 5000L) -> Bool {
   write_file_atomic(path, text.to_bytes(), retry_ms=retry_ms)
 }
 
@@ -433,6 +500,20 @@ pub fn list_dir(path : String) -> Array[String] {
   }
 }
 
+/// List all direct child entry names under `dir_path` except "." and "..".
+pub fn list_entries(dir_path : String) -> Array[String] {
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = up_list_entries(dir_path.as_cstr(), out_len)
+  let _ = dir_path.length()
+  let n = ptr_read_i64(out_len, 0L)
+  up_free(out_len)
+  match take_owned_bytes(p, n) {
+    Some(b) => split_nul_bytes(b)
+    None => []
+  }
+}
+
 pub fn log_append(log_path : String, line : String) -> Unit {
   let b = line.to_bytes()
   let _ = up_log_append(log_path.as_cstr(), bytes_data_ptr(b), b.length().to_int64())
@@ -441,6 +522,51 @@ pub fn log_append(log_path : String, line : String) -> Unit {
 }
 
 pub fn pid_alive(p : Int64) -> Bool { up_pid_alive(p) != 0 }
+
+/// Resolve the executable image path for `pid` (> 0). Returns `None` on failure or invalid PID.
+pub fn pid_exe_path(pid : Int64) -> Option[String] {
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = up_pid_exe_path(pid, out_len)
+  let n = ptr_read_i64(out_len, 0L)
+  up_free(out_len)
+  take_owned_string(p, n)
+}
+
+/// Send SIGUSR2 to `pid` (> 0). Returns false on failure (and always on Windows).
+pub fn signal_usr2(pid : Int64) -> Bool {
+  up_signal_usr2(pid) == 0
+}
+
+/// Write `payload` to a Windows named pipe (`\\.\pipe\...`), waiting up to `timeout_ms` if busy.
+/// Returns `Err` off Windows or on invalid/failed write.
+pub fn win_named_pipe_write(
+  pipe_name : String,
+  payload : Bytes,
+  timeout_ms~ : Int64 = 5000L,
+) -> Result[Unit, String] {
+  let err_cap = 256
+  let err_buf = ptr_alloc(err_cap.to_int64())
+  ptr_write_i64(err_buf, 0L, 0L)
+  let rc = up_win_named_pipe_write(
+    pipe_name.as_cstr(),
+    bytes_data_ptr(payload),
+    payload.length().to_int64(),
+    timeout_ms,
+    err_buf,
+    err_cap.to_int64(),
+  )
+  let _ = pipe_name.length()
+  let _ = payload.length()
+  if rc != 0 {
+    let msg = read_cstr(err_buf, err_cap)
+    up_free(err_buf)
+    Err(if msg.length() > 0 { msg } else { "win_named_pipe_write failed" })
+  } else {
+    up_free(err_buf)
+    Ok(())
+  }
+}
 pub fn wait_pid_gone(p : Int64, timeout_ms : Int64) -> Bool { up_wait_pid_gone(p, timeout_ms) != 0 }
 
 pub fn spawn_detached(program : String, args : Array[String], cwd : String = "") -> Result[Int64, String] {
@@ -741,8 +867,9 @@ pub fn mac_ls_unregister(path : String) -> Bool {
 }
 
 /// Whether the staged macOS bundle at `app_path` bundles a configured updater helper (`InvarUpdaterHelper`, defaulting
-/// to the host's default helper path) whose `--version` advertises `caps:non-app-bundles`, meaning it can recover
-/// non-`.app` staged and backup bundle paths (`next.bundle` / `prev.bundle`). False off macOS.
+/// to the host's default helper path) that lists `caps:non-app-bundles`, meaning it can recover non-`.app` staged and
+/// backup bundle paths (`next.bundle` / `prev.bundle`). The words are looked for in the helper's file, which is not run:
+/// a helper must hold them in one piece, as a string it prints does. False off macOS.
 pub fn mac_bundle_supports_non_app_names(app_path : String) -> Bool {
   let r = up_mac_bundle_supports_non_app_names(app_path.as_cstr())
   let _ = app_path.length()

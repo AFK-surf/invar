@@ -75,6 +75,20 @@ char *up_os_version(int64_t *out_len) {
   }
 }
 
+char *up_pid_exe_path(int64_t pid, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (pid <= 0 || pid > (int64_t)INT32_MAX) return NULL;
+  char buf[PROC_PIDPATHINFO_MAXSIZE];
+  int n = proc_pidpath((int)pid, buf, sizeof buf);
+  if (n <= 0) return NULL;
+  char *out = (char *)malloc((size_t)n + 1);
+  if (!out) return NULL;
+  memcpy(out, buf, (size_t)n);
+  out[n] = '\0';
+  if (out_len) *out_len = (int64_t)n;
+  return out;
+}
+
 static int mac_statfs_existing(const char *path, struct statfs *out) {
   if (!path || !*path) return -1;
   if (statfs(path, out) == 0) return 0;
@@ -700,59 +714,42 @@ int32_t up_mac_pid_image_in_bundle(int64_t pid, const char *app_path) {
   return 0;
 }
 
-static int32_t mac_probe_helper_version(const char *helper_path, const char *needle) {
+// Whether the program at `path` carries the words `caps:non-app-bundles`, which a helper that reads bundles whatever
+// their suffix prints in `--version`. Read from the file, never run: the first run of a program macOS has not seen can
+// take longer than any limit fit for an update, and a helper that hangs would be taken for an old one.
+static int32_t mac_helper_lists_non_app_bundles(const char *path) {
+  // One letter short here, so that a program is not taken for such a helper only for having this function in it.
+  static const char head[] = "caps:non-app-bundle";
+  const size_t hlen = sizeof(head) - 1;
   struct stat st;
-  if (lstat(helper_path, &st) != 0 || !S_ISREG(st.st_mode) || access(helper_path, X_OK) != 0) return 0;
-  int pfd[2];
-  if (pipe(pfd) != 0) return 0;
-  fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
-  fcntl(pfd[0], F_SETFL, O_NONBLOCK);
-  fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
-  char *const argv[] = {(char *)helper_path, (char *)"--version", NULL};
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_adddup2(&actions, pfd[1], STDOUT_FILENO);
-  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-  pid_t child = 0;
-  int rc = posix_spawn(&child, helper_path, &actions, NULL, argv, *_NSGetEnviron());
-  posix_spawn_file_actions_destroy(&actions);
-  close(pfd[1]);
-  if (rc != 0) {
-    close(pfd[0]);
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return 0;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(st.st_mode & 0111)) {
+    close(fd);
     return 0;
   }
-  char out[512];
-  size_t used = 0;
-  int wst = 0;
-  int exited = 0;
-  int64_t deadline = up_mono_ms() + 2000;
+  int32_t found = 0;
+  char buf[64 * 1024];
+  size_t kept = 0;
   for (;;) {
-    ssize_t n;
-    while (used + 1 < sizeof(out) && (n = read(pfd[0], out + used, sizeof(out) - 1 - used)) > 0) {
-      used += (size_t)n;
-    }
-    if (!exited) {
-      pid_t wr = waitpid(child, &wst, WNOHANG);
-      if (wr == child) {
-        exited = 1;
-        while (used + 1 < sizeof(out) && (n = read(pfd[0], out + used, sizeof(out) - 1 - used)) > 0) {
-          used += (size_t)n;
-        }
+    ssize_t n = read(fd, buf + kept, sizeof(buf) - kept);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    size_t len = kept + (size_t)n;
+    const char *p = buf;
+    while ((p = memmem(p, len - (size_t)(p - buf), head, hlen)) != NULL) {
+      if ((size_t)(p - buf) + hlen < len && p[hlen] == 's') {
+        found = 1;
         break;
       }
-      if (wr < 0 && errno != EINTR) break;
+      p++;
     }
-    if (up_mono_ms() >= deadline) {
-      kill(child, SIGKILL);
-      while (waitpid(child, &wst, 0) < 0 && errno == EINTR) {}
-      break;
-    }
-    usleep(10 * 1000);
+    if (found) break;
+    kept = len < hlen ? len : hlen;
+    memmove(buf, buf + len - kept, kept);
   }
-  close(pfd[0]);
-  out[used] = '\0';
-  return (exited && WIFEXITED(wst) && WEXITSTATUS(wst) == 0 && strstr(out, needle) != NULL) ? 1 : 0;
+  close(fd);
+  return found;
 }
 
 int32_t up_mac_bundle_supports_non_app_names(const char *app_path) {
@@ -778,7 +775,7 @@ int32_t up_mac_bundle_supports_non_app_names(const char *app_path) {
     if (!realpath(helperPath.fileSystemRepresentation, helper_real)) return 0;
     if (strlen(helper_real) <= rlen || strncmp(helper_real, root_real, rlen) != 0 || helper_real[rlen] != '/')
       return 0;
-    return mac_probe_helper_version(helperPath.fileSystemRepresentation, "caps:non-app-bundles");
+    return mac_helper_lists_non_app_bundles(helperPath.fileSystemRepresentation);
   }
 }
 
