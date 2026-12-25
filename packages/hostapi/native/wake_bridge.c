@@ -69,6 +69,13 @@ static volatile LONG64 g_test_kp_begin_hits = 0;
 static volatile LONG64 g_test_kp_append_bytes = 0;
 static volatile LONG64 g_test_kp_finish_hits = 0;
 static volatile LONG64 g_test_kp_end_hits = 0;
+static __declspec(thread) int32_t g_render_wake_depth = 0;
+
+void invar_hostapi_render_wake_enter(void) { g_render_wake_depth++; }
+void invar_hostapi_render_wake_leave(void) {
+  if (g_render_wake_depth > 0) g_render_wake_depth--;
+}
+int32_t invar_hostapi_in_render_wake(void) { return g_render_wake_depth > 0 ? 1 : 0; }
 
 void invar_hostapi_set_native_wake(void *fn_ptr) {
   InterlockedExchangePointer(&g_native_wake_fn, fn_ptr);
@@ -458,6 +465,13 @@ static _Atomic(int64_t) g_test_kp_begin_hits = 0;
 static _Atomic(int64_t) g_test_kp_append_bytes = 0;
 static _Atomic(int64_t) g_test_kp_finish_hits = 0;
 static _Atomic(int64_t) g_test_kp_end_hits = 0;
+static _Thread_local int32_t g_render_wake_depth = 0;
+
+void invar_hostapi_render_wake_enter(void) { g_render_wake_depth++; }
+void invar_hostapi_render_wake_leave(void) {
+  if (g_render_wake_depth > 0) g_render_wake_depth--;
+}
+int32_t invar_hostapi_in_render_wake(void) { return g_render_wake_depth > 0 ? 1 : 0; }
 
 void invar_hostapi_set_native_wake(void *fn_ptr) {
   atomic_store_explicit(&g_native_wake_fn, (uintptr_t)fn_ptr, memory_order_release);

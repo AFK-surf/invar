@@ -20,10 +20,15 @@ pub fn wake_now() -> Unit {
 pub struct EventQueue[Ev] {
   buf : Mutex[Array[(causal::CauseId, Ev)]]
   wake_pending : AtomicInt
+  priv render_emits : AtomicInt
 }
 
 pub fn EventQueue::new[Ev : Send]() -> EventQueue[Ev] {
-  EventQueue::{ buf: Mutex::new([]), wake_pending: AtomicInt::new(0) }
+  EventQueue::{
+    buf: Mutex::new([]),
+    wake_pending: AtomicInt::new(0),
+    render_emits: AtomicInt::new(0),
+  }
 }
 
 /// Push an event with an explicit causal `CauseId` from any thread and wake the render loop
@@ -36,6 +41,9 @@ pub fn EventQueue::emit_with_cause[Ev : Send](
   let mut should_wake = false
   self.buf.with_lock(fn(q : Array[(causal::CauseId, Ev)]) -> Unit {
     q.push((cause, ev))
+    if hostapi::in_render_wake() {
+      let _ = self.render_emits.fetch_add(1)
+    }
     if self.wake_pending.load() == 0 {
       self.wake_pending.store(1)
       should_wake = true
@@ -56,9 +64,15 @@ pub fn EventQueue::emit[Ev : Send](self : EventQueue[Ev], ev : Ev) -> Unit {
 pub fn EventQueue::take_chunk[Ev : Send](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
   self.buf.replace_with(fn(q : Array[(causal::CauseId, Ev)]) -> (Array[(causal::CauseId, Ev)], Array[(causal::CauseId, Ev)]) {
     self.wake_pending.store(0)
-    if q.is_empty() {
+    let self_emits = self.render_emits.load()
+    self.render_emits.store(0)
+    let taken = q.length()
+    if taken == 0 {
       (q, [])
     } else {
+      if taken > self_emits {
+        let _ = worker_drained_seq.fetch_add(1)
+      }
       ([], q)
     }
   })
@@ -72,15 +86,22 @@ pub fn EventQueue::has_pending[Ev : Send](self : EventQueue[Ev]) -> Bool {
 
 fn EventQueue::take_all[Ev : Send](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
   let items : Array[(causal::CauseId, Ev)] = []
+  let mut external_drain = false
   self.buf.with_lock(fn(q : Array[(causal::CauseId, Ev)]) -> Unit {
     let mut i = 0
     while i < q.length() {
       items.push(q[i])
       i += 1
     }
+    let self_emits = self.render_emits.load()
+    self.render_emits.store(0)
+    external_drain = q.length() > self_emits
     q.clear()
     self.wake_pending.store(0)
   })
+  if external_drain {
+    let _ = worker_drained_seq.fetch_add(1)
+  }
   items
 }
 
@@ -265,7 +286,11 @@ pub fn Worker::pair[Cmd : Send, Ev : Send]() -> (Worker[Cmd, Ev], WorkerCtx[Cmd,
 /// `emit` may be kept and called later, on that same thread only.
 pub fn Worker::inline[Cmd, Ev](handle : (Cmd, (Ev) -> Unit) -> Unit) -> Worker[Cmd, Ev] {
   let cmds : Channel[(causal::CauseId, Cmd)] = Channel::new(0)
-  let events : EventQueue[Ev] = EventQueue::{ buf: Mutex::new([]), wake_pending: AtomicInt::new(0) }
+  let events : EventQueue[Ev] = EventQueue::{
+    buf: Mutex::new([]),
+    wake_pending: AtomicInt::new(0),
+    render_emits: AtomicInt::new(0),
+  }
   Worker::{
     cmds,
     events,

@@ -160,6 +160,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
   let dead = null;
   let depth = 0;
+  let renderWakeDepth = 0;
   const guarded = new WeakMap();
   const markStopped = (error) => {
     if (!dead) dead = { error: error || new Error("host stopped") };
@@ -1571,6 +1572,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return 0n;
     },
     invar_hostapi_prewarm_wakes_reset() {},
+    invar_hostapi_render_wake_enter() {
+      renderWakeDepth++;
+    },
+    invar_hostapi_render_wake_leave() {
+      if (renderWakeDepth > 0) renderWakeDepth--;
+    },
+    invar_hostapi_in_render_wake() {
+      return renderWakeDepth > 0 ? 1 : 0;
+    },
     invar_hostapi_prewarm_started() {
       return 0;
     },
