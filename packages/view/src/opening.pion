@@ -1,0 +1,73 @@
+import "collections"
+import "signals"
+
+// What opens under a still pointer (a menu, a popover): while its own way in goes, what the pointer is over is left as
+// it is found by what changes and at the end of what moves, not in each frame that draws it elsewhere
+// (Tree::hand_as_moved). It slides past the pointer as it unfolds, which nobody meant: the item found under the pointer
+// stays lit, and none it only passes is lit on its way.
+
+///|
+/// It opens while `live` holds: what a still pointer is over is not followed through its way in, but once that has come
+/// to rest (whatever carries it, or what it holds, on a way of its own: no time said), or from the moment the pointer
+/// moves. What says it is what opens (headless says it for each overlay and menu it makes), not what it holds.
+pub fn View::opens_steady(self : View, live : () -> Bool) -> Unit {
+  let id = self.id()
+  let tree = self.tree
+  self.reacts(live, fn(now) {
+    let opening = tree.perf_aux().hand_opening
+    if opening.index_of(id) is Some(i) {
+      opening.remove(i)
+    }
+    if now && tree.pointer_x >= 0.0 {
+      opening.push(id)
+    }
+  })
+}
+
+///|
+/// Whether something opens on a way not yet at its end (View::opens_steady), as the frame being drawn is at `t`.
+fn Tree::hand_opens(self : Tree, t : Double) -> Bool {
+  for o in self.perf.hand_opening {
+    if self.opening_goes(o, t) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// What opened and has come to rest by the frame drawn at `t` let go of: what moves there later is no opening.
+fn Tree::openings_rested(self : Tree, t : Double) -> Unit {
+  let opening = self.perf_aux().hand_opening
+  let mut i = opening.length() - 1
+  while i >= 0 {
+    if !self.opening_goes(opening[i], t) {
+      opening.remove(i)
+    }
+    i = i - 1
+  }
+}
+
+///|
+/// Whether `o` is carried, or anything in it goes, on a way of its own at `t` not yet at its end.
+fn Tree::opening_goes(self : Tree, o : NodeId, t : Double) -> Bool {
+  guard self.alive_id(o) else { return false }
+  let mut p = o.at
+  while p >= 0 {
+    if self.on_own_way(p, t) {
+      return true
+    }
+    p = self.nodes[p].parent()
+  }
+  let mut goes = false
+  self.perf.hand_ends_said.each(fn(end, slot) {
+    if !goes && end > t {
+      slot.owners.each(fn(_, owner) {
+        if !goes && (self.holds(o, owner.0) || self.holds(owner.0, o)) {
+          goes = true
+        }
+      })
+    }
+  })
+  goes
+}

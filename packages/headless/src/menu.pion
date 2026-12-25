@@ -532,6 +532,8 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
     })
     .on_key(fn(k) { m.handle_key(k) })
     |> ignore
+    // (one in no overlay of headless's opens as steady: its host's own way in carries it)
+    v.opens_steady(fn() { !disabled() && !v.leaving() })
   }
   if in_node {
     setup(parent)
