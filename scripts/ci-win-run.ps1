@@ -95,6 +95,7 @@ function Start-TestProc($spec, $jobName, $root, $buildDir, $stepSw) {
     ErrPath = $errPath
     Tail = $tail
     Partial = ''
+    Said = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     OutTask = if ($fileOut) { $null } else { $p.StandardOutput.ReadToEndAsync() }
     ErrTask = if ($fileOut) { $null } else { $p.StandardError.ReadToEndAsync() }
   }
@@ -107,9 +108,27 @@ function Read-LiveLines($r, $stepSw) {
   $r.Partial = $text.Substring($cut + 1)
   foreach ($line in $text.Substring(0, $cut).Split("`n")) {
     if ($line -match $r.Live) {
-      Write-Host "[$($r.Name) +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s] $($line.TrimEnd())"
+      $line = $line.TrimEnd()
+      [void]$r.Said.Add($line)
+      Write-Host "[$($r.Name) +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s] $line"
     }
   }
+}
+
+# Whether a test may start as far as its After goes: another test has said a line (a whole one, of those its Live
+# pattern shows), or is over, or has run MaxSec, whichever comes first. The last is said: the line never came in time.
+function Test-AfterOpen($spec, $pending, $running, $jobName) {
+  if (-not $spec.ContainsKey('After')) { return $true }
+  $after = $spec.After
+  if (@($pending | Where-Object { $_.Name -ceq $after.Name }).Count -gt 0) { return $false }
+  $r = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Name -ceq $after.Name })
+  if ($r.Count -eq 0 -or $r[0].Said.Contains($after.Line)) { return $true }
+  if ($r[0].Sw.Elapsed.TotalSeconds -lt $after.MaxSec) { return $false }
+  if (-not $after.ContainsKey('Late')) {
+    $after.Late = $true
+    Write-Host "${jobName}: $($spec.Name) waits no longer: $($after.Name) has not said '$($after.Line)' in $($after.MaxSec) s"
+  }
+  return $true
 }
 
 # Read while anything else may still hold the file open for writing (a child the test left behind).
@@ -211,10 +230,16 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_gpu3d_test'; Deps = @('win_gpu3d_test'); EstSec = 0.7; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }}
     )
   } else {
+    # The first browser started on a machine takes long to have its network (2.8-6 s after it is made, once 19 s), and
+    # the others started meanwhile wait as long, each against a time limit of its own. So one part starts it, its first
+    # cookie written under a limit made for that; the others start once it is, their browsers up in a few seconds. That
+    # came 9-20 s after the part started; 25 s leaves the parts still to start their time within the job's 3 minutes.
+    $firstCookie = @{ Name = 'win_views_cookie_test'; Line = 'win_views_cookie_test: first cookie written'; MaxSec = 25.0 }
+    $cookieLive = '^win_views_cookie_test: (test_|first cookie written)|^view \d+: (open browser|web view made|first page asked for|page loaded|browser page failed)'
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = '^win_views_cookie_test: test_' }
-      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 46.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = '^win_views_cookie_test: test_' }
-      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 21.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Desktop = $true; Live = '^win_views_cookie_test: test_' }
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = $cookieLive }
+      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 46.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 21.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; AfterBuilds = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
@@ -331,6 +356,7 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
     $t = $pending[$j]
     $desk = $t.ContainsKey('Desktop') -and $t.Desktop
     if ($desk -and $desktopBusy) { $j++; continue }
+    if (-not (Test-AfterOpen $t $pending $running $jobName)) { $j++; continue }
     $r = Start-TestProc $t $jobName $root $BuildDir $stepSw
     $running.Add($r)
     $pending.RemoveAt($j)

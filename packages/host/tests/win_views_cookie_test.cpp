@@ -1265,6 +1265,11 @@ static void test_live_webview2_e2e(void) {
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
         m_set1.find("SECRET_HOST") == std::string::npos);
+  // (what the other parts' start waits for, word for word: scripts/ci-win-run.ps1)
+  if (got_set1 && m_set1.find("\"written\":2") != std::string::npos) {
+    printf("win_views_cookie_test: first cookie written\n");
+    fflush(stdout);
+  }
 
   // B. 0-tab persistent query: verify metadata returned without secret values and observe exact hostOnly semantics.
   g_posted_system.clear();
@@ -5519,6 +5524,18 @@ static bool bring_front(HWND h) {
   }
   return GetForegroundWindow() == h;
 }
+// Whether a browser sent to an address that cannot be opened shows its own page for it. Till then what a test puts in
+// the page goes with the document it is put in, as this one takes its place.
+static bool error_page_up(View *v) {
+  return v->web && !v->loading && v->content_error && v->error_kind != 0;
+}
+static bool error_page_or_said(View *v, const char *test) {
+  if (error_page_up(v)) return true;
+  fprintf(stderr, "FAILED: %s: the page did not load in 20 s: web view %d, loading %d, error page %d, error kind %d\n", test,
+          v->web != NULL, v->loading, v->content_error, v->error_kind);
+  g_failed++;
+  return false;
+}
 // What AltGr types in a page is the page's, the app never asked: right Alt+E on a German keyboard is the euro sign there.
 // A key the layout types nothing with, and the left Ctrl and Alt, stay a shortcut asked about; left to the page, the
 // latter types there too. (Taken, it types there all the same: WebView2 keeps the key from the page, not its character.)
@@ -5541,8 +5558,9 @@ static void test_page_altgr(void) {
   View *v = find(vid);
   mb_host_view_place(vid, 0, 0, 300, 200, 0, 0, 300, 200, 0, 0, 0, 0, 1);
   make_web(v);
-  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && (!v->web || v->loading); Sleep(5))
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && !error_page_up(v); Sleep(5))
     drain_calls_and_messages();
+  bool up = error_page_or_said(v, "AltGr in a page");
   HKL had = GetKeyboardLayout(0), german = LoadKeyboardLayoutW(L"00000407", KLF_ACTIVATE);
   CHECK(v->web != NULL && german && GetKeyboardLayout(0) == german);
   bool ok = false;
@@ -5551,7 +5569,7 @@ static void test_page_altgr(void) {
       if (page_number(v, js, &ok) == 1) return true;
     return false;
   };
-  if (v->web) {
+  if (up) {
     page_number(v, L"document.body.innerHTML='<input id=i>';i.focus();1", &ok);
     CHECK(bring_front(hw));
     mb_host_view_control(vid, 40, 0);
@@ -5635,10 +5653,13 @@ static void test_page_keys(void) {
     View *v = find(vid);
     mb_host_view_place(vid, 0, 0, 300, 200, 0, 0, 300, 200, 0, 0, 0, 0, 1);
     make_web(v);
-    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && (!v->web || v->loading); Sleep(5))
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && !error_page_up(v); Sleep(5))
       drain_calls_and_messages();
-    CHECK(v->web != NULL);
-    if (!v->web) break;
+    if (!error_page_or_said(v, "page keys")) {
+      mb_host_view_close(vid);
+      drain_calls_and_messages();
+      break;
+    }
     // (what the page hears, kept in it; what it would do with a key not done)
     bool ok = false;
     page_number(v, L"window.heard='';addEventListener('keydown',e=>{heard+=e.key+' ';e.preventDefault()},true);1", &ok);
