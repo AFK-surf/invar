@@ -3039,7 +3039,13 @@ int32_t mb_host_bench_mode(void) {
   return b ? atoi(b) : 0;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+static BOOL ios_quitting;
+int mb_host_quitting(void) { return ios_quitting; }
+
+void mb_host_exit(int32_t code) {
+  ios_quitting = YES;
+  exit(code);
+}
 
 // The system's Reduce Transparency (glass drawn solid).
 int32_t mb_host_reduce_transparency(void) { return UIAccessibilityIsReduceTransparencyEnabled() ? 1 : 0; }
@@ -3156,6 +3162,11 @@ static void watch_shown(void) {
     mb_render_background();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     mb_perf_note("app: background");
+  }];
+  [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+    (void)n;
+    ios_quitting = YES;
   }];
   [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {

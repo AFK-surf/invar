@@ -7,6 +7,7 @@
 //     packages/host/tests/apple_render_batch_test.m \
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
 //     -o target/apple_render_batch_test && target/apple_render_batch_test
+#import <IOSurface/IOSurfaceObjC.h>
 #include <objc/runtime.h>
 #include <stdio.h>
 // next_room's realloc failed on purpose (memory out) while test_fail_next_room is set
@@ -5130,8 +5131,8 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
     failed++;
   }
 
-  // Verify A05: a successful mb_host_gpu3d_pass_run invalidates cached glass slots referencing
-  // target_layer_id, clears kept_ok, and clears shown_ok when rw is active.
+  // Verify A05: after a successful mb_host_gpu3d_pass_run a glass slot over target_layer_id is not shown again and
+  // shown_ok is cleared; the slot itself is the presenting queue's, which lets go of it as it next looks (slot_same).
   int32_t test_lid = 4000099;
   float under_inst[MB_INST];
   memset(under_inst, 0, sizeof(under_inst));
@@ -5143,7 +5144,14 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   render_wins[1].win_shown_ok = 1;
   slots[0].valid = 1;
   slots[0].under = under_inst;
+  slots[0].under_n = MB_INST;
   slots[0].picked = 1;
+  slots[0].whole = 0;
+  slots[0].rev = 0;
+  slots[0].owner = slot_owner();
+  slots[0].gamut_p3 = at_gamut_p3 ? 1 : 0;
+  slots[0].grab = (Grab){0};
+  memset(slots[0].key, 0, sizeof slots[0].key);
   kept_ok = 1;
   shown_ok = 1;
 
@@ -5157,10 +5165,25 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
     fprintf(stderr, "gpu3d_slot_inval: pass_run failed\n");
     failed++;
   }
-  if (slots[0].valid != 0 || kept_ok != 0 || (rw && shown_ok != 0)) {
-    fprintf(stderr, "gpu3d_slot_inval: expected slot invalidation (valid=%d kept_ok=%d shown_ok=%d rw=%p)\n",
-            slots[0].valid, kept_ok, shown_ok, (void *)rw);
-    failed++;
+  CHECK(slots[0].valid && (!rw || !shown_ok));
+  {
+    // (the capture the next frame makes: the same instances, their layer as it is now)
+    float *saved_now = under_now;
+    size_t saved_n = under_now_n;
+    int32_t saved_picked = under_picked, saved_whole = under_whole;
+    const double key0[7] = {0};
+    under_now = under_inst;
+    under_now_n = MB_INST;
+    under_picked = 1;
+    under_whole = 0;
+    under_rev = 0;
+    CHECK(slot_same(&(Grab){0}, key0) == 0);
+    under_rev = tex_rev_of(MB_LAYER_TEX + test_lid);
+    CHECK(under_rev > 0 && slot_same(&(Grab){0}, key0) == -1 && !slots[0].valid);
+    under_now = saved_now;
+    under_now_n = saved_n;
+    under_picked = saved_picked;
+    under_whole = saved_whole;
   }
   // (the windows share the layers: another one's frame of the same numbers is not the one it shows either)
   CHECK(render_wins[1].win_shown_ok == 0);
@@ -5658,6 +5681,623 @@ static void test_layer_write_two_windows(CAMetalLayer *layer, CAMetalLayer *laye
   if (failed == f0) printf("apple_render_batch_test: layer_write_two_windows ok\n");
 }
 
+// ---- A 3D pass beside frames the presenting queue has not drawn yet ----
+// A stand-in 3D API whose pass really clears its target, to g3d_c_color.
+static id<MTLTexture> g3d_c_rts[256];
+static int g3d_c_rts_n;
+static MTLClearColor g3d_c_color;
+static int64_t g3d_c_rwrap(int64_t d, const mb_gpu3d_host_texture *t, int df, int s, char **e) {
+  (void)d, (void)df, (void)s, (void)e;
+  if (g3d_c_rts_n == 256) return 0;
+  g3d_c_rts[g3d_c_rts_n++] = (__bridge id<MTLTexture>)t->texture;
+  return g3d_c_rts_n;
+}
+static void g3d_c_rdel(int64_t d, int64_t r) {
+  (void)d;
+  if (r > 0) g3d_c_rts[r - 1] = nil;
+}
+static int g3d_c_pass(int64_t d, int64_t rt, const void *p, int64_t l, void *cmd, char **e) {
+  (void)d, (void)p, (void)l, (void)e;
+  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+  rp.colorAttachments[0].texture = g3d_c_rts[rt - 1];
+  rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+  rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+  rp.colorAttachments[0].clearColor = g3d_c_color;
+  [[(__bridge id<MTLCommandBuffer>)cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+  return 0;
+}
+static mb_gpu3d_host_api g3d_c_api = {
+    .struct_size = sizeof(mb_gpu3d_host_api),
+    .version = 1,
+    .backend_name = g3d_t_bn,
+    .free_fn = g3d_t_free,
+    .device_adopt = g3d_t_adopt,
+    .device_caps = g3d_t_caps,
+    .device_close = g3d_t_close,
+    .buffer_new = g3d_t_bnew,
+    .buffer_update = g3d_t_bupd,
+    .buffer_destroy = g3d_t_bdel,
+    .texture_wrap = g3d_t_twrap,
+    .texture_destroy = g3d_t_tdel,
+    .sampler_new = g3d_t_snew,
+    .sampler_destroy = g3d_t_sdel,
+    .rt_wrap = g3d_c_rwrap,
+    .rt_destroy = g3d_c_rdel,
+    .pipeline_new = g3d_t_pnew,
+    .pipeline_destroy = g3d_t_pdel,
+    .render_pass_host = g3d_c_pass,
+};
+
+// (the picture under it kept: g3d_c_over, as a pass with no clear colour says)
+static int g3d_c_over;
+static int g3d_c_draw(int lid, int w, int h, int flags, double r, double g, double b) {
+  g3d_c_color = MTLClearColorMake(r, g, b, 1);
+  int32_t words[12] = {!g3d_c_over, 0, 0, 0, 0, 0, 0, 0, 0, w, h, 0};
+  float one = 1;
+  memcpy(&words[4], &one, 4);
+  memcpy(&words[6], &one, 4);
+  return mb_host_gpu3d_pass_run(lid, w, h, flags, (const uint8_t *)words, sizeof words);
+}
+
+// The queue held as a window's job begins, its frame still waiting (HOLD_JOB), or once it took the frame, waiting for a
+// buffer of the ring (HOLD_RING: no permit left). Never past hold_ms, so a main thread that waits fails, not hangs.
+enum { HOLD_JOB, HOLD_RING, HOLD_N };
+static dispatch_semaphore_t hold_gate;
+static atomic_int hold_on, hold_timed_out;
+static int hold_ms;
+static void hold_job(int wid) {
+  (void)wid;
+  if (!atomic_load(&hold_on)) return;
+  if (dispatch_semaphore_wait(hold_gate, dispatch_time(DISPATCH_TIME_NOW, hold_ms * NSEC_PER_MSEC)))
+    atomic_store(&hold_timed_out, 1);
+  atomic_store(&hold_on, 0);
+}
+static void hold_begin(int how, int ms) {
+  hold_ms = ms;
+  atomic_store(&hold_timed_out, 0);
+  if (how == HOLD_JOB) {
+    hold_gate = dispatch_semaphore_create(0);
+    atomic_store(&hold_on, 1);
+    present_job_test_gate = hold_job;
+  } else {
+    for (int i = 0; i < 3; i++) CHECK(dispatch_semaphore_wait(inflight, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    inflight_wait_frame_ms = ms;
+  }
+}
+// (the ring's hold: till the queue took the frame of window 0)
+static void hold_reached(int how) {
+  if (how != HOLD_RING) return;
+  for (double end = CACurrentMediaTime() + 5; CACurrentMediaTime() < end; usleep(200)) {
+    os_unfair_lock_lock(&present_mu);
+    int in = present_drawing_fr != nil;
+    os_unfair_lock_unlock(&present_mu);
+    if (in) return;
+  }
+  CHECK(!"the frame was not taken");
+}
+static void hold_end(int how) {
+  if (how == HOLD_JOB) dispatch_semaphore_signal(hold_gate);
+  else for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+  present_drain();
+  present_job_test_gate = NULL;
+  inflight_wait_frame_ms = 10000;
+}
+
+// The layer beside plain rects, glass over half of it where asked, and a mark that changes.
+static void g3d_c_scene(Scene *s, int lid, int glass, int mark) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.95, 0.95, 0.96, 0);
+  enc_image(s, 100, 40, 120, 80, MB_LAYER_TEX + lid);
+  add(s, 300, 200, 20, 20, 0, 0.1 * mark, 0.4, 0.9, 0);
+  if (glass) frosted(s, 160, 60, 140, 40, 4, -1);
+}
+static void g3d_c_show(int wid, const Scene *s) {
+  mb_render_use(wid);
+  mb_host_render_dirty(90, 30, 240, 200);
+  CHECK(mb_render_present_receipt(s->d, s->n, 0.96, 0.96, 0.97, 0) == 1);
+}
+// The scene drawn whole with nothing kept: what a frame of it made now is to be.
+static uint8_t *g3d_c_cold(const Scene *s, id<MTLTexture> t) {
+  MBDirty whole = {.told = 1, .whole = 1};
+  present_drain();
+  slots_invalidate();
+  uint8_t *px = enc_frame(s, t, 0, &whole, 0, NULL);
+  slots_invalidate();
+  return px;
+}
+static long g3d_c_apart(int wid, const uint8_t *ref) {
+  int w = 0, h = 0;
+  uint8_t *px = read_texture(render_wins[wid].cv, &w, &h);
+  if (!px || !ref || w != 800 || h != 600) return free(px), -1;
+  long n = 0;
+  for (size_t i = 0; i < (size_t)w * h * 4; i++) n += px[i] != ref[i];
+  free(px);
+  return n;
+}
+
+// Two windows' frames over a layer, handed over and not drawn yet as the layer is written twice more: each write
+// returns with the queue still held, those frames show the picture they were made with, and the frames after the last
+// one, to the byte as drawn cold (their glass included). One copy is made for both windows, none where the write takes
+// another texture (a new size) or nothing waits.
+static void test_gpu3d_beside_present(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  enum { LID = 4000201 };
+  static const struct { const char *name; int flags, w1, capture; } cases[] = {
+      {"same", 0, 120, 0},
+      {"mips", MB_GPU3D_TARGET_MIPMAPS, 120, 0},
+      {"float16", MB_GPU3D_TARGET_FLOAT16, 120, 0},
+      {"resized", 0, 90, 0},
+      {"captured", 0, 120, 1},
+  };
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  Scene s = {.W = 400, .H = 300};
+  for (int i = 0; i < 2; i++) {
+    mb_render_use(i);
+    mb_render_init(i ? layer2 : layer);
+    mb_render_set_size(400, 300, 2);
+    mlayer.drawableSize = CGSizeMake(800, 600);
+    // (nothing kept of what the tests before drew)
+    rw->cv_ok = 0;
+  }
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                width:800 height:600 mipmapped:NO];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  id<MTLTexture> cold = [dev newTextureWithDescriptor:td];
+  // (a surface of one colour, as a screen capture gives one)
+  id surface = [[NSClassFromString(@"IOSurface") alloc] initWithProperties:@{
+    @"IOSurfaceWidth" : @120, @"IOSurfaceHeight" : @80, @"IOSurfaceBytesPerElement" : @4,
+    @"IOSurfacePixelFormat" : @((uint32_t)'BGRA')
+  }];
+  CHECK(surface != nil);
+  [(IOSurface *)surface lockWithOptions:0 seed:NULL];
+  memset([(IOSurface *)surface baseAddress], 0xc0, (size_t)[(IOSurface *)surface allocationSize]);
+  [(IOSurface *)surface unlockWithOptions:0 seed:NULL];
+  for (int c = 0; c < 5; c++)
+    for (int glass = 0; glass < 2; glass++)
+      for (int how = 0; how < HOLD_N; how++) {
+        int fl = cases[c].flags, bad = failed;
+        CHECK(g3d_c_draw(LID, 120, 80, fl, 1, 0, 0) == 1);
+        // (each window's canvas holds a frame of it: the next is drawn in part)
+        for (int k = 0; k < 2; k++)
+          for (int i = 0; i < 2; i++) {
+            g3d_c_scene(&s, LID, glass, k);
+            g3d_c_show(i, &s);
+            present_drain();
+          }
+        mb_test_layer_copies = 0;
+        CHECK(g3d_c_draw(LID, 120, 80, fl, 0, 1, 0) == 1);
+        CHECK(mb_test_layer_copies == 0);
+        g3d_c_scene(&s, LID, glass, 3);
+        uint8_t *green = g3d_c_cold(&s, cold);
+        hold_begin(how, 4000);
+        for (int i = 0; i < 2; i++) g3d_c_show(i, &s);
+        hold_reached(how);
+        double t0 = CACurrentMediaTime();
+        for (int n = 0; n < 2; n++) {
+          if (cases[c].capture)
+            CHECK(mb_render_capture_surface(LID, (__bridge IOSurfaceRef)surface, 120, 80, NO, ^(BOOL ok) { (void)ok; }));
+          else
+            CHECK(g3d_c_draw(LID, cases[c].w1, 80, fl, n, 0, 1) == 1);
+        }
+        double ms = (CACurrentMediaTime() - t0) * 1000;
+        // (still held: nothing here waited for it)
+        int held = how == HOLD_JOB ? atomic_load(&hold_on) : present_drawing_fr != nil;
+        CHECK(held && !atomic_load(&hold_timed_out));
+        CHECK(mb_test_layer_copies == (cases[c].w1 == 120));
+        hold_end(how);
+        long a[4] = {g3d_c_apart(0, green), g3d_c_apart(1, green), 0, 0};
+        // (the glass blurred of the old picture by those late frames is not the new frame's)
+        for (int i = 0; i < 2; i++) g3d_c_show(i, &s);
+        present_drain();
+        uint8_t *late[2];
+        int w = 0, h = 0;
+        for (int i = 0; i < 2; i++) late[i] = read_texture(render_wins[i].cv, &w, &h);
+        uint8_t *now = g3d_c_cold(&s, cold);
+        for (int i = 0; i < 2; i++) {
+          for (size_t j = 0; j < 800 * 600 * 4; j++) a[2 + i] += late[i][j] != now[j];
+          free(late[i]);
+        }
+        CHECK(memcmp(green, now, 800 * 600 * 4) != 0);
+        CHECK(a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0);
+        if (failed != bad)
+          fprintf(stderr, "gpu3d_beside_present: %s glass %d hold %d: %.1f ms held %d copies %d, bytes apart: waiting "
+                  "frames %ld %ld, the next %ld %ld\n", cases[c].name, glass, how, ms, held, mb_test_layer_copies, a[0],
+                  a[1], a[2], a[3]);
+        free(green);
+        free(now);
+      }
+  // No memory for the copy: the waiting frames are drawn first, and show their own picture all the same.
+  CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 1, 0) == 1);
+  g3d_c_scene(&s, LID, 1, 5);
+  uint8_t *green = g3d_c_cold(&s, cold);
+  mb_test_layer_copies = 0;
+  hold_begin(HOLD_JOB, 50);
+  for (int i = 0; i < 2; i++) g3d_c_show(i, &s);
+  mb_test_fail_alloc = 1;
+  CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 0, 1) == 1);
+  CHECK(mb_test_fail_alloc == 0 && mb_test_layer_copies == 0 && !atomic_load(&hold_on));
+  hold_end(HOLD_JOB);
+  CHECK(g3d_c_apart(0, green) == 0 && g3d_c_apart(1, green) == 0);
+  free(green);
+  mb_host_layer_destroy(LID);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  mb_render_forget(1);
+  mb_render_use(0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_beside_present ok\n");
+}
+
+// The queue held at a point of the frame it draws (MB_TEST_READING, MB_TEST_DRAWABLE), once, till at_release.
+static dispatch_semaphore_t at_gate, at_there;
+static atomic_int at_point, at_left;
+static void at_hold(int at) {
+  int want = at;
+  if (!atomic_compare_exchange_strong(&at_point, &want, -1)) return;
+  dispatch_semaphore_signal(at_there);
+  CHECK(dispatch_semaphore_wait(at_gate, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  atomic_store(&at_left, 1);
+}
+static void at_begin(int at) {
+  at_gate = dispatch_semaphore_create(0);
+  at_there = dispatch_semaphore_create(0);
+  atomic_store(&at_left, 0);
+  atomic_store(&at_point, at);
+  atomic_store(&mb_test_draw_gate, at_hold);
+}
+static void at_reached(void) {
+  CHECK(dispatch_semaphore_wait(at_there, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+}
+static void at_release(void) { dispatch_semaphore_signal(at_gate); }
+static void at_end(void) {
+  present_drain();
+  atomic_store(&mb_test_draw_gate, NULL);
+}
+
+// The queue in the middle of drawing from a frame's layer, its commands not committed yet, as the layer is written: the
+// write waits just that long and copies nothing, and the frame shows the picture it was made with.
+static void test_gpu3d_beside_reading(CAMetalLayer *layer) {
+  int f0 = failed;
+  enum { LID = 4000203 };
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  Scene s = {.W = 400, .H = 300};
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  mlayer.drawableSize = CGSizeMake(800, 600);
+  rw->cv_ok = 0;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                width:800 height:600 mipmapped:NO];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  id<MTLTexture> cold = [dev newTextureWithDescriptor:td];
+  for (int glass = 0; glass < 2; glass++) {
+    CHECK(g3d_c_draw(LID, 120, 80, 0, 1, 0, 0) == 1);
+    // (the canvas holds a frame of it: the next is drawn in part, with no glass in the drawable's own commands)
+    for (int k = 0; k < 2; k++) {
+      g3d_c_scene(&s, LID, glass, k);
+      g3d_c_show(0, &s);
+      present_drain();
+    }
+    CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 1, 0) == 1);
+    g3d_c_scene(&s, LID, glass, 3);
+    uint8_t *green = g3d_c_cold(&s, cold);
+    mb_test_layer_copies = 0;
+    at_begin(MB_TEST_READING);
+    g3d_c_show(0, &s);
+    at_reached();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{ at_release(); });
+    CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 0, 1) == 1);
+    int left = atomic_load(&at_left);
+    at_end();
+    long apart = g3d_c_apart(0, green);
+    if (!left || mb_test_layer_copies || apart) {
+      fprintf(stderr, "gpu3d_beside_reading: glass %d: waited %d, copies %d, bytes apart %ld\n", glass, left,
+              mb_test_layer_copies, apart);
+      failed++;
+    }
+    free(green);
+  }
+  mb_host_layer_destroy(LID);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_beside_reading ok\n");
+}
+
+// A frame with glass, its canvas committed, waiting for its drawable as a layer of it is written: nothing copied. Its
+// window resized before the canvas was drawn: copied, and drawn again at the drawable's size as it was made. Resized in
+// that very wait: drawn again too where nothing was written, else not shown, another frame asked for.
+static void test_gpu3d_beside_drawable(CAMetalLayer *layer) {
+  int f0 = failed;
+  enum { LID = 4000204, PLAIN = 0, BEFORE, WITHIN, WITHIN_UNWRITTEN, CASES };
+  static const char *const name[] = {"same size", "resized before", "resized within", "resized within, not written"};
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  Scene s = {.W = 400, .H = 300};
+  mb_render_use(0);
+  mb_render_init(layer);
+  for (int k = 0; k < CASES; k++) {
+    mb_render_set_size(400, 300, 2);
+    mlayer.drawableSize = CGSizeMake(800, 600);
+    rw->cv_ok = 0;
+    int w = k == PLAIN ? 800 : 640, h = k == PLAIN ? 600 : 480;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:w height:h mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> cold = [dev newTextureWithDescriptor:td];
+    CHECK(g3d_c_draw(LID, 120, 80, 0, 1, 0, 0) == 1);
+    for (int i = 0; i < 2; i++) {
+      g3d_c_scene(&s, LID, 1, i);
+      g3d_c_show(0, &s);
+      present_drain();
+    }
+    CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 1, 0) == 1);
+    g3d_c_scene(&s, LID, 1, 3);
+    uint8_t *green = g3d_c_cold(&s, cold);
+    mb_test_layer_copies = 0;
+    int dropped = atomic_load(&present_dropped);
+    hold_begin(HOLD_JOB, 4000);
+    at_begin(MB_TEST_DRAWABLE);
+    g3d_c_show(0, &s);
+    if (k == BEFORE) mlayer.drawableSize = CGSizeMake(w, h);
+    dispatch_semaphore_signal(hold_gate);
+    at_reached();
+    if (k == WITHIN || k == WITHIN_UNWRITTEN) mlayer.drawableSize = CGSizeMake(w, h);
+    if (k != WITHIN_UNWRITTEN) CHECK(g3d_c_draw(LID, 120, 80, 0, 0, 0, 1) == 1);
+    // (still held: the write did not wait)
+    CHECK(!atomic_load(&at_left));
+    at_release();
+    at_end();
+    present_job_test_gate = NULL;
+    inflight_wait_frame_ms = 10000;
+    int cw = 0, ch = 0;
+    uint8_t *px = read_texture(rw->cv, &cw, &ch);
+    int shown = px && cw == w && ch == h && memcmp(px, green, (size_t)w * h * 4) == 0;
+    dropped = atomic_load(&present_dropped) - dropped;
+    if (mb_test_layer_copies != (k == BEFORE) || shown != (k != WITHIN) || dropped != (k == WITHIN) ||
+        atomic_load(&rw->missed) != (k == WITHIN)) {
+      fprintf(stderr, "gpu3d_beside_drawable: %s: copies %d, its picture shown %d, dropped %d, missed %d\n", name[k],
+              mb_test_layer_copies, shown, dropped, atomic_load(&rw->missed));
+      failed++;
+    }
+    atomic_store(&rw->missed, 0);
+    free(px);
+    free(green);
+  }
+  mb_render_set_size(400, 300, 2);
+  mlayer.drawableSize = CGSizeMake(800, 600);
+  mb_host_layer_destroy(LID);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_beside_drawable ok\n");
+}
+
+// A layer shown far smaller than it is, from its lower levels: a frame made before a pass shows them as they were.
+static void test_gpu3d_beside_mips(CAMetalLayer *layer) {
+  int f0 = failed;
+  enum { LID = 4000205, PW = 256, PH = 256 };
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  Scene s = {.W = 400, .H = 300};
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  mlayer.drawableSize = CGSizeMake(800, 600);
+  rw->cv_ok = 0;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                width:800 height:600 mipmapped:NO];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  id<MTLTexture> cold = [dev newTextureWithDescriptor:td];
+  // (noise: no level is like another)
+  uint8_t *noise = malloc(PW * PH * 4);
+  uint32_t v = 1;
+  for (int i = 0; i < PW * PH; i++) {
+    v = v * 1664525u + 1013904223u;
+    for (int c = 0; c < 3; c++) noise[i * 4 + c] = v >> (8 * c + 8) & 128 ? 255 : 0;
+    noise[i * 4 + 3] = 255;
+  }
+  CHECK(g3d_c_draw(LID, PW, PH, MB_GPU3D_TARGET_MIPMAPS, 1, 0, 0) == 1);
+  CHECK(mb_host_layer_upload_rgba(LID, PW, PH, noise, PW * PH * 4) == 1);
+  CHECK(layer_tex_of(LID).mipmapLevelCount > 1);
+  add(&s, 0, 0, s.W, s.H, 0, 0.95, 0.95, 0.96, 0);
+  enc_image(&s, 100, 40, 32, 32, MB_LAYER_TEX + LID);
+  uint8_t *was = g3d_c_cold(&s, cold);
+  mb_test_layer_copies = 0;
+  hold_begin(HOLD_JOB, 4000);
+  g3d_c_show(0, &s);
+  CHECK(g3d_c_draw(LID, PW, PH, MB_GPU3D_TARGET_MIPMAPS, 0, 0, 1) == 1);
+  CHECK(mb_test_layer_copies == 1);
+  hold_end(HOLD_JOB);
+  // (a whole frame is drawn straight into its drawable: its canvas is drawn by the one after, from the same picture)
+  long apart = g3d_c_apart(0, was);
+  if (apart) {
+    fprintf(stderr, "gpu3d_beside_mips: %ld bytes apart\n", apart);
+    failed++;
+  }
+  free(was);
+  free(noise);
+  mb_host_layer_destroy(LID);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_beside_mips ok\n");
+}
+
+// The queue gives no commands: a capture into a layer is refused, the layer left as it was, or with none.
+@interface NoCommands : NSObject
+@end
+@implementation NoCommands
+- (id)commandBuffer { return nil; }
+@end
+static void test_capture_refused(void) {
+  int f0 = failed;
+  enum { LID = 4000206 };
+  id surface = [[NSClassFromString(@"IOSurface") alloc] initWithProperties:@{
+    @"IOSurfaceWidth" : @120, @"IOSurfaceHeight" : @80, @"IOSurfaceBytesPerElement" : @4,
+    @"IOSurfacePixelFormat" : @((uint32_t)'BGRA')
+  }];
+  static uint8_t px[64 * 64 * 4];
+  for (int had = 0; had < 2; had++) {
+    if (had) CHECK(mb_host_layer_upload_rgba(LID, 64, 64, px, sizeof px) == 1);
+    id<MTLTexture> before = layer_tex_of(LID);
+    CHECK((before != nil) == had);
+    id<MTLCommandQueue> real = queue;
+    queue = (id)[NoCommands new];
+    BOOL ok = mb_render_capture_surface(LID, (__bridge IOSurfaceRef)surface, 120, 80, NO, ^(BOOL done) { (void)done; });
+    queue = real;
+    if (ok || layer_tex_of(LID) != before) {
+      fprintf(stderr, "capture_refused: had %d: taken %d, another texture %d\n", had, ok, layer_tex_of(LID) != before);
+      failed++;
+    }
+  }
+  mb_host_layer_destroy(LID);
+  if (failed == f0) printf("apple_render_batch_test: capture_refused ok\n");
+}
+
+// (every pass begun so far done on the GPU and its handler called: what those left for the main thread is still to come)
+static void lost_wait(void) {
+  for (double end = CACurrentMediaTime() + 5; atomic_load(&mb_test_gpu3d_fail) > 0 && CACurrentMediaTime() < end;)
+    usleep(500);
+  CHECK(atomic_load(&mb_test_gpu3d_fail) <= 0);
+  usleep(20000);
+}
+
+// A pass the GPU fails after it was taken: its layer told as lost, once, on the main thread. Not for a pass that worked,
+// nor where the layer was destroyed since, everything 3D reset, everything in the layer replaced, whatever wrote it, or
+// the app is quitting; but where something was drawn over what the pass left.
+static void test_gpu3d_pass_lost(void) {
+  int f0 = failed;
+  enum { LID = 4000202, N = 64 };
+  enum { WORKS, FAILS, RESIZED, DESTROYED, MADE_AGAIN, RESET, CLEARED, UPLOADED, UPLOADED_BGRA, CAPTURED, PICTURE, SHADER,
+         MESH, QUITTING, DRAWN_OVER, MESH_OVER, CASES };
+  static const struct { const char *name; int told; } cases[CASES] = {
+      [WORKS] = {"works", 0}, [FAILS] = {"fails", 1}, [RESIZED] = {"resized", 0}, [DESTROYED] = {"destroyed", 0},
+      [MADE_AGAIN] = {"made again", 0}, [RESET] = {"reset", 0}, [CLEARED] = {"cleared and drawn", 0},
+      [UPLOADED] = {"uploaded", 0}, [UPLOADED_BGRA] = {"uploaded, bgra", 0}, [CAPTURED] = {"captured", 0},
+      [PICTURE] = {"2D picture", 0}, [SHADER] = {"shader", 0}, [MESH] = {"mesh, cleared", 0}, [QUITTING] = {"quitting", 0},
+      [DRAWN_OVER] = {"drawn over", 1}, [MESH_OVER] = {"mesh drawn over", 1},
+  };
+  static uint8_t px[N * N * 4];
+  Scene one = {.W = 32, .H = 32};
+  add(&one, 0, 0, 32, 32, 0, 0.2, 0.4, 0.6, 0);
+  id surface = [[NSClassFromString(@"IOSurface") alloc] initWithProperties:@{
+    @"IOSurfaceWidth" : @(N), @"IOSurfaceHeight" : @(N), @"IOSurfaceBytesPerElement" : @4,
+    @"IOSurfacePixelFormat" : @((uint32_t)'BGRA')
+  }];
+  CHECK(mb_host_shader_create(4000102, "float4 invar_frag(float2 uv) { return float4(uv.x, 0.1, uv.y, 1.0); }", NULL, NULL));
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  for (int k = 0; k < CASES; k++) {
+    CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
+    rec_pump(0.05);
+    mb_test_outside_n = 0;
+    atomic_store(&mb_test_gpu3d_fail, k != WORKS);
+    CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
+    int32_t c[5];
+    mb_host_gpu3d_live_counts(c);
+    CHECK(c[3] == 1);
+    lost_wait();
+    CHECK(mb_test_outside_n == 0);
+    if (k == RESIZED) CHECK(g3d_c_draw(LID, 32, N, 0, 0, 0, 1) == 1);
+    if (k == DESTROYED || k == MADE_AGAIN) mb_host_layer_destroy(LID);
+    if (k == MADE_AGAIN || k == CLEARED) CHECK(g3d_c_draw(LID, N, N, 0, 0, 0, 1) == 1);
+    if (k == RESET) mb_host_gpu3d_reset();
+    if (k == UPLOADED) CHECK(mb_host_layer_upload_rgba(LID, N, N, px, sizeof px) == 1);
+    if (k == UPLOADED_BGRA) CHECK(mb_render_layer_upload_bgra(LID, N, N, px, N * 4) == 1);
+    if (k == CAPTURED)
+      CHECK(mb_render_capture_surface(LID, (__bridge IOSurfaceRef)surface, N, N, NO, ^(BOOL ok) { (void)ok; }));
+    if (k == PICTURE) CHECK(mb_host_layer_render(LID, N, N, 2, one.d, one.n) == 1);
+    if (k == SHADER) CHECK(mb_host_shader_run(4000102, LID, N, N, NULL, 0, NULL, 0, 0) == 1);
+    if (k == MESH || k == MESH_OVER) CHECK(mb_host_mesh_draw_batch(LID, N, N, k == MESH, NULL, 0, NULL, 0, NULL, 0) == 1);
+    if (k == DRAWN_OVER) {
+      g3d_c_over = 1;
+      CHECK(g3d_c_draw(LID, N, N, 0, 0, 0, 1) == 1);
+      g3d_c_over = 0;
+    }
+    mb_test_quitting = k == QUITTING;
+    rec_pump(0.1);
+    mb_test_quitting = 0;
+    if (mb_test_outside_n != cases[k].told) {
+      fprintf(stderr, "gpu3d_pass_lost: %s: told %d times, not %d\n", cases[k].name, mb_test_outside_n, cases[k].told);
+      failed++;
+    }
+    if (cases[k].told) {
+      CHECK(mb_test_outside_last[0] == MB_OUTSIDE_LAYER_LOST && mb_test_outside_last[1] == LID);
+      // (its attachments let go of with it, made again by the next pass)
+      mb_host_gpu3d_live_counts(c);
+      CHECK(c[3] == 0);
+    }
+  }
+  // Three on the way as the first fails, each drawn over the one before, all of them failed: one loss, told once. What the
+  // app draws after it was told, failing too, is another.
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
+  rec_pump(0.05);
+  g3d_c_over = 1;
+  for (int round = 0; round < 2; round++) {
+    mb_test_outside_n = 0;
+    atomic_store(&mb_test_gpu3d_fail, 3);
+    for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
+    lost_wait();
+    rec_pump(0.1);
+    if (mb_test_outside_n != 1) {
+      fprintf(stderr, "gpu3d_pass_lost: three at once, round %d: told %d times, not 1\n", round, mb_test_outside_n);
+      failed++;
+    }
+  }
+  g3d_c_over = 0;
+  atomic_store(&mb_test_gpu3d_fail, 0);
+  mb_host_layer_destroy(LID);
+  mb_host_shader_destroy(4000102);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  free(one.d);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_pass_lost ok\n");
+}
+
+// The app in the background as passes on their way fail: nothing is told there, each layer once as it is back; not one
+// replaced or destroyed meanwhile, nor where it only went away again. A pass asked for there is not taken, the app's to
+// draw again (QueueFull), and its layer keeps what it had.
+static void test_gpu3d_background(void) {
+  int f0 = failed;
+  enum { LID = 4000210, N = 64 };
+  static uint8_t px[N * N * 4];
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
+  for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID + i, N, N, 0, 1, 0, 0) == 1);
+  rec_pump(0.05);
+  mb_test_outside_n = 0;
+  atomic_store(&mb_test_gpu3d_fail, 4);
+  g3d_c_over = 1;
+  for (int i = 0; i < 4; i++) CHECK(g3d_c_draw(LID + i % 3, N, N, 0, 0, 1, 0) == 1);
+  g3d_c_over = 0;
+  mb_render_background();
+  lost_wait();
+  rec_pump(0.1);
+  int away = mb_test_outside_n;
+  id<MTLTexture> had = layer_tex_of(LID);
+  uint64_t rev = live_rev(MB_LAYER_TEX + LID);
+  int taken = g3d_c_draw(LID, N, N, 0, 0, 0, 1), err = mb_host_gpu3d_last_error();
+  int taken_new = g3d_c_draw(LID, 32, 32, 0, 0, 0, 1);
+  if (away || taken || taken_new || err != MB_GPU3D_ERR_FULL) {
+    fprintf(stderr, "gpu3d_background: away: told %d times, a pass taken %d %d, error %d\n", away, taken, taken_new, err);
+    failed++;
+  }
+  CHECK(layer_tex_of(LID) == had && live_rev(MB_LAYER_TEX + LID) == rev);
+  CHECK(mb_host_layer_upload_rgba(LID + 1, N, N, px, sizeof px) == 1);
+  mb_host_layer_destroy(LID + 2);
+  mb_render_foreground();
+  mb_render_background();
+  rec_pump(0.05);
+  CHECK(mb_test_outside_n == 0);
+  for (int i = 0; i < 2; i++) {
+    mb_render_foreground();
+    rec_pump(0.05);
+    if (mb_test_outside_n != 1 || mb_test_outside_last[0] != MB_OUTSIDE_LAYER_LOST || mb_test_outside_last[1] != LID) {
+      fprintf(stderr, "gpu3d_background: back, time %d: told %d times, not once\n", i, mb_test_outside_n);
+      failed++;
+    }
+    mb_render_background();
+  }
+  mb_render_foreground();
+  CHECK(g3d_c_draw(LID, N, N, 0, 0, 0, 1) == 1 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  atomic_store(&mb_test_gpu3d_fail, 0);
+  for (int i = 0; i < 2; i++) mb_host_layer_destroy(LID + i);
+  CHECK(mb_host_gpu3d_set_api(NULL) == 1);
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_background ok\n");
+}
+
 static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   int f0 = failed;
   // 1. Boundary matrix for mb_apple_effective_max_hz: {0, -1, 48, 60, 120, 144} x {low_power=0, 1}.
@@ -5783,6 +6423,17 @@ int main(void) {
     test_inst_buf_zero_copy(layer);
     test_gpu3d_set_api_and_slot_invalidation();
     test_gpu3d_pipelines_aside(layer);
+    {
+      CAMetalLayer *layer2 = [CAMetalLayer layer];
+      layer2.allowsNextDrawableTimeout = NO;
+      test_gpu3d_beside_present(layer, layer2);
+    }
+    test_gpu3d_beside_reading(layer);
+    test_gpu3d_beside_drawable(layer);
+    test_gpu3d_beside_mips(layer);
+    test_capture_refused();
+    test_gpu3d_pass_lost();
+    test_gpu3d_background();
     test_low_power_effective_max_hz(layer);
   }
   if (failed) {
