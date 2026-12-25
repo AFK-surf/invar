@@ -68,9 +68,8 @@ static std::wstring kept_tomb(const std::string &hex) {
 static std::wstring kept_dir(const std::string &partition) { return kept_dir_hex(kept_hex(partition)); }
 
 // `partition`'s profile name in its folder: the hash's first 16 hex digits, a partition's own even in a folder shared.
-static std::wstring kept_profile(const std::string &partition) {
-  return L"invar-browser-" + kept_wide(kept_hex(partition).substr(0, 16));
-}
+static std::wstring kept_profile_hex(const std::string &hex) { return L"invar-browser-" + kept_wide(hex.substr(0, 16)); }
+static std::wstring kept_profile(const std::string &partition) { return kept_profile_hex(kept_hex(partition)); }
 
 // A folder's path as it is compared: lower case, no separator at its end.
 static std::wstring kept_norm(std::wstring p) {
@@ -128,8 +127,398 @@ static bool kept_open_hex(const std::string &hex) {
 }
 static bool kept_open(const std::string &partition) { return kept_open_hex(kept_hex(partition)); }
 
-static void win_cookie_begin_drain(const std::string &hex);
-static void win_cookie_finish_drain(const std::string &hex);
+// ---- a kept partition's cookies, and who has them open ----
+// Chromium's network service opens a profile's cookies for itself alone. One that comes while another still has them open
+// cannot read them, says nothing, and goes on with none for as long as it lives: its pages signed out, what is written in
+// it lost though told as written. Another still has them for some 100 ms after a partition's last web view is closed (its
+// browser process, the same one if asked for again by then, lets go of the profile), and after a browser process that was
+// killed or crashed for as long as its children stay: 63 ms at the middle and 1.2 s at most of 463 on an idle machine,
+// over 20 s where every core is busy. Of 591 web views opened again on a Windows runner, 112 of the 410 that came while
+// the file was held had no cookies, none of the 181 others.
+// So none is opened till whoever had them has let go: the views and the cookie jobs of the partition wait for that, off
+// the main thread. (Not for WebView2's BrowserProcessExited: of 72 killed on an idle machine it came for 9 within 20 s,
+// and it comes with the children still running.) Past kept_left_ms of it, what is asked of the cookies fails, said, and a
+// view says its browser ended; the views are opened all the same once the file is let go of.
+// (10 s: eight times the longest of those on an idle machine.)
+static UINT kept_left_ms = 10000;  // (a test's own; from the beginning of the wait, not of each ask)
+// After a partition's last web view is closed its browser process lets go of the file first and ends then. Asked for a web
+// view in between it may refuse it (0x8007139f), or never answer (1 of some 1360): so its end is waited for too, for this
+// long at most once the file is free.
+static UINT kept_exit_ms = 2000;  // (a test's own)
+
+// The file the cookies of the partition of `hex` are in (a profile's folder is its name's after "WV2Profile_").
+static std::wstring kept_cookie_file(const std::string &hex) {
+  std::wstring dir = kept_dir_hex(hex);
+  return dir.empty() ? dir : dir + L"\\EBWebView\\WV2Profile_" + kept_profile_hex(hex) + L"\\Network\\Cookies";
+}
+
+// The processes that have a partition's cookies, `file`, open, this one aside. Asked by a handle for the file's
+// attributes alone, which is checked against no one's sharing: a browser opening the file meanwhile is not kept out by
+// it. None where the file is not there, or its file system cannot tell.
+static void (*win_test_on_holders)(void);  // (a test's: told as they were asked)
+static std::vector<DWORD> kept_holders(const std::wstring &file) {
+  std::vector<DWORD> got;
+  typedef LONG(NTAPI * Fn)(HANDLE, void *, void *, ULONG, int);
+  static Fn query = (Fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile");
+  if (!query || file.empty()) return got;
+  HANDLE f = CreateFileW(file.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return got;
+  struct {  // FILE_PROCESS_IDS_USING_FILE_INFORMATION
+    ULONG n;
+    ULONG_PTR id[64];
+  } l = {};
+  void *io[2] = {};  // IO_STATUS_BLOCK
+  const int kFileProcessIdsUsingFileInformation = 47;
+  if (query(f, io, &l, sizeof l, kFileProcessIdsUsingFileInformation) >= 0)
+    for (ULONG i = 0; i < l.n && i < 64; i++)
+      if (l.id[i] != GetCurrentProcessId()) got.push_back((DWORD)l.id[i]);
+  CloseHandle(f);
+  if (win_test_on_holders) win_test_on_holders();
+  return got;
+}
+static std::vector<DWORD> kept_holders(const std::string &hex) { return kept_holders(kept_cookie_file(hex)); }
+
+struct KeptRunning {
+  DWORD parent;
+  bool webview;
+};
+static std::map<DWORD, KeptRunning> kept_running(void) {
+  std::map<DWORD, KeptRunning> got;
+  HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (s == INVALID_HANDLE_VALUE) return got;
+  PROCESSENTRY32W e = {};
+  e.dwSize = sizeof e;
+  for (BOOL y = Process32FirstW(s, &e); y; y = Process32NextW(s, &e))
+    got[e.th32ProcessID] = {e.th32ParentProcessID, !_wcsicmp(e.szExeFile, L"msedgewebview2.exe")};
+  CloseHandle(s);
+  return got;
+}
+// When process `pid` began (0: not to be told).
+static ULONGLONG kept_began(DWORD pid) {
+  FILETIME at = {}, x, y, z;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return 0;
+  if (!GetProcessTimes(h, &at, &x, &y, &z)) at = {};
+  CloseHandle(h);
+  return (ULONGLONG)at.dwHighDateTime << 32 | at.dwLowDateTime;
+}
+// The process that began `pid`, 0 where it runs no more (its id another's by now, one that began later).
+static DWORD kept_parent(const std::map<DWORD, KeptRunning> &all, DWORD pid) {
+  auto it = all.find(pid);
+  if (it == all.end() || !all.count(it->second.parent)) return 0;
+  ULONGLONG own = kept_began(pid), up = kept_began(it->second.parent);
+  return own && up && up > own ? 0 : it->second.parent;
+}
+// Whether the process of `h` is being ended: killed, its handle not signalled yet, which takes over 10 s on a machine whose
+// every core is busy. A web view asked for in one is never made.
+static bool kept_exiting(HANDLE h) {
+  typedef LONG(NTAPI * Fn)(HANDLE, int, void *, ULONG, ULONG *);
+  static Fn query = (Fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+  struct {  // PROCESS_EXTENDED_BASIC_INFORMATION
+    SIZE_T size;
+    void *basic[6];
+    ULONG flags;
+  } i = {};
+  i.size = sizeof i;
+  const int kProcessBasicInformation = 0;
+  const ULONG kIsProcessDeleting = 4;
+  return query && query(h, kProcessBasicInformation, &i, sizeof i, NULL) >= 0 && (i.flags & kIsProcessDeleting);
+}
+// Whether `pid` runs still: one that ended is listed for as long as anyone has a handle to it.
+static bool kept_runs(DWORD pid) {
+  HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return GetLastError() == ERROR_ACCESS_DENIED;
+  bool runs = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && !kept_exiting(h);
+  CloseHandle(h);
+  return runs;
+}
+// The browser process whose network service `holder` is, 0 where it runs no more.
+static DWORD kept_browser_of(const std::map<DWORD, KeptRunning> &all, DWORD holder) {
+  DWORD b = kept_parent(all, holder);
+  return b && all.at(b).webview && kept_runs(b) ? b : 0;
+}
+
+// Whether a partition's cookies, held `by` these processes, are held by what is on its way out. Not so by a browser process in use by another
+// run of this app (it runs, and so does the app that began it; `ours` is this run's), nor by `shared`: a web view opened now
+// is one more of it, its cookies with it.
+static bool kept_held(const std::vector<DWORD> &by, DWORD ours, DWORD shared) {
+  if (by.empty()) return false;
+  auto all = kept_running();
+  for (DWORD h : by) {
+    DWORD b = kept_browser_of(all, h);
+    if (b && b == shared) continue;
+    DWORD app = b && b != ours ? kept_parent(all, b) : 0;
+    if (!app || app == GetCurrentProcessId() || !kept_runs(app)) return true;
+  }
+  return false;
+}
+
+struct KeptLeft {  // the wait's, shared with its thread: all that one reads, as the wait began
+  std::string hex;
+  std::wstring file = kept_cookie_file(hex);
+  UINT exit_ms = kept_exit_ms;
+  DWORD ours = 0, shared = 0;
+  HANDLE proc = NULL;  // a browser process to be gone as well, before anything
+  HANDLE last = NULL;  // the partition's last one, to be gone as well once the file is let go of (kept_exit_ms)
+  HANDLE stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  explicit KeptLeft(const std::string &h) : hex(h) {}
+  ~KeptLeft() {
+    if (proc) CloseHandle(proc);
+    if (last) CloseHandle(last);
+    if (stop) CloseHandle(stop);
+  }
+};
+struct KeptProc {
+  DWORD pid = 0;  // 0: a run's before this one
+  HANDLE h = NULL;
+  std::shared_ptr<KeptLeft> left;  // waited for
+  bool ended = false;              // WebView2 said so
+  bool late = false;
+  UINT_PTR timer = 0;
+  std::string qkey;  // cookie jobs waiting (their queue)
+};
+static std::map<std::string, KeptProc> &kept_procs = *new std::map<std::string, KeptProc>();  // by hash
+static std::map<std::string, DWORD> &kept_shared = *new std::map<std::string, DWORD>();  // kept_late_proc
+struct KeptFreed {
+  DWORD pid;     // the browser process that let go
+  ULONGLONG at;  // as GetProcessTimes tells a time
+};
+static std::map<std::string, KeptFreed> &kept_freed = *new std::map<std::string, KeptFreed>();
+
+static void win_cookie_schedule_pump(const std::string &qkey);
+static void kept_open_waiting(const std::string &hex);
+
+static KeptProc kept_proc_take(const std::string &hex) {
+  KeptProc p;
+  auto it = kept_procs.find(hex);
+  if (it == kept_procs.end()) return p;
+  p = std::move(it->second);
+  kept_procs.erase(it);
+  if (p.left && p.left->stop) SetEvent(p.left->stop);
+  if (p.timer) KillTimer(NULL, p.timer);
+  if (p.h) CloseHandle(p.h);
+  return p;
+}
+
+// The cookies of `hex` were found let go of by its browser process: forgotten, and since when (kept_made). The queue of the
+// cookie jobs that waited.
+static std::string kept_let_go(const std::string &hex) {
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  KeptProc p = kept_proc_take(hex);
+  kept_freed[hex] = {p.pid, (ULONGLONG)now.dwHighDateTime << 32 | now.dwLowDateTime};
+  return p.qkey;
+}
+
+// The browser process of the partition of `hex` is one no more: nothing is asked of its web views, told of it or not yet.
+static void kept_views_ended(const std::string &hex) {
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind == 5 && v->web && v->opts.persistent && kept_hex(v->partition) == hex) v->browser_ended = true;
+  }
+}
+
+// The cookies of `hex` are let go of: what waited for that goes on.
+static void kept_left_done(void *p) {
+  std::shared_ptr<KeptLeft> *l = (std::shared_ptr<KeptLeft> *)p;
+  std::string hex = (*l)->hex;
+  auto it = kept_procs.find(hex);
+  if (it != kept_procs.end() && it->second.left == *l) {
+    std::string qkey = kept_let_go(hex);
+    kept_views_ended(hex);
+    if (!qkey.empty()) win_cookie_schedule_pump(qkey);
+    kept_open_waiting(hex);
+  }
+  delete l;
+}
+
+static void kept_left_wait(std::shared_ptr<KeptLeft> l) {
+  if (l->proc) {
+    HANDLE on[2] = {l->stop, l->proc};
+    if (WaitForMultipleObjects(2, on, FALSE, INFINITE) == WAIT_OBJECT_0) return;
+  }
+  // (a file let go of tells no one: looked at. Whose it is asked each second alone, that being the dear part.)
+  ULONGLONG t0 = GetTickCount64(), asked = t0;
+  while (!kept_holders(l->file).empty()) {
+    ULONGLONG now = GetTickCount64();
+    if (now - asked >= 1000) {
+      asked = now;
+      if (!kept_held(kept_holders(l->file), l->ours, l->shared)) break;
+    }
+    if (WaitForSingleObject(l->stop, now - t0 < 2000 ? 5 : 50) == WAIT_OBJECT_0) return;
+  }
+  if (l->last && kept_holders(l->file).empty()) {
+    HANDLE on[2] = {l->stop, l->last};
+    if (WaitForMultipleObjects(2, on, FALSE, l->exit_ms) == WAIT_OBJECT_0) return;
+  }
+  auto *p = new std::shared_ptr<KeptLeft>(l);
+  if (!mb_app_call(kept_left_done, p)) delete p;
+}
+
+static bool kept_waits(View *v, const std::string &hex);
+static bool kept_late(View *v) {
+  if (v->kind != 5 || !v->opts.persistent) return false;
+  std::string hex = kept_hex(v->partition);
+  auto it = kept_procs.find(hex);
+  return it != kept_procs.end() && it->second.late && kept_waits(v, hex);
+}
+
+static void kept_say_late(View *v) {
+  set_browser_error(v, L"the browser before it still has its cookies: opened as it lets go of them", 4);
+  v->loading = false;
+  mb_host_request_frame();
+}
+
+// Whether `v` waits for its partition's cookies.
+static bool kept_waits(View *v, const std::string &hex) {
+  return v->kind == 5 && !v->closed && !v->failed && !v->comp && !v->creating && !v->make_after_frame &&
+         v->opts.persistent && kept_hex(v->partition) == hex;
+}
+
+static VOID CALLBACK kept_late_proc(HWND, UINT, UINT_PTR id, DWORD) {
+  KillTimer(NULL, id);
+  for (auto &kv : kept_procs) {
+    if (kv.second.timer != id) continue;
+    std::string hex = kv.first;
+    kv.second.timer = 0;
+    // (held all the while by a browser process that runs: another run of the app has web views in it, and so may this)
+    std::vector<DWORD> by = kept_holders(hex);
+    DWORD b = by.empty() || kv.second.ended ? 0 : kept_browser_of(kept_running(), by[0]);
+    std::string qkey = std::move(kv.second.qkey);
+    kv.second.qkey.clear();
+    if (b) {
+      vlog("views: a browser partition's cookies still held after %u ms by a browser process that runs: shared", kept_left_ms);
+      kept_proc_take(hex);
+      kept_shared[hex] = b;
+      kept_open_waiting(hex);
+    } else {
+      kv.second.late = true;
+      vlog("views: a browser partition's cookies still held after %u ms by what is ending", kept_left_ms);
+      for (auto &o : views)
+        if (kept_waits(o.second, hex)) kept_say_late(o.second);
+    }
+    if (!qkey.empty()) win_cookie_schedule_pump(qkey);  // (each job told, as it is started)
+    return;
+  }
+}
+
+// The wait for what `p` left, `proc` to be gone as well. One under way is taken over by it, its limit as it was.
+static void kept_left_begin(const std::string &hex, KeptProc &p, HANDLE proc = NULL) {
+  bool more = p.left != nullptr;
+  if (more && p.left->stop) SetEvent(p.left->stop);
+  p.left = std::make_shared<KeptLeft>(hex);
+  p.left->ours = p.pid;
+  auto shared = kept_shared.find(hex);
+  if (shared != kept_shared.end()) p.left->shared = shared->second;
+  if (proc) DuplicateHandle(GetCurrentProcess(), proc, GetCurrentProcess(), &p.left->proc, SYNCHRONIZE, FALSE, 0);
+  if (p.h) DuplicateHandle(GetCurrentProcess(), p.h, GetCurrentProcess(), &p.left->last, SYNCHRONIZE, FALSE, 0);
+  if (!more) {
+    p.timer = SetTimer(NULL, 0, kept_left_ms, kept_late_proc);
+    p.late = !p.timer;
+  }
+  std::thread(kept_left_wait, p.left).detach();
+}
+
+// Whether a web view of the partition of `hex` is open or being made: what is opened now is one more of its browser's.
+static bool kept_live(const std::string &hex) {
+  auto ops = kept_cookie_ops_active.find(hex);
+  if (ops != kept_cookie_ops_active.end() && ops->second > 0) return true;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind == 5 && !v->closed && !v->browser_ended && !v->failed && (v->web || v->creating) && v->opts.persistent &&
+        kept_hex(v->partition) == hex)
+      return true;
+  }
+  return false;
+}
+
+// Whether a web view of the partition of `hex` can be opened now (KEPT_FREE); else its cookies are held by what is on
+// its way out: waited for (KEPT_LEFT), or waited for too long (KEPT_LATE; still waited for).
+enum { KEPT_FREE, KEPT_LEFT, KEPT_LATE };
+static int kept_left(const std::string &hex) {
+  auto it = kept_procs.find(hex);
+  if (it == kept_procs.end() || !it->second.left) {
+    bool known = it != kept_procs.end();
+    bool ended = known && (it->second.ended || (it->second.h && WaitForSingleObject(it->second.h, 0) == WAIT_OBJECT_0));
+    if (!ended && kept_live(hex) && !(known && it->second.h && kept_exiting(it->second.h))) return KEPT_FREE;
+    // (asked once for both: a file let go of between two asks is neither held nor its browser process seen to be ending)
+    std::vector<DWORD> by = kept_holders(hex);
+    // (its last web view closed, the file free: the browser process is ending)
+    bool ending = known && !ended && it->second.h && by.empty();
+    auto shared = kept_shared.find(hex);
+    if (!ending && !kept_held(by, known ? it->second.pid : 0, shared == kept_shared.end() ? 0 : shared->second)) {
+      if (known) {
+        std::string qkey = kept_let_go(hex);
+        kept_views_ended(hex);
+        if (!qkey.empty()) win_cookie_schedule_pump(qkey);
+      }
+      return KEPT_FREE;
+    }
+    kept_left_begin(hex, kept_procs[hex]);
+    it = kept_procs.find(hex);
+  }
+  return it->second.late ? KEPT_LATE : KEPT_LEFT;
+}
+
+// WebView2 says that the browser process `pid` ended (as its pipe breaks, some ms before the process is gone by its
+// handle): waited for from now.
+static void kept_proc_ended(const std::string &hex, DWORD pid) {
+  auto it = kept_procs.find(hex);
+  if (it == kept_procs.end() || it->second.pid != pid) return;
+  it->second.ended = true;
+  kept_left(hex);
+}
+
+// A web view of the partition of `hex` is asked for now: a browser process shared with another run of the app (kept_shared)
+// is one no more once it has ended.
+static void kept_asked(const std::string &hex) {
+  auto shared = kept_shared.find(hex);
+  if (shared != kept_shared.end() && !kept_runs(shared->second)) kept_shared.erase(shared);
+}
+
+// A web view of the partition of `hex` was made: whether its cookies may not be had in the browser process it came up in
+// (`*pid`, 0 where it cannot be told), which began while the one before it still had them. Then the caller closes it, and it
+// is opened again once that process is gone too. It is told by the process alone, not by what was known as the web view was
+// asked for: several are asked for at a time, and a browser process may come and go before the last of them is made.
+static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid) {
+  UINT32 id = 0;
+  *pid = 0;
+  if (!web || FAILED(web->get_BrowserProcessId(&id)) || !id) return false;
+  *pid = id;
+  auto it = kept_procs.find(hex);
+  bool known = it != kept_procs.end(), ending = known && (it->second.left || it->second.ended), astray;
+  if (known && it->second.pid == id && !ending) return false;
+  auto shared = kept_shared.find(hex);
+  auto freed = kept_freed.find(hex);
+  if (known) {
+    astray = true;  // (the one before it is waited for, or has ended with no one told)
+  } else if (shared != kept_shared.end()) {
+    astray = shared->second != id;
+  } else if (freed != kept_freed.end() && freed->second.pid != id) {
+    ULONGLONG began = kept_began(id);
+    astray = began && began < freed->second.at && kept_parent(kept_running(), id) == GetCurrentProcessId();
+  } else {
+    astray = false;
+  }
+  HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+  if (!astray && !h) return false;
+  KeptProc &p = kept_procs[hex];
+  if (known) {
+    p.ended = true;
+  } else {
+    p.pid = id;
+    p.h = h;
+  }
+  if (astray) {
+    kept_shared.erase(hex);
+    kept_left_begin(hex, p, h);
+  }
+  if (known && h) CloseHandle(h);
+  return astray;
+}
+
+static void win_cookie_wake(const std::string &hex);
 
 static void kept_delete_hex(const std::string &hex);
 
@@ -278,7 +667,7 @@ static void kept_drop(const std::string &partition) {
   kept_sweep();
   std::string hex = kept_hex(partition);
   if (kept_none(partition, hex)) {
-    win_cookie_finish_drain(hex);
+    win_cookie_wake(hex);
     return;
   }
   kept_deleting.insert(hex);
@@ -290,7 +679,7 @@ static void kept_drop(const std::string &partition) {
                  : INVALID_HANDLE_VALUE;
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
   else vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
-  win_cookie_finish_drain(hex);
+  win_cookie_wake(hex);
   if (!kept_open_hex(hex)) kept_delete_hex(hex);
 }
 
@@ -319,6 +708,23 @@ static void kept_env_came(const std::string &partition_arg, const char *why, HRE
     else make_web(o);
   }
   win_cookie_on_kept_env(partition, why);
+}
+
+// The browsers of the partition of `hex` that waited, opened at the address each has now.
+static void kept_open_waiting(const std::string &hex) {
+  std::vector<int> waiting;
+  for (auto &kv : views)
+    if (kept_waits(kv.second, hex)) waiting.push_back(kv.first);
+  for (int vid : waiting) {
+    View *v = find(vid);
+    if (!v || !kept_waits(v, hex)) continue;
+    if (v->error_kind == 4) {
+      set_browser_error(v, L"", 0);
+      v->loading = true;
+      mb_host_request_frame();
+    }
+    make_web(v);
+  }
 }
 
 static void ensure_kept_env(const std::string &partition_arg) {
@@ -397,6 +803,10 @@ static void make_kept_web(View *v) {
     fail(v, "no WebView2 environment for its partition kept on the device", E_FAIL);
     return;
   }
+  std::string hex = kept_hex(v->partition);
+  int left = kept_left(hex);
+  if (left == KEPT_LATE) kept_say_late(v);
+  if (left != KEPT_FREE) return;  // (made as what its last browser process left is gone: kept_open_waiting)
   // (its environment here: its profile kept, not InPrivate, named by the partition's hash; one ask under way at most)
   ComPtr<ICoreWebView2Environment10> e10;
   ComPtr<ICoreWebView2ControllerOptions> opts;
@@ -407,6 +817,7 @@ static void make_kept_web(View *v) {
     fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
     return;
   }
+  kept_asked(hex);
   v->creating = true;
   if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
   hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(),
