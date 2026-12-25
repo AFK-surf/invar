@@ -85,6 +85,7 @@ function Start-TestProc($spec, $jobName, $root, $buildDir, $stepSw) {
     Kind = 'test'
     Name = $spec.Name
     Desktop = $desk
+    Sleeps = $spec.ContainsKey('Sleeps') -and $spec.Sleeps
     Proc = $p
     Sw = $sw
     Started = $stepSw.Elapsed.TotalSeconds
@@ -129,6 +130,14 @@ function Test-AfterOpen($spec, $pending, $running, $jobName) {
     Write-Host "${jobName}: $($spec.Name) waits no longer: $($after.Name) has not said '$($after.Line)' in $($after.MaxSec) s"
   }
   return $true
+}
+
+# Whether a test (its spec, or running) takes one of the places. One that spends its time asleep (Sleeps) does not once
+# the builds are over: it runs beside those that work. While they build it stands in line like any other.
+function Test-TakesPlace($test, $buildsBusy) { return $buildsBusy -or -not $test.Sleeps }
+
+function Get-PlacesTaken($running, $buildsBusy) {
+  return @($running | Where-Object { Test-TakesPlace $_ $buildsBusy }).Count
 }
 
 # Read while anything else may still hold the file open for writing (a child the test left behind).
@@ -245,7 +254,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
-      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 31.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 31.0; Sleeps = $true; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'updater_sys_test'; Deps = @('updater_sys_test'); EstSec = 1.9; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_a11y_test'; Deps = @('win_a11y_test'); EstSec = 0.8; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_files_test'; Deps = @('win_files_test'); EstSec = 0.2; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
@@ -351,14 +360,18 @@ $pending = [System.Collections.Generic.List[object]]::new()
 foreach ($t in $specs) { $pending.Add($t) }
 while ($pending.Count -gt 0 -or $running.Count -gt 0) {
   $desktopBusy = @($running | Where-Object { $_.Desktop }).Count -gt 0
+  $taken = Get-PlacesTaken $running $false
   $j = 0
-  while ($j -lt $pending.Count -and $running.Count -lt $maxProcs) {
+  while ($j -lt $pending.Count) {
     $t = $pending[$j]
+    $takes = Test-TakesPlace $t $false
+    if ($takes -and $taken -ge $maxProcs) { $j++; continue }
     $desk = $t.ContainsKey('Desktop') -and $t.Desktop
     if ($desk -and $desktopBusy) { $j++; continue }
     if (-not (Test-AfterOpen $t $pending $running $jobName)) { $j++; continue }
     $r = Start-TestProc $t $jobName $root $BuildDir $stepSw
     $running.Add($r)
+    if ($takes) { $taken++ }
     $pending.RemoveAt($j)
     if ($desk) { $desktopBusy = $true }
   }

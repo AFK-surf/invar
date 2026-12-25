@@ -499,11 +499,12 @@ if ($OverlapTests) {
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
     $buildsBusy = ($pendingBuilds.Count -gt 0) -or (@($running | Where-Object { $_.Kind -eq 'build' }).Count -gt 0)
-    while ($running.Count -lt $maxProcs) {
+    while ($true) {
+      $full = (Get-PlacesTaken $running $buildsBusy) -ge $maxProcs
       $bestKind = $null
       $bestIdx = -1
       $bestWeight = -1.0
-      for ($bi = 0; $bi -lt $pendingBuilds.Count; $bi++) {
+      for ($bi = 0; -not $full -and $bi -lt $pendingBuilds.Count; $bi++) {
         $w = [double]$buildWeights[$pendingBuilds[$bi].Target.Name]
         if ($w -gt $bestWeight) {
           $bestKind = 'build'
@@ -513,6 +514,7 @@ if ($OverlapTests) {
       }
       for ($ti = 0; $ti -lt $pendingTests.Count; $ti++) {
         $spec = $pendingTests[$ti]
+        if ($full -and (Test-TakesPlace $spec $buildsBusy)) { continue }
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
         if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
