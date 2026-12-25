@@ -97,21 +97,16 @@ static BOOL mbo_rect_ok(CGRect r) {
   if (@available(iOS 26.0, *)) {
     BOOL has = self.overflowPlaces.count > 0 && self.shown && !self.tabBarHidden;
     if (!has) {
-      [self.menu dismissImmediately];
-      self.morePress.enabled = NO;
-      self.moreTakeOver.enabled = NO;
+      if (self.menu.isActive) [self.menu dismissImmediately];
+      if (self.morePress.enabled) self.morePress.enabled = NO;
+      if (self.moreTakeOver.enabled) self.moreTakeOver.enabled = NO;
       return;
     }
     [self ensureOverflowMenu];
-    self.morePress.enabled = YES;
-    self.moreTakeOver.enabled = YES;
+    if (!self.morePress.enabled) self.morePress.enabled = YES;
+    if (!self.moreTakeOver.enabled) self.moreTakeOver.enabled = YES;
     MBOverflowMenu *menu = self.menu;
-    NSMutableArray<NSDictionary *> *primary = [NSMutableArray array];
-    NSUInteger n = self.displayedRegularCount > 0
-                       ? MIN(self.displayedRegularCount, self.allPlaces.count)
-                       : mb_ios_nav_visible_regular_count(self.allPlaces.count, self.moreSpec != nil, self.visibleRegularCap);
-    for (NSUInteger i = 0; i < n; i++) [primary addObject:self.allPlaces[i]];
-    menu.primaryItems = primary;
+    // (set again the same, nothing: the menu's setters compare)
     menu.ink = self.barInk ?: UIColor.labelColor;
     menu.accent = self.barAccent ?: UIColor.tintColor;
     menu.overflow = self.overflowPlaces;
@@ -477,6 +472,9 @@ static const CGFloat mbo_chevron_gap = 3.0;
                                                (long)self.traitCollection.userInterfaceStyle, (unsigned long long)self.appliedInkVal];
     if ([key isEqualToString:self.moreArtKey]) return;
     self.moreArtKey = key;
+    self.moreArtPlace = place;
+    self.moreArtInMenu = inMenu;
+    self.moreArtInk = self.appliedInkVal;
     UIImage *glyph = [self overflowGlyphForPlace:place reload:YES];
     if (more.title.length) more.title = @"";
     NSString *moreWord = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? @"\u66F4\u591A" : @"More";

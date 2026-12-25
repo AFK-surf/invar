@@ -222,8 +222,7 @@ static CGImageRef mbo_level_image(CGImageRef picture, CGFloat scale, int k) CF_R
 
 API_AVAILABLE(ios(26.0))
 @interface MBOverflowMenu : UIView
-// The places in the bar before the overflow slot and the ones in the menu: `id`, `title`, `icon` (nav_any's), `dot`.
-@property(nonatomic, copy) NSArray<NSDictionary *> *primaryItems;
+// The places in the menu: `id`, `title`, `icon` (nav_any's), `dot`.
 @property(nonatomic, copy) NSArray<NSDictionary *> *overflow;
 @property(nonatomic, copy) NSString *selectedID;
 @property(nonatomic, copy) BOOL (^shouldCommitPick)(void);

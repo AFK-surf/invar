@@ -349,7 +349,7 @@ fn frame_note_name(what : String) -> String {
     return what
   }
   match what {
-    "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
+    "build/nav_bar" | "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
     "tree words measured" |
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |

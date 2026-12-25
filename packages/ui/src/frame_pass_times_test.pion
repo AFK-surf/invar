@@ -1,0 +1,68 @@
+// A frame built more than once times its builds and its layouts apart: no pass's layout is said as the build
+// (frame_body's t_build and t_layout, which a summary's worst_build_ms and worst_layout_ms come from).
+
+fn fpt_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.000001
+}
+
+///|
+/// A frame of `builds.length()` passes, pass `i` taking `builds[i]` ms to build and `layouts[i]` ms to lay out by the
+/// clock given: its passes, and what it said its build and its layout took.
+fn fpt_frame(builds : Array[Double], layouts : Array[Double]) -> (Int, Double, Double) {
+  let now = signals::ref_new(100.0)
+  let timed = signals::ref_new(false)
+  let pass = signals::ref_new(0)
+  let tick = signals::signal(0)
+  let t = Tester::new(fn(c : Ctx) {
+    tick.get() |> ignore
+    c.text("pass") |> ignore
+    if timed.v {
+      now.v = now.v + builds[pass.v]
+      if pass.v + 1 < builds.length() {
+        c.read_back_moved = true
+      }
+    }
+  })
+  t.frame()
+  // (told as a pass is laid out, before the clock is read again: its time is that pass's layout)
+  pass_look.v = Some(fn(_c, at, _kept0) {
+    if at == 0 && timed.v {
+      now.v = now.v + layouts[pass.v]
+      pass.v = pass.v + 1
+    }
+    false
+  })
+  set_work_clock(Some(fn() { now.v }))
+  timed.v = true
+  tick.set(1)
+  t.frame()
+  timed.v = false
+  let out = (pass.v, g().t_build, g().t_layout)
+  set_work_clock(None)
+  pass_look.v = None
+  t.dispose()
+  out
+}
+
+test "frame times: one pass, its build and its layout" {
+  let (passes, build, layout) = fpt_frame([5.0], [40.0])
+  debug_assert(passes == 1, "one pass: \{passes}")
+  debug_assert(fpt_near(build, 5.0) && fpt_near(layout, 40.0), "build 5, layout 40: \{build} \{layout}")
+}
+
+test "frame times: a frame built again does not say its first pass's layout as its build" {
+  let (passes, build, layout) = fpt_frame([5.0, 3.0], [40.0, 7.0])
+  debug_assert(passes == 2, "two passes: \{passes}")
+  debug_assert(fpt_near(build, 8.0), "both builds alone, 5+3: \{build}")
+  debug_assert(fpt_near(layout, 47.0), "both layouts, 40+7: \{layout}")
+}
+
+test "frame times: three passes, each build and layout summed once" {
+  let (passes, build, layout) = fpt_frame([5.0, 3.0, 2.0], [40.0, 7.0, 11.0])
+  debug_assert(passes == 3, "three passes: \{passes}")
+  debug_assert(fpt_near(build, 10.0) && fpt_near(layout, 58.0), "build 10, layout 58: \{build} \{layout}")
+}
+
+test "journal: the bars handed to the system are said by name in a summary" {
+  debug_assert(frame_note_name("build/nav_bar") == "build/nav_bar", "said as it is: \{frame_note_name("build/nav_bar")}")
+}
