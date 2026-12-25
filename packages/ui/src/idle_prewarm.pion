@@ -486,6 +486,7 @@ fn idle_prewarm_scratch_field(
     hint: fn() { hint },
     shorter: no_words,
     trim: false,
+    sel_color: Option::None,
     submitted: Option::None,
     pasted: fn(_) { },
     files: Option::None,

@@ -73,6 +73,8 @@ struct TreeField {
   hint : () -> String
   shorter : Array[String]
   trim : Bool
+  // (what is picked in it drawn on this as it is now; none said: its caret's colour, thinned)
+  sel_color : Option[() -> Int64]
   submitted : Option[(String) -> Unit]
   pasted : (String) -> Unit
   files : Option[(Array[(String, Bytes)]) -> Unit]
@@ -313,8 +315,10 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// placeholder and what is composed alike (default 0; a value that is no number is 0). `tracking_by`: its letter spacing
 /// as it is now, followed (in place of `tracking`).
 /// `caret_width`: insertion caret thickness in points (default `2.0`; non-finite or `<= 0` falls back to `2.0`).
+/// `sel_color`: the colour drawn under what is picked, as it is now, followed (its alpha its own, as `doc_atom`'s; not
+/// said: the caret's colour at a quarter). The words picked keep their colour.
 /// The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), sel_color? : () -> Int64, placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -476,6 +480,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       hint: hint,
       shorter: shorter,
       trim: trim,
+      sel_color: sel_color,
       submitted: submitted,
       pasted: pasted,
       files: files,
@@ -2234,6 +2239,10 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       st.caret_color = caret
       st.sel_color = (caret & -256L) | 0x40L
     }
+    Option::None => ()
+  }
+  match tf.sel_color {
+    Some(sel) => st.sel_color = sel()
     Option::None => ()
   }
   let max_lines = (tf.max_lines)()
