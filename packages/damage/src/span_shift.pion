@@ -1065,6 +1065,7 @@ fn Damage::span_find_cut(
       self.next_changed_far(inst, count, seg_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
     }
   }
+  self.runs_end(most_area)
   for i in lo_old..<hi_old {
     self.note_rebind(prev, i, inst, -1)
   }

@@ -639,95 +639,25 @@ fn Damage::diff_own_slice(
   while tail < least - head && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, n_a - 1 - tail, n_b - 1 - tail) {
     tail += 1
   }
-  let mid_a = n_a - head - tail
-  let mid_b = n_b - head - tail
-  if mid_a == 0 || mid_b == 0 {
-    for i in 0..<mid_a {
-      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
-    }
-    for j in 0..<mid_b {
-      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
-    }
-    return
-  }
-  // List comparisons run before or after the outer middle match, never
-  // during it. having_into clears both index buffers before filling them.
   let ha = self.scratch_ha
   ha.clear()
-  for i in head..<(head + mid_a) {
+  for i in head..<(n_a - tail) {
     ha.push(own_hash(a, i, own_bits(moves_a, i), own_bucket(seg_a, before_a, i)))
   }
   let hb = self.scratch_hb
   hb.clear()
-  for j in head..<(head + mid_b) {
+  for j in head..<(n_b - tail) {
     hb.push(own_hash(b, j, own_bits(moves_b, j), own_bucket(seg_b, before_b, j)))
   }
-  let sa = self.scratch_sa
-  sa.clear()
-  for hash in ha { sa.push(hash) }
-  let sb = self.scratch_sb
-  sb.clear()
-  for hash in hb { sb.push(hash) }
-  sort_i64s(sa)
-  sort_i64s(sb)
-  let in_a = self.scratch_in_a
-  let in_b = self.scratch_in_b
-  having_into(ha, sb, in_a)
-  having_into(hb, sa, in_b)
-  let mut x = 0
-  for i in 0..<mid_a {
-    if x < in_a.length() && in_a[x] == i {
-      x += 1
-    } else {
-      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
-    }
-  }
-  let mut y = 0
-  for j in 0..<mid_b {
-    if y < in_b.length() && in_b[y] == j {
-      y += 1
-    } else {
-      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
-    }
-  }
-  if in_a.length() == 0 && in_b.length() == 0 {
-    return
-  }
-  let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
-  let matched = if min_edits > most_edits {
-    None
-  } else {
-    let ra = self.scratch_ra
-    ra.clear()
-    for i in in_a {
-      ra.push(ha[i])
-    }
-    let rb = self.scratch_rb
-    rb.clear()
-    for j in in_b {
-      rb.push(hb[j])
-    }
-    match_between_checked(ra, rb)
-  }
-  match matched {
-    Some(ps) => {
-      for p in ps {
-        let ia = if p.0 < 0 { -1 } else { head + in_a[p.0] }
-        let ib = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-        if ia < 0 || ib < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, ia, ib) {
-          redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, ia, ib)
-        }
+  match_runs(ha, hb, fn(i, j, n) {
+    if i < 0 || j < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head + i, head + j) {
+      for q in 0..<n {
+        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order,
+          if i < 0 { -1 } else { head + i + q }, if j < 0 { -1 } else { head + j + q })
       }
     }
-    None => {
-      for i in in_a {
-        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
-      }
-      for j in in_b {
-        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
-      }
-    }
-  }
+    true
+  })
 }
 
 /// Row `ro` of the kept frame and row `rn` of this frame, neither kept, in the same place among the rows kept (between
@@ -1929,29 +1859,6 @@ fn list_own_put(r : Rect, old : Bool, clean : Rect, dx : Double, dy : Double, wi
     list_moved_from(r, clean, dx, dy, window, more, more_at, order)
   } else {
     list_now_at(r, window, more, more_at, order)
-  }
-}
-
-/// The longest run of `run` rising (patience sort): its last at the end of `tails`, each before it by `back` (-1: none).
-fn longest_run(run : Array[Int], tails : Array[Int], back : Array[Int]) -> Unit {
-  for p in 0..<run.length() {
-    let v = run[p]
-    let mut lo = 0
-    let mut hi = tails.length()
-    while lo < hi {
-      let mid = (lo + hi) / 2
-      if run[tails[mid]] < v {
-        lo = mid + 1
-      } else {
-        hi = mid
-      }
-    }
-    back.push(if lo > 0 { tails[lo - 1] } else { -1 })
-    if lo == tails.length() {
-      tails.push(p)
-    } else {
-      tails[lo] = p
-    }
   }
 }
 

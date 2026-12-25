@@ -1,10 +1,7 @@
 // Perf-92 parity tests for `packages/damage/src/damage.pion` (halt-based checks that also run under `--release`):
 // - Compact 4-way loop `same_pair_diff` matches a chunked loop reference across all 60 slots, `-0.0 == +0.0`, and
 //   `NaN != NaN`.
-// - `common_sorted` multiplicity formula matches an independent multiset-difference reference of `(ra, rb)` with
-//   duplicates and disjoint sets.
-// - `Damage::next` keeps matching unchanged instances through Myers when one is inserted, and still reports damage when
-//   the unmatched lower bound exceeds `most_edits` (the short-circuit before `ra`/`rb` are filled).
+// - `Damage::next` keeps matching unchanged instances when one is inserted, and says every one of many replaced at once.
 
 fn d92_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -54,71 +51,6 @@ test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, 
     b[j] = prev
   }
   d92_check(same_pair_diff(a, 1, b, 0) == -1, "restored instances must return -1")
-}
-
-/// Independent multiset-difference reference (pairwise used-flag matching, does not call `common_sorted` or sort).
-fn perf92_ref_unmatched(ha : Array[Int64], hb : Array[Int64]) -> Int {
-  let used : Array[Bool] = Array::make(hb.length(), false)
-  let mut matched = 0
-  for x in ha {
-    let mut j = 0
-    while j < hb.length() {
-      if !used[j] && hb[j] == x {
-        used[j] = true
-        matched = matched + 1
-        break
-      }
-      j = j + 1
-    }
-  }
-  ha.length() + hb.length() - 2 * matched
-}
-
-fn perf92_i64s(xs : Array[Int]) -> Array[Int64] {
-  let out : Array[Int64] = []
-  for x in xs {
-    out.push(x.to_int64())
-  }
-  out
-}
-
-test "perf92: common_sorted multiplicity formula matches unmatched(ra, rb) on duplicates and disjoint hashes" {
-  let cases : Array[(Array[Int], Array[Int])] = [
-    ([], []),
-    ([1, 2, 3], [4, 5]),
-    ([1, 1, 1, 2, 3, 5], [1, 2, 2, 4, 5, 5, 5]),
-    ([9, 7, 7, 3, 9, 1, 7], [7, 9, 9, 9, 2, 7]),
-    ([4, 4, 4, 4], [4]),
-    ([-3, 8, -3, 0], [0, -3, 8, 8, -3, -3]),
-  ]
-  let mut ci = 0
-  for tc in cases {
-    let ha = perf92_i64s(tc.0)
-    let hb = perf92_i64s(tc.1)
-    let sa = ha.copy()
-    let sb = hb.copy()
-    sort_i64s(sa)
-    sort_i64s(sb)
-    let in_a : Array[Int] = []
-    let in_b : Array[Int] = []
-    having_into(ha, sb, in_a)
-    having_into(hb, sa, in_b)
-    let ra : Array[Int64] = []
-    for i in in_a {
-      ra.push(ha[i])
-    }
-    let rb : Array[Int64] = []
-    for j in in_b {
-      rb.push(hb[j])
-    }
-    let fast_unmatched = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
-    let want = perf92_ref_unmatched(ra, rb)
-    d92_check(
-      fast_unmatched == want,
-      "case " + ci.to_string() + ": fast " + fast_unmatched.to_string() + " != reference " + want.to_string(),
-    )
-    ci = ci + 1
-  }
 }
 
 fn perf92_make_rect(buf : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
@@ -188,8 +120,8 @@ test "perf92: Damage::next pairs unchanged instances through Myers around an ins
   }
 }
 
-test "perf92: Damage::next past most_edits short-circuits yet damages every changed instance" {
-  // 600 distinct small rects replaced by 601 entirely different ones (unmatched lower bound 1201 > most_edits).
+test "perf92: Damage::next of hundreds replaced at once damages every changed instance" {
+  // 600 distinct small rects replaced by 601 entirely different ones.
   let n = 600
   let base = make_floats(n * inst_size, f0)
   for k in 0..<n {
@@ -202,7 +134,7 @@ test "perf92: Damage::next past most_edits short-circuits yet damages every chan
     perf92_make_rect(cur, k, (k % 40).to_double() * 20.0 + 10.0, (k / 40).to_double() * 20.0 + 10.0, 8.0, 8.0)
   }
   let parts = d.next(cur, n + 1, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
-  d92_check(parts.length() > 0, "expected non-empty damage past most_edits")
+  d92_check(parts.length() > 0, "expected non-empty damage")
   d92_check(perf92_covers(parts, 0.0, 0.0, 8.0, 8.0), "old rect 0 must be damaged")
   d92_check(perf92_covers(parts, 10.0, 10.0, 8.0, 8.0), "new rect 0 must be damaged")
   d92_check(perf92_covers(parts, 39.0 * 20.0 + 10.0, 14.0 * 20.0 + 10.0, 8.0, 8.0), "new rect 599 must be damaged")

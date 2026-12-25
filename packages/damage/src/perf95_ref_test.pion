@@ -178,7 +178,12 @@ fn Damage::ref_changed(
   window.y0 = 0.0
   window.x1 = w
   window.y1 = h
-  let parts : Array[Rect] = []
+  let parts = self.scratch_parts
+  parts.clear()
+  self.scratch_orders.clear()
+  run_was.area = 0.0
+  run_now.area = 0.0
+  self.scratch_whole = false
   let most_area = whole_share * w * h
   for r in known {
     let (x0, y0, x1, y1) = r
@@ -236,16 +241,17 @@ fn Damage::ref_changed(
       self.reach_of(inst, k, now)
       now.cut_to(window)
     }
-    let grew = if !was.empty() && !now.empty() && was.near(now) {
-      was.add(now.x0, now.y0, now.x1, now.y1)
-      add_part(parts, was)
+    if !was.empty() && !now.empty() && was.near(now) {
+      now.add(was.x0, was.y0, was.x1, was.y1)
     } else {
-      let a = add_part(parts, was)
-      add_part(parts, now) || a
+      self.run_add(run_was, was, 0, most_area)
     }
-    if grew && parts_area(parts) > most_area {
-      whole[0] = true
-    }
+    self.run_add(run_now, now, 0, most_area)
+    if self.scratch_whole { whole[0] = true }
+  }
+  let changed_end = fn() -> Unit {
+    self.runs_end(most_area)
+    if self.scratch_whole { whole[0] = true }
   }
   let mut flags_known = false
   let mut any_glass_now = false
@@ -344,6 +350,7 @@ fn Damage::ref_changed(
       }
       o += inst_size
     }
+    changed_end()
     for one in list_diffs {
       if whole[0] {
         break
@@ -353,6 +360,7 @@ fn Damage::ref_changed(
         changed(k, k, diff)
       }
     }
+    changed_end()
     flags_known = !whole[0]
     // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ)
     self.diff_whole = !whole[0] && tail_same && count == n_old
@@ -371,119 +379,28 @@ fn Damage::ref_changed(
     self.ref_unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids) == -2 {
       tail += 1
     }
-    let n_a = seg_old - tail - head
-    let n_b = seg - tail - head
-    if n_a == 0 {
-      for j in 0..<n_b {
-        if whole[0] {
-          break
-        }
-        changed(-1, head + j, 0)
-      }
-    } else if n_b == 0 {
-      for i in 0..<n_a {
-        if whole[0] {
-          break
-        }
-        changed(head + i, -1, 0)
-      }
-    } else {
-      let ha = self.scratch_ha
-      self.hashes_into(true, prev, head, n_a, ha)
-      let hb = self.scratch_hb
-      self.hashes_into(false, inst, head, n_b, hb)
-      let sa = self.scratch_sa
-      sa.clear()
-      for i in 0..<n_a {
-        sa.push(ha[i])
-      }
-      let sb = self.scratch_sb
-      sb.clear()
-      for i in 0..<n_b {
-        sb.push(hb[i])
-      }
-      sort_i64s(sa)
-      sort_i64s(sb)
-      let in_a = self.scratch_in_a
-      let in_b = self.scratch_in_b
-      having_into(ha, sb, in_a)
-      having_into(hb, sa, in_b)
-      let mut x = 0
-      for i in 0..<n_a {
-        if whole[0] {
-          break
-        }
-        if x < in_a.length() && in_a[x] == i {
-          x += 1
-        } else {
-          changed(head + i, -1, 0)
-        }
-      }
-      let mut y = 0
-      for j in 0..<n_b {
-        if whole[0] {
-          break
-        }
-        if y < in_b.length() && in_b[y] == j {
-          y += 1
-        } else {
-          changed(-1, head + j, 0)
-        }
-      }
-      if !whole[0] {
-        // Every element in `ra`/`rb` is present in both `sa` and `sb`, so the multiplicity intersection of `(ra, rb)`
-        // equals `common_sorted(sa, sb)` without re-copying or re-sorting `ra` and `rb`.
-        let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
-        let matched = if min_edits > most_edits {
-          None
-        } else {
-          let ra = self.scratch_ra
-          ra.clear()
-          for i in 0..<in_a.length() {
-            ra.push(ha[in_a[i]])
+    let ha = self.scratch_ha
+    self.hashes_into(true, prev, head, seg_old - tail - head, ha)
+    let hb = self.scratch_hb
+    self.hashes_into(false, inst, head, seg - tail - head, hb)
+    if !whole[0] {
+      match_runs(ha, hb, fn(i, j, n) {
+        for q in 0..<n {
+          let ko = if i < 0 { -1 } else { head + i + q }
+          let kn = if j < 0 { -1 } else { head + j + q }
+          let diff = if i < 0 || j < 0 {
+            0
+          } else {
+            self.ref_unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids)
           }
-          let rb = self.scratch_rb
-          rb.clear()
-          for j in 0..<in_b.length() {
-            rb.push(hb[in_b[j]])
-          }
-          match_between_checked(ra, rb)
-        }
-        match matched {
-          Some(ps) => {
-            for p in ps {
-              if whole[0] {
-                break
-              }
-              let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
-              let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-              if ko < 0 || kn < 0 {
-                changed(ko, kn, 0)
-              } else {
-                let diff = self.ref_unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, tail_same, dirty_tids, has_dirty_tids)
-                if diff != -2 {
-                  changed(ko, kn, diff)
-                }
-              }
-            }
-          }
-          None => {
-            for i in in_a {
-              if whole[0] {
-                break
-              }
-              changed(head + i, -1, 0)
-            }
-            for j in in_b {
-              if whole[0] {
-                break
-              }
-              changed(-1, head + j, 0)
-            }
+          if diff != -2 && !whole[0] {
+            changed(ko, kn, diff)
           }
         }
-      }
+        !whole[0]
+      })
     }
+    changed_end()
   }
   if !whole[0] && light_changed {
     // (the light turned: all glass drawn again, of this frame and of the last)
