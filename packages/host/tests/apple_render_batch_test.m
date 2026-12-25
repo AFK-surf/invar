@@ -5356,8 +5356,8 @@ static void test_gpu3d_pipelines_aside(CAMetalLayer *layer) {
   NSData *f2 = g3d_j_frame(2), *f1 = g3d_j_frame(1), *one = g3d_j_desc();
   CHECK(mb_host_gpu3d_pipelines_start(two, 2, f2.bytes, (int64_t)f2.length) == 1);
   CHECK(mb_host_gpu3d_pipeline_status(1) == 0 && mb_host_gpu3d_pipeline_status(2) == 0);
-  // (no error: that is all there is against it)
-  CHECK(g3d_j_draw(lid, 2) == 0 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  // (it waits: that is all there is against it)
+  CHECK(g3d_j_draw(lid, 2) == 0 && mb_host_gpu3d_last_error() == MB_GPU3D_ERR_WAITS);
   CHECK(layer_tex_of(lid) == nil && atomic_load(&g3d_j_targets) == 0 && atomic_load(&g3d_j_draws) == 0);
   CHECK(!g3d_j_got(g3d_j_woken, 0));
   dispatch_semaphore_signal(g3d_j_go[0]);
@@ -5377,7 +5377,7 @@ static void test_gpu3d_pipelines_aside(CAMetalLayer *layer) {
   // (what else is against it is said while it compiles: a buffer or a layer that is not there, its own target)
   CHECK(mb_host_gpu3d_sampler_create(1, 0, 0, 0, 0, 0) == 1);
   const struct { int lid, vb, tid, err; } odd[] = {
-      {lid + 1, 1, MB_LAYER_TEX + lid, MB_GPU3D_ERR_NONE}, {lid + 1, 99, 0, MB_GPU3D_ERR_INVALID},
+      {lid + 1, 1, MB_LAYER_TEX + lid, MB_GPU3D_ERR_WAITS}, {lid + 1, 99, 0, MB_GPU3D_ERR_INVALID},
       {lid + 1, 1, MB_LAYER_TEX + lid + 2, MB_GPU3D_ERR_INVALID}, {lid, 1, MB_LAYER_TEX + lid, MB_GPU3D_ERR_INVALID},
       {0, 1, 0, MB_GPU3D_ERR_INVALID}};
   for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {

@@ -369,6 +369,15 @@ const MAIN_HTML = `<!doctype html>
     return 0;
   };
   const makePipe = async (H, id, desc) => (H.gpu3dPipelineCreate(id, desc) === 1 ? settled(H, [id]) : 0);
+  // A pass run until it no longer waits for a pipeline: the first one that samples a depth texture as a color has its
+  // pipeline compiled once more (WebGPU). What it answered last.
+  const ranOnce = async (H, pipeId, run) => {
+    for (;;) {
+      const ran = run();
+      if (ran === 1 || H.gpu3dLastError() !== 4) return ran;
+      if (H.gpu3dPipelineStatus(pipeId) !== 0 || !await settled(H, [pipeId])) return ran;
+    }
+  };
   const makePipes = async (H, ids, descs) => (H.gpu3dPipelinesCreate(ids, descs) === 1 ? settled(H, ids) : 0);
 
   // Presents until the frame is submitted. While it is 'deferred' it waits for a pipeline still compiling (iframe-wrap's
@@ -1016,21 +1025,21 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
         draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
       })) === 1;
-      const runFloatTex = (dst, tid, sid, pipeId) => H.gpu3dPassRun(dst, W, Hpx, 0, encPass({
+      const runFloatTex = (dst, tid, sid, pipeId) => ranOnce(H, pipeId, () => H.gpu3dPassRun(dst, W, Hpx, 0, encPass({
         clearColor: [0, 0, 0, 1],
         draws: [{ pipe: pipeId, vbs: [6], count: 6, inst: 1, textures: [[0, 0, tid, sid]] }],
-      }));
+      })));
       // Order A (pipe 151): color first -> 1x depth -> color again
-      const colA1 = runFloatTex(152, LAYER_TEX + 150, 2, 151) === 1;
-      const depA1 = runFloatTex(153, LAYER_DEPTH_TEX + 151, 1, 151) === 1;
-      const colA2 = runFloatTex(154, LAYER_TEX + 150, 2, 151) === 1;
+      const colA1 = await runFloatTex(152, LAYER_TEX + 150, 2, 151) === 1;
+      const depA1 = await runFloatTex(153, LAYER_DEPTH_TEX + 151, 1, 151) === 1;
+      const colA2 = await runFloatTex(154, LAYER_TEX + 150, 2, 151) === 1;
       // Order B (pipe 152): 1x depth first -> color -> 1x depth again
-      const depB1 = runFloatTex(155, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
-      const colB1 = runFloatTex(156, LAYER_TEX + 150, 2, 152) === 1;
-      const depB2 = runFloatTex(157, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      const depB1 = await runFloatTex(155, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      const colB1 = await runFloatTex(156, LAYER_TEX + 150, 2, 152) === 1;
+      const depB2 = await runFloatTex(157, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
       // Linear sampler (id 2) with depth in float slot must fail explicitly (WebGPU).
       const linLogStart = logs.length;
-      const linRej = isWgpu ? (runFloatTex(158, LAYER_DEPTH_TEX + 151, 2, 151) === 0) : true;
+      const linRej = isWgpu ? (await runFloatTex(158, LAYER_DEPTH_TEX + 151, 2, 151) === 0) : true;
       if (isWgpu) markExpectedLogsFrom(linLogStart);
       // 4x MSAA depth resolve -> float slot
       let dep4xSrcOk = true, dep4xReadOk = true, dep4xLinRej = true;
@@ -1044,9 +1053,9 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
           clearColor: [0, 0, 0, 1], clearDepth: 1.0,
           draws: [{ pipe: 153, vbs: [7], count: 12, inst: 1 }],
         })) === 1;
-        dep4xReadOk = runFloatTex(160, LAYER_DEPTH_TEX + 159, 1, 151) === 1;
+        dep4xReadOk = await runFloatTex(160, LAYER_DEPTH_TEX + 159, 1, 151) === 1;
         const l4Start = logs.length;
-        dep4xLinRej = isWgpu ? (runFloatTex(161, LAYER_DEPTH_TEX + 159, 2, 151) === 0) : true;
+        dep4xLinRej = isWgpu ? (await runFloatTex(161, LAYER_DEPTH_TEX + 159, 2, 151) === 0) : true;
         if (isWgpu) markExpectedLogsFrom(l4Start);
       }
       const dfLids = hasMsaa && hasDepthRes4x ? [152, 153, 154, 155, 156, 157, 160] : [152, 153, 154, 155, 156, 157];
@@ -3892,7 +3901,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       const f32Data = new Float32Array([0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0]);
       const texOk = H.gpu3dTextureCreate(1, 2, 2, 6, false, new Uint8Array(f32Data.buffer));
       const linRej = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 2]] }] }));
-      const runOk = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 1]] }] }));
+      const runOk = await ranOnce(H, 1, () => H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 1]] }] })));
       const inst = new Float64Array(INST);
       setLayerImage(inst, 0, 0, 64, 64, 1);
       let out = null;
@@ -3974,6 +3983,63 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     };
   }
 
+  // A 3D layer shown in a window beside the page: each pass is seen there too (WebGL2, where that window has a context and
+  // so a copy of its own), the same size or not, and wherever it is asked for.
+  async function runPopupGate() {
+    mark('cap-gates:webgl2_popup');
+    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
+    const w = f.contentWindow, H = w.__mbhost;
+    const errors = [];
+    w.addEventListener('error', (e) => errors.push(String(e.message || e)));
+    const inst = new Float64Array(INST);
+    setLayerImage(inst, 0, 0, 64, 64, 1);
+    const clear = (rgb, size) => H.gpu3dPassRun(1, size, size, 0, encPass({ clearColor: [...rgb, 1], viewport: [0, 0, size, size] }));
+    // What each window's last frame showed, and how many there were. 'whole': its frames are said to have changed.
+    const px = {}, count = {};
+    let inPopup = null, whole = true;
+    H.run('popup', () => {
+      const wid = H.windows(4);
+      if (wid !== 0 && inPopup) { inPopup(); inPopup = null; }
+      H.renderDirty(0, 0, whole ? -1 : 0, whole ? -1 : 0);
+      if (H.present(inst, 1, 0, 0, 0) === 'deferred') return;
+      // (a frame with nothing to draw leaves nothing to read back, and what the window shows)
+      const p = H.renderPixels(), at = p ? pxAt(p.px, p.w, 8, 8) : [0, 0, 0, 0];
+      if (at[3] > 0) px[wid] = at;
+      count[wid] = (count[wid] || 0) + 1;
+    }, () => {}, () => {}, () => {}, () => {});
+    const steps = [];
+    const drawn = async (ran = () => true) => {
+      const was = { ...count };
+      H.requestFrame();
+      await waitUntil(() => ran() && [0, wid].every((i) => (count[i] || 0) >= (was[i] || 0) + 2 || (H.requestFrame(), false)), 8000, 20);
+    };
+    const step = async (name, rgb, size, how = {}) => {
+      whole = !how.quiet;
+      if (how.quiet) await drawn();
+      let ran = -1;
+      const pass = () => { ran = clear(rgb, size); };
+      if (how.inPopup) inPopup = pass;
+      else pass();
+      await drawn(() => ran >= 0);
+      const want = [...rgb.map((v) => v * 255), 255];
+      steps.push({ name, ok: ran === 1 && [0, wid].every((i) => px[i] && near(px[i], want)), ran, page: px[0], popup: px[wid], want });
+    };
+    clear([1, 0, 0], 64);
+    const wid = H.windows(1, 0, '{"w":240,"h":180}');
+    if (wid > 0) {
+      await step('first', [1, 0, 0], 64);
+      await step('again', [0, 1, 0], 64);
+      await step('resized', [0, 0, 1], 32);
+      await step('nothing else told', [1, 1, 0], 32, { quiet: true });
+      await step('resized, nothing else told', [0, 1, 1], 48, { quiet: true });
+      await step('asked for in its own frame', [1, 0, 1], 48, { inPopup: true });
+    }
+    if (wid > 0) H.windows(3, wid);
+    H.stop();
+    f.remove();
+    return { name: 'webgl2_popup_shows_each_pass', ok: wid > 0 && steps.length === 6 && steps.every((s) => s.ok) && !errors.length, detail: { wid, steps, errors } };
+  }
+
   // Pipelines compiled aside, each step held and counted: on WebGPU ('webgpu'), on WebGL2 with a driver that says when it
   // is through ('khr'), and with one that does not ('fence').
   async function runAsideGate(kind) {
@@ -4052,6 +4118,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       };
       H.renderInit(64, 64, 1);
     } else {
+      // (the host lets a device it destroyed itself be: one destroyed here is to look taken away)
+      const lost = Object.getOwnPropertyDescriptor(w.GPUDevice.prototype, 'lost');
+      Object.defineProperty(w.GPUDevice.prototype, 'lost', { ...lost, get() { return lost.get.call(this).then(() => ({ reason: 'unknown', message: '' })); } });
       await H.renderInitAsync(64, 64, 1, { warmPipelines: 'none' });
       const dev = w.__lastDevice;
       const made = dev && dev.createRenderPipelineAsync, now = dev && dev.createRenderPipeline;
@@ -4062,6 +4131,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           seen.asked.push(frame);
           const p = made.call(dev, d);
           p.catch(() => {});
+          if (seen.refuse) return p.then(() => { throw new Error('refused'); });
           return seen.held ? new Promise((go) => waiting.push(go)).then(() => p) : p;
         };
         // What is wrong with a shader is told late: it has to be what the log says all the same.
@@ -4104,6 +4174,14 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       return pxAt(await readCanvas(H, wgpu, 64, 64), 64, 32, 32);
     };
     const statuses = (ids) => ids.map((id) => H.gpu3dPipelineStatus(id)).join();
+    // (it samples its texture 0 as a color)
+    const readsDepth = () => encPipeline({
+      wgsl: '@group(0) @binding(16) var t0: texture_2d<f32>;\\n@group(0) @binding(32) var s0: sampler;\\n'
+        + '@vertex fn vs_ASIDE(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\\n'
+        + '@fragment fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> { return vec4<f32>(textureSample(t0, s0, at.xy / 64.0).r, 0.0, 0.0, 1.0); }',
+      wgslVs: 'vs_ASIDE', textureBindings: [[0, 0, 't0']],
+      streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+    });
 
     // Ready at once is no part of it: a green one, waited for, is what the target shows below.
     const green = await makePipe(H, 1, pipe('0.0,1.0,0.0'));
@@ -4124,7 +4202,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     seen.stepping = false;
     const greenRanAgain = draw(1);
     const waits2 = draw(2), keptPx = await shown();
-    check('held_waits', took === 1 && tookOne === 1 && again === 0 && heldSt === '1,0,0,0,0' && (wgpu || heldAsks === 0) && waits === '0/0' && waits2 === '0/0' &&
+    check('held_waits', took === 1 && tookOne === 1 && again === 0 && heldSt === '1,0,0,0,0' && (wgpu || heldAsks === 0) && waits === '0/4' && waits2 === '0/4' &&
       badVb === '0/2' && noPipe === '0/2' && greenRanAgain === '1/0' && near(keptPx, [0, 255, 0, 255]),
       { took, tookOne, again, heldSt, heldAsks, waits, waits2, badVb, noPipe, greenRanAgain, keptPx });
 
@@ -4147,6 +4225,75 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     check('main_thread_asks_nothing', !seen.early.length && !seen.sync.length && busiest(seen.draws) <= 1 && (wgpu || seen.draws.length === 4) &&
       askedHeld.length === (kind === 'fence' ? 3 : 4) && (kind !== 'fence' || busiest(askedHeld) <= 1),
       { early: seen.early, sync: seen.sync, draws: seen.draws, asked: askedHeld });
+
+    if (wgpu) {
+      // A depth texture sampled as a color takes the pipeline compiled once more: that is waited for like the first time.
+      const reads = (id) => makePipe(H, id, readsDepth());
+      H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0);
+      H.gpu3dSamplerCreate(2, 0, 0, 1, 2, 0);
+      const from = (tid, samp = 1) => ({ textures: [[0, 0, tid, samp]] });
+      const deep = from(LAYER_DEPTH_TEX + 2), color = from(LAYER_TEX + 2);
+      const made = [await reads(6), await reads(7), await reads(8)].join();
+      const deepRan = H.gpu3dPassRun(2, 64, 64, TGT_DEPTH, encPass({ clearColor: [1, 0, 0, 1], clearDepth: 0.5 }));
+      const was = [draw(1), await shown()];
+      seen.held = true;
+      seen.asked.length = seen.early.length = 0;
+      const first = draw(6, deep), firstSt = statuses([6]), next = draw(6, deep), linear = draw(6, from(LAYER_DEPTH_TEX + 2, 2));
+      const kept = await shown(), asked = seen.asked.length, early = seen.early.slice();
+      const other = draw(6, color), otherPx = await shown();
+      const asksVar = asks;
+      letGo();
+      const varEnd = await settled(H, [6]), varAsks = asks - asksVar, ran = draw(6, deep), ranPx = await shown();
+      check('variant_waits', made === '1,1,1' && deepRan === 1 && was[0] === '1/0' && first === '0/4' && firstSt === '0' && next === '0/4' && linear === '0/2' &&
+        asked === 1 && !early.length && near(kept, [0, 255, 0, 255]) && other === '1/0' && near(otherPx, [255, 0, 0, 255]) &&
+        varEnd === 1 && varAsks >= 1 && ran === '1/0' && near(ranPx, [128, 0, 0, 255]),
+        { made, deepRan, was, first, firstSt, next, linear, asked, early, kept, other, otherPx, varEnd, varAsks, ran, ranPx });
+      // It fails: said by the next pass, and the pipeline draws the rest as before. Let go of as it compiles: nothing after.
+      const logsVar = logs.length;
+      seen.refuse = true;
+      const failing = draw(7, deep);
+      const failEnd = await settled(H, [7]), failed = draw(7, deep), goesOn = draw(7, color);
+      seen.refuse = false;
+      seen.held = true;
+      const leaving = draw(8, deep);
+      H.gpu3dPipelineDestroy(8);
+      letGo();
+      await frames(3);
+      const left = statuses([8]), leftRan = draw(8, deep);
+      check('variant_fails', failing === '0/4' && failEnd === 1 && failed === '0/2' && goesOn === '1/0' && leaving === '0/4' && left === '-1' && leftRan === '0/2' &&
+        logs.slice(logsVar).some((l) => /variant error: refused/.test(l)),
+        { failing, failEnd, failed, goesOn, leaving, left, leftRan, logs: logs.slice(logsVar) });
+    }
+
+    if (wgpu) {
+      // One pass that takes two versions of its pipeline: both compiled at once, the pass drawn when both are there.
+      const twoPipe = await makePipe(H, 9, encPipeline({
+        wgsl: '@group(0) @binding(16) var t0: texture_2d<f32>;\\n@group(0) @binding(17) var t1: texture_2d<f32>;\\n'
+          + '@group(0) @binding(32) var s0: sampler;\\n@group(0) @binding(33) var s1: sampler;\\n'
+          + '@vertex fn vs_ASIDE(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }\\n'
+          + '@fragment fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> { return vec4<f32>(textureSample(t0, s0, at.xy / 64.0).r, 0.0, textureSample(t1, s1, at.xy / 64.0).r, 1.0); }',
+        wgslVs: 'vs_ASIDE', textureBindings: [[0, 0, 't0'], [1, 1, 't1']],
+        streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+      }));
+      const two = () => H.gpu3dPassRun(1, 64, 64, 0, encPass({
+        clearColor: [0, 0, 1, 1],
+        draws: [[LAYER_TEX + 2, LAYER_DEPTH_TEX + 2], [LAYER_DEPTH_TEX + 2, LAYER_DEPTH_TEX + 2]].map(([a, b]) =>
+          ({ pipe: 9, vbs: [1], count: 6, inst: 1, textures: [[0, 0, a, 1], [1, 1, b, 1]] })),
+      })) + '/' + H.gpu3dLastError();
+      draw(1);
+      seen.held = true;
+      seen.asked.length = seen.early.length = 0;
+      const twoFirst = two(), twoAsked = seen.asked.length;
+      await waitUntil(() => waiting.length === 2, 5000, 2);
+      waiting.shift()();
+      await frames(6);
+      const twoHalf = statuses([9]) + ' ' + two();
+      letGo();
+      const twoEnd = await settled(H, [9]), twoRan = two(), twoPx = await shown();
+      check('two_variants_wait', twoPipe === 1 && twoFirst === '0/4' && twoAsked === 2 && !seen.early.length && twoHalf === '0 0/4' && twoEnd === 1 &&
+        twoRan === '1/0' && near(twoPx, [128, 0, 128, 255]) && seen.asked.length === 2,
+        { twoPipe, twoFirst, twoAsked, early: seen.early.slice(), twoHalf, twoEnd, twoRan, twoPx, asked: seen.asked.length });
+    }
 
     // A batch fails as a whole, and what it was to replace is there again.
     const logsBad = logs.length;
@@ -4202,10 +4349,60 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       letGo();
       check('no_frame_no_answer', unseen === 1 && mute0 === 0 && mute === 1 && muteRan === '1/0', { unseen, mute0, mute, muteRan });
     }
+    if (wgpu) {
+      // The device goes as one more version is compiled: nothing comes of it, and nothing waits for it.
+      const lostPipe = await makePipe(H, 51, readsDepth());
+      H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0);
+      const lostDeep = H.gpu3dPassRun(2, 64, 64, TGT_DEPTH, encPass({ clearColor: [1, 0, 0, 1], clearDepth: 0.5 }));
+      const thrown = [], asksLost = seen.asked.length, logsLost = logs.length;
+      w.addEventListener('unhandledrejection', (e) => thrown.push(String(e.reason)));
+      w.addEventListener('error', (e) => thrown.push(String(e.message)));
+      seen.held = true;
+      const lostFirst = draw(51, { textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }), lostAsked = seen.asked.length - asksLost;
+      w.__lastDevice.destroy();
+      await waitUntil(() => H.backendKind() !== 'webgpu', 10000, 4);
+      const lostKind = H.backendKind(), lostSt = statuses([51]);
+      await frames(2);
+      const asksGone = asks;
+      letGo();
+      await frames(6);
+      const goneAsks = asks - asksGone, goneSt = statuses([51]), goneSaid = logs.slice(logsLost).filter((l) => /variant error/.test(l));
+      const again = await makePipe(H, 51, pipe('0.0,1.0,0.0'));
+      H.gpu3dBufferCreate(1, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0]).buffer));
+      const againRan = draw(51);
+      check('variant_device_lost', lostPipe === 1 && lostDeep === 1 && lostFirst === '0/4' && lostAsked === 1 && lostKind === 'webgl2' && lostSt === '-1' &&
+        goneSt === '-1' && goneAsks === 0 && !goneSaid.length && !thrown.length && again === 1 && againRan === '1/0',
+        { lostPipe, lostDeep, lostFirst, lostAsked, lostKind, lostSt, goneSt, goneAsks, goneSaid, thrown, again, againRan });
+    }
     stop = true;
     w.console.error = origErr;
     f.remove();
+    if (wgpu) out.push(await runShotVariantGate(readsDepth()));
     return out;
+  }
+
+  // A page that shows one moment of the app draws each of its frames with what is there: nothing is compiled aside, the
+  // version of a pipeline for a depth texture sampled as a color no more than the pipeline.
+  async function runShotVariantGate(blob) {
+    mark('aside-shot:load');
+    const f = await loadIframe('/iframe-wrap?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000&shot_at=100000');
+    const w = f.contentWindow, H = w.__mbhost;
+    await H.renderInitAsync(64, 64, 1, { warmPipelines: 'none' });
+    const kind = H.backendKind(), dev = w.__lastDevice, made = { aside: 0, now: 0 };
+    const ours = (d) => /ASIDE/.test(String(d.vertex.entryPoint));
+    const aside = dev.createRenderPipelineAsync, now = dev.createRenderPipeline;
+    dev.createRenderPipelineAsync = (d) => { if (ours(d)) made.aside++; return aside.call(dev, d); };
+    dev.createRenderPipeline = (d) => { if (ours(d)) made.now++; return now.call(dev, d); };
+    H.gpu3dBufferCreate(1, 0, new Uint8Array(new Float32Array([-1, 1, 0, -1, -1, 0, 1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0]).buffer));
+    H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0);
+    H.gpu3dPipelineCreate(6, blob);
+    const st = H.gpu3dPipelineStatus(6), base = made.now;
+    const deep = H.gpu3dPassRun(2, 64, 64, TGT_DEPTH, encPass({ clearColor: [1, 0, 0, 1], clearDepth: 0.5 }));
+    const ran = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 1, 1], draws: [{ pipe: 6, vbs: [1], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }] }));
+    const err = H.gpu3dLastError(), variants = made.now - base;
+    f.remove();
+    return { name: 'aside_shot_variant_at_once', ok: kind === 'webgpu' && st === 1 && deep === 1 && ran === 1 && err === 0 && variants === 1 && made.aside === 0,
+      detail: { kind, st, base, deep, ran, err, variants, aside: made.aside } };
   }
 
   (async () => {
@@ -4245,13 +4442,17 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let hfCheck;
         try { hfCheck = await runWebgl2HalfFloatGate(); }
         catch (e) { hfCheck = { name: 'webgl2_half_float_only_f16_target', ok: false, detail: { err: String(e && e.stack || e) } }; }
-        return { res, hfCheck, aside: [...await safeAside('khr'), ...await safeAside('fence')] };
+        let popCheck;
+        try { popCheck = await runPopupGate(); }
+        catch (e) { popCheck = { name: 'webgl2_popup_shows_each_pass', ok: false, detail: { err: String(e && e.stack || e) } }; }
+        return { res, hfCheck, popCheck, aside: [...await safeAside('khr'), ...await safeAside('fence')] };
       })(),
     ]);
     if (wgpuLane.res.capChecks) capChecks.push(...wgpuLane.res.capChecks);
     capChecks.push(wgpuLane.rejCheck);
     capChecks.push(wgpuLane.nf32Check);
     capChecks.push(glLane.hfCheck);
+    capChecks.push(glLane.popCheck);
     const results = [
       wgpuLane.res,
       glLane.res,
@@ -4376,6 +4577,7 @@ async function main() {
       ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-dev-shm-usage']
       : []),
     '--enable-webgl',
+    '--disable-popup-blocking',
     '--ignore-gpu-blocklist',
     '--no-first-run',
     '--no-default-browser-check',
