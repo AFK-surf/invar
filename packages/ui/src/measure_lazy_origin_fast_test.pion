@@ -41,7 +41,7 @@ test "words without glyph prewarming skip the padded origin and preserve exact m
 
 ///|
 test "nested explicit prewarm restores scalar state and enqueues the placed quarter pixel phase" {
-  let t = Tester::new(fn(_c) { () }, scale=1.0)
+  let t = Tester::new(fn(_c) { () }, scale=1.0, platform=4)
   fake_ahead.v = Some([])
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let checked = signals::ref_new(false)
