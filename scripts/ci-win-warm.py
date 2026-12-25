@@ -9,6 +9,7 @@ whoever needs it, as before.
 """
 import concurrent.futures as cf
 import ctypes
+import faulthandler
 import os
 from pathlib import Path
 import re
@@ -110,12 +111,17 @@ def headers(pool, sources, own, system):
 
 
 def main():
+    log = open(os.path.join(os.environ["RUNNER_TEMP"], "warm.log"), "w", buffering=1)
+    sys.stdout = sys.stderr = log
+    faulthandler.enable(log)
     t0 = time.time()
+    print(time.strftime("%H:%M:%S", time.gmtime()), "started")
     programs, libs, system = toolchain()
     own = [Path(p) for p in ("packages/host/native", "packages/host/compat", "packages/host/remote",
                              "packages/host_remote/native")]
     with cf.ThreadPoolExecutor(16) as pool:
         images = [pool.submit(touch_image, p) for p in programs]
+        print(len(programs), 'programs', len(libs), 'libraries', *system)
         n, size = headers(pool, [Path(p) for p in sys.argv[1:]], own, system)
         t1 = time.time()
         mapped = sum(f.result() for f in images)

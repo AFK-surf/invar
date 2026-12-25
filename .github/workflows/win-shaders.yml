@@ -1021,7 +1021,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          Start-Process python -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\warm.log" -RedirectStandardError "$env:RUNNER_TEMP\warm.err" -ArgumentList @(
+          $null = Start-Process -FilePath (Get-Command python).Source -WindowStyle Hidden -PassThru -ArgumentList @(
             'scripts\ci-win-warm.py', 'packages/host/tests/win_views_cookie_test.cpp', 'packages/host/tests/win_image_test.cpp',
             'packages/host_remote/tests/remote_win_test.cpp', 'packages/host_remote/native/remote_win.cpp',
             'packages/host/tests/iv_win_text_remote_test.cpp', 'packages/host/native/win_text.cpp')
@@ -1143,7 +1143,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-Content "$env:RUNNER_TEMP\warm.log", "$env:RUNNER_TEMP\warm.err" -ErrorAction SilentlyContinue
+          Get-Content "$env:RUNNER_TEMP\warm.log"
           Write-Host '=== early counters ==='
           Get-Content "$env:RUNNER_TEMP\early.csv" -ErrorAction SilentlyContinue
           Write-Host '=== early processes ==='
