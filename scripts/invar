@@ -10739,7 +10739,7 @@ def build_parser():
     sp.add_argument("-D", "--define", action="append", default=[], metavar="KEY=VALUE",
                     help="Forward -D KEY=VALUE to pionc test (repeatable): build-time switches such as INVAR_TEST_FPS=120")
     sp.add_argument("-j", "--jobs", type=int, default=0, help="Parallel worker count (0 = auto)")
-    sp.add_argument("--run-jobs", type=int, default=0, help="Workers that run the tests (0 = as --jobs, which then only builds)")
+    sp.add_argument("--run-jobs", type=int, default=0, help="Parallel test processes, where --jobs is for the builds (0 = as many)")
     sp.add_argument("--no-run", action="store_true", help="Build test binaries without running them")
     sp.add_argument("--with-deps", action="store_true", help="Also run transitive dependency tests for --pkg targets")
     sp.add_argument("--exclude", action="append", default=[], metavar="PKG",

@@ -955,7 +955,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             for branch, pos in (("exact", ci_text.find(film, start)), ("cold", ci_text.rfind(film, start))):
                 broken = ci_text[:pos] + ci_text[pos:].replace(film, film.replace("--jobs 2", "--jobs 1"), 1)
                 cases.append((f"macOS {branch}-CAS film serialized", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
             cases.append(("macos-arm64 exact-CAS branch --no-run reintroduced", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace("STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
             cases.append(("macOS Stage 1 serialized in exact-CAS branch", {**workflows, "ci.yml": broken}))

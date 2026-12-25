@@ -715,7 +715,8 @@ jobs:
               [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg")
             done <<< "$REST_EXCLUDES"
             [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS REST exclusion list" >&2; exit 1; }
-            # Keep the workspace slices serial. Two workers share the independent film batches.
+            # The workspace slices build one thing at a time, for memory. Two processes run the tests of stage1, which wait
+            # for the GPU more than they compute, and two workers share the independent film batches.
             timed_test() {
               local name=$1 start=$SECONDS rc=0 child
               shift
@@ -734,7 +735,7 @@ jobs:
             UPDATER_PID=$!
             if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
               # Exact CAS hit: shared ui/host objects are already warm, so overlap all three slices immediately.
-              timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
+              timed_test stage1 python3 scripts/invar test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
               timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
@@ -760,7 +761,7 @@ jobs:
                 wait "$UPDATER_PID" || true
                 exit "$RC"
               fi
-              timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
+              timed_test stage1 python3 scripts/invar test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
               timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
@@ -779,8 +780,8 @@ jobs:
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
-          # What macos-smoke and the external preview look up in main's CAS, built on the cores film and rest leave while
-          # stage1 still runs. Never part of the result: a failed or late build only leaves the next run more to do.
+          # What macos-smoke and the external preview look up in main's CAS, built on the cores that the first of the lanes
+          # to end leave to the others. Never part of the result: a failed or late build only leaves the next run more to do.
           PID_WARM=""
           if [ "$WARM_SMOKE_CAS" = "true" ]; then
             python3 scripts/ci-warm-smoke-cas.py > "${{ runner.temp }}/ci-logs/smoke-cas-warm.log" 2>&1 &
