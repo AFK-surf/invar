@@ -95,6 +95,74 @@ pub fn keep_near[K : collections::Hash + Eq + collections::MapKey](v : view::Vie
 }
 
 ///|
+/// The keys of `View::pick_kept`'s `warm`, built ahead while the window is idle (when_idle), at most one key an idle
+/// frame, so the first turn to a branch finds it already made and parked.
+///
+/// `on`: none kept while it says no (a page not shown). `anew`: what every branch reads (the language, the theme): as it
+/// changes the warmed list is cleared (releasing warmed-but-unshown branches) and starts again once idle.
+/// Background warming executes `make`, so never grab focus synchronously in `make`; move focus in `on_take` instead.
+///
+///     v.pick_kept(which, make, warm=ui::warm_keys(v, fn() { keys }))
+pub fn warm_keys[K : Eq](v : view::View, keys : () -> Array[K], on~ : () -> Bool = fn() { true }, anew~ : () -> String = fn() { "" }) -> () -> Array[K] {
+  let kept : signals::Signal[Array[K]] = signals::signal([])
+  let task : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  // (at most one branch warmed per frame)
+  let last_ms = signals::ref_new(-1.0)
+  let stop = fn() {
+    match task.v {
+      Some(t) => t.cancel()
+      None => ()
+    }
+    task.v = None
+  }
+  let start = fn() {
+    if !v.alive() || !signals::untracked(on) || task.v is Some(t) && t.waits() {
+      return
+    }
+    task.v = Some(when_idle(fn(_d) {
+      let now = clock_now()
+      if now <= last_ms.v {
+        return false
+      }
+      last_ms.v = now
+      let all = keys()
+      let have = kept.get()
+      let mut added : Option[K] = None
+      let mut more = false
+      for k in all {
+        if !have.contains(k) {
+          if added is None {
+            added = Some(k)
+          } else {
+            more = true
+            break
+          }
+        }
+      }
+      match added {
+        Some(k) => {
+          let next = have.copy()
+          next.push(k)
+          kept.set(next)
+          !more
+        }
+        None => true
+      }
+    }))
+  }
+  v.reacts(fn() { (on(), anew()) }, fn(_s) {
+    stop()
+    if !kept.untracked().is_empty() {
+      kept.set([])
+    }
+    start()
+  })
+  v.reacts(keys, fn(_k) { start() }, at_start=false)
+  let _ = v.owns(stop)
+  fn() { kept.get() }
+}
+
+///|
 /// Which of `n` rows is the one looked for, the first where none is: looked for from row `from` outwards, so as far
 /// down a long list as it is, one that has not gone far is found at once.
 fn keep_near_at(n : Int, is_it : (Int) -> Bool, from : Int) -> Int {

@@ -1,0 +1,150 @@
+import "signals"
+
+fn pkw_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("pick_kept_warm_test: " + msg, loc="pick_kept_warm_test.pion")
+  }
+}
+
+test "pick_kept warm: builds parked branch without on_take, respects keeps_max and keep_if, evicts warmed before visited" {
+  let which = signals::signal("a")
+  let warm = signals::signal(["a", "b", "c"])
+  let made : Array[String] = []
+  let taken : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : View, k : String) {
+        made.push(k)
+        slot.box(fn(b : View) {
+          b.width(50.0).height(40.0).label("branch-\{k}") |> ignore
+        }) |> ignore
+      },
+      at_once=true,
+      keeps_max=2,
+      keep_if=fn(k : String) { k != "c" },
+      on_take=fn(_v : View, k : String) { taken.push(k) },
+      warm=fn() { warm.get() },
+    )
+  })
+  t.frame(200.0, 200.0) |> ignore
+  // "a" is active, "b" should be warmed and parked, "c" skipped by keep_if
+  pkw_check(made.contains("a") && made.contains("b"), "expected a and b made, got \{made.length()}")
+  pkw_check(!made.contains("c"), "expected c skipped by keep_if")
+  pkw_check(taken.is_empty(), "on_take must not fire during warm")
+  // Warmed branch "b" must not be in a11y tree
+  let said = t.said_order()
+  let mut saw_b = false
+  for s in said {
+    if s.said is Some(x) && x.label == "branch-b" {
+      saw_b = true
+    }
+  }
+  pkw_check(!saw_b, "warmed branch must not appear in a11y tree")
+  // Switching to "b" reuses the warmed branch without rebuilding and fires on_take
+  let made_before = made.length()
+  which.set("b")
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.length() == made_before, "expected reuse on first switch to warmed b")
+  pkw_check(taken.length() == 1 && taken[0] == "b", "expected on_take for b")
+  t.dispose()
+}
+
+test "pick_kept warm: respects keeps_max and does not evict user-visited branches" {
+  let which = signals::signal("a")
+  let warm = signals::signal(["a"])
+  let made : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : View, k : String) {
+        made.push(k)
+        slot.box(fn(b : View) {
+          b.width(50.0).height(40.0) |> ignore
+        }) |> ignore
+      },
+      at_once=true,
+      keeps_max=2,
+      warm=fn() { warm.get() },
+    )
+  })
+  t.frame(200.0, 200.0) |> ignore
+  // User visits "b" so parked has ["a"], active is "b" (total non-pin = 2 == keeps_max)
+  which.set("b")
+  t.frame(200.0, 200.0) |> ignore
+  // Now request warming "c": must be skipped because keeps_max=2 is full
+  warm.set(["a", "b", "c"])
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(!made.contains("c"), "warm must not evict user-visited branch when keeps_max is full")
+  // Switching back to "a" must still reuse it
+  let made_before = made.length()
+  which.set("a")
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.length() == made_before, "visited branch a must remain parked and reused")
+  t.dispose()
+}
+
+test "pick_kept warm: pinned branches do not consume keeps_max quota" {
+  let which = signals::signal("a")
+  let warm = signals::signal(["a", "p", "b"])
+  let made : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : View, k : String) {
+        made.push(k)
+        slot.box(fn(b : View) {
+          b.width(50.0).height(40.0) |> ignore
+        }) |> ignore
+      },
+      at_once=true,
+      keeps_max=2,
+      pin=fn(k : String) { k == "p" },
+      warm=fn() { warm.get() },
+    )
+  })
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.contains("a") && made.contains("p") && made.contains("b"), "pinned p must not block warming b")
+  t.dispose()
+}
+
+test "pick_kept warm: keeps_max evicts warmed-unshown branch before user-visited branch" {
+  let which = signals::signal("a")
+  let warm = signals::signal(["a"])
+  let made : Array[String] = []
+  let t = Tree::new(fn(root : View) {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : View, k : String) {
+        made.push(k)
+        slot.box(fn(b : View) {
+          b.width(50.0).height(40.0) |> ignore
+        }) |> ignore
+      },
+      at_once=true,
+      keeps_max=3,
+      warm=fn() { warm.get() },
+    )
+  })
+  t.frame(200.0, 200.0) |> ignore
+  // User visits "b": parked has ["a"] (visited), active is "b" (total 2/3)
+  which.set("b")
+  t.frame(200.0, 200.0) |> ignore
+  // Warm "c": parked has ["c" (warmed-unshown, LRU head), "a" (visited)], active is "b" (total 3/3)
+  warm.set(["a", "c"])
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.contains("c"), "c must be warmed when keeps_max=3 has room")
+  // User visits "d": must evict "c" (warmed-unshown at LRU head), NOT "a" (visited)
+  which.set("d")
+  t.frame(200.0, 200.0) |> ignore
+  let made_before_a = made.length()
+  which.set("a")
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.length() == made_before_a, "visited branch a must still be parked and reused")
+  // Switching to "c" must rebuild it because it was evicted before "a"
+  let made_before_c = made.length()
+  which.set("c")
+  t.frame(200.0, 200.0) |> ignore
+  pkw_check(made.length() == made_before_c + 1, "warmed-unshown branch c must have been evicted before visited a")
+  t.dispose()
+}
