@@ -1978,6 +1978,14 @@ jobs:
           # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
+          # As in macos-arm64: what the image looks for as it comes up took 19-29 core-seconds here, trustd's part in it included.
+          # ReportCrash stays: check-ios-host.sh prints the crash report of a native test that failed.
+          nohup bash -c '
+            launchctl bootout "gui/$(id -u)/com.apple.SoftwareUpdateNotificationManager"
+            sudo -n launchctl bootout system/com.apple.accessoryupdaterd
+            sudo -n launchctl bootout system/com.apple.softwareupdated
+            launchctl bootout "gui/$(id -u)/com.apple.mediaanalysisd"
+          ' </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
