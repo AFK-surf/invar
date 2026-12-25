@@ -189,6 +189,18 @@ static void win_player_test_before_end(IMFMediaEngine *engine) {
   g_ended_loud += !engine->GetMuted();
   if (g_hold_ends) WaitForSingleObject(g_hold_ends, INFINITE);
 }
+// While g_hold_disk is not signalled, no write to a temporary file gets anywhere: a disk that hangs. g_fail_disk: a full
+// one. No read or write is ever on the UI thread.
+static HANDLE g_hold_disk;
+static std::atomic<bool> g_fail_disk{false};
+static std::atomic<int> g_disk_ui{0}, g_disk_reads{0};
+static DWORD g_ui_thread = GetCurrentThreadId();
+static bool win_player_test_disk(bool write) {
+  g_disk_ui += GetCurrentThreadId() == g_ui_thread;
+  g_disk_reads += !write;
+  if (write && g_hold_disk) WaitForSingleObject(g_hold_disk, INFINITE);
+  return !write || !g_fail_disk;
+}
 #include "win_player.h"
 
 WinPlayerTestCall::~WinPlayerTestCall() {
@@ -4657,6 +4669,162 @@ static void check_close_held(const std::vector<uint8_t> &bytes) {
   g_hold_ends = NULL;
 }
 
+static uint8_t store_byte(uint64_t off) { return (uint8_t)(off * 31 + (off >> 16)); }
+
+static bool store_put(WinMediaCache *c, uint64_t from, uint64_t to) {
+  std::vector<uint8_t> bytes((size_t)(to - from));
+  for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = store_byte(from + i);
+  EnterCriticalSection(&c->mu);
+  bool ok = c->write_store_locked(from, bytes.data(), bytes.size());
+  c->add_range_locked(from, to);
+  LeaveCriticalSection(&c->mu);
+  return ok;
+}
+
+static bool store_same(const std::vector<uint8_t> &bytes, uint64_t from) {
+  for (size_t i = 0; i < bytes.size(); ++i)
+    if (bytes[i] != store_byte(from + i)) return false;
+  return true;
+}
+
+template <class Done>
+static bool store_wait(WinMediaCache *c, Done done) {
+  ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    EnterCriticalSection(&c->mu);
+    bool ok = done();
+    LeaveCriticalSection(&c->mu);
+    if (ok || GetTickCount64() - t0 > 20000) return ok;
+    pump_ui(NULL, NULL, 0, 0);
+    Sleep(2);
+  }
+}
+
+static int temp_files() {
+  wchar_t dir[MAX_PATH + 1];
+  WIN32_FIND_DATAW found;
+  GetTempPathW(MAX_PATH, dir);
+  HANDLE h = FindFirstFileW((std::wstring(dir) + L"mbv*").c_str(), &found);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int n = 0;
+  do ++n;
+  while (FindNextFileW(h, &found));
+  FindClose(h);
+  return n;
+}
+
+// The app's bytes while the disk hangs: they are read from memory, no more than a bounded amount is asked for, a
+// player plays, a close lets go of everything. Once it works again what was refused is asked for, and what memory no
+// longer has comes from the file, on another thread. With no room on the disk they stay in memory, up to a limit.
+static void check_store(const std::vector<uint8_t> &clip) {
+  const uint64_t MB = 1024 * 1024;
+  typedef WinMediaCache C;
+  int files = temp_files();
+  g_hold_disk = CreateEventW(NULL, TRUE, FALSE, NULL);
+  View *v = open_view(76);
+  await_player(v, clip, "store: shown with the disk hanging", [&] { return v->ready && v->player->presented && v->drawn; });
+  close_view(v);
+
+  C *c = new C(103);
+  c->total = 64 * MB;
+  ULONGLONG t0 = GetTickCount64();
+  CHECK(store_put(c, 0, 20 * MB + 5000) && store_put(c, 20 * MB + 5000, C::kMaxUnwritten));  // meets within a page
+  std::vector<uint8_t> got(3 * MB);
+  CHECK(c->read_cached_only(19 * MB + 7, got.data(), got.size()) && store_same(got, 19 * MB + 7));
+  ULONGLONG took = GetTickCount64() - t0;
+  WinByteStream *stream = new WinByteStream(c, L"video/mp4", L"");
+  auto begin = [&](CountingCallback *cb, uint64_t off, std::vector<uint8_t> &to) {
+    cb->stream = stream;
+    CHECK(SUCCEEDED(stream->SetCurrentPosition(off)));
+    CHECK(SUCCEEDED(stream->BeginRead(to.data(), (ULONG)to.size(), cb, NULL)));
+  };
+  CountingCallback *late = new CountingCallback, *old = new CountingCallback;
+  std::vector<uint8_t> late_bytes(1000), old_bytes(200000);
+  begin(late, 40 * MB, late_bytes);
+  EnterCriticalSection(&c->mu);
+  CHECK(c->active_reads.empty() && c->short_of_room && c->pending_async.size() == 1 && c->storing);
+  LeaveCriticalSection(&c->mu);
+  SetEvent(g_hold_disk);
+  CHECK(store_wait(c, [&] { return !c->active_reads.empty(); }));  // asked for, now that there is room
+  CHECK(store_wait(c, [&] { return !c->storing; }));
+  EnterCriticalSection(&c->mu);
+  CHECK(!c->no_file && !c->short_of_room && c->pages.size() * C::kPageBytes <= C::kKeepWritten);
+  CHECK(c->on_disk.size() == 1 && c->on_disk[0].first == 0 && c->on_disk[0].second == C::kMaxUnwritten);
+  LeaveCriticalSection(&c->mu);
+  CHECK(!c->read_cached_only(MB, got.data(), got.size()) && c->ui_missed);  // the UI thread does not read the file
+  int reads = g_disk_reads;
+  begin(old, 9 * MB - 100, old_bytes);  // not of what was just read, which memory keeps
+  CHECK(WaitForSingleObject(old->done, 15000) == WAIT_OBJECT_0);
+  CHECK(old->hr == S_OK && old->got == old_bytes.size() && store_same(old_bytes, 9 * MB - 100));
+  CHECK(g_disk_reads > reads);
+  struct Sync {
+    C *c;
+    std::vector<uint8_t> *to;
+    HRESULT hr;
+    ULONG got;
+    static DWORD WINAPI run(LPVOID arg) {
+      Sync *s = (Sync *)arg;
+      s->hr = s->c->read_sync(27 * 1024 * 1024, s->to->data(), (ULONG)s->to->size(), &s->got, true);  // from the file into memory's
+      return 0;
+    }
+  } sync = {c, &got, E_FAIL, 0};
+  HANDLE thread = CreateThread(NULL, 0, Sync::run, &sync, 0, NULL);
+  CHECK(WaitForSingleObject(thread, 15000) == WAIT_OBJECT_0);
+  CloseHandle(thread);
+  CHECK(sync.hr == S_OK && sync.got == got.size() && store_same(got, 27 * MB));
+  CHECK(store_put(c, 40 * MB, 40 * MB + 1000));
+  std::vector<ComPtr<IMFAsyncResult>> ready;
+  EnterCriticalSection(&c->mu);
+  c->collect_ready_async_locked(ready);
+  LeaveCriticalSection(&c->mu);
+  c->invoke_ready(ready);
+  CHECK(WaitForSingleObject(late->done, 15000) == WAIT_OBJECT_0);
+  CHECK(late->hr == S_OK && late->got == 1000 && store_same(late_bytes, 40 * MB));
+
+  // Closed with bytes not written: they are let go of at once, and the file with the write that hangs.
+  ResetEvent(g_hold_disk);
+  CHECK(store_put(c, 41 * MB, 43 * MB));
+  c->close();
+  CHECK(c->pages.empty() && !c->file);
+  for (CountingCallback *cb : {late, old}) {
+    cb->stream.Reset();
+    cb->Release();
+  }
+  stream->Close();
+  stream->Release();
+  c->release();
+  SetEvent(g_hold_disk);
+
+  // A full disk.
+  g_fail_disk = true;
+  c = new C(104);
+  c->total = 512 * MB;
+  CHECK(store_put(c, 0, MB));
+  CHECK(store_wait(c, [&] { return c->no_file && !c->storing; }));
+  CHECK(c->read_cached_only(0, got.data(), MB) && got[12345] == store_byte(12345));
+  bool ok = true;
+  for (uint64_t at = MB; ok && at < 300 * MB; at += MB) {
+    ok = store_put(c, at, at + MB);
+    CHECK(ok == (at + MB <= C::kMaxNoFile));
+  }
+  CHECK(!ok);
+  c->close();
+  c->release();
+  g_fail_disk = false;
+  t0 = GetTickCount64();
+  int left = temp_files();
+  while (left > files && GetTickCount64() - t0 < 10000) {
+    pump_ui(NULL, NULL, 0, 0);
+    Sleep(10);
+    left = temp_files();
+  }
+  vlog("store: 32 MB taken and 3 MB read back in %llu ms with the disk hanging; %d temporary files, %d before", took, left,
+       files);
+  CHECK(left <= files && took < 1000);
+  CloseHandle(g_hold_disk);
+  g_hold_disk = NULL;
+}
+
 // Twenty players opened and closed one right after another, at every stage of opening, leave no thread and no handle.
 // Media Foundation keeps threads of its own a while: the first twenty make them, and what comes after
 // counts.
@@ -4710,9 +4878,9 @@ static void check_close_opening(const std::vector<uint8_t> &bytes) {
     ULONGLONG closing = GetTickCount64();
     close_view(v);
     longest = (std::max)(longest, GetTickCount64() - closing);
-    AcquireSRWLockExclusive(&win_player_end_lock);
-    most = (std::max)(most, win_player_end_threads);
-    ReleaseSRWLockExclusive(&win_player_end_lock);
+    AcquireSRWLockExclusive(&win_player_ending.lock);
+    most = (std::max)(most, win_player_ending.threads);
+    ReleaseSRWLockExclusive(&win_player_ending.lock);
   }
   CHECK(win_player_ends == 5 && most == 3);
   ULONGLONG t0 = GetTickCount64();
@@ -5126,6 +5294,7 @@ int main(int argc, char **argv) {
     CHECK(load_file("packages/host/tests/fixtures/playcheck-audio.mp4", audio_mp4));
     if (!bframes_mp4.empty() && g_dc) {
       check_close_held(bframes_mp4);
+      check_store(bframes_mp4);
       check_close_quickly(bframes_mp4);
       check_close_opening(audio_mp4);
       check_close_playing(audio_mp4);
@@ -5137,6 +5306,7 @@ int main(int argc, char **argv) {
   g_ctx.Reset();
   g_dev.Reset();
   CHECK(ends_over());
+  CHECK(!g_disk_ui);
   if (win_player_mf_started) MFShutdown();
   if (SUCCEEDED(co)) CoUninitialize();
   DeleteCriticalSection(&g_call_mu);
