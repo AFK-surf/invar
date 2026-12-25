@@ -1,0 +1,356 @@
+import "paint"
+import "signals"
+import "view"
+
+// The foot of a page shorter than what scrolls it (Ctx::short_foot): a panel 42 round, its cards 16 in and 26 round.
+
+///|
+/// What the corner rule says of the last card of a page in a panel `h` high: `foot` under it, `left` and `right` beside
+/// it, its corner `rb` (the card over it 26 round), scrolled to its end. `across`: in what scrolls sideways in the panel
+/// instead, the page no taller than what it holds.
+fn cshort_faults(h : Double, foot~ : Double = 16.0, left~ : Double = 16.0, right~ : Double = 16.0, rb~ : Double = 26.0, across~ : Bool = false, scale~ : Double = 1.0) -> Array[String] {
+  let ladder = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [42.0, 26.0, 18.0, 10.0, 6.0],
+      corner_fit: Some(paint::CornerFit::{ least: 6.0, most: 42.0, near: 4.0, far: 42.0 }),
+    }
+  }
+  let sc = if across { view::Scroll::across() } else { view::Scroll::new() }
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(h).radius(42.0).ground(rgba(240, 240, 244, 255)).clips(true)
+      if scale != 1.0 {
+        panel.scale(scale)
+      }
+      let page = fn(s : view::View) {
+        s.padding((left, 16.0, right, foot)).gap(16.0)
+        if across { s.height(cshort_page(foot)) |> ignore }
+        for tall in [60.0, 100.0] {
+          s.box(fn(card : view::View) { card.width(300.0 - left - right).height(tall).radius(if tall == 100.0 { rb } else { 26.0 }).ground(rgba(255, 255, 255, 255)) }) |> ignore
+        }
+      }
+      if across {
+        panel.box(fn(b : view::View) { b.scrolls(sc, page).fill() |> ignore }) |> ignore
+      } else {
+        scroll_box(panel, page, scroll=sc) |> ignore
+      }
+    })
+    |> ignore
+  }, w=1000.0, h=900.0, theme=ladder, corners_held=false)
+  t.frame()
+  sc.put(sc.reach())
+  t.draw()
+  let faults = t.corner_faults()
+  let foot_at = sc.at_foot_now()
+  t.dispose()
+  if !across && !foot_at { panic("not scrolled to its end") }
+  faults
+}
+
+///|
+/// The page's own height with `foot` under its last card.
+fn cshort_page(foot : Double) -> Double { 16.0 + 60.0 + 16.0 + 100.0 + foot }
+
+///|
+test "corners: the last card of a page shorter than its room is not judged by the window's height" {
+  let page = cshort_page(16.0)
+  // (one height after another, from a page that scrolls to one far shorter than its room: the same said at each)
+  for spare in [-60.0, -6.0, -1.0, 0.0, 0.4, 1.0, 2.5, 6.0, 12.0, 20.5, 25.0, 26.0, 26.5, 30.0, 60.0] {
+    let faults = cshort_faults(page + spare)
+    if faults != [] { panic("\{spare} more room than the page: \{faults.join(" | ")}") }
+  }
+  for spare in [2.5, 12.0, 20.5] {
+    let faults = cshort_faults(page + spare, scale=1.5)
+    if faults != [] { panic("\{spare} more room than the page, drawn half as big again: \{faults.join(" | ")}") }
+  }
+}
+
+///|
+/// One of `faults` said of a corner at the foot, as `what`.
+fn cshort_red(what : String, faults : Array[String]) -> Unit {
+  for f in faults { if f.contains("in the bottom ") || f.contains("in its bottom ") { return } }
+  panic("\{what}: nothing said of the foot")
+}
+
+///|
+test "corners: a last card wrong by itself is said for as long as it stands in the corner" {
+  // (the same said as with the page as tall as its room)
+  for spare in [0.0, 2.5, 8.0, 12.0, 17.0] {
+    cshort_red("\{spare}: nearer the foot", cshort_faults(cshort_page(4.0) + spare, foot=4.0))
+    cshort_red("\{spare}: its sides not alike", cshort_faults(cshort_page(20.0) + spare, left=12.0, right=20.0, foot=20.0, rb=22.0))
+    cshort_red("\{spare}: its corner not its sides'", cshort_faults(cshort_page(16.0) + spare, rb=18.0))
+    // (farther from the foot than the sides for the page's own padding: wrong scrolled to its end too)
+    cshort_red("\{spare}: the page's own foot too deep", cshort_faults(cshort_page(24.0) + spare, foot=24.0))
+  }
+  // (past the corner nothing is said of it, as of any box there)
+  for foot in [4.0, 16.0, 24.0] {
+    let faults = cshort_faults(cshort_page(foot) + 60.0, foot~, rb=18.0)
+    if faults != [] { panic("\{foot} over the page's end, far over the panel's: \{faults.join(" | ")}") }
+  }
+  // (as narrow as its card: what scrolls sideways, with nothing to scroll, is judged where it stands)
+  for spare in [2.5, 8.0] {
+    cshort_red("\{spare}: in what scrolls sideways", cshort_faults(cshort_page(16.0) + spare, across=true))
+  }
+}
+
+///|
+test "corners: a page that scrolls is judged at its end as ever" {
+  for less in [1.0, 12.0, 40.0] {
+    cshort_red("\{less}: its corner not its sides'", cshort_faults(cshort_page(16.0) - less, rb=18.0))
+    cshort_red("\{less}: nearer the foot", cshort_faults(cshort_page(4.0) - less, foot=4.0))
+    cshort_red("\{less}: farther from the foot", cshort_faults(cshort_page(24.0) - less, foot=24.0))
+  }
+}
+
+///|
+/// A table in a card (18 round where its place asks for 10), in a scroller up and down as tall as it and in one across.
+test "corners: a small table in a card is said still" {
+  for across in [false, true] {
+    for corner in [18.0, 10.0] {
+      let t = Tester::tree(fn(root : view::View) {
+        root.pad(60.0)
+        root.box(fn(card : view::View) {
+          card.width(240.0).padding((16.0, 16.0, 16.0, 16.0)).radius(26.0).ground(rgba(240, 240, 244, 255))
+          card.box(fn(b : view::View) {
+            b.scrolls(if across { view::Scroll::across() } else { view::Scroll::new() }, fn(s : view::View) {
+              s.box(fn(table : view::View) { table.width(208.0).height(80.0).radius(corner).ground(rgba(255, 255, 255, 255)) }) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      }, w=600.0, h=400.0, corners_held=false)
+      t.frame()
+      let faults = t.corner_faults()
+      t.dispose()
+      if corner == 18.0 {
+        cshort_red("across \{across}", faults)
+      } else if faults != [] {
+        panic("across \{across}: a table round as its place asks: \{faults.join(" | ")}")
+      }
+    }
+  }
+}
+
+///|
+/// A sheet 38 round (as tall as `tall` says, frame by frame) with a list of rows 14 round, 24 in from its sides and
+/// `foot` from its foot, `few` of them left as the list is made shorter.
+fn cshort_sheet(foot : Double, tall : () -> Double, few : () -> Bool) -> Tester {
+  let ladder = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [38.0, 26.0, 14.0, 6.0],
+      corner_fit: Some(paint::CornerFit::{ least: 6.0, most: 38.0, near: 4.0, far: 38.0 }),
+    }
+  }
+  Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(sheet : view::View) {
+      sheet.width(300.0).height(view::Live::By(fn() { Some(tall()) })).radius(38.0).ground(rgba(240, 240, 244, 255)).clips(true)
+      scroll_box(sheet, fn(s : view::View) {
+        s.padding((24.0, 24.0, 24.0, foot)).gap(8.0)
+        for n in 0..<6 {
+          s.show(at_once=true, fn() { n < 3 || !few() }, fn(row) { row.height(42.0).radius(14.0).ground(rgba(255, 255, 255, 255)) |> ignore })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=420.0, h=600.0, theme=ladder, corners_held=false)
+}
+
+///|
+test "corners: a sheet on its way to a shorter list is not judged by how far it has to go, and is at rest" {
+  // (six rows, then three: the list shorter at once, the sheet after it, frame by frame, to its new height)
+  let rows = fn(n : Double, foot : Double) { 24.0 + n * 42.0 + (n - 1.0) * 8.0 + foot }
+  for foot in [24.0, 34.0] {
+    let few = signals::signal(false)
+    let tall = signals::signal(rows(6.0, foot))
+    let t = cshort_sheet(foot, fn() { tall.get() }, fn() { few.get() })
+    t.frame()
+    few.set(true)
+    let rest = rows(3.0, foot)
+    for left in [150.0, 90.0, 41.0, 20.0, 10.0, 3.0, 1.0, 0.0] {
+      tall.set(rest + left)
+      t.frame()
+      let faults = t.corner_faults()
+      if foot == 24.0 {
+        if faults != [] { panic("\{left} to go: \{faults.join(" | ")}") }
+      } else if left < 1.5 {
+        // (its rows farther from its foot than from its sides, where it comes to rest)
+        cshort_red("\{left} to go, the sheet's own foot too deep", faults)
+      }
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// A panel with a page in what scrolls it, for what the page's last card is asked beside its distances: `panel` its
+/// radius at the foot, `ladder` and `fit` the theme's, the card `side` in from both sides, `foot` over the page's end,
+/// `rb` round and 80 high, a circle in its corner where `holds`. `over` and `under` are kept free by what scrolls it,
+/// `margin` over the page by the page. The panel is `spare` taller than all that.
+fn cshort_kept(spare : Double, panel~ : Double = 42.0, ladder~ : Array[Double] = [42.0, 26.0, 18.0, 10.0, 6.0], fit~ : (Double, Double) = (6.0, 42.0), side~ : Double = 16.0, foot~ : Double = 16.0, rb~ : Double = 26.0, holds~ : Bool = false, over~ : Double = 0.0, under~ : Double = 0.0, margin~ : Double = 0.0) -> Array[String] {
+  let theme = fn() {
+    Theme::{ ..Theme::light(), corner_ladder: ladder, corner_fit: Some(paint::CornerFit::{ least: fit.0, most: fit.1, near: 4.0, far: 42.0 }) }
+  }
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(b : view::View) {
+      b.width(300.0).height(over + margin + 16.0 + 160.0 + 16.0 + 80.0 + foot + under + spare).corners((0.0, 0.0, panel, panel)).ground(rgba(240, 240, 244, 255)).clips(true)
+      b.box(fn(v : view::View) {
+        v.scrolls(sc, fn(s : view::View) {
+          s.margin((0.0, margin, 0.0, 0.0)).padding((side, 16.0, side, foot)).gap(16.0)
+          s.box(fn(card : view::View) { card.width(300.0 - side * 2.0).height(160.0).ground(rgba(255, 255, 255, 255)) }) |> ignore
+          s.box(fn(card : view::View) {
+            card.width(300.0 - side * 2.0).height(80.0).radius(rb).ground(rgba(255, 255, 255, 255)).row(true).lies_along(view::Lies::End).lines_up(Some(view::Along::End)).padding((0.0, 0.0, 4.0, 4.0))
+            if holds {
+              card.box(fn(c : view::View) { c.width(16.0).height(16.0).radius(8.0).ground(rgba(40, 90, 220, 255)) }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        .fill()
+        .padding((0.0, over, 0.0, under))
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=1000.0, h=900.0, theme=theme, corners_held=false)
+  t.frame()
+  sc.put(sc.reach())
+  t.draw()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+///|
+test "corners: what is kept free over or under a page is no room left under it" {
+  for spare in [0.0, 2.5, 8.0, 16.0, 60.0] {
+    for at in [(16.0, 0.0), (0.0, 16.0)] {
+      if spare < 10.0 {
+        // (in the corner still)
+        cshort_red("\{spare}: a foot too deep, with room kept over the page", cshort_kept(spare, foot=32.0, over=at.0, margin=at.1))
+      }
+      let faults = cshort_kept(spare, over=at.0, margin=at.1)
+      if faults != [] { panic("\{spare}: right by its foot, with room kept over the page: \{faults.join(" | ")}") }
+    }
+    // (kept free under it by what scrolls it: there when it is scrolled to its end too)
+    if spare < 10.0 {
+      cshort_red("\{spare}: a foot too deep, for what is kept under the page", cshort_kept(spare, under=16.0))
+    }
+    let faults = cshort_kept(spare, foot=0.0, under=16.0)
+    if faults != [] { panic("\{spare}: right by what is kept under the page: \{faults.join(" | ")}") }
+  }
+}
+
+///|
+test "corners: a short page's last card is asked all else a corner is asked" {
+  // (for as long as it is in the corner: nearer the foot than the corner is round)
+  for spare in [0.0, 2.5, 5.0, 8.0, 12.0] {
+    if spare < 6.0 {
+      cshort_red("\{spare}: squarer than the theme's least", cshort_kept(spare, panel=14.0, fit=(8.0, 42.0), side=8.0, foot=8.0, rb=6.0))
+    }
+    cshort_red("\{spare}: rounder than the theme's most", cshort_kept(spare, fit=(6.0, 26.0), side=8.0, foot=8.0, rb=34.0))
+    cshort_red("\{spare}: in a corner the theme's ladder has not", cshort_kept(spare, panel=30.0, rb=14.0))
+    if spare < 10.0 {
+      cshort_red("\{spare}: too square for the circle in it", cshort_kept(spare, panel=26.0, rb=10.0, holds=true))
+    }
+    let faults = cshort_kept(spare, panel=26.0, rb=10.0)
+    if faults != [] { panic("\{spare}: with no circle in it: \{faults.join(" | ")}") }
+  }
+}
+
+///|
+/// A card 26 round, 16 in from its sides and `foot` over the end of a list `list` shorter than what scrolls it, itself
+/// at the end of a page `page` shorter than what scrolls that (sideways where `across`) in a panel 42 round.
+fn cshort_nested(foot~ : Double = 16.0, list~ : Double = 10.0, page~ : Double = 6.0, across~ : Bool = false) -> Array[String] {
+  let ladder = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [42.0, 26.0, 18.0, 10.0, 6.0],
+      corner_fit: Some(paint::CornerFit::{ least: 6.0, most: 42.0, near: 4.0, far: 42.0 }),
+    }
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(300.0).radius(42.0).ground(rgba(240, 240, 244, 255)).clips(true)
+      panel.box(fn(v : view::View) {
+        v.scrolls(if across { view::Scroll::across() } else { view::Scroll::new() }, fn(s : view::View) {
+          s.height(300.0 - page).lies_along(view::Lies::End)
+          s.box(fn(b : view::View) {
+            b.width(300.0).height(120.0)
+            b.scrolls(view::Scroll::new(), fn(s : view::View) {
+              s.padding((16.0, 0.0, 16.0, foot))
+              s.box(fn(card : view::View) { card.width(268.0).height(120.0 - list - foot).radius(26.0).ground(rgba(255, 255, 255, 255)) }) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        .fill()
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=1000.0, h=900.0, theme=ladder, corners_held=false)
+  t.frame()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+///|
+test "corners: the room under a list in a page is what both leave" {
+  let faults = cshort_nested()
+  if faults != [] { panic("right at its list's end: \{faults.join(" | ")}") }
+  cshort_red("nearer its list's end", cshort_nested(foot=4.0))
+  cshort_red("in a page that scrolls sideways", cshort_nested(across=true))
+}
+
+///|
+/// A page of one card 26 round, 16 in from the sides and the top of a panel 42 round and `foot` over its own end, in a
+/// panel `spare` taller than the page.
+fn cshort_alone(foot : Double, spare : Double) -> Array[String] {
+  let ladder = fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [42.0, 26.0, 18.0, 10.0, 6.0],
+      corner_fit: Some(paint::CornerFit::{ least: 6.0, most: 42.0, near: 4.0, far: 42.0 }),
+    }
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(60.0)
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(116.0 + foot + spare).radius(42.0).ground(rgba(240, 240, 244, 255)).clips(true)
+      scroll_box(panel, fn(s : view::View) {
+        s.padding((16.0, 16.0, 16.0, foot))
+        s.box(fn(card : view::View) { card.width(268.0).height(100.0).radius(26.0).ground(rgba(255, 255, 255, 255)) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=1000.0, h=900.0, theme=ladder, corners_held=false)
+  t.frame()
+  let faults = t.corner_faults()
+  t.dispose()
+  faults
+}
+
+///|
+test "corners: a page's one card in the panel's foot corner is judged by it, nearer the panel's top for the room under it" {
+  for spare in [0.0, 12.0, 28.0, 60.0, 200.0] {
+    if spare < 30.0 {
+      cshort_red("\{spare}: nearer the foot", cshort_alone(12.0, spare))
+    }
+    let faults = cshort_alone(16.0, spare)
+    if faults != [] { panic("\{spare}: right by both: \{faults.join(" | ")}") }
+  }
+}

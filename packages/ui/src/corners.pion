@@ -987,7 +987,7 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
           continue
         }
       }
-      let (dx, dy) = corner_gaps(a, b, k)
+      let (dx, stands) = corner_gaps(a, b, k)
       // (a circle or a capsule is in the corner by the radius as given)
       let reach = if round { dmin(ra, c.container_room(ct)) } else { ra }
       // (by the window's corner, anything beside its arc counts as in it too: as near one edge as the corner is round,
@@ -996,9 +996,16 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
       let beside = ct.window &&
       (round || (b.id != 0 && b.hit)) &&
       !c.half_of(i, p) &&
-      dmin(dx, dy) < ra &&
-      dmax(dx, dy) < ra + c.fit_near()
-      if dx < -0.5 || dy < -0.5 || ((dx >= reach || dy >= reach) && !beside) || !nearest_corner(k, l, t, r, d) {
+      dmin(dx, stands) < ra &&
+      dmax(dx, stands) < ra + c.fit_near()
+      if dx < -0.5 || stands < -0.5 || ((dx >= reach || stands >= reach) && !beside) {
+        continue
+      }
+      // the foot of a page shorter than what scrolls it stands as far over the container's foot as the window is taller
+      // than the page, no place it was put: in the corner, it is judged as with that room taken off (Ctx::short_foot)
+      let spare = if k >= 2 && !round { c.short_foot(i, p, u) } else { 0.0 }
+      let dy = stands - spare
+      if dy < -0.5 || !nearest_corner(k, l, t, r, d - spare) {
         continue
       }
       // (said as found, every one in a corner: corner_pairs)
@@ -1188,6 +1195,39 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     }
   }
   out
+}
+
+///|
+/// The room under box `i` of container `p` that is there only for how little what scrolls it holds. In what a node of the
+/// tree's scrolls up and down, a page shorter than its room leaves the rest of it under its foot: the window's height
+/// less the page's, another at every height, or how far a sheet has yet to go to the height of a list made shorter. No
+/// place anything was put: with it taken off, a box is where a taller page's end and that sheet come to rest. `u`: how
+/// big they are drawn. 0, so the box is judged where it stands, in what does not scroll, in what scrolls sideways too (a
+/// table in a card), and in what has something left to scroll (Ctx::scrolled_side_fault has those).
+fn Ctx::short_foot(self : Ctx, i : Int, p : Int, u : Double) -> Double {
+  guard view_tree() is Some(tree) else { return 0.0 }
+  let facts = fn(at : Int) { collections::opt_bind(tree_frame_ids.get(at), fn(id) { tree.laid_facts(id) }) }
+  // (every one that scrolls it, from the box out: one in another leaves its own room under what it holds)
+  let mut room = 0.0
+  let mut child = i
+  let mut q = self.nodes[i].parent
+  while q >= 0 && q != p {
+    if tree_scroll_held_at.contains(child) {
+      guard facts(q) is Some(f) && f.scrolls == 1 else { return 0.0 }
+      let (_, _, _, pad) = f.pad
+      let (_, _, _, margin) = match facts(child) { Some(held) => held.margin; Option::None => (0.0, 0.0, 0.0, 0.0) }
+      // (under the page's own foot and what is kept free under it, which is there scrolled to the end too)
+      let (a, b) = (self.nodes[q], self.nodes[child])
+      let under = a.y + a.fh - (b.y + b.fh) - (pad + margin) * u
+      if under < -0.5 {
+        return 0.0
+      }
+      room += under
+    }
+    child = q
+    q = self.nodes[q].parent
+  }
+  if room > 0.5 { room } else { 0.0 }
 }
 
 ///|
@@ -1646,9 +1686,9 @@ fn Ctx::words_cut(self : Ctx, i : Int) -> Option[String] {
 /// What scrolls between node `i` and its ancestor `p` (`i` in what it holds): whether something scrolls up and down (a
 /// list, a box kept to a height: Ctx::capped), and whether something scrolls sideways (Ctx::sideways). A box kept to
 /// a height or scrolled sideways that has nothing to scroll (Ctx::scroll_still) does not: what it holds stays where it
-/// is, as in any box. A node of the tree's that scrolls scrolls only the one node it holds and moves
-/// (tree_scroll_held_at), not what it holds beside that (its bar, a page's list's foot pinned over the foot of what
-/// shows), which stands where it is as anything does.
+/// is, as in any box (but the foot of a page shorter than its room: Ctx::short_foot). A node of the tree's that scrolls
+/// scrolls only the one node it holds and moves (tree_scroll_held_at), not what it holds beside that (its bar, a page's
+/// list's foot pinned over the foot of what shows), which stands where it is as anything does.
 fn Ctx::scrolls_between(self : Ctx, i : Int, p : Int) -> (Bool, Bool) {
   let mut up_down = false
   let mut across = false
