@@ -203,7 +203,7 @@ pub fn liquid_search_morph_node(
         })
       })
       fg.show(
-        fn() { !expanded() },
+        motion::shown_in_transition(fg, fn() { !expanded() }),
         fn(col_host : view::View) -> Unit {
           col_host
           .over(view::Live::Is(true))
@@ -235,7 +235,7 @@ pub fn liquid_search_morph_node(
         leave=220.0,
       )
       fg.show(
-        fn() { expanded() },
+        motion::shown_in_transition(fg, expanded),
         fn(exp_host : view::View) -> Unit {
           exp_host.over(view::Live::Is(true)).points(view::Live::By(fn() { expanded() }))
           exp_host.box(fn(bar_fg : view::View) -> Unit {

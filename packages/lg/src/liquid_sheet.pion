@@ -143,7 +143,7 @@ pub fn liquid_sheet_node(
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
     h.over(view::Live::Is(true))
-    let shown_open = ovl_transitioned_bool(h, open)
+    let shown_open = motion::shown_in_transition(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
       let init_exp = if detents { signals::untracked(expanded) } else { false }
@@ -640,7 +640,7 @@ pub fn liquid_action_sheet_node(
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
     h.over(view::Live::Is(true))
-    let shown_open = ovl_transitioned_bool(h, open)
+    let shown_open = motion::shown_in_transition(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
       let stack_id_ref : signals::Ref[Option[view::NodeId]] = ui::ref_new(None)

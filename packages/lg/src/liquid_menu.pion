@@ -1375,7 +1375,7 @@ pub fn liquid_menu_node(
 ) -> view::View {
   // (a disabled menu shows no layer, whatever `open` says, and is told to close)
   let effective_open = fn() -> Bool { open() && !disabled() }
-  let shown_open = ovl_transitioned_bool(parent, effective_open, within=host)
+  let shown_open = motion::shown_in_transition(parent, effective_open, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { set_open(v) }) }
   let pop = headless::Popover::new(shown_open, set_open_tx)
   let (side, along) = ovl_beside_of(placement)
@@ -2317,7 +2317,7 @@ pub fn liquid_select_node(
   let is_flat = is_flat_in(parent, flat)
   let open = signals::signal(false)
   // (a disabled select shows no list and is told to close)
-  let open_fn = ovl_transitioned_bool(parent, fn() { open.get() && !disabled() }, within=host)
+  let open_fn = motion::shown_in_transition(parent, fn() { open.get() && !disabled() }, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { open.set(v) }) }
   let pop = headless::Popover::new(open_fn, set_open_tx)
   let current_text = fn() -> String {
