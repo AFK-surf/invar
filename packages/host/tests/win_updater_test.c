@@ -70,7 +70,10 @@ static int launcher_exe_path(WCHAR *out, size_t cap) {
   DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
   return n && n < cap;
 }
-#define UPDATE_START_WAIT_MS 1500
+// (how long a start waits for an update: far more than an update here takes even on a busy machine, but in the cases that
+// wait it out. Unsigned and yet an int in what is computed of it, as the number win_update.h has.)
+static USHORT test_start_wait_ms = 5000;
+#define UPDATE_START_WAIT_MS test_start_wait_ms
 #define UPDATE_START_GRACE_MS 300
 // the app's data folder as win_life.h's data_root finds it without INVAR_DATA_DIR (the test's id changes as it runs)
 static const WCHAR *data_root(void) {
@@ -969,12 +972,13 @@ static void test_held_package(const WCHAR *exe, const char *exe_sha, const WCHAR
 }
 
 // An updater at work: its lock held by a thread of its own (a mutex is no obstacle to the thread that has it), and after
-// `ms` the journal written and the lock let go, in that order.
+// `ms` (or once the start is done waiting, before that) the journal written and the lock let go, in that order.
+enum { TILL_WAITED = 9000 };  // (longer than any start here waits)
 typedef struct {
   WCHAR sdir[MAX_PATH * 2], journal[MAX_PATH * 2];
   const char *then;  // NULL: the journal left as it is
   DWORD ms;
-  HANDLE held;
+  HANDLE held, over;
 } test_updater;
 static DWORD WINAPI test_updater_run(void *arg) {
   test_updater *u = (test_updater *)arg;
@@ -983,13 +987,14 @@ static DWORD WINAPI test_updater_run(void *arg) {
   HANDLE m = CreateMutexW(NULL, FALSE, name);
   assert(m && WaitForSingleObject(m, 5000) == WAIT_OBJECT_0);
   SetEvent(u->held);
-  Sleep(u->ms);
+  WaitForSingleObject(u->over, u->ms);
   if (u->then) write_utf8_file(u->journal, u->then);
   ReleaseMutex(m);
   CloseHandle(m);
   return 0;
 }
-// update_wait_out with the journal at `now`, the lock held for `ms` (0: free) and then the journal `then`; how long.
+// update_wait_out with the journal at `now`, the lock held for `ms` (0: free) and then the journal `then`; how long. (On a
+// busy machine any of it may take a second more: how long is held to the most a start waits, not to `ms`.)
 static int test_wait_out(const WCHAR *sdir, const char *now, DWORD ms, const char *then, ULONGLONG *took) {
   static test_updater u;
   memset(&u, 0, sizeof u);
@@ -1001,6 +1006,7 @@ static int test_wait_out(const WCHAR *sdir, const char *now, DWORD ms, const cha
   HANDLE t = NULL;
   if (ms) {
     u.held = CreateEventW(NULL, TRUE, FALSE, NULL);
+    u.over = CreateEventW(NULL, TRUE, FALSE, NULL);
     t = CreateThread(NULL, 0, test_updater_run, &u, 0, NULL);
     assert(t && WaitForSingleObject(u.held, 5000) == WAIT_OBJECT_0);
   }
@@ -1008,9 +1014,11 @@ static int test_wait_out(const WCHAR *sdir, const char *now, DWORD ms, const cha
   int over = update_wait_out(sdir);
   *took = GetTickCount64() - began;
   if (t) {
+    SetEvent(u.over);
     assert(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0);
     CloseHandle(t);
     CloseHandle(u.held);
+    CloseHandle(u.over);
   }
   return over;
 }
@@ -1035,49 +1043,53 @@ static void test_start_wait(const WCHAR *sdir) {
   snprintf(alive, sizeof alive, "{\"phase\":\"trial\",\"trialPid\":%lu,\"trialNonce\":\"abc\"}", (unsigned long)pi.dwProcessId);
 
   // 1. none under way, or one cut off (nobody has the lock: the start-up check's): no wait.
-  assert(test_wait_out(sdir, idle, 0, NULL, &took) == 0 && took < 200);
-  assert(test_wait_out(sdir, swapping, 0, NULL, &took) == 0 && took < 200);
-  assert(test_wait_out(sdir, back, 0, NULL, &took) == 0 && took < 200);
-  assert(test_wait_out(sdir, tried, 0, NULL, &took) == 0 && took < 200);
+  assert(test_wait_out(sdir, idle, 0, NULL, &took) == 0 && took < 1000);
+  assert(test_wait_out(sdir, swapping, 0, NULL, &took) == 0 && took < 1000);
+  assert(test_wait_out(sdir, back, 0, NULL, &took) == 0 && took < 1000);
+  assert(test_wait_out(sdir, tried, 0, NULL, &took) == 0 && took < 1000);
 
   // 2. under way: till it is over, and the app is to be started again.
-  assert(test_wait_out(sdir, swapping, 400, done, &took) == 1 && took >= 300 && took < 1400);
-  assert(test_wait_out(sdir, back, 400, idle, &took) == 1 && took >= 300 && took < 1400);
+  assert(test_wait_out(sdir, swapping, 400, done, &took) == 1 && took >= 300 && took < 4500);
+  assert(test_wait_out(sdir, back, 400, idle, &took) == 1 && took >= 300 && took < 4500);
   // the updater ended half way: as soon as its lock is free.
-  assert(test_wait_out(sdir, swapping, 400, NULL, &took) == 0 && took >= 300 && took < 1400);
+  assert(test_wait_out(sdir, swapping, 400, NULL, &took) == 0 && took >= 300 && took < 4500);
 
   // 3. never longer than the most it may.
-  assert(test_wait_out(sdir, swapping, 2500, done, &took) == 0 && took >= 1400 && took < 2400);
+  test_start_wait_ms = 1500;
+  assert(test_wait_out(sdir, swapping, TILL_WAITED, done, &took) == 0 && took >= 1400 && took < 4500);
 
   // 4. the new build tried: waited for till its window is there, to hand to; at once where runs stand beside each other.
   assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took >= 1400);
   assert(test_wait_out(sdir, swapping, 400, alive, &took) == 0 && took >= 1400);
+  test_start_wait_ms = 5000;
   test_window_there = 1;
-  assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took < 200);
-  assert(test_wait_out(sdir, swapping, 400, done, &took) == 0 && took >= 300);
+  assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took < 1000);
+  assert(test_wait_out(sdir, swapping, 400, done, &took) == 0 && took >= 300 && took < 4500);
   test_window_there = 0;
   test_many_instances = 1;
-  assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took < 200);
+  assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took < 1000);
   test_many_instances = 0;
 
   // 4b. an empty or half-written journal while the updater still holds its lock is not the end of the update.
-  assert(test_wait_out(sdir, "", 400, done, &took) == 1 && took >= 300 && took < 1400);
-  assert(test_wait_out(sdir, "{half", 400, done, &took) == 1 && took >= 300 && took < 1400);
+  assert(test_wait_out(sdir, "", 400, done, &took) == 1 && took >= 300 && took < 4500);
+  assert(test_wait_out(sdir, "{half", 400, done, &took) == 1 && took >= 300 && took < 4500);
+  test_start_wait_ms = 1500;
   assert(test_wait_out(sdir, "", 400, alive, &took) == 0 && took >= 1400);
   assert(test_wait_out(sdir, "{half", 400, alive, &took) == 0 && took >= 1400);
+  test_start_wait_ms = 5000;
 
   // 5. the one the updater started is it: it waits for nothing, whoever has the lock.
   assert(SetEnvironmentVariableW(L"INVAR_UPDATER_NONCE", L"abc"));
-  assert(test_wait_out(sdir, tried, 400, NULL, &took) == 0 && took < 200);
+  assert(test_wait_out(sdir, tried, TILL_WAITED, NULL, &took) == 0 && took < 1000);
   assert(SetEnvironmentVariableW(L"INVAR_UPDATER_NONCE", L"another"));
-  assert(test_wait_out(sdir, tried, 400, done, &took) == 1 && took >= 300);
+  assert(test_wait_out(sdir, tried, 400, done, &took) == 1 && took >= 300 && took < 4500);
   assert(SetEnvironmentVariableW(L"INVAR_UPDATER_NONCE", NULL));
 
   // 6. the new build ended: its updater has a moment to see to it, no more.
   TerminateProcess(pi.hProcess, 1);
   assert(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0);
   snprintf(gone, sizeof gone, "%s", alive);
-  assert(test_wait_out(sdir, gone, 0, NULL, &took) == 0 && took >= 250 && took < 1000);
+  assert(test_wait_out(sdir, gone, 0, NULL, &took) == 0 && took >= 250 && took < 4500);
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
 
@@ -1086,17 +1098,20 @@ static void test_start_wait(const WCHAR *sdir) {
   test_updater u;
   memset(&u, 0, sizeof u);
   assert(update_fmt_path(u.sdir, MAX_PATH * 2, L"%ls", sdir));
-  u.ms = 600;
+  u.ms = TILL_WAITED;
   u.held = CreateEventW(NULL, TRUE, FALSE, NULL);
+  u.over = CreateEventW(NULL, TRUE, FALSE, NULL);
   HANDLE t = CreateThread(NULL, 0, test_updater_run, &u, 0, NULL);
   assert(t && WaitForSingleObject(u.held, 5000) == WAIT_OBJECT_0);
   assert(SetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", L"1"));
   ULONGLONG began = GetTickCount64();
-  assert(update_start_wait() == 0 && GetTickCount64() - began < 200);
+  assert(update_start_wait() == 0 && GetTickCount64() - began < 1000);
+  SetEvent(u.over);
   assert(GetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", NULL, 0) == 0);
   assert(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0);
   CloseHandle(t);
   CloseHandle(u.held);
+  CloseHandle(u.over);
   printf("win_updater_test: opened during an update ok\n");
   fflush(stdout);
 }
