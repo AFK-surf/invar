@@ -3863,8 +3863,9 @@ int main(int argc, const char **argv) {
   // not stop talking building no more often than away_frames.h has it, and no frame of the others; what it shows changed
   // there, its size too, then shown: its first frame presented whole, the page told its size. In a window not shown, in
   // one of no size, and a texture hidden as it is attached (its tree alone: a texture has no window to make a web view
-  // in, in sight or out of it). And in a window at 1.5 of its points, at 2 as it is shown, no word of it to the surface
-  // (INVAR_SCALE stands in for the monitor's: no display of a runner's has another).
+  // in, in sight or out of it). Before them one by itself, hidden alone as it is attached in a window on the screen, or
+  // in one shown right after, with no other's page to wake it. And in a window at 1.5 of its points, at 2 as it is shown,
+  // no word of it to the surface (INVAR_SCALE stands in for the monitor's: no display of a runner's has another).
   {
     frames_fn guest_made = (frames_fn)GetProcAddress(lib, "guest_embed_made");
     frames_fn guest_page_width = (frames_fn)GetProcAddress(lib, "guest_embed_page_width");
@@ -3878,6 +3879,39 @@ int main(int argc, const char **argv) {
         !guest_first_whole || !tex_visible) {
       fprintf(stderr, "FAIL: Gate 23 missing guest_embed_page_* exports\n");
       return 1;
+    }
+    for (int order = 0; order < 2; order++) {
+      HWND winV = CreateWindowExW(0, wc.lpszClassName, L"Host V", WS_POPUP, 800, 80, 300, 200, NULL, NULL, wc.hInstance, NULL);
+      if (winV && order == 0) ShowWindow(winV, SW_SHOWNOACTIVATE);
+      pump_ms(60);
+      int widV = winV ? guest_attach((void *)winV, "HiddenPage", 0) : -1;
+      if (widV <= 0) {
+        fprintf(stderr, "FAIL: Gate 23 attach in a window on the screen failed\n");
+        return 1;
+      }
+      ShowWindow((HWND)guest_view(widV), SW_HIDE);
+      if (order == 1) ShowWindow(winV, SW_SHOWNOACTIVATE);
+      DWORD dlV = GetTickCount() + 20000;
+      while ((LONG)(dlV - GetTickCount()) > 0 && !g_quit_seen && guest_page_width(widV) <= 0) pump_ms(10);
+      int outV = guest_page_width(widV), madeV = guest_made(widV), presentsV = guest_presents(widV);
+      pump_ms(300);
+      int restV = guest_frames(widV);
+      pump_ms(300);
+      int movedV = guest_frames(widV) - restV;
+      ShowWindow((HWND)guest_view(widV), SW_SHOWNA);
+      dlV = GetTickCount() + 8000;
+      while ((LONG)(dlV - GetTickCount()) > 0 && !g_quit_seen && guest_presents(widV) <= 0) pump_ms(10);
+      if (outV <= 0 || madeV != 1 || presentsV != 0 || movedV != 0 || guest_presents(widV) <= 0 || !guest_first_whole(widV) ||
+          guest_made(widV) != 1) {
+        fprintf(stderr,
+                "FAIL: Gate 23 hidden alone as it is attached (%d: its window shown before, 1 after): tree made %d (want 1), the page %d wide (want 300 of its points), "
+                "presented %d (want 0), %d frames built at rest (want 0); shown, %d presented (want 1 at least), the first whole "
+                "%d (want 1), tree made %d (want 1)\n",
+                order, madeV, outV, presentsV, movedV, guest_presents(widV), guest_first_whole(widV), guest_made(widV));
+        return 1;
+      }
+      guest_detach(widV);
+      DestroyWindow(winV);
     }
     HWND winH = CreateWindowExW(0, wc.lpszClassName, L"Host H", WS_POPUP, 800, 80, 320, 400, NULL, NULL, wc.hInstance, NULL);
     HWND winN = CreateWindowExW(0, wc.lpszClassName, L"Host N", WS_POPUP, 800, 80, 0, 0, NULL, NULL, wc.hInstance, NULL);

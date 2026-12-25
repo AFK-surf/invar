@@ -260,8 +260,9 @@ test "unpresented frames: a web page in a window never shown has its place, and 
 }
 
 test "unpresented frames: a window first built out of sight, changed there, is presented whole as it is first shown" {
-  // (what it says as it is first built, changed out of sight or not: the frame shown is whole either way)
-  for changed in [true, false] {
+  // (its words changed out of sight, nothing of it, its size, its scale; many frames out of sight; a window shown before
+  // it in its place: the frame shown is whole each time)
+  for what in ["words", "nothing", "size", "scale", "waited", "another before"] {
     let tick = signals::signal(0)
     let built = ref_new(0)
     let built_side = ref_new(0)
@@ -291,22 +292,41 @@ test "unpresented frames: a window first built out of sight, changed there, is p
       }
       present_was(buf, n, r, g, b)
     }
+    if what == "another before" {
+      hidden.v = false
+      let before = window_open_here("chat")
+      t.draw()
+      window_close_here(before)
+      t.draw()
+      hidden.v = true
+      presents.v = 0
+    }
     let wid = window_open_here("chat")
     t.draw()
-    if changed {
-      tick.set(7)
-      t.draw()
+    match what {
+      "words" => {
+        tick.set(7)
+        t.draw()
+      }
+      "size" => t.fake.window_sizes.set(wid, (420.0, 260.0))
+      "scale" => t.set_window_beside_scale(wid, 2.0)
+      "waited" => {
+        for _ in 0..<20 {
+          t.frame(ms=16.0)
+        }
+      }
+      _ => ()
     }
     debug_assert(presents.v == 0 && built_side.v > 0, "out of sight: built \{built_side.v} times, handed to the host \{presents.v}")
     hidden.v = false
     t.draw()
-    debug_assert(presents.v == 1, "first shown, the window handed the host \{presents.v} frames")
-    debug_assert(share.v == 1.0, "first shown, the host was told to draw \{share.v} of the window again")
+    debug_assert(presents.v == 1, "first shown (\{what}), the window handed the host \{presents.v} frames")
+    debug_assert(share.v == 1.0, "first shown (\{what}), the host was told to draw \{share.v} of the window again")
     let shown = handed.v
     in_host_window_id(wid, fn() { watch_said.v = "the test builds it whole" })
     t.draw()
     debug_assert(presents.v == 2, "built whole again: \{presents.v} presents")
-    debug_assert(shown.length() > 0 && shown == handed.v, "the first frame shown is not the window built whole (changed out of sight: \{changed})")
+    debug_assert(shown.length() > 0 && shown == handed.v, "the first frame shown is not the window built whole (\{what})")
     h.frame_unpresented = None
     window_close_here(wid)
     t.draw()

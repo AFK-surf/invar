@@ -4058,12 +4058,19 @@ static int embed_owes(const WinSlot *s) {
   return s->h && !s->closing && s->is_embedded_child && !s->is_embedded_texture && s->deferred_frame;
 }
 
+// Whether the frame it owes is its first: that one is built off the screen too (draw_frame_here), so not put off. A
+// host that hides the surface alone as it attaches it has it hidden before any tick.
+static int embed_owes_first(const WinSlot *s) {
+  return embed_owes(s) && s->frame_w <= 0 && s->attached_pw > 0 && s->attached_ph > 0;
+}
+
 // The frames owed by surfaces off the screen looked at (mb_win_embed_owed_look): asked where one is back, else 1, its
 // next look kept.
 static int embed_owed_looks(double now) {
   int pending = 0, suspended = win_render_suspended();
   for (int k = 1; k < MB_WINS; k++) {
     WinSlot *s = &win_slots[k];
+    if (embed_owes_first(s)) s->want_frame = 1, s->deferred_frame = 0;
     int owes = embed_owes(s);
     if (!owes && s->owed_look_at <= 0.0) continue;
     int did = mb_win_embed_owed_look(owes, suspended, owes ? win_slot_away(s) : 0, now, &s->owed_look_at);
@@ -4078,7 +4085,7 @@ static int embed_owed_looks(double now) {
 static void embed_owed_told(int k) {
   WinSlot *s = &win_slots[k];
   if (!embed_owes(s) || embed_sched.in_tick || win_render_suspended()) return;
-  if (!win_slot_away(s)) {
+  if (!win_slot_away(s) || embed_owes_first(s)) {
     embed_schedule_wake();
   } else if (s->owed_look_at <= 0.0) {
     s->owed_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_LOOK_MS;

@@ -587,8 +587,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // own: a host's text scale is the last shown window's), nothing handed to the host. What it owes is painted whole
   // by its next presented frame: what only a paint reads was not read since, and the host's picture is still the one it
   // presented last, what the next is compared with). The window's first is painted all the same, where its native views
-  // are is read from what it paints (Ctx::sync_views): painted for that alone, handed to no host (`first_unseen`), and
-  // owed whole to its first presented frame as any built unseen
+  // are is read from what it paints (Ctx::sync_views): painted for that alone, handed to no host (`first_unseen`). It owes
+  // nothing: painted whole, and a window that has handed its host nothing hands it all of itself the first time
   let unseen = c.shots.is_empty() && hostapi::frame_unpresented()
   frame_unseen.v = painted_once.v && unseen
   let first_unseen = !painted_once.v && unseen
@@ -700,7 +700,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
     ride_groups_told()
     if first_unseen {
       painted_once.v = true
-      unseen_owed.v = true
     }
   } else {
     hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
