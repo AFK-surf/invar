@@ -36,6 +36,7 @@ struct FieldPaintCache {
   pad_y : Double
   font_size : Double
   weight : Int
+  spacing : Double
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -67,6 +68,7 @@ struct TreeField {
   font_size : () -> Double
   weight : () -> Int
   line : () -> Double
+  tracking : () -> Double
   max_lines : () -> Int
   hint : () -> String
   shorter : Array[String]
@@ -102,6 +104,7 @@ struct TreeField {
   mut measured_font_size : Double
   mut measured_weight : Int
   mut measured_line : Double
+  mut measured_tracking : Double
   mut measured_max_lines : Int
 }
 
@@ -305,9 +308,13 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). `read_only` /
 /// `read_only_by`: keeps the field focusable, scrollable, selectable, and copyable while blocking edits, IME, paste,
 /// cut, undo/redo, Enter, and `Action::SetText` (`read_only_by` takes precedence over `read_only` when provided).
+/// `tracking`: letter spacing in points, as a node's words' (view::Spacing::Points: added to each letter, half before it
+/// and half after, not made bigger with the system's size of words; below 0 closer), of its words, a secret's dots, its
+/// placeholder and what is composed alike (default 0; a value that is no number is 0). `tracking_by`: its letter spacing
+/// as it is now, followed (in place of `tracking`).
 /// `caret_width`: insertion caret thickness in points (default `2.0`; non-finite or `<= 0` falls back to `2.0`).
 /// The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -348,6 +355,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let line_fn = match line_by {
     Some(f) => f
     Option::None => fn() { line }
+  }
+  let tracking = field_spacing(tracking.unwrap_or(0.0))
+  let tracking_fn = match tracking_by {
+    Some(f) => fn() { field_spacing(f()) }
+    Option::None => fn() { tracking }
   }
   // (what it says it is while empty as said once, or followed as it changes (`placeholder_by`: in the words as they
   // are now), its node and its editor kept
@@ -459,6 +471,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       font_size: size,
       weight: weight_fn,
       line: line_fn,
+      tracking: tracking_fn,
       max_lines: most,
       hint: hint,
       shorter: shorter,
@@ -490,10 +503,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       enter_sends_auto: enter_sends_auto,
       off: disabled,
       ro: ro,
-      has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || max_lines_by is Some(_),
+      has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || tracking_by is Some(_) || max_lines_by is Some(_),
       measured_font_size: font_size,
       measured_weight: weight,
       measured_line: line,
+      measured_tracking: tracking,
       measured_max_lines: max_lines,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
@@ -552,10 +566,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         entry.measured_rev = entry.measured_rev + 1
-        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
+        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim, tracking=tracking_fn())
         entry.measured_font_size = laid.font_size
         entry.measured_weight = laid.weight
         entry.measured_line = laid.line
+        entry.measured_tracking = laid.tracking
         entry.measured_max_lines = laid.max_lines
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
@@ -573,6 +588,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
             min_lines: laid.min_lines,
             max_lines: laid.max_lines,
             trim: laid.trim,
+            tracking: laid.tracking,
           },
           spans,
           st.sets_shown(),
@@ -2131,6 +2147,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     pad_b: z.pad_y,
     font_size: z.font_size,
     weight: weight,
+    spacing: (tf.tracking)(),
     line_h: z.line,
     wrap: z.wrap,
     trim: tf.trim,
@@ -2260,6 +2277,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let weight = (tf.weight)()
+  let spacing = (tf.tracking)()
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
   let is_empty = st.text == ""
@@ -2279,6 +2297,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       c.h == h &&
       c.font_size == font_size &&
       c.weight == weight &&
+      c.spacing == spacing &&
       c.line_h == line_h &&
       c.wrap == wrap &&
       c.trim == tf.trim &&
@@ -2389,6 +2408,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     pad_b: 0.0,
     font_size: font_size,
     weight: weight,
+    spacing: spacing,
     line_h: line_h,
     wrap: wrap,
     trim: tf.trim,
@@ -2490,6 +2510,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       pad_y: fb.pad_t,
       font_size: fb.font_size,
       weight: fb.weight,
+      spacing: fb.spacing,
       line_h: fb.line_h,
       wrap: fb.wrap,
       trim: fb.trim,

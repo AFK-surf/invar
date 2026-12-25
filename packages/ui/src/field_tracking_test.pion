@@ -1,0 +1,403 @@
+// A field's letter spacing (`tracking`, `tracking_by` of ui::field) is a node's words' (view::Spacing::Points): its
+// letters stand where a node's words with it stand, and its caret, presses, what is picked, its lines, its scroll, the
+// input method's place, its placeholder, dots and stretches set apart go by the same places. Each case is held against
+// words laid out and drawn as a node's, not against the field's own layout. Assertions panic, so they hold in release
+// builds too.
+
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+fn ftr_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("field_tracking_test: " + msg) }
+}
+
+fn ftr_near(a : Double, b : Double, eps~ : Double = 1.0e-6) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+/// None, a hair closer (a 13 pt field's), much closer, wider.
+fn ftr_ways() -> Array[Double] { [0.0, -0.065, -1.25, 0.8] }
+
+///|
+/// Chinese among Latin, a letter with a mark of its own, a family (eleven UTF-16 units), a flag, a space: one caret's
+/// step each.
+fn ftr_steps() -> Array[String] {
+  ["A", "b", " ", "中", "文", "e\u{301}", "x", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", "\u{1F1EF}\u{1F1F5}", "。", "y", "z"]
+}
+
+fn ftr_joined(steps : Array[String], n : Int) -> String {
+  let b = StringBuilder()
+  for i in 0..<n { b.write_string(steps[i]) }
+  b.to_string()
+}
+
+///|
+/// How wide a node's words are alone on a line, spaced so.
+fn ftr_width(words : String, tracking : Double, size~ : Double = 13.0) -> Double {
+  if words == "" { return 0.0 }
+  words_measured(words, size, weight_regular, 1.0e9, false, balance=false, line=20.0, spacing=tracking, style=0).w
+}
+
+///| The words a field was laid out in at its last frame.
+fn ftr_laid(f : Field) -> TextLayout {
+  match f.st.tl {
+    Option::Some(tl) => tl,
+    Option::None => {
+      ftr_check(false, "the field was never laid out")
+      layout_text("", 13.0, 400, 0.0, false)
+    }
+  }
+}
+
+///|
+/// `make` in a box at (20, 20), `w` wide.
+fn ftr_tester(make : (view::View) -> Unit, w~ : Double = 300.0, scale~ : Double = 2.0) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).width(w)
+      make(b)
+    })
+  }, w=400.0, h=300.0, scale~, platform=0, pointing=Pointing::Mouse)
+  t.draw()
+  t
+}
+
+///|
+/// Each glyph drawn: where, how big and what of the atlas's.
+fn ftr_glyphs(t : Tester) -> Array[(Double, Double, Double, Double)] {
+  let out = []
+  for i in t.drawn_instances() {
+    if i[5] == 1.0 || i[5] == 3.0 { out.push((i[0], i[1], i[2], i[3])) }
+  }
+  out
+}
+
+///|
+/// What a node's words so spaced draw in the same box.
+fn ftr_words_glyphs(words : String, tracking : Double, w~ : Double = 300.0, wrap~ : Bool = false, scale~ : Double = 2.0) -> Array[(Double, Double, Double, Double)] {
+  let t = ftr_tester(fn(b) {
+    b.box(fn(v : view::View) {
+      v.words(words).words_look(view::WordsLook::{ ..view::WordsLook::of(13.0, line=20.0, tracking=view::Spacing::Points(tracking)), wrap }) |> ignore
+    })
+  }, w~, scale~)
+  let g = ftr_glyphs(t)
+  t.dispose()
+  g
+}
+
+fn ftr_same_glyphs(a : Array[(Double, Double, Double, Double)], b : Array[(Double, Double, Double, Double)], label : String) -> Unit {
+  ftr_check(!b.is_empty() && a.length() == b.length(), "\{label}: \{a.length()} glyphs, a node's words \{b.length()}")
+  for i in 0..<a.length() {
+    ftr_check(ftr_near(a[i].0, b[i].0, eps=1.0e-3) && ftr_near(a[i].1, b[i].1, eps=1.0e-3) && a[i].2 == b[i].2 && a[i].3 == b[i].3,
+      "\{label}: glyph \{i} at (\{a[i].0}, \{a[i].1}), a node's words' at (\{b[i].0}, \{b[i].1})")
+  }
+}
+
+///|
+/// The caret drawn (x, y, w, h).
+fn ftr_caret(t : Tester) -> (Double, Double, Double, Double) {
+  for r in t.drawn_rects() {
+    if r.4 == 0x0A84FFFFL { return (r.0, r.1, r.2, r.3) }
+  }
+  panic("field_tracking_test: no caret drawn")
+}
+
+fn ftr_picked(t : Tester) -> Array[(Double, Double, Double, Double)] {
+  let out = []
+  for r in t.drawn_rects() {
+    if r.4 == 0x0A84FF40L { out.push((r.0, r.1, r.2, r.3)) }
+  }
+  out
+}
+
+fn ftr_bold(from : Int, to : Int) -> WordsSet {
+  WordsSet::{ from, to, weight: 700, style: 0, color: 0L, ground: 0L, strike: false, leads: false }
+}
+
+test "field tracking: its letters are drawn where a node's words so spaced draw them, whole and in stretches" {
+  let words = ftr_joined(ftr_steps(), 12)
+  for tr in ftr_ways() {
+    for scale in [1.25, 2.0, 3.0] {
+      let want = ftr_words_glyphs(words, tr, scale~)
+      let f = Field::new(text=words)
+      let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore }, scale~)
+      ftr_same_glyphs(ftr_glyphs(t), want, "\{tr} at \{scale}")
+      t.dispose()
+      // (a stretch in the field's own weight: shaped in pieces, each where the whole has it)
+      let g = Field::new(text=words)
+      g.sets(fn(_s) { [WordsSet::{ ..ftr_bold(1, 5), weight: weight_regular }] })
+      let u = ftr_tester(fn(b) { field(b, g, font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore }, scale~)
+      ftr_same_glyphs(ftr_glyphs(u), want, "\{tr} at \{scale}, in stretches")
+      u.dispose()
+    }
+  }
+}
+
+test "field tracking: at each letter the caret and the input method stand as far in as the letters before it are wide" {
+  let steps = ftr_steps()
+  for tr in ftr_ways() {
+    for sets in [false, true] {
+      let f = Field::new(text=ftr_joined(steps, steps.length()))
+      if sets { f.sets(fn(_s) { [ftr_bold(1, 5)] }) }
+      let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr, caret_width=1.0) |> ignore })
+      f.focus()
+      for n in 0..=steps.length() {
+        let before = ftr_joined(steps, n)
+        let off = utf16::len(before)
+        f.pick(off, off)
+        t.frame(ms=16.0)
+        // (a Latin letter beside a Chinese one is apart from it only where both are there: the room of the letter after)
+        let room = if n > 0 && n < steps.length() { ftr_width(ftr_joined(steps, n + 1), 0.0) - ftr_width(before, 0.0) - ftr_width(steps[n], 0.0) } else { 0.0 }
+        let x = 20.0 + ftr_width(before, tr) + room
+        let (cx, _) = f.st.place_of(ftr_laid(f), off)
+        ftr_check(ftr_near(f.st.ox + cx, x), "\{tr} sets=\{sets}: caret \{n} at \{f.st.ox + cx}, the letters before it end at \{x}")
+        let (dx, _, dw, _) = ftr_caret(t)
+        ftr_check(ftr_near(dx + dw / 2.0, dmax(x, 20.5), eps=0.51), "\{tr} sets=\{sets}: caret \{n} drawn at \{dx}, not about \{x}")
+        let (ix, _, iw, _) = t.ime_rect()
+        ftr_check(ftr_near(ix + iw / 2.0, dmax(x, 20.5), eps=0.51), "\{tr} sets=\{sets}: the input method told \{ix} at \{n}, not about \{x}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "field tracking: a press on a letter's halves puts the caret before and after it, a drag picks what it went over" {
+  let steps = ftr_steps()
+  for tr in ftr_ways() {
+    let f = Field::new(text=ftr_joined(steps, steps.length()))
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore })
+    for n in 0..<steps.length() {
+      let a = utf16::len(ftr_joined(steps, n))
+      let b = utf16::len(ftr_joined(steps, n + 1))
+      let x0 = 20.0 + ftr_width(ftr_joined(steps, n), tr)
+      let x1 = 20.0 + ftr_width(ftr_joined(steps, n + 1), tr)
+      let mid = (x0 + x1) / 2.0
+      // (an eighth of an em of room may stand before a letter beside one of another script: a quarter in is past it)
+      t.frame(ms=700.0)
+      t.press_at(mid - (x1 - x0) * 0.1, 30.0)
+      ftr_check(f.selection() == (a, a), "\{tr}: a press left of letter \{n}'s middle put the caret at \{f.selection().0}, not \{a}")
+      t.frame(ms=700.0)
+      t.press_at(mid + (x1 - x0) * 0.3, 30.0)
+      ftr_check(f.selection() == (b, b), "\{tr}: a press right of letter \{n}'s middle put the caret at \{f.selection().0}, not \{b}")
+    }
+    t.frame(ms=700.0)
+    // (from the start of the second letter to the end of the seventh)
+    let from = 20.0 + ftr_width(ftr_joined(steps, 1), tr)
+    let to = 20.0 + ftr_width(ftr_joined(steps, 7), tr)
+    t.drag(from + 0.5, 30.0, to - 0.5, 30.0)
+    t.frame(ms=16.0)
+    let (a, b) = (utf16::len(ftr_joined(steps, 1)), utf16::len(ftr_joined(steps, 7)))
+    ftr_check(f.selection() == (a, b), "\{tr}: dragged over letters 1 to 7, picked \{f.selection().0}..\{f.selection().1}, not \{a}..\{b}")
+    let picked = ftr_picked(t)
+    ftr_check(picked.length() == 1 && ftr_near(picked[0].0, from, eps=0.01), "\{tr}: what is picked starts at \{from}")
+    let (end, _) = f.st.place_of(ftr_laid(f), b)
+    ftr_check(ftr_near(picked[0].0 + picked[0].2, 20.0 + end, eps=0.01) && ftr_near(20.0 + end, to, eps=2.0), "\{tr}: and ends at the seventh's end")
+    t.dispose()
+  }
+}
+
+test "field tracking: its lines break where a node's words so spaced break, it is as tall, up to its most lines" {
+  let words = "The quick 中文混排 brown fox e\u{301}te\u{301} 👍 jumps over the lazy dog"
+  let mut heights = []
+  for tr in ftr_ways() {
+    let want = ftr_words_glyphs(words, tr, w=110.0, wrap=true)
+    // (where the first line of other words would end, as a field is set now)
+    let g = Field::new(text="a")
+    let u = ftr_tester(fn(b) { field(b, g, font_size=13.0, line=20.0, max_lines=20, tracking=tr) |> ignore }, w=110.0)
+    let told = g.first_line_end(words).0
+    u.dispose()
+    let f = Field::new(text=words)
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=20, tracking=tr) |> ignore }, w=110.0)
+    let m = words_measured(words, 13.0, weight_regular, 110.0, true, balance=false, line=20.0, spacing=tr, style=0)
+    ftr_same_glyphs(ftr_glyphs(t), want, "\{tr} wrapped")
+    let tl = ftr_laid(f)
+    ftr_check(tl.line_count() == m.lines, "\{tr}: \{tl.line_count()} lines, a node's words \{m.lines}")
+    ftr_check(ftr_near(f.st.room_h, m.h), "\{tr}: as tall as its lines: \{f.st.room_h}, \{m.h}")
+    let (_, h) = f.size_at(Some(110.0), font_size=13.0, line=20.0, max_lines=20, tracking=tr)
+    ftr_check(ftr_near(h, m.h), "\{tr}: Field::size_at says as tall: \{h}")
+    heights.push(m.lines)
+    let first = tl.line_range(0).1
+    ftr_check(told == first, "\{tr}: the first line ends at \{first}, Field::first_line_end \{told}")
+    // (Down keeps the caret on the second line under where it stood on the first)
+    f.focus()
+    f.pick(3, 3)
+    t.frame(ms=16.0)
+    let (x0, _) = f.st.place_of(tl, 3)
+    t.key(key_code_down)
+    t.frame(ms=16.0)
+    let (x1, l1) = f.st.place_of(tl, f.selection().1)
+    ftr_check(l1 == 1 && (x1 - x0).abs() < 8.0, "\{tr}: Down goes to the letter under: \{x0} to \{x1} on line \{l1}")
+    t.dispose()
+    let k = Field::new(text=words)
+    let v = ftr_tester(fn(b) { field(b, k, font_size=13.0, line=20.0, max_lines=2, tracking=tr) |> ignore }, w=110.0)
+    ftr_check(ftr_near(k.st.room_h, 40.0), "\{tr}: two lines at most: \{k.st.room_h}")
+    v.dispose()
+  }
+  ftr_check(heights[2] < heights[3], "these words take fewer lines closer than wider: \{heights[2]} \{heights[3]}")
+}
+
+test "field tracking: its placeholder and a secret's dots are spaced as its words" {
+  for tr in ftr_ways() {
+    let dots = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"
+    let want_hint = ftr_words_glyphs("Search 搜索", tr)
+    let want_dots = ftr_words_glyphs(dots, tr)
+    let f = Field::new()
+    let t = ftr_tester(fn(b) { field(b, f, placeholder="Search 搜索", font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore })
+    ftr_same_glyphs(ftr_glyphs(t), want_hint, "\{tr} placeholder")
+    t.dispose()
+    let s = Field::new(text="secret")
+    let u = ftr_tester(fn(b) { field(b, s, font_size=13.0, line=20.0, max_lines=1, secret=true, tracking=tr) |> ignore })
+    ftr_same_glyphs(ftr_glyphs(u), want_dots, "\{tr} dots")
+    s.focus()
+    s.pick(4, 4)
+    u.frame(ms=16.0)
+    let (cx, _) = s.st.place_of(ftr_laid(s), 4)
+    ftr_check(ftr_near(cx, ftr_width("\u{2022}\u{2022}\u{2022}\u{2022}", tr)), "\{tr}: a caret among the dots at \{cx}")
+    u.dispose()
+  }
+}
+
+test "field tracking: what is composed is spaced with the rest, its line under it and the input method at its end" {
+  for tr in ftr_ways() {
+    let want = ftr_words_glyphs("abnihaocd", tr)
+    let f = Field::new(text="abcd")
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore })
+    f.focus()
+    f.pick(2, 2)
+    t.frame(ms=16.0)
+    t.compose("nihao")
+    t.frame(ms=16.0)
+    ftr_same_glyphs(ftr_glyphs(t), want, "\{tr} composed")
+    let x0 = 20.0 + ftr_width("ab", tr)
+    let x1 = 20.0 + ftr_width("abnihao", tr)
+    let mut under = false
+    for r in t.drawn_rects() {
+      if ftr_near(r.3, 1.5) && ftr_near(r.0, x0, eps=0.01) && ftr_near(r.0 + r.2, x1, eps=0.01) { under = true }
+    }
+    ftr_check(under, "\{tr}: the line under what is composed from \{x0} to \{x1}")
+    let (cx, _, cw, _) = ftr_caret(t)
+    ftr_check(ftr_near(cx + cw / 2.0, x1, eps=0.51), "\{tr}: the caret at the end of what is composed: \{cx}")
+    let (ix, _, iw, _) = t.ime_rect()
+    ftr_check(ix + iw >= x0 - 0.51 && ix <= x1 + 0.51, "\{tr}: the input method told \{ix}, in what is composed")
+    t.dispose()
+  }
+}
+
+test "field tracking: words wider than it scroll as far as they are wide, the caret in sight at their end" {
+  let words = "a long line of words 中文 that goes on and on"
+  for tr in ftr_ways() {
+    let f = Field::new(text=words)
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr, caret_width=1.0) |> ignore }, w=100.0)
+    f.focus()
+    let n = utf16::len(words)
+    f.pick(n, n)
+    t.frame(ms=16.0)
+    let want = ftr_width(words, tr) - 99.0
+    ftr_check(ftr_near(f.st.scroll_x, want), "\{tr}: scrolled \{f.st.scroll_x}, its words go on \{want}")
+    // (a press while it is scrolled: on the letter there)
+    let before = utf16::substr(words, start=0, end=n - 3)
+    t.frame(ms=700.0)
+    t.press_at(20.0 - f.st.scroll_x + ftr_width(before, tr) + 0.5, 30.0)
+    ftr_check(f.selection() == (n - 3, n - 3), "\{tr}: a press on the third letter from the end: \{f.selection().0}, not \{n - 3}")
+    t.dispose()
+  }
+}
+
+test "field tracking: words shown in a stretch's place are spaced too, a drawing there is not, as a paragraph's" {
+  let icon = text::span("", drawing=Some(text::InlineDrawing::{
+    width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [],
+  }))
+  for tr in ftr_ways() {
+    let f = Field::new(text="x@yz")
+    f.inlines(fn(_s) { [WordsInline::{ from: 1, to: 2, runs: [icon, text::span("+12")], hold_after: false }] })
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking=tr) |> ignore })
+    let tl = ftr_laid(f)
+    let one = ftr_width("x", tr)
+    let end = one + 13.0 + ftr_width("+12", tr)
+    ftr_check(ftr_near(tl.caret(1).0, one), "\{tr}: the caret before it at \{tl.caret(1).0}, not \{one}")
+    ftr_check(ftr_near(tl.caret(2).0, end), "\{tr}: the caret after it at \{tl.caret(2).0}, not \{end}")
+    ftr_check(ftr_near(tl.w, end + ftr_width("yz", tr)), "\{tr}: all of it \{tl.w} wide")
+    t.dispose()
+  }
+}
+
+test "field tracking: fields of the same words and stretches, each spaced as it says, keep their own" {
+  let made = fn(tr : Double) {
+    let f = Field::new(text="same words")
+    f.sets(fn(_s) { [ftr_bold(0, 4)] })
+    (f, tr)
+  }
+  let fields = [made(0.0), made(0.8), made(-1.25), made(0.0)]
+  let t = ftr_tester(fn(b) {
+    for x in fields { field(b, x.0, font_size=13.0, line=20.0, max_lines=1, tracking=x.1) |> ignore }
+  })
+  for x in fields {
+    let w = ftr_laid(x.0).w
+    ftr_check(ftr_near(w, ftr_width("same words", x.1)), "\{x.1}: \{w} wide")
+  }
+  t.dispose()
+}
+
+test "field tracking: tracking_by is followed, its words and its placeholder, one at rest drawn again" {
+  let steps = [0.0, 0.8, -0.065, 0.0]
+  let want = []
+  for v in steps { want.push(ftr_words_glyphs("follow 跟随", v)) }
+  for hint in [false, true] {
+    let tr = signals::signal(0.0)
+    let f = Field::new(text=if hint { "" } else { "follow 跟随" })
+    let t = ftr_tester(fn(b) {
+      field(b, f, placeholder="follow 跟随", font_size=13.0, line=20.0, max_lines=1, tracking=9.0, tracking_by=fn() { tr.get() }) |> ignore
+    })
+    for i in 0..<steps.length() {
+      tr.set(steps[i])
+      t.draw()
+      ftr_same_glyphs(ftr_glyphs(t), want[i], "\{steps[i]} followed, placeholder=\{hint}")
+      // (again from what it kept)
+      t.frame(ms=16.0)
+      ftr_same_glyphs(ftr_glyphs(t), want[i], "\{steps[i]} kept, placeholder=\{hint}")
+    }
+    t.dispose()
+  }
+}
+
+test "field tracking: none said, 0 said and no number are one: the same instances, the same shapes" {
+  let draw = fn(tr : Option[Double]) {
+    let f = Field::new(text="office 中文 fi")
+    let t = ftr_tester(fn(b) { field(b, f, font_size=13.0, line=20.0, max_lines=1, tracking?=tr) |> ignore })
+    f.focus()
+    t.frame(ms=16.0)
+    let out = t.drawn_instances()
+    let plain = ftr_laid(f).shaped.extra.pad == 0.0
+    t.dispose()
+    (out, plain)
+  }
+  let (none, _) = draw(None)
+  for tr in [0.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    let (got, plain) = draw(Some(tr))
+    ftr_check(plain && got == none, "\{tr} draws as none said")
+  }
+}
+
+test "field tracking: right to left, its letters and its caret as a node's words so spaced" {
+  let words = "Hi (one)."
+  for tr in ftr_ways() {
+    for sets in [false, true] {
+      let f = Field::new(text=words)
+      if sets { f.sets(fn(_s) { [WordsSet::{ ..ftr_bold(0, 2), weight: weight_regular }] }) }
+      let t = ftr_tester(fn(b) {
+        b.dir(fn() { Some(view::Direction::Rtl) })
+        field(b, f, font_size=13.0, line=20.0, max_lines=2, tracking=tr) |> ignore
+      })
+      let want = layout_text(words, 13.0, weight_regular, 300.0, true, line=20.0, spacing=tr, rtl=true)
+      let tl = ftr_laid(f)
+      ftr_check(ftr_near(tl.w, want.w), "\{tr} sets=\{sets}: \{tl.w} wide, not \{want.w}")
+      for c in 0..<want.shaped.count() {
+        ftr_check(ftr_near(tl.pen_x(c), want.pen_x(c)), "\{tr} sets=\{sets}: letter \{c} at \{tl.pen_x(c)}, not \{want.pen_x(c)}")
+      }
+      t.dispose()
+    }
+  }
+}

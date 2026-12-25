@@ -483,8 +483,8 @@ test "field_inlines 14: retained ground and image data survive caller edits, bar
   let r = saved[0].runs[0]
   fi_check(r.drawing is Some(box) && box.paths[0][0].0[0] == 0.0 && r.drawing_image == Some(19) && r.bg == 1L, "deep snapshot")
   let t = Tester::tree(fn(_root : view::View) { () })
-  let old = shape_set("@", 20.0, 400, 0, [], inl=saved)
-  let fresh = shape_set("@", 20.0, 400, 0, [], inl=inl)
+  let old = shape_set("@", 20.0, 400, 0, [], spacing=0.0, inl=saved)
+  let fresh = shape_set("@", 20.0, 400, 0, [], spacing=0.0, inl=inl)
   fi_check(old.adv[0] == 32.0 && old.extra.inl.images == [19], "plain background has code room")
   fi_check(fresh.adv[0] == 10.0 && fresh.extra.inl.images.is_empty() && fresh.extra.inl.grounds.is_empty(), "text without drawing")
   t.dispose()
@@ -501,13 +501,13 @@ test "field_inlines 15: underline is paint only and coexists with strike" {
   t.draw()
   let tl = fi_tl(fld)
   let plain = shape("ABC", 20.0, 400)
-  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, [part])) && !plain.has_inl(), "no extra shape or font boundaries")
+  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, [part], spacing=0.0)) && !plain.has_inl(), "no extra shape or font boundaries")
   let (_, sets) = doc_runs_to_sets([text::span("ABC", underline=true)], 400)
   fi_check(sets.length() == 1 && sets[0].style == words_set_underline, "document underline")
-  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, sets)), "document underline does not split shaping")
+  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, sets, spacing=0.0)), "document underline does not split shaping")
   let bold = WordsSet::{ ..part, weight: 700, style: 0 }
-  let a = shape_set("ABC", 20.0, 400, 0, [bold])
-  let b = shape_set("ABC", 20.0, 400, 0, [WordsSet::{ ..bold, style: words_set_underline }])
+  let a = shape_set("ABC", 20.0, 400, 0, [bold], spacing=0.0)
+  let b = shape_set("ABC", 20.0, 400, 0, [WordsSet::{ ..bold, style: words_set_underline }], spacing=0.0)
   fi_check(physical_equal(a, b), "same set cache entry with underline")
   let mut above = false
   let mut below = false

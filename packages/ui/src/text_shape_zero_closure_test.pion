@@ -62,9 +62,9 @@ test "styled and inline words keep their offsets and line alignment" {
   let second = WordsSet::{ ..first, from: 2, to: 4, weight: 700, leads: false }
   let item = WordsInline::{ from: 1, to: 2, runs: [text::plain("XY")], hold_after: true }
   let plain = shape("abcd", 16.0, 400)
-  let leading = shape_set("abcd", 16.0, 400, 0, [first])
+  let leading = shape_set("abcd", 16.0, 400, 0, [first], spacing=0.0)
   debug_assert(!physical_equal(plain, leading) && leading.count() == 4, "leading stretch has its own layout")
-  let rich = shape_set("abcd", 16.0, 400, 0, [first, second], inl=[item])
+  let rich = shape_set("abcd", 16.0, 400, 0, [first, second], spacing=0.0, inl=[item])
   debug_assert(rich.count() == 5 && rich.len_at(1) == 1 && rich.len_at(2) == 0 && rich.start_at(3) == 2, "inline offsets")
   debug_assert(rich.extra.inl.hold[2] && rich.extra.inl.hold[3], "inline hold")
   let was = text_runs.on

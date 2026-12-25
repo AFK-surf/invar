@@ -8,7 +8,7 @@ import "signals"
 // its caret's side of a wrap and its edits to undo and redo) as the app goes to other words and back.
 
 ///|
-/// How a field's words were last laid out (Ctx::lay_out_field): its room for them, its size, weight, line and wrap.
+/// How a field's words were last laid out (Ctx::lay_out_field): its room for them, its size, weight, letter spacing, line and wrap.
 /// Beside the field, not in it (an editor's state as it is laid out in memory is what every unit that reads one was
 /// compiled with), the last few fields laid out alone: looked up by which field it is.
 struct FieldRoom {
@@ -16,6 +16,7 @@ struct FieldRoom {
   w : Double
   font_size : Double
   weight : Int
+  spacing : Double
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -41,6 +42,7 @@ fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
       r.w == w &&
       r.font_size == fb.font_size &&
       r.weight == fb.weight &&
+      r.spacing == fb.spacing &&
       r.line_h == fb.line_h &&
       r.wrap == fb.wrap &&
       r.trim == fb.trim {
@@ -56,6 +58,7 @@ fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
       w,
       font_size: fb.font_size,
       weight: fb.weight,
+      spacing: fb.spacing,
       line_h: fb.line_h,
       wrap: fb.wrap,
       trim: fb.trim,
@@ -107,7 +110,7 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
     }
   }
   Some(
-    layout_text(
+    layout_field_words(
       shown,
       r.font_size,
       r.weight,
@@ -115,6 +118,7 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
       r.wrap,
       line=r.line_h,
       trim=r.trim,
+      spacing=r.spacing,
       style=self.face_style(),
       set=set,
       rtl=self.rtl,

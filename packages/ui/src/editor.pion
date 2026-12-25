@@ -2169,13 +2169,41 @@ fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines :
 }
 
 ///|
+/// A field's words laid out: the one way any of them are (measured, placed, its placeholder, other words as it would show
+/// them, its glyphs made ahead), so that its caret, what is picked, its presses, its scroll and the input method's place,
+/// read off the layout, are where its letters are drawn. Every part of how they are set is said by whoever asks, none
+/// left to a default: `spacing` its letter spacing (field_spacing), as a node's words' (view_spacing).
+fn layout_field_words(
+  shown : String,
+  font_size : Double,
+  weight : Int,
+  w : Double,
+  wrap : Bool,
+  line~ : Double,
+  trim~ : Bool,
+  spacing~ : Double,
+  style~ : Int,
+  set~ : Array[WordsSet],
+  inl~ : Array[WordsInline],
+  rtl~ : Bool,
+) -> TextLayout {
+  layout_text(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl~)
+}
+
+///|
+/// A field's letter spacing as it is said (`tracking`, points): none where it is no number.
+fn field_spacing(tracking : Double) -> Double {
+  if tracking.is_finite() { tracking } else { 0.0 }
+}
+
+///|
 /// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
 /// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
-fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
+fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, spacing~ : Double, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
-  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, style=style, set=set, inl=inl)
+  let tl = layout_field_words(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl=false)
   (tl.w, tl.h)
 }
 
@@ -2219,7 +2247,7 @@ fn EditorState::composing_said(self : EditorState) -> Bool {
 /// it is laid out by (FieldLaid::size): its words with what is composed in them, their size and line (as said to
 /// Ctx::editor, before the system's size of words; none said, the theme's share of its size), how many lines at least
 /// and at most,
-/// `trim`.
+/// `trim`, its letter spacing (`tracking`, points).
 
 #derive(Eq)
 pub struct FieldLaid {
@@ -2231,12 +2259,13 @@ pub struct FieldLaid {
   pub min_lines : Int
   pub max_lines : Int
   pub trim : Bool
+  pub tracking : Double
 }
 
 ///|
 /// What `field` shows, followed (Field::composed_said), as a plain Ctx::editor of it set so lays it out: for a node of
 /// the window's tree holding the old view it is built in, measured by it (View::measured, FieldLaid::size).
-pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> FieldLaid {
+pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> FieldLaid {
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
   let line = line.unwrap_or(0.0)
@@ -2246,7 +2275,7 @@ pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Dou
 
   // (its line, where none is said, the theme's of the tree that holds it, followed: as its editor's is, built in it)
   let text_line = if line > 0.0 { 0.0 } else { tree_theme().text_line }
-  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim }
+  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim, tracking: field_spacing(tracking.unwrap_or(0.0)) }
 }
 
 ///|
@@ -2267,7 +2296,7 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
   let (tw, th) = editor_words_laid(self.words, z.font_size, self.weight, match w {
     Some(w) => w
     Option::None => 1.0e9
-  }, z.wrap, z.line, self.trim, style=style, set=set, inl=inl)
+  }, z.wrap, z.line, self.trim, spacing=self.tracking, style=style, set=set, inl=inl)
   (match w {
     Some(w) => w
     Option::None => tw
@@ -2291,7 +2320,7 @@ fn EditorState::face_style(self : EditorState) -> Int {
 ///|
 /// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
 /// composed text, and `mono` / `words` face style applied (the exact measure `ui::field` lays out by).
-pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
+pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> (Double, Double) {
   let st = self.st
   match st.sets_sig {
     Some(s) => {
@@ -2299,7 +2328,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     }
     Option::None => ()
   }
-  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim)
+  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim, tracking?=tracking)
   let _ = self.text()
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
@@ -2315,6 +2344,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     min_lines: laid.min_lines,
     max_lines: laid.max_lines,
     trim: laid.trim,
+    tracking: laid.tracking,
   }.size_set(w, set, style=style, inl=inl)
 }
 
@@ -2616,13 +2646,13 @@ fn FieldBox::hint_style(self : FieldBox) -> Int {
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
   let style = self.hint_style()
-  fn(s) { layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
+  fn(s) { layout_field_words(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.trim, spacing=self.spacing, style~, set=empty_words_set, inl=empty_words_inlines, rtl=self.rtl) }
 }
 
 ///|
 /// A field as it is placed, what its words are laid out and drawn by (whatever holds it: an old view's node, Node::
 /// field_box): what it is known by (its editor's, its focus's, its scroll's id), its box (x, y, w, h) and the room round
-/// its words in it, its words' size, weight, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
+/// its words in it, its words' size, weight, letter spacing, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
 /// say it.
 struct FieldBox {
   id : Int
@@ -2636,6 +2666,7 @@ struct FieldBox {
   pad_b : Double
   font_size : Double
   weight : Int
+  spacing : Double
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -2667,6 +2698,7 @@ fn Node::field_box(self : Node) -> FieldBox {
     pad_b: self.pad_b,
     font_size: self.font_size,
     weight: self.weight,
+    spacing: 0.0,
     line_h: self.line_h,
     wrap: self.wrap,
     trim: self.line_trim,
