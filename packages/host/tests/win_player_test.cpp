@@ -4391,6 +4391,23 @@ static void diag_calls(const char *what) {
 }
 
 // Eight fast clips ending together and two short of bytes, all new.
+// Every page of the process and of the file cache dropped, as on a machine that has not played a video for long.
+#pragma comment(lib, "advapi32.lib")
+static LONG diag_cold() {
+  HANDLE token = NULL;
+  if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+    TOKEN_PRIVILEGES tp = {1, {{{0, 0}, SE_PRIVILEGE_ENABLED}}};
+    LookupPrivilegeValueW(NULL, L"SeProfileSingleProcessPrivilege", &tp.Privileges[0].Luid);
+    AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL);
+    CloseHandle(token);
+  }
+  SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+  using Fn = LONG(WINAPI *)(int, void *, ULONG);
+  Fn set = (Fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetSystemInformation");
+  int purge = 4;  // SystemMemoryListInformation, MemoryPurgeStandbyList
+  return set ? set(80, &purge, sizeof purge) : -1;
+}
+
 static void diag_round(const std::vector<uint8_t> &bframes, int round) {
   enum { N = 10 };
   ThrottledFeed feeds[N];
@@ -4412,11 +4429,18 @@ static void diag_round(const std::vector<uint8_t> &bframes, int round) {
     win_player_control(v, 1, 0.0);
     v->player->cache->start_probe();
   }
-  ULONGLONG t0 = GetTickCount64(), pass = t0, worst = 0;
+  ULONGLONG t0 = GetTickCount64(), pass = t0, worst = 0, cold_at = 0, slow_total = 0;
+  const LONGLONG cold_pts = round < 6 ? 28000000 : 10000000;  // just before the end, or on the way
   for (;;) {
     bool all = true;
     for (auto &f : feeds) all = all && f.done();
     if (all || GetTickCount64() - t0 > 14000) break;
+    if (!cold_at && feeds[0].v->player->presented_pts >= cold_pts) {
+      LONG status = diag_cold();
+      win_diag_n = 0;
+      pass = cold_at = GetTickCount64();
+      vlog("diag round %d mode %d: cold at picture %lld (0x%08lx)", round, win_diag_mode, (long long)cold_pts / 10000, status);
+    }
     pump_ui(NULL, NULL, 0.0, 0);
     ULONGLONG now = GetTickCount64();
     for (int i = 0; i < N; ++i) {
@@ -4432,6 +4456,7 @@ static void diag_round(const std::vector<uint8_t> &bframes, int round) {
     Sleep(2);
     now = GetTickCount64();
     worst = (std::max)(worst, now - pass);
+    if (cold_at && now - pass >= 50) slow_total += now - pass;
     pass = now;
   }
   int ended = 0, least = 1000, pauses = 0;
@@ -4447,9 +4472,10 @@ static void diag_round(const std::vector<uint8_t> &bframes, int round) {
     }
   }
   vlog("diag round %d mode %d: %d of 10 ended, longest pass %llu ms, longest from last picture to ended %llu ms, fast "
-       "ones: fewest pictures %d of 30, longest gap %llu ms; slow ones: pauses %d, pictures %d %d of 50", round, win_diag_mode,
+       "ones: fewest pictures %d of 30, longest gap %llu ms; slow ones: pauses %d, pictures %d %d of 50; passes of 50 ms or "
+       "more once cold %llu ms in all", round, win_diag_mode,
        ended, (unsigned long long)worst, (unsigned long long)end_wait, least, (unsigned long long)gap, pauses,
-       feeds[8].v->probe.successes, feeds[9].v->probe.successes);
+       feeds[8].v->probe.successes, feeds[9].v->probe.successes, (unsigned long long)slow_total);
   for (auto &f : feeds) diag_close(f.v);
   pump_ui(NULL, NULL, 0, 0);
 }
@@ -4481,8 +4507,9 @@ static void diag_kinds() {
     for (int i = 0; i < N; ++i) {
       View *v = vs[i];
       pump_ui(v, &bytes[i], (double)bytes[i].size(), 0);
-      if (!v->ready || v->failed || plays[i] == 3) continue;
+      if (v->failed || plays[i] == 2) continue;
       all = false;
+      if (!v->ready) continue;
       ULONGLONG now = GetTickCount64();
       if (!from[i]) {
         from[i] = now;
@@ -4497,7 +4524,7 @@ static void diag_kinds() {
       last[i][plays[i]] = v->player->sample_pts / 10000.0;
       if (!ended) {
         ++lost[i];
-        plays[i] = 3;
+        plays[i] = 2;
         continue;
       }
       ++plays[i];
