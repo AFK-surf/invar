@@ -1287,6 +1287,17 @@ def _print_isolated_reruns(data, stream=None):
         print(f"  {t.get('pkg', '')}: {t.get('name', '<unnamed>')}" + (f" ({why})" if why else ""), file=out)
 
 
+def _diag(cmd, data, err):
+    if not isinstance(data, dict) or "tests" not in data: return
+    t = data["tests"]
+    print("DIAG", cmd[-1], json.dumps(data.get("timings")), "isolated_reruns", data.get("isolated_reruns", 0), file=sys.stderr)
+    for x in sorted(t, key=lambda x: -x.get("duration_us", 0))[:25]:
+        print("DIAG  ", round(x.get("duration_us", 0) / 1000), x.get("pkg"), x.get("name", "")[:100], file=sys.stderr)
+    for l in (err or "").splitlines():
+        if l.startswith("[cas") or l.startswith("[test]"): print("TRACE", os.path.basename(cmd[-1]), l[:220], file=sys.stderr)
+        if "warning: test" in l: print("DIAG rerun:", l[:200], "...", l[-200:], file=sys.stderr)
+
+
 def cmd_test(args):
     no_run = getattr(args, "no_run", False)
     excludes = list(getattr(args, "exclude", None) or [])
@@ -1346,7 +1357,7 @@ def cmd_test(args):
     ws_done = False
 
     if use_ws:
-        cmd = [pionc["path"], "test", "--json"]
+        cmd = [pionc["path"], "test", "--json"] + ([] if no_run or args.filter else ["--timings"])
         if no_run:
             cmd.append("--no-run")
         for d in getattr(args, "define", None) or []:
@@ -1368,6 +1379,7 @@ def cmd_test(args):
 
         rc, out, err, _ws_ms = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
         data = _parse_json_tail(out)
+        _diag(cmd, data, err)
         _print_isolated_reruns(data)
         if no_run:
             result = _test_build_result(rc, data, out, err, spec_to_name.values())
@@ -1495,7 +1507,7 @@ def cmd_test(args):
                     "elapsed_ms": 0,
                     "error": f"package directory not found: {pdir}",
                 }
-            cmd = [pionc["path"], "test", "--json"]
+            cmd = [pionc["path"], "test", "--json"] + ([] if no_run or args.filter else ["--timings"])
             if no_run:
                 cmd.append("--no-run")
             for d in getattr(args, "define", None) or []:
@@ -1516,6 +1528,7 @@ def cmd_test(args):
             rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
             ms = int((time.monotonic() - t0) * 1000)
             data = _parse_json_tail(out)
+            _diag(cmd, data, err)
             _print_isolated_reruns(data)
             if no_run:
                 return _test_build_result(rc, data, out, err, [_read_pkg_manifest_name(pdir)])

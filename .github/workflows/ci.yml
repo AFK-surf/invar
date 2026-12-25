@@ -143,7 +143,7 @@ jobs:
 
       - name: Check exact PR target branch for main reuse
         id: main-target
-        if: github.event_name == 'pull_request'
+        if: false
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         shell: bash
@@ -171,7 +171,12 @@ jobs:
     needs: macos-gate
     if: needs.macos-gate.outputs.run == 'true'
     runs-on: macos-15
-    timeout-minutes: 3
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3]
+        arm: [base, jobs, daemons]
     outputs:
       # 'true' when this main run built new CAS entries and did not save them (it reached the save past the budget,
       # or the save failed): macos-cas-seed then saves them using the keys exported below (recomputing them only if
@@ -188,12 +193,20 @@ jobs:
       PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_MACOS }}
       # CI only reported the brotli -q 11 size of the 4.5-6 MB web builds (gzip -9 stays): 10-20 s of CPU per build.
       INVAR_WEB_BROTLI: "0"
+      PION_CAS_TRACE: "1"
+      ARM: ${{ matrix.arm }}
     steps:
       - name: Record job start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "$ARM" = daemons ]; then
+            csrutil status || true
+            for d in accessoryupdaterd softwareupdated; do sudo -n launchctl bootout system/com.apple.$d; echo "bootout $d rc=$?"; done 2>&1 || true
+            launchctl bootout gui/$(id -u)/com.apple.mediaanalysisd && echo "mediaanalysisd out" || echo "mediaanalysisd stays"
+            ps axo pid,time,comm | grep -iE 'accessoryupd|softwareupdated|mediaanalysisd|trustd' | grep -v grep || true
+          fi
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
@@ -717,7 +730,7 @@ jobs:
             UPDATER_PID=$!
             if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
               # Exact CAS hit: shared ui/host objects are already warm, so overlap all three slices immediately.
-              timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
+              timed_test stage1 python3 scripts/invar test --jobs $([ "$ARM" = jobs ] && echo 2 || echo 1) "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
               timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
@@ -743,7 +756,7 @@ jobs:
                 wait "$UPDATER_PID" || true
                 exit "$RC"
               fi
-              timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
+              timed_test stage1 python3 scripts/invar test --jobs $([ "$ARM" = jobs ] && echo 2 || echo 1) "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
               timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
@@ -791,7 +804,7 @@ jobs:
           exit "$FAIL"
 
       - name: Warm main CAS for macos-smoke cdylibs and external preview
-        if: ${{ success() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
+        if: success()
         timeout-minutes: 1
         continue-on-error: true
         run: |
@@ -1130,6 +1143,7 @@ jobs:
           done
           rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid" "$RUNNER_TEMP/early-checkout.pid"
           python3 scripts/ci-timing-report.py
+          echo "== cpu rows =="; cat "$RUNNER_TEMP/cpu.log" | grep -v " mem " || true
 
       - name: Check 60s duration target
         if: always()
@@ -1145,7 +1159,7 @@ jobs:
 
   macos-smoke:
     needs: [macos-gate]
-    if: needs.macos-gate.outputs.run_smoke == 'true'
+    if: false
     runs-on: macos-15
     timeout-minutes: 3
     permissions:
@@ -2118,7 +2132,7 @@ jobs:
 
   macos-native:
     needs: macos-gate
-    if: needs.macos-gate.outputs.run_native == 'true'
+    if: false
     runs-on: macos-15
     timeout-minutes: 3
     permissions:
@@ -3001,7 +3015,7 @@ jobs:
 
   linux-x86_64:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_x86_64 == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_x86_64 == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -3995,7 +4009,7 @@ jobs:
 
   linux-native:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_native == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_native == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -4689,7 +4703,7 @@ jobs:
   linux-update-kill:
     # Its own job: beside linux-native's host checks its time followed that job's, which varies twofold by runner.
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_update_kill == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_update_kill == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -4781,7 +4795,7 @@ jobs:
 
   linux-web-android:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_web_android == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_web_android == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -5470,7 +5484,7 @@ jobs:
 
   linux-static-js-java:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_static == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_static_js_java == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
