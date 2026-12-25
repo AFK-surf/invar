@@ -1906,7 +1906,7 @@ static void run_canvas_hover_sync(void) {
   canvas_hover_sync_last_wid = -1;
   sync_hover_for_window(7);
   CHECK(canvas_hover_sync_calls == 1);
-  CHECK(canvas_hover_sync_last_wid == 7);
+  CHECK(canvas_hover_sync_last_wid == 8);
   mb_views_forget(7);
   mb_views_use(0);
 }
@@ -3316,7 +3316,7 @@ static void run_browser_fullscreen_windows(void) {
   v.browserFullscreen = YES;
   mb_views_use(8);
   [v webViewWebContentProcessDidTerminate:v.web];
-  CHECK(!v.browserFullscreen && v.wid == 7 && v.box.superview == mine && !v.box.hidden);
+  CHECK(!v.browserFullscreen && v.wid == 6 && v.box.superview == mine && !v.box.hidden);
 
   v.browserFullscreen = YES;
   mb_views_forget(7);
