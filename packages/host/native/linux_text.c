@@ -687,12 +687,11 @@ moonbit_string_t mb_host_local_font_info(void) {
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
 // whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
-// set in and its line measured by, one font set for both: the face's own, then the face it falls back to where one is
-// given (mb_host_face_set_fallback), then what its files call themselves: by that fontconfig knows a code's or a
-// serif's face, and looks for what they have none of among the like of them. (The first font of it is the face's own,
-// whatever that falls back to. Where the face has none that Pango takes, a .woff2, or is one of Pango's aliases,
-// Monospace, it is the one its words are drawn in.) `own_family` is the same without the face fallen back to: Han's
-// font is looked for in it, so a line with Han in it is as high as with no face to fall back to.
+// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
+// files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
+// among the like of them. `own_family` is the same without the face fallen back to, for a line is as high as with none:
+// Han's font is looked for in it, and the face's own where the font set of `family` begins with another
+// (mb_host_font_metrics_base).
 typedef struct {
   char family[390];
   char own_family[260];
@@ -833,8 +832,8 @@ static gboolean first_font(PangoFontset *fs, PangoFont *f, gpointer out) {
   return TRUE;
 }
 
-// The font a style draws character `c` of language `lang` in, `c` 0 the first it looks in, its own: of its layouts'
-// families, or (`own`) without the face fallen back to (face_pick); NULL where there is none.
+// The font a style draws character `c` of language `lang` in, `c` 0 the first it looks in: of its layouts' families, or
+// (`own`) without the face fallen back to (face_pick); NULL where there is none.
 static PangoFont *font_drawing(gunichar c, PangoLanguage *lang, int own, double size, int weight, int style) {
   face_pick p;
   pick_face(style, &p);
@@ -871,14 +870,31 @@ static int font_line(PangoFont *f, double *out) {
   return 1;
 }
 
+// Whether font `f` goes by the family name `name`, one its file gives it or that of a face's own (file_called).
+static int goes_by(PangoFont *f, const char *name) {
+  FcPattern *p = pango_fc_font_get_pattern(PANGO_FC_FONT(f));
+  FcChar8 *family;
+  for (int i = 0; FcPatternGetString(p, FC_FAMILY, i, &family) == FcResultMatch; i++)
+    if (!g_ascii_strcasecmp((char *)family, name)) return 1;
+  return 0;
+}
+
 // mb_host_font_metrics without the face Han falls back to (its font not loaded): its ascent and descent -1, asked of
 // mb_host_font_metrics once Han is measured.
 void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
   init();
+  int face = face_id(style);
   // (the serif face is an alias, another font for each language: its line is measured in the context's, as Han's is)
-  int serif = (style & 6) == 4 && !face_id(style);
+  int serif = (style & 6) == 4 && !face;
   PangoLanguage *lang = serif ? pango_context_get_language(ctx) : letters_language();
   PangoFont *f = font_drawing(0, lang, 0, size, weight, style);
+  // (the line is the face's own, whatever it falls back to. The words' font set may begin with another font: with a
+  // colour one where it names an emoji family, by fontconfig's rules; with one of the face fallen back to where Pango
+  // takes none of the face's own, a .woff2, or the face is an alias of Pango's, Monospace)
+  if (f && faces[face].fallback && !goes_by(f, faces[face].family)) {
+    g_object_unref(f);
+    f = font_drawing(0, lang, 1, size, weight, style);
+  }
   if (!font_line(f, out)) {
     out[0] = size * 0.93;
     out[1] = size * 0.24;

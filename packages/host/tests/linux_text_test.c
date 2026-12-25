@@ -19,7 +19,8 @@
 //
 // What a face costs (faces_cost): files given make one font map, as text is next asked for, and nothing else a face is
 // told makes one; a style's line, its capitals' height and its words take one font set. The line and the height are
-// what Pango says of the fonts, though no words are laid out to measure them.
+// what Pango says of the fonts, though no words are laid out to measure them, the line the face's own whatever it falls
+// back to.
 //
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
@@ -633,7 +634,9 @@ static gpointer unref_off(gpointer map) {
 //
 // A style's line and its capitals' height take one font set, the one its words are laid out in, and lay nothing out.
 // The line and Han's are to the bit what Pango's metrics say of those fonts, the capitals as high as the ink of an H
-// laid out: in a face that has none, the H of the face it falls back to.
+// laid out: in a face that has none, the H of the face it falls back to. The line stays the face's own where the font
+// set begins with a font of the face it falls back to: 20's, which a rule puts first where it is named, and an emoji
+// family's, which fontconfig's own rules do.
 static void faces_cost(void) {
   int before = failures;
   GPtrArray *files = letter_files();
@@ -738,6 +741,26 @@ static void faces_cost(void) {
         pango_font_description_free(d);
         face_pick_clear(&p);
       }
+    }
+
+    char *first = g_strdup_printf(
+        "<fontconfig><match target=\"pattern\"><test name=\"family\" ignore-blanks=\"true\"><string>%s</string></test>"
+        "<edit name=\"family\" mode=\"prepend_first\" binding=\"strong\"><string>%s</string></edit></match></fontconfig>",
+        faces[20].family, faces[20].family);
+    check(FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)first, FcTrue), "fontconfig's rule read");
+    g_free(first);
+    mb_host_face_add_family(18, mstr("Noto Color Emoji"));  // (the family it has already, where that is not installed)
+    for (int f = 17; f <= 19; f += 2) {
+      double own[6], m[6];
+      mb_host_face_set_fallback(f, 0);
+      mb_host_font_metrics_base(13.0, 400, f << 8, own);
+      for (int to = 18; to <= 20; to += 2) {
+        mb_host_face_set_fallback(f, to);
+        mb_host_font_metrics_base(13.0, 400, f << 8, m);
+        check(m[0] == own[0] && m[1] == own[1], "face %d falling back to %d: line %.9g %.9g, to none %.9g %.9g", f, to, m[0],
+              m[1], own[0], own[1]);
+      }
+      check(drawn_from(f, at[3]), "face %d falling back to 20: its font set does not begin with 20's font", f);
     }
     for (int f = 17; f <= 20; f++) mb_host_face_clear(f);
     printf("faces_cost: %s\n", failures == before ? "ok" : "FAILED");
