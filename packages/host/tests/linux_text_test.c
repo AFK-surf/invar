@@ -17,6 +17,9 @@
 // Files of two faces that call their families the same, or as a family installed here is called, are drawn each in its
 // own face (faces_of_one_name).
 //
+// What a face costs (faces_cost): a style's line and its capitals' height are what Pango says of the fonts, though no
+// words are laid out to measure them.
+//
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 #include "linux_text.c"
@@ -203,9 +206,10 @@ static char *other_family(const char *not) {
 }
 
 // What a face falls back to (mb_host_face_set_fallback): the code face's layouts set in its family then the one it
-// falls back to, its lines measured in its own alone (desc_for: own_family), only while the face fallen back to is
-// given; set again, to itself or out of range, nothing changes; what falls back to a face changes with it (the code
-// face: the words' generation; a face tried out: its own); cleared, it falls back to nothing.
+// falls back to, its lines as high as in its own alone, Han's font looked for without the one fallen back to
+// (own_family), only while the face fallen back to is given; set again, to itself or out of range, nothing changes;
+// what falls back to a face changes with it (the code face: the words' generation; a face tried out: its own); cleared,
+// it falls back to nothing.
 static void face_fallback_chain(void) {
   int before = failures;
   char *a = some_family();
@@ -230,7 +234,7 @@ static void face_fallback_chain(void) {
   char want[300];
   snprintf(want, sizeof want, "%s, %s", a, b);
   check(strcmp(p.family, want) == 0, "falling back: set in '%s', want '%s'", p.family, want);
-  check(strcmp(p.own_family, a) == 0, "falling back: measured in '%s', want '%s'", p.own_family, a);
+  check(strcmp(p.own_family, a) == 0, "falling back: Han looked for in '%s', want '%s'", p.own_family, a);
   mb_host_font_metrics_base(15.0, 400, 2, m1);
   for (int i = 0; i < 3; i++) check(m0[i] == m1[i], "line metric %d moved: %.4f -> %.4f", i, m0[i], m1[i]);
   // (a layout made in it: shaped and measured)
@@ -290,57 +294,85 @@ static void put16(GString *s, unsigned v) {
   g_string_append_c(s, (char)v);
 }
 
-// The font file `src` written to `dst` with its family called `family`: a name table of its own at its end, the file's
-// directory pointing there. 0 where `src` is not one font of tables (a collection, Type 1).
-static int renamed(const char *src, const char *family, const char *dst) {
+static void put32(GString *s, unsigned v) {
+  put16(s, v >> 16);
+  put16(s, v);
+}
+
+// The font file at `src` written to `dst` with `table` for its table `tag`: put at its end, the file's directory
+// pointing there (`table` let go of). 0 where `src` is not one font of tables (a collection, Type 1).
+static int with_table(const char *src, const char *tag, GString *table, const char *dst) {
   char *d = NULL;
   gsize n = 0;
-  if (!g_file_get_contents(src, &d, &n, NULL)) return 0;
-  const uint8_t *b = (const uint8_t *)d;
-  if (n < 12 || (memcmp(b, "\0\1\0\0", 4) && memcmp(b, "OTTO", 4))) {
-    g_free(d);
-    return 0;
+  int found = 0;
+  if (g_file_get_contents(src, &d, &n, NULL) && n >= 12 && (!memcmp(d, "\0\1\0\0", 4) || !memcmp(d, "OTTO", 4))) {
+    GString *out = g_string_new_len(d, (gssize)n);
+    while (out->len % 4) g_string_append_c(out, 0);
+    size_t at = out->len, len = table->len;
+    g_string_append_len(out, table->str, (gssize)len);
+    int tables = (uint8_t)out->str[4] << 8 | (uint8_t)out->str[5];
+    for (int t = 0; t < tables && !found; t++) {
+      uint8_t *e = (uint8_t *)out->str + 12 + 16 * t;
+      if (memcmp(e, tag, 4)) continue;
+      for (int k = 0; k < 4; k++) {
+        e[8 + k] = (uint8_t)(at >> (24 - 8 * k));
+        e[12 + k] = (uint8_t)(len >> (24 - 8 * k));
+      }
+      found = 1;
+    }
+    found = found && g_file_set_contents(dst, out->str, (gssize)out->len, NULL);
+    g_string_free(out, TRUE);
   }
-  GString *out = g_string_new_len(d, (gssize)n);
   g_free(d);
-  while (out->len % 4) g_string_append_c(out, 0);
-  size_t at = out->len, units = strlen(family);
+  g_string_free(table, TRUE);
+  return found;
+}
+
+// The font file `src` written to `dst` with its family called `family`. 0 where it cannot be (with_table).
+static int renamed(const char *src, const char *family, const char *dst) {
+  GString *name = g_string_new(NULL);
+  size_t units = strlen(family);
   // (family, style, full name, PostScript's; Windows, Unicode, English; the style "Regular", every other the family's)
   static const int ids[4] = {1, 2, 4, 6};
   static const char regular[] = "Regular";
-  put16(out, 0), put16(out, 4), put16(out, 6 + 4 * 12);
+  put16(name, 0), put16(name, 4), put16(name, 6 + 4 * 12);
   for (int i = 0; i < 4; i++) {
     int style = ids[i] == 2;
-    put16(out, 3), put16(out, 1), put16(out, 0x409), put16(out, (unsigned)ids[i]);
-    put16(out, (unsigned)((style ? strlen(regular) : units) * 2)), put16(out, (unsigned)(style ? units * 2 : 0));
+    put16(name, 3), put16(name, 1), put16(name, 0x409), put16(name, (unsigned)ids[i]);
+    put16(name, (unsigned)((style ? strlen(regular) : units) * 2)), put16(name, (unsigned)(style ? units * 2 : 0));
   }
-  for (const char *c = family; *c; c++) put16(out, (unsigned char)*c);
-  for (const char *c = regular; *c; c++) put16(out, (unsigned char)*c);
-  size_t len = out->len - at;
-  int found = 0, tables = (uint8_t)out->str[4] << 8 | (uint8_t)out->str[5];
-  for (int t = 0; t < tables && !found; t++) {
-    uint8_t *e = (uint8_t *)out->str + 12 + 16 * t;
-    if (memcmp(e, "name", 4)) continue;
-    for (int k = 0; k < 4; k++) {
-      e[8 + k] = (uint8_t)(at >> (24 - 8 * k));
-      e[12 + k] = (uint8_t)(len >> (24 - 8 * k));
-    }
-    found = 1;
+  for (const char *c = family; *c; c++) put16(name, (unsigned char)*c);
+  for (const char *c = regular; *c; c++) put16(name, (unsigned char)*c);
+  return with_table(src, "name", name, dst);
+}
+
+// The font file at `path` left with the ten digits alone, as a cut for figures is: a character map of nothing else.
+static int digits_alone(const char *path) {
+  hb_blob_t *blob = hb_blob_create_from_file(path);
+  hb_face_t *face = hb_face_create(blob, 0);
+  hb_font_t *font = hb_font_create(face);
+  GString *map = g_string_new(NULL);
+  // (one map, Windows' of all of Unicode, in format 12: a group a digit, its first and last character and its glyph)
+  put16(map, 0), put16(map, 1), put16(map, 3), put16(map, 10), put32(map, 12);
+  put16(map, 12), put16(map, 0), put32(map, 16 + 10 * 12), put32(map, 0), put32(map, 10);
+  for (unsigned c = '0'; c <= '9'; c++) {
+    hb_codepoint_t glyph = 0;
+    hb_font_get_nominal_glyph(font, c, &glyph);
+    put32(map, c), put32(map, c), put32(map, glyph);
   }
-  int ok = found && g_file_set_contents(dst, out->str, (gssize)out->len, NULL);
-  g_string_free(out, TRUE);
-  return ok;
+  hb_font_destroy(font);
+  hb_face_destroy(face);
+  hb_blob_destroy(blob);
+  return with_table(path, "cmap", map, path);
 }
 
 // Whether face `f` is drawn in the file at `path`.
 static int drawn_from(int f, const char *path) {
-  PangoFontDescription *d = desc_for(40.0, 400, f << 8);
-  PangoFont *font = pango_context_load_font(ctx, d);
+  PangoFont *font = font_drawing(0, letters_language(), 0, 40.0, 400, f << 8);
   FcChar8 *file = NULL;
   int is = font && FcPatternGetString(pango_fc_font_get_pattern(PANGO_FC_FONT(font)), FC_FILE, 0, &file) == FcResultMatch &&
            !strcmp((char *)file, path);
   if (font) g_object_unref(font);
-  pango_font_description_free(d);
   return is;
 }
 
@@ -365,14 +397,9 @@ static gint str_order(gconstpointer a, gconstpointer b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-// Files that call their families the same, each given to a face of its own: each face is drawn in its own file. So is a
-// file called as a family installed here is, the installed one never taken for it. One more file given to a face is one
-// more cut of it, whatever family it says (the face goes by the name it had); a face given up, then given the other
-// file, is drawn in that alone. What a file has none of is looked for as by the name it gives. Such a face's name for
-// its files is nobody else's to see: no family by it is listed.
-static void faces_of_one_name(void) {
-  int before = failures;
-  // (two installed files whose words are not as wide, by path for a stable choice)
+// The installed files that have the words' letters (a file of emoji or of symbols has them drawn in another), by path
+// for a stable choice.
+static GPtrArray *letter_files(void) {
   FcPattern *pat = FcPatternCreate();
   FcObjectSet *os = FcObjectSetBuild(FC_FILE, FC_FAMILY, FC_CHARSET, NULL);
   FcFontSet *fs = FcFontList(NULL, pat, os);
@@ -380,7 +407,6 @@ static void faces_of_one_name(void) {
   for (int i = 0; fs && i < fs->nfont; i++) {
     FcChar8 *file = NULL;
     FcCharSet *has = NULL;
-    // (with the words' letters: a file of emoji or of symbols has them drawn in another)
     if (FcPatternGetCharSet(fs->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, 'W')) continue;
     if (FcPatternGetString(fs->fonts[i], FC_FILE, 0, &file) == FcResultMatch) g_ptr_array_add(files, g_strdup((char *)file));
   }
@@ -388,29 +414,48 @@ static void faces_of_one_name(void) {
   FcObjectSetDestroy(os);
   FcPatternDestroy(pat);
   g_ptr_array_sort(files, str_order);
+  return files;
+}
+
+// The first two of `files` whose words are not as wide (`two`), and how wide some words are in each (`wide`); `one` and
+// `other` written for it. 0 where there are none.
+static int two_files(const GPtrArray *files, const char *one, const char *other, const char *two[2], double wide[2]) {
+  int n = 0;
+  for (guint i = 0; i < files->len && n < 2; i++) {
+    const char *file = files->pdata[i], *at = n ? other : one;
+    char alone[64];
+    // (each measured under a name nothing else has)
+    snprintf(alone, sizeof alone, "Invar Alone %u", i);
+    if (!renamed(file, alone, at) || !mb_host_face_add(20, mstr(at), 0)) continue;
+    double w = wide_in(20);
+    int own = drawn_from(20, at);
+    mb_host_face_clear(20);
+    check(own, "face 20 is not drawn in the one file it was given (%s, called '%s')", file, alone);
+    if (!own) break;
+    if (!n || fabs(w - wide[0]) > 4.0) two[n] = file, wide[n++] = w;
+  }
+  return n == 2;
+}
+
+// Files that call their families the same, each given to a face of its own: each face is drawn in its own file. So is a
+// file called as a family installed here is, the installed one never taken for it. One more file given to a face is one
+// more cut of it, whatever family it says (the face goes by the name it had); a face given up, then given the other
+// file, is drawn in that alone. What a file has none of is looked for as by the name it gives. Such a face's name for
+// its files is nobody else's to see: no family by it is listed.
+static void faces_of_one_name(void) {
+  int before = failures;
+  GPtrArray *files = letter_files();
   char *dir = g_dir_make_tmp("invar-text-XXXXXX", NULL);
   check(dir != NULL, "no directory for the test's fonts");
   char *one = g_build_filename(dir ? dir : "", "one.ttf", NULL), *two = g_build_filename(dir ? dir : "", "two.ttf", NULL),
        *like = g_build_filename(dir ? dir : "", "like & <so>.ttf", NULL);
-  double w_one = 0, w_two = 0;
-  const char *first = NULL, *second = NULL;
-  for (guint i = 0; dir && i < files->len && !second; i++) {
-    const char *file = files->pdata[i];
-    char alone[64];
-    // (each measured under a name nothing else has)
-    snprintf(alone, sizeof alone, "Invar Alone %u", i);
-    if (!renamed(file, alone, first ? two : one) || !mb_host_face_add(20, mstr(first ? two : one), 0)) continue;
-    double w = wide_in(20);
-    int own = drawn_from(20, first ? two : one);
-    mb_host_face_clear(20);
-    check(own, "face 20 is not drawn in the one file it was given (%s, called '%s')", file, alone);
-    if (!own) break;
-    if (!first) first = file, w_one = w;
-    else if (fabs(w - w_one) > 4.0) second = file, w_two = w;
-  }
-  if (!second) {
+  const char *pair[2];
+  double wide[2];
+  if (!dir || !two_files(files, one, two, pair, wide)) {
     printf("faces_of_one_name: skipped (no two installed font files of different widths)\n");
   } else {
+    const char *first = pair[0], *second = pair[1];
+    double w_one = wide[0], w_two = wide[1];
     check(renamed(first, "Invar Twins", one) && renamed(second, "Invar Twins", two), "two files of one name");
     check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(two), 0), "faces 17 and 18 taken");
     check(fabs(wide_in(17) - w_one) < 0.01, "face 17 is %g wide in its own file, drawn %g", w_one, wide_in(17));
@@ -524,6 +569,115 @@ static void faces_of_one_name(void) {
   face_changed_after();
   if (dir) g_rmdir(dir);
   g_free(one), g_free(two), g_free(like), g_free(dir);
+}
+
+// (the font sets looked up since last begun again at 0, other than those of a face of files)
+static int sets_other;
+static void set_counted(FcPattern *p, gpointer data) {
+  (void)data;
+  FcChar8 *family = NULL;
+  if (FcPatternGetString(p, FC_FAMILY, 0, &family) != FcResultMatch || !g_str_has_prefix((char *)family, FACE_NAME))
+    sets_other++;
+}
+
+// What Pango's own metrics say of the line of font `f`, its ascent and descent (`f` let go of).
+static void pango_line(PangoFont *f, double *out) {
+  PangoFontMetrics *m = pango_font_get_metrics(f, NULL);
+  out[0] = metric(pango_font_metrics_get_ascent(m));
+  out[1] = metric(pango_font_metrics_get_descent(m));
+  pango_font_metrics_unref(m);
+  g_object_unref(f);
+}
+
+// How high the ink of an H laid out in this style stands over its baseline.
+static double pango_capital(double size, int weight, int style) {
+  PangoLayout *l = make_layout("H", 1, size, weight, style);
+  PangoRectangle ink;
+  pango_layout_get_extents(l, &ink, NULL);
+  double high = metric(pango_layout_get_baseline(l) - ink.y);
+  g_object_unref(l);
+  return high;
+}
+
+// What a face costs, and that it says the same for it. In four faces of files: 17 and 18, whose words are not as wide;
+// 19, the digits of 18's file alone, as a cut for figures is, falling back to 17; 20, 17's file, which a rule of
+// fontconfig's has drawn a quarter taller.
+//
+// A style's line and its capitals' height lay nothing out. The line and Han's are to the bit what Pango's metrics say of
+// those fonts, the capitals as high as the ink of an H laid out: in a face that has none, the H of the face it falls
+// back to.
+static void faces_cost(void) {
+  int before = failures;
+  GPtrArray *files = letter_files();
+  char *dir = g_dir_make_tmp("invar-text-XXXXXX", NULL);
+  check(dir != NULL, "no directory for the test's fonts");
+  char *at[4];
+  for (int i = 0; i < 4; i++) at[i] = g_strdup_printf("%s/%d.ttf", dir ? dir : "", i);
+  const char *pair[2];
+  double wide[2];
+  if (!dir || !two_files(files, at[0], at[1], pair, wide)) {
+    printf("faces_cost: skipped (no two installed font files of different widths)\n");
+  } else {
+    check(renamed(pair[1], "Invar Figures", at[2]) && digits_alone(at[2]), "a cut for figures written");
+    check(renamed(pair[0], "Invar Tall", at[3]), "a file to be drawn taller written");
+    static const char taller[] =
+        "<fontconfig><match target=\"font\"><test name=\"family\"><string>Invar Tall</string></test>"
+        "<edit name=\"matrix\"><matrix><double>1</double><double>0</double><double>0</double><double>1.25</double></matrix>"
+        "</edit></match></fontconfig>";
+    check(FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)taller, FcTrue), "fontconfig's rule read");
+
+    for (int i = 0; i < 4; i++) check(mb_host_face_add(17 + i, mstr(at[i]), 0), "face %d taken", 17 + i);
+    mb_host_face_set_fallback(19, 17);
+    pango_fc_font_map_set_default_substitute(PANGO_FC_FONT_MAP(fontmap), set_counted, NULL, NULL);
+    for (int i = 0; i < 4; i++) check(drawn_from(17 + i, at[i]), "face %d is not drawn in its file", 17 + i);
+    static const char words[] = "Wimmill";
+    check(wide_as("0123", NULL, 19) == wide_as("0123", NULL, 18) && wide_as(words, NULL, 19) == wide_as(words, NULL, 17),
+          "face 19 is not 18's in its digits and 17's in its letters");
+
+    static const int styles[] = {17 << 8, 19 << 8, 20 << 8, 0, 2, 4};
+    for (int i = 0; i < 8; i++) {
+      int w = i & 2 ? 700 : 400;
+      double size = i & 4 ? 22.5 : 13.0, line = 0, high = 0;  // (face 17's ascent and capitals)
+      for (size_t k = 0; k < G_N_ELEMENTS(styles); k++) {
+        int st = styles[k] | (i & 1), f = face_id(st);
+        double m[6], want[2];
+        sets_other = 0;
+        mb_host_font_metrics_base(size, w, st, m);
+        double cap = mb_host_font_cap_height(size, w, st);
+        check(!f || !sets_other, "style %x, %g, %d: %d font sets not its face's for its line and capitals", st, size, w,
+              sets_other);
+
+        face_pick p;
+        pick_face(st, &p);
+        PangoFontDescription *d = desc_with(p.own_family, size, w, st);
+        pango_line(pango_context_load_font(ctx, d), want);
+        check(m[0] == want[0] && m[1] == want[1], "style %x, %g, %d: line %.9g %.9g, Pango says %.9g %.9g", st, size, w, m[0],
+              m[1], want[0], want[1]);
+        if (f == 17) line = m[0], high = cap;
+        check(f != 20 || m[0] > line, "face 20, drawn taller, is %g over its baseline, 17 %g", m[0], line);
+        check(cap == pango_capital(size, w, st), "style %x, %g, %d: capitals %.9g high, an H laid out %.9g", st, size, w, cap,
+              pango_capital(size, w, st));
+        check(f != 19 || cap == high, "%g, %d: capitals %.9g high in face 19, in 17, which draws them, %.9g", size, w, cap,
+              high);
+        mb_host_font_metrics(size, w, st, m);
+        PangoFontset *fs = pango_context_load_fontset(ctx, d, pango_language_from_string("zh-cn"));
+        pango_line(pango_fontset_get_font(fs, 0x56FD), want);
+        check(m[3] == want[0] && m[4] == want[1], "style %x, %g, %d: Han's line %.9g %.9g, Pango says %.9g %.9g", st, size, w,
+              m[3], m[4], want[0], want[1]);
+        g_object_unref(fs);
+        pango_font_description_free(d);
+        face_pick_clear(&p);
+      }
+    }
+    for (int f = 17; f <= 20; f++) mb_host_face_clear(f);
+    printf("faces_cost: %s\n", failures == before ? "ok" : "FAILED");
+  }
+  g_ptr_array_free(files, TRUE);
+  for (int i = 0; i < 4; i++) g_unlink(at[i]), g_free(at[i]);
+  FcConfigAppFontClear(FcConfigGetCurrent());  // (as after faces_of_one_name)
+  face_changed_after();
+  if (dir) g_rmdir(dir);
+  g_free(dir);
 }
 
 static void atlas_lost(void) {
@@ -1876,6 +2030,7 @@ int main(void) {
   face_features();
   face_fallback_chain();
   faces_of_one_name();
+  faces_cost();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();

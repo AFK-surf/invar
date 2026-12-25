@@ -18,9 +18,11 @@
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <hb.h>
 #include <limits.h>
 #include <math.h>
 #include <pango/pangocairo.h>
+#include <pango/pangofc-font.h>
 #include <pango/pangofc-fontmap.h>
 #include <pango/pangoft2.h>
 #include <pthread.h>
@@ -682,7 +684,7 @@ moonbit_string_t mb_host_local_font_info(void) {
 // set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
 // files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
 // among the like of them; `own_family` the same without the face fallen back to, what its lines are measured by
-// (desc_for).
+// (font_drawing).
 typedef struct {
   char family[390];
   char own_family[260];
@@ -763,15 +765,6 @@ static PangoFontDescription *desc_with(const char *family, double size, int weig
   return d;
 }
 
-// (the frames' thread's: the faces as they are now)
-static PangoFontDescription *desc_for(double size, int weight, int style) {
-  face_pick p;
-  pick_face(style, &p);
-  PangoFontDescription *d = desc_with(p.own_family, size, weight, style);
-  face_pick_clear(&p);
-  return d;
-}
-
 // Priority (low -> high): declared slot features (no host default on Linux) -> explicit face_set_ligatures(false) ->
 // run-level style flags (style & 8: liga=0,clig=0; style & 32: tnum=1; style & 64: pwid=1; style & 128: frac=1).
 // (in context `pc`, the face `fp`: any thread's)
@@ -826,57 +819,88 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
 
-// The font's own line (ascent, descent, line height: out[0..2]) of description `d`.
-static void own_metrics(PangoFontDescription *d, double size, double *out) {
-  PangoFont *f = pango_context_load_font(ctx, d);
-  PangoFontMetrics *m = f ? pango_font_get_metrics(f, NULL) : NULL;
-  out[0] = m ? metric(pango_font_metrics_get_ascent(m)) : size * 0.93;
-  out[1] = m ? metric(pango_font_metrics_get_descent(m)) : size * 0.24;
+static gboolean first_font(PangoFontset *fs, PangoFont *f, gpointer out) {
+  (void)fs;
+  *(PangoFont **)out = g_object_ref(f);
+  return TRUE;
+}
+
+// The font a style draws character `c` of language `lang` in, `c` 0 the first it looks in, its own: of its layouts'
+// families, or (`own`) without the face fallen back to (face_pick); NULL where there is none.
+static PangoFont *font_drawing(gunichar c, PangoLanguage *lang, int own, double size, int weight, int style) {
+  face_pick p;
+  pick_face(style, &p);
+  PangoFontDescription *d = desc_with(own ? p.own_family : p.family, size, weight, style);
+  PangoFontset *fs = pango_context_load_fontset(ctx, d, lang);
+  PangoFont *f = NULL;
+  if (fs && c) f = pango_fontset_get_font(fs, c);
+  if (fs && !c) pango_fontset_foreach(fs, first_font, &f);
+  if (fs) g_object_unref(fs);
+  pango_font_description_free(d);
+  face_pick_clear(&p);
+  return f;
+}
+
+// The language Pango looks for letters in, whatever the context's (compute_derived_language in its itemize.c): a font
+// set is one language's, so the capitals' height is asked in this one, of the set the words are laid out in.
+static PangoLanguage *letters_language(void) { return pango_script_get_sample_language(PANGO_SCRIPT_LATIN); }
+
+// The line of font `f`, its ascent and descent, in out[0..1]; 0 where there is none. Read off the font as Pango reads
+// them for its metrics: pango_font_get_metrics lays out a line of sample words and one of figures besides, to say how
+// wide letters and digits run.
+static int font_line(PangoFont *f, double *out) {
+  if (!f) return 0;
+  hb_font_extents_t e;
+  hb_font_get_extents_for_direction(pango_font_get_hb_font(f), HB_DIRECTION_LTR, &e);
+  // (times the height of the matrix fontconfig has the font drawn through, as Pango has it, though HarfBuzz's font is
+  // made to that matrix already)
+  double yy = 1;
+  FcMatrix *m;
+  if (FcPatternGetMatrix(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_MATRIX, 0, &m) == FcResultMatch) yy = m->yy;
+  out[0] = metric((int)(e.ascender * yy));
+  out[1] = metric((int)(-e.descender * yy));
+  return 1;
+}
+
+// mb_host_font_metrics without the face Han falls back to (its font not loaded): its ascent and descent -1, asked of
+// mb_host_font_metrics once Han is measured.
+void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
+  init();
+  PangoFont *f = font_drawing(0, pango_context_get_language(ctx), 1, size, weight, style);
+  if (!font_line(f, out)) {
+    out[0] = size * 0.93;
+    out[1] = size * 0.24;
+  }
   out[2] = round(size * 1.42);
-  if (m) pango_font_metrics_unref(m);
+  out[3] = -1.0;
+  out[4] = -1.0;
+  out[5] = 0;  // lines as asked, not on whole pixels
   if (f) g_object_unref(f);
 }
 
 void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
-  init();
-  PangoFontDescription *d = desc_for(size, weight, style);
-  own_metrics(d, size, out);
+  mb_host_font_metrics_base(size, weight, style, out);
   // the face a Han ideograph falls back to: a line with Chinese in it is measured by the taller
-  PangoFontset *fs = pango_context_load_fontset(ctx, d, pango_language_from_string("zh-cn"));
-  PangoFont *han = fs ? pango_fontset_get_font(fs, 0x56FD) : NULL;
-  PangoFontMetrics *hm = han ? pango_font_get_metrics(han, NULL) : NULL;
-  out[3] = hm ? metric(pango_font_metrics_get_ascent(hm)) : out[0];
-  out[4] = hm ? metric(pango_font_metrics_get_descent(hm)) : out[1];
-  out[5] = 0;  // lines as asked, not on whole pixels
-  if (hm) pango_font_metrics_unref(hm);
+  PangoFont *han = font_drawing(0x56FD, pango_language_from_string("zh-cn"), 1, size, weight, style);
+  if (!font_line(han, out + 3)) {
+    out[3] = out[0];
+    out[4] = out[1];
+  }
   if (han) g_object_unref(han);
-  if (fs) g_object_unref(fs);
-  pango_font_description_free(d);
 }
 
-// mb_host_font_metrics without the face Han falls back to (no zh-cn fontset loaded): its ascent and descent -1, asked
-// of mb_host_font_metrics once Han is measured.
-void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
-  init();
-  PangoFontDescription *d = desc_for(size, weight, style);
-  own_metrics(d, size, out);
-  out[3] = -1.0;
-  out[4] = -1.0;
-  out[5] = 0;  // lines as asked, not on whole pixels
-  pango_font_description_free(d);
-}
-
-// The font's cap height (how far over the baseline its capitals' flat tops stand), in points at this size: an H's ink
-// top over its baseline, as Pango lays it out (a Pango font's metrics carry no cap height). -1 where it draws no H.
-// Asked once a font by ui (text.pion's all_metrics keeps it).
+// The font's cap height (how far over the baseline its capitals' flat tops stand), in points at this size: the top of
+// the H, as it is drawn, of the font the style's letters are in (a Pango font's metrics carry no cap height). -1 where
+// none has one. Asked once a font by ui (text.pion's all_metrics keeps it).
 double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   init();
-  PangoLayout *l = make_layout("H", 1, size, weight, style);
-  PangoRectangle ink;
-  pango_layout_get_extents(l, &ink, NULL);
-  double cap = metric(pango_layout_get_baseline(l) - ink.y);
-  g_object_unref(l);
-  return ink.height > 0 && cap > 0 ? cap : -1.0;
+  PangoFont *f = font_drawing('H', letters_language(), 0, size, weight, style);
+  hb_codepoint_t h;
+  PangoRectangle ink = {0, 0, 0, 0};
+  if (f && hb_font_get_nominal_glyph(pango_font_get_hb_font(f), 'H', &h))
+    pango_font_get_glyph_extents(f, h, &ink, NULL);
+  if (f) g_object_unref(f);
+  return ink.y < 0 ? metric(-ink.y) : -1.0;
 }
 
 // ---- the clusters' keys ----
