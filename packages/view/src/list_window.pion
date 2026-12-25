@@ -1655,7 +1655,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             gone_quiet.set(k, false)
           }
         } else {
-          fading.v = Some((k, self.tree.cause_now()))
+          fading.v = Some((k, self.tree.change_now()))
           signals::after_flush(fn() { (fade_go.v)(k) })
         }
       }
@@ -2721,7 +2721,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         curtain_for_key.clear()
       }
       if curtain_ok && vh_now > 0.0 && ((came_curtain is Some(entries) && !entries.is_empty()) || gone_curtain is Some(_)) {
-        let now = self.tree.cause_now()
+        let now = self.tree.change_now()
         // Prune finished curtain runs and expired offscreen tail spans.
         let mut expired : Option[Array[String]] = Option::None
         if !active_curtains.is_empty() {
@@ -3060,7 +3060,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match came_at_foot {
         Some((c, e, j, false)) => {
           // (the keys come after L, in their order, and those that stay under them)
-          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_1 = ks; collections::array_slice_clamp(src_1, e, src_1.length()) }), self.tree.cause_now()))
+          one_move_key.v = Some((was[j], collections::array_slice_clamp(ks, c, e), ({ let src_1 = ks; collections::array_slice_clamp(src_1, e, src_1.length()) }), self.tree.change_now()))
           one_move_builds.v = self.tree.old_builds_begun
           one_move_free.v = false
           one_move_e0.v = Option::None
@@ -4148,7 +4148,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   section_pin_active.v = false
                   pin_x.v = x_then
                   pin_ends.v = false
-                  let cause = self.tree.cause_now()
+                  let cause = self.tree.change_now()
                   let my_gen = pin_gen.v
                   signals::after_flush(fn() {
                     signals::after_flush(fn() {
@@ -4255,7 +4255,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // group turned back too), said once the change is told whole and its column's group with it, a wait inside a
       // wait as the ways' own; where none declares one, as long as a Move takes at most)
       pin_ends.v = false
-      let cause = self.tree.cause_now()
+      let cause = self.tree.change_now()
       let my_gen = pin_gen.v
       signals::after_flush(fn() {
         signals::after_flush(fn() {
@@ -4282,7 +4282,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     floor.v = Some((k, stretch))
     floor_n.v = floor_n.v + 1
     let mine = floor_n.v
-    let cause = self.tree.cause_now()
+    let cause = self.tree.change_now()
     signals::after_flush(fn() {
       signals::after_flush(fn() {
         guard floor_n.v == mine && floor.v is Some(_) else { return }
