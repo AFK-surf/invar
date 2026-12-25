@@ -1426,11 +1426,34 @@ fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
       (disarm.v)()
       disarm.v = fn() { () }
       sig.set(Option::None)
-      self.besides_dir_moved()
-      self.dir_moved(at, gen)
+      self.context_moved(at, gen)
     }
     Some(_) => self.drop_context_origin_at(at)
     Option::None => ()
+  }
+}
+
+/// What node `at` (generation `gen`) takes its context from may be another than it was: held elsewhere (View::take_in),
+/// linked elsewhere, or linked no more (View::inherit_context_from): what goes beside another placed again, its
+/// direction and what it holds made to follow one, the face of its words told.
+fn Tree::context_moved(self : Tree, at : Int, gen : Int) -> Unit {
+  self.besides_dir_moved()
+  self.dir_moved(at, gen)
+  if self.live_node_at(at, gen) is Some(_) {
+    self.words_face_told(at)
+  }
+}
+
+/// The node `at` is linked to as where its context comes from now (View::inherit_context_from), not followed: -1 none.
+fn Tree::context_linked_to(self : Tree, at : Int) -> Int {
+  guard self.says_itself(at, says_origin) else { return -1 }
+  match self.context_origins.get(at) {
+    Some((gen, sig, _)) if gen == self.nodes[at].gen() =>
+    match sig.untracked() {
+      Some(id) if self.alive_id(id) => id.at
+      _ => -1
+    }
+    _ => -1
   }
 }
 
@@ -1439,9 +1462,7 @@ fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
 fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
   let has_rev = !self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_)
   if broken.is_empty() && !has_rev {
-    // (taken in elsewhere: what goes beside another placed again, its direction may be another's now)
-    self.besides_dir_moved()
-    self.dir_moved(v_at, v_gen)
+    self.context_moved(v_at, v_gen)
     return
   }
   signals::batch(fn() {
@@ -1452,8 +1473,7 @@ fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at :
       self.bump_parent_rev(v_at, v_gen)
     }
   })
-  self.besides_dir_moved()
-  self.dir_moved(v_at, v_gen)
+  self.context_moved(v_at, v_gen)
 }
 
 fn View::prepare_context_origin(self : View) -> Unit {
@@ -1523,20 +1543,18 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].is_live() && tree.nodes[self_at].gen() == self_gen {
       if sig.untracked() == Some(target_id) {
         sig.set(Option::None)
-        tree.besides_dir_moved()
-        tree.dir_moved(self_at, self_gen)
+        tree.context_moved(self_at, self_gen)
         if !tree.thumbs.is_empty() { tree.bar_corners_due = true }
       }
     }
   })
+  // (asked as the face of the words of what `anchor` holds is told: Tree::words_face_put)
+  self.tree.nodes[anchor.at].life_extra_mut().context_taken = true
   sig.set(target)
-  // (what goes beside another placed again: its direction may come from elsewhere now, Tree::beside_rtl; its own worked
-  // out again, and what it holds made to follow one: Tree::dir_moved)
-  self.tree.besides_dir_moved()
-  if fresh && (self.tree.dirs_touched || !self.tree.words_faces.is_empty()) {
+  if fresh && self.tree.dirs_touched {
     self.tree.bump_parent_rev(self.at, self.gen)
   }
-  self.tree.dir_moved(self.at, self.gen)
+  self.tree.context_moved(self.at, self.gen)
   // (how its corners are drawn taken from where its context now comes from, as it is linked, unless it said so itself:
   // View::circular_corners; nothing it holds already taken again)
   match self.live() {
@@ -1560,8 +1578,7 @@ pub fn View::clear_context_origin(self : View) -> Unit {
       (disarm_ref.v)()
       disarm_ref.v = fn() { () }
       sig.set(Option::None)
-      self.tree.besides_dir_moved()
-      self.tree.dir_moved(self.at, self.gen)
+      self.tree.context_moved(self.at, self.gen)
     }
     Some(_) => self.tree.drop_context_origin_at(self.at)
     Option::None => ()

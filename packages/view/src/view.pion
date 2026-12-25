@@ -762,10 +762,10 @@ pub struct Tree {
   priv mut holders_said : Int
   priv parked_slots : collections::OrderedMap[Int, Int]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
-  // (the faces its nodes said for the words of what they hold, by node: View::words_face; empty, none looked for)
-  priv words_faces : collections::OrderedMap[Int, (Int, WordsFaceSlot)]
-  priv words_face_memos : collections::OrderedMap[Int, (Int, signals::Computed[Option[Int]])]
-  priv mut root_words_face_rev : Option[signals::Signal[Int]]
+  // (how many of its nodes say a face for the words of what they hold, View::words_face: none, none looked for; and the
+  // face as it is at each node asked for it, View::words_face_now, by node)
+  priv mut faces_said : Int
+  priv words_face_reads : collections::OrderedMap[Int, signals::Signal[Int]]
   // (the lines placed ahead of time its nodes show, by node: View::words_placed; and how many, a tree with none asking
   // nothing more of it, a word read)
   priv placed_words : collections::OrderedMap[Int, PlacedSlot]
@@ -1549,9 +1549,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     holders_said: 0,
     parked_slots: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
-    words_faces: collections::ordered_map_new(),
-    words_face_memos: collections::ordered_map_new(),
-    root_words_face_rev: Option::None,
+    faces_said: 0,
+    words_face_reads: collections::ordered_map_new(),
     placed_words: collections::ordered_map_new(),
     placed_words_n: 0,
     takes_unsaid_ver: Option::None,
@@ -3132,15 +3131,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.parked_slots.clear()
   self.context_origins.clear()
   self.ways_placed.clear()
-  for i in 0..<self.words_faces.slot_len() {
-    if self.words_faces.slot_live(i) { self.words_faces.slot_val(i).1.memo.dispose() }
-  }
-  self.words_faces.clear()
-  for i in 0..<self.words_face_memos.slot_len() {
-    if self.words_face_memos.slot_live(i) { self.words_face_memos.slot_val(i).1.dispose() }
-  }
-  self.words_face_memos.clear()
-  self.root_words_face_rev = Option::None
+  self.words_face_reads.clear()
   self.placed_words.clear()
   self.placed_words_n = 0
   self.takes_unsaid_ver = Option::None
@@ -5287,6 +5278,17 @@ fn Prop::may_draw(self : Prop) -> Bool {
 }
 
 ///|
+/// Whether it is no box's own. A direction and a face for words are said of what a node holds, as a context is: a node
+/// of no box takes them, and they make no box its own. Nor does the box following the direction it reads in, which
+/// nobody said of it: a structure's bare box stays bare.
+fn Prop::of_no_box(self : Prop) -> Bool {
+  match self {
+    .Dir | .BoxDir | .WordsFace => true
+    _ => false
+  }
+}
+
+///|
 /// Whether changing this property can alter `tree_sels()` text, runs, visibility clipping, or modal layering
 /// without necessarily bumping `places_rev` or `laids`.
 fn Prop::affects_sel(self : Prop) -> Bool {
@@ -5453,7 +5455,7 @@ fn Prop::ord(self : Prop) -> Int {
     .Dir => 129 // View::dir
     .WordsDir => 130 // its words' direction (View::dir)
     .BoxDir => 131 // its box's direction (View::dir)
-    .WordsFace => 132 // View::words_face's, on what has words (past the masks too)
+    .WordsFace => 132 // View::words_face's (past the masks too)
     .WordsTrim => 133 // View::words_trim
     .WordsOpticalInk => 134 // View::words_optical_ink
     .Saturation => 135 // View::saturation
@@ -5640,9 +5642,7 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
   if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
     return 0
   }
-  // (a direction is said of what it holds, as a context is: a node of no box takes it, and it makes no box its own.
-  // Nor does the box following the direction it reads in, which nobody said of it: a structure's bare box stays bare)
-  if !(prop is Prop::Dir) && !(prop is Prop::BoxDir) && !self.mark_structure_own() {
+  if !prop.of_no_box() && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
     return 0
   }
@@ -5910,7 +5910,7 @@ fn View::bind_by_enter(self : View, n : Node, prop : Prop, loc : String) -> Bool
   if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
     return false
   }
-  if !(prop is Prop::Dir) && !(prop is Prop::BoxDir) && !self.mark_structure_own() {
+  if !prop.of_no_box() && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
     return false
   }
@@ -11052,22 +11052,23 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
     Live::By(_) =>
     self.bind(loc=loc, .Words, words, .Both, apply_words)
   }
-  // (in the face for words the nearest of what holds it says, where one does: View::words_face; nothing called where
-  // nothing in its tree says one)
-  if !self.tree.words_faces.is_empty() {
-    self.words_face_followed(loc)
-  }
   self
 }
 
 ///|
-/// What View::words and View::words_runs both say of a node before its words: its ink, how its words look, its
+/// What View::words and View::words_runs both say of a node before its words: its ink, how its words look and in which
+/// face (the one in force there, followed from now on, where a node of its tree says one: View::words_face), its
 /// direction, optical centring and trim, what of them is cut short, how it is measured, and that its flow changed.
 fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optical : Bool, trim : Bool, optical_ink : Bool) -> Unit {
   let l = n.look
+  let faced = self.tree.faces_said > 0
+  let face = if faced { self.tree.words_face_at(self.at) } else { 0 }
   if l.owned() {
     n.set_look_ink(self.tree, self.at, ink)
     n.set_look_words_look(self.tree, self.at, look)
+    if faced {
+      l.bits = look_bits_faced(l.bits, face)
+    }
     if optical {
       n.set_look_words_optical(self.tree, self.at, true)
     }
@@ -11077,7 +11078,7 @@ fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optic
     if optical_ink {
       n.set_look_words_optical_ink(self.tree, self.at, true)
     }
-  } else if physical_equal(l, default_look) && physical_equal(look, words_plain) && !optical && !trim && !optical_ink {
+  } else if physical_equal(l, default_look) && physical_equal(look, words_plain) && !optical && !trim && !optical_ink && !faced {
     // (words at their defaults on a node that says nothing else of how it looks: the theme's ink one of the two shared
     // looks, as most words are, read with nothing hashed)
     if ink == ink_theme {
@@ -11088,7 +11089,7 @@ fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optic
     }
   } else {
     // (a shared look: its ink, words' look and marks taken as one, one look_intern for all of them)
-    let mut bits = l.bits
+    let mut bits = if faced { look_bits_faced(l.bits, face) } else { l.bits }
     if optical {
       bits = bits | look_words_optical
     }
@@ -11273,10 +11274,6 @@ pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : 
 
   guard self.live() is Some(n) else { return self }
   self.words_setup(n, ink, look, false, false, false)
-  // (in the face for words the nearest of what holds it says, where one does: View::words_face)
-  if !self.tree.words_faces.is_empty() {
-    self.words_face_followed(loc)
-  }
   match runs {
     // (pieces that never change: set once, nothing bound, nothing followed)
     Live::Is(rs) => {
@@ -14498,7 +14495,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if !self.parked_slots.is_empty() { self.parked_slots.remove(at) }
   self.drop_context_origin_at(at)
   if !self.parent_revs.is_empty() { self.parent_revs.remove(at) }
-  self.drop_words_face_at(at)
+  if !self.words_face_reads.is_empty() { self.words_face_reads.remove(at) }
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
@@ -14694,7 +14691,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
-  self.drop_words_face_at(at)
+  self.words_face_reads.remove(at)
   if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
@@ -28890,6 +28887,8 @@ let look_words_rtl : Int64 = 128L
 // (Look::words_trim and Look::words_optical_ink: bits 10 and 11, over words_tabular's 8..9, under words_face's 32..63)
 let look_words_trim : Int64 = 1024L
 let look_words_optical_ink : Int64 = 2048L
+// (its words follow the face in force for them, Tree::words_face_put: set in one that says one as they were made)
+let look_words_faced : Int64 = 4096L
 
 // (Look::words_tabular, in bits 8..9 of its `bits`: 0 none, 1 Some(false), 2 Some(true))
 let look_tabular_shift : Int = 8
@@ -28915,6 +28914,12 @@ fn look_bits_with(bits : Int64, b : Int64, value : Bool) -> Int64 {
   } else {
     bits & b.lnot()
   }
+}
+
+///|
+/// A look's `bits` with its words in `face` (0 none), and in what is said there after it (look_words_faced).
+fn look_bits_faced(bits : Int64, face : Int) -> Int64 {
+  pack_set_hi(bits | look_words_faced, face)
 }
 
 ///|

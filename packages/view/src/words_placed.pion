@@ -49,10 +49,6 @@ pub fn View::words_placed(self : View, into spans : Live[Array[text::PlacedSpan]
   guard self.live() is Some(n) else { return self }
   // (on one line whatever it says: a line placed ahead of time wraps nowhere)
   self.words_setup(n, ink, look.one_line(), false, false, false)
-  // (in the face for words the nearest of what holds it says, where one does: View::words_face)
-  if !self.tree.words_faces.is_empty() {
-    self.words_face_followed(loc)
-  }
   match spans {
     Live::Is(ss) => {
       let mode = self.bind_is_begin(.Words, loc)

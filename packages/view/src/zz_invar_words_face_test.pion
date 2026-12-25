@@ -1,5 +1,6 @@
-// The face a subtree's words are set in (View::words_face): followed by its words nodes made after, nearest first,
-// across what holds it with no box of its own and what is shown in another's place; a tree saying none binds nothing.
+// The face a subtree's words are set in (View::words_face): taken by its words nodes made after, nearest first, across
+// what holds it with no box of its own and what is shown in another's place, and told them again as any of that changes;
+// they bind nothing for it.
 
 import "signals"
 
@@ -166,7 +167,7 @@ test "words_face: across a node of no box and what is shown in another's place" 
   t.dispose()
 }
 
-test "words_face: a tree saying none binds nothing for its words; one saying one, one binding each" {
+test "words_face: words bind nothing for the face they are in, however deep what says it is over them" {
   let build = fn(said : Bool) {
     Tree::new(fn(root : View) {
       if said {
@@ -182,10 +183,147 @@ test "words_face: a tree saying none binds nothing for its words; one saying one
   plain.frame(300.0, 400.0, now=10.0)
   faced.frame(300.0, 400.0, now=10.0)
   wf_check(plain.words_faces_said() == 0 && faced.words_faces_said() == 1, "slots")
-  wf_check(faced.bindings_held() - plain.bindings_held() == 20, "one binding a words node: \{faced.bindings_held() - plain.bindings_held()}")
+  wf_check(faced.bindings_held() == plain.bindings_held(), "\{faced.bindings_held() - plain.bindings_held()} more bindings")
   plain.dispose()
   faced.dispose()
   wf_check(faced.words_faces_said() == 0, "let go with its tree")
+  // (the graph's nodes and links twenty words take under `deep` boxes, in a face and in none)
+  let took = fn(deep : Int, said : Bool) -> (Int, Int) {
+    let nodes = signals::live_node_count()
+    let links = signals::live_link_count()
+    let t = Tree::new(fn(root : View) {
+      if said {
+        root.words_face(Is(Some(4))) |> ignore
+      }
+      let mut v = root
+      for _ in 0..<deep {
+        v = v.box(fn(_) { () })
+      }
+      for i in 0..<20 {
+        v.words_in_box(i)
+      }
+    })
+    let r = (signals::live_node_count() - nodes, signals::live_link_count() - links)
+    t.dispose()
+    r
+  }
+  for deep in [1, 200] {
+    wf_check(took(deep, true) == took(deep, false), "\{deep} deep: \{took(deep, true).0} nodes in a face, \{took(deep, false).0} in none")
+  }
+}
+
+fn View::words_in_box(self : View, i : Int) -> Unit {
+  self.box(fn(b : View) { b.words(Is("words \{i}")) |> ignore }) |> ignore
+}
+
+/// The face in force at `v` by the walk itself: the nearest that says one now, a link taken before what holds it.
+fn wf_walked(v : View, said : Array[(View, signals::Signal[Option[Int]])]) -> Int {
+  let mut cur : Option[View] = Some(v)
+  while cur is Some(n) {
+    for s in said {
+      if s.0 == n && words_face_valid(s.1.untracked()) is Some(face) {
+        return face
+      }
+    }
+    cur = signals::untracked(fn() { n.context_parent() })
+  }
+  0
+}
+
+test "words_face: what words are in, and what reads it is told, is what the walk up finds, whatever is made, said, moved, linked and let go" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let nodes : Array[View] = [t.root()]
+  // (words made before anything said a face follow none)
+  let early = t.root().box(fn(b : View) { b.words(Is("early")) |> ignore })
+  let words : Array[View] = []
+  let readers : Array[(View, signals::Ref[Int])] = []
+  let said : Array[(View, signals::Signal[Option[Int]])] = []
+  let mut seed = 4242
+  let mut moved = 0
+  let mut linked = 0
+  let mut gone = 0
+  let mut over = 0
+  let mut faced = 0
+  let mut now = 0.0
+  for step in 0..<900 {
+    seed = (seed * 1103 + 12289) % 1000003
+    let v = nodes[(seed / 7) % nodes.length()]
+    let w = nodes[(seed / 611) % nodes.length()]
+    if v.alive() && w.alive() {
+      match seed % 9 {
+        0 | 1 => nodes.push(v.box(fn(_) { () }))
+        2 if t.words_faces_said() > 0 => {
+          let b = v.box(fn(b : View) { b.words(Is("words")) |> ignore })
+          words.push(b)
+          nodes.push(b)
+        }
+        3 if t.words_faces_said() > 0 => {
+          let seen = signals::ref_new(-1)
+          let b = v.box(fn(b : View) {
+            b.reacts(fn() { b.words_face_now().unwrap_or(0) }, fn(f) { seen.v = f }) |> ignore
+          })
+          readers.push((b, seen))
+        }
+        4 if step % 3 == 0 && !t.says_itself(v.at, says_face) => {
+          // (some say one with nodes in them already)
+          if t.kid_count(v.at) > 0 {
+            over = over + 1
+          }
+          let face = signals::signal(if seed % 5 == 0 { Option::None } else { Some(3 + seed % 28) })
+          v.words_face(By(fn() { face.get() })) |> ignore
+          said.push((v, face))
+        }
+        5 if !said.is_empty() => {
+          let face = said[seed % said.length()].1
+          face.set(match seed % 4 { 0 => Option::None, 1 => Some(31), _ => Some(3 + (seed / 5) % 28) })
+        }
+        6 =>
+        match v.parent() {
+          Some(p) if !t.in_physical_subtree(w.at, v.at) => {
+            p.park(v)()
+            w.take_in(v)
+            moved = moved + 1
+          }
+          _ => ()
+        }
+        7 => {
+          v.inherit_context_from(w) |> ignore
+          if t.context_linked_to(v.at) == w.at {
+            linked = linked + 1
+          }
+        }
+        8 if step % 4 == 0 => v.clear_context_origin()
+        8 if step % 23 == 0 =>
+        match v.parent() {
+          Some(p) => {
+            p.drop(v)
+            gone = gone + 1
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    now = now + 16.0
+    t.frame(300.0, 200.0, now~)
+    for b in words {
+      if b.alive() {
+        let face = wf_walked(b, said)
+        wf_check(b.words_face_said() == face, "step \{step}, node \{b.at}: in \{b.words_face_said()}, walked \{face}")
+        if face != 0 {
+          faced = faced + 1
+        }
+      }
+    }
+    for r in readers {
+      if r.0.alive() {
+        wf_check(r.1.v == wf_walked(r.0, said), "step \{step}, node \{r.0.at}: told \{r.1.v}, walked \{wf_walked(r.0, said)}")
+      }
+    }
+    wf_check(early.words_face_said() == 0, "made before one was said")
+  }
+  wf_check(moved > 40 && linked > 40 && gone > 1 && over > 5 && faced > 1000, "\{moved} \{linked} \{gone} \{over} \{faced}")
+  t.dispose()
 }
 
 test "words_face: 160 words switched together trip no fan-out, a sibling's mount wakes none of them" {
@@ -313,7 +451,7 @@ test "words_face: park+take_in of 80-word box and portal inherit_context_from sw
   t.dispose()
 }
 
-test "words_face: parked subtree with words_face and memos leaks zero signals on Tree::dispose" {
+test "words_face: a subtree put by with a face said and read in it leaves nothing in the graph" {
   let face = signals::signal(Some(4))
   let sub_face = signals::signal(Some(5))
   let base_nodes = signals::live_node_count()
@@ -328,6 +466,8 @@ test "words_face: parked subtree with words_face and memos leaks zero signals on
   t.frame(300.0, 200.0, now=10.0)
   let _wake = root.park(sub)
   t.frame(300.0, 200.0, now=26.0)
+  // (let go of by what put it by, as its bindings are)
+  sub.retire_parked()
   t.dispose()
   wf_check(
     signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
@@ -351,7 +491,7 @@ test "words_face: delayed inherit_context_from refreshes words_face in a tree wi
   t.dispose()
 }
 
-test "words_face: root words_face added after words_face_memo already traversed root updates descendants" {
+test "words_face: a face said on the root after words were made under it is theirs" {
   let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
   let root = t.root()
   root.box(fn(a : View) { a.words_face(Is(Some(4))) |> ignore }) |> ignore

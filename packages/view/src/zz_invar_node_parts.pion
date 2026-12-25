@@ -2582,6 +2582,8 @@ struct NodeLifeExtra {
   mut before_let_go : Option[() -> Unit]
   mut source : Option[Source]
   mut kids_removing : Option[KidsRemoval]
+  // whether something is, or was, linked to it as where its context comes from (View::inherit_context_from)
+  mut context_taken : Bool
 }
 
 let no_life_bounds : Array[(Int, Bound)] = []
@@ -2604,6 +2606,7 @@ fn NodeLifeExtra::new() -> NodeLifeExtra {
     before_let_go: Option::None,
     source: Option::None,
     kids_removing: Option::None,
+    context_taken: false,
   }
 }
 
@@ -3225,7 +3228,8 @@ fn NodeLifeExtra::holds_defaults(self : NodeLifeExtra) -> Bool {
   self.near_rest == 0.0 &&
   self.before_let_go is Option::None &&
   self.source is Option::None &&
-  self.kids_removing is Option::None
+  self.kids_removing is Option::None &&
+  !self.context_taken
 }
 
 ///|
@@ -5217,6 +5221,7 @@ fn NodeLifeExtra::mend_from(self : NodeLifeExtra, d : NodeLifeExtra) -> Unit {
   self.before_let_go = d.before_let_go
   self.source = d.source
   self.kids_removing = d.kids_removing
+  self.context_taken = d.context_taken
 }
 
 ///|

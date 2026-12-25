@@ -1,7 +1,8 @@
 import "signals"
 
 // What a node says to all it holds, however deep: a value it lends (View::lends, ui's Context), where what is shown in
-// it takes its context from (View::inherit_context_from), that it moves only for a cause (View::transitions_only).
+// it takes its context from (View::inherit_context_from), that it moves only for a cause (View::transitions_only), the
+// face of its words (View::words_face).
 // Each node keeps the nearest that says something, itself first (Tree::nearest): its holder's as it is made, put right
 // under what is held elsewhere (View::park, View::take_in) and under what holds some as it says its first thing. A
 // reading goes from one that says something to the next above it, so it costs as many steps as there are of those,
@@ -14,6 +15,15 @@ let says_origin : Int64 = 1L
 ///|
 /// It and what it holds move only for a cause (View::transitions_only).
 let says_only_moves : Int64 = 2L
+
+///|
+/// It says a face for the words of what it holds (View::words_face), and which it says now: in the five bits over that
+/// (says_face_which), 0 none.
+let says_face : Int64 = 4L
+
+let says_face_which : Int64 = 0xF8L
+
+let says_face_shift : Int = 3
 
 // (the bits over these: a kind of value lent each, in turn, Lent::new)
 let says_lent_from : Int = 8
@@ -40,12 +50,12 @@ fn says_lent_next() -> Int64 {
 }
 
 ///|
-/// Node `at` says `kind` to all it holds, till it is let go.
-fn Tree::says(self : Tree, at : Int, kind : Int64) -> Unit {
+/// Node `at` says `kind` to all it holds, till it is let go; instead of what it said of `instead`.
+fn Tree::says(self : Tree, at : Int, kind : Int64, instead~ : Int64 = 0L) -> Unit {
   let near = self.nearest[at]
   if near >= 0 && self.sayers[near].at == at {
     let s = self.sayers[near]
-    self.sayers[near] = Sayer::{ at: at, outer: s.outer, says: s.says | kind }
+    self.sayers[near] = Sayer::{ at: at, outer: s.outer, says: (s.says & instead.lnot()) | kind }
     return
   }
   let own = Sayer::{ at: at, outer: near, says: kind }
@@ -125,6 +135,9 @@ fn Tree::nearest_put_kid(self : Tree, at : Int, was : Int, to : Int) -> Unit {
 fn Tree::says_no_more(self : Tree, at : Int) -> Unit {
   let near = self.nearest[at]
   if near >= 0 && self.sayers[near].at == at {
+    if (self.sayers[near].says & says_face) != 0L {
+      self.faces_said = self.faces_said - 1
+    }
     self.sayers[near] = Sayer::{ at: -1, outer: self.sayers_free, says: 0L }
     self.sayers_free = near
   }

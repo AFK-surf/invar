@@ -208,6 +208,10 @@ test "lent: a kind that shares its bit with another is told from it by who lends
   for _ in 0..<57 {
     kinds.push(Lent::new())
   }
+  // (none those of what is no value lent, the first made too, as the package begins)
+  for k in [container_corner_lent.kind, list_item_lent.kind, reused_kind_lent.kind] {
+    debug_assert((k & (says_origin | says_only_moves | says_face | says_face_which)) == 0L && k != 0L, "a bit of its own: \{k}")
+  }
   let one = kinds[0]
   let same_bit = kinds[56]
   debug_assert(one.kind == same_bit.kind && one.kind != kinds[1].kind, "bits")
