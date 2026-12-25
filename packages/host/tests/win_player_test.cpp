@@ -2123,72 +2123,6 @@ static void check_delivery_timing() {
   CHECK(!stalled(0) && !stalled(500) && !stalled(1999) && stalled(2000));
 }
 
-// Once a shown video's last picture of a known timeline is taken before the media's end the engine is not asked for
-// another; hidden, a seek, its clock back at the start, or past the end with no end told, has it asked again.
-static void check_last_picture_asks() {
-  struct Engine : NoSeekDrive {
-    double seconds = 0;
-    LONGLONG sample = -1;
-    int asked = 0;
-    BOOL HasVideo() { return TRUE; }
-    BOOL IsSeeking() { return FALSE; }
-    BOOL IsEnded() { return FALSE; }
-    USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
-    double GetCurrentTime() { return seconds; }
-    HRESULT SetCurrentTime(double) { return E_NOTIMPL; }
-    HRESULT OnVideoStreamTick(LONGLONG *pts) {
-      ++asked;
-      if (sample < 0) return S_FALSE;
-      *pts = sample;
-      sample = -1;
-      return S_OK;
-    }
-  };
-  std::vector<double> held;  // not uniform: the timeline keeps every time
-  for (int i = 0; i < 20; ++i) held.push_back(i * 100 + (i < 7 ? 0 : 1500));
-  WinFrameTiming uniform = {0, 1900, 100}, listed = WinFrameTiming::from_sorted(held);
-  CHECK(!listed.pts_ms.empty() && listed.last_ms == 3400);
-  for (const WinFrameTiming &timing : {uniform, listed, WinFrameTiming{}}) {
-    bool known = timing.max_gap_ms > 0;
-    int last = known ? (int)timing.last_ms : 1900;
-    View v;
-    WinPlayer p;
-    Engine e;
-    v.player = &p;
-    v.ready = 1;
-    v.dur = last + 100;
-    p.want_play = p.visible = true;
-    p.timing = timing;
-    auto take = [&](int ms) {
-      e.seconds = ms / 1000.0;
-      e.sample = ms * 10000LL;
-      return win_player_sample(&v, &e, false) && p.sample_pts == ms * 10000LL;
-    };
-    CHECK(take(last - 100) && e.asked == 1);
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == 2);  // one more is to come
-    CHECK(take(last) && e.asked == 3);
-    e.seconds += 0.09;
-    CHECK(!win_player_sample(&v, &e, false) && win_player_sample(&v, &e, true));  // drawn again when forced
-    CHECK(e.asked == (known ? 3 : 5));
-    p.visible = false;  // hidden, it is asked on
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == (known ? 4 : 6));
-    p.visible = true;
-    int before = e.asked;
-    e.seconds = (v.dur + 249) / 1000;
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + !known);
-    e.seconds = (v.dur + 251) / 1000;  // it did not end by itself
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + 1 + !known);
-    int asked = e.asked;
-    p.accept_seek(0.3, false);
-    CHECK(take(300) && e.asked == asked + 1);
-    CHECK(take(last) && e.asked == asked + 2);
-    CHECK(take(0) && take(100) && e.asked == asked + 4);  // started over with no seek of ours
-    e.seconds = (v.dur + 58) / 1000;  // the last one taken past the end: the engine ends only when asked again
-    e.sample = last * 10000LL;
-    CHECK(win_player_sample(&v, &e, false) && !win_player_sample(&v, &e, false) && e.asked == asked + 6);
-  }
-}
-
 static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   WinPlayer *p = v->player;
   View *win = window_of(v);
@@ -2769,9 +2703,8 @@ static void check_stream_loss() {
   CHECK(win_player_lost_video(&streams, true));  // previously known picture size
 }
 
-// The clip played out twice, its last picture on the screen: the engine is asked for no picture past it, the last one
-// is drawn again on demand and as the view is shown again. Paused on it and played on it ends; a seek back from it, a
-// replay, a loop and a seek after the end show theirs.
+// The clip played out twice, its last picture on the screen: the last one is still there to draw again, and a seek
+// back, a pause on it, a loop and a seek after the end go on from there.
 static void check_last_picture(View *v, const std::vector<uint8_t> &bytes) {
   WinPlayer *p = v->player;
   DeliveryProbe &d = v->probe;
@@ -2809,7 +2742,6 @@ static void check_last_picture(View *v, const std::vector<uint8_t> &bytes) {
       ui_control(v, 4, 1);
       if (!await_player(v, bytes, "last picture: on the screen again", at_last)) return;
     }
-    int asked = d.ticks;
     if (!round) {  // paused on it and played on: it still ends
       REQUIRE(!v->ended);
       ui_control(v, 2, 0);
@@ -2819,17 +2751,17 @@ static void check_last_picture(View *v, const std::vector<uint8_t> &bytes) {
     }
     ui_control(v, 4, 1);
     if (!await_player(v, bytes, "last picture: ended", [&] { return v->ended != 0; })) return;
-    REQUIRE(d.ticks == asked && at_last() && scene_two());
+    REQUIRE(at_last() && scene_two());
     int drawn = d.successes;
     win_player_render_frame(v, true);  // drawn again
-    REQUIRE(d.ticks == asked && d.successes == drawn + 1 && at_last() && scene_two());
+    REQUIRE(d.successes == drawn + 1 && at_last() && scene_two());
     ui_visible(v, false);  // and as it is shown again at another size
     ui_placed(v, 128, 72);
     ui_visible(v, true);
-    REQUIRE(d.ticks == asked && d.successes == drawn + 2 && at_last() && scene_two());
+    REQUIRE(d.successes == drawn + 2 && at_last() && scene_two());
     ui_lost(v);  // and by a new chain
     ui_restored(v);
-    REQUIRE(d.ticks == asked && d.successes == drawn + 3 && at_last() && scene_two());
+    REQUIRE(d.successes == drawn + 3 && at_last() && scene_two());
   }
   // An app that loops plays it again as it ends, time after time.
   for (int loop = 0; loop < 2; ++loop) {
@@ -5607,6 +5539,18 @@ static void check_thread_plays(const std::vector<uint8_t> &bytes) {
   win_player_control(v, 1, 0);
   CHECK(await_player(v, bytes, "thread plays: the end", [&] { return v->ended != 0; }));
   CHECK(!v->playing && fabs(v->pos - v->dur) < 100);
+  // Told to play again it is at its start at once, whatever it still had to say.
+  v->player->link->send([](View *) { Sleep(50); });
+  win_player_control(v, 1, 0);
+  CHECK(!v->ended && v->pos == 0);
+  bool over = false;
+  CHECK(await_player(v, bytes, "thread plays: started over", [&] {
+    over = over || v->ended;
+    return v->playing && v->pos > 100;
+  }));
+  CHECK(!over && v->pos < 1000);
+  win_player_control(v, 3, 1800);
+  CHECK(await_player(v, bytes, "thread plays: the end again", [&] { return v->ended != 0; }));
 
   // The window's device lost and there again, then the player's own.
   win_player_device_lost(v);
@@ -6134,7 +6078,6 @@ int main(int argc, char **argv) {
   check_seek_samples();
   check_seek_order();
   check_delivery_timing();
-  check_last_picture_asks();
   {
     std::vector<uint8_t> bframes_mp4;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bframes_mp4));

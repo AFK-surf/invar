@@ -540,6 +540,10 @@ static void win_player_ask(View *v, int op, double value) {
   WinPlayer *p = v->player;
   bool sets = op == 1 || op == 2 || op == 3 || op == 4 || op == 9 || op == 11;
   switch (op) {
+    case 1:
+      if (v->ended) v->pos = 0;  // it starts over
+      v->ended = 0;
+      break;
     case 2:
       v->playing = v->buffering = 0;
       v->buf_since = 0;
