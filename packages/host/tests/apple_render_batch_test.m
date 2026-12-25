@@ -6157,6 +6157,13 @@ static void lost_wait(void) {
   usleep(20000);
 }
 
+// Every pass so far over, a loss of one told: the main thread runs till then, however long a busy machine takes.
+static void lost_told(void) {
+  for (double end = CACurrentMediaTime() + 10; atomic_load(&mb_test_gpu3d_on_way) > 0 && CACurrentMediaTime() < end;)
+    rec_pump(0.005);
+  CHECK(atomic_load(&mb_test_gpu3d_on_way) == 0);
+}
+
 // A pass the GPU fails after it was taken: its layer told as lost, once, on the main thread. Not for a pass that worked,
 // nor where the layer was destroyed since, everything 3D reset, everything in the layer replaced, whatever wrote it, or
 // the app is quitting; but where something was drawn over what the pass left.
@@ -6183,7 +6190,7 @@ static void test_gpu3d_pass_lost(void) {
   CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
   for (int k = 0; k < CASES; k++) {
     CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
-    rec_pump(0.05);
+    lost_told();
     mb_test_outside_n = 0;
     atomic_store(&mb_test_gpu3d_fail, k != WORKS);
     CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
@@ -6209,7 +6216,7 @@ static void test_gpu3d_pass_lost(void) {
       g3d_c_over = 0;
     }
     mb_test_quitting = k == QUITTING;
-    rec_pump(0.1);
+    lost_told();
     mb_test_quitting = 0;
     if (mb_test_outside_n != cases[k].told) {
       fprintf(stderr, "gpu3d_pass_lost: %s: told %d times, not %d\n", cases[k].name, mb_test_outside_n, cases[k].told);
@@ -6225,14 +6232,14 @@ static void test_gpu3d_pass_lost(void) {
   // Three on the way as the first fails, each drawn over the one before, all of them failed: one loss, told once. What the
   // app draws after it was told, failing too, is another.
   CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
-  rec_pump(0.05);
+  lost_told();
   g3d_c_over = 1;
   for (int round = 0; round < 2; round++) {
     mb_test_outside_n = 0;
     atomic_store(&mb_test_gpu3d_fail, 3);
     for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
     lost_wait();
-    rec_pump(0.1);
+    lost_told();
     if (mb_test_outside_n != 1) {
       fprintf(stderr, "gpu3d_pass_lost: three at once, round %d: told %d times, not 1\n", round, mb_test_outside_n);
       failed++;
@@ -6256,7 +6263,7 @@ static void test_gpu3d_background(void) {
   static uint8_t px[N * N * 4];
   CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
   for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID + i, N, N, 0, 1, 0, 0) == 1);
-  rec_pump(0.05);
+  lost_told();
   mb_test_outside_n = 0;
   atomic_store(&mb_test_gpu3d_fail, 4);
   g3d_c_over = 1;
@@ -6264,7 +6271,7 @@ static void test_gpu3d_background(void) {
   g3d_c_over = 0;
   mb_render_background();
   lost_wait();
-  rec_pump(0.1);
+  lost_told();
   int away = mb_test_outside_n;
   id<MTLTexture> had = layer_tex_of(LID);
   uint64_t rev = live_rev(MB_LAYER_TEX + LID);
