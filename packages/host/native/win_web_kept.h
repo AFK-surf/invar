@@ -519,6 +519,7 @@ static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid) {
 }
 
 static void win_cookie_wake(const std::string &hex);
+static void win_kept_anchor_close(const std::string &hex, const std::string &next);
 
 static void kept_delete_hex(const std::string &hex);
 
@@ -680,6 +681,7 @@ static void kept_drop(const std::string &partition) {
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
   else vlog("views: a browser partition's tombstone not written: its deletion kept for this run alone");
   win_cookie_wake(hex);
+  win_kept_anchor_close(hex, "");
   if (!kept_open_hex(hex)) kept_delete_hex(hex);
 }
 
