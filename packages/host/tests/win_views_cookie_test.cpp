@@ -966,6 +966,16 @@ static void test_live_downloads(View *v) {
   if (dir.empty()) return;
   v->opts.download_ask = 1;
   configure_webview_core(v);
+  {
+    ComPtr<ICoreWebView2Settings> set;
+    ComPtr<ICoreWebView2Settings8> set8;
+    BOOL was = FALSE;
+    HRESULT got = v->web->get_Settings(&set);
+    HRESULT as8 = SUCCEEDED(got) ? set.As(&set8) : got;
+    if (SUCCEEDED(as8)) set8->get_IsReputationCheckingRequired(&was);
+    HRESULT put = SUCCEEDED(as8) ? set8->put_IsReputationCheckingRequired(FALSE) : as8;
+    printf("  diag reputation checking was %d, off: 0x%08lx\n", (int)was, (unsigned long)put);
+  }
   CHECK(watch_downloads(v));
   EventRegistrationToken request = {}, nav = {};
   CHECK(SUCCEEDED(v->web->add_NavigationStarting(
