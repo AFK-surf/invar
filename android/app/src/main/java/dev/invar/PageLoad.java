@@ -21,15 +21,38 @@ final class PageLoad {
     private String begun = "", begunWas = "";
     private PageError errorWas = PageError.NONE;
     private boolean errorPageWas;
+    /** The address whose load failed with nothing of it on screen, till what the WebView shows for it commits ("" none). */
+    private String lost = "";
+    /** That one's own first part is what comes, or is on screen: its failure is told, and no end of it will be. */
+    private boolean late;
+    /** Both before the start told last, as {@code begunWas}. */
+    private String lostWas = "";
+    private boolean lateWas;
 
-    /** onPageStarted. */
-    void started(String u) {
+    /**
+     * onPageStarted: whether a load begins. A page its server cuts off at once is told as failed and finished first, and
+     * then what came of it as started and committed, with no finish: no load begins then, and its failure stands. (The
+     * app's own next load lets go of the failure first.)
+     */
+    boolean started(String u) {
+        if (!lost.isEmpty() && lost.equals(u) && lost.equals(error.url)) {
+            late = true;
+            lost = "";
+            begun = u;
+            errorPage = false;
+            return false;
+        }
+        lostWas = lost;
+        lateWas = late;
+        lost = "";
+        late = false;
         begunWas = begun;
         errorWas = error;
         errorPageWas = errorPage;
         begun = u == null ? "" : u;
         error = PageError.NONE;
         errorPage = false;
+        return true;
     }
 
     /** doUpdateVisitedHistory: a document committed, or the one there gave itself this address. */
@@ -38,15 +61,18 @@ final class PageLoad {
         if (u == null || u.isEmpty() || (url.isEmpty() && "about:blank".equals(u))) return;
         boolean loaded = !begun.isEmpty();
         begun = "";
+        lost = "";
         // (a refused certificate's page has its failure told, and may have no onReceivedError)
-        if (errorPage || (loaded && u.equals(error.url))) return;
+        if (errorPage || (loaded && !late && u.equals(error.url))) return;
         url = u;
-        if (loaded) half = u;
+        if (loaded && !late) half = u;
     }
 
     /** onPageFinished. */
     void finished(String u) {
         if (half.equals(u)) half = "";
+        // (it has an end after all: the same address loaded again, by the page before it, and all there)
+        if (late && url.equals(u) && u.equals(error.url)) error = PageError.NONE;
     }
 
     /**
@@ -62,10 +88,13 @@ final class PageLoad {
                 begun = begunWas;
                 error = errorWas;
                 errorPage = errorPageWas;
+                lost = lostWas;
+                late = lateWas;
             }
             return null;
         }
         errorPage = !its;
+        lost = its || u == null ? "" : u;
         error = PageError.loadFailed(why, u);
         return error;
     }
