@@ -170,6 +170,19 @@ struct WinReadOp : IUnknown {
 
 class WinByteStream;
 
+struct DiagTime {
+  const char *name;
+  ULONGLONG n;
+  LARGE_INTEGER t0;
+  DiagTime(const char *what, ULONGLONG bytes = 0) : name(what), n(bytes) { QueryPerformanceCounter(&t0); }
+  ~DiagTime() {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    double ms = (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+    if (ms >= 20) vlog("diag %s took %.0f ms (%llu bytes, ui %d)", name, ms, n, (int)(GetCurrentThreadId() == win_player_ui_tid));
+  }
+};
 struct WinMediaCache {
   static const uint64_t kChunk = 256 * 1024;
   // Playback streams pull large contiguous pieces, like the Apple hosts: a miss asks for kStreamChunk at once and
@@ -228,6 +241,7 @@ struct WinMediaCache {
     InitializeCriticalSection(&mu);
     InitializeConditionVariable(&cv);
     wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
+    DiagTime diag("make file");
     if (GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"mbv", 0, path)) {
       file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                          CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
@@ -236,6 +250,7 @@ struct WinMediaCache {
 
   ~WinMediaCache() {
     if (file != INVALID_HANDLE_VALUE) {
+      DiagTime diag("close file");
       CloseHandle(file);
       file = INVALID_HANDLE_VALUE;
     }
@@ -297,6 +312,7 @@ struct WinMediaCache {
   // (under mu) write bytes at `off`
   bool write_store_locked(uint64_t off, const uint8_t *data, size_t n) {
     if (n == 0) return true;
+    DiagTime diag("write file", n);
     if (file != INVALID_HANDLE_VALUE) {
       LARGE_INTEGER pos;
       pos.QuadPart = (LONGLONG)off;
@@ -318,6 +334,7 @@ struct WinMediaCache {
   // (under mu) read bytes at `off` (caller verified [off, off+n) is cached)
   size_t read_store_locked(uint64_t off, uint8_t *dst, size_t n) const {
     if (n == 0) return 0;
+    DiagTime diag("read file", n);
     if (file != INVALID_HANDLE_VALUE) {
       LARGE_INTEGER pos;
       pos.QuadPart = (LONGLONG)off;
@@ -3404,6 +3421,7 @@ struct WinPlayerAway {
 static void win_player_away(std::function<void()> work) {
   WinPlayerAway *away = new WinPlayerAway{std::move(work)};
   HANDLE thread = NULL;
+  DiagTime diag("make thread");
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&WinPlayerAway::run, &away->module)) {
     HMODULE module = away->module;
     thread = CreateThread(NULL, 0, WinPlayerAway::run, away, 0, NULL);
@@ -3563,7 +3581,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
   p->notify.Attach(new WinEngineNotify(v->vid, p->gen));
   std::wstring url = win_player_url_for_mime(v->mime);
   p->stream.Attach(new WinByteStream(p->cache, v->mime, url));
-  p->stream->take_probe();
+  { DiagTime diag("take probe"); p->stream->take_probe(); }
   p->use_dxgi = false;
   p->muted_headless = force_muted;
   p->t_engine = p->t_audio = p->t_source = 0;
@@ -3573,7 +3591,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
   o->url = url;
   o->stream = p->stream;
   o->notify = p->notify;
-  if (!p->software_only) o->mgr = win_player_get_dxgi_manager();
+  { DiagTime diag("get manager"); if (!p->software_only) o->mgr = win_player_get_dxgi_manager(); }
   o->volume = p->volume;
   o->rate = p->rate;
   o->scrubbing = p->scrubbing;
@@ -4400,7 +4418,11 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
   bool need_notify = false;
   bool had_all = p->all_bytes;
 
-  EnterCriticalSection(&c->mu);
+  DiagTime diag("read answer", (ULONGLONG)n);
+  {
+    DiagTime diag2("wait for the cache lock");
+    EnterCriticalSection(&c->mu);
+  }
   auto it = c->active_reads.find(req);
   if (it != c->active_reads.end()) {
     if (total_arg == -2.0) {
@@ -4458,7 +4480,10 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
   WakeAllConditionVariable(&c->cv);
   if (need_notify) c->schedule_notify();
   bool woke = !to_invoke.empty();
-  c->invoke_ready(to_invoke);
+  {
+    DiagTime diag2("invoke ready");
+    c->invoke_ready(to_invoke);
+  }
   // The app hands bytes over in small pieces (4 KB) many times a frame. Tell the view, and look at buffering, when
   // something changed (an end, a failure, the engine to start, a read it waited for, the last byte), otherwise at most
   // every 100 ms (50 ms for buffering while stopped for bytes).
@@ -4475,6 +4500,7 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
     v->player_failure = -4;
     win_player_fail(v, "empty media", E_FAIL);
   } else if (start_now) {
+    DiagTime diag2("start engine");
     win_player_start_engine(v);
   } else if (v->ready && !v->failed && !p->recovering &&
              (changed || now - p->last_io_check_ms >= (p->io_paused ? 50u : 100u))) {
