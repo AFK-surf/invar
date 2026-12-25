@@ -3256,6 +3256,121 @@ static void run_browser_fullscreen_windows(void) {
   mb_views_use(0);
 }
 
+// What the system says of request `id` under `kind`, waited for.
+static NSDictionary *system_said(NSString *kind, int32_t id) {
+  for (int i = 0; i < 400; i++) {
+    for (NSDictionary *ev in posted_system_events) {
+      if ([ev[kind][@"id"] intValue] == id) return ev[kind];
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  return nil;
+}
+
+// Cookies deleted by name, domain, path and partition key, and no other: read back, each as it became.
+static void run_browser_delete_cookies(void) {
+  NSString *part = @"cookie-del", *site = @"https://shop.invalid", *other = @"https://news.invalid";
+  NSArray *(^one)(NSString *, NSString *, NSString *) = ^(NSString *domain, NSString *path, NSString *key) {
+    NSMutableDictionary *d = [@{@"name" : @"sid", @"domain" : domain, @"path" : path} mutableCopy];
+    if (key) d[@"partitionKey"] = @{@"site" : key, @"cross" : @NO};
+    return @[ d ];
+  };
+  NSString *(^json)(NSArray *) = ^(NSArray *a) {
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:a options:0 error:nil]
+                                 encoding:NSUTF8StringEncoding];
+  };
+  NSArray *all = @[
+    one(@"example.invalid", @"/", nil)[0], one(@".example.invalid", @"/", nil)[0],
+    one(@"example.invalid", @"/app", nil)[0], one(@"example.invalid", @"/", site)[0],
+    one(@"example.invalid", @"/", other)[0]
+  ];
+  NSMutableArray *seed = [NSMutableArray array];
+  for (NSDictionary *d in all) {
+    NSMutableDictionary *m = [d mutableCopy];
+    [m addEntriesFromDictionary:@{@"value" : @"v", @"secure" : @YES, @"httpOnly" : @YES, @"expires" : @1900000000,
+                                  @"sameSite" : @"none"}];
+    // (whether a page of another site was between: taken, and not told again)
+    if ([d[@"partitionKey"][@"site"] isEqual:other]) m[@"partitionKey"] = @{@"site" : other, @"cross" : @YES};
+    [seed addObject:m];
+  }
+  [posted_system_events removeAllObjects];
+  // (a partition never opened: none there)
+  NSDictionary *none = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(all))));
+  CHECK([none[@"ok"] boolValue] && [none[@"items"] count] == 5);
+  for (NSDictionary *it in none[@"items"]) CHECK([it[@"status"] isEqual:@"not_found"]);
+  int32_t b = mb_host_view_open(5, u16([NSString stringWithFormat:@"https://example.invalid/\n{\"partition\":\"%@\"}", part]));
+  NSDictionary *set = system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(seed))));
+  int written = [set[@"written"] intValue];
+  // (a system whose WebKit has no partitioned cookies says so of the two, and writes them as nothing else)
+  fprintf(stderr, "apple_views_test: %d cookies of 5 written, two of them partitioned\n", written);
+  CHECK([set[@"ok"] boolValue] && (written == 5 || (written == 3 && [set[@"failed"] intValue] == 2)));
+  if (@available(macOS 27.0, *)) CHECK(written == 5);
+  NSArray *(^left)(void) = ^NSArray * {
+    return system_said(@"browser_cookies_get", mb_host_browser_get_cookies(u16(part), 0))[@"cookies"];
+  };
+  CHECK((int)left().count == written);
+  // What names one is told alike by both queries.
+  NSSet *(^ids)(NSArray *) = ^NSSet *(NSArray *cookies) {
+    NSMutableSet *out = [NSMutableSet set];
+    for (NSDictionary *c in cookies) [out addObject:[c dictionaryWithValuesForKeys:@[ @"name", @"domain", @"path", @"hostOnly", @"partitionKey" ]]];
+    return out;
+  };
+  NSArray *at = system_said(@"browser_cookies_for_url", mb_host_browser_get_cookies_for_url(
+                                                            u16(part), 0, u16(@"https://example.invalid/app")))[@"cookies"];
+  CHECK((int)at.count == written && [ids(at) isEqual:ids(left())]);
+  // Each in turn, handed back as it is read: it alone gone.
+  for (int n = written; n > 0; n--) {
+    NSArray *now = left();
+    if ((int)now.count != n) {
+      CHECK((int)now.count == n);
+      break;
+    }
+    NSDictionary *c = now[0];
+    NSMutableDictionary *named = [c mutableCopy];
+    if ([c[@"partitionKey"][@"site"] isEqual:site]) named[@"partitionKey"] = @{@"site" : site, @"cross" : @YES};
+    NSArray *ask = @[ named, one(@"example.invalid", @"/none", nil)[0] ];
+    NSArray *items =
+        system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(ask))))[@"items"];
+    CHECK(items.count == 2 && [items[0][@"status"] isEqual:@"deleted"] && [items[1][@"status"] isEqual:@"not_found"]);
+    CHECK(c[@"partitionKey"] == nil || [items[0][@"partitionKey"] isEqual:named[@"partitionKey"]]);
+    NSArray *then = left();
+    NSMutableArray *want = [now mutableCopy];
+    [want removeObjectAtIndex:0];
+    CHECK([[NSSet setWithArray:then] isEqual:[NSSet setWithArray:want]]);
+  }
+  // A write is told as the store became too: WebKit calls back alike for one it refused.
+  NSDictionary *(^write)(NSString *, BOOL, int) = ^(NSString *value, BOOL http_only, int expires) {
+    NSArray *w = @[ @{@"name" : @"sid", @"domain" : @"example.invalid", @"path" : @"/", @"value" : value, @"secure" : @YES,
+                      @"httpOnly" : @(http_only), @"expires" : @(expires), @"sameSite" : @"lax"} ];
+    return system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(w))));
+  };
+  CHECK([write(@"kept", YES, 1900000000)[@"written"] intValue] == 1 && left().count == 1);
+  for (int expires = 1; expires < 1900000001; expires += 1900000000 - 1) {
+    NSDictionary *r = write(@"other", NO, expires);
+    CHECK([r[@"ok"] boolValue] && [r[@"written"] intValue] == 0 && [r[@"failed"] intValue] == 1);
+    CHECK([r[@"items"][0][@"status"] isEqual:@"failed"] && [r[@"items"][0][@"error"] length] > 0 && left().count == 1);
+  }
+  // One the store keeps though asked to delete it: told as there still, beside one that never was.
+  Method del = class_getInstanceMethod(WKHTTPCookieStore.class, @selector(deleteCookie:completionHandler:));
+  IMP was = method_setImplementation(del, imp_implementationWithBlock(^(id store, NSHTTPCookie *c, void (^done)(void)) {
+    if (done) dispatch_async(dispatch_get_main_queue(), done);
+  }));
+  NSArray *kept = @[ one(@"example.invalid", @"/", nil)[0], one(@"example.invalid", @"/none", nil)[0] ];
+  NSDictionary *said = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(kept))));
+  imp_removeBlock(method_setImplementation(del, was));
+  CHECK([said[@"ok"] boolValue] && [said[@"items"] count] == 2 && [said[@"items"][0][@"status"] isEqual:@"still_there"] &&
+        [said[@"items"][1][@"status"] isEqual:@"not_found"] && left().count == 1);
+  CHECK([write(@"", YES, 1)[@"written"] intValue] == 1 && left().count == 0);
+  // All of them in one call.
+  set = system_said(@"browser_cookies_set", mb_host_browser_set_cookies_async(u16(part), 0, 0, u16(json(seed))));
+  CHECK([set[@"written"] intValue] == written);
+  said = system_said(@"browser_cookies_delete", mb_host_browser_delete_cookies(u16(part), 0, u16(json(left()))));
+  CHECK((int)[said[@"items"] count] == written && left().count == 0);
+  for (NSDictionary *it in said[@"items"]) CHECK([it[@"status"] isEqual:@"deleted"]);
+  mb_host_view_close(b);
+  mb_host_browser_drop_partition(u16(part));
+}
+
 static void run_browser_focus_fullscreen_error(void) {
   mb_views_forget(8);
   CHECK((mb_host_browser_caps() & 1) != 0);
@@ -3619,6 +3734,7 @@ int main(void) {
     run_browser_downloads();
     run_browser_bridge();
     run_browser_set_cookies();
+    run_browser_delete_cookies();
     run_browser_focus_fullscreen_error();
     run_browser_address(NO);
     run_browser_address(YES);

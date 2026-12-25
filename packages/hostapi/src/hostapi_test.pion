@@ -1771,6 +1771,53 @@ test "display capture hook: guards, system_display_capture parser, and save/rest
   set_host_ext(prev)
 }
 
+test "browser_delete_cookies & partition keys: as read, handed back, and told" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  let id = BrowserCookieId::new("sid", ".Example.com", path="/a b")
+  debug_assert(browser_delete_cookies("acct", true, [id]) == 0, "a host with no store returns 0")
+  debug_assert(BrowserCookieId::new("sid", "x.test", path="") == BrowserCookieId::new("sid", "x.test"), "no path is /")
+  let calls : Array[(String, Bool, String)] = []
+  set_browser_cookie_delete_hook(fn(part : String, pers : Bool, json : String) -> Int {
+    calls.push((part, pers, json))
+    calls.length()
+  })
+  let got = system_browser_cookies_get("{\"browser_cookies_get\":{\"id\":3,\"ok\":true,\"error\":\"\",\"cookies\":[{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":0,\"sameSite\":\"none\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true}},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\"}]}}")
+  let ids : Array[BrowserCookieId] = [id]
+  match got {
+    Some(r) => {
+      for c in r.cookies {
+        ids.push(c.id())
+      }
+    }
+    None => debug_assert(false, "parses the read")
+  }
+  debug_assert(ids.length() == 3 && ids[1] != ids[2], "one in a partition key is another cookie")
+  debug_assert(browser_delete_cookies("bad\npart", true, ids) == 0 && calls.length() == 0, "ctl partition rejected")
+  debug_assert(browser_delete_cookies("", true, ids) == 1 && !calls[0].1, "empty partition normalizes persistent=false")
+  debug_assert(calls[0].2 == "[{\"name\":\"sid\",\"domain\":\".Example.com\",\"path\":\"/a b\"},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true}},{\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\"}]", "as read, unchanged")
+  match system_browser_cookies_delete("{\"browser_cookies_delete\":{\"id\":4,\"ok\":true,\"error\":\"\",\"items\":[{\"i\":0,\"name\":\"sid\",\"domain\":\".Example.com\",\"path\":\"/a b\",\"status\":\"deleted\",\"error\":\"\"},{\"i\":1,\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"partitionKey\":{\"site\":\"https://top.test\",\"cross\":true},\"status\":\"still_there\",\"error\":\"why\"},{\"i\":2,\"name\":\"p\",\"domain\":\"x.test\",\"path\":\"/\",\"status\":\"not_found\",\"error\":\"\"}]}}") {
+    Some(r) => {
+      debug_assert(r.id == 4 && r.ok && r.items.length() == 3, "parses the end of a deletion")
+      debug_assert(r.items[0].status == Deleted && r.items[1].status == StillThere && r.items[2].status == NotFound, "each status")
+      debug_assert(r.items[0].id == ids[0] && r.items[1].id == ids[1] && r.items[2].id == ids[2] && r.items[1].error == "why", "each by what it was asked by")
+    }
+    None => debug_assert(false, "parses the end of a deletion")
+  }
+  debug_assert(system_browser_cookies_delete("{\"browser_cookies_get\":{\"id\":4}}") is None, "another event is none of its")
+  let by_domain = BrowserCookie::new("k", "v", "x.test", host_only=false)
+  debug_assert(by_domain.id() == BrowserCookieId::new("k", ".x.test"), "one of a domain is named with its dot")
+  debug_assert(BrowserCookie::new("k", "v", "x.test").id() == BrowserCookieId::new("k", "x.test"), "a host's own without")
+  let with_key = BrowserCookie::new("k", "v", "x.test", secure=true, same_site="none", partition_key=BrowserCookiePartitionKey::{ top_level_site: "https://top.test", cross_site_ancestor: true })
+  debug_assert(!browser_set_cookies("acct", true, [with_key]), "the synchronous write takes no partition key")
+  save_browser_cookie_hooks()
+  set_host_ext(HostExt::noop())
+  debug_assert(browser_delete_cookies("acct", true, ids) == 0, "set_host_ext resets the delete hook")
+  restore_browser_cookie_hooks()
+  debug_assert(browser_delete_cookies("acct", true, ids) == 2, "restore restores the delete hook")
+  set_host_ext(prev)
+}
+
 test "browser_get_cookies & browser_set_cookies_async: per-item validation, parsers, and save/restore" {
   let prev = host_ext()
   set_host_ext(HostExt::noop())
@@ -1801,11 +1848,13 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   // `"unspecified"` SameSite cookie still serialize cleanly.
   let bad = BrowserCookie::new("bad", "secret_must_not_leak", "example.com", secure=false, same_site="none")
   let unset = BrowserCookie::new("u", "uval", "example.com", same_site="Unspecified")
-  let req = browser_set_cookies_async("acct-1", true, true, [c0, bad, unset])
+  let open_part = BrowserCookie::new("op", "secret_must_not_leak", "example.com", secure=false, partition_key=BrowserCookiePartitionKey::{ top_level_site: "https://top.test", cross_site_ancestor: false })
+  let req = browser_set_cookies_async("acct-1", true, true, [c0, bad, unset, open_part])
   debug_assert(req == 101, "mixed batch dispatches")
   debug_assert(set_calls[0].0 == "acct-1" && set_calls[0].1 && set_calls[0].2, "set_async args forwarded")
   debug_assert(set_calls[0].3.contains("\"name\":\"sid\"") && set_calls[0].3.contains("\"value\":\"tok123\""), "valid item serialized")
   debug_assert(set_calls[0].3.contains("\"err\":\"SameSite=None requires Secure\""), "invalid item carries err")
+  debug_assert(set_calls[0].3.contains("\"err\":\"a partitioned cookie requires Secure\""), "one partitioned is Secure")
   debug_assert(!set_calls[0].3.contains("secret_must_not_leak"), "invalid item omits value")
   debug_assert(set_calls[0].3.contains("\"name\":\"u\"") && set_calls[0].3.contains("\"sameSite\":\"unspecified\""), "unspecified sameSite preserved for async write")
 
