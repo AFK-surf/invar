@@ -46,6 +46,19 @@ static DWORD WINAPI win_hold_dir_thread(LPVOID p) {
   return 0;
 }
 
+// One file written by several threads at once: how many of the writes failed.
+typedef struct {
+  const char *path;
+  volatile LONG failed;
+} WinWritesArg;
+
+static DWORD WINAPI win_writes_thread(LPVOID p) {
+  WinWritesArg *a = (WinWritesArg *)p;
+  for (int i = 0; i < 25; i++)
+    if (up_write_file_atomic(a->path, "same", 4, 10000) != 0) InterlockedIncrement(&a->failed);
+  return 0;
+}
+
 static int64_t win_try_lock_elsewhere(const char *lock_path, const char *mutex_prefix) {
   WinTryLockArg a = { lock_path, mutex_prefix, -1 };
   HANDLE th = CreateThread(NULL, 0, win_try_lock_thread, &a, 0, NULL);
@@ -355,6 +368,30 @@ int main(int argc, char **argv) {
     CloseHandle(th);
     CloseHandle(ha.ready);
     check(!up_exists(lock_src) && up_is_dir(lock_dst), "lock_dir_b exists after retry rename");
+
+    // up_write_file_atomic over a file another has open and shares for deleting, as the app reads the journal: replaced
+    // at the first try, the reader going on with the old one
+    char journal[650], was[8] = "";
+    snprintf(journal, sizeof journal, "%s\\journal.json", root);
+    check(up_write_file_atomic(journal, "old", 3, 0) == 0, "write journal.json");
+    HANDLE reader = CreateFileA(journal, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+    check(reader != INVALID_HANDLE_VALUE, "journal.json opened by a reader");
+    check(up_write_file_atomic(journal, "newer", 5, 0) == 0, "a file being read is replaced at the first try");
+    DWORD was_n = 0;
+    check(ReadFile(reader, was, 7, &was_n, NULL) && was_n == 3 && memcmp(was, "old", 3) == 0, "its reader reads the old one");
+    CloseHandle(reader);
+    char *jread = up_read_file(journal, &rlen);
+    check(jread != NULL && rlen == 5 && memcmp(jread, "newer", 5) == 0, "journal.json has the new contents");
+    up_free(jread);
+
+    // One file written by four threads at once: each write has a file of its own to begin with
+    WinWritesArg wa = {journal, 0};
+    HANDLE wth[4];
+    for (int i = 0; i < 4; i++) wth[i] = CreateThread(NULL, 0, win_writes_thread, &wa, 0, NULL);
+    check(WaitForMultipleObjects(4, wth, TRUE, 60000) == WAIT_OBJECT_0, "the four writers end");
+    for (int i = 0; i < 4; i++) CloseHandle(wth[i]);
+    check(wa.failed == 0, "no write fails beside another of the same file");
 
     // up_write_file_atomic over a file held open for 1 s: fails at once by default, waits it out with retry_ms
     char held[650];

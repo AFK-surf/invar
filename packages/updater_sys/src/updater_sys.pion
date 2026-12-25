@@ -398,15 +398,16 @@ pub fn read_file_text(path : String) -> Option[String] {
   }
 }
 
-/// `retry_ms`: how long Windows retries the rename while another process holds `path` open (0: tried once).
-pub fn write_file_atomic(path : String, data : Bytes, retry_ms : Int64 = 0L) -> Bool {
+/// `retry_ms`: how long Windows retries the rename while another process holds `path` open and does not share it for
+/// deleting (0: tried once). A scanner or a script that reads a file for a moment is no reason for a write to fail.
+pub fn write_file_atomic(path : String, data : Bytes, retry_ms : Int64 = 5000L) -> Bool {
   let r = unsafe { up_write_file_atomic(path.as_cstr(), bytes_data_ptr(data), data.length().to_int64(), retry_ms) }
   let _ = path.length()
   let _ = data.length()
   r == 0
 }
 
-pub fn write_text_atomic(path : String, text : String, retry_ms : Int64 = 0L) -> Bool {
+pub fn write_text_atomic(path : String, text : String, retry_ms : Int64 = 5000L) -> Bool {
   write_file_atomic(path, text.to_bytes(), retry_ms=retry_ms)
 }
 
