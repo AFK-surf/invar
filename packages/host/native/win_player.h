@@ -1828,6 +1828,8 @@ struct WinPlayer {
   bool video = false;
   bool frame_ready = false;  // first decode on this engine, even offscreen
   bool frame_current = false;  // reusable since the last accepted seek
+  bool last_in_time = false;   // sample_pts is the timeline's last picture, taken before the media's end
+  static constexpr double kEndAskMs = 250;
   bool presented = false;  // the current sample reached Present, so grab may copy it
   LONGLONG presented_pts = INT64_MIN;  // last successful delivery since opening or seeking
   LONGLONG sample_pts = INT64_MIN, seek_from_pts = INT64_MIN;
@@ -2177,6 +2179,21 @@ static bool win_player_layer_ok(View *v) {
   return false;
 }
 
+static double win_player_next_frame_ms(const WinFrameTiming &timing, double shown_ms);
+
+// A shown video's last picture was taken with some of the media still to play: the engine ends by itself, and there is no
+// other picture to ask for until a seek (which drops frame_current). Asking as it is about to end has kept the UI thread
+// 812 and 969 ms in OnVideoStreamTick. It is asked again once its clock is back well before that picture (an ended
+// engine told to play starts over) or kEndAskMs past the media's end with no end told. A hidden video, its pictures
+// asked for rarely, one taken past the end, or with no known timeline or duration, can end only when asked: it always is.
+template <class Engine>
+static bool win_player_ends_unasked(View *v, Engine *engine) {
+  WinPlayer *p = v->player;
+  if (!p->visible || !p->frame_current || !p->last_in_time || v->dur <= 0.0) return false;
+  double ms = engine->GetCurrentTime() * 1000.0;
+  return ms >= p->sample_pts / 20000.0 && ms < v->dur + WinPlayer::kEndAskMs;
+}
+
 // MF may need the old frame drained to finish seeking. Classify it before
 // ticking: consuming that frame can itself clear IsSeeking.
 template <class Engine>
@@ -2185,6 +2202,7 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   bool landed = p->picture == WinPlayer::Picture::Landed;
   bool drain = discard || (!v->ready && p->has_pending_seek) ||
                (p->seeking && !landed && engine->IsSeeking());
+  if (!drain && !p->seeking && win_player_ends_unasked(v, engine)) return force;  // drawn again only when asked
   LONGLONG pts = 0;
   HRESULT tick = WIN_PLAYER_CALL(v, "OnVideoStreamTick", engine->OnVideoStreamTick(&pts));
   if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
@@ -2214,6 +2232,9 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
       }
     }
     p->sample_pts = pts;
+    p->last_in_time = (!p->timing.pts_ms.empty() || p->timing.max_gap_ms > 0.0) && pts >= 0 &&
+                      win_player_next_frame_ms(p->timing, pts / 10000.0) < 0.0 &&
+                      engine->GetCurrentTime() * 1000.0 < v->dur;
   }
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_tick(v, tick, pts, force, drain);
