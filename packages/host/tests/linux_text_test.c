@@ -17,8 +17,8 @@
 // Files of two faces that call their families the same, or as a family installed here is called, are drawn each in its
 // own face (faces_of_one_name).
 //
-// What a face costs (faces_cost): a style's line and its capitals' height are what Pango says of the fonts, though no
-// words are laid out to measure them.
+// What a face costs (faces_cost): a style's line, its capitals' height and its words take one font set. The line and the
+// height are what Pango says of the fonts, though no words are laid out to measure them.
 //
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
@@ -571,13 +571,13 @@ static void faces_of_one_name(void) {
   g_free(one), g_free(two), g_free(like), g_free(dir);
 }
 
-// (the font sets looked up since last begun again at 0, other than those of a face of files)
-static int sets_other;
+// (the font sets looked up since last begun again at 0: those of a face of files, and any other)
+static int sets_face, sets_other;
 static void set_counted(FcPattern *p, gpointer data) {
   (void)data;
   FcChar8 *family = NULL;
-  if (FcPatternGetString(p, FC_FAMILY, 0, &family) != FcResultMatch || !g_str_has_prefix((char *)family, FACE_NAME))
-    sets_other++;
+  FcPatternGetString(p, FC_FAMILY, 0, &family);
+  *(family && g_str_has_prefix((char *)family, FACE_NAME) ? &sets_face : &sets_other) += 1;
 }
 
 // What Pango's own metrics say of the line of font `f`, its ascent and descent (`f` let go of).
@@ -603,9 +603,9 @@ static double pango_capital(double size, int weight, int style) {
 // 19, the digits of 18's file alone, as a cut for figures is, falling back to 17; 20, 17's file, which a rule of
 // fontconfig's has drawn a quarter taller.
 //
-// A style's line and its capitals' height lay nothing out. The line and Han's are to the bit what Pango's metrics say of
-// those fonts, the capitals as high as the ink of an H laid out: in a face that has none, the H of the face it falls
-// back to.
+// A style's line and its capitals' height take one font set, the one its words are laid out in, and lay nothing out.
+// The line and Han's are to the bit what Pango's metrics say of those fonts, the capitals as high as the ink of an H
+// laid out: in a face that has none, the H of the face it falls back to.
 static void faces_cost(void) {
   int before = failures;
   GPtrArray *files = letter_files();
@@ -634,6 +634,7 @@ static void faces_cost(void) {
     check(wide_as("0123", NULL, 19) == wide_as("0123", NULL, 18) && wide_as(words, NULL, 19) == wide_as(words, NULL, 17),
           "face 19 is not 18's in its digits and 17's in its letters");
 
+    double *out = test_alloc(4 * 64, sizeof(double));
     static const int styles[] = {17 << 8, 19 << 8, 20 << 8, 0, 2, 4};
     for (int i = 0; i < 8; i++) {
       int w = i & 2 ? 700 : 400;
@@ -641,11 +642,13 @@ static void faces_cost(void) {
       for (size_t k = 0; k < G_N_ELEMENTS(styles); k++) {
         int st = styles[k] | (i & 1), f = face_id(st);
         double m[6], want[2];
-        sets_other = 0;
+        sets_face = sets_other = 0;
         mb_host_font_metrics_base(size, w, st, m);
         double cap = mb_host_font_cap_height(size, w, st);
-        check(!f || !sets_other, "style %x, %g, %d: %d font sets not its face's for its line and capitals", st, size, w,
-              sets_other);
+        check(!f || (sets_face == 1 && !sets_other), "style %x, %g, %d: %d font sets of its face and %d others for its line "
+              "and capitals", st, size, w, sets_face, sets_other);
+        mb_host_shape(mstr("Rent"), size, w, st, out);
+        check(!f || sets_face == 1, "style %x, %g, %d: another font set of its face for its words", st, size, w);
 
         face_pick p;
         pick_face(st, &p);

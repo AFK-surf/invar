@@ -681,10 +681,12 @@ moonbit_string_t mb_host_local_font_info(void) {
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
 // whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
-// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
-// files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
-// among the like of them; `own_family` the same without the face fallen back to, what its lines are measured by
-// (font_drawing).
+// set in and its line measured by, one font set for both: the face's own, then the face it falls back to where one is
+// given (mb_host_face_set_fallback), then what its files call themselves: by that fontconfig knows a code's or a
+// serif's face, and looks for what they have none of among the like of them. (The first font of it is the face's own,
+// whatever that falls back to. Where the face has none that Pango takes, a .woff2, or is one of Pango's aliases,
+// Monospace, it is the one its words are drawn in.) `own_family` is the same without the face fallen back to: Han's
+// font is looked for in it, so a line with Han in it is as high as with no face to fall back to.
 typedef struct {
   char family[390];
   char own_family[260];
@@ -841,8 +843,9 @@ static PangoFont *font_drawing(gunichar c, PangoLanguage *lang, int own, double 
   return f;
 }
 
-// The language Pango looks for letters in, whatever the context's (compute_derived_language in its itemize.c): a font
-// set is one language's, so the capitals' height is asked in this one, of the set the words are laid out in.
+// The language Pango looks for letters in, whatever the context's (compute_derived_language in its itemize.c). A font
+// set is one language's, so a style's line and its capitals' height are asked in this one: the set its words are laid
+// out in.
 static PangoLanguage *letters_language(void) { return pango_script_get_sample_language(PANGO_SCRIPT_LATIN); }
 
 // The line of font `f`, its ascent and descent, in out[0..1]; 0 where there is none. Read off the font as Pango reads
@@ -866,7 +869,10 @@ static int font_line(PangoFont *f, double *out) {
 // mb_host_font_metrics once Han is measured.
 void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
   init();
-  PangoFont *f = font_drawing(0, pango_context_get_language(ctx), 1, size, weight, style);
+  // (the serif face is an alias, another font for each language: its line is measured in the context's, as Han's is)
+  int serif = (style & 6) == 4 && !face_id(style);
+  PangoLanguage *lang = serif ? pango_context_get_language(ctx) : letters_language();
+  PangoFont *f = font_drawing(0, lang, 0, size, weight, style);
   if (!font_line(f, out)) {
     out[0] = size * 0.93;
     out[1] = size * 0.24;
