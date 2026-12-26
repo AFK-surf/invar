@@ -56,6 +56,22 @@ pub fn web_non_mod_key_down_seq() -> Int {
   unsafe { mb_web_non_mod_key_down_seq() }
 }
 
+/// Bind a page-owned video by DOM id to a texture stream (open_external(),
+/// layer=false). Playback and tracks stay with the page. The host reports the first
+/// size and changes to it, then repaints the retained picture as frames arrive.
+pub fn stream_bind_video(id : Int, element_id : String) -> Bool {
+  id > 0 && element_id != "" && unsafe {
+    mb_web_st_bind_video(id, str_data_ptr(element_id), element_id.length().to_int64()) != 0
+  }
+}
+
+/// Detach the video, keeping the stream open for another binding. Closing it also detaches.
+pub fn stream_unbind_video(id : Int) -> Unit {
+  if id > 0 {
+    unsafe { mb_web_st_unbind_video(id) }
+  }
+}
+
 // ---- Exported Wasm callbacks invoked by `web/pion_host_bridge.mjs` ----
 
 extern "C" fn web_cb_frame(wid : Int, w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
@@ -574,6 +590,8 @@ extern "C" fn mb_web_view_luma(id : Int, out_dims : Ptr) -> Ptr = "mb_web_view_l
 
 // Streaming media (WebCodecs / MediaSource / WebAudio)
 extern "C" fn mb_web_st_open() -> Int = "mb_web_st_open"
+extern "C" fn mb_web_st_bind_video(id : Int, name : Ptr, len : Int64) -> Int = "mb_web_st_bind_video"
+extern "C" fn mb_web_st_unbind_video(id : Int) -> Unit = "mb_web_st_unbind_video"
 extern "C" fn mb_web_st_h264(id : Int, avcc : Ptr, avcc_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_h264"
 extern "C" fn mb_web_st_hevc(id : Int, hvcc : Ptr, hvcc_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_hevc"
 extern "C" fn mb_web_st_av1(id : Int, av1c : Ptr, av1c_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_av1"

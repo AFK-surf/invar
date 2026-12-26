@@ -2947,6 +2947,192 @@ function buildHarnessHtml() {
       }
     }
 
+    // A real capture track, sampled as a rounded kind-4 picture. The only
+    // explicit damage is far from it. Compare each update to a whole draw.
+    for (const [H, win, backend] of [[Hgpu, wGpu, 'webgpu'], [Hgl, wGl, 'webgl2']]) {
+      const source = win.document.createElement('canvas');
+      source.width = 64; source.height = 48;
+      const ctx = source.getContext('2d');
+      const media = source.captureStream(0), track = media.getVideoTracks()[0];
+      const player = win.document.createElement('video');
+      player.muted = player.playsInline = true;
+      player.srcObject = media;
+      const id = H.streamOpen(), image = makeLayerImg(32, 32, 64, 64, 0);
+      image[20] = 4194304 + id;
+      image[4] = image[36] = image[37] = image[38] = image[39] = 12;
+      let scene = pack(image);
+      const check = (ok, step) => { if (!ok) throw new Error(backend + ' external video: ' + step); };
+      const draw = async (partial) => {
+        H.renderDirty(0, 0, partial ? 4 : -1, partial ? 4 : -1);
+        const state = H.present(scene.buf, scene.n, 0, 0, 0);
+        check(state !== 'deferred' && H.backendKind() === backend, state);
+        return H.renderPixelsAsync();
+      };
+      const send = async (color) => {
+        const shown = new Promise(resolve => player.requestVideoFrameCallback(resolve));
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, source.width, source.height);
+        track.requestFrame();
+        await shown;
+      };
+      const verify = (step, expected, partial, full, clipped, notified = true) => {
+        const d = diffPixels(partial, full);
+        const pixels = partial || full;
+        const center = pxAt(pixels.px, pixels.w, 64 * SC, 64 * SC);
+        const corner = pxAt(pixels.px, pixels.w, 32 * SC, 32 * SC);
+        const pass = notified && d.diffPixels === 0 && nearRgba(center, expected, 8) &&
+          (!clipped || nearRgba(corner, [0, 0, 0, 255]));
+        report.hostE2E.push({ name: 'external_video_' + step, backend, pass, center, corner, ...d });
+        if (!pass) {
+          report.ok = false;
+          report.errors.push(backend + ' ' + step + ' ' + JSON.stringify({ center, corner, notified, d }));
+        }
+      };
+      const compare = async (step, expected, clipped = true) => {
+        verify(step, expected, await draw(true), await draw(false), clipped);
+      };
+      try {
+        check(H.streamBindVideo(id, player, 1), 'bind');
+        await draw(false);
+        check(!H.streamVideoStats(id).ready, 'not ready');
+        const playing = player.play();
+        await send('#ff0000');
+        await playing;
+        await compare('first', [255, 0, 0, 255]);
+        check(H.streamNext(id).endsWith(' 64 48'), 'initial size');
+        await send('#00ff00');
+        await compare('update', [0, 255, 0, 255]);
+        check(H.streamNext(id) === '', 'no UI event on update');
+        source.width = 96; source.height = 72;
+        await send('#0000ff');
+        await compare('resize', [0, 0, 255, 255]);
+        check(H.streamNext(id).endsWith(' 96 72'), 'new size');
+        H.streamUnbindVideo(id, 1);
+        await compare('unbind', [0, 0, 0, 255]);
+        check(!player.paused && player.srcObject === media, 'borrowed player');
+        await send('#ff00ff');
+        check(H.streamBindVideo(id, player, 2), 'rebind');
+        H.streamUnbindVideo(id, 1);
+        await compare('rebind', [255, 0, 255, 255]);
+        check(H.streamVideoStats(id).framesUploaded === 1, 'duplicate upload');
+
+        // The host owns only the muted player it creates for a raw capture track.
+        const create = win.document.createElement;
+        let owned;
+        try {
+          win.document.createElement = function(tag, ...args) {
+            const el = create.call(this, tag, ...args);
+            if (tag === 'video') owned = el;
+            return el;
+          };
+          check(H.streamBindVideo(id, media, 3), 'capture track');
+        } finally {
+          win.document.createElement = create;
+        }
+        check(owned.muted && owned.srcObject === media, 'muted player');
+        const shown = new Promise(resolve => owned.requestVideoFrameCallback(resolve));
+        await send('#00ffff');
+        await shown;
+        await compare('capture', [0, 255, 255, 255]);
+        H.streamUnbindVideo(id);
+        check(owned.paused && !owned.srcObject && track.readyState === 'live', 'release player');
+
+        // Hold a real player at HAVE_METADATA between notification and upload.
+        // Exercise both an early draw and the media event during the seek.
+        check(H.streamBindVideo(id, player), 'borrow again');
+        await draw(false);
+        H.streamNext(id);
+        await send('#ff0000');
+        Object.defineProperty(player, 'readyState', { configurable: true, value: 1 });
+        try {
+          await compare('seek_pending', [0, 255, 255, 255]);
+          player.dispatchEvent(new win.Event('seeked'));
+          await compare('seek_wait', [0, 255, 255, 255]);
+        } finally {
+          delete player.readyState;
+        }
+        player.dispatchEvent(new win.Event('seeked'));
+        await compare('seek_resume', [255, 0, 0, 255]);
+        if (H.streamNext(id) !== '') {
+          report.ok = false;
+          report.errors.push(backend + ' seek changed the reported size');
+        }
+
+        const push = makeInst(24, 24, 80, 80, 14), pop = makeInst(24, 24, 80, 80, 15);
+        push[7] = 5; pop[11] = 1;
+        const lens = makeInst(20, 20, 88, 88, 8);
+        lens[7] = 3; lens[11] = 1; lens[12] = 1; lens[14] = 8; lens[15] = 1;
+        for (const [name, capture, color, expected] of [
+          ['blur', pack(push, image, pop), '#00ff00', [0, 255, 0, 255]],
+          ['lens', pack(lens, image), '#0000ff', [0, 0, 255, 255]],
+        ]) {
+          scene = capture;
+          await presentGpu(H, scene.buf, scene.n, 0, 0, 0);
+          await draw(true); // establish the partial surface before changing pixels
+          await send(color);
+          await compare(name, expected, false);
+        }
+
+        // A retained offscreen layer is rebuilt by its owner only on a frame notice.
+        const layer = 391, contents = pack(image);
+        const rebuild = () => check(H.layerRender(layer, W * SC, Hh * SC, SC, contents.buf, contents.n), 'layer');
+        scene = pack(makeLayerImg(0, 0, W, Hh, layer));
+        try {
+          rebuild();
+          await draw(false);
+          check(H.streamNext(id) === '', 'no ordinary frame notice');
+          await send('#ff00ff');
+          const updateLayer = async (step, expected) => {
+            const notice = H.streamNext(id);
+            if (notice.startsWith('f ')) rebuild();
+            const partial = await draw(true);
+            rebuild();
+            verify(step, expected, partial, await draw(false), true, notice.startsWith('f '));
+          };
+          await updateLayer('layer_update', [255, 0, 255, 255]);
+          H.streamUnbindVideo(id);
+          await updateLayer('layer_clear', [0, 0, 0, 255]);
+          check(H.streamBindVideo(id, player), 'layer rebind');
+          H.streamUnbindVideo(id);
+          check(H.streamBindVideo(id, player), 'rebind before draining clear');
+          H.streamNext(id);
+        } finally {
+          H.layerDestroy(layer);
+        }
+        scene = contents;
+        await draw(false);
+        await send('#0000ff');
+        check(H.streamNext(id) === '', 'released layer');
+        await compare('layer_release', [0, 0, 255, 255]);
+
+        if (backend === 'webgl2') {
+          // Trigger actual glass eviction. In offscreen mode service the host's
+          // frame request explicitly, never present a new frame without a wake.
+          const glass = pack(image, makeLiquid(16, 16, 96, 96, 20, { blur: 6, tid: -1 }));
+          await presentGpu(H, glass.buf, glass.n, 0, 0, 0);
+          for (let i = 0; i < 180; i++) {
+            H.renderDirty(0, 0, i ? 4 : -1, i ? 4 : -1);
+            H.present(scene.buf, scene.n, 0, 0, 0);
+          }
+          const request = H.requestFrame;
+          let woke = false;
+          H.requestFrame = () => { woke = true; request(); };
+          try {
+            await send('#ff0000');
+          } finally {
+            H.requestFrame = request;
+          }
+          const partial = woke ? await draw(true) : null;
+          verify('idle_glass', [255, 0, 0, 255], partial, await draw(false), true, woke);
+        }
+      } finally {
+        H.streamClose(id);
+        player.pause();
+        player.srcObject = null;
+        track.stop();
+      }
+    }
+
     report.uncapturedErrors.push(...wGpu.__uncaptured);
     report.hostLogs = wGpu.__hostLogs.slice();
     report.fallbackReason = Hgpu.backendInfo().fallbackReason;

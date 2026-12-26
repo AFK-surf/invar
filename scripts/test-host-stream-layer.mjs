@@ -126,6 +126,8 @@ function makeLayerBrowser() {
     }
   };
   const win = {
+    HTMLVideoElement: Video,
+    MediaStream: FakeMedia,
     ...mkEl('window'),
     document,
     navigator: { platform: 'MacIntel', webdriver: false },
@@ -177,11 +179,154 @@ function makeLayerBrowser() {
     revokedUrls,
     outsideEvents,
     getRafCalls: () => rafCalls,
-    flushRafs,
+    flushRafs, rafQueue,
     setContextLost2d: (v) => { contextLost2d = v; },
     resetCounts,
   };
 }
+
+class Video extends EventTarget {
+  readyState = 0;
+  videoWidth = 0;
+  videoHeight = 0;
+  currentTime = 0;
+  paused = true;
+  pending = null;
+  requestVideoFrameCallback(callback) {
+    assert.equal(this.pending, null);
+    this.pending = callback;
+    return 0;
+  }
+  cancelVideoFrameCallback(id) { assert.equal(id, 0); this.pending = null; }
+  show(w, h) {
+    this.readyState = 2;
+    this.videoWidth = w;
+    this.videoHeight = h;
+    const callback = this.pending;
+    this.pending = null;
+    callback();
+  }
+}
+
+class FakeMedia {}
+
+test('rejected playback releases the owned video, reports once and allows immediate reuse', async () => {
+  const { H, document } = makeLayerBrowser();
+  const id = H.streamOpen(), media = new FakeMedia();
+  const owned = new Video();
+  owned.play = () => Promise.reject(new Error('play denied'));
+  owned.pause = () => { owned.paused = true; };
+  document.createElement = () => owned;
+  assert.equal(H.streamBindVideo(id, media), true);
+  await flushMicrotasks();
+  assert.equal(owned.srcObject, null);
+  assert.equal(owned.pending, null);
+  assert.equal(H.streamNext(id), 'b');
+  assert.equal(H.streamNext(id), '');
+  assert.equal(H.streamBindVideo(id, media), true);
+  await flushMicrotasks();
+  const borrowed = new Video();
+  assert.equal(H.streamBindVideo(id, borrowed), true);
+  assert.equal(H.streamNext(id), '');
+  borrowed.show(40, 30);
+  assert.match(H.streamNext(id), /^f [0-9]+ 40 30$/);
+  H.streamUnbindVideo(id);
+  assert.equal(H.streamBindVideo(id, media), true);
+  await flushMicrotasks();
+  assert.equal(H.streamPicture(id, 4, mkPicture()), true);
+  H.streamUnbindVideo(id);
+  assert.equal(H.streamNext(id), 'f 4 640 360');
+  H.streamClose(id);
+});
+
+test('external videos share one context, update lazily, fence late frames and release on close or stop', () => {
+  const { H, gl, texUploads, resetCounts } = makeLayerBrowser();
+  const players = Array.from({ length: 17 }, () => [H.streamOpen(), new Video()]);
+  const deleted = [];
+  gl.deleteTexture = t => deleted.push(t);
+  resetCounts();
+  for (const [id, video] of players) {
+    assert.equal(H.streamBindVideo(id, video, 3), true);
+    assert.equal(H._texSourceOf(H._STREAM_TEX + id), null);
+    video.show(0, 240);
+    assert.equal(H.streamNext(id), '');
+    video.show(320, 240);
+    assert.equal(H.streamNext(id), 'f 1 320 240');
+    const texture = H._texSourceOf(H._STREAM_TEX + id).tex;
+    assert.equal(H._texSourceOf(H._STREAM_TEX + id).tex, texture);
+    video.show(320, 240);
+    video.show(320, 240);
+    assert.equal(H.streamNext(id), '');
+    assert.equal(H._texSourceOf(H._STREAM_TEX + id).tex, texture);
+    assert.equal(H.streamVideoStats(id).framesUploaded, 2);
+    assert.equal(texUploads.at(-1).src, video);
+  }
+  assert.equal(texUploads.length, 34);
+  const [id, old] = players[0], late = old.pending;
+  const next = new Video();
+  old.show(640, 480);
+  H.streamUnbindVideo(id, 3);
+  assert.equal(old.pending, null);
+  assert.equal(H.streamNext(id), '');
+  assert.equal(H.streamBindVideo(id, next, 4), true);
+  assert.equal(H.streamBindVideo(id, old, 3), false);
+  H.streamUnbindVideo(id, 3);
+  late();
+  old.dispatchEvent(new Event('playing'));
+  assert.equal(old.pending, null);
+  assert.equal(H._texSourceOf(H._STREAM_TEX + id), null);
+  next.show(160, 120);
+  assert.equal(H.streamNext(id), 'f 5 160 120');
+  H._texSourceOf(H._STREAM_TEX + id);
+  assert.equal(texUploads.at(-1).src, next);
+  const pic = mkPicture();
+  assert.equal(H.streamPicture(id, 1, pic), false);
+  assert.equal(pic.closed, 1);
+  H.streamClose(id);
+  assert.equal(next.pending, null);
+  H.stop();
+  assert.ok(players.every(([, video]) => !video.pending));
+  assert.equal(new Set(deleted).size, 18);
+});
+
+test('Wasm video bridge resolves an element by id and the fallback sleeps when paused', () => {
+  const { H, rafQueue, texUploads, resetCounts } = makeLayerBrowser();
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const { bridge } = attachHostBridge(createPionRuntime({ memory }));
+  new Uint8Array(memory.buffer, 64, 5).set(new TextEncoder().encode('video'));
+  const video = new Video(), id = H.streamOpen();
+  Object.assign(video, { requestVideoFrameCallback: undefined, videoWidth: 80, videoHeight: 60, readyState: 2 });
+  const previous = globalThis.__mbhost, doc = globalThis.document;
+  globalThis.__mbhost = H;
+  globalThis.document = { getElementById: name => name === 'video' ? video : null };
+  try {
+    resetCounts();
+    assert.equal(bridge.mb_web_st_bind_video(id, 64n, 4n), 0);
+    assert.equal(bridge.mb_web_st_bind_video(id, 64n, 5n), 1);
+    const sample = () => H._texSourceOf(H._STREAM_TEX + id);
+    sample();
+    const idle = rafQueue.length;
+    video.paused = false;
+    video.dispatchEvent(new Event('playing'));
+    rafQueue.pop()();
+    sample();
+    assert.equal(texUploads.length, 1);
+    video.currentTime = 1;
+    video.paused = true;
+    rafQueue.pop()();
+    sample();
+    assert.equal(texUploads.length, 2);
+    assert.equal(rafQueue.length, idle);
+    bridge.mb_web_st_unbind_video(id);
+    assert.equal(sample().tex, null);
+    video.dispatchEvent(new Event('seeked'));
+    assert.equal(sample().tex, null);
+    H.streamClose(id);
+  } finally {
+    if (previous === undefined) delete globalThis.__mbhost; else globalThis.__mbhost = previous;
+    if (doc === undefined) delete globalThis.document; else globalThis.document = doc;
+  }
+});
 
 test('H.streamLayers returns 2 (sRGB underlay) and mb_web_st_layers forwards it', () => {
   const { H } = makeLayerBrowser();

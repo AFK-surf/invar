@@ -110,3 +110,9 @@ test "clipboard_begin_image_then wait slot cleanup: drop and cancel leave no lea
   debug_assert(clip_sets_waiting() == before, "normal settle frees wait slot")
   debug_assert(clip_image_wait_take(88) == 0, "normal settle also removes image_waits mapping")
 }
+
+test "invalid video bindings never call the browser" {
+  debug_assert(!stream_bind_video(0, "player"), "no stream")
+  debug_assert(!stream_bind_video(1, ""), "no element")
+  stream_unbind_video(-1)
+}
