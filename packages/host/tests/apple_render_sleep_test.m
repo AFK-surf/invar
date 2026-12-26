@@ -1418,6 +1418,35 @@ int main(void) {
              (double)atlas_bytes / 1048576.0, (double)dev_before / 1048576.0, (double)dev_after / 1048576.0,
              (double)(dev_before - dev_after) / 1048576.0, differ);
     }
+
+    // 15. Embedded mode has no layer on slot 0. Forgetting the last surface drops its canvas but leaves the
+    //     run's atlas, glass and buffers for the trim through slot 0. A second trim must not bump the generation.
+    {
+      mb_render_use(0);
+      mb_render_trim();
+      mb_render_init(nil);
+      mb_render_use(1);
+      mb_render_init([CAMetalLayer layer]);
+      mlayer.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(400, 300, 2.0);
+      uint8_t glyph[8 * 8] = {255};
+      CHECK(mb_atlas_upload(0, 0, 0, 8, 8, glyph));
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(canvas && atlas && lv_w > 0 && (bufs[0] || bufs[1] || bufs[2]));
+      mb_render_use(0);
+      mb_render_forget(1);
+      CHECK(!mlayer && !render_wins[1].layer && !render_wins[1].cv && !shared_trimmed());
+      int32_t gen = mb_render_atlas_lost_bumps();
+      mb_render_trim();
+      CHECK(shared_trimmed() && !atlas && !catlas && lv_w == 0 && !bufs[0] && !bufs[1] && !bufs[2]);
+      CHECK(mb_render_atlas_lost_bumps() == gen + 1);
+      mb_render_trim();
+      CHECK(shared_trimmed() && mb_render_atlas_lost_bumps() == gen + 1);
+      printf("apple_render_sleep_test: last surface trimmed through layerless slot 0 ok\n");
+    }
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;
