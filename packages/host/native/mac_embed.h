@@ -9,6 +9,8 @@
 // virtual sentinel so closing the first surface never disrupts remaining surfaces).
 typedef void (*mb_unhandled_key_fn)(int32_t wid, int32_t keycode, int32_t mods);
 typedef int32_t (*mb_unhandled_key_handler_fn)(int32_t wid, int32_t keycode, int32_t mods, void *context);
+// (of the Mac it hears for itself when the displays or the Mac sleep and wake (NSWorkspace), no surface drawn
+// meanwhile; the app's life, its session's end, its menu bar: the host's)
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
 // mb_embed_attach_ex(parent, clear_bg, 0).
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
@@ -37,7 +39,8 @@ void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *co
 // app built was submitted, not that the pixels were seen nor that what the frame waits on from outside (a picture still
 // decoding) is in it. A frame carrying a ticket not told yet is presented even if it is the one shown. A frame not
 // counted tells nothing; a GPU or memory failure's frame asked again on the renderer's back-off, a hidden view's as it
-// is shown, and a later frame counted tells it. Asked again before it is told, the newer ticket takes its place;
+// is shown, one's whose window nobody sees (ordered out, minimized, covered whole, the displays asleep) as it is seen
+// again, and a later frame counted tells it. Asked again before it is told, the newer ticket takes its place;
 // mb_embed_cancel_presented(wid, ticket) withdraws it (0 is no ticket). The surface detached, or another opened in its
 // slot, its ticket is told never. Nothing asked, nothing changes.
 typedef void (*mb_embed_presented_fn)(int32_t wid, uint64_t ticket);
