@@ -6000,6 +6000,25 @@ def _template_sources(tdir):
     return out
 
 
+INVAR_GIT_URL = "https://github.com/AFK-surf/invar.git"
+
+
+def _in_pion_cache(invar_path):
+    """Whether this Invar is a package in Pion's cache (`<cache>/git/checkouts/<commit>`) and not somebody's clone."""
+    up, name = os.path.split(invar_path)
+    return re.match(r"^[0-9a-f]{40}$", name) is not None and os.path.basename(up) == "checkouts"
+
+
+def _invar_commit(invar_path):
+    """The commit this Invar is at: its directory's name in Pion's cache, else the clone's HEAD ("" where it is neither)."""
+    if _in_pion_cache(invar_path):
+        return os.path.basename(invar_path)
+    if not os.path.exists(os.path.join(invar_path, ".git")):
+        return ""
+    rc, out, _err, _ms = run_cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=invar_path)
+    return out.strip() if rc == 0 else ""
+
+
 def cmd_new(args):
     out_dir = os.path.abspath(args.dir)
     pkg_name = args.name or os.path.basename(out_dir).replace("-", "_")
@@ -6024,18 +6043,29 @@ def cmd_new(args):
             pkgs_path = pkgs_abs
     else:
         pkgs_path = pkgs_abs
+    # By its commit where that is asked for, and where the path would be one of Pion's cache (this machine's alone, and
+    # gone once the cache is cleared)
+    commit = ""
+    if args.git or (_in_pion_cache(invar_path) and not args.relative):
+        commit = _invar_commit(invar_path)
+        if not commit:
+            msg = f"--git: no commit to name, {invar_path} is neither a clone of Invar nor a package in Pion's cache"
+            emit_json({"ok": False, "error": msg}) if args.json else print(msg, file=sys.stderr)
+            return 1
     tpl = args.template
+
+    def deps(*pkgs):
+        if commit:
+            return "".join(f'{p} = {{ git = "{INVAR_GIT_URL}", rev = "{commit}", subdir = "packages/{p}" }}\n' for p in pkgs)
+        return "".join(f'{p} = {{ path = "{pkgs_path}/{p}" }}\n' for p in pkgs)
 
     files = {}
     if tpl == "jsx-app":
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            f'host = {{ path = "{pkgs_path}/host" }}\n'
-            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
-            f'view = {{ path = "{pkgs_path}/view" }}\n'
-            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
-            f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
+            + deps("host", "signals", "view", "ui", "lg")
+            + "\n"
             + MACOS_FRAMEWORKS_TOML
         )
         files.update(_template_sources("jsx_app"))
@@ -6043,11 +6073,8 @@ def cmd_new(args):
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            f'host = {{ path = "{pkgs_path}/host" }}\n'
-            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
-            f'view = {{ path = "{pkgs_path}/view" }}\n'
-            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
-            f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
+            + deps("host", "signals", "view", "ui", "lg")
+            + "\n"
             + MACOS_FRAMEWORKS_TOML
         )
         files.update(_template_sources("worker_app"))
@@ -6055,11 +6082,7 @@ def cmd_new(args):
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            f'host_web = {{ path = "{pkgs_path}/host_web" }}\n'
-            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
-            f'view = {{ path = "{pkgs_path}/view" }}\n'
-            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
-            f'lg = {{ path = "{pkgs_path}/lg" }}\n'
+            + deps("host_web", "signals", "view", "ui", "lg")
         )
         files["src/view.pion"] = r"""import "lg"
 import "signals"
@@ -6149,6 +6172,14 @@ test "web app view mounts with zero nested glass and zero scroll faults" {
         print(f"Created Invar {tpl} `{pkg_name}` in {out_dir}")
         for rel in created:
             print(f"  + {rel}")
+        if commit:
+            print(f"Invar: commit {commit}, wherever it is built")
+        else:
+            print(f"Invar: {pkgs_path}, as it lies on this machine (`invar new --git` names its commit, for others to build)")
+        print("Next:")
+        print(f"  cd {args.dir}")
+        print("  invar test --pkg .")
+        print("  invar web dev --pkg ." if tpl == "web-app" else "  pionc run .")
     return 0
 
 
@@ -10848,7 +10879,9 @@ def build_parser():
     sp.add_argument("--template", choices=["jsx-app", "worker-app", "web-app"], default="jsx-app")
     sp.add_argument("--invar", default="", help="Path to Invar repository root")
     sp.add_argument("--name", default="", help="Package name (defaults to directory basename)")
-    sp.add_argument("--relative", action="store_true", help="Use relative paths to Invar packages in pion.toml")
+    dep_grp = sp.add_mutually_exclusive_group()
+    dep_grp.add_argument("--relative", action="store_true", help="Use relative paths to Invar packages in pion.toml")
+    dep_grp.add_argument("--git", action="store_true", help="Name Invar in pion.toml by its repository and this checkout's commit, for an app others build too")
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.add_argument("dir", help="Target directory for new app")
     sp.set_defaults(func=cmd_new)

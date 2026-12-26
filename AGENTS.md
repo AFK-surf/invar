@@ -89,7 +89,7 @@ invar doctor --json # verify pionc2, qbe, libpionrt.a, host deps
 invar audit --json # static gates (zero Glass::liquid outside packages/lg, etc.)
 invar check --json # type-check workspace (--fmt, --pkg, -j/--jobs)
 invar test --json # parallel workspace unit tests (--pkg defaults to --only-pkg; --with-deps, -j/--jobs)
-invar new my_app --template jsx-app # scaffold Pion-JSX + ui::Worker app
+invar new my_app --template jsx-app # scaffold Pion-JSX + ui::Worker app (--git: Invar by its commit, for others to build)
 invar web build|dev|check # build/serve/verify wasm32 showcase & JS bridge
 invar docs [topic|Symbol|search <words>] --json # lookup rules/desktop/design/catalog/cli/packages & pub symbols
 invar shot / invar diff / invar compare # offscreen PNG render, pixel diff & ROI side-by-side compare

@@ -1235,6 +1235,24 @@ if "$INVAR_RUN" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
   exit 1
 fi
 echo "OK: new refuses overwrite"
+
+# An app others build too names Invar by its commit. So does one made from Pion's package cache, with nothing said: a
+# path there is this machine's alone.
+CACHED="$TMP/new_cache/git/checkouts/0123456789abcdef0123456789abcdef01234567"
+mkdir -p "$CACHED/scripts"
+cp "$ROOT/scripts/invar" "$CACHED/scripts/invar"
+"$INVAR" new --template web-app --git --json "$TMP/my_git_app" >/dev/null
+python3 "$CACHED/scripts/invar" new --template web-app --json "$TMP/my_cached_app" >/dev/null
+assert_py "
+import re, sys
+for app, commit in zip(sys.argv[1::2], sys.argv[2::2]):
+    with open(app + '/pion.toml', encoding='utf-8') as f:
+        rows = dict(re.findall(r'^(\w+) = (\{.*\})\$', f.read(), re.M))
+    want = {p: '{ git = \"https://github.com/AFK-surf/invar.git\", rev = \"%s\", subdir = \"packages/%s\" }' % (commit, p)
+            for p in ('host_web', 'signals', 'view', 'ui', 'lg')}
+    assert rows == want, f'{app}: {rows}'
+print('OK: new --git and new from the package cache name Invar by its commit')
+" "$TMP/my_git_app" "$(git -C "$ROOT" rev-parse HEAD)" "$TMP/my_cached_app" "$(basename "$CACHED")"
 [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$JSX_DIR/pion.lock"
 
 (
