@@ -413,11 +413,11 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
         errors.append("ci.yml:linux-x86_64 must match the current cas_base and full suffix for CAS_EXACT_HIT")
 
     for stage, var in (("pure", "PURE"), ("stage1", "STAGE1"), ("rest", "REST")):
-        for flag in (f"--{stage}", f"--exclude-for-{stage}"):
-            if not re.search(rf"scripts/ci-linux-pkgs\.py {flag}(?![-\w])", job_text):
-                errors.append(f"ci.yml:linux-x86_64 does not invoke `scripts/ci-linux-pkgs.py {flag}`")
-        if f'{var}_ARGS+=(--exclude "$pkg")' not in job_text:
-            errors.append(f"ci.yml:linux-x86_64 must pass --exclude for {stage}")
+        for suffix, flag in (("OUT", f"--{stage}"), ("EXCL", f"--exclude-for-{stage}")):
+            if f'{var}_{suffix}="$(python3 scripts/ci-linux-pkgs.py {flag})"' not in lines:
+                errors.append(f"ci.yml:linux-x86_64 must set {var}_{suffix} from `scripts/ci-linux-pkgs.py {flag}`")
+        if f'{var}_ARGS+=(--exclude "$pkg"); done <<< "${var}_EXCL"' not in job_text:
+            errors.append(f"ci.yml:linux-x86_64 must pass the exclusions for {stage} to its test command")
 
     pure_run = position('PION_NO_FAST_LD=1 python3 scripts/invar test "${PURE_ARGS[@]}" --json >')
     apt_wait = position('while [ ! -f "${{ runner.temp }}/apt.rc" ]; do')
@@ -471,7 +471,7 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
         shared = lines[ws_fi + 1:end] if end >= 0 else []
         lanes = [
             ("stage1", 'python3 scripts/invar test --jobs 4 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json"', "STAGE1_PID"),
-            ("rest", 'python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json"', "REST_PID"),
+            ("rest", 'python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json"', "REST_PID"),
         ]
         rc_pos = position("RC=0", shared)
         exit_pos = position('exit "$RC"', shared)
@@ -488,7 +488,7 @@ def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
                 and max(pids) < min(waits)
                 and max(waits) < exit_pos
                 and all(p > 0 and shared[p - 1] == ") &" for p in pids)):
-            errors.append("ci.yml:linux-x86_64 must launch stage1 and rest in parallel with 4 + 1 workers and propagate all failures")
+            errors.append("ci.yml:linux-x86_64 must launch stage1 and rest in parallel with 4 + 2 workers and propagate all failures")
         elif any(re.search(r"(?:^|[;&]\s*)wait(?:\s|$)", line) for line in shared[min(cmds):max(pids) + 1]):
             errors.append("ci.yml:linux-x86_64 must not wait between stage1/rest lane launches")
 
@@ -1012,6 +1012,8 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         for name, old, new in [
             ("apt wait before pure", "PURE_ARGS=()", 'while [ ! -f "${{ runner.temp }}/apt.rc" ]; do\n            :\n          done\n          PURE_ARGS=()'),
             ("stage1 lane foreground", ") &\n              STAGE1_PID=$!", ")\n              STAGE1_PID=$!"),
+            ("pure uses rest exclusions", 'done <<< "$PURE_EXCL"', 'done <<< "$REST_EXCL"'),
+            ("rest exclusions assigned to pure", 'REST_EXCL="$(python3', 'PURE_EXCL="$(python3'),
             ("pure deprioritized", "PION_NO_FAST_LD=1 python3", "PION_NO_FAST_LD=1 nice -n 5 python3"),
             ("CAS_EXACT_HIT env removed", "CAS_EXACT_HIT:", "CAS_DISABLED:"),
             ("cross-tree full CAS treated as exact", LINUX_EXACT_CAS,
@@ -1026,7 +1028,8 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
             ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
             ("stage1 --jobs 4 dropped", 'test --jobs 4 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
-            ("rest --jobs 1 dropped", 'test --jobs 1 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),
+            ("rest --jobs 2 dropped", 'test --jobs 2 "${REST_ARGS[@]}"', 'test "${REST_ARGS[@]}"'),
+            ("rest back to one worker", 'test --jobs 2 "${REST_ARGS[@]}"', 'test --jobs 1 "${REST_ARGS[@]}"'),
             ("stage1 failure ignored", 'wait "$STAGE1_PID" || RC=$?', 'wait "$STAGE1_PID" || true'),
             ("rest failure ignored", 'wait "$REST_PID" || RC=$?', 'wait "$REST_PID" || true'),
         ]:

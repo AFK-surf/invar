@@ -3,24 +3,21 @@
 
 linux-x86_64 runs every testable workspace package across three disjoint stages:
 
-  Stage 0 (`--pure`):   every testable package except damage/parity outside Stage 1 whose transitive dependency closure has
-                        zero Linux apt/external-library native dependencies (no pkg_config, no non-base
-                        system libs, no system include dirs, no precompiled objects). Runs at T=0 in
-                        parallel with background apt install so idle cores warm pure-Pion CAS and finish
-                        the pure suites during the ~23 s dpkg window.
-  Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`, whose dependency closure (with `--pure`)
-                        holds every package the `native_cas.ready` waiters build (examples/jsx_app,
-                        lg_shots, examples/worker_app/mt_stress, damage, color, halt: the self-test proves it).
+  Stage 0 (`--pure`):   packages whose dependency closure includes neither Linux apt-native packages nor
+                        Stage 1 packages. Starts alongside apt to warm shared dependencies without racing
+                        the Stage 1 build on a cache miss.
+  Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`. Together with Stage 0, their dependency
+                        closure covers the dependencies of all CAS_WAITERS (checked by --self-test).
                         Without an exact full cache hit, warm Stage 1 with a zero-match filter before releasing waiters.
-                        Run all five suites in a shared four-worker pool alongside the Stage 2 worker.
-  Stage 2 (`--rest`):   apt-dependent packages and damage/parity (reuse the Stage 1 ui build).
+                        Run all five suites alongside Stage 2.
+  Stage 2 (`--rest`):   remaining packages that need apt or reuse the Stage 1 build.
 
 Each workspace slice is one `invar test --json --exclude <the other slices' packages>...` call (one
 `pionc test --exclude ...` run: shared objects built once, as in a single-stage run).
 
 Usage:
   python3 scripts/ci-linux-pkgs.py [--all]                   # every testable package (pure, stage1, rest)
-  python3 scripts/ci-linux-pkgs.py --pure                    # Stage 0 (zero-apt) packages, one per line
+  python3 scripts/ci-linux-pkgs.py --pure                    # Stage 0 packages, one per line
   python3 scripts/ci-linux-pkgs.py --stage1                  # Stage 1 packages, one per line
   python3 scripts/ci-linux-pkgs.py --rest                    # Stage 2 packages, one per line
   python3 scripts/ci-linux-pkgs.py --exclude-for-pure        # testable packages outside Stage 0
@@ -48,8 +45,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 STAGE1_PKGS = ("ui", "host", "lg", "film", "lg_pages")
-# What waits on native_cas.ready and builds against ws-test's CAS: cli-e2e step 11 (lg_shots), step 6 / 5b
-# (examples/jsx_app, color, damage, halt) and mt-stress's debug build (examples/worker_app/mt_stress).
+# CLI and mt-stress targets that reuse the workspace CAS after pure_cas.ready or native_cas.ready.
 CAS_WAITERS = ("examples/jsx_app", "lg_shots", "examples/worker_app/mt_stress", "damage", "color", "halt")
 
 # Standard glibc/POSIX libraries always present in the base Linux runner image before apt runs.
@@ -208,13 +204,13 @@ def split(
     if missing:
         raise RuntimeError(f"Stage 1 packages not among the testable workspace packages: {missing}")
     stage1_set = set(stage1)
+    wait_for = direct_apt_native | stage1_set
     pure: list[str] = []
     rest: list[str] = []
     for p in sorted(testable):
         if p in stage1_set:
             continue
-        # Parity needs no apt packages, but pulling ui into the apt window delays the pure suites.
-        if p == "damage/parity" or closure([p], edges) & direct_apt_native:
+        if closure([p], edges) & wait_for:
             rest.append(p)
         else:
             pure.append(p)
@@ -313,11 +309,15 @@ def self_test(root: Path = ROOT) -> list[str]:
         if forbidden in testable:
             problems.append(f"non-testable/non-workspace package {forbidden!r} leaked into selection")
 
-    # 2. Zero apt/external-library native deps in --pure (transitively).
+    # 2. Stage 0 must not build any apt-native or Stage 1 package, even transitively.
     for p in pure:
-        bad_deps = sorted(closure([p], edges) & apt_native)
+        deps = closure([p], edges)
+        bad_deps = sorted(deps & apt_native)
         if bad_deps:
             problems.append(f"--pure package {p!r} transitively depends on apt-native package(s) {bad_deps}")
+        stage1_deps = sorted(deps.intersection(stage1))
+        if stage1_deps:
+            problems.append(f"--pure package {p!r} pulls in Stage 1 package(s) {stage1_deps}")
     for apt_pkg in ("host", "film", "lg_shots", "examples/jsx_app", "examples/worker_app"):
         if apt_pkg in pure:
             problems.append(f"apt-dependent package {apt_pkg!r} leaked into --pure")
@@ -335,7 +335,7 @@ def self_test(root: Path = ROOT) -> list[str]:
         if excluded != sorted(testable_set - set(sl)):
             problems.append(f"{flag} does not match complement of slice")
 
-    # 4. Every dependency the native_cas.ready waiters build is warmed by (pure U stage1)'s closure.
+    # 4. Every dependency the CAS waiters build is warmed by (pure U stage1)'s closure.
     warm = closure([*pure, *stage1], edges)
     for w in CAS_WAITERS:
         if w not in edges:
@@ -345,20 +345,20 @@ def self_test(root: Path = ROOT) -> list[str]:
         if cold:
             problems.append(f"{w} builds {cold} outside (pure U stage1)'s dependency closure")
 
-    # 5. Synthetic split: unknown stage1 refused, and transitive apt-native moves a package out of pure into rest.
+    # 5. A dependency of Stage 1 can stay pure. Direct and indirect users of Stage 1 cannot.
     try:
         split(["a", "b"], {"a": [], "b": []}, set(), stage1=("c",))
         problems.append("split accepted a Stage 1 package that is not testable")
     except RuntimeError:
         pass
     s_pure, s_stage1, s_rest = split(
-        ["s1", "base_pure", "uses_apt", "apt_lib"],
-        {"s1": [], "base_pure": [], "uses_apt": ["apt_lib"], "apt_lib": []},
+        ["s1", "base_pure", "uses_apt", "apt_lib", "direct", "indirect"],
+        {"s1": ["base_pure"], "uses_apt": ["apt_lib"], "direct": ["s1"], "indirect": ["direct"]},
         {"apt_lib"},
         stage1=("s1",),
     )
-    if s_pure != ["base_pure"] or s_stage1 != ["s1"] or s_rest != ["apt_lib", "uses_apt"]:
-        problems.append(f"synthetic transitive apt split wrong: pure={s_pure}, stage1={s_stage1}, rest={s_rest}")
+    if s_pure != ["base_pure"] or s_stage1 != ["s1"] or s_rest != ["apt_lib", "direct", "indirect", "uses_apt"]:
+        problems.append(f"synthetic transitive split wrong: pure={s_pure}, stage1={s_stage1}, rest={s_rest}")
 
     # 6. JSON verifier and merger, against the live 3-stage split.
     all_pkgs = [*pure, *stage1, *rest]
@@ -426,7 +426,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Split and verify linux-x86_64's three-stage workspace unit tests.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true", help="Print every testable package (pure, stage1, rest)")
-    group.add_argument("--pure", action="store_true", help="Print Stage 0 (zero-apt) packages (one per line)")
+    group.add_argument("--pure", action="store_true", help="Print Stage 0 packages (one per line)")
     group.add_argument("--stage1", action="store_true", help="Print Stage 1 packages (one per line)")
     group.add_argument("--rest", action="store_true", help="Print Stage 2 packages (one per line)")
     group.add_argument("--exclude-for-pure", action="store_true", help="Print testable packages outside Stage 0")
