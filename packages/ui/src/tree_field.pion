@@ -109,6 +109,7 @@ struct TreeField {
   mut measured_line : Double
   mut measured_tracking : Double
   mut measured_max_lines : Int
+  mut measured_sets : Array[WordsSet]
 }
 
 fn TreeField::is_disabled(self : TreeField) -> Bool {
@@ -518,6 +519,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       measured_line: line,
       measured_tracking: tracking,
       measured_max_lines: max_lines,
+      measured_sets: empty_words_set,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
     // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is
@@ -586,6 +588,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         field.text()
         st.looked = Option::None
         let (shown, spans) = st.look_shown()
+        entry.measured_sets = st.sets_shown()
         // (and how its stretches are set, Field::sets: bold words are wider, so measured again as that changes)
         (
           FieldLaid::{
@@ -601,7 +604,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
             tabular: laid.tabular,
           },
           spans,
-          st.sets_shown(),
+          entry.measured_sets,
           st.face_style(),
           face_rev,
           // (kept as they are now: the next measure's compared with them, Live::By, though what gave them changes them)
@@ -985,6 +988,18 @@ fn tree_fields_asked_told() -> Unit {
     }
     Option::None => ()
   }
+}
+
+///|
+/// All the words of field `id` (what Ctx's focus names) picked, where it is one of one line of the window's tree, come to
+/// by Tab or as the layer it is in opens (`first`: but not where its app picked some already, or put its caret
+/// somewhere in them, what is typed going on there): what is typed takes their place, as a desktop's fields and a
+/// browser's have it. iOS's and Android's leave the caret where it is.
+fn tree_field_picked_whole(id : Int, first~ : Bool = false) -> Unit {
+  guard h_feel() != 1 && h_feel() != 2 && tree_said_ids.get(id) is Some(n) && tree_fields.get(n) is Some(tf) else { return }
+  let st = tf.st
+  guard signals::untracked(tf.max_lines) <= 1 && !(first && (st.anchor != st.caret || st.caret == st.caret_put || st.pick_wait is Some(_))) else { return }
+  Field::{ st: st }.pick(0, utf16::len(st.text))
 }
 
 ///|
@@ -1919,6 +1934,44 @@ fn tree_field_scroll_move(id : view::NodeId, tf : TreeField, x : Double, y : Dou
 }
 
 ///|
+/// Where the line the caret is on is in field node `id`, its top and its foot in the field's own terms, its words laid out
+/// as they were last measured and scrolled so that it shows (field_scroll_for).
+fn tree_field_caret_line(id : view::NodeId, tf : TreeField) -> Option[(Double, Double)] {
+  let st = tf.st
+  let (w, h) = tf.view.laid_size()
+  let fb = g().tree_field_box(id, tf, 0.0, 0.0, w, h)
+  let tl = field_words_laid(st, fb, tf.measured_sets)
+  let (_, y, _, _, _, _) = field_scroll_for(st, tl, fb, sideways.get(fb.id), focused=true)
+  let (_, line) = tl.caret_side(st.display_caret(), st.caret_by())
+  let top = fb.pad_t + line.to_double() * tl.line_h - y
+  Some((top, top + tl.line_h))
+}
+
+///|
+/// What of field node `id` is brought into sight as the focus comes to it, and kept there as the room for it changes (the
+/// keyboard come up): all of it (None), or the line its caret is on where it is taller than what scrolls it shows.
+fn tree_field_in_sight(id : view::NodeId, tf : TreeField) -> Option[(Double, Double)] {
+  guard tf.view.scroll_holding() is Some(s) && s.shown_by() is Some(v) else { return Option::None }
+  let room = v.laid_size().1 - s.top_covered() - s.foot_hides_now()
+  if tf.view.laid_size().1 <= room { Option::None } else { tree_field_caret_line(id, tf) }
+}
+
+///|
+/// The line the caret is on brought into sight by what scrolls the field of the window's tree that holds `st` as it is
+/// written in or a key moves its caret (Tree::show_in_sight), where it has the focus: not one scrolled wholly out of
+/// sight, which stays there.
+fn tree_field_caret_shown(st : EditorState) -> Unit {
+  guard st.tree_node is Some(id) && tree_fields.get(id) is Some(tf) else { return }
+  let tree = tf.view.tree
+  let focused = fn() { tree.focused_now().0 == Some(id) }
+  guard focused() && tree.drawn_bounds(id) is Some((_, y, _, h)) else { return }
+  let (_, top, _, foot) = tree.seen_bounds(id)
+  if y < foot && y + h > top {
+    tree.show_in_sight(id, within=fn() { tree_field_caret_line(id, tf) }, holds=focused)
+  }
+}
+
+///|
 /// What is asked of field node `id` from outside the hand (a screen reader's SetText: its words in place of all it held,
 /// as though typed, as an old view's editor takes it). Whether it was a field's.
 fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
@@ -2290,11 +2343,12 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   st.field_at_rest(wrap) &&
   st.inlines_fn is Option::None &&
   tf.measured_rev > 0
-  let font_size = self.sp((tf.font_size)())
+  let size_said = (tf.font_size)()
+  let font_size = self.sp(size_said)
   let weight = (tf.weight)()
   let spacing = (tf.tracking)()
   let raw_line = (tf.line)()
-  let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
+  let line_h = if raw_line > 0.0 { self.sp_line(size_said, raw_line) } else { tree_theme().text_line * font_size }
   let is_empty = st.text == ""
   let ph_shown = if is_empty { st.ph_shown() } else { 0L }
   let ux_origin = ux - glyphs_carried[0]

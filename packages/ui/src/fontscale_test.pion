@@ -1,0 +1,47 @@
+// Words at the system's size of words (fontscale.pion): a line keeps its share of its words' size, in a node, an old
+// view and a field alike.
+
+import "view"
+
+///|
+/// How far apart the baselines of two lines of words of size 16 said on lines of 24 are, at the size of words `scale`: in a
+/// node, in an old view's text, in a field.
+fn fs_line_gaps(scale : Double, platform~ : Int = 0) -> (Double, Double, Double) {
+  let fld = Field::new(text="one\ntwo")
+  let gap = fn(t : Tester) -> Double {
+    t.set_font_scale(scale)
+    t.frame()
+    t.frame()
+    let runs = t.text_runs()
+    let mut first = -1.0
+    let mut second = -1.0
+    for r in runs {
+      if r.text == "one" { first = r.top }
+      if r.text == "two" { second = r.top }
+    }
+    t.dispose()
+    debug_assert(first >= 0.0 && second > first, "both lines drawn at \{scale}: \{first}, \{second}")
+    second - first
+  }
+  let node = gap(Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("one\ntwo", look=view::WordsLook::of(16.0, line=24.0, wrap=true)) |> ignore }) |> ignore
+  }, platform=platform))
+  let old = gap(Tester::new(fn(c : Ctx) { c.text("one\ntwo", size=16.0, line=24.0, wrap=true) }, platform=platform))
+  let typed = gap(Tester::tree(fn(root : view::View) {
+    field(root, fld, font_size=16.0, line=24.0, max_lines=4, label="Notes") |> ignore
+  }, platform=platform))
+  (node, old, typed)
+}
+
+test "a line keeps its share of its words' size at every size of words the system has" {
+  for scale in [0.85, 1.0, 1.15, 1.3, 1.5, 1.8, 2.0, 2.5] {
+    let want = 24.0 * sp_at(scale, 16.0) / 16.0
+    debug_assert((sp_line_at(scale, 16.0, 24.0) - want).abs() < 1.0e-9, "said so to who lays out round it: \{sp_line_at(scale, 16.0, 24.0)}")
+    let (node, old, typed) = fs_line_gaps(scale)
+    for said in [("a node", node), ("an old view", old), ("a field", typed)] {
+      let (what, got) = said
+      // (lines are placed on whole pixels, at 2 a point)
+      debug_assert((got - want).abs() <= 0.51, "\{what} at \{scale}: lines \{got} apart, half as high again as its words' \{sp_at(scale, 16.0)} is \{want}")
+    }
+  }
+}

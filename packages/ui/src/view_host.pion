@@ -16711,7 +16711,11 @@ fn focus_told_tree(c : Ctx, layer_first~ : Bool = false) -> Unit {
     Some(nid) => {
       let within : Option[() -> Option[(Double, Double)]] = match tree_doc_surfaces.get(nid) {
         Some(ds) => Some(fn() { doc_surface_hook_focus_within(ds) })
-        Option::None => Option::None
+        Option::None =>
+        match tree_fields.get(nid) {
+          Some(tf) => Some(fn() { tree_field_in_sight(nid, tf) })
+          Option::None => Option::None
+        }
       }
       if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within, show_in_sight=show_in_sight, layer_first~, returned=c.focus_returned) {
         c.focus = 0
@@ -17434,7 +17438,10 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       if stop != 0 { top = stop }
     }
   }
-  if top != 0 { layer_give(t, top, false) }
+  if top != 0 {
+    layer_give(t, top, false)
+    tree_field_picked_whole(top, first=true)
+  }
   // (the topmost opened a modal layer giving the focus nothing: what under it has the focus gives it up to it, as an
   // old modal layer's ground takes it, Ctx::focus_taken_under: the one rule)
   match collections::arr_last(opened) {
@@ -17995,6 +18002,7 @@ fn view_layers_first(c : Ctx) -> Unit {
       l.pending = None
       collections::arr_remove(layer_first_waiting, idx)
       c.focus_moved(first, layer_first=true)
+      tree_field_picked_whole(first, first=true)
       c.read_changed("the focus, into the first a layer of the tree's holds")
     }
   }
@@ -18018,8 +18026,8 @@ fn tree_layer_focused(c : Ctx, t : view::Tree, layer : view::NodeId) -> Bool {
 // moved to 00_init_order.pion: back_progress
 
 ///|
-/// What a node's words (or a line, a letter spacing said with them) of size `v` are drawn at, at the size of words
-/// `scale` its node's are at (View::words_scale's, Tree::words_scale_of): as Ctx::sp has an old view's at the system's.
+/// What a node's words (or a letter spacing said with them; their line, view_line) of size `v` are drawn at, at the size
+/// of words `scale` its node's are at (View::words_scale's, Tree::words_scale_of): as Ctx::sp has an old view's at the system's.
 fn view_sp(scale : Double, v : Double) -> Double {
   if scale == 1.0 {
     v
@@ -18029,13 +18037,16 @@ fn view_sp(scale : Double, v : Double) -> Double {
 }
 
 ///|
-/// The height of a line of a node's words as they are drawn (WordsLook's `line`: its points at its size of words,
-/// `scale`; 0 the font's own; a share of their size as it is drawn), as Ctx::text sets an old view's.
+/// The height of a line of a node's words as they are drawn (WordsLook's `line`: its points, the share they are of the
+/// words' size kept at their size of words, `scale`; 0 the font's own; a share of their size as it is drawn), as
+/// Ctx::text sets an old view's.
 fn view_line(scale : Double, look : view::WordsLook) -> Double {
   if look.line < 0.0 {
     -look.line * view_sp(scale, look.size)
+  } else if scale == 1.0 {
+    look.line
   } else {
-    view_sp(scale, look.line)
+    sp_line_at(scale, look.size, look.line)
   }
 }
 

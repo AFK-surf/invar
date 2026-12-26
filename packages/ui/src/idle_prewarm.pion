@@ -520,6 +520,7 @@ fn idle_prewarm_scratch_field(
     measured_line: 20.0,
     measured_tracking: 0.0,
     measured_max_lines: max_lines,
+    measured_sets: empty_words_set,
   }
 }
 
@@ -991,7 +992,7 @@ fn idle_prewarm_queue_tree_field(
         let weight = tf.measured_weight
         let raw_line = tf.measured_line
         let max_lines = tf.measured_max_lines
-        let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
+        let line_h = if raw_line > 0.0 { g().sp_line(tf.measured_font_size, raw_line) } else { tree_theme().text_line * font_size }
         let wrap = max_lines > 1
         let style = st.face_style()
         layout_field_words(shown, font_size, weight, iw, wrap, line=line_h, trim=tf.trim, spacing=tf.measured_tracking, style~, set=empty_words_set, inl=empty_words_inlines, rtl=st.rtl)
@@ -1016,7 +1017,7 @@ fn idle_prewarm_queue_tree_field(
     let font_size = g().sp(tf.measured_font_size)
     let weight = tf.measured_weight
     let raw_line = tf.measured_line
-    let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
+    let line_h = if raw_line > 0.0 { g().sp_line(tf.measured_font_size, raw_line) } else { tree_theme().text_line * font_size }
     let base = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
     let style = if st.tabular { base | hostapi::style_tabular } else { base }
     let lay = fn(str : String) -> TextLayout {

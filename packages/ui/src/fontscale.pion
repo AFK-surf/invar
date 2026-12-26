@@ -53,6 +53,19 @@ pub fn sp_at(scale : Double, v : Double) -> Double {
 }
 
 ///|
+/// How high a line said `line` with words of size `v` (both in sp) is at the system's `scale`: the same share of its
+/// words' size as was said, as Compose has it (resolveLineHeightInPx) wherever the curve applies. A line is said larger
+/// than its words, so by the curve itself it would grow by less than they do, and lines would close up as words grow.
+/// (What lays out round lines of words measured by hand reads their height here, as it reads their size by sp_at.)
+pub fn sp_line_at(scale : Double, v : Double, line : Double) -> Double {
+  if v <= 0.0 || scale < sp_curve_from || scale > 2.0 {
+    sp_at(scale, line)
+  } else {
+    line * (sp_at(scale, v) / v)
+  }
+}
+
+///|
 /// What sp_sizes' `i` becomes `f` of the way from table `k - 1` to table `k`.
 fn sp_table_at(k : Int, f : Double, i : Int) -> Double {
   let n = sp_sizes.length()
@@ -101,13 +114,21 @@ pub fn Ctx::sp_of(self : Ctx, px : Double) -> Double {
 }
 
 ///|
-/// What words of size `v` (or a line, a letter spacing said with them) are drawn at, at the system's size of words
-/// this frame, made as much smaller as where they are drawn says (Ctx::words_smaller) (Ctx::text, rich and editor take
-/// sizes this way; what lays out round words measured by hand, too).
+/// What words of size `v` (or a letter spacing said with them; their line, Ctx::sp_line) are drawn at, at the system's
+/// size of words this frame, made as much smaller as where they are drawn says (Ctx::words_smaller) (Ctx::text, rich and
+/// editor take sizes this way; what lays out round words measured by hand, too).
 pub fn Ctx::sp(self : Ctx, v : Double) -> Double {
   // (the system's size of words as the frame has it, followed: what is built at it built again as it changes)
   let fs = font_scale()
   let drawn = if fs == 1.0 { v } else { sp_at(fs, v) }
+  drawn * self.words_k
+}
+
+///|
+/// How high a line said `line` with words of size `v` is drawn, as Ctx::sp has the words (sp_line_at).
+fn Ctx::sp_line(self : Ctx, v : Double, line : Double) -> Double {
+  let fs = font_scale()
+  let drawn = if fs == 1.0 { line } else { sp_line_at(fs, v, line) }
   drawn * self.words_k
 }
 

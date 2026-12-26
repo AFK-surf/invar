@@ -1,0 +1,92 @@
+// A field in a row lined up by first lines (View::lines_up_first_line) or by baselines (View::lines_up_baseline): what
+// is beside it stands on the field's first line, wherever that is drawn, not in the middle of a field several lines tall.
+
+import "view"
+
+fn ffl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_first_line_test: " + msg)
+  }
+}
+
+/// How far under the row's top the words beside a field stand, and the field's own first line: the words of a label 11
+/// big on lines of 16, the field's 15 big on lines of 20, `over` over them in the box that holds it.
+fn ffl_row(text : String, over~ : Double = 8.0, least~ : Int = 1, most~ : Int = 1, tall? : Double, base~ : Bool = false, then? : String) -> (Double, Double) {
+  let f = Field::new(text=text)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).gap(8.0) |> ignore
+      if base { r.lines_up_baseline(true) |> ignore } else { r.lines_up_first_line(true) |> ignore }
+      r.box(fn(c : view::View) { c.words("About", look=view::WordsLook::of(11.0, line=16.0, wrap=false)) |> ignore }) |> ignore
+      r.box(fn(b : view::View) {
+        b.width(200.0).padding((12.0, over, 12.0, over)) |> ignore
+        b.box(fn(c : view::View) {
+          match tall { Some(h) => { c.height(h) |> ignore } None => () }
+          field(c, f, font_size=15.0, line=20.0, min_lines=least, max_lines=most, label="About")
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=400.0, platform=0)
+  t.frame()
+  match then {
+    Some(s) => {
+      f.set(s)
+      t.frames(2) |> ignore
+    }
+    None => ()
+  }
+  let mut label = 0.0
+  for d in t.drawn() {
+    if d.words == "About" { label = d.y }
+  }
+  t.dispose()
+  (label, over)
+}
+
+test "a row lined up by first lines puts what is beside a field several lines tall on its first line" {
+  // (the middle of a line of 20 is 10 under its top, of the label's own line 8)
+  for case in [("", None), ("One line", None), ("One\nand two\nand three\nand four\nand five", None), ("One", Some("One\nand two\nand three\nand four\nand five"))] {
+    let (text, then) = case
+    let (label, over) = ffl_row(text, least=4, most=8, then?=then)
+    ffl_check((label + 8.0 - (over + 10.0)).abs() < 0.51, "“\{text}”: the label's middle at \{label + 8.0}, the first line's at \{over + 10.0}")
+  }
+}
+
+test "a row lined up by first lines puts what is beside a field of one line on that line, however tall the field is said to be" {
+  for tall in [None, Some(20.0), Some(72.0)] {
+    let (label, over) = ffl_row("One line", tall?=tall)
+    ffl_check((label + 8.0 - (over + 10.0)).abs() < 0.51, "the label's middle at \{label + 8.0}, the first line's at \{over + 10.0}")
+  }
+}
+
+test "a row lined up by baselines puts what is beside a field on the baseline of its first line, not at its foot" {
+  // (as words of the field's own size and line in its place are lined up)
+  let words = ffl_words()
+  for text in ["", "One line", "One\nand two\nand three"] {
+    let (label, _) = ffl_row(text, least=3, most=8, base=true)
+    ffl_check((label - words).abs() < 0.51, "“\{text}”: the label at \{label}, beside words at \{words}")
+  }
+  let (label, _) = ffl_row("One line", base=true)
+  ffl_check((label - words).abs() < 0.51, "one line: the label at \{label}, beside words at \{words}")
+}
+
+/// Where the label stands beside words of the field's size and line, in the same box, lined up by baselines.
+fn ffl_words() -> Double {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).gap(8.0).lines_up_baseline(true) |> ignore
+      r.box(fn(c : view::View) { c.words("About", look=view::WordsLook::of(11.0, line=16.0, wrap=false)) |> ignore }) |> ignore
+      r.box(fn(b : view::View) {
+        b.width(200.0).padding((12.0, 8.0, 12.0, 8.0)) |> ignore
+        b.box(fn(c : view::View) { c.words("One\nand two\nand three", look=view::WordsLook::of(15.0, line=20.0)) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=400.0, platform=0)
+  t.frame()
+  let mut label = 0.0
+  for d in t.drawn() {
+    if d.words == "About" { label = d.y }
+  }
+  t.dispose()
+  label
+}

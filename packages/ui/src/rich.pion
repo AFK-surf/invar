@@ -3248,7 +3248,8 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   // its style (style.pion) under what is said here, as Ctx::text's
   let st = self.text_patch(style)
   let (s_size, s_line) = self.text_sizes(st)
-  let size = self.sp(first(size, s_size).unwrap_or(15.0))
+  let size_said = first(size, s_size).unwrap_or(15.0)
+  let size = self.sp(size_said)
   let weight = first(weight, opt_weight(st.weight)).unwrap_or(400)
   let color = first(color, opt_color(self.theme, st.color)).unwrap_or(0x1D1D1FFFL)
   // An em line follows the drawn size, including the system's non-linear text scaling.
@@ -3256,7 +3257,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     Some(em) => size * em
     Option::None =>
     match first(line, s_line) {
-      Some(l) => self.sp(l)
+      Some(l) => self.sp_line(size_said, l)
       Option::None => self.theme.text_line * size
     }
   }

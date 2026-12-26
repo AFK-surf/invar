@@ -427,6 +427,7 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
     ((at + 1) % n)
   }
   self.move_focus(stops[next].id)
+  tree_field_picked_whole(stops[next].id)
 }
 
 ///|

@@ -1120,6 +1120,10 @@ fn EditorState::typed_told(
     }
   })
   signals::end_batch()
+  // (the pointer's is where the person looks: nothing moves under it)
+  if !(by is Pointed) {
+    tree_field_caret_shown(self)
+  }
 }
 
 ///|
@@ -2464,8 +2468,9 @@ fn EditorSizing::least_h(self : EditorSizing, min_lines : Int, max_lines : Int) 
 /// An editor of words `font_size` big (at `weight`, regular unless said) on lines `line` apart (0: `text_line` of its size, the theme's it is built in),
 /// `max_lines` at most, `plain` (no frame of its own: what holds it draws one) or framed, as Ctx::editor lays it out.
 fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines : Int, plain : Bool, text_line : Double, weight~ : Int = weight_regular) -> EditorSizing {
-  let font_size = self.sp(font_size)
-  let line = if line > 0.0 { self.sp(line) } else { text_line * font_size }
+  let size_said = font_size
+  let font_size = self.sp(size_said)
+  let line = if line > 0.0 { self.sp_line(size_said, line) } else { text_line * font_size }
   let (_, _, own_lh) = font_metrics(font_size, weight)
   let lh = if line > 0.0 { line } else { own_lh }
   let (pad_x, pad_y) = if plain { (0.0, 0.0) } else { (12.0, 9.0) }
@@ -2509,13 +2514,15 @@ fn field_spacing(tracking : Double) -> Double {
 }
 
 ///|
-/// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
-/// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
+/// An editor's words `shown` laid out `w` wide inside it (font_size, weight, wrap, line, trim as its node's): its measure
+/// as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
 fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, spacing~ : Double, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
   let tl = layout_field_words(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl=false)
+  // (where their first line is drawn, for what lines the field up by it: view_baseline.pion)
+  view_words_first_told_at(field_first_ascent(tl, font_size, weight, style, line, trim, wrap), tl.line_h)
   (tl.w, tl.h)
 }
 
@@ -3070,13 +3077,19 @@ fn field_is_single_line(fb : FieldBox, tl : TextLayout) -> Bool {
 }
 
 ///|
+/// How far under the top of a field's words laid out as `tl` the baseline of their first line is drawn: a single
+/// un-wrapped line's on its script-independent line metrics.
+fn field_first_ascent(tl : TextLayout, font_size : Double, weight : Int, style : Int, line : Double, trim : Bool, wrap : Bool) -> Double {
+  if wrap || tl.line_count() != 1 {
+    return tl.ascent
+  }
+  text_line_set(font_size, weight, style, Option::None, line, trim, false).ascent
+}
+
+///|
 /// Vertical shift keeping a single-line field's baseline on its script-independent line metrics.
 fn field_single_line_dy(fb : FieldBox, tl : TextLayout, style : Int) -> Double {
-  if !field_is_single_line(fb, tl) {
-    return 0.0
-  }
-  let base = text_line_set(fb.font_size, fb.weight, style, Option::None, fb.line_h, fb.trim, false)
-  base.ascent - tl.ascent
+  field_first_ascent(tl, fb.font_size, fb.weight, style, fb.line_h, fb.trim, fb.wrap) - tl.ascent
 }
 
 ///|
@@ -3985,6 +3998,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     sets_sig: Option::None,
     inlines_fn: Option::None,
     pick_wait: Option::None,
+    caret_put: -1,
     laid_focused_id: 0,
   }
 }
@@ -3994,6 +4008,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
 /// or redo, Field::set); told where they are followed once the whole of what changed them is done
 /// (EditorState::words_told).
 fn EditorState::put_words(self : EditorState, text : String) -> Unit {
+  self.caret_put = -1
   self.text = text
 }
 
@@ -4241,7 +4256,9 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
       break
     }
   }
+  let caret_put = if caret is Some(_) { at } else { -1 }
   if !text_changed && !spans_changed && st.marked == "" && st.caret == at && st.anchor == at {
+    st.caret_put = caret_put
     st.bump_app_edit()
     if flush {
       sync_ime_if_focused_outside_build(st)
@@ -4259,6 +4276,7 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
   st.spans = next_spans
   st.caret = at
   st.anchor = at
+  st.caret_put = caret_put
   st.pref_x = -1.0
   st.upstream = -1
   if text == "" {
@@ -4513,6 +4531,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let cur_len = utf16::len(old_text)
   let (want_a, want_b) = st.snap_selection(imin(imax(from, 0), cur_len), imin(imax(to, 0), cur_len))
   if want_a == old_a && want_b == old_b {
+    st.caret_put = if want_a == want_b { want_b } else { -1 }
     return
   }
   let had_marked = utf16::len(st.marked) > 0
@@ -4525,6 +4544,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let (sn_a, sn_b) = st.snap_selection(imin(imax(from, 0), new_len), imin(imax(to, 0), new_len))
   st.anchor = sn_a
   st.caret = sn_b
+  st.caret_put = if sn_a == sn_b { sn_b } else { -1 }
   st.pref_x = -1.0
   st.upstream = -1
   st.bump_app_edit()
