@@ -618,7 +618,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_render_batch_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_batch_test"
     # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
@@ -723,7 +723,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_render_sleep_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_sleep_test"
     # Wait for all WebKit-using tests and batch part 2 while holding zero slots (slot B: batch --part 2 -> sleep -> veil).
@@ -742,7 +742,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_render_atlas_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_atlas_test "$OUT_DIR/apple_render_atlas_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_atlas_test"
     run_gpu_t "$OUT_DIR/apple_render_atlas_test"
@@ -755,7 +755,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_render_veil_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
       -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_veil_test"
     # Wait for all WebKit-using tests, batch part 2, and sleep while holding zero slots (slot B: batch --part 2 -> sleep -> veil).
@@ -774,6 +774,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     trap 'touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     wait_for_gate_files apple_render_retry_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
+    # Keep -O2 here so ARC lifetime optimization remains exercised for the readback completion handler test.
     build_one apple_render_retry_test "$OUT_DIR/apple_render_retry_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -794,7 +795,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_spin_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_spin_test "$OUT_DIR/apple_spin_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_spin_test"
     run_gpu_t "$OUT_DIR/apple_spin_test"
@@ -806,7 +807,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_offscreen_layer_pipelines_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_offscreen_layer_pipelines_test "$OUT_DIR/apple_offscreen_layer_pipelines_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_offscreen_layer_pipelines_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_offscreen_layer_pipelines_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_offscreen_layer_pipelines_test"
     run_gpu_t "$OUT_DIR/apple_offscreen_layer_pipelines_test"
@@ -818,7 +819,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     wait_for_gate_files apple_color_gamut_test \
       "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
     build_one apple_color_gamut_test "$OUT_DIR/apple_color_gamut_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_color_gamut_test.m \
+      cc -Wall -Werror -O0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_color_gamut_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
       -framework AVFoundation -framework CoreMedia -framework CoreVideo -lz \
       -o "$OUT_DIR/apple_color_gamut_test"
