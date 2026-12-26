@@ -1,0 +1,64 @@
+// What headless's own controls say of themselves beside their role, their words and their state (view's Said), with
+// nothing asked of who draws them.
+
+import "signals"
+import "view"
+
+fn said_more_of(tree : view::Tree, role : view::Role) -> view::Said {
+  for n in tree.said_order() {
+    match n.said {
+      Some(s) => if s.role == role { return s }
+      None => ()
+    }
+  }
+  panic("no \{role.to_string()}")
+}
+
+test "a field says it is invalid, required or read only, whichever says what its control is" {
+  let wrong = signals::signal(true)
+  let locked = signals::signal(false)
+  let its_own = TextField::new(fn() { "Email" }, invalid=fn() { wrong.get() }, required=fn() { true }, read_only=fn() { locked.get() })
+  let theirs = TextField::new(fn() { "Query" }, invalid=fn() { wrong.get() }, required=fn() { true }, read_only=fn() { locked.get() })
+  let tree = make_tree(fn(root : view::View) {
+    let _ = its_own.control(root, fn(_, _) { () })
+    // (a control that says itself what it is, as a field of ui's does)
+    let _ = root.box(fn(v) {
+      theirs.control_node(v)
+      v.says(.By(fn() { Some(view::said(.Combobox, label=theirs.label_text())) })) |> ignore
+    })
+  })
+  for now in [(true, false), (false, true), (false, false)] {
+    wrong.set(now.0)
+    locked.set(now.1)
+    let _ = tree.frame(300.0, 200.0, now=0.0)
+    for role in [view::Role::TextField, view::Role::Combobox] {
+      let s = said_more_of(tree, role)
+      assert(s.required && s.invalid == now.0 && s.read_only == now.1, "\{role.to_string()}: invalid \{s.invalid}, required \{s.required}, read only \{s.read_only}")
+    }
+  }
+  tree.dispose()
+}
+
+test "what stands says so, and what holds several choices" {
+  let none = fn(_ : view::View) { () }
+  for stands in [true, false] {
+    let axis = if stands { GroupAxis::Vertical } else { GroupAxis::Horizontal }
+    let tree = make_tree(fn(root : view::View) {
+      let _ = toolbar(root, fn() { "Tools" }, fn(v, _) { none(v) }, axis=axis)
+      let _ = radio_group(root, fn() { "Parts" }, fn() { 1 }, fn(_) { () }, fn(v, _) { none(v) }, kind=GroupKind::Tab, axis=axis)
+      let _ = radio_group(root, fn() { "Size" }, fn() { 1 }, fn(_) { () }, fn(v, _) { none(v) }, axis=axis)
+      let _ = slider(root, fn() { "Volume" }, fn() { 1.0 }, min=0.0, max=5.0, step=1.0, fn(_) { () }, fn(v, _) { none(v) }, vertical=stands)
+      let _ = listbox(root, fn() { "Cities" }, fn(_ : Int) { false }, fn(_) { () }, fn(v, _) { none(v) }, multiple=stands)
+      let _ = tree(root, fn() { "Files" }, fn(_ : Int) { false }, fn(_) { () }, fn(_) { false }, fn(_, _) { () }, fn(v, _) { none(v) }, multiple=stands)
+    })
+    let _ = tree.frame(300.0, 200.0, now=0.0)
+    let want = if stands { Some(true) } else { Option::None }
+    for role in [view::Role::Toolbar, view::Role::TabList, view::Role::RadioGroup, view::Role::Slider] {
+      assert(said_more_of(tree, role).vertical == want, "how a \{role.to_string()} lies")
+    }
+    for role in [view::Role::Listbox, view::Role::Tree] {
+      assert(said_more_of(tree, role).multiple == stands, "whether a \{role.to_string()} holds several choices")
+    }
+    tree.dispose()
+  }
+}

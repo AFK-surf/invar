@@ -11,8 +11,8 @@ import "view"
 // look given the label and the description to say (`TextField::label_text`, `TextField::said_description`). The label
 // (`TextField::label`) is read out `Text`; what describes it (`TextField::description`) `Text`, not read out while it
 // says nothing; the error (`TextField::error`) a `Status`, so that it is read out as it comes, and not read out while
-// the field is valid or the error says nothing. Required and read only are no words of view's Said yet: its look
-// reads them (`TextField::required`, `TextField::read_only`) and shows them.
+// the field is valid or the error says nothing. That it is invalid, required or read only is added to what its control
+// says of itself, whichever says it (view's Said); its look shows them.
 //
 // The hand and the keys. A press on the label (the pointer's, a finger's, a screen reader's Activate) gives the keys
 // to the control, shown, while the field is not disabled; the label takes no focus of its own and is no stop of Tab's.
@@ -138,10 +138,14 @@ pub fn TextField::focus(self : TextField) -> Bool {
 
 ///|
 /// `node` made its control where its caller's control says what it is itself (a field of ui's, saying its words): the
-/// label's press gives it the keys. Nothing is said of it here; its look gives it the label and the description
-/// (`TextField::label_text`, `TextField::said_description`). Let go with the node.
+/// label's press gives it the keys. Its look gives it the label and the description (`TextField::label_text`,
+/// `TextField::said_description`); that it is invalid, required or read only is added here. Let go with the node.
 pub fn TextField::control_node(self : TextField, node : view::View) -> Unit {
   self.control_.set(Some(node))
+  node.says_over(fn(s) {
+    view::Said::{ ..s, invalid: s.invalid || self.invalid(), required: s.required || self.required(), read_only: s.read_only || self.read_only() }
+  })
+  |> ignore
   node.owns(fn() { if same_node(self.control_.untracked(), Some(node)) { self.control_.set(Option::None) } }) |> ignore
 }
 

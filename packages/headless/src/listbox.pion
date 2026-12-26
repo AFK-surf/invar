@@ -155,7 +155,7 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     look(v, lb)
     v
-    .says(.By(fn() { Some(view::said(.Listbox, label=label())) }))
+    .says(.By(fn() { Some(view::said(.Listbox, label=label(), multiple=multiple)) }))
     .on_key(fn(k) {
       if disabled() || !focus_in(v, false) {
         return false

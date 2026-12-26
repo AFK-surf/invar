@@ -1,0 +1,84 @@
+// What a screen reader asks of a node that says it can be expanded or collapsed (view::Action::Expand, Collapse) reaches
+// what the node binds to it by name, as Dismiss does.
+
+import "signals"
+import "view"
+
+test "a reader's expand and collapse reach the node that offers them" {
+  let open = signals::signal(false)
+  let asked : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(390.0).height(844.0)
+    root.box(fn(v) {
+      v.width(390.0).height(44.0)
+      .says(.By(fn() {
+        let offers = if open.get() { view::Action::Collapse } else { view::Action::Expand }
+        Some(view::said(.Group, label="Details", expanded=open.get(), actions=[offers]))
+      }))
+      .on_action("expand", fn(_) { asked.push("expand"); open.set(true); true })
+      .on_action("collapse", fn(_) { asked.push("collapse"); open.set(false); true })
+      |> ignore
+    })
+  }, w=390.0, h=844.0)
+  t.set_a11y(true)
+  t.frames(2)
+  let ask = fn(action : String) {
+    for line in t.a11y_update().split("\n") {
+      let f = line.split(a11y_sep)
+      if f.length() > 16 && f[8] == "Details" {
+        a11y_took("{\"id\":" + f[15] + ",\"action\":\"" + action + "\"}")
+      }
+    }
+    t.frame()
+  }
+  ask("expand")
+  debug_assert(asked.join(" ") == "expand", "expand asked: \{asked.join(" ")}")
+  ask("collapse")
+  debug_assert(asked.join(" ") == "expand collapse", "collapse asked: \{asked.join(" ")}")
+  t.dispose()
+}
+
+///|
+fn expand_asked(t : Tester, label : String, action : String) -> Unit {
+  for line in t.a11y_update().split("\n") {
+    let f = line.split(a11y_sep)
+    if f.length() > 16 && f[8] == label { a11y_took("{\"id\":" + f[15] + ",\"action\":\"" + action + "\"}") }
+  }
+  t.frame()
+}
+
+test "expand and collapse asked of a node that does not take them reach no other, nor one that is off or offers them no more" {
+  let off = signals::signal(false)
+  let open = signals::signal(true)
+  let asked : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let one = fn(name : String, takes : Bool) {
+      root.box(fn(v) {
+        v.height(40.0)
+        .says(fn() { Some(view::said(.Group, label=name, expanded=open.get(), disabled=off.get(), actions=if open.get() { [.Collapse] } else { [.Expand] })) })
+        .on_action("expand", fn(_) { asked.push(name + " expand"); takes })
+        .on_action("collapse", fn(_) { asked.push(name + " collapse"); takes })
+        |> ignore
+      }) |> ignore
+    }
+    one("A", false)
+    one("B", true)
+  }, w=320.0, h=200.0)
+  t.set_a11y(true)
+  t.frames(2)
+  expand_asked(t, "A", "collapse")
+  debug_assert(asked.join(", ") == "A collapse", "asked of A alone: " + asked.join(", "))
+  asked.clear()
+  expand_asked(t, "B", "expand")
+  debug_assert(asked.is_empty(), "what it does not offer: " + asked.join(", "))
+  // (told while it was on, asked once it is off)
+  off.set(true)
+  t.frames(2)
+  expand_asked(t, "B", "collapse")
+  debug_assert(asked.is_empty(), "off: " + asked.join(", "))
+  off.set(false)
+  t.frames(2)
+  expand_asked(t, "B", "collapse")
+  debug_assert(asked.join(", ") == "B collapse", "on again: " + asked.join(", "))
+  t.dispose()
+}

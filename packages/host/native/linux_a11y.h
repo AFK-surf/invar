@@ -485,11 +485,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     A11yNode *o = a11y_node(n->nid);
     if (o) {
       n->parent = o->parent;
-      for (guint k = 0; k < o->kids->len; k++) {
-        int id = g_array_index(o->kids, int, k), kept = 0;
-        for (guint j = 0; j < n->kids->len && !kept; j++) kept = g_array_index(n->kids, int, j) == id;
-        if (!kept) g_array_append_val(let_go, id);
-      }
+      // (all it held: those something told still holds are in `held`, passed over below; never looked for in its list,
+      // which is as long)
+      g_array_append_vals(let_go, o->kids->data, o->kids->len);
       // (its accessible kept where its role is: what holds it on to it holds the same one)
       if (o->obj && strcmp(o->role, n->role) == 0) n->obj = g_steal_pointer(&o->obj);
     }

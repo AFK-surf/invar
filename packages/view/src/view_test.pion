@@ -293,24 +293,7 @@ test "said accessibility tree and words_within" {
   let tree = Tree::new(fn(root : View) {
     let _ = root.box(fn(v : View) {
       v.width(Is(Some(100.0))).height(Is(Some(30.0)))
-      let _ = v.says(Is(Some(Said::{
-        role: Button,
-        label: "Submit",
-        description: "",
-        value: "",
-        range: None,
-        check: None,
-        expanded: None,
-        selected: None,
-        pressed: None,
-        actions: [],
-        controls: None,
-        active_descendant: None,
-        role_description: "",
-        current: None,
-        haspopup: None,
-        disabled: None,
-      })))
+      let _ = v.says(Is(Some(said(Button, label="Submit"))))
     })
   })
   tree.frame(200.0, 100.0, now=0.0)

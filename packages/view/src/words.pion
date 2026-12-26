@@ -848,6 +848,480 @@ fn Node::words_told(self : Node) -> Unit {
 }
 
 ///|
+/// What a node makes while its words hold a link (View::while_linked): `slot` what holds it, while they do; `owed`, to be
+/// looked at again after the layout.
+struct WhileLinked {
+  make : (View) -> Unit
+  loc : String
+  mut slot : Option[View]
+  mut owed : Bool
+}
+
+///|
+/// `make` done while its words in pieces (View::words_runs) hold a link, with a node of no box of its own to make in and
+/// to follow by: made at once where they do now, else once what set them is laid out, before it is drawn; let go of
+/// whole, all it made and follows, as they hold none any more, and made anew as they do again. Words with no link follow
+/// nothing for it: a page of them, any of which could hold one, pays for none. One at a time: said again, the one before
+/// is let go of. Its own cut (View::clips) cuts none of what is made: the words it is made for are not cut by it.
+pub fn View::while_linked(self : View, make : (View) -> Unit, loc~ : String = "") -> Unit {
+  guard self.live() is Some(n) else { return }
+  let was = n.interact.input.extra.on_linked
+  let l = WhileLinked::{ make: make, loc: loc, slot: Option::None, owed: false }
+  n.input_extra_mut().on_linked = Some(l)
+  // (said again: what the one before made let go of first; said once more by that, the last said is the one: linked_now
+  // makes nothing for another)
+  if was is Some(was) { self.linked_gone(was) }
+  self.linked_now(l)
+}
+
+///|
+fn View::linked_now(self : View, l : WhileLinked) -> Unit {
+  guard self.live() is Some(n) && n.interact.input.extra.on_linked is Some(on) && physical_equal(on, l) else { return }
+  match (l.slot, runs_linked(n.look.extra_part.runs)) {
+    (Option::None, true) => {
+      let slot = self.slot(l.loc)
+      l.slot = Some(slot)
+      slot.owning(fn() { (l.make)(slot) })
+    }
+    (Some(_), false) => self.linked_gone(l)
+    _ => ()
+  }
+}
+
+///|
+/// What `l` made let go of, if it made any.
+fn View::linked_gone(self : View, l : WhileLinked) -> Unit {
+  guard l.slot is Some(slot) else { return }
+  l.slot = Option::None
+  // (its links gone from it as its words were said: nothing of it laid out, nor anything again for it)
+  let boxes : Array[flex::Node] = []
+  self.tree.boxes(slot.at, boxes)
+  if boxes.is_empty() { slot.let_go() } else { self.drop(slot) }
+}
+
+///|
+fn runs_linked(rs : Array[text::Run]) -> Bool {
+  for r in rs {
+    if r.link != "" { return true }
+  }
+  false
+}
+
+///|
+/// The words of node `at` said now: what it makes while they hold a link (View::while_linked) made or let go of after the
+/// layout, where that differs then.
+fn Tree::runs_linked_told(self : Tree, at : Int, n : Node) -> Unit {
+  guard n.interact.input.extra.on_linked is Some(l) && !l.owed && runs_linked(n.look.extra_part.runs) != (l.slot is Some(_)) else { return }
+  l.owed = true
+  let v = self.handle(at)
+  v.after_layout(fn() {
+    l.owed = false
+    v.linked_now(l)
+  })
+  |> ignore
+}
+
+///|
+/// The slot holding what node `n` made for the links of its words (View::while_linked), -1 for none: each a part of words
+/// it draws itself, which its own cut (View::clips) never cuts, so nor is what is drawn round them; the rest it holds is.
+fn Node::links_slot(self : Node) -> Int {
+  match self.interact.input.extra.on_linked {
+    Some(l) => match l.slot { Some(s) => s.at, Option::None => -1 }
+    Option::None => -1
+  }
+}
+
+///|
+/// Whether node `id` has made something for the links of its words, which its own cut does not cut (View::while_linked).
+pub fn Tree::links_made(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.nodes[id.at].links_slot() >= 0
+}
+
+///|
+/// The node whose words' links node `at` was made for (View::while_linked), it being held by no other: that one's own
+/// cut does not cut it. None for any other node.
+pub fn Tree::link_words_of(self : Tree, at : Int) -> Option[NodeId] {
+  guard at >= 0 && at < self.nodes.length() else { return Option::None }
+  // (its slot holds those of what is made for each link)
+  let mut slot = at
+  let mut of = self.nodes[at].parent()
+  while of >= 0 && self.nodes[of].slot() {
+    slot = of
+    of = self.nodes[of].parent()
+  }
+  guard of >= 0 && slot != at && self.nodes[of].links_slot() == slot else { return Option::None }
+  Some(NodeId::{ at: of, gen: self.nodes[of].gen() })
+}
+
+///|
+let reach_far : Double = 1.0e9
+
+///|
+let reach_all : (Double, Double, Double, Double) = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+
+///|
+let reach_none : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+
+///|
+/// What of a node can be seen (View::shown_within_now), in its own terms, each as x0, y0, x1, y1: `cut`, what the boxes
+/// that cut what they hold leave of it, unbounded where none does; `seen`, that and the window with it; `sure`, a part of
+/// `seen` no round corner cuts into, all of it where none is round. What those that scroll can bring there is in each.
+/// `bounds`: what `seen` and the round corners come to together, worked out where it is neither in `sure` nor out of
+/// `seen`; none where no corner is round.
+pub struct ShownWithin {
+  pub mut cut : (Double, Double, Double, Double)
+  pub mut seen : (Double, Double, Double, Double)
+  priv mut sure : (Double, Double, Double, Double)
+  priv bounds : Array[ReachBound]
+}
+
+///|
+/// One of what bounds what can be seen of a node, the window or a box that cuts what it holds, the outermost first: where
+/// it is, how round its corners are (top left, then round it), and how far what is right in it can be moved before it is
+/// cut there: to the left and the right, up and down. Where it is and how far that goes are as with all that scrolls in it
+/// at its start (ShownWithin::settle), so the same however far that is scrolled now.
+struct ReachBound {
+  mut at : (Double, Double, Double, Double)
+  round : (Double, Double, Double, Double)
+  mut goes : (Double, Double, Double, Double)
+}
+
+///|
+let corners_none : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+
+///|
+/// What boxes cut away of (x0, y0, x1, y1) left out, the window's edges no cut: what of it shows, or can be scrolled to
+/// where it does. None where nothing does: where there is no one place, with all that scrolls anywhere it can be, that some
+/// of it, every box that cuts it, round corners and all, and the window have together.
+pub fn ShownWithin::of(self : ShownWithin, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Option[(Double, Double, Double, Double)] {
+  let q = (x0, y0, x1, y1)
+  let r = reach_both(q, self.cut)
+  guard r.2 > r.0 && r.3 > r.1 else { return Option::None }
+  let s = reach_both(q, self.seen)
+  guard s.2 > s.0 && s.3 > s.1 else { return Option::None }
+  if !self.bounds.is_empty() {
+    let u = reach_both(q, self.sure)
+    if !(u.2 > u.0 && u.3 > u.1) && !self.meets(s) { return Option::None }
+  }
+  Some(r)
+}
+
+///|
+/// Whether all of (x0, y0, x1, y1) is known to show, or to be brought where it does, none of it cut: false where that
+/// would have to be worked out.
+pub fn ShownWithin::holds(self : ShownWithin, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let b = self.sure
+  x0 >= b.0 && y0 >= b.1 && x1 <= b.2 && y1 <= b.3
+}
+
+///|
+fn reach_both(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  (dmax(a.0, b.0), dmax(a.1, b.1), dmin(a.2, b.2), dmin(a.3, b.3))
+}
+
+///|
+/// Whether some of `q` is within all of `bounds` at once, for some way of scrolling what scrolls: from the innermost out,
+/// where what is left of it can be moved to, then what of that is not cut away there.
+fn ShownWithin::meets(self : ShownWithin, q : (Double, Double, Double, Double)) -> Bool {
+  // (its corners round it, what it holds always on the same side: moved and cut, it stays so, and with no hollow)
+  let mut it = [(q.0, q.1), (q.2, q.1), (q.2, q.3), (q.0, q.3)]
+  for let mut k = self.bounds.length() - 1; k >= 0; k = k - 1 {
+    let b = self.bounds[k]
+    let g = b.goes
+    if g.0 != 0.0 || g.1 != 0.0 { it = reach_swept(it, true, g.0, g.1) }
+    if g.2 != 0.0 || g.3 != 0.0 { it = reach_swept(it, false, g.2, g.3) }
+    let (x0, y0, x1, y1) = b.at
+    it = reach_halved(it, -1.0, 0.0, 0.0 - x0)
+    it = reach_halved(it, 1.0, 0.0, x1)
+    it = reach_halved(it, 0.0, -1.0, 0.0 - y0)
+    it = reach_halved(it, 0.0, 1.0, y1)
+    let c = b.round
+    it = reach_rounded(it, x0 + c.0, y0 + c.0, -1.0, -1.0, c.0)
+    it = reach_rounded(it, x1 - c.1, y0 + c.1, 1.0, -1.0, c.1)
+    it = reach_rounded(it, x1 - c.2, y1 - c.2, 1.0, 1.0, c.2)
+    it = reach_rounded(it, x0 + c.3, y1 - c.3, -1.0, 1.0, c.3)
+    if it.length() < 3 { return false }
+  }
+  true
+}
+
+///|
+/// All that `it` goes over, moved from `from` to `to` one way: each side goes with the end it faces.
+fn reach_swept(it : Array[(Double, Double)], across : Bool, from : Double, to : Double) -> Array[(Double, Double)] {
+  let n = it.length()
+  let out = []
+  // (which end the side from corner k on faces: 0 neither, it goes along the way)
+  let faces = fn(k : Int) {
+    let (a, b) = (it[k % n], it[(k + 1) % n])
+    if across { b.1 - a.1 } else { a.0 - b.0 }
+  }
+  for k, p in it {
+    let (before, after) = (faces(k + n - 1), faces(k))
+    let put = fn(f : Double) {
+      let d = if f > 0.0 { to } else { from }
+      out.push(if across { (p.0 + d, p.1) } else { (p.0, p.1 + d) })
+    }
+    if before != 0.0 { put(before) }
+    if after != 0.0 && !(before != 0.0 && (before > 0.0) == (after > 0.0)) { put(after) }
+  }
+  out
+}
+
+///|
+/// What of `it` is where x * nx + y * ny is no more than `most`.
+fn reach_halved(it : Array[(Double, Double)], nx : Double, ny : Double, most : Double) -> Array[(Double, Double)] {
+  let over = fn(p : (Double, Double)) { p.0 * nx + p.1 * ny - most }
+  if !collections::arr_iter(it).any(fn(p) { over(p) > 0.0 }) { return it }
+  let out = []
+  for k, p in it {
+    let q = it[(k + 1) % it.length()]
+    let (a, b) = (over(p), over(q))
+    if a <= 0.0 { out.push(p) }
+    if (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0) {
+      let t = a / (a - b)
+      out.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t))
+    }
+  }
+  out
+}
+
+///|
+/// What a round corner leaves of `it`: its round is of radius `r` about (cx, cy), and cuts what is past there both ways
+/// (`sx`, `sy`: which ways). Cut along the round where most of it is out, until none is by more than reach_round_off.
+fn reach_rounded(it : Array[(Double, Double)], cx : Double, cy : Double, sx : Double, sy : Double, r : Double) -> Array[(Double, Double)] {
+  let mut it = it
+  if r <= 0.0 { return it }
+  for _ in 0..<reach_round_cuts {
+    let mut far = r + reach_round_off
+    let mut worst = -1
+    for k, p in it {
+      let (dx, dy) = ((p.0 - cx) * sx, (p.1 - cy) * sy)
+      guard dx > 0.0 && dy > 0.0 else { continue }
+      let d = (dx * dx + dy * dy).sqrt()
+      if d > far {
+        far = d
+        worst = k
+      }
+    }
+    if worst < 0 { return it }
+    let (nx, ny) = ((it[worst].0 - cx) / far, (it[worst].1 - cy) / far)
+    it = reach_halved(it, nx, ny, cx * nx + cy * ny + r)
+    if it.length() < 3 { return it }
+  }
+  it
+}
+
+///|
+/// How far out of a round corner is taken for on it, and after how many cuts what is left is taken as it is (no corner a
+/// screen has room for needs as many).
+let reach_round_off : Double = 0.0005
+
+///|
+let reach_round_cuts : Int = 2048
+
+///|
+/// Whether the same, but for what is lost as where it is worked out from moves with it. Held against what was last told,
+/// never against what was passed over as the same: what changes little by little is told.
+fn ShownWithin::same(self : ShownWithin, o : ShownWithin) -> Bool {
+  guard reach_near(self.cut, o.cut) && reach_near(self.seen, o.seen) && reach_near(self.sure, o.sure) && self.bounds.length() == o.bounds.length() else { return false }
+  for i, k in self.bounds {
+    let l = o.bounds[i]
+    if !(reach_near(k.at, l.at) && reach_near(k.round, l.round) && reach_near(k.goes, l.goes)) { return false }
+  }
+  true
+}
+
+///|
+fn reach_near(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+  let near = fn(x : Double, y : Double) { (x - y).abs() < 0.00001 }
+  near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3)
+}
+
+///|
+/// Its `bounds` as with all that scrolls at its start, none where no corner is round (`cut` and `seen` say it all then).
+fn ShownWithin::settle(self : ShownWithin) -> Unit {
+  if !collections::arr_iter(self.bounds).any(fn(b) { b.round != corners_none }) {
+    self.bounds.truncate(0)
+    return
+  }
+  let mut x = 0.0
+  let mut y = 0.0
+  for let mut k = self.bounds.length() - 1; k >= 0; k = k - 1 {
+    let b = self.bounds[k]
+    let g = b.goes
+    // (one that goes on without end has no start)
+    let (sx, sy) = (if g.1 >= reach_far { 0.0 } else { g.1 }, if g.3 >= reach_far { 0.0 } else { g.3 })
+    x += sx
+    y += sy
+    b.goes = (g.0 - sx, g.1 - sx, g.2 - sy, g.3 - sy)
+    b.at = (b.at.0 - x, b.at.1 - y, b.at.2 - x, b.at.3 - y)
+  }
+}
+
+///|
+/// Where in the window, as all is placed now, what node `at` is can be for some of it to come into sight, and where node
+/// `at` is itself (across, down, how big): the window, what shows within each box holding it that cuts what it holds
+/// (View::clips, as it is drawn), and what those of them that scroll can bring there, each as far as it goes from where it
+/// is. Worked out from the outermost in, once down what holds it: cut by each, then grown by how far what it holds can
+/// still go each way. Nothing (`reach_none`) once nothing of it shows, however far what is within scrolls: that brings
+/// nothing past what holds it. Its own cut is none of it. Not followed.
+fn Tree::reach_at(self : Tree, at : Int) -> (ShownWithin, (Double, Double, Double)) {
+  // (where each that holds it is, from the window in, a slot where what holds it is)
+  let places : Array[Double] = []
+  self.projected(at, drawn=true, into=places) |> ignore
+  let held_by : Array[Int] = []
+  let mut up = at
+  while up >= 0 {
+    held_by.push(up)
+    up = self.nodes[up].parent()
+  }
+  let (ww, wh) = (self.room_w.untracked(), self.room_h.untracked())
+  let window = if ww > 0.0 && wh > 0.0 { (0.0, 0.0, ww, wh) } else { reach_all }
+  let r = ShownWithin::{ cut: reach_all, seen: window, sure: window, bounds: [ReachBound::{ at: window, round: corners_none, goes: corners_none }] }
+  let mut place = (0.0, 0.0, 1.0)
+  let mut p = 0
+  for let mut k = held_by.length() - 1; k >= 0; k = k - 1 {
+    let i = held_by[k]
+    if !self.nodes[i].slot() {
+      place = (places[p], places[p + 1], places[p + 2])
+      p += 3
+    }
+    if k > 0 {
+      let to = held_by[k - 1]
+      // (on a flight's way: bound by nothing that holds that)
+      if self.nodes[to].interact.motion.lift is Some(_) {
+        r.cut = reach_all
+        r.seen = window
+        r.sure = window
+        r.bounds.truncate(1)
+        r.bounds[0].goes = corners_none
+      } else {
+        self.reach_within(i, to, r, place)
+      }
+    }
+  }
+  (r, place)
+}
+
+///|
+/// Tree::reach_at's `r` of node `i`, placed at `place`, made what it is for node `at`, which it holds.
+fn Tree::reach_within(self : Tree, i : Int, at : Int, r : ShownWithin, place : (Double, Double, Double)) -> Unit {
+  let me = self.nodes[at]
+  let n = self.nodes[i]
+  // (one on its way in or out cuts it for that while alone; words cut none of their own links)
+  if n.look.clips() && !n.node_clips_self() && n.links_slot() != at {
+    let c = self.clip_at(i, reach_all, true, place=place)
+    r.cut = reach_cut(r.cut, c)
+    r.seen = reach_cut(r.seen, c)
+    let round = self.round_cut(i, n, place)
+    let u = reach_cut(c, r.sure)
+    r.sure = if round == corners_none { u } else { reach_cut(u, reach_unrounded(c, round)) }
+    r.bounds.push(ReachBound::{ at: c, round: round, goes: corners_none })
+  }
+  let held = n.scroll_held()
+  // (what it holds beside what it scrolls stays where it is)
+  guard held < 0 || held == at else { return }
+  // (how far what it holds can still go back and on along its way, and which way that is)
+  let across = if held < 0 { n.interact.input.bit(input_shows_across) } else { n.interact.motion.scroll_across() }
+  let (back, on) = if held < 0 {
+    // (what brings what it holds into sight by a way of its own, View::shows: as far as that takes)
+    if n.interact.input.extra.shows is Some(_) { (reach_far, reach_far) } else { return }
+  } else {
+    guard collections::ordered_map_get_mapkey(self.scrolls_at, i) is Some(s) else { return }
+    // (how far it is moved off its start now, as it is placed, and how far that can go)
+    let xf = me.look.extra_part.xform
+    let mut moved = if across { xf.dx } else { xf.dy }
+    if me.interact.motion.scroll_off is Some(_) {
+      let now = self.scroll_off_now(me)
+      moved += if across { now.0 } else { now.1 }
+    }
+    let most = s.most()
+    let rtl = across && signals::untracked(fn() { self.handle(i).dir_is_rtl() })
+    // (moved from 0 to -most; right to left, to most)
+    let (back, on) = if rtl { (most - moved, moved) } else { (0.0 - moved, most + moved) }
+    (dmax(0.0, back) * place.2, dmax(0.0, on) * place.2)
+  }
+  r.cut = reach_grown(r.cut, across, back, on)
+  r.seen = reach_grown(r.seen, across, back, on)
+  r.sure = reach_grown(r.sure, across, back, on)
+  let b = r.bounds[r.bounds.length() - 1]
+  let g = b.goes
+  b.goes = if across { (g.0 - on, g.1 + back, g.2, g.3) } else { (g.0, g.1, g.2 - on, g.3 + back) }
+}
+
+///|
+/// The part of box `b` between its round corners (`round`), as tall as they leave it, as wide where they leave no height.
+fn reach_unrounded(b : (Double, Double, Double, Double), round : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  let (y0, y1) = (b.1 + dmax(round.0, round.1), b.3 - dmax(round.2, round.3))
+  if y1 > y0 { return (b.0, y0, b.2, y1) }
+  let (x0, x1) = (b.0 + dmax(round.0, round.3), b.2 - dmax(round.1, round.2))
+  if x1 > x0 { (x0, b.1, x1, b.3) } else { reach_none }
+}
+
+///|
+/// `b` cut to `c`: nothing (`reach_none`) once nothing of it is left.
+fn reach_cut(b : (Double, Double, Double, Double), c : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  if b == reach_none { return b }
+  let r = (dmax(b.0, c.0), dmax(b.1, c.1), dmin(b.2, c.2), dmin(b.3, c.3))
+  if r.0 >= r.2 || r.1 >= r.3 { reach_none } else { r }
+}
+
+///|
+/// `b` grown by how far what is in it can still be moved into it, back and on, along one way; no end stays none.
+fn reach_grown(b : (Double, Double, Double, Double), across : Bool, back : Double, on : Double) -> (Double, Double, Double, Double) {
+  if b == reach_none { return b }
+  let from = fn(v : Double) { if v <= -reach_far || back >= reach_far { -reach_far } else { v - back } }
+  let to = fn(v : Double) { if v >= reach_far || on >= reach_far { reach_far } else { v + on } }
+  if across { (from(b.0), b.1, to(b.2), b.3) } else { (b.0, from(b.1), b.2, to(b.3)) }
+}
+
+///|
+/// The round corners node `i`, placed at `place`, cuts what it holds with, as it is drawn (its ground's, a radius no more
+/// than half its shorter side): 0 each where they are square or it cuts one way alone.
+fn Tree::round_cut(self : Tree, i : Int, n : Node, place : (Double, Double, Double)) -> (Double, Double, Double, Double) {
+  let ext = n.look.extra_part
+  let drawn = self.may_have_ground_drawn(i, n)
+  guard n.look.radius > 0.0 || ext.corners is Some(_) || drawn else { return corners_none }
+  guard self.node_clips_way(i, n) == 0 else { return corners_none }
+  let s = place.2
+  let w = n.flex.width
+  let h = dmax(0.0, n.flex.height + ext.rare.clips_past + self.fades_past_now(i))
+  let g = if drawn && !n.content_lens_active() { self.ground_drawn_unsettled(i, n) } else { ground_as_laid }
+  let (w, h) = (dmax(0.0, w + g.dw), dmax(0.0, h + g.dh))
+  let said = match (g.corners, ext.corners) {
+    (Some(c), _) => c
+    (Option::None, Some(c)) => c
+    _ => (n.look.radius, n.look.radius, n.look.radius, n.look.radius)
+  }
+  let c = corners_held_in(said, w, h)
+  (c.0 * s, c.1 * s, c.2 * s, c.3 * s)
+}
+
+///|
+/// What of it can be seen at all as it is placed now, in its own terms: what of it shows in the window, within each box
+/// holding it that cuts what it holds, and what those that scroll can bring there (Tree::reach_at); nothing where it is
+/// drawn no size at all (View::scale). Its own cut is none of it: its words are not cut by it. Not followed:
+/// View::on_shown_within.
+pub fn View::shown_within_now(self : View) -> ShownWithin {
+  guard self.live() is Some(_) else { return ShownWithin::{ cut: reach_all, seen: reach_all, sure: reach_all, bounds: [] } }
+  let (r, place) = self.tree.reach_at(self.at)
+  let (x, y, s) = place
+  guard s > 0.0 else { return ShownWithin::{ cut: reach_none, seen: reach_none, sure: reach_none, bounds: [] } }
+  let own = fn(b : (Double, Double, Double, Double)) {
+    if b == reach_none { return b }
+    let k = fn(v : Double, from : Double) { if v.abs() >= reach_far { v } else { (v - from) / s } }
+    (k(b.0, x), k(b.1, y), k(b.2, x), k(b.3, y))
+  }
+  r.settle()
+  let bounds = collections::arr_map(r.bounds, fn(k) {
+    let (c, g) = (k.round, k.goes)
+    let far = fn(v : Double) { if v.abs() >= reach_far { v } else { v / s } }
+    ReachBound::{ at: own(k.at), round: (c.0 / s, c.1 / s, c.2 / s, c.3 / s), goes: (far(g.0), far(g.1), far(g.2), far(g.3)) }
+  })
+  ShownWithin::{ cut: own(r.cut), seen: own(r.seen), sure: own(r.sure), bounds: bounds }
+}
+
+///|
 /// Its words in pieces and how they are set as they are said now (what lays them out: its own, the same it is drawn
 /// from as it is laid out next), not as the frame before drew them.
 pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook) {

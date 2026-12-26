@@ -143,7 +143,7 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
     .says(.By(fn() {
       let now = slider_snap(value(), min, max, step)
       let acts : Array[view::Action] = if disabled() { [] } else { [.Increment, .Decrement] }
-      Some(view::said(.Slider, label=label(), value=text_of(now), range=(min, now, max), actions=acts))
+      Some(view::said(.Slider, label=label(), value=text_of(now), range=(min, now, max), actions=acts, vertical?=said_vertical(vertical)))
     }))
     .on_step(fn(by) {
       if !disabled() {

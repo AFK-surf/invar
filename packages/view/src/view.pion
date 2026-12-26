@@ -6386,6 +6386,10 @@ fn apply_padding(tree : Tree, at : Int, l : Double, t : Double, r : Double, b : 
   if moved && n.placed() && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
     tree.look_marked_at(at)
   }
+  // (and what follows how they are set told, whether or not its box changes)
+  if moved {
+    n.words_told()
+  }
 }
 
 ///|
@@ -11121,6 +11125,7 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   if !nd.look.extra_part.runs.is_empty() {
     nd.set_look_runs(tree, at, no_text_runs)
+    tree.runs_linked_told(at, nd)
   }
   // (no longer a line placed ahead of time: View::words_placed's let go)
   if tree.placed_words_n > 0 {
@@ -11587,6 +11592,7 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
+  tree.runs_linked_told(at, nd)
   if paint {
     tree.words_paint_at = at
     tree.words_same_metrics = same
@@ -21213,10 +21219,12 @@ fn Tree::holds_now(self : Tree) -> Bool {
     let mut pad = (edge, edge, edge, edge)
     if edge > 0.0 {
       let mut i = self.nodes[part.at].parent()
+      let mut came = part.at
       while i >= 0 && i != col {
-        if self.nodes[i].look.clips() {
+        if self.nodes[i].look.clips() && self.nodes[i].links_slot() != came {
           pad = self.ring_margins(i, tx, y0, tx + self.nodes[part.at].flex.width * ts, y1, pad)
         }
+        came = i
         i = self.nodes[i].parent()
       }
     }
@@ -21291,7 +21299,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
         }
         Option::None => ()
       }
-      if edge > 0.0 && n.look.clips() {
+      if edge > 0.0 && n.look.clips() && n.links_slot() != came {
         pad = self.ring_margins(i, x0, y0, x1, y1, pad)
       }
       came = i
@@ -25368,8 +25376,9 @@ pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double,
 /// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `placed_overlay_dy` is subtracted
 /// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
 /// For scroll reveals, settled replaces each moved_by translation and each way of View::slides with its endpoint and
-/// ignores shared flights.
-fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false) -> (Double, Double, Double, Double) {
+/// ignores shared flights. `into`: where each that holds it is told too, from the window in, it last: across, down, how
+/// big (a slot, which adds nothing of its own, none).
+fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false, into? : Array[Double]) -> (Double, Double, Double, Double) {
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends
@@ -25383,7 +25392,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
   // in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
   // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
   // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
-  let memo = aux.proj_memo_on && drawn && !for_beside && !settled && !sticks && self.flights.length() == 0
+  let memo = aux.proj_memo_on && drawn && !for_beside && !settled && into is Option::None && !sticks && self.flights.length() == 0
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -25507,6 +25516,11 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
     }
     if memo && k > base {
       proj_memo_put(aux, chain[k], x, y, a, s)
+    }
+    if into is Some(places) {
+      places.push(x)
+      places.push(y)
+      places.push(s)
     }
   }
   chain.truncate(base)
@@ -30085,9 +30099,13 @@ fn Tree::input_bounds_rect(self : Tree, at : Int, n : Node) -> (Double, Double, 
   (x, y, x + n.lw * sc, y + n.lh * sc)
 }
 
-fn Tree::clip_at(self : Tree, i : Int, bounds : (Double, Double, Double, Double), drawn : Bool, settled~ : Bool = false) -> (Double, Double, Double, Double) {
+/// `bounds` cut by node `i`'s clip (View::clips), it where it is placed, `place` where that is known.
+fn Tree::clip_at(self : Tree, i : Int, bounds : (Double, Double, Double, Double), drawn : Bool, settled~ : Bool = false, place? : (Double, Double, Double)) -> (Double, Double, Double, Double) {
   let n = self.nodes[i]
-  let (x, y, sc) = if settled { self.reveal_place(i) } else { self.placed(i, drawn=drawn) }
+  let (x, y, sc) = match place {
+    Some(p) => p
+    Option::None => if settled { self.reveal_place(i) } else { self.placed(i, drawn=drawn) }
+  }
   let own = !n.node_clips_self()
   let way = self.node_clips_way(i, n)
   let foot_h = if own { dmax(0.0, n.flex.height + n.look.extra_part.rare.clips_past + self.fades_past_now(i)) } else { n.flex.height }
@@ -30144,12 +30162,13 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
   }
   // (on a flight's way, it or what holds it: bound by nothing that holds that, shared.pion)
   let mut i = if m.interact.motion.lift is Some(_) { -1 } else { m.parent() }
+  let mut came = id.at
   while i >= 0 {
     let n = self.nodes[i]
     if n.interact.input.extra.tucked_under is Some(t) {
       b = self.tucked_bound(t, b)
     }
-    if drawing && n.look.clips() {
+    if drawing && n.look.clips() && n.links_slot() != came {
       b = self.clip_at(i, b, true)
     } else if !drawing && n.interact.input.bit(input_bounds_input) {
       let (x0, y0, x1, y1) = self.input_bounds_rect(i, n)
@@ -30158,6 +30177,7 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
     if n.interact.motion.lift is Some(_) {
       break
     }
+    came = i
     i = n.parent()
   }
   b

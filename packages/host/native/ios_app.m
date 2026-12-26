@@ -3877,8 +3877,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
-      for (NSNumber *k in o.kids)
-        if (![n.kids containsObject:k]) [let_go addObject:k];
+      // (all it held: those something told still holds are in `held`, passed over below; never looked for in its list,
+      // which is as long)
+      [let_go addObjectsFromArray:o.kids];
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label] || ![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] ||
           o.at != n.at || o.controls != n.controls || o.activeDescendant != n.activeDescendant)

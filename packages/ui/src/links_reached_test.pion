@@ -1,0 +1,1268 @@
+// The links in a node's words (runs_links) reached without a pointer: each a node of its own over its pieces of line,
+// a stop of Tab's that Enter follows, told a reader as a link where it is drawn; the pointer's and a finger's presses
+// still the words' own.
+
+import "signals"
+import "text"
+import "view"
+
+test "a link in running words is a stop of the keyboard's, followed by Enter, and told a reader where it is drawn" {
+  let terms = text::link("terms of use", "https://example.com/terms")
+  let notes = text::link("privacy notes that take more than one line", "https://example.com/privacy")
+  let runs = signals::signal([text::plain("Read the "), terms, text::plain(" and the "), notes, text::plain(" first.")])
+  let look = signals::signal(view::WordsLook::of(15.0, line=22.0))
+  let dir = signals::signal(Some(view::Direction::Ltr))
+  let wide = signals::signal(240.0)
+  let went : Array[String] = []
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { dir.get() }).lines_up(view::Along::Start)
+    root.box(fn(v) {
+      v.width(fn() { Some(wide.get()) }).words_runs(fn() { runs.get() }).words_look(fn() { look.get() })
+      words.v = Some(v)
+      runs_links(v, fn() { runs.get() }, fn(href) { went.push(href) }) |> ignore
+    })
+  }, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard words.v is Some(v) else { abort("made") }
+  // (each box where its link's pieces are and its ring goes, as the words are set now)
+  let boxes = fn(what : String) {
+    let (_, _, w, h) = v.placed_now()
+    let (vx, vy, _, _) = v.placed_window_now()
+    let mut n = 0
+    for s in t.semantics() {
+      guard s.role is view::Role::Link else { continue }
+      n += 1
+      let mut at = false
+      for l in runs_links_in(runs.untracked()) {
+        guard runs_link_piece(v, l.2, l.0)(w, h) is Some(p) else { continue }
+        if l.1 == s.label && (p.0 + vx - 3.0 - s.rect.0).abs() < 0.01 && (p.1 + vy - 1.0 - s.rect.1).abs() < 0.01 && (p.2 + 6.0 - s.rect.2).abs() < 0.01 && (p.3 + 2.0 - s.rect.3).abs() < 0.01 {
+          at = true
+        }
+      }
+      debug_assert(at, "\{what}: \{s.label} is told where it is not drawn")
+    }
+    debug_assert(n == runs_links_in(runs.untracked()).length(), "\{what}: \{n} links told")
+  }
+  boxes("as made")
+  debug_assert(t.a11y_said().contains("Read the terms of use and the privacy notes"), "its words are told whole as before")
+  // (Tab from one to the next, Enter follows, Space does not)
+  t.tab()
+  debug_assert(t.focused() is Some(s) && s.label == "terms of use", "the first link has the focus")
+  t.key(key_space)
+  debug_assert(went.is_empty(), "Space follows a link")
+  t.key(key_enter)
+  t.tab()
+  debug_assert(t.focused() is Some(s) && s.label == notes.text, "then the second")
+  debug_assert(t.focus_visible_faults().is_empty(), "the focus is not seen: " + t.focus_visible_faults().join(" "))
+  t.key(key_enter)
+  debug_assert(went.join(" ") == "https://example.com/terms https://example.com/privacy", "Enter followed: " + went.join(" "))
+  // (a reader's press)
+  went.clear()
+  for s in t.semantics() {
+    if s.role is view::Role::Link && s.label == "terms of use" { t.act_on(s, .Activate) }
+  }
+  debug_assert(went.join(" ") == "https://example.com/terms", "a reader's press followed: " + went.join(" "))
+  // (narrower, another look at the same width, right to left, other words, a link gone: each box with its link)
+  wide.set(160.0)
+  t.frames(2)
+  boxes("narrower")
+  look.set(view::WordsLook::of(13.0, line=22.0))
+  t.frames(2)
+  boxes("smaller words")
+  dir.set(Some(view::Direction::Rtl))
+  t.frames(2)
+  boxes("right to left")
+  runs.set([text::plain("See "), text::link("terms", "https://example.com/terms"), text::plain(", "), notes, text::plain(".")])
+  t.frames(2)
+  boxes("other words")
+  debug_assert(t.focused() is Some(s) && s.label == notes.text, "the focus stays on the link that stays")
+  runs.set([text::plain("See "), text::link("terms", "https://example.com/terms"), text::plain(".")])
+  t.frames(2)
+  boxes("a link gone")
+  debug_assert(t.focused() is None, "the focus goes with it")
+  t.dispose()
+}
+
+test "what is named by words with a link in them says the link's words once" {
+  let runs = [text::plain("Your trial ends today. "), text::link("Renew", "https://example.com/renew")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.says(view::said(.Alert))
+      b.box(fn(v) {
+        v.words_runs(runs)
+        runs_links(v, fn() { runs }, fn(_) { () }) |> ignore
+      })
+      b.box(fn(c) { c.says(view::said(.Button, label="Later")).on_press(fn() { () }).width(40.0).height(20.0) |> ignore })
+    })
+  }, w=400.0, h=300.0)
+  t.frame()
+  let said = []
+  for s in t.semantics() { said.push(s.describe()) }
+  debug_assert(said.contains("Alert \"Your trial ends today. Renew Later\""), said.join(", "))
+  debug_assert(said.contains("Link \"Renew\""), said.join(", "))
+  t.dispose()
+}
+
+test "a link cut off with the end of its words is no stop of the keyboard's and is told no reader, until it shows again" {
+  let runs = [text::plain("Read the "), text::link("terms", "https://example.com/terms"), text::plain(" first, and once you have read all of them the "), text::link("notes", "https://example.com/notes")]
+  // (wrapped on two lines at most; on one line that does not wrap)
+  for look in [view::WordsLook::of(15.0, line=22.0, max_lines=2), view::WordsLook::of(15.0, line=22.0, wrap=false)] {
+    let wide = signals::signal(140.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+      root.box(fn(v) {
+        v.width(fn() { Some(wide.get()) }).words_runs(runs).words_look(look)
+        runs_links(v, fn() { runs }, fn(_) { () }) |> ignore
+      })
+    }, w=800.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    let links = fn() {
+      let out = []
+      for s in t.semantics() {
+        if s.role is view::Role::Link { out.push(s.label) }
+      }
+      out.join(" ")
+    }
+    // (cut from the first)
+    t.frames(2)
+    debug_assert(links() == "terms", "told while the second is cut off: " + links())
+    t.tab()
+    debug_assert(t.focused() is Some(s) && s.label == "terms", "the first link has the focus")
+    t.tab()
+    debug_assert(!(t.focused() is Some(s) && s.label == "notes"), "Tab stops on a link cut off")
+    // (wide enough for all of them)
+    wide.set(700.0)
+    t.frames(2)
+    debug_assert(links() == "terms notes", "told with all of them shown: " + links())
+    for _ in 0..<3 {
+      if !(t.focused() is Some(s) && s.label == "notes") { t.tab() }
+    }
+    debug_assert(t.focused() is Some(s) && s.label == "notes", "Tab stops on the link shown again")
+    // (cut off again under the focus)
+    wide.set(140.0)
+    t.frames(2)
+    debug_assert(links() == "terms", "told once it is cut off again: " + links())
+    debug_assert(t.focused() is None, "the focus stays on a link cut off")
+    t.dispose()
+  }
+}
+
+test "words that hold no link pay no node for one; the first that comes, however late, is reached" {
+  let runs = signals::signal([text::plain("Read the terms")])
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.width(240.0).words_runs(fn() { runs.get() }).words_look(view::WordsLook::of(15.0, line=22.0))
+      words.v = Some(v)
+      let bare = v.tree.alive()
+      runs_links(v, fn() { runs.get() }, fn(_) { }) |> ignore
+      debug_assert(v.tree.alive() == bare, "\{v.tree.alive() - bare} nodes for no link")
+    })
+  }, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard words.v is Some(v) else { abort("made") }
+  let links = fn() -> Int {
+    let mut n = 0
+    for s in t.semantics() {
+      if s.role is view::Role::Link { n += 1 }
+    }
+    n
+  }
+  let bare = v.tree.alive()
+  runs.set([text::plain("Read all the terms")])
+  t.frames(2)
+  debug_assert(v.tree.alive() == bare, "other words, still no link")
+  runs.set([text::plain("Read the "), text::link("terms", "https://example.com/terms")])
+  t.frames(2)
+  debug_assert(links() == 1, "\{links()} links told")
+  t.tab()
+  debug_assert(t.focused() is Some(s) && s.label == "terms", "Tab reaches it")
+  runs.set([text::plain("Read them")])
+  t.frames(2)
+  debug_assert(links() == 0, "it goes with its words")
+  runs.set([text::link("Terms", "https://example.com/terms")])
+  t.frames(2)
+  debug_assert(links() == 1, "and comes again")
+}
+
+test "the focus's ring of a link broken over two lines goes round its own words on each, never round what lies between" {
+  let runs = [text::plain("Read the "), text::link("terms of use", "https://example.com/terms"), text::plain(" and the "), text::link("privacy notes that take two lines", "https://example.com/privacy"), text::plain(" before you go on.")]
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(20.0)
+    root.box(fn(v) {
+      v.width(300.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=24.0))
+      words.v = Some(v)
+      runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+    })
+  }, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard words.v is Some(v) else { abort("made") }
+  // (what is drawn as shapes: each its outlines' boxes, in the window)
+  let rings = fn() -> Array[(Double, Double, Double, Double)] {
+    let out = []
+    for d in t.drawn() {
+      for s in d.shapes {
+        for o in s.outlines {
+          let mut x0 = 1.0e9
+          let mut y0 = 1.0e9
+          let mut x1 = -1.0e9
+          let mut y1 = -1.0e9
+          for i in 0..<(o.0.length() / 2) {
+            x0 = dmin(x0, o.0[2 * i] + d.x)
+            y0 = dmin(y0, o.0[2 * i + 1] + d.y)
+            x1 = dmax(x1, o.0[2 * i] + d.x)
+            y1 = dmax(y1, o.0[2 * i + 1] + d.y)
+          }
+          out.push((x0, y0, x1, y1))
+        }
+      }
+    }
+    out
+  }
+  let (_, _, w, h) = v.placed_now()
+  let (vx, vy, _, _) = v.placed_window_now()
+  let pieces = runs_link_pieces(v, w, h)
+  debug_assert(rings().is_empty(), "a ring with no focus")
+  for want in [(1, 1), (3, 2)] {
+    let (first, lines) = want
+    t.tab()
+    t.frames(2)
+    let got = rings()
+    debug_assert(got.length() == lines, "link \{first}: \{got.length()} rings")
+    let mut k = 0
+    for p in pieces {
+      guard p.0 == first else { continue }
+      let r = got[k]
+      k += 1
+      debug_assert((r.0 - p.1 - vx + 2.0).abs() < 0.1 && (r.2 - p.3 - vx - 2.0).abs() < 0.1, "round its words across: \{r.0} to \{r.2}")
+      debug_assert((r.1 - p.2 - vy).abs() < 0.1 && (r.3 - p.4 - vy).abs() < 0.1, "as tall as its line: \{r.1} to \{r.3}")
+    }
+    debug_assert(k == lines, "\{k} pieces")
+  }
+  debug_assert(v.tree.focus_blind().is_empty(), "a link with the focus shows it")
+  t.dispose()
+}
+
+test "a link of several runs has one ring on its line, in the theme's colour as it changes; its room for it makes nothing longer to scroll" {
+  let runs = [text::plain("Read "), text::link("the ", "https://example.com/a"), text::span("terms", bold=true, link="https://example.com/a"), text::link(" page", "https://example.com/a")]
+  let dark = signals::signal(false)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+    root.box(fn(area) {
+      area.width(300.0).height(100.0)
+      scroll_box(area, scroll~, fn(c) {
+        c.box(fn(v) { v.height(200.0) |> ignore })
+        c.box(fn(v) {
+          v.width(300.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=24.0))
+          runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+        })
+      }) |> ignore
+    })
+  }, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse, theme=fn() { if dark.get() { Theme::dark() } else { Theme::light() } })
+  t.set_a11y(true)
+  t.frames(3)
+  t.tab()
+  t.frames(40)
+  let ring = fn() -> (Int, Int64) {
+    let mut n = 0
+    let mut ink = 0L
+    for d in t.drawn() {
+      for s in d.shapes {
+        n += s.outlines.length()
+        ink = s.stroke
+      }
+    }
+    (n, ink)
+  }
+  debug_assert(ring() == (1, Theme::light().focus), "one ring: \{ring().0}")
+  debug_assert((scroll.most() - 124.0).abs() < 0.01, "as long as its words: \{scroll.most()}")
+  dark.set(true)
+  t.frames(3)
+  debug_assert(ring() == (1, Theme::dark().focus), "the ring in the dark theme's colour")
+  t.dispose()
+}
+
+test "a link's words are said once in the name of what holds it, in a script with no spaces too" {
+  let runs = [text::plain("请阅读"), text::link("条款", "https://example.com/terms"), text::plain("并继续")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.says(view::said(.Alert))
+      b.box(fn(v) {
+        v.words_runs(runs)
+        runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+      })
+    })
+  }, w=320.0, h=200.0)
+  t.set_a11y(true)
+  t.frames(2)
+  let told = t.a11y_dump()
+  debug_assert(told.contains("Alert \"请阅读条款并继续\"") && told.contains("Link \"条款\""), told)
+  t.dispose()
+}
+
+test "a link goes with its words as the room inside a box that stays as big changes: where it is, and whether it is reached" {
+  let left = signals::signal(0.0)
+  let right = signals::signal(0.0)
+  let runs = [text::plain("Read the entire "), text::link("document", "https://example.com/doc")]
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let went : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(10.0)
+    root.box(fn(v) {
+      v.width(300.0).height(30.0).padding(fn() { (left.get(), 0.0, right.get(), 0.0) }).words_runs(runs).words_look(view::WordsLook::of(15.0, line=22.0, wrap=false))
+      words.v = Some(v)
+      runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+    })
+  }, w=350.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard words.v is Some(v) else { abort("made") }
+  let at = fn() -> Option[Double] {
+    for s in t.semantics() {
+      if s.role is view::Role::Link { return Some(s.rect.0 + 3.0 - v.placed_window_now().0) }
+    }
+    None
+  }
+  let drawn = fn() -> Option[Double] {
+    let (_, _, w, h) = v.placed_now()
+    collections::opt_map(runs_link_piece(v, 1, "https://example.com/doc")(w, h), fn(p) { p.0 })
+  }
+  let same = fn(what : String) {
+    debug_assert(at() is Some(a) && drawn() is Some(b) && (a - b).abs() < 0.1, what)
+  }
+  same("as made")
+  left.set(60.0)
+  t.frames(2)
+  same("moved with its words")
+  left.set(0.0)
+  right.set(245.0)
+  t.frames(2)
+  debug_assert(drawn() is None && at() is None, "cut off, and told still")
+  t.tab()
+  t.key(key_enter)
+  debug_assert(went.is_empty(), "Enter follows a link cut off")
+  right.set(0.0)
+  t.frames(2)
+  same("shown again")
+  t.tab()
+  t.key(key_enter)
+  debug_assert(went.length() == 1, "and reached again")
+  t.dispose()
+}
+
+// Four lines, the last a link, in a box of the words' own (`own`) or one that holds them, cut as `cut` says.
+fn cut_link(own : Bool, cut : (view::View) -> Unit, went : Array[String], within? : (view::View, (view::View) -> Unit) -> Unit) -> Tester {
+  let runs = [text::plain("Read the\nfirst\npart then\n"), text::link("hidden", "https://example.com/hidden")]
+  let words = fn(v : view::View) {
+    v.width(200.0).shrink(0.0).words_runs(runs).words_breaks(true).words_look(view::WordsLook::of(15.0, line=22.0))
+    if own { cut(v) }
+    runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+    root.box(fn(v) {
+      if own {
+        words(v)
+      } else {
+        v.width(200.0)
+        cut(v)
+        match within {
+          Some(f) => f(v, words)
+          None => v.box(words) |> ignore
+        }
+      }
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  t
+}
+
+// Whether the link is told, and Tab and Enter follow it: both or neither.
+fn cut_link_reached(t : Tester, went : Array[String], what : String) -> Bool {
+  went.clear()
+  t.tab()
+  t.key(key_enter)
+  t.frames(2)
+  let told = t.a11y_dump().contains("Link \"hidden\"")
+  debug_assert(told == (went.length() == 1), "\{what}: told \{told}, followed \{went.length()} times")
+  told
+}
+
+test "a link cut away by what holds its words is reached and told only while some of it shows" {
+  let went : Array[String] = []
+  let cuts = signals::signal(true)
+  let past = signals::signal(0.0)
+  let tall = signals::signal(24.0)
+  let t = cut_link(false, fn(v) { v.height(fn() { Some(tall.get()) }).clips(fn() { cuts.get() }).clips_past(fn() { past.get() }) |> ignore }, went)
+  debug_assert(!cut_link_reached(t, went, "as made"), "out of the box")
+  past.set(60.0)
+  t.frames(2)
+  debug_assert(cut_link_reached(t, went, "cut further down"), "cut further down, it shows")
+  // (it has the focus as it is cut away)
+  past.set(0.0)
+  t.frames(2)
+  debug_assert(t.focused() is None && !cut_link_reached(t, went, "cut again"), "cut again")
+  tall.set(100.0)
+  t.frames(2)
+  debug_assert(cut_link_reached(t, went, "in a taller box"), "in a taller box, it shows")
+  tall.set(24.0)
+  t.frames(2)
+  debug_assert(!cut_link_reached(t, went, "in a short one"), "in a short one")
+  cuts.set(false)
+  t.frames(2)
+  debug_assert(cut_link_reached(t, went, "not cut"), "not cut")
+  t.dispose()
+}
+
+test "a link its words draw past their own box, which does not cut them, is reached with its ring whole" {
+  let went : Array[String] = []
+  let t = cut_link(true, fn(v) { v.height(24.0).clips(true) |> ignore }, went)
+  let reached = cut_link_reached(t, went, "past its words' box")
+  debug_assert(reached, "it shows")
+  guard view_tree() is Some(tree) && tree.focused_now().0 is Some(id) else { abort("no focus") }
+  debug_assert(tree.draw_clip_bounds(id).3 > 1.0e6, "its ring is cut")
+  t.dispose()
+}
+
+test "a cut box round what scrolls hides a link only where nothing scrolls it into sight" {
+  let went : Array[String] = []
+  let scroller = fn(tall : Double) {
+    fn(v : view::View, words : (view::View) -> Unit) {
+      v.box(fn(area) {
+        area.width(200.0).height(tall).shrink(0.0)
+        scroll_box(area, scroll=view::Scroll::new(), fn(c) { c.box(words) |> ignore }) |> ignore
+      })
+      |> ignore
+    }
+  }
+  let short = fn(v : view::View) { v.height(48.0).clips(true) |> ignore }
+  let t = cut_link(false, short, went, within=scroller(48.0))
+  debug_assert(cut_link_reached(t, went, "scrolled to"), "what scrolls has it further down")
+  t.dispose()
+  // (it scrolls, by 8, and the link is 18 under what cuts it; then, by nothing)
+  for tall in [80.0, 120.0] {
+    let t = cut_link(false, short, went, within=scroller(tall))
+    debug_assert(!cut_link_reached(t, went, "too little to scroll"), "cut for good, \{tall} tall")
+    t.dispose()
+  }
+}
+
+// Whether the link in a row `wide` across, in a box 120 wide that cuts it, is told and followed.
+fn cut_link_across(wide : Double, rtl : Bool) -> Bool {
+  let runs = [text::link("hidden", "https://example.com/hidden")]
+  let went : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr })).lines_up(view::Along::Start)
+    root.box(fn(v) {
+      v.size(120.0, 48.0).clips(true)
+      v.box(fn(area) {
+        area.width(wide).height(48.0).shrink(0.0)
+        scroll_row(area, scroll=view::Scroll::across(), bar=false, fn(c) {
+          c.row(true)
+          c.box(fn(v) { v.size(140.0, 40.0).rigid() |> ignore })
+          c.box(fn(v) {
+            v.size(70.0, 40.0).rigid().words_runs(runs)
+            runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+          })
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=350.0, h=140.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  let on = cut_link_reached(t, went, "across, \{wide} wide")
+  t.dispose()
+  on
+}
+
+test "a link in a row is reached only where the row can bring it past what cuts it, either way read" {
+  for rtl in [false, true] {
+    debug_assert(cut_link_across(120.0, rtl), "as wide as what cuts it, right to left \{rtl}")
+    debug_assert(cut_link_across(160.0, rtl), "50 to go, 20 past what cuts it, right to left \{rtl}")
+    debug_assert(!cut_link_across(200.0, rtl), "10 to go, 20 short, right to left \{rtl}")
+    debug_assert(!cut_link_across(210.0, rtl), "nowhere to go, right to left \{rtl}")
+  }
+}
+
+test "what else its words hold leaves a link's ring whole, and is cut as ever" {
+  let went : Array[String] = []
+  for how in 0..<3 {
+    let other : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+    let t = cut_link(true, fn(v) {
+      v.height(24.0).clips(true)
+      if how == 0 { v.show(fn() { false }, fn(z) { z.width(1.0).height(1.0) |> ignore }) }
+      if how == 1 { v.box(fn(z) { other.v = Some(z.id()); z.over_at((Some(0.0), Some(0.0), None, None)).size(8.0, 40.0).ground(0xFF0000FFL) |> ignore }) |> ignore }
+    }, went)
+    // (what is drawn under the words' box, by the clip each carries)
+    let under = fn() {
+      t.draw()
+      let c = g()
+      let mut n = 0
+      for i in 0..<c.ninst {
+        let o = i * inst_size
+        let (y, h) = (c.inst[o + 1].to_double(), c.inst[o + 3].to_double())
+        if h > 0.0 && dmin(y + h, c.inst[o + 19].to_double()) > 70.0 && dmax(y, c.inst[o + 17].to_double()) < 85.0 { n += 1 }
+      }
+      n
+    }
+    let before = under()
+    let reached = cut_link_reached(t, went, "past its words' box")
+    debug_assert(reached, "it shows")
+    guard view_tree() is Some(tree) && tree.focused_now().0 is Some(id) else { abort("no focus") }
+    debug_assert(tree.draw_clip_bounds(id).3 > 1.0e6, "its ring is cut, \{how}")
+    let after = under()
+    debug_assert(after > before, "no ring is drawn round it, \{how}: \{before} then \{after}")
+    if other.v is Some(o) { debug_assert(tree.draw_clip_bounds(o).3 <= 24.0, "the other is not cut") }
+    t.dispose()
+  }
+}
+
+test "words said another way let go of what was made for their links, and so does making it another way" {
+  for how in 0..<4 {
+    let (made, gone) = (signals::ref_new(0), signals::ref_new(0))
+    let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(v) {
+        words.v = Some(v)
+        v.words_runs([text::link("terms", "https://example.com/terms")])
+        for _ in 0..<2 { v.while_linked(fn(s) { made.v += 1; s.owns(fn() { gone.v += 1 }) |> ignore }) }
+      }) |> ignore
+    }, w=200.0, h=100.0)
+    t.frames(2)
+    debug_assert(made.v == 2 && gone.v == 1, "the first is let go of: \{made.v} \{gone.v}")
+    guard words.v is Some(v) else { abort("made") }
+    if how == 0 { v.words("terms") |> ignore }
+    if how == 1 { v.words_placed([text::placed_span("terms", 0.0)]) |> ignore }
+    if how == 2 { v.words_runs([text::plain("terms")]) |> ignore }
+    if how == 3 { v.words_runs([]) |> ignore }
+    t.frames(3)
+    debug_assert(gone.v == 2, "still kept, \{how}")
+    v.words_runs([text::link("terms", "https://example.com/terms")]) |> ignore
+    t.frames(3)
+    debug_assert(made.v == 3, "made again, \{how}")
+    t.dispose()
+    debug_assert(gone.v == 3, "left at the end, \{how}")
+  }
+}
+
+test "a link scrolled out of sight is reached still" {
+  let runs = [text::plain("Read the "), text::link("terms", "https://example.com/terms")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+    root.box(fn(area) {
+      area.width(200.0).height(60.0)
+      scroll_box(area, scroll=view::Scroll::new(), fn(c) {
+        c.box(fn(v) { v.height(200.0) |> ignore })
+        c.box(fn(v) {
+          v.words_runs(runs)
+          runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+        })
+      }) |> ignore
+    })
+  }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  t.tab()
+  debug_assert(t.focused() is Some(s) && s.label == "terms", "Tab reaches it")
+  t.dispose()
+}
+
+test "a link over the top of a column still scrolled is reached once what it holds is shut to less than it shows" {
+  let runs = [text::plain("Read the "), text::link("terms", "https://example.com/terms")]
+  let open = signals::signal(true)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+    root.box(fn(area) {
+      area.width(200.0).height(200.0)
+      scroll_box(area, scroll=scroll, fn(c) {
+        c.box(fn(v) {
+          v.height(100.0).words_runs(runs)
+          runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+        })
+        c.box(fn(v) {
+          v.height(40.0).focusable(true).says(fn() { Some(view::said(.Button, label="details", expanded=open.get())) }).on_press(fn() { open.set(!open.get()) }) |> ignore
+        })
+        c.box(fn(v) { v.height(fn() { Some(if open.get() { 200.0 } else { 0.0 }) }) |> ignore })
+      }) |> ignore
+    })
+  }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(2)
+  scroll.put(80.0)
+  t.frames(2)
+  // (pressed by the pointer, it stays where it was pressed: the column keeps room under it for that)
+  t.tap(50.0, 30.0)
+  t.frames(3)
+  debug_assert(!open.get() && scroll.most() > 0.5, "shut, scrolled still: \{scroll.most()}")
+  t.tab()
+  debug_assert(t.focused() is Some(s) && s.label == "terms", "Tab goes to it, over the top")
+  t.dispose()
+}
+
+test "a link's box keeps room for the focus's ring as the theme's grows thicker" {
+  let thick = signals::signal(false)
+  let runs = [text::link("terms", "https://example.com/terms")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(12.0)
+    root.box(fn(v) {
+      v.width(200.0).height(30.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=22.0))
+      runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+    })
+  }, w=350.0, h=200.0, platform=0, pointing=Pointing::Mouse, theme=fn() { Theme::{ ..Theme::light(), focus_w: if thick.get() { 6.0 } else { 2.0 } } })
+  t.set_a11y(true)
+  t.frames(3)
+  t.tab()
+  t.frames(2)
+  guard t.focused() is Some(a) else { abort("no focus") }
+  thick.set(true)
+  t.frames(3)
+  guard t.focused() is Some(b) else { abort("the focus went") }
+  debug_assert((b.rect.2 - a.rect.2 - 12.0).abs() < 0.01 && (b.rect.3 - a.rect.3 - 4.0).abs() < 0.01, "wider by \{b.rect.2 - a.rect.2}, taller by \{b.rect.3 - a.rect.3}")
+  t.dispose()
+}
+
+test "words with no link in them follow nothing for one: many of one signal's change with no fault" {
+  let runs = signals::signal([text::plain("before")])
+  let reads = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<32 {
+      root.box(fn(v) {
+        v.width(300.0).words_runs(fn() { runs.get() })
+        runs_links(v, fn() { reads.v += 1; runs.get() }, fn(_) { }) |> ignore
+      }) |> ignore
+    }
+  }, w=350.0, h=800.0, platform=0, pointing=Pointing::Mouse)
+  t.frames(2)
+  runs.set([text::plain("after")])
+  t.frames(2)
+  debug_assert(reads.v == 0, "read \{reads.v} times")
+  t.dispose()
+}
+
+test "words whose last link goes follow nothing for it again, and are reached as one comes back" {
+  let plain = [text::plain("plain")]
+  let runs = signals::signal(plain)
+  let went = signals::ref_new(0)
+  let before = (signals::live_node_count(), signals::live_link_count())
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<32 {
+      root.box(fn(v) {
+        v.width(300.0).words_runs(fn() { runs.get() })
+        runs_links(v, fn() { runs.get() }, fn(_) { went.v += 1 }) |> ignore
+      }) |> ignore
+    }
+  }, w=350.0, h=800.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  let kept = fn() {
+    t.frames(3)
+    guard view_tree() is Some(tree) else { abort("no tree") }
+    (tree.alive(), signals::live_node_count() - before.0, signals::live_link_count() - before.1)
+  }
+  let first = kept()
+  for link in [text::link("terms", "https://example.com/terms"), text::link("", "https://example.com/none"), text::link("  ", "https://example.com/blank")] {
+    runs.set([link])
+    kept() |> ignore
+    runs.set(plain)
+    let now = kept()
+    // (how many times its words were said is counted on, once asked: what counts it alone stays, followed by nothing)
+    debug_assert(now == first, "nodes, signals, edges: \{now.0} \{now.1} \{now.2}, before \{first.0} \{first.1} \{first.2}")
+  }
+  runs.set([text::link("terms", "https://example.com/terms")])
+  t.frames(3)
+  t.tab()
+  t.key(key_enter)
+  debug_assert(went.v == 1, "followed \{went.v} times")
+  t.dispose()
+}
+
+test "what else its words hold is cut anew as they alone grow shorter, a link's ring drawn before it" {
+  let runs = [text::link("terms", "https://example.com/terms")]
+  let tall = signals::signal(48.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+    root.box(fn(o) {
+      o.size(200.0, 100.0).clips(true)
+      o.box(fn(v) {
+        v.width(120.0).height(fn() { Some(tall.get()) }).shrink(0.0).clips(true).words_runs(runs)
+        runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+        v.box(fn(z) { z.over_at((Some(90.0), Some(0.0), None, None)).size(8.0, 90.0).ground(0xFF0000FFL) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  t.tab()
+  t.frames(30)
+  debug_assert(t.focused() is Some(s) && s.label == "terms", "Tab reaches it")
+  // (how far down the box at 90 is drawn, by the clip it carries)
+  let foot = fn() {
+    t.draw()
+    let c = g()
+    let mut d = -1.0
+    for i in 0..<c.ninst {
+      let o = i * inst_size
+      if (c.inst[o + 2].to_double() - 8.0).abs() < 0.01 && (c.inst[o + 3].to_double() - 90.0).abs() < 0.01 { d = c.inst[o + 19].to_double() }
+    }
+    d
+  }
+  debug_assert((foot() - 48.0).abs() < 0.01, "cut at 48: \{foot()}")
+  tall.set(30.0)
+  debug_assert((foot() - 30.0).abs() < 0.01, "cut at 30: \{foot()}")
+  t.dispose()
+}
+
+test "what is made for links said once more as the one before it is let go of leaves one, let go of with the links" {
+  let log : Array[String] = []
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      words.v = Some(v)
+      v.words("terms") |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  t.frames(2)
+  guard words.v is Some(v) else { abort("made") }
+  let was = v.tree.alive()
+  for _ in 0..<4 {
+    log.clear()
+    v.words_runs([text::link("terms", "https://example.com/terms")]) |> ignore
+    v.while_linked(fn(s) {
+      log.push("A")
+      s.owns(fn() {
+        log.push("a")
+        v.while_linked(fn(s) { log.push("B"); s.owns(fn() { log.push("b") }) |> ignore })
+      }) |> ignore
+    })
+    v.while_linked(fn(s) { log.push("C"); s.owns(fn() { log.push("c") }) |> ignore })
+    t.frames(2)
+    v.words("terms") |> ignore
+    t.frames(3)
+    debug_assert(log.join("") == "AaBb", "one at a time: \{log.join("")}")
+    debug_assert(v.tree.alive() == was, "nothing left: \{v.tree.alive()} from \{was}")
+  }
+  t.dispose()
+}
+
+test "how many times words were said goes on counting as their links go and come" {
+  let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      words.v = Some(v)
+      v.words("plain")
+      runs_links(v, fn() { [] }, fn(_) { }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  t.frames(2)
+  guard words.v is Some(v) else { abort("made") }
+  let said = fn() { signals::untracked(fn() { v.words_said() }) }
+  let mut was = said()
+  for k in 0..<6 {
+    let _ = if k % 2 == 0 { v.words_runs([text::link("terms", "https://example.com/terms")]) } else { v.words("plain \{k}") }
+    t.frames(2)
+    debug_assert(said() > was, "said once more, \{k}: \{was} then \{said()}")
+    was = said()
+  }
+  t.dispose()
+}
+
+test "a link drawn no size at all is no stop of the keyboard's and is told no reader, until it is drawn again" {
+  // (cut: nothing round it cuts it; what cuts it shows it; what cuts it hides it)
+  for how in 0..<3 {
+    let runs = [text::link("Help", "https://example.com/help")]
+    let went = signals::ref_new(0)
+    let scale = signals::signal(1.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+      root.box(fn(o) {
+        o.size(if how == 2 { 40.0 } else { 200.0 }, 60.0).rigid().lines_up(view::Along::Start)
+        if how > 0 { o.clips(true) |> ignore }
+        o.box(fn(m) {
+          m.size(200.0, 54.0).rigid().scale(fn() { scale.get() })
+          m.box(fn(v) {
+            v.size(60.0, 26.0).rigid().offset((80.0, 8.0)).words_runs(runs)
+            runs_links(v, fn() { runs }, fn(_) { went.v += 1 }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=280.0, h=150.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frames(3)
+    let reached = fn(what : String) {
+      went.v = 0
+      t.tab()
+      t.key(key_enter)
+      t.frames(2)
+      let told = t.a11y_dump().contains("Link \"Help\"")
+      debug_assert(told == (went.v == 1), "\{what}, \{how}: told \{told}, followed \{went.v} times")
+      told
+    }
+    debug_assert(reached("as made") == (how < 2), "as made, \{how}")
+    // (it has the focus as it goes)
+    scale.set(0.0)
+    t.frames(3)
+    debug_assert(t.focused() is None && !reached("no size"), "no size, \{how}")
+    scale.set(0.5)
+    t.frames(3)
+    debug_assert(reached("drawn again") == (how < 2), "drawn again, \{how}")
+    t.dispose()
+  }
+}
+
+test "each of many links in one paragraph has its own box, and leads where it says" {
+  let runs : Array[text::Run] = []
+  for i in 0..<24 {
+    runs.push(text::plain(if i == 0 { "See " } else { ", " }))
+    runs.push(text::link("part", "https://example.com/\{i}"))
+    runs.push(text::span(" \{i}", link="https://example.com/\{i}", weight=700))
+  }
+  let went : Array[String] = []
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(12.0)
+    root.box(fn(v) {
+      held.v = Some(v)
+      v.width(220.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=22.0))
+      runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+    }) |> ignore
+  }, w=260.0, h=400.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard held.v is Some(v) else { abort("made") }
+  let (_, _, w, h) = v.placed_now()
+  let ring = tree_theme().focus_w
+  for i in 0..<24 {
+    t.tab()
+    t.frames(2)
+    guard t.focused() is Some(f) && runs_link_piece(v, 3 * i + 1, "https://example.com/\{i}")(w, h) is Some(p) else { abort("link \{i}") }
+    debug_assert((f.rect.0 - (12.0 + p.0 - 1.5 * ring)).abs() < 0.01 && (f.rect.1 - (12.0 + p.1 - 0.5 * ring)).abs() < 0.01 && (f.rect.2 - (p.2 + 3.0 * ring)).abs() < 0.01 && (f.rect.3 - (p.3 + ring)).abs() < 0.01, "link \{i} is boxed at \{f.rect.0},\{f.rect.1}")
+    t.key(key_enter)
+    debug_assert(went.length() == i + 1 && went[i] == "https://example.com/\{i}", "followed \{i}")
+  }
+  t.dispose()
+}
+
+// The names of the links a reader is told, in order; which has the focus.
+fn links_told(t : Tester) -> String {
+  let out : Array[String] = []
+  for s in t.semantics() { if s.role is view::Role::Link { out.push(s.label) } }
+  out.join(",")
+}
+
+test "a link that has the focus leads where it led as the words round it change, or is let go of: never to another address" {
+  let q = text::plain(" / ")
+  let l = fn(label : String, href : String) { text::link(label, href) }
+  let (a, b, c, d) = (l("Alpha", "A"), l("Bravo", "B"), l("Cedar", "C"), l("Delta", "D"))
+  // (what the words come to, what has the focus then, where Enter and what was told a reader before lead)
+  let cases = [
+    ([b, q, c], "Bravo", "B"),
+    ([a, q, c], "", ""),
+    ([d, q, a, q, b, q, c], "Bravo", "B"),
+    ([a, q, c, q, b], "Bravo", "B"),
+    ([d, q, b, q, c], "Bravo", "B"),
+    ([a, q, l("Beta", "B"), q, c], "Beta", "B"),
+    ([a, q, b], "Bravo", "B"),
+    ([b], "Bravo", "B"),
+    ([text::plain("Done")], "", ""),
+    // (the same address twice: the one of the same words is the one it was)
+    ([l("Bis", "B"), q, a, q, b], "Bravo", "B"),
+  ]
+  for k, w in cases {
+    for reader in [false, true] {
+      let runs = signals::signal([a, q, b, q, c])
+      let went : Array[String] = []
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(v) {
+          v.width(290.0).words_runs(fn() { runs.get() })
+          runs_links(v, fn() { runs.get() }, fn(href) { went.push(href) }) |> ignore
+        }) |> ignore
+      }, w=340.0, h=130.0, platform=0, pointing=Pointing::Mouse)
+      t.set_a11y(true)
+      t.frames(3)
+      t.tab()
+      t.tab()
+      t.frames(2)
+      guard t.focused() is Some(was) && was.label == "Bravo" else { abort("no focus") }
+      runs.set(w.0)
+      t.frames(3)
+      let now = match t.focused() { Some(f) => f.label, None => "" }
+      debug_assert(now == w.1, "\{k}: the focus is on \{now}")
+      if reader { t.act_on(was, .Activate) } else { t.key(key_enter) }
+      t.frames(2)
+      debug_assert(went.join(",") == w.2, "\{k} \{reader}: led to \{went.join(",")}")
+      t.dispose()
+    }
+  }
+}
+
+test "links in one paragraph to one address are each a stop, in the order of the words as they change places" {
+  let q = text::plain(" / ")
+  let runs = signals::signal([text::link("one", "X"), q, text::link("two", "Y"), q, text::link("three", "X")])
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.width(290.0).words_runs(fn() { runs.get() })
+      runs_links(v, fn() { runs.get() }, fn(_) { }) |> ignore
+    }) |> ignore
+  }, w=340.0, h=130.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  let stops = fn(n : Int) {
+    let out : Array[String] = []
+    for _ in 0..<n {
+      t.tab()
+      t.frames(2)
+      out.push(match t.focused() { Some(f) => f.label, None => "-" })
+    }
+    out.join(",")
+  }
+  debug_assert(links_told(t) == "one,two,three" && stops(3) == "one,two,three", "as made: \{links_told(t)}")
+  runs.set([text::link("three", "X"), q, text::link("one", "X"), q, text::link("two", "Y")])
+  t.frames(3)
+  debug_assert(links_told(t) == "three,one,two", "told: \{links_told(t)}")
+  // (from the third, which has the focus still, first of them now)
+  let after = stops(3)
+  debug_assert(after == "one,two,three", "the stops follow the words: \{after}")
+  t.dispose()
+}
+
+test "a link out of the window, which nothing scrolls into it, is no stop and is told no reader, until the window shows it" {
+  // (down: under its foot; across: past its left)
+  for how in 0..<2 {
+    let runs = [text::plain("First\nSecond\nThird\nFourth\nFifth\n"), text::link("Read", "read")]
+    let off = signals::signal(-200.0)
+    let went : Array[String] = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(8.0)
+      root.box(fn(v) {
+        v.width(160.0).rigid().words_look(view::WordsLook::of(16.0, line=24.0)).words_runs(runs)
+        if how == 1 { v.offset(fn() { (off.get(), 0.0) }) |> ignore }
+        runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+      }) |> ignore
+    }, w=220.0, h=if how == 0 { 72.0 } else { 180.0 }, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frames(3)
+    let reached = fn() {
+      went.clear()
+      t.tab()
+      t.frames(3)
+      t.key(key_enter)
+      t.frames(2)
+      debug_assert((links_told(t) == "Read") == (went.length() == 1), "told \{links_told(t)}, followed \{went.length()}, \{how}")
+      went.length() == 1
+    }
+    debug_assert(!reached(), "out of the window, \{how}")
+    if how == 0 { t.resize(220.0, 180.0) } else { off.set(0.0) }
+    t.frames(3)
+    debug_assert(reached(), "in it, \{how}")
+    if how == 0 { t.resize(220.0, 72.0) } else { off.set(-200.0) }
+    t.frames(3)
+    debug_assert(!reached() && t.focused() is None, "out of it again, \{how}")
+    t.dispose()
+  }
+}
+
+test "a link that round corners cut away whole is no stop and is told no reader, until some of it shows" {
+  // (at the corner; in the middle; at the corner of what cuts nothing; at each other corner; scrolled out of the corner)
+  for how in 0..<7 {
+    let runs = [text::link("Go", "go")]
+    let round = signals::signal(0.0)
+    let went : Array[String] = []
+    let words = fn(v : view::View) {
+      v.size(20.0, 20.0).rigid().words_look(view::WordsLook::of(14.0, line=20.0)).words_runs(runs)
+      runs_links(v, fn() { runs }, fn(href) { went.push(href) }) |> ignore
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(20.0)
+      root.box(fn(o) {
+        o.size(240.0, 240.0).rigid().lines_up(view::Along::Start).radius(fn() { round.get() })
+        if how != 2 { o.clips(true) |> ignore }
+        if how == 6 {
+          o.box(fn(area) {
+            area.size(240.0, 240.0).rigid()
+            scroll_box(area, bar=false, fn(c) {
+              c.box(fn(v) { v.height(220.0).shrink(0.0) |> ignore })
+              c.box(words) |> ignore
+              c.box(fn(v) { v.height(200.0).shrink(0.0) |> ignore })
+            }) |> ignore
+          }) |> ignore
+        } else {
+          o.box(fn(v) {
+            words(v)
+            let at = match how { 1 => (110.0, 110.0), 3 => (218.0, 0.0), 4 => (218.0, 220.0), 5 => (0.0, 220.0), _ => (0.0, 0.0) }
+            v.offset(at) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }, w=300.0, h=280.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frames(3)
+    let hidden = how == 0 || how == 3 || how == 4 || how == 5
+    for r in [0.0, 120.0, 0.0] {
+      round.set(r)
+      t.frames(3)
+      went.clear()
+      t.tab()
+      t.frames(3)
+      t.key(key_enter)
+      t.frames(2)
+      let want = !(hidden && r > 0.0)
+      debug_assert((links_told(t) == "Go") == want && (went.length() == 1) == want, "\{how}, \{r} round: told \{links_told(t)}, followed \{went.length()} times")
+    }
+    t.dispose()
+  }
+}
+
+test "the pieces of a link in many runs are the one link's, each link's its own" {
+  let runs : Array[text::Run] = []
+  for i in 0..<12 { runs.push(text::span("w\{i} ", link=if i < 8 { "A" } else { "B" }, weight=if i % 2 == 0 { 400 } else { 700 })) }
+  runs.push(text::plain("and "))
+  for i in 0..<4 { runs.push(text::span("v\{i} ", link="B", weight=if i % 2 == 0 { 400 } else { 700 })) }
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      held.v = Some(v)
+      v.width(180.0).words_runs(runs)
+      runs_links(v, fn() { runs }, fn(_) { }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard held.v is Some(v) else { abort("made") }
+  let (_, _, w, h) = v.placed_now()
+  let firsts : Array[Int] = []
+  for p in runs_link_pieces(v, w, h) {
+    if firsts.is_empty() || firsts[firsts.length() - 1] != p.0 { firsts.push(p.0) }
+    debug_assert(link_starts(runs, p.0), "a link's first run")
+  }
+  debug_assert(firsts == [0, 8, 13], "three links' pieces, in order")
+  debug_assert(collections::arr_iter(t.semantics()).filter(fn(s) { s.role is view::Role::Link }).count() == 3, "three links told")
+  t.dispose()
+}
+
+test "many links let go of at once leave none behind, and those that come after are each put where they are" {
+  let many = fn(n : Int, from : Int) {
+    let out : Array[text::Run] = []
+    for i in 0..<n {
+      out.push(text::link("l\{from + i}", "https://example.com/\{from + i}"))
+      out.push(text::plain(" "))
+    }
+    out
+  }
+  let runs = signals::signal(many(200, 0))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.width(300.0).words_runs(fn() { runs.get() })
+      runs_links(v, fn() { runs.get() }, fn(_) { }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=900.0, platform=0, pointing=Pointing::Mouse)
+  t.set_a11y(true)
+  t.frames(3)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  let all = tree.alive()
+  runs.set(many(3, 100))
+  t.frames(3)
+  debug_assert(links_told(t) == "l100,l101,l102", "the three left: \{links_told(t)}")
+  runs.set([text::plain("none")])
+  t.frames(3)
+  let none = tree.alive()
+  runs.set(many(200, 0))
+  t.frames(3)
+  debug_assert(tree.alive() == all && links_told(t).split(",").length() == 200, "all back")
+  runs.set([text::plain("none")])
+  t.frames(3)
+  debug_assert(tree.alive() == none, "none left behind")
+  t.dispose()
+}
+
+test "what holds a text scrolled in a box with round corners tells its links of nothing, however far that goes" {
+  // (the round box holds the one that holds what scrolls; it holds what scrolls itself)
+  for how in 0..<2 {
+    let at = view::Scroll::new()
+    let round = signals::signal(40.0)
+    let told = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(o) {
+        o.size(200.0, 200.0).rigid().clips(true)
+        if how == 0 { o.radius(fn() { round.get() }) |> ignore }
+        o.box(fn(area) {
+          area.size(200.0, 200.0).rigid()
+          if how == 1 { area.clips(true).radius(fn() { round.get() }) |> ignore }
+          scroll_box(area, scroll=at, bar=false, fn(c) {
+            c.box(fn(v) {
+              v.size(180.0, 20.0).shrink(0.0)
+              v.on_shown_within(fn() { told.v += 1 }) |> ignore
+            }) |> ignore
+            c.box(fn(v) { v.height(900.0).shrink(0.0) |> ignore })
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=240.0, h=240.0)
+    t.frames(3)
+    debug_assert(told.v > 0, "told as it is laid out, \{how}")
+    told.v = 0
+    for k in 1..<20 {
+      at.put(k.to_double() * 7.3)
+      t.frames(1)
+    }
+    debug_assert(at.drawn_now() > 100.0 && told.v == 0, "scrolled to \{at.drawn_now()}, told \{told.v} times, \{how}")
+    round.set(60.0)
+    t.frames(2)
+    debug_assert(told.v > 0, "told as the corners are made rounder, \{how}")
+    t.dispose()
+  }
+}
+
+test "a link in a list's row out of the window is no stop where the list, as far as it goes, does not bring it in" {
+  // (each kind of list, one that does not scroll and one that goes 50 on; the row over the window, then under it)
+  for kind in 0..<2 {
+    for n in [4, 5] {
+      for target in [0, 3] {
+        let sc = view::Scroll::new()
+        let down = signals::signal(0.0)
+        let went = signals::ref_new(0)
+        let row = fn(b : view::View, i : () -> Int) {
+          b.height(50.0).rigid().lines_up(view::Along::Start)
+          b.box(fn(v) {
+            let runs = fn() { if i() == target { [text::link("Go", "go")] } else { [text::plain("row")] } }
+            v.size(140.0, 24.0).rigid().words_look(view::WordsLook::of(14.0, line=20.0)).words_runs(runs)
+            runs_links(v, runs, fn(_) { went.v += 1 }) |> ignore
+          }) |> ignore
+        }
+        let t = Tester::tree(fn(root : view::View) {
+          root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+          root.box(fn(b) {
+            b.size(200.0, 200.0).rigid().offset(fn() { (0.0, down.get()) })
+            if kind == 0 {
+              b.list_uniform(fn() { n }, 50.0, row, scroll=sc, fill=false) |> ignore
+            } else {
+              b.list_reused(fn() { collections::arr_makei(n, fn(k) { k }) }, row, scroll=sc, fill=false, est=50.0, at_once=true) |> ignore
+            }
+          }) |> ignore
+        }, w=260.0, h=240.0, platform=0, pointing=Pointing::Mouse)
+        t.set_a11y(true)
+        t.frames(8)
+        debug_assert(links_told(t) == "Go" && sc.most() == (n - 4).to_double() * 50.0, "in the window, \{kind} \{n} \{target}")
+        t.tab()
+        debug_assert(t.focused() is Some(s) && s.label == "Go", "reached, \{kind} \{n} \{target}")
+        down.set(if target == 0 { -88.0 } else { 145.0 })
+        t.frames(8)
+        t.key(key_enter)
+        debug_assert(links_told(t) == "" && t.focused() is None && went.v == 0, "out of it, \{kind} \{n} \{target}: \{links_told(t)}, followed \{went.v}")
+        // (where it goes far enough, it is)
+        down.set(if target == 0 { -20.0 } else { if n == 5 { 100.0 } else { 80.0 } })
+        t.frames(8)
+        debug_assert(links_told(t) == "Go", "brought in, \{kind} \{n} \{target}")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "a link is a stop only where all that cuts it leaves one place of it, round corners told little by little too" {
+  // (two rounds that do not meet, the link in a part of each; a small box that scrolls, all of it in a corner cut away;
+  // the same a way in from it)
+  for how in 0..<3 {
+    let round = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let runs = [text::link("Go", "go")]
+    let words = fn(v : view::View) {
+      v.size(20.0, 20.0).rigid().words_look(view::WordsLook::of(14.0, line=20.0)).words_runs(runs)
+      runs_links(v, fn() { runs }, fn(_) { () }) |> ignore
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+      root.box(fn(o) {
+        o.size(200.0, 200.0).rigid().lines_up(view::Along::Start).clips(true).radius(fn() { round.get() })
+        o.box(fn(c) {
+          c.rigid().lines_up(view::Along::Start).clips(true)
+          if how == 0 {
+            c.size(200.0, 200.0).offset((145.0, 145.0)).radius(fn() { round.get() })
+            c.box(fn(v) {
+              words(v)
+              v.offset((18.0, 18.0)) |> ignore
+            }) |> ignore
+          } else {
+            c.size(20.0, 20.0).offset(if how == 1 { (0.0, 0.0) } else { (65.0, 65.0) })
+            scroll_box(c, scroll=sc, bar=false, fn(b) {
+              b.box(fn(v) { v.height(140.0).shrink(0.0) |> ignore })
+              b.box(words)
+              b.box(fn(v) { v.height(240.0).shrink(0.0) |> ignore }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }) |> ignore
+    }, w=400.0, h=400.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frames(3)
+    debug_assert(links_told(t) == "Go", "square, \{how}")
+    round.set(100.0)
+    t.frames(3)
+    debug_assert(links_told(t) == (if how == 2 { "Go" } else { "" }), "round, \{how}: \{links_told(t)}")
+    sc.put(140.0)
+    t.frames(3)
+    debug_assert(links_told(t) == (if how == 2 { "Go" } else { "" }), "round and scrolled to it, \{how}: \{links_told(t)}")
+    round.set(0.0)
+    t.frames(3)
+    debug_assert(links_told(t) == "Go", "square again, \{how}")
+    t.dispose()
+  }
+  // (rounder by less than a hundredth a frame, while what holds the link is scrolled and moved the other way as far)
+  for out in [true, false] {
+    let way = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let runs = [text::link("Go", "go")]
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+      root.box(fn(o) {
+        o.size(200.0, 200.0).rigid().offset(fn() { (0.0, 40.0 * way.get()) }).clips(true)
+        o.radius(fn() { 62.7 + (if out { 3.2 } else { -3.2 }) * (way.get() - 0.5) })
+        o.box(fn(area) {
+          area.size(200.0, 200.0).rigid()
+          scroll_box(area, scroll=sc, bar=false, fn(c) {
+            c.box(fn(v) {
+              v.size(20.0, 20.0).rigid().words_look(view::WordsLook::of(14.0, line=20.0)).words_runs(runs)
+              runs_links(v, fn() { runs }, fn(_) { () }) |> ignore
+            })
+            c.box(fn(v) { v.height(720.0).shrink(0.0) |> ignore }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=240.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    sc.put(40.0)
+    t.frames(3)
+    debug_assert((links_told(t) == "Go") == out, "at first, \{out}")
+    for k in 1..=400 {
+      way.set(k.to_double() / 400.0)
+      sc.put(40.0 - k.to_double() / 10.0)
+      t.frames(1)
+    }
+    t.frames(3)
+    debug_assert((links_told(t) == "Go") != out, "at last, \{out}")
+    t.dispose()
+  }
+}
+
+test "a link's node is never another's whose address and words come to the same said one after the other" {
+  let known = LinksKnown::{ last: [], next: 0 }
+  let a = known.of([text::link("Beta\nGamma", "Alpha")])[0].3
+  let b = known.of([text::link("Gamma", "Alpha\nBeta")])[0].3
+  debug_assert(a != b, "one address's node is another's")
+  debug_assert(known.of([text::link("Gamma", "Alpha\nBeta")])[0].3 == b, "the same link is known by another number")
+}
+
+test "the lines of a link: what is near is one, from the left, in whatever order its pieces come" {
+  let p = fn(x0 : Double, y : Double, x1 : Double) { (3, x0, y, x1, y + 20.0) }
+  // (another link's before it and after it; one of no width; two apart on the first line, the second said backwards)
+  let pieces = [(0, 0.0, 0.0, 9.0, 20.0), p(10.0, 0.0, 30.0), p(34.0, 0.0, 34.0), p(38.0, 0.0, 50.0), p(80.0, 0.0, 90.0), p(60.0, 20.0, 90.0), p(30.0, 20.0, 55.0), p(0.0, 20.0, 10.0), (7, 0.0, 40.0, 9.0, 60.0)]
+  debug_assert(link_lines(pieces, 3, 10.0, 0.0) == [(0.0, 0.0, 40.0, 20.0), (70.0, 0.0, 10.0, 20.0), (-10.0, 20.0, 10.0, 20.0), (20.0, 20.0, 60.0, 20.0)], "\{link_lines(pieces, 3, 10.0, 0.0).length()}")
+  debug_assert(link_runs([text::plain("a"), text::link("b", "x"), text::link("c", "x"), text::link("d", "y")], 1) == (1, 3), "a link's runs")
+  debug_assert(link_runs([text::link("b", "x"), text::link("c", "x")], 1) == (0, 0), "none starts there")
+}

@@ -102,6 +102,30 @@ export function a11yRoleSpec(role) {
   }
 }
 
+// What a field, a list or a heading says beside its state (the head of ui's a11y.pion: the flags i r o b n x y, l and k
+// with their numbers), as ARIA's attributes, on its node of the mirror and on the page's own field while that stands for
+// it; one not said is taken off.
+function a11yMorePut(el, flags) {
+  const on = (f) => (flags.includes(f) ? "true" : null);
+  const [, level = null] = /l(\d+)/.exec(flags) || [];
+  const [, at = null, of = null] = /k(\d+)\/(\d+)/.exec(flags) || [];
+  const said = {
+    "aria-invalid": on("i"),
+    "aria-required": on("r"),
+    "aria-readonly": on("o"),
+    "aria-busy": on("b"),
+    "aria-multiselectable": on("n"),
+    "aria-orientation": flags.includes("y") ? "vertical" : flags.includes("x") ? "horizontal" : null,
+    "aria-level": level,
+    "aria-posinset": at,
+    "aria-setsize": of === "0" ? "-1" : of, // (how many is not known: ARIA's -1)
+  };
+  for (const name in said) {
+    if (said[name] !== null) el.setAttribute(name, said[name]);
+    else el.removeAttribute(name);
+  }
+}
+
 export function attachHostBridge(rt, perfHooks = {}) {
   const host = () => globalThis.__mbhost;
   // ---- fail-stop: an instance that threw runs nothing again ----
@@ -485,6 +509,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       });
       el.addEventListener("keydown", (e) => {
         if (a11yKeyPassthrough.has(e)) return;
+        // The app's own focus is on this node: the key is the app's, as on every other host (which way an arrow goes
+        // right to left, what a modifier makes of it, whether Enter is this control's at all). The window's listener
+        // tells the app (host.js setupInput). Taken here only on an element the app's focus is not on.
+        if (nid === lastA11yFocusId) {
+          a11yKeyPassthrough.add(e);
+          return;
+        }
         const cur = a11yNodes.get(nid);
         if (!cur || cur.flags.includes("d")) {
           if (cur && (e.key === "Enter" || e.key === " ")) {
@@ -581,6 +612,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
       else el.removeAttribute("aria-label");
       if (!hasKids) {
         if (el.textContent !== textContent) el.textContent = textContent;
+      } else {
+        // What holds others: a text's own words stand in front of them (a button laid over
+        // words, a link in them); any other's are its aria-label alone.
+        const own = isGenericText ? textContent : "";
+        let words = el.firstChild;
+        if (!words || words.nodeType !== 3) {
+          words = own ? el.insertBefore(document.createTextNode(""), words) : null;
+        }
+        if (words && words.data !== own) words.data = own;
       }
       semanticChanged = true;
     }
@@ -597,19 +637,24 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     const flags = node.flags;
-    if (!last || last.flags !== flags) {
+    // (as its role changes too: which attribute says it is chosen goes by it)
+    if (!last || last.flags !== flags || last.role !== spec.role) {
       // Two-letter state flags: lowercase = has the state, uppercase = it is on
       // ("c" / "cC" / "cM", "e" / "eE", "p" / "pP"). Check the uppercase first.
+      const chosen = flags.includes("s") ? "true" : flags.includes("u") ? "false" : null;
+      // (a radio is checked, never selected: ARIA has no aria-selected for one, and reads one that says neither unchecked)
+      const chosenIsChecked = spec.role === "radio" || spec.role === "menuitemradio";
       if (flags.includes("C")) el.setAttribute("aria-checked", "true");
       else if (flags.includes("M")) el.setAttribute("aria-checked", "mixed");
       else if (flags.includes("c")) el.setAttribute("aria-checked", "false");
+      else if (chosenIsChecked && chosen) el.setAttribute("aria-checked", chosen);
       else el.removeAttribute("aria-checked");
 
       if (flags.includes("E")) el.setAttribute("aria-expanded", "true");
       else if (flags.includes("e")) el.setAttribute("aria-expanded", "false");
       else el.removeAttribute("aria-expanded");
 
-      if (flags.includes("s")) el.setAttribute("aria-selected", "true");
+      if (chosen && !chosenIsChecked) el.setAttribute("aria-selected", chosen);
       else el.removeAttribute("aria-selected");
 
       if (flags.includes("P")) el.setAttribute("aria-pressed", "true");
@@ -617,9 +662,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       else el.removeAttribute("aria-pressed");
 
       const disabled = flags.includes("d");
+      // (said, never the element's own `disabled`: a browser takes the focus from a <button> as that is set, where the
+      // app leaves it on a control that turns itself off)
       if (disabled) el.setAttribute("aria-disabled", "true");
       else el.removeAttribute("aria-disabled");
-      if (spec.tag === "button") el.disabled = disabled;
+      a11yMorePut(el, flags);
       semanticChanged = true;
     }
 
@@ -692,6 +739,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
     if (!last || last.actions !== node.actions || last.disabled !== disabled) {
       if (focusable && el !== a11yImeHiddenEl) el.tabIndex = 0;
       else if (el === a11yImeHiddenEl) el.tabIndex = -1;
+      // (off: no stop of Tab's, and still able to keep a focus it has, which no tabindex at all would take from it)
+      else if (disabled) el.tabIndex = -1;
       else el.removeAttribute("tabindex");
       semanticChanged = true;
     }
@@ -753,6 +802,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     el.removeAttribute("aria-controls");
     el.removeAttribute("aria-activedescendant");
     el.removeAttribute("aria-disabled");
+    a11yMorePut(el, "");
   }
 
   function bindImeA11yListeners(el) {
@@ -814,6 +864,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     else activeIme.removeAttribute("aria-description");
     if (foc.flags.includes("d")) activeIme.setAttribute("aria-disabled", "true");
     else activeIme.removeAttribute("aria-disabled");
+    a11yMorePut(activeIme, foc.flags);
     if (foc.role === "Combobox") {
       activeIme.setAttribute("role", "combobox");
       if (foc.flags.includes("E")) activeIme.setAttribute("aria-expanded", "true");
@@ -987,12 +1038,23 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (!p || !parentEl || !p.kids.length) continue;
       // Keep DOM (reading) order equal to the semantic kids order, also when
       // existing children are only reordered.
+      // The child that has the browser's focus, or holds it, stays where it is and the others go round it: moved, it
+      // would lose the focus (to the page's body), though the app's is where it was.
+      let keep = document.activeElement;
+      while (keep && keep.parentNode !== parentEl) keep = keep.parentNode;
       let pos = 0;
       for (const k of p.kids) {
         const c = a11yNodes.get(k);
         if (!c || !c.el || c.el === parentEl) continue;
         const at = parentEl.children[pos] || null;
-        if (at !== c.el) parentEl.insertBefore(c.el, at);
+        if (at !== c.el && c.el === keep) {
+          // (those before it that come after it now: to the end, each put in its place as it is come to)
+          for (let n = parentEl.children.length - pos; n > 0 && parentEl.children[pos] !== keep; n--) {
+            parentEl.appendChild(parentEl.children[pos]);
+          }
+        } else if (at !== c.el) {
+          parentEl.insertBefore(c.el, at);
+        }
         pos++;
       }
     }
@@ -1028,6 +1090,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
           }
         }
       }
+    } else if (lastA11yFocusId !== "0") {
+      // The app's focus let go of (a press on something else): the browser's with it, or the next key would still be
+      // that control's.
+      const el = a11yNodes.get(lastA11yFocusId)?.el;
+      if (el && el === document.activeElement) el.blur();
     }
     lastA11yFocusId = focusId;
     syncA11yImeHost(focusId);

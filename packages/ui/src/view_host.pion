@@ -3086,6 +3086,7 @@ struct ViewPaintScratch {
   mut oversized : Bool
   mut close_min_end : Int
   mut clipping : Array[view::NodeId]
+  mut link_cuts : Array[(view::NodeId, Int)]
   mut clipping_out : Array[view::NodeId]
   mut glass_slots : Array[GlassSlot]
   mut glass_open : Array[Int]
@@ -3129,6 +3130,7 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
     oversized: false,
     close_min_end: 0,
     clipping: [],
+    link_cuts: [],
     clipping_out: [],
     glass_slots: [],
     glass_open: [],
@@ -3176,6 +3178,7 @@ fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
   } else if !self.clipping.is_empty() {
     self.clipping.clear()
   }
+  if !self.link_cuts.is_empty() { self.link_cuts.clear() }
   if self.oversized || self.clipping_out.length() > 1024 {
     self.clipping_out = []
   } else if !self.clipping_out.is_empty() {
@@ -3420,6 +3423,34 @@ fn paint_walk_close_lens_top(self : Ctx, st : ViewPaintScratch) -> Unit {
     self.inst[hdr_idx * inst_size + 12] = 0.0f
     self.inst[hdr_idx * inst_size + 11] = 0.0f
   }
+}
+
+///|
+/// Where in the clip stack what cuts the words is whose links node `at` was made for (view::Tree::link_words_of), while
+/// those words' own cut is open: that cut is none of its. -1 for any other node.
+fn paint_walk_link_cut(st : ViewPaintScratch, tree : view::Tree, at : Int) -> Int {
+  let cuts = st.link_cuts
+  // (those closed since let go of: nothing is open over what each was opened in)
+  while cuts.length() > 0 && cuts[cuts.length() - 1].1 >= clip_top() {
+    cuts.truncate(cuts.length() - 1)
+  }
+  if cuts.is_empty() { return -1 }
+  guard tree.link_words_of(at) is Some(words) else { return -1 }
+  for let mut j = cuts.length() - 1; j >= 0; j = j - 1 {
+    if cuts[j].0 == words { return cuts[j].1 }
+  }
+  -1
+}
+
+///|
+/// The clip its words are in opened again for node `id`, made for a link of theirs, closed with it as any it opens is.
+fn paint_walk_link_uncut(st : ViewPaintScratch, tree : view::Tree, ord : Int, id : view::NodeId) -> Unit {
+  let k = paint_walk_link_cut(st, tree, id.at)
+  guard k >= 0 else { return }
+  push_clip_again(k)
+  if st.clipping.length() >= 1024 { st.oversized = true }
+  st.clipping.push(id)
+  st.open_scope(tree, ord)
 }
 
 ///|
@@ -4867,6 +4898,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         return false
       }
       let kept = last.come_to(at, gen)
+      // (its clip is not the one it is come to in: the visitor's)
+      if !st.link_cuts.is_empty() && paint_walk_link_cut(st, tree, at) >= 0 {
+        return false
+      }
       if (cycle_nodes is Some(nodes) && nodes.get_at(at, gen) is Some(Some(_))) ||
       (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, view::NodeId::{ at, gen })) ||
       (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
@@ -4925,6 +4960,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     tree.gone || tree.work.orders != walk_orders || reference_walk
     if closing {
       close_to(walk_ord, cid)
+    }
+    if !st.link_cuts.is_empty() {
+      paint_walk_link_uncut(st, tree, walk_ord, cid)
     }
     let mut no_rides = row_riding.v is Option::None
     let mut list_now = list_riding.v
@@ -6446,6 +6484,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // ring_fold_mode)
     let mut clip_simple = false
     if clips && !clips_self {
+      // (what it made for the links of its own words is not cut by it: paint_walk_link_uncut)
+      if tree.links_made(cid) { st.link_cuts.push((cid, clip_top())) }
       let clip_ground = if lens_active { view::ground_as_laid } else { ground_drawn }
       let clips_past = tree.clips_past_of(cid)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, p.clips_way, clips_past)
@@ -16386,6 +16426,15 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
         }
         view::Action::Dismiss if free =>
         if tree.ask_action("dismiss", view_moment(), from=Some(nid)) {
+          h_frame_owed()
+        }
+        // (what the node itself binds "expand" or "collapse" to, never another's: Tree::act_at)
+        view::Action::Expand if free =>
+        if tree.act_at(nid, action, "expand", view_moment()) {
+          h_frame_owed()
+        }
+        view::Action::Collapse if free =>
+        if tree.act_at(nid, action, "collapse", view_moment()) {
           h_frame_owed()
         }
         _ => ()
