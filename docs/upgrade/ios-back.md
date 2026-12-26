@@ -1,0 +1,43 @@
+# iOS's own Back goes back in the app
+
+Three things of iOS's own ask an app to go back, with no gesture on the page: AssistiveTouch's Back (iOS 27.3: a tap of
+its floating button can be set to it), VoiceOver's two-finger scrub, and Escape or Tab-B with Full Keyboard Access on.
+An Invar app answered the scrub only on a dialog or sheet VoiceOver read, by closing it, and the others never. Now each
+does what Back does on Android: while something in the app takes back (`View::takes_back`: a page of a `nav_stack`, a
+sheet, a dialog, a menu), it goes back there; where nothing does, iOS is told there was nothing to go back from.
+
+Nothing is to be changed in an app. What may be noticed:
+
+- With VoiceOver on, a scrub on a page goes back a page: Apple asks it of what is "revealed modally or in a hierarchy".
+  With Full Keyboard Access on, so does Escape.
+- With VoiceOver or Switch Control on, a page with nothing to read (a picture alone, one still loading) that can be gone
+  back from has one button to find, Back, in its top left corner.
+- One tap goes back one level. On iOS a back within 300 ms of the last one, or while the page that one sent off is
+  still sliding, is that one said again: it does nothing, and no handler of the app's is told, whatever has changed in
+  between (a sheet opened in that time takes the next tap after it). So an app that goes back only some time after it
+  is told is told again by a tap past those 300 ms. A stack of the old views' (`Ctx::nav`) slides from when the first
+  frame after the tap reaches the screen, so there it is the slide's length and 100 ms more: with that frame later than
+  that, a tap in the slide's last moments goes back again. What the app does itself is as it was: its own back button
+  goes back as often as it is pressed, and a page it sent off, or a finger did, holds up no back of iOS's. On other
+  systems a back is a key's or a gesture's, and each still goes back.
+- A run's tape (`INVAR_DRAW_LOG=1`, `Tester::start_tape`) has every one of these taps on it, one that does nothing too.
+  It does not say which system it was made on: play it again on a `Tester` of iOS (`platform=1`), as on any other each
+  of them goes back.
+- A back with no gesture that comes while a finger swipes the page (iOS's, a browser's Back, a mouse's back button)
+  takes that page, from where the finger has it, and the rest of the swipe is told to nothing. Before, what takes back
+  next was told it: with a stack of the old views' (`Ctx::nav`) back at its first page, what takes back around it
+  (`Ctx::take_back`) went back as well when the finger lifted, and what follows back (`Ctx::follow_back`,
+  `View::follows_back`) was told `LetGo` of a swipe that was over. (Nothing changes on Android, where a page of
+  `ui::Nav` is swiped back by the system's own gesture.)
+- XCUITest finds one more element in the app's window while VoiceOver and Switch Control are off: a point with no name
+  in its corner, which AssistiveTouch looks for to have something to ask.
+
+`pop` and the like are as they were: each goes back as often as it is called, and says whether it did.
+
+A stack that slides its pages by itself (neither `ui::Nav` nor `nav::nav_stack`) says when the page it sends off is there,
+as it sends it off:
+
+```pion
+// (`end`: that moment, in the frames' clock, ui::clock_now)
+ui::back_slides_till(end)
+```

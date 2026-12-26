@@ -121,6 +121,13 @@ static BOOL mbo_rect_ok(CGRect r) {
   if (@available(iOS 26.0, *)) return self.menu.isActive;
   return NO;
 }
+// Back while the menu is up: the menu's, closed as a press beside it closes it, a finger on it let go of. Still closing,
+// it is that same back's: one that comes meanwhile goes no further.
+- (BOOL)overflowMenuTakesBack {
+  if (![self overflowMenuActive]) return NO;
+  if (@available(iOS 26.0, *)) [self.menu cancelTracking];
+  return YES;
+}
 
 // The geometry kept is the bar's at rest: forgotten as the bar is laid out anew (its size, its side, its looks).
 - (void)forgetRestingBar {

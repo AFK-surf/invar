@@ -429,6 +429,292 @@ test "the system's back goes back a page, and is the host's at the first; what t
   t.dispose()
 }
 
+/// Three pages at rest on `platform`, each its route's word; back in the page "list" is `in_list`'s, under all of them
+/// `under`'s, over them `over`'s, over that a layer's that it closes, while `layer` says it is open.
+fn nav_three_pages(platform : Int, under? : () -> Unit, in_list? : () -> Unit, over? : () -> Unit, layer? : signals::Signal[Bool]) -> (ui::Tester, NavController[String]) {
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      if under is Some(f) {
+        root.box(fn(v : view::View) { v.over(true).takes_back(f) })
+      }
+      nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        page.box(fn(w : view::View) { w.words(entry.route, look=view::words_plain) })
+        if in_list is Some(f) && entry.key == "list" {
+          page.box(fn(b : view::View) { b.over(true).takes_back(f) })
+        }
+      })
+      if over is Some(f) {
+        root.box(fn(v : view::View) { v.over(true).takes_back(f) })
+      }
+      if layer is Some(open) {
+        root.show(fn() { open.get() }, fn(v : view::View) { v.over(true).modal(true).takes_back(fn() { open.set(false) }) })
+      }
+    },
+    w=400.0,
+    h=600.0,
+    platform=platform,
+  )
+  t.frame()
+  ctrl.push("list", "List")
+  ctrl.push("detail", "Detail")
+  t.run_for(1000.0)
+  assert(ctrl.depth() == 3 && !ctrl.is_transitioning(), "three pages at rest")
+  (t, ctrl)
+}
+
+/// The system's back as the host hands it on, one with no gesture: whether it was handed on.
+fn nav_system_back() -> Bool {
+  ui::fake_host_dispatch_back(0, 2, 0.0, 1.0, 0)
+}
+
+/// A finger from the edge on to 300 across, a frame each step, still down.
+fn nav_swipe(t : ui::Tester) -> Unit {
+  t.touch(0, 5.0, 300.0)
+  for x in [40.0, 90.0, 150.0, 220.0, 300.0] {
+    t.advance(ui::input_step_ms)
+    t.touch(1, x, 300.0)
+    t.draw()
+  }
+}
+
+test "the system's back again while the page the last one sent off slides out: on iOS, where it is a tap, no other goes" {
+  ui::set_reduced_motion(Some(false))
+  for platform in [1, 2] {
+    let (t, ctrl) = nav_three_pages(platform)
+    let left = if platform == 1 { 2 } else { 1 }
+    assert(nav_system_back() && ctrl.depth() == 2, "a page sent off")
+    let end = ctrl.core.way.end()
+    // (past a double tap's time)
+    t.run_for(ui::double_tap_ms + 20.0)
+    assert(ctrl.mode() == NavMode::Popping && nav_system_back(), "answered as taken")
+    assert(ctrl.depth() == left && (ctrl.core.way.end() == end) == (platform == 1), "platform \{platform}: \{left} pages, got \{ctrl.depth()}")
+    if platform == 1 {
+      // (its time over, whatever settles it late)
+      ctrl.core.cancel_settle()
+      t.advance(end - t.time() - 1.0)
+      assert(nav_system_back() && ctrl.depth() == 2, "just before it is there, got \{ctrl.depth()}")
+      t.advance(2.0)
+      assert(nav_system_back() && ctrl.depth() == 1, "there: a back of its own, got \{ctrl.depth()}")
+    }
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "iOS: a page the app or a finger sent off holds up no tap of the system's back" {
+  ui::set_reduced_motion(Some(false))
+  for finger in [false, true] {
+    let (t, ctrl) = nav_three_pages(1)
+    if finger {
+      nav_swipe(t)
+      t.touch(2, 300.0, 300.0)
+      t.draw()
+    } else {
+      ctrl.pop()
+    }
+    assert(ctrl.depth() == 2 && ctrl.mode() == NavMode::Popping, "a finger \{finger}: on its way off")
+    assert(nav_system_back() && ctrl.depth() == 1, "a finger \{finger}: the next goes back, got \{ctrl.depth()}")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "iOS: the system's back tapped while a finger swipes the page: that page goes, none with the finger after it" {
+  ui::set_reduced_motion(Some(false))
+  let (t, ctrl) = nav_three_pages(1)
+  nav_swipe(t)
+  assert(ctrl.mode() == NavMode::Dragging, "the page in its hand")
+  assert(nav_system_back() && ctrl.depth() == 2 && ctrl.mode() == NavMode::Popping, "taken, \{ctrl.depth()} pages")
+  t.run_for(1000.0)
+  t.touch(1, 330.0, 300.0)
+  t.touch(2, 330.0, 300.0)
+  t.run_for(1000.0)
+  assert(ctrl.depth() == 2 && !ctrl.is_transitioning(), "none with the finger, got \{ctrl.depth()}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "the system's back while a page it sent off slides out over what takes back itself: on iOS not told, elsewhere told" {
+  ui::set_reduced_motion(Some(false))
+  for platform in [1, 2] {
+    // (the page under it, a search open in it; the last page over the first, what holds the stack)
+    for last in [false, true] {
+      let told = ui::ref_new(0)
+      let tell = fn() { told.v = told.v + 1 }
+      let (t, ctrl) = if last { nav_three_pages(platform, under=tell) } else { nav_three_pages(platform, in_list=tell) }
+      if last {
+        ctrl.pop()
+        t.run_for(1000.0)
+      }
+      let left = ctrl.depth() - 1
+      let what = "platform \{platform}, the last \{last}"
+      assert(nav_system_back() && ctrl.depth() == left && told.v == 0, "\{what}: the page sent off")
+      t.run_for(ui::double_tap_ms + 20.0)
+      let then = if platform == 1 { 0 } else { 1 }
+      assert(ctrl.mode() == NavMode::Popping && nav_system_back(), "\{what}: taken")
+      assert(told.v == then && ctrl.depth() == left, "\{what}: \{then} told under it, got \{told.v}")
+      t.run_for(1000.0)
+      assert(nav_system_back() && told.v == then + 1 && ctrl.depth() == left, "\{what}: at rest it is told, got \{told.v}")
+      t.dispose()
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "iOS: an app that goes back by itself is told of a tap once, not again while the page it sent off slides out" {
+  ui::set_reduced_motion(Some(false))
+  let child = NavController::new("child", "Child")
+  // (how, and the pages left of five after it)
+  let ways : Array[(String, (NavController[String]) -> Unit, Int)] = [
+    ("pop", fn(c) { c.pop() }, 4),
+    (
+      "pop twice",
+      fn(c) {
+        c.pop()
+        c.pop()
+      },
+      3,
+    ),
+    ("pop_to_root", fn(c) { c.pop_to_root() }, 1),
+    // (another stack asked first, which has none to go back to)
+    ("the other's pop, then pop", fn(c) { if !child.pop() { c.pop() |> ignore } }, 4),
+    (
+      "pop till two are gone",
+      fn(c) {
+        let left = c.depth() - 2
+        while c.depth() > left && c.pop() {
+          ()
+        }
+      },
+      3,
+    ),
+  ]
+  for way in ways {
+    let (how, go, left) = way
+    let told = ui::ref_new(0)
+    let stack : signals::Ref[Option[NavController[String]]] = signals::ref_new(None)
+    let (t, ctrl) = nav_three_pages(1, over=fn() {
+      told.v = told.v + 1
+      if stack.v is Some(c) { go(c) }
+    })
+    stack.v = Some(ctrl)
+    ctrl.push("more", "More")
+    ctrl.push("last", "Last")
+    t.run_for(1000.0)
+    assert(nav_system_back() && told.v == 1 && ctrl.depth() == left, "\{how}: told, \{ctrl.depth()} pages")
+    t.run_for(ui::double_tap_ms + 20.0)
+    assert(ctrl.mode() == NavMode::Popping && nav_system_back(), "\{how}: answered as taken")
+    assert(told.v == 1 && ctrl.depth() == left, "\{how}: not told, told \{told.v}, \{ctrl.depth()} pages")
+    t.run_for(1000.0)
+    assert(nav_system_back() && told.v == 2, "\{how}: then told, got \{told.v}")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+/// Steps at random to three pages, told by `first`: the system's back tapped, the app itself going back, a page pushed or
+/// put in place of another, a layer over them opened and closed, a finger from the edge, each some time after the one
+/// before it, a frame drawn between or none. `own`: back the app's own over the pages, going back by itself. After each,
+/// what the rules have of it: a tap of the system's back takes one level, the layer or a page, or, before the time the
+/// last one that did has is over (a double tap's, its page's slide), nothing; what the app does it does; and a finger
+/// lifting takes a page at most, none once a tap took the one it had. How many the taps took, and the fingers.
+fn nav_random(own : Bool, first : Int) -> (Int, Int) {
+  let mut seed = first
+  let next = fn(from : Int) -> Int { (from * 1103515245 + 12345) & 0x7fffffff }
+  let open = signals::signal(false)
+  let stack : signals::Ref[Option[NavController[String]]] = signals::ref_new(None)
+  let go = fn() { if stack.v is Some(c) { c.pop() |> ignore } }
+  let (t, ctrl) = nav_three_pages(1, over?=if own { Some(go) } else { None }, layer=open)
+  stack.v = Some(ctrl)
+  let steps : Array[String] = []
+  let mut till = -1.0
+  // (0: up; 1: down, across the page; 2: down, the page it had gone by a tap)
+  let mut finger = 0
+  let mut tapped = 0
+  let mut swiped = 0
+  for i in 0..<60 {
+    seed = next(seed)
+    let wait = [0.0, 5.0, 17.0, 50.0, 120.0, 310.0, 500.0][seed / 65536 % 7]
+    if wait > 10.0 { t.run_for(wait) } else { t.advance(wait) }
+    // (a finger down: every other step its lifting)
+    seed = next(seed)
+    let lifts = finger > 0 && seed / 65536 % 2 == 0
+    seed = next(seed)
+    let kind = if lifts { 19 } else { seed / 65536 % 20 }
+    let (now, pages, over) = (t.time(), ctrl.depth(), open.untracked())
+    steps.push("\{wait} ms on, \{kind} at \{now} with \{pages} pages, at rest \{!ctrl.is_transitioning()}, the layer \{over}, a finger \{finger}, said again till \{till}")
+    let said = "back the app's \{own}, by \{first}:\n" + steps.join("\n")
+    match kind {
+      0 | 1 | 2 | 3 | 4 | 5 | 6 => {
+        let took = nav_system_back()
+        let gone = pages - ctrl.depth()
+        assert(took || !(over || pages > 1 || own), "\{said}\nnot answered as taken")
+        let does = took && now >= till
+        assert((over && !open.untracked()) == (does && over), "\{said}\nthe layer open \{open.untracked()}")
+        assert(gone == (if does && !over && pages > 1 { 1 } else { 0 }), "\{said}\n\{gone} pages gone")
+        if !(over || pages > 1 || own) && !ctrl.is_transitioning() && wait > 10.0 {
+          // (told the host by a frame since)
+          assert(!took, "\{said}\nanswered as taken, nothing to take it")
+        }
+        if does { till = now + ui::double_tap_ms }
+        if gone > 0 {
+          tapped = tapped + 1
+          till = if ctrl.core.way.end() > till { ctrl.core.way.end() } else { till }
+          if finger == 1 { finger = 2 }
+        }
+      }
+      7 | 8 => assert(ctrl.pop() == (pages > 1) && ctrl.depth() == (if pages > 1 { pages - 1 } else { 1 }), "\{said}\nthe app's pop")
+      9 | 10 | 11 | 12 | 13 => if pages < 6 { ctrl.push("p\{i}", "P") } else { ctrl.replace("p\{i}", "P") }
+      14 => ctrl.replace("r\{i}", "R")
+      15 => open.set(!over)
+      _ if finger == 0 => {
+        nav_swipe(t)
+        finger = 1
+      }
+      _ => {
+        t.advance(ui::input_step_ms)
+        t.touch(1, 330.0, 300.0)
+        assert(ctrl.depth() == pages, "\{said}\ngone before the finger lifts")
+        t.touch(2, 330.0, 300.0)
+        let gone = pages - ctrl.depth()
+        assert(gone == 0 || (gone == 1 && finger == 1), "\{said}\n\{gone} pages gone with the finger")
+        swiped = swiped + gone
+        finger = 0
+      }
+    }
+  }
+  t.dispose()
+  (tapped, swiped)
+}
+
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over" {
+  ui::set_reduced_motion(Some(false))
+  for own in [false, true] {
+    let mut tapped = 0
+    let mut swiped = 0
+    for seed in 1..=10 {
+      let took = nav_random(own, seed * 7919)
+      tapped = tapped + took.0
+      swiped = swiped + took.1
+    }
+    assert(tapped > 20 && swiped > 5, "\{tapped} pages gone by a tap, \{swiped} with a finger")
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "iOS: with less motion, nothing sliding, the system's back tapped twice goes back one page" {
+  ui::set_reduced_motion(Some(true))
+  let (t, ctrl) = nav_three_pages(1)
+  assert(nav_system_back() && ctrl.depth() == 2 && !ctrl.is_transitioning(), "gone at once")
+  t.run_for(120.0)
+  assert(nav_system_back() && ctrl.depth() == 2, "answered as taken, and none goes, got \{ctrl.depth()}")
+  t.run_for(ui::double_tap_ms)
+  assert(nav_system_back() && ctrl.depth() == 1, "the next goes back, got \{ctrl.depth()}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
 test "offstage: the page under the top at rest is laid out a whole width off the window, found by no press, read out by nothing" {
   ui::set_reduced_motion(Some(false))
   let ctrl = NavController::new("home", "Home")

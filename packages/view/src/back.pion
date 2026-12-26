@@ -111,7 +111,8 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
 ///|
 /// Step `step` of back to node `id` as one event at `at`: a gesture begun (Began) or a back with no gesture (Back) to it
 /// where it takes back and may take input then, the gesture held by it as it said it then; each step after (Moved,
-/// LetGo, CalledOff) to the one holding it alone, as it said it then, the gesture let go as it is let go or called off.
+/// LetGo, CalledOff) to the one holding it alone, as it said it then, the gesture let go as it is let go or called off,
+/// or as a back with no gesture comes to the one holding it.
 /// What takes back once (View::takes_back) is told back done as the gesture is let go, or with no gesture; what follows
 /// it (View::follows_back) each step. Whether it took it.
 pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -> Bool {
@@ -127,6 +128,9 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -
         }
         if step is BackStep::Began(_, _) {
           self.backing = mine
+        } else if self.backing == mine {
+          // (gone back while it follows a gesture: that gesture over with it, the rest of it nobody's)
+          self.backing = Option::None
         }
       }
       _ => {
