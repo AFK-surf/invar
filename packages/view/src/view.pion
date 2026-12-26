@@ -18460,6 +18460,19 @@ fn Tree::out_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at` or an ancestor is parked as a hidden spare slot (`node_spare_hidden`).
+fn Tree::spare_hidden_at(self : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i >= 0 {
+    if self.nodes[i].draw_flag(node_spare_hidden) {
+      return true
+    }
+    i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
 /// Whether node `id` is leaving, or what holds it is (drawn on its way out, pressed no more: View::leaving), as the
 /// tree is now; a node let go of, not.
 pub fn Tree::leaving(self : Tree, id : NodeId) -> Bool {
