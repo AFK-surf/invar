@@ -664,10 +664,18 @@ int main(void) {
       CHECK(kept_ok == 0);
       CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
       // Subsequent present clears missed and restores normal same_as_shown once flushed.
+      int f0 = failed;
+      os_unfair_lock_lock(&mb_test_why_mu);
+      mb_test_why_n = 0;
+      mb_test_why[0] = 0;
+      os_unfair_lock_unlock(&mb_test_why_mu);
       mb_render_present(inst, 1, 0.0, 0.0, 0.0);
       present_drain();
       CHECK(atomic_load(&rw->missed) == 0);
       CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+      os_unfair_lock_lock(&mb_test_why_mu);
+      if (failed != f0) fprintf(stderr, "missed again, why:\n%s", mb_test_why_n > 0 ? mb_test_why : "  (not said)\n");
+      os_unfair_lock_unlock(&mb_test_why_mu);
     }
 
     // End-to-end GPU pixel proof via offscreen timed canvas (draw_parts + off_ok) on window 1

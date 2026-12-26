@@ -18,9 +18,12 @@
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <hb-ot.h>
+#include <hb.h>
 #include <limits.h>
 #include <math.h>
 #include <pango/pangocairo.h>
+#include <pango/pangofc-font.h>
 #include <pango/pangofc-fontmap.h>
 #include <pango/pangoft2.h>
 #include <pthread.h>
@@ -66,9 +69,10 @@ static double text_scale = 1;
 // round Pango, fontconfig or cairo. The pages are let go of only on the frames' thread (keys_sweep), outside the lock:
 // a thread shaping off it reads them (same, table_put) only under key_lock, and keeps no more than integer keys after.
 //
-// fc_lock holds fontconfig's current configuration: written by face_take alone (FcConfigAppFontAddFile, the frames'
-// thread), read by a thread shaping off it round all it asks Pango and fontconfig; never taken with key_lock held, and
-// key_lock never taken with it held. (The frames' thread is the only writer, so it asks Pango with no lock.)
+// fc_lock holds fontconfig's current configuration: written by face_take alone (file_called's rule, then
+// FcConfigAppFontAddFile; the frames' thread), read by a thread shaping off it round all it asks Pango and fontconfig;
+// never taken with key_lock held, and key_lock never taken with it held. (The frames' thread is the only writer, so it
+// asks Pango with no lock.)
 #define KEY_PAGE_SHIFT 10
 #define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
 #define KEY_PAGES 256
@@ -160,17 +164,22 @@ static PangoContext *context_new(PangoFontMap *fm) {
 }
 
 // (the frames' thread's) the words' and the code's Latin faces asked of fontconfig (outside key_lock) and kept (in
-// it: a thread shaping off this one reads them there), and the Pango context made
+// it: a thread shaping off this one reads them there)
+static void latin_faces(void) {
+  if (face_ui[0] && face_mono[0]) return;
+  char ui[128] = "", mono[128] = "";
+  if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
+  if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
+  pthread_mutex_lock(&key_lock);
+  if (ui[0]) strcpy(face_ui, ui);
+  if (mono[0]) strcpy(face_mono, mono);
+  pthread_mutex_unlock(&key_lock);
+}
+
+// (the frames' thread's) those faces, and the Pango map and context made where there are none: before the first text,
+// and after a font was added (face_take)
 static void init(void) {
-  if (!face_ui[0] || !face_mono[0]) {
-    char ui[128] = "", mono[128] = "";
-    if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
-    if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
-    pthread_mutex_lock(&key_lock);
-    if (ui[0]) strcpy(face_ui, ui);
-    if (mono[0]) strcpy(face_mono, mono);
-    pthread_mutex_unlock(&key_lock);
-  }
+  latin_faces();
   if (ctx) return;
   fontmap = pango_cairo_font_map_new();
   ctx = context_new(fontmap);
@@ -216,18 +225,56 @@ static void utf8_free(utf8_text *t) {
   free(t->at);
 }
 
-// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by the family their files make ----
+// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by a name of the face's own ----
 
 #define MB_FACES 32
-// (`fallback`: the face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
+typedef struct {
+  char *path;
+  char *family;
+} FaceSlotFile;
+
+// (`family`: what Pango is asked for the face by; `files`: what its files call their family (face_take), the shortest of
+// them (a cut's name is its family's with its own after it), "" where it is a family installed here; `fallback`: the
+// face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
 static struct {
   char family[128];
+  char files[128];
   int has;
   int no_lig;
   int feat_set;
   char *feat_spec;
   int fallback;
+  FaceSlotFile *slot_files;
+  size_t slot_files_n, slot_files_cap;
 } faces[MB_FACES];
+
+static void face_slot_clear_files(int f) {
+  for (size_t i = 0; i < faces[f].slot_files_n; i++) {
+    g_free(faces[f].slot_files[i].path);
+    g_free(faces[f].slot_files[i].family);
+  }
+  faces[f].slot_files_n = 0;
+}
+
+static int face_slot_has_file(int f, const char *path, const char *family) {
+  for (size_t i = 0; i < faces[f].slot_files_n; i++) {
+    if (strcmp(faces[f].slot_files[i].path, path) == 0 && strcmp(faces[f].slot_files[i].family, family) == 0)
+      return 1;
+  }
+  return 0;
+}
+
+static void face_slot_add_file(int f, const char *path, const char *family) {
+  if (face_slot_has_file(f, path, family)) return;
+  if (faces[f].slot_files_n == faces[f].slot_files_cap) {
+    size_t cap = faces[f].slot_files_cap ? faces[f].slot_files_cap * 2 : 4;
+    FaceSlotFile *grown = (FaceSlotFile *)realloc(faces[f].slot_files, cap * sizeof *grown);
+    if (!grown) return;
+    faces[f].slot_files = grown;
+    faces[f].slot_files_cap = cap;
+  }
+  faces[f].slot_files[faces[f].slot_files_n++] = (FaceSlotFile){g_strdup(path), g_strdup(family)};
+}
 
 static int face_id(int style) {
   int f = (style >> 8) & 31;
@@ -243,8 +290,7 @@ static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
 // A face changed: said under key_lock with the change, so a thread shaping off the frames' one sees it as it next
 // makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
-// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts). Then
-// (face_changed_after, the lock let go) the frames' thread's Pango font map made anew.
+// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts).
 // What falls back to `f` (mb_host_face_set_fallback) changes with it: a face tried out, its keys made anew; any
 // other, as a change of every face.
 static void face_changed_locked(int f) {
@@ -266,43 +312,279 @@ static void face_changed_locked(int f) {
   gen_moved();
 }
 
-static void face_changed_after(void) {
-  // (Pango's font map made anew where there is one: before the first text (init) there is none yet, and the faces'
-  // state alone changes, the map made with it as text first asks for it)
-  if (fontmap && ctx) {
-    pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(fontmap));
-    g_object_unref(ctx);
-    ctx = NULL;
-    PangoFontMap *fm = fontmap;
-    fontmap = NULL;
-    init();
-    g_object_unref(fm);
+// (the frames' thread's) frees the font maps let go of (`gone`, a GSList **) that no one else holds, and says whether one
+// is left. Pango's own thread holds a map for each font set it still looks up. Were that thread the last to hold it, the
+// map's fonts would close cairo's faces there (shape_font_map_new); were the map closed meanwhile
+// (pango_fc_font_map_shutdown), both threads would go through one table of Pango's at once.
+static gboolean fontmaps_free(gpointer gone) {
+  for (GSList **at = gone; *at;) {
+    GObject *map = (*at)->data;
+    if (g_atomic_int_get(&map->ref_count) > 1) {
+      at = &(*at)->next;
+      continue;
+    }
+    *at = g_slist_delete_link(*at, *at);
+    g_object_unref(map);
   }
+  return *(GSList **)gone != NULL;
 }
 
-// The file at `path` (fontconfig reads it) made part of face `f`: its family's name kept. (fontconfig's configuration
-// changed under fc_lock written, no thread shaping off this one asking it meanwhile; the face under key_lock after.)
+// The frames' thread's Pango map and context let go of, a font added to fontconfig's configuration: a map keeps the
+// list of the fonts there were as it was first asked. The next is made as text is next asked for (init), one for
+// however many were added. (What else a face changes, a map is only asked for: its family, the one fallen back to, the
+// features.)
+//
+// A timer frees it, between two frames. Where no loop is turned, in a program that draws pictures and has no window, each
+// is freed as the next is let go of, and the last stays.
+static void fontmap_let_go(void) {
+  static GSList *gone;
+  g_clear_object(&ctx);
+  if (!fontmap) return;
+  fontmaps_free(&gone);
+  gone = g_slist_prepend(gone, fontmap);
+  fontmap = NULL;
+  g_source_remove_by_user_data(&gone);
+  g_timeout_add(100, fontmaps_free, &gone);
+}
+
+// The faces of family `family` in the file at `path` called `name` too, after the names the file gives them, as
+// fontconfig comes to read it. Said to the configuration as a rule on what it scans: the patterns of a font set are
+// fontconfig's own, not to be written to. (It promises nothing of a rule told once its fonts are read;
+// faces_of_one_name holds it to what it does.) The name the file was called by as it was read before (FACE_NAME) is
+// taken from it first, so one given again goes by its newest alone (never the only name it has: Pango does not bear a
+// font of none); the rules themselves add up, two with each file given, and every reading goes through them all. Where
+// a rule takes no hold (a path XML has no letter for) the file goes by the name it gives alone, which is asked for too
+// (pick_face).
+#define FACE_NAME "invar-face-"
+typedef struct {
+  char *path;
+  char *family;
+  char *last_name;
+} FaceRule;
+static FaceRule *face_rules;
+static size_t face_rules_n, face_rules_cap, face_rules_added;
+
+typedef struct {
+  char *name;
+  FaceSlotFile *files;
+  size_t n;
+} FaceGroup;
+static FaceGroup *face_groups;
+static size_t face_groups_n, face_groups_cap;
+
+static int face_file_cmp(const void *a, const void *b) {
+  const FaceSlotFile *fa = (const FaceSlotFile *)a, *fb = (const FaceSlotFile *)b;
+  int c = strcmp(fa->path, fb->path);
+  return c != 0 ? c : strcmp(fa->family, fb->family);
+}
+
+static int face_set_eq(const FaceSlotFile *a, size_t na, const FaceSlotFile *b, size_t nb) {
+  if (na != nb) return 0;
+  for (size_t i = 0; i < na; i++) {
+    if (strcmp(a[i].path, b[i].path) != 0 || strcmp(a[i].family, b[i].family) != 0) return 0;
+  }
+  return 1;
+}
+
+static void face_set_free(FaceSlotFile *s, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    g_free(s[i].path);
+    g_free(s[i].family);
+  }
+  free(s);
+}
+
+static FaceSlotFile *face_set_build(const FaceSlotFile *base, size_t base_n, const char *path, const char *family,
+                                    size_t *out_n) {
+  FaceSlotFile *s = (FaceSlotFile *)malloc((base_n + 1) * sizeof *s);
+  if (!s) return NULL;
+  size_t n = 0;
+  for (size_t i = 0; i < base_n; i++) s[n++] = (FaceSlotFile){g_strdup(base[i].path), g_strdup(base[i].family)};
+  s[n++] = (FaceSlotFile){g_strdup(path), g_strdup(family)};
+  qsort(s, n, sizeof *s, face_file_cmp);
+  size_t w = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (w > 0 && strcmp(s[w - 1].path, s[i].path) == 0 && strcmp(s[w - 1].family, s[i].family) == 0) {
+      g_free(s[i].path);
+      g_free(s[i].family);
+    } else {
+      s[w++] = s[i];
+    }
+  }
+  *out_n = w;
+  return s;
+}
+
+static FaceGroup *face_group_find_set(const FaceSlotFile *s, size_t n) {
+  for (size_t i = 0; i < face_groups_n; i++) {
+    if (face_set_eq(face_groups[i].files, face_groups[i].n, s, n)) return &face_groups[i];
+  }
+  return NULL;
+}
+
+static FaceGroup *face_group_find_name(const char *name) {
+  for (size_t i = 0; i < face_groups_n; i++) {
+    if (strcmp(face_groups[i].name, name) == 0) return &face_groups[i];
+  }
+  return NULL;
+}
+
+static FaceRule *face_rule_get_or_add(const char *path, const char *family) {
+  for (size_t i = 0; i < face_rules_n; i++) {
+    if (strcmp(face_rules[i].path, path) == 0 && strcmp(face_rules[i].family, family) == 0) return &face_rules[i];
+  }
+  if (face_rules_n == face_rules_cap) {
+    size_t cap = face_rules_cap ? face_rules_cap * 2 : 16;
+    FaceRule *grown = (FaceRule *)realloc(face_rules, cap * sizeof *grown);
+    if (!grown) return NULL;
+    face_rules = grown;
+    face_rules_cap = cap;
+  }
+  face_rules[face_rules_n] = (FaceRule){g_strdup(path), g_strdup(family), NULL};
+  return &face_rules[face_rules_n++];
+}
+
+static int app_font_has(FcConfig *cfg, const char *path, const char *family, const char *name) {
+  FcFontSet *fs = FcConfigGetFonts(cfg, FcSetApplication);
+  if (!fs) return 0;
+  for (int k = 0; k < fs->nfont; k++) {
+    FcChar8 *fp = NULL;
+    if (FcPatternGetString(fs->fonts[k], FC_FILE, 0, &fp) != FcResultMatch) continue;
+    if (strcmp((const char *)fp, path) != 0) continue;
+    int has_fam = 0, has_name = 0;
+    FcChar8 *fam = NULL;
+    for (int v = 0; FcPatternGetString(fs->fonts[k], FC_FAMILY, v, &fam) == FcResultMatch; v++) {
+      if (strcmp((const char *)fam, family) == 0) has_fam = 1;
+      if (strcmp((const char *)fam, name) == 0) has_name = 1;
+    }
+    if (has_fam && has_name) return 1;
+  }
+  return 0;
+}
+
+static void file_called(const char *path, const char *family, const char *name) {
+  FaceRule *r = face_rule_get_or_add(path, family);
+  if (r) {
+    if (r->last_name && strcmp(r->last_name, name) == 0) return;
+    g_free(r->last_name);
+    r->last_name = g_strdup(name);
+  }
+  face_rules_added++;
+  char *file = g_markup_escape_text(path, -1), *own = g_markup_escape_text(family, -1);
+  char *rule = g_strdup_printf(
+      "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+      "<match target=\"scan\"><test name=\"file\"><string>%s</string></test>"
+      "<test name=\"family\" compare=\"contains\"><string>" FACE_NAME "</string></test>"
+      "<test name=\"family\" compare=\"not_contains\"><string>" FACE_NAME "</string></test>"
+      "<edit name=\"family\" mode=\"delete\"/></match>"
+      "<match target=\"scan\"><test name=\"file\"><string>%s</string></test>"
+      "<test name=\"family\"><string>%s</string></test>"
+      "<edit name=\"family\" mode=\"append_last\"><string>%s</string></edit></match></fontconfig>",
+      file, file, own, name);
+  FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)rule, FcFalse);
+  g_free(rule);
+  g_free(own);
+  g_free(file);
+}
+
+static int face_register_locked(FcConfig *cfg, const char *path, const char *family, const char *name) {
+  if (app_font_has(cfg, path, family, name)) return 1;
+  file_called(path, family, name);
+  return FcConfigAppFontAddFile(cfg, (const FcChar8 *)path) ? 1 : 0;
+}
+
+// The file at `path` (fontconfig reads it) made part of face `f`. Pango and fontconfig know a face by its family's name
+// alone, and the files of two faces may well give one name (two cuts of one family), or the name of a family installed
+// here, which is then drawn in their place. So a face's files go by a name of the face's own too (file_called), the one
+// it is asked for by: each is drawn in its own files, as on every other host. Canonical file sets share a single
+// FaceGroup alias so repeated clear+add cycles (single or multi-weight, solo or shared) reach a steady state with zero
+// extra Fontconfig scan rules or application font patterns.
+// (fontconfig's configuration changed under fc_lock written, no thread shaping off this one asking it meanwhile; the
+// face under key_lock after.)
 static int face_take(int f, const char *path) {
-  init();
+  static int made;
   if (f <= 0 || f >= MB_FACES) return 0;
+  // (the words' and the code's own faces asked for while this file cannot yet be found for them)
+  latin_faces();
   int count = 0;
   FcPattern *p = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
   FcChar8 *family = NULL;
   int ok = p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128;
+  char name[128];
+  int more = 0;
   if (ok) {
-    pthread_rwlock_wrlock(&fc_lock);
-    ok = FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path);
-    pthread_rwlock_unlock(&fc_lock);
+    more = faces[f].has && faces[f].files[0];
+    size_t target_n = 0;
+    FaceSlotFile *target =
+        face_set_build(more ? faces[f].slot_files : NULL, more ? faces[f].slot_files_n : 0, path, (char *)family, &target_n);
+    if (!target) {
+      ok = 0;
+    } else {
+      pthread_rwlock_wrlock(&fc_lock);
+      FcConfig *cfg = FcConfigGetCurrent();
+      FaceGroup *hit = face_group_find_set(target, target_n);
+      FaceGroup *grow = NULL;
+      if (hit && strlen(hit->name) < sizeof name) {
+        strcpy(name, hit->name);
+      } else {
+        hit = NULL;
+        int shared = 0;
+        if (more) {
+          for (int g = 1; g < MB_FACES; g++) {
+            if (g != f && faces[g].has && faces[g].files[0] && strcmp(faces[g].family, faces[f].family) == 0) {
+              shared = 1;
+              break;
+            }
+          }
+          if (!shared) grow = face_group_find_name(faces[f].family);
+        }
+        if (grow && strlen(grow->name) < sizeof name) {
+          strcpy(name, grow->name);
+        } else {
+          grow = NULL;
+          snprintf(name, sizeof name, FACE_NAME "%d", ++made);
+        }
+      }
+      for (size_t i = 0; ok && i < target_n; i++) {
+        ok = face_register_locked(cfg, target[i].path, target[i].family, name);
+      }
+      if (ok) {
+        if (hit) {
+          face_set_free(target, target_n);
+        } else if (grow) {
+          face_set_free(grow->files, grow->n);
+          grow->files = target;
+          grow->n = target_n;
+        } else {
+          if (face_groups_n == face_groups_cap) {
+            size_t cap = face_groups_cap ? face_groups_cap * 2 : 16;
+            FaceGroup *grown = (FaceGroup *)realloc(face_groups, cap * sizeof *grown);
+            if (grown) face_groups = grown, face_groups_cap = cap;
+          }
+          if (face_groups_n < face_groups_cap) {
+            face_groups[face_groups_n++] = (FaceGroup){g_strdup(name), target, target_n};
+          } else {
+            face_set_free(target, target_n);
+          }
+        }
+      } else {
+        face_set_free(target, target_n);
+      }
+      pthread_rwlock_unlock(&fc_lock);
+    }
   }
   if (ok) {
     pthread_mutex_lock(&key_lock);
-    strcpy(faces[f].family, (char *)family);
+    if (!more) face_slot_clear_files(f);
+    face_slot_add_file(f, path, (char *)family);
+    strcpy(faces[f].family, name);
+    if (!more || strlen((char *)family) < strlen(faces[f].files)) strcpy(faces[f].files, (char *)family);
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
+    fontmap_let_go();
   }
   if (p) FcPatternDestroy(p);
-  if (ok) face_changed_after();
   return ok;
 }
 
@@ -362,6 +644,7 @@ int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32_t weight) 
 void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
   pthread_mutex_lock(&key_lock);
+  face_slot_clear_files(f);
   faces[f].no_lig = 0;
   int had_feats = faces[f].feat_set;
   faces[f].feat_set = 0;
@@ -373,7 +656,6 @@ void mb_host_face_clear(int32_t f) {
   if (had) face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  if (had) face_changed_after();
 }
 
 void mb_host_face_set_ligatures(int32_t f, int32_t on) {
@@ -384,7 +666,6 @@ void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spec) {
@@ -416,7 +697,6 @@ void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spe
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  face_changed_after();
 }
 
 // Face `fb` what face `f` falls back to for a character it has none of, ahead of fontconfig's own (0, `f` itself or one
@@ -429,7 +709,6 @@ void mb_host_face_set_fallback(int32_t f, int32_t fb) {
   faces[f].fallback = next;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_set_host_autospace(int32_t on) { (void)on; }
@@ -449,11 +728,12 @@ int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   int ok = name && f > 0 && f < MB_FACES && strlen(name) > 0 && strlen(name) < 128 && family_installed(name);
   if (ok) {
     pthread_mutex_lock(&key_lock);
+    face_slot_clear_files(f);
     strcpy(faces[f].family, name);
+    faces[f].files[0] = 0;
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
-    face_changed_after();
   }
   free(name);
   return ok;
@@ -634,11 +914,14 @@ moonbit_string_t mb_host_local_font_info(void) {
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
 // whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
-// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback); `own_family`
-// the face's own alone, what its lines are measured by (desc_for).
+// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
+// files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
+// among the like of them. `own_family` is the same without the face fallen back to, for a line is as high as with none:
+// Han's font is looked for in it, and the face's own where the font set of `family` begins with another
+// (mb_host_font_metrics_base).
 typedef struct {
-  char family[260];
-  char own_family[128];
+  char family[390];
+  char own_family[260];
   char latin_of[128];
   int no_lig, fg, feat_set;
   char *feat_spec;
@@ -650,12 +933,13 @@ static void face_pick_clear(face_pick *p) {
 static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
-  snprintf(p->own_family, sizeof p->own_family, "%s", family);
+  const char *files = face ? faces[face].files : "", *then = files[0] ? ", " : "";
+  snprintf(p->own_family, sizeof p->own_family, "%s%s%s", family, then, files);
   int fb = face > 0 ? faces[face].fallback : 0;
   if (fb > 0 && fb < MB_FACES && fb != face && faces[fb].has && strcmp(family, faces[fb].family) != 0)
-    snprintf(p->family, sizeof p->family, "%s, %s", family, faces[fb].family);
+    snprintf(p->family, sizeof p->family, "%s, %s%s%s", family, faces[fb].family, then, files);
   else
-    snprintf(p->family, sizeof p->family, "%s", family);
+    snprintf(p->family, sizeof p->family, "%s", p->own_family);
   p->latin_of[0] = 0;
   if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
   p->no_lig = face > 0 && faces[face].no_lig;
@@ -715,17 +999,40 @@ static PangoFontDescription *desc_with(const char *family, double size, int weig
   return d;
 }
 
-// (the frames' thread's: the faces as they are now)
-static PangoFontDescription *desc_for(double size, int weight, int style) {
-  face_pick p;
-  pick_face(style, &p);
-  PangoFontDescription *d = desc_with(p.own_family, size, weight, style);
-  face_pick_clear(&p);
-  return d;
-}
-
+// What a style asks of the features of face `fp`'s fonts, NULL nothing.
 // Priority (low -> high): declared slot features (no host default on Linux) -> explicit face_set_ligatures(false) ->
 // run-level style flags (style & 8: liga=0,clig=0; style & 32: tnum=1; style & 64: pwid=1; style & 128: frac=1).
+static PangoAttribute *features_with(const face_pick *fp, int style) {
+  int no_lig = fp->no_lig;
+  if (!(style & (8 | 32 | 64 | 128)) && !no_lig && !(fp->feat_set && fp->feat_spec && fp->feat_spec[0])) return NULL;
+  GArray *arr = g_array_new(FALSE, FALSE, sizeof(ot_feat_kv));
+  if (fp->feat_set) ot_feat_parse_csv(arr, fp->feat_spec);
+  if (no_lig) {
+    ot_feat_upsert(arr, "calt", 0);
+    ot_feat_upsert(arr, "liga", 0);
+    ot_feat_upsert(arr, "clig", 0);
+  } else if (style & 8) {
+    ot_feat_upsert(arr, "liga", 0);
+    ot_feat_upsert(arr, "clig", 0);
+  }
+  if (style & 32) ot_feat_upsert(arr, "tnum", 1);
+  if (style & 64) ot_feat_upsert(arr, "pwid", 1);
+  if (style & 128) ot_feat_upsert(arr, "frac", 1);
+  PangoAttribute *a = NULL;
+  if (arr->len > 0) {
+    GString *gs = g_string_new(NULL);
+    for (guint i = 0; i < arr->len; i++) {
+      ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
+      if (i > 0) g_string_append_c(gs, ',');
+      g_string_append_printf(gs, "%s=%d", kv->tag, kv->val);
+    }
+    a = pango_attr_font_features_new(gs->str);
+    g_string_free(gs, TRUE);
+  }
+  g_array_free(arr, TRUE);
+  return a;
+}
+
 // (in context `pc`, the face `fp`: any thread's)
 static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const char *s, int n, double size, int weight,
                                 int style) {
@@ -733,35 +1040,12 @@ static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const cha
   PangoFontDescription *d = desc_with(fp->family, size, weight, style);
   pango_layout_set_font_description(l, d);
   pango_font_description_free(d);
-  int no_lig = fp->no_lig;
-  if ((style & (8 | 32 | 64 | 128)) || no_lig || (fp->feat_set && fp->feat_spec && fp->feat_spec[0])) {
-    GArray *arr = g_array_new(FALSE, FALSE, sizeof(ot_feat_kv));
-    if (fp->feat_set) ot_feat_parse_csv(arr, fp->feat_spec);
-    if (no_lig) {
-      ot_feat_upsert(arr, "calt", 0);
-      ot_feat_upsert(arr, "liga", 0);
-      ot_feat_upsert(arr, "clig", 0);
-    } else if (style & 8) {
-      ot_feat_upsert(arr, "liga", 0);
-      ot_feat_upsert(arr, "clig", 0);
-    }
-    if (style & 32) ot_feat_upsert(arr, "tnum", 1);
-    if (style & 64) ot_feat_upsert(arr, "pwid", 1);
-    if (style & 128) ot_feat_upsert(arr, "frac", 1);
-    if (arr->len > 0) {
-      GString *gs = g_string_new(NULL);
-      for (guint i = 0; i < arr->len; i++) {
-        ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
-        if (i > 0) g_string_append_c(gs, ',');
-        g_string_append_printf(gs, "%s=%d", kv->tag, kv->val);
-      }
-      PangoAttrList *a = pango_attr_list_new();
-      pango_attr_list_insert(a, pango_attr_font_features_new(gs->str));
-      pango_layout_set_attributes(l, a);
-      pango_attr_list_unref(a);
-      g_string_free(gs, TRUE);
-    }
-    g_array_free(arr, TRUE);
+  PangoAttribute *features = features_with(fp, style);
+  if (features) {
+    PangoAttrList *a = pango_attr_list_new();
+    pango_attr_list_insert(a, features);
+    pango_layout_set_attributes(l, a);
+    pango_attr_list_unref(a);
   }
   pango_layout_set_text(l, s, n);
   return l;
@@ -776,59 +1060,176 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
   return l;
 }
 
+// The way `s` (`n` bytes) goes: its first letter's, `other` where it has none.
+static PangoDirection way_of(const char *s, int n, PangoDirection other) {
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS  // (Pango names nothing in its place, and a layout asks it too)
+  PangoDirection way = pango_find_base_dir(s, n);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  return way == PANGO_DIRECTION_NEUTRAL ? other : way;
+}
+
+static void run_free(gpointer run) {
+  pango_item_free(((PangoGlyphItem *)run)->item);
+  pango_glyph_string_free(((PangoGlyphItem *)run)->glyphs);
+}
+
+// The runs of `s` (PangoGlyphItem) in the order they are seen: what of it one font draws in one direction, and its
+// glyphs. They are those a layout of it has, and no layout is made for them: it would work out how high each line is
+// and each glyph's box besides, a colour glyph's by reading its picture. As in a layout the text ends at its first 0,
+// and a paragraph goes the way of its first letter, one with none the way of the paragraph before it (of the whole
+// text, before the first that has one).
+//
+// Three things are the layout's to say: how wide a tab is (to the next stop from where it stands), what a line ended
+// within its paragraph (U+2028) leaves of the space before it, and the hyphen in place of a hyphenation point (U+2027)
+// a line ends by. Words with one of these are laid out.
+static GArray *runs_of(PangoContext *pc, const face_pick *fp, const char *s, double size, int weight, int style) {
+  GArray *runs = g_array_new(FALSE, FALSE, sizeof(PangoGlyphItem));
+  g_array_set_clear_func(runs, run_free);
+  if (strchr(s, '\t') || strstr(s, "\u2028") || strstr(s, "\u2027")) {
+    PangoLayout *l = layout_with(pc, fp, s, -1, size, weight, style);
+    for (GSList *line = pango_layout_get_lines_readonly(l); line; line = line->next) {
+      for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r; r = r->next) {
+        PangoGlyphItem *laid = r->data;
+        PangoGlyphItem run = {.item = pango_item_copy(laid->item), .glyphs = pango_glyph_string_copy(laid->glyphs)};
+        g_array_append_val(runs, run);
+      }
+    }
+    g_object_unref(l);
+    return runs;
+  }
+  PangoAttrList *asked = pango_attr_list_new();
+  PangoFontDescription *d = desc_with(fp->family, size, weight, style);
+  pango_attr_list_insert(asked, pango_attr_font_desc_new(d));
+  pango_font_description_free(d);
+  PangoAttribute *features = features_with(fp, style);
+  if (features) pango_attr_list_insert(asked, features);
+  int n = (int)strlen(s);
+  PangoDirection way = way_of(s, n, pango_context_get_base_dir(pc));
+  for (int at = 0, end, next; at < n; at += next) {
+    pango_find_paragraph_boundary(s + at, n - at, &end, &next);
+    way = way_of(s + at, end, way);
+    // (its text alone given: in a longer one Pango counts the characters of all that stands before the paragraph)
+    GList *items = pango_itemize_with_base_dir(pc, way, s + at, 0, end, asked, NULL),
+          *seen = pango_reorder_items(items);
+    for (GList *i = seen; i; i = i->next) {
+      PangoGlyphItem run = {.item = i->data, .glyphs = pango_glyph_string_new()};
+      run.item->offset += at;
+      // (positions not rounded: context_new)
+      pango_shape_item(run.item, s, n, NULL, run.glyphs, PANGO_SHAPE_NONE);
+      g_array_append_val(runs, run);
+    }
+    g_list_free(seen);
+    g_list_free(items);
+  }
+  pango_attr_list_unref(asked);
+  return runs;
+}
+
 static double metric(int v) { return v / (double)PANGO_SCALE; }
 
-// The font's own line (ascent, descent, line height: out[0..2]) of description `d`.
-static void own_metrics(PangoFontDescription *d, double size, double *out) {
-  PangoFont *f = pango_context_load_font(ctx, d);
-  PangoFontMetrics *m = f ? pango_font_get_metrics(f, NULL) : NULL;
-  out[0] = m ? metric(pango_font_metrics_get_ascent(m)) : size * 0.93;
-  out[1] = m ? metric(pango_font_metrics_get_descent(m)) : size * 0.24;
+static gboolean first_font(PangoFontset *fs, PangoFont *f, gpointer out) {
+  (void)fs;
+  *(PangoFont **)out = g_object_ref(f);
+  return TRUE;
+}
+
+// The font a style draws character `c` of language `lang` in, `c` 0 the first it looks in: of its layouts' families, or
+// (`own`) without the face fallen back to (face_pick); NULL where there is none.
+static PangoFont *font_drawing(gunichar c, PangoLanguage *lang, int own, double size, int weight, int style) {
+  face_pick p;
+  pick_face(style, &p);
+  PangoFontDescription *d = desc_with(own ? p.own_family : p.family, size, weight, style);
+  PangoFontset *fs = pango_context_load_fontset(ctx, d, lang);
+  PangoFont *f = NULL;
+  if (fs && c) f = pango_fontset_get_font(fs, c);
+  if (fs && !c) pango_fontset_foreach(fs, first_font, &f);
+  if (fs) g_object_unref(fs);
+  pango_font_description_free(d);
+  face_pick_clear(&p);
+  return f;
+}
+
+// The language Pango looks for letters in, whatever the context's (compute_derived_language in its itemize.c). A font
+// set is one language's, so a style's line and its capitals' height are asked in this one: the set its words are laid
+// out in.
+static PangoLanguage *letters_language(void) { return pango_script_get_sample_language(PANGO_SCRIPT_LATIN); }
+
+// The line of font `f`, its ascent and descent, in out[0..1]; 0 where there is none. Read off the font as Pango reads
+// them for its metrics: pango_font_get_metrics lays out a line of sample words and one of figures besides, to say how
+// wide letters and digits run.
+static int font_line(PangoFont *f, double *out) {
+  if (!f) return 0;
+  hb_font_extents_t e;
+  hb_font_get_extents_for_direction(pango_font_get_hb_font(f), HB_DIRECTION_LTR, &e);
+  // (times the height of the matrix fontconfig has the font drawn through, as Pango has it, though HarfBuzz's font is
+  // made to that matrix already)
+  double yy = 1;
+  FcMatrix *m;
+  if (FcPatternGetMatrix(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_MATRIX, 0, &m) == FcResultMatch) yy = m->yy;
+  out[0] = metric((int)(e.ascender * yy));
+  out[1] = metric((int)(-e.descender * yy));
+  return 1;
+}
+
+// Whether font `f` goes by the family name `name`, one its file gives it or that of a face's own (file_called).
+static int goes_by(PangoFont *f, const char *name) {
+  FcPattern *p = pango_fc_font_get_pattern(PANGO_FC_FONT(f));
+  FcChar8 *family;
+  for (int i = 0; FcPatternGetString(p, FC_FAMILY, i, &family) == FcResultMatch; i++)
+    if (!g_ascii_strcasecmp((char *)family, name)) return 1;
+  return 0;
+}
+
+// mb_host_font_metrics without the face Han falls back to (its font not loaded): its ascent and descent -1, asked of
+// mb_host_font_metrics once Han is measured.
+void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
+  init();
+  int face = face_id(style);
+  // (the serif face is an alias, another font for each language: its line is measured in the context's, as Han's is)
+  int serif = (style & 6) == 4 && !face;
+  PangoLanguage *lang = serif ? pango_context_get_language(ctx) : letters_language();
+  PangoFont *f = font_drawing(0, lang, 0, size, weight, style);
+  // (the line is the face's own, whatever it falls back to. The words' font set may begin with another font: with a
+  // colour one where it names an emoji family, by fontconfig's rules; with one of the face fallen back to where Pango
+  // takes none of the face's own, a .woff2, or the face is an alias of Pango's, Monospace)
+  if (f && faces[face].fallback && !goes_by(f, faces[face].family)) {
+    g_object_unref(f);
+    f = font_drawing(0, lang, 1, size, weight, style);
+  }
+  if (!font_line(f, out)) {
+    out[0] = size * 0.93;
+    out[1] = size * 0.24;
+  }
   out[2] = round(size * 1.42);
-  if (m) pango_font_metrics_unref(m);
+  out[3] = -1.0;
+  out[4] = -1.0;
+  out[5] = 0;  // lines as asked, not on whole pixels
   if (f) g_object_unref(f);
 }
 
 void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
-  init();
-  PangoFontDescription *d = desc_for(size, weight, style);
-  own_metrics(d, size, out);
+  mb_host_font_metrics_base(size, weight, style, out);
   // the face a Han ideograph falls back to: a line with Chinese in it is measured by the taller
-  PangoFontset *fs = pango_context_load_fontset(ctx, d, pango_language_from_string("zh-cn"));
-  PangoFont *han = fs ? pango_fontset_get_font(fs, 0x56FD) : NULL;
-  PangoFontMetrics *hm = han ? pango_font_get_metrics(han, NULL) : NULL;
-  out[3] = hm ? metric(pango_font_metrics_get_ascent(hm)) : out[0];
-  out[4] = hm ? metric(pango_font_metrics_get_descent(hm)) : out[1];
-  out[5] = 0;  // lines as asked, not on whole pixels
-  if (hm) pango_font_metrics_unref(hm);
+  PangoFont *han = font_drawing(0x56FD, pango_language_from_string("zh-cn"), 1, size, weight, style);
+  if (!font_line(han, out + 3)) {
+    out[3] = out[0];
+    out[4] = out[1];
+  }
   if (han) g_object_unref(han);
-  if (fs) g_object_unref(fs);
-  pango_font_description_free(d);
 }
 
-// mb_host_font_metrics without the face Han falls back to (no zh-cn fontset loaded): its ascent and descent -1, asked
-// of mb_host_font_metrics once Han is measured.
-void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
-  init();
-  PangoFontDescription *d = desc_for(size, weight, style);
-  own_metrics(d, size, out);
-  out[3] = -1.0;
-  out[4] = -1.0;
-  out[5] = 0;  // lines as asked, not on whole pixels
-  pango_font_description_free(d);
-}
-
-// The font's cap height (how far over the baseline its capitals' flat tops stand), in points at this size: an H's ink
-// top over its baseline, as Pango lays it out (a Pango font's metrics carry no cap height). -1 where it draws no H.
-// Asked once a font by ui (text.pion's all_metrics keeps it).
+// The font's cap height (how far over the baseline its capitals' flat tops stand), in points at this size: the top of
+// the H, as it is drawn, of the font the style's letters are in (a Pango font's metrics carry no cap height). -1 where
+// none has one. Asked once a font by ui (text.pion's all_metrics keeps it).
 double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
   init();
-  PangoLayout *l = make_layout("H", 1, size, weight, style);
-  PangoRectangle ink;
-  pango_layout_get_extents(l, &ink, NULL);
-  double cap = metric(pango_layout_get_baseline(l) - ink.y);
-  g_object_unref(l);
-  return ink.height > 0 && cap > 0 ? cap : -1.0;
+  PangoFont *f = font_drawing('H', letters_language(), 0, size, weight, style);
+  hb_codepoint_t h;
+  PangoRectangle ink = {0, 0, 0, 0};
+  if (f && hb_font_get_nominal_glyph(pango_font_get_hb_font(f), 'H', &h))
+    pango_font_get_glyph_extents(f, h, &ink, NULL);
+  if (f) g_object_unref(f);
+  return ink.y < 0 ? metric(-ink.y) : -1.0;
 }
 
 // ---- the clusters' keys ----
@@ -885,10 +1286,10 @@ typedef struct {
   PangoRectangle ink;
 } cluster;
 
-// A thread's own Pango context, scratch and keys found (shape_core): the frames' thread's is main_ctx (its Pango
-// context the global ctx, made by init); a thread shaping off it has its own (shape_ctx_mine), its context made anew
-// where the faces changed since it last shaped and its keys emptied where they or the faces did (its cached epochs),
-// let go of as the thread ends.
+// A thread's own Pango context, scratch (shape_clusters) and keys found (intern_key): the frames' thread's is main_ctx
+// (its Pango context the global ctx, made by init); a thread shaping off it has its own (shape_ctx_mine), its context
+// made anew where the faces changed since it last shaped and its keys emptied where they or the faces did (its cached
+// epochs), let go of as the thread ends.
 typedef struct linux_shape_ctx {
   PangoFontMap *fontmap;  // (off the frames' thread) its own map (PangoFT2's: shape_font_map_new) and context
   PangoContext *pctx;
@@ -1085,58 +1486,49 @@ static int intern(const uint16_t *s, int len, double size, int weight, int style
   return intern_key(&main_ctx, s, len, size, weight, style, face_gen[face_id(style)]);
 }
 
-// ---- shaping: the layout's clusters in the text's order, each its bytes and its advance ----
+// ---- shaping: the clusters of some words' runs, in the text's order, each its bytes and its advance ----
 
-static int by_start(const void *a, const void *b) { return ((const cluster *)a)->start - ((const cluster *)b)->start; }
+static int by_offset(const void *a, const void *b) {
+  return ((const PangoGlyphItem *)a)->item->offset - ((const PangoGlyphItem *)b)->item->offset;
+}
 
-// A run's clusters: its glyphs grouped by the character each began from (log_clusters; in a right-to-left run the
-// glyphs go the other way), each as wide as its glyphs, as long as up to the next one's start (or the run's end).
-// 0 where there is no memory for them.
-static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run) {
-  PangoItem *item = run->item;
+// The clusters of `run`, of text `s`, after those there are: in the text's order whichever way it goes, each as wide as
+// its glyphs, as long as up to the next one's start (or the run's end). 0 where there is no memory for them.
+static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run, const char *s) {
   PangoGlyphString *g = run->glyphs;
-  int first = c->n_cs;
-  for (int i = 0; i < g->num_glyphs; i++) {
-    if (g->glyphs[i].glyph & PANGO_GLYPH_UNKNOWN_FLAG) c->missing = 1;
-    int at = item->offset + g->log_clusters[i];
-    int k = c->n_cs - 1;
-    while (k >= first && c->cs[k].start != at) k--;
-    if (k < first) {
-      if (c->n_cs == c->cs_cap) {
-        int cap = c->cs_cap ? c->cs_cap * 2 : 1024;
-        cluster *cs = realloc(c->cs, sizeof *cs * (size_t)cap);
-        if (!cs) return 0;
-        c->cs = cs;
-        c->cs_cap = cap;
-      }
-      c->cs[c->n_cs++] = (cluster){.start = at};
-      k = c->n_cs - 1;
+  PangoGlyphItemIter at;
+  for (int more = pango_glyph_item_iter_init_start(&at, run, s); more; more = pango_glyph_item_iter_next_cluster(&at)) {
+    if (c->n_cs == c->cs_cap) {
+      int cap = c->cs_cap ? c->cs_cap * 2 : 1024;
+      cluster *cs = realloc(c->cs, sizeof *cs * (size_t)cap);
+      if (!cs) return 0;
+      c->cs = cs;
+      c->cs_cap = cap;
     }
-    if (c->measure_ink && (i == 0 || g->log_clusters[i-1] != g->log_clusters[i])) {
-      int end = i + 1;
-      while (end < g->num_glyphs && g->log_clusters[end] == g->log_clusters[i]) ++end;
-      pango_glyph_string_extents_range(g, i, end, item->analysis.font, &c->cs[k].ink, NULL);
+    cluster *one = &c->cs[c->n_cs++];
+    *one = (cluster){.start = at.start_index, .end = at.end_index};
+    // (its glyphs, `from` to `to`: a run from right to left is walked from its last one)
+    int from = MIN(at.start_glyph, at.end_glyph + 1), to = MAX(at.start_glyph + 1, at.end_glyph);
+    for (int i = from; i < to; i++) {
+      if (g->glyphs[i].glyph & PANGO_GLYPH_UNKNOWN_FLAG) c->missing = 1;
+      one->adv += metric(g->glyphs[i].geometry.width);
     }
-    c->cs[k].adv += metric(g->glyphs[i].geometry.width);
+    if (c->measure_ink) pango_glyph_string_extents_range(g, from, to, run->item->analysis.font, &one->ink, NULL);
   }
-  qsort(c->cs + first, (size_t)(c->n_cs - first), sizeof *c->cs, by_start);
-  for (int k = first; k < c->n_cs; k++)
-    c->cs[k].end = k + 1 < c->n_cs ? c->cs[k + 1].start : item->offset + item->length;
   return 1;
 }
 
-// The clusters of `t` laid out in context `pc` in face `fp` (c->cs, in the text's order): Pango's part, asked with
-// no key made (off the frames' thread, under fc_lock read). 0 where there is no memory for them.
+// The clusters of `t` in context `pc` in face `fp` (c->cs, in the text's order): Pango's part, asked with no key made
+// (off the frames' thread, under fc_lock read). 0 where there is no memory for them.
 static int shape_clusters(linux_shape_ctx *c, PangoContext *pc, const face_pick *fp, const utf8_text *t, double size,
                           int weight, int style) {
-  PangoLayout *l = layout_with(pc, fp, t->s, t->n, size, weight, style);
+  GArray *runs = runs_of(pc, fp, t->s, size, weight, style);
   int ok = 1;
   c->n_cs = 0;
   c->missing = 0;
-  for (GSList *line = pango_layout_get_lines_readonly(l); line && ok; line = line->next)
-    for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r && ok; r = r->next) ok = run_clusters(c, r->data);
-  g_object_unref(l);
-  if (ok) qsort(c->cs, (size_t)c->n_cs, sizeof *c->cs, by_start);
+  g_array_sort(runs, by_offset);
+  for (guint i = 0; i < runs->len && ok; i++) ok = run_clusters(c, &g_array_index(runs, PangoGlyphItem, i), t->s);
+  g_array_free(runs, TRUE);
   return ok;
 }
 
@@ -1304,6 +1696,114 @@ static double sub_dx(int sub) {
   }
 }
 
+// How high the baseline `script` is written on (the head line of Devanagari, the foot of Han's box) lies in the font of
+// `item`, for its own script and language. 0 where HarfBuzz is too old to be asked: all on one baseline then.
+static int baseline_of(const PangoItem *item, GUnicodeScript script) {
+  hb_position_t y = 0;
+#if HB_VERSION_ATLEAST(4, 0, 0)
+  hb_tag_t scripts[HB_OT_MAX_TAGS_PER_SCRIPT], languages[HB_OT_MAX_TAGS_PER_LANGUAGE];
+  unsigned int n_scripts = G_N_ELEMENTS(scripts), n_languages = G_N_ELEMENTS(languages);
+  hb_ot_tags_from_script_and_language(
+      (hb_script_t)g_unicode_script_to_iso15924(item->analysis.script),
+      hb_language_from_string(pango_language_to_string(item->analysis.language), -1), &n_scripts, scripts, &n_languages,
+      languages);
+  hb_ot_layout_get_baseline_with_fallback(
+      pango_font_get_hb_font(item->analysis.font),
+      hb_ot_layout_get_horizontal_baseline_tag_for_script((hb_script_t)g_unicode_script_to_iso15924(script)),
+      HB_DIRECTION_LTR, scripts[n_scripts - 1], n_languages ? languages[n_languages - 1] : HB_TAG_NONE, &y);
+#endif
+  return y;
+}
+
+// The runs of a line put side by side, as a layout puts them, on the baseline the first of them in the text is written
+// on: each glyph's offsets are then from the line's origin.
+static void runs_placed(GArray *runs) {
+  const PangoItem *first = NULL;
+  for (guint i = 0; i < runs->len; i++) {
+    const PangoItem *item = g_array_index(runs, PangoGlyphItem, i).item;
+    if (item->analysis.font && (!first || item->offset < first->offset)) first = item;
+  }
+  int x = 0;
+  for (guint i = 0; i < runs->len; i++) {
+    const PangoItem *item = g_array_index(runs, PangoGlyphItem, i).item;
+    PangoGlyphString *g = g_array_index(runs, PangoGlyphItem, i).glyphs;
+    int up = 0, width = pango_glyph_string_get_width(g);
+    if (item != first && item->analysis.font)
+      up = baseline_of(first, first->analysis.script) - baseline_of(item, first->analysis.script);
+    for (int k = 0; k < g->num_glyphs; k++) {
+      g->glyphs[k].geometry.x_offset += x;
+      g->glyphs[k].geometry.y_offset -= up;
+    }
+    x += width;
+  }
+}
+
+// Whether font `f` has its weight drawn on, its family having none so bold (fontconfig's embolden). FreeType then moves
+// each corner of an outline out along its bisector, a sharp one up to a tenth of the size past the box it says.
+static int weight_drawn_on(PangoFont *f) {
+  FcBool on = FcFalse;
+  return f && FcPatternGetBool(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_EMBOLDEN, 0, &on) == FcResultMatch && on;
+}
+
+typedef struct {
+  double x0, y0, x1, y1;  // (x0 = x1: nothing)
+} ink_box;
+
+static void ink_add(ink_box *b, double x, double y, double w, double h) {
+  if (w <= 0 || h <= 0) return;
+  if (b->x0 == b->x1) *b = (ink_box){x, y, x, y};
+  b->x0 = fmin(b->x0, x);
+  b->y0 = fmin(b->y0, y);
+  b->x1 = fmax(b->x1, x + w);
+  b->y1 = fmax(b->y1, y + h);
+}
+
+// `runs` (runs_placed) drawn by `cr` from its origin, or, given `box`, nothing drawn and a box that holds them added to
+// it. Both ask cairo's fonts at the scale of `cr`: a glyph measured is read once more to be drawn, not again to be
+// measured.
+static void runs_draw(cairo_t *cr, GArray *runs, ink_box *box) {
+  for (guint i = 0; i < runs->len; i++) {
+    PangoGlyphString *g = g_array_index(runs, PangoGlyphItem, i).glyphs;
+    PangoFont *font = g_array_index(runs, PangoGlyphItem, i).item->analysis.font;
+    cairo_scaled_font_t *f = pango_cairo_font_get_scaled_font(PANGO_CAIRO_FONT(font));
+    int n = 0, by_pango = !f || cairo_scaled_font_status(f) != CAIRO_STATUS_SUCCESS;
+    cairo_glyph_t *at = g_new(cairo_glyph_t, g->num_glyphs);
+    for (int k = 0, pen = 0; k < g->num_glyphs; pen += g->glyphs[k++].geometry.width) {
+      const PangoGlyphInfo *gi = &g->glyphs[k];
+      if (gi->glyph == PANGO_GLYPH_EMPTY) continue;
+      if (gi->glyph & PANGO_GLYPH_UNKNOWN_FLAG) by_pango = 1;
+      at[n++] = (cairo_glyph_t){gi->glyph, metric(pen + gi->geometry.x_offset), metric(gi->geometry.y_offset)};
+    }
+    if (by_pango && box) {
+      // (a glyph no font has: a box with its number in it, Pango's to measure and to draw)
+      PangoRectangle ink;
+      pango_glyph_string_extents(g, font, &ink, NULL);
+      ink_add(box, metric(ink.x), metric(ink.y), metric(ink.width), metric(ink.height));
+    } else if (by_pango) {
+      pango_cairo_show_glyph_string(cr, font, g);
+    } else if (n) {
+      cairo_set_scaled_font(cr, f);
+      if (n == 1) {
+        // (its box in whole pixels, which holds its ink as well: the exact one takes cairo a second reading, at the
+        // size the font is designed at. Not that of several: whether they touch, cairo tells by their boxes)
+        cairo_font_options_t *o = cairo_font_options_create();
+        cairo_get_font_options(cr, o);
+        cairo_font_options_set_hint_metrics(o, CAIRO_HINT_METRICS_ON);
+        cairo_set_font_options(cr, o);
+        cairo_font_options_destroy(o);
+      }
+      if (box) {
+        cairo_text_extents_t e;
+        cairo_glyph_extents(cr, at, n, &e);
+        ink_add(box, at[0].x + e.x_bearing, at[0].y + e.y_bearing, e.width, e.height);
+      } else {
+        cairo_show_glyphs(cr, at, n);
+      }
+    }
+    g_free(at);
+  }
+}
+
 // Glyph `full_key` (its cluster's key and its phase) drawn, its ink moved right by its phase and the picture's edges on
 // whole pixels round it so moved.
 static void rasterize(int full_key) {
@@ -1320,34 +1820,39 @@ static void rasterize(int full_key) {
   e->w = e->h = 0;
   utf8_text t = to_utf8(entry_text(e), e->len);
   if (!t.s) return;
-  PangoLayout *l = make_layout(t.s, t.n, e->size, e->weight, e->style);
+  face_pick fp;
+  pick_face(e->style, &fp);
+  GArray *runs = runs_of(ctx, &fp, t.s, e->size, e->weight, e->style);
+  face_pick_clear(&fp);
   utf8_free(&t);
-  PangoRectangle ink, logical;
-  pango_layout_get_extents(l, &ink, &logical);
-  double base = metric(pango_layout_get_baseline(l));
-  double x0 = metric(ink.x), y0 = metric(ink.y), x1 = metric(ink.x + ink.width), y1 = metric(ink.y + ink.height);
-  if (ink.width <= 0 || ink.height <= 0) {
-    x0 = 0, y0 = 0, x1 = metric(logical.width), y1 = metric(logical.height);
-  }
-  double sc = text_scale;
+  runs_placed(runs);
+  double sc = text_scale, past = 0;  // (how far ink may lie past the box said of it)
+  for (guint i = 0; i < runs->len; i++)
+    if (weight_drawn_on(g_array_index(runs, PangoGlyphItem, i).item->analysis.font)) past = e->size / 10;
+  ink_box ink = {0};
+  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 0, 0);
+  cairo_t *cr = cairo_create(surf);
+  cairo_scale(cr, sc, sc);
+  runs_draw(cr, runs, &ink);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
   // the picture's edges on whole pixels from the baseline, a pixel of room round it: the baseline then falls on a pixel
   // row of every glyph's picture, so glyphs on the same rounded baseline line up
-  int px0 = (int)floor(x0 * sc + dx_px) - 1, px1 = (int)ceil(x1 * sc + dx_px) + 1;
-  int py0 = (int)floor((y0 - base) * sc) - 1, py1 = (int)ceil((y1 - base) * sc) + 1;
+  int px0 = (int)floor((ink.x0 - past) * sc + dx_px) - 1, px1 = (int)ceil((ink.x1 + past) * sc + dx_px) + 1;
+  int py0 = (int)floor((ink.y0 - past) * sc) - 1, py1 = (int)ceil((ink.y1 + past) * sc) + 1;
   int pw = px1 - px0, ph = py1 - py0;
-  if (pw <= 0 || ph <= 0 || pw > MAX_PX || ph > MAX_PX) {
-    g_object_unref(l);
+  // (a box may be larger than its ink: MAX_PX is asked of the picture, once it is trimmed)
+  if (pw > 2 * MAX_PX || ph > 2 * MAX_PX) {
+    g_array_free(runs, TRUE);
     return;
   }
-  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-  cairo_t *cr = cairo_create(surf);
-  // (the context's options, no hinting and the pen where it is, on what draws too)
-  cairo_set_font_options(cr, pango_cairo_context_get_font_options(ctx));
+  surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+  cr = cairo_create(surf);
   cairo_translate(cr, -px0 + dx_px, -py0);
   cairo_scale(cr, sc, sc);
-  cairo_move_to(cr, 0, -base);
   cairo_set_source_rgb(cr, 1, 1, 1);
-  pango_cairo_show_layout(cr, l);
+  runs_draw(cr, runs, NULL);
+  g_array_free(runs, TRUE);
   cairo_destroy(cr);
   cairo_surface_flush(surf);
   const uint8_t *src = cairo_image_surface_get_data(surf);
@@ -1383,10 +1888,10 @@ static void rasterize(int full_key) {
     }
   }
   cairo_surface_destroy(surf);
-  g_object_unref(l);
   // (trimmed to its ink, a pixel of room round it: glyph_trim.h; none where it has no ink)
   int cut_x, cut_y;
-  if (!mb_glyph_trim(&px, &pw, &ph, colour ? 4 : 1, colour ? 3 : 0, MAX_PX, &cut_x, &cut_y)) {
+  if (!mb_glyph_trim(&px, &pw, &ph, colour ? 4 : 1, colour ? 3 : 0, MAX_PX, &cut_x, &cut_y) || pw > MAX_PX ||
+      ph > MAX_PX) {
     free(px);
     return;
   }
@@ -1503,6 +2008,7 @@ void mb_host_ref_text(moonbit_string_t text, double size, int32_t weight, int32_
                       int32_t color, double *out) {
   for (int i = 0; i < 5; i++) out[i] = 0;
   if (!ref_cr) return;
+  init();
   utf8_text t = to_utf8((const uint16_t *)text, Moonbit_array_length(text));
   if (!t.s) return;
   PangoLayout *l = make_layout(t.s, t.n, size, weight, style);

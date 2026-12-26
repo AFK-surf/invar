@@ -1999,6 +1999,65 @@ static void test_shared_glass_binding(int kind) {
   free(s.d);
 }
 
+static void test_kept_blur_copy_boundaries(void) {
+  const int W = 240, H = 160, scale = 1;
+  mb_render_init_offscreen(W, H, scale);
+  at_w = W; at_h = H; at_scale = scale; at_through_n = 0;
+  ensure_canvas(rw, W * scale, H * scale);
+  MBDirty whole = {.told = 1, .whole = 1};
+  uint8_t *(^draw_one)(Scene *) = ^(Scene *s) {
+    id<MTLBuffer> buf = ring_put(s->d, s->n, 0.96, 0.96, 0.96, 1);
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    draw_parts(cb, rw->cv, buf, s->n, 0.96, 0.96, 0.96, 1, 0, &whole, -1, 0);
+    [cb commit]; [cb waitUntilCompleted];
+    CHECK(cb.status == MTLCommandBufferStatusCompleted);
+    return read_region(rw->cv, W * scale, H * scale, 4);
+  };
+  // Case 1: i == 0 is a !hit glass with tid=-1; green rect at i==1; frosted tid=-1 at i==2; outer tid=-3 at i==3.
+  // Without i==0, frosted tid=-1 captures AFTER the green rect, so outer tid=-3 sees green instead of background.
+  for (int mode = 0; mode < 2; mode++) {
+    Scene a = {.W = W, .H = H}, b = {.W = W, .H = H};
+    if (mode == 0) {
+      // i == 0 !hit glass
+      frosted(&a, 180, 4, 24, 16, 2, -1);
+    } else {
+      // crossing k == 8 boundary whose child has tid == -1, followed by !hit glass with same tid == -1
+      float *lens = add(&a, 180, 4, 16, 16, 8, 1, 1, 1, 0);
+      lens[12] = 1;
+      frosted(&a, 182, 6, 12, 12, 2, -1);
+      frosted(&a, 180, 28, 24, 16, 2, -1);
+      float *lens_b = add(&b, 180, 4, 16, 16, 8, 1, 1, 1, 0);
+      lens_b[12] = 1;
+      frosted(&b, 182, 6, 12, 12, 2, -1);
+    }
+    add(&a, 16, 64, 64, 48, 0, 0.9, 0.05, 0.05, 0);
+    float *ga = frosted(&a, 32, 72, 64, 32, 2, -1); ga[11] = 0.1f;
+    float *oa = frosted(&a, 40, 76, 40, 24, 2, -3); oa[11] = 0.1f;
+
+    add(&b, 16, 64, 64, 48, 0, 0.9, 0.05, 0.05, 0);
+    float *gb = frosted(&b, 32, 72, 64, 32, 2, -1); gb[11] = 0.1f;
+    float *ob = frosted(&b, 40, 76, 40, 24, 2, -3); ob[11] = 0.1f;
+
+    slots_invalidate();
+    uint8_t *px_a = draw_one(&a);
+    uint8_t *px_kept = draw_one(&b);
+    slots_invalidate();
+    uint8_t *px_cold = draw_one(&b);
+    int most = 0;
+    for (int i = 0; i < W * H * 4; i++) {
+      int d = abs((int)px_kept[i] - (int)px_cold[i]);
+      if (d > most) most = d;
+    }
+    int px_off = (88 * W + 60) * 4;
+    int delta_ab = abs((int)px_a[px_off + 1] - (int)px_cold[px_off + 1]);
+    printf("kept_blur_copy_boundaries mode %d: delta_ab=%d, kept_vs_cold=%d\n", mode, delta_ab, most);
+    CHECK(delta_ab > 30);
+    CHECK(most == 0);
+    free(px_a); free(px_kept); free(px_cold);
+    free(a.d); free(b.d);
+  }
+}
+
 static void test_glass_overlay_damage(void) {
   const int W = 320, H = 230, scale = 2;
   mb_render_init_offscreen(W, H, scale);
@@ -6440,7 +6499,7 @@ int main(int argc, char **argv) {
       test_ad_settle_by_value(layer); ran++;
       test_low_power_effective_max_hz(layer); ran++;
     }
-    // Part 2 (38 of 54): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
+    // Part 2 (39 of 55): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
     if (part == 0 || part == 2) {
       test_blur_into(); ran++;
       test_backdrop_back(); ran++;
@@ -6456,6 +6515,7 @@ int main(int argc, char **argv) {
       test_shared_glass_binding(4); ran++;
       test_shared_glass_binding(8); ran++;
       test_shared_glass_binding(14); ran++;
+      test_kept_blur_copy_boundaries(); ran++;
       test_glass_overlay_damage(); ran++;
       test_partial_encode_rects_cull_and_parity(); ran++;
       test_partial_blur_layers(); ran++;
@@ -6491,9 +6551,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (part == 0) {
-    printf("apple_render_batch_test: OK (%d of 54)\n", ran);
+    printf("apple_render_batch_test: OK (%d of 55)\n", ran);
   } else {
-    printf("apple_render_batch_test: OK (%d of 54, part %d)\n", ran, part);
+    printf("apple_render_batch_test: OK (%d of 55, part %d)\n", ran, part);
   }
   return 0;
 }

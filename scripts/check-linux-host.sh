@@ -187,6 +187,8 @@ if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
     # Standalone host checks run parity directly. CI covers it in the workspace suite.
     echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
     "$PIONC" test packages/damage/parity
+    echo "==> Running $PIONC test packages/damage/judge (random frames in parts and whole, by gles_render.h)"
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$PIONC" test packages/damage/judge
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
   PID_PARITY=$!
 fi
@@ -941,6 +943,7 @@ linux_text_test() {
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_text_test.c "$OUT_DIR/linux_text_test" \
       -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -fsanitize-coverage=trace-cmp \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags pangocairo pangoft2 fontconfig) \
       -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
   fi
@@ -1150,7 +1153,7 @@ if [ "$C_TEST_FAIL" -ne 0 ]; then
   exit 1
 fi
 if [ "$PARITY_FAIL" -ne 0 ]; then
-  echo "ERROR: packages/damage/parity test failed!" >&2
+  echo "ERROR: packages/damage/parity or packages/damage/judge test failed!" >&2
   exit 1
 fi
 

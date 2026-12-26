@@ -101,6 +101,7 @@ struct WinD3DGlassSlot {
   float *under;
   size_t under_cap, under_n;
   int32_t picked;
+  uint64_t copies;
   WinD3DGrab grab;
   double key[7];
   int32_t atlas_gen;
@@ -211,6 +212,7 @@ struct WinD3DPasses {
   float *under_now;
   size_t under_now_cap, under_now_n;
   int32_t under_picked;
+  uint64_t under_copies;
   int under_has_image;
   int *donor_of_buf;
   size_t donor_of_cap;
@@ -229,7 +231,7 @@ struct WinD3DPasses {
   // a picture the frame being drawn has none of yet
   int encode_missing;
   int encode_degraded;
-  // counters of the last win_d3d_passes_encode_rects (and of segs uploads)
+  // counters of the last win_d3d_passes_encode_rects
   int encode_inst_submitted;
   int encode_lens_drawn;
   // captures copied and blurred (blur_grab), not shown from a slot
@@ -253,6 +255,10 @@ static inline bool is_backdrop_stream(WinD3DPasses *p, int kind, int tex) {
   return p->e->is_host_backdrop && p->e->is_host_backdrop(p->e->user, kind, tex) != 0;
 }
 
+static inline bool is_backdrop_stream_ready(WinD3DPasses *p, int kind, int tex) {
+  return is_backdrop_stream(p, kind, tex) && pass_srv(p, tex) != NULL;
+}
+
 static inline WinD3DCacheGen pass_cache_gen(WinD3DPasses *p) {
   WinD3DCacheGen g = {};
   if (p->e->cache_gen) p->e->cache_gen(p->e->user, &g);
@@ -270,6 +276,7 @@ static inline float pass_inv_atlas(const WinD3DPassEnv *env) {
 
 // Two numbers in [-1, 1] as one uint, snorm16 each, the first in the low half (GLSL's packSnorm2x16).
 static inline uint32_t win_pack_snorm2x16(float a, float b) {
+  if (a == 0.0f && b == 0.0f) return 0;  // (most instances' corners: nothing to round)
   if (!(a >= -1.0f)) a = -1.0f; else if (a > 1.0f) a = 1.0f;
   if (!(b >= -1.0f)) b = -1.0f; else if (b > 1.0f) b = 1.0f;
   int16_t lo = (int16_t)lroundf(a * 32767.0f);
@@ -279,16 +286,18 @@ static inline uint32_t win_pack_snorm2x16(float a, float b) {
 
 // `n` instances as the GPU reads them, into `dst` (`src` the same or apart): vs_4_0 takes 16 inputs, so how smooth
 // the corners of the first rounded rect (28-31) and of the second (48-51) are go as one uint4 in 28-31, a snorm16
-// pair each (vmain's unpack_rs / unpack_ors); all else as it is. Zeros pack to zeros.
-static inline void win_pack_insts(float *dst, const float *src, size_t n) {
-  if (n == 0) return;
-  if (dst != src) memcpy(dst, src, n * MB_INST * sizeof(float));
-  for (size_t k = 0; k < n; k++) {
-    float *d = dst + k * MB_INST;
+// pair each (vmain's unpack_rs / unpack_ors); all else as it is. Zeros pack to zeros. `dst` is only ever written, each
+// number once and in order: it is a buffer mapped for the GPU, which the processor reads uncached.
+template <typename Out>
+static inline void win_pack_insts(Out *dst, const float *src, size_t n) {
+  for (size_t k = 0; k < n; k++, dst += MB_INST, src += MB_INST) {
+    float o[MB_INST];
+    memcpy(o, src, sizeof o);
     for (int j = 0; j < 4; j++) {
-      uint32_t packed = win_pack_snorm2x16(d[28 + j], d[48 + j]);
-      memcpy(&d[28 + j], &packed, sizeof(uint32_t));
+      uint32_t packed = win_pack_snorm2x16(src[28 + j], src[48 + j]);
+      memcpy(&o[28 + j], &packed, sizeof(uint32_t));
     }
+    for (int i = 0; i < MB_INST; i++) dst[i] = o[i];
   }
 }
 
@@ -1884,6 +1893,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
     p->under_now_cap = most;
   }
   float *o = p->under_now;
+  MBGlassCopies copies = {};
   int32_t picked = 0, run = 0;
   int has_shape = 0, has_img = 0;
   int in_blur = 0, blur_hit = 0;
@@ -1892,6 +1902,8 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
     float tid = bi[20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(bi[5] + 0.5f);
+    mb_glass_copy_step(&copies, k, tid, picked);
+    if (is_backdrop_stream_ready(p, k, (int)tid)) mb_glass_copy_reset(&copies);
     // (a lens: its head and its children, drawn through it, taken together where any of them reaches)
     if (k == 8) {
       int32_t cn = (int32_t)(bi[12] + 0.5f);
@@ -1925,6 +1937,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
+    mb_glass_copy_taken(&copies, tid, picked);
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!pass_srv(p, itid)) return 0;
@@ -1938,6 +1951,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
   (void)has_shape;
   p->under_now_n = (size_t)(o - p->under_now);
   p->under_picked = picked;
+  p->under_copies = copies.said;
   p->under_has_image = has_img;
   return 1;
 }
@@ -1948,6 +1962,7 @@ static inline int slot_same(WinD3DPasses *p, const WinD3DGrab *m, const double k
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     WinD3DGlassSlot *s = &p->gslots[i];
     if (s->valid && s->bt.srv && s->under_n == p->under_now_n && s->picked == p->under_picked &&
+        s->copies == p->under_copies &&
         s->atlas_gen == gen.atlas_gen && s->atlas_overwrite_seq == gen.atlas_overwrite_seq &&
         s->has_image == p->under_has_image && (!p->under_has_image || s->image_free_seq == gen.image_free_seq) &&
         memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0 &&
@@ -2358,6 +2373,7 @@ static inline void slot_keep(WinD3DPasses *p, int i, const WinD3DGrab *m, const 
   if (p->under_now_n) memcpy(s->under, p->under_now, p->under_now_n * sizeof(float));
   s->under_n = p->under_now_n;
   s->picked = p->under_picked;
+  s->copies = p->under_copies;
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   WinD3DCacheGen gen = pass_cache_gen(p);
@@ -2528,8 +2544,7 @@ static inline int inst_in_px_rect(const float *b, float sx, float sy, int rx0, i
 }
 
 // `parts` (n_parts > 0): only those parts of the target drawn again, over what it holds (the frame's ground first:
-// the instance after the frame's in the vertex buffer, submit's), one after another with one segs upload for all of
-// them, and the runs of instances that cannot reach the part being drawn (the scissor, `cut`) left out on the CPU
+// the instance after the frame's in the vertex buffer, submit's), one after another, and the runs of instances that cannot reach the part being drawn (the scissor, `cut`) left out on the CPU
 // (inst_in_px_rect, a lens by its head); NULL (or n_parts < 0): all of it, cleared to the ground.
 static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTargetView *target, int pw, int ph, int32_t count, const float *bg,
                          const float *f, const D3D11_RECT *parts = NULL, int n_parts = -1, int transparent = -1) {
@@ -2825,8 +2840,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         continue;
       }
       int32_t end = start + 1;
-      while (end < count && (int)f[end * MB_INST + 20] == tid) end++;
       if (tid < 0) {
+        while (end < count && (int)f[end * MB_INST + 20] == tid) end++;
         int new_capture = (tid != bound);
         p->glass_drawn = 1;
         if (tid != bound) {
@@ -3097,7 +3112,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         start = end;
         continue;
       }
-      if (is_backdrop_stream(p, kind, tid)) {
+      if (is_backdrop_stream_ready(p, kind, tid)) {
         if (first_backdrop_stream < 0) first_backdrop_stream = start;
         bound = 0;
         start = end;

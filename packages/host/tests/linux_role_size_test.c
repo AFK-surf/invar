@@ -708,7 +708,8 @@ static gboolean timed_out(gpointer unused) {
 int main(int argc, char **argv) {
   assert(argc == 2 && getenv("XDG_STATE_HOME"));
   phase = argv[1];
-  g_timeout_add_seconds(8, timed_out, NULL);
+  // (real time: on a busy machine the first window and its shaders alone take many seconds)
+  g_timeout_add_seconds(60, timed_out, NULL);
   if (!strncmp(phase, "area-", 5)) {
     // INVAR_WIN=<w>x<h> the area's size; the app's own (window_setup) where it is not set
     const char *size = getenv("INVAR_WIN");
