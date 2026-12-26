@@ -7563,7 +7563,8 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
 // its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such), 9 order front + panel keyboard
-// focus without activating the app, 19 whether framework overlay windows are supported (1 standalone, 0 embedded).
+// focus without activating the app, 19 whether framework overlay windows are supported (1 standalone, 0 embedded), 20
+// something in it not saved (`what` said) or not (""): the dot in its close button (@hostapi.window_set_unsaved).
 static BOOL mac_scripted_input(void) {
   return invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64");
 }
@@ -7574,6 +7575,8 @@ static BOOL latency_driven_run(void) {
 }
 
 static int32_t mac_relaunch(void);
+// (said of the first window before it is made: its dot as it is made)
+static BOOL first_unsaved = NO;
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   switch (op) {
     case 0: return !window_run() && !latency_driven_run() && !record_dir;
@@ -7676,6 +7679,14 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return mac_relaunch();
     case 19:
       return embed_mode ? 0 : 1;
+    case 20: {
+      BOOL unsaved = mb_ns_from_string(what).length > 0;
+      if (wid == 0) first_unsaved = unsaved;
+      MBWinSlot *slot = win_slot_of(wid);
+      if (!slot.win || slot.embedded || slot.overlay) return 0;
+      slot.win.documentEdited = unsaved;
+      return 1;
+    }
     default: return 0;
   }
 }
@@ -10323,6 +10334,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     making_inset = setup_inset ? 1 : 0;
     NSWindow *w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
     w.title = mb_ns_from_string(title);
+    w.documentEdited = first_unsaved;
     if (setup_min_w > 0 || setup_min_h > 0) w.contentMinSize = NSMakeSize(setup_min_w, setup_min_h);
     // (on the pointer's screen: where the person is, not the main screen's, [NSWindow center])
     if (!win && setup_w > 0) mac_center_on(w, mac_place_fallback_screen());

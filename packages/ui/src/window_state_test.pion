@@ -117,6 +117,29 @@ test "menu window: the key window a menu item was chosen in routes what it does 
   t.dispose()
 }
 
+test "something not saved: told the host of its window as it changes, and of no window unsaid" {
+  let typed = signals::signal("")
+  let t = Tester::tree(fn(root : view::View) {
+    root.reacts(fn() -> Bool { typed.get() != "" }, fn(on : Bool) { hostapi::window_set_unsaved(0, on) })
+    root.words(typed) |> ignore
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { root.words("beside") |> ignore } })
+  let beside = window_open_here("beside")
+  t.draw()
+  debug_assert(beside > 0 && !t.window_unsaved(), "a window beside the first, nothing typed")
+  typed.set("a word")
+  t.draw()
+  debug_assert(t.window_unsaved(), "typed: the first window's")
+  debug_assert(!t.window_unsaved(wid=beside), "not the one beside it")
+  typed.set("")
+  t.draw()
+  debug_assert(!t.window_unsaved(), "saved")
+  t.dispose()
+  let again = Tester::tree(fn(_root : view::View) { () })
+  debug_assert(!again.window_unsaved(), "an app that says nothing")
+  again.dispose()
+}
+
 test "first window hidden on close while one beside is open: the run goes on, brought back by reopen" {
   let presses = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {

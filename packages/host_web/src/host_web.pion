@@ -467,6 +467,8 @@ extern "C" fn mb_web_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len
 extern "C" fn mb_web_kp_state(id : Int) -> Int = "mb_web_kp_state"
 extern "C" fn mb_web_kp_where(id : Int) -> Ptr = "mb_web_kp_where"
 extern "C" fn mb_web_kp_end(id : Int) -> Unit = "mb_web_kp_end"
+extern "C" fn mb_web_store_read(name : Ptr, name_len : Int64) -> Ptr = "mb_web_store_read"
+extern "C" fn mb_web_store_write(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "mb_web_store_write"
 extern "C" fn mb_web_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "mb_web_save_file"
 extern "C" fn mb_web_sh_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64) -> Int = "mb_web_sh_begin"
 extern "C" fn mb_web_sh_append(id : Int, data : Ptr, len : Int64) -> Int = "mb_web_sh_append"
@@ -715,6 +717,10 @@ pub fn web_host() -> hostapi::Host {
   h.window_state_id = Some(fn(wid : Int) -> Int { unsafe { mb_web_windows(8, wid, str_data_ptr(""), 0L) } })
   h.window_set_title = fn(wid : Int, title : String) -> Unit {
     unsafe { mb_web_window_set_title(wid, str_data_ptr(title), title.length().to_int64()) }
+  }
+  h.window_set_unsaved = fn(wid : Int, on : Bool) -> Unit {
+    let what = if on { "1" } else { "" }
+    let _ = unsafe { mb_web_windows(20, wid, str_data_ptr(what), what.length().to_int64()) }
   }
   h.window_inset = fn() -> Bool { unsafe { mb_web_window_inset() } != 0 }
   h.set_color_gamut = Some(fn(code : Int) -> Bool { unsafe { mb_web_set_color_gamut(code) } != 0 })
@@ -999,6 +1005,20 @@ pub fn web_host() -> hostapi::Host {
   h.kp_where = fn(id : Int) -> String { unsafe { take_c_str(mb_web_kp_where(id)) } }
   h.kp_end = fn(id : Int) -> Unit { unsafe { mb_web_kp_end(id) } }
 
+  h.store_read = fn(name : String) -> Option[Bytes] {
+    unsafe {
+      let p = mb_web_store_read(str_data_ptr(name), name.length().to_int64())
+      if mb_web_last_bytes_len() < 0 { None } else { Some(take_raw_bytes(p)) }
+    }
+  }
+  h.store_write = fn(name : String, data : Option[Bytes]) -> Bool {
+    // (a length of -1: forgotten)
+    let (bytes, n) = match data {
+      Some(b) => (b, b.length().to_int64())
+      None => ("".to_bytes(), -1L)
+    }
+    unsafe { mb_web_store_write(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(bytes), n) } != 0
+  }
   h.save_file = fn(name : String, data : Bytes) -> Bool {
     unsafe { mb_web_save_file(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) } != 0
   }

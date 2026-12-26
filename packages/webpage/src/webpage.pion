@@ -43,7 +43,9 @@ pub fn location() -> String {
   hostapi::app_said("invar.page.location")
 }
 
-/// Push a new URL entry onto the browser's session history without reloading.
+/// Push a new URL entry onto the browser's session history without reloading. From the first on the history is the
+/// app's: the browser's Back goes between its entries (told on `history_channel`), and no longer to what takes back in
+/// the app (`view::View::takes_back`), as it does in an app that pushes none.
 pub fn history_push(to : String) -> Unit {
   hostapi::app_tell("invar.page.history_push", to)
 }

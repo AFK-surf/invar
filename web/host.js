@@ -21326,6 +21326,8 @@ void main() {
   // sets a new input method field to work (setupInput's), and what takes each one's listeners off again
   let imeWire = null;
   const imeWired = new WeakMap();
+  // whether the app is being told what the browser composes, the browser not done with that yet (its compositionupdate)
+  let imeTelling = false;
   // Last applied caret anchor [x, y, h] and [x, y, h] deferred while composing so the browser's
   // OS IME candidate window stays anchored where composition started instead of chasing the
   // moving end of the preedit on every frame.
@@ -21513,6 +21515,9 @@ void main() {
   // key at all. So where the end was not said in the blur the new one is focused as it is (imeEnding till then), however
   // long that takes, and the old one is kept in the page for it. A browser that never says it is waited for till the
   // end of the next press (pointerup), so that typing is a press away at most.
+  // Let go of as the app is told what is composed (a field that sets its words as they change), the old one is blurred
+  // once the browser has put that in it (its `input`): blurred before, Chromium goes on composing in it, and all that
+  // is typed on is lost.
   function imeAnew(focus) {
     const old = imeEl();
     const el = old.cloneNode(false);
@@ -21534,7 +21539,8 @@ void main() {
       ended = true;
       if (waits) inWin(wid, () => imeDone(old));
     }, { once: true });
-    old.blur();
+    if (imeTelling) old.addEventListener('input', () => old.blur(), { once: true });
+    else old.blur();
     if (!ended) {
       waits = true;
       imeEnding = old;
@@ -22207,7 +22213,8 @@ void main() {
     onIme('compositionupdate', (e) => {
       const data = e.data || '';
       if (data) compHasData = true;
-      cb.text(1, data, data.length, 0);
+      imeTelling = true;
+      try { cb.text(1, data, data.length, 0); } finally { imeTelling = false; }
     });
     onIme('compositionend', (e, field) => {
       const hadData = compHasData;
@@ -22930,13 +22937,83 @@ void main() {
   H.memBytes = () => (performance.memory ? performance.memory.usedJSHeapSize : 0);
 
   // ---- back ----
-  // No system back gesture here (the page's own edge swipe is the app's): Alt+Left and a mouse's back button go
-  // back, when the app takes it.
-  let back = null, backOn = false;
+  // What goes back in the app, while it takes back (backEnabled): Alt+Left and a mouse's back button, seen as they are
+  // pressed, and the browser's own Back (its button; a phone's back button or gesture), of which a page is told nothing
+  // before its history has moved. So while the app takes back, and only then, one entry of the host's own lies in the
+  // page's history over the one the page is at, its address and state the same: Back comes to the page's with the page
+  // still here, the app goes back, and the page goes forward to the host's again while the app still takes back. (Not
+  // another put on: Safari's Back passes over an entry put on with nobody having touched the page for ten seconds, and
+  // over the one under it, so a second Back would leave.) As the app takes back no more it is gone back from, and Back
+  // leaves the page, as from any page. Its state says whose it is (`invarBack`: the address of the one under it), so it
+  // is known again as the page is loaded again; the page's own entry is not marked.
+  // None in a frame of another page (that page's history), none where the page keeps its history to itself
+  // (`window.__invarBootConfig = { history: false }`, web/BOOT.md), nor once the app has put entries of its own on
+  // (@webpage.history_push): Back goes between those then, said on @webpage.history_channel.
+  let back = null;
+  // whether each window takes back, by its id (winActive the one handled now); the history is the page's, 0's, alone
+  const backOn = [];
+  const backMark = () => window.history?.state?.invarBack ?? null;
+  // the mark of the entry the page is at (null: not the host's), the address the app is at, whether the host has asked
+  // the browser to move (its popstate to come), whether the history is the app's, what it put on it meanwhile
+  let backOver = backMark(), backAt = '', backGoing = false, historyApps = false;
+  const historyLater = [];
+  const backLate = () => { for (const to of historyLater.splice(0)) H.historyPush(to); };
+  const backMarked = () => ({ ...(typeof history.state === 'object' ? history.state : null), invarBack: backAt });
+  // (by the Navigation API where the browser has it: asked by `history` alone, Chrome drops the move without a word as the
+  // person presses Back again in the same moment, and the Back after would leave. Safari may drop it either way: the way
+  // forward is asked for again as the page is touched next, setupPage)
+  const backMove = (to) => {
+    backGoing = true;
+    if (!window.navigation) { history[to](); return; }
+    const { committed, finished } = window.navigation[to]();
+    committed.catch(() => { backGoing = false; backLate(); });
+    finished.catch(() => { /* said by `committed` */ });
+  };
+  const backSettle = () => {
+    const over = backMark() !== null;
+    if (stopped || backGoing || historyApps || backOn[0] === undefined || over === backOn[0]) return;
+    if (over) {
+      backMove('back');
+    } else if (window.parent === window && window.__invarBootConfig?.history !== false) {
+      backAt = where();
+      try {
+        history.pushState(backMarked(), '');
+        backOver = backAt;
+      } catch (e) { /* no history to write (a sandboxed page), or written too often just now: Back leaves the page */ }
+    }
+  };
+  // The page's history moved (popstate). Answers whether that was between the page's entry and the host's over it, the
+  // app where it was: nothing it is told a place of.
+  const backPopped = () => {
+    const from = backOver, went = backGoing;
+    backOver = backMark();
+    backGoing = false;
+    const under = from !== null && backOver === null && (went || where() === from), over = from === null && backOver !== null;
+    // (the address the app is at goes with it, whichever of the two it was said on)
+    const at = under || (over && went) ? backAt : where(), stays = at === backAt;
+    if (where() !== at || (over && backOver !== backAt)) history.replaceState(over ? backMarked() : history.state, '', at);
+    if (over) backOver = backAt;
+    backAt = at;
+    // (before what the app put on meanwhile goes over it: a place of its own, not one the browser went to)
+    const between = stays && (from !== null || backOver !== null);
+    // (an app that threw and stopped answers no Back: on out of the page, and no way forward)
+    if (under && !went && stopped) {
+      history.back();
+    } else if (under && !went && back && backOn[0]) {
+      backMove('forward');
+      back(2, 0, 1, 0);
+    }
+    backLate();
+    backSettle();
+    return between;
+  };
   H.setBack = (b) => { back = b; };
-  H.backEnabled = (on) => { backOn = on; };
+  H.backEnabled = (on) => {
+    backOn[winActive] = on;
+    if (winActive === 0) backSettle();
+  };
   const goBack = (e) => {
-    if (!back || !backOn) return false;
+    if (!back || !backOn[winActive]) return false;
     e.preventDefault();
     back(2, 0, 1, 0);
     return true;
@@ -25410,6 +25487,8 @@ void main() {
     if (s.closed) return;
     if (winActive === s.wid) winUse(0);
     s.closed = true;
+    // (closed by the app, or gone with the page: nothing of it is asked for)
+    unsavedSaid(s, false);
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
     winsOpen--;
     try {
@@ -25709,6 +25788,23 @@ void main() {
     }
     return out;
   };
+  // The browser asks the person, in its own words, before the page or popup is closed, loaded again or gone from.
+  const keepUnsaved = (e) => {
+    if (stopped) return;
+    e.preventDefault();
+    e.returnValue = true;
+  };
+  // The windows with something not saved, by id. Each listens for itself, and the page for all: the popups go with it.
+  const unsaved = new Set();
+  const unsavedSaid = (s, on) => {
+    if (on) unsaved.add(s.wid); else unsaved.delete(s.wid);
+    for (const [win, asks] of [[s.win, on], [window, unsaved.size > 0]]) {
+      try {
+        if (asks) win.addEventListener('beforeunload', keepUnsaved);
+        else win.removeEventListener('beforeunload', keepUnsaved);
+      } catch (e) { /* gone already */ }
+    }
+  };
   H.windows = (op, wid, what) => {
     if (op === 0) return windowsHere() ? 1 : 0;
     if (op === 1) return windowOpen(String(what || ''));
@@ -25746,6 +25842,14 @@ void main() {
       if (wid === 0) return 8 | docBits(document);
       const s = liveSlot(wid);
       return s ? 8 | docBits(s.doc) : 0;
+    }
+    // (something in window `wid` not saved, `what` said, or no more: @hostapi.window_set_unsaved. Listened for only
+    // meanwhile: a browser may keep no page that listens as one is gone back to)
+    if (op === 20) {
+      const s = wid === 0 ? { wid, win: window } : liveSlot(wid);
+      if (!s) return 0;
+      unsavedSaid(s, !!what);
+      return 1;
     }
     return 0;
   };
@@ -25801,10 +25905,25 @@ void main() {
   // path, query and fragment), a place put on or in place of the one it is at, and back; a place the browser went to
   // itself (its back and forward, a person's swipe) said on @webpage.history_channel as `{"location": …}`.
   const where = () => location.pathname + location.search + location.hash;
-  H.historyLocation = where;
-  H.historyPush = (to) => { history.pushState(null, '', to); };
-  H.historyReplace = (to) => { history.replaceState(null, '', to); };
-  H.historyBack = () => { history.back(); };
+  // (the host's own entry for Back is the first the app puts on; as the host is between the two, waited for, the app at
+  // that place already)
+  const lateAt = () => historyLater.reduce((from, to) => new URL(to, from), location);
+  H.historyLocation = () => { const at = lateAt(); return at.pathname + at.search + at.hash; };
+  H.historyPush = (to) => {
+    historyApps = true;
+    if (backGoing) {
+      historyLater.push(to);
+    } else if (backOver !== null) {
+      backOver = null;
+      history.replaceState(null, '', to);
+    } else history.pushState(null, '', to);
+  };
+  H.historyReplace = (to) => {
+    if (historyLater.length > 0) { historyLater[historyLater.length - 1] = new URL(to, lateAt()).href; return; }
+    history.replaceState(backMark() === null ? null : history.state, '', to);
+    backAt = where();
+  };
+  H.historyBack = () => { history.go(backMark() === null ? -1 : -2); };
   // The page's title and the colour of what the browser draws round it (its bar, what shows past the page's edges):
   // @webpage.set_title, set_theme_color (a CSS colour; "" the page's own again).
   H.setPageTitle = (t) => { document.title = t; };
@@ -25839,7 +25958,20 @@ void main() {
     window.addEventListener('orientationchange', barsChanged);
     window.screen?.orientation?.addEventListener?.('change', barsChanged);
     window.visualViewport?.addEventListener('resize', barsChanged);
-    window.addEventListener('popstate', () => { H.post('history', JSON.stringify({ location: where() })); });
+    window.addEventListener('popstate', () => {
+      if (!backPopped()) H.post('history', JSON.stringify({ location: where() }));
+    });
+    // (a way forward that never came about, backMove; one still to come goes nowhere further)
+    window.addEventListener('pointerdown', () => { if (!stopped && backGoing && backOn[0] && backMark() === null) backMove('forward'); }, true);
+    // (come back to as it was left, a move the host had asked for gone with the leaving)
+    window.addEventListener('pageshow', (e) => {
+      if (!e.persisted) return;
+      backOver = backMark();
+      backGoing = false;
+      backLate();
+      backSettle();
+    });
+    backAt = where();
     barsSetUp = true;
     barsNow();
   }

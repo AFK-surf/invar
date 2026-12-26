@@ -211,6 +211,8 @@ pub struct FakeHost {
   priv pick_asks : Array[FakePick]
   priv keeps : Array[FakeKeep]
   priv keep_session : Int
+  // (what the app stored: hostapi::store_write; none before the test begins)
+  priv stored : Map[String, Bytes]
   priv mut gallery : Option[Array[hostapi::GalleryPhoto]]
   priv mut gallery_limited : Bool
   priv mut gallery_frame : Int

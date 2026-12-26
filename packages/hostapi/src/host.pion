@@ -272,6 +272,8 @@ pub struct Host {
   pub mut view_still : (Int) -> Bytes
   pub mut view_luma : (Int, Array[Int]) -> Bytes
   pub mut save_file : (String, Bytes) -> Bool
+  pub mut store_read : (String) -> Option[Bytes]
+  pub mut store_write : (String, Option[Bytes]) -> Bool
   pub mut word_at : (String, Int) -> (Int, Int)
   pub mut open_url : (String) -> Bool
   pub mut over_done : (Bool) -> Unit
@@ -400,6 +402,7 @@ pub struct Host {
   pub mut ncall_end : (Int) -> Unit
   pub mut words_spaced : Option[() -> Int]
   pub mut window_set_title : (Int, String) -> Unit
+  pub mut window_set_unsaved : (Int, Bool) -> Unit
   pub mut auto_launch : () -> Bool
   pub mut set_auto_launch : (Bool) -> Bool
   pub mut hotkey_set : (String, String) -> Bool
@@ -721,6 +724,8 @@ pub fn Host::noop() -> Host {
     view_still: local_bytes_int,
     view_luma: fn(_, _) { Bytes::new(0) },
     save_file: fn(_, _) { false },
+    store_read: fn(_) { None },
+    store_write: fn(_, _) { false },
     word_at: fn(_, _) { (-1, -1) },
     open_url: local_false_string,
     over_done: local_unit_bool,
@@ -849,6 +854,7 @@ pub fn Host::noop() -> Host {
     ncall_end: local_unit_int,
     words_spaced: Option::None,
     window_set_title: local_unit_int_string,
+    window_set_unsaved: fn(_, _) { () },
     auto_launch: local_false,
     set_auto_launch: local_false_bool,
     hotkey_set: fn(_, _) { false },
@@ -1827,6 +1833,17 @@ pub fn window_state_id(wid : Int) -> Int {
 /// list), from now on. Nothing where the host has no title of a window.
 pub fn window_set_title(wid : Int, title : String) -> Unit {
   (current.v.window_set_title)(wid, title)
+}
+
+///|
+/// Whether something in window `wid` of this run (0 the first) is not saved, from now on: what its document's "edited"
+/// is, false again as it is saved. Said, not asked: the system does with it what its people know. A browser asks the
+/// person before the page or the popup is closed, loaded again or gone from, in words of its own (never before they have
+/// touched the page; an iPhone's does not ask); macOS shows the dot in the window's close button. Windows, Linux, iOS and
+/// Android have no such mark of the system's: nothing there. An app that asks the person itself as a desktop's window
+/// closes says set_window_close, too. (`root.reacts(fn() { dirty.get() }, fn(on) { hostapi::window_set_unsaved(0, on) })`.)
+pub fn window_set_unsaved(wid : Int, on : Bool) -> Unit {
+  (current.v.window_set_unsaved)(wid, on)
 }
 
 ///|
@@ -2875,7 +2892,7 @@ pub fn mem_bytes() -> Double {
 
 ///|
 /// Where the system's back goes (Android's back gesture, predictive or not,
-/// and its back button; a mouse's back button): `back(kind, x, progress,
+/// and its back button; a mouse's back button; a browser's own Back): `back(kind, x, progress,
 /// edge)`, kind 0 a back gesture started at x (logical pixels), 1 it moved
 /// (to x, `progress` 0-1 as the system has it), 2 let go to go back (or a
 /// back with no gesture), 3 called off; edge 0 the left, 1 the right.
@@ -2886,7 +2903,7 @@ pub fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
 
 ///|
 /// Whether the app takes back now (a page to go back to): when not, the
-/// system does what it does (Android leaves the app).
+/// system does what it does (Android leaves the app, a browser the page).
 pub fn back_enabled(on : Bool) -> Unit {
   (current.v.back_enabled)(on)
 }
@@ -3312,8 +3329,9 @@ pub fn app_version_string() -> String {
 /// `%LOCALAPPDATA%\<app id>` (`invar-<program tag>` for a program that is no app) (Windows);
 /// `~/Library/Application Support/<bundle id>` (macOS; the process's name for a program with no bundle id) and the
 /// app's own Application Support (iOS); `$XDG_DATA_HOME/<INVAR_APP_ID>`, else `~/.local/share/<INVAR_APP_ID>` (Linux; ""
-/// for a program with no `INVAR_APP_ID`); the app's files folder (Android); "" where there is none (the Web). Making it,
-/// and reading and writing in it, is blocking IO: do it on a `ui::Worker`, where it is written to.
+/// for a program with no `INVAR_APP_ID`); the app's files folder (Android); "" where there is none (the Web:
+/// `store_write`). Making it, and reading and writing in it, is blocking IO: do it on a `ui::Worker`, where it is
+/// written to.
 pub fn data_root() -> String {
   (current.v.data_root)()
 }
@@ -3837,6 +3855,27 @@ pub fn view_luma(id : Int, out_dims : Array[Int]) -> Bytes {
 /// once it is there.
 pub fn save_file(name : String, data : Bytes) -> Bool {
   (current.v.save_file)(name, data)
+}
+
+///|
+/// What `store_write` stored under `name` on this device, at an earlier visit too: None where nothing is. In a browser
+/// alone, the only place where an app has no files: answered at once, so what the first frame needs (the theme chosen) is
+/// read before `ui::run`, where the browser may still bring its store from the disk. The native hosts say None: a native
+/// app writes its files in `data_root()`, on its `ui::Worker`.
+/// `runfs::SandboxStore::new(stored=...)` is a store of files over it.
+pub fn store_read(name : String) -> Option[Bytes] {
+  (current.v.store_read)(name)
+}
+
+///|
+/// Stores `data` under `name` for the next visit (None: forgets it, and with a `name` that ends in "/" all whose name
+/// begins so): false where it is not stored, what was there left as it was. In a browser that is its `localStorage`:
+/// small things (some 5 MB for all the pages of a site together, each write made on the page's own thread), refused
+/// where the person allows the site no storage or it is full, gone with a private window, and thrown away by the
+/// browser as it sees fit (Safari's, after seven days without a visit). Never a password or a token: any script of the
+/// site reads it. False on the native hosts, which store nothing here (`store_read`).
+pub fn store_write(name : String, data : Option[Bytes]) -> Bool {
+  (current.v.store_write)(name, data)
 }
 
 ///|

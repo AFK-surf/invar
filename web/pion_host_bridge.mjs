@@ -2966,6 +2966,39 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.keepEnd) H.keepEnd(id | 0);
     },
+    // `hostapi::store_read` / `store_write`: the page's `localStorage`, each name behind "invar:" (a page round the app may
+    // store things of its own), each byte a character. Every use is in a `try`: where the person allows the site no
+    // storage the getter itself throws, and a store that is full throws on the write and leaves what was there.
+    mb_web_store_read(namePtr, nameLen) {
+      const name = "invar:" + rt.readUtf8(namePtr, nameLen);
+      let words = null;
+      try { words = localStorage.getItem(name); } catch {}
+      if (words === null) {
+        lastBytesLen = -1;
+        return 0n;
+      }
+      const data = new Uint8Array(words.length);
+      for (let i = 0; i < data.length; i++) data[i] = words.charCodeAt(i);
+      return allocRawBytes(data);
+    },
+    mb_web_store_write(namePtr, nameLen, dataPtr, dataLen) {
+      const name = "invar:" + rt.readUtf8(namePtr, nameLen);
+      try {
+        if (dataLen >= 0n) {
+          const data = u8Slice(dataPtr, dataLen);
+          let words = "";
+          for (let i = 0; i < data.length; i += 8192) words += String.fromCharCode(...data.subarray(i, i + 8192));
+          localStorage.setItem(name, words);
+        } else if (name.endsWith("/")) {
+          for (const k of Object.keys(localStorage)) if (k.startsWith(name)) localStorage.removeItem(k);
+        } else {
+          localStorage.removeItem(name);
+        }
+        return 1;
+      } catch {
+        return 0;
+      }
+    },
     mb_web_save_file(namePtr, nameLen, dataPtr, dataLen) {
       const name = rt.readUtf8(namePtr, nameLen);
       const data = u8Slice(dataPtr, dataLen);

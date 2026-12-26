@@ -106,3 +106,53 @@ test "runfs: sandbox store read/write round-trip and hostapi save_file integrati
   assert_runfs(!remove("docs/hello.txt"), "removing missing file returns false")
   reset_sandbox()
 }
+
+test "runfs: a store with a name is the host's: there again for the next one of that name, and false where the host keeps nothing" {
+  let held : Map[String, Bytes] = Map::new()
+  let h = hostapi::Host::noop()
+  h.store_read = fn(name : String) -> Option[Bytes] { held.get(name) }
+  h.store_write = fn(name : String, data : Option[Bytes]) -> Bool {
+    match data {
+      // (a browser's day of a full store: nothing longer than ten bytes goes in)
+      Some(b) => {
+        if b.length() > 10 {
+          return false
+        }
+        held[name] = b
+      }
+      None => {
+        for k in held.keys() {
+          if k == name || (name.ends_with("/") && k.starts_with(name)) {
+            held.remove(k)
+          }
+        }
+      }
+    }
+    true
+  }
+  hostapi::set_host(h)
+  let first = SandboxStore::new(stored="notes")
+  assert_runfs(first.read_text("theme") is None, "nothing yet")
+  assert_runfs(first.write_text("look/theme", "dark") && first.write_text("draft", ""), "written")
+  assert_runfs(SandboxStore::new(stored="notes").read_text("look/./theme") == Some("dark"), "there for the next visit")
+  assert_runfs(first.read_text("draft") == Some("") && first.exists("draft"), "an empty file is a file")
+  assert_runfs(!first.write_text("draft", "much too long a draft"), "a full store says so")
+  assert_runfs(first.read_text("draft") == Some(""), "and what was there stays")
+  assert_runfs(!first.write_text("../theme", "x"), "a path out of the store is refused as ever")
+
+  let other = SandboxStore::new(stored="mail")
+  assert_runfs(!other.exists("look/theme") && other.write_text("draft", "hi"), "another name, another store")
+  assert_runfs(first.remove("draft") && !first.remove("draft"), "removed once")
+  first.clear()
+  assert_runfs(!first.exists("look/theme") && other.read_text("draft") == Some("hi"), "cleared, the other left alone")
+  let wrong = SandboxStore::new(stored="mail/draft")
+  assert_runfs(!wrong.write_text("a", "b") && !wrong.exists("a"), "a name that is not one part stores nothing")
+
+  // Nothing said of a name: in memory, the host never asked.
+  let plain = SandboxStore::new()
+  assert_runfs(plain.write_text("a", "far longer than ten bytes") && held.length() == 1, "in memory alone")
+
+  // A host that stores nothing (the native ones), or a browser that will not.
+  hostapi::set_host(hostapi::Host::noop())
+  assert_runfs(!first.write_text("draft", "x") && first.read_text("draft") is None, "said plainly")
+}

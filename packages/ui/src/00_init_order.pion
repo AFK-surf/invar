@@ -964,11 +964,15 @@ let fake_pointer_auxs : Array[FakePointerAux] = []
 let fake_window_titles : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
 // invar-process-global: FakeHost / Tester / benchmark harness state
+let fake_window_unsaved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
+// invar-process-global: FakeHost / Tester / benchmark harness state
 let fake_window_roles : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
 let init_fake_host : Unit = {
   on_reset(fn() {
     fake_window_titles.clear()
+    fake_window_unsaved.clear()
     fake_window_roles.clear()
   })
 }

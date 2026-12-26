@@ -929,6 +929,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     pick_asks: [],
     keeps: [],
     keep_session: hostapi::next_test_keep_session(),
+    stored: Map::new(),
     gallery: Option::None,
     gallery_limited: false,
     gallery_frame: 0,

@@ -73,6 +73,7 @@ pub fn native_host() -> hostapi::Host {
   h.window_current = fn() -> Int { windows(4, 0, "") }
   h.window_state_id = Some(fn(wid : Int) -> Int { windows(8, wid, "") })
   h.window_set_title = fn(wid : Int, title : String) -> Unit { let _ = windows(5, wid, title) }
+  h.window_set_unsaved = fn(wid : Int, on : Bool) -> Unit { let _ = windows(20, wid, if on { "1" } else { "" }) }
   h.set_cursor = set_cursor
   h.system_tip = Some(system_tip)
   h.set_badge = set_badge

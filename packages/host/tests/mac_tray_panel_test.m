@@ -2601,6 +2601,10 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
     CHECK(mb_host_windows(10, 0, NULL) == 0);
     CHECK(mb_host_windows(10, -1, NULL) == 0);
     CHECK(mb_host_windows(10, 99, NULL) == 0);
+    // Something not saved (@hostapi.window_set_unsaved): the dot in that window's close button, gone again as it is saved.
+    CHECK(mb_host_windows(20, npWid, mb_string_from_ns(@"1")) == 1 && npSlot.win.documentEdited);
+    CHECK(mb_host_windows(20, npWid, mb_string_from_ns(@"")) == 1 && !npSlot.win.documentEdited);
+    CHECK(mb_host_windows(20, 99, mb_string_from_ns(@"1")) == 0);
     npSlot.embedded = YES;
     CHECK(mb_host_windows(10, npWid, NULL) == 0);
     npSlot.embedded = NO;
