@@ -1,8 +1,9 @@
 import "signals"
+import "flex"
 
 // The room a plain column (View::scrolls) keeps under what it holds for what was pressed in it (press_stays.pion):
 // gone as it is scrolled off, never over a hold the press's handler chose itself, never in how tall an adaptive
-// column comes to.
+// column comes to, nor an adaptive list (View::scrolls_window).
 
 ///|
 fn spr_check(ok : Bool, what : String) -> Unit {
@@ -207,6 +208,65 @@ test "plain scroll press room does not make an adaptive column taller" {
   let (_, _, _, ph3) = p.rect()
   spr_check(sc.most() == 0.0 && ph3 == 160.0, "room left in the adaptive column: most \{sc.most()}, \{ph3} tall")
   tree.dispose()
+}
+
+///|
+test "a list's press room does not make an adaptive list taller" {
+  // (in a page that scrolls, and in a window with room to spare; its rows from its top, and from its end)
+  for in_page in [true, false] {
+    for from_end in [false, true] {
+      let label = "in a page \{in_page}, from its end \{from_end}"
+      let sc = Scroll::list()
+      let open = signals::signal(false)
+      let refs : Array[View] = []
+      let tree = Tree::new(fn(root : View) {
+        let fill = fn(held : View) -> Unit {
+          refs.push(held.box(fn(list : View) {
+            list.scrolls_window(sc, fn() { [0, 1, 2] }, fn(row : View, k : Int) {
+              row.box(fn(v : View) { v.height(60.0) |> ignore }) |> ignore
+              if k == 1 {
+                // (what it opens is over it, as a text shown whole over its button)
+                row.show(fn() { open.get() }, fn(v : View) { v.height(80.0) |> ignore }, at_once=true)
+                refs.push(row.box(fn(b : View) {
+                  b.height(20.0) |> ignore
+                  b.says(said(Role::Button, label="more", expanded=false)) |> ignore
+                  b.on_press(fn() { open.set(!open.untracked()) }) |> ignore
+                }))
+              }
+            }, est=60.0, at_once=true, from_end~)
+            |> ignore
+          }))
+          refs.push(held.box(fn(v : View) { v.height(30.0) |> ignore }))
+        }
+        if in_page { root.scrolls(Scroll::new(), fill) |> ignore } else { fill(root) }
+      })
+      tree.frame(300.0, 900.0, now=0.0)
+      let (list, foot, more) = (refs[0], refs[1], refs[2])
+      let tall = fn() { list.rect().3 }
+      spr_check(tall() == 200.0 && spr_top(more) == 120.0, "\{label}, before the press: \{tall()} tall, the button at \{spr_top(more)}")
+      more.press()
+      let from = flex::computes()
+      tree.frame(300.0, 900.0, now=16.0)
+      let laid = flex::computes() - from
+      // (its rows come to 280 now: as tall as that, the room it is scrolled into to hold the button counted for how far it
+      // can go alone, and settled in that frame)
+      spr_check(tall() == 280.0 && spr_top(foot) == 280.0, "\{label}, opened: \{tall()} tall over a foot at \{spr_top(foot)}")
+      spr_check(spr_top(more) == 120.0 && sc.most() == 80.0, "\{label}: the button at \{spr_top(more)}, \{sc.most()} to go")
+      spr_check(laid <= 3, "\{label}: laid out \{laid} times in the frame it opened")
+      tree.advance(1000.0)
+      tree.frame(300.0, 900.0, now=1000.0)
+      tree.frame(300.0, 900.0, now=1016.0)
+      spr_check(tall() == 280.0 && spr_top(more) == 120.0, "\{label}, the hold ended: \{tall()} tall, the button at \{spr_top(more)}")
+      // (scrolled off the room: none left)
+      sc.put(0.0)
+      tree.frame(300.0, 900.0, now=1032.0)
+      sc.put(10.0)
+      tree.frame(300.0, 900.0, now=1048.0)
+      tree.frame(300.0, 900.0, now=1064.0)
+      spr_check(sc.most() == 0.0 && tall() == 280.0, "\{label}, scrolled off it: \{sc.most()} to go, \{tall()} tall")
+      tree.dispose()
+    }
+  }
 }
 
 ///|

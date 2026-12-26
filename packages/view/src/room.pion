@@ -168,7 +168,7 @@ fn Tree::by_room_fills_down(self : Tree, at : Int) -> Bool {
     return false
   }
   let ps = self.nodes[p].flex.style
-  if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
+  if self.lays_in_row(p) {
     match xs.align_self() {
       flex::Align::Auto => ps.align_items() is flex::Align::Stretch
       flex::Align::Stretch => true
@@ -266,7 +266,8 @@ fn Room::height_at(self : Room, v : View, w : Double) -> Double {
 ///|
 /// How tall node `at` comes to laid out whole where node `top`, holding it, gives what it holds `w` across: as wide as
 /// that less what is across it on its way there (its margins, and each holding it under `top`: their margins and
-/// padding), as each is stretched across what holds it. Measured, as it stands (@flex.measured_height).
+/// padding), as each is stretched across what holds it. Measured, as it stands (@flex.measured_height), not from outside:
+/// it is laid out as tall as this makes it, what in it is sized by what it holds known to be.
 fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
   let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
   let side = fn(k : Int) {
@@ -288,7 +289,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let p = self.box_holder(i)
     if p >= 0 && p != top && !self.nodes[i].slot() {
       let ps = self.nodes[p].flex.style
-      if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {
+      if self.lays_in_row(p) && s.grow > 0.0 {
         let mut count = 0
         for o in self.column_items(p) {
           let os = self.nodes[o].flex.style
@@ -303,7 +304,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     }
     i = p
   }
-  self.measured_height_of(self.nodes[at].flex, dmax(0.0, w - across))
+  self.measured_height_of(self.nodes[at].flex, dmax(0.0, w - across), outside=false)
 }
 
 ///|

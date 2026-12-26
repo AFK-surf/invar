@@ -916,6 +916,7 @@ test "focus waits: what a read left for the next frame goes with its tree, which
       }
       if how != "the run" { fw_idle(how) }
       t.dispose()
+      read.dispose()
       fw_idle(how)
     }
   }

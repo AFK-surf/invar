@@ -45,22 +45,24 @@ pub fn Ctx::bone_whole(self : Ctx, node : Int) -> Unit {
 // moved to 00_init_order.pion: bone_insts
 
 ///|
-/// A bone drawn: (`x`, `y`) `w` × `h`, `r` round, in `color`.
-fn Ctx::emit_bone(self : Ctx, x : Double, y : Double, w : Double, h : Double, r : Double, color : Int64, alpha : Double) -> Unit {
+/// A bone drawn: (`x`, `y`) `w` × `h`, `r` round, in `color`. Whether it was: of no size, nothing is drawn, and the last
+/// instance drawn is another's.
+fn Ctx::emit_bone(self : Ctx, x : Double, y : Double, w : Double, h : Double, r : Double, color : Int64, alpha : Double) -> Bool {
   if w <= 0.0 || h <= 0.0 {
-    return
+    return false
   }
   self.emit_rect(x, y, w, h, r, color, 0.0, 0L, alpha)
   if inst_owners.on {
     bone_insts.insert(self.ninst - 1)
   }
+  true
 }
 
 ///|
 /// A line of words' bar: from `x0` to `x1`, in the middle of the line from `top`, `line_h` high, its words `size`.
 fn Ctx::emit_bone_line(self : Ctx, x0 : Double, x1 : Double, top : Double, line_h : Double, size : Double, color : Int64, alpha : Double) -> Unit {
   let h = dmin((size * bone_share).round(), line_h)
-  self.emit_bone(x0, top + (line_h - h) / 2.0, x1 - x0, h, h / 2.0, color, alpha)
+  self.emit_bone(x0, top + (line_h - h) / 2.0, x1 - x0, h, h / 2.0, color, alpha) |> ignore
 }
 
 ///|
@@ -190,8 +192,9 @@ fn Ctx::emit_bone_rich(self : Ctx, lay : RichLayout, ox : Double, oy : Double, s
 /// A picture, an icon or a drawing (node `n`) as its bone: its box in its own corners where it has them, else a dot (an
 /// icon) or a box with its corners a little round (a drawing).
 fn Ctx::paint_bone_shape(self : Ctx, n : Node, alpha : Double) -> Unit {
-  self.emit_bone(n.x, n.y, n.fw, n.fh, bone_shape_r(n.radius, n.fw, n.fh), n.bones, alpha)
-  self.corners_last(n)
+  if self.emit_bone(n.x, n.y, n.fw, n.fh, bone_shape_r(n.radius, n.fw, n.fh), n.bones, alpha) {
+    self.corners_last(n)
+  }
 }
 
 ///|

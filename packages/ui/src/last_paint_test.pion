@@ -1,0 +1,1391 @@
+// What a copy of the last paint hangs on (last_paint.pion), one scene for each: a card that stands still, nothing of it
+// marked as changed (Tree::drawn_rev), while what it is drawn by does change. Each frame is held to one drawn whole
+// (Tester::check_looks), so a copy that should not have been made fails it. That it is copied where nothing changed is
+// asked as well: a scene that copies nothing says nothing.
+
+import "halt"
+import "paint"
+import "signals"
+import "view"
+
+///|
+fn lpt_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="last_paint_test.pion")
+  }
+}
+
+///|
+/// A scene: `build` makes it by the count of steps it reads, and of frames (what changes in every one), and hands back
+/// what stands still in it; `before` runs ahead of each step's first frame. Every second step brings back what was there
+/// at first.
+struct LptScene {
+  name : String
+  build : (view::View, signals::Signal[Int], signals::Signal[Int]) -> view::View
+  before : (Tester, Int) -> Unit
+  // what a frame is to hold to besides being the one drawn whole, given what stands still
+  seen : (Tester, view::View) -> Bool
+  steps : Int
+  // the host keeps groups: a list is drawn whole as one
+  groups : Bool
+  // nothing changes in a step's first frame but what the step does, and it alone is held to one drawn whole: it draws
+  // from what the frames before it kept
+  rests : Bool
+  // how wide the window is
+  w : Double
+}
+
+///|
+fn lpt_scene(name : String, build : (view::View, signals::Signal[Int]) -> view::View, before~ : (Tester, Int) -> Unit = fn(_, _) { () }, seen~ : (Tester, view::View) -> Bool = fn(_, _) { true }) -> LptScene {
+  LptScene::{ name, build: fn(v, n, _) { build(v, n) }, before, seen, steps: 4, groups: false, rests: false, w: 240.0 }
+}
+
+///|
+/// A card with a ground and words, 60 by 20.
+fn lpt_still(v : view::View) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(card) {
+    out.push(card)
+    card.size(60.0, 20.0).shrink(0.0).ground(0x336699FFL)
+    card.box(fn(w) { w.words("still") })
+  })
+  out[0]
+}
+
+///|
+/// A box in `v` that `look` makes what it is, holding what stands still.
+fn lpt_in(v : view::View, look : (view::View) -> Unit) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(card) {
+    look(card)
+    out.push(lpt_still(card))
+  })
+  out[0]
+}
+
+///|
+/// A box in `v` that `look` makes what it is, holding what `held` makes in it and hands back.
+fn lpt_round(v : view::View, look : (view::View) -> Unit, held : (view::View) -> view::View) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(card) {
+    look(card)
+    out.push(held(card))
+  })
+  out[0]
+}
+
+///|
+/// Whether step `n` is one that changed what the first frame drew.
+fn lpt_odd(n : signals::Signal[Int]) -> Bool {
+  n.get() % 2 == 1
+}
+
+///|
+/// `odd` in each step that changed what the first frame drew, else `even`.
+fn lpt_by(n : signals::Signal[Int], odd : Double, even : Double) -> Double {
+  if lpt_odd(n) { odd } else { even }
+}
+
+///|
+/// `card` 100 by 40, a little further down in each step that changed what the first frame drew.
+fn lpt_moved(card : view::View, n : signals::Signal[Int]) -> Unit {
+  card.size(100.0, 40.0).offset(fn() { (0.0, lpt_by(n, 7.0, 0.0)) })
+}
+
+///|
+/// What lies far past a cut in a box that `look` makes what it is by the step, `far` making it in that box: `name` says
+/// what of it is to be seen all the same.
+fn lpt_far_scene(name : String, look : (view::View, signals::Signal[Int]) -> Unit, far : (view::View, signals::Signal[Int]) -> view::View) -> LptScene {
+  lpt_scene("moved far off, \{name}", fn(v, n) {
+    lpt_round(v, fn(cut) { cut.size(200.0, 120.0).clips(true) }, fn(cut) { lpt_round(cut, fn(card) { look(card, n) }, fn(card) { far(card, n) }) })
+  })
+}
+
+///|
+/// A card that grows to twice its size and is then moved `by`, holding what `look` makes, far past the cut until then.
+fn lpt_grown_then_moved(name : String, by : Double, look : (view::View) -> view::View) -> LptScene {
+  lpt_far_scene("\{name}, first grown and then moved into sight", fn(card, n) {
+    card.size(100.0, 40.0).offset(fn() { (0.0, if n.get() % 3 == 2 { by } else { 0.0 }) }).scale(fn() { if n.get() % 3 == 0 { 1.0 } else { 2.0 } }, about=view::Pivot::At(0.0, 0.0))
+  }, fn(v, _) {
+    // (nothing of the page itself changes: how far it reaches is what was kept of it as it grew)
+    lpt_round(v, fn(page) { page.size(100.0, 40.0) }, fn(page) {
+      let still = lpt_still(page)
+      page.box(fn(far) {
+        look(far) |> ignore
+        lpt_still(far) |> ignore
+      })
+      still
+    })
+  })
+}
+
+///|
+/// A page far past a cut whose slide, which tells nothing, has brought what it holds into the cut by the time what holds
+/// the page shows.
+fn lpt_far_page() -> LptScene {
+  let by = signals::ref_new(0.0)
+  lpt_scene("moved far off, a page slid into sight while hidden", fn(v, n) {
+    lpt_round(v, fn(cut) { cut.size(200.0, 120.0).clips(true) }, fn(cut) {
+      lpt_round(cut, fn(card) { card.size(100.0, 40.0).alpha(fn() { lpt_by(n, 1.0, 0.0) }) }, fn(card) {
+        lpt_round(card, fn(page) { page.over_xy(700.0, 0.0).size(100.0, 40.0).slides(fn(_) { by.v }, fn() { -1.0 }) }, lpt_still)
+      })
+    })
+  }, before=fn(_, s) { by.v = if s % 2 == 1 { -700.0 } else { 0.0 } })
+}
+
+///|
+/// Whether the last paint went through node `id`: its number is none from before the root's.
+fn last_paint_went(id : view::NodeId) -> Bool {
+  last_paint.v.nodes.get(id) is Some(e) && e.walked >= last_paint.v.open[0].e.walked
+}
+
+///|
+/// Scene `c` in a window with a dot in it that changes in every frame (its words too, so that the atlas is filled
+/// otherwise once it was let go of): what stands still is copied while the dot alone changes, and drawn right as each
+/// step changes what it is drawn by.
+fn lpt_run(c : LptScene) -> Unit {
+  let step = signals::signal(0)
+  let tick = signals::signal(0)
+  let kept : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(dot) {
+      dot.over_xy(180.0, 140.0).size(60.0, 20.0).ground(fn() {
+        // (by the clock: each frame is one of a motion that goes on, looks_due)
+        dot.drawn_while(fn(_) { true }) |> ignore
+        if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL }
+      })
+      dot.box(fn(w) { w.words(fn() { ["WM", "@#WM", "&%"][tick.get() % 3] }) })
+    })
+    root.box(fn(stage) {
+      stage.over(true).fill()
+      kept.push((c.build)(stage, step, tick))
+    })
+  }, w=c.w, h=160.0, scale=2.0, time=0.0, images=[("lpt-ring", 80, 80)])
+  looks_every.v = if c.rests { 2 } else { 1 }
+  t.motion_unjudged(true)
+  t.set_groups(c.groups)
+  let mut n = 0
+  let frame = fn(first : Bool) {
+    n += 1
+    if !(first && c.rests) {
+      tick.set(tick.untracked() + 1)
+    }
+    looks_painted_run.v = if first { 0 } else { 1 }
+    t.frame_at(16.0 * n.to_double())
+    lpt_check((c.seen)(t, kept[0]), "\{c.name}: frame \{n} is not what it is to be")
+  }
+  frame(false)
+  frame(false)
+  lpt_check(!last_paint_went(kept[0].id()), "\{c.name}: not copied while only the dot changes")
+  for s in 1..=c.steps {
+    (c.before)(t, s)
+    step.set(s)
+    frame(true)
+    frame(false)
+    if s % 2 == 0 {
+      // (each of the dot's words come back to an atlas let go of may push out what stands still, once)
+      for _ in 0..<5 {
+        if last_paint_went(kept[0].id()) {
+          frame(false)
+        }
+      }
+      lpt_check(!last_paint_went(kept[0].id()), "\{c.name}: not copied again after step \{s}")
+    }
+  }
+  t.dispose()
+}
+
+///|
+/// Whether any of the last frame's instances is as `so` says of them and its place among them.
+fn lpt_any(t : Tester, so : (FixedArray[Float], Int) -> Bool) -> Bool {
+  let sc = t.scene()
+  for k in 0..<sc.ninst {
+    if so(sc.inst, k) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// `deep` layers in `v`, each in the one before it, and in the last of them what `held` makes.
+fn lpt_layers(v : view::View, deep : Int, held : (view::View) -> view::View) -> view::View {
+  if deep == 0 {
+    return held(v)
+  }
+  lpt_round(v, fn(card) { card.size(100.0, 60.0).group_alpha(0.9) }, fn(card) { lpt_layers(card, deep - 1, held) })
+}
+
+///|
+/// A ground drawn where a function says, which nothing tells as it says otherwise, beside what stands still.
+fn lpt_asked_ground() -> LptScene {
+  let lower = signals::ref_new(false)
+  lpt_scene("a ground asked of a function beside it", fn(v, _) {
+    v.box(fn(card) {
+      card.size(50.0, 20.0).ground(0x22AA66FFL).morph_overlay(ground_drawn_fn=fn(_, _, _, _) {
+        view::GroundShape::{ ..view::ground_as_laid, dy: if lower.v { 9.0 } else { 0.0 } }
+      })
+    })
+    lpt_still(v)
+  }, before=fn(_, s) { lower.v = s % 2 == 1 })
+}
+
+///|
+/// A box in `v` that, as it is painted, does `act` where `now` says so, once.
+fn lpt_in_paint(v : view::View, now : signals::Ref[Bool], act : () -> Unit) -> Unit {
+  v.box(fn(card) {
+    card.size(20.0, 10.0).ground(0x808080FFL).morph_overlay(ground_drawn_fn=fn(_, _, _, _) {
+      if now.v {
+        now.v = false
+        act()
+      }
+      view::ground_as_laid
+    })
+  })
+}
+
+///|
+/// A box in `v` that lets go of the glyphs of the words `of` as it is drawn, once each time `now` is set: another's words
+/// took their place in the atlas in the middle of a paint.
+fn lpt_lets_go(v : view::View, now : signals::Ref[Bool], of : signals::Ref[Option[view::NodeId]]) -> Unit {
+  lpt_in_paint(v, now, fn() {
+    match of.v {
+      Some(id) => match view_blocks.get(id) {
+        Some(b) => {
+          let kept = b.kept.copy()
+          for i in 0..<kept.length() {
+            glyph_gone(kept.key[i])
+          }
+        }
+        Option::None => ()
+      }
+      None => ()
+    }
+  })
+}
+
+///|
+/// A card before whose paint another ended early: one box more before the card, and as that is painted, another come after
+/// it, the tree in another order in the middle of the walk.
+fn lpt_cut_short() -> LptScene {
+  let now = signals::ref_new(false)
+  let before = signals::signal(false)
+  let after = signals::signal(false)
+  lpt_scene("the paint before ended early, the tree in another order in the middle of it", fn(v, _) {
+    v.show(fn() { before.get() }, fn(one) { one.size(30.0, 8.0).ground(0x884422FFL) }, at_once=true)
+    lpt_in_paint(v, now, fn() { after.set(!after.untracked()) })
+    let still = lpt_round(v, fn(card) { card.size(100.0, 40.0) }, lpt_still)
+    v.show(fn() { after.get() }, fn(one) { one.size(30.0, 8.0).ground(0x228844FFL) }, at_once=true)
+    still
+  }, before=fn(t, s) {
+    before.set(s % 2 == 1)
+    now.v = true
+    t.frame(ms=1.0)
+    lpt_check(!now.v, "nothing done as it was painted")
+  })
+}
+
+///|
+/// A card with words, `words` told which node they are.
+fn lpt_still_words(v : view::View, words : signals::Ref[Option[view::NodeId]]) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(card) {
+    out.push(card)
+    card.size(60.0, 20.0).shrink(0.0).ground(0x336699FFL)
+    card.box(fn(w) {
+      words.v = Some(w.id())
+      w.words("still")
+    })
+  })
+  out[0]
+}
+
+///|
+/// The atlas let go of between two frames, the window told so (paint_said).
+fn lpt_atlas_gone(_t : Tester, _s : Int) -> Unit {
+  glyphs_forget()
+  paint_said.v = "the atlas let go of"
+}
+
+///|
+/// The glyphs of what stands still let go of before it is come to, in the paint that would copy it.
+fn lpt_gone_as_drawn() -> LptScene {
+  let now = signals::ref_new(false)
+  let words : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  lpt_scene("its glyphs let go of as the frame is drawn", fn(v, _) {
+    lpt_lets_go(v, now, words)
+    lpt_still_words(v, words)
+  }, before=fn(_, _) { now.v = true })
+}
+
+///|
+/// Words on no ground, in a box 60 by 20.
+fn lpt_bare_words(v : view::View) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(w) {
+    out.push(w)
+    w.size(60.0, 20.0).shrink(0.0).words("still")
+  })
+  out[0]
+}
+
+///|
+/// Words for many lines.
+fn lpt_long() -> String {
+  let mut words = "words"
+  for i in 0..<60 {
+    words = words + " and \{i}"
+  }
+  words
+}
+
+///|
+/// The window on a display of other pixels a point in each second step, the atlas as it was.
+fn lpt_other_scale(t : Tester, s : Int) -> Unit {
+  t.fake.scale = if s % 2 == 1 { 1.0 } else { 2.0 }
+  t.fake.wants = true
+}
+
+///|
+/// Strips drawn in perspective set on a box in what stands still, which draws nothing without them.
+fn lpt_strips() -> LptScene {
+  let mesh : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  // (it goes with the box alone: one step)
+  let scene = lpt_scene("strips in perspective set in it", fn(v, _) {
+    let still = lpt_still(v)
+    still.box(fn(m) {
+      m.over_xy(0.0, 0.0).size(40.0, 20.0)
+      mesh.v = Some(m)
+    })
+    still
+  }, before=fn(_, _) {
+    match mesh.v {
+      Some(m) =>
+      perspective_strips(m, fn(x, y, w, h) {
+        [PerspectiveStrip::of(PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.1, perspective=600.0, aa_pad=0.0), PerspectiveSource::Layer(502))]
+      })
+      None => ()
+    }
+  })
+  LptScene::{ ..scene, steps: 1 }
+}
+
+///|
+/// What is drawn outside a row, each by one thing that changes about it.
+fn lpt_scenes() -> Array[LptScene] {
+  let wide = fn(card : view::View) { card.size(100.0, 40.0) }
+  [
+    // the scope it is in: what cuts it, fades it, the layers it is drawn in, the ink of the glass round it
+    lpt_scene("the clip it is cut by", fn(v, n) {
+      lpt_in(v, fn(card) { card.width(fn() { Some(lpt_by(n, 40.0, 100.0)) }).height(40.0).clips(true) })
+    }),
+    lpt_scene("the corners it is cut by", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).clips(true).radius(fn() { lpt_by(n, 14.0, 4.0) }) })
+    }),
+    lpt_scene("the corners it is cut by come and gone", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).clips(true).radius(fn() { lpt_by(n, 14.0, 0.0) }) })
+    }),
+    lpt_scene("a hole cut out of what holds it", fn(v, n) {
+      lpt_in(v, fn(card) {
+        card.size(100.0, 40.0).ground(0xDDDDDDFFL).clip_out(fn() { if lpt_odd(n) { Some((10.0, 5.0, 20.0, 20.0, 4.0)) } else { None } })
+      })
+    }),
+    lpt_scene("the fade it lies in", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).fades(fn() { (0.0, lpt_by(n, 16.0, 6.0), 0.0, 0.0) }) })
+    }),
+    lpt_scene("a fade come and gone where it is cut", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).clips(true).fades(fn() { (0.0, lpt_by(n, 16.0, 0.0), 0.0, 0.0) }) })
+    }),
+    lpt_scene("the fade round what cuts it", fn(v, n) {
+      lpt_round(v, fn(card) { card.size(100.0, 60.0).fades(fn() { (0.0, lpt_by(n, 16.0, 6.0), 0.0, 0.0) }) }, fn(card) {
+        lpt_in(card, fn(cut) { cut.size(100.0, 40.0).clips(true) })
+      })
+    }),
+    lpt_scene("the fade it is drawn clear of", fn(v, n) {
+      lpt_round(v, fn(card) { card.size(100.0, 40.0).fades((0.0, 16.0, 0.0, 0.0)) }, fn(card) {
+        let still = lpt_still(card)
+        still.drawn_clear_while(card, fn() { lpt_odd(n) })
+        still
+      })
+    }),
+    // (as opaque in all: what holds it takes on what the layer round that lets go of)
+    lpt_scene("the opacity of the layer it is drawn in", fn(v, n) {
+      lpt_round(v, fn(layer) { layer.size(100.0, 60.0).alpha(fn() { lpt_by(n, 0.4, 0.8) }).group_alpha(0.9) }, fn(layer) {
+        lpt_in(layer, fn(card) { card.size(100.0, 40.0).alpha(fn() { lpt_by(n, 0.8, 0.4) }) })
+      })
+    }),
+    lpt_scene("the opacity of a layer round that one", fn(v, n) {
+      lpt_round(v, fn(card) {
+        card.size(100.0, 60.0).alpha(fn() { lpt_by(n, 0.8, 0.4) }).group_alpha(fn() { lpt_by(n, 0.4, 0.8) })
+      }, fn(card) { lpt_layers(card, 5, fn(last) { lpt_still(last).group_alpha(0.7) }) })
+    }),
+    lpt_scene("the opacity of a group past the deepest layer", fn(v, n) {
+      lpt_layers(v, 4, fn(last) { lpt_in(last, fn(card) { card.size(100.0, 40.0).group_alpha(fn() { lpt_by(n, 0.4, 0.8) }) }) })
+    }),
+    lpt_scene("the colour left in what holds it", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).ground(0xEE8822FFL).saturation(fn() { lpt_by(n, 0.2, 1.0) }) })
+    }),
+    lpt_scene("the ink of what holds it", fn(v, n) {
+      lpt_round(v, fn(card) { card.width(fn() { Some(lpt_by(n, 180.0, 90.0)) }).height(40.0).adaptive_ink(true) }, lpt_bare_words)
+    }),
+    lpt_scene("the ink of the glass that holds it", fn(v, n) {
+      lpt_round(v, fn(card) {
+        card.width(fn() { Some(lpt_by(n, 180.0, 90.0)) }).height(40.0).glass(Some(paint::Glass::liquid(adaptive=true)))
+      }, lpt_bare_words)
+    }),
+    // what the walk hands it: its opacity, its scale, where it is
+    lpt_scene("the opacity of what holds it", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).alpha(fn() { lpt_by(n, 0.5, 1.0) }) })
+    }),
+    lpt_scene("what holds it hidden and shown", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).alpha(fn() { lpt_by(n, 0.0, 1.0) }) })
+    }),
+    lpt_scene("the scale of what holds it", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).scale(fn() { lpt_by(n, 0.5, 1.0) }, about=view::Pivot::At(0.0, 0.0)) })
+    }),
+    lpt_scene("what holds it turned", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).ground(0xDDDDDDFFL).turn(fn() { lpt_by(n, 0.2, 0.0) }) })
+    }),
+    lpt_scene("where what holds it is", fn(v, n) {
+      lpt_in(v, fn(card) { card.size(100.0, 40.0).offset(fn() { (0.0, lpt_by(n, 7.0, 0.0)) }) })
+    }),
+    lpt_scene("what lies before it grown", fn(v, n) {
+      v.box(fn(top) { top.width(30.0).height(fn() { Some(lpt_by(n, 19.0, 8.0)) }).ground(0x444444FFL) })
+      lpt_still(v)
+    }),
+    lpt_scene("one before it come and gone", fn(v, n) {
+      v.show(fn() { lpt_odd(n) }, fn(one) { one.size(30.0, 9.0).ground(0x444444FFL) })
+      lpt_still(v)
+    }),
+    // what holds it: another, another order, passed over in between
+    lpt_scene("the order of what holds it", fn(v, n) {
+      let out : Array[view::View] = []
+      v.each(fn() { if lpt_odd(n) { [2, 0, 1] } else { [0, 1, 2] } }, fn(i) { i }, fn(row, item) {
+        let i = item.untracked()
+        if i == 0 {
+          out.push(lpt_still(row))
+        } else {
+          row.size(60.0, 11.0).ground(0x223344FFL)
+        }
+      }, at_once=true)
+      out[0]
+    }),
+    lpt_scene("the ground of what holds it come and gone", fn(v, n) {
+      lpt_round(v, fn(card) { card.size(100.0, 40.0).ground(0xDDDDDDFFL) }, fn(card) {
+        lpt_in(card, fn(box) { box.size(90.0, 30.0).ground(fn() { if lpt_odd(n) { 0L } else { 0xAA8800FFL } }) })
+      })
+    }),
+    LptScene::{
+      ..lpt_scene("the ground of what holds what holds it come and gone", fn(v, _) { v }),
+      build: fn(v, n, tick) {
+        lpt_round(v, fn(card) { card.size(100.0, 40.0).ground(0xDDDDDDFFL) }, fn(card) {
+          lpt_round(card, fn(box) { box.size(90.0, 30.0).ground(fn() { if lpt_odd(n) { 0L } else { 0xAA8800FFL } }) }, fn(box) {
+            lpt_round(box, fn(row) { row.as_row().size(80.0, 24.0).ground(0x55CCAAFFL) }, fn(row) {
+              row.box(fn(dot) { dot.size(8.0, 8.0).ground(fn() { if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL } }) })
+              lpt_still(row)
+            })
+          })
+        })
+      },
+    },
+    lpt_scene("passed over far off, and come to where it was", fn(v, n) {
+      lpt_round(v, fn(card) { card.size(100.0, 40.0).clips(true) }, fn(card) {
+        card.box(fn(top) { top.width(30.0).height(fn() { Some(lpt_by(n, 900.0, 0.0)) }).shrink(0.0).ground(0x444444FFL) })
+        lpt_still(card)
+      })
+    }),
+    // (what lies far past the clip and is moved, passed over where all it holds does)
+    lpt_far_scene("the shadow of one it holds in sight", lpt_moved, fn(v, _) {
+      lpt_round(v, fn(far) { far.over_xy(0.0, 500.0).size(60.0, 20.0) }, fn(far) { lpt_still(far).shadow((170.0, 0.0, 0x000000FFL)) })
+    }),
+    lpt_far_scene("one it holds turned into sight", lpt_moved, fn(v, _) {
+      lpt_round(v, fn(far) { far.over_xy(500.0, 0.0).size(60.0, 20.0) }, fn(far) {
+        far.box(fn(arm) { arm.over_xy(0.0, -390.0).size(20.0, 900.0).ground(0x22AA66FFL).turn(1.5707963267948966) })
+        lpt_still(far)
+      })
+    }),
+    lpt_far_scene("one it holds come into sight by itself", lpt_moved, fn(v, n) {
+      lpt_round(v, fn(far) { far.over_xy(0.0, 500.0).size(60.0, 20.0) }, fn(far) {
+        far.box(fn(one) { one.size(12.0, 8.0).offset(fn() { (80.0, lpt_by(n, -480.0, 0.0)) }).ground(0xFFCC00FFL) })
+        lpt_still(far)
+      })
+    }),
+    lpt_far_scene("grown into sight as what holds it is", fn(card, n) {
+      card.size(100.0, 40.0).offset(fn() { (0.0, lpt_by(n, -270.0, -240.0)) }).scale(fn() { lpt_by(n, 1.0, 0.1) }, about=view::Pivot::At(0.0, 0.0))
+    }, fn(v, _) { lpt_in(v, fn(far) { far.over_xy(0.0, 0.0).size(60.0, 1000.0).ground(0xDDDDDDFFL) }) }),
+    lpt_far_scene("shrunk into sight as what holds it is", fn(card, n) {
+      card.size(100.0, 40.0).scale(fn() { lpt_by(n, 0.1, 1.0) }, about=view::Pivot::At(0.0, 0.0))
+    }, fn(v, _) { lpt_round(v, fn(far) { far.over_xy(900.0, 0.0).size(600.0, 400.0).ground(0xDDDDDDFFL) }, lpt_still) }),
+    lpt_far_scene("the shadow of one it holds, both grown", fn(card, n) {
+      card.size(100.0, 40.0).offset(fn() { (0.0, lpt_by(n, -1540.0, 0.0)) }).scale(fn() { lpt_by(n, 2.0, 1.0) }, about=view::Pivot::At(0.0, 0.0))
+    }, fn(v, _) {
+      lpt_round(v, fn(far) { far.over_xy(0.0, 300.0).size(60.0, 20.0) }, fn(far) { lpt_still(far).shadow((170.0, 0.0, 0x000000FFL)) })
+    }),
+    // (passed over as what holds it grows, then in sight as that is moved)
+    lpt_grown_then_moved("one it holds", -3150.0, fn(far) { far.over_xy(0.0, 600.0).size(60.0, 1000.0).ground(0xDDDDDDFFL) }),
+    lpt_grown_then_moved("the shadow of one it holds", -2740.0, fn(far) { far.over_xy(0.0, 900.0).size(60.0, 20.0).ground(0xDDDDDDFFL).shadow((170.0, 0.0, 0x000000FFL)) }),
+    // (one with nothing in it, nothing kept of it: far off since the first frame)
+    lpt_far_scene("a plain box it holds in sight", fn(card, n) { card.size(100.0, 40.0).offset(fn() { (0.0, lpt_by(n, 0.0, -400.0)) }) }, fn(v, _) {
+      lpt_round(v, fn(far) { far.over_xy(0.0, -700.0).size(60.0, 20.0) }, fn(far) {
+        far.box(fn(one) { one.over_xy(80.0, 720.0).size(12.0, 8.0).ground(0xFFCC00FFL) })
+        lpt_still(far)
+      })
+    }),
+    // (not come to while the cover before the window hides it: how far what holds both reaches is not known)
+    lpt_scene("moved far off, a cover over all of the window, one it hid in sight", fn(v, n) {
+      lpt_round(v, fn(card) { card.size(240.0, 160.0).offset(fn() { (0.0, lpt_by(n, 0.0, -1100.0)) }) }, fn(card) {
+        lpt_round(card, fn(page) { page.size(240.0, 160.0) }, fn(page) {
+          let still = lpt_still(page).over_xy(0.0, 1100.0)
+          page.box(fn(cover) { cover.over(true).fill().ground(0x101010FFL) })
+          still
+        })
+      })
+    }),
+    // (a page slid to where it shows while what holds it is hidden)
+    lpt_far_page(),
+    lpt_cut_short(),
+    lpt_scene("a picture of shapes come later", fn(v, _) {
+      lpt_round(v, fn(card) { card.as_row().size(100.0, 30.0) }, fn(card) {
+        lpt_late_picture(card)
+        lpt_still(card)
+      })
+    }, before=lpt_late_shapes),
+    lpt_scene("hidden by a cover over all of the window", fn(v, n) {
+      let still = lpt_still(v)
+      v.show(fn() { lpt_odd(n) }, fn(cover) { cover.over(true).fill().ground(0x101010FFL) }, at_once=true)
+      still
+    }),
+    lpt_scene("hidden by a cover, beside what has the focus", fn(v, n) {
+      let still = lpt_round(v, fn(row) { row.as_row() }, fn(row) {
+        row.box(fn(one) { one.size(20.0, 20.0).ground(0x22AA66FFL).focusable(true).says(view::said(view::Role::Button, label="go")) })
+        lpt_still(row)
+      })
+      v.show(fn() { lpt_odd(n) }, fn(cover) { cover.over(true).fill().ground(0x101010FFL) }, at_once=true)
+      still
+    }, before=fn(t, s) { if s == 1 { t.tab() } }),
+    // what all of the paint is drawn under
+    // (another card in each step the window comes to leave it out: drawn there, not copied)
+    lpt_scene("the window's width and height", fn(v, n) {
+      let out : Array[view::View] = []
+      v.box(fn(card) {
+        out.push(card)
+        card.over_xy(100.0, 60.0).size(60.0, 20.0).ground(fn() { [0x336699FFL, 0x993366FFL, 0x669933FFL][(n.get() + 1) / 2] })
+      })
+      out[0]
+    }, before=fn(t, s) { t.resize_next(if s == 1 { 90.0 } else { 240.0 }, if s == 3 { 50.0 } else { 160.0 }) }),
+    lpt_scene("the pixels a point", fn(v, _) { lpt_still(v) }, before=lpt_other_scale),
+    lpt_scene("a loupe over what lies past the window's edge", fn(v, n) {
+      let still = lpt_in(v, fn(card) { card.over_xy(244.0, 20.0).size(60.0, 20.0) })
+      v.show(fn() { lpt_odd(n) }, fn(loupe) {
+        loupe.over_xy(150.0, 60.0).size(60.0, 60.0).ground(0xFFFFFFFFL).magnifies(Some((236.0, 30.0, 1.5)))
+      }, at_once=true)
+      still
+    }),
+    lpt_strips(),
+    // (one more drawn before it as they are asked for again: where it stands among them, its words stood)
+    lpt_scene("who drew it asked for", fn(v, n) {
+      v.show(fn() { n.get() == 3 }, fn(one) { one.over_xy(150.0, 0.0).size(9.0, 9.0).ground(0x444444FFL) }, at_once=true)
+      lpt_still(v)
+    }, before=fn(t, s) {
+      // (the frame drawn whole after it would tell who drew what in that one)
+      t.check_looks(false)
+      inst_owners.track = false
+      inst_owners.on = s % 2 == 1
+    }, seen=fn(t, still) {
+      let by = still.id()
+      !inst_owners.on || lpt_any(t, fn(inst, k) { inst[k * inst_size + 2] == 60.0f && inst_tree_kept(k) == Some(by) })
+    }),
+    lpt_scene("the size of words", fn(v, _) { lpt_still(v) }, before=fn(t, s) { t.set_font_scale(if s % 2 == 1 { 1.5 } else { 1.0 }) }),
+    // what it is drawn from: the atlas, pictures
+    lpt_scene("its glyphs let go of", fn(v, _) { lpt_still(v) }, before=lpt_atlas_gone),
+    lpt_gone_as_drawn(),
+    lpt_scene("its shape's tile let go of", fn(v, n) {
+      // (one that comes takes the place the tile had)
+      v.box(fn(one) {
+        one.size(20.0, 20.0).shapes(fn() {
+          if lpt_odd(n) { [paint::shape_of([([1.0, 1.0, 19.0, 10.0, 1.0, 19.0], true)], fill=0xCC2266FFL)] } else { [] }
+        })
+      })
+      lpt_shape(v)
+    }, before=fn(_, _) { shapes_atlas_forget() }),
+    lpt_scene("the atlas filled after its shape", fn(v, n) {
+      let still = lpt_shape(v)
+      v.box(fn(w) { w.words(fn() { if lpt_odd(n) { atlas_run(0x5000 + 70 * n.get(), 66) } else { "" } }) })
+      still
+    }, before=fn(t, _) {
+      t.atlas_pages_most(1)
+      t.glyph_box(120.0, 120.0)
+    }),
+    lpt_scene("a picture come", fn(v, _) {
+      lpt_round(v, fn(card) { card.size(100.0, 40.0) }, fn(card) {
+        let out : Array[view::View] = []
+        card.box(fn(held) {
+          out.push(held)
+          held.size(40.0, 40.0).ground(0xEEEEEEFFL)
+          held.box(fn(p) { p.size(30.0, 30.0).image(Some(("lpt-come", "", 0))) })
+        })
+        out[0]
+      })
+    }, before=fn(t, s) { if s % 2 == 1 { t.add_image("lpt-come", 60, 60) } else { forget_image("lpt-come") } }),
+    // (which the picture's instance takes in where it has the same corners)
+    lpt_scene("the ring round a picture come and gone", fn(v, n) {
+      let out : Array[view::View] = []
+      v.box(fn(card) {
+        card.size(40.0, 40.0).radius(6.0).edge(fn() { (lpt_by(n, 0.0, 2.0), 0x000000FFL) })
+        card.box(fn(p) {
+          out.push(p)
+          p.size(40.0, 40.0).radius(6.0).image_fades(false).image(Some(("lpt-ring", "", 0)))
+        })
+      })
+      out[0]
+    }),
+    // what it left behind it, and what was told of it
+    lpt_scene("words of it past the window's edge", fn(v, _) {
+      let out : Array[view::View] = []
+      v.box(fn(card) {
+        out.push(card)
+        card.over_xy(200.0, 20.0).size(100.0, 60.0).clips(true).ground(0xDDDDDDFFL)
+        card.box(fn(w) { w.words("past the edge") })
+      })
+      out[0]
+    }, before=fn(t, _) { t.check_looks(false) }, seen=fn(t, _) {
+      // (none wholly past it left in the frame, as in one drawn whole)
+      !lpt_any(t, fn(inst, k) { inst[k * inst_size] >= 240.0f })
+    }),
+    // (words moved once draw the lines their clip lets through alone, all of them after a glass one after them may share:
+    // that one lies over a line they are cut before)
+    lpt_scene("a glass before it that one after it may share", fn(v, n) {
+      let glass = paint::Glass::liquid(blur=2.0, merge=0.0).sharing()
+      v.box(fn(at) {
+        at.size(60.0, 20.0)
+        at.show(fn() { n.get() == 2 }, fn(one) { one.size(60.0, 20.0).glass(Some(glass)) }, at_once=true)
+      })
+      let still = lpt_round(v, fn(cut) { cut.size(120.0, 24.0).clips(true) }, fn(cut) {
+        let out : Array[view::View] = []
+        cut.box(fn(w) {
+          out.push(w)
+          w.width(120.0).shrink(0.0).offset(fn() { (0.0, if n.get() == 0 { 0.0 } else { -30.0 }) }).words(lpt_long())
+        })
+        out[0]
+      })
+      v.box(fn(one) { one.over_xy(10.0, 60.0).size(40.0, 16.0).glass(Some(glass)) })
+      still
+    }),
+    // (a list drawn whole draws what lies far off it too while a glass before it is open: the one after it takes in what
+    // lies under it by itself then. Its row moved by part of a pixel in every frame, nothing in it copied)
+    LptScene::{
+      ..lpt_scene("beside a list, all in it far across, between two glasses", fn(v, _) { v }),
+      build: fn(v, _, tick) {
+        let glass = paint::Glass::liquid(blur=2.0, merge=0.0)
+        v.box(fn(one) { one.size(40.0, 16.0).glass(Some(glass)) })
+        v.box(fn(list) {
+          list.over_xy(0.0, 40.0).size(30.0, 60.0).scrolls(view::Scroll::list(), fn(held) {
+            held.box(fn(row) {
+              row.size(30.0, 30.0).offset(fn() { (0.3 * (tick.get() % 2).to_double(), 0.0) })
+              lpt_still(row).over_xy(200.0, 0.0) |> ignore
+            })
+          })
+        })
+        v.box(fn(one) { one.over_xy(60.0, 0.0).size(40.0, 16.0).glass(Some(glass)) })
+        lpt_still(v).over_xy(100.0, 100.0)
+      },
+      groups: true,
+    },
+    // what is drawn out of its order, or by what lies beside it
+    lpt_scene("raised over the rest of its list", fn(v, n) {
+      lpt_round(v, fn(list) { list.as_col().size(120.0, 60.0) }, fn(list) {
+        let still = lpt_still(list).drawn_over_in(list, fn() { lpt_odd(n) })
+        list.box(fn(next) { next.size(90.0, 20.0).offset((10.0, -10.0)).ground(0xAA2200FFL) })
+        still
+      })
+    }),
+    lpt_scene("a flight into what holds it, and back", fn(v, n) {
+      let flight = view::Flight::{ way: fn(_) { (24.0, fn(ms) { dclamp(ms / 24.0, 0.0, 1.0) }) } }
+      v.box(fn(from) {
+        from.size(100.0, 24.0)
+        from.show(fn() { !lpt_odd(n) }, fn(one) { one.size(20.0, 20.0).ground(0x22AA66FFL).shared("lpt-fly", flight) })
+      })
+      lpt_round(v, fn(to) { to.size(120.0, 60.0) }, fn(to) {
+        let still = lpt_still(to)
+        to.show(fn() { lpt_odd(n) }, fn(one) { one.size(36.0, 36.0).ground(0x22AA66FFL).shared("lpt-fly", flight) })
+        still
+      })
+    }),
+    lpt_scene("a scrim, and what is drawn over it beside it", fn(v, n) {
+      let still = lpt_round(v, fn(row) { row.as_row() }, fn(row) {
+        let still = lpt_still(row)
+        row.box(fn(over) { over.size(40.0, 20.0).ground(0x22AA66FFL).over_scrim(true) })
+        still
+      })
+      v.show(fn() { lpt_odd(n) }, fn(scrim) { scrim.over(true).fill().scrim_under().ground(0x00000080L) }, at_once=true)
+      still
+    }),
+    lpt_scene("in what is drawn over all, held by what cuts it no more", fn(v, n) {
+      lpt_round(v, fn(card) { card.width(fn() { Some(lpt_by(n, 40.0, 100.0)) }).height(40.0).clips(true) }, fn(card) {
+        lpt_in(card, fn(top) { top.over_xy(30.0, 10.0).size(80.0, 30.0).ground(0xDDDDDDFFL).over_all(true) })
+      })
+    }),
+    lpt_asked_ground(),
+  ]
+}
+
+///|
+/// A card with a shape drawn from the atlas, 20 by 20.
+fn lpt_shape(v : view::View) -> view::View {
+  let out : Array[view::View] = []
+  v.box(fn(card) {
+    out.push(card)
+    card.size(20.0, 20.0).shapes([paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)])
+  })
+  out[0]
+}
+
+test "last paint: a node copied is drawn as its scope, its place and all else it is drawn by say, each in turn" {
+  // (glass that takes in what lies under it, on any machine)
+  set_glass_solid(Some(false))
+  for c in lpt_scenes() {
+    lpt_run(c)
+  }
+  clear_vector_pictures()
+  set_glass_solid(None)
+}
+
+test "last paint: words that what holds them brings into sight are asked ahead of the paint they come in" {
+  // (on Windows, Ctx::view_paint_ahead_visible, where a scan is owed. Each word alone is too few glyphs to be asked for
+  // in the paint itself, paint_ahead_flush)
+  let in_box = fn(look : (view::View, signals::Signal[Int]) -> Unit) -> (view::View, signals::Signal[Int], (view::View) -> Unit) -> Unit {
+    fn(v, n, words) {
+      v.box(fn(card) {
+        look(card.as_col(), n)
+        words(card)
+      })
+    }
+  }
+  // (a list drawn whole, taller all at once, drawn again as it was kept before that)
+  let in_list = fn(row : (view::View) -> Unit) -> (view::View, signals::Signal[Int], (view::View) -> Unit) -> Unit {
+    fn(v, n, words) {
+      v.box(fn(list) {
+        list.width(200.0).height(fn() { Some(lpt_by(n, 380.0, 40.0)) }).scrolls(view::Scroll::list(), fn(held) {
+          held.as_col()
+          held.box(fn(top) { top.size(100.0, 300.0).shrink(0.0).ground(0xEEEEEEFFL) })
+          held.box(fn(card) {
+            row(card.as_col().shrink(0.0).size(100.0, 60.0))
+            words(card)
+          })
+        })
+      })
+    }
+  }
+  let cases : Array[(String, (view::View, signals::Signal[Int], (view::View) -> Unit) -> Unit)] = [
+    ("moved in", in_box(fn(card, n) { card.size(100.0, 60.0).offset(fn() { (lpt_by(n, 0.0, 250.0), 0.0) }) })),
+    ("no more cut", in_box(fn(card, n) { card.width(100.0).height(fn() { Some(lpt_by(n, 60.0, 0.0)) }).clips(true) })),
+    ("no more hidden", in_box(fn(card, n) { card.size(100.0, 60.0).alpha(fn() { lpt_by(n, 1.0, 0.0) }) })),
+    ("no more hidden as a group", in_box(fn(card, n) { card.size(100.0, 60.0).group_alpha(fn() { lpt_by(n, 1.0, 0.0) }) })),
+    ("in an atlas let go of since", in_box(fn(card, _) { card.size(100.0, 60.0) })),
+    ("on a display of other pixels a point", in_box(fn(card, _) { card.size(100.0, 60.0) })),
+    ("in a list", in_list(fn(_) { () })),
+    ("in a list, in what cuts them", in_list(fn(card) { card.clips(true) })),
+  ]
+  let short : Array[String] = []
+  for c in cases {
+    // (never seen before; or seen once, and the atlas let go of since)
+    for seen in [false, true] {
+      fake_ahead.v = Some([])
+      let n = signals::signal(if seen { 1 } else { 0 })
+      let t = Tester::tree(fn(root) {
+        root.fill().clips(true).ground(0xFFFFFFFFL)
+        (c.1)(root, n, fn(v) {
+          for w in ["ab", "cd", "ef"] {
+            v.box(fn(one) { one.size(60.0, 20.0).words(w) })
+          }
+        })
+      }, w=240.0, h=400.0, scale=2.0, time=0.0, platform=3)
+      t.motion_unjudged(true)
+      t.set_groups(true)
+      if seen {
+        t.frame_at(8.0)
+        n.set(0)
+        lpt_atlas_gone(t, 0)
+      }
+      for i in 1..=4 {
+        t.frame_at(16.0 * i.to_double())
+        paint_watch_of().touch()
+      }
+      let asked = fake_ahead_paint_count.v
+      n.set(1)
+      match c.0 {
+        "in an atlas let go of since" => lpt_atlas_gone(t, 0)
+        "on a display of other pixels a point" => lpt_other_scale(t, 1)
+        _ => ()
+      }
+      paint_ahead_need_scan.v = true
+      t.frame_at(80.0)
+      let more = fake_ahead_paint_count.v - asked
+      if more != 6 {
+        short.push("words \{c.0}\{if seen { ", seen before" } else { "" }}: \{more} glyphs of 6")
+      }
+      t.dispose()
+      fake_ahead.v = None
+    }
+  }
+  lpt_check(short.is_empty(), "asked ahead: \{short.join("; ")}")
+}
+
+///|
+/// A picture in `v`, its box between the pixels, whose source lpt_late_shapes hands over.
+fn lpt_late_picture(v : view::View) -> Unit {
+  v.box(fn(pic) {
+    pic.margin((0.0, 0.3, 0.0, 0.0)).size(20.0, 20.0).radius(4.0).image(Some(("mem:lpt-late", "", 64)))
+    .image_in(Some(((4.0, 4.0, 12.0, 12.0), 0x1E2832FFL))).tint(0xC86432FFL)
+  })
+}
+
+///|
+/// The source of lpt_late_picture handed over, as a host's answer: one of shapes in each odd step, bytes of none in each
+/// even one.
+fn lpt_late_shapes(_ : Tester, s : Int) -> Unit {
+  set_vector_pictures_parsed(fn(_) { Some(fn(px) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) }) })
+  let shapes = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"/>"
+  add_image("mem:lpt-late", (if s % 2 == 1 { shapes } else { "none" }).to_bytes())
+  came_from_outside()
+}
+
+///|
+/// How a list draws its rows: whole as one where the host keeps groups; each kept and moved by itself; none kept, its
+/// ends fading; each kept and moved across.
+#derive(Eq)
+enum LptList {
+  Whole
+  Rows
+  Fading
+  Across
+}
+
+///|
+/// A scene in a list of eight rows as high as 30 (as wide as 70, across): in the third, a dot that changes in every
+/// frame, and beside it what `part` makes and hands back. Each second step scrolls it: by whole pixels, to where it
+/// cuts the row through, by part of a pixel, and out of its sight. `rests`: a step's first frame changes nothing in
+/// the row. `list` makes the list what it is, `second` says how high its second row is, `round` puts it, and what goes
+/// before and after it. `gone` is how far it is scrolled in all of them, its second row as much longer; `far` how much
+/// further each second step scrolls it, the third row as much longer.
+fn lpt_row_scene(
+  name : String,
+  kind : LptList,
+  rests : Bool,
+  part : (view::View, signals::Signal[Int]) -> view::View,
+  before~ : (Tester, Int) -> Unit = fn(_, _) { () },
+  list~ : (view::View, signals::Signal[Int]) -> Unit = fn(v, _) { v.over_xy(16.0, 20.0).size(180.0, 100.0).pad_xy(4.0, 4.0) },
+  second~ : (signals::Signal[Int]) -> Double = fn(_) { 30.0 },
+  round~ : (view::View, signals::Signal[Int], (view::View) -> Unit) -> Unit = fn(v, _, put) { put(v) },
+  gone~ : Double = 0.0,
+  far~ : Double = 0.0,
+  w~ : Double = 240.0,
+) -> LptScene {
+  let scroll = match kind {
+    Whole | Rows => view::Scroll::list()
+    Fading => view::Scroll::new()
+    Across => view::Scroll::across()
+  }
+  let how = match kind {
+    Whole => "whole"
+    Rows => "by rows"
+    Fading => "fading"
+    Across => "across"
+  }
+  LptScene::{
+    name: "\{name}, in a list drawn \{how}\{if rests { ", the row at rest" } else { "" }}",
+    build: fn(v, n, tick) {
+      let out : Array[view::View] = []
+      round(v, n, fn(v) { v.box(fn(box) {
+        list(box, n)
+        box.scrolls(scroll, fn(held) {
+          if kind == Across { held.as_row() } else { held.as_col() }
+          for i in 0..<8 {
+            held.box(fn(row) {
+              row.as_row().shrink(0.0).ground(if i % 2 == 0 { 0xF0F0F0FFL } else { 0xE0E0E0FFL })
+              let more = if i == 1 { gone } else if i == 2 { dmax(0.0, far) } else { 0.0 }
+              if kind == Across {
+                row.size(70.0 + more, 30.0)
+              } else {
+                row.height(fn() { Some(more + (if i == 1 { second(n) } else { 30.0 })) })
+              }
+              if i == 2 {
+                row.box(fn(dot) { dot.size(9.0, 9.0).shrink(0.0).ground(fn() { if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL } }) })
+                out.push(part(row, n))
+              } else {
+                row.box(fn(w) { w.words("row \{i}") })
+              }
+            })
+          }
+        }, fades=kind == Fading)
+      }) })
+      scroll.put(gone)
+      out[0]
+    },
+    before: fn(t, s) {
+      scroll.put(gone + (if s % 2 == 1 { far + [10.0, 70.0, 10.3, 95.0][s / 2] } else { 0.0 }))
+      before(t, s)
+    },
+    seen: fn(_, _) { true },
+    steps: 8,
+    groups: kind == Whole,
+    rests,
+    w,
+  }
+}
+
+///|
+/// A card of three small boxes, each further across and down.
+fn lpt_small(v : view::View) -> view::View {
+  let still = lpt_still(v)
+  for i in 0..<3 {
+    still.box(fn(one) { one.over_xy(1.0 + 20.0 * i.to_double(), 1.0 + 7.0 * i.to_double()).size(12.0, 4.0).ground(0xFFCC00FFL) })
+  }
+  still
+}
+
+///|
+/// What stands still in a row, each by one thing that changes about it as the row is moved.
+fn lpt_row_scenes(kind : LptList, rests : Bool) -> Array[LptScene] {
+  let now = signals::ref_new(false)
+  let words : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let across = kind == Across
+  let wide = fn(v : view::View, _ : signals::Signal[Int]) -> Unit { v.over_xy(16.0, 20.0).size(if across { 600.0 } else { 180.0 }, 100.0).pad_xy(4.0, 4.0) }
+  [
+    lpt_row_scene("a card", kind, rests, fn(row, _) { lpt_still(row) }),
+    // (list_anchor: from 512 on what it holds is drawn moved by as much as 1024)
+    lpt_row_scene("a card, the list moving what it holds by its anchor or not", kind, rests, fn(row, _) { lpt_still(row) }, gone=505.0),
+    lpt_row_scene("a card far along its row", kind, rests, fn(row, _) {
+      let still = lpt_still(row)
+      if across { still.over_xy(700.0, 4.0) } else { still.over_xy(40.0, 700.0) }
+    }, far=700.0),
+    // (far before what its list shows, its row in sight. Shown, its row is far past the list's foot; across, in sight still,
+    // so that all of it moves as one)
+    lpt_row_scene("a box far before its row", kind, rests, fn(row, _) {
+      row.box(fn(one) { (if across { one.over_xy(-492.0, 4.0) } else { one.over_xy(100.0, -500.0) }).size(12.0, 8.0).ground(0xFFCC00FFL) })
+      lpt_still(row)
+    }, list=wide, gone=700.0, far=if across { -362.0 } else { -480.0 }, w=640.0),
+    lpt_row_scene("a card far before its row", kind, rests, fn(row, _) {
+      let still = lpt_still(row)
+      if across { still.over_xy(-542.0, 4.0) } else { still.over_xy(100.0, -500.0) }
+    }, list=wide, gone=700.0, far=if across { -440.0 } else { -480.0 }, w=640.0),
+    // (what cuts it is itself far past the list's top where the card, past its foot, shows)
+    lpt_row_scene("a card past the foot of what cuts it", kind, rests, fn(row, _) {
+      lpt_round(row, fn(cut) { cut.over_xy(16.0, -960.0).size(100.0, 20.0).clips(true).clips_past(380.0) }, fn(cut) { lpt_still(cut).over_xy(0.0, 340.0) })
+    }, gone=700.0, far=-590.0),
+    lpt_row_scene("a card past one that grows", kind, rests, fn(row, n) {
+      row.box(fn(one) { one.width(fn() { Some(lpt_by(n, 23.0, 10.0)) }).height(12.0).shrink(0.0).ground(0x444444FFL) })
+      lpt_still(row)
+    }),
+    lpt_row_scene("a card in one that cuts it", kind, rests, fn(row, n) {
+      lpt_in(row, fn(card) { card.width(fn() { Some(lpt_by(n, 30.0, 50.0)) }).height(26.0).radius(6.0).clips(true).ground(0xFFEEDDFFL) })
+    }),
+    lpt_row_scene("a card in one moved in what cuts it", kind, rests, fn(row, n) {
+      lpt_round(row, fn(cut) { cut.size(60.0, 24.0).clips(true).ground(0xFFEEDDFFL) }, fn(cut) {
+        lpt_in(cut, fn(card) { card.size(60.0, 22.0).offset(fn() { (0.0, lpt_by(n, 7.0, 0.0)) }).ground(0xCCAA88FFL) })
+      })
+    }),
+    lpt_row_scene("a card in a layer", kind, rests, fn(row, _) { lpt_in(row, fn(card) { card.size(60.0, 24.0).group_alpha(0.5) }) }),
+    // (a list drawn whole is told of a layer in it each time: what holds one is gone through)
+    lpt_row_scene("a card beside one with a layer in it", kind, rests, fn(row, _) {
+      row.box(fn(one) {
+        one.size(20.0, 12.0).shrink(0.0).group_alpha(0.5)
+        one.box(fn(in_it) { in_it.size(12.0, 12.0).ground(0x111111FFL) })
+      })
+      lpt_still(row)
+    }),
+    lpt_row_scene("a card with a fade in it", kind, rests, fn(row, _) {
+      let still = lpt_still(row)
+      still.box(fn(one) {
+        one.over_xy(30.0, 2.0).size(20.0, 16.0).fades((0.0, 8.0, 0.0, 0.0))
+        one.box(fn(in_it) { in_it.size(20.0, 16.0).ground(0xFFFFFFFFL) })
+      })
+      still
+    }),
+    // (boxes a list's edge leaves out as it cuts the row through)
+    lpt_row_scene("a card of small boxes", kind, rests, fn(row, _) { lpt_small(row) }),
+    lpt_row_scene("a card reaching out of its row", kind, rests, fn(row, _) {
+      let still = lpt_still(row)
+      still.box(fn(one) { one.over_xy(4.0, 45.0).size(12.0, 8.0).ground(0xFFCC00FFL) })
+      still
+    }),
+    // (left out past the window's edge, not past the list's)
+    lpt_row_scene("a card reaching out of its row past the window's foot", kind, rests, fn(row, _) {
+      let still = lpt_still(row)
+      still.box(fn(one) { one.over_xy(4.0, 45.0).size(12.0, 8.0).ground(0xFFCC00FFL) })
+      still
+    }, list=fn(v, _) { v.over_xy(16.0, 57.0).size(180.0, 125.0).pad_xy(4.0, 4.0) }),
+    lpt_row_scene("a card and a picture, its corners circular", kind, rests, fn(row, _) {
+      row.box(fn(p) { p.size(20.0, 20.0).radius(7.0).circular_corners(true).image(Some(("lpt-row", "", 0))) })
+      lpt_still(row)
+    }, before=fn(t, s) { if s % 2 == 1 { t.add_image("lpt-row", 40, 40) } else { forget_image("lpt-row") } }),
+    lpt_row_scene("a card and a picture of shapes come later", kind, rests, fn(row, _) {
+      lpt_late_picture(row)
+      lpt_still(row)
+    }, before=lpt_late_shapes),
+    lpt_row_scene("a card, its glyphs let go of", kind, rests, fn(row, _) { lpt_still(row) }, before=lpt_atlas_gone),
+    lpt_row_scene("a card, its glyphs let go of as the frame is drawn", kind, rests, fn(row, _) { lpt_still_words(row, words) }, before=fn(_, _) {
+      now.v = true
+      paint_said.v = "a glyph to be let go of"
+    }, round=fn(v, _, list) {
+      lpt_lets_go(v, now, words)
+      list(v)
+    }),
+    lpt_row_scene("a shape, its tile let go of", kind, rests, fn(row, _) { lpt_shape(row) }, before=fn(_, _) {
+      shapes_atlas_forget()
+      paint_said.v = "a tile let go of"
+    }),
+    lpt_row_scene("a card, the pixels a point changed", kind, rests, fn(row, _) { lpt_still(row) }, before=lpt_other_scale),
+    lpt_row_scene("a card, the list as high as it is not", kind, rests, fn(row, _) { lpt_still(row) }, list=fn(v, n) {
+      v.over_xy(16.0, 20.0).width(180.0).height(fn() { Some(lpt_by(n, 72.0, 100.0)) }).pad_xy(4.0, 4.0)
+    }),
+    lpt_row_scene("a card, a row before it grown by part of a pixel", kind, rests, fn(row, _) { lpt_still(row) }, second=fn(n) { lpt_by(n, 30.3, 30.0) }),
+    lpt_row_scene("a card of small boxes, the list past the window's foot", kind, rests, fn(row, _) { lpt_small(row) }, list=fn(v, _) {
+      v.over_xy(16.0, 90.0).size(180.0, 100.0).pad_xy(4.0, 4.0)
+    }),
+    // (cut by the list's own edge, as far from the window's as the card's from itself)
+    lpt_row_scene("a card low in one that cuts it, the list in the window's corner", kind, rests, fn(row, _) {
+      lpt_round(row, fn(cut) { cut.size(60.0, 26.0).clips(true).ground(0xFFEEDDFFL) }, fn(cut) { lpt_still(cut).over_xy(0.0, 12.0) })
+    }, list=fn(v, _) { v.size(180.0, 100.0).pad_xy(4.0, 4.0) }),
+    lpt_row_scene("a card in a row as wide as its list", kind, rests, fn(row, _) { lpt_still(row) }, list=fn(v, _) {
+      v.over_xy(16.0, 20.0).size(180.0, 100.0)
+    }),
+    // (its rows not kept while it fades: what is kept of one is from before)
+    lpt_row_scene("a card changed as the list begins to fade", kind, rests, fn(row, n) {
+      let out : Array[view::View] = []
+      row.box(fn(card) {
+        out.push(card)
+        card.size(60.0, 20.0).ground(fn() { [0x336699FFL, 0x993366FFL, 0x669933FFL, 0x663399FFL, 0x339966FFL][(n.get() + 1) / 2] })
+      })
+      out[0]
+    }, list=fn(v, n) { v.over_xy(16.0, 20.0).size(180.0, 100.0).pad_xy(4.0, 4.0).group_alpha(fn() { lpt_by(n, 0.5, 1.0) }) }),
+  ]
+}
+
+test "last paint: a part of a row copied is drawn where the row is moved, cut and drawn from what is there now" {
+  set_glass_solid(Some(false))
+  for kind in [LptList::Whole, LptList::Rows, LptList::Fading, LptList::Across] {
+    for rests in [false, true] {
+      for c in lpt_row_scenes(kind, rests) {
+        lpt_run(c)
+      }
+    }
+  }
+  clear_vector_pictures()
+  set_glass_solid(None)
+}
+
+test "last paint: a picture and words far off are asked for as they come near what shows, passed over while they do not" {
+  let wrong : Array[String] = []
+  for c in [("whole", LptList::Whole), ("by rows", LptList::Rows), ("fading", LptList::Fading)] {
+    let (how, kind) = c
+    let glyphs : Array[Int] = []
+    fake_ahead.v = Some(glyphs)
+    let scroll = if kind == Fading { view::Scroll::new() } else { view::Scroll::list() }
+    // (what changes in each frame, so that the list is gone through in each; and how high what lies before it is: a
+    // list on its way looks further ahead the faster it goes)
+    let tick = signals::signal(0)
+    let top = signals::signal(400.0)
+    let t = Tester::tree(fn(root) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(list) {
+        list.size(180.0, 100.0).scrolls(scroll, fn(held) {
+          held.as_col()
+          for i in 0..<3 {
+            held.box(fn(row) {
+              row.width(180.0).height(fn() { Some(if i == 0 { top.get() } else { 400.0 }) }).shrink(0.0).ground(0xEEEEEEFFL)
+              row.box(fn(one) {
+                one.size(20.0, 20.0)
+                if i == 1 {
+                  one.image(Some(("lpt-near", "", 0)))
+                } else {
+                  one.ground(fn() { if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL } })
+                }
+              })
+              if i == 1 {
+                row.box(fn(one) { one.size(100.0, 20.0).words("asked for ahead") })
+              }
+            })
+          }
+        }, fades=kind == Fading)
+      })
+    }, w=240.0, h=160.0, scale=2.0, time=0.0, images=[("lpt-near", 40, 40)])
+    // (the frame drawn whole after it asks for all)
+    t.check_looks(false)
+    t.set_groups(kind == Whole)
+    let mut n = 0
+    let asked_at = fn(y : Double) -> (Bool, Int) {
+      glyphs.clear()
+      top.set(y)
+      n += 1
+      tick.set(n)
+      t.frame_at(16.0 * n.to_double())
+      (!t.image_loads().is_empty(), glyphs.length())
+    }
+    // (the list 100 high, its margin 160)
+    let passed = skip_passed()
+    for y in [400.0, 380.0, 360.0] {
+      let (picture, words) = asked_at(y)
+      if picture || words > 0 {
+        wrong.push("\{how}: asked for far off: picture \{picture}, \{words} glyphs")
+      }
+    }
+    if skip_passed() == passed {
+      wrong.push("\{how}: gone through far off")
+    }
+    let (picture, words) = asked_at(220.0)
+    // (words with no runs: by a list drawn whole alone, which leaves them out by its cut)
+    if !picture || (words > 0) != (kind == Whole) {
+      wrong.push("\{how}: not asked for near what shows: picture \{picture}, \{words} glyphs")
+    }
+    t.dispose()
+    fake_ahead.v = None
+  }
+  lpt_check(wrong.is_empty(), wrong.join("; "))
+}
+
+///|
+/// How many nodes a paint goes through, the most of those after the third, where one of `n` cards changes its ground, in
+/// the page `page` makes round them: in one frame after another, then with one between in which a box beside the page
+/// changes and the page is drawn again as it was. `host`: the platform, and whether it keeps groups.
+fn lpt_gone_through(n : Int, host : (Int, Bool), page : (view::View, (view::View) -> Unit) -> Unit) -> Int {
+  let red = signals::signal(false)
+  let beside = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(v) { v.size(20.0, 5.0).ground(fn() { if beside.get() { 0x00AA00FFL } else { 0x336699FFL } }) })
+    page(root, fn(v) {
+      for i in 0..<n {
+        v.box(fn(card) {
+          card.as_row().size(20.0, 12.0).shrink(0.0).ground(fn() { if i == 3 && red.get() { 0xAA0000FFL } else { 0x336699FFL } })
+          card.box(fn(p) { p.size(8.0, 8.0).image(Some(("lpt-law", "", 0))) })
+          card.box(fn(w) { w.words("a") })
+        })
+      }
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0, platform=host.0, images=[("lpt-law", 16, 16)])
+  t.set_groups(host.1)
+  let mut most = 0
+  for i in 1..<10 {
+    let what = if i == 6 || i == 8 { beside } else { red }
+    what.set(!what.untracked())
+    let before = walk_counts.walked
+    t.frame_at(16.0 * i.to_double())
+    if i > 3 {
+      most = imax(most, walk_counts.walked - before)
+    }
+  }
+  t.dispose()
+  most
+}
+
+///|
+/// Pages round cards, by what stands between those and the window.
+fn lpt_pages() -> Array[(String, (view::View, (view::View) -> Unit) -> Unit)] {
+  let in_box = fn(look : (view::View) -> view::View) -> (view::View, (view::View) -> Unit) -> Unit {
+    fn(v, cards) { v.box(fn(page) { cards(look(page.as_row().wraps(Some(1.0)).size(200.0, 150.0))) }) }
+  }
+  let in_scroller = fn(made : () -> view::Scroll) -> (view::View, (view::View) -> Unit) -> Unit {
+    fn(v, cards) { v.box(fn(list) { list.size(200.0, 150.0).scrolls(made(), fn(held) { cards(held.as_col()) }) }) }
+  }
+  [
+    ("a page", in_box(fn(v) { v })),
+    ("a page cut to its box", in_box(fn(v) { v.clips(true).radius(8.0) })),
+    ("a page as a group half seen through", in_box(fn(v) { v.group_alpha(0.5) })),
+    ("a page hidden", in_box(fn(v) { v.alpha(0.0) })),
+    ("a page off the window", in_box(fn(v) { v.over_xy(400.0, 0.0) })),
+    ("a scroller whose ends fade", in_scroller(fn() { view::Scroll::new() })),
+    ("a list", in_scroller(fn() { view::Scroll::list() })),
+    ("a page that is one row of a list", fn(v, cards) {
+      v.box(fn(list) {
+        list.size(200.0, 150.0).scrolls(view::Scroll::list(), fn(held) { held.box(fn(row) { cards(row.as_col().ground(0xEEEEEEFFL)) }) })
+      })
+    }),
+  ]
+}
+
+test "last paint: a paint goes through what changed and what holds it, however much stands beside it" {
+  let past : Array[String] = []
+  // (on Windows words are asked for ahead of the paint, by a walk of their own)
+  for host in [(0, false), (0, true), (3, true)] {
+    if host.0 == 3 {
+      fake_ahead.v = Some([])
+    }
+    for c in lpt_pages() {
+      // (enough of them to fill the window and what is asked for ahead round it)
+      let few = lpt_gone_through(100, host, c.1)
+      let many = lpt_gone_through(1000, host, c.1)
+      if many != few {
+        past.push("\{c.0} (platform \{host.0}, groups \{host.1}): \{few} nodes with 100 cards, \{many} with 1000")
+      }
+    }
+    fake_ahead.v = None
+  }
+  lpt_check(past.is_empty(), past.join("; "))
+}
+
+///|
+/// How many nodes the paint in which a glass comes goes through, before a page of `n` rows each reaching past the
+/// window's edge, and how many the one in which it goes.
+fn lpt_glass_gone_through(n : Int, glass : paint::Glass) -> (Int, Int) {
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(v) {
+    v.fill()
+    v.box(fn(at) {
+      at.over_xy(10.0, 10.0).size(60.0, 20.0)
+      at.show(fn() { on.get() }, fn(bar) {
+        bar.size(60.0, 20.0).glass(Some(glass))
+        bar.box(fn(dot) { dot.over_xy(4.0, 4.0).size(8.0, 8.0).ground(0x2266CCFFL) })
+      }, at_once=true)
+    })
+    v.box(fn(page) {
+      page.over_xy(0.0, 40.0).size(400.0, 120.0)
+      for i in 0..<n {
+        page.box(fn(row) {
+          row.over_xy(0.0, (i % 10).to_double() * 12.0).size(400.0, 10.0)
+          row.box(fn(cell) { cell.over_xy(20.0, 0.0).size(40.0, 10.0).ground(0xAA2200FFL) })
+          row.box(fn(cell) { cell.over_xy(300.0, 0.0).size(40.0, 10.0).ground(0x22AA66FFL) })
+        })
+      }
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0)
+  let gone = [0, 0]
+  for i in 1..<9 {
+    if i == 4 { on.set(true) }
+    if i == 7 { on.set(false) }
+    let before = walk_counts.walked
+    t.frame_at(16.0 * i.to_double())
+    if i == 4 { gone[0] = walk_counts.walked - before }
+    if i == 7 { gone[1] = walk_counts.walked - before }
+  }
+  t.dispose()
+  (gone[0], gone[1])
+}
+
+test "last paint: a glass come or gone before what lies off the window has none of that gone through again" {
+  let past : Array[String] = []
+  for one in [
+    ("frosted", paint::Glass::frosted(blur=24.0, tint=0xFFFFFF66L, solid=0xEEEEEEFFL)),
+    ("liquid", paint::Glass::liquid(blur=2.0, merge=0.0)),
+    ("merged liquid", vpc_glass()),
+  ] {
+    let few = lpt_glass_gone_through(10, one.1)
+    let many = lpt_glass_gone_through(400, one.1)
+    if few != many {
+      past.push("\{one.0}: come \{few.0}, gone \{few.1} nodes with 10 rows, come \{many.0}, gone \{many.1} with 400")
+    }
+  }
+  lpt_check(past.is_empty(), past.join("; "))
+}
+
+///|
+/// How many nodes a paint goes through while a card of `n` rows, cut after the first few, grows into its place.
+fn lpt_grown_gone_through(n : Int) -> Int {
+  let by = signals::signal(0.9)
+  let t = Tester::tree(fn(v) {
+    v.fill()
+    v.box(fn(card) {
+      card.over_xy(10.0, 10.0).size(200.0, 100.0).clips(true).scale(fn() { by.get() })
+      for i in 0..<n {
+        card.box(fn(row) {
+          row.over_xy(0.0, i.to_double() * 20.0).size(200.0, 18.0)
+          row.box(fn(dot) { dot.over_xy(4.0, 4.0).size(8.0, 8.0).ground(0x2266CCFFL) })
+          row.box(fn(cell) { cell.over_xy(20.0, 0.0).size(100.0, 18.0).ground(0xAA2200FFL) })
+        })
+      }
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0)
+  let mut gone = 0
+  for i in 1..<8 {
+    by.set(0.9 + 0.01 * i.to_double())
+    let before = walk_counts.walked
+    t.frame_at(16.0 * i.to_double())
+    gone = walk_counts.walked - before
+  }
+  t.dispose()
+  gone
+}
+
+test "last paint: a card that grows into its place has none of its rows far past its cut gone through" {
+  // (enough of them to fill what is asked for ahead below it)
+  let few = lpt_grown_gone_through(100)
+  let many = lpt_grown_gone_through(1000)
+  lpt_check(few == many, "\{few} nodes with 100 rows, \{many} with 1000")
+}
+
+///|
+/// `n` marks in a page cut past the window's foot, beside them one that pulses, one coloured by `at`, and lines of words
+/// moved down by `low`: those of them off the window are left out once the frame is drawn.
+fn lpt_marks(n : Int, at : signals::Signal[Int], low : signals::Signal[Double]) -> Tester {
+  Tester::tree(fn(v) {
+    v.fill()
+    v.box(fn(page) {
+      page.over_xy(0.0, 0.0).size(240.0, 400.0).clips(true)
+      page.box(fn(held) {
+        held.over_xy(0.0, 0.0).size(240.0, 100.0)
+        for i in 0..<n {
+          held.box(fn(mark) { mark.over_xy((i % 40).to_double() * 6.0, (i / 40 % 16).to_double() * 6.0).size(5.0, 5.0).ground(0x2266CCFFL) })
+        }
+      })
+      page.box(fn(mark) {
+        mark.over_xy(10.0, 110.0).size(8.0, 8.0).ground(0xAA2200FFL)
+        cycle_look(mark, 800.0, fn(p) { look(alpha=p) })
+      })
+      page.box(fn(mark) { mark.over_xy(30.0, 110.0).size(8.0, 8.0).ground(fn() { if at.get() % 2 == 0 { 0x22AA66FFL } else { 0x222222FFL } }) })
+      page.box(fn(words) { words.over_xy(50.0, 60.0).size(60.0, 90.0).offset(fn() { (0.0, low.get()) }).words("One line after another of a few words") })
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0)
+}
+
+///|
+/// How many instances a frame in which one mark of `n` changes colour looks through for what lies off the window, and
+/// how many it goes through to draw the one that pulses.
+fn lpt_marks_looked(n : Int) -> (Int, Int) {
+  let at = signals::signal(0)
+  let t = lpt_marks(n, at, signals::signal(0.0))
+  let mut looked = 0
+  let mut gone = 0
+  for i in 1..<6 {
+    at.set(i)
+    let before = (view_drop_looked.v, cycle_looks_gone.v)
+    t.frame_at(16.0 * i.to_double())
+    looked = view_drop_looked.v - before.0
+    gone = cycle_looks_gone.v - before.1
+  }
+  t.dispose()
+  (looked, gone)
+}
+
+test "last paint: what a paint copied is not looked through again for what lies off the window, nor for what pulses" {
+  let few = lpt_marks_looked(40)
+  let many = lpt_marks_looked(600)
+  lpt_check(few == many && few.0 > 0 && few.1 > 0, "\{few.0} and \{few.1} instances of 40 marks, \{many.0} and \{many.1} of 600")
+}
+
+test "last paint: what lies off the window is left out as it comes there, while it stays there and as the window shrinks" {
+  let at = signals::signal(0)
+  let low = signals::signal(0.0)
+  let t = lpt_marks(80, at, low)
+  let mut i = 0
+  let mut said = ""
+  let next = fn() {
+    i += 1
+    at.set(i)
+    let before = view_insts_dropped.v
+    t.frame_at(16.0 * i.to_double())
+    said = said + (if view_insts_dropped.v > before { " some" } else { " none" })
+  }
+  for _ in 0..<3 { next() }
+  low.set(60.0)
+  for _ in 0..<3 { next() }
+  low.set(0.0)
+  for _ in 0..<3 { next() }
+  // (the window's foot above the last lines, then below them again)
+  t.resize(240.0, 90.0)
+  for _ in 0..<2 { next() }
+  t.resize(240.0, 160.0)
+  for _ in 0..<2 { next() }
+  t.dispose()
+  lpt_check(said == " none none none some some some none none none some some none none", "left out frame by frame:\{said}")
+}

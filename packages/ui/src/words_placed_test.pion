@@ -278,8 +278,6 @@ test "words_placed: By follows its pieces, drawn where they are now, nothing lef
 test "words_placed: its glyphs kept in its block and slid with it as one piece as it scrolls" {
   // (the window not cut to: its first glyph, hung past its box and the window's left edge, drawn and counted with
   // the rest)
-  let cut_was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = false
   let scroll = view::Scroll::new()
   let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
@@ -301,6 +299,7 @@ test "words_placed: its glyphs kept in its block and slid with it as one piece a
     w=320.0,
     h=400.0,
     scale=2.0,
+    begun=fn() { view_window_cut_enabled.v = false },
   )
   t.frame(ms=16.0)
   t.frame(ms=16.0)
@@ -342,7 +341,6 @@ test "words_placed: its glyphs kept in its block and slid with it as one piece a
     }
   }
   t.dispose()
-  view_window_cut_enabled.v = cut_was
 }
 
 test "words_placed: with a CJK companion face its marks are shaped whole as their width mode says, kept apart from Auto's" {
@@ -386,8 +384,6 @@ test "words_placed: drawn larger than its glyphs are made, its marks shaped agai
   // (each piece in a node drawn twice as large: its glyphs made again at 44, as its mode sets its marks)
   let check = fn(q : String, m : text::WidthMode, want_cjk : Bool, what : String) {
     // (the window not cut to: drawn twice as large about its middle, its glyphs lie past the window's left edge)
-    let cut_was = view_window_cut_enabled.v
-    view_window_cut_enabled.v = false
     let t = Tester::tree(
       fn(root : view::View) {
         root.width(400.0).height(200.0) |> ignore
@@ -399,6 +395,7 @@ test "words_placed: drawn larger than its glyphs are made, its marks shaped agai
       w=400.0,
       h=200.0,
       scale=1.0,
+      begun=fn() { view_window_cut_enabled.v = false },
     )
     t.cjk_face_marks()
     wpu_check(face_add(hostapi::face_ui_cjk, "/fonts/placed-zoom-cjk.ttf"), "a companion CJK face")
@@ -423,7 +420,6 @@ test "words_placed: drawn larger than its glyphs are made, its marks shaped agai
     face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
     t.dispose()
     faces_reset()
-    view_window_cut_enabled.v = cut_was
   }
   // (beside Han, Auto would set the quote whole in the companion face; Proportional keeps it narrow in the words' face)
   check("\u{201C}\u{4F60}\u{201D}", text::WidthMode::Proportional, false, "Proportional")
@@ -555,7 +551,7 @@ test "words_placed: hung into the window from what holds it outside, kept drawn 
     h=200.0,
     scale=2.0,
   )
-  let passed0 = view_skip_passed.v
+  let passed0 = skip_passed()
   for i in 0..<3 {
     tick.set(i)
     // (a frame gone through node by node, then the same passing over what lies far past the clip, measured the frame
@@ -570,7 +566,7 @@ test "words_placed: hung into the window from what holds it outside, kept drawn 
     }
     wpu_check(row.length() == 2, "frame \{i}: its 2 glyphs drawn: \{row.length()}")
   }
-  wpu_check(view_skip_passed.v > passed0, "what lies far past the clip passed over, the plain words' holder: \{view_skip_passed.v - passed0}")
+  wpu_check(skip_passed() > passed0, "what lies far past the clip passed over, the plain words' holder: \{skip_passed() - passed0}")
   t.dispose()
 }
 

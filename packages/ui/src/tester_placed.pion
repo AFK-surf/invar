@@ -56,12 +56,7 @@ fn placed_fault(at : Int, stands : (Bool, Double, Double, Double, Double)) -> Op
 
 ///|
 /// The frame presented now: what of it was drawn not as it is laid out, kept for the frame's end (Tester::hold_placed).
-/// Not where a bench measures its frames (Tester::bench past its `log measure`): as the bench's other checks of a frame,
-/// no work of the app's.
 fn placed_at_present() -> Unit {
-  if bench_measuring.v {
-    return
-  }
   placed_presented.v = Some(placed_faults_now())
 }
 

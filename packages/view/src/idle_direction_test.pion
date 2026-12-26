@@ -9,8 +9,8 @@ test "idle direction: reading in a binding shares the first RTL subscription" {
   let leaf = row.box(fn(v) { v.height(12.0).words("hello") })
   leaf.width(fn() { Some(if leaf.dir_is_rtl() { 60.0 } else { 40.0 }) })
   tree.frame(200.0, 300.0, now=0.0)
-  debug_assert(tree.dir_memos.is_empty(), "LTR built \{tree.dir_memos.length()} memos")
-  debug_assert(!tree.nodes[row.at].prop_has(Prop::BoxDir.ord()) && !tree.nodes[leaf.at].prop_has(Prop::WordsDir.ord()), "direction bindings")
+  debug_assert(tree.dir_reads.length() == 1, "kept for the one node read, not \{tree.dir_reads.length()}")
+  debug_assert(!tree.nodes[row.at].flex.style.column_rtl() && !tree.nodes[leaf.at].look.words_rtl(), "turned while left to right")
   d.set(Some(Direction::Rtl))
   tree.frame(200.0, 300.0, now=16.0)
   debug_assert(leaf.rect().0 == 140.0 && leaf.words_rtl_now(), "rtl in the first frame")
@@ -31,7 +31,7 @@ test "idle direction: after the last RTL node is dropped, a new reader follows t
   let island = overlay.box(fn(v) { v.dir(Some(Direction::Ltr)) })
   let inner = island.box(fn(_) { })
   let pair = signals::computed(fn(_ : Option[(Direction, Bool)]) { (outside.dir_now(), inner.dir_is_rtl()) })
-  debug_assert(pair.get() == (Direction::Ltr, false) && tree.dir_memos.is_empty(), "no RTL left")
+  debug_assert(pair.get() == (Direction::Ltr, false), "no RTL left")
   debug_assert(island.dir_said() == Some(Direction::Ltr), "explicit LTR still visible")
   anchor.dir(Some(Direction::Rtl))
   debug_assert(pair.get() == (Direction::Rtl, false), "first RTL through the anchor")
@@ -51,5 +51,71 @@ test "idle direction: after the last RTL node is dropped, a new reader follows t
   root.dir(Some(Direction::Rtl))
   debug_assert(pair.get() == (Direction::Rtl, false), "physical parent turned")
   pair.dispose()
+  tree.dispose()
+}
+
+test "direction: right to left, what is made follows no signal for it, its box and words turned all the same" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl))
+  let links = signals::live_link_count()
+  let mut deep = root
+  for _ in 0..<20 {
+    deep = deep.box(fn(v) { v.row(true).width(200.0) })
+  }
+  let leaf = deep.box(fn(v) { v.width(20.0).height(10.0).words("hello") })
+  tree.frame(200.0, 300.0, now=0.0)
+  debug_assert(leaf.rect().0 == 180.0 && leaf.words_rtl_now(), "turned: \{leaf.rect().0}")
+  debug_assert(signals::live_link_count() == links && tree.dir_reads.is_empty(), "\{signals::live_link_count() - links} links")
+  tree.dispose()
+}
+
+test "direction: said none and right to left again before a frame, logical sides said meanwhile stand as it ends" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl))
+  let card = root.box(fn(v) { v.width(50.0).height(10.0).margin_logical((0.0, 3.0, 0.0, 7.0)) })
+  tree.frame(200.0, 300.0, now=0.0)
+  let x = card.rect().0
+  root.dir(Option::None)
+  card.margin_logical((0.0, 3.0, 0.0, 7.0))
+  root.dir(Some(Direction::Rtl))
+  tree.frame(200.0, 300.0, now=16.0)
+  debug_assert(x == 143.0 && card.rect().0 == x, "\{x}, then \{card.rect().0}")
+  tree.dispose()
+}
+
+test "direction: what was held by nothing as the last right to left was said otherwise is turned back as it is held again" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl))
+  let block = root.box(fn(v) { v.row(true).width(100.0).height(10.0) })
+  let leaf = block.box(fn(v) { v.width(20.0).height(10.0).words("a") })
+  tree.frame(200.0, 300.0, now=0.0)
+  debug_assert(leaf.rect().0 == 180.0 && leaf.words_rtl_now(), "right to left: \{leaf.rect().0}")
+  let wake = root.park(block)
+  root.dir(Some(Direction::Ltr))
+  root.take_in(block)
+  wake()
+  tree.frame(200.0, 300.0, now=16.0)
+  debug_assert(leaf.rect().0 == 0.0 && !leaf.words_rtl_now(), "left to right: \{leaf.rect().0}")
+  tree.dispose()
+}
+
+test "direction: an overlay linked into what is held by nothing takes none from there till it is held again" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let page = root.box(fn(v) { v.dir(Some(Direction::Rtl)) })
+  let anchor = page.box(fn(_) { })
+  let over = root.box(fn(v) { v.inherit_context_from(anchor) })
+  let leaf = over.box(fn(v) { v.words("a") })
+  let read = signals::computed(fn(_ : Option[Bool]) { leaf.dir_is_rtl() })
+  debug_assert(leaf.words_rtl_now() && read.get(), "right to left")
+  let wake = page.park(anchor)
+  debug_assert(!leaf.words_rtl_now() && !read.get(), "none said above it")
+  page.take_in(anchor)
+  wake()
+  debug_assert(leaf.words_rtl_now() && read.get(), "right to left again")
+  read.dispose()
   tree.dispose()
 }

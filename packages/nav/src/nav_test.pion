@@ -459,7 +459,9 @@ test "offstage: the page under the top at rest is laid out a whole width off the
   )
   t.frame(ms=16.0)
   ctrl.push("detail", "Detail")
-  t.run_shown(1200.0)
+  // (what is drawn is told as it is gone through: over the frames it comes to rest in, a paint after them copies it)
+  let _ = t.scroll_shift_count(fn() { t.run_shown(1200.0) })
+  let drawn_as = t.scroll_shift_blocks().join("; ")
   debug_assert(ctrl.mode() == NavMode::Idle && ctrl.depth() == 2, "settled two deep")
   // (laid out, its words where the walk puts them: all of them left of the window)
   let mut home_seen = false
@@ -472,12 +474,7 @@ test "offstage: the page under the top at rest is laid out a whole width off the
   debug_assert(home_seen, "the page under the top still laid out")
   // (drawn moved where it is, its own walk's places a whole width left, never kept as one group with its header
   // putting it back: nothing of it in the window's terms 0..w for what works ahead near the window)
-  t.stepped()
-  let _ = t.scroll_shift_count(fn() { t.frame(ms=16.0) })
-  debug_assert(
-    t.scroll_shift_blocks().join("; ").contains("drawn at no opacity"),
-    "the page off the stage drawn moved, not as one group: " + t.scroll_shift_blocks().join("; "),
-  )
+  debug_assert(drawn_as.contains("drawn at no opacity"), "the page off the stage drawn moved, not as one group: " + drawn_as)
   t.tap(50.0, 20.0)
   debug_assert(detail_clicks.v == 1 && home_clicks.v == 0, "the press found the top page alone: \{detail_clicks.v}, \{home_clicks.v}")
   t.set_a11y(true)

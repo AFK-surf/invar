@@ -8,8 +8,8 @@ import "view"
 
 ///|
 /// The items the still pointer at (290, `y`) is over, each named once as it changes, as the menu opens: with a submenu
-/// among them where `sub`.
-fn still_menu_lit(sub : Bool, y : Double) -> Array[String] {
+/// among them where `sub`; at `hz` frames a second.
+fn still_menu_lit(sub : Bool, y : Double, hz : Double) -> Array[String] {
   let open = signals::signal(false)
   let held : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let item = fn(label : String) { LiquidMenuEntry::item(label~, on_select=fn() { () }) }
@@ -36,10 +36,11 @@ fn still_menu_lit(sub : Bool, y : Double) -> Array[String] {
   t.run_shown(400.0)
   t.move_to(290.0, y)
   t.run_shown(300.0)
+  t.set_frame_period(1000.0 / hz)
   t.by_hand(fn() { open.set(true) })
   let lit : Array[String] = []
-  for _ in 0..<70 {
-    t.frame(ms=1000.0 / 60.0)
+  for _ in 0..<(1.2 * hz).to_int() {
+    t.frame()
     let now = match held.v {
       Some(tree) =>
       match tree.pointed_now() {
@@ -54,15 +55,19 @@ fn still_menu_lit(sub : Bool, y : Double) -> Array[String] {
   lit
 }
 
+let still_menu_rates : Array[Double] = [60.0, 120.0, 144.0, 240.0, 360.0]
+
 test "lg menu: opened over a still pointer, the item lit as it opens stays lit till it has unfolded" {
   ui::set_glass_solid(Some(false))
   ui::set_reduced_motion(Some(false))
-  for y in [40.0, 50.0] {
-    let lit = still_menu_lit(false, y)
-    debug_assert(lit == ["Date modified", "Rename"], "at \{y}: \{lit.join(" > ")}")
+  for hz in still_menu_rates {
+    for y in [40.0, 50.0] {
+      let lit = still_menu_lit(false, y, hz)
+      debug_assert(lit == ["Date modified", "Rename"], "at \{y}, \{hz} a second: \{lit.join(" > ")}")
+    }
+    let lit = still_menu_lit(false, 80.0, hz)
+    debug_assert(lit == ["Size", "Date modified"], "at 80, \{hz} a second: \{lit.join(" > ")}")
   }
-  let lit = still_menu_lit(false, 80.0)
-  debug_assert(lit == ["Size", "Date modified"], "at 80: \{lit.join(" > ")}")
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
 }
@@ -70,8 +75,15 @@ test "lg menu: opened over a still pointer, the item lit as it opens stays lit t
 test "lg menu: with a submenu among its items, opened over a still pointer, the lit item stays lit till it has unfolded" {
   ui::set_glass_solid(Some(false))
   ui::set_reduced_motion(Some(false))
-  let lit = still_menu_lit(true, 52.0)
-  debug_assert(lit == ["Size", "Rename"], "at 52: \{lit.join(" > ")}")
+  // (on its way the submenu's place is worked out anew, and what holds it made again for another side: nothing of that
+  // is seen, and none of it is a change under the pointer)
+  for hz in still_menu_rates {
+    for c in [(48.0, "Date modified", "Rename"), (52.0, "Size", "Rename"), (70.0, "Size", "Date modified")] {
+      let (y, first, last) = c
+      let lit = still_menu_lit(true, y, hz)
+      debug_assert(lit == [first, last], "at \{y}, \{hz} a second: \{lit.join(" > ")}")
+    }
+  }
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
 }

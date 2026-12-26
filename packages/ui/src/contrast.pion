@@ -324,6 +324,144 @@ fn inst_owned_by_none(k : Int) -> Unit {
 }
 
 ///|
+/// Reusable SoA snapshot of instance owners (no per-instance tuple boxing or per-frame reallocation).
+struct InstOwnersSnap {
+  mut len : Int
+  mut owner : FixedArray[Int]
+  mut cell_x0 : FixedArray[Double]
+  mut cell_x1 : FixedArray[Double]
+  mut tree_at : FixedArray[Int]
+  mut tree_gen : FixedArray[Int]
+  mut mark : FixedArray[Int]
+}
+
+fn InstOwnersSnap::new() -> InstOwnersSnap {
+  InstOwnersSnap::{
+    len: 0,
+    owner: FixedArray::make(0, -1),
+    cell_x0: FixedArray::make(0, 0.0),
+    cell_x1: FixedArray::make(0, 1.0),
+    tree_at: FixedArray::make(0, -1),
+    tree_gen: FixedArray::make(0, 0),
+    mark: FixedArray::make(0, 0),
+  }
+}
+
+fn InstOwnersSnap::clear(self : InstOwnersSnap) -> Unit {
+  self.len = 0
+}
+
+fn InstOwnersSnap::ensure(self : InstOwnersSnap, n : Int) -> Unit {
+  if n <= self.owner.length() {
+    return
+  }
+  let cap = n + n / 2
+  let old = self.owner.length()
+  let o = FixedArray::make(cap, -1)
+  let x0 = FixedArray::make(cap, 0.0)
+  let x1 = FixedArray::make(cap, 1.0)
+  let tat = FixedArray::make(cap, -1)
+  let tgen = FixedArray::make(cap, 0)
+  let mk = FixedArray::make(cap, 0)
+  if old > 0 {
+    self.owner.blit_to(o, len=old, src_offset=0, dst_offset=0)
+    self.cell_x0.blit_to(x0, len=old, src_offset=0, dst_offset=0)
+    self.cell_x1.blit_to(x1, len=old, src_offset=0, dst_offset=0)
+    self.tree_at.blit_to(tat, len=old, src_offset=0, dst_offset=0)
+    self.tree_gen.blit_to(tgen, len=old, src_offset=0, dst_offset=0)
+    self.mark.blit_to(mk, len=old, src_offset=0, dst_offset=0)
+  }
+  self.owner = o
+  self.cell_x0 = x0
+  self.cell_x1 = x1
+  self.tree_at = tat
+  self.tree_gen = tgen
+  self.mark = mk
+}
+
+fn InstOwnersSnap::keep_range(self : InstOwnersSnap, n0 : Int, from : Int, to : Int) -> Unit {
+  if to <= from || !inst_owners_kept() {
+    return
+  }
+  let src_len = inst_owners.owner.length()
+  let so = inst_owners.owner
+  let sx0 = inst_owners.cell_x0
+  let sx1 = inst_owners.cell_x1
+  let stat = inst_owners.tree_at
+  let stgen = inst_owners.tree_gen
+  let smk = inst_owners.mark
+  let do_ = self.owner
+  let dx0 = self.cell_x0
+  let dx1 = self.cell_x1
+  let dtat = self.tree_at
+  let dtgen = self.tree_gen
+  let dmk = self.mark
+  for i in from..<to {
+    let k = n0 + i
+    if k < src_len {
+      do_[i] = so[k]
+      dx0[i] = sx0[k]
+      dx1[i] = sx1[k]
+      dtat[i] = stat[k]
+      dtgen[i] = stgen[k]
+      dmk[i] = smk[k]
+    } else {
+      do_[i] = -1
+      dx0[i] = 0.0
+      dx1[i] = 1.0
+      dtat[i] = -1
+      dtgen[i] = 0
+      dmk[i] = 0
+    }
+  }
+}
+
+fn InstOwnersSnap::put(self : InstOwnersSnap, at : Int, n : Int, to : Int) -> Unit {
+  if !inst_owners_kept() || n <= 0 || at >= self.len {
+    return
+  }
+  let count = if at + n <= self.len { n } else { self.len - at }
+  if count <= 0 {
+    return
+  }
+  let so = self.owner
+  let sx0 = self.cell_x0
+  let sx1 = self.cell_x1
+  let stat = self.tree_at
+  let stgen = self.tree_gen
+  let smk = self.mark
+  let do_ = inst_owners.owner
+  let dx0 = inst_owners.cell_x0
+  let dx1 = inst_owners.cell_x1
+  let dtat = inst_owners.tree_at
+  let dtgen = inst_owners.tree_gen
+  let dmk = inst_owners.mark
+  if do_.length() == to {
+    for q in 0..<count {
+      let s = at + q
+      do_.push(so[s])
+      dx0.push(sx0[s])
+      dx1.push(sx1[s])
+      dtat.push(stat[s])
+      dtgen.push(stgen[s])
+      dmk.push(smk[s])
+    }
+    return
+  }
+  inst_owners.pad_to(to + count)
+  for q in 0..<count {
+    let s = at + q
+    let d = to + q
+    do_[d] = so[s]
+    dx0[d] = sx0[s]
+    dx1[d] = sx1[s]
+    dtat[d] = stat[s]
+    dtgen[d] = stgen[s]
+    dmk[d] = smk[s]
+  }
+}
+
+///|
 /// All that is kept of who drew instances `from` to `from + n`, to be put again where they are moved to
 /// (inst_owners_put).
 fn inst_owners_snap(from : Int, n : Int) -> Array[(Int, Double, Double, Int, Int, Int)] {

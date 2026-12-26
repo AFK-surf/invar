@@ -168,7 +168,7 @@ test "zero-Content Ctx::view_made matches Content-backed Ctx::view_made bit-for-
   t.dispose()
 }
 
-test "zero-Content view_made clears stale view_shape_bands and tree_words when shapes/words are removed" {
+test "zero-Content view_made clears stale shapes and tree_words when shapes/words are removed" {
   let has_shape : signals::Signal[Bool] = signals::signal(true)
   let label : signals::Signal[String] = signals::signal("initial words")
   let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)

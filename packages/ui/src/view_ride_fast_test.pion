@@ -19,6 +19,9 @@ fn ride_test_kept(inst : FixedArray[Float], bits : Int64) -> RideKept {
     rev_group: 0L,
     held: rk_held_none,
     bits: bits,
+    paint: -1L,
+    whole: true,
+    told: true,
   }
 }
 

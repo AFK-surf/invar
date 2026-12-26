@@ -1,0 +1,131 @@
+// The one switch of the Tester's own checks (tester_checks): off, a run's frames are held to none of them, whichever
+// checks the Tester was made with, and nothing is kept for them; what is drawn is the same; the next Tester made is held
+// to all again.
+
+import "signals"
+import "view"
+
+fn tad_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tester_as_device_test: " + msg, loc="tester_as_device_test.pion")
+  }
+}
+
+/// A page a Tester stops on once it rests (a press of no name), with words, a list of rows and a box that goes out over
+/// a time.
+fn tad_page(said : signals::Signal[String], open : signals::Signal[Bool], named~ : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.width(240.0).height(320.0)
+    root.box(fn(b : view::View) { b.width(120.0).height(40.0).words(said) }, loc="page.pion:7:1") |> ignore
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(40.0).ground(0x3366CCFFL).on_press(fn() { })
+      if named { b.says(Some(view::said(.Button, label="Press"))) |> ignore }
+    })
+    |> ignore
+    root.show(fn() { open.get() }, leave=80.0, fn(b : view::View) {
+      b.width(60.0).height(20.0).ground(0xCC6633FFL).alpha(fn() { 1.0 - b.going() }) |> ignore
+    })
+    |> ignore
+    root.scroll_box(fn(list : view::View) {
+      list.grow(1.0) |> ignore
+      list.each(fn() { let rows : Array[Int] = []; for i in 0..<40 { rows.push(i) }; rows }, fn(k : Int) { k }, fn(row : view::View, k : signals::Signal[Int]) {
+        let i = k.untracked()
+        row.height(28.0).words("Row \{i}") |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+fn tad_tree() -> view::Tree {
+  match view_tree() {
+    Some(tree) => tree
+    Option::None => halt::saying("tester_as_device_test: no tree", loc="tester_as_device_test.pion")
+  }
+}
+
+/// Whether the tree of the window keeps where the page's words were made.
+fn tad_sourced() -> Bool {
+  let mut kept = false
+  for d in tad_tree().drawn() { kept = kept || tad_tree().source_of(d.id).0 == "page.pion:7" }
+  kept
+}
+
+test "tester_as_device: a frame is held to no check of its Tester's, and nothing is kept for one" {
+  let said = signals::signal("One")
+  let open = signals::signal(true)
+  let t = Tester::tree(tad_page(said, open, named=false), w=240.0, h=320.0, begun=tester_as_device)
+  // (nor kept for words said to be held seen whole)
+  t.hold_seen_whole("One")
+  // (looked at as the frame is presented, and held at its end: neither, or these would be taken)
+  placed_presented.v = Some(["left as it is"])
+  kept_presented.v = Some("left as it is")
+  said.set("Two")
+  open.set(false)
+  t.wheel(120.0, 200.0, 40.0)
+  tad_tree().root().hand_at_end(t.time() + 100.0)
+  t.draw()
+  tad_check(tad_tree().ways_end() > t.time(), "a way is said to end")
+  t.run_for(2000.0)
+  tad_check(t.hold_unnamed_press_said() is Some(_), "the page at rest is one a Tester stops on")
+  tad_check(placed_presented.v == Some(["left as it is"]) && kept_presented.v == Some("left as it is"), "nothing presented was looked at or held")
+  tad_check(text_runs.runs.is_empty(), "no line of words drawn kept: \{text_runs.runs.length()}")
+  tad_check(inst_owners.owner.is_empty(), "no instance's owner: \{inst_owners.owner.length()}")
+  tad_check(words_over.frames.is_empty(), "no words looked for over words: \{words_over.frames.length()}")
+  tad_check(t.sizes_steady_stats() == (0, 0, 0), "no size judged")
+  tad_check(tester_rested.is_empty() && tester_ways_rested.v < 0.0, "no motion's end")
+  tad_check(t.leaves_cut().is_empty() && !tad_tree().keeps_boxes_changed(), "no leaving, no box changed")
+  tad_check(!tad_sourced(), "and the tree keeps no sources")
+  tad_check(view_last_damage_report() is DamageReport::Full, "no frame held against the one before")
+  tad_check(!t.judges_motion(), "nor is its motion said to be judged")
+  t.dispose()
+}
+
+test "tester_as_device: each frame draws what a checked Tester's draws" {
+  let walk = fn(checked : Bool) -> Array[Int64] {
+    let said = signals::signal("One")
+    let open = signals::signal(true)
+    let t = Tester::tree(tad_page(said, open, named=true), w=240.0, h=320.0, begun=fn() { if !checked { tester_as_device() } })
+    tad_check(tester_checks.v == checked, "each Tester made is held to its checks unless it says not: \{tester_checks.v}")
+    tad_check(tad_sourced() == checked, "and keeps where its nodes were made for them alone")
+    let drawn : Array[Int64] = [t.frame_hash()]
+    let step = fn() {
+      for _ in 0..<12 {
+        t.frame()
+        drawn.push(t.frame_hash())
+      }
+    }
+    t.wheel(120.0, 200.0, 90.0)
+    step()
+    said.set("Two")
+    open.set(false)
+    step()
+    t.move_to(20.0, 60.0)
+    step()
+    t.dispose()
+    drawn
+  }
+  let device = walk(false)
+  let checked = walk(true)
+  tad_check(device.length() == checked.length(), "as many frames")
+  for i in 0..<device.length() {
+    tad_check(device[i] == checked[i], "frame \{i} is drawn the same")
+  }
+}
+
+test "Tester::bench: its frames are held to no check from the script's start, the run's as before once it ends" {
+  let said = signals::signal("One")
+  let open = signals::signal(true)
+  for checked in [true, false] {
+    let t = Tester::tree(tad_page(said, open, named=true), w=240.0, h=320.0, begun=fn() { if !checked { tester_as_device() } })
+    t.run_for(200.0)
+    let held = signals::ref_new(false)
+    t.each_frame(Some(fn() { held.v = held.v || tester_checks.v }))
+    t.bench("wait 20\nlog measure\ntap Press\nwait 60", max=600, each=fn(_t, _frame) { () }) |> ignore
+    tad_check(!held.v, "no frame of the script is held to a check")
+    tad_check(tester_checks.v == checked, "and the run goes on as it was")
+    t.dispose()
+    tad_check(!tester_checks.v, "nothing is checked once the run is over")
+  }
+}

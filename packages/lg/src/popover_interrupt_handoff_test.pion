@@ -402,7 +402,8 @@ test "lg_menu_untouched_open_and_close_draw_as_before" {
   // Every frame of an untouched open and close (instances, words, the keyboard's focus): the morph, solid glass and
   // reduced motion, by hand, by taps and by the keyboard, below and above, at 60 and 120 Hz. Handling reversals
   // leaves these frames bit for bit as they were. (The digest is of the frames as drawn: taken anew where how boxes are
-  // drawn changes for all, last as their edges are set on whole pixels, ui's edge_set.pion.)
+  // drawn changes for all, last as a shadow of no opacity is drawn no more and an icon come to its own size is set on its
+  // pixels at once: all but these bit for bit as before.)
   let mut h = -3750763034362895579L
   for mode in 0..<3 {
     ui::set_glass_solid(Some(mode == 1))
@@ -438,5 +439,5 @@ test "lg_menu_untouched_open_and_close_draw_as_before" {
   }
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
-  debug_assert(h == -3108131438014950644L, "untouched frames digest \{h}")
+  debug_assert(h == 7100526674760115212L, "untouched frames digest \{h}")
 }

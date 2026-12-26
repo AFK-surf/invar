@@ -23,10 +23,12 @@ pub fn View::window_called_off(self : View) -> Bool {
 ///|
 /// Drawn over the rest of what `list` (a node holding it) draws while `on` holds: a key lifted out of its list and
 /// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
-/// cut and faded as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it
-/// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
-/// whole (`comes_whole`), and would put this one's out. One level only: one raised while another that holds it or that
-/// it holds is (the paint moves one block at a time) is a fault, and is not raised.
+/// cut and faded as where it is (but by a node between `list` and it that fades as one, View::group_alpha: that fade
+/// ends before what is drawn over it; said on `list` or round it, it holds both); found by a press, read out and gone to
+/// by Tab where it is in the tree. Let go, as it was. Never on a page's list (`list` a View::scrolls_window's node):
+/// that list sets its own blocks drawn over it whole (`comes_whole`), and would put this one's out. One level only: one
+/// raised while another that holds it or that it holds is (the paint moves one block at a time) is a fault, and is not
+/// raised.
 pub fn View::drawn_over_in(self : View, list : View, into on : Live[Bool]) -> View {
   let id = self.id()
   let set = fn(v : Bool) {
@@ -69,8 +71,8 @@ pub fn View::drawn_clear_while(self : View, by : View, into on : Live[Bool]) -> 
     guard self.live() is Some(n) else { return }
     let now = if v { Some(by.id()) } else { Option::None }
     if n.interact.input.extra.drawn_clear != now {
-      self.tree.drawn_clear_set(n, now)
-      // (drawn otherwise: painted again)
+      self.tree.drawn_clear_said(self.at, n, now)
+      // (painted again)
       self.tree.draws_rev = self.tree.draws_rev + 1
       self.tree.draws_any_rev = self.tree.draws_any_rev + 1
       self.tree.drawn_due = true

@@ -352,55 +352,34 @@ pub struct ComboboxScope {
 
 let combobox_scope_key : Lent[ComboboxScope] = Lent::new()
 
-fn Tree::combobox_scope_watch(self : Tree, at : Int) -> Unit {
-  let sig = match self.combobox_scope_revs.get(at) {
-    Some(s) => s
-    Option::None => {
-      let s = signals::signal(0)
-      self.combobox_scope_revs.set(at, s)
-      s
-    }
+///|
+/// What node `at` and what it holds are lent of a combobox's scope may be another than it was: each that was read for it
+/// (View::combobox_scope) told.
+fn Tree::combobox_scope_told(self : Tree, at : Int) -> Unit {
+  if self.combobox_scope_revs.is_empty() {
+    return
   }
-  let _ = sig.get()
+  signals::start_batch()
+  self.combobox_scope_put(at)
+  signals::end_batch()
 }
 
-fn Tree::combobox_scope_bump(self : Tree, at : Int) -> Unit {
+fn Tree::combobox_scope_put(self : Tree, at : Int) -> Unit {
   match self.combobox_scope_revs.get(at) {
     Some(s) => s.set(s.untracked() + 1)
     Option::None => ()
   }
-}
-
-fn Tree::combobox_scope_bump_subtree(self : Tree, root : Int) -> Unit {
-  if self.combobox_scope_revs.is_empty() {
-    return
-  }
-  let nlen = self.nodes.length()
-  let stack : Array[Int] = [root]
-  while !stack.is_empty() {
-    let at = match stack.pop() {
-      Some(v) => v
-      Option::None => break
-    }
-    if at < 0 || at >= nlen {
-      continue
-    }
-    let n = self.nodes[at]
-    if !n.is_live() {
-      continue
-    }
-    self.combobox_scope_bump(at)
-    let k0 = self.kid0(at)
-    if k0 >= 0 {
-      stack.push(k0)
-    } else {
-      for child in n.kids_arr() {
-        stack.push(child)
-      }
+  let one = self.kid0(at)
+  if one >= 0 {
+    self.combobox_scope_put(one)
+  } else {
+    for k in self.nodes[at].kids_arr() {
+      self.combobox_scope_put(k)
     }
   }
 }
 
+///|
 /// Lend `cb` to descendants of `self` so enclosed editable `TextField`s reactively adopt combobox virtual focus
 /// (including fields mounted and focused before `lends_combobox_scope` is called) without waking unrelated subtrees.
 /// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).
@@ -412,13 +391,10 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
   } else {
     combobox_scope_key.index = self.lent_push(combobox_scope_key.views, combobox_scope_key.index)
     combobox_scope_key.vals.push(cb)
+    self.tree.says(self.at, combobox_scope_key.kind)
     self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders + 1
   }
-  if self.tree.combobox_scope_reparented {
-    self.tree.combobox_scope_bump_subtree(self.at)
-  } else {
-    self.tree.combobox_scope_bump(self.at)
-  }
+  self.tree.combobox_scope_told(self.at)
   let removed = signals::ref_new(false)
   let cancel_own : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
   let remove = fn() -> Unit {
@@ -440,29 +416,30 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
       if self.tree.combobox_scope_lenders > 0 {
         self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders - 1
       }
-      self.tree.combobox_scope_bump(self.at)
+      if self.alive() {
+        self.tree.combobox_scope_told(self.at)
+      }
     }
   }
   cancel_own.v = self.owns_while(remove)
   remove
 }
 
-/// Read the nearest enclosing `ComboboxScope`, if any (reactive strictly to `self`'s ancestor chain).
+///|
+/// Read the nearest enclosing `ComboboxScope`, if any, followed: by one signal of its own, told as one is lent or taken
+/// back above it and as it is held elsewhere (Tree::combobox_scope_told).
 pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
-  let tree = self.tree
-  let nodes = tree.nodes
-  let nlen = nodes.length()
-  if self.live() is Some(first_n) {
-    tree.combobox_scope_watch(self.at)
-    let mut cur = first_n.parent()
-    while cur >= 0 && cur < nlen {
-      let n = nodes[cur]
-      if !n.is_live() {
-        break
+  if self.alive() && signals::has_active_sub() {
+    let revs = self.tree.combobox_scope_revs
+    let s = match revs.get(self.at) {
+      Some(s) => s
+      Option::None => {
+        let s = signals::signal(0)
+        revs.set(self.at, s)
+        s
       }
-      tree.combobox_scope_watch(cur)
-      cur = n.parent()
     }
+    s.get() |> ignore
   }
   self.lent(combobox_scope_key)
 }
@@ -1022,7 +999,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   }
   let entry_cap = entry; let known_cap = known; let read_cap_2 = read; let seen_cap = seen; let self_cap_2 = self; let sticks_any_cap = sticks_any; ()
 
-  tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, 0, None, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, whole, false)
+  tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, 0, None, 0.0, 0.0, 1.0, no_sticky_room, 1.0, 0.0, 1.0, 0.0, 0.0, whole, false)
   // (what was not gone through: where what names it or what it holds is an old view's, and what moves as a column
   // scrolls, as it is now; those no more read out let be)
   let shown = fn(at : Int, gen : Int) {

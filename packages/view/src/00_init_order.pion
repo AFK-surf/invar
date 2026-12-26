@@ -65,6 +65,9 @@ let clock_reads_said : collections::OrderedMap[String, Bool] = collections::orde
 
 let clock_read_places : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 
+// kept across runs, only ever counted up: how many kinds of value lent were made (says_lent_next)
+let says_lent_made : signals::Ref[Int] = signals::ref_new(0)
+
 let container_corner_lent : Lent[ContainerCorner] = Lent::new()
 
 pub let focus_enter : Int = 1

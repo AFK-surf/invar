@@ -132,6 +132,49 @@ test "a key said drawn over its column is drawn after the rest of it where it is
   lift_check(over_in_raised() == 0, "nothing left raised")
 }
 
+/// Two columns one under the other, each of keys 40 tall: 0, 1 and 2 (100, 110 and 120 wide) in the first, one 130 wide
+/// in the second. Key `over` is said drawn over the first, key 2 is `ink`.
+test "what comes after a column is drawn after its raised key too, painted alone as painted whole" {
+  let over = signals::signal(-1, same=fn(a, b) { a == b })
+  let ink = signals::signal(0x406080FFL, same=fn(a, b) { a == b })
+  let key = fn(col : view::View, w : Double, on : () -> Bool, ground : () -> Int64) -> Unit {
+    col.box(fn(k : view::View) {
+      let _ = k
+      .width(view::Live::Is(Some(w)))
+      .height(view::Live::Is(Some(40.0)))
+      .shrink(view::Live::Is(0.0))
+      .ground(view::Live::By(ground))
+      .drawn_over_in(col, view::Live::By(on))
+    })
+  }
+  let still = fn() { 0x204060FFL }
+  let t = Tester::tree(w=300.0, h=300.0, fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      key(col, 100.0, fn() { over.get() == 0 }, still)
+      key(col, 110.0, fn() { over.get() == 1 }, still)
+      key(col, 120.0, fn() { over.get() == 2 }, fn() { ink.get() })
+    })
+    root.box(fn(col : view::View) { key(col, 130.0, fn() { false }, still) })
+  })
+  t.frame()
+  let order = fn() -> String {
+    let widths : Array[String] = []
+    for d in t.drawn_order() {
+      if d.0 == 0 && d.3 >= 100.0 && d.3 <= 130.0 { widths.push(d.3.to_int().to_string()) }
+    }
+    widths.join(" ")
+  }
+  for step in [(-1, "100 110 120 130"), (0, "110 120 100 130"), (1, "100 120 110 130"), (2, "100 110 120 130"), (0, "110 120 100 130"), (-1, "100 110 120 130")] {
+    view_event(fn() { over.set(step.0) })
+    t.frame()
+    lift_check(order() == step.1, "key \{step.0} raised: \{order()}")
+    // (another key of the column drawn otherwise, the raised one as it was)
+    view_event(fn() { ink.set(ink.get() + 0x100L) })
+    t.frame()
+    lift_check(order() == step.1, "key \{step.0} still raised: \{order()}")
+  }
+}
+
 test "a key said drawn over its column inside another said so is a fault and is not raised: one level only" {
   let told : Array[String] = []
   let stop_was = view::faults_stop.v
@@ -162,4 +205,80 @@ test "a key said drawn over its column inside another said so is a fault and is 
     }
   }
   lift_check(said, "told one level only: \{told.length()}")
+}
+
+/// Keys 100 wide, told by how tall they are, as they are drawn: "(" where a fade drawn as one begins, ")" where it ends,
+/// "|" an edge put back after what it holds.
+fn over_in_said(t : Tester) -> String {
+  let out : Array[String] = []
+  for d in t.drawn_order() {
+    let (kind, _, _, w, h, _) = d
+    if kind == 14 {
+      out.push("(")
+    } else if kind == 15 {
+      out.push(")")
+    } else if kind == 0 && w == 100.0 {
+      out.push("\{h.to_int()}")
+    } else if kind == 0 && w == 200.0 {
+      out.push("|")
+    }
+  }
+  out.join(" ")
+}
+
+/// `build` as a window's tree, drawn once: what of it is drawn, in its order.
+fn over_in_drawn(build : (view::View) -> Unit) -> String {
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=0)
+  set_view_app(fn(root : view::View) { let _ = root.box(build) })
+  t.draw()
+  over_in_said(t)
+}
+
+fn over_in_key(at : view::View, h : Double) -> view::View {
+  at.box(fn(k : view::View) {
+    let _ = k.fixed(100.0, h).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0x204060FFL))
+  })
+}
+
+test "the last key of a fade, drawn over its list, leaves the fade its end: what comes after the fade is not in it" {
+  let said = over_in_drawn(fn(list : view::View) {
+    let _ = list.box(fn(g : view::View) {
+      let _ = g.group_alpha(view::Live::Is(0.4))
+      let _ = over_in_key(g, 10.0)
+      let _ = over_in_key(g, 11.0)
+      let _ = over_in_key(g, 20.0).drawn_over_in(list, view::Live::Is(true))
+    })
+    let _ = over_in_key(list, 30.0)
+  })
+  lift_check(said == "( 10 11 ) 30 20", "drawn \{said}")
+}
+
+test "a fade that ends with the list, or is the list's own, holds the key drawn over it" {
+  for own in [false, true] {
+    let said = over_in_drawn(fn(g : view::View) {
+      let list_of = fn(list : view::View) {
+        let _ = over_in_key(list, 10.0).drawn_over_in(list, view::Live::Is(true))
+        let _ = over_in_key(list, 20.0)
+      }
+      let _ = g.group_alpha(view::Live::Is(0.4))
+      if own { list_of(g) } else { let _ = g.box(list_of) }
+    })
+    lift_check(said == "( 20 10 )", "the list's own \{own}: drawn \{said}")
+  }
+}
+
+test "a key drawn over its list takes its own fade with it, and no edge of what holds it" {
+  let said = over_in_drawn(fn(list : view::View) {
+    let _ = list.box(fn(held : view::View) {
+      let _ = held.width(view::Live::Is(Some(200.0))).edge(view::Live::Is((1.0, 0xFF0000FFL)))
+      let _ = over_in_key(held, 10.0)
+      let _ = held.box(fn(lifted : view::View) {
+        let _ = lifted.group_alpha(view::Live::Is(0.4)).drawn_over_in(list, view::Live::Is(true))
+        let _ = over_in_key(lifted, 20.0)
+        let _ = over_in_key(lifted, 21.0)
+      })
+    })
+    let _ = over_in_key(list, 30.0)
+  })
+  lift_check(said == "10 | 30 ( 20 21 )", "drawn \{said}")
 }

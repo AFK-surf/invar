@@ -1,0 +1,175 @@
+// What waits for a time of its own (a double click's second press, a tip's pointer, a caret's half, a held key or
+// button) goes by the moments things came, not by the frames between: at each rate it is so at the same moment, and
+// drawn in the display's first frame from then. Each input here comes between two frames.
+
+import "headless"
+import "headless_core"
+import "signals"
+import "ui"
+import "view"
+
+///|
+let ware_rates : Array[Double] = [60.0, 120.0, 144.0, 240.0]
+
+///|
+fn ware_held(holds : Bool, why : String) -> Unit {
+  if !holds { panic(why) }
+}
+
+///|
+/// `got` is the display's first frame from `due`: none before it, none left out.
+fn ware_first_frame(got : Double, due : Double, hz : Double, what : String) -> Unit {
+  ware_held(got >= due - 0.001 && got < due + 1000.0 / hz + 0.001, "\{hz} a second: \{what} at \{got}, due from \{due}")
+}
+
+///|
+fn ware_tester(root : (view::View) -> Unit, hz : Double) -> ui::Tester {
+  let t = ui::Tester::tree(root, w=400.0, h=300.0, pointing=ui::Pointing::Mouse)
+  t.run_shown(500.0)
+  t.set_frame_period(1000.0 / hz)
+  t.frame()
+  t
+}
+
+///|
+test "at each rate: two clicks are a double click by the time between them alone" {
+  for hz in ware_rates {
+    for off in [-7.0, -0.4, 0.4, 7.0] {
+      let twice = signals::signal(0)
+      let t = ware_tester(fn(root) {
+        root.box(fn(b : view::View) {
+          b.width(100.0).height(40.0).words("Open").on_double_press(fn() { twice.set(twice.get() + 1) })
+        })
+      }, hz)
+      let first = t.time() + 41.3
+      let click = fn(at : Double) {
+        t.input_at(at - 30.0)
+        t.touch(0, 50.0, 20.0)
+        t.input_at(at)
+        t.touch(2, 50.0, 20.0)
+      }
+      click(first)
+      click(first + ui::double_click_ms + off)
+      ware_held((twice.untracked() == 1) == (off < 0.0), "\{hz} a second: \{off} ms from the longest, taken \{twice.untracked()} times")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "at each rate: a tip is drawn in the first frame its wait is over" {
+  for hz in ware_rates {
+    let t = ware_tester(fn(root) {
+      root.padding((100.0, 100.0, 0.0, 0.0))
+      tooltip(root, "What it does", fn(b : view::View) { b.width(100.0).height(30.0).words("Button") })
+    }, hz)
+    let came = t.time() + 23.7
+    let mut seen = -1.0
+    t.each_frame(Some(fn() { if seen < 0.0 && t.drawn_of("What it does") is Some(_) { seen = t.time() } }))
+    t.input_at(came)
+    t.move_to(150.0, 115.0)
+    t.run_shown(1000.0)
+    ware_first_frame(seen, came + 400.0, hz, "the tip")
+    t.dispose()
+  }
+}
+
+///|
+/// Whether the last frame drew a caret: a thin upright rect that is seen.
+fn ware_caret(t : ui::Tester) -> Bool {
+  for r in t.drawn_instances() {
+    if r[5] == 0.0 && r[2] <= 2.0 && r[3] >= 10.0 && r[11] > 0.5 { return true }
+  }
+  false
+}
+
+///|
+test "at each rate: a caret is shown and hidden in turn, each half as long" {
+  for hz in ware_rates {
+    let f = ui::Field::new()
+    let t = ware_tester(fn(root) {
+      root.box(fn(b : view::View) {
+        b.width(200.0)
+        ui::field(b, f, max_lines=1, font_size=15.0, line=22.0, label="Name")
+      })
+    }, hz)
+    f.focus()
+    t.frame()
+    let typed = t.time() + 13.9
+    t.input_at(typed)
+    t.text_told("a", typed)
+    let mut shown = true
+    let turns : Array[Double] = []
+    t.each_frame(Some(fn() {
+      let now = ware_caret(t)
+      if now != shown {
+        turns.push(t.time())
+        shown = now
+      }
+    }))
+    t.run_shown(ui::caret_blink_ms * 6.0 + 100.0)
+    ware_held(turns.length() == 6, "\{hz} a second: \{turns.length()} turns of the caret")
+    for i in 0..<turns.length() {
+      ware_first_frame(turns[i], typed + ui::caret_blink_ms * (i + 1).to_double(), hz, "turn \{i + 1} of the caret")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "at each rate: each repeat of a held key is drawn in the next frame, none lost" {
+  for hz in ware_rates {
+    let at = signals::signal(0)
+    let t = ware_tester(fn(root) {
+      root.on_key(fn(k) {
+        if k.code == headless_core::key_down { at.set(at.get() + 1) }
+        k.code == headless_core::key_down
+      })
+      root.words(fn() { "row \{at.get()}" })
+    }, hz)
+    let from = t.time() + 11.3
+    let mut came = 0
+    t.each_frame(Some(fn() {
+      ware_held(t.drawn_of("row \{came}") is Some(_), "\{hz} a second: \{came} came by \{t.time()}, drawn otherwise")
+    }))
+    for i in 0..<20 {
+      let moment = from + i.to_double() * 33.3
+      t.input_at(moment)
+      t.key_told(headless_core::key_down, 0, moment)
+      came = came + 1
+    }
+    t.run_shown(100.0)
+    ware_held(at.untracked() == 20, "\{hz} a second: \{at.untracked()} of 20 taken")
+    t.dispose()
+  }
+}
+
+///|
+test "at each rate: a held button's repeats are each drawn in the first frame from its moment" {
+  for hz in ware_rates {
+    let count = signals::signal(0)
+    let t = ware_tester(fn(root) {
+      root.box(fn(b : view::View) {
+        b.width(100.0).height(40.0).on_press(fn() { })
+        headless::repeat_hold(b, fn() { count.set(count.get() + 1) })
+        b.words(fn() { "count \{count.get()}" })
+      })
+    }, hz)
+    let down = t.time() + 9.7
+    let mut last = 0
+    t.each_frame(Some(fn() {
+      while t.drawn_of("count \{last}") is None {
+        ware_first_frame(t.time(), down + 400.0 + 70.0 * last.to_double(), hz, "repeat \{last + 1}")
+        last = last + 1
+      }
+    }))
+    t.input_at(down)
+    t.touch(0, 50.0, 20.0)
+    // (let go just after the tenth)
+    t.input_at(down + 400.0 + 70.0 * 9.0 + 0.4)
+    t.touch(2, 50.0, 20.0)
+    t.run_shown(300.0)
+    ware_held(count.untracked() == 10 && last == 10, "\{hz} a second: \{count.untracked()} repeats, \{last} drawn, 10 due")
+    t.dispose()
+  }
+}

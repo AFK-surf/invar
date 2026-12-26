@@ -784,6 +784,8 @@ fn popover_attach_pill_trigger_morph(
   if trig_pill.alive() {
     let _ = signals::untracked(fn() { trig_pill.laid_size_told() })
   }
+  // (read by each closure that asks where the pill is on its way, not by `live_pill_geom`: that is asked at once too)
+  let pill_moved = ovl_placed_told(v, trig_pill)
   let live_pill_geom = fn() -> LivePillGeom {
     // Use `placed_window_base_now()` (placed window bounds excluding transient `morph_overlay`
     // offsets) so `op` / `trig_pill`'s own recoil animations never feed back into `tx_win` / `tx_mid`
@@ -1146,6 +1148,7 @@ fn popover_attach_pill_trigger_morph(
   let eval_trig = fn() -> (Double, Bool, LiquidMorphFrame) {
     let t = t_way.shown(trig_pill)
     let closing = is_closing.get()
+    pill_moved.get()
     if op.alive() {
       let _ = op.laid_size_told()
     }
@@ -1452,6 +1455,7 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(child)
         let closing = is_closing.get()
+        pill_moved.get()
         let (px_win, py_win, mw, mh) = shell_bounds()
         let f = eval_frame(px_win, py_win, mw, mh, closing, t)
         let glass_ready = if closing { close_glass_ready(t, f) } else { true }
@@ -1474,6 +1478,7 @@ fn popover_attach_pill_trigger_morph(
           let (_, dx) = face_pose()
           return (if child.dir_now() is Rtl { -dx } else { dx }, 0.0)
         }
+        pill_moved.get()
         if is_closing.get() {
           // Grouped icons retain their resting coordinates.
           return (0.0, 0.0)
@@ -1973,6 +1978,7 @@ fn popover_attach_pill_trigger_morph(
       let t = t_way.shown(v)
       cur_morph_t.v = t
       let closing = is_closing.get()
+      pill_moved.get()
       let (px_win, py_win, w, h) = v.placed_window_now()
       let f = eval_frame(px_win, py_win, dmax(w, 1.0), dmax(h, 1.0), closing, t)
       Some((t, closing, w, h, f))
@@ -2035,6 +2041,7 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(content_box)
         let closing = is_closing.get()
+        pill_moved.get()
         let (px_win, py_win, w, h) = v.placed_window_now()
         let f = eval_frame(px_win, py_win, dmax(w, 1.0), dmax(h, 1.0), closing, t)
         let lens = lm_menu_content_lens(dmax(w, 1.0), dmax(h, 1.0), radius, f)
@@ -2056,6 +2063,7 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(content_box)
         let closing = is_closing.get()
+        pill_moved.get()
         if !closing && is_open_rest(t) {
           1.0
         } else {
@@ -2082,6 +2090,7 @@ fn popover_attach_pill_trigger_morph(
         }
         let t = t_way.shown(content_box)
         let closing = is_closing.get()
+        pill_moved.get()
         if !closing && is_open_rest(t) {
           (0.0, 0.0)
         } else {

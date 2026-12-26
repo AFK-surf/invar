@@ -47,17 +47,16 @@ struct LcgRun {
 // 4); frames then glide on
 // as long as `rest` frames more)
 fn lcg_run(cull : Bool, long : Int, moves : Array[(Int, Double)], rest~ : Int = 0) -> LcgRun {
-  set_view_cull_enabled(cull)
   let scroll = view::Scroll::list()
   let dx = signals::signal(0.0)
-  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0, begun=fn() { set_view_cull_enabled(cull) })
   t.set_groups(true)
   t.set_rows_on_pixels(true)
   set_view_app(fn(root : view::View) { lcg_chat(root, scroll, long, dx) })
   t.draw()
   t.frame_at(16.0)
   t.frame_at(32.0)
-  let left0 = list_cull_left.v
+  let left0 = walk_counts.list_left
   let run = LcgRun::{ shown: [], glyphs: [], left: 0 }
   let period = 1000.0 / 120.0
   let mut at = 48.0
@@ -85,7 +84,7 @@ fn lcg_run(cull : Bool, long : Int, moves : Array[(Int, Double)], rest~ : Int = 
     frame(at)
     at = at + period
   }
-  let run = LcgRun::{ ..run, left: list_cull_left.v - left0 }
+  let run = LcgRun::{ ..run, left: walk_counts.list_left - left0 }
   t.dispose()
   set_view_cull_enabled(true)
   run
@@ -297,13 +296,13 @@ fn lcg_blurred_left(blur : Double) -> Int {
       })
     })
   })
-  let left0 = list_cull_left.v
+  let left0 = walk_counts.list_left
   t.draw()
   t.frame_at(16.0)
   scroll.put(400.0)
   t.frame_at(32.0)
   t.frame_at(48.0)
-  let left = list_cull_left.v - left0
+  let left = walk_counts.list_left - left0
   t.dispose()
   left
 }
@@ -392,11 +391,10 @@ fn lcg_red_far(s : FixedArray[Float], from : Int, count : Int, frame : Bool, ox 
 // (the bordered column drawn, then each of `moves` a frame, its top line said anew: put `v` across (kind 3) or
 // scrolled to `v` (kind 4))
 fn lcg_kept_run(cull : Bool, mixed : Bool, moves : Array[(Int, Double)], nested~ : Bool = false) -> LcgKept {
-  set_view_cull_enabled(cull)
   let scroll = view::Scroll::list()
   let dx = signals::signal(0.0)
   let tick = signals::signal(0)
-  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0, begun=fn() { set_view_cull_enabled(cull) })
   t.set_groups(true)
   t.set_rows_on_pixels(true)
   set_view_app(fn(root : view::View) { lcg_bordered(root, scroll, mixed, nested, dx, tick) })

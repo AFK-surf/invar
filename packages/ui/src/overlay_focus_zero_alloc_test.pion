@@ -91,10 +91,10 @@ test "roving stop priority and sparse group expiry at the frame boundary" {
   let t = Tester::new(fn(_) { })
   t.frame()
   let c = g()
-  let gr = Group::{ orientation: Orientation::Both, wrap: true, current: 3, preferred: 2, frame: 120 }
+  let gr = Group::{ orientation: Orientation::Both, wrap: true, current: 3, preferred: 2, built: 2000.0 }
   c.groups.set(7, gr)
-  c.groups.set(8, Group::{ ..gr, frame: 1 })
-  c.groups.set(9, Group::{ ..gr, frame: 119 })
+  c.groups.set(8, Group::{ ..gr, built: 16.0 })
+  c.groups.set(9, Group::{ ..gr, built: 1983.0 })
   c.groups.remove(8)
   c.last_focusables = [routing_stop(8, 0, 6), routing_stop(1, 0, 7), routing_stop(2, 0, 7), routing_stop(3, 0, 7)]
   debug_assert(c.group_items(7).length() == 3 && c.group_stop(7).id == 3, "current")
@@ -102,8 +102,8 @@ test "roving stop priority and sparse group expiry at the frame boundary" {
   debug_assert(c.group_stop(7).id == 2, "preferred")
   gr.preferred = 0
   debug_assert(c.group_stop(7).id == 1, "first")
-  c.frame_no = 240
+  c.drawn_ms = 4000.0
   c.focus_frame_end()
-  debug_assert(c.groups.contains(7) && !c.groups.contains(9), "only older than 120 frames")
+  debug_assert(c.groups.contains(7) && !c.groups.contains(9), "only those not built for longer than they are kept")
   t.dispose()
 }

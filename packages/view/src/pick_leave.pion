@@ -120,7 +120,7 @@ fn show_held_share(v : View, going : Bool, at : Double) -> Double {
 /// Whether place `p` lies in a block of a page's list whose insides go its way (Tree's list_inner, joining): there a
 /// pick leaving is held by its place's way (the file's head).
 fn Tree::pick_held(self : Tree, p : View) -> Bool {
-  let own = self.column_of(p.at)
+  let own = self.box_holder(p.at)
   guard own >= 0 else { return false }
   let list = self.list_of(own)
   match collections::ordered_map_get_mapkey(self.list_inner, list) {
@@ -367,6 +367,10 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
         // (its place's way from as big as it is now to what it holds now: down its column, or along its row; read
         // before old.fader is taken out of flow)
         let from = tree.along_now(p.at, at)
+        // (where the place stood across in the window before the change: what fades is kept there, below. Read as it was
+        // last placed, laying out nothing: a list said `flips` that met its block at another height before it is told of
+        // this change would let go of its way, what is under the block jumping to where it rests)
+        let (was_x, was_y, _, _) = p.placed_window_now()
         changes.v = changes.v + 1
         let change = changes.v
         // (laid out again where it rested holding nothing: its way from nothing)
@@ -492,10 +496,8 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           }
           p.leave(old.fader, 0.0)
         } else {
-          // (where the place stands across in the window before the change: what fades is kept there, below)
           let row = tree.along_row_at(p.at)
           let laid = tree.nodes[old.fader.at].flex
-          let (was_x, was_y, _, _) = p.laid_window_now()
           // (and as big as it was laid, out of the flow: not shrunk to what it holds, a ground stretched across its place
           // or words centred in it drawn where and as big as they were till it is gone)
           let st = laid.style_mut()

@@ -269,9 +269,9 @@ test "headers dropped by raise_ranges and cut by spans_cut are reused, the kept 
   }
   list_heads.clear()
   let hc = FixedArray::make(4, 0.0)
-  c.list_head_put(0, 9991, 0, 3, 0.0, 0.0, 0.0, view::NodeId::{ at: 1, gen: 0 }, 1.0, 0.0, 0.0, hc)
-  c.list_head_put(3, 9992, 0, 4, 0.0, 0.0, 0.0, view::NodeId::{ at: 2, gen: 0 }, 1.0, 0.0, 0.0, hc)
-  c.list_head_put(8, 9993, 0, 2, 0.0, 0.0, 0.0, view::NodeId::{ at: 3, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(0, 9991, 0, 3, 0.0, 0.0, view::NodeId::{ at: 1, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(3, 9992, 0, 4, 0.0, 0.0, view::NodeId::{ at: 2, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(8, 9993, 0, 2, 0.0, 0.0, view::NodeId::{ at: 3, gen: 0 }, 1.0, 0.0, 0.0, hc)
   let h0 = list_heads[0]
   let h1 = list_heads[1]
   let h2 = list_heads[2]
@@ -280,7 +280,7 @@ test "headers dropped by raise_ranges and cut by spans_cut are reused, the kept 
   lhp_check(list_heads[1].at == 6, "trailing header not moved to 6")
   lhp_check(list_heads_spare.length() == 1 && physical_equal(list_heads_spare[0], h1), "the dropped header not kept for reuse")
   // (said again: the dropped one reused, its numbers written anew)
-  c.list_head_put(7, 9994, 0, 1, 0.0, 5.0, 6.0, view::NodeId::{ at: 4, gen: 0 }, 2.0, 0.0, 0.0, hc)
+  c.list_head_put(7, 9994, 0, 1, 5.0, 6.0, view::NodeId::{ at: 4, gen: 0 }, 2.0, 0.0, 0.0, hc)
   lhp_check(list_heads_spare.is_empty() && physical_equal(list_heads[2], h1), "the spare header not reused")
   lhp_check(h1.at == 7 && h1.bx == 5.0 && h1.by == 6.0 && h1.s == 2.0 && h1.loose_moves < 0 && h1.head[12] == 9994.0f, "the reused header kept old numbers")
   // (cut where the frame's instances end now: the headers past it kept for reuse, the last one first)

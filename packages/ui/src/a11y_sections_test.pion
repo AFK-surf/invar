@@ -52,7 +52,6 @@ test "section stacking paint clips: section_slot intersects ancestor clips durin
     h=380.0,
   )
   // Real device paint path (keeps ride_kept row caching active)
-  t.check_looks(false)
   t.draw()
 
   // 1. Scroll Flow header h/B by whole pixels so ride_kept_for -> ride_again runs:
@@ -134,7 +133,6 @@ test "cut_across disjoint and touching intersections emit inverted square clips 
         w=200.0,
         h=140.0,
       )
-      t.check_looks(false)
 
       // 1a. Live view_paint path with cull enabled: strictly inverted clip (0,0,-1,-1) culls the leaf cleanly.
       set_view_cull_enabled(true)

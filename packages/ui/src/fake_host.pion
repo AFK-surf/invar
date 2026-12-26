@@ -4655,11 +4655,13 @@ fn FakeHost::present(self : FakeHost, _ : FixedArray[Float], _ : Int, _ : Double
   self.frames_on = self.frames_on + 1
   self.instances = c.ninst
   host_presented_now(c.inst, c.ninst)
-  // (what of it was drawn not as laid out, as it is presented: held at the frame's end, tester_placed.pion)
-  placed_at_present()
-  // (what the window's tree keeps against what working it out whole gives, as it is presented: held at the frame's
-  // end, tester.pion)
-  kept_at_present()
+  if tester_checks.v {
+    // (what of it was drawn not as laid out, as it is presented: held at the frame's end, tester_placed.pion)
+    placed_at_present()
+    // (what the window's tree keeps against what working it out whole gives, as it is presented: held at the frame's
+    // end, tester.pion)
+    kept_at_present()
+  }
   // (presenting it taking the time said: its clock moved on by it, as a device's GPU may hold a frame)
   if self.present_ms > 0.0 {
     self.time = self.time + self.present_ms
@@ -5747,9 +5749,9 @@ fn FakeHost::rows_on_pixels(self : FakeHost) -> Bool {
 
 ///|
 /// The window's tree keeps where in the source each node was made, for what a test finds to say where to change it
-/// (view's source.pion), unless the test runs it as a device does (Tester::new's `keeps_sources`).
+/// (view's source.pion), unless the test runs it as a device does (Tester::new's `keeps_sources`, tester_checks).
 fn FakeHost::keeps_sources(self : FakeHost) -> Bool {
-  self.keeps_sources
+  self.keeps_sources && tester_checks.v
 }
 
 ///|

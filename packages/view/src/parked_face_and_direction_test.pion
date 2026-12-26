@@ -1,0 +1,95 @@
+// Tests for words_face and direction propagation when a subtree is parked and re-attached.
+
+import "signals"
+
+fn pe_dir(d : Option[Direction]) -> String {
+  match d {
+    Some(x) => x.to_string()
+    Option::None => "-"
+  }
+}
+
+fn pe_int(d : Option[Int]) -> String {
+  match d {
+    Some(x) => x.to_string()
+    Option::None => "-"
+  }
+}
+
+test "parked face and direction: only left to right ever said, its sayer let go while what follows it is held by nothing" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let l = root.box(fn(b) { b.dir(Is(Some(Direction::Ltr))) |> ignore })
+  let r = l.box(fn(_) { () })
+  let seen = signals::ref_new(Option::None)
+  let _ = signals::effect(fn() { seen.v = r.dir_said() })
+  t.frame(100.0, 100.0, now=0.0)
+  let was = seen.v
+  let wake = l.park(r)
+  root.drop(l)
+  root.take_in(r)
+  wake()
+  t.frame(100.0, 100.0, now=16.0)
+  let out = "followed \{pe_dir(was)}, then \{pe_dir(seen.v)} where asked now says \{pe_dir(r.dir_said())}"
+  t.dispose()
+  debug_assert(seen.v is None, out)
+}
+
+test "parked face and direction: the one face said, its sayer let go while its words are held by nothing" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let f = root.box(fn(b) { b.words_face(Is(Some(4))) |> ignore })
+  let w = f.box(fn(b) { b.words(Is("words")) |> ignore })
+  let seen = signals::ref_new(Option::None)
+  let _ = signals::effect(fn() { seen.v = w.words_face_now() })
+  t.frame(100.0, 100.0, now=0.0)
+  let was = w.words_face_said()
+  let wake = f.park(w)
+  root.drop(f)
+  root.take_in(w)
+  wake()
+  t.frame(100.0, 100.0, now=16.0)
+  t.frame(100.0, 100.0, now=32.0)
+  let (now, asked, told) = (w.words_face_said(), w.words_face_now(), seen.v)
+  t.dispose()
+  debug_assert(now == 0, "words in face \{was}, then still in \{now}; asked \{pe_int(asked)}, told \{pe_int(told)}")
+}
+
+test "parked face and direction: the same with another face said elsewhere" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  root.box(fn(b) { b.words_face(Is(Some(7))) |> ignore }) |> ignore
+  let f = root.box(fn(b) { b.words_face(Is(Some(4))) |> ignore })
+  let w = f.box(fn(b) { b.words(Is("words")) |> ignore })
+  t.frame(100.0, 100.0, now=0.0)
+  let was = w.words_face_said()
+  let wake = f.park(w)
+  root.drop(f)
+  root.take_in(w)
+  wake()
+  t.frame(100.0, 100.0, now=16.0)
+  let now = w.words_face_said()
+  t.dispose()
+  debug_assert(now == 0, "words in face \{was}, then still in \{now}")
+}
+
+test "parked face and direction: an overlay linked under a face, the anchor held by nothing" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let f = root.box(fn(b) { b.words_face(Is(Some(4))) |> ignore })
+  let row = f.box(fn(_) { () })
+  let anchor = row.box(fn(_) { () })
+  let over = root.box(fn(v) { v.inherit_context_from(anchor) |> ignore })
+  let w = over.box(fn(b) { b.words(Is("words")) |> ignore })
+  t.frame(100.0, 100.0, now=0.0)
+  let was = w.words_face_said()
+  let wake = f.park(row)
+  t.frame(100.0, 100.0, now=16.0)
+  let out = w.words_face_said()
+  f.take_in(row)
+  wake()
+  t.frame(100.0, 100.0, now=32.0)
+  let back = w.words_face_said()
+  t.dispose()
+  debug_assert(was == 4 && out == 0 && back == 4, "in \{was}, the anchor put by: \{out}, held again: \{back}")
+}

@@ -61,7 +61,7 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let k = chain[j]
     let ps = self.nodes[holder].flex.style
     let ks = self.nodes[k].flex.style
-    let mut kw = if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
+    let mut kw = if self.lays_in_row(holder) {
       if ks.grow > 0.0 {
         let mut others = 0.0
         let mut count = 0

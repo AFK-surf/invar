@@ -74,3 +74,167 @@ test "order_rank: repeated NodeIds receive equal ranks matching drawn_later befo
   check("after frame")
   t.dispose()
 }
+
+///|
+test "order_rank: what is put by is in nothing the root holds, and of no rank, once the order is made without it" {
+  let made : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(a) {
+      made.push(a)
+      a.box(fn(b) {
+        made.push(b)
+        b.box(fn(c) { made.push(c) }) |> ignore
+      }) |> ignore
+      a.box(fn(_) { () }) |> ignore
+    }) |> ignore
+    root.box(fn(_) { () }) |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(300.0, 200.0, now=0.0)
+  let (a, b, c) = (made[0], made[1], made[2])
+  let ids = [a.id(), b.id(), c.id()]
+  let all = t.visual_ranks(ids)
+  order_rank_assert(all[0] >= 0 && all[1] > all[0] && all[2] > all[1] && t.top_of(c.at) == a.at, "held: \{all[0]}, \{all[1]}, \{all[2]}")
+  a.park(b) |> ignore
+  for now in [1.0, 2.0] {
+    let some = t.visual_ranks(ids)
+    order_rank_assert(some[0] >= 0 && some[1] == -1 && some[2] == -1, "put by: \{some[0]}, \{some[1]}, \{some[2]}")
+    order_rank_assert(t.top_of(b.at) == -1 && t.top_of(c.at) == -1, "put by, it is in \{t.top_of(b.at)}, what it holds in \{t.top_of(c.at)}")
+    t.frame(300.0, 200.0, now~)
+  }
+  a.take_in(b)
+  order_rank_assert(t.top_of(c.at) == a.at && t.visual_ranks(ids)[2] > all[0], "taken in again")
+  t.dispose()
+}
+
+///|
+fn order_rank_walk(t : Tree, at : Int, place : Array[Int], count : Array[Int]) -> Unit {
+  place[at] = count[0]
+  count[0] += 1
+  for k in t.kids_of(at) {
+    order_rank_walk(t, k, place, count)
+  }
+}
+
+///|
+/// Where each node comes as the tree is walked, each after what holds it (-1: not reached): what the root holds in the
+/// order of the window's stack of layers where `layers`, else as it holds it, the root first.
+fn order_rank_places(t : Tree, layers : Bool) -> Array[Int] {
+  let place = Array::make(t.nodes.length(), -1)
+  let n = [0]
+  if layers {
+    for k in t.root_layers() {
+      order_rank_walk(t, k, place, n)
+    }
+  } else {
+    order_rank_walk(t, 0, place, n)
+  }
+  place
+}
+
+///|
+/// Of `ats`, those `of` holds for, the one that comes first by `place` and the one that comes last: -1 for none.
+fn order_rank_ends(ats : Array[Int], place : Array[Int], of : (Int) -> Bool) -> (Int, Int) {
+  let mut first = -1
+  let mut last = -1
+  for at in ats {
+    if place[at] >= 0 && of(at) {
+      if first < 0 || place[at] < place[first] {
+        first = at
+      }
+      if last < 0 || place[at] > place[last] {
+        last = at
+      }
+    }
+  }
+  (first, last)
+}
+
+///|
+test "order_rank: which of two is drawn later, which modal layer is topmost, who takes back and forward are as the tree walked has them" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let nodes : Array[View] = [t.root()]
+  let put_by : Array[View] = []
+  let mut seed = 977
+  let die = fn(n : Int) -> Int {
+    seed = (seed * 1103 + 12289) % 1000003
+    (seed / 7) % n
+  }
+  let seen : Array[Int] = [0, 0, 0, 0, 0, 0]
+  let at_of = fn(id : Option[NodeId]) -> Int {
+    match id {
+      Some(x) => x.at
+      Option::None => -1
+    }
+  }
+  for step in 0..<600 {
+    let v = nodes[die(nodes.length())]
+    let boxed = v.alive() && v.at != 0 && !t.nodes[v.at].slot()
+    match die(18) {
+      0 | 1 | 2 | 3 => v.box(fn(b : View) { nodes.push(b) }) |> ignore
+      4 | 5 => v.contents(fn(s : View) { nodes.push(s) }) |> ignore
+      6 | 7 => if boxed { v.stacked(Is(die(3) - 1)) |> ignore }
+      8 => if boxed { v.over_all(Is(die(3) == 0)) |> ignore }
+      // (none in the first half: under one nothing takes back or forward)
+      9 | 10 => if boxed && step >= 300 { v.modal(Is(die(4) > 0)) |> ignore }
+      11 | 12 | 13 =>
+      if boxed {
+        if die(2) == 0 {
+          v.takes_back(fn() { () }) |> ignore
+        } else {
+          v.takes_forward(fn() { () }) |> ignore
+        }
+      }
+      14 =>
+      match v.parent() {
+        Some(p) if v.alive() => {
+          p.park(v) |> ignore
+          put_by.push(v)
+        }
+        _ => ()
+      }
+      15 | 16 =>
+      if put_by.length() > 0 && v.alive() && t.held_from_root(v.at) {
+        let i = die(put_by.length())
+        v.take_in(put_by[i])
+        put_by.remove(i) |> ignore
+      }
+      _ =>
+      match v.parent() {
+        Some(p) if die(4) == 0 => p.drop(v)
+        _ => ()
+      }
+    }
+    if step % 9 == 0 {
+      t.frame(300.0, 200.0, now=step.to_double())
+    }
+    let drawn = order_rank_places(t, true)
+    let held = order_rank_places(t, false)
+    for _ in 0..<12 {
+      let (a, b) = (nodes[die(nodes.length())], nodes[die(nodes.length())])
+      if a.alive() && b.alive() {
+        let (da, db) = (drawn[a.at], drawn[b.at])
+        let later = da >= 0 && db >= 0 && da > db
+        order_rank_assert(t.drawn_later(a.id(), b.id()) == later, "step \{step}: \{a.at}, \{b.at} drawn at \{da}, \{db}")
+        seen[0] += if later { 1 } else { 0 }
+        if held[a.at] >= 0 && held[b.at] >= 0 {
+          order_rank_assert(t.comes_after(a.at, b.at) == (held[a.at] > held[b.at]), "step \{step}: \{a.at}, \{b.at} held at \{held[a.at]}, \{held[b.at]}")
+          seen[1] += if held[a.at] > held[b.at] && !later { 1 } else { 0 }
+        }
+      }
+    }
+    let (under, top) = order_rank_ends(t.modals, drawn, fn(_) { true })
+    order_rank_assert(at_of(t.modal_top()) == top, "step \{step}: topmost \{at_of(t.modal_top())}, not \{top}")
+    let (back_first, back) = order_rank_ends(t.backs, held, fn(at) { !t.pressless_at(at) })
+    order_rank_assert(at_of(t.back_taker()) == back, "step \{step}: back taken by \{at_of(t.back_taker())}, not \{back}")
+    let (forward_first, forward) = order_rank_ends(t.forwards, held, fn(at) { !t.pressless_at(at) })
+    order_rank_assert(at_of(t.forward_taker()) == forward, "step \{step}: forward taken by \{at_of(t.forward_taker())}, not \{forward}")
+    seen[2] += if top != under { 1 } else { 0 }
+    seen[3] += if back != back_first { 1 } else { 0 }
+    seen[4] += if forward != forward_first { 1 } else { 0 }
+    seen[5] += if put_by.length() > 0 { 1 } else { 0 }
+  }
+  for i, k in seen {
+    order_rank_assert(k > 40, "of kind \{i}: \{k} seen (\{nodes.length()} made)")
+  }
+  t.dispose()
+}

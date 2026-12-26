@@ -1,9 +1,11 @@
 import "signals"
 
 // The face a subtree's words are set in (View::words_face): one of the faces the app gives for words that name it
-// (@ui.face_add's 3, @hostapi.face_code, to 30), said on what holds them and followed by every words node made in it after (its plain words,
-// its words in pieces, a field's), each looking for it up through what holds it (across what is shown in another's
-// place: View::inherit_context_from). A tree where nothing says one looks for nothing: no binding, nothing read.
+// (@ui.face_add's 3, @hostapi.face_code, to 30), said on what holds them. Its words nodes (its plain words, its words in
+// pieces, a line placed ahead of time) bind nothing for it: each takes the one in force as it is made
+// (View::words_setup), and is told another (Tree::words_face_told) as what holds it says one and as it is held or
+// linked elsewhere (what is shown in another's place takes the face said there: View::inherit_context_from). A tree
+// where nothing says one looks for nothing.
 
 ///|
 /// The least and the most face a subtree's words may be set in (View::words_face): the code face, 3 (hostapi's
@@ -14,14 +16,6 @@ pub let words_face_least : Int = 3
 
 ///|
 pub let words_face_most : Int = 30
-
-///|
-/// A face said by one node for the words of what it holds: as said (a value, or followed), and as it is now (worked out
-/// once a change for all that read it, broadcast: as many words as it holds told at once is no fan-out to fault).
-struct WordsFaceSlot {
-  source : signals::Signal[Live[Option[Int]]]
-  memo : signals::Computed[Option[Int]]
-}
 
 ///|
 /// `face` as a face words may be set in (words_face_least to words_face_most), else none.
@@ -35,136 +29,83 @@ pub fn words_face_valid(face : Option[Int]) -> Option[Int] {
 ///|
 /// The face the words of what it holds are set in (`Some(f)`, f one of words_face_least to words_face_most), as it
 /// changes; `None`, or any other, says nothing: they are in the face the nearest of what holds it says, else their own.
-/// On the same node, `words_face` may be called before or after `words`, `words_runs`, or `words_placed`; for
-/// descendants, it must still be said before they are made (as ui's Context is provided): words made in it before take
-/// nothing of it. What says it in its words in pieces (a piece's own `face`, its code, `mono`) is kept as it says; a
-/// field said `mono` stays in it. Said again on the same node, followed in place.
+/// Said on the node whose words they are, before or after them; on what holds them, before they are made (as ui's
+/// Context is provided): words made in it before take it only where some node of the tree had said a face by then. What
+/// says it in its words in pieces (a piece's own `face`, its code, `mono`) is kept as it says; a field said `mono` stays
+/// in it. Said again on the same node, followed in place.
 pub fn View::words_face(self : View, into face : Live[Option[Int]], loc~ : String = "") -> View {
-  guard self.alive() else { return self }
-  let tree = self.tree
-  let at = self.at
-  let gen = self.gen
-  match tree.words_faces.get(at) {
-    Some((g, slot)) if g == gen => {
-      slot.source.set(face)
-      return self
-    }
-    _ => ()
-  }
-  let source = signals::signal_by(face, same=fn(_, _) { false })
-  // (kept by the tree and let go with the node by hand, below: no owner of its own, none made for it)
-  let memo = signals::detached(fn() {
-    signals::computed_by(
-      // (as words may take it: one they may not take is none, so another such told after is no change)
-      fn(_prev : Option[Option[Int]]) -> Option[Int] {
-        words_face_valid(
-          match source.get() {
-            Live::Is(v) => v
-            Live::By(f) => f()
-          },
-        )
-      },
-      same=fn(a, b) { a == b },
-    )
+  self.bind(loc=loc, .WordsFace, face, .Said, fn(tree, at, f) {
+    tree.words_face_says(at, words_face_valid(f).unwrap_or(0))
   })
-  memo.set_broadcast(true)
-  tree.words_faces.set(at, (gen, WordsFaceSlot::{ source, memo }))
-  match tree.words_face_memos.get(at) {
-    Some((g, _)) if g == gen =>
-    if at == 0 {
-      match tree.root_words_face_rev {
-        Some(sig) => sig.set(sig.untracked() + 1)
-        Option::None => ()
-      }
-    } else {
-      tree.bump_parent_rev(at, gen)
-    }
-    _ => ()
-  }
-  let _ = self.owns(fn() {
-    memo.dispose()
-    match tree.words_faces.get(at) {
-      Some((g, _)) if g == gen => tree.words_faces.remove(at)
-      _ => ()
-    }
-  })
-  // If words/words_runs/words_placed already ran on this node while the tree had no words_faces,
-  // bind WordsFace now so same-node chaining order does not matter (without back-scanning descendants).
-  if self.live() is Some(n) &&
-  !n.prop_has(Prop::WordsFace.ord()) &&
-  (n.flex.is_ctx_measure() || n.words != "" || !n.look.extra_part.runs.is_empty() ||
-    (tree.placed_words_n > 0 && tree.placed_at(at, gen) is Some(_))) {
-    self.words_face_followed(loc)
-  }
   self
 }
 
 ///|
-/// What node `at` kept of its resolved words face let go with it.
-fn Tree::drop_words_face_at(self : Tree, at : Int) -> Unit {
-  if !self.words_face_memos.is_empty() {
-    match self.words_face_memos.get(at) {
-      Some((_, m)) => {
-        m.dispose()
-        self.words_face_memos.remove(at)
+/// Node `at` says `face` (0: one, none now) for the words of what it holds: they are told it.
+fn Tree::words_face_says(self : Tree, at : Int, face : Int) -> Unit {
+  let first = !self.says_itself(at, says_face)
+  if !first && self.words_face_own(at) == face {
+    return
+  }
+  if first {
+    self.faces_said = self.faces_said + 1
+    self.faces_ever = true
+    // (its own words made before, as nothing said one: they follow it as if made after. Words alone measure so)
+    let n = self.nodes[at]
+    if (n.look.bits & look_words_faced) == 0L && n.flex.is_ctx_measure() {
+      if n.look.owned() {
+        n.look.set_bit(look_words_faced, true)
+      } else {
+        n.look_share_bits(self, at, n.look.bits | look_words_faced)
       }
-      Option::None => ()
     }
   }
+  self.says(at, says_face | (face.to_int64() << says_face_shift), instead=says_face_which)
+  self.words_face_told(at)
 }
 
 ///|
-/// The face at node `self` worked out once and kept (made the first time it is read): what it says, else what
-/// what holds it (through what an overlay is linked to, View::context_parent_step) comes to, followed. What reads it
-/// reads it alone (one reader of what holds it, and of where it is held, View::take_in, View::inherit_context_from, for
-/// all that read through it), and it tells them only as it comes out otherwise, all at once (a broadcast).
-fn View::words_face_memo(self : View) -> signals::Computed[Option[Int]] {
-  match self.tree.words_face_memos.get(self.at) {
-    Some((g, m)) if g == self.gen => m
-    _ => {
-      // (kept by the tree and let go with the node, Tree::drop_words_face_at: no owner of its own, none made for it)
-      let m = signals::detached(fn() {
-        signals::computed_by(
-          fn(_prev : Option[Option[Int]]) -> Option[Int] {
-            guard self.alive() else { return Option::None }
-            match self.tree.words_faces.get(self.at) {
-              Some((g, slot)) if g == self.gen =>
-              match slot.memo.get() {
-                Some(f) => return Some(f)
-                Option::None => ()
-              }
-              _ => ()
-            }
-            if self.at == 0 {
-              let sig = match self.tree.root_words_face_rev {
-                Some(s) => s
-                Option::None => {
-                  let s = signals::signal_by(0, same=view_eq_same)
-                  self.tree.root_words_face_rev = Some(s)
-                  s
-                }
-              }
-              sig.get() |> ignore
-            } else {
-              self.tree.track_parent_of(self.at, self.gen)
-            }
-            let next = if self.tree.context_origins.is_empty() {
-              self.parent()
-            } else {
-              self.context_parent_step(track_physical=false).0
-            }
-            match next {
-              Some(p) => p.words_face_memo().get()
-              Option::None => Option::None
-            }
-          },
-          same=fn(a, b) { a == b },
-        )
-      })
-      m.set_broadcast(true)
-      self.tree.words_face_memos.set(self.at, (self.gen, m))
-      m
+/// The face node `at` itself says now: 0 none.
+fn Tree::words_face_own(self : Tree, at : Int) -> Int {
+  (self.says_own(at, says_face_which) >> says_face_shift).to_int()
+}
+
+///|
+/// The face in force for words at node `at` (Tree::said_at): 0 none. Not followed.
+fn Tree::words_face_at(self : Tree, at : Int) -> Int {
+  (self.said_at(at, says_face_which) >> says_face_shift).to_int()
+}
+
+///|
+/// What takes the face of its words from node `at` told the one in force there now: its own words, those of what it
+/// holds, those of what is shown in another's place and linked to one of these, and what reads it
+/// (View::words_face_now), all at once.
+fn Tree::words_face_told(self : Tree, at : Int) -> Unit {
+  // (what was held by nothing meanwhile may be in one still where none says one any more)
+  if !self.faces_ever {
+    return
+  }
+  signals::start_batch()
+  self.said_told(at, says_face_which, fn(k, said) {
+    self.words_face_put(k, (said >> says_face_shift).to_int())
+  })
+  signals::end_batch()
+}
+
+///|
+/// `face` (0 none) put on node `at`'s words where they had another: laid out and drawn again in it.
+fn Tree::words_face_put(self : Tree, at : Int, face : Int) -> Unit {
+  let n = self.nodes[at]
+  if (n.look.bits & look_words_faced) != 0L && n.look.words_face() != face {
+    n.set_look_words_face(self, at, face)
+    n.words_told()
+    if n.interact.motion.shorter.length() > 0 {
+      self.least_applied(at)
     }
+    self.bind_set_marked(at, .WordsFace, .Both)
+  }
+  if !self.words_face_reads.is_empty() && self.words_face_reads.get(at) is Some(s) {
+    s.set(face)
   }
 }
 
@@ -174,10 +115,20 @@ fn View::words_face_memo(self : View) -> signals::Computed[Option[Int]] {
 /// says one.
 pub fn View::words_face_now(self : View) -> Option[Int] {
   guard self.alive() else { return Option::None }
-  if self.tree.words_faces.is_empty() {
+  let tree = self.tree
+  if tree.faces_said == 0 {
     return Option::None
   }
-  self.words_face_memo().get()
+  let s = match tree.words_face_reads.get(self.at) {
+    Some(s) => s
+    Option::None => {
+      // (told as its words would be: Tree::words_face_put)
+      let s = signals::signal_by(tree.words_face_at(self.at), same=view_eq_same)
+      tree.words_face_reads.set(self.at, s)
+      s
+    }
+  }
+  words_face_valid(Some(s.get()))
 }
 
 ///|
@@ -195,25 +146,7 @@ pub fn Tree::measuring_face(self : Tree) -> Int {
 }
 
 ///|
-/// Its words in the face the nearest of what holds it says (View::words_face), followed as that changes: laid out and
-/// drawn again in it. Nothing where nothing in its tree says one (as it is made).
-fn View::words_face_followed(self : View, loc : String) -> Unit {
-  if self.tree.words_faces.is_empty() {
-    return
-  }
-  self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(tree, at, f) {
-    if tree.nodes[at].look.words_face() != f {
-      tree.nodes[at].set_look_words_face(tree, at, f)
-      tree.nodes[at].words_told()
-      if tree.nodes[at].interact.motion.shorter.length() > 0 {
-        tree.give_way_applied(at)
-      }
-    }
-  })
-}
-
-///|
 /// How many nodes of its tree say a face for their words (View::words_face): for a test to see what is let go.
 pub fn Tree::words_faces_said(self : Tree) -> Int {
-  self.words_faces.length()
+  self.faces_said
 }

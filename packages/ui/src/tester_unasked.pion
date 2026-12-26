@@ -243,7 +243,7 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
 
 ///|
 /// The screen before a frame of the display's at `now` that nothing asks for (Tester::frame_unasked), where the looks
-/// are checked (looks_check) and the frame is judged: kept to be compared with what the frame draws
+/// are checked (tester_checks, looks_check) and the frame is judged: kept to be compared with what the frame draws
 /// (Tester::unasked_after). None where the frame is asked for, the clock does not move on (a frame drawn again at its
 /// moment: Tester::frame_again's, judged by Tester::unasked_faults), or the time of day was read as it was drawn.
 fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
@@ -252,7 +252,8 @@ fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
   // its build left laid out the same, its looks settled, what it told outside the same, nothing told its parts, what
   // the pointer is over as the hand was told it: each of which a frame takes as it begins, a window's tree's none of
   // them. A window not shown shows nothing (cycle_look.pion))
-  if looks_check.v &&
+  if tester_checks.v &&
+  looks_check.v &&
   !looks_unjudged.v &&
   !wall_read.v &&
   app_shown_said.untracked() &&

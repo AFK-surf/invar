@@ -1,0 +1,48 @@
+// A row holding glass is drawn out in the frame, never kept in a group of the host's: glass takes its capture by its
+// place among the frame's (Ctx::glass_capture), and the damage ends the program on a group with one
+// (damage::Damage::group_set).
+
+import "paint"
+import "view"
+
+/// How many of the frame's instances are glass.
+fn gg_glass() -> Int {
+  let c = g()
+  let mut n = 0
+  for i in 0..<c.ninst {
+    let kind = c.inst[i * inst_size + 5]
+    if kind == 5.0f || kind == 6.0f { n += 1 }
+  }
+  n
+}
+
+test "group glass: a list's rows with glass are drawn out, the others kept in groups" {
+  for with_glass in [false, true] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.as_col().width(240.0).height(240.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 300 }, 40.0, fn(row : view::View, i : () -> Int) {
+          row.width(240.0).height(40.0).as_row()
+          row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row \{i()}" }), look=view::words_plain) })
+          if with_glass {
+            row.show(fn() { i() % 3 == 0 }, fn(b : view::View) {
+              b.box(fn(pill : view::View) { pill.size(60.0, 24.0).glass(paint::Glass::liquid(blur=2.0)) })
+            }, at_once=true)
+          }
+        }, scroll=view::Scroll::list())
+      })
+    }, w=240.0, h=240.0, scale=2.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    for _ in 0..<8 {
+      t.wheel(120.0, 120.0, 6.0)
+      t.frame(ms=16.0)
+    }
+    let rows = lrh_rows_grouped()
+    let glass = gg_glass()
+    debug_assert(rows > 0, "with glass \{with_glass}: no row kept in a group")
+    debug_assert((glass > 0) == with_glass, "with glass \{with_glass}: \{glass} glass in the frame")
+    t.dispose()
+  }
+}

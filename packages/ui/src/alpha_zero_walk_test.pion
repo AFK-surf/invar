@@ -22,9 +22,9 @@ test "alpha 0: a box hidden by its own opacity has none of what it holds walked;
   )
   let _ = t.frames(3, ms=16.0)
   t.stepped()
-  let w0 = paint_nodes_walked.v
+  let w0 = walk_counts.walked
   t.frame(ms=16.0)
-  let hidden_walk = paint_nodes_walked.v - w0
+  let hidden_walk = walk_counts.walked - w0
   debug_assert(hidden_walk < 20, "a frame painted whole walked \{hidden_walk} nodes, the sheet's 200 passed over")
   // (its opacity back: drawn the frame it is told)
   shown.set(1.0)
@@ -41,9 +41,9 @@ test "alpha 0: a box hidden by its own opacity has none of what it holds walked;
   shown.set(0.0)
   t.frame(ms=16.0)
   t.stepped()
-  let w1 = paint_nodes_walked.v
+  let w1 = walk_counts.walked
   t.frame(ms=16.0)
-  debug_assert(paint_nodes_walked.v - w1 < 20, "hidden again: \{paint_nodes_walked.v - w1} nodes walked")
+  debug_assert(walk_counts.walked - w1 < 20, "hidden again: \{walk_counts.walked - w1} nodes walked")
   t.dispose()
 }
 
@@ -128,9 +128,9 @@ test "alpha 0: a hidden box of 60 rows has all their words asked ahead over thre
   let _ = t.frames(4, ms=16.0)
   debug_assert(hidden_words_asked.length() >= 60 && asked.length() > 0, "all 60 rows' words asked ahead: \{hidden_words_asked.length()}")
   t.stepped()
-  let w0 = paint_nodes_walked.v
+  let w0 = walk_counts.walked
   t.frame(ms=16.0)
   fake_ahead.v = Option::None
-  debug_assert(paint_nodes_walked.v - w0 < 20, "then passed over: \{paint_nodes_walked.v - w0} nodes walked")
+  debug_assert(walk_counts.walked - w0 < 20, "then passed over: \{walk_counts.walked - w0} nodes walked")
   t.dispose()
 }

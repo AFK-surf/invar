@@ -49,8 +49,7 @@ test "shape_translation: 120-frame non-integer translation keeps constant id, ma
   let c_multi0 = shape_content_intern(base_multi, true, 0.0, true)
   let c_dot0 = shape_content_intern(base_dot, false, 4.0, false)
   let c_small0 = shape_content_intern(base_small, true, 0.0, false)
-  let map_len0 = shapes_cache.content_ids.length()
-  let contents_len0 = shapes_cache.contents.length()
+  let contents_len0 = shapes_cache.contents.len()
 
   let (_, _, tiles_p0, short_p0) = shape_resolve_tiles(c_poly0, 0.0, 0.0, 1.0)
   let (_, _, tiles_s0, short_s0) = shape_resolve_tiles(c_stroke0, 0.0, 0.0, 1.0)
@@ -105,8 +104,7 @@ test "shape_translation: 120-frame non-integer translation keeps constant id, ma
     debug_assert(tm[0].4.u == m0_u && tm[0].4.v == m0_v, "multi reuses L2 atlas tile at frame \{frame}")
     debug_assert((px - (10.0 + dx - 1.0)).abs() < 1.0e-6 && (py - (12.0 + dy - 1.0)).abs() < 1.0e-6, "poly origin tracks dx/dy at frame \{frame}")
   }
-  debug_assert(shapes_cache.content_ids.length() == map_len0, "content_ids must not grow on translation")
-  debug_assert(shapes_cache.contents.length() == contents_len0, "contents must not grow on translation")
+  debug_assert(shapes_cache.contents.len() == contents_len0, "contents must not grow on translation")
   // Large shapes stay at 0 extra rasterizations/puts; small 20x20 shape uses at most 4x4 quarter-pixel phases.
   debug_assert(shapes_cache.rasterized - rast0 <= 16, "rasterizations bounded by 16 phases across 120 frames (got \{shapes_cache.rasterized - rast0})")
   debug_assert(shapes_cache.put_count - puts0 <= 16, "atlas puts bounded by 16 phases across 120 frames (got \{shapes_cache.put_count - puts0})")
@@ -171,11 +169,20 @@ test "shape_translation: non-identical geometries and flags never merge; edge ca
   debug_assert(odd0.id != odd1.id && odd0.id != odd2.id, "odd-length outlines stay distinct")
   debug_assert(odd0.id == odd_tr.id, "translated odd-length outline matches")
 
-  // NaN canonicalization keeps OrderedMap lookups consistent.
+  // NaN canonicalization keeps lookups consistent.
   let nan_v = 0.0 / 0.0
   let nan0 = shape_content_intern([([0.0, 0.0, nan_v, 0.0, 10.0, 10.0], true)], true, 0.0, false)
   let nan1 = shape_content_intern([([0.0, 0.0, nan_v, 0.0, 10.0, 10.0], true)], true, 0.0, false)
   debug_assert(nan0.id == nan1.id, "NaN coordinate lookup matches itself")
+
+  // What is too far off for the grid is told apart by its own bits.
+  let far = [4096.0, 1.0e12, 1.0e12 + 1.0, 1.0e300, 1.0 / 0.0]
+  let id = fn(x : Double) { shape_content_intern([([0.0, 0.0, x, 0.0, 10.0, 10.0], true)], true, 0.0, false).id }
+  for i in 0..<far.length() {
+    for j in 0..<far.length() {
+      debug_assert((id(far[i]) == id(far[j])) == (i == j), "\{far[i]} and \{far[j]}")
+    }
+  }
 
   shapes_forget_all()
 }
@@ -253,7 +260,7 @@ test "shape_translation: pixel, gradient, subpixel phase, sparse contour, and L1
   let warm_f = shape_content_intern(base_fill, true, 0.0, false)
   let warm_s = shape_content_intern(base_stroke, false, 2.0, false)
   let warm_g = shape_content_intern(grad_fill, true, 0.0, false)
-  let len_before = shapes_cache.content_ids.length()
+  let len_before = shapes_cache.contents.len()
   moved.set(true)
   t_hit.draw()
   // Verify hit reused original ids, kept map size constant, and retained old cached outlines.
@@ -263,7 +270,7 @@ test "shape_translation: pixel, gradient, subpixel phase, sparse contour, and L1
   debug_assert(hit_f.id == warm_f.id && hit_f.origin_x == warm_f.origin_x && hit_f.outlines[0].0[0] == 2.0, "fill hit")
   debug_assert(hit_s.id == warm_s.id && hit_s.origin_x == warm_s.origin_x && hit_s.outlines[0].0[0] == 2.0, "stroke hit")
   debug_assert(hit_g.id == warm_g.id && hit_g.origin_x == warm_g.origin_x && hit_g.outlines[0].0[0] == 0.0, "grad hit")
-  debug_assert(shapes_cache.content_ids.length() == len_before, "content_ids stayed constant on live hit")
+  debug_assert(shapes_cache.contents.len() == len_before, "contents stayed constant on live hit")
 
   let mut idx = 0
   for sy in [33.0, 40.0, 45.0, 50.0, 55.0] {
@@ -276,7 +283,6 @@ test "shape_translation: pixel, gradient, subpixel phase, sparse contour, and L1
   }
   // Evict L1 rasters and verify shape_tile_cover_at fallback still uses origin_x/origin_y.
   shapes_cache.rasters.clear()
-  shapes_cache.raster_bytes = 0
   idx = 0
   for sy in [33.0, 40.0, 45.0, 50.0, 55.0] {
     for sx in [63.0, 70.0, 75.0, 80.0, 86.0] {
@@ -385,11 +391,11 @@ test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw a
     })
   }, w=400.0, h=400.0, scale=2.0)
   let c_big0 = shape_content_intern(big_base, true, 0.0, false)
-  let big_len0 = shapes_cache.content_ids.length()
+  let big_len0 = shapes_cache.contents.len()
   moved_big.set(true)
   t_gpu.draw()
   let c_big1 = shape_content_intern(big_tr, true, 0.0, false)
-  debug_assert(c_big1.id == c_big0.id && c_big1.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == big_len0, "big fill hit cached id with old outlines")
+  debug_assert(c_big1.id == c_big0.id && c_big1.outlines[0].0[0] == 10.0 && shapes_cache.contents.len() == big_len0, "big fill hit cached id with old outlines")
   debug_assert(sr_count_kind(t_gpu.scene(), 18.0) > 0 && sr_count_kind(t_gpu.scene(), 11.0) == 0, "immediate GPU fill active")
   debug_assert(t_gpu.shape_cover(240.0, 200.0) > 0.9, "GPU fill drawn at translated position")
   debug_assert(t_gpu.shape_cover(50.0, 50.0) < 0.05, "GPU fill must NOT draw back at cached old position")
@@ -405,11 +411,11 @@ test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw a
     })
   }, w=400.0, h=400.0, scale=2.0)
   let c_gfb0 = shape_content_intern(big_base, true, 0.0, false)
-  let gfb_len0 = shapes_cache.content_ids.length()
+  let gfb_len0 = shapes_cache.contents.len()
   moved_gfb.set(true)
   t_gfb.draw()
   let c_gfb1 = shape_content_intern(big_tr, true, 0.0, false)
-  debug_assert(c_gfb1.id == c_gfb0.id && c_gfb1.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == gfb_len0, "gradient-fallback hit cached id with old outlines")
+  debug_assert(c_gfb1.id == c_gfb0.id && c_gfb1.outlines[0].0[0] == 10.0 && shapes_cache.contents.len() == gfb_len0, "gradient-fallback hit cached id with old outlines")
   debug_assert(sr_count_kind(t_gfb.scene(), 18.0) > 0 && sr_count_kind(t_gfb.scene(), 11.0) == 0, "gradient-fallback GPU fill active")
   debug_assert(t_gfb.shape_cover(240.0, 200.0) > 0.9, "gradient-fallback GPU fill drawn at translated position")
   debug_assert(t_gfb.shape_cover(50.0, 50.0) < 0.05, "gradient-fallback GPU fill must NOT draw back at old position")
@@ -442,12 +448,12 @@ test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw a
   t_st.draw()
   step.set(2)
   t_st.draw()
-  let st_len_before = shapes_cache.content_ids.length()
+  let st_len_before = shapes_cache.contents.len()
   // Frame 3 hits st_cached while use_gpu == true.
   step.set(3)
   t_st.draw()
   let st_hit = shape_content_intern(stn_translate(st_base, 210.0, 30.0), false, 3.0, false)
-  debug_assert(st_hit.id == st_cached.id && st_hit.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == st_len_before, "stroke hit frame 0 cached id with old outlines")
+  debug_assert(st_hit.id == st_cached.id && st_hit.outlines[0].0[0] == 10.0 && shapes_cache.contents.len() == st_len_before, "stroke hit frame 0 cached id with old outlines")
   let sc_st = t_st.scene()
   debug_assert(sr_count_kind(sc_st, 10.0) == 4 && sr_count_kind(sc_st, 11.0) == 0, "dynamic GPU stroke active on hit frame")
   // Top horizontal segment must be at y=40, x in [220, 320], NOT at old (10, 10)..(110, 10).

@@ -1075,7 +1075,7 @@ test "jsx: Text face={hostapi::face_code} sets words_face 3 and wins over mono; 
     n
   }
   debug_assert(count_bindings(0) == 0 && count_bindings(1) == 0 && count_bindings(2) == 0, "face 2 and 31 add zero bindings")
-  debug_assert(count_bindings(3) == 11, "face 3: one binding a words node, \{count_bindings(3)}")
+  debug_assert(count_bindings(3) == 0, "face 3 is told to its words, no binding made: \{count_bindings(3)}")
 }
 
 test "jsx: Text mono combined with center, truncate, lines, wrap, color_by, weight_by" {

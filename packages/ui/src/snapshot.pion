@@ -494,8 +494,7 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   }
   // Build `(n + 1)` instances: instance 0 paints the opaque window clear background across the full
   // viewport (matching `web/host.js` / native ground rect), followed by the exact `n` instances of the
-  // last presented frame. Shape segment indices (`kind == 11`) are relative to the trailing `kind == 12`
-  // block, so prepending instance 0 preserves every shape, clip, blur layer, and group header intact.
+  // last presented frame.
   let total = n + 1
   let buf = FixedArray::make(total * inst_size, 0.0f)
   buf[0] = -16.0f

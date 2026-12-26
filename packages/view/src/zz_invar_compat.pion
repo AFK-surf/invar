@@ -826,6 +826,8 @@ fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : In
     }
     if ext.rare.blur > 0.0 || ext.rare.saturation < 1.0 { found = found | 2 }
     if ext.group_alpha < 0.9999 { found = found | 16 }
+    // (its ink told by what lies under it where it is drawn)
+    if ext.rare.adaptive_ink { found = found | 1 }
   }
   if (found & 2) == 0 {
     if n.hosted() || n.interact.input.extra.bones != 0L {
@@ -865,7 +867,7 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
 
 ///|
 /// Visible list contents requiring screen coordinates, by what draws them. Bit
-/// 1: glass or a defocusing content lens, sampling the backdrop unless glass is
+/// 1: glass, adaptive ink or a defocusing content lens, sampling the backdrop unless glass is
 /// drawn solid. Bit 4: a progressive scroll edge (`!liquid && progressive`),
 /// sampling it unless such edges are drawn solid. Bit 8: a content lens that
 /// only bends, sampling it unless glass is drawn solid or frosted. Bit 2: hosted content, bones
@@ -1373,25 +1375,9 @@ fn Tree::in_physical_subtree(self : Tree, node_at : Int, root_at : Int) -> Bool 
 
 /// Before `View::take_in(self, v)` attaches parked subtree `v` under `self`, collect every active
 /// logical context-origin source reachable upward from `self` whose target lies inside `v`'s parked
-/// physical subtree.
-///
-/// Fast path: walks `self`'s physical ancestor chain with zero allocations and returns immediately
-/// when no ancestor carries a `context_origins` entry (O(depth(self)), completely independent of
-/// portals mounted in other subtrees).
+/// physical subtree. None where nothing holding `self` carries one.
 fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : Int) -> Array[Int] {
-  if self.context_origins.is_empty() {
-    return []
-  }
-  let mut fast = host_at
-  let mut hit_link = false
-  while fast >= 0 && fast < self.nodes.length() && self.nodes[fast].is_live() {
-    if self.context_origins.get(fast) is Some(_) {
-      hit_link = true
-      break
-    }
-    fast = self.nodes[fast].parent()
-  }
-  if !hit_link {
+  if self.said_by(host_at, says_origin) < 0 {
     return []
   }
   let broken : Array[Int] = []
@@ -1460,45 +1446,68 @@ fn Tree::bump_parent_rev(self : Tree, at : Int, gen : Int) -> Unit {
   }
 }
 
-fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else {
-    self.drop_context_origin_at(at)
-    return
-  }
-  let gen = self.nodes[at].gen()
+/// The link node `at` (generation `gen`) takes its context through let go of, nothing told of it yet
+/// (Tree::context_moved): whether it is there to be told.
+fn Tree::context_let_go(self : Tree, at : Int, gen : Int) -> Bool {
   match self.context_origins.get(at) {
     Some((entry_gen, sig, disarm)) if entry_gen == gen => {
       (disarm.v)()
       disarm.v = fn() { () }
       sig.set(Option::None)
-      self.besides_dir_moved()
-      self.dir_moved(at, gen)
+      true
     }
-    Some(_) => self.drop_context_origin_at(at)
-    Option::None => ()
+    Some(_) => {
+      self.drop_context_origin_at(at)
+      false
+    }
+    Option::None => false
   }
 }
 
-/// Apply collected cyclic-origin resets and physical-parent notification AFTER `View::take_in`
-/// has made `m.parent` and `n.kids` mutually coherent.
-fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
-  let has_rev = !self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_)
-  if broken.is_empty() && !has_rev {
-    // (taken in elsewhere: what goes beside another placed again, its direction may be another's now)
-    self.besides_dir_moved()
-    self.dir_moved(v_at, v_gen)
-    return
-  }
-  signals::batch(fn() {
-    for src_at in broken {
-      self.reset_context_origin_at(src_at)
-    }
-    if has_rev {
-      self.bump_parent_rev(v_at, v_gen)
-    }
-  })
+/// What node `at` (generation `gen`) takes its context from may be another than it was: held elsewhere (View::take_in),
+/// linked elsewhere, or linked no more (View::inherit_context_from): what goes beside another placed again, its
+/// direction and the face of its words told.
+fn Tree::context_moved(self : Tree, at : Int, gen : Int) -> Unit {
   self.besides_dir_moved()
-  self.dir_moved(v_at, v_gen)
+  if self.live_node_at(at, gen) is Some(_) {
+    self.dir_moved(at)
+    self.words_face_told(at)
+  }
+}
+
+/// The node `at` is linked to as where its context comes from now (View::inherit_context_from), not followed: -1 none.
+fn Tree::context_linked_to(self : Tree, at : Int) -> Int {
+  guard self.says_itself(at, says_origin) else { return -1 }
+  match self.context_origins.get(at) {
+    Some((gen, sig, _)) if gen == self.nodes[at].gen() =>
+    match sig.untracked() {
+      Some(id) if self.alive_id(id) => id.at
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+/// Node `v_at` held by `host_at` now, told to what reads where it is held: once each is in the other (`parent`, `kids`)
+/// and every link of `broken` (Tree::collect_cyclic_context_origins) is let go of. While one of them stands, what holds
+/// a node goes round in a circle, and what looks up through it does not end.
+fn Tree::take_in_told(self : Tree, host_at : Int, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
+  let at_once = !broken.is_empty() || (!self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_))
+  if at_once {
+    signals::start_batch()
+    for src_at in broken {
+      self.context_let_go(src_at, self.nodes[src_at].gen()) |> ignore
+    }
+  }
+  self.slot_received(host_at, v_at)
+  if at_once {
+    for src_at in broken {
+      self.context_moved(src_at, self.nodes[src_at].gen())
+    }
+    self.bump_parent_rev(v_at, v_gen)
+    signals::end_batch()
+  }
+  self.context_moved(v_at, v_gen)
 }
 
 fn View::prepare_context_origin(self : View) -> Unit {
@@ -1508,33 +1517,17 @@ fn View::prepare_context_origin(self : View) -> Unit {
     Some(_) => self.tree.drop_context_origin_at(self.at)
     Option::None => ()
   }
-  self.tree.holders_rev = self.tree.holders_rev + 1L
-  self.tree.context_origins.set(
-    self.at,
-    (self.gen, signals::broadcast_signal(Option::None, same=opt_node_id_same), signals::ref_new(fn() { () })),
-  )
+  self.origin_made() |> ignore
 }
 
-/// More each time what `View::context_parent_step` leads to from a node of this tree may have changed: what a walk up
-/// from one found (`ui::Context`) holds for as long as this is the same. (A node let go counts: its index is another's.)
-pub fn View::holders_rev(self : View) -> Int64 {
-  self.tree.holders_rev
-}
-
-/// Whether a portal origin was linked, or is to be, on this node itself: `View::context_parent_step` from it is
-/// followed as it changes.
-pub fn View::has_context_origin(self : View) -> Bool {
-  self.tree.context_origins.get(self.at) is Some((gen, _, _)) && gen == self.gen
-}
-
-/// The node `id` of this node's tree, while it lives.
-pub fn View::beside_id(self : View, id : NodeId) -> Option[View] {
-  if self.tree.alive_id(id) { Some(View::{ tree: self.tree, at: id.at, gen: id.gen }) } else { Option::None }
-}
-
-/// Whether this node's tree currently has any registered portal context origins.
-pub fn View::has_context_origins(self : View) -> Bool {
-  self.alive() && !self.tree.context_origins.is_empty()
+/// A place for where it takes its context from, linked to nothing yet: what it is linked to, followed, and what lets go
+/// of that link.
+fn View::origin_made(self : View) -> (signals::Signal[Option[NodeId]], signals::Ref[() -> Unit]) {
+  let s = signals::broadcast_signal(Option::None, same=opt_node_id_same)
+  let d = signals::ref_new(fn() { () })
+  self.tree.context_origins.set(self.at, (self.gen, s, d))
+  self.tree.says(self.at, says_origin)
+  (s, d)
 }
 
 /// Link this portal / overlay container so `ui::Context[T]` lookups walk into `anchor`'s logical ancestor chain
@@ -1560,11 +1553,6 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   }
   let target_id = anchor.id()
   let target : Option[NodeId] = Some(target_id)
-  // (made anew here: what worked out its direction through its holder before reads it through the link from now on)
-  let fresh = match self.tree.context_origins.get(self.at) {
-    Some((entry_gen, _, _)) => entry_gen != self.gen
-    Option::None => true
-  }
   let (sig, disarm_ref) = match self.tree.context_origins.get(self.at) {
     Some((entry_gen, s, d)) if entry_gen == self.gen => {
       (d.v)()
@@ -1573,19 +1561,9 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     }
     Some(_) => {
       self.tree.drop_context_origin_at(self.at)
-      let s = signals::broadcast_signal(Option::None, same=opt_node_id_same)
-      let d = signals::ref_new(fn() { () })
-      self.tree.holders_rev = self.tree.holders_rev + 1L
-      self.tree.context_origins.set(self.at, (self.gen, s, d))
-      (s, d)
+      self.origin_made()
     }
-    Option::None => {
-      let s = signals::broadcast_signal(Option::None, same=opt_node_id_same)
-      let d = signals::ref_new(fn() { () })
-      self.tree.holders_rev = self.tree.holders_rev + 1L
-      self.tree.context_origins.set(self.at, (self.gen, s, d))
-      (s, d)
-    }
+    Option::None => self.origin_made()
   }
   let self_at = self.at
   let self_gen = self.gen
@@ -1594,20 +1572,15 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].is_live() && tree.nodes[self_at].gen() == self_gen {
       if sig.untracked() == Some(target_id) {
         sig.set(Option::None)
-        tree.besides_dir_moved()
-        tree.dir_moved(self_at, self_gen)
+        tree.context_moved(self_at, self_gen)
         if !tree.thumbs.is_empty() { tree.bar_corners_due = true }
       }
     }
   })
+  // (asked as what is said to what `anchor` holds is told: Tree::said_put)
+  self.tree.nodes[anchor.at].life_extra_mut().context_taken = true
   sig.set(target)
-  // (what goes beside another placed again: its direction may come from elsewhere now, Tree::beside_rtl; its own worked
-  // out again, and what it holds made to follow one: Tree::dir_moved)
-  self.tree.besides_dir_moved()
-  if fresh && (self.tree.dirs_touched || !self.tree.words_faces.is_empty()) {
-    self.tree.bump_parent_rev(self.at, self.gen)
-  }
-  self.tree.dir_moved(self.at, self.gen)
+  self.tree.context_moved(self.at, self.gen)
   // (how its corners are drawn taken from where its context now comes from, as it is linked, unless it said so itself:
   // View::circular_corners; nothing it holds already taken again)
   match self.live() {
@@ -1626,16 +1599,8 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
 /// Clear any logical context origin linked on this node via `View::inherit_context_from`.
 pub fn View::clear_context_origin(self : View) -> Unit {
   guard self.alive() else { return }
-  match self.tree.context_origins.get(self.at) {
-    Some((entry_gen, sig, disarm_ref)) if entry_gen == self.gen => {
-      (disarm_ref.v)()
-      disarm_ref.v = fn() { () }
-      sig.set(Option::None)
-      self.tree.besides_dir_moved()
-      self.tree.dir_moved(self.at, self.gen)
-    }
-    Some(_) => self.tree.drop_context_origin_at(self.at)
-    Option::None => ()
+  if self.tree.context_let_go(self.at, self.gen) {
+    self.tree.context_moved(self.at, self.gen)
   }
 }
 
@@ -1644,7 +1609,7 @@ pub fn View::clear_context_origin(self : View) -> Unit {
 /// keeping normal non-portal subtrees strictly zero-allocation.
 pub fn View::context_parent_step(self : View, track_physical~ : Bool = true) -> (Option[View], Bool) {
   guard self.alive() else { return (Option::None, false) }
-  if !self.tree.context_origins.is_empty() {
+  if self.tree.says_itself(self.at, says_origin) {
     match self.tree.context_origins.get(self.at) {
       Some((entry_gen, sig, _)) if entry_gen == self.gen =>
       match sig.get() {
@@ -2419,6 +2384,9 @@ pub let PAINT_RIDES_SCROLL : Int = 2048
 pub let PAINT_GROUP_ALPHA : Int = 4096
 pub let PAINT_CORNERS_ROUND : Int = 8192
 pub let PAINT_SATURATION : Int = 16384
+/// Its ground is asked of a function as it is painted (View::morph_overlay): it may be drawn otherwise with nothing of
+/// it marked changed (Tree::drawn_rev).
+pub let PAINT_GROUND_ASKED : Int = 32768
 
 ///|
 /// Whether the live node at this slot and generation draws its corners as circular arcs (View::circular_corners).
@@ -2534,8 +2502,8 @@ pub fn Tree::each_drawn_laid_or_past_ord(
 /// directly from the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls.
 /// A paint visit contributes toward snapshot cache admission. `draws_at` has the same precedence and revision rules.
 /// `offsets_at(at, gen)` takes precedence over `offsets`. Both are called only for scroll offsets on committed nodes.
-/// The read-only `skip_at(ord, pflags, at, gen, x, y, w, h, a, s)` returns true to skip the whole subtree before
-/// delivering or admitting its content. Its rectangle uses the same committed dimensions the visitor would receive.
+/// The read-only `skip_at(ord, pflags, at, gen, x, y, w, h, a, s, ux, uy)` returns true to skip the whole subtree before
+/// delivering or admitting its content. It is told the same committed dimensions and place the visitor would receive.
 pub fn Tree::each_drawn_paint_ord(
   self : Tree,
   f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
@@ -2544,7 +2512,7 @@ pub fn Tree::each_drawn_paint_ord(
   draws_rev? : Int,
   draws_at? : (Int, Int, Bool) -> Bool,
   offsets_at? : (Int, Int) -> Bool,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
   let draws_rev = draws_rev.unwrap_or(-1)
   self.each_drawn_in_order(
@@ -2913,7 +2881,7 @@ pub fn Tree::each_drawn_paint_nodes_ord(
   draws_rev? : Int,
   draws_at? : (Int, Int, Bool) -> Bool,
   offsets_at? : (Int, Int) -> Bool,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
   let draws_rev = draws_rev.unwrap_or(-1)
   let p = PaintNode::new()
@@ -3325,7 +3293,7 @@ pub fn View::clear_on_press(self : View) -> View {
   if n.interact.input.lacks_on_press() {
     return self
   }
-  if !self.mark_structure_own() {
+  if !self.mark_structure_own(n) {
     self.slot_said("View::clear_on_press", "")
     return self
   }

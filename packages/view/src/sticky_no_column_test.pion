@@ -1,0 +1,45 @@
+import "signals"
+
+// A node held at a top (View::sticky) with no column that scrolls it has no room to be held in: it is drawn where it
+// is laid out, and pressed, told and read out there too, and what goes beside it goes beside that.
+
+///|
+test "sticky: held with no column that scrolls it, a node is told where it is drawn" {
+  for scaled in [1.0, 0.5] {
+    let it : signals::Ref[Option[View]] = signals::ref_new(None)
+    let pressed = signals::ref_new(0)
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(page) {
+        // (its top over the window's: held there, what sticks would come down)
+        page.height(400.0).scale(scaled, about=Pivot::At(0.0, 0.0)).offset((0.0, -10.0)) |> ignore
+        page.box(fn(b) {
+          b.height(40.0).says(Some(said(Role::Button, label="one"))).sticky(Some(14.0)).on_press(fn() { pressed.v += 1 }) |> ignore
+          it.v = Some(b)
+        }) |> ignore
+      }) |> ignore
+    })
+    t.frame(200.0, 400.0, now=0.0)
+    let b = collections::opt_unwrap(it.v)
+    let drawn = signals::ref_new(1.0e9)
+    t.each_drawn_scaled(fn(c, _x, y, _a, _s) { if c.id == b.id() { drawn.v = y } })
+    debug_assert(drawn.v == -10.0, "drawn at \{drawn.v}")
+    debug_assert(b.rect().1 == drawn.v, "told at \{b.rect().1}, drawn at \{drawn.v}")
+    // (read out: where all of it is told, and where what changed of it is)
+    let told : Array[Double] = []
+    for n in t.said_order() {
+      if n.id == b.id() { told.push(n.rect.1) }
+    }
+    for e in t.said_pass(fn(_) { false }, said_hosted_none, whole=true).entries {
+      if e.id == b.id() { told.push(e.rect.1) }
+    }
+    debug_assert(told.length() == 2, "read out \{told.length()} times")
+    for y in told {
+      debug_assert(y == drawn.v, "read out at \{y}, drawn at \{drawn.v}")
+    }
+    // (pressed where it is drawn alone: 10 of it over the window's top)
+    let foot = drawn.v + 40.0 * scaled
+    debug_assert(t.press(5.0, foot - 2.0) && pressed.v == 1, "pressed where it is drawn")
+    debug_assert(!t.press(5.0, foot + 12.0) && pressed.v == 1, "pressed where it is not drawn")
+    t.dispose()
+  }
+}

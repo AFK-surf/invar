@@ -202,8 +202,6 @@ fn perf91_make_kept(
     anew=false,
     pictures=empty_ride_spots,
     scrims=0,
-    band_ats=empty_ride_ints,
-    glass_ats=empty_ride_ints,
     has_outer_clip~,
     moves_union=union,
     clips_match_e~,
@@ -255,7 +253,7 @@ test "perf91: ride_put axis-masked and outer/rounded-clip paths match reference 
           let k = perf91_make_kept(4, ms, e, has_outer, round_r, match_e)
           let got : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
           let want : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
-          ride_put(k, 0, 4, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
+          ride_put(k, 0, 4, got, 0, dx, dy, h0, h1, h2, h3)
           perf91_ref_ride_put(k.inst, k.moves, 0, 4, want, 0, dx, dy, h0, h1, h2, h3)
           for j in 0..<(4 * inst_size) {
             if !(got[j].is_nan() && want[j].is_nan()) {

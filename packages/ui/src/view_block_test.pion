@@ -121,7 +121,6 @@ fn make_mixed_200_page(
 }
 
 fn capture_mixed_frames(blocks_on : Bool) -> Array[Scene] {
-  set_view_blocks_enabled(blocks_on)
   let scroll = view::Scroll::new()
   let badge = signals::signal("9")
   let t = Tester::tree(
@@ -129,6 +128,7 @@ fn capture_mixed_frames(blocks_on : Bool) -> Array[Scene] {
     w=400.0,
     h=320.0,
     scale=2.0,
+    begun=fn() { set_view_blocks_enabled(blocks_on) },
   )
   let out : Array[Scene] = []
   out.push(t.scene())
@@ -167,7 +167,6 @@ test "view_block: 100% bit-exact parity across 200-row mixed page, 3 scroll fram
 test "view_block: >95% reuse on 200-row scroll and single-node rebuild on badge update" {
   set_view_blocks_enabled(true)
   // (every one of the 200 rows counted: encoded with nothing left out of the window, scroll_cull_test's own)
-  set_view_cull_enabled(false)
   let scroll = view::Scroll::new()
   let row_sig = signals::signal("Row-10-Init")
   let t = Tester::tree(
@@ -199,6 +198,7 @@ test "view_block: >95% reuse on 200-row scroll and single-node rebuild on badge 
     w=400.0,
     h=640.0,
     scale=2.0,
+    begun=fn() { set_view_cull_enabled(false) },
   )
 
   // Scroll by 16px: all 200 rows are in the tree and should be reused from ViewBlock cache (>95% copied)
@@ -225,9 +225,7 @@ test "view_block: >95% reuse on 200-row scroll and single-node rebuild on badge 
 
 test "view_block: 200-row 100-frame scroll CPU benchmark (blocks=false vs blocks=true)" {
   let run_bench = fn(enabled : Bool) -> (Double, Int, Int) {
-    set_view_blocks_enabled(enabled)
     // (all 200 rows encoded every frame, as this measures the blocks alone: scroll_cull_test has what the cull saves)
-    set_view_cull_enabled(false)
     let scroll = view::Scroll::new()
     let t = Tester::tree(
       fn(root : view::View) {
@@ -252,6 +250,10 @@ test "view_block: 200-row 100-frame scroll CPU benchmark (blocks=false vs blocks
       w=400.0,
       h=640.0,
       scale=2.0,
+      begun=fn() {
+        set_view_blocks_enabled(enabled)
+        set_view_cull_enabled(false)
+      },
     )
     view_paint_work_reset()
     let t0 = work_clock_now()
@@ -276,7 +278,6 @@ test "view_block: 200-row 100-frame scroll CPU benchmark (blocks=false vs blocks
 }
 
 test "view_block: words_runs reuses cached ViewBlock on scroll and invalidates on run change" {
-  set_view_cull_enabled(false)
   let scroll = view::Scroll::new()
   let run_sig : signals::Signal[Array[text::Run]] = signals::signal([
     text::Run::{ ..text::plain("Row-10-initial"), face: Some(4), color: 0x112233FFL },
@@ -306,6 +307,7 @@ test "view_block: words_runs reuses cached ViewBlock on scroll and invalidates o
     w=400.0,
     h=640.0,
     scale=2.0,
+    begun=fn() { set_view_cull_enabled(false) },
   )
 
   view_paint_work_reset()

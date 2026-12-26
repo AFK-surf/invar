@@ -4,6 +4,7 @@
 // scales move every glyph on every frame (one glyph cache, keyed without its scale): a run of them for hours kept
 // thousands of orphaned groups per minute, in the runtime and in the host, till the process ran out of memory.
 
+import "halt"
 import "collections"
 import "hostapi"
 import "signals"
@@ -177,5 +178,52 @@ test "ride groups: the atlas reset lets the rows' groups go" {
     debug_assert(exact, "round \{round}: ride_groups holds \{ride_groups.length()} groups, the rows own \{owned}")
   }
   debug_assert(live.length() <= base, "the host holds \{live.length()} groups, \{base} at the start")
+  t.dispose()
+}
+
+///|
+fn rgb_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="ride_groups_bounded_test.pion")
+  }
+}
+
+test "ride groups: ride_group_set_host tells the host each move, its buffer let go past ride_moves_d_most" {
+  let t = Tester::tree(fn(_) { () })
+  let got : Array[Array[Double]] = []
+  let h = hostapi::host()
+  let was = h.group_set
+  h.group_set = fn(_id, _inst, moves, n) {
+    let a : Array[Double] = []
+    for i in 0..<n {
+      a.push(moves[i])
+    }
+    got.push(a)
+  }
+  ride_moves_d_buf.v = FixedArray::make(0, 0.0)
+  for n in [1, 8, 5000, 3] {
+    let moves = FixedArray::make(n, 0)
+    for i in 0..<n {
+      moves[i] = (i * 37 + n) % 1031
+    }
+    ride_group_set_host(7, FixedArray::make(0, 0.0f), moves, n)
+    let a = got[got.length() - 1]
+    rgb_check(a.length() == n, "n = \{n}: told \{a.length()}")
+    for i in 0..<n {
+      rgb_check(a[i] == moves[i].to_double(), "n = \{n}: move \{i}")
+    }
+    if n > ride_moves_d_most {
+      rgb_check(ride_moves_d_buf.v.length() == 0, "n = \{n}: the big buffer let go")
+    } else {
+      rgb_check(ride_moves_d_buf.v.length() >= n && ride_moves_d_buf.v.length() <= ride_moves_d_most, "n = \{n}: buffer kept")
+    }
+  }
+  // (kept as big as needed: told 8, then 3, the same buffer)
+  ride_group_set_host(7, FixedArray::make(0, 0.0f), FixedArray::make(8, 1), 8)
+  let buf = ride_moves_d_buf.v
+  ride_group_set_host(7, FixedArray::make(0, 0.0f), FixedArray::make(3, 2), 3)
+  rgb_check(physical_equal(buf, ride_moves_d_buf.v), "the same buffer told again")
+  h.group_set = was
+  ride_moves_d_buf.v = FixedArray::make(0, 0.0)
   t.dispose()
 }

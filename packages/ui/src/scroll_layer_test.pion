@@ -41,7 +41,7 @@ test "scroll_layer: scaled clipped group measures only the visible rows on both 
   t.dispose()
 }
 
-test "scroll_layer: blur includes a scrolled row shadow outside the viewport" {
+test "scroll_layer: a scrolled row's shadow is in the layer as far as the viewport shows it" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(panel : view::View) {
       panel.size(120.0, 80.0).blur(2.0)
@@ -56,8 +56,8 @@ test "scroll_layer: blur includes a scrolled row shadow outside the viewport" {
   t.set_groups(true)
   t.frame(ms=16.0)
   let box = scroll_layer_bounds()
-  // The shadow extends three sigma plus two points past the viewport.
-  debug_assert(box.1 + box.3 == 94.0f, "shadow bottom \{box.1 + box.3}")
+  // (it reaches 14 points past the viewport, whose clip cuts it there on every host)
+  debug_assert(box.1 + box.3 == 80.0f, "shadow bottom \{box.1 + box.3}")
   t.dispose()
 }
 
@@ -74,4 +74,57 @@ test "scroll_layer: reserved slots after a header cannot enlarge the layer" {
   c.inst[3 * inst_size + 3] = 60.0f
   let box = c.blur_patch_bbox(0, 0.0, 0.0, 10.0, 40.0)
   debug_assert(box.3 == 60.0, "first live instance after span, height \{box.3}")
+}
+
+test "scroll_layer: what a clip cuts wholly away is no part of the layer it is in" {
+  // (drawn, with the paint's cull off, as a frame drawn whole draws it, and left out, with it on)
+  let boxes = []
+  for cull in [true, false] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(panel : view::View) {
+        panel.size(120.0, 80.0).drawn_off((60.0, 20.0)).group_alpha(0.5).ground(0x0000ffffL)
+        panel.box(fn(cut : view::View) {
+          cut.size(0.0, 40.0).clips(true)
+          cut.box(fn(out : view::View) { out.size(100.0, 40.0).shrink(0.0).drawn_off((-50.0, 0.0)).ground(0xff0000ffL) })
+        })
+      })
+    }, w=240.0, h=240.0)
+    set_view_cull_enabled(cull)
+    t.draw()
+    boxes.push(scroll_layer_bounds())
+    set_view_cull_enabled(true)
+    t.dispose()
+  }
+  debug_assert(boxes[0] == (60.0f, 20.0f, 120.0f, 80.0f), "the layer as large as what is seen in it")
+  debug_assert(boxes[1] == boxes[0], "the same with what is cut away drawn: from \{boxes[1].0}, \{boxes[1].2} wide")
+}
+
+test "scroll_layer: words turned about their middle are in the layer they are in as far as they are drawn" {
+  // (each letter turns about the middle of them all: at a quarter turn the first and last are some way up and down)
+  let turn = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.size(200.0, 20.0).drawn_off((20.0, 110.0)).group_alpha(0.5)
+      panel.box(fn(l : view::View) { l.words("turned words, a row of them").ink(0x000000ffL).turn(turn) })
+    })
+  }, w=240.0, h=240.0)
+  t.frame(ms=16.0)
+  turn.set(1.5707963)
+  t.frame(ms=16.0)
+  let (_, y, _, h) = scroll_layer_bounds()
+  let c = g()
+  let mut top = 240.0
+  let mut foot = 0.0
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    if c.inst[b + 5] == 1.0f && c.inst[b + 32] != 0.0f {
+      // (where a quarter turn about (33, 34) takes its middle)
+      let at = c.inst[b + 34].to_double() + (c.inst[b] + c.inst[b + 2] * 0.5f).to_double() - c.inst[b + 33].to_double()
+      top = dmin(top, at)
+      foot = dmax(foot, at)
+    }
+  }
+  debug_assert(foot - top > 60.0, "letters turned, from \{top} to \{foot}")
+  debug_assert(y.to_double() <= top && (y + h).to_double() >= foot, "the layer from \{y} to \{y + h}, letters from \{top} to \{foot}")
+  t.dispose()
 }

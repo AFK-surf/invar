@@ -253,15 +253,13 @@ test "slides flat fallback: raise_ranges overlapping a gliding View::slides requ
     anew=false,
     pictures=empty_ride_spots,
     scrims=0,
-    band_ats=[],
-    glass_ats=[],
     has_outer_clip=false,
     moves_union=0,
     clips_match_e=true,
   )
   ride_groups.set(99991, k)
   let hc = FixedArray::make(4, 0.0)
-  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
   ride_spans.push(0)
   c.motion_read = false
   c.wake_at = -1.0
@@ -273,7 +271,7 @@ test "slides flat fallback: raise_ranges overlapping a gliding View::slides requ
   // Snapshot / shooting pass must not pollute motion_read or wake_at.
   shooting.v = true
   c.ninst = 2
-  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
   ride_spans.push(0)
   c.motion_read = false
   c.wake_at = -1.0
@@ -313,7 +311,7 @@ fn sff_drag(flat : Bool) -> Unit {
   let host = npl_host()
   t.back_raw(0, 0.0, t.time())
   sff_check(sff_host_step(t, 16.0) && nav.mode == 3, "begin gesture")
-  let walked = paint_nodes_walked.v
+  let walked = walk_counts.walked
   let looks = t.looks_alone()
   for x in [90.0, 165.0, 240.0] {
     t.back_raw(1, x, t.time())
@@ -330,7 +328,7 @@ fn sff_drag(flat : Bool) -> Unit {
     }
   }
   if !flat {
-    sff_check(t.looks_alone() == looks + 3 && paint_nodes_walked.v == walked && host.renders.length() == 2, "three looks without repainting either page")
+    sff_check(t.looks_alone() == looks + 3 && walk_counts.walked == walked && host.renders.length() == 2, "three looks without repainting either page")
   }
   t.back_raw(2, 240.0, t.time())
   let mut advanced = 0

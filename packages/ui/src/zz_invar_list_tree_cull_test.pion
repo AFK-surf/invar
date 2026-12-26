@@ -199,12 +199,11 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
   // (`edit_at`: the step its field is taken up at, from then on being written in)
   // (`small`: ltc_chat's, half as big again from step `small_at` on)
   // (`list_only`: the cull on but the list's cut off, as before it; set once the Tester puts its switches back)
-  set_view_cull_enabled(cull || list_only)
   let scroll = if across { view::Scroll::across() } else { view::Scroll::list() }
   let tall = signals::signal(short)
   let by = signals::signal(small)
   let f = if focus { Some(Field::new(text="draft")) } else { Option::None }
-  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0, begun=fn() { set_view_cull_enabled(cull || list_only) })
   list_tree_cull_enabled.v = !list_only
   t.set_groups(true)
   t.set_rows_on_pixels(true)
@@ -219,8 +218,8 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
   t.draw()
   t.frame_at(16.0)
   t.frame_at(32.0)
-  let left0 = list_cull_left.v
-  let passed0 = list_cull_passed.v
+  let left0 = walk_counts.list_left
+  let passed0 = walk_counts.list_passed
   let run = LtcRun::{ shown: [], all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }
   let mut at = 48.0
   for i in 0..<steps.length() {
@@ -237,18 +236,18 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
     }
     scroll.put(steps[i])
     let r0 = ride_drawn.v
-    let l0 = list_cull_left.v + list_cull_passed.v
-    let w0 = paint_nodes_walked.v
+    let l0 = walk_counts.list_left + walk_counts.list_passed
+    let w0 = walk_counts.walked
     t.frame_at(at)
     at = at + 16.0
     run.again.push(ride_drawn.v - r0)
-    run.walked.push(paint_nodes_walked.v - w0)
-    run.cut.push(list_cull_left.v + list_cull_passed.v - l0)
+    run.walked.push(walk_counts.walked - w0)
+    run.cut.push(walk_counts.list_left + walk_counts.list_passed - l0)
     let d = ltc_drawn(ltc_w, ltc_h)
     run.shown.push(d.shown)
     run.all.push(d.all)
   }
-  let run = LtcRun::{ ..run, left: list_cull_left.v - left0, passed: list_cull_passed.v - passed0 }
+  let run = LtcRun::{ ..run, left: walk_counts.list_left - left0, passed: walk_counts.list_passed - passed0 }
   t.dispose()
   set_view_cull_enabled(true)
   list_tree_cull_enabled.v = true
@@ -623,14 +622,14 @@ fn ltc_beside(inside : Bool) -> Int {
   })
   t.draw()
   t.frame_at(16.0)
-  let n0 = list_cull_left.v + list_cull_passed.v
+  let n0 = walk_counts.list_left + walk_counts.list_passed
   let mut at = 32.0
   for off in [0.0, 600.0, 1400.0, 0.0] {
     scroll.put(off)
     t.frame_at(at)
     at = at + 16.0
   }
-  let n = list_cull_left.v + list_cull_passed.v - n0
+  let n = walk_counts.list_left + walk_counts.list_passed - n0
   t.dispose()
   n
 }
