@@ -3719,9 +3719,19 @@ static int copy_rect_render(id<MTLCommandBuffer> cb, id<MTLTexture> src, int sx,
   return 1;
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static _Atomic int ad_rb_test_force_buffer;
+static _Atomic int ad_rb_test_in_done;
+#endif
+
 static BOOL ad_rb_uses_shared_tex(void) {
+#ifdef MB_RENDER_TEST_HOOKS
+  if (atomic_load_explicit(&ad_rb_test_force_buffer, memory_order_relaxed)) return NO;
+#endif
 #if TARGET_OS_OSX
   return dev && [dev supportsFamily:MTLGPUFamilyApple1];
+#elif TARGET_OS_SIMULATOR
+  return NO;
 #else
   return YES;
 #endif
@@ -4486,7 +4496,10 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, MB_FRAME_JOIN *join, MBRenderW
   BOOL shared_tex = ad_rb_uses_shared_tex();
   id<MTLTexture> rb_tex = shared_tex ? w->ad_rb_tex[idx] : nil;
   id<MTLBuffer> rb = shared_tex ? nil : w->ad_rb[idx];
-  if (!cb || !mask || (!rb_tex && !rb) || !w->ad_tex[w->ad_cur]) {
+  // Extract the shared MTLBuffer CPU pointer on the encoding thread so ad_done sends zero ObjC/Metal messages on
+  // the buffer path (important on iOS Simulator where addCompletedHandler: runs on a serial XPC reply queue).
+  const uint8_t *rb_ptr = (!rb_tex && rb) ? (const uint8_t *)rb.contents : NULL;
+  if (!cb || !mask || (!rb_tex && !rb_ptr) || !w->ad_tex[w->ad_cur]) {
     ad_rb_give(busy, tok);
     return;
   }
@@ -4506,6 +4519,9 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, MB_FRAME_JOIN *join, MBRenderW
   int wid = (int)(w - render_wins);
   unsigned epoch = (wid >= 0 && wid < MB_WINS) ? atomic_load(&win_ad_rb_epoch[wid]) : 0;
   void (^ad_done)(int) = ^(int all_ok) {
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add(&ad_rb_test_in_done, 1);
+#endif
     if (all_ok && wid >= 0 && wid < MB_WINS && atomic_load(&win_ad_rb_epoch[wid]) == epoch) {
       uint8_t rows[MB_ADAPTIVE_MAX * 4 * 2];
       const uint8_t *prev = NULL;
@@ -4517,35 +4533,42 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, MB_FRAME_JOIN *join, MBRenderW
              mipmapLevel:0];
         prev = rows;
         next = rows + MB_ADAPTIVE_MAX * 4;
-      } else {
-        prev = (const uint8_t *)rb.contents;
-        next = prev + MB_ADAPTIVE_MAX * 4;
+      } else if (rb_ptr) {
+        // Keep a strong reference to `rb` until the read finishes so `rb_ptr` stays valid.
+        (void)rb;
+        prev = rb_ptr;
+        next = rb_ptr + MB_ADAPTIVE_MAX * 4;
       }
-      uint32_t conv_m = 0;
-      for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
-        if (!(mask & (1u << s))) continue;
-        int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1], nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
-        if (abs(nt - pt) > 1 || prev[s * 4 + 2] != next[s * 4 + 2]) continue;
-        conv_m |= (1u << s);
-      }
-#ifdef MB_RENDER_TEST_HOOKS
-      if (conv_m && atomic_load(&ad_rb_test_hold)) {
-        atomic_fetch_or(&ad_rb_test_held_mask, conv_m);
-        uint64_t hs = atomic_load(&ad_rb_test_held_serial);
-        while (hs < serial && !atomic_compare_exchange_weak(&ad_rb_test_held_serial, &hs, serial)) {
+      if (prev && next) {
+        uint32_t conv_m = 0;
+        for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+          if (!(mask & (1u << s))) continue;
+          int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1], nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
+          if (abs(nt - pt) > 1 || prev[s * 4 + 2] != next[s * 4 + 2]) continue;
+          conv_m |= (1u << s);
         }
-        conv_m = 0;
-      }
+#ifdef MB_RENDER_TEST_HOOKS
+        if (conv_m && atomic_load(&ad_rb_test_hold)) {
+          atomic_fetch_or(&ad_rb_test_held_mask, conv_m);
+          uint64_t hs = atomic_load(&ad_rb_test_held_serial);
+          while (hs < serial && !atomic_compare_exchange_weak(&ad_rb_test_held_serial, &hs, serial)) {
+          }
+          conv_m = 0;
+        }
 #endif
-      for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
-        if (!(conv_m & (1u << s))) continue;
-        uint64_t was = atomic_load_explicit(&conv[s], memory_order_relaxed);
-        while (was < serial &&
-               !atomic_compare_exchange_weak_explicit(&conv[s], &was, serial, memory_order_release,
-                                                      memory_order_relaxed)) {
+        for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+          if (!(conv_m & (1u << s))) continue;
+          uint64_t was = atomic_load_explicit(&conv[s], memory_order_relaxed);
+          while (was < serial &&
+                 !atomic_compare_exchange_weak_explicit(&conv[s], &was, serial, memory_order_release,
+                                                        memory_order_relaxed)) {
+          }
         }
       }
     }
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_sub(&ad_rb_test_in_done, 1);
+#endif
     ad_rb_give(busy, tok);
   };
   if (join) {
