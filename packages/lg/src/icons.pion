@@ -119,33 +119,47 @@ fn icon_name(kind : IconKind) -> String {
   }
 }
 
-pub fn icon_shapes(kind : IconKind, size : Double, ink : Int64) -> Array[paint::Shape] {
-  icons::icon_shapes(icon_name(kind), size, ink)
+/// Recommended icon size for a floating bar pill or navigation island of `height` points:
+/// `17pt` at `bar_h_compact` (`36pt`), `21pt` at `bar_h_touch` (`44pt`), clamped to `[12, 28]`.
+pub fn bar_icon_size(height : Double) -> Double {
+  clamp((height * 17.0 / bar_h_compact).round(), 12.0, 28.0)
+}
+
+pub fn icon_shapes(
+  kind : IconKind,
+  size : Double,
+  ink : Int64,
+  weight~ : icons::IconWeight = icons::IconWeight::Regular,
+) -> Array[paint::Shape] {
+  icons::icon_shapes(icon_name(kind), size, ink, weight=weight)
 }
 
 /// Pure-vector Apple icon view node. Automatically follows `lg::colors().content` when `ink` is omitted.
+/// `size` is the padded 24×24 box size (most symbols span ~67%–81% along their longer edge, median 78%;
+/// compact marks such as chevrons/`close`/`plus`/`stop` span ~56%–67%).
 pub fn icon_node(
   parent : view::View,
   kind : IconKind,
   size~ : Double = 16.0,
   ink? : () -> Int64,
+  weight~ : icons::IconWeight = icons::IconWeight::Regular,
   loc~ : String = "",
 ) -> view::View {
   let color_fn = match ink {
     Some(f) => f
     None => fn() -> Int64 { colors_in(parent).content }
   }
-  icons::icon_node(parent, icon_name(kind), size=size, ink=color_fn, loc=loc)
+  icons::icon_node(parent, icon_name(kind), size=size, ink=color_fn, weight=weight, loc=loc)
 }
 
-/// Floating single-layer Liquid Glass back navigation island (`36×36` circular `<` island when
-/// `label == ""`, or `< Label` capsule island when a label is provided; guaranteed >= `ui::room_least()` hit area:
-/// 36pt with a pointer, 44pt under a finger).
+/// Floating single-layer Liquid Glass back navigation island (`bar_h_compact` `36×36` by default for pointer
+/// layouts; pass `height=bar_h_touch` `44.0` on touch bars). The chevron scales with `height` via `bar_icon_size`.
+/// Hit area is always >= `ui::room_least()` (36pt with a pointer, 44pt under a finger).
 pub fn liquid_back_button_node(
   parent : view::View,
   press : () -> Unit,
   label~ : () -> String = lg_no_words,
-  height~ : Double = 36.0,
+  height~ : Double = bar_h_compact,
   loc~ : String = "",
 ) -> view::View {
   let hit_h = dmax(height, ctrl_hit_least())
@@ -239,7 +253,7 @@ pub fn liquid_back_button_node(
           .ground(view::Live::By(fn() { liquid_press_ink(solid=island.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
           .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
         })
-        icon_node(island, IconKind::ChevronLeft, size=17.0, ink=fn() { colors_in(island).content })
+        icon_node(island, IconKind::ChevronLeft, size=bar_icon_size(height), ink=fn() { colors_in(island).content })
         island.show(
           has_label,
           fn(lbl_slot : view::View) -> Unit {

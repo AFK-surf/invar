@@ -235,10 +235,15 @@ pub let shadow_none : (Double, Double, Int64) = (0.0, 0.0, 0x00000000L)
 
 // Sizes (pt), calibrated for refined desktop & mobile density.
 
-/// LiquidButton: 30 high (regular capsule), 12 in at each side, 6 between what it holds.
+/// LiquidButton: 32 high (regular capsule), 12 in at each side, 6 between what it holds.
 pub let button_h : Double = 32.0
 pub let button_px : Double = 12.0
 pub let button_gap : Double = 6.0
+
+/// Top bar pill and navigation island height for compact/pointer layouts (`BarPillGroup`, `BackButton` default).
+pub let bar_h_compact : Double = 36.0
+/// Top bar pill and navigation island height for touch layouts (meets the 44pt finger hit target).
+pub let bar_h_touch : Double = 44.0
 
 /// LiquidToggle: its track 63 × 28, its thumb 37 × 24, 2 in, dragged 22 from end to end, 1.60 times as large held.
 pub let toggle_w : Double = 63.0

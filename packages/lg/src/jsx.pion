@@ -1,6 +1,7 @@
 // Pion-JSX PascalCase thin wrappers for `packages/lg` Liquid Glass components.
 // 100% delegates to `liquid_*_node` — zero hand-rolled liquid glass surfaces.
 
+import "icons"
 import "text"
 import "ui"
 import "view"
@@ -249,10 +250,12 @@ pub fn ToolbarDivider(
   liquid_toolbar_divider(parent, height=height, loc=loc)
 }
 
-/// 10. Floating bar pill action group (`36pt` capsule, `32pt` flat/ghost buttons 2pt in).
+/// 10. Floating bar pill action group (`bar_h_compact` `36pt` by default for pointer layouts; pass
+/// `height=bar_h_touch` `44pt` on touch bars; inner flat/ghost buttons do not auto-stretch, so pass
+/// `height - 2 * pad` to each inner button — e.g. `40pt` inside a `44pt` pill — to keep corners concentric).
 pub fn BarPillGroup(
   parent : view::View,
-  height~ : Double = 36.0,
+  height~ : Double = bar_h_compact,
   pad~ : Double = 2.0,
   gap~ : Double = 2.0,
   into label~ : view::Live[String] = .Is(""),
@@ -1078,6 +1081,7 @@ pub fn Icon(
   size~ : Double = 16.0,
   into color? : view::Live[Int64],
   color_by? : () -> Int64,
+  weight~ : icons::IconWeight = icons::IconWeight::Regular,
   loc~ : String = "",
 ) -> view::View {
   let ink_opt = match color_by {
@@ -1088,16 +1092,17 @@ pub fn Icon(
       None => None
     }
   }
-  icon_node(parent, kind, size=size, ink?=ink_opt, loc=loc)
+  icon_node(parent, kind, size=size, ink?=ink_opt, weight=weight, loc=loc)
 }
 
-/// 30. Floating single-layer Liquid Glass back navigation island (`36×36` circle or `< Label` pill).
+/// 30. Floating single-layer Liquid Glass back navigation island (`bar_h_compact` `36×36` by default for pointer
+/// layouts; pass `height=bar_h_touch` `44pt` on touch bars). Chevron scales via `bar_icon_size(height)`.
 pub fn BackButton(
   parent : view::View,
   on_press~ : () -> Unit = lg_no_op,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  height~ : Double = 36.0,
+  height~ : Double = bar_h_compact,
   loc~ : String = "",
 ) -> view::View {
   liquid_back_button_node(
