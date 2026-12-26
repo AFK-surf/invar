@@ -219,3 +219,97 @@ pub fn Tree::way_turn_translate_at(self : Tree, at : Int, axis : Int) -> Option[
   }
   collections::ordered_map_get_mapkey(self.way_turns_translate, (at << 1) | axis)
 }
+
+///|
+/// A marked reversal that can be read by a scale. Keep the identity of
+/// the node that sent it back, without keeping that tree alive.
+pub struct ScaleTurn {
+  pub tree_id : Int
+  pub owner : NodeId
+  pub turn : WayTurn
+  pub apex : Double
+}
+
+///|
+/// A Tester's record of the way read by one scale binding. A way shown by
+/// another property of the same node (such as its alpha) says nothing here.
+struct ScaleRead {
+  id : NodeId
+  mut reads : Int
+  mut turn : Option[ScaleTurn]
+  seen : Array[(Double, Double)]
+}
+
+///|
+/// Count unmarked ways too. Where more than one is read, none can speak
+/// for the scale. The judge checks the actual values against the path.
+pub fn View::note_scale_way(self : View, turn : Option[ScaleTurn]) -> Unit {
+  guard self.tree.reading_scale is Some(r) else { return }
+  r.reads = r.reads + 1
+  if r.reads != 1 || self.id() != r.id || self.tree.binding_reading != self.at {
+    r.turn = None
+  } else {
+    r.turn = turn
+  }
+}
+
+///|
+/// Follow just the binding's own evaluations, without reading it again or
+/// subscribing it to anything. Rebinding starts a new set of samples.
+fn View::scale_watched(self : View, s : Live[Double]) -> Live[Double] {
+  let tree = self.tree
+  guard tree.boxes_kept && self.alive() else { return s }
+  let id = self.id()
+  let r = match collections::ordered_map_get_mapkey(tree.scale_turns, id.at) {
+    Some(was) if was.id == id => {
+      was.seen.clear()
+      was.turn = None
+      was
+    }
+    _ => {
+      guard s is Live::By(_) else { return s }
+      let r = ScaleRead::{ id, reads: 0, turn: None, seen: [] }
+      tree.scale_turns.set(id.at, r)
+      self.owns(fn() { tree.scale_turns.remove(id.at) })
+      r
+    }
+  }
+  guard s is Live::By(f) else { return s }
+  Live::By(fn() {
+    let outer = tree.reading_scale
+    let before = r.turn
+    r.turn = None
+    r.reads = 0
+    tree.reading_scale = Some(r)
+    let scale = f()
+    tree.reading_scale = outer
+    guard r.turn is Some(mark) else {
+      r.seen.clear()
+      return scale
+    }
+    if !(before is Some(prev) && physical_equal(prev, mark)) {
+      r.seen.clear()
+    }
+    // A frame hook can set out from this frame while the scale is
+    // still being asked of the one before, even between two reads.
+    let now = tree.clock.untracked()
+    if now < mark.turn.at_ms { return scale }
+    let n = r.seen.length()
+    if n > 0 && r.seen[n - 1].0 == now {
+      r.seen[n - 1] = (now, scale)
+    } else if n < 3 {
+      r.seen.push((now, scale))
+    }
+    scale
+  })
+}
+
+///|
+/// The marked spring, its first zero of speed and the first three scales
+/// the binding gave for this turn, for sizes_steady.
+pub fn Tree::scale_turn_at(self : Tree, id : NodeId) -> Option[(WayTurn, Double, Array[(Double, Double)])] {
+  guard self.boxes_kept && collections::ordered_map_get_mapkey(self.scale_turns, id.at) is Some(r) &&
+  r.id == id && r.seen.length() == 3 && r.turn is Some(mark) &&
+  mark.tree_id == self.phys_id && self.holds(mark.owner, id) else { return None }
+  Some((mark.turn, mark.apex, r.seen))
+}

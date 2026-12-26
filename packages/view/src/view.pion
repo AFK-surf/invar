@@ -743,6 +743,8 @@ pub struct Tree {
   way_turns_own : collections::OrderedMap[Int, WayTurn]
   way_turns_translate : collections::OrderedMap[Int, WayTurn]
   way_turns_owned : collections::OrderedMap[Int, Int]
+  mut reading_scale : Option[ScaleRead]
+  scale_turns : collections::OrderedMap[Int, ScaleRead]
   // (what ways said they put, by node: way_placed.pion)
   ways_placed : collections::OrderedMap[Int, Array[(WayAxis, WayPlaced)]]
   downs : Array[Int]
@@ -1540,6 +1542,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     way_turns_own: collections::ordered_map_new(),
     way_turns_translate: collections::ordered_map_new(),
     way_turns_owned: collections::ordered_map_new(),
+    reading_scale: None,
+    scale_turns: collections::ordered_map_new(),
     ways_placed: collections::ordered_map_new(),
     downs: [],
     drag_press_run: Some((0, -1.0e9, 0.0, 0.0)),
@@ -10041,7 +10045,7 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
   // the scale by the binding that has it: one refused, properties set together run again where a later binding took
   // the scale over, sets none of them)
   let first = signals::ref_new(true)
-  self.bind(loc=loc, .Scale, s, .Place, fn(tree, at, s) {
+  self.bind(loc=loc, .Scale, self.scale_watched(s), .Place, fn(tree, at, s) {
     let n = tree.nodes[at]
     if first.v {
       first.v = false
