@@ -265,6 +265,25 @@ struct WebView {
   // within the asking)
   bool popup_preload_own = false;
   std::string popup_preload;
+  // The app's own world. A popup gets only what this particular request was given (view_tell 16).
+  std::string iso_preload, popup_isolated;
+  // What waits in iso_scripts runs once the document on screen takes it (iso_there: it said something, or its load is
+  // over) and nothing may take that document away any more: what the app asked for, the world on screen still owing
+  // answers (iso_asked of them; iso_ask, the last question's number), or a navigation that has started (iso_load; the
+  // last one started is iso_nav). iso_sent: how many let go have no answer yet, no other goes before; those whose world
+  // went before they ran are put back in front (iso_back of them).
+  std::vector<std::wstring> iso_scripts;
+  size_t iso_back = 0;
+  std::shared_ptr<size_t> iso_sent;
+  bool iso_there = false, iso_attaching = false;
+  int iso_asked = 0;
+  unsigned iso_ask = 0;
+  enum { IsoOver, IsoStarted, IsoLoading } iso_load = IsoLoading;
+  UINT64 iso_nav = 0;
+  std::string iso_frame, iso_unique;
+  int iso_context = 0, iso_leaving_context = 0;
+  std::wstring iso_origin, iso_leaving_origin;
+  std::vector<ComPtr<ICoreWebView2DevToolsProtocolEventReceiver>> iso_receivers;
   mb_bridge_gate gate = {};
   // a browser's popup: the view whose page opened it (0: none, no popup; its id kept once that has closed), the `blob:`
   // address it opens at (empty: none, no other is let in), and what is owed that page till this web view is given it

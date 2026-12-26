@@ -1,6 +1,6 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
 // browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `download_ask`, `media_ask`, `dialog_ask`, `background_playback`, `muted`, `bg`,
-// `user_agent_app`, `bridge`, `preload_b64`, `window_open`),
+// `user_agent_app`, `bridge`, `preload_b64`, `isolated_bridge`, `isolated_preload_b64`, `window_open`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
 // BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
 // string with no control character in it, `leave_zones` (if there) an array of strings, `persistent`, `open_tab`,
@@ -42,7 +42,7 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
 // so that this struct holds nothing to free and is copied freely). Neither asked: nothing of the app's in its page.
 typedef struct {
   int persistent, open_tab, hover, download, download_ask, media_ask, dialog_ask, background_playback, muted, has_bg, bridge, preload,
-      window_open;
+      isolated_bridge, isolated_preload, window_open;
   unsigned long bg;
   char user_agent_app[MB_BROWSER_UA_APP_MAX + 1];
 } mb_browser_opts;
@@ -84,13 +84,15 @@ static inline int mb_bs_colour(const jv *v, unsigned long *out) {
 // left out), `opts` (NULL: not wanted, its fields read and checked all the same) and `preload` (NULL: not wanted, read
 // and checked all the same; else its own copy of the decoded script, NUL-terminated, `*preload_len` bytes, NULL where
 // none was asked; the caller frees it with free()): 1, or 0 where it is refused (nothing then to free).
+// isolated_preload has the same ownership and validation, independent of the page script.
 static inline int mb_browser_settings_ex(const char *json, char **partition, char ***zones, size_t *nz,
-                                         mb_browser_opts *opts, char **preload, size_t *preload_len) {
+                                         mb_browser_opts *opts, char **preload, size_t *preload_len, char **isolated_preload) {
   mb_browser_opts none;
   if (!opts) opts = &none;
   memset(opts, 0, sizeof *opts);
-  char *pre = NULL;
-  size_t pre_len = 0;
+  char *pre = NULL, *iso = NULL;
+  size_t pre_len = 0, iso_len = 0;
+  if (isolated_preload) *isolated_preload = NULL;
   if (preload) *preload = NULL;
   if (preload_len) *preload_len = 0;
   *partition = NULL, *zones = NULL, *nz = 0;
@@ -113,6 +115,7 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
     const jv *bg = jget(&o, "bg");
     const jv *ua = jget(&o, "user_agent_app");
     const jv *pb = jget(&o, "preload_b64");
+    const jv *ib = jget(&o, "isolated_preload_b64");
     ok = mb_bs_flag(jget(&o, "persistent"), &opts->persistent) && mb_bs_flag(jget(&o, "open_tab"), &opts->open_tab) &&
          mb_bs_flag(jget(&o, "hover"), &opts->hover) && mb_bs_flag(jget(&o, "download"), &opts->download) &&
          mb_bs_flag(jget(&o, "download_ask"), &opts->download_ask) &&
@@ -120,13 +123,16 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
          mb_bs_flag(jget(&o, "background_playback"), &opts->background_playback) &&
          mb_bs_flag(jget(&o, "muted"), &opts->muted) &&
          mb_bs_flag(jget(&o, "bridge"), &opts->bridge) &&
+         mb_bs_flag(jget(&o, "isolated_bridge"), &opts->isolated_bridge) &&
          mb_bs_flag(jget(&o, "window_open"), &opts->window_open) &&
          (!bg || mb_bs_colour(bg, &opts->bg)) && (!ua || (ua->kind == 's' && mb_bs_ua_app_ok(ua->s))) &&
-         (!pb || (pb->kind == 's' && mb_browser_preload_decode(pb->s, &pre, &pre_len)));
+         (!pb || (pb->kind == 's' && mb_browser_preload_decode(pb->s, &pre, &pre_len))) &&
+         (!ib || (ib->kind == 's' && mb_browser_preload_decode(ib->s, &iso, &iso_len)));
     opts->has_bg = ok && bg;
     if (ok && ua && ua->s && *ua->s) memcpy(opts->user_agent_app, ua->s, strlen(ua->s) + 1);
     // (an empty preload is none)
     opts->preload = ok && pre_len > 0;
+    opts->isolated_preload = ok && iso_len > 0;
     // (the default partition is never kept on the device)
     if (ok && !(pv && *pv->s)) opts->persistent = 0;
     if (!ok) memset(opts, 0, sizeof *opts);
@@ -149,6 +155,10 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
   } else {
     free(pre);
   }
+  if (ok && isolated_preload && opts->isolated_preload)
+    *isolated_preload = iso;
+  else
+    free(iso);
   if (!ok) memset(opts, 0, sizeof *opts);
   return ok;
 }
@@ -156,7 +166,7 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
 // `json` read into `partition`, `zones` and `opts` alone (mb_browser_settings_ex, its preload checked all the same).
 static inline int mb_browser_settings_opts(const char *json, char **partition, char ***zones, size_t *nz,
                                            mb_browser_opts *opts) {
-  return mb_browser_settings_ex(json, partition, zones, nz, opts, NULL, NULL);
+  return mb_browser_settings_ex(json, partition, zones, nz, opts, NULL, NULL, NULL);
 }
 
 // A site's settings (@hostapi.view_open kind 3: what its `arg` holds past its start and a line break, ui's

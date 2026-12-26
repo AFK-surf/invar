@@ -1,0 +1,214 @@
+import "hostapi"
+
+test "isolated browser scripts wait for their own main frame" {
+  let page : Array[String] = []
+  let isolated : Array[(String, String, Bool)] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://example.com/", preload="page()", isolated_preload="app()\n// é", said=fn(s, _, _) { page.push(s) }, isolated_said=fn(s, o, m) { isolated.push((s, o, m)) })
+  })
+  let id = v.id()
+  debug_assert(t.browser_bridged(id) && t.browser_isolated_bridged(id), "both bridges")
+  debug_assert(t.browser_preload(id) == Some("page()") && t.browser_isolated_preload(id) == Some("app()\n// é"), "separate settings")
+  t.browser_page(id, loading=true)
+  t.start_tape()
+  v.isolated_script("𝄞")
+  v.script("page")
+  v.isolated_script("second")
+  debug_assert(t.tape().contains("VIEWISOSCRIPT \{id} 2 " + script_hash("𝄞")) && t.tape().contains("VIEWSCRIPT \{id} 4 " + script_hash("page")), "each world on tape")
+  t.browser_page_says(id, "first", main_frame=false)
+  t.browser_says(id, "{\"isolated_said\":\"child\",\"main_frame\":false}")
+  t.browser_says(id, "{\"isolated_said\":\"both\",\"said\":\"both\",\"main_frame\":true}")
+  t.frame()
+  debug_assert(page == ["first"] && isolated.length() == 0, "page only")
+  debug_assert(t.view_scripts(id) == ["page"] && t.view_isolated_scripts(id).length() == 0, "only page scripts released")
+  t.browser_isolated_says(id, "ready", origin="HTTPS://Example.COM:443", input_age_ms=12.0)
+  t.frame()
+  debug_assert(page == ["first"] && isolated == [("ready", "https://example.com", true)] && v.last_input_age_ms() == 12.0, "only the isolated callback")
+  debug_assert(t.view_isolated_scripts(id) == ["𝄞", "second"], "released in order")
+  t.browser_page(id, loading=false)
+  t.frame()
+  t.browser_page(id, loading=true)
+  v.isolated_script("third")
+  t.browser_page_says(id, "page ready")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id).length() == 2, "new navigation waits again")
+  t.browser_page(id, loading=false)
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["𝄞", "second", "third"], "finish also releases")
+  t.dispose()
+}
+
+test "isolated browser alone has no page bridge and delivers a whole large message" {
+  let got : Array[String] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://example.com/", isolated_said=fn(s, _, _) { got.push(s) })
+  })
+  let id = v.id()
+  debug_assert(!t.browser_bridged(id) && t.browser_isolated_bridged(id), "only the isolated world")
+  v.script("page")
+  v.isolated_script("app")
+  t.browser_page_says(id, "no")
+  t.browser_says(id, "{\"said\":\"no\",\"main_frame\":true}")
+  let big = bridge_repeat("a", 262144) + "\n\"𝄞"
+  t.browser_isolated_says(id, big)
+  t.frame()
+  debug_assert(got == [big], "whole 256 KiB plus a non-ASCII suffix")
+  debug_assert(t.view_scripts(id).length() == 0 && t.view_isolated_scripts(id) == ["app"], "no fallback")
+  t.dispose()
+}
+
+test "isolated browser capabilities, settings and installation errors" {
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://example.com/", isolated_preload="app") })
+  debug_assert(browser_isolated_world_supported() && browser_popup_supported(), "tester defaults")
+  debug_assert(!t.browser_bridged(v.id()) && !t.browser_isolated_bridged(v.id()), "a preload gives neither bridge")
+  v.isolated_script("run")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["run"], "preload alone")
+  t.set_browser_popup_supported(false)
+  debug_assert(!hostapi::browser_popup_supported() && browser_isolated_world_supported(), "popup switch")
+  t.set_browser_isolated_world_supported(false)
+  t.set_browser_popup_supported(true)
+  debug_assert(hostapi::browser_popup_supported() && !browser_isolated_world_supported(), "isolated switch")
+  let url = "https://example.com/"
+  let blocked = NativeView::browser(url, preload="page", isolated_said=fn(_, _, _) { })
+  debug_assert(blocked.id() == 0 && blocked.page_error().contains("isolated") && blocked.page_error_url() == url, "unsupported")
+  blocked.isolated_script("no")
+  blocked.close()
+  t.set_browser_isolated_world_supported(true)
+  let at_limit = bridge_repeat("é", 131072)
+  for js in ["a\u{0}b", at_limit + "a"] {
+    let bad = NativeView::browser(url, isolated_preload=js)
+    debug_assert(bad.id() == 0 && bad.page_error() == browser_preload_refused, "malformed preload")
+    bad.close()
+  }
+  for settings in ["{\"isolated_bridge\":1}", "{\"isolated_preload_b64\":\"AA==\"}", "{\"isolated_preload_b64\":false}"] {
+    debug_assert(fake_browser_settings(settings) is None, "reject malformed settings")
+  }
+  let other = NativeView::browser(url, isolated_preload=at_limit)
+  debug_assert(t.browser_isolated_preload(other.id()) == Some(at_limit), "256 KiB of UTF-8")
+  t.browser_fails(v.id(), "isolated bridge installation failed")
+  t.frame()
+  v.isolated_script("fail")
+  t.frame()
+  debug_assert(v.page_error() == "isolated bridge installation failed" && t.view_isolated_scripts(v.id()) == ["run"], "per-view failure")
+  debug_assert(other.page_error() == "" && browser_isolated_world_supported(), "independent view")
+  other.close()
+  t.dispose()
+}
+
+test "isolated popup bridge and preload belong to just one popup" {
+  let heard : Array[(Int, String)] = []
+  let closed : Array[String] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://example.com/", isolated_preload="opener", isolated_said=fn(s, _, _) { heard.push((0, s)) }, window_open=fn(r) {
+      let failed = fn(why : PopupClosed) { closed.push(popup_why(why)) }
+      match r.url {
+        "https://own.example/" => Popup(PopupSpec::new(window=false, isolated_preload="own", isolated_said=fn(p, s) { heard.push((p.id(), s)) }, closed=failed))
+        "https://bad.example/" => Popup(PopupSpec::new(window=false, isolated_preload="\u{0}", closed=failed))
+        _ => Popup(PopupSpec::new(window=false))
+      }
+    })
+  })
+  let pop = fn(id : Int, name : String) { t.browser_opens_window(id, "https://" + name + ".example/").unwrap_or(-1) }
+  let own = pop(v.id(), "own")
+  let nested = pop(own, "plain")
+  let sibling = pop(v.id(), "plain")
+  let own_nested = pop(own, "own")
+  for id in [nested, sibling] {
+    debug_assert(id > 0 && !t.browser_isolated_bridged(id) && t.browser_isolated_preload(id) is None, "never inherited")
+    t.browser_isolated_says(id, "ignored")
+    t.browser_says(id, "{\"isolated_said\":\"ignored\",\"main_frame\":true}")
+  }
+  for id in [own, own_nested] {
+    debug_assert(id > 0 && t.browser_isolated_bridged(id) && t.browser_isolated_preload(id) == Some("own"), "explicit opt-in")
+    t.browser_isolated_says(id, "own")
+  }
+  t.frame()
+  for child in open_views {
+    if child.id() != v.id() {
+      child.isolated_script("go")
+    }
+  }
+  t.frame()
+  debug_assert(heard == [(own, "own"), (own_nested, "own")], "each popup's own callback")
+  debug_assert(t.view_isolated_scripts(own) == ["go"] && t.view_isolated_scripts(nested).length() == 0, "own scripts only")
+  debug_assert(pop(v.id(), "bad") == -1, "invalid")
+  t.set_browser_isolated_world_supported(false)
+  debug_assert(pop(v.id(), "own") == -1, "unsupported")
+  t.frame()
+  debug_assert(closed.length() == 2 && closed[0].contains("preload") && closed[1].contains("isolated"), "why opening failed")
+  t.dispose()
+}
+
+test "isolated browser load queues until commit and non-doc navigations release on staying doc" {
+  let left : Array[String] = []
+  let heard : Array[String] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://example.com/stay", leave_zones=["zone.example"], leave=fn(u) { left.push(u) }, isolated_preload="app()", isolated_said=fn(s, _, _) { heard.push(s) })
+  })
+  let id = v.id()
+  // Initial page finishes loading.
+  t.browser_page(id, loading=false)
+  t.frame()
+  v.isolated_script("init")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init"], "initial doc ready")
+
+  // Cross-document load() must NOT flush queued isolated script on the old document before new doc finishes.
+  v.load("https://example.com/next")
+  v.isolated_script("for-next")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init"], "queued during pending load")
+  // Leaving pagehide message is delivered to the app without flushing the pending next-doc script.
+  t.browser_isolated_says(id, "pagehide", leaving=true)
+  t.frame()
+  debug_assert(heard == ["pagehide"] && t.view_isolated_scripts(id) == ["init"], "leaving pagehide does not flush pending script")
+  // stop_loading() cancels the pending load and releases on the staying document.
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next"], "stop_loading releases on staying doc")
+
+  // Download during pending load releases on staying document.
+  v.load("https://example.com/file.bin")
+  v.isolated_script("after-dl")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next"], "waiting before download")
+  t.browser_downloads(id, "https://example.com/file.bin", name="file.bin")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl"], "download releases on staying doc")
+
+  // Provisional load failure while staying on an existing document releases on staying doc.
+  v.load("https://example.com/down")
+  v.isolated_script("after-fail")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl"], "waiting before fail")
+  t.browser_fails(id, "connection refused")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl", "after-fail"], "provisional fail releases on staying doc")
+
+  // Same-document fragment load stays ready immediately.
+  v.load("https://example.com/stay#part")
+  v.isolated_script("after-hash")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl", "after-fail", "after-hash"], "same-doc hash stays ready")
+
+  // SPA pushState + go_back() / go_forward() stays ready on the current document.
+  t.browser_push_state(id, "https://example.com/stay/spa")
+  t.frame()
+  v.go_back()
+  v.isolated_script("after-spa-back")
+  t.frame()
+  v.go_forward()
+  v.isolated_script("after-spa-fwd")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl", "after-fail", "after-hash", "after-spa-back", "after-spa-fwd"], "same-doc SPA history stays ready")
+
+  // load() blocked by leave_zones leaves current document ready and reports leave.
+  v.load("https://blocked.zone.example/out")
+  v.isolated_script("after-zone")
+  t.frame()
+  debug_assert(left == ["https://blocked.zone.example/out"], "leave_zones reported")
+  debug_assert(t.view_isolated_scripts(id) == ["init", "for-next", "after-dl", "after-fail", "after-hash", "after-spa-back", "after-spa-fwd", "after-zone"], "blocked load stays ready")
+
+  t.dispose()
+}

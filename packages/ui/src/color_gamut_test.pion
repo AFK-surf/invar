@@ -224,6 +224,8 @@ test "ui: BrowserOpts.background masks tagged P3 color to low 32-bit unsigned JS
     user_agent_app: "",
     bridge: false,
     preload: "",
+    isolated_bridge: false,
+    isolated_preload: "",
   }
   let s = browser_settings("", [], opts=opts)
   let low32 = em & 0xFFFFFFFFL
@@ -378,6 +380,8 @@ test "ui: NativeView browser background gates bg_p3 and integer what=13 on Displ
     user_agent_app: "",
     bridge: false,
     preload: "",
+    isolated_bridge: false,
+    isolated_preload: "",
   }
   let tells : Array[(Int, String)] = []
   let t = Tester::tree(fn(root : view::View) {

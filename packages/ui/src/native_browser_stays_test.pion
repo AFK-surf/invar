@@ -1,0 +1,231 @@
+fn stays_opened(zones? : Array[String], left? : Array[String], heard? : Array[String]) -> (Tester, NativeView) {
+  let left = match left { Some(a) => a, None => [] }
+  let heard = match heard { Some(a) => a, None => [] }
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://example.com/a", leave_zones=zones.unwrap_or([]), leave=fn(u) { left.push(u) }, isolated_preload="app()", isolated_said=fn(s, _, _) { heard.push(s) })
+  })
+  t.browser_page(v.id(), title="A", loading=false)
+  t.frame()
+  (t, v)
+}
+
+fn stays_told(v : NativeView) -> String {
+  let (at, back, forward, loading, title) = v.page_at()
+  "\{at} back=\{back} forward=\{forward} loading=\{loading} title=\{title}"
+}
+
+fn stays_goes(t : Tester, v : NativeView, url : String, title : String) -> Unit {
+  v.load(url)
+  t.browser_page(v.id(), loading=true)
+  t.frame()
+  t.browser_page(v.id(), title=title, loading=false)
+  t.frame()
+}
+
+test "isolated browser: a load stopped: the page that stays keeps its address and its title" {
+  let (t, v) = stays_opened()
+  let was = stays_told(v)
+  v.load("https://example.com/b")
+  v.isolated_script("s")
+  t.frame()
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "released")
+  debug_assert(stays_told(v) == was, "was " + was + ", told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: a step back stopped: the page that stays keeps its address" {
+  let (t, v) = stays_opened()
+  stays_goes(t, v, "https://example.com/b", "B")
+  let was = stays_told(v)
+  v.go_back()
+  v.isolated_script("s")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "waits during the step")
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "released")
+  debug_assert(stays_told(v) == was, "was " + was + ", told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: a step back that fails: the page that stays keeps its address" {
+  let (t, v) = stays_opened()
+  stays_goes(t, v, "https://example.com/b", "B")
+  let was = stays_told(v)
+  v.go_back()
+  t.frame()
+  t.browser_fails(v.id(), "connection refused")
+  t.frame()
+  debug_assert(stays_told(v) == was, "was " + was + ", told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: a word said before a load does not let the next page's script go" {
+  let heard : Array[String] = []
+  let (t, v) = stays_opened(heard=heard)
+  t.browser_isolated_says(v.id(), "still here")
+  v.load("https://example.com/b")
+  v.isolated_script("for-b")
+  t.frame()
+  debug_assert(heard == ["still here"], "heard")
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "the old page's word let the next page's script go: " + t.view_isolated_scripts(v.id()).join(","))
+  t.dispose()
+}
+
+test "isolated browser: the same words said and then said again as it leaves" {
+  let heard : Array[String] = []
+  let (t, v) = stays_opened(heard=heard)
+  t.browser_page(v.id(), loading=true)
+  t.browser_isolated_says(v.id(), "state")
+  t.frame()
+  t.browser_isolated_says(v.id(), "state")
+  v.load("https://example.com/b")
+  v.isolated_script("for-b")
+  t.browser_isolated_says(v.id(), "state", leaving=true)
+  t.frame()
+  debug_assert(heard == ["state", "state", "state"], "heard")
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "a leaving page's word let the next page's script go: " + t.view_isolated_scripts(v.id()).join(","))
+  t.dispose()
+}
+
+test "isolated browser: a page's progress, then stopped" {
+  let (t, v) = stays_opened()
+  t.browser_progress(v.id(), 0.3)
+  v.isolated_script("s")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "waits while it loads")
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "released")
+  t.dispose()
+}
+
+test "isolated browser: a load under way, then a place in the page that is there" {
+  let (t, v) = stays_opened()
+  v.load("https://example.com/b")
+  v.isolated_script("s")
+  t.frame()
+  v.load("https://example.com/a#part")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "the page that stays takes it: " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: the page's own pushState during a load, then stopped" {
+  let (t, v) = stays_opened()
+  v.load("https://example.com/b")
+  t.frame()
+  t.browser_push_state(v.id(), "https://example.com/a/spa")
+  t.frame()
+  v.stop_loading()
+  t.frame()
+  debug_assert(stays_told(v).starts_with("https://example.com/a/spa back=true forward=false"), "told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: the page's own pushState during a load that comes is before it in the history" {
+  let (t, v) = stays_opened()
+  v.load("https://example.com/b")
+  t.browser_push_state(v.id(), "https://example.com/a/spa")
+  t.frame()
+  debug_assert(stays_told(v).starts_with("https://example.com/b "), "told " + stays_told(v))
+  t.browser_page(v.id(), title="B", loading=false)
+  t.frame()
+  debug_assert(stays_told(v).starts_with("https://example.com/b back=true forward=false") && stays_told(v).contains("title=B"), "told " + stays_told(v))
+  v.go_back()
+  t.frame()
+  debug_assert(stays_told(v).starts_with("https://example.com/a/spa back=true forward=true"), "told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: a page that stops answering keeps its document, one whose process ends does not" {
+  let (t, v) = stays_opened()
+  t.browser_isolated_says(v.id(), "ready")
+  t.browser_fails(v.id(), "not answering", kind=hostapi::BrowserErrorKind::RendererUnresponsive)
+  v.isolated_script("s")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "there all the same")
+  t.browser_fails(v.id(), "gone", kind=hostapi::BrowserErrorKind::RendererExited)
+  v.isolated_script("next")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "nothing to run in")
+  v.reload()
+  t.browser_page(v.id(), loading=false)
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s", "next"], "loaded again")
+  t.dispose()
+}
+
+test "isolated browser: a reload stopped" {
+  let (t, v) = stays_opened()
+  let was = stays_told(v)
+  v.reload()
+  v.isolated_script("s")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "waits")
+  v.stop_loading()
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "released")
+  debug_assert(stays_told(v) == was, "was " + was + ", told " + stays_told(v))
+  t.dispose()
+}
+
+test "isolated browser: the first page fails, the next one comes" {
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://example.com/a", isolated_preload="app()") })
+  t.browser_page(v.id(), loading=true)
+  v.isolated_script("s")
+  t.browser_fails(v.id(), "connection refused")
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "no page of its own to run in")
+  v.load("https://example.com/b")
+  t.browser_page(v.id(), loading=true)
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()).length() == 0, "still waits")
+  t.browser_page(v.id(), loading=false)
+  t.frame()
+  debug_assert(t.view_isolated_scripts(v.id()) == ["s"], "then runs")
+  t.dispose()
+}
+
+fn plain_opened(zones? : Array[String], left? : Array[String]) -> (Tester, NativeView) {
+  let left = match left { Some(a) => a, None => [] }
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://example.com/a", leave_zones=zones.unwrap_or([]), leave=fn(u) { left.push(u) }) })
+  t.browser_page(v.id(), title="A", loading=false)
+  t.frame()
+  (t, v)
+}
+
+fn plain_told(v : NativeView) -> String {
+  let (at, back, forward, loading, title) = v.page_at()
+  "\{at} back=\{back} forward=\{forward} loading=\{loading} title=\{title} error=\{v.page_error()}"
+}
+
+test "browser: a failed load, then a place in that address" {
+  let (t, v) = plain_opened()
+  v.load("https://example.com/down")
+  t.browser_fails(v.id(), "connection refused")
+  t.frame()
+  v.load("https://example.com/down#part")
+  t.frame()
+  debug_assert(v.page_error() == "", "told " + plain_told(v))
+  t.dispose()
+}
+
+test "browser: an app's load into a leave zone" {
+  let left : Array[String] = []
+  let (t, v) = plain_opened(zones=["zone.example"], left=left)
+  v.load("https://x.zone.example/out")
+  t.frame()
+  debug_assert(left == ["https://x.zone.example/out"] && plain_told(v).starts_with("https://example.com/a "), "left " + left.join(",") + " told " + plain_told(v))
+  t.dispose()
+}
+
+test "browser: a place in the page keeps its title" {
+  let (t, v) = plain_opened()
+  v.load("https://example.com/a#part")
+  t.frame()
+  debug_assert(plain_told(v).starts_with("https://example.com/a#part ") && plain_told(v).contains("title=A"), "told " + plain_told(v))
+  t.dispose()
+}
