@@ -21054,7 +21054,7 @@ fn Tree::ring_margins(self : Tree, at : Int, x0 : Double, y0 : Double, x1 : Doub
 
 ///|
 /// What each column keeps in sight for the focus (Tree's focus_holds), where its room came out another than it last
-/// kept it in (how tall it is, what lies over its top and its foot: the keyboard, its foot grown, the window), and then
+/// kept it in (how tall it is, what lies over its top and its foot: its foot grown, or what extends past shrunk `tree.last_h` while the soft keyboard is up via `keyboard_cover()` without subtracting `keyboard_inset` from `tree.last_h` again), and then
 /// only: the part, not whole between what covers its ends, brought into sight by the column, as little as does it, its
 /// top winning, at once in this layout (no way of its own: what took the room is no motion of the column's). A column
 /// whose rows come or go, its room the same, keeps nothing: at its foot it follows its foot, what is kept going up with
