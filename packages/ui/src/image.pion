@@ -260,8 +260,8 @@ fn image_cache_renew(key : String) -> Unit {
 /// Hands over a vector picture with the renderer that belongs to it. Other pictures continue to use the app's
 /// renderer; if this renderer declines the bytes, the app's gets the same chance as for any other picture.
 pub fn add_vector_image(key : String, data : Bytes, draw : (Bytes, Int) -> Option[(Int, Int, FixedArray[Byte])]) -> Unit {
-  // (decoded before: drawn again, its renderer or its bytes others now)
-  let changed = image_cache.contains(key)
+  // (decoded before: drawn again, its renderer or its bytes others now; drawn or followed with none: its first)
+  let changed = image_cache.contains(key) || images_said.contains(key)
   // (a GIF handed over as it before: its frames let go of, gif.pion)
   moving_forget(key)
   image_data.set(key, data)

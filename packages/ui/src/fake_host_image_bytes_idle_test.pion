@@ -155,3 +155,16 @@ test "a picture on screen before it has any bytes comes by itself as its first a
   debug_assert(image_state(key) == 1 && t.drawn_images().length() > 0, "state \{image_state(key)}, \{t.drawn_images().length()} drawn, \{drew} frames drawn after its bytes came")
   t.assert_idle()
 }
+
+///|
+test "a vector picture on screen before it has any bytes comes by itself as its first are handed over with their renderer" {
+  let key = "mem:first-vector-late"
+  let t = Tester::tree(fn(root) { root.box(fn(p) { p.w(120.0).h(80.0).image(Some((key, "", 0))) }) }, w=320.0, h=200.0, finish=true)
+  for _ in 0..<10 { t.frame_as_host() |> ignore }
+  debug_assert(image_state(key) == 0 && t.drawn_images().is_empty(), "nothing to show yet")
+  add_vector_image(key, "<svg/>".to_bytes(), fn(_data, _px) { Some((1, 1, FixedArray::make(4, b'\xFF'))) })
+  let mut drew = 0
+  for _ in 0..<10 { if t.frame_as_host() { drew = drew + 1 } }
+  debug_assert(image_state(key) == 1 && t.drawn_images().length() > 0, "state \{image_state(key)}, \{t.drawn_images().length()} drawn, \{drew} frames drawn after its bytes came")
+  t.assert_idle()
+}
