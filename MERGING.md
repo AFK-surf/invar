@@ -6,12 +6,18 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
   1. Leave a comment on it whose first line is exactly `Ready for main: <full 40-character SHA of the current head>`, and
      which says from the next line on what it changes and which evidence below it brings (a new head needs a new comment),
      and add the label `ci:macos`. **Both `macos-arm64` and `macos-smoke` must pass on the head being cleared.**
-     A non-draft pull request runs both on every push that touches macOS inputs (`scripts/ci-macos-relevant.py`); pull requests still in draft when the gate checks defer both until labelled `ci:macos`.
-     The label runs both on the current head and every push after. If either job was skipped on an in-repo pull request, the
-     `macOS on Ready` workflow re-runs `macos-gate` and its dependents right away when the CI run has ended, or waits up to
-     150s for an in-progress run to end before re-running. If the run is still going after 150s, or on a pull request from a
-     fork (which gets a read-only token), the maintainer re-runs `macos-gate` on the run's page.
-     `macos-native` still runs only for Apple native or Web shader inputs, regardless of the label.
+     Drafts defer all three macOS jobs, even if `ci:macos` remains from an earlier review. Mark the pull request ready
+     for review to get macOS feedback. Once ready, each push runs both required jobs for matching macOS inputs
+     (`scripts/ci-macos-relevant.py`) or whenever labelled `ci:macos`. The label leaves `macos-native` scoped to Apple
+     native and Web shader inputs. Changes confined to `web/host.js`, `web/host_webgpu.js` or
+     `scripts/check-web-shaders.mjs` select `macos-native` for `web-shaders-metal` until the label requests both
+     required jobs as well.
+     A draft skips all three jobs together. On an in-repo pull request, marking it ready re-runs `macos-gate`
+     only if all three skipped. Adding `ci:macos` to a ready pull request requests a re-run if either required
+     job skipped. This repeats the gate and its dependents in the existing CI run, leaving Linux results intact.
+     If the CI run was cancelled or any macOS job failed, was cancelled or timed out, neither event retries it.
+     Check the logs, report any cutoff on the pull request and push a fix. For a fork or a run still in progress
+     after 150s, the maintainer checks these same conditions once CI finishes and re-runs `macos-gate` if needed.
      On a pull request `macos-native`, `linux-native`, `linux-static-js-java` and the four Windows jobs (unless labelled
      `ci:windows`) are skipped when an earlier run of the same pull request passed them within 2 hours and none of their
      inputs, `main`'s included, changed since (`scripts/ci-pr-reuse.py`; the gate's log names that run). A re-run always runs them.
