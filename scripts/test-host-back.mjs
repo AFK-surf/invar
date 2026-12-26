@@ -43,6 +43,7 @@ const tab = ({ framed = false, state = null, refuses = false, config, navigates 
   };
   const part = (k) => () => { const u = new URL("http://x" + now().url); return u[k]; };
   const location = Object.defineProperties({}, Object.fromEntries(["pathname", "search", "hash"].map((k) => [k, { get: part(k) }])));
+  location.toString = () => "http://x" + now().url;
   const window = { history, __invarBootConfig: config, addEventListener(name, f) { ({ popstate: t.hears, pageshow: t.shown, pointerdown: t.touched })[name].push(f); } };
   window.parent = framed ? {} : window;
   // (the Navigation API: a move is answered as it is over, or that it did not come about, `t.drop()`; `history` says nothing)
@@ -236,6 +237,44 @@ const app = (t, deep = 0) => {
   assert.equal(a.deep, 1);
   assert.deepEqual(t.entries.map((e) => e.url), ["/before", "/a?b", "/b", "/c"]);
   assert.equal(t.at, 3);
+  assert.deepEqual(t.told, [], "the app is told of no place it went to itself");
+}
+// (put on by what goes back in the app: it is at that place from then on, and what it says next is said of it)
+{
+  const t = tab();
+  const a = app(t);
+  a.go(1);
+  const at = [];
+  t.H.setBack(() => {
+    a.deep = 0;
+    t.H.historyPush("/list?all");
+    at.push(t.H.historyLocation());
+    t.H.historyPush("#top");
+    at.push(t.H.historyLocation());
+    t.H.historyReplace("/list/7");
+    at.push(t.H.historyLocation());
+  });
+  a.back();
+  assert.deepEqual(at, ["/list?all", "/list?all#top", "/list/7"]);
+  assert.deepEqual(t.entries.map((e) => e.url), ["/before", "/a?b", "/list?all", "/list/7"]);
+  assert.deepEqual([t.at, t.H.historyLocation(), t.told], [3, "/list/7", []]);
+  a.back();
+  assert.deepEqual(t.told, [["history", '{"location":"/list?all"}']], "a place the browser goes to is told");
+}
+// (and where the way forward does not come about: over the page's own)
+{
+  const t = tab();
+  const a = app(t);
+  a.go(1);
+  t.H.setBack(() => { a.deep = 0; t.H.historyPush("/list"); });
+  t.press();
+  t.drop();
+  await null;
+  await null;
+  a.frame();
+  assert.deepEqual([t.now().url, t.H.historyLocation(), t.told], ["/list", "/list", []]);
+  a.back();
+  assert.deepEqual([t.now().url, t.H.historyLocation()], ["/a?b", "/a?b"]);
 }
 
 // A window beside the page takes back by itself, by its own keys and its mouse: the page's entry is as the page says

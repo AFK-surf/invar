@@ -22957,6 +22957,7 @@ void main() {
   // the browser to move (its popstate to come), whether the history is the app's, what it put on it meanwhile
   let backOver = backMark(), backAt = '', backGoing = false, historyApps = false;
   const historyLater = [];
+  const backLate = () => { for (const to of historyLater.splice(0)) H.historyPush(to); };
   const backMarked = () => ({ ...(typeof history.state === 'object' ? history.state : null), invarBack: backAt });
   // (by the Navigation API where the browser has it: asked by `history` alone, Chrome drops the move without a word as the
   // person presses Back again in the same moment, and the Back after would leave. Safari may drop it either way: the way
@@ -22965,7 +22966,7 @@ void main() {
     backGoing = true;
     if (!window.navigation) { history[to](); return; }
     const { committed, finished } = window.navigation[to]();
-    committed.catch(() => { backGoing = false; });
+    committed.catch(() => { backGoing = false; backLate(); });
     finished.catch(() => { /* said by `committed` */ });
   };
   const backSettle = () => {
@@ -22993,6 +22994,8 @@ void main() {
     if (where() !== at || (over && backOver !== backAt)) history.replaceState(over ? backMarked() : history.state, '', at);
     if (over) backOver = backAt;
     backAt = at;
+    // (before what the app put on meanwhile goes over it: a place of its own, not one the browser went to)
+    const between = stays && (from !== null || backOver !== null);
     // (an app that threw and stopped answers no Back: on out of the page, and no way forward)
     if (under && !went && stopped) {
       history.back();
@@ -23000,9 +23003,9 @@ void main() {
       backMove('forward');
       back(2, 0, 1, 0);
     }
-    for (const to of historyLater.splice(0)) H.historyPush(to);
+    backLate();
     backSettle();
-    return stays && (from !== null || backOver !== null);
+    return between;
   };
   H.setBack = (b) => { back = b; };
   H.backEnabled = (on) => {
@@ -25485,7 +25488,7 @@ void main() {
     if (winActive === s.wid) winUse(0);
     s.closed = true;
     // (closed by the app, or gone with the page: nothing of it is asked for)
-    try { s.win.removeEventListener('beforeunload', keepUnsaved); } catch (e) { /* gone already */ }
+    unsavedSaid(s, false);
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
     winsOpen--;
     try {
@@ -25791,6 +25794,17 @@ void main() {
     e.preventDefault();
     e.returnValue = true;
   };
+  // The windows with something not saved, by id. Each listens for itself, and the page for all: the popups go with it.
+  const unsaved = new Set();
+  const unsavedSaid = (s, on) => {
+    if (on) unsaved.add(s.wid); else unsaved.delete(s.wid);
+    for (const [win, asks] of [[s.win, on], [window, unsaved.size > 0]]) {
+      try {
+        if (asks) win.addEventListener('beforeunload', keepUnsaved);
+        else win.removeEventListener('beforeunload', keepUnsaved);
+      } catch (e) { /* gone already */ }
+    }
+  };
   H.windows = (op, wid, what) => {
     if (op === 0) return windowsHere() ? 1 : 0;
     if (op === 1) return windowOpen(String(what || ''));
@@ -25832,10 +25846,9 @@ void main() {
     // (something in window `wid` not saved, `what` said, or no more: @hostapi.window_set_unsaved. Listened for only
     // meanwhile: a browser may keep no page that listens as one is gone back to)
     if (op === 20) {
-      const s = wid === 0 ? { win: window } : liveSlot(wid);
+      const s = wid === 0 ? { wid, win: window } : liveSlot(wid);
       if (!s) return 0;
-      if (what) s.win.addEventListener('beforeunload', keepUnsaved);
-      else s.win.removeEventListener('beforeunload', keepUnsaved);
+      unsavedSaid(s, !!what);
       return 1;
     }
     return 0;
@@ -25892,8 +25905,10 @@ void main() {
   // path, query and fragment), a place put on or in place of the one it is at, and back; a place the browser went to
   // itself (its back and forward, a person's swipe) said on @webpage.history_channel as `{"location": …}`.
   const where = () => location.pathname + location.search + location.hash;
-  H.historyLocation = where;
-  // (the host's own entry for Back is the first the app puts on; as the host is between the two, waited for)
+  // (the host's own entry for Back is the first the app puts on; as the host is between the two, waited for, the app at
+  // that place already)
+  const lateAt = () => historyLater.reduce((from, to) => new URL(to, from), location);
+  H.historyLocation = () => { const at = lateAt(); return at.pathname + at.search + at.hash; };
   H.historyPush = (to) => {
     historyApps = true;
     if (backGoing) {
@@ -25904,6 +25919,7 @@ void main() {
     } else history.pushState(null, '', to);
   };
   H.historyReplace = (to) => {
+    if (historyLater.length > 0) { historyLater[historyLater.length - 1] = new URL(to, lateAt()).href; return; }
     history.replaceState(backMark() === null ? null : history.state, '', to);
     backAt = where();
   };
@@ -25952,6 +25968,7 @@ void main() {
       if (!e.persisted) return;
       backOver = backMark();
       backGoing = false;
+      backLate();
       backSettle();
     });
     backAt = where();

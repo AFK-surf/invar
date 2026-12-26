@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Something in a window not saved (@hostapi.window_set_unsaved: mb_web_windows 20 through the web bridge, web/host.js's
 // H.windows): the browser asks the person before that page or popup is closed, loaded again or gone from
-// (`beforeunload`), listened for only while it is so. The app is asked nothing: what it does as a desktop's window
+// (`beforeunload`; the page for its popups too, which go with it), listened for only while it is so. The app is asked nothing: what it does as a desktop's window
 // closes (@hostapi.set_window_close) is not done here.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,7 +12,7 @@ const start = src.indexOf("  const keepUnsaved = (e) => {\n");
 const last = src.indexOf("  H.windows = (op, wid, what) => {\n", start);
 assert.ok(start >= 0 && last > start, "host.js has H.windows and what it listens with");
 const lifted = src.slice(start, src.indexOf("\n  };\n", last) + "\n  };\n".length);
-const gone = src.match(/ +try \{ s\.win\.removeEventListener\('beforeunload', keepUnsaved\);.*\n/)[0];
+const gone = src.match(/ +(?:try \{ s\.win\.removeEventListener\('beforeunload'|unsavedSaid\().*\n/)[0];
 const makeHost = new Function("window", "liveSlot", "queueMicrotask",
   `const H = {}; let stopped = false;\nconst slotGone = (s) => {\n${gone}};\n${lifted}H.stop = () => { stopped = true; };\nreturn H;`);
 
@@ -34,8 +34,8 @@ const browserWindow = () => {
   return w;
 };
 const page = browserWindow();
-const popup = browserWindow();
-const slots = { 1: { win: popup } };
+const popup = browserWindow(), other = browserWindow();
+const slots = { 1: { wid: 1, win: popup }, 2: { wid: 2, win: other } };
 const H = makeHost(page, (wid) => slots[wid], (f) => f());
 
 const said = { 1: "1" };
@@ -59,9 +59,23 @@ try {
 
   assert.equal(unsaved(1, true), 1);
   assert.equal(popup.leaves(), true, "a popup's own");
+  assert.equal(page.leaves(), true, "and the page's, which its popups go with");
+  assert.equal(other.leaves(), false, "of no popup beside it");
+  assert.equal(unsaved(2, true), 1);
+  unsaved(1, false);
+  assert.deepEqual([popup.leaves(), page.leaves()], [false, true], "the page's as long as one of them is not saved");
+  unsaved(2, false);
+  assert.equal(page.heard.size, 0, "all saved: listened for no more");
+  unsaved(0, true);
+  unsaved(1, true);
+  unsaved(1, false);
+  assert.equal(page.leaves(), true, "its own not saved, a popup's saved");
+  unsaved(0, false);
+  unsaved(1, true);
   H.windows(3, 1);
   assert.deepEqual([popup.closed, popup.askedAsClosed], [true, false], "closed by the app itself: not asked");
-  assert.equal(unsaved(2, true), 0, "no such window");
+  assert.equal(page.heard.size, 0, "a popup gone: nothing of it to ask for");
+  assert.equal(unsaved(3, true), 0, "no such window");
 
   unsaved(0, true);
   H.stop();
