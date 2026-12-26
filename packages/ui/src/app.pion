@@ -37,6 +37,19 @@ pub fn clock_now() -> Double {
 }
 
 ///|
+/// Target presentation timestamp (milliseconds on the same clock as `hostapi::now()`) for the
+/// frame currently being built, available inside `on_before_frame` hooks as well as layout/paint
+/// and `frame_offscreen`. Falls back to `clock_now()` between frames or when no future display
+/// target was provided.
+pub fn frame_target_ms() -> Double {
+  if frame_moment.v >= 0.0 {
+    dmax(frame_moment.v, view_logic_at.v)
+  } else {
+    clock_now()
+  }
+}
+
+///|
 // moved to 00_init_order.pion: g_view
 
 ///|
@@ -977,13 +990,14 @@ pub fn frame_offscreen(view : (Ctx) -> Unit, w : Double, h : Double, scale : Dou
   atlas_said.v = Some(h_atlas_generation())
   text_arrive(scale=scale)
   text_atlas_trim(t)
+  let prev_moment = frame_moment.v
   frame_moment.v = t
   frame_serial.v += 1
   frame_body(g(), w, h, scale, t)
   native_view_hook_sites_after_frame()
   // (drawn out where a header stands for what a host keeps: as a host that keeps no groups draws it)
   g().flat_from(0)
-  frame_moment.v = -1.0
+  frame_moment.v = prev_moment
   g()
 }
 
