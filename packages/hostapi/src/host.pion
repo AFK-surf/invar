@@ -352,6 +352,7 @@ pub struct Host {
   pub mut st_pointer : (Int, Bytes, Double, Double, Double, Double) -> Unit
   pub mut st_pointer_named : Option[(Int, String, () -> Bytes, Double, Double, Double, Double) -> Unit]
   pub mut st_pointer_at : (Int, Double, Double, Int) -> Unit
+  pub mut st_pixels : (Int, Int64, Double, Int, Int, Double) -> Int64
   pub mut st_direct : (Int, Double, Double, Int) -> Unit
   pub mut st_h265_here : () -> Int
   pub mut st_hevc : (Int, Bytes, Int, Int) -> Unit
@@ -804,6 +805,7 @@ pub fn Host::noop() -> Host {
     st_pointer: fn(_, _, _, _, _, _) { () },
     st_pointer_named: Option::None,
     st_pointer_at: local_unit_int_double_double_int,
+    st_pixels: fn(_, _, _, _, _, _) { 0L },
     st_direct: local_unit_int_double_double_int,
     st_h265_here: local_zero,
     st_hevc: local_unit_int_bytes_int_int,
@@ -4550,6 +4552,11 @@ fn st_layers() -> Int { (current.v.st_layers)() }
 ///|
 fn st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit {
   (current.v.st_pointer_at)(id, x, y, shown)
+}
+
+///|
+fn st_pixels(id : Int, px : Int64, ts : Double, turn : Int, mirrored : Int, at : Double) -> Int64 {
+  (current.v.st_pixels)(id, px, ts, turn, mirrored, at)
 }
 
 ///|

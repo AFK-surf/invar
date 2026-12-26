@@ -5334,6 +5334,22 @@ fn FakeHost::st_pointer_at(self : FakeHost, id : Int, x : Double, y : Double, sh
 }
 
 ///|
+/// A picture of the app's own (@hostapi.stream_pixels): as big as the test says (Tester::set_stream_pixels), turned. Of
+/// no stream (0) its size alone.
+fn FakeHost::st_pixels(self : FakeHost, id : Int, px : Int64, ts : Double, turn : Int, mirrored : Int, at : Double) -> Int64 {
+  if px == 0L {
+    return 0L
+  }
+  guard self.stream_pixels is Some((w, h)) else { return 0L }
+  if id != 0 {
+    let when = if at >= 0.0 { " at=\{at.to_string()}" } else { "" }
+    fake_fed(self, id, "pixels ts=\{ts.to_string()} turn=\{turn}" + (if mirrored != 0 { " mirrored" } else { "" }) + when)
+  }
+  let (w, h) = if turn == 90 || turn == 270 { (h, w) } else { (w, h) }
+  (w.to_int64() << 32) | h.to_int64()
+}
+
+///|
 /// Stream `id`'s next event, as the test or the run said it.
 fn FakeHost::st_next(self : FakeHost, id : Int) -> String {
   match self.stream_said.get(id) {
@@ -6182,6 +6198,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.st_audio = fn(a0, a1) { self.st_audio(a0, a1) }
   h.st_pointer_named = Some(fn(a0, a1, a2, a3, a4, a5, a6) { self.st_pointer_named(a0, a1, a2, a3, a4, a5, a6) })
   h.st_pointer_at = fn(a0, a1, a2, a3) { self.st_pointer_at(a0, a1, a2, a3) }
+  h.st_pixels = fn(a0, a1, a2, a3, a4, a5) { self.st_pixels(a0, a1, a2, a3, a4, a5) }
   h.st_next = fn(a0) { self.st_next(a0) }
   h.st_h264_here = fn() { self.st_h264_here() }
   h.st_h265_here = fn() { self.st_h265_here() }

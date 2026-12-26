@@ -1006,6 +1006,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     stream_feeds: false,
     stream_layers: false,
     stream_layers_srgb: false,
+    stream_pixels: None,
     stream_ids: 0,
     streams_fed: collections::ordered_map_new(),
     stream_said: collections::ordered_map_new(),

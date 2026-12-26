@@ -199,6 +199,30 @@ pub fn stream_pointer_at(id : Int, x : Double, y : Double, shown : Bool) -> Unit
 }
 
 ///|
+/// A picture of the app's own shown on stream `id` from now, handed over where it lies in the graphics card's memory
+/// (@ui's Stream::show_pixel_buffer): mirrored left to right (`mirrored`), then turned clockwise by `turn` degrees (0,
+/// 90, 180, 270). Seen on its layer at the display's first refresh from `at` on (ms, `now`'s clock), or at once: `at`
+/// below 0, past or far off, the first there, one turned another way or of another size than the last. The size it is
+/// seen at; None where it was refused, nothing changed. Of no stream (`id` 0) the same answer, nothing shown: whether a
+/// stream is worth opening for it. The caller guarantees that `px` is null or a CVPixelBuffer that lives until this
+/// returns (the host holds it itself while it shows it).
+///
+/// Nothing the stream was handed before it is shown after it: a frame or a JPEG that is decoded later, or is and was not
+/// taken yet, is said let go ("d TS"), one of its route's acknowledged to its sender, and the route's frames are the
+/// app's again (`stream_direct`).
+///
+/// macOS and iOS (apple_stream_video.h: on the stream's layer the system's video layer, which shows HDR). Elsewhere
+/// none: another system's pictures are no CVPixelBuffers, and get a function each beside this one, of the same shape:
+/// Windows' a D3D11 texture put into the swap chain that its stream's layer is, Linux' a dmabuf.
+pub unsafe fn stream_pixels(id : Int, px : Ptr, ts : Double, turn~ : Int, mirrored~ : Bool, at~ : Double) -> Option[(Int, Int)] {
+  let size = st_pixels(id, ptr_addr(px), ts, turn, if mirrored { 1 } else { 0 }, at)
+  if size <= 0L {
+    return None
+  }
+  Some(((size >> 32).to_int(), (size & 0xFFFFFFFFL).to_int()))
+}
+
+///|
 /// Stream `id` takes the frames (`video`) and the sound (`audio`) of route `route` straight from the app's engine, where
 /// one reads them itself (a host shell reads a remote screen: its view's call is the route), from the record after
 /// the `after`th it offered, when that one is the last it offered (nothing of the route left in the app's queue: else

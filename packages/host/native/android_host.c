@@ -5291,6 +5291,17 @@ void mb_host_stream_pointer_at(int32_t id, double x, double y, int32_t shown) {
   streams_threw(env);
 }
 
+// (no CVPixelBuffer here: @hostapi.stream_pixels)
+int64_t mb_host_stream_pixels(int32_t id, int64_t px, double ts, int32_t turn, int32_t mirrored, double at) {
+  (void)id;
+  (void)px;
+  (void)ts;
+  (void)turn;
+  (void)mirrored;
+  (void)at;
+  return 0;
+}
+
 // H.265 where streams show on their layers (decoded there by the host's own MediaCodec, not the framework's feed) and
 // the device decodes it in its hardware; the switch not off (debug.invar.h265 0).
 int32_t mb_host_h265_here(void) {

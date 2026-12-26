@@ -30,6 +30,7 @@
 #import "apple.h"
 #include "invar_env.h"
 #import <VideoToolbox/VideoToolbox.h>
+#import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
@@ -48,6 +49,7 @@
 
 // (linked wherever this is, whatever the app's own link flags say)
 __asm__(".linker_option \"-framework\", \"VideoToolbox\"");
+__asm__(".linker_option \"-framework\", \"CoreImage\"");
 __asm__(".linker_option \"-framework\", \"CoreMedia\"");
 __asm__(".linker_option \"-framework\", \"CoreVideo\"");
 
@@ -62,6 +64,14 @@ void mb_host_outside_frame(void);  // apple.h
 @property int w, h;
 @property CVPixelBufferRef pixels;  // retained
 @property id<MTLTexture> tex;
+// one of an app's own for the system's video layer (apple_stream_video.h): `w` × `h` as it is seen, its pixels mirrored
+// left to right and then turned clockwise by `turn` degrees; from when on (s, CACurrentMediaTime's clock; 0 or less at
+// once)
+@property BOOL video, mirrored;
+@property int turn;
+@property double at;
+// one decoded: how many pictures of the app's own its stream had shown as it was handed over (MBStream's `pictures`)
+@property uint32_t after;
 @end
 @implementation MBStreamFrame
 - (void)dealloc {
@@ -72,7 +82,7 @@ void mb_host_outside_frame(void);  // apple.h
 @interface MBStreamInFlight : NSObject
 @property double ts;
 @property double arrivedMs;
-@property uint32_t epoch;
+@property uint32_t epoch, after;
 @property BOOL unseen;
 @end
 @implementation MBStreamInFlight
@@ -119,6 +129,9 @@ typedef struct {
 // what it says, oldest first (under @synchronized(self)), and the frames decoded and not shown yet
 @property NSMutableArray<NSString *> *events;
 @property NSMutableArray<MBStreamFrame *> *decoded;
+// how many pictures of the app's own it has shown (mb_host_stream_pixels): written on the main thread, under
+// @synchronized(self). A frame handed over before the last of them is never kept nor said decoded (keep, direct_shown)
+@property uint32_t pictures;
 // what it is drawn with now (main thread): its texture, and (H.264) the CVMetalTexture under it, and those let go
 // lately, kept while a frame in flight may still draw them
 @property id<MTLTexture> tex;
@@ -167,6 +180,13 @@ typedef struct {
 @property id<MTLTexture> external;     // its own texture for an app's native frames (mb_stream_external_bgra)
 @property CVPixelBufferRef displayed;  // retained: the last shown, put on a layer attached later
 @property double displayedTs;          // timestamp of the last shown frame
+// (main thread) the frame it shows by the system's video layer (apple_stream_video.h), nil when the last was none of
+// those; that layer, in `display` under the pointer, what its pictures are described by, and from when on the last is
+// seen (as MBStreamFrame's `at`)
+@property MBStreamFrame *played;
+@property AVSampleBufferDisplayLayer *video;
+@property CMVideoFormatDescriptionRef videoFormat;
+@property double videoAt;
 @property NSMutableArray *onLayer;     // the pixel buffers last put on it (display)
 // (main thread) adaptive VSync-aligned jitter buffer for routed frames (stream_pace.h): ordered decoded queue
 // (bounded to MB_PACE_QUEUE_CAP), whether a frame was already presented in the current VSync interval, and the
@@ -237,6 +257,11 @@ static MBStream *stream_of(int32_t sid) {
 static void display(MBStream *s, CVPixelBufferRef px);
 static BOOL wider_than_srgb(CVPixelBufferRef px);
 static void use_texture(MBStream *s, CVPixelBufferRef px, id<MTLTexture> tex, id keep);
+static void show_frame(MBStream *s, MBStreamFrame *f);
+static void unroute(int32_t sid, int what);
+static void pace_clear(MBStream *s, BOOL ack_remaining);
+
+#include "apple_stream_video.h"
 
 // ---- routes: a remote screen's frames straight from an app's engine ----
 
@@ -328,14 +353,11 @@ static void let_go(MBStream *s, double ts) {
   say(s, [@"d " stringByAppendingString:num(ts)]);
 }
 
-static void show_frame(MBStream *s, MBStreamFrame *f);
-static void unroute(int32_t sid, int what);
 static void audio_stop(MBStream *s);
 static void audio_drop(MBStream *s);
 static double now_ms(void);
 static void pace_start(MBStream *s);
 static void pace_stop(MBStream *s);
-static void pace_clear(MBStream *s, BOOL ack_remaining);
 static void pace_destroy_link(MBStream *s);
 static void pace_trim(MBStream *s, double now, int draws);
 static void pace_present_item(MBStream *s, MBStreamPaced *item, double now);
@@ -344,18 +366,30 @@ static void pace_present_item(MBStream *s, MBStreamPaced *item, double now);
 static atomic_bool app_in_background;
 #endif
 
+// A decoded frame kept for the app to show, and said ("f"); one handed over before a picture of the app's own that was
+// shown meanwhile let go. In one step for mb_host_stream_pixels, which lets go what it finds kept and said.
+static void keep(MBStream *s, MBStreamFrame *f) {
+  @synchronized(s) {
+    if (s.closed) return;
+    if (f.after != s.pictures) {
+      say(s, [@"d " stringByAppendingString:num(f.ts)]);
+      return;
+    }
+    [s.decoded addObject:f];
+    say(s, [NSString stringWithFormat:@"f %@ %d %d", num(f.ts), f.w, f.h]);
+  }
+}
+
 // A frame fed from a route decoded (main thread): enters the VSync-aligned adaptive jitter buffer while the route
-// still goes to it; else handed to the app as a normal decoded frame.
+// still goes to it; else handed to the app as a normal decoded frame. Too late for a stream that is closed or has shown
+// a picture of the app's own since: acknowledged alone.
 static void direct_shown(MBStream *s, MBStreamFrame *f, uint64_t route, double arrivedMs) {
-  if (s.closed) {
+  if (s.closed || f.after != s.pictures) {
     route_acked_wait(route, f.ts, 0);
     return;
   }
   if (!routed(route, s.sid)) {
-    @synchronized(s) {
-      [s.decoded addObject:f];
-    }
-    say(s, [NSString stringWithFormat:@"f %@ %d %d", num(f.ts), f.w, f.h]);
+    keep(s, f);
     return;
   }
   double now = now_ms();
@@ -407,7 +441,7 @@ static void decoded(void *out_ref, void *frame_ref, OSStatus status, VTDecodeInf
   MBStreamInFlight *inf = (__bridge_transfer MBStreamInFlight *)frame_ref;
   double ts = inf ? inf.ts : 0;
   double arrivedMs = inf ? inf.arrivedMs : 0;
-  uint32_t epoch = inf ? inf.epoch : 0;
+  uint32_t epoch = inf ? inf.epoch : 0, after = inf ? inf.after : 0;
   BOOL unseen = inf ? inf.unseen : NO;
   if (image) CVPixelBufferRetain(image);
   // (to the stream's queue at once: not by way of the main thread, which has frames to draw)
@@ -456,6 +490,7 @@ static void decoded(void *out_ref, void *frame_ref, OSStatus status, VTDecodeInf
       f.w = (int)CVPixelBufferGetWidth(image);
       f.h = (int)CVPixelBufferGetHeight(image);
       f.pixels = image;
+      f.after = after;
       // one fed from a route: paced on the main thread (none let go already); those before it are done with
       NSNumber *direct = s.direct[@(ts)];
       if (direct) {
@@ -467,10 +502,7 @@ static void decoded(void *out_ref, void *frame_ref, OSStatus status, VTDecodeInf
         dispatch_async(dispatch_get_main_queue(), ^{ direct_shown(s, f, route, arrivedMs); });
         return;
       }
-      @synchronized(s) {
-        [s.decoded addObject:f];
-      }
-      say(s, [NSString stringWithFormat:@"f %@ %d %d", num(ts), f.w, f.h]);
+      keep(s, f);
     });
   }
 }
@@ -639,7 +671,7 @@ static void configure_hevc(MBStream *s, NSData *hvcc, int w, int h) {
   else stop(s);
 }
 
-static void feed(MBStream *s, NSData *data, BOOL key, double ts, BOOL unseen, double arrivedMs) {
+static void feed(MBStream *s, NSData *data, BOOL key, double ts, BOOL unseen, double arrivedMs, uint32_t after) {
   if (!s.session || (s.needKey && !key)) {
     let_go(s, ts);
     return;
@@ -677,6 +709,7 @@ static void feed(MBStream *s, NSData *data, BOOL key, double ts, BOOL unseen, do
   inf.ts = ts;
   inf.arrivedMs = arrivedMs;
   inf.epoch = s.flushEpoch;
+  inf.after = after;
   inf.unseen = unseen;
   void *frame_ref = (__bridge_retained void *)inf;
   VTDecodeInfoFlags info = 0;
@@ -702,7 +735,7 @@ static void feed(MBStream *s, NSData *data, BOOL key, double ts, BOOL unseen, do
 
 // ---- JPEG (the stream's JPEG queue) ----
 
-static void jpeg(MBStream *s, NSData *data, double ts) {
+static void jpeg(MBStream *s, NSData *data, double ts, uint32_t after) {
   @autoreleasepool {
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
@@ -736,11 +769,8 @@ static void jpeg(MBStream *s, NSData *data, double ts) {
     f.w = w;
     f.h = h;
     f.tex = tex;
-    @synchronized(s) {
-      if (s.closed) return;
-      [s.decoded addObject:f];
-    }
-    say(s, [NSString stringWithFormat:@"f %@ %d %d", num(ts), w, h]);
+    f.after = after;
+    keep(s, f);
   }
 }
 
@@ -804,14 +834,16 @@ void mb_host_stream_frame(int32_t sid, moonbit_bytes_t data, int32_t key, double
   MBStream *s = stream_of(sid);
   if (!s) return;
   NSData *d = [NSData dataWithBytes:data length:(NSUInteger)Moonbit_array_length(data)];
-  dispatch_async(s.queue, ^{ feed(s, d, key != 0, ts, NO, 0); });
+  uint32_t after = s.pictures;
+  dispatch_async(s.queue, ^{ feed(s, d, key != 0, ts, NO, 0, after); });
 }
 
 void mb_host_stream_jpeg(int32_t sid, moonbit_bytes_t data, double ts) {
   MBStream *s = stream_of(sid);
   if (!s) return;
   NSData *d = [NSData dataWithBytes:data length:(NSUInteger)Moonbit_array_length(data)];
-  dispatch_async(s.jpegQueue, ^{ jpeg(s, d, ts); });
+  uint32_t after = s.pictures;
+  dispatch_async(s.jpegQueue, ^{ jpeg(s, d, ts, after); });
 }
 
 moonbit_string_t mb_host_stream_next(int32_t sid) {
@@ -870,21 +902,26 @@ void mb_host_stream_show(int32_t sid, double ts) {
 
 // Frame f shown from now (main thread): on its system video layer and as its texture.
 static void show_frame(MBStream *s, MBStreamFrame *f) {
+  MBStreamFrame *was = s.played;
   s.displayedTs = f.ts;
+  s.played = f.video ? f : nil;
   // on its system video layer (if it has one) as well: what shows there
   if (f.pixels) {
     if (s.displayed) CVPixelBufferRelease(s.displayed);
     s.displayed = CVPixelBufferRetain(f.pixels);
-    display(s, f.pixels);
+    if (f.video) video_show(s, !was || was.turn != f.turn || was.mirrored != f.mirrored || was.w != f.w || was.h != f.h);
+    else display(s, f.pixels);
   } else if (s.displayed) {
     CVPixelBufferRelease(s.displayed);
     s.displayed = NULL;
   }
+  // (one without pixels, a JPEG, is the canvas's to draw: its layer keeps what it shows until its view has left)
+  if (f.pixels && !f.video) video_drop(s);
   s.lazy = nil;
-  // The decoder's YCbCr, wider than sRGB, or when the app opted into Display P3 canvas:
+  // The decoder's YCbCr, wider than sRGB, turned, or when the app opted into Display P3 canvas:
   // its canvas fallback texture (BGRA in the requested canvas gamut) is made lazily when drawn (mb_stream_texture).
   if (f.pixels &&
-      (CVPixelBufferGetPixelFormatType(f.pixels) != kCVPixelFormatType_32BGRA || wider_than_srgb(f.pixels) ||
+      (f.video || CVPixelBufferGetPixelFormatType(f.pixels) != kCVPixelFormatType_32BGRA || wider_than_srgb(f.pixels) ||
        mb_render_color_gamut_requested())) {
     s.lazy = f;
     s.tex = nil;
@@ -930,11 +967,13 @@ static void use_texture(MBStream *s, CVPixelBufferRef px, id<MTLTexture> tex, id
 static void texture_made(MBStream *s) {
   MBStreamFrame *f = s.lazy;
   s.lazy = nil;
-  int w = (int)CVPixelBufferGetWidth(f.pixels), h = (int)CVPixelBufferGetHeight(f.pixels);
+  int w = f.video ? f.w : (int)CVPixelBufferGetWidth(f.pixels), h = f.video ? f.h : (int)CVPixelBufferGetHeight(f.pixels);
   int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
   BOOL wide = wider_than_srgb(f.pixels);
   VTPixelTransferSessionRef xfer = NULL;
-  if (want_p3) {
+  if (f.video) {
+    // (turned, and its HDR made SDR, by Core Image: video_drawn)
+  } else if (want_p3) {
     if (!s.toP3) {
       VTPixelTransferSessionRef made = NULL;
       if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
@@ -978,7 +1017,7 @@ static void texture_made(MBStream *s) {
   }
   CVPixelBufferRef out = NULL;
   if (CVPixelBufferPoolCreatePixelBuffer(NULL, s.srgbPool, &out) != kCVReturnSuccess || !out) return;
-  if (VTPixelTransferSessionTransferImage(xfer, f.pixels, out) == noErr) {
+  if (f.video ? video_drawn(f, out, want_p3) : VTPixelTransferSessionTransferImage(xfer, f.pixels, out) == noErr) {
     use_texture(s, out, nil, (__bridge id)out);
     if (want_p3 && s.tex) s.tex.label = @"invar.p3";
   }
@@ -1241,12 +1280,14 @@ static void pointer_put(MBStream *s);
 void mb_stream_attach_layer(int sid, CALayer *layer) {
   MBStream *s = stream_of(sid);
   if (!s) return;
+  if (s.display != layer) video_drop(s);
   s.display = layer;
   s.placedW = 0;
   s.placedH = 0;
   pointer_put(s);
   // (what it shows already, at once: not black until the next frame)
-  if (s.display && s.displayed) display(s, s.displayed);
+  if (s.played) video_show(s, YES);
+  else if (s.display && s.displayed) display(s, s.displayed);
 }
 
 // A system video layer here (apple_views.m's views of kind 4): what a stream shows put there, nothing drawn of it.
@@ -1262,6 +1303,8 @@ void mb_host_stream_close(int32_t sid) {
   }
   unroute(sid, 3);
   dispatch_async(s.audioQueue, ^{ audio_drop(s); });
+  video_drop(s);
+  s.played = nil;
   s.display = nil;
   pointer_put(s);
   if (s.displayed) CVPixelBufferRelease(s.displayed);
@@ -1329,13 +1372,7 @@ static void pointer_put(MBStream *s) {
   if (s.placedW > 0 && s.placedH > 0) b = CGRectMake(0, 0, s.placedW, s.placedH);
   l.bounds = CGRectMake(0, 0, s.pointerW, s.pointerH);
   double top = s.pointerY * b.size.height - s.pointerHy;
-#if TARGET_OS_OSX
-  // (a Mac's layers count up from their foot unless flipped on the way down to this one: AppKit's flipped view
-  // places its own sublayers, not ours)
-  BOOL down = NO;
-  for (CALayer *k = display; k; k = k.superlayer) down ^= k.geometryFlipped;
-  if (!down) top = b.size.height - top - s.pointerH;
-#endif
+  if (!counts_down(display)) top = b.size.height - top - s.pointerH;
   l.position = CGPointMake(b.origin.x + s.pointerX * b.size.width - s.pointerHx, b.origin.y + top);
   l.hidden = !s.pointerShown;
   [CATransaction commit];
@@ -1371,12 +1408,14 @@ void mb_host_stream_pointer_at(int32_t sid, double x, double y, int32_t shown) {
   pointer_put(s);
 }
 
-// Stream sid's layer placed anew (apple_views.m, in the frame's transaction): its pointer where it points on it.
+// Stream sid's layer placed anew (apple_views.m, in the frame's transaction): its video layer over all of it, its pointer
+// where it points on it.
 void mb_stream_layout(int sid, double w, double h) {
   MBStream *s = stream_of(sid);
   if (!s) return;
   s.placedW = w;
   s.placedH = h;
+  if (s.video) video_put(s);
   if (s.pointer) pointer_put(s);
 }
 
@@ -1449,7 +1488,8 @@ int32_t mb_stream_external_pixels(int32_t sid, CVPixelBufferRef px, double ts) {
   f.pixels = CVPixelBufferRetain(px);
   show_frame(s, f);
   mb_host_request_frame();
-  return s.tex || s.lazy ? 1 : 0;
+  // (on its layer alone it is shown as well)
+  return s.display || s.tex || s.lazy ? 1 : 0;
 }
 
 // Audio belongs to the stream, not to its video decoder: changing picture size does not interrupt sound. Played on the
@@ -1762,6 +1802,7 @@ static void unroute(int32_t sid, int what) {
 
 int mb_stream_route_take(uint64_t route, int kind, int key, uint64_t seq, uint64_t ts, const uint8_t *bytes, size_t len) {
   int32_t sid = 0;
+  uint32_t after = 0;
   os_unfair_lock_lock(&routes_lock);
   mb_route *r = route_at(route, YES);
   if (r) {
@@ -1771,6 +1812,8 @@ int mb_stream_route_take(uint64_t route, int kind, int key, uint64_t seq, uint64
     else if (kind == 5) r->audio = 0;
     else if (kind == 2) sid = r->video;
     else if (kind == 6 && len == 3840) sid = r->audio;
+    // (read while it is known to be routed: a picture of the app's own stops the route, then is counted)
+    if (kind == 2 && sid) after = stream_of(sid).pictures;
   }
   os_unfair_lock_unlock(&routes_lock);
   if (!sid) return 0;
@@ -1805,7 +1848,7 @@ int mb_stream_route_take(uint64_t route, int kind, int key, uint64_t seq, uint64
       }
       s.directRoute = route;
       s.direct[@(t)] = @((long)d.length);
-      feed(s, d, k, t, NO, arrived);
+      feed(s, d, k, t, NO, arrived, after);
     });
   }
   return 1;
@@ -1833,7 +1876,8 @@ int32_t mb_host_stream_frame_shown(int32_t sid, moonbit_bytes_t data, int32_t ke
   if (!s) return 1;
   NSData *d = [NSData dataWithBytes:data length:(NSUInteger)Moonbit_array_length(data)];
   BOOL k = key != 0, unseen = show == 0;
-  dispatch_async(s.queue, ^{ feed(s, d, k, ts, unseen, 0); });
+  uint32_t after = s.pictures;
+  dispatch_async(s.queue, ^{ feed(s, d, k, ts, unseen, 0, after); });
   return 1;
 }
 
@@ -1911,10 +1955,12 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg) {
   double ts = s.displayedTs;
   if (s.displayed) {
     CVPixelBufferRef px = CVPixelBufferRetain(s.displayed);
+    MBStreamFrame *f = s.played;  // (nil: a frame as it lies)
+    if (f) video_context();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      int w = (int)CVPixelBufferGetWidth(px), h = (int)CVPixelBufferGetHeight(px);
+      int w = f ? f.w : (int)CVPixelBufferGetWidth(px), h = f ? f.h : (int)CVPixelBufferGetHeight(px);
       OSType fmt = CVPixelBufferGetPixelFormatType(px);
-      if (fmt == kCVPixelFormatType_32BGRA && !wider_than_srgb(px)) {
+      if (!f && fmt == kCVPixelFormatType_32BGRA && !wider_than_srgb(px)) {
         if (CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
           const unsigned char *base = (const unsigned char *)CVPixelBufferGetBaseAddress(px);
           int pitch = (int)CVPixelBufferGetBytesPerRow(px);
@@ -1933,14 +1979,14 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg) {
         (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
       };
       CVPixelBufferRef bgra = NULL;
-      VTPixelTransferSessionRef xfer = NULL;
+      VTPixelTransferSessionRef xfer = NULL;  // (none for one that video_drawn draws)
       BOOL ok = CVPixelBufferCreate(NULL, (size_t)w, (size_t)h, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &bgra) == kCVReturnSuccess &&
-                VTPixelTransferSessionCreate(NULL, &xfer) == noErr;
-      if (ok && wider_than_srgb(px)) {
+                (f || VTPixelTransferSessionCreate(NULL, &xfer) == noErr);
+      if (xfer && wider_than_srgb(px)) {
         VTSessionSetProperty(xfer, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
         VTSessionSetProperty(xfer, kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_sRGB);
       }
-      if (ok && VTPixelTransferSessionTransferImage(xfer, px, bgra) == noErr &&
+      if (ok && (f ? video_drawn(f, bgra, NO) : VTPixelTransferSessionTransferImage(xfer, px, bgra) == noErr) &&
           CVPixelBufferLockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
         const unsigned char *base = (const unsigned char *)CVPixelBufferGetBaseAddress(bgra);
         int pitch = (int)CVPixelBufferGetBytesPerRow(bgra);

@@ -324,8 +324,8 @@ fn fake_views_owe(f : FakeHost) -> Bool {
 }
 
 ///|
-/// Whether an open `Stream` has pending work that owes a frame (queued output frames, events, acks, hidden markers,
-/// stale direct-video routing, pending host stream messages, or buffered audio). An idle empty open stream owes no
+/// Whether an open `Stream` has pending work that owes a frame (queued output frames, events, acks, frames its host still
+/// has, stale direct-video routing, pending host stream messages, or buffered audio). An idle empty open stream owes no
 /// frame and must not mask `idle_pump` probes in `Tester::perf_budget_report`.
 fn fake_streams_owe(f : FakeHost) -> Bool {
   if open_streams.is_empty() {
@@ -335,7 +335,7 @@ fn fake_streams_owe(f : FakeHost) -> Bool {
     if s.closed {
       continue
     }
-    if !s.out.is_empty() || !s.own.is_empty() || !s.acks.is_empty() || !s.hidden.is_empty() {
+    if !s.out.is_empty() || !s.own.is_empty() || !s.acks.is_empty() || collections::arr_iter(s.given).any(fn(g) { !g.let_go }) {
       return true
     }
     if s.routed.1 && !s.routable() {
