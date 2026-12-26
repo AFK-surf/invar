@@ -5019,12 +5019,16 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         }
         continue;
       }
-      int is_glass = tid < 0.0f;
+      int is_glass = mb_is_glass_capture(k, tid);
       int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+        while (run > 0) {
+          const float *pr = f + (size_t)(run - 1) * MB_INST;
+          if (!mb_is_glass_capture((int)(pr[5] + 0.5f), pr[20]) || pr[20] != tid) break;
+          run--;
+        }
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -5037,12 +5041,14 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+          const float *bj = f + (size_t)j * MB_INST;
+          if (mb_is_glass_capture((int)(bj[5] + 0.5f), bj[20]) && bj[20] == tid) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
-          int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
-          if (ek == 8 || ek == 14 || ek == 15) break;
+        while (run_end < count) {
+          const float *be = f + (size_t)run_end * MB_INST;
+          int ek = (int)(be[5] + 0.5f);
+          if (!mb_is_glass_capture(ek, be[20]) || be[20] != tid) break;
           run_end++;
         }
         Grab gm;
@@ -5096,7 +5102,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (blur_hit || reaches(f, i, run, dep)) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          int32_t jtid = mb_inst_tid((int)(bj[5] + 0.5f), bj[20]);
           if (jtid > MB_LAYER_TEX) {
             if (!tex_of(jtid)) return 0;
             rev = MAX(rev, tex_rev_of(jtid));
@@ -5119,8 +5125,8 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
-    mb_glass_copy_taken(&copies, tid, picked);
-    int32_t itid = (int32_t)tid;
+    mb_glass_copy_taken_kind(&copies, k, tid, picked);
+    int32_t itid = mb_inst_tid(k, tid);
     if (itid > MB_LAYER_TEX) {
       if (!tex_of(itid)) return 0;
       rev = MAX(rev, tex_rev_of(itid));
@@ -5243,7 +5249,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       k += 1 + cn;
       continue;
     }
-    int t = (int)pk[20];
+    int t = mb_inst_tid(kk, pk[20]);
     if (t < 0) {
       int found = 0;
       for (int u = 0; u < neg_n; u++) {
@@ -5291,7 +5297,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       i += 1 + child_n;
       continue;
     }
-    int tid = (int)p[20];
+    int tid = mb_inst_tid(kind, p[20]);
     if (tid < 0 && kind == 5 && p[22] < -0.5f && n_elig < MB_MAX_DONORS &&
         p[11] <= 0.001f && p[15] >= 0.999f && fabsf(p[6] - 1.0f) <= 0.001f &&
         p[12] == 0.0f && p[13] == 0.0f && p[14] == 0.0f && p[32] == 0.0f &&
@@ -5411,7 +5417,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
                     continue;
                   }
                   float tid_j = bj[20];
-                  if (tid_j < 0.0f) {
+                  if (mb_is_glass_capture(kj, tid_j)) {
                     if (!has_prev_tid || tid_j != prev_tid_j) {
                       run_j = j;
                       prev_tid_j = tid_j;
@@ -5970,11 +5976,11 @@ static void size_levels_once(const float *f, int32_t from, int32_t count, int tw
   int max_w = 0, max_h = 0, scan_bound = 0;
   float sc_f = (float)at_scale;
   for (int32_t s0 = from; s0 < count;) {
-    int stid = (int)f[s0 * MB_INST + 20];
     int skind = (int)(f[s0 * MB_INST + 5] + 0.5f);
+    int stid = mb_inst_tid(skind, f[s0 * MB_INST + 20]);
     int32_t e0 = s0 + 1;
     if (stid < 0) {
-      while (e0 < count && (int)f[e0 * MB_INST + 20] == stid) e0++;
+      while (e0 < count && mb_inst_tid((int)(f[e0 * MB_INST + 5] + 0.5f), f[e0 * MB_INST + 20]) == stid) e0++;
       if (stid != scan_bound) {
         scan_bound = stid;
         Grab gm;
@@ -6061,7 +6067,7 @@ static int region_untouched(const float *f, int32_t from, int32_t to, int32_t co
     int kind = (int)(b[5] + 0.5f);
     if (kind == 12) { j++; continue; }
     if (kind == 8 || kind == 14 || kind == 15) return 0;
-    int tid = (int)b[20];
+    int tid = mb_inst_tid(kind, b[20]);
     if (tid > 0 && kind != 9 && tid != last_tid) {
       last_tid = tid;
       if (tid <= MB_STREAM_TEX && !tex_of(tid)) return 0;
@@ -6099,16 +6105,23 @@ static int region_untouched(const float *f, int32_t from, int32_t to, int32_t co
       j = run_end < to ? run_end : to;
       continue;
     }
-    if (b[20] < 0.0f) {
-      if (run_j < 0 || b[20] != run_tid || f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
+    int is_g = mb_is_glass_capture(kind, b[20]);
+    if (is_g) {
+      if (run_j < 0 || b[20] != run_tid || j == 0 ||
+          !mb_is_glass_capture((int)(f[(size_t)(j - 1) * MB_INST + 5] + 0.5f), f[(size_t)(j - 1) * MB_INST + 20]) ||
+          f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
         run_j = j;
-        while (run_j > 0 && f[(size_t)(run_j - 1) * MB_INST + 20] == b[20]) run_j--;
+        while (run_j > 0) {
+          const float *pr = f + (size_t)(run_j - 1) * MB_INST;
+          if (!mb_is_glass_capture((int)(pr[5] + 0.5f), pr[20]) || pr[20] != b[20]) break;
+          run_j--;
+        }
         run_tid = b[20];
       }
     } else {
       run_j = -1;
     }
-    if (reaches(f, j, b[20] < 0.0f ? run_j : j, box)) return 0;
+    if (reaches(f, j, is_g ? run_j : j, box)) return 0;
     j++;
   }
   return 1;
@@ -6386,7 +6399,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       int sk = (int)(f[s0 * MB_INST + 5] + 0.5f);
       if (sk == 14) { pre_bd++; continue; }
       if (sk == 15) { if (pre_bd > 0) pre_bd--; continue; }
-      if (pre_bd == 0 && (int)f[s0 * MB_INST + 20] < 0) { any_glass = 1; break; }
+      if (pre_bd == 0 && mb_is_glass_capture(sk, f[s0 * MB_INST + 20])) { any_glass = 1; break; }
     }
     if (any_glass) {
       levels_sized = 1;
@@ -6399,12 +6412,12 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int skind = (int)(f[s0 * MB_INST + 5] + 0.5f);
         if (skind == 14) { scan_bd++; s0++; continue; }
         if (skind == 15) { if (scan_bd > 0) scan_bd--; s0++; continue; }
-        int stid = (int)f[s0 * MB_INST + 20];
+        int stid = mb_inst_tid(skind, f[s0 * MB_INST + 20]);
         int32_t e0 = s0 + 1;
         if (scan_bd == 0 && stid < 0) {
-          while (e0 < count && (int)f[e0 * MB_INST + 20] == stid) {
+          while (e0 < count) {
             int ek = (int)(f[e0 * MB_INST + 5] + 0.5f);
-            if (ek == 14 || ek == 15) break;
+            if (ek == 14 || ek == 15 || mb_inst_tid(ek, f[e0 * MB_INST + 20]) != stid) break;
             e0++;
           }
           if (stid != pre_bound) {
@@ -6463,16 +6476,16 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       int sk = (int)(f[s0 * MB_INST + 5] + 0.5f);
       // (past a lens or a blur layer no group is captured ahead: region_untouched; the list ends there)
       if (sk == 8 || sk == 14 || sk == 15) break;
-      int stid = (int)f[s0 * MB_INST + 20];
+      int stid = mb_inst_tid(sk, f[s0 * MB_INST + 20]);
       if (stid >= 0) {
         s0++;
         continue;
       }
       int hole = sk == 9;
       int32_t e0 = s0 + 1;
-      while (e0 < count && (int)f[e0 * MB_INST + 20] == stid) {
+      while (e0 < count) {
         int ek = (int)(f[e0 * MB_INST + 5] + 0.5f);
-        if (ek == 8 || ek == 14 || ek == 15 || (ek == 9) != hole) break;
+        if (ek == 8 || ek == 14 || ek == 15 || (ek == 9) != hole || mb_inst_tid(ek, f[e0 * MB_INST + 20]) != stid) break;
         e0++;
       }
       if (stid != gbound) {
@@ -6563,8 +6576,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     int32_t start = first_start;
     int bound = 0, shows = 0;
     while (start < count) {
-    int tid = (int)f[start * MB_INST + 20];
     int kind = (int)(f[start * MB_INST + 5] + 0.5f), hole = kind == 9;
+    int tid = mb_inst_tid(kind, f[start * MB_INST + 20]);
     if (mb_glass_binding_boundary(kind)) bound = 0;
     if (kind == 14) {
       if (bdepth >= MB_BLUR_LAYERS) {
@@ -6749,7 +6762,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       for (int32_t j = start + 1 + child_n; can_cull_lens && j < count; j++) {
         const float *jb = f + (size_t)j * MB_INST;
         int jk = (int)(jb[5] + 0.5f);
-        if ((int)jb[20] < 0) break;
+        if (mb_is_glass_capture(jk, jb[20])) break;
         if (jk == 8) {
           int32_t cn = (int32_t)(jb[12] + 0.5f);
           if (cn < 0) cn = 0;
@@ -6767,8 +6780,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       }
       if (can_cull_lens) {
         for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
-          int ctid = (int)f[ci * MB_INST + 20];
           int ck = (int)(f[ci * MB_INST + 5] + 0.5f);
+          int ctid = mb_inst_tid(ck, f[ci * MB_INST + 20]);
           if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid <= 0 ||
               ctid > MB_STREAM_TEX)
             continue;
@@ -6846,17 +6859,18 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
                                                        ox, oy, (float)pw / sc_f, (float)ph / sc_f, 0, pw, ph, &ls);
       int32_t cs = start + 1, cend_all = start + 1 + child_n;
       while (cs < cend_all) {
-        int ctid = (int)f[cs * MB_INST + 20];
         int ck = (int)(f[cs * MB_INST + 5] + 0.5f);
+        int ctid = mb_inst_tid(ck, f[cs * MB_INST + 20]);
         if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid < 0) {
           cs++;
           continue;
         }
         int cown = has_own_pipe(ck);
         int32_t ce = cs + 1;
-        while (ce < cend_all && (int)f[ce * MB_INST + 20] == ctid) {
+        while (ce < cend_all) {
           int kk = (int)(f[ce * MB_INST + 5] + 0.5f);
           if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
+          if (mb_inst_tid(kk, f[ce * MB_INST + 20]) != ctid) break;
           if (cown ? kk != ck : has_own_pipe(kk)) break;
           ce++;
         }
@@ -6930,16 +6944,17 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     int simple = (!fast_ui && tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
     int32_t end = start + 1;
     if (fast_ui) {
-      while (end < count && (int)f[end * MB_INST + 20] == 0 && !(donor_of && donor_of[end] != 0) &&
+      while (end < count && mb_inst_tid((int)(f[end * MB_INST + 5] + 0.5f), f[end * MB_INST + 20]) == 0 &&
+             !(donor_of && donor_of[end] != 0) &&
              !(sc_on && bdepth == 0 && !inst_in_px_rect(f + (size_t)end * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) &&
              is_fast_ui_inst(f, end)) {
         if ((int)(f[end * MB_INST + 5] + 0.5f) == 0) fast_has_rect = 1;
         end++;
       }
     } else {
-      while (end < count && (int)f[end * MB_INST + 20] == tid) {
+      while (end < count) {
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
-        if (k == 8 || k == 14 || k == 15) break;
+        if (k == 8 || k == 14 || k == 15 || mb_inst_tid(k, f[end * MB_INST + 20]) != tid) break;
         if ((k == 9) != hole || (own ? k != kind : tid >= 0 && has_own_pipe(k))) break;
         if (tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;

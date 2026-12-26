@@ -5477,7 +5477,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         i += childN;
       } else if (kind === 15) {
         request(4);
-      } else if (tid < 0) {
+      } else if ((kind === 5 || kind === 6) && tid < 0) {
         if (kind === 6) request(liquidKindFor(o), o);
         else request(progIdx(kind));
         if (kind === 5 || kind === 6) {
@@ -8456,12 +8456,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const tid = f32[b + 20];
       const k = Math.round(f32[b + 5]);
       kind[i] = k;
-      if (tid < 0) {
+      const isGlass = (k === 5 || k === 6) && tid < 0;
+      if (isGlass) {
         const at = tidAt.get(tid);
         if (at) at.push(i);
         else tidAt.set(tid, [i]);
       }
-      if (tid < 0 || k === 8 || k === 7 || ((k === 10 || k === 11 || k === 18) && f32[b + 23] > 0)) wide[wideN++] = i;
+      if (isGlass || k === 8 || k === 7 || ((k === 10 || k === 11 || k === 18) && f32[b + 23] > 0)) wide[wideN++] = i;
       if (k === 9) holes[holesN++] = i;
     }
     fix.wideN = wideN; fix.holesN = holesN;
@@ -8558,7 +8559,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (!boxHits(box, i, dep)) continue;
         const bi = i * INST;
         const tid = f32[bi + 20];
-        if (tid < 0) {
+        if ((kind[i] === 5 || kind[i] === 6) && tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
           if (seenTids.length >= 32) return false;
           seenTids.push(tid);
@@ -9194,7 +9195,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
       const tid = f32[b + 20];
-      if (tid < 0) {
+      const pk = Math.round(f32[b + 5]);
+      if ((pk === 5 || pk === 6) && tid < 0) {
         const child = captureKeys.get(tid);
         if (!child || tid === f32[start * INST + 20]) return;
         (refs ??= [])[p] = child;
@@ -15160,14 +15162,19 @@ void main() {
   function sizeLevelsOnce(from, n) {
     let maxW = 0, maxH = 0, scanBound = 0;
     for (let s0 = from; s0 < n; ) {
-      if (Math.round(f32[s0 * INST + 5]) === 8) {
+      const sk = Math.round(f32[s0 * INST + 5]);
+      if (sk === 8) {
         s0 += 1 + lensChildren(s0, n);
         continue;
       }
-      const stid = f32[s0 * INST + 20] | 0;
+      const stid = (sk === 5 || sk === 6) && f32[s0 * INST + 20] < 0 ? (f32[s0 * INST + 20] | 0) : 0;
       let e0 = s0 + 1;
       if (stid < 0) {
-        while (e0 < n && (f32[e0 * INST + 20] | 0) === stid) e0++;
+        while (e0 < n) {
+          const ek = Math.round(f32[e0 * INST + 5]);
+          if ((ek !== 5 && ek !== 6) || (f32[e0 * INST + 20] | 0) !== stid) break;
+          e0++;
+        }
         if (stid !== scanBound) {
           scanBound = stid;
           // This sizing scan groups by texture alone and includes delegated ink.
@@ -15274,9 +15281,13 @@ void main() {
     const cutPad = 2 / (sc > 0 ? sc : 1);
     const cutPt = part ? [cut[0] / sc - cutPad, (th - (cut[1] + cut[3])) / sc - cutPad, (cut[0] + cut[2]) / sc + cutPad, (th - cut[1]) / sc + cutPad] : null;
     let cutBox = null;
+    const instTid = (k, raw) => {
+      const v = raw | 0;
+      return (v < 0 && k !== 5 && k !== 6) ? 0 : v;
+    };
     while (start < n) {
-      const tid = f32[start * INST + 20] | 0;
       const kind = Math.round(f32[start * INST + 5]);
+      const tid = instTid(kind, f32[start * INST + 20]);
       if (kind === 12) { start++; continue; }
       if (resetsGlassBinding(kind)) bound = 0;
       if (kind === 14) {
@@ -15558,7 +15569,8 @@ void main() {
         if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {
           // Missing child images still invalidate the retained canvas.
           for (let ci = start + 1; ci <= start + childN; ci++) {
-            const id = f32[ci * INST + 20] | 0;
+            const ck = Math.round(f32[ci * INST + 5]);
+            const id = instTid(ck, f32[ci * INST + 20]);
             if (id > 0 && id <= STREAM_TEX && !images.get(id)?.tex) drewMissing = true;
           }
           if (!lensLv || pw > lensW || ph > lensH) {
@@ -15587,17 +15599,18 @@ void main() {
         progGen++;
         let cs = start + 1, cendAll = start + 1 + childN;
         while (cs < cendAll) {
-          const ctid = f32[cs * INST + 20] | 0;
           const ck = Math.round(f32[cs * INST + 5]);
+          const ctid = instTid(ck, f32[cs * INST + 20]);
           if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || ctid < 0) {
             cs++;
             continue;
           }
           const cown = hasOwnProg(ck);
           let ce = cs + 1;
-          while (ce < cendAll && (f32[ce * INST + 20] | 0) === ctid) {
+          while (ce < cendAll) {
             const kk = Math.round(f32[ce * INST + 5]);
             if (kk === 5 || kk === 6 || kk === 8 || kk === 9 || kk === 12 || kk === 14 || kk === 15) break;
+            if (instTid(kk, f32[ce * INST + 20]) !== ctid) break;
             if (cown ? kk !== ck : hasOwnProg(kk)) break;
             ce++;
           }
@@ -15670,9 +15683,9 @@ void main() {
       // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
       const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
-      while (end < n && (f32[end * INST + 20] | 0) === tid) {
+      while (end < n) {
         const k = Math.round(f32[end * INST + 5]);
-        if (k === 8 || k === 14 || k === 15) break;
+        if (k === 8 || k === 14 || k === 15 || instTid(k, f32[end * INST + 20]) !== tid) break;
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;

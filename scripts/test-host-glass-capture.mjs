@@ -83,6 +83,7 @@ function extract(name) {
 for (const conflict of [false, true]) {
   test((conflict ? 'conflicting captures' : 'a self reference') + ' cannot seed a cache entry', () => {
     const f32 = new Float32Array(3 * INST);
+    f32[5] = f32[INST + 5] = f32[2 * INST + 5] = 6;
     f32[20] = f32[INST + 20] = -1;
     f32[2 * INST + 20] = conflict ? -2 : -1;
     const ctx = { INST, f32, captureKeys: new Map(), underIdx: [0], underPicked: 1, underNowN: INST, underRowsN: 0 };

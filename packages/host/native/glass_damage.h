@@ -161,6 +161,18 @@ typedef struct {
   int can_probe, cached;
 } MBGlassDamage;
 
+// Only frosted (kind 5) and liquid (kind 6) glass carry capture IDs in slot 20; kind 11 stores gradient offsets and
+// kind 2 stores popover arrow codes there, which may also be negative.
+static inline int mb_is_glass_capture(int kind, float id) {
+  return (kind == 5 || kind == 6) && id < 0.0f;
+}
+
+static inline int mb_inst_tid(int kind, float raw) {
+  if (kind == 5 || kind == 6) return raw < 0.0f ? (int)raw : 0;
+  if (kind == 4 || kind == 9 || kind == 17) return raw > 0.0f ? (int)raw : 0;
+  return 0;
+}
+
 // A lens or a layer boundary ends explicit sharing, including in a partial pass
 // where that subtree is culled. Ordinary image draws keep the glass sampler.
 static inline int mb_glass_binding_boundary(int kind) {
@@ -189,13 +201,17 @@ static inline void mb_glass_copy_met(MBGlassCopies *c, float id, int32_t n) {
 // and tracks new copy intervals on glass instances without relying on `i > 0 && tid != prev`.
 static inline void mb_glass_copy_step(MBGlassCopies *c, int kind, float id, int32_t n) {
   if (mb_glass_binding_boundary(kind)) mb_glass_copy_reset(c);
-  else mb_glass_copy_met(c, id, n);
+  else if (mb_is_glass_capture(kind, id)) mb_glass_copy_met(c, id, n);
 }
 // At each instance taken.
 static inline void mb_glass_copy_taken(MBGlassCopies *c, float id, int32_t n) {
   if (!(id < 0.0f)) return;
   mb_glass_copy_met(c, id, n);
   c->said = c->said * 1099511628211ull + (uint64_t)(n - c->at) + 1;
+}
+static inline void mb_glass_copy_taken_kind(MBGlassCopies *c, int kind, float id, int32_t n) {
+  if (!mb_is_glass_capture(kind, id)) return;
+  mb_glass_copy_taken(c, id, n);
 }
 
 // With bounds, measure the actual grab in points. Without bounds, reserve an exact cache hit through the last part.
@@ -239,7 +255,7 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
       i += 1 + child_n;
       continue;
     }
-    if (a[20] < 0.0f) {
+    if (mb_is_glass_capture(kind, a[20])) {
       double x0 = kind == 6 ? a[0] : fmax(a[0], a[16]);
       double y0 = kind == 6 ? a[1] : fmax(a[1], a[17]);
       double x1 = kind == 6 ? a[0] + a[2] : fmin(a[0] + a[2], a[18]);
@@ -364,7 +380,10 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
   *pn = n;
   if (!n) return 1;
   int total = 0;
-  for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
+  for (int32_t i = 0; i < count; i++) {
+    const float *a = f + (size_t)i * MB_INST;
+    if (mb_is_glass_capture((int)(a[5] + 0.5f), a[20])) total++;
+  }
   if (!total) return 1;
   if (require_cached && !scratch) return 0;
   if (scratch && (!probe || capacity <= 0)) return 0;
@@ -377,7 +396,7 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
     int bound = 0, depth = 0;
     for (int32_t start = 0; start < pieces;) {
       const float *a = f + (size_t)start * MB_INST;
-      int kind = (int)(a[5] + 0.5f), tid = (int)a[20];
+      int kind = (int)(a[5] + 0.5f), tid = mb_inst_tid(kind, a[20]);
       if (mb_glass_binding_boundary(kind)) bound = 0;
       if (kind == 8) {
         int children = (int)(a[12] + 0.5f);
@@ -390,15 +409,16 @@ static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[]
         start++;
         continue;
       }
-      if (tid >= 0) {
+      if (!mb_is_glass_capture(kind, a[20])) {
         if (bound && tid > 0 && host_backdrop && host_backdrop(kind, tid)) bound = 0;
         start++;
         continue;
       }
       int32_t end = start + 1;
-      while (end < pieces && (int)f[(size_t)end * MB_INST + 20] == tid) {
-        int k = (int)(f[(size_t)end * MB_INST + 5] + 0.5f);
-        if (k == 8 || k == 14 || k == 15 || (k == 9) != (kind == 9)) break;
+      while (end < pieces) {
+        const float *b = f + (size_t)end * MB_INST;
+        int k = (int)(b[5] + 0.5f);
+        if (!mb_is_glass_capture(k, b[20]) || (int)b[20] != tid) break;
         end++;
       }
       if (tid != bound) {
