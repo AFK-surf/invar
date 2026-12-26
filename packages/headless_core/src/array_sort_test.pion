@@ -1,0 +1,68 @@
+// What the sort is asked with: pairs of a key and where it stood, sorted by the key alone.
+fn sort_pairs(keys : Array[Int]) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  for i, k in keys { out.push((k, i)) }
+  out
+}
+
+fn sort_numbers(n : Int, below : Int, seed : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut x = seed
+  for _ in 0..<n {
+    x = (x * 1021 + 12345) % 1000003
+    out.push(x % below)
+  }
+  out
+}
+
+test "array_sort_by: in order, what is alike as it came" {
+  for n in 0..<70 {
+    for below in [1, 3, 1000] {
+      let pairs = sort_pairs(sort_numbers(n, below, n + below))
+      array_sort_by(pairs, fn(a, b) { a.0 - b.0 })
+      assert(pairs.length() == n, "none lost")
+      for i in 1..<n {
+        let (key, at) = pairs[i - 1]
+        assert(key < pairs[i].0 || (key == pairs[i].0 && at < pairs[i].1), "\{n} below \{below}: \{i}")
+      }
+    }
+  }
+}
+
+test "array_sort_by: n log n comparisons, and one for each neighbour where the order stands" {
+  let asked = fn(keys : Array[Int]) -> Int {
+    let mut count = 0
+    array_sort_by(keys, fn(a, b) { count += 1; a - b })
+    count
+  }
+  let ordered : Array[Int] = []
+  let back : Array[Int] = []
+  for i in 0..<4096 {
+    ordered.push(i)
+    back.push(4095 - i)
+  }
+  assert(asked(ordered) == 4095, "in order")
+  ordered.push(7)
+  assert(asked(ordered) <= 2 * 4096, "one more at the end")
+  for keys in [back, sort_numbers(4096, 1000000, 5)] {
+    let n = asked(keys)
+    assert(n <= 13 * 4096, "\{n} for 4,096")
+  }
+}
+
+test "array_sort_by: a comparison that contradicts itself ends, and loses nothing" {
+  let nan = 0.0 / 0.0
+  let values = [3.0, nan, 1.0, nan, 2.0, 0.5, nan, 4.0]
+  let against : Array[(Double, Double) -> Int] = [
+    fn(_, _) { 1 },
+    fn(_, _) { -1 },
+    fn(a, b) { if a < b { -1 } else if a == b { 0 } else { 1 } },
+  ]
+  for cmp in against {
+    let at = [0, 1, 2, 3, 4, 5, 6, 7]
+    array_sort_by(at, fn(a, b) { cmp(values[a], values[b]) })
+    let seen = Array::make(8, 0)
+    for i in at { seen[i] += 1 }
+    assert(at.length() == 8 && seen == [1, 1, 1, 1, 1, 1, 1, 1], "each once")
+  }
+}

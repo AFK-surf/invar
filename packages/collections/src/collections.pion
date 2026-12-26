@@ -83,6 +83,7 @@ pub use ordered_collections::ordered_map_each
 pub use ordered_collections::ordered_map_iter
 pub use ordered_collections::ordered_map_map
 pub use ordered_collections::ordered_map_eq
+pub use ordered_collections::LruCache
 pub use ordered_collections::OrderedSet
 pub use ordered_collections::ordered_set_new
 pub use ordered_collections::ordered_set_with_capacity

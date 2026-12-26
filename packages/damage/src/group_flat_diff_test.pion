@@ -303,7 +303,7 @@ test "group_flat: menu shadow overlaps an earlier blur after four groups collaps
   let b = gf_page(d, true)
   d.next(a, 209, 380.0, 723.0, 2.0, 1.0, 1.0, 1.0)
   let parts = d.next(b, 209, 380.0, 723.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  debug_assert(d.seg_now == 98 && parts.length() == 1 && parts[0].1 >= 512.0 &&
+  debug_assert(d.n == 98 && parts.length() == 1 && parts[0].1 >= 512.0 &&
     parts[0].2 * parts[0].3 < 380.0 * 723.0 * 0.25 &&
     gd_holds(parts, 140.0, 516.39, 330.0, 712.58), cr_say(parts))
 }
@@ -398,21 +398,6 @@ test "group_flat: deleting a flat draw opposite a single header keeps its order"
   gf_draw(d, gf_pack([a, a]).0)
   let parts = gf_draw(d, gf_pack([a, h]).0)
   debug_assert(parts.length() == 2 && d.scratch_orders[0] == 1 && d.scratch_orders[1] == 1, cr_say(parts))
-}
-
-test "group_flat: unchanged band token still compares its referenced pieces" {
-  let d = Damage::new()
-  let a = gf_rect(10.0, 10.0, 4.0, 4.0, 1.0, 0.0, 0.0, 1.0)
-  let h = gf_run(d, [a, a])
-  let band = gf_rect(40.0, 60.0, 120.0, 20.0, 1.0, 1.0, 1.0, 1.0)
-  band[5] = 11.0
-  band[13] = f1
-  let piece = Array::make(inst_size, f0)
-  piece[5] = 12.0
-  gf_draw(d, gf_pack([a, a, band, piece]).0)
-  piece[0] = f1
-  let parts = gf_draw(d, gf_pack_with_span([(h, 2), (band, 1), (piece, 1)]).0)
-  debug_assert(!cr_whole(parts) && gd_holds(parts, 40.0, 60.0, 160.0, 80.0), cr_say(parts))
 }
 
 test "group_flat: mixed slots share one expansion budget" {

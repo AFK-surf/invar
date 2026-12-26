@@ -4,8 +4,9 @@ fn sb_frame(mode : String, off : Double) -> FixedArray[Float] {
   let f = SpFrame::new()
   let win = (0.0, 0.0, 380.0, 844.0)
   let clip = if mode == "inner" { (0.0, 0.0, 380.0, 723.0 + off) } else { win }
+  // (as wide as makes them more to draw again than a layer is where it was moved to and where it is)
   for r in 0..<12 {
-    let _ = f.put(0, 10.0, r.to_double() * 65.0 + off, 42.0, 37.0, 0.25, clip)
+    let _ = f.put(0, 10.0, r.to_double() * 65.0 + off, 110.0, 37.0, 0.25, clip)
   }
   if mode != "inner" && mode != "nonrigid" && !(mode == "removed" && off < 0.0) {
     let y = if mode == "empty" { 1100.0 } else if mode == "top" { 13.0 } else if mode == "rigid" { 650.0 } else if mode == "bottom" { 838.0 } else { 320.0 }
@@ -241,7 +242,7 @@ test "span shift: only moving clips contain oversized blur children at 3x" {
       let win = Rect::{ x0: 0.0, y0: 0.0, x1: 380.0, y1: 723.0 }
       let layer = SpanBlur::{ start: 12, end: 18, first: 12, after: 17, carry: false }
       let dy = if reverse { 22.0 } else { -22.0 }
-      debug_assert(span_blur_fits(a, layer, b, layer, win, win, 0.0, dy / 3.0, 0.0, dy, 3.0, false, [], false) == carry, "layer eligibility \{mode}")
+      debug_assert(span_blur_fits(a, layer, b, layer, win, win, 0.0, dy / 3.0, 0.0, dy, 3.0, false, Map::new()) == carry, "layer eligibility \{mode}")
       if carry {
         guard d.shift() is Some(sh) else { panic("no shift") }
         debug_assert(sh.dy_px == (if reverse { 22 } else { -22 }) && parts.length() == 1 && parts[0].3 < 10.0, "carry the clipped spots")

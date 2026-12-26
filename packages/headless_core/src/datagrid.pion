@@ -749,7 +749,7 @@ fn sorted_unique_rows(rows : Array[Int], row_count : Int) -> Array[Int] {
       filtered.push(r)
     }
   }
-  array_sort_by(filtered, fn(a : Int, b : Int) -> Int { a - b })
+  filtered.sort()
   let out : Array[Int] = []
   for r in filtered {
     if out.length() == 0 || out[out.length() - 1] != r {

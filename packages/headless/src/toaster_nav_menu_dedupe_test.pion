@@ -470,7 +470,7 @@ test "navigation menu content keys: Tab and Shift+Tab across triggers, Tab out p
   key(group_key_home, 0)
   tn_assert(m.focused("Docs"), "Home")
   tree.dispose()
-  tn_assert(nm.row.items.is_empty() && nm.triggers.is_empty() && nm.contents.v.is_empty(), "let go with the tree")
+  tn_assert(nm.row.items.is_empty() && nm.triggers.is_empty() && nm.contents.is_empty(), "let go with the tree")
 }
 
 test "navigation menu keys in RTL: ← on along the list and its content, a closed content no Tab stop" {
@@ -497,5 +497,5 @@ test "navigation menu keys in RTL: ← on along the list and its content, a clos
   tn_assert(m.focused("a one"), "→ back in RTL")
   // the menu disabled: its keys pass
   tree.dispose()
-  tn_assert(nm.row.items.is_empty() && nm.contents.v.is_empty(), "let go with the tree")
+  tn_assert(nm.row.items.is_empty() && nm.contents.is_empty(), "let go with the tree")
 }

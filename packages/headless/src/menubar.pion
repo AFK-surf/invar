@@ -22,7 +22,7 @@ pub struct Menubar[K] {
   priv set_active : (Option[K]) -> Unit
   priv off : () -> Bool
   priv rove : RovingFocus
-  priv mut entries : Array[MenubarEntry[K]]
+  priv entries : Members[MenubarEntry[K]]
 }
 
 ///|
@@ -119,7 +119,7 @@ pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () ->
 
   let rove = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=true, rtl?=rtl)
   let setup = fn(v : view::View) {
-    let mb : Menubar[K] = Menubar::{ node: v, active_: active, set_active: set_active, off: disabled, rove: rove, entries: [] }
+    let mb : Menubar[K] = Menubar::{ node: v, active_: active, set_active: set_active, off: disabled, rove: rove, entries: Members::new(fn(e) { e.node }) }
     look(v, mb)
     v
     .says(.By(fn() { Some(view::said(.MenuBar, label=label())) }))
@@ -131,8 +131,7 @@ pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () ->
         match signals::untracked(active) {
           Some(cur) => {
             set_active(Option::None)
-            for let mut i = 0; i < mb.entries.length(); i = i + 1 {
-              let e = mb.entries[i]
+            for e in mb.entries.list() {
               if e.key == cur && e.node.takes_input() && !(e.off)() {
                 e.node.ask_focus(visible=true) |> ignore
                 break
@@ -144,31 +143,16 @@ pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () ->
         }
       }
       if k.code == group_key_down {
-        if v.tree.focused_now().0 is Some(fid) {
-          for let mut i = 0; i < mb.entries.length(); i = i + 1 {
-            let e = mb.entries[i]
-            if e.node.id() == fid && !(e.off)() {
-              if signals::untracked(active) != Some(e.key) {
-                set_active(Some(e.key))
-              }
-              return true
-            }
-          }
+        guard mb.entries.focused_in(v) is Some(e) && !(e.off)() else { return false }
+        if signals::untracked(active) != Some(e.key) {
+          set_active(Some(e.key))
         }
-        return false
+        return true
       }
       match rove.step(k.code) {
         Some(target) => {
-          if signals::untracked(active) is Some(_) {
-            for let mut i = 0; i < mb.entries.length(); i = i + 1 {
-              let e = mb.entries[i]
-              if e.node.id() == target.id() {
-                if signals::untracked(active) != Some(e.key) {
-                  set_active(Some(e.key))
-                }
-                break
-              }
-            }
+          if signals::untracked(active) is Some(cur) && mb.entries.get(member_id(target)) is Some(e) && e.key != cur {
+            set_active(Some(e.key))
           }
           true
         }
@@ -198,24 +182,7 @@ pub fn Menubar::trigger[K : Eq](self : Menubar[K], parent : view::View, key : K,
     let off = either_disabled(self.off, disabled)
     let able = negated(off)
     let is_open = fn() { (self.active_)() == Some(key) }
-    self.entries.push(MenubarEntry::{ node: v, key: key, off: off })
-    v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.entries.length(); read = read + 1 {
-        let e = self.entries[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.entries[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.entries.truncate(write)
-      if self.entries.is_empty() {
-        self.entries = []
-      }
-    })
-    |> ignore
+    self.entries.add(MenubarEntry::{ node: v, key: key, off: off })
     bind_menubar_trigger(v, label, is_open, off, able, look)
     v
     .on_press(fn() {

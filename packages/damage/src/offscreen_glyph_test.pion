@@ -217,7 +217,6 @@ test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hos
   og_assert(og_shown_xs(Damage::new(), mk_g()).length() == 4, "after a group not known: kept")
   let glassy = Damage::new()
   let gf = mk_frame([(0.0, 0.0, 400.0, 40.0, 5)])
-  gf[20] = -3.0
   glassy.group_set(4, gf, 1)
   og_assert(og_shown_xs(glassy, mk_g()).length() == 4, "after a group holding glass: kept")
   // (a lens: holding glass, what follows it kept; holding none, not)

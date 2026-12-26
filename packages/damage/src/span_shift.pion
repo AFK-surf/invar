@@ -5,8 +5,8 @@
 // header, Damage::row_shift_verdict) or edge by edge (a loose one, span_loose_fits); what it cannot carry (a look
 // turning, a picture moving, a row cut at the clip's edge) drawn again where it was moved to and where it is, as a list
 // moved whole has its rows (Damage::list_diff_try):
-// - the units compared are those between the first and the last that differ (the same place in both frames where as
-//   many as before, else paired by what they are and where they are once moved, in the order of both frames);
+// - the units asked are those that differ (in the same place of both frames where as many as before, else those of
+//   either frame alone), how far most of them moved and which of them told by unit_move.pion;
 // - what is drawn under the first unit carried is one colour in both frames, as under a list's header;
 // - what is drawn after the last unit carried is drawn over the clip, as over a list's header, and anything of it that
 //   changed is drawn again as any change is; what changed under the first as well, and where the pixels moved took it.
@@ -14,8 +14,9 @@
 let f3 : Float = Float::from_double(3.0)
 let f4 : Float = Float::from_double(4.0)
 
-/// Only headers and unturned loose units with stable contents can vote.
-fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
+/// Whether unit `k` of `a` may be told as moved and carried by a shift: a header, or a loose one unturned, its contents
+/// stable.
+fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Map[Int, Bool]) -> Bool {
   let o = k * inst_size
   let kind = a[o + 5]
   if kind == f13 { return true }
@@ -24,7 +25,7 @@ fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Arra
   // Picture sampling uses the rounded pixel origin. Check the actual displacement
   // in span_loose_fits, after voting, even for ordinary image textures.
   if tf < f_stream_tex_base && a[o + 21] == f0 && a[o + 22] == f0 { return true }
-  (exact || kind == f4) && tf == tf && !inst_tex_dirty(a, k, dirty_tids, has_dirty_tids) &&
+  (exact || kind == f4) && tf == tf && !inst_tex_dirty(a, k, dirty_tids) &&
   (kind == f4 || (a[o + 21] == f0 && a[o + 22] == f0))
 }
 
@@ -32,7 +33,7 @@ fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Arra
 /// (offset_only), or a box, glyph, line, path or picture the same in number in all but its place and its clips' and
 /// fades' places (span_loose_fits asks those), unturned (a turn's pivot may stay where it is), drawn from no picture
 /// that changes nor reading ink from under it.
-fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, exact : Bool, dirty_tids : Array[Double], has_dirty_tids : Bool) -> Bool {
+fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, exact : Bool, dirty_tids : Map[Int, Bool]) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
   let kind = inst[ob + 5]
@@ -45,28 +46,11 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
   if prev[oa + 2] != inst[ob + 2] || prev[oa + 3] != inst[ob + 3] {
     return false
   }
-  // (its numbers 4 to 51 but its clips' places (16 to 19, 40 to 43), four at a time as pair_diff compares them)
-  let mut j = 4
-  while j < 52 {
-    let a0 = prev[oa + j]
-    let a1 = prev[oa + j + 1]
-    let a2 = prev[oa + j + 2]
-    let a3 = prev[oa + j + 3]
-    let b0 = inst[ob + j]
-    let b1 = inst[ob + j + 1]
-    let b2 = inst[ob + j + 2]
-    let b3 = inst[ob + j + 3]
-    let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
-    let sum = a0 + a1 + (a2 + a3)
-    if (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3) {
-      return false
-    }
-    j += if j == 12 || j == 36 { 8 } else { 4 }
+  // (its numbers 4 to 51 but its clips' places, 16 to 19 and 40 to 43)
+  if !nums_same(prev, oa, inst, ob, 4, 16) || !nums_same(prev, oa, inst, ob, 20, 40) || !nums_same(prev, oa, inst, ob, 44, 52) {
+    return false
   }
-  if !span_can_pair(inst, kb, exact, dirty_tids, has_dirty_tids) { return false }
+  if !span_can_pair(inst, kb, exact, dirty_tids) { return false }
   // (most fade as they did, or not at all: told at once)
   if prev[oa + 53] == inst[ob + 53] &&
   prev[oa + 55] == inst[ob + 55] &&
@@ -94,48 +78,36 @@ fn span_fade_alike(a : FixedArray[Float], at : Int, b : FixedArray[Float], bt : 
   w0 - w0 + (w1 - w1) + (a[at] - a[at]) + (b[bt] - b[bt]) == f0
 }
 
-/// Whether numbers `from` to `to` (a multiple of four apart) of `a` at `oa` and of `b` at `ob` are the same, four at a
-/// time as pair_diff compares them (quad_differs).
-fn quads_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, from : Int, to : Int) -> Bool {
-  let mut j = from
-  while j < to {
-    if quad_differs(a, oa + j, b, ob + j) {
-      return false
+/// Whether numbers `from` to `to` (as many as make pairs) of `a` at `oa` and of `b` at `ob` are the same: where their bits
+/// are, as pair_diff reads them, else as numbers.
+fn nums_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, from : Int, to : Int) -> Bool {
+  guard oa + from >= 0 && ob + from >= 0 && oa <= a.length() - to && ob <= b.length() - to else {
+    halt::saying("damage: an instance past its frame", loc="span_shift.pion:nums_same")
+  }
+  unsafe {
+    let pa = ptr_offset(fixed_array_data_ptr(a), (oa + from).to_int64() * 4L)
+    let pb = ptr_offset(fixed_array_data_ptr(b), (ob + from).to_int64() * 4L)
+    let end = (to - from).to_int64() * 4L
+    let mut at = 0L
+    while at < end {
+      let lo = ptr_read_i64(pa, at)
+      let nan_signs = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) & 0x8000000080000000L
+      let bits = lo ^ ptr_read_i64(pb, at)
+      if (bits | nan_signs) != 0L {
+        if Float::from_bits(ptr_read_i32(pa, at)) != Float::from_bits(ptr_read_i32(pb, at)) ||
+        Float::from_bits(ptr_read_i32(pa, at + 4L)) != Float::from_bits(ptr_read_i32(pb, at + 4L)) {
+          return false
+        }
+      }
+      at += 8L
     }
-    j += 4
   }
   true
 }
 
-/// Hash the fields compared by span_alike, omitting the position and, for loose units, its clips' places and its fades.
-fn span_base_hash(a : FixedArray[Float], k : Int) -> Int64 {
-  let o = k * inst_size
-  let mut h = fnv_offset_val
-  if a[o + 5] == f13 {
-    for j in 2..<inst_size {
-      h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-    }
-    return h
-  }
-  for j in 2..<16 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-  }
-  for j in 20..<40 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-  }
-  for j in 44..<52 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-  }
-  h
-}
-
+/// Hash `h` as a key of own_ht_find.
 fn span_hash_mix(h : Int64) -> Int {
   (h ^ (h >> 31)).to_int()
-}
-
-fn span_placed_key(base_h : Int64, px : Int, py : Int) -> Int {
-  let h = (base_h ^ px.to_int64()) * fnv_prime_val
-  span_hash_mix((h ^ py.to_int64()) * fnv_prime_val)
 }
 
 /// Edge `at` of loose unit `ka` of `prev` (at `oa`) and of unit `kb` of `inst` (at `ob`) along a way moved `d` points
@@ -365,7 +337,7 @@ fn span_loose_fits(
     // (a rounded exclusion revealed by a soft circle: its band dithered by the window's pixels; and one left where it
     // is as the unit moves: the hole stays as the pixels moved carry it. Either drawn again)
     if shift_reveal_dithered(prev, oa) || shift_reveal_dithered(inst, ob) ||
-    (quads_same(prev, oa, inst, ob, 40, 44) && (shift_outer_excludes(prev, oa) || shift_outer_excludes(inst, ob))) {
+    (nums_same(prev, oa, inst, ob, 40, 44) && (shift_outer_excludes(prev, oa) || shift_outer_excludes(inst, ob))) {
       return false
     }
     if !span_clip_moved(prev, oa, inst, ob, 40, true, clean, dx, dy, dx_px, dy_px, scale, exact) {
@@ -381,7 +353,7 @@ fn span_loose_fits(
       return false
     }
     keep.round = dmax(keep.round, span_round(prev, oa, 24))
-  } else if !quads_same(prev, oa, inst, ob, 60, 64) {
+  } else if !nums_same(prev, oa, inst, ob, 60, 64) {
     return false
   }
   // (its fades: those moving with it to the pixel, a sharp one kept off the pixels' middles; those left where they are
@@ -438,7 +410,7 @@ fn span_fade_clear(a : FixedArray[Float], at : Int, f : Int, clean : Rect) -> Un
 }
 
 /// Units `k_old` of the kept frame and `k` of this one (-1: none) to be drawn again as any change is, as a span's shift
-/// is said (Damage::span_shift_try), how they differ `diff`; `under`: drawn under the units moved, where the kept
+/// is said (Damage::span_find), how they differ `diff`; `under`: drawn under the units moved, where the kept
 /// frame's reaches the pixels moved (`clean`, moved `dx`, `dy`) drawn again where they went too (in `more`, at `k`, or
 /// `order` where none).
 fn Damage::span_change(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k : Int, diff : Int, under : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, order : Int) -> Unit {
@@ -461,12 +433,10 @@ fn Damage::span_change(self : Damage, prev : FixedArray[Float], k_old : Int, ins
 fn Damage::span_changes(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
   n_old : Int,
   from_old : Int,
   to_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
   count : Int,
   from_new : Int,
   to_new : Int,
@@ -481,7 +451,7 @@ fn Damage::span_changes(
     for i in 0..<(to_old - from_old) {
       let ko = from_old + i
       let kn = from_new + i
-      let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, dirty_tids, !dirty_tids.is_empty())
+      let diff = self.unit_diff(prev, ko, inst, kn, dirty_tids)
       if diff != -2 {
         self.span_change(prev, ko, inst, kn, diff, under, clean, dx, dy, window, from_new)
       }
@@ -515,9 +485,6 @@ fn Damage::span_left(
   order : Int,
 ) -> Bool {
   let kind = kind_at(a, k)
-  if kind == 12 {
-    return true
-  }
   if is_layer(kind) || kind == 17 || (is_glass(kind) && a[k * inst_size + 32] != f0) || !place_told(a, k * inst_size) {
     return false
   }
@@ -529,7 +496,6 @@ fn Damage::span_left(
   self.reach_of(a, k, r, old~)
   if old {
     glass_put(glass, a, k)
-    self.group_glass(a, k, glass, true)
     if !r.empty() {
       list_moved_from(r, clean, dx, dy, window, more, more_at, order)
     }
@@ -565,7 +531,7 @@ fn span_edge_clamped(was : Float, now : Float, d : Double) -> Bool {
 fn span_cut_moves(prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, bounds : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool) -> Bool {
   let op = i * inst_size
   let oc = j * inst_size
-  if !span_cut_box(prev, op) || !span_cut_box(inst, oc) || quads_same(prev, op, inst, oc, 16, 20) {
+  if !span_cut_box(prev, op) || !span_cut_box(inst, oc) || nums_same(prev, op, inst, oc, 16, 20) {
     return false
   }
   for axis in 0..<2 {
@@ -588,7 +554,7 @@ fn span_cut_moves(prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j
 
 /// Whether the unit at `o` of `a` is cut (its 16 to 19, not all 0) to within `cut`.
 fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
-  !(a[o + 16] == f0 && a[o + 17] == f0 && a[o + 18] == f0 && a[o + 19] == f0) &&
+  head_cuts(a, o) &&
   a[o + 16].to_double() >= cut.x0 &&
   a[o + 17].to_double() >= cut.y0 &&
   a[o + 18].to_double() <= cut.x1 &&
@@ -599,118 +565,104 @@ fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
 let span_more_parts : Array[Rect] = []
 let span_more_orders : Array[Int] = []
 
-// One unit's corners and fades, set back for each unit a span's shift asks (Damage::span_shift_try).
+// One unit's corners and fades, set back for each unit a span's shift asks (Damage::span_find).
 let span_unit_keep : ShiftKeep = ShiftKeep::new()
 
-/// The units of the frame `inst` (shapes up to `seg` of `count`) from `head` up to `tail` before its last shape, and those
-/// of the kept frame `prev` (`seg_old` of `n_old`) as far (`tail` below 0: as many as are the same in both from the end,
-/// as many shapes in both), at least two of them moved by the same whole pixels of the window (a list drawn unit by
-/// unit, its column scrolled): whether the move is said as one shift of the pixels kept (Damage::shift, set so), all
-/// else that changed drawn again; the parts said (and `scratch_old_changed`) set anew. Not so: nothing written, the frame
-/// left as it was compared.
-fn Damage::span_shift_try(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-  head : Int,
-  tail : Int,
-  scale : Double,
-  window : Rect,
-  most_area : Double,
-  step_skip : Option[Array[Int]],
-) -> Bool {
-  if scale <= 0.0 || head < 0 {
-    return false
-  }
-  let result = self.span_find(prev, seg_old, n_old, inst, seg, count, head, tail, scale, window, most_area, step_skip)
-  list_scratch.reset()
-  result
-}
+// The units that differ (Damage::changed): of the kept frame alone, and of this one or, of as many in both, of either.
+let span_olds : Array[Int] = []
+let span_news : Array[Int] = []
 
+/// The units of the frame `inst` (`count` of them) and of the kept frame `prev` (`n_old`) that
+/// differ (`span_olds`, `span_news`), all from `head` on and before `end` of this frame's (the same from there to the
+/// last in both): whether most of them moved by the same whole pixels of the window (a list drawn unit by unit, its
+/// column scrolled) and that is said as one shift of the pixels kept (Damage::shift, set so), all else that changed
+/// drawn again; the parts said (and `scratch_old_changed`) set anew. Not so, or as much drawn again as without: nothing
+/// written, the frame left as it was compared.
 fn Damage::span_find(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
   n_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
   count : Int,
   head : Int,
-  tail_in : Int,
+  end : Int,
   scale : Double,
   window : Rect,
   most_area : Double,
   step_skip : Option[Array[Int]],
 ) -> Bool {
+  if head < 0 {
+    return false
+  }
+  let same_n = count == n_old
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let olds = if same_n { span_news } else { span_olds }
+  let covers = fn(k : Int) -> Double {
+    let r = dmg_now
+    r.clear()
+    reach(inst, k, r)
+    r.cut_to(window)
+    r.area()
+  }
+  if lone_covers(prev, olds, inst, span_news, most_area, covers) {
+    return false
+  }
+  let (win_x, win_y) = match self.moved_as_one(prev, olds, inst, span_news, scale, exact, same_n) {
+    Some(w) => w
+    None => return false
+  }
+  // (what stays between the first and the last of them the shift would move: as few units as moved by chance, or here and
+  // there down a page that stays)
+  let run_new = list_scratch.run_new
+  let n_run = run_new.length()
+  if n_run < 2 || run_new[n_run - 1] - run_new[0] >= 4 * n_run {
+    return false
+  }
   // (the bounds of cuts each moving with its own units taken first; where they cannot be said so, the one cut that holds
-  // most, asked again from the start)
-  match self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, tail_in, scale, window, most_area, step_skip, true) {
+  // most)
+  let end_old = end + n_old - count
+  match self.span_find_cut(prev, n_old, inst, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, true) {
     1 => true
-    2 => {
-      list_scratch.reset()
-      self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, tail_in, scale, window, most_area, step_skip, false) == 1
-    }
+    2 => self.span_find_cut(prev, n_old, inst, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, false) == 1
     _ => false
   }
 }
 
-/// As Damage::span_find: 1 said, 0 not; 2 not, where the cut asked was the bounds of moving cuts (`bounds`), so that
-/// the one observed cut that holds most may be asked instead.
+/// Units `ks` of `a` put in `side`: those that a shift may carry.
+fn Damage::span_movers(self : Damage, side : Movers, a : FixedArray[Float], ks : Array[Int], scale : Double, exact : Bool) -> Unit {
+  let dirty_tids = self.dirty_tids
+  side.begin()
+  for k in ks {
+    if span_can_pair(a, k, exact, dirty_tids) {
+      let o = k * inst_size
+      side.put(k, look_hash(a, k), a[o], a[o + 1], unit_weight(a, k), scale)
+    }
+  }
+}
+
+/// The units list_scratch's `run_old` and `run_new` hold moved `win_x`, `win_y` pixels, as Damage::span_find says them: 1
+/// said, 0 not; 2 not, where the cut asked was the bounds of moving cuts (`bounds`), so that the one observed cut that
+/// holds most may be asked instead.
 fn Damage::span_find_cut(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
   n_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
   count : Int,
   head : Int,
-  tail_in : Int,
+  end_old : Int,
+  end_new : Int,
+  win_x : Int,
+  win_y : Int,
   scale : Double,
+  exact : Bool,
   window : Rect,
   most_area : Double,
   step_skip : Option[Array[Int]],
   bounds : Bool,
 ) -> Int {
   let dirty_tids = self.dirty_tids
-  let same_n = seg == seg_old
-  let mut tail = tail_in
-  if tail < 0 {
-    tail = 0
-    let least = if seg < seg_old { seg } else { seg_old }
-    while tail < least - head &&
-    self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, !dirty_tids.is_empty()) == -2 {
-      tail += 1
-    }
-  }
-  let end_old = seg_old - tail
-  let end_new = seg - tail
-  if end_old - head < 2 || end_new - head < 2 {
-    return 0
-  }
-  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  // (each pair alike but for where it is: how far it moved, by whole pixels of the window, the move most of them share
-  // taken; of as many units in both, those in the same place first, unless too few of them so move (rows come and gone
-  // as many as before): then as where they are not)
-  let mut win = self.span_pairs(prev, inst, head, end_old, end_new, scale, exact, !same_n)
-  let in_place = list_scratch.run_old.length()
-  if same_n && in_place * 4 < (end_new - head) * 3 {
-    list_scratch.reset()
-    win = self.span_pairs(prev, inst, head, end_old, end_new, scale, exact, true)
-    // (fewer so, rows alike in many places: those in the same place again)
-    if (win is None || list_scratch.run_old.length() <= in_place) && in_place >= 2 {
-      list_scratch.reset()
-      win = self.span_pairs(prev, inst, head, end_old, end_new, scale, exact, false)
-    }
-  }
-  let (win_x, win_y) = match win {
-    Some(w) => w
-    None => return 0
-  }
+  let same_n = count == n_old
   let dx_px = win_x.to_double()
   let dy_px = win_y.to_double()
   let dx = dx_px / scale
@@ -718,15 +670,16 @@ fn Damage::span_find_cut(
   let run_old = list_scratch.run_old
   let run_new = list_scratch.run_new
   let carried = list_scratch.pair_key
-  let keys_x = list_scratch.keys_x
-  let votes = list_scratch.votes
+  let cuts = list_scratch.cuts
+  let cut_n = list_scratch.cut_n
   let n_run = run_old.length()
-  if n_run < 2 {
-    return 0
-  }
+  list_scratch.glass.clear()
+  list_scratch.chg_old.clear()
+  list_scratch.chg_new.clear()
+  list_scratch.chg_diff.clear()
   // Group equal pairs of cuts so each candidate can count a nested cut once.
-  keys_x.clear()
-  votes.clear()
+  cuts.clear()
+  cut_n.clear()
   // Cache each pair's clip vote until its verdict replaces it. Identical
   // clip pairs share the winner's containment and square-edge checks.
   carried.clear()
@@ -737,48 +690,46 @@ fn Damage::span_find_cut(
     carried.push(8)
     let j = run_new[p]
     let o = j * inst_size
-    if inst[o + 16] == f0 && inst[o + 17] == f0 && inst[o + 18] == f0 && inst[o + 19] == f0 {
-      continue
-    }
-    let w = if inst[o + 5] == f13 { span_of(inst, j) } else { 1 }
+    if !head_cuts(inst, o) { continue }
+    let w = unit_weight(inst, j)
     total += w
     let mut c = 0
-    while c < keys_x.length() {
-      let q = keys_x[c]
-      if quads_same(inst, run_new[q] * inst_size, inst, o, 16, 20) &&
-      quads_same(prev, run_old[q] * inst_size, prev, run_old[p] * inst_size, 16, 20) { break }
+    while c < cuts.length() {
+      let q = cuts[c]
+      if nums_same(inst, run_new[q] * inst_size, inst, o, 16, 20) &&
+      nums_same(prev, run_old[q] * inst_size, prev, run_old[p] * inst_size, 16, 20) { break }
       c += 1
     }
-    if c == keys_x.length() {
+    if c == cuts.length() {
       if c >= 8 {
         overflow = true
         continue
       }
-      keys_x.push(p)
-      votes.push(0)
+      cuts.push(p)
+      cut_n.push(0)
     }
     carried[p] = c
-    votes[c] += w
+    cut_n[c] += w
   }
-  if keys_x.is_empty() {
+  if cuts.is_empty() {
     return 0
   }
   // The observed cut that holds most, both places of it where it moves.
   let mut best = 0
   let mut score = -1
   let mut cut = Rect::none()
-  for c in 0..<keys_x.length() {
-    let oc = run_new[keys_x[c]] * inst_size
-    let op = run_old[keys_x[c]] * inst_size
+  for c in 0..<cuts.length() {
+    let oc = run_new[cuts[c]] * inst_size
+    let op = run_old[cuts[c]] * inst_size
     let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
     if span_clip_moved(prev, op, inst, oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
       box.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
     }
     let mut weight = 0
-    for k in 0..<keys_x.length() {
-      let q = keys_x[k]
+    for k in 0..<cuts.length() {
+      let q = cuts[k]
       if span_cut_within(prev, run_old[q] * inst_size, box) && span_cut_within(inst, run_new[q] * inst_size, box) {
-        weight += votes[k]
+        weight += cut_n[k]
       }
     }
     if overflow {
@@ -786,7 +737,7 @@ fn Damage::span_find_cut(
         if carried[p] != 8 { continue }
         let j = run_new[p]
         if span_cut_within(prev, run_old[p] * inst_size, box) && span_cut_within(inst, j * inst_size, box) {
-          weight += if inst[j * inst_size + 5] == f13 { span_of(inst, j) } else { 1 }
+          weight += unit_weight(inst, j)
         }
       }
     }
@@ -800,13 +751,13 @@ fn Damage::span_find_cut(
   // bounds of the moving cuts, both places of each, asked where they hold more. What lies between them is no unit's
   // that moves: under the first it is the ground or trimmed clear of (shift_ground_clean), among those carried it is
   // drawn again where it was moved to and where it is (span_left), over the last where it is and where moved to
-  // (shift_parts_from), as for any cut. A cut left where it is never widens them.
+  // (Damage::shift_parts), as for any cut. A cut left where it is never widens them.
   let mut miss = 0
-  if bounds && score < total && (overflow || keys_x.length() >= 2) {
+  if bounds && score < total && (overflow || cuts.length() >= 2) {
     let ub = Rect::none()
     let mut n_moving = 0
-    for c in 0..<keys_x.length() {
-      if span_cut_moves(prev, run_old[keys_x[c]], inst, run_new[keys_x[c]], ub, dx, dy, dx_px, dy_px, scale, exact) {
+    for c in 0..<cuts.length() {
+      if span_cut_moves(prev, run_old[cuts[c]], inst, run_new[cuts[c]], ub, dx, dy, dx_px, dy_px, scale, exact) {
         n_moving += 1
       }
     }
@@ -819,10 +770,10 @@ fn Damage::span_find_cut(
     }
     if n_moving >= 2 {
       let mut weight = 0
-      for k in 0..<keys_x.length() {
-        let q = keys_x[k]
+      for k in 0..<cuts.length() {
+        let q = cuts[k]
         if span_cut_within(prev, run_old[q] * inst_size, ub) && span_cut_within(inst, run_new[q] * inst_size, ub) {
-          weight += votes[k]
+          weight += cut_n[k]
         }
       }
       if overflow {
@@ -830,7 +781,7 @@ fn Damage::span_find_cut(
           if carried[p] != 8 { continue }
           let j = run_new[p]
           if span_cut_within(prev, run_old[p] * inst_size, ub) && span_cut_within(inst, j * inst_size, ub) {
-            weight += if inst[j * inst_size + 5] == f13 { span_of(inst, j) } else { 1 }
+            weight += unit_weight(inst, j)
           }
         }
       }
@@ -840,8 +791,8 @@ fn Damage::span_find_cut(
       }
     }
   }
-  let oc = run_new[keys_x[best]] * inst_size
-  let op = run_old[keys_x[best]] * inst_size
+  let oc = run_new[cuts[best]] * inst_size
+  let op = run_old[cuts[best]] * inst_size
   let clip = cut.within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return miss
@@ -854,7 +805,7 @@ fn Damage::span_find_cut(
     let co = lo_old > head && span_cut_within(prev, (lo_old - 1) * inst_size, cut)
     let cn = lo_new > head && span_cut_within(inst, (lo_new - 1) * inst_size, cut)
     if co && cn {
-      if self.unit_diff(prev, lo_old - 1, inst, lo_new - 1, seg_old, n_old, seg, count, dirty_tids, !dirty_tids.is_empty()) == -2 {
+      if self.unit_diff(prev, lo_old - 1, inst, lo_new - 1, dirty_tids) == -2 {
         break
       }
       // (the one further on first, so that the same unit of both is asked)
@@ -910,7 +861,7 @@ fn Damage::span_find_cut(
     if layer.first == layer.after { continue }
     while b < new_layers.length() && new_layers[b].after <= layer.first { b += 1 }
     if b < new_layers.length() && new_layers[b].first == layer.first &&
-    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact, dirty_tids, !dirty_tids.is_empty()) {
+    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact, dirty_tids) {
       layer.carry = true
       new_layers[b].carry = true
       n_carried += layer.after - layer.first
@@ -927,7 +878,7 @@ fn Damage::span_find_cut(
     let verdict = if !shared && (!span_cut_within(prev, oi, cut) || !span_cut_within(inst, oj, cut)) {
       1
     } else if inst[oj + 5] == f13 {
-      if !self.head_same(prev, i, inst, j, seg_old, n_old, seg, count) {
+      if !self.group_same(prev, i) {
         1
       } else {
         self.row_shift_verdict(
@@ -968,8 +919,8 @@ fn Damage::span_find_cut(
   more_at.clear()
   // (what changed under the first and after the last: drawn again as any change is, what was under the pixels moved
   // where it went too)
-  self.span_changes(prev, seg_old, n_old, head, lo_old, inst, seg, count, head, lo_new, true, clean, dx, dy, window)
-  self.span_changes(prev, seg_old, n_old, hi_old, end_old, inst, seg, count, hi_new, end_new, false, clean, dx, dy, window)
+  self.span_changes(prev, n_old, head, lo_old, inst, count, head, lo_new, true, clean, dx, dy, window)
+  self.span_changes(prev, n_old, hi_old, end_old, inst, count, hi_new, end_new, false, clean, dx, dy, window)
   let mut panel_old = -1
   let mut panel_new = -1
   // A single scan for the first isolated capture keeps this pass linear.
@@ -1007,9 +958,9 @@ fn Damage::span_find_cut(
         span_panel_moved(prev, i * inst_size, inst, j * inst_size, dy, dy_px, scale) &&
         prev[i * inst_size] == inst[j * inst_size] &&
         prev[i * inst_size + 2] == inst[j * inst_size + 2] && prev[i * inst_size + 3] == inst[j * inst_size + 3] &&
-        quads_same(prev, i * inst_size, inst, j * inst_size, 4, inst_size) &&
-        span_panel_clear(prev, i, seg_old, lo_old, run_old, carried, window) &&
-        span_panel_clear(inst, j, seg, lo_new, run_new, carried, window) {
+        nums_same(prev, i * inst_size, inst, j * inst_size, 4, inst_size) &&
+        span_panel_clear(prev, i, n_old, lo_old, run_old, carried, window) &&
+        span_panel_clear(inst, j, count, lo_new, run_new, carried, window) {
           panel_old = i
           panel_new = j
         }
@@ -1022,24 +973,32 @@ fn Damage::span_find_cut(
     }
   }
   // (the strips the move bares, the bands its corners and fades ask, and what is drawn over it, as over a list's header)
-  if !self.shift_parts_from(prev, seg_old, inst, seg, hi_new - 1, inst, shift_no_swaps, shift_no_swaps, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at, k_old=hi_old - 1) {
+  if !self.shift_parts(prev, n_old, inst, count, hi_new - 1, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at, k_old=hi_old - 1) {
     return miss
   }
   add_excluded_strips(clip, clean, more, more_at)
-  // (the bounds of moving cuts drawing more again than the window: the one cut that holds most asked instead)
-  // (their area as the parts said have it: merged as they are merged, each place counted once)
-  if miss == 2 {
-    let merged = span_more_parts
-    merged.clear()
-    let orders = span_more_orders
-    orders.clear()
-    add_parts_batch(merged, more, orders, more_at, limit=most_area)
-    if parts_area(merged) > most_area {
-      return miss
-    }
+  // (said only where less is drawn again so than without, their area as the parts said have it: each change as far as
+  // Damage::next_changed says it, merged as they are merged, each place counted once)
+  let chg_old = list_scratch.chg_old
+  let chg_new = list_scratch.chg_new
+  let chg_diff = list_scratch.chg_diff
+  let parts = self.scratch_parts
+  let merged = span_more_parts
+  merged.clear()
+  let merged_at = span_more_orders
+  merged_at.clear()
+  let limit = if self.scratch_whole { most_area } else { parts_area(parts) }
+  add_parts_batch(merged, more, merged_at, more_at, limit=most_area)
+  for c in 0..<chg_old.length() {
+    if parts_area(merged) >= limit { break }
+    self.changed_reach(inst, chg_old[c], chg_new[c], dmg_was, dmg_now)
+    if !dmg_was.empty() { let _ = add_part(merged, dmg_was, orders=merged_at, limit=most_area) }
+    if !dmg_now.empty() { let _ = add_part(merged, dmg_now, orders=merged_at, limit=most_area) }
+  }
+  if parts_area(merged) >= limit {
+    return miss
   }
   // (said: the parts compared before set anew)
-  let parts = self.scratch_parts
   parts.clear()
   let orders = self.scratch_orders
   orders.clear()
@@ -1049,22 +1008,21 @@ fn Damage::span_find_cut(
     old_changed.push(g)
   }
   self.scratch_whole = false
+  self.scratch_area = 0.0
   self.whole_sub = 0
   self.step_known = false
-  let chg_old = list_scratch.chg_old
-  let chg_new = list_scratch.chg_new
-  let chg_diff = list_scratch.chg_diff
   for c in 0..<chg_old.length() {
     if self.scratch_whole {
       break
     }
     if same_n {
       self.note_rebind(prev, chg_old[c], inst, chg_new[c])
-      self.next_changed(inst, count, seg_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed(inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
     } else {
-      self.next_changed_far(inst, count, seg_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed_far(inst, count, n_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
     }
   }
+  self.runs_end(most_area)
   for i in lo_old..<hi_old {
     self.note_rebind(prev, i, inst, -1)
   }
@@ -1090,367 +1048,6 @@ fn Damage::span_find_cut(
   1
 }
 
-/// The pairs of the kept frame's units `[head, end_old)` of `prev` and this frame's `[head, end_new)` of `inst` alike but
-/// for where they are, moved by the whole pixels most of them moved (that move said): when `need_run` is true, put in
-/// list_scratch's `run_old` and `run_new`, in order (when false, returns the winning shift without rebuilding the run).
-/// With `need_run=false`, callers validate the shift through `list_own_pair` (which handles identical-position
-/// duplicates via `dups` and `span_loose_fits`), so a unique 3-gram of identical-position units (e.g. three stacked
-/// identical boxes `AAA`) is accepted rather than dropped as `None` by the unique placed-key rebuild.
-/// `by_place`: paired by what they are and where they were (the longest run in the order of both frames), else each with
-/// the unit in its place. None where none moved alike.
-fn Damage::span_pairs(
-  self : Damage,
-  prev : FixedArray[Float],
-  inst : FixedArray[Float],
-  head : Int,
-  end_old : Int,
-  end_new : Int,
-  scale : Double,
-  exact : Bool,
-  by_place : Bool,
-  need_run~ : Bool = true,
-) -> Option[(Int, Int)] {
-  // (each pair alike but for where it is: how far it moved, by whole pixels of the window; the move most of them share,
-  // by how many instances they draw, taken)
-  let dirty_tids = self.dirty_tids
-  let has_dirty_tids = !dirty_tids.is_empty()
-  let pair_old = list_scratch.pair_old
-  let pair_new = list_scratch.pair_new
-  let pair_key = list_scratch.pair_key
-  let keys_x = list_scratch.keys_x
-  let keys_y = list_scratch.keys_y
-  let votes = list_scratch.votes
-  let prev_hash = list_scratch.prev_hash
-  let new_hash = list_scratch.new_hash
-  if !by_place {
-    for k in head..<end_new {
-      self.span_vote(prev, k, inst, k, scale, exact)
-    }
-  } else {
-    // (the kept frame's units by what they are, those alike in more than one place left out: those of this frame
-    // that are one of them voting by how far it moved)
-    // Preserve offsets even for skipped units. Every hash value is valid, so recheck eligibility on lookup.
-    prev_hash.clear()
-    new_hash.clear()
-    let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
-    for i in head..<end_old {
-      if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
-        prev_hash.push(0L)
-        continue
-      }
-      let bh = span_base_hash(prev, i)
-      prev_hash.push(bh)
-      let key = span_hash_mix(bh)
-      let at = own_ht_find(keys, gen, stamp, mask, key)
-      if gen[at] == stamp {
-        vals[at] = -1
-      } else {
-        gen[at] = stamp
-        keys[at] = key
-        vals[at] = i
-      }
-    }
-    for j in head..<end_new {
-      if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
-        new_hash.push(0L)
-        continue
-      }
-      let bh = span_base_hash(inst, j)
-      new_hash.push(bh)
-      let at = own_ht_find(keys, gen, stamp, mask, span_hash_mix(bh))
-      if gen[at] == stamp && vals[at] >= 0 {
-        self.span_vote(prev, vals[at], inst, j, scale, exact)
-      }
-    }
-  }
-  let win = span_most_votes(votes)
-  if win < 0 && !by_place {
-    return None
-  }
-  let best = if win < 0 { 0 } else { votes[win] }
-  let mut second = 0
-  for c in 0..<votes.length() {
-    if c != win && votes[c] > second {
-      second = votes[c]
-    }
-  }
-  let mut win_x = if win < 0 { 0 } else { keys_x[win] }
-  let mut win_y = if win < 0 { 0 } else { keys_y[win] }
-  // (none, few or tied alone, as where every glyph of a page of text is drawn in many places: three in a row asked)
-  if by_place && (win < 0 || best < 3 || (best < 8 && best == second)) {
-    pair_old.clear()
-    pair_new.clear()
-    pair_key.clear()
-    keys_x.clear()
-    keys_y.clear()
-    votes.clear()
-    self.span_gram_votes(prev, inst, head, end_old, end_new, scale, exact)
-    let k = span_most_votes(votes)
-    if k >= 0 && (win < 0 || votes[k] > best || (best == second && votes[k] >= best)) {
-      win_x = keys_x[k]
-      win_y = keys_y[k]
-    } else if win < 0 {
-      return None
-    }
-  }
-  if !need_run {
-    return Some((win_x, win_y))
-  }
-  // (the pairs moved so: of as many units in both, those voting; else each unit of this frame paired with the one of
-  // the kept frame alike where it was once moved back so, the longest run in the order of both frames)
-  let run_old = list_scratch.run_old
-  let run_new = list_scratch.run_new
-  if !by_place {
-    for p in 0..<pair_old.length() {
-      if pair_key[p] == win {
-        run_old.push(pair_old[p])
-        run_new.push(pair_new[p])
-      }
-    }
-  } else {
-    pair_old.clear()
-    pair_new.clear()
-    pair_key.clear()
-    let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
-    for i in head..<end_old {
-      if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
-        continue
-      }
-      let o = i * inst_size
-      let px = (prev[o].to_double() * scale + 0.5).floor().to_int()
-      let py = (prev[o + 1].to_double() * scale + 0.5).floor().to_int()
-      let key = span_placed_key(prev_hash[i - head], px, py)
-      let at = own_ht_find(keys, gen, stamp, mask, key)
-      if gen[at] == stamp {
-        vals[at] = -1
-      } else {
-        gen[at] = stamp
-        keys[at] = key
-        vals[at] = i
-      }
-    }
-    // (at a scale not a power of two a place on a pixel's middle rounds either way: the pixels either side asked too)
-    let probes = if exact { 1 } else { 5 }
-    for j in head..<end_new {
-      if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
-        continue
-      }
-      let bh = new_hash[j - head]
-      let o = j * inst_size
-      let px0 = (inst[o].to_double() * scale + 0.5).floor().to_int()
-      let py0 = (inst[o + 1].to_double() * scale + 0.5).floor().to_int()
-      for q in 0..<probes {
-        let ex = if q == 3 { -1 } else if q == 4 { 1 } else { 0 }
-        let ey = if q == 1 { -1 } else if q == 2 { 1 } else { 0 }
-        if (ex != 0 && win_x == 0) || (ey != 0 && win_y == 0) {
-          continue
-        }
-        let at = own_ht_find(keys, gen, stamp, mask, span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey)))
-        if gen[at] == stamp && vals[at] >= 0 {
-          let i = vals[at]
-          if span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
-            pair_old.push(i)
-            pair_new.push(j)
-            break
-          }
-        }
-      }
-    }
-    let tails = list_scratch.tails
-    let back = list_scratch.back
-    longest_run(pair_old, tails, back)
-    if tails.is_empty() {
-      return None
-    }
-    let mut p = tails[tails.length() - 1]
-    while p >= 0 {
-      run_old.push(pair_old[p])
-      run_new.push(pair_new[p])
-      p = back[p]
-    }
-    run_old.reverse()
-    run_new.reverse()
-  }
-  Some((win_x, win_y))
-}
-
-/// The move with the most votes (the first of those tied), -1 where none.
-fn span_most_votes(votes : Array[Int]) -> Int {
-  if votes.is_empty() {
-    return -1
-  }
-  let mut win = 0
-  for c in 1..<votes.length() {
-    if votes[c] > votes[win] {
-      win = c
-    }
-  }
-  win
-}
-
-/// How far, in whole pixels at `scale`, place `ob` of `a` is from place `oa` along the number `at` of each; out of
-/// reach (32768) where not finite or as far.
-fn span_gap_px(a : FixedArray[Float], oa : Int, ob : Int, at : Int, scale : Double) -> Int {
-  let d = ((a[ob + at].to_double() - a[oa + at].to_double()) * scale).round()
-  if d == d && d.abs() < 32768.0 { d.to_int() } else { 32768 }
-}
-
-/// Units `k` to `k + 2` of `a` (their hashes `hashes` from `head`) as three in a row: what each is and how far, to
-/// the pixel at `scale`, each is placed from the one before (the same however far all three moved), said true; false
-/// where a gap is out of reach (every key may be one).
-fn span_gram_key(a : FixedArray[Float], hashes : Array[Int64], k : Int, head : Int, scale : Double) -> (Int, Bool) {
-  let o0 = k * inst_size
-  let o1 = o0 + inst_size
-  let o2 = o1 + inst_size
-  let x01 = span_gap_px(a, o0, o1, 0, scale)
-  let y01 = span_gap_px(a, o0, o1, 1, scale)
-  let x12 = span_gap_px(a, o1, o2, 0, scale)
-  let y12 = span_gap_px(a, o1, o2, 1, scale)
-  if x01 == 32768 || y01 == 32768 || x12 == 32768 || y12 == 32768 {
-    return (0, false)
-  }
-  let at = k - head
-  let mut h = fnv_offset_val
-  h = (h ^ hashes[at]) * fnv_prime_val
-  h = (h ^ hashes[at + 1]) * fnv_prime_val
-  h = (h ^ hashes[at + 2]) * fnv_prime_val
-  h = (h ^ x01.to_int64()) * fnv_prime_val
-  h = (h ^ y01.to_int64()) * fnv_prime_val
-  h = (h ^ x12.to_int64()) * fnv_prime_val
-  h = (h ^ y12.to_int64()) * fnv_prime_val
-  (span_hash_mix(h), true)
-}
-
-/// The kept frame's units `[head, end_old)` of `prev` three in a row (each able to pair, span_can_pair), by what they
-/// are and how each is placed from the one before, those alike in more than one place left out: this frame's three in
-/// a row that are one of them, alike all three and all three moved alike, voting by how far the first moved. Each
-/// glyph of a page of text is drawn in many places; three in a row, each placed so, seldom are. The units' hashes
-/// (list_scratch's `prev_hash` and `new_hash`) already put.
-fn Damage::span_gram_votes(
-  self : Damage,
-  prev : FixedArray[Float],
-  inst : FixedArray[Float],
-  head : Int,
-  end_old : Int,
-  end_new : Int,
-  scale : Double,
-  exact : Bool,
-) -> Unit {
-  let dirty_tids = self.dirty_tids
-  let has_dirty_tids = !dirty_tids.is_empty()
-  let prev_hash = list_scratch.prev_hash
-  let new_hash = list_scratch.new_hash
-  let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
-  let mut run = 0
-  for i in head..<end_old {
-    if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
-      run = 0
-      continue
-    }
-    run += 1
-    if run < 3 {
-      continue
-    }
-    let (key, ok) = span_gram_key(prev, prev_hash, i - 2, head, scale)
-    if !ok {
-      continue
-    }
-    let at = own_ht_find(keys, gen, stamp, mask, key)
-    if gen[at] == stamp {
-      vals[at] = -1
-    } else {
-      gen[at] = stamp
-      keys[at] = key
-      vals[at] = i - 2
-    }
-  }
-  run = 0
-  for j in head..<end_new {
-    if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
-      run = 0
-      continue
-    }
-    run += 1
-    if run < 3 {
-      continue
-    }
-    let j0 = j - 2
-    let (key, ok) = span_gram_key(inst, new_hash, j0, head, scale)
-    if !ok {
-      continue
-    }
-    let at = own_ht_find(keys, gen, stamp, mask, key)
-    if gen[at] == stamp && vals[at] >= 0 {
-      let i0 = vals[at]
-      if prev_hash[i0 - head] == new_hash[j0 - head] &&
-      prev_hash[i0 + 1 - head] == new_hash[j0 + 1 - head] &&
-      prev_hash[i0 + 2 - head] == new_hash[j0 + 2 - head] {
-        let d = self.span_delta(prev, i0, inst, j0, scale, exact)
-        if d != (0, 0) && self.span_delta(prev, i0 + 1, inst, j0 + 1, scale, exact) == d && self.span_delta(prev, i0 + 2, inst, j0 + 2, scale, exact) == d {
-          self.span_vote(prev, i0, inst, j0, scale, exact)
-        }
-      }
-    }
-  }
-}
-
-/// How far unit `kb` of `inst` moved from unit `ka` of the kept frame `prev`, in whole pixels of the window at `scale`:
-/// (0, 0) where it did not, or not by whole pixels (shift_delta_fits).
-fn Damage::span_delta(self : Damage, prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, scale : Double, exact : Bool) -> (Int, Int) {
-  let _ = self
-  let oa = ka * inst_size
-  let ob = kb * inst_size
-  let dx = inst[ob].to_double() - prev[oa].to_double()
-  let dy = inst[ob + 1].to_double() - prev[oa + 1].to_double()
-  let dx_px = (dx * scale).round()
-  let dy_px = (dy * scale).round()
-  if (dx_px == 0.0 && dy_px == 0.0) ||
-  dx_px.abs() >= 32768.0 ||
-  dy_px.abs() >= 32768.0 ||
-  !shift_delta_fits(prev[oa], inst[ob], dx, dx_px, scale, exact) ||
-  !shift_delta_fits(prev[oa + 1], inst[ob + 1], dy, dy_px, scale, exact) {
-    return (0, 0)
-  }
-  (dx_px.to_int(), dy_px.to_int())
-}
-
-/// Unit `kb` of `inst` and unit `ka` of the kept frame `prev`, where alike but for where it is (span_alike) and moved
-/// by whole pixels: the pair put among list_scratch's, voting for its move by as many instances as it draws.
-fn Damage::span_vote(self : Damage, prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, scale : Double, exact : Bool) -> Unit {
-  let oa = ka * inst_size
-  let ob = kb * inst_size
-  if (prev[oa] == inst[ob] && prev[oa + 1] == inst[ob + 1]) || !span_alike(prev, ka, inst, kb, exact, self.dirty_tids, !self.dirty_tids.is_empty()) {
-    return
-  }
-  let (x, y) = self.span_delta(prev, ka, inst, kb, scale, exact)
-  if x == 0 && y == 0 {
-    return
-  }
-  let keys_x = list_scratch.keys_x
-  let keys_y = list_scratch.keys_y
-  let votes = list_scratch.votes
-  let mut key = -1
-  for c in 0..<keys_x.length() {
-    if keys_x[c] == x && keys_y[c] == y {
-      key = c
-      break
-    }
-  }
-  if key < 0 {
-    if keys_x.length() >= 32 {
-      return
-    }
-    key = keys_x.length()
-    keys_x.push(x)
-    keys_y.push(y)
-    votes.push(0)
-  }
-  list_scratch.pair_old.push(ka)
-  list_scratch.pair_new.push(kb)
-  list_scratch.pair_key.push(key)
-  votes[key] += if inst[kb * inst_size + 5] == f13 { span_of(inst, kb) } else { 1 }
-}
-
 // Hosts round the capture outwards in surface pixels. Check both edges
 // with Float intermediates too, including a change of exponent mid-scroll.
 fn span_panel_moved(a : FixedArray[Float], o : Int, b : FixedArray[Float], n : Int, dy : Double, pixels : Double, scale : Double) -> Bool {
@@ -1466,7 +1063,7 @@ fn span_panel_moved(a : FixedArray[Float], o : Int, b : FixedArray[Float], n : I
 // The first liquid panel can travel with a full-window vertical shift if its
 // entire capture travels too. A fixed horizontal crop is harmless. A vertical
 // crop changes the blur pyramid. The caller preserves the 8px dither phase.
-fn span_panel_clear(a : FixedArray[Float], k : Int, seg : Int, lo : Int, run : Array[Int], carried : Array[Int], window : Rect) -> Bool {
+fn span_panel_clear(a : FixedArray[Float], k : Int, count : Int, lo : Int, run : Array[Int], carried : Array[Int], window : Rect) -> Bool {
   let o = k * inst_size
   let id = a[o + 20]
   if !(a[o + 5].to_double() == 6.0 && id < f0 && a[o + 2] > f0 && a[o + 3] > f0 && a[o + 7] >= f1 && a[o + 21] >= f0 && a[o + 23] == f0 && a[o + 32] == f0) ||
@@ -1499,7 +1096,7 @@ fn span_panel_clear(a : FixedArray[Float], k : Int, seg : Int, lo : Int, run : A
   // Another member or adaptive ink can enlarge the capture, including
   // through a retained header. Leave those cases to ordinary repaint.
   let mut bound = true
-  for i in (k + 1)..<seg {
+  for i in (k + 1)..<count {
     let b = i * inst_size
     let kind = kind_at(a, i)
     if a[b + 20] == id || kind == 13 || is_layer(kind) { return false }

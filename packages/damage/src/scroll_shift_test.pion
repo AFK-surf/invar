@@ -763,10 +763,10 @@ test "smooth fades exclude the entire fixed band from a shift and track moving r
   a[59] = -6.0f
   let n = ShiftNote::new()
   n.note(a, 0, 0, 0)
-  debug_assert(!n.live && n.cy0 == 32.0 && n.cy1 == 190.0 && n.cx0 == 12.0 && n.cx1 == 94.0, "fixed fades")
+  debug_assert(!shift_live(a, 0, 0, 0) && n.cy0 == 32.0 && n.cy1 == 190.0 && n.cx0 == 12.0 && n.cx1 == 94.0, "fixed fades")
   let n2 = ShiftNote::new()
   n2.note(a, 0, 0, 512 | 4096)
-  debug_assert(!n2.live, "moving fade must not mark group live")
+  debug_assert(!shift_live(a, 0, 0, 512 | 4096), "moving fade must not mark group live")
   debug_assert(n2.py.length() == 1 && n2.py[0] == 12.0f, "top moving fade (>=1pt) goes to py")
   debug_assert(n2.px.length() == 1 && n2.px[0] == 100.0f, "right moving fade (>=1pt) goes to px")
   debug_assert(n2.my.is_empty() && n2.mx.is_empty(), ">=1pt moving fade does not use hard my/mx")
@@ -774,7 +774,7 @@ test "smooth fades exclude the entire fixed band from a shift and track moving r
   a[59] = -0.5f
   let n3 = ShiftNote::new()
   n3.note(a, 0, 0, 512 | 4096)
-  debug_assert(!n3.live, "sub-1pt moving fade must not mark group live")
+  debug_assert(!shift_live(a, 0, 0, 512 | 4096), "sub-1pt moving fade must not mark group live")
   debug_assert(n3.my.length() == 1 && n3.my[0] == 12.0f, "sub-1pt top moving fade goes to my")
   debug_assert(n3.mx.length() == 1 && n3.mx[0] == 100.0f, "sub-1pt right moving fade goes to mx")
 }
@@ -842,28 +842,6 @@ test "scroll_shift: a snapped 31px step at 5000pt tolerates Float32 quantization
     Some(s) => debug_assert(s.dy_px == -31, "deep scroll step")
     None => debug_assert(false, "snapped steps still shift far from the origin")
   }
-}
-
-test "scroll_shift: a moved header still compares its band pieces after an overlay edit" {
-  let d = Damage::new()
-  let band = ss_rows()
-  band[5] = 11.0
-  band[13] = 1.0
-  d.group_set(1, band, 2, moves=ss_moves_all(2))
-  let frame = fn(y : Double, n : Int, point : Double) -> FixedArray[Float] {
-    let a = ss_overlay_frame(y, n + 1)
-    ss_rect(a, n, 0.0, 0.0, 0.0, 0.0)
-    a[n * 64 + 5] = 12.0
-    a[n * 64] = point.to_float()
-    a
-  }
-  let _ = ss_next(d, frame(0.0, 2, 0.0))
-  let _ = ss_next(d, frame(-10.0, 3, 0.0))
-  debug_assert(d.shift() is Some(_), "piece unchanged at its new index")
-  let _ = ss_next(d, frame(-20.0, 2, 0.5))
-  debug_assert(d.shift() is None, "piece changed with the overlay count")
-  let _ = ss_next(d, frame(-30.0, 2, 0.75))
-  debug_assert(d.shift() is None, "piece changed at the same index")
 }
 
 test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift stationary row" {

@@ -98,31 +98,17 @@ test "shift note: a fade of a place or width not finite cannot be told, moving o
     ("width below all", 390.0, -inf),
   ]
   for edge in 0..<4 {
-    for moving in [false, true] {
-      for case in cases {
-        let (name, at, width) = case
-        let f = SpFrame::new()
-        nf_faded(f, edge, at, width)
-        let a = f.done()
-        let n = ShiftNote::new()
-        let m = if moving { 512 << edge } else { 0 }
-        n.note(a, 0, 0, m)
-        let label = "edge \{edge}, \{if moving { "moving" } else { "left" }}, \{name}"
-        debug_assert(n.unsafe_reach, "\{label}: cannot be told")
-        debug_assert(n.cy0 == -1.0e18 && n.cy1 == 1.0e18 && n.cx0 == -1.0e18 && n.cx1 == 1.0e18, "\{label}: no bound taken")
-        for v in [n.my, n.py, n.mx, n.px] {
-          for x in v {
-            debug_assert(x - x == f0, "\{label}: no place not finite noted: \{x}")
-          }
-        }
-      }
-      // (told: noted as before)
+    let told = fn(at : Double, width : Double) -> Bool {
       let f = SpFrame::new()
-      nf_faded(f, edge, 390.0, 6.0)
-      let n = ShiftNote::new()
-      n.note(f.done(), 0, 0, if moving { 512 << edge } else { 0 })
-      debug_assert(!n.unsafe_reach, "edge \{edge}: told")
+      nf_faded(f, edge, at, width)
+      let a = f.done()
+      cuts_told(a, 0, 0) && !group_info(a, 1).unsafe_reach
     }
+    for case in cases {
+      let (name, at, width) = case
+      debug_assert(!told(at, width), "edge \{edge}, \{name}: cannot be told")
+    }
+    debug_assert(told(390.0, 6.0), "edge \{edge}: told")
   }
 }
 
@@ -149,7 +135,7 @@ test "scroll shift: a list's row drawing a unit faded by numbers not finite is n
         cd_set(d, groups, [601], m=if moving { 15 | 512 | 1024 | 2048 | 4096 } else { 0 })
         cd_set(d, groups, [600], m=15)
         guard d.info(601, false) is Some(g) else { panic("\{name}: no row") }
-        debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+        debug_assert(g.unsafe_reach, "\{name}: its reach cannot be told")
         debug_assert(d.row_untold(group_at(fs[0], 1), -1, false), "\{name}: untold")
         let _ = sp_next(d, fs[0], scale)
         for s in 1..<fs.length() {

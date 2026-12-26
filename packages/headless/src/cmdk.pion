@@ -1,4 +1,5 @@
 import "collections"
+import "headless_core"
 import "utf16"
 
 // A command palette's list as Paco Coursey's cmdk has it (github.com/pacocoursey/cmdk, v1.1.1, fb4ea04, MIT): how
@@ -84,9 +85,9 @@ fn score_gap(c : Int) -> Bool {
 ///|
 /// Whether `c` is a space or a `-`: JavaScript's `/[\s-]/` (its `\s` whole).
 fn score_space(c : Int) -> Bool {
-  (c >= 0x09 && c <= 0x0D) ||
-  c == 0x20 ||
-  c == '-'.to_int() ||
+  if c < 0x80 {
+    return c == 0x20 || c == '-'.to_int() || (c >= 0x09 && c <= 0x0D)
+  }
   c == 0xA0 ||
   c == 0x1680 ||
   (c >= 0x2000 && c <= 0x200A) ||
@@ -99,53 +100,69 @@ fn score_space(c : Int) -> Bool {
 }
 
 ///|
-/// Pion strings contain UTF-8 bytes. Use the same scalar walk as utf16::scalars
-/// (including its replacement policy) and fold while writing both arrays.
-fn score_decode(str : String) -> (Array[Int], Array[Int]) {
-  let s : Array[Int] = Array::with_capacity(str.length())
-  let ls : Array[Int] = Array::with_capacity(str.length())
-  utf16::str_iter_scalar_indexed(str, fn(_i, ch) {
-    let c = ch.to_int()
-    s.push(c)
-    if c >= 'A'.to_int() && c <= 'Z'.to_int() {
-      ls.push(c + 32)
-    } else if score_space(c) {
-      ls.push(0x20)
-    } else {
-      ls.push(c)
-    }
-  })
-  (s, ls)
-}
-
-fn score_decode_with_aliases(words : String, aliases : Array[String]) -> (Array[Int], Array[Int]) {
-  if aliases.is_empty() {
-    return score_decode(words)
-  }
-  let whole = StringBuilder()
-  whole.write_string(words)
-  for one in aliases {
-    whole.write_char(' ')
-    whole.write_string(one)
-  }
-  score_decode(whole.to_string())
-}
-
-///|
-/// The character at `at` of `s`, -1 off either end (JavaScript's `charAt` there is "", equal to another "").
-fn score_at(s : Array[Int], at : Int) -> Int {
-  if at >= 0 && at < s.length() {
-    s[at]
+/// `c` as it is compared: a capital small, by ASCII's rule, and a space or a `-` a space.
+fn score_small(c : Int) -> Int {
+  if c >= 'A'.to_int() && c <= 'Z'.to_int() {
+    c + 32
+  } else if score_space(c) {
+    0x20
   } else {
-    -1
+    c
   }
 }
 
 ///|
-/// Where `c` is first in `s` from `from` on, -1 nowhere.
-fn score_index_of(s : Array[Int], c : Int, from : Int) -> Int {
-  for i in from..<s.length() {
-    if s[i] == c {
+/// The characters of a string, as written (`raw`) and as they are compared (`small`): the first `length` of each. Read
+/// anew for each label, in the room of the one before.
+struct ScoreText {
+  raw : Array[Int]
+  small : Array[Int]
+  mut length : Int
+}
+
+fn ScoreText::new() -> ScoreText {
+  ScoreText::{ raw: [], small: [], length: 0 }
+}
+
+///|
+/// Those of `str` (malformed UTF-8 as utf16::scalars reads it).
+fn ScoreText::read(self : ScoreText, str : String) -> Unit {
+  let n = str.length()
+  for _ in self.raw.length()..<n {
+    self.raw.push(0)
+    self.small.push(0)
+  }
+  self.length = n
+  let raw = self.raw
+  let small = self.small
+  for i in 0..<n {
+    let c = str.code_unit_at(i)
+    if c >= 0x80 {
+      // (not ASCII alone: its characters are fewer than its bytes)
+      utf16::str_iter_scalar_indexed(str, fn(at, ch) {
+        self.raw[at] = ch.to_int()
+        self.small[at] = score_small(ch.to_int())
+        self.length = at + 1
+      })
+      return
+    }
+    raw[i] = c
+    // (small letters and digits, most of them, are compared as they are)
+    small[i] = if c >= 'a'.to_int() || (c > '-'.to_int() && c < 'A'.to_int()) { c } else { score_small(c) }
+  }
+}
+
+///|
+/// The character at `at` as it is compared, -1 off either end (JavaScript's `charAt` there is "", equal to another "").
+fn ScoreText::at(self : ScoreText, at : Int) -> Int {
+  if at >= 0 && at < self.length { self.small[at] } else { -1 }
+}
+
+///|
+/// Where `c` is first from `from` on, -1 nowhere.
+fn ScoreText::index_of(self : ScoreText, c : Int, from : Int) -> Int {
+  for i in from..<self.length {
+    if self.small[i] == c {
       return i
     }
   }
@@ -153,20 +170,11 @@ fn score_index_of(s : Array[Int], c : Int, from : Int) -> Int {
 }
 
 ///|
-fn score_count_gap(s : Array[Int], start : Int, end : Int) -> Int {
+/// How many from `start` to `end` are `such`.
+fn ScoreText::count(self : ScoreText, start : Int, end : Int, such : (Int) -> Bool) -> Int {
   let mut n = 0
   for i in start..<end {
-    if score_gap(s[i]) {
-      n = n + 1
-    }
-  }
-  n
-}
-
-fn score_count_space(s : Array[Int], start : Int, end : Int) -> Int {
-  let mut n = 0
-  for i in start..<end {
-    if score_space(s[i]) {
+    if such(self.raw[i]) {
       n = n + 1
     }
   }
@@ -174,35 +182,113 @@ fn score_count_space(s : Array[Int], start : Int, end : Int) -> Int {
 }
 
 ///|
+/// What was written, asked of one label after another: its characters, the label's, and what is worked out of the two.
+struct ScoreAsk {
+  query : ScoreText
+  // (whether what was written is of ASCII's letters and marks alone, no space: then its bytes say which labels have it)
+  plain : Bool
+  label : ScoreText
+  memo : Array[Double]
+}
+
+fn ScoreAsk::new(query : String) -> ScoreAsk {
+  let q = ScoreText::new()
+  q.read(query)
+  let mut plain = true
+  for ai in 0..<q.length {
+    plain = plain && q.small[ai] < 0x80 && q.small[ai] != 0x20
+  }
+  ScoreAsk::{ query: q, plain, label: ScoreText::new(), memo: [] }
+}
+
+///|
+/// Whether each letter written may be in `words`, asked of its bytes alone: most labels end here, unread. (One past
+/// ASCII, and a space, which more than one character is, are left to its characters.)
+fn ScoreAsk::may_match(self : ScoreAsk, words : String) -> Bool {
+  for ai in 0..<self.query.length {
+    let c = self.query.small[ai]
+    if c < 0x80 && c != 0x20 {
+      let big = if c >= 'a'.to_int() && c <= 'z'.to_int() { c - 32 } else { c }
+      let mut found = false
+      for i in 0..<words.length() {
+        let b = words.code_unit_at(i)
+        if b == c || b == big {
+          found = true
+          break
+        }
+      }
+      if !found {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// How well what was written matches `words`: command-score's `commandScore`.
+fn ScoreAsk::score(self : ScoreAsk, words : String) -> Double {
+  let written = self.query.length
+  if written == 0 {
+    return if words == "" { score_continue_match } else { penalty_not_complete }
+  }
+  if words == "" || !self.may_match(words) {
+    return 0.0
+  }
+  self.label.read(words)
+  // Even a skipped query character must occur: transposition checks the
+  // preceding scalar, and a doubled character repeats the current match.
+  // (Asked of its bytes already where they are all ASCII's.)
+  if !self.plain {
+    for ai in 0..<written {
+      if self.label.index_of(self.query.small[ai], 0) < 0 {
+        return 0.0
+      }
+    }
+  }
+  // (One letter's pairs are each asked once: nothing kept.)
+  if written > 1 {
+    let pairs = (self.label.length + 1) * written
+    let memo = self.memo
+    for i in 0..<pairs {
+      if i < memo.length() { memo[i] = -1.0 } else { memo.push(-1.0) }
+    }
+  }
+  self.score_from(0, 0)
+}
+
+///|
 /// command-score's `commandScoreInner`, line for line: the best score of what is written from `ai` on, matched in the
 /// label from `si` on, each pair worked out once (`memo`, -1 not yet).
-fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int], si : Int, ai : Int, memo : FixedArray[Double]) -> Double {
+fn ScoreAsk::score_from(self : ScoreAsk, si : Int, ai : Int) -> Double {
+  let s = self.label
+  let a = self.query
   // (JavaScript's `===`; `>=` for the place past the end a transposition at the last character would ask, which its
   // own conditions never reach)
-  if ai >= a.length() {
-    return if si == s.length() { score_continue_match } else { penalty_not_complete }
+  if ai >= a.length {
+    return if si == s.length { score_continue_match } else { penalty_not_complete }
   }
-  let key = si * (a.length() + 1) + ai
-  if memo[key] >= 0.0 {
-    return memo[key]
+  let key = si * a.length + ai
+  if a.length > 1 && self.memo[key] >= 0.0 {
+    return self.memo[key]
   }
-  let c = la[ai]
-  let mut index = score_index_of(ls, c, si)
+  let c = a.small[ai]
+  let mut index = s.index_of(c, si)
   let mut high = 0.0
   while index >= 0 {
-    let mut score = score_inner(s, a, ls, la, index + 1, ai + 1, memo)
+    let mut score = self.score_from(index + 1, ai + 1)
     if score > high {
       if index == si {
         score = score * score_continue_match
-      } else if score_gap(score_at(s, index - 1)) {
+      } else if score_gap(s.raw[index - 1]) {
         score = score * score_non_space_word_jump
-        let breaks = score_count_gap(s, si, index - 1)
+        let breaks = s.count(si, index - 1, score_gap)
         if breaks > 0 && si > 0 {
           score = score * score_pow(penalty_skipped, breaks)
         }
-      } else if score_space(score_at(s, index - 1)) {
+      } else if score_space(s.raw[index - 1]) {
         score = score * score_space_word_jump
-        let breaks = score_count_space(s, si, index - 1)
+        let breaks = s.count(si, index - 1, score_space)
         if breaks > 0 && si > 0 {
           score = score * score_pow(penalty_skipped, breaks)
         }
@@ -212,14 +298,14 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
           score = score * score_pow(penalty_skipped, index - si)
         }
       }
-      if s[index] != a[ai] {
+      if s.raw[index] != a.raw[ai] {
         score = score * penalty_case_mismatch
       }
     }
     // (two written the other way round; or a letter written twice, matched once: command-score's #7428)
-    if (score < score_transposition && score_at(ls, index - 1) == score_at(la, ai + 1)) ||
-    (score_at(la, ai + 1) == score_at(la, ai) && score_at(ls, index - 1) != score_at(la, ai)) {
-      let transposed = score_inner(s, a, ls, la, index + 1, ai + 2, memo)
+    if (score < score_transposition && s.at(index - 1) == a.at(ai + 1)) ||
+    (a.at(ai + 1) == c && s.at(index - 1) != c) {
+      let transposed = self.score_from(index + 1, ai + 2)
       if transposed * score_transposition > score {
         score = transposed * score_transposition
       }
@@ -227,9 +313,11 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
     if score > high {
       high = score
     }
-    index = score_index_of(ls, c, index + 1)
+    index = s.index_of(c, index + 1)
   }
-  memo[key] = high
+  if a.length > 1 {
+    self.memo[key] = high
+  }
   high
 }
 
@@ -238,41 +326,15 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
 /// `aliases` written after the words with a space between, as cmdk scores its keywords. A palette scores by
 /// `cmdk_score`.
 pub fn command_score(words : String, query : String, aliases? : Array[String]) -> Double {
-  if query == "" {
-    if aliases is Some(xs) && !xs.is_empty() {
-      return penalty_not_complete
-    }
-    return if words == "" { score_continue_match } else { penalty_not_complete }
+  let ask = ScoreAsk::new(query)
+  guard aliases is Some(xs) && !xs.is_empty() else { return ask.score(words) }
+  let whole = StringBuilder()
+  whole.write_string(words)
+  for one in xs {
+    whole.write_char(' ')
+    whole.write_string(one)
   }
-  let (a, la) = score_decode(query)
-  if aliases is Some(xs) && !xs.is_empty() {
-    let (s, ls) = score_decode_with_aliases(words, xs)
-    return score_decoded(s, ls, a, la)
-  }
-  score_pre(words, a, la)
-}
-
-fn score_pre(words : String, a : Array[Int], la : Array[Int]) -> Double {
-  if a.is_empty() {
-    return if words == "" { score_continue_match } else { penalty_not_complete }
-  }
-  if words == "" {
-    return 0.0
-  }
-  let (s, ls) = score_decode(words)
-  score_decoded(s, ls, a, la)
-}
-
-fn score_decoded(s : Array[Int], ls : Array[Int], a : Array[Int], la : Array[Int]) -> Double {
-  // Even a skipped query character must occur: transposition checks the
-  // preceding scalar, and a doubled character repeats the current match.
-  for c in la {
-    if score_index_of(ls, c, 0) < 0 {
-      return 0.0
-    }
-  }
-  let memo = FixedArray::make((s.length() + 1) * (a.length() + 1), -1.0)
-  score_inner(s, a, ls, la, 0, 0, memo)
+  ask.score(whole.to_string())
 }
 
 ///|
@@ -280,23 +342,18 @@ fn score_decoded(s : Array[Int], ls : Array[Int], a : Array[Int], la : Array[Int
 /// alone (cmdk scores the keywords written after the words: this file's head says why not). A choice of no words
 /// scores 0, as in cmdk.
 pub fn cmdk_score(words : String, query : String, keywords? : Array[String]) -> Double {
-  if words == "" {
-    return 0.0
-  }
-  let (a, la) = score_decode(query)
-  if keywords is Some(xs) {
-    return cmdk_score_pre(words, a, la, xs)
-  }
-  score_pre(words, a, la)
+  ScoreAsk::new(query).best(words, keywords.unwrap_or([]))
 }
 
-fn cmdk_score_pre(words : String, a : Array[Int], la : Array[Int], keywords : Array[String]) -> Double {
+///|
+/// The best score of `words` and of each of `keywords`; none without words.
+fn ScoreAsk::best(self : ScoreAsk, words : String, keywords : Array[String]) -> Double {
   if words == "" {
     return 0.0
   }
-  let mut best = score_pre(words, a, la)
+  let mut best = self.score(words)
   for k in keywords {
-    let score = score_pre(k, a, la)
+    let score = self.score(k)
     if score > best {
       best = score
     }
@@ -341,11 +398,9 @@ pub enum CmdkEntry[K] {
   Item(CmdkItem[K], Double)
 }
 
+/// `xs` (in the order given), the best score first.
 fn cmdk_sort_indices(xs : Array[Int], scores : Array[Double]) -> Unit {
-  collections::arr_sort_by(xs, fn(x, y) {
-    let c = scores[y].compare(scores[x])
-    if c != 0 { c } else { x - y }
-  })
+  headless_core::array_sort_by(xs, fn(x, y) { scores[y].compare(scores[x]) })
 }
 
 ///|
@@ -353,76 +408,171 @@ fn cmdk_sort_indices(xs : Array[Int], scores : Array[Double]) -> Unit {
 /// alone): every choice, the choices of no group first, then each group where its first was given, each in the order
 /// given. Else those that score above 0 (by `score`, cmdk_score's unless said): the choices of no group first, then each
 /// group that has one shown, the group with the best score first, each group's best first; ties in the order given.
+/// A palette asked again as more is written keeps a `CmdkSearch`.
 pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (String, String, Array[String]) -> Double) -> Array[CmdkEntry[K]] {
+  let search = CmdkSearch::new(items, label=fn(it) { it.label }, keywords=fn(it) { it.keywords }, group=fn(it) { it.group })
+  let found = search.found_by(query, score)
+  let rows : Array[CmdkEntry[K]] = Array::with_capacity(found.places.length() + 2 * found.groups.length())
+  let mut next = 0
+  for at, i in found.places {
+    if next < found.groups.length() && found.groups[next].1 == at {
+      let name = found.groups[next].0
+      if at > 0 {
+        rows.push(CmdkEntry::Separator(name))
+      }
+      rows.push(CmdkEntry::Heading(name))
+      next = next + 1
+    }
+    rows.push(CmdkEntry::Item(items[i], if found.searching { search.scores[i] } else { 0.0 }))
+  }
+  rows
+}
+
+///|
+/// What a palette shows for a query, in numbers alone (`CmdkSearch::found`): where each choice shown is among all of
+/// them (`places`), in the order they show; each group shown, its name and which of `places` is its first (`groups`: a
+/// heading goes over that one, a rule too unless it is the first of all); whether anything was written (`searching`).
+pub struct CmdkFound {
+  pub places : Array[Int]
+  pub groups : Array[(String, Int)]
+  pub searching : Bool
+}
+
+///|
+/// A palette's choices of any kind, asked for one query after another (`found`): which group each is in is worked out
+/// once, what shows with nothing written once, and where a query goes on from the last one, the choices that one left
+/// out are not scored again.
+pub struct CmdkSearch[T] {
+  priv items : Array[T]
+  priv label : (T) -> String
+  priv keywords : (T) -> Array[String]
+  // (each one's group by number, -1 none; the groups' names, numbered as their first is given)
+  priv group_of : Array[Int]
+  priv names : Array[String]
+  // (what shows with nothing written, once it was asked for)
+  priv mut all : Option[CmdkFound]
+  // (what was last written, each choice's score for it, and those above 0 in the order given)
+  priv mut asked : String
+  priv mut scores : Array[Double]
+  priv mut matched : Array[Int]
+}
+
+///|
+/// A search of `items` as they are now: what each is called, its keywords and its group ("" none).
+pub fn CmdkSearch::new[T](items : Array[T], label~ : (T) -> String, keywords~ : (T) -> Array[String], group~ : (T) -> String) -> CmdkSearch[T] {
+  let known : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let names : Array[String] = []
+  let group_of : Array[Int] = Array::with_capacity(items.length())
+  let mut last = ""
+  let mut last_id = -1
+  for it in items {
+    let name = group(it)
+    // (a group's choices are mostly given one after another)
+    if name != last {
+      last = name
+      last_id = if name == "" {
+        -1
+      } else {
+        match collections::ordered_map_get_mapkey(known, name) {
+          Some(id) => id
+          None => {
+            known.set(name, names.length())
+            names.push(name)
+            names.length() - 1
+          }
+        }
+      }
+    }
+    group_of.push(last_id)
+  }
+  CmdkSearch::{ items: items.copy(), label, keywords, group_of, names, all: None, asked: "", scores: [], matched: [] }
+}
+
+///|
+/// What shows with `query` written, chosen, scored and ordered as `cmdk_filter` says. The arrays are its own, given
+/// again where the same is asked: not to be written in.
+pub fn CmdkSearch::found[T](self : CmdkSearch[T], query : String) -> CmdkFound {
+  self.found_by(query, None)
+}
+
+///|
+/// `found`, each choice scored by `score` (cmdk_score's unless said).
+fn CmdkSearch::found_by[T](self : CmdkSearch[T], query : String, score : Option[(String, String, Array[String]) -> Double]) -> CmdkFound {
   let searching = query.trim() != ""
-  let prepared = if searching && score is None { Some(score_decode(query)) } else { None }
-  let scores : Array[Double] = Array::with_capacity(items.length())
-  let ungrouped : Array[Int] = []
-  let groups : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  if searching {
+    self.score(query, score)
+  } else if self.all is Some(all) {
+    return all
+  }
+  let scores = self.scores
+  let shown = if searching { self.matched.length() } else { self.items.length() }
+  let places : Array[Int] = Array::with_capacity(shown)
   let buckets : Array[Array[Int]] = []
   let best : Array[Double] = []
-  let mut visible = 0
-  for i, it in items {
-    let sc = if !searching {
-      0.0
+  for _ in 0..<self.names.length() {
+    buckets.push([])
+    best.push(0.0)
+  }
+  for at in 0..<shown {
+    let i = if searching { self.matched[at] } else { at }
+    let gid = self.group_of[i]
+    if gid < 0 {
+      places.push(i)
     } else {
-      match prepared {
-        Some((a, la)) => cmdk_score_pre(it.label, a, la, it.keywords)
-        None => match score {
-          Some(f) => f(it.label, query, it.keywords)
-          None => 0.0
-        }
-      }
-    }
-    scores.push(sc)
-    let shown = !searching || sc > 0.0
-    if shown {
-      visible = visible + 1
-    }
-    if it.group == "" {
-      if shown {
-        ungrouped.push(i)
-      }
-    } else {
-      // A hidden first item still establishes the group's tie order.
-      let gid = match collections::ordered_map_get_mapkey(groups, it.group) {
-        Some(id) => id
-        None => {
-          let id = buckets.length()
-          groups.set(it.group, id)
-          buckets.push([])
-          best.push(0.0)
-          id
-        }
-      }
-      if shown {
-        buckets[gid].push(i)
-        if sc > best[gid] {
-          best[gid] = sc
-        }
+      buckets[gid].push(i)
+      if searching && scores[i] > best[gid] {
+        best[gid] = scores[i]
       }
     }
   }
-  let order = cmdk_group_order(buckets, searching, ungrouped, scores, best)
-  let rows : Array[CmdkEntry[K]] = Array::with_capacity(visible + 2 * order.length())
-  for i in ungrouped {
-    rows.push(CmdkEntry::Item(items[i], scores[i]))
-  }
+  let order = cmdk_group_order(buckets, searching, places, scores, best)
+  let groups : Array[(String, Int)] = Array::with_capacity(order.length())
   for gid in order {
     let bucket = buckets[gid]
     if searching {
       cmdk_sort_indices(bucket, scores)
     }
-    let name = items[bucket[0]].group
-    if !rows.is_empty() {
-      rows.push(CmdkEntry::Separator(name))
+    groups.push((self.names[gid], places.length()))
+    places.extend(bucket)
+  }
+  let found = CmdkFound::{ places, groups, searching }
+  if !searching {
+    self.all = Some(found)
+  }
+  found
+}
+
+///|
+/// Each choice's score for `query`, and those above 0. What matches a query matches each beginning of it (every step
+/// command-score takes for the whole it can take for the beginning), so where `query` goes on from the last one, only
+/// what matched that is scored.
+fn CmdkSearch::score[T](self : CmdkSearch[T], query : String, score : Option[(String, String, Array[String]) -> Double]) -> Unit {
+  let ask = ScoreAsk::new(query)
+  let was = self.asked.length()
+  // (what follows begins a character of its own: bytes that only end the last one make it another)
+  let on = score is None &&
+  was > 0 &&
+  query.starts_with(self.asked) &&
+  (query.length() == was || (query.code_unit_at(was) & 0xC0) != 0x80)
+  if self.scores.is_empty() {
+    self.scores = Array::make(self.items.length(), 0.0)
+  }
+  let from = self.matched
+  let matched : Array[Int] = []
+  for at in 0..<(if on { from.length() } else { self.items.length() }) {
+    let i = if on { from[at] } else { at }
+    let it = self.items[i]
+    let sc = match score {
+      Some(f) => f((self.label)(it), query, (self.keywords)(it))
+      None => ask.best((self.label)(it), (self.keywords)(it))
     }
-    rows.push(CmdkEntry::Heading(name))
-    for i in bucket {
-      rows.push(CmdkEntry::Item(items[i], scores[i]))
+    self.scores[i] = sc
+    if sc > 0.0 {
+      matched.push(i)
     }
   }
-  rows
+  self.asked = if score is None { query } else { "" }
+  self.matched = matched
 }
 
 ///|

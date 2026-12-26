@@ -28,7 +28,7 @@ pub struct HoverIntent[K] {
   priv close_delay_ms : Double
   priv close_on_outside : Bool
   priv keeps_ : () -> Array[view::View]
-  priv mut triggers : Array[view::View]
+  priv triggers : Members[view::View]
   priv hovers : signals::Signal[Int]
   // (the wait for an item to open, by the trigger it is for; the wait for the open one to close)
   priv opening : signals::Ref[(Option[view::NodeId], () -> Unit)]
@@ -53,7 +53,7 @@ pub fn HoverIntent::new[K](shown : () -> Option[K], show : (Option[K]) -> Unit, 
     close_delay_ms: close_delay_ms.unwrap_or(150.0),
     close_on_outside: close_on_outside.unwrap_or(true),
     keeps_: match keeps { Some(v) => v, None => fn() { [] } },
-    triggers: [],
+    triggers: Members::new(fn(v) { v }),
     hovers: signals::signal(0),
     opening: signals::ref_new((Option::None, fn() { })),
     closing: signals::ref_new(fn() { }),
@@ -192,7 +192,7 @@ fn hover_kept(hovers : signals::Signal[Int], keeps : () -> Array[view::View]) ->
 pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, key : K, disabled? : () -> Bool, within? : Bool) -> Unit {
   let disabled = match disabled { Some(v) => v, None => default_false }
   let within = within.unwrap_or(false)
-  self.triggers.push(node)
+  self.triggers.add(node)
   let over = signals::ref_new(false)
   // (as `TooltipGroup::trigger` reads it: the node itself, or with `within` it or what it holds, it made a target of its
   // own for that)
@@ -231,7 +231,10 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
     }
   })
   node.owns(fn() {
-    remove_hover_trigger(self.triggers, node, over, self.hovers)
+    // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
+    if over.v {
+      self.hovers.set(self.hovers.untracked() - 1)
+    }
     if self.last.v is Some((id, _)) && id == node.id() {
       self.last.v = Option::None
     }
@@ -266,7 +269,7 @@ pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
   })
   if self.close_on_outside {
     window_downs_while(host, fn() { (self.shown)() is Some(_) }, fn(x, y) {
-      for t in self.triggers {
+      for t in self.triggers.list() {
         if press_hits_keep(t, x, y) {
           return
         }
@@ -282,22 +285,4 @@ pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
     })
   }
   host.owns(fn() { self.call_off() })
-}
-
-fn remove_hover_trigger(triggers : Array[view::View], node : view::View, over : signals::Ref[Bool], hovers : signals::Signal[Int]) -> Unit {
-  let mut write = 0
-  for let mut read = 0; read < triggers.length(); read = read + 1 {
-    let t = triggers[read]
-    if t.id() != node.id() {
-      if read != write {
-        triggers[write] = t
-      }
-      write = write + 1
-    }
-  }
-  triggers.truncate(write)
-  // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
-  if over.v {
-    hovers.set(hovers.untracked() - 1)
-  }
 }

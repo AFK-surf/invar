@@ -1,6 +1,4 @@
 // Perf-93 tests for `packages/damage`:
-// - `sort_i64s` (Shell sort on Ciura's gaps) sorts like a plain insertion sort for sizes 0..3000, duplicates and
-//   Int64 extremes.
 // - `pair_diff` compares by bits first yet answers as numbers: every single-slot change, `0.0` against `-0.0` (alike:
 //   `-3`, `same_pair_diff` `-1`), NaN of the same bits (a change), infinities.
 // - `Damage::keep` copying only the units that differ leaves the kept frame equal to the frame to the bit, `-0.0`
@@ -34,55 +32,6 @@ fn d93_bits_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : In
     }
   }
   true
-}
-
-fn d93_insertion_sorted(a : Array[Int64]) -> Array[Int64] {
-  let b : Array[Int64] = []
-  for x in a {
-    b.push(x)
-  }
-  for i in 1..<b.length() {
-    let key = b[i]
-    let mut j = i
-    while j > 0 && b[j - 1] > key {
-      b[j] = b[j - 1]
-      j -= 1
-    }
-    b[j] = key
-  }
-  b
-}
-
-test "perf93: sort_i64s sorts like insertion sort across sizes, duplicates and extremes" {
-  let r = D93Rng::{ s: 93L }
-  let sizes = [0, 1, 2, 3, 4, 5, 9, 10, 11, 23, 24, 57, 58, 131, 132, 133, 300, 301, 302, 701, 1000, 1750, 3000]
-  for n in sizes {
-    for shape in 0..<4 {
-      let a : Array[Int64] = []
-      for i in 0..<n {
-        let v = if shape == 0 {
-          (r.next().to_int64() << 33) ^ r.next().to_int64()
-        } else if shape == 1 {
-          r.below(7).to_int64() - 3L
-        } else if shape == 2 {
-          (n - i).to_int64()
-        } else if i % 3 == 0 {
-          0x7FFFFFFFFFFFFFFFL
-        } else if i % 3 == 1 {
-          -0x7FFFFFFFFFFFFFFFL - 1L
-        } else {
-          r.next().to_int64() - 0x40000000L
-        }
-        a.push(v)
-      }
-      let want = d93_insertion_sorted(a)
-      sort_i64s(a)
-      d93_check(a.length() == want.length(), "length kept at n=" + n.to_string())
-      for i in 0..<n {
-        d93_check(a[i] == want[i], "sorted at n=" + n.to_string() + " shape " + shape.to_string() + " i " + i.to_string())
-      }
-    }
-  }
 }
 
 test "perf93: pair_diff answers as numbers while comparing bits first" {
@@ -291,12 +240,11 @@ fn d93_shown_ref(d : Damage, inst : FixedArray[Float]) -> (FixedArray[Float], In
       continue
     }
     let at = d.unit_at[v]
-    let end = if v + 1 < d.occ_units { d.unit_at[v + 1] } else { d.occ_pieces }
+    let end = if v + 1 < d.occ_units { d.unit_at[v + 1] } else { d.occ_count }
     blit_floats(inst, at * 64, out, n * 64, (end - at) * 64)
     n += end - at
   }
-  blit_floats(inst, d.occ_pieces * 64, out, n * 64, (d.occ_count - d.occ_pieces) * 64)
-  (out, n + d.occ_count - d.occ_pieces)
+  (out, n)
 }
 
 test "perf93: shown_put copying runs of shown units matches copying them one by one" {
@@ -322,19 +270,18 @@ test "perf93: shown_put copying runs of shown units matches copying them one by 
   }
 }
 
-test "perf93: hashes_into gives inst_hash of each, cached across frames and grown on demand" {
+test "perf93: hashes_into gives inst_hash of each" {
   let a = d93_page(50, 0)
   let count = a.length() / 64
-  let d = Damage::new()
   let out : Array[Int64] = []
   for from in [0, 3, 50] {
-    d.hashes_into(false, a, from, count - from, out)
+    hashes_into(a, from, count - from, out)
     d93_check(out.length() == count - from, "length")
     for i in 0..<out.length() {
       d93_check(out[i] == inst_hash(a, from + i), "hash " + (from + i).to_string())
     }
   }
-  d.hashes_into(true, a, 0, 0, out)
+  hashes_into(a, 0, 0, out)
   d93_check(out.length() == 0, "none asked: none")
 }
 

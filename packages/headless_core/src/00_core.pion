@@ -196,22 +196,47 @@ pub fn array_search_fn[T](arr : Array[T], target : T, eq : (T, T) -> Bool) -> Op
   None
 }
 
-/// Stable in-place sort of `arr` by `cmp`.
+/// Sort `arr` in place by `cmp` (above 0 where its second goes first), those it calls alike left as they came. The runs
+/// that stand in order are merged two by two: n - 1 comparisons where all of it is one, n log n where none is, and one
+/// copy of `arr`. It ends whatever `cmp` says (one that contradicts itself, a value that is no number), each element kept.
 pub fn array_sort_by[T](arr : Array[T], cmp : (T, T) -> Int) -> Unit {
-  let n = arr.length()
-  if n <= 1 {
-    return
+  // (where each run ends)
+  let runs : Array[Int] = []
+  for i in 1..<arr.length() {
+    if cmp(arr[i - 1], arr[i]) > 0 { runs.push(i) }
   }
-  let mut i = 1
-  while i < n {
-    let key = arr[i]
-    let mut j = i - 1
-    while j >= 0 && cmp(arr[j], key) > 0 {
-      arr[j + 1] = arr[j]
-      j -= 1
+  guard !runs.is_empty() else { return }
+  runs.push(arr.length())
+  let mut from = arr
+  let mut to = arr.copy()
+  while runs.length() > 1 {
+    let mut merged = 0
+    let mut start = 0
+    for let mut r = 0; r < runs.length(); r = r + 2 {
+      let mid = runs[r]
+      let end = if r + 1 < runs.length() { runs[r + 1] } else { mid }
+      let mut left = start
+      let mut right = mid
+      for at in start..<end {
+        if right == end || (left < mid && cmp(from[left], from[right]) <= 0) {
+          to[at] = from[left]
+          left += 1
+        } else {
+          to[at] = from[right]
+          right += 1
+        }
+      }
+      runs[merged] = end
+      merged += 1
+      start = end
     }
-    arr[j + 1] = key
-    i += 1
+    runs.truncate(merged)
+    let sorted = to
+    to = from
+    from = sorted
+  }
+  if !physical_equal(from, arr) {
+    for i, x in from { arr[i] = x }
   }
 }
 

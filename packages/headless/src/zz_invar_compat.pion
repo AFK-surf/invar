@@ -1,7 +1,7 @@
 // Invar-specific headless extensions kept out of generated files.
 
-import "collections"
 import "halt"
+import "headless_core"
 import "signals"
 import "view"
 
@@ -53,17 +53,6 @@ fn view_drawn_after(a : view::View, b : view::View) -> Bool {
   } else {
     !a_in && b_in
   }
-}
-
-fn insert_last_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
-  let n = arr.length()
-  if n <= 1 {
-    return
-  }
-  if !view_drawn_after(node_of(arr[n - 2]), node_of(arr[n - 1])) {
-    return
-  }
-  sort_views_by_tree_order(arr, node_of)
 }
 
 fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
@@ -124,14 +113,10 @@ fn visual_order(ranks : Array[Int]) -> Option[Array[Int]] {
   for let mut i = 0; i < n; i = i + 1 {
     order[i] = i
   }
-  collections::arr_sort_by(order, fn(a, b) {
+  headless_core::array_sort_by(order, fn(a, b) {
     let ra = if ranks[a] < 0 { 2147483647 } else { ranks[a] }
     let rb = if ranks[b] < 0 { 2147483647 } else { ranks[b] }
-    if ra != rb {
-      (if ra < rb { -1 } else if ra > rb { 1 } else { 0 })
-    } else {
-      (if a < b { -1 } else if a > b { 1 } else { 0 })
-    }
+    if ra < rb { -1 } else if ra > rb { 1 } else { 0 }
   })
   Some(order)
 }
@@ -199,10 +184,9 @@ fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Uni
 // just to decide whether the watch should be told. Keyed already notifies
 // only the old and new stops. The last member to rest releases the watch.
 struct RoveStopEntry {
-  rf : RovingFocus
-  compute : (Option[RoveId]) -> Option[RoveId]
-  mut last : Option[RoveId]
-  selected : signals::Keyed[RoveId]
+  compute : (Option[MemberId]) -> Option[MemberId]
+  mut last : Option[MemberId]
+  selected : signals::Keyed[MemberId]
   // None once members span trees, until the last member unmounts.
   mut tree : Option[view::Tree]
   mut due : Bool
@@ -211,8 +195,6 @@ struct RoveStopEntry {
   mut watch : Option[signals::Watch]
   mut disposed : Bool
 }
-
-let rove_stop_cache : Array[RoveStopEntry] = []
 
 fn rove_stop_sync(entry : RoveStopEntry) -> Unit {
   if entry.disposed || entry.due { return }
@@ -275,23 +257,19 @@ fn rove_stop_stop_watch(entry : RoveStopEntry) -> Unit {
 fn rove_stop_entry_for(
   rf : RovingFocus,
   tree : view::Tree,
-  compute : (Option[RoveId]) -> Option[RoveId],
+  compute : (Option[MemberId]) -> Option[MemberId],
 ) -> RoveStopEntry {
-  for let mut i = 0; i < rove_stop_cache.length(); i = i + 1 {
-    if physical_equal(rove_stop_cache[i].rf, rf) {
-      let entry = rove_stop_cache[i]
-      if entry.tree is Some(owner) && !physical_equal(owner, tree) {
-        entry.tree = None
-        if entry.due { rove_stop_read(entry) }
-      }
-      return entry
+  if rf.stop.v is Some(entry) {
+    if entry.tree is Some(owner) && !physical_equal(owner, tree) {
+      entry.tree = None
+      if entry.due { rove_stop_read(entry) }
     }
+    return entry
   }
   let depth = signals::push_owner(Option::None)
-  let sel : signals::Keyed[RoveId] = signals::keyed()
+  let sel : signals::Keyed[MemberId] = signals::keyed()
   signals::pop_owner(depth)
   let entry = RoveStopEntry::{
-    rf,
     compute: compute,
     last: None,
     selected: sel,
@@ -302,15 +280,15 @@ fn rove_stop_entry_for(
     watch: Option::None,
     disposed: false,
   }
-  rove_stop_cache.push(entry)
+  rf.stop.v = Some(entry)
   entry
 }
 
 fn rove_stop_keyed_with(
   rf : RovingFocus,
   v : view::View,
-  compute : (Option[RoveId]) -> Option[RoveId],
-) -> signals::Keyed[RoveId] {
+  compute : (Option[MemberId]) -> Option[MemberId],
+) -> signals::Keyed[MemberId] {
   let entry = rove_stop_entry_for(rf, v.tree, compute)
   v.when_active(fn() {
     entry.active_members = entry.active_members + 1
@@ -329,22 +307,17 @@ fn rove_stop_keyed_with(
   entry.selected
 }
 
-fn rove_stop_keyed(rf : RovingFocus, v : view::View) -> signals::Keyed[RoveId] {
+fn rove_stop_keyed(rf : RovingFocus, v : view::View) -> signals::Keyed[MemberId] {
   rove_stop_keyed_with(rf, v, fn(_) { stop_id(rf.stop_node()) })
 }
 
-fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
-  let mut i = 0
-  while i < rove_stop_cache.length() {
-    if physical_equal(rove_stop_cache[i].rf, rf) {
-      let entry = collections::arr_remove(rove_stop_cache, i)
-      entry.disposed = true
-      entry.active_members = 0
-      rove_stop_stop_watch(entry)
-      return
-    }
-    i = i + 1
-  }
+// The group's stop let go of, as its last member goes: what follows it held the group, and the tree it was in.
+fn rove_stop_end(stop : signals::Ref[Option[RoveStopEntry]]) -> Unit {
+  guard stop.v is Some(entry) else { return }
+  stop.v = None
+  entry.disposed = true
+  entry.active_members = 0
+  rove_stop_stop_watch(entry)
 }
 
 /// Unified controlled / uncontrolled state bridge with custom equality comparator `same`.

@@ -1,0 +1,120 @@
+// Two runs of units matched in the order of both (match.pion): what is told, against every way of matching them, and what
+// it costs.
+
+fn mt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("match_test: " + msg, loc="match_test.pion")
+  }
+}
+
+/// As many of `a` and `b` as can be matched in the order of both, by trying all (the longest common subsequence).
+fn mt_most(a : Array[Int64], b : Array[Int64]) -> Int {
+  let w = b.length() + 1
+  let t = FixedArray::make((a.length() + 1) * w, 0)
+  for i in 0..<a.length() {
+    for j in 0..<b.length() {
+      let up = t[i * w + j + 1]
+      let left = t[(i + 1) * w + j]
+      t[(i + 1) * w + j + 1] = if a[i] == b[j] { t[i * w + j] + 1 } else if up > left { up } else { left }
+    }
+  }
+  t[a.length() * w + b.length()]
+}
+
+/// How many pairs `a` and `b` matched make: each unit of either told once, in its order, each pair of one hash, those
+/// alone in runs as long as they go.
+fn mt_pairs(a : Array[Int64], b : Array[Int64], label : String) -> Int {
+  let mut i = 0
+  let mut j = 0
+  let mut pairs = 0
+  // (told last: 0 a pair, 1 those of `a` alone, 2 those of `b`)
+  let mut last = 0
+  match_runs(a, b, fn(x, y, n) {
+    mt_check(x == -1 || x == i, label + ": each of the one run once, in order")
+    mt_check(y == -1 || y == j, label + ": each of the other once, in order")
+    mt_check(n > 0 && (x >= 0 || y >= 0), label + ": one at least")
+    if x >= 0 && y >= 0 {
+      mt_check(n == 1 && a[x] == b[y], label + ": a pair is of one hash")
+      pairs += 1
+      last = 0
+    } else {
+      mt_check(last < (if x >= 0 { 1 } else { 2 }), label + ": those alone told in one run")
+      last = if x >= 0 { 1 } else { 2 }
+    }
+    if x >= 0 { i += n }
+    if y >= 0 { j += n }
+    true
+  })
+  mt_check(i == a.length() && j == b.length(), label + ": every one told")
+  pairs
+}
+
+test "match: every unit told once, in the order of both, as many paired as can be where each is one unit's alone" {
+  let mut s = 7L
+  let below = fn(n : Int) -> Int {
+    s = s * 6364136223846793005L + 1442695040888963407L
+    ((s >> 33) & 0x7FFFFFFFL).to_int() % n
+  }
+  for round in 0..<200 {
+    // (a run, some of it gone, some moved within it, new ones put in)
+    let a : Array[Int64] = []
+    for i in 0..<below(40) { a.push((i + 1).to_int64() * 0x9E3779B97F4A7C15L) }
+    let b : Array[Int64] = []
+    for x in a {
+      if below(5) != 0 { b.push(x) }
+      if below(6) == 0 { b.push(0x40000000L + (round * 100 + b.length()).to_int64()) }
+    }
+    if b.length() > 3 {
+      for _ in 0..<below(4) {
+        let from = below(b.length())
+        let to = below(b.length())
+        let x = b[from]
+        b[from] = b[to]
+        b[to] = x
+      }
+    }
+    let label = "round " + round.to_string()
+    mt_check(mt_pairs(a, b, label) == mt_most(a, b), label + ": as many as can be")
+  }
+  mt_check(mt_pairs([], [], "none") == 0, "none of either")
+  mt_check(mt_pairs([1L, 2L], [], "gone") == 0, "all gone")
+  mt_check(mt_pairs([], [1L, 2L], "come") == 0, "all new")
+  // (alike in many places: the first of the one with the first of the other)
+  mt_check(mt_pairs([5L, 5L, 5L, 9L], [5L, 9L, 5L], "alike") == 2, "alike in many places")
+}
+
+test "match: asked no further than it is told to go" {
+  let a : Array[Int64] = [1L, 2L, 3L]
+  let b : Array[Int64] = [4L, 5L]
+  let mut told = 0
+  match_runs(a, b, fn(_, _, _) {
+    told += 1
+    false
+  })
+  mt_check(told == 1, "stopped where it was told to, told " + told.to_string())
+}
+
+test "match: of two columns drawn in the other order one is drawn again, however long they are" {
+  let make = fn(left_first : Bool) -> FixedArray[Float] {
+    let n = if left_first { 800 } else { 801 }
+    let a = FixedArray::make(n * inst_size, f0)
+    for k in 0..<n {
+      let left = (k < 400) == left_first
+      let o = k * inst_size
+      a[o] = if left { 10.0 } else { 600.0 }
+      a[o + 1] = (k % 400).to_float() * 1.5
+      a[o + 2] = 6.0
+      a[o + 3] = 1.0
+      a[o + 8] = 0.5
+      a[o + 11] = f1
+      a[o + 18] = 1.0e6
+      a[o + 19] = 1.0e6
+    }
+    a
+  }
+  let d = Damage::new()
+  let _ = d.next(make(true), 800, 800.0, 640.0, 1.0, 1.0, 1.0, 1.0)
+  let parts = d.next(make(false), 801, 800.0, 640.0, 1.0, 1.0, 1.0, 1.0)
+  mt_check(parts.length() == 1 && parts[0].2 > 0.0 && parts[0].2 < 20.0, "one column")
+  mt_check(parts[0].1 <= 0.0 && parts[0].1 + parts[0].3 >= 598.0, "all of it")
+}

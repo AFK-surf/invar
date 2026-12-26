@@ -1,0 +1,158 @@
+import "collections"
+import "signals"
+import "view"
+
+// The members of a group: what a control made of several nodes (a menu, a list box, a row its arrows go along) keeps of
+// each of them, for as long as the node lives. A member is found, and let go of, by its node, the others left alone:
+// that takes the same in a group of ten and in one of ten thousand, and one that has gone is shown to nobody.
+//
+// They stand in the order they came in. What goes by the order they are shown in (a range, a neighbour) asks for it when
+// it needs it (`Members::shown`), so one made in the middle moves none of the others.
+
+///|
+/// Which node a member is. A node's id is its tree's own, so the tree's number goes with it; neither is kept by it.
+#derive(Eq)
+val struct MemberId {
+  tree : Int
+  at : Int
+  gen : Int
+}
+
+impl collections::MapKey for MemberId {
+  fn key_hash(self : MemberId) -> Int {
+    collections::hash_int3(self.tree, self.at, self.gen)
+  }
+  fn key_eq(self : MemberId, other : MemberId) -> Bool {
+    self == other
+  }
+}
+
+///|
+/// The member that `v` is.
+fn member_id(v : view::View) -> MemberId {
+  member_in(v, v.id())
+}
+
+///|
+/// The member that node `id` of `v`'s tree is.
+fn member_in(v : view::View, id : view::NodeId) -> MemberId {
+  MemberId::{ tree: v.tree_id(), at: id.at, gen: id.gen }
+}
+
+///|
+/// A group's members, `node_of` the node of each; `emptied` is run as the last of them goes.
+struct Members[E] {
+  node_of : (E) -> view::View
+  emptied : () -> Unit
+  of : collections::OrderedMap[MemberId, E]
+  changed : signals::Signal[Int]
+  // (told of a change nobody has read them since: who follows them is told once, however many come and go meanwhile)
+  mut told : Bool
+}
+
+fn Members::new[E](node_of : (E) -> view::View, emptied~ : () -> Unit = fn() { }) -> Members[E] {
+  Members::{ node_of, emptied, of: collections::ordered_map_new(), changed: signals::signal(0), told: false }
+}
+
+///|
+/// `e` a member till its node goes; never one whose node has gone already.
+fn Members::add[E](self : Members[E], e : E) -> Unit {
+  let v = (self.node_of)(e)
+  guard v.alive() else { return }
+  self.put(e)
+  v.owns(fn() { self.let_go(v) }) |> ignore
+}
+
+///|
+/// `e` a member till who put it in lets go of it (`Members::let_go`), at the latest as its node goes.
+fn Members::put[E](self : Members[E], e : E) -> Unit {
+  self.of.set(member_id((self.node_of)(e)), e)
+  self.tell()
+}
+
+///|
+/// `v` a member no more. The first to go of a tree let go whole takes the tree's others with it: that is outside any
+/// batch, where who follows them reads all that are left each time it is told.
+fn Members::let_go[E](self : Members[E], v : view::View) -> Unit {
+  let id = member_id(v)
+  let before = self.of.length()
+  if v.tree.alive() > 0 {
+    self.of.remove(id)
+  } else if self.of.contains(id) {
+    for k in self.of.keys() {
+      if k.tree == id.tree { self.of.remove(k) }
+    }
+  }
+  guard self.of.length() < before else { return }
+  if self.of.is_empty() { (self.emptied)() }
+  self.tell()
+}
+
+///|
+/// `v` after all the others, as though it had come in now.
+fn Members::come_last[E](self : Members[E], v : view::View) -> Unit {
+  let id = member_id(v)
+  guard self.of.get(id) is Some(e) else { return }
+  self.of.remove(id)
+  self.of.set(id, e)
+  self.tell()
+}
+
+fn Members::tell[E](self : Members[E]) -> Unit {
+  guard !self.told else { return }
+  self.told = true
+  self.changed.set(self.changed.untracked() + 1)
+}
+
+///|
+/// Who asks is told as a member comes or goes.
+fn Members::follow[E](self : Members[E]) -> Unit {
+  self.told = false
+  self.changed.get() |> ignore
+}
+
+///|
+/// The members, in the order they came in.
+fn Members::list[E](self : Members[E]) -> Array[E] {
+  self.of.values()
+}
+
+///|
+/// The members, followed: who asks is told as one comes or goes, is parked, or is moved among the others.
+fn Members::followed[E](self : Members[E]) -> Array[E] {
+  self.follow()
+  let all = self.list()
+  track_views_slot_order(all, self.node_of)
+  all
+}
+
+///|
+/// The members in the order they are shown in.
+fn Members::shown[E](self : Members[E]) -> Array[E] {
+  let all = self.list()
+  sort_views_by_tree_order(all, self.node_of)
+  all
+}
+
+///|
+/// What is kept of member `id`, while it is one.
+fn Members::get[E](self : Members[E], id : MemberId) -> Option[E] {
+  self.of.get(id)
+}
+
+///|
+/// What is kept of the member of `v`'s tree that has the keyboard's focus now.
+fn Members::focused_in[E](self : Members[E], v : view::View) -> Option[E] {
+  match v.tree.focused_now().0 {
+    Some(id) => self.of.get(member_in(v, id))
+    None => None
+  }
+}
+
+fn Members::is_empty[E](self : Members[E]) -> Bool {
+  self.of.is_empty()
+}
+
+fn Members::length[E](self : Members[E]) -> Int {
+  self.of.length()
+}

@@ -1,0 +1,380 @@
+// How far most of two runs of units moved, and which of them moved so: asked where what changed may be said as one shift
+// of the pixels kept (a frame's own units, span_shift.pion; a list's rows and its own instances, list_shift.pion). Of units
+// and own instances those are asked that show, changed and a shift may carry (span_can_pair); beside rows that moved, all
+// of a list's own that show:
+// - as many units in both frames are asked first each with the one in its place (Damage::moved_in_place), a few numbers of
+//   each: all that most frames cost, a page moved whole and one that moved by part of a pixel (a spring, a page sliding
+//   in), which no shift carries;
+// - else each is told by what it is but for where it is (look_hash, row_look). One drawn once in the kept frame, and three
+//   in a row placed so but once, say how far they moved where this frame draws them (a page of text draws each glyph in
+//   many places, three in a row seldom);
+// - the move most of them say is taken, those that stay counted with them. A shift moves all of its clip, and what it does
+//   not carry is drawn again where it was moved to and where it is: one that under a quarter say or make is none;
+// - those that made it are matched by what they are and where they are once moved, in the order of both (match_runs), and
+//   each pair compared whole after.
+
+struct Movers {
+  /// Which each is where it was taken from, in the order drawn; how many instances it draws, as many say its move; and
+  /// where it is drawn, in points.
+  at : Array[Int]
+  n : Array[Int]
+  x : Array[Float]
+  y : Array[Float]
+  /// What each is, and each with the two before it and how it is placed from them.
+  look : Array[Int64]
+  row : Array[Int64]
+  /// Where the last put is drawn, in whole pixels of the window (whole_px), what it is and how it is placed from the one
+  /// before.
+  mut px : Int
+  mut py : Int
+  mut step : Int64
+}
+
+fn Movers::new() -> Movers {
+  Movers::{ at: [], n: [], x: [], y: [], look: [], row: [], px: 0, py: 0, step: 0L }
+}
+
+fn Movers::begin(self : Movers) -> Unit {
+  self.at.clear()
+  self.n.clear()
+  self.x.clear()
+  self.y.clear()
+  self.look.clear()
+  self.row.clear()
+}
+
+/// The `at`th, which is `look` and draws `n` instances at `x`, `y`, put after the others.
+fn Movers::put(self : Movers, at : Int, look : Int64, x : Float, y : Float, n : Int, scale : Double) -> Unit {
+  let px = whole_px(x.to_double() * scale)
+  let py = whole_px(y.to_double() * scale)
+  let i = self.at.length()
+  let step = if i > 0 { hash_with(look, two_ints(px - self.px, py - self.py)) } else { look }
+  self.row.push(if i > 1 { hash_with(hash_with(self.look[i - 2], self.step), step) } else { 0L })
+  self.step = step
+  self.px = px
+  self.py = py
+  self.at.push(at)
+  self.n.push(n)
+  self.x.push(x)
+  self.y.push(y)
+  self.look.push(look)
+}
+
+/// What each is and where it is drawn once moved by `dx`, `dy` whole pixels, as one number each, put in `into` (emptied
+/// first).
+fn Movers::places_into(self : Movers, into : Array[Int64], dx : Int, dy : Int, scale : Double) -> Unit {
+  into.clear()
+  for i in 0..<self.at.length() {
+    let px = whole_px(self.x[i].to_double() * scale)
+    let py = whole_px(self.y[i].to_double() * scale)
+    into.push(hash_with(self.look[i], two_ints(px + dx, py + dy)))
+  }
+}
+
+/// Place `v` (pixels) in whole pixels. Two places a whole number of pixels apart are as many here at any scale, but for
+/// what is lost in Float32: a pixel's edge is put where places seldom lie (none of halves, thirds, quarters or eighths).
+fn whole_px(v : Double) -> Int {
+  (v + 0.382).floor().to_int()
+}
+
+fn two_ints(a : Int, b : Int) -> Int64 {
+  (a.to_int64() << 32) ^ (b.to_int64() & 0xFFFFFFFFL)
+}
+
+/// How far, in whole pixels at `scale`, a place went from `was` to `now`: `px_apart` where not by whole pixels or out of
+/// reach.
+fn px_moved(was : Float, now : Float, scale : Double, exact : Bool) -> Int {
+  let d = now.to_double() - was.to_double()
+  if d == 0.0 {
+    return 0
+  }
+  let px = (d * scale).round()
+  if px.abs() < 32768.0 && shift_delta_fits(was, now, d, px, scale, exact) { px.to_int() } else { px_apart }
+}
+
+let px_apart : Int = 32768
+
+/// The moves said and how often, those that stay first.
+struct MoveTally {
+  x : Array[Int]
+  y : Array[Int]
+  votes : Array[Int]
+  mut all : Int
+  mut last : Int
+}
+
+// kept across runs: rooms of the search, filled anew each time it is asked, which nothing it calls does again
+let move_tally : MoveTally = MoveTally::{ x: [], y: [], votes: [], all: 0, last: 0 }
+let movers_was : Movers = Movers::new()
+let movers_now : Movers = Movers::new()
+
+fn MoveTally::begin(self : MoveTally) -> Unit {
+  self.x.clear()
+  self.y.clear()
+  self.votes.clear()
+  self.x.push(0)
+  self.y.push(0)
+  self.votes.push(0)
+  self.all = 0
+  self.last = 0
+}
+
+/// `n` say `x`, `y`: which move it is, -1 where none (not by whole pixels, or past thirty-one others).
+fn MoveTally::say(self : MoveTally, x : Int, y : Int, n : Int) -> Int {
+  self.all += n
+  if x == px_apart || y == px_apart {
+    return -1
+  }
+  let mut c = self.last
+  if self.x[c] != x || self.y[c] != y {
+    c = 0
+    while c < self.x.length() && (self.x[c] != x || self.y[c] != y) {
+      c += 1
+    }
+    if c == 32 {
+      return -1
+    }
+    if c == self.x.length() {
+      self.x.push(x)
+      self.y.push(y)
+      self.votes.push(0)
+    }
+    self.last = c
+  }
+  self.votes[c] += n
+  c
+}
+
+/// The move most say (the first of those tied): 0 where they stay or under a quarter of all say it.
+fn MoveTally::most(self : MoveTally) -> Int {
+  let mut win = 0
+  for c in 1..<self.votes.length() {
+    if self.votes[c] > self.votes[win] {
+      win = c
+    }
+  }
+  if self.votes[win] * 4 < self.all { 0 } else { win }
+}
+
+/// How far most of the kept frame's `was` moved to be this frame's `now`, by whole pixels of the window at `scale`: None
+/// where they stay, or no one move is most of them.
+fn moved_most(was : Movers, now : Movers, scale : Double, exact : Bool) -> Option[(Int, Int)] {
+  let n = was.at.length()
+  let tally = move_tally
+  tally.begin()
+  // (which of `was`, twice over, and 1 for it with the two before it; -1: more than one so)
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(2 * n)
+  for i in 0..<n {
+    for three in 0..<2 {
+      if three == 1 && i < 2 { continue }
+      let key = span_hash_mix(if three == 1 { was.row[i] } else { was.look[i] })
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
+      } else {
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i * 2 + three
+      }
+    }
+  }
+  for j in 0..<now.at.length() {
+    for three in 0..<2 {
+      if three == 1 && j < 2 { continue }
+      let what = if three == 1 { now.row[j] } else { now.look[j] }
+      let at = own_ht_find(keys, gen, stamp, mask, span_hash_mix(what))
+      if gen[at] != stamp || vals[at] < 0 || (vals[at] & 1) != three { continue }
+      let i = vals[at] / 2
+      if (if three == 1 { was.row[i] } else { was.look[i] }) == what {
+        let _ = tally.say(px_moved(was.x[i], now.x[j], scale, exact), px_moved(was.y[i], now.y[j], scale, exact), now.n[j])
+      }
+    }
+  }
+  let win = tally.most()
+  if win == 0 { None } else { Some((tally.x[win], tally.y[win])) }
+}
+
+/// Whether one of units `news` of `b` (-1: none) like none of `olds` of `a` covers more than `most` of the window
+/// (`covers`, asked with its place in `b`), as the card all the rest stand on does once it has grown: no shift carries
+/// it, and drawing it again draws the rest, so that none is worth looking for.
+fn lone_covers(a : FixedArray[Float], olds : Array[Int], b : FixedArray[Float], news : Array[Int], most : Double, covers : (Int) -> Double) -> Bool {
+  for j in news {
+    if j < 0 || b[j * inst_size + 2].to_double() * b[j * inst_size + 3].to_double() <= most {
+      continue
+    }
+    let mut like = false
+    for i in olds {
+      if i >= 0 && look_same(a, i, b, j) {
+        like = true
+        break
+      }
+    }
+    if !like && covers(j) > most {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether unit `ka` of `a` and unit `kb` of `b` are one thing, wherever each is and whatever cuts and fades it: the same
+/// in all look_hash reads.
+fn look_same(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  nums_same(a, oa, b, ob, 2, 16) && nums_same(a, oa, b, ob, 20, 24)
+}
+
+/// How many instances unit `k` of `a` draws: as many say its move.
+fn unit_weight(a : FixedArray[Float], k : Int) -> Int {
+  if a[k * inst_size + 5] == f13 { span_of(a, k) } else { 1 }
+}
+
+/// Those of `was` and of `now` that are one unit moved by `win_x`, `win_y` pixels, as far as the look of each says: `each`
+/// told which both are, in the order of both.
+fn moved_by(was : Movers, now : Movers, win_x : Int, win_y : Int, scale : Double, exact : Bool, each : (Int, Int) -> Unit) -> Unit {
+  let ha = moved_ha
+  let hb = moved_hb
+  was.places_into(ha, win_x, win_y, scale)
+  now.places_into(hb, 0, 0, scale)
+  match_runs(ha, hb, fn(i, j, _) {
+    if i >= 0 && j >= 0 && px_moved(was.x[i], now.x[j], scale, exact) == win_x && px_moved(was.y[i], now.y[j], scale, exact) == win_y {
+      each(was.at[i], now.at[j])
+    }
+    true
+  })
+}
+
+// kept across runs: rooms of moved_by, filled anew each time it is asked
+let moved_ha : Array[Int64] = []
+let moved_hb : Array[Int64] = []
+
+/// What units each asked with the one in its place say of how they moved (Damage::moved_in_place).
+enum InPlace {
+  /// By so many whole pixels; whether three quarters of all asked did, or are where they were, what cuts or fades them
+  /// changed.
+  Moved(Int, Int, Bool)
+  /// Three quarters by part of a pixel, or by no way that is a shift's.
+  Parted
+  Unsaid
+}
+
+/// Units `ks`, each in the same place of the kept frame `prev` and of this one, `inst`: how far most of those a shift may
+/// carry moved, and which (`held`, empty as it is asked), each the same but for where it is (span_alike). It tells units
+/// all alike apart, and hashes none.
+fn Damage::moved_in_place(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], ks : Array[Int], held : Array[Int], scale : Double, exact : Bool) -> InPlace {
+  let dirty_tids = self.dirty_tids
+  let said = list_scratch.pair_key
+  let tally = move_tally
+  tally.begin()
+  let mut asked = 0
+  let mut parted = 0
+  let mut stayed = 0
+  for k in ks {
+    if !span_can_pair(inst, k, exact, dirty_tids) || !span_can_pair(prev, k, exact, dirty_tids) {
+      continue
+    }
+    asked += 1
+    if !look_same(prev, k, inst, k) {
+      continue
+    }
+    let o = k * inst_size
+    let x = px_moved(prev[o], inst[o], scale, exact)
+    let y = if x == px_apart { x } else { px_moved(prev[o + 1], inst[o + 1], scale, exact) }
+    if y == px_apart {
+      parted += 1
+      // (whatever the rest say)
+      if parted * 4 >= ks.length() * 3 {
+        return Parted
+      }
+    }
+    let c = tally.say(x, y, unit_weight(inst, k))
+    if c > 0 {
+      held.push(k)
+      said.push(c)
+    } else if c == 0 {
+      stayed += 1
+    }
+  }
+  if parted * 4 >= asked * 3 {
+    return Parted
+  }
+  let win = tally.most()
+  let mut n = 0
+  let mut told = stayed
+  if win > 0 {
+    for p in 0..<held.length() {
+      let k = held[p]
+      if said[p] != win { continue }
+      told += 1
+      if span_alike(prev, k, inst, k, exact, dirty_tids) {
+        held[n] = k
+        n += 1
+      }
+    }
+  }
+  held.truncate(n)
+  // (where each is known of three quarters, looking elsewhere for them finds the same ones: a unit moved with the rest
+  // but cut otherwise, or one that stayed, is told, though none a shift carries)
+  if n == 0 { Unsaid } else { Moved(tally.x[win], tally.y[win], n * 4 >= asked && told * 4 >= asked * 3) }
+}
+
+/// Units `olds` of the kept frame `prev` and `news` of `inst`, most of which moved as one: how far, by whole pixels, and
+/// which (`list_scratch`'s `run_old` and `run_new`, in the order of both), each the same but for where it is
+/// (span_alike). None where under a quarter moved so. `same_n`: as many units in both frames, each asked with the one in
+/// its place first; those alike elsewhere (rows come and gone as many as before) where under three quarters so moved.
+fn Damage::moved_as_one(self : Damage, prev : FixedArray[Float], olds : Array[Int], inst : FixedArray[Float], news : Array[Int], scale : Double, exact : Bool, same_n : Bool) -> Option[(Int, Int)] {
+  let held = list_scratch.pair_new
+  let in_place = if same_n { self.moved_in_place(prev, inst, news, held, scale, exact) } else { Unsaid }
+  if in_place is Parted {
+    return None
+  }
+  let run_old = list_scratch.run_old
+  let run_new = list_scratch.run_new
+  let mut few = 0
+  if !(in_place is Moved(_, _, true)) {
+    let was = movers_was
+    let now = movers_now
+    self.span_movers(was, prev, olds, scale, exact)
+    self.span_movers(now, inst, news, scale, exact)
+    few = if was.at.length() < now.at.length() { was.at.length() } else { now.at.length() }
+    if moved_most(was, now, scale, exact) is Some((x, y)) {
+      let dirty_tids = self.dirty_tids
+      moved_by(was, now, x, y, scale, exact, fn(i, j) {
+        if span_alike(prev, i, inst, j, exact, dirty_tids) {
+          run_old.push(i)
+          run_new.push(j)
+        }
+      })
+      if run_old.length() > held.length() {
+        return if run_old.length() * 4 < few { None } else { Some((x, y)) }
+      }
+      run_old.clear()
+      run_new.clear()
+    }
+  }
+  match in_place {
+    Moved(x, y, _) if held.length() * 4 >= few => {
+      for k in held {
+        run_old.push(k)
+        run_new.push(k)
+      }
+      Some((x, y))
+    }
+    _ => None
+  }
+}
+
+/// Whether a box or a glyph at `o` of `a`, unturned, placed at `x`, `y`, lies wholly outside `clip`, with all that its
+/// reach (reach_kind) and the clip's are grown by. Others count as shown.
+fn unseen(a : FixedArray[Float], o : Int, x : Float, y : Float, clip : Rect) -> Bool {
+  let kind = a[o + 5]
+  if !(kind == f1 || (kind == f0 && !has_tail(a, o))) || a[o + 32] != f0 {
+    return false
+  }
+  let x = x.to_double()
+  let y = y.to_double()
+  x > clip.x1 + 2.0 * reach_pad ||
+  y > clip.y1 + 2.0 * reach_pad ||
+  x + a[o + 2].to_double() < clip.x0 - 2.0 * reach_pad ||
+  y + a[o + 3].to_double() < clip.y0 - 2.0 * reach_pad
+}

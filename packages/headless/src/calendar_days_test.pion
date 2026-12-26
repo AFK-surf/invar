@@ -195,11 +195,9 @@ test "calendar: fixed cells given a turned month's dates keep one entry a shown 
       let k = d.to_epoch_days()
       match cal.node_of(k) {
         Some(n) => {
-          let mut shows = false
-          for e in cal.days {
-            if e.node.id() == n.id() {
-              shows = signals::untracked(e.key) == k
-            }
+          let shows = match cal.days.get(member_id(n)) {
+            Some(e) => signals::untracked(e.key) == k
+            None => false
           }
           cdt_assert(shows, "\{at}: \{d.format_iso()} maps to a day showing it")
         }

@@ -1,0 +1,154 @@
+import "collections"
+import "signals"
+import "view"
+
+fn members_of_views() -> Members[view::View] {
+  Members::new(fn(v) { v })
+}
+
+// A group that counts what is asked of its members: whose node each is, each hash and each comparison of an id.
+fn members_counted(asked : signals::Ref[Int]) -> Members[view::View] {
+  Members::{
+    node_of: fn(v) { asked.v += 1; v },
+    emptied: fn() { },
+    of: collections::OrderedMap::new_by(
+      fn(id : MemberId) -> Int { asked.v += 1; id.key_hash() },
+      fn(a : MemberId, b : MemberId) -> Bool { asked.v += 1; a == b },
+    ),
+    changed: signals::signal(0),
+    told: false,
+  }
+}
+
+test "members: one that goes asks as much of a thousand as of a hundred" {
+  let asked_by_each = fn(n : Int, whole_tree : Bool) -> Double {
+    let asked = signals::ref_new(0)
+    let members = members_counted(asked)
+    let open = signals::signal(true)
+    let t = make_tree(fn(root) {
+      root.show(fn() { open.get() }, fn(slot) {
+        for _ in 0..<n { slot.box(fn(v) { members.add(v) }) }
+      }, at_once=true)
+    })
+    t.frame(320.0, 200.0, now=0.0)
+    assert(members.length() == n, "all came in")
+    asked.v = 0
+    if whole_tree { t.dispose() } else { open.set(false) }
+    assert(members.is_empty(), "all went")
+    if !whole_tree { t.dispose() }
+    asked.v.to_double() / n.to_double()
+  }
+  for whole_tree in [false, true] {
+    let few = asked_by_each(100, whole_tree)
+    let many = asked_by_each(1000, whole_tree)
+    assert(few > 0.0 && many < few * 1.5, "whole tree \{whole_tree}: \{few} each of a hundred, \{many} each of a thousand")
+  }
+}
+
+test "members: who follows them is told once till it reads them again" {
+  let members = members_of_views()
+  let rows : Array[view::View] = []
+  let t = make_tree(fn(root) {
+    for _ in 0..<4 { rows.push(root.box(fn(v) { members.add(v) })) }
+  })
+  let read = signals::computed(fn(_) { members.follow(); members.length() })
+  let told = fn() { members.changed.untracked() }
+  let at_first = told()
+  assert(read.get() == 4, "all four")
+  members.let_go(rows[0])
+  members.let_go(rows[1])
+  assert(told() == at_first + 1, "two went, told once")
+  assert(read.get() == 2, "read between two")
+  members.let_go(rows[2])
+  members.let_go(rows[3])
+  assert(told() == at_first + 2, "told again once read")
+  assert(read.get() == 0 && members.is_empty(), "none left")
+  t.dispose()
+}
+
+test "members: a tree let go whole takes its own alone, and is told once" {
+  let emptied = signals::ref_new(0)
+  let members : Members[view::View] = Members::new(fn(v) { v }, emptied=fn() { emptied.v += 1 })
+  let build = fn(n : Int) -> view::Tree {
+    make_tree(fn(root) { for _ in 0..<n { root.box(fn(v) { members.add(v) }) } })
+  }
+  let first = build(20)
+  let second = build(3)
+  let lengths : Array[Int] = []
+  second.root().reacts(fn() { members.follow(); members.length() }, fn(n) { lengths.push(n) })
+  first.dispose()
+  let mut seen = ""
+  for n in lengths { seen = "\{seen} \{n}" }
+  assert(seen == " 23 3", "from 23 to 3 at once:\{seen}")
+  let left = members.list()
+  assert(left.length() == 3 && physical_equal(left[0].tree, second), "the other tree's stay")
+  assert(emptied.v == 0, "not empty yet")
+  second.dispose()
+  assert(members.is_empty() && emptied.v == 1, "none left, said once")
+}
+
+test "members: found by their node, whichever tree it is of" {
+  let members : Members[(view::View, String)] = Members::new(fn(e) { e.0 })
+  let rows : Array[view::View] = []
+  let build = fn(name : String) -> view::Tree {
+    make_tree(fn(root) { rows.push(root.box(fn(v) { v.focusable(true); members.add((v, name)) })) })
+  }
+  let first = build("first")
+  let second = build("second")
+  assert(rows[0].id() == rows[1].id(), "one local id")
+  let name_of = fn(v : view::View) -> String {
+    match members.get(member_id(v)) { Some(e) => e.1, None => "" }
+  }
+  assert(name_of(rows[0]) == "first" && name_of(rows[1]) == "second", "each its own")
+  assert(members.focused_in(first.root()) is None, "no focus")
+  rows[1].ask_focus() |> ignore
+  assert(members.focused_in(first.root()) is None, "the first tree has none")
+  assert(members.focused_in(second.root()) is Some((_, "second")), "the second has it")
+  first.dispose()
+  assert(name_of(rows[0]) == "" && name_of(rows[1]) == "second", "the one that went")
+  second.dispose()
+}
+
+test "members: in the order they came in, or as they are shown" {
+  let members = members_of_views()
+  let order = signals::signal([1, 3])
+  let made : Array[view::View] = []
+  let t = make_tree(fn(root) {
+    root.each(fn() { order.get() }, fn(k) { k }, fn(v, _) { made.push(v); members.add(v) }, at_once=true)
+  })
+  order.set([1, 2, 3])
+  t.frame(320.0, 200.0, now=0.0)
+  let is_in = fn(at : Array[view::View], wanted : Array[Int]) -> Bool {
+    at.length() == wanted.length() && at.length() == made.length() &&
+    at[0].same(made[wanted[0]]) && at[1].same(made[wanted[1]]) && at[2].same(made[wanted[2]])
+  }
+  // (made: 1, 3, then 2 between them)
+  assert(is_in(members.list(), [0, 1, 2]), "as they came in")
+  assert(is_in(members.shown(), [0, 2, 1]), "as they are shown")
+  members.come_last(made[0])
+  assert(is_in(members.list(), [1, 2, 0]), "the first come last")
+  assert(is_in(members.shown(), [0, 2, 1]), "shown as before")
+  t.dispose()
+}
+
+test "members: none of a node that has gone, and one let go by hand goes once" {
+  let members = members_of_views()
+  let rows : Array[view::View] = []
+  let open = signals::signal(true)
+  let t = make_tree(fn(root) {
+    rows.push(root.box(fn(_) { }))
+    root.show(fn() { open.get() }, fn(slot) { rows.push(slot.box(fn(_) { })) }, at_once=true)
+  })
+  open.set(false)
+  t.frame(320.0, 200.0, now=0.0)
+  assert(!rows[1].alive(), "it has gone")
+  members.add(rows[1])
+  assert(members.is_empty() && members.changed.untracked() == 0, "gone before it came")
+  members.add(rows[0])
+  members.follow()
+  members.let_go(rows[0])
+  members.follow()
+  let told = members.changed.untracked()
+  t.dispose()
+  assert(members.is_empty() && members.changed.untracked() == told, "gone once")
+}
