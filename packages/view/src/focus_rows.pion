@@ -1,0 +1,72 @@
+import "collections"
+import "signals"
+
+// Tab in a page's list (View::scrolls_window). The list makes the rows in sight alone, so the last of them would be the
+// last Tab comes to in it, however many come after it. Before Tab looks for its next stop there (ui's Ctx::tab), the
+// list is moved on for the rows that makes, and back to where the one Tab goes to is just in sight.
+
+///|
+/// What comes after `from` in Tab's order in `list` (`back`: before it), of what is made now.
+fn Tree::stop_beside(self : Tree, list : NodeId, from : NodeId, back : Bool) -> Option[NodeId] {
+  let order = self.focus_order(within=list)
+  for i in 0..<order.length() {
+    if order[i].id == from {
+      let j = if back { i - 1 } else { i + 1 }
+      return if j >= 0 && j < order.length() { Some(order[j].id) } else { Option::None }
+    }
+  }
+  Option::None
+}
+
+///|
+/// Tab (`back`: Shift+Tab) from a row of a page's list with no stop in sight after it there (before it): as the event
+/// under way is over, the list is moved on by no more than leaves that row in sight, and the rows there are made; then
+/// back to where the next stop of theirs is just in sight (with none, to where it was), and `then` is run, for Tab to
+/// go on. False, `then` not run, where there is no row to make.
+pub fn Tree::rows_for_tab(self : Tree, back : Bool, then : () -> Unit) -> Bool {
+  guard self.focused is Some(from) &&
+  self.focus_row_list is Some(list) &&
+  self.alive_id(from) &&
+  self.alive_id(list) &&
+  collections::ordered_map_get_mapkey(self.scrolls_at, list.at) is Some(s) &&
+  !s.across else {
+    return false
+  }
+  // (from where to where of the list's height node `id` is, and what of that height nothing covers)
+  let place = fn(id : NodeId) {
+    let (_, ly, ls) = self.reveal_place(list.at)
+    let (_, y, z) = self.reveal_place(id.at)
+    let k = if ls > 0.0 { ls } else { 1.0 }
+    ((y - ly) / k, (y - ly + self.nodes[id.at].flex.height * z) / k)
+  }
+  let (top, foot) = signals::untracked(fn() { ((s.top_cover)(), self.nodes[list.at].flex.height - (s.foot_covered)()) })
+  let next_in_sight = fn() -> Option[(Double, Double)] {
+    guard self.stop_beside(list, from, back) is Some(id) else { return Option::None }
+    let (a, b) = place(id)
+    if b > top + 0.5 && a < foot - 0.5 { Some((a, b)) } else { Option::None }
+  }
+  guard next_in_sight() is Option::None else { return false }
+  let was = s.at(self)
+  let (a, b) = place(from)
+  let far = dclamp(was + (if back { dmin(0.0, a + 1.0 - foot) } else { dmax(0.0, b - 1.0 - top) }), 0.0, s.most())
+  guard far != was else { return false }
+  // (as it is said, not where that is: at its foot, followed there)
+  let said = s.x.untracked()
+  let t = self.logic_said()
+  s.put_quiet(far)
+  signals::after_flush(fn() {
+    guard !self.gone && self.alive_id(list) && self.alive_id(from) else { return }
+    self.laid_now() |> ignore
+    let to = match next_in_sight() {
+      Some((a, b)) => if back { dmin(was, far + dmax(0.0, a - top)) } else { dmax(was, far + dmin(0.0, b - foot)) }
+      Option::None => was
+    }
+    self.event(t, fn() {
+      s.put_quiet(said)
+      s.moved(t, to - was) |> ignore
+    })
+    self.laid_now() |> ignore
+    then()
+  })
+  true
+}

@@ -400,6 +400,20 @@ fn tab_predecessor(stops : Array[Focusable]) -> Int {
 ///|
 /// Tab (`back`: Shift+Tab): the focus to the next stop (the one before), round.
 fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
+  // (the next in a row its list has yet to make: made, then Tab)
+  if view_app.v is Some(tree) &&
+  tree.rows_for_tab(back, fn() {
+    tree.event(view_moment(), fn() { self.tab_among(back) })
+    h_frame_owed()
+  }) {
+    return
+  }
+  self.tab_among(back)
+}
+
+///|
+/// Tab among what can take the focus now.
+fn Ctx::tab_among(self : Ctx, back : Bool) -> Unit {
   let stops = self.tab_stops()
   if stops.is_empty() {
     return
