@@ -174,6 +174,30 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   debug_assert(t_sharp.corner_clearance_faults().length() > 0, "inset sharp box inside R=24pt pad=6pt must fail corner_clearance")
   t_sharp.dispose()
 
+  // Positive 3b: the same box whose corners a motion draws round (`ground_drawn`) is judged as it is drawn, as what holds
+  // it is; drawn square, or drawn past where it is laid out into a corner, it fails.
+  for shape in [(8.0, 18.0, 0.0, false), (8.0, 0.0, 0.0, true), (10.0, 0.0, 0.0, false), (10.0, 0.0, -6.0, true)] {
+    let (pad, r, off, bad) = shape
+    let t_knob = Tester::tree(fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        card
+        .width(view::Live::Is(Some(220.0)))
+        .height(view::Live::Is(Some(120.0)))
+        .pad(view::Live::Is(pad))
+        .radius(view::Live::Is(24.0))
+        .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+        let _ = card.box(fn(inner : view::View) {
+          let _ = inner
+          .grow(view::Live::Is(1.0))
+          .ground(view::Live::Is(rgba(210, 214, 224, 255)))
+          .ground_drawn(view::Live::Is(view::GroundShape::{ ..view::ground_as_laid, dx: off, dy: off, corners: Some((r, r, r, r)) }))
+        })
+      })
+    })
+    debug_assert((t_knob.corner_clearance_faults().length() > 0) == bad, "a box \{pad} in, drawn with corners of \{r}, \{off} from where it is laid out")
+    t_knob.dispose()
+  }
+
   // Positive 4: text inside a scrollable rounded viewport glides past the corner clip without false positives.
   let sc = view::Scroll::new()
   let t_scroll = Tester::tree(fn(root : view::View) {
