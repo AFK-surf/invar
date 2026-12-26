@@ -206,6 +206,8 @@ struct PerfAux {
   mut section_pass : Int
   mut sticky_rev : Int
   mut sticky_index : Option[StickyIndex]
+  // per-list hooks that re-sync `keep_alive` slot visibility when `drawn_off` changes (`(list_at, list_gen, sync_fn)`)
+  kept_drawn_syncs : Array[(Int, Int, () -> Unit)]
   // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
@@ -308,6 +310,7 @@ fn perf_aux_new() -> PerfAux {
     section_pass: 0,
     sticky_rev: 0,
     sticky_index: Option::None,
+    kept_drawn_syncs: [],
     cleared: false,
   }
 }
@@ -403,6 +406,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.words_padded = Option::None
   self.section_pass = 0
   self.sticky_index = Option::None
+  self.kept_drawn_syncs.clear()
 }
 
 ///|

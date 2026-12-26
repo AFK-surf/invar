@@ -20156,6 +20156,21 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
 }
 
 ///|
+fn Tree::sync_kept_drawn_hooks(self : Tree) -> Unit {
+  let hooks = self.perf.kept_drawn_syncs
+  let mut i = 0
+  while i < hooks.length() {
+    let (at, gen, run) = hooks[i]
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen {
+      run()
+      i = i + 1
+    } else {
+      hooks.remove(i) |> ignore
+    }
+  }
+}
+
+///|
 /// A layout started by a callback can mount new containers or request images
 /// just like the initial layout.
 fn Tree::layout_finished(self : Tree, upto : Double) -> Unit {
@@ -20534,6 +20549,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     if self.has_margin_items() {
       self.margins_placed()
     }
+  }
+  if !self.perf.kept_drawn_syncs.is_empty() {
+    self.sync_kept_drawn_hooks()
   }
   // (what changed of its look alone: its content, nothing else)
   // (what holders draw between what they lay out and the corners they give it, as it is laid out and stands now:

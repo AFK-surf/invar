@@ -1104,3 +1104,270 @@ test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() muta
   }
   tree.dispose()
 }
+
+///|
+test "list_window keep_alive: drawn_off pulling offscreen row into viewport keeps it visible until settled with zero relayout" {
+  // Viewport height 676.0 ([0, 676)). Row 0 is 52pt, rows 1..25 are 40pt each.
+  // Row 17 sits at layout y = 52 + 16*40 = 692..732 (16pt past bottom edge).
+  // Row 20 sits at layout y = 52 + 19*40 = 812..852 (ordinary keep_alive row with zero drawn_off).
+  let keys : Array[Int] = collections::arr_makei(26, fn(i) { i })
+  let s = Scroll::list()
+  let row17_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+  let row17_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row20_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(676.0)
+    root.scrolls_reused(
+      s,
+      fn() { keys },
+      fn(row : View, k : () -> Int) {
+        let idx = k()
+        let h = if idx == 0 { 52.0 } else { 40.0 }
+        row.height(h).says(Live::Is(Some(said(Role::Button, label="Row \{idx}")))).on_press(fn() { }).words("Row \{idx}")
+        if idx == 17 {
+          row17_ref.v = Some(row)
+          row.drawn_off(row17_off)
+        } else if idx == 20 {
+          row20_ref.v = Some(row)
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [17, 20] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 676.0, now=0.0)
+  let r17 = collections::opt_unwrap(row17_ref.v)
+  let r20 = collections::opt_unwrap(row20_ref.v)
+  let id17 = r17.id()
+  let id20 = r20.id()
+  let slot17_at = tree.nodes[id17.at].parent()
+  let slot20_at = tree.nodes[id20.at].parent()
+  let check = SaidCheck::new(tree)
+
+  let is_drawn = fn(id : NodeId) -> Bool {
+    let mut seen = false
+    tree.each_drawn(fn(c, _, _, _) {
+      if c.id == id { seen = true }
+    })
+    seen
+  }
+
+  // Initially both row 17 (692..732) and row 20 (812..852) have zero drawn_off and are offscreen -> spare_hidden.
+  if !tree.nodes[slot17_at].draw_flag(node_spare_hidden) || !tree.nodes[slot20_at].draw_flag(node_spare_hidden) {
+    abort("initial offscreen keep_alive rows with zero drawn_off must be spare_hidden")
+  }
+  if is_drawn(id17) || tree.drawn_one(id17).is_some() || tree.reads_out(id17) || tree.order_of[id17.at] >= 0 {
+    abort("initial offscreen row 17 must be hidden from drawn/drawn_one/reads_out/order")
+  }
+  if is_drawn(id20) || tree.reads_out(id20) {
+    abort("initial offscreen row 20 must be hidden")
+  }
+  if tree.kept_said() is Some(err) { abort("initial kept_said: \{err}") }
+  let _ = check.step("initial offscreen")
+
+  // Mid-flight fold-back: row 17 gets drawn_off.1 = -18.0 -> drawn rect 674..714 intersects [0, 676).
+  let laids0 = tree.laids
+  row17_off.set((0.0, -18.0))
+  tree.frame(240.0, 676.0, now=16.0)
+  if tree.laids != laids0 {
+    abort("drawn_off -18.0 must not relayout: laids \{laids0} -> \{tree.laids}")
+  }
+  if tree.nodes[slot17_at].draw_flag(node_spare_hidden) {
+    abort("row 17 with drawn_off -18.0 (drawn y=674..714 in [0,676)) must NOT be spare_hidden")
+  }
+  if !is_drawn(id17) || tree.drawn_one(id17).is_none() || !tree.reads_out(id17) || tree.order_of[id17.at] < 0 {
+    abort("row 17 during drawn_off -18.0 must be visible in drawn/drawn_one/reads_out/order")
+  }
+  if tree.target_at(20.0, 675.0) != Target::Pressed(id17) {
+    abort("row 17 during drawn_off -18.0 must be hit-testable at y=675")
+  }
+  // Ordinary row 20 with zero drawn_off must remain spare_hidden.
+  if !tree.nodes[slot20_at].draw_flag(node_spare_hidden) || is_drawn(id20) || tree.reads_out(id20) {
+    abort("ordinary keep_alive row 20 with zero drawn_off must stay spare_hidden")
+  }
+  if tree.kept_said() is Some(err) { abort("fold-back kept_said: \{err}") }
+  let _ = check.step("fold-back drawn_off -18")
+
+  // Converge drawn_off back to 0.0: at -16.0 drawn top is 676 (exits [0, 676)).
+  for dy in [-17.0, -16.0, -12.0, -6.0, -1.0, 0.0] {
+    row17_off.set((0.0, dy))
+    tree.frame(240.0, 676.0, now=32.0 - dy)
+    if tree.laids != laids0 {
+      abort("drawn_off \{dy} must not relayout: laids \{laids0} -> \{tree.laids}")
+    }
+    let expect_vis = 692.0 + dy < 676.0
+    if tree.nodes[slot17_at].draw_flag(node_spare_hidden) == expect_vis {
+      abort("row 17 at drawn_off \{dy}: expected visible=\{expect_vis}, spare_hidden=\{tree.nodes[slot17_at].draw_flag(node_spare_hidden)}")
+    }
+    if is_drawn(id17) != expect_vis || tree.drawn_one(id17).is_some() != expect_vis || tree.reads_out(id17) != expect_vis {
+      abort("row 17 at drawn_off \{dy}: drawn/drawn_one/reads_out mismatch (expect_vis=\{expect_vis})")
+    }
+    if !expect_vis && tree.target_at(20.0, 675.0) == Target::Pressed(id17) {
+      abort("row 17 at drawn_off \{dy} must not be hit-testable once hidden")
+    }
+    if tree.kept_said() is Some(err) { abort("converge \{dy} kept_said: \{err}") }
+    let _ = check.step("converge \{dy}")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: positive drawn_off drags top-offscreen row into viewport and re-hides on settle" {
+  let keys : Array[Int] = collections::arr_makei(30, fn(i) { i })
+  let s = Scroll::list()
+  let row0_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+  let row0_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(400.0)
+    root.scrolls_reused(
+      s,
+      fn() { keys },
+      fn(row : View, k : () -> Int) {
+        let idx = k()
+        row.height(40.0).says(Live::Is(Some(said(Role::Button, label="Row \{idx}")))).on_press(fn() { }).words("Row \{idx}")
+        if idx == 0 {
+          row0_ref.v = Some(row)
+          row.drawn_off(row0_off)
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [0] },
+    )
+    |> ignore
+  })
+  // Start scrolled to y = 60 ([60, 460)); row 0 is at 0..40 (above viewport).
+  s.put(60.0)
+  tree.frame(240.0, 400.0, now=0.0)
+  let r0 = collections::opt_unwrap(row0_ref.v)
+  let id0 = r0.id()
+  let slot0_at = tree.nodes[id0.at].parent()
+  let check = SaidCheck::new(tree)
+
+  if !tree.nodes[slot0_at].draw_flag(node_spare_hidden) || tree.reads_out(id0) {
+    abort("top-offscreen row 0 with zero drawn_off must be spare_hidden")
+  }
+  let _ = check.step("top initial hidden")
+
+  // Drag row 0 down by +25 -> drawn rect 25..65 intersects [60, 460).
+  let laids0 = tree.laids
+  row0_off.set((0.0, 25.0))
+  tree.frame(240.0, 400.0, now=16.0)
+  if tree.laids != laids0 {
+    abort("top drawn_off +25 must not relayout: laids \{laids0} -> \{tree.laids}")
+  }
+  if tree.nodes[slot0_at].draw_flag(node_spare_hidden) || tree.drawn_one(id0).is_none() || !tree.reads_out(id0) {
+    abort("row 0 dragged to y=25..65 must be visible in [60,460)")
+  }
+  if tree.kept_said() is Some(err) { abort("top drag-in kept_said: \{err}") }
+  let _ = check.step("top dragged in")
+
+  // Settle back to 0 -> drawn rect 0..40 leaves [60, 460).
+  for dy in [20.0, 10.0, 0.0] {
+    row0_off.set((0.0, dy))
+    tree.frame(240.0, 400.0, now=32.0 + (20.0 - dy))
+    if tree.laids != laids0 {
+      abort("top settle \{dy} must not relayout: laids \{laids0} -> \{tree.laids}")
+    }
+    if !tree.nodes[slot0_at].draw_flag(node_spare_hidden) || tree.drawn_one(id0).is_some() || tree.reads_out(id0) {
+      abort("row 0 settled at drawn_off \{dy} must be spare_hidden")
+    }
+    if tree.kept_said() is Some(err) { abort("top settle \{dy} kept_said: \{err}") }
+    let _ = check.step("top settle \{dy}")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: sibling children use drawn_off envelope and pure horizontal drawn_off stays hidden" {
+  // Viewport height 676.0 ([0, 676)). Row 0 is 52pt, rows 1..25 are 40pt each.
+  // Row 17 sits at layout y = 692..732 (16pt past bottom edge).
+  // Row 20 sits at layout y = 812..852 (negative control: pure horizontal drawn_off=(20.0, 0.0)).
+  let keys : Array[Int] = collections::arr_makei(26, fn(i) { i })
+  let s = Scroll::list()
+  let sib1_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+  let sib2_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+  let row20_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+  let row17_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let row20_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(676.0)
+    root.scrolls_reused(
+      s,
+      fn() { keys },
+      fn(row : View, k : () -> Int) {
+        let idx = k()
+        let h = if idx == 0 { 52.0 } else { 40.0 }
+        row.height(h).says(Live::Is(Some(said(Role::Button, label="Row \{idx}")))).on_press(fn() { }).words("Row \{idx}")
+        if idx == 17 {
+          row17_ref.v = Some(row)
+          row.drawn_off(sib1_off)
+        } else if idx == 20 {
+          row20_ref.v = Some(row)
+          row.drawn_off(row20_off)
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [17, 20] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 676.0, now=0.0)
+  let r17 = collections::opt_unwrap(row17_ref.v)
+  let r20 = collections::opt_unwrap(row20_ref.v)
+  let id17 = r17.id()
+  let id20 = r20.id()
+  let slot17_at = tree.nodes[id17.at].parent()
+  let slot20_at = tree.nodes[id20.at].parent()
+  let slot17 = tree.handle(slot17_at)
+  // Add a second direct sibling child under slot 17 to mirror split-row half-cells.
+  let sib2 = slot17.box(fn(b) {
+    b.size(120.0, 40.0).over(true, from_top=true).drawn_off(sib2_off)
+  })
+  let check = SaidCheck::new(tree)
+
+  // Both rows offscreen initially -> spare_hidden.
+  tree.frame(240.0, 676.0, now=8.0)
+  if !tree.nodes[slot17_at].draw_flag(node_spare_hidden) || !tree.nodes[slot20_at].draw_flag(node_spare_hidden) {
+    abort("initial offscreen sibling/horizontal rows must be spare_hidden")
+  }
+  let _ = check.step("initial hidden")
+
+  // Sibling 1 = +10.0, sibling 2 = -18.0: envelope is [692-18, 732+10) = [674, 742) which intersects [0, 676).
+  // (Summing sibling offsets would give +10 + -18 = -8 -> [684, 724) and wrongly hide the row.)
+  // Row 20 gets pure horizontal (20.0, 0.0) and must remain spare_hidden.
+  let laids0 = tree.laids
+  sib1_off.set((0.0, 10.0))
+  sib2_off.set((0.0, -18.0))
+  row20_off.set((20.0, 0.0))
+  tree.frame(240.0, 676.0, now=16.0)
+  if tree.laids != laids0 {
+    abort("sibling drawn_off update must not relayout: laids \{laids0} -> \{tree.laids}")
+  }
+  if tree.nodes[slot17_at].draw_flag(node_spare_hidden) || tree.drawn_one(sib2.id()).is_none() || !tree.reads_out(id17) {
+    abort("row 17 with sibling drawn_off (+10, -18) must be kept visible by envelope")
+  }
+  if !tree.nodes[slot20_at].draw_flag(node_spare_hidden) || tree.drawn_one(id20).is_some() || tree.reads_out(id20) {
+    abort("row 20 with pure horizontal drawn_off=(20.0, 0.0) must stay spare_hidden")
+  }
+  if tree.kept_said() is Some(err) { abort("sibling envelope kept_said: \{err}") }
+  let _ = check.step("sibling envelope visible")
+
+  // Reset both siblings back to (0.0, 0.0) -> row 17 re-hides with zero relayout.
+  sib1_off.set((0.0, 0.0))
+  sib2_off.set((0.0, 0.0))
+  row20_off.set((0.0, 0.0))
+  tree.frame(240.0, 676.0, now=32.0)
+  if tree.laids != laids0 {
+    abort("sibling settle must not relayout: laids \{laids0} -> \{tree.laids}")
+  }
+  if !tree.nodes[slot17_at].draw_flag(node_spare_hidden) || tree.drawn_one(id17).is_some() || tree.reads_out(id17) {
+    abort("row 17 after sibling drawn_off reset must re-hide")
+  }
+  if tree.kept_said() is Some(err) { abort("sibling settle kept_said: \{err}") }
+  let _ = check.step("sibling settled hidden")
+  tree.dispose()
+}
