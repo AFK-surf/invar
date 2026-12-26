@@ -274,22 +274,5 @@ fn make_said(
   expanded? : Bool,
   selected? : Bool,
 ) -> Option[view::Said] {
-  Some(view::Said::{
-    role,
-    label,
-    description: "",
-    value,
-    range: None,
-    check,
-    expanded,
-    selected,
-    pressed: None,
-    actions: [],
-    controls: None,
-    active_descendant: None,
-    role_description: "",
-    current: None,
-    haspopup: None,
-    disabled: None,
-  })
+  Some(view::said(role, label=label, value=value, check?=check, expanded?=expanded, selected?=selected))
 }

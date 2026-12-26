@@ -16,10 +16,20 @@ class FakeEvent {
   stopPropagation() { this.stopped = true; }
 }
 
+class FakeText {
+  constructor(data) {
+    this.nodeType = 3;
+    this.data = data;
+    this.parentNode = null;
+  }
+  get textContent() { return this.data; }
+}
+
 class FakeElement {
   constructor(tag) {
+    this.nodeType = 1;
     this.tagName = tag.toUpperCase();
-    this.children = [];
+    this.childNodes = [];
     this.parentNode = null;
     this.attrs = new Map();
     this.dataset = {};
@@ -33,7 +43,6 @@ class FakeElement {
       set: (v) => { css = String(v); this.cssTextWrites++; },
     });
     this.listeners = new Map();
-    this.textContent = "";
     this.tabIndex = -1;
     this.disabled = false;
     this.id = "";
@@ -43,6 +52,14 @@ class FakeElement {
     while (n.parentNode) n = n.parentNode;
     return n === doc.documentElement;
   }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get textContent() { return this.childNodes.map((c) => c.textContent).join(""); }
+  set textContent(v) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    if (v) this.appendChild(new FakeText(String(v)));
+  }
   setAttribute(k, v) { this.attrs.set(k, String(v)); }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   removeAttribute(k) { this.attrs.delete(k); }
@@ -51,16 +68,20 @@ class FakeElement {
     this.listeners.get(type).push(fn);
   }
   detach(child) {
-    const i = this.children.indexOf(child);
-    if (i >= 0) this.children.splice(i, 1);
+    const i = this.childNodes.indexOf(child);
+    if (i >= 0) this.childNodes.splice(i, 1);
     child.parentNode = null;
   }
   appendChild(child) { return this.insertBefore(child, null); }
   insertBefore(child, ref) {
-    if (child.parentNode) child.parentNode.detach(child);
-    const i = ref ? this.children.indexOf(ref) : -1;
-    if (i >= 0) this.children.splice(i, 0, child);
-    else this.children.push(child);
+    if (child.parentNode) {
+      // (as a browser does: moved, even within its parent, it loses the focus, and what in it has it)
+      if (child.contains(doc.activeElement)) doc.activeElement = doc.body;
+      child.parentNode.detach(child);
+    }
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i >= 0) this.childNodes.splice(i, 0, child);
+    else this.childNodes.push(child);
     child.parentNode = this;
     return child;
   }
@@ -70,6 +91,7 @@ class FakeElement {
     return false;
   }
   focus() { doc.activeElement = this; }
+  blur() { if (doc.activeElement === this) doc.activeElement = doc.body; }
   // bubbling dispatch, honouring stopPropagation
   dispatch(type, init) {
     const ev = new FakeEvent(type, { target: this, ...init });
@@ -85,6 +107,7 @@ const doc = {
   body: null,
   activeElement: null,
   createElement: (tag) => new FakeElement(tag),
+  createTextNode: (data) => new FakeText(data),
   getElementById(id) {
     const walk = (n) => {
       if (n.id === id) return n;
@@ -123,7 +146,7 @@ const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", 
   }
   return parts.join(US);
 };
-const tree = (full, nodes) => [`T${US}${full ? 1 : 0}${US}0`, ...nodes].join("\n") + "\n";
+const tree = (full, nodes, focus = 0) => [`T${US}${full ? 1 : 0}${US}${focus}`, ...nodes].join("\n") + "\n";
 
 const root = () => doc.getElementById("a11y");
 const elOf = (id) => {
@@ -213,6 +236,69 @@ check("two-letter state flags map to ARIA states", () => {
   assert.equal(elOf(7).getAttribute("aria-pressed"), null);
 });
 
+check("what can be chosen and is not says so; a radio is checked, not selected", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [1, 2, 3, 4, 5] }),
+    node(1, "Tab", { flags: "s" }),
+    node(2, "Tab", { flags: "u" }),
+    node(3, "Radio", { flags: "s" }),
+    node(4, "Radio", { flags: "u" }),
+    node(5, "Radio", { flags: "cC" }),
+  ]));
+  assert.deepEqual([1, 2, 3, 4, 5].map((id) => elOf(id).getAttribute("aria-selected")), ["true", "false", null, null, null]);
+  assert.deepEqual([1, 2, 3, 4, 5].map((id) => elOf(id).getAttribute("aria-checked")), [null, null, "true", "false", "true"]);
+});
+
+check("what is chosen is said as its role says it once the role changes, the flags as they were", () => {
+  const one = (role, flags) => {
+    send(tree(false, [node(1, role, { flags })]));
+    return [elOf(1).getAttribute("aria-selected"), elOf(1).getAttribute("aria-checked")];
+  };
+  send(tree(true, [node(0, "Region", { kids: [1] }), node(1, "Tab", { flags: "s" })]));
+  const el = elOf(1);
+  assert.deepEqual(one("Radio", "s"), [null, "true"]);
+  assert.deepEqual(one("Radio", "u"), [null, "false"]);
+  assert.deepEqual(one("Tab", "u"), ["false", null]);
+  assert.equal(elOf(1), el, "one element all along");
+});
+
+check("a field's, a list's and a heading's own words come and go as their ARIA attributes", () => {
+  const all = ["invalid", "required", "readonly", "busy", "multiselectable", "orientation", "level", "posinset", "setsize"];
+  const said = (el) => all.map((a) => [a, el.getAttribute("aria-" + a)]).filter(([, v]) => v !== null).map(([a, v]) => a + "=" + v).join(" ");
+  const nodes = (field, heading, list, last) => [
+    node(0, "Region", { kids: [1, 2, 3, 4, 5] }),
+    node(1, "TextField", { label: "Name", flags: field, actions: "tf" }),
+    node(2, "Heading", { label: "Part", flags: heading }),
+    node(3, "Listbox", { label: "Cities", flags: list, kids: [6, 7] }),
+    node(4, "Toolbar", { label: "Side", flags: "y" }),
+    node(5, "Text", { label: "Plain" }),
+    node(6, "Option", { label: "Oslo", flags: "uk12/5000" }),
+    node(7, "Option", { label: "Rome", flags: last }),
+  ];
+  send(tree(true, nodes("iro", "l3", "bnx", "sk13/0")));
+  assert.equal(said(elOf(1)), "invalid=true required=true readonly=true");
+  assert.equal(said(elOf(2)), "level=3");
+  assert.equal(said(elOf(3)), "busy=true multiselectable=true orientation=horizontal");
+  assert.equal(said(elOf(4)), "orientation=vertical");
+  assert.equal(said(elOf(5)), "");
+  assert.equal(said(elOf(6)), "posinset=12 setsize=5000");
+  assert.equal(said(elOf(7)), "posinset=13 setsize=-1");
+  send(tree(false, nodes("", "", "", "u").slice(1)));
+  for (const id of [1, 2, 3, 7]) assert.equal(said(elOf(id)), "");
+  // the page's own field says them while it stands for the one being written in
+  const ime = new FakeElement("textarea");
+  ime.id = "ime";
+  doc.body.appendChild(ime);
+  ime.focus();
+  send([`T${US}0${US}1`, node(1, "TextField", { label: "Name", flags: "ir", actions: "tf" })].join("\n") + "\n");
+  assert.equal(said(ime), "invalid=true required=true");
+  send([`T${US}0${US}1`, node(1, "TextField", { label: "Name", flags: "r", actions: "tf" })].join("\n") + "\n");
+  assert.equal(said(ime), "required=true");
+  send(`T${US}0${US}0\n`);
+  assert.equal(said(ime), "");
+  doc.body.removeChild(ime);
+});
+
 check("nested Tab inside TabList: one click / Enter activates only the Tab", () => {
   send(tree(true, [
     node(0, "Region", { kids: [1] }),
@@ -269,6 +355,32 @@ check("Enter / Space on a Slider inside a pressable Group activates nothing", ()
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["increment", 2]]);
 });
 
+check("a key on the node the app's focus is on is left to the app: nothing taken, asked or kept from the window", () => {
+  const nodes = [
+    node(0, "Region", { kids: [1] }),
+    node(1, "Group", { actions: "af", kids: [2, 3, 4, 5] }),
+    node(2, "Slider", { actions: "id" }),
+    node(3, "Checkbox", { flags: "c", actions: "af" }),
+    node(4, "Listbox", { actions: "f" }),
+    node(5, "Button", { flags: "d", actions: "a" }),
+  ];
+  const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", " "];
+  for (const id of [2, 3, 4, 5]) {
+    send(tree(true, nodes, id));
+    posted.length = 0;
+    for (const key of keys) {
+      const ev = elOf(id).dispatch("keydown", { key });
+      assert.deepEqual(posted, [], `${JSON.stringify(key)} on node ${id}: ${JSON.stringify(posted)}`);
+      assert.ok(!ev.defaultPrevented && !ev.stopped, `${JSON.stringify(key)} on node ${id} goes on to the window`);
+    }
+  }
+  // on an element the app's focus is not on (a reader's way to it), its keys are what they ask of the app
+  posted.length = 0;
+  elOf(2).dispatch("keydown", { key: "ArrowRight" });
+  elOf(3).dispatch("keydown", { key: " " });
+  assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["increment", 2], ["activate", 3]]);
+});
+
 check("Space keyup on a <button> is kept: no second activation by a synthesized click", () => {
   send(tree(true, [
     node(0, "Region", { kids: [1] }),
@@ -297,6 +409,26 @@ check("a click on a Text inside a Button activates the Button", () => {
   posted.length = 0;
   elOf(2).dispatch("click");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 1]]);
+});
+
+check("a Text that holds others keeps its own words, in front of them", () => {
+  const read = (el) => el.childNodes.map((c) => c.nodeType === 3 ? c.data : `<${c.getAttribute("aria-label")}>`);
+  send(tree(true, [
+    node(0, "Region", { kids: [1] }),
+    node(1, "Text", { label: "Read the terms first", kids: [2] }),
+    node(2, "Link", { label: "the terms", actions: "af" }),
+  ]));
+  assert.deepEqual(read(elOf(1)), ["Read the terms first", "<the terms>"]);
+  send(tree(false, [node(1, "Text", { label: "Read the notes, then the terms", kids: [3, 2] }), node(3, "Link", { label: "the notes", actions: "af" })]));
+  assert.deepEqual(read(elOf(1)), ["Read the notes, then the terms", "<the notes>", "<the terms>"], "its words said again, a kid come");
+  send(tree(false, [node(1, "Text", { label: "Nothing to read" })]));
+  assert.deepEqual(read(elOf(1)), ["Nothing to read"], "its kids gone");
+  send(tree(false, [node(1, "Text", { label: "Read this", kids: [4] }), node(4, "Link", { label: "this", actions: "af" })]));
+  assert.deepEqual(read(elOf(1)), ["Read this", "<this>"], "a kid come to words alone");
+  // (what is no text is named by its aria-label: none of its words left in it as others come)
+  send(tree(true, [node(0, "Region", { kids: [5] }), node(5, "Group", { label: "Row" })]));
+  send(tree(false, [node(5, "Group", { label: "Row", kids: [6] }), node(6, "Button", { label: "Open", actions: "a" })]));
+  assert.equal(elOf(5).childNodes.filter((c) => c.nodeType === 3 && c.data).length, 0, "said twice");
 });
 
 check("a Tab turning into a Button stays inside its Group", () => {
@@ -427,6 +559,58 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   const nent = nestedLink.dispatch("keydown", { key: "Enter" });
   assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
+});
+
+check("the browser's focus stays on a control that turns itself off, and goes as the app's does", () => {
+  for (const role of ["Button", "Checkbox"]) {
+    doc.activeElement = doc.body;
+    send(tree(true, [
+      node(0, "Region", { kids: [66, 67] }),
+      node(66, role, { label: "Once", actions: "af" }),
+      node(67, "Button", { label: "Next", actions: "af" }),
+    ], 66));
+    const el = elOf(66);
+    assert.equal(doc.activeElement, el);
+    send(tree(false, [node(66, role, { label: "Once", flags: "d" })], 66));
+    assert.equal(el.disabled, false, `${role}: a browser takes the focus from a <button> made disabled`);
+    assert.equal(el.getAttribute("aria-disabled"), "true");
+    assert.equal(el.tabIndex, -1, `${role}: no stop of Tab's, still able to keep the focus`);
+    assert.equal(doc.activeElement, el);
+    send(tree(false, [], 0));
+    assert.equal(doc.activeElement, doc.body, `${role}: the app's focus let go of`);
+  }
+  // (a reader's own place, where the app's focus never was, is left to it)
+  send(tree(false, [], 67));
+  elOf(66).focus();
+  send(tree(false, [], 0));
+  assert.equal(doc.activeElement, elOf(66));
+  doc.activeElement = doc.body;
+});
+
+check("what has the browser's focus keeps it as it and those beside it change places", () => {
+  const ids = (el) => el.children.map((c) => Number(c.dataset.a11yId));
+  const kids = (ks) => node(80, "Group", { label: "Links", kids: ks });
+  const link = (id, more = {}) => node(id, "Link", { label: `L${id}`, actions: "af", ...more });
+  // (82 has it itself; 84 holds what has it)
+  for (const [has, holds] of [[82, 82], [85, 84]]) {
+    doc.activeElement = doc.body;
+    send(tree(true, [
+      node(0, "Region", { kids: [80] }),
+      kids([81, 82, 83, 84]),
+      link(81), link(82), link(83), node(84, "Group", { label: "Held", kids: [85] }), link(85), link(86),
+    ], has));
+    const el = elOf(has);
+    assert.equal(doc.activeElement, el);
+    for (const ks of [[holds, 81, 83], [81, 83, holds], [83, holds, 81], [86, 83, 81, holds], [holds], [81, holds, 86]]) {
+      send(tree(false, [kids(ks), ...ks.filter((k) => k !== holds).map((k) => link(k))], has));
+      assert.deepEqual(ids(elOf(80)), ks, "in the order they are told");
+      assert.equal(doc.activeElement, el, `${has} keeps the focus as they come to ${ks}`);
+    }
+    // (moved off by who uses it: left there)
+    doc.activeElement = doc.body;
+    send(tree(false, [kids([holds, 81]), link(81)], has));
+    assert.equal(doc.activeElement, doc.body, "never taken back");
+  }
 });
 
 check("haspopup comes and goes as aria-haspopup", () => {

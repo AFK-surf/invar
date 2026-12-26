@@ -664,6 +664,30 @@ pub fn Tree::ask_action(self : Tree, action : String, at : Double, from? : Optio
 }
 
 ///|
+/// `action` asked of node `id` alone at `at` (a screen reader's Expand or Collapse of it), by the name `name` it is bound
+/// to (View::on_action): done where it is read out offering it now and takes input, as its press asked so would be
+/// (Tree::activate_at). Never passed on to another: where it does not take it, nothing is done. Whether it was taken.
+pub fn Tree::act_at(self : Tree, id : NodeId, action : Action, name : String, at : Double) -> Bool {
+  let took = signals::ref_new(false)
+  self.event(at, fn() {
+    self.pull()
+    if !self.takes_presses(id) || !self.allows(id) || self.leaving_at(id.at) || !self.said_now(id.at) {
+      return
+    }
+    guard self.nodes[id.at].interact.input.said is Some(s) && s.disabled != Some(true) && s.actions.contains(action) else {
+      return
+    }
+    for f in self.action_at(id.at, name) {
+      guard !took.v && self.alive_id(id) else { break }
+      took.v = self.with_acted_bool(id, fn() {
+        signals::untracked(fn() { f(ActionAt::{ action: name, at: at, keys: [], by: ActionBy::Asked }) })
+      })
+    }
+  })
+  took.v
+}
+
+///|
 /// The keys that do `action` from `from` as things are now (a menu's item's, a tip's, the shortcuts' list), the one a
 /// key matches first first: of the bindings that hold where the first node that does it is (none does: where `from`
 /// is), with `facts`.

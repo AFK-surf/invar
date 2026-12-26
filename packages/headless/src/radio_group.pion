@@ -39,6 +39,13 @@ pub enum GroupAxis {
   Both
 }
 ///|
+/// What a group or a control says of how it lies (view's Said, `vertical`): nothing where it lies across, its role's own
+/// way.
+fn said_vertical(vertical : Bool) -> Option[Bool] {
+  if vertical { Some(true) } else { Option::None }
+}
+
+///|
 /// One registered item of a `RadioGroup[K]`.
 struct GroupEntry[K] {
   node : view::View
@@ -194,8 +201,8 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
         Option::None
       } else {
         Some(match kind {
-          GroupKind::Radio => view::said(.RadioGroup, label=label())
-          GroupKind::Tab => view::said(.TabList, label=label())
+          GroupKind::Radio => view::said(.RadioGroup, label=label(), vertical?=said_vertical(axis is GroupAxis::Vertical))
+          GroupKind::Tab => view::said(.TabList, label=label(), vertical?=said_vertical(axis is GroupAxis::Vertical))
         },)
       }
     }))

@@ -68,13 +68,15 @@ fn link_id(base : Int, runs : Array[text::Run], k : Int) -> Int {
 }
 
 ///|
-/// The first of the runs that lead where run `k` does one after another (its link's, as link_id has it).
-fn link_first(runs : Array[text::Run], k : Int) -> Int {
-  let mut h = k
-  while h > 0 && runs[h - 1].link == runs[k].link {
-    h = h - 1
+/// The runs of the link whose first run is `first`, one after another: the first and the one after the last; none where
+/// no link starts there.
+fn link_runs(runs : Array[text::Run], first : Int) -> (Int, Int) {
+  guard first >= 0 && first < runs.length() && link_starts(runs, first) else { return (0, 0) }
+  let mut k = first + 1
+  while k < runs.length() && runs[k].link == runs[first].link {
+    k = k + 1
   }
-  h
+  (first, k)
 }
 
 ///|
@@ -100,18 +102,20 @@ fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
 
 ///|
 /// The pieces of line a paragraph's links laid out in `lay` are drawn on, at (ox, oy) (each line in the middle of
-/// `center_in` where given): each by its link's first run (link_first) and where it is (x0, y0, x1, y1), as
+/// `center_in` where given): each by its link's first run (link_starts) and where it is (x0, y0, x1, y1), as
 /// paint_run_grounds tells them: what a press on one of them presses, its words' own place on their line, not the
 /// line's room past them.
 fn rich_link_pieces(r : Rich, lay : RichLayout, ox0 : Double, oy : Double, center_in? : Double) -> Array[(Int, Double, Double, Double, Double)] {
   let center_in = center_in.unwrap_or(-1.0)
 
   let out = []
+  // (the first run of the link each is of, as they come)
+  let mut first = 0
   for k, run in r.runs {
     if run.link == "" {
       continue
     }
-    let first = link_first(r.runs, k)
+    if link_starts(r.runs, k) { first = k }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
@@ -3732,12 +3736,12 @@ fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Do
 
 ///|
 // Old paragraphs register link targets clipped to their layer. Tree views already
-// handle hits and give the first run of the held link directly.
-fn Ctx::run_pressed(self : Ctx, r : Rich, k : Int, held : Int, targets : Bool) -> Bool {
+// handle hits and give the held link's runs directly (link_runs).
+fn Ctx::run_pressed(self : Ctx, r : Rich, k : Int, held : (Int, Int), targets : Bool) -> Bool {
   if targets {
     r.runs[k].link != "" && self.pressed(link_id(r.base, r.runs, k))
   } else {
-    held >= 0 && link_first(r.runs, k) == held
+    k >= held.0 && k < held.1
   }
 }
 
@@ -3822,6 +3826,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
   let ink_dy = ink_dy.unwrap_or(0.0)
 
   let targets = clip is Some(_)
+  let held = if targets { (0, 0) } else { link_runs(r.runs, held) }
   let mut k = 0
   while k < r.runs.length() {
     let run = r.runs[k]

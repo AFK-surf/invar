@@ -1,0 +1,73 @@
+// What of a node can be seen once round corners cut it too (ShownWithin): held against every place looked at one by one.
+
+test "some of a piece is within all that cuts it at once just where some way of scrolling finds a place that is" {
+  let mut seed = 7
+  let some = fn(from : Double, to : Double) {
+    seed = (seed * 4005 + 6133) % 65536
+    from + (to - from) * (seed.to_double() / 65536.0)
+  }
+  let mut met = 0
+  let mut missed = 0
+  for _ in 0..<400 {
+    // (three boxes one in another, what is in each moved one way before it is cut there)
+    let bounds = collections::arr_makei(3, fn(k) {
+      let (x, y, w, h) = (some(-40.0, 40.0), some(-40.0, 40.0), some(40.0, 130.0), some(40.0, 130.0))
+      let r = 0.5 * dmin(w, h)
+      let g = if k == 0 { 0.0 } else { some(0.0, 40.0) }
+      ReachBound::{ at: (x, y, x + w, y + h), round: (some(0.0, r), some(0.0, r), some(0.0, r), some(0.0, r)), goes: if k == 1 { (0.0 - g, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0 - g, 0.0) } }
+    })
+    let (qx, qy) = (some(-40.0, 60.0), some(-40.0, 60.0))
+    let q = (qx, qy, qx + 12.0, qy + 12.0)
+    // (how far out of what cuts it the best place looked at is)
+    let mut best = 1.0e9
+    let steps = 12
+    let at = fn(k : Int) { k.to_double() / steps.to_double() }
+    for a in 0..=steps {
+      for b in 0..=steps {
+        for c in 0..=steps {
+          for d in 0..=steps {
+            let mut x = q.0 + 12.0 * at(a)
+            let mut y = q.1 + 12.0 * at(b)
+            let mut out = 0.0
+            for let mut k = 2; k >= 0; k = k - 1 {
+              let l = bounds[k]
+              let by = if k == 2 { at(c) } else { at(d) }
+              x += l.goes.0 * by
+              y += l.goes.2 * by
+              out = dmax(out, out_of(l, x, y))
+            }
+            best = dmin(best, out)
+          }
+        }
+      }
+    }
+    let got = ShownWithin::{ cut: reach_all, seen: reach_all, sure: reach_none, bounds: bounds }.meets(q)
+    // (a place found is one; where there is one, one looked at is no further off than they stand apart)
+    debug_assert(got || best > 0.0, "one is there, \{best}")
+    debug_assert(!got || best < 5.0, "none is near, \{best}")
+    if got { met += 1 } else { missed += 1 }
+  }
+  debug_assert(met > 40 && missed > 40, "both come: \{met}, \{missed}")
+}
+
+fn out_of(b : ReachBound, x : Double, y : Double) -> Double {
+  let (x0, y0, x1, y1) = b.at
+  let mut out = dmax(dmax(x0 - x, x - x1), dmax(y0 - y, y - y1))
+  let c = b.round
+  for k in [(x0 + c.0, y0 + c.0, -1.0, -1.0, c.0), (x1 - c.1, y0 + c.1, 1.0, -1.0, c.1), (x1 - c.2, y1 - c.2, 1.0, 1.0, c.2), (x0 + c.3, y1 - c.3, -1.0, 1.0, c.3)] {
+    let (dx, dy) = ((x - k.0) * k.2, (y - k.1) * k.3)
+    if dx > 0.0 && dy > 0.0 { out = dmax(out, (dx * dx + dy * dy).sqrt() - k.4) }
+  }
+  out
+}
+
+test "a corner is cut as round as it is, and a touch of it alone is no part of it" {
+  let of = fn(r : Double) {
+    ShownWithin::{ cut: (0.0, 0.0, 200.0, 200.0), seen: (0.0, 0.0, 200.0, 200.0), sure: reach_none, bounds: [ReachBound::{ at: (0.0, 0.0, 200.0, 200.0), round: (r, r, r, r), goes: corners_none }] }
+  }
+  // (its far corner on the round where r * r = (r - 15)^2 + (r - 22)^2)
+  let r = 37.0 + (2.0 * 15.0 * 22.0).sqrt()
+  debug_assert(of(r - 0.004).of(0.0, 0.0, 15.0, 22.0) is Some(_), "some of it shows")
+  debug_assert(of(r + 0.004).of(0.0, 0.0, 15.0, 22.0) is None, "none of it does")
+  debug_assert(of(100.0).of(0.0, 0.0, 200.0, 200.0) == Some((0.0, 0.0, 200.0, 200.0)), "all of it is told uncut by them")
+}

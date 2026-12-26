@@ -1410,8 +1410,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     auto w = slot.nodes.find(d.id);
     if (w != slot.nodes.end()) {
       d.parent = w->second.parent;
-      for (int k : w->second.kids)
-        if (std::find(d.kids.begin(), d.kids.end(), k) == d.kids.end()) let_go.push_back(k);
+      // (all it held: those something told still holds are in `held`, passed over below; never looked for in its list,
+      // which is as long)
+      let_go.insert(let_go.end(), w->second.kids.begin(), w->second.kids.end());
       if (w->second.kids != d.kids) shape = true;
       old[d.id] = w->second;
     } else {

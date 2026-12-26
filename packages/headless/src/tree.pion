@@ -441,7 +441,7 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
   }
   mount_part(parent, in_node.unwrap_or(false), made_for, loc, fn(v : view::View) {
     look(v, tr)
-    tree_wire_root(v, label)
+    tree_wire_root(v, label, multiple)
     v.on_key(fn(k) {
       if disabled() || !focus_in(v, false) {
         return false
@@ -535,9 +535,9 @@ fn tree_is_shift_move_key(k : view::Key) -> Bool {
 }
 
 ///|
-/// What a tree's node `v` says: a `Tree` called `label`.
-fn tree_wire_root(v : view::View, label : () -> String) -> Unit {
-  v.says(.By(fn() { Some(view::said(.Tree, label=label())) })) |> ignore
+/// What a tree's node `v` says: a `Tree` called `label`, `multiple` of its items to be selected or one.
+fn tree_wire_root(v : view::View, label : () -> String, multiple : Bool) -> Unit {
+  v.says(.By(fn() { Some(view::said(.Tree, label=label(), multiple=multiple)) })) |> ignore
 }
 
 ///|
