@@ -379,6 +379,14 @@ pub struct ComeStyle {
   pub mut come_spec : Option[(Double, (Double) -> Double)]
   pub mut come_foot : Bool
   pub mut come_grid : Double
+  /// How wide it comes to of itself once every way across (come_across) in it is done, its own or of what it holds:
+  /// said by its layout, NaN where there is none.
+  pub mut come_ask : Double
+  /// How wide it is given then by what lays it out, what is beside it counted: said by that; NaN where it said none.
+  /// Going across, how wide it was, said by what lets it go.
+  pub mut come_room : Double
+  /// How much of come_room is its content box's, said with it.
+  pub mut come_inner : Double
 }
 
 ///|
@@ -401,6 +409,9 @@ fn ComeStyle::new() -> ComeStyle {
     come_spec: Option::None,
     come_foot: false,
     come_grid: 0.0,
+    come_ask: 0.0 / 0.0,
+    come_room: 0.0 / 0.0,
+    come_inner: 0.0 / 0.0,
   }
 }
 
@@ -487,6 +498,8 @@ pub fn Style::come_mut(self : Style) -> ComeStyle {
   let e = self.extra()
   if physical_equal(e.come_style, no_come_style) {
     e.come_style = ComeStyle::new()
+    // (what lays its node out holds the shared one as its own: read anew there)
+    ls.style_restyles += 1
   }
   e.come_style
 }

@@ -140,6 +140,10 @@ let TARGET : Int = 4
 
 let MAIN_POS : Int = 5
 
+///|
+/// How wide a row's item is once every way across in the row is done (row_at_rest), till it is placed.
+let REST_MAIN : Int = MAIN_POS
+
 let CROSS_POS : Int = 6
 
 let MIN_MAIN : Int = 7
@@ -222,6 +226,7 @@ let SEEN_COMES_ACROSS : Int = 128
 let SEEN_ANY_COME : Int = 256
 let SEEN_ANY_NO_GAP : Int = 512
 let SEEN_ANY_DECLARED : Int = 1024
+let SEEN_ASKS : Int = 2048
 
 // Packed item alignment in `Pool::flags` (bits 12..14), avoiding an RC-managed `Array[Align]`.
 let ALIGN_SHIFT : Int = 12

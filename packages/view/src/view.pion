@@ -7698,17 +7698,19 @@ pub fn Tree::words_framed(self : Tree, id : NodeId) -> Bool {
 /// Where node `id`'s own words are set: its content box, its laid-out box less its padding and border (left, top, right,
 /// bottom taken in, against what holds it for percentages), and whether they stand in the middle of its height
 /// (View::words_middle). (0, 0, 0, 0, false) for one gone. Every reading of its words against its box goes through it:
-/// how they are drawn, picked, pointed at and checked.
+/// how they are drawn, picked, pointed at and checked. On its way along a row it cuts them (Content::clips_self), set
+/// whole, past its right: less than nothing taken in there.
 pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Bool) {
   guard self.alive_id(id) else { return (0.0, 0.0, 0.0, 0.0, false) }
   let n = self.nodes[id.at]
-  // (no padding, no words_middle: its whole box, Look::words_framed)
+  // (no padding, no words_middle, on no way: its whole box, Look::words_framed)
   if !n.words_framed() {
     return (0.0, 0.0, 0.0, 0.0, false)
   }
   let p = n.parent()
   let cb_w = if p >= 0 && p < self.nodes.length() { self.nodes[p].flex.width } else { n.flex.width }
   let (l, t, r, b) = n.flex.style.content_inset(cb_w)
+  let r = if n.coming() { r - (n.flex.style.laid_across(n.flex.width) - n.flex.width) } else { r }
   (l, t, r, b, n.look.words_middle())
 }
 
@@ -17462,6 +17464,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       }
       come.come_spec = spec
       come.come_foot = foot
+      // (going along a row, what it holds laid out as wide as it stood; turned back on its way, as wide as it was to be)
+      if come.come_across && to <= 0.0 && (!n.coming() || come.come_at == at) { come.come_room = from }
       come.come_from = from
       come.come_v = speed
       come.come_to = to

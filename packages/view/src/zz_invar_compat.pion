@@ -2693,7 +2693,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.edge_color = edge.1
         p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
         p.has_words_drawn = c.words_drawn is Some(_)
-        p.words_framed = (df & node_words_inset) != 0L || n.look.words_framed()
+        p.words_framed = (df & (node_words_inset | node_coming)) != 0L || n.look.words_framed()
         return false
       }
       Option::None => ()
@@ -2712,7 +2712,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
   let edge = l.edge
   p.edge_w = edge.0
   p.edge_color = edge.1
-  p.words_framed = (df & node_words_inset) != 0L || l.words_framed()
+  p.words_framed = (df & (node_words_inset | node_coming)) != 0L || l.words_framed()
   let ext = l.extra_part
   if physical_equal(ext, default_look_extra) {
     p.ground = l.ground
