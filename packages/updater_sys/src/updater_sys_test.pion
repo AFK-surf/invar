@@ -199,7 +199,7 @@ test "updater_sys symlink, signal, pipe, pid_exe_path, range read, streaming wri
     let ready = tmp + "/usr2.ready"
     let spawned = spawn_detached(
       "/bin/sh",
-      ["sh", "-c", "trap 'exit 0' USR2; : > \"$1\"; sleep 15 & wait $!", "sh", ready],
+      ["sh", "-c", "sleep 15 >/dev/null 2>&1 & p=$!; trap 'kill $p 2>/dev/null; exit 0' USR2; : > \"$1\"; wait $p", "sh", ready],
       cwd=tmp,
     )
     match spawned {
