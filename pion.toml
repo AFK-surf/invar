@@ -34,6 +34,7 @@ members = [
   "packages/paint",
   "packages/damage",
   "packages/damage/parity",
+  "packages/damage/judge",
   "packages/skia",
   "packages/svg",
 

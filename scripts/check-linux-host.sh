@@ -168,10 +168,16 @@ PID_PARITY=""
 PARITY_WAITED=0
 PID_GLES=""
 GLES_WAITED=0
+PID_JUDGE=""
+JUDGE_WAITED=0
 cleanup_bg() {
   local rc=$?
   if [ -n "${PID_PARITY:-}" ] && [ "$PARITY_WAITED" -eq 0 ]; then
     wait "$PID_PARITY" 2>/dev/null || true
+  fi
+  if [ -n "${PID_JUDGE:-}" ] && [ "$JUDGE_WAITED" -eq 0 ]; then
+    [ "$rc" -eq 0 ] || kill "$PID_JUDGE" 2>/dev/null || true
+    wait "$PID_JUDGE" 2>/dev/null || true
   fi
   if [ -n "${PID_GLES:-}" ] && [ "$GLES_WAITED" -eq 0 ]; then
     # (a run given up stops gles_render_test's parts rather than waiting them out)
@@ -189,6 +195,16 @@ if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
     "$PIONC" test packages/damage/parity
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
   PID_PARITY=$!
+fi
+# CI covers packages/damage/judge in linux-x86_64 Stage 2 (where GALLIUM_DRIVER=llvmpipe auto-enforces GLES);
+# standalone host runs with PIONC execute it here alongside gles_render_test unless --build-only or --skip-gles.
+if [ -n "$PIONC" ] && [ "$BUILD_ONLY" != "1" ] && [ "$SKIP_GLES" != "1" ]; then
+  (
+    set -euo pipefail
+    echo "==> Running $PIONC test packages/damage/judge (random frames in parts and whole, by gles_render.h)"
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe INVAR_JUDGE_REQUIRE_GLES=1 "$PIONC" test packages/damage/judge
+  ) > "$TEST_LOG_DIR/damage_judge.log" 2>&1 &
+  PID_JUDGE=$!
 fi
 
 # gles_render_test is the longest single-core llvmpipe test and does not link against libinvar_host_linux.a; start it
@@ -1144,6 +1160,12 @@ if [ -n "$PID_PARITY" ]; then
   PARITY_WAITED=1
   cat "$TEST_LOG_DIR/damage_parity.log"
 fi
+JUDGE_FAIL=0
+if [ -n "$PID_JUDGE" ]; then
+  wait "$PID_JUDGE" || JUDGE_FAIL=1
+  JUDGE_WAITED=1
+  cat "$TEST_LOG_DIR/damage_judge.log"
+fi
 
 if [ "$C_TEST_FAIL" -ne 0 ]; then
   echo "ERROR: One or more Linux native C unit tests failed!" >&2
@@ -1151,6 +1173,10 @@ if [ "$C_TEST_FAIL" -ne 0 ]; then
 fi
 if [ "$PARITY_FAIL" -ne 0 ]; then
   echo "ERROR: packages/damage/parity test failed!" >&2
+  exit 1
+fi
+if [ "$JUDGE_FAIL" -ne 0 ]; then
+  echo "ERROR: packages/damage/judge test failed!" >&2
   exit 1
 fi
 
