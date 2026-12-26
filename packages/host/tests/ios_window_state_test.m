@@ -1,6 +1,6 @@
 // packages/host/native/ios_window_state.h tests: iPadOS 26+ windowed top-left
-// control ("traffic light") detection across windowed, fullscreen, iPhone,
-// asymmetric single-corner, and RTL cases.
+// control ("traffic light") detection and pre-controller / runtime orientation
+// state transitions.
 //   cc -Wall -Wextra -Werror -Ipackages/host/native \
 //     packages/host/tests/ios_window_state_test.m -lm \
 //     -o target/ios_window_state_test && target/ios_window_state_test
@@ -73,6 +73,85 @@ int main(void) {
   CHECK(mb_ios_window_has_top_left_controls((MBIOSEdgeInsets){ 10.0, 0.0, 10.0, 0.0 },
                                             (MBIOSEdgeInsets){ 10.0, 9.5, 10.0, 66.0 },
                                             (MBIOSEdgeInsets){ 53.0, 0.0, 10.0, 0.0 }) == 0);
+
+  // Orientation state: pre-controller calls must persist into controller init.
+  // 13. set_turnable(1) before controller attach -> turnable == 1, iPhone allows landscape & portrait.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1;
+    CHECK(mb_ios_orientation_set_turnable(&st, 1) == 0);
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 0 && turnable == 1);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 1, turnable) == MB_IOS_ORIENT_ALL);
+  }
+
+  // 14. set_turnable(1) then set_turnable(0) before attach -> turnable == 0, iPhone stays portrait.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1;
+    CHECK(mb_ios_orientation_set_turnable(&st, 1) == 0);
+    CHECK(mb_ios_orientation_set_turnable(&st, 0) == 0);
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 0 && turnable == 0);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_PORTRAIT);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 1, turnable) == MB_IOS_ORIENT_ALL);
+  }
+
+  // 15. set_sideways(1) before attach -> sideways == 1, landscape takes precedence over turnable/hinge/iPad.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1;
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 0);
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 1 && turnable == 0);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, 0) == MB_IOS_ORIENT_LANDSCAPE);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, 1) == MB_IOS_ORIENT_LANDSCAPE);
+    CHECK(mb_ios_orientation_mask(sideways, 1, 0, 0) == MB_IOS_ORIENT_LANDSCAPE);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 1, 0) == MB_IOS_ORIENT_LANDSCAPE);
+  }
+
+  // 16. set_sideways(1) then set_sideways(0) before attach -> sideways == 0, iPhone portrait.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1;
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 0);
+    CHECK(mb_ios_orientation_set_sideways(&st, 0) == 0);
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 0 && turnable == 0);
+    CHECK(mb_ios_orientation_mask(sideways, 0, 0, turnable) == MB_IOS_ORIENT_PORTRAIT);
+  }
+
+  // 17. Runtime toggles after attach report changes once and keep precedence rules.
+  {
+    MBIOSOrientationState st = MB_IOS_ORIENTATION_STATE_INIT;
+    int32_t sideways = -1, turnable = -1;
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 0 && turnable == 0);
+    CHECK(mb_ios_orientation_set_turnable(&st, 0) == 0);
+    CHECK(mb_ios_orientation_set_turnable(&st, 1) == 1);
+    CHECK(mb_ios_orientation_set_turnable(&st, 2) == 0);
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 1);
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 0);
+    CHECK(mb_ios_orientation_mask(st.sideways, 0, 0, st.turnable) == MB_IOS_ORIENT_LANDSCAPE);
+    // Turning turnable off while sideways stays landscape.
+    CHECK(mb_ios_orientation_set_turnable(&st, 0) == 1);
+    CHECK(mb_ios_orientation_mask(st.sideways, 0, 0, st.turnable) == MB_IOS_ORIENT_LANDSCAPE);
+    // Re-enable turnable and exit sideways -> falls back to all-but-upside-down on iPhone.
+    CHECK(mb_ios_orientation_set_turnable(&st, 1) == 1);
+    CHECK(mb_ios_orientation_set_sideways(&st, 0) == 1);
+    CHECK(mb_ios_orientation_mask(st.sideways, 0, 0, st.turnable) == MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN);
+    // Exiting turnable restores portrait on iPhone (and all-but-upside-down on a foldable).
+    CHECK(mb_ios_orientation_set_turnable(&st, 0) == 1);
+    CHECK(mb_ios_orientation_mask(st.sideways, 0, 0, st.turnable) == MB_IOS_ORIENT_PORTRAIT);
+    CHECK(mb_ios_orientation_mask(st.sideways, 1, 0, st.turnable) == MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN);
+    // Re-attaching a new controller inherits the latest state.
+    CHECK(mb_ios_orientation_set_sideways(&st, 1) == 1);
+    sideways = -1;
+    turnable = -1;
+    mb_ios_orientation_attach(&st, &sideways, &turnable);
+    CHECK(sideways == 1 && turnable == 0);
+  }
 
   if (failed) return 1;
   printf("ios_window_state_test: OK\n");

@@ -313,6 +313,7 @@ public class MainActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             c.setSystemBarsAppearance(dark ? 0 : bars, bars);
         }
+        if (Host.orientation.hidesSidewaysBars(over())) Host.applySidewaysBars(this, true);
         Host.attachView(this, view);
         Host.systemDark = night(getResources().getConfiguration());
         Host.fontScale = getResources().getConfiguration().fontScale;
