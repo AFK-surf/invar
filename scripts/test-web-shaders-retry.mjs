@@ -96,7 +96,7 @@ function runGate(plan, env = {}, probeServer, onProbe) {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CHECK, '--json'], {
-      env: { ...process.env, CHROME_BIN: bin, FAKE_PLAN: plan, FAKE_LAUNCHES: launches, FAKE_ARGS: argsFile, ...env },
+      env: { ...process.env, WEB_SHADER_MAX_ATTEMPTS: '2', WEB_SHADER_RETRY_DELAY_MS: '0', CHROME_BIN: bin, FAKE_PLAN: plan, FAKE_LAUNCHES: launches, FAKE_ARGS: argsFile, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     probeServer?.once('connection', socket => {
@@ -208,6 +208,44 @@ test('silent-gpu-dead report triggers one retry and recovers', async () => {
   assert.equal(r.launches, 2);
   assert.match(r.stderr, /silent-gpu-dead:main:rgba=0,0,0,0:err=0/);
   assert.match(r.stderr, /browser attempt 1 failed before answering, retrying/);
+});
+
+test('two consecutive silent-gpu-dead reports recover on attempt 3 when WEB_SHADER_MAX_ATTEMPTS=3', async () => {
+  const r = await runGate('silent-gpu-dead,silent-gpu-dead,pass', {
+    WEB_SHADER_TIMEOUT_MS: '60000',
+    WEB_SHADER_MAX_ATTEMPTS: '3',
+    WEB_SHADER_RETRY_DELAY_MS: '10',
+  });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.browserAttempts, 3);
+  assert.equal(r.launches, 3);
+  assert.match(r.stderr, /browser attempt 1 failed before answering, retrying in 10ms/);
+  assert.match(r.stderr, /browser attempt 2 failed before answering, retrying in 10ms/);
+});
+
+test('two consecutive silent-gpu-dead reports fail when WEB_SHADER_MAX_ATTEMPTS=2', async () => {
+  const r = await runGate('silent-gpu-dead,silent-gpu-dead,pass', {
+    WEB_SHADER_TIMEOUT_MS: '60000',
+    WEB_SHADER_MAX_ATTEMPTS: '2',
+    WEB_SHADER_RETRY_DELAY_MS: '0',
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.report.ok, false);
+  assert.equal(r.launches, 2);
+  assert.match(r.report.error, /silent-gpu-dead:main:rgba=0,0,0,0:err=0/);
+});
+
+test('a failing report is never retried even when WEB_SHADER_MAX_ATTEMPTS=3', async () => {
+  const r = await runGate('fail,pass', {
+    WEB_SHADER_TIMEOUT_MS: '60000',
+    WEB_SHADER_MAX_ATTEMPTS: '3',
+    WEB_SHADER_RETRY_DELAY_MS: '10',
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.report.ok, false);
+  assert.equal(r.report.browserAttempts, 1);
+  assert.equal(r.launches, 1);
 });
 
 test('probeGpuReadbackAlive distinguishes alive clear readback from silent all-zero dead GPU', () => {
