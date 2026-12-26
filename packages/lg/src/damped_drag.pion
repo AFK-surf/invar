@@ -22,6 +22,10 @@ fn jelly_spring() -> motion::Spec {
   motion::spring(ratio=lg_jelly_ratio, stiffness=lg_jelly_omega * lg_jelly_omega, threshold=0.000001)
 }
 
+fn jelly_down_spring() -> motion::Spec {
+  motion::spring(ratio=1.0, stiffness=900.0, threshold=0.00002)
+}
+
 let lg_lens_alpha_floor : Double = 0.05
 
 fn lg_lift_curve(p : Double) -> Double {
@@ -42,6 +46,30 @@ fn lg_soft_cap_grow_x(base_grow_x : Double, vel_extra : Double, cap : Double) ->
   }
 }
 
+// Keep the deadline as well as the cancellation handle. A new control can take over the
+// moment even when the view that first scheduled it is still fading out.
+struct DragMoment {
+  at : Double
+  run : (view::View) -> Unit
+  stop : () -> Unit
+}
+
+fn cancel_drag_moment(slot : signals::Ref[Option[DragMoment]]) -> Unit {
+  if slot.v is Some(m) {
+    slot.v = None
+    (m.stop)()
+  }
+}
+
+fn drag_moment(slot : signals::Ref[Option[DragMoment]], n : view::View, at : Double, run : (view::View) -> Unit) -> Unit {
+  cancel_drag_moment(slot)
+  let stop = n.at_moment(at, fn() {
+    slot.v = None
+    run(n)
+  })
+  slot.v = Some(DragMoment::{ at, run, stop })
+}
+
 pub struct DampedDrag {
   lo : Double
   mut hi : Double
@@ -54,16 +82,18 @@ pub struct DampedDrag {
   scale_x : motion::NodeWay
   scale_y : motion::NodeWay
   node : signals::Ref[Option[view::View]]
+  // Shared controls in mount order, each with a way to restore its own value.
+  controls : Array[(view::View, () -> Unit)]
   last : signals::Ref[Option[(Double, Double)]]
-  letting_go : signals::Ref[Option[() -> Unit]]
-  stilling : signals::Ref[Option[() -> Unit]]
+  letting_go : signals::Ref[Option[DragMoment]]
+  stilling : signals::Ref[Option[DragMoment]]
   press_gen : signals::Signal[Int]
   jelly_w : motion::NodeWay
   jelly_on : signals::Ref[Bool]
   speed_aim : signals::Ref[Double]
   jelly_at : signals::Ref[Double]
   jelly_unit : signals::Ref[Double]
-  jelly_still : signals::Ref[Option[() -> Unit]]
+  jelly_still : signals::Ref[Option[DragMoment]]
 }
 
 pub fn DampedDrag::new(
@@ -87,6 +117,7 @@ pub fn DampedDrag::new(
     scale_x: motion::NodeWay::new(rest_scale),
     scale_y: motion::NodeWay::new(rest_scale),
     node: ui::ref_new(None),
+    controls: [],
     last: ui::ref_new(None),
     letting_go: ui::ref_new(None),
     stilling: ui::ref_new(None),
@@ -102,6 +133,82 @@ pub fn DampedDrag::new(
 
 pub fn DampedDrag::attach(self : DampedDrag, n : view::View) -> Unit {
   self.node.v = Some(n)
+}
+
+// NodeWay owns an end notification on the old clock. Continue from the position and
+// velocity at the change of clock, including the scale of a lens already going down.
+fn DampedDrag::move_clock(self : DampedDrag, n : view::View) -> Unit {
+  if self.node.v is Some(old) && old.same(n) { return }
+  self.attach(n)
+  let now = n.cause_at()
+  let carry = fn(way : motion::NodeWay, spec : motion::Spec) -> Unit {
+    if way.goes_at(now) { way.put_at(n, way.value_at(now), way.target(), spec, now) }
+  }
+  carry(self.value_w, value_spring(self.threshold))
+  carry(self.speed_w, speed_spring(self.threshold))
+  carry(self.press_w, motion::backdrop_press_spring)
+  carry(self.scale_x, motion::backdrop_scale_x_spring)
+  carry(self.scale_y, motion::backdrop_scale_y_spring)
+  if self.jelly_on.v {
+    carry(self.jelly_w, if self.pressing() { jelly_spring() } else { jelly_down_spring() })
+  }
+  for slot in [self.letting_go, self.stilling, self.jelly_still] {
+    if slot.v is Some(m) { drag_moment(slot, n, m.at, m.run) }
+  }
+}
+
+fn DampedDrag::attach_control(
+  self : DampedDrag,
+  node : view::View,
+  shared : Bool,
+  initial : Double,
+  restore : () -> Unit,
+) -> signals::Signal[Int] {
+  let own = signals::signal(-1)
+  if !shared {
+    self.attach(node)
+    return own
+  }
+  // A fresh drag keeps its initial value. During an overlap the old hand can still be
+  // dragging, so wait for it to leave before reconciling with the new control.
+  signals::untracked(fn() {
+    let resume = self.node.v is Some(old) && !old.alive()
+    self.move_clock(node)
+    if resume && self.target() != initial { self.slide_to(initial) }
+  })
+  self.controls.push((node, restore))
+  node.owns(fn() {
+    for i, entry in self.controls {
+      if entry.0.same(node) {
+        self.controls.remove(i)
+        break
+      }
+    }
+    // With at_once the old control can be disposed just before the new one mounts.
+    signals::after_flush(fn() {
+      signals::untracked(fn() {
+        let mine = own.untracked() == self.press_gen.untracked()
+        if self.controls.is_empty() {
+          if mine || self.letting_go.v.is_some() || !self.pressing() { self.drop_lens() }
+          return
+        }
+        let (next, again) = self.controls[self.controls.length() - 1]
+        self.move_clock(next)
+        again()
+        if mine && self.pressing() && self.letting_go.v is None { self.release() }
+      })
+    })
+  })
+  own
+}
+
+// An application can take the lens before or during a gesture, including in its callback.
+fn DampedDrag::press_for(self : DampedDrag, node : view::View, own : signals::Signal[Int]) -> Bool {
+  if self.pressing() && self.letting_go.v is None && own.untracked() != self.press_gen.untracked() { return false }
+  self.move_clock(node)
+  self.press()
+  own.set(self.press_gen.untracked())
+  true
 }
 
 /// Updates the upper drag bound (clamped to `>= self.lo`), used when a segmented control's item count changes.
@@ -215,9 +322,9 @@ fn DampedDrag::aim_speed(self : DampedDrag, n : view::View, to : Double) -> Unit
 pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   let n = self.at()
   self.last.v = None
-  self.cancel_release()
-  self.cancel_still()
-  self.cancel_jelly_still()
+  cancel_drag_moment(self.letting_go)
+  cancel_drag_moment(self.stilling)
+  cancel_drag_moment(self.jelly_still)
   self.press_gen.set(self.press_gen.untracked() + 1)
   self.speed_aim.v = 0.0
   self.jelly_at.v = -1.0
@@ -227,41 +334,10 @@ pub fn DampedDrag::press(self : DampedDrag) -> Unit {
   self.scale_y.go(n, self.held_scale, motion::backdrop_scale_y_spring)
 }
 
-fn DampedDrag::cancel_release(self : DampedDrag) -> Unit {
-  match self.letting_go.v {
-    Some(f) => {
-      self.letting_go.v = None
-      f()
-    }
-    None => ()
-  }
-}
-
-/// Call off the pending "the finger has stopped" moment of the jelly (DampedDrag::update_value).
-fn DampedDrag::cancel_jelly_still(self : DampedDrag) -> Unit {
-  match self.jelly_still.v {
-    Some(f) => {
-      self.jelly_still.v = None
-      f()
-    }
-    None => ()
-  }
-}
-
-fn DampedDrag::cancel_still(self : DampedDrag) -> Unit {
-  match self.stilling.v {
-    Some(f) => {
-      self.stilling.v = None
-      f()
-    }
-    None => ()
-  }
-}
-
 pub fn DampedDrag::drop_lens(self : DampedDrag) -> Unit {
-  self.cancel_release()
-  self.cancel_still()
-  self.cancel_jelly_still()
+  cancel_drag_moment(self.letting_go)
+  cancel_drag_moment(self.stilling)
+  cancel_drag_moment(self.jelly_still)
   self.press_w.put(0.0)
   self.scale_x.put(self.rest_scale)
   self.scale_y.put(self.rest_scale)
@@ -309,18 +385,22 @@ pub fn DampedDrag::release(
   press_cutoff~ : Double = 0.0,
 ) -> Unit {
   let n = self.at()
-  self.cancel_release()
+  if !n.alive() {
+    self.drop_lens()
+    return
+  }
+  cancel_drag_moment(self.letting_go)
   // (the finger is lifted: no "it has stopped" kick is due any more)
-  self.cancel_jelly_still()
+  cancel_drag_moment(self.jelly_still)
   let now = n.cause_at()
   if !self.pressing() && self.press_w.value_at(now) <= 0.001 {
     return
   }
   let aim = self.value_w.target()
-  let down = fn() -> Unit {
+  let down = fn(n : view::View) -> Unit {
     if self.jelly_on.v {
       // (the droplet going down, its jelly dies down with it: critically damped, well within a motion's budget)
-      self.jelly_w.go(n, 0.0, motion::spring(ratio=1.0, stiffness=900.0, threshold=0.00002), velocity=self.jelly_speed_at(n.cause_at()))
+      self.jelly_w.go(n, 0.0, jelly_down_spring(), velocity=self.jelly_speed_at(n.cause_at()))
     }
     self.press_w.go(n, 0.0, motion::backdrop_press_spring)
     self.scale_x.go(n, self.rest_scale, motion::backdrop_scale_x_spring)
@@ -336,37 +416,26 @@ pub fn DampedDrag::release(
     } else {
       press_end
     }
-    if still_at <= down_at {
-      if press_cutoff > 0.0 {
-        self.press_w.put(0.0)
+    let still = fn(_node : view::View) -> Unit {
+      if !self.pressing() {
+        if press_cutoff > 0.0 { self.press_w.put(0.0) }
+        self.scale_x.put(self.rest_scale)
+        self.scale_y.put(self.rest_scale)
+        self.speed_w.put(0.0)
+        // The droplet is down. Its jelly need no longer run unseen.
+        self.jelly_w.put(0.0)
       }
-      self.scale_x.put(self.rest_scale)
-      self.scale_y.put(self.rest_scale)
-      self.speed_w.put(0.0)
-      self.jelly_w.put(0.0)
+    }
+    if still_at <= down_at {
+      still(n)
     } else {
-      self.cancel_still()
-      self.stilling.v = Some(
-        n.at_moment(still_at, fn() -> Unit {
-          self.stilling.v = None
-          if !self.pressing() {
-            if press_cutoff > 0.0 {
-              self.press_w.put(0.0)
-            }
-            self.scale_x.put(self.rest_scale)
-            self.scale_y.put(self.rest_scale)
-            self.speed_w.put(0.0)
-            // (the droplet is down: what is left of its jelly need not run on, unseen)
-            self.jelly_w.put(0.0)
-          }
-        }),
-      )
+      drag_moment(self.stilling, n, still_at, still)
     }
   }
   let within = if relative_trip {
     let dist = (aim - self.value_w.value_at(now)).abs()
     if dist <= self.threshold {
-      down()
+      down(n)
       return
     }
     dist * within_frac
@@ -375,7 +444,7 @@ pub fn DampedDrag::release(
   }
   let near = fn(t : Double) -> Bool { (self.value_w.value_at(t) - aim).abs() < within }
   if near(now) || !self.value_w.goes_at(now) {
-    down()
+    down(n)
     return
   }
   let end = self.value_w.end()
@@ -386,11 +455,7 @@ pub fn DampedDrag::release(
   if t > end {
     t = end
   }
-  let stop = n.at_moment(t, fn() -> Unit {
-    self.letting_go.v = None
-    down()
-  })
-  self.letting_go.v = Some(stop)
+  drag_moment(self.letting_go, n, t, down)
 }
 
 pub fn DampedDrag::update_value(self : DampedDrag, v : Double) -> Unit {
@@ -413,29 +478,20 @@ pub fn DampedDrag::update_value(self : DampedDrag, v : Double) -> Unit {
   if self.jelly_on.v && self.pressing() {
     // (a finger that has not moved for a few frames has stopped: the jelly is told so then, as iOS 27's is, not
     // once the value's own spring comes to rest)
-    self.cancel_jelly_still()
-    self.jelly_still.v = Some(
-      n.at_moment(now + lg_jelly_still_ms, fn() -> Unit {
-        self.jelly_still.v = None
-        match self.last.v {
-          Some((_, at)) if at == now => self.aim_speed(n, 0.0)
-          _ => ()
-        }
-      }),
-    )
+    drag_moment(self.jelly_still, n, now + lg_jelly_still_ms, fn(clock) {
+      match self.last.v {
+        Some((_, at)) if at == now => self.aim_speed(clock, 0.0)
+        _ => ()
+      }
+    })
   }
 }
 
 fn DampedDrag::still_at_rest(self : DampedDrag, n : view::View) -> Unit {
-  self.cancel_still()
-  let end = self.value_w.end()
-  self.stilling.v = Some(
-    n.at_moment(end, fn() -> Unit {
-      self.stilling.v = None
-      self.last.v = None
-      self.aim_speed(n, 0.0)
-    }),
-  )
+  drag_moment(self.stilling, n, self.value_w.end(), fn(clock) {
+    self.last.v = None
+    self.aim_speed(clock, 0.0)
+  })
 }
 
 pub fn DampedDrag::settle_to(
@@ -446,8 +502,8 @@ pub fn DampedDrag::settle_to(
   press_cutoff~ : Double = 0.0,
 ) -> Unit {
   let n = self.at()
-  self.cancel_still()
-  self.cancel_jelly_still()
+  cancel_drag_moment(self.stilling)
+  cancel_drag_moment(self.jelly_still)
   self.last.v = None
   let to = clamp(v, self.lo, self.hi)
   self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)
@@ -468,8 +524,8 @@ pub fn DampedDrag::animate_to(
 
 pub fn DampedDrag::slide_to(self : DampedDrag, v : Double) -> Unit {
   let n = self.at()
-  self.cancel_still()
-  self.cancel_jelly_still()
+  cancel_drag_moment(self.stilling)
+  cancel_drag_moment(self.jelly_still)
   self.last.v = None
   let to = clamp(v, self.lo, self.hi)
   self.value_w.go(n, to, value_spring(self.threshold), marks_turn=true)

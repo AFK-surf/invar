@@ -36,6 +36,9 @@ let slider_stops_lean : Double = 0.25
 /// `change` hears the value as it goes (each `step` it reaches, `step` 0: every move); `committed` hears it once the hand
 /// lets go, or at once for a pointer's click on the track or a key's step: what must not happen on every move (a device written to)
 /// goes there. While held, a `value` coming back from the caller does not move the thumb.
+/// On release the thumb settles on the value the caller kept. A caller can refuse the change, limit it or apply it
+/// later. The commit still reports the value the hand requested. A drag called off commits what it has already told
+/// `change`, however it was called off.
 /// Supports discrete `stops`, adaptive `thumb_label`, and floating `value_bubble` while pressed.
 pub fn liquid_slider_node(
   parent : view::View,
@@ -61,9 +64,15 @@ pub fn liquid_slider_node(
   drag? : DampedDrag,
   loc~ : String = "",
 ) -> view::View {
+  let first = signals::untracked(value)
+  let initial = if first == first {
+    first
+  } else {
+    match drag { Some(d) => signals::untracked(fn() { d.target() }); None => least }
+  }
   let dd = match drag {
     Some(d) => d
-    None => DampedDrag::new(signals::untracked(value), lo=least, hi=most, threshold=threshold, held_scale=slider_thumb_held_scale)
+    None => DampedDrag::new(initial, lo=least, hi=most, threshold=threshold, held_scale=slider_thumb_held_scale)
   }
   let span = most - least
   let has_stops = stops > 1
@@ -100,14 +109,19 @@ pub fn liquid_slider_node(
   }
   let snapped = fn(v : Double) -> Double { headless::slider_snap(v, least, most, step) }
   let on_thumb = ui::ref_new(false)
+  let destination : signals::Signal[Option[Double]] = signals::signal(Some(initial))
+  // This control's own node and its press. A shared drag can be at another control's node.
+  let press : signals::Ref[Option[(view::View, signals::Signal[Int])]] = ui::ref_new(None)
+  // Whether the current press has told `change` anything. A cancel commits that and nothing else.
+  let reported = ui::ref_new(false)
   let lens_lifted = ui::ref_new(false)
   let holding : signals::Signal[Bool] = signals::signal(false)
   let start_x = fref(0.0)
   let start_v = fref(0.0)
   let last_x = fref(0.0)
   let told = fref(0.0)
-  let raw_drag_val = fref(signals::untracked(value))
-  let felt_stop = ui::ref_new(stop_index_of(signals::untracked(value)))
+  let raw_drag_val = fref(initial)
+  let felt_stop = ui::ref_new(stop_index_of(initial))
   let live_stop : signals::Signal[Option[Int]] = signals::signal_by(None, same=opt_int_eq)
   let live_val = fn() -> Double {
     if has_stops {
@@ -120,17 +134,18 @@ pub fn liquid_slider_node(
     }
   }
   let no_lens_now = fn() -> Bool {
-    let host_solid = match dd.node.v {
-      Some(h) => h.glass_solid()
+    let host_solid = match press.v {
+      Some((node, _)) => node.glass_solid()
       None => false
     }
     host_solid || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
   }
   let lift_lens = fn() -> Unit {
     if !no_lens_now() && !lens_lifted.v {
+      guard press.v is Some((node, own)) else { return }
       lens_lifted.v = true
       holding.set(true)
-      dd.press()
+      dd.press_for(node, own) |> ignore
     }
   }
   // (the value as the hand has it, told on only as it reaches another step)
@@ -143,45 +158,43 @@ pub fn liquid_slider_node(
     let s = snapped(raw)
     if s != told.v {
       told.v = s
+      reported.v = true
       change(s)
     }
   }
-  let let_go = fn() -> Unit {
+  // A seek bar can temporarily have no ratio between tracks. Keep the last target
+  // until its owner supplies a number again.
+  let kept_value = fn() -> Double {
+    let kept = signals::untracked(value)
+    if kept == kept { kept } else { dd.target() }
+  }
+  let let_go = fn(commit : Option[Double]) -> Unit {
+    guard press.v is Some((node, own)) else { return }
     on_thumb.v = false
     let was_lifted = lens_lifted.v
     lens_lifted.v = false
     holding.set(false)
-    if has_stops {
-      let sn = value_of_stop(felt_stop.v)
-      live_stop.set(None)
-      if no_lens_now() {
-        dd.drop_lens()
-        dd.slide_to(sn)
-      } else if was_lifted {
-        dd.settle_to(sn, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-      } else {
-        dd.slide_to(sn)
+    if has_stops { live_stop.set(None) }
+    if commit is Some(requested) {
+      if requested != told.v {
+        told.v = requested
+        change(requested)
       }
-      if sn != told.v {
-        told.v = sn
-        change(sn)
-      }
-      committed(sn)
+      committed(requested)
+    }
+    if !node.alive() { return }
+    // The value might never have changed, or it changed while the hand had the thumb.
+    let target = kept_value()
+    destination.set(Some(target))
+    if own.untracked() != dd.press_gen.untracked() {
+      dd.slide_to(target)
+    } else if no_lens_now() {
+      dd.drop_lens()
+      dd.slide_to(target)
+    } else if was_lifted {
+      dd.settle_to(target, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
     } else {
-      let s = snapped(dd.target())
-      if no_lens_now() {
-        dd.drop_lens()
-        dd.slide_to(s)
-      } else if was_lifted {
-        dd.settle_to(s, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-      } else {
-        dd.slide_to(s)
-      }
-      if s != told.v {
-        told.v = s
-        change(s)
-      }
-      committed(s)
+      dd.slide_to(target)
     }
   }
   // (the thumb's width on a track `w` wide: a labelled thumb grows to its label)
@@ -207,11 +220,15 @@ pub fn liquid_slider_node(
     (tx - slider_touch_reach, h / 2.0 - half, tx + thumb_w_on(w) + slider_touch_reach, h / 2.0 + half)
   }
   let hand = fn(d : view::Drag) -> Unit {
-    if disabled() || d.w <= 0.0 {
+    // A hold called off by the window, a key or the slider leaving is told with no size (Tree::hold_lost_in).
+    let ends = d.kind == .Up || d.kind == .Off
+    if disabled() || (d.w <= 0.0 && !ends) {
+      if on_thumb.v && ends { let_go(None) }
       return
     }
     match d.kind {
       Down => {
+        reported.v = false
         let cur_tw = thumb_w_on(d.w)
         let prev_target = dd.target()
         let tx = thumb_x_on(d.w, prev_target)
@@ -228,11 +245,11 @@ pub fn liquid_slider_node(
         let hit_thumb = finger || (d.x >= tx && d.x <= tx + cur_tw)
         on_thumb.v = true
         last_x.v = d.wx
-        told.v = if has_stops { value_of_stop(stop_index_of(signals::untracked(value))) } else { snapped(prev_target) }
+        told.v = if has_stops { value_of_stop(stop_index_of(kept_value())) } else { snapped(prev_target) }
         lift_lens()
         if has_stops {
           let raw = if hit_thumb {
-            signals::untracked(value)
+            kept_value()
           } else {
             clamp(least + span * (d.x / d.w), least, most)
           }
@@ -248,6 +265,7 @@ pub fn liquid_slider_node(
             }
             let sn = value_of_stop(nearest)
             told.v = sn
+            reported.v = true
             change(sn)
           }
         } else if !hit_thumb {
@@ -279,28 +297,9 @@ pub fn liquid_slider_node(
           follow(clamp(start_v.v + span * ((d.wx - start_x.v) / d.w), least, most))
         }
       }
-      Up => if on_thumb.v { let_go() }
-      Off =>
-      if on_thumb.v {
-        if has_stops {
-          on_thumb.v = false
-          let was_lifted = lens_lifted.v
-          lens_lifted.v = false
-          holding.set(false)
-          live_stop.set(None)
-          let orig = signals::untracked(value)
-          if no_lens_now() {
-            dd.drop_lens()
-            dd.slide_to(orig)
-          } else if was_lifted {
-            dd.settle_to(orig, within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-          } else {
-            dd.slide_to(orig)
-          }
-        } else {
-          let_go()
-        }
-      }
+      Up => if on_thumb.v { let_go(Some(if has_stops { value_of_stop(felt_stop.v) } else { snapped(dd.target()) })) }
+      // A cancel commits what was already reported. A stop that was only previewed stays local.
+      Off => if on_thumb.v { let_go(if reported.v { Some(told.v) } else { None }) }
     }
   }
   // (a key's step or an assistive set: told and committed at once)
@@ -322,7 +321,7 @@ pub fn liquid_slider_node(
     disabled=disabled,
     drag=hand,
     fn(s : view::View, sl : headless::Slider) -> Unit {
-      dd.attach(s)
+      press.v = Some((s, dd.attach_control(s, drag.is_some(), initial, fn() { destination.set(None) })))
       dd.use_jelly()
       let hit_h = dmax(thumb_h_px, ctrl_slider_frame_h)
       let hit_out = (hit_h - thumb_h_px) / 2.0
@@ -342,7 +341,16 @@ pub fn liquid_slider_node(
           [(0.0, 0.0, w, h)]
         }
       })
-      s.reacts(at_start=false, value, fn(v : Double) -> Unit { if !on_thumb.v && dd.target() != v { dd.update_value(v) } })
+      // An observer can restore the old value in the same turn as the commit.
+      s.reacts(at_start=false, fn() -> Option[Double] {
+        let v = value()
+        // NaN never equals itself, so it would run this watch forever.
+        if v != v || Some(v) == destination.get() || on_thumb.v { None } else { Some(v) }
+      }, fn(next : Option[Double]) -> Unit {
+        guard next is Some(v) else { return }
+        destination.set(Some(v))
+        if dd.target() != v { dd.update_value(v) }
+      })
       let _ = s.box(fn(visual : view::View) -> Unit {
         visual.width_share(view::Live::Is(1.0)).height(view::Live::Is(Some(thumb_h_px)))
         let _ = visual.by_room(fn(inner : view::View, room : view::Room) -> Unit {
