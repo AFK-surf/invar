@@ -1,0 +1,87 @@
+import "signals"
+
+// What is off (View::presses false) keeps its place: a small target beside it is not reached from its box, as it is not
+// from the box of one that is on (Tree::reached).
+
+///|
+/// Three rows 200 wide and 28 tall, one under the other, the second said to take no press while `off` holds.
+fn pro_tree(ids : Array[NodeId], off : signals::Signal[Bool]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      for i in 0..<3 {
+        root.box(fn(row : View) {
+          ids.push(row.id())
+          row.width(200.0).height(28.0).on_press(fn() { })
+          if i == 1 { row.presses(fn() { !off.get() }) }
+        })
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  t.press_least(fn() { 36.0 })
+  t.frame(300.0, 300.0, now=0.0)
+  t
+}
+
+///|
+/// Which of `ids` a press at (x, y) is on: -1 none.
+fn pro_at(t : Tree, ids : Array[NodeId], x : Double, y : Double) -> Int {
+  match t.target_at(x, y) {
+    Target::Pressed(id) => ids.index_of(id).unwrap_or(-2)
+    _ => -1
+  }
+}
+
+///|
+test "press room: a press on a greyed row is on none of its neighbours, wherever on it" {
+  let ids : Array[NodeId] = []
+  let off = signals::signal(true)
+  let t = pro_tree(ids, off)
+  for y in [28.0, 30.0, 42.0, 53.0, 55.9] {
+    let on = pro_at(t, ids, 100.0, y)
+    debug_assert(on == -1, "a press at \{y}, on the greyed row, is on row \{on}")
+  }
+  debug_assert(pro_at(t, ids, 100.0, 27.9) == 0 && pro_at(t, ids, 100.0, 56.0) == 2, "its neighbours, each to its edge")
+  // (past the last row there is nothing: reached from there as ever)
+  debug_assert(pro_at(t, ids, 100.0, 87.0) == 2, "the last row's room under it")
+  off.set(false)
+  t.frame(300.0, 300.0, now=16.0)
+  debug_assert(pro_at(t, ids, 100.0, 28.0) == 1 && pro_at(t, ids, 100.0, 55.9) == 1, "on again: its own")
+  t.dispose()
+}
+
+///|
+test "press room: what is off lets what it lies over be reached from its box, not what is beside it" {
+  // (a small button alone; two side by side, the second off; over all of it a cover that takes a press only while it is
+  // open, now shut)
+  let ids : Array[NodeId] = []
+  let seen = signals::signal(1.0)
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(b : View) {
+        ids.push(b.id())
+        b.over_at((Some(20.0), Some(200.0), Option::None, Option::None)).width(16.0).height(16.0).on_press(fn() { })
+      })
+      for i in 0..<2 {
+        root.box(fn(b : View) {
+          ids.push(b.id())
+          b.over_at((Some(20.0 + 16.0 * i.to_double()), Some(100.0), Option::None, Option::None)).width(16.0).height(16.0).on_press(fn() { })
+          if i == 1 { b.presses(false).group_alpha(seen) }
+        })
+      }
+      root.box(fn(cover : View) {
+        cover.over_at((Some(0.0), Some(0.0), Some(0.0), Some(0.0))).on_press(fn() { }).presses(false)
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.press_least(fn() { 36.0 })
+  t.frame(300.0, 300.0, now=0.0)
+  debug_assert(pro_at(t, ids, 14.0, 208.0) == 0, "the page's button, from round it, through the cover that takes none")
+  debug_assert(pro_at(t, ids, 14.0, 108.0) == 1, "the button that is on, from its free side")
+  debug_assert(pro_at(t, ids, 37.0, 108.0) == -1, "not from the box of the one beside it that is off")
+  seen.set(0.0)
+  t.frame(300.0, 300.0, now=16.0)
+  debug_assert(pro_at(t, ids, 37.0, 108.0) == 1, "that one faded out: nothing stands there")
+  t.dispose()
+}
