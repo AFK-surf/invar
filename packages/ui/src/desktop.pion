@@ -210,6 +210,8 @@ struct Desk {
   mut menus : Array[(Array[Int], Double, Double)]
   mut mutable_keys : Array[(Int, Int, Bool)]
   mut keys : Array[(Int, Int, Bool)]
+  mut mutable_key_repeats : Array[Bool]
+  mut key_repeats : Array[Bool]
   mut shown : Int
   mut old_shape : Int
   mut pasting : Option[(Int, ClipboardRead)]
@@ -405,6 +407,8 @@ fn desk_reset() -> Unit {
   desk.menus.clear()
   desk.mutable_keys.clear()
   desk.keys.clear()
+  desk.mutable_key_repeats.clear()
+  desk.key_repeats.clear()
   desk.shown = 0
   desk.old_shape = 0
   tips_told_forget(-1)
@@ -431,10 +435,13 @@ fn desk_frame_start() -> Unit {
   }
   desk.mutable_menus.clear()
   desk.keys.clear()
-  for k in desk.mutable_keys {
-    desk.keys.push(k)
+  desk.key_repeats.clear()
+  for i in 0..<desk.mutable_keys.length() {
+    desk.keys.push(desk.mutable_keys[i])
+    desk.key_repeats.push(if i < desk.mutable_key_repeats.length() { desk.mutable_key_repeats[i] } else { false })
   }
   desk.mutable_keys.clear()
+  desk.mutable_key_repeats.clear()
 }
 
 ///|
@@ -901,8 +908,9 @@ fn Ctx::pointer_left(self : Ctx) -> Unit {
 
 ///|
 /// A key, recorded for the app to read (Ctx::key_pressed) whether a field takes it or not.
-fn desk_key(code : Int, mods : Int, taken : Bool) -> Unit {
+fn desk_key(code : Int, mods : Int, taken : Bool, repeat~ : Bool = false) -> Unit {
   desk.mutable_keys.push((code, mods, taken))
+  desk.mutable_key_repeats.push(repeat)
 }
 
 ///|

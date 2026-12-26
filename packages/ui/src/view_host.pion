@@ -15289,7 +15289,7 @@ fn person_menu_at(tree : view::Tree, x : Double, y : Double, at : Double) -> Boo
   asked.v
 }
 
-fn view_key(code : Int, mods : Int) -> Bool {
+fn view_key(code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
   if !in_on_key.v {
     match active_pending_focus_field() {
       Some(st) => {
@@ -15300,12 +15300,12 @@ fn view_key(code : Int, mods : Int) -> Bool {
       Option::None => ()
     }
     in_on_key.v = true
-    let took = view_key(code, mods)
+    let took = view_key(code, mods, repeat=repeat)
     in_on_key.v = false
     if took {
       return true
     }
-    key_in(code, mods)
+    key_in(code, mods, repeat=repeat)
     return true
   }
   // (a key a person gave, whichever way the host hands it in (app.pion's on_key_now, a Tester's): what it is
@@ -15313,22 +15313,24 @@ fn view_key(code : Int, mods : Int) -> Bool {
   match view_app.v {
     Some(t) => {
       let r = ref_new(false)
-      t.from_person(fn() { r.v = view_key_given(code, mods) })
+      t.from_person(fn() { r.v = view_key_given(code, mods, repeat=repeat) })
       r.v
     }
-    Option::None => view_key_given(code, mods)
+    Option::None => view_key_given(code, mods, repeat=repeat)
   }
 }
 
 ///|
 /// A key a person gave, handed to the window's tree (view_key's).
-fn view_key_given(code : Int, mods : Int) -> Bool {
+fn view_key_given(code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
     Some(t) => t
     Option::None => return false
   }
-  key_up_clear_down(tree, code)
+  if !repeat {
+    key_up_clear_down(tree, code)
+  }
   let c = g()
   // (Tab and Shift+Tab, at the key's moment, among what can take the focus as the tree is then (Ctx::tab_stops), the
   // old views' as their last build said: where a field with the focus does not leave them to the app, a key catcher
@@ -15482,10 +15484,12 @@ fn view_key_given(code : Int, mods : Int) -> Bool {
   // (Enter or Space on a node of its own with the focus, of the keys that press it: its press, at the key's moment)
   match focus_press_node(tree, c.focus, code, mods) {
     Some(nid) => {
-      if tree.press_focused_at(nid, view_moment()) {
-        h_frame_owed()
+      if !repeat {
+        if tree.press_focused_at(nid, view_moment()) {
+          h_frame_owed()
+        }
+        key_up_record_down_exact(tree, code, Some(nid))
       }
-      key_up_record_down_exact(tree, code, Some(nid))
       return true
     }
     Option::None => ()
@@ -15534,7 +15538,7 @@ fn view_key_given(code : Int, mods : Int) -> Bool {
       Option::None => ()
     }
   }
-  mods == 0 && code == key_enter && !field && view_default_pressed(tree, held)
+  mods == 0 && code == key_enter && !field && view_default_pressed(tree, held, repeat=repeat)
 }
 
 ///|
@@ -15624,7 +15628,10 @@ fn key_reaches_node_here(v : view::View, code : Int, mods : Int, in_field : Bool
 ///|
 /// Enter that nothing with the focus took pressing the default of the layer the focus is in (`held`: the node it is
 /// in, None in none of the tree's), at the key's moment (@view.Tree::press_default_at). Whether it did.
-fn view_default_pressed(tree : view::Tree, held : Option[view::NodeId]) -> Bool {
+fn view_default_pressed(tree : view::Tree, held : Option[view::NodeId], repeat~ : Bool = false) -> Bool {
+  if repeat {
+    return tree.has_default_at(from=held)
+  }
   let took = tree.press_default_at(view_moment(), from=held)
   if took {
     h_frame_owed()

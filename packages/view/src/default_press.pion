@@ -66,6 +66,15 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
 }
 
 ///|
+/// Whether Enter at the current moment has an active default button (`Tree::default_of`), after pulling pending
+/// bindings (`Tree::pull`). Equivalent to `Tree::press_default_at`'s eligibility check without pressing.
+pub fn Tree::has_default_at(self : Tree, from? : Option[NodeId]) -> Bool {
+  let from = match from { Some(v) => v, None => Option::None }
+  self.pull()
+  self.default_of(from) is Some(_)
+}
+
+///|
 /// Enter that nothing with the focus took, at `at`, `from` the node the focus is in (None: none of the tree's): the
 /// default it presses (Tree::default_of), as one event of that moment, its press run as a press on it is (what it
 /// opens or shuts held where it is). Whether one was pressed.

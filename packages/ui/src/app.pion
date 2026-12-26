@@ -1260,6 +1260,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     c.double_clicked.clear()
     c.tapped = Option::None
     desk.keys.clear()
+    desk.key_repeats.clear()
     desk.menus.clear()
     c.actions.clear()
     building.v = false
@@ -3625,13 +3626,18 @@ fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
   view_event(fn() {
     let paged = (said & key_offered) != 0
     let is_repeat = (said & key_repeat) != 0
+    if !is_repeat {
+      if view_app.v is Some(t) {
+        key_up_clear_down(t, code)
+      }
+    }
     // (before anything has it: a key that ends a composition was the input method's)
     let left = (said & key_left_over) == 0 && !keys_composing() && (!paged || page_key_asked(code, mods))
     key_app_took.v = (!paged && window_key_taken(code, mods, escape=escape, repeat=is_repeat)) ||
-    on_key_now(code, mods) ||
+    on_key_now(code, mods, repeat=is_repeat) ||
     (left && window_key_left_taken(code, mods, repeat=is_repeat))
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
-    tree_field_said()
+    tree_field_said(repeat=is_repeat)
   }, what="key", input=view_settle_deferred())
 }
 
@@ -3677,46 +3683,48 @@ fn window_key_taken(code : Int, mods : Int, escape~ : Bool = true, repeat~ : Boo
   }
   menu_taken()
   if taping() {
-    input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    let rec_mods = if repeat { mods | key_repeat } else { mods }
+    input_taped("key", h_now(), [code.to_double(), rec_mods.to_double()])
   }
   true
 }
 
 ///|
 /// A key handed to what has the keyboard: whether anything of the window took it.
-fn on_key_now(code : Int, mods : Int) -> Bool {
+fn on_key_now(code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
+  let rec_mods = if repeat { mods | key_repeat } else { mods }
   // what the part over the field with the focus said it takes of its keys, at their moment, before the field, the
   // tree's Tab or the frame (Ctx::on_key): the one place a key is handed it or not
   if keys_taken_now(g().focus_allowed(), code, mods) {
     menu_taken()
-    took_input("key", h_now(), [code.to_double(), mods.to_double()])
+    took_input("key", h_now(), [code.to_double(), rec_mods.to_double()])
     hand_event()
     h_request_frame()
     return true
   }
   // (taken by a node of the window's tree, at its moment: no input of the old views', taped alone: view_host.pion)
   in_on_key.v = true
-  let vk = view_key(code, mods)
+  let vk = view_key(code, mods, repeat=repeat)
   in_on_key.v = false
   if vk {
     menu_taken()
     if taping() {
-      input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+      input_taped("key", h_now(), [code.to_double(), rec_mods.to_double()])
     }
     return true
   }
   if code == key_escape && mods == 0 && focus_is_composing(g(), g().focus_allowed()) {
     if taping() {
-      input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+      input_taped("key", h_now(), [code.to_double(), rec_mods.to_double()])
     }
     return true
   }
   let typed = typed_key_part(code, mods)
-  took_input("key", h_now(), [code.to_double(), mods.to_double()], typed=typed)
+  took_input("key", h_now(), [code.to_double(), rec_mods.to_double()], typed=typed)
   typed_event(typed)
   // (typed into the field about to have the focus: on_text_now's)
   let mut took = key_types(code, mods) && active_pending_focus_field() is Some(_)
-  took = key_in(code, mods) || took
+  took = key_in(code, mods, repeat=repeat) || took
   // (Escape to the topmost layer it dismisses, at its moment: overlay.pion; with none up that takes it, nor anything of
   // the tree's (view_key), words of the tree's picked with the pointer let go, and what stands by them (a quote's
   // pill), as a browser's selection is by Escape)
@@ -3737,7 +3745,7 @@ fn on_key_now(code : Int, mods : Int) -> Bool {
 /// A key, taken as it came (on_key) or as the input method's deleting stands for it (on_text). True where something
 /// here took it: a field what it edits, moves or picks with (EditorState::takes_key) and what is typed in it, no other
 /// key it is handed (⌘0, F11); a widget of an old view its own (Ctx::focus_keeps), read as its frame builds.
-fn key_in(code : Int, mods : Int) -> Bool {
+fn key_in(code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
   let c = g()
   // (the keys came after the pointer's latest event: Ctx::pointer_after_keys)
   c.pointer_after_keys = false
@@ -3750,7 +3758,7 @@ fn key_in(code : Int, mods : Int) -> Bool {
   }
   // A focused DocSurface is already handled once in view_key before falling through to key_in.
   if doc_surface_hook_is_said(focus) {
-    desk_key(code, mods, false)
+    desk_key(code, mods, false, repeat=repeat)
     h_request_frame()
     return key_types(code, mods)
   }
@@ -3784,7 +3792,7 @@ fn key_in(code : Int, mods : Int) -> Bool {
   let field_ro = c.editors.contains(focus) && tree_field_read_only_said(focus)
   let step = if c.editors.contains(focus) && !field_ro { step_of(code, mods, h_keys()) } else { None }
   // every key the app may read (Ctx::key_pressed), and whether the focused field takes it (the editor's own keys)
-  desk_key(code, mods, c.editors.contains(focus) && (field_key(code) || step is Some(_)))
+  desk_key(code, mods, c.editors.contains(focus) && (field_key(code) || step is Some(_)), repeat=repeat)
   if under && !page_copy {
     h_request_frame()
     return false

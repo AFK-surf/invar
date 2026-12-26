@@ -269,6 +269,8 @@ fn window_kept_ui_1() -> Array[WindowKept] {
     menus: [],
     mutable_keys: [],
     keys: [],
+    mutable_key_repeats: [],
+    key_repeats: [],
     shown: 0,
     old_shape: 0,
     pasting: Option::None,
@@ -618,6 +620,8 @@ fn Desk::window_put(self : Desk, o : Desk) -> Unit {
   self.menus = o.menus
   self.mutable_keys = o.mutable_keys
   self.keys = o.keys
+  self.mutable_key_repeats = o.mutable_key_repeats
+  self.key_repeats = o.key_repeats
   self.shown = o.shown
   self.old_shape = o.old_shape
   self.pasting = o.pasting
