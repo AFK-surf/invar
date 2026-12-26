@@ -7435,6 +7435,95 @@ static void test_browser_mute_order_and_parent_handoff(void) {
       }
     }
 
+    // 2f. Texture surface (wid > 0, no HWND, no DComp views visual): made() must fail immediately before
+    //     navigation and clean up hidden_parent_hwnd (texture surfaces never host web views).
+    {
+      IDCompositionVisual *saved_side = g_side_under;
+      HWND saved_hw1 = g_stub_hwnds[1];
+      int saved_retrying = g_side_retrying;
+      g_side_under = NULL;
+      g_stub_hwnds[1] = NULL;
+      g_side_retrying = 0;
+      g_stub_wid = 1;
+      MuteEventLog log;
+      FakeWeb8 web; web.log = &log;
+      FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = NULL;
+      FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+      env_state = 1;
+      int32_t vid = mb_host_view_open(2, U16Arg(std::string("<html>tex</html>")).ptr());
+      env_state = saved_env_state;
+      View *v = find(vid);
+      CHECK(v != NULL);
+      if (v) {
+        HWND hp = browser_create_parent_hwnd(v);
+        CHECK(hp != NULL && IsWindow(hp));
+        made(v, &comp);
+        CHECK(v->failed && v->ctl == NULL && v->hidden_parent_hwnd == NULL && !IsWindow(hp) &&
+              std::find(log.events.begin(), log.events.end(), "nav") == log.events.end());
+        mb_host_view_close(vid);
+      }
+      g_side_under = saved_side;
+      g_stub_hwnds[1] = saved_hw1;
+      g_side_retrying = saved_retrying;
+    }
+
+    // 2g. Non-composed HWND surface: permanently non-composed (!retrying) fails in made() with no Navigate;
+    //     transiently retrying composed chain (retrying=1) defers visual binding and recovers on place.
+    {
+      IDCompositionVisual *saved_side = g_side_under;
+      int saved_retrying = g_side_retrying;
+      g_side_under = NULL;
+      g_stub_wid = 1;
+      // Permanent opaque fallback: fails before navigation.
+      {
+        g_side_retrying = 0;
+        MuteEventLog log;
+        FakeWeb8 web; web.log = &log;
+        FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = embed_child;
+        FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+        env_state = 1;
+        int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-opaque-perm")).ptr());
+        env_state = saved_env_state;
+        View *v = find(vid);
+        CHECK(v != NULL);
+        if (v) {
+          HWND hp = browser_create_parent_hwnd(v);
+          CHECK(hp != NULL && IsWindow(hp));
+          made(v, &comp);
+          CHECK(v->failed && v->ctl == NULL && v->hidden_parent_hwnd == NULL && !IsWindow(hp) &&
+                std::find(log.events.begin(), log.events.end(), "nav") == log.events.end());
+          mb_host_view_close(vid);
+        }
+      }
+      // Transiently retrying composed chain: defers and recovers when layer returns.
+      {
+        g_side_retrying = 1;
+        MuteEventLog log;
+        FakeWeb8 web; web.log = &log;
+        FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = embed_child;
+        FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+        env_state = 1;
+        int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-retrying")).ptr());
+        env_state = saved_env_state;
+        View *v = find(vid);
+        CHECK(v != NULL);
+        if (v) {
+          HWND hp = browser_create_parent_hwnd(v);
+          CHECK(hp != NULL && IsWindow(hp));
+          made(v, &comp);
+          CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due && !v->visual_stacked);
+          g_side_under = saved_side;
+          g_side_retrying = 0;
+          mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+          CHECK(!v->visual_bind_due && v->visual_stacked && comp.last_target == v->content.Get() &&
+                v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == embed_child && v->is_visible);
+          mb_host_view_close(vid);
+        }
+      }
+      g_side_under = saved_side;
+      g_side_retrying = saved_retrying;
+    }
+
     // 3. Failure during creation cleans up hidden_parent_hwnd immediately (no leak until close).
     {
       g_stub_wid = 1;

@@ -1498,12 +1498,31 @@ static bool kept_late(View *v);
 static void kept_say_late(View *v);
 static void kept_proc_ended(const std::string &hex, DWORD pid);
 
+// Whether a missing DComp views visual during `made()` is transient and should defer binding until
+// `moved_here` / `apply_place`, rather than failing creation before navigation:
+// - `wid < 0`: detached via `mb_views_forget` while creation was in flight;
+// - `wid == 0` with non-desktop `mb_app_hwnd_of(0)`: embed_mode's message-only slot 0 before first place
+//   onto a real embedded child surface (`wid >= 1`);
+// - `wid >= 0` with a desktop-rooted HWND whose composed swap chain is currently retrying (`mb_render_views_retrying`).
+// Texture surfaces (`wid > 0`, `mb_app_hwnd_of(wid) == NULL`) and permanently non-composed opaque windows
+// have no web view host and fail immediately without navigating.
+static bool web_visuals_can_defer(const View *v) {
+  if (!v) return false;
+  if (v->wid < 0) return true;
+  HWND own = (HWND)mb_app_hwnd_of(v->wid);
+  if (v->wid == 0 && !web_parent_hwnd_ok(own)) return true;
+  return web_parent_hwnd_ok(own) && mb_render_views_retrying(v->wid) != 0;
+}
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then;
-  // if its window was detached (`wid < 0`) or lacks a DComp views visual yet (e.g. embed_mode slot 0 before first
-  // place on an embedded child surface), defer visual creation and binding until moved_here / apply_place)
-  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web))) {
+  // if visuals cannot be made yet on a transient target (detached, embed slot 0, or retrying composed chain),
+  // defer visual creation and binding until moved_here / apply_place; permanent non-visual targets such as
+  // texture surfaces or non-composed opaque windows fail here before navigating)
+  bool have_visuals = false;
+  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) ||
+      (!(have_visuals = (v->wid >= 0 && ensure_web_visuals(v))) && !web_visuals_can_defer(v))) {
     if (v->ctl) v->ctl->Close();
     destroy_hidden_parent(v);
     v->ctl.Reset();
@@ -1534,7 +1553,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     }
     win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
-  if (v->wid < 0 || !ensure_web_visuals(v)) {
+  if (!have_visuals || !v->content) {
     v->visual_bind_due = true;
   } else if (FAILED(cc->put_RootVisualTarget(v->content.Get()))) {
     v->visual_bind_due = true;
