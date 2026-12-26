@@ -1,9 +1,11 @@
 // present_settle.h on its own, against android/pacer/PresentTrackerTest.java: each of its scenarios run here with the
 // same numbers and the same expectations, so Apple's frames are settled exactly as Android's are. Then the table
 // Metal's handlers write into (MBPresentSaid) and the process's sums (MBPresentAcc), and that none of it allocates or
-// takes a lock (every allocation and lock call the header could make counted).
-//   cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c -lm
+// calls a mutex or semaphore. The owner of shared sums locks them outside the header.
+//   cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c -lm -pthread
 //     -o target/present_settle_test && target/present_settle_test
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -22,6 +24,9 @@ __attribute__((unused)) static void *count_alloc(void *p) {
 #undef malloc
 #undef calloc
 #undef realloc
+#undef pthread_mutex_lock
+#undef os_unfair_lock_lock
+#undef dispatch_semaphore_wait
 
 static int failed;
 #define CHECK(c, ...)                                         \
@@ -499,13 +504,45 @@ static void host(void) { mb_ps_note_host(&why); }
 static void settle(void) { poll(&why, &why_said, why_v); }
 static void reset(void) { mb_ps_reset(&why); }
 
-// What settled: its active jank, and whether the causes sum to it.
+_Static_assert(MB_PS_ALL == 28 && MB_PS_CAUSE_OUT_AT == 108 && MB_PS_CAUSES == 9 && MB_PS_OUT_SLOTS == 119,
+               "hostapi.present_sample_slots and JankCauses");
+
+// Like present_sample_read, restore the unknowns even when reusing the buffer.
+static int sample(MBPresentAcc *a, double out[static MB_PS_OUT_SLOTS]) {
+  for (int k = 0; k < MB_PS_OUT_SLOTS; k++) out[k] = -1;
+  int got = mb_ps_acc_take(a, out);
+  for (int k = got ? MB_PS_ALL : 0; k < MB_PS_OUT_SLOTS; k++) {
+    if (got && k >= MB_PS_CAUSE_OUT_AT && k < MB_PS_CAUSE_OUT_AT + MB_PS_CAUSES) continue;
+    CHECK(out[k] == -1, "slot %d not said: %g", k, out[k]);
+  }
+  if (got && out[MB_PS_CAUSE_OUT_AT] >= 0) {
+    double sum = 0;
+    for (int k = 0; k < MB_PS_CAUSES; k++) {
+      double n = out[MB_PS_CAUSE_OUT_AT + k];
+      CHECK(n >= 0, "cause %d: %g", k, n);
+      sum += n;
+    }
+    CHECK(sum == out[4], "sample: causes %g, active jank %g", sum, out[4]);
+  }
+  return got;
+}
+
+// What settled: its active jank, and whether the causes sum to it in the tracker and the host's slots.
 static void why_taken(double d[MB_PS_FIELDS], const char *what) {
   settle();
-  taken(&why, d);
+  memset(d, 0, sizeof(double) * MB_PS_FIELDS);
+  int got = mb_ps_take(&why, d);
   double sum = 0;
   for (int k = 0; k < MB_PS_CAUSES; k++) sum += d[MB_PS_CAUSE_AT + k];
   CHECK(sum == d[4], "%s: the causes sum to the active jank: %g of %g", what, sum, d[4]);
+  if (!got) return;
+  MBPresentAcc a;
+  double out[MB_PS_OUT_SLOTS];
+  mb_ps_acc_init(&a);
+  mb_ps_acc_settled(&a, d);
+  CHECK(sample(&a, out) && out[4] == d[4], "%s: active jank %g", what, out[4]);
+  for (int k = 0; k < MB_PS_CAUSES; k++)
+    CHECK(out[MB_PS_CAUSE_OUT_AT + k] == d[MB_PS_CAUSE_AT + k], "%s: cause %d exported", what, k);
 }
 
 static void expect(int cause, int n, const char *what) {
@@ -877,7 +914,12 @@ static void why_random(void) {
     int never = pick(30) == 0;
     f(at, start, end, cpu, gpu, shows, never ? NEVER : present, flags);
     if (!never) shown = present;
-    if (pick(4) == 0) swapped(end + pick(30) * MS, pick(20) * MS);
+    if (pick(4) == 0) {
+      // Java evaluates arguments left to right. C can advance the seed for the CPU time first.
+      int64_t done = end + pick(30) * MS;
+      int64_t run = pick(20) * MS;
+      swapped(done, run);
+    }
     if (pick(3) == 0) sums();
     if (pick(900) == 0) reset();
   }
@@ -891,6 +933,93 @@ static void why_random(void) {
 }
 
 // ── Apple's table and sums ──────────────────────────────────────────────────────────────────────────────────────────
+
+// A link tick and its answer. The work is due one refresh after the tick, independently of how many
+// refreshes the compositor takes to show it. Check the prediction before the answer becomes available.
+static void link_frame(MBPresentTracker *t, int64_t v, int flags, int end_ms, int cpu_ms, int gpu_ms,
+                       int predicted, int shown) {
+  int64_t target = v + P120, end = v + end_ms * MS;
+  int64_t shows = mb_ps_expected_show(t, target, P120, 120, 1);
+  CHECK(shows == (predicted < 0 ? 0 : target + predicted * P120), "tick %lld: expected offset %d, shows %lld",
+        (long long)v, predicted, (long long)shows);
+  int requested = !(flags & IDLE);
+  t->prev_asked_next = requested;
+  mb_ps_submit_why(t, v, v + MS, end, cpu_ms * MS, shows, P120, 120, 1, flags & PACED, 0, requested, 0,
+                   flags & FOLLOWS, flags & QUIET, end, 120, target, v, flags & REPLACED);
+  Times answer = {0};
+  int64_t present = target + shown * P120;
+  say(&answer, v, v + gpu_ms * MS, present);
+  CHECK(poll(t, &answer, present) && t->count == 0, "link frame settled");
+}
+
+static void link_counts(MBPresentTracker *t, MBPresentAcc *a, int frames, int jank, int cause, int late_total) {
+  double d[MB_PS_FIELDS] = {0}, out[MB_PS_OUT_SLOTS];
+  CHECK(mb_ps_take(t, d), "link frames taken");
+  mb_ps_acc_settled(a, d);
+  CHECK(sample(a, out), "link counts exported");
+  CHECK(out[0] == frames && out[1] == jank && out[2] == jank && a->late_total == late_total,
+        "frames %g, jank %g, missed %g, late total %lld", out[0], out[1], out[2], (long long)a->late_total);
+  CHECK(out[4] == (cause >= 0), "active jank %g", out[4]);
+  for (int k = 0; k < MB_PS_CAUSES; k++)
+    CHECK(out[MB_PS_CAUSE_OUT_AT + k] == (k == cause), "expected cause %d, cause %d: %g", cause, k,
+          out[MB_PS_CAUSE_OUT_AT + k]);
+}
+
+static void link_delay(void) {
+  for (int lead = 0; lead <= 2; lead++) {
+    MBPresentTracker t = {0};
+    MBPresentAcc a;
+    mb_ps_acc_init(&a);
+    int64_t v = WHY_BASE;
+    // Sparse single repaints, then a spinner whose unchanged steps never reach the display.
+    for (int k = 0; k < 40; k++, v += 24 * P120)
+      link_frame(&t, v, IDLE, 3, 2, 5, k < 2 ? -1 : lead, lead);
+    link_counts(&t, &a, 40, 0, -1, 0);
+    for (int k = 0; k < 40; k++, v += 12 * P120) link_frame(&t, v, QUIET, 3, 2, 5, lead, lead);
+    link_counts(&t, &a, 40, 0, -1, 0);
+    // A late first frame counts even without a predecessor. The next frame shows one beat later.
+    link_frame(&t, v, IDLE, 3, 2, 12, lead, lead + 1);
+    link_frame(&t, v + P120, FOLLOWS, 3, 2, 5, lead, lead + 1);
+    link_counts(&t, &a, 2, 1, -1, 1);
+    v += 24 * P120;
+    link_frame(&t, v, IDLE, 3, 2, 5, lead, lead);
+    link_frame(&t, v + 2 * P120, 0, 3, 2, 5, lead, lead);
+    link_counts(&t, &a, 2, 1, SKIPPED_BEAT, 2);
+    link_frame(&t, v + 4 * P120, FOLLOWS | REPLACED, 3, 2, 5, lead, lead);
+    link_counts(&t, &a, 1, 1, CPU_LATE, 3);
+    link_frame(&t, v + 5 * P120, FOLLOWS, 12, 11, 13, lead, lead + 1);
+    link_counts(&t, &a, 1, 1, CPU_LATE, 4);
+    v += 24 * P120;
+    link_frame(&t, v, IDLE, 3, 2, 5, lead, lead);
+    link_frame(&t, v + P120, FOLLOWS, 3, 2, 12, lead, lead + 1);
+    link_counts(&t, &a, 2, 1, GPU_LATE, 5);
+    v += 24 * P120;
+    link_frame(&t, v, IDLE, 3, 2, 5, lead, lead);
+    link_frame(&t, v + P120, FOLLOWS, 12, 2, 13, lead, lead + 1);
+    link_counts(&t, &a, 2, 1, DRAW_BLOCKED, 6);
+  }
+}
+
+static void link_history(void) {
+  MBPresentTracker t = {0};
+  int64_t v = WHY_BASE;
+  // Paced frames and frames that missed their deadline don't teach the compositor's delay.
+  link_frame(&t, v, PACED, 3, 2, 5, -1, 0);
+  link_frame(&t, v + P120, IDLE, 3, 2, 12, -1, 4);
+  link_frame(&t, v + 8 * P120, IDLE, 12, 11, 13, -1, 4);
+  v += 20 * P120;
+  for (int k = 0; k < 32; k++, v += 8 * P120)
+    link_frame(&t, v, IDLE, 3, 2, 5, k < 2 ? -1 : 2, k == 2 ? 0 : k == 3 ? 5 : 2);
+  // Keep one early and one late answer from moving the estimate. Age the old cadence out of the ring.
+  for (int k = 0; k < 32; k++, v += 8 * P120) link_frame(&t, v, IDLE, 3, 2, 5, k < 31 ? 2 : 3, 3);
+  CHECK(mb_ps_expected_show(&t, v, P120 + 1, 120, 1) == v + 3 * (P120 + 1), "allow rounding at the same rate");
+  CHECK(!mb_ps_expected_show(&t, 0, P120, 120, 1), "no target");
+  CHECK(!mb_ps_expected_show(&t, v, P60, 120, 1), "different cadence");
+  CHECK(!mb_ps_expected_show(&t, v, P120, 144, 1), "different mode");
+  CHECK(!mb_ps_expected_show(&t, v, P120, 120, 2), "different continuity");
+  mb_ps_reset(&t);
+  CHECK(!mb_ps_expected_show(&t, v, P120, 120, 1), "no delay carried across a reset");
+}
 
 static MBPresentSaid said;
 
@@ -966,29 +1095,34 @@ static void said_table(void) {
 static MBPresentAcc acc;
 
 static void acc_sums(void) {
-  double out[117];
+  double out[MB_PS_OUT_SLOTS];
   mb_ps_acc_init(&acc);
-  CHECK(!mb_ps_acc_take(&acc, out), "nothing yet");
+  CHECK(!sample(&acc, out), "nothing yet");
   // (stages before the host said its windows: those unknown, -1, never 0)
   double st0[MB_PS_STAGES] = {0.1, 0.1, 0.1, 0.1, 0.4};
   mb_ps_acc_stages(&acc, st0, 8.333, 8.333, 0);
-  CHECK(mb_ps_acc_take(&acc, out) && out[MB_PS_WINDOWS] == -1 && out[MB_PS_SCREENS] == -1, "windows unknown: %g",
+  CHECK(sample(&acc, out) && out[MB_PS_WINDOWS] == -1 && out[MB_PS_SCREENS] == -1, "windows unknown: %g",
         out[MB_PS_WINDOWS]);
+  for (int k = 0; k < MB_PS_CAUSES; k++) CHECK(out[MB_PS_CAUSE_OUT_AT + k] == -1, "only stages: cause %d", k);
+  // A GPU completion alone is a tracker delta, even before the display has said it showed a frame.
+  double gpu[MB_PS_FIELDS] = {[6] = 1};
+  mb_ps_acc_settled(&acc, gpu);
+  CHECK(sample(&acc, out) && out[6] == 1 && out[4] == 0 && acc.late_total == -1, "only GPU");
+  for (int k = 0; k < MB_PS_CAUSES; k++) CHECK(out[MB_PS_CAUSE_OUT_AT + k] == 0, "only GPU: cause %d", k);
   double d1[MB_PS_FIELDS] = {10, 2, 3, 4, 1, 0, 9, 2, 1, 12.5, 25.0, 120, 1, 0, 0, 0, 0, 0, 0, 0, 0};
   double d2[MB_PS_FIELDS] = {5, 1, 1, 0, 3, 0, 5, 1, 0, 30.0, 8.4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2};
   mb_ps_acc_settled(&acc, d1);
   mb_ps_acc_settled(&acc, d2);
-  CHECK(atomic_load(&acc.late_total) == 3, "late since the run began: %lld", (long long)atomic_load(&acc.late_total));
+  CHECK(acc.late_total == 3, "late since the run began: %lld", (long long)acc.late_total);
   double st1[MB_PS_STAGES] = {1.0, 0.5, 9.0, 2.0, 12.0};
   double st2[MB_PS_STAGES] = {10.0, -1, 3.0, 1.0, 5.0};
   mb_ps_acc_stages(&acc, st1, 8.333, 8.333, 0);
   mb_ps_acc_stages(&acc, st2, 8.333, 16.667, 1);
   mb_ps_acc_said(&acc, 2, 1);
-  // (as hostapi hands it over: what a host leaves at -1 is not said, the causes at 108 among them, never 0)
-  for (int k = MB_PS_ALL; k < 117; k++) out[k] = -1;
-  CHECK(mb_ps_acc_take(&acc, out), "taken");
+  CHECK(sample(&acc, out), "taken");
   CHECK(out[4] == 4, "active jank: %g", out[4]);
-  for (int k = MB_PS_ALL; k < 117; k++) CHECK(out[k] == -1, "slot %d not said: %g", k, out[k]);
+  CHECK(out[MB_PS_CAUSE_OUT_AT + MB_PS_NEVER_SHOWN] == 2 && out[MB_PS_CAUSE_OUT_AT + MB_PS_DRAW_BLOCKED] == 2,
+        "both tracker deltas, first and last cause");
   CHECK(out[0] == 15 && out[1] == 3 && out[2] == 4 && out[6] == 14, "summed: %g %g %g %g", out[0], out[1], out[2],
         out[6]);
   CHECK(out[9] == 30.0 && out[10] == 25.0 && out[11] == 120, "worsts the most, top kept: %g %g %g", out[9], out[10],
@@ -1001,23 +1135,84 @@ static void acc_sums(void) {
   CHECK(out[MB_PS_LINK_MIN] == 8.333 && out[MB_PS_LINK_MAX] == 16.667, "link span: %g %g", out[MB_PS_LINK_MIN],
         out[MB_PS_LINK_MAX]);
   CHECK(out[MB_PS_FALLBACK] == 1 && out[MB_PS_WINDOWS] == 2 && out[MB_PS_SCREENS] == 1, "fallback, windows, screens");
-  CHECK(!mb_ps_acc_take(&acc, out), "taken once");
+  CHECK(!sample(&acc, out), "taken once");
   double st3[MB_PS_STAGES] = {0.1, 0.1, 0.1, 0.1, 0.4};
   mb_ps_acc_stages(&acc, st3, 8.333, 8.333, 0);
-  CHECK(mb_ps_acc_take(&acc, out) && out[0] == 0 && out[MB_PS_STAGE_FRAMES] == 1 && out[14] == 0.1 &&
+  CHECK(sample(&acc, out) && out[0] == 0 && out[MB_PS_STAGE_FRAMES] == 1 && out[14] == 0.1 &&
             out[MB_PS_WINDOWS] == 2,
         "begun again, the windows still said: %g %g", out[14], out[MB_PS_WINDOWS]);
+  for (int k = 0; k < MB_PS_CAUSES; k++) CHECK(out[MB_PS_CAUSE_OUT_AT + k] == -1, "stages after take: cause %d", k);
 }
 
-// A long run of frames through the table, the tracker and the sums: no allocation, no lock.
+// Two writers race the sampler. Rendezvous after each batch so even a scheduler that runs a writer to the end
+// exercises multiple takes. Every snapshot must balance, and every cause must arrive exactly once per frame.
+enum { WRITERS = 2, BATCHES = 16, PER_CAUSE = 256 };
+static atomic_int finished, released;
+// Serialize the shared sums at the call sites, as apple_render.m does with its unfair lock.
+static pthread_mutex_t acc_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void *write_causes(void *arg) {
+  (void)arg;
+  double d[MB_PS_FIELDS] = {1, 1, 1, 1, 1};
+  for (int b = 1; b <= BATCHES; b++) {
+    while (atomic_load(&released) < b) sched_yield();
+    for (int i = 0; i < PER_CAUSE * MB_PS_CAUSES; i++) {
+      int k = MB_PS_CAUSE_AT + i % MB_PS_CAUSES;
+      d[k] = 1;
+      pthread_mutex_lock(&acc_mu);
+      mb_ps_acc_settled(&acc, d);
+      pthread_mutex_unlock(&acc_mu);
+      d[k] = 0;
+    }
+    atomic_fetch_add(&finished, 1);
+  }
+  return NULL;
+}
+
+static void acc_concurrent(void) {
+  pthread_t writers[WRITERS];
+  mb_ps_acc_init(&acc);
+  for (int i = 0; i < WRITERS; i++)
+    if (pthread_create(&writers[i], NULL, write_causes, NULL) != 0) {
+      fprintf(stderr, "could not start writer %d\n", i);
+      exit(1);
+    }
+  for (int b = 1; b <= BATCHES; b++) {
+    double out[MB_PS_OUT_SLOTS], totals[MB_PS_CAUSES] = {0};
+    atomic_store(&released, b);
+    for (;;) {
+      int done = atomic_load(&finished) == WRITERS * b;
+      pthread_mutex_lock(&acc_mu);
+      int got = sample(&acc, out);
+      pthread_mutex_unlock(&acc_mu);
+      if (got) {
+        CHECK(out[4] == out[0] && out[4] > 0 && out[MB_PS_CAUSE_OUT_AT] >= 0, "batch %d: %g of %g", b, out[4], out[0]);
+        for (int k = 0; k < MB_PS_CAUSES; k++) totals[k] += out[MB_PS_CAUSE_OUT_AT + k];
+      } else if (done) {
+        break;
+      } else {
+        sched_yield();
+      }
+    }
+    for (int k = 0; k < MB_PS_CAUSES; k++)
+      CHECK(totals[k] == WRITERS * PER_CAUSE, "batch %d, cause %d: %g", b, k, totals[k]);
+  }
+  for (int i = 0; i < WRITERS; i++) CHECK(pthread_join(writers[i], NULL) == 0, "join writer %d", i);
+  CHECK(acc.late_total == WRITERS * BATCHES * PER_CAUSE * MB_PS_CAUSES, "all late frames counted");
+}
+
+// A single owner of the table, tracker and sums needs no allocation, mutex or semaphore in the header.
 static void hot_path_free(void) {
   MBPresentTracker p = {0};
-  double d[MB_PS_FIELDS], out[MB_PS_ALL];
+  double d[MB_PS_FIELDS], out[MB_PS_OUT_SLOTS];
   long a0 = n_alloc, l0 = n_lock;
   for (int64_t k = 1; k <= 100000; k++) {
     int64_t start = k * P120;
     mb_ps_said_put(&said, k, (uint64_t)k * 3, 0x1000 + (uint64_t)k);
-    frame(&p, k, start, 0, 1, 1);
+    int64_t target = start + P120;
+    int64_t shows = mb_ps_expected_show(&p, target, P120, 120, 1);
+    mb_ps_submit_why(&p, k, start, start + 2 * MS, 2 * MS, shows, P120, 120, 1, 0, 0, 1, 1, 1, 0,
+                     start + 2 * MS, 120, target, start, 0);
     mb_ps_said_gpu(&said, k, start + 4 * MS);
     mb_ps_said_present(&said, (uint64_t)k * 3, 0x1000 + (uint64_t)k, start + 2 * P120);
     mb_ps_poll(&p, mb_ps_said_read, &said, start + 2 * P120);
@@ -1027,7 +1222,7 @@ static void hot_path_free(void) {
     if (k % 60 == 0) mb_ps_acc_take(&acc, out);
   }
   CHECK(n_alloc == a0, "no allocation: %ld", n_alloc - a0);
-  CHECK(n_lock == l0, "no lock: %ld", n_lock - l0);
+  CHECK(n_lock == l0, "header took a lock or waited: %ld", n_lock - l0);
 }
 
 int main(void) {
@@ -1062,8 +1257,11 @@ int main(void) {
   chain_rules();
   ring_bounds();
   wind_down_counts_no_jank();
+  link_delay();
+  link_history();
   said_table();
   acc_sums();
+  acc_concurrent();
   hot_path_free();
   if (failed) {
     fprintf(stderr, "present_settle_test: %d failed\n", failed);

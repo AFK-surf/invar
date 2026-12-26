@@ -8,6 +8,7 @@
 #include "frame_snap_ids.h"
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <time.h>
 #include <zlib.h>
 #include "present_settle.h"
 #include "gpu3d_exec.h"
@@ -224,9 +225,8 @@ enum { MB_TEXS_NEEDED, MB_TEXS_DRAWN, MB_TEXS_GONE };
   // followed a frame that asked for the next (a motion going on), was paced on purpose, came from a timer standing in
   // for the display's link, came after frames let go as showing nothing new, and its window's continuity)
   double handed_at, period_s, top_hz;
-  // (INVAR_MAC_FRAME_TRACE: the display link's target it was made for, s; 0 none)
-  double target_s;
-  int follows, paced, fallback, after_quiet;
+  MBFrameLink link;
+  int requested, following, paced, fallback, after_quiet, replaced;
   int64_t ps_gen;
   // (the host's receipt this frame tells once it is presented, and its window's forget epoch as it was made: 0, none.
   // Its own, never one of a frame it takes the place of: mb_render_present_receipt)
@@ -513,8 +513,10 @@ static void presented_say(int wid, unsigned fep, uint64_t ticket) {
 }
 
 // The process's sums of what the screen did with the frames and of where the drawing side's time went
-// (@hostapi.present_sample: present_settle.h's MBPresentAcc), taken whole by mb_host_present_sample.
+// (@hostapi.present_sample: present_settle.h's MBPresentAcc), taken whole by mb_host_present_sample. The
+// lock covers only adding or copying counts. Metal's callbacks write win_ps_said without taking it.
 static MBPresentAcc ps_acc;
+static os_unfair_lock ps_acc_mu = OS_UNFAIR_LOCK_INIT;
 // What the screen did with each window's frames, outside MBRenderWin as the epochs above are, so nothing that runs off
 // the main thread ever reads a field the main thread resets whole (mb_render_forget's `*w = ...`) or an ARC pointer:
 //   win_ps        the frames kept till the system says when they were shown: the presenting queue's alone (its tx
@@ -556,6 +558,13 @@ static void ps_timer_set(double secs) {
 
 static inline int64_t ps_ns(double s) { return (int64_t)llround(s * 1e9); }
 
+// Time actually running, to tell a late draw from one held up waiting for a buffer or drawable.
+static int64_t ps_cpu_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1;
+  return ts.tv_sec * (int64_t)1000000000 + ts.tv_nsec;
+}
+
 static atomic_int render_bg;
 
 // (the presenting queue, ps_poll) Read a frame's display answer; if it is MB_PS_INVALID and render_bg has
@@ -567,14 +576,21 @@ static int ps_said_read_fg(void *ctx, int64_t fid, int64_t out[2]) {
   return 1;
 }
 
-// (the presenting queue) What window `wid`'s screen said of its frames since the last settled, added to the process's
-// sums.
+// The presenting queue owns each tracker. Share only the totals with the app sampling them.
+static void ps_collect(MBPresentTracker *t) {
+  double d[MB_PS_FIELDS];
+  if (!mb_ps_take(t, d)) return;
+  os_unfair_lock_lock(&ps_acc_mu);
+  mb_ps_acc_settled(&ps_acc, d);
+  os_unfair_lock_unlock(&ps_acc_mu);
+}
+
+// (the presenting queue) Settle the frames the display has answered for this window.
 static void ps_poll(int wid, double now) {
   MBPresentTracker *t = &win_ps[wid];
   if (t->count == 0 && !t->changed) return;
   mb_ps_poll(t, ps_said_read_fg, &win_ps_said[wid], ps_ns(now));
-  double d[MB_PS_FIELDS];
-  if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
+  ps_collect(t);
 }
 
 // (the presenting queue) Window `wid`'s continuity ended (the app to the background, the window trimmed or let go of):
@@ -585,8 +601,7 @@ static void ps_wind_down(int wid, int unused) {
   MBPresentTracker *t = &win_ps[wid];
   mb_ps_wind_down(t, mb_ps_said_read, &win_ps_said[wid]);
   mb_ps_reset(t);
-  double d[MB_PS_FIELDS];
-  if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
+  ps_collect(t);
 }
 
 // (the presenting queue) What the screen did with window `wid`'s frames let go of, the window let go of.
@@ -611,7 +626,7 @@ static void forget_wind_down(int wid) {
 // kept: the window's own, for its frames made outside a tick.
 static void ps_next_clear(MBRenderWin *w) {
   w->ps_next_period_s = 0;
-  w->ps_next_target_s = 0;
+  w->ps_next_link = (MBFrameLink){0};
   w->ps_next_follows = w->ps_next_paced = w->ps_next_fallback = 0;
 }
 
@@ -2479,8 +2494,10 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (now_us < backoff_until) return drop_frame(w, 0, 0, DROP_BUSY);
   }
   double p0 = CACurrentMediaTime();
-  // (what the screen said of the window's frames kept, settled: on the presenting queue alone, which keeps them)
+  int track = MB_PS_SHOWN && !tx && fr->top_hz > 60.0;
+  int64_t cpu0 = track ? ps_cpu_ns() : -1;
   int ps_wid = (int)(w - render_wins);
+  // Poll earlier frames on the presenting queue even if this frame won't be tracked.
   if (!tx && !atomic_load(&render_bg)) ps_poll(ps_wid, p0);
   int wait_ms = tx ? inflight_wait_tx_ms : inflight_wait_frame_ms;
   dispatch_time_t wait_dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)((uint64_t)(wait_ms > 0 ? wait_ms : 0) * NSEC_PER_MSEC));
@@ -2714,7 +2731,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // presented handler in an allocation of its own (one malloc_type_malloc a call, measured with dtrace on macOS 27,
   // even for a block that captures nothing), which a 60 Hz window does not pay for)
   // (a frame drawn on the main thread in its transaction, tx, is not kept: what is kept is the presenting queue's alone)
-  int64_t fid = MB_PS_SHOWN && !tx && drawable && fr->top_hz > 60.0 ? ++win_ps_seq[ps_wid] : -1;
+  int64_t fid = track && drawable ? ++win_ps_seq[ps_wid] : -1;
 #if MB_PS_SHOWN
   if (fid >= 0)
     mb_ps_said_put(&win_ps_said[ps_wid], fid, (uint64_t)drawable.drawableID,
@@ -2805,7 +2822,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     static atomic_llong frame_trace_seq;
     int t_wid = ps_wid;
     long long t_seq = atomic_fetch_add_explicit(&frame_trace_seq, 1, memory_order_relaxed) + 1;
-    double t_target = fr->target_s;
+    double t_target = fr->link.target_s;
     [drawable addPresentedHandler:^(id<MTLDrawable> d) {
       frame_trace_presented(t_wid, t_seq, d.presentedTime, CACurrentMediaTime(), t_target);
     }];
@@ -2830,13 +2847,28 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   glass_idle_tick(fr->glass);
   present_drawn++;
   double p4 = CACurrentMediaTime();
+  int64_t cpu1 = fid >= 0 && cpu0 >= 0 ? ps_cpu_ns() : -1;
   present_probe(p1 - p0, e0 - p1 + late_upload, p3 - p2, (p2 - e0) + fmax(0, p4 - p3 - late_upload));
   // what the screen does with it, kept till the system says (none for a frame with no drawable: it never reaches the
   // screen, its drawing counted below); where its drawing's time went, against the display's frame
   double period_s = fr->period_s > 0 ? fr->period_s : (fr->top_hz > 0 ? 1.0 / fr->top_hz : 0);
   if (fid >= 0) {
-    mb_ps_submit(&win_ps[ps_wid], fid, ps_ns(p0), ps_ns(p4), -1, 0, ps_ns(period_s), (float)fr->top_hz, fr->ps_gen,
-                 fr->paced || fr->is_settle, 0, fr->follows, 0, fr->follows, fr->after_quiet, ps_ns(p4));
+    MBPresentTracker *t = &win_ps[ps_wid];
+    // The app's request for another frame is known at the next tick. Its predecessor may already have settled.
+    // Keep the chain even if the link skipped a beat, independently of adjacent vsyncs (following).
+    if (t->count) t->asked_next[mb_ps_slot(t, t->count - 1)] = fr->requested;
+    else t->prev_asked_next = fr->requested;
+    // A timer can give the trace a target, but only a display link gives the frame a deadline.
+    int64_t vsync = fr->fallback ? 0 : ps_ns(fr->link.vsync_s);
+    int64_t deadline = vsync > 0 ? ps_ns(fr->link.target_s) : 0;
+    int64_t period = ps_ns(period_s);
+    float mode = (float)fr->link.mode_hz;
+    // The target is when the work is due. This window may show it one or more refreshes later.
+    int64_t shows = mb_ps_expected_show(t, deadline, period, mode, fr->ps_gen);
+    int64_t cpu = cpu0 >= 0 && cpu1 >= cpu0 ? cpu1 - cpu0 : -1;
+    mb_ps_submit_why(t, fid, ps_ns(p0), ps_ns(p4), cpu, shows, period, (float)fr->top_hz, fr->ps_gen,
+                     fr->paced || fr->is_settle, 0, fr->requested, 0, fr->following, fr->after_quiet, ps_ns(p4),
+                     mode, deadline, vsync, fr->replaced);
 #ifdef MB_RENDER_TEST_HOOKS
     atomic_fetch_add(&ps_test_submitted, 1);
 #endif
@@ -2854,7 +2886,9 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
       ((p2 - p1) + (p4 - p3)) * 1000.0,
       (p4 - p0) * 1000.0,
   };
+  os_unfair_lock_lock(&ps_acc_mu);
   mb_ps_acc_stages(&ps_acc, ms, period_s * 1000.0, fr->period_s * 1000.0, fr->fallback);
+  os_unfair_lock_unlock(&ps_acc_mu);
   if (check && checked > 0) check_part(cb, checked, w, fr, buf);
   at_texs = NULL;
   at_through_n = 0;
@@ -3015,11 +3049,17 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   }
   fr->handed_at = CACurrentMediaTime();
   fr->period_s = rw->ps_next_period_s;
-  fr->target_s = rw->ps_next_target_s;
+  fr->link = rw->ps_next_link;
   fr->top_hz = rw->ps_top_hz;
-  fr->follows = rw->ps_next_follows;
+  fr->requested = rw->ps_next_follows;
   fr->paced = rw->ps_next_paced;
   fr->fallback = rw->ps_next_fallback;
+  // Compare the app's frames here, before a pending one can be replaced. On the presenting queue the same two
+  // submissions can be several refreshes apart (PresentTracker distinguishes replacement from a skipped tick).
+  double vsync = fr->fallback ? 0 : fr->link.vsync_s;
+  double apart = vsync - rw->ps_last_vsync_s;
+  fr->following = fr->requested && rw->ps_last_vsync_s > 0 && apart > 0 && apart < fr->period_s * 1.5;
+  rw->ps_last_vsync_s = vsync;
   fr->after_quiet = rw->ps_quiet;
   fr->ps_gen = rw->ps_gen;
   rw->ps_quiet = 0;
@@ -3086,6 +3126,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
     }
     w->pending = fr;
     int replaced = was && !was->is_settle;
+    fr->replaced = replaced;
     if (replaced) {
       atomic_fetch_add_explicit(&present_replaced, 1, memory_order_relaxed);
       atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
@@ -3904,7 +3945,8 @@ int32_t mb_host_frames_dropped(void) { return atomic_load_explicit(&present_drop
 // (s; 0 none: not a tick's), the display's top rate (Hz), whether it follows a frame that asked for the next at the
 // refresh after it (a motion going on), whether it is paced on purpose (a rate below the display's asked for: never
 // jank), whether the tick was a timer standing in for the display's link (macOS 13's MBFallbackDisplayLink).
-void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback,
+                            MBFrameLink link) {
   if (wid < 0 || wid >= MB_WINS) return;
   MBRenderWin *w = &render_wins[wid];
   w->ps_next_period_s = period_s > 0 && period_s < 1.0 ? period_s : 0;
@@ -3912,31 +3954,41 @@ void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows
   w->ps_next_follows = follows != 0;
   w->ps_next_paced = paced != 0;
   w->ps_next_fallback = fallback != 0;
+  if (!isfinite(link.target_s) || link.target_s <= 0) link.target_s = 0;
+  if (!(link.vsync_s > 0 && link.target_s > link.vsync_s && link.target_s - link.vsync_s < 1.0)) link.vsync_s = 0;
+  w->ps_next_link = link;
 }
 
-// The display link's target (s, CACurrentMediaTime's clock) window `wid`'s next frame is made for (its tick, main
-// thread): only for INVAR_MAC_FRAME_TRACE's `presented` lines, which say how far from it the frame was shown.
-void mb_render_frame_target(int wid, double target_s) {
-  if (wid < 0 || wid >= MB_WINS) return;
-  render_wins[wid].ps_next_target_s = target_s > 0 ? target_s : 0;
+// The tick ended, even if it returned before handing a frame over.
+void mb_render_frame_end(int wid) {
+  if (wid >= 0 && wid < MB_WINS) ps_next_clear(&render_wins[wid]);
 }
 
 // The run's windows and the screens there are (the host, as they change).
-void mb_render_said_windows(int windows, int screens) { mb_ps_acc_said(&ps_acc, windows, screens); }
+void mb_render_said_windows(int windows, int screens) {
+  os_unfair_lock_lock(&ps_acc_mu);
+  mb_ps_acc_said(&ps_acc, windows, screens);
+  os_unfair_lock_unlock(&ps_acc_mu);
+}
 
-// (@hostapi.present_sample) What settled since the last taken into `out` (28: present_settle.h's MBPresentAcc, the
-// first 12 as Android's), put back to none: 1, else 0 (nothing since). No lock: each slot taken by an atomic exchange.
-int32_t mb_host_present_sample(double *out) {
+// (@hostapi.present_sample) Take the counts and stages at 0..27 and any tracker delta's causes at 108..116
+// in one snapshot. The other slots keep the caller's -1. Nothing since the last take: 0.
+int32_t mb_host_present_sample(double out[MB_PS_OUT_SLOTS]) {
   if (!out) return 0;
-  return mb_ps_acc_take(&ps_acc, out);
+  os_unfair_lock_lock(&ps_acc_mu);
+  int taken = mb_ps_acc_take(&ps_acc, out);
+  os_unfair_lock_unlock(&ps_acc_mu);
+  return taken;
 }
 
 // The frames' classes (@hostapi.present_classes, version 1): replaced, busy and resource failed measured here; lateness
 // to the screen measured once the display said when it showed a frame (ps_acc's late_total: the frames settled as
-// jank, as Android's present_late_total); the device lost not told (-1). Read with no lock: each count only grows.
+// jank, as Android's present_late_total); the device lost not told (-1).
 int32_t mb_host_present_classes(double *out, int32_t n) {
   if (!out || n < 8) return 0;
-  int64_t late = atomic_load_explicit(&ps_acc.late_total, memory_order_relaxed);
+  os_unfair_lock_lock(&ps_acc_mu);
+  int64_t late = ps_acc.late_total;
+  os_unfair_lock_unlock(&ps_acc_mu);
   out[0] = 1.0;
   out[1] = (double)(1 | 2 | 4 | (late >= 0 ? 16 : 0));
   out[2] = 0.0;

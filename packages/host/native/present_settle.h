@@ -7,12 +7,10 @@
 // jank: a frame paced on purpose, one whose times never came (still pending after 500 ms, more than 16 in flight:
 // retired silently, the chain broken), a display that never says when a frame was shown, anything across a reset.
 // Each active frame counted as jank is given one cause (MB_PS_NEVER_SHOWN..: mb_ps_cause, by PresentTracker's list), the
-// causes summing to the active jank. Only the tracker holds them: the process's sums below, Apple's, leave them out
-// (each slot is taken by itself there, so a frame's jank and its cause could fall in two windows), said by Android's
-// host alone.
+// causes summing to the active jank. The process's sums take them in the same snapshot as the count.
 // packages/host/tests/present_settle_test.c runs PresentTrackerTest's scenarios on it with the same numbers.
 //
-// Below it, what the Apple renderer (apple_render.m) keeps around it, all without a lock or an allocation:
+// Below it, what the Apple renderer (apple_render.m) keeps around it, without allocating:
 //   MBPresentSaid  a window's table the system's answers are written into from Metal's threads (a drawable's
 //                  presented handler, a command buffer's completed handler), read by the thread that settles
 //   MBPresentAcc   the process's sums of what settled and of where the drawing side's time went (the stages), added
@@ -51,6 +49,15 @@ enum {
 // (its id no longer kept).
 typedef int (*mb_ps_read_fn)(void *ctx, int64_t id, int64_t out[2]);
 
+// A display link tells when a frame is due, but the window's compositor can show it a few refreshes later.
+// Measure that offset in refreshes from the last 32 showings of frames ready by their deadline.
+enum { MB_PS_DELAYS = 32 };
+typedef struct {
+  int64_t period, gen;
+  float mode_hz;
+  int beats[MB_PS_DELAYS], count, next;
+} MBPresentDelay;
+
 typedef struct {
   int64_t id[MB_PS_SLOTS], draw_start[MB_PS_SLOTS], draw_end[MB_PS_SLOTS], cpu_delta[MB_PS_SLOTS];
   int64_t deadline[MB_PS_SLOTS], vsync[MB_PS_SLOTS], held_end[MB_PS_SLOTS], held_cpu[MB_PS_SLOTS];
@@ -61,6 +68,7 @@ typedef struct {
   int head, count;
   int64_t prev_present, prev_gen;
   int prev_asked_next, saw_present;
+  MBPresentDelay delay;
   // (only for the causes: PresentTracker's; the last cause kept plus one, 0: none known)
   int64_t prev_period, prev_vsync, prev_draw_start, prev_held_end, prev_held_cpu, last_present;
   int last_cause1, host_pending;
@@ -76,6 +84,50 @@ static inline int mb_ps_slot(const MBPresentTracker *t, int k) { return (t->head
 // (Java's Math.round of a positive quotient)
 static inline int64_t mb_ps_round(double x) { return (int64_t)floor(x + 0.5); }
 
+// The same tolerance as the rate-change test. A new continuity, display mode or cadence learns afresh.
+static inline int mb_ps_same_link(const MBPresentDelay *d, int64_t period, float mode_hz, int64_t gen) {
+  if (!d->count || d->gen != gen || d->mode_hz != mode_hz) return 0;
+  int64_t off = period - d->period;
+  return (off < 0 ? -off : off) <= d->period / 16;
+}
+
+static inline void mb_ps_learn_delay(MBPresentTracker *t, int i, int64_t present, int64_t gpu) {
+  int64_t target = t->deadline[i], p = t->period[i];
+  if (target <= 0 || t->vsync[i] <= 0 || p <= 0) return;
+  MBPresentDelay *d = &t->delay;
+  if (!mb_ps_same_link(d, p, t->mode_hz[i], t->gen[i])) {
+    d->count = d->next = 0;
+    d->period = p;
+    d->mode_hz = t->mode_hz[i];
+    d->gen = t->gen[i];
+  }
+  // Never teach the window that missing a submission deadline is normal.
+  int64_t lag = present - target;
+  if (t->draw_end[i] > target || gpu > target || lag < -p / 2 || lag > MB_PS_RETIRE_NS) return;
+  d->beats[d->next] = (int)mb_ps_round((double)lag / (double)p);
+  d->next = (d->next + 1) % MB_PS_DELAYS;
+  if (d->count < MB_PS_DELAYS) d->count++;
+}
+
+// The second smallest offset keeps one early answer from making every other frame late. Until two have
+// been shown, only the gaps in an ongoing motion can tell us a refresh was missed.
+static inline int64_t mb_ps_expected_show(const MBPresentTracker *t, int64_t target, int64_t period, float mode_hz,
+                                          int64_t gen) {
+  const MBPresentDelay *d = &t->delay;
+  if (target <= 0 || period <= 0 || d->count < 2 || !mb_ps_same_link(d, period, mode_hz, gen)) return 0;
+  int first = INT32_MAX, second = INT32_MAX;
+  for (int i = 0; i < d->count && second > 0; i++) {
+    int n = d->beats[i];
+    if (n < first) {
+      second = first;
+      first = n;
+    } else if (n < second) {
+      second = n;
+    }
+  }
+  return target + second * period;
+}
+
 static inline void mb_ps_retire(MBPresentTracker *t, int silently) {
   t->head = (t->head + 1) % MB_PS_SLOTS;
   t->count--;
@@ -83,7 +135,7 @@ static inline void mb_ps_retire(MBPresentTracker *t, int silently) {
 }
 
 // Frame `frame_id` drawn (PresentTracker.submit): a negative id keeps nothing; the same id as the last kept is the same
-// frame said again. The last four are what only the causes read (0: not said).
+// frame said again. The last four describe the display link and any replacement (0: not said).
 static inline void mb_ps_submit_why(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
                                     int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
                                     int gpu_paced, int active, int asked_next, int following, int after_quiet,
@@ -127,7 +179,7 @@ static inline void mb_ps_submit_why(MBPresentTracker *t, int64_t frame_id, int64
   t->held_cpu[i] = cpu_delta;
 }
 
-// (a host that says none of them: Apple's)
+// (a frame without the extra timing information)
 static inline void mb_ps_submit(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
                                 int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
                                 int gpu_paced, int active, int asked_next, int following, int after_quiet,
@@ -287,6 +339,7 @@ static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present, int
     // (else late still, by what made the frames before it late: their cause kept)
     t->last_cause1 = 0;
   }
+  mb_ps_learn_delay(t, i, present, rendering_complete);
   t->last_present = present;
   t->prev_period = p;
   t->prev_vsync = t->vsync[i];
@@ -348,6 +401,7 @@ static inline void mb_ps_reset(MBPresentTracker *t) {
   t->prev_present = 0;
   t->prev_asked_next = 0;
   t->saw_present = 0;
+  t->delay.count = 0;
   t->last_present = 0;
   t->last_cause1 = 0;
   t->host_pending = 0;
@@ -470,15 +524,18 @@ static inline int mb_ps_said_read(void *ctx, int64_t fid, int64_t out[2]) {
   return 1;
 }
 
-// ── The process's sums (@hostapi.present_sample's 28 slots) ─────────────────────────────────────────────────────────
+// ── The process's sums (@hostapi.present_sample) ────────────────────────────────────────────────────────────────────
 // 0-11 PresentTracker's (above); then the drawing side's stages: 12 frames timed; for the wait from the frame handed
 // over to its drawing begun (queue), for a buffer of the ring (ring: the GPU's frames in flight all held), for a
 // drawable (drawable), the rest of the drawing (encode: the instances put in, encoded, committed) and the whole drawing
 // (job), each the frames that took longer than the display's frame and the longest (ms): 13-22; the display link's
 // frame, shortest and longest (ms, 23-24); frames whose tick was not the display's own (a timer standing in for it:
-// 25); the windows of the run and the screens (26-27, as last said).
+// 25); the windows of the run and the screens (26-27, as last said). The tracker's causes follow at 108..116.
+// MB_PS_ALL is only the contiguous prefix. Callers provide @hostapi.present_sample_slots doubles.
 enum {
   MB_PS_ALL = 28,
+  MB_PS_CAUSE_OUT_AT = 108,
+  MB_PS_OUT_SLOTS = 119,
   MB_PS_STAGE_FRAMES = 12,
   MB_PS_QUEUE = 0,
   MB_PS_RING = 1,
@@ -493,103 +550,67 @@ enum {
   MB_PS_SCREENS = 27,
 };
 
+// The caller serializes access to these sums. Taking the slots independently could split a frame's jank
+// and its cause across two samples.
 typedef struct {
-  _Atomic uint64_t v[MB_PS_ALL];  // each a double's bits
-  _Atomic int changed;
-  _Atomic int64_t late_total;  // frames settled as jank since the run began (-1: no frame's showing said yet)
+  double v[MB_PS_ALL];
+  double causes[MB_PS_CAUSES];
+  int settled;         // a tracker delta, even if only GPU timings were available (Android's present_has)
+  int64_t late_total;  // read separately by present_classes (-1: no frame's showing said yet)
 } MBPresentAcc;
 
-static inline uint64_t mb_ps_bits(double d) {
-  uint64_t u;
-  memcpy(&u, &d, sizeof u);
-  return u;
-}
-static inline double mb_ps_dbl(uint64_t u) {
-  double d;
-  memcpy(&d, &u, sizeof d);
-  return d;
-}
-
 static inline void mb_ps_acc_init(MBPresentAcc *a) {
-  for (int k = 0; k < MB_PS_ALL; k++) atomic_store(&a->v[k], mb_ps_bits(0));
-  // (the windows and screens unknown till the host says them)
-  atomic_store(&a->v[MB_PS_WINDOWS], mb_ps_bits(-1));
-  atomic_store(&a->v[MB_PS_SCREENS], mb_ps_bits(-1));
-  atomic_store(&a->changed, 0);
-  atomic_store(&a->late_total, -1);
-}
-
-static inline void mb_ps_acc_add(MBPresentAcc *a, int k, double d) {
-  uint64_t was = atomic_load_explicit(&a->v[k], memory_order_relaxed);
-  while (!atomic_compare_exchange_weak_explicit(&a->v[k], &was, mb_ps_bits(mb_ps_dbl(was) + d), memory_order_relaxed,
-                                                memory_order_relaxed)) {
-  }
-}
-
-// (the most; `least`: the least above 0, 0 none yet)
-static inline void mb_ps_acc_most(MBPresentAcc *a, int k, double d, int least) {
-  uint64_t was = atomic_load_explicit(&a->v[k], memory_order_relaxed);
-  for (;;) {
-    double w = mb_ps_dbl(was);
-    int better = least ? (d > 0 && (w <= 0 || d < w)) : d > w;
-    if (!better) return;
-    if (atomic_compare_exchange_weak_explicit(&a->v[k], &was, mb_ps_bits(d), memory_order_relaxed,
-                                              memory_order_relaxed))
-      return;
-  }
+  memset(a->v, 0, sizeof a->v);
+  a->v[MB_PS_WINDOWS] = a->v[MB_PS_SCREENS] = -1;
+  memset(a->causes, 0, sizeof a->causes);
+  a->settled = 0;
+  a->late_total = -1;
 }
 
 // What a tracker settled (mb_ps_take's `d`) added: counts summed, worsts the most, the top rate the last said; the
 // frames shown late counted from the run's start once a frame's showing was told (Android's present_late_total).
 static inline void mb_ps_acc_settled(MBPresentAcc *a, const double d[MB_PS_FIELDS]) {
-  for (int k = 0; k < 9; k++)
-    if (d[k] != 0) mb_ps_acc_add(a, k, d[k]);
-  mb_ps_acc_most(a, 9, d[9], 0);
-  mb_ps_acc_most(a, 10, d[10], 0);
-  if (d[11] > 0) atomic_store_explicit(&a->v[11], mb_ps_bits(d[11]), memory_order_relaxed);
-  if (d[0] > 0) {
-    int64_t was = atomic_load_explicit(&a->late_total, memory_order_relaxed);
-    while (!atomic_compare_exchange_weak_explicit(&a->late_total, &was, (was < 0 ? 0 : was) + (int64_t)d[1],
-                                                  memory_order_relaxed, memory_order_relaxed)) {
-    }
-  }
-  atomic_store_explicit(&a->changed, 1, memory_order_release);
+  for (int k = 0; k < 9; k++) a->v[k] += d[k];
+  for (int k = 9; k <= 10; k++)
+    if (d[k] > a->v[k]) a->v[k] = d[k];
+  if (d[11] > 0) a->v[11] = d[11];
+  for (int k = 0; k < MB_PS_CAUSES; k++) a->causes[k] += d[MB_PS_CAUSE_AT + k];
+  a->settled = 1;
+  if (d[0] > 0) a->late_total = (a->late_total < 0 ? 0 : a->late_total) + (int64_t)d[1];
 }
 
 // A frame's drawing timed: each stage's `ms` (below 0: not timed) against the display's frame `period_ms`, the link's
 // frame and whether its tick was a timer's.
 static inline void mb_ps_acc_stages(MBPresentAcc *a, const double ms[MB_PS_STAGES], double period_ms, double link_ms,
                                     int fallback) {
-  mb_ps_acc_add(a, MB_PS_STAGE_FRAMES, 1);
+  a->v[MB_PS_STAGE_FRAMES]++;
   for (int s = 0; s < MB_PS_STAGES; s++) {
     if (ms[s] < 0) continue;
-    if (period_ms > 0 && ms[s] > period_ms) mb_ps_acc_add(a, 13 + 2 * s, 1);
-    mb_ps_acc_most(a, 14 + 2 * s, ms[s], 0);
+    if (period_ms > 0 && ms[s] > period_ms) a->v[13 + 2 * s]++;
+    if (ms[s] > a->v[14 + 2 * s]) a->v[14 + 2 * s] = ms[s];
   }
   if (link_ms > 0) {
-    mb_ps_acc_most(a, MB_PS_LINK_MIN, link_ms, 1);
-    mb_ps_acc_most(a, MB_PS_LINK_MAX, link_ms, 0);
+    if (a->v[MB_PS_LINK_MIN] <= 0 || link_ms < a->v[MB_PS_LINK_MIN]) a->v[MB_PS_LINK_MIN] = link_ms;
+    if (link_ms > a->v[MB_PS_LINK_MAX]) a->v[MB_PS_LINK_MAX] = link_ms;
   }
-  if (fallback) mb_ps_acc_add(a, MB_PS_FALLBACK, 1);
-  atomic_store_explicit(&a->changed, 1, memory_order_release);
+  if (fallback) a->v[MB_PS_FALLBACK]++;
 }
 
 static inline void mb_ps_acc_said(MBPresentAcc *a, int windows, int screens) {
-  atomic_store_explicit(&a->v[MB_PS_WINDOWS], mb_ps_bits(windows), memory_order_relaxed);
-  atomic_store_explicit(&a->v[MB_PS_SCREENS], mb_ps_bits(screens), memory_order_relaxed);
+  a->v[MB_PS_WINDOWS] = windows;
+  a->v[MB_PS_SCREENS] = screens;
 }
 
-// What was added since the last take into `out` (MB_PS_ALL), taken whole: 1, else 0 (nothing since). A writer between
-// the flag and the slots is taken now or with the next take, never lost or counted twice; the windows and screens
-// are said as they are, never taken.
-static inline int mb_ps_acc_take(MBPresentAcc *a, double out[MB_PS_ALL]) {
-  if (!atomic_exchange_explicit(&a->changed, 0, memory_order_acquire)) return 0;
-  for (int k = 0; k < MB_PS_ALL; k++) {
-    if (k == MB_PS_WINDOWS || k == MB_PS_SCREENS) {
-      out[k] = mb_ps_dbl(atomic_load_explicit(&a->v[k], memory_order_relaxed));
-    } else {
-      out[k] = mb_ps_dbl(atomic_exchange_explicit(&a->v[k], mb_ps_bits(0), memory_order_relaxed));
-    }
+// Take the prefix and, only for a tracker delta, the causes. All other slots keep present_sample_read's -1.
+// Windows and screens persist across takes. Nothing added since the last take: 0, nothing written.
+static inline int mb_ps_acc_take(MBPresentAcc *a, double out[static MB_PS_OUT_SLOTS]) {
+  if (!a->settled && a->v[MB_PS_STAGE_FRAMES] == 0) return 0;
+  memcpy(out, a->v, sizeof a->v);
+  memset(a->v, 0, MB_PS_WINDOWS * sizeof(double));
+  if (a->settled) {
+    memcpy(out + MB_PS_CAUSE_OUT_AT, a->causes, sizeof a->causes);
+    memset(a->causes, 0, sizeof a->causes);
+    a->settled = 0;
   }
   return 1;
 }
