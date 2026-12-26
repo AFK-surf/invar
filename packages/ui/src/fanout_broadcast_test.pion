@@ -1,5 +1,9 @@
 // The `[FAN_OUT]` fault says how to mark an intended broadcast, and a source made with `signals::broadcast_signal`
-// read by many raises none.
+// read by many raises none; no more does a layer's link to where its context comes from.
+
+import "signals"
+import "ui_context"
+import "view"
 
 fn fob_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -72,4 +76,36 @@ test "fan-out: 80 text nodes follow font scale and dark mode independently" {
   t.frame()
   check(1.0, false)
   t.dispose()
+}
+
+///|
+test "fan-out: a page gone with its sheet up tells the 70 of the sheet that read a context through it, and is no fault" {
+  let tone : ui_context::Context[Int] = ui_context::Context::new(fn() { 1 })
+  let open = signals::signal(true)
+  let last = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(page : view::View) {
+      tone.provide_is(page, 2)
+      // (on the window's root, beside the page, its context the page's)
+      root.show(fn() { true }, fn(sheet : view::View) {
+        sheet.inherit_context_from(page)
+        for _ in 0..<70 {
+          sheet.box(fn(row : view::View) {
+            row.width(1.0).height(fn() {
+              last.v = tone.get(row)
+              Some(last.v.to_double())
+            })
+          })
+        }
+      })
+    })
+  }, w=300.0, h=400.0)
+  t.frame()
+  fob_check(last.v == 2, "read through the link: \{last.v}")
+  open.set(false)
+  t.frame()
+  fob_check(last.v == 1, "read again as the page went: \{last.v}")
+  let faults = t.fanout_faults()
+  t.dispose()
+  fob_check(faults.is_empty(), faults.join(" | "))
 }

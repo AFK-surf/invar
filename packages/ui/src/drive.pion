@@ -557,7 +557,7 @@ fn reachable_places(c : Ctx, what : String, seen~ : Bool = false) -> Array[Drive
             Option::None => ()
           }
         } else if tree.press_or_drag_of(h.2) &&
-        (seen || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) })) {
+        (seen || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree_veiled_between(tree, h.2, w.2) })) {
           // a label-matched interactive ancestor whose matching word descendants are all behind points(false)
           // remains tappable only where the press resolves directly to that ancestor itself (never an enclosing container
           // or unrelated child control), while non-interactive containers short-circuit before grid scanning and
@@ -697,6 +697,19 @@ fn step_place(c : Ctx, d : Driver, cmd : String, what : String, waited : Double)
   Some((took.x, took.y))
 }
 
+///|
+/// Whether `inner`, held by `outer`, lies behind a `points(false)` veil in it: a watermark over a canvas that is
+/// pressed. Not what is drawn in a control (`outer` says it is a button, a select, a tab, …): that is its face, its
+/// words `points(false)` only so that the press is the control's, whatever it is called (a select "Fruit" that shows
+/// "Apple").
+fn tree_veiled_between(tree : view::Tree, outer : view::NodeId, inner : view::NodeId) -> Bool {
+  tree.points_cut_between(outer, inner) &&
+  !(match tree.said_of(outer) {
+    Some(said) => role_interactive(said.role)
+    Option::None => false
+  })
+}
+
 fn tree_reaches_own_at(target : view::NodeId, x : Double, y : Double) -> Bool {
   match view_presses_at(x, y) {
     Some(id) => id == target
@@ -733,7 +746,7 @@ fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Doubl
 
 ///|
 /// Whether a finger at (x, y) reaches node `target` of the window's tree: what a press there goes to is it, or holds it
-/// (with no `points(false)` boundary strictly between the press target and `target`, matching runtime `Tree::target_at`
+/// (with no `points(false)` veil between the press target and `target`: tree_veiled_between; matching runtime `Tree::target_at`
 /// which still hits interactive buttons inside a pass-through `points(false)` overlay while keeping decorative
 /// non-interactive descendants behind a `points(false)` veil unreachable);
 /// or, where a press goes to nothing (words that take no press of their own, nothing that does over them), what is
@@ -747,7 +760,7 @@ fn tree_reaches_at(c : Ctx, tree : view::Tree, target : view::NodeId, x : Double
   let takes = tree.takes_points(target)
   match view_presses_at(x, y) {
     Some(id) =>
-    (tree.holds(id, target) && !tree.points_cut_between(id, target)) ||
+    (tree.holds(id, target) && !tree_veiled_between(tree, id, target)) ||
     (
       takes &&
       !tree.holds(target, id) &&

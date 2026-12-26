@@ -1511,7 +1511,7 @@ fn View::prepare_context_origin(self : View) -> Unit {
   self.tree.holders_rev = self.tree.holders_rev + 1L
   self.tree.context_origins.set(
     self.at,
-    (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), signals::ref_new(fn() { () })),
+    (self.gen, signals::broadcast_signal(Option::None, same=opt_node_id_same), signals::ref_new(fn() { () })),
   )
 }
 
@@ -1573,14 +1573,14 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     }
     Some(_) => {
       self.tree.drop_context_origin_at(self.at)
-      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let s = signals::broadcast_signal(Option::None, same=opt_node_id_same)
       let d = signals::ref_new(fn() { () })
       self.tree.holders_rev = self.tree.holders_rev + 1L
       self.tree.context_origins.set(self.at, (self.gen, s, d))
       (s, d)
     }
     Option::None => {
-      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let s = signals::broadcast_signal(Option::None, same=opt_node_id_same)
       let d = signals::ref_new(fn() { () })
       self.tree.holders_rev = self.tree.holders_rev + 1L
       self.tree.context_origins.set(self.at, (self.gen, s, d))

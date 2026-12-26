@@ -8,11 +8,30 @@ import "view"
 // what it holds; one said to take none while it is not shown (View::presses, View::takes giving no area then), or
 // covered there by what takes the press over it, is no fault. What is faded out with a pane holding half the window or
 // more (a first page held unseen while what it shows is read) is that pane's wait, not a control's, and is passed
-// over; so is one on a way not at its end (Tree::on_way_at), judged where it comes to rest.
+// over; so is one on a way not at its end (Tree::on_way_at), judged where it comes to rest. Nothing is seen either of
+// what is cut away whole (View::clips cuts what is drawn, and leaves where a press is taken as it was: a group folded
+// shut to its head, what stands past a card's edge): a press on what is seen there lands on it all the same. What is
+// scrolled out of its column takes none there (View::bounds_input) and is no fault.
 
 ///|
 /// The opacity at or under which a node is not seen.
 // moved to 00_init_order.pion: unseen_alpha
+
+///|
+/// Whether a press at `x`, `y` lands on node `id` or what it holds.
+fn press_lands(tree : view::Tree, id : view::NodeId, x : Double, y : Double) -> Bool {
+  match tree.target_at(x, y) {
+    .Pressed(t) | .Dragged(t) => tree.holds(id, t)
+    _ => false
+  }
+}
+
+///|
+/// Whether no part of node `id`, drawn at `x`, `y`, `w` by `h`, is shown by what holds and cuts it (Tree::draw_clip_bounds).
+fn cut_away(tree : view::Tree, id : view::NodeId, x : Double, y : Double, w : Double, h : Double) -> Bool {
+  let (x0, y0, x1, y1) = tree.draw_clip_bounds(id)
+  dmin(x + w, x1) - dmax(x, x0) < 0.5 || dmin(y + h, y1) - dmax(y, y0) < 0.5
+}
 
 ///|
 /// Where the window's tree takes a press on what is not seen (see the file's head): one `unseen press:` line each,
@@ -25,22 +44,43 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
   let window = c.width * c.height
   // (each faded all the way out that does something pressed and takes it now, with its box in the window)
   let unseen : Array[(view::NodeId, Double, Double, Double, Double)] = []
+  // (each drawn, but no part of it shown by what cuts it)
+  let away : Array[(view::NodeId, Double, Double, Double, Double)] = []
   tree.each_drawn_scaled_box(fn(id, x, y, cw, ch, a, s, _hosted) {
-    if a <= unseen_alpha && cw * s >= 1.0 {
+    if cw * s >= 1.0 {
       let cut = tree.grown_cut_of(id)
       let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
       if dh >= 1.0 &&
       tree.presses_do(id) &&
       tree.takes_presses(id) &&
+      (a <= unseen_alpha || cut_away(tree, id, x, y, cw * s, dh)) &&
       !tree.on_way_at(id.at, now) {
-        unseen.push((id, x, y, cw * s, dh))
+        let of = if a <= unseen_alpha { unseen } else { away }
+        of.push((id, x, y, cw * s, dh))
       }
     }
   }, inputs_only=true)
-  if unseen.is_empty() {
+  if unseen.is_empty() && away.is_empty() {
     return []
   }
   let out : Array[String] = []
+  for u in away {
+    let (id, x, y, w, h) = u
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+    if cx < 0.0 || cy < 0.0 || cx >= c.width || cy >= c.height || !press_lands(tree, id, cx, cy) {
+      continue
+    }
+    let mut said = ""
+    tree.each_drawn_scaled(fn(d, _, _, _, _) {
+      if d.words != "" && said == "" && tree.holds(id, d.id) {
+        said = d.words
+      }
+    })
+    let words = if said == "" { "a box " } else { "「\{words_short(said)}」 " }
+    out.push("unseen press: \{words}(a node of the window's tree's at \{x.round().to_string()},\{y.round().to_string()} \{w.round().to_string()}×\{h.round().to_string()}" +
+      tree_source_said(id) +
+      ") takes presses while no part of it is seen, cut away whole by what holds it (View::clips cuts what is drawn alone): a press on what is seen there lands on it; say it takes none while hidden (View::presses, which leaves it out of Tab as well)",)
+  }
   for u in unseen {
     let (id, x, y, w, h) = u
     let (cx, cy) = (x + w / 2.0, y + h / 2.0)
@@ -66,11 +106,7 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
     if faded * 2.0 >= window {
       continue
     }
-    let pointer_lands = tree.takes_unseen(id) &&
-    (match tree.target_at(cx, cy) {
-      .Pressed(t) | .Dragged(t) => tree.holds(id, t)
-      _ => false
-    })
+    let pointer_lands = tree.takes_unseen(id) && press_lands(tree, id, cx, cy)
     if !pointer_lands {
       continue
     }

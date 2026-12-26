@@ -341,11 +341,23 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
       // (where one is under a cover the other is drawn in or with, a bar's glass over what scrolls under it, the part
       // they share is the cover's to a press, as the hit test has it: Tree::covered_under)
       let part = (dmax(ax0, bx0), dmax(ay0, by0), dmin(ax1, bx1), dmin(ay1, by1))
+      // (and where one only scrolls what it holds, a press there the other's: a dialog's ✕ over the edge of the column
+      // under its title. Nothing pressed is lost by it)
+      let scrolls_beside = fn(scroller : Int, pressed : Int) -> Bool {
+        let id = targets[scroller].0
+        tree.is_scroller(id) && !tree.press_or_drag_of(id) &&
+        (match tree.target_at((part.0 + part.2) / 2.0, (part.1 + part.3) / 2.0) {
+          .Pressed(n) | .Dragged(n) => n == targets[pressed].0 || tree.holds(targets[pressed].0, n)
+          _ => false
+        })
+      }
       if gx < -gap_slack &&
       gy < -gap_slack &&
       !within &&
       !tree.covered_under(targets[j].0, targets[k].0, part) &&
-      !tree.covered_under(targets[k].0, targets[j].0, part) {
+      !tree.covered_under(targets[k].0, targets[j].0, part) &&
+      !scrolls_beside(j, k) &&
+      !scrolls_beside(k, j) {
         out.push("apart: \{named(j)} and \{named(k)} are drawn over each other by \{((-gx).round()).to_string()}×\{((-gy).round()).to_string()}")
       }
     }

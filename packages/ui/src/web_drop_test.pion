@@ -123,3 +123,18 @@ test "web_drop: files_into's box gone while a drop is read lets go of what the h
   debug_assert(released.length() == 2 && released.contains(1) && released.contains(2), "both held files let go: \{released.length()}")
   t.dispose()
 }
+
+test "files dropped are the drop's own: a picker opened after gives what the test's pickers give" {
+  let got : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = files_into(root.fill(), Field::new(), fn(fs) { got.push("drop " + collections::arr_map(fs, fn(f) { f.name }).join(" ")) })
+  }, w=300.0, h=200.0)
+  t.picks([("photo.png", "png".to_bytes())])
+  t.drop_files(20.0, 20.0, [("a.txt", "a".to_bytes()), ("b.txt", "b".to_bytes())])
+  let _ = pick(hostapi::PickKind::Photos, on_got=fn(fs) { got.push("pick " + collections::arr_map(fs, fn(f) { f.name }).join(" ")) })
+  t.draw()
+  t.draw()
+  debug_assert(got.contains("drop a.txt b.txt") && got.contains("pick photo.png") && got.length() == 2, "got \{got.join("|")}")
+  debug_assert(t.pick_asks().length() == 2, "a drop is an ask too, as before")
+  t.dispose()
+}

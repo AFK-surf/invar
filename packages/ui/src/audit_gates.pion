@@ -119,6 +119,25 @@ fn drawn_corner_radii(d : view::Drawn, w : Double, h : Double) -> (Double, Doubl
   }
 }
 
+/// `d`'s ground as it is drawn (`View::ground_drawn`: a motion may move it, size it and round it otherwise than it is
+/// laid out): `(x, y, w, h)` and the radii of its corners, clockwise from the top left.
+fn drawn_ground_of(tree : view::Tree, d : view::Drawn) -> ((Double, Double, Double, Double), (Double, Double, Double, Double)) {
+  let gd = tree.ground_drawn_of(d.id)
+  let w = d.w + gd.dw
+  let h = d.h + gd.dh
+  let cap = dmax(0.0, dmin(w, h) / 2.0)
+  let radii = match gd.corners {
+    Some((tl, tr, br, bl)) => (
+      dclamp(tl, 0.0, cap),
+      dclamp(tr, 0.0, cap),
+      dclamp(br, 0.0, cap),
+      dclamp(bl, 0.0, cap),
+    )
+    None => drawn_corner_radii(d, w, h)
+  }
+  ((d.x + gd.dx, d.y + gd.dy, w, h), radii)
+}
+
 /// Check that visible text and inset sharp-cornered children inside rounded containers
 /// (`radius >= min_radius`) maintain at least `min_clearance` pt Euclidean radial clearance
 /// from the container's quarter-circle corner arcs (`r - hypot(r - dx, r - dy) >= min_clearance`).
@@ -180,20 +199,10 @@ pub fn Tester::corner_clearance_faults(
       let s = held[bi].0
       let s_painted = s.ground != 0L || s.glass is Some(_) || s.edge.0 > 0.0
       if s_painted && eff[bi] > 0.02 && s.words.length() == 0 && s.runs.length() == 0 && s.w > 1.0 && s.h > 1.0 {
-        let sgd = tree.ground_drawn_of(s.id)
-        let sw = s.w + sgd.dw
-        let sh = s.h + sgd.dh
+        let (s_box, s_radii) = drawn_ground_of(tree, s)
+        let (_, _, sw, sh) = s_box
+        let (sr0, sr1, sr2, sr3) = s_radii
         if sw > 1.0 && sh > 1.0 {
-          let scap = dmax(0.0, dmin(sw, sh) / 2.0)
-          let (sr0, sr1, sr2, sr3) = match sgd.corners {
-            Some((tl, tr, br, bl)) => (
-              dclamp(tl, 0.0, scap),
-              dclamp(tr, 0.0, scap),
-              dclamp(br, 0.0, scap),
-              dclamp(bl, 0.0, scap),
-            )
-            None => drawn_corner_radii(s, sw, sh)
-          }
           if sr0 >= min_r || sr1 >= min_r || sr2 >= min_r || sr3 >= min_r {
             match backdrops_by_parent.get(par) {
               Some(arr) => arr.push(bi)
@@ -219,27 +228,15 @@ pub fn Tester::corner_clearance_faults(
     b_radii : Array[Double],
     require_enclose : Bool,
   ) -> Unit {
-    let gd = tree.ground_drawn_of(a.id)
-    let ax = a.x + gd.dx
-    let ay = a.y + gd.dy
-    let aw = a.w + gd.dw
-    let ah = a.h + gd.dh
+    let (a_box, a_corners) = drawn_ground_of(tree, a)
+    let (ax, ay, aw, ah) = a_box
+    let (ar0, ar1, ar2, ar3) = a_corners
     if aw <= 1.0 || ah <= 1.0 {
       return
     }
     if require_enclose &&
     (bx < ax - 0.5 || by < ay - 0.5 || bx + bw > ax + aw + 0.5 || by + bh > ay + ah + 0.5) {
       return
-    }
-    let cap = dmax(0.0, dmin(aw, ah) / 2.0)
-    let (ar0, ar1, ar2, ar3) = match gd.corners {
-      Some((tl, tr, br, bl)) => (
-        dclamp(tl, 0.0, cap),
-        dclamp(tr, 0.0, cap),
-        dclamp(br, 0.0, cap),
-        dclamp(bl, 0.0, cap),
-      )
-      None => drawn_corner_radii(a, aw, ah)
     }
     let a_radii = [ar0, ar1, ar2, ar3]
     // True circular icon buttons (e.g. 28x28 r=14, 30x30 r=15) containing a centered,
@@ -296,6 +293,8 @@ pub fn Tester::corner_clearance_faults(
     let is_text = b.words.length() > 0 || b.runs.length() > 0
     let has_box = !is_text && (b.ground != 0L || b.edge.0 > 0.0 || b.image is Some(_))
     if (is_text || has_box) && eff[i] > 0.02 && b.bones == 0L && b.w > 0.5 && b.h > 0.5 {
+      // (a box inside is judged as what holds it is: as it is drawn, a segmented control's knob round as it slides)
+      let (b_box, b_corners) = drawn_ground_of(tree, b)
       let (bx, by, bw, bh) = if is_text {
         match glyph_bounds.get(b.id.at) {
           Some((gx0, gy0, gx1, gy1)) => (gx0, gy0, gx1 - gx0, gy1 - gy0)
@@ -308,13 +307,13 @@ pub fn Tester::corner_clearance_faults(
           }
         }
       } else {
-        (b.x, b.y, b.w, b.h)
+        b_box
       }
       if bw <= 0.5 || bh <= 0.5 {
         i += 1
         continue
       }
-      let (br0, br1, br2, br3) = drawn_corner_radii(b, bw, bh)
+      let (br0, br1, br2, br3) = b_corners
       let b_radii = [br0, br1, br2, br3]
       let mut child_idx = i
       let mut p = held[i].1

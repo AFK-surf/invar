@@ -174,6 +174,30 @@ test "gate 1b: corner_clearance_faults catches cramped large-radius popover text
   debug_assert(t_sharp.corner_clearance_faults().length() > 0, "inset sharp box inside R=24pt pad=6pt must fail corner_clearance")
   t_sharp.dispose()
 
+  // Positive 3b: the same box whose corners a motion draws round (`ground_drawn`) is judged as it is drawn, as what holds
+  // it is; drawn square, or drawn past where it is laid out into a corner, it fails.
+  for shape in [(8.0, 18.0, 0.0, false), (8.0, 0.0, 0.0, true), (10.0, 0.0, 0.0, false), (10.0, 0.0, -6.0, true)] {
+    let (pad, r, off, bad) = shape
+    let t_knob = Tester::tree(fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        card
+        .width(view::Live::Is(Some(220.0)))
+        .height(view::Live::Is(Some(120.0)))
+        .pad(view::Live::Is(pad))
+        .radius(view::Live::Is(24.0))
+        .ground(view::Live::Is(rgba(250, 250, 252, 255)))
+        let _ = card.box(fn(inner : view::View) {
+          let _ = inner
+          .grow(view::Live::Is(1.0))
+          .ground(view::Live::Is(rgba(210, 214, 224, 255)))
+          .ground_drawn(view::Live::Is(view::GroundShape::{ ..view::ground_as_laid, dx: off, dy: off, corners: Some((r, r, r, r)) }))
+        })
+      })
+    })
+    debug_assert((t_knob.corner_clearance_faults().length() > 0) == bad, "a box \{pad} in, drawn with corners of \{r}, \{off} from where it is laid out")
+    t_knob.dispose()
+  }
+
   // Positive 4: text inside a scrollable rounded viewport glides past the corner clip without false positives.
   let sc = view::Scroll::new()
   let t_scroll = Tester::tree(fn(root : view::View) {
@@ -424,6 +448,30 @@ test "gate 7: first_line_faults catches centered icon beside multi-line text and
   t_bad.dispose()
 }
 
+test "gate 7: small drawings side by side, wider as one than a mark (a rating's stars), are no mark; one alone is" {
+  for case in [(5, 0), (1, 1)] {
+    let (n, faults) = case
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = root.box(fn(r : view::View) {
+        let _ = r.row(true).align_items(.Middle).gap(8.0).pad(12.0)
+        let _ = r.box(fn(col : view::View) {
+          let _ = col.box(fn(l1 : view::View) { let _ = l1.words("First line title", look=view::WordsLook::of(14.0)) })
+          let _ = col.box(fn(l2 : view::View) { let _ = l2.words("Second line detail", look=view::WordsLook::of(14.0)) })
+        })
+        let _ = r.box(fn(stars : view::View) {
+          let _ = stars.row(true).gap(2.0)
+          for _ in 0..<n {
+            let _ = stars.box(fn(star : view::View) { let _ = star.fixed(16.0, 16.0).ground(rgba(80, 120, 240, 255)) })
+          }
+        })
+      })
+    })
+    let got = t.first_line_faults()
+    debug_assert(got.length() == faults, "\{n} side by side: \{got.join("; ")}")
+    t.dispose()
+  }
+}
+
 test "gate 8: line_start_faults catches continuation line floating between mark and words" {
   // Positive: continuation line aligns with mark's left edge (x=12) or words' left edge (x=40)
   let t_ok = Tester::tree(fn(root : view::View) {
@@ -483,6 +531,33 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
   debug_assert(any_fault_prefix(faults, "line_start:"), "expected line_start: fault for floating continuation line")
   debug_assert(any_fault_prefix(t_bad.ui_craft_audit(), "line_start:"), "ui_craft_audit must include line_start_faults")
   t_bad.dispose()
+}
+
+test "gate 4: unseen_press_faults catches a button cut away whole, passes one partly seen, scrolled away or off" {
+  // (a head 40 tall and a button under it, in a box folded shut to so much)
+  for case in [("folded shut", 40.0, true), ("a part of it seen", 60.0, false), ("off", 40.0, false), ("scrolled", 40.0, false)] {
+    let (how, tall, fault) = case
+    let pressed = signals::signal(0)
+    let t = Tester::tree(w=300.0, h=200.0, unseen_press_held=false, fn(root : view::View) {
+      let parts = fn(held : view::View) {
+        let _ = held.box(fn(head : view::View) { let _ = head.height(40.0).shrink(0.0) })
+        let _ = held.box(fn(b : view::View) {
+          let _ = b.height(40.0).shrink(0.0).ground(0x3366CCFFL).says(view::said(.Button, label="Save"))
+          let _ = b.on_press(fn() { pressed.set(pressed.untracked() + 1) }).presses(how != "off")
+        })
+      }
+      let _ = root.box(fn(fold : view::View) {
+        let _ = fold.width(200.0).height(tall)
+        if how == "scrolled" { let _ = fold.scrolls(view::Scroll::new(), parts) } else { parts(fold.clips(true)) }
+      })
+      let _ = root.box(fn(under : view::View) { let _ = under.height(80.0).ground(0xEEEEEEFFL) })
+    })
+    let faults = t.unseen_press_faults()
+    debug_assert(faults.length() == (if fault { 1 } else { 0 }), "\{how}: \{faults.join("; ")}")
+    t.tap(100.0, 70.0)
+    debug_assert(pressed.untracked() == (if fault || how == "a part of it seen" { 1 } else { 0 }), "\{how}: pressed \{pressed.untracked()}")
+    t.dispose()
+  }
 }
 
 test "gate 4: unseen_press_faults catches alpha=0 clickable button and passes inert alpha=0" {

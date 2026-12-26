@@ -1235,6 +1235,64 @@ if "$INVAR_RUN" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
   exit 1
 fi
 echo "OK: new refuses overwrite"
+
+# An app others build too names Invar by its commit, and by the repository that has it. So does one made from Pion's
+# package cache, with nothing said: a path there is this machine's alone.
+CACHED="$TMP/new_cache/git/checkouts/0123456789abcdef0123456789abcdef01234567"
+CLONE="$TMP/new_clone"
+mkdir -p "$CACHED/scripts" "$CLONE/scripts"
+cp "$ROOT/scripts/invar" "$CACHED/scripts/invar"
+cp "$ROOT/scripts/invar" "$CLONE/scripts/invar"
+clone_git() { git -C "$CLONE" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+new_app() {
+  local from="$1/scripts/invar" to="$TMP/$2"
+  shift 2
+  python3 "$from" new --template web-app --json "$@" "$to" >/dev/null
+}
+new_refused() {
+  if new_app "$CLONE" my_unpushed_app --git; then
+    echo "FAIL: invar new --git should refuse a commit $1" >&2
+    exit 1
+  fi
+  [ ! -e "$TMP/my_unpushed_app" ]
+}
+clone_git init -q
+clone_git add scripts
+clone_git commit -q -m one
+clone_git remote add origin git@github.com:AFK-surf/invar.git
+clone_git remote add near "$ROOT"
+clone_git remote add fork https://someone:sec@ret@example.com/someone/invar.git
+new_refused "no remote has"
+clone_git update-ref refs/remotes/near/main HEAD
+new_refused "only a clone on this machine has"
+clone_git update-ref refs/remotes/origin/main HEAD
+new_app "$CLONE" my_git_app --git
+PUSHED="$(clone_git rev-parse HEAD)"
+clone_git commit -q --allow-empty -m two
+new_refused "not pushed yet"
+clone_git update-ref refs/remotes/fork/main HEAD
+new_app "$CLONE" my_fork_app --git
+new_app "$CACHED" my_cached_app
+FORKED="$TMP/new_cache/git/checkouts/$(clone_git rev-parse HEAD)"
+MIRROR="$TMP/new_cache/git/repos-v2/fork.git"
+mkdir -p "$FORKED/scripts"
+cp "$ROOT/scripts/invar" "$FORKED/scripts/invar"
+git clone -q --bare "$CLONE" "$MIRROR"
+git -C "$MIRROR" remote set-url origin https://someone:sec@ret@example.com/someone/invar.git
+new_app "$FORKED" my_cached_fork_app
+assert_py "
+import re, sys
+for app, url, commit in zip(sys.argv[1::3], sys.argv[2::3], sys.argv[3::3]):
+    with open(app + '/pion.toml', encoding='utf-8') as f:
+        rows = dict(re.findall(r'^(\w+) = (\{.*\})\$', f.read(), re.M))
+    want = {p: '{ git = \"%s\", rev = \"%s\", subdir = \"packages/%s\" }' % (url, commit, p)
+            for p in ('host_web', 'signals', 'view', 'ui', 'lg')}
+    assert rows == want, f'{app}: {rows}'
+print('OK: new --git and new from the package cache name Invar by its commit and the repository that has it')
+" "$TMP/my_git_app" https://github.com/AFK-surf/invar.git "$PUSHED" \
+  "$TMP/my_fork_app" https://example.com/someone/invar.git "$(clone_git rev-parse HEAD)" \
+  "$TMP/my_cached_app" https://github.com/AFK-surf/invar.git "$(basename "$CACHED")" \
+  "$TMP/my_cached_fork_app" https://example.com/someone/invar.git "$(basename "$FORKED")"
 [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$JSX_DIR/pion.lock"
 
 (
@@ -1401,7 +1459,7 @@ PID_8B_SITE_PARITY=$!
   # Isolated unit test for one-shot legacy migration (no resurrection after delete+recreate),
   # deleted-dir/stale-tmp pruning, and _filter_stderr_for_pkg preserving panics behind GL noise.
   assert_py "
-import hashlib, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, time
+import hashlib, importlib.machinery, importlib.util, json, os, runpy, shutil, sys, tempfile, time
 invar_path = sys.argv[1]
 loader = importlib.machinery.SourceFileLoader('invar_cli_mod', invar_path)
 spec = importlib.util.spec_from_loader('invar_cli_mod', loader)
@@ -1451,6 +1509,21 @@ with tempfile.TemporaryDirectory() as td:
     mod._web_dist_reconcile(d2, ['app.wasm'])
     assert not os.path.exists(stale_tmp), 'stale >1h temp file must be pruned'
     assert os.path.isfile(fresh_tmp), 'fresh in-flight temp file must not be pruned'
+    # Nowhere to keep the record: the build stands
+    mod.WEB_DIST_STATE_DIR = os.path.join(keep_f, 'state')
+    assert mod._web_dist_reconcile(d2, ['app.wasm']) == []
+    # Invar taken as a package (a checkout with no .git) is not written in: its records are kept in the person's cache,
+    # and what is built with no --out goes to the app's own target/; a clone keeps both
+    pkg_root, app_dir = os.path.join(td, 'invar-pkg'), os.path.join(td, 'app')
+    os.makedirs(os.path.join(pkg_root, 'scripts')); os.makedirs(app_dir)
+    shutil.copy(invar_path, os.path.join(pkg_root, 'scripts', 'invar'))
+    for clone in (False, True):
+        if clone: os.makedirs(os.path.join(pkg_root, '.git'))
+        got = runpy.run_path(os.path.join(pkg_root, 'scripts', 'invar'))
+        in_checkout = os.path.realpath(got['WEB_DIST_STATE_DIR']).startswith(os.path.realpath(pkg_root) + os.sep)
+        assert in_checkout == clone, got['WEB_DIST_STATE_DIR']
+        out = got['_default_out_dir'](app_dir, 'web-dist')
+        assert os.path.realpath(out) == os.path.join(os.path.realpath(pkg_root if clone else app_dir), 'target', 'web-dist'), out
     # _filter_stderr_for_pkg preserves an early panic buried behind >4 KB of GL shader noise & ui warnings
     noise = '\n'.join([f'invar: program ui_{i} made on the GL thread in 12.3 ms' for i in range(120)])
     warn = 'warning: test ui::foo failed in shared batch after 4 prior test(s) but passed in isolation (+6ms)'
@@ -1758,6 +1831,27 @@ assert rc != 0, "FAIL: invar web build --precompress should refuse writing to ex
 assert open(sym_target, "r", encoding="utf-8").read() == "DO_NOT_TOUCH\n"
 os.unlink(os.path.join(boot_out, "my_web_app.wasm.gz"))
 print("OK: web boot customization & --precompress (--title escaping, XSS guard, Tier 1/2, .gz/.br sidecars + reconciliation + traversal/symlink guard)")
+
+# A checkout whose files are read-only (0444, as Pion's package cache keeps an app's Invar): what is built from it is its
+# owner's to write, so the next build writes over it; a dist an earlier build left read-only too.
+ro_root = os.path.join(tmp, "ro_checkout")
+shutil.copytree(os.path.join(invar_root, "web"), os.path.join(ro_root, "web"))
+shutil.copytree(os.path.join(invar_root, "LICENSES"), os.path.join(ro_root, "LICENSES"))
+for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+    shutil.copy2(os.path.join(invar_root, name), ro_root)
+for at, _, names in os.walk(ro_root):
+    for name in names:
+        os.chmod(os.path.join(at, name), 0o444)
+ro_out = os.path.join(tmp, "ro_checkout_out")
+os.makedirs(ro_out)
+shutil.copy2(os.path.join(ro_root, "web", "host.js"), ro_out)
+with patch.dict(main.__globals__, {"INVAR_ROOT": ro_root}):
+    for turn in (1, 2):
+        rc, _, err = run_inproc(["web", "build", "--pkg", web_dir, "--out", ro_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"], discard_stdout=True)
+        assert rc == 0, f"FAIL: build {turn} from a read-only checkout: {err}"
+        kept = [os.path.join(at, name) for at, _, names in os.walk(ro_out) for name in names if not os.stat(os.path.join(at, name)).st_mode & 0o200]
+        assert not kept, f"FAIL: build {turn} from a read-only checkout left files the next cannot write over: {kept}"
+print("OK: web build twice from a checkout with read-only files")
 
 # 3/3: Parallel invar web build processes targeting distinct output dirs must never clobber each
 # other's dist-state records (regression guard for per-dir state files).
