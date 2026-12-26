@@ -10,17 +10,19 @@ import "view"
 //
 // Time. Each stays `duration(toast)` ms (as it says now: one saying it stays longer stays that much longer) from the
 // moment it is given, then goes by itself (`gone` told its id, once). The time of all of them stops while the pointer
-// is over one, or the focus on one's action (`ToastItem::action`), and goes on from what each had left as they leave.
+// is over one, or the focus on one's action (`ToastItem::action`), and goes on from what each had left as they leave;
+// while its caller says so too (`holds`: the window behind another, where nobody reads them).
 // The moment the next goes by itself and the moment those moving are done are asked by the toaster's key
 // (`toaster_due`, `toaster_rest`): what a test runs to, and what a replay waits for.
 //
-// The hand. A toast follows the finger toward the end edge (right in LTR, left in RTL); let go past a
-// third of its width as it would land from the finger's speed (@view.lands_past), or flicked (@view.flung_away), it
-// goes (`gone`), else it comes back (dx 0). Its action pressed (the pointer, a key, a screen reader) is taken once and
-// it goes (`acted` told its id); a look's own close (an app's ✕) is `ToastItem::close`, gone as by itself, and holds the
-// toasts' time while it has the focus as an action does where the look says so (`ToastItem::holds_focus`). As one goes
-// (any of these, or no longer given) it is `live` no more and its time is let go: what is leaving takes no press, drag
-// or focus (View::leave), the structure holding it `leave` ms after it is no longer given, for its look's way out.
+// The hand. A toast follows the finger toward the end edge (right in LTR, left in RTL), or the one its caller says
+// (`swipe_to`); let go past a third of its width (up or down of its height, 40 points at the least) as it would land
+// from the finger's speed (@view.lands_past), or flicked (@view.flung_away), it goes (`gone`), else it comes back (dx
+// 0). Its action pressed (the pointer, a key, a screen reader) is taken once and it goes (`acted` told its id); a
+// look's own close (an app's ✕) is `ToastItem::close`, gone as by itself, and holds the toasts' time while it has the
+// focus as an action does where the look says so (`ToastItem::holds_focus`). As one goes (any of these, or no longer
+// given) it is `live` no more and its time is let go: what is leaving takes no press, drag or focus (View::leave), the
+// structure holding it `leave` ms after it is no longer given, for its look's way out.
 //
 // What moves is its look's: a look that moves a toast (in as it comes, out as it goes) tells the toaster when that way
 // is done (`ToastItem::moves`), so `toaster_rest` answers for it too.
@@ -60,8 +62,8 @@ pub fn ToastItem::live[T](self : ToastItem[T]) -> Bool {
 }
 
 ///|
-/// How far (points, 0 or more) a finger draws it toward the end edge (left in RTL). Zero once let go short or no longer live
-/// (where it goes is its look's).
+/// How far (points, 0 or more) a finger draws it toward the end edge (left in RTL), or the toaster's `swipe_to`. Zero once
+/// let go short or no longer live (where it goes is its look's).
 pub fn ToastItem::dx[T](self : ToastItem[T]) -> Double {
   self.dx.get()
 }
@@ -231,30 +233,33 @@ pub fn toaster_rest(key : String, in_tree? : view::Tree) -> Option[Double] {
 /// once, each its own. Given otherwise under the same id (not equal: "Uploading" turned "Uploaded"), it stays all of its
 /// time from then; one alike whose `duration` alone says otherwise is moved by the difference. A toast no longer given is held `leave` ms for its way out. Its times asked as `key`'s
 /// (toaster_due, toaster_rest). With `tap_slop`, a tap within that distance runs the card's on_press.
-/// Otherwise the card handles raw drags. The region's node.
+/// Otherwise the card handles raw drags. While `holds` says so the time of all of them is stopped, as the pointer over
+/// one stops it (its window behind another: `ui::this_window_focused`). `swipe_to` is the edge a finger puts a toast away
+/// toward, the one it came from (down for toasts at the bottom); unsaid the end edge. The region's node.
 
-pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, region : (view::View) -> Unit, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, label? : String, leave? : Double, tap_slop? : Double, made_for? : String, loc~ : String = "") -> view::View {
+pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, region : (view::View) -> Unit, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, label? : String, leave? : Double, tap_slop? : Double, holds? : () -> Bool, swipe_to? : DrawerEdge, made_for? : String, loc~ : String = "") -> view::View {
   let key = match key { Some(v) => v, None => "toast" }
   let label = match label { Some(v) => v, None => "通知" }
   let leave = leave.unwrap_or(0.0)
 
-  // (how many hold the time of all of them: the pointer over one, the focus in one)
+  // (how many hold the time of all of them: the pointer over one, the focus in one, its caller)
   let held = signals::signal(0)
   let times : ToasterTimes = ToasterTimes::{ rows: collections::ordered_map_new(), tree: parent.tree_id() }
   register_toaster(key, times)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     v.owns(fn() { unregister_toaster(key, times) })
     |> ignore
+    if holds is Some(on) { hold_while(v, held, on) }
     region(v)
     v.says(Some(view::said(.Region, label=label))) |> ignore
-    v.each(toasts, id, fn(row, item) { toast_lives(row, item, id, said, duration, held, times, look, acted, gone, tap_slop, loc) }, leave=leave)
+    v.each(toasts, id, fn(row, item) { toast_lives(row, item, id, said, duration, held, times, look, acted, gone, tap_slop, swipe_to, loc) }, leave=leave)
   })
 }
 
 ///|
 /// Toast `item` in `row` (toaster's): its time, its hold, its swipe (`ToastLife`, the same for every kind of toast), what
 /// it is read out as; its node in `row`, built by `look`.
-fn toast_lives[T : Eq](row : view::View, item : signals::Signal[T], id_of : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, held : signals::Signal[Int], times : ToasterTimes, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, tap_slop : Option[Double], loc : String) -> Unit {
+fn toast_lives[T : Eq](row : view::View, item : signals::Signal[T], id_of : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, held : signals::Signal[Int], times : ToasterTimes, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, tap_slop : Option[Double], swipe_to : Option[DrawerEdge], loc : String) -> Unit {
   // (how many times it has been given otherwise: told of as a count, so a toast's life is the same whatever it says)
   let mut given = item.untracked()
   let mut turns = 0
@@ -266,7 +271,7 @@ fn toast_lives[T : Eq](row : view::View, item : signals::Signal[T], id_of : (T) 
     }
     turns
   }
-  let t = toast_life(row, signals::untracked(fn() { id_of(item.get()) }), fn() { duration(item.get()) }, turned, held, times, gone)
+  let t = toast_life(row, signals::untracked(fn() { id_of(item.get()) }), fn() { duration(item.get()) }, turned, held, times, swipe_to, gone)
   let s : ToastItem[T] = ToastItem::{ item: item, row: row, dx: t.dx, live: t.live, focus_in: t.focus_in, leave: t.leaver(), acted: acted, gone: gone, rest: t.rest }
   row.box(made_for=loc, fn(b) {
     look(b, s)
@@ -313,7 +318,9 @@ struct ToastLife {
   mut went : Bool
   // (how many times it had been given otherwise as its time was last told: toast_lives)
   mut turns : Int
-  // its swipe: where the finger came down, where and when it was last, how quick it went
+  // its swipe: toward which edge (None: the end one), where the finger came down, where and when it was last (along that
+  // way: `along`), how quick it went
+  toward : Option[DrawerEdge]
   mut x0 : Double
   mut units : Double
   mut last_x : Double
@@ -325,7 +332,7 @@ struct ToastLife {
 /// Toast `id` in `row`: its time counted (`duration` as it says now, followed; all of them stopped while `held`; all of
 /// it anew as `turned` says another number: given otherwise), told
 /// `gone` as it is out, kept in `times` while it lives.
-fn toast_life(row : view::View, id : String, duration : () -> Double, turned : () -> Int, held : signals::Signal[Int], times : ToasterTimes, gone : (String) -> Unit) -> ToastLife {
+fn toast_life(row : view::View, id : String, duration : () -> Double, turned : () -> Int, held : signals::Signal[Int], times : ToasterTimes, toward : Option[DrawerEdge], gone : (String) -> Unit) -> ToastLife {
   let stays = signals::untracked(duration)
   let t = ToastLife::{
     row,
@@ -342,6 +349,7 @@ fn toast_life(row : view::View, id : String, duration : () -> Double, turned : (
     was_leaving: false,
     went: false,
     turns: 0,
+    toward,
     x0: 0.0,
     units: 1.0,
     last_x: 0.0,
@@ -484,16 +492,28 @@ fn ToastLife::bind(self : ToastLife, b : view::View, held : signals::Signal[Int]
 }
 
 ///|
+/// Where the finger is along the way toast `b` is put away by, in the window: more, the nearer the edge it goes to.
+fn ToastLife::along(self : ToastLife, b : view::View, d : view::Drag) -> Double {
+  match self.toward {
+    None => if rtl_at(None, b) { -d.wx } else { d.wx }
+    Some(DrawerEdge::Right) => d.wx
+    Some(DrawerEdge::Left) => -d.wx
+    Some(DrawerEdge::Bottom) => d.wy
+    Some(DrawerEdge::Top) => -d.wy
+  }
+}
+
+///|
 fn ToastLife::moved(self : ToastLife, b : view::View, d : view::Drag) -> Unit {
   // (a finger still on it as it goes draws it no more)
   guard self.live.untracked() else { return }
-  let delta = (d.wx - self.x0) * self.units
-  let distance = if rtl_at(None, b) { -delta } else { delta }
+  let x = self.along(b, d)
+  let distance = (x - self.x0) * self.units
   self.dx.set(if distance > 0.0 { distance } else { 0.0 })
   if d.at > self.last_at {
-    self.quick = (d.wx - self.last_x) * self.units / (d.at - self.last_at)
+    self.quick = (x - self.last_x) * self.units / (d.at - self.last_at)
   }
-  self.last_x = d.wx
+  self.last_x = x
   self.last_at = d.at
 }
 
@@ -506,15 +526,19 @@ fn ToastLife::dragged(self : ToastLife, b : view::View, d : view::Drag) -> Unit 
       // and convert back to points at the scale where the drag began.
       let width = b.rect().2
       self.units = if width > 0.0 { d.w / width } else { 1.0 }
-      self.x0 = d.wx
-      self.last_x = d.wx
+      self.x0 = self.along(b, d)
+      self.last_x = self.x0
       self.last_at = d.at
       self.quick = 0.0
     }
     view::DragIs::Moved => self.moved(b, d)
     .Up => {
-      let sign = if rtl_at(None, b) { -1.0 } else { 1.0 }
-      if toast_put_away((d.wx - self.x0) * self.units * sign, d.w, self.quick * sign) {
+      let far = match self.toward {
+        // (a third of a toast's height is a slip of the finger: 40 points at the least, as Base UI's)
+        Some(DrawerEdge::Bottom) | Some(DrawerEdge::Top) => if d.h > 120.0 { d.h / 3.0 } else { 40.0 }
+        _ => d.w / 3.0
+      }
+      if toast_put_away((self.along(b, d) - self.x0) * self.units, far, self.quick) {
         self.go(self.gone)
       } else {
         self.dx.set(0.0)
@@ -525,8 +549,8 @@ fn ToastLife::dragged(self : ToastLife, b : view::View, d : view::Drag) -> Unit 
 }
 
 ///|
-/// Whether a toast `w` wide a finger drew `dx` aside, let go going `quick` (points a ms), is put away: landing past a
-/// third of it on from that speed (@view.lands_past), or flicked (@view.flung_away, as a sheet is put away).
-fn toast_put_away(dx : Double, w : Double, quick : Double) -> Bool {
-  view::lands_past(dx, quick, w / 3.0) || quick > view::flung_away
+/// Whether a toast a finger drew `dx` aside, let go going `quick` (points a ms), is put away: landing past `far` on from
+/// that speed (@view.lands_past), or flicked (@view.flung_away, as a sheet is put away).
+fn toast_put_away(dx : Double, far : Double, quick : Double) -> Bool {
+  view::lands_past(dx, quick, far) || quick > view::flung_away
 }

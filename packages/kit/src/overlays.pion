@@ -356,13 +356,17 @@ struct ToastItem {
   msg : String
 }
 
-/// Pure-tree toast stack host (`@kit.toaster`) backed by `headless::toaster`.
+/// Pure-tree toast stack host (`@kit.toaster`) backed by `headless::toaster`. Their time stops while the window is not
+/// shown, and while it is no more the one in front: a toast given or left there is still there as the person comes back.
 pub fn toaster(
   parent : view::View,
   key : String,
   items : () -> Array[(String, String)],
   on_dismiss : (String) -> Unit,
 ) -> view::View {
+  // (a window seen but never in front yet, a panel floating over other apps or a page in another's frame, may never be:
+  // its toasts would stay for ever)
+  let been_front = signals::ref_new(false)
   headless::toaster(
     parent,
     fn() -> Array[ToastItem] {
@@ -403,6 +407,13 @@ pub fn toaster(
     on_dismiss,
     on_dismiss,
     tap_slop=ui::touch_slop(),
+    holds=fn() {
+      let front = ui::this_window_focused()
+      if front {
+        been_front.v = true
+      }
+      !ui::this_window_visible() || (been_front.v && !front)
+    },
     key=key,
   )
 }

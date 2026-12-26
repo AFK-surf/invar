@@ -1,0 +1,35 @@
+import "view"
+
+test "toast swiped away toward the edge it is said to go to" {
+  // (where the finger goes from (150, 25), toward each edge; how far lets it go)
+  for way in [(DrawerEdge::Left, -1.0, 0.0, 110.0), (DrawerEdge::Right, 1.0, 0.0, 110.0), (DrawerEdge::Bottom, 0.0, 1.0, 45.0), (DrawerEdge::Top, 0.0, -1.0, 45.0)] {
+    let (edge, x, y, far) = way
+    let rows : Array[view::View] = []
+    let items : Array[ToastItem[String]] = []
+    let gone : Array[String] = []
+    let tree = tn_tree(fn(root : view::View) {
+      // (right to left: the edge said is the one on the screen)
+      root.dir(Some(view::Direction::Rtl))
+      toaster(root, fn() { ["a"] }, fn(s) { s }, fn(s) { (s, "") }, fn(_) { 5000.0 }, fn(r) { r.width(300.0) }, fn(b, item) {
+        rows.push(b)
+        items.push(item)
+        b.width(300.0).height(50.0)
+      }, fn(_) { }, fn(id) { gone.push(id) }, swipe_to=edge) |> ignore
+    })
+    tree.frame(300.0, 100.0, now=0.0) |> ignore
+    let id = rows[0].id()
+    let drag = fn(kind : view::DragIs, by : Double, at : Double) { tree.drag_at(id, kind, 150.0 + x * by, 25.0 + y * by, at) |> ignore }
+    drag(.Down, 0.0, 10.0)
+    drag(.Moved, -60.0, 400.0)
+    tn_assert(items[0].dx() == 0.0, "the other way it stays")
+    drag(.Moved, 30.0, 1000.0)
+    tn_assert(items[0].dx() == 30.0, "follows the finger: \{items[0].dx()}")
+    drag(.Up, 30.0, 1500.0)
+    tn_assert(items[0].dx() == 0.0 && gone.is_empty(), "let go short, it comes back")
+    drag(.Down, 0.0, 2000.0)
+    drag(.Moved, far, 3000.0)
+    drag(.Up, far, 3500.0)
+    tn_assert(gone == ["a"], "put away")
+    tree.dispose()
+  }
+}

@@ -16737,14 +16737,19 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
   let made_now : Array[Int] = []
   signals::start_batch()
   let mut idx = 0
+  let mut again = 0
+  let mut again_first = 0
   while idx < len {
     let k = key_at(idx)
     // (a key said again in the same items is the row it already is, where it first is: one node is never held twice by
-    // the slot, nor its box laid out twice (a made-up value's list of the same words as it is read: a page's bones))
+    // the slot, nor its box laid out twice (a made-up value's list of the same words as it is read: a page's bones);
+    // counted, and told of: keys_again.pion)
     if !use_stamp {
       match seen_fallback {
         Some(seen) => {
           if seen.contains(k) {
+            again = again + 1
+            if again == 1 { again_first = idx }
             idx = idx + 1
             continue
           }
@@ -16758,6 +16763,8 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
     match rows.get(k) {
       Some((v, id)) => {
         if use_stamp && id < row_stamp.length() && row_stamp[id] == stamp {
+          again = again + 1
+          if again == 1 { again_first = idx }
           idx = idx + 1
           continue
         }
@@ -16836,6 +16843,7 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
     idx = idx + 1
   }
   signals::end_batch()
+  slot.tree.keys_again_told(slot.at, slot.gen, list=false, first=again_first, count=again, of=len)
   let kept_total = if use_stamp {
     seen_count
   } else {

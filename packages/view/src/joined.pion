@@ -12,7 +12,8 @@
 ///|
 /// A line between each two of what a holder lays out next to each other on one of its lines: `width` thick, in `ink`,
 /// in the middle of the room between the two, across that line (from the start of the first on it to the end of the
-/// last, across: a column's lines run along its width) less `inset`'s first at its start and its second at its end.
+/// last, across: a column's lines run along its width) less `inset`'s first at its start and its second at its end (a
+/// column's start its right where it runs right to left: View::dir).
 #derive(Eq)
 pub struct Between {
   ink : Int64
@@ -28,9 +29,9 @@ pub fn between_line(ink : Int64, width~ : Double = 1.0, inset~ : (Double, Double
 
 ///|
 /// What a holder joining what it lays out into one gives it: the first's outer corners and the last's `radius` round
-/// (along a row its left and right ones, down a column its top and bottom ones), all the rest square; and, where `seam`
-/// says (how thick, in what ink; 0 thick: none), a seam between each two of them (as a Between with no inset). Its own
-/// ground and edge are its own (View::ground, View::edge).
+/// (along a row its left and right ones, the first's the right ones where the row runs right to left; down a column its
+/// top and bottom ones), all the rest square; and, where `seam` says (how thick, in what ink; 0 thick: none), a seam
+/// between each two of them (as a Between with no inset). Its own ground and edge are its own (View::ground, View::edge).
 #derive(Eq)
 pub struct Joined {
   radius : Double
@@ -57,11 +58,12 @@ struct HolderSpec {
   mut told : Int
   mut worked : Int
   // (what it was last worked out from: what its layout laid out, in order, each one's box (left, top, width, height,
-  // line), whether a row, Tree::holders_said as it was; one on its way out whose corners it kept changes nothing drawn
-  // until it is gone, and coming back it is laid out again)
+  // line), whether a row, whether it runs from the right, Tree::holders_said as it was; one on its way out whose
+  // corners it kept changes nothing drawn until it is gone, and coming back it is laid out again)
   mut laid : Array[flex::Node]
   mut boxes : Array[Double]
   mut row : Bool
+  mut from_right : Bool
   mut said : Int
 }
 
@@ -72,7 +74,7 @@ fn Tree::holder_spec(self : Tree, at : Int) -> HolderSpec {
   match self.holder_specs.get(at) {
     Some(h) if h.gen == gen => h
     _ => {
-      let h = HolderSpec::{ gen, between: Option::None, joined: Option::None, cornered: [], due: false, told: 0, worked: 0, laid: [], boxes: [], row: false, said: -1 }
+      let h = HolderSpec::{ gen, between: Option::None, joined: Option::None, cornered: [], due: false, told: 0, worked: 0, laid: [], boxes: [], row: false, from_right: false, said: -1 }
       self.holder_specs.set(at, h)
       self.holders_any = true
       self.nodes[at].set_input_bit(input_holder, true)
@@ -217,10 +219,10 @@ fn Tree::boxes_held(self : Tree, at : Int, out : Array[Int]) -> Unit {
 ///|
 /// The lines between each two of `parts` laid out next to each other on one line (`row` a holder's along its width), in
 /// the middle of the room between them, across that line (`line_c0` / `line_c1`: each line's extent across) less
-/// `inset` (`own`: less the line before a part where it says, View::line_before_inset), `width` thick in `ink`, one at
-/// most a point thick laid out as any line is (line_sizes.pion), as the room it is in: into `out`, and the part after it
-/// into `before`.
-fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Array[Double], line_c1 : Array[Double], ink : Int64, width : Double, inset : (Double, Double), own : Bool, out : Array[paint::Rect], before : Array[NodeId]) -> Unit {
+/// `inset` (`own`: less the line before a part where it says, View::line_before_inset; a column's from its right where
+/// it runs from there), `width` thick in `ink`, one at most a point thick laid out as any line is (line_sizes.pion), as
+/// the room it is in: into `out`, and the part after it into `before`.
+fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, from_right : Bool, line_c0 : Array[Double], line_c1 : Array[Double], ink : Int64, width : Double, inset : (Double, Double), own : Bool, out : Array[paint::Rect], before : Array[NodeId]) -> Unit {
   // (none it is drawn in: nothing drawn)
   if ink == 0L {
     return
@@ -242,6 +244,7 @@ fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Ar
     } else {
       inset
     }
+    let (s0, s1) = if from_right && !row { (s1, s0) } else { (s0, s1) }
     let (a0, a1, b0, b1) = if row {
       (a.left, a.left + a.width, b.left, b.left + b.width)
     } else {
@@ -320,14 +323,16 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
     flex::FlexDirection::Row | flex::FlexDirection::RowReverse => true
     _ => false
   }
+  let from_right = self.dir_rtl_n > 0 && signals::untracked(fn() { self.handle(at).dir_is_rtl() })
   // (laid out anew as it was last worked out from, nothing said since: all as it is)
   let laid = h.flex.laid_flow()
-  if spec.said == self.holders_said && spec.row == row && laid_as_before(laid, spec) {
+  if spec.said == self.holders_said && spec.row == row && spec.from_right == from_right && laid_as_before(laid, spec) {
     return
   }
   spec.worked = spec.worked + 1
   spec.said = self.holders_said
   spec.row = row
+  spec.from_right = from_right
   spec.laid = laid
   spec.boxes = boxes_of(laid)
   let members : Array[Int] = []
@@ -351,7 +356,7 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
   let rects : Array[paint::Rect] = []
   let before : Array[NodeId] = []
   match spec.between {
-    Some(b) if b.width > 0.0 => self.lines_between(members, row, line_c0, line_c1, b.ink, b.width, b.inset, true, rects, before)
+    Some(b) if b.width > 0.0 => self.lines_between(members, row, from_right, line_c0, line_c1, b.ink, b.width, b.inset, true, rects, before)
     _ => ()
   }
   // (the corners: the first's and last's outer ones of those joined, the rest square)
@@ -365,12 +370,14 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
         }
       }
       if j.seam.0 > 0.0 {
-        self.lines_between(joined, row, line_c0, line_c1, j.seam.1, j.seam.0, (0.0, 0.0), false, rects, before)
+        self.lines_between(joined, row, from_right, line_c0, line_c1, j.seam.1, j.seam.0, (0.0, 0.0), false, rects, before)
       }
       let r = j.radius
       let n = joined.length()
       for i, m in joined {
-        let (start, end) = (i == 0, i == n - 1)
+        // (along a row that runs right to left the first of them stands at the right)
+        let turned = row && from_right
+        let (start, end) = if turned { (i == n - 1, i == 0) } else { (i == 0, i == n - 1) }
         let k = if row {
           (if start { r } else { 0.0 }, if end { r } else { 0.0 }, if end { r } else { 0.0 }, if start { r } else { 0.0 })
         } else {

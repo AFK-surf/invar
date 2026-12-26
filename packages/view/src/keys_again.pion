@@ -1,0 +1,72 @@
+import "collections"
+
+// What was given two items with one key: View::each shows one row for both, and nobody sees that one is missing; a page's
+// list (View::scrolls_window and what is built on it) shows both and finds one of them by its key. Told here, for a test
+// to stop at.
+
+///|
+/// Node `at` (generation `gen`; `list`: a page's list's, else an each's), given `of` items, `count` of them with a key
+/// another has, `first` one such.
+struct KeysAgain {
+  at : Int
+  gen : Int
+  list : Bool
+  first : Int
+  count : Int
+  of : Int
+}
+
+///|
+/// What node `at` was given last (`count` 0: a key of its own for each): told as its items change.
+fn Tree::keys_again_told(self : Tree, at : Int, gen : Int, list~ : Bool, first~ : Int, count~ : Int, of~ : Int) -> Unit {
+  let told = self.perf_aux().keys_again
+  if count == 0 && told.is_empty() {
+    return
+  }
+  // (with it what is gone since)
+  let mut n = 0
+  for i in 0..<told.length() {
+    let k = told[i]
+    if k.at != at && self.alive_id(NodeId::{ at: k.at, gen: k.gen }) {
+      told[n] = k
+      n = n + 1
+    }
+  }
+  told.truncate(n)
+  if count > 0 {
+    told.push(KeysAgain::{ at, gen, list, first, count, of })
+  }
+}
+
+///|
+/// The rows of a page's list by number (ListKeys::rows), those said again told.
+fn View::keys_numbered[K : collections::Hash + Eq + collections::MapKey](self : View, ids : ListKeys[K], ks : Array[K]) -> Array[Int] {
+  let out = ids.rows(ks)
+  self.tree.keys_again_told(self.at, self.gen, list=true, first=ids.again_first, count=ids.again, of=ks.length())
+  out
+}
+
+///|
+/// Each View::each and each page's list last given items two of which have one key: where it was made, and one such item.
+/// None drawn as its bones (View::bones): what is made up there may well be one word for all.
+pub fn Tree::repeated_key_faults(self : Tree) -> Array[String] {
+  let out : Array[String] = []
+  for k in self.perf_aux().keys_again {
+    let id : NodeId = NodeId::{ at: k.at, gen: k.gen }
+    guard self.alive_id(id) && self.bones_of_at(k.at) == 0L else { continue }
+    // (where it was made, else what holds it)
+    let mut place = match self.nodes[k.at].life.extra.source {
+      Some(s) if s.made != "" => " at " + source_place(s.made)
+      _ => ""
+    }
+    for s in self.sources_of(id) {
+      if place == "" && s.made != "" { place = " in what is made at " + s.made }
+    }
+    out.push("[REPEATED_KEY] \{if k.list { "a page's list" } else { "View::each" }}\{place}: " +
+      "item \{k.first + 1} of \{k.of} has the key of another, " +
+      (if k.list { "its key finds one of them alone" } else { "one row stands for both" }) +
+      " (\{k.count} such in all). " +
+      "Fix: a key each item has to itself (its id, not its name), or each item once.")
+  }
+  out
+}
