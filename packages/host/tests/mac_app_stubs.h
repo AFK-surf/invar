@@ -54,6 +54,8 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt, (void)spin_changed;
   return 1;
 }
+void mb_render_tx_begin(void) {}
+void mb_render_tx_end(void) {}
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void (*mb_stub_retry_hook)(int wid);
 void mb_render_set_retry_hook(void (*fn)(int wid)) { mb_stub_retry_hook = fn; }

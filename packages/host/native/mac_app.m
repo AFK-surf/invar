@@ -2185,7 +2185,10 @@ static double record_t0 = -1;
   // Spinner and backdrop-rect changes open their own transaction lazily inside mb_host_present.
   BOOL wrap_tx = (mb_views_count() > 0 || ml.presentsWithTransaction || frames_drawn == 0);
   frame_tx = wrap_tx;
-  if (frame_tx) [CATransaction begin];
+  if (frame_tx) {
+    [CATransaction begin];
+    mb_render_tx_begin();
+  }
   // (what it waits for said again by the frame, if it still does: this window's own wake, the others' kept, so a
   // window beside the first drawing never takes back a wake the first asked for, an at_moment of its tree's)
   // (a frame of a window that asked for no wake leaves the run's as it is: the earliest of the others', kept so by every
@@ -2209,7 +2212,10 @@ static double record_t0 = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
   // the timer stopped now rather than coming for nothing; a paced window's wake kept a backstop: wake_rearm)
   if (!settle) wake_rearm();
-  if (frame_tx) [CATransaction commit];
+  if (frame_tx) {
+    [CATransaction commit];
+    mb_render_tx_end();
+  }
   in_app_frame = outer_in_app_frame;
   frame_view = outer_frame_view;
   frame_presented = outer_frame_presented;
@@ -2258,6 +2264,7 @@ static BOOL valid_link_target(CFTimeInterval target, CFTimeInterval ts, CFTimeIn
     return;
   }
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
+  BOOL was = l.presentsWithTransaction;
   l.presentsWithTransaction = YES;
   frame_late = 0;
   self.lastTick = -1.0;
@@ -2265,7 +2272,7 @@ static BOOL valid_link_target(CFTimeInterval target, CFTimeInterval ts, CFTimeIn
   self.drawnWithWindowAt = now;
   self.drawnWithWindowTarget = [self syncTargetAt:now];
   [self drawFrameFor:MAX(now, self.drawnWithWindowTarget) * 1000.0];
-  l.presentsWithTransaction = NO;
+  l.presentsWithTransaction = was;
   self.lastTick = -1.0;
 }
 
@@ -11069,6 +11076,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   BOOL own_tx = NO;
   if (owed && !(frame_view == v && frame_tx)) {
     [CATransaction begin];
+    mb_render_tx_begin();
     if (frame_view == v) frame_tx = YES;
     else own_tx = YES;
   }
@@ -11089,7 +11097,10 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     [CATransaction commit];
     slot.visualCleared = NO;
   }
-  if (own_tx) [CATransaction commit];
+  if (own_tx) {
+    [CATransaction commit];
+    mb_render_tx_end();
+  }
 }
 
 // Spinners turned by the compositor (apple_spin.h): over the view of the window in place, on the main thread (else

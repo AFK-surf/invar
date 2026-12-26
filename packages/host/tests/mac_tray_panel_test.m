@@ -376,6 +376,8 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   mb_render_present(inst, count, r, g, b);
   return render_present_fail ? 0 : 1;
 }
+void mb_render_tx_begin(void) {}
+void mb_render_tx_end(void) {}
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 // (what is told and given back as no window is shown, in order: S the app told, R a window's drawing trimmed, T the

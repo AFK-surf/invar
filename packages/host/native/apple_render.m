@@ -1852,6 +1852,10 @@ void mb_render_forget(int wid) {
   }
   // (its last frame let go of first, given back to the pool once no frame holds it; the reset after releases the rest,
   // each of its objects held by `gone` till after the lock, so nothing is freed under it)
+  if (w->views_tx_armed && w->layer) {
+    w->views_tx_armed = 0;
+    w->layer.presentsWithTransaction = NO;
+  }
   last_set(w, nil);
   {
     enum { GONE_N = 4 + 2 + 1 + 2 * MB_AD_RB_N + 2 };
@@ -2918,6 +2922,19 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   (void)mb_render_present_receipt(inst, count, r, g, b, 0);
 }
 
+void mb_render_tx_begin(void) {
+  if (rw) rw->tx_outer_depth++;
+}
+
+void mb_render_tx_end(void) {
+  if (!rw) return;
+  if (rw->tx_outer_depth > 0) rw->tx_outer_depth--;
+  if (rw->tx_outer_depth == 0 && rw->views_tx_armed) {
+    rw->views_tx_armed = 0;
+    if (mlayer) mlayer.presentsWithTransaction = NO;
+  }
+}
+
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
   return mb_render_present_frame(inst, count, r, g, b, receipt, 0);
 }
@@ -3050,11 +3067,20 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
     @autoreleasepool {
       present_drain();
       if (opaque_changed) mlayer.opaque = want_opaque;
+      int local_tx = with_views && rw->tx_outer_depth == 0;
+      if (local_tx) [CATransaction begin];
       if (with_views) mlayer.presentsWithTransaction = YES;
       fr->inst = f;
       int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
       fr->inst = NULL;
-      if (with_views) mlayer.presentsWithTransaction = NO;
+      if (with_views) {
+        if (local_tx) {
+          [CATransaction commit];
+          mlayer.presentsWithTransaction = NO;
+        } else {
+          rw->views_tx_armed = 1;
+        }
+      }
       keep_last(count, r, g, b, has_ext_tex, sf);
       shown_ok = had;
       result = had;

@@ -421,6 +421,75 @@ static void sync_no_drawable_retry(SpinMetalLayer *host, const float *inst) {
   CHECK(gpu_retry_state[0].due_us == 0);
 }
 
+static void tx_commit_order_test(SpinMetalLayer *host, const float *inst) {
+  // 1. Outer frame transaction: with_views raises presentsWithTransaction to YES and keeps it YES
+  //    at [CATransaction commit], restoring to NO only after mb_render_tx_end().
+  @autoreleasepool {
+    host.presentsWithTransaction = NO;
+    [CATransaction begin];
+    mb_render_tx_begin();
+    CHECK(rw->tx_outer_depth == 1);
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, 1) == 1);
+    CHECK(host.presentsWithTransaction);
+    CHECK(rw->views_tx_armed == 1);
+    [CATransaction commit];
+    // Still YES right at/after commit before tx_end runs (never flipped back before commit).
+    CHECK(host.presentsWithTransaction);
+    mb_render_tx_end();
+    CHECK(!host.presentsWithTransaction);
+    CHECK(rw->tx_outer_depth == 0);
+    CHECK(rw->views_tx_armed == 0);
+    [CATransaction flush];
+  }
+  // 2. Outer caller already set presentsWithTransaction = YES (tx_now == YES):
+  //    with_views frame must NOT clear it across commit or mb_render_tx_end().
+  @autoreleasepool {
+    host.presentsWithTransaction = YES;
+    [CATransaction begin];
+    mb_render_tx_begin();
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, 1) == 1);
+    CHECK(host.presentsWithTransaction);
+    CHECK(rw->views_tx_armed == 0);
+    [CATransaction commit];
+    CHECK(host.presentsWithTransaction);
+    mb_render_tx_end();
+    CHECK(host.presentsWithTransaction);
+    host.presentsWithTransaction = NO;
+    [CATransaction flush];
+  }
+  // 3. Subsequent frame with with_views == 0 and outer tx_now == NO stays NO (no leak).
+  @autoreleasepool {
+    [CATransaction begin];
+    mb_render_tx_begin();
+    (void)mb_render_present_frame(inst, 1, 0.25, 0, 0, 0, 0);
+    CHECK(!host.presentsWithTransaction);
+    CHECK(rw->views_tx_armed == 0);
+    [CATransaction commit];
+    mb_render_tx_end();
+    CHECK(!host.presentsWithTransaction);
+    [CATransaction flush];
+  }
+  // 4. Nested outer transactions: inner mb_render_tx_end() keeps YES until the outermost ends.
+  @autoreleasepool {
+    [CATransaction begin];
+    mb_render_tx_begin();
+    [CATransaction begin];
+    mb_render_tx_begin();
+    CHECK(rw->tx_outer_depth == 2);
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, 1) == 1);
+    CHECK(host.presentsWithTransaction);
+    [CATransaction commit];
+    mb_render_tx_end();
+    CHECK(rw->tx_outer_depth == 1);
+    CHECK(host.presentsWithTransaction);
+    [CATransaction commit];
+    mb_render_tx_end();
+    CHECK(rw->tx_outer_depth == 0);
+    CHECK(!host.presentsWithTransaction);
+    [CATransaction flush];
+  }
+}
+
 // Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
 static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
   double geo[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 800, 2};
@@ -596,6 +665,7 @@ int main(void) {
     mb_spin_now_fn = test_spin_now;
     handoff(layer, inst);
     sync_no_drawable_retry(layer, inst);
+    tx_commit_order_test(layer, inst);
     layer_order(inst);
     scroll_fallback(layer, inst);
     uint8_t bgra[40 * 40 * 4];

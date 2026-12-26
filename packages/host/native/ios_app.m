@@ -353,11 +353,12 @@ static double drawn_for;
   if (self.window && frames_drawn > 0 && !script && !in_frame && !app_in_background() && !CGSizeEqualToSize(s, self.drawnSize)) {
     @autoreleasepool {
       CAMetalLayer *l = (CAMetalLayer *)self.layer;
+      BOOL was = l.presentsWithTransaction;
       l.presentsWithTransaction = YES;
       frame_late = 0;
       // (never before the frame drawn last: the app's time goes on)
       [self drawFor:MAX(CACurrentMediaTime() * 1000.0, drawn_for)];
-      l.presentsWithTransaction = NO;
+      l.presentsWithTransaction = was;
       last_target = -1;
       last_settle_ms = -1;
     }
@@ -526,6 +527,7 @@ static int windows_said;
     // CACurrentMediaTime's clock as the touches' times are), as Android's is its vsync's, not when it happens to be built;
     // in one Core Animation transaction, the native views' moves and the drawable that shows their holes (mac_app.m's)
     [CATransaction begin];
+    mb_render_tx_begin();
     // (what it waits for and its pace said again by the frame, if it still does)
     mb_ios_wake_frame_begin(&wk, target);
     in_frame = YES;
@@ -537,6 +539,7 @@ static int windows_said;
     // on, ahead of it otherwise; none, stopped)
     if (mb_ios_wake_frame_end(&wk, mb_now_ms(), self.wantFrame, !self.link.paused, NO)) wake_timer_sync();
     [CATransaction commit];
+    mb_render_tx_end();
     if (frames_drawn == 0)
       say([NSString stringWithFormat:@"ios: first frame %.0fx%.0f @%.0fx in %.0f ms", s.width, s.height, scale, mb_now_ms() - t0]);
     frames_drawn++;

@@ -143,6 +143,11 @@ typedef struct {
   uint32_t ad_track_mask;
   int last_through_n, last_has_ext_tex;
   float last_through_tid[MB_THROUGH];
+  // Outer explicit Core Animation transaction depth on this window's active frame (apple_render.m),
+  // and whether mb_render_present_frame temporarily raised layer.presentsWithTransaction for that
+  // transaction so mb_render_tx_end restores it to NO only after [CATransaction commit].
+  int tx_outer_depth;
+  int views_tx_armed;
   // whether its last frame with a hole told the views frosts (glass_through): a frame with no hole lets them go only then
   int had_frost;
   // How the window's frames are made, for what the screen does with them (present_settle.h; the main thread's): its

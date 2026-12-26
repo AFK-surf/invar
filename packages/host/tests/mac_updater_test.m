@@ -235,6 +235,8 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt;
   return 1;
 }
+void mb_render_tx_begin(void) {}
+void mb_render_tx_end(void) {}
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra) {
