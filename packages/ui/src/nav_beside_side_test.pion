@@ -1,0 +1,70 @@
+import "signals"
+import "view"
+
+// What a page of a stack opens as it slides in goes beside its anchor, on the side that has at rest, all the way.
+
+///|
+test "nav: a panel opened while its page slides in stays on the side its anchor comes to rest on" {
+  set_reduced_motion(Some(false))
+  for left in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { left })
+    let anchor : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let panel : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let opened = signals::signal(false)
+    let tree : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+    let t = Tester::tree(fn(root : view::View) {
+      tree.v = Some(root.tree)
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) {
+          if p != "detail" { return () }
+          m.box(fn(a) {
+            anchor.v = Some(a.id())
+            a.width(230.0).height(40.0).margin((86.0, 60.0, 0.0, 0.0)) |> ignore
+          })
+          |> ignore
+        }))
+      })
+      // (at rest it has room for the panel on neither side, more of it on the right; the page out, it had on the left)
+      root.show(fn() { opened.get() }, fn(b) {
+        panel.v = Some(b.id())
+        b.over(true).width(310.0).height(100.0) |> ignore
+        if anchor.v is Some(id) { b.beside(id, side=view::Side::Left, holds_side=true) |> ignore }
+      })
+    }, w=600.0, h=400.0, platform=2)
+    t.set_frame_period(1000.0 / 60.0)
+    t.frames(3, ms=16.0)
+    nav.push("detail")
+    let mut on_way = 0
+    for i = 0; i < 60; i = i + 1 {
+      // (the page out of its place still)
+      if i == 4 { opened.set(true) }
+      t.frame()
+      if panel.v is Some(id) && anchor.v is Some(of) && tree.v is Some(tr) && tr.drawn_of(id) is Some(d) && tr.drawn_of(of) is Some(o) {
+        if nav.mode != 0 { on_way += 1 }
+        // (on its right all the way, kept in the window: against its right edge once the anchor has come that far)
+        let x = right_of(o.x + o.w + 4.0)
+        if tr.went_over(id) != Some(view::Side::Right) || (d.x - x).abs() > 0.01 {
+          let on = if tr.went_over(id) == Some(view::Side::Right) { "the right" } else { "another side" }
+          panic("from the \{if left { "left" } else { "right" }}, frame \{i}: the panel on \{on} at \{d.x}, not on the right at \{x}")
+        }
+      }
+    }
+    if on_way < 5 { panic("only \{on_way} frames seen with the page on its way") }
+    if nav.mode != 0 { panic("the page did not come to rest") }
+    t.at_rest()
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+///|
+/// Where a panel 310 wide goes from `end` on, on the right of its anchor: 8 inside a window 600 wide at the least.
+fn right_of(end : Double) -> Double {
+  if end < 8.0 {
+    8.0
+  } else if end > 282.0 {
+    282.0
+  } else {
+    end
+  }
+}

@@ -235,6 +235,28 @@ fn ScrollOff::at(self : ScrollOff, t : Double) -> (Double, Double) {
 }
 
 ///|
+/// Whether it is on a way of its own at `now` (View::slides), none that something else moves (a column's Scroll).
+fn ScrollOff::on_way(self : ScrollOff, now : Double) -> Bool {
+  match self.till {
+    Some(till) => signals::untracked(till) > now
+    Option::None => false
+  }
+}
+
+///|
+/// How far it still is at `now` from where its own way (View::slides) leaves it, nothing followed: nothing where it is on
+/// none.
+fn ScrollOff::to_rest(self : ScrollOff, now : Double) -> (Double, Double) {
+  guard self.till is Some(till) else { return (0.0, 0.0) }
+  // (its end read once: the same one judged and gone to)
+  let end = signals::untracked(till)
+  guard end > now else { return (0.0, 0.0) }
+  let (x0, y0) = self.at(now)
+  let (x1, y1) = self.at(end)
+  (x1 - x0, y1 - y0)
+}
+
+///|
 /// Node `id` said to take a wheel (View::on_wheel, View::on_wheel_moves): known to a wheel's walk till it no longer does.
 fn Tree::wheel_node_said(self : Tree, id : NodeId) -> Unit {
   let ws = self.perf_aux().wheel_nodes
