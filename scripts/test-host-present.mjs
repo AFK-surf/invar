@@ -4,7 +4,7 @@
 // blurred again only as what is under them changes, on a dense canvas under many glass islands.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INST, inst, liquid, makeHost, shiftGroup, presentDamaged, presentQuiet, whiteboard } from './test-host-present-lib.mjs';
+import { INST, inst, liquid, makeGl, makeHost, shiftGroup, presentDamaged, presentQuiet, whiteboard } from './test-host-present-lib.mjs';
 
 const small = (o = {}) => whiteboard({ elements: 120, glyphs: 6, ...o });
 // (a card's box: whiteboard's grid)
@@ -3128,4 +3128,240 @@ test('setIdlePrewarm during waitAhead clears old wait timer and starts replaceme
   assert.deepEqual(oldSteps, [0, 1, 2, 3, 4, 5, 6], 'old callback never resumed at step 7');
   assert.deepEqual(newSteps, [0, 1, 2], 'replacement callback started cleanly at step 0');
   H.stop();
+});
+
+test('rotation, visualViewport resize, delayed orientation rect, and tap self-heal update canvas backing size', async () => {
+  const vm = globalThis.process.getBuiltinModule('node:vm');
+  const fs = globalThis.process.getBuiltinModule('node:fs');
+  const source = fs.readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
+  const glMock = makeGl(source);
+  const makeTarget = () => ({
+    style: {}, attributes: [], listeners: new Map(), setAttribute() {}, appendChild() {}, remove() {},
+    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
+    dispatch(name, e = {}) { for (const f of this.listeners.get(name) || []) f({ preventDefault() {}, ...e }); },
+  });
+  let rect = { width: 412, height: 783, left: 0, top: 0 };
+  let now = 0;
+  let angle = 0;
+  let roCount = 0;
+  const screenOri = { ...makeTarget(), get angle() { return angle; } };
+  const visualViewport = { ...makeTarget(), width: 412, height: 783, offsetTop: 0, offsetLeft: 0, scale: 1 };
+  const canvas = { ...makeTarget(), width: 0, height: 0, getContext: () => glMock.gl, getBoundingClientRect: () => ({ ...rect }) };
+  const ime = makeTarget();
+  const docEl = { ...makeTarget(), clientWidth: 412, clientHeight: 783 };
+  const document = { title: 'main', body: makeTarget(), head: makeTarget(), documentElement: docEl,
+    createElement: () => ({ ...makeTarget(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
+    getElementById: (id) => (id === 'c' ? canvas : ime), addEventListener() {} };
+  const rafs = [];
+  const win = { ...makeTarget(), document, screen: { orientation: screenOri }, visualViewport,
+    ResizeObserver: class { observe() { roCount++; } unobserve() {} disconnect() {} },
+    navigator: { platform: 'Linux armv81', userAgent: 'Android Chrome', webdriver: false },
+    location: { search: '' }, URLSearchParams, Intl, Blob, devicePixelRatio: 2,
+    performance: { now: () => now }, queueMicrotask,
+    requestAnimationFrame(f) { rafs.push(f); return rafs.length; }, cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '' }) };
+  win.window = win;
+  const wrapped = source.replace('globalThis.__mbhost = H;', 'window.__dbg = { get cvOk() { return cvOk; }, get sizeDirty() { return sizeDirty; } }; globalThis.__mbhost = H;');
+  vm.runInNewContext(wrapped, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  const frameHeights = [];
+  H.run('test', (_w, h) => { frameHeights.push(h); }, () => {}, () => {}, () => {}, () => {});
+  // Wait for h264Asked microtask so known = true.
+  await Promise.resolve();
+  await Promise.resolve();
+  const drain = () => {
+    let n = 0;
+    while (rafs.length && n++ < 10) rafs.shift()(now);
+  };
+  const presentSolid = () => {
+    const buf = new Float64Array(64);
+    buf[2] = rect.width; buf[3] = rect.height; buf[11] = 1;
+    // First whole frame seeds draw state; a partial dirty frame allocates cv and marks cvOk.
+    H.renderDirty(0, 0, -1, -1);
+    H.present(buf, 1, 1, 1, 1);
+    H.renderDirty(0, 0, 10, 10);
+    return H.present(buf, 1, 1, 1, 1);
+  };
+  assert.equal(roCount, 1);
+  assert.equal(canvas.width, 824);
+  assert.equal(canvas.height, 1566);
+  // Seed cvOk via a full present.
+  presentSolid();
+  assert.equal(win.__dbg.cvOk, true);
+
+  // 1) screen.orientation.change fires without win.resize or ResizeObserver.
+  angle = 90;
+  rect = { width: 863, height: 304, left: 0, top: 0 };
+  docEl.clientWidth = 863;
+  visualViewport.width = 863; visualViewport.height = 304;
+  screenOri.dispatch('change');
+  assert.equal(win.__dbg.sizeDirty, true, 'screen.orientation.change marks sizeDirty');
+  H.renderDirty(0, 0, 0, 0);
+  assert.notEqual(presentSolidQuiet(H), 'quiet', 'pending resize blocks quiet fast-path');
+  drain();
+  assert.equal(canvas.width, 1726, 'canvas.width updated from screen.orientation.change');
+  assert.equal(canvas.height, 608, 'canvas.height updated from screen.orientation.change');
+  assert.equal(win.__dbg.cvOk, false, 'cvOk invalidated on orientation resize');
+  presentSolid();
+  assert.equal(win.__dbg.cvOk, true);
+
+  // 2a) visualViewport.resize on rotation (no win.resize / RO / orientationchange).
+  rect = { width: 412, height: 783, left: 0, top: 0 };
+  docEl.clientWidth = 412;
+  visualViewport.width = 412; visualViewport.height = 783;
+  visualViewport.dispatch('resize');
+  drain();
+  assert.equal(canvas.width, 824, 'visualViewport.resize updates rotated canvas.width');
+  assert.equal(canvas.height, 1566, 'visualViewport.resize updates rotated canvas.height');
+  presentSolid();
+  assert.equal(win.__dbg.cvOk, true);
+
+  // 2b) Pure soft-keyboard visualViewport.resize preserves cvOk and canvas size.
+  visualViewport.height = 470;
+  visualViewport.dispatch('resize');
+  drain();
+  assert.equal(canvas.width, 824);
+  assert.equal(canvas.height, 1566);
+  assert.equal(win.__dbg.cvOk, true, 'soft-keyboard visualViewport.resize preserves cvOk');
+  visualViewport.height = 783;
+  visualViewport.dispatch('resize');
+  drain();
+
+  // 3a) orientationchange fires while rect is still stale; rechecks across frames until rect flips.
+  now = 2000;
+  angle = 0;
+  screenOri.dispatch('change'); // angle 90 -> 0 while rect is still 412x783 (no change yet)
+  assert.ok(rafs.length > 0, 'orientationchange schedules frame');
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'stale rect keeps bounded orientation recheck scheduled');
+  now += 16;
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'still rechecking while rect is stale');
+  rect = { width: 863, height: 304, left: 0, top: 0 };
+  docEl.clientWidth = 863;
+  visualViewport.width = 863; visualViewport.height = 304;
+  now += 16;
+  rafs.shift()(now);
+  assert.equal(canvas.width, 1726, 'orientation recheck catches delayed rect swap');
+  assert.equal(canvas.height, 608);
+  assert.equal(rafs.length, 0, 'orientation recheck stops immediately after rect swaps');
+
+  // 3b) Bounded termination when rect never flips (e.g., locked split-screen).
+  now = 5000;
+  angle = 90;
+  screenOri.dispatch('change');
+  let ticks = 0;
+  while (rafs.length && ticks < 250) { now += 16; rafs.shift()(now); ticks++; }
+  assert.ok(ticks > 1 && ticks <= 185, `orientation recheck bounded, got ${ticks} ticks`);
+  assert.equal(rafs.length, 0, 'orientation recheck stops after bound');
+
+  // 3c) Square canvas clears immediately without polling.
+  rect = { width: 400, height: 400, left: 0, top: 0 };
+  visualViewport.width = 400; visualViewport.height = 400; docEl.clientWidth = 400;
+  visualViewport.dispatch('resize');
+  drain();
+  now = 10000;
+  angle = 0;
+  screenOri.dispatch('change');
+  assert.equal(rafs.length, 1);
+  rafs.shift()(now);
+  assert.equal(rafs.length, 0, 'square canvas does not keep polling');
+
+  // 3d) 180-degree flip does not arm polling.
+  rect = { width: 412, height: 783, left: 0, top: 0 };
+  visualViewport.width = 412; visualViewport.height = 783; docEl.clientWidth = 412;
+  visualViewport.dispatch('resize');
+  drain();
+  now = 12000;
+  angle = 180;
+  screenOri.dispatch('change');
+  assert.equal(rafs.length, 1);
+  rafs.shift()(now);
+  assert.equal(rafs.length, 0, '180-degree flip does not keep polling');
+
+  // 4) pointerdown self-heals stale size even when all resize/orientation/viewport events were dropped.
+  rect = { width: 863, height: 304, left: 0, top: 0 };
+  canvas.dispatch('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0, clientX: 100, clientY: 100 });
+  assert.equal(win.__dbg.sizeDirty, true, 'pointerdown self-heals stale canvas rect');
+  drain();
+  assert.equal(canvas.width, 1726, 'canvas.width healed on tap');
+  assert.equal(canvas.height, 608, 'canvas.height healed on tap');
+
+  // Minimal mock rect without width/height must not spuriously mark sizeDirty.
+  const origRect = canvas.getBoundingClientRect;
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  canvas.dispatch('pointerdown', { pointerId: 2, pointerType: 'mouse', button: 0, clientX: 10, clientY: 10 });
+  assert.equal(win.__dbg.sizeDirty, false, 'rect without width/height does not mark sizeDirty');
+  canvas.getBoundingClientRect = origRect;
+
+  // 5) visualViewport.scroll on idle RAF queue schedules a frame with updated imeInset height
+  //    without setting sizeDirty or invalidating cvOk.
+  rect = { width: 412, height: 783, left: 0, top: 0 };
+  docEl.clientWidth = 412;
+  visualViewport.width = 412; visualViewport.height = 470; visualViewport.offsetTop = 0;
+  visualViewport.dispatch('resize');
+  drain();
+  presentSolid();
+  assert.equal(win.__dbg.cvOk, true);
+  assert.equal(rafs.length, 0);
+  visualViewport.offsetTop = 100;
+  visualViewport.dispatch('scroll');
+  assert.equal(win.__dbg.sizeDirty, false, 'visualViewport.scroll does not mark sizeDirty');
+  assert.equal(rafs.length, 1, 'visualViewport.scroll schedules a frame when idle');
+  rafs.shift()(now);
+  assert.equal(frameHeights.at(-1), 570, 'frame after visualViewport.scroll sees updated usable height');
+  assert.equal(win.__dbg.cvOk, true, 'visualViewport.scroll preserves cvOk');
+
+  // 6) Angle flips 90 deg BEFORE visualViewport.resize (stale rect), then height-only URL-bar
+  //    resize happens, then orientationchange fires, then delayed width swap arrives.
+  rect = { width: 412, height: 783, left: 0, top: 0 };
+  docEl.clientWidth = 412;
+  visualViewport.width = 412; visualViewport.height = 783; visualViewport.offsetTop = 0;
+  angle = 0;
+  visualViewport.dispatch('resize');
+  drain();
+  now = 15000;
+  angle = 90;
+  // visualViewport.resize fires FIRST while getBoundingClientRect is still portrait.
+  visualViewport.dispatch('resize');
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'angle flip before orientationchange arms recheck instead of consuming lastOriAngle');
+  // Height-only URL-bar collapse must not cancel the pending 90-degree turn recheck.
+  rect = { width: 412, height: 839, left: 0, top: 0 };
+  visualViewport.height = 839;
+  now += 16;
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'height-only cssChanged does not prematurely cancel 90-degree recheck');
+  // orientationchange arrives afterwards with rect still portrait-wide.
+  screenOri.dispatch('change');
+  now += 16;
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'recheck remains active after orientationchange with stale width');
+  // Delayed landscape rect arrives.
+  rect = { width: 863, height: 304, left: 0, top: 0 };
+  docEl.clientWidth = 863;
+  visualViewport.width = 863; visualViewport.height = 304;
+  now += 16;
+  rafs.shift()(now);
+  assert.equal(canvas.width, 1726, 'delayed landscape width swap caught after early visualViewport.resize');
+  assert.equal(canvas.height, 608);
+  assert.equal(rafs.length, 0, 'recheck stops once width updates');
+
+  // 7) Turning back to original angle before layout swaps cancels wasted recheck polling.
+  now = 20000;
+  angle = 0;
+  visualViewport.dispatch('resize');
+  rafs.shift()(now);
+  assert.ok(rafs.length > 0, 'recheck armed for 90->0');
+  angle = 90;
+  now += 16;
+  rafs.shift()(now);
+  assert.equal(rafs.length, 0, 'reverting orientation cancels pending recheck');
+
+  H.stop();
+  function presentSolidQuiet(host) {
+    const buf = new Float64Array(64);
+    buf[2] = rect.width; buf[3] = rect.height; buf[11] = 1;
+    return host.present(buf, 1, 1, 1, 1);
+  }
 });

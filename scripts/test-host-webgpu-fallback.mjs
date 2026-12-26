@@ -11117,3 +11117,35 @@ test('WebGL2 multi-window contextRestored and atlasAgain keep popup atlas size m
   assert.ok(env.H._debugAtlasTex(popupWid) !== null);
   env.H.stop();
 });
+
+test('WebGPU quiet fast-path is blocked while sizeDirty is pending after orientation change', async () => {
+  let angle = 0;
+  const oriListeners = new Map();
+  const screenOri = {
+    get angle() { return angle; },
+    addEventListener(name, fn) { oriListeners.set(name, [...(oriListeners.get(name) || []), fn]); },
+    dispatch(name) { for (const fn of oriListeners.get(name) || []) fn(); },
+  };
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    windowExtra: { screen: { orientation: screenOri } },
+  });
+  env.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(env.H.backendKind(), 'webgpu');
+  const buf = new Float64Array(64);
+  buf[2] = 64; buf[3] = 64; buf[11] = 1;
+  env.H.renderDirty(0, 0, -1, -1);
+  env.H.present(buf, 1, 1, 1, 1);
+  await flushMicrotasks(24);
+  env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(env.H.present(buf, 1, 1, 1, 1), 'presented');
+  env.H.renderDirty(0, 0, 0, 0);
+  assert.equal(env.H.present(buf, 1, 1, 1, 1), 'quiet');
+  angle = 90;
+  screenOri.dispatch('change');
+  env.H.renderDirty(0, 0, 0, 0);
+  assert.notEqual(env.H.present(buf, 1, 1, 1, 1), 'quiet', 'pending resize blocks WebGPU quiet fast-path');
+  env.H.stop();
+});

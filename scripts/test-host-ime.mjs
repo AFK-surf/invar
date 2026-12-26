@@ -1631,4 +1631,114 @@ function bubble(type, el, init = {}) {
   Object.assign(win, { setTimeout, clearTimeout });
 }
 
-console.log("test-host-ime: OK (18 cases)");
+// ---- keyboardOver / H.imeInset() during rotation and normal soft-keyboard resize ----
+{
+  const rotRafs = [];
+  let curRect = { left: 0, top: 0, width: 412, height: 783, right: 412, bottom: 783 };
+  const rotDoc = new FakeTarget();
+  Object.assign(rotDoc, {
+    title: "", visibilityState: "visible", readyState: "complete", currentScript: null,
+    createElement: (tag) => new FakeElement(tag, rotDoc),
+    createElementNS: (_ns, tag) => new FakeElement(tag, rotDoc),
+    getElementById(id) {
+      const walk = (n) => {
+        if (n.id === id) return n;
+        for (const c of n.children) { const f = walk(c); if (f) return f; }
+        return null;
+      };
+      return walk(rotDoc.documentElement);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  rotDoc.documentElement = new FakeElement("html", rotDoc);
+  rotDoc.head = new FakeElement("head", rotDoc);
+  rotDoc.body = new FakeElement("body", rotDoc);
+  rotDoc.documentElement.appendChild(rotDoc.head);
+  rotDoc.documentElement.appendChild(rotDoc.body);
+  rotDoc.activeElement = rotDoc.body;
+  const rotCanvas = rotDoc.createElement("canvas");
+  rotCanvas.id = "c";
+  rotCanvas.getBoundingClientRect = () => ({ ...curRect });
+  const rotTa = rotDoc.createElement("textarea");
+  rotTa.id = "ime";
+  rotDoc.body.appendChild(rotCanvas);
+  rotDoc.body.appendChild(rotTa);
+  rotDoc.documentElement.clientWidth = 412;
+  const rotWin = new FakeTarget();
+  Object.assign(rotWin, {
+    document: rotDoc,
+    location: { href: "http://localhost/", search: "", hash: "", origin: "http://localhost", pathname: "/" },
+    navigator: { userAgent: "Android Chrome", platform: "Linux armv81", maxTouchPoints: 5, language: "en", languages: ["en"] },
+    devicePixelRatio: 2,
+    innerWidth: 412,
+    innerHeight: 783,
+    performance: { now: () => 0, timeOrigin: 0 },
+    requestAnimationFrame(f) { rotRafs.push(f); return rotRafs.length; },
+    cancelAnimationFrame: noop,
+    setTimeout: () => 0, clearTimeout: noop, setInterval: () => 0, clearInterval: noop, queueMicrotask,
+    matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop, addListener: noop }),
+    getComputedStyle: () => ({ backgroundColor: "", getPropertyValue: () => "" }),
+    AbortController, URL, URLSearchParams, TextEncoder, TextDecoder, Promise, Map, Set, WeakMap, Math, Date, JSON, Array, Uint8Array,
+    Float32Array, Float64Array, Int32Array, Uint32Array, Uint16Array, Int16Array, Uint8ClampedArray, ArrayBuffer,
+    DataView, Error, TypeError, Object, String, Number, Boolean, Symbol, Proxy, Reflect, console,
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    history: { replaceState: noop, pushState: noop, state: null },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    fetch: () => new Promise(noop),
+    addEventListener: FakeTarget.prototype.addEventListener,
+    visualViewport: { width: 412, height: 470, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop },
+  });
+  rotWin.window = rotWin;
+  rotWin.self = rotWin;
+  rotWin.globalThis = rotWin;
+  const rotCtx = vm.createContext(rotWin);
+  vm.runInContext(hostSrc, rotCtx, { filename: "web/host.js" });
+  const RH = rotWin.__mbhost;
+  RH.run("ime inset test", noop, noop, noop, noop, noop);
+  await Promise.resolve();
+  await Promise.resolve();
+  const tickNow = () => { let n = 0; while (rotRafs.length && n++ < 10) rotRafs.shift()(0); };
+  tickNow();
+  assert.equal(RH.imeInset(), 313, "normal portrait soft keyboard reports exact inset");
+
+  // Portrait -> Landscape: cached cssH is 783.24, visualViewport already rotated to 863.24x304 while docW is still 412.
+  curRect = { left: 0, top: 0, width: 412.19, height: 783.24, right: 412.19, bottom: 783.24 };
+  rotWin.dispatch("resize");
+  tickNow();
+  rotWin.visualViewport = { width: 863.24, height: 304, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+  assert.equal(RH.imeInset(), 0, "portrait->landscape mismatched visualViewport width must not report bogus 479.24 inset");
+
+  // Landscape-with-keyboard -> Portrait: cached cssH is 783.24, visualViewport still landscape 863.24x67.05 while docW is 412.
+  rotWin.visualViewport = { width: 863.24, height: 67.05, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+  assert.equal(RH.imeInset(), 0, "landscape-KB->portrait mismatched visualViewport width must not report bogus 716.19 inset");
+
+  // Portrait -> Landscape where rectValid was cleared by resize/orientation and live canvas rect is already 863.24x304.
+  rotWin.visualViewport = { width: 863.24, height: 304, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+  rotDoc.documentElement.clientWidth = 863;
+  curRect = { left: 0, top: 0, width: 863.24, height: 304, right: 863.24, bottom: 304 };
+  rotWin.dispatch("resize"); // clears rectValid before tick runs
+  assert.equal(RH.imeInset(), 0, "stale cssH with updated live canvas rect must report 0 instead of 479.24");
+  tickNow();
+
+  // Desktop vertical scrollbar: cssW 1280, clientWidth & visualViewport.width both 1265.
+  curRect = { left: 0, top: 0, width: 1280, height: 800, right: 1280, bottom: 800 };
+  rotDoc.documentElement.clientWidth = 1265;
+  rotWin.visualViewport = { width: 1265, height: 500, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+  rotWin.dispatch("resize");
+  tickNow();
+  assert.equal(RH.imeInset(), 300, "desktop scrollbar width difference does not falsely zero imeInset");
+
+  // Embedded narrow canvas: cssW 400 inside 1280 page, visualViewport.width 1280.
+  curRect = { left: 0, top: 0, width: 400, height: 700, right: 400, bottom: 700 };
+  rotDoc.documentElement.clientWidth = 1280;
+  rotWin.visualViewport = { width: 1280, height: 450, offsetTop: 0, offsetLeft: 0, scale: 1, addEventListener: noop };
+  rotWin.dispatch("resize");
+  tickNow();
+  assert.equal(RH.imeInset(), 250, "embedded narrow canvas still reports exact imeInset");
+  RH.stop();
+}
+
+console.log("test-host-ime: OK (19 cases)");
