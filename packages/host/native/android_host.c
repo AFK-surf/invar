@@ -1029,6 +1029,8 @@ typedef struct {
 static int32_t run_layer_2d_write(const MBLayerOp *op) {
   const MBLayer2dMeta *d = &op->d2;
   const uint8_t *p = op->payload;
+  if (op->kind == MB_LAYER_OP_UPLOAD_RGBA)
+    return gl_layer_upload_rgba(op->id, op->pw, op->ph, p, (int32_t)op->payload_len);
   if (op->kind == MB_LAYER_OP_SHADER_RUN) {
     const double *uniforms = (const double *)p;
     const int32_t *tex_ids = d->n_tex ? (const int32_t *)(p + (size_t)d->n_uniforms * sizeof(double)) : NULL;
@@ -2218,7 +2220,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jl
   MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
   if (!j) return;
   if (!mb_glsync_job_cancelled(j)) {
-    surface_forget();
+    if (j->kind == 1) surface_forget();
     // Never call MBText.flush() from the GL thread; MBView.glSyncJob queued glyphs via glyphsOnly.
     drain_layer_ops_up_to(env, UINT64_MAX, 0);
     // Single CAS PENDING -> STARTED: cannot race with gl_sync's PENDING -> CANCELLED.
@@ -2277,11 +2279,11 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
       jclass v = (*env)->FindClass(env, "dev/invar/MBView");
       mbview_cls = (*env)->NewGlobalRef(env, v);
       (*env)->DeleteLocalRef(env, v);
-      m_gl_sync_job = (*env)->GetStaticMethodID(env, mbview_cls, "glSyncJob", "(J)I");
+      m_gl_sync_job = (*env)->GetStaticMethodID(env, mbview_cls, "glSyncJob", "(JI)I");
     }
     mb_glsync_wait_begin(&gl_sync_wait, job, t0);
     uint64_t wait = job->wait;
-    jint status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job);
+    jint status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job, (jint)kind);
     mb_glsync_wait_end(&gl_sync_wait, wait);
     // (this thread still holds its own reference here, whatever became of the job)
     began = atomic_load_explicit(&job->began_ns, memory_order_acquire);
@@ -5566,11 +5568,6 @@ int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
   return gl_sync(9, id, NULL, max_len, 0, 0, 0, 0, 0, 0, 0, 0, out);
 }
 
-int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
-  if (id <= 0 || pw <= 0 || ph <= 0 || !rgba || len <= 0) return 0;
-  return gl_sync(11, id, rgba, len, 0, 0, 0, 0, 0, 0, pw, ph, NULL);
-}
-
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
   (void)msl;
   (void)hlsl;
@@ -5647,6 +5644,18 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph,
                                n_cmds, fm_published_layer_seq);
   if (layer_write_end(st, was_work)) return 1;
   return layer_write_waited(target_layer_id, gl_sync(10, target_layer_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL));
+}
+
+int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
+  if (id <= 0 || !rgba || len <= 0 || !layer_write_fits(pw, ph) || pw > 16384 || ph > 16384) return 0;
+  size_t need = (size_t)pw * 4u * (size_t)ph;
+  if ((size_t)len < need) return 0;
+  if (one_thread) return gl_sync(11, id, rgba, len, 0, 0, 0, 0, 0, 0, pw, ph, NULL);
+  int was_work, st = MB_LAYER_OP_FULL;
+  if (layer_write_begin(id, &was_work))
+    st = mb_layer_op_push_upload_rgba(&layer_ops, id, pw, ph, rgba, len, fm_published_layer_seq);
+  if (layer_write_end(st, was_work)) return 1;
+  return layer_write_waited(id, gl_sync(11, id, rgba, len, 0, 0, 0, 0, 0, 0, pw, ph, NULL));
 }
 
 static double android_mic_now_ms(void) {
