@@ -1,0 +1,542 @@
+// A slider reports the hand's value to the app. After release the thumb follows what the app kept.
+import "signals"
+import "ui"
+import "view"
+
+fn level_drag() -> DampedDrag {
+  DampedDrag::new(25.0, lo=0.0, hi=100.0, threshold=0.01, held_scale=slider_thumb_held_scale)
+}
+
+fn level_case(
+  value : () -> Double,
+  change : (Double) -> Unit,
+  commit : (Double) -> Unit,
+  stops~ : Int = 0,
+  step~ : Double = 1.0,
+  finger~ : Bool = false,
+  disabled~ : () -> Bool = lg_false,
+  drag? : DampedDrag,
+) -> ui::Tester {
+  lg_case(finger=finger, fn(p : view::View) -> Unit {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(300.0)
+      liquid_slider_node(b, value, change, fn() { "Level" }, stops=stops, step=step, disabled=disabled, committed=commit, drag?=drag) |> ignore
+    }) |> ignore
+  })
+}
+
+fn level_point(t : ui::Tester) -> (Double, Double) {
+  let r = require_drawn(t, "Level", view::Role::Slider)
+  (r.x + r.w * 0.27, r.y + r.h / 2.0)
+}
+
+fn level_rest(t : ui::Tester, target : Double, saying : String) -> Unit {
+  t.run_shown(springs_out)
+  let r = require_drawn(t, "Level", view::Role::Slider)
+  let tree = match ui::view_tree() { Some(tr) => tr; None => panic("no slider") }
+  let expected = r.x + slider_thumb_w / 4.0 + (r.w - slider_thumb_w / 2.0) * target / 100.0
+  let mut found = false
+  for d in t.drawn() {
+    if d.ground == white && d.w == slider_thumb_w && d.h == slider_thumb_h {
+      let shape = tree.ground_drawn_of(d.id)
+      let x = d.x + shape.dx + (d.w + shape.dw) / 2.0
+      debug_assert((x - expected).abs() < 0.5, "\{saying}: at \{x}, expected \{expected} for \{target}")
+      found = true
+    }
+  }
+  debug_assert(found && t.drawn_glass().length() == 0, "\{saying}: a resting thumb with its lens down")
+  assert_apple_ui(t, label=saying)
+  t.assert_idle()
+}
+
+fn level_refused(stops : Int, click : Bool) -> Unit {
+  for external in [false, true] {
+    let value = signals::signal(25.0)
+    let changed : Array[Double] = []
+    let commits : Array[Double] = []
+    let dd = level_drag()
+    let t = level_case(fn() { value.get() }, fn(v) { changed.push(v) }, fn(v) { commits.push(v) },
+      stops=stops, drag?=if external { Some(dd) } else { None })
+    let (x, y) = level_point(t)
+    let saying = "stops=\{stops}, click=\{click}, external=\{external}"
+    level_rest(t, 25.0, "before \{saying}")
+    for _ in 0..<2 {
+      if click {
+        t.tap(x + 144.0, y)
+      } else {
+        t.press_at(x, y)
+        t.run_for(60.0)
+        t.move_to(x + 150.0, y)
+        t.run_for(350.0)
+        if external { debug_assert(dd.target() == 75.0, "the drag stays under the hand") }
+        t.release(x + 150.0, y)
+      }
+      level_rest(t, 25.0, "refused \{saying}")
+      if external { debug_assert(dd.target() == 25.0 && !dd.pressing(), "the shared drag came back") }
+    }
+    debug_assert(changed == [75.0, 75.0] && commits == changed, "\{saying}: each request and commit once")
+    value.set(75.0)
+    level_rest(t, 75.0, "taken later \{saying}")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_refused_drag" { level_refused(0, false) }
+test "lg_controlled_slider_refused_click" { level_refused(0, true) }
+test "lg_controlled_slider_refused_stop_drag" { level_refused(5, false) }
+test "lg_controlled_slider_refused_stop_click" { level_refused(5, true) }
+
+test "lg_controlled_slider_commits_the_request_and_shows_the_limit" {
+  for stops in [0, 5] {
+    for finger in [false, true] {
+      let value = signals::signal(25.0)
+      let commits : Array[Double] = []
+      let changes : Array[Double] = []
+      let dd = level_drag()
+      let t = level_case(fn() { value.get() }, fn(v) {
+        changes.push(v)
+        value.set(dmin(v, 50.0))
+      }, fn(v) { commits.push(v) }, stops=stops, finger=finger, drag=dd)
+      let (x, y) = level_point(t)
+      t.press_at(x, y)
+      t.run_for(60.0)
+      t.move_to(x + 75.0, y)
+      t.run_for(60.0)
+      t.move_to(x + 150.0, y)
+      t.run_for(300.0)
+      debug_assert(dd.target() == 75.0 && commits.length() == 0, "no clamp or commit while held")
+      t.release(x + 150.0, y)
+      debug_assert(commits == [75.0] && value.untracked() == 50.0, "commit reports the request once")
+      debug_assert(changes == (if stops > 0 { [75.0] } else { [50.0, 75.0] }), "each change is reported once")
+      level_rest(t, 50.0, "limited by the app")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_slider_commit_can_redirect_or_roll_back_the_change" {
+  for stops in [0, 5] {
+    for dest in [25.0, 50.0, 75.0] {
+      let value = signals::signal(25.0)
+      let commits : Array[Double] = []
+      let t = level_case(fn() { value.get() }, fn(v) { value.set(v) }, fn(v) {
+        commits.push(v)
+        value.set(dest)
+      }, stops=stops)
+      let (x, y) = level_point(t)
+      t.tap(x + 144.0, y)
+      level_rest(t, dest, "commit chooses \{dest}")
+      debug_assert(commits == [75.0], "the click was committed exactly once")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_slider_external_update_while_held" {
+  for stops in [0, 5] {
+    let value = signals::signal(25.0)
+    let commits : Array[Double] = []
+    let dd = level_drag()
+    let t = level_case(fn() { value.get() }, fn(_v) { () }, fn(v) { commits.push(v) }, stops=stops, finger=true, drag=dd)
+    let (x, y) = level_point(t)
+    t.touch(0, x, y)
+    t.touch(1, x + 150.0, y)
+    t.run_for(100.0)
+    value.set(50.0)
+    t.run_for(300.0)
+    debug_assert(dd.target() == 75.0, "the hand keeps the thumb")
+    t.touch(2, x + 150.0, y)
+    level_rest(t, 50.0, "the app set the value while held")
+    debug_assert(commits == [75.0], "a single commit")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_disabled_during_drag" {
+  for stops in [0, 5] {
+    for end in [2, 3] {
+      let disabled = signals::signal(false)
+      let commits : Array[Double] = []
+      let t = level_case(fn() { 25.0 }, fn(_v) { () }, fn(v) { commits.push(v) },
+        stops=stops, finger=true, disabled=fn() { disabled.get() })
+      let (x, y) = level_point(t)
+      t.touch(0, x, y)
+      t.touch(1, x + 150.0, y)
+      t.run_for(200.0)
+      disabled.set(true)
+      t.touch(end, x + 150.0, y)
+      level_rest(t, 25.0, "disabled before release")
+      debug_assert(commits.length() == 0, "no commit after disable")
+      disabled.set(false)
+      t.touch(0, x, y)
+      t.touch(1, x + 150.0, y)
+      t.touch(2, x + 150.0, y)
+      level_rest(t, 25.0, "reenabled")
+      debug_assert(commits == [75.0], "the next drag works")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_slider_refused_keys" {
+  for stops in [0, 5] {
+    let changed : Array[Double] = []
+    let commits : Array[Double] = []
+    let t = level_case(fn() { 25.0 }, fn(v) { changed.push(v) }, fn(v) { commits.push(v) }, stops=stops)
+    t.key(ui::key_tab)
+    t.key(ui::key_code_right)
+    level_rest(t, 25.0, "refused key")
+    debug_assert(commits == [if stops > 0 { 50.0 } else { 26.0 }] && changed == commits, "each step once")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_cancellation_preserves_the_commit_contract" {
+  for stops in [0, 5] {
+    let changes : Array[Double] = []
+    let commits : Array[Double] = []
+    let t = level_case(fn() { 25.0 }, fn(v) { changes.push(v) }, fn(v) { commits.push(v) }, stops=stops, finger=true)
+    let (x, y) = level_point(t)
+    t.touch(0, x, y)
+    t.touch(1, x + 150.0, y)
+    t.run_for(120.0)
+    t.touch(3, x + 150.0, y)
+    level_rest(t, 25.0, "cancel with the request refused")
+    debug_assert(changes == commits, "the commit matches any change already reported")
+    if stops > 0 {
+      debug_assert(commits.length() == 0, "a cancelled stop preview is local")
+    } else {
+      debug_assert(commits == [75.0], "a continuous change is committed once on cancellation")
+    }
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_reconciles_a_commit_undone_in_the_same_turn" {
+  for first in [true, false] {
+    let v = signals::signal(25.0)
+    let accepted = ui::ref_new(false)
+    let commits : Array[Double] = []
+    let t = lg_case(fn(p : view::View) -> Unit {
+      let restore = fn() -> Unit {
+        p.reacts(at_start=false, fn() { v.get() }, fn(next : Double) -> Unit {
+          if !accepted.v && next != 25.0 { v.set(25.0) }
+        })
+      }
+      if first { restore() }
+      p.box(fn(b : view::View) -> Unit {
+        b.width(300.0)
+        Slider(b, value=v, label="Level", step=1.0, on_commit=fn(x) {
+          commits.push(x)
+          v.set(x)
+        }) |> ignore
+      }) |> ignore
+      if !first { restore() }
+    })
+    let (x, y) = level_point(t)
+    t.tap(x + 144.0, y)
+    level_rest(t, 25.0, "commit rolled back")
+    accepted.v = true
+    t.tap(x + 144.0, y)
+    level_rest(t, 75.0, "accepted after rollback")
+    debug_assert(commits == [75.0, 75.0], "one request per tap")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_replacement_keeps_the_application_press_only" {
+  for stops in [0, 5] {
+    for take in 0..<4 {
+      for swap in [false, true] {
+        let at = signals::signal(0)
+        let commits : Array[Double] = []
+        let dd = level_drag()
+        let t = lg_case(fn(p : view::View) -> Unit {
+          for index in 0..<2 {
+            p.show(fn() { at.get() == index }, fn(b : view::View) -> Unit {
+              b.width(300.0)
+              liquid_slider_node(b, fn() { 25.0 }, fn(_v) { () }, fn() { "Level" }, stops=stops, step=1.0, drag=dd, committed=fn(v) {
+                commits.push(v)
+                if take >= 2 { dd.press() }
+                if take == 3 { dd.release() }
+                signals::isolate_turn(fn() { at.set(if swap { 1 - index } else { -1 }) })
+              }) |> ignore
+            }) |> ignore
+          }
+        })
+        // Swap twice to cover both orders of mounting the replacement and removing its predecessor.
+        for _ in 0..<2 {
+          if take == 1 { dd.press() }
+          let (x, y) = level_point(t)
+          t.press_at(x, y)
+          t.move_to(x + 150.0, y)
+          t.run_for(100.0)
+          t.release(x + 150.0, y)
+          if !swap {
+            t.run_for(100.0)
+            at.set(0)
+          }
+          t.run_shown(springs_out)
+          let n = match dd.node.v { Some(node) => node; None => panic("missing slider") }
+          let held = take == 1 || take == 2
+          debug_assert(dd.value(n) == 25.0, "refused after replacement: swap=\{swap} take=\{take}")
+          debug_assert(dd.pressing() == held && dd.pressed(n) == (if held { 1.0 } else { 0.0 }), "press after replacement: swap=\{swap} take=\{take}")
+          if held { dd.release() }
+          level_rest(t, 25.0, "reused slider drag")
+          debug_assert(dd.letting_go.v is None, "no release left on the outgoing control")
+        }
+        debug_assert(commits == [75.0, 75.0], "one commit per replacement")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "lg_controlled_slider_removed_by_commit_stops_reading_the_owner" {
+  let shown = signals::signal(true)
+  let reads = ui::ref_new(0)
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+      b.width(300.0)
+      Slider(b, value_by=fn() { reads.v += 1; 25.0 }, label="Level", on_commit=fn(_v) {
+        signals::isolate_turn(fn() { shown.set(false) })
+        reads.v = 0
+      }) |> ignore
+    }) |> ignore
+  })
+  let (x, y) = level_point(t)
+  t.tap(x + 144.0, y)
+  t.run_shown(springs_out)
+  debug_assert(t.drawn_by_name("Level", role=view::Role::Slider) is None && reads.v == 0, "no read after removal")
+  assert_apple_ui(t, label="removed on commit")
+  t.assert_idle()
+  t.dispose()
+}
+
+test "lg_controlled_slider_commits_a_reported_change_however_the_drag_is_called_off" {
+  for stops in [0, 5] {
+    for press_track in [false, true] {
+      for how in ["behind", "escape", "hidden", "background"] {
+        let value = signals::signal(25.0)
+        let shown = signals::signal(true)
+        let changes : Array[Double] = []
+        let commits : Array[Double] = []
+        let dd = level_drag()
+        let t = lg_case(fn(p : view::View) -> Unit {
+          p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+            b.width(300.0)
+            liquid_slider_node(b, fn() { value.get() }, fn(v) {
+              changes.push(v)
+              value.set(v)
+            }, fn() { "Level" }, stops=stops, step=1.0, drag=dd, committed=fn(v) { commits.push(v) }) |> ignore
+          })
+        })
+        let (x, y) = level_point(t)
+        t.press_at(if press_track { x + 144.0 } else { x }, y)
+        if !press_track {
+          t.move_to(x + 150.0, y)
+        } else if stops > 0 {
+          // The click reported 75. Moving back to 50 is only a preview.
+          t.move_to(x + 69.0, y)
+        }
+        t.run_for(100.0)
+        if how == "behind" || how == "background" {
+          t.app_state(how == "behind", false)
+          t.app_state(true, true)
+        } else if how == "escape" {
+          t.key(ui::key_escape)
+        } else {
+          shown.set(false)
+        }
+        let saying = "stops=\{stops}, press_track=\{press_track}, \{how}"
+        let reported = stops == 0 || press_track
+        debug_assert(changes == (if reported { [75.0] } else { [] }), "\{saying}: only a change off the thumb or without stops is told at once")
+        debug_assert(commits == (if reported { [75.0] } else { [] }), "\{saying}: the reported change is committed once")
+        t.release(x + 150.0, y)
+        debug_assert(commits.length() == (if reported { 1 } else { 0 }), "\{saying}: the rest of the press is nobody's")
+        shown.set(true)
+        level_rest(t, value.untracked(), saying)
+        debug_assert(!dd.pressing(), "\{saying}: its press is over")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "lg_controlled_slider_ignores_a_value_that_is_not_a_number" {
+  let value = signals::signal(25.0)
+  let reads = ui::ref_new(0)
+  let t = level_case(fn() {
+    reads.v += 1
+    debug_assert(reads.v < 1000, "the watch must settle")
+    value.get()
+  }, fn(_v) { () }, fn(_v) { () })
+  level_rest(t, 25.0, "before")
+  let zero = value.untracked() - 25.0
+  reads.v = 0
+  value.set(zero / zero)
+  level_rest(t, 25.0, "keep the previous value")
+  debug_assert(reads.v < 100, "a missing value took \{reads.v} reads")
+  reads.v = 0
+  value.set(50.0)
+  level_rest(t, 50.0, "a number again")
+  t.dispose()
+}
+
+test "lg_controlled_slider_takes_its_drag_back_when_the_newer_controls_leave" {
+  for held in [false, true] {
+    // (which of the newer ones leave, in order)
+    for leaving in [[1], [1, 2], [2, 1]] {
+      let value = signals::signal(25.0)
+      let theirs = signals::signal(60.0)
+      let shown = [signals::signal(true), signals::signal(false), signals::signal(false)]
+      let dd = level_drag()
+      let t = lg_case(fn(p : view::View) -> Unit {
+        for i in 0..<3 {
+          p.box(fn(slot : view::View) -> Unit {
+            slot.width(300.0).height(60.0)
+            slot.show(fn() { shown[i].get() }, fn(b : view::View) -> Unit {
+              b.width(300.0)
+              liquid_slider_node(b, fn() { if i == 0 { value.get() } else { theirs.get() } }, fn(v) { value.set(dmin(v, 50.0)) }, fn() { ["Level", "Second", "Third"][i] }, step=1.0, drag=dd) |> ignore
+            })
+          }) |> ignore
+        }
+      })
+      let saying = "held=\{held}, \{leaving.length()} newer, \{leaving[0]} leaves first"
+      let (x, y) = level_point(t)
+      if held { t.press_at(x, y) }
+      for i in 1..<(leaving.length() + 1) {
+        shown[i].set(true)
+        t.run_for(100.0)
+      }
+      if !held {
+        theirs.set(70.0)
+        t.run_for(100.0)
+      }
+      for i in leaving {
+        shown[i].set(false)
+        t.run_for(100.0)
+      }
+      if !held {
+        level_rest(t, 25.0, "\{saying}: back at its own value")
+        t.press_at(x, y)
+      }
+      t.move_to(x + 150.0, y)
+      t.run_for(300.0)
+      t.release(x + 150.0, y)
+      level_rest(t, 50.0, "\{saying}: settled where the app limits it")
+      debug_assert(!dd.pressing(), "\{saying}: its press is over")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_slider_missing_value_on_release_keeps_the_last_target" {
+  for stops in [0, 5] {
+    let value = signals::signal(25.0)
+    let dd = level_drag()
+    let reads = ui::ref_new(0)
+    let t = level_case(fn() {
+      reads.v += 1
+      debug_assert(reads.v < 1000, "the value watch must settle")
+      value.get()
+    }, fn(_v) { () }, fn(_v) {
+      let zero = value.get() - 25.0
+      value.set(zero / zero)
+    }, drag=dd, stops=stops)
+    let (x, y) = level_point(t)
+    t.press_at(x, y)
+    t.move_to(x + 150.0, y)
+    t.run_for(80.0)
+    let last = dd.target()
+    t.release(x + 150.0, y)
+    level_rest(t, last, "the value was missing on release")
+    debug_assert(dd.target() == last && last == 75.0, "the last finite request stays on screen")
+    value.set(50.0)
+    level_rest(t, 50.0, "the next value is available")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_removed_in_its_commit_leaves_the_other_slider_alone" {
+  let shown = signals::signal(true)
+  let other = signals::signal(false)
+  let reads = ui::ref_new(0)
+  let commits : Array[Double] = []
+  let dd = level_drag()
+  let t = lg_case(fn(p : view::View) -> Unit {
+    p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+      b.width(300.0)
+      liquid_slider_node(b, fn() {
+        reads.v += 1
+        25.0
+      }, fn(_v) { () }, fn() { "First" }, step=1.0, drag=dd, committed=fn(v) {
+        commits.push(v)
+        signals::isolate_turn(fn() { shown.set(false) })
+        reads.v = 0
+      })
+    })
+    p.show(fn() { other.get() }, fn(b : view::View) -> Unit {
+      b.width(300.0)
+      liquid_slider_node(b, fn() { 60.0 }, fn(_v) { () }, fn() { "Level" }, step=1.0, drag=dd)
+    })
+  })
+  let r = require_drawn(t, "First", view::Role::Slider)
+  let (x, y) = (r.x + r.w * 0.27, r.y + r.h / 2.0)
+  t.press_at(x, y)
+  t.run_for(60.0)
+  t.move_to(x + 150.0, y)
+  t.run_for(100.0)
+  other.set(true)
+  t.run_for(300.0)
+  t.release(x + 150.0, y)
+  level_rest(t, 60.0, "the surviving slider kept its own value")
+  debug_assert(commits == [75.0] && reads.v == 0, "one commit, no reads from the removed slider")
+  debug_assert(dd.at().alive() && !dd.pressing() && dd.letting_go.v is None, "the survivor owns the drag")
+  t.dispose()
+}
+
+test "lg_controlled_slider_starts_before_its_value_is_available" {
+  for shared in [false, true] {
+    let zero = signals::signal(0.0)
+    let value = signals::signal(zero.untracked() / zero.untracked())
+    let dd = level_drag()
+    let t = level_case(fn() { value.get() }, fn(_v) { () }, fn(_v) { () }, stops=5, drag?=if shared { Some(dd) } else { None })
+    level_rest(t, if shared { 25.0 } else { 0.0 }, "no initial value")
+    value.set(75.0)
+    level_rest(t, 75.0, "first value")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_slider_keeps_position_and_speed_when_a_release_changes_clocks" {
+  let other = signals::signal(true)
+  let dd = level_drag()
+  let t = lg_case(fn(p : view::View) -> Unit {
+    for i in 0..<2 {
+      p.show(fn() { i == 0 || other.get() }, at_once=true, fn(b : view::View) -> Unit {
+        b.width(300.0)
+        liquid_slider_node(b, fn() { 75.0 }, fn(_v) { () }, fn() { if i == 0 { "Level" } else { "Other" } }, drag=dd)
+      })
+    }
+  })
+  let old = dd.at()
+  dd.animate_to(75.0)
+  dd.launch_jelly(24.0)
+  t.run_for(24.0)
+  let now = old.cause_at()
+  let ways = [dd.value_w, dd.speed_w, dd.press_w, dd.scale_x, dd.scale_y, dd.jelly_w]
+  let before : Array[(Double, Double)] = []
+  for way in ways { before.push((way.value_at(now), way.speed_at(now))) }
+  debug_assert(dd.letting_go.v.is_some(), "a release is waiting for the thumb")
+  other.set(false)
+  debug_assert(!old.alive() && dd.at().alive() && dd.letting_go.v.is_some(), "the remaining slider took over the release")
+  for i, way in ways {
+    let (value, speed) = before[i]
+    debug_assert((way.value_at(now) - value).abs() < 0.00001, "way \{i} jumped on handover")
+    debug_assert((way.speed_at(now) - speed).abs() < 0.00001, "way \{i} changed speed on handover")
+  }
+  level_rest(t, 75.0, "the release completed on the first slider")
+  debug_assert(!dd.pressing() && dd.letting_go.v is None, "no outstanding release")
+  t.dispose()
+}
