@@ -5,6 +5,7 @@
 // 2. Ctx::ground_under / ground_under_indexed falling back to tree_theme().bg when a view_app with
 //    tree_theme_of is mounted (e.g. dark pure-tree controls without an opaque root background rect).
 
+import "collections"
 import "signals"
 import "view"
 
@@ -156,6 +157,61 @@ test "rooms_parity: tree_room_faults preserves press_boxes paint order without o
   let faults = t.tree_room_faults()
   debug_assert(faults.length() == 0, "sibling drawn over partially-clipped card must not trigger out-of-order apart:, got: " + faults.join(" | "))
   t.dispose()
+}
+
+test "rooms_parity: a button partly over what only scrolls is no fault, one partly under what takes its presses is" {
+  // A dialog: its ✕ in the corner, reaching 3 into the column that scrolls under the title. The column takes the drags
+  // that scroll it and no press, so a press where they meet is the ✕'s, whichever is `first` in the tree; `pressed`, the
+  // column has a press of its own, and one there may be either's.
+  let apart = fn(first : Bool, pressed : Bool) -> Array[String] {
+    let sc = view::Scroll::new()
+    let t = Tester::tree(
+      fn(root : view::View) {
+        // (one node the root holds: what two of its own hold is never held against each other)
+        let _ = root.box(fn(dialog : view::View) {
+          dialog.width(view::Live::Is(Some(340.0))).height(view::Live::Is(Some(260.0)))
+          let close = fn() {
+            let _ = dialog.box(fn(x : view::View) {
+              let _ = x
+                .over(view::Live::Is(true))
+                .offset(view::Live::Is((280.0, 36.0)))
+                .width(view::Live::Is(Some(44.0)))
+                .height(view::Live::Is(Some(44.0)))
+                .on_press(fn() { () })
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="Close"))))
+            })
+          }
+          if first { close() }
+          let _ = dialog.box(fn(column : view::View) {
+            column
+              .over(view::Live::Is(true))
+              .offset(view::Live::Is((20.0, 77.0)))
+              .width(view::Live::Is(Some(300.0)))
+              .height(view::Live::Is(Some(160.0)))
+            if pressed {
+              let _ = column.on_press(fn() { () }).says(view::Live::Is(Some(view::said(view::Role::Button, label="Column"))))
+            }
+            let _ = column.scrolls(sc, slop=touch_slop(), fn(inner : view::View) {
+              let _ = inner.box(fn(long : view::View) {
+                let _ = long.height(view::Live::Is(Some(400.0)))
+              })
+            })
+          })
+          if !first { close() }
+        })
+      },
+      w=400.0,
+      h=320.0,
+      platform=0,
+    )
+    let out = collections::arr_filter(t.tree_room_faults(), fn(f) { f.starts_with("apart:") })
+    t.dispose()
+    out
+  }
+  for first in [false, true] {
+    debug_assert(apart(first, false).length() == 0, "a column that only scrolls, the ✕ before it \{first}: \{apart(first, false).join("; ")}")
+    debug_assert(apart(first, true).length() == 1, "one that is pressed too, the ✕ before it \{first}: told as ever")
+  }
 }
 
 test "contrast_tree_bg: dark pure-tree via Tester::new + set_view_app(theme=dark) measures against tree_theme().bg" {
