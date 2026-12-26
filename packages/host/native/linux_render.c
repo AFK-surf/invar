@@ -52,8 +52,8 @@ static int image_mips(int id) {
 }
 
 // (what pictures drawn apart from the frames draw from: the glyphs kept put in the atlases first, gles_pixels_of)
-static void atlas_upload(void);
-#define GL_ATLAS_FLUSH() atlas_upload()
+static int atlas_upload(void);
+#define GL_ATLAS_FLUSH() do { if (!atlas_upload()) return 0; } while (0)
 static int ready;  // gl_setup done in the context now current
 int mb_app_gl_current(void);
 void mb_images_upload(void);
@@ -103,30 +103,32 @@ int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
 
 // the pages each atlas has for what is put and drawn from now on (the ops kept say it to the context)
 static int atlas_told[2] = {1, 1};
-// (linux_text.c) what the atlases held is gone: the generation moves on, every glyph drawn again
-void mb_text_atlas_lost(void);
-// (linux_app.c) the run's GL context made current where a window has one: whether it is
-
-static void atlas_upload(void) {
+// Drain the queue even on failure. A smaller side changes the page stride of the remaining glyphs of that atlas.
+static int atlas_upload(void) {
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  int lost = 0;
+  int prior_oom = gl_oom_seen;
+  int lost[2] = {0};
   for (int i = 0; i < n_puts; i++) {
     atlas_put *p = &puts_[i];
+    int c = !!p->colour;
     if (p->pages > 0) {
       // (pages there was no memory for: the most the atlas has from now on, and every glyph drawn again in them)
-      if (!gl_atlas_pages(p->colour, p->pages)) lost = 1;
+      if (!gl_atlas_pages(c, p->pages)) lost[c] = 1;
       continue;
     }
-    if (!gl_atlas_sub(p->colour, p->x, p->y, p->w, p->h, p->px)) lost = 1;
+    if (!lost[c] && !gl_atlas_sub(c, p->x, p->y, p->w, p->h, p->px)) lost[c] = 1;
     free(p->px);
   }
   n_puts = 0;
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  if (lost) {
+  if (lost[0] || lost[1]) {
+    // Keep the deferred trim and any earlier OOM. Text already asks once for a new frame, so don't also
+    // arm the window's repeating GPU retry timer for an atlas that may never fit.
+    gl_oom_seen = prior_oom;
     atlas_told[0] = gl_atlas_have[0];
     atlas_told[1] = gl_atlas_have[1];
-    mb_text_atlas_lost();
   }
+  return mb_text_atlas_uploaded(lost[0] || lost[1]);
 }
 
 // ---- the windows of one run (linux_app.c): what gles_render.h keeps of the frame, each window's ----
@@ -336,7 +338,12 @@ void mb_render_target(int pw, int ph, double w, double h, double scale) {
 
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
   if (!ready) return;
-  atlas_upload();
+  if (!atlas_upload()) {
+    // The next damage is relative to a frame we never presented. Rebuild the canvas in full.
+    dirty_told = dirty_whole = dirty_n = shift_has = 0;
+    canvas_invalidate();
+    return;
+  }
   mb_images_upload();
   mb_streams_upload();
   gl_present(inst, count, r, g, b);
@@ -352,7 +359,7 @@ int32_t mb_host_layer_supported(void) { return ready ? 1 : 0; }
 
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
   if (!render_current()) return 0;
-  atlas_upload();
+  if (!atlas_upload()) return 0;
   mb_images_upload();
   mb_streams_upload();
   return gl_layer_render(id, pw, ph, scale, inst, count);

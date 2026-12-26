@@ -19,7 +19,7 @@
 // whole scene's glass drawn again for none of its pixels to change), as Apple's (same_as_shown), Windows' and the
 // web's (presentQuiet) hosts let theirs go.
 //
-// Plain C (pthreads), no GL but fm_keep, which is the renderer's (gles_render.h, included before this for it):
+// Plain C (pthreads), no GL but fm_keep and fm_reject (gles_render.h, included before this for them):
 // packages/host/tests/gles_render_test.c tests it.
 #include "glass_damage.h"
 #include <math.h>
@@ -48,6 +48,7 @@ typedef struct {
   double r, g, b, w, h, scale;
   said_parts said;
   int has;
+  int was_shown;
 } handed_frame;
 
 static handed_frame fm_made, fm_pending;
@@ -291,6 +292,9 @@ static int fm_take(handed_frame *got) {
   if (!fm_pending.has) return 0;
   *got = fm_pending;
   fm_pending = (handed_frame){0};
+  // Between take and the glyph upload the app may already publish another frame. It cannot be quiet yet.
+  got->was_shown = __atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE);
+  fm_shown(0);
   return 1;
 }
 
@@ -303,14 +307,30 @@ static void fm_drop_pending(void) {
 }
 
 #ifdef MB_GLES_RENDER
+// The frame taken stays separate until its glyphs are uploaded. On loss the renderer still owns the previous
+// frame, and the next frame must be drawn whole even if the app reports no damage.
+static void fm_reject(handed_frame *got, int swap, int valid) {
+  if (got->has) fm_pool_give(got->f, got->cap);
+  got->has = 0;
+  fm_shown(0);
+  dirty_told = dirty_whole = dirty_n = shift_has = 0;
+  canvas_invalidate();
+  if (!swap) return;
+  if (valid && fbuf) {
+    draw_kept();
+  } else {
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+}
+
 // (the drawing thread, its context current) the frame taken made the renderer's kept one (fbuf: drawn by
 // gl_present_kept, again by draw_kept), the buffer it held given back. `shown` 0: taken for a read back, never shown
 // (above).
 static void fm_keep(handed_frame *got, int shown) {
-  // (the surface shows it whole only once it is drawn so, android_host.c: till then no frame is let go as showing
-  // nothing new)
-  if (!shown || got->said.joined || !__atomic_load_n(&fm_shown_ok, __ATOMIC_ACQUIRE)) surface_forget();
-  fm_shown(0);
+  if (!shown || got->said.joined || !got->was_shown) surface_forget();
   float *was = fbuf;
   size_t was_cap = fcap;
   fbuf = got->f;
@@ -343,5 +363,6 @@ static void fm_keep(handed_frame *got, int shown) {
     if (!offscreen) canvas_invalidate();
   }
   fm_pool_give(was, was_cap);
+  got->has = 0;
 }
 #endif

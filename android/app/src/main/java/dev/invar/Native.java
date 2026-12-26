@@ -44,7 +44,7 @@ public final class Native {
     /** The frame the app made let go, not handed over (its thread, under MBView's lock): nothing drawn, no swap. */
     static native void dropMade();
     /**
-     * The frame handed over taken as the one kept (GL thread, under MBView's lock): to be drawn ({@code shown}), or only
+     * The frame handed over taken pending glyph upload (GL thread, under MBView's lock): to be drawn ({@code shown}), or only
      * read back (MBView.glSync: the next frame drawn whole); whether there was one.
      */
     static native boolean take(boolean shown);
@@ -52,6 +52,8 @@ public final class Native {
     static native void dropPending();
     /** The frame taken drawn (GL thread). Pass zero when it must also service a redraw. */
     static native void draw(int viewGen);
+    /** Discard an invalid frame and, for a window swap, redraw the previous frame or clear a new surface. */
+    static native void atlasFallback(boolean took);
     /** Whether the host is currently drawing a slide's frames alone on the GL thread (@hostapi.self_drive). */
     static native boolean driveActive();
     /** Ends host self-drive immediately (unconditional lifecycle/input stop; safe from any thread). */
@@ -89,7 +91,7 @@ public final class Native {
      * Runs a queued synchronous GL job (GL thread: MBView.glSyncJob) without releasing its native
      * handle yet; {@link #glSyncFinish(long, boolean)} runs after commit/abort arbitration.
      */
-    static native void glSyncRun(long job);
+    static native void glSyncRun(long job, boolean rejected);
     /**
      * Releases the GL thread's reference on {@code job}. When {@code undo} is true (explicit abort
      * won after GL work began), deletes any GL resource created by that job while context is current.

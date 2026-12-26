@@ -4211,6 +4211,68 @@ static void tiler_redraw_test(const GLuint *fb) {
   if (!failed) printf("gles_render_test: tiler_redraw ok (3/5 buffers, tail, rotation, convergence, UI, generation)\n");
 }
 
+// GLSurfaceView swaps even on atlas loss. The back buffer here starts with unrelated pixels. Replaying the
+// retained instances must reproduce the first buffer byte for byte, and leave no damage history for recovery.
+static void atlas_swap_test(EGLDisplay dpy, EGLContext ctx, const EGLSurface *pb) {
+  CHECK(eglMakeCurrent(dpy, pb[0], pb[0], ctx));
+  cur_h = fb_h;
+  GLuint saved = atlas;
+  int side = gl_atlas_side[0], physical = gl_atlas_tex_side[0], most = gl_atlas_fail_most[0];
+  uint64_t written[MB_ATLAS_PAGES_MOST];
+  memcpy(written, gl_atlas_written_plots[0], sizeof written);
+  atlas = gl_atlas_first(0, 1024, gl_max_2d, gl_max_3d, MB_ATLAS, 1);
+  // Cold start at a constant size. The first upload already needs a 4096 square and gets GL_INVALID_VALUE.
+  sim_reject_3d_over = 2048;
+  CHECK(!gl_atlas_prepare_upload(0, 2200, 64, 16, 16) && gl_atlas_side_for(0) == 2048);
+  handed_frame got;
+  fm_shown(0);
+  fm_made_frame(NULL, 0, cur_w, cur_h, 1, 0, 0);
+  CHECK(fm_publish() && fm_take(&got));
+  fm_reject(&got, 1, 0);
+  unsigned char *clear = pixels_of_fb(0);
+  CHECK(clear[3] == 0 && !fm_shown_ok);
+  free(clear);
+  CHECK(eglSwapBuffers(dpy, pb[0]));
+  uint8_t mask[16 * 16];
+  memset(mask, 255, sizeof mask);
+  CHECK(gl_atlas_sub(0, 64, 64, 16, 16, mask));
+  float row[MB_INST];
+  rect_at(row, 16, 32, 16, 16, 1, 0, 0, 1, 0, cur_w, cur_h);
+  row[12] = row[13] = 64;
+  row[14] = row[15] = 16;
+  gl_dirty_add(0, 0, -1, -1);
+  gl_present(row, 1, 1, 1, 1);
+  fm_shown(1);
+  unsigned char *ref = pixels_of_fb(0);
+  CHECK(ref[((fb_h - 41) * fb_w + 24) * 4] == 0);
+  CHECK(eglSwapBuffers(dpy, pb[0]));
+  CHECK(eglMakeCurrent(dpy, pb[1], pb[1], ctx));
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(0, 1, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  fm_made_frame((double[]){0, 0, 2, 2}, 1, cur_w, cur_h, 1, 0, 0);
+  CHECK(fm_publish() && fm_take(&got));
+  CHECK(got.was_shown && !fm_shown_ok);
+  sim_reject_3d_over = 1024;
+  CHECK(!gl_atlas_pages(0, 2));
+  sim_reject_3d_over = 0;
+  fm_reject(&got, 1, 1);
+  unsigned char *replay = pixels_of_fb(0);
+  CHECK(!max_pixel_diff(ref, replay, (size_t)fb_w * fb_h * 4));
+  CHECK(!fm_shown_ok && !canvas_ok && !surface_run.shown && !dirty_told && !shift_has);
+  CHECK(eglSwapBuffers(dpy, pb[1]));
+  glDeleteTextures(1, &atlas);
+  atlas = saved;
+  gl_atlas_side[0] = side;
+  gl_atlas_tex_side[0] = physical;
+  gl_atlas_fail_most[0] = most;
+  memcpy(gl_atlas_written_plots[0], written, sizeof written);
+  free(replay);
+  free(ref);
+  CHECK(glGetError() == GL_NO_ERROR);
+}
+
 // Real default framebuffer, including the viewport above a keyboard. Rotate to a second
 // pbuffer for the intervening swap when repairing a buffer two frames old.
 static void surface_uncached_test(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx) {
@@ -4304,6 +4366,7 @@ static void surface_uncached_test(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx)
       }
     }
   }
+  atlas_swap_test(dpy, ctx, pb);
   CHECK(eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx));
   for (int i = 0; i < 2; i++) eglDestroySurface(dpy, pb[i]);
   surface_forget();
