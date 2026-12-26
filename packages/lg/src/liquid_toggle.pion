@@ -41,6 +41,7 @@ pub fn liquid_toggle_node(
     Some(d) => d
     None => DampedDrag::new(if was_on { 1.0 } else { 0.0 }, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
   }
+  let current : signals::Signal[Option[Bool]] = signals::signal(Some(was_on))
   let fraction = fref(if was_on { 1.0 } else { 0.0 })
   let did_drag = ui::ref_new(false)
   let pressing_here = ui::ref_new(false)
@@ -50,7 +51,8 @@ pub fn liquid_toggle_node(
   let from_x = fref(0.0)
   let from_fraction = fref(if was_on { 1.0 } else { 0.0 })
   headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, disabled=disabled, fn(v : view::View, sw : headless::Toggle) -> Unit {
-    dd.attach(v)
+    let own = dd.attach_control(v, drag.is_some(), fraction.v, fn() { current.set(None) })
+    let owns_press = fn() -> Bool { own.untracked() == dd.press_gen.untracked() }
     let no_lens = fn() -> Bool {
       !lens || v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
     }
@@ -58,7 +60,7 @@ pub fn liquid_toggle_node(
       if !no_lens() && !lens_lifted.v {
         lens_lifted.v = true
         holding.set(true)
-        dd.press()
+        dd.press_for(v, own) |> ignore
       }
     }
     let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
@@ -72,12 +74,18 @@ pub fn liquid_toggle_node(
     if hit_x > 0.0 || hit_y > 0.0 || trail_extra > 0.0 {
       let _ = v.margin(view::Live::Is((-hit_x, -hit_y, trail_extra - hit_x, -hit_y)))
     }
-    v.reacts(at_start=false, on, fn(now : Bool) -> Unit {
+    // A watch can put the old value back in the turn that requested the change. The committed
+    // destination must then wake this watch too, without overriding an optimistic toggle.
+    v.reacts(at_start=false, fn() -> Option[Bool] {
+      let now = on()
+      if controlled && (Some(now) == current.get() || did_drag.v) { None } else { Some(now) }
+    }, fn(next : Option[Bool]) -> Unit {
+      guard next is Some(now) else { return }
       let target = if now { 1.0 } else { 0.0 }
-      let cur : Double = fraction.v
-      if (target > 0.5) != (cur > 0.5) {
+      current.set(Some(now))
+      if controlled || now != (fraction.v > 0.5) {
         fraction.v = target
-        dd.slide_to(target)
+        if dd.target() != target { dd.slide_to(target) }
       }
     })
     let cancel_to_authority = fn() -> Unit {
@@ -92,9 +100,12 @@ pub fn liquid_toggle_node(
       } else {
         from_fraction.v
       }
+      current.set(Some(orig > 0.5))
       fraction.v = orig
       from_fraction.v = orig
-      if no_lens() {
+      if !owns_press() {
+        dd.slide_to(orig)
+      } else if no_lens() {
         dd.drop_lens()
         dd.slide_to(orig)
       } else if was_lifted {
@@ -122,9 +133,12 @@ pub fn liquid_toggle_node(
       }
       let after = signals::untracked(on)
       let settled = if after != prev || controlled { after } else { requested }
+      current.set(Some(settled))
       let target = if settled { 1.0 } else { 0.0 }
       fraction.v = target
-      if no_lens() {
+      if !owns_press() {
+        dd.slide_to(target)
+      } else if no_lens() {
         dd.drop_lens()
         dd.slide_to(target)
       } else if !was_lifted {

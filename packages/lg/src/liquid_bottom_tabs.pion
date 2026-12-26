@@ -531,6 +531,28 @@ fn tab_bar_centre(w : Double, count : Int, idx : Int) -> Double {
   tab_bar_edge + (clamped.to_double() + 0.5) * tab_bar_item_w(w, n)
 }
 
+// A tap, a held drag and a cancellation all end on the application's tab. The request can be
+// refused, redirected, or remove the bar altogether. Cancellation makes no request.
+fn tab_bar_choice(
+  node : view::View,
+  request : Option[Int],
+  tapped : Bool,
+  selected : () -> Int,
+  select : (Int) -> Unit,
+  reselect : Option[(Int) -> Unit],
+) -> Option[Int] {
+  if request is Some(i) {
+    if i != signals::untracked(selected) {
+      if tapped { ui::haptic(ui::Haptic::TextHandleMove) }
+      select(i)
+    } else if reselect is Some(again) {
+      again(i)
+    }
+    if !node.alive() { return None }
+  }
+  Some(signals::untracked(selected))
+}
+
 fn tab_bar_nearest(w : Double, count : Int, px : Double) -> Int {
   let n = if count < 1 { 1 } else { count }
   let mut best = 0
@@ -862,16 +884,21 @@ pub fn liquid_bottom_tabs_node(
   let ball_x = motion::NodeWay::new(0.0)
   let placed = ui::ref_new(false)
   let last_w = fref(0.0)
-  let current = ui::ref_new(signals::untracked(selected))
+  let current = signals::signal(signals::untracked(selected))
   let held_flag = ui::ref_new(false)
   let dd_lifted = ui::ref_new(false)
-  let dd_self_gen = signals::signal(-1)
   let drag_x = fref(-1.0)
   let drag_last_vx = fref(0.0)
   let felt_idx = ui::ref_new(signals::untracked(selected))
   let active_under = signals::signal(-1)
   headless::radio_group(loc=loc, parent, fn() { label }, selected, select, kind=headless::GroupKind::Tab, fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
-    dd.attach(g)
+    let dd_self_gen = dd.attach_control(g, drag.is_some(), first, fn() {
+      // The old bar can go away before the replacement has its room and installs its watch.
+      if active_under.untracked() < 0 {
+        let target = signals::untracked(selected).to_double()
+        if dd.target() != target { dd.slide_to(target) }
+      }
+    })
     ih.attach(g)
     g.height(view::Live::Is(Some(height)))
     // (each slot at least as wide as the bar is tall less its edges: the selection capsule never narrower than it is
@@ -925,55 +952,43 @@ pub fn liquid_bottom_tabs_node(
           ball_x.go(g, goal_x, motion::spring(ratio=1.0, stiffness=tab_bar_ball_drag_k, threshold=tab_bar_ball_rest))
           lens_ctrl.track_drag(g, ww, count, px, is_hold)
         }
-        if !dd_lifted.v && (dd_self_gen.untracked() == dd.press_gen.untracked() || dd.pressed(g) <= 0.001) {
-          dd_lifted.v = true
-          dd.press()
-          dd_self_gen.set(dd.press_gen.untracked())
-        }
+        if !dd_lifted.v { dd_lifted.v = dd.press_for(g, dd_self_gen) }
         dd.update_value(pos_from_x(ww, px))
       }
-      let finish_drag = fn(ww : Double, idx : Int, commit : Bool) -> Unit {
-        let clamped_i = if idx < 0 { 0 } else if idx >= count { if count > 0 { count - 1 } else { 0 } } else { idx }
+      let finish = fn(ww : Double, request : Option[Int], tapped : Bool) -> Unit {
         held_flag.v = false
-        drag_x.v = -1.0
         active_under.set(-1)
-        let target_i = if commit { clamped_i } else { signals::untracked(selected) }
+        ih.up()
+        let from = current.untracked()
+        guard tab_bar_choice(g, request, tapped, selected, select, reselect) is Some(i) else { return }
         let dist = if ww > 0.0 && placed.v {
-          (tab_bar_centre(ww, count, target_i) - ball_x.value_at(g.cause_at())).abs()
+          (tab_bar_centre(ww, count, i) - ball_x.value_at(g.cause_at())).abs()
         } else {
           0.0
         }
-        let lvx = drag_last_vx.v
+        if tapped {
+          if i != from { lens_ctrl.trigger_tap_flight(g, dist) }
+        } else {
+          lens_ctrl.end_hold(g, dist, drag_last_vx.v)
+        }
         drag_last_vx.v = 0.0
-        lens_ctrl.end_hold(g, dist, lvx)
-        current.v = target_i
-        slide_ball_to(ww, target_i)
+        current.set(i)
+        slide_ball_to(ww, i)
         if dd_lifted.v {
           dd_lifted.v = false
-          dd.update_value(target_i.to_double())
+          dd.update_value(i.to_double())
           if dd_self_gen.untracked() == dd.press_gen.untracked() {
             dd.release()
           }
         } else {
-          dd.slide_to(target_i.to_double())
+          dd.slide_to(i.to_double())
         }
-        if commit {
-          if target_i != signals::untracked(selected) {
-            select(target_i)
-          } else {
-            match reselect {
-              Some(f) => f(target_i)
-              None => ()
-            }
-          }
-        }
-        ih.up()
       }
       g.reacts(at_start=true, w, fn(ww : Double) -> Unit {
         if ww > 0.0 && (!placed.v || (ww - last_w.v).abs() > 0.5) {
           placed.v = true
           last_w.v = ww
-          let idx = if drag_x.v >= 0.0 {
+          let idx = if active_under.untracked() >= 0 {
             tab_bar_nearest(ww, count, drag_x.v)
           } else {
             signals::untracked(selected)
@@ -981,12 +996,15 @@ pub fn liquid_bottom_tabs_node(
           ball_x.put(tab_bar_centre(ww, count, idx))
         }
       })
-      g.reacts(at_start=false, selected, fn(i : Int) -> Unit {
-        if i != current.v && drag_x.v < 0.0 {
-          current.v = i
-          slide_ball_to(w(), i)
-          dd.slide_to(i.to_double())
-        }
+      // Track the destination too. The application can restore its selection in the same turn.
+      g.reacts(at_start=true, fn() -> Option[Int] {
+        let i = selected()
+        if i == current.get() || active_under.get() >= 0 { None } else { Some(i) }
+      }, fn(next : Option[Int]) -> Unit {
+        guard next is Some(i) else { return }
+        current.set(i)
+        slide_ball_to(w(), i)
+        dd.slide_to(i.to_double())
       })
       let held_now = fn(n : view::View) -> Double {
         let a = clamp(lens_shown(n), 0.0, 1.0)
@@ -1264,31 +1282,7 @@ pub fn liquid_bottom_tabs_node(
             ),
             tap=fn(d : view::Drag) -> Unit {
               let ww = w()
-              let px = tab_px(ww, d.x)
-              held_flag.v = false
-              drag_x.v = -1.0
-              active_under.set(-1)
-              let prev_sel = signals::untracked(selected)
-              let j = tab_bar_nearest(ww, count, px)
-              let trip = if ww > 0.0 && placed.v {
-                (tab_bar_centre(ww, count, j) - ball_x.value_at(g.cause_at())).abs()
-              } else {
-                0.0
-              }
-              current.v = j
-              slide_ball_to(ww, j)
-              dd.slide_to(j.to_double())
-              if j != prev_sel {
-                lens_ctrl.trigger_tap_flight(g, trip)
-                ui::haptic(ui::Haptic::TextHandleMove)
-                select(j)
-              } else {
-                match reselect {
-                  Some(f) => f(j)
-                  None => ()
-                }
-              }
-              ih.up()
+              finish(ww, Some(tab_bar_nearest(ww, count, tab_px(ww, d.x))), true)
             },
             drag=fn(d : view::Drag) -> Unit {
               let ww = w()
@@ -1312,9 +1306,9 @@ pub fn liquid_bottom_tabs_node(
                     tab_bar_flung(px, d.vx(), ww, count)
                   }
                   let j = tab_bar_nearest(ww, count, target_px)
-                  finish_drag(ww, j, true)
+                  finish(ww, Some(j), false)
                 }
-                Off => finish_drag(ww, signals::untracked(selected), false)
+                Off => finish(ww, None, false)
               }
             },
           )
