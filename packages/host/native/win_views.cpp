@@ -222,7 +222,7 @@ static double scale_now(void) { return mb_app_scale(); }
 
 // Its box put among the others' of its window as its z says: under the lowest of those over it, else over them all.
 // (AddVisual with no reference visual and insertAbove TRUE puts it under all of them: FALSE, over them.)
-static void stack(View *v) {
+static bool stack(View *v) {
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
   bool reattaching = v->player && v->player->layer_waiting;
   if (v->player) {
@@ -237,6 +237,7 @@ static void stack(View *v) {
       win_player_create_layer(v);
     }
   }
+  bool attached = false;
   if (under && v->box) {
     View *over = NULL;
     for (auto &kv : views) {
@@ -245,10 +246,13 @@ static void stack(View *v) {
     }
     under->RemoveVisual(v->box.Get());
     HRESULT hr = under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+    attached = SUCCEEDED(hr);
     if (v->player) v->player->layer_failed = FAILED(hr);
   }
+  v->visual_stacked = attached;
   if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
   if (v->player) win_player_tell_layer(v);
+  return attached;
 }
 
 // Media is black before the first picture. Match WebView2's default background for pages (0xRRGGBBFF),
@@ -323,6 +327,7 @@ static void release_view_visuals(View *v) {
   v->box.Reset();
   v->bg_has_surf = false;
   v->bg_drawn = 0;
+  v->visual_stacked = false;
 }
 
 // Build the subtree hidden until placement. The caller stacks it: stack itself can recreate a player's layer.
@@ -368,7 +373,19 @@ static void say_stack(void) {
 
 static bool web_ensure_visual_target(View *v) {
   if (!v || !v->comp || v->wid < 0) return false;
-  if ((!v->box || !v->content) && !ensure_web_visuals(v)) {
+  if (!mb_render_views_visual_of(v->wid) || !mb_render_dcomp()) {
+    v->visual_bind_due = true;
+    v->visual_stacked = false;
+    return false;
+  }
+  if (!v->box || !v->content) {
+    if (!ensure_web_visuals(v)) {
+      v->visual_bind_due = true;
+      v->visual_stacked = false;
+      return false;
+    }
+  }
+  if (!v->visual_stacked && !stack(v)) {
     v->visual_bind_due = true;
     return false;
   }
@@ -386,6 +403,7 @@ static void moved_here(View *v) {
   if (v->wid == wid) return;
   IDCompositionVisual *was = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
   if (was && v->box) was->RemoveVisual(v->box.Get());
+  v->visual_stacked = false;
   if (captured == v->vid) {
     captured = 0;
     ReleaseCapture();
@@ -393,7 +411,7 @@ static void moved_here(View *v) {
   clear_hover_view(v);
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
-  if (v->comp && (v->visual_bind_due || !v->box || !v->content)) {
+  if (web_needs_visual_bind(v)) {
     web_ensure_visual_target(v);
   } else {
     stack(v);
@@ -496,6 +514,20 @@ static void apply_visibility(View *v) {
       v->handoff_tries = 0;
       handoff_stop_if_idle();
     }
+    if (web_needs_visual_layer(v)) {
+      clear_hover_view(v);
+      if (captured == v->vid) {
+        captured = 0;
+        captured_buttons = 0;
+        ReleaseCapture();
+      }
+      if (v->is_visible) {
+        v->ctl->put_IsVisible(FALSE);
+        v->is_visible = false;
+      }
+      sync_view_audio(v);
+      return;
+    }
     resume_view(v);
     if (!on_screen) clear_hover_view(v);
     sync_view_audio(v);
@@ -541,7 +573,7 @@ static void apply_visibility(View *v) {
 // empty clip. A web view's backing placed before its web view is made, committed with the frame that cuts its hole.
 static void apply_place(View *v) {
   if (v->wid < 0) return;
-  if (v->comp && (v->visual_bind_due || !v->box || !v->content)) web_ensure_visual_target(v);
+  if (web_needs_visual_bind(v)) web_ensure_visual_target(v);
   // A device rebuild or async WebView2 creation can place a view belonging to
   // another window while another window is current: resolve that window's own
   // scale instead of skipping non-media views.
@@ -838,9 +870,9 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   View *v = find(vid);
   if (!v) return;
   bool s = shown != 0;
-  if (!v->visual_bind_due && v->placed && v->shown == s && v->wid == mb_app_wid() && v->x == x && v->y == y &&
-      v->w == w && v->h == h && v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 &&
-      v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 && v->r[3] == r3)
+  if (!web_needs_visual_bind(v) && !v->parent_sync_due && v->placed && v->shown == s && v->wid == mb_app_wid() &&
+      v->x == x && v->y == y && v->w == w && v->h == h && v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 &&
+      v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 && v->r[3] == r3)
     return;
   v->placed = true;
   v->shown = s;
@@ -992,8 +1024,8 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
       v->pending_focus = false;
       return;
     }
-    if (!v->ctl || !v->placed || web_needs_parent_handoff(v)) {
-      v->pending_focus = true;  // (done as it is made, first placed, or moved into its window)
+    if (!v->ctl || !v->placed || web_not_ready_for_screen(v)) {
+      v->pending_focus = true;  // (done as it is made, first placed, or bound into its window)
     } else if (browser_is_visible_now(v)) {
       browser_take_focus(v);
     }
@@ -1291,7 +1323,7 @@ static View *view_at_in(int wid, double x, double y) {
     View *v = kv.second;
     if (top && top->z > v->z) continue;
     if (v->wid != wid || !v->shown || !v->placed || !v->comp || v->kind == 1 || v->touch == "through" ||
-        web_needs_parent_handoff(v) || covered_at(v, x, y))
+        web_not_ready_for_screen(v) || covered_at(v, x, y))
       continue;
     double x0 = fmax(v->cx0, v->x), y0 = fmax(v->cy0, v->y);
     double x1 = fmin(v->cx1, v->x + v->w), y1 = fmin(v->cy1, v->y + v->h);
@@ -1347,7 +1379,7 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   double s = scale_now();
   p.y -= mb_app_top_inset_px(mb_app_wid());
   View *v = captured ? find(captured) : view_at(p.x / s, p.y / s);
-  if (v && (v->wid != mb_app_wid() || web_needs_parent_handoff(v))) {
+  if (v && (v->wid != mb_app_wid() || web_not_ready_for_screen(v))) {
     if (captured == v->vid) {
       captured = 0;
       captured_buttons = 0;
@@ -1407,7 +1439,7 @@ extern "C" void mb_views_window_left(int wid) {
 extern "C" void mb_views_focus_back(int wid) {
   for (auto &kv : views) {
     View *v = kv.second;
-    if (!v->focus_back || v->wid != wid || !v->ctl || web_needs_parent_handoff(v) || !browser_is_visible_now(v))
+    if (!v->focus_back || v->wid != wid || !v->ctl || web_not_ready_for_screen(v) || !browser_is_visible_now(v))
       continue;
     browser_take_focus(v);
     return;
@@ -1593,6 +1625,7 @@ extern "C" void mb_views_forget(int wid) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
+    v->visual_stacked = false;
     if (v->ctl && !v->hidden_parent_hwnd) web_park_detached(v);
     if (captured == v->vid) {
       captured = 0;
@@ -1689,7 +1722,10 @@ extern "C" void mb_views_device_lost(void) {
   for (auto &kv : views) {
     View *v = kv.second;
     if (!v) continue;
-    if (v->comp) v->comp->put_RootVisualTarget(NULL);
+    if (v->comp) {
+      v->comp->put_RootVisualTarget(NULL);
+      v->visual_bind_due = true;
+    }
     if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, NULL);
     if (v->kind == 1 && v->player) win_player_device_lost(v);
     release_view_visuals(v);
@@ -1720,7 +1756,7 @@ extern "C" void mb_views_device_restored(void) {
       if (!create_view_visuals(v)) continue;
       stack(v);
     }
-    if (v->comp) v->comp->put_RootVisualTarget(v->content.Get());
+    if (v->comp) web_ensure_visual_target(v);
     if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, v->content.Get());
     if (v->placed) apply_place(v);
   }

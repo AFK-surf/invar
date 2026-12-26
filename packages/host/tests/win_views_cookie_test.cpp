@@ -6532,7 +6532,13 @@ static void test_browser_mute_order_and_parent_handoff(void) {
     ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
     ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
     HRESULT STDMETHODCALLTYPE get_RootVisualTarget(IUnknown **) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE put_RootVisualTarget(IUnknown *) override { return S_OK; }
+    IUnknown *last_target = NULL;
+    bool fail_target = false;
+    HRESULT STDMETHODCALLTYPE put_RootVisualTarget(IUnknown *t) override {
+      if (fail_target) return E_FAIL;
+      last_target = t;
+      return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, UINT32, POINT) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND, ICoreWebView2PointerInfo *) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE get_Cursor(HCURSOR *) override { return E_NOTIMPL; }
@@ -7253,7 +7259,99 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         g_side_under = saved_side;
         mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
         CHECK(v->wid == 1 && !v->visual_bind_due && v->hidden_parent_hwnd == NULL && !IsWindow(hp) &&
-              ctl.last_parent == embed_child && v->is_visible && v->box != NULL && v->content != NULL);
+              ctl.last_parent == embed_child && v->is_visible && v->box != NULL && v->content != NULL &&
+              kid_of(&root_side, v->box));
+        mb_host_view_close(vid);
+      }
+    }
+
+    // 2b. Normal mb_views_forget (keeps v->box/v->content, only removes visual) while async creation is in flight
+    //     -> made() at wid=-1 -> re-place on wid=1 must re-AddVisual v->box to target layer (never leave blank)
+    //     even if target layer was temporarily absent or AddVisual failed on first place; device_lost while wid=-1
+    //     rebinds controller to the newly created content visual on next place.
+    {
+      g_stub_wid = 1;
+      MuteEventLog log;
+      FakeWeb8 web; web.log = &log;
+      FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = embed_child;
+      FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+      env_state = 1;
+      int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-detach-keep-vis")).ptr());
+      env_state = saved_env_state;
+      View *v = find(vid);
+      CHECK(v != NULL);
+      if (v) {
+        HWND hp = browser_create_parent_hwnd(v);
+        IDCompositionVisual *orig_box = v->box.Get();
+        CHECK(hp != NULL && orig_box != NULL && v->content != NULL);
+        mb_views_forget(1);
+        CHECK(v->wid == -1 && v->box.Get() == orig_box && !kid_of(&root_side, v->box));
+        made(v, &comp);
+        CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due);
+        IDCompositionVisual *saved_side = g_side_under;
+        g_side_under = NULL;
+        g_stub_wid = 1;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        CHECK(v->wid == 1 && v->visual_bind_due && !kid_of(&root_side, v->box) && !v->is_visible);
+        g_side_under = saved_side;
+        root_side.reject_add = true;
+        int64_t seq_before = v->input_seq;
+        log.events.clear();
+        v->focus_back = true;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        mb_views_focus_back(1);
+        mb_host_view_control(vid, 40, 0);
+        CHECK(v->wid == 1 && v->visual_bind_due && !v->visual_stacked && !kid_of(&root_side, v->box) &&
+              !v->is_visible && mb_views_pass_through(10, 10) == 0 &&
+              mb_views_input(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10)) == 0 &&
+              captured == 0 && v->input_seq == seq_before && v->pending_focus &&
+              std::find(log.events.begin(), log.events.end(), "focus") == log.events.end());
+        root_side.reject_add = false;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        CHECK(v->wid == 1 && !v->visual_bind_due && v->visual_stacked && v->box.Get() == orig_box &&
+              std::count(root_side.kids.begin(), root_side.kids.end(), orig_box) == 1 &&
+              comp.last_target == v->content.Get() && v->is_visible && mb_views_pass_through(10, 10) == 1 &&
+              std::find(log.events.begin(), log.events.end(), "focus") != log.events.end());
+        // Device lost while detached (wid=-1) clears target, sets visual_bind_due, and rebinds to new content on place.
+        IUnknown *old_content = v->content.Get();
+        mb_views_forget(1);
+        mb_views_device_lost();
+        CHECK(v->wid == -1 && v->visual_bind_due && !v->visual_stacked && !v->box && !v->content &&
+              comp.last_target == NULL);
+        mb_views_device_restored();
+        CHECK(v->visual_bind_due && comp.last_target == NULL);
+        g_stub_wid = 1;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        CHECK(v->wid == 1 && !v->visual_bind_due && v->visual_stacked && v->box != NULL && v->content != NULL &&
+              v->content.Get() != old_content && comp.last_target == v->content.Get() &&
+              std::count(root_side.kids.begin(), root_side.kids.end(), v->box.Get()) == 1 && v->is_visible);
+        mb_host_view_close(vid);
+      }
+    }
+
+    // 2c. Transient put_RootVisualTarget failure keeps visual_bind_due until a same-geometry
+    //     mb_host_view_place retries and binds RootVisualTarget.
+    {
+      g_stub_wid = 1;
+      MuteEventLog log;
+      FakeWeb8 web; web.log = &log;
+      FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = embed_child;
+      FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+      comp.fail_target = true;
+      env_state = 1;
+      int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-target-fail")).ptr());
+      env_state = saved_env_state;
+      View *v = find(vid);
+      CHECK(v != NULL);
+      if (v) {
+        HWND hp = browser_create_parent_hwnd(v);
+        CHECK(hp != NULL);
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        made(v, &comp);
+        CHECK(!v->failed && v->visual_bind_due && comp.last_target == NULL);
+        comp.fail_target = false;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        CHECK(!v->visual_bind_due && comp.last_target == v->content.Get() && v->is_visible);
         mb_host_view_close(vid);
       }
     }

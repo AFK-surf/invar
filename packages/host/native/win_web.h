@@ -424,13 +424,25 @@ static bool web_needs_parent_handoff(const View *v) {
   return v && (v->hidden_parent_hwnd != NULL || v->parent_sync_due);
 }
 
+static bool web_needs_visual_layer(const View *v) {
+  return v && v->comp && (!v->box || !v->content || !v->visual_stacked);
+}
+
+static bool web_needs_visual_bind(const View *v) {
+  return v && v->comp && (v->visual_bind_due || !v->box || !v->content || !v->visual_stacked);
+}
+
+static bool web_not_ready_for_screen(const View *v) {
+  return web_needs_parent_handoff(v) || web_needs_visual_layer(v);
+}
+
 static bool web_holds_hidden_until_visible(const View *v) {
   return v && v->kind == 5 && v->opts.background_playback;
 }
 
 static void browser_try_apply_pending_focus(View *v) {
-  // (still in its hidden parent or awaiting reparent: kept till it is moved into its window)
-  if (!v || v->kind != 5 || v->closed || !v->pending_focus || web_needs_parent_handoff(v)) return;
+  // (still in its hidden parent, awaiting reparent, or missing visual target: kept till ready on screen)
+  if (!v || v->kind != 5 || v->closed || !v->pending_focus || web_not_ready_for_screen(v)) return;
   if (v->placed && !browser_is_visible_now(v)) {
     v->pending_focus = false;
     return;
