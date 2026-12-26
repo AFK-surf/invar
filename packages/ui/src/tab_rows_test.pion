@@ -65,3 +65,24 @@ test "Tab leaves a list where it stands when none of the rows to come takes it" 
   debug_assert(scroll.drawn_now() == 30.0, "moved to \{scroll.drawn_now()}")
   t.dispose()
 }
+
+test "Tab in a list still easing a wheel's notch in goes on from where it is by then" {
+  // (a row to come that takes it, and none)
+  for more in [true, false] {
+    let scroll = view::Scroll::list()
+    let t = tr_list(240.0, scroll, gap=0.0, stop=fn(r) { if more { r % 4 == 0 } else { r == 4 } })
+    t.frames(3, ms=16.0)
+    if more { tr_tab(t, 240.0, "Row 0") }
+    tr_tab(t, 240.0, "Row 4")
+    t.wheel_with(100.0, 100.0, 0.0, 60.0, view::wheel_notch)
+    t.frames(3, ms=16.0)
+    let was = scroll.drawn_now()
+    debug_assert(scroll.glides_till() is Some(_) && was > 1.0 && was < 59.0, "at \{was}, not on its way")
+    t.tab()
+    // (the row to come just in sight, at the list's foot; with none, the list where it was)
+    let (want, at) = if more { ("Row 8", 160.0) } else { ("After", was) }
+    debug_assert(t.focused() is Some(n) && n.label == want, "Tab not at \{want}")
+    debug_assert((scroll.drawn_now() - at).abs() < 0.01, "from \{was} to \{scroll.drawn_now()}, for \{at}")
+    t.dispose()
+  }
+}

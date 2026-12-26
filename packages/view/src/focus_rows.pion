@@ -21,8 +21,8 @@ fn Tree::stop_beside(self : Tree, list : NodeId, from : NodeId, back : Bool) -> 
 ///|
 /// Tab (`back`: Shift+Tab) from a row of a page's list with no stop in sight after it there (before it): as the event
 /// under way is over, the list is moved on by no more than leaves that row in sight, and the rows there are made; then
-/// back to where the next stop of theirs is just in sight (with none, to where it was), and `then` is run, for Tab to
-/// go on. False, `then` not run, where there is no row to make.
+/// back to where the next stop of theirs is just in sight (with none, to where it was, what it was on by itself stopped
+/// there), and `then` is run, for Tab to go on. False, `then` not run, where there is no row to make.
 pub fn Tree::rows_for_tab(self : Tree, back : Bool, then : () -> Unit) -> Bool {
   guard self.focused is Some(from) &&
   self.focus_row_list is Some(list) &&
@@ -50,8 +50,8 @@ pub fn Tree::rows_for_tab(self : Tree, back : Bool, then : () -> Unit) -> Bool {
   let (a, b) = place(from)
   let far = dclamp(was + (if back { dmin(0.0, a + 1.0 - foot) } else { dmax(0.0, b - 1.0 - top) }), 0.0, s.most())
   guard far != was else { return false }
-  // (as it is said, not where that is: at its foot, followed there)
-  let said = s.x.untracked()
+  // (at its foot, followed there: back as that is said, not where it was)
+  let at_foot = s.at_foot()
   let t = self.logic_said()
   s.put_quiet(far)
   signals::after_flush(fn() {
@@ -62,7 +62,7 @@ pub fn Tree::rows_for_tab(self : Tree, back : Bool, then : () -> Unit) -> Bool {
       Option::None => was
     }
     self.event(t, fn() {
-      s.put_quiet(said)
+      if at_foot { s.to_foot() } else { s.put_quiet(was) }
       s.moved(t, to - was) |> ignore
     })
     self.laid_now() |> ignore
