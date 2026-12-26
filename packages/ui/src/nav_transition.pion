@@ -231,6 +231,8 @@ fn Nav::rise_scale_of[P](self : Nav[P], serial : Int, now : () -> Double, rise_u
 ///|
 /// Whether `page` is currently a root place of the stack (active root, outgoing tab swap, or shelved root).
 pub fn Nav::is_root_place[P : Eq](self : Nav[P], page : P) -> Bool {
+  self.said.get()
+  self.swap_said.get()
   (self.pages.length() > 0 && self.pages[0].page == page) ||
   (self.swap_out is Some(e) && e.page == page) ||
   arr_any(self.shelf, fn(e) { e.page == page })
