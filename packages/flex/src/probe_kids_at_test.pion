@@ -1,0 +1,409 @@
+// Strict read-only and counterfactual layout parity tests for `flex::probe_kids_at`.
+
+fn pk_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("probe_kids_at_test: " + msg)
+  }
+}
+
+fn pk_near(a : Double, b : Double, msg : String) -> Unit {
+  pk_check((a - b).abs() < 1.0e-6, msg + " (got \{a}, expected \{b})")
+}
+
+fn pk_fixed(w : Double, h : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+fn pk_rect_of(n : Node) -> (Double, Double, Double, Double) {
+  (n.left, n.top, n.width, n.height)
+}
+
+fn pk_snapshot_kids(kids : Array[Node]) -> Array[(Double, Double, Double, Double, Bool, Bool, Int)] {
+  let out = []
+  for k in kids {
+    out.push((k.left, k.top, k.width, k.height, k.dirty(), k.p_ok(), k.cache_used()))
+  }
+  out
+}
+
+test "probe_kids_at matches compute across row, column, wrap, reverse, order, display none, and contents" {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::RowReverse)
+  root.style.set_wrap(FlexWrap::Wrap)
+  root.style.set_padding(Dim::Pt(10.0))
+  root.style.set_gap_col(Dim::Pt(6.0))
+  root.style.set_gap_row(Dim::Pt(8.0))
+  root.style.set_width(Dim::Pt(300.0))
+  root.style.set_height(Dim::Pt(200.0))
+
+  let a = pk_fixed(80.0, 24.0)
+  a.style.set_order(2)
+  let hidden = pk_fixed(40.0, 24.0)
+  hidden.style.set_display(Display::DisplayNone)
+  let wrapper = Node::new()
+  wrapper.style.set_display(Display::Contents)
+  let b = pk_fixed(70.0, 30.0)
+  b.style.set_order(1)
+  let c = pk_fixed(90.0, 20.0)
+  c.style.set_position(PositionType::Relative)
+  c.style.set_inset_left(Dim::Pt(4.0))
+  c.style.set_inset_top(Dim::Pt(3.0))
+  wrapper.add(b)
+  wrapper.add(c)
+  root.add(a)
+  root.add(hidden)
+  root.add(wrapper)
+
+  compute(root, width=300.0, height=200.0, round=false, reuse=true)
+  let snap = pk_snapshot_kids([a, hidden, b, c])
+
+  // Counterfactual probe at narrower width 180 x 140 (overrides root's fixed 300 x 200).
+  let probed = probe_kids_at(root, 180.0, 140.0)
+  pk_check(probed.length() == 3, "expected 3 visible flow kids, got \{probed.length()}")
+  pk_check(physical_equal(probed[0].0, c), "order 0 child first")
+  pk_check(physical_equal(probed[1].0, b), "order 1 child second")
+  pk_check(physical_equal(probed[2].0, a), "order 2 child third")
+
+  // Live state untouched by probe.
+  pk_check(pk_snapshot_kids([a, hidden, b, c]) == snap, "live nodes mutated by probe")
+  pk_near(root.width, 300.0, "root.width unchanged")
+  pk_near(root.height, 200.0, "root.height unchanged")
+
+  // Compare against an actual compute at 180 x 140.
+  root.style.set_width(Dim::Pt(180.0))
+  root.style.set_height(Dim::Pt(140.0))
+  root.set_dirty(true)
+  compute(root, width=180.0, height=140.0, round=false, reuse=true)
+  for entry in probed {
+    let (n, x, y, w, h, _, _) = entry
+    let (rx, ry, rw, rh) = pk_rect_of(n)
+    pk_near(x, rx, "x matches compute")
+    pk_near(y, ry, "y matches compute")
+    pk_near(w, rw, "w matches compute")
+    pk_near(h, rh, "h matches compute")
+  }
+}
+
+test "probe_kids_at handles absolute children on positioned parents and omits them on static parents" {
+  // Positioned parent with percentage padding and border + absolute children (leading, middle, inset, static).
+  let pos = Node::new()
+  pos.style.set_position(PositionType::Relative)
+  pos.style.set_direction(FlexDirection::Column)
+  pos.style.set_padding(Dim::Pct(5.0))
+  pos.style.set_border_left(Dim::Pt(2.0))
+  pos.style.set_border_top(Dim::Pt(2.0))
+  pos.style.set_border_right(Dim::Pt(2.0))
+  pos.style.set_border_bottom(Dim::Pt(2.0))
+  pos.style.set_justify(Align::Center)
+  pos.style.set_align_items(Align::FlexEnd)
+
+  let abs_inset = Node::new()
+  abs_inset.style.set_position(PositionType::Absolute)
+  abs_inset.style.set_inset_left(Dim::Pct(10.0))
+  abs_inset.style.set_inset_right(Dim::Pt(12.0))
+  abs_inset.style.set_inset_top(Dim::Pt(8.0))
+  abs_inset.style.set_height(Dim::Pt(22.0))
+
+  let flow_mid = pk_fixed(60.0, 30.0)
+
+  let abs_static = pk_fixed(40.0, 18.0)
+  abs_static.style.set_position(PositionType::Absolute)
+
+  pos.add(abs_inset)
+  pos.add(flow_mid)
+  pos.add(abs_static)
+
+  let probed = probe_kids_at(pos, 220.0, 160.0)
+  pk_check(probed.length() == 3, "positioned parent includes absolute and flow children")
+  pk_check(physical_equal(probed[0].0, abs_inset), "DOM order preserved: abs_inset first")
+  pk_check(physical_equal(probed[1].0, flow_mid), "DOM order preserved: flow_mid second")
+  pk_check(physical_equal(probed[2].0, abs_static), "DOM order preserved: abs_static third")
+
+  compute(pos, width=220.0, height=160.0, round=false, reuse=true)
+  for entry in probed {
+    let (n, x, y, w, h, _, _) = entry
+    pk_near(x, n.left, "abs/flow x")
+    pk_near(y, n.top, "abs/flow y")
+    pk_near(w, n.width, "abs/flow w")
+    pk_near(h, n.height, "abs/flow h")
+  }
+
+  // Static parent: absolute children belong to an ancestor containing block, so probe omits them.
+  let stat = Node::new()
+  stat.style.set_position(PositionType::Static)
+  stat.style.set_direction(FlexDirection::Row)
+  let sa = pk_fixed(30.0, 20.0)
+  sa.style.set_position(PositionType::Absolute)
+  let sf = pk_fixed(50.0, 20.0)
+  stat.add(sa)
+  stat.add(sf)
+  let sprobed = probe_kids_at(stat, 200.0, 100.0)
+  pk_check(sprobed.length() == 1 && physical_equal(sprobed[0].0, sf), "static parent omits absolute child")
+}
+
+test "probe_kids_at is strictly read-only for dirty flags, caches, first_line metrics, and come animations" {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Column)
+  root.style.set_gap_row(Dim::Pt(10.0))
+
+  // Baseline-aligned row with measured leaf.
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::Baseline)
+  let leaf_dims = [60.0, 20.0, 15.0]
+  let leaf = Node::new()
+  leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    first_line_told(leaf_dims[2], leaf_dims[1] / 2.0)
+    (leaf_dims[0], leaf_dims[1])
+  })
+  let tall = pk_fixed(30.0, 36.0)
+  row.add(leaf)
+  row.add(tall)
+
+  // Animated child with come_now.
+  let anim = Node::new()
+  anim.style.set_width(Dim::Pt(100.0))
+  anim.style.set_height(Dim::Pct(50.0))
+  let ac = anim.style.come_mut()
+  ac.come_from = 0.0
+  ac.come_to = 1.0
+  ac.come_now = 32.0
+  ac.come_at = 0.0
+
+  root.add(row)
+  root.add(anim)
+
+  compute(root, width=200.0, height=180.0, round=false, reuse=true)
+
+  // Mutate leaf content and mark dirty without running compute.
+  leaf_dims[0] = 90.0
+  leaf_dims[1] = 44.0
+  leaf_dims[2] = 30.0
+  leaf.set_dirty(true)
+  row.set_dirty(true)
+  root.set_dirty(true)
+
+  let root_dirty_before = root.dirty()
+  let row_dirty_before = row.dirty()
+  let leaf_dirty_before = leaf.dirty()
+  let leaf_base_before = leaf.first_baseline()
+  let leaf_cache_before = leaf.cache_used()
+  let anim_snap_before = "\{ac.come_whole},\{ac.come_goal},\{ac.come_plan},\{ac.come_ends},\{ac.come_k}"
+
+  let probed = probe_kids_at(root, 200.0, 400.0)
+  pk_check(probed.length() == 2, "2 kids probed")
+  // Probed row height reflects the NEW dirty leaf height (44, baseline 30 -> ascent 30, descent 14)
+  // aligned with tall (36, baseline 36 -> ascent 36, descent 0): max(30, 36) + max(14, 0) = 50.0.
+  pk_near(probed[0].4, 50.0, "probed row reflects updated dirty leaf height and baseline")
+
+  // Every live field remains strictly unchanged after probe!
+  pk_check(root.dirty() == root_dirty_before, "root.dirty preserved")
+  pk_check(row.dirty() == row_dirty_before, "row.dirty preserved")
+  pk_check(leaf.dirty() == leaf_dirty_before, "leaf.dirty preserved")
+  pk_check(leaf.cache_used() == leaf_cache_before, "leaf.cache_used preserved")
+  pk_near(leaf.first_baseline(), leaf_base_before, "leaf.first_baseline preserved")
+  let anim_snap_after = "\{ac.come_whole},\{ac.come_goal},\{ac.come_plan},\{ac.come_ends},\{ac.come_k}"
+  pk_check(anim_snap_after == anim_snap_before, "anim ComeStyle preserved: \{anim_snap_before} -> \{anim_snap_after}")
+}
+
+test "probe_kids_at isolates nested compute, recursive probe_kids_at, and measured_y_path" {
+  // Auxiliary tree used for nested compute and nested probe inside a measure callback.
+  let aux = Node::new()
+  aux.style.set_direction(FlexDirection::Row)
+  let aux_a = pk_fixed(40.0, 20.0)
+  let aux_b = pk_fixed(50.0, 20.0)
+  aux.add(aux_a)
+  aux.add(aux_b)
+
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Column)
+  let top = pk_fixed(100.0, 25.0)
+  let mid = Node::new()
+  let nested_ok = [false]
+  mid.set_measure(fn(_w, _wm, _h, _hm) {
+    // Nested compute on an unrelated tree inside a probe measure callback.
+    compute(aux, width=120.0, height=40.0, round=false, reuse=true)
+    // Recursive probe_kids_at on another tree inside the same callback.
+    let sub = probe_kids_at(aux, 120.0, 40.0)
+    nested_ok[0] = sub.length() == 2 && (sub[1].1 - 40.0).abs() < 1.0e-6
+    (80.0, 30.0)
+  })
+  let bot = pk_fixed(100.0, 15.0)
+  root.add(top)
+  root.add(mid)
+  root.add(bot)
+
+  let res = probe_kids_at(root, 120.0, undef)
+  pk_check(nested_ok[0], "nested compute + recursive probe_kids_at succeeded")
+  pk_check(res.length() == 3, "outer probe preserved 3 kids across nested compute")
+  pk_near(res[0].2, 0.0, "top y")
+  pk_near(res[1].2, 25.0, "mid y")
+  pk_near(res[2].2, 55.0, "bot y")
+
+  // Verify measured_y_path also isolates a nested compute inside its measure callback!
+  let y_root = Node::new()
+  y_root.style.set_direction(FlexDirection::Column)
+  let y_a = Node::new()
+  y_a.set_measure(fn(_w, _wm, _h, _hm) {
+    compute(aux, width=120.0, height=40.0, round=false, reuse=true)
+    (80.0, 33.0)
+  })
+  let y_b = pk_fixed(80.0, 12.0)
+  y_root.add(y_a)
+  y_root.add(y_b)
+  match measured_y_path([y_root, y_b], 120.0) {
+    Some(y) => pk_near(y, 33.0, "measured_y_path survives nested compute")
+    Option::None => panic("probe_kids_at_test: measured_y_path returned None after nested compute")
+  }
+}
+
+test "probe_kids_at skips CACHE_ROOM callbacks and isolates pixel grid from unrelated computes" {
+  // 1. Unrelated compute with grid=2.0 must not leak into probe_kids_at on a grid=0.0 tree.
+  let other = Node::new()
+  other.style.set_direction(FlexDirection::Row)
+  other.add(pk_fixed(10.3, 10.0))
+  compute(other, width=100.0, height=50.0, round=false, reuse=true, grid=2.0)
+
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Row)
+  let k1 = pk_fixed(10.3, 12.0)
+  let k2 = pk_fixed(20.0, 12.0)
+  root.add(k1)
+  root.add(k2)
+
+  // Default grid on fresh root is 0.0 (not 2.0 from `other`).
+  let ungridded = probe_kids_at(root, 100.0, 40.0)
+  pk_check(ungridded.length() == 2, "2 kids ungridded")
+  pk_near(ungridded[1].1, 10.3, "ungridded x does not inherit unrelated grid=2.0")
+
+  // Explicit grid=2.0 snaps 10.3 to 10.5.
+  let gridded = probe_kids_at(root, 100.0, 40.0, grid=2.0)
+  pk_near(gridded[1].1, 10.5, "explicit grid=2.0 snaps 10.3 to 10.5")
+
+  // 2. CACHE_ROOM callback is never invoked during probe_kids_at.
+  let room_box = Node::new()
+  room_box.style.set_direction(FlexDirection::Column)
+  let room_calls = [0]
+  room_box.set_room(true)
+  room_box.set_measure(fn(_w, _wm, _h, _hm) {
+    room_calls[0] += 1
+    (0.0, 0.0)
+  })
+  let rk = pk_fixed(50.0, 24.0)
+  room_box.add(rk)
+  let rprobed = probe_kids_at(room_box, 120.0, 80.0)
+  pk_check(room_calls[0] == 0, "CACHE_ROOM callback must not run during probe_kids_at")
+  pk_check(rprobed.length() == 1 && (rprobed[0].3 - 50.0).abs() < 1.0e-6, "frozen child measured")
+}
+
+test "probe_kids_at memoizes deep measure chains and matches padded aspect-ratio children cold and warm" {
+  // 1. Deep chain of custom-measured leaf inside 14 nested containers: measure runs once, not 2^14 times.
+  let root = Node::new()
+  root.style.set_align_items(Align::FlexStart)
+  let mut cur = root
+  for _ in 0..<14 {
+    let nxt = Node::new()
+    nxt.style.set_align_items(Align::FlexStart)
+    cur.add(nxt)
+    cur = nxt
+  }
+  let calls = [0]
+  let leaf = Node::new()
+  leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    calls[0] += 1
+    (20.0, 12.0)
+  })
+  cur.add(leaf)
+  let cold = probe_kids_at(root, 200.0, undef)
+  pk_check(calls[0] == 1, "deep chain cold probe measures once, got \{calls[0]}")
+  pk_check(cold.length() == 1, "deep chain has 1 direct child")
+  pk_near(cold[0].3, 20.0, "deep chain cold width")
+  pk_near(cold[0].4, 12.0, "deep chain cold height")
+  calls[0] = 0
+  compute(root, width=200.0, height=undef, round=false, reuse=true)
+  pk_check(calls[0] == 1, "deep chain real compute measures once, got \{calls[0]}")
+  calls[0] = 0
+  let warm = probe_kids_at(root, 200.0, undef)
+  pk_check(calls[0] <= 1, "deep chain warm probe measures at most once, got \{calls[0]}")
+  pk_near(warm[0].3, 20.0, "deep chain warm width")
+  pk_near(warm[0].4, 12.0, "deep chain warm height")
+
+  // 2. Padded aspect-ratio child in a row matches compute both cold and warm.
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  let item = Node::new()
+  item.style.set_padding_pt(2.0, 4.0, 2.0, 4.0)
+  item.style.set_aspect(1.6)
+  let inner = pk_fixed(20.0, 10.0)
+  item.add(inner)
+  row.add(item)
+  let p_cold = probe_kids_at(row, 120.0, undef)
+  compute(row, width=120.0, height=undef, round=false, reuse=true)
+  let p_warm = probe_kids_at(row, 120.0, undef)
+  pk_near(p_cold[0].3, item.width, "aspect cold width matches compute")
+  pk_near(p_cold[0].4, item.height, "aspect cold height matches compute")
+  pk_near(p_warm[0].3, item.width, "aspect warm width matches compute")
+  pk_near(p_warm[0].4, item.height, "aspect warm height matches compute")
+}
+
+test "probe_kids_at preserves large-pool flags, content_share with NaN height, and reverse-nested first_line" {
+  // 1. >512 children must not mutate live pool_oversized / out_unread state.
+  let big = Node::new()
+  big.style.set_direction(FlexDirection::Column)
+  for _ in 0..<520 {
+    big.add(pk_fixed(10.0, 4.0))
+  }
+  let before_oversized = ls.pool_oversized
+  let before_unread = ls.out_unread
+  let big_res = probe_kids_at(big, 100.0, undef)
+  pk_check(big_res.length() == 520, "520 kids probed")
+  pk_check(ls.pool_oversized == before_oversized, "pool_oversized untouched")
+  pk_check(ls.out_unread == before_unread, "out_unread untouched")
+
+  // 2. content_share + NaN height + absolute child produces each child once without leaking state.
+  let share_root = Node::new()
+  share_root.style.set_position(PositionType::Relative)
+  share_root.style.set_direction(FlexDirection::Column)
+  share_root.style.set_content_share(0.7)
+  let fkid = pk_fixed(40.0, 16.0)
+  let akid = pk_fixed(10.0, 6.0)
+  akid.style.set_position(PositionType::Absolute)
+  akid.style.set_inset_bottom(Dim::Pt(0.0))
+  share_root.add(fkid)
+  share_root.add(akid)
+  let sp = probe_kids_at(share_root, 120.0, undef)
+  pk_check(sp.length() == 2, "content_share yields flow + abs once each")
+  compute(share_root, width=120.0, height=undef, round=false, reuse=false)
+  pk_near(sp[0].2, fkid.top, "content_share flow y matches")
+  pk_near(sp[1].2, akid.top, "content_share abs y matches")
+
+  // 3. Probe invoked inside a real compute's measure callback preserves the outer first_line_told.
+  let aux = Node::new()
+  aux.style.set_direction(FlexDirection::Row)
+  aux.style.set_align_items(Align::Baseline)
+  let aux_leaf = Node::new()
+  aux_leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    first_line_told(4.0, 2.0)
+    (12.0, 8.0)
+  })
+  aux.add(aux_leaf)
+
+  let outer = Node::new()
+  outer.style.set_direction(FlexDirection::Row)
+  outer.style.set_align_items(Align::Baseline)
+  let outer_leaf = Node::new()
+  outer_leaf.set_measure(fn(_w, _wm, _h, _hm) {
+    first_line_told(13.0, 6.0)
+    let _ = probe_kids_at(aux, 80.0, undef)
+    (30.0, 20.0)
+  })
+  let peer = pk_fixed(20.0, 10.0)
+  outer.add(outer_leaf)
+  outer.add(peer)
+  compute(outer, width=100.0, height=undef, round=false, reuse=false)
+  pk_near(outer_leaf.first_baseline(), 13.0, "outer first_baseline preserved across nested probe")
+  pk_near(outer_leaf.first_line_mid(), 6.0, "outer first_line_mid preserved across nested probe")
+}

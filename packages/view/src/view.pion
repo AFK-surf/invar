@@ -17790,6 +17790,146 @@ fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) 
 }
 
 ///|
+/// Hypothetical and current live border-box geometry of one direct child returned by
+/// `Tree::probe_kids_at`, in the probed container's border-box coordinate space.
+pub struct ProbeKid {
+  view : View
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  now_x : Double
+  now_y : Double
+  now_w : Double
+  now_h : Double
+  cb_w : Double
+  cb_h : Double
+}
+
+///|
+fn Tree::probe_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
+  let kid0 = self.kid0(at)
+  let kids = self.nodes[at].kids_arr()
+  let kn = if kid0 >= 0 { 1 } else { kids.length() }
+  for ki in 0..<kn {
+    let k = if kid0 >= 0 { kid0 } else { kids[ki] }
+    let n = self.nodes[k]
+    if !n.is_live() {
+      continue
+    }
+    if n.slot() {
+      self.probe_items_into(k, out)
+    } else {
+      match n.flex.style.display() {
+        flex::Display::DisplayNone => ()
+        flex::Display::Contents => self.probe_items_into(k, out)
+        _ => out.push(k)
+      }
+    }
+  }
+}
+
+///|
+/// Read-only counterfactual layout probe on a `Tree` container: computes where `id`'s direct children
+/// would be placed (in `id`'s border-box coordinate space) if `id` were laid out at `width` × `height`
+/// (NaN: unconstrained) inside containing block `cb_w` × `cb_h` (defaulting to `width` × `height`).
+///
+/// Runs untracked with respect to reactive signals (`signals::push_untracked`), uses `Tree`'s own
+/// unrounded flex pixel grid (`0.0`), and delegates to `flex::probe_kids_at`'s isolated read-only
+/// `LayoutState` so neither live layout geometry, caches, animation progress, nor reactive dependency
+/// subscriptions are mutated. Dynamic `by_room` subtrees are not rebuilt during the probe and are
+/// measured using their current frozen children.
+///
+/// Returns an empty array if `id` is dead, expired, a boxless slot, or `display: none`.
+pub fn Tree::probe_kids_at(
+  self : Tree,
+  id : NodeId,
+  width : Double,
+  height : Double,
+  cb_w? : Double,
+  cb_h? : Double,
+) -> Array[ProbeKid] {
+  if !self.alive_id(id) {
+    return []
+  }
+  let at = id.at
+  let holder = self.nodes[at]
+  if holder.slot() {
+    return []
+  }
+  let cb_w = match cb_w { Some(v) => v, Option::None => width }
+  let cb_h = match cb_h { Some(v) => v, Option::None => height }
+  let was_sub = signals::push_untracked()
+  let raw = flex::probe_kids_at(holder.flex, width, height, cb_w=cb_w, cb_h=cb_h, grid=0.0)
+  signals::pop_untracked(was_sub)
+  let out : Array[ProbeKid] = []
+  if !raw.is_empty() {
+    let items : Array[Int] = []
+    self.probe_items_into(at, items)
+    let mut any_order = false
+    for k in items {
+      if self.nodes[k].flex.style.order() != 0 {
+        any_order = true
+        break
+      }
+    }
+    if any_order {
+      for i in 1..<items.length() {
+        let k = items[i]
+        let o = self.nodes[k].flex.style.order()
+        let mut j = i
+        while j > 0 && self.nodes[items[j - 1]].flex.style.order() > o {
+          items[j] = items[j - 1]
+          j = j - 1
+        }
+        items[j] = k
+      }
+    }
+    let m = items.length()
+    let mut cursor = 0
+    for entry in raw {
+      let (fnode, x, y, w, h, kcbw, kcbh) = entry
+      let mut matched = -1
+      let mut j = cursor
+      while j < m {
+        if physical_equal(self.nodes[items[j]].flex, fnode) {
+          matched = items[j]
+          cursor = j + 1
+          break
+        }
+        j = j + 1
+      }
+      if matched < 0 {
+        for i in 0..<cursor {
+          if physical_equal(self.nodes[items[i]].flex, fnode) {
+            matched = items[i]
+            break
+          }
+        }
+      }
+      if matched >= 0 {
+        let nd = self.nodes[matched]
+        let f = nd.flex
+        out.push(ProbeKid::{
+          view: View::{ tree: self, at: matched, gen: nd.gen() },
+          x,
+          y,
+          w,
+          h,
+          now_x: f.left,
+          now_y: f.top,
+          now_w: f.width,
+          now_h: f.height,
+          cb_w: kcbw,
+          cb_h: kcbh,
+        })
+      }
+    }
+  }
+  out
+}
+
+///|
 /// (Tree::column_items' walk, a function of its own: a closure in a cell calling itself is a ring native's counting
 /// never frees, kept with the tree on every call)
 fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {

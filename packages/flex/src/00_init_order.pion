@@ -10,9 +10,40 @@ let undef : Double = 0.0 / 0.0
 // `undef` by its bits alone (left_unread).
 let undef_unread : Double = Double::from_bits(0x7FF8000000000001L)
 
+let pools : Array[Pool] = []
+
+// Boxes held by size computations across recursion and measure callbacks.
+let size_boxes : Array[Box] = []
+
+// Call-local scratch state for one node visited inside `probe_kids_at`. Never mutates the live `Node` or `Style`.
+struct ProbeNode {
+  node : Node
+  cache : Array[Double]
+  mut first_baseline : Double
+  mut first_line_mid : Double
+  mut first_measured : Bool
+  mut come_k : Double
+  mut come_whole : Double
+  mut come_goal : Double
+  mut come_ends : Double
+  mut come_measured : Bool
+  mut next_hint : Int
+  kids : Array[ProbeNode]
+}
+
+// Call-local context owned by a single `probe_kids_at` invocation (stored on its private `LayoutState`).
+struct ProbeCtx {
+  root : Node
+  root_pnode : ProbeNode
+  mut cur_pnode : ProbeNode
+  can_reuse_live : Bool
+  kids : Array[(Node, Double, Double, Double, Double, Double, Double)]
+}
+
 // The layout's mutable state, one object never bound again (`ls`): what a layout reads and writes as it goes,
 // each field once a top-level cell of its own. A hot function reads `ls` once (`let st = ls`) and its fields from
 // there; nested layouts (a measure laying out another tree) save and restore what they change (LayoutFrame).
+// Read-only `probe_kids_at` runs on a call-local `LayoutState` with its own `pools`, `size_boxes`, and `probe_ctx`.
 struct LayoutState {
   mut out_h : Double
   mut out_b : Double
@@ -61,6 +92,9 @@ struct LayoutState {
   // Whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
   // only then are the pools looked over as the outermost layout ends (finish_layout).
   mut pool_oversized : Bool
+  pools : Array[Pool]
+  size_boxes : Array[Box]
+  probe_ctx : Option[ProbeCtx]
 }
 
 let ls : LayoutState = LayoutState::{
@@ -101,6 +135,9 @@ let ls : LayoutState = LayoutState::{
   probe_next_cbw: undef,
   probe_next_cbh: undef,
   pool_oversized: false,
+  pools,
+  size_boxes,
+  probe_ctx: Option::None,
 }
 
 pub let cut_kept_ems : Double = 4.0
@@ -233,11 +270,6 @@ let ALIGN_FIRST_LINE_CENTER : Int = 4
 
 // IEEE-754 bit pattern of -0.0 (used for bit-exact zero-offset checks in `round_layout_at`).
 let NEG_ZERO_BITS : Int64 = (-0.0).to_bits()
-
-let pools : Array[Pool] = []
-
-// Boxes held by size computations across recursion and measure callbacks.
-let size_boxes : Array[Box] = []
 
 pub let move_k : Double = 7.4
 
