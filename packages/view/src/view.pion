@@ -10151,16 +10151,22 @@ pub fn Tree::takes_unseen(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
-/// Whether node `at` is unseen at rest (its resting composed opacity <= `unseen_alpha`, ignoring ancestors or itself
-/// whose `View::alpha` binding is mid-fade on the animation clock, and stopping at lifted flight roots).
+/// Whether node `at` is unseen at rest (its resting composed opacity <= `unseen_alpha`, that of the groups it is drawn
+/// in with it (View::group_alpha), ignoring ancestors or itself whose `View::alpha` or `View::group_alpha` binding is
+/// mid-fade on the animation clock, and stopping at lifted flight roots).
 fn Tree::unseen_at_rest(self : Tree, at : Int) -> Bool {
   let mut rest_a = 1.0
   let mut q = at
   let mut steps = 0
   while q >= 0 && q < self.nodes.length() && steps < 256 {
     let nd = self.nodes[q]
-    if !nd.interact.motion.alpha_animating() && !nd.interact.input.bit(input_takes_unseen) {
-      rest_a = rest_a * nd.look.alpha
+    if !nd.interact.input.bit(input_takes_unseen) {
+      if !nd.interact.motion.alpha_animating() {
+        rest_a = rest_a * nd.look.alpha
+      }
+      if !nd.interact.motion.group_alpha_animating() {
+        rest_a = rest_a * nd.look.extra_part.group_alpha
+      }
     }
     if nd.interact.motion.lift is Some(_) {
       break
@@ -10169,6 +10175,15 @@ fn Tree::unseen_at_rest(self : Tree, at : Int) -> Bool {
     steps = steps + 1
   }
   rest_a <= unseen_alpha
+}
+
+///|
+/// Whether node `n` at `at`, seen by its own opacity as a walk of the drawn gives it, is in a group faded out whole at
+/// rest (View::group_alpha, which that opacity does not hold): the hand passes through it as through what its own
+/// opacity leaves unseen (View::takes_unseen). It walks up what holds the node: asked only of what the point is on or
+/// near.
+fn Tree::group_hides(self : Tree, n : Node, at : Int) -> Bool {
+  self.perf_aux().group_hidden && !n.interact.input.bit(input_takes_unseen) && self.unseen_at_rest(at)
 }
 
 ///|
@@ -25785,6 +25800,9 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     }
     // (whether the finger is on it asked once of it for both: what it is pointed at alone over and what takes it)
     let on = self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=tracked)
+    if on && self.group_hides(n, cid.at) {
+      return false
+    }
     // (whether it covers what is under it there, asked at most once: 0 not yet, 1 it does, 2 it does not)
     let mut covers = 0
     if with_points && on {
@@ -25971,7 +25989,7 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
     if a <= unseen_alpha && !n.interact.input.bit(input_takes_unseen) && self.unseen_at_rest(cid.at) {
       return false
     }
-    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=true) {
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=true) && !self.group_hides(n, cid.at) {
       if n.points_alone() {
         found.v = Some(cid)
       } else if (n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is Option::None && n.interact.input.extra.hold_only is Option::None) ||

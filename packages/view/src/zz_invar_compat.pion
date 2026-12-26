@@ -639,6 +639,35 @@ pub fn View::saturation(self : View, into s : Live[Double], loc~ : String = "") 
 /// backdrop-sampling `View::glass` / `View::content_lens` or a native view (`ui::native`), or exceeding the 4-layer GPU
 /// nesting budget, automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
 pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
+  // (whether it is on its way now told as View::alpha tells its own: Tree::unseen_at_rest)
+  let alpha = match alpha {
+    Live::Is(_) => {
+      match self.live() {
+        Some(n) => n.set_group_alpha_animating(false)
+        Option::None => ()
+      }
+      alpha
+    }
+    Live::By(f) => {
+      let tree = self.tree
+      let (at, gen) = (self.at, self.gen)
+      Live::By(fn() {
+        let prev = tree.clock_read_now
+        tree.clock_read_now = false
+        let v = f()
+        let anim = tree.clock_read_now
+        tree.clock_read_now = prev || anim
+        let n = tree.nodes[at]
+        if n.is_live() && n.gen() == gen && n.interact.motion.group_alpha_animating() != anim {
+          n.set_group_alpha_animating(anim)
+          if v <= unseen_alpha {
+            tree.hits_bump()
+          }
+        }
+        v
+      })
+    }
+  }
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(tree, at, a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
     tree.nodes[at].set_look_group_alpha(tree, at, clamped)

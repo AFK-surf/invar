@@ -2280,6 +2280,7 @@ let motion_scroll_across : Int = 16
 // When held, the end that delays leaving is moved_ends itself.
 let motion_holds_leaving : Int = 32
 let motion_bar_overlay : Int = 64
+let motion_group_alpha_animating : Int = 128
 let motion_one_bits : Int64 = (1.0).to_bits()
 let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
 // (no compute it was moved off at, its on_drag never said: NodeMotion's unwalked_drag as made)
@@ -2301,6 +2302,10 @@ fn NodeMotion::set_flag(self : NodeMotion, f : Int, v : Bool) -> Unit {
 
 fn NodeMotion::alpha_animating(self : NodeMotion) -> Bool {
   self.flag(motion_alpha_animating)
+}
+
+fn NodeMotion::group_alpha_animating(self : NodeMotion) -> Bool {
+  self.flag(motion_group_alpha_animating)
 }
 
 fn NodeMotion::min_w_within(self : NodeMotion) -> Bool {
@@ -3845,6 +3850,15 @@ fn Node::set_alpha_animating(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_group_alpha_animating(self : Node, v : Bool) -> Unit {
+  if self.interact.motion.is_owned() {
+    self.interact.motion.set_flag(motion_group_alpha_animating, v)
+  } else if v {
+    self.motion_mut().set_flag(motion_group_alpha_animating, v)
+  }
+}
+
+///|
 fn Node::set_shorter(self : Node, v : Array[String]) -> Unit {
   if self.interact.motion.is_owned() {
     self.interact.motion.shorter = v
@@ -4290,6 +4304,7 @@ fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Un
     self.preserve_content(t, at)
     let was = self.look.extra_part.group_alpha
     self.look_mut().extra_mut().group_alpha = v
+    if v <= unseen_alpha { t.perf_aux().group_hidden = true }
     if (was <= 0.0) != (v <= 0.0) {
       t.group_seen_turned()
       if t.said_tracking { t.said_marked(at, state=true, kids=true) }

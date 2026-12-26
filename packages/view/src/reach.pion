@@ -524,6 +524,9 @@ fn Tree::reached(self : Tree, top : Target, top_order : Int, top_box : (Double, 
       Target::Pressed(id) | Target::Dragged(id) => id
       _ => continue
     }
+    if self.group_hides(self.nodes[id.at], id.at) {
+      continue
+    }
     let (bx0, by0, bx1, by1) = self.input_bounds(id)
     let edge = (dmax(0.0, bx0), dmax(0.0, by0), dmin(ww, bx1), dmin(wh, by1))
     // (none of it where it is found: out of sight, nothing reached round it, Tree::input_bounds)
