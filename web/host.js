@@ -21326,6 +21326,8 @@ void main() {
   // sets a new input method field to work (setupInput's), and what takes each one's listeners off again
   let imeWire = null;
   const imeWired = new WeakMap();
+  // whether the app is being told what the browser composes, the browser not done with that yet (its compositionupdate)
+  let imeTelling = false;
   // Last applied caret anchor [x, y, h] and [x, y, h] deferred while composing so the browser's
   // OS IME candidate window stays anchored where composition started instead of chasing the
   // moving end of the preedit on every frame.
@@ -21513,6 +21515,9 @@ void main() {
   // key at all. So where the end was not said in the blur the new one is focused as it is (imeEnding till then), however
   // long that takes, and the old one is kept in the page for it. A browser that never says it is waited for till the
   // end of the next press (pointerup), so that typing is a press away at most.
+  // Let go of as the app is told what is composed (a field that sets its words as they change), the old one is blurred
+  // once the browser has put that in it (its `input`): blurred before, Chromium goes on composing in it, and all that
+  // is typed on is lost.
   function imeAnew(focus) {
     const old = imeEl();
     const el = old.cloneNode(false);
@@ -21534,7 +21539,8 @@ void main() {
       ended = true;
       if (waits) inWin(wid, () => imeDone(old));
     }, { once: true });
-    old.blur();
+    if (imeTelling) old.addEventListener('input', () => old.blur(), { once: true });
+    else old.blur();
     if (!ended) {
       waits = true;
       imeEnding = old;
@@ -22207,7 +22213,8 @@ void main() {
     onIme('compositionupdate', (e) => {
       const data = e.data || '';
       if (data) compHasData = true;
-      cb.text(1, data, data.length, 0);
+      imeTelling = true;
+      try { cb.text(1, data, data.length, 0); } finally { imeTelling = false; }
     });
     onIme('compositionend', (e, field) => {
       const hadData = compHasData;

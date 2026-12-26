@@ -238,7 +238,7 @@ assert.ok(H && typeof H.run === "function" && typeof H.setIme === "function" && 
 const told = [];
 const keys = [];
 const pointers = [];
-H.run("ime test", noop, (kind, x, y, button) => { pointers.push([kind, button]); H.onAsk?.(kind, button); }, noop, (code, mods) => { keys.push([code, mods]); H.onAskKey?.(code, mods); }, (kind, text, a, b) => told.push([kind, text, a, b]));
+H.run("ime test", noop, (kind, x, y, button) => { pointers.push([kind, button]); H.onAsk?.(kind, button); }, noop, (code, mods) => { keys.push([code, mods]); H.onAskKey?.(code, mods); }, (kind, text, a, b) => { told.push([kind, text, a, b]); H.onTold?.(kind, text); });
 
 const pw = doc.body.children.find((el) => el.tagName === "INPUT");
 assert.ok(pw, "a password input set up beside the textarea");
@@ -1242,7 +1242,8 @@ function bubble(type, el, init = {}) {
   };
   // The composition the browser is in the middle of, and how each ends it, as seen in them: Chromium in the blur; iOS
   // Safari some 25 ms after it, focusing the old field once more for it, a field focused before that being given no key.
-  // And one never seen, that does not say the end.
+  // And one never seen, that does not say the end. Blurred as it says what is composed, before that is put in the field,
+  // Chromium ends nothing and goes on composing in it.
   let browser = "chromium", at = null, deaf = 0;
   const end = () => {
     const { el, data } = at;
@@ -1255,7 +1256,7 @@ function bubble(type, el, init = {}) {
   proto.blur = function () {
     const had = this.ownerDocument.activeElement === this;
     was.blur.call(this);
-    if (!had || at?.el !== this || at.blurred) return;
+    if (!had || at?.el !== this || at.blurred || at.saying) return;
     if (browser === "chromium") return end();
     if (browser === "silent") { at = null; return; }
     at.blurred = true;
@@ -1275,9 +1276,11 @@ function bubble(type, el, init = {}) {
   const compose = (el, data) => {
     assert.equal(el.ownerDocument.activeElement, el, "the field in use has the focus");
     if (!at) el.dispatch("compositionstart", { data: "" });
-    at = { el, data };
-    el.value += data;
+    const mine = at = { el, data, saying: true };
     el.dispatch("compositionupdate", { data });
+    mine.saying = false;
+    el.value += data;
+    el.dispatch("input", { isComposing: true, inputType: "insertCompositionText", data });
   };
   const choose = (data) => { const { el } = at; at = null; el.dispatch("compositionend", { data }); };
   const chosen = (data, to) => [[1, "ma", 2, 0], [1, "", 0, 0], [0, data, 0, 0]].slice(0, to);
@@ -1377,6 +1380,19 @@ function bubble(type, el, init = {}) {
     pass();
     assert.equal(doc.activeElement, field(), `${browser}: let go alone: focused`);
     goesOn(`${browser}, let go alone`, field());
+
+    // let go of as the app is told what is composed (a field that sets its words as they change): ended once the browser
+    // has put that in, the new field holding what was set
+    begin();
+    H.onTold = () => { H.onTold = null; H.imeLetGo(); H.setIme(true, 10, 60, 100, 24, "set", 1, 1); };
+    compose(field(), "#");
+    pass();
+    assert.equal(at, null, `${browser}, let go of as it is told: the browser's composition ended`);
+    assert.deepEqual([field().value, field().selectionStart], ["set", 1], `${browser}, let go of as it is told: the words set`);
+    assert.equal(doc.activeElement, field(), `${browser}, let go of as it is told: focused`);
+    assert.deepEqual(told, [[1, "#", 1, 0]], `${browser}, let go of as it is told: ${JSON.stringify(told)}`);
+    H.setIme(true, 10, 60, 100, 24, "", 0, 0);
+    goesOn(`${browser}, let go of as it is told`, field());
 
     // over and over: no more fields in the page than before
     const count = doc.body.children.length;
