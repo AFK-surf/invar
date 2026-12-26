@@ -218,13 +218,15 @@ fn way_placed_tells(
   while q >= 0 && q < tb.len {
     let p = tb.parent[q]
     let at = tb.fid_at[q]
+    let gen = tb.fid_gen[q]
     let lifted = at >= 0 && tr.lifted_at(at)
-    // Only a virtualized list's row boundary cuts off ancestor moves; a scroll_held node (or legacy scroller's
-    // direct child) strips only its own Translate while letting moves on the scroller and above carry through.
+    // Only a virtualized list's row boundary cuts off ancestor moves; an offset-based scroll_held node (no
+    // scroll_off, i.e. across/plain) or legacy scroller's direct child strips only its own Translate, while a
+    // scroll_off scroll_held node keeps its own Translate alongside ancestor moves.
     if !lifted && p >= 0 && tb.tree_rows[p] {
       carried = false
     }
-    let skip_self_translate = !lifted && p >= 0 && (tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p])
+    let skip_self_translate = !lifted && p >= 0 && ((tb.scroll_held[q] && !(at >= 0 && tr.has_scroll_off_at(at, gen))) || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p])
     if at >= 0 && tr.ways_placed_of(at) is Some(all) {
       for e in all {
         let said = e.1
@@ -276,13 +278,15 @@ fn placed_together(
   while q >= 0 && q < tb.len {
     let p = tb.parent[q]
     let at = tb.fid_at[q]
+    let gen = tb.fid_gen[q]
     let lifted = at >= 0 && tr.lifted_at(at)
-    // Only a virtualized list's row boundary cuts off ancestor moves; a scroll_held node (or legacy scroller's
-    // direct child) strips only its own Translate while letting moves on the scroller and above carry through.
+    // Only a virtualized list's row boundary cuts off ancestor moves; an offset-based scroll_held node (no
+    // scroll_off, i.e. across/plain) or legacy scroller's direct child strips only its own Translate, while a
+    // scroll_off scroll_held node keeps its own Translate alongside ancestor moves.
     if !lifted && p >= 0 && tb.tree_rows[p] {
       carried = false
     }
-    let skip_self_translate = !lifted && p >= 0 && (tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p])
+    let skip_self_translate = !lifted && p >= 0 && ((tb.scroll_held[q] && !(at >= 0 && tr.has_scroll_off_at(at, gen))) || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p])
     if at >= 0 && tr.ways_placed_of(at) is Some(all) {
       let had = chain.length()
       for e in all {

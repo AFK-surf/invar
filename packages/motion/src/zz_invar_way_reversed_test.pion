@@ -512,8 +512,8 @@ test "way_reversed: E2E-5 a turn told one axis never lets another axis, or what 
 }
 
 ///|
-test "way_reversed: E2E-6 a scroller ancestor's turn carries across scroll_held, while the held node's own move does not" {
-  // (a: a row turning across holds a scroller; scroll_held strips only the scroll offset relative to `port`,
+test "way_reversed: E2E-6 ancestor and scroll_held Translate turns carry through while scroll_off does not swallow ground_drawn crest" {
+  // (a: a row turning across holds a scroller; scroll_held strips only scroll_off relative to `port`,
   // so `row`'s turning move stays in what `cell` is measured from and its turn reaches `cell`)
   let slide = NodeWay::new(0.0)
   let twin = crest_twin()
@@ -545,9 +545,8 @@ test "way_reversed: E2E-6 a scroller ancestor's turn carries across scroll_held,
   tap_turns(t, [slide, twin], row, true)
   let found = crest_done(t)
   debug_assert(found.length() == 0, "an ancestor's turn carries across scroll_held: \{found.join("; ")}")
-  // (b: what a scroller holds moved across by a turning spring, its own ground across by the twin meanwhile)
+  // (b: scroll_held node `inner`'s own turning TranslateX stays in its and its descendants' measured position)
   let w = NodeWay::new(0.0)
-  let twin2 = crest_twin()
   let sc2 = view::Scroll::new()
   let mut inner_v : Option[view::View] = Option::None
   let t2 = crest_tester(fn(root) {
@@ -560,23 +559,56 @@ test "way_reversed: E2E-6 a scroller ancestor's turn carries across scroll_held,
         inner
         .width(100.0)
         .height(400.0)
-        .ground(0x4488CCFFL)
-        .offset(fn() { (w.shown(inner) * 0.1, 0.0) })
-        .ground_drawn(fn() { view::GroundShape::{ dx: twin2.shown(inner), dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
+        .offset(fn() { (w.shown(inner), 0.0) })
+        .box(fn(cell) { cell.width(30.0).height(20.0).ground(0x4488CCFFL) |> ignore }) |> ignore
       }) |> ignore
     }) |> ignore
   })
   let inner = crest_view(inner_v)
   w.drives(inner, view::WayAxis::TranslateX)
-  tap_turns(t2, [w, twin2], inner, true)
+  tap_turns(t2, [w], inner, true)
   let found2 = crest_done(t2)
-  debug_assert(crest_found_went(found2, "its left edge in its row "), "a held node's own ground crest beside its own turning move must be said as went: \{found2.join("; ")}")
+  debug_assert(found2.length() == 0, "a scroll_held node's own Translate turn must carry to its descendants: \{found2.join("; ")}")
+  // (c: active scroll_off scrolling on `inner` must NOT swallow an independent ground_drawn reversal crest,
+  // both right after a wheel notch and while actively scrolling 20/40 pt/frame)
+  for v in [0.0, 20.0, 40.0] {
+    let twin3 = crest_twin()
+    let sc3 = view::Scroll::new()
+    let mut inner3_v : Option[view::View] = Option::None
+    let t3 = crest_tester(fn(root) {
+      root.width(400.0).height(300.0).box(fn(port) {
+        port
+        .width(390.0)
+        .height(300.0)
+        .scrolls(sc3, fn(inner) {
+          inner3_v = Some(inner)
+          inner
+          .width(100.0)
+          .height(4000.0)
+          .ground(0x4488CCFFL)
+          .ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: twin3.shown(inner), dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+    let inner3 = crest_view(inner3_v)
+    t3.frame()
+    t3.wheel(50.0, 100.0, 120.0)
+    tap_turns(t3, [twin3], inner3, true, before=fn(k) {
+      if v > 0.0 {
+        sc3.put(120.0 + v * k.to_double())
+      }
+    })
+    let scrolled3 = sc3.drawn_now()
+    let found3 = crest_done(t3)
+    debug_assert(scrolled3 > 0.0, "expected scroll_off to actually scroll (v=\{v}), got \{scrolled3}")
+    debug_assert(crest_found_went(found3, "its place in its row "), "scroll_off (v=\{v}) must not swallow an independent ground_drawn crest: \{found3.join("; ")}")
+  }
 }
 
 ///|
-test "way_reversed: E2E-6c scroll_held skips its own Translate WayPlaced while carrying parent scroller's WayPlaced" {
-  // Negative: `inner` (scroll_held) has a TranslateX WayPlaced; an independent `twin2` crest on `inner`'s own
-  // ground_drawn must NOT be swallowed by `inner`'s TranslateX WayPlaced.
+test "way_reversed: E2E-6c parent scroller and scroll_held Translate WayPlaced carry through while scroll_off does not swallow ground_drawn crest" {
+  // Negative: `inner` scrolls vertically via `scroll_off` (and holds a TranslateX WayPlaced); an independent `twin2`
+  // crest on `inner`'s own vertical `ground_drawn` must NOT be swallowed.
   let w = NodeWay::new(0.0)
   let twin2 = crest_twin()
   let sc2 = view::Scroll::new()
@@ -585,25 +617,29 @@ test "way_reversed: E2E-6c scroll_held skips its own Translate WayPlaced while c
     root.width(400.0).height(300.0).box(fn(port) {
       port
       .width(390.0)
-      .height(200.0)
+      .height(300.0)
       .scrolls(sc2, fn(inner) {
         inner_v = Some(inner)
         inner
         .width(100.0)
-        .height(400.0)
+        .height(800.0)
         .ground(0x4488CCFFL)
-        .offset(fn() { (w.shown(inner) * 0.1, 0.0) })
-        .ground_drawn(fn() { view::GroundShape::{ dx: twin2.shown(inner), dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
+        .offset(fn() { (w.shown(inner), 0.0) })
+        .ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: twin2.shown(inner), dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
       }) |> ignore
     }) |> ignore
   })
   let inner = crest_view(inner_v)
   w.drives(inner, view::WayAxis::TranslateX, place=fn(v) { v })
+  t_neg.frame()
+  t_neg.wheel(50.0, 100.0, 120.0)
   tap_turns(t_neg, [w, twin2], inner, true)
+  let scrolled_neg = sc2.drawn_now()
   let found_neg = crest_done(t_neg)
-  debug_assert(crest_found_went(found_neg, "its left edge in its row "), "a held node's own Translate WayPlaced must not swallow its independent ground crest: \{found_neg.join("; ")}")
+  debug_assert(scrolled_neg > 0.0, "expected scroll_off to actually scroll, got \{scrolled_neg}")
+  debug_assert(crest_found_went(found_neg, "its place in its row "), "scroll_off and orthogonal TranslateX WayPlaced must not swallow vertical ground_drawn crest: \{found_neg.join("; ")}")
 
-  // Positive: parent scroller `port` itself has a TranslateX WayPlaced; a stationary child inside `scroll_held`
+  // Positive 1: parent scroller `port` itself has a TranslateX WayPlaced; a stationary child inside `scroll_held`
   // inherits `port`'s WayPlaced across the `scroll_held` boundary.
   let slide = NodeWay::new(0.0)
   let sc3 = view::Scroll::new()
@@ -628,6 +664,31 @@ test "way_reversed: E2E-6c scroll_held skips its own Translate WayPlaced while c
   tap_turns(t_pos, [slide], port, true)
   let found_pos = crest_done(t_pos)
   debug_assert(found_pos.length() == 0, "a parent scroller's WayPlaced must carry across scroll_held: \{found_pos.join("; ")}")
+
+  // Positive 2: `scroll_held` node `held` itself has a TranslateX WayPlaced; its own move and stationary child inherit it.
+  let slide_self = NodeWay::new(0.0)
+  let sc4 = view::Scroll::new()
+  let mut held_v : Option[view::View] = Option::None
+  let t_self = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(port) {
+      port
+      .width(300.0)
+      .height(200.0)
+      .scrolls(sc4, fn(held) {
+        held_v = Some(held)
+        held
+        .width(300.0)
+        .height(400.0)
+        .offset(fn() { (slide_self.shown(held), 0.0) })
+        .box(fn(cell) { cell.width(30.0).height(20.0).ground(0x4488CCFFL) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let held = crest_view(held_v)
+  slide_self.drives(held, view::WayAxis::TranslateX, place=fn(v) { v })
+  tap_turns(t_self, [slide_self], held, true)
+  let found_self = crest_done(t_self)
+  debug_assert(found_self.length() == 0, "a scroll_held node's own WayPlaced must carry to its descendants: \{found_self.join("; ")}")
 }
 
 ///|

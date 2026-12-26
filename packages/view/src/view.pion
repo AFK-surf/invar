@@ -26090,6 +26090,26 @@ fn Tree::scroll_off_now(self : Tree, n : Node) -> (Double, Double) {
 }
 
 ///|
+/// How far node `(at, gen)` is drawn off by the column that scrolls it (Node's scroll_off) at `self.clock.untracked()`,
+/// matching Tree::scroll_off_now with nothing followed; `(0.0, 0.0)` if dead or none.
+pub fn Tree::scroll_off_now_at(self : Tree, at : Int, gen : Int) -> (Double, Double) {
+  guard at >= 0 && at < self.nodes.length() else { return (0.0, 0.0) }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen else { return (0.0, 0.0) }
+  self.scroll_off_now(n)
+}
+
+///|
+/// Whether node `(at, gen)` carries a `scroll_off` offset (list-style vertical scroll) rather than scrolling via
+/// `offset`; `false` if dead or none.
+pub fn Tree::has_scroll_off_at(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen else { return false }
+  n.scroll_off() is Some(_)
+}
+
+///|
 /// How far across (x) or down (y) alone node `n` is drawn off by the column that scrolls it now (Tree::scroll_off_now):
 /// one number, nothing made.
 fn Tree::scroll_off_x_now(self : Tree, n : Node) -> Double {

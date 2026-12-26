@@ -99,12 +99,17 @@ test "sizes_steady: row child jumping 4pt during normal scroll is caught" {
   let t = Tester::tree(transitions_only=false, fn(root : view::View) {
     root.fill().box(fn(outer : view::View) {
       outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
-        held.gap(4.0).box(fn(child : view::View) {
+        held.gap(4.0) |> ignore
+        held.box(fn(top_spacer : view::View) {
+          top_spacer.size(200.0, 120.0) |> ignore
+        }) |> ignore
+        held.box(fn(child : view::View) {
           child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
             .By(fn() { (0.0, child_jump.get()) }),
             exact=true,
           ) |> ignore
-        }).box(fn(spacer : view::View) {
+        }) |> ignore
+        held.box(fn(spacer : view::View) {
           spacer.size(200.0, 600.0) |> ignore
         }) |> ignore
       }) |> ignore
@@ -123,9 +128,11 @@ test "sizes_steady: row child jumping 4pt during normal scroll is caught" {
     }
     t.frame(ms=16.0)
   }
+  let scrolled = sc.drawn_now()
   let faults = sizes_steady.found.length()
   let diags = tester_diag_buf.v.join(" | ")
   t.dispose()
+  debug_assert((scrolled - 80.0).abs() < 1.0, "expected actual scroll to 80.0, got \{scrolled}")
   debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch 4pt row jump during scrolling, got: \{diags}")
 }
 
@@ -135,9 +142,14 @@ test "sizes_steady: normal continuous scroll stays steady" {
   let t = Tester::tree(transitions_only=false, fn(root : view::View) {
     root.fill().box(fn(outer : view::View) {
       outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
-        held.gap(4.0).box(fn(child : view::View) {
+        held.gap(4.0) |> ignore
+        held.box(fn(top_spacer : view::View) {
+          top_spacer.size(200.0, 120.0) |> ignore
+        }) |> ignore
+        held.box(fn(child : view::View) {
           child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
-        }).box(fn(spacer : view::View) {
+        }) |> ignore
+        held.box(fn(spacer : view::View) {
           spacer.size(200.0, 600.0) |> ignore
         }) |> ignore
       }) |> ignore
@@ -152,11 +164,16 @@ test "sizes_steady: normal continuous scroll stays steady" {
     sc.put(i.to_double() * 8.0)
     t.frame(ms=16.0)
   }
+  let scrolled = sc.drawn_now()
   let faults : Array[String] = []
   sizes_steady.found.each(fn(f) {
     faults.push(f)
   })
+  sizes_steady.found_across.each(fn(f) {
+    faults.push(f)
+  })
   t.dispose()
+  debug_assert((scrolled - 80.0).abs() < 1.0, "expected actual scroll to 80.0, got \{scrolled}")
   let joined = faults.join("; ")
   debug_assert(faults.length() == 0, "unexpected sizes_steady faults during normal scroll: \{joined}")
 }
@@ -297,4 +314,510 @@ test "sizes_steady: scroll_held preserves parent scroller C1 WayTurn for descend
   t.dispose()
   let joined = faults.join("; ")
   debug_assert(faults.length() == 0, "expected parent scroller C1 WayTurn to be preserved across scroll_held: \{joined} diags: \{diags}")
+}
+
+///|
+test "sizes_steady: bottom-aligned scroller height growth with scroll_held drawn_off glide does not false-alarm" {
+  let extra_h = signals::signal(0.0)
+  let held_off_y = signals::signal(0.0)
+  let sc = view::Scroll::new()
+  let port_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().lies_along(view::Lies::End).box(fn(port : view::View) {
+      port_v.v = Some(port)
+      port.width(280.0).scrolls(sc, fill=false, fn(held : view::View) {
+        held.gap(4.0).drawn_off(
+          .By(fn() { (0.0, held_off_y.get()) }),
+          exact=true,
+        ) |> ignore
+        held.box(fn(bubble : view::View) {
+          bubble.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+        }) |> ignore
+        held.box(fn(growth : view::View) {
+          growth.width(200.0).height(fn() { Some(100.0 + extra_h.get()) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=400.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let y0 = match port_v.v { Some(v) => v.rect().1, None => -1.0 }
+  debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before height growth")
+  // Height grows by 50pt in a bottom-aligned scroller, so `port` shifts up by -50pt while `held` glides +50 -> 0.
+  let shift = 50.0
+  extra_h.set(shift)
+  held_off_y.set(shift)
+  t.frame(ms=16.0)
+  let y1 = match port_v.v { Some(v) => v.rect().1, None => -1.0 }
+  debug_assert((y1 - (y0 - shift)).abs() < 0.5, "expected port top to shift by -\{shift}, got y0=\{y0} y1=\{y1}")
+  let steps = 16
+  for j in 0..<steps {
+    let i = j + 1
+    let u = i.to_double() / steps.to_double()
+    let remain = 1.0 - (1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u))
+    held_off_y.set(shift * remain)
+    t.frame(ms=16.0)
+  }
+  let faults : Array[String] = []
+  sizes_steady.found.each(fn(f) {
+    faults.push(f)
+  })
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  let joined = faults.join("; ")
+  debug_assert(faults.length() == 0, "unexpected sizes_steady faults on bottom-aligned scroll_held glide: \{joined} diags: \{diags}")
+}
+
+///|
+test "sizes_steady: uncompensated drawn_off jump on scroll_held node itself is caught" {
+  let held_off_y = signals::signal(0.0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().box(fn(outer : view::View) {
+      outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+        held.gap(4.0).drawn_off(
+          .By(fn() { (0.0, held_off_y.get()) }),
+          exact=true,
+        ) |> ignore
+        held.box(fn(child : view::View) {
+          child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+        }) |> ignore
+        held.box(fn(spacer : view::View) {
+          spacer.size(200.0, 600.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=400.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before jump")
+  held_off_y.set(50.0)
+  for _ in 0..<3 {
+    t.frame(ms=16.0)
+  }
+  let faults = sizes_steady.found.length()
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch uncompensated 50pt jump on scroll_held drawn_off, got: \{diags}")
+}
+
+///|
+test "sizes_steady: scroll_held scaled scroller scroll stays steady and catches descendant jump" {
+  for scale in [0.5, 1.0, 1.5] {
+    let sc = view::Scroll::new()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.size(200.0, 200.0).scale(scale).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.gap(4.0) |> ignore
+          held.box(fn(child : view::View) {
+            child.size(160.0, 40.0).ground(0x3A86FFFFL) |> ignore
+          }) |> ignore
+          held.box(fn(spacer : view::View) {
+            spacer.size(160.0, 600.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=400.0, h=400.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    for j in 0..<10 {
+      let i = j + 1
+      sc.put(i.to_double() * 8.0)
+      t.frame(ms=16.0)
+    }
+    let scrolled = sc.drawn_now()
+    let faults : Array[String] = []
+    sizes_steady.found.each(fn(f) {
+      faults.push(f)
+    })
+    sizes_steady.found_across.each(fn(f) {
+      faults.push(f)
+    })
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((scrolled - 80.0).abs() < 1.0, "expected scaled (\{scale}) scroller to scroll to 80, got \{scrolled}")
+    let joined = faults.join("; ")
+    debug_assert(faults.length() == 0, "unexpected sizes_steady faults during scaled (\{scale}) scroll: \{joined} diags: \{diags}")
+  }
+  for scale in [0.5, 1.0, 1.5] {
+    let child_jump = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.size(200.0, 200.0).scale(scale).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.gap(4.0) |> ignore
+          held.box(fn(child : view::View) {
+            child.size(160.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+              .By(fn() { (0.0, child_jump.get()) }),
+              exact=true,
+            ) |> ignore
+          }) |> ignore
+          held.box(fn(spacer : view::View) {
+            spacer.size(160.0, 600.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=400.0, h=400.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    for j in 0..<10 {
+      let i = j + 1
+      sc.put(i.to_double() * 8.0)
+      if i == 5 {
+        child_jump.set(12.0)
+      }
+      t.frame(ms=16.0)
+    }
+    let scrolled = sc.drawn_now()
+    let faults = sizes_steady.found.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((scrolled - 80.0).abs() < 1.0, "expected scaled (\{scale}) scroller to scroll to 80, got \{scrolled}")
+    debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch descendant jump during scaled (\{scale}) scroll, got: \{diags}")
+  }
+}
+
+///|
+test "sizes_steady: scroll_held bottom-aligned partial and full auto-scroll with drawn_off glide does not false-alarm" {
+  let newest = Double::from_bits(0x7ff0000000000000L)
+  // (sight_h, init_spacer_h, expect_port_dy, expect_sc0, expect_sc1)
+  // Regime 2: port has 24pt headroom (174 - 150 = 24), so +50pt growth shifts port -24, sc 0->26, glide +50->0.
+  // Regime 3: port is already full (150 < 200), so +50pt growth shifts port 0, sc 50->100, glide +50->0.
+  for spec in [(174.0, 106.0, -24.0, 0.0, 26.0), (150.0, 156.0, 0.0, 50.0, 100.0)] {
+    let (sight_h, init_spacer_h, expect_port_dy, expect_sc0, expect_sc1) = spec
+    let extra_h = signals::signal(0.0)
+    let held_off_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    sc.put(newest)
+    let port_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().lies_along(view::Lies::End).box(fn(sight : view::View) {
+        sight.width(280.0).height(Some(sight_h)).lies_along(view::Lies::End).box(fn(port : view::View) {
+          port_v.v = Some(port)
+          port.fills_across(true).scrolls(sc, fill=false, fn(held : view::View) {
+            held.gap(4.0).drawn_off(
+              .By(fn() { (0.0, held_off_y.get()) }),
+              exact=true,
+            ) |> ignore
+            held.box(fn(bubble : view::View) {
+              bubble.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+            }) |> ignore
+            held.box(fn(growth : view::View) {
+              growth.width(200.0).height(fn() { Some(init_spacer_h + extra_h.get()) }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=400.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    let y0 = match port_v.v { Some(v) => v.rect().1, None => -1.0 }
+    let sc0 = sc.drawn_now()
+    debug_assert((sc0 - expect_sc0).abs() < 0.5, "expected initial scroll \{expect_sc0}, got \{sc0} (sight_h=\{sight_h})")
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before height growth (sight_h=\{sight_h})")
+    let shift = 50.0
+    extra_h.set(shift)
+    held_off_y.set(shift)
+    sc.put(newest)
+    t.frame(ms=16.0)
+    let y1 = match port_v.v { Some(v) => v.rect().1, None => -1.0 }
+    let sc1 = sc.drawn_now()
+    debug_assert((y1 - (y0 + expect_port_dy)).abs() < 0.5, "expected port dy \{expect_port_dy}, got y0=\{y0} y1=\{y1} (sight_h=\{sight_h})")
+    debug_assert((sc1 - expect_sc1).abs() < 0.5, "expected scroll after growth \{expect_sc1}, got \{sc1} (sight_h=\{sight_h})")
+    let steps = 16
+    for j in 0..<steps {
+      let i = j + 1
+      let u = i.to_double() / steps.to_double()
+      let remain = 1.0 - (1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u))
+      held_off_y.set(shift * remain)
+      t.frame(ms=16.0)
+    }
+    let faults : Array[String] = []
+    sizes_steady.found.each(fn(f) {
+      faults.push(f)
+    })
+    sizes_steady.found_across.each(fn(f) {
+      faults.push(f)
+    })
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    let joined = faults.join("; ")
+    debug_assert(faults.length() == 0, "unexpected sizes_steady faults on auto-scroll glide (sight_h=\{sight_h}): \{joined} diags: \{diags}")
+  }
+}
+
+///|
+test "sizes_steady: scroll_held catches counter-jumping child during scroll" {
+  // Case A: continuous -8pt/frame scroll, child jumps +8pt on one frame (screen velocity -8, -8, 0, -8).
+  {
+    let child_jump = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.gap(4.0) |> ignore
+          held.box(fn(top_spacer : view::View) {
+            top_spacer.size(200.0, 120.0) |> ignore
+          }) |> ignore
+          held.box(fn(child : view::View) {
+            child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+              .By(fn() { (0.0, child_jump.get()) }),
+              exact=true,
+            ) |> ignore
+          }) |> ignore
+          held.box(fn(spacer : view::View) {
+            spacer.size(200.0, 600.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=300.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline")
+    for j in 0..<10 {
+      let i = j + 1
+      sc.put(i.to_double() * 8.0)
+      if i == 5 {
+        child_jump.set(8.0)
+      }
+      t.frame(ms=16.0)
+    }
+    let faults = sizes_steady.found.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch +8pt counter-jump during -8pt/frame scroll, got: \{diags}")
+  }
+  // Case B: single-frame sc.put(26) with partial counter-jump +10pt (net screen jump -16pt).
+  {
+    let child_jump = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.gap(4.0) |> ignore
+          held.box(fn(top_spacer : view::View) {
+            top_spacer.size(200.0, 120.0) |> ignore
+          }) |> ignore
+          held.box(fn(child : view::View) {
+            child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+              .By(fn() { (0.0, child_jump.get()) }),
+              exact=true,
+            ) |> ignore
+          }) |> ignore
+          held.box(fn(spacer : view::View) {
+            spacer.size(200.0, 600.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=300.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline")
+    for j in 0..<8 {
+      let i = j + 1
+      if i == 5 {
+        sc.put(26.0)
+        child_jump.set(10.0)
+      }
+      t.frame(ms=16.0)
+    }
+    let faults = sizes_steady.found.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch +10pt partial counter-jump during sc.put(26), got: \{diags}")
+  }
+}
+
+///|
+test "sizes_steady: scroll_held across scroller step jump stays steady and catches child jump" {
+  // Horizontal `Scroll::across()` scrolls via `offset` (no `scroll_off`), so sizes_steady must still subtract
+  // its relative offset `t_x[i] - t_x[p]` (e.g. abrupt scroll-into-view steps stay steady).
+  {
+    let sc = view::Scroll::across()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.size(200.0, 60.0).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.row(true).gap(4.0) |> ignore
+          held.box(fn(left_pad : view::View) {
+            left_pad.size(120.0, 40.0) |> ignore
+          }) |> ignore
+          held.box(fn(chip : view::View) {
+            chip.size(80.0, 40.0).ground(0x3A86FFFFL) |> ignore
+          }) |> ignore
+          held.box(fn(right_pad : view::View) {
+            right_pad.size(400.0, 40.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=120.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline")
+    for j in 0..<6 {
+      if j == 2 {
+        sc.put(80.0)
+      }
+      t.frame(ms=16.0)
+    }
+    let scrolled = sc.drawn_now()
+    let faults : Array[String] = []
+    sizes_steady.found.each(fn(f) {
+      faults.push(f)
+    })
+    sizes_steady.found_across.each(fn(f) {
+      faults.push(f)
+    })
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((scrolled - 80.0).abs() < 1.0, "expected across scroller at 80, got \{scrolled}")
+    let joined = faults.join("; ")
+    debug_assert(faults.length() == 0, "unexpected sizes_steady faults on across sc.put(80): \{joined} diags: \{diags}")
+  }
+  {
+    let child_jump = signals::signal(0.0)
+    let sc = view::Scroll::across()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.size(200.0, 60.0).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.row(true).gap(4.0) |> ignore
+          held.box(fn(left_pad : view::View) {
+            left_pad.size(120.0, 40.0) |> ignore
+          }) |> ignore
+          held.box(fn(chip : view::View) {
+            chip.size(80.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+              .By(fn() { (child_jump.get(), 0.0) }),
+              exact=true,
+            ) |> ignore
+          }) |> ignore
+          held.box(fn(right_pad : view::View) {
+            right_pad.size(400.0, 40.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=120.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline")
+    for j in 0..<6 {
+      if j == 2 {
+        sc.put(80.0)
+        child_jump.set(12.0)
+      }
+      t.frame(ms=16.0)
+    }
+    let faults = sizes_steady.found_across.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert(faults > 0 && diags.contains("its left edge in its row"), "expected sizes_across to catch horizontal child jump during across scroll, got: \{diags}")
+  }
+}
+
+///|
+test "sizes_steady: scroll_held catches real jumps during steady 20/40 pt/frame scroll and single-card counter-moves on 60pt step" {
+  // (1) Steady 20 and 40 pt/frame scrolling: a single card jumping +/-4 or +/-8 pt in one frame must be caught.
+  for v in [20.0, 40.0] {
+    for jump in [4.0, 8.0, -4.0, -8.0] {
+      let child_y = signals::signal(0.0)
+      let sc = view::Scroll::new()
+      sc.put(250.0)
+      let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+        root.fill().box(fn(outer : view::View) {
+          outer.size(300.0, 600.0).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+            held.gap(4.0) |> ignore
+            held.box(fn(top : view::View) {
+              top.size(200.0, 800.0) |> ignore
+            }) |> ignore
+            held.box(fn(child : view::View) {
+              child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+                .By(fn() { (0.0, child_y.get()) }),
+                exact=true,
+              ) |> ignore
+            }) |> ignore
+            held.box(fn(foot : view::View) {
+              foot.size(200.0, 3000.0) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, w=500.0, h=900.0)
+      t.motion = MotionJudged::Count
+      for _ in 0..<6 {
+        t.frame(ms=16.0)
+      }
+      let before = sizes_steady.found.length()
+      for j in 0..<12 {
+        sc.put(250.0 + v * (j + 1).to_double())
+        if j >= 7 {
+          child_y.set(jump)
+        }
+        t.frame(ms=16.0)
+      }
+      let scrolled = sc.drawn_now()
+      let n = sizes_steady.found.length() - before
+      let diags = tester_diag_buf.v.join(" | ")
+      t.dispose()
+      debug_assert((scrolled - (250.0 + v * 12.0)).abs() < 1.0, "expected scroll at \{250.0 + v * 12.0}, got \{scrolled}")
+      debug_assert(n > 0, "expected sizes_steady to catch J=\{jump} during steady V=\{v} scroll, got: \{diags}")
+    }
+  }
+  // (2) Single-frame scroll jump of 60pt while one card alone counter-moves 58/60/62pt must be caught.
+  for jump in [58.0, 60.0, 62.0] {
+    let child_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    sc.put(250.0)
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().box(fn(outer : view::View) {
+        outer.size(300.0, 600.0).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+          held.gap(4.0) |> ignore
+          held.box(fn(top : view::View) {
+            top.size(200.0, 800.0) |> ignore
+          }) |> ignore
+          held.box(fn(child : view::View) {
+            child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+              .By(fn() { (0.0, child_y.get()) }),
+              exact=true,
+            ) |> ignore
+          }) |> ignore
+          held.box(fn(foot : view::View) {
+            foot.size(200.0, 3000.0) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=500.0, h=900.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<6 {
+      t.frame(ms=16.0)
+    }
+    let before = sizes_steady.found.length()
+    for j in 0..<12 {
+      if j >= 7 {
+        sc.put(310.0)
+        child_y.set(jump)
+      }
+      t.frame(ms=16.0)
+    }
+    let scrolled = sc.drawn_now()
+    let n = sizes_steady.found.length() - before
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((scrolled - 310.0).abs() < 1.0, "expected scroll at 310.0, got \{scrolled}")
+    debug_assert(n > 0, "expected sizes_steady to catch single-card counter-move J=\{jump} on 60pt scroll step, got: \{diags}")
+  }
 }
