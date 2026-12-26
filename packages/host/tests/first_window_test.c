@@ -250,6 +250,31 @@ int main(void) {
     CHECK(mb_win_effective_ignores(0, cloaked, 0, window_held && !win_shown, 0, 0, 0) == 0);
   }
 
+  // One Present a beat taken by the device, all its windows together (a software adapter's): four windows, the first
+  // with a new frame every beat, the others one still frame each. Each is seen, and in turn, the first held back least.
+  {
+    int first = 0, moving = 0, seen[4] = {0, 0, 0, 0}, owed[4] = {0, 0, 0, 0};
+    for (int beat = 1; beat <= 40; beat++) {
+      int room = 1;
+      for (int i = 0; i < 4; i++) {
+        int k = (first + i) % 4;
+        if (k > 0 && seen[k]) continue;
+        owed[k] = !room;
+        if (!room) continue;
+        room = 0;
+        seen[k] = beat;
+        moving += k == 0;
+      }
+      first = mb_win_round_first(owed, 4, first);
+    }
+    CHECK(seen[1] == 2 && seen[2] == 3 && seen[3] == 4);
+    CHECK(moving == 37);
+    // none refused: from the first; the next refused, from where the last round began
+    int none[4] = {0, 0, 0, 0}, two[4] = {0, 1, 0, 1};
+    CHECK(mb_win_round_first(none, 4, 3) == 0);
+    CHECK(mb_win_round_first(two, 4, 0) == 1 && mb_win_round_first(two, 4, 2) == 3);
+  }
+
   if (failures) return 1;
   printf("first_window_test: ok\n");
   return 0;
