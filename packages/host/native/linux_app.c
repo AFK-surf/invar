@@ -3371,8 +3371,11 @@ static MbRoleSize role_now(const WinSlot *o) {
 // a window beside the first about to close by its person (gtk_window_destroy, the app's own close, asks nobody)
 static gboolean beside_close(GtkWindow *win, gpointer data) {
   (void)win;
-  int wid = win_of_key(data);
-  return wid > 0 && window_close_cb && !window_close_cb(wid);
+  int back = win_in(data);
+  if (back < 0) return FALSE;
+  int kept = window_close_cb && !window_close_cb(win_active);
+  win_put_back(back);
+  return kept;
 }
 
 static gboolean role_close(GtkWindow *win, gpointer data) {

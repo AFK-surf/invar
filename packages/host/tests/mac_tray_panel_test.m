@@ -527,6 +527,12 @@ static int32_t dummy_window_close(int32_t wid) {
   close_cb_calls++;
   return 1;
 }
+// (keeps every window; which window it was asked in)
+static int close_asked_in = -1;
+static int32_t keep_window_close(int32_t wid) {
+  close_asked_in = win_active == wid ? win_active : -2;
+  return 0;
+}
 static void dummy_frame(int32_t wid, double w, double h, double scale, double t) {
   (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
@@ -6204,6 +6210,11 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   rs.win = rw;
   rs.view = v0;
   win_slot_set(8, rs);
+  // (the window beside it asked with itself in place, the first in place again after)
+  mb_host_set_window_close(keep_window_close);
+  CHECK([app_delegate windowShouldClose:rw] == NO && close_asked_in == 8 && win_active == 0);
+  mb_host_set_window_close(NULL);
+  CHECK([app_delegate windowShouldClose:rw] == YES);
   CHECK([app_delegate windowShouldClose:mw] == NO);
   CHECK(mw.orderOutCalls == 1 && put_away_at != 0);
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);

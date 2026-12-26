@@ -15,6 +15,7 @@ extern void mb_host_window_set_visible(int32_t, int32_t);
 extern void mb_host_window_set_frame(int32_t, double, double, double, double);
 extern void mb_host_window_hide(void);
 extern int32_t mb_host_set_outside(mb_outside_fn);
+extern void mb_host_set_window_close(int32_t (*)(int32_t));
 extern void mb_host_exit(int32_t);
 extern void mb_host_present(float *, int32_t, double, double, double);
 extern void mb_host_window_setup(double, double, double, double, int32_t);
@@ -213,6 +214,27 @@ static gboolean reuse_slot(gpointer data) {
 static void reuse_painted(GdkFrameClock *clock, gpointer data) {
   g_signal_handlers_disconnect_by_func(clock, reuse_painted, data);
   g_idle_add_full(G_PRIORITY_HIGH_IDLE, reuse_slot, NULL, NULL);
+}
+
+// A window beside the first its person closes: the app asked with that window in place, and the first in place again after,
+// whether it keeps it or lets it go.
+static int asks;
+
+static int32_t ask_close(int32_t id) {
+  int32_t here = mb_host_windows(4, 0, NULL);
+  fprintf(stderr, "ask-close: asked=%d in place=%d\n", id, here);
+  assert(id == wid && here == wid);
+  return asks++;  // (kept once, then let go)
+}
+
+static void ask_painted(GdkFrameClock *clock, gpointer data) {
+  g_signal_handlers_disconnect_by_func(clock, ask_painted, data);
+  assert(!mb_host_windows(4, 0, NULL));
+  gtk_window_close(window);
+  assert(asks == 1 && listed(window) && !mb_host_windows(4, 0, NULL));
+  gtk_window_close(window);
+  assert(asks == 2 && !listed(window) && !mb_host_windows(4, 0, NULL));
+  mb_host_exit(0);
 }
 
 static gboolean in_state(gpointer data) {
@@ -626,6 +648,12 @@ static gboolean exercise(gpointer unused) {
     old_id = wid;
     mb_host_set_outside(reuse_outside);
     g_signal_connect(gtk_widget_get_frame_clock(GTK_WIDGET(window)), "after-paint", G_CALLBACK(reuse_painted), NULL);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "ask-close")) {
+    g_set_weak_pointer(&window, open_role("", "", 340, 260));
+    mb_host_set_window_close(ask_close);
+    g_signal_connect(gtk_widget_get_frame_clock(GTK_WIDGET(window)), "after-paint", G_CALLBACK(ask_painted), NULL);
     return G_SOURCE_REMOVE;
   }
   if (!strcmp(phase, "busy-close")) {

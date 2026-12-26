@@ -1048,6 +1048,7 @@ test "a window beside the first is asked before its person closes it, in that wi
   let ask = fn(wid : Int) {
     set_window_close_of(wid, fn() {
       asked.push(current_window_id())
+      debug_assert(hostapi::window_current() == wid, "the host has it in place too: \{hostapi::window_current()}")
       asking.set(wid)
       false
     })

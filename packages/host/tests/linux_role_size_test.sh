@@ -29,6 +29,7 @@ export INVAR_APP_ID=dev.invar.WindowTest INVAR_NO_SINGLE_INSTANCE=1 GTK_A11Y=non
 unset INVAR_WINDOW INVAR_WINDOW_OF INVAR_DRIVE INVAR_DRIVE_B64 INVAR_SCRIPT INVAR_RECORD INVAR_BENCH INVAR_SHOT_DIR INVAR_WIN
 "$1" busy-close
 "$1" reuse-close
+"$1" ask-close
 "$1" fast
 "$1" reopen
 GDK_SCALE=2 INVAR_APP_ID=dev.invar.Scale "$1" fast

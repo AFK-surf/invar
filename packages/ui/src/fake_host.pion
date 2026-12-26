@@ -3948,12 +3948,15 @@ pub fn FakeHost::set_file_drag_result(self : FakeHost, result : Bool) -> Unit {
 
 ///|
 /// Whether window `wid` beside the first closes as its person has it, as a desktop's host asks the app; kept, it is
-/// noted, and a frame drawn next.
+/// noted, and a frame drawn next. Asked with that window in place, as every host does.
 fn FakeHost::window_beside_closes(self : FakeHost, wid : Int) -> Bool {
+  let back = self.window_at
+  self.window_at = wid
   let closes = match self.window_close_beside_hook {
     Some(f) if !self.window_ids_closed.contains(wid) => f(wid)
     _ => true
   }
+  self.window_at = back
   if !closes {
     self.lifecycle_log.push("window_close_kept:\{wid}")
     self.wants = true

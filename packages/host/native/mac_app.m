@@ -8205,7 +8205,11 @@ static void mac_finish_deferred_quit(void) {
 - (BOOL)windowShouldClose:(NSWindow *)w {
   // (a window of the run beside the first: closed where the app lets it, the run going on: win_closed)
   int wid = win_of(w);
-  if (wid > 0) return !window_close_cb || window_close_cb(wid);
+  if (wid > 0) {
+    BOOL closes = YES;
+    IN_EXPLICIT_WINDOW(wid, closes = !window_close_cb || window_close_cb(wid_));
+    return closes;
+  }
   if (win_slot_of(0).hideAfterFullScreenExit) return NO;
   if (window_close_cb && !window_close_cb(0)) return NO;
   // (the first, the windows beside it left as they are: a window of the app's own ends with it; an app's bundle's is
