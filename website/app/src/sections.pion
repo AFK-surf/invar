@@ -239,19 +239,14 @@ fn platforms(site : Site, slot : view::View) -> Unit {
 
 ///|
 fn libraries(site : Site, slot : view::View) -> Unit {
-  section(site, slot, "libraries", site.tr("Component libraries", "组件库"), fn(b : view::View) {
-    let row = fn(key : String, name : String, url : String, en : String, zh : String) {
-      pair(site, b, fn(l : view::View) {
-        l.box(fn(at : view::View) {
-          // (the link's target is taller than its line: the row keeps the line's height)
-          at.height(Some(27.0)).lies_along(view::Lies::Middle).lines_up(Some(view::Along::Start))
-          link(site, at, key, fn() { name }, fn() { site.open(url) }, kind=Type::Body) |> ignore
-        })
-      }, site.tr(en, zh))
-    }
-    row("lib:ui", "Invar UI", url_ui, "Desktop and mobile components that take on any look", "桌面与移动组件，可换成任何风格")
-    row("lib:arc", "Invar Arc", "https://github.com/AFK-surf/invar-arc", "Components rich in motion, with a live theme console", "动效丰富的组件，带实时主题控制台")
-    row("lib:shadcn", "Invar shadcn", "https://shadcn.invar.style", "shadcn/ui, rebuilt in Pion", "用 Pion 重写的 shadcn/ui")
+  section(site, slot, "libraries", site.tr("Component library", "组件库"), fn(b : view::View) {
+    pair(site, b, fn(l : view::View) {
+      l.box(fn(at : view::View) {
+        // (the link's target is taller than its line: the row keeps the line's height)
+        at.height(Some(27.0)).lies_along(view::Lies::Middle).lines_up(Some(view::Along::Start))
+        link(site, at, "lib:ui", fn() { "Invar UI" }, fn() { site.open(url_ui) }, kind=Type::Body) |> ignore
+      })
+    }, site.tr("Desktop and mobile components that take on any look", "桌面与移动组件，可换成任何风格"))
     rule(site, b)
   })
 }

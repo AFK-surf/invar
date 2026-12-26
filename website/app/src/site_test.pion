@@ -224,7 +224,7 @@ test "an app chosen is shown, its picture asked for once, and its own page opene
 
 test "every link opens its page" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
-  for l in [("nav:components", url_ui), ("nav:pion", "https://pion.run"), ("nav:github", url_repo), ("lib:ui", url_ui), ("lib:arc", "https://github.com/AFK-surf/invar-arc"), ("lib:shadcn", "https://shadcn.invar.style"), ("foot:github", url_repo), ("foot:studio", "./studio/"), ("foot:pion", "https://pion.run")] {
+  for l in [("nav:components", url_ui), ("nav:pion", "https://pion.run"), ("nav:github", url_repo), ("lib:ui", url_ui), ("foot:github", url_repo), ("foot:studio", "./studio/"), ("foot:pion", "https://pion.run")] {
     site.jump(if l.0.starts_with("nav") { "hero" } else if l.0.starts_with("lib") { "libraries" } else { "foot" })
     frames(t, 4)
     let n = t.opened().length()
