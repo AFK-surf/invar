@@ -201,9 +201,11 @@ struct WebView {
   bool audio_playing = false;
   bool audio_watched = false;
   EventRegistrationToken audio_playing_tok = {};
-  // The window of its own a background_playback browser is made in while its app window is hidden; its web view moves to
-  // the app's once that shows (apply_visibility): that move wanted and not done yet, and its tries so far.
+  // The window of its own a background_playback or embedded browser is made in until its target app window is visible;
+  // its web view moves to the app's once that shows (apply_visibility): that move wanted and not done yet, and its
+  // tries so far. `parent_sync_due` stays true if a reparent failed even when no hidden parent could be attached.
   HWND hidden_parent_hwnd = NULL;
+  bool parent_sync_due = false;
   std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made

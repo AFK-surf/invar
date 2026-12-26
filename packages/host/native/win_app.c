@@ -5468,7 +5468,7 @@ static void win_sync_canvas_hover_cb(void *arg) {
   } else {
     HWND top = WindowFromPoint(pt);
     RECT cr;
-    if (!top || GetAncestor(top, GA_ROOT) != s->h || !ScreenToClient(s->h, &pt) || !GetClientRect(s->h, &cr) ||
+    if (!top || (top != s->h && !IsChild(s->h, top)) || !ScreenToClient(s->h, &pt) || !GetClientRect(s->h, &cr) ||
         pt.y < s->top_inset_px || !PtInRect(&cr, pt)) {
       leave = 1;
     } else if (s->scale > 0.0 && mb_views_pass_through(pt.x / s->scale, (pt.y - s->top_inset_px) / s->scale)) {
@@ -7293,7 +7293,7 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
   int recover_focus = ws->ime_active && (!was || ws->ime_focus_recovery_pending);
   int recovery_pending = ws->ime_focus_recovery_pending;
   ws->ime_focus_recovery_pending = 0;
-  if (recover_focus && ws->h && GetForegroundWindow() == ws->h && win_may_focus(ws)) {
+  if (recover_focus && ws->h && GetForegroundWindow() == GetAncestor(ws->h, GA_ROOT) && win_may_focus(ws)) {
     GUITHREADINFO gi;
     memset(&gi, 0, sizeof gi);
     gi.cbSize = sizeof gi;

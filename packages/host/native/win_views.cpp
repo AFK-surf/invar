@@ -175,7 +175,7 @@ static void sync_hover_view(View *v) {
     return;
   }
   HWND top = WindowFromPoint(pt);
-  if (!top || GetAncestor(top, GA_ROOT) != GetAncestor(hw, GA_ROOT) || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, (pt.y - mb_app_top_inset_px(v->wid)) / s) != v)
+  if (!top || (top != hw && !IsChild(hw, top)) || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, (pt.y - mb_app_top_inset_px(v->wid)) / s) != v)
     clear_hover_view(v);
 }
 
@@ -380,8 +380,12 @@ static void moved_here(View *v) {
   clear_hover_view(v);
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
-  stack(v);
-  if (v->ctl && !v->hidden_parent_hwnd) web_park_or_reparent(v, (HWND)mb_app_hwnd_now());
+  if (v->comp && (!v->box || !v->content)) {
+    if (ensure_web_visuals(v) && v->content) v->comp->put_RootVisualTarget(v->content.Get());
+  } else {
+    stack(v);
+  }
+  if (v->ctl && !v->hidden_parent_hwnd) web_reparent_or_defer(v, (HWND)mb_app_hwnd_now());
 }
 
 static bool win_is_visible(int wid) {
@@ -441,7 +445,7 @@ static void apply_visibility(View *v) {
   bool on_screen = !put_away(v) && win_is_visible(v->wid);
   bool vis = should_be_visible(v);
   if (vis) {
-    if (v->hidden_parent_hwnd && on_screen) {
+    if (web_needs_parent_handoff(v) && on_screen) {
       HWND target = (HWND)mb_app_hwnd_of(v->wid);
       if (!web_parent_hwnd_ok(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
@@ -454,6 +458,7 @@ static void apply_visibility(View *v) {
         sync_view_audio(v);
         return;
       }
+      v->parent_sync_due = false;
       destroy_hidden_parent(v);
       handoff_stop_if_idle();
     }
@@ -957,7 +962,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
       v->pending_focus = false;
       return;
     }
-    if (!v->ctl || !v->placed || v->hidden_parent_hwnd) {
+    if (!v->ctl || !v->placed || web_needs_parent_handoff(v)) {
       v->pending_focus = true;  // (done as it is made, first placed, or moved into its window)
     } else if (browser_is_visible_now(v)) {
       browser_take_focus(v);
@@ -1365,7 +1370,8 @@ extern "C" void mb_views_window_left(int wid) {
 extern "C" void mb_views_focus_back(int wid) {
   for (auto &kv : views) {
     View *v = kv.second;
-    if (!v->focus_back || v->wid != wid || !v->ctl || !browser_is_visible_now(v)) continue;
+    if (!v->focus_back || v->wid != wid || !v->ctl || web_needs_parent_handoff(v) || !browser_is_visible_now(v))
+      continue;
     browser_take_focus(v);
     return;
   }
@@ -1550,7 +1556,7 @@ extern "C" void mb_views_forget(int wid) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
-    if (v->ctl && !v->hidden_parent_hwnd) web_park_or_reparent(v, (HWND)mb_app_hwnd());
+    if (v->ctl && !v->hidden_parent_hwnd) web_park_detached(v);
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
@@ -1577,7 +1583,7 @@ extern "C" void mb_views_window_visible(int wid, int visible) {
   // shown (WM_SHOWWINDOW) before Windows has it so, and again after)
   for (auto &kv : views) {
     View *v = kv.second;
-    if (v->wid != wid || (was_hidden == hidden && !v->hidden_parent_hwnd)) continue;
+    if (v->wid != wid || (was_hidden == hidden && !web_needs_parent_handoff(v))) continue;
     v->handoff_tries = 0;
     apply_visibility(v);
   }
