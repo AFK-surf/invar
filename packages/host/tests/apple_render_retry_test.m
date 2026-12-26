@@ -11,6 +11,7 @@
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
 //     -o target/apple_render_retry_test && target/apple_render_retry_test
 #include <stdio.h>
+#import <objc/runtime.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #define MB_RENDER_TEST_HOOKS 1
@@ -574,6 +575,85 @@ static void test_ccb_pcb_completion_order(void) {
   if (failed == f0) printf("apple_render_retry_test: ccb_pcb_completion_order ok\n");
 }
 
+static _Atomic int rb_test_done_get_bytes;
+static _Atomic int rb_test_done_buf_contents;
+static void (*orig_tex_get_bytes)(id, SEL, void *, NSUInteger, MTLRegion, NSUInteger);
+static void *(*orig_buf_contents)(id, SEL);
+
+static void hooked_tex_get_bytes(id self, SEL _cmd, void *bytes, NSUInteger bpr, MTLRegion region, NSUInteger level) {
+  if (atomic_load(&ad_rb_test_in_done) > 0) atomic_fetch_add(&rb_test_done_get_bytes, 1);
+  orig_tex_get_bytes(self, _cmd, bytes, bpr, region, level);
+}
+
+static void *hooked_buf_contents(id self, SEL _cmd) {
+  if (atomic_load(&ad_rb_test_in_done) > 0) atomic_fetch_add(&rb_test_done_buf_contents, 1);
+  return orig_buf_contents(self, _cmd);
+}
+
+static void test_ad_rb_buffer_no_sync_readback(void) {
+  int f0 = failed;
+  const int wid = 0;
+#if TARGET_OS_SIMULATOR
+  CHECK(!ad_rb_uses_shared_tex());
+#endif
+  int saved_force_buf = atomic_load(&ad_rb_test_force_buffer);
+  int saved_ad_rb_off = ad_rb_force_off;
+  atomic_store(&ad_rb_test_force_buffer, 1);
+  ad_rb_force_off = 0;
+  CHECK(!ad_rb_uses_shared_tex());
+
+  open_windows();
+  MBRenderWin *w = &render_wins[wid];
+  w->ad_rb_tex[0] = nil;
+  atomic_store(&ad_conv(w)[0], 0);
+  ad_rb_test_arm_zeroed(w, 0);
+  CHECK(w->ad_rb_tex[0] == nil);
+  CHECK(w->ad_rb[0] != nil);
+
+  atomic_store(&rb_test_done_get_bytes, 0);
+  atomic_store(&rb_test_done_buf_contents, 0);
+  Method m_contents = class_getInstanceMethod(object_getClass(w->ad_rb[0]), @selector(contents));
+  Method m_get_bytes =
+      class_getInstanceMethod(object_getClass(w->ad_tex[w->ad_cur]),
+                              @selector(getBytes:bytesPerRow:fromRegion:mipmapLevel:));
+  CHECK(m_contents != NULL);
+  CHECK(m_get_bytes != NULL);
+  if (m_contents && m_get_bytes) {
+    orig_buf_contents = (void *(*)(id, SEL))method_setImplementation(m_contents, (IMP)hooked_buf_contents);
+    orig_tex_get_bytes = (void (*)(id, SEL, void *, NSUInteger, MTLRegion, NSUInteger))
+        method_setImplementation(m_get_bytes, (IMP)hooked_tex_get_bytes);
+  }
+
+  atomic_uint *busy = ad_rb_busy_slot(w, 0);
+  unsigned tok = atomic_load(busy);
+  CHECK(tok != 0);
+  uint64_t serial = ++w->ad_frame_serial;
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  ad_rb_finish(cb, nil, w, serial);
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+    (void)b;
+    dispatch_semaphore_signal(done);
+  }];
+  [cb commit];
+  CHECK(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  CHECK(cb.status == MTLCommandBufferStatusCompleted);
+
+  if (m_contents && m_get_bytes) {
+    method_setImplementation(m_contents, (IMP)orig_buf_contents);
+    method_setImplementation(m_get_bytes, (IMP)orig_tex_get_bytes);
+  }
+  atomic_store(&ad_rb_test_force_buffer, saved_force_buf);
+  ad_rb_force_off = saved_ad_rb_off;
+
+  CHECK(atomic_load(&rb_test_done_get_bytes) == 0);
+  CHECK(atomic_load(&rb_test_done_buf_contents) == 0);
+  CHECK(atomic_load(busy) == 0);
+  CHECK(atomic_load(&ad_conv(w)[0]) == serial);
+  CHECK(w->ad_rb_tex[0] == nil);
+  if (failed == f0) printf("apple_render_retry_test: ad_rb_buffer_no_sync_readback ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -592,6 +672,7 @@ int main(void) {
     test_failed_blur_not_shared();
     test_atlas_started_over();
     test_ccb_pcb_completion_order();
+    test_ad_rb_buffer_no_sync_readback();
   }
   if (failed) {
     fprintf(stderr, "apple_render_retry_test: %d failed\n", failed);
