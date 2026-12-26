@@ -22,7 +22,8 @@ class FakeEvent {
     this.defaultPrevented = false;
   }
   preventDefault() { this.defaultPrevented = true; }
-  stopPropagation() {}
+  stopPropagation() { this.stopped = true; }
+  composedPath() { return this.path ?? []; }
 }
 
 class FakeTarget {
@@ -96,7 +97,7 @@ class FakeElement extends FakeTarget {
     this.dataset = {};
     this.id = "";
     this.type = tag === "textarea" ? "textarea" : "text";
-    this.value = "";
+    this.words = "";
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.tabIndex = 0;
@@ -106,6 +107,10 @@ class FakeElement extends FakeTarget {
     this.clientWidth = 400;
     this.clientHeight = 300;
   }
+  // (as a browser's: an input of one line takes line breaks out of its value, a textarea makes "\n" of "\r\n" and "\r")
+  get value() { return this.words; }
+  set value(v) { this.words = this.tagName === "INPUT" ? String(v).replace(/[\r\n]/g, "") : this.tagName === "TEXTAREA" ? String(v).replace(/\r\n?/g, "\n") : v; }
+  get isConnected() { return this.parentNode ? this.parentNode === this.ownerDocument?.body || this.parentNode.isConnected : false; }
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   setAttribute(k, v) { this.attrs.set(k, String(v)); }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
@@ -290,6 +295,358 @@ H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 assert.equal(pw.value, "", "the secret not kept once its field lets go");
 assert.notEqual(doc.activeElement, pw, "the password input lets go of the focus");
 assert.notEqual(doc.activeElement, ta, "nor the textarea holds it");
+
+// A person's `beforeinput` in `el`, heard as a browser has it heard: in `el` by those that asked for it on its way in, then
+// by the others, then on its way out by the page's and the window's, by whom each has as it comes there; what the page does
+// as it hears of it (`page`) at `place`, asked for after the host; and whether it is left to the browser.
+function saidBefore(el, init, page, place = el) {
+  const path = [el, doc.body, doc, win];
+  const e = new FakeEvent("beforeinput", { target: el, isTrusted: true, cancelable: true, path, ...init });
+  if (page) place.addEventListener("beforeinput", page);
+  sendTo(e, path);
+  if (page) place.removeEventListener("beforeinput", page);
+  return !e.defaultPrevented;
+}
+function sendTo(e, path) {
+  e.stopped = false;
+  for (const [i, at] of [path[0], ...path].entries()) {
+    const hears = (_, n) => i > 1 || !!at.listenerOpts.get("beforeinput")[n]?.capture === (i === 0);
+    for (const f of (at.listeners.get("beforeinput") || []).filter(hears)) f(e);
+    if (e.stopped) return;
+  }
+}
+
+// The same with the browser's turn after it, as Chrome takes it: the text put in over what is picked in `el`, where the
+// focus is there and it takes edits, a textarea's line breaks made "\n" and a password input's spaces (none at the end),
+// the caret as far on from where it was at first as the text said is long, wherever the page has moved it; then an `input`
+// for what the page has put in (`page` gives it), and its own.
+function typedIn(el, init, page, place) {
+  const inputs = [], began = el.selectionStart;
+  if (saidBefore(el, init, (e) => inputs.push(...(page?.(e) ?? [])), place) && doc.activeElement === el && !el.readOnly && !el.disabled) {
+    const said = init.data ?? init.dataTransfer.getData();
+    const put = el === pw ? said.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ") : said.replace(/\r\n?/g, "\n");
+    const at = el.selectionStart;
+    if (put) el.value = el.value.slice(0, at) + put + el.value.slice(el.selectionEnd);
+    el.selectionStart = el.selectionEnd = Math.min(began + said.length, el.value.length);
+    if (put) inputs.push(init.data && !/[\r\n]/.test(said) ? said : null);
+  }
+  for (const data of inputs) el.dispatch("input", { isTrusted: true, inputType: init.inputType, data });
+}
+
+// 4b. words of several lines, a secret's (a private key) and a message's: typed at their end, in their middle and taken
+// from, each edit told at the place it was made at in the field's own text, its line breaks left as they are; told again
+// the same, the input left alone
+for (const [el, action, kind] of [[pw, 4, "a secret's"], [ta, 0, "a message's"]]) {
+  for (const br of ["\n", "\r\n", "\r"]) {
+    const key = `a${br}bc${br}`;
+    const said = `${kind} ${JSON.stringify(key)}`;
+    // (`how` the browser says it: by what the input holds after it alone; as a text put in; that said before it too)
+    const edit = (from, to, put, of = key, how = "bare") => {
+      H.setIme(true, 10, 20, 100, 24, of, from, to);
+      assert.equal(el.value.length, of.length, `${said}: as long in the input as in the field`);
+      assert.deepEqual([el.selectionStart, el.selectionEnd], [from, to], `${said}: what is picked`);
+      told.length = 0;
+      const typed = how === "bare" ? {} : { inputType: "insertText", data: put };
+      if (how !== "before" || saidBefore(el, typed)) {
+        el.value = el.value.slice(0, from) + put + el.value.slice(to);
+        el.selectionStart = el.selectionEnd = from + put.length;
+        el.dispatch("input", typed);
+      }
+      let now = of;
+      let caret = to;
+      for (const [what, words, a, b] of told) {
+        if (what === 3) { now = now.slice(0, a) + now.slice(b); caret = a; }
+        else { now = now.slice(0, caret) + words + now.slice(caret); caret += words.length; }
+      }
+      assert.equal(now, of.slice(0, from) + put + of.slice(to), `${said}, ${from} to ${to} made ${JSON.stringify(put)} (${how}): ${JSON.stringify(told)}`);
+      assert.equal(caret, from + put.length, `${said}, ${from} to ${to} made ${JSON.stringify(put)} (${how}): the caret after it`);
+      return now;
+    };
+    const b = 1 + br.length;
+    H.imeAction(action);
+    edit(key.length, key.length, "x");
+    edit(b, b, "x");
+    edit(b + 1, b + 1, "x");
+    edit(0, 0, "x");
+    edit(b, b + 1, "x");
+    edit(1, b, "");
+    edit(key.length - br.length, key.length, "");
+    // (a space over a break is a space: not the break left as it was)
+    for (const [from, to, put] of [[1, b, " "], [1, b + 1, " "], [key.length - br.length, key.length, " "], [0, key.length, "a z"], [b, b, " "]]) {
+      const now = edit(from, to, put);
+      edit(from + put.length, from + put.length, "x", now);
+    }
+    // (a text put in is told whole, what stands for a break typed over one and the same typed over itself too)
+    const over = [[1, b, "\u2028"], [1, b + 1, "\u2028Y"], [1, b + 1, "\u2028b"], [0, b + 1, "a\u2028Z"], [0, b + 2, "a\u2028bc"],
+      [0, key.length, "a\u2028bc"], [b, b + 1, "b"], [b, b + 2, "bc"], [b, b + 1, "bb"], [b, b, "b"], [b, b, "\u2028"], [1, b, " "],
+      [key.length, key.length, "x"], [0, 0, "a"]];
+    for (const how of ["put", "before"]) for (const [from, to, put] of over) {
+      const now = edit(from, to, put, key, how);
+      assert.deepEqual(told, [...(to > from ? [[3, "", from, to]] : []), [0, put, 0, 0]], `${said}, ${from} to ${to} made ${JSON.stringify(put)} (${how}): told whole`);
+      edit(from + put.length, from + put.length, "x", now, how);
+    }
+    H.setIme(true, 10, 20, 100, 24, key, 0, 0);
+    let sets = 0;
+    const put = el.setSelectionRange;
+    el.setSelectionRange = (a, z) => { sets++; put.call(el, a, z); };
+    H.setIme(true, 10, 20, 100, 24, key, 0, 0);
+    delete el.setSelectionRange;
+    assert.equal(sets, 0, `${said}: told again the same, nothing set again`);
+    H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  }
+}
+
+// 4c. a text put in that is not all that changed, or not said right, is told by what differs: a correction that reaches
+// past the caret, words picked said and others changed, one said to come that never did; a line's end typed is the key
+{
+  const type = (of, from, to, now, caret, data, before = data) => {
+    H.setIme(true, 10, 50, 100, 24, of, from, to);
+    told.length = 0;
+    keys.length = 0;
+    if (before !== null && !saidBefore(ta, { inputType: "insertText", data: before })) return [...told];
+    ta.value = now;
+    ta.selectionStart = ta.selectionEnd = caret;
+    ta.dispatch("input", { isTrusted: true, inputType: "insertText", data });
+    return [...told];
+  };
+  H.imeAction(0);
+  assert.deepEqual(type("teh", 3, 3, "the ", 4, " "), [[3, "", 1, 3], [0, "he ", 0, 0]], "a correction with the space typed after it");
+  assert.deepEqual(type("teh cat", 3, 3, "the cat", 3, "the"), [[3, "", 1, 3], [0, "he", 0, 0]], "a word replaced with nothing of it picked");
+  assert.deepEqual(type("axbc", 1, 2, "axbc", 2, null), [[3, "", 1, 2], [0, "x", 0, 0]], "a text put in and not said");
+  assert.deepEqual(type("axbc", 1, 2, "axbc", 2, "x", null), [[3, "", 1, 2], [0, "x", 0, 0]], "one not said before it");
+  H.setIme(true, 10, 50, 100, 24, "abc", 0, 3);
+  assert.ok(saidBefore(ta, { inputType: "insertText", data: "q" }));
+  assert.deepEqual(type("abc", 1, 1, "aabc", 1 + 1, "a", null), [[0, "a", 0, 0]], "one said to come that never did");
+  assert.deepEqual(type("ab", 1, 1, "a\nb", 2, "\n"), [], "a line's end typed: no text");
+  assert.deepEqual(keys, [[7, 0]], `a line's end typed: the key: ${JSON.stringify(keys)}`);
+  assert.deepEqual(type("a\nb", 1, 2, "a\nb", 2, "\n"), [[3, "", 1, 2], [0, "\n", 0, 0]], "a line's end typed over one picked");
+  // a text of several lines, as Chrome tells it: said once before, an `input` for each line and break, all there by the first
+  // (or not said, by a page's own command)
+  const lines = (...what) => {
+    const told = linesBy(true, ...what);
+    const [, , from, , data, stands, caret] = what;
+    if (data === stands && caret === from + stands.length) assert.deepEqual(linesBy(false, ...what), told, "the same told with nothing said before");
+    return told;
+  };
+  const linesBy = (before, el, of, from, to, data, stands, caret, inputs) => {
+    H.setIme(true, 10, 50, 100, 24, of, from, to);
+    told.length = 0;
+    keys.length = 0;
+    if (!before || saidBefore(el, { inputType: "insertText", data })) {
+      el.value = of.slice(0, from) + stands + of.slice(to);
+      el.selectionStart = el.selectionEnd = caret;
+      for (const part of inputs) el.dispatch("input", { isTrusted: true, inputType: "insertText", data: part });
+    }
+    assert.deepEqual(keys, [], `${JSON.stringify(data)} put in: no key`);
+    return [...told];
+  };
+  for (const [from, to] of [[1, 2], [1, 1], [1, 3], [0, 4], [4, 4]]) {
+    const gone = to > from ? [[3, "", from, to]] : [];
+    const at = `over ${from} to ${to}`;
+    assert.deepEqual(lines(ta, "axbc", from, to, "\na", "\na", from + 2, [null, "a"]), [...gone, [0, "\na", 0, 0]], `a break, then a letter, ${at}`);
+    assert.deepEqual(lines(ta, "axbc", from, to, "a\nb", "a\nb", from + 3, ["a", null, "b"]), [...gone, [0, "a\nb", 0, 0]], `two lines ${at}`);
+    assert.deepEqual(lines(ta, "axbc", from, to, "a\n", "a\n", from + 2, ["a", null]), [...gone, [0, "a\n", 0, 0]], `a letter, then a break, ${at}`);
+    // (a "\r\n" is one character there, and the caret as far on as if it were two; told as said)
+    assert.deepEqual(lines(ta, "axbc", from, to, "\r\na", "\na", Math.min(from + 3, from + 2 + 4 - to), [null, "a"]), [...gone, [0, "\r\na", 0, 0]], `a "\\r\\n", then a letter, ${at}`);
+  }
+  H.imeAction(4);
+  assert.deepEqual(lines(pw, "axbc", 1, 2, "a\n", "a", 3, ["a"]), [[3, "", 1, 2], [0, "a\n", 0, 0]], "a secret's: the break at the end taken out there, told");
+  assert.deepEqual(lines(pw, "axbc", 1, 2, "a\nb", "a b", 4, ["a b"]), [[3, "", 1, 2], [0, "a\nb", 0, 0]], "a secret's: the break made a space there, told");
+  assert.deepEqual(lines(pw, "", 0, 0, "甲\r\n乙", "甲乙", 2, ["甲乙"]), [[0, "甲\r\n乙", 0, 0]], "a secret's: the break taken out there, told");
+  assert.deepEqual(lines(pw, "abcd", 1, 1, "😀", "😀", 4, ["😀"]), [[0, "😀", 0, 0]], "a secret's: an emoji, the caret told past it");
+  assert.deepEqual(lines(pw, "axbc", 1, 2, "a b", "a b", 4, ["a b"]), [[3, "", 1, 2], [0, "a b", 0, 0]], "a secret's: a space is a space");
+  // what the browser itself pastes, drops or corrects there, its text beside the event where it is so for a textarea
+  for (const [el, of] of [[pw, "a\nbZ"], [ta, "a\rbZ"]]) for (const inputType of ["insertFromPaste", "insertFromDrop", "insertReplacementText"]) {
+    H.imeAction(el === pw ? 4 : 0);
+    for (const [put, stands] of [["a\u2028b", "a\u2028b"], ["a\u2028X", "a\u2028X"], ["k\r\nm", el === pw ? "k m" : "k\nm"]]) {
+      H.setIme(true, 10, 50, 100, 24, of, 0, 3);
+      told.length = 0;
+      const said = el === pw ? { inputType, data: put } : { inputType, data: null, dataTransfer: { getData: () => put } };
+      if (saidBefore(el, said)) {
+        el.value = stands + "Z";
+        el.selectionStart = el.selectionEnd = stands.length;
+        el.dispatch("input", { isTrusted: true, inputType, data: null });
+      }
+      assert.deepEqual(told, [[3, "", 0, 3], [0, put, 0, 0]], `${inputType} of ${JSON.stringify(put)}: told whole, as said`);
+    }
+  }
+  // a text said to come and never put in, or called off by the page, is nobody's: what the page's command puts in next, with
+  // nothing said before it, is that alone, and no key (a space is not the line break that was said)
+  for (const [el, action] of [[ta, 0], [pw, 4]]) {
+    H.imeAction(action);
+    const command = (put, left) => {
+      const at = el.selectionStart, to = el.selectionEnd;
+      if (left) assert.equal(el.value.slice(at, to), left);
+      el.value = el.value.slice(0, at) + put + el.value.slice(to);
+      el.selectionStart = el.selectionEnd = at + put.length;
+      el.dispatch("input", { isTrusted: true, inputType: "insertText", data: put });
+    };
+    const off = (then) => (e) => { e.preventDefault(); then?.(); };
+    for (const [said, put, from, to] of [["\n", " ", 1, 1], ["\r\n", " ", 1, 1], ["\n\n", " ", 1, 1], ["a\nb", "ab", 1, 4], ["a\r\nb", "a b", 1, 4], ["a \nb", "ab", 1, 1]]) {
+      const want = [...(to > from ? [[3, "", from, to]] : []), [0, put, 0, 0]];
+      for (const when of ["in it", "after it"]) {
+        H.setIme(true, 10, 50, 100, 24, "eoldZ", from, to);
+        told.length = keys.length = 0;
+        saidBefore(el, { inputType: "insertText", data: said }, off(when === "in it" ? () => command(put) : null));
+        if (when === "after it") { assert.deepEqual(told, [], "called off: nothing told"); command(put); }
+        assert.deepEqual([told, keys], [want, []], `${JSON.stringify(said)} called off, ${JSON.stringify(put)} put in ${when}`);
+      }
+    }
+    H.setIme(true, 10, 50, 100, 24, "eZ", 1, 1);
+    told.length = keys.length = 0;
+    assert.equal(saidBefore(el, { inputType: "insertText", data: "\n" }), el === ta, "a line's end typed: a textarea's own");
+    H.setIme(true, 10, 50, 100, 24, "eZ", 1, 1);
+    command(" ");
+    assert.deepEqual([told, keys], [[[0, " ", 0, 0]], []], "a line's end that never came, then a space");
+    // (a line break that is pasted, dropped or corrected is text, not the key; two of them typed are too)
+    for (const inputType of ["insertFromPaste", "insertFromDrop", "insertReplacementText"]) {
+      H.setIme(true, 10, 50, 100, 24, "eZ", 1, 1);
+      told.length = keys.length = 0;
+      typedIn(el, { inputType, data: "\n" });
+      assert.deepEqual([told, keys], [el === pw ? [] : [[0, "\n", 0, 0]], []], `a line break by ${inputType}`);
+    }
+    // (typed on, before the app has said its words again)
+    H.setIme(true, 10, 50, 100, 24, "eoldZ", 1, 4);
+    told.length = 0;
+    typedIn(el, { inputType: "insertText", data: "k\nm" });
+    command("x");
+    assert.deepEqual(told, [[3, "", 1, 4], [0, "k\nm", 0, 0], [0, "x", 0, 0]], "two lines, then a letter at once");
+  }
+  // what the page does as it hears of a text with breaks in it: the text is told as it was said where the browser has put
+  // it, with what the page has put in there, each at its place in the app's words, which keep their own line breaks
+  const shown = (of, [from, to]) => {
+    let now = of, a = from, z = to;
+    for (const [what, words, x, y] of told) {
+      if (what === 3) [a, z] = [x, y];
+      else { now = now.slice(0, a) + words + now.slice(z); a = z = a + words.length; }
+    }
+    return [now, a, z];
+  };
+  for (const [el, action] of [[ta, 0], [pw, 4]]) {
+    const typed = (of, picked, page, data = "a\nb", place = el) => {
+      H.imeAction(action);
+      H.setIme(true, 10, 50, 100, 24, of, ...picked);
+      told.length = keys.length = 0;
+      typedIn(el, { inputType: "insertText", data }, page, place);
+      const now = shown(of, picked);
+      assert.deepEqual(keys, [], `${JSON.stringify([el.tagName, of, picked])}: no key`);
+      return now;
+    };
+    const put = (words, from = el.selectionStart, to = el.selectionEnd) => {
+      el.value = el.value.slice(0, from) + words + el.value.slice(to);
+      el.selectionStart = el.selectionEnd = from + words.length;
+      return [words];
+    };
+    const breaks = el === pw ? "x\r\ny" : "x\ry";
+    const other = doc.body.appendChild(doc.createElement("textarea"));
+    for (const [from, to] of [[1, 4], [1, 1]]) {
+      const at = `${el.tagName}, ${from} to ${to}`, over = [from, to], end = "eoldZ".slice(to);
+      for (const words of ["*", "old"]) {
+        assert.deepEqual(typed("eoldZ", over, () => put(words)), [`e${words}a\nb${end}`, 4 + words.length, 4 + words.length], `${at}: ${words} put in by the page, then the text`);
+        assert.equal(el.selectionStart, 4 + words.length, `${at}: the caret after both`);
+      }
+      for (const [what, page, now, caret] of [
+        ["a word put in at the start", () => put("*", 0, 0), "*a\nbeoldZ", 4],
+        ["a word put in at the end", () => put("*", 5, 5), "eoldZ*a\nb", 9],
+        ["the caret moved to the start", () => { el.setSelectionRange(0, 0); }, "a\nbeoldZ", 3],
+        ["the caret moved to the end of what is picked", () => { el.setSelectionRange(4, 4); }, "eolda\nbZ", 7],
+        ["others picked", () => { el.setSelectionRange(0, 2); }, "a\nbldZ", 3],
+        ["a letter before it changed", () => { put("P", 0, 1); el.setSelectionRange(1, 4); }, "Pa\nbZ", 4],
+        ["both ends changed", () => { el.value = "PoldQ"; el.setSelectionRange(1, 4); }, "Pa\nbQ", 4],
+        ["other words, the caret in them", () => { el.value = "new"; el.setSelectionRange(1, 1); }, "na\nbew", 4],
+        ["kept from the window", (e) => { e.stopPropagation(); }, `ea\nb${end}`, 4],
+      ]) assert.deepEqual(typed("eoldZ", over, page), [now, caret, caret], `${at}: ${what}`);
+      for (const [what, page, back] of [
+        ["called off", (e) => { e.preventDefault(); }],
+        ["the focus elsewhere", () => { other.focus(); }],
+        ["read only", () => { el.readOnly = true; }, () => { el.readOnly = false; }],
+        ["disabled", () => { el.disabled = true; }, () => { el.disabled = false; }],
+      ]) {
+        typed("eoldZ", over, page);
+        assert.deepEqual([told, el.value], [[], "eoldZ"], `${at}, ${what}: nothing put in, nothing told`);
+        back?.();
+      }
+    }
+    // (line breaks that only stand there for the app's are never told for its own)
+    const all = [0, breaks.length], n = breaks.length;
+    assert.deepEqual(typed(breaks, all, () => { el.setSelectionRange(n, n); }), [breaks + "a\nb", n + 3, n + 3], `${el.tagName}: the caret after the breaks`);
+    assert.deepEqual(typed(breaks, all, () => { el.setSelectionRange(0, 0); }), ["a\nb" + breaks, 3, 3], `${el.tagName}: the caret before the breaks`);
+    assert.deepEqual(typed(breaks, all, () => { put("P", 0, 1); el.setSelectionRange(n, n); }), ["P" + breaks.slice(1) + "a\nb", n + 3, n + 3], `${el.tagName}: a letter before the breaks changed`);
+    assert.deepEqual(typed(breaks, all, () => { el.value += "Q"; el.setSelectionRange(0, 0); }), ["a\nb" + breaks + "Q", 3, 3], `${el.tagName}: one after them put in`);
+    assert.equal(told.at(-1)[0], 3, `${el.tagName}: the caret told where it is not after all`);
+    // (wherever the page hears of it, after the host has asked for it there, and whether it goes on from there or not)
+    for (const [where, place] of [["the field", el], ["the document", doc], ["the window", win]]) for (const stop of [false, true]) {
+      const at = `${el.tagName}, the caret moved at ${where}${stop ? ", the event stopped there" : ""}`;
+      const moved = (e) => { if (stop) e.stopPropagation(); el.setSelectionRange(0, 0); };
+      const same = el === pw ? "a b" : "a\nb";
+      for (const data of ["a\nb", "a\r\nb"]) assert.deepEqual(typed(same, [3, 3], moved, data, place), [data + same, data.length, data.length], at);
+      assert.deepEqual(typed("a\n", [2, 2], moved, "a\n", place), ["a\na\n", 2, 2], `${at}: the same again before it`);
+      assert.deepEqual(typed("a", [1, 1], moved, "a\n", place), ["a\na", 2, 2], `${at}: the same and a break before it`);
+      assert.deepEqual(typed("aa", [2, 2], moved, "a", place), ["aaa", 1, 1], `${at}: a letter before the same`);
+    }
+    assert.deepEqual(typed("eoldZ", [1, 4], () => { el.blur(); el.focus(); }), ["ea\nbZ", 4, 4], `${el.tagName}: the focus gone and back`);
+    // (all picked, and the page's command puts a text in after it, not over it: the breaks before that stay the app's own)
+    for (const br of ["\n", "\r", "\r\n"]) for (const text of [`x${br}y`, `${br}`, `x${br}`, `${br}y${br}`]) for (const said of [true, false]) {
+      const at = `${el.tagName}, all of ${JSON.stringify(text)} picked, ${said ? "a text called off and " : ""}another put in`;
+      const n = text.length;
+      for (const [where, a, z, now, caret] of [["after it", n, n, text + "*", n + 1], ["before it", 0, 0, "*" + text, 1],
+        ["over its end", n - 1, n, (text.slice(0, -1) + "*"), n]]) {
+        const command = () => {
+          el.setSelectionRange(a, z);
+          put("*");
+          el.dispatch("input", { isTrusted: true, inputType: "insertText", data: "*" });
+        };
+        H.imeAction(action);
+        H.setIme(true, 10, 50, 100, 24, text, 0, n);
+        told.length = keys.length = 0;
+        if (said) saidBefore(el, { inputType: "insertText", data: "a\nb" }, (e) => { e.preventDefault(); command(); }, doc);
+        else command();
+        assert.deepEqual([shown(text, [0, n])[0], keys], [now, []], `${at} ${where}`);
+        assert.equal(el.selectionStart, caret, `${at} ${where}: the caret`);
+        assert.ok(told.every(([, words]) => !words.includes("\u2028")), `${at} ${where}: nothing that only stands there told: ${JSON.stringify(told)}`);
+      }
+    }
+    // (heard no more once the browser's turn is over, however many came)
+    const wait = win.setTimeout, after = [], heard = () => [el, doc.body, doc, win].map((at) => (at.listeners.get("beforeinput") || []).length);
+    win.setTimeout = (f) => after.push(f);
+    const few = heard();
+    for (let i = 0; i < 3; i++) typed("eoldZ", [1, 4]);
+    for (const f of after) f();
+    win.setTimeout = wait;
+    assert.deepEqual(heard(), few, `${el.tagName}: no listener left`);
+    // (the event once more, by the page, in another field: nobody's)
+    for (const left of [() => { other.focus(); }, (e) => { e.stopPropagation(); el.readOnly = true; }]) {
+      let kept;
+      typed("", [0, 0], (e) => { kept = e; left(e); });
+      el.readOnly = false;
+      assert.deepEqual(told, [], `${el.tagName}: left`);
+      H.setIme(true, 10, 50, 100, 24, "", 0, 0);
+      kept.isTrusted = false;
+      sendTo(kept, kept.path);
+      assert.deepEqual([told, el.value], [[], ""], `${el.tagName}: the event again puts nothing in`);
+    }
+    doc.body.removeChild(other);
+  }
+  // a line break alone, typed in a secret's: not put in, and the caret is not moved on by it
+  H.imeAction(4);
+  for (const br of ["\n", "\r", "\r\n"]) {
+    H.setIme(true, 10, 50, 100, 24, "eoldZ", 4, 4);
+    told.length = keys.length = 0;
+    typedIn(pw, { inputType: "insertText", data: br });
+    assert.deepEqual([told, keys, pw.selectionStart], [[], [], 4], `${JSON.stringify(br)} typed in a secret's`);
+    typedIn(pw, { inputType: "insertText", data: "a\r\nb" });
+    assert.deepEqual([shown("eoldZ", [4, 4])[0], pw.value, pw.selectionStart], ["eolda\r\nbZ", "eolda\u2028\u2028bZ", 8], `${JSON.stringify(br)}, then two lines`);
+  }
+  // a "\r\n" typed alone: one character there, the caret gone on by two: the key, and the caret after the break
+  H.imeAction(0);
+  for (const [of, at] of [["eZ", 1], ["eZ", 0], ["eZ", 2], ["a\nb", 1], ["a\nb", 2]]) {
+    const now = of.slice(0, at) + "\n" + of.slice(at);
+    assert.deepEqual(type(of, at, at, now, Math.min(at + 2, now.length), null, "\r\n"), [], `a "\\r\\n" at ${at} of ${JSON.stringify(of)}: no text`);
+    assert.deepEqual([keys, ta.selectionStart, ta.selectionEnd], [[[7, 0]], at + 1, at + 1], `a "\\r\\n" at ${at} of ${JSON.stringify(of)}: the key`);
+  }
+  assert.deepEqual(type("a😀b", 1, 3, "a😁b", 3, "😁"), [[3, "", 1, 3], [0, "😁", 0, 0]], "one emoji over another");
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
 
 // 5. a secret's field as the UI says it each frame (ime_action before every set_ime): focus kept, no blur or
 // refocus, the textarea empty; then a plain field: the password input emptied, the textarea focused again
@@ -1280,6 +1637,7 @@ function bubble(type, el, init = {}) {
     el.dispatch("compositionupdate", { data });
     mine.saying = false;
     el.value += data;
+    el.selectionStart = el.selectionEnd = el.value.length;
     el.dispatch("input", { isComposing: true, inputType: "insertCompositionText", data });
   };
   const choose = (data) => { const { el } = at; at = null; el.dispatch("compositionend", { data }); };
@@ -1757,4 +2115,4 @@ function bubble(type, el, init = {}) {
   RH.stop();
 }
 
-console.log("test-host-ime: OK (19 cases)");
+console.log("test-host-ime: OK (20 cases)");

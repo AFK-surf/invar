@@ -486,6 +486,7 @@ fn idle_prewarm_scratch_field(
     line: fn() { 20.0 },
     tracking: fn() { 0.0 },
     max_lines: fn() { max_lines },
+    one_line: max_lines <= 1,
     hint: fn() { hint },
     shorter: no_words,
     trim: false,

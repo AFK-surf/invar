@@ -71,6 +71,8 @@ struct TreeField {
   line : () -> Double
   tracking : () -> Double
   max_lines : () -> Int
+  // (a field of one line, which holds no line breaks: how many lines `max_lines_by` shows for now says nothing of that)
+  one_line : Bool
   hint : () -> String
   shorter : Array[String]
   trim : Bool
@@ -303,8 +305,9 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// selection by the person, what it was and what it is (Ctx::editor's `on_edit`), at that edit's moment.
 /// `command_sends`: where Enter is a new line, ⌘Enter (Ctrl+Enter elsewhere) gives its words up (Ctx::editor's).
 /// `max_lines_by`: how many lines it shows at most as it is now, followed (in place of `max_lines`: a share of the
-/// window's height). `paste_limit_by`: from how many characters a paste is given up as it is now, followed (in place of
-/// `paste_limit`: a bound an answer says later, none while what it goes to cannot take one). `max_length` /
+/// window's height; its words hold line breaks however few it shows, one line too). `paste_limit_by`: from how many
+/// characters a paste is given up as it is now, followed (in place of `paste_limit`: a bound an answer says later, none
+/// while what it goes to cannot take one). `max_length` /
 /// `max_length_by`: at most how many UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit;
 /// surrogate pairs are never split, rejected inserts at the cap preserve undo history, and `Field::set` is unaffected).
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
@@ -381,6 +384,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     Some(s) => fn() { s.get() }
     Option::None => fn() { placeholder }
   }
+  let one_line = max_lines_by is Option::None && max_lines <= 1
   let most = match max_lines_by {
     Some(f) => f
     Option::None => fn() { max_lines }
@@ -436,10 +440,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     let mut enter_sends_auto = false
     match enter_sends {
       Some(sends) => st.enter_sends = sends
-      Option::None if hostapi::ime_action_own_key(ime_action) || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
+      Option::None if hostapi::ime_action_own_key(ime_action) || one_line => st.enter_sends = true
       Option::None => {
         enter_sends_auto = true
-        st.enter_sends = signals::untracked(fn() { enter_sends_by(most(), ime_action) })
+        st.enter_sends = signals::untracked(fn() { enter_sends_by(2, ime_action) })
       }
     }
     st.command_sends = command_sends
@@ -482,6 +486,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       line: line_fn,
       tracking: tracking_fn,
       max_lines: most,
+      one_line: one_line,
       hint: hint,
       shorter: shorter,
       trim: trim,
@@ -539,7 +544,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       g().editors.set(tree_said_id(id), st)
       // (more lines than it shows: its words scroll in it as an old view's field's do, the wheel, a finger
       // (Ctx::editor's scroll_state), how far the layout's (Ctx::lay_out_field))
-      if max_lines_by is Some(_) || max_lines > 1 {
+      if !one_line {
         let sw = signals::untracked(fn() { g().scroll_state(tree_said_id(id), true) })
         sw.field = true
       }
@@ -998,7 +1003,7 @@ fn tree_fields_asked_told() -> Unit {
 fn tree_field_picked_whole(id : Int, first~ : Bool = false) -> Unit {
   guard h_feel() != 1 && h_feel() != 2 && tree_said_ids.get(id) is Some(n) && tree_fields.get(n) is Some(tf) else { return }
   let st = tf.st
-  guard signals::untracked(tf.max_lines) <= 1 && !(first && (st.anchor != st.caret || st.caret == st.caret_put || st.pick_wait is Some(_))) else { return }
+  guard tf.one_line && !(first && (st.anchor != st.caret || st.caret == st.caret_put || st.pick_wait is Some(_))) else { return }
   Field::{ st: st }.pick(0, utf16::len(st.text))
 }
 

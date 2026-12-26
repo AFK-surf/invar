@@ -1,4 +1,5 @@
 import "signals"
+import "utf16"
 import "view"
 
 fn sln_check(cond : Bool, msg : String) -> Unit {
@@ -243,36 +244,71 @@ test "field_single_line_newline: Android text_state remaps UTF-16 offsets across
   t.dispose()
 }
 
-test "field_single_line_newline: dynamic max_lines_by switches between multi-line and single-line" {
-  let lines_sig = signals::signal(3)
+test "field_single_line_newline: a field max_lines_by shows in one line keeps its line breaks, a field of one line has none" {
+  let key_z = key_of_char('z')
+  for one in [false, true] {
+    let lines_sig = signals::signal(3)
+    let fld = Field::new(text="")
+    let sent : Array[String] = []
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = if one {
+        field(root, fld, max_lines=1, submitted=fn(s) { sent.push(s) }, label="Note").width(300.0)
+      } else {
+        field(root, fld, max_lines_by=fn() { lines_sig.get() }, submitted=fn(s) { sent.push(s) }, label="Note").width(300.0)
+      }
+    })
+    fld.focus()
+    t.draw()
+    // (its window gets short: one line shows)
+    lines_sig.set(1)
+    t.draw()
+    let want = if one { "a b" } else { "a\nb" }
+    // (pasted; committed whole, as a soft keyboard's clipboard strip does; the whole text said anew by the host)
+    for way in [0, 1, 2] {
+      fld.set("")
+      t.draw()
+      match way {
+        0 => t.paste("a\nb")
+        1 => on_text(0, "a\nb", 0, 0)
+        _ => on_text(text_state, "a\nb", 3, 3)
+      }
+      t.draw()
+      sln_check(fld.text() == want, "one \{one}, way \{way}: got '\{fld.text()}'")
+      sln_check(fld.selection() == (3, 3), "one \{one}, way \{way}: caret at the end, got \{sln_sel_str(fld.selection())}")
+      t.key(key_z, mods=mod_cmd)
+      sln_check(fld.text() == "", "one \{one}, way \{way}: undone, got '\{fld.text()}'")
+      t.key(key_z, mods=mod_cmd | mod_shift)
+      sln_check(fld.text() == want, "one \{one}, way \{way}: done again, got '\{fld.text()}'")
+    }
+    // (Shift+Enter, then the line typed on it; Enter gives the words up)
+    fld.set("a")
+    fld.pick(1, 1)
+    t.key(key_enter, mods=mod_shift)
+    t.type_text("b")
+    sln_check(fld.text() == (if one { "ab" } else { "a\nb" }), "one \{one}: Shift+Enter, got '\{fld.text()}'")
+    t.draw()
+    t.key(key_enter)
+    sln_check(sent == [fld.text()], "one \{one}: Enter gives up what it holds, got \{sent.length()}")
+    // (as many lines again as before)
+    lines_sig.set(3)
+    t.draw()
+    sln_check(fld.text() == (if one { "ab" } else { "a\nb" }), "one \{one}: kept as its window grows, got '\{fld.text()}'")
+    t.dispose()
+  }
+}
+
+test "field_single_line_newline: a finger's Enter is a new line in a field max_lines_by shows in one line" {
   let fld = Field::new(text="")
+  let sent : Array[String] = []
   let t = Tester::tree(fn(root : view::View) {
-    let _ = field(root, fld, max_lines_by=fn() { lines_sig.get() }, label="Dyn").width(300.0)
-  })
+    let _ = field(root, fld, max_lines_by=fn() { 1 }, submitted=fn(s) { sent.push(s) }, label="Note").width(300.0)
+  }, platform=2)
   fld.focus()
   t.draw()
-
-  // At max_lines = 3: newlines preserved
-  t.paste("a\nb")
-  sln_check(fld.text() == "a\nb", "max_lines=3 must preserve newline on paste: got '\{fld.text()}'")
-
-  // Switch to max_lines = 1: newlines sanitized, Shift+Enter ignored
-  lines_sig.set(1)
-  t.draw()
-  fld.set("")
-  t.paste("x\ny\n")
-  sln_check(fld.text() == "x y", "max_lines=1 via max_lines_by must sanitize paste: got '\{fld.text()}'")
-  t.key(key_enter, mods=mod_shift)
-  sln_check(fld.text() == "x y", "max_lines=1 via max_lines_by must block Shift+Enter: got '\{fld.text()}'")
-
-  // Switch back to max_lines = 3: newlines preserved again
-  lines_sig.set(3)
-  t.draw()
-  fld.set("")
-  t.paste("p\nq")
-  sln_check(fld.text() == "p\nq", "switching back to max_lines=3 must preserve newline: got '\{fld.text()}'")
-  t.key(key_enter, mods=mod_shift)
-  sln_check(fld.text() == "p\nq\n", "switching back to max_lines=3 must allow Shift+Enter: got '\{fld.text()}'")
+  t.type_text("a")
+  t.key(key_enter)
+  t.type_text("b")
+  sln_check(fld.text() == "a\nb" && sent.is_empty(), "a finger's Enter: got '\{fld.text()}', sent \{sent.length()}")
   t.dispose()
 }
 
@@ -470,4 +506,137 @@ test "field_single_line_newline: IME composing kind 1 sanitizes line breaks on s
   sln_check(fld.st.retell, "pure newline kind 1 composing must set retell=true")
   t.draw()
   t.dispose()
+}
+
+test "field_single_line_newline: a secret keeps the line breaks inside a key, however it is put in" {
+  let key = "-----BEGIN PRIVATE KEY-----\nTUFERS1VUC1GT1ItVEVTVFM=\r\nTk9ULUEtS0VZ\n-----END PRIVATE KEY-----\n"
+  for secret in [true, false] {
+    let flat = "-----BEGIN PRIVATE KEY----- TUFERS1VUC1GT1ItVEVTVFM= Tk9ULUEtS0VZ -----END PRIVATE KEY-----"
+    let want = if secret { key } else { flat }
+    let fld = Field::new(text="")
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="Key", secret=secret).width(300.0)
+    })
+    fld.focus()
+    t.draw()
+    // (pasted; committed whole, as a soft keyboard's clipboard strip does; the whole text said anew by the host)
+    for way in [0, 1, 2] {
+      fld.set("")
+      t.draw()
+      if way == 0 {
+        t.paste(key)
+      } else if way == 1 {
+        on_text(0, key, 0, 0)
+      } else {
+        let n = utf16::len(key)
+        on_text(text_state, key, n, n)
+      }
+      sln_check(fld.text() == want, "secret \{secret}, way \{way}: got '\{fld.text()}'")
+      let n = utf16::len(want)
+      sln_check(fld.selection() == (n, n), "secret \{secret}, way \{way}: caret at the end, got \{sln_sel_str(fld.selection())}")
+      t.draw()
+    }
+    // (a token copied with the end of its line: the break at its end goes)
+    fld.set("")
+    on_text(0, "token\n", 0, 0)
+    sln_check(fld.text() == "token", "secret \{secret}: a break at the end goes, got '\{fld.text()}'")
+    t.dispose()
+  }
+}
+
+test "field_single_line_newline: a secret's words replaced by a key that ends as they did keep its line breaks, said as an edit or whole" {
+  for case in [("a\nbb\n", 0, 5, "c\nb\n", "c\nb\n"), ("a\nbb\n", 2, 5, "c\nb\n", "a\nc\nb\n"), ("a\nbb\n", 2, 2, "c\n", "a\ncbb\n"), ("a\nbb\n", 0, 5, "\r\n", "")] {
+    let (was, from, to, put, want) = case
+    let whole = sub(was, 0, from) + put + sub(was, to, utf16::len(was))
+    let at = from + utf16::len(put)
+    // (said with the edit; whole alone; with an edit that does not make it; whole over what is composed)
+    for way in [0, 1, 2, 3] {
+      let fld = Field::new(text="")
+      let t = Tester::tree(fn(root : view::View) {
+        let _ = field(root, fld, max_lines=1, label="Key", secret=true).width(300.0)
+      })
+      fld.focus()
+      t.draw()
+      t.paste(was)
+      sln_check(fld.text() == was, "pasted: got '\{fld.text()}'")
+      on_text(3, "", from, to)
+      if way == 0 {
+        t.ime_state_op(whole, at, at, from, to, put)
+      } else if way == 1 {
+        t.ime_state(whole, at, at)
+      } else if way == 2 {
+        t.ime_state_op(whole, at, at, from, to + 9, put)
+      } else {
+        on_text(1, "zb\n", 3, 0)
+        t.ime_state(whole, at, at)
+      }
+      t.draw()
+      sln_check(fld.text() == want, "\{from} to \{to} made '\{put}', way \{way}: got '\{fld.text()}'")
+      let n = from + utf16::len(want) - (utf16::len(was) - (to - from))
+      sln_check(fld.selection() == (n, n), "\{from} to \{to} made '\{put}', way \{way}: caret at its end, got \{sln_sel_str(fld.selection())}")
+      t.dispose()
+    }
+  }
+}
+
+test "field_single_line_newline: a composing caret said inside a surrogate pair stands before it, in a field of one line and of more" {
+  for secret in [true, false] {
+    for lines in [0, 1, 3] {
+      let fld = Field::new(text="")
+      let t = Tester::tree(fn(root : view::View) {
+        let _ = field(root, fld, max_lines_by=fn() { lines }, label="Words", secret=secret).width(300.0)
+      })
+      fld.focus()
+      t.draw()
+      for said in [("A\r\n\u{1F600}\nB", 4, 3), ("A\u{1F600}B", 2, 1)] {
+        let (words, at, want) = said
+        on_text(1, words, at, 0)
+        sln_check(fld.st.marked_caret == want, "secret \{secret}, \{lines} lines, \{at}: got \{fld.st.marked_caret}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "field_single_line_newline: a key composed over a secret's words keeps its line breaks wherever the caret stands in it, said as an edit or whole" {
+  let was = "a\nbb\n"
+  let put = "c\nb\n"
+  for around in ["", "z\n"] {
+    let from = utf16::len(around)
+    let whole = around + put + around
+    for in_put in 0..<(utf16::len(put) + 1) {
+      for marked in [true, false] {
+        // (said with the edit; whole alone; with an edit that does not make it)
+        for way in [0, 1, 2] {
+          let fld = Field::new(text="")
+          let t = Tester::tree(fn(root : view::View) {
+            let _ = field(root, fld, max_lines=1, label="Key", secret=true).width(300.0)
+          })
+          fld.focus()
+          fld.set(around + was + around)
+          on_text(3, "", from, from + utf16::len(was))
+          if marked {
+            on_text(1, was, utf16::len(was), 0)
+          }
+          t.draw()
+          let at = from + in_put
+          let (ca, cb) = (from, from + utf16::len(put))
+          if way == 0 {
+            t.ime_state_op(whole, at, at, from, from + utf16::len(was), put, ca~, cb~)
+          } else if way == 1 {
+            t.ime_state(whole, at, at, ca~, cb~)
+          } else {
+            t.ime_state_op(whole, at, at, from, from + utf16::len(was) + 9, put, ca~, cb~)
+          }
+          t.draw()
+          let said = "around '\{around}', caret \{in_put}, marked \{marked}, way \{way}"
+          sln_check(fld.st.display() == whole, "\{said}: got '\{fld.st.display()}'")
+          sln_check(fld.st.display_caret() == at, "\{said}: caret at \{at}, got \{fld.st.display_caret()}")
+          on_text(2, "", 0, 0)
+          sln_check(fld.text() == whole, "\{said}: committed '\{fld.text()}'")
+          t.dispose()
+        }
+      }
+    }
+  }
 }

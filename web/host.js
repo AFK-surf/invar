@@ -21582,8 +21582,40 @@ void main() {
     } catch {}
     return el.scrollLeft || 0;
   }
-  // what the textarea held after the last edit of it (setIme's, or one the input event below has told the app of)
-  let taHad = '';
+  // What stands in the input method's field for a line break of the field's that the browser would change there: a
+  // password input takes breaks out of its value, a textarea makes one of a "\r\n". One character for one, so each place
+  // in it is the field's own; and none a keyboard types, so a space typed over a break is told from it where the edit is
+  // known only by what differs (taEdit). Where what was picked is known, nothing is taken for the same (taPut).
+  const imeBreak = '\u2028';
+  const imeStands = (el, text) => text.replace(el === pw ? /[\r\n]/g : /\r/g, imeBreak);
+  // the field's words as the app has them (said by setIme, or told it by the input event below), and what is picked of
+  // them ([from, to]): what the input held, imeStands says
+  let taText = '';
+  let taPicked = [0, 0];
+  // The one edit the browser is making, from its `beforeinput` till its `input`: the event, the input and what it held, what
+  // was picked there and whether it had the focus (`on`), and the text to come: `said` where it has line breaks in it (else
+  // null). It is nobody's once that `input` has told it, the browser's turn is over (a timer), or the field, its words or
+  // the focus is another's.
+  let imeEdit = null;
+  // `text`, the field's words or some of them as `el` stands for them, put in it whole with `s` to `e` picked.
+  function imeHold(el, text, s, e) {
+    taText = text;
+    taPicked = [s, e];
+    text = imeStands(el, text);
+    const changed = el.value !== text || el.selectionStart !== s || el.selectionEnd !== e;
+    if (el.value !== text) el.value = text;
+    if (el.selectionStart !== s || el.selectionEnd !== e) el.setSelectionRange(s, e);
+    // pre-scroll the hidden field to the caret so the first IME keystroke does not snap scrollTop/scrollLeft
+    if (changed && typeof el.scrollWidth === 'number') {
+      if (s === 0 && e === 0) {
+        el.scrollTop = 0;
+        el.scrollLeft = 0;
+      } else if (s === text.length && e === text.length) {
+        el.scrollTop = el.scrollHeight;
+        el.scrollLeft = el.scrollWidth;
+      }
+    }
+  }
   // The hidden password input beside a window's textarea (`ref`), the input method's field for a secret's field
   // (H.imeAction's 4): a secret's words are never put in a textarea, which the browser and assistive technology read
   // as plain text. Styled as the textarea is, out of sight and out of the Tab order.
@@ -21608,6 +21640,7 @@ void main() {
   const isImeEl = (el) => el != null && (el === ta || (pw != null && el === pw));
   H.setIme = (active, x, y, w, h, text, s, e) => {
     imeActive = active;
+    imeEdit = null;
     const el = imeEl(), other = el === ta ? pw : ta;
     if (active && composing && doc.activeElement === el) {
       imePendingPos = [x, y, h];
@@ -21634,20 +21667,7 @@ void main() {
     // NSTextInputClient, Android's InputConnection): an input method reads what is before the caret (WeChat's puts a
     // space between Chinese and Latin by it); left alone while it composes
     if (active && !composing) {
-      const changed = el.value !== text || el.selectionStart !== s || el.selectionEnd !== e;
-      if (el.value !== text) el.value = text;
-      if (el.selectionStart !== s || el.selectionEnd !== e) el.setSelectionRange(s, e);
-      // pre-scroll the hidden field to the caret so the first IME keystroke does not snap scrollTop/scrollLeft
-      if (changed && typeof el.scrollWidth === 'number') {
-        if (s === 0 && e === 0) {
-          el.scrollTop = 0;
-          el.scrollLeft = 0;
-        } else if (s === text.length && e === text.length) {
-          el.scrollTop = el.scrollHeight;
-          el.scrollLeft = el.scrollWidth;
-        }
-      }
-      taHad = text;
+      imeHold(el, text, s, e);
     }
     if (!active) {
       composing = false;
@@ -21657,7 +21677,7 @@ void main() {
       // (a secret is not kept once its field lets go)
       if (pw && pw.value) {
         pw.value = '';
-        if (el === pw) taHad = '';
+        if (el === pw) { taText = ''; taPicked = [0, 0]; }
       }
       if (isImeEl(doc.activeElement)) doc.activeElement.blur();
     }
@@ -21711,7 +21731,8 @@ void main() {
       imePendingPos = null;
       if (prevEl && prevEl.style) prevEl.style.width = '';
       prevEl.value = '';
-      taHad = '';
+      taText = '';
+      taPicked = [0, 0];
     }
     if (doc.activeElement === prevEl) {
       composing = false;
@@ -21756,7 +21777,9 @@ void main() {
     composing = false;
     compHasData = false;
     imePendingPos = null;
-    taHad = '';
+    taText = '';
+    taPicked = [0, 0];
+    imeEdit = null;
     const wid = winActive;
     let ended = false, waits = false;
     old.addEventListener('compositionend', () => {
@@ -21801,6 +21824,60 @@ void main() {
     if (from > 0 && (now.charCodeAt(from - 1) & 0xfc00) === 0xd800) from--;
     if (tail > 0 && (now.charCodeAt(now.length - tail) & 0xfc00) === 0xdc00) tail--;
     return [from, was.length - tail, now.slice(from, now.length - tail)];
+  }
+
+  // The text that stands in the input, which held `held`, over what was picked there ([from, to]) and nothing else changed:
+  // the text said (`data`, if the browser says it), or one that ends at the caret (not always so where Chrome makes one
+  // character of two). null where it is not that (a correction reaches past what is picked).
+  function taPut(held, now, caret, from, to, data) {
+    const end = now.length - (held.length - to);
+    if (to > held.length || end < from) return null;
+    if (now.slice(0, from) !== held.slice(0, from) || now.slice(end) !== held.slice(to)) return null;
+    const put = now.slice(from, end);
+    return put === data || caret === end ? put : null;
+  }
+
+  // How much of `a` and `b` is the same from their start, and from their end.
+  function taSame(a, b) {
+    const most = Math.min(a.length, b.length);
+    let head = 0, tail = 0;
+    while (head < most && a[head] === b[head]) head++;
+    while (tail < most && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+    return [head, tail];
+  }
+
+  // Where the browser has put the text `said`, which has line breaks in it, in `el`: the words before it and after it, as
+  // `now` holds them, or null where it is not there. The breaks are not there as they were said: a textarea makes "\n" of
+  // each, a password input a space (Chrome, which leaves out those at the end) or nothing. It is over what was picked
+  // (`from` to `to`) of what the input held as last seen, or, where the page has done more there since, where the most is
+  // left of that before it and after it. (Not by the caret: Chrome puts it as if the page had not moved it.)
+  function taFind(el, now, { held, from, to, said }) {
+    const forms = el === pw
+      ? [said.replace(/[\r\n]+$/, '').replace(/\r\n?|\n/g, ' '), said.replace(/\r\n?|\n/g, ' '), said.replace(/[\r\n]+/g, '')]
+      : [said.replace(/\r\n?/g, '\n')];
+    const before = held.slice(0, from), after = held.slice(to);
+    for (const put of forms) if (now === before + put + after) return [before, after];
+    for (const put of forms) {
+      let found = null, most = -1;
+      for (let at = put ? now.indexOf(put) : -1; at >= 0; at = now.indexOf(put, at + 1)) {
+        const parts = [now.slice(0, at), now.slice(at + put.length)];
+        const left = taSame(held, parts[0])[0] + taSame(held, parts[1])[1];
+        if (left > most) [found, most] = [parts, left];
+      }
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // `text`, read in the input where it stands for some of the app's words `had`, with their own line breaks for what stands
+  // for them there, counted from its start, or (`back`) from its end.
+  function taOwn(el, had, text, back) {
+    if (!text.includes(imeBreak)) return text;
+    const held = imeStands(el, had), own = [];
+    for (let i = 0; i < held.length; i++) if (held[i] === imeBreak) own.push(had[i]);
+    const n = text.split(imeBreak).length - 1;
+    let i = back ? own.length - n : 0;
+    return text.replaceAll(imeBreak, () => own[i++] ?? imeBreak);
   }
 
   function pos(e) {
@@ -22375,21 +22452,104 @@ void main() {
     // voice input writes a guess and replaces it as it hears more (iOS's dictation selects its last guess and inserts
     // the next over it; another's keyboard may delete it key by key and type the next), corrections and suggestions
     // replace a word, each an event whose data is only the new words. (The textarea is given the field's words again
-    // as the app says them, setIme.)
+    // as the app says them, setIme.) A text put in where the caret is, or over what is picked, is told as just that: what
+    // is typed over the same, or over a break by what stands for it (imeBreak), makes no difference to be found. What
+    // is picked is known by the `beforeinput`. Where none comes (a page's own command) it is what was after the last edit,
+    // if the page has not picked others since: so what stands there for a break (imeBreak) is the app's own still, unless
+    // the text said is just that. A text of several lines a page's command puts in Chrome tells in an `input` for each line
+    // and each break, all of it in the textarea by the first: the rest put nothing in where the caret is.
+    //
+    // The browser changes the line breaks of a text it puts in (taFind). So a text said with some in its `beforeinput` is
+    // looked for in the input as its `input` comes, told as it was said, and stands there after as such a text does. The rest
+    // of the edit is what differs from the app's words before it and after it: what the page has put in there meanwhile.
+    // Each is told with its place in the app's words, and with their own line breaks (taOwn).
+    const typedBreak = (type) => !type || type === 'insertText' || type === 'insertLineBreak' || type === 'insertParagraph';
+    const lineEnd = /^(\r\n?|\n)$/;
+    // `from` to `to` of the app's words picked there, where they are not; `put` over them
+    const tellPicked = (from, to) => { if (to > from || taPicked[0] !== from || taPicked[1] !== to) cb.text(3, '', from, to); };
+    const tellPut = (from, to, put) => {
+      if (to === from && !put) return;
+      tellPicked(from, to);
+      cb.text(0, put, 0, 0);
+    };
+    // (Heard first of all in the field. What the input holds and what is picked there is read then, and again last of all at
+    // each place the event comes by on its way out, by a listener put there now: the page may change it as it hears of the
+    // event anywhere, and may stop it there. Only what is done by a listener that stops it for the others of its own place
+    // too (stopImmediatePropagation) is not seen.)
+    onIme('beforeinput', (e, field) => {
+      if (e.isComposing || composing || (!e.isTrusted && imeEdit?.said)) return;
+      const text = e.data ?? e.dataTransfer?.getData('text/plain');
+      const said = text && /[\r\n]/.test(text) && e.isTrusted ? text : null;
+      // (a password input takes in no line breaks alone, but Chrome moves its caret on by them)
+      if (said && field === pw && /^[\r\n]+$/.test(said) && e.cancelable) e.preventDefault();
+      const edit = imeEdit = { e, field, text, said };
+      const seen = () => Object.assign(edit, {
+        held: field.value, from: field.selectionStart, to: field.selectionEnd, on: field.ownerDocument.activeElement === field,
+      });
+      seen();
+      const over = new AbortController();
+      for (const at of e.composedPath()) at.addEventListener('beforeinput', (x) => { if (x === e) seen(); }, { signal: over.signal });
+      win.setTimeout(() => {
+        over.abort();
+        if (imeEdit === edit) imeEdit = null;
+      }, 0);
+    }, (target, name, f, opts) => onInput(target, name, f, { ...opts, capture: true }));
     onIme('input', (e, field) => {
       if (e.isComposing || composing) return;
-      const was = taHad, now = field.value;
-      taHad = now;
-      const [from, to, put] = taEdit(was, now, field.selectionStart);
+      const edit = imeEdit?.field === field && imeEdit.on && !imeEdit.e.defaultPrevented ? imeEdit : null;
+      const had = taText, was = imeStands(field, had), now = field.value, caret = field.selectionStart;
+      const data = e.data ?? edit?.text;
+      const { held, from: s, to: z } = edit || { held: was, from: taPicked[0], to: taPicked[1] };
+      // (said by the `beforeinput`, where the browser could put it in, or by this one itself, or read where it was put)
+      let said = edit?.said || (/[\r\n]/.test(e.data || '') ? e.data : null), there = null;
+      if (!edit?.said || (e.isTrusted && field === doc.activeElement && !field.readOnly && !field.disabled)) {
+        if (said) there = taFind(field, now, { held, from: s, to: z, said });
+        if (!there && !edit?.said) {
+          said = taPut(held, now, caret, s, z, data);
+          // (what was picked is not sure, and what stands for a break of the app's may be left of it)
+          if (!edit && said !== data && said?.includes(imeBreak) && held.slice(s, z).includes(imeBreak)) said = null;
+          if (said !== null) there = [held.slice(0, s), held.slice(z)];
+        }
+      }
+      if (there || !edit?.said) imeEdit = null;
+      if (there) {
+        const [before, after] = there;
+        let from = taSame(was, before)[0];
+        const same = Math.min(taSame(was, after)[1], was.length - from);
+        let to = was.length - same, rest = after.length - same;
+        if (from > 0 && (was.charCodeAt(from - 1) & 0xfc00) === 0xd800) from--;
+        if (to < was.length && (was.charCodeAt(to) & 0xfc00) === 0xdc00) { to++; rest++; }
+        const over = had.slice(from, to);
+        const head = taOwn(field, over, before.slice(from), false), tail = taOwn(field, over, after.slice(0, rest), true);
+        const put = head + said + tail, at = from + head.length + said.length;
+        // (typed alone where nothing is picked: a line's end, the key; the caret after the one character it is there)
+        if (put === said && from === to && lineEnd.test(said) && typedBreak(e.inputType)) {
+          tellPicked(from, to);
+          tapKey(7, 0);
+          imeHold(field, had.slice(0, from) + '\n' + had.slice(to), from + 1, from + 1);
+          return;
+        }
+        tellPut(from, to, put);
+        if (tail) cb.text(3, '', at, at);
+        imeHold(field, had.slice(0, from) + put + had.slice(to), at, at);
+        return;
+      }
+      let [from, to, put] = taEdit(was, now, caret);
+      put = taOwn(field, had.slice(from, to), put, false);
       // (a line's end typed by a keyboard that does not send the key: as the key, ios_app.m's insertText)
-      if (from === to && put === '\n') { tapKey(7, 0); return; }
-      if (to > from) cb.text(3, '', from, to);
-      if (to > from || put) cb.text(0, put, 0, 0);
+      if (from === to && lineEnd.test(put) && typedBreak(e.inputType)) {
+        tellPicked(from, to);
+        tapKey(7, 0);
+      } else tellPut(from, to, put);
+      taText = had.slice(0, from) + put + had.slice(to);
+      taPicked = [caret, field.selectionEnd];
     });
     // The keyboard put away by the person (Safari's Done over it), not by the app: the field lets go of the focus, as
     // the phones' apps' do (or setIme would take the focus back and the keyboard come up again). (The page sent behind
     // blurs the textarea too, and leaves it the focused element.)
     onIme('blur', () => {
+      // (till the page, as it hears of the edit to come, has given the focus back: `seen`)
+      if (imeEdit) imeEdit.on = false;
       if (!imeRefocus && imeActive && keyboardOver() > 0 && !isImeEl(doc.activeElement)) {
         cb.text(7, '', 0, 0);
         H.requestFrame();
@@ -22422,6 +22582,7 @@ void main() {
     onIme('compositionstart', (_, field) => {
       composing = true;
       compHasData = false;
+      imeEdit = null;
       imePendingPos = null;
       if (field === ta) {
         // Expand width during composition and shift left by the prefix width on the caret's line
@@ -22461,7 +22622,9 @@ void main() {
       } else if (field === ta) {
         field.style.left = `${imeX}px`;
       }
-      taHad = field.value;
+      const was = imeStands(field, taText), [from, to, put] = taEdit(was, field.value, field.selectionStart);
+      taText = taText.slice(0, from) + put + taText.slice(to);
+      taPicked = [field.selectionStart, field.selectionEnd];
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
     });
@@ -25463,7 +25626,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taText, taPicked, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     });
   }
@@ -25474,7 +25637,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taText, taPicked, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     } = s);
   }
@@ -25922,7 +26085,7 @@ void main() {
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false, glassLightAngle: 0,
-      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taText: '', taPicked: [0, 0],
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
       surfaceGamutP3: 0, glGamutApplied: false, wgpuGamutApplied: false,

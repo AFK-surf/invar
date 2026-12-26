@@ -15261,7 +15261,7 @@ fn view_key_editor(c : Ctx, focus : Int) -> (Option[EditorState], Bool) {
   match tree_said_ids.get(focus) {
     Some(nid) =>
     match tree_fields.get(nid) {
-      Some(tf) => return (Some(tf.st), (tf.max_lines)() > 1)
+      Some(tf) => return (Some(tf.st), !tf.one_line)
       Option::None => ()
     }
     Option::None => ()

@@ -441,12 +441,46 @@ fn sanitize_single_line_with_map(s : String) -> (String, FixedArray[Int]) {
 }
 
 ///|
-/// Whether this editor is currently configured as single-line (`max_lines <= 1`).
+/// Whether `s`, put in a single-line field, keeps its line breaks: in a secret's, where a break stands inside it. A private
+/// key or a certificate is no key without them, and all the person sees is dots. Breaks only at its ends go as in any field
+/// (a token copied with the end of its line).
+fn EditorState::keeps_line_breaks(self : EditorState, s : String) -> Bool {
+  if !self.secret || !has_nl(s) {
+    return false
+  }
+  let n = utf16::len(s)
+  let mut start = 0
+  while start < n && is_nl(utf16::code_unit_at(s, start).to_int()) {
+    start += 1
+  }
+  let mut end = n
+  while end > start && is_nl(utf16::code_unit_at(s, end - 1).to_int()) {
+    end -= 1
+  }
+  has_nl(sub(s, start, end))
+}
+
+///|
+/// `sanitize_single_line_with_map` of `s` as this field takes it: as it is where it keeps its line breaks.
+fn EditorState::single_line_with_map(self : EditorState, s : String) -> (String, FixedArray[Int]) {
+  if self.keeps_line_breaks(s) {
+    let map = FixedArray::make(utf16::len(s) + 1, 0)
+    for i in 0..<map.length() {
+      map[i] = i
+    }
+    return (s, map)
+  }
+  sanitize_single_line_with_map(s)
+}
+
+///|
+/// Whether this editor holds one line, with no line breaks (`max_lines <= 1`; never where `max_lines_by` says how many
+/// lines it shows: a field of several shown in one while its window is short holds them all the same).
 fn EditorState::is_single_line(self : EditorState) -> Bool {
   match self.tree_node {
     Some(nid) =>
     match tree_fields.get(nid) {
-      Some(tf) if physical_equal(tf.st, self) => signals::untracked(fn() { (tf.max_lines)() <= 1 })
+      Some(tf) if physical_equal(tf.st, self) => tf.one_line
       _ => self.single_line
     }
     Option::None => self.single_line
@@ -456,7 +490,7 @@ fn EditorState::is_single_line(self : EditorState) -> Bool {
 ///|
 fn EditorState::insert_into(self : EditorState, s : String, removed : Array[AtomicSpan]) -> Unit {
   let s_clean = if self.is_single_line() {
-    let cleaned = sanitize_single_line_text(s)
+    let cleaned = if self.keeps_line_breaks(s) { s } else { sanitize_single_line_text(s) }
     if cleaned != s {
       self.retell = true
       if utf16::len(s) > 0 && utf16::len(cleaned) == 0 {
@@ -1342,7 +1376,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
         Some(nid) =>
         match tree_fields.get(nid) {
           Some(tf) if tf.enter_sends_auto =>
-          self.enter_sends = signals::untracked(fn() { enter_sends_by((tf.max_lines)(), self.ime_action) })
+          self.enter_sends = signals::untracked(fn() { enter_sends_by(2, self.ime_action) })
           _ => ()
         }
         Option::None => ()
@@ -1507,15 +1541,15 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     }
   } else if kind == 1 {
     let raw_n = utf16::len(s)
+    // (a caret said between the halves of a surrogate pair is before it, whatever becomes of the line breaks)
+    let raw_start = clamp_utf16_boundary(s, a)
+    let raw_end = clamp_utf16_boundary(s, raw_start + imin(imax(b, 0), raw_n - raw_start))
     let (clean_s, marked_caret) = if self.is_single_line() && has_nl(s) {
-      let (cs, map) = sanitize_single_line_with_map(s)
+      let (cs, map) = self.single_line_with_map(s)
       self.retell = true
-      let raw_start = clamp_utf16_boundary(s, imin(imax(a, 0), raw_n))
-      let raw_end = clamp_utf16_boundary(s, raw_start + imin(imax(b, 0), raw_n - raw_start))
       (cs, map[raw_end])
     } else {
-      let start = imin(imax(a, 0), raw_n)
-      (s, start + imin(imax(b, 0), raw_n - start))
+      (s, raw_end)
     }
     // Clearing marked text (`setMarkedText:@""` / `ime_compose(L"", 0, 0)`) must not delete the
     // committed selection, matching `mac_app.m` which only trims `self.mirror` when `s.length > 0`.
@@ -1567,6 +1601,25 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     let cut_on = self.caret == was_at && utf16::len(self.text) < utf16::len(was)
     self.stand_by(if self.anchor != self.caret || cut_on { Next } else if self.text != was { Before } else if self.caret == was_at { by } else { Next })
   }
+}
+
+///|
+/// What was put in place of what is composed or picked (nothing picked: at the caret), as (start, end) in `now`, where that
+/// is what made `now` of the shown words `was`: the same before and after it, and the caret, from `sa` to `sb`, at its end,
+/// or in it where all of it is what is composed now (`ca` to `cb`), whose caret may be anywhere.
+/// All of it, also where it begins or ends as what it replaced did (words_changed leaves that out, and a line break inside
+/// what was put in then looks like one at its end). None where it was not that, or there is no line break to judge.
+fn EditorState::put_whole(self : EditorState, was : String, now : String, sa : Int, sb : Int, ca : Int, cb : Int) -> Option[(Int, Int)] {
+  guard sa == sb && has_nl(now) else { return Option::None }
+  let (from, to) = if self.marked != "" { (self.caret, self.caret + utf16::len(self.marked)) } else { self.sel() }
+  let n = utf16::len(was)
+  let after = n - to
+  let end = utf16::len(now) - after
+  let at_end = sb == end || ca == from && cb == end && sb >= from && sb < end
+  guard at_end && end >= from && sub(was, 0, from) == sub(now, 0, from) && sub(was, to, n) == sub(now, end, end + after) else {
+    return Option::None
+  }
+  Some((from, end))
 }
 
 ///|
@@ -1656,7 +1709,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
           let clean_ob = raw_to_clean[ob]
           let os_has_nl = has_nl(os)
           let (clean_os, os_map) = if os_has_nl {
-            sanitize_single_line_with_map(os)
+            self.single_line_with_map(os)
           } else {
             (os, FixedArray::make(0, 0))
           }
@@ -1698,14 +1751,21 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
         }
       }
     }
-    // Path B: no valid pending_ops; diff `prev_disp_ts -> s` and sanitize only the newly inserted slice.
+    // Path B: no valid pending_ops; sanitize only the newly inserted slice: what was put in place of what was picked or
+    // composed where `s` and its caret bear that out, else the diff `prev_disp_ts -> s`.
     if !handled {
-      let (raw_p_start, _, raw_new_end) = words_changed(prev_disp_ts, s)
+      let (raw_p_start, raw_new_end) = match self.put_whole(prev_disp_ts, s, clamped_sa, clamped_sb, raw_ca, raw_cb) {
+        Some(put) => put
+        None => {
+          let (from, _, to) = words_changed(prev_disp_ts, s)
+          (from, to)
+        }
+      }
       let p_start = if raw_p_start > 0 && !is_utf16_boundary(s, raw_p_start) { raw_p_start - 1 } else { raw_p_start }
       let new_end = if raw_new_end < raw_n && !is_utf16_boundary(s, raw_new_end) { raw_new_end + 1 } else { raw_new_end }
       let inserted = sub(s, p_start, new_end)
       if has_nl(inserted) {
-        let (clean_ins, ins_map) = sanitize_single_line_with_map(inserted)
+        let (clean_ins, ins_map) = self.single_line_with_map(inserted)
         let clean_s = sub(s, 0, p_start) + clean_ins + sub(s, new_end, raw_n)
         let ins_delta = utf16::len(clean_ins) - (new_end - p_start)
         let map_pos = fn(pos : Int) -> Int {
