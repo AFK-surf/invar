@@ -576,9 +576,8 @@ pub fn liquid_sheet_node(
               } else {
                 let _ = b.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
               }
-              b
-              .padding(view::Live::Is((ovl_sheet_pad, 0.0, ovl_sheet_pad, ovl_sheet_pad)))
-              .margin(view::Live::Is((0.0, 4.0, 0.0, 0.0)))
+              // Keep the first control's 3pt focus ring inside the body clip.
+              b.padding((ovl_sheet_pad, 4.0, ovl_sheet_pad, ovl_sheet_pad))
               // (the resting corner the body sits in: a compact island's, else a regular sheet's)
               lend_enclosed(b, fn() { if is_compact() { ovl_sheet_compact_r() } else { ovl_sheet_radius } }, ovl_sheet_pad)
               body(b)
@@ -693,6 +692,12 @@ pub fn liquid_action_sheet_node(
           loc=loc,
           fn(stack : view::View, dlg : headless::Dialog) -> Unit {
             stack_id_ref.v = Some(stack.id())
+            let has_header = fn() { title() != "" || message() != "" }
+            // Start on the dialog's title and description. Focusing an action here would
+            // scroll a tall header out of sight before the first Tab or swipe.
+            if signals::untracked(has_header) {
+              stack.focus_opens(stack) |> ignore
+            }
             stack
             .gap(view::Live::Is(ovl_action_gap))
             .max_height(view::Live::By(fn() {
@@ -720,35 +725,32 @@ pub fn liquid_action_sheet_node(
               .lends(surface_context_lent, SurfaceContext::Content)
               lend_enclosed(card, fn() { ovl_action_radius }, ovl_action_pad)
               lg_apply_glass_surface(card, fn() { lg_sheet_glass(is_dark_in(card)) }, shadow_by=overlay_shadow_by(card))
-              let has_header = title() != "" || message() != ""
-              if has_header {
-                let _ = card.box(fn(hdr : view::View) -> Unit {
-                  hdr
-                  .shrink(view::Live::Is(0.0))
-                  .padding(view::Live::Is((ovl_action_hdr_px, ovl_action_hdr_py, ovl_action_hdr_px, ovl_action_hdr_py)))
-                  .gap(view::Live::Is(ovl_text_gap))
-                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  if title() != "" {
-                    let _ = hdr.box(fn(w : view::View) -> Unit {
-                      let _ = w
-                      .words(view::Live::By(title), look=words_at(ovl_type_sub, weight=ovl_weight_semibold, wrap=true))
-                      .words_centered(view::Live::Is(true))
-                      .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
-                    })
-                  }
-                  if message() != "" {
-                    let _ = hdr.box(fn(w : view::View) -> Unit {
-                      let _ = w
-                      .words(view::Live::By(message), look=words_at(ovl_type_meta, wrap=true))
-                      .words_centered(view::Live::Is(true))
-                      .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
-                    })
-                  }
-                })
-              }
+              // Let the scroller claim swipes on the header before the dialog ground takes the drag.
+              card.gesture(ui::touch_slop(), drag=fn(_) { () }) |> ignore
               let items_scroll = ui::scroll_box(
                 card,
                 fn(list_inner : view::View) -> Unit {
+                  // A tall header must scroll with the actions, leaving Cancel fixed below the card.
+                  list_inner.show(has_header, fn(hdr) {
+                    hdr
+                    .fills_across(true)
+                    .shrink(0.0)
+                    .padding((ovl_action_hdr_px, ovl_action_hdr_py, ovl_action_hdr_px, ovl_action_hdr_py))
+                    .gap(ovl_text_gap)
+                    .lines_up(Some(view::Along::Middle))
+                    hdr.show(fn() { title() != "" }, fn(w) {
+                      w.words(view::Live::By(title), look=words_at(ovl_type_sub, weight=ovl_weight_semibold, wrap=true))
+                      .words_centered(true)
+                      .ink(fn() { ovl_muted_ink(is_dark_in(w)) })
+                      |> ignore
+                    }, at_once=true)
+                    hdr.show(fn() { message() != "" }, fn(w) {
+                      w.words(view::Live::By(message), look=words_at(ovl_type_meta, wrap=true))
+                      .words_centered(true)
+                      .ink(fn() { ovl_muted_ink(is_dark_in(w)) })
+                      |> ignore
+                    }, at_once=true)
+                  }, at_once=true)
                   list_inner.each(
                     fn() -> Array[ActionSheetKey] {
                       let arr = items()
@@ -769,13 +771,16 @@ pub fn liquid_action_sheet_node(
                       let lbl = info.label
                       let destructive = info.destructive
                       let disabled = info.disabled
-                      if idx > 0 || has_header {
-                        let _ = slot.box(fn(sep : view::View) -> Unit {
-                          sep.padding(view::Live::Is((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0)))
-                          let _ = sep.box(fn(line : view::View) -> Unit {
-                            let _ = line.height(view::Live::Is(Some(ovl_hairline_h))).ground(view::Live::By(fn() { ovl_hairline(is_dark_in(line)) }))
-                          })
-                        })
+                      let divider = fn(sep : view::View) -> Unit {
+                        sep.padding((ovl_list_sep_inset, 0.0, ovl_list_sep_inset, 0.0))
+                        sep.box(fn(line) {
+                          line.height(ovl_hairline_h).ground(fn() { ovl_hairline(is_dark_in(line)) }) |> ignore
+                        }) |> ignore
+                      }
+                      if idx > 0 {
+                        slot.box(divider) |> ignore
+                      } else {
+                        slot.show(has_header, divider, at_once=true)
                       }
                       let _ = headless::button(
                         slot,
@@ -822,7 +827,11 @@ pub fn liquid_action_sheet_node(
                 },
                 fill=false,
               )
-              let _ = items_scroll.shrink(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
+              // Use 3pt of the card's padding for the 2pt focus stroke and its 1pt gap.
+              // Only the clip grows, keeping row positions and scroll limits unchanged.
+              items_scroll.ground_drawn(view::GroundShape::{
+                dx: -3.0, dy: -3.0, dw: 6.0, dh: 6.0, corners: None,
+              }) |> ignore
             })
             let _ = headless::button(
               stack,

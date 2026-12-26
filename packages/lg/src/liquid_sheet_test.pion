@@ -1,0 +1,332 @@
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+test "sheet layout: first field keeps its focus ring inside the body clip" {
+  set_dark(Some(false))
+  for detents in [false, true] {
+    let field = ui::Field::new()
+    let t = ui::Tester::tree(fn(root) {
+      root.fill()
+      liquid_sheet_node(
+        root, fn() { true }, fn() { () }, fn() { "Rename" },
+        fn(body) {
+          liquid_text_field_node(body, field, label=fn() { "Name" }, show_label=false, placeholder="Name") |> ignore
+        },
+        footer=fn(footer) { liquid_button_node(footer, fn() { "Save" }, fn() { () }) |> ignore },
+        detents=detents,
+      ) |> ignore
+    }, w=390.0, h=800.0, scale=2.0, theme=ui_theme)
+    t.run_for(500.0)
+    field.focus()
+    t.frame()
+    require_true(field.focused(), "first field must be focused")
+    guard ui::view_tree() is Some(tree) else { panic("missing sheet tree") }
+    let card = require_drawn(t, "Rename", .Dialog)
+    let footer = require_drawn(t, "Save", .Button)
+    guard fr_find_ring(t.scene(), colors_for(false).accent) is Some((_, top, _, _, _, stroke, _, cut, _, _)) else {
+      panic("missing field focus ring")
+    }
+    // At rest the header, first row and footer have the same positions as before the clip moved.
+    let (height, field_y) = if detents { (416.0, 438.2) } else { (180.7, 673.5) }
+    require_true((card.h - height).abs() < 0.001 && footer.y == 740.0, "sheet height or footer moved with detents=\{detents}")
+    let mut found = false
+    for d in t.drawn() {
+      if d.ring.0 > 0.0 {
+        found = true
+        require_true((d.y - field_y).abs() < 0.001, "first field moved to \{d.y} with detents=\{detents}")
+        require_true(d.ring.0 == 2.0 && d.ring.1 == 1.0, "expected a 2pt stroke with 1pt gap")
+        let (_, clip, _, _) = tree.draw_clip_bounds(d.id)
+        let outer = d.y - d.ring.0 - d.ring.1
+        // The scene rounds to device pixels. Compare each top to its clip in the same coordinate space.
+        require_true(stroke == 2.0 && top == (outer * 2.0).round() / 2.0, "unexpected rendered focus ring at \{top}")
+        require_true(clip <= outer && cut <= top, "field focus ring clipped: \{outer} at \{clip}, drawn \{top} at \{cut}")
+        if detents {
+          require_true((d.y - clip - 4.0).abs() < 0.001, "keep all 4pt inside the body clip")
+        }
+      }
+    }
+    require_true(found, "missing focused first row")
+    assert_apple_ui(t, label="sheet first field", allow_large_overlay=true)
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+let sheet_test_title : String = "Choose how to share the selected documents with everyone in this folder"
+let sheet_test_message : String = "Anyone with the link can view the latest version of these documents. Choose how you want to send them and who can make changes."
+
+fn sheet_actions_case(
+  short~ : Bool = false,
+  width~ : Double = 640.0,
+  title~ : () -> String = fn() { sheet_test_title },
+  message~ : () -> String = fn() { sheet_test_message },
+) -> (ui::Tester, signals::Ref[Int]) {
+  let picked = signals::ref_new(-1)
+  let t = ui::Tester::tree(fn(root) {
+    if short { ui::set_font_scale(Some(2.0)) }
+    root.fill()
+    liquid_action_sheet_node(
+      root, fn() { true }, fn() { () },
+      fn() {
+        let items : Array[LiquidActionSheetItem] = []
+        for i in 0..<6 {
+          items.push(LiquidActionSheetItem::new(label="Action \{i}", on_select=fn() { picked.v = i }))
+        }
+        items
+      },
+      title=title,
+      message=message,
+    ) |> ignore
+  }, w=width, h=if short { 360.0 } else { 800.0 }, platform=if short { 1 } else { 0 }, scale=if short { 3.0 } else { 2.0 }, theme=ui_theme)
+  t.run_for(600.0)
+  (t, picked)
+}
+
+fn sheet_action_viewport(t : ui::Tester) -> view::Drawn {
+  guard ui::view_tree() is Some(tree) else { panic("missing action sheet tree") }
+  let first = require_drawn(t, "Action 0", .Button)
+  guard tree.scroller_over(first.id) is Some(id) else { panic("actions must scroll") }
+  guard tree.drawn_of(id) is Some(scroll) else { panic("missing action viewport") }
+  require_true(scroll.h > 0.0, "action viewport h=\{scroll.h} at y=\{scroll.y}")
+  scroll
+}
+
+fn sheet_actions_at_top(t : ui::Tester) -> view::Drawn {
+  let scroll = sheet_action_viewport(t)
+  let cancel = require_drawn(t, "Cancel", .Button)
+  require_true(cancel.y == 310.0 && cancel.y + cancel.h == 350.0, "Cancel must be fully visible")
+  guard t.rect_of(sheet_test_title) is Some((_, y, _, h)) else { panic("missing action sheet title") }
+  require_true((y - scroll.y - ovl_action_hdr_py).abs() < 0.001 && y + h <= scroll.y + scroll.h, "title scrolled on open: title=\{y}, viewport=\{scroll.y}/\{scroll.h}")
+  scroll
+}
+
+fn sheet_tap_actions(t : ui::Tester, scroll : view::Drawn, picked : signals::Ref[Int], path : String) -> Unit {
+  for i in 0..<6 {
+    let row = require_drawn(t, "Action \{i}", .Button)
+    require_true(row.y >= scroll.y && row.y + row.h <= scroll.y + scroll.h + 0.001, "\{path}: Action \{i} at \{row.y}/\{row.h} outside \{scroll.y}/\{scroll.h}")
+    t.tap(row.x + row.w / 2.0, row.y + row.h / 2.0)
+    require_true(picked.v == i, "\{path}: Action \{i} must respond to a tap")
+  }
+  require_true(require_drawn(t, "Cancel", .Button).y == 310.0, "\{path}: Cancel must stay put")
+}
+
+test "sheet layout: normal action sheet keeps its geometry and scrolls after a resize" {
+  let (t, picked) = sheet_actions_case()
+  let normal = require_drawn(t, "Action 0", .Button)
+  let card = t.drawn_glass()[0]
+  let normal_cancel = require_drawn(t, "Cancel", .Button)
+  require_true(card.1 == 374.0 && card.3 == 368.0 && normal.y == 491.5 && normal_cancel.y == 750.0, "normal action sheet layout changed")
+  assert_apple_ui(t, label="action sheet", allow_large_overlay=true)
+  t.resize(640.0, 360.0)
+  t.set_font_scale(2.0)
+  t.run_for(500.0)
+  let scroll = sheet_actions_at_top(t)
+  t.wheel(320.0, 160.0, 1000.0)
+  t.run_for(500.0)
+  sheet_tap_actions(t, scroll, picked, "wheel")
+  t.dispose()
+}
+
+test "sheet layout: a tall action sheet opens at the title and swipes to all six actions above Cancel" {
+  let (t, picked) = sheet_actions_case(short=true)
+  let scroll = sheet_actions_at_top(t)
+  require_true(t.get(.Dialog, label=sheet_test_title).focused, "opening must leave focus on the dialog")
+  // The gesture starts on the message, with every button still below the fold.
+  require_true(require_drawn(t, "Action 0", .Button).y >= scroll.y + scroll.h, "expected a tall header")
+  t.drag(320.0, 257.0, 320.0, 43.0, steps=20)
+  t.run_for(500.0)
+  require_true(require_drawn(t, "Action 0", .Button).y < scroll.y + scroll.h, "swiping the message must scroll")
+  t.drag(320.0, 257.0, 320.0, 43.0, steps=20)
+  t.run_for(900.0)
+  sheet_tap_actions(t, scroll, picked, "swipe")
+  t.dispose()
+}
+
+test "sheet layout: arrow keys scroll and Tab reveals each action" {
+  for move_outside in [false, true] {
+    let (t, _) = sheet_actions_case(short=true)
+    let scroll = sheet_actions_at_top(t)
+    let first = require_drawn(t, "Action 0", .Button)
+    if move_outside { t.move_to(5.0, 5.0) }
+    t.key(ui::key_code_down)
+    t.run_for(250.0)
+    require_true(require_drawn(t, "Action 0", .Button).y < first.y, "Down must scroll the header")
+    t.key(ui::key_code_up)
+    t.run_for(250.0)
+    sheet_actions_at_top(t) |> ignore
+    t.press("PageDown")
+    t.run_for(250.0)
+    let page = require_drawn(t, "Action 0", .Button).y
+    require_true(page < first.y - 40.0, "PageDown must move farther than one line")
+    t.press("End")
+    t.run_for(250.0)
+    require_true(require_drawn(t, "Action 0", .Button).y < page, "End must reach the last action")
+    t.press("Home")
+    t.run_for(250.0)
+    sheet_actions_at_top(t) |> ignore
+    for i in 0..<6 {
+      t.key(ui::key_tab)
+      t.run_for(250.0)
+      let row = require_drawn(t, "Action \{i}", .Button)
+      require_true(t.get(.Button, label="Action \{i}").focused, "Tab must focus Action \{i}")
+      require_true(row.y >= scroll.y && row.y + row.h <= scroll.y + scroll.h + 0.001, "Tab must reveal Action \{i}")
+    }
+    t.key(ui::key_tab)
+    require_true(t.get(.Button, label="Cancel").focused, "Tab must reach Cancel")
+    require_true(require_drawn(t, "Cancel", .Button).y == 310.0, "keyboard navigation must keep Cancel fixed")
+    t.dispose()
+  }
+}
+
+fn sheet_first_dividers(t : ui::Tester) -> Int {
+  let row = require_drawn(t, "Action 0", .Button)
+  let mut count = 0
+  for d in t.drawn() {
+    if d.alpha > 0.0 && d.ground == ovl_hairline(false) && d.h == ovl_hairline_h && d.y + d.h == row.y &&
+    d.x == row.x + ovl_list_sep_inset && d.w == row.w - 2.0 * ovl_list_sep_inset {
+      count += 1
+    }
+  }
+  count
+}
+
+test "sheet layout: header and first divider follow changes to the title and message" {
+  set_dark(Some(false))
+  let title = signals::signal("")
+  let message = signals::signal("")
+  let (t, _) = sheet_actions_case(title=fn() { title.get() }, message=fn() { message.get() })
+  require_true(t.get(.Button, label="Action 0").focused, "a sheet without a header opens on its first action")
+  let inset = fn() { require_drawn(t, "Action 0", .Button).y - sheet_action_viewport(t).y }
+  require_true(inset() == 0.0, "no divider before the first action")
+  require_true(sheet_first_dividers(t) == 0, "unexpected divider without a header")
+  title.set("Share")
+  t.frame()
+  require_true(t.rect_of("Share") is Some(_) && inset() > 0.0, "title must appear")
+  require_true(sheet_first_dividers(t) == 1, "a title must add the first divider")
+  message.set("Choose a recipient")
+  t.frame()
+  require_true(t.rect_of("Choose a recipient") is Some(_), "message must appear")
+  require_true(sheet_first_dividers(t) == 1, "a title and message must share one divider")
+  title.set("")
+  t.frame()
+  require_true(t.rect_of("Share") is None && inset() > 0.0, "keep a message-only header")
+  require_true(sheet_first_dividers(t) == 1, "a message alone must keep the first divider")
+  message.set("")
+  t.frame()
+  require_true(t.rect_of("Choose a recipient") is None && inset() == 0.0, "remove the empty header and divider")
+  require_true(sheet_first_dividers(t) == 0, "the last header line must take its divider with it")
+  assert_apple_ui(t, label="action sheet without a header", allow_large_overlay=true)
+  t.dispose()
+  set_dark(None)
+}
+
+test "sheet layout: scroll keys work after clicking an opener outside the action sheet" {
+  for titled in [false, true] {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root) {
+      root.fill()
+      root.box(fn(bar) {
+        bar.row(true)
+        liquid_button_node(bar, fn() { "Share" }, fn() { open.set(true) }) |> ignore
+      })
+      liquid_action_sheet_node(
+        root, fn() { open.get() }, fn() { open.set(false) },
+        fn() {
+          let items : Array[LiquidActionSheetItem] = []
+          for i in 0..<16 {
+            items.push(LiquidActionSheetItem::new(label="Action \{i}", on_select=fn() { () }))
+          }
+          items
+        },
+        title=fn() { if titled { "Share document" } else { "" } },
+        message=fn() { if titled { "Choose how to send it." } else { "" } },
+      ) |> ignore
+    }, w=1000.0, h=600.0, theme=ui_theme)
+    t.run_for(300.0)
+    let share = require_drawn(t, "Share", .Button)
+    let x = share.x + share.w / 2.0
+    t.tap(x, share.y + share.h / 2.0)
+    t.run_for(900.0)
+    let scroll = sheet_action_viewport(t)
+    require_true(x < scroll.x, "keep the pointer at the opener")
+    let y = fn() { require_drawn(t, "Action 0", .Button).y }
+    let top = y()
+    t.key(ui::key_code_down)
+    t.run_for(300.0)
+    let down = y()
+    t.press("End")
+    t.run_for(300.0)
+    let last = require_drawn(t, "Action 15", .Button)
+    require_true(down < top && y() < down, "titled=\{titled}: Action 0 at \{top}, Down \{down}, End \{y()}")
+    require_true(last.y + last.h == scroll.y + scroll.h, "End must show the last action")
+    t.press("Home")
+    t.run_for(300.0)
+    require_true(y() == top, "Home must return to the opening position")
+    t.press("PageDown")
+    t.run_for(300.0)
+    require_true(y() < down, "PageDown must move farther than Down")
+    t.press("PageUp")
+    t.run_for(300.0)
+    require_true(y() == top, "PageUp must return to the top")
+    t.dispose()
+  }
+}
+
+test "sheet layout: every edge of the keyboard focus ring fits around the action rows" {
+  set_dark(Some(false))
+  let (t, _) = sheet_actions_case(title=fn() { "" }, message=fn() { "" })
+  guard ui::view_tree() is Some(tree) else { panic("missing action sheet tree") }
+  // The first row already owns focus. Return to it by keyboard to show its ring.
+  t.tab()
+  t.tab(back=true)
+  for i in 0..<6 {
+    if i > 0 { t.tab() }
+    t.run_for(250.0)
+    let row = require_drawn(t, "Action \{i}", .Button)
+    require_true(row.ring.0 == 2.0 && row.ring.1 == 1.0, "missing Action \{i} focus ring")
+    let (left, top, right, bottom) = tree.draw_clip_bounds(row.id)
+    require_true(
+      left <= row.x - 3.0 && top <= row.y - 3.0 && right >= row.x + row.w + 3.0 && bottom >= row.y + row.h + 3.0,
+      "Action \{i}: 3pt ring clipped at \{left},\{top}..\{right},\{bottom} around \{row.x},\{row.y} \{row.w}x\{row.h}",
+    )
+    guard fr_find_ring(t.scene(), colors_for(false).accent) is Some((x, y, w, h, _, stroke, x0, y0, x1, y1)) else {
+      panic("missing rendered action ring")
+    }
+    require_true(stroke == 2.0 && x0 <= x && y0 <= y && x1 >= x + w && y1 >= y + h, "Action \{i}: rendered ring clipped")
+  }
+  assert_apple_ui(t, label="action focus rings", allow_large_overlay=true)
+  t.dispose()
+  set_dark(None)
+}
+
+test "sheet layout: a 156-character title at double text size stays above Cancel in landscape" {
+  let title = "请为本次旅行中拍摄的照片和视频选择分享方式。分享前，请确认所选内容是否包含个人信息、拍摄地点或其他不适合公开的细节。收到链接的朋友可以查看这些照片，并将原始文件保存在自己的设备上。你可以随时更改访问权限，也可以在分享记录中关闭链接。请选择一种适合所有收件人的方式继续。如果还要添加照片，请点取消返回相册重新选择。"
+  require_true(utf16::len(title) == 156, "expected 156 characters")
+  let (t, picked) = sheet_actions_case(short=true, width=800.0, title=fn() { title }, message=fn() { "" })
+  let scroll = sheet_action_viewport(t)
+  guard ui::view_tree() is Some(tree) else { panic("missing action sheet tree") }
+  let cancel = require_drawn(t, "Cancel", .Button)
+  let mut found = false
+  for d in t.drawn() {
+    if d.words == title {
+      found = true
+      let (_, top, _, bottom) = tree.draw_clip_bounds(d.id)
+      require_true(tree.scroller_over(d.id) == Some(scroll.id), "title and actions must share a scroll view")
+      require_true(d.y == scroll.y + ovl_action_hdr_py && d.y >= top && d.y + d.h > bottom, "open at the first line of an overflowing title")
+      require_true(bottom < cancel.y && cancel.y + cancel.h == 350.0, "title must be clipped above Cancel")
+    }
+  }
+  require_true(found, "missing long title")
+  assert_apple_ui(t, label="landscape action title", allow_large_overlay=true)
+  t.drag(400.0, 257.0, 400.0, 43.0, steps=20)
+  t.run_for(600.0)
+  let first = require_drawn(t, "Action 0", .Button)
+  require_true(first.y < scroll.y + scroll.h, "swiping the title must reveal the actions")
+  t.drag(400.0, 257.0, 400.0, 43.0, steps=20)
+  t.run_for(900.0)
+  sheet_tap_actions(t, scroll, picked, "landscape title")
+  assert_apple_ui(t, label="landscape actions", allow_large_overlay=true)
+  t.dispose()
+}

@@ -1,0 +1,62 @@
+test "scroll keys: a focused container prefers the pointed column inside it and otherwise the first column" {
+  let left = Scroll::new()
+  let right = Scroll::new()
+  let outside = Scroll::new()
+  let panels : Array[View] = []
+  let item : Array[View] = []
+  let content = fn(inner : View) {
+    inner.box(fn(row) { row.height(900.0).rigid() }) |> ignore
+  }
+  let tree = Tree::new(fn(root) {
+    root.row(true)
+    panels.push(root.box(fn(panel) {
+      panel.size(600.0, 300.0).row(true).focusable(true)
+      panel.box(fn(v) {
+        v.size(100.0, 300.0).scrolls(Scroll::across(), fn(inner) {
+          inner.box(fn(row) { row.width(900.0).rigid() })
+        })
+      })
+      panel.box(fn(v) { v.size(100.0, 300.0).presses(false).scrolls(Scroll::new(), content) })
+      panel.box(fn(v) { v.size(0.0, 300.0).scrolls(Scroll::new(), content) })
+      panel.box(fn(v) { v.size(200.0, 300.0).scrolls(left, content) })
+      panel.box(fn(v) {
+        v.size(200.0, 300.0).scrolls(right, fn(inner) {
+          // Keep the focus target in view after both Down steps, so focus itself need not scroll.
+          inner.box(fn(row) { row.height(120.0).rigid() })
+          item.push(inner.box(fn(row) { row.height(40.0).rigid().focusable(true) }))
+          content(inner)
+        })
+      })
+    }))
+    root.box(fn(v) { v.size(300.0, 300.0).scrolls(outside, content) })
+  })
+  tree.frame(900.0, 300.0, now=0.0)
+  debug_assert(panels[0].ask_focus(), "focus the container")
+  let down = fn(at : Double) {
+    debug_assert(tree.stroke(6, 0, at, from=tree.focused), "Down at \{at} must be handled")
+    tree.frame(900.0, 300.0, now=at)
+  }
+  // Before the first pointer event, the window centre is over the right column.
+  down(10.0)
+  debug_assert(right.at(tree) == 40.0 && left.at(tree) == 0.0, "use the column at the centre")
+  tree.point_at(5.0, 5.0)
+  down(20.0)
+  debug_assert(left.at(tree) == 40.0 && right.at(tree) == 40.0, "skip horizontal and disabled columns")
+  tree.point_at(750.0, 50.0)
+  down(30.0)
+  debug_assert(left.at(tree) == 80.0 && outside.at(tree) == 0.0, "keep the key in the focused container")
+  tree.point_at(500.0, 50.0)
+  down(40.0)
+  debug_assert(right.at(tree) == 80.0 && left.at(tree) == 80.0, "prefer the pointed column inside")
+  debug_assert(item[0].ask_focus(), "focus a row")
+  tree.frame(900.0, 300.0, now=45.0)
+  debug_assert(right.at(tree) == 80.0 && item[0].focused(), "focus must stay on a visible row")
+  tree.point_at(250.0, 50.0)
+  down(50.0)
+  debug_assert(right.at(tree) == 120.0 && left.at(tree) == 80.0, "the column holding focus still wins, left=\{left.at(tree)} right=\{right.at(tree)}")
+  tree.focus_to(None)
+  tree.point_at(750.0, 50.0)
+  down(60.0)
+  debug_assert(outside.at(tree) == 40.0, "with no focus use the pointed column")
+  tree.dispose()
+}
