@@ -128,23 +128,8 @@ pub fn liquid_drawer_node(
     let init_off_x = sign * (width + inset * 2.0)
     h.show(shown_open, leave=ovl_drawer_leave_ms, fn(s : view::View) -> Unit {
       let slide = motion::NodeWay::new(init_off_x)
-      let closing_by_drag = ui::ref_new(false)
-      let released_by_up = ui::ref_new(false)
+      let release : signals::Ref[Option[(Double, Bool)]] = signals::ref_new(None)
       slide.go(s, 0.0, motion::move_damped)
-      s.reacts(
-        open,
-        fn(on : Bool) -> Unit {
-          if on {
-            closing_by_drag.v = false
-            slide.go(s, 0.0, motion::move_damped)
-          } else if closing_by_drag.v {
-            closing_by_drag.v = false
-          } else {
-            slide.go(s, sign * eff_travel(s), motion::move_damped)
-          }
-        },
-        at_start=false,
-      )
       let vis = fn(n : view::View) -> Double {
         let dismiss_dist = slide.shown(n) * sign
         clamp(1.0 - dismiss_dist / eff_travel(n), 0.0, 1.0)
@@ -182,30 +167,38 @@ pub fn liquid_drawer_node(
           dismiss_threshold=ovl_drawer_dismiss_ratio,
           velocity_threshold=ovl_drawer_dismiss_vel,
           overpull_max=ovl_drawer_overpull_max,
-          on_release=fn(off : Double, vel : Double, will_close : Bool) -> Unit {
-            released_by_up.v = true
+          on_release=fn(off : Double, _vel : Double, will_close : Bool) -> Unit {
             slide.put(off * sign)
-            if will_close {
-              closing_by_drag.v = true
-              let cur_off_x = sign * signals::untracked(fn() { eff_travel(s) })
-              slide.go(s, cur_off_x, motion::move_damped, velocity=vel * sign)
-            } else {
-              slide.go(s, 0.0, motion::move_damped, velocity=vel * sign)
-            }
+            release.v = Some((s.cause_at(), will_close))
           },
           description=subtitle,
           loc=loc,
           fn(card : view::View, dr : headless::Drawer) -> Unit {
+            slide.drives(card, .TranslateX)
+            // on_release precedes on_close. Start the spring once the app has
+            // answered, even when it keeps open true and only dragging changes.
             card.reacts(
               at_start=false,
-              fn() { (dr.dragging(), dr.drag_offset()) },
-              fn(st : (Bool, Double)) -> Unit {
-                if st.0 {
-                  slide.put(st.1 * sign)
-                } else if released_by_up.v {
-                  released_by_up.v = false
-                } else if signals::untracked(open) {
-                  slide.go(card, 0.0, motion::move_damped)
+              fn() { (dr.dragging(), dr.drag_offset(), open()) },
+              fn(st : (Bool, Double, Bool)) -> Unit {
+                let (held, offset, shown) = st
+                if held && shown {
+                  slide.put(offset * sign)
+                } else {
+                  let to = if shown { 0.0 } else { sign * eff_travel(s) }
+                  // An app watch can close the drawer later in this same turn.
+                  // Keep the release speed available until the clock advances.
+                  let speed = match release.v {
+                    Some((at, asked)) if at == card.cause_at() => {
+                      let vel = dr.last_velocity()
+                      // A refusal ends the outward throw. Carrying it farther out
+                      // would turn the drawer twice if the app closes it later.
+                      let v = if shown && asked { dmin(vel, 0.0) } else { vel }
+                      Some(sign * v)
+                    }
+                    _ => None
+                  }
+                  slide.go(card, to, motion::move_damped, velocity?=speed, marks_turn=true)
                 }
               },
             )

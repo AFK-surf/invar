@@ -1,0 +1,315 @@
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+#derive(Eq)
+enum DismissPanel {
+  Left
+  Right
+  Plain
+  Half
+  Full
+}
+
+#derive(Eq)
+enum CloseAnswer {
+  Refuse
+  Undo
+  Reopen
+  Later
+}
+
+fn dismiss_panel(host : view::View, panel : DismissPanel, showing : () -> Bool, close : () -> Unit, body : (view::View) -> Unit) -> Unit {
+  let title = fn() { "Panel" }
+  match panel {
+    .Left | .Right => {
+      let side = if panel == .Left { DrawerSide::Leading } else { DrawerSide::Trailing }
+      liquid_drawer_node(host, showing, close, title, body, side=side, width=300.0) |> ignore
+    }
+    _ => liquid_sheet_node(host, showing, close, title, body, detents=panel != .Plain, expanded=fn() { panel == .Full }) |> ignore
+  }
+}
+
+fn dismiss_drag(t : ui::Tester, panel : DismissPanel, at : view::Drawn) -> Unit {
+  let x = at.x + at.w * 0.5
+  let y = at.y + at.h * 0.5
+  match panel {
+    .Left => t.drag(x, y, x - 220.0, y, steps=8)
+    .Right => t.drag(x, y, x + 220.0, y, steps=8)
+    .Full => t.drag(x, at.y + 20.0, x, at.y + 640.0, steps=12)
+    _ => t.drag(x, at.y + 20.0, x, at.y + 280.0, steps=8)
+  }
+}
+
+fn dismiss_same(t : ui::Tester, before : view::Drawn) -> Unit {
+  let after = require_drawn(t, "Panel", .Dialog)
+  debug_assert((after.x - before.x).abs() < 0.01 && (after.y - before.y).abs() < 0.01, "panel did not return to its original position")
+  debug_assert((after.w - before.w).abs() < 0.01 && (after.h - before.h).abs() < 0.01, "panel did not return to its original size")
+  assert_apple_ui(t, label="returned panel", allow_large_overlay=true)
+  t.assert_idle()
+}
+
+fn dismiss_case(panel : DismissPanel, answer : CloseAnswer, wide~ : Bool = false, reduced~ : Bool = false) -> Unit {
+  ui::set_reduced_motion(Some(reduced))
+  let open = signals::signal(true)
+  let requests = ui::ref_new(0)
+  let inside = ui::ref_new(0)
+  let outside = ui::ref_new(0)
+  let close = fn() {
+    requests.v += 1
+    if requests.v > 1 || answer == .Undo || answer == .Reopen {
+      open.set(false)
+    }
+  }
+  let body = fn(b : view::View) {
+    liquid_button_node(b, fn() { "Apply" }, fn() { inside.v += 1 }, flat=true) |> ignore
+  }
+  let t = ovl_host_case(
+    fn(page, host) {
+      liquid_button_node(page, fn() { "Page" }, fn() { outside.v += 1 }, flat=true) |> ignore
+      if answer == .Undo {
+        host.reacts(fn() { open.get() }, fn(on) {
+          if !on && requests.v == 1 { open.set(true) }
+        }, at_start=false)
+      }
+      dismiss_panel(host, panel, fn() { open.get() }, close, body)
+    },
+    w=if wide { 800.0 } else { 390.0 },
+    h=if wide { 600.0 } else { 780.0 },
+  )
+  t.set_a11y(true)
+  t.host_says_finger(Some(!wide))
+  t.run_shown(springs_out)
+  let before = require_drawn(t, "Panel", .Dialog)
+  let button = require_drawn(t, "Apply", .Button)
+  let began = t.time()
+  dismiss_drag(t, panel, before)
+  debug_assert(requests.v == 1 && inside.v == 0 && outside.v == 0, "one close request and no tap")
+  if answer == .Refuse && panel == .Plain && !reduced {
+    let released = t.time()
+    let distance = require_drawn(t, "Panel", .Dialog).y - before.y
+    let speed = distance * 1000.0 / (released - began)
+    let spring = motion::move_damped
+    let duration = spring.duration(distance, 0.0, speed)
+    for _ in 0..<5 {
+      t.run_shown(ui::input_step_ms)
+      let (offset, _) = spring.value_at(t.time() - released, duration, distance, 0.0, speed)
+      let d = require_drawn(t, "Panel", .Dialog)
+      debug_assert((d.y - before.y - offset).abs() < 0.01, "the returning sheet keeps its release speed")
+    }
+  }
+  if answer == .Reopen {
+    t.run_shown(50.0)
+    debug_assert(!open.untracked(), "accepted before reopening")
+    if !reduced && panel == .Left {
+      let leaving = require_drawn(t, "Panel", .Dialog)
+      debug_assert(before.x - leaving.x > 265.0 && leaving.x + leaving.w > 0.0, "an accepted drag keeps its release speed")
+      open.set(true)
+      t.run_shown(1000.0 / 60.0)
+      let returning = require_drawn(t, "Panel", .Dialog)
+      let step = returning.x - leaving.x
+      debug_assert(step > 0.0 && step < 5.0, "the spring turns with its existing speed")
+    } else {
+      open.set(true)
+    }
+  }
+  if answer == .Later {
+    if !reduced && (panel == .Left || panel == .Right) {
+      let released = require_drawn(t, "Panel", .Dialog)
+      t.run_shown(20.0)
+      let returning = require_drawn(t, "Panel", .Dialog)
+      debug_assert((returning.x - before.x).abs() < (released.x - before.x).abs(), "no throw past the release point while waiting")
+      t.run_shown(100.0)
+    } else {
+      t.run_shown(120.0)
+    }
+    debug_assert(open.untracked(), "still waiting for the decision")
+    open.set(false)
+  } else {
+    if !reduced && panel == .Full {
+      let down = require_drawn(t, "Panel", .Dialog)
+      t.run_shown(100.0)
+      let halfway = require_drawn(t, "Panel", .Dialog)
+      debug_assert(halfway.h > down.h + 1.0 && halfway.h < before.h - 1.0, "the height returns gradually")
+    }
+    t.run_shown(springs_out)
+    debug_assert(open.untracked() && requests.v == 1, "still open without another request")
+    dismiss_same(t, before)
+    t.tap(button.x + button.w * 0.5, button.y + button.h * 0.5)
+    debug_assert(inside.v == 1 && outside.v == 0 && requests.v == 1, "button works where it was")
+    dismiss_drag(t, panel, before)
+    debug_assert(requests.v == 2 && !open.untracked(), "the next drag can close it")
+  }
+  t.run_shown(springs_out)
+  debug_assert(t.drawn_by_name("Panel", role=.Dialog) is None, "panel gone")
+  t.assert_idle()
+  assert_apple_ui(t, label="after dismissal")
+  let page = require_drawn(t, "Page", .Button)
+  t.tap(page.x + page.w * 0.5, page.y + page.h * 0.5)
+  debug_assert(outside.v == 1, "the page gets taps again")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "lg_drawer_returns_when_the_app_refuses_a_drag_on_either_side" {
+  dismiss_case(.Left, .Refuse, wide=true)
+  dismiss_case(.Right, .Refuse)
+}
+
+test "lg_drawer_follows_a_close_undone_by_a_watch" {
+  dismiss_case(.Right, .Undo, wide=true)
+}
+
+test "lg_sheet_returns_after_a_refused_drag_on_narrow_and_wide_windows" {
+  dismiss_case(.Plain, .Refuse)
+  dismiss_case(.Plain, .Refuse, wide=true)
+}
+
+test "lg_sheet_restores_the_detent_after_a_refusal_or_rollback" {
+  dismiss_case(.Half, .Refuse)
+  dismiss_case(.Full, .Undo)
+  dismiss_case(.Full, .Refuse, wide=true)
+}
+
+test "lg_panels_can_reopen_while_leaving_after_a_drag" {
+  for panel in [DismissPanel::Left, .Right, .Plain, .Half, .Full] {
+    dismiss_case(panel, .Reopen)
+  }
+}
+
+test "lg_panels_can_close_after_the_app_decides_later" {
+  for panel in [DismissPanel::Left, .Right, .Plain, .Half, .Full] {
+    dismiss_case(panel, .Later, wide=true)
+  }
+}
+
+test "lg_refused_drag_with_reduced_motion" {
+  dismiss_case(.Left, .Refuse, reduced=true)
+  dismiss_case(.Full, .Refuse, reduced=true)
+}
+
+// The app can turn a close request into a change of its own state first.
+// Capture the panel under the hand and its first five frames on the way out.
+fn accepted_panel_frames(panel : DismissPanel, by_watch : Bool) -> Array[(Double, Double, Double)] {
+  ui::set_reduced_motion(Some(false))
+  let open = signals::signal(true)
+  let requests = signals::signal(0)
+  let t = ovl_host_case(
+    fn(_, host) {
+      host.reacts(fn() { requests.get() }, fn(_) { if by_watch { open.set(false) } }, at_start=false)
+      let close = fn() {
+        requests.set(requests.untracked() + 1)
+        if !by_watch { open.set(false) }
+      }
+      dismiss_panel(host, panel, fn() { open.get() }, close, fn(body) {
+        liquid_button_node(body, fn() { "Apply" }, fn() { () }, flat=true) |> ignore
+      })
+    },
+    w=390.0,
+    h=780.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let at = require_drawn(t, "Panel", .Dialog)
+  let x = at.x + at.w * 0.5
+  let y = if panel == .Left || panel == .Right { at.y + at.h * 0.5 } else { at.y + 20.0 }
+  // 15 pt per frame. Pull the full sheet past its lower detent.
+  let steps = if panel == .Full { 38 } else { 8 }
+  let distance = steps.to_double() * 15.0
+  let (to_x, to_y) = match panel {
+    .Left => (x - distance, y)
+    .Right => (x + distance, y)
+    _ => (x, y + distance)
+  }
+  t.hold_drag(x, y, to_x, to_y, steps=steps)
+  let held = require_drawn(t, "Panel", .Dialog)
+  let frames = [(held.x, held.y, held.h)]
+  t.release(to_x, to_y)
+  for _ in 0..<5 {
+    t.run_shown(ui::input_step_ms)
+    let d = require_drawn(t, "Panel", .Dialog)
+    frames.push((d.x, d.y, d.h))
+  }
+  t.run_shown(springs_out)
+  debug_assert(requests.untracked() == 1 && !open.untracked(), "one accepted close")
+  debug_assert(t.drawn_by_name("Panel", role=.Dialog) is None, "panel gone")
+  t.assert_idle()
+  assert_apple_ui(t, label="after accepted drag")
+  t.dispose()
+  ui::set_reduced_motion(None)
+  frames
+}
+
+test "lg_panels_keep_the_release_speed_and_height_when_a_watch_closes_them" {
+  for panel in [DismissPanel::Left, .Right, .Plain, .Half, .Full] {
+    let direct = accepted_panel_frames(panel, false)
+    let watched = accepted_panel_frames(panel, true)
+    for i in 1..<direct.length() {
+      let (prev, a, b) = (direct[i - 1], direct[i], watched[i])
+      let step = match panel { .Left => prev.0 - a.0; .Right => a.0 - prev.0; _ => a.1 - prev.1 }
+      // From rest the first step would be less than 10 pt.
+      debug_assert(step > if i == 1 { 12.0 } else { 0.0 }, "the panel continues outward at frame \{i}")
+      debug_assert((a.2 - direct[0].2).abs() < 0.01, "the sheet leaves at its release height")
+      debug_assert((a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01 && (a.2 - b.2).abs() < 0.01, "same position and height at frame \{i}")
+    }
+  }
+}
+
+// A short drag changes the visible height, without changing the snap index.
+// Neither a release at that index nor a cancellation calls on_expanded.
+fn check_partial_sheet(full : Bool, cancel : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let changes = ui::ref_new(0)
+  let t = ovl_host_case(
+    fn(_, host) {
+      liquid_sheet_node(
+        host, fn() { true }, fn() { changes.v += 1 }, fn() { "Panel" },
+        fn(body) { liquid_button_node(body, fn() { "Apply" }, fn() { () }, flat=true) |> ignore },
+        detents=true,
+        expanded=fn() { full },
+        on_expanded=fn(_) { changes.v += 1 },
+      ) |> ignore
+    },
+    w=390.0,
+    h=780.0,
+  )
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let before = require_drawn(t, "Panel", .Dialog)
+  let x = before.x + before.w * 0.5
+  let y = before.y + 20.0
+  let distance = if full { 120.0 } else { -120.0 }
+  t.hold_drag(x, y, x, y + distance, steps=8)
+  t.run_shown(300.0)
+  let held = require_drawn(t, "Panel", .Dialog)
+  debug_assert((held.h - before.h + distance).abs() < 0.01, "the sheet follows the hand")
+  if cancel {
+    t.touch(3, x, y + distance)
+  } else {
+    t.release(x, y + distance)
+  }
+  t.run_shown(100.0)
+  let halfway = require_drawn(t, "Panel", .Dialog)
+  let left = (halfway.h - before.h).abs()
+  debug_assert(left > 1.0 && left < distance.abs() - 1.0, "height returns without snapping")
+  let spring = motion::move_damped
+  let duration = spring.duration(held.h, before.h, 0.0)
+  let (expected, _) = spring.value_at(100.0, duration, held.h, before.h, 0.0)
+  debug_assert((halfway.h - expected).abs() < 0.01, "height follows the return spring")
+  t.run_shown(springs_out)
+  debug_assert(changes.v == 0, "no close or change of detent")
+  dismiss_same(t, before)
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "lg_sheet_settles_at_the_same_detent_after_a_short_drag" {
+  check_partial_sheet(false, false)
+  check_partial_sheet(true, false)
+}
+
+test "lg_sheet_settles_at_the_same_detent_after_a_cancelled_drag" {
+  check_partial_sheet(false, true)
+  check_partial_sheet(true, true)
+}
