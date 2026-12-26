@@ -26,10 +26,10 @@ jobs:
       actions: read
       pull-requests: read
     outputs:
-      shaders: ${{ steps.decide.outputs.shaders }}
-      shaders-bake: ${{ steps.decide.outputs.shaders-bake }}
-      host: ${{ steps.decide.outputs.host }}
-      embed: ${{ steps.decide.outputs.embed }}
+      shaders: ${{ steps.pr-reuse.outputs.win_shaders || steps.decide.outputs.shaders }}
+      shaders-bake: ${{ steps.pr-reuse.outputs.win_shaders_bake || steps.decide.outputs.shaders-bake }}
+      host: ${{ steps.pr-reuse.outputs.win_host_tests || steps.decide.outputs.host }}
+      embed: ${{ steps.pr-reuse.outputs.win_embed_smoke || steps.decide.outputs.embed }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -42,6 +42,7 @@ jobs:
           sparse-checkout: |
             scripts/ci-win-relevant.py
             scripts/ci-main-reuse.py
+            scripts/ci-pr-reuse.py
             scripts/ci-win-vcvars.py
             .github/workflows/win-shaders.yml
             examples/embed_host/guest/pion.toml
@@ -104,12 +105,15 @@ jobs:
           shaders_bake=$(python3 scripts/ci-win-relevant.py --job shaders-bake < "$files")
           host=$(python3 scripts/ci-win-relevant.py --job host < "$files")
           embed=$(python3 scripts/ci-win-relevant.py --job embed < "$files")
-          if [[ "$EVENT" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            reuse_args=()
-            [[ "$shaders" == true ]] && reuse_args+=(win-shaders=shaders)
-            [[ "$shaders_bake" == true ]] && reuse_args+=(win-shaders-bake=shaders-bake)
-            [[ "$host" == true ]] && reuse_args+=(win-host-tests=host)
-            [[ "$embed" == true ]] && reuse_args+=(win-embed-smoke=embed)
+          reuse_args=()
+          [[ "$shaders" == true ]] && reuse_args+=(win-shaders=shaders)
+          [[ "$shaders_bake" == true ]] && reuse_args+=(win-shaders-bake=shaders-bake)
+          [[ "$host" == true ]] && reuse_args+=(win-host-tests=host)
+          [[ "$embed" == true ]] && reuse_args+=(win-embed-smoke=embed)
+          if [[ "$EVENT" == pull_request ]]; then
+            # The jobs for the reuse step below: set only here, where the file list was read whole.
+            echo "pr-jobs=${reuse_args[*]}" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             if [[ "${#reuse_args[@]}" -gt 0 ]]; then
               if reuse_out=$(python3 scripts/ci-main-reuse.py --workflow win-shaders.yml --before "$BEFORE" --head "$HEAD" --jobs "${reuse_args[@]}"); then
                 while IFS='=' read -r k v; do
@@ -125,6 +129,29 @@ jobs:
           echo "shaders-bake=$shaders_bake" | tee -a "$GITHUB_OUTPUT"
           echo "host=$host" | tee -a "$GITHUB_OUTPUT"
           echo "embed=$embed" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Reuse this pull request's own earlier pass (Windows jobs)
+        # scripts/ci-pr-reuse.py: any doubt or error leaves the job running.
+        id: pr-reuse
+        if: github.event_name == 'pull_request' && steps.decide.outputs.pr-jobs != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          JOBS: ${{ steps.decide.outputs.pr-jobs }}
+        shell: bash
+        run: |
+          read -ra jobs <<< "$JOBS"
+          # All of the answer or none: a failure or the time limit ends the step here, with nothing handed on.
+          answer=$(timeout 8s python3 scripts/ci-pr-reuse.py --jobs "${jobs[@]}")
+          [[ -z "$answer" ]] || printf '%s\n' "$answer" >> "$GITHUB_OUTPUT"
+
+      - name: Tested merge ${{ steps.pr-reuse.outputs.record }}
+        # Later runs of this pull request read which merge commit this run tested from this step's name.
+        if: steps.pr-reuse.outputs.record != ''
+        run: "true"
 
       - name: Check exact PR target branch for main reuse
         id: main-target

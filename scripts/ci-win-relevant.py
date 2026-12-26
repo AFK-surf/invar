@@ -791,7 +791,8 @@ def self_test():
         ("embed", "win-embed-smoke", "embed"),
     ):
         guard = f"  {name}:\n    needs: win-gate\n    if: needs.win-gate.outputs.{job} == 'true'\n"
-        if guard not in workflow or f"      {job}: ${{{{ steps.decide.outputs.{job} }}}}" not in workflow:
+        reused = f"steps.pr-reuse.outputs.{name.replace('-', '_')}"  # scripts/ci-pr-reuse.py's answer, if it gave one
+        if guard not in workflow or f"      {job}: ${{{{ {reused} || steps.decide.outputs.{job} }}}}\n" not in workflow:
             errors.append(f"{name} must use win-gate's {job} output")
         if f"--job {job} " not in workflow or f"reuse_args+=({name}={job})" not in workflow:
             errors.append(f"{name}: missing path or main reuse decision")
