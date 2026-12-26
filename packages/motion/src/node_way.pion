@@ -19,6 +19,8 @@ pub struct NodeWay {
   // (the path it was on before the one it is on, while it went on that till it was said anew: what its next turn
   // carries as the one before (view::WayTurn's prev0))
   priv mut prev_path : Option[view::HeadPath]
+  // The marked turn and its first zero of speed, for a scale drawn by this way.
+  priv mut scale_turn : Option[view::ScaleTurn]
   // (the measures of nodes it drives (NodeWay::drives), each with its own number to let go by: none till one is said)
   priv mut targets : Option[Array[(Int, view::View, view::WayAxis)]]
   // (the paths it goes and went on, each going on from the one before, for what it puts by a function (NodeWay::drives'
@@ -30,7 +32,7 @@ pub struct NodeWay {
 ///|
 /// At `v`, still.
 pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
+  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, scale_turn: None, targets: Option::None, path: [], places: false }
 }
 
 ///|
@@ -142,6 +144,7 @@ pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis, pla
 /// (what it drives told it no longer goes as it turned: its turns there forgotten)
 fn NodeWay::turns_cleared(self : NodeWay) -> Unit {
   self.prev_path = Option::None
+  self.scale_turn = None
   self.clear_target_turns()
 }
 
@@ -241,6 +244,7 @@ fn NodeWay::note_mid_flight(
   reversed : Bool,
   turns : Bool,
   before : Option[view::HeadPath],
+  marked~ : Bool = false,
   shift~ : Double = 0.0,
 ) -> Unit {
   if reversed {
@@ -259,6 +263,7 @@ fn NodeWay::note_mid_flight(
       self.turns_cleared()
     }
   } else {
+    self.scale_turn = None
     let prev_s = match before {
       Some(p) => Some(head_path_shifted(p, shift))
       Option::None => Option::None
@@ -270,6 +275,12 @@ fn NodeWay::note_mid_flight(
     match (prev_s, self.way.head_path()) {
       (Some(prev), Some(next)) if reversed => {
         let turn = view::WayTurn::{ way_id: self.way.id, at_ms: at, prev0: prev0_s, prev, next }
+        if marked && n.tree.keeps_boxes_changed() {
+          let apex = at + spec.turn_brake_ms(next.from, next.to, next.v0)
+          if apex > at && self.way.goes_at(apex) {
+            self.scale_turn = Some(view::ScaleTurn::{ tree_id: n.tree.phys_id(), owner: n.id(), turn, apex })
+          }
+        }
         match self.targets {
           Some(ts) => {
             for e in ts {
@@ -328,7 +339,7 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   if self.places {
     if goes_on { self.path_on() } else { self.path_cut() }
   }
-  self.note_mid_flight(n, at, to, spec, mid_way, reversed, turns, before)
+  self.note_mid_flight(n, at, to, spec, mid_way, reversed, turns, before, marked=marks_turn)
   self.arm(n)
 }
 
@@ -456,8 +467,7 @@ pub fn NodeWay::goes(self : NodeWay, n : view::View) -> Bool {
 ///|
 /// Where it is as `n` is drawn: at the moment it is drawn at while it goes, where it went once it is there.
 pub fn NodeWay::shown(self : NodeWay, n : view::View) -> Double {
-  self.ended.get() |> ignore
-  self.way.shown_on(n)
+  self.motion(n).0
 }
 
 ///|
@@ -470,5 +480,6 @@ pub fn NodeWay::starts_at(self : NodeWay) -> Double {
 /// Where it is as `n` is drawn and how fast it goes then (per second): Way::motion_on's, still (0) once it is there.
 pub fn NodeWay::motion(self : NodeWay, n : view::View) -> (Double, Double) {
   self.ended.get() |> ignore
+  n.note_scale_way(self.scale_turn)
   self.way.motion_on(n)
 }

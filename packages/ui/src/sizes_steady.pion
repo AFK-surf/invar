@@ -894,7 +894,8 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       let sliver = px > 0.0 &&
       dt1 < 0.5 * period &&
       v1 * toward + eps1 >= 0.2 * dmax(0.0, v0 * toward - eps0)
-      if !sliver && v0.abs() > rows_speed_least && v1.abs() <= 0.25 {
+      if !sliver && v0.abs() > rows_speed_least && v1.abs() <= 0.25 &&
+      !sizes_scale_turn(node, measure, all) {
         return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
@@ -3267,6 +3268,40 @@ fn sizes_spring_turn(before : view::HeadPath, after : view::HeadPath) -> Bool {
   let t = (gone_ms(after.start - before.start) - before.delay) / 1000.0
   let v = head_spring_pos_at(r, k, before.v0, a, t)
   (v - after.v0).abs() <= 1.0e-9 * v.abs()
+}
+
+///|
+/// A spring sent back as a box first appears can slow to a turn between
+/// its second and third frames. Require the very scale carrying that box,
+/// the same marked spring through all three reads, and no change of the
+/// measure underneath it. A turn elsewhere on the tree tells us nothing.
+fn sizes_scale_turn(i : Int, measure : Int, seen : Array[(Double, Double, Double)]) -> Bool {
+  let tb = sizes_tree_buf
+  guard (measure == MEASURE_HEIGHT || measure == MEASURE_WIDTH) &&
+  i >= 0 && i < tb.len && tb.fid_at[i] >= 0 &&
+  sizes_steady.centres.tree is Some(tr) else { return false }
+  let id = view::NodeId::{ at: tb.fid_at[i], gen: tb.fid_gen[i] }
+  let q = if tr.scale_own(id) == 1.0 { tb.parent[i] } else { i }
+  guard q >= 0 && q < tb.len && tb.fid_at[q] >= 0 else { return false }
+  let holder = view::NodeId::{ at: tb.fid_at[q], gen: tb.fid_gen[q] }
+  guard tr.scale_turn_at(holder) is Some((turn, apex, scales)) &&
+  tr.holds(holder, id) && tr.scale_own(holder) == tb.scale[i] && tb.scale[i] == scales[2].1 &&
+  scales[0].1 > 0.0 && seen[1].2 != seen[2].2 &&
+  turn.at_ms == seen[0].1 && turn.next.start == turn.at_ms &&
+  seen[1].1 < apex && apex < seen[2].1 && seen[2].1 < turn.next.end() &&
+  sizes_spring_turn(turn.prev, turn.next) else { return false }
+  // A scale returning to its natural size changes in proportion to the
+  // remaining distance. Compare unrounded measures, even at the apex.
+  let path = turn.next
+  let slope = (scales[0].1 - 1.0) / (path.from - path.to)
+  let size = seen[0].2 / scales[0].1
+  for j in 0..<3 {
+    let (t, scale) = scales[j]
+    guard t == seen[j].1 && scale > 0.0 &&
+    (scale - 1.0 - slope * (head_path_at(path, t) - path.to)).abs() <= 1.0e-12 &&
+    (seen[j].2 - size * scale).abs() <= 1.0e-9 else { return false }
+  }
+  true
 }
 
 ///| Two taps can turn the same carrying spring twice within four samples.

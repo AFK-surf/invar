@@ -1,0 +1,188 @@
+import "signals"
+import "ui"
+import "view"
+
+///| A new box seen from the instant a spring already in flight is sent back.
+/// At 60 Hz its second and third frames straddle the minimum. A second way
+/// goes exactly as the first does, with no marks.
+fn first_scale_frames(
+  marked~ : Bool = true,
+  across~ : Bool = false,
+  late~ : Bool = false,
+  jump~ : Bool = false,
+  response~ : Double = 0.26,
+  send? : (NodeWay, view::View, Spec) -> Unit,
+  scale_by? : (NodeWay, NodeWay, view::View) -> Double,
+  grow_by? : (NodeWay, view::View) -> Double,
+) -> Array[String] {
+  let away = spring_response(response=0.182, damping_ratio=1.0, threshold=0.002)
+  let back = spring_response(response~, damping_ratio=1.0, threshold=0.002)
+  let way = NodeWay::new(1.0)
+  let twin = NodeWay::new(1.0)
+  let show = signals::signal(false)
+  let mut owner : Option[view::View] = None
+  ui::set_reduced_motion(Some(false))
+  let t = ui::Tester::tree(fn(root) {
+    owner = Some(root)
+    root.width(760.0).height(760.0).show(fn() { show.get() }, at_once=true, fn(layer) {
+      let attach = fn(v : view::View) {
+        v.alpha(fn() { way.shown(v) })
+        .scale(fn() {
+          match scale_by {
+            Some(f) => f(way, twin, v)
+            None => 0.96 + 0.04 * way.shown(v)
+          }
+        }, about=view::Pivot::At(0.0, 0.0))
+      }
+      layer.width(760.0).height(760.0)
+      if !across { attach(layer) }
+      layer.box(fn(c) {
+        c.width(if across { 704.0 } else { 120.0 }).height(if across || jump { 120.0 } else { 704.0 }).ground(0x4488CCFFL)
+        if across { attach(c) }
+        if jump {
+          c.ground_drawn(fn() {
+            let dy = if twin.shown(c) > 0.6 { 8.0 } else { 0.0 }
+            view::GroundShape::{ dx: 0.0, dy, dw: 0.0, dh: 0.0, corners: None }
+          })
+        } else if grow_by is Some(grow) {
+          c.ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: grow(twin, c), corners: None } })
+        }
+      })
+    })
+  }, w=760.0, h=760.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(200.0)
+  let root = crest_view(owner)
+  t.by_hand(fn() {
+    way.go(root, 0.0, away)
+    twin.go(root, 0.0, away)
+  })
+  t.frame()
+  t.frame()
+  t.by_hand(fn() {
+    match send {
+      Some(f) => f(way, root, back)
+      None => way.go(root, 1.0, back, marks_turn=marked, reduced_fade_ms=100.0)
+    }
+    twin.go(root, 1.0, back)
+    if !late { show.set(true) }
+  })
+  if late {
+    t.frame()
+    t.by_hand(fn() { show.set(true) })
+  }
+  t.frame_at(t.time())
+  t.frame()
+  t.frame()
+  crest_done(t)
+}
+
+///|
+fn first_height_step(found : Array[String], what : String) -> Unit {
+  debug_assert(found.join("; ").contains("its height stepped"), "\{what} \{found.join("; ")}")
+}
+
+///|
+test "first scale frames: a marked spring turns between frames two and three" {
+  let found = first_scale_frames()
+  debug_assert(found.is_empty(), "inherited height \{found.join("; ")}")
+  let wide = first_scale_frames(across=true)
+  debug_assert(wide.is_empty(), "own width \{wide.join("; ")}")
+}
+
+///|
+test "first scale frames: no mark, a mark on alpha alone or a second way" {
+  first_height_step(first_scale_frames(marked=false), "unmarked")
+  first_height_step(first_scale_frames(scale_by=fn(_, twin, v) { 0.96 + 0.04 * twin.shown(v) }), "alpha alone")
+  first_height_step(first_scale_frames(scale_by=fn(way, twin, v) {
+    way.shown(v)
+    0.96 + 0.04 * twin.shown(v)
+  }), "two ways")
+  first_height_step(first_scale_frames(scale_by=fn(way, twin, v) {
+    way.shown(v)
+    0.96 + 0.04 * twin.motion(v).0
+  }), "the motion of another way")
+  first_height_step(first_scale_frames(send=fn(w, v, spec) {
+    let other = v.box(fn(b) { b.width(0.0).height(0.0) })
+    w.go(other, 1.0, spec, marks_turn=true)
+  }), "a sibling sent the way back")
+}
+
+///|
+test "first scale frames: a clamp or a change of the box under a turning scale" {
+  first_height_step(first_scale_frames(scale_by=fn(way, _, v) {
+    let k = way.shown(v)
+    0.96 + 0.04 * (if k < 0.5625 { 0.5625 } else { k })
+  }), "stopped at a clamp")
+  first_height_step(first_scale_frames(grow_by=fn(twin, c) {
+    if twin.shown(c) < 0.56 { 0.1 } else { 0.0 }
+  }), "the box itself changed")
+}
+
+///| Keep both dimensions small so only its place makes a first step.
+test "first scale frames: a jump in position under a turning scale" {
+  let found = first_scale_frames(jump=true)
+  debug_assert(found.join("; ").contains("its place stepped"), "top stepped \{found.join("; ")}")
+}
+
+///|
+test "first scale frames: the handoff and the minimum must both be in their own frame" {
+  first_height_step(first_scale_frames(late=true, response=0.38, scale_by=fn(way, _, v) {
+    0.92 + 0.08 * way.shown(v)
+  }), "sent back before the first sample")
+  first_height_step(first_scale_frames(response=0.018), "turned before the second sample")
+}
+
+///|
+test "first scale frames: the same path with an explicit speed or put_at" {
+  first_height_step(first_scale_frames(send=fn(w, v, spec) {
+    w.go(v, 1.0, spec, marks_turn=true, velocity=w.velocity_at(v.cause_at()))
+  }), "speed supplied")
+  first_height_step(first_scale_frames(send=fn(w, v, spec) {
+    let at = v.cause_at()
+    w.drives(v, view::WayAxis::OwnWidth)
+    w.put_at(v, w.value_at(at), 1.0, spec, at)
+  }), "put_at")
+}
+
+///| A frame hook asks for a new layer. Its scale is first read while
+/// the tree still shows the preceding frame, before the way's new start.
+test "first scale frames: a scale bound before the tree draws the handoff" {
+  for marked in [false, true] {
+    let way = NodeWay::new(1.0)
+    let show = signals::signal(false)
+    let mut owner : Option[view::View] = None
+    let mut read_before = false
+    ui::set_reduced_motion(Some(false))
+    let t = ui::Tester::tree(fn(root) {
+      owner = Some(root)
+      root.width(760.0).height(760.0).show(fn() { show.get() }, at_once=true, fn(layer) {
+        way.go(layer, 1.0, spring_response(response=0.26, damping_ratio=1.0, threshold=0.002), marks_turn=marked)
+        layer.width(760.0).height(760.0).scale(fn() {
+          if layer.drawn_while(fn(_) { true }) < way.starts_at() { read_before = true }
+          0.96 + 0.04 * way.shown(layer)
+        }).box(fn(c) {
+          c.width(120.0).height(704.0).ground(0x4488CCFFL)
+        })
+      })
+    }, w=760.0, h=760.0, scale=2.0, corners_held=false, transitions_only=false)
+    t.motion = ui::MotionJudged::Count
+    t.run_for(200.0)
+    t.by_hand(fn() {
+      way.go(crest_view(owner), 0.0, spring_response(response=0.182, damping_ratio=1.0, threshold=0.002))
+    })
+    t.frame()
+    let hook = ui::on_before_frame(fn() { show.set(true) })
+    t.frame()
+    ui::remove_before_frame(hook)
+    t.frame()
+    t.frame()
+    let found = crest_done(t)
+    debug_assert(read_before, "no early read, marked=\{marked}, \{found.join("; ")}")
+    if marked {
+      debug_assert(found.is_empty(), "marked after an early read \{found.join("; ")}")
+    } else {
+      first_height_step(found, "unmarked after an early read")
+    }
+  }
+}

@@ -306,7 +306,7 @@ fn hpf_moments(w : Way, r : HpfRng) -> Array[Double] {
 /// to the bit, at every moment worth asking.
 fn hpf_check_way(w : Way, r : HpfRng, what : String) -> Unit {
   let path = w.head_path()
-  let nw = NodeWay::{ way: w, ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
+  let nw = NodeWay::{ way: w, ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, scale_turn: None, targets: Option::None, path: [], places: false }
   for t in hpf_moments(w, r) {
     let want = hpf_ref_value_at(w, t)
     hpf_same(w.value_at(t), want, "\{what}: value_at \{t}")
