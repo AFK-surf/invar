@@ -2109,6 +2109,8 @@ fn popover_attach_pill_trigger_morph(
   })
 }
 
+/// A liquid popover with a disclosure button. `disabled` disables the button while `open`
+/// still controls the layer. Use `liquid_popover_anchor_node` to position it without a button.
 pub fn liquid_popover_node(
   parent : view::View,
   host : view::View,
@@ -2124,9 +2126,64 @@ pub fn liquid_popover_node(
   pad~ : Double = ovl_popover_pad,
   anchor_size~ : (Double, Double) = (36.0, 36.0),
   trigger_face? : (view::View) -> Unit,
+  disabled? : () -> Bool,
   close_on_outside~ : Bool = true,
   close_on_escape~ : Bool = true,
   loc~ : String = "",
+) -> view::View {
+  liquid_popover_with(
+    parent, host, open, set_open,
+    fn(pop) { pop.trigger(parent, trigger_label, trigger_look, disabled?=disabled, loc=loc) },
+    content_label, content_look,
+    placement~, width~, radius~, pad~, anchor_size~, trigger_face~, close_on_outside~, close_on_escape~, loc~,
+  )
+}
+
+/// An externally controlled liquid popover. `anchor_look` places the box the panel grows from.
+/// The box has no button behavior. `set_open` receives dismissal requests as usual.
+pub fn liquid_popover_anchor_node(
+  parent : view::View,
+  host : view::View,
+  open : () -> Bool,
+  set_open : (Bool) -> Unit,
+  anchor_look : (view::View) -> Unit,
+  content_label : () -> String,
+  content_look : (view::View) -> Unit,
+  placement~ : headless::Placement = headless::Placement::BelowCenter,
+  width~ : Double = 280.0,
+  radius~ : Double = ovl_popover_radius,
+  pad~ : Double = ovl_popover_pad,
+  anchor_size~ : (Double, Double) = (36.0, 36.0),
+  trigger_face? : (view::View) -> Unit,
+  close_on_outside~ : Bool = true,
+  close_on_escape~ : Bool = true,
+  loc~ : String = "",
+) -> view::View {
+  liquid_popover_with(
+    parent, host, open, set_open,
+    fn(pop) { pop.anchor(parent, anchor_look, loc=loc) },
+    content_label, content_look,
+    placement~, width~, radius~, pad~, anchor_size~, trigger_face~, close_on_outside~, close_on_escape~, loc~,
+  )
+}
+
+fn liquid_popover_with(
+  parent : view::View,
+  host : view::View,
+  open : () -> Bool,
+  set_open : (Bool) -> Unit,
+  make_opener : (headless::Popover) -> view::View,
+  content_label : () -> String,
+  content_look : (view::View) -> Unit,
+  placement~ : headless::Placement,
+  width~ : Double,
+  radius~ : Double,
+  pad~ : Double,
+  anchor_size~ : (Double, Double),
+  trigger_face~ : Option[(view::View) -> Unit],
+  close_on_outside~ : Bool,
+  close_on_escape~ : Bool,
+  loc~ : String,
 ) -> view::View {
   let shown_open = motion::shown_in_transition(parent, open, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { set_open(v) }) }
@@ -2137,7 +2194,7 @@ pub fn liquid_popover_node(
     close_on_outside=close_on_outside,
   )
   let (side, along) = ovl_beside_of(placement)
-  let trigger = pop.trigger(parent, trigger_label, trigger_look, loc=loc)
+  let trigger = make_opener(pop)
   let has_pill_trig = match trigger.lent(liquid_pill_trigger_lent) {
     Some(_) => true
     None => false

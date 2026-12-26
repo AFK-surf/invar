@@ -1,0 +1,72 @@
+import "signals"
+import "view"
+
+test "a popover anchor has no press, touch reach, Tab stop or button role" {
+  let open = signals::signal(false)
+  let pop = Popover::new(fn() { open.get() }, fn(on) { open.set(on) })
+  let tree = make_tree(fn(_) { })
+  let root = tree.root()
+  let anchor = pop.anchor(root, fn(v) {
+    assert(pop.opener() == Some(v), "the look can already find its anchor")
+    v.over_xy(120.0, 80.0).fixed(2.0, 36.0)
+  })
+  // A button the same size proves that these taps exercise the expanded touch target.
+  let control = button(root, fn() { "Details" }, fn(_) { open.set(true) }, fn(v, _) {
+    v.over_xy(260.0, 80.0).fixed(2.0, 36.0)
+  })
+  tree.press_least(fn() { 44.0 })
+  tree.frame(400.0, 240.0, now=0.0)
+  assert(anchor.placed_window_now() == (120.0, 80.0, 2.0, 36.0), "the anchor occupies its box")
+  assert(!tree.presses_do(anchor.id()) && !anchor.press(), "no activation handler")
+  assert(tree.said_of(anchor.id()) is None, "no button in the accessibility tree")
+  assert(!tree.can_focus(anchor.id()), "the anchor cannot take focus")
+  let stops = tree.focus_order()
+  assert(stops.length() == 1 && stops[0].id == control.id(), "only the real button is a Tab stop")
+  for dx in [-20.0, 0.0, 20.0] {
+    assert(tree.target_at(121.0 + dx, 98.0) is .Nothing, "no anchor hit at offset \{dx}")
+    assert(!tree.press(121.0 + dx, 98.0) && !pop.open(), "no anchor press at offset \{dx}")
+    assert(tree.target_at(261.0 + dx, 98.0) is .Pressed(id) && id == control.id(), "button hit at offset \{dx}")
+  }
+  assert(tree.press(281.0, 98.0) && pop.open(), "a nearby tap reaches the real button")
+  tree.dispose()
+}
+
+test "a popover layer registered first follows its anchor and goes away with it" {
+  let open = signals::signal(false)
+  let mounted = signals::signal(true)
+  let pop = Popover::new(fn() { open.get() }, fn(on) { open.set(on) })
+  let panels : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    pop.layer(root, fn() { "Details" }, fn(panel, opener) {
+      guard opener is Some(a) else { panic("missing anchor") }
+      panel.fixed(140.0, 68.0).beside(a.id(), side=.Right, along=.Start, offset=8.0)
+      panels.push(panel)
+    }, at_once=true)
+    root.show(fn() { mounted.get() }, fn(parent) {
+      pop.anchor(parent, fn(v) { v.over_xy(100.0, 80.0).fixed(2.0, 36.0) })
+    }, at_once=true)
+  })
+  tree.frame(400.0, 240.0, now=0.0)
+  guard pop.opener() is Some(anchor) else { panic("anchor not mounted") }
+  open.set(true)
+  tree.frame(400.0, 240.0, now=16.0)
+  assert(panels[0].placed_window_now() == (110.0, 80.0, 140.0, 68.0), "the panel sits beside the anchor")
+  assert(!anchor.has_opener_active(), "the panel never activates its positioning box")
+  assert(tree.key_at(17, 0, 32.0) && !pop.open(), "Escape closes the panel")
+  tree.frame(400.0, 240.0, now=32.0)
+  open.set(true)
+  tree.frame(400.0, 240.0, now=48.0)
+  tree.went_down(52.0, x=360.0, y=210.0, finger=true)
+  assert(pop.open(), "an outside touch waits for release")
+  tree.went_up(60.0)
+  tree.frame(400.0, 240.0, now=64.0)
+  assert(!pop.open() && overlays_open(tree) == 0, "outside tap dismisses")
+  open.set(true)
+  tree.frame(400.0, 240.0, now=80.0)
+  assert(overlays_open(tree) == 1 && panels.length() == 3, "external open restores the layer")
+  mounted.set(false)
+  tree.frame(400.0, 240.0, now=96.0)
+  assert(pop.opener() is None && !anchor.alive(), "the detached anchor is forgotten")
+  assert(pop.open() && overlays_open(tree) == 0 && !panels[2].alive(), "no orphan layer or write to the owner's state")
+  tree.dispose()
+}
