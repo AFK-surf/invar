@@ -45,6 +45,30 @@ test "Tester::audit reports a scroller an unbounded flex ancestor lets grow" {
   t.dispose()
 }
 
+test "Tester::audit reports a scroller whose end a show's own box puts past the foot of its column" {
+  let scene = fn(contents : Bool) {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore })
+      root.show(fn() { true }, fn(v : view::View) {
+        scroll_box(v, fn(body : view::View) {
+          body.box(fn(tall : view::View) { tall.height(900.0) |> ignore }) |> ignore
+        })
+        |> ignore
+      }, contents~)
+    }, w=400.0, h=300.0)
+    t.frame()
+    t
+  }
+  let own = scene(false)
+  let audit = own.audit()
+  audit_holds_all(audit, own.scroll_faults(), "a show's own box")
+  debug_assert(str_contains(audit.join("\n"), "ends 48 past the foot"), "a show's own box: the fault says how much is hidden, got [\{audit.join("; ")}]")
+  own.dispose()
+  let none = scene(true)
+  debug_assert(none.audit().is_empty(), "contents=true: Tester::audit clean, got [\{none.audit().join("; ")}]")
+  none.dispose()
+}
+
 test "Tester::audit is clean for a header above its own scroll_box" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore }) |> ignore

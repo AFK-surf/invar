@@ -1,0 +1,85 @@
+// A scroller whose end can never be brought into sight: Tree::scroll_faults' third fault. In a column with fixed
+// siblings, a `show` / `pick` / `each` branch is a box of its own, as tall as the whole column's inside, not as what the
+// siblings leave of it: a scroller that fills it stands past the foot of what cuts it by the siblings' height. It
+// scrolls, so nothing looks wrong till its end: the last of what it holds stays out of sight however far it is scrolled.
+
+import "flex"
+
+///|
+/// How far past the end of what cuts it (its foot; its right end for one that scrolls across) the scroller `at` is laid
+/// out, its start in sight, and what cuts it, -1 the window. `None` where the end of what it holds shows once scrolled
+/// to, or may be brought to show:
+/// - what it holds ends with a padding at least as long;
+/// - one that scrolls the same way holds it, and can go;
+/// - it stands where something other than the layout of what cuts it puts it (a bound offset, a View::beside, a flight,
+///   a scale), or is drawn off its place (a sheet half up, a page slid aside);
+/// - it or what holds it is still on its way: in, out, or to its place (View::moved_by). One in its place at the end of
+///   its move is judged as if it had none: a sheet and each of its pages have one.
+fn Tree::scroll_end_hidden(self : Tree, at : Int) -> Option[(Double, Int)] {
+  let n = self.nodes[at]
+  let across = n.interact.motion.scroll_across()
+  let held = self.nodes[n.scroll_held()]
+  let st = held.flex.style
+  let (size, held_size, win, spare) = if across {
+    (n.flex.width, held.flex.width, self.last_w, if st.padding_right_kind() == flex::LEN_PT { st.padding_right_value() } else { 0.0 })
+  } else {
+    (n.flex.height, held.flex.height, self.last_h, if st.padding_bottom_kind() == flex::LEN_PT { st.padding_bottom_value() } else { 0.0 })
+  }
+  // where it starts, and where what it holds ends once scrolled to its end, in the box looked at
+  let mut start = 0.0
+  let mut end_ = dmin(size, held_size)
+  let mut from = at
+  let mut i = at
+  let now = self.clock.untracked()
+  while i >= 0 {
+    let m = self.nodes[i]
+    if m.left_at() >= 0.0 || self.on_own_way(i, now) {
+      return Option::None
+    }
+    if i != at {
+      if m.scroll_held() == from && m.interact.motion.scroll_across() == across {
+        let (inner, room) = if across { (self.nodes[from].flex.width, m.flex.width) } else { (self.nodes[from].flex.height, m.flex.height) }
+        if inner - room > 0.5 {
+          return Option::None
+        }
+      }
+      if m.look.clips() && !(across && m.interact.motion.clips_down) {
+        let cut = if across { m.flex.width } else { m.flex.height + self.clips_past_of(NodeId::{ at: i, gen: m.gen() }) }
+        if end_ - cut > spare + 0.5 && start < cut - 0.5 {
+          return Some((end_ - cut, i))
+        }
+      }
+    }
+    if m.prop_has(Prop::Offset.ord()) ||
+    m.interact.motion.lift is Some(_) ||
+    m.interact.input.extra.beside is Some(_) ||
+    m.ls() != 1.0 ||
+    off_x(m) != 0.0 ||
+    off_y(m) != 0.0 {
+      return Option::None
+    }
+    let step = if across { m.flex.left } else { m.flex.top }
+    start += step
+    end_ += step
+    from = i
+    i = m.parent()
+  }
+  if win > 0.0 && end_ - win > spare + 0.5 && start < win - 0.5 {
+    Some((end_ - win, -1))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The line Tree::scroll_faults says of a scroller `at` that Tree::scroll_end_hidden found cut `past` short by `by`.
+fn Tree::scroll_end_said(self : Tree, at : Int, past : Double, by : Int) -> String {
+  let across = self.nodes[at].interact.motion.scroll_across()
+  let named = fn(i : Int) {
+    let (made, _) = self.source_of(NodeId::{ at: i, gen: self.nodes[i].gen() })
+    if made == "" { "node \{i}" } else { "node \{i} (\{made})" }
+  }
+  let end_ = if across { "right end" } else { "foot" }
+  let what = if by < 0 { "the window" } else { "\{named(by)}, which clips it" }
+  "\{if across { "horizontal" } else { "vertical" }} scroller at \{named(at)} ends \{past} past the \{end_} of \{what}: the last \{past} of what it scrolls never shows, however far it is scrolled; bound it to the room its siblings leave: .fill() on each box between them, a show/pick/each branch's own among them (or contents=true there: no box)"
+}
