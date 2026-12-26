@@ -149,13 +149,19 @@ pub fn liquid_sheet_node(
       let init_exp = if detents { signals::untracked(expanded) } else { false }
       let exp_state = signals::signal(init_exp)
       let detent_way = motion::NodeWay::new(if init_exp { 1.0 } else { 0.0 })
+      // The detent is a fraction of the height. The 0.5pt cutoff of move_damped
+      // would stop it halfway. Keep the same spring with a fractional cutoff.
+      let settle_detent = fn() -> Unit {
+        let goal = if exp_state.untracked() { 1.0 } else { 0.0 }
+        detent_way.go(s, goal, motion::motion_spring(0.28, threshold=0.0001))
+      }
       let drag_y = motion::NodeWay::new(0.0)
       if detents {
         s.reacts(
           expanded,
           fn(on : Bool) -> Unit {
             exp_state.set(on)
-            detent_way.go(s, if on { 1.0 } else { 0.0 }, motion::move_damped)
+            settle_detent()
           },
           at_start=false,
         )
@@ -283,7 +289,8 @@ pub fn liquid_sheet_node(
           }
           (ins, top_ins, ins, ins)
         }))
-        let released_by_up = ui::ref_new(false)
+        let dismiss_y = 320.0
+        let close_at : signals::Ref[Option[Double]] = signals::ref_new(None)
         let sheet_snaps : Array[Double] = if detents { [0.52, 1.0] } else { [1.0] }
         let _ = headless::drawer(
           room,
@@ -298,16 +305,12 @@ pub fn liquid_sheet_node(
               let next = idx >= 1
               exp_state.set(next)
               on_expanded(next)
-              detent_way.go(s, if next { 1.0 } else { 0.0 }, motion::move_damped)
+              settle_detent()
             }
           },
           on_release=fn(_off : Double, vel : Double, will_close : Bool) -> Unit {
-            released_by_up.v = true
-            if will_close {
-              drag_y.go(s, 320.0, motion::move_damped, velocity=vel)
-            } else {
-              drag_y.go(s, 0.0, motion::move_damped, velocity=vel)
-            }
+            close_at.v = if will_close { Some(s.cause_at()) } else { None }
+            drag_y.go(s, if will_close { dismiss_y } else { 0.0 }, motion::move_damped, velocity=vel)
           },
           dismiss_threshold=if detents { 1.0 - 0.40 / 0.52 } else { 0.25 },
           velocity_threshold=ovl_sheet_drag_vel,
@@ -316,12 +319,13 @@ pub fn liquid_sheet_node(
           loc=loc,
           fn(card : view::View, dr : headless::Drawer) -> Unit {
             card_id_ref.v = Some(card.id())
+            drag_y.drives(card, .TranslateY)
             card.reacts(
               at_start=false,
-              fn() { (dr.dragging(), dr.drag_offset()) },
-              fn(st : (Bool, Double)) -> Unit {
-                if st.0 {
-                  let raw_off = st.1
+              fn() { (dr.dragging(), dr.drag_offset(), open()) },
+              fn(st : (Bool, Double, Bool)) -> Unit {
+                let (held, raw_off, shown) = st
+                if held {
                   if !detents {
                     drag_y.put(raw_off)
                   } else {
@@ -349,12 +353,19 @@ pub fn liquid_sheet_node(
                       drag_y.put(-headless_core::drawer_rubber_pull(-raw_off - span, ovl_sheet_overpull_max))
                     }
                   }
-                } else if released_by_up.v {
-                  released_by_up.v = false
-                } else if signals::untracked(open) {
-                  drag_y.go(card, 0.0, motion::move_damped)
+                } else if shown {
+                  // The app can refuse the close, undo it in the same turn or
+                  // reopen during the exit. Restore both offset and height.
+                  drag_y.go(card, 0.0, motion::move_damped, marks_turn=true)
                   if detents {
-                    detent_way.go(card, if exp_state.untracked() { 1.0 } else { 0.0 }, motion::move_damped)
+                    settle_detent()
+                  }
+                } else if close_at.v is Some(at) && at == card.cause_at() && drag_y.target() != dismiss_y {
+                  // An app watch accepted the close in the release turn, after
+                  // we started back. Resume the throw at the height in hand.
+                  drag_y.go(card, dismiss_y, motion::move_damped, velocity=dr.last_velocity())
+                  if detents {
+                    detent_way.put(detent_way.value_at(at))
                   }
                 }
               },
@@ -364,7 +375,7 @@ pub fn liquid_sheet_node(
                 let next = !exp_state.untracked()
                 exp_state.set(next)
                 on_expanded(next)
-                detent_way.go(card, if next { 1.0 } else { 0.0 }, motion::move_damped)
+                settle_detent()
               }
             }
             if detents {
