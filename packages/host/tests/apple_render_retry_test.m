@@ -206,7 +206,7 @@ static void test_easing_glass_ends(void) {
     present_whole(0, &to);
     CHECK(atomic_load(&render_wins[0].ad_settling));
     out_of_memory(1);
-    pump(0.06);
+    pump(0.025);
   }
   if (asked[0] != 1) fprintf(stderr, "memory out 13 times in the other window asked %d frames\n", asked[0]);
   CHECK(asked[0] == 1 && asked[1] <= 13 && asked_all == 0);

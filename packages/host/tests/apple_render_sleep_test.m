@@ -45,6 +45,14 @@ void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
 
 static int failed;
+static const int kSemWaitMs = 10000;
+
+static void sem_wait_or_die(dispatch_semaphore_t s, int ms, const char *where, int line) {
+  if (dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC)) != 0) {
+    fprintf(stderr, "apple_render_sleep_test: TIMEOUT waiting for %s after %d ms (line %d)\n", where, ms, line);
+    exit(1);
+  }
+}
 
 #define CHECK(c)                                                      \
   do {                                                                \
@@ -84,6 +92,8 @@ static int canvas_as_whole(void) {
 }
 
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  setvbuf(stderr, NULL, _IONBF, 0);
   @autoreleasepool {
     // Cold-start / pre-init background lifecycle: inflight is created synchronously in prepare() before any GPU work,
     // so calling mb_render_background/foreground before mb_render_init is race-free and safe.
@@ -252,9 +262,9 @@ int main(void) {
       dispatch_semaphore_t gate = dispatch_semaphore_create(0);
       dispatch_async(present_q, ^{
         dispatch_semaphore_signal(entered);
-        dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+        sem_wait_or_die(gate, kSemWaitMs, "gate", __LINE__);
       });
-      dispatch_semaphore_wait(entered, DISPATCH_TIME_FOREVER);
+      sem_wait_or_die(entered, kSemWaitMs, "entered", __LINE__);
 
       sc[4 * MB_INST + 8] = 0.22;
       mb_host_render_dirty(192, 236, 16, 16);
@@ -389,7 +399,7 @@ int main(void) {
       CHECK(inflight_drain_bounded(3, 3000) == 1);
 
       // Hold all 3 inflight permits to simulate a completely wedged GPU.
-      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      for (int i = 0; i < 3; i++) sem_wait_or_die(inflight, kSemWaitMs, "inflight (wedged)", __LINE__);
 
       // (a) Async draw_frame times out cleanly without deadlocking present_drain().
       int drawn_b = present_drawn;
@@ -693,7 +703,7 @@ int main(void) {
         int d0 = present_drawn;
         if (mode == 0) {
           inflight_wait_frame_ms = 30;
-          for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+          for (int i = 0; i < 3; i++) sem_wait_or_die(inflight, kSemWaitMs, "inflight (dirty drop)", __LINE__);
           mb_render_present(sc3, 3, bg[0], bg[1], bg[2]);
           present_drain();
           for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
@@ -737,7 +747,7 @@ int main(void) {
 
       // (A) Wedged GPU drops last frame before app goes idle -> host retry callback fires after recovery.
       inflight_wait_frame_ms = 30;
-      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      for (int i = 0; i < 3; i++) sem_wait_or_die(inflight, kSemWaitMs, "inflight (retry backoff)", __LINE__);
       int calls0 = atomic_load(&gpu_retry_calls);
       sc[4 * MB_INST + 8] = 0.61f;
       mb_host_render_dirty(0, 0, 400, 300);
@@ -839,7 +849,7 @@ int main(void) {
       // (C) mb_render_draw_timed bounds inflight wait when GPU is wedged.
       int sv_atlas = inflight_wait_atlas_ms;
       inflight_wait_atlas_ms = 30;
-      for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+      for (int i = 0; i < 3; i++) sem_wait_or_die(inflight, kSemWaitMs, "inflight (draw_timed)", __LINE__);
       double timed[2] = {99.0, 99.0};
       double t0 = CACurrentMediaTime();
       mb_render_draw_timed(sc8, 5, bg[0], bg[1], bg[2], timed);
@@ -1038,7 +1048,7 @@ int main(void) {
         atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
         int dropped_before = atomic_load(&present_dropped);
         int retry_before = atomic_load(&gpu_retry_calls);
-        for (int k = 0; k < 3; k++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+        for (int k = 0; k < 3; k++) sem_wait_or_die(inflight, kSemWaitMs, "inflight (drop_streak)", __LINE__);
         for (int attempt = 0; attempt < 3; attempt++) {
           atomic_store(&render_wins[0].gpu_backoff_until_us, 0);
           shown_ok = 0;
