@@ -517,6 +517,82 @@ int main(void) {
   test_shared_capture(15, 0, 1);
   test_scratch_invisible_glass();
   test_scratch_expansion();
+  // 8) MBGlassCopies SSOT state machine boundaries:
+  //    (a) i == 0 !hit glass updates bound/at;
+  //    (b) crossing k == 8/14/15 boundary resets bound even when next !hit glass has same tid;
+  //    (c) D3D backdrop stream mirror (mb_glass_copy_reset) resets bound between same-tid glasses;
+  //    (d) consecutive same-tid instances share one copy interval.
+  {
+    // (a) i == 0 !hit glass (-1), then hit rect (0), then hit glass (-1)
+    MBGlassCopies with_i0 = {0}, without_i0 = {0};
+    mb_glass_copy_step(&with_i0, 5, -1.0f, 0);   // i==0 !hit
+    mb_glass_copy_step(&with_i0, 0, 0.0f, 0);    // i==1 hit -> picked 0..1
+    mb_glass_copy_taken(&with_i0, 0.0f, 0);
+    mb_glass_copy_step(&with_i0, 5, -1.0f, 1);   // i==2 hit (reuses copy at 0)
+    mb_glass_copy_taken(&with_i0, -1.0f, 1);
+    CHECK(with_i0.bound == -1.0f && with_i0.at == 0);
+
+    mb_glass_copy_step(&without_i0, 0, 0.0f, 0); // i==0 hit -> picked 0..1
+    mb_glass_copy_taken(&without_i0, 0.0f, 0);
+    mb_glass_copy_step(&without_i0, 5, -1.0f, 1);// i==1 hit (new copy at 1)
+    mb_glass_copy_taken(&without_i0, -1.0f, 1);
+    CHECK(without_i0.bound == -1.0f && without_i0.at == 1);
+    CHECK(with_i0.said != without_i0.said);
+
+    // (b) crossing k == 8, 14, 15 followed by !hit glass with same tid == -1
+    const int bounds[3] = {8, 14, 15};
+    for (int b = 0; b < 3; b++) {
+      MBGlassCopies crossed = {0}, uncrossed = {0}, no_nhit = {0};
+      // crossed: hit(-1) -> boundary(k) -> !hit(-1) -> hit(0) -> hit(-1)
+      mb_glass_copy_step(&crossed, 5, -1.0f, 0);
+      mb_glass_copy_taken(&crossed, -1.0f, 0);
+      mb_glass_copy_step(&crossed, bounds[b], 0.0f, 1);
+      CHECK(crossed.bound == 0.0f);
+      mb_glass_copy_step(&crossed, 5, -1.0f, 1); // !hit same tid after boundary
+      CHECK(crossed.bound == -1.0f && crossed.at == 1);
+      mb_glass_copy_step(&crossed, 0, 0.0f, 1);
+      mb_glass_copy_taken(&crossed, 0.0f, 1);
+      mb_glass_copy_step(&crossed, 5, -1.0f, 2);
+      mb_glass_copy_taken(&crossed, -1.0f, 2);
+
+      // uncrossed: hit(-1) -> hit(0) -> hit(-1) (copy still at 0)
+      mb_glass_copy_step(&uncrossed, 5, -1.0f, 0);
+      mb_glass_copy_taken(&uncrossed, -1.0f, 0);
+      mb_glass_copy_step(&uncrossed, 0, 0.0f, 1);
+      mb_glass_copy_taken(&uncrossed, 0.0f, 1);
+      mb_glass_copy_step(&uncrossed, 5, -1.0f, 2);
+      mb_glass_copy_taken(&uncrossed, -1.0f, 2);
+
+      // no_nhit: hit(-1) -> boundary(k) -> hit(0) -> hit(-1) (copy taken at 2)
+      mb_glass_copy_step(&no_nhit, 5, -1.0f, 0);
+      mb_glass_copy_taken(&no_nhit, -1.0f, 0);
+      mb_glass_copy_step(&no_nhit, bounds[b], 0.0f, 1);
+      mb_glass_copy_step(&no_nhit, 0, 0.0f, 1);
+      mb_glass_copy_taken(&no_nhit, 0.0f, 1);
+      mb_glass_copy_step(&no_nhit, 5, -1.0f, 2);
+      mb_glass_copy_taken(&no_nhit, -1.0f, 2);
+
+      CHECK(crossed.said != uncrossed.said);
+      CHECK(crossed.said != no_nhit.said);
+      CHECK(uncrossed.said != no_nhit.said);
+    }
+
+    // (c) D3D is_backdrop_stream mirror: mb_glass_copy_reset between two same-tid glasses
+    MBGlassCopies with_stream = {0}, without_stream = {0};
+    mb_glass_copy_step(&with_stream, 5, -1.0f, 0);
+    mb_glass_copy_taken(&with_stream, -1.0f, 0);
+    mb_glass_copy_step(&with_stream, 4, 20001.0f, 1);
+    mb_glass_copy_reset(&with_stream); // !hit ready backdrop stream
+    mb_glass_copy_step(&with_stream, 5, -1.0f, 1);
+    mb_glass_copy_taken(&with_stream, -1.0f, 1);
+
+    mb_glass_copy_step(&without_stream, 5, -1.0f, 0);
+    mb_glass_copy_taken(&without_stream, -1.0f, 0);
+    mb_glass_copy_step(&without_stream, 5, -1.0f, 1);
+    mb_glass_copy_taken(&without_stream, -1.0f, 1);
+    CHECK(with_stream.at == 1 && without_stream.at == 0);
+    CHECK(with_stream.said != without_stream.said);
+  }
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;
 }

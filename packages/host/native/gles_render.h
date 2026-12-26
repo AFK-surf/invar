@@ -6262,6 +6262,7 @@ typedef struct {
   float *under;
   size_t under_cap, under_n;
   int32_t whole, picked;
+  uint64_t copies;
   Grab grab;
   double key[9];
   int valid;
@@ -6307,6 +6308,7 @@ static void slots_drop_textures(void) {
 static float *under_now;
 static size_t under_now_cap, under_now_n;
 static int32_t under_whole, under_picked;
+static uint64_t under_copies;
 static float under_dep[4];
 
 #define MB_ADAPTIVE_MAX 16
@@ -8032,12 +8034,14 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     under_now = (float *)realloc(under_now, under_now_cap * sizeof(float));
   }
   float *o = under_now;
+  MBGlassCopies copies = {0};
   int in_blur = 0, blur_hit = 0;
   int32_t picked = 0, run = fl;
   for (int32_t i = fl; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
+    mb_glass_copy_step(&copies, k, tid, picked);
     if (k == 8) {
       int32_t cn = (int32_t)(f[(size_t)i * MB_INST + 12] + 0.5f);
       if (cn < 0) cn = 0;
@@ -8074,6 +8078,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
+    mb_glass_copy_taken(&copies, tid, picked);
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return 0;
@@ -8086,6 +8091,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   under_now_n = (size_t)(o - under_now);
   under_whole = 0;
   under_picked = picked;
+  under_copies = copies.said;
   return 1;
 }
 
@@ -8199,12 +8205,14 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   int32_t fl = 0;
   if (!under_dep_rect(f, start, count, m, dep, 0.0f, &fl)) return NULL;
   uint32_t alive = (cand_n == 32) ? ~0u : ((1u << cand_n) - 1u);
+  MBGlassCopies copies = {0};
   int in_blur = 0, blur_hit = 0;
   int32_t matched = 0, run = fl;
   for (int32_t i = fl; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
+    mb_glass_copy_step(&copies, k, tid, matched);
     if (k == 8) {
       int32_t cn = (int32_t)(f[(size_t)i * MB_INST + 12] + 0.5f);
       if (cn < 0) cn = 0;
@@ -8248,6 +8256,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
+    mb_glass_copy_taken(&copies, tid, matched);
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return NULL;
@@ -8269,7 +8278,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   for (int c = 0; c < cand_n; c++) {
     if (!(alive & (1u << c))) continue;
     glass_slot *s = cands[c];
-    if (s->picked != matched || s->under_n != expect_n) alive &= ~(1u << c);
+    if (s->picked != matched || s->under_n != expect_n || s->copies != copies.said) alive &= ~(1u << c);
   }
   if (!alive) return NULL;
   for (int c = 0; c < cand_n; c++) {
@@ -8530,6 +8539,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
   int ground = un > 0 && under_fills_box(under_now, dep);
   for (int c = 0; c < cand_n; c++) {
     glass_slot *s = cands[c];
+    if (s->copies != under_copies) continue;
     float dx = cdx[c], dy = cdy[c];
     int still = 0;
     if (ground && s->picked > 0 && memcmp(s->under, under_now, MB_INST * sizeof(float)) == 0) {
@@ -9072,6 +9082,7 @@ static void slot_keep(glass_slot *s, const Grab *m, const double key[9], const f
   s->under_n = under_now_n;
   s->whole = under_whole;
   s->picked = under_picked;
+  s->copies = under_copies;
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   s->valid = 1;

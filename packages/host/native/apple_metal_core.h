@@ -3877,6 +3877,7 @@ typedef struct {
   float *under;
   size_t under_cap, under_n;
   int32_t whole, picked;
+  uint64_t copies;
   Grab grab;
   double key[7];
   // the window it was made for (slot_owner)
@@ -3911,6 +3912,7 @@ static float *under_now;
 static size_t under_now_cap, under_now_n;
 static uint64_t under_rev;
 static int32_t under_whole, under_picked;
+static uint64_t under_copies;
 
 static MBRenderWin *at_win;
 static int at_frame_no_glass;
@@ -5080,11 +5082,13 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   int in_blur = 0, blur_hit = 0;
   size_t off = 0;
   uint64_t rev = 0;
+  MBGlassCopies copies = {0};
   int32_t picked = 0, run = 0;
   for (int32_t i = 0; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(f[(size_t)i * MB_INST + 5] + 0.5f);
+    mb_glass_copy_step(&copies, k, tid, picked);
     if (k == 8) {
       int32_t cn = (int32_t)(f[(size_t)i * MB_INST + 12] + 0.5f);
       if (cn < 0) cn = 0;
@@ -5115,6 +5119,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
+    mb_glass_copy_taken(&copies, tid, picked);
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!tex_of(itid)) return 0;
@@ -5129,6 +5134,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   under_rev = rev;
   under_whole = 0;
   under_picked = picked;
+  under_copies = copies.said;
   return 1;
 }
 
@@ -5150,7 +5156,7 @@ static int slot_same(const Grab *m, const double key[7]) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     GlassSlot *s = &slots[i];
     if (s->valid && s->owner == owner && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
-        s->picked == under_picked && memcmp(&s->grab, m, sizeof *m) == 0 &&
+        s->picked == under_picked && s->copies == under_copies && memcmp(&s->grab, m, sizeof *m) == 0 &&
         memcmp(s->key, key, sizeof s->key) == 0 &&
         memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0) {
       if (s->rev == under_rev) return i;
@@ -5606,6 +5612,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->rev = under_rev;
   s->whole = under_whole;
   s->picked = under_picked;
+  s->copies = under_copies;
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   s->gamut_p3 = at_gamut_p3 ? 1 : 0;
