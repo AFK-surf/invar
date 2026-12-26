@@ -333,8 +333,8 @@ pub fn window_buttons_down_for(wid : Int, by : Double, ms : Double) -> Unit {
 }
 
 ///|
-/// Whether the window's buttons in the app's top row are the system's, at its left (macOS: the app leaves them their
-/// room there).
+/// Whether the window's buttons in the app's top row are the system's, at its left (macOS, and iPadOS 26+ windowed
+/// mode: the app leaves them their room there).
 pub fn window_keys_left() -> Bool {
   window_inset() && platform() != 3 && platform() != 5
 }

@@ -44,7 +44,7 @@ fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit, broadcast~ : 
 /// A window's own setting (inset_said, zoomed_said, snap_said): made at once and asked as each of its frames begins,
 /// read or not, so that what reads it later from outside the window's frame (another window's, host_said_detached: an
 /// effect's cleanup, a computed made there) has the window's as its last frame had it, the host not asked for another
-/// window's. Cheap to ask (the window's own flags), no probe of the system's.
+/// window's. Cheap to ask (the window's own flags or layout-region insets).
 fn host_said_kept[T : Eq](first : T, ask : () -> T, broadcast~ : Bool = false) -> HostSaid[T] {
   let sig = signals::signal_by(first, same=fn(a, b) { a == b })
   HostSaid::{ broadcast: broadcast, said: Some(if broadcast { told_widely(sig) } else { sig }), first: first, ask: ask, told: fn() { () } }

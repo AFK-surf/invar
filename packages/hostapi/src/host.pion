@@ -1552,8 +1552,8 @@ pub fn window_show() -> Unit {
 }
 
 ///|
-/// Whether the window's buttons are in the app's top row now (an inset window, not full screen): the room the app
-/// leaves them there.
+/// Whether the window's buttons are in the app's top row now (an inset window, not full screen; on iPadOS 26+ windowed
+/// mode this turns on automatically): the room the app leaves them there.
 pub fn window_inset() -> Bool {
   (current.v.window_inset)()
 }
