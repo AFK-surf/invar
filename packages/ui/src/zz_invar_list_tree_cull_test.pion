@@ -667,7 +667,7 @@ fn ltc_held_void(cut : Bool, with_field : Bool) -> (Int, Int) {
         }
       })
     })
-  }, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  }, w=ltc_w, h=ltc_h, scale=3.0, time=0.0, unseen_press_held=false)
   list_tree_cull_enabled.v = cut
   t.frame_at(16.0)
   t.frame_at(32.0)

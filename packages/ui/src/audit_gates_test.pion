@@ -485,6 +485,33 @@ test "gate 8: line_start_faults catches continuation line floating between mark 
   t_bad.dispose()
 }
 
+test "gate 4: unseen_press_faults catches a button cut away whole, passes one partly seen, scrolled away or off" {
+  // (a head 40 tall and a button under it, in a box folded shut to so much)
+  for case in [("folded shut", 40.0, true), ("a part of it seen", 60.0, false), ("off", 40.0, false), ("scrolled", 40.0, false)] {
+    let (how, tall, fault) = case
+    let pressed = signals::signal(0)
+    let t = Tester::tree(w=300.0, h=200.0, unseen_press_held=false, fn(root : view::View) {
+      let parts = fn(held : view::View) {
+        let _ = held.box(fn(head : view::View) { let _ = head.height(40.0).shrink(0.0) })
+        let _ = held.box(fn(b : view::View) {
+          let _ = b.height(40.0).shrink(0.0).ground(0x3366CCFFL).says(view::said(.Button, label="Save"))
+          let _ = b.on_press(fn() { pressed.set(pressed.untracked() + 1) }).presses(how != "off")
+        })
+      }
+      let _ = root.box(fn(fold : view::View) {
+        let _ = fold.width(200.0).height(tall)
+        if how == "scrolled" { let _ = fold.scrolls(view::Scroll::new(), parts) } else { parts(fold.clips(true)) }
+      })
+      let _ = root.box(fn(under : view::View) { let _ = under.height(80.0).ground(0xEEEEEEFFL) })
+    })
+    let faults = t.unseen_press_faults()
+    debug_assert(faults.length() == (if fault { 1 } else { 0 }), "\{how}: \{faults.join("; ")}")
+    t.tap(100.0, 70.0)
+    debug_assert(pressed.untracked() == (if fault || how == "a part of it seen" { 1 } else { 0 }), "\{how}: pressed \{pressed.untracked()}")
+    t.dispose()
+  }
+}
+
 test "gate 4: unseen_press_faults catches alpha=0 clickable button and passes inert alpha=0" {
   // Positive: alpha=0 button with presses(Is(false)) is inert and safe
   let t_ok = Tester::tree(fn(root : view::View) {

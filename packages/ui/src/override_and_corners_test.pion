@@ -801,6 +801,8 @@ test "corners_lit_square_clipped_horizontal_strip_exempt_and_controls" {
     h=200.0,
     theme=theme,
     corners_held=false,
+    // (its two outer parts still pressed where nothing of them is seen: not what this asks)
+    unseen_press_held=false,
   )
   oac_assert_lit_square_rest_and_hover(t_side_cut, 110.0, 15.0, hover_col, "intermediate cut_across hiding neighbors")
   t_side_cut.dispose()
