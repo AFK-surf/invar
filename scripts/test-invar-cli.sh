@@ -1152,6 +1152,10 @@ if [ "${1:-}" = "test" ] && [ "${2:-}" = "--json" ]; then
     printf '{"ok":true,"no_run":true,"packages":["damage"],"binaries":[{"package":"damage"}]}\n'
     exit 0
   fi
+  if [ -n "${FAKE_PIONC_RERUN:-}" ]; then
+    printf '{"ok":true,"passed":2,"failed":0,"isolated_reruns":1,"tests":[{"pkg":"damage","name":"steady","ok":true},{"pkg":"damage","name":"raced","ok":true,"isolated_rerun":true,"batch_fail":"failed","batch_prior_tests":1,"batch_prior":["steady"],"batch_error":"raced_sentinel"}]}\n'
+    exit 0
+  fi
   printf '{"ok": true, "passed": 1, "failed": 0, "tests": [{"pkg": "damage", "name": "t", "ok": true}]}\n'
   exit 0
 fi
@@ -1184,6 +1188,22 @@ assert sorted(ex) == sorted(expected), f'wrong workspace exclusions: {ex!r}, exp
 assert '--only-pkg' not in args, f'--exclude must stay one workspace call: {args!r}'
 print('OK: invar test --exclude forwards workspace excludes')
 " "$TMP/fake_pionc_ex_args.txt" "$INVAR"
+  # A test the one workspace call passed only when run again alone fails its package and the run, without a retry package
+  # by package (step 6 has pionc's own report of such a test).
+  RERUN_RC=0
+  PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_rerun_args.txt" FAKE_PIONC_RERUN=1 \
+    "$INVAR_RUN" test --json > "$TMP/rerun_ws.json" 2> "$TMP/rerun_ws.err" || RERUN_RC=$?
+  [ "$RERUN_RC" -eq 1 ] || { echo "FAIL: a workspace run with an isolated rerun must exit 1 (got $RERUN_RC)" >&2; exit 1; }
+  assert_py "
+import json, sys
+d, err, args = json.load(open(sys.argv[1])), open(sys.argv[2]).read(), open(sys.argv[3]).read().split()
+assert d['ok'] is False and d['total_failed'] == 0 and d['total_isolated_reruns'] == 1, d
+bad = [p for p in d['packages'] if not p['ok']]
+assert [p['pkg'] for p in bad] == ['damage'] and [t['name'] for t in bad[0]['isolated_reruns']] == ['raced'], bad
+assert 'raced_sentinel' in bad[0]['error'] and 'raced_sentinel' in err and 'steady' not in bad[0]['error'], (bad, err)
+assert '--only-pkg' not in args, f'the workspace run must not be retried package by package: {args!r}'
+print('OK: a workspace run fails on a test that passed only when run again alone')
+" "$TMP/rerun_ws.json" "$TMP/rerun_ws.err" "$TMP/fake_pionc_rerun_args.txt"
   # A partial build report must fail without retrying package by package.
   (
     export PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/build_args.txt"
@@ -1353,6 +1373,32 @@ err = d['packages'][0]['error']
 assert 'intentional_cli_fail' in err and 'cli_fail_sentinel' in err, f'missing fail details: {err}'
 print('OK: failing test properly reported')
 " "$FAIL_TST"
+
+  # A test that breaks on what the test before it left behind passes when pionc runs it again alone, and pionc calls that a
+  # pass: the run fails all the same. It is pionc's own report here, so the gate cannot outlive a change of its fields.
+  RERUN_DIR="$TMP/cli_rerun_pkg"
+  mkdir -p "$RERUN_DIR/src"
+  printf '[package]\nname = "cli_rerun_pkg"\nversion = "0.1.0"\n' > "$RERUN_DIR/pion.toml"
+  printf '%s\n' 'let left : AtomicInt = AtomicInt::new(0)' \
+    'test "cli_rerun_leaves" { left.store(1) }' \
+    'test "cli_rerun_breaks" { debug_assert(left.load() == 0, "cli_rerun_sentinel") }' > "$RERUN_DIR/src/main_test.pion"
+  RERUN_RC=0
+  RERUN_TST="$("$INVAR_RUN" test --pkg "$RERUN_DIR" --json)" || RERUN_RC=$?
+  if [ "$RERUN_RC" -ne 1 ]; then
+    echo "FAIL: invar test must exit 1 on a test that passed only when run again alone (got $RERUN_RC)" >&2
+    exit 1
+  fi
+  RERUN_ALONE="$("$INVAR_RUN" test --pkg "$RERUN_DIR" --filter cli_rerun_breaks --json)"
+  assert_py "
+import json, sys
+d, alone = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+assert d['ok'] is False and d['total_passed'] == 2 and d['total_failed'] == 0 and d['total_isolated_reruns'] == 1, d
+pkg = d['packages'][0]
+assert pkg['ok'] is False and [t['name'] for t in pkg['isolated_reruns']] == ['cli_rerun_breaks'], pkg
+assert pkg['isolated_reruns'][0]['batch_prior'] == ['cli_rerun_leaves'] and 'cli_rerun_sentinel' in pkg['error'], pkg
+assert alone['ok'] is True and alone['total_passed'] == 1 and alone['total_isolated_reruns'] == 0, alone
+print('OK: a test that passed only when run again alone fails the run')
+" "$RERUN_TST" "$RERUN_ALONE"
 ) > "$TMP/log_step6_fail.txt" 2>&1 &
 PID_S6_FAIL=$!
 
