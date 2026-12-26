@@ -424,6 +424,30 @@ test "gate 7: first_line_faults catches centered icon beside multi-line text and
   t_bad.dispose()
 }
 
+test "gate 7: small drawings side by side, wider as one than a mark (a rating's stars), are no mark; one alone is" {
+  for case in [(5, 0), (1, 1)] {
+    let (n, faults) = case
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = root.box(fn(r : view::View) {
+        let _ = r.row(true).align_items(.Middle).gap(8.0).pad(12.0)
+        let _ = r.box(fn(col : view::View) {
+          let _ = col.box(fn(l1 : view::View) { let _ = l1.words("First line title", look=view::WordsLook::of(14.0)) })
+          let _ = col.box(fn(l2 : view::View) { let _ = l2.words("Second line detail", look=view::WordsLook::of(14.0)) })
+        })
+        let _ = r.box(fn(stars : view::View) {
+          let _ = stars.row(true).gap(2.0)
+          for _ in 0..<n {
+            let _ = stars.box(fn(star : view::View) { let _ = star.fixed(16.0, 16.0).ground(rgba(80, 120, 240, 255)) })
+          }
+        })
+      })
+    })
+    let got = t.first_line_faults()
+    debug_assert(got.length() == faults, "\{n} side by side: \{got.join("; ")}")
+    t.dispose()
+  }
+}
+
 test "gate 8: line_start_faults catches continuation line floating between mark and words" {
   // Positive: continuation line aligns with mark's left edge (x=12) or words' left edge (x=40)
   let t_ok = Tester::tree(fn(root : view::View) {

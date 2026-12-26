@@ -244,7 +244,12 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
           mark = k
         }
       }
-      if big || mark < 0 || y1 - y0 > first_line_mark_most + height_slack {
+      if big || mark < 0 {
+        continue
+      }
+      // (no larger than a mark either way as one: a rating's stars side by side are none)
+      let most = first_line_mark_most + height_slack
+      if x1 - x0 > most || y1 - y0 > most {
         continue
       }
       // Thin vertical splitter / drag handle (e.g. 4x24): not a leading icon mark.
