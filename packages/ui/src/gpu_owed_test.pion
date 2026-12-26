@@ -1789,3 +1789,348 @@ test "ui: gpu3d owed: whatever is drawn, and whenever its pipelines come, it end
   god_check(refused > 300 && failed > 100, "and refused: \{refused} draws, \{failed} for a pipeline")
   t.dispose()
 }
+
+test "ui: gpu3d owed: incremental draws in on_before_frame on a newly ready pipeline drain instead of overflowing" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target = ShaderTarget::new(16, 16)
+  let pipe = god_pipe()
+  god_check(target.draw_3d(god_pass(pipe, 1, true, [])), "initial draw accepted")
+  god_check(gpu_owed.v.length() == 1 && h.passes == 0, "waiting for pipeline")
+  let mut expected = god_after(0, true, 1, [])
+  for i in 0..<300 {
+    expected = god_after(expected, false, i + 2, [])
+  }
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let ok_all : signals::Ref[Bool] = signals::ref_new(true)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    god_check(pipe.status() == Some(Gpu3dPipelineStatus::Ready), "pipeline is ready at hook time")
+    for i in 0..<300 {
+      if !target.draw_3d(god_pass(pipe, i + 2, false, [])) || !(gpu3d_last_error() is None) {
+        ok_all.v = false
+        break
+      }
+    }
+  })
+  h.ready(pipe)
+  t.frame()
+  remove_before_frame(hook)
+  god_check(ok_all.v, "all 300 incremental draws accepted without TooManyWaiting")
+  god_check(gpu_owed.v.is_empty(), "nothing left waiting")
+  god_check(h.passes == 301, "old draw plus 300 incremental draws: \{h.passes}")
+  god_check(h.on(target) == expected, "final state matches exact order: \{h.on(target)} != \{expected}")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: lazy drain in on_before_frame leaves unrelated layer whole redraw un-doubled" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target_a = ShaderTarget::new(16, 16)
+  let target_b = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b = god_pipe()
+  god_check(target_a.draw_3d(god_pass(pipe_a, 10, true, [])), "initial A accepted")
+  god_check(target_b.draw_3d(god_pass(pipe_b, 20, true, [])), "initial B accepted")
+  god_check(gpu_owed.v.length() == 2 && h.passes == 0, "both waiting")
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    god_check(target_b.draw_3d(god_pass(pipe_b, 21, false, [])), "incremental B accepted")
+    god_check(target_a.draw_3d(god_pass(pipe_a, 11, true, [])), "whole redraw A accepted")
+  })
+  h.ready(pipe_a)
+  h.ready(pipe_b)
+  t.frame()
+  remove_before_frame(hook)
+  let want_a = god_after(0, true, 11, [])
+  let want_b = god_after(god_after(0, true, 20, []), false, 21, [])
+  god_check(gpu_owed.v.is_empty(), "nothing left waiting")
+  god_check(h.passes == 3, "target_a drawn once (not doubled), target_b drawn twice: \{h.passes}")
+  god_check(h.on(target_a) == want_a, "target_a shows whole redraw")
+  god_check(h.on(target_b) == want_b, "target_b shows old then incremental draw")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: repeated conflicting incremental draws in on_before_frame query pipeline status once a frame" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target = ShaderTarget::new(16, 16)
+  let slow = god_pipe()
+  let other_ready = god_pipe()
+  h.ready(other_ready)
+  t.frame()
+  let pass = god_pass(slow, 1, true, [])
+  god_check(target.draw_3d(pass), "initial draw accepted")
+  slow.release()
+  let hook = on_before_frame(fn() {
+    for i in 0..<50 {
+      target.draw_3d(god_pass(other_ready, i + 2, false, [])) |> ignore
+    }
+  })
+  h.asked = 0
+  t.frame()
+  remove_before_frame(hook)
+  god_check(h.asked == 1, "host queried once for the whole frame, got \{h.asked}")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: lazy drain propagates failed dependency layer to reading draw even when whole" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target_a = ShaderTarget::new(16, 16)
+  let target_b = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b = god_pipe()
+  h.ready(pipe_b)
+  t.frame()
+  god_check(target_a.draw_3d(god_pass(pipe_a, 10, true, [])), "initial A accepted")
+  god_check(gpu_owed.v.length() == 1 && h.passes == 0, "A waiting")
+  let ok_b : signals::Ref[Bool] = signals::ref_new(true)
+  let err_b : signals::Ref[Option[Gpu3dError]] = signals::ref_new(None)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_b.v = target_b.draw_3d(god_pass(pipe_b, 20, true, [target_a]))
+    err_b.v = gpu3d_last_error()
+  })
+  h.said.set(pipe_a.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  remove_before_frame(hook)
+  god_check(!ok_b.v, "draw reading failed dependency returns false")
+  god_check(err_b.v == Some(Gpu3dError::Invalid), "draw reading failed dependency reports Invalid")
+  god_check(h.passes == 0 && h.on(target_b) == 0, "target_b was not drawn with missing target_a")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: partial drain propagates failed dependency to unselected readers across hops" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  let c = ShaderTarget::new(16, 16)
+  let d = ShaderTarget::new(16, 16)
+  sh.run(a, uniforms=[1.0]) |> ignore
+  let pipe_a = god_pipe()
+  let pipe_ready = god_pipe()
+  h.ready(pipe_ready)
+  t.frame()
+  god_check(a.draw_3d(god_pass(pipe_a, 10, true, [])), "A queued")
+  god_check(b.draw_3d(god_pass(pipe_ready, 20, true, [a])), "B queued reading A")
+  god_check(d.draw_3d(god_pass(pipe_ready, 30, true, [b])), "D queued reading B")
+  let ok_c : signals::Ref[Bool] = signals::ref_new(true)
+  let err_c : signals::Ref[Option[Gpu3dError]] = signals::ref_new(None)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_c.v = c.draw_3d(god_pass(pipe_ready, 40, true, [a]))
+    err_c.v = gpu3d_last_error()
+  })
+  h.said.set(pipe_a.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  remove_before_frame(hook)
+  god_check(!ok_c.v && err_c.v == Some(Gpu3dError::Invalid), "C failed with Invalid")
+  god_check(h.on(b) == 0 && h.on(d) == 0 && h.on(c) == 0, "none of B, D, C drew from stale A")
+  god_check(b.owed_failed && d.owed_failed, "B and D marked owed_failed")
+  // One-shot Invalid, then whole recovery succeeds.
+  god_check(!b.draw_3d(god_pass(pipe_ready, 21, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "B reports Invalid once")
+  god_check(!d.draw_3d(god_pass(pipe_ready, 31, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "D reports Invalid once")
+  god_check(b.draw_3d(god_pass(pipe_ready, 22, true, [])) && d.draw_3d(god_pass(pipe_ready, 32, true, [b])), "B and D recover cleanly")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: rejected whole draw reading failed dep keeps old owed draw" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b = god_pipe()
+  god_check(b.draw_3d(god_pass(pipe_b, 10, true, [])), "old B queued")
+  god_check(a.draw_3d(god_pass(pipe_a, 20, true, [])), "A queued")
+  let ok_b : signals::Ref[Bool] = signals::ref_new(true)
+  let err_b : signals::Ref[Option[Gpu3dError]] = signals::ref_new(None)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_b.v = b.draw_3d(god_pass(pipe_b, 30, true, [a]))
+    err_b.v = gpu3d_last_error()
+  })
+  h.ready(pipe_b)
+  h.said.set(pipe_a.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  remove_before_frame(hook)
+  god_check(!ok_b.v && err_b.v == Some(Gpu3dError::Invalid), "new whole B failed with Invalid")
+  god_check(h.passes == 1 && h.on(b) == god_after(0, true, 10, []), "old B drawn once at end of frame: \{h.passes}")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: accepted whole draw reading ready dep replaces old owed draw without double-draw" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b = god_pipe()
+  god_check(b.draw_3d(god_pass(pipe_b, 10, true, [])), "old B queued")
+  god_check(a.draw_3d(god_pass(pipe_a, 20, true, [])), "A queued")
+  let ok_b : signals::Ref[Bool] = signals::ref_new(false)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_b.v = b.draw_3d(god_pass(pipe_b, 30, true, [a]))
+  })
+  h.ready(pipe_b)
+  h.ready(pipe_a)
+  t.frame()
+  remove_before_frame(hook)
+  let want_a = god_after(0, true, 20, [])
+  god_check(ok_b.v, "new whole B accepted")
+  god_check(h.passes == 2, "old B not double-drawn: \{h.passes}")
+  god_check(h.on(b) == god_after(0, true, 30, [want_a]), "new whole B shows A")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: whole draw refused with TooManyWaiting keeps old owed draw" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b = god_pipe()
+  god_check(b.draw_3d(god_pass(pipe_b, 10, true, [])), "old B queued")
+  god_check(a.draw_3d(god_pass(pipe_a, 20, true, [])), "A queued")
+  gpu_owed_max.v = 1
+  let ok_b : signals::Ref[Bool] = signals::ref_new(true)
+  let err_b : signals::Ref[Option[Gpu3dError]] = signals::ref_new(None)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_b.v = b.draw_3d(god_pass(pipe_b, 30, true, [a]))
+    err_b.v = gpu3d_last_error()
+  })
+  h.ready(pipe_b)
+  t.frame()
+  remove_before_frame(hook)
+  gpu_owed_max.v = 256
+  god_check(!ok_b.v && err_b.v == Some(Gpu3dError::TooManyWaiting), "new whole B refused with TooManyWaiting")
+  god_check(h.passes == 1 && h.on(b) == god_after(0, true, 10, []), "old B kept and drawn once")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: same pipeline with told true and false queries host once per frame" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  let p = god_pipe()
+  god_check(a.draw_3d(god_pass(p, 1, true, [])), "A queued")
+  god_check(b.draw_3d(god_pass(p, 2, true, [])), "B queued")
+  // Make the first draw told=true and keep the second told=false, then release p so both query the host.
+  gpu_owed.v[0].told = true
+  gpu_owed.v[1].told = false
+  p.release()
+  h.asked = 0
+  t.frame()
+  god_check(h.asked == 1, "host queried once across told=true and told=false, got \{h.asked}")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: offscreen frame serial change invalidates pipeline status cache" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target = ShaderTarget::new(16, 16)
+  let p = god_pipe()
+  let pid = p.id()
+  god_check(target.draw_3d(god_pass(p, 7, true, [])), "queued")
+  p.release()
+  h.asked = 0
+  frame_serial.v += 1
+  gpu_owed_draw()
+  god_check(h.asked == 1 && h.passes == 0, "first frame queried once and still pending: asked=\{h.asked}")
+  h.said.set(pid, hostapi::gpu3d_pipeline_ready)
+  h.asked = 0
+  frame_serial.v += 1
+  gpu_owed_draw()
+  god_check(h.asked == 1 && h.passes == 1 && gpu_owed.v.is_empty(), "next offscreen frame cleared cache and drew: asked=\{h.asked} passes=\{h.passes}")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: accepted whole redraw clears owed_failed while rejected whole redraw preserves it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let b = ShaderTarget::new(16, 16)
+  let c = ShaderTarget::new(16, 16)
+  let pipe_slow = god_pipe()
+  let pipe_ready = god_pipe()
+  h.ready(pipe_ready)
+  t.frame()
+  god_check(b.draw_3d(god_pass(pipe_slow, 10, true, [])), "old B queued")
+  god_check(c.draw_3d(god_pass(pipe_ready, 20, true, [b])), "C queued reading B")
+  let ok_whole : signals::Ref[Bool] = signals::ref_new(false)
+  let ok_inc : signals::Ref[Bool] = signals::ref_new(false)
+  let err_inc : signals::Ref[Option[Gpu3dError]] = signals::ref_new(None)
+  let fired : signals::Ref[Bool] = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if fired.v {
+      return
+    }
+    fired.v = true
+    ok_whole.v = b.draw_3d(god_pass(pipe_ready, 30, true, []))
+    ok_inc.v = b.draw_3d(god_pass(pipe_ready, 31, false, []))
+    err_inc.v = gpu3d_last_error()
+  })
+  h.said.set(pipe_slow.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  remove_before_frame(hook)
+  god_check(ok_whole.v, "whole B succeeded")
+  god_check(ok_inc.v && err_inc.v is None, "incremental B right after whole B succeeded")
+  god_check(c.owed_failed, "C still marked owed_failed")
+  god_check(!c.draw_3d(god_pass(pipe_ready, 21, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "C reports Invalid once")
+
+  // Rejection path: if whole B is rejected while reading a failed dep, B.owed_failed must stay true.
+  let a = ShaderTarget::new(16, 16)
+  let b2 = ShaderTarget::new(16, 16)
+  let pipe_a = god_pipe()
+  let pipe_b2 = god_pipe()
+  god_check(b2.draw_3d(god_pass(pipe_b2, 40, true, [])), "old B2 queued")
+  god_check(a.draw_3d(god_pass(pipe_a, 50, true, [])), "A queued")
+  let ok_b2 : signals::Ref[Bool] = signals::ref_new(true)
+  let fired2 : signals::Ref[Bool] = signals::ref_new(false)
+  let hook2 = on_before_frame(fn() {
+    if fired2.v {
+      return
+    }
+    fired2.v = true
+    ok_b2.v = b2.draw_3d(god_pass(pipe_ready, 41, true, [a]))
+  })
+  h.said.set(pipe_a.id(), hostapi::gpu3d_pipeline_failed)
+  h.said.set(pipe_b2.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  remove_before_frame(hook2)
+  god_check(!ok_b2.v, "rejected whole B2 returned false")
+  god_check(b2.owed_failed, "rejected whole B2 kept owed_failed true")
+  t.dispose()
+}

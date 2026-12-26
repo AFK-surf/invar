@@ -260,6 +260,8 @@ pub fn gpu3d_live_count() -> Int {
 /// Destroy all live 3D GPU resources (called on `reset_globals` / `Tester::end_run`).
 pub fn gpu3d_clear_all() -> Unit {
   gpu_owed_refused.v = []
+  gpu_owed_far_clear()
+  gpu_owed_draining.v = false
   gpu_owed_set([])
   if gpu3d_live.is_empty() {
     return
@@ -313,6 +315,8 @@ fn gpu3d_clear_window(wid : Int) -> Unit {
 
 /// Mark all 3D GPU resources dead on GPU reset (`outside_gpu_reset`) and tear down native state. Called in a batch.
 fn gpu3d_on_gpu_reset() -> Unit {
+  gpu_owed_far_clear()
+  gpu_owed_draining.v = false
   gpu_owed_set([])
   if !gpu3d_live.is_empty() {
     for i in 0..<gpu3d_live.slot_len() {
@@ -1231,6 +1235,7 @@ fn gpu3d_pipeline_leaves_batch(id : Int) -> Unit {
 /// Asks the host about the pipelines it was still compiling, as a frame begins: before `on_before_frame`, so that what
 /// waited for one draws in this frame.
 fn gpu3d_pipelines_arrive() -> Unit {
+  gpu_owed_far_clear()
   if gpu3d_pending.v.is_empty() {
     return
   }
