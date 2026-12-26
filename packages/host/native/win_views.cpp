@@ -366,6 +366,19 @@ static void say_stack(void) {
   vlog_stdout("%s", line.c_str());
 }
 
+static bool web_ensure_visual_target(View *v) {
+  if (!v || !v->comp || v->wid < 0) return false;
+  if ((!v->box || !v->content) && !ensure_web_visuals(v)) {
+    v->visual_bind_due = true;
+    return false;
+  }
+  if (v->visual_bind_due) {
+    if (FAILED(v->comp->put_RootVisualTarget(v->content.Get()))) return false;
+    v->visual_bind_due = false;
+  }
+  return true;
+}
+
 // Taken to the window in place where it is in another (a window's frames placing it: the app's tree draws it there now):
 // its box off that window's views and among this one's, its web view's window this one (its input, its scale).
 static void moved_here(View *v) {
@@ -380,8 +393,8 @@ static void moved_here(View *v) {
   clear_hover_view(v);
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
-  if (v->comp && (!v->box || !v->content)) {
-    if (ensure_web_visuals(v) && v->content) v->comp->put_RootVisualTarget(v->content.Get());
+  if (v->comp && (v->visual_bind_due || !v->box || !v->content)) {
+    web_ensure_visual_target(v);
   } else {
     stack(v);
   }
@@ -444,12 +457,28 @@ static void apply_visibility(View *v) {
   if (!v->ctl) return;
   bool on_screen = !put_away(v) && win_is_visible(v->wid);
   bool vis = should_be_visible(v);
+  if (web_needs_parent_handoff(v) && !web_holds_hidden_until_visible(v) && v->wid >= 0) {
+    HWND target = (HWND)mb_app_hwnd_of(v->wid);
+    if (web_parent_hwnd_ok(target) && SUCCEEDED(v->ctl->put_ParentWindow(target))) {
+      v->parent_sync_due = false;
+      destroy_hidden_parent(v);
+      handoff_stop_if_idle();
+    }
+  }
   if (vis) {
     if (web_needs_parent_handoff(v) && on_screen) {
       HWND target = (HWND)mb_app_hwnd_of(v->wid);
-      if (!web_parent_hwnd_ok(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
+      bool target_ready = web_parent_hwnd_ok(target) &&
+                          (!web_holds_hidden_until_visible(v) || IsWindowVisible(target));
+      if (!target_ready || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
         handoff_later(v);
+        clear_hover_view(v);
+        if (captured == v->vid) {
+          captured = 0;
+          captured_buttons = 0;
+          ReleaseCapture();
+        }
         // (its window made ready: its page kept drawing there, it is in the window's visuals all the same)
         if (v->is_visible && !win_preparing.count(v->wid)) {
           v->ctl->put_IsVisible(FALSE);
@@ -512,6 +541,7 @@ static void apply_visibility(View *v) {
 // empty clip. A web view's backing placed before its web view is made, committed with the frame that cuts its hole.
 static void apply_place(View *v) {
   if (v->wid < 0) return;
+  if (v->comp && (v->visual_bind_due || !v->box || !v->content)) web_ensure_visual_target(v);
   // A device rebuild or async WebView2 creation can place a view belonging to
   // another window while another window is current: resolve that window's own
   // scale instead of skipping non-media views.
@@ -808,9 +838,9 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   View *v = find(vid);
   if (!v) return;
   bool s = shown != 0;
-  if (v->placed && v->shown == s && v->wid == mb_app_wid() && v->x == x && v->y == y && v->w == w && v->h == h &&
-      v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 &&
-      v->r[2] == r2 && v->r[3] == r3)
+  if (!v->visual_bind_due && v->placed && v->shown == s && v->wid == mb_app_wid() && v->x == x && v->y == y &&
+      v->w == w && v->h == h && v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 &&
+      v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 && v->r[3] == r3)
     return;
   v->placed = true;
   v->shown = s;
@@ -1261,7 +1291,7 @@ static View *view_at_in(int wid, double x, double y) {
     View *v = kv.second;
     if (top && top->z > v->z) continue;
     if (v->wid != wid || !v->shown || !v->placed || !v->comp || v->kind == 1 || v->touch == "through" ||
-        covered_at(v, x, y))
+        web_needs_parent_handoff(v) || covered_at(v, x, y))
       continue;
     double x0 = fmax(v->cx0, v->x), y0 = fmax(v->cy0, v->y);
     double x1 = fmin(v->cx1, v->x + v->w), y1 = fmin(v->cy1, v->y + v->h);
@@ -1317,7 +1347,14 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   double s = scale_now();
   p.y -= mb_app_top_inset_px(mb_app_wid());
   View *v = captured ? find(captured) : view_at(p.x / s, p.y / s);
-  if (v && v->wid != mb_app_wid()) v = NULL;
+  if (v && (v->wid != mb_app_wid() || web_needs_parent_handoff(v))) {
+    if (captured == v->vid) {
+      captured = 0;
+      captured_buttons = 0;
+      ReleaseCapture();
+    }
+    v = NULL;
+  }
   if (hovered && (!v || v->vid != hovered)) {
     View *h = find(hovered);
     if (h && h->comp) h->comp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0, POINT{0, 0});

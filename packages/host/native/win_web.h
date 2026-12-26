@@ -424,6 +424,10 @@ static bool web_needs_parent_handoff(const View *v) {
   return v && (v->hidden_parent_hwnd != NULL || v->parent_sync_due);
 }
 
+static bool web_holds_hidden_until_visible(const View *v) {
+  return v && v->kind == 5 && v->opts.background_playback;
+}
+
 static void browser_try_apply_pending_focus(View *v) {
   // (still in its hidden parent or awaiting reparent: kept till it is moved into its window)
   if (!v || v->kind != 5 || v->closed || !v->pending_focus || web_needs_parent_handoff(v)) return;
@@ -519,6 +523,11 @@ static void web_reparent_or_defer(View *v, HWND target) {
   }
   v->parent_sync_due = true;
   web_try_park_hidden(v);
+  if (captured == v->vid) {
+    captured = 0;
+    captured_buttons = 0;
+    ReleaseCapture();
+  }
   if (v->is_visible) {
     v->ctl->put_IsVisible(FALSE);
     v->is_visible = false;
@@ -1513,10 +1522,28 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     }
     win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
-  if (v->content) cc->put_RootVisualTarget(v->content.Get());
-  // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
-  // apply_visibility verifies target visibility and put_ParentWindow success)
-  if (v->wid > 0 && !v->hidden_parent_hwnd) web_reparent_or_defer(v, (HWND)mb_app_hwnd_of(v->wid));
+  if (v->wid < 0 || !v->content) {
+    v->visual_bind_due = true;
+  } else if (FAILED(cc->put_RootVisualTarget(v->content.Get()))) {
+    v->visual_bind_due = true;
+  } else {
+    v->visual_bind_due = false;
+  }
+  // (made with the first window or a temporary hidden host as its own: move non-background-playback views to their
+  // desktop-rooted target window immediately — even if hidden, so offscreen/Gate-23 pages size to their target — while
+  // keeping background_playback views on hidden_parent_hwnd until apply_visibility sees a visible target)
+  if (v->wid >= 0 && v->hidden_parent_hwnd && !web_holds_hidden_until_visible(v)) {
+    HWND target = (HWND)mb_app_hwnd_of(v->wid);
+    if (web_parent_hwnd_ok(target) && SUCCEEDED(v->ctl->put_ParentWindow(target))) {
+      v->parent_sync_due = false;
+      destroy_hidden_parent(v);
+    } else {
+      v->parent_sync_due = true;
+      handoff_later(v);
+    }
+  } else if (v->wid > 0 && !v->hidden_parent_hwnd) {
+    web_reparent_or_defer(v, (HWND)mb_app_hwnd_of(v->wid));
+  }
   // Sync cached visibility with the controller's actual initial state (FALSE if the initial parent HWND was hidden).
   BOOL init_vis = TRUE;
   if (SUCCEEDED(v->ctl->get_IsVisible(&init_vis))) v->is_visible = init_vis != FALSE;

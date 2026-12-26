@@ -206,6 +206,7 @@ struct WebView {
   // tries so far. `parent_sync_due` stays true if a reparent failed even when no hidden parent could be attached.
   HWND hidden_parent_hwnd = NULL;
   bool parent_sync_due = false;
+  bool visual_bind_due = false;
   std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made

@@ -3490,8 +3490,10 @@ static void test_live_secondary_window_webview_place(void) {
                                       NULL, GetModuleHandleW(NULL), NULL);
       HWND embed_child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 64, 64, host_top, NULL,
                                          GetModuleHandleW(NULL), NULL);
-      CHECK(msg_hwnd != NULL && host_top != NULL && embed_child != NULL);
-      if (msg_hwnd && host_top && embed_child) {
+      HWND embed_child2 = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 64, 64, host_top, NULL,
+                                          GetModuleHandleW(NULL), NULL);
+      CHECK(msg_hwnd != NULL && host_top != NULL && embed_child != NULL && embed_child2 != NULL);
+      if (msg_hwnd && host_top && embed_child && embed_child2) {
         ShowWindow(host_top, SW_SHOWNA);
         g_stub_hwnds[0] = msg_hwnd;
         g_stub_hwnds[1] = embed_child;
@@ -3524,6 +3526,11 @@ static void test_live_secondary_window_webview_place(void) {
                   return S_OK;
                 }).Get());
         CHECK(SUCCEEDED(req_hr));
+        // Destroy the original embedded child while async creation is in flight: hidden_parent_hwnd must survive
+        // without triggering E_ABORT, then hand off cleanly to embed_child2.
+        DestroyWindow(embed_child);
+        embed_child = NULL;
+        g_stub_hwnds[1] = embed_child2;
         if (SUCCEEDED(req_hr)) {
           ULONGLONG edl = GetTickCount64() + 15000;
           while (!st->done && GetTickCount64() < edl) {
@@ -3536,7 +3543,7 @@ static void test_live_secondary_window_webview_place(void) {
         if (st->cc) {
           ComPtr<ICoreWebView2Controller> ectl;
           if (SUCCEEDED(st->cc.As(&ectl)) && ectl) {
-            CHECK(SUCCEEDED(ectl->put_ParentWindow(embed_child)));
+            CHECK(SUCCEEDED(ectl->put_ParentWindow(embed_child2)));
             ectl->Close();
           }
           st->cc.Reset();
@@ -3545,6 +3552,7 @@ static void test_live_secondary_window_webview_place(void) {
         g_stub_hwnds[0] = g_stub_hwnds[1] = NULL;
       }
       if (embed_child) DestroyWindow(embed_child);
+      if (embed_child2) DestroyWindow(embed_child2);
       if (host_top) DestroyWindow(host_top);
       if (msg_hwnd) DestroyWindow(msg_hwnd);
       drain_calls_and_messages();
@@ -7186,15 +7194,36 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         mb_host_view_close(vid);
       }
 
-      View p;
-      p.kind = 3;
-      p.wid = 1;
-      HWND pp = browser_create_parent_hwnd(&p);
-      CHECK(pp != NULL && pp != msg_hwnd && pp == p.hidden_parent_hwnd && web_parent_hwnd_ok(pp));
-      destroy_hidden_parent(&p);
+      // Non-background-playback page in a HIDDEN embedded host (Gate 23 path): hands off immediately in made()
+      // so offscreen layout sizes to embed_child rather than staying on the 1x1 hidden popup.
+      ShowWindow(host_top, SW_HIDE);
+      mb_views_window_visible(1, 0);
+      {
+        MuteEventLog plog;
+        FakeWeb8 pweb; pweb.log = &plog;
+        FakeCtrl pctl; pctl.log = &plog; pctl.web = &pweb; pctl.hw0 = msg_hwnd; pctl.hw1 = embed_child;
+        FakeCompCtrl pcomp; pcomp.ctl = &pctl; pctl.comp = &pcomp;
+        env_state = 1;
+        int32_t pvid = mb_host_view_open(2, U16Arg(std::string("<html></html>")).ptr());
+        env_state = saved_env_state;
+        View *pv = find(pvid);
+        CHECK(pv != NULL);
+        if (pv) {
+          HWND php = browser_create_parent_hwnd(pv);
+          CHECK(php != NULL && php != msg_hwnd && php == pv->hidden_parent_hwnd && web_parent_hwnd_ok(php));
+          made(pv, &pcomp);
+          CHECK(pv->hidden_parent_hwnd == NULL && !pv->parent_sync_due && !IsWindow(php) &&
+                pctl.last_parent == embed_child);
+          mb_host_view_close(pvid);
+        }
+      }
+      ShowWindow(host_top, SW_SHOWNA);
+      mb_views_window_visible(1, 1);
     }
 
-    // 2. Detach while async creation is in flight (wid == -1 when made() runs) -> re-place on wid=1 succeeds.
+    // 2. Detach + release visuals while async creation is in flight (wid == -1, no visuals when made() runs)
+    //    -> first place with DComp target missing keeps visual_bind_due -> second place with identical geometry
+    //    after DComp target returns binds visuals, hands off to embed_child, and shows.
     {
       g_stub_wid = 1;
       MuteEventLog log;
@@ -7210,13 +7239,21 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         HWND hp = browser_create_parent_hwnd(v);
         CHECK(hp != NULL && v->hidden_parent_hwnd == hp);
         mb_views_forget(1);
-        CHECK(v->wid == -1);
+        release_view_visuals(v);
+        CHECK(v->wid == -1 && !v->box && !v->content);
         made(v, &comp);
-        CHECK(!v->failed && v->ctl != NULL && v->hidden_parent_hwnd == hp && !v->is_visible);
+        CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due && v->hidden_parent_hwnd == hp && !v->is_visible);
+        // Simulate target DComp layer temporarily absent on first place.
+        IDCompositionVisual *saved_side = g_side_under;
+        g_side_under = NULL;
         g_stub_wid = 1;
         mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
-        CHECK(v->wid == 1 && v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == embed_child &&
-              v->is_visible && v->box != NULL && v->content != NULL);
+        CHECK(v->wid == 1 && v->visual_bind_due && !v->box && !v->content);
+        // Restore DComp layer and re-place with IDENTICAL geometry: must bind visuals and show.
+        g_side_under = saved_side;
+        mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
+        CHECK(v->wid == 1 && !v->visual_bind_due && v->hidden_parent_hwnd == NULL && !IsWindow(hp) &&
+              ctl.last_parent == embed_child && v->is_visible && v->box != NULL && v->content != NULL);
         mb_host_view_close(vid);
       }
     }
@@ -7263,20 +7300,25 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         CHECK(v->wid == -1 && v->hidden_parent_hwnd != NULL && ctl.last_parent == v->hidden_parent_hwnd);
         CHECK(ctl.last_parent != msg_hwnd && web_parent_hwnd_ok(ctl.last_parent));
         HWND parked = v->hidden_parent_hwnd;
-        // Re-place while put_ParentWindow fails: stays parked, suppresses show & mb_views_focus_back.
+        // Re-place while put_ParentWindow fails: stays parked, suppresses show, focus_back, hit-testing & clicks.
         ctl.fail_parent = true;
         v->focus_back = true;
+        int64_t seq_before = v->input_seq;
         log.events.clear();
         g_stub_wid = 1;
         mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
         mb_views_focus_back(1);
         CHECK(v->hidden_parent_hwnd == parked && !v->is_visible && v->focus_back);
+        CHECK(mb_views_pass_through(10, 10) == 0);
+        CHECK(mb_views_input(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10)) == 0);
+        CHECK(captured == 0 && v->input_seq == seq_before);
         CHECK(std::find(log.events.begin(), log.events.end(), "focus") == log.events.end());
-        // Retry succeeds -> hands off to embed_child, destroys parked HWND, shows and allows focus_back.
+        // Retry succeeds -> hands off to embed_child, destroys parked HWND, shows and restores hit-testing.
         ctl.fail_parent = false;
         apply_visibility(v);
         CHECK(v->hidden_parent_hwnd == NULL && !v->parent_sync_due && !IsWindow(parked) &&
               ctl.last_parent == embed_child && v->is_visible);
+        CHECK(mb_views_pass_through(10, 10) == 1);
         mb_host_view_close(vid);
       }
     }
@@ -7305,18 +7347,23 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         ctl.fail_parent = true;
         mb_views_forget(1);
         CHECK(v->wid == -1 && v->hidden_parent_hwnd == NULL && v->parent_sync_due);
-        // Re-place on wid=1 while still failing: stays hidden and blocks focus_back.
+        // Re-place on wid=1 while still failing: stays hidden and blocks focus_back, hit-testing & clicks.
         v->focus_back = true;
+        int64_t seq_before = v->input_seq;
         log.events.clear();
         g_stub_wid = 1;
         mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
         mb_views_focus_back(1);
         CHECK(v->parent_sync_due && !v->is_visible && v->focus_back);
+        CHECK(mb_views_pass_through(10, 10) == 0);
+        CHECK(mb_views_input(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10)) == 0);
+        CHECK(captured == 0 && v->input_seq == seq_before);
         CHECK(std::find(log.events.begin(), log.events.end(), "focus") == log.events.end());
         // Recovery succeeds.
         ctl.fail_parent = false;
         apply_visibility(v);
         CHECK(!v->parent_sync_due && ctl.last_parent == embed_child && v->is_visible);
+        CHECK(mb_views_pass_through(10, 10) == 1);
         mb_host_view_close(vid);
       }
     }
