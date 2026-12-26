@@ -387,8 +387,10 @@ static int windows_said;
   }
   // (the display's frame at its top rate, what the wake's timer is ahead of: never the link's period, a paced link's
   // whole step)
-  mb_ios_wake_display(&wk, (double)ios_screen_effective_max_hz(self.window.windowScene.screen),
-                      (l.targetTimestamp - l.timestamp) * 1000.0);
+  MBFrameLink timing = {l.timestamp, l.targetTimestamp, self.window.windowScene.screen.maximumFramesPerSecond};
+  double top_hz = mb_apple_effective_max_hz((int)timing.mode_hz, NSProcessInfo.processInfo.lowPowerModeEnabled);
+  double period_s = timing.target_s - timing.vsync_s;
+  mb_ios_wake_display(&wk, top_hz, period_s * 1000.0);
   link_rate(l);
   // a frame waited for (wake_after): the first whose time is at or past it, on the display's frames (not when a timer
   // happens to fire and the link wakes after it: a step a frame or two late, by as much as the timer and the link's
@@ -405,8 +407,7 @@ static int windows_said;
   // the frames of a slide the app handed over (@hostapi.self_drive) drawn here alone, the app asleep, at the display's
   // full rate, till the end it said; then (or anything else first: a frame asked for, a wake come due, a touch's) the
   // app woken for a frame of its own, which ends them, whatever it presents (mb_ios_wake_tick_plan)
-  MBIosTickPlan plan = mb_ios_wake_tick_plan(&wk, l.targetTimestamp * 1000.0, (l.targetTimestamp - l.timestamp) * 1000.0,
-                                             self.wantFrame, drive_on, busy);
+  MBIosTickPlan plan = mb_ios_wake_tick_plan(&wk, timing.target_s * 1000.0, period_s * 1000.0, self.wantFrame, drive_on, busy);
   if (plan.stop_drive) {
     mb_render_drive_stop();
   }
@@ -416,14 +417,12 @@ static int windows_said;
     if (ios_frame_trace_on()) fprintf(stderr, "invar.trace defer wid=0 reason=present_busy_drive\n");
     return;
   case MB_IOS_STEP_DRIVE: {
-    double at = l.targetTimestamp * 1000.0;
-    frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
-    mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
-                           (double)ios_screen_effective_max_hz(self.window.windowScene.screen), last_target >= 0, NO, 0);
-    if (ios_frame_trace_on()) mb_render_frame_target(0, l.targetTimestamp);
+    double at = timing.target_s * 1000.0;
+    frame_late = mb_frame_late_from_target(last_target, timing.vsync_s * 1000.0);
+    mb_render_frame_motion(0, period_s, top_hz, last_target >= 0, NO, 0, timing);
     int presented = mb_render_drive_present(at, present_rgb[0], present_rgb[1], present_rgb[2]);
     // (a target the frame did not take never left to a frame made outside a tick: a resize's)
-    if (ios_frame_trace_on()) mb_render_frame_target(0, 0);
+    mb_render_frame_end(0);
     if (presented) {
       last_target = at;
       last_settle_ms = -1;
@@ -469,22 +468,19 @@ static int windows_said;
   }
   // the frame before on the screen since the display's last refresh (the link's timestamp): past the time it was drawn
   // for, it was late by as much (a frame that took longer than the display's frame to build)
-  frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
+  frame_late = mb_frame_late_from_target(last_target, timing.vsync_s * 1000.0);
   // how this frame is made, for what the screen does with it (apple_render.m, present_settle.h): the link's frame, the
   // display's top rate, whether the frame before asked for this one (last_target kept), paced on purpose; one window,
   // one screen
-  mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
-                         (double)ios_screen_effective_max_hz(self.window.windowScene.screen), last_target >= 0, wk.paced_hz > 0,
-                         0);
+  mb_render_frame_motion(0, period_s, top_hz, last_target >= 0, wk.paced_hz > 0, 0, timing);
   if (!windows_said) {
     windows_said = 1;
     mb_render_said_windows(1, 1);
   }
-  if (ios_frame_trace_on()) mb_render_frame_target(0, l.targetTimestamp);
-  [self drawFor:l.targetTimestamp * 1000.0];
+  [self drawFor:timing.target_s * 1000.0];
   // (a target the frame did not take, drawFor: returning early, never left to a frame made outside a tick)
-  if (ios_frame_trace_on()) mb_render_frame_target(0, 0);
-  last_target = mb_frame_late_next(self.wantFrame, l.targetTimestamp * 1000.0);
+  mb_render_frame_end(0);
+  last_target = mb_frame_late_next(self.wantFrame, timing.target_s * 1000.0);
   last_settle_ms = -1;
   // (a paced frame drawn: its link left running, told the paced rate now, its next tick the wake's frame, so a paced
   // cycle is one wakeup a frame rather than the wake's timer and the link it woke; the timer only a backstop after it,

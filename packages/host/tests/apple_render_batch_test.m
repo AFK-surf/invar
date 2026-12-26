@@ -7,7 +7,9 @@
 //     packages/host/tests/apple_render_batch_test.m \
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
 //     -o target/apple_render_batch_test && target/apple_render_batch_test
+#import <AppKit/AppKit.h>
 #import <IOSurface/IOSurfaceObjC.h>
+__asm__(".linker_option \"-framework\", \"AppKit\"");
 #include <objc/runtime.h>
 #include <stdio.h>
 // next_room's realloc failed on purpose (memory out) while test_fail_next_room is set
@@ -592,7 +594,7 @@ static void test_present_stages(CAMetalLayer *layer) {
   glass_free();
   mb_render_adaptive_reset();
   present_drain();
-  double out[MB_PS_ALL];
+  double out[MB_PS_OUT_SLOTS];
   mb_host_present_sample(out);
   // Hold ps_settle_timer off for 60 s (keeping ps_timer_armed == 1 so draw_frame's 150 ms arm does not shorten it)
   // while the 3-frame sequence runs, preventing VM scheduling jitter from settling MB_PS_INVALID before the check.
@@ -600,7 +602,7 @@ static void test_present_stages(CAMetalLayer *layer) {
   int sub0 = atomic_load(&ps_test_submitted);
   Scene s = {.W = 400, .H = 300};
   // a timer's tick (macOS 13), 120 Hz
-  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 1);
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 1, (MBFrameLink){0});
   plain_frame(&s, 20);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -611,7 +613,7 @@ static void test_present_stages(CAMetalLayer *layer) {
   dispatch_async(present_q, ^{
     dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
   });
-  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0);
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 60);
   mb_host_render_dirty(0, 190, 400, 40);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -619,7 +621,7 @@ static void test_present_stages(CAMetalLayer *layer) {
   dispatch_semaphore_signal(gate);
   present_drain();
   // the same frame again, its tick paced and a timer's: let go as showing nothing new, the tick's motion put back with it
-  mb_render_frame_motion(0, 1.0 / 30.0, 120, 0, 1, 1);
+  mb_render_frame_motion(0, 1.0 / 30.0, 120, 0, 1, 1, (MBFrameLink){0});
   mb_render_present(s.d, s.n, 1, 1, 1);
   CHECK(rw->ps_quiet == 1);
   CHECK(rw->ps_next_period_s == 0 && rw->ps_next_paced == 0 && rw->ps_next_fallback == 0 && rw->ps_top_hz == 120);
@@ -649,7 +651,7 @@ static void test_present_stages(CAMetalLayer *layer) {
   }
   // a 60 Hz display: its frames' stages timed, none kept for their showing (no presented handler: Metal's own
   // allocation a frame not paid where frames are not missed)
-  mb_render_frame_motion(0, 1.0 / 60.0, 60, 1, 0, 0);
+  mb_render_frame_motion(0, 1.0 / 60.0, 60, 1, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 140);
   mb_host_render_dirty(0, 190, 400, 40);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -714,12 +716,12 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   glass_free();
   mb_render_adaptive_reset();
   present_drain();
-  double out[MB_PS_ALL];
+  double out[MB_PS_OUT_SLOTS];
   mb_host_present_sample(out);
   Scene s = {.W = 400, .H = 300};
   double t0 = CACurrentMediaTime();
   for (int k = 0; k < 3; k++) {
-    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(&s, 20 + 40 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
@@ -747,7 +749,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_host_present_sample(out);
   double t1 = CACurrentMediaTime();
   for (int k = 0; k < 3; k++) {
-    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(&s, 60 + 40 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
@@ -788,7 +790,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_host_present_sample(out);
   double t2 = CACurrentMediaTime();
   for (int k = 0; k < 3; k++) {
-    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(&s, 80 + 40 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
@@ -836,7 +838,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_host_present_sample(out);
   double t3 = CACurrentMediaTime();
   for (int k = 0; k < 3; k++) {
-    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(&s, 100 + 40 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
@@ -860,13 +862,14 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
             got_fg_inv, out[0], out[1], out[2], out[3], out[4]);
   }
   CHECK(got_fg_inv == 1 && out[0] == 3 && out[1] == 1 && out[2] == 1 && out[4] == 1);
+  CHECK(out[MB_PS_CAUSE_OUT_AT + MB_PS_NEVER_SHOWN] == 1);
   // the last frames of a burst: settled by the timer, no frame drawn after; during the burst the timer is set about
   // once (setting a dispatch timer allocates: never each frame), and after it settles exactly once
   mb_host_present_sample(out);
   int sets0 = atomic_load(&ps_test_timer_sets), settles0 = atomic_load(&ps_test_settles);
   double burst0 = CACurrentMediaTime();
   for (int k = 0; k < 12; k++) {
-    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(0, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(&s, 200 + 10 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
@@ -903,12 +906,12 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_render_set_size(400, 300, 2);
   int sub0 = atomic_load(&ps_test_submitted);
   mb_render_use(0);
-  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0);
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 1, 0, 0, (MBFrameLink){0});
   mb_render_use(1);
   plain_frame(&s, 120);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);  // (outside a tick, window 1 never ticked: no rate of its own, never window 0's)
-  mb_render_frame_motion(1, 1.0 / 60.0, 60, 0, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 60.0, 60, 0, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 160);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);  // (its own tick at 60 Hz)
@@ -3329,6 +3332,227 @@ static void main_queue_run(void) {
   CHECK(back);
 }
 
+// Two real layer-hosting windows. First let Metal's presented handlers answer, then control the answer times
+// for the same drawables' path so the exact causes do not depend on the test machine's refresh rate or load.
+static NSWindow *ps_window(int wid, CGFloat x) {
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, 40, 400, 300)
+                                                styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:NO];
+  window.releasedWhenClosed = NO;
+  window.ignoresMouseEvents = YES;
+  CAMetalLayer *layer = [CAMetalLayer layer];
+  mb_render_use(wid);
+  mb_render_init(layer);
+  window.contentView.layer = layer;
+  window.contentView.wantsLayer = YES;
+  [window orderFront:nil];
+  mb_render_set_size(400, 300, window.backingScaleFactor);
+  CHECK(window.isVisible && window.contentView.layer == layer && layer == render_wins[wid].layer);
+  return window;
+}
+
+static void ps_window_frame(Scene *s, int wid, int hz, double vsync, int requested, double x) {
+  mb_render_use(wid);
+  double period = 1.0 / hz;
+  mb_render_frame_motion(wid, period, hz, requested, 0, 0, (MBFrameLink){vsync, vsync + period, hz});
+  plain_frame(s, x);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s->d, s->n, 1, 1, 1, 0));
+  CHECK(rw->ps_next_link.vsync_s == 0 && rw->ps_next_link.target_s == 0 && rw->ps_next_link.mode_hz == 0);
+  mb_render_frame_end(wid);
+}
+
+static int ps_answered(int wid) {
+  int64_t times[2];
+  return mb_ps_said_read(&win_ps_said[wid], win_ps_seq[wid], times) && times[1] != MB_PS_PENDING;
+}
+
+// The real display may report a zero timestamp for every drawable. The controlled samples must say all nine
+// counts, including zeroes. Check both ends of the ABI and every unused slot, even for an empty second take.
+static void ps_window_sample(int frames, int first, int second) {
+  double storage[MB_PS_OUT_SLOTS + 2], *out = storage + 1;
+  storage[0] = 1234;
+  storage[MB_PS_OUT_SLOTS + 1] = 5678;
+  for (int k = 0; k < MB_PS_OUT_SLOTS; k++) out[k] = -1;
+  CHECK(mb_host_present_sample(out) == 1);
+  if (frames >= 0) {
+    int misses = (first >= 0) + (second >= 0);
+    CHECK(out[0] == frames && out[1] == misses && out[2] == misses && out[4] == misses);
+  }
+  double sum = 0;
+  for (int k = 0; k < MB_PS_CAUSES; k++) {
+    double n = out[MB_PS_CAUSE_OUT_AT + k];
+    if (frames >= 0) CHECK(n == (first == k) + (second == k));
+    if (out[MB_PS_CAUSE_OUT_AT] >= 0) {
+      CHECK(n >= 0);
+      sum += n;
+    } else {
+      CHECK(n == -1 && out[0] == 0 && out[6] == 0);
+    }
+  }
+  CHECK(sum == out[4]);
+  CHECK(mb_host_present_sample(out) == 0);
+  for (int k = MB_PS_ALL; k < MB_PS_CAUSE_OUT_AT; k++) CHECK(out[k] == -1);
+  for (int k = MB_PS_CAUSE_OUT_AT + MB_PS_CAUSES; k < MB_PS_OUT_SLOTS; k++) CHECK(out[k] == -1);
+  CHECK(storage[0] == 1234 && storage[MB_PS_OUT_SLOTS + 1] == 5678);
+}
+
+// The queue and all GPU completions have drained. Check the timestamps the renderer submitted before supplying
+// the display's answer. A controlled GPU timestamp, when given, goes through the completed handler's table too.
+static void ps_window_answer(int wid, int hz, double vsync, int replaced, int predicted, int shown, int64_t gpu) {
+  dispatch_sync(present_q, ^{
+    MBPresentTracker *t = &win_ps[wid];
+    CHECK(t->count == 1);
+    int i = t->head;
+    int64_t target = ps_ns(vsync + 1.0 / hz), period = ps_ns(1.0 / hz);
+    CHECK(t->id[i] == win_ps_seq[wid] && t->mode_hz[i] == hz && t->vsync[i] == ps_ns(vsync));
+    CHECK(t->deadline[i] == target && t->period[i] == period);
+    CHECK(t->shows[i] == (predicted < 0 ? 0 : target + predicted * period));
+    CHECK(t->replaced[i] == replaced && t->cpu_delta[i] >= 0);
+    if (gpu) mb_ps_said_gpu(&win_ps_said[wid], t->id[i], gpu);
+    ps_test_say(wid, 0, shown < 0 ? MB_PS_INVALID : ps_ns(vsync + (1.0 + shown) / hz));
+    ps_poll(wid, CACurrentMediaTime());
+    CHECK(t->count == 0);
+  });
+}
+
+static double ps_late_total(void) {
+  double pc[8] = {0};
+  CHECK(mb_host_present_classes(pc, 8) == 1);
+  return fmax(0, pc[7]);
+}
+
+// Exercise the renderer's locking at the real queue boundary. Every delta has one active miss and one cause.
+static void ps_sample_while_settling(void) {
+  enum { each = 1024 };
+  double before = ps_late_total(), totals[MB_PS_CAUSES] = {0}, taken = 0;
+  dispatch_group_t writers = dispatch_group_create();
+  dispatch_group_async(writers, present_q, ^{
+    MBPresentTracker t = {0};
+    for (int k = 0; k < each * MB_PS_CAUSES; k++) {
+      t.changed = t.present_frames = t.present_jank = t.present_missed = t.active_frames = t.active_jank = 1;
+      t.causes[k % MB_PS_CAUSES] = 1;
+      ps_collect(&t);
+    }
+  });
+  int done;
+  do {
+    done = dispatch_group_wait(writers, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_USEC)) == 0;
+    double out[MB_PS_OUT_SLOTS], sum = 0;
+    if (!mb_host_present_sample(out)) continue;
+    for (int k = 0; k < MB_PS_CAUSES; k++) {
+      totals[k] += out[MB_PS_CAUSE_OUT_AT + k];
+      sum += out[MB_PS_CAUSE_OUT_AT + k];
+    }
+    CHECK(out[0] == out[1] && out[1] == out[4] && out[4] == sum && sum > 0);
+    taken += sum;
+    CHECK(ps_late_total() >= before + taken);
+  } while (!done);
+  for (int k = 0; k < MB_PS_CAUSES; k++) CHECK(totals[k] == each);
+  CHECK(ps_late_total() == before + each * MB_PS_CAUSES);
+}
+
+static void test_present_window_causes(void) {
+  int f0 = failed;
+  enum { A = 2, B = 3 };
+  [NSApplication sharedApplication];
+  NSWindow *a = ps_window(A, 24), *b = ps_window(B, 440);
+  [CATransaction flush];
+  CHECK(a.windowNumber != b.windowNumber && a.contentView.layer != b.contentView.layer);
+  main_queue_run();
+  dispatch_sync(present_q, ^{ ps_timer_set(60); });
+  double out[MB_PS_OUT_SLOTS];
+  mb_host_present_sample(out);
+  Scene s = {.W = 400, .H = 300};
+  ps_window_frame(&s, A, 144, CACurrentMediaTime(), 1, 20);
+  ps_window_frame(&s, B, 120, CACurrentMediaTime(), 1, 30);
+  main_queue_run();
+  double until = CACurrentMediaTime() + 10;
+  while ((!ps_answered(A) || !ps_answered(B)) && CACurrentMediaTime() < until)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  CHECK(ps_answered(A) && ps_answered(B));
+  dispatch_sync(present_q, ^{
+    ps_poll(A, CACurrentMediaTime());
+    ps_poll(B, CACurrentMediaTime());
+    ps_wind_down(A, 0);
+    ps_wind_down(B, 0);
+  });
+  ps_window_sample(-1, -1, -1);
+
+  ps_test_no_handler = 1;
+  double p = 1.0 / 144, q = 1.0 / 120, start = CACurrentMediaTime() + 30;
+  for (int lead = 0; lead <= 2; lead++) {
+    int other = (lead + 1) % 3;
+    double t = start + 2 * lead, u = t + 1, before = ps_late_total();
+    // Three isolated repaints, learning from the first two. No ordinary latency charged as jank.
+    for (int k = 0; k < 3; k++) {
+      double v = t + (k - 2) * 24 * p;
+      ps_window_frame(&s, A, 144, v, 0, 40 + 5 * k);
+      main_queue_run();
+      ps_window_answer(A, 144, v, 0, k < 2 ? -1 : lead, lead, 0);
+      ps_window_sample(1, -1, -1);
+    }
+    CHECK(ps_late_total() == before);
+    // A requested frame arrives two ticks on, then an intervening app frame is replaced in the queue.
+    ps_window_frame(&s, A, 144, t + 2 * p, 1, 60);
+    main_queue_run();
+    ps_window_answer(A, 144, t + 2 * p, 0, lead, lead, 0);
+    ps_window_sample(1, MB_PS_SKIPPED_BEAT, -1);
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(present_q, ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    ps_window_frame(&s, A, 144, t + 3 * p, 1, 80);
+    ps_window_frame(&s, A, 144, t + 4 * p, 1, 100);
+    dispatch_semaphore_signal(gate);
+    main_queue_run();
+    ps_window_answer(A, 144, t + 4 * p, 1, lead, lead, 0);
+    ps_window_sample(1, MB_PS_CPU_LATE, -1);
+    CHECK(ps_late_total() == before + 2);
+
+    // B has never reported a showing, even though A has. Its GPU completion alone gives nine zeroes.
+    ps_window_frame(&s, B, 120, u, 1, 120);
+    main_queue_run();
+    ps_window_answer(B, 120, u, 0, -1, MB_PS_INVALID, ps_ns(u + q));
+    ps_window_sample(0, -1, -1);
+    ps_window_frame(&s, B, 120, u + q, 0, 130);
+    main_queue_run();
+    ps_window_answer(B, 120, u + q, 0, -1, other, 0);
+    ps_window_sample(1, -1, -1);
+    // Settle B first. A's drawable remains pending and its never-shown answer belongs to the next sample alone.
+    ps_window_frame(&s, A, 144, t + 5 * p, 1, 140);
+    ps_window_frame(&s, B, 120, u + 2 * q, 0, 160);
+    main_queue_run();
+    ps_window_answer(B, 120, u + 2 * q, 0, -1, other, 0);
+    CHECK(ps_test_count(A) == 1);
+    ps_window_sample(1, -1, -1);
+    ps_window_answer(A, 144, t + 5 * p, 0, lead, MB_PS_INVALID, 0);
+    ps_window_sample(1, MB_PS_NEVER_SHOWN, -1);
+    CHECK(ps_late_total() == before + 3);
+    // Both late by one beat, on opposite sides of their own GPU deadlines, taken together.
+    ps_window_frame(&s, A, 144, t + 6 * p, 1, 180);
+    ps_window_frame(&s, B, 120, u + 3 * q, 1, 200);
+    main_queue_run();
+    ps_window_answer(A, 144, t + 6 * p, 0, lead, lead + 1, ps_ns(t + 7.25 * p));
+    ps_window_answer(B, 120, u + 3 * q, 0, other, other + 1, ps_ns(u + 3.75 * q));
+    ps_window_sample(2, MB_PS_GPU_LATE, MB_PS_SYSTEM_LATE);
+    CHECK(ps_late_total() == before + 5);
+    dispatch_sync(present_q, ^{
+      ps_wind_down(A, 0);
+      ps_wind_down(B, 0);
+    });
+  }
+  ps_sample_while_settling();
+  ps_test_no_handler = 0;
+  dispatch_sync(present_q, ^{ ps_timer_set(-1); });
+  mb_render_use(0);
+  mb_render_forget(A);
+  mb_render_forget(B);
+  present_drain();
+  [a close];
+  [b close];
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: single and dual window present causes ok\n");
+}
+
 // INVAR_MAC_FRAME_TRACE's `presented` line: said for every frame made for a link's target whose drawable's presented
 // handler is called, a display that tells no showing (presentedTime 0: a virtual or locked screen's, this windowless
 // layer's) included, the handler's call against the target then; never left out, which read as no frame presented.
@@ -3352,7 +3576,8 @@ static void test_frame_trace_presented(CAMetalLayer *layer) {
   int lines0 = atomic_load(&frame_trace_test_lines);
   for (int i = 0; i < 3; i++) {
     plain_frame(&s, 60 + 4 * i);
-    mb_render_frame_target(0, CACurrentMediaTime() + 1.0 / 60.0);
+    double now = CACurrentMediaTime();
+    mb_render_frame_motion(0, 1.0 / 60.0, 60, 0, 0, 0, (MBFrameLink){now, now + 1.0 / 60.0, 60});
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
   }
@@ -3629,7 +3854,7 @@ static int forget_test_show_w1(CAMetalLayer *layer2, Scene *s, int frames, doubl
   mb_render_init(layer2);
   mb_render_set_size(400, 300, 2);
   for (int k = 0; k < frames; k++) {
-    mb_render_frame_motion(1, 1.0 / 120.0, 120, k > 0, 0, 0);
+    mb_render_frame_motion(1, 1.0 / 120.0, 120, k > 0, 0, 0, (MBFrameLink){0});
     plain_frame(s, x0 + 10 * k);
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s->d, s->n, 1, 1, 1);
@@ -3664,7 +3889,7 @@ static void forget_test_hold_queue(int drawing, double hold_s, int timed) {
 static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
   int f0 = failed;
   Scene s = {.W = 400, .H = 300};
-  double out[28];
+  double out[MB_PS_OUT_SLOTS];
   int has = 0, queued = 0;
   ps_test_no_handler = 1;
   mb_render_use(0);
@@ -3678,7 +3903,7 @@ static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
   forget_test_hold_queue(0, 10.0, 0);
   // window 1 hands a frame over: it waits behind window 0's
   int drawn0 = present_drawn;
-  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 60);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -3705,7 +3930,7 @@ static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_render_use(1);
   mb_render_init(layer2);
   mb_render_set_size(400, 300, 2);
-  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 100);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -3757,7 +3982,7 @@ static void job_gate(int wid) {
 static void test_forget_stale_job(CAMetalLayer *layer, CAMetalLayer *layer2) {
   int f0 = failed;
   Scene s = {.W = 400, .H = 300};
-  double out[28];
+  double out[MB_PS_OUT_SLOTS];
   ps_test_no_handler = 1;
   mb_render_use(0);
   mb_render_init(layer);
@@ -3770,7 +3995,7 @@ static void test_forget_stale_job(CAMetalLayer *layer, CAMetalLayer *layer2) {
   present_job_test_gate = job_gate;
   // window 1's frame handed over: its job held as it begins, before it takes anything
   int drawn0 = present_drawn;
-  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 70);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -3780,7 +4005,7 @@ static void test_forget_stale_job(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_render_use(1);
   mb_render_init(layer2);
   mb_render_set_size(400, 300, 2);
-  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 110);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -5537,7 +5762,7 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   dispatch_async(present_q, ^{
     dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
   });
-  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 0);
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 30);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -5562,7 +5787,7 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   CHECK(mb_render_present_busy_of(0) == 1 && mb_render_present_busy_of(1) == 0);
   atomic_store(&render_wins[0].waiting_drawable, 0);
   int32_t r0 = atomic_load(&present_replaced);
-  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0, (MBFrameLink){0});
   plain_frame(&s, 60);
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
@@ -5659,7 +5884,7 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   present_drain();
   ps_next_clear(&render_wins[0]);
   ps_test_no_handler = 0;
-  double out[28];
+  double out[MB_PS_OUT_SLOTS];
   mb_host_present_sample(out);
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: present_busy_of ok\n");
@@ -6407,7 +6632,7 @@ static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   CHECK(mb_apple_effective_max_hz(144, 0) == 144);
   CHECK(mb_apple_effective_max_hz(144, 1) == 60);
 
-  // 2. apple_render skips presentedHandler / mb_ps_submit when ProMotion is clamped to 60 Hz in Low Power Mode.
+  // 2. apple_render skips presentedHandler / mb_ps_submit_why when ProMotion is clamped to 60 Hz in Low Power Mode.
   mb_render_use(0);
   mb_render_set_size(400, 300, 1);
   layer.drawableSize = CGSizeMake(400, 300);
@@ -6417,7 +6642,7 @@ static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   CHECK(eff_hz == 60.0);
   Scene s = {.W = 400, .H = 300};
   plain_frame(&s, 24);
-  mb_render_frame_motion(0, 1.0 / 60.0, eff_hz, 1, 0, 0);
+  mb_render_frame_motion(0, 1.0 / 60.0, eff_hz, 1, 0, 0, (MBFrameLink){0});
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);
   present_drain();
@@ -6476,7 +6701,7 @@ int main(int argc, char **argv) {
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     count_encoders();
-    // Part 1 (16 of 54): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
+    // Part 1 (17 of 56): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
     if (part == 0 || part == 1) {
       test_lookahead(); ran++;
       test_settle_not_dropped(layer); ran++;
@@ -6498,8 +6723,9 @@ int main(int argc, char **argv) {
       test_ad_converge(); ran++;
       test_ad_settle_by_value(layer); ran++;
       test_low_power_effective_max_hz(layer); ran++;
+      test_present_window_causes(); ran++;
     }
-    // Part 2 (39 of 55): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
+    // Part 2 (39 of 56): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
     if (part == 0 || part == 2) {
       test_blur_into(); ran++;
       test_backdrop_back(); ran++;
@@ -6551,9 +6777,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (part == 0) {
-    printf("apple_render_batch_test: OK (%d of 55)\n", ran);
+    printf("apple_render_batch_test: OK (%d of 56)\n", ran);
   } else {
-    printf("apple_render_batch_test: OK (%d of 55, part %d)\n", ran, part);
+    printf("apple_render_batch_test: OK (%d of 56, part %d)\n", ran, part);
   }
   return 0;
 }

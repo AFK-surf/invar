@@ -170,9 +170,13 @@ int mb_render_present_busy_of(int wid);
 // How the next frame is made, for what the screen does with it (present_settle.h): the display link's frame (s), the
 // display's top rate (Hz), whether it follows a frame that asked for it, paced on purpose, a timer standing in for the
 // link; and the run's windows and screens.
-void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback);
-// The display link's target (s) window `wid`'s next frame is made for: told only under INVAR_MAC_FRAME_TRACE=1.
-void mb_render_frame_target(int wid, double target_s);
+// The link's timestamps on CACurrentMediaTime's clock and the screen's nominal rate before any power cap.
+typedef struct {
+  double vsync_s, target_s, mode_hz;
+} MBFrameLink;
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback,
+                            MBFrameLink link);
+void mb_render_frame_end(int wid);
 void mb_render_said_windows(int windows, int screens);
 // what drawing holds (the spare drawables, the glass's levels) given back, the frame shown kept (the window not in front)
 void mb_render_trim(void);

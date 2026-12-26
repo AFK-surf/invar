@@ -153,9 +153,8 @@ typedef struct {
   int64_t ps_gen;
   int ps_quiet;
   int ps_tw, ps_th;
-  double ps_next_period_s, ps_top_hz;
-  // (INVAR_MAC_FRAME_TRACE: the display link's target for the next frame, s; 0 none)
-  double ps_next_target_s;
+  double ps_next_period_s, ps_top_hz, ps_last_vsync_s;
+  MBFrameLink ps_next_link;
   int ps_next_follows, ps_next_paced, ps_next_fallback;
   uint64_t last_atlas_seq;
   uint64_t shown_atlas_overwrite_seq;

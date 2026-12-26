@@ -445,12 +445,15 @@ static int render_frame_motion_calls;
 // (the last frame motion told: its window, the display's top rate, whether it followed the frame before)
 static int render_frame_motion_last_wid = -1, render_frame_motion_last_follows = -1;
 static double render_frame_motion_last_top_hz = -1;
-void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
+static MBFrameLink render_frame_last_link;
+void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback,
+                            MBFrameLink link) {
   (void)period_s, (void)paced, (void)fallback;
   render_frame_motion_calls++;
   render_frame_motion_last_wid = wid;
   render_frame_motion_last_follows = follows;
   render_frame_motion_last_top_hz = top_hz;
+  render_frame_last_link = link;
 }
 // (each window's presenting busy as the test sets it: mb_render_present_busy_of, asked by each tick that would build)
 static int render_present_busy[MB_WINS];
@@ -459,7 +462,7 @@ int mb_render_present_busy_of(int wid) {
   render_present_busy_calls++;
   return wid >= 0 && wid < MB_WINS ? render_present_busy[wid] : 0;
 }
-void mb_render_frame_target(int wid, double target_s) { (void)wid, (void)target_s; }
+void mb_render_frame_end(int wid) { (void)wid; }
 void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
 int mb_render_snapshot(const char *path) {
   (void)path;
@@ -12075,6 +12078,8 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
     // (busy nowhere: built, the first of a motion)
     cl_tick(mv, ql, t);
     CHECK(cl_frames == 1 && render_frame_motion_last_wid == 16 && render_frame_motion_last_follows == 0);
+    CHECK(render_frame_last_link.vsync_s == t && render_frame_last_link.target_s == t + step &&
+          render_frame_last_link.mode_hz == 120);
     CHECK(mv.wantFrame == YES && mv.lastTick >= 0 && !ql.isPaused);
     // (another window's presenting busy: this one's built all the same)
     render_present_busy[3] = 1;
@@ -12100,6 +12105,7 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
     t += step;
     cl_tick(mv, ql, t);
     CHECK(cl_frames == 3 && render_frame_motion_calls == motion0 + 1 && render_frame_motion_last_follows == 1);
+    CHECK(render_frame_last_link.vsync_s == t && render_frame_last_link.target_s == t + step);
     CHECK(frames_drawn == drawn0 + 1 && mv.wantFrame == YES && mv.lastTick >= 0);
     // (a settled run, a recording, a script: each builds its frame busy or not, never asking)
     render_present_busy[16] = 1;

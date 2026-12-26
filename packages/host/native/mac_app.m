@@ -2492,13 +2492,14 @@ static void pump(void) {
   // display's top rate, whether the frame before asked for this one (lastTick kept), paced on purpose, and whether the
   // tick is a timer standing in for the display's link (macOS 13)
   // (the screen's top rate as apply_link_rate just read it, kept per view till the screen changes)
-  mb_render_frame_motion(self.wid, interval, (double)view_screen_max_hz(self),
-                         self.lastTick >= 0, self.pacedHz > 0, self.linkIsFallback);
-  if (valid && mac_frame_trace_on()) mb_render_frame_target(self.wid, target);
+  NSInteger mode_hz;
+  NSInteger top_hz = view_screen_hz(self, &mode_hz, NULL);
+  mb_render_frame_motion(self.wid, interval, top_hz, self.lastTick >= 0, self.pacedHz > 0, self.linkIsFallback,
+                         (MBFrameLink){interval > 0 ? ts : 0, valid ? target : 0, mode_hz});
   said_windows();
   [self drawFrameFor:tick_target_ms];
   // (a target the frame did not take, drawFrameFor: returning early, never left to a frame made outside a tick)
-  if (valid && mac_frame_trace_on()) mb_render_frame_target(self.wid, 0);
+  mb_render_frame_end(self.wid);
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
   self.lastSettleMs = -1.0;
   frames_drawn++;

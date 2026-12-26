@@ -2293,15 +2293,32 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
     }
     None => debug_assert(false, "50 slots read")
   }
-  // (Apple's: 28 filled, the rest -1 as the app's side leaves them: its stages known, the GPU's unknown; Android's: the
-  // twelve and the GPU's, its stages -1: those unknown)
+  // Apple's stages and causes can be known while the GPU's stages are unknown.
   let apple = FixedArray::make(present_sample_slots, -1.0)
   for i in 0..<28 {
     apple[i] = 1.0
   }
+  for i in 108..<117 {
+    apple[i] = 0.0
+  }
+  apple[111] = 1.0
   match PresentSample::of_slots(apple) {
-    Some(s) => debug_assert(s.stages.known() && !s.gpu.known() && s.gpu == GpuStages::unknown(), "Apple's: GPU unknown")
+    Some(s) => {
+      debug_assert(s.stages.known() && !s.gpu.known() && s.gpu == GpuStages::unknown(), "Apple's: GPU unknown")
+      debug_assert(s.jank_causes.known() && s.jank_causes.gpu_late == s.active_jank, "Apple's GPU miss")
+      debug_assert(!s.rate_diag.known() && s.surface_part == SurfacePart::unknown(), "Android slots left alone")
+    }
     None => debug_assert(false, "Apple's read")
+  }
+  match present_sample_read(apple, fn(b) {
+    for i in 0..<28 {
+      b[i] = 0.0
+    }
+    b[12] = 1.0
+    true
+  }) {
+    Some(s) => debug_assert(s.stages.frames == 1 && s.jank_causes == JankCauses::unsaid(), "stages alone after a miss")
+    None => debug_assert(false, "Apple's stages read")
   }
   let android = FixedArray::make(present_sample_slots, -1.0)
   for i in 0..<12 {

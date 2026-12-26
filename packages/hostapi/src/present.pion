@@ -94,9 +94,9 @@ pub fn present_classes(out : FixedArray[Double]) -> Int {
 /// (an adaptive display dropped to 60 or 90 Hz mid-interaction); frames whose GPU completion is known, those whose
 /// work took over 8.3 ms and 16.7 ms from the drawing thread's start to the GPU's completion, the worst (ms), the worst
 /// miss (ms) and the display's top rate (Hz, 0 not said); where the drawing side's time went (`stages`,
-/// PresentStages); and where the GPU's went (`gpu`, GpuStages). Android's host says the first twelve
-/// (EGL_ANDROID_get_frame_timestamps) and the GPU's stages, its drawing side's stages unknown; Apple's says the first
-/// twelve and its stages, the GPU's unknown; others say none.
+/// PresentStages) and where the GPU's went (`gpu`, GpuStages). Android and Apple both report the first twelve
+/// fields and the causes of active jank (`jank_causes`). Android uses EGL_ANDROID_get_frame_timestamps and reports
+/// the GPU's stages. Apple reports the drawing side's stages. Other hosts report none.
 
 #derive(Eq)
 pub struct PresentSample {
@@ -128,10 +128,9 @@ pub struct PresentSample {
 }
 
 ///|
-/// Why the active frames counted as jank (active_jank) were: each given one cause, the nine summing to active_jank
-/// (Android's PresentTracker.java says how each is told; -1 each where the host does not say). Android's host alone
-/// says them, taken in one piece with active_jank: all of them from Android 13, before it what it is not told is
-/// `unknown`. Every other host, Apple's among them, has no causes to say: -1 each, never 0.
+/// Each active frame counted as jank has one cause. Android and Apple report the nine counts together with
+/// active_jank, which they sum to (PresentTracker.java and present_settle.h). A tracker delta with no active
+/// jank reports nine zeroes. Without a tracker delta, including a sample of drawing stages alone, each is -1.
 #derive(Eq)
 pub struct JankCauses {
   /// The display never showed it.
@@ -997,7 +996,7 @@ pub fn present_sample_read(buf : FixedArray[Double], fill : (FixedArray[Double])
 
 ///|
 /// What the screen did with the frames since this was last asked, taken (the host's count put back to none): None where
-/// nothing settled since, or the host does not say (Host.present_sample None: every host but Android's).
+/// nothing settled or was timed since, or the host does not say (Host.present_sample None).
 pub fn present_sample() -> Option[PresentSample] {
   match current.v.present_sample {
     Some(f) => f()
