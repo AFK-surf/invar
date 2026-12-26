@@ -390,6 +390,113 @@ SPROBE
   printf '\n' >&6
   for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
   echo "OK: native_with_all_and_slot excludes shared GPU jobs, survives failures, and honors INVAR_GPU_WAIT_FILE"
+
+  # Verify INVAR_GPU_TEST_TIMEOUT and INVAR_GPU_TEST_DEADLINE_EPOCH terminate hanging GPU test
+  # children by exact PID, return 124, handle SIGTERM-ignoring children via SIGKILL, reject bad
+  # numeric inputs, close fd 6/7/8/9, and return all slot tokens.
+  drain_and_refill_gpu_tokens() {
+    local check_fd6="$1" i
+    if [ "$check_fd6" = "1" ]; then
+      IFS= read -r -n 1 -t 5 -u 6 token || { echo "FAIL: lost slot 6" >&2; exit 1; }
+    fi
+    for ((i=0; i<2; i++)); do
+      IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9 token $i" >&2; exit 1; }
+      IFS= read -r -n 1 -t 5 -u 8 token || { echo "FAIL: lost slot 8 token $i" >&2; exit 1; }
+    done
+    if [ "$check_fd6" = "1" ]; then printf '\n' >&6; fi
+    for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
+  }
+
+  # 1) INVAR_GPU_TEST_TIMEOUT=1 terminates hanging child and requires pid file.
+  cat > "$sub/hang-probe" <<'HPROBE'
+set -eu
+if [ -p /dev/fd/6 ] || [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "$$" > "$1"
+exec sleep 30
+HPROBE
+  hang_pid_file="$sub/hang.pid"
+  rm -f "$hang_pid_file"
+  hang_rc=0
+  hang_err="$(INVAR_GPU_TEST_TIMEOUT=1 INVAR_GPU_TIMEOUT_SAMPLE=0 run_gpu_t "$BASH" "$sub/hang-probe" "$hang_pid_file" 2>&1)" || hang_rc=$?
+  [ "$hang_rc" -eq 124 ] || { echo "FAIL: INVAR_GPU_TEST_TIMEOUT returned $hang_rc (want 124): $hang_err" >&2; exit 1; }
+  case "$hang_err" in
+    *"TIMEOUT bash after 1s (pid="*) ;;
+    *) echo "FAIL: unexpected INVAR_GPU_TEST_TIMEOUT stderr: $hang_err" >&2; exit 1 ;;
+  esac
+  [ -f "$hang_pid_file" ] || { echo "FAIL: hang_pid_file missing after timeout test" >&2; exit 1; }
+  hp="$(cat "$hang_pid_file")"
+  if kill -0 "$hp" 2>/dev/null; then
+    kill -KILL "$hp" 2>/dev/null || true
+    echo "FAIL: timed-out GPU test child pid=$hp is still alive" >&2
+    exit 1
+  fi
+  drain_and_refill_gpu_tokens 0
+
+  # 2) Exhausted INVAR_GPU_TEST_DEADLINE_EPOCH does not launch the test, prints TIMEOUT, returns 124.
+  rm -f "$sub/should-not-run"
+  dl_rc=0
+  dl_err="$(INVAR_GPU_TEST_TIMEOUT=45 INVAR_GPU_TEST_DEADLINE_EPOCH="$(( $(date +%s) - 5 ))" INVAR_GPU_TIMEOUT_SAMPLE=0 \
+    run_gpu_t "$BASH" "$sub/hang-probe" "$sub/should-not-run" 2>&1)" || dl_rc=$?
+  [ "$dl_rc" -eq 124 ] || { echo "FAIL: exhausted deadline returned $dl_rc (want 124): $dl_err" >&2; exit 1; }
+  [ ! -e "$sub/should-not-run" ] || { echo "FAIL: exhausted deadline still launched test" >&2; exit 1; }
+  case "$dl_err" in
+    *"TIMEOUT bash deadline exhausted"*) ;;
+    *) echo "FAIL: unexpected exhausted deadline stderr: $dl_err" >&2; exit 1 ;;
+  esac
+  drain_and_refill_gpu_tokens 0
+
+  # 3) Active INVAR_GPU_TEST_DEADLINE_EPOCH caps execution even when INVAR_GPU_TEST_TIMEOUT=0.
+  rm -f "$hang_pid_file"
+  dlc_rc=0
+  dlc_err="$(INVAR_GPU_TEST_TIMEOUT=0 INVAR_GPU_TEST_DEADLINE_EPOCH="$(( $(date +%s) + 3 ))" INVAR_GPU_TIMEOUT_SAMPLE=0 \
+    run_gpu_t "$BASH" "$sub/hang-probe" "$hang_pid_file" 2>&1)" || dlc_rc=$?
+  [ "$dlc_rc" -eq 124 ] || { echo "FAIL: active deadline returned $dlc_rc (want 124): $dlc_err" >&2; exit 1; }
+  case "$dlc_err" in
+    *"TIMEOUT bash after "*"s (pid="*) ;;
+    *) echo "FAIL: unexpected active deadline stderr: $dlc_err" >&2; exit 1 ;;
+  esac
+  [ -f "$hang_pid_file" ] || { echo "FAIL: hang_pid_file missing after active deadline test" >&2; exit 1; }
+  hp="$(cat "$hang_pid_file")"
+  if kill -0 "$hp" 2>/dev/null; then
+    kill -KILL "$hp" 2>/dev/null || true
+    echo "FAIL: deadline-terminated child pid=$hp is still alive" >&2
+    exit 1
+  fi
+  drain_and_refill_gpu_tokens 0
+
+  # 4) SIGTERM-ignoring child under run_gpu_exclusive_t hits SIGKILL path, keeps fd 6/7/8/9 closed,
+  #    and returns every token on fd 6, 9, and 8.
+  cat > "$sub/term-ignore-probe" <<'TIPROBE'
+set -eu
+if [ -p /dev/fd/6 ] || [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+trap '' TERM
+echo "$$" > "$1"
+exec sleep 30
+TIPROBE
+  rm -f "$hang_pid_file"
+  sig_rc=0
+  sig_err="$(INVAR_GPU_TEST_TIMEOUT=1 INVAR_GPU_TIMEOUT_SAMPLE=0 \
+    run_gpu_exclusive_t "$BASH" "$sub/term-ignore-probe" "$hang_pid_file" 2>&1)" || sig_rc=$?
+  [ "$sig_rc" -eq 124 ] || { echo "FAIL: SIGTERM-ignore exclusive test returned $sig_rc (want 124): $sig_err" >&2; exit 1; }
+  [ -f "$hang_pid_file" ] || { echo "FAIL: hang_pid_file missing after SIGTERM-ignore test" >&2; exit 1; }
+  hp="$(cat "$hang_pid_file")"
+  if kill -0 "$hp" 2>/dev/null; then
+    kill -KILL "$hp" 2>/dev/null || true
+    echo "FAIL: SIGTERM-ignoring child pid=$hp survived watchdog SIGKILL" >&2
+    exit 1
+  fi
+  drain_and_refill_gpu_tokens 1
+
+  # 5) Invalid numeric timeout / deadline values fail cleanly with rc=2; 00 disables cleanly.
+  bad_rc=0
+  INVAR_GPU_TEST_TIMEOUT=abc run_gpu_t true 2>/dev/null || bad_rc=$?
+  [ "$bad_rc" -eq 2 ] || { echo "FAIL: non-numeric INVAR_GPU_TEST_TIMEOUT returned $bad_rc (want 2)" >&2; exit 1; }
+  bad_rc=0
+  INVAR_GPU_TEST_DEADLINE_EPOCH=12x run_gpu_t true 2>/dev/null || bad_rc=$?
+  [ "$bad_rc" -eq 2 ] || { echo "FAIL: non-numeric INVAR_GPU_TEST_DEADLINE_EPOCH returned $bad_rc (want 2)" >&2; exit 1; }
+  INVAR_GPU_TEST_TIMEOUT=00 INVAR_GPU_TEST_DEADLINE_EPOCH=00 run_gpu_t true
+  drain_and_refill_gpu_tokens 1
+  echo "OK: INVAR_GPU_TEST_TIMEOUT and INVAR_GPU_TEST_DEADLINE_EPOCH terminate hanging GPU tests, kill TERM-ignoring children, reject bad values, and return all slots"
 )
 
 # Verify wait_for_gate_files waits for every non-empty gate file, skips empty entries,

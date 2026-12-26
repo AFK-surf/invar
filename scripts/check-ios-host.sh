@@ -75,9 +75,9 @@ CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
-# Run the five post-WebKit Metal tests at GPU_JOBS=2 (packed as batch --part 1 -> retry
-# alongside batch --part 2 -> sleep -> veil) to avoid WebKit/Metal contention while keeping the tail short.
-# run_gpu_exclusive_t is retained because scripts/test-native-incremental.sh exercises it.
+# Run the five post-WebKit Metal tests at GPU_JOBS=2: batch --part 1 -> sleep -> veil share the GPU,
+# while apple_render_retry_test (fault injection / delayed CBs) runs via run_gpu_exclusive_t so it does not
+# contend on the Paravirtual GPU with concurrent Metal tests.
 GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
 if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
 if [ "$GPU_JOBS" -gt "$RUN_JOBS" ]; then GPU_JOBS="$RUN_JOBS"; fi
@@ -418,10 +418,93 @@ run_timed() {
       sleep 0.2 6<&- 7<&- 8<&- 9<&-
     done
   fi
+  local gpu_raw_limit="${INVAR_GPU_TEST_TIMEOUT-45}" gpu_raw_deadline="${INVAR_GPU_TEST_DEADLINE_EPOCH-}"
+  local gpu_limit=0 gpu_deadline=0
   case "$when" in
     now) "$@" 6<&- 7<&- 8<&- 9<&- || rc=$? ;;
-    gpu) native_with_two_slots 9 8 "$@" || rc=$? ;;
-    gpu_exclusive) native_with_all_and_slot 9 "$GPU_JOBS" 8 "$@" || rc=$? ;;
+    gpu|gpu_exclusive)
+      if [ -z "$gpu_raw_limit" ]; then
+        gpu_limit=45
+      else
+        case "$gpu_raw_limit" in
+          *[!0-9]*)
+            echo "ERROR: invalid INVAR_GPU_TEST_TIMEOUT='$gpu_raw_limit' (expected non-negative integer)" >&2
+            return 2
+            ;;
+          *) gpu_limit=$((10#$gpu_raw_limit)) ;;
+        esac
+      fi
+      if [ -z "$gpu_raw_deadline" ]; then
+        gpu_deadline=0
+      else
+        case "$gpu_raw_deadline" in
+          *[!0-9]*)
+            echo "ERROR: invalid INVAR_GPU_TEST_DEADLINE_EPOCH='$gpu_raw_deadline' (expected non-negative integer)" >&2
+            return 2
+            ;;
+          *) gpu_deadline=$((10#$gpu_raw_deadline)) ;;
+        esac
+      fi
+      if [ "$gpu_limit" -eq 0 ] && [ "$gpu_deadline" -eq 0 ]; then
+        if [ "$when" = "gpu_exclusive" ]; then
+          native_with_all_and_slot 9 "$GPU_JOBS" 8 "$@" || rc=$?
+        else
+          native_with_two_slots 9 8 "$@" || rc=$?
+        fi
+      else
+        # shellcheck disable=SC2016
+        local wd_script='
+          limit="$1"; deadline="$2"; shift 2
+          label="${1##*/}"
+          pid=""
+          stop_pid() {
+            local target="$1" waited=0
+            [ -n "$target" ] || return 0
+            kill -TERM "$target" 2>/dev/null || true
+            while [ "$waited" -lt 4 ] && kill -0 "$target" 2>/dev/null; do
+              sleep 0.5
+              waited=$((waited + 1))
+            done
+            if kill -0 "$target" 2>/dev/null; then
+              kill -KILL "$target" 2>/dev/null || true
+            fi
+            wait "$target" 2>/dev/null || true
+          }
+          trap '\''stop_pid "$pid"; exit 143'\'' TERM INT
+          eff_limit="$limit"
+          if [ "$deadline" -gt 0 ]; then
+            rem=$(( deadline - $(date +%s) ))
+            if [ "$rem" -le 0 ]; then
+              echo "TIMEOUT $label deadline exhausted" >&2
+              exit 124
+            fi
+            if [ "$eff_limit" -eq 0 ] || [ "$rem" -lt "$eff_limit" ]; then
+              eff_limit="$rem"
+            fi
+          fi
+          start=$SECONDS
+          "$@" &
+          pid=$!
+          while kill -0 "$pid" 2>/dev/null; do
+            if [ $((SECONDS - start)) -ge "$eff_limit" ]; then
+              echo "TIMEOUT $label after ${eff_limit}s (pid=$pid)" >&2
+              if [ "${INVAR_GPU_TIMEOUT_SAMPLE:-1}" != "0" ] && command -v sample >/dev/null 2>&1; then
+                sample "$pid" 1 -mayDie 2>&1 | head -n 60 >&2 || true
+              fi
+              stop_pid "$pid"
+              exit 124
+            fi
+            sleep 0.5
+          done
+          wait "$pid"
+        '
+        if [ "$when" = "gpu_exclusive" ]; then
+          native_with_all_and_slot 9 "$GPU_JOBS" 8 "$BASH" -c "$wd_script" _ "$gpu_limit" "$gpu_deadline" "$@" || rc=$?
+        else
+          native_with_two_slots 9 8 "$BASH" -c "$wd_script" _ "$gpu_limit" "$gpu_deadline" "$@" || rc=$?
+        fi
+      fi
+      ;;
     *) native_with_slot 8 "$@" || rc=$? ;;
   esac
   took=$((SECONDS - NATIVE_SLOT_START))
@@ -779,13 +862,13 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
-    # Wait for all WebKit-using tests and batch part 1 while holding zero slots (slot A: batch --part 1 -> retry).
+    # Wait for all WebKit-using tests and batch part 1 while holding zero slots; run exclusively on the GPU.
     if [ "$BUILD_ONLY" != "1" ]; then
       wait_for_gate_files apple_render_retry_test \
         "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
         "$SLOT_DIR/apple-batch-1.done"
     fi
-    run_gpu_t "$OUT_DIR/apple_render_retry_test"
+    run_gpu_exclusive_t "$OUT_DIR/apple_render_retry_test"
     touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
