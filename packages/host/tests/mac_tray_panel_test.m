@@ -149,11 +149,22 @@ static void test_ax_say(id e, NSAccessibilityNotificationName what) {
   [test_ax_said addObject:[NSString stringWithFormat:@"%@ %@", what, who]];
 }
 #define NSAccessibilityPostNotification test_ax_say
+// Drive the registered one-shot and pressure handlers without waiting or loading the machine.
+static void test_source_handler(dispatch_source_t source, dispatch_block_t handler);
+#define dispatch_source_set_event_handler test_source_handler
 #import "../native/mac_app.m"
+#undef dispatch_source_set_event_handler
 #undef AXIsProcessTrusted
 #undef CGPreflightListenEventAccess
 #undef CGEventTapEnable
 #undef CGEventTapCreate
+
+static dispatch_block_t trim_timeout, trim_pressure;
+static void test_source_handler(dispatch_source_t source, dispatch_block_t handler) {
+  if (source == hidden_trim_timer) trim_timeout = handler;
+  if (source == hidden_trim_pressure) trim_pressure = handler;
+  dispatch_source_set_event_handler(source, handler);
+}
 
 // Synthetic media times must not leak into the next test's display link.
 typedef struct {
@@ -407,7 +418,11 @@ void mb_render_trim_window(void) {
   render_trim_window_calls++;
   render_trim_window_last_wid = trim_wid;
 }
-void mb_text_trim(void) { trim_log_add('T'); }
+static CFTimeInterval main_text_trim_at;
+void mb_text_trim(void) {
+  main_text_trim_at = NSThread.isMainThread ? CACurrentMediaTime() : 0;
+  trim_log_add('T');
+}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
   render_clear_calls++;
@@ -590,6 +605,266 @@ static void log_state_asking(int32_t st) {
   trim_log_add('S');
   mb_host_request_frame();
 }
+
+// Use AppKit's actual window ordering and isVisible. Only the WindowServer's asynchronous
+// occlusion bit is fixed so this also runs on a locked desktop.
+@interface TrimWindow : NSWindow
+@end
+@implementation TrimWindow
+- (NSWindowOcclusionState)occlusionState { return NSWindowOcclusionStateVisible; }
+@end
+
+static NSWindow *trim_window(int wid) {
+  NSWindow *w = [[TrimWindow alloc] initWithContentRect:NSMakeRect(40 + wid * 100, 100, 80, 60)
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered defer:NO];
+  w.releasedWhenClosed = NO;
+  MBWinSlot *slot = [MBWinSlot new];
+  slot.wid = wid;
+  slot.win = w;
+  win_slot_set(wid, slot);
+  [w orderFrontRegardless];
+  return w;
+}
+
+static void fire_trim(dispatch_block_t handler) {
+  CHECK(handler != nil);
+  if (handler) handler();
+}
+static void expire_hidden_trim(void) {
+  CHECK(hidden_trim_timer && hidden_trim_pressure && hidden_trimmed_level == 0);
+  fire_trim(trim_timeout);
+  CHECK(!hidden_trim_timer && !hidden_trim_pressure && hidden_trimmed_level == 1);
+}
+
+static void pressure_in_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
+  CHECK(in_app_frame && hidden_trim_pressure);
+  fire_trim(trim_pressure);
+  fire_trim(trim_timeout);
+  CHECK(hidden_trim_after_frame && !strcmp(trim_log, "S"));
+}
+
+static void test_hidden_trim_timer(NSWindow *a) {
+  // Let dispatch deliver the real one-shot on the main run loop. No call to the captured block here.
+  [a orderFrontRegardless];
+  tell_state();
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  main_text_trim_at = 0;
+  [a orderOut:nil];
+  double saved_grace = hidden_trim_grace;
+  uint64_t saved_leeway = hidden_trim_leeway;
+  hidden_trim_grace = 0.03;
+  hidden_trim_leeway = 0;
+  CFTimeInterval armed = CACurrentMediaTime();
+  tell_state();
+  hidden_trim_grace = saved_grace;
+  hidden_trim_leeway = saved_leeway;
+  CHECK(hidden_trim_timer && hidden_trim_pressure && !trim_log_n);
+  CHECK(wait_until(^BOOL { return main_text_trim_at != 0; }, MB_TEST_WAIT_MOST, "hidden trim on main queue", nil));
+  CHECK(main_text_trim_at - armed >= 0.029);
+  CHECK(!hidden_trim_timer && !hidden_trim_pressure && hidden_trimmed_level == 1);
+  tell_state();
+  CHECK(!strcmp(trim_log, "RT"));
+  printf("mac_tray_panel: 30 ms dispatch timer fired on main in %.1f ms\n", (main_text_trim_at - armed) * 1000);
+}
+
+static void asleep_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  if (wid == 1 && displays_off()) trim_log_add('F');
+}
+
+// A surface can leave while its host's visibility notice is still queued, or after that notice has started
+// the wait. In either case the run still owns the shared resources through its layerless slot 0.
+static void test_last_surface_trim(NSWindow *w) {
+  embed_mode = YES;
+  MBWinSlot *sentinel = [MBWinSlot new];
+  sentinel.embedded = YES;
+  sentinel.zoom = 1;
+  win_slot_set(0, sentinel);
+  mb_cb.frame = dummy_frame;
+  for (int same_turn = 0; same_turn <= 1; same_turn++) {
+    int32_t wid = mb_embed_attach_ex((__bridge void *)w.contentView, 0, 0);
+    CHECK(wid > 0);
+    [w orderFrontRegardless];
+    drain_main_queue();
+    CHECK(window_seen && !hidden_trim_timer && !hidden_trimmed_level);
+    trim_log_n = 0;
+    trim_log[0] = 0;
+    [w orderOut:nil];
+    if (!same_turn) {
+      drain_main_queue();
+      CHECK(!window_seen && hidden_trim_timer && hidden_trim_pressure && !trim_log_n);
+    }
+    dispatch_source_t old_timer = hidden_trim_timer, old_pressure = hidden_trim_pressure;
+    dispatch_block_t old_due = trim_timeout;
+    mb_embed_detach(wid);
+    drain_main_queue();
+    CHECK(win_slots.count == 1 && win_slot_of(0) == sentinel);
+    CHECK(hidden_trim_timer && hidden_trim_pressure && !hidden_trimmed_level && !trim_log_n);
+    if (old_timer) {
+      CHECK(dispatch_source_testcancel(old_timer) && old_pressure && dispatch_source_testcancel(old_pressure));
+      fire_trim(old_due);
+      CHECK(!trim_log_n);
+    }
+    unsigned before = trims_by_window[0];
+    fire_trim(same_turn ? trim_pressure : trim_timeout);
+    tell_state();
+    CHECK(!hidden_trim_timer && !hidden_trim_pressure && hidden_trimmed_level == 1);
+    CHECK(trims_by_window[0] == before + 1 && !strcmp(trim_log, "RT"));
+  }
+  embed_mode = NO;
+  printf("mac_tray_panel: last surface detached before and after the hide notification ok\n");
+}
+
+static void test_hidden_trim(void) {
+  CFTimeInterval start = CACurrentMediaTime();
+  CHECK(!win_slots && !state_cb);
+  CHECK(MB_HIDDEN_TRIM_GRACE == 60.0);
+  CHECK(hidden_trim_grace == 60.0 && hidden_trim_leeway == 5 * NSEC_PER_SEC);
+  BOOL saved_outside = outside_frame_asked;
+  int saved_seen = window_seen, saved_frames = frame_calls;
+  mb_callbacks saved_cb = mb_cb;
+  NSWindow *a = trim_window(0);
+  tell_state();
+  CHECK(window_seen && a.isVisible);
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  [a orderOut:nil];
+  tell_state();
+  CHECK(!window_seen && !a.isVisible);
+  dispatch_source_t timer = hidden_trim_timer, pressure = hidden_trim_pressure;
+  CHECK(timer && pressure && hidden_trimmed_level == 0);
+  dispatch_block_t stale = trim_timeout;
+  [a orderFrontRegardless];
+  tell_state();
+  CHECK(window_seen && a.isVisible);
+  CHECK(trim_log_n == 0);
+  printf("mac_tray_panel: short hide and show: trims='%s' (R render, T text)\n", trim_log);
+  CHECK(!hidden_trim_timer && !hidden_trim_pressure && !hidden_trimmed_level);
+  CHECK(timer && dispatch_source_testcancel(timer));
+  CHECK(pressure && dispatch_source_testcancel(pressure));
+  fire_trim(trim_pressure);
+  CHECK(trim_log_n == 0);
+
+  // A late fire from the previous hide cannot shorten this one. Repeated tells neither
+  // move the deadline nor start another wait once it has fired.
+  [a orderOut:nil];
+  tell_state();
+  CHECK(hidden_trim_timer && timer != hidden_trim_timer);
+  timer = hidden_trim_timer;
+  fire_trim(stale);
+  tell_state();
+  CHECK(hidden_trim_timer == timer && trim_log_n == 0);
+  expire_hidden_trim();
+  fire_trim(trim_timeout);
+  tell_state();
+  CHECK(!hidden_trim_timer && hidden_trimmed_level == 1 && !strcmp(trim_log, "RT"));
+
+  // Sleep takes even a kept-warm window immediately, and supersedes both sources.
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  [a orderFrontRegardless];
+  tell_state();
+  win_slot_of(0).keepWarm = YES;
+  [a orderOut:nil];
+  tell_state();
+  CHECK(hidden_trim_timer && !trim_log_n);
+  screens_asleep = 1;
+  tell_state();
+  CHECK(!hidden_trim_timer && !hidden_trim_pressure && hidden_trimmed_level == 2 && !strcmp(trim_log, "RT"));
+  fire_trim(trim_timeout);
+  fire_trim(trim_pressure);
+  tell_state();
+  CHECK(hidden_trimmed_level == 2 && !strcmp(trim_log, "RT"));
+  screens_asleep = 0;
+  win_slot_of(0).keepWarm = NO;
+
+  // Pressure and the deadline race for the same single trim.
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  [a orderFrontRegardless];
+  tell_state();
+  [a orderOut:nil];
+  tell_state();
+  CHECK(hidden_trim_pressure && dispatch_source_get_mask(hidden_trim_pressure) ==
+        (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL));
+  fire_trim(trim_pressure);
+  CHECK(!hidden_trim_timer && !hidden_trim_pressure && hidden_trimmed_level == 1 && !strcmp(trim_log, "RT"));
+  fire_trim(trim_pressure);
+  fire_trim(trim_timeout);
+  tell_state();
+  CHECK(!hidden_trim_timer && !strcmp(trim_log, "RT"));
+
+  // Two distinct ordered windows share the atlas. Only the last one out can start
+  // the grace, and either can stop it, even before the host receives its notification.
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  [a orderFrontRegardless];
+  NSWindow *b = trim_window(1);
+  tell_state();
+  CHECK(a.isVisible && b.isVisible && a.windowNumber > 0 && b.windowNumber > 0 && a.windowNumber != b.windowNumber);
+  [a orderOut:nil];
+  tell_state();
+  CHECK(!a.isVisible && b.isVisible && window_seen && !hidden_trim_timer && !hidden_trimmed_level && !trim_log_n);
+  [b orderOut:nil];
+  tell_state();
+  CHECK(!window_seen && hidden_trim_timer && !trim_log_n);
+  [a orderFrontRegardless];
+  tell_state();
+  CHECK(window_seen && !hidden_trim_timer && !hidden_trimmed_level && !trim_log_n);
+  [a orderOut:nil];
+  tell_state();
+  CHECK(hidden_trim_timer && !trim_log_n);
+  [b orderFrontRegardless];
+  fire_trim(trim_timeout);
+  CHECK(!hidden_trim_timer && !hidden_trimmed_level && !trim_log_n);
+  tell_state();
+  CHECK(window_seen && !trim_log_n);
+
+  printf("mac_tray_panel: deterministic hidden trim and two windows in %.1f ms\n", (CACurrentMediaTime() - start) * 1000);
+
+  // A window brought back asleep draws its held first frame. Trim what it just made, once, after drawing.
+  [b orderOut:nil];
+  MBWinSlot *slot = win_slot_of(1);
+  slot.noActivate = YES;
+  slot.view = [[MBView alloc] initWithFrame:b.contentView.bounds];
+  slot.view.wid = 1;
+  mb_cb.frame = asleep_frame;
+  [b.contentView addSubview:slot.view];
+  screens_asleep = 1;
+  tell_state();
+  CHECK(hidden_trimmed_level == 2 && !hidden_trim_timer && strchr(trim_log, 'T'));
+  trim_log_n = 0;
+  trim_log[0] = 0;
+  mb_host_window_set_visible(1, 1);
+  drain_main_queue();
+  CHECK(!slot.view.held && displays_off() && hidden_trimmed_level == 2 && !hidden_trim_timer);
+  const char *frame = strrchr(trim_log, 'F');
+  CHECK(frame && !strcmp(frame, "FRRT"));
+  int asleep_trims = trim_log_n;
+  tell_state();
+  CHECK(trim_log_n == asleep_trims);
+  printf("mac_tray_panel: reveal asleep (F frame) '%s'\n", trim_log);
+  [slot.view.link invalidate];
+  [slot.view removeFromSuperview];
+  win_slot_remove(1);
+  [b close];
+  screens_asleep = 0;
+  test_hidden_trim_timer(a);
+  test_last_surface_trim(a);
+  [a close];
+  win_slots = nil;
+  win_slots_reset_mirror();
+  reset_hidden_trim();
+  mb_cb = saved_cb;
+  frame_calls = saved_frames;
+  window_seen = saved_seen;
+  outside_frame_asked = saved_outside;
+  printf("mac_tray_panel: hidden trim including dispatch, sleep and detach in %.1f ms\n", (CACurrentMediaTime() - start) * 1000);
+}
+
 static void frame_asks_wake(int32_t wid, double w, double h, double scale, double t) {
   (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
@@ -913,7 +1188,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     CHECK(render_adaptive_step_calls == 1);
     CHECK(v0.link.paused == NO);
 
-    // 8f. Every window hidden: the app told first, then what drawing holds given back (each window's) and the glyphs'
+    // 8f. Every window hidden: the app told first, after the grace each window's drawing given back and the glyphs'
     // tables last, so nothing the app does as it is told makes again what was given back; a frame asked for while no
     // window is shown (the app's as it is told, or any after) wakes no link (no frame drawn after the trim), the frame
     // kept asked for; shown again, the shown window's link woken for it, the one still covered left paused.
@@ -933,6 +1208,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     tell_state();
     CHECK(window_seen == 0);
     CHECK(state_cb_calls == 1 && (state_cb_last & 1) == 0);
+    CHECK(!strcmp(trim_log, "S"));
+    expire_hidden_trim();
     CHECK(trim_log_n >= 3 && trim_log[0] == 'S' && strchr(trim_log, 'R') && trim_log[trim_log_n - 1] == 'T');
     CHECK(strchr(trim_log + 1, 'S') == NULL);
     CHECK(v0.wantFrame == YES && v5.wantFrame == YES);
@@ -984,12 +1261,17 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     CHECK(v0.link != nil && v0.link.paused == NO);
     CHECK(v5.link != nil && v5.link.paused == YES);
     CHECK(hidden_trimmed_level == 0);
-    // (hidden again after it was shown: given back again, once)
+    // (hidden again: pressure delivered by a nested event loop waits for the frame to finish)
     m0.mockCovered = YES;
     s0.revealUntil = 0;
     trim_log_n = 0;
     trim_log[0] = 0;
     tell_state();
+    CHECK(!strcmp(trim_log, "S"));
+    mb_cb.frame = pressure_in_frame;
+    [v0 drawFrameHere];
+    mb_cb.frame = saved_frame;
+    CHECK(!hidden_trim_after_frame && !hidden_trim_timer && !hidden_trim_pressure);
     CHECK(window_seen == 0 && state_cb_calls == 3 && hidden_trimmed_level == 1);
     CHECK(trim_log[0] == 'S' && strchr(trim_log, 'R') && trim_log[trim_log_n - 1] == 'T');
     trim_log_n = 0;
@@ -1063,8 +1345,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
 
     // 8h. Brought back (bring_back, as the Dock or the app brings the first window out) before the window server says it
     // is uncovered (occlusion still 0): its link woken for a frame at once, and what it draws not given back by the
-    // tell_state that follows, nor once its first frame is drawn (revealing cleared) within the grace; hidden by the app
-    // then, given back at once; brought out and left covered past the grace, given back as it is over.
+    // tell_state that follows, nor once its first frame is drawn within the reveal grace. Hidden by the app or still
+    // covered after the reveal grace, it starts the separate wait to give back shared resources.
     // Also verify tell_state() disarms stale linkAskedAt when a window becomes hidden/occluded so a >250ms
     // occlusion/hide never falsely trips the wedged-display-link synchronous drawFrame watchdog on bring_back().
     {
@@ -1094,6 +1376,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       tell_state_again_owed = NO;
       bring_back();
       CHECK(m0.mockVisible == YES && s0.revealing == YES);
+      CHECK(!hidden_trim_timer && !hidden_trimmed_level);
       CHECK(s0.revealUntil > 0);
       // Extend the 500 ms reveal grace past scheduler preemption under heavy CI load.
       s0.revealUntil = CACurrentMediaTime() + 60.0;
@@ -1105,6 +1388,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       tell_state();
       CHECK(strchr(trim_log, 'R') == NULL);
       mb_host_window_hide();
+      CHECK(!strchr(trim_log, 'R') && !strchr(trim_log, 'T'));
+      expire_hidden_trim();
       CHECK(m0.mockVisible == NO && strchr(trim_log, 'R') != NULL);
       // (told again while it stays hidden: not given back again)
       trim_log_n = 0;
@@ -1122,6 +1407,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       CHECK(strchr(trim_log, 'R') == NULL);
       s0.revealUntil = CACurrentMediaTime() - 1.0;
       tell_state();
+      CHECK(!strchr(trim_log, 'R') && !strchr(trim_log, 'T'));
+      expire_hidden_trim();
       CHECK(strchr(trim_log, 'R') != NULL && strchr(trim_log, 'T') != NULL);
       trim_log_n = 0;
       trim_log[0] = 0;
@@ -1148,6 +1435,8 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     unsigned normal = trims_by_window[0], warm = trims_by_window[5];
     m5.mockVisible = NO;
     tell_state();
+    CHECK(trims_by_window[0] == normal && trims_by_window[5] == warm);
+    expire_hidden_trim();
     CHECK(window_seen == 0 && trims_by_window[0] > normal && trims_by_window[5] == warm);
     trim_all_renders(YES);
     CHECK(trims_by_window[5] == warm + 1);
@@ -13393,6 +13682,8 @@ static void test_mac_framework_overlay_window(void) {
     // App-level visibility & per-window bits must exclude the visible overlay (kills m11, m12).
     CHECK(window_seen == 0);
     CHECK((told_windows & (3ULL << (2 * ov1))) == 0);
+    CHECK(trims_by_window[0] == trims0_before && trims_by_window[ov1] == trims_ov_before);
+    expire_hidden_trim();
     // Global trim_hidden() trims window 0, but keeps the still-visible overlay warm (kills keepWarm mutant).
     CHECK(trims_by_window[0] > trims0_before && trims_by_window[ov1] == trims_ov_before);
     // The overlay must still be able to draw a frame after trim_hidden().
@@ -13596,6 +13887,11 @@ int main(int argc, char **argv) {
       test_checked_menu();
       return failed;
     }
+    if (argc == 2 && !strcmp(argv[1], "--hidden-trim-only")) {
+      [NSApplication sharedApplication];
+      test_hidden_trim();
+      return failed;
+    }
     test_clip_files();
     test_clip_folders();
     test_clip_html();
@@ -13611,6 +13907,7 @@ int main(int argc, char **argv) {
     // The first window's exclusion from capture said before mb_host_run makes it: kept, put as it is made; another
     // window's before it is there refused.
     CHECK(win_slots == nil);
+    if (argc == 1) test_hidden_trim();
     CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1 && first_exclude_capture_said == 1);
     CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1 && first_exclude_capture_said == 0);
     CHECK(mb_host_window_set_exclude_from_capture(1, 1) == 0);

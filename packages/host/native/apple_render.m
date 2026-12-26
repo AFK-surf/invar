@@ -1939,7 +1939,6 @@ static void atlas_give_back(void) {
 }
 
 void mb_render_trim(void) {
-  if (!mlayer) return;
   // (the window's last frame, kept for snapshots and to compare the next with: the main thread's alone, each frame on
   // the queue drawn from a copy of its own; the next frame after is drawn whole, as the canvas is gone)
   // (its buffer given back to the pool where no frame holds it, emptied below with the rest)
@@ -1947,7 +1946,8 @@ void mb_render_trim(void) {
   last_count = 0;
   // (the window itself may be trimmed already, by mb_render_trim_window as it was hidden last of all: what windows
   // share still given back then; the pool emptied first of the buffer the last frame just gave it)
-  int layer_trimmed = CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1));
+  // An embedded run's slot 0 has no layer. It still returns the shared resources after the last surface detaches.
+  int layer_trimmed = !mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1));
   if (layer_trimmed) {
     pool_drop();
     if (shared_trimmed()) return;

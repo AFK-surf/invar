@@ -931,6 +931,24 @@ static int window_seen = 1;
 // How far what no shown window holds was given back since one was last shown or brought out (maybe_trim_hidden): 0
 // not given back, 1 given back hidden (kept-warm windows kept), 2 given back with the displays off (all of it).
 static int hidden_trimmed_level;
+// Only while waiting to give back shared drawing, on the main queue. A callback already
+// in progress must never take a later hide for the one it was armed for.
+static dispatch_source_t hidden_trim_timer, hidden_trim_pressure;
+static uint64_t hidden_trim_generation;
+static BOOL hidden_trim_after_frame;
+static void hidden_trim_due(uint64_t generation);
+static void maybe_trim_hidden(void);
+static void cancel_hidden_trim(void) {
+  if (!hidden_trim_timer) return;
+  dispatch_source_cancel(hidden_trim_timer);
+  if (hidden_trim_pressure) dispatch_source_cancel(hidden_trim_pressure);
+  hidden_trim_timer = hidden_trim_pressure = nil;
+  hidden_trim_after_frame = NO;
+}
+static void reset_hidden_trim(void) {
+  cancel_hidden_trim();
+  hidden_trimmed_level = 0;
+}
 static BOOL outside_frame_asked;
 // what comes from outside is being told the app: a frame it asks an embedded surface for is from outside (outsideOwed)
 static BOOL outside_telling;
@@ -2219,6 +2237,10 @@ static double record_t0 = -1;
   if (presented_deferred && !in_app_frame) {
     presented_deferred = NO;
     presented_tell_soon();
+  }
+  if (hidden_trim_after_frame && !in_app_frame) {
+    hidden_trim_after_frame = NO;
+    hidden_trim_due(hidden_trim_generation);
   }
   if (away_frame_after) {
     away_frame_after = NO;
@@ -7937,8 +7959,8 @@ static void slot_revealed(MBWinSlot *slot) {
   if (slot) {
     slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
     slot.cachedOccVisible = -1;
-    // (brought out: hidden again, even with no tell_state between, given back again)
-    hidden_trimmed_level = 0;
+    // A held first frame draws even while the displays sleep. Give its resources back on the next tell_state too.
+    reset_hidden_trim();
   }
 }
 
@@ -8521,6 +8543,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
   mac_terminated = YES;
+  cancel_hidden_trim();
   tray_remove_pressed_monitor();
   mac_cancel_quit_fallback_timer();
   mac_pinch_cancel_all();
@@ -10223,6 +10246,12 @@ void mb_embed_detach(int32_t wid) {
   }
   mb_views_forget(wid);
   mb_render_forget(wid);
+  // The last surface can go before its window's queued visibility notification. Start a fresh wait for
+  // the resources shared by the run, even when no surface remains to report the hide.
+  if (win_slots.count == 1 && win_slot_of(0).embedded) {
+    reset_hidden_trim();
+    maybe_trim_hidden();
+  }
 }
 
 void *mb_embed_view(int32_t wid) {
@@ -10557,6 +10586,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                              }];
     dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
     [NSApp run];
+    cancel_hidden_trim();
   }
 }
 
@@ -11940,37 +11970,95 @@ static BOOL any_revealing(void) {
   }
   return any;
 }
-// No window shown: given back once as it is hidden, and once more as the displays go off (kept-warm windows too); not
-// again each time tell_state is told the same (a Space switched, another app's focus, occlusion) while it stays hidden,
-// for what is given back (mb_text_trim) makes the frames built meanwhile (away_frame) lay their words out again, which
-// asks for a frame, which tells it again: atlas resets ping-ponging for as long as it is hidden.
-static void maybe_trim_hidden(void) {
-  if (any_revealing()) {
-    hidden_trimmed_level = 0;
-    return;
-  }
-  int target = displays_off() ? 2 : 1;
-  if (hidden_trimmed_level >= target) return;
-  hidden_trimmed_level = target;
-  trim_hidden();
-}
-static void tell_state_with_rebind(BOOL already_rebound) {
-  // (the pointer held by a window out of focus, hidden, occluded, or with the app gone behind: let go of at once)
-  mac_pointer_lock_sync();
-  if (!win_slots.count) return;
-  int was_shown = window_seen;
-  int shown = 0, key = 0;
+// Read the windows again when the grace ends: the order can change before its notification arrives.
+static BOOL any_window_shown(int *key) {
+  BOOL shown = NO;
   if (!displays_off())
     for (NSNumber *k in win_slots) {
       MBWinSlot *slot = win_slots[k];
       if (slot.overlay) continue;
       NSWindow *w = slot.win;
       if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, slot)) continue;
-      shown = 1;
-      if (w.isKeyWindow) key = 1;
+      if (!key) return YES;
+      shown = YES;
+      if (w.isKeyWindow) *key = 1;
     }
+  return shown;
+}
+
+// Once per stretch out of sight, once more on display sleep (kept-warm windows too).
+// Mark it first: a frame built away can ask for another frame as it lays the words out again.
+static void trim_hidden_once(void) {
+  cancel_hidden_trim();
+  int target = displays_off() ? 2 : 1;
+  if (hidden_trimmed_level >= target) return;
+  hidden_trimmed_level = target;
+  trim_hidden();
+}
+
+static void hidden_trim_due(uint64_t generation) {
+  if (!hidden_trim_timer || generation != hidden_trim_generation) return;
+  if (in_app_frame) {
+    // A nested run loop can deliver either source while the frame still uses glyph keys.
+    hidden_trim_after_frame = YES;
+    return;
+  }
+  if (!win_slots.count || any_window_shown(NULL) || any_revealing()) {
+    reset_hidden_trim();
+    return;
+  }
+  trim_hidden_once();
+}
+
+// Keep the shared atlases through a brief cover or Space switch. The first hide sets the
+// deadline. Further notifications neither move it nor start another timer after the trim.
+#ifndef MB_HIDDEN_TRIM_GRACE
+#define MB_HIDDEN_TRIM_GRACE 60.0
+#endif
+// The native test shortens the real one-shot without changing other main-queue timers.
+static double hidden_trim_grace = MB_HIDDEN_TRIM_GRACE;
+static uint64_t hidden_trim_leeway = 5 * NSEC_PER_SEC;
+static void maybe_trim_hidden(void) {
+  if (mac_terminated || !win_slots.count) return;
+  if (displays_off()) {
+    trim_hidden_once();
+    return;
+  }
+  if (any_revealing()) {
+    reset_hidden_trim();
+    return;
+  }
+  if (hidden_trimmed_level || hidden_trim_timer) return;
+  uint64_t generation = ++hidden_trim_generation;
+  dispatch_block_t due = ^{ hidden_trim_due(generation); };
+  dispatch_queue_t queue = dispatch_get_main_queue();
+  hidden_trim_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+  if (!hidden_trim_timer) return;
+  dispatch_source_set_event_handler(hidden_trim_timer, due);
+  int64_t delay = (int64_t)(hidden_trim_grace * NSEC_PER_SEC);
+  dispatch_source_set_timer(hidden_trim_timer, dispatch_time(DISPATCH_TIME_NOW, delay), DISPATCH_TIME_FOREVER,
+                            hidden_trim_leeway);
+  dispatch_activate(hidden_trim_timer);
+  // Pressure can only advance a pending trim. Stop listening as soon as the wait ends.
+  hidden_trim_pressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+                                                DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, queue);
+  if (hidden_trim_pressure) {
+    dispatch_source_set_event_handler(hidden_trim_pressure, due);
+    dispatch_activate(hidden_trim_pressure);
+  }
+}
+static void tell_state_with_rebind(BOOL already_rebound) {
+  // (the pointer held by a window out of focus, hidden, occluded, or with the app gone behind: let go of at once)
+  mac_pointer_lock_sync();
+  if (!win_slots.count) {
+    reset_hidden_trim();
+    return;
+  }
+  int was_shown = window_seen;
+  int key = 0;
+  int shown = any_window_shown(&key);
   window_seen = shown;
-  if (shown) hidden_trimmed_level = 0;
+  if (shown) reset_hidden_trim();
   // Disarm the 0.25s wedged-link watchdog on any window that is currently hidden, minimized, or
   // occluded: macOS legitimately stops ticking hidden/occluded links, so leaving linkAskedAt armed
   // across occlusion would falsely trigger synchronous drawFrame recovery when the window returns.
