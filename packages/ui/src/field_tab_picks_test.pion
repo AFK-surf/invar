@@ -94,3 +94,72 @@ test "field_tab_picks: on iOS and Android the caret stays where it is" {
     p.t.dispose()
   }
 }
+
+test "field_tab_picks: in a layer that opens, the caret stays where its app put it, picking nothing" {
+  for first in [false, true] {
+    let puts : Array[(String, (Field) -> Unit, Int)] = [
+      ("in its words", fn(f) { f.pick(6, 6) }, 6),
+      ("at their end, where it is as made", fn(f) { f.pick(9, 9) }, 9),
+      ("with its words", fn(f) { f.set("Rename it", caret=7) }, 7),
+      ("with the same words", fn(f) { f.set("Rename me", caret=9) }, 9),
+      ("put back as kept", fn(f) { let k = f.kept(); f.put_kept(k) }, 9),
+    ]
+    for one in puts {
+      let (what, put, at) = one
+      let all = signals::ref_new(Option::None)
+      let p = TabPicks::new(first~, made=fn(f) { all.v = Some(f); put(f) })
+      p.open.set(true)
+      p.t.frame()
+      let f = collections::opt_unwrap(all.v)
+      debug_assert(f.focused() && f.selection() == (at, at), "\{what}, the first it holds \{first}: \{f.selection().0} to \{f.selection().1}")
+      p.t.dispose()
+    }
+  }
+}
+
+test "field_tab_picks: in a layer that opens, a caret the app put by a point stays there" {
+  let all = signals::ref_new(Option::None)
+  let p = TabPicks::new(made=fn(f) { all.v = Some(f); f.pick_at(0.0, 0.0) })
+  p.open.set(true)
+  p.t.frame()
+  p.t.frame()
+  let f = collections::opt_unwrap(all.v)
+  debug_assert(f.focused() && f.selection() == (0, 0), "\{f.selection().0} to \{f.selection().1}")
+  p.t.dispose()
+}
+
+test "field_tab_picks: a field kept from one opening to the next is picked whole again once its words changed" {
+  let name = Field::new(text="abc")
+  name.pick(3, 3)
+  let open = signals::signal(false)
+  let t = Tester::tree(platform=0, w=400.0, h=300.0, fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(slot) {
+      slot.box(fn(v) {
+        v.over(true).modal(true).width(300.0).height(200.0)
+        let f = field(v, name, max_lines=1, label="Name")
+        v.focus_opens(f) |> ignore
+      })
+    }, at_once=true)
+  })
+  t.frame()
+  let reopen = fn() {
+    open.set(false)
+    t.frame()
+    open.set(true)
+    t.frame()
+  }
+  reopen()
+  debug_assert(name.selection() == (3, 3), "where the app put it: \{name.selection().0} to \{name.selection().1}")
+  // (other words, the caret as far in as the app had it)
+  for _ in 0..<3 { t.press("Backspace") }
+  t.type_text("xyz")
+  debug_assert(name.text() == "xyz" && name.selection() == (3, 3), "typed: \{name.text()}")
+  reopen()
+  debug_assert(name.selection() == (0, 3), "all of what the person typed: \{name.selection().0} to \{name.selection().1}")
+  // (let go of by the person at its end: still the person's)
+  t.press("End")
+  debug_assert(name.selection() == (3, 3), "let go of: \{name.selection().0} to \{name.selection().1}")
+  reopen()
+  debug_assert(name.selection() == (0, 3), "picked again: \{name.selection().0} to \{name.selection().1}")
+  t.dispose()
+}

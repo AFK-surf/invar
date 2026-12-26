@@ -216,6 +216,9 @@ pub struct EditorState {
   priv mut inlines_fn : Option[(String) -> Array[WordsInline]]
   // (a point in the window its caret is to be put at as it is next laid out where it is drawn: Field::pick_at)
   priv mut pick_wait : Option[PickWait]
+  // (where its app put its caret, picking nothing: Field::pick, pick_at, a caret said to Field::set; -1 where it said
+  // none or its words changed since. A layer that opens leaves the caret there: tree_field_picked_whole)
+  priv mut caret_put : Int
   priv mut laid_focused_id : Int
 }
 

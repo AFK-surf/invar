@@ -3998,6 +3998,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     sets_sig: Option::None,
     inlines_fn: Option::None,
     pick_wait: Option::None,
+    caret_put: -1,
     laid_focused_id: 0,
   }
 }
@@ -4007,6 +4008,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
 /// or redo, Field::set); told where they are followed once the whole of what changed them is done
 /// (EditorState::words_told).
 fn EditorState::put_words(self : EditorState, text : String) -> Unit {
+  self.caret_put = -1
   self.text = text
 }
 
@@ -4254,7 +4256,9 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
       break
     }
   }
+  let caret_put = if caret is Some(_) { at } else { -1 }
   if !text_changed && !spans_changed && st.marked == "" && st.caret == at && st.anchor == at {
+    st.caret_put = caret_put
     st.bump_app_edit()
     if flush {
       sync_ime_if_focused_outside_build(st)
@@ -4272,6 +4276,7 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
   st.spans = next_spans
   st.caret = at
   st.anchor = at
+  st.caret_put = caret_put
   st.pref_x = -1.0
   st.upstream = -1
   if text == "" {
@@ -4526,6 +4531,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let cur_len = utf16::len(old_text)
   let (want_a, want_b) = st.snap_selection(imin(imax(from, 0), cur_len), imin(imax(to, 0), cur_len))
   if want_a == old_a && want_b == old_b {
+    st.caret_put = if want_a == want_b { want_b } else { -1 }
     return
   }
   let had_marked = utf16::len(st.marked) > 0
@@ -4538,6 +4544,7 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let (sn_a, sn_b) = st.snap_selection(imin(imax(from, 0), new_len), imin(imax(to, 0), new_len))
   st.anchor = sn_a
   st.caret = sn_b
+  st.caret_put = if sn_a == sn_b { sn_b } else { -1 }
   st.pref_x = -1.0
   st.upstream = -1
   st.bump_app_edit()

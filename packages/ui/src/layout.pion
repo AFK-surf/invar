@@ -1615,6 +1615,7 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox, focused : Boo
   st.pick_wait = None
   if pick is Some(w) {
     place_caret_at(st, w.x, w.y, self.clock)
+    st.caret_put = st.caret
     st.selection_told()
     return self.lay_out_field(st, fb, focused)
   }
