@@ -409,11 +409,13 @@ APPLE_NATIVE_EXCLUDES = (
     "packages/host/native/win_*",
     "packages/host/native/android_*",
     "packages/host/native/android/**",
+    "packages/host/native/frame_pace.h",
     "packages/host/native/layer_op_queue.h",
     "packages/host/tests/linux_*",
     "packages/host/tests/gles_*",
     "packages/host/tests/win_*",
     "packages/host/tests/android_*",
+    "packages/host/tests/frame_pace_test.c",
     "packages/host/tests/layer_op_queue_test.c",
     *WINDOWS_TESTS,
 )
@@ -538,6 +540,8 @@ def native_path_jobs(norm: str) -> frozenset[str]:
         or rel.startswith(("linux_", "gtk_", "wayland_", "x11_"))
     ):
         return frozenset({"linux-native", "linux-x86_64"})
+    if rel == "frame_pace.h":
+        return frozenset({"linux-native", "linux-x86_64", "win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"})
     if rel == "layer_op_queue.h":
         return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"})
     if rel.startswith(("android_", "android/", "jni_", "web_", "wasm_")):
@@ -570,6 +574,8 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     if job in ("macos-native", "linux-native") and path in WINDOWS_TESTS:
         return False
     if job == "macos-native" and norm in (
+        "packages/host/native/frame_pace.h",
+        "packages/host/tests/frame_pace_test.c",
         "packages/host/native/layer_op_queue.h",
         "packages/host/tests/layer_op_queue_test.c",
     ):
