@@ -121,10 +121,14 @@ function extractShaders(hostJsPath, atlasSide) {
   const cEnd = cStart >= 0 ? src.indexOf('function buildCustomShader(', cStart) : -1;
   if (cStart < 0 || cEnd < 0) throw new Error('Could not locate CUSTOM_VS/CUSTOM_FS_PRE/CUSTOM_FS_SUF in web/host.js');
 
+  const slStart = src.indexOf('const STREAM_LAYER_GL2_VS = `#version 300 es');
+  const slEnd = slStart >= 0 ? src.indexOf('function attachStreamLayerCanvasListeners(', slStart) : -1;
+  if (slStart < 0 || slEnd < 0) throw new Error('Could not locate STREAM_LAYER_GL2_VS/STREAM_LAYER_GL2_FS in web/host.js');
+
   const liquidKinds = src.match(/const MB_KIND_LIQUID_\w+ = \d+;/g);
-  const snippet = `${liquidKinds.join('\n')}\n${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, fragmentSource, vertexFor: (kind) => vertexSource(vertexKind(kind)), CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
+  const snippet = `${liquidKinds.join('\n')}\n${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\n${src.slice(slStart, slEnd)}\nreturn { VS, VS_AD, fragmentSource, vertexFor: (kind) => vertexSource(vertexKind(kind)), CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF, STREAM_LAYER_GL2_VS, STREAM_LAYER_GL2_FS };`;
   const shaders = new Function(snippet)();
-  for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS', 'CUSTOM_VS', 'CUSTOM_FS_PRE', 'CUSTOM_FS_SUF']) {
+  for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS', 'CUSTOM_VS', 'CUSTOM_FS_PRE', 'CUSTOM_FS_SUF', 'STREAM_LAYER_GL2_VS', 'STREAM_LAYER_GL2_FS']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
       throw new Error(`Extracted shader ${key} is empty or invalid`);
     }
@@ -175,6 +179,7 @@ function buildTestPrograms(shaders) {
     { name: 'VEIL_FS', vs: shaders.PVS, fs: shaders.VEIL_FS },
     { name: 'CUSTOM_SHADER_INIT', vs: shaders.CUSTOM_VS, fs: shaders.CUSTOM_FS_PRE + 'vec4 invar_frag(vec2 uv) {\n  return vec4(-0.5, 0.25, uv.x, uv.y);\n}\n' + shaders.CUSTOM_FS_SUF },
     { name: 'CUSTOM_SHADER_STEP', vs: shaders.CUSTOM_VS, fs: shaders.CUSTOM_FS_PRE + 'vec4 invar_frag(vec2 uv) {\n  vec4 p = invar_tex0(uv);\n  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n  return vec4(p.r + 1.0, g, p.b, 1.0);\n}\n' + shaders.CUSTOM_FS_SUF },
+    { name: 'STREAM_LAYER_GL2', vs: shaders.STREAM_LAYER_GL2_VS, fs: shaders.STREAM_LAYER_GL2_FS },
   );
   return programs;
 }

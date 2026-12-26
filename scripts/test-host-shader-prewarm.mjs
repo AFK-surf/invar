@@ -5237,8 +5237,8 @@ test('a picture in the host never gets other pixels under the same id', () => {
   ]);
   assert.deepEqual(found, {
     // (decodeImage, pumpPdfQueue, uploadPremulRgbaToGl: a picture's. uploadStream, uploadVideo: a moving one's next, which a layer may show as well as the
-    // last. layerUploadRgba: through layerOver. slotTex: a window's copy. The others: what no id stands for)
-    uploads: ['compInst', 'decodeImage', 'frameUpload', 'glGpu3dTextureCreate', 'layerUploadRgba', 'pumpPdfQueue', 'slotTex',
+    // last. layerUploadRgba: through layerOver. slotTex: a window's copy. glDrawStreamLayer: kind-4 underlay canvas's own WebGL2 context. The others: what no id stands for)
+    uploads: ['compInst', 'decodeImage', 'frameUpload', 'glDrawStreamLayer', 'glGpu3dTextureCreate', 'layerUploadRgba', 'pumpPdfQueue', 'slotTex',
       'uploadPremulRgbaToGl', 'uploadStream', 'uploadVideo'],
     sets: ['imageLoad', 'imageLoadBytes', 'pdfPageLoad'],
     // (contextRestored, fallbackToWebGL2: the same picture again, the layers gone with their context)

@@ -490,3 +490,489 @@ test('H.streamPointer and H.streamPointerAt render, position, move, hide, and cl
   assert.equal(blobUrls.size, 0, 'streamClose must revoke pointer blob URL');
   H.viewClose(vid2);
 });
+
+test('same-rAF coalescing: visible streamShow defers to next rAF (0 UI frames when idle, 0 extra rAFs when UI frame pending)', async () => {
+  const { H, document, draws2d, getRafCalls, flushRafs, resetCounts } = makeLayerBrowser();
+  let frameCalls = 0;
+  H.run('stream-raf', () => { frameCalls++; }, () => {}, () => {}, () => {}, () => {});
+  document.visibilityState = 'visible';
+
+  const sid = H.streamOpen();
+  const vid = H.viewOpen(4, String(sid));
+  H.viewPlace(vid, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  await flushMicrotasks();
+  flushRafs();
+  resetCounts();
+  frameCalls = 0;
+
+  // 1) UI idle (pending=false): two rapid streamShow calls coalesce into 1 underlay rAF and 0 cb.frame() calls.
+  const f1 = mkPicture(640, 360, 1);
+  const f2 = mkPicture(640, 360, 2);
+  H.streamPicture(sid, 10, f1);
+  H.streamPicture(sid, 20, f2);
+  H.streamShow(sid, 10);
+  H.streamShow(sid, 20);
+  assert.equal(draws2d.length, 0, 'visible streamShow outside a frame must defer draw to rAF');
+  assert.equal(getRafCalls(), 1, 'multiple streamShow calls in one turn coalesce into 1 rAF');
+  flushRafs();
+  assert.equal(frameCalls, 0, 'underlay rAF must not run UI cb.frame()');
+  assert.equal(draws2d.length, 1, 'coalesced rAF draws the latest shown frame once');
+  assert.equal(draws2d[0].src, f2);
+
+  // 2) UI frame already pending (pending=true): streamShow schedules 0 extra rAFs and flushes inside tick().
+  resetCounts();
+  frameCalls = 0;
+  H.requestFrame();
+  assert.equal(getRafCalls(), 1);
+  const f3 = mkPicture(640, 360, 3);
+  H.streamPicture(sid, 30, f3);
+  H.streamShow(sid, 30);
+  assert.equal(getRafCalls(), 1, 'streamShow while pending=true must not schedule a separate rAF');
+  assert.equal(draws2d.length, 0);
+  flushRafs();
+  assert.equal(frameCalls, 1, 'main UI frame runs once');
+  assert.equal(draws2d.length, 1, 'underlay flushes inside the same tick() callback');
+  assert.equal(draws2d[0].src, f3);
+
+  H.viewClose(vid);
+  H.streamClose(sid);
+});
+
+test('WebGL2 Catmull-Rom physical-pixel underlay: sizes to placed*dpr, redraws on resize, and releases GL resources on viewClose', async () => {
+  const gl2Calls = {
+    uploads: [],
+    draws: 0,
+    viewports: [],
+    deletedTex: 0,
+    deletedProg: 0,
+    deletedVao: 0,
+    lostCtx: 0,
+    shaderSrcs: [],
+  };
+  const mkGl2 = () => ({
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    LINK_STATUS: 0x8b82,
+    TEXTURE0: 0x84c0,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    LINEAR: 0x2601,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    TRIANGLES: 0x0004,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    drawingBufferColorSpace: 'srgb',
+    unpackColorSpace: 'srgb',
+    isContextLost: () => false,
+    getParameter: () => 8192,
+    createShader: () => ({}),
+    shaderSource: (_s, src) => gl2Calls.shaderSrcs.push(src),
+    compileShader() {},
+    createProgram: () => ({}),
+    attachShader() {},
+    linkProgram() {},
+    deleteShader() {},
+    getProgramParameter: () => true,
+    deleteProgram: () => { gl2Calls.deletedProg++; },
+    createTexture: () => ({}),
+    deleteTexture: () => { gl2Calls.deletedTex++; },
+    createVertexArray: () => ({}),
+    deleteVertexArray: () => { gl2Calls.deletedVao++; },
+    bindVertexArray() {},
+    activeTexture() {},
+    bindTexture() {},
+    texParameteri() {},
+    pixelStorei() {},
+    texImage2D: (_t, _l, _i, _f, _ty, src) => gl2Calls.uploads.push(src),
+    getUniformLocation: (_p, name) => name,
+    viewport: (x, y, w, h) => gl2Calls.viewports.push([x, y, w, h]),
+    useProgram() {},
+    uniform1i() {},
+    uniform2f() {},
+    uniform1f() {},
+    drawArrays: () => { gl2Calls.draws++; },
+    getExtension: (name) => (name === 'WEBGL_lose_context' ? { loseContext: () => { gl2Calls.lostCtx++; } } : null),
+  });
+
+  const { H } = makeLayerBrowser();
+  const sid = H.streamOpen();
+  const vid = H.viewOpen(4, String(sid));
+  const v = H._views.get(vid);
+  const gl2 = mkGl2();
+  const origGetContext = v.el.getContext.bind(v.el);
+  v.el.getContext = (type, opts) => (type === 'webgl2' ? gl2 : origGetContext(type, opts));
+
+  // Place at 640x360 CSS on dpr=2 -> physical 1280x720 canvas for 640x360 video (Catmull-Rom upscale).
+  H.viewPlace(vid, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  const f1 = mkPicture(640, 360, 11);
+  H.streamPicture(sid, 10, f1);
+  H.streamShow(sid, 10);
+  assert.equal(v.el.width, 1280);
+  assert.equal(v.el.height, 720);
+  assert.equal(gl2Calls.draws, 1);
+  assert.deepEqual(gl2Calls.viewports.at(-1), [0, 0, 1280, 720]);
+  assert.equal(gl2Calls.uploads.length, 1);
+  assert.ok(gl2Calls.shaderSrcs.some((s) => s.includes('mb_sample_pic')), 'WebGL2 underlay must use Catmull-Rom shader');
+
+  // Resizing via viewPlace redraws paused frame at new physical dimensions without re-uploading texture.
+  H.viewPlace(vid, 0, 0, 800, 450, 0, 0, 800, 450, true);
+  assert.equal(v.el.width, 1600);
+  assert.equal(v.el.height, 900);
+  assert.equal(gl2Calls.draws, 2);
+  assert.equal(gl2Calls.uploads.length, 1, 'resize redraw must reuse already-uploaded texture for same shownGen');
+
+  // Closing the view frees WebGL2 objects and releases the context slot.
+  H.viewClose(vid);
+  assert.equal(gl2Calls.deletedTex, 1);
+  assert.equal(gl2Calls.deletedProg, 1);
+  assert.equal(gl2Calls.deletedVao, 1);
+  assert.equal(gl2Calls.lostCtx, 1);
+  H.streamClose(sid);
+});
+
+test('WebGPU stream underlay contract: Catmull-Rom WGSL, skipInvalidate upload, clear loadOp, and fallback cleanup', () => {
+  assert.match(WGPU_SRC, /function wgpuUploadStream\(s, video = null, skipInvalidate = false\)/);
+  assert.match(WGPU_SRC, /if \(!video && !skipInvalidate\) invalidateWgpuSurfaces\(true\);/);
+  assert.match(WGPU_SRC, /function wgpuDrawStreamLayer\(s, v, targetW, targetH, wantP3Override\)/);
+  assert.match(WGPU_SRC, /loadOp:\s*'clear'/);
+  assert.doesNotMatch(WGPU_SRC, /loadOp:\s*'dont-care'/);
+  assert.match(WGPU_SRC, /st\.streamLayerPipe && st\.streamLayerPipe\.ubo/);
+  assert.match(WGPU_SRC, /v\.wgpuCtx\.unconfigure\(\)/);
+  assert.match(HOST_SRC, /replaceStreamLayerCanvas\(lv\)/, 'fallbackToWebGL2 must replace WebGPU-bound kind-4 canvas');
+  const glFn = HOST_SRC.slice(HOST_SRC.indexOf('function glDrawStreamLayer('), HOST_SRC.indexOf('const dirtyStreamLayers ='));
+  assert.doesNotMatch(glFn, /powerPreference/, 'kind-4 WebGL2 underlay must not force powerPreference: high-performance');
+});
+
+test('kind-4 underlay: 2D move skip, WebGL2 context cap + link-fail 2D fallback, and H.stop guard', async () => {
+  const { H, flushRafs, draws2d, resetCounts } = makeLayerBrowser();
+  // 1. 2D fallback moves must not redraw a still picture.
+  const sid2d = H.streamOpen();
+  const vid2d = H.viewOpen(4, String(sid2d));
+  H.viewPlace(vid2d, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  H.streamPicture(sid2d, 1, mkPicture(1920, 1080, 1));
+  H.streamShow(sid2d, 1);
+  flushRafs();
+  assert.equal(draws2d.length, 1);
+  resetCounts();
+  for (let i = 1; i <= 10; i++) {
+    H.viewPlace(vid2d, i, 0, 640, 360, i, 0, 640 + i, 360, true);
+    flushRafs();
+  }
+  assert.equal(draws2d.length, 0, 'moving a 2D-fallback kind-4 layer without resizing must not redraw');
+  H.viewClose(vid2d);
+  H.streamClose(sid2d);
+
+  // 2. WebGL2 context cap (max 4 concurrent kind-4 WebGL2 contexts) and slot release on viewClose.
+  let gl2Created = 0;
+  let gl2Lost = 0;
+  const mkSimpleGl2 = (linkOk = true, shaderCounter = null) => ({
+    VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, LINK_STATUS: 0x8b82,
+    TEXTURE0: 0x84c0, TEXTURE_2D: 0x0de1, TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803, LINEAR: 0x2601, CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, TRIANGLES: 0x0004, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    drawingBufferColorSpace: 'srgb', unpackColorSpace: 'srgb',
+    isContextLost: () => false, getParameter: () => 8192,
+    createShader: () => { if (shaderCounter) shaderCounter.n++; return {}; },
+    shaderSource() {}, compileShader() {}, createProgram: () => ({}), attachShader() {},
+    linkProgram() {}, deleteShader() {}, getProgramParameter: () => linkOk,
+    deleteProgram() {}, createTexture: () => ({}), deleteTexture() {},
+    createVertexArray: () => ({}), deleteVertexArray() {}, bindVertexArray() {},
+    activeTexture() {}, bindTexture() {}, texParameteri() {}, pixelStorei() {},
+    texImage2D() {}, getUniformLocation: (_p, name) => name, viewport() {},
+    useProgram() {}, uniform1i() {}, uniform2f() {}, uniform1f() {}, drawArrays() {},
+    getExtension: () => ({ loseContext() { gl2Lost++; } }),
+  });
+  const opened = [];
+  resetCounts();
+  for (let i = 0; i < 6; i++) {
+    const sid = H.streamOpen();
+    const vid = H.viewOpen(4, String(sid));
+    const v = H._views.get(vid);
+    const orig = v.el.getContext.bind(v.el);
+    v.el.getContext = (type, opts) => {
+      if (type === 'webgl2') {
+        assert.equal(opts && opts.powerPreference, undefined, 'must not pass powerPreference');
+        gl2Created++;
+        return mkSimpleGl2(true);
+      }
+      return orig(type, opts);
+    };
+    H.viewPlace(vid, 0, 0, 320, 180, 0, 0, 320, 180, true);
+    H.streamPicture(sid, 1, mkPicture(640, 360, i));
+    H.streamShow(sid, 1);
+    opened.push({ sid, vid, v });
+  }
+  flushRafs();
+  assert.equal(gl2Created, 4, 'kind-4 WebGL2 contexts must be capped at 4');
+  assert.equal(draws2d.length, 2, 'layers beyond the cap must fall back cleanly to 2D');
+  for (const { sid, vid } of opened) { H.viewClose(vid); H.streamClose(sid); }
+  assert.equal(gl2Lost, 4, 'viewClose must release every kind-4 WebGL2 context');
+
+  // 3. WebGL2 link failure replaces canvas, locks 2D fallback, compiles shaders once, draws every frame.
+  resetCounts();
+  const shaderCounter = { n: 0 };
+  const sidFail = H.streamOpen();
+  const vidFail = H.viewOpen(4, String(sidFail));
+  const vFail = H._views.get(vidFail);
+  const origFail = vFail.el.getContext.bind(vFail.el);
+  const firstCanvas = vFail.el;
+  vFail.el.getContext = (type, opts) => (type === 'webgl2' ? mkSimpleGl2(false, shaderCounter) : origFail(type, opts));
+  H.viewPlace(vidFail, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  for (let k = 1; k <= 5; k++) {
+    H.streamPicture(sidFail, k, mkPicture(640, 360, k));
+    H.streamShow(sidFail, k);
+    flushRafs();
+  }
+  assert.notEqual(vFail.el, firstCanvas, 'link failure must replace the WebGL2-bound canvas');
+  assert.equal(shaderCounter.n, 2, 'link failure must lock 2D fallback and never recompile shaders');
+  assert.equal(draws2d.length, 5, 'all 5 frames must render via 2D fallback with zero black frames');
+
+  // 4. H.stop() releases active kind-4 WebGL2 contexts and suppresses subsequent draws.
+  const sidStop = H.streamOpen();
+  const vidStop = H.viewOpen(4, String(sidStop));
+  const vStop = H._views.get(vidStop);
+  const origStop = vStop.el.getContext.bind(vStop.el);
+  vStop.el.getContext = (type, opts) => (type === 'webgl2' ? mkSimpleGl2(true) : origStop(type, opts));
+  H.viewPlace(vidStop, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  H.streamPicture(sidStop, 1, mkPicture(640, 360, 1));
+  H.streamShow(sidStop, 1);
+  flushRafs();
+  const lostBeforeStop = gl2Lost;
+  H.stop();
+  assert.equal(gl2Lost, lostBeforeStop + 1, 'H.stop() must release remaining kind-4 WebGL2 contexts');
+  resetCounts();
+  const sFail = H._streams.get(sidFail);
+  sFail.decoded.push({ ts: 99, frame: mkPicture(640, 360, 99), w: 640, h: 360 });
+  H.streamShow(sidFail, 99);
+  flushRafs();
+  assert.equal(draws2d.length, 0, 'H.stop() must suppress subsequent stream layer draws');
+});
+
+test('kind-4 underlay: same-vsync cadence (present and page rAF), paused dpr resize, and popup dpr/gamut isolation', async () => {
+  // Real-semantics rAF clock where a rAF queued inside a frame runs on the NEXT vsync.
+  let now = 1000, seq = 0, vs = 0, inRaf = false;
+  const q = new Map();
+  const clock = {
+    raf(fn) { const id = ++seq; q.set(id, fn); return id; },
+    caf(id) { q.delete(id); },
+    pendingCount: () => q.size,
+    shownAt: () => (inRaf ? vs : vs + 1),
+    async frame() {
+      now += 1000 / 60;
+      vs++;
+      inRaf = true;
+      for (const [id, fn] of [...q]) {
+        if (!q.has(id)) continue;
+        q.delete(id);
+        fn(now);
+        await flushMicrotasks();
+      }
+      inRaf = false;
+      return vs;
+    },
+  };
+  const draws = [];
+  const decoders = [];
+  let glLost = 0;
+  class VideoDecoder {
+    static async isConfigSupported() { return { supported: true }; }
+    constructor(o) { this.o = o; this.state = 'configured'; decoders.push(this); }
+    configure() {}
+    decode() {}
+    close() { this.state = 'closed'; }
+  }
+  class EncodedVideoChunk { constructor(o) { Object.assign(this, o); } }
+
+  const mkCanvas = (tag = 'div', box = { width: 640, height: 360 }) => {
+    const el = {
+      tagName: tag.toUpperCase(), style: {}, children: [], listeners: new Map(), attributes: [],
+      setAttribute() {}, appendChild(c) { this.children.push(c); return c; },
+      insertBefore(c) { this.children.push(c); return c; }, remove() {},
+      addEventListener(n, f) { this.listeners.set(n, [...(this.listeners.get(n) || []), f]); },
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ width: box.width, height: box.height, left: 0, top: 0 }),
+    };
+    if (tag === 'canvas') {
+      let _w = 0, _h = 0, ctxGl = null;
+      Object.defineProperty(el, 'width', { get: () => _w, set: (v) => { _w = v; }, enumerable: true });
+      Object.defineProperty(el, 'height', { get: () => _h, set: (v) => { _h = v; }, enumerable: true });
+      el.getContext = (type) => {
+        if (type !== 'webgl2') return null;
+        if (!ctxGl) {
+          let lastTs = null;
+          const target = {
+            VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, LINK_STATUS: 0x8b82,
+            TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE_2D: 0x0de1, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+            TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803,
+            LINEAR: 0x2601, CLAMP_TO_EDGE: 0x812f, TRIANGLES: 0x0004, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+            drawingBufferColorSpace: 'srgb', unpackColorSpace: 'srgb',
+          };
+          ctxGl = new Proxy(target, {
+            get(t, k) {
+              if (k in t) return t[k];
+              if (k === 'getShaderParameter' || k === 'getProgramParameter') return () => true;
+              if (k === 'isContextLost') return () => false;
+              if (k === 'getParameter') return () => 8192;
+              if (k === 'texImage2D') return (...a) => {
+                const src = a[a.length - 1];
+                lastTs = src && (src.timestamp != null ? src.timestamp : src.tag);
+              };
+              if (k === 'drawArrays') return () => {
+                draws.push({ el, ts: lastTs, w: _w, h: _h, cs: t.drawingBufferColorSpace, vs: clock.shownAt() });
+              };
+              if (k === 'getExtension') return () => ({ loseContext() { glLost++; } });
+              return () => ({});
+            },
+          });
+        }
+        return ctxGl;
+      };
+    }
+    return el;
+  };
+  const mkDoc = (title) => {
+    const c = mkCanvas('canvas');
+    return {
+      title, body: mkCanvas('body'), head: mkCanvas('head'), documentElement: mkCanvas('html'),
+      hidden: false, visibilityState: 'visible',
+      createElement: (t) => mkCanvas(t),
+      getElementById: (id) => (id === 'c' ? c : mkCanvas('textarea')),
+      addEventListener() {}, removeEventListener() {},
+    };
+  };
+  const doc = mkDoc('sync-main');
+  let childWin = null;
+  const win = {
+    ...mkCanvas('window'), document: doc, innerWidth: 640, innerHeight: 360, closed: false,
+    navigator: { platform: 'MacIntel', webdriver: false }, location: { search: '?INVAR_WEB_BACKEND=webgl2' },
+    URLSearchParams, Intl, Blob, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    console, devicePixelRatio: 1, performance: { now: () => now, timeOrigin: 0 },
+    matchMedia: (qStr) => ({ matches: qStr.includes('p3'), addEventListener() {}, removeEventListener() {} }),
+    open: () => {
+      const cdoc = mkDoc('sync-popup');
+      childWin = {
+        ...mkCanvas('window', { width: 600, height: 400 }), document: cdoc,
+        innerWidth: 600, innerHeight: 400, closed: false, screenX: 100, screenY: 100,
+        devicePixelRatio: 1, performance: { now: () => now, timeOrigin: 0 },
+        matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+        requestAnimationFrame: (f) => clock.raf(f), cancelAnimationFrame: (i) => clock.caf(i),
+        getComputedStyle: () => ({ backgroundColor: '', fontSize: '16px' }),
+        focus() {}, close() { this.closed = true; },
+      };
+      childWin.window = childWin;
+      return childWin;
+    },
+    queueMicrotask, requestAnimationFrame: (f) => clock.raf(f), cancelAnimationFrame: (i) => clock.caf(i),
+    getComputedStyle: () => ({ backgroundColor: '', fontSize: '16px' }),
+    VideoDecoder, EncodedVideoChunk,
+  };
+  win.window = win;
+  const instrumented = HOST_SRC.replace('  globalThis.__mbhost = H;', '  H._views = views; globalThis.__mbhost = H;');
+  vm.runInNewContext(instrumented, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  let onFrame = () => {};
+  H.run('sync-main', (...a) => onFrame(...a), () => {}, () => {}, () => {}, () => {});
+  H.setOutside((kind, id) => {
+    if (kind !== 12) return;
+    for (let e; (e = H.streamNext(id));) {
+      const w = e.split(' ');
+      if (w[0] === 'f') H.streamShow(id, +w[1]);
+    }
+  });
+  await clock.frame();
+
+  // 1. Paced H.264 frames emitted inside present() rAF all draw on the same vsync (0 drops).
+  const sid = H.streamOpen();
+  const vid = H.viewOpen(4, String(sid));
+  const v = H._views.get(vid);
+  H.viewPlace(vid, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  await clock.frame();
+  H.streamH264(sid, [1, 0x64, 0, 0x2a, 1, 2, 3, 4], 1920, 1080);
+  draws.length = 0;
+  for (let k = 0; k < 20; k++) {
+    const ts = Math.round(k * (1000 / 60) * 1000);
+    H.streamFrame(sid, [0], k === 0, ts);
+    decoders.at(-1).o.output({ timestamp: ts, displayWidth: 1920, displayHeight: 1080, width: 1920, height: 1080, close() {} });
+    await flushMicrotasks();
+    await clock.frame();
+  }
+  const drawnOnLayer = new Set(draws.filter((d) => d.el === v.el && d.ts != null).map((d) => d.ts));
+  assert.equal(drawnOnLayer.size, 20, 'all 20 60fps frames emitted inside present() rAF must reach the underlay');
+
+  // 2. A page calling H.streamPicture + H.streamShow from its own rAF callback delivers frames without dropping every other one, and settles once playback stops.
+  const sidRaf = H.streamOpen();
+  const vidRaf = H.viewOpen(4, String(sidRaf));
+  const vRaf = H._views.get(vidRaf);
+  H.viewPlace(vidRaf, 0, 0, 640, 360, 0, 0, 640, 360, true);
+  await clock.frame();
+  draws.length = 0;
+  let sent = 0;
+  const pushFromPageRaf = () => {
+    if (sent >= 20) return;
+    clock.raf(pushFromPageRaf);
+    sent++;
+    H.streamPicture(sidRaf, sent, mkPicture(1920, 1080, sent));
+    H.streamShow(sidRaf, sent);
+  };
+  clock.raf(pushFromPageRaf);
+  for (let k = 0; k < 22; k++) await clock.frame();
+  const drawnFromPageRaf = new Set(draws.filter((d) => d.el === vRaf.el && d.ts != null).map((d) => d.ts));
+  assert.ok(drawnFromPageRaf.size >= 19, `page-rAF H.streamPicture must not drop every other frame (got ${drawnFromPageRaf.size}/20)`);
+  // After playback stops, at most one trailing flush rAF runs and then the queue goes idle.
+  await clock.frame();
+  await clock.frame();
+  assert.equal(clock.pendingCount(), 0, 'streamLayerRaf must settle to idle after pictures stop arriving');
+  H.viewClose(vidRaf);
+  H.streamClose(sidRaf);
+
+  // 3. Paused stream redraws to physical 1280x720 when dpr changes 1 -> 2.
+  assert.deepEqual([v.el.width, v.el.height], [640, 360]);
+  win.devicePixelRatio = 2;
+  H.requestFrame();
+  await clock.frame();
+  assert.deepEqual([v.el.width, v.el.height], [1280, 720], 'paused kind-4 underlay must resize on dpr 1->2');
+
+  // 4. Popup window isolates its own dpr (1 vs main 2) and color gamut (srgb vs main display-p3).
+  H.setColorGamut(1);
+  await clock.frame();
+  const popWid = H.windows(1, 0, '{"w":600,"h":400}');
+  assert.ok(popWid > 0, 'popup window must open');
+  let sidMain = 0, vidMain = 0, sidPop = 0, vidPop = 0;
+  onFrame = () => {
+    const cur = H.windows(4);
+    if (cur === 0 && !vidMain) {
+      sidMain = H.streamOpen();
+      vidMain = H.viewOpen(4, String(sidMain));
+      H.viewPlace(vidMain, 0, 0, 300, 150, 0, 0, 300, 150, true);
+    } else if (cur === popWid && !vidPop) {
+      sidPop = H.streamOpen();
+      vidPop = H.viewOpen(4, String(sidPop));
+      H.viewPlace(vidPop, 0, 0, 300, 150, 0, 0, 300, 150, true);
+    }
+  };
+  H.requestFrame();
+  await clock.frame();
+  await clock.frame();
+  assert.ok(vidMain > 0 && vidPop > 0, 'both main and popup kind-4 layers must be created in their own windows');
+  draws.length = 0;
+  H.streamPicture(sidMain, 1, mkPicture(640, 360, 101));
+  H.streamShow(sidMain, 1);
+  H.streamPicture(sidPop, 1, mkPicture(640, 360, 202));
+  H.streamShow(sidPop, 1);
+  await clock.frame();
+  const vMain = H._views.get(vidMain);
+  const vPop = H._views.get(vidPop);
+  const dMain = draws.filter((d) => d.el === vMain.el).at(-1);
+  const dPop = draws.filter((d) => d.el === vPop.el).at(-1);
+  assert.deepEqual([dMain.w, dMain.h, dMain.cs], [600, 300, 'display-p3'], 'main window underlay must use dpr=2 and display-p3');
+  assert.deepEqual([dPop.w, dPop.h, dPop.cs], [300, 150, 'srgb'], 'popup window underlay must isolate dpr=1 and srgb');
+
+  // 5. H.stop() releases all remaining kind-4 WebGL2 contexts across windows.
+  const lostBefore = glLost;
+  H.stop();
+  assert.ok(glLost >= lostBefore + 3, `H.stop() must release remaining kind-4 WebGL2 contexts (lost ${glLost - lostBefore})`);
+});
