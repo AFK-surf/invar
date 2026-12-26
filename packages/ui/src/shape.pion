@@ -1709,6 +1709,7 @@ fn shape_resolve_tiles(
   }
   let (atlas, _) = atlas_for(false)
   if !atlas.sized() {
+    paint_faults.v.transient_miss = true
     return (0.0, 0.0, [], false)
   }
   let gx = (ox + content.bx0) * sc - 1.0
@@ -2751,6 +2752,19 @@ fn Ctx::emit_shape_gpu_fill(
 }
 
 ///|
+/// Layout-space clip override for `Ctx::emit_shape_content` while a `DocBlock` paints in layout coordinates
+/// (unclipped cache recording or transformed non-cached clipping), avoiding window-space `[0, width] x [0, height]`
+/// or outer `dr.moves` coordinate mismatch.
+enum ShapeClipOverride {
+  Default
+  Unclipped
+  Rect(Double, Double, Double, Double)
+}
+
+// invar-process-global: per-paint scratch saved and restored around each scope.
+let shape_clip_override : signals::Ref[ShapeClipOverride] = signals::ref_new(ShapeClipOverride::Default)
+
+///|
 /// Emit one shape layer directly at screen-space `(ox, oy)` (non-ViewBlock path: `Ctx::paint_shapes`, `Ctx::emit_shape`).
 fn Ctx::emit_shape_content(
   self : Ctx,
@@ -2788,49 +2802,59 @@ fn Ctx::emit_shape_content(
     Option::None
   }
   let ck = clip_top()
-  let clip = if !dr.moves.is_empty() {
-    if self.width > 0.0 && self.height > 0.0 {
-      match shape_inv_transform_moves_clip(0.0, 0.0, self.width, self.height, dr.moves) {
-        Some((vx0, vy0, vx1, vy1)) => {
-          let mut has_rot = false
-          for m in dr.moves {
-            if m.rot != 0.0 {
-              has_rot = true
-              break
+  let clip = match shape_clip_override.v {
+    ShapeClipOverride::Unclipped => Option::None
+    ShapeClipOverride::Rect(ox0, oy0, ox1, oy1) => {
+      if ox1 <= ox0 || oy1 <= oy0 {
+        return
+      }
+      Some((ox0, oy0, ox1, oy1))
+    }
+    ShapeClipOverride::Default =>
+    if !dr.moves.is_empty() {
+      if self.width > 0.0 && self.height > 0.0 {
+        match shape_inv_transform_moves_clip(0.0, 0.0, self.width, self.height, dr.moves) {
+          Some((vx0, vy0, vx1, vy1)) => {
+            let mut has_rot = false
+            for m in dr.moves {
+              if m.rot != 0.0 {
+                has_rot = true
+                break
+              }
+            }
+            if !has_rot && ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+              // `draw.pion` already inverse-mapped `clip_stack` for translation/scale (no rotation),
+              // so intersect directly in the same local space without double-inverting.
+              let ix0 = dmax(vx0, clip_stack[ck])
+              let iy0 = dmax(vy0, clip_stack[ck + 1])
+              let ix1 = dmin(vx1, clip_stack[ck + 2])
+              let iy1 = dmin(vy1, clip_stack[ck + 3])
+              if ix1 > ix0 && iy1 > iy0 { Some((ix0, iy0, ix1, iy1)) } else { Some((vx0, vy0, vx1, vy1)) }
+            } else {
+              Some((vx0, vy0, vx1, vy1))
             }
           }
-          if !has_rot && ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
-            // `draw.pion` already inverse-mapped `clip_stack` for translation/scale (no rotation),
-            // so intersect directly in the same local space without double-inverting.
-            let ix0 = dmax(vx0, clip_stack[ck])
-            let iy0 = dmax(vy0, clip_stack[ck + 1])
-            let ix1 = dmin(vx1, clip_stack[ck + 2])
-            let iy1 = dmin(vy1, clip_stack[ck + 3])
-            if ix1 > ix0 && iy1 > iy0 { Some((ix0, iy0, ix1, iy1)) } else { Some((vx0, vy0, vx1, vy1)) }
-          } else {
-            Some((vx0, vy0, vx1, vy1))
-          }
+          Option::None => Option::None
         }
-        Option::None => Option::None
+      } else {
+        Option::None
       }
     } else {
-      Option::None
-    }
-  } else {
-    let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
-    let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
-    let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
-    let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
-    if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
-      cx0 = dmax(cx0, clip_stack[ck])
-      cy0 = dmax(cy0, clip_stack[ck + 1])
-      cx1 = dmin(cx1, clip_stack[ck + 2])
-      cy1 = dmin(cy1, clip_stack[ck + 3])
-    }
-    if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
-      Some((cx0, cy0, cx1, cy1))
-    } else {
-      Option::None
+      let mut cx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+      let mut cx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+      let mut cy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+      if ck >= 0 && clip_stack[ck + 2] > clip_stack[ck] && clip_stack[ck + 3] > clip_stack[ck + 1] {
+        cx0 = dmax(cx0, clip_stack[ck])
+        cy0 = dmax(cy0, clip_stack[ck + 1])
+        cx1 = dmin(cx1, clip_stack[ck + 2])
+        cy1 = dmin(cy1, clip_stack[ck + 3])
+      }
+      if cx1 > cx0 && cy1 > cy0 && cx1 < 1.0e8 {
+        Some((cx0, cy0, cx1, cy1))
+      } else {
+        Option::None
+      }
     }
   }
   let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))

@@ -168,6 +168,7 @@ struct DocBlockPaintCache {
   cell_x1 : Array[Double]
   has_runs : Bool
   runs : Array[TextRun]
+  tile_spans : Array[(Int, Int)]
 }
 
 ///|
@@ -1568,7 +1569,7 @@ fn Ctx::emit_doc_caret_handle(
   let clip_y0 = clip_stack[ck + 1]
   let clip_x1 = clip_stack[ck + 2]
   let clip_y1 = clip_stack[ck + 3]
-  if hy <= clip_y0 || hy - lh >= clip_y1 || hx < clip_x0 - 1.0 || hx > clip_x1 + 1.0 {
+  if clip_x1 <= clip_x0 || clip_y1 <= clip_y0 || hy <= clip_y0 || hy - lh >= clip_y1 || hx < clip_x0 - 1.0 || hx > clip_x1 + 1.0 {
     return
   }
   ds.caret_h_frame = self.frame_no
@@ -1604,7 +1605,7 @@ fn Ctx::emit_doc_sel_handle(
   let clip_y0 = clip_stack[ck + 1]
   let clip_x1 = clip_stack[ck + 2]
   let clip_y1 = clip_stack[ck + 3]
-  if bot <= clip_y0 || top >= clip_y1 || hx < clip_x0 - 1.0 || hx > clip_x1 + 1.0 {
+  if clip_x1 <= clip_x0 || clip_y1 <= clip_y0 || bot <= clip_y0 || top >= clip_y1 || hx < clip_x0 - 1.0 || hx > clip_x1 + 1.0 {
     return
   }
   if is_start {
@@ -1689,6 +1690,55 @@ fn Ctx::paint_doc_block(
 }
 
 ///|
+/// Transform and clip `[i0, i1)` emitted for a `DocBlock` into screen-space `ck`, clamping unclipped cached instances
+/// cleanly to `ck` on the 1:1 square fast path and re-applying `ck`'s rounded clip when `transform_insts_raw` skipped
+/// `inst_clip_into` due to Float32 equality (e.g. `push_unclipped_with_round` under translation).
+fn Ctx::finish_doc_block_clip(
+  self : Ctx,
+  i0 : Int,
+  i1 : Int,
+  ox : Double,
+  oy : Double,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  s : Double,
+  ck : Int,
+) -> Unit {
+  if i0 >= i1 {
+    return
+  }
+  if s == 1.0 && x == ox && y == oy && clip_tier(ck) == 0 && clip_out_top() < 0 {
+    let cs = clip_stack
+    let c0f = cs[ck].to_float()
+    let c1f = cs[ck + 1].to_float()
+    let c2f = cs[ck + 2].to_float()
+    let c3f = cs[ck + 3].to_float()
+    let a = self.inst
+    let mut b = i0 * inst_size
+    for _ in i0..<i1 {
+      if a[b + 16] < c0f { a[b + 16] = c0f }
+      if a[b + 17] < c1f { a[b + 17] = c1f }
+      if a[b + 18] > c2f { a[b + 18] = c2f }
+      if a[b + 19] > c3f { a[b + 19] = c3f }
+      b = b + inst_size
+    }
+    return
+  }
+  self.paint_tree_field_clip(i0, i1, ox, oy, x, y, w, h, s, ck)
+  if clip_tier(ck) != 0 {
+    let a = self.inst
+    for q in i0..<i1 {
+      let b = q * inst_size
+      if !inst_has_round(a, b) && (!inst_has_outer(a, b) || inst_has_outer_out(a, b)) {
+        inst_clip_into(a, b, ck)
+      }
+    }
+  }
+}
+
+///|
 /// Ctx::paint_doc_block's, its glyphs never left out across.
 fn Ctx::paint_doc_block_held(
   self : Ctx,
@@ -1758,6 +1808,28 @@ fn Ctx::paint_doc_block_held(
   blk.h = h
   blk.font_size_last = font_size
   blk.line_h_last = line_h
+  if !(s > 0.0) {
+    return
+  }
+
+  let c0 = clip_stack[ck]
+  let c1 = clip_stack[ck + 1]
+  let c2 = clip_stack[ck + 2]
+  let c3 = clip_stack[ck + 3]
+  let clip_empty = c2 <= c0 || c3 <= c1
+  let transformed = s != 1.0 || x != ux || y != uy
+  let (uc0, uc1, uc2, uc3) = if !transformed {
+    (c0, c1, c2, c3)
+  } else if clip_empty {
+    (0.0, 0.0, -1.0, -1.0)
+  } else {
+    (
+      ux + (c0 - x) / s,
+      uy + (c1 - y) / s,
+      ux + (c2 - x) / s,
+      uy + (c3 - y) / s,
+    )
+  }
 
   let cache_eligible = view_blocks_enabled.v &&
   !has_caret &&
@@ -1769,9 +1841,14 @@ fn Ctx::paint_doc_block_held(
   glyph_look.v is Option::None &&
   words_zoom.v == 1.0 &&
   blk.measured_rev > 0
-  // A paint is kept only when the whole block lies within its clip: `emit_text` culls the lines the clip cuts off, and
-  // a paint kept without them would be blitted as it is once the block is scrolled wholly into sight.
-  let mut cache_store = cache_eligible && uy >= clip_stack[ck + 1] && uy + h <= clip_stack[ck + 3]
+  // A paint is kept only when the whole block lies within its clip on all four sides: `emit_text` culls clipped lines
+  // and cached instances are emitted unclipped so no ancestor rect/rounded clip is baked into `paint_cache`.
+  let mut cache_store = cache_eligible &&
+  !clip_empty &&
+  ux >= uc0 &&
+  ux + w <= uc2 &&
+  uy >= uc1 &&
+  uy + h <= uc3
 
   if cache_eligible {
     match blk.paint_cache {
@@ -1797,6 +1874,9 @@ fn Ctx::paint_doc_block_held(
       ride_whole(uy - c.uy, self.scale) &&
       (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
       blk.tl is Some(_) => {
+        if clip_empty {
+          return
+        }
         if keep_runs && !c.runs.is_empty() {
           let rdx = ux - c.ux
           let rdy = uy - c.uy
@@ -1818,6 +1898,14 @@ fn Ctx::paint_doc_block_held(
           let i0 = self.ninst
           c.inst.blit_to(self.inst, len=len, dst_offset=i0 * inst_size)
           self.ninst = i0 + n
+          for sp in c.tile_spans {
+            let ns0 = i0 + sp.0
+            let ns1 = i0 + sp.1
+            if !self.shape_tile_spans.is_empty() && ns0 < self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 {
+              self.shape_tile_spans.clear()
+            }
+            self.shape_tile_spans.push((ns0, ns1))
+          }
           if keep_owners {
             // (owned as a miss's paint owns what it draws, inst_owned's: whoever is painting now, not the field's
             // node, so a hit and a miss leave the same owners)
@@ -1856,7 +1944,7 @@ fn Ctx::paint_doc_block_held(
               }
             }
           }
-          self.paint_tree_field_clip(i0, self.ninst, c.ux, c.uy, x, y, w, h, s, ck)
+          self.finish_doc_block_clip(i0, self.ninst, c.ux, c.uy, x, y, w, h, s, ck)
         }
         return
       }
@@ -1876,16 +1964,57 @@ fn Ctx::paint_doc_block_held(
   // (a shape is drawn only as far as its clip reaches, across too; a texture is marked used each frame it is drawn)
   match laid {
     LaidRuns(r, lay) if cache_store && doc_runs_shapes(r, lay) =>
-    cache_store = ux >= clip_stack[ck] && ux + w <= clip_stack[ck + 2] && !view_runs_have_images(r.runs)
+    cache_store = ux >= uc0 && ux + w <= uc2 && !view_runs_have_images(r.runs)
     _ => ()
+  }
+  let mut ph_tl_opt : Option[TextLayout] = Option::None
+  if base_len == 0 && !has_marked && utf16::len(hint) > 0 && (ph_color & 0xFFL) != 0L && laid is LaidWords(_) {
+    let ph_tl = layout_text(hint, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style)
+    if cache_store && (uy + ph_tl.h > uc3 || ux + ph_tl.w > uc2) {
+      cache_store = false
+    }
+    ph_tl_opt = Some(ph_tl)
   }
 
   let i0 = self.ninst
   let runs0 = text_runs.runs.length()
+  self.trim_shape_tile_spans()
+  let spans0 = self.shape_tile_spans.length()
   let prev_glyphs_kept = glyphs_kept.v
+  let prev_shape_clip = shape_clip_override.v
+  let short_before = paint_faults.v.short
+  let transient_miss_before = paint_faults.v.transient_miss
   let kept_local : KeptGlyphs = KeptGlyphs::new()
   if cache_store {
     glyphs_kept.v = Some(kept_local)
+    paint_faults.v.short = false
+    paint_faults.v.transient_miss = false
+  }
+  let pushed_unclipped = cache_store
+  let pushed_clip = pushed_unclipped || transformed
+  if pushed_unclipped {
+    push_unclipped()
+    shape_clip_override.v = ShapeClipOverride::Unclipped
+  } else if transformed {
+    let wx0 = if self.width > 0.0 { 0.0 } else { -1.0e9 }
+    let wy0 = if self.height > 0.0 { 0.0 } else { -1.0e9 }
+    let wx1 = if self.width > 0.0 { self.width } else { 1.0e9 }
+    let wy1 = if self.height > 0.0 { self.height } else { 1.0e9 }
+    let sv0 = dmax(c0, wx0)
+    let sv1 = dmax(c1, wy0)
+    let sv2 = dmin(c2, wx1)
+    let sv3 = dmin(c3, wy1)
+    shape_clip_override.v = if sv2 <= sv0 || sv3 <= sv1 {
+      ShapeClipOverride::Rect(0.0, 0.0, -1.0, -1.0)
+    } else {
+      ShapeClipOverride::Rect(
+        ux + (sv0 - x) / s,
+        uy + (sv1 - y) / s,
+        ux + (sv2 - x) / s,
+        uy + (sv3 - y) / s,
+      )
+    }
+    push_layer_clip(uc0, uc1, uc2, uc3)
   }
 
   match laid {
@@ -1940,9 +2069,9 @@ fn Ctx::paint_doc_block_held(
 
       // 2. Placeholder or text + WordsSet grounds/colors/strikethrough.
       if base_len == 0 && !has_marked && utf16::len(hint) > 0 {
-        if (ph_color & 0xFFL) != 0L {
-          let ph_tl = layout_text(hint, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style)
-          self.emit_text(ph_tl, ux, uy, ph_color, alpha, mono=style_is_mono(style))
+        match ph_tl_opt {
+          Some(ph_tl) => self.emit_text(ph_tl, ux, uy, ph_color, alpha, mono=style_is_mono(style))
+          Option::None => ()
         }
       } else {
         for st_set in shown_sets {
@@ -2041,8 +2170,14 @@ fn Ctx::paint_doc_block_held(
     }
   }
 
+  shape_clip_override.v = prev_shape_clip
+  let dropped_paint = if cache_store { paint_faults.v.short || paint_faults.v.transient_miss } else { false }
   if cache_store {
+    paint_faults.v.short = short_before || paint_faults.v.short
+    paint_faults.v.transient_miss = transient_miss_before || paint_faults.v.transient_miss
     glyphs_kept.v = prev_glyphs_kept
+  }
+  if cache_store && !dropped_paint {
     let n = self.ninst - i0
     let saved_inst = FixedArray::make(n * inst_size, 0.0f)
     if n > 0 {
@@ -2060,6 +2195,14 @@ fn Ctx::paint_doc_block_held(
     if keep_runs {
       for q in runs0..<text_runs.runs.length() {
         saved_runs.push(text_runs.runs[q])
+      }
+    }
+    let saved_tile_spans : Array[(Int, Int)] = []
+    let span_from = if spans0 <= self.shape_tile_spans.length() { spans0 } else { 0 }
+    for q in span_from..<self.shape_tile_spans.length() {
+      let (s0, s1) = self.shape_tile_spans[q]
+      if s0 >= i0 && s1 <= self.ninst {
+        saved_tile_spans.push((s0 - i0, s1 - i0))
       }
     }
     blk.paint_cache = Some(DocBlockPaintCache::{
@@ -2089,10 +2232,20 @@ fn Ctx::paint_doc_block_held(
       cell_x1: mcx1,
       has_runs: keep_runs,
       runs: saved_runs,
+      tile_spans: saved_tile_spans,
     })
+  } else if dropped_paint && blk.paint_cache is Some(_) {
+    blk.paint_cache = Option::None
   }
 
-  self.paint_tree_field_clip(i0, self.ninst, ux, uy, x, y, w, h, s, ck)
+  if pushed_clip {
+    pop_clip()
+    if clip_top() != ck {
+      halt::saying("doc_block clip stack unbalanced", loc="doc_surface.pion:paint_doc_block_held")
+    }
+  }
+
+  self.finish_doc_block_clip(i0, self.ninst, ux, uy, x, y, w, h, s, ck)
 
   // 5. Touch handles painted unclipped over everything (`paint_top`, matching `editor.pion:1875-1945`).
   if focused && doc_touch_mode() && ml == 0 {
@@ -2147,6 +2300,9 @@ fn Ctx::paint_doc_atom(
   atom.oy = uy
   atom.w = w
   atom.h = h
+  if !(s > 0.0) {
+    return
+  }
   let focused = doc_surface_has_focus(self, ds)
   let parked = doc_surface_focus_parked(self, ds)
   if !focused && !parked {

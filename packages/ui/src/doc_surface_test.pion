@@ -3295,3 +3295,1096 @@ test "doc_surface_entered_from_a_composing_field_lets_go_of_what_the_field_compo
   debug_assert(f.st.marked == "" && !f.composing() && f.text() == "甲", "the field left composing nothing: \{f.st.marked}")
   t.dispose()
 }
+
+fn doc_scaled_count_non_space(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if s[i] != 32 && s[i] != 10 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "doc_surface_scaled_down_multiline_keeps_all_lines_and_clip_depth" {
+  let lines = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\nindia\njuliet\nkilo\nlima"
+  let letters = doc_scaled_count_non_space(lines)
+  let h = TestDocHarness::new([("b0", lines)])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 80.0, 12.0, 12.0)).clips(true)
+      root.box(fn(scaled : view::View) -> Unit {
+        scaled.width(240.0).scale(0.35, about=.At(0.0, 0.0))
+        scaled.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.width(240.0)
+          doc.box(fn(b : view::View) -> Unit {
+            node_ref.push(b.id())
+            doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+          })
+        })
+      })
+    },
+    w=260.0,
+    h=200.0,
+  )
+  let depth0 = clip_top()
+  let susp0 = clip_out_suspend.length()
+  t.draw()
+  debug_assert(clip_top() == depth0, "clip stack depth must stay \{depth0}, got \{clip_top()}")
+  debug_assert(clip_out_suspend.length() == susp0, "clip_out_suspend must stay \{susp0}, got \{clip_out_suspend.length()}")
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  // Layout bottom is 80 + 12*20 = 320 (> 200 screen clip), while scaled bottom is 80 + 240*0.35 = 164 (< 200).
+  debug_assert(blk.oy + blk.h > 200.0, "test layout must extend past screen clip: \{blk.oy}..\{blk.oy + blk.h}")
+  let shown1 = t.glyphs_shown().length()
+  debug_assert(shown1 == letters, "0.35x scaled multiline doc_block must draw all \{letters} glyphs, got \{shown1}")
+  debug_assert(blk.paint_cache is Some(_), "0.35x scaled doc_block wholly inside screen clip must populate paint_cache")
+  // Second frame hits paint_cache and preserves exact glyph count and clip depth.
+  t.frame(ms=16.0)
+  debug_assert(clip_top() == depth0, "clip stack depth after cache hit must stay \{depth0}")
+  let shown2 = t.glyphs_shown().length()
+  debug_assert(shown2 == letters, "cache hit must keep all \{letters} glyphs, got \{shown2}")
+  t.dispose()
+}
+
+test "doc_surface_scaled_card_clips_outside_lines_without_leaking_to_sibling" {
+  let lines = "l01aa\nl02bb\nl03cc\nl04dd\nl05ee\nl06ff\nl07gg\nl08hh\nl09ii\nl10jj\nl11kk\nl12ll\nl13mm\nl14nn\nl15oo\nl16pp\nl17qq\nl18rr\nl19ss\nl20tt"
+  let letters = doc_scaled_count_non_space(lines)
+  let sib_text = "SiblingOk"
+  let sib_letters = doc_scaled_count_non_space(sib_text)
+  let h = TestDocHarness::new([("b0", lines)])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((12.0, 12.0, 12.0, 12.0)).gap(16.0)
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(240.0).height(80.0).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(240.0).scale(0.35, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds) |> ignore
+            doc.width(240.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_ref.push(b.id())
+              doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+            })
+          })
+        })
+      })
+      root.box(fn(sib : view::View) -> Unit {
+        sib.words(sib_text) |> ignore
+      })
+    },
+    w=300.0,
+    h=260.0,
+  )
+  let depth0 = clip_top()
+  let susp0 = clip_out_suspend.length()
+  t.draw()
+  debug_assert(clip_top() == depth0, "clip stack depth must stay \{depth0}, got \{clip_top()}")
+  debug_assert(clip_out_suspend.length() == susp0, "clip_out_suspend must stay \{susp0}")
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  // Viewport screen clip is y in [12, 92]; scaled block is 400*0.35 = 140pt tall -> bottom lines fall past y=92.
+  let mut in_vp = 0
+  let mut in_sib = 0
+  let mut leaked = 0
+  for g in t.glyphs_shown() {
+    let cy = (g.1 + g.3) / 2.0
+    if cy >= 10.0 && cy <= 93.0 {
+      in_vp = in_vp + 1
+    } else if cy >= 104.0 && cy <= 160.0 {
+      in_sib = in_sib + 1
+    } else if cy > 93.0 && cy < 104.0 {
+      leaked = leaked + 1
+    }
+  }
+  debug_assert(in_vp > 0 && in_vp < letters, "scaled clipped block must show top subset only: got \{in_vp} of \{letters}")
+  debug_assert(leaked == 0, "no glyph from scaled doc_block may leak past clip y=92, got \{leaked}")
+  debug_assert(in_sib == sib_letters, "sibling text must not be clipped by leaked clip: got \{in_sib} of \{sib_letters}")
+  debug_assert(blk.paint_cache is None, "partially clipped scaled block must not cache incomplete lines")
+  t.dispose()
+}
+
+test "doc_surface_scaled_laid_runs_and_horizontal_paint_cache_discipline" {
+  let draw = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [] }
+  let rs : Array[text::Run] = [
+    text::plain("Hello "),
+    text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(draw), color: 0x2266CCFFL },
+    text::plain(" world"),
+  ]
+  let text_all = "Hello \u{FFFC} world"
+  let expected_letters = doc_scaled_count_non_space("Hello world")
+  // Part A: LaidRuns with inline drawing wholly inside screen clip at s=0.35 even though layout width 300 > clip width 140.
+  let h_a = TestDocHarness::new([("b0", text_all)])
+  let ds_a = DocSurface::new(h_a.make_model())
+  let node_a : Array[view::NodeId] = []
+  let t_a = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(140.0).height(100.0).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(300.0).scale(0.35, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds_a) |> ignore
+            doc.width(300.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_a.push(b.id())
+              doc_block(b, ds_a, "b0", fn() { h_a.text_of("b0") }, runs=fn() { rs }, line=fn() { 20.0 }) |> ignore
+            })
+          })
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+  )
+  t_a.draw()
+  let blk_a = collections::opt_unwrap(tree_doc_blocks.get(node_a[0]))
+  debug_assert(blk_a.ox + blk_a.w > 150.0, "layout width must exceed screen clip right edge: \{blk_a.ox + blk_a.w}")
+  debug_assert(blk_a.paint_cache is Some(_), "0.35x LaidRuns with shape wholly inside screen clip must populate paint_cache")
+  let glyphs_a = t_a.glyphs_shown().length()
+  debug_assert(glyphs_a == expected_letters, "0.35x LaidRuns must draw all \{expected_letters} letters, got \{glyphs_a}")
+  t_a.frame(ms=16.0)
+  debug_assert(t_a.glyphs_shown().length() == expected_letters, "0.35x LaidRuns cache hit must keep all letters")
+  t_a.dispose()
+
+  // Part B: LaidWords partially clipped horizontally at s=0.35 must not cache a clipped slice.
+  let wide = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+  let wide_n = doc_scaled_count_non_space(wide)
+  let h_b = TestDocHarness::new([("b0", wide)])
+  let ds_b = DocSurface::new(h_b.make_model())
+  let node_b : Array[view::NodeId] = []
+  let clip_w = signals::signal(40.0)
+  let sc_b = signals::signal(0.35)
+  let t_b = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(fn() { Some(clip_w.get()) }).height(120.0).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(400.0).scale(sc_b, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds_b) |> ignore
+            doc.width(400.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_b.push(b.id())
+              doc_block(b, ds_b, "b0", fn() { h_b.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+            })
+          })
+        })
+      })
+    },
+    w=460.0,
+    h=160.0,
+  )
+  t_b.draw()
+  let blk_b = collections::opt_unwrap(tree_doc_blocks.get(node_b[0]))
+  debug_assert(blk_b.paint_cache is None, "horizontally clipped scaled LaidWords must not populate paint_cache")
+  // Widen viewport and switch to 1.0x: all letters must appear with no stale horizontal clip.
+  clip_w.set(420.0)
+  sc_b.set(1.0)
+  t_b.draw()
+  let shown_b = t_b.glyphs_shown().length()
+  debug_assert(shown_b == wide_n, "widened block must draw all \{wide_n} letters, got \{shown_b}")
+  debug_assert(blk_b.paint_cache is Some(_), "widened block wholly inside clip must populate paint_cache")
+  t_b.dispose()
+
+  // Part C: Partially clipped LaidRuns vertically at s=0.35 scrolled into full view draws every line without stale cache.
+  let multi = "top1\ntop2\ntop3\ntop4\ntop5\ntop6\nbot7\nbot8\nbot9"
+  let multi_n = doc_scaled_count_non_space(multi)
+  let h_c = TestDocHarness::new([("b0", multi)])
+  let ds_c = DocSurface::new(h_c.make_model())
+  let node_c : Array[view::NodeId] = []
+  let clip_h = signals::signal(40.0)
+  let t_c = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(200.0).height(fn() { Some(clip_h.get()) }).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(200.0).scale(0.35, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds_c) |> ignore
+            doc.width(200.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_c.push(b.id())
+              doc_block(
+                b,
+                ds_c,
+                "b0",
+                fn() { h_c.text_of("b0") },
+                runs=fn() { [text::plain(multi), text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(draw), color: 0x2266CCFFL }] },
+                line=fn() { 20.0 },
+              )
+              |> ignore
+            })
+          })
+        })
+      })
+    },
+    w=240.0,
+    h=200.0,
+  )
+  t_c.draw()
+  let blk_c = collections::opt_unwrap(tree_doc_blocks.get(node_c[0]))
+  debug_assert(blk_c.paint_cache is None, "vertically clipped scaled LaidRuns must not populate paint_cache")
+  clip_h.set(160.0)
+  t_c.draw()
+  let shown_c = t_c.glyphs_shown().length()
+  debug_assert(shown_c == multi_n, "unclipped scaled LaidRuns must draw all \{multi_n} letters, got \{shown_c}")
+  debug_assert(blk_c.paint_cache is Some(_), "unclipped scaled LaidRuns must populate paint_cache")
+  t_c.dispose()
+}
+
+test "doc_surface_non_positive_scale_and_empty_clip_are_safe" {
+  // Part A: scale <= 0.0 emits no instances, leaves existing paint_cache intact, keeps clip depth conserved.
+  let h = TestDocHarness::new([("b0", "Cached text"), ("a0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let sc = signals::signal(1.0)
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(scaled : view::View) -> Unit {
+        scaled.width(200.0).scale(sc, about=.At(0.0, 0.0))
+        scaled.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.width(200.0)
+          doc.box(fn(b : view::View) -> Unit {
+            node_ref.push(b.id())
+            doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+          })
+          doc.box(fn(a : view::View) -> Unit {
+            a.width(80.0).height(20.0)
+            doc_atom(a, ds, "a0") |> ignore
+          })
+        })
+      })
+    },
+    w=260.0,
+    h=160.0,
+  )
+  let depth0 = clip_top()
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("a0", 0), DocPos::new("a0", 1))))
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  debug_assert(blk.paint_cache is Some(_), "b0 must cache at s=1.0")
+  for bad_s in [0.0, -0.5] {
+    sc.set(bad_s)
+    t.draw()
+    debug_assert(clip_top() == depth0, "clip depth must hold for s=\{bad_s}")
+    debug_assert(clip_out_suspend.length() == 0, "clip_out_suspend must stay empty for s=\{bad_s}")
+    debug_assert(blk.paint_cache is Some(_), "s=\{bad_s} must not wipe or corrupt existing paint_cache")
+    debug_assert(t.glyphs_shown().is_empty(), "s=\{bad_s} must emit zero glyphs")
+    let c = g()
+    let i_before = c.ninst
+    c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 200.0, 20.0, bad_s, 1.0, laid=(10.0, 10.0))
+    debug_assert(c.ninst == i_before, "paint_doc_block_held with s=\{bad_s} must emit zero instances")
+    for q in 0..<c.ninst {
+      let b = q * inst_size
+      for slot in 0..<4 {
+        let v = c.inst[b + slot].to_double()
+        debug_assert(v == v && v.abs() < 1.0e12, "non-finite instance slot \{slot} for s=\{bad_s}")
+      }
+    }
+  }
+  t.dispose()
+
+  // Part B: empty clip (0x0 container) with s=0.35 and s=1.0 must not crash, leak clip stack, or cache empty paint.
+  for s_val in [0.35, 1.0] {
+    let h2 = TestDocHarness::new([("b0", "Hidden text\nLine two")])
+    let ds2 = DocSurface::new(h2.make_model())
+    let node2 : Array[view::NodeId] = []
+    let t2 = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.box(fn(vp : view::View) -> Unit {
+          vp.width(0.0).height(0.0).clips(true)
+          vp.box(fn(scaled : view::View) -> Unit {
+            scaled.width(200.0).scale(s_val, about=.At(0.0, 0.0))
+            scaled.box(fn(doc : view::View) -> Unit {
+              doc_surface(doc, ds2) |> ignore
+              doc.width(200.0)
+              doc.box(fn(b : view::View) -> Unit {
+                node2.push(b.id())
+                doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+              })
+            })
+          })
+        })
+      },
+      w=200.0,
+      h=200.0,
+    )
+    let d0 = clip_top()
+    t2.draw()
+    debug_assert(clip_top() == d0, "clip depth must hold on empty clip with s=\{s_val}")
+    debug_assert(clip_out_suspend.length() == 0, "clip_out_suspend must stay empty on empty clip with s=\{s_val}")
+    let blk2 = collections::opt_unwrap(tree_doc_blocks.get(node2[0]))
+    debug_assert(blk2.paint_cache is None, "empty clip must not store paint_cache with s=\{s_val}")
+    debug_assert(t2.glyphs_shown().is_empty(), "empty clip must draw zero glyphs with s=\{s_val}")
+    t2.dispose()
+  }
+
+  // Part C: pure translation (s=1.0, x != ux) under push_unclipped_with_round keeps the outer rounded clip.
+  let h3 = TestDocHarness::new([("b0", "Rounded translated text")])
+  let ds3 = DocSurface::new(h3.make_model())
+  let node3 : Array[view::NodeId] = []
+  let t3 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds3) |> ignore
+        doc.width(200.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node3.push(b.id())
+          doc_block(b, ds3, "b0", fn() { h3.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+        })
+      })
+    },
+    w=240.0,
+    h=100.0,
+  )
+  t3.draw()
+  let blk3 = collections::opt_unwrap(tree_doc_blocks.get(node3[0]))
+  let c = t3.ctx()
+  let d_base = clip_top()
+  push_clip_raw(0.0, 0.0, 200.0, 80.0, 12.0, 12.0, 12.0, 12.0, 0.0, 0.0, 0.0, 0.0)
+  let k_round = clip_top()
+  push_unclipped_with_round(k_round)
+  let k_inner = clip_top()
+  let i0 = c.ninst
+  blk3.paint_cache = Option::None
+  c.paint_doc_block_held(node3[0], blk3, 20.0, 10.0, 180.0, 20.0, 1.0, 1.0, laid=(10.0, 10.0))
+  debug_assert(clip_top() == k_inner, "paint_doc_block_held must restore clip_top to k_inner")
+  debug_assert(c.ninst > i0, "translated block must emit glyph instances")
+  let b0 = i0 * inst_size
+  debug_assert(inst_has_outer(c.inst, b0) || inst_has_round(c.inst, b0), "translated block under push_unclipped_with_round must keep rounded clip")
+  // Second identical call hits paint_cache and must still preserve the rounded outer clip.
+  debug_assert(blk3.paint_cache is Some(_), "first translated unclipped-with-round call must populate paint_cache")
+  let i1 = c.ninst
+  c.paint_doc_block_held(node3[0], blk3, 20.0, 10.0, 180.0, 20.0, 1.0, 1.0, laid=(10.0, 10.0))
+  debug_assert(clip_top() == k_inner, "cache hit must restore clip_top to k_inner")
+  debug_assert(c.ninst > i1, "cache hit must replay glyph instances")
+  let b1 = i1 * inst_size
+  debug_assert(inst_has_outer(c.inst, b1) || inst_has_round(c.inst, b1), "cache hit under push_unclipped_with_round must keep rounded clip")
+  pop_clip()
+  pop_clip()
+  debug_assert(clip_top() == d_base, "clip stack restored to d_base")
+  t3.dispose()
+}
+
+test "doc_surface_1x_horizontal_partial_clip_does_not_truncate_scaled_card" {
+  // P1-2: frame 1 at 1x with narrow horizontal clip must not bake right clip into paint_cache for frame 2 at 0.35x.
+  let wide = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+  let wide_n = doc_scaled_count_non_space(wide)
+  let h = TestDocHarness::new([("b0", wide)])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let clip_w = signals::signal(40.0)
+  let sc = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(fn() { Some(clip_w.get()) }).height(120.0).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(400.0).scale(sc, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds) |> ignore
+            doc.width(400.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_ref.push(b.id())
+              doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+            })
+          })
+        })
+      })
+    },
+    w=460.0,
+    h=160.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  debug_assert(blk.paint_cache is None, "1x horizontally clipped block must not populate paint_cache")
+  // Switch to 0.35x full preview card: scaled width is 400*0.35=140 -> right edge 150, never truncated at ~24.
+  clip_w.set(420.0)
+  sc.set(0.35)
+  t.draw()
+  let shown = t.glyphs_shown().length()
+  debug_assert(shown == wide_n, "0.35x card after 1x partial clip must draw all \{wide_n} letters, got \{shown}")
+  debug_assert(blk.paint_cache is Some(_), "fully visible 0.35x card must populate paint_cache")
+  let c = g()
+  let mut glyphs_seen = 0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 1.0f {
+      glyphs_seen = glyphs_seen + 1
+      let rx = c.inst[b + 18].to_double()
+      debug_assert(rx >= 149.0, "scaled card right clip must cover full block (~150+), got \{rx}")
+    }
+  }
+  debug_assert(glyphs_seen == wide_n, "expected \{wide_n} glyph instances, got \{glyphs_seen}")
+  t.dispose()
+}
+
+test "doc_surface_multiline_placeholder_scaled_clip_never_caches_truncated_lines" {
+  // P2-1: empty text with multiline placeholder A\nB\nC at 0.5x must not cache when clip cuts off C.
+  let h = TestDocHarness::new([("b0", "")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let clip_h = signals::signal(10.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((10.0, 10.0, 10.0, 10.0))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.width(200.0).height(fn() { Some(clip_h.get()) }).clips(true)
+        vp.box(fn(scaled : view::View) -> Unit {
+          scaled.width(200.0).scale(0.5, about=.At(0.0, 0.0))
+          scaled.box(fn(doc : view::View) -> Unit {
+            doc_surface(doc, ds) |> ignore
+            doc.width(200.0)
+            doc.box(fn(b : view::View) -> Unit {
+              node_ref.push(b.id())
+              doc_block(b, ds, "b0", fn() { h.text_of("b0") }, placeholder=fn() { "A\nB\nC" }, line=fn() { 20.0 }) |> ignore
+            })
+          })
+        })
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  debug_assert(blk.paint_cache is None, "partially clipped multiline placeholder must not populate paint_cache")
+  clip_h.set(40.0)
+  t.draw()
+  let shown = t.glyphs_shown().length()
+  debug_assert(shown == 3, "unclipped multiline placeholder must draw all 3 lines A/B/C, got \{shown}")
+  debug_assert(blk.paint_cache is Some(_), "fully visible multiline placeholder must populate paint_cache")
+  t.dispose()
+}
+
+test "doc_surface_empty_clip_suppresses_touch_handles_and_hits" {
+  // P2-2: empty clip (0, 0, -1, -1) must neither draw nor expose hit targets for DocBlock or DocAtom touch handles.
+  let h = TestDocHarness::new([("b0", "Hello world"), ("a0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(200.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore })
+        doc.box(fn(a : view::View) -> Unit {
+          a.width(80.0).height(20.0)
+          doc_atom(a, ds, "a0") |> ignore
+        })
+      })
+    },
+    w=240.0,
+    h=100.0,
+    pointing=Pointing::Finger,
+  )
+  feel_as(2)
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("a0", 1))))
+  ds.touch_sel_handles = true
+  t.draw()
+  let c = t.ctx()
+  ds.sel_a_frame = -1
+  ds.sel_b_frame = -1
+  ds.caret_h_frame = -1
+  let d0 = clip_top()
+  push_clip_raw(0.0, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let ck_empty = clip_top()
+  let i0 = c.ninst
+  c.emit_doc_sel_handle(ds, true, 0.0, -10.0, 10.0, 20.0, 0x2266CCFFL, 1.0, ck_empty)
+  c.emit_doc_sel_handle(ds, false, 0.0, -10.0, 10.0, 20.0, 0x2266CCFFL, 1.0, ck_empty)
+  c.emit_doc_caret_handle(ds, 0.0, 10.0, 20.0, 0x2266CCFFL, 1.0, ck_empty)
+  debug_assert(c.ninst == i0, "empty clip must emit zero touch handle instances")
+  debug_assert(ds.sel_a_frame != c.frame_no && ds.sel_b_frame != c.frame_no && ds.caret_h_frame != c.frame_no, "empty clip must not mark touch handles painted")
+  debug_assert(!doc_surface_handle_at(0.0, 10.0), "empty clip must expose no touch handle hit target")
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored after empty-clip handle test")
+  feel_as(-1)
+  t.dispose()
+}
+
+test "doc_surface_large_inline_drawing_scaled_emits_kind11_and_caches_whole" {
+  // Large inline vector drawing (64x64 em at 16pt -> 1024x1024) laid out at (10, 1000) and painted at
+  // (10, 350) with s=0.35 (screen rect [10, 368.4] x [350, 708.4], 100% visible inside 400x800@3x).
+  let big_draw = text::InlineDrawing::{
+    width: 64.0,
+    height: 64.0,
+    baseline: 32.0,
+    paths: [[([0.0, 0.0, 64.0, 0.0, 64.0, 64.0, 0.0, 64.0], true)]],
+    words: [],
+  }
+  let rs : Array[text::Run] = [
+    text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(big_draw), color: 0x2266CCFFL },
+  ]
+  let h = TestDocHarness::new([("b0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(1024.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, runs=fn() { rs }, font_size=fn() { 16.0 }, line=fn() { 1024.0 }) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=800.0,
+    scale=3.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let count_kind11 = fn(i0 : Int, i1 : Int) -> Int {
+    let mut n = 0
+    for q in i0..<i1 {
+      if c.inst[q * inst_size + 5] == 11.0f {
+        n = n + 1
+      }
+    }
+    n
+  }
+  blk.paint_cache = Option::None
+  debug_assert(dr.moves.is_empty(), "dr.moves must be empty for this test")
+  let d0 = clip_top()
+  push_layer_clip(0.0, 0.0, 400.0, 800.0)
+  let i0 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+  let i1 = c.ninst
+  let k11_scaled = count_kind11(i0, i1)
+  debug_assert(clip_top() == d0 + clip_n, "clip depth conserved after scaled large drawing paint")
+  debug_assert(k11_scaled > 0, "fully visible 0.35x scaled 1024x1024 inline drawing must emit kind 11 instances, got \{k11_scaled}")
+  debug_assert(blk.paint_cache is Some(_), "complete 1024x1024 drawing should populate paint_cache")
+
+  // Re-paint the same block/revision at laid=(10, 0), x=10, y=0, s=1 via cache hit.
+  let i2 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 0.0, 1024.0, 1024.0, 1.0, 1.0, laid=(10.0, 0.0))
+  let i3 = c.ninst
+  let k11_hit = count_kind11(i2, i3)
+  debug_assert(k11_hit == k11_scaled, "cache hit at s=1.0 must replay all \{k11_scaled} kind 11 tiles, got \{k11_hit}")
+  let hit_vis : Array[(Double, Double, Double, Double)] = []
+  for q in i2..<i3 {
+    let b = q * inst_size
+    if c.inst[b + 5] == 11.0f {
+      let rx = c.inst[b].to_double()
+      let ry = c.inst[b + 1].to_double()
+      let rw = c.inst[b + 2].to_double()
+      let rh = c.inst[b + 3].to_double()
+      if rx + rw > 0.0 && rx < 400.0 && ry + rh > 0.0 && ry < 800.0 {
+        hit_vis.push((rx, ry, rw, rh))
+      }
+    }
+  }
+
+  // Compare visible tiles against a cleared-cache repaint at the same s=1.0 parameters
+  // (which clips oversized tile generation to the [0, 400] x [0, 800] viewport).
+  blk.paint_cache = Option::None
+  let i4 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 0.0, 1024.0, 1024.0, 1.0, 1.0, laid=(10.0, 0.0))
+  let i5 = c.ninst
+  let fresh_vis : Array[(Double, Double, Double, Double)] = []
+  for q in i4..<i5 {
+    let b = q * inst_size
+    if c.inst[b + 5] == 11.0f {
+      let rx = c.inst[b].to_double()
+      let ry = c.inst[b + 1].to_double()
+      let rw = c.inst[b + 2].to_double()
+      let rh = c.inst[b + 3].to_double()
+      if rx + rw > 0.0 && rx < 400.0 && ry + rh > 0.0 && ry < 800.0 {
+        fresh_vis.push((rx, ry, rw, rh))
+      }
+    }
+  }
+  debug_assert(!fresh_vis.is_empty() && hit_vis.length() == fresh_vis.length(), "visible kind 11 tile count on cache hit (\{hit_vis.length()}) must match fresh repaint (\{fresh_vis.length()})")
+  for idx, fv in fresh_vis {
+    let hv = hit_vis[idx]
+    debug_assert(
+      (hv.0 - fv.0).abs() < 0.5 && (hv.1 - fv.1).abs() < 0.5 && (hv.2 - fv.2).abs() < 0.5 && (hv.3 - fv.3).abs() < 0.5,
+      "visible tile \{idx} rect mismatch: hit=(\{hv.0},\{hv.1},\{hv.2},\{hv.3}) fresh=(\{fv.0},\{fv.1},\{fv.2},\{fv.3})",
+    )
+  }
+
+  // Also verify uncached transformed path (!cache_store && transformed) maps shape clip into layout space.
+  let was_blocks = view_blocks_enabled.v
+  view_blocks_enabled.v = false
+  blk.paint_cache = Option::None
+  let i6 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+  let i7 = c.ninst
+  view_blocks_enabled.v = was_blocks
+  let k11_uncached = count_kind11(i6, i7)
+  debug_assert(k11_uncached == k11_scaled, "uncached transformed 0.35x 1024x1024 inline drawing must emit all \{k11_scaled} visible kind 11 tiles, got \{k11_uncached}")
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored")
+  t.dispose()
+}
+
+test "doc_surface_clip_out_rounded_to_square_cache_replay" {
+  // Replay a cached DocBlock under non-empty clip_out transitioning from a rounded clip to a square clip.
+  let h = TestDocHarness::new([("b0", "Clipped replay")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(180.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+        })
+      })
+    },
+    w=240.0,
+    h=160.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let d0 = clip_top()
+  let susp0 = clip_out_suspend.length()
+  // Frame 1: rounded clip + non-empty clip_out (miss -> populates unclipped paint_cache).
+  blk.paint_cache = Option::None
+  push_clip_raw(0.0, 0.0, 200.0, 120.0, 12.0, 12.0, 12.0, 12.0, 0.0, 0.0, 0.0, 0.0)
+  push_clip_out(10.0, 10.0, 50.0, 50.0, 8.0, 0.0)
+  let i0 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 180.0, 20.0, 1.0, 1.0, laid=(10.0, 10.0))
+  debug_assert(c.ninst > i0, "frame 1 must emit instances")
+  debug_assert(blk.paint_cache is Some(_), "frame 1 must populate paint_cache")
+  let b0 = i0 * inst_size
+  debug_assert(inst_has_round(c.inst, b0), "frame 1 under rounded clip must retain rounded shape")
+  debug_assert(inst_has_outer_out(c.inst, b0), "frame 1 under clip_out must retain exclusion cutout")
+  pop_clip_out()
+  pop_clip()
+  debug_assert(clip_top() == d0 && clip_out_suspend.length() == susp0, "clip state restored after frame 1")
+
+  // Frame 2: square clip + non-empty clip_out (hit -> must drop rounded shape and keep square bounds + clip_out).
+  push_clip_raw(0.0, 0.0, 200.0, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  push_clip_out(10.0, 10.0, 50.0, 50.0, 8.0, 0.0)
+  let i1 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 180.0, 20.0, 1.0, 1.0, laid=(10.0, 10.0))
+  debug_assert(c.ninst > i1, "frame 2 cache hit must emit instances")
+  debug_assert(blk.paint_cache is Some(_), "frame 2 must stay cached")
+  let b1 = i1 * inst_size
+  debug_assert(!inst_has_round(c.inst, b1), "frame 2 under square clip must not retain stale rounded shape")
+  debug_assert(inst_has_outer_out(c.inst, b1), "frame 2 under clip_out must retain exclusion cutout")
+  debug_assert(c.inst[b1 + 16] == 0.0f && c.inst[b1 + 17] == 0.0f && c.inst[b1 + 18] == 200.0f && c.inst[b1 + 19] == 120.0f, "frame 2 must clamp square clip to (0,0,200,120)")
+  pop_clip_out()
+  pop_clip()
+  debug_assert(clip_top() == d0 && clip_out_suspend.length() == susp0, "clip state restored after frame 2")
+  t.dispose()
+}
+
+test "doc_surface_transient_unavailable_glyph_not_cached_and_whitespace_cached" {
+  // R4 P1a: first h.glyph returning negative (temporarily unavailable) must not freeze a truncated paint_cache,
+  // while legitimate zero-area whitespace glyphs (o[0] >= 0, o[2] == 0, o[3] == 0) must still cache normally.
+  let lines = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\nindia\njuliet\nkilo\nlima"
+  let letters = doc_scaled_count_non_space(lines)
+  let h = TestDocHarness::new([("b0", lines)])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(240.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let count_glyphs = fn(i0 : Int, i1 : Int) -> Int {
+    let mut n = 0
+    for q in i0..<i1 {
+      let k = c.inst[q * inst_size + 5]
+      if k == 1.0f || k == 7.0f { n = n + 1 }
+    }
+    n
+  }
+  reset_glyph_atlas()
+  let prev_glyph = hostapi::host().glyph
+  let calls = signals::ref_new(0)
+  hostapi::host().glyph = fn(key, out) {
+    calls.v = calls.v + 1
+    if calls.v == 1 {
+      out[0] = -1.0
+      out[1] = 0.0
+      out[2] = -1.0
+      out[3] = 0.0
+      return
+    }
+    prev_glyph(key, out)
+  }
+  blk.paint_cache = Option::None
+  let d0 = clip_top()
+  push_layer_clip(0.0, 0.0, 300.0, 300.0)
+  let i0 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 240.0, 240.0, 0.35, 1.0, laid=(10.0, 10.0))
+  let g_first = count_glyphs(i0, c.ninst)
+  hostapi::host().glyph = prev_glyph
+  debug_assert(g_first == letters - 1, "first paint with 1 unavailable glyph must draw \{letters - 1}, got \{g_first}")
+  debug_assert(blk.paint_cache is None, "paint with transient unavailable glyph must not populate paint_cache")
+  // Same generation after host recovers: must repaint all glyphs and populate cache.
+  let i1 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 240.0, 240.0, 0.35, 1.0, laid=(10.0, 10.0))
+  let g_recovered = count_glyphs(i1, c.ninst)
+  debug_assert(g_recovered == letters, "recovered paint must draw all \{letters} glyphs, got \{g_recovered}")
+  debug_assert(blk.paint_cache is Some(_), "recovered paint must populate paint_cache")
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored")
+  t.dispose()
+
+  // Legitimate whitespace/zero-area glyph control must NOT trigger transient_miss and must cache normally.
+  let h_ws = TestDocHarness::new([("b0", "a b")])
+  let ds_ws = DocSurface::new(h_ws.make_model())
+  let node_ws : Array[view::NodeId] = []
+  let t_ws = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds_ws) |> ignore
+        doc.width(200.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ws.push(b.id())
+          doc_block(b, ds_ws, "b0", fn() { h_ws.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+        })
+      })
+    },
+    w=240.0,
+    h=120.0,
+  )
+  t_ws.draw()
+  let blk_ws = collections::opt_unwrap(tree_doc_blocks.get(node_ws[0]))
+  let c_ws = t_ws.ctx()
+  reset_glyph_atlas()
+  let prev_ws_glyph = hostapi::host().glyph
+  hostapi::host().glyph = fn(key, out) {
+    prev_ws_glyph(key, out)
+    out[0] = 0.0
+    out[2] = 0.0
+    out[3] = 0.0
+  }
+  blk_ws.paint_cache = Option::None
+  let d_ws = clip_top()
+  push_layer_clip(0.0, 0.0, 240.0, 120.0)
+  c_ws.paint_doc_block_held(node_ws[0], blk_ws, 10.0, 10.0, 200.0, 20.0, 0.35, 1.0, laid=(10.0, 10.0))
+  hostapi::host().glyph = prev_ws_glyph
+  debug_assert(blk_ws.paint_cache is Some(_), "legitimate zero-area whitespace glyph must still populate paint_cache")
+  pop_clip()
+  debug_assert(clip_top() == d_ws, "clip stack restored for whitespace control")
+  t_ws.dispose()
+}
+
+test "doc_surface_unsized_atlas_inline_drawing_not_cached_and_recovers" {
+  // R4 P1b: 0.35x 1024x1024 InlineDrawing painted while A8 atlas is unsized (0x0) must not store an empty paint_cache.
+  let big_draw = text::InlineDrawing::{
+    width: 64.0,
+    height: 64.0,
+    baseline: 32.0,
+    paths: [[([0.0, 0.0, 64.0, 0.0, 64.0, 64.0, 0.0, 64.0], true)]],
+    words: [],
+  }
+  let rs : Array[text::Run] = [
+    text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(big_draw), color: 0x2266CCFFL },
+  ]
+  let h = TestDocHarness::new([("b0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(1024.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, runs=fn() { rs }, font_size=fn() { 16.0 }, line=fn() { 1024.0 }) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=800.0,
+    scale=3.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let count_kind11 = fn(i0 : Int, i1 : Int) -> Int {
+    let mut n = 0
+    for q in i0..<i1 {
+      if c.inst[q * inst_size + 5] == 11.0f { n = n + 1 }
+    }
+    n
+  }
+  let orig_size = hostapi::host().atlas_size
+  hostapi::host().atlas_size = fn(_) { 0 }
+  reset_glyph_atlas()
+  blk.paint_cache = Option::None
+  let d0 = clip_top()
+  push_layer_clip(0.0, 0.0, 400.0, 800.0)
+  let i0 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+  let k_unsized = count_kind11(i0, c.ninst)
+  hostapi::host().atlas_size = orig_size
+  text_frame()
+  debug_assert(k_unsized == 0, "unsized atlas must emit 0 kind 11 instances, got \{k_unsized}")
+  debug_assert(blk.paint_cache is None, "unsized atlas paint must not populate empty paint_cache")
+  // Same generation once host atlas_size recovers (no manual text_cache.atlas swap or reset).
+  let i1 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+  let k_recovered = count_kind11(i1, c.ninst)
+  debug_assert(k_recovered > 0, "recovered paint after atlas ready must emit kind 11 instances, got \{k_recovered}")
+  debug_assert(blk.paint_cache is Some(_), "recovered paint must populate paint_cache")
+  blk.paint_cache = Option::None
+  let i2 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+  let k_cold = count_kind11(i2, c.ninst)
+  debug_assert(k_recovered == k_cold, "recovered kind 11 count (\{k_recovered}) must match cold paint (\{k_cold})")
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored")
+  t.dispose()
+}
+
+test "doc_surface_reset_globals_restores_shape_clip_override" {
+  // R4 P2: reset_globals() must reset shape_clip_override back to Default, and nested save/restore must match.
+  shape_clip_override.v = ShapeClipOverride::Unclipped
+  reset_globals()
+  debug_assert(shape_clip_override.v is ShapeClipOverride::Default, "reset_globals must reset shape_clip_override to Default")
+  let outer = shape_clip_override.v
+  shape_clip_override.v = ShapeClipOverride::Rect(1.0, 2.0, 30.0, 40.0)
+  let inner_saved = shape_clip_override.v
+  shape_clip_override.v = ShapeClipOverride::Unclipped
+  shape_clip_override.v = inner_saved
+  debug_assert(shape_clip_override.v is ShapeClipOverride::Rect(_, _, _, _), "inner restore must recover Rect override")
+  shape_clip_override.v = outer
+  debug_assert(shape_clip_override.v is ShapeClipOverride::Default, "outer restore must recover Default override")
+}
+
+test "doc_surface_cache_replays_shape_tile_spans_under_spatial_reveal" {
+  // R5 P1-1: multi-tile InlineDrawing (1024x1024@3x) cached in DocBlockPaintCache must replay
+  // shape_tile_spans on cache hit so spatial_reveal keeps all tiles unified and incremental == full build.
+  let big_draw = text::InlineDrawing::{
+    width: 64.0,
+    height: 64.0,
+    baseline: 32.0,
+    paths: [[([0.0, 0.0, 64.0, 0.0, 64.0, 64.0, 0.0, 64.0], true)]],
+    words: [],
+  }
+  let rs : Array[text::Run] = [
+    text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(big_draw), color: 0x2266CCFFL },
+  ]
+  let h = TestDocHarness::new([("b0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(scaled : view::View) -> Unit {
+        scaled.width(1024.0).height(1024.0).scale(0.35, about=.At(0.0, 0.0)).spatial_reveal(0.0, glyph_ms=200.0, rise_px=24.0)
+        scaled.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.width(1024.0)
+          doc.box(fn(b : view::View) -> Unit {
+            node_ref.push(b.id())
+            doc_block(b, ds, "b0", fn() { h.text_of("b0") }, runs=fn() { rs }, font_size=fn() { 16.0 }, line=fn() { 1024.0 }) |> ignore
+          })
+        })
+      })
+    },
+    w=400.0,
+    h=800.0,
+    scale=3.0,
+    time=0.0,
+  )
+  // Default Tester (check_looks=true) verifies incremental paint-alone vs full build at 0..80 ms.
+  t.draw()
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  // Explicitly verify cold -> cache hit -> cleared-cache repaint preserve identical span count & visible tiles.
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let mut cold_spans = 0
+  let mut cold_vis = 0
+  for pass in 0..<3 {
+    if pass != 1 {
+      blk.paint_cache = Option::None
+    } else {
+      debug_assert(blk.paint_cache is Some(_), "pass 1 must hit DocBlockPaintCache")
+    }
+    let s0 = c.shape_tile_spans.length()
+    let i0 = c.ninst
+    c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+    let new_spans = c.shape_tile_spans.length() - s0
+    let mut vis = 0
+    for q in i0..<c.ninst {
+      let b = q * inst_size
+      if c.inst[b + 5] == 11.0f && c.inst[b + 11] > 0.0f {
+        vis = vis + 1
+      }
+    }
+    if pass == 0 {
+      cold_spans = new_spans
+      cold_vis = vis
+      debug_assert(cold_spans > 0 && cold_vis > 0, "cold paint must record spans (\{cold_spans}) and visible tiles (\{cold_vis})")
+    } else {
+      debug_assert(new_spans == cold_spans, "pass \{pass} new_spans (\{new_spans}) must match cold (\{cold_spans})")
+      debug_assert(vis == cold_vis, "pass \{pass} visible kind 11 tiles (\{vis}) must match cold (\{cold_vis})")
+    }
+  }
+  t.dispose()
+}
+
+test "doc_surface_unsized_atlas_positive_glyphs_not_poisoned_and_recover" {
+  // R5 P1-2: positive-area glyphs painted while A8 atlas is unsized (0x0) must neither write plot=-2 into
+  // text_cache.glyphs nor populate DocBlockPaintCache; restoring the atlas recovers all glyphs immediately.
+  let lines = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\ngolf\nhotel\nindia\njuliet\nkilo\nlima"
+  let letters = doc_scaled_count_non_space(lines)
+  let h = TestDocHarness::new([("b0", lines)])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(240.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, line=fn() { 20.0 }) |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  let count_glyphs = fn(i0 : Int, i1 : Int) -> Int {
+    let mut n = 0
+    for q in i0..<i1 {
+      let k = c.inst[q * inst_size + 5]
+      if k == 1.0f || k == 7.0f { n = n + 1 }
+    }
+    n
+  }
+  let orig_size = hostapi::host().atlas_size
+  hostapi::host().atlas_size = fn(_) { 0 }
+  reset_glyph_atlas()
+  let gen0 = atlas_now()
+  blk.paint_cache = Option::None
+  let d0 = clip_top()
+  push_layer_clip(0.0, 0.0, 300.0, 300.0)
+  let i0 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 240.0, 240.0, 0.35, 1.0, laid=(10.0, 10.0))
+  let g_first = count_glyphs(i0, c.ninst)
+  hostapi::host().atlas_size = orig_size
+  text_frame()
+  debug_assert(g_first == 0, "unsized atlas must emit 0 glyphs, got \{g_first}")
+  debug_assert(blk.paint_cache is None, "unsized atlas glyphs must not populate DocBlockPaintCache")
+  // Same generation once host atlas_size recovers (no manual text_cache.atlas swap or atlas reset).
+  let i1 = c.ninst
+  c.paint_doc_block_held(node_ref[0], blk, 10.0, 10.0, 240.0, 240.0, 0.35, 1.0, laid=(10.0, 10.0))
+  let g_recovered = count_glyphs(i1, c.ninst)
+  debug_assert(atlas_now() == gen0, "self-heal must occur in the same atlas generation")
+  debug_assert(g_recovered == letters, "recovered paint without resetting caches must draw all \{letters} glyphs, got \{g_recovered}")
+  debug_assert(blk.paint_cache is Some(_), "recovered paint must populate DocBlockPaintCache")
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored")
+  t.dispose()
+}
+
+test "doc_surface_stale_shape_tile_span_trimmed_before_recording" {
+  // R6 P2: a stale shape_tile_spans entry past ninst must be trimmed before recording spans0 so
+  // equal-length self-healing doesn't drop the new tile span from DocBlockPaintCache.
+  let big_draw = text::InlineDrawing::{
+    width: 64.0,
+    height: 64.0,
+    baseline: 32.0,
+    paths: [[([0.0, 0.0, 64.0, 0.0, 64.0, 64.0, 0.0, 64.0], true)]],
+    words: [],
+  }
+  let rs : Array[text::Run] = [
+    text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(big_draw), color: 0x2266CCFFL },
+  ]
+  let h = TestDocHarness::new([("b0", "\u{FFFC}")])
+  let ds = DocSurface::new(h.make_model())
+  let node_ref : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.width(1024.0)
+        doc.box(fn(b : view::View) -> Unit {
+          node_ref.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, runs=fn() { rs }, font_size=fn() { 16.0 }, line=fn() { 1024.0 }) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=800.0,
+    scale=3.0,
+  )
+  t.draw()
+  let blk = collections::opt_unwrap(tree_doc_blocks.get(node_ref[0]))
+  let c = t.ctx()
+  blk.paint_cache = Option::None
+  let d0 = clip_top()
+  push_layer_clip(0.0, 0.0, 400.0, 800.0)
+  c.clock = 130.0
+  let r = view::SpatialReveal::{
+    start_at: 0.0,
+    end_at: 1000.0,
+    line_ms: 70.0,
+    screen_most_ms: 1000.0,
+    line_points: 20.0,
+    glyph_ms: 200.0,
+    jitter_ms: 0.0,
+    rise_px: 10.0,
+    salt: 0,
+    span: None,
+  }
+  c.shape_tile_spans.clear()
+  c.shape_tile_spans.push((c.ninst, c.ninst + 5))
+  for pass in 0..<3 {
+    if pass == 2 { blk.paint_cache = Option::None }
+    let i0 = c.ninst
+    let s0 = c.shape_tile_spans.length()
+    c.paint_doc_block_held(node_ref[0], blk, 10.0, 350.0, 1024.0, 1024.0, 0.35, 1.0, laid=(10.0, 1000.0))
+    let added = c.shape_tile_spans.length() - s0
+    c.reveal_insts(RevealAt::{ id: node_ref[0], r, k0: i0, top: 350.0, foot: 710.0, x0: 10.0, w: 360.0, s: 1.0 }, i0, c.ninst)
+    let mut transparent = 0
+    let mut visible = 0
+    for j in i0..<c.ninst {
+      if c.inst[j * inst_size + 5] == 11.0f {
+        if c.inst[j * inst_size + 11] > 0.0f { visible += 1 } else { transparent += 1 }
+      }
+    }
+    debug_assert(transparent == 0 && visible > 0, "pass \{pass} must keep all kind 11 tiles visible: vis=\{visible} trans=\{transparent} added=\{added}")
+    if pass == 1 {
+      debug_assert(added == 1, "pass 1 cache hit must replay 1 shape tile span, got \{added}")
+    }
+  }
+  pop_clip()
+  debug_assert(clip_top() == d0, "clip stack restored")
+  t.dispose()
+}

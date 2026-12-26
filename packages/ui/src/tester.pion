@@ -353,6 +353,8 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
     shapes_forget_all()
   }
   paint_faults.v.halo_none = false
+  paint_faults.v.transient_miss = false
+  shape_clip_override.v = ShapeClipOverride::Default
   halos.blurred = 0
   halos.put = 0
   paint_faults.v.halo_refused = 0

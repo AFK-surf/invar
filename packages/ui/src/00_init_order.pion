@@ -2872,6 +2872,7 @@ struct PaintFaults {
   mut halo_refused : Int
   mut halo_ever_put : Bool
   mut halo_none : Bool
+  mut transient_miss : Bool
   failed_images : Array[Int]
 }
 
@@ -2894,6 +2895,7 @@ fn PaintFaults::new() -> PaintFaults {
     halo_refused: 0,
     halo_ever_put: false,
     halo_none: false,
+    transient_miss: false,
     failed_images: [],
   }
 }
