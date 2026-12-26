@@ -1,0 +1,340 @@
+import "signals"
+
+// Finding what takes a point goes through the branch the point is over and passes over each other one whole
+// (hit_reach.pion), and finds what the walk through all of it finds.
+
+///|
+/// `n` rows of ten buttons in a page as tall as they are, in a holder of ten rows each.
+fn reach_rows(rows : Int, moved : signals::Signal[Double]) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    for g in 0..<(rows / 10) {
+      root.box(fn(group : View) {
+        for i in 0..<10 {
+          group.box(fn(row : View) {
+            row.row(true).height(20.0) |> ignore
+            if g == 0 && i == 0 { row.drawn_off(fn() { (moved.get(), 0.0) }) |> ignore }
+            for _k in 0..<10 {
+              row.box(fn(b : View) { b.size(20.0, 20.0).on_press(fn() { () }) |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+  })
+  t.press_least(fn() { 0.0 })
+  t.frame(400.0, rows.to_double() * 20.0, now=0.0)
+  t
+}
+
+///|
+fn reach_asked(t : Tree, x : Double, y : Double) -> Int {
+  let was = t.work.found_walked
+  t.target_at(x, y) |> ignore
+  t.work.found_walked - was
+}
+
+test "a point asks the nodes of the branch it is over, however many there are" {
+  let first : Array[Int] = []
+  for rows in [10, 100, 500] {
+    let moved = signals::signal(0.0)
+    let t = reach_rows(rows, moved)
+    reach_asked(t, 10.0, 10.0) |> ignore
+    // (each row's ten buttons, those of the rows a point's slack reaches into, and what holds them)
+    let mut most = 0
+    for i in 0..<rows {
+      let asked = reach_asked(t, 110.0, i.to_double() * 20.0 + 10.0)
+      if asked > most { most = asked }
+    }
+    first.push(most)
+    debug_assert(most <= 14, "\{rows * 10} buttons: at most 14 nodes asked at a point, \{most} were")
+    // (one row drawn elsewhere: it measured again with what holds it, the other groups passed over)
+    moved.set(5.0)
+    t.frame(400.0, rows.to_double() * 20.0, now=10.0)
+    let after = reach_asked(t, 110.0, rows.to_double() * 20.0 - 10.0)
+    debug_assert(after <= 30, "\{rows * 10} buttons: at most 30 nodes asked after a row moved, \{after} were")
+    t.dispose()
+  }
+  debug_assert(first[0] == first[2], "1,000 nodes and 5,000 asked alike: \{first[0]} and \{first[2]}")
+}
+
+///|
+struct ReachRng {
+  mut at : Int
+}
+
+///|
+fn ReachRng::upto(self : ReachRng, n : Int) -> Int {
+  self.at = (self.at * 1103515245 + 12345) & 0x7FFFFFFF
+  (self.at >> 12) % n
+}
+
+///|
+fn[T] reach_made(n : Int, f : (Int) -> T) -> Array[T] {
+  let out : Array[T] = []
+  for i in 0..<n { out.push(f(i)) }
+  out
+}
+
+///|
+struct ReachWorld {
+  rng : ReachRng
+  offs : Array[signals::Signal[Double]]
+  shown : Array[signals::Signal[Bool]]
+  scrolls : Array[Scroll]
+  ends : signals::Signal[Double]
+  slid : signals::Signal[Bool]
+  nodes : Array[View]
+  // which kinds of node were made
+  made : FixedArray[Int]
+}
+
+///|
+/// A node with what it holds, `deep` more under it: of every kind a point is looked for in.
+fn reach_grow(v : View, w : ReachWorld, deep : Int) -> Unit {
+  let r = w.rng
+  w.nodes.push(v)
+  let kind = r.upto(20)
+  w.made[kind] = w.made[kind] + 1
+  let (wide, tall) = (20.0 + r.upto(120).to_double(), 14.0 + r.upto(70).to_double())
+  v.size(wide, tall).row(r.upto(2) == 0) |> ignore
+  if r.upto(3) > 0 { v.shrink(0.0) |> ignore }
+  if r.upto(2) == 0 { v.on_press(fn() { () }) |> ignore }
+  if r.upto(9) == 0 { v.points(true) |> ignore }
+  if r.upto(7) == 0 { v.ground(0xFF334455L) |> ignore }
+  let off = w.offs[r.upto(w.offs.length())]
+  match kind {
+    0 => v.over_at((Some(r.upto(200).to_double() - 60.0), Some(r.upto(160).to_double() - 60.0), None, None)) |> ignore
+    1 => v.drawn_off(fn() { (off.get(), off.get() / 2.0) }) |> ignore
+    2 => v.turn(fn() { off.get() / 40.0 }) |> ignore
+    3 => v.scale(fn() { 1.0 + off.get() / 100.0 }) |> ignore
+    4 => v.clips(true) |> ignore
+    5 => v.bounds_input(true) |> ignore
+    6 => v.moved_by(fn(_, _, t) { (off.get() + dclamp((t - 100.0) / 5.0, 0.0, 60.0), 0.0) }, fn(_, _) { w.ends.get() }) |> ignore
+    7 => v.presses(fn() { off.get() > 0.0 }) |> ignore
+    8 => v.alpha(fn() { if off.get() > 10.0 { 0.0 } else { 1.0 } }) |> ignore
+    9 => v.width(fn() { Some(wide + off.get().abs()) }) |> ignore
+    10 => v.sticky(Some(0.0)) |> ignore
+    12 => v.slides(fn(t) { off.untracked() + t / 20.0 }, fn() { w.ends.get() }, sliding=fn() { w.slid.get() }) |> ignore
+    13 => {
+      // (a head that sticks, in a group that holds it with rows that take nothing: the group's reach goes with the scroll)
+      v.box(fn(head) { head.height(20.0).sticky(Some(0.0)).on_press(fn() { () }) |> ignore }) |> ignore
+      v.row(false).height(200.0) |> ignore
+    }
+    11 => v.offset(fn() { (off.get(), 0.0) }) |> ignore
+    _ => ()
+  }
+  guard deep > 0 else { return }
+  let hold = fn(held : View) {
+    for _i in 0..<(1 + r.upto(4)) {
+      if r.upto(6) == 0 {
+        let s = w.shown[r.upto(w.shown.length())]
+        held.show(fn() { s.get() }, fn(b) { reach_grow(b, w, deep - 1) })
+      } else {
+        held.box(fn(b) { reach_grow(b, w, deep - 1) }) |> ignore
+      }
+    }
+  }
+  if kind >= 16 {
+    v.scrolls(w.scrolls[r.upto(w.scrolls.length())], hold) |> ignore
+  } else {
+    hold(v)
+  }
+}
+
+///|
+/// What each of some points finds, passing over and not: alike.
+fn reach_same(t : Tree, r : ReachRng, label : String) -> Int {
+  let mut found = 0
+  for _i in 0..<30 {
+    let (x, y) = (r.upto(520).to_double() - 20.0, r.upto(520).to_double() - 20.0)
+    let a = t.target_at(x, y)
+    let ap = t.points_over(x, y)
+    hit_walk_whole.v = true
+    let b = t.target_at(x, y)
+    let bp = t.points_over(x, y)
+    hit_walk_whole.v = false
+    debug_assert(a == b && ap == bp, "\{label}: at \{x}, \{y} not what the whole walk finds")
+    if a != Target::Nothing { found = found + 1 }
+  }
+  found
+}
+
+test "random trees changed at random: each point finds what the whole walk finds" {
+  let made = FixedArray::make(20, 0)
+  let mut found = 0
+  for seed in 1..<21 {
+    let r = ReachRng::{ at: seed * 7919 }
+    let w = ReachWorld::{
+      rng: r,
+      offs: reach_made(5, fn(_) { signals::signal(0.0) }),
+      shown: reach_made(3, fn(i) { signals::signal(i != 1) }),
+      scrolls: reach_made(3, fn(i) { if i < 2 { Scroll::made(true) } else { Scroll::new() } }),
+      ends: signals::signal(-1.0),
+      slid: signals::signal(false),
+      nodes: [],
+      made,
+    }
+    let t = Tree::new(fn(root : View) {
+      for _i in 0..<5 {
+        root.box(fn(b) { reach_grow(b, w, 4) }) |> ignore
+      }
+    })
+    if seed % 2 == 0 { t.press_least(fn() { 44.0 }) }
+    let mut now = 0.0
+    t.frame(480.0, 480.0, now~)
+    found = found + reach_same(t, r, "tree \{seed}")
+    for step in 0..<12 {
+      match r.upto(8) {
+        0 => w.offs[r.upto(5)].set(r.upto(60).to_double() - 20.0)
+        1 => { let s = w.shown[r.upto(3)]; s.set(!s.get()) }
+        2 => w.scrolls[r.upto(3)].put(r.upto(80).to_double())
+        3 => t.wheel_at(r.upto(480).to_double(), r.upto(480).to_double(), 0.0, 40.0, 0, now)
+        4 => w.ends.set(now + 200.0)
+        5 => w.slid.set(!w.slid.get())
+        6 => w.nodes[r.upto(w.nodes.length())].bounds_input(r.upto(2) == 0) |> ignore
+        _ => w.nodes[r.upto(w.nodes.length())].on_press(fn() { () }) |> ignore
+      }
+      // (asked before the frame that draws the change, and as things move by the clock)
+      found = found + reach_same(t, r, "tree \{seed}, step \{step}, not yet drawn")
+      now = now + 16.0 + r.upto(60).to_double()
+      t.frame(480.0, 480.0, now~)
+      found = found + reach_same(t, r, "tree \{seed}, step \{step}")
+    }
+    t.dispose()
+  }
+  debug_assert(found > 3000, "the points found something: \{found}")
+  for k in 0..<20 { debug_assert(made[k] > 0, "kind \{k} was made") }
+}
+
+test "what flies between two places is found where the whole walk finds it, on its way and after" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let open = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(thumb : View) {
+      thumb.over(true).offset((10.0, 10.0)).size(60.0, 60.0).shared(Is("pic"), linear, stays=true).on_press(fn() { () }) |> ignore
+    })
+    |> ignore
+    root.show(fn() { open.get() }, fn(v : View) {
+      v.over(true).offset((250.0, 250.0)).size(200.0, 100.0).shared(Is("pic"), linear, with_stays=true) |> ignore
+      v.box(fn(m : View) { m.over(true).offset((150.0, 70.0)).size(40.0, 20.0).on_press(fn() { () }) |> ignore }) |> ignore
+    })
+  })
+  let r = ReachRng::{ at: 77 }
+  t.frame(480.0, 480.0, now=0.0)
+  reach_same(t, r, "before") |> ignore
+  open.set(true)
+  t.frame(480.0, 480.0, now=0.0)
+  let mut flew = 0
+  for now in [1.0, 60.0, 120.0, 199.0, 260.0, 300.0] {
+    t.frame(480.0, 480.0, now~)
+    if t.flies_now() { flew = flew + 1 }
+    reach_same(t, r, "at \{now}") |> ignore
+  }
+  debug_assert(flew > 2, "it flew")
+  t.dispose()
+}
+
+test "what takes a press only from now on, or is let out of what bounded it, is found outside what holds it" {
+  let late : signals::Ref[Option[View]] = ref_new(None)
+  let bounded = signals::signal(true)
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(group : View) {
+        group.size(40.0, 40.0) |> ignore
+        if i == 1 { group.bounds_input(fn() { bounded.get() }) |> ignore }
+        group.box(fn(b : View) { b.size(10.0, 10.0).on_press(fn() { () }) |> ignore }) |> ignore
+        group.box(fn(b : View) {
+          // (drawn 200 to the right of what holds it)
+          b.over_at((Some(200.0), Some(0.0), None, None)).size(40.0, 40.0) |> ignore
+          if i == 0 { late.v = Some(b) } else { b.on_press(fn() { () }) |> ignore }
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.press_least(fn() { 0.0 })
+  t.frame(400.0, 300.0, now=0.0)
+  debug_assert(t.target_at(210.0, 10.0) == Target::Nothing && t.target_at(210.0, 50.0) == Target::Nothing, "neither found yet")
+  let b = collections::opt_unwrap(late.v)
+  b.on_press(fn() { () }) |> ignore
+  debug_assert(t.target_at(210.0, 10.0) == Pressed(b.id()), "found from the moment it takes a press")
+  bounded.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.target_at(210.0, 50.0) != Target::Nothing, "found out of what bounds it no more")
+  t.dispose()
+}
+
+test "what hangs out of a head that sticks is found where the head is as its column scrolls" {
+  let scroll = Scroll::made(true)
+  let hung : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.size(300.0, 500.0).scrolls(scroll, fn(held : View) {
+        held.box(fn(group : View) {
+          group.size(100.0, 400.0) |> ignore
+          group.box(fn(head : View) {
+            // (what hangs from it drawn under the group's foot)
+            head.size(100.0, 20.0).sticky(Some(0.0)) |> ignore
+            head.box(fn(b : View) {
+              hung.v = Some(b)
+              b.over_at((Some(200.0), Some(390.0), None, None)).size(20.0, 20.0).on_press(fn() { () }) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        held.box(fn(foot : View) { foot.height(600.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.press_least(fn() { 0.0 })
+  let id = collections::opt_unwrap(hung.v).id()
+  for step in 0..<4 {
+    scroll.put(step.to_double() * 60.0)
+    t.frame(300.0, 500.0, now=step.to_double() * 16.0)
+    debug_assert(t.target_at(210.0, 400.0) == Pressed(id), "under the head stuck at the top, scrolled \{step} times")
+    debug_assert(t.target_at(210.0, 100.0) == Target::Nothing, "nothing over it")
+  }
+  t.dispose()
+}
+
+test "what holds a scrolled column is passed over whole where the point is outside the column" {
+  let scroll = Scroll::made(true)
+  let t = Tree::new(fn(root : View) {
+    root.row(true) |> ignore
+    root.box(fn(b : View) { b.size(100.0, 300.0).on_press(fn() { () }) |> ignore }) |> ignore
+    root.box(fn(side : View) {
+      for _i in 0..<20 {
+        side.box(fn(b : View) { b.size(100.0, 5.0).on_press(fn() { () }) |> ignore }) |> ignore
+      }
+      side.box(fn(col : View) {
+        col.size(100.0, 200.0).scrolls(scroll, fn(held : View) {
+          for _i in 0..<50 {
+            held.box(fn(b : View) { b.size(100.0, 40.0).on_press(fn() { () }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.press_least(fn() { 0.0 })
+  t.frame(200.0, 300.0, now=0.0)
+  for step in 0..<3 {
+    scroll.put(step.to_double() * 100.0)
+    t.frame(200.0, 300.0, now=step.to_double() * 16.0)
+    reach_asked(t, 20.0, 150.0) |> ignore
+    let asked = reach_asked(t, 20.0, 150.0)
+    debug_assert(asked <= 2, "scrolled \{step} times: the button and the root asked alone, \{asked} were")
+  }
+  t.dispose()
+}

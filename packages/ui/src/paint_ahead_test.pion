@@ -1,0 +1,450 @@
+import "signals"
+import "view"
+
+///|
+/// Six glyphs of their own for each `k`.
+fn pas_word(k : Int) -> String {
+  let mut s = ""
+  for i in 0..<6 {
+    s = s + (0x4E00 + k * 6 + i).unsafe_to_char().to_string()
+  }
+  s
+}
+
+///|
+/// Of the glyphs asked of the host, those for what the frame shows, in order: not those for what may yet be seen.
+fn pas_shown(asked : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  for k in asked {
+    if (k & paint_ahead_prio_bit) != 0 {
+      out.push(k)
+    }
+  }
+  out
+}
+
+///|
+/// What a page's frames change, one step each.
+struct PasPage {
+  fresh : signals::Signal[Int]
+  open : signals::Signal[Double]
+  hidden : signals::Signal[Int]
+  shown : signals::Signal[Bool]
+  inked : signals::Signal[Bool]
+  aside : signals::Signal[Double]
+  big : signals::Signal[Double]
+  far : signals::Signal[Double]
+  shape : signals::Signal[Double]
+  cut : signals::Signal[Bool]
+  grown : signals::Signal[Double]
+  tall : signals::Signal[Double]
+  scroll : view::Scroll
+}
+
+///|
+/// A page on Windows: a line that says a glyph not yet in the atlas in each frame (what has the paint ask its glyphs
+/// ahead), a box whose clip opens, words shown by their opacity, words whose ink the theme tells, words moved, words
+/// grown, a list.
+fn pas_page(root : view::View, p : PasPage) -> Unit {
+  let words = fn(parent : view::View, k : Int) -> Unit { parent.box(fn(r) { r.height(24.0).shrink(0.0).words(pas_word(k)) |> ignore }) |> ignore }
+  root.box(fn(b) { b.height(24.0).shrink(0.0) |> ignore; b.box(fn(r) { r.words(.By(fn() { pas_word(500 + p.fresh.get()) })) |> ignore }) |> ignore }) |> ignore
+  // (one box far taller than what shows of it, its words at its top and at its foot)
+  root.box(fn(b) {
+    b.height(24.0).shrink(0.0).clip()
+    b.box(fn(card) {
+      card.shrink(0.0).offset(.By(fn() { (0.0, 0.0 - p.tall.get()) }))
+      card.box(fn(r) {
+        r.shrink(0.0)
+        words(r, 210)
+        r.box(fn(q) { q.height(456.0).shrink(0.0) |> ignore }) |> ignore
+        words(r, 211)
+      }) |> ignore
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.height(.By(fn() { Some(p.open.get()) })).shrink(0.0).clip()
+    b.box(fn(card) {
+      card.shrink(0.0)
+      words(card, 1)
+      card.box(fn(r) { r.height(24.0).shrink(0.0).words(.By(fn() { pas_word(p.hidden.get()) })) |> ignore }) |> ignore
+      words(card, 3)
+      words(card, 4)
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.shrink(0.0).alpha(.By(fn() { if p.shown.get() { 1.0 } else { 0.0 } }))
+    words(b, 5)
+    words(b, 6)
+  }) |> ignore
+  for k in 7..<9 {
+    root.box(fn(b) { b.height(24.0).shrink(0.0).words(pas_word(k)).ink(.By(fn() { if p.inked.get() { 0x111111FFL } else { 0x11111100L } })) |> ignore }) |> ignore
+  }
+  root.box(fn(b) {
+    b.shrink(0.0).row(true)
+    b.box(fn(r) { r.width(.By(fn() { Some(p.aside.get()) })).shrink(0.0) |> ignore }) |> ignore
+    b.box(fn(r) {
+      r.width(300.0).shrink(0.0)
+      words(r, 9)
+      words(r, 10)
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.shrink(0.0).scale(.By(fn() { p.big.get() }), about=view::Pivot::At(0.0, 0.0))
+    words(b, 11)
+    b.box(fn(r) {
+      r.shrink(0.0).row(true)
+      r.box(fn(q) { q.width(.By(fn() { Some(p.aside.get()) })).shrink(0.0) |> ignore }) |> ignore
+      r.box(fn(q) {
+        q.width(200.0).shrink(0.0)
+        words(q, 12)
+      }) |> ignore
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(list) { list.height(200.0).shrink(0.0).scroll_box(fn(col) {
+    for i in 0..<60 {
+      col.box(fn(row) {
+        row.shrink(0.0)
+        words(row, 20 + i * 2)
+        words(row, 21 + i * 2)
+      }) |> ignore
+    }
+  }, scroll=p.scroll) |> ignore }) |> ignore
+  root.box(fn(b) {
+    b.shrink(0.0).height(.By(fn() { Some(p.far.get()) })).clip()
+    b.box(fn(card) {
+      card.shrink(0.0)
+      card.box(fn(r) { r.height(220.0).shrink(0.0) |> ignore }) |> ignore
+      words(card, 15)
+      card.box(fn(r) { r.shrink(0.0).box(fn(q) { q.shrink(0.0); words(q, 158) }) |> ignore }) |> ignore
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.height(.By(fn() { Some(p.open.get()) })).shrink(0.0).clip().clip_out(Some((300.0, 0.0, 10.0, 10.0, 3.0)))
+    b.box(fn(card) {
+      card.shrink(0.0)
+      card.box(fn(r) {
+        r.shrink(0.0)
+        for k in 160..<164 {
+          words(r, k)
+        }
+      }) |> ignore
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.shrink(0.0).clip().ground_drawn(.By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: p.shape.get(), corners: None } }))
+    words(b, 16)
+    b.box(fn(r) { r.height(24.0).shrink(0.0).words(.By(fn() { pas_word(p.hidden.get() + 1) })) |> ignore }) |> ignore
+  }) |> ignore
+  root.box(fn(b) {
+    b.height(24.0).shrink(0.0).clips(.By(fn() { p.cut.get() }))
+    b.box(fn(card) {
+      card.shrink(0.0)
+      words(card, 17)
+      words(card, 18)
+    }) |> ignore
+  }) |> ignore
+  root.box(fn(b) { b.height(24.0).shrink(0.0) |> ignore }) |> ignore
+  // (all of it above the clip, till it grows down into it)
+  root.box(fn(b) {
+    b.height(24.0).shrink(0.0).clip()
+    b.box(fn(card) {
+      card.shrink(0.0).offset((0.0, -400.0))
+      card.box(fn(r) {
+        r.shrink(0.0)
+        r.box(fn(q) { q.height(.By(fn() { Some(p.grown.get()) })).shrink(0.0) |> ignore }) |> ignore
+        words(r, 19)
+      }) |> ignore
+    }) |> ignore
+  }) |> ignore
+  words(root, 13)
+  words(root, 14)
+  root.box(fn(b) {
+    b.shrink(0.0)
+    for k in 170..<200 {
+      words(b, k)
+    }
+  }) |> ignore
+}
+
+///|
+/// The page's frames, `skips` whether what the last paint drew is passed over: for each step its name, the glyphs asked,
+/// in order, and how many nodes the frame went through.
+fn pas_frames(skips : Bool, scale : Double) -> Array[(String, Array[Int], Int)] {
+  let p = PasPage::{
+    fresh: signals::signal(0),
+    open: signals::signal(30.0),
+    hidden: signals::signal(2),
+    shown: signals::signal(false),
+    inked: signals::signal(false),
+    aside: signals::signal(10.0),
+    big: signals::signal(1.0),
+    far: signals::signal(260.0),
+    shape: signals::signal(0.0),
+    cut: signals::signal(true),
+    grown: signals::signal(24.0),
+    tall: signals::signal(0.0),
+    scroll: view::Scroll::new(),
+  }
+  let asked : Array[Int] = []
+  let t = Tester::tree(fn(root) { pas_page(root, p) }, w=400.0, h=700.0, scale=scale, platform=3, begun=fn() {
+    fake_ahead.v = Some(asked)
+    view_skip_enabled.v = skips
+  })
+  t.check_looks(false)
+  let out : Array[(String, Array[Int], Int)] = []
+  let step = fn(name : String, act : () -> Unit) {
+    asked.clear()
+    let scans = paint_ahead_scans.v
+    let walked = walk_counts.walked
+    p.fresh.set(p.fresh.untracked() + 1)
+    act()
+    t.frame(ms=16.0)
+    debug_assert(paint_ahead_scans.v > scans, "\{name}: the paint asks its glyphs ahead")
+    out.push((name, pas_shown(asked), walk_counts.walked - walked))
+  }
+  step("first", fn() { () })
+  step("nothing else", fn() { () })
+  // (a frame with no glyph new to it asks none ahead, and leaves none asked that it does not draw)
+  p.far.set(10.0)
+  p.shape.set(-24.0)
+  t.frame(ms=16.0)
+  p.hidden.set(300)
+  t.frame(ms=16.0)
+  step("changed where nothing shows it", fn() { () })
+  step("drawn as laid out again", fn() { p.shape.set(0.0) })
+  step("the clip opened", fn() { p.open.set(70.0) })
+  step("the clip opened on", fn() { p.open.set(110.0) })
+  step("shown", fn() { p.shown.set(true) })
+  step("the theme's ink", fn() { p.inked.set(true) })
+  step("moved across by part of a pixel", fn() { p.aside.set(10.3) })
+  step("grown", fn() { p.big.set(1.7) })
+  step("hidden, the atlas emptied", fn() {
+    p.shown.set(false)
+    glyphs_forget()
+  })
+  step("shown again", fn() { p.shown.set(true) })
+  step("opened far on", fn() { p.far.set(260.0) })
+  step("no clip", fn() { p.cut.set(false) })
+  step("scrolled", fn() { p.scroll.put(700.0) })
+  step("nothing else again", fn() { () })
+  step("the atlas emptied", fn() { glyphs_forget() })
+  step("another scale", fn() { t.fake.scale = scale + 0.5 })
+  step("a taller window", fn() { t.resize_next(400.0, 1100.0) })
+  step("moved by part of a pixel in what is grown", fn() { p.aside.set(11.0) })
+  p.far.set(10.0)
+  t.frame(ms=16.0)
+  step("the atlas emptied, some past their clip", fn() { glyphs_forget() })
+  step("grown down into the clip", fn() { p.grown.set(400.0) })
+  step("what is far taller than its clip moved in it", fn() { p.tall.set(480.0) })
+  step("what was past it then opened", fn() { p.far.set(260.0) })
+  step("still", fn() { () })
+  fake_ahead.v = None
+  view_skip_enabled.v = true
+  t.dispose()
+  out
+}
+
+test "a paint on Windows asks ahead what it asked going through every node, and goes through what changed alone" {
+  for scale in [1.0, 2.0] {
+    let all = pas_frames(false, scale)
+    let some = pas_frames(true, scale)
+    for i in 0..<all.length() {
+      let (name, a, n) = all[i]
+      let (_, b, m) = some[i]
+      debug_assert(a.length() > 0 && a == b, "\{name}, \{scale} pixels a point: \{b.length()} glyphs asked, or in another order, of \{a.length()}")
+      debug_assert(!name.contains("nothing else") || m * 10 < n, "\{name}: \{m} nodes gone through of \{n}")
+    }
+  }
+}
+
+///|
+/// Random numbers, the same from the same seed.
+struct PasDice {
+  mut s : Int
+}
+
+///|
+fn PasDice::n(self : PasDice, k : Int) -> Int {
+  self.s = (self.s * 1103515245 + 12345) & 0x7FFFFFFF
+  (self.s >> 12) % k
+}
+
+///|
+/// A random box and what it holds: cut, turned out of sight, moved, grown, scrolled, rounded, faded. Each thing that may
+/// change of it is put in `acts`. `word`: the next word no other box has.
+fn pas_box(v : view::View, r : PasDice, acts : Array[() -> Unit], word : signals::Ref[Int], depth : Int) -> Unit {
+  let kind = r.n(12)
+  v.shrink(0.0)
+  if r.n(3) == 0 {
+    v.row(true)
+  }
+  if kind < 5 || r.n(3) == 0 {
+    let tall = signals::signal(20.0 + r.n(120).to_double() * (if r.n(6) == 0 { 4.0 } else { 1.0 }))
+    v.height(.By(fn() { Some(tall.get()) }))
+    acts.push(fn() { tall.set(if r.n(4) == 0 { 400.0 } else { 10.0 + r.n(140).to_double() }) })
+  }
+  if r.n(4) == 0 {
+    let wide = signals::signal(60.0 + r.n(200).to_double())
+    v.width(.By(fn() { Some(wide.get()) }))
+    acts.push(fn() { wide.set(40.0 + r.n(240).to_double()) })
+  }
+  if kind < 4 {
+    let on = signals::signal(r.n(2) == 0)
+    v.clips(.By(fn() { on.get() }), down=r.n(4) == 0)
+    acts.push(fn() { on.toggle() })
+  }
+  if kind == 4 {
+    v.clip()
+  }
+  if r.n(5) == 0 {
+    let c = signals::signal(0.0)
+    v.radius(.By(fn() { c.get() }))
+    acts.push(fn() { c.set(r.n(30).to_double()) })
+  }
+  if r.n(6) == 0 {
+    let c = signals::signal((0.0, 0.0))
+    v.ground_drawn(.By(fn() {
+      let (dw, dh) = c.get()
+      view::GroundShape::{ dx: 0.0, dy: 0.0, dw, dh, corners: None }
+    }))
+    acts.push(fn() { c.set(if r.n(3) == 0 { (0.0, 0.0) } else { (r.n(80).to_double() - 60.0, r.n(80).to_double() - 60.0) }) })
+  }
+  if r.n(8) == 0 {
+    let c = signals::signal(0.0)
+    v.fades(.By(fn() {
+      let q = c.get()
+      (q, q, q, q)
+    }))
+    acts.push(fn() { c.set(r.n(2).to_double() * 12.0) })
+  }
+  if r.n(8) == 0 {
+    let c = signals::signal(0.0)
+    v.clips_past(.By(fn() { c.get() }))
+    acts.push(fn() { c.set(r.n(60).to_double()) })
+  }
+  if r.n(8) == 0 {
+    let c = signals::signal(None)
+    v.cut_across(.By(fn() { c.get() }))
+    acts.push(fn() { c.set(if r.n(2) == 0 { None } else { Some((r.n(30).to_double(), 40.0 + r.n(100).to_double())) }) })
+  }
+  if r.n(10) == 0 {
+    let c = signals::signal(None)
+    v.clip_out(.By(fn() { c.get() }))
+    acts.push(fn() { c.set(if r.n(2) == 0 { None } else { Some((5.0, 5.0, 20.0, 20.0, 3.0)) }) })
+  }
+  if r.n(6) == 0 {
+    let c = signals::signal(1.0)
+    v.alpha(.By(fn() { c.get() }))
+    acts.push(fn() { c.set(if r.n(2) == 0 { 0.0 } else { 1.0 }) })
+  }
+  if r.n(6) == 0 {
+    let c = signals::signal(1.0)
+    v.scale(.By(fn() { c.get() }), about=view::Pivot::At(0.0, 0.0))
+    acts.push(fn() { c.set([1.0, 1.5, 0.75][r.n(3)]) })
+  }
+  if r.n(5) == 0 {
+    let c = signals::signal((0.0, 0.0))
+    if r.n(2) == 0 {
+      v.offset(.By(fn() { c.get() }))
+    } else {
+      v.shift(.By(fn() { c.get() }))
+    }
+    acts.push(fn() { c.set((r.n(40).to_double() * 0.25, r.n(200).to_double() - 100.0)) })
+  }
+  if depth == 0 {
+    let w = signals::signal(word.v)
+    word.v = word.v + 1
+    v.words(.By(fn() { pas_word(w.get()) }))
+    acts.push(fn() {
+      word.v = word.v + 1
+      w.set(word.v)
+    })
+    if r.n(4) == 0 {
+      let c = signals::signal(true)
+      v.ink(.By(fn() { if c.get() { 0x111111FFL } else { 0x11111100L } }))
+      acts.push(fn() { c.toggle() })
+    }
+    return
+  }
+  for _i in 0..<(1 + r.n(4)) {
+    let k = r.n(10)
+    if k == 0 {
+      let on = signals::signal(r.n(2) == 0)
+      let seed = r.n(100000)
+      let from = word.v
+      word.v = word.v + 40
+      acts.push(fn() { on.toggle() })
+      v.show(fn() { on.get() }, fn(b) { pas_box(b, PasDice::{ s: seed }, [], signals::ref_new(from), depth - 1) }) |> ignore
+    } else if k == 1 && depth > 1 {
+      let to = view::Scroll::new()
+      acts.push(fn() { to.put(r.n(400).to_double()) })
+      acts.push(fn() { to.put(r.n(400).to_double()) })
+      v.scroll_box(fn(b) {
+        for _j in 0..<(3 + r.n(12)) {
+          b.box(fn(c) { pas_box(c, r, acts, word, r.n(2)) }) |> ignore
+        }
+      }, scroll=to) |> ignore
+    } else {
+      v.box(fn(b) { pas_box(b, r, acts, word, depth - 1) }) |> ignore
+    }
+  }
+}
+
+///|
+/// The glyphs asked ahead in each frame of the random page of `seed`, a few random things of it changed before each.
+fn pas_random(seed : Int, skips : Bool) -> Array[Array[Int]] {
+  let r = PasDice::{ s: seed * 7919 + 1 }
+  let acts : Array[() -> Unit] = []
+  let asked : Array[Int] = []
+  let fresh = signals::signal(0)
+  let word = signals::ref_new(0)
+  let t = Tester::tree(fn(root) {
+    // (a word new to the atlas, so that the paint asks its glyphs ahead)
+    root.box(fn(b) {
+      b.height(24.0).shrink(0.0)
+      b.box(fn(q) { q.words(.By(fn() { pas_word(2200 + fresh.get()) })) |> ignore }) |> ignore
+    }) |> ignore
+    for _i in 0..<5 {
+      root.box(fn(b) { pas_box(b, r, acts, word, 1 + r.n(3)) }) |> ignore
+    }
+  }, w=300.0, h=400.0, scale=[1.0, 1.5, 2.0][seed % 3], platform=3, begun=fn() {
+    fake_ahead.v = Some(asked)
+    view_skip_enabled.v = skips
+  })
+  t.check_looks(false)
+  // (what a random page does jumps)
+  t.motion_unjudged(true)
+  let out : Array[Array[Int]] = []
+  for i in 0..<18 {
+    asked.clear()
+    for _j in 0..<(if i > 0 { r.n(4) } else { 0 }) {
+      let k = r.n(acts.length() + 2)
+      if k < acts.length() {
+        acts[k]()
+      } else if k == acts.length() {
+        glyphs_forget()
+      } else {
+        t.resize_next(200.0 + r.n(200).to_double(), 200.0 + r.n(400).to_double())
+      }
+    }
+    if r.n(3) > 0 {
+      fresh.set(i + 1)
+    }
+    t.frame(ms=16.0)
+    out.push(pas_shown(asked))
+  }
+  fake_ahead.v = None
+  view_skip_enabled.v = true
+  t.dispose()
+  out
+}
+
+test "a paint on Windows asks ahead what it asked going through every node, whatever changed in a random page" {
+  for seed in 0..<60 {
+    let all = pas_random(seed, false)
+    let some = pas_random(seed, true)
+    for i in 0..<all.length() {
+      debug_assert(all[i] == some[i], "page \{seed}, frame \{i}: \{some[i].length()} glyphs asked, or others, of \{all[i].length()}")
+    }
+  }
+}

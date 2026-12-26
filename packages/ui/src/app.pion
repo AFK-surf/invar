@@ -1069,6 +1069,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     c.dt = if c.last_now < 0.0 { 16.67 } else { dclamp(t - c.last_now, 0.0, 100.0) }
     c.last_now = t
     c.frame_no = c.frame_no + 1
+    c.drawn_ms = c.drawn_ms + dmin(c.dt, 1000.0 / 60.0)
     c.gif_pixels_spent = 0
     c.hand_moved = c.px != c.hand_was.0 || c.py != c.hand_was.1
     c.hand_was = (c.px, c.py)
@@ -1402,6 +1403,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.next_scroll_ids.clear()
   c.next_scroll_rects.clear()
   c.next_bars.clear()
+  desk.next_sels.clear()
   c.across_seen.clear()
   c.glass_frame()
   // (what the old views' builds shaped since the window's tree was laid out (on_frame), handed to the host to draw
@@ -1431,7 +1433,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   finger_ends_done.v = false
   hostapi::work_part(fn() { "paint/view" }, fn() {
     c.view_paint(root)
-    if fake.v is Some(_) {
+    if frame_damage_kept.v {
       record_frame_damage(c)
     }
   })
@@ -1446,9 +1448,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       if saved_ninst > 0 {
         c.inst.blit_to(saved_inst, len=saved_ninst * inst_size)
       }
-      let saved_made = view_paint_work.made
-      let saved_copied = view_paint_work.copied
-      let saved_handed = view_paint_work.handed
+      let saved_work = ViewPaintWork::{ ..view_paint_work }
       let saved_blocks = view_blocks_enabled.v
       let saved_spans = ride_spans.copy()
       let saved_shape_tile_spans = c.shape_tile_spans.copy()
@@ -1493,9 +1493,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       for rt in saved_raised_tops { dr.raised_tops.push(rt) }
       view_blocks_enabled.v = saved_blocks
       in_frame_looks_hook.v = Some(hook)
-      view_paint_work.made = saved_made
-      view_paint_work.copied = saved_copied
-      view_paint_work.handed = saved_handed
+      view_paint_work.put_back(saved_work)
       if saved_ninst > 0 {
         let len = saved_ninst * inst_size
         c.ensure_inst(len)

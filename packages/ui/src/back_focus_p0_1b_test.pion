@@ -366,6 +366,8 @@ test "p0-1b: frozen P0-2 hooks (bones_of, non_clock_requested, DamageReport, byp
     }
     last_match.v = eq
   }))
+  // (what a frame calls is counted: none drawn whole after it)
+  t.check_looks(false)
   view_paint_work_reset()
   t.frame()
   debug_assert(underlay_runs.v == 1, "underlay_painter must run strictly ONCE per frame")

@@ -1,0 +1,82 @@
+// A panel growing out of its trigger and going back draws by where the trigger is, and draws the trigger aside. Every
+// frame of it is laid out a few times, never till the passes run out: each Tester holds each moment and each event to
+// `ui::layout_passes_most` passes (tester_passes.pion), so the frames here have only to be drawn.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The menu's button in `r`, opening and closing by `open`.
+fn menu_of(r : view::View, root : view::View, open : signals::Signal[Bool]) -> Unit {
+  liquid_menu_button_node(
+    r,
+    root,
+    fn() { open.get() },
+    fn(v) { open.set(v) },
+    fn() { "Actions" },
+    fn() { [LiquidMenuEntry::item(label="Rename", on_select=fn() { }), LiquidMenuEntry::item(label="Remove", on_select=fn() { })] },
+    chevron=true,
+  )
+  |> ignore
+}
+
+///|
+/// A menu out of a pill `top` down the page opened and sent back at four moments of its way, at `hz` frames a second:
+/// the page still, or (`scrolled`) scrolled as it goes back.
+fn menu_out_and_back(hz : Double, top : Double, scrolled : Bool) -> Unit {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      if scrolled {
+        root.fill()
+        ui::scroll_box(root, fn(page : view::View) {
+          page.box(fn(r : view::View) { r.height(top) })
+          page.box(fn(r : view::View) {
+            r.padding((24.0, 0.0, 24.0, 0.0))
+            menu_of(r, root, open)
+          })
+          page.box(fn(r : view::View) { r.height(1600.0) })
+        })
+        |> ignore
+      } else {
+        root.fill().padding((top, 24.0, 24.0, 24.0))
+        menu_of(root, root, open)
+      }
+    },
+    w=680.0,
+    h=620.0,
+    theme=ui_theme,
+  )
+  t.check_looks(false)
+  t.motion = ui::MotionJudged::Count
+  t.set_frame_period(1000.0 / hz)
+  for held in [500.0, 90.0, 210.0, 330.0] {
+    t.by_hand(fn() { open.set(true) })
+    t.run_shown(held)
+    t.by_hand(fn() { open.set(false) })
+    if scrolled {
+      let from = t.time()
+      for i in 1..=14 {
+        t.input_at(from + i.to_double() * 1000.0 / 60.0)
+        t.wheel(500.0, 540.0, 5.3)
+      }
+    }
+    t.run_shown(held * 0.7)
+  }
+  t.dispose()
+}
+
+test "lg morph: a menu out of a pill and back is laid out a few times in each of its frames, at any rate" {
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    // (where the places round otherwise: the first of the two is met at 144 and 240 alone, the second at each)
+    for top in [24.0, 301.7] {
+      menu_out_and_back(hz, top, false)
+      menu_out_and_back(hz, top, true)
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}

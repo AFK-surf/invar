@@ -1,0 +1,52 @@
+// A panel that opens near the window's edge stands moved in from it, not in the middle of its trigger: from the first
+// frame on, what is drawn at the trigger is drawn where the trigger is.
+
+import "signals"
+import "ui"
+import "view"
+
+test "lg morph: the trigger of a panel moved in from the window's edge stays where it is as the panel opens" {
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(
+      fn(root : view::View) {
+        root.fill()
+        root.box(fn(b : view::View) {
+          b.over(true, edges=(None, Some(16.0), Some(16.0), None))
+          liquid_popover_button_node(b, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Trigger" }, fn(c : view::View) {
+            c.height(160.0).width(240.0)
+          })
+          |> ignore
+        })
+      },
+      w=390.0,
+      h=500.0,
+      theme=ui_theme,
+    )
+    t.check_looks(false)
+    t.run_shown(300.0)
+    let at = fn() -> Double {
+      match t.drawn_of("Trigger") {
+        Some(r) => r.0
+        None => -1.0
+      }
+    }
+    let was = at()
+    t.set_frame_period(1000.0 / hz)
+    // (opened, closed and opened: a panel opened again is laid out in the frame that opens it)
+    t.by_hand(fn() { open.set(true) })
+    t.run_shown(900.0)
+    t.by_hand(fn() { open.set(false) })
+    t.run_shown(1500.0)
+    t.by_hand(fn() { open.set(true) })
+    for i in 0..<(0.2 * hz).to_int() {
+      t.frame()
+      debug_assert((at() - was).abs() <= 1.0, "\{hz} a second, frame \{i}: drawn at \{at()}, it stands at \{was}")
+    }
+    t.dispose()
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}

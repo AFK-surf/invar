@@ -114,7 +114,6 @@ test "quiet frame: class 2 non-idempotent paint is caught within the first two q
       if paints.v % 2 == 0 { 0xFF112233L } else { 0xFF445566L }
     })
   })
-  t.frame()
   let caught = qf_catch_looks(fn() {
     t.frame()
     t.frame()
@@ -310,4 +309,45 @@ test "quiet frame: frames of a motion with a moment waited for are painted no mo
     "a motion's frames: \{looks_frames.v - l0} of their looks alone, \{paints_alone.v - p0} painted alone",
   )
   t.dispose()
+}
+
+test "a frame built whole is not held to what changes in the middle of it: the next one is" {
+  // (by a value its paint read, or by what a node drawn already is told itself)
+  for read in [true, false] {
+    let round = signals::signal(false)
+    let come = signals::ref_new(false)
+    let first : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(v) {
+        first.v = Some(v)
+        v.size(20.0, 10.0).ground(0x226688FFL).morph_overlay(ground_drawn_fn=fn(_, _, _, _) {
+          view::GroundShape::{ ..view::ground_as_laid, corners: if round.get() { Some((4.0, 4.0, 4.0, 4.0)) } else { Option::None } }
+        })
+      })
+      root.box(fn(v) {
+        v.size(20.0, 10.0).ground(0x808080FFL).morph_overlay(ground_drawn_fn=fn(_, _, _, _) {
+          if come.v {
+            come.v = false
+            match first.v {
+              Some(v) if !read => v.ground(0xAA0000FFL) |> ignore
+              _ => round.set(true)
+            }
+          }
+          view::ground_as_laid
+        })
+      })
+    })
+    looks_every.v = 1
+    t.frame()
+    for changes in [false, true, false] {
+      frame_watch_of().touch()
+      come.v = changes
+      let held = looks_ref_seq.v
+      let alone = paints_alone.v
+      t.frame()
+      qf_check(!come.v && paints_alone.v == alone, "read \{read}, changed in the middle \{changes}: built whole")
+      qf_check((looks_ref_seq.v > held) != changes, "read \{read}, changed in the middle \{changes}: held \{looks_ref_seq.v > held}")
+    }
+    t.dispose()
+  }
 }

@@ -359,6 +359,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
     liquid_y1: 0.0,
     run_start: -1,
     run_len: 0,
+    shares: false,
     solid: false,
     edge_solid: false,
     material: GlassMaterial::Liquid,
@@ -541,7 +542,7 @@ fn window_kept_ui_7() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_8() -> Array[WindowKept] {
-  [kept_fixed(view_fingers, fn() { FixedArray::make(3, -1) }), kept_map(view_fingers_extra), kept_sig_int(view_due, 0), kept_int(view_hits_seen, 0), kept_int(view_scroll_hits_seen, 0), kept_str(view_due_at, ""), kept_by_node(view_blocks), kept_by_node(edge_sets), kept_by_node(line_sets), kept_by_node(edges_anew), kept_double(edges_drawn_at, 0.0), kept_double(edge_sets_scale, 0.0), kept_struct(fn() { let held = ViewPaintWork::{ ..view_paint_work }; fn() { view_paint_work.window_put(held) } }, fn() { view_paint_work.window_put(ViewPaintWork::{ made: 0, copied: 0, handed: 0 }) }), kept_ref(view_logic_at, fn() { h_now() }), kept_ref(view_window, fn() { (0.0, 0.0) }), kept_ref(old_place_seen, fn() { Option::None }), kept_sig_str(old_laid, ""), kept_ref(view_island_seen, fn() { (false, [], "false ") }), kept_array(tree_over_scrim), kept_double(glyphs_held_sc, 0.0), kept_int(view_web_lines_seen, -1), kept_ref(island_building, kept_no_node), kept_map(old_box_owners), kept_int(view_input_to, -3), kept_bool(old_around, false), kept_array(old_hits), kept_array(next_old_hits), kept_array(old_hits_rects), kept_array(old_hits_clips), kept_map(old_cuts), kept_array(old_scrolls_rects), kept_array(old_bars)]
+  [kept_fixed(view_fingers, fn() { FixedArray::make(3, -1) }), kept_map(view_fingers_extra), kept_sig_int(view_due, 0), kept_int(view_hits_seen, 0), kept_int(view_scroll_hits_seen, 0), kept_str(view_due_at, ""), kept_by_node(view_blocks), kept_by_node(edge_sets), kept_by_node(line_sets), kept_by_node(edges_anew), kept_double(edges_drawn_at, 0.0), kept_double(edges_still_at, -1.0), kept_double(edge_sets_scale, 0.0), kept_struct(fn() { let held = ViewPaintWork::{ ..view_paint_work }; fn() { view_paint_work.window_put(held) } }, fn() { view_paint_work.window_put(ViewPaintWork::{ made: 0, copied: 0, handed: 0 }) }), kept_ref(view_logic_at, fn() { h_now() }), kept_ref(view_window, fn() { (0.0, 0.0) }), kept_ref(old_place_seen, fn() { Option::None }), kept_sig_str(old_laid, ""), kept_ref(view_island_seen, fn() { (false, [], "false ") }), kept_array(tree_over_scrim), kept_double(glyphs_held_sc, 0.0), kept_int(view_web_lines_seen, -1), kept_ref(island_building, kept_no_node), kept_map(old_box_owners), kept_int(view_input_to, -3), kept_bool(old_around, false), kept_array(old_hits), kept_array(next_old_hits), kept_array(old_hits_rects), kept_array(old_hits_clips), kept_map(old_cuts), kept_array(old_scrolls_rects), kept_array(old_bars)]
 }
 
 ///|
@@ -554,7 +555,7 @@ fn window_kept_ui_10() -> Array[WindowKept] {
   [kept_struct(fn() {
     list_heads_lent()
     fn() { () }
-  }, fn() { () }), kept_array(list_heads), kept_array(list_cull_bands), kept_array(node_looks), kept_array(node_turns), kept_array(list_folded_node_looks), kept_array(offsets_flat), kept_map(stretch_painted), kept_ref(list_riding, fn() { Option::None }), kept_bool(list_riding_moving_gif, false), kept_by_node(ride_kept), kept_ref(ride_walked, RideWalks::new), kept_by_node(ride_unkept), kept_map(list_flat_notes), kept_map(ride_groups), kept_array(ride_groups_gone), kept_array(ride_spans), kept_array(ridings), kept_int(ridings_rows, 0), kept_int(ride_drawn, 0), kept_int(ride_glyphs_gone, 0), kept_map(ride_caps), kept_int(ride_heads, 0), kept_bool(old_lists_moved, false), kept_by_node(island_watches), kept_array(list_ride_at), kept_sig_double(window_zoom_wanted, 1.0), kept_double(window_zoom_drawn, 1.0), kept_bool(zoom_wheel_kept, false), kept_map(words_kept), kept_map(words_sel)]
+  }, fn() { () }), kept_array(list_heads), kept_array(list_cull_bands), kept_array(node_looks), kept_array(node_turns), kept_array(list_folded_node_looks), kept_array(offsets_flat), kept_map(stretch_painted), kept_ref(list_riding, fn() { Option::None }), kept_bool(list_riding_moving_gif, false), kept_by_node(ride_kept), kept_ref(last_paint, LastPaint::new), kept_map(list_flat_notes), kept_map(ride_groups), kept_array(ride_groups_gone), kept_array(ride_spans), kept_ref(row_riding, fn() { Option::None }), kept_int(ride_drawn, 0), kept_int(ride_glyphs_gone, 0), kept_int(ride_heads, 0), kept_bool(old_lists_moved, false), kept_by_node(island_watches), kept_array(list_ride_at), kept_sig_double(window_zoom_wanted, 1.0), kept_double(window_zoom_drawn, 1.0), kept_bool(zoom_wheel_kept, false), kept_map(words_kept), kept_map(words_sel)]
 }
 
 ///|
@@ -742,6 +743,7 @@ fn GlassPaint::window_put(self : GlassPaint, o : GlassPaint) -> Unit {
   self.liquid_y1 = o.liquid_y1
   self.run_start = o.run_start
   self.run_len = o.run_len
+  self.shares = o.shares
   self.solid = o.solid
   self.edge_solid = o.edge_solid
   self.material = o.material

@@ -921,7 +921,7 @@ let face_load_log : Array[FaceLoadEvent] = []
 let face_load_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
-let words_shaped_in : signals::Signal[Int] = signals::signal(0)
+let words_shaped_in : signals::Signal[Int] = signals::broadcast_signal(0)
 
 // invar-process-global: process-wide shared runtime state
 let faces_env_read : signals::Ref[Bool] = signals::ref_new(false)
@@ -1360,6 +1360,7 @@ let glass_paint : GlassPaint = GlassPaint::{
   liquid_y1: 0.0,
   run_start: -1,
   run_len: 0,
+  shares: false,
   solid: false,
   edge_solid: false,
   material: GlassMaterial::Liquid,
@@ -2470,6 +2471,9 @@ let perf_at : FixedArray[Int] = FixedArray::make(4, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let perf_tree : PerfTree = PerfTree::{ ms: 0.0, laid: 0, input_ms: 0.0, laid_at: 0, input_since: 0.0 }
+
+// invar-process-global: FakeHost / Tester / benchmark harness state
+let tester_checks : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let bench_frame_end : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
@@ -3702,6 +3706,10 @@ let line_sets : ByNode[EdgeSet] = ByNode::new()
 let edges_anew : ByNode[Bool] = ByNode::new()
 // the moment of the last paint that kept what it set
 let edges_drawn_at : signals::Ref[Double] = signals::ref_new(0.0)
+
+/// When the tree was last painted with nothing going on (view_slide_moving; -1: never yet): what was on its way before
+/// has come to rest (Ctx::edges_come).
+let edges_still_at : signals::Ref[Double] = signals::ref_new(-1.0)
 // the pixels a point edge_sets and the edge widths in view_blocks were worked out at
 let edge_sets_scale : signals::Ref[Double] = signals::ref_new(0.0)
 let weight_regular : Int = 400
@@ -3711,41 +3719,8 @@ let lift_shadow_uncut : signals::Ref[Option[(view::NodeId, Int)]] = signals::ref
 
 let view_paint_work : ViewPaintWork = ViewPaintWork::{ made: 0, copied: 0, handed: 0 }
 
-///|
-/// How many nodes the window's paint walk came to, counted on (tests: what a walk passes over).
-// invar-process-global: a count only ever read as a difference by tests, every window's walk counted
-let paint_nodes_walked : signals::Ref[Int] = signals::ref_new(0)
-
-///|
-/// What a node hidden by an opacity of its own said 0 was walked whole as (its unseen words and pictures asked ahead):
-/// its making, what it drew (Tree::drawn_rev), where things were drawn (Tree::places_rev), where it was drawn then
-/// (x, y, at the scale `s`), the clip it was in (its square), the window's size and scale and the glyph atlas.
-#derive(Eq)
-struct AlphaZeroWalk {
-  gen : Int
-  drawn : Int
-  places : Int
-  x : Double
-  y : Double
-  s : Double
-  clip : (Double, Double, Double, Double)
-  window : (Double, Double, Double)
-  ahead : Bool
-  atlas : Int
-}
-
-///|
-/// Each node hidden by an opacity of its own said 0 whose all was walked, by its tree's phys id and its place
-/// (alpha_zero_key): passed over whole while it would be walked as it was (AlphaZeroWalk). Kept only from a walk that
-/// asked all it came to ahead within its frame's budget (alpha_zero_written).
-// invar-process-global: keyed by the tree's phys id, let go with the trees (view_forget) and the glyphs (glyphs_forget)
-let alpha_zero_walked : Map[Int64, AlphaZeroWalk] = Map::new()
-
-///|
-/// The nodes the walk under way kept as walked whole hidden at 0 (alpha_zero_walked): let go of again as it ends where
-/// its frame's budget for words asked ahead ran out (what of them it came to then may not all have been asked).
-// invar-process-global: written and read within one paint walk, emptied as each begins
-let alpha_zero_written : Array[Int64] = []
+// invar-process-global: counts only ever read as differences by tests, every window's walk counted
+let walk_counts : WalkCounts = WalkCounts::{ walked: 0, far: 0, far_plain: 0, list_passed: 0, list_left: 0 }
 
 let view_logic_at : signals::Ref[Double] = signals::ref_new(0.0)
 
@@ -3939,9 +3914,15 @@ let list_riding_moving_gif : signals::Ref[Bool] = signals::ref_new(false)
 // ride_let_go_all, which let the group go with it)
 let ride_kept : ByNode[RideKept] = ByNode::new()
 
-let ride_walked : signals::Ref[RideWalks] = signals::ref_new(RideWalks::new())
+/// How many numbers a scope the paint opens is (LastPaint::scope_of): the scope it was opened in, what is open and what
+/// kind of clip, the clip's level, the fade (9), the layer (2) and the ink (4).
+let painted_scope_n : Int = clip_n + 17
 
-let ride_unkept : ByNode[Bool] = ByNode::new()
+// invar-process-global: empty, never written, shared by the nodes that open no scope
+let painted_none_said : FixedArray[Double] = FixedArray::make(0, 0.0)
+
+/// The window's last paint, drawn from by the next (last_paint.pion).
+let last_paint : signals::Ref[LastPaint] = signals::ref_new(LastPaint::new())
 
 let list_flat_notes : collections::OrderedMap[Int, ListFlatNote] = collections::ordered_map_new()
 
@@ -3962,7 +3943,7 @@ let ride_spans : Array[Int] = []
 // invar-process-global: process-wide shared runtime state
 let groups_host : signals::Ref[Int] = signals::ref_new(-1)
 
-let ridings : Array[Riding] = []
+let row_riding : signals::Ref[Option[Riding]] = signals::ref_new(None)
 
 // invar-process-global: scratch of the frame's paint, written as a picture is drawn before it is read
 // (where the last picture drawn by a node's own paint went among the instances, as they now are and as it was drawn,
@@ -3970,6 +3951,8 @@ let ridings : Array[Riding] = []
 // decoded, and where the row being kept and the list it is in keep it: Ctx::view_ring_fold, Ctx::ride_spot)
 let picture_last : FixedArray[Int] = [-1, -1, -1, -1, 0, 0, -1, -1]
 
+// invar-process-global: immutable shared empty sentinel (a ride spot's picture whose node has no look: RideSpot::look)
+let ride_no_look : FixedArray[Double] = []
 // invar-process-global: immutable shared empty sentinel (a ride spot's picture that took in no edge: RideSpot::fuse)
 let ride_no_fuse : FixedArray[Float] = []
 
@@ -3980,24 +3963,14 @@ let fuse_size : Int = 24
 // invar-process-global: immutable shared empty sentinel (the clip a ride spot's picture took its edge in under: none)
 let ride_no_fuse_clip : FixedArray[Double] = []
 
-let ridings_rows : signals::Ref[Int] = signals::ref_new(0)
-
 let ride_drawn : signals::Ref[Int] = signals::ref_new(0)
 
 let ride_glyphs_gone : signals::Ref[Int] = signals::ref_new(0)
-
-let ride_caps : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 let ride_heads : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: process-wide shared runtime state
 let ride_head_blank : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
-
-let ride_holder_after : Int = 2
-
-let ride_holder_spoil_cooldown : Int = -60
-
-let ride_holder_spoiled_once : Int = 1 << 24
 
 let ride_moves_d_most : Int = 4096
 

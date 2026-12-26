@@ -16,7 +16,7 @@ fn drawn_hash_with_fresh_string_keys() -> Int64 {
         if j == 13 {
           0.0
         } else if kind == 11.0f {
-          shape_pieces_key(c, k)
+          shape_tile_key(c, k)
         } else {
           keys.get("\{c.inst[b + 12].to_double().to_string()} \{c.inst[b + 13].to_double().to_string()}").unwrap_or(-1).to_double()
         }

@@ -1339,6 +1339,7 @@ test "node_look_fold: reentrant visual_look_clear during fold does not register 
     id: cid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0,
     dy: 0.0, ax: 0.0, ay: 0.0, hc: FixedArray::make(0, 0.0), clip: FixedArray::make(0, 0.0), cycle_marks: false,
     spoiled: false, anew: false, layers: false, fields: nav_page_no_fields, slide_deferred: false, nodes: 0, kept: [], pictures: [], cull: list_cull_none,
+    told: true,
   }
   groups_host.v = 1
   list_riding.v = Some(l)

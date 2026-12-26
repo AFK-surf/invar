@@ -1,0 +1,29 @@
+///|
+test "was_placed: what is laid out nowhere, or held by what is, stood nowhere: nothing to go from till it is laid out somewhere again" {
+  let away = signals::signal(false)
+  let page : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let row : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(p : View) {
+      let _ = p.laid_nowhere(Live::By(fn() { away.get() }))
+      page.v = Some(p)
+      let _ = p.box(fn(r : View) {
+        let _ = r.width(Live::Is(Some(120.0))).height(Live::Is(Some(24.0)))
+        row.v = Some(r)
+      })
+    })
+  })
+  guard page.v is Some(p) && row.v is Some(r) else { halt::saying("not built") }
+  debug_assert(!r.was_placed(), "made and not yet placed")
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  debug_assert(p.was_placed() && r.was_placed(), "placed")
+  away.set(true)
+  // (told, and not laid out by it yet: it stands where it was)
+  debug_assert(p.was_placed() && r.was_placed(), "put away, still where it was till it is laid out so")
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  debug_assert(!p.was_placed() && !r.was_placed(), "laid out nowhere: neither the page nor what it holds stood anywhere")
+  away.set(false)
+  debug_assert(!p.was_placed() && !r.was_placed(), "shown again, not laid out yet: where it stood is nowhere")
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  debug_assert(p.was_placed() && r.was_placed(), "laid out somewhere again")
+}

@@ -445,7 +445,7 @@ pub fn View::list_uniform(
       apply(list_uniform_want(n, rh, rg, hh, fh, s.drawn_own(tree), vh_now(), over))
     })
   }
-  s.whole = Some(whole_now)
+  s.whole = Some((whole_now, fn() { 0.0 }))
   let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, fn(held : View) {
     match head {
       Some(make_head) =>

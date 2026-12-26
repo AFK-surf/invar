@@ -225,6 +225,8 @@ test "scroll bar corner clamp: non-crossing dead stop and crossing spike fail on
 }
 
 test "scroll bar corner clamp: unmounting last thumb clears cached clamp slots for surviving nodes" {
+  // (what the judge of sizes keeps, from the first frame on: a run at a rate judges none of these)
+  if test_at_a_rate() { return }
   let show_scroller = signals::signal(true)
   let title_h = signals::signal(30.0)
   let push_h = signals::signal(0.0)

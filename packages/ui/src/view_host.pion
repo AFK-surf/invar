@@ -823,6 +823,14 @@ pub struct ViewPaintWork {
 }
 
 ///|
+/// The counts put back to what they were (`was`).
+fn ViewPaintWork::put_back(self : ViewPaintWork, was : ViewPaintWork) -> Unit {
+  self.made = was.made
+  self.copied = was.copied
+  self.handed = was.handed
+}
+
+///|
 // kept across runs: put back as a run begins (view_forget)
 // moved to 00_init_order.pion: view_paint_work
 
@@ -1406,12 +1414,10 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let prev_replacing = replacing_app.v
   replacing_app.v = prev_replacing || clear_hooks
   let start_epoch = ui_ctx_epoch.v
-  // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
-  view_skip_forget()
+  // the last paint let go with the trees it is of (last_paint.pion)
+  last_paint_forget()
   // (and the covers kept of them, zz_invar_overlay_occlude.pion)
   occlude_forget()
-  alpha_zero_walked.clear()
-  alpha_zero_written.clear()
   flat_why_on.v = false
   flat_why.clear()
   let old_tree = window_zero_tree.v
@@ -1579,13 +1585,10 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   ride_let_go_all()
   stretch_painted.clear()
   island_watches_clear()
-  ridings.clear()
-  ridings_rows.v = 0
+  row_riding.v = None
   view_pictures.clear()
   inst_owners.tree_words.clear()
-  view_paint_work.made = 0
-  view_paint_work.copied = 0
-  view_paint_work.handed = 0
+  view_paint_work.put_back(ViewPaintWork::{ made: 0, copied: 0, handed: 0 })
   reset_frame_damage()
   view_pictures_cut.v = 0
   system_bars_now.set(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
@@ -2678,6 +2681,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   for id in tree.take_held_again() {
     edge_sets.remove_at(id.at, id.gen)
     line_sets.remove_at(id.at, id.gen)
+    last_paint.v.nodes.remove_at(id.at, id.gen)
     if view_blocks.contains_at(id.at, id.gen) {
       edges_anew.put(id, true)
     }
@@ -2692,11 +2696,11 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     edge_sets.remove_at(at, gen)
     line_sets.remove_at(at, gen)
     ride_let_go(id)
-    ride_unkept.remove_at(at, gen)
     island_watch_gone(id)
     view_shape_motion.remove_at(at, gen)
     view_big_fills.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
+    last_paint.v.nodes.remove_at(at, gen)
     if !inst_owners.tree_words.is_empty() {
       inst_owners.tree_words.remove(id)
     }
@@ -3109,6 +3113,8 @@ struct ViewPaintScratch {
   mut raising : Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]
   mut lifting : Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]
   mut grouping : Option[view::NodeId]
+  mut ride_win_w : Double
+  mut ride_win_h : Double
   mut persp_local : Bool
   mut persp_ox : Double
   mut persp_oy : Double
@@ -3150,6 +3156,8 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
     raising: None,
     lifting: None,
     grouping: None,
+    ride_win_w: 0.0,
+    ride_win_h: 0.0,
     persp_local: false,
     persp_ox: 0.0,
     persp_oy: 0.0,
@@ -3284,6 +3292,8 @@ fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
   self.raising = None
   self.lifting = None
   self.grouping = None
+  self.ride_win_w = 0.0
+  self.ride_win_h = 0.0
   self.persp_local = false
   self.persp_ox = 0.0
   self.persp_oy = 0.0
@@ -3868,7 +3878,7 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
       for entry in saturating {
         outer_sats.push((entry.1, entry.2))
       }
-      self.perspective_apply(at, self.ninst, outer_sats=outer_sats)
+      self.perspective_apply(at, self.ninst, outer_sats=outer_sats, tree~)
       paint_walk_saturating_clamp(st, self.ninst)
     } else if pick == 3 {
       let at = collections::opt_unwrap(particling.pop())
@@ -3979,35 +3989,51 @@ fn paint_walk_raise_holds(tree : view::Tree, raised : Array[(view::NodeId, view:
 // the walk's order, and the one being gone through now with where its instances begin. Every block of it on its way
 // whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
 // sent close together, the first still on its way))
-fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : Option[view::NodeId]) -> Unit {
-  paint_walk_lift_close(self, st, tree, next)
-  match next {
-    Some(n) if !raised.is_empty() && !(st.lifting is Some((_, _, Some(_)))) =>
-    match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
-      Some((list, b)) => {
-        ride_spoil()
-        match list_riding.v {
-          // (a sliding page's list held as its picture keeps a block raised in a list of its own: moved within it,
-          // paint_walk_close_list_riding)
-          Some(l) => if !nav_page_lift_within(tree, l, list) { l.spoiled = true }
-          Option::None => ()
-        }
-        match st.lifting {
-          Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
-          Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
-          _ => ()
-        }
+fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : view::NodeId) -> Unit {
+  if st.lifting is Some((_, _, Some(_))) {
+    return
+  }
+  match arr_find_first(raised, fn(r) { r.1 == next || tree.holds_in_order(r.1, next) }) {
+    Some((list, b)) => {
+      ride_spoil()
+      match list_riding.v {
+        // (a sliding page's list held as its picture keeps a block raised in a list of its own: moved within it)
+        Some(l) => if !nav_page_lift_within(tree, l, list) { l.spoiled = true }
+        Option::None => ()
       }
-      Option::None => ()
+      match st.lifting {
+        Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
+        Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
+        _ => ()
+      }
     }
-    _ => ()
+    Option::None => ()
   }
 }
 
 ///|
-/// What paint_walk_lift_to closes as the walk comes to `next` (none: the walk's end): the raised block being gone through
-/// that does not hold it ended, and the list's blocks moved after all it draws once the list does not hold it either.
-fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
+/// Where the next of what is open ends (paint_scope_end), what is raised (paint_walk_lift_to) among it: the block being
+/// gone through, or, none of its list's gone through now, the list.
+fn paint_walk_lift_end(st : ViewPaintScratch, tree : view::Tree, limit : Int, ord : Int) -> Int {
+  match st.lifting {
+    Some((_, _, Some((b, _)))) => paint_scope_end(limit, ord, tree.order_end_of_id(b))
+    Some((list, _, Option::None)) => paint_scope_end(limit, ord, tree.order_end_of_id(list))
+    Option::None => limit
+  }
+}
+
+///|
+/// What paint_walk_lift_to began ended as the walk comes to `next` (none: the walk's end): the raised block being gone
+/// through that does not hold it, and the list's blocks moved after all it draws once the list does not hold it either.
+/// Before what is open round either is closed: a fade's end, an edge put back after what it holds, is neither the
+/// block's nor under it. `close_past` closes what is open and does not hold the node it is given.
+fn paint_walk_lift_close(
+  self : Ctx,
+  st : ViewPaintScratch,
+  tree : view::Tree,
+  next : Option[view::NodeId],
+  close_past : (view::NodeId) -> Unit,
+) -> Unit {
   let held_by = fn(outer : view::NodeId) {
     match next {
       Some(n) => tree.holds_in_order(outer, n)
@@ -4018,6 +4044,16 @@ fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, n
     Some((list, ranges, open)) => {
       let open = match open {
         Some((b, k0)) if !held_by(b) => {
+          // (what is open in it, then its own, within what it drew)
+          close_past(b)
+          if row_riding.v is Some(r) && r.id == b {
+            paint_walk_close_riding(self, st, tree, r)
+          }
+          if (st.rare_open & rm_fast_fade) != 0 {
+            paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, b)
+          }
+          paint_walk_close_effects_within(self, st, tree, b, next)
+          paint_walk_close_scopes_inside(self, st, tree, b)
           if self.ninst > k0 {
             ranges.push((k0, self.ninst))
           }
@@ -4026,6 +4062,9 @@ fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, n
         o => o
       }
       if open is None && !held_by(list) {
+        // (what is open in the list, then its own clips and edges: all it draws. A fade of its own holds its blocks too)
+        close_past(list)
+        paint_walk_close_scopes_inside(self, st, tree, list)
         if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
           paint_walk_saturating_flush(self, st)
           // (the pictures of a sliding page's list it moved, where they lie now: Ctx::nav_page_bake)
@@ -4061,45 +4100,36 @@ fn paint_layers_under(self : Ctx, st : ViewPaintScratch, root : Int, stack : Int
 }
 
 ///|
-/// Where alpha_zero_walked keeps node `at` of the tree `phys`.
-fn alpha_zero_key(phys : Int, at : Int) -> Int64 {
-  (phys.to_int64() << 32) | (at.to_int64() & 0xFFFFFFFFL)
-}
-
-///|
-/// What alpha_zero_walked kept of the tree `phys` let go of, with the tree.
-fn alpha_zero_let_go(phys : Int) -> Unit {
-  let gone : Array[Int64] = []
-  for key in alpha_zero_walked.keys() {
-    if (key >> 32).to_int() == phys {
-      gone.push(key)
-    }
-  }
-  for key in gone {
-    alpha_zero_walked.remove(key)
-  }
-}
-
-///|
-fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
-  // (a block raised in a list within it (a sliding page's, nav_page_lift_within) moved after all that list draws before
-  // the list's own edges and veil are put back: within what it draws, under its veil, as the walk leaving that list
-  // inside it would have)
-  let lift_inside = match st.lifting {
-    Some((list, _, _)) => list != l.id && tree.holds_in_order(l.id, list)
-    Option::None => false
-  }
-  let clipping = st.clipping
+/// What is being drawn to be kept (`r`) ended, all of it drawn. A blur, perspective or particle scope opened inside it
+/// (which spoils it) is closed first, before its clips and edges, as paint_walk_close_list_riding does: else its layer
+/// would take in the edge of what it is drawn in; the fast fades inside it before that, as at a node, and only those: one
+/// round it stays open.
+fn paint_walk_close_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, r : Riding) -> Unit {
   let clipping_out = st.clipping_out
-  let glass_slots = st.glass_slots
-  let glass_open = st.glass_open
-  let ring_buf = st.ring_buf
+  if (st.rare_open & rm_fast_fade) != 0 {
+    paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
+  }
+  if (st.rare_open & rm_nested_effects) != 0 {
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
+  }
+  while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
+  self.ride_end(win_w=st.ride_win_w, win_h=st.ride_win_h)
+}
+
+///|
+/// The effects open in `owner`, its own among them, closed, the innermost first, and what of it is drawn over a scrim
+/// ended, as the walk comes to `next`.
+fn paint_walk_close_effects_within(self : Ctx, st : ViewPaintScratch, tree : view::Tree, owner : view::NodeId, next : Option[view::NodeId]) -> Unit {
   if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, true)
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, owner, true)
   }
   if (st.rare_open & rm_raising) != 0 {
     match st.raising {
-      Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => {
+      Some((rid, _, _, _, _, _)) if tree.holds_in_order(owner, rid) => {
         paint_walk_close_scopes_inside(self, st, tree, rid)
         paint_walk_raise_close(self, st, tree, next)
       }
@@ -4107,19 +4137,20 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
     }
   }
   if (st.rare_open & rm_nested_effects) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, false)
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, owner, false)
   }
+}
+
+///|
+fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let ring_buf = st.ring_buf
+  paint_walk_close_effects_within(self, st, tree, l.id, next)
   let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
   let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
-  if lift_inside {
-    // (all it holds closed first, every edge of its own (its veil among them) left to be put back after the block)
-    let mut own_r = l.rings0
-    while own_r < ring_buf.ids.length() && ring_buf.ids[own_r] == l.id {
-      own_r += 1
-    }
-    paint_walk_close_down(self, st, tree, l.id, keep_c, own_r)
-    paint_walk_lift_close(self, st, tree, next)
-  }
   paint_walk_close_down(self, st, tree, l.id, keep_c, keep_r)
   while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
     clipping_out.truncate(clipping_out.length() - 1)
@@ -4300,8 +4331,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
     // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
-    // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
-    // redraws skip the O(N) tree walk.
+    // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text`.
     let need_prescan = tree_changed ||
     any_scrolled ||
     !scrolled.is_empty() ||
@@ -4413,27 +4443,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // it alone, not by what was left open of a node before it; done again, nothing more is closed)
   // The uncached reference paint also checks scope ownership at every node.
   let reference_walk = !view_blocks_enabled.v
-  // (the window the cull cuts to, as found below (win_w, win_h): what is kept as drawn ends knowing it, Ctx::ride_end)
-  let ride_win : FixedArray[Double] = FixedArray::make(2, 0.0)
-  let close_before = fn(cid : view::NodeId) -> Unit {
-    // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
-    // before anything round it is closed)
-    while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
-      // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
-      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
-      // inside it closed before that, as at a node, and only those: one round it stays open)
-      if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-      }
-      if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-      }
-      while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-        clipping_out.truncate(clipping_out.length() - 1)
-        pop_clip_out()
-      }
-      paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-      self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
+  let close_past = fn(cid : view::NodeId) -> Unit {
+    // (what is being drawn to be kept, all of it drawn as what is next is none of it: ended before anything round it is
+    // closed)
+    if row_riding.v is Some(r) && !tree.holds_in_order(r.id, cid) {
+      paint_walk_close_riding(self, st, tree, r)
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
     if scroll_fastpath_attrib_enabled.v {
@@ -4539,23 +4553,80 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
   }
+  // (and first a raised block left, or the list it is raised in, before what is open round it)
+  let close_before = fn(cid : view::NodeId) -> Unit {
+    if st.lifting is Some(_) {
+      paint_walk_lift_close(self, st, tree, Some(cid), close_past)
+    }
+    close_past(cid)
+  }
+  // (the paint order as the walk starts: one put anew while it goes (a callback laying the tree out, Tree::order_again)
+  // or the tree let go leaves the ends taken in it no measure of the rest, each node then closed as asked)
+  let walk_orders = tree.work.orders
+  // (the same as the walk comes to its `ord`th node, and where the next of what is still open ends: close_min_end)
+  let close_to = fn(ord : Int, cid : view::NodeId) -> Unit {
+    close_before(cid)
+    let mut limit = 2147483647
+    if (st.rare_open & rm_fading.lnot()) != 0 || tree.order_due || tree.gone || tree.work.orders != walk_orders {
+      limit = 0
+    } else {
+      if !fading.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(fading[fading.length() - 1].0))
+      }
+      if row_riding.v is Some(r) {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(r.id))
+      }
+      if list_riding.v is Some(l) {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(l.id))
+      }
+      if !clipping.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(clipping[clipping.length() - 1]))
+      }
+      let rings = ring_buf.ids
+      if !rings.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(rings[rings.length() - 1]))
+      }
+      if !lens_open.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(lens_open[lens_open.length() - 1].0))
+      }
+      if !glass_open.is_empty() {
+        let slot = glass_open[glass_open.length() - 1]
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(glass_slots[slot].id))
+      }
+      if !clipping_out.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(clipping_out[clipping_out.length() - 1]))
+      }
+      if scroll_fastpath_attrib_enabled.v && !scroll_attrib_flat_pending.is_empty() {
+        limit = paint_scope_end(limit, ord, tree.order_end_of_id(scroll_attrib_flat_pending[scroll_attrib_flat_pending.length() - 1].list_id))
+      }
+      // (a raised block, and the list whose blocks are moved after all it draws: before anything after it is drawn)
+      limit = paint_walk_lift_end(st, tree, limit, ord)
+    }
+    st.close_min_end = limit
+  }
+  // (whether any node was drawn in a clip reaching past the window's edge: what lies wholly off the window is left out
+  // once the frame is drawn, view_drop_off_window_insts)
+  let saw_past : FixedArray[Bool] = FixedArray::make(1, false)
   let offsets = fn(c : view::Content) -> Bool {
     st.close_min_end = 0
-    close_before(c.id)
-    // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
-    // (zz_invar_view_skip.pion)
-    if view_skip_active.v {
-      view_skip_close_to_at(tree, c.id.at, c.id.gen)
-      view_skip_spoil()
+    let last = last_paint.v
+    if last.on {
+      self.last_paint_left(last, st, tree.order_end_of_id(c.id) - 1, saw_past, close_to)
+      // (what holds a column scrolled by its offset alone moves with the clock: gone through in each paint; one hidden
+      // by its opacity shows none of that)
+      if last_paint_hidden() || tree.alpha_own(c.id) <= 0.002 {
+        last_paint_loose()
+      } else {
+        last_paint_leans(-1)
+      }
     }
+    close_before(c.id)
     // (in a clip square, or rounded by one shape of its own (a card's corners: kept apart where what it holds is
     // drawn whole as one, push_unclipped_with_round); never in a second, nor in one apart already, nor cut out of)
     let k = clip_top()
     let clip_ok = !clip_has_outer(k) &&
     !clip_is_apart(k) &&
     clip_out_top() < 0
-    // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
-    ride_holder_out()
     // A root-held stacked scrolling container closes open rides/lists in PAINT_ROOT_STACK
     // before painting children, and a sliding tree root can hold PAINT_ROOT_STACK descendants
     // that close its list_riding early; keep both flat to preserve offsets and offsets_flat repaints.
@@ -4567,7 +4638,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (one drawn at no opacity of its own, a page kept off the stage: drawn moved, never kept as one for nothing)
     let whole = !is_root &&
     !root_stack &&
-    ridings.is_empty() &&
+    row_riding.v is Option::None &&
     list_riding.v is Option::None &&
     tree.alpha_own(c.id) > 0.002 &&
     st.grouping is Option::None &&
@@ -4600,7 +4671,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if root_stack {
           why.push("in the window's root layer stack")
         }
-        if !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) {
+        if row_riding.v is Some(_) || list_riding.v is Some(_) || st.grouping is Some(_) {
           why.push("inside a row or a list already drawn whole")
         }
         if (st.rare_open & rm_fading) != 0 {
@@ -4688,29 +4759,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (whether any node of the tree places a line ahead of time, View::words_placed: asked once a paint, what passes over
   // a node out of sight asking how far one reaches only where it is so)
   let placed_any = tree.placed_words_said() > 0
-  // viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
-  // passed over whole; never while anything flies or is raised out of a list (neither counts a change of what holds
-  // it), nor on a frame drawing the rarer scopes whose instances move after they are drawn.
-  alpha_zero_written.clear()
-  view_skip_begin(
-    tree_phys_id,
-    paint_rev,
-    view_cull_enabled.v &&
-    (dr.mode == 0 || is_hits) &&
-    !shooting.v &&
-    revealing is Option::None &&
-    !reveals &&
-    !has_perspectives &&
-    !has_perspective_strips &&
-    !has_particles &&
-    !has_nav_veils &&
-    !has_nav_clips &&
-    !has_raised &&
-    !tree.flies_now(),
-  )
   // (as the cull: none under what moves instances after they are drawn (stretched, scattered, in perspective), nor
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
-  let skip_block = rm_cull_block | rm_unveiling
+  // (nor in an effect's layer, which is drawn where anything is drawn in it, seen there or not: Ctx::perspective_apply)
+  let skip_block = rm_cull_block | rm_unveiling | rm_effecting
   // (the window the cull cuts to besides each node's clip, where it may: the paint's own walk, no shot, dry run nor
   // reveal; (0, 0) where it may not. A node wholly off it is drawn nowhere it shows, its clip reaching past the window's
   // edge or not: view_box_off_window. Never written into a clip: what is drawn is cut as ever)
@@ -4726,8 +4778,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   self.height > 0.0
   let win_w = if win_cut { self.width } else { 0.0 }
   let win_h = if win_cut { self.height } else { 0.0 }
-  ride_win[0] = win_w
-  ride_win[1] = win_h
+  // (what is kept as drawn ends knowing it, Ctx::ride_end)
+  st.ride_win_w = win_w
+  st.ride_win_h = win_h
   // (lists left out far from what their columns show as they are walked, where the window may be cut to; what each
   // list holds asked of it alone (lc_ok), each node as it is come to; zz_invar_list_tree_cull.pion)
   let list_cull_ok = win_cut && list_tree_cull_enabled.v
@@ -4736,10 +4789,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (and passed over with all it holds only where nothing in the tree flies, scatters or turns in perspective out of
   // the clip that holds it)
   let list_cull_sub_ok = !tree.flies_now() && !has_particles && !has_perspectives && !has_perspective_strips
-  // (the glass captures made before the walk, and whether any node was drawn in a clip reaching past the window's
-  // edge: either, and what lies wholly off the window is left out once the frame is drawn, view_drop_off_window_insts)
+  // (the glass captures made before the walk: more made by it, and what lies wholly off the window is left out once the
+  // frame is drawn, view_drop_off_window_insts)
   let glass_run_at = glass_paint.run
-  let saw_past : FixedArray[Bool] = FixedArray::make(1, false)
   view_list_left_past.v = false
   // (the window's own paint, the Tester's reference pass drawing the frame whole again among them: what it left out past
   // each list's band found anew as it ends, view_drop_off_window_insts; a shot's or a dry run's leave the window's as
@@ -4750,7 +4802,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let cycle_nodes = view_cycle_looks.get(tree_phys_id)
   // full-window cover occlusion (zz_invar_overlay_occlude.pion): what is drawn before a cover the frame before drew,
   // found still one, passed over whole; only the paint's own walk, never where anything may be drawn apart from its
-  // order (as the viewport skip has it, and no scrim of the tree's); never the Tester's frame drawn whole to compare
+  // order (what flies, a scrim of the tree's); never the Tester's frame drawn whole to compare
   // (looks_ref_pass: what the paint keeps left as it is)
   let occlude_paint = dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v
   occlude_begin(
@@ -4772,56 +4824,59 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     view::magnifiers_kept().is_empty(),
     cycle_nodes,
   )
-  // (the paint order as the walk starts: one put anew while it goes (a callback laying the tree out, Tree::order_again)
-  // or the tree let go leaves the ends taken in it no measure of the rest, each node then closed as asked)
-  let walk_orders = tree.work.orders
-  // a measured skip can bypass Content only when the visitor has no draw scopes to close.
-  // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
-  let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
-  if view_skip_active.v {
-    Some(fn(ord, pflags, at, gen, x, y, w, h, _a, s) {
-      let ro = st.rare_open
-      if at == 0 || !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) ||
-      (ro & rm_fading.lnot()) != 0 || has_raised || !lens_open.is_empty() || !glass_open.is_empty() ||
-      !ring_buf.ids.is_empty() || !clipping_out.is_empty() {
+  // (what is as the last paint drew it copied from that, what lies far past its clip passed over: last_paint.pion. This
+  // paint kept for the next where it is the window's own, every node of it gone through where that is asked for)
+  let passes_over = view_skip_enabled.v && view_cull_enabled.v && !shooting.v && revealing is Option::None
+  let round_kept = self.last_paint_begin(
+    tree_phys_id,
+    passes_over && occlude_paint && view_blocks_enabled.v && !rec_whole.v && physical_equal(st, view_paint_scratch),
+    paint_rev,
+    win_cut,
+  )
+  let last = last_paint.v
+  let kept_paint = last.on
+  let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool] =
+  if passes_over && last.tree == tree_phys_id && (dr.mode == 0 || is_hits) {
+    Some(fn(ord, pflags, at, gen, x, y, w, h, a, s, ux, uy) {
+      if at == 0 || st.grouping is Some(_) {
         return false
       }
-      // (before the end of every scope still open, the innermost clip and fade among them: held by both, a fade open
-      // never none, close_before)
-      if ord >= st.close_min_end || tree.order_due || tree.gone || tree.work.orders != walk_orders || reference_walk {
-        if !clipping.is_empty() {
-          let top = clipping[clipping.length() - 1]
-          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
-            return false
-          }
+      let still = !(tree.order_due || tree.gone || tree.work.orders != walk_orders)
+      if last.on {
+        if !still {
+          last_paint_lost()
+          return false
         }
-        // A fade only changes emitted instances. Keep using the visitor at its
-        // boundary so it closes the scope before reaching the next sibling.
-        if (ro & rm_fading) != 0 {
-          if fading.is_empty() {
-            return false
-          }
-          let top = fading[fading.length() - 1].0
-          if !tree.holds_in_order_at(top.at, top.gen, at, gen) {
-            return false
-          }
-        }
+        self.last_paint_left(last, st, ord, saw_past, close_to)
+      } else if ord >= st.close_min_end || !still || (st.rare_open & rm_fading.lnot()) != 0 {
+        // (nothing passed over where the walk may have what it left still to close, or draw the edge of)
+        return false
       }
-      view_skip_close_to_at(tree, at, gen)
+      let kept = last.come_to(at, gen)
       if (cycle_nodes is Some(nodes) && nodes.get_at(at, gen) is Some(Some(_))) ||
       (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, view::NodeId::{ at, gen })) ||
       (has_scrolled && view_skip_holds_scrolled_at(tree, at, gen, scrolled)) {
         return false
       }
+      // (what a cover drawn after it hides is never drawn: the visitor's, zz_invar_overlay_occlude.pion)
+      if last.on && !(occlude_ord.v > 0 && ord < occlude_ord.v) && kept is Some(e) &&
+      self.last_paint_again(last, e, st, tree, at, gen, x, y, a, s, ux, uy, saw_past) {
+        return true
+      }
+      // (nor in what is moved once it is drawn)
+      if (st.rare_open & skip_block) != 0 || !lens_open.is_empty() {
+        return false
+      }
       let k = clip_top()
-      if view_skip_try_at(tree, at, gen, x, y, s, k) {
+      if kept is Some(e) && last.far(e, tree, at, gen, x, y, s, k) {
         return true
       }
       // A plain leaf beyond the prefetch margin would emit nothing. Check
       // the exact cull as well, since an empty clip has no prefetch region.
+      // (not in a list, which is told of each it leaves out)
       let sw = w * s
       let sh = h * s
-      if dr.mode != 0 || pflags != 0 || k < 0 || !(sw >= 0.0 && sh >= 0.0) ||
+      if list_riding.v is Some(_) || dr.mode != 0 || pflags != 0 || k < 0 || !(sw >= 0.0 && sh >= 0.0) ||
       view_near_clip(x, y, sw, sh, k, s) ||
       !(x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + sw < clip_stack[k] || y + sh < clip_stack[k + 1]) ||
       !tree.plain_paint_leaf_at(at, gen) || tree_draws_overlay_at(at, gen) ||
@@ -4830,16 +4885,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       view_shape_motion.contains_at(at, gen) || ride_kept.contains_at(at, gen) {
         return false
       }
-      view_skip_plain_leaf(x, y, sw, sh, s)
+      if last.on {
+        last.open[last.depth - 1].reach(x, y, x + sw, y + sh, s, false)
+        last_paint_unmade()
+      }
+      ride_reached(x, y, x + sw, y + sh)
+      walk_counts.far_plain += 1
       true
     })
   } else {
     None
   }
-  // (the paint's own records, each the one there is: glass_paint, clip_stack, ridings)
+  // (the paint's own records, each the one there is: glass_paint, clip_stack)
   let gp = glass_paint
   let cs = clip_stack
-  let rides = ridings
   // (the window's own paint: what it draws of its sliding pages as their pictures stamped with it, nav_page_layer.pion)
   let npl_walk = if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v { nav_page_layer_walk_begin() } else { -1 }
   tree.each_drawn_paint_nodes_ord(fn(walk_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
@@ -4851,57 +4910,36 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let closing = walk_ord >= st.close_min_end || (st.rare_open & rm_fading.lnot()) != 0 || tree.order_due ||
     tree.gone || tree.work.orders != walk_orders || reference_walk
     if closing {
-      close_before(cid)
+      close_to(walk_ord, cid)
     }
-    let mut no_rides = rides.is_empty()
+    let mut no_rides = row_riding.v is Option::None
     let mut list_now = list_riding.v
-    if closing {
-      let mut limit = 2147483647
-      if (st.rare_open & rm_fading.lnot()) != 0 || tree.order_due || tree.gone || tree.work.orders != walk_orders {
-        limit = 0
-      } else {
-        if !fading.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(fading[fading.length() - 1].0))
-        }
-        if !no_rides {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(rides[rides.length() - 1].id))
-        }
-        if list_now is Some(l) {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(l.id))
-        }
-        if !clipping.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(clipping[clipping.length() - 1]))
-        }
-        let rings = ring_buf.ids
-        if !rings.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(rings[rings.length() - 1]))
-        }
-        if !lens_open.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(lens_open[lens_open.length() - 1].0))
-        }
-        if !glass_open.is_empty() {
-          let slot = glass_open[glass_open.length() - 1]
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(glass_slots[slot].id))
-        }
-        if !clipping_out.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(clipping_out[clipping_out.length() - 1]))
-        }
-        if scroll_fastpath_attrib_enabled.v && !scroll_attrib_flat_pending.is_empty() {
-          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(scroll_attrib_flat_pending[scroll_attrib_flat_pending.length() - 1].list_id))
-        }
-      }
-      st.close_min_end = limit
-    }
     // (drawn before the frame's cover, holding neither it nor the focus: passed over whole, zz_invar_overlay_occlude.pion)
     if occlude_ord.v > 0 &&
     occlude_passes(tree, walk_ord, cat, cgen, no_rides && list_now is Option::None && st.grouping is Option::None) {
-      if view_skip_active.v {
-        view_skip_close_to_at(tree, cat, cgen)
-        view_skip_spoil()
-      }
+      last_paint_leans(-1)
       return true
     }
-    paint_nodes_walked.v = paint_nodes_walked.v + 1
+    walk_counts.walked += 1
+    let cycle_mark = cycle_nodes is Some(nodes) && nodes.get_at(cat, cgen) is Some(Some(_))
+    if last.on {
+      view_skip_box(tree, p, x_in, y_in, s_in, placed_any)
+      let unsteady = cycle_mark || (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, cid))
+      let loose = unsteady || view_skip_special_at(tree, p, pflags, has_tree_scrims)
+      self.last_paint_enter(last, st, tree, walk_ord, cid, x_in, y_in, a, s_in, ux_in, uy_in, saw_past, loose)
+      // (what moves by the clock, is drawn apart from the walk's order or from what the tree marks as changed, and what
+      // hides all of the window drawn before it, found again in each paint: occlude_verify)
+      if unsteady ||
+      p.hosted ||
+      p.bones != 0L ||
+      (pflags & last_paint_apart) != 0 ||
+      (has_nav_veils && nav_veils.contains_at(cat, cgen)) ||
+      (has_nav_clips && nav_clips.contains_at(cat, cgen)) ||
+      (has_tree_scrims && tree.scrim_of(cid)) ||
+      ((p.ground & 0xFFL) == 0xFFL && x_in <= 0.0 && y_in <= 0.0 && x_in + p.w * s_in >= self.width && y_in + p.h * s_in >= self.height) {
+        last_paint_leans(-1)
+      }
+    }
     if tree_sticks {
       match tree.sticky_room_of(cid) {
         Some(room) => {
@@ -4913,8 +4951,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if has_raised {
-      st.close_min_end = 0
-      paint_walk_lift_to(self, st, tree, raised, Some(cid))
+      paint_walk_lift_to(self, st, tree, raised, cid)
+      st.close_min_end = paint_walk_lift_end(st, tree, st.close_min_end, walk_ord)
     }
     // A transparent window can still start a fade or saturation scope for its descendants.
     if cat == 0 && !p.clips && p.ground == 0L && !p.has_words_or_runs && !p.has_picture && !p.has_glass &&
@@ -4928,25 +4966,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut s = s_in
     let mut ux = ux_in
     let mut uy = uy_in
-    let cycle_mark = cycle_nodes is Some(nodes) && nodes.get_at(cat, cgen) is Some(Some(_))
-    // viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
-    // culled, as measured the last time it was gone through and unchanged since; else measured as it is gone through.
-    if view_skip_active.v {
-      view_skip_close_to_at(tree, cat, cgen)
-      let sk = cs.length() - clip_n
-      let node_unsteady = cycle_mark || (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, cid))
-      if !node_unsteady &&
-      st.grouping is Option::None &&
-      no_rides &&
-      list_now is Option::None &&
-      (st.rare_open & skip_block) == 0 &&
-      lens_open.is_empty() &&
-      !(has_scrolled && view_skip_holds_scrolled_at(tree, cat, cgen, scrolled)) &&
-      view_skip_try_at(tree, cat, cgen, x, y, s, sk) {
-        return true
-      }
-      view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady, placed_any)
-    }
     if has_perspectives && st.persp_local {
       x = x - st.persp_ox
       y = y - st.persp_oy
@@ -4972,7 +4991,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (a sliding page drawn again from its picture, none of it gone through: nav_page_layer.pion)
       if !in_unsnapped_scope && has_nav_veils &&
       self.nav_page_replay(tree, cid, paint_rev, x, y, a, ux, uy, s, sdx, sdy, cw * s, ch * s, clipping.length(), ring_buf.ids.length()) {
-        view_skip_spoil()
+        last_paint_kept_again()
         return true
       }
       // (one scrolled one way alone by its column's scroll, its clip and its rows' places told it alone: what lies far
@@ -4997,8 +5016,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let hc = collections::fixed_array_makei(4, fn(j) { cs[at + j] })
           self.list_again(k, cid, (x - k.x) - k.ax(), (y - k.y) - k.ay(), s, sdx, sdy, hc, across=lc_row, col=tree.scroll_off_by(cid))
           view_paint_work.copied = view_paint_work.copied + k.nodes()
-          // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
-          view_skip_spoil()
+          last_paint_kept_again()
           return true
         }
         Option::None => {
@@ -5007,6 +5025,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
           self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 })
+          last_paint_shut()
           list_now = list_riding.v
           // (a sliding page's list: its size told to its end, where it may be held as its picture)
           if has_nav_veils && npl_walk >= 0 && !in_unsnapped_scope && nav_veil_looks.contains(cid) {
@@ -5040,10 +5059,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    // (a list's row: drawn as kept, moved, where nothing of it changed since and it is only moved (Ctx::ride_kept_for),
-    // all it holds passed over; else drawn, and kept as it ends where it can be drawn so again. So too what else holds
-    // others, gone through again and again with nothing of it changed (ride_holder), in a row or in none, not in a list
-    // drawn whole as one but in its rows; one found holding a row or an old view let be, never begun again)
+    // (a list's row: drawn as kept, moved, where nothing of it changed since and it is only moved (Ctx::ride_kept_for_at),
+    // all it holds passed over; else drawn, what of it did not change copied (Ctx::last_paint_row), and kept as it ends)
     let nav_clip = if has_nav_clips {
       match nav_clips.get_at(cat, cgen) {
         Some(clip) => {
@@ -5207,11 +5224,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           if at >= 0 {
             list_near = l.cull.near(lb0, lb1, lb2, lb3, s)
             if sub && !list_near {
-              l.cull.note(at, lb0, lb1, lb2, lb3)
-              l.cull.leave(at)
-              // (what it holds not measured: zz_invar_view_skip.pion)
-              view_skip_spoil()
-              list_cull_passed.v = list_cull_passed.v + 1
+              // (its clip may reach past its foot)
+              last_paint_foot(clip_h)
+              l.cull.pass(at, lb0, lb1, lb2, lb3)
               return true
             }
             list_off = at
@@ -5229,9 +5244,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     revealing is Option::None
     // (its own box (its shadow's halo, a glass's edge with it) wholly off the window, in a clip reaching past the
     // window's edge or not (a panel half out of it): culled below as well, where the window may be cut to (win_w) and
-    // it is not in a list drawn whole as one; nor begun as kept itself. In a row or holder being kept, that row not kept
-    // (as off_window: a row kept with a hole the window's edge cut would show it as the window grows or the row moves;
-    // a warm holder culls what a cold one culls))
+    // it is not in a list drawn whole as one; nor begun as kept itself. In a row being kept, that row not kept whole
+    // (as off_window: a row kept with a hole the window's edge cut would show it as the window grows or the row moves))
     let win_here = win_w > 0.0 &&
     list_now is Option::None &&
     st.grouping is Option::None &&
@@ -5255,7 +5269,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (cs.length() - clip_n < 0 || !view_box_outside_clip_across(p, x, y, s, cs.length() - clip_n, px0, px0 + pw))
     // (left out as it is walked only while no glass of the frame may yet take what is drawn next as its own: after it,
     // drawn as ever, its instances left out once the frame is drawn, view_drop_off_window_insts)
-    let off_view = off_view_geom && !glass_share_open()
+    let off_view = off_view_geom && !last_paint_glass_open()
     // (in a clip reaching past the window's edge, reaching past that edge itself or drawing past its box: what of it
     // lies off the window may be left out once the frame is drawn; never kept in a row, nor kept itself, as a row is
     // drawn again whole: a warm frame draws what a cold one does)
@@ -5299,43 +5313,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let win_spoils = off_window ||
     off_view_geom ||
     (clip_past && view_box_across_window(dmin(x, px0), y, dmax(x + cw * s, px0 + pw) - dmin(x, px0), ch * s, win_w, win_h))
-    // (hidden by an opacity of its own, said and still (View::alpha 0, no look of its own nor cycle changing it, no
-    // reveal under way): nothing of it is drawn, nor pressed, till that opacity changes, which is told and painted
-    // again. Walked once all of it, its unseen words and pictures asked ahead, then passed over whole, none of what it
-    // holds walked (a sheet built and kept closed at 0), while what it draws, where things are drawn, the scale and
-    // the glyph atlas stay as they were then; a hit's walk, a shot's and a dry run's as ever)
-    // (inside no row nor list drawn whole as one, nothing flying: what those note of what it holds noted as ever)
-    if a <= 0.002 && dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !reveals && !cycle_mark &&
-    no_rides &&
-    list_now is Option::None &&
-    !tree.flies_now() &&
-    tree.alpha_own(cid) <= 0.002 &&
-    !tree.has_node_look(cat) {
-      let k = cs.length() - clip_n
-      let now = AlphaZeroWalk::{
-        gen: cgen,
-        drawn: tree.drawn_rev(cid),
-        places: tree.places_rev(),
-        x,
-        y,
-        s,
-        clip: if k < 0 { (0.0, 0.0, 0.0, 0.0) } else { (cs[k], cs[k + 1], cs[k + 2], cs[k + 3]) },
-        window: (self.width, self.height, self.scale),
-        ahead: words_ahead_able(),
-        atlas: atlas_said.v.unwrap_or(-1),
-      }
-      let key = alpha_zero_key(tree_phys_id, cat)
-      if alpha_zero_walked.get(key) == Some(now) && !glyphs_lost.v {
-        // (nothing of it measured: what holds it measured anew, zz_invar_view_skip.pion)
-        view_skip_spoil()
-        return true
-      }
-      alpha_zero_walked.set(key, now)
-      alpha_zero_written.push(key)
-    }
-    // A warm holder must cull the same nodes as a cold one. Never replay a row with a window-sized hole.
+    // Never replay a row with a window-sized hole.
     if win_spoils && !no_rides {
-      ride_spoil()
+      ride_spoil_moved()
     }
     // (one hidden by its opacity is never kept as drawn: nothing of it is drawn, what it asks ahead asked as it is walked)
     if (st.rare_open & rm_ride_block) == 0 &&
@@ -5354,21 +5334,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     !(has_particles && tree.lift_particle_of(cid) is Some(_)) &&
     !(has_perspectives && perspective_node_active(tree_phys_id, cid)) &&
     !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) {
-      let lc_off_along = match list_now {
-        Some(l) if list_off >= 0 && !l.cull.across_at(list_off) => true
-        _ => false
-      }
-      let row = ridings_rows.v == 0 &&
-      ((ride_may_wh(cw, ch, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides_at(cid, hosted, bones))
-      if row && !lc_off_along {
-        ride_holder_out()
-      }
-      let holder = !row &&
-      (!no_rides || list_now is Option::None) &&
-      (!lc_off_along || ride_kept.contains_at(cat, cgen)) &&
-      ride_holder_at(tree, p, paint_rev, x, y, a)
-      // (what is drawn grown or shrunk is none by itself: kept with what holds it)
-      if (row || holder) && s == 1.0 {
+      // (what is drawn grown or shrunk is none by itself: kept with what holds it; one in another, in that alone)
+      if no_rides &&
+      s == 1.0 &&
+      ((ride_may_wh(cw, ch, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides_at(cid, hosted, bones)) {
         match self.ride_kept_for_at(tree, cid, hosted, x, y, a, s, ux, uy) {
           Some(k) => {
             // (a row kept lying wholly outside its list's cut where it would be drawn again, and not near enough to what
@@ -5379,14 +5348,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                   let b = list_cull_box
                   let at = l.cull.side(b[0], b[1], b[2], b[3], true)
                   if at >= 0 {
-                    l.cull.note(at, b[0], b[1], b[2], b[3])
                     // (its pictures asked ahead where it lies near what shows, as were it walked)
                     if l.cull.near(b[0], b[1], b[2], b[3], s) {
                       self.list_cull_kept_spots(k, x - k.x, y - k.y)
                     }
-                    l.cull.leave(at)
-                    view_skip_spoil()
-                    list_cull_passed.v = list_cull_passed.v + 1
+                    l.cull.pass(at, b[0], b[1], b[2], b[3])
+                    last_paint_kept_again()
                     return true
                   }
                 }
@@ -5426,25 +5393,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 cycle_mark,
               )
             }
-            // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
-            view_skip_spoil()
+            last_paint_kept_again()
             return true
           }
-          // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
-          // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
-          Option::None if holder && ride_kept.contains_at(cat, cgen) => {
-            ride_holder_moved(cid)
-            if lc_off_along && !no_rides {
-              ride_spoil()
-            }
-          }
-          Option::None if lc_off_along => {
-            if !no_rides {
-              ride_spoil()
-            }
-          }
+          // (off the list's cut the way it scrolls: drawn as it comes)
+          Option::None if list_now is Some(l) && list_off >= 0 && !l.cull.across_at(list_off) => ()
           Option::None => {
-            self.ride_begin_at(cid, cw, ch, paint_rev, x, y, a, ux, uy, clipping.length(), ring_buf.ids.length(), island=hosted, holder=holder)
+            self.last_paint_row(cid, x, y, ux, uy)
+            self.ride_begin_at(cid, cw, ch, paint_rev, x, y, a, ux, uy, clipping.length(), ring_buf.ids.length(), island=hosted)
             no_rides = false
             st.open_scope(tree, walk_ord)
           }
@@ -5452,7 +5408,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if !no_rides || list_now is Some(_) {
-      ride_node_at(cid, pcw, ch, hosted, bones, has_glass, px0, y, s, false)
+      ride_node_at(cid, pcw, ch, hosted, bones, has_glass, px0, y, s, p.adaptive_ink)
     }
     // (what reveals what it holds, its reveal not yet begun: none of it seen (@view.Tree::each_drawn_in_order), a frame
     // asked for till its way is over, so that it is drawn as it begins)
@@ -5463,6 +5419,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if a <= 0.002 {
+      last_paint_unmade()
       ride_note_cycling(tree, cid)
       // (its words, laid out and not seen (a title faded in as a page scrolls, a page's bar before it shows): shaped
       // and their glyphs handed to the host to draw ahead, near the clip and at their own size only, as what is culled
@@ -5470,9 +5427,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if (p.has_words_or_runs || p.has_words_drawn) && bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
       (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
       view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) &&
-      view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) &&
-      hidden_words_budget_left(frame_serial.v) {
-        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+      view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) {
+        if hidden_words_budget_left(frame_serial.v) {
+          view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+        }
+        // (the frame's share of them spent, not all of them may have been asked: come to again, last_paint.pion)
+        if !hidden_words_budget_left(frame_serial.v) {
+          last_paint_anew()
+        }
       }
       // bound offscreen prefetch to near-clip margin against the active clip,
       // then push clipping containers' clips (respecting `clips_way`) for their children so
@@ -5530,21 +5492,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             }
           }
         }
-        // Close and spoil every open Riding/ListRiding before paint_walk_close_all shrinks clip_stack.
-        while riding_now() is Some(r) {
+        // Close and spoil the open Riding/ListRiding before paint_walk_close_all shrinks clip_stack.
+        if row_riding.v is Some(r) {
           r.spoiled = true
-          if (st.rare_open & rm_fast_fade) != 0 {
-            paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-          }
-          if (st.rare_open & rm_nested_effects) != 0 {
-            paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-          }
-          while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-            clipping_out.truncate(clipping_out.length() - 1)
-            pop_clip_out()
-          }
-          paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-          self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
+          paint_walk_close_riding(self, st, tree, r)
         }
         no_rides = true
         if list_riding.v is Some(l) {
@@ -5587,6 +5538,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             _ => ()
           }
         }
+        last_paint_over_all(st)
       }
     }
     if (pflags & view::PAINT_OVER_SCRIM) != 0 && (st.rare_open & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) {
@@ -5939,6 +5891,46 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut ring_count = 0
     // (where its block began, its edge ring's first if it drew nothing under it: ring_fold_mode)
     let mut ring_block_at = -1
+    // (whether nothing of its own is drawn, as below)
+    let culled = !hosted && view_cull_enabled.v && !cycle_mark &&
+    // when adding effects before this cull, keep skip_at eligibility in sync.
+    // cull shadowed nodes too once their full shadow halo (`3 * max(blur, 0) * s + 2`) lies outside clip.
+    (
+      (if placed_here { view_box_outside_clip_across(p, x, y, s, k, px0, px0 + pw) } else { view_box_outside_clip_at(p, x, y, s, k) }) ||
+      // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
+      // off_window was found, letting it out of that clip or raising it over the window)
+      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height)) ||
+      // (wholly off the window though its clip reaches into it, asked again so: view_box_off_window)
+      (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h)) ||
+      // (wholly outside the cut of the list it is in, nothing raising, lifting or holding it at a top opened since: ListCull)
+      (list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0) ||
+      // (in a clip said on every side and empty, which stays so as it is moved: nothing of it shows; a picture's still
+      // asked for as it is walked, a 0 high band about to open)
+      (
+        !has_image &&
+        !p.has_glass &&
+        list_tree_cull_enabled.v &&
+        dr.mode == 0 &&
+        !shooting.v &&
+        !dry_run_glyphs.v &&
+        occlude_ord.v < 0 &&
+        // (while a glass may yet take what is drawn next as its own too: drawing nothing on any renderer, it gives no
+        // capture anything, glass_local_share_ok)
+        // (nothing it holds or shows elsewhere going on off the window: a field's caret, a native view told hidden,
+        // a look of its own)
+        !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
+        list_cull_clip_void(k)
+      )
+    ) &&
+    (st.rare_open & rm_cull_block) == 0 &&
+    lens_open.is_empty() &&
+    turn == 0.0 &&
+    !ground_drawn.reshaped() &&
+    ring_w == 0.0 &&
+    halo_w <= 0.0 &&
+    cblur <= 0.0 &&
+    (pflags & (view::PAINT_WORDS_EDGE | view::PAINT_GROUP_ALPHA | view::PAINT_SATURATION)) == 0 &&
+    (perspective_strip_nodes.is_empty() || !perspective_strip_has(tree_phys_id, cid))
     // (how far its box's edges are moved to lie on whole pixels, edge_set.pion: only of what has one that shows, or cuts;
     // most are on whole pixels as they are laid out, nothing kept of them (Ctx::edges_set): asked first)
     if !is_hits {
@@ -5959,7 +5951,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // (in a perspective's layer, on the layer's own pixels: the same wherever the layer is put)
         let (ex, ey) = if (st.rare_open & rm_perspectiving) != 0 { persp_layer_at(perspectiving, gx, gy) } else { (gx, gy) }
         let how = edges_how(tree, cid, p, ground_drawn, gw, gh, x + (gx - ux) * s, y + (gy - uy) * s, x + (gx - ux + gw) * s, y + (gy - uy + gh) * s, fading)
-        self.edges_now(self.edges_set(tree, cid, ex, ey, gw, gh, how, if own && ground_drawn.reshaped() && s == 1.0 { self.edges_in(tree, cid, ex - gx + ux, ey - gy + uy, x, y) } else { None }, draws_any, scrolled, by_offset), s)
+        let within = if own && ground_drawn.reshaped() && s == 1.0 {
+          // (set by the edges of the box it lies in: Ctx::edges_in)
+          self.edges_in(tree, cid, ex - gx + ux, ey - gy + uy, x, y)
+        } else {
+          None
+        }
+        self.edges_now(self.edges_set(tree, cid, ex, ey, gw, gh, how, within, draws_any, !culled, scrolled, by_offset), s)
       } else if self.set_on {
         self.edges_now(edge_set_none, s)
       }
@@ -5969,6 +5967,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.set_oy = ey - uy
       }
     }
+    // (its ground as its outer ring goes round it, where it has one: ring_ground; from where its box's edges are set)
+    let ringed = if ring_w != 0.0 && bones == 0L { ring_ground(tree.paint_content_at(node_at), x + self.set_dx * s, y + self.set_dy * s, s, ground_drawn) } else { Option::None }
     // Invariant C: open `st.saturating` once the node passes visibility/culling checks, before any
     // branch that emits instances (including `hosted` legacy views and `!view_draws_at` strips).
     let csat = if (pflags & view::PAINT_SATURATION) != 0 { tree.saturation_of(cid) } else { 1.0 }
@@ -5984,7 +5984,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if hosted && bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.pion)
-      self.emit_bone(x, y, cw * s, ch * s, bone_shape_r(p.radius * s, cw * s, ch * s), bones, a)
+      self.emit_bone(x, y, cw * s, ch * s, bone_shape_r(p.radius * s, cw * s, ch * s), bones, a) |> ignore
     } else if hosted {
       if old_whole.v {
         // (the one old view the whole window: the old frame's, what it takes presses at its own, at the window's
@@ -6036,45 +6036,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           glyphs_cut_held.v = glyphs_cut_held.v - 1
         }
       }
-    } else if view_cull_enabled.v && !cycle_mark &&
-    // when adding effects before this cull, keep skip_at eligibility in sync.
-    // cull shadowed nodes too once their full shadow halo (`3 * max(blur, 0) * s + 2`) lies outside clip.
-    (
-      (if placed_here { view_box_outside_clip_across(p, x, y, s, k, px0, px0 + pw) } else { view_box_outside_clip_at(p, x, y, s, k) }) ||
-      // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
-      // off_window was found, letting it out of that clip or raising it over the window)
-      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height)) ||
-      // (wholly off the window though its clip reaches into it, asked again so: view_box_off_window)
-      (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h)) ||
-      // (wholly outside the cut of the list it is in, nothing raising, lifting or holding it at a top opened since: ListCull)
-      (list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0) ||
-      // (in a clip said on every side and empty, which stays so as it is moved: nothing of it shows; a picture's still
-      // asked for as it is walked, a 0 high band about to open)
-      (
-        !has_image &&
-        !p.has_glass &&
-        list_tree_cull_enabled.v &&
-        dr.mode == 0 &&
-        !shooting.v &&
-        !dry_run_glyphs.v &&
-        occlude_ord.v < 0 &&
-        // (while a glass may yet take what is drawn next as its own too: drawing nothing on any renderer, it gives no
-        // capture anything, glass_local_share_ok)
-        // (nothing it holds or shows elsewhere going on off the window: a field's caret, a native view told hidden,
-        // a look of its own)
-        !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
-        list_cull_clip_void(k)
-      )
-    ) &&
-    (st.rare_open & rm_cull_block) == 0 &&
-    lens_open.is_empty() &&
-    turn == 0.0 &&
-    !ground_drawn.reshaped() &&
-    ring_w == 0.0 &&
-    halo_w <= 0.0 &&
-    cblur <= 0.0 &&
-    (pflags & (view::PAINT_WORDS_EDGE | view::PAINT_GROUP_ALPHA | view::PAINT_SATURATION)) == 0 &&
-    (perspective_strip_nodes.is_empty() || !perspective_strip_has(tree_phys_id, cid)) {
+    } else if culled {
       // (wholly outside the clip it is drawn in, where it is drawn (moved, grown, what holds it scrolled): nothing of its own
       // drawn or made, no glyph of its words asked of the host, as the old frame paints nothing of what lies outside its
       // clip where it is drawn (scene.pion's paint, what is moved carried: draw_carries); not where what it draws may lie
@@ -6084,6 +6046,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (its words shaped ahead only where it is drawn at its own size: drawn grown or shrunk (a `.scale(...)` spring
       // between its ends), its words are laid out at their own size of words and drawn scaled (Ctx::view_made's
       // glyph_scale), so glyphs shaped at a passing scale's size are ones no frame draws, each a size the host keeps)
+      last_paint_unmade()
       // (left out by its list's cut: how far in it reaches kept with the list, a row being kept not kept with a hole in
       // it; its words and picture asked ahead only near what shows, ListCull)
       if list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0 {
@@ -6094,7 +6057,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           Option::None => ()
         }
-        list_cull_left.v = list_cull_left.v + 1
+        walk_counts.list_left += 1
       }
       // (left out by its list's cut: its plain words too, a few a frame, where it is drawn (its phase, which its layout
       // could only guess), so that they are drawn before the column brings them in: view_words_ahead_at)
@@ -6126,7 +6089,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     } else {
       if (cblur > 0.0 || ga < 0.9999) && !is_hits {
-        ride_spoil()
+        ride_spoil_moved()
         // (faded as one alone, its layer moves with the list as any instance of it does: kept with it, list_ride_end)
         match list_now {
           Some(l) => if cblur > 0.0 { l.spoiled = true } else { l.layers = true }
@@ -6165,6 +6128,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let seal_fail_safe = ring_w < 0.0 || turn != 0.0 || !(s > 0.0)
         let seal_out = dmax(ring_w, 0.0) * s
         let seal_pad = 1.0 / dmax(self.scale, 1.0)
+        let (sx0, sy0, sx1, sy1) = match ringed {
+          Some((c, rx, ry)) => (rx - seal_out, ry - seal_out, rx + c.w * s + seal_out, ry + c.h * s + seal_out)
+          Option::None => (x, y, x, y)
+        }
         if !has_perspectives || !st.persp_local {
           for f in fading {
             if !tree.drawn_clear_of(cid, f.0) {
@@ -6175,7 +6142,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 in_fade = true
                 if ring_w == 0.0 ||
                 seal_fail_safe ||
-                fade_band_reaches(f.1, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
+                fade_band_reaches(f.1, (start, top, end, foot), sx0, sy0, sx1, sy1, seal_pad) {
                   seal_in_fade = true
                   break
                 }
@@ -6198,7 +6165,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                 }
                 if ring_w == 0.0 ||
                 seal_fail_safe ||
-                fade_band_reaches(f_rect, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
+                fade_band_reaches(f_rect, (start, top, end, foot), sx0, sy0, sx1, sy1, seal_pad) {
                   seal_in_fade = true
                   break
                 }
@@ -6222,19 +6189,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (where nothing moves, turns or scatters what it draws apart from the ring drawn after it: its ground made to meet
       // that ring exactly instead, faded or not, ring_seam_of; else the seal under it where it may be)
       let mut ring_seam = (0.0, 0.0)
-      if ring_w != 0.0 &&
-      bones == 0L &&
-      !cycle_mark &&
-      !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
-      (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None) &&
-      (st.rare_open & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 {
-        let c = tree.paint_content_at(node_at)
-        if turn == 0.0 && (pflags & view::PAINT_TURN) == 0 && !ground_drawn.reshaped() {
-          ring_seam = ring_seam_of(tree, c, self.scale)
+      match ringed {
+        Some((c, rx, ry)) if !cycle_mark &&
+        !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
+        (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None) &&
+        (st.rare_open & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 => {
+          if turn == 0.0 && (pflags & view::PAINT_TURN) == 0 {
+            ring_seam = ring_seam_of(tree, c, self.scale)
+          }
+          if ring_seam.0 <= 0.0 && !seal_in_fade {
+            self.emit_flush_outer_ring_seal(tree, c, rx, ry, a_eff, s, turn, dw=self.set_dw, dh=self.set_dh)
+          }
         }
-        if ring_seam.0 <= 0.0 && !seal_in_fade {
-          self.emit_flush_outer_ring_seal(tree, c, x + self.set_dx * s, y + self.set_dy * s, a_eff, s, ground_drawn, turn, dw=self.set_dw, dh=self.set_dh)
-        }
+        _ => ()
       }
       let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
@@ -6281,7 +6248,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           s,
           k_block,
           (st.rare_open & (rm_sticky_room | rm_nav_scope).lnot()) == 0 &&
-          occlude_ridings_hold(tree, cid) &&
+          occlude_riding_holds(tree, cid) &&
           list_now is Option::None &&
           st.grouping is Option::None &&
           lens_open.is_empty() &&
@@ -6316,6 +6283,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       if has_glass && !glass_drawn_solid_at(tree, node_at, true) {
+        // (it takes in what lies under it, whatever that is by now)
+        last_paint_leans(-1)
         match view_blocks.get_at(cat, cgen) {
           Option::Some(b) if b.extra.glass_layer > 0 && b.glass_at() >= 0 => {
             ride_spoil()
@@ -6381,13 +6350,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (an outer concentric ring round it, captured under what holds it before its own clip is pushed, drawn after what it holds)
     let mut outer_ring_at = -1
     let mut outer_ring_count = 0
-    if ring_w != 0.0 && bones == 0L {
-      let prev_round = self.corners_round
-      self.corners_round = round
-      let (oa, oc) = self.emit_outer_ring(tree, tree.paint_content_at(node_at), x + self.set_dx * s, y + self.set_dy * s, a_eff, s, dw=self.set_dw, dh=self.set_dh)
-      self.corners_round = prev_round
-      outer_ring_at = oa
-      outer_ring_count = oc
+    match ringed {
+      Some((c, rx, ry)) => {
+        let prev_round = self.corners_round
+        self.corners_round = round
+        let (oa, oc) = self.emit_outer_ring(tree, c, rx, ry, a_eff, s, dw=self.set_dw, dh=self.set_dh)
+        self.corners_round = prev_round
+        outer_ring_at = oa
+        outer_ring_count = oc
+      }
+      Option::None => ()
     }
     // (foreground optical lens: offscreen Gaussian defocus + spherical bevel refraction + SDF clip over children;
     // zero overhead when resting)
@@ -6559,7 +6531,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (lengths, smooth) = edge_fades(tree, cid)
       let (start, top, end, foot) = lengths
       if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
-        ride_spoil()
+        ride_spoil_moved()
         // (towards its foot where it cuts what it holds: past it as far as it says, View::clips_past)
         let past = if clips && !clips_self { tree.clips_past_of(cid) } else { 0.0 }
         let fh = dmax(0.0, ch + past)
@@ -6863,31 +6835,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
   }, offsets~, skip_at?=skip_at, draws_rev=tree_fields_rev.v + tree_doc_blocks_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
   tree.section_pass_end(sec_pass)
-  // what is still being measured kept (zz_invar_view_skip.pion)
-  view_skip_end()
-  // (the cover drawn kept for the next frame, zz_invar_overlay_occlude.pion)
-  occlude_end(tree_phys_id, occlude_paint)
-  // (whether what was walked hidden at 0 had all its unseen words asked ahead: else walked again the next frame)
-  if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v {
-    if !hidden_words_budget_left(frame_serial.v) {
-      for key in alpha_zero_written {
-        alpha_zero_walked.remove(key)
-      }
+  if last.on {
+    if tree.order_due || tree.gone || tree.work.orders != walk_orders {
+      last_paint_lost()
+    } else {
+      self.last_paint_left(last, st, 2147483647, saw_past, close_to)
     }
   }
-  while riding_now() is Some(r) {
-    if (st.rare_open & rm_fast_fade) != 0 {
-      paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-    }
-    if (st.rare_open & rm_nested_effects) != 0 {
-      paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-    }
-    while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-    self.ride_end(win_w~, win_h~)
+  // (the cover drawn kept for the next frame, zz_invar_overlay_occlude.pion)
+  occlude_end(tree_phys_id, occlude_paint)
+  if st.lifting is Some(_) {
+    paint_walk_lift_close(self, st, tree, None, close_past)
+  }
+  if row_riding.v is Some(r) {
+    paint_walk_close_riding(self, st, tree, r)
   }
   if scroll_fastpath_attrib_enabled.v {
     paint_walk_close_lists_all(self, st, tree)
@@ -6917,13 +6878,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     paint_walk_close_nested_effects(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 }, false)
   }
   paint_walk_close_all(self, st, tree)
+  self.last_paint_end(n0, round_kept)
   if glass_slots.length() >= 2 {
     self.merge_liquid_layers(n0, glass_slots)
   }
   paint_walk_raise_close(self, st, tree, Option::None)
-  if !raised.is_empty() {
-    paint_walk_lift_to(self, st, tree, raised, None)
-  }
   if revealing is Some(_) {
     pop_clip()
   }
@@ -6937,6 +6896,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   if !self.edges_unkept() {
     edges_drawn_at.v = self.clock
+    if !view_slide_moving.v {
+      edges_still_at.v = self.clock
+    }
     edges_lists.v = Option::None
   }
   if !edges_anew.is_empty() && !self.edges_unkept() {
@@ -6945,7 +6907,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what lies wholly off the window, every glass capture and merge found, every instance where it is drawn: left out
   // of the frame as drawn, view_drop_off_window_insts)
   if win_w > 0.0 && (saw_past[0] || view_list_left_past.v || glass_paint.run != glass_run_at) {
-    self.view_drop_off_window_insts(n0, win_w, win_h)
+    // (what is copied stands where the paint put it, but where glass was merged)
+    self.view_drop_off_window_insts(n0, win_w, win_h, kept=kept_paint && last.stands && glass_slots.length() < 2)
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
   view_paint_return(st)
@@ -7449,7 +7412,9 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if dropped_glyph {
           ride_spoil()
           list_drawn_anew()
-        } else if view_blocks_enabled.v && (b.bits & vb_dynamic_shapes) == 0L {
+        } else if (b.bits & vb_dynamic_shapes) != 0L {
+          last_paint_leans(-1)
+        } else if view_blocks_enabled.v {
           view_blocks.put(cid, b)
         }
         b.uy = origin_y
@@ -7784,9 +7749,8 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
           }
         }
         if can_fast {
-          for r_cur in ridings {
-            r_cur.spoiled = true
-          }
+          // (each of its instances told by its place: node_turns)
+          ride_spoil()
           let c0 = clip_stack[ck]
           let c1 = clip_stack[ck + 1]
           let c2 = clip_stack[ck + 2]
@@ -8221,6 +8185,14 @@ fn ring_corner(r : Double, half : Double, s : Double, delta : Double) -> Double 
 }
 
 ///|
+/// Corners `k` of a node on instance `at`, its ground made to meet a flush outer ring `rw` wide (view_made): as far past
+/// them as that ring's are, a square one square.
+fn Ctx::corners_met(self : Ctx, at : Int, k : (Double, Double, Double, Double), rw : Double) -> Unit {
+  let past = fn(r : Double) { if r > 0.0 { r + rw } else { 0.0 } }
+  self.corners_each(at, past(k.0), past(k.1), past(k.2), past(k.3))
+}
+
+///|
 /// Corners of an outer ring instance `at` concentric with node `c`'s, `delta` past them (out for a ring round it).
 fn Ctx::outer_ring_corners(self : Ctx, c : view::Content, at : Int, delta : Double, s : Double) -> Unit {
   let half = dmin(c.w, c.h) / 2.0
@@ -8249,12 +8221,12 @@ fn ring_seam_of(tree : view::Tree, c : view::Content, sc : Double) -> (Double, D
 }
 
 ///|
-/// Whether block `b` was made with its ground meeting a flush outer ring as `ring_seam` (ring_seam_of) says, or not
-/// where it says (0, 0): told by its first instance, its ground there (nothing drawn before it: no shadow, no glass),
-/// as big as the ring past its box by its border, the ring's opacity negative in c2.a (view_made).
-fn view_block_ring_seam_matches(b : ViewBlock, ring_seam : (Double, Double)) -> Bool {
+/// Whether block `b` was made with its ground meeting a flush outer ring: told by its first instance, its ground there
+/// (nothing drawn before it: no shadow, no glass), as big as the ring past its box by its border, the ring's opacity
+/// negative in c2.a (view_made).
+fn view_block_met(b : ViewBlock) -> Bool {
   let a = b.inst
-  let met = (b.bits & vb_edge_after) == 0L &&
+  (b.bits & vb_edge_after) == 0L &&
   a.length() >= inst_size &&
   a[5] == 0.0f &&
   a[11] > 0.0f &&
@@ -8262,8 +8234,15 @@ fn view_block_ring_seam_matches(b : ViewBlock, ring_seam : (Double, Double)) -> 
   a[15] < 0.0f &&
   a[0] == -a[6] &&
   a[1] == -a[6]
+}
+
+///|
+/// Whether block `b` was made with its ground meeting a flush outer ring as `ring_seam` (ring_seam_of) says, or not
+/// where it says (0, 0).
+fn view_block_ring_seam_matches(b : ViewBlock, ring_seam : (Double, Double)) -> Bool {
+  let met = view_block_met(b)
   if ring_seam.0 > 0.0 {
-    met && a[6] == ring_seam.0.to_float() && -a[15] == ring_seam.1.to_float()
+    met && b.inst[6] == ring_seam.0.to_float() && -b.inst[15] == ring_seam.1.to_float()
   } else {
     !met
   }
@@ -8290,9 +8269,10 @@ fn fade_band_reaches(at : (Double, Double, Double, Double), bands : (Double, Dou
 /// inside it to `out` past it, makes the edge blend with the ring alone; `out` stays at least `0.75px` inside the ring's
 /// outer edge, which the ring drawn after keeps whole (over anything held or drawn past the node's edge). Only where
 /// the node itself covers the band inside its edge: an opaque ground, or an opaque solid edge at least `1px` wider than
-/// the band; drawn whole (no fade, shape change, turn, bones, glass, notch or shadow), not inset, `1.5px` wide or more.
-fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ground_drawn : view::GroundShape, turn : Double, dw~ : Double = 0.0, dh~ : Double = 0.0) -> Unit {
-  guard c.bones == 0L && a >= 0.999 && !ground_drawn.reshaped() && turn == 0.0 else { return }
+/// the band; drawn whole (no fade, turn, bones, glass, notch or shadow), not inset, `1.5px` wide or more. `c` at (`x`,
+/// `y`): as its ground is drawn (ring_ground), its ring's to go round, `dw` and `dh` what its box's edges are set by.
+fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, turn : Double, dw~ : Double = 0.0, dh~ : Double = 0.0) -> Unit {
+  guard c.bones == 0L && a >= 0.999 && turn == 0.0 else { return }
   guard !tree.ring_inset_of(c.id) else { return }
   let (rw, rgap, rc) = resolve_ring(c.ring)
   let rw = ring_len(c, rw, self.scale)
@@ -8304,7 +8284,9 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
   let rw_px = rw * s
   guard rw_px >= 1.5 * px else { return }
   let half = dmin(c.w, c.h) / 2.0
-  let edge_px = round_len(c.w, c.h, c.radius, c.corners, c.edge.0, self.scale) * s
+  // (its edge as wide as it is made, by its box as laid out: view_made)
+  let laid = tree.paint_content_at(c.id.at)
+  let edge_px = round_len(laid.w, laid.h, laid.radius, laid.corners, c.edge.0, self.scale) * s
   let opaque_solid_edge = c.edge.0 > 0.0 && (c.edge.1 & 0xFFL) == 0xFFL && !tree.edge_dashed_of(c.id)
   let seam_in = if (c.ground & 0xFFL) == 0xFFL {
     dmin(1.25 * px, half * s)
@@ -8335,8 +8317,19 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
 }
 
 ///|
-/// Instance `k` of the frame taken out (those after it one back), with who drew it (inst_owners'): a node's edge composed
-/// as the rest of it, held till what it holds is drawn (view_paint's rings).
+/// Node `c`, drawn at (`x`, `y`) and `s` times as large, as its own ground is drawn (View::ground_drawn): where that is,
+/// as big and as round. What its outer ring goes round, a shape on its way taking its ring with it as it does its edge;
+/// None where that ground is of no size: no ring round it.
+fn ring_ground(c : view::Content, x : Double, y : Double, s : Double, g : view::GroundShape) -> Option[(view::Content, Double, Double)] {
+  guard g.reshaped() else { return Some((c, x, y)) }
+  guard c.w + g.dw > 0.0 && c.h + g.dh > 0.0 else { return Option::None }
+  let corners = if g.corners is Some(_) { g.corners } else { c.corners }
+  Some((view::Content::{ ..c, w: c.w + g.dw, h: c.h + g.dh, corners }, x + g.dx * s, y + g.dy * s))
+}
+
+///|
+/// The outer ring of node `c` at (`x`, `y`), as its ground is drawn (ring_ground), its gap's band before it: the first of
+/// their instances, and how many (-1, 0 where it has none). `dw` and `dh`: what its box's edges are set by (edge_set.pion).
 fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, dw~ : Double = 0.0, dh~ : Double = 0.0) -> (Int, Int) {
   guard c.bones == 0L else { return (-1, 0) }
   let (rw, rgap, rc) = resolve_ring(c.ring)
@@ -8542,11 +8535,11 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
     node_turns.truncate(nt_w)
   }
   // (what is drawn anew each time after it, of what is being drawn to be kept, one back with it)
-  for r in ridings {
+  if row_riding.v is Some(r) {
     for i in 0..<r.spots.length() {
       let sp = r.spots[i]
       if sp.at > k {
-        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
+        r.spots[i] = RideSpot::{ ..sp, at: sp.at - 1, end: sp.end - 1 }
       }
     }
   }
@@ -8559,6 +8552,7 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
 fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf, nav_veil_rings : Array[(Int, view::NodeId, Double)]) -> Unit {
   let last = buf.ids.length() - 1
   if buf.folds[last] != 0 && self.view_ring_fold(buf.slab, last * inst_size, buf.froms[last], buf.depths[last], buf.folds[last] == 2, buf.clips[last], buf.clip_flags[last], buf.alphas[last]) {
+    last_paint_folded(buf.ids[last])
     buf.ids.truncate(last)
     buf.owners.truncate(last)
     buf.cell_x0.truncate(last)
@@ -8652,7 +8646,7 @@ fn Ctx::view_ring_fold(self : Ctx, ring : FixedArray[Float], ro : Int, from : In
   // (its picture not drawn yet, still being decoded: a row being kept not kept so, drawn again once it is, to take the
   // edge in then; a list drawn whole as one goes through it again as its picture draws what it did not, as it is)
   if self.ninst == from && picture_last[0] == from && picture_last[1] == from && pic_depth_ok && picture_last[5] != 0 {
-    ride_spoil()
+    ride_spoil_moved()
     return false
   }
   if clip_out_top() >= 0 || self.ninst != from + 1 {
@@ -8662,7 +8656,7 @@ fn Ctx::view_ring_fold(self : Ctx, ring : FixedArray[Float], ro : Int, from : In
     return false
   }
   // (the row being kept and the list that hold it, where they keep it: its edge kept with it, or not taken in at all)
-  let riding = riding_now()
+  let riding = row_riding.v
   let spot_at = match riding {
     Some(r) => {
       let i = picture_last[6]
@@ -8747,6 +8741,10 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
             break
           }
         }
+        // (not all of its glyphs told: any of them may be the one)
+        if !k.told && (rows.is_empty() || rows[rows.length() - 1] != id) {
+          rows.push(id)
+        }
       }
       _ => ()
     }
@@ -8780,7 +8778,7 @@ fn glyphs_held_drawn() -> Unit {
       return false
     }
     match ride_kept.get(id) {
-      Option::Some(k) if !k.anew() && tree.drawn_rev(id) <= k.rev() => {
+      Option::Some(k) if k.told && !k.anew() && tree.drawn_rev(id) <= k.rev() => {
         for g in k.kept {
           glyphs_mark_drawn(g, sc)
         }
@@ -8793,6 +8791,10 @@ fn glyphs_held_drawn() -> Unit {
     }
     match view_blocks.get(id) {
       Option::Some(b) => glyphs_mark_drawn(b.kept, sc)
+      Option::None => ()
+    }
+    match last_paint.v.nodes.get(id) {
+      Option::Some(e) => glyphs_mark_drawn(e.tiles, sc)
       Option::None => ()
     }
     match tree_fields.get(id) {
@@ -9289,7 +9291,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut dy = 0.0
   let mut cast = 0L
   match content {
-    Some(c) if !bone_whole => {
+    // (one of no opacity is none, as the box the cull asks has it: PaintNode's has_shadow)
+    Some(c) if !bone_whole && (c.shadow.2 & 0xFFL) != 0L => {
       blur = c.shadow.0
       dy = c.shadow.1
       cast = c.shadow.2
@@ -9499,17 +9502,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     // as round, the ring's band its border, left clear and told how opaque the ring over it is (negative c2.a), so the
     // two meet at its edge with nothing of what is under showing between them, as an edge after it meets its ground
     // above; faded or not, each pixel: the renderers' inverse of the ring drawn over it)
+    // (its corners not held to half of it, as no ground's are here: the renderers hold each to half of the box it is
+    // drawn as, which may be another, View::ground_drawn)
     let rw = ring_seam.0
-    let half = dmin(cw, ch) / 2.0
     self.emit_rect(-rw, -rw, cw + 2.0 * rw, ch + 2.0 * rw, 0.0, ground_c, rw, 0L, 1.0)
     self.inst[(self.ninst - 1) * inst_size + 15] = -ring_seam.1.to_float()
-    match corners {
-      Some((tl, tr, br, bl)) => self.corners_last_each(ring_corner(tl, half, 1.0, rw), ring_corner(tr, half, 1.0, rw), ring_corner(br, half, 1.0, rw), ring_corner(bl, half, 1.0, rw))
-      Option::None => {
-        let r = ring_corner(radius, half, 1.0, rw)
-        self.corners_last_each(r, r, r, r)
-      }
-    }
+    self.corners_met(self.ninst - 1, corners.unwrap_or((radius, radius, radius, radius)), rw)
   } else if (ground_c & 0xFFL) != 0L || edged {
     // (its edge's colour as it says it, drawn or not, as an old view's box's border_color is given whatever its border)
     self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
@@ -9560,15 +9558,17 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its bones' own: from here to bone_to, each instance a bone, View::bones)
   let bone_from = ground_n
   if bone_whole {
-    self.emit_bone(0.0, 0.0, cw, ch, bone_whole_r(radius, cw, ch), bones, 1.0)
-    self.apply_corners_last(corners)
+    if self.emit_bone(0.0, 0.0, cw, ch, bone_whole_r(radius, cw, ch), bones, 1.0) {
+      self.apply_corners_last(corners)
+    }
   } else if bones != 0L {
     match content {
       Some(c) => {
         // (its pictures, icons and drawings a shape of its box: its own picture, the rects, shapes and lines it draws)
         if c.image is Some(_) || c.picture is Some(_) || !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty() {
-          self.emit_bone(0.0, 0.0, cw, ch, bone_shape_r(radius, cw, ch), bones, 1.0)
-          self.apply_corners_last(corners)
+          if self.emit_bone(0.0, 0.0, cw, ch, bone_shape_r(radius, cw, ch), bones, 1.0) {
+            self.apply_corners_last(corners)
+          }
         }
         // (its words a bar on each line, laid out as they are drawn, the same layout: below)
         // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
@@ -9973,8 +9973,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       glyph_color_locked = color_locks_buf
     }
   }
-  // (its shapes, as bands worked out once for the outlines said (kept by them, whatever colour they are drawn in), in
-  // its tint where it has one; their pieces its own, counted from 0)
+  // (its shapes, worked out once for the outlines said (kept by them, whatever colour they are drawn in), in
+  // its tint where it has one)
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
   let mut dynamic_shapes = false
@@ -10855,7 +10855,8 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
 /// rephase + uncached plain/rich text blocks, including small <4-glyph badges/timestamps, and flushes them in one
 /// reverse-order paint-priority batch (`paint_ahead_prio_bit`). Subtrees with fractional horizontal scroll offsets
 /// (`!ride_whole(ox, sc)`) are skipped so grouped GPU-offset lists never get wrong-phase prewarms; idle/steady-state
-/// redraws skip this pass entirely via `need_prescan`.
+/// redraws skip this pass entirely via `need_prescan`. What the atlas has all of since the last paint
+/// (LastPaint::has) is passed over.
 fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
   paint_ahead_scans.v = paint_ahead_scans.v + 1
   let sc = self.scale
@@ -10872,18 +10873,41 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
   if !paint_ahead_buf.is_empty() {
     paint_ahead_buf.clear()
   }
-  let clips : Array[(view::NodeId, Double, Double, Double, Double)] = []
+  // (each clip open, and where what it cuts ends in the walk's order)
+  let clips : Array[(Int, Double, Double, Double, Double)] = []
   let carried_y = glyphs_carried[1]
   let sec_pass = tree.section_pass_begin()
-  tree.each_drawn_paint_nodes_ord(fn(_, _, p, x, y, a, s, ux, uy) {
+  let last = last_paint.v
+  // (its own tree's: else what is kept is of the paint round this one, and let be)
+  let drew = self.last_paint_drew(tree.phys_id())
+  if drew {
+    last.depth = 0
+  }
+  // (what the `ord`th node is not in left, and the clip it is in)
+  let come = fn(ord : Int) -> (Double, Double, Double, Double) {
+    while drew && last.depth > 0 && last.open[last.depth - 1].end <= ord {
+      last.depth = last.depth - 1
+    }
+    while clips.length() > 0 && clips[clips.length() - 1].0 <= ord {
+      clips.pop() |> ignore
+    }
+    if clips.length() == 0 {
+      return (root_x0, root_y0, root_x1, root_y1)
+    }
+    let top = clips[clips.length() - 1]
+    (top.1, top.2, top.3, top.4)
+  }
+  tree.each_drawn_paint_nodes_ord(fn(ord, _, p, x, y, a, s, ux, uy) {
     if paint_ahead_buf.length() >= glyphs_ahead_most {
       return true
     }
     let node_at = p.at
     let cid = p.id
-    while clips.length() > 0 && !tree.holds_in_order(clips[clips.length() - 1].0, cid) {
-      clips.pop()
+    let (cx0, cy0, cx1, cy1) = come(ord)
+    if drew {
+      self.last_paint_ahead(last, tree, ord, last.nodes.get(cid), x, y, ux, uy)
     }
+    walk_counts.walked += 1
     if cid.at == 0 || p.hosted {
       return false
     }
@@ -10896,12 +10920,6 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
     match tree.scroll_off_of(cid, self.clock) {
       Some((ox, _oy)) if !ride_whole(ox, sc) => return true
       _ => ()
-    }
-    let (cx0, cy0, cx1, cy1) = if clips.length() > 0 {
-      let top = clips[clips.length() - 1]
-      (top.1, top.2, top.3, top.4)
-    } else {
-      (root_x0, root_y0, root_x1, root_y1)
     }
     let cw = p.w
     let ch_node = p.h
@@ -10942,7 +10960,10 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       if nx1 <= nx0 || ny1 <= ny0 {
         return true
       }
-      clips.push((cid, nx0, ny0, nx1, ny1))
+      clips.push((tree.order_end_at(ord), nx0, ny0, nx1, ny1))
+      if drew {
+        last.ahead_cut(nx0, ny0, nx1, ny1)
+      }
     }
     if p.bones != 0L || !p.draws_any {
       return false
@@ -11130,7 +11151,17 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       }
     }
     false
+  }, skip_at=fn(ord, _, at, gen, x, y, _, _, a, s, ux, uy) {
+    if !drew || at == 0 {
+      return false
+    }
+    let clip = come(ord)
+    guard last.nodes.get_at(at, gen) is Some(e) else { return false }
+    last.has(e, tree, at, gen, x, y, a, s, ux, uy, clip)
   })
+  if drew {
+    last.depth = 0
+  }
   tree.section_pass_end(sec_pass)
   paint_ahead_flush(min_batch=1)
 }
@@ -11511,7 +11542,10 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // (the Tester's reference paint of the same frame (looks_ref_pass): drawn as the frame's own paint drew it, nothing of
   // the block's state, the frame's share or what is owed touched)
   if looks_ref_pass.v {
-    if b.rephase_pending() && b.want_ux() == origin_x && b.want_uy() == origin_y {
+    // (on its way by the clock too, not by what the block says alone: one copied past its moment to rest is seen.
+    // What a list's glide moves waits for its end)
+    if b.rephase_pending() && b.want_ux() == origin_x && b.want_uy() == origin_y &&
+    (b.rephase_waits() || !view_slide_glide_cols.is_empty() || (view_slide_moving.v && view_slide_on(b.want_at(), self.clock))) {
       // (what the frame's own paint owed, owed again as it owed it: this paint puts the paint's wakes back first)
       view_slide_owe(b, origin_x, origin_y, waits=b.rephase_waits())
       return true
@@ -11536,7 +11570,7 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // (its box set where it rests in this paint: at rest with it, though that moved words in its middle once more)
   // (moved by whole pixels since, as a list scrolls: between them as it was, its box too (Ctx::edges_from))
   let moved = origin_x != b.want_ux() || origin_y != b.want_uy()
-  let stays = moved && b.rephase_pending() && ride_whole(origin_x - b.want_ux(), base_sc) && ride_whole(origin_y - b.want_uy(), base_sc)
+  let stays = moved && b.rephase_pending() && moved_whole(origin_x - b.want_ux(), origin_y - b.want_uy(), base_sc)
   // (nor moved down by its list alone as that scrolls, a row above it measured: set where it is, as its box is)
   if view_slide_moving.v && !self.set_rests && !stays && (moved || (b.rephase_pending() && view_slide_on(b.want_at(), self.clock))) && !(x_whole && self.list_sets(id)) {
     if moved {
@@ -11656,22 +11690,22 @@ fn clip_tier(ck : Int) -> Int {
 /// must retain the whole paragraph. Fractional phase changes use normal replay.
 fn Ctx::view_try_glyph_slice(self : Ctx, tree : view::Tree, p : view::PaintNode, b : ViewBlock, x : Double, y : Double, ux : Double, uy : Double, origin_x : Double, origin_y : Double) -> Bool {
   let sc = self.scale
-  guard ridings.is_empty() && list_riding.v is None && !shooting.v && !rec_whole.v && !dry_run_glyphs.v &&
+  guard row_riding.v is None && list_riding.v is None && !shooting.v && !rec_whole.v && !dry_run_glyphs.v &&
   sc == b.scale && sc >= 0.25 && sc <= 64.0 && (b.zoom - words_zoom.v).abs() < 1.0e-6 &&
   self.height < 1.0e6 && y.abs() < 1.0e8 && uy.abs() < 1.0e8 &&
   !p.has_shadow && p.drop_reach <= 0.0 && p.bones == 0L && !p.hosted &&
-  glass_paint.ink_r == 0.0 && !glass_share_open() && clip_out_top() < 0 && lift_shadow_uncut.v is None &&
+  glass_paint.ink_r == 0.0 && clip_out_top() < 0 && lift_shadow_uncut.v is None &&
   view_compact_held_n(self) == 0 && !view_off_window_held(tree, p.id, true) &&
   !tree.node_cycles(p.id) && tree.magnifies_of(p.id) is None &&
   (b.bits & (vb_edge_after | vb_edge_dashed)) == 0L &&
   (!inst_owners_kept() || (b.extra.cell_x0.length() == b.glyphs.len && b.extra.cell_x1.length() == b.glyphs.len)) &&
-  ride_whole(origin_x - b.ux, sc) && ride_whole(origin_y - b.uy, sc) else { return false }
+  moved_whole(origin_x - b.ux, origin_y - b.uy, sc) else { return false }
   let cs = clip_stack
   let k = clip_top()
   guard k >= 0 && view_clip_said(cs[k], cs[k + 1], cs[k + 2], cs[k + 3]) &&
   view_clip_said(cs[k].to_float().to_double(), cs[k + 1].to_float().to_double(), cs[k + 2].to_float().to_double(), cs[k + 3].to_float().to_double()) else { return false }
   let (lo, hi) = vb_visible_glyphs(b, y, self.height, sc, k)
-  if lo == 0 && hi == b.glyphs.len { return false }
+  if (lo == 0 && hi == b.glyphs.len) || last_paint_glass_open() { return false }
   // Both axes moved by whole pixels, so the phase check cannot re-rasterize
   // the block or defer its positioning.
   if !self.view_glyph_phase_ok(b, origin_x, origin_y, sc, true, true, sc, words_zoom.v, true, id=p.id) { return false }
@@ -12143,11 +12177,14 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     match corners {
       // (each corner of each of its ground's instances, as corners_each writes them as they are emitted)
-      // (each corner of each of its ground's instances, as corners_each writes them as they are emitted)
-      Some((r0, r1, r2, r3)) =>
-      { for i in 0..<ground_n {
-        self.corners_each(self.ninst + i, r0, r1, r2, r3)
-      } }
+      Some((r0, r1, r2, r3)) => {
+        for i in 0..<ground_n {
+          self.corners_each(self.ninst + i, r0, r1, r2, r3)
+        }
+        if view_block_met(made) {
+          self.corners_met(self.ninst, (r0, r1, r2, r3), block[6].to_double())
+        }
+      }
       None => ()
     }
     // (its glass's capture, as the frame is composed here: what was drawn under it before it, wherever that is now)
@@ -15896,12 +15933,6 @@ fn Ctx::back_told_host(self : Ctx) -> Unit {
 }
 
 ///|
-/// The bands each node's shapes came to (shape_bands), by node, for the shapes they are of: drawn again in another tint,
-/// the same; let go with the node.
-// kept across runs: let go as the nodes are, and with the tree (view_forget)
-// moved to 00_init_order.pion: view_shape_bands
-
-///|
 /// The middle of the box round the instances `from` up to `upto` in `inst` (where they are drawn; none: the origin).
 fn inst_range_middle(inst : FixedArray[Float], from : Int, upto : Int) -> (Double, Double) {
   if upto <= from {
@@ -15946,12 +15977,8 @@ struct ViewPicture {
 // moved to 00_init_order.pion: view_pictures_cut
 
 ///|
-// kept across runs: put back as a run begins (view_forget)
-// moved to 00_init_order.pion: view_bands_made
-
-///|
 /// Node `id`'s shapes, `own` and then its picture `p` drawn `w` wide at `scale` pixels a point: the picture cut once for
-/// these, the two together the same array while neither changes (their bands kept with it: view_shape_bands).
+/// these, the two together the same array while neither changes.
 fn view_picture_shapes(id : view::NodeId, own : Array[paint::Shape], p : pixels::Vector, w : Double, scale : Double) -> Array[paint::Shape] {
   let was = view_pictures.get(id)
   let cut = match was {

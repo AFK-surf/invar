@@ -391,6 +391,12 @@ test "paint_rich: a code capsule's opaque ground lies under the selection and th
   let t = rsz_old_tester(600.0, 0, 0)
   t.draw()
   rsz_must(desk.sels.length() == 1, "one paragraph to pick from: \{desk.sels.length()}")
+  let paints = paints_alone.v
+  paint_said.v = "painted again"
+  t.check_looks(false)
+  t.frame()
+  t.check_looks(true)
+  rsz_must(paints_alone.v == paints + 1 && desk.sels.length() == 1, "one still, painted alone (\{paints_alone.v - paints}): \{desk.sels.length()}")
   let target = desk.sels[0]
   picked.spans.set(target.base, SelSpan::{ a: 3, b: 16, text: target.text, at: target.at, row_depth: target.row_depth, of: target.of, shape: target.shape, runs: target.runs })
   t.draw()

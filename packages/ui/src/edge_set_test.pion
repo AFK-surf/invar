@@ -878,6 +878,167 @@ test "edge_set: a knob drawn off where it is laid out rests on whole pixels, as 
   }
 }
 
+///|
+/// A track as long as `long` says, 28 high, with a knob 37 by 24 in it, 2 from its left, its top and its foot.
+fn edge_track_app(sc : Double, x : Double, y : Double, long : signals::Signal[Double], moving? : signals::Signal[Bool]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_xy(x, y).height(view::Live::Is(Some(28.0))).width(view::Live::By(fn() {
+        // (on its way: read with the clock)
+        if moving is Some(m) && m.get() { b.tree.clock.get() |> ignore }
+        Some(long.get())
+      })).bg(0xD9D9D9FFL) |> ignore
+      b.box(fn(k : view::View) {
+        k.over_xy(0.0, 0.0).size(37.0, 24.0).bg(0x3A78E8FFL).ground_drawn(view::Live::Is(view::GroundShape::{ dx: 2.0, dy: 2.0, dw: 0.0, dh: 0.0, corners: None })) |> ignore
+      })
+    })
+  }, w=613.0, h=520.0, scale=sc)
+  t.frame()
+  t.run_for(200.0)
+  t
+}
+
+test "edge_set: a knob where it was in a track grown longer is set as in one that long from the start" {
+  for sc in edge_scales {
+    for spot in [(20.0, 30.0), (241.135, 30.66), (17.37, 44.41), (100.25, 12.75)] {
+      let anew = edge_track_app(sc, spot.0, spot.1, signals::signal(63.0))
+      let want = edge_boxes(anew, 0x3A78E8FFL)[0]
+      anew.dispose()
+      let long = signals::signal(41.0)
+      let t = edge_track_app(sc, spot.0, spot.1, long)
+      long.set(63.0)
+      t.frame(ms=16.0)
+      t.run_for(200.0)
+      let got = edge_boxes(t, 0x3A78E8FFL)[0]
+      debug_assert(got == want, "\{sc}x at \{spot.0}, \{spot.1}: \{got.0 * sc} and \{got.2 * sc} px wide, not \{want.0 * sc} and \{want.2 * sc}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+/// A track that is as `kind` says while `on`, and as any other while not, with a knob in it that never changes: 41 long
+/// or 63; with a ground or none; its ground where it lies or in a box of its own; of kind 3, 41 long or 63 with one more
+/// node of no box between them (View::show); of kind 4 the track is what a column scrolls, the knob a row of it.
+fn edge_track_kind(sc : Double, kind : Int, on : signals::Signal[Bool]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_xy(17.37, 44.41).height(view::Live::Is(Some(28.0)))
+      .width(view::Live::By(fn() { Some(if on.get() && (kind == 0 || kind == 3) { 63.0 } else { 41.0 }) }))
+      .ground(fn() { if on.get() && kind == 1 { 0L } else { 0xD9D9D9FFL } })
+      .ground_drawn(view::Live::By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: if on.get() && kind == 2 { 9.3 } else { 0.0 }, dh: 0.0, corners: None } })) |> ignore
+      if kind == 4 { return }
+      let knob = fn(v : view::View) {
+        v.box(fn(k : view::View) {
+          k.over_xy(0.0, 0.0).size(37.0, 24.0).bg(0x3A78E8FFL).ground_drawn(view::Live::Is(view::GroundShape::{ dx: 2.0, dy: 2.0, dw: 0.0, dh: 0.0, corners: None })) |> ignore
+        })
+      }
+      if kind == 3 { b.show(fn() { true }, fn(v) { knob(v) |> ignore }) } else { knob(b) |> ignore }
+    })
+    if kind == 4 {
+      root.box(fn(b : view::View) {
+        b.over_xy(17.37, 140.41).size(200.0, 100.0).scrolls(view::Scroll::new(), fn(v : view::View) {
+          v.height(view::Live::Is(Some(28.0))).width(view::Live::By(fn() { Some(if on.get() { 63.0 } else { 41.0 }) })).bg(0xD9D9D9FFL)
+          .box(fn(k : view::View) {
+            k.shrink(0.0).size(37.0, 24.0).bg(0x3A78E8FFL).ground_drawn(view::Live::Is(view::GroundShape::{ dx: 2.0, dy: 2.0, dw: 0.0, dh: 0.0, corners: None })) |> ignore
+          }) |> ignore
+        }) |> ignore
+      })
+    }
+  }, w=613.0, h=520.0, scale=sc)
+  t.set_groups(true)
+  t.frame()
+  t.run_for(200.0)
+  t
+}
+
+test "edge_set: a knob that did not change is set by the box it lies in as that is now, whatever of it changed" {
+  for sc in edge_scales {
+    for kind in 0..<5 {
+      let anew = fn(so : Bool) {
+        let t = edge_track_kind(sc, kind, signals::signal(so))
+        let k = edge_boxes(t, 0x3A78E8FFL)[0]
+        t.dispose()
+        k
+      }
+      let (plain, other) = (anew(false), anew(true))
+      let on = signals::signal(false)
+      let t = edge_track_kind(sc, kind, on)
+      for step in 0..<3 {
+        on.set(!on.untracked())
+        t.frame(ms=16.0)
+        t.run_for(200.0)
+        let want = if on.untracked() { other } else { plain }
+        let got = edge_boxes(t, 0x3A78E8FFL)[0]
+        debug_assert(got == want, "\{sc}x, kind \{kind}, step \{step}: \{got.0 * sc} and \{got.2 * sc} px wide, not \{want.0 * sc} and \{want.2 * sc}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "edge_set: a knob in a track that grows on its way is as wide all the way, and as one that long from the start at its end" {
+  for sc in edge_scales {
+    let anew = edge_track_app(sc, 17.37, 44.41, signals::signal(63.0))
+    let want = edge_boxes(anew, 0x3A78E8FFL)[0]
+    anew.dispose()
+    let long = signals::signal(41.0)
+    let moving = signals::signal(false)
+    let t = edge_track_app(sc, 17.37, 44.41, long, moving~)
+    let first = edge_boxes(t, 0x3A78E8FFL)[0]
+    moving.set(true)
+    for i in 1..=60 {
+      long.set(41.0 + 22.0 * edge_spring(i.to_double() * 16.0))
+      t.frame(ms=16.0)
+      let now = edge_boxes(t, 0x3A78E8FFL)[0]
+      debug_assert(now == first, "\{sc}x, frame \{i}: \{now.2 * sc} px wide, not \{first.2 * sc}")
+    }
+    long.set(63.0)
+    moving.set(false)
+    t.frame(ms=16.0)
+    t.run_for(200.0)
+    debug_assert(edge_boxes(t, 0x3A78E8FFL)[0] == want, "\{sc}x: not as one that long from the start")
+    t.dispose()
+  }
+}
+
+///|
+/// The nodes gone through to paint one step of a page of `n` tracks with a knob in each, a box of its own changing its
+/// colour at each step, and the last track its length too where `grows`.
+fn edge_tracks_walked(n : Int, grows : Bool) -> Int {
+  let step = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.size(10.0, 10.0).ground(fn() { if step.get() % 2 == 0 { 0x112233FFL } else { 0x332211FFL } }) |> ignore })
+    for i in 0..<n {
+      root.box(fn(b : view::View) {
+        b.height(view::Live::Is(Some(28.0))).width(view::Live::By(fn() { Some(if grows && i == n - 1 && step.get() % 2 == 1 { 63.0 } else { 41.0 }) })).bg(0xD9D9D9FFL) |> ignore
+        b.box(fn(k : view::View) {
+          k.over_xy(0.0, 0.0).size(37.0, 24.0).bg(0x3A78E8FFL).ground_drawn(view::Live::Is(view::GroundShape::{ dx: 2.0, dy: 2.0, dw: 0.0, dh: 0.0, corners: None })) |> ignore
+        })
+      })
+    }
+  }, w=200.0, h=900.0, scale=1.25)
+  t.frame()
+  t.run_for(200.0)
+  t.check_looks(false)
+  step.set(2)
+  t.frame(ms=16.0)
+  let was = walk_counts.walked
+  step.set(3)
+  t.frame(ms=16.0)
+  let went = walk_counts.walked - was
+  t.dispose()
+  went
+}
+
+test "edge_set: a page of tracks that stand as they were has none of them gone through, one that grew alone its knob" {
+  let few = edge_tracks_walked(4, false)
+  let many = edge_tracks_walked(24, false)
+  debug_assert(few == many, "\{few} nodes gone through beside 4 tracks, \{many} beside 24")
+  let grown = edge_tracks_walked(24, true)
+  debug_assert(grown == many + 2, "\{grown} nodes gone through where one of 24 tracks grew, \{many} where none did")
+}
+
 test "edge_set: a bar laid out with no width and drawn as long as it is filled is on whole pixels, at every scale" {
   for sc in edge_scales {
     let full = signals::signal(0.5)
@@ -1297,4 +1458,91 @@ test "edge_set: a picture is decoded for as big as it is laid out, not again for
     debug_assert(asked == 1, "\{sc}x: asked for \{asked} times")
     t.dispose()
   }
+}
+
+test "edge_set: a box in a row first drawn as its page comes in goes on as it is laid out, whatever of the row did not change" {
+  for sc in edge_scales {
+    for pulses in [true, false] {
+      let there = signals::signal(false)
+      let from = signals::signal(0.0)
+      let t = Tester::tree(fn(root : view::View) {
+        root.show(fn() { there.get() }, at_once=true, fn(page : view::View) {
+          page.over_xy(0.0, 0.0).size(300.0, 300.0).offset(fn() {
+            // (by whole pixels a frame, as fast as a page comes in)
+            let gone = ((page.tree.clock.get() - from.get()) / 16.0).round()
+            (dmax(0.0, 240.0 - 40.0 * gone), 0.0)
+          }) |> ignore
+          page.box(fn(col : view::View) {
+            col.over_xy(0.0, 0.0).size(300.0, 300.0)
+            col.scrolls(view::Scroll::new(), fn(col) {
+              for _i in 0..<3 {
+                col.box(fn(row : view::View) {
+                  row.size(300.0, 60.0).shrink(0.0) |> ignore
+                  row.box(fn(b : view::View) {
+                    b.over_xy(4.3, 7.31).size(200.0, 6.0).bg(0x3A78E8FFL) |> ignore
+                  })
+                  row.box(fn(b : view::View) {
+                    b.over_xy(10.0, 30.0).size(10.0, 10.0).bg(0x55AA55FFL).alpha(fn() {
+                      if pulses { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 }
+                    }) |> ignore
+                  })
+                })
+              }
+            }) |> ignore
+          })
+        })
+      }, w=300.0, h=300.0, scale=sc)
+      t.check_looks(true)
+      t.frame()
+      from.set(t.time())
+      there.set(true)
+      // (each frame held to one built whole)
+      for _i in 0..<30 {
+        t.frame(ms=16.0)
+      }
+      let boxes = edge_boxes(t, 0x3A78E8FFL)
+      debug_assert(boxes.length() == 3, "\{sc}x pulses=\{pulses}: \{boxes.length()} boxes at rest")
+      for b in boxes {
+        edge_on_pixels(b, sc, "\{sc}x pulses=\{pulses}, at rest")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "edge_set: a word of a row that comes in with its page from the left is left out until some of it is in the window" {
+  let there = signals::signal(false)
+  let from = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { there.get() }, at_once=true, fn(page : view::View) {
+      page.over_xy(0.0, 0.0).size(300.0, 300.0).offset(fn() {
+        // (by whole pixels a frame)
+        let gone = ((page.tree.clock.get() - from.get()) / 16.0).round()
+        (dmin(0.0, 8.0 * gone - 240.0), 0.0)
+      }) |> ignore
+      page.scroll_box(fn(col : view::View) {
+        col.box(fn(row : view::View) {
+          row.size(300.0, 60.0).shrink(0.0) |> ignore
+          row.box(fn(b : view::View) { b.over_xy(32.3, 18.3).words("Row and row", look=view::words_plain) |> ignore })
+          // (what changes in the row, so that it is drawn anew, the words copied)
+          row.box(fn(b : view::View) {
+            b.over_xy(10.0, 40.0).size(10.0, 10.0).bg(0x55AA55FFL).alpha(fn() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() }) |> ignore
+          })
+        })
+      }) |> ignore
+    })
+  }, w=300.0, h=300.0, scale=1.5)
+  // (eleven pixels across: thirds of a point, which no float holds; copied frame after frame, a glyph that ends at the
+  // window's edge would end a hair within it)
+  t.glyph_box(22.0 / 3.0, 26.0 / 3.0)
+  t.check_looks(true)
+  t.frame()
+  from.set(t.time())
+  there.set(true)
+  // (each frame held to one built whole)
+  for _i in 0..<34 {
+    t.frame(ms=16.0)
+  }
+  t.dispose()
 }

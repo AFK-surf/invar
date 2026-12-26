@@ -56,12 +56,11 @@ test "ride_root_stack: clipped root holder containing PAINT_ROOT_STACK closes cl
   rrsc_check((tree.paint_flags_of(ov_ids[0]) & view::PAINT_ROOT_STACK) != 0, "overlay must carry PAINT_ROOT_STACK")
   let clip_len0 = clip_stack.length()
   let mut ms = 0.0
-  // Step enough frames for the slot holder to qualify and enter ride_begin_at with clips0=1, clip_at=28.
-  for _ in 0..<(ride_holder_after + 6) {
+  for _ in 0..<8 {
     tick.set(tick.untracked() + 1)
     ms = ms + 16.0
     t.frame_at(ms)
-    rrsc_check(ridings.is_empty(), "ridings must be empty after frame")
+    rrsc_check(row_riding.v is None, "no row may be open after frame")
     rrsc_check(list_riding.v is Option::None, "list_riding must be empty after frame")
     rrsc_check(clip_stack.length() == clip_len0, "clip_stack must stay balanced: got \{clip_stack.length()} want \{clip_len0}")
   }
@@ -164,7 +163,7 @@ fn rrsc_run_root_stack_scroll(
   let tree = collections::opt_unwrap(view_tree())
   rrsc_near(scroll.at(tree), 64.0, "\{tag}: scroll at 64")
   rrsc_check(list_riding.v is Option::None, "\{tag}: list_riding must be closed after 64pt frame")
-  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty after 64pt frame")
+  rrsc_check(row_riding.v is None, "\{tag}: no row may be open after 64pt frame")
   rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at 64pt")
   rrsc_check(held_ids.length() == 1, "\{tag}: expected list held id")
   let hid = held_ids[0]
@@ -177,7 +176,7 @@ fn rrsc_run_root_stack_scroll(
   t.frame_at(48.0)
   rrsc_near(scroll.at(tree), 96.0, "\{tag}: scroll at 96")
   rrsc_check(list_riding.v is Option::None, "\{tag}: list_riding must be closed after 96pt frame")
-  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty after 96pt frame")
+  rrsc_check(row_riding.v is None, "\{tag}: no row may be open after 96pt frame")
   rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at 96pt")
   rrsc_check(!ride_kept.contains(hid), "\{tag}: root-held stacked list must not be cached after 96pt")
   let pos96 = rrsc_row_positions(t, 12)
@@ -268,7 +267,7 @@ fn rrsc_run_sliding_root_stack(
   rrsc_check(tree.root_holds(oid), "\{tag}: overlay under sliding root must be root-held")
   rrsc_check((tree.paint_flags_of(oid) & view::PAINT_ROOT_STACK) != 0, "\{tag}: overlay must carry PAINT_ROOT_STACK")
   rrsc_check(list_riding.v is Option::None, "\{tag}: ancestor list_riding must be closed at -20pt")
-  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty at -20pt")
+  rrsc_check(row_riding.v is None, "\{tag}: no row may be open at -20pt")
   rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at -20pt")
   rrsc_check(!ride_kept.contains(rid), "\{tag}: sliding root must not be cached at -20pt")
   let read_ys = fn(step : String) -> Array[Double] {
@@ -290,7 +289,7 @@ fn rrsc_run_sliding_root_stack(
   off.set(-44.0)
   t.frame_at(32.0)
   rrsc_check(list_riding.v is Option::None, "\{tag}: ancestor list_riding must be closed at -44pt")
-  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty at -44pt")
+  rrsc_check(row_riding.v is None, "\{tag}: no row may be open at -44pt")
   rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at -44pt")
   rrsc_check(!ride_kept.contains(rid), "\{tag}: sliding root must not be cached at -44pt")
   let ys44 = read_ys("at -44pt")
@@ -333,42 +332,28 @@ test "ride_root_stack: ancestor ListRiding containing descendant PAINT_ROOT_STAC
 test "ride_root_stack: ride_end handles spoiled and shrunk clip_stack without panic" {
   let t = Tester::tree(fn(_) { () }, w=400.0, h=300.0, scale=1.0)
   let c = g()
-  ride_walked.v = RideWalks::new()
   let base_len = clip_stack.length()
 
-  // Outer riding + spoiled inner holder whose clip frame is popped before ride_end.
-  let outer_id = view::NodeId::{ at: 10, gen: 0 }
-  let inner_id = view::NodeId::{ at: 11, gen: 0 }
-  ride_walked_by(inner_id, 1, 0, 0.0, 0.0, 1.0) |> ignore
-  c.ride_begin_at(outer_id, 100.0, 40.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 0, 0, holder=true)
+  // A spoiled row whose clip frame is popped before ride_end.
+  let spoiled_id = view::NodeId::{ at: 11, gen: 0 }
   push_unclipped()
   rrsc_check(clip_stack.length() == base_len + clip_n, "pushed one clip frame")
-  c.ride_begin_at(inner_id, 80.0, 30.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0, holder=true)
-  match riding_now() {
-    Some(r) => r.spoiled = true
-    Option::None => rrsc_check(false, "expected inner riding")
-  }
+  c.ride_begin_at(spoiled_id, 80.0, 30.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0)
+  ride_spoil_moved()
   pop_clip()
-  rrsc_check(clip_stack.length() == base_len, "clip_stack shrank below inner clip_at")
+  rrsc_check(clip_stack.length() == base_len, "clip_stack shrank below the row's clip_at")
   c.ride_end()
-  match riding_now() {
-    Some(outer) => rrsc_check(outer.spoiled, "inner spoiled flag must propagate to outer riding")
-    Option::None => rrsc_check(false, "expected outer riding to remain")
-  }
-  let w = ride_walked.v
-  let p = collections::opt_unwrap(w.pages[0])
-  rrsc_check(p.same[inner_id.at] == ride_holder_spoiled_once, "spoiled holder must record ride_walked_spoil")
-  c.ride_end()
-  rrsc_check(ridings.is_empty(), "ridings must be empty after closing outer")
+  rrsc_check(row_riding.v is None, "no row may be open after closing the row")
+  rrsc_check(!ride_kept.contains(spoiled_id), "spoiled row must not be cached")
 
   // Non-spoiled riding whose clip_at is out of bounds must also let go safely without panic.
   let oob_id = view::NodeId::{ at: 12, gen: 0 }
   push_unclipped()
-  c.ride_begin_at(oob_id, 50.0, 20.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0, holder=false)
+  c.ride_begin_at(oob_id, 50.0, 20.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0)
   pop_clip()
   rrsc_check(clip_stack.length() == base_len, "clip_stack shrank below oob clip_at")
   c.ride_end()
-  rrsc_check(ridings.is_empty(), "ridings must be empty after oob ride_end")
+  rrsc_check(row_riding.v is None, "no row may be open after oob ride_end")
   rrsc_check(!ride_kept.contains(oob_id), "oob riding must not be cached")
   t.dispose()
 }

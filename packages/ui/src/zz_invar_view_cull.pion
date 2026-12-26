@@ -687,7 +687,11 @@ fn view_loose_past_band(s : FixedArray[Float], b : Int, w : Double, h : Double, 
 /// or a lens or blur scopes them. A frame that passed over what a full-window cover hides (zz_invar_overlay_occlude.pion)
 /// is asked as any other once its walk has ended: what it left out names none of its instances, so it may leave out
 /// what the same frame walked whole keeps (the Tester compares what each draws in the window: looks_glass_off_groups).
-fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double) -> Unit {
+///
+/// `kept`: the frame is the paint just kept as the last one (last_paint.pion), what it copied standing where it put it.
+/// Copied from a paint all of which was found plain and in the window, that is as it was found: the same instances, the
+/// same window. The rest alone is looked through.
+fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double, kept~ : Bool = false) -> Unit {
   let n = self.ninst
   if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 {
     return
@@ -700,8 +704,18 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   let heads_here = view_list_heads_in(n0, n)
   let mut glassy = false
   let mut first = -1
+  let last = last_paint.v
+  let runs = last.runs
+  let mut run = if kept && last.was_plain && !heads_here { 0 } else { runs.length() }
+  let mut looked = 0
   let mut q = n0
   while q < n {
+    if run < runs.length() && q == n0 + runs[run].at {
+      q += runs[run].n
+      run += 1
+      continue
+    }
+    looked += 1
     let b = q * inst_size
     let kind = s[b + 5]
     if kind == 8.0f || kind == 14.0f || kind == 15.0f {
@@ -716,11 +730,15 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
     }
     q += span
   }
+  view_drop_looked.v = view_drop_looked.v + looked
   let n0 = if glassy || heads_here {
     n0
   } else if first >= 0 {
     first
   } else {
+    if kept {
+      last.plain = true
+    }
     return
   }
   // (kept from pass to pass, emptied first: none of them read once it ends)
@@ -934,17 +952,40 @@ let view_drop_remap : Array[Int] = []
 let view_drop_passes : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
+/// How many instances those passes looked at to find what to leave out (tests: a frame looks at what it drew anew, not
+/// at what it copied).
+// invar-process-global: test-visible counter
+let view_drop_looked : signals::Ref[Int] = signals::ref_new(0)
+
+///|
 /// How many instances view_drop_off_window_insts left out since the trees were last let go (tests).
 // invar-process-global: test-only count of what the window's edge left out once the frame was drawn
 let view_insts_dropped : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-/// Whether any glass of the frame may yet take what is drawn next as its own (a run of glass one capture, a frosted or
-/// liquid capture others share, Ctx::glass_capture, glass_local_share_ok): while so, nothing is left out as it is
-/// walked, so each sees what is drawn between as ever; what lies off the window then is left out once the frame is
-/// drawn (view_drop_off_window_insts).
+/// Whether what is drawn next may tell which capture a glass drawn after it takes (Ctx::glass_capture): right after a
+/// glass, which the next shares its capture with where nothing is drawn between; or after a frosted or liquid capture
+/// that one drawn later may share, over what is drawn between (glass_local_share_ok), where some glass does so at all.
+/// While so, nothing is left out as it is walked, so each sees what is drawn between as ever; what lies off the window
+/// then is left out once the frame is drawn (view_drop_off_window_insts).
 fn glass_share_open() -> Bool {
-  glass_paint.run_start >= 0 || glass_paint.frost_first >= 0 || glass_paint.liquid_first >= 0
+  glass_open_by() != 0
+}
+
+///|
+/// What glass_share_open answers by, all of it: 1, the last instance drawn is a glass whose run may go on; 2, a capture
+/// that a glass may share from further on.
+fn glass_open_by() -> Int {
+  let gp = glass_paint
+  let run = if gp.run_start >= 0 && gp.run_start + gp.run_len == g().ninst { 1 } else { 0 }
+  if gp.frost_first < 0 && gp.liquid_first < 0 {
+    return run
+  }
+  let shares = gp.shares || (match view_app.v {
+    Some(tree) => tree.glass_shares_any()
+    Option::None => false
+  })
+  if shares { run | 2 } else { run }
 }
 
 ///|

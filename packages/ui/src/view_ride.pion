@@ -9,18 +9,15 @@ import "view"
 // again moved, its nodes not gone through, where nothing of it changed since (Tree::drawn_rev) and it is only moved
 // by whole pixels within the clip it is drawn in, as Android's RenderNode is drawn again offset, Chrome's layer
 // scrolled. Where it was drawn otherwise than its instances moved say (its picture, decoded or fading in since; one
-// not seen asked for), that part drawn anew in its place among them. So too what else holds others (a top bar, a
-// card, a row's parts), in a row or in none: kept once it is gone through again and again with nothing of it changed
-// (ride_holder), drawn again as kept from then on while nothing of it changes; what is gone through, so, is what
-// changed and what holds it, down to it and no further, the rest drawn again as kept (a row whose icon turns: the
-// icon and what holds it).
+// not seen asked for), that part drawn anew in its place among them. Where something of it did change, or it may not be
+// drawn again whole, what it drew is kept for its parts: a row whose icon turns goes through the icon and what holds
+// it, the rest copied (last_paint_row).
 
 ///|
-/// A part of a row drawn anew each time it is drawn again (a picture, or one not seen yet asked for): where among its
-/// instances it was (`at` until `end`), whose, where it was drawn and as big and opaque, in which clip.
-struct RideSpot {
-  at : Int
-  end : Int
+/// What content `c`'s picture is drawn again from (Ctx::picture_again): where it was drawn and as big and opaque, in which
+/// clip (none: not seen, asked for ahead alone), whether with circular corners (View::circular_corners), and whether its
+/// source was one of shapes then (picture_shapes), its box set on the pixels by that.
+struct PaintedPicture {
   c : view::Content
   x : Double
   y : Double
@@ -31,12 +28,26 @@ struct RideSpot {
   clip : Option[FixedArray[Double]]
   apart : Bool
   window : Bool
+  round : Bool
+  shapes : Bool
+}
+
+///|
+/// A part of a row, or of a list drawn whole as one, drawn anew each time that is drawn again (a picture, or one not seen
+/// yet asked for): where among its instances it was (`at` until `end`), and the picture.
+struct RideSpot {
+  at : Int
+  end : Int
+  p : PaintedPicture
   /// The edge its picture took in, drawn again with it (picture_fuse_apply; ride_no_fuse: none), and the clip it was
   /// then cut by (the ring's: ride_no_fuse_clip none), that clip's outer apart and whether it is the window's.
   fuse : FixedArray[Float]
   fuse_clip : FixedArray[Double]
   fuse_apart : Bool
   fuse_window : Bool
+  /// Its node's still look, baked into what it drew (Ctx::node_look_fold): how opaque, how far moved, whether as opaque
+  /// alone (1.0), drawn again with it (ride_no_look: none).
+  look : FixedArray[Double]
 }
 
 ///|
@@ -46,7 +57,7 @@ struct RideKept {
   inst : FixedArray[Float]
   moves : FixedArray[Int]
   kept : Array[KeptGlyphs]
-  // (what few rows keep: their pictures and parts drawn anew, who drew what, bands and glass, a list's own offset, an
+  // (what few rows keep: their pictures and parts drawn anew, who drew what, a list's own offset, an
   // opacity or words' zoom not the usual, counts too big for `bits`; the shared `no_ride_kept_extra` where none, never
   // written)
   extra : RideKeptExtra
@@ -69,6 +80,12 @@ struct RideKept {
   // (its yes/no's (rk_* bits) and small counts: scrims, moves_union, glyphs, nodes; counts too big for their bits kept in
   // `extra` (rk_counts_extra), and its count out where it is not its instances' (rk_out_extra))
   bits : Int64
+  // (a row's: the time it was gone through, what is kept of the nodes in it being of that one, last_paint_walked)
+  paint : Int
+  // (whether it is drawn again whole; else its parts alone may be copied, last_paint_row)
+  whole : Bool
+  // (whether `kept` tells all the glyphs it draws from: not where parts of it were copied, nor in one not whole)
+  told : Bool
 }
 
 ///|
@@ -87,8 +104,6 @@ struct RideKeptExtra {
   owners_tgen : Array[Int]
   owners_mk : Array[Int]
   pictures : Array[RideSpot]
-  band_ats : Array[Int]
-  glass_ats : Array[Int]
   out : Int
   glyphs : Int
   nodes : Int
@@ -253,16 +268,6 @@ fn RideKept::pictures(self : RideKept) -> Array[RideSpot] {
 }
 
 ///|
-fn RideKept::band_ats(self : RideKept) -> Array[Int] {
-  self.extra.band_ats
-}
-
-///|
-fn RideKept::glass_ats(self : RideKept) -> Array[Int] {
-  self.extra.glass_ats
-}
-
-///|
 /// A list's: how far in what it left out as it was walked reaches (ListCull's `out`), empty where none was.
 fn RideKept::cull_out(self : RideKept) -> Array[Double] {
   self.extra.cull_out
@@ -341,14 +346,13 @@ fn ride_kept_new(
   anew~ : Bool = false,
   pictures~ : Array[RideSpot] = empty_ride_spots,
   scrims~ : Int,
-  band_ats~ : Array[Int] = empty_ride_ints,
-  glass_ats~ : Array[Int] = empty_ride_ints,
   has_outer_clip~ : Bool = false,
   moves_union~ : Int = 0,
   clips_match_e~ : Bool = true,
   cull_out~ : Array[Double] = empty_ride_doubles,
   cut_across~ : Array[Double] = empty_ride_doubles,
   fields~ : Array[NavPageField] = nav_page_no_fields,
+  told~ : Bool = true,
 ) -> RideKept {
   let mut bits = 0L
   if owned {
@@ -403,8 +407,6 @@ fn ride_kept_new(
   !cut_across.is_empty() ||
   !spots.is_empty() ||
   !pictures.is_empty() ||
-  !band_ats.is_empty() ||
-  !glass_ats.is_empty() ||
   !owners_o.is_empty() ||
   !owners_x0.is_empty() ||
   !owners_x1.is_empty() ||
@@ -424,8 +426,6 @@ fn ride_kept_new(
       owners_tgen: if owners_tgen.is_empty() { empty_ride_ints } else { owners_tgen },
       owners_mk: if owners_mk.is_empty() { empty_ride_ints } else { owners_mk },
       pictures: if pictures.is_empty() { empty_ride_spots } else { pictures },
-      band_ats: if band_ats.is_empty() { empty_ride_ints } else { band_ats },
-      glass_ats: if glass_ats.is_empty() { empty_ride_ints } else { glass_ats },
       out,
       glyphs,
       nodes,
@@ -456,18 +456,19 @@ fn ride_kept_new(
     rev_group: (rev.to_int64() & rk_lo32) | (group.to_int64() << 32),
     held: rk_held_none,
     bits,
+    paint: -1,
+    whole: true,
+    told,
   }
 }
 
 ///|
-/// Row kept `k` again with its own `anew`, `kept`, `band_ats`, `glass_ats`, `has_outer_clip` and `clips_match_e` where
+/// Row kept `k` again with its own `anew`, `kept`, `has_outer_clip` and `clips_match_e` where
 /// said, its group's holder none: what a test takes of it to make another like it.
 fn RideKept::remade(
   self : RideKept,
   anew? : Bool,
   kept? : Array[KeptGlyphs],
-  band_ats? : Array[Int],
-  glass_ats? : Array[Int],
   has_outer_clip? : Bool,
   clips_match_e? : Bool,
 ) -> RideKept {
@@ -509,8 +510,6 @@ fn RideKept::remade(
     anew=anew.unwrap_or(self.anew()),
     pictures=e.pictures,
     scrims=self.scrims(),
-    band_ats=band_ats.unwrap_or(e.band_ats),
-    glass_ats=glass_ats.unwrap_or(e.glass_ats),
     has_outer_clip=has_outer_clip.unwrap_or(self.has_outer_clip()),
     moves_union=self.moves_union(),
     clips_match_e=clips_match_e.unwrap_or(self.clips_match_e()),
@@ -543,8 +542,6 @@ let no_ride_kept_extra : RideKeptExtra = RideKeptExtra::{
   owners_tgen: empty_ride_ints,
   owners_mk: empty_ride_ints,
   pictures: empty_ride_spots,
-  band_ats: empty_ride_ints,
-  glass_ats: empty_ride_ints,
   out: 0,
   glyphs: 0,
   nodes: 0,
@@ -570,8 +567,8 @@ fn ride_scrims() -> Int {
 /// it, in no clip of the window's (one open, push_unclipped), each row of it kept as drawn there (Riding, the inner of
 /// the two); as it closes, kept whole as one group of the host's (@hostapi.group_set), drawn by one header moved as far
 /// as the column has it and cut to the column's clip (ListHead), what moves it as it scrolls; else (one of its
-/// instances worked on as the frame ends, an old view, bones: ride_groupable's) drawn out moved and cut so in its place
-/// (list_put).
+/// instances worked on as the frame ends (ride_scan_range's `groupable`), an old view, bones) drawn out moved and cut so
+/// in its place (list_put).
 struct ListRiding {
   id : view::NodeId
   by : Int
@@ -601,6 +598,8 @@ struct ListRiding {
   mut slide_deferred : Bool
   mut nodes : Int
   mut kept : Array[KeptGlyphs]
+  // (whether `kept` tells all the glyphs it draws from: RideKept's `told`, each of its rows' so)
+  mut told : Bool
   mut pictures : Array[RideSpot]
   // (what it leaves out as it is walked: list_cull_none where it may leave out nothing, zz_invar_list_tree_cull.pion)
   cull : ListCull
@@ -803,8 +802,9 @@ struct Riding {
   mut y1 : Double
   mut nodes : Int
   mut kept : Array[KeptGlyphs]
+  // (whether `kept` tells all the glyphs it draws from: not once a part of it is copied, last_paint_row)
+  mut told : Bool
   island : Bool
-  holder : Bool
   // (what of it its list left out off its cut across (ListCull): that cut across, its clip's then what of it the window
   // showed (lo, hi each), in the list's own terms; empty: none left out so)
   mut cut : Array[Double]
@@ -814,161 +814,6 @@ struct Riding {
 /// What each row drew last, by its root (kept while it is drawn so: let go with the node, view_forget).
 // kept across runs: emptied as a run begins (view_forget), each let go with its node (view_changes_taken)
 // moved to 00_init_order.pion: ride_kept
-
-///|
-/// Each node as it was last gone through to paint it, by its index (ride_holder).
-// kept across runs: emptied as a run begins (view_forget); one let go is another's at its index made again (RideWalks'
-// `gen`)
-// moved to 00_init_order.pion: ride_walked
-
-///|
-/// The last paint visits at the 256 node slots of one page (`gen` -1: none).
-struct RideWalkPage {
-  gen : FixedArray[Int]
-  rev : FixedArray[Int]
-  same : FixedArray[Int]
-  x : FixedArray[Double]
-  y : FixedArray[Double]
-  a : FixedArray[Double]
-}
-
-///|
-fn RideWalkPage::new() -> RideWalkPage {
-  RideWalkPage::{
-    gen: FixedArray::make(by_node_page_size, -1),
-    rev: FixedArray::make(by_node_page_size, -1),
-    same: FixedArray::make(by_node_page_size, 0),
-    x: FixedArray::make(by_node_page_size, 0.0),
-    y: FixedArray::make(by_node_page_size, 0.0),
-    a: FixedArray::make(by_node_page_size, 0.0),
-  }
-}
-
-///|
-/// The last paint visit at each node slot, in pages of 256 slots made as a slot of theirs is first visited (only what
-/// holds others is: a few holders of a big tree keep a page or two). One table is kept per window.
-struct RideWalks {
-  pages : Array[Option[RideWalkPage]]
-}
-
-fn RideWalks::new() -> RideWalks {
-  RideWalks::{ pages: [] }
-}
-
-///|
-/// Whether nothing was visited yet.
-fn RideWalks::is_empty(self : RideWalks) -> Bool {
-  self.pages.is_empty()
-}
-
-///|
-/// Node `id` gone through to paint it as of the count of changes `rev`, drawn at (x, y) as opaque as `a`, its count of
-/// changes `now`: how many times running it was so with nothing of it changed, this one counted (0: it changed, or is
-/// drawn otherwise than it was).
-fn ride_walked_by(id : view::NodeId, rev : Int, now : Int, x : Double, y : Double, a : Double) -> Int {
-  let at = id.at
-  guard at >= 0 else { return 0 }
-  let w = ride_walked.v
-  let pi = at >> by_node_page_shift
-  while w.pages.length() <= pi {
-    w.pages.push(Option::None)
-  }
-  let p = match w.pages[pi] {
-    Some(p) => p
-    Option::None => {
-      let p = RideWalkPage::new()
-      w.pages[pi] = Some(p)
-      p
-    }
-  }
-  let off = at & by_node_page_mask
-  let same = if p.gen[off] == id.gen && now <= p.rev[off] && x == p.x[off] && y == p.y[off] && a == p.a[off] {
-    // (counted no further than below ride_holder_spoiled_once: a count never taken for a spoil, ride_walked_spoil; one
-    // spoiled once left as it is, begun again each time)
-    let cur = p.same[off]
-    if cur < ride_holder_spoiled_once - 1 {
-      cur + 1
-    } else {
-      cur
-    }
-  } else {
-    0
-  }
-  p.gen[off] = id.gen
-  p.rev[off] = rev
-  p.same[off] = same
-  p.x[off] = x
-  p.y[off] = y
-  p.a[off] = a
-  same
-}
-
-///|
-/// The count of times running node slot `at` was gone through the same set back to none.
-fn ride_walked_unsame(at : Int) -> Unit {
-  guard at >= 0 else { return }
-  let w = ride_walked.v
-  let pi = at >> by_node_page_shift
-  if pi < w.pages.length() {
-    match w.pages[pi] {
-      Some(p) => p.same[at & by_node_page_mask] = 0
-      Option::None => ()
-    }
-  }
-}
-
-///|
-/// Node slot `at` held others, being drawn to be kept, and spoiled (drawn otherwise than moving it would draw it: glass,
-/// what turns or grows, an old view). Spoiled once (a glyph short, a halo refused, gone the next time): its count set to
-/// ride_holder_spoiled_once, so it is begun again the next time it is gone through, as before. Spoiled again with
-/// nothing of it changed since: its count set back to ride_holder_spoil_cooldown, so it is not begun again (its Riding
-/// made, all it holds gone through for it, then let go) till it is gone through as it was that many times and
-/// ride_holder_after more. One changed since, drawn elsewhere or otherwise as opaque (ride_walked_by) is counted from
-/// none again at once.
-fn ride_walked_spoil(at : Int) -> Unit {
-  guard at >= 0 else { return }
-  let w = ride_walked.v
-  let pi = at >> by_node_page_shift
-  if pi < w.pages.length() {
-    match w.pages[pi] {
-      Some(p) => {
-        let off = at & by_node_page_mask
-        p.same[off] = if p.same[off] >= ride_holder_spoiled_once {
-          ride_holder_spoil_cooldown
-        } else {
-          ride_holder_spoiled_once
-        }
-      }
-      Option::None => ()
-    }
-  }
-}
-
-///|
-/// Node slot `at` held others and was kept as it was drawn: what it spoiled before forgotten (ride_walked_spoil), its
-/// count set back to ride_holder_after.
-fn ride_walked_kept(at : Int) -> Unit {
-  guard at >= 0 else { return }
-  let w = ride_walked.v
-  let pi = at >> by_node_page_shift
-  if pi < w.pages.length() {
-    match w.pages[pi] {
-      Some(p) => {
-        let off = at & by_node_page_mask
-        if p.same[off] >= ride_holder_spoiled_once {
-          p.same[off] = ride_holder_after
-        }
-      }
-      Option::None => ()
-    }
-  }
-}
-
-///|
-/// What holds others found holding a row, an old view or what a column scrolls by its offset alone as it was being drawn
-/// to be kept (ride_holder_out), by its node: never begun again.
-// kept across runs: emptied as a run begins (view_forget), each let go with its node (view_changes_taken)
-// moved to 00_init_order.pion: ride_unkept
 
 ///|
 /// The rows kept whose instances the host keeps (RideKept's `group`), by their group: what a header among the frame's
@@ -1123,6 +968,7 @@ fn ride_heads_held(k : RideKept, id : view::NodeId) -> Unit {
 ///|
 /// Every row kept let go, each with its group (ride_let_go), what the walks over them know left as it is.
 fn ride_let_go_kept() -> Unit {
+  last_paint_let_go()
   for id in ride_kept.keys() {
     ride_let_go(id)
   }
@@ -1131,8 +977,7 @@ fn ride_let_go_kept() -> Unit {
 ///|
 /// All the rows kept let go (view_forget).
 fn ride_let_go_all() -> Unit {
-  ride_walked.v = RideWalks::new()
-  ride_unkept.clear()
+  last_paint_let_go()
   { let iter_1 = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_1.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
   }, None => break } } }
@@ -1741,6 +1586,9 @@ fn list_first_flat_blocker(tree : view::Tree, id : view::NodeId, backdrop_only :
         }
         _ => ()
       }
+      if d.adaptive_ink && !paint_glass_solid() {
+        return (Some(d.id), "adaptive ink")
+      }
       let lens = tree.content_lens_of(d.id)
       if lens.blur > 0.05 && !paint_glass_solid() {
         return (Some(d.id), "content lens blur")
@@ -1866,14 +1714,14 @@ fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
     Some(k) => {
 
       if k.heads() {
-        let wrote = ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+        let wrote = ride_put_out(k, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
         if fade != 0.0f {
           ride_fade_out(s, at, wrote, fade)
         }
       } else {
         let first = s[b + 13].to_double().to_int()
         let n = s[b + 14].to_double().to_int()
-        ride_put(k, first, n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 15].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+        ride_put(k, first, n, s, at, s[b].to_double(), s[b + 1].to_double(), s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
         if fade != 0.0f {
           ride_fade_out(s, at, n, fade)
         }
@@ -1939,9 +1787,9 @@ fn head_fade_of(id : view::NodeId, t : Double) -> Float {
 
 ///|
 /// List kept `k`, whose instances hold headers (its rows kept, each in one place of it), written out whole into `s`
-/// from instance `at`, moved by (dx, dy), its shapes' pieces `seg_by` on, cut to (h0, h1, h2, h3) as well: each header
-/// drawn out where it comes, moved with it and cut so, as many as it says (groups.h's mb_group_out). How many it wrote.
-fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Int {
+/// from instance `at`, moved by (dx, dy), cut to (h0, h1, h2, h3) as well: each header drawn
+/// out where it comes, moved with it and cut so, as many as it says (groups.h's mb_group_out). How many it wrote.
+fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Int {
   let a = k.inst
   let m = (a.length() / inst_size)
   let mut q = at
@@ -1954,7 +1802,7 @@ fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy :
       while j < m && a[j * inst_size + 5] != 13.0f {
         j = j + 1
       }
-      ride_put(k, i, j - i, s, q, dx, dy, seg_by, h0, h1, h2, h3)
+      ride_put(k, i, j - i, s, q, dx, dy, h0, h1, h2, h3)
       q = q + j - i
       i = j
       continue
@@ -1973,7 +1821,7 @@ fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy :
           (dmax(a[b + 16].to_double(), h0), dmax(a[b + 17].to_double(), h1), dmin(a[b + 18].to_double(), h2), dmin(a[b + 19].to_double(), h3))
         }
         let n = a[b + 14].to_double().to_int()
-        ride_put(r, a[b + 13].to_double().to_int(), n, s, q, a[b].to_double() + dx, a[b + 1].to_double() + dy, a[b + 15].to_double() + seg_by, c0, c1, c2, c3)
+        ride_put(r, a[b + 13].to_double().to_int(), n, s, q, a[b].to_double() + dx, a[b + 1].to_double() + dy, c0, c1, c2, c3)
         q = q + n
         i = i + 1
       }
@@ -2059,21 +1907,10 @@ fn Ctx::spans_cut(self : Ctx) -> Unit {
 }
 
 ///|
-/// What is being drawn to be kept now, as the tree is painted, the innermost last (none between paints): a row or an old
-/// view (none inside another), what holds others in it or in none, each holding what is drawn.
+/// The row, or the old view, being drawn to be kept now, as the tree is painted (none between paints): none is begun in
+/// another.
 // kept across runs: none between paints
-// moved to 00_init_order.pion: ridings
-
-///|
-/// How many of ridings are a list's row or an old view hosted (not Riding's `holder`): 0 or 1.
-// kept across runs: none between paints
-// moved to 00_init_order.pion: ridings_rows
-
-///|
-/// The innermost of what is being drawn to be kept.
-fn riding_now() -> Option[Riding] {
-  collections::arr_last(ridings)
-}
+// moved to 00_init_order.pion: row_riding
 
 ///|
 /// How many rows were drawn as kept, moved (Ctx::ride_again): for a test.
@@ -2197,23 +2034,18 @@ fn ride_whole(v : Double, sc : Double) -> Bool {
 }
 
 ///|
+/// Whether what moved by (`dx`, `dy`) points stands to the pixels, `sc` of them a point, as it stood: a box, words and
+/// an icon alike are drawn then as they were set, not as on their way.
+fn moved_whole(dx : Double, dy : Double, sc : Double) -> Bool {
+  ride_whole(dx, sc) && ride_whole(dy, sc)
+}
+
+///|
 fn ride_push_spot(r : Riding, sp : RideSpot) -> Unit {
   if physical_equal(r.spots, empty_ride_spots) {
     r.spots = [sp]
   } else {
     r.spots.push(sp)
-  }
-}
-
-///|
-fn ride_append_spots(r : Riding, more : Array[RideSpot]) -> Unit {
-  if more.is_empty() {
-    return
-  }
-  if physical_equal(r.spots, empty_ride_spots) {
-    r.spots = more.copy()
-  } else {
-    r.spots.extend(more)
   }
 }
 
@@ -2226,18 +2058,6 @@ fn ride_push_kept(r : Riding, kept : KeptGlyphs) -> Unit {
     r.kept = [kept]
   } else {
     r.kept.push(kept)
-  }
-}
-
-///|
-fn ride_append_kept(r : Riding, more : Array[KeptGlyphs]) -> Unit {
-  if more.is_empty() {
-    return
-  }
-  if physical_equal(r.kept, empty_ride_kept) {
-    r.kept = more.copy()
-  } else {
-    r.kept.extend(more)
   }
 }
 
@@ -2272,28 +2092,24 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> In
 
 ///|
 /// Scans kept instances `[i0, i1)` in a single pointer-advancing pass, computing `moves`, `moves_union`,
-/// `has_outer_clip`, `groupable`, `band_ats`, and `glass_ats`.
+/// `has_outer_clip` and `groupable`.
 fn ride_scan_range(
   inst : FixedArray[Float],
   moves : FixedArray[Int],
   i0 : Int,
   i1 : Int,
   e : FixedArray[Double],
-  band_ats_in : Array[Int],
-  glass_ats_in : Array[Int],
   has_outer_in : Bool,
   moves_union_in : Int,
   groupable_in : Bool,
-) -> (Array[Int], Array[Int], Bool, Int, Bool) {
+) -> (Bool, Int, Bool) {
   if i0 >= i1 {
-    return (band_ats_in, glass_ats_in, has_outer_in, moves_union_in, groupable_in)
+    return (has_outer_in, moves_union_in, groupable_in)
   }
   if !(i0 >= 0 && i1 * inst_size <= inst.length() && i1 <= moves.length()) {
     halt::saying("ride_scan_range: an instance past its frame", loc="view_ride.pion:ride_scan_range")
   }
   let stream_base_f = damage::stream_tex_base.to_float()
-  let mut band_ats = band_ats_in
-  let mut glass_ats = glass_ats_in
   let mut has_outer_clip = has_outer_in
   let mut moves_union = moves_union_in
   let mut groupable = groupable_in
@@ -2371,13 +2187,6 @@ fn ride_scan_range(
     let t = if t < 0.0f && is_gradient_shape_inst(inst, b) { 0.0f } else { t }
     if t < 0.0f {
       groupable = false
-      if kind == 5.0f || kind == 6.0f {
-        if physical_equal(glass_ats, empty_ride_ints) {
-          glass_ats = [i]
-        } else {
-          glass_ats.push(i)
-        }
-      }
     } else {
       if groupable && t >= stream_base_f {
         groupable = false
@@ -2388,19 +2197,17 @@ fn ride_scan_range(
     }
     b = b + inst_size
   }
-  (band_ats, glass_ats, has_outer_clip, moves_union, groupable)
+  (has_outer_clip, moves_union, groupable)
 }
 
 ///|
-/// A row being drawn begun (`c` at (x, y), as opaque as `a`, laid out at (ux, uy)), its instances from here on its.
-fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false, holder~ : Bool = false) -> Unit {
-  if !holder {
-    ridings_rows.v = ridings_rows.v + 1
-    if scroll_fastpath_attrib_enabled.v && (list_riding.v is Some(_) || !scroll_attrib_flat_pending.is_empty()) {
-      scroll_attrib_rows.v = scroll_attrib_rows.v + 1
-    }
+/// A row being drawn begun (`c` at (x, y), as opaque as `a`, laid out at (ux, uy)), its instances from here on its: none
+/// is begun in another, what a row holds that rides a scroll of its own drawn as the rest of it is.
+fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false) -> Unit {
+  if scroll_fastpath_attrib_enabled.v && (list_riding.v is Some(_) || !scroll_attrib_flat_pending.is_empty()) {
+    scroll_attrib_rows.v = scroll_attrib_rows.v + 1
   }
-  ridings.push(Riding::{
+  row_riding.v = Some(Riding::{
     id: id,
     rev: rev,
     k0: self.ninst,
@@ -2420,44 +2227,22 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
     y1: y + h,
     nodes: 0,
     kept: empty_ride_kept,
+    told: true,
     island: island,
-    holder: holder,
     cut: empty_ride_doubles,
   })
 }
 
 ///|
-/// What holds what was being drawn to be kept (`r`, ended now) kept with all it drew, as were it drawn there: what
-/// spoiled it spoils that (an old view is never kept but as its own); as many nodes, as far as it reaches, what of it
-/// is drawn anew each time, the glyphs it draws from.
-fn ride_into_outer(r : Riding) -> Unit {
-  guard riding_now() is Some(p) && !p.spoiled else { return }
-  if r.spoiled || r.island {
-    p.spoiled = true
-    return
-  }
-  p.nodes = p.nodes + r.nodes
-  p.x0 = dmin(p.x0, r.x0)
-  p.y0 = dmin(p.y0, r.y0)
-  p.x1 = dmax(p.x1, r.x1)
-  p.y1 = dmax(p.y1, r.y1)
-  ride_append_spots(p, r.spots)
-  ride_append_kept(p, r.kept)
-  ride_cut_into(p, r.cut)
-}
-
-///|
-/// The innermost being drawn to be kept ended, all of it drawn: kept where nothing of it is drawn otherwise than
-/// moving it would draw it, a row wholly within its clip one way at least; else what was kept of it let go. Kept inside
-/// another, never the host's group (drawn again there, it is copied: Ctx::ride_copy). Where the window is cut to (`win_w`
-/// by `win_h`, above 0), one drawing anything the frame's end leaves out as drawing nothing in what of its clip lies in
-/// the window (view_plain_inst_off_window), its edges' rings put back among it, spoiled with all round it: a warm frame
-/// draws what a cold one does (a kept row's room is never left out, view_inst_span).
+/// The row being drawn ended, all of it drawn: kept to be drawn again whole where nothing of it is drawn otherwise than
+/// moving it would draw it and it lies wholly within its clip one way at least; else, as the window's own paint is
+/// kept (last_paint_walked), for its parts (last_paint_row), or let go. Where the window is cut to (`win_w` by `win_h`,
+/// above 0), one drawing anything the frame's end leaves out as drawing nothing in what of its clip lies in the window
+/// (view_plain_inst_off_window), its edges' rings put back among it, is not whole: a warm frame draws what a cold one
+/// does (a kept row's room is never left out, view_inst_span).
 fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Unit {
-  guard ridings.pop() is Some(r) else { return }
-  if !r.holder {
-    ridings_rows.v = ridings_rows.v - 1
-  }
+  guard row_riding.v is Some(r) else { return }
+  row_riding.v = None
   let win = win_w > 0.0 && win_h > 0.0 && list_riding.v is Option::None
   if !r.spoiled && win {
     // (what it drew that the frame's end may leave out by where it lies: one left out now spoils it; else where each
@@ -2509,12 +2294,8 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       q += span
     }
   }
-  ride_into_outer(r)
-  if r.spoiled {
-    // (what holds others spoiled twice running: not begun again for a while, unless it changes, ride_walked_spoil)
-    if r.holder {
-      ride_walked_spoil(r.id.at)
-    }
+  let paint = last_paint_walked(r.id)
+  if r.spoiled && (r.island || paint < 0) {
     ride_let_go(r.id)
     return
   }
@@ -2523,33 +2304,30 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     ride_let_go(r.id)
     return
   }
-  let side_x = ride_side(r.x0, r.x1, clip_stack[k], clip_stack[k + 2])
-  let side_y = ride_side(r.y0, r.y1, clip_stack[k + 1], clip_stack[k + 3])
+  // (one as near an edge as a clip opened in it may lie outside its own box (ride_clip_room) is across it: that clip,
+  // cut there, is that edge itself, and drawn again moved would stay on it: ride_moves)
+  let px = ride_clip_room(self.scale)
+  let side_x = ride_side_clear(r.x0, r.x1, clip_stack[k], clip_stack[k + 2], px)
+  let side_y = ride_side_clear(r.y0, r.y1, clip_stack[k + 1], clip_stack[k + 3], px)
   let n = self.ninst - r.k0
-  if !r.island && !r.holder && side_x != 0 && side_y != 0 {
-    ride_let_go(r.id)
-    return
-  }
+  let whole = !r.spoiled && (r.island || side_x == 0 || side_y == 0)
   let e = ride_clip_kept_at(k)
-  // (what holds others in a clip not square kept to be drawn again only where it was: Ctx::ride_kept_for; one whose
-  // only rounded shape is apart, where it is drawn not where the row is laid out (a list's card's corners,
-  // push_unclipped_with_round), measures the row's own clips the same wherever the row is: ride_moves keeps that
-  // shape where it is)
+  // (one whose only rounded shape is apart, where it is drawn not where the row is laid out (a list's card's corners,
+  // push_unclipped_with_round), measures the row's own clips the same wherever the row is: ride_moves keeps that shape
+  // where it is)
   let square = ride_clip_square(e) || (clip_is_apart(k) && !clip_has_round(k))
-  if !square && !r.holder {
+  if !square || (!whole && paint < 0) {
     ride_let_go(r.id)
     return
   }
   let inst = inst_copy(self.inst, r.k0 * inst_size, n * inst_size)
   let moves = FixedArray::make(n, 0)
-  let (band_ats, glass_ats, has_outer_clip, moves_union, groupable) = ride_scan_range(
+  let (has_outer_clip, moves_union, groupable) = ride_scan_range(
     inst,
     moves,
     0,
     n,
     e,
-    empty_ride_ints,
-    empty_ride_ints,
     false,
     0,
     true,
@@ -2589,7 +2367,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   }
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
-  let group = if n > 0 && ridings.is_empty() && groups_on() && groupable {
+  let group = if n > 0 && whole && groups_on() && groupable {
     next_ride_group_id()
   } else {
     -1
@@ -2614,10 +2392,10 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   if owned {
     bits = bits | rk_owned
   }
-  if square && side_x == 0 {
+  if side_x == 0 {
     bits = bits | rk_inside_x
   }
-  if square && side_y == 0 {
+  if side_y == 0 {
     bits = bits | rk_inside_y
   }
   if has_outer_clip {
@@ -2647,8 +2425,6 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   a.to_bits() != rk_one_bits ||
   zoom.to_bits() != rk_one_bits ||
   !spots.is_empty() ||
-  !band_ats.is_empty() ||
-  !glass_ats.is_empty() ||
   !cut_across.is_empty() ||
   !owners_o.is_empty() ||
   !owners_x0.is_empty() ||
@@ -2669,8 +2445,6 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       owners_tgen: if owners_tgen.is_empty() { empty_ride_ints } else { owners_tgen },
       owners_mk: if owners_mk.is_empty() { empty_ride_ints } else { owners_mk },
       pictures: empty_ride_spots,
-      band_ats: if band_ats.is_empty() { empty_ride_ints } else { band_ats },
-      glass_ats: if glass_ats.is_empty() { empty_ride_ints } else { glass_ats },
       out: n,
       glyphs,
       nodes,
@@ -2701,11 +2475,11 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     rev_group: (r.rev.to_int64() & rk_lo32) | (group.to_int64() << 32),
     held: rk_held_none,
     bits,
+    paint,
+    whole,
+    told: whole && r.told,
   }
   ride_keep(r.id, kept)
-  if r.holder {
-    ride_walked_kept(r.id.at)
-  }
   if group >= 0 {
     ride_groups.set(group, kept)
     presented.group_set(group, inst, n, moves=moves, frozen=true)
@@ -2717,7 +2491,6 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     // them, the pictures' own instances left among the frame's where they are)
     if dr.mode == 0 &&
     !shooting.v &&
-    ridings.is_empty() &&
     ride_spots_ordered(spots, n) &&
     (match list_riding.v {
       Some(l) => !l.spoiled && list_row_header_fits(l, e)
@@ -2726,12 +2499,12 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       let mut from = 0
       for sp in spots {
         if sp.at > from {
-          self.ride_head(group, from, sp.at - from, r.k0 + from, 0.0, 0.0, 0.0)
+          self.ride_head(group, from, sp.at - from, r.k0 + from, 0.0, 0.0)
         }
         from = sp.end
       }
       if n > from {
-        self.ride_head(group, from, n - from, r.k0 + from, 0.0, 0.0, 0.0)
+        self.ride_head(group, from, n - from, r.k0 + from, 0.0, 0.0)
       }
     }
   }
@@ -2783,21 +2556,79 @@ fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones 
     }
     Option::None => ()
   }
-  // (the innermost alone: what holds it takes what it holds as it ends, ride_into_outer)
-  guard riding_now() is Some(r) && !r.spoiled else { return }
-  r.nodes = r.nodes + 1
-  // (what is drawn grown or shrunk in it is kept, as in a list drawn whole as one: as big each time, moved by whole
-  // pixels as all a row is, it is drawn the same)
+  guard row_riding.v is Some(r) else { return }
   if moved_not ||
   (hosted && !(r.island && r.id == id)) ||
   bones != 0L ||
   has_glass {
-    r.spoiled = true
+    ride_spoil_moved()
   }
-  r.x0 = dmin(r.x0, x)
-  r.y0 = dmin(r.y0, y)
-  r.x1 = dmax(r.x1, x + w * s)
-  r.y1 = dmax(r.y1, y + h * s)
+  // (what is drawn grown or shrunk in it is kept, as in a list drawn whole as one: as big each time, moved by whole
+  // pixels as all a row is, it is drawn the same)
+  r.nodes = r.nodes + 1
+  ride_reached(x, y, x + w * s, y + h * s)
+}
+
+///|
+/// A box of the row being drawn, if any: how far the row reaches.
+fn ride_reached(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  guard row_riding.v is Some(r) else { return }
+  r.x0 = dmin(r.x0, x0)
+  r.y0 = dmin(r.y0, y0)
+  r.x1 = dmax(r.x1, x1)
+  r.y1 = dmax(r.y1, y1)
+}
+
+///|
+/// Whether part `e` of the row being drawn, come to at (x, y), may be copied from what the row drew (`k`), moved by (dx,
+/// dy) from where it drew it: it draws what moving it draws, and lay and lies wholly within the row's clip the way it
+/// moved.
+fn ride_part_moves(k : RideKept, e : PaintedNode, x : Double, y : Double, dx : Double, dy : Double) -> Bool {
+  let (ax, ay) = list_moves()
+  let x0 = x + ax + e.x0
+  let y0 = y + ay + e.y0
+  let x1 = x + ax + e.x1
+  let y1 = y + ay + e.y1
+  let c = k.clip
+  let px = ride_clip_room(edge_sets_scale.v)
+  !e.stays &&
+  (dx == 0.0 || (ride_side(x0, x1, c[0], c[2]) == 0 && ride_side_clear(x0 - dx, x1 - dx, c[0], c[2], px) == 0)) &&
+  (dy == 0.0 || (ride_side(y0, y1, c[1], c[3]) == 0 && ride_side_clear(y0 - dy, y1 - dy, c[1], c[3], px) == 0))
+}
+
+///|
+/// How far the list being drawn whole, if any, draws what it holds from where the walk has it (its anchor).
+fn list_moves() -> (Double, Double) {
+  match list_riding.v {
+    Some(l) => (l.ax, l.ay)
+    Option::None => (0.0, 0.0)
+  }
+}
+
+///|
+/// Part `e` of the row being drawn, if any, come to at (x, y) and not gone through: how far the row reaches with it.
+fn ride_part_reached(e : PaintedNode, x : Double, y : Double) -> Unit {
+  looks_unlooked_part()
+  let (ax, ay) = list_moves()
+  ride_reached(x + ax + e.x0, y + ay + e.y0, x + ax + e.x1, y + ay + e.y1)
+}
+
+///|
+/// Part `e` of the row being drawn, copied where it lies now, (x, y): the row told of it what going through it would
+/// tell, and that the glyphs it draws from are not told.
+fn ride_part_copied(e : PaintedNode, x : Double, y : Double) -> Unit {
+  if e.stays {
+    ride_spoil_moved()
+  }
+  ride_part_reached(e, x, y)
+  match row_riding.v {
+    Some(r) => r.told = false
+    Option::None => ()
+  }
+  match list_riding.v {
+    Some(l) => l.told = false
+    Option::None => ()
+  }
 }
 
 ///|
@@ -2808,33 +2639,27 @@ fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones 
 /// node seen through or cut off wholly was drawn anew every frame for it, till 2026-11-15).
 fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   guard c.image is Some(_) && c.bones == 0L else { return }
-  let riding = riding_now()
+  let riding = row_riding.v
   picture_last[6] = -1
   picture_last[7] = -1
+  let at = self.ninst
   if riding is Option::None && list_riding.v is Option::None {
     self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
+    self.last_paint_picture(at, c, x, y, s, a, seen, ux, uy)
     return
   }
-  let at = self.ninst
-  let k = clip_top()
   self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
+  // (where it is among the row's told anew each time: gone through, never copied with the row's other parts)
+  last_paint_anew()
   let spot = RideSpot::{
-    at: at,
+    at,
     end: self.ninst,
-    c: c,
-    x: x,
-    y: y,
-    ux: ux,
-    uy: uy,
-    s: s,
-    a: a,
-    clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
-    apart: clip_is_apart(k),
-    window: clip_is_window(k),
+    p: self.painted_picture(c, x, y, s, a, seen, ux, uy),
     fuse: ride_no_fuse,
     fuse_clip: ride_no_fuse_clip,
     fuse_apart: false,
     fuse_window: false,
+    look: ride_no_look,
   }
   // (where the row being kept and the list keep it: an edge it takes in kept with it, Ctx::view_ring_fold)
   match riding {
@@ -2852,12 +2677,115 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
 }
 
 ///|
+/// Whether the source of content `c`'s picture is one of shapes (is_vector_image), which its box is set on the pixels by
+/// (image_sets_itself).
+fn picture_shapes(c : view::Content) -> Bool {
+  match c.image {
+    Some((src, _, _)) => is_vector_image(src)
+    Option::None => false
+  }
+}
+
+///|
+/// What content `c`'s picture, drawn so (`seen`) in the clip open now or asked for ahead, is drawn again from.
+fn Ctx::painted_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux : Double, uy : Double) -> PaintedPicture {
+  let k = clip_top()
+  PaintedPicture::{
+    c,
+    x,
+    y,
+    ux,
+    uy,
+    s,
+    a,
+    clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
+    apart: clip_is_apart(k),
+    window: clip_is_window(k),
+    round: self.corners_round,
+    shapes: picture_shapes(c),
+  }
+}
+
+///|
+/// Whether the picture lies where it would be drawn now: its bytes, handed over since, may be of shapes, or no more.
+fn PaintedPicture::placed_still(self : PaintedPicture) -> Bool {
+  self.shapes == picture_shapes(self.c)
+}
+
+///|
+/// The picture moved by (dx, dy) with the row it is in, which was drawn in clip `e`: its own clip as that moves
+/// (ride_push_moved_clip).
+fn PaintedPicture::moved(self : PaintedPicture, e : FixedArray[Double], dx : Double, dy : Double) -> PaintedPicture {
+  if dx == 0.0 && dy == 0.0 {
+    return self
+  }
+  let clip = match self.clip {
+    Some(cl) => {
+      ride_push_moved_clip(cl, e, dx, dy, self.apart, self.window)
+      let now = ride_clip_at(clip_top())
+      pop_clip()
+      Some(now)
+    }
+    Option::None => Option::None
+  }
+  PaintedPicture::{ ..self, x: self.x + dx, y: self.y + dy, ux: self.ux + dx, uy: self.uy + dy, clip }
+}
+
+///|
+/// Picture `p` drawn again where it was, after the frame's instances; one not seen asked for again.
+fn Ctx::picture_again(self : Ctx, p : PaintedPicture) -> Unit {
+  guard p.clip is Some(cl) else {
+    self.view_unseen(p.c, p.s)
+    return
+  }
+  let round = self.corners_round
+  self.corners_round = p.round
+  ride_push_moved_clip(cl, cl, 0.0, 0.0, p.apart, p.window)
+  // (none is kept in what is lifted or in perspective: each may set itself on the pixels)
+  self.view_picture(p.c, p.x, p.y, p.s, p.a, ux=p.ux, uy=p.uy, allow_snap=true)
+  pop_clip()
+  self.corners_round = round
+}
+
+///|
+/// Spot `sp` of a list kept drawn again where it was, after the frame's instances: its picture, and the edge that took in
+/// taken in again under the ring's clip (where it is not, it draws what it did not). How many instances it drew; -1 where
+/// the picture lies there no more.
+fn Ctx::ride_spot_again(self : Ctx, sp : RideSpot) -> Int {
+  guard sp.p.placed_still() else { return -1 }
+  let at = self.ninst
+  self.spot_picture(sp, sp.p)
+  let n = self.ninst - at
+  if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {
+    ride_push_moved_clip(sp.fuse_clip, sp.fuse_clip, 0.0, 0.0, sp.fuse_apart, sp.fuse_window)
+    if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
+      inst_clip_from_top(self.inst, at * inst_size)
+      strip_identical_rclip(self.inst, at * inst_size)
+    }
+    pop_clip()
+  }
+  n
+}
+
+///|
 /// Content `c`'s picture drawn (`seen`), or asked for where it is not seen.
 fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux~ : Double = x, uy~ : Double = y, allow_snap~ : Bool = true) -> Unit {
   if seen {
     self.view_picture(c, x, y, s, a, ux=ux, uy=uy, allow_snap=allow_snap)
   } else {
     self.view_unseen(c, s)
+  }
+}
+
+///|
+/// The picture `p` of spot `sp`, one kept, drawn again where `p` says, its node's look baked into it as it was.
+fn Ctx::spot_picture(self : Ctx, sp : RideSpot, p : PaintedPicture) -> Unit {
+  let at = self.ninst
+  self.picture_again(p)
+  if sp.look.length() > 0 {
+    for q in at..<self.ninst {
+      node_look_write(self.inst, q * inst_size, sp.look[0], sp.look[1], sp.look[2], p.s, sp.look[3] != 0.0)
+    }
   }
 }
 
@@ -2873,13 +2801,19 @@ fn ride_kept_glyphs_still(kept : Array[KeptGlyphs], sc : Double) -> Bool {
 }
 
 ///|
+/// Whether the glyphs row or list kept `k` draws from are all where they were in the atlas still.
+fn RideKept::glyphs_still(self : RideKept, sc : Double) -> Bool {
+  self.told && ride_kept_glyphs_still(self.kept, sc)
+}
+
+///|
 /// Whether row `c`, drawn at (x, y) as opaque as `a`, `s` times as big, laid out at (ux, uy), may be drawn as kept,
 /// moved (Ctx::ride_again): nothing of it changed since (its count of changes no more than what was kept's), as big,
 /// opaque and set on the pixels as then, moved by whole pixels only and that within the same clip, at both ends
 /// wholly within it whichever way it moved.
 fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hosted : Bool, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> Option[RideKept] {
-  guard view_blocks_enabled.v && clip_out_top() < 0 else { return Option::None }
-  guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
+  guard view_blocks_enabled.v && clip_out_top() < 0 && !last_paint_set_anew() else { return Option::None }
+  guard ride_kept.get(id) is Option::Some(k) && k.whole else { return Option::None }
   // (its bits read once: each of its yes/no's and counts asked below told from them here)
   let kb = k.bits
   let counts_extra = (kb & rk_counts_extra) != 0L
@@ -2907,7 +2841,7 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   let lost = glyphs_lost.v
   if lost {
     guard (ux == k.ux || ride_whole(ux - k.ux, sc)) && (uy == k.uy || ride_whole(uy - k.uy, sc)) &&
-    ride_kept_glyphs_still(k.kept, sc / words_zoom.v) else { return Option::None }
+    k.glyphs_still(sc / words_zoom.v) else { return Option::None }
   }
   guard inst_owners_kept() == ((kb & rk_owned) != 0L) &&
   ride_scrims() == (if counts_extra { ex.scrims } else { ((kb >> rk_scrims_shift) & rk_scrims_most.to_int64()).to_int() }) &&
@@ -2927,6 +2861,9 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   guard ca.is_empty() || list_cull_row_fits(ca, dx, dy) else { return Option::None }
   // (holding what its list's cut across now leaves out, kept where it showed whole: walked anew, ListCull)
   guard !list_cull_row_holds_unseen(k, dx, dy) else { return Option::None }
+  for sp in k.spots() {
+    guard sp.p.placed_still() else { return Option::None }
+  }
   Some(k)
 }
 
@@ -2963,106 +2900,55 @@ fn ride_push_moved_clip(cl : FixedArray[Double], e : FixedArray[Double], dx : Do
 /// so in its place among them.
 fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
   ride_drawn.v = ride_drawn.v + 1
-  if !ride_caps.is_empty() {
-    ride_caps.clear()
-  }
-  let seg_by = 0.0
   // (what its list left out of it off its cut across: told what holds it, ListCull)
   list_cull_row_again(k.cut_across())
-  // (in what is being drawn to be kept, all of it that one's as well, as were it drawn anew: ride_into_outer)
-  let outer = match riding_now() {
-    Some(r) if !r.spoiled => Some(r)
-    _ => None
-  }
   let mut from = 0
+  let e = k.clip
   for sp in k.spots() {
-    self.ride_copy(k, from, sp.at, dx, dy, seg_by)
+    self.ride_copy(k, from, sp.at, dx, dy)
     let at = self.ninst
-    match sp.clip {
-      Option::None => {
-        self.view_unseen(sp.c, sp.s)
-        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
-        match outer {
-          Some(r) => ride_push_spot(r, drawn)
-          None => ()
-        }
-        // (of the list drawn whole as one it is in, one of its pictures: ListRiding's)
-        list_picture(drawn)
+    let p = sp.p.moved(e, dx, dy)
+    self.spot_picture(sp, p)
+    let end = self.ninst
+    // (the edge it took in as it was kept: taken in again where it is drawn as it was, cut then by the ring's clip
+    // moved as the row is; else the ring drawn on its own after it, as its node drew it, in that clip, and kept so
+    // from then on, picture_fuse_apply)
+    let mut fuse = sp.fuse
+    let mut fuse_clip = sp.fuse_clip
+    if fuse.length() > 0 {
+      ride_push_moved_clip(fuse_clip, e, dx, dy, sp.fuse_apart, sp.fuse_window)
+      if picture_fuse_apply(self.inst, at, end, fuse, dx, dy) {
+        inst_clip_from_top(self.inst, at * inst_size)
+        strip_identical_rclip(self.inst, at * inst_size)
+        fuse_clip = ride_clip_at(clip_top())
+        // (kept by the list the row is in as drawn now: its box and fades where they are, the row's own left as it was)
+        fuse = fuse_moved(fuse, dx, dy)
+      } else {
+        self.fuse_ring_again(fuse, dx, dy)
+        fuse = ride_no_fuse
+        fuse_clip = ride_no_fuse_clip
       }
-      Some(cl) => {
-        // (the clip it was drawn in, moved where it is the row's own)
-        let e = k.clip
-        ride_push_moved_clip(cl, e, dx, dy, sp.apart, sp.window)
-        // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
-        self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
-        let pic_end = self.ninst
-        let drawn_clip = ride_clip_at(clip_top())
-        pop_clip()
-        // (the edge it took in as it was kept: taken in again where it is drawn as it was, cut then by the ring's clip
-        // moved as the row is; else the ring drawn on its own after it, as its node drew it, in that clip, and kept so
-        // from then on, picture_fuse_apply)
-        let mut fuse = sp.fuse
-        let mut fuse_clip = sp.fuse_clip
-        if fuse.length() > 0 {
-          ride_push_moved_clip(fuse_clip, e, dx, dy, sp.fuse_apart, sp.fuse_window)
-          if picture_fuse_apply(self.inst, at, pic_end, fuse, dx, dy) {
-            inst_clip_from_top(self.inst, at * inst_size)
-            strip_identical_rclip(self.inst, at * inst_size)
-            fuse_clip = ride_clip_at(clip_top())
-            // (kept by what holds the row as drawn now: its box and fades where they are, the row's own left as it was)
-            fuse = fuse_moved(fuse, dx, dy)
-          } else {
-            self.fuse_ring_again(fuse, dx, dy)
-            fuse = ride_no_fuse
-            fuse_clip = ride_no_fuse_clip
-          }
-          pop_clip()
-        }
-        if outer is Some(_) || list_riding.v is Some(_) {
-          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: pic_end, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(drawn_clip), apart: base_3.apart, window: base_3.window, fuse, fuse_clip, fuse_apart: base_3.fuse_apart, fuse_window: base_3.fuse_window } }
-          match outer {
-            Some(r) => ride_push_spot(r, drawn)
-            None => ()
-          }
-          list_picture(drawn)
-        }
-      }
+      pop_clip()
+    }
+    // (of the list drawn whole as one it is in, one of its pictures: ListRiding's)
+    if list_riding.v is Some(_) {
+      list_picture(RideSpot::{ ..sp, at, end, p, fuse, fuse_clip })
     }
     from = sp.end
   }
-  self.ride_copy(k, from, (k.inst.length() / inst_size), dx, dy, seg_by)
+  self.ride_copy(k, from, (k.inst.length() / inst_size), dx, dy)
   // (its count of nodes told from its bits here: RideKept::nodes)
   let kb = k.bits
   let k_nodes = if (kb & rk_counts_extra) != 0L { k.extra.nodes } else { ((kb >> rk_nodes_shift) & rk_nodes_most.to_int64()).to_int() }
-  match outer {
-    Some(r) => {
-      let x0 = k.reach_x0
-      let y0 = k.reach_y0
-      let x1 = k.reach_x1
-      let y1 = k.reach_y1
-      r.nodes = r.nodes + k_nodes
-      r.x0 = dmin(r.x0, x0 + dx)
-      r.y0 = dmin(r.y0, y0 + dy)
-      r.x1 = dmax(r.x1, x1 + dx)
-      r.y1 = dmax(r.y1, y1 + dy)
-      ride_append_kept(r, k.kept)
-    }
-    None => ()
-  }
   match list_riding.v {
     Some(l) => {
       l.nodes = l.nodes + k_nodes
+      l.told = l.told && k.told
       list_append_kept(l, k.kept)
     }
     Option::None => ()
   }
 }
-
-///|
-/// The captures the glass of the row drawn again (Ctx::ride_again) took as it was painted, each the one it takes in
-/// this frame.
-// kept across runs: emptied as each row is drawn again
-// moved to 00_init_order.pion: ride_caps
 
 ///| A row group's move mask holds the row's own clip fixed while the row moves.
 ///| A column moved by its offset alone (a list scrolled, a page slid) must move
@@ -3074,24 +2960,23 @@ fn list_row_header_fits(l : ListRiding, clip : FixedArray[Double]) -> Bool {
 }
 
 ///|
-/// Row kept `k`'s instances `i0` until `i1` put after the frame's, moved by (dx, dy), their shapes' pieces where they
-/// are among the frame's now (`seg_by` on): where the host keeps its group, a header in their place (Ctx::ride_head),
-/// their room after it unwritten.
-fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy : Double, seg_by : Double) -> Unit {
+/// Row kept `k`'s instances `i0` until `i1` put after the frame's, moved by (dx, dy): where the host keeps its
+/// group, a header in their place (Ctx::ride_head), their room after it unwritten.
+fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy : Double) -> Unit {
   let n = i1 - i0
   guard n > 0 else { return }
   self.ensure_inst((self.ninst + n) * inst_size)
   let at = self.ninst
-  if k.group() >= 0 && dr.mode == 0 && !shooting.v && ridings.is_empty() &&
+  if k.group() >= 0 && dr.mode == 0 && !shooting.v && row_riding.v is None &&
   (match list_riding.v {
     Some(l) => list_row_header_fits(l, k.clip)
     None => true
   }) {
-    self.ride_head(k.group(), i0, n, at, dx, dy, seg_by)
+    self.ride_head(k.group(), i0, n, at, dx, dy)
   } else if k.heads() {
-    ride_put_out(k, self.inst, at, dx, dy, seg_by, 0.0, 0.0, 0.0, 0.0) |> ignore
+    ride_put_out(k, self.inst, at, dx, dy, 0.0, 0.0, 0.0, 0.0) |> ignore
   } else {
-    ride_put(k, i0, n, self.inst, at, dx, dy, seg_by, 0.0, 0.0, 0.0, 0.0)
+    ride_put(k, i0, n, self.inst, at, dx, dy, 0.0, 0.0, 0.0, 0.0)
   }
   if k.owned() {
     inst_owners.pad_to(at)
@@ -3136,8 +3021,8 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
 
 ///|
 /// A header at instance `at` (kind 13, scene.pion): group `group`'s instances from `first`, `n` of them, moved by
-/// (dx, dy), their shapes' pieces `seg_by` on, drawn in its place and the room after it, as ride_put would write them.
-fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : Double, dy : Double, seg_by : Double) -> Unit {
+/// (dx, dy), drawn in its place and the room after it, as ride_put would write them.
+fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : Double, dy : Double) -> Unit {
   let s = self.inst
   let b = at * inst_size
   ride_head_blank.blit_to(s, len=inst_size, dst_offset=b)
@@ -3147,7 +3032,6 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
   s[b + 12] = group.to_float()
   s[b + 13] = first.to_float()
   s[b + 14] = n.to_float()
-  s[b + 15] = seg_by.to_float()
   ride_spans.push(at)
   ride_heads.v = ride_heads.v + 1
 }
@@ -3187,96 +3071,14 @@ fn next_ride_group_id() -> Int {
 }
 
 ///|
-fn ride_sorted_lower_bound(a : Array[Int], target : Int) -> Int {
-  let mut lo = 0
-  let mut hi = a.length()
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if a[mid] < target {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  lo
-}
-
-///|
-fn ride_put_bands_glass(
-  k : RideKept,
-  i0 : Int,
-  n : Int,
-  s : FixedArray[Float],
-  at : Int,
-  seg_by : Double,
-  has_seg : Bool,
-  has_glass : Bool,
-) -> Unit {
-  let end_i = i0 + n
-  let _ = seg_by
-  let _ = has_seg
-  if has_glass {
-    let glasses = k.glass_ats()
-    let start_gi = if i0 == 0 { 0 } else { ride_sorted_lower_bound(glasses, i0) }
-    for let mut gi = start_gi; gi < glasses.length(); gi = gi + 1 {
-      let idx = glasses[gi]
-      if idx >= end_i {
-        break
-      }
-      let fi = at + (idx - i0)
-      let ob = fi * inst_size
-      let kind = s[ob + 5]
-      let was = (-s[ob + 20].to_double()).to_int()
-      let now = match ride_caps.get(was) {
-        Some(c) => c
-        Option::None => {
-          glass_paint.run = glass_paint.run + 1
-          ride_caps.set(was, glass_paint.run)
-          glass_paint.run
-        }
-      }
-      s[ob + 20] = (-now).to_float()
-      if kind == 5.0f {
-        glass_paint.frost_run = now
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
-      } else if kind == 6.0f && s[ob + 23] <= 0.0f {
-        let blur = s[ob + 7].to_double()
-        let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-        let iy0 = s[ob + 1].to_double()
-        let iy1 = iy0 + s[ob + 3].to_double()
-        if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
-          glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
-          glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
-        } else {
-          glass_paint.liquid_run = now
-          glass_paint.liquid_blur = eff_blur
-          glass_paint.liquid_first = fi
-          glass_paint.liquid_y0 = iy0
-          glass_paint.liquid_y1 = iy1
-        }
-      } else if kind == 6.0f {
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
-      }
-      glass_paint.run_start = -1
-      glass_paint.run_len = 0
-    }
-  }
-}
-
-///|
-/// Row kept `k`'s instances from `i0`, `n` of them, written into `s` from instance `at`, moved by (dx, dy), their
-/// shapes' pieces `seg_by` on, cut to (h0, h1, h2, h3) as well (none: all 0; inst_cut_to): what a header of its group
-/// stands for (the host's mb_groups_floats, groups.h).
-fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
+/// Row kept `k`'s instances from `i0`, `n` of them, written into `s` from instance `at`, moved by (dx, dy), cut to
+/// (h0, h1, h2, h3) as well (none: all 0; inst_cut_to): what a header of its group stands for (the host's mb_groups_floats, groups.h).
+fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
   let has_shift = dx != 0.0 || dy != 0.0
   let mut has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
-  let has_seg = false
-  // (its bits and extra part read once: RideKept::glass_ats, moves_union, clips_match_e told from them here)
+  // (its bits and extra part read once: RideKept::moves_union, clips_match_e told from them here)
   let kb = k.bits
-  let has_glass = !k.extra.glass_ats.is_empty()
   let union = if (kb & rk_counts_extra) != 0L { k.extra.moves_union } else { ((kb >> rk_moves_shift) & rk_moves_most.to_int64()).to_int() }
   let clips_match_e = (kb & rk_clips_match_e) != 0L
   // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` lying inside `(h0..h3)`.
@@ -3300,9 +3102,6 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
     }
   }
   if !has_shift && !has_cut {
-    if has_seg || has_glass {
-      ride_put_bands_glass(k, i0, n, s, at, seg_by, has_seg, has_glass)
-    }
     return
   }
   // (a cut moves a square cut's edges alone, never a rounded shape's: inst_cut_to)
@@ -3732,17 +3531,26 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
       b = b + inst_size
     }
   }
-  if has_seg || has_glass {
-    ride_put_bands_glass(k, i0, n, s, at, seg_by, has_seg, has_glass)
-  }
 }
 
 ///|
-/// What is drawn now draws what moving it would not draw again: the innermost being drawn to be kept not kept, nor what
-/// holds it (ride_into_outer).
+/// What is drawn now is drawn otherwise with nothing the tree marks as changed (by the clock, a finger, what lies under
+/// it): the row being drawn is not kept to be drawn again whole, and it and each that holds it are gone through in every
+/// paint (last_paint_leans).
 fn ride_spoil() -> Unit {
-  match riding_now() {
-    Some(r) => r.spoiled = true
+  last_paint_leans(-1)
+  ride_spoil_moved()
+}
+
+///|
+/// What is drawn now draws what moving it would not draw again: the row being drawn is not kept to be drawn again whole,
+/// nor is it, or what holds it, copied moved (last_paint_stays). Where it lies still it draws what it drew.
+fn ride_spoil_moved() -> Unit {
+  match row_riding.v {
+    Some(r) => {
+      r.spoiled = true
+      last_paint_stays()
+    }
     Option::None => ()
   }
 }
@@ -3762,43 +3570,99 @@ fn Ctx::node_look_fold(self : Ctx, tree : view::Tree, l : ListRiding, cid : view
   guard tree.node_look_at(cid, self.clock) is Some((alpha, dx, dy, next_at)) && next_at > look_by_input() else {
     return false
   }
-  let a = self.inst
-  let moves = !alpha_only && (dx != 0.0 || dy != 0.0)
-  let dx_px = dx * s
-  let dy_px = dy * s
   for q in i0..<self.ninst {
-    let b = q * inst_size
-    if alpha != 1.0 {
-      a[b + 11] = (a[b + 11].to_double() * alpha).to_float()
-    }
-    if moves {
-      a[b] = (a[b].to_double() + dx_px).to_float()
-      a[b + 1] = (a[b + 1].to_double() + dy_px).to_float()
-      // (a perspective quad's corners, kind 17: x0, y0 .. x3, y3 in 32-39, move with it)
-      if a[b + 5] == 17.0f {
-        for c in 0..<4 {
-          a[b + 32 + 2 * c] = (a[b + 32 + 2 * c].to_double() + dx_px).to_float()
-          a[b + 33 + 2 * c] = (a[b + 33 + 2 * c].to_double() + dy_px).to_float()
-        }
-      } else if a[b + 32] != 0.0f {
-        a[b + 33] = (a[b + 33].to_double() + dx_px).to_float()
-        a[b + 34] = (a[b + 34].to_double() + dy_px).to_float()
-      }
-    }
+    node_look_write(self.inst, q * inst_size, alpha, dx, dy, s, alpha_only)
   }
   let ride_ids = [l.id]
-  for r in ridings {
+  // (its picture, drawn again apart from the rest of what is kept: with the look too, Ctx::spot_picture)
+  let look = FixedArray::from_array([alpha, dx, dy, if alpha_only { 1.0 } else { 0.0 }])
+  ride_spots_looked(l.pictures, i0, look)
+  if row_riding.v is Some(r) {
     ride_ids.push(r.id)
+    ride_spots_looked(r.spots, i0, look)
   }
-  let entry = FoldedNodeLook::{ id: cid, alpha, dx, dy, ride_ids }
+  folded_node_look_put(FoldedNodeLook::{ id: cid, alpha, dx, dy, ride_ids })
+  true
+}
+
+///|
+/// The pictures of `spots` drawn from instance `i0` on, the last of them, said drawn with `look`.
+fn ride_spots_looked(spots : Array[RideSpot], i0 : Int, look : FixedArray[Double]) -> Unit {
+  let mut i = spots.length() - 1
+  while i >= 0 && spots[i].at >= i0 {
+    spots[i] = RideSpot::{ ..spots[i], look, }
+    i = i - 1
+  }
+}
+
+///|
+/// The look (`alpha`, (`dx`, `dy`) where not `alpha_only`) of a node drawn `s` times as big written into the instance at
+/// `b` of `a`, as painted, as node_looks_apply would write it (bit for bit).
+fn node_look_write(a : FixedArray[Float], b : Int, alpha : Double, dx : Double, dy : Double, s : Double, alpha_only : Bool) -> Unit {
+  if alpha != 1.0 {
+    a[b + 11] = (a[b + 11].to_double() * alpha).to_float()
+  }
+  if !alpha_only && (dx != 0.0 || dy != 0.0) {
+    let dx_px = dx * s
+    let dy_px = dy * s
+    a[b] = (a[b].to_double() + dx_px).to_float()
+    a[b + 1] = (a[b + 1].to_double() + dy_px).to_float()
+    // (a perspective quad's corners, kind 17: x0, y0 .. x3, y3 in 32-39, move with it)
+    if a[b + 5] == 17.0f {
+      for c in 0..<4 {
+        a[b + 32 + 2 * c] = (a[b + 32 + 2 * c].to_double() + dx_px).to_float()
+        a[b + 33 + 2 * c] = (a[b + 33 + 2 * c].to_double() + dy_px).to_float()
+      }
+    } else if a[b + 32] != 0.0f {
+      a[b + 33] = (a[b + 33].to_double() + dx_px).to_float()
+      a[b + 34] = (a[b + 34].to_double() + dy_px).to_float()
+    }
+  }
+}
+
+///|
+/// The looks of what was drawn from instance `k0` on, taken into the picture `buf` made of them (a layer's:
+/// Ctx::perspective_apply): written there as they are now, and no longer the frame's to write, whose instances from `k0`
+/// on are others. The picture is made as the window is painted: painted again as such a look moves on, at the moment it
+/// waits for, or as it is said anew (folded_node_looks_woke).
+fn Ctx::node_looks_into(self : Ctx, tree : view::Tree, buf : FixedArray[Float], k0 : Int) -> Unit {
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut cur : Option[(Double, Double, Double, Double)] = None
+  for h in node_looks {
+    guard h.at >= k0 && h.at < self.ninst else { continue }
+    if last != h.id {
+      last = h.id
+      cur = if h.is_nav_veil { nav_veil_look_at(h.id, self.clock) } else { tree.node_look_at(h.id, self.clock) }
+      if cur is Some((alpha, dx, dy, next_at)) && !shooting.v && !dry_run_glyphs.v && dr.mode == 0 {
+        if next_at < look_by_input() {
+          let at = if next_at < 0.0 { self.clock } else { next_at }
+          if paint_base.wake < 0.0 || at < paint_base.wake {
+            paint_base.wake = at
+          }
+          if next_at < 0.0 {
+            self.request_frame(loc="view_ride.pion@node_looks_into")
+          }
+        } else if !h.is_nav_veil {
+          folded_node_look_put(FoldedNodeLook::{ id: h.id, alpha, dx, dy, ride_ids: [] })
+        }
+      }
+    }
+    if cur is Some((alpha, dx, dy, _)) {
+      node_look_write(buf, (h.at - k0) * inst_size, alpha, dx, dy, h.s, h.alpha_only)
+    }
+  }
+}
+
+///|
+/// `entry` kept as folded, in place of what was kept of the same node.
+fn folded_node_look_put(entry : FoldedNodeLook) -> Unit {
   for i in 0..<list_folded_node_looks.length() {
-    if list_folded_node_looks[i].id == cid {
+    if list_folded_node_looks[i].id == entry.id {
       list_folded_node_looks[i] = entry
-      return true
+      return
     }
   }
   list_folded_node_looks.push(entry)
-  true
 }
 
 ///|
@@ -3853,75 +3717,11 @@ fn folded_node_looks_woke(t : view::Tree) -> Unit {
 /// group every tick (which also preserves `Damage::pair_step` so `frame_pace` can throttle the cycle). Resident 10 Hz
 /// marks (`View::cycle_resident`) stay outside this path so long lists retain header-only scrolling between steps.
 fn ride_note_cycling(tree : view::Tree, id : view::NodeId) -> Unit {
-  if (!ridings.is_empty() || list_riding.v is Some(_)) && tree.node_cycles(id) {
+  if (row_riding.v is Some(_) || list_riding.v is Some(_)) && tree.node_cycles(id) {
     ride_spoil()
     if list_riding.v is Some(_) {
       list_riding_moving_gif.v = true
     }
-  }
-}
-
-///|
-/// Whether node `c`, not a list's row, is begun to be kept with what it holds as it is drawn (Riding's `holder`), at
-/// (x, y) as opaque as `a`, as of the count of changes `rev` it is drawn at: gone through to paint it ride_holder_after
-/// times running with nothing of it changed, where it was and as opaque (it would be drawn as it was; what changes or
-/// moves each time it is drawn never kept, its recording never drawn again), holding others or drawing words (a
-/// paragraph's node of words, alone or alone in what holds it: else its glyphs set and drawn again each time what holds
-/// it is gone through, as a rapidly updating text node does on every edit; a box drawing a ground alone is not worth
-/// keeping); not an old view, in its bones, glass, what a column scrolls by its offset alone, nor what was found holding
-/// such (ride_unkept). Each node gone through is marked so; one that changed lets go of what it kept.
-fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double, y : Double, a : Double) -> Bool {
-  let id = p.id
-  let cat = id.at
-  let cgen = id.gen
-  let now = tree.drawn_rev(id)
-  let same = ride_walked_by(id, rev, now, x, y, a)
-  if same < ride_holder_after {
-    if same == 0 && ride_kept.contains_at(cat, cgen) {
-      ride_let_go(id)
-    }
-    return false
-  }
-  clip_out_top() < 0 &&
-  !p.hosted &&
-  p.bones == 0L &&
-  !p.has_glass &&
-  !ride_unkept.contains_at(cat, cgen) &&
-  (p.has_words_or_runs || tree.held_count(id) >= 2) &&
-  tree.scroll_off_by(id) < 0
-}
-
-///|
-/// How many times running what holds others is gone through with nothing of it changed, drawn where it was as opaque,
-/// before it is kept as it is drawn (ride_holder): what changed once (a row come in, its text set) not kept for a frame
-/// it is drawn as kept in whole.
-// moved to 00_init_order.pion: ride_holder_after
-
-///|
-/// What a holder's count is set back to as it spoils (ride_walked_spoil): so many times gone through as it was before
-/// it counts toward ride_holder_after again, about a second at 60 frames a second; what it is set to as it spoils first
-/// (ride_holder_spoiled_once), above any count it reaches otherwise, begun again the next time.
-// moved to 00_init_order.pion: ride_holder_spoil_cooldown, ride_holder_spoiled_once
-
-///|
-/// What holds others `id` kept, not drawn as kept though nothing of it changed (in another clip, its glyphs let go): let
-/// go, begun again only once it is gone through so ride_holder_after times running again.
-fn ride_holder_moved(id : view::NodeId) -> Unit {
-  ride_let_go(id)
-  ride_walked_unsame(id.at)
-}
-
-///|
-/// What holds others being drawn to be kept (Riding's `holder`), the innermost up to a row, let be as a row, an old view
-/// or what a column scrolls by its offset alone is come to in it (each kept as its own: in nothing else kept, or as
-/// ListRiding draws it whole as one), never begun again.
-fn ride_holder_out() -> Unit {
-  while riding_now() is Some(r) && r.holder {
-    ridings.pop()
-    // The enclosing row still contains everything painted so far, including anything that spoiled this holder.
-    ride_into_outer(r)
-    ride_let_go(r.id)
-    ride_unkept.put(r.id, true)
   }
 }
 
@@ -3957,6 +3757,20 @@ fn ride_side(a0 : Double, a1 : Double, c0 : Double, c1 : Double) -> Int {
   } else {
     -1
   }
+}
+
+///|
+/// How far outside a box the clip it opens may lie, `sc` pixels a point: set on the pixels, and grown where it is round
+/// (push_box_clip).
+fn ride_clip_room(sc : Double) -> Double {
+  clip_aa_room + 1.0 / dmax(sc, 1.0)
+}
+
+///|
+/// As `ride_side`, what lies within the clip but no more than `px` from an edge of it across that edge.
+fn ride_side_clear(a0 : Double, a1 : Double, c0 : Double, c1 : Double, px : Double) -> Int {
+  let side = ride_side(a0, a1, c0, c1)
+  if side == 0 && (a0 - c0 <= px || c1 - a1 <= px) { -1 } else { side }
 }
 
 ///|
@@ -3999,7 +3813,7 @@ fn island_still(id : view::NodeId, built : Int) -> Bool {
 /// (as the frame's paint follows what it reads: a frame asked for as it changes, that paint read anew), and the glyphs
 /// it draws from kept for it (held in the atlas while it is drawn again: view_glyphs_held).
 fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Unit {
-  guard riding_now() is Some(r) && r.island && r.id == c.id else {
+  guard row_riding.v is Some(r) && r.island && r.id == c.id else {
     paint()
     return
   }
@@ -4202,7 +4016,7 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
   if kept.is_empty() {
     return
   }
-  match riding_now() {
+  match row_riding.v {
     Some(r) => ride_push_kept(r, kept)
     Option::None => ()
   }
@@ -4262,6 +4076,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     slide_deferred: false,
     nodes: 0,
     kept: empty_ride_kept,
+    told: true,
     pictures: empty_ride_spots,
     cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none },
   }))
@@ -4670,8 +4485,8 @@ fn scroll_attrib_finish_active(id : view::NodeId, force_whole : Bool, why : Stri
 /// The list being drawn whole as one ended (ListRiding), all of it drawn and what it opened closed: kept as one group of
 /// the host's, a header in its place moved as far as the column has it and cut to its clip (the group it was kept as
 /// before where it drew the same); where the host keeps none, or one of its instances is worked on as the frame ends (a
-/// look's tag, a native view's hole, a stream's picture: ride_groupable), or it holds an old view or bones, drawn out
-/// moved and cut so in its place, its column's offset moving it painted anew (offsets_flat).
+/// look's tag, a native view's hole, a stream's picture: ride_scan_range's `groupable`), or it holds an old view or
+/// bones, drawn out moved and cut so in its place, its column's offset moving it painted anew (offsets_flat).
 fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   guard list_riding.v is Some(l) else { return }
   let moving_gif = list_riding_moving_gif.v
@@ -4880,15 +4695,13 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     }
     _ => None
   }
-  let (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, clips_match_e) = match was {
-    Some(k) => (k.inst, k.moves, k.band_ats(), k.glass_ats(), k.has_outer_clip(), k.moves_union(), k.clips_match_e())
+  let (inst, moves, has_outer_clip, moves_union, clips_match_e) = match was {
+    Some(k) => (k.inst, k.moves, k.has_outer_clip(), k.moves_union(), k.clips_match_e())
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0f)
       let moves = FixedArray::make(m, 0)
       let stream_base_f = damage::stream_tex_base.to_float()
       let mut groupable = true
-      let mut band_ats : Array[Int] = empty_ride_ints
-      let mut glass_ats : Array[Int] = empty_ride_ints
       let mut has_outer_clip = false
       let mut moves_union = 0
       let mut q = 0
@@ -4918,20 +4731,16 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
             r = r + 1
           }
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
-          let (ba, ga, hoc, mu, grp) = ride_scan_range(
+          let (hoc, mu, grp) = ride_scan_range(
             inst,
             moves,
             i,
             i + r - q,
             e,
-            band_ats,
-            glass_ats,
             has_outer_clip,
             moves_union,
             groupable,
           )
-          band_ats = ba
-          glass_ats = ga
           has_outer_clip = hoc
           moves_union = mu
           groupable = grp
@@ -4967,7 +4776,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
         self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
         return
       }
-      (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, !heads)
+      (inst, moves, has_outer_clip, moves_union, !heads)
     }
   }
   let owned = inst_owners_kept()
@@ -5048,14 +4857,13 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     inside_y=true,
     nodes=l.nodes,
     kept=l.kept,
+    told=l.told,
     group~,
     heads~,
     out=n,
     anew=l.anew || l.slide_deferred || pictures is Option::None,
     pictures=pictures.unwrap_or(empty_ride_spots),
     scrims=ride_scrims(),
-    band_ats~,
-    glass_ats~,
     has_outer_clip~,
     moves_union~,
     clips_match_e~,
@@ -5085,7 +4893,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   }
   ride_spans.push(l.k0)
   ride_heads.v = ride_heads.v + 1
-  self.list_head_put(l.k0, group, 0, n, 0.0, -l.ax, -l.ay, l.id, l.s, l.dx + l.ax, l.dy + l.ay, l.hc)
+  self.list_head_put(l.k0, group, 0, n, -l.ax, -l.ay, l.id, l.s, l.dx + l.ax, l.dy + l.ay, l.hc)
   // (what it left out as it was walked: its column told how far it may scroll on its header alone before any of it may
   // show, else painted anew as it scrolls; ListCull)
   let unheld = l.cull.any && !self.list_cull_band_of_heads(l)
@@ -5212,7 +5020,7 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
         return Option::None
       }
     }
-    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window, fuse: base_4.fuse, fuse_clip: base_4.fuse_clip, fuse_apart: base_4.fuse_apart, fuse_window: base_4.fuse_window } })
+    out.push(RideSpot::{ ..sp, at: lo, end: lo + n })
   }
   Some(out)
 }
@@ -5227,53 +5035,25 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
   let n0 = self.ninst
   let mut same = true
   for sp in k.pictures() {
-    match sp.clip {
-      Option::None => self.view_unseen(sp.c, sp.s)
-      Some(cl) => {
-        for j in 0..<clip_n {
-          clip_stack.push(cl[j])
-        }
-        clip_say_apart(sp.apart)
-        clip_say_window(sp.window)
-        let at = self.ninst
-        // Invariant: `view_paint` spoils `list_riding` inside `rm_lifting | rm_perspectiving`, so cached list spots always have `allow_snap=true`.
-        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
-        let n = self.ninst - at
-        pop_clip()
-        // (the edge it took in as it was kept, taken in again under the ring's clip: else not as it was, compared below)
-        if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {
-          for j in 0..<clip_n {
-            clip_stack.push(sp.fuse_clip[j])
+    let n = self.ride_spot_again(sp)
+    if n != sp.end - sp.at {
+      same = false
+    } else if n > 0 {
+      let s = self.inst
+      let a = k.inst
+      let b = n0 * inst_size
+      let o = sp.at * inst_size
+      if o + n * inst_size <= a.length() {
+        for j in 0..<(n * inst_size) {
+          if s[b + j] != a[o + j] {
+            same = false
+            break
           }
-          clip_say_apart(sp.fuse_apart)
-          clip_say_window(sp.fuse_window)
-          if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
-            inst_clip_from_top(self.inst, at * inst_size)
-            strip_identical_rclip(self.inst, at * inst_size)
-          }
-          pop_clip()
         }
-        if n != sp.end - sp.at {
-          same = false
-        } else {
-          let s = self.inst
-          let a = k.inst
-          let b = at * inst_size
-          let o = sp.at * inst_size
-          if o + n * inst_size <= a.length() {
-
-            for j in 0..<(n * inst_size) {
-              if s[b + j] != a[o + j] {
-                same = false
-                break
-              }
-            }
-          } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:list_pictures_same") }
-        }
-        self.ninst = n0
-        self.trim_shape_tile_spans()
-      }
+      } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:list_pictures_same") }
     }
+    self.ninst = n0
+    self.trim_shape_tile_spans()
     if !same {
       break
     }
@@ -5285,9 +5065,9 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
 
 ///|
 /// The header at instance `at` of a list drawn whole as one (ListHead): group `group`'s instances from `first`, `n` of
-/// them, their shapes' pieces `seg_by` on, moved by (bx, by) besides (dx, dy) as column's offset has it now, `s` the
-/// window's scale of it, cut to `hc`; said among the frame's list headers.
-fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, seg_by : Double, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
+/// them, moved by (bx, by) besides (dx, dy) as column's offset has it now, `s` the window's
+/// scale of it, cut to `hc`; said among the frame's list headers.
+fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, bx : Double, by : Double, id : view::NodeId, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
   let a = self.inst
   let b = at * inst_size
   a[b] = (bx + dx).to_float()
@@ -5296,7 +5076,7 @@ fn Ctx::list_head_put(self : Ctx, at : Int, group : Int, first : Int, n : Int, s
   a[b + 12] = group.to_float()
   a[b + 13] = first.to_float()
   a[b + 14] = n.to_float()
-  a[b + 15] = seg_by.to_float()
+  a[b + 15] = 0.0f
   for j in 0..<4 {
     a[b + 16 + j] = hc[j].to_float()
   }
@@ -5396,7 +5176,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   self.scale * s == k.scale &&
   words_zoom.v == k.zoom() &&
   ride_glyphs_gone.v == k.glyphs() &&
-  (!glyphs_lost.v || ride_kept_glyphs_still(k.kept, self.scale / words_zoom.v)) &&
+  (!glyphs_lost.v || k.glyphs_still(self.scale / words_zoom.v)) &&
   inst_owners_kept() == k.owned() &&
   tree.drawn_rev(id) <= k.rev() &&
   ride_scrims() == k.scrims() &&
@@ -5421,7 +5201,7 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
         "words zoom changed"
       } else if a != k.a() {
         "alpha changed"
-      } else if ride_glyphs_gone.v != k.glyphs() || (glyphs_lost.v && !ride_kept_glyphs_still(k.kept, self.scale / words_zoom.v)) {
+      } else if ride_glyphs_gone.v != k.glyphs() || (glyphs_lost.v && !k.glyphs_still(self.scale / words_zoom.v)) {
         "glyph atlas evicted"
       } else if inst_owners_kept() != k.owned() {
         "owner tracking changed"
@@ -5493,17 +5273,15 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 
 ///|
 /// List kept `k` (ListRiding's) drawn again by its header alone, moved by (bx, by) from where it was kept and (dx, dy)
-/// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
-/// drew what as kept.
+/// as its column has it now, `s` the window's scale of it, cut to `hc`: who drew what as kept.
 /// One that left out what lay far from what its column showed (RideKept's `cull_out`): its column (`col`, scrolled
 /// `across` or down) told how far it may scroll before any of that may show (list_cull_band_hold), else painted anew as it
 /// scrolls.
 fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], across~ : Bool = false, col~ : Int = -1) -> Unit {
-  let seg_by = 0.0
   let n = k.out()
   let at = self.ninst
-  self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
-  self.list_head_put(at, k.group(), 0, n, seg_by, bx, by, id, s, dx, dy, hc)
+  self.ride_copy(k, 0, n, 0.0, 0.0)
+  self.list_head_put(at, k.group(), 0, n, bx, by, id, s, dx, dy, hc)
   let out = k.cull_out()
   let mut held = true
   if !out.is_empty() {

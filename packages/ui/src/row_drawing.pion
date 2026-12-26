@@ -178,7 +178,7 @@ fn Ctx::row_drawing_safe(self : Ctx, rn : RowNodes, i : Int) -> String {
 ///|
 /// How the instances the row drew from `from` are cut, into `klass` (0: by the list's clip `clip` itself; 1: by a clip
 /// of the row's own wholly inside it, moved with the row), false where one is cut otherwise (a clip of its own that the
-/// list's cuts, glass, a native view's hole, the frame's shape pieces): those are drawn as they are painted.
+/// list's cuts, glass, a native view's hole): those are drawn as they are painted.
 fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : Array[Int], whole? : Bool) -> Bool {
   let whole = whole.unwrap_or(false)
 
@@ -192,7 +192,7 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
   for j in from..<self.ninst {
     let b = j * inst_size
     let kind = a[b + 5]
-    if kind == 5.0f || kind == 6.0f || kind == 7.0f || kind == 9.0f || kind == 12.0f || cycle_tag_of(a, b) > 0 {
+    if kind == 5.0f || kind == 6.0f || kind == 7.0f || kind == 9.0f || cycle_tag_of(a, b) > 0 {
       return false
     }
     let mut band = true

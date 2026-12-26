@@ -1,0 +1,58 @@
+// A scroller sized by what it holds is measured as a box sized so is: what it holds asked how big it is within the room
+// offered, as what holds it asks, never at that room's width, which it does not come to.
+
+import "flex"
+import "signals"
+
+///|
+/// A panel sized by what it holds, 40 to 320 wide, of three rows of words in a scroller, or in a box, `most` tall at
+/// most: how many sizes its first layout works out, how many of them of words, and where the panel stands.
+fn sized_by_held(scrolls : Bool, most : Double) -> (Int, Int, (Double, Double, Double, Double)) {
+  let panel : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(p : View) {
+        panel.v = Some(p)
+        p.over(Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None)).min_width(Is(Some(40.0))).max_width(Is(Some(320.0))) |> ignore
+        p.box(fn(area : View) {
+          let rows = fn(held : View) {
+            for s in ["one", "one two", "one two three"] {
+              held.box(fn(row : View) {
+                row.row(Is(true)).padding(Is((4.0, 8.0, 4.0, 8.0))) |> ignore
+                row.box(fn(w : View) { w.words(Is(s), one_line=true) |> ignore }) |> ignore
+              })
+              |> ignore
+            }
+          }
+          area.max_height(Is(Some(most))) |> ignore
+          if scrolls { area.scrolls(Scroll::new(), rows) |> ignore } else { area.box(rows) |> ignore }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    measure=fn(s : String, _look : WordsLook, _w : Double, _scale : Double) { (s.length().to_double() * 6.0, 16.0) },
+    time=fn() { 0.0 },
+  )
+  let (sizes, words) = (flex::counters[0], flex::counters[2])
+  t.frame(400.0, 300.0, now=0.0)
+  let at = match panel.v {
+    Some(p) => p.rect()
+    Option::None => (0.0, 0.0, 0.0, 0.0)
+  }
+  let out = (flex::counters[0] - sizes, flex::counters[2] - words, at)
+  t.dispose()
+  out
+}
+
+///|
+test "scroll: a scroller sized by what it holds asks no more sizes of what it holds than a box does" {
+  for most in [200.0, 50.0] {
+    let (box_sizes, box_words, box_at) = sized_by_held(false, most)
+    let (sizes, words, at) = sized_by_held(true, most)
+    debug_assert(at == box_at, "\{most}: it stands where a box does: \{at.2} x \{at.3}, not \{box_at.2} x \{box_at.3}")
+    // (one more its own: at the height it came to a box is as it was, and a scroller asks its measure, which finds all it
+    // holds kept)
+    debug_assert(sizes <= box_sizes + 1 && words <= box_words, "\{most}: \{sizes} sizes, \{words} of words; a box's \{box_sizes}, \{box_words}")
+  }
+}

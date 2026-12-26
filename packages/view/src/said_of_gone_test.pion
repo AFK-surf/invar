@@ -1,0 +1,41 @@
+// What is said of a node let go (its handle held still) is said of nothing: never of the one that has its index now.
+
+///|
+test "said of a node let go: the one at its index is laid out, drawn and pressed as it was" {
+  let says : Array[(String, (View) -> Unit)] = [
+    ("holds_whole", fn(v) { v.holds_whole() |> ignore }),
+    ("width", fn(v) { v.width(Is(Some(10.0))) |> ignore }),
+    ("width by", fn(v) { v.width(By(fn() { Some(10.0) })) |> ignore }),
+    ("sets_together", fn(v) { v.sets_together(fn() { 1 }, fn(_) { () }) |> ignore }),
+    ("presses", fn(v) { v.presses(Is(true)) |> ignore }),
+    ("on_press", fn(v) { v.on_press(fn() { () }) |> ignore }),
+    ("clear_on_press", fn(v) { v.clear_on_press() |> ignore }),
+    ("on_double_press", fn(v) { v.on_double_press(fn() { () }) |> ignore }),
+    ("on_drag", fn(v) { v.on_drag(fn(_) { () }) |> ignore }),
+    ("focusable", fn(v) { v.focusable(Is(true)) |> ignore }),
+    ("scrolls", fn(v) { v.scrolls(Scroll::new(), fn(_) { () }) |> ignore }),
+  ]
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  for said in says {
+    let (name, say) = said
+    let gone = t.root().box(fn(_) { () })
+    t.root().drop(gone)
+    t.frame(100.0, 100.0, now=0.0)
+    // (a structure's box: whatever is said of it makes it one of its own, View::mark_structure_own)
+    let mut held : Option[View] = Option::None
+    t.root().show(fn() { true }, fn(b : View) { held = Some(b) }, at_once=true)
+    guard held is Some(now) else { panic("said_of_gone_test: nothing shown") }
+    let at = gone.at
+    let n = t.nodes[at]
+    guard n.is_live() && !gone.alive() else { panic("said_of_gone_test: its index not made again") }
+    let was = (n.flex.style, n.draw_flags, n.interact, t.kid_count(at))
+    say(gone)
+    let same = physical_equal(n.flex.style, was.0) && n.draw_flags == was.1 && physical_equal(n.interact, was.2) && t.kid_count(at) == was.3
+    if !same {
+      panic("said_of_gone_test: \{name} said of one let go, the one at its index changed")
+    }
+    t.root().drop(now)
+    t.frame(100.0, 100.0, now=0.0)
+  }
+  t.dispose()
+}

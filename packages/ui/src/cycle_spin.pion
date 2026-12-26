@@ -117,7 +117,7 @@ fn Ctx::spin_look(self : Ctx, tag : Int, cy : CycleLook, bounds : CycleBounds, l
     let b = q * inst_size
     q = inst_after(a, q)
     let other = cycle_tag_of(a, b)
-    if other == tag || a[b + 5] == 12.0f {
+    if other == tag {
       continue
     }
     // (another spinner not yet drawn with its look: as far as it reaches turned any way)
@@ -562,9 +562,6 @@ fn glass_reach(a : FixedArray[Float], b : Int) -> Double {
 /// (kind 13) is its group's, as it draws it out (view_ride.pion's ride_put_out); what is not known reaches everywhere.
 fn inst_reaches(a : FixedArray[Float], b : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, depth : Int, aa~ : Double = 2.0) -> Bool {
   let kind = a[b + 5]
-  if kind == 12.0f {
-    return false
-  }
   // (a blur layer: what it holds drawn again, blurred, over its rect grown by its blur's reach, as the renderer's
   // `reaches` grows it; one with no rect said, everywhere)
   if depth > 8 || ((kind == 14.0f || kind == 15.0f) && !(a[b + 2] > 0.0f && a[b + 3] > 0.0f)) {

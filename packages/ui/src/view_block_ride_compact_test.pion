@@ -62,8 +62,6 @@ fn vbr_sentinels_intact() -> Bool {
   physical_equal(r.owners_tgen, empty_ride_ints) &&
   physical_equal(r.owners_mk, empty_ride_ints) &&
   physical_equal(r.pictures, empty_ride_spots) &&
-  physical_equal(r.band_ats, empty_ride_ints) &&
-  physical_equal(r.glass_ats, empty_ride_ints) &&
   r.out == 0 &&
   r.glyphs == 0 &&
   r.nodes == 0 &&
@@ -164,6 +162,9 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     rev_group: 0L,
     held: rk_held_none,
     bits: 0L,
+    paint: -1,
+    whole: true,
+    told: true,
   }
   vbr_check(k.held_by() is Option::None && k.out() == 0 && k.group() == 0, "a row kept of nothing")
   let r = RideKeptExtra::{
@@ -179,8 +180,6 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     owners_tgen: empty_ride_ints,
     owners_mk: empty_ride_ints,
     pictures: empty_ride_spots,
-    band_ats: empty_ride_ints,
-    glass_ats: empty_ride_ints,
     out: 0,
     glyphs: 0,
     nodes: 0,
@@ -453,8 +452,6 @@ test "view block ride compact: a row kept packs its counts and flags, its holder
     ("zoom", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.25, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
     ("ax -0.0", ride_kept_new(rev=1, x=0.0, y=0.0, ax=-0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
     ("ay", ride_kept_new(rev=1, x=0.0, y=0.0, ay=12.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
-    ("glass_ats", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0, glass_ats=[2])),
-    ("band_ats", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0, band_ats=[1])),
     ("owners", ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=true, clip~, inst~, moves~, owners_o=[-1, 2, 3, 4], owners_x0=[0.0, 0.0, 0.0, 0.0], owners_x1=[1.0, 1.0, 1.0, 1.0], owners_tat=[5, 5, 5, 5], owners_tgen=[1, 1, 1, 1], owners_mk=[0, 0, 0, 3], inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)),
   ]
   for p in past {
@@ -464,12 +461,12 @@ test "view block ride compact: a row kept packs its counts and flags, its holder
   }
   vbr_check(past[0].1.glyphs() == 65536 && past[1].1.nodes() == 70000 && past[2].1.scrims() == 32 && past[3].1.glyphs() == -1, "counts past their bits read back")
   vbr_check(past[4].1.out() == 9 && past[5].1.a() == 0.5 && past[6].1.zoom() == 1.25 && vbr_same_bits(past[7].1.ax(), -0.0) && past[8].1.ay() == 12.0, "the rest read back")
-  vbr_check(past[9].1.glass_ats() == [2] && past[10].1.band_ats() == [1] && past[11].1.owned() && past[11].1.extra.owners_mk == [0, 0, 0, 3], "parts read back")
+  vbr_check(past[9].1.owned() && past[9].1.extra.owners_mk == [0, 0, 0, 3], "parts read back")
   // (an empty part made of its own read as the shared one: nothing is written into a row kept's parts)
-  let empty_own = ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, spots=[], pictures=[], band_ats=[], glass_ats=[], inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)
+  let empty_own = ride_kept_new(rev=1, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip~, inst~, moves~, spots=[], pictures=[], inside_x=true, inside_y=true, nodes=1, kept=empty_ride_kept, group=3, out=4, scrims=0)
   vbr_check(physical_equal(empty_own.extra, no_ride_kept_extra), "empty parts: the shared one")
   // (made again as a test does, its holder none, the rest as it was)
-  let again = past[11].1.remade(anew=true)
+  let again = past[9].1.remade(anew=true)
   vbr_check(again.anew() && again.owned() && again.extra.owners_o == [-1, 2, 3, 4] && again.held_by() is Option::None, "made again")
   vbr_check(vbr_sentinels_intact(), "the shared parts untouched")
 }

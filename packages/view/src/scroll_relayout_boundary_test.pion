@@ -587,6 +587,182 @@ test "scroll boundary: hugging outer scrolls with grow/basis=0 scrolls_window ex
 }
 
 ///|
+/// A list of `keys`, each row `tall`, counted `est` tall before it is made, `most` tall at the most where said, taking
+/// what room there is where it `fills`, in a card `card_most` tall at the most where said, over a foot, in a page that
+/// scrolls (`in_page`) or straight in the window: the tree, what scrolls the list, and how tall it is laid and where the
+/// foot stands.
+fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall : (Int) -> Double, est : Double, most? : Double, fills~ : Bool = false, card_most? : Double) -> (Tree, Scroll, () -> (Double, Double)) {
+  let s = Scroll::list()
+  let list = ref_new(-1)
+  let foot = ref_new(-1)
+  let fill = fn(held : View) -> Unit {
+    held.box(fn(card : View) {
+      card.max_height(card_most)
+      .box(fn(v : View) {
+        list.v = v.at
+        if fills {
+          v.fill() |> ignore
+        }
+        v.max_height(most)
+        .scrolls_window(s, fn() { keys.get() }, fn(row : View, k : Int) { row.height(fn() { Some(tall(k)) }) |> ignore }, est~, at_once=true)
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    held.box(fn(f : View) {
+      foot.v = f.at
+      f.height(30.0) |> ignore
+    })
+    |> ignore
+  }
+  let t = Tree::new(fn(root : View) {
+    if in_page {
+      root.scrolls(Scroll::new(), fill) |> ignore
+    } else {
+      fill(root)
+    }
+  })
+  (t, s, fn() { (t.nodes[list.v].flex.height, t.nodes[foot.v].flex.top) })
+}
+
+///|
+test "scroll boundary: a list in a page that scrolls is as tall as its rows come out, not as they were counted" {
+  // (the page holds it to no height, nor has it any left for one that fills: as tall as its rows, first known as they
+  // are made)
+  for est in [20.0, 60.0, 160.0] {
+    for fills in [false, true] {
+      let keys = signals::signal([1, 2, 3])
+      let tall = signals::signal(60.0)
+      let (t, _, stands) = srb_list_over_foot(true, keys, fn(_k : Int) { tall.get() }, est, fills~)
+      let mut now = 0.0
+      let stand = fn(want : Double, what : String) {
+        t.frame(200.0, 300.0, now~)
+        now = now + 16.0
+        let (h, under) = stands()
+        srb_check(h == want && under == want, "counted \{est}, fills \{fills}, \{what}: \{h} tall, the foot at \{under}, not \{want}")
+      }
+      stand(180.0, "made")
+      tall.set(80.0)
+      stand(240.0, "every row grown")
+      keys.set([1, 2, 3, 4])
+      stand(320.0, "a row come")
+      tall.set(20.0)
+      stand(80.0, "every row shrunk")
+      keys.set([2])
+      stand(20.0, "all but one gone")
+      srb_as_cold(t, 200.0, 300.0, now, "a list in a page, counted \{est}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "scroll boundary: what fills in a row of a page's list is as tall as what it holds, from the most it may be too" {
+  // (measured by the page's list, which lays its row out as tall as that comes to)
+  let tall = signals::signal(245.0)
+  let inner = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.scrolls_window(Scroll::list(), fn() { [0] }, fn(row : View, _k : Int) {
+      row.box(fn(v : View) {
+        inner.v = v.at
+        v.fill().max_height(150.0).scrolls(Scroll::new(), fn(held : View) { held.box(fn(b : View) { b.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore })
+        |> ignore
+      })
+      |> ignore
+    }, est=50.0, at_once=true)
+    |> ignore
+  })
+  let mut now = 0.0
+  let stand = fn(holds : Double, want : Double) {
+    tall.set(holds)
+    t.frame(200.0, 300.0, now~)
+    now = now + 16.0
+    let h = t.nodes[inner.v].flex.height
+    srb_check(h == want, "holding \{holds}: \{h} tall, not \{want}")
+  }
+  stand(245.0, 150.0)
+  stand(105.0, 105.0)
+  stand(35.0, 35.0)
+  stand(400.0, 150.0)
+  srb_as_cold(t, 200.0, 300.0, now, "what fills in a row of a page's list")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: a list as tall as its rows is laid out twice, however much taller than counted they come out" {
+  // (all it comes to show made as it is first laid out, not a stretch more in each layout that gives it more)
+  let keys : Array[Int] = []
+  for k in 0..<200 {
+    keys.push(k)
+  }
+  let (t, _, stands) = srb_list_over_foot(true, signals::signal(keys), fn(_k : Int) { 60.0 }, 20.0)
+  let from = flex::computes()
+  t.frame(200.0, 300.0, now=0.0)
+  let laid = flex::computes() - from
+  let (h, under) = stands()
+  srb_check(h == 12000.0 && under == 12000.0, "\{h} tall, the foot at \{under}, not 12000")
+  srb_check(laid == 2, "laid out \{laid} times")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: a row that shows as its list has grown with it was never let go of, the focus in it kept" {
+  // (three rows of 30 grown to 95 in a list of 200 at the most: the second out of the 90 it was, in the 200 it is)
+  let tall = signals::signal(30.0)
+  let second : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.max_height(200.0)
+      .scrolls_window(Scroll::list(), fn() { [0, 1, 2] }, fn(row : View, k : Int) {
+        row.height(fn() { Some(tall.get()) }).focusable(true) |> ignore
+        if k == 1 {
+          second.v = Some(row.id())
+        }
+      }, est=30.0, at_once=true)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(200.0, 300.0, now=0.0)
+  srb_check(t.focus_to(second.v), "the second row takes the focus")
+  let was = second.v
+  tall.set(95.0)
+  t.frame(200.0, 300.0, now=16.0)
+  srb_check(t.focused == was && second.v == was, "the focus is in the row it was in, not made again")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: a list as tall as it may be is laid out no more often in a page that scrolls than out of one" {
+  let keys : Array[Int] = []
+  for k in 0..<60 {
+    keys.push(k)
+  }
+  // (rows of two heights, neither as counted, come to show at every step: how tall they all are changes, the list never)
+  let laid = fn(in_page : Bool, est : Double, its_card : Bool) -> Int {
+    let (most, card_most) = if its_card { (None, Some(200.0)) } else { (Some(200.0), None) }
+    let (t, s, stands) = srb_list_over_foot(in_page, signals::signal(keys), fn(k : Int) { if k % 2 == 0 { 60.0 } else { 45.0 } }, est, most?=most, card_most?=card_most)
+    let from = flex::computes()
+    for i in 0..<20 {
+      s.put(i.to_double() * 40.0)
+      t.frame(200.0, 300.0, now=i.to_double() * 16.0)
+      let (h, under) = stands()
+      srb_check(h == 200.0 && under == 200.0, "at its most: \{h}, the foot at \{under}")
+    }
+    t.dispose()
+    flex::computes() - from
+  }
+  for est in [30.0, 160.0] {
+    for its_card in [false, true] {
+      let out = laid(false, est, its_card)
+      let within = laid(true, est, its_card)
+      srb_check(within == out, "counted \{est}, the most \{if its_card { "its card's" } else { "its own" }}: laid out \{within} times in a page, \{out} out of one")
+    }
+  }
+}
+
+///|
 test "scroll boundary: DisplayNone hidden page lays out new subtree on show and outside measure preserves alone_due dirty" {
   let hidden = signals::signal(false)
   let show_item = signals::signal(false)

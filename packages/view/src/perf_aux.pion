@@ -65,6 +65,8 @@ struct PerfAux {
   list_flat_nodes : Array[Int]
   list_flat_in : Array[Bool]
   mut list_flat_sweep : Int
+  // some node was given a glass that takes a capture drawn before it (paint::Glass::sharing); from then on
+  mut glass_shares : Bool
   // the nodes marked seen by Tree::layout_marked_at since its marks were last let go (node_layout_seen, in each node's
   // flags): wiped by Tree::layout_marks_wipe, its backing let go past marks_list_keep_most
   mut layout_mark_list : Array[Int]
@@ -195,6 +197,8 @@ struct PerfAux {
   mut inputs_rev : Int
   mut inputs_next_rev : Int
   mut inputs_next : FixedArray[Int]
+  // how far each node and all in it that takes input reach (hit_reach.pion)
+  mut hit_reach : HitReach
   target_scratch : TargetScratch
   mut target_scratch_busy : Bool
   mut target_last_from_near : Bool
@@ -220,6 +224,7 @@ fn perf_aux_new() -> PerfAux {
     list_flat_nodes: [],
     list_flat_in: [],
     list_flat_sweep: 0,
+    glass_shares: false,
     alone_queued_epoch: [],
     drawn_mark_checks: 0,
     drawn_pivots: 0,
@@ -302,6 +307,7 @@ fn perf_aux_new() -> PerfAux {
     inputs_rev: 1,
     inputs_next_rev: 0,
     inputs_next: [],
+    hit_reach: HitReach::new(),
     target_scratch: TargetScratch::new(),
     target_scratch_busy: false,
     target_last_from_near: false,
@@ -313,6 +319,13 @@ fn perf_aux_new() -> PerfAux {
     kept_drawn_syncs: [],
     cleared: false,
   }
+}
+
+///|
+/// Whether some node was yet given a glass that takes a capture drawn before it (paint::Glass::sharing): not only that
+/// of the glass right before it.
+pub fn Tree::glass_shares_any(self : Tree) -> Bool {
+  self.perf.glass_shares
 }
 
 ///|
@@ -397,6 +410,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.inputs_rev = self.inputs_rev + 1
   self.inputs_next_rev = 0
   self.inputs_next = []
+  self.hit_reach = HitReach::new()
   self.target_scratch.clear()
   self.target_scratch_busy = false
   self.target_last_from_near = false
@@ -697,9 +711,9 @@ fn Tree::ox_invalidate(self : Tree) -> Unit {
 ///|
 /// Run `@flex.measured_height` and let go of the layout marks (Tree::layout_marks_wipe) because `size_node -> touch`
 /// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
-fn Tree::measured_height_of(self : Tree, node : flex::Node, width : Double, outside? : Bool) -> Double {
+fn Tree::measured_height_of(self : Tree, node : flex::Node, width : Double, outside? : Bool, within? : Bool) -> Double {
   self.room_depth += 1
-  let h = flex::measured_height(outside?=outside, node, width)
+  let h = flex::measured_height(outside?=outside, within?=within, node, width)
   self.rooms_after_measure()
   h
 }
@@ -824,7 +838,6 @@ fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
 
 ///|
 fn Tree::reparent_invalidate(self : Tree) -> Unit {
-  self.holders_rev = self.holders_rev + 1L
   match self.perf_aux_opt() {
     Some(aux) => {
       self.layout_marks_wipe(aux)
@@ -839,10 +852,6 @@ fn Tree::reparent_invalidate(self : Tree) -> Unit {
 
 ///|
 fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
-  // (what moves only for a cause, found of its last life or as it was let go: Tree::transitions_only_at)
-  if at < self.only_kept.length() {
-    { self.only_kept[at] = 0L }
-  }
   match self.perf_aux_opt() {
     Some(aux) => {
       // (its seen marks wiped, a slot made again never skipped by a mark of its last life; its index left in the lists,
@@ -1218,6 +1227,9 @@ fn Tree::node_paint_flags_fast(
     } else if motion.overlay_ground_drawn is Some(_) || motion.overlay_ground_drawn_fn is Some(_) ||
     motion.flip_across.1 != 0.0 || motion.flip_round is Some(_) {
       flags = flags | PAINT_GROUND_DRAWN
+    }
+    if motion.overlay_ground_drawn_fn is Some(_) {
+      flags = flags | PAINT_GROUND_ASKED
     }
     has_lift = flying && motion.lift is Some(_)
     if has_lift {

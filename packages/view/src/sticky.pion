@@ -351,8 +351,14 @@ pub fn Tree::is_section_slot_id(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+/// Where the room of what is held at a top starts, for one no column scrolls (Tree::sticky_offset_for).
+let no_sticky_room : Double = 0.0 / 0.0
+
+///|
 /// Unified sticky vertical offset resolver shared by all draw, hit, projection, clip, and incremental a11y walks
-/// (`each_drawn_in_order`, `drawn_one`, `projected`, `visible_in`, `shared.pion`, and `said_pass`).
+/// (`each_drawn_in_order`, `drawn_one`, `projected`, `visible_in`, `shared.pion`, and `said_pass`). `room_y`: the top of
+/// the room the nearest column that scrolls it shows in; no_sticky_room where none does, and a View::sticky is then
+/// where it is laid out.
 fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, with_drawn_off? : Bool) -> Double {
   let with_drawn_off = with_drawn_off.unwrap_or(false)
 
@@ -360,6 +366,9 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
   if !self.stickies.is_empty() && (map_bits & paint_map_sticky) != 0 {
     match collections::ordered_map_get_mapkey(self.stickies, at) {
       Some((g, off)) if g == n.gen() => {
+        if room_y.is_nan() {
+          return 0.0
+        }
         let most = dmax(0.0, held_y + (held_lh + extra) * held_s - n.lh * s - y)
         let mut dy = dclamp(room_y + off * room_s - y, 0.0, most)
         let grid = self.pixel_grid

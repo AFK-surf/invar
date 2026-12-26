@@ -164,11 +164,13 @@ test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces ze
     })
   })
   t.frame(ms=16.0)
+  let answered : Channel[Int] = Channel::new(0)
   let caught = tuw_catch_looks(fn() -> Unit {
     scope(world, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
         ctx.run_loop(fn(cmd : Int, emit : (Int) -> Unit) -> Unit {
           emit(cmd)
+          let _ = answered.send(cmd)
         })
       })
       for i in 1..<81 {
@@ -179,6 +181,9 @@ test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces ze
           t.run_for(16.0)
         }
       }
+      // (closed before its thread has begun, it would hear nothing: `close` takes its binding away)
+      let _ = answered.recv()
+      t.frame(ms=16.0)
       worker.close()
     })
   })

@@ -1,0 +1,625 @@
+import "collections"
+import "halt"
+import "paint"
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+// Trees of anything a view can say, by a number, changed at random: each frame painted from the last paint draws what one
+// painted whole does (last_paint.pion). What parts is told as the least of the tree and of what was done that still does.
+
+///|
+/// Numbers one after another by a seed.
+struct LprRand { mut s : Int64 }
+fn LprRand::n(self : LprRand, m : Int) -> Int {
+  self.s = (self.s * 6364136223846793005L + 1442695040888963407L)
+  let v = ((self.s >> 33) & 0x7FFFFFFFL).to_int()
+  v % m
+}
+fn lpr_rand(a : Int, b : Int) -> LprRand {
+  let r = LprRand::{ s: a.to_int64() * 7919L + b.to_int64() * 1000003L + 13L }
+  r.n(2) |> ignore
+  r.n(2) |> ignore
+  r
+}
+
+///|
+// invar-process-global: a test's own
+// what is left out of a run (its number: a node's, a property's, an act's), and what a run has
+let lpr_out : signals::Ref[collections::OrderedSet[Int]] = signals::ref_new(collections::ordered_set_new())
+let lpr_has_ids : signals::Ref[Array[(Int, String)]] = signals::ref_new([])
+// whether what the trees hold grows and shrinks from frame to frame, much of it far past a cut (lpr_grown)
+let lpr_grows : signals::Ref[Bool] = signals::ref_new(false)
+// whether what the trees hold leaves the window and comes back, as that changes its size (lpr_roamed)
+let lpr_roams : signals::Ref[Bool] = signals::ref_new(false)
+// how many instances wholly off the window each frame of a run was left with, where they roam
+let lpr_left : signals::Ref[Array[Int]] = signals::ref_new([])
+fn lpr_in(id : Int, what : String) -> Bool {
+  if lpr_out.v.contains(id) { return false }
+  lpr_has_ids.v.push((id, what))
+  true
+}
+
+// what draws glass, a lens or a blur: left out of half the trees that roam, so that most of their paints are plain
+let lpr_glassy : Array[String] = ["group_alpha", "saturation", "glass", "blur", "adaptive_ink", "magnifies", "content_lens", "picture", "effect", "spatial_reveal", "look", "opens", "visual_look"]
+
+// which properties each kind of node may take
+let lpr_not_box : Array[String] = ["measured", "words", "runs", "shorter", "cut_middle", "glyphs_by", "ellipsis", "allow", "laid_nowhere", "gone_empty", "modal", "stacked"]
+let lpr_only_leaf : Array[String] = ["cut_middle", "ellipsis_past", "allow_ellipsis", "shorter", "glyphs_by"]
+
+fn lpr_has(a : Array[String], name : String) -> Bool {
+  for x in a { if utf16::find(name, x) == Some(0) { return true } }
+  false
+}
+
+///|
+/// A tree being made: its signals, lists, views and fields, for what is done to it.
+struct LprWorld {
+  seed : Int
+  props : Array[LppProp]
+  sigs : Array[(Int, signals::Signal[Int], String)]
+  scrolls : Array[view::Scroll]
+  mut lists : Int
+  views : Array[(Int, view::View)]
+  fields : Array[Field]
+  grows : Array[(Int, signals::Signal[Double])]
+}
+
+///|
+/// Node `at`, `v`, grows from frame to frame, is cut, casts a shadow, is thinner than a pixel or lies far past what is
+/// drawn, each now and then.
+fn LprWorld::grow(self : LprWorld, v : view::View, at : Int) -> Unit {
+  if !lpr_grows.v { return }
+  let r = lpr_rand(self.seed, at * 97 + 11)
+  let id = (at * 8 + 7) * 4 + 1
+  if r.n(2) == 0 && lpr_in(id, "grows \{at}") {
+    let s = signals::signal([1.0, 0.4, 1.6][r.n(3)])
+    self.grows.push((at, s))
+    let about = [view::Pivot::At(0.5, 0.5), view::Pivot::At(0.0, 0.0), view::Pivot::At(1.0, 1.0)][r.n(3)]
+    v.scale(fn() { s.get() }, about~)
+  }
+  if r.n(3) == 0 && lpr_in(id + 262144, "cut \{at}") {
+    v.size(60.0 + r.n(60).to_double(), 30.0 + r.n(50).to_double()).shrink(0.0).clips(true).radius(r.n(3).to_double() * 4.0)
+  }
+  if r.n(3) == 0 && lpr_in(id + 524288, "casts \{at}") {
+    v.ground(0xFFEEDDFFL).shadow((2.0 + r.n(20).to_double(), r.n(12).to_double() - 4.0, 0x00000088L))
+  }
+  if r.n(4) == 0 && lpr_in(id + 786432, "edged \{at}") { v.edge(([0.5, 1.0, 3.0][r.n(3)], 0x000000FFL)) }
+  if r.n(3) == 0 && lpr_in(id + 1048576, "far past \{at}") {
+    let h = r.n(500).to_double()
+    let w = if r.n(4) == 0 { h } else { 4.0 }
+    v.box(fn(gap) { gap.size(w, h).shrink(0.0) })
+  }
+}
+
+///|
+/// Over what `page` holds: one glass, two side by side or none, and a list whose rows are drawn as kept, there or not;
+/// a mark after them past the window's foot now and then.
+fn LprWorld::come_and_go(self : LprWorld, page : view::View) -> Unit {
+  let r = lpr_rand(self.seed, 31337)
+  if r.n(2) == 0 && lpr_in(0x7000001, "glass comes") {
+    let k = self.sig(0x7000001, "glass comes")
+    let y = 20.0 + r.n(200).to_double()
+    let g = if r.n(2) == 0 { paint::Glass::liquid(adaptive=r.n(2) == 0) } else { paint::Glass::frosted(blur=8.0, tint=0xFFFFFF55L, solid=0xEEEEEEFFL) }
+    for i in 0..<2 {
+      page.show(fn() { k() > i }, fn(b) { b.box(fn(w) { w.over_xy(20.0 + i.to_double() * 44.0, y).size(40.0, 20.0).radius(10.0).glass(Some(g)).words("g") }) }, at_once=true)
+    }
+  }
+  if r.n(2) == 0 && lpr_in(0x7000002, "list comes") {
+    let k = self.sig(0x7000002, "list comes")
+    let scroll = if r.n(2) == 0 { view::Scroll::list() } else { view::Scroll::plain() }
+    self.scrolls.push(scroll)
+    let y = r.n(230).to_double()
+    let words = r.n(2) == 0
+    page.show(fn() { k() != 0 }, fn(b) {
+      b.box(fn(hold) {
+        hold.over_xy(100.0, y).size(90.0, 70.0)
+        hold.scroll_y(fn(body) {
+          for i in 0..<9 {
+            body.box(fn(row) {
+              row.shrink(0.0).height(20.0).ground(0xDDEEDDFFL)
+              if words { row.words("row \{i}") }
+              if i == 3 { row.sticky(Some(0.0)) }
+            })
+          }
+        }, scroll~)
+      })
+    }, at_once=true)
+  }
+  let k = self.sig(0x7000003, "last mark")
+  page.box(fn(w) { w.over_xy(5.0, 200.0).size(8.0, 8.0).ground(0xAA2200FFL).offset(fn() { (0.0, k().to_double() * 40.0) }) })
+}
+
+///|
+/// Node `at`, `v`, is moved out of the window and back, and holds what comes and goes there: a mark that pulses or turns,
+/// a glass that becomes two and one again, a head held at the top of its list; each now and then.
+fn LprWorld::roam(self : LprWorld, v : view::View, at : Int) -> Unit {
+  if !lpr_roams.v { return }
+  let r = lpr_rand(self.seed, at * 89 + 17)
+  let id = (at * 8 + 6) * 4 + 1
+  if r.n(2) == 0 && lpr_in(id, "roams \{at}") {
+    let k = self.sig(id, "roams \{at}")
+    let (dx, dy) = [(0.0, 230.0), (240.0, 0.0), (0.0, -260.0), (-150.0, 7.5), (0.0, 190.0)][r.n(5)]
+    v.offset(fn() { [(0.0, 0.0), (dx, dy), (dx * 0.5, dy * 0.5)][k()] })
+  }
+  if r.n(3) == 0 && lpr_in(id + 262144, "pulses in \{at}") {
+    let k = self.sig(id + 262144, "pulses in \{at}")
+    let how = r.n(3)
+    v.show(fn() { k() != 0 }, fn(b) {
+      b.box(fn(w) {
+        w.size(9.0, 9.0).shrink(0.0).ground(0xAA2200FFL)
+        if how == 0 { cycle_spin(w, 900.0) } else if how == 1 { cycle_look(w, 800.0, fn(p) { look(alpha=p) }) } else { cycle_look(w, 600.0, fn(p) { look(dx=p * 9.0) }) }
+      })
+    }, at_once=r.n(2) == 0)
+  }
+  if r.n(if self.seed % 2 == 0 { 9 } else { 4 }) == 0 && lpr_in(id + 524288, "glass in \{at}") {
+    let k = self.sig(id + 524288, "glass in \{at}")
+    let g = if r.n(2) == 0 { paint::Glass::liquid(adaptive=r.n(2) == 0) } else { paint::Glass::frosted(blur=8.0, tint=0xFFFFFF55L, solid=0xEEEEEEFFL) }
+    v.box(fn(two) {
+      two.as_row().gap(3.0)
+      for i in 0..<2 {
+        two.show(fn() { k() > i }, fn(b) { b.box(fn(w) { w.size(26.0, 16.0).shrink(0.0).radius(8.0).glass(Some(g)).words("g") }) }, at_once=true)
+      }
+    })
+  }
+  if r.n(4) == 0 && lpr_in(id + 786432, "head in \{at}") {
+    v.box(fn(head) { head.size(50.0, 12.0).shrink(0.0).ground(0xDDE3EAFFL).sticky(Some(0.0)).words("head") })
+  }
+}
+
+fn LprWorld::sig(self : LprWorld, id : Int, what : String) -> () -> Int {
+  let s = signals::signal(lpr_rand(self.seed, id).n(3))
+  self.sigs.push((id, s, what))
+  fn() { s.get() }
+}
+
+fn LprWorld::dress(self : LprWorld, v : view::View, kind : Int, times : Int, at : Int) -> Unit {
+  self.views.push((at, v))
+  let r = lpr_rand(self.seed, at * 31 + 7)
+  for q in 0..<times {
+    let p = self.props[r.n(self.props.length())]
+    if kind == 0 && lpr_has(lpr_not_box, p.name) { continue }
+    if kind != 1 && kind != 2 && (utf16::find(p.name, "words") == Some(0) || lpr_has(lpr_only_leaf, p.name)) { continue }
+    if kind != 2 && utf16::find(p.name, "runs") == Some(0) { continue }
+    if p.name == "measured" || p.name == "laid_nowhere" || p.name == "words_runs" { continue }
+    if p.name == "words" && kind != 1 { continue }
+    if lpr_roams.v && self.seed % 2 == 0 && lpr_has(lpr_glassy, p.name) { continue }
+    let id = (at * 8 + q + 1) * 4 + 1
+    if lpr_in(id, "\{p.name} on \{at}") {
+      (p.set)(v, self.sig(id, "\{p.name} on \{at}"))
+    }
+  }
+}
+
+fn LprWorld::fill(self : LprWorld, v : view::View, deep : Int, path : Int, left : Int) -> Unit {
+  let top = lpr_rand(self.seed, path * 17 + 3)
+  let n = 1 + top.n(4)
+  for ci in 0..<n {
+    let at = (path * 5 + ci + 1) & 0x3FFFFFF
+    let left = (left - 1) / n + 1
+    let r = lpr_rand(self.seed, at * 13 + 5)
+    let kind = if deep >= 6 || left <= 1 { 1 + r.n(5) } else { r.n(18) }
+    if !lpr_in(at * 4, "node \{at} kind \{kind} in \{path}") { continue }
+    match kind {
+      1 => v.box(fn(w) {
+        w.words("words \{r.n(9)}")
+        self.dress(w, 1, r.n(4), at)
+      }) |> ignore
+      2 => v.box(fn(w) {
+        w.words_runs([text::plain("run "), text::Run::{ ..text::plain("two"), underline: true, link: "x" }])
+        self.dress(w, 2, r.n(4), at)
+      }) |> ignore
+      3 => v.box(fn(w) {
+        w.size(18.0 + r.n(8).to_double() * 0.75, 18.0).radius(r.n(8).to_double()).image(Some((["zp-a", "zp-b"][r.n(2)], "", 0)))
+        self.dress(w, 3, r.n(4), at)
+      }) |> ignore
+      4 => v.box(fn(w) {
+        w.size(20.0, 20.0).shapes([paint::shape_of([([1.0, 1.0, 19.0, 10.0, 1.0, 19.0], true)], fill=0xCC2266FFL)])
+        self.dress(w, 4, r.n(4), at)
+      }) |> ignore
+      5 => v.box(fn(w) {
+        w.size(10.0 + r.n(40).to_double() * 0.5, 10.0).ground(0x336699FFL + r.n(200).to_int64() * 65536L)
+        self.dress(w, 5, r.n(4), at)
+      }) |> ignore
+      6 => {
+        let k = self.sig(at * 4, "show of \{at}")
+        v.show(fn() { k() != 1 }, fn(b) {
+          self.fill(b, deep + 1, at, left)
+        }, at_once=r.n(2) == 0, leave=if r.n(2) == 0 { 60.0 } else { 0.0 })
+      }
+      7 => {
+        let k = self.sig(at * 4, "pick of \{at}")
+        v.switch_by(fn() { k() }, fn(b, w) {
+          b.words("picked \{w}")
+          ignore(b)
+        }, keeps=r.n(2) == 0)
+      }
+      8 => {
+        let k = self.sig(at * 4, "each of \{at}")
+        let seedy = r.n(1000)
+        v.each(fn() { [[0, 1, 2], [2, 0, 1], [1, 3]][k()] }, fn(i) { i }, fn(row, item) {
+          let i = item.untracked()
+          row.size(40.0 + (i * 7).to_double(), 14.0).ground(0x225588FFL + ((seedy + i * 37) % 200).to_int64() * 256L)
+          row.box(fn(w) { w.words("row \{i}") })
+        }, at_once=r.n(2) == 0)
+      }
+      9 => {
+        // a list
+        let scroll = if deep == 0 && r.n(3) > 0 { view::Scroll::list() } else { view::Scroll::plain() }
+        self.lists += 1
+        self.scrolls.push(scroll)
+        v.box(fn(hold) {
+          hold.size(140.0, 70.0 + r.n(30).to_double()).shrink(0.0)
+          hold.scroll_y(fn(body) {
+            for ri in 0..<(2 + r.n(4)) {
+              if !lpr_in((at * 7 + ri) * 4 + 2, "row \{at * 7 + ri} of \{at}") { continue }
+              body.box(fn(row) {
+                row.shrink(0.0).min_height(24.0)
+                self.dress(row, 0, r.n(2), at * 7 + ri)
+                self.grow(row, at * 7 + ri)
+                self.roam(row, at * 7 + ri)
+                self.fill(row, deep + 2, at * 7 + ri, left)
+                if lpr_rand(self.seed, at * 7 + ri + 5555).n(6) == 0 && lpr_in((at * 7 + ri) * 4 + 1, "raised row \{at * 7 + ri}") {
+                  let k = self.sig((at * 7 + ri) * 4 + 1, "raised \{at * 7 + ri}")
+                  row.drawn_over_in(body, fn() { k() == 1 }) |> ignore
+                }
+              })
+            }
+          }, scroll=scroll)
+        }) |> ignore
+        self.lists -= 1
+      }
+      12 => {
+        // a custom drawing that reads a signal, one half the times as tall as what it holds
+        let k = self.sig(at * 4, "old of \{at}")
+        let how = r.n(4)
+        old(v, fn(c) {
+          c.box(w=Px(30.0 + k().to_double() * 5.0), h=Px(12.0), bg=lpp_int(k(), 0x118833FFL, 0x8811DDFFL, 0x3311DD88L), radius=how.to_double(), fn() { if how == 1 { c.text("o\{k()}", size=10.0) } })
+        }, natural=true) |> ignore
+      }
+      13 => {
+        let f = Field::new(text="field \{r.n(9)}")
+        v.box(fn(b) { b.width(90.0).height(20.0); field(b, f, font_size=12.0, placeholder="ph") |> ignore }) |> ignore
+        self.fields.push(f)
+      }
+      14 => {
+        v.box(fn(b) {
+          b.size(30.0, 20.0)
+          self.dress(b, 0, r.n(3), at)
+          native(b, NativeView::make(1, "", None)) |> ignore
+        }) |> ignore
+      }
+      15 => {
+        let k = self.sig(at * 4, "pick_kept of \{at}")
+        let what : Array[view::View] = []
+        ignore(what)
+        v.pick_kept(fn() { k() }, fn(b, w) {
+          b.box(fn(q) {
+            q.shrink(0.0).ground(0xCCDDEEFFL + (w * 30).to_int64() * 256L)
+            self.views.push((at, q))
+            q.words("kept \{w}")
+          })
+        }, at_once=true, keeps=true, warm=fn() { [2] })
+      }
+      16 => v.box(fn(w) {
+        let k = self.sig(at * 4, "cycle of \{at}")
+        w.size(12.0, 12.0).ground(0x774411FFL)
+        w.reacts(fn() { k() }, fn(k) {
+          if k == 0 { cycle_look_clear(w) } else if k == 1 { cycle_spin(w, 900.0) } else { cycle_look(w, 700.0, fn(p) { look(alpha=1.0 - p * 0.5, dy=p * 3.0) }) }
+        })
+        self.dress(w, 5, r.n(2), at)
+      }) |> ignore
+      _ => v.box(fn(b) {
+        if r.n(3) == 0 { b.as_row() }
+        if r.n(3) == 0 { b.pad(3.0) }
+        if r.n(3) == 0 { b.ground(0xEEDDCCFFL).radius(4.0) }
+        if r.n(4) == 0 { b.clips(true) }
+        if r.n(6) == 0 { b.circular_corners(true) }
+        self.dress(b, 0, r.n(4), at)
+        self.grow(b, at)
+        self.roam(b, at)
+        self.fill(b, deep + 1, at, left)
+      }) |> ignore
+    }
+  }
+}
+
+///|
+/// The frames of the tree of `seed`, drawn from the last paint or `whole`, each compared too with one built whole where
+/// `looks`, its faults in `said`.
+fn lpr_run(seed : Int, whole : Bool, looks : Bool, said : Array[String]) -> Array[(FixedArray[Float], Int)] {
+  lpr_has_ids.v = []
+  let ready = signals::signal(false)
+  let tick = signals::signal(0)
+  let w = LprWorld::{ seed, props: lpp_props(), sigs: [], scrolls: [], lists: 0, views: [], fields: [], grows: [] }
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(dot) {
+      dot.over_xy(180.0, 200.0).size(20.0, 20.0).ground(fn() {
+        dot.drawn_while(fn(_) { true }) |> ignore
+        if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL }
+      })
+    })
+    root.show(fn() { ready.get() }, fn(stage) {
+      stage.over(true).fill()
+      let many = 20 + lpr_rand(seed, 1).n(100)
+      if lpr_roams.v && seed % 2 == 0 {
+        // (a page cut past the window's foot: what stands off the window is drawn, then left out)
+        stage.box(fn(page) {
+          page.over_xy(0.0, 0.0).size(320.0, 420.0).clips(true)
+          w.fill(page, 0, 1, many)
+          w.come_and_go(page)
+        })
+      } else {
+        w.fill(stage, 0, 1, many)
+      }
+    }, at_once=true)
+  }, w=240.0, h=230.0, scale=[1.0, 2.0, 3.0][seed % 3], time=0.0, images=[("zp-a", 40, 40), ("zp-b", 60, 30)])
+  t.motion_unjudged(true)
+  t.check_looks(looks)
+  looks_every.v = 1
+  t.frames_unjudged(true)
+  t.corners_look(false)
+  t.set_layer_host(seed % 2 == 0)
+  t.set_groups(seed % 4 < 2)
+  view_skip_enabled.v = !whole
+  let faults : Array[String] = []
+  looks_fail_catch.v = Some(faults)
+  let shots : Array[(FixedArray[Float], Int)] = []
+  let mut n = 0
+  let mut at = 0.0
+  let frame = fn(ms : Double) {
+    n += 1
+    at += ms
+    tick.set(tick.untracked() + 1)
+    for x in w.grows {
+      let (id, s) = x
+      // (a while on its way, a while still)
+      let q = lpr_rand(seed, 55555 + id * 64 + n)
+      if lpr_rand(seed, 44444 + id * 64 + n / 5).n(3) > 0 {
+        s.set(if q.n(12) == 0 { [0.0, 0.05, 1.0, 1.0][q.n(4)] } else { dmax(0.1, dmin(2.5, s.untracked() * (0.85 + q.n(30).to_double() * 0.012))) })
+      }
+    }
+    t.frame_at(at)
+    let sc = t.scene()
+    // (one whose clip is empty draws nothing, however wide it is)
+    let shown = FixedArray::make(sc.ninst * inst_size + 1, 0.0f)
+    let mut ns = 0
+    for q in 0..<sc.ninst {
+      let b = q * inst_size
+      if sc.inst[b + 18] < sc.inst[b + 16] || sc.inst[b + 19] < sc.inst[b + 17] { continue }
+      sc.inst.blit_to(shown, len=inst_size, src_offset=b, dst_offset=ns * inst_size)
+      ns += 1
+    }
+    if lpr_roams.v {
+      let mut left = 0
+      for q in 0..<sc.ninst { if view_plain_inst_off_window(sc.inst, q * inst_size, g().window_w, g().window_h, g().scale) { left += 1 } }
+      lpr_left.v.push(left)
+    }
+    let (seen, c) = looks_seen(shown, ns, g().window_w, g().window_h)
+    let kept = FixedArray::make(c * inst_size + 1, 0.0f)
+    seen.blit_to(kept, len=c * inst_size, src_offset=0, dst_offset=0)
+    looks_norm_glass_runs(kept, c)
+    // (where in the atlas a glyph or a drawing lies is by what was drawn first: not seen, and the looks compare it)
+    for g in 0..<c {
+      let b = g * inst_size
+      if kept[b + 5] == 1.0f || kept[b + 5] == 7.0f || kept[b + 5] == 11.0f { kept[b + 12] = 0.0f; kept[b + 13] = 0.0f }
+    }
+    shots.push((kept, c))
+    while faults.length() > 0 {
+      let f = lpp_pop(faults)
+      if said.length() < 9 { said.push("frame \{n}: \{f}") }
+    }
+  }
+  ready.set(true)
+  frame(16.0)
+  frame(16.0)
+  frame(16.0)
+  for round in 0..<8 {
+    for slot in 0..<15 {
+      let id = (round * 16 + slot) * 4 + 3
+      let q = lpr_rand(seed, 77777 + round * 16 + slot)
+      let wh = "f\{n + 1}"
+      if slot < 2 && w.sigs.length() > 0 && (slot == 0 || q.n(2) == 0) {
+        let i = q.n(1000)
+        let v = q.n(3)
+        // (picked by its number, not by its place: the same with others left out)
+        let mut best = 0
+        let mut far = 0x7FFFFFFF
+        for j in 0..<w.sigs.length() {
+          let d = lpr_rand(w.sigs[j].0, i).n(1000000)
+          if d < far { far = d; best = j }
+        }
+        if lpr_in(id, "\{wh} \{w.sigs[best].2} = \{v}") { w.sigs[best].1.set(v) }
+      }
+      if slot == 2 && w.scrolls.length() > 0 && q.n(2) == 0 {
+        let i = q.n(w.scrolls.length())
+        let to = q.n(80).to_double() * 0.5
+        if lpr_in(id, "\{wh} scroll \{i} to \{to}") { w.scrolls[i].put(to) }
+      }
+      if slot == 3 && q.n(10) == 0 && lpr_in(id, "\{wh} theme") {
+        let dark = q.n(2) == 0
+        set_tree_theme(fn() { if dark { Theme::dark() } else { Theme::light() } })
+      }
+      if slot == 4 && q.n(12) == 0 && w.fields.length() == 0 && lpr_in(id, "\{wh} tab") { t.tab() }
+      if slot == 5 && q.n(14) == 0 && lpr_in(id, "\{wh} atlas") { reset_glyph_atlas() }
+      if slot == 6 && q.n(14) == 0 && lpr_in(id, "\{wh} solid") { set_glass_solid(Some(q.n(2) == 0)) }
+      if slot == 7 && q.n(4) == 0 && w.fields.length() > 0 && lpr_in(id, "\{wh} field") { w.fields[q.n(w.fields.length())].set("say \{q.n(100)}") }
+      if slot == 8 && q.n(20) == 0 && lpr_in(id, "\{wh} zoom") { set_window_zoom([1.0, 1.25][q.n(2)]) }
+      if slot == 9 && q.n(20) == 0 && lpr_in(id, "\{wh} size") { t.resize_next(230.0 + q.n(20).to_double(), 230.0) }
+      if slot == 10 && q.n(20) == 0 && lpr_in(id, "\{wh} font") { t.set_font_scale([1.0, 1.2][q.n(2)]) }
+      if slot == 11 && q.n(20) == 0 && lpr_in(id, "\{wh} contrast") { t.set_increase_contrast(q.n(2) == 0) }
+      // a property said late of a node already drawn
+      if slot == 12 && q.n(4) == 0 && w.views.length() > 0 {
+        let i = q.n(1000)
+        let mut best = 0
+        let mut far = 0x7FFFFFFF
+        for j in 0..<w.views.length() {
+          let d = lpr_rand(w.views[j].0, i).n(1000000)
+          if d < far { far = d; best = j }
+        }
+        let (vid, v) = w.views[best]
+        let p = w.props[q.n(w.props.length())]
+        if v.alive() && !(lpr_roams.v && seed % 2 == 0 && lpr_has(lpr_glassy, p.name)) && !lpr_has(["measured", "words", "runs", "modal", "stacked", "laid_nowhere", "shorter", "cut_middle", "glyphs_by", "image", "gone_empty", "ellipsis", "allow"], p.name) && lpr_in(id, "\{wh} late \{p.name} on \{vid}") {
+          (p.set)(v, fn() { 1 })
+        }
+      }
+      if slot == 13 && q.n(12) == 0 && lpr_in(id, "\{wh} dark motion") { t.set_reduce_motion(q.n(2) == 0) }
+      if slot == 14 && lpr_roams.v && q.n(3) == 0 && lpr_in(id, "\{wh} window") {
+        let (ww, wh) = [(240.0, 230.0), (240.0, 90.0), (110.0, 230.0), (300.0, 260.0), (240.0, 229.5)][q.n(5)]
+        t.resize_next(ww, wh)
+      }
+    }
+    let q = lpr_rand(seed, 99999 + round)
+    for _ in 0..<(1 + q.n(3)) { frame(if q.n(6) == 0 { 250.0 } else { 16.0 }) }
+  }
+  frame(400.0)
+  frame(16.0)
+  looks_fail_catch.v = None
+  view_skip_enabled.v = true
+  set_glass_solid(None)
+  t.dispose()
+  shots
+}
+
+///|
+/// What a seed says is wrong ("" where nothing is)
+fn lpr_wrong(seed : Int) -> String {
+  let said : Array[String] = []
+  lpr_run(seed, false, true, said) |> ignore
+  lpr_left.v = []
+  let a = lpr_run(seed, false, false, [])
+  let left = lpr_left.v
+  lpr_left.v = []
+  let b = lpr_run(seed, true, false, [])
+  let mut part = lpp_part(a, b)
+  for i in 0..<left.length() {
+    if part == "" && left[i] > lpr_left.v[i] { part = "frame \{i + 1}: \{left[i]} left off the window, \{lpr_left.v[i]} whole" }
+  }
+  if part != "" || said.length() > 0 { "\{part} | LOOKS \{said.join(" ")}" } else { "" }
+}
+
+///|
+/// As lpr_wrong, with the least left in that is still wrong.
+fn lpr_shrink(seed : Int) -> String {
+  lpr_out.v = collections::ordered_set_new()
+  let mut what = lpr_wrong(seed)
+  if what == "" { return "" }
+  // less and less, as long as it is still wrong
+  let mut going = true
+  while going {
+    going = false
+    let ids = lpr_has_ids.v
+    let mut piece = ids.length() / 2
+    while piece >= 1 {
+      let mut at = 0
+      while at < ids.length() {
+        let tried : Array[Int] = []
+        for k in at..<(if at + piece < ids.length() { at + piece } else { ids.length() }) {
+          if lpr_out.v.add_and_check(ids[k].0) { tried.push(ids[k].0) }
+        }
+        if tried.length() > 0 {
+          let now = lpr_wrong(seed)
+          if now == "" {
+            for k in tried { lpr_out.v.remove(k) }
+          } else {
+            what = now
+            going = true
+          }
+        }
+        at += piece
+      }
+      piece = piece / 2
+    }
+    lpr_wrong(seed) |> ignore
+  }
+  let mut left = ""
+  for x in lpr_has_ids.v { left += "\n     \{x.1}" }
+  "\{what}\{left}"
+}
+
+///|
+/// The tree of `seed` draws no other picture from the last paint than whole.
+fn lpr_one(seed : Int) -> Unit {
+  let what = lpr_shrink(seed)
+  if what != "" { halt::saying("seed \{seed}: \{what}", loc="last_paint_random_test") }
+}
+
+///|
+/// As lpr_one, of a tree much of which grows and shrinks.
+fn lpr_grown(seed : Int) -> Unit {
+  lpr_grows.v = true
+  let what = lpr_shrink(seed)
+  lpr_grows.v = false
+  if what != "" { halt::saying("grown seed \{seed}: \{what}", loc="last_paint_random_test") }
+}
+
+///|
+/// As lpr_one, of a tree much of which leaves the window and comes back; `grows`: grows and shrinks too.
+fn lpr_roamed(seed : Int, grows~ : Bool = false) -> Unit {
+  lpr_roams.v = true
+  lpr_grows.v = grows
+  let what = lpr_shrink(seed)
+  lpr_roams.v = false
+  lpr_grows.v = false
+  if what != "" { halt::saying("roamed seed \{seed}: \{what}", loc="last_paint_random_test") }
+}
+
+test "ui: random trees that leave the window and come back draw from the last paint what they draw whole" {
+  for seed in 0..<6 {
+    lpr_roamed(seed)
+    lpr_roamed(seed, grows=true)
+  }
+  // (rows drawn as kept, that a last paint without them says nothing of)
+  lpr_roamed(2568)
+  lpr_roamed(3016)
+}
+
+test "ui: random trees that grow and shrink draw from the last paint what they draw whole" {
+  for seed in 0..<10 { lpr_grown(seed) }
+}
+
+test "ui: random trees: a picture takes its edge in with a node beside it that draws nothing" {
+  lpr_grown(788)
+}
+
+test "ui: random trees: a shadow in a clip cut to nothing is seen in neither frame" {
+  for seed in [335325, 394988] { lpr_one(seed) }
+}
+
+test "ui: random trees: what slides back into sight has its edges where they are now" {
+  for seed in [3312, 269877] { lpr_one(seed) }
+}
+
+test "ui: random trees: what came to rest where no frame came to it goes on from there as from rest" {
+  for seed in [3993, 260354, 269900, 273555, 402973] { lpr_one(seed) }
+}
+
+test "ui: random trees: a big drawing that changes now and then is drawn as one that does not change frame after frame" {
+  lpr_one(323493)
+}
+
+test "ui: random trees: what slid whole pixels is drawn as when copied there" {
+  for seed in [262017, 262443, 266957, 269517] { lpr_one(seed) }
+}
+
+test "ui: random trees: a picture's circular corners, and a look in a layer" {
+  for seed in [260019, 260798, 262743, 266412, 266673, 267638] { lpr_one(seed) }
+}
+
+test "ui: random trees: an effect whose content lies out of its view" {
+  for seed in [224388] { lpr_one(seed) }
+}
+
+test "ui: random trees: a round clip at its list's own edge" {
+  for seed in [38744] { lpr_one(seed) }
+}
+
+test "ui: random trees: corners of a bone of no size" {
+  for seed in [256741] { lpr_one(seed) }
+}
+
+test "ui: random trees painted from the last paint draw what they draw painted whole" {
+  for seed in 0..<12 { lpr_one(seed) }
+}

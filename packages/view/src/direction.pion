@@ -26,7 +26,19 @@ fn opt_dir_same(a : Option[Direction], b : Option[Direction]) -> Bool {
 }
 
 ///|
-/// The logical sides of a box before its direction turns them into physical sides (View::dir_box_apply).
+/// What a node says of a direction (says_dir_which) as one.
+fn dir_of_said(said : Int64) -> Option[Direction] {
+  if (said & says_dir_rtl) != 0L {
+    Some(Direction::Rtl)
+  } else if (said & says_dir_ltr) != 0L {
+    Some(Direction::Ltr)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// The logical sides of a box before its direction turns them into physical sides (Tree::dir_box_put).
 struct DirIntent {
   mut pad : Option[(Double, Double, Double, Double)]
   mut margin : Option[(Double, Double, Double, Double)]
@@ -34,21 +46,11 @@ struct DirIntent {
 }
 
 ///|
-/// What node `at` kept of a direction let go with it: what it said, what it works out, what it says.
+/// What node `at` kept of a direction let go with it: what it said that one turns, what reads it there, which way the
+/// slot is laid out.
 fn Tree::drop_dir_at(self : Tree, at : Int) -> Unit {
-  if !self.dir_waiting.is_empty() { self.dir_waiting.remove(at) }
-  if !self.dir_intents.is_empty() {
-    self.dir_intents.remove(at)
-  }
-  if !self.dir_memos.is_empty() {
-    match self.dir_memos.get(at) {
-      Some((_, m)) => {
-        m.dispose()
-        self.dir_memos.remove(at)
-      }
-      Option::None => ()
-    }
-  }
+  if !self.dir_reads.is_empty() { self.dir_reads.remove(at) }
+  if !self.dir_intents.is_empty() { self.dir_intents.remove(at) }
   if !self.slot_rows.is_empty() {
     match self.slot_rows.get(at) {
       Some((_, m)) => {
@@ -58,28 +60,19 @@ fn Tree::drop_dir_at(self : Tree, at : Int) -> Unit {
       Option::None => ()
     }
   }
-  if self.dirs.is_empty() {
-    return
-  }
-  if self.dir_rtl_n > 0 {
-    match self.dirs.get(at) {
-      Some((_, s)) => {
-        if s.untracked() == Some(Direction::Rtl) {
-          self.dir_rtl_n -= 1
-          // (an overlay anchored here or a column scrollbar may need to flip back to LTR)
-          self.besides_dir_told()
-          if !self.bar_cols.is_empty() {
-            self.bars_due = true
-          }
-        }
-      }
-      Option::None => ()
+}
+
+///|
+/// A node that was given a direction (`rtl`: that says right to left now) let go: what is counted of it.
+fn Tree::dir_let_go(self : Tree, rtl : Bool) -> Unit {
+  self.dir_said_n -= 1
+  if rtl {
+    self.dir_rtl_n -= 1
+    // (what goes beside another, and a column's bar, may stand at the other side now)
+    self.besides_dir_told()
+    if !self.bar_cols.is_empty() {
+      self.bars_due = true
     }
-  }
-  self.dirs.remove(at)
-  if self.dir_explicit.get(at) is Some(_) {
-    self.dir_explicit.remove(at)
-    self.dir_said_n = self.dir_explicit.length()
   }
 }
 
@@ -98,238 +91,121 @@ fn View::dir_intent(self : View) -> DirIntent {
 }
 
 ///|
-/// What it said of `prop` that a direction turns forgotten: said another way since (View::bind).
+/// What it said of `prop` that a direction turns (its padding, its margins, where it lies over) forgotten: said another
+/// way since (View::bind).
 fn View::dir_intent_drop(self : View, prop : Prop) -> Unit {
-  if self.tree.dir_intents.is_empty() {
-    return
+  match prop {
+    .Padding | .Margin | .Over => ()
+    _ => return
   }
-  match self.tree.dir_intents.get(self.at) {
-    Some((g, d)) if g == self.gen =>
-    match prop {
-      .Padding => d.pad = None
-      .Margin => d.margin = None
-      .Over => d.over = None
-      _ => ()
-    }
-    _ => ()
+  guard !self.tree.dir_intents.is_empty() && self.tree.dir_intents.get(self.at) is Some((g, d)) && g == self.gen else { return }
+  match prop {
+    .Padding => d.pad = None
+    .Margin => d.margin = None
+    _ => d.over = None
   }
 }
 
 ///|
-/// Its box as its direction says now (View::dir_box_apply), read without following it: where it follows one.
-fn View::dir_box_now(self : View) -> Unit {
-  guard self.live() is Some(n) else { return }
-  if !n.prop_has(Prop::BoxDir.ord()) {
-    // (not followed yet: from now on where any live node of the tree says Rtl)
-    if self.tree.dir_rtl_n == 0 {
-      return
-    }
-    self.dir_box_follow()
+/// Node `at` (no slot, nor of no box) says something that a direction turns: turned as the one in force there says, its
+/// row, its lining up and its logical sides (Tree::dir_box_put).
+fn Tree::dir_box_now(self : Tree, at : Int) -> Unit {
+  guard self.dir_rtl_n > 0 else { return }
+  let n = self.nodes[at]
+  if !n.is_live() || n.slot() || n.draw_flag(node_no_box) {
+    return
   }
-  self.dir_box_apply(signals::untracked(fn() { self.dir_is_rtl() }))
+  if n.flex.style.column_rtl() || self.dir_rtl_at(at) {
+    self.dir_box_put(at, true)
+  }
 }
 
 ///|
 /// Turn the row, the start edge of a column and its logical sides. Flex resolves both align-items and
 /// align-self against the container's axis, including stretch when an item cannot fill the line.
-fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
-  guard self.live() is Some(n) else { return }
+fn Tree::dir_box_put(self : Tree, at : Int, rtl : Bool) -> Unit {
+  let n = self.nodes[at]
   let was_row = n.flex.style.direction()
-  if rtl && n.flex.style.direction() == flex::FlexDirection::Row {
+  if rtl && was_row == flex::FlexDirection::Row {
     n.flex.set_style_direction(.RowReverse)
-  } else if !rtl && n.flex.style.direction() == flex::FlexDirection::RowReverse {
+    self.cuts_under(at)
+  } else if !rtl && was_row == flex::FlexDirection::RowReverse {
     n.flex.set_style_direction(.Row)
-  }
-  if n.flex.style.direction() != was_row {
-    self.tree.cuts_under(self.at)
+    self.cuts_under(at)
   }
   n.flex.set_style_column_rtl(rtl)
-  match self.tree.dir_intents.get(self.at) {
-    Some((g, d)) if g == self.gen => {
+  match self.dir_intents.get(at) {
+    Some((g, d)) if g == n.gen() => {
       match d.pad {
         Some(p) => {
           let (l, t, r, b) = logical_sides(p, rtl)
-          apply_padding(self.tree, self.at, l, t, r, b)
+          apply_padding(self, at, l, t, r, b)
         }
         Option::None => ()
       }
       match d.margin {
-        Some(m) => apply_margin(self.tree, self.at, logical_sides(m, rtl))
+        Some(m) => apply_margin(self, at, logical_sides(m, rtl))
         Option::None => ()
       }
       match d.over {
-        Some(e) => apply_over_at(self.tree, self.at, logical_sides(e, rtl))
+        Some(e) => apply_over_at(self, at, logical_sides(e, rtl))
         Option::None => ()
       }
     }
     _ => ()
   }
-  self.tree.layout_marked_at(self.at)
+  self.bind_set_marked(at, .Dir, .Layout)
 }
 
 ///|
-/// Follow the direction once per box. Changing the axis does not change what direction it reads.
-fn View::dir_box_follow(self : View) -> Unit {
-  guard self.live() is Some(n) else { return }
-  if n.slot() || n.draw_flag(node_no_box) || n.prop_has(Prop::BoxDir.ord()) {
-    return
-  }
-  self.tree.dirs_touched = true
-  self.bind(.BoxDir, Live::By(fn() { self.dir_is_rtl() }), .Layout, fn(_tree, _at, rtl) { self.dir_box_apply(rtl) })
-}
-
-///|
-/// It and what it holds (and the overlays linked into it, View::inherit_context_from) made to follow their direction
-/// where they do not yet: what was made before any node of the tree said one (each reads it through what holds it from
-/// then on, View::dir_said). Its words told it (View::words_dir_follow); its box turned (View::dir_box_follow) where it
-/// is a row, has logical sides, or holds children in a right-to-left column.
-fn View::dir_catch_up(self : View) -> Unit {
-  let tree = self.tree
-  let todo = [self.at]
-  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  let portals = !tree.context_origins.is_empty()
-  let waking = !tree.dir_waiting.is_empty()
-  if waking { signals::start_batch() }
-  while true {
-    while todo.pop() is Some(at) {
-      if seen.get(at) is Some(_) {
-        continue
-      }
-      seen.set(at, true)
-      if waking && tree.dir_waiting.get(at) is Some(s) {
-        tree.dir_waiting.remove(at)
-        s.set(true)
-      }
-      tree.dir_catch_up_at(at, todo)
-    }
-    // (overlays linked into what it holds: theirs too, till no more are)
-    if !portals {
-      break
-    }
-    let more = []
-    tree.context_origins.each(fn(src, e) {
-      let (g, sig, _) = e
-      if seen.get(src) is None && src < tree.nodes.length() && tree.nodes[src].is_live() && tree.nodes[src].gen() == g {
-        match sig.untracked() {
-          Some(anchor) if seen.get(anchor.at) is Some(_) => more.push(src)
-          _ => ()
-        }
-      }
-    })
-    if more.is_empty() {
-      break
-    }
-    for m in more {
-      todo.push(m)
-    }
-  }
-  if waking { signals::end_batch() }
-}
-
-///|
-/// Node `at` made to follow its direction as View::dir_catch_up says, what it holds put on `todo`.
-fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
-  let n = self.nodes[at]
-  if !n.is_live() {
-    return
-  }
-  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
-  let kid0_7 = self.kid0(at)
-  let kids_7 = self.nodes[at].kids_arr()
-  let kn_7 = if kid0_7 >= 0 { 1 } else { kids_7.length() }
-  for ki_7 in 0..<kn_7 {
-    let k = if kid0_7 >= 0 { kid0_7 } else { kids_7[ki_7] }
-    todo.push(k)
-  }
-  // (one of no box, View::contents, or a slot: nothing of its own turned)
-  if n.slot() || n.draw_flag(node_no_box) {
-    return
-  }
-  let v = self.handle(at)
-  if n.words != "" || !n.look.extra_part.runs.is_empty() || n.prop_has(Prop::Words.ord()) {
-    v.words_dir_follow()
-  }
-  let st = n.flex.style
-  if st.direction() == flex::FlexDirection::Row ||
-  st.direction() == flex::FlexDirection::RowReverse ||
-  (self.dir_intents.get(at) is Some((g, _)) && g == n.gen()) {
-    v.dir_box_follow()
-  } else {
-    self.dir_column_follow(at)
-  }
-}
-
-///|
-/// A plain column needs the direction only when it has boxes to place, and only from its first RTL layout.
-fn Tree::dir_column_follow(self : Tree, at : Int) -> Unit {
+/// A column needs the direction only where it has boxes to place: turned as it holds its first.
+fn Tree::dir_column_now(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   // The bar puts its only child at the physical top left. Its offset reads the scroller's direction.
   if n.interact.motion.flag(motion_bar_overlay) { return }
-  if n.flex.has_kids() && !n.prop_has(Prop::BoxDir.ord()) {
-    let v = self.handle(at)
-    if signals::untracked(fn() { v.dir_is_rtl() }) {
-      v.dir_box_follow()
-    }
+  if n.flex.has_kids() && !n.flex.style.column_rtl() {
+    self.dir_box_now(at)
   }
 }
 
 ///|
-/// What node `self` says its direction is (made the first time it says one, or the first time a direction is worked
-/// out there, View::dir_memo): None, as what holds it says. Read by all it holds that a direction turns: one change of it
-/// told to each, a subtree's, as a theme's is (a broadcast).
-fn View::dir_slot(self : View) -> signals::Signal[Option[Direction]] {
-  match self.tree.dirs.get(self.at) {
-    Some((g, s)) if g == self.gen => s
-    _ => {
-      self.tree.dirs_touched = true
-      let s = signals::signal_by(Option::None, same=opt_dir_same)
-      s.set_broadcast(true)
-      self.tree.dirs.set(self.at, (self.gen, s))
-      s
-    }
-  }
+/// Whether node `at` says or holds something that a direction turns: a row, logical sides, a column's boxes.
+fn Tree::dir_turns(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  self.lays_in_row(at) ||
+  (self.dir_intents.get(at) is Some((g, _)) && g == n.gen()) ||
+  (n.flex.has_kids() && !n.interact.motion.flag(motion_bar_overlay))
 }
 
 ///|
-/// The direction at node `self` worked out once and kept (made the first time it is read): what it says, else what
-/// what holds it (through what an overlay is linked to, View::context_parent_step) comes to, followed. What reads it
-/// reads it alone (one reader of what holds it, and of where it is held, View::take_in, View::inherit_context_from, for
-/// all that read through it), and it tells them only as it comes out otherwise, all at once (a broadcast).
-fn View::dir_memo(self : View) -> signals::Computed[Option[Direction]] {
-  match self.tree.dir_memos.get(self.at) {
-    Some((g, m)) if g == self.gen => m
-    _ => {
-      self.tree.dirs_touched = true
-      let s = self.dir_slot()
-      // (kept by the tree and let go with the node, Tree::drop_dir_at: no owner of its own, none made for it)
-      let m = signals::detached(fn() {
-        signals::computed_by(
-          fn(_prev : Option[Option[Direction]]) -> Option[Direction] {
-            match s.get() {
-              Some(d) => Some(d)
-              Option::None => {
-                guard self.alive() else { return Option::None }
-                // (where it is held followed: taken in elsewhere, linked to another, worked out again)
-                self.tree.track_parent_of(self.at, self.gen)
-                let next = if self.tree.context_origins.is_empty() {
-                  self.parent()
-                } else {
-                  self.context_parent_step(track_physical=false).0
-                }
-                match next {
-                  Some(p) => p.dir_memo().get()
-                  Option::None => Option::None
-                }
-              }
-            }
-          },
-          same=opt_dir_same,
-        )
-      })
-      m.set_broadcast(true)
-      self.tree.dir_memos.set(self.at, (self.gen, m))
-      m
+/// What takes its direction from node `at` told the one in force there now: its box and words, those of what it holds,
+/// those of what is shown in another's place and linked to one of these, and what reads it (View::dir_said), all at
+/// once.
+fn Tree::dir_told(self : Tree, at : Int) -> Unit {
+  signals::start_batch()
+  self.said_told(at, says_dir_which, fn(k, said) { self.dir_put(k, said) })
+  signals::end_batch()
+}
+
+///|
+/// The direction `said` put on node `at`: its box and its words turned where they ran the other way, what reads it told.
+fn Tree::dir_put(self : Tree, at : Int, said : Int64) -> Unit {
+  let n = self.nodes[at]
+  let rtl = (said & says_dir_rtl) != 0L
+  // (one of no box, View::contents, or a slot: nothing of its own turned)
+  if n.is_live() && !n.slot() && !n.draw_flag(node_no_box) {
+    if n.flex.style.column_rtl() != rtl && (!rtl || self.dir_turns(at)) {
+      self.dir_box_put(at, rtl)
     }
+    if n.look.words_rtl() != rtl &&
+    (!rtl || n.words != "" || !n.look.extra_part.runs.is_empty() || n.prop_has(Prop::Words.ord())) {
+      n.set_look_words_rtl(self, at, rtl)
+      n.words_told()
+      self.bind_set_marked(at, .Dir, .Both)
+    }
+  }
+  if !self.dir_reads.is_empty() && self.dir_reads.get(at) is Some(s) {
+    s.set(dir_of_said(said))
   }
 }
 
@@ -342,36 +218,35 @@ fn View::dir_memo(self : View) -> signals::Computed[Option[Direction]] {
 /// right). What lies over it as an overlay inherits it from where it is anchored (View::inherit_context_from,
 /// View::show_scoped). A node of no box (View::contents) says it for what it holds.
 ///
-/// What was made before any node of the tree said a direction follows it from the time one is said above it, or it is
-/// taken in or linked under one (View::dir_catch_up); what reads a direction (a binding, a computed) follows it
-/// whenever it reads it. A tree no node of which says one works nothing out for the row, lining up, words or sides of
-/// what it holds.
+/// What was made before follows it from the time one is said above it, or it is taken in or linked under one
+/// (Tree::dir_told); what reads a direction (a binding, a computed) follows it whenever it reads it. A tree no node of
+/// which says right to left looks nothing up for the row, lining up, words or sides of what it holds.
 pub fn View::dir(self : View, into d : Live[Option[Direction]], loc~ : String = "") -> View {
   guard self.live() is Some(_) else { return self }
-  self.tree.dir_explicit.set(self.at, self.gen)
-  self.tree.dir_said_n = self.tree.dir_explicit.length()
   self.tree.dirs_touched = true
-  let s = self.dir_slot()
+  if !self.tree.says_itself(self.at, says_dir) {
+    self.tree.dir_said_n += 1
+    self.tree.says(self.at, says_dir)
+  }
   self.bind(loc=loc, .Dir, d, .Said, fn(tree, at, v) {
-    let cur = s.untracked()
-    if cur != v {
-      let was_rtl = cur == Some(Direction::Rtl)
-      let now_rtl = v == Some(Direction::Rtl)
-      if !was_rtl && now_rtl {
-        tree.dir_rtl_n += 1
-      } else if was_rtl && !now_rtl && tree.dir_rtl_n > 0 {
+    let cur = tree.says_own(at, says_dir_which)
+    let now = match v {
+      Some(d) => if d == Direction::Rtl { says_dir_rtl } else { says_dir_ltr }
+      Option::None => 0L
+    }
+    if cur != now {
+      let turns = tree.dir_rtl_n > 0 || now == says_dir_rtl
+      tree.says(at, now, instead=says_dir_which)
+      if cur == says_dir_rtl {
         tree.dir_rtl_n -= 1
+      } else if now == says_dir_rtl {
+        tree.dir_rtl_n += 1
+        tree.dirs_turned = true
       }
-      // Clearing an LTR override can reveal an RTL column too. Update its boxes before readers can run.
-      if now_rtl || (cur == Some(Direction::Ltr) && v is None && tree.dir_rtl_n > 0) {
-        signals::start_batch()
-        s.set(v)
-        tree.handle(at).dir_catch_up()
-        signals::end_batch()
-      } else {
-        s.set(v)
+      if turns || !tree.dir_reads.is_empty() {
+        tree.dir_told(at)
       }
-      if was_rtl || now_rtl || tree.dir_rtl_n > 0 {
+      if turns {
         // (what goes beside another placed again: its start is the other side, View::beside)
         tree.besides_dir_told()
         if !tree.thumbs.is_empty() { tree.bar_corners_due = true }
@@ -397,73 +272,47 @@ pub fn View::dirs_said(self : View) -> Bool {
 /// is anchored to: View::context_parent_step) that says one, else left to right. What reads it (a binding) is worked
 /// out again as that changes.
 pub fn View::dir_now(self : View) -> Direction {
-  guard self.alive() else { return Direction::Ltr }
-  if self.tree.dir_no_rtl_now(self.at) {
-    return Direction::Ltr
-  }
-  match self.dir_said() {
-    Some(d) => d
-    Option::None => Direction::Ltr
-  }
+  self.dir_said().unwrap_or(Direction::Ltr)
 }
 
 ///|
 /// The direction the nearest of it and what holds it that says one says (as View::dir_now reads it), followed; None
-/// where none does. Worked out at each node read through (View::dir_memo): what reads it follows its own node alone.
+/// where none does. Read without following it, it is looked for and nothing is made; followed, it is kept for the node
+/// and told as it changes (Tree::dir_put).
 pub fn View::dir_said(self : View) -> Option[Direction] {
   guard self.alive() else { return Option::None }
-  // (none said anywhere and nothing following it: none, nothing made; followed, worked out, so that the first said
-  // reaches it)
-  if self.tree.dir_none_said_now() {
-    return Option::None
+  let tree = self.tree
+  if !signals::has_active_sub() {
+    return tree.dir_said_at(self.at)
   }
-  self.dir_memo().get()
-}
-
-///|
-/// Whether no node of it says a direction and nothing follows what reads one now: each left to right, nothing worked
-/// out for it (View::dir_said).
-fn Tree::dir_none_said_now(self : Tree) -> Bool {
-  self.dir_said_n == 0 && !signals::has_active_sub()
-}
-
-///|
-/// With no Rtl, wait at the node read, without computing its ancestors. The first
-/// dir_catch_up reaching this node wakes its readers to follow their own path.
-/// Readers elsewhere stay asleep. View::dir_said still distinguishes Ltr from None.
-fn Tree::dir_no_rtl_now(self : Tree, at : Int) -> Bool {
-  if self.dir_rtl_n > 0 { return false }
-  if !signals::has_active_sub() { return true }
-  let waiting = match self.dir_waiting.get(at) {
-    Some(s) => s
+  match tree.dir_reads.get(self.at) {
+    Some(s) => s.get()
     Option::None => {
-      let s = signals::broadcast_signal(false)
-      self.dirs_touched = true
-      self.dir_waiting.set(at, s)
-      s
+      tree.dirs_touched = true
+      let s = signals::signal_by(tree.dir_said_at(self.at), same=opt_dir_same)
+      s.set_broadcast(true)
+      tree.dir_reads.set(self.at, s)
+      s.get()
     }
   }
-  !waiting.get()
+}
+
+///|
+/// The direction in force at node `at` (Tree::said_at), None where none is said. Not followed.
+fn Tree::dir_said_at(self : Tree, at : Int) -> Option[Direction] {
+  if self.dir_said_n == 0 { Option::None } else { dir_of_said(self.said_at(at, says_dir_which)) }
+}
+
+///|
+/// Whether node `at` runs right to left now. Not followed.
+fn Tree::dir_rtl_at(self : Tree, at : Int) -> Bool {
+  self.dir_rtl_n > 0 && self.said_at(at, says_dir_which) == says_dir_rtl
 }
 
 ///|
 /// Whether it runs right to left as it is said now (View::dir_now), followed.
 pub fn View::dir_is_rtl(self : View) -> Bool {
-  guard self.alive() else { return false }
-  if self.tree.dir_no_rtl_now(self.at) {
-    return false
-  }
   self.dir_said() == Some(Direction::Rtl)
-}
-
-///|
-/// View::dir_is_rtl of node `at` (of `gen`), no View made to ask it where none says Rtl and nothing follows it
-/// (Tree::bar_near_at, at each pointer move).
-fn Tree::dir_is_rtl_at(self : Tree, at : Int, gen : Int) -> Bool {
-  if self.dir_no_rtl_now(at) {
-    return false
-  }
-  View::{ tree: self, at: at, gen: gen }.dir_is_rtl()
 }
 
 ///|
@@ -474,10 +323,7 @@ fn View::row_now(self : View) -> Bool {
     Some(s) => s
     Option::None => {
       let s = signals::signal(
-        (match n.flex.style.direction() {
-          flex::FlexDirection::Row | .RowReverse => true
-          _ => false
-        }),
+        self.tree.lays_in_row(self.at),
         same=fn(a, b) { a == b },
       )
       // (read by all it holds that line up by it: a subtree's, told once, a broadcast)
@@ -500,11 +346,17 @@ fn logical_sides[T](e : (T, T, T, T), rtl : Bool) -> (T, T, T, T) {
 }
 
 ///|
-/// Whether it lays itself out right to left as it is said now, read without following it, where its box follows a
-/// direction (View::dir_box_follow); else left to right.
+/// Whether its box is turned right to left now (Tree::dir_box_put).
 fn View::dir_box_rtl(self : View) -> Bool {
-  guard self.live() is Some(n) && n.prop_has(Prop::BoxDir.ord()) else { return false }
-  signals::untracked(fn() { self.dir_is_rtl() })
+  self.live() is Some(n) && n.flex.style.column_rtl()
+}
+
+///|
+/// Its logical sides said: turned where it runs right to left and was not yet.
+fn View::dir_box_said(self : View) -> Unit {
+  if self.tree.dir_rtl_n > 0 && self.live() is Some(n) && !n.flex.style.column_rtl() {
+    self.tree.dir_box_now(self.at)
+  }
 }
 
 ///|
@@ -527,9 +379,7 @@ pub fn View::padding_logical(self : View, into p : Live[(Double, Double, Double,
     }
     Live::By(_) => self.bind(loc=loc, .Padding, p, .Layout, apply)
   }
-  if self.tree.dir_rtl_n > 0 {
-    self.dir_box_follow()
-  }
+  self.dir_box_said()
   self
 }
 
@@ -541,9 +391,7 @@ pub fn View::margin_logical(self : View, into m : Live[(Double, Double, Double, 
     self.dir_intent().margin = Some(v)
     apply_margin(tree, at, logical_sides(v, self.dir_box_rtl()))
   })
-  if self.tree.dir_rtl_n > 0 {
-    self.dir_box_follow()
-  }
+  self.dir_box_said()
   self
 }
 
@@ -555,9 +403,7 @@ pub fn View::over_logical(self : View, into edges : Live[(Option[Double], Option
     self.dir_intent().over = Some(v)
     apply_over_at(tree, at, logical_sides(v, self.dir_box_rtl()))
   })
-  if self.tree.dir_rtl_n > 0 {
-    self.dir_box_follow()
-  }
+  self.dir_box_said()
   self
 }
 
@@ -567,24 +413,6 @@ pub fn View::over_logical(self : View, into edges : Live[(Option[Double], Option
 pub fn View::words_rtl_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
   n.look.words_rtl()
-}
-
-///|
-/// Its words told the direction they read in, followed where any node of its tree says one (View::dir): nothing
-/// otherwise.
-fn View::words_dir_follow(self : View) -> Unit {
-  guard self.tree.dir_rtl_n > 0 else { return }
-  guard self.live() is Some(n) else { return }
-  if n.prop_has(Prop::WordsDir.ord()) {
-    return
-  }
-  self.bind(.WordsDir, Live::By(fn() { self.dir_is_rtl() }), .Both, fn(tree, at, rtl) {
-    let n = tree.nodes[at]
-    if n.look.words_rtl() != rtl {
-      n.set_look_words_rtl(tree, at, rtl)
-      tree.nodes[at].words_told()
-    }
-  })
 }
 
 ///|
@@ -607,15 +435,32 @@ fn Tree::besides_dir_told(self : Tree) -> Unit {
 }
 
 ///|
-/// Node `at` (generation `gen`) taken in elsewhere or linked to another (View::take_in, View::inherit_context_from): it
-/// and what it holds made to follow a direction where one is said and they do not yet (View::dir_catch_up). What works
-/// out its direction is told by the move itself (its holder's or its link's, each once).
-fn Tree::dir_moved(self : Tree, at : Int, gen : Int) -> Unit {
-  if !self.dirs_touched {
+/// Node `at` held by nothing now (View::park): what is shown elsewhere and linked into it told what is said there now.
+/// What it holds is left as it was, out of sight, till it is held again.
+fn Tree::dir_parted(self : Tree, at : Int) -> Unit {
+  if self.dir_said_n == 0 || self.context_origins.is_empty() {
     return
   }
-  if self.dir_rtl_n > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen {
-    if !self.thumbs.is_empty() { self.bar_corners_due = true }
-    self.handle(at).dir_catch_up()
+  let linked : Array[Int] = []
+  self.context_origins.each(fn(o, _e) {
+    let to = self.context_linked_to(o)
+    if to >= 0 && self.in_physical_subtree(to, at) && !self.in_physical_subtree(o, at) {
+      linked.push(o)
+    }
+  })
+  for o in linked {
+    self.dir_moved(o)
   }
+}
+
+///|
+/// Node `at` held elsewhere or linked to another (Tree::context_moved): it and what it holds told the direction in force
+/// there now.
+fn Tree::dir_moved(self : Tree, at : Int) -> Unit {
+  // (what was held by nothing meanwhile may be turned still where no node says right to left any more)
+  if !self.dirs_turned && (self.dir_said_n == 0 || self.dir_reads.is_empty()) {
+    return
+  }
+  if self.dirs_turned && !self.thumbs.is_empty() { self.bar_corners_due = true }
+  self.dir_told(at)
 }

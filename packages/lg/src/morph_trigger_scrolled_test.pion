@@ -1,0 +1,103 @@
+// A panel going back into its trigger while a finger scrolls what holds the trigger: what is drawn at the trigger goes
+// with it in the same frame, whatever the rate of the frames.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// How far the trigger's word is drawn from the words under it at each twelfth of a second (a frame of 60, 120, 144, 240
+/// and 360 a second alike) while the panel of a select (`pill`: of a button in a pill group) goes back into it and a
+/// finger pulls the page on.
+fn trigger_beside_page(hz : Double, pill : Bool) -> Array[Double] {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.fill()
+      ui::scroll_box(root, fn(page : view::View) {
+        page.box(fn(r : view::View) { r.height(200.0) })
+        page.box(fn(r : view::View) {
+          r.height(40.0).width(150.0)
+          if pill {
+            liquid_pill_group_node(r, fn(g : view::View) {
+              liquid_popover_button_node(g, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Trigger" }, fn(c : view::View) {
+                c.height(120.0).width(160.0)
+              }, flat=true, ghost=true)
+              |> ignore
+            })
+            |> ignore
+          } else {
+            liquid_select_node(r, root, fn() { [LiquidSelectOption::new(label="Trigger"), LiquidSelectOption::new(label="Other")] }, fn() { 0 }, fn(_) {}, label=fn() { "Kind" })
+            |> ignore
+          }
+        })
+        page.box(fn(r : view::View) { r.height(1200.0).box(fn(w : view::View) { w.words("Under it") }) })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=700.0,
+    theme=ui_theme,
+    platform=1,
+    pointing=ui::Pointing::Finger,
+    native=ui::Pointing::Finger,
+  )
+  t.check_looks(false)
+  t.run_shown(500.0)
+  t.set_frame_period(1000.0 / hz)
+  let from = t.time()
+  let tap = fn(x : Double, y : Double, at : Double) {
+    t.input_at(from + at)
+    t.touch(0, x, y)
+    t.input_at(from + at + 60.0)
+    t.touch(2, x, y)
+  }
+  tap(60.0, 220.0, 0.0)
+  tap(300.0, 600.0, 900.0)
+  let mut y = 300.0
+  t.touch(0, 300.0, y)
+  let gaps : Array[Double] = []
+  for i in 1..=24 {
+    let at = 1000.0 + i.to_double() * 1000.0 / 60.0
+    t.input_at(from + at - 10.0)
+    y = y + 8.0
+    t.touch(1, 300.0, y)
+    t.input_at(from + at)
+    if i % 5 == 0 {
+      match (t.drawn_of("Trigger"), t.drawn_of("Under it")) {
+        (Some(a), Some(b)) => gaps.push(b.1 - a.1)
+        _ => gaps.push(0.0)
+      }
+    }
+  }
+  t.touch(2, 300.0, y)
+  t.dispose()
+  gaps
+}
+
+fn gaps_said(gaps : Array[Double]) -> String {
+  let said : Array[String] = []
+  for g in gaps { said.push(g.to_string()) }
+  said.join(" ")
+}
+
+test "lg morph: a trigger scrolled on as its panel goes back into it is drawn where it is, at any rate" {
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    let gaps = trigger_beside_page(hz, false)
+    for g in gaps {
+      debug_assert((g - gaps[gaps.length() - 1]).abs() <= 0.5, "a select, \{hz} a second: \{gaps_said(gaps)}")
+    }
+  }
+  let want = trigger_beside_page(360.0, true)
+  debug_assert(want[want.length() - 1] > 0.0, "the pill's word is drawn: \{gaps_said(want)}")
+  for hz in [60.0, 120.0, 144.0, 240.0] {
+    let gaps = trigger_beside_page(hz, true)
+    for i, g in gaps {
+      debug_assert((g - want[i]).abs() <= 0.1, "a pill, \{hz} a second: \{gaps_said(gaps)} for \{gaps_said(want)}")
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}

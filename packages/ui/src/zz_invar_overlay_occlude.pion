@@ -453,15 +453,13 @@ fn occlude_passes(tree : view::Tree, ord : Int, at : Int, gen : Int, plain : Boo
 }
 
 ///|
-/// Whether each row being kept as drawn round the node `cid` now drawn (ridings: kept as they are drawn this frame, their
-/// instances where they are made) is it or holds it: what it draws drawn in the frame's order, as kept with them.
-fn occlude_ridings_hold(tree : view::Tree, cid : view::NodeId) -> Bool {
-  for r in ridings {
-    if !(r.id == cid || tree.holds_in_order_at(r.id.at, r.id.gen, cid.at, cid.gen)) {
-      return false
-    }
+/// Whether the row being kept as drawn round the node `cid` now drawn (row_riding: kept as it is drawn this frame, its
+/// instances where they are made), if any, is it or holds it: what it draws drawn in the frame's order, as kept with it.
+fn occlude_riding_holds(tree : view::Tree, cid : view::NodeId) -> Bool {
+  match row_riding.v {
+    Some(r) => r.id == cid || tree.holds_in_order_at(r.id.at, r.id.gen, cid.at, cid.gen)
+    Option::None => true
   }
-  true
 }
 
 ///|
@@ -544,17 +542,17 @@ fn occlude_group_span(count : Float) -> Int {
 }
 
 // Inspect the retained instances in their painted coordinates without drawing the group out or
-// touching the frame's capture state. The second result marks the start of trailing path data.
-fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, fade : Float, w : Double, h : Double) -> (Bool, Bool) {
-  guard ride_groups.get(group) is Some(rk) else { return (false, false) }
+// touching the frame's capture state.
+fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, fade : Float, w : Double, h : Double) -> Bool {
+  guard ride_groups.get(group) is Some(rk) else { return false }
   let cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
   if fade > 0.0f || (cut && !(h0 <= 0.0 && h1 <= 0.0 && h2 >= w && h3 >= h)) {
-    return (false, false)
+    return false
   }
   // List groups have no recorded reach. Row groups supply their union before translation.
   if rk.reach_x1 > rk.reach_x0 && rk.reach_y1 > rk.reach_y0 &&
   (rk.reach_x0 + dx > 0.0 || rk.reach_y0 + dy > 0.0 || rk.reach_x1 + dx < w || rk.reach_y1 + dy < h) {
-    return (false, false)
+    return false
   }
   let a = rk.inst
   let stored = a.length() / inst_size
@@ -566,9 +564,7 @@ fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : 
   for i in first..<end {
     let b = i * inst_size
     let kind = a[b + 5]
-    if kind == 12.0f {
-      return (found, true)
-    } else if kind == 14.0f {
+    if kind == 14.0f {
       depth = depth + 1
     } else if kind == 15.0f {
       depth = if depth > 0 { depth - 1 } else { 0 }
@@ -578,9 +574,7 @@ fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : 
       // In a kept list each nested header occupies one stored record (ride_put_out), but
       // occupies its expanded span in the draw order used by a magnifier's child count.
       if depth == 0 && pos >= inside_end {
-        let (covers, top) = occlude_header_cover(a, b, dx, dy, h0, h1, h2, h3, w, h)
-        found = found || covers
-        if top { return (found, true) }
+        found = occlude_header_cover(a, b, dx, dy, h0, h1, h2, h3, w, h) || found
       }
       pos = pos + occlude_group_span(a[b + 14])
       continue
@@ -597,11 +591,11 @@ fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : 
     }
     pos = pos + 1
   }
-  (found, false)
+  found
 }
 
 // Compose nested offsets and intersect nonempty header clips as ride_put_out does.
-fn occlude_header_cover(a : FixedArray[Float], b : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, w : Double, h : Double) -> (Bool, Bool) {
+fn occlude_header_cover(a : FixedArray[Float], b : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, w : Double, h : Double) -> Bool {
   let c0 = a[b + 16].to_double()
   let c1 = a[b + 17].to_double()
   let c2 = a[b + 18].to_double()
@@ -633,18 +627,13 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
   while k < n {
     let b = k * inst_size
     let kind = (a[b + 5] + 0.5f).to_int()
-    if kind == 12 {
-      break
-    }
     if kind == 14 {
       depth = depth + 1
     } else if kind == 15 {
       depth = if depth > 0 { depth - 1 } else { 0 }
     } else if kind == 13 {
       if depth == 0 && k >= inside_end {
-        let (cover, top) = occlude_header_cover(a, b, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
-        if cover { from = k }
-        if top { break }
+        if occlude_header_cover(a, b, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, w, h) { from = k }
       }
       k = k + occlude_group_span(a[b + 14])
       continue

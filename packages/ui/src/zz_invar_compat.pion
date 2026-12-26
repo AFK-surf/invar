@@ -827,6 +827,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
   if poll_pending_images(now) {
     view_blocks.clear()
     view_slide_lost.clear()
+    last_paint_let_go()
     paint_watch_of().touch()
   }
   let prev_drive_hook = drive_frame_hook.v
@@ -1043,9 +1044,7 @@ pub fn view_paint_work_now() -> ViewPaintWork {
 }
 
 pub fn view_paint_work_reset() -> Unit {
-  view_paint_work.made = 0
-  view_paint_work.copied = 0
-  view_paint_work.handed = 0
+  view_paint_work.put_back(ViewPaintWork::{ made: 0, copied: 0, handed: 0 })
 }
 
 pub fn Scene::emit_quad_bezier(
@@ -1206,8 +1205,6 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
   // (first, while what it says of is still there)
   tester_lines_over(self.fake)
   self.film_drawn = None
-  boxes_change_track.v = false
-  leaves_cut_track.v = false
   looks_fail_catch.v = Option::None
   image_data.clear()
   image_svg_keys.clear()
@@ -1862,6 +1859,7 @@ pub fn set_view_blocks_enabled(on : Bool) -> Unit {
   if !on {
     view_blocks.clear()
     view_slide_lost.clear()
+    last_paint_let_go()
   }
 }
 
@@ -2099,6 +2097,10 @@ pub fn tester_capture_halts(f : () -> Unit) -> Array[String] {
 
 // invar-process-global: process-wide hook/diagnostic/compat state
 let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageReport::Full)
+// Whether each frame is held against the one before for view_last_damage_report: a Tester's (tester_checks_put).
+// invar-process-global: process-wide hook/diagnostic/compat state
+let frame_damage_kept : signals::Ref[Bool] = signals::ref_new(false)
+
 // invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
 // invar-process-global: process-wide hook/diagnostic/compat state
@@ -2642,84 +2644,13 @@ fn Ctx::blur_patch_bbox(
   bw : Double,
   bh : Double,
 ) -> (Double, Double, Double, Double) {
-  let mut x0 = bx
-  let mut y0 = by
-  let mut x1 = bx + dmax(0.0, bw)
-  let mut y1 = by + dmax(0.0, bh)
   if push_idx >= 0 && push_idx < self.ninst {
-    let mut i = push_idx + 1
-    while i < self.ninst {
-      let b = i * inst_size
-      let k = (self.inst[b + 5].to_double() + 0.5).to_int()
-      // Tree painting keeps layers flat. If a header reaches us, the slots it reserves
-      // can still hold unmoved instances from an earlier draw. None are live geometry.
-      if k == 13 {
-        let n = (self.inst[b + 14].to_double() + 0.5).to_int()
-        i += if n > 0 { n } else { 1 }
-        continue
-      }
-      if k != 12 {
-        let ix = self.inst[b].to_double()
-        let iy = self.inst[b + 1].to_double()
-        let iw = self.inst[b + 2].to_double()
-        let ih = self.inst[b + 3].to_double()
-        let mut lx0 = dmin(ix, ix + iw)
-        let mut ly0 = dmin(iy, iy + ih)
-        let mut lx1 = dmax(ix, ix + iw)
-        let mut ly1 = dmax(iy, iy + ih)
-        // kind 17 (3D perspective quad) stores projected vertices in slots 32..39 rather than a rotation angle.
-        if k != 14 && k != 15 && k != 17 && self.inst[b + 32].to_double().abs() > 1.0e-5 {
-          let cx = (lx0 + lx1) * 0.5
-          let cy = (ly0 + ly1) * 0.5
-          let dx = lx1 - cx
-          let dy = ly1 - cy
-          let rad = (dx * dx + dy * dy).sqrt()
-          lx0 = cx - rad
-          ly0 = cy - rad
-          lx1 = cx + rad
-          ly1 = cy + rad
-        }
-        let s7 = self.inst[b + 7].to_double()
-        let pad = if k == 2 {
-          s7.abs() * 3.0 + 2.0
-        } else if k == 14 || k == 15 {
-          if s7 > 0.0 { s7 * 3.0 + 2.0 } else { 0.0 }
-        } else if k == 8 {
-          dmax(s7, 0.0) * 3.0 + dmax(self.inst[b + 14].to_double(), 0.0) + 4.0
-        } else {
-          0.0
-        }
-        lx0 = lx0 - pad
-        ly0 = ly0 - pad
-        lx1 = lx1 + pad
-        ly1 = ly1 + pad
-        // Intersect child's own clip when finite so clipped scroll children do not inflate offscreen bounds.
-        let cc0 = self.inst[b + 16].to_double()
-        let cc1 = self.inst[b + 17].to_double()
-        let cc2 = self.inst[b + 18].to_double()
-        let cc3 = self.inst[b + 19].to_double()
-        if cc2 > cc0 && cc3 > cc1 && cc2 < 1.0e8 && cc3 < 1.0e8 {
-          lx0 = dmax(lx0, cc0 - pad)
-          ly0 = dmax(ly0, cc1 - pad)
-          lx1 = dmin(lx1, cc2 + pad)
-          ly1 = dmin(ly1, cc3 + pad)
-        }
-        if lx1 > lx0 && ly1 > ly0 {
-          if x1 <= x0 || y1 <= y0 {
-            x0 = lx0
-            y0 = ly0
-            x1 = lx1
-            y1 = ly1
-          } else {
-            x0 = dmin(x0, lx0)
-            y0 = dmin(y0, ly0)
-            x1 = dmax(x1, lx1)
-            y1 = dmax(y1, ly1)
-          }
-        }
-      }
-      i += 1
-    }
+    // (tree painting keeps layers flat: a header that reaches here has the slots it reserves passed over)
+    let (d0, d1, d2, d3) = damage::drawn_box(self.inst, push_idx + 1, self.ninst, bx, by, bx + dmax(0.0, bw), by + dmax(0.0, bh))
+    let mut x0 = d0
+    let mut y0 = d1
+    let mut x1 = d2
+    let mut y1 = d3
     let pb = push_idx * inst_size
     let pc0 = self.inst[pb + 16].to_double()
     let pc1 = self.inst[pb + 17].to_double()
@@ -2739,7 +2670,7 @@ fn Ctx::blur_patch_bbox(
     self.inst[pb + 3] = fh.to_float()
     return (x0, y0, fw, fh)
   }
-  (x0, y0, dmax(0.0, x1 - x0), dmax(0.0, y1 - y0))
+  (bx, by, dmax(0.0, bw), dmax(0.0, bh))
 }
 
 /// Sample a retained offscreen GPU layer (`hostapi::layer_render`) as a `kind == 4` image instance.

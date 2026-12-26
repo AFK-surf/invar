@@ -1229,7 +1229,10 @@ test "rr_snap: let go while the window's frames are not presented, the picture t
     present_was(buf, n, r, g, b)
   }
   t.frame_at(48.0)
+  // (let go as this frame ends: one drawn whole after it draws none of it)
+  t.check_looks(false)
   t.frame_at(32.0 + reveal_wait_most + 20.0)
+  t.check_looks(true)
   rr_check(presents.v == 0, "no frame presented while hidden: \{presents.v}")
   rr_check(!g().reveal.on && g().reveal.snap is Option::None, "let go once it waited too long")
   rr_check(s.is_live() && snapshot_live_count() == 1, "the picture the frame presented last drew kept: \{rr_said(log)}")

@@ -20,9 +20,6 @@ fn ssw_install_png_mock() -> Unit {
     for k in 0..<count {
       let base = k * inst_size
       let kind = inst[base + 5]
-      if kind == 12.0f {
-        continue
-      }
       let ix = (inst[base] * sc.to_float()).round().to_int()
       let iy = (inst[base + 1] * sc.to_float()).round().to_int()
       let iw = (inst[base + 2] * sc.to_float()).round().to_int()
@@ -1676,9 +1673,6 @@ test "shot_scale_and_wait: glyph_picture refusal inside shot does not disable wi
       for k in 0..<count {
         let base = k * inst_size
         let kind = inst[base + 5]
-        if kind == 12.0f {
-          continue
-        }
         let alpha = inst[base + 11]
         if alpha <= 0.0f {
           continue

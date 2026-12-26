@@ -828,7 +828,7 @@ fn normalize_style_face(style_bits : Int) -> Int {
 /// What the host measures words in, as one number that moves on as it changes (the faces given, the host's glyphs'
 /// generation: text_arrive): read where words are measured (shape, all_metrics), so that what measured them is
 /// measured again as it changes; words laid out before (a text's or a paragraph's, its node's layout kept, a row kept
-/// as laid out) are laid out again.
+/// as laid out) are laid out again. A broadcast: a face comes in seldom, and however many measured words are told.
 // kept across runs: put back as a run begins (faces_reset)
 // moved to 00_init_order.pion: words_shaped_in
 

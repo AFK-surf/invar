@@ -1,0 +1,134 @@
+// How far a node and all it holds reach a finger or the pointer, kept so that finding what takes a point goes through
+// the branch the point is over and passes over each other one whole (Tree::each_drawn_found_nodes_raw).
+//
+// The walk that finds measures it: of each node it goes through that holds others, the union of the boxes of itself and
+// of all in it that takes input (Node's `inputs_in`), from where the node itself is drawn, as big as it is drawn. It stands
+// while neither the node nor anything it holds is drawn otherwise (Tree::drawn_rev, the count a paint copies what it
+// drew by), and while the same of it takes input and bounds it (Tree::hit_reach_lost). So a change measures again what
+// holds what changed, and nothing else.
+//
+// Where a branch may be drawn elsewhere with no change counted, it is gone through every time (loose): what a column
+// moves by its offset, what slides, what sticks. What a node bounding input holds is not gone through where the point is
+// outside its box (Tree::point_outside_bounds): its own box is its reach then, and all it needs to be.
+
+///|
+struct HitReach {
+  // of each node: the count of changes its reach was measured at (-1: none stands), and the making of the node then
+  revs : Array[Int]
+  mut gens : Array[Int]
+  // x0, y0, x1, y1 from where it is drawn, and how big it was drawn: five a node
+  mut boxes : Array[Float]
+}
+
+///|
+fn HitReach::new() -> HitReach {
+  HitReach::{ revs: [], gens: [], boxes: [] }
+}
+
+///|
+/// How far past a press's room a reach is taken to go: a row put on its list's grid, and a number kept shorter.
+let hit_reach_slack : Double = 2.0
+
+///|
+/// Farther than this from where the node is drawn, a number kept shorter may be off by more than that: none is kept.
+let hit_reach_far : Double = 4000000.0
+
+///|
+/// The count a walk beginning now measures at: each change after this counted past it.
+fn Tree::hit_reach_rev(self : Tree) -> Int {
+  if self.nodes[0].drawn_rev() >= self.drawn_revs {
+    self.drawn_revs = self.drawn_revs + 1
+  }
+  self.drawn_revs - 1
+}
+
+///|
+/// Whether (px, py) is farther than `room` from all that takes input in node `at` (`n`), it too, drawn at (x, y) `s`
+/// times as big, as its reach has it; false where none stands.
+fn HitReach::misses(self : HitReach, at : Int, n : Node, x : Double, y : Double, s : Double, px : Double, py : Double, room : Double) -> Bool {
+  if at >= self.revs.length() || self.revs[at] < n.drawn_rev() || self.gens[at] != n.gen() {
+    return false
+  }
+  let k = at * 5
+  let b = self.boxes
+  b[k + 4] == s.to_float() &&
+  (px < x + b[k].to_double() - room ||
+    py < y + b[k + 1].to_double() - room ||
+    px >= x + b[k + 2].to_double() + room ||
+    py >= y + b[k + 3].to_double() + room)
+}
+
+///|
+/// The reach of node `at` (`n`), drawn at (x, y) `s` times as big, said: the box in the window it and what it holds take
+/// input in, as of `rev`.
+fn HitReach::say(self : HitReach, at : Int, n : Node, x : Double, y : Double, s : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, rev : Int) -> Unit {
+  while self.revs.length() <= at {
+    self.revs.push(-1)
+    self.gens.push(0)
+    for _k in 0..<5 {
+      self.boxes.push(0.0f)
+    }
+  }
+  if !(x0 - x > -hit_reach_far && y0 - y > -hit_reach_far && x1 - x < hit_reach_far && y1 - y < hit_reach_far) {
+    self.revs[at] = -1
+    return
+  }
+  let k = at * 5
+  self.revs[at] = rev
+  self.gens[at] = n.gen()
+  self.boxes[k] = (x0 - x).to_float()
+  self.boxes[k + 1] = (y0 - y).to_float()
+  self.boxes[k + 2] = (x1 - x).to_float()
+  self.boxes[k + 3] = (y1 - y).to_float()
+  self.boxes[k + 4] = s.to_float()
+}
+
+///|
+/// Node `at`, or something it holds, takes input or bounds it otherwise from now on: its reach, and that of each that
+/// holds it, stands no more.
+fn Tree::hit_reach_lost(self : Tree, at : Int) -> Unit {
+  guard self.perf_aux_opt() is Some(aux) else { return }
+  let revs = aux.hit_reach.revs
+  let mut i = at
+  while i >= 0 {
+    if i < revs.length() {
+      revs[i] = -1
+    }
+    i = self.nodes[i].parent()
+  }
+}
+
+///|
+/// A node drawn over `x0..x1` by `y0..y1` taken into what the `k`th of those a walk keeps (Walk's `stk_reach`) reaches.
+fn Walk::reach(self : Walk, k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let r = self.stk_reach
+  let q = k * 4
+  if x0 < r[q] { r[q] = x0 }
+  if y0 < r[q + 1] { r[q + 1] = y0 }
+  if x1 > r[q + 2] { r[q + 2] = x1 }
+  if y1 > r[q + 3] { r[q + 3] = y1 }
+}
+
+///|
+/// The walk has left all that those it keeps from the `to`th on hold (`top` of them kept): the reach of each said, the
+/// deepest first, and taken into that of what holds it.
+fn Tree::hit_reach_left(self : Tree, w : Walk, top : Int, to : Int, rev : Int) -> Unit {
+  let reach = self.perf_aux().hit_reach
+  let mut k = top - 1
+  while k >= to {
+    let at = w.stk_node[k]
+    let n = self.nodes[at]
+    let r = w.stk_reach
+    let q = k * 4
+    let place = w.stk_place
+    let p = k * 6
+    if w.stk_loose[k] {
+      if k > 0 { w.stk_loose[k - 1] = true }
+      if at < reach.revs.length() { reach.revs[at] = -1 }
+    } else {
+      reach.say(at, n, place[p], place[p + 1], place[p + 3], r[q], r[q + 1], r[q + 2], r[q + 3], rev)
+      if k > 0 { w.reach(k - 1, r[q], r[q + 1], r[q + 2], r[q + 3]) }
+    }
+    k = k - 1
+  }
+}

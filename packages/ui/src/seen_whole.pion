@@ -18,9 +18,6 @@ import "halt"
 pub fn Tester::hold_seen_whole(self : Tester, words : String) -> Unit {
   ignore(self)
   seen_whole.v = words
-  if words != "" {
-    inst_owners.track = true
-  }
 }
 
 ///|

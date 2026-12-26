@@ -342,6 +342,21 @@ fn ovl_morph_shell_geom(
   (view::GroundShape::{ dx: mx, dy: my, dw: mw - w, dh: mh - h, corners: Some((mr, mr, mr, mr)) }, gap)
 }
 
+/// Told each time `of` is placed elsewhere in the window, while `layer` is there. A panel going back into its trigger
+/// stands where it was (View::beside), so what it draws at the trigger is worked out again in the frame that scrolls the
+/// trigger on, once that is placed; read as the frame starts, the trigger's place is the frame before's.
+/// Its place without what draws it aside is worked out from where it is drawn, a rounding off now and then: less than a
+/// hair is no move, or what is drawn by it would move it by a rounding and be told of that, over and over in one frame.
+fn ovl_placed_told(layer : view::View, of : view::View) -> signals::Signal[(Double, Double, Double, Double)] {
+  let at = signals::signal_by(of.placed_window_base_now(), same=fn(a, b) {
+    let hair = 1.0e-6
+    (a.0 - b.0).abs() < hair && (a.1 - b.1).abs() < hair && (a.2 - b.2).abs() < hair && (a.3 - b.3).abs() < hair
+  })
+  let stop = of.on_layout(fn(_x, _y, _w, _h) { at.set(of.placed_window_base_now()) })
+  let _ = layer.owns(stop)
+  at
+}
+
 fn ovl_attach_liquid_morph(
   layer : view::View,
   panel : view::View,
@@ -361,6 +376,7 @@ fn ovl_attach_liquid_morph(
   let live_anchor_size = fn() -> (Double, Double) {
     handoff.anchor_size_now()
   }
+  let trigger_moved = ovl_placed_told(layer, handoff.trigger)
   let morph_layer = ovl_next_morph_layer()
   let has_face = match handoff.trigger_face { Some(_) => true; None => false }
   let p_way = handoff.p_way
@@ -409,6 +425,7 @@ fn ovl_attach_liquid_morph(
       }
     }
     let last_trig_win : signals::Ref[Option[(Double, Double, Double, Double)]] = ui::ref_new(None)
+    let panel_moved = ovl_placed_told(layer, inner)
     let last_inner_win : signals::Ref[Option[(Double, Double)]] = ui::ref_new(None)
     let last_actual_side : signals::Ref[view::Side] = ui::ref_new(side)
     let actual_side = fn() -> view::Side {
@@ -426,6 +443,9 @@ fn ovl_attach_liquid_morph(
     }
     let live_trigger_rect = fn(node : view::View, w : Double, h : Double) -> (Double, Double, Double, Double, Double) {
       p_way.shown(node)
+      trigger_moved.get()
+      // (first placed in the frame that opens it: beside the trigger, or moved in from the window's edge)
+      panel_moved.get()
       let (aw, ah) = live_anchor_size()
       if handoff.trigger.alive() {
         let (txw, tyw, tw, th) = handoff.trigger.placed_window_now()

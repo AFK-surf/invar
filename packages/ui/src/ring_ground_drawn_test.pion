@@ -1,0 +1,118 @@
+import "collections"
+import "view"
+
+// The outer ring of a node whose ground is drawn other than as it is laid out (View::ring, View::focus_ring and
+// View::ground_drawn): round the ground where that is drawn, in the window and in a picture of it alike.
+
+let rgd_blue : Int64 = 0x0A84FFFFL
+
+/// Each ring (its left, top, width, height and first corner) of what `inst` holds, `n` of them.
+fn rgd_rings(inst : FixedArray[Float], n : Int) -> Array[(Double, Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double, Double)] = []
+  for i in 0..<n {
+    let o = i * inst_size
+    // (a band alone, no fill, in the ring's blue)
+    if inst[o + 5] == 0.0f && inst[o + 11] == 0.0f && inst[o + 6] > 0.0f && inst[o + 14] == 1.0f && inst[o + 12] < 0.1f {
+      out.push((inst[o].to_double(), inst[o + 1].to_double(), inst[o + 2].to_double(), inst[o + 3].to_double(), inst[o + 36].to_double()))
+    }
+  }
+  out
+}
+
+/// What a node saying `said` is drawn of: in the window, then in a picture.
+fn rgd_drawn(said : (view::View) -> Unit) -> Array[FixedArray[Float]] {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.box(said) |> ignore }, w=300.0, h=100.0)
+  t.draw()
+  let taken = fn(inst : FixedArray[Float], n : Int) {
+    let out = FixedArray::make(n * inst_size, 0.0f)
+    inst.blit_to(out, len=out.length())
+    out
+  }
+  let sc = t.scene()
+  let window = taken(sc.inst, sc.ninst)
+  let ctx = g()
+  ctx.ninst = 0
+  push_clip(0.0, 0.0, 300.0, 100.0)
+  ctx.tree_shot_paint(collections::opt_unwrap(view_tree()))
+  pop_clip()
+  let picture = taken(ctx.inst, ctx.ninst)
+  t.dispose()
+  [window, picture]
+}
+
+/// The rings of a capsule 100 by 40 at (24, 24), its ground drawn as `shape` says: in the window, then in a picture.
+fn rgd_seen(shape : view::GroundShape, inset~ : Bool = false) -> Array[Array[(Double, Double, Double, Double, Double)]] {
+  let drawn = rgd_drawn(fn(v) {
+    v.margin((24.0, 24.0, 0.0, 0.0)).width(100.0).height(40.0).radius(20.0).ground(0xEEEEEEFFL).ring((2.0, 2.0, rgd_blue)).ring_inset(inset).ground_drawn(shape)
+    |> ignore
+  })
+  collections::arr_map(drawn, fn(inst) { rgd_rings(inst, inst.length() / inst_size) })
+}
+
+test "a ring goes round its node's ground where that is drawn, as big and as round" {
+  let laid = view::ground_as_laid
+  let cases : Array[(String, view::GroundShape, Bool, (Double, Double, Double, Double, Double))] = [
+    ("as laid out", laid, false, (20.0, 20.0, 108.0, 48.0, 24.0)),
+    ("wider yet than it is laid out", { ..laid, dw: 60.0 }, false, (20.0, 20.0, 168.0, 48.0, 24.0)),
+    ("off, smaller, of corners of its own", { dx: 10.0, dy: 4.0, dw: -40.0, dh: -8.0, corners: Some((8.0, 8.0, 8.0, 8.0)) }, false, (30.0, 24.0, 68.0, 40.0, 12.0)),
+    ("inside it", { ..laid, dw: 60.0 }, true, (26.0, 26.0, 156.0, 36.0, 18.0)),
+  ]
+  for c in cases {
+    let (what, shape, inset, want) = c
+    for where_, rings in rgd_seen(shape, inset~) {
+      let on = if where_ == 0 { "the window" } else { "a picture" }
+      debug_assert(rings.length() == 1, "\{what}, in \{on}: one ring, not \{rings.length()}")
+      let (x, y, w, h, r) = rings[0]
+      debug_assert(rings[0] == want, "\{what}, in \{on}: at (\{x}, \{y}) \{w}x\{h} round \{r}")
+    }
+  }
+}
+
+test "no ring round a ground drawn at no size" {
+  for where_, rings in rgd_seen({ ..view::ground_as_laid, dw: -100.0 }) {
+    debug_assert(rings.is_empty(), "\{if where_ == 0 { "the window" } else { "a picture" }}: \{rings.length()} rings")
+  }
+}
+
+test "a flush ring meets its ground wherever that is drawn, as on a node laid out there" {
+  let laid = view::ground_as_laid
+  // (how it is drawn, and a node laid out so: its left, top, width and height, its corners)
+  let cases : Array[(String, view::GroundShape, Double, Double, Double, Double, Double)] = [
+    ("wider", { ..laid, dw: 60.0 }, 24.0, 24.0, 160.0, 40.0, 20.0),
+    ("taller, no longer a capsule", { ..laid, dh: 20.0 }, 24.0, 24.0, 100.0, 60.0, 20.0),
+    ("off, smaller, of corners of its own", { dx: 10.0, dy: 4.0, dw: -40.0, dh: -8.0, corners: Some((8.0, 8.0, 8.0, 8.0)) }, 34.0, 28.0, 60.0, 32.0, 8.0),
+    ("square", { ..laid, dw: -40.0, corners: Some((0.0, 0.0, 0.0, 0.0)) }, 24.0, 24.0, 60.0, 40.0, 0.0),
+    ("between the pixels", { ..laid, dx: 10.375, dy: 4.125, dw: -39.875, dh: 8.375 }, 34.375, 28.125, 60.125, 48.375, 20.0),
+    // (the same code sets both on the pixels there; a node laid out on those nearest, two a point, needs none of it)
+    ("between the pixels, set on them", { ..laid, dx: 10.375, dy: 4.125, dw: -39.875, dh: 8.375 }, 34.5, 28.0, 60.0, 48.5, 20.0),
+    ("a circle", { ..laid, dw: -60.0 }, 24.0, 24.0, 40.0, 40.0, 20.0),
+  ]
+  // (its ground made to meet the ring, or, an edge between them, the seal under both)
+  for edge in [0.0, 2.0] {
+    for c in cases {
+      let (what, shape, x, y, w, h, r) = c
+      let look = fn(v : view::View) { v.ground(0x1C1C1EFFL).edge((edge, 0xFF3B30FFL)).ring((3.375, 0.0, rgd_blue)) }
+      let there = rgd_drawn(fn(v) { look(v).margin((x, y, 0.0, 0.0)).width(w).height(h).radius(r) |> ignore })
+      let drawn = rgd_drawn(fn(v) { look(v).margin((24.0, 24.0, 0.0, 0.0)).width(100.0).height(40.0).radius(20.0).ground_drawn(shape) |> ignore })
+      for i in 0..<2 {
+        let on = if i == 0 { "the window" } else { "a picture" }
+        debug_assert(drawn[i].length() == there[i].length(), "\{what}, edge \{edge}, in \{on}: \{drawn[i].length() / inst_size} parts, not \{there[i].length() / inst_size}")
+        for k in 0..<there[i].length() {
+          debug_assert(drawn[i][k] == there[i][k], "\{what}, edge \{edge}, in \{on}: part \{k / inst_size}, \{k % inst_size}: \{drawn[i][k]}, not \{there[i][k]}")
+        }
+      }
+    }
+  }
+}
+
+test "the seal under a flush ring ends a pixel inside the edge that covers it" {
+  // (two pixels a point: laid out no circle, its edge as many whole pixels thick as it has, two; its ground drawn as one)
+  let drawn = rgd_drawn(fn(v) {
+    v.margin((24.0, 24.0, 0.0, 0.0)).width(100.0).height(40.0).radius(20.0).ground(0x1C1C1E80L).edge((1.3, 0xFF3B30FFL)).ring((3.0, 0.0, rgd_blue)).ground_drawn({ ..view::ground_as_laid, dw: -60.0 })
+    |> ignore
+  })
+  for i, inst in drawn {
+    let (seal, edge) = (inst[6], inst[inst_size + 6])
+    debug_assert(edge == 1.0f && seal == 1.0f, "in \{if i == 0 { "the window" } else { "a picture" }}: the edge \{edge} thick, the seal, a pixel of it past the edge, \{seal}")
+  }
+}

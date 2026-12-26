@@ -154,11 +154,11 @@ test "nav page layer chat: a field at rest told new words mid-slide renders its 
   debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
   // (the sibling bar changes: both drawn again from their layers, the pages not gone through)
   bar.set("bar 1")
-  let walked = paint_nodes_walked.v
+  let walked = walk_counts.walked
   debug_assert(t.frame_as_host(), "the bar asks for a frame")
   let (_, q0, _) = npl_counts(t)
   debug_assert(q0 == 2 && h.renders.length() == 2, "replayed: \{q0} quads, \{h.renders.length()} renders")
-  debug_assert(paint_nodes_walked.v - walked < 12, "the pages not gone through: \{paint_nodes_walked.v - walked}")
+  debug_assert(walk_counts.walked - walked < 12, "the pages not gone through: \{walk_counts.walked - walked}")
   // (its words set from outside: never drawn from the old picture)
   f.set("draft two")
   debug_assert(t.frame_as_host(), "the field asks for a frame")

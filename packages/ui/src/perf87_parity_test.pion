@@ -1,6 +1,6 @@
 import "collections"
 // Perf-87 parity tests for `packages/ui`:
-// - `ride_put` sparse `band_ats` / `glass_ats` post-pass + `e_valid` specialized fast paths (`has_dy && !has_dx`,
+// - `ride_put` `e_valid` specialized fast paths (`has_dy && !has_dx`,
 //   `!has_shift`, sub-slice `i0 > 0`) bit-exact against reference loop.
 // - `emit_segs` / `SegPack` whole-run caching (`<6`-segment icon, `6k+r` tail icon, `segs_cut`, and dirty-tail
 //   `>=6` prefix caching) bit-exact against uncached `SegPack::new()`.
@@ -22,7 +22,6 @@ fn u87_reference_ride_put_full(
   at : Int,
   dx : Double,
   dy : Double,
-  seg_by : Double,
   h0 : Double,
   h1 : Double,
   h2 : Double,
@@ -33,10 +32,8 @@ fn u87_reference_ride_put_full(
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
   let dxf = dx.to_float()
   let dyf = dy.to_float()
-  let seg_byf = seg_by.to_float()
   for i in 0..<n {
     let b = (at + i) * inst_size
-    let kind = s[b + 5]
     if has_shift {
       s[b] = s[b] + dxf
       s[b + 1] = s[b + 1] + dyf
@@ -58,21 +55,20 @@ fn u87_reference_ride_put_full(
       if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dxf }
       if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dxf }
     }
-    let _ = (kind, seg_by, seg_byf)
     if has_cut {
       inst_cut_to(s, b, h0, h1, h2, h3)
     }
   }
 }
 
-test "perf87: ride_put with band_ats, e_valid vertical/zero shift, and sub-slice i0>0 matches reference" {
+test "perf87: ride_put with e_valid vertical/zero shift, and sub-slice i0>0 matches reference" {
   let clip = FixedArray::make(clip_n, 0.0)
   clip[0] = 10.0
   clip[1] = 20.0
   clip[2] = 310.0
   clip[3] = 420.0
 
-  // 5 instances: rect (0), band (1), glyph (2), band (3), inner-clipped rect (4).
+  // 5 instances: rect (0), shape (1), glyph (2), shape (3), inner-clipped rect (4).
   let n_all = 5
   let inst : FixedArray[Float] = FixedArray::make(n_all * inst_size, 0.0)
   for i in 0..<n_all {
@@ -98,23 +94,23 @@ test "perf87: ride_put with band_ats, e_valid vertical/zero shift, and sub-slice
   inst[4 * inst_size + 19] = 300.0
 
   let mv : FixedArray[Int] = [0, 0, 0, 0, 15]
-  let k : RideKept = u86_make_ride_kept(inst, clip, mv, 15).remade(band_ats=[1, 3], clips_match_e=false)
-  let cases : Array[(Int, Int, Double, Double, Double, Double, Double, Double, Double)] = [
-    (0, 5, 0.0, 0.0, 24.0, 20.0, 30.0, 200.0, 350.0), // !has_shift + e_valid + seg_by
-    (0, 5, 0.0, -32.0, 12.0, 20.0, 30.0, 200.0, 350.0), // has_dy && !has_dx + e_valid + seg_by
-    (0, 5, 14.0, 0.0, 6.0, 20.0, 30.0, 200.0, 350.0), // has_dx + e_valid + seg_by
-    (0, 5, 8.0, -16.0, 18.0, 5.0, 10.0, 400.0, 500.0), // clip unchanged + seg_by
-    (1, 3, 0.0, -20.0, 30.0, 15.0, 25.0, 220.0, 360.0), // sub-slice i0=1, n=3 (bands 1 and 3 inside)
-    (2, 2, 0.0, -20.0, 30.0, 15.0, 25.0, 220.0, 360.0), // sub-slice i0=2, n=2 (only band 3 inside)
-    (0, 2, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0, 0.0), // !has_shift, !has_cut, band 1 only
+  let k : RideKept = u86_make_ride_kept(inst, clip, mv, 15).remade(clips_match_e=false)
+  let cases : Array[(Int, Int, Double, Double, Double, Double, Double, Double)] = [
+    (0, 5, 0.0, 0.0, 20.0, 30.0, 200.0, 350.0), // !has_shift + e_valid
+    (0, 5, 0.0, -32.0, 20.0, 30.0, 200.0, 350.0), // has_dy && !has_dx + e_valid
+    (0, 5, 14.0, 0.0, 20.0, 30.0, 200.0, 350.0), // has_dx + e_valid
+    (0, 5, 8.0, -16.0, 5.0, 10.0, 400.0, 500.0), // clip unchanged
+    (1, 3, 0.0, -20.0, 15.0, 25.0, 220.0, 360.0), // sub-slice i0=1, n=3
+    (2, 2, 0.0, -20.0, 15.0, 25.0, 220.0, 360.0), // sub-slice i0=2, n=2
+    (0, 2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), // !has_shift, !has_cut
   ]
   for idx in 0..<cases.length() {
-    let (i0, n, dx, dy, seg_by, h0, h1, h2, h3) = cases[idx]
+    let (i0, n, dx, dy, h0, h1, h2, h3) = cases[idx]
     let got : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
     let want : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
-    ride_put(k, i0, n, got, 0, dx, dy, seg_by, h0, h1, h2, h3)
-    u87_reference_ride_put_full(k, i0, n, want, 0, dx, dy, seg_by, h0, h1, h2, h3)
-    u86_assert_same_bits(got, want, "ride_put band_ats case " + idx.to_string())
+    ride_put(k, i0, n, got, 0, dx, dy, h0, h1, h2, h3)
+    u87_reference_ride_put_full(k, i0, n, want, 0, dx, dy, h0, h1, h2, h3)
+    u86_assert_same_bits(got, want, "ride_put case " + idx.to_string())
   }
 }
 
@@ -267,76 +263,6 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2 and hoisted glyph placement match r
   for idx in 0..<got_pairs.length() {
     u86_assert_same_bits(got_pairs[idx].0, got_pairs[idx].1, "view_blit tier/glyph case " + idx.to_string())
   }
-}
-
-test "perf87: ride_put glass_ats remaps frost and liquid captures and updates glass_paint state in order" {
-  let clip = FixedArray::make(clip_n, 0.0)
-  clip[0] = 0.0
-  clip[1] = 0.0
-  clip[2] = 400.0
-  clip[3] = 400.0
-  // 4 instances: plain box (0), frost glass (1, cap -10), liquid glass (2, cap -11), liquid glass (3, cap -11).
-  let inst : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
-  for i in 0..<4 {
-    let b = i * inst_size
-    inst[b] = 10.0
-    inst[b + 1] = 20.0 + i.to_float() * 30.0
-    inst[b + 2] = 120.0
-    inst[b + 3] = 24.0
-    inst[b + 16] = 0.0
-    inst[b + 17] = 0.0
-    inst[b + 18] = 400.0
-    inst[b + 19] = 400.0
-  }
-  inst[1 * inst_size + 5] = 5.0
-  inst[1 * inst_size + 20] = -10.0
-  inst[2 * inst_size + 5] = 6.0
-  inst[2 * inst_size + 7] = 8.0
-  inst[2 * inst_size + 20] = -11.0
-  inst[3 * inst_size + 5] = 6.0
-  inst[3 * inst_size + 7] = 8.0
-  inst[3 * inst_size + 20] = -11.0
-  let k : RideKept = u86_make_ride_kept(inst, clip, FixedArray::make(4, 0), 0).remade(glass_ats=[1, 2, 3])
-  let saved_run = glass_paint.run
-  let saved_frost = glass_paint.frost_run
-  let saved_liq = glass_paint.liquid_run
-  let saved_first = glass_paint.liquid_first
-  let saved_blur = glass_paint.liquid_blur
-  let saved_y0 = glass_paint.liquid_y0
-  let saved_y1 = glass_paint.liquid_y1
-  ride_caps.clear()
-  glass_paint.run = 100
-  glass_paint.frost_run = 0
-  glass_paint.liquid_run = 0
-  glass_paint.liquid_first = -1
-  let out : FixedArray[Float] = FixedArray::make(4 * inst_size, 0.0)
-  ride_put(k, 0, 4, out, 0, 0.0, 10.0, 0.0, 5.0, 5.0, 350.0, 350.0)
-  let cap1 = out[1 * inst_size + 20]
-  let cap2 = out[2 * inst_size + 20]
-  let cap3 = out[3 * inst_size + 20]
-  let frost_after = glass_paint.frost_run
-  let liq_after = glass_paint.liquid_run
-  let first_after = glass_paint.liquid_first
-  let y0_after = glass_paint.liquid_y0
-  let y1_after = glass_paint.liquid_y1
-  // Restore global glass_paint state before asserting.
-  ride_caps.clear()
-  glass_paint.run = saved_run
-  glass_paint.frost_run = saved_frost
-  glass_paint.liquid_run = saved_liq
-  glass_paint.liquid_first = saved_first
-  glass_paint.liquid_blur = saved_blur
-  glass_paint.liquid_y0 = saved_y0
-  glass_paint.liquid_y1 = saved_y1
-  u87_check(cap1 == -101.0, "frost glass cap must remap to -101.0")
-  u87_check(cap2 == -102.0, "first liquid glass cap must remap to -102.0")
-  u87_check(cap3 == -102.0, "second liquid glass cap must share -102.0")
-  u87_check(frost_after == 101, "frost_run must be 101")
-  u87_check(liq_after == 102, "liquid_run must be 102")
-  u87_check(first_after == 2, "liquid_first must be 2")
-  // Instance 2: y = 80 + 10 = 90; instance 3: y = 110 + 10 = 120, h = 24 => iy1 = 144.
-  u87_check(y0_after == 90.0, "liquid_y0 must be 90.0")
-  u87_check(y1_after == 144.0, "liquid_y1 must be 144.0")
 }
 
 test "perf87: view_paint pflags-gated clip, ring, and fade scopes close before outer sibling" {

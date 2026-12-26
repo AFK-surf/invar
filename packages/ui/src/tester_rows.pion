@@ -353,7 +353,7 @@ fn size_said(s : Size) -> String {
 /// before it). Where the Tester checks the looks (looks_check): what kept rows built again keeping none and compared
 /// (true: the frame builds it again).
 fn rows_pass_looked(c : Ctx, at : Int, kept0 : Int) -> Bool {
-  if !looks_check.v {
+  if !tester_checks.v || !looks_check.v {
     return false
   }
   if at == 0 {

@@ -1,0 +1,67 @@
+// A pick in a block of a page's list said `flips`, gone to another side while the list still goes the way the side before
+// set it on: what is under the block goes on from where it is drawn, at every rate, whatever else changes with it.
+
+import "signals"
+import "view"
+
+///|
+/// Block 3 under the pick's block as the pick goes from nothing (`held` ms after it went there) to its small button,
+/// the label of the block before growing with it where `beside`: how far it was drawn from where it had been, in the
+/// first frame after, at `hz` frames a second.
+fn lfpt_step(hz : Double, held : Double, beside : Bool) -> Double {
+  let side = signals::signal(1)
+  let tall = signals::signal(lfpe_row_h)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(600.0)
+        p.scrolls_window(view::Scroll::list(), fn() { [0, 1, 2, 3, 4, 5] }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            b.gap(lfpe_gap)
+            b.box(fn(l : view::View) {
+              l.width(200.0).height(fn() { Some(if k == 1 { tall.get() } else { lfpe_row_h }) })
+              l.says(view::said(view::Role::Button, label="row\{k}"))
+            })
+            if k == 2 {
+              b.pick(fn() { side.get() }, fn(x : view::View, s : Int) {
+                if s != 0 { x.box(fn(f : view::View) { f.width(120.0).height(if s == 1 { lfpe_foot_h } else { 24.0 }).bg(lfpe_ink) }) }
+              }, leave=200.0)
+            }
+          })
+        }, est=lfpe_row_h, flips=true)
+      })
+    },
+    w=300.0,
+    h=600.0,
+  )
+  t.motion = MotionJudged::Count
+  lfrg_frames(t, 10)
+  t.set_frame_period(1000.0 / hz)
+  t.frame()
+  view::transition(fn() { side.set(0) })
+  let from = t.time()
+  while t.time() < from + held - 0.01 { t.frame() }
+  let was = lfrg_y(t, 3)
+  view::transition(fn() {
+    if beside { tall.set(lfpe_row_h + 20.0) }
+    side.set(2)
+  })
+  t.frame()
+  let step = lfrg_y(t, 3) - was
+  t.dispose()
+  step
+}
+
+///|
+test "flips pick: gone to another side while the list goes, what is under it goes on from where it is drawn" {
+  for beside in [false, true] {
+    for held in [50.0, 100.0, 150.0, 200.0] {
+      for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+        // (at most its whole way, 46, in a sixteenth of a second)
+        let most = 46.0 * 16.0 / hz
+        let step = lfpt_step(hz, held, beside)
+        lfpe_held(step.abs() <= most, "\{hz} a second, \{held} ms on, another grown with it \{beside}: \{step} in one frame, at most \{most}")
+      }
+    }
+  }
+}

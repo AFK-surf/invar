@@ -658,7 +658,7 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
 test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
   // True mid-frame eviction: Frame 1 caches row in ride_kept; Frame 2 starts with glyphs_lost == false
   // so view_glyphs_held is a no-op, then an earlier sibling's paint hook simulates a mid-frame eviction
-  // (removing a heading glyph and setting glyphs_lost.v = true without bumping ride_glyphs_gone.v)
+  // (a heading glyph let go of by the atlas (glyph_gone), without bumping ride_glyphs_gone.v)
   // before Scroll::list reaches row. ride_kept_for must reject the stale entry on the same frame and
   // re-rasterize row's glyphs rather than replaying stale atlas UVs.
   let heading_words = signals::signal("")
@@ -682,8 +682,7 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
               Some(key) => {
                 evict_target.v = None
                 gone_at_evict.v = ride_glyphs_gone.v
-                text_cache.glyphs.remove(key)
-                glyphs_lost.v = true
+                glyph_gone(key)
               }
               None => ()
             }
@@ -876,7 +875,7 @@ test "replaying a hosted island via ride_again spoils enclosing list_riding" {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
         let _ = main_pane.scrolls(view::Scroll::list(), fn(s : view::View) {
           list_held_id.v = Some(s.id())
-          // Direct hosted island child of Scroll::list (ridings_rows == 0) so `island_rides(c)` caches it in `ride_kept`
+          // Direct hosted island child of Scroll::list, in no row, so `island_rides(c)` caches it in `ride_kept`
           // and subsequent frames hit `c.hosted` + `ride_again` directly under `list_riding.v`.
           old(s, fn(ctx : Ctx) {
             ctx.text("island") |> ignore
@@ -926,7 +925,7 @@ test "replaying a hosted island via ride_again spoils enclosing list_riding" {
 test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
   // True mid-frame eviction for Scroll::list (`list_kept_for`): Frame 1 caches the whole list in
   // `ride_kept`; Frame 2 starts with `glyphs_lost == false`, then an earlier sibling's paint-time
-  // `morph_overlay` hook removes a heading glyph and sets `glyphs_lost.v = true` without bumping
+  // `morph_overlay` hook has the atlas let go of a heading glyph (`glyph_gone`) without bumping
   // `ride_glyphs_gone.v`. `list_kept_for` must reject the stale list entry on the same frame and
   // re-rasterize the evicted glyph instead of replaying the list's cached header.
   let heading_words = signals::signal("")
@@ -947,8 +946,7 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
               Some(key) => {
                 evict_target.v = None
                 gone_at_evict.v = ride_glyphs_gone.v
-                text_cache.glyphs.remove(key)
-                glyphs_lost.v = true
+                glyph_gone(key)
               }
               None => ()
             }

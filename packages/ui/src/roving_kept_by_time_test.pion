@@ -1,0 +1,32 @@
+// A roving group no longer built keeps its item for a while of time, not of frames: as long at any rate.
+
+///|
+/// How long the group is kept once it is shown no more, looked at each 100 ms, frames drawn all the while.
+fn group_kept(hz : Double) -> Double {
+  let shown = signals::ref_new(true)
+  let t = Tester::new(fn(c) {
+    if shown.v { c.roving("tools", fn() { }) }
+  })
+  t.set_frame_period(1000.0 / hz)
+  let asked = fn(ms : Double) {
+    let till = t.time() + ms
+    while t.time() < till - 0.001 {
+      t.fake.wants = true
+      t.frame()
+    }
+  }
+  asked(500.0)
+  let from = t.time()
+  shown.v = false
+  while !g().groups.is_empty() && t.time() - from < 9000.0 { asked(100.0) }
+  let kept = t.time() - from
+  t.dispose()
+  kept
+}
+
+test "a roving group shown no more is kept as long at 60 frames a second as at 360" {
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    let kept = group_kept(hz)
+    debug_assert(kept >= 2000.0 && kept <= 4200.0, "\{hz} a second: kept \{kept} ms")
+  }
+}

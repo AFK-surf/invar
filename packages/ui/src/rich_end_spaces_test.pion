@@ -1,0 +1,41 @@
+import "text"
+import "view"
+// The spaces words end in: whole on one line they are theirs, in pieces (View::words_runs) as whole (View::words), so
+// words picked with the pointer or not leave what stands after them where it is. A line broken off leaves them out.
+
+///|
+/// How wide `words` stand by themselves in a room `w` wide, whole and in pieces.
+fn rich_end_spaces_widths(words : String, w : Double) -> (Double, Double) {
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let made : Array[view::View] = []
+  let t = Tester::tree(w=w, h=300.0, fn(root) {
+    let _ = root.box(fn(col) {
+      let _ = col.lines_up(view::Live::Is(Some(view::Along::Start)))
+      made.push(col.box(fn(b) { b.words(words, ink=0x222222FFL, look~) |> ignore }))
+      made.push(col.box(fn(b) { b.words_runs([text::plain(words)], ink=0x222222FFL, look~) |> ignore }))
+    })
+  })
+  t.draw()
+  let wide = (made[0].laid_size().0, made[1].laid_size().0)
+  t.dispose()
+  wide
+}
+
+///|
+test "words whole on one line keep the spaces they end in, in pieces as whole" {
+  for said in [("7 h ", "7 h"), ("hello  ", "hello"), (" a b ", " a b"), ("你好 ", "你好"), ("hello", "hell")] {
+    let (whole, pieces) = rich_end_spaces_widths(said.0, 400.0)
+    let (bare, _) = rich_end_spaces_widths(said.1, 400.0)
+    if whole != pieces || !(whole > bare + 1.0) {
+      halt::saying("rich_end_spaces: `\{said.0}` whole \{whole}, in pieces \{pieces}, `\{said.1}` \{bare}")
+    }
+  }
+}
+
+///|
+test "words broken over lines leave out the spaces each ends in, in pieces as whole" {
+  let (whole, pieces) = rich_end_spaces_widths("hello world  again  ", 60.0)
+  if whole != pieces || whole > 60.0 {
+    halt::saying("rich_end_spaces: wrapped, whole \{whole}, in pieces \{pieces}")
+  }
+}
