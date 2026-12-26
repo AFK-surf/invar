@@ -157,6 +157,8 @@ let reused_kept_most : Int = 256
 
 let scrolls_made : signals::Ref[Int] = signals::ref_new(0)
 
+let scroll_revs : signals::Ref[Int] = signals::ref_new(0)
+
 let scroll_notch_landed : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
 let scroll_follows_said : collections::OrderedMap[Int, () -> Bool] = collections::ordered_map_new()

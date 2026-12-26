@@ -1,0 +1,297 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+let first_ink : Int64 = 0x883311FFL
+
+///|
+let pill_ink : Int64 = 0x224466FFL
+
+///|
+fn shape_ok(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+///|
+/// A node that is no shape, then two shapes of one cause in a row, the second (`pill`) pushed along by the first as both
+/// change size; and under the row a sibling of it cut where the pill is drawn, what it was told each time kept (`told`).
+/// `pill_on`: the pill let go of as it turns false.
+struct ShapeRig {
+  t : ui::Tester
+  stage : signals::Signal[Int]
+  pill_on : signals::Signal[Bool]
+  moves : Moves
+  pill : view::View
+  plain : view::View
+  cut : view::View
+  told : Array[Option[(Double, Double, Double, Double)]]
+}
+
+///|
+/// (`said_late`: the pill said to be a shape only once what reads it was worked out)
+fn shape_rig(said_late~ : Bool = false) -> ShapeRig {
+  let stage = signals::signal(0)
+  let pill_on = signals::signal(true)
+  let told : Array[Option[(Double, Double, Double, Double)]] = []
+  let made : signals::Ref[Option[(Moves, view::View, view::View, view::View)]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let pills : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let plains : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let ways : signals::Ref[Option[Moves]] = signals::ref_new(Option::None)
+    root.box(fn(bar : view::View) -> Unit {
+      bar.row(true).width(380.0).height(60.0).gap(10.0)
+      let m = moves_for(bar, fn() { stage.get() })
+      ways.v = Some(m)
+      plains.v = Some(bar.box(fn(b : view::View) -> Unit { b.width(10.0).height(10.0).shrink(0.0).ground(0x99AA00FFL) }))
+      let first = bar.box(fn(b : view::View) -> Unit {
+        b
+        .width(fn() -> Option[Double] { Some(if stage.get() == 1 { 120.0 } else { 40.0 }) })
+        .height(20.0)
+        .shrink(0.0)
+        .ground(first_ink)
+      })
+      m.reshapes(first)
+      bar.show(fn() { pill_on.get() }, fn(at : view::View) -> Unit {
+        let pill = at.box(fn(b : view::View) -> Unit {
+          b
+          .width(fn() -> Option[Double] {
+            Some(match stage.get() {
+              0 => 60.0
+              1 => 150.0
+              _ => 90.0
+            })
+          })
+          .height(fn() -> Option[Double] {
+            Some(match stage.get() {
+              0 => 20.0
+              1 => 44.0
+              _ => 30.0
+            })
+          })
+          .shrink(0.0)
+          .ground(pill_ink)
+        })
+        pills.v = Some(pill)
+        if !said_late {
+          m.reshapes(pill)
+        }
+      })
+    })
+    guard (ways.v, pills.v, plains.v) is (Some(m), Some(pill), Some(plain)) else { panic("the row was not made") }
+    let cut = root.box(fn(b : view::View) -> Unit {
+      b.width(380.0).height(30.0).ground(0xF0F0F0FFL).clip_out(fn() -> Option[(Double, Double, Double, Double, Double)] {
+        let at = m.shape_drawn(pill)
+        told.push(at)
+        match at {
+          Some((x, y, w, h)) => Some((x, y, w, h, 8.0))
+          Option::None => Option::None
+        }
+      })
+    })
+    if said_late {
+      m.reshapes(pill)
+    }
+    made.v = Some((m, pill, plain, cut))
+  }, w=400.0, h=120.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  guard made.v is Some((moves, pill, plain, cut)) else { panic("the page was not made") }
+  ShapeRig::{ t, stage, pill_on, moves, pill, plain, cut, told }
+}
+
+///|
+/// What the sibling was told last.
+fn ShapeRig::last_told(self : ShapeRig) -> Option[(Double, Double, Double, Double)] {
+  if self.told.is_empty() { Option::None } else { self.told[self.told.length() - 1] }
+}
+
+///|
+/// What a test asks outside any binding.
+fn ShapeRig::drawn_of(self : ShapeRig, v : view::View) -> Option[(Double, Double, Double, Double)] {
+  signals::untracked(fn() { self.moves.shape_drawn(v) })
+}
+
+///|
+/// Where the last frame drew the ground of ink `ink`.
+fn ShapeRig::ground_at(self : ShapeRig, ink : Int64) -> (Double, Double, Double, Double) {
+  let all = collections::arr_filter(self.t.drawn_rects(), fn(r) { r.4 == ink })
+  shape_ok(all.length() == 1, "ground \{ink} drawn \{all.length()} times")
+  (all[0].0, all[0].1, all[0].2, all[0].3)
+}
+
+///|
+fn ShapeRig::goes_to(self : ShapeRig, stage : Int) -> Unit {
+  view::transition(fn() -> Unit { self.stage.set(stage) })
+}
+
+///|
+/// Whether the two have the same edges but for what a ground's edges are set on the pixels it is drawn at (two a point).
+fn same_rect(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+  let near = fn(x : Double, y : Double) { (x - y).abs() <= 0.251 }
+  near(a.0, b.0) && near(a.1, b.1) && near(a.0 + a.2, b.0 + b.2) && near(a.1 + a.3, b.1 + b.3)
+}
+
+///|
+fn rect_words(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+///|
+test "moves_for: shape_drawn is said of a shape on its way alone, none at rest nor for a node that is no shape" {
+  let r = shape_rig()
+  shape_ok(r.drawn_of(r.pill) is Option::None, "a shape that never went is where it is laid out")
+  shape_ok(r.drawn_of(r.plain) is Option::None, "a node that is no shape has none")
+  shape_ok(r.last_told() is Option::None, "what reads it is told none at rest")
+  r.goes_to(1)
+  r.t.frame()
+  r.t.frame()
+  shape_ok(r.drawn_of(r.pill) is Some(_), "a shape on its way is said where it is drawn")
+  shape_ok(r.last_told() is Some(_), "what reads it is told as it goes")
+  shape_ok(r.drawn_of(r.plain) is Option::None, "a node that is no shape has none while others go")
+  r.t.run_for(ui::move_most_ms)
+  shape_ok(r.drawn_of(r.pill) is Option::None, "a shape come where it went is where it is laid out")
+  shape_ok(r.last_told() is Option::None, "what reads it is told as it comes there")
+  r.t.dispose()
+}
+
+///|
+test "moves_for: shape_drawn is where each frame draws that shape, the second of two, turned back on its way too" {
+  let r = shape_rig()
+  let still = r.ground_at(pill_ink)
+  r.goes_to(1)
+  let mut went = 0
+  let mut furthest = still.2
+  let holds = fn(what : String) {
+    let drawn = r.ground_at(pill_ink)
+    match r.last_told() {
+      Some(told) => {
+        went = went + 1
+        shape_ok(same_rect(told, drawn), "\{what}: told \{rect_words(told)}, drawn at \{rect_words(drawn)}")
+        let first = r.ground_at(first_ink)
+        shape_ok(!same_rect(told, first), "\{what}: told where the first shape is")
+      }
+      Option::None => shape_ok(false, "\{what}: told none on its way")
+    }
+    furthest = if drawn.2 > furthest { drawn.2 } else { furthest }
+  }
+  for i in 0..<6 {
+    r.t.frame()
+    holds("out, frame \{i}")
+  }
+  shape_ok(furthest > still.2 + 1.0 && furthest < 149.0, "the pill was not on its way as it turned back: \{furthest}")
+  r.goes_to(2)
+  for i in 0..<6 {
+    r.t.frame()
+    holds("back, frame \{i}")
+  }
+  shape_ok(went == 12, "told on \{went} of 12 frames")
+  r.t.run_for(ui::move_most_ms)
+  shape_ok(r.last_told() is Option::None, "told none once it is there")
+  shape_ok(same_rect(r.ground_at(pill_ink), (70.0, 0.0, 90.0, 30.0)), "the pill did not come where it is laid out")
+  r.t.dispose()
+}
+
+///|
+test "moves_for: a sibling cut by shape_drawn lays nothing out as it goes, once a frame, and draws nothing at rest" {
+  let r = shape_rig()
+  guard ui::view_tree() is Some(tree) else { panic("no tree") }
+  let rest = r.told.length()
+  r.goes_to(1)
+  // (the frame it sets off in: what changed size laid out)
+  r.t.frame()
+  let mut frames = 0
+  let mut told_twice = 0
+  while r.last_told() is Some(_) && frames < 200 {
+    let before = r.told.length()
+    shape_ok(r.t.frame_as_host(), "a frame on its way was not asked for")
+    frames = frames + 1
+    let told = r.told.length() - before
+    // (at its end by the clock and by that end)
+    if r.last_told() is Some(_) && told != 1 {
+      told_twice = told_twice + 1
+    }
+    let laid = r.t.frame_perf().tree_laid
+    shape_ok(laid == 0, "frame \{frames} laid out \{laid} nodes")
+    let cut = tree.clip_out_of(r.cut.id())
+    match r.last_told() {
+      Some(at) => {
+        shape_ok(cut == Some((at.0, at.1, at.2, at.3, 8.0)), "frame \{frames}: the sibling is not cut where the pill is")
+        shape_ok(same_rect(at, r.ground_at(pill_ink)), "frame \{frames}: the cut is off the pill")
+      }
+      Option::None => shape_ok(cut is Option::None, "the sibling is still cut once the pill is there")
+    }
+  }
+  shape_ok(frames > 5 && frames < 200, "on its way for \{frames} frames")
+  shape_ok(told_twice == 0, "not worked out once in \{told_twice} frames on its way")
+  // (at rest: nothing owed, nothing drawn, nothing worked out)
+  r.t.draw()
+  shape_ok(r.t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "a frame is still wanted at rest: \{r.t.wanted_after()}")
+  let still = r.told.length()
+  for i in 0..<10 {
+    shape_ok(!r.t.frame_as_host(), "frame \{i} at rest was drawn")
+  }
+  shape_ok(r.told.length() == still && still > rest, "worked out at rest")
+  r.t.dispose()
+}
+
+///|
+test "moves_for: what reads shape_drawn is told of a shape said after it, and as the shape is let go on its way" {
+  let r = shape_rig(said_late=true)
+  shape_ok(r.last_told() is Option::None, "a shape that never went is where it is laid out")
+  r.goes_to(1)
+  r.t.frame()
+  r.t.frame()
+  match r.last_told() {
+    Some(at) => shape_ok(same_rect(at, r.ground_at(pill_ink)), "told \{rect_words(at)} of a shape said late")
+    Option::None => shape_ok(false, "a shape said after what reads it was never told")
+  }
+  r.pill_on.set(false)
+  shape_ok(r.last_told() is Option::None, "a shape let go of is still told")
+  shape_ok(r.drawn_of(r.pill) is Option::None, "a shape let go of is still said")
+  r.t.run_for(ui::move_most_ms)
+  shape_ok(r.last_told() is Option::None, "a shape let go of came back")
+  r.t.dispose()
+}
+
+///|
+test "moves_for: a shape let go of by what is told there is one more leaves nothing behind" {
+  let on = signals::signal(true)
+  let made : signals::Ref[Option[(Moves, view::View)]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { 1 })
+    root.show(fn() { on.get() }, fn(at : view::View) -> Unit {
+      made.v = Some((m, at.box(fn(b : view::View) -> Unit { b.width(40.0).height(44.0).ground(pill_ink) })))
+    })
+  }, w=400.0, h=120.0)
+  t.draw()
+  guard made.v is Some((m, _)) else { panic("the page was not made") }
+  for batched in [false, true] {
+    for i in 0..<8 {
+      on.set(true)
+      t.frame()
+      guard made.v is Some((_, v)) && v.alive() else { panic("round \{i}: no node to be a shape") }
+      let mut waits = false
+      let stop = signals::effect(fn() {
+        if m.shape_drawn(v) is Option::None && waits {
+          on.set(false)
+        }
+      })
+      waits = true
+      if batched {
+        signals::batch(fn() { m.reshapes(v) })
+      } else {
+        m.reshapes(v)
+      }
+      t.frame()
+      stop()
+      shape_ok(!v.alive(), "round \{i}, batched \{batched}: its node is there still")
+      shape_ok(m.shapes.is_empty(), "round \{i}, batched \{batched}: \{m.shapes.length()} shapes kept")
+    }
+  }
+  t.dispose()
+}

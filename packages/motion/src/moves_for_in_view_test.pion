@@ -1,0 +1,124 @@
+import "signals"
+import "ui"
+import "view"
+
+// A row of a list kept in sight (ListPlace::bring_in_view) through the change that makes the list shorter, what stands
+// over it opening on its way (moves_for): the list laid out at its new height at once, put by that height in the same
+// layout, and drawn there from the first frame of the way to its last, nothing laid out again for it nor stepping.
+
+///|
+/// What opens over the list, 120 to 360 tall of 760, and the list of 60 rows 50 tall that fills what is left.
+struct MivPage {
+  t : ui::Tester
+  tree : view::Tree
+  sc : view::Scroll
+  place : view::ListPlace[Int]
+  open : signals::Signal[Bool]
+}
+
+///|
+fn miv_page(follows? : Bool) -> MivPage {
+  let open = signals::signal(false)
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<60 {
+    keys.push(i)
+  }
+  let follow = follows.unwrap_or(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { open.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(over : view::View) {
+      over.height(fn() { Some(if open.get() { 360.0 } else { 120.0 }) }).rigid().ground(0x20242CFFL)
+      m.reshapes(over)
+    })
+    root.box(fn(wrap : view::View) {
+      wrap.fill().min_height(0.0).ground(0x181A20FFL)
+      wrap.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(row : view::View, k : Int) {
+          row.height(50.0).rigid()
+          <ui::Text in={row} size={13.0} text_by=>{"row \{k}"} />
+        },
+        est_by=fn() { 50.0 },
+        place=place,
+        at_once=true,
+        follows=fn() { follow },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+  MivPage::{ t, tree, sc, place, open }
+}
+
+///|
+/// Opened, `f` done in the same change.
+fn MivPage::opens(self : MivPage, f : () -> Unit) -> Unit {
+  self.t.by_hand(fn() {
+    view::transition(fn() {
+      self.open.set(true)
+      f()
+    })
+  })
+}
+
+///|
+/// Row `k`'s top, down the list as laid out.
+fn MivPage::shows(self : MivPage, k : Int) -> Double {
+  k.to_double() * 50.0 - self.sc.at(self.tree)
+}
+
+///|
+test "moves_for in view: a row is in sight of the shorter list from the first frame of its way" {
+  ui::set_reduced_motion(Some(false))
+  // The list 640 tall, then 400: (the row, where the list is, the list following its foot, where it is put).
+  for asked in [(11, 0.0, false, 600.0 - 392.0), (3, 100.0, false, 0.0), (6, 100.0, false, 0.0), (8, 100.0, false, 100.0), (40, 2360.0, true, 2000.0 - 8.0), (59, 2360.0, true, 2600.0)] {
+    let (k, from, follows, want) = asked
+    let what = "row \{k} from \{from}"
+    let p = miv_page(follows~)
+    if !follows {
+      p.t.by_hand(fn() { p.sc.put(from) })
+      p.t.run_for(100.0)
+    }
+    vhk_ok((p.sc.at(p.tree) - from).abs() < 0.001, "\{what}: at \{p.sc.at(p.tree)} before")
+    p.opens(fn() { p.place.bring_in_view(k, prefer_top=true, margin=8.0) })
+    for f in 0..<13 {
+      p.t.frame()
+      let at = p.sc.at(p.tree)
+      vhk_ok((at - want).abs() < 0.001, "\{what}: at \{at} in frame \{f}, not \{want}")
+      vhk_ok(p.t.drawn_of("row \{k}") is Some(_), "\{what}: not drawn in frame \{f}")
+      if f > 0 {
+        vhk_ok(p.t.frame_perf().tree_laid == 0, "\{what}: laid out again in frame \{f}")
+      }
+    }
+    p.t.run_for(300.0)
+    vhk_ok((p.sc.at(p.tree) - want).abs() < 0.001, "\{what}: at \{p.sc.at(p.tree)} at rest")
+    vhk_ok(p.shows(k) >= 0.0 && p.shows(k) + 50.0 <= 400.0, "\{what}: out of sight, its top at \{p.shows(k)}")
+    vhk_ok(!p.place.asking(), "\{what}: asked still")
+    vhk_assert_sizes_steady(p.t, what)
+    p.t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for in view: gliding there as the list is made shorter, one way" {
+  ui::set_reduced_motion(Some(false))
+  let p = miv_page()
+  p.opens(fn() { p.place.bring_in_view(11, margin=8.0, glide=true) })
+  let mut at = 0.0
+  for f in 0..<40 {
+    p.t.frame()
+    let now = p.sc.at(p.tree)
+    vhk_ok(now >= at, "back from \{at} to \{now} in frame \{f}")
+    at = now
+  }
+  vhk_ok((at - 208.0).abs() < 0.001, "at \{at}")
+  vhk_assert_sizes_steady(p.t, "gliding")
+  p.t.dispose()
+  ui::set_reduced_motion(None)
+}

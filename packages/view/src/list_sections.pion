@@ -1386,9 +1386,13 @@ fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : 
     self.ensure_hooks(held, slot_keys, slot_views, slot_oob_bind, laid_again)
     self.sync_chrome(room_under, foot_room)
   }
+  let given = self.place_at.lists
   self.list.owns(fn() {
     self.chrome_v.v = Option::None
-    self.place_at.on_sections = fn() { }
+    // (its place given to another list before this one goes: that one's)
+    if self.place_at.lists == given {
+      self.place_at.on_sections = fn() { }
+    }
   })
   if self.place_at.sections is Some(_) {
     self.ensure_hooks(held, slot_keys, slot_views, slot_oob_bind, laid_again)

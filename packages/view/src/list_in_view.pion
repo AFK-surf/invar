@@ -1,0 +1,102 @@
+// A block of a page's list brought in sight (ListPlace::bring_in_view), the list moved as little as that takes. Asked at
+// a cause, worked out in the list's own fill, as its column is laid out: by how much it shows in that layout (a list
+// made shorter by the same change) and how tall the block comes out in it (one never made before), pass by pass as what
+// shows there is measured. Whether there is anything to do for it is judged where the list rests by itself, all its
+// blocks come to rest; where it is put, by where its blocks are now: while some make their way in or out the ask is kept,
+// judged anew in each layout, so the block stays in sight as they go and is where it was asked once they are done.
+
+///|
+/// How a block is asked in sight (ListPlace::bring_in_view): `margin` clear of what covers the list at its top and its
+/// foot; the list back at its top where `top_first` and the block shows whole there; gliding there where `glide`.
+/// `from`: where the list stood as a fill first moved it for the block; None, not moved yet. What a fill leaves to the
+/// next, and a glide's end as what it comes over is measured, are judged from there again: they end where one fill that
+/// had it all measured puts the list. Asked as the list glides already, it stood where that was to end, as what it comes
+/// over was counted then: where that comes out otherwise the block is as clear, the list moved further for it than the
+/// least that takes. `since`: the moment a fill first took it with all that shows made; None, not yet. `till`: when the
+/// blocks on their way are to be at rest, as a fill of a later moment reads it, no longer gliding there; ∞ before: while
+/// their change is still being told, their ends are said anew (their column's one way, Tree::come_group_settle; a
+/// flight's, Tree::lead_way), and a glide goes on with all that sets off meanwhile. It is judged anew till all that set
+/// off by then is at rest, a later change's too and what that set off again with its own; what sets off after, or again
+/// after, is let be: a stream of them never holds it. `met`: whether a fill took it already, its block among its own,
+/// moved for it or not, able to make what shows or not: waited for till then, it goes with its key from there. `held`:
+/// whether the hand was on the list as the last of those left it to be gone on with: one that takes the list later lets
+/// go of it, one there as it was asked only as it moves the list.
+struct InView[K] {
+  margin : Double
+  top_first : Bool
+  glide : Bool
+  from : Option[InViewFrom[K]]
+  since : Option[Double]
+  till : Double
+  met : Bool
+  held : Bool
+}
+
+///|
+/// Asked so, no fill having taken it yet.
+fn InView::new[K](margin~ : Double, top_first~ : Bool, glide~ : Bool) -> InView[K] {
+  InView::{ margin, top_first, glide, from: Option::None, since: Option::None, till: Double::from_bits(0x7ff0000000000000L), met: false, held: false }
+}
+
+///|
+/// For the next list its place is given to: from where that one stands and as that one's blocks make their way, on its
+/// own tree's time.
+fn InView::anew[K](self : InView[K]) -> InView[K] {
+  InView::{ ..self, from: Option::None, since: Option::None, till: Double::from_bits(0x7ff0000000000000L) }
+}
+
+///|
+/// Where a list stood: at its foot, following it, wherever that is once what is over it is measured; or by one of its
+/// blocks, the top of what showed that far down that one's top.
+enum InViewFrom[K] {
+  AtFoot
+  By(K, Double)
+}
+
+///|
+/// What a fill does for block `i` asked in sight where its list shows it otherwise: put at `to`, or (`glides`) gliding
+/// there from where it is. `from`: InView's.
+struct InViewMove {
+  i : Int
+  to : Double
+  glides : Bool
+  from : InViewFrom[Int]
+}
+
+///|
+/// Where a list shows a block clear of what covers it: from `lead` to `foot` down what shows, scrolled no further up
+/// than `first` nor down than `most`.
+struct ListRoom {
+  lead : Double
+  foot : Double
+  first : Double
+  most : Double
+}
+
+///|
+/// The room of a list that shows `shows`, `cover` of it covered at its top and `under` at its foot (Scroll::top_covered,
+/// Scroll::foot_covered_now), `margin` clear of both: half of what is clear at most, so the two never cross.
+fn ListRoom::new(shows~ : Double, cover~ : Double, under~ : Double, margin~ : Double, first~ : Double, most~ : Double) -> ListRoom {
+  let margin = if margin > 0.0 { dmin(margin, dmax(0.0, shows - cover - under) / 2.0) } else { 0.0 }
+  ListRoom::{ lead: cover + margin, foot: shows - under - margin, first, most }
+}
+
+///|
+/// Whether a block, its top at `top` and `h` tall, shows whole in it, scrolled to `at`.
+fn ListRoom::holds(self : ListRoom, at : Double, top : Double, h : Double) -> Bool {
+  top >= at + self.lead - 0.001 && top + h <= at + self.foot + 0.001
+}
+
+///|
+/// Where it is scrolled to from `at` to show that block, as little as that takes: nowhere else where it shows whole; one
+/// over what shows by its top, one under it by its foot, one taller than the room by its top wherever it is, so asked
+/// again it stays.
+fn ListRoom::least(self : ListRoom, at : Double, top : Double, h : Double) -> Double {
+  if self.holds(at, top, h) {
+    at
+  } else if top < at + self.lead || h > self.foot - self.lead {
+    dclamp(top - self.lead, self.first, self.most)
+  } else {
+    dclamp(top + h - self.foot, self.first, self.most)
+  }
+}
