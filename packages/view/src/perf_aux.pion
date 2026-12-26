@@ -200,6 +200,8 @@ struct PerfAux {
   mut target_last_from_near : Bool
   // nodes that have both words/runs and words_framed (padding or words_middle), lazily pruned on audit
   mut words_padded : Option[collections::OrderedMap[Int, Bool]]
+  // what was given one key twice (Tree::repeated_key_faults)
+  keys_again : Array[KeysAgain]
   // the pass of the drawn a section-stacking list's solve is kept for (Tree::section_pass_begin): `section_pass` the one
   // now (0: none, each solve worked out anew), from `section_pass_seq`, never the same twice
   mut section_pass_seq : Int
@@ -306,6 +308,7 @@ fn perf_aux_new() -> PerfAux {
     target_scratch_busy: false,
     target_last_from_near: false,
     words_padded: Option::None,
+    keys_again: [],
     section_pass_seq: 0,
     section_pass: 0,
     sticky_rev: 0,
@@ -404,6 +407,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.hand_backs = 0
   self.hand_opening.clear()
   self.words_padded = Option::None
+  self.keys_again.clear()
   self.section_pass = 0
   self.sticky_index = Option::None
   self.kept_drawn_syncs.clear()

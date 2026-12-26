@@ -1,0 +1,39 @@
+// Items two of which have one key: a fault that says which list and which item, gone as each has a key of its own.
+
+///|
+test "repeated key faults: each and a page's list tell of a key two of their items have, and no more once each has its own" {
+  let names = signals::signal(["Ann", "Ben", "Cy", "Ben", "Dee"])
+  let ids = signals::signal([1, 2, 3])
+  let bones = signals::signal(0L)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.height(300.0).bones(bones)
+      b.each(fn() { names.get() }, fn(n : String) { n }, fn(r : view::View, n : signals::Signal[String]) {
+        r.height(40.0).words(fn() { n.get() })
+      })
+    }, loc="src/people.pion:7:5-9:9@app")
+    root.box(fn(b : view::View) {
+      b.height(300.0)
+      b.scrolls_window(view::Scroll::list(), fn() { ids.get() }, fn(r : view::View, k : Int) { r.height(40.0).shrink(0.0).words("\{k}") })
+    }, loc="src/people.pion:12:3-15:4@app")
+  }, w=300.0, h=600.0)
+  t.frames(3, ms=16.0)
+  let faults = t.repeated_key_faults()
+  debug_assert(faults.length() == 1 && faults[0].starts_with("[REPEATED_KEY] View::each in what is made at app/src/people.pion:7: item 4 of 5 "), "\{faults.length()}: \{faults.join(" | ")}")
+  debug_assert(faults[0].contains("one row stands for both (1 such in all)"), faults[0])
+  debug_assert(t.light_audit().contains(faults[0]), "among what assert_clean asks")
+  bones.set(0xDDDDDDFFL)
+  t.frames(3, ms=16.0)
+  debug_assert(t.repeated_key_faults().is_empty(), "drawn as bones: \{t.repeated_key_faults().join(" | ")}")
+  bones.set(0L)
+  names.set(["Ann", "Ben", "Cy", "Dee"])
+  ids.set([1, 2, 3, 2, 3])
+  t.frames(3, ms=16.0)
+  let faults = t.repeated_key_faults()
+  debug_assert(faults.length() == 1 && faults[0].starts_with("[REPEATED_KEY] a page's list at app/src/people.pion:12: item 4 of 5 "), "\{faults.length()}: \{faults.join(" | ")}")
+  debug_assert(faults[0].contains("its key finds one of them alone (2 such in all)"), faults[0])
+  ids.set([1, 2, 3, 4])
+  t.frames(3, ms=16.0)
+  debug_assert(t.repeated_key_faults().is_empty(), "none: \{t.repeated_key_faults().join(" | ")}")
+  t.dispose()
+}

@@ -1068,8 +1068,8 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     ListBand::{ from: k(b.from), upto: k(b.upto), top: b.top, foot: b.foot }
   }
   let window = self.scrolls_window_ids(s, match count {
-    Some(c) => fn() { sl.all_chunked(ids.rows(keys()), c) }
-    None => fn() { ids.rows(keys()) }
+    Some(c) => fn() { sl.all_chunked(self.keys_numbered(ids, keys()), c) }
+    None => fn() { self.keys_numbered(ids, keys()) }
   }, match (sliced, make_slice) {
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
@@ -1228,7 +1228,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
   let band_keys = fn(b : ListBand[Int]) -> ListBand[K] {
     ListBand::{ from: k(b.from), upto: k(b.upto), top: b.top, foot: b.foot }
   }
-  self.scrolls_window_ids(s, fn() { ids.rows(keys()) }, // (a key made once, not taken: its key alone)
+  self.scrolls_window_ids(s, fn() { self.keys_numbered(ids, keys()) }, // (a key made once, not taken: its key alone)
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
@@ -12716,9 +12716,10 @@ struct ListKeys[K] {
   ids : collections::OrderedMap[K, Int]
   keys : Array[K]
   mut last : Array[Int]
-  // (by number, how many places of `last` it has; how many keys of `last` are said again)
+  // (by number, how many places of `last` it has; how many keys of `last` are said again, and the first that is)
   places : Array[Int]
   mut again : Int
+  mut again_first : Int
   // (`last` as rows: ListKeys::rows; the numbers a key's further rows have)
   mut rows : Array[Int]
   others : collections::OrderedMap[Int, Array[Int]]
@@ -12732,6 +12733,7 @@ fn ListKeys::new[K : collections::Hash + Eq + collections::MapKey]() -> ListKeys
     last: [],
     places: [],
     again: 0,
+    again_first: 0,
     rows: [],
     others: collections::ordered_map_new(),
   }
@@ -12851,7 +12853,11 @@ fn ListKeys::rows[K : collections::Hash + Eq + collections::MapKey](self : ListK
     has.set(out[i], true)
   }
   // (one whose key's own row went has the key's own number: the key is asked for by it)
+  self.again_first = -1
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   for i in 0..<n {
+    if self.again_first < 0 && seen.contains(nums[i]) { self.again_first = i }
+    seen.set(nums[i], true)
     if !has.contains(nums[i]) {
       out[i] = nums[i]
       has.set(nums[i], true)

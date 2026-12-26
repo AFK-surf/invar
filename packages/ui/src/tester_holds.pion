@@ -13,6 +13,16 @@ pub fn Tester::hold_faults(self : Tester) -> Array[String] {
 }
 
 ///|
+/// Lists last given items two of which have one key (Tree::repeated_key_faults).
+pub fn Tester::repeated_key_faults(self : Tester) -> Array[String] {
+  self.reads_own()
+  match view_tree() {
+    Some(tree) => tree.repeated_key_faults()
+    Option::None => []
+  }
+}
+
+///|
 /// Serial async reads discovered by holds in the current run.
 pub fn Tester::waterfall_faults(self : Tester) -> Array[String] {
   self.reads_own()
