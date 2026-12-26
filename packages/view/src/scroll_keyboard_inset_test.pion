@@ -1,0 +1,192 @@
+fn kb_near(got : Double, want : Double, what : String) -> Unit {
+  if (got - want).abs() > 0.5 {
+    abort("\{what}: got \{got}, want \{want}")
+  }
+}
+
+test "scroll keyboard inset: full-height scroll view does not subtract kb from shrunk viewport" {
+  let kb = signals::signal(336.0)
+  let s = Scroll::new()
+  let in_view : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let below : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(390.0).height(508.0)
+    root.box(fn(port : View) {
+      port.width(390.0).height(508.0).scrolls(s, fn(body : View) {
+        body.box(fn(v : View) { v.width(390.0).height(300.0).rigid() |> ignore }) |> ignore
+        body.box(fn(v : View) {
+          in_view.v = Some(v.id())
+          v.width(390.0).height(60.0).rigid().focusable(Live::Is(true)) |> ignore
+        }) |> ignore
+        body.box(fn(v : View) { v.width(390.0).height(240.0).rigid() |> ignore }) |> ignore
+        body.box(fn(v : View) {
+          below.v = Some(v.id())
+          v.width(390.0).height(60.0).rigid().focusable(Live::Is(true)) |> ignore
+        }) |> ignore
+        body.box(fn(v : View) { v.width(390.0).height(540.0).rigid() |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  let _ = tree.frame(390.0, 508.0, now=0.0)
+  let a = match in_view.v { Some(i) => i, None => abort("missing in_view") }
+  let b = match below.v { Some(i) => i, None => abort("missing below") }
+  debug_assert(tree.focus_to(Some(a), visible=true), "focus in_view")
+  let _ = tree.frame(390.0, 508.0, now=16.0)
+  kb_near(s.at(tree), 0.0, "in-view control inside [0, 508] stays at 0")
+  debug_assert(tree.focus_to(Some(b), visible=true), "focus below")
+  let _ = tree.frame(390.0, 508.0, now=32.0)
+  kb_near(s.at(tree), 152.0, "below-fold control stops at 508 bottom, not 508-336")
+  tree.dispose()
+}
+
+test "scroll keyboard inset: short bottom-anchored scroll box has positive viewport" {
+  let kb = signals::signal(336.0)
+  let s = Scroll::new()
+  let mid : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let bot : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(390.0).height(508.0)
+    root.box(fn(top : View) { top.width(390.0).height(228.0).rigid() |> ignore }) |> ignore
+    root.box(fn(port : View) {
+      port.width(390.0).height(280.0).rigid().scrolls(s, fn(body : View) {
+        body.box(fn(v : View) { v.width(390.0).height(100.0).rigid() |> ignore }) |> ignore
+        body.box(fn(v : View) {
+          mid.v = Some(v.id())
+          v.width(390.0).height(40.0).rigid().focusable(Live::Is(true)) |> ignore
+        }) |> ignore
+        body.box(fn(v : View) { v.width(390.0).height(260.0).rigid() |> ignore }) |> ignore
+        body.box(fn(v : View) {
+          bot.v = Some(v.id())
+          v.width(390.0).height(40.0).rigid().focusable(Live::Is(true)) |> ignore
+        }) |> ignore
+        body.box(fn(v : View) { v.width(390.0).height(160.0).rigid() |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  let _ = tree.frame(390.0, 508.0, now=0.0)
+  let m = match mid.v { Some(i) => i, None => abort("missing mid") }
+  let b = match bot.v { Some(i) => i, None => abort("missing bot") }
+  debug_assert(tree.focus_to(Some(m), visible=true), "focus mid")
+  let _ = tree.frame(390.0, 508.0, now=16.0)
+  kb_near(s.at(tree), 0.0, "mid control inside [0, 280] stays at 0")
+  debug_assert(tree.focus_to(Some(b), visible=true), "focus bot")
+  let _ = tree.frame(390.0, 508.0, now=32.0)
+  kb_near(s.at(tree), 160.0, "bottom control scrolls cleanly into [0, 280]")
+  tree.dispose()
+}
+
+test "scroll keyboard inset: foot_covered clears only the floating bar when kb is open" {
+  let kb = signals::signal(0.0)
+  let foot = signals::signal(0.0)
+  let ready = signals::signal(false)
+  let s = Scroll::new()
+  let target : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(390.0).height(508.0)
+    // Mount after drawn_by so scrolls() subscribes to kb.get(), matching host init order.
+    root.show(fn() { ready.get() }, fn(slot : View) {
+      slot.box(fn(port : View) {
+        port.width(390.0).height(508.0).scrolls(s, fn(body : View) {
+          body.box(fn(v : View) { v.width(390.0).height(440.0).rigid() |> ignore }) |> ignore
+          body.box(fn(v : View) {
+            target.v = Some(v.id())
+            v.width(390.0).height(40.0).rigid().focusable(Live::Is(true)) |> ignore
+          }) |> ignore
+          body.box(fn(v : View) { v.width(390.0).height(300.0).rigid() |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  ready.set(true)
+  let _ = tree.frame(390.0, 508.0, now=0.0)
+  s.foot_covered = fn() { foot.get() }
+  let id = match target.v { Some(i) => i, None => abort("missing target") }
+  debug_assert(tree.focus_to(Some(id), visible=true), "focus target")
+  let _ = tree.frame(390.0, 508.0, now=16.0)
+  kb_near(s.at(tree), 0.0, "target inside [0, 508] stays at 0 before bar/kb")
+  // Both kb=336 and foot_covered=56 become active; keyboard_inset reaction must re-check holds_now.
+  kb.set(336.0)
+  foot.set(56.0)
+  let _ = tree.frame(390.0, 508.0, now=32.0)
+  kb_near(s.at(tree), 28.0, "clears only foot_covered 56, not kb 336")
+  tree.dispose()
+}
+
+test "scroll keyboard inset: fixed-height scroll box past shrunk window clips focus on arrival" {
+  let kb = signals::signal(336.0)
+  let s = Scroll::new()
+  let field : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(390.0).height(508.0)
+    root.box(fn(head : View) { head.width(390.0).height(100.0).rigid() |> ignore }) |> ignore
+    root.box(fn(port : View) {
+      port.width(390.0).height(500.0).rigid().scrolls(s, fn(body : View) {
+        body.box(fn(v : View) { v.width(390.0).height(420.0).rigid() |> ignore }) |> ignore
+        body.box(fn(v : View) {
+          field.v = Some(v.id())
+          v.width(390.0).height(40.0).rigid().focusable(Live::Is(true)) |> ignore
+        }) |> ignore
+        body.box(fn(v : View) { v.width(390.0).height(200.0).rigid() |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  let _ = tree.frame(390.0, 508.0, now=0.0)
+  let id = match field.v { Some(i) => i, None => abort("missing field") }
+  debug_assert(tree.focus_to(Some(id), visible=true), "focus field")
+  let _ = tree.frame(390.0, 508.0, now=16.0)
+  // Scroll box spans y=100..600; shrunk window bottom is 508 (cover=92, vh=408).
+  // Field spans content y=420..460, so it must scroll by 460 - 408 = 52 to put bottom at 508.
+  kb_near(s.at(tree), 52.0, "oversized scroll box puts focused field bottom at 508")
+  guard tree.drawn_of(id) is Some(d) else { abort("missing drawn field") }
+  if d.y + d.h > 508.5 {
+    abort("focused field bottom extends under keyboard: \{d.y + d.h} > 508")
+  }
+  tree.dispose()
+}
+
+test "scroll keyboard inset: focused field inside rigid fixed-height card reveals when kb opens" {
+  let kb = signals::signal(0.0)
+  let win_h = signals::signal(844.0)
+  let ready = signals::signal(false)
+  let s = Scroll::new()
+  let field : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(390.0).height(Live::By(fn() { Some(win_h.get()) }))
+    root.show(fn() { ready.get() }, fn(slot : View) {
+      slot.box(fn(head : View) { head.width(390.0).height(100.0).rigid() |> ignore }) |> ignore
+      slot.box(fn(card : View) {
+        card.width(390.0).height(500.0).rigid()
+        card.box(fn(port : View) {
+          port.width(390.0).height(500.0).rigid().scrolls(s, fn(body : View) {
+            body.box(fn(v : View) { v.width(390.0).height(420.0).rigid() |> ignore }) |> ignore
+            body.box(fn(v : View) {
+              field.v = Some(v.id())
+              v.width(390.0).height(40.0).rigid().focusable(Live::Is(true)) |> ignore
+            }) |> ignore
+            body.box(fn(v : View) { v.width(390.0).height(200.0).rigid() |> ignore }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.drawn_by(keyboard_inset=fn() { kb.get() })
+  ready.set(true)
+  let _ = tree.frame(390.0, 844.0, now=0.0)
+  let id = match field.v { Some(i) => i, None => abort("missing field") }
+  debug_assert(tree.focus_to(Some(id), visible=true), "focus field")
+  let _ = tree.frame(390.0, 844.0, now=16.0)
+  kb_near(s.at(tree), 0.0, "field fully visible before keyboard opens")
+  win_h.set(508.0)
+  kb.set(336.0)
+  let _ = tree.frame(390.0, 508.0, now=32.0)
+  kb_near(s.at(tree), 52.0, "rigid card scroll box reveals focused field above shrunk window bottom")
+  guard tree.drawn_of(id) is Some(d) else { abort("missing drawn field") }
+  if d.y + d.h > 508.5 {
+    abort("focused field bottom extends under keyboard after resize: \{d.y + d.h} > 508")
+  }
+  tree.dispose()
+}

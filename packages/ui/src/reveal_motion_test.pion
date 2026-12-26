@@ -30,6 +30,7 @@ fn reveal_entrance(across : Bool, modal : Bool, start : Double, finish : Double,
   let row = targets[0]
   debug_assert(row.focused(), "Tab reached the target")
   if keyboard {
+    t.resize(120.0, 100.0)
     t.set_ime_inset(20.0)
     t.frame()
   }

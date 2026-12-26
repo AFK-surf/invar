@@ -2812,16 +2812,17 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
 }
 
 ///|
-/// How much of column `self`'s foot the soft keyboard covers (Tree::drawn_by's `keyboard_inset`, over the window's foot),
-/// in its own terms: none where it ends over the keyboard's top (laid out above it already by what holds it, nothing
-/// taken twice), or the keyboard is down.
+/// How much of column `self`'s foot extends past the shrunk window's foot (`tree.last_h`) while the soft keyboard is up
+/// (`keyboard_inset > 0`), in its own terms. Mobile hosts already shrink `frame_h`/`tree.last_h` above the keyboard, so
+/// `keyboard_inset` is not subtracted from `tree.last_h` again; this only clips fixed-height or oversized scroll boxes
+/// that still extend below `tree.last_h`.
 fn View::keyboard_cover(self : View) -> Double {
   let kb = dmax(0.0, (self.tree.env.keyboard_inset)())
   let win = self.tree.last_h
   guard kb > 0.0 && win > 0.0 else { return 0.0 }
   let (_, vy, vs) = self.tree.reveal_place(self.at)
   let sc = if vs > 0.0 { vs } else { 1.0 }
-  dmax(0.0, (vy + self.tree.nodes[self.at].flex.height * sc - (win - kb)) / sc)
+  dmax(0.0, (vy + self.tree.nodes[self.at].flex.height * sc - win) / sc)
 }
 
 ///|
