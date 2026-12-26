@@ -20,10 +20,11 @@ env:
 
 jobs:
   macos-gate:
-    # Non-draft PRs run macos-arm64 and macos-smoke together on macOS inputs; draft PRs defer both
-    # until labelled ci:macos (and any PR runs both when labelled ci:macos). Main can reuse each
-    # passing exact-tree PR job independently. Only macos-arm64 and macos-native need fresh rolling
-    # caches. Re-read labels, draft state, and files on rerun (MERGING.md).
+    # Drafts defer all three macOS jobs even with ci:macos. On Ready or a new label, macos-ready.yml
+    # can re-run this gate alone with its dependents. Read the live PR state on every attempt.
+    # Ready PRs run macos-arm64 and macos-smoke together on matching inputs or ci:macos.
+    # Main can reuse each passing exact-tree PR job independently. Only macos-arm64 and
+    # macos-native need fresh rolling caches (MERGING.md).
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
@@ -100,11 +101,10 @@ jobs:
           fi
           if [ "$EVENT" != pull_request ]; then scopes true true "$EVENT"; decide true "$EVENT"; exit 0; fi
           # The whole records (a renamed file counts under its old name too), parsed and checked in one place. An
-          # unreadable or malformed list, an empty one or one at GitHub's 3000-file cap runs everything.
+          # unreadable or malformed list, an empty one or one at GitHub's 3000-file cap runs everything once ready.
           if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
             || ! res=$(printf '%s' "$raw" | python3 scripts/ci-macos-relevant.py --pr-files); then
-            scopes true true "changed files unreadable"
-            decide true "changed files unreadable"; exit 0
+            res="failopen=changed files unreadable"
           fi
           # The list must be the one of the head this run tests: a push since moves it on (that push runs its own).
           if ! now_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '[(.head.sha // ""), (if (.draft | type) == "boolean" then .draft else error("draft not boolean") end)] | @tsv'); then
@@ -116,12 +116,19 @@ jobs:
             scopes true true "pull request head moved or unreadable"
             decide true "pull request head moved or unreadable"; exit 0
           fi
+          # A re-run keeps the original event payload. Only a confirmed draft on this head can
+          # defer the jobs. Leave native_lanes unset so the reuse step cannot enable macos-native.
+          if [ "$is_draft" = true ]; then
+            scopes false false "draft pull request"
+            decide false "draft pull request, deferred until ready for review"
+            exit 0
+          fi
           failopen=$(field failopen)
           if [ -n "$failopen" ]; then
             scopes true true "$failopen"
             decide true "$failopen"; exit 0
           fi
-          if ! labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then
+          if ! labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then
             scopes true true "labels unreadable"
             decide true "labels unreadable"; exit 0
           fi
@@ -139,15 +146,11 @@ jobs:
             *) scopes true true "invalid native scopes" ;;
           esac
           if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
-          if [ "$is_draft" = "true" ]; then
-            decide false "draft pull request; deferred until labelled ci:macos"
-            exit 0
-          fi
           if [ "$(field macos)" != false ]; then
             decide true "touches $(field hits)"
           else
             # (the updater's own packages are not on that list: they run macos-smoke alone)
-            decide false "touches nothing only macOS judges; label ci:macos runs it" "$update_kill"
+            decide false "no inputs requiring both jobs, ci:macos runs both" "$update_kill"
           fi
 
       - name: Reuse this pull request's own earlier pass (macos-native)
@@ -2072,9 +2075,8 @@ jobs:
           lookup-only: true
 
       - name: Decide macOS native sub-task scopes
-        # apple-native and web-shaders-metal build only native sources and web/host.js: a pull request whose changed files touch none of
-        # their inputs (macos-gate, scripts/ci-macos-relevant.py --pr-files) skips them, apple-native only when the
-        # probe above hit too. main and every other event run both; anything but an explicit 'false' runs.
+        # web-shaders-metal checks web/host.js and web/host_webgpu.js independently of the workspace and smoke jobs.
+        # A ready PR skips each check only on an explicit false from macos-gate, apple-native only on a probe hit too.
         id: scope
         env:
           EVENT: ${{ github.event_name }}
