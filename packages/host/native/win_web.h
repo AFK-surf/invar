@@ -419,9 +419,25 @@ static void browser_clear_unresponsive(View *v) {
   }
 }
 
+static bool web_needs_parent_handoff(const View *v) {
+  return v && (v->hidden_parent_hwnd != NULL || v->parent_sync_due);
+}
+
+static bool web_needs_visual_bind(const View *v) {
+  return v && v->comp && (v->visual_bind_due || !v->box || !v->content || !v->visual_stacked);
+}
+
+static bool web_not_ready_for_screen(const View *v) {
+  return web_needs_parent_handoff(v) || web_needs_visual_bind(v);
+}
+
+static bool web_holds_hidden_until_visible(const View *v) {
+  return v && v->kind == 5 && v->opts.background_playback;
+}
+
 static void browser_try_apply_pending_focus(View *v) {
-  // (still in its hidden parent: kept till it is moved into its window, destroy_hidden_parent)
-  if (!v || v->kind != 5 || v->closed || !v->pending_focus || v->hidden_parent_hwnd) return;
+  // (still in its hidden parent, awaiting reparent, or missing visual target: kept till ready on screen)
+  if (!v || v->kind != 5 || v->closed || !v->pending_focus || web_not_ready_for_screen(v)) return;
   if (v->placed && !browser_is_visible_now(v)) {
     v->pending_focus = false;
     return;
@@ -454,11 +470,15 @@ static void fail(View *v, const char *why, HRESULT hr) {
     v->loading = false;
     mb_host_request_frame();
   }
-  // (a web view with no web view made, and none to come: its backing let go of. One whose page alone failed keeps it,
-  // its web view there for the next page)
-  if (!v->ctl && is_web(v) && !v->closed && v->box) {
-    release_view_visuals(v);
-    mb_render_commit();
+  // (a web view with no web view made, and none to come: its backing and temporary hidden parent let go of.
+  // One whose page alone failed keeps it, its web view there for the next page)
+  if (!v->ctl && is_web(v) && !v->closed) {
+    destroy_hidden_parent(v);
+    v->parent_sync_due = false;
+    if (v->box) {
+      release_view_visuals(v);
+      mb_render_commit();
+    }
   }
   if ((v->kind != 1 && v->loaded) || v->closed || v->failed) return;
   v->failed = true;
@@ -478,14 +498,81 @@ static void destroy_hidden_parent(View *v) {
   }
 }
 
+static void handoff_later(View *v);
+
+// Whether `h` is a live desktop-rooted window that WebView2 accepts as a composition controller parent
+// (never NULL and never a message-only HWND or child of one, such as embed_mode's `embed_msg_hwnd`).
+static bool web_parent_hwnd_ok(HWND h) {
+  if (!h || !IsWindow(h)) return false;
+  HWND root = GetAncestor(h, GA_ROOT);
+  if (!root) return false;
+  HWND desktop = GetDesktopWindow();
+  return desktop && GetAncestor(root, GA_PARENT) == desktop;
+}
+
+static bool web_try_park_hidden(View *v) {
+  if (!v || !v->ctl || v->hidden_parent_hwnd) return v && v->hidden_parent_hwnd != NULL;
+  HWND hp = win_cookie_create_hidden_hwnd();
+  if (!hp) return false;
+  if (SUCCEEDED(v->ctl->put_ParentWindow(hp))) {
+    v->hidden_parent_hwnd = hp;
+    return true;
+  }
+  DestroyWindow(hp);
+  return false;
+}
+
+static void web_reparent_or_defer(View *v, HWND target) {
+  if (!v || !v->ctl || v->hidden_parent_hwnd) return;
+  if (web_parent_hwnd_ok(target) && SUCCEEDED(v->ctl->put_ParentWindow(target))) {
+    v->parent_sync_due = false;
+    return;
+  }
+  v->parent_sync_due = true;
+  web_try_park_hidden(v);
+  if (captured == v->vid) {
+    captured = 0;
+    captured_buttons = 0;
+    ReleaseCapture();
+  }
+  if (v->is_visible) {
+    v->ctl->put_IsVisible(FALSE);
+    v->is_visible = false;
+  }
+  handoff_later(v);
+}
+
+static void web_park_detached(View *v) {
+  if (!v || !v->ctl || v->hidden_parent_hwnd) return;
+  HWND fallback = (HWND)mb_app_hwnd();
+  if (web_parent_hwnd_ok(fallback) && SUCCEEDED(v->ctl->put_ParentWindow(fallback))) {
+    v->parent_sync_due = false;
+    return;
+  }
+  v->parent_sync_due = true;
+  web_try_park_hidden(v);
+}
+
 static HWND browser_create_parent_hwnd(View *v) {
-  HWND own = v && v->wid >= 0 ? (HWND)mb_app_hwnd_of(v->wid) : (HWND)mb_app_hwnd();
-  if (v && v->kind == 5 && v->opts.background_playback && (!own || !IsWindowVisible(own))) {
+  HWND first = (HWND)mb_app_hwnd();
+  HWND own = v && v->wid >= 0 ? (HWND)mb_app_hwnd_of(v->wid) : first;
+  if (v && v->kind == 5 && v->opts.background_playback &&
+      (!own || !IsWindowVisible(own) || !web_parent_hwnd_ok(own))) {
     if (!v->hidden_parent_hwnd) v->hidden_parent_hwnd = win_cookie_create_hidden_hwnd();
     if (v->hidden_parent_hwnd) return v->hidden_parent_hwnd;
   }
-  // (the first window, whichever it is in: `made` moves it to its own, the one it is in by then)
-  return (HWND)mb_app_hwnd();
+  // Standalone mode: `first` is a live desktop-rooted top-level window that outlives secondary windows;
+  // `made` moves the controller to its target window once created.
+  if (web_parent_hwnd_ok(first)) return first;
+  // Embed mode: `first` is `embed_msg_hwnd` (HWND_MESSAGE), which WebView2 rejects with E_FAIL (0x80004005),
+  // and every embedded child surface can be detached while creation is in flight (which would abort with E_ABORT).
+  // Host creation on a view-owned hidden top-level WS_POPUP until `made` / `apply_visibility` hands it off to a valid
+  // desktop-rooted target (or until the target is visible for `background_playback` views).
+  if (v) {
+    if (!v->hidden_parent_hwnd) v->hidden_parent_hwnd = win_cookie_create_hidden_hwnd();
+    return v->hidden_parent_hwnd;
+  }
+  return NULL;
 }
 
 // Whether the WebView2 controller of a view put away is idle enough to suspend its renderer process
@@ -1382,11 +1469,31 @@ static bool kept_late(View *v);
 static void kept_say_late(View *v);
 static void kept_proc_ended(const std::string &hex, DWORD pid);
 
+// Whether a missing DComp views visual during `made()` is transient and should defer binding until
+// `moved_here` / `apply_place`, rather than failing creation before navigation:
+// - `wid < 0`: detached via `mb_views_forget` while creation was in flight;
+// - `wid == 0` with non-desktop `mb_app_hwnd_of(0)`: embed_mode's message-only slot 0 before first place
+//   onto a real embedded child surface (`wid >= 1`);
+// - `wid >= 0` with a desktop-rooted HWND whose composed swap chain is currently retrying (`mb_render_views_retrying`).
+// Texture surfaces (`wid > 0`, `mb_app_hwnd_of(wid) == NULL`) and permanently non-composed opaque windows
+// have no web view host and fail immediately without navigating.
+static bool web_visuals_can_defer(const View *v) {
+  if (!v) return false;
+  if (v->wid < 0) return true;
+  HWND own = (HWND)mb_app_hwnd_of(v->wid);
+  if (v->wid == 0 && !web_parent_hwnd_ok(own)) return true;
+  return web_parent_hwnd_ok(own) && mb_render_views_retrying(v->wid) != 0;
+}
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
-  // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
+  // (its visuals made as it opened, its backing placed since: made here only where they could not be then;
+  // if visuals cannot be made yet on a transient target (detached, embed slot 0, or retrying composed chain),
+  // defer visual creation and binding until moved_here / apply_place; permanent non-visual targets such as
+  // texture surfaces or non-composed opaque windows fail here before navigating)
+  bool have_visuals = false;
   if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) ||
-      !ensure_web_visuals(v)) {
+      (!(have_visuals = (v->wid >= 0 && ensure_web_visuals(v))) && !web_visuals_can_defer(v))) {
     if (v->ctl) v->ctl->Close();
     destroy_hidden_parent(v);
     v->ctl.Reset();
@@ -1417,10 +1524,28 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     }
     win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
-  cc->put_RootVisualTarget(v->content.Get());
-  // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
-  // apply_visibility verifies target visibility and put_ParentWindow success)
-  if (v->wid > 0 && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
+  if (!have_visuals || !v->content) {
+    v->visual_bind_due = true;
+  } else if (FAILED(cc->put_RootVisualTarget(v->content.Get()))) {
+    v->visual_bind_due = true;
+  } else {
+    v->visual_bind_due = false;
+  }
+  // (made with the first window or a temporary hidden host as its own: move non-background-playback views to their
+  // desktop-rooted target window immediately — even if hidden, so offscreen/Gate-23 pages size to their target — while
+  // keeping background_playback views on hidden_parent_hwnd until apply_visibility sees a visible target)
+  if (v->wid >= 0 && v->hidden_parent_hwnd && !web_holds_hidden_until_visible(v)) {
+    HWND target = (HWND)mb_app_hwnd_of(v->wid);
+    if (web_parent_hwnd_ok(target) && SUCCEEDED(v->ctl->put_ParentWindow(target))) {
+      v->parent_sync_due = false;
+      destroy_hidden_parent(v);
+    } else {
+      v->parent_sync_due = true;
+      if (web_parent_hwnd_ok(target)) handoff_later(v);
+    }
+  } else if (v->wid > 0 && !v->hidden_parent_hwnd) {
+    web_reparent_or_defer(v, (HWND)mb_app_hwnd_of(v->wid));
+  }
   // Sync cached visibility with the controller's actual initial state (FALSE if the initial parent HWND was hidden).
   BOOL init_vis = TRUE;
   if (SUCCEEDED(v->ctl->get_IsVisible(&init_vis))) v->is_visible = init_vis != FALSE;
@@ -2036,9 +2161,14 @@ static void popup_make(View *v, View *opener) {
     return;
   }
   int vid = v->vid;
+  HWND parent = browser_create_parent_hwnd(v);
+  if (!parent) {
+    fail(v, "its web view has no parent window", E_FAIL);
+    return;
+  }
   v->creating = true;
   if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(),
+  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(parent, opts.Get(),
                                                                made_when(vid).Get());
   if (FAILED(hr)) {
     View *cur = find(vid);
@@ -2183,9 +2313,14 @@ static void make_web(View *v) {
       fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
       return;
     }
+    HWND parent = browser_create_parent_hwnd(v);
+    if (!parent) {
+      fail(v, "its web view has no parent window", E_FAIL);
+      return;
+    }
     v->creating = true;
     if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-    hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(), done.Get());
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions(parent, opts.Get(), done.Get());
     if (FAILED(hr)) {
       View *cur = find(vid);
       if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed)
@@ -2193,13 +2328,18 @@ static void make_web(View *v) {
     }
     return;
   }
+  HWND parent = browser_create_parent_hwnd(v);
+  if (!parent) {
+    fail(v, "its web view has no parent window", E_FAIL);
+    return;
+  }
   v->creating = true;
   if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
   if (v->kind != 2 && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
-    hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions(parent, opts.Get(), done.Get());
   } else {
-    hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), done.Get());
+    hr = e3->CreateCoreWebView2CompositionController(parent, done.Get());
   }
   if (FAILED(hr)) {
     View *cur = find(vid);
@@ -2302,6 +2442,11 @@ static void make_unbridged_web(View *v) {
     fail(v, "this WebView2 runtime hosts no visuals", E_NOINTERFACE);
     return;
   }
+  HWND parent = browser_create_parent_hwnd(v);
+  if (!parent) {
+    fail(v, "its web view has no parent window", E_FAIL);
+    return;
+  }
   v->env = unbridged_env;
   v->creating = true;
   ComPtr<ICoreWebView2Environment10> e10;
@@ -2310,11 +2455,11 @@ static void make_unbridged_web(View *v) {
   if (SUCCEEDED(unbridged_env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
     if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-    hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(),
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions(parent, opts.Get(),
                                                                  made_when(vid).Get());
   } else {
     if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-    hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), made_when(vid).Get());
+    hr = e3->CreateCoreWebView2CompositionController(parent, made_when(vid).Get());
   }
   if (FAILED(hr)) {
     View *cur = find(vid);

@@ -847,10 +847,15 @@ static void make_kept_web(View *v) {
     fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
     return;
   }
+  HWND parent = browser_create_parent_hwnd(v);
+  if (!parent) {
+    fail(v, "its web view has no parent window", E_FAIL);
+    return;
+  }
   kept_asked(hex);
   v->creating = true;
   if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(),
+  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(parent, opts.Get(),
                                                                made_when(vid).Get());
   if (FAILED(hr)) {
     View *cur = find(vid);
