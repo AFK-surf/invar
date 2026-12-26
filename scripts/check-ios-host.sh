@@ -77,7 +77,7 @@ RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
 # Run lightweight Metal tests 2-way in parallel by default while heavy exclusive Metal tests
 # (apple_render_batch_test, apple_render_retry_test) hold all GPU_JOBS tokens via fd 6 and wait
-# for WebKit tests to finish. This avoids WebKit/Metal GPU contention while keeping CI under 130s.
+# for WebKit tests to finish, avoiding WebKit/Metal GPU contention without serializing all Metal tests.
 GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
 if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
 if [ "$GPU_JOBS" -gt "$RUN_JOBS" ]; then GPU_JOBS="$RUN_JOBS"; fi
@@ -443,10 +443,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS, gpu -j$GPU_JOBS) Apple native tests in parallel"
 
-  # apple_render_batch_test is the longest (a few seconds to build, then ~95s of Metal runs on a fraction of a core)
-  # and reads nothing the iOS archive makes: it takes the first compile slot, then apple_views_test, the archive and the other
-  # tests share the slots while it runs. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so RUN_JOBS slots
-  # never stall on a late tail.
+  # apple_render_batch_test reads nothing the iOS archive makes: it compiles early, waits without holding
+  # slots until all WebKit tests finish, and then runs exclusively (~27s) with all GPU_JOBS tokens held
+  # via fd 6 to avoid WebKit/Metal GPU contention. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so
+  # RUN_JOBS slots never stall on a late tail.
   (
     set -euo pipefail
     build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \

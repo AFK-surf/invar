@@ -4556,17 +4556,45 @@ async function runCheck() {
     }); H.renderGrabOf =`);
   const hostWebgpuJsSrc = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
 
-  // One overall budget across attempts; a second attempt only for a browser that never asked for the page or died
-  // before answering (headless Chromium's network service can crash at start and then never load the URL). A
-  // report, passing or failing, is never retried.
+  // One overall budget across attempts; retries only for a browser that never asked for the page, died before
+  // answering (headless Chromium's network service can crash at start and then never load the URL), or reported
+  // WebGL2 context loss. A normal report, passing or failing, is never retried.
   const timeoutMs = Number(process.env.WEB_SHADER_TIMEOUT_MS || 60000);
   const startupMs = Number(process.env.WEB_SHADER_STARTUP_TIMEOUT_MS || 15000);
-  const maxAttempts = 2;
+  const rawMaxAttempts = process.env.WEB_SHADER_MAX_ATTEMPTS;
+  const maxAttempts = rawMaxAttempts === undefined || rawMaxAttempts === ''
+    ? (process.platform === 'darwin' ? 3 : 2)
+    : Number(rawMaxAttempts);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    throw new Error(`WEB_SHADER_MAX_ATTEMPTS must be a positive integer (>= 1), got: ${rawMaxAttempts}`);
+  }
+  const rawRetryDelayMs = process.env.WEB_SHADER_RETRY_DELAY_MS;
+  const retryDelayMs = rawRetryDelayMs === undefined || rawRetryDelayMs === ''
+    ? (process.platform === 'darwin' ? 1500 : 0)
+    : Number(rawRetryDelayMs);
+  if (!Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
+    throw new Error(`WEB_SHADER_RETRY_DELAY_MS must be a non-negative number (>= 0), got: ${rawRetryDelayMs}`);
+  }
   const deadline = performance.now() + timeoutMs;
   const active = new Map();
   const tasks = new Map();
   const liveChildren = new Set();
+  const closingWaiters = new Set();
   let closing = false;
+  const wakeClosingWaiters = () => {
+    for (const wake of closingWaiters) wake();
+    closingWaiters.clear();
+  };
+  const sleepUntilClosing = (ms) => new Promise((resolve) => {
+    if (closing || ms <= 0) { resolve(); return; }
+    const done = () => {
+      clearTimeout(timer);
+      closingWaiters.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    closingWaiters.add(done);
+  });
   let attempts = 0; // Maximum attempts across workers, not the total number of launches.
   // A worker's successful report survives another worker's browser crash.
   // Start workers on page demand so a failed startup launches nothing else.
@@ -4579,7 +4607,10 @@ async function runCheck() {
       } catch (err) {
         const left = deadline - performance.now();
         if (closing || !err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
-        console.error(`WebGL2 Shader Gate (${part}): browser attempt ${attempt} failed before answering, retrying (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
+        const delayMs = Math.min(retryDelayMs, Math.max(0, left - 1000));
+        console.error(`WebGL2 Shader Gate (${part}): browser attempt ${attempt} failed before answering, retrying${delayMs > 0 ? ` in ${Math.round(delayMs)}ms` : ''} (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
+        if (delayMs > 0 && !closing) await sleepUntilClosing(delayMs);
+        if (closing) throw new Error('Shader check ended');
       }
     }
   }
@@ -4647,6 +4678,7 @@ async function runCheck() {
   let interrupted;
   const interrupt = (signal) => {
     closing = true;
+    wakeClosingWaiters();
     for (const child of liveChildren) killBrowser(child);
     liveChildren.clear();
     interrupted = signal;
@@ -4661,6 +4693,7 @@ async function runCheck() {
     return report;
   } finally {
     closing = true;
+    wakeClosingWaiters();
     for (const worker of active.values()) worker.reject(new Error('Shader check ended'));
     server.closeAllConnections?.();
     server.close();

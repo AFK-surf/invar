@@ -258,26 +258,57 @@ echo "shared-end" >> "$1"
 exit 17
 SPROBE
   # Deterministic dual-exclusive deadlock regression test: drain both fd 9 tokens, launch two
-  # concurrent exclusive callers, wait for both to block, then stagger-return tokens one by one.
-  # Without fd 6 mutex, caller 1 and caller 2 each grab one token and deadlock waiting for the second.
+  # concurrent exclusive callers, and verify via a read wrapper that at most one caller is reading
+  # fd 9 at a time (the other must remain blocked on the fd 6 mutex). Without fd 6, both callers
+  # enter read -u 9 simultaneously and can split the two tokens or deadlock.
   IFS= read -r -n 1 -t 5 -u 9 tok1 || { echo "FAIL: could not drain fd 9 token 1" >&2; exit 1; }
   IFS= read -r -n 1 -t 5 -u 9 tok2 || { echo "FAIL: could not drain fd 9 token 2" >&2; exit 1; }
-  rm -f "$events"
+  rm -f "$events" "$sub/fd9-reader-0" "$sub/fd9-reader-1"
   e_pids=()
   for ((e=0; e<2; e++)); do
     (
-      read() { builtin read -t 5 "$@"; }
+      read() {
+        local prev='' is_fd9=0 arg rc=0
+        for arg in "$@"; do
+          if [ "$prev" = "-u" ] && [ "$arg" = "9" ]; then is_fd9=1; fi
+          prev="$arg"
+        done
+        if [ "$is_fd9" -eq 1 ]; then
+          : > "$sub/fd9-reader-$e"
+          builtin read -t 5 "$@" || rc=$?
+          rm -f "$sub/fd9-reader-$e"
+          return "$rc"
+        fi
+        builtin read -t 5 "$@"
+      }
       rc=0
       native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
       [ "$rc" = 19 ] || { echo "FAIL: deterministic dual-exclusive caller $e returned $rc" >&2; exit 1; }
     ) &
     e_pids+=($!)
   done
+  for ((w=0; w<50; w++)); do
+    if [ -e "$sub/fd9-reader-0" ] || [ -e "$sub/fd9-reader-1" ]; then break; fi
+    sleep 0.02
+  done
   sleep 0.15
+  fd9_readers=0
+  [ -e "$sub/fd9-reader-0" ] && fd9_readers=$((fd9_readers + 1))
+  [ -e "$sub/fd9-reader-1" ] && fd9_readers=$((fd9_readers + 1))
   printf '\n' >&9
   sleep 0.15
   printf '\n' >&9
-  for pid in "${e_pids[@]}"; do wait "$pid"; done
+  rc_bad=0
+  for pid in "${e_pids[@]}"; do wait "$pid" || rc_bad=1; done
+  if [ "$fd9_readers" -gt 1 ]; then
+    echo "FAIL: deterministic dual-exclusive allowed $fd9_readers concurrent readers on fd 9 (expected <= 1)" >&2
+    exit 1
+  fi
+  if [ "$fd9_readers" -eq 0 ]; then
+    echo "FAIL: deterministic dual-exclusive observed 0 readers blocked on fd 9" >&2
+    exit 1
+  fi
+  [ "$rc_bad" -eq 0 ] || { echo "FAIL: deterministic dual-exclusive caller failed" >&2; exit 1; }
   awk '
     /^excl-start$/ { if (excl) bad=1; excl++; ecount++ }
     /^excl-end$/   { excl--; if (excl < 0) bad=1 }
