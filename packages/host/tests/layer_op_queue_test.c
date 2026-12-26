@@ -570,6 +570,115 @@ static void test_2d_writes(void) {
   mb_layer_op_destroy_pools(&q);
 }
 
+// Pure-write RGBA layer uploads: deep-copied, ordered with SHADER_RUN/MESH/DESTROY/RENDER,
+// coalesced only when consecutive unpublished writes target the same layer with no barrier between.
+static void test_upload_rgba(void) {
+  MBLayerOpQueue q = {0};
+  uint64_t pub = 0, taken = 0;
+  int had_work = 0, ops_only = 0;
+
+  assert(mb_layer_op_is_2d_write(MB_LAYER_OP_UPLOAD_RGBA));
+  assert(mb_layer_op_is_work(MB_LAYER_OP_UPLOAD_RGBA));
+  assert(mb_layer_op_is_barrier(MB_LAYER_OP_UPLOAD_RGBA));
+
+  uint8_t px1[16] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160};
+  uint8_t px2[16] = {11, 21, 31, 41, 51, 61, 71, 81, 91, 101, 111, 121, 131, 141, 151, 161};
+  uint8_t px3[16] = {12, 22, 32, 42, 52, 62, 72, 82, 92, 102, 112, 122, 132, 142, 152, 162};
+
+  // Validation.
+  assert(mb_layer_op_push_upload_rgba(&q, 0, 2, 2, px1, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 0, 2, px1, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 2, 0, px1, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 16385, 1, px1, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 1, 16385, px1, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 2, 2, NULL, 16, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 2, 2, px1, 15, pub) == MB_LAYER_OP_INVALID);
+  // Oversized single upload (> 16 MB).
+  static uint8_t dummy_byte = 0;
+  assert(mb_layer_op_push_upload_rgba(&q, 1, 2048, 2049, &dummy_byte, 2048 * 2049 * 4, pub) == MB_LAYER_OP_TOO_LARGE);
+  assert(q.n == 0 && q.queued_bytes == 0);
+
+  // Consecutive unpublished uploads to same layer coalesce, keeping newest deep-copied payload.
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px1, 16, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px2, 16, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 1 && q.queued_bytes == 16);
+  memset(px1, 0xFF, sizeof px1);
+  memset(px2, 0xEE, sizeof px2);
+
+  // Different layer is NOT coalesced.
+  assert(mb_layer_op_push_upload_rgba(&q, 11, 2, 2, px3, 16, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 2 && q.queued_bytes == 32);
+
+  // Intervening SHADER_RUN prevents coalescing even for same layer.
+  assert(mb_layer_op_push_shader_run(&q, 5, 10, 2, 2, NULL, 0, NULL, 0, 0, pub) == MB_LAYER_OP_OK);
+  uint8_t px4[16] = {44, 0, 0, 255};
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px4, 16, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 4 && q.queued_bytes == 48);
+
+  // Round-trip cross-size uploads (2x2 -> 4x4 -> 2x2) must NOT coalesce (preserves texture recreation / mipmap reset).
+  uint8_t px4x4[64] = {0};
+  px4x4[0] = 66;
+  uint8_t px2b[16] = {77, 0, 0, 255};
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 4, 4, px4x4, 64, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px2b, 16, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 6 && q.queued_bytes == 128);
+
+  // Intervening MESH, DESTROY, and RENDER barriers each prevent coalescing same-layer same-size uploads.
+  uint8_t px_m[16] = {81, 0, 0, 255};
+  uint8_t px_d[16] = {82, 0, 0, 255};
+  uint8_t px_r[16] = {83, 0, 0, 255};
+  assert(mb_layer_op_push_mesh(&q, 10, 2, 2, 0, NULL, 0, NULL, 0, NULL, 0, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px_m, 16, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_destroy(&q, 10, pub));
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px_d, 16, pub) == MB_LAYER_OP_OK);
+  render(&q, 10, 99, pub);
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px_r, 16, pub) == MB_LAYER_OP_OK);
+  size_t expected_bytes = 128 + 16 + 16 + 2u * sizeof(float) + 16;
+  assert(q.n == 12 && q.queued_bytes == expected_bytes);
+
+  // Publish alone (has_frame == 0) seals as work & ops-only frame.
+  assert(mb_layer_op_publish_step(&q, 0, &pub, &had_work) && had_work == 1);
+  // Post-publish upload to same layer must NOT coalesce with published op.
+  uint8_t px5[16] = {55, 0, 0, 255};
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px5, 16, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 13 && q.queued_bytes == expected_bytes + 16);
+
+  // Verify exact order and copied payloads.
+  assert(mb_layer_op_take_step(0, 1, &taken, pub, &ops_only) && ops_only == 1);
+  MBLayerOp *b = take(&q, taken, 12);
+  assert(b[0].kind == MB_LAYER_OP_UPLOAD_RGBA && b[0].id == 10 && b[0].payload[0] == 11);
+  assert(b[1].kind == MB_LAYER_OP_UPLOAD_RGBA && b[1].id == 11 && b[1].payload[0] == 12);
+  assert(b[2].kind == MB_LAYER_OP_SHADER_RUN && b[2].id == 10);
+  assert(b[3].kind == MB_LAYER_OP_UPLOAD_RGBA && b[3].id == 10 && b[3].payload[0] == 44);
+  assert(b[4].kind == MB_LAYER_OP_UPLOAD_RGBA && b[4].id == 10 && b[4].pw == 4 && b[4].ph == 4 && b[4].payload[0] == 66);
+  assert(b[5].kind == MB_LAYER_OP_UPLOAD_RGBA && b[5].id == 10 && b[5].pw == 2 && b[5].ph == 2 && b[5].payload[0] == 77);
+  assert(b[6].kind == MB_LAYER_OP_MESH && b[6].id == 10);
+  assert(b[7].kind == MB_LAYER_OP_UPLOAD_RGBA && b[7].id == 10 && b[7].payload[0] == 81);
+  assert(b[8].kind == MB_LAYER_OP_DESTROY && b[8].id == 10);
+  assert(b[9].kind == MB_LAYER_OP_UPLOAD_RGBA && b[9].id == 10 && b[9].payload[0] == 82);
+  assert(b[10].kind == MB_LAYER_OP_RENDER && b[10].id == 10 && b[10].inst_copy[0] == 99);
+  assert(b[11].kind == MB_LAYER_OP_UPLOAD_RGBA && b[11].id == 10 && b[11].payload[0] == 83);
+  mb_layer_op_free_batch(b, 12);
+  assert(q.n == 1 && q.ops[0].id == 10 && q.ops[0].payload[0] == 55);
+
+  // SHADER_DROP ordering and context loss discard UPLOAD_RGBA while keeping SHADER_DROP.
+  assert(mb_layer_op_push_shader_drop(&q, 7, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 2);
+  mb_layer_op_advance_ctx_gen(&q);
+  mb_layer_op_discard_stale(&q);
+  assert(q.n == 1 && q.queued_bytes == 0);
+  b = take(&q, UINT64_MAX, 1);
+  assert(b[0].kind == MB_LAYER_OP_SHADER_DROP && b[0].id == 7);
+  mb_layer_op_free_batch(b, 1);
+
+  // Queue full returns MB_LAYER_OP_FULL.
+  while (q.n < MB_LAYER_OP_MAX_QUEUE_OPS)
+    assert(mb_layer_op_push_shader_run(&q, 1, 1, 1, 1, NULL, 0, NULL, 0, 0, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_upload_rgba(&q, 10, 2, 2, px4, 16, pub) == MB_LAYER_OP_FULL);
+
+  mb_layer_op_destroy_pools(&q);
+}
+
 int main(void) {
   test_sequence_exhaustion();
   test_layer_reads();
@@ -585,6 +694,7 @@ int main(void) {
   test_g3d_recreate_epoch_and_double_recreate();
   test_g3d_ops_only_publish_and_take();
   test_2d_writes();
+  test_upload_rgba();
   test_gpu3d_fail_table();
   test_gpu3d_pipe_table();
   MBLayerOpQueue q = {0};
