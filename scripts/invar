@@ -6054,18 +6054,16 @@ def cmd_new(args):
             return 1
     tpl = args.template
 
-    def deps(*pkgs):
-        if commit:
-            return "".join(f'{p} = {{ git = "{INVAR_GIT_URL}", rev = "{commit}", subdir = "packages/{p}" }}\n' for p in pkgs)
-        return "".join(f'{p} = {{ path = "{pkgs_path}/{p}" }}\n' for p in pkgs)
-
     files = {}
     if tpl == "jsx-app":
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            + deps("host", "signals", "view", "ui", "lg")
-            + "\n"
+            f'host = {{ path = "{pkgs_path}/host" }}\n'
+            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
+            f'view = {{ path = "{pkgs_path}/view" }}\n'
+            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
+            f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
             + MACOS_FRAMEWORKS_TOML
         )
         files.update(_template_sources("jsx_app"))
@@ -6073,8 +6071,11 @@ def cmd_new(args):
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            + deps("host", "signals", "view", "ui", "lg")
-            + "\n"
+            f'host = {{ path = "{pkgs_path}/host" }}\n'
+            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
+            f'view = {{ path = "{pkgs_path}/view" }}\n'
+            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
+            f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
             + MACOS_FRAMEWORKS_TOML
         )
         files.update(_template_sources("worker_app"))
@@ -6082,7 +6083,11 @@ def cmd_new(args):
         files["pion.toml"] = (
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
-            + deps("host_web", "signals", "view", "ui", "lg")
+            f'host_web = {{ path = "{pkgs_path}/host_web" }}\n'
+            f'signals = {{ path = "{pkgs_path}/signals" }}\n'
+            f'view = {{ path = "{pkgs_path}/view" }}\n'
+            f'ui = {{ path = "{pkgs_path}/ui" }}\n'
+            f'lg = {{ path = "{pkgs_path}/lg" }}\n'
         )
         files["src/view.pion"] = r"""import "lg"
 import "signals"
@@ -6141,6 +6146,13 @@ test "web app view mounts with zero nested glass and zero scroll faults" {
   t.dispose()
 }
 """
+
+    if commit:
+        files["pion.toml"] = re.sub(
+            r'path = "' + re.escape(pkgs_path) + r'/(\w+)"',
+            lambda m: f'git = "{INVAR_GIT_URL}", rev = "{commit}", subdir = "packages/{m[1]}"',
+            files["pion.toml"],
+        )
 
     # Refuse to overwrite existing files
     for rel in files:
