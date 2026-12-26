@@ -2765,6 +2765,8 @@ fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> Fak
     user_agent_app: set.user_agent_app,
     bridge: set.bridge,
     preload: set.preload,
+    popup_preload: Option::None,
+    input_seq: 0L,
     window_open: set.window_open,
     progress: 0.0,
     finds: [],
@@ -2819,6 +2821,10 @@ struct FakeBrowser {
   // host was told them; either: scripts of the app's run in it)
   bridge : Bool
   preload : String
+  // (its popup's own, told within the asking: view_tell 14)
+  mut popup_preload : Option[String]
+  // (the last of a person's inputs the test said reached it)
+  mut input_seq : Int64
   mut progress : Double
   finds : Array[String]
   mut stops : Int
@@ -3473,6 +3479,10 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
         _ => ()
       }
       self.views.push("background \{id} \{text}")
+      return
+    }
+    Some(b) if what == 14 => {
+      b.popup_preload = Some(text)
       return
     }
     Some(b) if what == 9 => {

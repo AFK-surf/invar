@@ -85,6 +85,17 @@ static int pt_muted(int32_t vid) {
   }
 }
 static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
+static void pt_press(int32_t vid) {
+  @autoreleasepool {
+    for (UIGestureRecognizer *g in views[@(vid)].box.gestureRecognizers)
+      if ([g isKindOfClass:MBInputNote.class]) [g touchesBegan:[NSSet set] withEvent:nil];
+  }
+}
+static void pt_own_preload(int32_t vid, const char *js) {
+  @autoreleasepool {
+    mb_host_view_tell(vid, 14, mstr(js));
+  }
+}
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(mstr(partition)); }
 #include "browser_popup_test.h"
 

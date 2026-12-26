@@ -112,6 +112,9 @@ pub struct NativeView {
   // (a page's or a site's: how long before its last `said` a person's own input (a real pointer, touch or key press,
   // as its host saw it: never a script's) last reached its view, in ms; -1 none yet, or no host's word of it)
   priv mut last_said_input_age_ms : Double
+  // (a browser's: the frame that said it, as its host gives it)
+  priv mut last_said_origin : String
+  priv mut last_said_main_frame : Bool
   priv mut progress : Double
   priv mut hovered : String
   priv mut told_background : Int64
@@ -322,6 +325,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     media_gone: media_gone,
     media_asks: collections::ordered_map_new(),
     last_said_input_age_ms: -1.0,
+    last_said_origin: "",
+    last_said_main_frame: false,
     progress: 0.0,
     hovered: "",
     told_background: background,
@@ -1047,7 +1052,7 @@ fn site_start_ok(start : String) -> Bool {
 /// (`WindowAnswer`): a popup with its `window.opener` kept, a link as above, the system's browser, or none. It only
 /// decides: its page and the app's window wait for it, so it reads what the app holds and waits for nothing (over 8 ms
 /// is said on the log). An address told to `leave` is never asked of it. A popup takes this browser's partition, `leave`,
-/// `leave_gesture`, `leave_zones`, `open_tab`, `window_open`, `said`, `preload`, downloads, dialogs and media asks (answered
+/// `leave_gesture`, `leave_zones`, `open_tab`, `window_open`, `said` (unless `PopupSpec` has its own), `preload`, downloads, dialogs and media asks (answered
 /// through this browser as its own are); it closes with this browser, not as this browser's page goes on. On Apple a
 /// window's gesture is known by a private word of the system's, looked up before it is used: on a system without it, and on iOS, only
 /// the windows a person's gesture set off are asked of the app, the others not opened. Where the host has no popups
@@ -1072,7 +1077,7 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   } else if !browser_user_agent_app_ok(user_agent_app) {
     "blocked: a user agent application name with an invalid character"
   } else if !browser_preload_ok(preload) {
-    "blocked: a preload script with a NUL in it or over 256 KiB"
+    browser_preload_refused
   } else {
     ""
   }
@@ -1117,6 +1122,8 @@ struct BrowserOpts {
 }
 
 // moved to 00_init_order.pion: browser_preload_max
+
+let browser_preload_refused : String = "blocked: a preload script with a NUL in it or over 256 KiB"
 
 ///|
 /// Whether `preload` may be a browser's preload script (`NativeView::browser`'s): no NUL in it and at most 256 KiB
@@ -2230,6 +2237,40 @@ pub fn NativeView::media_answer(self : NativeView, ask : Int, grant : Bool) -> U
 /// word being heard's.
 pub fn NativeView::last_input_age_ms(self : NativeView) -> Double {
   self.last_said_input_age_ms
+}
+
+///|
+/// The origin of the frame that said the last word a browser's page said to the app, as `NativeView::browser`'s `said`
+/// is told it: its host's word, never its page's (`"null"` where it gives none to trust). `""` before any word, and for
+/// a page or a site.
+pub fn NativeView::said_origin(self : NativeView) -> String {
+  self.last_said_origin
+}
+
+///|
+/// Whether the frame that said it is the browser's main frame, as `NativeView::browser`'s `said` is told it.
+pub fn NativeView::said_main_frame(self : NativeView) -> Bool {
+  self.last_said_main_frame
+}
+
+///|
+/// Which of a person's own inputs last reached a view, as its host says it in `m` (`input_seq`): anything but a whole
+/// number from 0 up none (0).
+fn input_seq_of(m : collections::OrderedMap[String, codec::Json]) -> Int64 {
+  match m.get("input_seq") {
+    Option::Some(.Number(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n => n.to_int64()
+    _ => 0L
+  }
+}
+
+///|
+/// How long ago a person's own input reached a view, as its host says it in `m` (`input_age_ms`): anything but a finite,
+/// non-negative number of ms none (-1).
+fn input_age_of(m : collections::OrderedMap[String, codec::Json]) -> Double {
+  match m.get("input_age_ms") {
+    Option::Some(.Number(n, _)) if n >= 0.0 && n <= 1.0e15 => n
+    _ => -1.0
+  }
 }
 
 ///|
@@ -3466,6 +3507,17 @@ fn rects_less(a : (Double, Double, Double, Double), cut : Array[(Double, Double,
 }
 
 ///|
+/// A word of this view's page told to who hears it: a popup's own `said` (PopupOf::said), given this view, else its `said`.
+fn NativeView::hear_said(self : NativeView, words : String, origin : String, main_frame : Bool) -> Unit {
+  let own = match self.popup { Some(of) => of.said, None => None }
+  match (own, self.said) {
+    (Some(f), _) => f(self, words)
+    (None, Some(f)) => f(words, origin, main_frame)
+    (None, None) => ()
+  }
+}
+
+///|
 /// What a page's or a site's host has said since the last frame, in the order said: what its page said to the app
 /// (`said`), requests handed to `serve`, requests let go, answered late or read too slowly, links left by; where its
 /// page is now.
@@ -3475,6 +3527,10 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   // (what it heard told as one, as stood tells it: sites_after_frame's take_site too)
   signals::start_batch()
   for _ in 0..<64 {
+    // (closed by what it heard: the rest its host had for it is told to no one)
+    if v.closed {
+      break
+    }
     let said = h_view_site_next(v.id)
     if said == "" {
       break
@@ -3506,12 +3562,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       .Object(m) if m.get("said") is Option::Some(String(words)) => {
         heard = true
         // (how long ago a person's own input reached the view, as its host saw it: set before `said` hears it, so that
-        // `last_input_age_ms` / `user_activated` within it are this word's; anything but a whole, finite, non-negative
-        // number of ms none (-1))
-        v.last_said_input_age_ms = match m.get("input_age_ms") {
-          Option::Some(.Number(n, _)) if n >= 0.0 && n <= 1.0e15 => n
-          _ => -1.0
-        }
+        // `last_input_age_ms` / `user_activated` within it are this word's)
+        v.last_said_input_age_ms = input_age_of(m)
         // (a bridged browser's: the origin of the frame that said it and whether it is its main frame, as its host's
         // web view gives them, never as its page says them: an origin read again as browser_said_origin has it)
         let (origin, main_frame) = if v.kind == 5 {
@@ -3519,10 +3571,9 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         } else {
           ("", false)
         }
-        match v.said {
-          Some(f) => f(words, origin, main_frame)
-          Option::None => ()
-        }
+        v.last_said_origin = origin
+        v.last_said_main_frame = main_frame
+        v.hear_said(words, origin, main_frame)
         continue
       }
       _ => ()
@@ -3594,7 +3645,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         if v.window_open is Some(_) && !hostapi::browser_popup_supported() {
           if browser_url_allowed(u) && !browser_in_zones(u, v.zones) && !v.closed {
             let gesture = m.get("gesture") is Option::Some(.True)
-            let asked = WindowRequest::{ url: u, gesture: gesture, name: None, w: None, h: None, x: None, y: None, from: v }
+            let asked = WindowRequest::{ url: u, gesture: gesture, input_age_ms: input_age_of(m), input_seq: input_seq_of(m), name: None, w: None, h: None, x: None, y: None, from: v }
             if popup_answered(v, 0, asked, form=false) == popup_link {
               match v.open_tab {
                 Some(f) => f(u, gesture)

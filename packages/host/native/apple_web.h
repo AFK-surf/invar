@@ -80,7 +80,7 @@ static NSString *browser_error_kind_str(NSInteger kind) {
 static void set_page_muted(WKWebView *wv, BOOL muted);
 static void sync_page_media(MBNative *v);
 static NSString *mb_browser_rule(NSURL *u);
-static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob);
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload);
 
 // Whether `u` is a page another made itself (`blob:` of an http(s) origin).
 static BOOL mb_popup_blob(NSURL *u) {
@@ -101,6 +101,18 @@ static SEL wk_by_person_sel(void) {
 static BOOL action_by_person(WKNavigationAction *a) {
   SEL s = wk_by_person_sel();
   return s ? ((BOOL(*)(id, SEL))objc_msgSend)(a, s) : YES;
+}
+
+// How long ago a person's own input last reached `v`, ms (lastInputMs): none of a script's counted; -1 where none came.
+static double input_age(MBNative *v) {
+  return v.hasInput ? fmax(0.0, CACurrentMediaTime() * 1000.0 - v.lastInputMs) : -1.0;
+}
+
+// A person's own input reached `v` now.
+static void note_input(MBNative *v) {
+  v.lastInputMs = CACurrentMediaTime() * 1000.0;
+  v.hasInput = YES;
+  v.inputSeq++;
 }
 
 // A download without an opted-in handler: its destination refused, and it cancelled.
@@ -549,7 +561,8 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (!u.length) u = @"about:blank";  // (`window.open()` and `window.open('')`)
   BOOL blob = mb_popup_blob(a.request.URL);
   if (!blob && ![[self browserRule:[NSURL URLWithString:u]] isEqualToString:@"go"]) return NO;
-  NSMutableDictionary *q = [@{@"url" : u, @"gesture" : @(action_by_person(a))} mutableCopy];
+  NSMutableDictionary *q = [@{@"url" : u, @"gesture" : @(action_by_person(a)), @"input_age_ms" : @(input_age(self)),
+                              @"input_seq" : @(self.inputSeq)} mutableCopy];
   // (a number that is none has no JSON: left out, as one not said)
   if (f.width && isfinite(f.width.doubleValue)) q[@"w"] = f.width;
   if (f.height && isfinite(f.height.doubleValue)) q[@"h"] = f.height;
@@ -558,6 +571,8 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (![(a.request.HTTPMethod.uppercaseString ?: @"GET") isEqualToString:@"GET"]) q[@"form"] = @YES;
   int32_t child = popup_vid();
   int32_t answer = popup_ask(self.vid, child, q);
+  NSString *preload = self.popupPreload ?: self.preload;
+  self.popupPreload = nil;
   // (closed by the app as it was asked: nothing is opened from it)
   if (self.closed) return YES;
   if (answer == 2) return NO;
@@ -571,7 +586,7 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     vlog(@"view %d: browser new window %@", self.vid, answer < 0 ? @"not opened: the app could not be asked" : @"not opened");
     return YES;
   }
-  MBNative *v = popup_browser(self, c, blob ? u : @"");
+  MBNative *v = popup_browser(self, c, blob ? u : @"", preload);
   *out = v.web;
   popup_made(v, child);
   // (heard as a frame begins, its page's window given by then)
@@ -1035,8 +1050,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 - (void)userContentController:(WKUserContentController *)uc didReceiveScriptMessage:(WKScriptMessage *)m {
   MBNative *v = self.view;
   if (!v || v.closed || ![m.body isKindOfClass:NSString.class]) return;
-  // (with how long ago a person's own input last reached it: none of a script's counted; -1 where none came yet)
-  double age = v.hasInput ? fmax(0.0, CACurrentMediaTime() * 1000.0 - v.lastInputMs) : -1.0;
+  double age = input_age(v);
   if (v.kind == 5) {
     // (a bridged browser's: the frame that posted it as its web view has it, never as its page says it: its security
     // origin (an opaque one, or one not http(s): "null"; ui reads it again) and whether it is the main frame)
@@ -1075,8 +1089,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 - (void)userContentController:(WKUserContentController *)uc didReceiveScriptMessage:(WKScriptMessage *)m {
   MBNative *v = self.view;
   if (!v || v.closed) return;
-  v.lastInputMs = CACurrentMediaTime() * 1000.0;
-  v.hasInput = YES;
+  note_input(v);
 }
 @end
 static NSString *const kPressScript =
@@ -1096,8 +1109,10 @@ static void hear_presses(MBNative *v, WKWebViewConfiguration *c) {
 }
 
 // The page's way to the app, first in every frame of it.
-static NSString *const kHostScript =
-    @"window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};";
+// (a name of each view's own for what it keeps: web_host_bridge.h)
+static NSString *host_script(void) {
+  return [NSString stringWithFormat:@MB_HOST_BRIDGE_JS(MB_HOST_BRIDGE_WEBKIT, "%@", ""), new_audio_token()];
+}
 
 // A page's configuration, its scripts able to speak to the app.
 static WKWebViewConfiguration *page_config(MBNative *v) {
@@ -1107,7 +1122,7 @@ static WKWebViewConfiguration *page_config(MBNative *v) {
   [c.userContentController addScriptMessageHandler:h name:@"invar"];
   v.audioTok = new_audio_token();
   NSString *audioScript = [NSString stringWithFormat:@"%s('%@');", MB_WEB_AUDIO_HOOK_JS, v.audioTok];
-  [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+  [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:host_script()
                                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                              forMainFrameOnly:NO]];
   [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:audioScript
@@ -1486,7 +1501,7 @@ static void browser_scripts(MBNative *v, WKUserContentController *uc, BOOL bridg
     MBPageSays *h = [MBPageSays new];
     h.view = v;
     [uc addScriptMessageHandler:h name:@"invar"];
-    [uc addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+    [uc addUserScript:[[WKUserScript alloc] initWithSource:host_script()
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:NO]];
   }
@@ -1500,8 +1515,8 @@ static void browser_scripts(MBNative *v, WKUserContentController *uc, BOOL bridg
 
 // A popup of `opener`'s page, its web view made with the configuration WebKit gives (another would cut its
 // `window.opener`): what the app gave its opener its own too, but for the opener's own state (hover, mute). Its first
-// address WebKit's to load; `blob` where that is one its opener made.
-static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob) {
+// address WebKit's to load; `blob` where that is one its opener made; `preload` its opener's, or one of its own.
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload) {
   MBNative *v = [MBNative new];
   MBBrowserOpts opts;
   memset(&opts, 0, sizeof opts);
@@ -1524,9 +1539,9 @@ static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSSt
   opts.bgP3[3] = opener.bgP3A;
   // (WebKit's configuration has the opener's own controller in it: the popup's words would be heard as the opener's)
   c.userContentController = [WKUserContentController new];
-  browser_scripts(v, c.userContentController, opts.bridge, opener.preload);
+  browser_scripts(v, c.userContentController, opts.bridge, preload);
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
-  wire_browser(v, wv, opts, opener.browserBridged, opener.partition, opener.zones, opener.persistent);
+  wire_browser(v, wv, opts, opts.bridge || preload.length > 0, opener.partition, opener.zones, opener.persistent);
   v.isPopup = YES;
   v.popupBlob = blob;
   v.loadAsked = NO;  // (nothing the app asked for)
@@ -1587,10 +1602,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
 @implementation MBInputNote
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   MBNative *v = self.page;
-  if (v && !v.closed) {
-    v.lastInputMs = CACurrentMediaTime() * 1000.0;
-    v.hasInput = YES;
-  }
+  if (v && !v.closed) note_input(v);
   self.state = UIGestureRecognizerStateFailed;
 }
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)g {

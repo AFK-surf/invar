@@ -8466,6 +8466,16 @@ static int pt_muted(int32_t vid) {
   return SUCCEEDED(v->web.As(&w8)) && SUCCEEDED(w8->get_IsMuted(&on)) && on;
 }
 static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
+static void pt_press(int32_t vid) {
+  View *v = find(vid);
+  if (!v) return;
+  // (in the middle of it, as the window hands a press on)
+  double s = scale_now();
+  LPARAM at = MAKELPARAM((int)(80 * s), (int)(60 * s) + mb_app_top_inset_px(mb_app_wid()));
+  mb_views_input(WM_LBUTTONDOWN, MK_LBUTTON, at);
+  mb_views_input(WM_LBUTTONUP, 0, at);
+}
+static void pt_own_preload(int32_t vid, const char *js) { mb_host_view_tell(vid, 14, U16Arg(std::string(js)).ptr()); }
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(U16Arg(std::string(partition)).ptr()); }
 #include "browser_popup_test.h"
 

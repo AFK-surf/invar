@@ -489,14 +489,18 @@ public final class NativeViews {
         /**
          * A page's and a site's: when a person's own input last reached it (SystemClock.uptimeMillis: a finger down or a
          * key pressed on it, as the window hands them to its frame, TouchFrame), never a page script's; told with each
-         * `said` as its age (`input_age_ms`, -1 where none came yet).
+         * `said` as its age (`input_age_ms`, -1 where none came yet). Which one it was (`input_seq`): told with a window
+         * asked for, as it was when it was asked for (InputMark.asked).
          */
-        volatile long lastInputMs;
-        volatile boolean hasInput;
+        final InputMark input = new InputMark();
 
         void noteInput() {
-            lastInputMs = android.os.SystemClock.uptimeMillis();
-            hasInput = true;
+            input.note(android.os.SystemClock.uptimeMillis());
+        }
+
+        /** How long ago that was, ms; -1 where none came yet. */
+        long inputAge() {
+            return input.age(android.os.SystemClock.uptimeMillis());
         }
 
         /**
@@ -618,7 +622,7 @@ public final class NativeViews {
                 if (closed || text == null) return;
                 try {
                     // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-                    long age = hasInput ? Math.max(0L, android.os.SystemClock.uptimeMillis() - lastInputMs) : -1L;
+                    long age = inputAge();
                     say(new org.json.JSONObject().put("said", text).put("input_age_ms", age).toString());
                 } catch (org.json.JSONException e) {
                     return;
@@ -3831,14 +3835,18 @@ public final class NativeViews {
             }
         }
 
-        /** A new window its page asked for, its address learnt (NewWindows): told to the app as a tab, or left by. */
-        void newWindow(String u, boolean gesture) {
+        /**
+         * A new window its page asked for, its address learnt (NewWindows): told to the app as a tab, or left by.
+         * `inputAge` and `inputSeq`: a person's own input as the window was asked for, not as its address came.
+         */
+        void newWindow(String u, boolean gesture, long inputAge, long inputSeq) {
             Uri p = Uri.parse(u);
             String r = ruleOf(p);
             String sc = p.getScheme() == null ? "" : p.getScheme().toLowerCase(java.util.Locale.ROOT);
             if ("go".equals(r) && ("http".equals(sc) || "https".equals(sc))) {
                 try {
-                    say(new org.json.JSONObject().put("open_tab", u).put("gesture", gesture).toString());
+                    say(new org.json.JSONObject().put("open_tab", u).put("gesture", gesture)
+                            .put("input_age_ms", inputAge).put("input_seq", inputSeq).toString());
                 } catch (org.json.JSONException ignored) {
                 }
                 Host.log("view " + id + ": browser new window told as a tab (" + sc + ")"
@@ -4005,7 +4013,9 @@ public final class NativeViews {
                             pageSaid(message.getData(), sourceOrigin, isMainFrame);
                         });
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w,
-                        "window.invarHost={post:function(t){invarHostPort.postMessage(String(t))}};", every);
+                        // (what it calls taken before a script of the page's can stand in for it, and strict: web_host_bridge.h)
+                        "(function(w,S){'use strict';var h=invarHostPort,s=h.postMessage.bind(h);"
+                                + "w.invarHost={post:function(t){s(typeof t==='string'?t:S(t))}}})(window,String);", every);
             }
             if (!settings.preload.isEmpty())
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload, every);
@@ -4018,7 +4028,7 @@ public final class NativeViews {
             String origin = originOf(sourceOrigin);
             try {
                 // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-                long age = hasInput ? Math.max(0L, android.os.SystemClock.uptimeMillis() - lastInputMs) : -1L;
+                long age = inputAge();
                 say(new org.json.JSONObject().put("said", text).put("origin", origin.isEmpty() ? "null" : origin)
                         .put("main_frame", mainFrame).put("input_age_ms", age).toString());
             } catch (org.json.JSONException e) {
@@ -4156,9 +4166,11 @@ public final class NativeViews {
                 @Override
                 public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture, android.os.Message msg) {
                     if (!settings.openTab || closed) return false;
+                    // (its address comes later: a person may have pressed again by then)
+                    InputMark.Told told = input.asked(android.os.SystemClock.uptimeMillis(), Browser.this::newWindow);
                     String in = profile;
                     NewWindows.Prepare put = in == null ? null : w -> Profiles.set(w, in);
-                    return windows.take(view, gesture, msg, put, Browser.this::newWindow);
+                    return windows.take(view, gesture, msg, put, told::told);
                 }
 
                 @Override

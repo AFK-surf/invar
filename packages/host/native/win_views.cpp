@@ -60,6 +60,7 @@
 #include "win_cookie_buf.h"    // pre-open/ephemeral cookie buffer & flush policy
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
+#include "web_host_bridge.h"
 #include "win.h"
 #include "win_key_codes.h"
 #include "data_root.h"  // its pages' WebView2 data folder (make_env)
@@ -1089,6 +1090,11 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     }
     return;
   }
+  // the preload script of the popup being asked of, its own ("" none) instead of this browser's (popup_asked)
+  if (what == 14) {
+    if (v->kind == 5) v->popup_preload_own = true, v->popup_preload = utf8(t.c_str());
+    return;
+  }
   if (what == 12) {
     int ask, accept;
     char *value;
@@ -1316,8 +1322,7 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   // (a person's own press on its page: the system's mouse, none a script makes)
   if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN ||
       msg == WM_LBUTTONDBLCLK) {
-    v->last_input_ms = (double)GetTickCount64();
-    v->has_input = true;
+    note_input(v);
   }
   // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages)
   if (msg == WM_MOUSEWHEEL && v->touch == "vertical") return 0;

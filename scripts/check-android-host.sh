@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, ImageMipsTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, HostInputCacheTest, SitePolicyTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, ImageMipsTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, InputMarkTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, HostInputCacheTest, SitePolicyTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang and syntax-check android_host.c for API 24 when available
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -138,6 +138,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/BrowserProfiles.java \
     android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
     android/app/src/main/java/dev/invar/OpenTabState.java \
+    android/app/src/main/java/dev/invar/InputMark.java \
     android/app/src/main/java/dev/invar/UpdatesQueue.java \
     android/app/src/main/java/dev/invar/InstallConfirmGate.java \
     android/app/src/main/java/dev/invar/UpdateFetch.java \
@@ -178,6 +179,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/url/BrowserProfilesTest.java \
     android/url/UrlLaunchQueueTest.java \
     android/url/OpenTabStateTest.java \
+    android/url/InputMarkTest.java \
     android/updates/UpdatesQueueTest.java \
     android/updates/InstallConfirmGateTest.java \
     android/updates/UpdateFetchTest.java \
@@ -215,6 +217,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BrowserProfilesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.OpenTabStateTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.InputMarkTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.InstallConfirmGateTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdateFetchTest

@@ -1,0 +1,114 @@
+import "ui"
+import "view"
+
+// A browser's popup once it is closed: nothing the framework keeps of it holds it, its opener or what the app gave it.
+// Seen by a mark that only what the app gave holds (Weak): here, not among ui's own tests, as tree_let_go_test.pion says.
+
+///|
+/// How the popup of blg_popup goes.
+enum BlgEnd {
+  ByApp
+  ByPage
+  WithOpener
+}
+
+///|
+/// A browser whose popup hears its page by its own `said` (`own`), else by its opener's, told a word and closed as `end`
+/// says, its window let go: what sees the mark its words' hearer held, and what was heard.
+fn blg_popup(own : Bool, end : BlgEnd) -> (Weak[Int], Array[String]) {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let heard : Array[String] = []
+  let made : Array[ui::NativeView] = []
+  let popups : Array[ui::NativeView] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let v = ui::NativeView::browser(
+      "https://app.example/",
+      said=fn(w, _, _) { heard.push("\{mark.get()} opener's \{w}") },
+      window_open=fn(_r) {
+        let hers : Option[(ui::NativeView, String) -> Unit] = if own { Some(fn(p, w) { heard.push("\{mark.get()} \{p.id() == popups[0].id()} \{w}") }) } else { None }
+        ui::WindowAnswer::Popup(match hers {
+          Some(f) => ui::PopupSpec::new(said=f, opened=fn(p) { popups.push(p) })
+          None => ui::PopupSpec::new(opened=fn(p) { popups.push(p) })
+        })
+      },
+    )
+    made.push(v)
+    ui::native(root, v).width(200.0).height(120.0) |> ignore
+  })
+  t.set_windows_in_process(true)
+  t.frame()
+  match t.browser_opens_window(made[0].id(), "https://idp.example/") {
+    Some(p) => {
+      t.frame()
+      t.browser_page_says(p, "word")
+      t.frame()
+      match end {
+        ByApp => popups[0].close()
+        ByPage => t.browser_window_closes(p)
+        WithOpener => made[0].close()
+      }
+      t.frame()
+      t.frame()
+      if !(t.browser_popups(made[0].id()).is_empty()) { abort("browser_let_go_test: the popup closed") }
+    }
+    None => abort("browser_let_go_test: no popup")
+  }
+  made[0].close()
+  made.clear()
+  popups.clear()
+  t.frame()
+  t.dispose()
+  (seen, heard)
+}
+
+test "browser let go: a popup closed is let go of, with what heard its page, whoever closed it" {
+  for own in [true, false] {
+    for end in [BlgEnd::ByApp, BlgEnd::ByPage, BlgEnd::WithOpener] {
+      let (seen, heard) = blg_popup(own, end)
+      if heard != [if own { "1 true word" } else { "1 opener's word" }] { abort("browser_let_go_test: heard \{heard.join(" | ")}") }
+      if seen.is_alive() { abort("browser_let_go_test: own said \{own}: held once closed") }
+    }
+  }
+}
+
+///|
+/// A popup the app keeps once it is closed, its opener closed and let go of: what sees the mark the opener alone held, and
+/// the popup.
+fn blg_kept(end : BlgEnd) -> (Weak[Int], ui::NativeView) {
+  let mark = Strong::new(1)
+  let seen = mark.downgrade()
+  let made : Array[ui::NativeView] = []
+  let popups : Array[ui::NativeView] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    // (what tells of its own links under the pointer is no popup's)
+    let v = ui::NativeView::browser("https://app.example/", hover_url=fn(_u) { mark.get() |> ignore }, window_open=fn(_r) {
+      ui::WindowAnswer::Popup(ui::PopupSpec::new(opened=fn(p) { popups.push(p) }))
+    })
+    made.push(v)
+    ui::native(root, v).width(200.0).height(120.0) |> ignore
+  })
+  t.set_windows_in_process(true)
+  t.frame()
+  if t.browser_opens_window(made[0].id(), "https://idp.example/") is None { abort("browser_let_go_test: no popup") }
+  t.frame()
+  let p = popups[0]
+  match end {
+    ByApp => p.close()
+    _ => made[0].close()
+  }
+  t.frame()
+  made[0].close()
+  made.clear()
+  popups.clear()
+  t.frame()
+  t.dispose()
+  (seen, p)
+}
+
+test "browser let go: a popup the app keeps once it is closed holds its opener no more" {
+  for end in [BlgEnd::ByApp, BlgEnd::WithOpener] {
+    let (seen, p) = blg_kept(end)
+    if seen.is_alive() { abort("browser_let_go_test: view \{p.id()} holds its opener") }
+  }
+}

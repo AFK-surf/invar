@@ -16139,9 +16139,11 @@ void main() {
     return viewLayer;
   }
   const info = (v) => v.info || (v.info = [-1, 0, 0, 0, 0, 0, 0, 0]);
-  // first in a page's frame: invarHost.post to this window, and the scripts this window sends run
-  const PAGE_BRIDGE = '<script>window.invarHost={post:function(t){parent.postMessage({invarSaid:String(t)},"*")}};' +
-    'addEventListener("message",function(e){if(e.source===parent&&e.data&&typeof e.data.invarScript==="string")(0,eval)(e.data.invarScript)});</script>';
+  // first in a page's frame: invarHost.post to this window, and the scripts this window sends run (what it calls taken
+  // before a script of the page's can stand in for it, and strict, as packages/host/native/web_host_bridge.h's)
+  const PAGE_BRIDGE = '<script>(function(P,S){"use strict";var s=P.postMessage.bind(P);' +
+    'window.invarHost={post:function(t){s({invarSaid:typeof t==="string"?t:S(t)},"*")}};' +
+    'addEventListener("message",function(e){if(e.source===P&&e.data&&typeof e.data.invarScript==="string")(0,eval)(e.data.invarScript)})})(parent,String);</script>';
   const runScripts = (v) => {
     if (!v.there || !v.el.contentWindow) return;
     for (const js of v.scripts) v.el.contentWindow.postMessage({ invarScript: js }, '*');
