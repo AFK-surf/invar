@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Select macos-arm64 + macos-smoke and their scoped checks independently from pull request files.
 
-  ci-macos-relevant.py < changed-paths      prints the paths that need macOS; exit 0 when there are any, 1 when none
+  ci-macos-relevant.py < changed-paths      prints paths requiring both macos-arm64 and macos-smoke, exit 1 when none
   ci-macos-relevant.py --pr-files < gh-output
                                             reads `gh api --paginate repos/R/pulls/N/files` (one JSON array per
                                             page) and prints, for macos-gate:
                                               count=N             the files listed
                                               failopen=REASON     non-empty when nothing may be skipped
-                                              macos=true|false    whether a file only macOS can judge is touched
+                                              macos=true|false    whether files call for both macos-arm64 and macos-smoke
                                               hits=P1 P2 P3[ ...] the first of those
                                               apple_native=true|false, web_shaders=true|false
                                                                   whether macos-native must run apple-native
@@ -21,23 +21,24 @@
                                             open: failopen is set and every value is true.
   ci-macos-relevant.py --self-test          checks the rules on fixed examples
 
-A pull request that touches no NEED input runs macos-arm64 and macos-smoke when labelled ci:macos (MERGING.md: with its
-`Ready for main:` comment) and on every push after that. The list errs wide: a file left off it means the author
-learns of a macOS failure only at Ready.
+Drafts defer all three macOS jobs. Once ready for review, ci:macos requires macos-arm64 and macos-smoke on every
+head regardless of NEED. The inputs of macos-native are independent of that label (MERGING.md).
 """
 import fnmatch
+import os
 from pathlib import Path
 import runpy
 import json
 import re
+import subprocess
 import sys
 import tempfile
+import time
 
-# What the macOS jobs alone build or run: the Apple native host and its tests (everything under the
-# native directories but what only another platform reads), web/host.js's shaders (compiled under Metal by
-# web-shaders-metal), shader_source's GLSL-to-MSL translation (its MSL is compiled by Metal on macOS alone: Linux
-# compiles the GLSL), film's offscreen pictures, the host packages' Pion side (a hostapi function every native host
-# must implement fails to link on macOS alone when mac_app.m lacks it), the apps and templates linked with
+# What calls for macos-arm64 and macos-smoke together: the Apple native host and its tests (everything under the
+# native directories but what only another platform reads), shader_source's GLSL-to-MSL translation (Metal compiles
+# its MSL on macOS, Linux compiles the GLSL), film's offscreen pictures, the host packages' Pion side (a missing
+# hostapi implementation in mac_app.m fails to link on macOS alone), the apps and templates linked with
 # [link.macos], and the scripts and workflow of those jobs. glass and paint are not on it: what they change reaches
 # the GPU as instances that the Linux job's GLES film tests draw too, and over the two weeks to 2026-12-11 no pull
 # request was red on macOS alone through them (of 9 runs red on macOS alone, 8 touched a file on this list, the 9th
@@ -52,8 +53,6 @@ NEED = (
     "packages/hostapi/**",
     "packages/film/**",
     "packages/shader_source/**",
-    "web/host.js",
-    "web/host_webgpu.js",
     "examples/embed_host/**",
     "examples/jsx_app/**",
     "examples/worker_app/**",
@@ -62,7 +61,6 @@ NEED = (
     "scripts/native-fingerprint.py",
     "scripts/native-build-one.sh",
     "scripts/test-native-incremental.sh",
-    "scripts/check-web-shaders.mjs",
     "scripts/test-invar-cli.sh",
     "scripts/test-invar-shot-preview.py",
     "scripts/ci-*",
@@ -170,6 +168,7 @@ HOST_REMOTE = (
     ".github/workflows/ci.yml",
     "scripts/ci-macos-relevant.py",
 )
+# Only macos-native runs the Web shader check on macOS. The workspace's doctor checks that both hosts exist.
 # The inputs of web-shaders-metal (scripts/check-web-shaders.mjs reads and serves web/host.js and web/host_webgpu.js;
 # pure JS bridge/runtime files it never reads or imports are exempted below, while the rest of web/ stays fail-open so
 # a new import is never missed).
@@ -333,9 +332,9 @@ def _rec(fn, prev=None):
 # name: (gh output, want macos, want apple_native, want web_shaders, want failopen set)
 PR_FILES_SELF_TEST = {
     "pion only": (json.dumps([_rec("packages/ui/src/view_host.pion")]), False, False, False, False),
-    "web shader edit": (json.dumps([_rec("web/host.js")]), True, False, True, False),
-    "web webgpu companion edit": (json.dumps([_rec("web/host_webgpu.js")]), True, False, True, False),
-    "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), True, False, True, False),
+    "web shader edit": (json.dumps([_rec("web/host.js")]), False, False, True, False),
+    "web webgpu companion edit": (json.dumps([_rec("web/host_webgpu.js")]), False, False, True, False),
+    "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), False, False, True, False),
     "web pion_host_bridge.mjs": (json.dumps([_rec("web/pion_host_bridge.mjs")]), False, False, False, False),
     "web pion_wasm_rt_web.mjs": (json.dumps([_rec("web/pion_wasm_rt_web.mjs")]), False, False, False, False),
     "web unknown shader helper": (json.dumps([_rec("web/new_shader_helper.js")]), False, False, True, False),
@@ -390,8 +389,9 @@ SELF_TEST = {
     "packages/hostapi/native/wake_bridge.c": True,
     "packages/hostapi/src/host.pion": True,
     "packages/film/src/film.pion": True,
-    "web/host.js": True,
-    "web/host_webgpu.js": True,
+    "web/host.js": False,
+    "web/host_webgpu.js": False,
+    "scripts/check-web-shaders.mjs": False,
     "packages/shader_source/src/shader_source.pion": True,
     "packages/glass/src/liquid_lens.pion": False,
     "packages/paint/src/clip_depth.pion": False,
@@ -1138,6 +1138,122 @@ def self_test_web_shaders_exemptions():
     return errors
 
 
+def check_pr_workflows(root, gate):
+    """Run the workflow shell with fixture API responses, including the actual jq filters."""
+    errors = []
+    ready = (root / ".github/workflows/macos-ready.yml").read_text(encoding="utf-8")
+    for guard in ("types: [labeled, ready_for_review]", "!github.event.pull_request.draft",
+                  "github.event.action == 'ready_for_review'",
+                  "github.event.action == 'labeled' && github.event.label.name == 'ci:macos'",
+                  "ACTION: ${{ github.event.action }}", "actions: write"):
+        if guard not in ready:
+            errors.append(f"macos-ready.yml missing {guard}")
+    # Start after the two self-tests so Decide cannot recursively run this check.
+    decide = gate.split("python3 scripts/ci-main-reuse.py --self-test\n", 1)[1].split("\n      - name:", 1)[0]
+    rerun = ready.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp, "output")
+        gh = Path(tmp, "gh")
+        gh.write_text(r'''#!/bin/bash
+set -eu
+case "$*" in
+  *"/pulls/7/files?"*) [ "${DENY:-}" != files ] || exit 1; echo "$FILES" ;;
+  *"/pulls/7 "*) [ "${DENY:-}" != pull ] || exit 1; jq -r "${!#}" <<< "$PULL" ;;
+  *"/issues/7/labels"*) [ "${DENY:-}" != labels ] || exit 1; jq -r ".labels | ${!#}" <<< "$PULL" ;;
+  *"/ci.yml/runs?"*) echo "42 $STATUS $CONCLUSION 1" ;;
+  *"/runs/42 "*) echo completed ;;
+  *"/runs/42/jobs?"*) jq -r "${!#}" <<< "$JOBS" ;;
+  "api -X POST repos/r/r/actions/jobs/1/rerun") echo rerun >> "$GITHUB_OUTPUT" ;;
+  *) echo "Unexpected request $*" >&2; exit 1 ;;
+esac
+''')
+        gh.chmod(0o755)
+
+        def run(script, draft, labelled, **env):
+            output.write_text("")
+            pull = {"head": {"sha": "abc"}, "draft": draft, "state": "open",
+                    "labels": [{"name": "ci:macos"}] if labelled else []}
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script], cwd=root, capture_output=True, text=True, timeout=10,
+                env={"PATH": f"{tmp}:{os.environ['PATH']}", "REPO": "r/r", "GITHUB_OUTPUT": str(output),
+                     "PULL": json.dumps(pull), **env})
+            if result.returncode:
+                errors.append(f"macOS workflow exit {result.returncode}: {result.stdout} {result.stderr}")
+            return output.read_text().splitlines(), result.stdout
+
+        for path, draft, labelled, arm, smoke, lanes in (
+            (".github/workflows/ci.yml", True, True, False, False, ""),
+            ("web/host.js", True, False, False, False, ""),
+            ("web/host.js", False, False, False, False, "web_shaders"),
+            ("web/host_webgpu.js", False, True, True, True, "web_shaders"),
+            ("scripts/check-web-shaders.mjs", False, False, False, False, "web_shaders"),
+            ("packages/host/native/mac_app.m", False, False, True, True, "apple_native"),
+            ("packages/updater_cli/pion.toml", False, False, False, True, ""),
+            ("README.md", False, True, True, True, ""),
+        ):
+            lines, _ = run(decide, draft, labelled, EVENT="pull_request", PR="7", PR_HEAD="abc", FILES=json.dumps([_rec(path)]))
+            out = dict(line.split("=", 1) for line in lines)
+            want = {"run": arm, "run_smoke": smoke, "run_native": bool(lanes),
+                    "run_apple_native": "apple_native" in lanes, "run_web_shaders": "web_shaders" in lanes}
+            if any(out.get(k) != str(v).lower() for k, v in want.items()) or out.get("native_lanes", "") != lanes:
+                errors.append(f"macos-gate {path} draft={draft} labelled={labelled}: {out}, want {want} lanes={lanes!r}")
+
+        # An unreadable API response or draft state from a different head cannot justify a skip or reuse.
+        for deny, head, draft in (("pull", "abc", True), ("labels", "abc", False), ("files", "abc", False),
+                                  ("", "old", True), ("", "abc", None)):
+            lines, _ = run(decide, draft, False, EVENT="pull_request", PR="7", PR_HEAD=head, DENY=deny,
+                           FILES=json.dumps([_rec("README.md")]))
+            out = dict(line.split("=", 1) for line in lines)
+            keys = ("run", "run_smoke", "run_native", "run_apple_native", "run_web_shaders",
+                    "run_host_remote", "run_update_kill")
+            if any(out.get(k) != "true" for k in keys) or "native_lanes" in out:
+                errors.append(f"macos-gate deny={deny} head={head} draft={draft}: expected all checks, got {out}")
+
+        # Python bounds each shell run. The fake API needs no system timeout command or real sleep.
+        fixtures = '''timeout() { [ "$1" = --foreground ] || return 2; shift 2; "$@"; }
+sleep() { STATUS=completed; echo waited; }
+'''
+        # Conclusions in order: arm64, smoke, native. A job cut off at timeout-minutes can be cancelled.
+        for action, draft, labelled, ends, status, want in (
+            ("ready_for_review", False, False, "skipped skipped skipped", "completed", "rerun"),
+            ("ready_for_review", False, True, "skipped skipped skipped", "in_progress", "rerun"),
+            ("ready_for_review", False, True, "skipped skipped skipped", "cancelled", "warn"),
+            ("ready_for_review", True, True, "skipped skipped skipped", "completed", "skip"),
+            ("ready_for_review", False, True, "success success success", "completed", "skip"),
+            ("ready_for_review", False, True, "success success skipped", "completed", "skip"),
+            ("ready_for_review", False, True, "success success skipped", "in_progress", "skip"),
+            ("ready_for_review", False, False, "skipped skipped in_progress", "in_progress", "skip"),
+            ("ready_for_review", False, True, "failure success skipped", "completed", "warn"),
+            ("ready_for_review", False, True, "failure success skipped", "in_progress", "warn"),
+            ("ready_for_review", False, True, "success cancelled success", "completed", "warn"),
+            ("ready_for_review", False, True, "success cancelled failure", "completed", "warn"),
+            ("ready_for_review", False, True, "timed_out success skipped", "completed", "warn"),
+            ("labeled", False, True, "skipped skipped success", "completed", "rerun"),
+            ("labeled", False, True, "skipped success skipped", "completed", "rerun"),
+            ("labeled", False, True, "skipped skipped failure", "completed", "warn"),
+            ("labeled", False, True, "skipped cancelled skipped", "in_progress", "warn"),
+            ("labeled", False, True, "skipped skipped timed_out", "completed", "warn"),
+            ("labeled", False, True, "success success skipped", "completed", "skip"),
+            ("labeled", False, False, "skipped success success", "completed", "skip"),
+            ("labeled", True, True, "skipped success success", "completed", "skip"),
+        ):
+            jobs = []
+            for name, end in zip(("gate", "arm64", "smoke", "native"), ("success", *ends.split())):
+                running = end == "in_progress"
+                jobs.append({"name": f"macos-{name}", "id": len(jobs) + 1, "status": end if running else "completed",
+                             "conclusion": None if running else end})
+            lines, log = run(fixtures + rerun, draft, labelled, ACTION=action, PR_NUMBER="7", PR_HEAD_SHA="abc",
+                             HEAD_REPO="r/r", JOB_START_EPOCH=str(int(time.time())), JOBS=json.dumps({"jobs": jobs}),
+                             STATUS="in_progress" if status == "in_progress" else "completed",
+                             CONCLUSION="cancelled" if status == "cancelled" else "success")
+            if (lines != (["rerun"] if want == "rerun" else [])
+                    or ("::warning::" in log and "push a fix" in log) != (want == "warn")
+                    or ("waited" in log) != (status == "in_progress" and want == "rerun")):
+                errors.append(f"macos-ready {action} draft={draft} labelled={labelled} {ends} ({status}): "
+                              f"expected {want}, got {lines} {log}")
+    return errors
+
+
 def main(argv):
     if argv[1:] == ["--self-test"]:
         bad = [f"{p}: {not want} (want {want})" for p, want in SELF_TEST.items() if needs_macos(p) != want]
@@ -1146,6 +1262,7 @@ def main(argv):
         root = Path(__file__).resolve().parents[1]
         if (root / ".github/workflows/ci.yml").is_file():
             checks = runpy.run_path(str(root / "scripts/ci-linux-relevant.py"))
+            bad += check_pr_workflows(root, checks["workflow_job"](root, "macos-gate"))
             bad += checks["check_cas_inputs"](root, "macos")
             expected = APPLE_HASH_INPUTS + tuple("!" + p for p in APPLE_HASH_EXCLUDES)
             if checks["workflow_hash_patterns"](root, "macos-native", "NATIVE_HASH") != expected:
