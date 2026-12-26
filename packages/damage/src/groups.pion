@@ -7,7 +7,7 @@
 struct KeptGroup {
   n : Int
   inst : FixedArray[Float]
-  moves : Array[Int]
+  moves : FixedArray[Int]
   heads : Bool
 }
 
@@ -33,10 +33,10 @@ pub fn Groups::set(self : Groups, id : Int, inst : FixedArray[Float], moves : Fi
   }
   let own : FixedArray[Float] = make_floats(n * inst_size, f0)
   blit_floats(inst, 0, own, 0, n * inst_size)
-  let m : Array[Int] = []
+  let m = FixedArray::make(n, 0)
   let mut heads = false
   for i in 0..<n {
-    m.push(moves[i].to_int())
+    m[i] = moves[i].to_int()
     heads = heads || inst[i * inst_size + 5] == f13
   }
   self.kept.set(id, KeptGroup::{ n, inst: own, moves: m, heads })
@@ -92,7 +92,7 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
   if depth >= group_depth {
     return n
   }
-  let cut = !(h[16] == f0 && h[17] == f0 && h[18] == f0 && h[19] == f0)
+  let cut = head_cuts(h, 0)
   match self.kept.get(h[12].to_int()) {
     Some(g) => {
       if g.heads {
@@ -109,25 +109,17 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
             hv[0] += h[0]
             hv[1] += h[1]
             hv[15] += h[15]
-            if cut {
-              if hv[16] == f0 && hv[17] == f0 && hv[18] == f0 && hv[19] == f0 {
-                for j in 16..<20 {
-                  hv[j] = h[j]
-                }
-              } else {
-                clip_to(hv, 16, h)
-              }
-            }
+            if cut { head_clip_in(hv, 0, h, 0) }
             w += self.group_out(out, at + w, n - w, hv, depth + 1)
           } else {
-            inst_out(out, at + w, g, i, h, cut)
+            raw_inst_out(out, at + w, g.inst, Some(g.moves), i, h, 0, cut)
             w += 1
           }
           i += 1
         }
       } else if first >= 0 && first + n <= g.n {
         for i in 0..<n {
-          inst_out(out, at + i, g, first + i, h, cut)
+          raw_inst_out(out, at + i, g.inst, Some(g.moves), first + i, h, 0, cut)
         }
       }
     }
@@ -137,69 +129,20 @@ fn Groups::group_out(self : Groups, out : FixedArray[Float], at : Int, room : In
   n
 }
 
-/// The rect at `at` of `a` (x0 y0 x1 y1) cut to header `h`'s clip.
-fn clip_to(a : FixedArray[Float], at : Int, h : FixedArray[Float]) -> Unit {
-  if a[at] < h[16] {
-    a[at] = h[16]
-  }
-  if a[at + 1] < h[17] {
-    a[at + 1] = h[17]
-  }
-  if a[at + 2] > h[18] {
-    a[at + 2] = h[18]
-  }
-  if a[at + 3] > h[19] {
-    a[at + 3] = h[19]
-  }
+/// The rect at `at` of `a` (x0 y0 x1 y1) cut to the clip of the header at `o` of `h`.
+fn clip_to(a : FixedArray[Float], at : Int, h : FixedArray[Float], o : Int) -> Unit {
+  if a[at] < h[o + 16] { a[at] = h[o + 16] }
+  if a[at + 1] < h[o + 17] { a[at + 1] = h[o + 17] }
+  if a[at + 2] > h[o + 18] { a[at + 2] = h[o + 18] }
+  if a[at + 3] > h[o + 19] { a[at + 3] = h[o + 19] }
 }
 
-/// Instance `i` of `g` as instance `at` of `out`, moved and cut as header `h` says (groups.h `mb_group_inst_moved`).
-fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : FixedArray[Float], cut : Bool) -> Unit {
-  let b = at * inst_size
-  blit_floats(g.inst, i * inst_size, out, b, inst_size)
-  let dx = h[0]
-  let dy = h[1]
-  let m = g.moves[i]
-  out[b] += dx
-  out[b + 1] += dy
-  if out[b + 5] == f17 {
-    out[b + 32] += dx
-    out[b + 33] += dy
-    out[b + 34] += dx
-    out[b + 35] += dy
-    out[b + 36] += dx
-    out[b + 37] += dy
-    out[b + 38] += dx
-    out[b + 39] += dy
-  }
-  if m != 0 {
-    for j in 0..<4 {
-      let by = if j % 2 == 0 { dx } else { dy }
-      if (m & (1 << j)) != 0 {
-        out[b + 16 + j] += by
-      }
-      if (m & (16 << j)) != 0 {
-        out[b + 40 + j] += by
-      }
-      if (m & (16384 << j)) != 0 {
-        out[b + 60 + j] += by
-      }
-    }
-    if out[b + 5] != f17 {
-      if (m & 256) != 0 {
-        out[b + 33] += dx
-        out[b + 34] += dy
-      }
-      for j in 0..<4 {
-        if (m & (512 << j)) != 0 {
-          out[b + 52 + 2 * j] += if j < 2 { dy } else { dx }
-        }
-      }
-    }
-  }
-  if !cut {
+/// The clip of the header at `o` of `a` as the header at `by` of `h`, which cuts, draws it: that one's where it cuts
+/// nothing itself, else as much of both.
+fn head_clip_in(a : FixedArray[Float], o : Int, h : FixedArray[Float], by : Int) -> Unit {
+  if !head_cuts(a, o) {
+    blit_floats(h, by + 16, a, o + 16, 4)
     return
   }
-  // (its square cut alone cut to the header's, its rounded shapes whole: ui/view_ride.pion's inst_cut_to)
-  clip_to(out, b + 16, h)
+  clip_to(a, o + 16, h, by)
 }

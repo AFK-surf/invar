@@ -1,0 +1,116 @@
+// Two runs of units of unlike length, the kept frame's and this one's, matched in the order of both by what each is and
+// where it is drawn (a hash of it): what Damage::changed, the draws of its headers (Damage::try_expanded_diff) and a
+// list's own instances (Damage::own_match) are told apart by. A hash says where its unit is, so nearly each is one
+// unit's alone: each of the one run is paired with the first of the other alike not paired yet, and of those pairs the
+// longest run in the order of both is kept. The work grows with how many units there are, however many of them are new.
+
+struct MatchScratch {
+  /// The next of the other run alike, past each (-1: none).
+  mut after : FixedArray[Int]
+  /// The pairs, in the order of the one run: its place and the other's.
+  of_a : Array[Int]
+  of_b : Array[Int]
+  tails : Array[Int]
+  back : Array[Int]
+}
+
+// kept across runs: rooms of the matching, filled anew each time it is asked, which nothing it calls does again
+let match_scratch : MatchScratch = MatchScratch::{ after: FixedArray::make(0, 0), of_a: [], of_b: [], tails: [], back: [] }
+
+/// The units of hashes `a` and of hashes `b` matched, told to `each` in the order of both by where they are in either and
+/// how many: so many of `a` alone (their first, -1), so many of `b` alone (-1, their first), or one pair of one hash;
+/// until `each` answers false.
+fn match_runs(a : Array[Int64], b : Array[Int64], each : (Int, Int, Int) -> Bool) -> Unit {
+  let n_a = a.length()
+  let n_b = b.length()
+  let scratch = match_scratch
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(n_b)
+  if scratch.after.length() < n_b {
+    scratch.after = FixedArray::make(n_b * 2, -1)
+  }
+  let after = scratch.after
+  // (from the last, so that the first of those alike is at hand)
+  let mut j = n_b - 1
+  while j >= 0 {
+    let key = span_hash_mix(b[j])
+    let at = own_ht_find(keys, gen, stamp, mask, key)
+    if gen[at] == stamp {
+      after[j] = vals[at]
+    } else {
+      gen[at] = stamp
+      keys[at] = key
+      after[j] = -1
+    }
+    vals[at] = j
+    j -= 1
+  }
+  let of_a = scratch.of_a
+  let of_b = scratch.of_b
+  of_a.clear()
+  of_b.clear()
+  for i in 0..<n_a {
+    let at = own_ht_find(keys, gen, stamp, mask, span_hash_mix(a[i]))
+    if gen[at] != stamp || vals[at] < 0 {
+      continue
+    }
+    let k = vals[at]
+    // (two hashes of one key: left alone, both)
+    if b[k] == a[i] {
+      vals[at] = after[k]
+      of_a.push(i)
+      of_b.push(k)
+    }
+  }
+  let tails = scratch.tails
+  let back = scratch.back
+  longest_run(of_b, tails, back)
+  // (the pairs kept, their first at the front of `tails`)
+  let mut kept = 0
+  let mut p = if tails.is_empty() { -1 } else { tails[tails.length() - 1] }
+  while p >= 0 {
+    kept += 1
+    tails[tails.length() - kept] = p
+    p = back[p]
+  }
+  let mut i = 0
+  let mut j = 0
+  // (past the last pair, all that is left of both)
+  for q in 0..<(kept + 1) {
+    let to_a = if q < kept { of_a[tails[q]] } else { n_a }
+    let to_b = if q < kept { of_b[tails[q]] } else { n_b }
+    if i < to_a && !each(i, -1, to_a - i) { return }
+    if j < to_b && !each(-1, j, to_b - j) { return }
+    if q < kept && !each(to_a, to_b, 1) { return }
+    i = to_a + 1
+    j = to_b + 1
+  }
+}
+
+/// The longest run of `run` rising (patience sort): its last at the end of `tails`, each before it by `back` (-1: none).
+fn longest_run(run : Array[Int], tails : Array[Int], back : Array[Int]) -> Unit {
+  tails.clear()
+  back.clear()
+  for p in 0..<run.length() {
+    let v = run[p]
+    let mut lo = 0
+    let mut hi = tails.length()
+    // (past the last, as nearly all of a run in order are)
+    if hi > 0 && run[tails[hi - 1]] < v {
+      lo = hi
+    }
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if run[tails[mid]] < v {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    back.push(if lo > 0 { tails[lo - 1] } else { -1 })
+    if lo == tails.length() {
+      tails.push(p)
+    } else {
+      tails[lo] = p
+    }
+  }
+}

@@ -12,10 +12,10 @@ test "group removal: one membership change for a whole radio group" {
     })
   })
   let group = groups[0]
-  let before = group.rove.made.untracked()
+  let before = group.items.changed.untracked()
   assert(t.focus_order().length() == 1, "one Tab stop")
   t.dispose()
-  assert(group.rove.made.untracked() == before + 1, "one change on disposal")
+  assert(group.items.changed.untracked() == before + 1, "one change on disposal")
   assert(group.items.is_empty() && group.stops.is_empty() && group.rove.items.is_empty(), "released the group")
 }
 
@@ -46,11 +46,11 @@ test "group removal: a batch drops only its own members and can return" {
   t.frame(320.0, 200.0, now=0.0)
   let count = t.root().memo(fn() { rf.live().length() })
   for i in 0..<2 {
-    let before = rf.made.untracked()
+    let before = rf.items.changed.untracked()
     assert(count() == 33 && rf.stop_at() != Some(ends[1].id()), "preferred item")
     present.set(false)
     t.frame(320.0, 200.0, now=10.0 + i.to_double() * 100.0)
-    assert(rf.made.untracked() == before + 1, "one change for the batch")
+    assert(rf.items.changed.untracked() == before + 1, "one change for the batch")
     assert(rf.items.length() == 2 && count() == 1, "only survivors")
     assert(t.focus_order().length() == 1 && rf.stop_at() == Some(ends[1].id()), "enabled survivor takes Tab")
     present.set(true)
@@ -73,8 +73,8 @@ test "group removal: the chosen radio can leave and return" {
   })
   let group = groups[0]
   t.frame(320.0, 200.0, now=0.0)
-  let first = group.items[0].node.id()
-  let second = group.items[1].node.id()
+  let first = group.items.list()[0].node.id()
+  let second = group.items.list()[1].node.id()
   assert(t.focus_order().length() == 1 && t.focus_order()[0].id == second, "chosen stop")
   keys.set([4, 1])
   t.frame(320.0, 200.0, now=16.0)
@@ -101,7 +101,7 @@ test "group removal: a membership observer can remove another radio" {
     group.item(root, fn() { 2 }, fn() { "Large" }, fn(_, _) {})
   })
   let observer = make_tree(fn(root) {
-    root.reacts(fn() { group.rove.made.get() }, fn(_) {
+    root.reacts(fn() { group.rove.items.follow(); group.rove.items.changed.untracked() }, fn(_) {
       if second.alive() > 0 { second.dispose() }
     }, at_start=false)
   })
@@ -193,13 +193,12 @@ test "group removal: a radio stop read alone can cache the intermediate choice" 
     group.item(root, fn() { 1 }, fn() { "Small" }, fn(_, _) {})
   })
   let stop = first.root().memo(fn() { group.stop_at_id(None) })
-  let id = second.focus_order()[0].id
-  let chosen = RoveId::{ tree: second.root().tree_id(), at: id.at, gen: id.gen }
+  let chosen = member_in(second.root(), second.focus_order()[0].id)
   signals::batch(fn() {
     third.dispose()
     assert(stop() == Some(chosen), "cached choice")
     second.dispose()
   })
-  assert(stop() == Some(rove_id(group.items[0].node)), "last radio wins")
+  assert(stop() == Some(member_id(group.items.list()[0].node)), "last radio wins")
   first.dispose()
 }

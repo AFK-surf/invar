@@ -11,7 +11,7 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
     ss_rect(a, i, ((i * 7) % 25).to_double(), 12.0, 6.0, 10.0)
     a[i * inst_size + 5] = 1.0f
   }
-  let f = group_info(a, 100, moves=ss_moves_all(100)).fixed
+  let f = group_info(a, 100, moves=ss_moves_all(100)).shift_note()
   shift_check(f.py.length() == 1 && f.py[0] == 12.0f && f.px.length() == 25, "glyphs")
   shift_check(f.hx.length() == 2 && f.hy.length() == 2 && f.mx.is_empty() && f.my.is_empty(), "edges")
   for i in 0..<25 { shift_check(f.px[i] == Float::from_int(i), "sorted") }
@@ -30,6 +30,30 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
   shift_check(values.length() == 34 && values[0] == -inf && values[32] == inf && values[33] != values[33], "long non-finite set")
   for i in 0..<31 { shift_check(values[i + 1] == Float::from_int(i), "long set") }
   shift_check(empty.px.is_empty() && empty_shift_floats.is_empty(), "empty untouched")
+}
+
+test "shift: of a hundred groups set only the one a shift asks is gone through for it" {
+  let d = Damage::new()
+  let a = FixedArray::make(40 * inst_size, f0)
+  for i in 0..<40 {
+    ss_rect(a, i, ((i * 7) % 40).to_double(), 12.0, 6.0, 10.0)
+    a[i * inst_size + 5] = 1.0f
+  }
+  for id in 1..=100 { d.group_set(id, a, 40, moves=ss_moves_all(40), frozen=true) }
+  let noted = fn() {
+    let mut n = 0
+    for id in 1..=100 {
+      if d.groups.get(id) is Some(g) && g.noted is Some(_) { n += 1 }
+    }
+    n
+  }
+  for by in [0.0, 0.25, -19.75] {
+    let f = FixedArray::make(2 * inst_size, f0)
+    ss_head(f, 0, 1, 40, 0.0, by, 0.0, 0.0, 400.0, 600.0)
+    ss_head(f, 1, 2, 40, 0.0, 700.0, 0.0, 0.0, 400.0, 600.0)
+    let _ = d.next(f, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    shift_check(noted() == if by == -19.75 { 1 } else { 0 }, "moved to \{by}: \{noted()} of a hundred gone through")
+  }
 }
 
 fn shift_compare(c : Float, old : Float, next : Float, delta : Double, pixels : Double, scale : Double) -> Unit {
@@ -70,33 +94,30 @@ test "shift: soft position fast path agrees with scalar pixel rounding" {
   }
 }
 
-test "group: first writes detach all seven shared empty values" {
-  let a = FixedArray::make(6 * inst_size, f0)
-  for i in 0..<6 { ss_rect(a, i, 5.0, 5.0, 10.0, 10.0) }
+test "group: first writes detach all five shared empty values" {
+  let a = FixedArray::make(5 * inst_size, f0)
+  for i in 0..<5 { ss_rect(a, i, 5.0, 5.0, 10.0, 10.0) }
   let e = group_info(a, 1)
   let other = group_info(a, 1)
   shift_check(!physical_equal(e.own, other.own), "own rect")
   shift_check(physical_equal(e.local_rot, empty_group_rect) && physical_equal(e.fixed_rot, empty_fixed_rot), "rotation defaults")
-  shift_check(physical_equal(e.glass, empty_group_glass) && physical_equal(e.layers, empty_group_rects) && physical_equal(e.bands, empty_group_bands), "effect defaults")
+  shift_check(physical_equal(e.layers, empty_group_rects), "effect defaults")
   shift_check(physical_equal(e.items, empty_group_items) && physical_equal(e.heads, empty_group_ats), "header defaults")
   a[5] = 1.0f
   a[32] = 0.5f
   a[inst_size + 5] = 1.0f
   a[inst_size + 32] = 0.5f
   a[2 * inst_size + 5] = 5.0f
-  a[2 * inst_size + 20] = -1.0f
   a[3 * inst_size + 5] = 14.0f
-  a[4 * inst_size + 5] = 11.0f
-  a[4 * inst_size + 13] = 1.0f
-  ss_head(a, 5, 12, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
-  let moves = FixedArray::make(6, 0)
+  ss_head(a, 4, 12, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  let moves = FixedArray::make(5, 0)
   moves[0] = 256
   for _ in 0..<2 {
-    let g = group_info(a, 6, moves~)
+    let g = group_info(a, 5, moves~)
     shift_check(!g.local_rot.empty() && g.fixed_rot.length() == 1, "rotations")
-    shift_check(g.glass.length() == 1 && g.layers.length() == 1 && g.bands.length() == 1, "effects")
+    shift_check(g.is_glass && g.layers.length() == 1, "effects")
     shift_check(g.items.length() == 2 && g.heads.length() == 1, "header")
-    shift_check(e.local_rot.empty() && e.fixed_rot.is_empty() && e.glass.is_empty() && e.layers.is_empty() && e.bands.is_empty() && e.items.is_empty() && e.heads.is_empty(), "empty group unchanged")
+    shift_check(e.local_rot.empty() && e.fixed_rot.is_empty() && !e.is_glass && e.layers.is_empty() && e.items.is_empty() && e.heads.is_empty(), "empty group unchanged")
   }
 }
 
@@ -105,10 +126,9 @@ test "group: stale keeps small maps and releases large ones" {
   for n in [0, 1, 1024, 1025] {
     let before = d.stale
     for i in 0..<n { d.stale.set(i, None) }
-    d.stale_glass_n = 1
     d.stale_layers_n = 2
     d.stale_clear()
-    shift_check(d.stale.length() == 0 && d.stale_glass_n == 0 && d.stale_layers_n == 0, "cleared")
+    shift_check(d.stale.length() == 0 && d.stale_layers_n == 0, "cleared")
     shift_check(physical_equal(before, d.stale) == (n <= 1024), "reuse threshold")
   }
 }
@@ -116,17 +136,16 @@ test "group: stale keeps small maps and releases large ones" {
 test "group: window_take keeps stale entries and counts across an in-place clear" {
   let d = Damage::new()
   let a = mk_frame([(0.0, 0.0, 80.0, 80.0, 14), (5.0, 5.0, 40.0, 40.0, 6), (0.0, 0.0, 80.0, 80.0, 15)])
-  a[inst_size + 20] = -5.0f
   d.group_set(1, a, 3)
   gd_next(d, gd_frame([(1, 0, 3, 0.0, 0.0)]))
   d.group_drop(1)
   d.group_set(2, mg_dot(10.0, 10.0), 1)
-  shift_check(d.stale.length() == 2 && d.stale_glass_n == 1 && d.stale_layers_n == 1 && mg_counts_ok(d), "before take")
+  shift_check(d.stale.length() == 2 && d.stale_layers_n == 1 && mg_counts_ok(d), "before take")
   let restore = d.window_take()
   let before = d.stale
   gd_next(d, gd_frame([(2, 0, 1, 0.0, 0.0)]))
   shift_check(physical_equal(before, d.stale) && before.length() == 0 && mg_counts_ok(d), "cleared in place")
   restore()
   shift_check(d.stale.length() == 2 && d.stale.get(1) is Some(Some(_)) && d.stale.get(2) is Some(None), "restored stale entries")
-  shift_check(d.stale_glass_n == 1 && d.stale_layers_n == 1 && mg_counts_ok(d), "restored stale counts")
+  shift_check(d.stale_layers_n == 1 && mg_counts_ok(d), "restored stale counts")
 }

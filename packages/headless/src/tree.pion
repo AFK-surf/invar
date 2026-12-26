@@ -248,9 +248,9 @@ pub struct Tree[K] {
   priv off : () -> Bool
   priv rove : RovingFocus
   priv recovery : FocusRecovery
-  priv mut entries : Array[TreeEntry[K]]
+  priv entries : Members[TreeEntry[K]]
   priv typeahead : Typeahead
-  priv selection : SelectionModel[view::NodeId]
+  priv selection : SelectionModel[MemberId]
 }
 
 ///|
@@ -278,8 +278,7 @@ pub fn Tree::focus_stop[K](self : Tree[K], visible? : Bool) -> Bool {
 pub fn Tree::focus_key[K : Eq](self : Tree[K], key : K, visible? : Bool) -> Bool {
   let visible = visible.unwrap_or(true)
 
-  for let mut i = 0; i < self.entries.length(); i = i + 1 {
-    let e = self.entries[i]
+  for e in self.entries.shown() {
     if e.key == key && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
       return e.node.ask_focus(visible=visible)
     }
@@ -360,52 +359,21 @@ pub fn TreeItem::pressed(self : TreeItem) -> Bool {
 }
 
 ///|
-/// Map a list of item NodeIds back to their caller keys in order.
-fn Tree::keys_of[K](self : Tree[K], ids : Array[view::NodeId]) -> Array[K] {
-  let out : Array[K] = []
-  for id in ids {
-    for let mut i = 0; i < self.entries.length(); i = i + 1 {
-      let e = self.entries[i]
-      if e.node.id() == id {
-        out.push(e.key)
-        break
-      }
-    }
-  }
-  out
+/// Map a list of items back to their caller keys in order.
+fn Tree::keys_of[K](self : Tree[K], ids : Array[MemberId]) -> Array[K] {
+  selection_keys(self.entries, ids, fn(e) { e.key })
 }
 
 ///|
-/// All living item NodeIds in visual tree order, currently selected IDs, and a disabled predicate on NodeId.
-fn Tree::selection_inputs[K](self : Tree[K]) -> (Array[view::NodeId], Array[view::NodeId], (view::NodeId) -> Bool) {
-  // sort tree entries in visual tree order so Shift-range and Ctrl+A match display order.
-  sort_views_by_tree_order(self.entries, fn(e) { e.node })
-  let all_ids : Array[view::NodeId] = []
-  let cur_ids : Array[view::NodeId] = []
-  for e in self.entries {
-    if e.node.alive() && view_attached(e.node) {
-      let id = e.node.id()
-      all_ids.push(id)
-      if signals::untracked(fn() { (self.is_selected)(e.key) }) {
-        cur_ids.push(id)
-      }
-    }
-  }
-  let is_off = fn(id : view::NodeId) -> Bool {
-    for let mut i = 0; i < self.entries.length(); i = i + 1 {
-      let e = self.entries[i]
-      if e.node.id() == id {
-        return !e.node.takes_input() || signals::untracked(e.off)
-      }
-    }
-    true
-  }
-  (all_ids, cur_ids, is_off)
+/// All living items in visual tree order, the ones currently selected, and which are disabled.
+fn Tree::selection_inputs[K](self : Tree[K]) -> (Array[MemberId], Array[MemberId], (MemberId) -> Bool) {
+  selection_inputs(self.entries, fn(e) { (self.is_selected)(e.key) }, fn(e) { (e.off)() })
 }
 
 ///|
 /// Find the nearest living enabled ancestor node of `start_parent` by walking `parent_key` links.
 fn Tree::living_ancestor[K : Eq](self : Tree[K], start_parent : Option[K], exclude_id : view::NodeId) -> Option[view::View] {
+  let rows = self.entries.list()
   let visited : Array[K] = []
   let mut cur = start_parent
   while cur is Some(pk) {
@@ -414,8 +382,7 @@ fn Tree::living_ancestor[K : Eq](self : Tree[K], start_parent : Option[K], exclu
     }
     visited.push(pk)
     let mut found : Option[TreeEntry[K]] = Option::None
-    for let mut i = 0; i < self.entries.length(); i = i + 1 {
-      let e = self.entries[i]
+    for e in rows {
       if e.key == pk {
         found = Some(e)
         break
@@ -468,7 +435,7 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
     off: disabled,
     rove: RovingFocus::new(axis=GroupAxis::Vertical, roving=true, wraps=false),
     recovery: FocusRecovery::new(),
-    entries: [],
+    entries: Members::new(fn(e) { e.node }),
     typeahead: Typeahead::new(window_ms=typeahead_ms),
     selection: SelectionModel::new(multiple=multiple),
   }
@@ -493,12 +460,12 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
         if tree_is_shift_move_key(k) {
           if tr.selection.anchor() is Option::None {
             if v.tree.focused_now().0 is Some(f) {
-              tr.selection.set_anchor(Some(f))
+              tr.selection.set_anchor(Some(member_in(v, f)))
             }
           }
           if tr.rove.step(k.code) is Some(target) {
             let (all_ids, cur_ids, is_off) = tr.selection_inputs()
-            let next_ids = tr.selection.select_range(all_ids, cur_ids, target.id(), disabled=is_off)
+            let next_ids = tr.selection.select_range(all_ids, cur_ids, member_id(target), disabled=is_off)
             many(tr.keys_of(next_ids))
             return true
           }
@@ -506,65 +473,29 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
       }
       if k.mods == 0 {
         if k.code == expand_key {
-          if v.tree.focused_now().0 is Some(fid) {
-            let mut focused_entry : Option[TreeEntry[K]] = Option::None
-            for let mut i = 0; i < tr.entries.length(); i = i + 1 {
-              if tr.entries[i].node.id() == fid {
-                focused_entry = Some(tr.entries[i])
-                break
-              }
-            }
-            match focused_entry {
-              Some(e) =>
-              if (e.has_children)() {
-                if !(tr.is_expanded)(e.key) {
-                  (tr.set_expanded)(e.key, true)
-                  return true
-                } else {
-                  // sync entries to visual tree order before descending to first enabled child.
-                  sort_views_by_tree_order(tr.entries, fn(x) { x.node })
-                  for let mut i = 0; i < tr.entries.length(); i = i + 1 {
-                    let c = tr.entries[i]
-                    if c.parent_key == Some(e.key) && view_attached(c.node) && c.node.takes_input() && !(c.off)() {
-                      c.node.ask_focus(visible=true) |> ignore
-                      return true
-                    }
-                  }
-                  return true
-                }
-              }
-              Option::None => ()
+          guard tr.entries.focused_in(v) is Some(e) && (e.has_children)() else { return false }
+          if !(tr.is_expanded)(e.key) {
+            (tr.set_expanded)(e.key, true)
+            return true
+          }
+          // down to its first enabled child, as they are shown
+          for c in tr.entries.shown() {
+            if c.parent_key == Some(e.key) && view_attached(c.node) && c.node.takes_input() && !(c.off)() {
+              c.node.ask_focus(visible=true) |> ignore
+              break
             }
           }
-          return false
+          return true
         }
         if k.code == collapse_key {
-          if v.tree.focused_now().0 is Some(fid) {
-            let mut focused_entry : Option[TreeEntry[K]] = Option::None
-            for let mut i = 0; i < tr.entries.length(); i = i + 1 {
-              if tr.entries[i].node.id() == fid {
-                focused_entry = Some(tr.entries[i])
-                break
-              }
-            }
-            match focused_entry {
-              Some(e) =>
-              if (e.has_children)() && (tr.is_expanded)(e.key) {
-                (tr.set_expanded)(e.key, false)
-                return true
-              } else {
-                match tr.living_ancestor(e.parent_key, fid) {
-                  Some(anc) => {
-                    anc.ask_focus(visible=true) |> ignore
-                    return true
-                  }
-                  Option::None => ()
-                }
-              }
-              Option::None => ()
-            }
+          guard tr.entries.focused_in(v) is Some(e) else { return false }
+          if (e.has_children)() && (tr.is_expanded)(e.key) {
+            (tr.set_expanded)(e.key, false)
+            return true
           }
-          return false
+          guard tr.living_ancestor(e.parent_key, e.node.id()) is Some(anc) else { return false }
+          anc.ask_focus(visible=true) |> ignore
+          return true
         }
         if tr.rove.step(k.code) is Some(_) {
           return true
@@ -572,14 +503,10 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
       }
       let live = tr.rove.live()
       tr.typeahead.handle_key(k, live, fn(i) {
-        let id = live[i].id()
-        for let mut j = 0; j < tr.entries.length(); j = j + 1 {
-          let x = tr.entries[j]
-          if x.node.id() == id {
-            return (x.text)()
-          }
+        match tr.entries.get(member_id(live[i])) {
+          Some(e) => (e.text)()
+          None => ""
         }
-        ""
       })
     })
     |> ignore
@@ -611,12 +538,6 @@ fn tree_is_shift_move_key(k : view::Key) -> Bool {
 /// What a tree's node `v` says: a `Tree` called `label`.
 fn tree_wire_root(v : view::View, label : () -> String) -> Unit {
   v.says(.By(fn() { Some(view::said(.Tree, label=label())) })) |> ignore
-}
-
-///|
-/// Whether a tree item's node `node` (none of `self_id`'s) can take the focus now, enabled where `off` says not.
-fn tree_node_takes(node : view::View, self_id : view::NodeId, off : () -> Bool) -> Bool {
-  node.id() != self_id && node.alive() && view_attached(node) && node.takes_input() && !off()
 }
 
 ///|
@@ -655,98 +576,27 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     let off = tree_item_off(self.off, disabled)
     let on = fn() { (self.is_selected)(key) }
     let exp = fn() { (self.is_expanded)(key) }
-    let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
-    self.entries.push(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
-    // keep tree entries in visual tree order as dynamic branches mount.
-    insert_last_by_tree_order(self.entries, fn(e) { e.node })
-    let ancestor_fallback = fn() -> Option[view::View] {
-      if self.living_ancestor(parent_key, v.id()) is Some(anc) {
-        return Some(anc)
-      }
-      let n = self.entries.length()
-      if n == 0 {
-        return Option::None
-      }
-      // when `v` is still attached, sync live tree order before fallback neighbor scan.
-      let mut has_v = false
-      for let mut i = 0; i < n; i = i + 1 {
-        if self.entries[i].node.id() == v.id() {
-          has_v = true
-          break
-        }
-      }
-      if has_v && view_attached(v) {
-        sort_views_by_tree_order(self.entries, fn(e) { e.node })
-      }
-      let mut found_idx : Option[Int] = Option::None
-      for let mut i = 0; i < n; i = i + 1 {
-        if self.entries[i].node.id() == v.id() {
-          found_idx = Some(i)
-          break
-        }
-      }
-      let (start_fwd, start_bwd) = match found_idx {
-        Some(idx) => (idx + 1, idx - 1)
-        Option::None => {
-          let p = removed_pos.v.unwrap_or(0)
-          (p, p - 1)
-        }
-      }
-      let vid = v.id()
-      for i in start_fwd..<n {
-        let e = self.entries[i]
-        if tree_node_takes(e.node, vid, e.off) {
-          return Some(e.node)
-        }
-      }
-      let mut i = if start_bwd < n { start_bwd } else { n - 1 }
-      while i >= 0 {
-        let e = self.entries[i]
-        if tree_node_takes(e.node, vid, e.off) {
-          return Some(e.node)
-        }
-        i = i - 1
-      }
-      Option::None
-    }
+    self.entries.add(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
     look(v, TreeItem::{ node: v, on: on, exp: exp, has_kids: has_children, lvl: level, chk: chk, off: off })
     tree_wire_item(v, off, has_children, exp, chk, level, label, on, fn() {
       if off() {
         return
       }
-      self.selection.set_anchor(Some(v.id()))
+      self.selection.set_anchor(Some(member_id(v)))
       if self.multiple || !on() {
         (self.pick)(key)
       }
     })
     // Register ancestor-first focus recovery before `rove.add` so parent collapse returns focus to the parent node
     // rather than jumping to the next sibling.
-    self.recovery.track_with(v, fn() { ancestor_fallback }, false)
-    v.owns(fn() {
-      let mut pos : Option[Int] = Option::None
-      for let mut i = 0; i < self.entries.length(); i = i + 1 {
-        if self.entries[i].node.id() == v.id() {
-          pos = Some(i)
-          break
+    self.recovery.track_with(v, fn() {
+      fn() {
+        match self.living_ancestor(parent_key, v.id()) {
+          Some(anc) => Some(anc)
+          None => self.rove.beside(v)
         }
       }
-      removed_pos.v = pos
-      let mut write = 0
-      for let mut read = 0; read < self.entries.length(); read = read + 1 {
-        let e = self.entries[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.entries[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.entries.truncate(write)
-      if self.entries.is_empty() {
-        self.entries = []
-      }
-    })
-    |> ignore
+    }, false)
     self.rove.add(v, disabled=off, preferred=on)
   })
 }

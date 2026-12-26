@@ -1,0 +1,64 @@
+import "signals"
+import "view"
+
+// One group whose members stand in two windows, each window with a focused member of its own: the one of them that goes
+// hands its focus on beside it, whichever of the two was focused last.
+fn rove_two_windows(other_first : Bool) -> (view::View, view::View, view::View, view::View, view::Tree, view::Tree, signals::Signal[Bool]) {
+  let rf = RovingFocus::new()
+  let here = signals::signal(true)
+  let a_rows : Array[view::View] = []
+  let b_rows : Array[view::View] = []
+  let row = fn(p : view::View, into : Array[view::View]) {
+    p.box(fn(v) {
+      v.focusable(true)
+      rf.add(v)
+      into.push(v)
+    })
+    |> ignore
+  }
+  let a = make_tree(fn(root) {
+    root.show(fn() { here.get() }, fn(s) { row(s, a_rows) }, at_once=true) |> ignore
+    row(root, a_rows)
+  })
+  let b = make_tree(fn(root) {
+    row(root, b_rows)
+    row(root, b_rows)
+    row(root, b_rows)
+  })
+  a.frame(200.0, 100.0, now=0.0) |> ignore
+  b.frame(200.0, 100.0, now=0.0) |> ignore
+  if other_first {
+    b_rows[1].ask_focus(visible=true) |> ignore
+    b.frame(200.0, 100.0, now=16.0) |> ignore
+  }
+  a_rows[0].ask_focus(visible=true) |> ignore
+  a.frame(200.0, 100.0, now=16.0) |> ignore
+  if !other_first {
+    b_rows[1].ask_focus(visible=true) |> ignore
+    b.frame(200.0, 100.0, now=16.0) |> ignore
+  }
+  (a_rows[0], a_rows[1], b_rows[0], b_rows[1], a, b, here)
+}
+
+test "rove two windows: the focused member of the one last focused goes, the focus handed on beside it" {
+  let (a0, a1, _, b1, a, b, here) = rove_two_windows(true)
+  assert(a0.focused() && b1.focused(), "one in each")
+  here.set(false)
+  a.frame(200.0, 100.0, now=32.0) |> ignore
+  a.frame(200.0, 100.0, now=48.0) |> ignore
+  assert(a1.focused(), "handed on beside it")
+  a.dispose()
+  b.dispose()
+}
+
+test "rove two windows: the focused member of the other goes, the focus handed on beside it" {
+  let (a0, a1, _, b1, a, b, here) = rove_two_windows(false)
+  assert(a0.focused() && b1.focused(), "one in each")
+  assert(a0.id() != b1.id(), "not alike in number")
+  here.set(false)
+  a.frame(200.0, 100.0, now=32.0) |> ignore
+  a.frame(200.0, 100.0, now=48.0) |> ignore
+  assert(a1.focused(), "handed on beside it")
+  a.dispose()
+  b.dispose()
+}

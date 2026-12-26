@@ -185,8 +185,15 @@ fn table_has_preceding_cased(s : String, start : Int, end : Int, cased : ImmArra
 
 fn table_unicode_lower(s : String) -> String {
   let n = s.length()
-  let sb = StringBuilder::with_capacity(n)
   let mut i = 0
+  while i < n && s.code_unit_at(i) < 0x80 {
+    i = i + 1
+  }
+  if i == n {
+    return ascii_lower(s)
+  }
+  i = 0
+  let sb = StringBuilder::with_capacity(n)
   let mut lower : Option[ImmArray[Int]] = None
   let mut context : Option[(ImmArray[Int], ImmArray[Int])] = None
   let mut context_start = 0

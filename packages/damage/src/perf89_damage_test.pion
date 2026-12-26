@@ -1,8 +1,6 @@
 // Perf-89 parity tests for `packages/damage`:
 // - Pointer-advance `Damage::units_of` matches expected units & `heads_at` across empty,
 //   plain, multi-header, consecutive-header, trailing-header, and clamped-span frames.
-// - Pointer-advance `pieces_from` matches expected boundary across empty, none, trailing,
-//   non-trailing, and all kind-12 frames.
 
 fn d89_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -60,25 +58,4 @@ test "perf89: pointer-advance units_of matches reference across header layouts" 
   d89_check(n2 == 2, "clamped spans must yield 2 units")
   d89_check(u2[0] == 0.0 && u2[inst_size] == 1.0, "clamped unit x mismatch")
   d89_check(d.heads_at.length() == 2 && d.heads_at[0] == (0, 0) && d.heads_at[1] == (1, 1), "clamped heads_at mismatch")
-}
-
-test "perf89: pointer-advance pieces_from matches reference across edge layouts" {
-  d89_check(pieces_from(make_floats(0, f0), 0) == 0, "empty pieces_from must be 0")
-
-  let a = make_floats(5 * inst_size, f0)
-  d89_check(pieces_from(a, 5) == 5, "no kind-12 must return 5")
-
-  // Trailing 2 kind-12 instances.
-  a[3 * inst_size + 5] = 12.0
-  a[4 * inst_size + 5] = 12.0
-  d89_check(pieces_from(a, 5) == 3, "trailing 2 kind-12 must return 3")
-
-  // Non-trailing kind-12 at index 0 must not be crossed past non-12 index 2.
-  a[0 * inst_size + 5] = 12.0
-  d89_check(pieces_from(a, 5) == 3, "non-trailing kind-12 must stay at 3")
-
-  // All kind-12 instances.
-  a[1 * inst_size + 5] = 12.0
-  a[2 * inst_size + 5] = 12.0
-  d89_check(pieces_from(a, 5) == 0, "all kind-12 must return 0")
 }

@@ -1,0 +1,144 @@
+// Plays of told_test.pion for a list as an app scrolls one, which its own do not make: a list's group holding its rows'
+// headers and, among them, the list's own icons and words, set anew each frame with the rows that show alone, moved by
+// whole pixels or parts of one; rows and icons put in, taken out, changed, swapped, and alike, many in one place; the
+// list's header moved by itself, faded, and what lies over it moved. Held to the frame drawn whole as told_test's are.
+
+/// One row: the group its header draws, and what of the list's own stands on it (`under`: drawn before the header).
+struct TdListRow {
+  mut group : Int
+  id : Int
+  mut own : Array[TdUnit]
+  mut under : Bool
+}
+
+/// One of a row's own at `x`, its place down told from the row's top.
+fn td_list_icon(w : TdWorld, x : Double, alike : Bool, cut : Array[Double]) -> TdUnit {
+  let r = w.r
+  let kind = [4, 1, 0, 4, 1][r.below(5)]
+  let a = td_plain(r, kind, x, 1.0 + r.below(3).to_double() * 0.5, if kind == 1 { 6.0 } else { 8.0 }, 8.0, cut)
+  if alike {
+    for j in 8..<16 { td_put(a, j, if j < 12 { 0.5 } else if kind == 1 { 0.25 } else { 0.0 }) }
+  }
+  if kind == 4 { td_put(a, 20, 7.0) }
+  if r.one_in(8) { td_cut_round(r, a, false) }
+  if r.one_in(12) { td_fade(r, a) }
+  w.new_unit(a)
+}
+
+/// The frames of play `seed`.
+fn td_list_frames(seed : Int, frames : Int) -> Array[TdFrame] {
+  let w = TdWorld::{ r: TdRng::{ s: seed.to_int64() * 7919L + 29L }, units: [], groups: Map::new(), set: [], drawn: [], ids: 0 }
+  let r = w.r
+  let clip = [[6.0, 6.0, 194.0, 134.0], [0.0, 0.0, 200.0, 140.0], [6.5, 6.5, 194.5, 133.5], [0.0, 20.0, 200.0, 140.0]][r.below(4)]
+  let high = [12.0, 14.0, 20.0][r.below(3)]
+  let alike = r.one_in(2)
+  let in_one_place = r.one_in(4)
+  let rowcut = r.one_in(4)
+  let icons = r.below(4)
+  let cut = if r.one_in(2) { clip } else { td_open }
+  let ground = td_plain(r, 0, 0.0, 0.0, 200.0, 140.0, [0.0, 0.0, 1.0e6, 1.0e6])
+  td_put(ground, 11, 1.0)
+  let ground = w.new_unit(ground)
+  let made_row = fn() -> TdListRow {
+    let id = w.new_ids()
+    let own : Array[TdUnit] = []
+    let n = if r.one_in(3) { r.below(4) } else { icons }
+    for k in 0..<n { own.push(td_list_icon(w, if in_one_place { 170.0 } else { 150.0 + k.to_double() * 11.0 }, alike, cut)) }
+    let units = w.row(0.0, td_open)
+    // (as wide as the list)
+    td_put(units[0].a, 2, 180.0)
+    if alike { for u in units { for j in 8..<12 { td_put(u.a, j, 0.375) } } }
+    w.put(100 + id, units)
+    TdListRow::{ group: 100 + id, id, own, under: r.one_in(8) }
+  }
+  let rows : Array[TdListRow] = []
+  for _ in 0..<40 { rows.push(made_row()) }
+  let mut scroll = 100.0
+  let mut head_y = 0.0
+  let mut fade = 0.0
+  let list_id = w.new_ids()
+  let mut group = 50000
+  let mut over : Option[TdUnit] = None
+  let thumb = if r.one_in(3) { Some(w.new_unit(td_plain(r, 0, 188.0, 30.0, 4.0, 20.0, cut))) } else { None }
+  let loose = if r.one_in(4) { Some(td_list_icon(w, 90.0, alike, cut)) } else { None }
+  let out : Array[TdFrame] = []
+  for f in 0..<frames {
+    let mut said = ""
+    if f > 0 {
+      let by = [0.0, 0.0, 3.0, -3.0, 5.0, -7.0, high, -high, high * 2.0, 1.0, -1.0, 0.5, 0.25, 17.0, -17.0, 40.0, 4.0, 8.0, -8.0, 6.0][r.below(20)]
+      scroll += by
+      said += " by \{by}"
+      let first = (scroll / high).floor().to_int()
+      let some = fn() -> Int { let i = first + r.below(12); if i < 0 { 0 } else if i >= rows.length() { rows.length() - 1 } else { i } }
+      for _ in 0..<r.below(3) {
+        let i = some()
+        let row = rows[i]
+        match r.below(12) {
+          0 => { said += " look"; if !row.own.is_empty() { let k = r.below(row.own.length()); let a = row.own[k].a.copy(); td_look(r, a); let own = row.own.copy(); own[k] = TdUnit::{ ..own[k], a }; row.own = own } }
+          1 => { said += " come"; let own = row.own.copy(); own.insert(r.below(own.length() + 1), td_list_icon(w, 140.0 + r.below(40).to_double(), alike, cut)); row.own = own }
+          2 => { said += " gone"; if !row.own.is_empty() { let own = row.own.copy(); let _ = own.remove(r.below(own.length())); row.own = own } }
+          3 => { said += " swap"; if row.own.length() > 1 { let own = row.own.copy(); let u = own.remove(0); own.push(u); row.own = own } }
+          4 => { said += " row anew"; if w.groups.get(row.group) is Some(units) { let units = units.copy(); w.edit(units, [8, 0, 2, 1][r.below(4)]); let id = if r.one_in(2) { row.group } else { 100 + w.new_ids() }; w.put(id, units); row.group = id } }
+          5 => { said += " row out"; if rows.length() > 30 { let _ = rows.remove(i) } }
+          6 => { said += " row in"; rows.insert(i, made_row()) }
+          7 => { said += " icon moved"; if !row.own.is_empty() { let k = r.below(row.own.length()); let a = row.own[k].a.copy(); td_move(a, (r.below(9) - 4).to_double() * 0.5, (r.below(5) - 2).to_double() * 0.5, r.one_in(2)); let own = row.own.copy(); own[k] = TdUnit::{ ..own[k], a }; row.own = own } }
+          8 => { said += " head moved"; head_y = (r.below(9) - 4).to_double() }
+          9 => { said += " under"; row.under = !row.under }
+          10 => {
+            said += " over"
+            over = if over is Some(_) && r.one_in(3) { None } else {
+              let glass = r.one_in(2)
+              let a = td_plain(r, if glass { 6 } else { 0 }, r.below(150).to_double(), r.below(110).to_double(), 20.0 + r.below(30).to_double(), 10.0 + r.below(20).to_double(), [0.0, 0.0, 1.0e6, 1.0e6])
+              if glass { td_put(a, 7, r.below(3).to_double()); td_put(a, 20, -1.0) }
+              Some(w.new_unit(a))
+            }
+          }
+          _ => { if r.one_in(4) { said += " fade"; fade = r.below(3).to_double() * 0.25 } }
+        }
+      }
+    }
+    // (the rows that show, and one past either edge)
+    let list : Array[TdUnit] = []
+    if thumb is Some(t) && r.one_in(2) { list.push(t) }
+    for i, row in rows {
+      let y = i.to_double() * high - scroll + clip[1] - head_y
+      if y < clip[1] - head_y - high * 1.5 || y > clip[3] - head_y + high * 0.5 { continue }
+      let h = w.head(row.group, 0.0, y, if rowcut { [0.0, y, 184.0, y + 9.0] } else { [0.0, 0.0, 0.0, 0.0] })
+      let head = TdUnit::{ ..h, id: row.id }
+      if !row.under { list.push(head) }
+      for u in row.own {
+        let a = u.a.copy()
+        td_move(a, 0.0, y, true)
+        // (its cut stays the list's)
+        for j in 0..<4 { td_put(a, 16 + j, cut[j]) }
+        list.push(TdUnit::{ ..u, a, moves: 0x3FFF0 })
+      }
+      if row.under { list.push(head) }
+    }
+    if loose is Some(u) { list.push(u) }
+    if thumb is Some(t) { let a = t.a.copy(); td_put(a, 1, 10.0 + scroll * 0.125 - (scroll * 0.125 / 80.0).floor() * 80.0); list.push(TdUnit::{ ..t, a }) }
+    if !r.one_in(3) { group += 1 }
+    w.put(group, list)
+    let h = w.head(group, 0.0, head_y, clip)
+    td_put(h.a, 11, fade)
+    let units = [ground, TdUnit::{ ..h, id: list_id }]
+    if over is Some(u) { units.push(u) }
+    let sets : Array[(Int, Array[TdUnit])] = []
+    for id in w.set { if w.groups.get(id) is Some(units) { sets.push((id, units.copy())) } }
+    out.push(TdFrame::{ units, sets, drawn: [], said })
+    w.set.clear()
+  }
+  out
+}
+
+///|
+test "told: a list scrolled with its own among its rows is drawn as the frame whole" {
+  let tally = TdTally::new()
+  for seed in 0..<60 {
+    let made = td_list_frames(90000 + seed, 20)
+    if td_play(made, 1 + seed % 2, seed / 2 % 4 == 0, tally) is Some((f, what)) {
+      td_check(false, "list play \{seed} at \{1 + seed % 2}x frame \{f} (\{made[f].said} ): \{what}")
+    }
+  }
+  td_check(tally.shifts > 200 && tally.parted > 200, "said as shifts \{tally.shifts}, in parts \{tally.parted}")
+}

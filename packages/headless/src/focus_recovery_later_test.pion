@@ -341,3 +341,34 @@ test "resume focus: a replacement registered before removal can fill the gap" {
   debug_assert(rows[3].focused(), "new member in the old slot")
   tree.dispose()
 }
+
+test "focus recovery: a tree's row disabled with none to take the focus keeps it, and hands it on beside it as it goes" {
+  let last_off = signals::signal(false)
+  let others_off = signals::signal(true)
+  let here = signals::signal(true)
+  let rows : Array[view::View] = []
+  let t = view::Tree::new(fn(root : view::View) {
+    tree(root, fn() { "Files" }, fn(_k) { false }, fn(_k : String) { () }, fn(_k) { true }, fn(_k, _b) { () }, fn(v, tr : Tree[String]) {
+      let look = fn(_n : view::View, _i : TreeItem) { () }
+      rows.push(tr.item(v, "before", fn() { "before" }, look, disabled=fn() { others_off.get() }))
+      v.show(fn() { here.get() }, fn(s) { rows.push(tr.item(s, "it", fn() { "it" }, look, disabled=fn() { last_off.get() })) }, at_once=true)
+      |> ignore
+      rows.push(tr.item(v, "after", fn() { "after" }, look, disabled=fn() { others_off.get() }))
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(300.0, 300.0, now=0.0) |> ignore
+  let (before, it, after) = (rows[0], rows[1], rows[2])
+  it.ask_focus(visible=true) |> ignore
+  t.frame(300.0, 300.0, now=16.0) |> ignore
+  last_off.set(true)
+  t.frame(300.0, 300.0, now=32.0) |> ignore
+  assert(it.focused(), "none to take it: kept")
+  others_off.set(false)
+  t.frame(300.0, 300.0, now=48.0) |> ignore
+  assert(it.focused(), "not taken from it as others can")
+  here.set(false)
+  t.frame(300.0, 300.0, now=64.0) |> ignore
+  assert(after.focused() && !before.focused(), "gone: the one after it")
+  t.dispose()
+}

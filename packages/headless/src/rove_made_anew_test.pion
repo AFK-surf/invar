@@ -1,0 +1,40 @@
+import "signals"
+import "view"
+
+// Every member of a group made anew in one change: the last of the old ones goes before the first of the new ones is
+// there, and the focus goes on to one of these all the same.
+fn rove_made_anew(n : Int, from : Int) -> Unit {
+  let gen = signals::signal(0)
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    root.pick(fn() { gen.get() }, fn(p, _) {
+      for _ in 0..<n {
+        p.box(fn(v) {
+          v.focusable(true)
+          group.add(v)
+          rows.push(v)
+        })
+        |> ignore
+      }
+    }, at_once=true)
+  })
+  tree.frame(200.0, 100.0, now=0.0) |> ignore
+  assert(rows[from].ask_focus(visible=true), "one of the old ones")
+  tree.frame(200.0, 100.0, now=16.0) |> ignore
+  gen.set(1)
+  tree.frame(200.0, 100.0, now=32.0) |> ignore
+  tree.frame(200.0, 100.0, now=48.0) |> ignore
+  assert(rows.length() == 2 * n && rows[n].focused(), "the first of the new ones")
+  let order = tree.focus_order()
+  assert(order.length() == 1 && order[0].id == rows[n].id(), "Tab stops on it alone")
+  tree.dispose()
+}
+
+test "rove made anew: the only member of a group" {
+  rove_made_anew(1, 0)
+}
+
+test "rove made anew: three members, the focus on the middle one" {
+  rove_made_anew(3, 1)
+}

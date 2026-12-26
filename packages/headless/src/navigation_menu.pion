@@ -23,47 +23,29 @@ import "view"
 /// What steps along a row of the menu's members (the list's, or a content's links) in the tree's order, the arrows as
 /// Radix's focus group takes them: ← ↑ back and → ↓ on (← → swapped in `rtl`), Home End to the ends, never round.
 struct NavRow {
-  priv mut items : Array[view::View]
-  priv made : signals::Signal[Int]
+  priv items : Members[view::View]
 }
 
 fn NavRow::new() -> NavRow {
-  NavRow::{ items: [], made: signals::signal(0) }
+  NavRow::{ items: Members::new(fn(v) { v }) }
 }
 
 ///|
 /// `v` a member while it lives; passed over while it takes no input (disabled).
 fn NavRow::add(self : NavRow, v : view::View) -> Unit {
-  self.items.push(v)
-  self.made.set(self.made.untracked() + 1)
-  v.owns(fn() {
-    let mut write = 0
-    for let mut read = 0; read < self.items.length(); read = read + 1 {
-      let e = self.items[read]
-      if e.id() != v.id() {
-        if read != write {
-          self.items[write] = e
-        }
-        write = write + 1
-      }
-    }
-    self.items.truncate(write)
-    self.made.set(self.made.untracked() + 1)
-  })
+  self.items.add(v)
 }
 
 ///|
 /// The members that take the focus now, in the tree's order (followed).
 fn NavRow::live(self : NavRow) -> Array[view::View] {
-  self.made.get() |> ignore
-  track_views_slot_order(self.items, fn(e) { e })
-  sort_views_by_tree_order(self.items, fn(e) { e })
   let out : Array[view::View] = Array::with_capacity(self.items.length())
-  for e in self.items {
-    if view_attached(e) && e.takes_input() {
-      out.push(e)
+  for v in self.items.followed() {
+    if view_attached(v) && v.takes_input() {
+      out.push(v)
     }
   }
+  sort_views_by_tree_order(out, fn(v) { v })
   out
 }
 
@@ -150,9 +132,8 @@ pub struct NavigationMenu[K] {
   priv rtl : Option[Bool]
   priv intent : HoverIntent[K]
   priv row : NavRow
-  priv mut triggers : Array[NavTrigger[K]]
-  priv contents : signals::Ref[Array[NavContent[K]]]
-  priv contents_made : signals::Signal[Int]
+  priv triggers : Members[NavTrigger[K]]
+  priv contents : Members[NavContent[K]]
   priv dir : signals::Signal[Int]
   // (the moment Tab was passed on out of the menu from a content whose trigger is the list's last: the list not to take
   // that same key into the content again as it is asked of it)
@@ -190,7 +171,7 @@ fn nav_into_key(axis : GroupAxis, rtl : Option[Bool], menu : view::View) -> Int 
 ///|
 /// The trigger of item `key` standing now, if any.
 fn NavigationMenu::trigger_of[K : Eq](self : NavigationMenu[K], key : K) -> Option[view::View] {
-  for t in self.triggers {
+  for t in self.triggers.list() {
     if t.key == key && t.node.alive() {
       return Some(t.node)
     }
@@ -201,18 +182,16 @@ fn NavigationMenu::trigger_of[K : Eq](self : NavigationMenu[K], key : K) -> Opti
 ///|
 /// The item of trigger `node`, if it is one.
 fn NavigationMenu::key_of[K](self : NavigationMenu[K], node : view::View) -> Option[K] {
-  for t in self.triggers {
-    if t.node.id() == node.id() {
-      return Some(t.key)
-    }
+  match self.triggers.get(member_id(node)) {
+    Some(t) => Some(t.key)
+    None => None
   }
-  None
 }
 
 ///|
 /// The links of item `key`'s content made now that take the focus, in the tree's order (none while it is closed).
 fn NavigationMenu::content_links[K : Eq](self : NavigationMenu[K], key : K) -> Array[view::View] {
-  for c in self.contents.v {
+  for c in self.contents.list() {
     if c.key == key && c.node.alive() {
       return signals::untracked(fn() { c.links.live() })
     }
@@ -291,8 +270,7 @@ pub fn navigation_menu[K : Eq](
   let axis = match orientation { Some(GroupAxis::Vertical) => GroupAxis::Vertical, _ => GroupAxis::Horizontal }
   let disabled = disabled.unwrap_or(nav_never)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v : view::View) {
-    let contents : signals::Ref[Array[NavContent[K]]] = signals::ref_new([])
-    let made = signals::signal(0)
+    let contents : Members[NavContent[K]] = Members::new(fn(c) { c.node })
     let intent = HoverIntent::new(
       open,
       set_open,
@@ -301,11 +279,9 @@ pub fn navigation_menu[K : Eq](
       close_delay_ms?=close_delay_ms,
       // (the contents made now: followed as they come and go)
       keeps=fn() {
-        if made.get() < 0 {
-          return []
-        }
-        let out : Array[view::View] = Array::with_capacity(contents.v.length())
-        for c in contents.v {
+        contents.follow()
+        let out : Array[view::View] = Array::with_capacity(contents.length())
+        for c in contents.list() {
           out.push(c.node)
         }
         out
@@ -320,9 +296,8 @@ pub fn navigation_menu[K : Eq](
       rtl,
       intent,
       row: NavRow::new(),
-      triggers: [],
+      triggers: Members::new(fn(t) { t.node }),
       contents,
-      contents_made: made,
       dir: signals::signal(0),
       tab_out: signals::ref_new(-1.0),
     }
@@ -448,20 +423,7 @@ pub fn NavigationMenu::trigger[K : Eq](self : NavigationMenu[K], parent : view::
   disclosure(parent, label, is_open, fn(v) {
     self.intent.open_now(v, if signals::untracked(is_open) { Option::None } else { Some(key) })
   }, fn(v, d) {
-    self.triggers.push(NavTrigger::{ node: v, key })
-    v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.triggers.length(); read = read + 1 {
-        let t = self.triggers[read]
-        if t.node.id() != v.id() {
-          if read != write {
-            self.triggers[write] = t
-          }
-          write = write + 1
-        }
-      }
-      self.triggers.truncate(write)
-    })
+    self.triggers.add(NavTrigger::{ node: v, key })
     self.row.add(v)
     self.intent.trigger(v, key, disabled=off)
     look(v, d)
@@ -534,22 +496,7 @@ pub fn NavigationMenu::content[K : Eq](self : NavigationMenu[K], parent : view::
   let is_open = fn() { (self.open_)() == Some(key) }
   let make = fn(c : view::View) {
     let links = NavRow::new()
-    self.contents.v.push(NavContent::{ node: c, key, links })
-    self.contents_made.set(self.contents_made.untracked() + 1)
-    c.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.contents.v.length(); read = read + 1 {
-        let e = self.contents.v[read]
-        if e.node.id() != c.id() {
-          if read != write {
-            self.contents.v[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.contents.v.truncate(write)
-      self.contents_made.set(self.contents_made.untracked() + 1)
-    })
+    self.contents.add(NavContent::{ node: c, key, links })
     let close = fn() { self.close_content(key, c) }
     nav_pane_keys(NavPane::{ node: c, links, row: self.row, tab_out: self.tab_out, rtl: self.rtl, menu: self.node, trigger: fn() { self.trigger_of(key) } }, close)
     look(c, NavigationContent::{ node: c, links, dir: fn() { self.dir.get() }, close })

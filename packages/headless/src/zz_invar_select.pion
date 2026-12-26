@@ -13,7 +13,6 @@ struct SelectOptionNode[K] {
   node : view::View
   active_cell : signals::Signal[Bool]
   selected_cell : signals::Signal[Bool]
-  mut idx : Int
 }
 
 fn select_opt_key_eq[K : Eq](a : Option[K], b : Option[K]) -> Bool {
@@ -77,13 +76,11 @@ struct SelectorCore {
   on_open_change : Option[(Bool) -> Unit]
   on_query_change : Option[(String) -> Unit]
   listbox_id : signals::Signal[Option[view::NodeId]]
-  options_rev : signals::Signal[Int]
-  scope_nodes : Array[view::View]
-  scope_rev : signals::Signal[Int]
+  scope_nodes : Members[view::View]
   mut trigger_at : Option[view::View]
-  clears : Array[view::View]
-  popups : Array[view::View]
-  layers : Array[view::View]
+  clears : Members[view::View]
+  popups : Members[view::View]
+  layers : Members[view::View]
   mut stack_at : Option[OverlayStack]
   alive_sig : signals::Signal[Bool]
   mut ta_buf : String
@@ -98,21 +95,8 @@ fn selector_focus_now(v : view::View) -> Bool {
   result
 }
 
-fn selector_remove(nodes : Array[view::View], id : view::NodeId) -> Unit {
-  let mut w = 0
-  let mut i = 0
-  while i < nodes.length() {
-    if nodes[i].id() != id {
-      if i != w { nodes[w] = nodes[i] }
-      w += 1
-    }
-    i += 1
-  }
-  while nodes.length() > w { let _ = nodes.pop() }
-}
-
-fn selector_inside(nodes : Array[view::View], n : view::View) -> Bool {
-  for layer in nodes {
+fn selector_inside(nodes : Members[view::View], n : view::View) -> Bool {
+  for layer in nodes.list() {
     if layer.alive() && n.tree.holds(layer.id(), n.id()) { return true }
   }
   false
@@ -129,7 +113,7 @@ pub struct Selector[K] {
   priv key_label : (K) -> String
   priv key_disabled : Option[(K) -> Bool]
   priv on_selection_change : Option[(Array[K]) -> Unit]
-  priv option_nodes : Array[SelectOptionNode[K]]
+  priv option_nodes : Members[SelectOptionNode[K]]
 }
 
 pub fn Selector::node[K](self : Selector[K]) -> view::View {
@@ -177,7 +161,7 @@ fn Selector::set_active[K : Eq](self : Selector[K], next : Option[K]) -> Unit {
   }
   signals::start_batch()
   self.active_sig.set(next)
-  for e in self.option_nodes {
+  for e in self.option_nodes.list() {
     let was = match prev {
       Some(pk) => e.key == pk
       Option::None => false
@@ -196,21 +180,21 @@ fn Selector::set_active[K : Eq](self : Selector[K], next : Option[K]) -> Unit {
 fn Selector::sync_selected_cells[K : Eq](self : Selector[K], cur : Array[K]) -> Unit {
   signals::start_batch()
   if cur.length() == 0 {
-    for e in self.option_nodes {
+    for e in self.option_nodes.list() {
       if e.selected_cell.untracked() {
         e.selected_cell.set(false)
       }
     }
   } else if cur.length() == 1 {
     let only = cur[0]
-    for e in self.option_nodes {
+    for e in self.option_nodes.list() {
       let now = e.key == only
       if e.selected_cell.untracked() != now {
         e.selected_cell.set(now)
       }
     }
   } else {
-    for e in self.option_nodes {
+    for e in self.option_nodes.list() {
       let mut now = false
       for k in cur { if k == e.key { now = true; break } }
       if e.selected_cell.untracked() != now {
@@ -223,7 +207,7 @@ fn Selector::sync_selected_cells[K : Eq](self : Selector[K], cur : Array[K]) -> 
 
 fn Selector::sync_selected_key[K : Eq](self : Selector[K], key : K, selected : Bool) -> Unit {
   signals::start_batch()
-  for e in self.option_nodes {
+  for e in self.option_nodes.list() {
     if e.key == key && e.selected_cell.untracked() != selected {
       e.selected_cell.set(selected)
     }
@@ -233,7 +217,7 @@ fn Selector::sync_selected_key[K : Eq](self : Selector[K], key : K, selected : B
 
 fn Selector::sync_selected_single[K : Eq](self : Selector[K], key : K) -> Unit {
   signals::start_batch()
-  for e in self.option_nodes {
+  for e in self.option_nodes.list() {
     let now = e.key == key
     if e.selected_cell.untracked() != now {
       e.selected_cell.set(now)
@@ -244,7 +228,7 @@ fn Selector::sync_selected_single[K : Eq](self : Selector[K], key : K) -> Unit {
 
 fn Selector::clear_selected_cells[K](self : Selector[K]) -> Unit {
   signals::start_batch()
-  for e in self.option_nodes {
+  for e in self.option_nodes.list() {
     if e.selected_cell.untracked() {
       e.selected_cell.set(false)
     }
@@ -311,7 +295,7 @@ fn Selector::sync_selected_diff[K : Eq](self : Selector[K], prev : Array[K], cur
         signals::start_batch()
         let mut keep_old = false
         for k in cur { if k == old_k { keep_old = true; break } }
-        for e in self.option_nodes {
+        for e in self.option_nodes.list() {
           if e.key == new_k {
             if !e.selected_cell.untracked() {
               e.selected_cell.set(true)
@@ -376,8 +360,8 @@ pub fn Selector::focus_in_scope[K](self : Selector[K]) -> Bool {
 }
 
 fn SelectorCore::focus_in_scope(self : SelectorCore) -> Bool {
-  let _ = self.scope_rev.get()
-  for n in self.scope_nodes { if n.alive() && n.focus_within() { return true } }
+  self.scope_nodes.follow()
+  for n in self.scope_nodes.list() { if n.alive() && n.focus_within() { return true } }
   false
 }
 
@@ -397,9 +381,8 @@ fn SelectorCore::add_scope_inner(self : SelectorCore, v : view::View, lend_combo
   if !self.alive_sig.untracked() || !self.node.alive() || !v.alive() || !physical_equal(v.tree, self.node.tree) {
     return
   }
-  for n in self.scope_nodes { if n.id() == v.id() { return } }
-  self.scope_nodes.push(v)
-  self.scope_rev.set(self.scope_rev.untracked() + 1)
+  if self.scope_nodes.get(member_id(v)) is Some(_) { return }
+  self.scope_nodes.put(v)
   let drop_cb : () -> Unit = if lend_combobox {
     v.lends_combobox_scope(view::ComboboxScope::{
       active: fn() -> Bool { self.alive_sig.get() && self.node.alive() },
@@ -430,10 +413,7 @@ fn SelectorCore::add_scope_inner(self : SelectorCore, v : view::View, lend_combo
     (state.cancel_v)()
     drop_cb()
     drop_key()
-    selector_remove(self.scope_nodes, v.id())
-    if self.node.alive() {
-      self.scope_rev.set(self.scope_rev.untracked() + 1)
-    }
+    self.scope_nodes.let_go(v)
   }
   state.cancel_self = self.node.owns_while(cleanup)
   if v.id() != self.node.id() {
@@ -472,7 +452,7 @@ fn SelectorCore::controls_id(self : SelectorCore) -> Option[view::NodeId] {
 pub fn Selector::active_option_view[K : Eq](self : Selector[K]) -> Option[view::View] {
   match self.active_sig.untracked() {
     Some(ak) => {
-      for e in self.option_nodes {
+      for e in self.option_nodes.list() {
         if e.node.alive() && !e.node.leaving() && e.key == ak {
           return Some(e.node)
         }
@@ -484,13 +464,13 @@ pub fn Selector::active_option_view[K : Eq](self : Selector[K]) -> Option[view::
 }
 
 pub fn Selector::active_descendant_id[K : Eq](self : Selector[K]) -> Option[view::NodeId] {
-  let _ = self.core.options_rev.get()
+  self.option_nodes.follow()
   if !self.core.is_open() {
     return Option::None
   }
   match self.active_sig.get() {
     Some(ak) => {
-      for e in self.option_nodes {
+      for e in self.option_nodes.list() {
         if e.node.alive() && !e.node.leaving() && e.key == ak {
           return Some(e.node.id())
         }
@@ -878,13 +858,11 @@ fn SelectorCore::new(v : view::View, label : () -> String, multiple : Bool, filt
     on_open_change,
     on_query_change,
     listbox_id: signals::signal_by(Option::None, same=select_same_node_id_opt),
-    options_rev: signals::signal(0),
-    scope_nodes: [],
-    scope_rev: signals::signal(0),
+    scope_nodes: Members::new(fn(v) { v }),
     trigger_at: Option::None,
-    clears: [],
-    popups: [],
-    layers: [],
+    clears: Members::new(fn(v) { v }),
+    popups: Members::new(fn(v) { v }),
+    layers: Members::new(fn(v) { v }),
     stack_at: Option::None,
     alive_sig: signals::signal(true),
     ta_buf: "",
@@ -1007,7 +985,7 @@ pub fn selector[K : Eq](
       key_label,
       key_disabled,
       on_selection_change,
-      option_nodes: [],
+      option_nodes: Members::new(fn(e) { e.node }),
     }
     // Only a live owner can release these callbacks when the selector unmounts.
     if v.alive() {
@@ -1153,13 +1131,9 @@ pub fn Selector::clear_button[K : Eq](
   )
 }
 
-/// `v` (of this selector's tree) in `nodes` till it is let go.
-fn SelectorCore::keep_while_alive(self : SelectorCore, nodes : Array[view::View], v : view::View) -> Unit {
-  if !v.alive() || !physical_equal(v.tree, self.node.tree) {
-    return
-  }
-  nodes.push(v)
-  v.owns(fn() { selector_remove(nodes, v.id()) })
+/// `v` among `nodes` till it goes, where it is of this selector's tree.
+fn SelectorCore::keep_while_alive(self : SelectorCore, nodes : Members[view::View], v : view::View) -> Unit {
+  if physical_equal(v.tree, self.node.tree) { nodes.add(v) }
 }
 
 /// What a press on is not outside the popup (headless::overlay's `keeps`): each node of its scope but its layers and
@@ -1167,12 +1141,12 @@ fn SelectorCore::keep_while_alive(self : SelectorCore, nodes : Array[view::View]
 /// and its clear buttons, wherever each is mounted.
 fn SelectorCore::kept_nodes(self : SelectorCore) -> Array[view::View] {
   let out : Array[view::View] = []
-  for n in self.scope_nodes {
+  for n in self.scope_nodes.list() {
     if n.alive() && !selector_inside(self.layers, n) {
       out.push(n)
     }
   }
-  for n in self.clears {
+  for n in self.clears.list() {
     if n.alive() {
       out.push(n)
     }
@@ -1212,11 +1186,8 @@ fn SelectorCore::keys_from_nowhere(self : SelectorCore) -> Bool {
 /// not inert (OverlayStack::top_where, as the stack decides those): none of another's over it to take the keys.
 fn SelectorCore::popup_on_top(self : SelectorCore) -> Bool {
   guard self.stack_at is Some(stack) else { return false }
-  let i = stack.top_where(fn(e) { e.escape || e.outside })
-  guard i >= 0 else { return false }
-  let top = stack.entries[i].id
-  for l in self.layers { if l.alive() && l.id() == top { return true } }
-  false
+  guard stack.top_where(fn(e) { e.escape || e.outside }) is Some((top, _)) else { return false }
+  self.layers.get(member_id(top.node)) is Some(_)
 }
 
 /// The focus to the trigger, unshown, where nothing has it now: after something was done in the popup by the pointer
@@ -1360,30 +1331,7 @@ pub fn Selector::option[K : Eq](
     for k in self.selected_now() { if k == key { selected = true; break } }
     let selected_cell = signals::signal(selected)
     if same_tree {
-      let entry = SelectOptionNode::{
-        key,
-        node: v,
-        active_cell,
-        selected_cell,
-        idx: self.option_nodes.length(),
-      }
-      self.option_nodes.push(entry)
-      self.core.options_rev.set(self.core.options_rev.untracked() + 1)
-      let _ = v.owns(fn() {
-        let i = entry.idx
-        let n = self.option_nodes.length()
-        if i >= 0 && i < n && self.option_nodes[i].node.id() == v.id() {
-          let last_idx = n - 1
-          if i != last_idx {
-            let last = self.option_nodes[last_idx]
-            last.idx = i
-            self.option_nodes[i] = last
-          }
-          let _ = self.option_nodes.pop()
-          entry.idx = -1
-          self.core.options_rev.set(self.core.options_rev.untracked() + 1)
-        }
-      })
+      self.option_nodes.add(SelectOptionNode::{ key, node: v, active_cell, selected_cell })
     }
     self.core.wire_option(v, same_tree, label, able, active_cell, selected_cell, look, fn(choose) {
       if choose { self.choose(key) } else { self.set_active(Some(key)) }

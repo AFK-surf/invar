@@ -1,0 +1,282 @@
+// A cut that takes the same of a unit is no change of it, however else it moves; one that takes anything else is.
+
+fn ic_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("idle_cut_test: " + msg, loc="idle_cut_test.pion")
+  }
+}
+
+/// Unit `k` of `a` cut close by every cut there is: its square one a point inside it, its two rounded ones along it.
+fn ic_cut_close(a : FixedArray[Float], k : Int) -> Unit {
+  let o = k * inst_size
+  let box = [a[o].to_double(), a[o + 1].to_double(), (a[o] + a[o + 2]).to_double(), (a[o + 1] + a[o + 3]).to_double()]
+  for j in 0..<4 {
+    a[o + 16 + j] = (box[j] + (if j < 2 { 1.0 } else { -1.0 })).to_float()
+    a[o + 24 + j] = 3.0
+    a[o + 28 + j] = 0.5
+    a[o + 40 + j] = box[j].to_float()
+    a[o + 44 + j] = 3.0
+    a[o + 48 + j] = 0.5
+    a[o + 60 + j] = box[j].to_float()
+  }
+}
+
+/// `n` words of a pane, on a ground, cut to its box by a square cut and a rounded one, its right edge at `right`.
+fn ic_pane(n : Int, right : Double) -> FixedArray[Float] {
+  let a = FixedArray::make((n + 1) * inst_size, f0)
+  for k in 0..<(n + 1) {
+    let o = k * inst_size
+    a[o] = if k == 0 { 0.0 } else { (12 + k % 40 * 8).to_float() }
+    a[o + 1] = if k == 0 { 0.0 } else { (12 + k / 40 * 10).to_float() }
+    a[o + 2] = if k == 0 { 800.0 } else { 7.0 }
+    a[o + 3] = if k == 0 { 600.0 } else { 9.0 }
+    a[o + 5] = if k == 0 { f0 } else { f1 }
+    a[o + 8] = 0.5
+    a[o + 11] = f1
+    let cut = if k == 0 { [0.0, 0.0, 800.0, 600.0] } else { [0.0, 0.0, right, 600.0] }
+    for j in 0..<4 {
+      a[o + 16 + j] = cut[j].to_float()
+      if k > 0 {
+        a[o + 24 + j] = 8.0
+        a[o + 28 + j] = 0.5
+        a[o + 60 + j] = cut[j].to_float()
+      }
+    }
+  }
+  a
+}
+
+test "idle cut: a pane made wider past its words tells nothing of them, one cut into them tells those" {
+  let next = fn(d : Damage, a : FixedArray[Float]) { d.next(a, a.length() / inst_size, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true) }
+  for n in [10, 1000] {
+    let d = Damage::new()
+    let _ = next(d, ic_pane(n, 400.0))
+    for right in [404.0, 410.5, 377.0, 450.0] {
+      ic_check(next(d, ic_pane(n, right)).is_empty(), "\{n} words, the pane to \{right}: nothing drawn again")
+    }
+    // (the words' right column at 324 to 331)
+    let parts = next(d, ic_pane(n, 326.0))
+    if n == 10 {
+      ic_check(parts.is_empty(), "ten words, none near the edge")
+    } else {
+      ic_check(parts.length() == 1 && parts[0].0 > 300.0 && parts[0].3 > 200.0, "the column the edge comes to, all of it, and no other")
+    }
+  }
+}
+
+test "idle cut: rows as wide as the card that cuts them stay as its foot goes, not as its side does" {
+  // (four rows of a card at 20, 20, its corners 8, each row under both its sides)
+  let card = fn(side : Double, foot : Double) {
+    let a = FixedArray::make(4 * inst_size, f0)
+    for k in 0..<4 {
+      let o = k * inst_size
+      a[o] = 20.0
+      a[o + 1] = (40 + k * 30).to_float()
+      a[o + 2] = 300.0
+      a[o + 3] = 26.0
+      a[o + 11] = 0.5
+      for j in 0..<4 {
+        let edge = if j < 2 { 20.0 } else if j == 2 { side } else { foot }
+        a[o + 16 + j] = edge.to_float()
+        a[o + 24 + j] = 8.0
+        a[o + 28 + j] = f1
+        a[o + 60 + j] = edge.to_float()
+      }
+    }
+    a
+  }
+  let told = fn(was : FixedArray[Float], now : FixedArray[Float]) {
+    let d = Damage::new()
+    let _ = d.next(was, 4, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+    d.next(now, 4, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+  }
+  // (the last row's foot at 156)
+  ic_check(told(card(320.0, 400.0), card(320.0, 300.0)).is_empty(), "its foot far below them")
+  ic_check(told(card(320.0, 400.0), card(320.0, 180.0)).is_empty(), "its foot below them, its corners' curves too")
+  let near = told(card(320.0, 400.0), card(320.0, 160.0))
+  ic_check(near.length() == 1 && near[0].1 > 120.0, "its corners come to the last row alone")
+  ic_check(told(card(320.0, 400.0), card(310.0, 400.0)).length() > 0, "its side cuts them all")
+}
+
+test "idle cut: a unit any cut takes something of has changed with each number of its cuts" {
+  let base = ic_pane(1, 400.0)
+  ic_cut_close(base, 1)
+  for j in 0..<inst_size {
+    // (its kind, where it is, a turn, its fades and what it is drawn from are no cut)
+    if (j < 16 || j >= 20) && (j < 24 || j >= 32) && (j < 40 || j >= 52) && j < 60 { continue }
+    let b = base.copy()
+    b[inst_size + j] = b[inst_size + j] + 0.5
+    ic_check(!idle_cuts(base, 1, b, 1, j & -8), "slot \{j}")
+    // (and drawn by a header, as where it is)
+    ic_check(!idle_cuts(base, 1, b, 1, j & -8, m=0x3FFFF, dx=20.0, dy=-3.0), "slot \{j} drawn by a header")
+    // (nor where the cuts stand and the header brings the unit to them, from either side)
+    for way in [-100.0, 100.0] {
+      let away = base.copy()
+      let moved = b.copy()
+      for a in [away, moved] {
+        a[inst_size] = a[inst_size] - way.to_float()
+        a[inst_size + 1] = a[inst_size + 1] - way.to_float()
+      }
+      ic_check(!idle_cuts(away, 1, moved, 1, j & -8, dx=way, dy=way), "slot \{j}, brought to its cuts by a header")
+    }
+  }
+  // (each corner of a rounded cut near it, and none where it is not round)
+  let far = ic_pane(1, 400.0)
+  for c in 0..<4 {
+    let b = far.copy()
+    let x = if c == 0 || c == 3 { 60 } else { 62 }
+    let y = if c < 2 { 61 } else { 63 }
+    b[inst_size + x] = if x == 60 { 16.0 } else { 31.0 }
+    b[inst_size + y] = if y == 61 { 8.0 } else { 25.0 }
+    ic_check(!idle_cuts(far, 1, b, 1, 56), "corner \{c}")
+    for j in 24..<28 {
+      far[inst_size + j] = f0
+      b[inst_size + j] = f0
+    }
+    ic_check(idle_cuts(far, 1, b, 1, 56), "corner \{c} of a cut not round")
+    for j in 24..<28 { far[inst_size + j] = 8.0 }
+  }
+  // (one far from the corners under one side of a rounded cut: that side and the one across from it asked, no other)
+  let tall = ic_pane(1, 400.0)
+  tall[inst_size + 3] = 200.0
+  tall[inst_size + 1] = 200.0
+  for side in 0..<4 {
+    for j in 0..<4 { tall[inst_size + 60 + j] = if j < 2 { f0 } else { 600.0 } }
+    let across = side % 2 == 1
+    tall[inst_size + 2] = if across { 200.0 } else { 7.0 }
+    tall[inst_size] = if across { 200.0 } else { 20.0 }
+    tall[inst_size + 3] = if across { 9.0 } else { 200.0 }
+    tall[inst_size + 60 + side] = if side == 0 { 22.0 } else if side == 1 { 202.0 } else if side == 2 { 25.0 } else { 207.0 }
+    for j in 0..<4 {
+      let b = tall.copy()
+      b[inst_size + 60 + j] = b[inst_size + 60 + j] + 0.5
+      ic_check(idle_cuts(tall, 1, b, 1, 56) == ((j - side) % 2 != 0), "edge \{j} where it is under side \{side}")
+    }
+    let square = tall.copy()
+    for j in 24..<28 { square[inst_size + j] = f0 }
+    ic_check(!idle_cuts(tall, 1, square, 1, 24) && !idle_cuts(square, 1, tall, 1, 24), "cut by side \{side}, and by none")
+  }
+  // (what cuts out what is in it, a turned one, glass)
+  let out = far.copy()
+  out[inst_size + 44] = -4.0
+  ic_check(!idle_cuts(far, 1, out, 1, 40), "a cut out")
+  for one in [(32, 0.5), (5, 6.0), (5, 7.0), (5, 8.0), (5, 14.0)] {
+    let (slot, v) = one
+    let a = far.copy()
+    a[inst_size + slot] = v.to_float()
+    let b = a.copy()
+    b[inst_size + 18] = 500.0
+    ic_check(!idle_cuts(a, 1, b, 1, 16), "slot \{slot} of \{v}")
+  }
+}
+
+test "idle cut: a list's viewport made larger round it tells nothing, one it passes under tells it" {
+  let frame = fn(foot : Double) {
+    let a = ic_pane(1, 800.0)
+    for j in 0..<inst_size { a[inst_size + j] = f0 }
+    a[inst_size + 5] = f13
+    a[inst_size + 12] = 7.0
+    a[inst_size + 14] = 1.0
+    a[inst_size + 18] = 800.0
+    a[inst_size + 19] = foot.to_float()
+    a
+  }
+  let rows = FixedArray::make(10 * inst_size, f0)
+  for k in 0..<10 {
+    let o = k * inst_size
+    rows[o] = 20.0
+    rows[o + 1] = (20 + k * 20).to_float()
+    rows[o + 2] = 100.0
+    rows[o + 3] = 16.0
+    rows[o + 11] = f1
+    rows[o + 16] = -1.0e4
+    rows[o + 17] = -1.0e4
+    rows[o + 18] = 1.0e4
+    rows[o + 19] = 1.0e4
+  }
+  let d = Damage::new()
+  d.group_set(7, rows, 10)
+  let next = fn(foot : Double) { d.next(frame(foot), 2, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0, groups=true) }
+  let _ = next(300.0)
+  ic_check(next(400.0).is_empty(), "a hundred points more")
+  ic_check(next(226.0).is_empty(), "to just past its foot")
+  ic_check(!next(150.0).is_empty(), "over its last rows")
+}
+
+test "idle_cut: same-bit NaN in non-cut slot 56 is never swallowed as unchanged" {
+  let nan = (0.0 / 0.0).to_float()
+  let make_box = fn(clip_h : Double) {
+    let a = make_floats(inst_size, f0)
+    a[0] = Float::from_double(20.0)
+    a[1] = Float::from_double(20.0)
+    a[2] = Float::from_double(60.0)
+    a[3] = Float::from_double(40.0)
+    a[5] = f0
+    a[8] = f1
+    a[11] = f1
+    a[16] = f0
+    a[17] = f0
+    a[18] = Float::from_double(300.0)
+    a[19] = Float::from_double(clip_h)
+    a[56] = nan
+    a
+  }
+  let f1_box = make_box(200.0)
+  let f2_same = make_box(200.0)
+  let f3_cut = make_box(240.0)
+  let diff_same = pair_diff(f1_box, 0, f2_same, 0)
+  ic_check(diff_same == 56, "pair_diff reports chunk 56 for same-bit NaN at slot 56")
+  ic_check(!idle_cuts(f1_box, 0, f2_same, 0, diff_same), "idle_cuts refuses same-bit NaN at slot 56")
+  let diff_cut = pair_diff(f1_box, 0, f3_cut, 0)
+  ic_check(diff_cut == 16, "pair_diff reports chunk 16 when cut also changed")
+  ic_check(!idle_cuts(f1_box, 0, f3_cut, 0, diff_cut), "idle_cuts refuses non-cut NaN even when cut changed")
+  let d = Damage::new()
+  let _ = d.next(f1_box, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  let rects_same = d.next(f2_same, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  ic_check(!rects_same.is_empty(), "Damage::next reports damage for same-bit NaN at slot 56")
+  let rects_cut = d.next(f3_cut, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  ic_check(!rects_cut.is_empty(), "Damage::next reports damage when cut changes alongside slot 56 NaN")
+}
+
+test "idle_cut: NaN in any cut slot (incl. slot 28 with zero radii) is never swallowed as unchanged" {
+  let nan = (0.0 / 0.0).to_float()
+  let make_box = fn(nan_slot : Int) {
+    let a = make_floats(inst_size, f0)
+    a[0] = Float::from_double(20.0)
+    a[1] = Float::from_double(20.0)
+    a[2] = Float::from_double(60.0)
+    a[3] = Float::from_double(40.0)
+    a[5] = f0
+    a[8] = f1
+    a[11] = f1
+    a[16] = f0
+    a[17] = f0
+    a[18] = Float::from_double(300.0)
+    a[19] = Float::from_double(200.0)
+    if nan_slot >= 0 {
+      a[nan_slot] = nan
+    }
+    a
+  }
+  for slot in [16, 24, 28, 40, 44, 48, 56, 60] {
+    let a = make_box(slot)
+    let b = make_box(slot)
+    let diff = pair_diff(a, 0, b, 0)
+    ic_check(diff == (slot & -8), "pair_diff reports chunk for same-bit NaN at slot \{slot}")
+    ic_check(!idle_cuts(a, 0, b, 0, diff), "idle_cuts refuses same-bit NaN at slot \{slot}")
+    let d = Damage::new()
+    let _ = d.next(a, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+    let rects = d.next(b, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+    ic_check(!rects.is_empty(), "Damage::next reports damage for same-bit NaN at slot \{slot}")
+  }
+  // Asymmetric 0.0 vs NaN in slot 28 with zero radii 24..27 must also report damage.
+  let clean = make_box(-1)
+  let with_nan28 = make_box(28)
+  let diff_asym = pair_diff(clean, 0, with_nan28, 0)
+  ic_check(diff_asym == 24, "pair_diff reports chunk 24 for asymmetric NaN at slot 28")
+  ic_check(!idle_cuts(clean, 0, with_nan28, 0, diff_asym), "idle_cuts refuses asymmetric NaN at slot 28")
+  let d = Damage::new()
+  let _ = d.next(clean, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  let rects_asym = d.next(with_nan28, 1, 300.0, 300.0, 1.0, 0.0, 0.0, 0.0)
+  ic_check(!rects_asym.is_empty(), "Damage::next reports damage for asymmetric NaN at slot 28")
+}

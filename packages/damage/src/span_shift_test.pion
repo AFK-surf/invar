@@ -1,9 +1,16 @@
 // A list drawn unit by unit (its rows' headers and loose instances each in the frame, all moved by its column's offset
-// and cut to its clip, as a list holding a turning look is drawn) said as one pixel shift (Damage::span_shift_try), and
+// and cut to its clip, as a list holding a turning look is drawn) said as one pixel shift (Damage::span_find), and
 // a shift so said drawing, to the pixel, what the frame drawn whole draws.
 
 let sp_w : Double = 360.0
 let sp_h : Double = 640.0
+
+/// Every unit of frame `a` from `from` on.
+fn sp_units(a : FixedArray[Float], from : Int) -> Array[Int] {
+  let ks : Array[Int] = []
+  for k in from..<(a.length() / inst_size) { ks.push(k) }
+  ks
+}
 
 /// A frame being made: its instances, 64 numbers each.
 struct SpFrame {
@@ -912,31 +919,6 @@ test "span shift: a glyph or tile with an edge on a pixel's middle is drawn agai
   }
 }
 
-test "span shift: cached and placed hashes match the field-by-field reference" {
-  let a = make_floats(2 * inst_size, f0)
-  for kind in [0, 1, 2, 3, 4, 13] {
-    for j in 0..<inst_size {
-      let v = j.to_double() + 0.375
-      a[inst_size + j] = (if j % 2 == 0 { v } else { -v }).to_float()
-    }
-    a[inst_size + 5] = Float::from_int(kind)
-    let mut h = fnv_offset_val
-    for j in 2..<64 {
-      if kind == 13 || j < 16 || (j >= 20 && j < 40) || (j >= 44 && j < 52) {
-        h = (h ^ a[inst_size + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-      }
-    }
-    let bh = span_base_hash(a, 1)
-    debug_assert(bh == h && span_hash_mix(bh) == (h ^ (h >> 31)).to_int(), "base hash")
-    for pos in [(-37, 51), (0, 0), (22, -15)] {
-      let (px, py) = pos
-      let x = (h ^ px.to_int64()) * fnv_prime_val
-      let y = (x ^ py.to_int64()) * fnv_prime_val
-      debug_assert(span_placed_key(bh, px, py) == (y ^ (y >> 31)).to_int(), "placed hash")
-    }
-  }
-}
-
 test "span shift: a changing count at 3x skips glass, turns and streams between matching units" {
   let l = sp_list()
   let frame = fn(off : Double, rows : Int) {
@@ -954,24 +936,17 @@ test "span shift: a changing count at 3x skips glass, turns and streams between 
   let d = Damage::new()
   sp_groups(d, 13)
   list_scratch.reset()
-  let win = d.span_pairs(a, b, 1, na, nb, 3.0, false, true)
+  let win = d.moved_as_one(a, sp_units(a, 1), b, sp_units(b, 1), 3.0, false, false)
   let run = list_scratch.run_new
   debug_assert(win == Some((0, -27)), "scroll by nine points")
   debug_assert(run.contains(nb - 6) && run.contains(nb - 4), "both neighbours match")
-  debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1, false, [], false), "stream and glass excluded")
+  debug_assert(!run.contains(nb - 5) && !span_can_pair(b, nb - 1, false, Map::new()), "stream and glass excluded")
   for j in run {
     debug_assert(b[j * inst_size + 32] == f0, "no turned mark")
   }
   list_scratch.reset()
   let (shifts, differ) = sp_run([a, b], 3.0, -27)
   debug_assert(shifts == 1 && differ == 0, "same pixels as a full redraw")
-}
-
-test "span shift: reset clears both hash buffers" {
-  list_scratch.prev_hash.push(0L)
-  list_scratch.new_hash.push(1L)
-  list_scratch.reset()
-  debug_assert(list_scratch.prev_hash.is_empty() && list_scratch.new_hash.is_empty(), "empty hash buffers")
 }
 
 test "span shift: the scroll cut contains a majority moving inner cut but excludes the fixed header" {
@@ -1000,20 +975,20 @@ test "span shift: clean textures and local picture colours with a pixel-aligned 
   let tid = layer_tex_base + 1.0
   for t in [view_tex_base, tid, stream_tex_base, view_tex_base - 1.0, 0.0 / 0.0] {
     a[20] = t.to_float()
-    debug_assert(span_can_pair(a, 0, true, [], false) == (t >= view_tex_base), "stable texture")
-    debug_assert(span_can_pair(a, 0, false, [], false) == (t >= view_tex_base), "stable texture at 3x")
+    debug_assert(span_can_pair(a, 0, true, Map::new()) == (t >= view_tex_base), "stable texture")
+    debug_assert(span_can_pair(a, 0, false, Map::new()) == (t >= view_tex_base), "stable texture at 3x")
   }
   a[20] = tid.to_float()
   d.mark_tex_dirty(tid.to_int())
-  debug_assert(!span_can_pair(a, 0, true, d.dirty_tids, true), "changed layer")
+  debug_assert(!span_can_pair(a, 0, true, d.dirty_tids), "changed layer")
   a[20] = f1
   for mode in [1.0, -1.0] {
     a[21] = f1
     a[22] = mode.to_float()
     for kind in 0..<5 {
       a[5] = Float::from_int(kind)
-      debug_assert(span_can_pair(a, 0, true, [], false) == (kind == 4), "picture only")
-      debug_assert(span_can_pair(a, 0, false, [], false) == (kind == 4), "scaled sampling")
+      debug_assert(span_can_pair(a, 0, true, Map::new()) == (kind == 4), "picture only")
+      debug_assert(span_can_pair(a, 0, false, Map::new()) == (kind == 4), "scaled sampling")
     }
   }
 }
@@ -1113,4 +1088,23 @@ test "span shift: full-frame redraw still counts NaN pixels" {
   let empty : Map[Int, FixedArray[Float]] = Map::new()
   debug_assert(sp_whole(parts), "full-frame redraw")
   debug_assert(sp_kept_differs(FixedArray::make(0, f0), b, parts, None, 1.0, empty) == 1, "one NaN pixel differs")
+}
+
+test "span: a mark gone across the window as the page scrolls is drawn where it was and where it is, the page shifted" {
+  let page = fn(off : Double, x : Double, y : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let win = (0.0, 0.0, sp_w, sp_h)
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, win)
+    for r in 0..<30 {
+      let _ = f.put(0, 20.0, 10.0 + r.to_double() * 20.0 + off, sp_w - 40.0, 12.0, 0.1 + 0.02 * r.to_double(), win)
+    }
+    let _ = f.put(0, x, y, 10.0, 10.0, 0.5, win)
+    f.done()
+  }
+  let d = Damage::new()
+  let (a, b) = (page(0.0, 2.0, 2.0), page(-8.0, sp_w - 12.0, sp_h - 12.0))
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  debug_assert(d.shift() is Some(_) && !sp_whole(parts) && sp_share(parts) < 0.1, "\{d.shift() is Some(_)}, \{sp_share(parts)} drawn again")
+  debug_assert(sp_kept_differs(a, b, parts, d.shift(), 2.0, Map::new()) == 0, "drawn to the pixel")
 }

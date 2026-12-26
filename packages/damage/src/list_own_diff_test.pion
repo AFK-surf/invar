@@ -208,7 +208,7 @@ test "list own diff: one of its own moved, or changed past what its hash reads a
   od_check(lr_clear(parts, 90.0, 190.0, 140.0, 230.0) && lr_clear(parts, 0.0, 0.0, 400.0, 30.0), "the rest left")
 }
 
-test "list own diff: two of its own swapped draw both again" {
+test "list own diff: two of its own swapped draw again where they lie over each other" {
   let d = Damage::new()
   od_rows(d, 2)
   let a = od_own(od_box(20.0, 300.0, 60.0, 60.0, 0.2))
@@ -218,7 +218,7 @@ test "list own diff: two of its own swapped draw both again" {
   let n = od_list(d, 100, [od_row(10, 0.0), od_row(11, 70.0), b, a])
   let parts = od_next(d, od_frame(100, n))
   od_check(!lr_whole(parts), "not the whole")
-  od_check(lr_holds(parts, 20.0, 300.0, 80.0, 360.0) && lr_holds(parts, 50.0, 330.0, 110.0, 390.0), "both drawn again")
+  od_check(lr_holds(parts, 50.0, 330.0, 80.0, 360.0), "what both cover drawn again")
   od_check(lr_clear(parts, 0.0, 0.0, 400.0, 140.0), "the rows left")
 }
 
@@ -239,6 +239,22 @@ test "list own diff: one of its own drawn on the other side of a row kept is dra
   let n = od_list(d, 100, [a, b, od_row(10, 0.0), od_row(11, 300.0)])
   let parts = od_next(d, od_frame(100, n))
   od_check(parts.length() == 0, "set again as it was: nothing")
+}
+
+test "list own diff: one of its own whose cut no longer goes along with the list is drawn again" {
+  let d = Damage::new()
+  od_rows(d, 2)
+  // (its numbers the same: the top of its cut 20 further down as it goes along, and where it says as it stays)
+  let cut = od_box(20.0, 100.0, 40.0, 40.0, 0.2)
+  cut[17] = 110.0
+  let list = fn(m : Int) -> Int { od_list(d, 100, [od_row(10, 0.0), od_own(cut, m~), od_row(11, 300.0)]) }
+  let n = list(15)
+  let _ = od_next(d, od_frame(100, n, y=20.0))
+  let _ = list(13)
+  let parts = od_next(d, od_frame(100, n, y=20.0))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 20.0, 120.0, 60.0, 130.0), "what it cut before drawn again")
+  od_check(lr_clear(parts, 0.0, 200.0, 400.0, 600.0), "the row after it left")
 }
 
 test "list own diff: turned instances, fixed and moving pivots, and a shadow are drawn as far as they reach" {
@@ -333,6 +349,30 @@ test "list own diff: a list moved, clipped otherwise, cut short or drawing a liv
   }
 }
 
+test "list own diff: in a list nothing clips too, a figure of its own that changed and a row drawn by another group are drawn again" {
+  for cut in [true, false] {
+    let d = Damage::new()
+    for i, tone in [0.2, 0.3, 0.6] {
+      d.group_set(10 + i, od_box(16.0, 0.0, 368.0, 60.0, tone), 1, moves=FixedArray::make(1, 15), frozen=true)
+    }
+    let next = fn(row : Int, tone : Double) -> Array[(Double, Double, Double, Double)] {
+      let a = od_frame(100, od_list(d, 100, [od_row(10, 0.0), od_row(row, 100.0), od_own(od_box(10.0, 400.0, 40.0, 16.0, tone))]))
+      if !cut {
+        a[64 + 18] = 0.0f
+        a[64 + 19] = 0.0f
+      }
+      od_next(d, a)
+    }
+    let _ = next(11, 0.1)
+    let parts = next(11, 0.5)
+    od_check(!lr_whole(parts) && lr_holds(parts, 10.0, 400.0, 50.0, 416.0), "the figure drawn again, cut \{cut}")
+    od_check(lr_clear(parts, 0.0, 0.0, 400.0, 390.0), "the rows left, cut \{cut}")
+    let parts = next(12, 0.5)
+    od_check(!lr_whole(parts) && lr_holds(parts, 16.0, 100.0, 384.0, 160.0), "the row drawn again, cut \{cut}")
+    od_check(lr_clear(parts, 0.0, 0.0, 400.0, 90.0) && lr_clear(parts, 0.0, 170.0, 400.0, 600.0), "the rest left, cut \{cut}")
+  }
+}
+
 test "list own diff: a page's list set again holds a copy of its own alone; rows of no headers hold none" {
   let d = Damage::new()
   od_rows(d, 3000)
@@ -409,8 +449,7 @@ fn od_drawn(items : Array[OdItem], rows : Map[Int, FixedArray[Float]]) -> Array[
       if m.empty() {
         continue
       }
-      let h = (inst_hash(a, k) ^ dx.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val
-      out.push((m, (h ^ dy.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val))
+      out.push((m, hash_with(inst_hash(a, k), two_ints(dx.to_float().reinterpret_as_int(), dy.to_float().reinterpret_as_int()))))
     }
   }
   out
@@ -433,7 +472,7 @@ fn od_first(edge : Double, count : Int) -> Int {
 
 /// Accumulate each half-open rectangle over just its samples, in draw order.
 fn od_grid(drawn : Array[(Rect, Int64)]) -> FixedArray[Int64] {
-  let grid = FixedArray::make(200 * 300, fnv_offset_val)
+  let grid = FixedArray::make(200 * 300, 0L)
   for e in drawn {
     let (r, id) = e
     if !(r.x0 < r.x1 && r.y0 < r.y1) {
@@ -444,7 +483,7 @@ fn od_grid(drawn : Array[(Rect, Int64)]) -> FixedArray[Int64] {
     for row in od_first(r.y0, 300)..<od_first(r.y1, 300) {
       let base = row * 200
       for i in (base + left)..<(base + right) {
-        grid[i] = (grid[i] ^ id) * fnv_prime_val
+        grid[i] = hash_with(grid[i], id)
       }
     }
   }
@@ -649,7 +688,6 @@ test "list own diff: its own one by one reach as far as all of them together, no
       n: g.n,
       dx: rng.below(40).to_double() - 20.0,
       dy: rng.below(40).to_double() - 20.0,
-      seg_by: 0.0,
       has_shift_from: false, shift_from_x: 0.0f, shift_from_y: 0.0f,
       cut,
       clip_x0: 30.0, clip_y0: 40.0, clip_x1: 330.0, clip_y1: 520.0,
@@ -978,4 +1016,34 @@ test "list own diff: frame after frame of rows drawn by other groups, every poin
     }
   }
   od_check(said > whole, "said " + said.to_string() + ", whole " + whole.to_string())
+}
+
+test "leaf rows: a row cut off at the very edge its list begins at is told as it changes" {
+  // (at 1.25 pixels to the point the edge, 14, goes through the middle of a row of pixels, which shows both sides of it)
+  let d = Damage::new()
+  let row = fn(id : Int, tone : Double) {
+    d.group_set(id, od_box(10.0, 3.0, 40.0, 30.0, tone), 1, moves=FixedArray::make(1, 0), frozen=true)
+  }
+  let frame = fn(first : Int) -> Array[(Double, Double, Double, Double)] {
+    let g = FixedArray::make(2 * 64, 0.0f)
+    for i in 0..<2 {
+      let o = i * 64
+      g[o + 1] = 14.0f * Float::from_int(i)
+      g[o + 5] = 13.0
+      g[o + 12] = Float::from_int(if i == 0 { first } else { 11 })
+      g[o + 14] = 1.0
+      g[o + 18] = 400.0
+      g[o + 19] = if i == 0 { 14.0 } else { 600.0 }
+    }
+    d.group_set(90 + first, g, 2, moves=FixedArray::make(2, 0))
+    let a = od_frame(90 + first, 2)
+    a[64 + 17] = 14.0
+    d.next(a, 3, 400.0, 600.0, 1.25, 1.0, 1.0, 1.0, groups=true)
+  }
+  row(10, 0.1)
+  row(11, 0.2)
+  row(12, 0.9)
+  let _ = frame(10)
+  let parts = frame(12)
+  od_check(!lr_whole(parts) && od_in_parts(parts, 30.0, 14.0), "the row's pixels on the edge")
 }

@@ -928,6 +928,12 @@ pub fn Style::set_fit_whole(self : Style, on : Bool) -> Unit {
 }
 
 ///|
+/// Whether a column's lines and their items start at the right (Node::set_style_column_rtl).
+pub fn Style::column_rtl(self : Style) -> Bool {
+  self.lf_flag(LF_COLUMN_RTL)
+}
+
+///|
 pub fn Style::min_held(self : Style) -> Bool {
   self.flag(STYLE_MIN_HELD)
 }

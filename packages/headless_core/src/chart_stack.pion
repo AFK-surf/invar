@@ -253,15 +253,7 @@ fn stack_reversed(a : Array[Int]) -> Array[Int] {
 /// `idx` sorted by `key` ascending, those of equal keys as they came (a stable sort, as JavaScript's).
 fn stack_sorted(idx : Array[Int], key : Array[Double]) -> Array[Int] {
   let out = idx.copy()
-  for i in 1..<out.length() {
-    let c = out[i]
-    let mut j = i
-    while j > 0 && key[out[j - 1]] > key[c] {
-      out[j] = out[j - 1]
-      j = j - 1
-    }
-    out[j] = c
-  }
+  array_sort_by(out, fn(a, b) { if key[a] > key[b] { 1 } else { 0 } })
   out
 }
 

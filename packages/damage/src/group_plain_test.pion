@@ -1,3 +1,6 @@
+// What is known of a group set (group_info), its instances of nothing but a place taken by it (plain_at), held to each
+// instance asked for all it may say; and what a shift asks of them (GroupInfo::shift_note).
+
 fn check_shift_coords(a : Array[Float], b : Array[Float]) -> Unit {
   shift_check(a.length() == b.length(), "coordinate count")
   for i in 0..<a.length() {
@@ -5,114 +8,83 @@ fn check_shift_coords(a : Array[Float], b : Array[Float]) -> Unit {
   }
 }
 
-fn check_shift_rect(a : Rect, b : Rect) -> Unit {
-  shift_check(a.x0.reinterpret_as_int64() == b.x0.reinterpret_as_int64() &&
-    a.y0.reinterpret_as_int64() == b.y0.reinterpret_as_int64() &&
-    a.x1.reinterpret_as_int64() == b.x1.reinterpret_as_int64() &&
-    a.y1.reinterpret_as_int64() == b.y1.reinterpret_as_int64(), "bounds")
+/// What is known of the first `n` instances of `inst` as a group, against what each says of itself.
+fn check_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int], what : String) -> Unit {
+  let g = group_info(inst, n, moves~)
+  let own = Rect::none()
+  let mut live = false
+  let mut turned = false
+  let mut untold = false
+  let mut inked = false
+  let mut covers = 0
+  for k in 0..<n {
+    let o = k * inst_size
+    let kind = kind_at(inst, k)
+    reach(inst, k, own, cut=false)
+    live = live || shift_live(inst, o, kind, moves[k])
+    turned = turned || inst[o + 32] != f0
+    untold = untold || !place_told(inst, o) || !cuts_told(inst, o, kind)
+    inked = inked || inst_inked(inst, o, kind)
+    if kind == 0 && flat_at(inst, o) && inst[o + 11] == f1 && inst[o + 7] == f0 && inst[o + 2] > f0 && inst[o + 3] > f0 { covers += 1 }
+  }
+  shift_check(g.own.x0 == own.x0 && g.own.y0 == own.y0 && g.own.x1 == own.x1 && g.own.y1 == own.y1, "\{what}: how far it reaches")
+  shift_check(g.live == live, "\{what}: live")
+  shift_check(g.has_rot == turned && (g.fixed_rot.length() > 0 || g.has_local_rot) == turned, "\{what}: turned")
+  shift_check(g.unsafe_reach == untold, "\{what}: a reach not told")
+  shift_check(g.has_inked == inked, "\{what}: inked")
+  shift_check(g.told == !(live || untold), "\{what}: told one by one")
+  shift_check(g.covers.length() == covers, "\{what}: what covers")
 }
 
-fn check_plain_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int]) -> Unit {
-  // Bit 8192 describes projected quads only. It forces ordinary leaves through
-  // the scalar path without changing their geometry, fades or moving edges.
-  let scalar = FixedArray::make(n, 8192)
-  for i in 0..<n {
-    if i < moves.length() && moves[i] != 0 { scalar[i] = moves[i] }
-  }
-  let a = group_info(inst, n, moves=moves)
-  let b = group_info(inst, n, moves=scalar)
-  check_shift_rect(a.own, b.own)
-  check_shift_rect(a.local_rot, b.local_rot)
-  shift_check(a.n == b.n && a.is_glass == b.is_glass && a.has_inked == b.has_inked &&
-    a.has_bare_adaptive == b.has_bare_adaptive && a.band_nums == b.band_nums, "group flags")
-  shift_check(a.fixed_rot.length() == b.fixed_rot.length(), "pivots")
-  for i in 0..<a.fixed_rot.length() {
-    let x = a.fixed_rot[i]
-    let y = b.fixed_rot[i]
-    shift_check(x.x0 == y.x0 && x.y0 == y.y0 && x.x1 == y.x1 && x.y1 == y.y1 &&
-      x.px == y.px && x.py == y.py && x.screen_clip == y.screen_clip, "fixed rotation")
-  }
-  for g in [a, b] {
-    shift_check(g.glass.is_empty() && g.layers.is_empty() && g.bands.is_empty() && g.items.is_empty() &&
-      g.heads.is_empty() && g.own_inst is None && g.own_seg is None && g.own_moves is None, "leaf metadata")
-  }
-  let x = a.fixed
-  let y = b.fixed
-  shift_check(x.live == y.live && x.has_rot == y.has_rot && x.unsafe_reach == y.unsafe_reach, "shift flags")
-  let xs = [x.round, x.fx0, x.fy0, x.fx1, x.fy1, x.cx0, x.cy0, x.cx1, x.cy1]
-  let ys = [y.round, y.fx0, y.fy0, y.fx1, y.fy1, y.cx0, y.cy0, y.cx1, y.cy1]
-  for i in 0..<xs.length() {
-    shift_check(xs[i].reinterpret_as_int64() == ys[i].reinterpret_as_int64(), "shift bounds")
-  }
-  check_shift_coords(x.px, y.px)
-  check_shift_coords(x.py, y.py)
-  check_shift_coords(x.bx, y.bx)
-  check_shift_coords(x.by, y.by)
-  check_shift_coords(x.mx, y.mx)
-  check_shift_coords(x.my, y.my)
-  check_shift_coords(x.hx, y.hx)
-  check_shift_coords(x.hy, y.hy)
-  check_shift_coords(x.rx, y.rx)
-  check_shift_coords(x.ry, y.ry)
-  check_shift_coords(x.qx, y.qx)
-  check_shift_coords(x.qy, y.qy)
-}
-
-test "plain group matches scalar notes across ordered and mixed coordinates" {
-  let n = 40
-  let a = FixedArray::make(n * inst_size, f0)
-  let ms = FixedArray::make(24, 0)
+test "group: whichever number of a box or a glyph says more than its place, it is asked for it" {
   let nan = Float::from_bits(0x7fc00001)
+  let inf = Float::from_bits(0x7f800000)
+  for kind in [0.0f, 1.0f] {
+    for round in [f0, 4.0f] {
+      let a = FixedArray::make(3 * inst_size, f0)
+      for i in 0..<3 {
+        ss_rect(a, i, 10.0 * i.to_double(), 42.0, 6.0, 8.0)
+        a[i * inst_size + 5] = kind
+        a[i * inst_size + 11] = f1
+        for c in 0..<4 {
+          a[i * inst_size + 24 + c] = round
+          a[i * inst_size + 60 + c] = 20.0f * Float::from_int(c)
+        }
+      }
+      for slot in 0..<inst_size {
+        // (its kind, and where the glyph is not one: another test's)
+        if slot == 5 { continue }
+        let was = a[inst_size + slot]
+        for v in [1.0f, -1.0f, 0.5f, 300.0f, f_stream_tex_base, nan, inf, -inf] {
+          a[inst_size + slot] = v
+          for m in [0, 15, 256, 0x3FFFF] { check_group(a, 3, FixedArray::make(3, m), "kind \{kind} round \{round} its \{slot} \{v} bits \{m}") }
+        }
+        a[inst_size + slot] = was
+      }
+    }
+  }
+}
+
+test "group: a shift is told of still pictures' origins, rounded edges that move and a stream" {
+  let n = 4
+  let a = FixedArray::make(n * inst_size, f0)
   for i in 0..<n {
     ss_rect(a, i, i.to_double(), 42.0, 6.0, 8.0)
-    a[i * inst_size + 5] = Float::from_int(i % 2)
+    a[i * inst_size + 5] = if i == 1 { 4.0f } else { 1.0f }
   }
-  check_plain_group(a, n, ms)
-  for v in [0.0f, -0.0f, 22.0f, -10.0f, nan] {
-    a[inst_size * 18] = v
-    check_plain_group(a, n, ms)
-  }
-  a[inst_size * 18] = 18.0f
-  for i in 0..<4 {
-    a[i * inst_size + 16] = if i % 2 == 0 { f0 } else { -0.0f }
-    check_plain_group(a, i + 1, ms)
-  }
-  for slot in [16, 40, 60] {
-    a[inst_size + slot] = nan
-    if slot == 60 { a[inst_size + 24] = 2.0f }
-    check_plain_group(a, 2, ms)
-    check_plain_group(a, 3, ms)
-    a[inst_size + slot] = f0
-  }
-  ms[3] = 15
-  ms[4] = 256
-  a[4 * inst_size + 32] = 1.0f
-  a[5 * inst_size + 32] = 0.5f
-  a[6 * inst_size + 44] = 4.0f
-  a[6 * inst_size + 42] = 200.0f
-  ms[7] = 2048 | 4096
-  a[7 * inst_size + 56] = 31.0f
-  a[7 * inst_size + 57] = 2.0f
-  a[7 * inst_size + 59] = 0.5f
-  a[8 * inst_size + 53] = 1.0f
-  a[9 * inst_size + 5] = 17.0f
-  a[10 * inst_size + 5] = 4.0f
-  a[11 * inst_size + 5] = 4.0f
-  ms[12] = 16 * 15 | 16384 * 15
-  a[12 * inst_size + 40] = 1.0f
-  a[12 * inst_size + 42] = 30.0f
-  a[12 * inst_size + 24] = 3.0f
-  a[12 * inst_size + 60] = 2.0f
-  a[12 * inst_size + 62] = 29.0f
-  check_plain_group(a, n, ms)
-  let q = group_info(a, n, moves=ms).fixed
-  shift_check(q.qx.length() >= 1 && q.qy.length() >= 1, "still pictures' origins noted")
-  shift_check(q.rx.length() >= 1, "moving rounded edges noted")
-  shift_check(f_stream_tex_base.to_double() == stream_tex_base, "exact stream threshold")
+  a[2 * inst_size + 24] = 3.0f
+  a[2 * inst_size + 60] = 2.0f
+  a[2 * inst_size + 62] = 29.0f
+  let ms = FixedArray::make(n, 16 * 15 | 16384 * 15)
+  let f = group_info(a, n, moves=ms).shift_note()
+  shift_check(f.qx.length() == 1 && f.qx[0] == f1 && f.qy.length() == 1, "a still picture's origin")
+  shift_check(f.rx.length() == 2 && f.ry.length() == 1, "a rounded cut's edges")
+  let nan = Float::from_bits(0x7fc00001)
   for v in [f_stream_tex_base - 0.25f, f_stream_tex_base, f_stream_tex_base + 0.5f, nan] {
     a[20] = v
-    check_plain_group(a, n, ms)
-    shift_check(group_info(a, 1).fixed.live == (v.to_double() >= stream_tex_base), "stream")
+    let g = group_info(a, n, moves=ms)
+    let live = v >= f_stream_tex_base
+    shift_check(g.live == live && g.shift_note().loose.length() == (if live { 1 } else { 0 }), "a stream")
   }
 }
 
@@ -129,8 +101,8 @@ test "a box's moving fade, noted before any glyph, along either way, is kept wit
     a[slot + 1] = 8.0f
     let ms = FixedArray::make(3, 0)
     ms[0] = bit
-    check_plain_group(a, 3, ms)
-    let f = group_info(a, 3, moves=ms).fixed
+    check_group(a, 3, ms, "a fade")
+    let f = group_info(a, 3, moves=ms).shift_note()
     check_shift_coords(f.px, if across { [90.0f, 11.0f, 12.0f] } else { [11.0f, 12.0f] })
     check_shift_coords(f.py, if across { [43.0f, 44.0f] } else { [90.0f, 43.0f, 44.0f] })
   }

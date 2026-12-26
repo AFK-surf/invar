@@ -1,0 +1,825 @@
+// What is told of a frame, held to the frame whole: units (boxes, words, shadows, pictures, lines, shapes, and
+// glass; none turned) put in, taken out, moved, put elsewhere in the order, cut, faded and drawn anew at
+// random, in layers and lenses, in a group and in a list of groups, played
+// through a host that keeps its picture (it moves the pixels it is told moved, and draws the units left to be seen in the
+// parts it is told) and through one drawing every frame whole (told_pic_test.pion). A play is made first and played then,
+// so that of one found wrong the least still wrong is looked for, and said.
+
+fn td_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("told_test: " + msg, loc="told_test.pion")
+  }
+}
+
+/// One thing drawn: who it is from frame to frame, its numbers, which of its cuts and fades move with a header drawing it
+/// (groups.h), and the lens it is drawn through (0: none). A layer's two ends are one.
+struct TdUnit {
+  id : Int
+  a : FixedArray[Float]
+  moves : Int
+  lens : Int
+}
+
+/// One frame of a play: its units, the groups set since the one before it, the pictures drawn anew, and how it was made.
+struct TdFrame {
+  units : Array[TdUnit]
+  sets : Array[(Int, Array[TdUnit])]
+  drawn : Array[Int]
+  said : String
+}
+
+fn td_put(u : FixedArray[Float], slot : Int, v : Double) -> Unit {
+  u[slot] = v.to_float()
+}
+
+/// A place, in quarters of a point.
+fn td_place(r : TdRng, most : Int) -> Double {
+  (r.below(most * 4 + 40) - 20).to_double() * 0.25
+}
+
+/// The square cut of `u`: none, one past it, or one across it.
+fn td_cut(r : TdRng, u : FixedArray[Float]) -> Unit {
+  let way = r.below(4)
+  let x = u[0].to_double()
+  let y = u[1].to_double()
+  let w = u[2].to_double()
+  let h = u[3].to_double()
+  let (x0, y0, x1, y1) = if way == 0 {
+    (0.0, 0.0, 1.0e6, 1.0e6)
+  } else if way < 3 {
+    let m = 3.0 + r.below(12).to_double()
+    (x - m, y - m, x + w + m, y + h + m)
+  } else {
+    (x + r.below(6).to_double() - 1.0, y - 1.0, x + w - r.below(6).to_double() * 0.5, y + h - r.below(3).to_double())
+  }
+  td_put(u, 16, x0)
+  td_put(u, 17, y0)
+  td_put(u, 18, x1)
+  td_put(u, 19, y1)
+}
+
+/// A rounded cut of `u`, the first (`outer` false) or the outer: gone, wide of it, or a corner of it near; the outer at
+/// times what it leaves out.
+fn td_cut_round(r : TdRng, u : FixedArray[Float], outer : Bool) -> Unit {
+  let (rad, smooth, box) = if outer { (44, 48, 40) } else { (24, 28, 60) }
+  let way = r.below(5)
+  // (gone: its corners alone, or all of it)
+  let stays = way == 0 && r.one_in(2)
+  for c in 0..<4 {
+    td_put(u, rad + c, 0.0)
+    if !stays {
+      td_put(u, smooth + c, 0.0)
+      td_put(u, box + c, 0.0)
+    }
+  }
+  if way == 0 {
+    return
+  }
+  let radius = 2.0 + r.below(10).to_double()
+  let far = if way < 3 { radius * 2.0 + 3.0 } else { r.below(8).to_double() }
+  let x = u[0].to_double()
+  let y = u[1].to_double()
+  let out = outer && way == 4
+  if out {
+    // (what it leaves out: beside the unit, or over some of it)
+    td_put(u, box, x + u[2].to_double() - 4.0 + r.below(16).to_double())
+    td_put(u, box + 1, y - 2.0)
+    td_put(u, box + 2, x + u[2].to_double() + 30.0)
+    td_put(u, box + 3, y + u[3].to_double() + 6.0)
+  } else {
+    td_put(u, box, x - far)
+    td_put(u, box + 1, y - far)
+    td_put(u, box + 2, x + u[2].to_double() + far + r.below(4).to_double())
+    td_put(u, box + 3, y + u[3].to_double() + far)
+  }
+  let smoothness = [-1.0, 0.0, 0.6, 1.0][r.below(4)]
+  for c in 0..<4 {
+    if c == 0 || !r.one_in(3) {
+      td_put(u, rad + c, if out { -radius } else { radius })
+      td_put(u, smooth + c, smoothness)
+    }
+  }
+}
+
+fn td_fade(r : TdRng, u : FixedArray[Float]) -> Unit {
+  for j in 52..<60 { td_put(u, j, 0.0) }
+  if r.one_in(2) {
+    let f = r.below(4)
+    let from = if f < 2 { u[1].to_double() } else { u[0].to_double() }
+    let long = if f < 2 { u[3].to_double() } else { u[2].to_double() }
+    td_put(u, 52 + f * 2, if f % 2 == 0 { from - 2.0 + r.below(4).to_double() } else { from + long + 2.0 - r.below(4).to_double() })
+    td_put(u, 53 + f * 2, (2 + r.below(6)).to_double() * (if r.one_in(2) { -1.0 } else { 1.0 }))
+  }
+}
+
+fn td_look(r : TdRng, u : FixedArray[Float]) -> Unit {
+  for j in 8..<11 { td_put(u, j, r.below(8).to_double() * 0.125) }
+  td_put(u, 11, if r.one_in(3) { 1.0 } else { 0.5 })
+  if u[5] == f1 {
+    for j in 12..<16 { td_put(u, j, r.below(64).to_double() * 0.015625) }
+  }
+}
+
+fn td_unit(r : TdRng) -> FixedArray[Float] {
+  if r.one_in(40) {
+    // (a solid panel: what is wholly under it is not drawn, Damage::occlude)
+    let panel = td_plain(r, 0, td_place(r, td_w / 2), td_place(r, td_h / 2), 70.0 + r.below(70).to_double(), 50.0 + r.below(60).to_double(), td_open)
+    td_put(panel, 11, 1.0)
+    return panel
+  }
+  let u : FixedArray[Float] = FixedArray::make(inst_size, f0)
+  let kind = if r.one_in(20) { 6 } else { [0, 0, 0, 1, 1, 1, 1, 2, 4, 10, 11][r.below(11)] }
+  td_put(u, 0, td_place(r, td_w))
+  td_put(u, 1, td_place(r, td_h))
+  td_put(u, 2, if kind == 1 { 6.0 } else { (3 + r.below(24)).to_double() })
+  td_put(u, 3, if kind == 1 { 8.0 } else { (3 + r.below(12)).to_double() })
+  td_put(u, 5, kind.to_double())
+  td_look(r, u)
+  if kind == 0 && r.one_in(2) { td_put(u, 4, 3.0) }
+  if kind == 2 { td_put(u, 7, 1.0) }
+  if kind == 4 { td_put(u, 20, (if r.one_in(2) { 7.0 } else { 12582912.0 + r.below(3).to_double() })) }
+  if kind == 6 {
+    td_put(u, 7, r.below(3).to_double())
+    td_put(u, 20, -1.0 - r.below(3).to_double())
+  }
+  if kind == 11 {
+    // (its tile of the atlas)
+    td_put(u, 12, (r.below(24) * 8).to_double())
+    td_put(u, 13, (1 + r.below(8)).to_double())
+    td_put(u, 14, u[2].to_double())
+    td_put(u, 15, u[3].to_double())
+  }
+  td_cut(r, u)
+  if r.one_in(3) { td_cut_round(r, u, false) }
+  if r.one_in(4) { td_cut_round(r, u, true) }
+  if r.one_in(6) { td_fade(r, u) }
+  u
+}
+
+/// One edge of one of the cuts of `u` where it was or some way off: a column made wider or longer round it.
+fn td_edge(r : TdRng, u : FixedArray[Float]) -> Unit {
+  let at = [16, 40, 60][r.below(3)] + r.below(4)
+  let out = if (at & 3) < 2 { -1.0 } else { 1.0 }
+  td_put(u, at, u[at].to_double() + out * (r.below(40) - 8).to_double() * 0.5)
+}
+
+/// `u` and all it is cut and faded by, or it alone (`along` false), moved.
+fn td_move(u : FixedArray[Float], dx : Double, dy : Double, along : Bool) -> Unit {
+  let add = fn(j : Int, d : Double) { u[j] = (u[j].to_double() + d).to_float() }
+  add(0, dx)
+  add(1, dy)
+  if along {
+    if u[18].to_double() < 1.0e5 {
+      add(16, dx)
+      add(17, dy)
+      add(18, dx)
+      add(19, dy)
+    }
+    for b in [40, 60] {
+      add(b, dx)
+      add(b + 1, dy)
+      add(b + 2, dx)
+      add(b + 3, dy)
+    }
+    add(52, dy)
+    add(54, dy)
+    add(56, dx)
+    add(58, dx)
+  }
+}
+
+/// `units` as one buffer, `room` saying how many instances a group draws. Each layer has the box of what it holds (an end
+/// without the other is left out, one left open closed after the last), each lens the number of those after it that are its.
+/// `spread`: a header has room after it for what its group draws, as in a frame.
+fn td_flat(units : Array[TdUnit], room : (Int) -> Int, spread : Bool) -> TdGroup {
+  let out : Array[TdUnit] = []
+  let opens : Array[Int] = []
+  let close = fn(end : TdUnit) {
+    let from = opens[opens.length() - 1]
+    let _ = opens.pop()
+    let box = Rect::none()
+    for j in (from + 1)..<out.length() {
+      let a = out[j].a
+      if a[5] == f13 {
+        if a[18] > a[16] { box.add(a[16].to_double(), a[17].to_double(), a[18].to_double(), a[19].to_double()) } else { box.add(0.0, 0.0, td_w.to_double(), td_h.to_double()) }
+      } else {
+        let grow = if a[5] == 2.0f { 3.0 * a[7].to_double() } else { 0.0 }
+        box.add(a[0].to_double() - grow, a[1].to_double() - grow, a[0].to_double() + a[2].to_double() + grow, a[1].to_double() + a[3].to_double() + grow)
+      }
+    }
+    out.push(end)
+    for j in [from, out.length() - 1] {
+      let a = out[j].a.copy()
+      let of = if box.empty() { [0.0, 0.0, 0.0, 0.0] } else { [box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0] }
+      for s in 0..<4 { td_put(a, s, of[s]) }
+      td_put(a, 5, if j == from { 14.0 } else { 15.0 })
+      out[j] = TdUnit::{ ..out[j], a }
+    }
+  }
+  for u in units {
+    if u.a[5] == 15.0f {
+      if !opens.is_empty() { close(u) }
+    } else {
+      if u.a[5] == 14.0f { opens.push(out.length()) }
+      out.push(u)
+    }
+  }
+  while !opens.is_empty() { close(out[opens[opens.length() - 1]]) }
+  let whole = fn(u : TdUnit) -> Int { if u.a[5] == f13 { let n = room(u.a[12].to_int()); if n < 1 { 1 } else { n } } else { 1 } }
+  let wide = fn(u : TdUnit) -> Int { if spread { whole(u) } else { 1 } }
+  let mut n = 0
+  let mut all = 0
+  for u in out {
+    n += wide(u)
+    all += whole(u)
+  }
+  let inst = FixedArray::make((n + 1) * inst_size, f0)
+  let moves = FixedArray::make(n + 1, 0)
+  let mut k = 0
+  for i in 0..<out.length() {
+    let u = out[i]
+    u.a.blit_to(inst, len=inst_size, dst_offset=k * inst_size)
+    moves[k] = u.moves
+    if u.a[5] == f13 { inst[k * inst_size + 14] = whole(u).to_float() }
+    if u.a[5] == f8 {
+      let mut held = 0
+      let mut j = i + 1
+      while j < out.length() && out[j].lens == u.id {
+        held += wide(out[j])
+        j += 1
+      }
+      inst[k * inst_size + 12] = held.to_float()
+    }
+    k += wide(u)
+  }
+  TdGroup::{ inst, moves, n, room: all }
+}
+
+/// What a play is made of: its units as they stand, those of its groups, and which groups the next frame sets and which
+/// pictures it draws anew.
+struct TdWorld {
+  r : TdRng
+  units : Array[TdUnit]
+  groups : Map[Int, Array[TdUnit]]
+  set : Array[Int]
+  drawn : Array[Int]
+  mut ids : Int
+}
+
+/// What the units of a play are: anywhere, a list of them in one cut, that list as a group under a header, or as a group of
+/// its rows' headers.
+enum TdKind {
+  Loose
+  List
+  Group
+  Rows
+}
+
+fn TdWorld::new_unit(self : TdWorld, a : FixedArray[Float]) -> TdUnit {
+  self.ids += 1
+  TdUnit::{ id: self.ids, a, moves: if self.r.one_in(6) { self.r.below(0x40000) } else { 0x3FFFF }, lens: 0 }
+}
+
+fn TdWorld::new_ids(self : TdWorld) -> Int {
+  self.ids += 1
+  self.ids
+}
+
+/// One edit of `units`, `way` of it: a header among them only moved, put elsewhere or taken out, a layer's end not moved
+/// either, as it is where what the layer holds is (td_flat).
+fn TdWorld::edit(self : TdWorld, units : Array[TdUnit], way : Int) -> Unit {
+  let r = self.r
+  let n = units.length()
+  // (each unit edited is a new one: the last frame's is left as it was drawn)
+  let own = fn(k : Int) -> FixedArray[Float] {
+    units[k] = TdUnit::{ ..units[k], a: units[k].a.copy() }
+    units[k].a
+  }
+  let own_look = fn(k : Int) -> Bool { let kind = units[k].a[5]; kind < f13 || kind > 15.0f }
+  let some = fn(each : (Int) -> Unit) {
+    let from = r.below(n)
+    let to = from + 1 + r.below(if r.one_in(4) { n } else { 4 })
+    for k in from..<(if to < n { to } else { n }) { each(k) }
+  }
+  let look = fn(each : (FixedArray[Float]) -> Unit) { some(fn(k) { if own_look(k) { each(own(k)) } }) }
+  if n == 0 {
+    units.push(self.new_unit(td_unit(r)))
+    return
+  }
+  match way {
+    0 => { for _ in 0..<(1 + r.below(3)) { units.insert(r.below(units.length() + 1), self.new_unit(td_unit(r))) } }
+    1 => { for _ in 0..<(1 + r.below(3)) { if units.length() > 1 { let _ = units.remove(r.below(units.length())) } } }
+    2 => {
+      let dx = (r.below(9) - 4).to_double() * 0.25
+      let dy = (r.below(9) - 4).to_double() * 0.25
+      some(fn(k) { if own_look(k) || units[k].a[5] == f13 { td_move(own(k), dx, dy, own_look(k) && r.one_in(2)) } })
+    }
+    3 => {
+      let u = units.remove(r.below(n))
+      units.insert(r.below(units.length() + 1), u)
+    }
+    4 => look(fn(a) { td_cut(r, a) })
+    5 => look(fn(a) { td_cut_round(r, a, false) })
+    6 => look(fn(a) { td_cut_round(r, a, true) })
+    7 => look(fn(a) { td_fade(r, a) })
+    8 => look(fn(a) { td_look(r, a) })
+    14 => look(fn(a) { td_edge(r, a) })
+    9 => { for k in 0..<n { if own_look(k) && !r.one_in(8) { units[k] = self.new_unit(td_unit(r)) } } }
+    10 => {
+      // (what the list holds scrolled in its cut)
+      let dy = (r.below(13) - 6).to_double()
+      for k in 0..<n { if units[k].a[16].to_double() == td_clip[0] && units[k].a[19].to_double() == td_clip[3] { td_move(own(k), 0.0, dy, false) } }
+    }
+    17 => self.wrap(units)
+    _ => ()
+  }
+}
+
+/// A layer (the two ends of it) or a lens put round some of `units`, one there taken away from round them, or one drawn
+/// otherwise.
+fn TdWorld::wrap(self : TdWorld, units : Array[TdUnit]) -> Unit {
+  let r = self.r
+  let there : Array[Int] = []
+  for k in 0..<units.length() { if units[k].a[5] == 14.0f || units[k].a[5] == f8 { there.push(k) } }
+  if !there.is_empty() && !r.one_in(3) {
+    let id = units[there[r.below(there.length())]].id
+    let gone = r.one_in(2)
+    let blur = r.below(3).to_double()
+    let mut k = 0
+    while k < units.length() {
+      let u = units[k]
+      if u.id == id && gone {
+        let _ = units.remove(k)
+        continue
+      }
+      if u.id == id {
+        let a = u.a.copy()
+        if a[5] == f8 { td_move(a, blur, 0.0, false) } else { td_put(a, 7, blur) }
+        units[k] = TdUnit::{ ..u, a }
+      } else if u.lens == id && gone {
+        units[k] = TdUnit::{ ..u, lens: 0 }
+      }
+      k += 1
+    }
+    return
+  }
+  // (none crosses another: from after one that is there to before the next)
+  let from = r.below(units.length())
+  let mut to = from
+  while to < units.length() && to < from + 6 && !is_layer(units[to].a[5].to_int()) && units[to].lens == 0 { to += 1 }
+  if to == from || r.one_in(6) { return }
+  let a = FixedArray::make(inst_size, f0)
+  let lens = r.one_in(3)
+  let id = self.new_ids()
+  td_put(a, 5, if lens { 8.0 } else { 14.0 })
+  td_put(a, 7, r.below(3).to_double())
+  td_put(a, 6, if a[7] == f0 { 1.0 } else { 0.0 })
+  td_put(a, 11, 0.5)
+  td_put(a, 18, 1.0e6)
+  td_put(a, 19, 1.0e6)
+  if lens {
+    let first = units[from].a
+    td_put(a, 0, first[0].to_double() - r.below(8).to_double())
+    td_put(a, 1, first[1].to_double() - r.below(8).to_double())
+    td_put(a, 2, (10 + r.below(30)).to_double())
+    td_put(a, 3, (10 + r.below(20)).to_double())
+    td_put(a, 14, 2.0)
+    for k in from..<to { units[k] = TdUnit::{ ..units[k], lens: id } }
+  } else {
+    let end = a.copy()
+    td_put(end, 5, 15.0)
+    units.insert(to, TdUnit::{ id, a: end, moves: 0x3FFFF, lens: 0 })
+  }
+  units.insert(from, TdUnit::{ id, a, moves: 0x3FFFF, lens: 0 })
+}
+
+/// A box or a word at `x`, `y`, cut to `cut`.
+fn td_plain(r : TdRng, kind : Int, x : Double, y : Double, w : Double, h : Double, cut : Array[Double]) -> FixedArray[Float] {
+  let a = FixedArray::make(inst_size, f0)
+  td_put(a, 0, x)
+  td_put(a, 1, y)
+  td_put(a, 2, w)
+  td_put(a, 3, h)
+  td_put(a, 5, kind.to_double())
+  td_look(r, a)
+  for j in 0..<4 { td_put(a, 16 + j, cut[j]) }
+  a
+}
+
+let td_open : Array[Double] = [-1.0e4, -1.0e4, 1.0e4, 1.0e4]
+
+/// (its edges through the middle of a line of pixels at 1x, where a cut shows both sides)
+let td_clip : Array[Double] = [6.5, 6.5, 74.5, 100.5]
+
+/// A header of group `id` at `x`, `y`, cutting what it draws to `cut`.
+fn TdWorld::head(self : TdWorld, id : Int, x : Double, y : Double, cut : Array[Double]) -> TdUnit {
+  let a = FixedArray::make(inst_size, f0)
+  td_put(a, 0, x)
+  td_put(a, 1, y)
+  td_put(a, 5, 13.0)
+  td_put(a, 12, id.to_double())
+  for j in 0..<4 { td_put(a, 16 + j, cut[j]) }
+  TdUnit::{ id: self.new_ids(), a, moves: 0x3FFFF, lens: 0 }
+}
+
+/// A row of a list, a box and some words, its top at `y`, cut to `cut`.
+fn TdWorld::row(self : TdWorld, y : Double, cut : Array[Double]) -> Array[TdUnit] {
+  let r = self.r
+  let out : Array[TdUnit] = [self.new_unit(td_plain(r, 0, 8.0, y, 60.0, 10.0, cut))]
+  td_put(out[0].a, 4, 3.0)
+  for i in 0..<4 { out.push(self.new_unit(td_plain(r, 1, 12.0 + i.to_double() * 9.0, y + 1.0, 6.0, 8.0, cut))) }
+  out
+}
+
+/// `units` put as group `id`, for the next frame to set. The painter puts in no group what is drawn from a picture drawn
+/// anew as its numbers stay, nor glass of a capture: one put here shows a picture that stays, or is a plain box.
+fn TdWorld::put(self : TdWorld, id : Int, units : Array[TdUnit]) -> Unit {
+  let still : Array[TdUnit] = []
+  for u in units {
+    if u.a[20] < f0 || (u.a[5] == f4 && u.a[20] >= f_stream_tex_base) {
+      let a = u.a.copy()
+      if u.a[20] < f0 {
+        for j in [5, 7, 20] { td_put(a, j, 0.0) }
+      } else {
+        td_put(a, 20, 7.0)
+      }
+      still.push(TdUnit::{ ..u, a })
+    } else {
+      still.push(u)
+    }
+  }
+  self.groups.set(id, still)
+  if !self.set.contains(id) { self.set.push(id) }
+}
+
+fn TdWorld::new(seed : Int, kind : TdKind) -> TdWorld {
+  let w = TdWorld::{ r: TdRng::{ s: seed.to_int64() * 7919L + 13L }, units: [], groups: Map::new(), set: [], drawn: [], ids: 0 }
+  let r = w.r
+  if kind is Loose {
+    for _ in 0..<40 { w.units.push(w.new_unit(td_unit(r))) }
+  } else {
+    // (a flat ground, and on it eleven rows in one cut, or each in its own too)
+    let ground = td_plain(r, 0, 0.0, 0.0, td_w.to_double(), td_h.to_double(), [0.0, 0.0, 1.0e6, 1.0e6])
+    td_put(ground, 11, 1.0)
+    w.units.push(w.new_unit(ground))
+    let list : Array[TdUnit] = []
+    let cut = r.one_in(2)
+    for i in 0..<11 {
+      let y = i.to_double() * 12.0 - 9.5
+      if kind is Rows {
+        w.put(100 + i, w.row(0.0, td_open))
+        list.push(w.head(100 + i, 0.0, y, if cut { [0.0, y + 2.0, 74.0, y + 9.0] } else { [0.0, 0.0, 0.0, 0.0] }))
+      } else {
+        for u in w.row(y, if kind is List { td_clip } else { td_open }) { list.push(u) }
+      }
+    }
+    if kind is List {
+      for u in list { w.units.push(u) }
+    } else {
+      w.put(1, list)
+      w.units.push(w.head(1, 0.0, 0.0, td_clip))
+    }
+  }
+  // (over a list, across its side or beside it: a picture drawn apart, or glass)
+  let glass = r.one_in(2)
+  let over = td_plain(
+    r,
+    if glass { 6 } else { 4 },
+    40.0 + r.below(50).to_double(),
+    r.below(110).to_double(),
+    12.0 + r.below(20).to_double(),
+    10.0 + r.below(14).to_double(),
+    [0.0, 0.0, 1.0e6, 1.0e6],
+  )
+  if glass { td_put(over, 7, r.below(3).to_double()) }
+  td_put(over, 20, if glass { -1.0 } else { 12582912.0 })
+  w.units.push(w.new_unit(over))
+  w
+}
+
+/// One change of `way`: of a header and what it draws (12, 13, 15, 16, 18), of a picture (11), or of the
+/// units themselves (TdWorld::edit).
+fn TdWorld::change(self : TdWorld, way : Int) -> Unit {
+  let r = self.r
+  if way == 11 {
+    // (a picture drawn anew apart, nothing of the units changed)
+    self.drawn.push(12582912 + r.below(3))
+    return
+  }
+  if way < 11 || way == 14 || way == 17 {
+    self.edit(self.units, way)
+    return
+  }
+  // (group `id` edited and set again, as itself or as another: what draws it then says so)
+  let again = fn(id : Int, way : Int) -> Int {
+    guard self.groups.get(id) is Some(old) else { return id }
+    let units = old.copy()
+    self.edit(units, way)
+    if r.one_in(3) {
+      let k = r.below(units.length())
+      units[k] = TdUnit::{ ..units[k], moves: r.below(0x40000) }
+    }
+    let to = if r.one_in(2) { id } else { self.new_ids() + 1000 }
+    self.put(to, units)
+    to
+  }
+  for k in 0..<self.units.length() {
+    if self.units[k].a[5] != f13 { continue }
+    let a = self.units[k].a.copy()
+    match way {
+      12 => td_put(a, 1, a[1].to_double() + (r.below(13) - 6).to_double())
+      13 => td_put(a, 12, again(a[12].to_int(), if r.one_in(3) { 14 } else if r.one_in(8) { 17 } else { r.below(9) }).to_double())
+      15 => {
+        let none = r.one_in(6)
+        let cut = [td_clip[0], td_clip[1], td_clip[2], 60.5 + r.below(100).to_double()]
+        for j in 0..<4 { td_put(a, 16 + j, if none { 0.0 } else { cut[j] }) }
+      }
+      16 => td_put(a, 11, r.below(3).to_double() * 0.25)
+      18 => {
+        // (one of its rows)
+        guard self.groups.get(a[12].to_int()) is Some(list) else { continue }
+        let at = r.below(list.length())
+        if list[at].a[5] == f13 {
+          let id = list[at].a[12].to_int()
+          let to = again(id, if r.one_in(8) { 17 } else { r.below(9) })
+          if to != id {
+            let list = list.copy()
+            let row = list[at].a.copy()
+            td_put(row, 12, to.to_double())
+            list[at] = TdUnit::{ ..list[at], a: row }
+            self.put(a[12].to_int(), list)
+          }
+        }
+      }
+      _ => ()
+    }
+    self.units[k] = TdUnit::{ ..self.units[k], a }
+  }
+}
+
+/// `frames` frames from `seed`, each `edits` changes of the ways `ways` from the last.
+fn td_frames(seed : Int, frames : Int, ways : Array[Int], edits : Int, kind : TdKind) -> Array[TdFrame] {
+  let w = TdWorld::new(seed, kind)
+  let out : Array[TdFrame] = []
+  for f in 0..<frames {
+    let mut said = ""
+    for _ in 0..<(if f == 0 { 0 } else { edits }) {
+      let way = ways[w.r.below(ways.length())]
+      said += " \{way}"
+      w.change(way)
+    }
+    let sets : Array[(Int, Array[TdUnit])] = []
+    for id in w.set { if w.groups.get(id) is Some(units) { sets.push((id, units.copy())) } }
+    // (the captures its glass draws with named as the painter names them, -1, -2, ... as they are taken)
+    let names : Map[Int, Int] = Map::new()
+    let units = w.units.copy()
+    for k in 0..<units.length() {
+      let id = units[k].a[20].to_int()
+      if id < 0 {
+        if !names.contains(id) { names.set(id, -1 - names.length()) }
+        let a = units[k].a.copy()
+        td_put(a, 20, names[id].to_double())
+        units[k] = TdUnit::{ ..units[k], a }
+      }
+    }
+    out.push(TdFrame::{ units, sets, drawn: w.drawn.copy(), said })
+    w.set.clear()
+    w.drawn.clear()
+  }
+  out
+}
+
+/// How frames were told: whole, in parts, by a shift, and by Damage::moved.
+struct TdTally {
+  mut whole : Int
+  mut parted : Int
+  mut shifts : Int
+  mut heads : Int
+}
+
+fn TdTally::new() -> TdTally {
+  TdTally::{ whole: 0, parted: 0, shifts: 0, heads: 0 }
+}
+
+/// Where the headers of `a` are and what else of it is not as in `b` (`n` instances both): none where that is another kind
+/// than a box or a shadow, drawn from no picture (Damage::moved's: Ctx::h_present).
+fn td_heads(b : FixedArray[Float], a : FixedArray[Float], n : Int) -> Option[Array[Int]] {
+  let out : Array[Int] = []
+  let mut k = 0
+  while k < n {
+    let o = k * inst_size
+    if a[o + 5] != b[o + 5] { return None }
+    if a[o + 5] == f13 {
+      if a[o + 14] != b[o + 14] { return None }
+      out.push(k)
+      k += if a[o + 14] > f1 { a[o + 14].to_int() } else { 1 }
+      continue
+    }
+    if same_pair_diff(b, k, a, k) >= 0 {
+      if (a[o + 5] != f0 && a[o + 5] != 2.0f) || a[o + 20] != f0 || b[o + 20] != f0 { return None }
+      out.push(k)
+    }
+    k += 1
+  }
+  Some(out)
+}
+
+/// `frames` played at `scale`: the first of them the host that keeps its picture shows otherwise than it is drawn whole, and
+/// how. `heads`: Damage::moved asked first where only headers, boxes and shadows are not as they were.
+fn td_play(frames : Array[TdFrame], scale : Int, heads : Bool, tally : TdTally) -> Option[(Int, String)] {
+  let d = Damage::new()
+  let kept = TdPic::new(scale)
+  let whole = TdPic::new(scale)
+  let w = td_w.to_double()
+  let h = td_h.to_double()
+  let rows : Map[Int, Array[TdUnit]] = Map::new()
+  let room = fn(id : Int) -> Int { match kept.groups.get(id) { Some(g) => g.room, None => 0 } }
+  let mut was = td_flat([], room, true)
+  for f, fr in frames {
+    // (the groups set, one that holds headers after those: again where one of its headers draws another number of instances)
+    for s in fr.sets { rows.set(s.0, s.1) }
+    for deep in [false, true] {
+      for id in rows.keys() {
+        guard rows.get(id) is Some(units) else { continue }
+        let mut holds = false
+        for u in units { holds = holds || u.a[5] == f13 }
+        if holds != deep { continue }
+        let mut asked = false
+        for s in fr.sets { asked = asked || s.0 == id }
+        if !asked && !deep { continue }
+        let g = td_flat(units, room, false)
+        if !asked && g.room == room(id) { continue }
+        kept.groups.set(id, g)
+        whole.groups.set(id, g)
+        d.group_set(id, g.inst, g.n, moves=g.moves, frozen=true)
+      }
+    }
+    for tid in fr.drawn {
+      for pic in [kept, whole] { pic.drawn.set(tid, pic.drawn.get(tid).unwrap_or(0) + 1) }
+      d.mark_tex_dirty(tid)
+    }
+    let now = td_flat(fr.units, room, true)
+    let (a, n) = (now.inst, now.n)
+    let at = if heads && f > 0 && n == was.n { td_heads(was.inst, a, n) } else { None }
+    let moved = match at {
+      Some(at) => d.moved(a, n, w, h, scale.to_double(), 1.0, 1.0, 1.0, at, shift_ok=true)
+      None => None
+    }
+    let parts = match moved {
+      Some(parts) => {
+        tally.heads += 1
+        parts
+      }
+      None => d.next(a, n, w, h, scale.to_double(), 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    }
+    if parts.length() == 1 && parts[0].2 < 0.0 { tally.whole += 1 } else if !parts.is_empty() { tally.parted += 1 }
+    let mut told = if moved is Some(_) { " headers alone" } else { "" }
+    match d.shift() {
+      Some(sh) => {
+        tally.shifts += 1
+        told += " \{sh.clip_x},\{sh.clip_y},\{sh.clip_w},\{sh.clip_h} moved by \{sh.dx_px},\{sh.dy_px}"
+        kept.shift(sh)
+      }
+      None => ()
+    }
+    let left = match (moved, at) {
+      (Some(_), Some(at)) => d.occlude_moved(a, n, w, h, at)
+      _ => None
+    }
+    let (shown, m) = match left {
+      Some(left) => left
+      None => d.occlude(a, n, w, h)
+    }
+    kept.frame(shown, m, kept.mask(parts))
+    whole.frame(a, n, whole.all)
+    let mut wrong = 0
+    let mut first = -1
+    for i in 0..<whole.px.length() {
+      if kept.px[i] != whole.px[i] {
+        wrong += 1
+        if first < 0 { first = i }
+      }
+    }
+    if wrong > 0 {
+      for p in parts { told += " \{p.0},\{p.1},\{p.2},\{p.3}" }
+      return Some((f, "\{wrong} pixels of another frame, the first at \{first % whole.w}, \{first / whole.w}; told\{told}; \{m} of \{n} drawn"))
+    }
+    was = now
+  }
+  None
+}
+
+/// This frame drawn with `gone`, the one before it, never drawn: what that set and drew anew done in this one.
+fn TdFrame::after(self : TdFrame, gone : TdFrame) -> TdFrame {
+  let sets = gone.sets.copy()
+  for s in self.sets { sets.push(s) }
+  let drawn = gone.drawn.copy()
+  for t in self.drawn { drawn.push(t) }
+  TdFrame::{ ..self, sets, drawn }
+}
+
+/// This frame without unit `id`, on the window or in a group.
+fn TdFrame::without(self : TdFrame, id : Int) -> TdFrame {
+  let left = fn(units : Array[TdUnit]) -> Array[TdUnit] {
+    let out : Array[TdUnit] = []
+    for u in units { if u.id != id { out.push(u) } }
+    out
+  }
+  let sets : Array[(Int, Array[TdUnit])] = []
+  for s in self.sets { sets.push((s.0, left(s.1))) }
+  TdFrame::{ ..self, units: left(self.units), sets }
+}
+
+/// The least of `frames` still wrong: up to the first that is, then without each frame and each unit it is wrong without.
+fn td_least(frames : Array[TdFrame], wrong : (Array[TdFrame]) -> Option[(Int, String)]) -> Array[TdFrame] {
+  let mut least = frames
+  // (`next` taken, up to its first wrong frame, where it is wrong)
+  let take = fn(next : Array[TdFrame]) -> Bool {
+    guard wrong(next) is Some((f, _)) else { return false }
+    while next.length() > f + 1 { let _ = next.pop() }
+    least = next
+    true
+  }
+  let mut again = take(frames.copy())
+  while again {
+    again = false
+    let mut f = 0
+    while f + 1 < least.length() && least.length() > 2 {
+      let next = least.copy()
+      let gone = next.remove(f)
+      next[f] = next[f].after(gone)
+      if take(next) { again = true } else { f += 1 }
+    }
+    let ids : Map[Int, Bool] = Map::new()
+    for fr in least {
+      for u in fr.units { ids.set(u.id, true) }
+      for s in fr.sets { for u in s.1 { ids.set(u.id, true) } }
+    }
+    for id in ids.keys() {
+      let next : Array[TdFrame] = []
+      for fr in least { next.push(fr.without(id)) }
+      if take(next) { again = true }
+    }
+  }
+  least
+}
+
+/// `frames` as they are drawn: each unit its kind and the numbers of it that are not 0.
+fn td_said(frames : Array[TdFrame]) -> String {
+  let mut out = ""
+  let say = fn(units : Array[TdUnit]) {
+    for u in units {
+      out += "\n    \{u.id} kind \{u.a[5]}" + (if u.lens > 0 { " in lens \{u.lens}" } else { "" }) + (if u.moves != 0x3FFFF { " moves \{u.moves}" } else { "" })
+      for j in 0..<inst_size { if j != 5 && u.a[j] != f0 { out += " \{j}=\{u.a[j]}" } }
+    }
+  }
+  for f, fr in frames {
+    out += "\nframe \{f} (\{fr.said} )"
+    for t in fr.drawn { out += "\n  picture \{t} drawn anew" }
+    for s in fr.sets {
+      out += "\n  group \{s.0} set"
+      say(s.1)
+    }
+    out += "\n  units"
+    say(fr.units)
+  }
+  out
+}
+
+/// `frames` frames from `seed`, made and played, held to be the frames whole; the least of them that are not said.
+fn td_hold(seed : Int, scale : Int, frames : Int, ways : Array[Int], tally : TdTally, edits~ : Int = 1, kind~ : TdKind = Loose, heads~ : Bool = false) -> Unit {
+  let made = td_frames(seed, frames, ways, edits, kind)
+  guard td_play(made, scale, heads, tally) is Some((f, what)) else { return }
+  let wrong = fn(frames : Array[TdFrame]) -> Option[(Int, String)] { td_play(frames, scale, heads, TdTally::new()) }
+  let least = td_least(made, wrong)
+  let left = match wrong(least) { Some((_, what)) => what, None => what }
+  td_check(false, "seed \{seed} at \{scale}x frame \{f} (\{made[f].said} ): \{what}\nthe least of it, \{left}\{td_said(least)}")
+}
+
+test "told: units put in, taken out, moved, put elsewhere, cut, faded, held apart and drawn anew are drawn as the frame whole" {
+  let tally = TdTally::new()
+  for scale in 1..<3 {
+    // (half as many where a frame has four times the pixels)
+    let some = 16 / scale
+    let many = 40 / scale
+    for way in 0..<19 {
+      let kind : TdKind = if way < 10 || way == 14 || way == 17 { Loose } else if way < 12 { List } else if way < 16 { Group } else { Rows }
+      td_hold(way + 100 * scale, scale, some, [way], tally, kind~)
+    }
+    let ways = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 11, 14, 14, 17, 17]
+    td_hold(1000 + scale, scale, many, ways, tally, edits=2)
+    td_hold(1000 + scale, scale, many, ways, tally, edits=2, kind=List)
+    let heads = [0, 1, 2, 8, 11, 12, 12, 12, 13, 13, 13, 15, 16, 17]
+    td_hold(1000 + scale, scale, many, heads, tally, edits=2, kind=Group)
+    for _ in 0..<4 { heads.push(18) }
+    td_hold(1000 + scale, scale, many, heads, tally, edits=2, kind=Rows)
+    // (a list faded otherwise as what it holds is edited)
+    td_hold(1000 + scale, scale, many, [16, 13, 18], tally, edits=2, kind=Rows)
+    // (what a header has moved, edited where it is; the headers alone asked first)
+    for alone in [false, true] {
+      td_hold(2000 + scale, scale, many, [12, 13, 13, 13], tally, kind=Group, heads=alone)
+      td_hold(2000 + scale, scale, many, [12, 12, 13, 15, 16, 18, 18], tally, kind=Rows, heads=alone)
+    }
+  }
+  td_check(tally.parted > 300 && tally.shifts > 25 && tally.heads > 40, "frames told in parts (\{tally.parted}), by a shift (\{tally.shifts}) and by their headers alone (\{tally.heads})")
+}

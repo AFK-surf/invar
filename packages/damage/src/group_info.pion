@@ -15,22 +15,6 @@ struct FixedPivotRot {
   screen_clip : Bool
 }
 
-/// A band (kind 11) a group draws: its place among its instances, its pieces and how far it reaches.
-struct GroupBand {
-  at : Int
-  first : Int
-  n : Int
-  reach : Rect
-  local_rot : Bool
-  fixed_rot : Option[FixedPivotRot]
-}
-
-/// Glass of a capture a group draws: its place among its instances, as a box of it.
-struct GroupGlass {
-  at : Int
-  glass : GlassBox
-}
-
 /// Headers and layers in drawing order. For kind 13, more indexes heads.
 /// For kind 8 it counts the following instances. Kinds 14 and 15 use zero.
 val struct GroupItem {
@@ -59,41 +43,59 @@ struct GroupInfo {
   has_unhideable : Bool
   has_local_rot : Bool
   covers : Array[GroupCover]
-  glass : Array[GroupGlass]
   layers : Array[Rect]
-  bands : Array[GroupBand]
   items : Array[GroupItem]
   heads : Array[GroupAt]
-  /// How many numbers its own bands' pieces are (4 a piece).
-  band_nums : Int64
-  /// What of it a pixel shift of the canvas cannot carry (scroll_shift.pion), of its own instances.
-  fixed : ShiftNote
+  /// One of its own drawn from a picture that changes as its numbers stay (a stream, a native view's hole, a layer), or
+  /// by where it is on the window (ink read from what is under it).
+  live : Bool
+  /// One of its own turned (slot 32; a projected quad, kind 17, not).
+  has_rot : Bool
+  /// How far one of its own reaches cannot be told: a projected quad, turned glass, a number not finite of where it is
+  /// or is cut or faded.
+  unsafe_reach : Bool
+  /// The instances and moves it was set with, where they stay as they are (`frozen`: Damage::group_set).
+  given : Option[FixedArray[Float]]
+  given_moves : Option[FixedArray[Int]]
+  /// Whether its own can be told one by one: no glass or layer among them, none `live` nor of a
+  /// reach not told.
+  told : Bool
+  /// What a pixel shift of the canvas asks of its own instances (GroupInfo::shift_note).
+  mut noted : Option[ShiftNote]
   /// Its own instances (all but its headers) in the order it draws them, compared one by one with another frame's
-  /// (list_shift.pion's Damage::diff_own_slice): of a group holding headers (a list) a copy; of one holding none, set
-  /// frozen (Damage::group_set), the instances given themselves (more than it holds, maybe). None of a group holding
-  /// none set otherwise, holding nothing of its own, or holding a piece (kind 12), glass, a layer, a band, something
-  /// drawn from a picture that changes as its numbers stay or whose reach cannot be told.
+  /// (Damage::own_match): of a group holding headers (a list) a copy; of one holding none, set frozen, the instances
+  /// given themselves (more than it holds, maybe). None of a group holding none set otherwise, holding nothing of its
+  /// own, or whose own cannot be told one by one (`told`).
   own_inst : Option[FixedArray[Float]]
   /// What of each of those moves with the header drawing it (`moves`' bits), where any is not none (of a group holding
   /// none, set frozen: the bits given).
   own_moves : Option[FixedArray[Int]]
   /// How many of its headers come before each of those (of a list).
   own_seg : Option[FixedArray[Int]]
-  /// Zero-copy references to frozen raw instances and moves (kept when `frozen=true` and expandable), so
-  /// `Damage::changed` can expand a `kind == 13` header when compared against flat instances.
-  raw_inst : Option[FixedArray[Float]]
-  raw_moves : Option[FixedArray[Int]]
-  raw_expandable : Bool
 }
 
-/// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
+/// What a pixel shift asks of the group's own instances, worked out as the first shift asks: most groups set are drawn
+/// without one ever asking.
+fn GroupInfo::shift_note(self : GroupInfo) -> ShiftNote {
+  match (self.noted, self.given) {
+    (Some(note), _) => note
+    (None, Some(inst)) => {
+      let note = ShiftNote::of(inst, self.n, self.given_moves.unwrap_or(empty_group_moves))
+      self.noted = Some(note)
+      note
+    }
+    // (one whose instances may change after is noted as it is set: group_info)
+    (None, None) => halt::saying("damage: a group set without its note", loc="group_info.pion:shift_note")
+  }
+}
+
+/// A header (its 12 to 14), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
 val struct GroupAt {
   id : Int
   first : Int
   n : Int
   dx : Double
   dy : Double
-  seg_by : Double
   // Only a scroll comparison carries both frames' offsets, rounded at
   // each nested header like mb_group_out in groups.h.
   has_shift_from : Bool
@@ -118,7 +120,9 @@ fn GroupAt::clip_holds(self : GroupAt, o : Rect) -> Bool {
   o.x0 >= self.clip_x0 && o.y0 >= self.clip_y0 && o.x1 <= self.clip_x1 && o.y1 <= self.clip_y1
 }
 
+/// What the header's clip leaves of `o`: all of it where nothing clips.
 fn GroupAt::clip_within(self : GroupAt, o : Rect) -> Rect {
+  if !self.cut { return Rect::{ x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1 } }
   Rect::{ x0: dmax(self.clip_x0, o.x0), y0: dmax(self.clip_y0, o.y0), x1: dmin(self.clip_x1, o.x1), y1: dmin(self.clip_y1, o.y1) }
 }
 
@@ -140,7 +144,6 @@ fn group_at(a : FixedArray[Float], k : Int) -> GroupAt {
     n: span_of(a, k),
     dx: a[o].to_double(),
     dy: a[o + 1].to_double(),
-    seg_by: a[o + 15].to_double(),
     has_shift_from: false,
     shift_from_x: 0.0f,
     shift_from_y: 0.0f,
@@ -163,7 +166,6 @@ fn GroupAt::inner(self : GroupAt, h : GroupAt, room : Int) -> GroupAt {
     has_shift_from: self.has_shift_from,
     shift_from_x: if self.has_shift_from { self.shift_from_x + h.dx.to_float() } else { 0.0f },
     shift_from_y: if self.has_shift_from { self.shift_from_y + h.dy.to_float() } else { 0.0f },
-    seg_by: self.seg_by + h.seg_by,
     cut: self.cut || h.cut,
     clip_x0: if self.cut && h.cut { dmax(h.clip_x0, self.clip_x0) } else if self.cut { self.clip_x0 } else { h.clip_x0 },
     clip_y0: if self.cut && h.cut { dmax(h.clip_y0, self.clip_y0) } else if self.cut { self.clip_y0 } else { h.clip_y0 },
@@ -186,7 +188,7 @@ fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) ->
   if is_glass(kind) {
     let m = glass_margin(inst, k)
     let g = Rect::none()
-    glass_box(inst, k, g, cut=false)
+    glass_box(inst, k, g, cut=false, turned=false)
     if g.empty() {
       return None
     }
@@ -224,327 +226,88 @@ fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) ->
 // Shared only while empty. Detach before the first write during construction.
 let empty_group_rect : Rect = Rect::none()
 let empty_fixed_rot : Array[FixedPivotRot] = []
-let empty_group_glass : Array[GroupGlass] = []
 let empty_group_rects : Array[Rect] = []
-let empty_group_bands : Array[GroupBand] = []
 let empty_group_items : Array[GroupItem] = []
 let empty_group_ats : Array[GroupAt] = []
 let empty_group_covers : Array[GroupCover] = []
 
 let empty_group_moves : FixedArray[Int] = FixedArray::make(0, 0)
 
+/// Whether the instance at `o` of `a`, a box or a glyph, is told by its place alone, as nearly all are: of a still picture
+/// or none, not turned, faded, inked by what is under it, nor with a tail or an outer cut, every number of its place and
+/// its first cuts finite.
+fn plain_at(a : FixedArray[Float], o : Int) -> Bool {
+  let still = unsafe {
+    let p = ptr_offset(fixed_array_data_ptr(a), o.to_int64() * 4L)
+    // (22 and 23, 40 to 47, two at a time; 21, the turn at 32 and the fades' widths, the odd ones of 52 to 59)
+    (ptr_read_i64(p, 88L) | ptr_read_i64(p, 160L) | ptr_read_i64(p, 168L) | ptr_read_i64(p, 176L) | ptr_read_i64(p, 184L)) == 0L &&
+    (ptr_read_i32(p, 84L) | ptr_read_i32(p, 128L) | ptr_read_i32(p, 212L) | ptr_read_i32(p, 220L) | ptr_read_i32(p, 228L) | ptr_read_i32(p, 236L)) == 0
+  }
+  if !still || a[o + 20] >= f_stream_tex_base { return false }
+  // (an infinite or NaN number makes the sum so, which less itself is NaN)
+  let place = a[o] + a[o + 1] + a[o + 2] + a[o + 3] + a[o + 16] + a[o + 17] + a[o + 18] + a[o + 19]
+  place - place == f0 && ((a[o + 24] == f0 && a[o + 25] == f0 && a[o + 26] == f0 && a[o + 27] == f0) || rect_told(a, o + 60))
+}
+
+/// Of the boxes of one opaque colour a group draws, how many are asked whether they cover what is under them: the largest.
+let group_covers_most : Int = 4
+
+/// What is known of a group of the first `n` instances of `inst`, `moves` and `frozen` as Damage::group_set has them.
 fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], frozen~ : Bool = false) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
-  let fixed = ShiftNote::new()
   let own = Rect::none()
   let mut local_rot = empty_group_rect
   let mut fixed_rot = empty_fixed_rot
-  let mut rx0 = 1.0e18
-  let mut ry0 = 1.0e18
-  let mut rx1 = -1.0e18
-  let mut ry1 = -1.0e18
+  let mut live = false
+  let mut has_rot = false
+  let mut unsafe_reach = false
   let mut glass_here = false
   let mut inked_here = false
   let mut bare_here = false
-  let mut pieces_here = false
   let mut unhideable_here = false
   let mut local_rot_here = false
-  let mut layers_here = false
   let mut layer_depth = 0
-  let layer_box = Rect::none()
   let mut lens_end = 0
   let mut covers = empty_group_covers
-  let mut glass = empty_group_glass
   let mut layers = empty_group_rects
-  let mut bands = empty_group_bands
   let mut items = empty_group_items
   let mut heads = empty_group_ats
   let ms = match moves {
     Some(bits) => bits
     None => empty_group_moves
   }
-  let ms_len = ms.length()
-  let mut last_valid = false
-  let mut last_m = 0
-  let mut last_x0 = 0
-  let mut last_y0 = 0
-  let mut last_x1 = 0
-  let mut last_y1 = 0
-  let mut last_r_off = -1
-  let mut px_max = f0
-  let mut px_strict_asc = true
-  let mut o = 0
   for k in 0..<n {
+    let o = k * inst_size
     let kind = inst[o + 5].to_int()
-    let m = if k < ms_len { ms[k] } else { 0 }
-    let rotated = inst[o + 32] != f0
-    let layered = layers_here && (layer_depth > 0 || k < lens_end)
-    let fast_0 = (m == 0 || m == 15) &&
-    inst[o + 24] == f0 && inst[o + 25] == f0 && inst[o + 26] == f0 && inst[o + 27] == f0
-    let fast_r = !fast_0 && m == 0x3C00F &&
-    (inst[o + 24] > f0 || inst[o + 25] > f0 || inst[o + 26] > f0 || inst[o + 27] > f0)
-    if (fast_0 || fast_r) && (kind == 1 || kind == 0) && !rotated &&
-    inst[o + 20] < f_stream_tex_base && inst[o + 21] == f0 && inst[o + 22] == f0 &&
-    inst[o + 40] == f0 && inst[o + 41] == f0 && inst[o + 42] == f0 && inst[o + 43] == f0 &&
-    inst[o + 44] == f0 && inst[o + 45] == f0 && inst[o + 46] == f0 && inst[o + 47] == f0 &&
-    inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 && !layered {
-      let x = inst[o]
-      let y = inst[o + 1]
-      if kind == 0 {
-        fixed.box_at(x, y)
-      } else {
-        if fixed.px.is_empty() {
-          fixed.px = [x]
-          px_max = x
-          px_strict_asc = x == x
-        } else if x > px_max {
-          fixed.px.push(x)
-          px_max = x
-        } else {
-          px_strict_asc = false
-          shift_append_coord(fixed.px, x)
-        }
-        if fixed.py.is_empty() {
-          fixed.py = [y]
-        } else if fixed.py[fixed.py.length() - 1] != y {
-          shift_append_coord(fixed.py, y)
-        }
-      }
-      // Min/max take the second operand on ties, including opposite signed zeros.
-      let c0 = inst[o + 16]
-      let c1 = inst[o + 17]
-      let c2 = inst[o + 18]
-      let c3 = inst[o + 19]
-      // (a place or clip not finite, as ShiftNote::note has it: an infinite or NaN number less itself is NaN)
-      if x - x + (y - y) + (inst[o + 2] - inst[o + 2]) + (inst[o + 3] - inst[o + 3]) +
-      (c0 - c0) + (c1 - c1) + (c2 - c2) + (c3 - c3) != f0 {
-        fixed.unsafe_reach = true
-      }
-      if fast_r {
-        let same_clip = last_valid && m == last_m && last_r_off >= 0 &&
-        c0.reinterpret_as_int() == last_x0 && c1.reinterpret_as_int() == last_y0 &&
-        c2.reinterpret_as_int() == last_x1 && c3.reinterpret_as_int() == last_y1 &&
-        inst[o + 24].reinterpret_as_int() == inst[last_r_off + 24].reinterpret_as_int() &&
-        inst[o + 25].reinterpret_as_int() == inst[last_r_off + 25].reinterpret_as_int() &&
-        inst[o + 26].reinterpret_as_int() == inst[last_r_off + 26].reinterpret_as_int() &&
-        inst[o + 27].reinterpret_as_int() == inst[last_r_off + 27].reinterpret_as_int() &&
-        inst[o + 28].reinterpret_as_int() == inst[last_r_off + 28].reinterpret_as_int() &&
-        inst[o + 29].reinterpret_as_int() == inst[last_r_off + 29].reinterpret_as_int() &&
-        inst[o + 30].reinterpret_as_int() == inst[last_r_off + 30].reinterpret_as_int() &&
-        inst[o + 31].reinterpret_as_int() == inst[last_r_off + 31].reinterpret_as_int() &&
-        inst[o + 60].reinterpret_as_int() == inst[last_r_off + 60].reinterpret_as_int() &&
-        inst[o + 61].reinterpret_as_int() == inst[last_r_off + 61].reinterpret_as_int() &&
-        inst[o + 62].reinterpret_as_int() == inst[last_r_off + 62].reinterpret_as_int() &&
-        inst[o + 63].reinterpret_as_int() == inst[last_r_off + 63].reinterpret_as_int()
-        if !same_clip {
-          let mut r_ok = true
-          for j in 0..<4 {
-            let rv = inst[o + 24 + j]
-            let sv = inst[o + 28 + j]
-            if rv != rv || sv != sv { r_ok = false }
-            let r = rv.to_double().abs()
-            if r > 0.0 {
-              let s = sv.to_double()
-              let mult = if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 }
-              fixed.round = dmax(fixed.round, r * mult)
-            }
-          }
-          fixed.edges(inst, o + 16, 15, square=true)
-          let rc_ok = rect_told(inst, o + 60)
-          if !rc_ok { fixed.unsafe_reach = true }
-          fixed.edges(inst, o + 60, 15)
-          let ok = r_ok && rc_ok && c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
-          last_valid = ok
-          last_m = m
-          last_x0 = c0.reinterpret_as_int()
-          last_y0 = c1.reinterpret_as_int()
-          last_x1 = c2.reinterpret_as_int()
-          last_y1 = c3.reinterpret_as_int()
-          last_r_off = if ok { o } else { -1 }
-        }
-      } else if !last_valid || m != last_m || c0.reinterpret_as_int() != last_x0 || c1.reinterpret_as_int() != last_y0 ||
-      c2.reinterpret_as_int() != last_x1 || c3.reinterpret_as_int() != last_y1 {
-        fixed.edges(inst, o + 16, m, square=true)
-        last_valid = c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
-        last_m = m
-        last_x0 = c0.reinterpret_as_int()
-        last_y0 = c1.reinterpret_as_int()
-        last_x1 = c2.reinterpret_as_int()
-        last_y1 = c3.reinterpret_as_int()
-        last_r_off = -1
-      }
-    } else {
-      // Outer clips can replace extrema and moving fades can append more x coordinates.
-      last_valid = false
-      last_r_off = -1
-      px_strict_asc = false
-      // Keep an upper bound even after duplicate or unordered positions.
-      // A horizontal fade can introduce an arbitrary second coordinate.
-      if (m & 6144) != 0 {
-        px_max = Float::from_bits(0x7f800000)
-      } else if inst[o] > px_max {
-        px_max = inst[o]
-      }
-      fixed.note(inst, o, kind, m, layered=layered || is_layer(kind))
-      // (cut by its own clip where that moves with it; a header's, not told here: Damage::shift_find_walk)
-      if layered && kind != 13 { reach(inst, k, layer_box, cut=(m & 15) == 15 && ((m / 16384) & 15) == 15) }
+    let m = if k < ms.length() { ms[k] } else { 0 }
+    let plain = (kind == 0 || kind == 1) && plain_at(inst, o)
+    if kind == 0 && layer_depth == 0 && k >= lens_end && (plain || flat_at(inst, o)) && inst[o + 11] == f1 && inst[o + 7] == f0 {
+      covers = cover_put(covers, inst, k, m)
     }
-    if !inked_here && (kind != 1 || inst[o + 23] != f0) && inst_inked(inst, o, kind) {
-      inked_here = true
-    }
-    if !bare_here && (kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0 {
-      bare_here = true
-    }
-    if kind == 1 {
-      let ax = inst[o].to_double()
-      let ay = inst[o + 1].to_double()
-      let mut x0 = ax - reach_pad
-      let mut y0 = ay - reach_pad
-      let mut x1 = ax + inst[o + 2].to_double() + reach_pad
-      let mut y1 = ay + inst[o + 3].to_double() + reach_pad
-      let ux0 = x0
-      let uy0 = y0
-      let ux1 = x1
-      let uy1 = y1
-      if rotated {
-        if inst[o + 35] <= f_half { local_rot_here = true }
-        let px = inst[o + 33].to_double()
-        let py = inst[o + 34].to_double()
-        let dx = dmax((x0 - px).abs(), (x1 - px).abs())
-        let dy = dmax((y0 - py).abs(), (y1 - py).abs())
-        let rr = (dx * dx + dy * dy).sqrt()
-        x0 = px - rr
-        y0 = py - rr
-        x1 = px + rr
-        y1 = py + rr
-        if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
-          if physical_equal(fixed_rot, empty_fixed_rot) { fixed_rot = [] }
-          fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
-        }
-      }
-      if x1 > x0 && y1 > y0 {
-        if x0 < rx0 { rx0 = x0 }
-        if y0 < ry0 { ry0 = y0 }
-        if x1 > rx1 { rx1 = x1 }
-        if y1 > ry1 { ry1 = y1 }
-        if rotated && (m & 256) != 0 && inst[o + 35] <= f_half {
-          if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
-          local_rot.add(x0, y0, x1, y1)
-        }
-      }
-      o = o + inst_size
-      continue
-    }
-    if kind == 0 {
-      if layer_depth == 0 && k >= lens_end &&
-      inst[o + 11] == f1 &&
-      inst[o + 7] == f0 &&
-      inst[o + 32] == f0 &&
-      inst[o + 21] == f0 &&
-      inst[o + 22] == f0 &&
-      inst[o + 23] == f0 &&
-      inst[o + 53] == f0 &&
-      inst[o + 55] == f0 &&
-      inst[o + 57] == f0 &&
-      inst[o + 59] == f0 &&
-      !(inst[o + 44] < f0 || inst[o + 45] < f0 || inst[o + 46] < f0 || inst[o + 47] < f0) {
-        let cw = inst[o + 2].to_double()
-        let ch = inst[o + 3].to_double()
-        let carea = cw * ch
-        if cw > 0.0 && ch > 0.0 && carea > 0.0 {
-          if physical_equal(covers, empty_group_covers) { covers = [] }
-          if covers.length() < 4 {
-            let ci = make_floats(inst_size, f0)
-            blit_floats(inst, o, ci, 0, inst_size)
-            covers.push(GroupCover::{ at: k, moves: m, area: carea, inst: ci })
-          } else {
-            let mut least_idx = 0
-            let mut least_a = covers[0].area
-            for j in 1..<4 {
-              if covers[j].area < least_a {
-                least_a = covers[j].area
-                least_idx = j
-              }
-            }
-            if carea > least_a {
-              let ci = make_floats(inst_size, f0)
-              blit_floats(inst, o, ci, 0, inst_size)
-              covers[least_idx] = GroupCover::{ at: k, moves: m, area: carea, inst: ci }
-            }
-          }
-        }
-      }
-      let grow = if inst[o + 23] < f0 { reach_grow(inst, o, 0) } else { reach_pad }
-      let ax = inst[o].to_double()
-      let ay = inst[o + 1].to_double()
-      let mut x0 = ax - grow
-      let mut y0 = ay - grow
-      let mut x1 = ax + inst[o + 2].to_double() + grow
-      let mut y1 = ay + inst[o + 3].to_double() + grow
-      let ux0 = x0
-      let uy0 = y0
-      let ux1 = x1
-      let uy1 = y1
-      if rotated {
-        if inst[o + 35] <= f_half { local_rot_here = true }
-        let px = inst[o + 33].to_double()
-        let py = inst[o + 34].to_double()
-        let dx = dmax((x0 - px).abs(), (x1 - px).abs())
-        let dy = dmax((y0 - py).abs(), (y1 - py).abs())
-        let rr = (dx * dx + dy * dy).sqrt()
-        x0 = px - rr
-        y0 = py - rr
-        x1 = px + rr
-        y1 = py + rr
-        if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
-          if physical_equal(fixed_rot, empty_fixed_rot) { fixed_rot = [] }
-          fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
-        }
-      }
-      if x1 > x0 && y1 > y0 {
-        if x0 < rx0 { rx0 = x0 }
-        if y0 < ry0 { ry0 = y0 }
-        if x1 > rx1 { rx1 = x1 }
-        if y1 > ry1 { ry1 = y1 }
-        if rotated && (m & 256) != 0 && inst[o + 35] <= f_half {
-          if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
-          local_rot.add(x0, y0, x1, y1)
-        }
-      }
-      o = o + inst_size
+    if plain {
+      let x = inst[o].to_double()
+      let y = inst[o + 1].to_double()
+      own.add(x - reach_pad, y - reach_pad, x + inst[o + 2].to_double() + reach_pad, y + inst[o + 3].to_double() + reach_pad)
       continue
     }
     if kind == 13 {
-      let h = group_at(inst, k)
-      let hi = heads.length()
       if physical_equal(heads, empty_group_ats) { heads = [] }
-      heads.push(h)
       if physical_equal(items, empty_group_items) { items = [] }
-      items.push(GroupItem::{ at: k, kind, more: hi })
-      o = o + inst_size
+      items.push(GroupItem::{ at: k, kind, more: heads.length() })
+      heads.push(group_at(inst, k))
       continue
     }
-    if kind == 12 {
-      pieces_here = true
-      unhideable_here = true
-      o = o + inst_size
-      continue
-    }
-    if kind == 9 || ((kind == 4 || kind == 17) && inst[o + 20].to_double() >= stream_tex_base) {
-      unhideable_here = true
-    }
-    own.x0 = rx0
-    own.y0 = ry0
-    own.x1 = rx1
-    own.y1 = ry1
+    let turned = kind != 17 && inst[o + 32] != f0
+    if turned { has_rot = true }
+    if !live { live = shift_live(inst, o, kind, m) }
+    if kind == 17 || (is_glass(kind) && turned) || !place_told(inst, o) || !cuts_told(inst, o, kind) { unsafe_reach = true }
+    if !inked_here { inked_here = inst_inked(inst, o, kind) }
+    if (kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0 { bare_here = true }
+    if kind == 9 || ((kind == 4 || kind == 17) && inst[o + 20].to_double() >= stream_tex_base) { unhideable_here = true }
     reach(inst, k, own, cut=false)
-    rx0 = own.x0
-    ry0 = own.y0
-    rx1 = own.x1
-    ry1 = own.y1
-    if kind != 17 && rotated {
+    if turned {
       if inst[o + 35] <= f_half { local_rot_here = true }
       if (m & 256) != 0 {
         if inst[o + 35] <= f_half {
@@ -562,73 +325,26 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       }
     }
     if is_glass(kind) {
-      glass_here = true
-      let one : Array[GlassBox] = []
-      glass_put(one, inst, k, cut=false)
-      for b in one {
-        if physical_equal(glass, empty_group_glass) { glass = [] }
-        glass.push(GroupGlass::{ at: k, glass: b })
+      if inst[o + 20] < f0 {
+        halt::saying("damage: glass of a capture in a group", loc="group_info.pion:group_info")
       }
+      glass_here = true
     } else if is_layer(kind) {
-      layers_here = true
+      let more = if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 }
       if kind == 14 {
-        // (one box for all a layer holds, those in it with it: what it draws shows within its own box, or where the
-        // hosts draw it with no layer, its box off the window, where it is)
-        if layer_depth == 0 { layer_box.clear() }
-        reach(inst, k, layer_box, cut=false)
         layer_depth += 1
       } else if kind == 15 {
-        if layer_depth > 0 { layer_depth -= 1 } else { fixed.loose_untold = true }
-        if layer_depth == 0 { fixed.loosen(layer_box) }
-      } else if kind == 8 {
-        // (a content lens reads what is drawn after it)
-        fixed.loose_untold = true
-        let end = k + 1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
-        if end > lens_end { lens_end = end }
+        if layer_depth > 0 { layer_depth -= 1 }
+      } else if k + 1 + more > lens_end {
+        lens_end = k + 1 + more
       }
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       if physical_equal(layers, empty_group_rects) { layers = [] }
       layers.push(r)
       if physical_equal(items, empty_group_items) { items = [] }
-      items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 } })
-    } else if kind == 11 && is_kind11_band(inst, o) {
-      let r = Rect::none()
-      reach(inst, k, r, cut=false)
-      let turned = rotated
-      let pivot_moves = (m & 256) != 0
-      if physical_equal(bands, empty_group_bands) { bands = [] }
-      bands.push(GroupBand::{
-        at: k,
-        first: inst[o + 12].to_int(),
-        n: inst[o + 13].to_int(),
-        reach: r,
-        local_rot: turned && pivot_moves && inst[o + 35] <= f_half,
-        fixed_rot: if turned && !pivot_moves { fixed_pivot_rot_of(inst, k, o, kind) } else { None },
-      })
+      items.push(GroupItem::{ at: k, kind, more })
     }
-    o = o + inst_size
-  }
-  if layer_depth > 0 { fixed.loose_untold = true }
-  own.x0 = rx0
-  own.y0 = ry0
-  own.x1 = rx1
-  own.y1 = ry1
-  if !px_strict_asc { shift_dedup_sorted(fixed.px) }
-  shift_dedup_sorted(fixed.py)
-  shift_dedup_sorted(fixed.bx)
-  shift_dedup_sorted(fixed.by)
-  shift_dedup_sorted(fixed.mx)
-  shift_dedup_sorted(fixed.my)
-  shift_dedup_sorted(fixed.rx)
-  shift_dedup_sorted(fixed.ry)
-  shift_dedup_sorted(fixed.qx)
-  shift_dedup_sorted(fixed.qy)
-  shift_dedup_sorted(fixed.hx)
-  shift_dedup_sorted(fixed.hy)
-  let mut band_nums = 0L
-  for b in bands {
-    band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
   // (a list's own, copied for own_diff: nothing more of a group holding no headers, as most are, nor of one whose rows
   // or own cannot be compared one by one (list_group_diffable, own_diff))
@@ -636,20 +352,12 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut own_moves : Option[FixedArray[Int]] = None
   let mut own_seg : Option[FixedArray[Int]] = None
   let own_n = n - heads.length()
-  let comparable = (heads.length() > 0 || frozen) &&
-  own_n > 0 &&
-  !pieces_here &&
-  !glass_here &&
-  glass.length() == 0 &&
-  layers.length() == 0 &&
-  bands.length() == 0 &&
-  !fixed.live &&
-  !fixed.unsafe_reach
-  if comparable && heads.length() == 0 {
+  let told = !glass_here && layers.is_empty() && !live && !unsafe_reach
+  if told && own_n > 0 && heads.is_empty() && frozen {
     // (a group holding no headers, set frozen: its own the instances given, not copied)
     own_inst = Some(inst)
     own_moves = moves
-  } else if comparable {
+  } else if told && own_n > 0 && !heads.is_empty() {
     let copy = FixedArray::make(own_n * inst_size, f0)
     let segs = FixedArray::make(own_n, 0)
     let mut bits : Option[FixedArray[Int]] = None
@@ -663,21 +371,16 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       }
       blit_floats(inst, o, copy, j * inst_size, inst_size)
       segs[j] = seen
-      match moves {
-        Some(ms) => {
-          let m = if k < ms.length() { ms[k] } else { 0 }
-          if m != 0 {
-            match bits {
-              Some(b) => b[j] = m
-              None => {
-                let b = FixedArray::make(own_n, 0)
-                b[j] = m
-                bits = Some(b)
-              }
-            }
+      let m = if k < ms.length() { ms[k] } else { 0 }
+      if m != 0 {
+        match bits {
+          Some(b) => b[j] = m
+          None => {
+            let b = FixedArray::make(own_n, 0)
+            b[j] = m
+            bits = Some(b)
           }
         }
-        None => ()
       }
       j += 1
     }
@@ -685,16 +388,6 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     own_moves = bits
     own_seg = Some(segs)
   }
-  let raw_expandable = frozen &&
-  !pieces_here &&
-  !glass_here &&
-  glass.length() == 0 &&
-  layers.length() == 0 &&
-  bands.length() == 0 &&
-  !fixed.live &&
-  !fixed.unsafe_reach
-  let raw_inst : Option[FixedArray[Float]] = if raw_expandable { Some(inst) } else { None }
-  let raw_moves : Option[FixedArray[Int]] = if raw_expandable { moves } else { None }
   GroupInfo::{
     n,
     own,
@@ -706,20 +399,52 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     has_unhideable: unhideable_here,
     has_local_rot: local_rot_here,
     covers,
-    glass,
     layers,
-    bands,
     items,
     heads,
-    band_nums,
-    fixed,
+    live,
+    has_rot,
+    unsafe_reach,
+    given: if frozen { Some(inst) } else { None },
+    given_moves: moves,
+    told,
+    // (the instances the caller's to write after: noted now)
+    noted: if frozen { None } else { Some(ShiftNote::of(inst, n, ms)) },
     own_inst,
     own_moves,
     own_seg,
-    raw_inst,
-    raw_moves,
-    raw_expandable,
   }
+}
+
+/// Whether the box at `o` of `a`, not a plain one (plain_at), is of one colour as far as its cuts leave it: not turned,
+/// faded nor inked, no tail nor a hole cut out of it.
+fn flat_at(a : FixedArray[Float], o : Int) -> Bool {
+  a[o + 32] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 &&
+  a[o + 53] == f0 && a[o + 55] == f0 && a[o + 57] == f0 && a[o + 59] == f0 &&
+  !(a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0)
+}
+
+/// Box `k` of `inst`, its cuts moving by `moves`, put in `covers` where it is among the largest (group_covers_most).
+fn cover_put(covers : Array[GroupCover], inst : FixedArray[Float], k : Int, moves : Int) -> Array[GroupCover] {
+  let o = k * inst_size
+  let w = inst[o + 2].to_double()
+  let h = inst[o + 3].to_double()
+  let area = w * h
+  if !(w > 0.0 && h > 0.0 && area > 0.0) { return covers }
+  let mut least = -1
+  if covers.length() == group_covers_most {
+    least = 0
+    for j in 1..<group_covers_most {
+      if covers[j].area < covers[least].area { least = j }
+    }
+    if area <= covers[least].area { return covers }
+  }
+  let own = make_floats(inst_size, f0)
+  blit_floats(inst, o, own, 0, inst_size)
+  let cover = GroupCover::{ at: k, moves, area, inst: own }
+  if covers.is_empty() { return [cover] }
+  if least < 0 { covers.push(cover) } else { covers[least] = cover }
+  covers
 }
 
 /// What is known of group `id`; `old`: as the kept frame was drawn.
@@ -739,9 +464,6 @@ fn Damage::set_aside(self : Damage, id : Int) -> Unit {
     let prev = self.groups.get(id)
     match prev {
       Some(pg) => {
-        if !pg.glass.is_empty() {
-          self.stale_glass_n += 1
-        }
         if !pg.layers.is_empty() {
           self.stale_layers_n += 1
         }
@@ -759,47 +481,7 @@ fn Damage::stale_clear(self : Damage) -> Unit {
   } else if n > 0 {
     self.stale.clear()
   }
-  self.stale_glass_n = 0
   self.stale_layers_n = 0
-}
-
-/// Each group header `at` draws, its own and those of the headers in it: what is known of it (none of one not known, or
-/// that comes round to itself), where it draws it.
-fn Damage::each_group(
-  self : Damage,
-  at : GroupAt,
-  old : Bool,
-  path : Array[Int],
-  f : (Option[GroupInfo], GroupAt) -> Unit,
-) -> Unit {
-  let over = path.length() >= group_depth || path.contains(at.id)
-  match self.info(at.id, old) {
-    Some(g) => {
-      if over {
-        f(None, at)
-        return
-      }
-      f(Some(g), at)
-      if g.heads.length() > 0 {
-        path.push(at.id)
-        let mut extra = 0
-        for it in g.items {
-          if it.kind == 13 {
-            let h = g.heads[it.more]
-            let room = at.n - it.at - extra
-            if room <= 0 {
-              break
-            }
-            let inner = at.inner(h, room)
-            self.each_group(inner, old, path, f)
-            extra += inner.n - 1
-          }
-        }
-        let _ = path.pop()
-      }
-    }
-    None => f(None, at)
-  }
 }
 
 /// Which of a group's own instances header `at` draws, from and up to.
@@ -860,10 +542,6 @@ fn Damage::group_same_walk(self : Damage, id : Int, n : Int, depth : Int) -> Boo
   true
 }
 
-// These synchronous walks do not call back into another walk. each_group
-// restores its path before returning, including for unknown headers.
-let group_path : Array[Int] = []
-
 // Synchronous walks without callbacks. Only the prefix below depth is live.
 // A row starts at depth one with its enclosing list already on the path.
 let walk_path : FixedArray[Int] = FixedArray::make(group_depth, 0)
@@ -881,6 +559,7 @@ fn Damage::walk_info(self : Damage, id : Int, old : Bool, depth : Int) -> Option
 enum GroupCheck {
   Known
   Kept
+  Still
   RowShift
   Reachable
   Underlay
@@ -894,9 +573,10 @@ fn Damage::groups_pass(self : Damage, id : Int, n : Int, old : Bool, depth : Int
   let ok = match check {
     Known => true
     Kept => !self.stale.contains(id)
-    RowShift => !g.fixed.unsafe_reach && g.layers.is_empty()
-    Reachable => !g.fixed.unsafe_reach
-    Underlay => !g.fixed.has_rot && !g.fixed.unsafe_reach && !g.is_glass && g.glass.is_empty() && g.layers.is_empty()
+    Still => !g.live
+    RowShift => !g.unsafe_reach && g.layers.is_empty()
+    Reachable => !g.unsafe_reach
+    Underlay => !g.has_rot && !g.unsafe_reach && !g.is_glass && g.layers.is_empty()
   }
   if !ok || g.heads.is_empty() { return ok }
   let mut extra = 0
@@ -911,52 +591,6 @@ fn Damage::groups_pass(self : Damage, id : Int, n : Int, old : Bool, depth : Int
     }
   }
   true
-}
-
-/// The glass of the groups of unit `k` of `a`, where it is a header, put in `out`.
-fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Array[GlassBox], old : Bool) -> Unit {
-  if kind_at(a, k) != 13 || !self.has_group_glass(old) {
-    return
-  }
-  // (a group holding no glass nor headers, or none known: none drawn, nothing walked)
-  match self.info(a[k * inst_size + 12].to_int(), old) {
-    None => return
-    Some(g) => if g.heads.is_empty() && g.glass.is_empty() { return }
-  }
-  let o = k * inst_size
-  self.group_glass_walk(group_at(a, k).with_shift_from(a[o], a[o + 1]), k, out, old, 0)
-}
-
-fn Damage::group_glass_walk(self : Damage, at : GroupAt, k : Int, out : Array[GlassBox], old : Bool, depth : Int) -> Unit {
-  let g = match self.walk_info(at.id, old, depth) {
-    Some(g) => g
-    None => return
-  }
-  let (from, to) = g.drawn(at)
-  for one in g.glass {
-    if one.at < from || one.at >= to {
-      continue
-    }
-    let b = one.glass
-    let into = glass_of(out, b.id)
-    if k < into.first { into.first = k }
-    if k > into.last { into.last = k }
-    into.box.add(b.box.x0 + at.dx, b.box.y0 + at.dy, b.box.x1 + at.dx, b.box.y1 + at.dy)
-    into.margin = dmax(into.margin, b.margin)
-  }
-
-  if !g.heads.is_empty() {
-    let mut extra = 0
-    for it in g.items {
-      if it.kind == 13 {
-        let room = at.n - it.at - extra
-        if room <= 0 { break }
-        let inner = at.inner(g.heads[it.more], room)
-        self.group_glass_walk(inner, k, out, old, depth + 1)
-        extra += inner.n - 1
-      }
-    }
-  }
 }
 
 /// The layers of the groups of unit `k` of `a`, where it is a header, each a rect of `out`.
@@ -993,235 +627,6 @@ fn Damage::group_layers_walk(self : Damage, at : GroupAt, out : Array[Rect], old
       }
     }
   }
-}
-
-/// Whether any band the groups of header `k` draw is of pieces that differ (as Damage::changed's same_pieces), each that
-/// is added to `into`.
-fn Damage::bands_changed(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-  k : Int,
-  into : Option[Rect],
-) -> Bool {
-  self.bands_changed_walk(prev, seg_old, n_old, inst, seg, count, group_at(inst, k), 0, into)
-}
-
-fn Damage::bands_changed_walk(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-  at : GroupAt, depth : Int,
-  into : Option[Rect],
-) -> Bool {
-  let g = match self.walk_info(at.id, false, depth) {
-    Some(g) => g
-    None => return false
-  }
-  let mut any = false
-  let (from, to) = g.drawn(at)
-  for b in g.bands {
-    let first = b.first + at.seg_by.to_int()
-    // (only those drawn: another's pieces may be nowhere in the frame)
-    let drawn = b.at >= from && b.at < to
-    if drawn && (first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n)) {
-      any = true
-      match into {
-        Some(r) =>
-        match b.fixed_rot {
-          Some(fr) => at.add_fixed_rot(fr, r)
-          None => at.add(b.reach, r, cut=!b.local_rot)
-        }
-        None => return true
-      }
-    }
-  }
-
-  if !g.heads.is_empty() {
-    let mut extra = 0
-    for it in g.items {
-      if it.kind == 13 {
-        let room = at.n - it.at - extra
-        if room <= 0 { break }
-        let inner = at.inner(g.heads[it.more], room)
-        if self.bands_changed_walk(prev, seg_old, n_old, inst, seg, count, inner, depth + 1, into) {
-          if into is None { return true }
-          any = true
-        }
-        extra += inner.n - 1
-      }
-    }
-  }
-  any
-}
-
-/// What looking up a header a list holds (its group, by its id) costs, in numbers of the pieces after the shapes
-/// compared in a run: about six instances of them.
-let head_nums : Int64 = 6L * inst_size.to_int64()
-
-/// Whether any band the groups of still header `k` draw is of pieces that differ, as Damage::bands_changed, asked for
-/// Damage::head_same alone, where all the same pieces after the shapes (Damage::tail_same) answer it as well: it
-/// answers none changed (the header draws what it drew either way). Its group, and the headers that group holds where
-/// each is of a group holding none (a list of rows), are gone through flat, as Damage::each_group goes through them:
-/// the pieces compared first where their bands (and one header's worth for each header) come to the pieces whole, or
-/// before a band would take the bands asked past them; it stops at the first band that changed. Any other group (a
-/// header in it not known, of itself, or holding headers) is answered by the pieces whole, and as Damage::bands_changed
-/// where they differ.
-fn Damage::bands_differ(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-  k : Int,
-) -> Bool {
-  let at = group_at(inst, k)
-  let g = match self.groups.get(at.id) {
-    Some(g) => g
-    None => return false
-  }
-  // (all in 64 bits: a group's bands may be more numbers than an Int holds)
-  let whole = (count - seg).to_int64() * inst_size.to_int64()
-  let need = whole - self.band_work * band_cost
-  let mut most = g.band_nums * band_cost
-  let mut flat = true
-  let mut extra = 0
-  let mut heads = 0
-  let mut any_head_band = false
-  for it in g.items {
-    if most >= need {
-      break
-    }
-    if it.kind == 13 {
-      let h = g.heads[it.more]
-      let room = at.n - it.at - extra
-      if room <= 0 {
-        break
-      }
-      // (what at.inner(h, room) would say of it, nothing made)
-      match self.groups.get(h.id) {
-        Some(c) if h.id != at.id && c.heads.length() == 0 => {
-          most += (head_nums + c.band_nums) * band_cost
-          heads += 1
-          if c.bands.length() > 0 {
-            any_head_band = true
-          }
-        }
-        _ => {
-          flat = false
-          break
-        }
-      }
-      extra += (if h.n > room { room } else { h.n }) - 1
-    }
-  }
-  // (not all gone through, or more than the pieces whole: those first, and where they differ as before)
-  if !flat || most >= need {
-    if self.tail_known < 0 && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
-      return false
-    }
-    return self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)
-  }
-  // (each header it holds a header's worth asked, whatever its bands: so no frame of many lists asks more)
-  self.band_work += heads.to_int64() * head_nums
-  if self.band_differs(g, at, prev, seg_old, n_old, inst, seg, count) {
-    return true
-  }
-  if self.tail_known == 1 || !any_head_band {
-    return false
-  }
-  extra = 0
-  for it in g.items {
-    if it.kind == 13 {
-      let h = g.heads[it.more]
-      let room = at.n - it.at - extra
-      if room <= 0 {
-        break
-      }
-      let inner = at.inner(h, room)
-      match self.groups.get(inner.id) {
-        Some(c) => {
-          if self.band_differs(c, inner, prev, seg_old, n_old, inst, seg, count) {
-            return true
-          }
-          if self.tail_known == 1 {
-            return false
-          }
-        }
-        None => ()
-      }
-      extra += inner.n - 1
-    }
-  }
-  false
-}
-
-/// Whether any band group `g` draws, as header `at` draws it, is of pieces that differ (as Damage::bands_changed's),
-/// the pieces whole compared first, once, before a band would take the bands asked past them (all the same: none).
-fn Damage::band_differs(
-  self : Damage,
-  g : GroupInfo,
-  at : GroupAt,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-) -> Bool {
-  let whole = (count - seg).to_int64() * inst_size.to_int64()
-  let (from, to) = g.drawn(at)
-  for b in g.bands {
-    // (only those drawn: another's pieces may be nowhere in the frame)
-    if b.at < from || b.at >= to {
-      continue
-    }
-    if self.tail_known < 0 && (self.band_work + 4L * b.n.to_int64()) * band_cost >= whole && self.tail_same(prev, seg_old, n_old, inst, seg, count) {
-      return false
-    }
-    self.band_work += 4L * b.n.to_int64()
-    let first = b.first + at.seg_by.to_int()
-    if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
-      return true
-    }
-  }
-  false
-}
-
-/// Whether the pieces after the shapes (from `seg_a` of `count_a` in `a`, `seg_b` of `count_b` in `b`) are all the same,
-/// those of `b` alike in number to those of `a` but not to the bit put in `moved` (pair_diff).
-fn same_tail_into(
-  a : FixedArray[Float],
-  seg_a : Int,
-  count_a : Int,
-  b : FixedArray[Float],
-  seg_b : Int,
-  count_b : Int,
-  moved : Array[Int],
-) -> Bool {
-  if count_a - seg_a != count_b - seg_b {
-    return false
-  }
-  for i in 0..<(count_a - seg_a) {
-    let d = pair_diff(a, seg_a + i, b, seg_b + i)
-    if d >= 0 {
-      return false
-    }
-    if d == -3 {
-      moved.push(seg_b + i)
-    }
-  }
-  true
 }
 
 /// The layers open as a frame is gone through (Damage::occlude): how deep in blur layers, the instance a content lens's
@@ -1299,8 +704,9 @@ fn Damage::layers_walk(
   n
 }
 
-/// Apply header transform + optional clip (header stored in `hv` at `ho`) to raw instance `i` of `g` into `out` at
-/// slot `at`, matching `groups.pion`'s `inst_out` and `groups.h`'s `mb_group_inst_moved` bit-for-bit.
+/// Instance `i` of `raw`, its bits `moves`, as instance `at` of `out`: moved as the header at `ho` of `hv` says and,
+/// where `cut`, its square cut cut to the header's, its rounded shapes whole. The same to the bit as groups.h's
+/// `mb_group_inst_moved` (packages/damage/parity).
 fn raw_inst_out(
   out : FixedArray[Float],
   at : Int,
@@ -1363,12 +769,7 @@ fn raw_inst_out(
       }
     }
   }
-  if cut {
-    if out[b + 16] < hv[ho + 16] { out[b + 16] = hv[ho + 16] }
-    if out[b + 17] < hv[ho + 17] { out[b + 17] = hv[ho + 17] }
-    if out[b + 18] > hv[ho + 18] { out[b + 18] = hv[ho + 18] }
-    if out[b + 19] > hv[ho + 19] { out[b + 19] = hv[ho + 19] }
-  }
+  if cut { clip_to(out, b + 16, hv, ho) }
 }
 
 /// Validate and count expanded leaf instances for header at `src[so..so+20]` (returns `-1` if faded, missing,
@@ -1394,10 +795,7 @@ fn Damage::expand_header_count(
   }
   match self.info(src[so + 12].to_int(), old) {
     Some(g) => {
-      if !g.raw_expandable {
-        return -1
-      }
-      guard g.raw_inst is Some(raw) else { return -1 }
+      guard g.told && g.given is Some(raw) else { return -1 }
       if !g.heads.is_empty() {
         let mut w = 0
         let mut i = 0
@@ -1453,10 +851,10 @@ fn Damage::expand_header_into(
     }
     return n
   }
-  let cut = !(hv[ho + 16] == f0 && hv[ho + 17] == f0 && hv[ho + 18] == f0 && hv[ho + 19] == f0)
+  let cut = head_cuts(hv, ho)
   match self.info(hv[ho + 12].to_int(), old) {
     Some(g) => {
-      guard g.raw_inst is Some(raw) else { return n }
+      guard g.given is Some(raw) else { return n }
       if !g.heads.is_empty() {
         let mut w = 0
         let mut i = 0
@@ -1470,21 +868,10 @@ fn Damage::expand_header_into(
             hv[child_ho] += hv[ho]
             hv[child_ho + 1] += hv[ho + 1]
             hv[child_ho + 15] += hv[ho + 15]
-            if cut {
-              if hv[child_ho + 16] == f0 && hv[child_ho + 17] == f0 && hv[child_ho + 18] == f0 && hv[child_ho + 19] == f0 {
-                for j in 16..<20 {
-                  hv[child_ho + j] = hv[ho + j]
-                }
-              } else {
-                if hv[child_ho + 16] < hv[ho + 16] { hv[child_ho + 16] = hv[ho + 16] }
-                if hv[child_ho + 17] < hv[ho + 17] { hv[child_ho + 17] = hv[ho + 17] }
-                if hv[child_ho + 18] > hv[ho + 18] { hv[child_ho + 18] = hv[ho + 18] }
-                if hv[child_ho + 19] > hv[ho + 19] { hv[child_ho + 19] = hv[ho + 19] }
-              }
-            }
+            if cut { head_clip_in(hv, child_ho, hv, ho) }
             w += self.expand_header_into(out, at + w, n - w, child_ho, old, depth + 1)
           } else {
-            raw_inst_out(out, at + w, raw, g.raw_moves, i, hv, ho, cut)
+            raw_inst_out(out, at + w, raw, g.given_moves, i, hv, ho, cut)
             w += 1
           }
           i += 1
@@ -1497,7 +884,7 @@ fn Damage::expand_header_into(
         }
       } else if first >= 0 && first + n <= g.n {
         for i in 0..<n {
-          raw_inst_out(out, at + i, raw, g.raw_moves, first + i, hv, ho, cut)
+          raw_inst_out(out, at + i, raw, g.given_moves, first + i, hv, ho, cut)
         }
       }
     }
@@ -1506,7 +893,7 @@ fn Damage::expand_header_into(
   n
 }
 
-/// Keep captures, bands and non-expandable headers as single draws. Each
+/// Keep captures and non-expandable headers as single draws. Each
 /// scratch slot names its source draw k, encoded as -(k + 1) for a leaf.
 fn Damage::expand_units(
   self : Damage,
