@@ -898,7 +898,8 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
   let x = number(utf16::slice(text, 0, i))
   let y = number(y_said)
   let paths = collections::arr_map(collections::arr_filter(rest.split("|"), fn(p) { p != "" }), fn(p) { p })
-  if f.picks.is_empty() {
+  let given = f.picks.copy()
+  if given.is_empty() {
     for p in paths {
       let dir = p.ends_with("/")
       let base = if dir { utf16::slice(p, 0, utf16::len(p) - 1) } else { p }
@@ -907,11 +908,10 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
         Option::None => base
       }
       let bytes = if dir { "".to_bytes() } else { "file".to_bytes() }
-      f.picks.push({ name: if dir { name + "/" } else { name }, bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
+      given.push({ name: if dir { name + "/" } else { name }, bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" })
     }
   }
-  f.pick_asks.push(FakePick::{ kind: .Files, said: false, taken: false })
-  let id = f.pick_asks.length()
+  let id = f.pick_asked(FakePick::{ kind: .Files, dropped: Some(given), said: false, taken: false })
   if !f.picks_by_hand {
     f.due(f.time, "files dropped", fn() { fake_pick_said(f, id) })
   }
@@ -919,7 +919,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
   if !paths.is_empty() {
     m.set("paths", codec::Json::array(
       collections::arr_mapi(paths, fn(i, p) {
-        let size = match collections::arr_get(f.picks, i) {
+        let size = match collections::arr_get(given, i) {
           Some(p) => p.size
           Option::None => 0.0
         }
@@ -964,6 +964,8 @@ fn FakeHost::update_state(_ : FakeHost) -> String {
 ///|
 struct FakePick {
   kind : hostapi::PickKind
+  // (a drop's own files; none: what the test's pickers give as it is taken)
+  mut dropped : Option[Array[hostapi::Picked]]
   mut said : Bool
   mut taken : Bool
 }
@@ -992,14 +994,40 @@ fn FakeHost::pk_start(self : FakeHost, kind : Int) -> Int {
     4 => .Folder
     _ => .Files
   }
-  self.pick_asks.push(FakePick::{ kind: kind, said: false, taken: false })
-  let id = self.pick_asks.length()
+  let id = self.pick_asked(FakePick::{ kind: kind, dropped: Option::None, said: false, taken: false })
   // (answered at the moment it is asked, the host's event after the one that asked; where the test answers its pickers
   // itself, as it says: Tester::pick_answer)
   if !self.picks_by_hand {
     self.due(self.time, "a pick answered", fn() { fake_pick_said(self, id) })
   }
   id
+}
+
+///|
+/// `ask` among its asks: its id.
+fn FakeHost::pick_asked(self : FakeHost, ask : FakePick) -> Int {
+  self.pick_asks.push(ask)
+  self.pick_asks.length()
+}
+
+///|
+/// What its pickers give, to be said again: from now on what a drop not taken yet gives too, as the host read it.
+fn FakeHost::picks_anew(self : FakeHost) -> Unit {
+  self.picks.clear()
+  for a in self.pick_asks {
+    if !a.taken {
+      a.dropped = Option::None
+    }
+  }
+}
+
+///|
+/// What ask `id` gives: a drop's own files, else what its pickers give now.
+fn FakeHost::pick_given(self : FakeHost, id : Int) -> Array[hostapi::Picked] {
+  match collections::arr_get(self.pick_asks, id - 1) {
+    Some(a) => a.dropped.unwrap_or(self.picks)
+    Option::None => self.picks
+  }
 }
 
 ///|
@@ -1025,29 +1053,29 @@ fn FakeHost::pk_state(self : FakeHost, id : Int) -> Int {
 }
 
 ///|
-fn FakeHost::pk_count(self : FakeHost, _ : Int) -> Int {
-  self.picks.length()
+fn FakeHost::pk_count(self : FakeHost, id : Int) -> Int {
+  self.pick_given(id).length()
 }
 
 ///|
-fn FakeHost::pk_name(self : FakeHost, _ : Int, i : Int) -> String {
-  match collections::arr_get(self.picks, i) {
+fn FakeHost::pk_name(self : FakeHost, id : Int, i : Int) -> String {
+  match collections::arr_get(self.pick_given(id), i) {
     Some(p) => p.name
     Option::None => ""
   }
 }
 
 ///|
-fn FakeHost::pk_bytes(self : FakeHost, _ : Int, i : Int) -> Bytes {
-  match collections::arr_get(self.picks, i) {
+fn FakeHost::pk_bytes(self : FakeHost, id : Int, i : Int) -> Bytes {
+  match collections::arr_get(self.pick_given(id), i) {
     Some(p) => p.bytes
     Option::None => "".to_bytes()
   }
 }
 
 ///|
-fn FakeHost::pk_info(self : FakeHost, _ : Int, i : Int) -> String {
-  match collections::arr_get(self.picks, i) {
+fn FakeHost::pk_info(self : FakeHost, id : Int, i : Int) -> String {
+  match collections::arr_get(self.pick_given(id), i) {
     Some(p) => "\{p.held}\t\{p.size.to_int64()}\t\{p.src}"
     Option::None => ""
   }
@@ -5610,7 +5638,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
       ""
     }
     "picks" => {
-      self.picks.clear()
+      self.picks_anew()
       for part in arg.split(" ") {
         match utf16::rev_find(part, ":") {
           Option::Some(i) => {

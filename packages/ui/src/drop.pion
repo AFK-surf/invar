@@ -842,9 +842,10 @@ pub fn Tester::drop_files(self : Tester, x : Double, y : Double, files : Array[(
   let paths = match paths { Some(v) => v, None => [] }
   let wid = wid.unwrap_or(0)
 
-  self.picks(files)
-  self.fake.pick_asks.push(FakePick::{ kind: .Files, said: false, taken: false })
-  let id = self.fake.pick_asks.length()
+  let dropped : Array[hostapi::Picked] = collections::arr_map(files, fn(f) {
+    { name: f.0, bytes: f.1, held: 0, size: f.1.length().to_double(), src: "" }
+  })
+  let id = self.fake.pick_asked(FakePick::{ kind: .Files, dropped: Some(dropped), said: false, taken: false })
   // (what they hold told after the message, at its moment; where the test answers the pickers itself, as it says:
   // Tester::pick_answer, the host's reading of them taking a while)
   let f = self.fake
