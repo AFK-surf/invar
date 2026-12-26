@@ -441,7 +441,8 @@ struct SizesSteady {
   mut steady_skipped : Int
   mut unheld_skipped : Int
   mut scratch : SizesScratch
-  // (the room round what is laid in the middle, for a stop that is that room run out: centred_room.pion)
+  // (the room round what is laid in the middle, for a stop that is that room run out: centred_room.pion; and how far off
+  // its place what a scroller holds is drawn, for a step that is its setting out: scroller_ways.pion)
   mut centres : CentreBook
   // (whether the Tester whose frame was judged last counts what it finds, or fails: Tester's `motion`)
   mut counts : Bool
@@ -1398,19 +1399,25 @@ fn sizes_check_measure(
       }
       let down = !measure_across(m_kind)
       let sizes = !measure_place(m_kind)
-      if next && room_aside_holds(ns, slot, sizes_steady.centres.explains(i, down, sizes, seen_arr, judge)) {
-        room_aside_explained(ns, slot)
+      if next {
+        if room_aside_holds(ns, slot, sizes_steady.centres.explains(i, down, sizes, seen_arr, judge)) {
+          room_aside_explained(ns, slot)
+        } else {
+          // A new candidate in this frame must not replace an unconfirmed one.
+          room_aside_lapse(ns, slot)
+        }
         next = false
       }
       let mut set_aside = Option::None
       let mut told_by = 0
-      // When scroll_off changed within this window and the scroll-subtracted measure flags a fault,
-      // clear the fault only when scroll_off itself jumped/discontinued, the position with scroll_off added back
-      // (relative to the scroller container) is smooth, AND the position relative to the scroll_held content is smooth.
-      // Keep raw.1 so a scroll turn is never recorded as the node's own turn in `ns.turned`.
+      // A discontinuity in the scroll itself can explain a step. A smooth
+      // start is only a candidate until the next frame. Neither explains
+      // a second reversal of the measure, unless the scroll keeps the card
+      // still on the screen.
       let raw = judge(seen_arr)
       let mut scroll_checked = raw
-      if raw.0 is Some(_) && (m_kind == MEASURE_TOP || m_kind == MEASURE_LEFT) && ns.seen_scroll.length() > 0 {
+      if raw.0 is Some(f) && !sizes && ns.seen_scroll.length() > 0 &&
+      (f.starts_with("went ") || f.starts_with("stopped dead") || ns.still_on_screen(base, flen)) {
         let s0 = ns.seen_scroll[base]
         let mut scroll_moved = false
         for j in 1..<flen {
@@ -1433,15 +1440,29 @@ fn sizes_check_measure(
           for j in 0..<flen {
             held_arr.push((ns.seen_t0[base + j], ns.seen_t1[base + j], ns.seen_val[base + j] - ns.seen_held[base + j]))
           }
-          if screened.0 is Option::None && judge(scroll_arr).0 is Some(_) && judge(held_arr).0 is Option::None {
-            scroll_checked = (Option::None, raw.1)
+          if screened.0 is Option::None && judge(held_arr).0 is Option::None {
+            if judge(scroll_arr).0 is Some(_) {
+              scroll_checked = (Option::None, raw.1)
+            } else if scroll_takes_over(seen_arr, ns.seen_held, ns.seen_scroll, base, period, px_val) {
+              told_by = told_by_scroll
+            }
           }
         }
       }
       let (fault, turn) = match scroll_checked {
         // (a stop, or a step into one, where the room round what is laid in the middle ran out, or that is only as long
-        // as its room lets it from here on: centred_room.pion)
-        (Some(f), _) if flen >= 4 && (f.starts_with("stopped dead") || f.starts_with("went ")) && { told_by = sizes_steady.centres.explains(i, down, sizes, seen_arr, judge); told_by != 0 } => {
+        // as its room lets it from here on: centred_room.pion; or either where its scroller is drawn off its place from
+        // here on: scroller_ways.pion)
+        (Some(f), _) if flen >= 4 && (f.starts_with("stopped dead") || f.starts_with("went ")) && {
+          if told_by == 0 {
+            told_by = if !sizes && sizes_steady.centres.held_off_tells(i, down, seen_arr, ns.seen_held, base, period, px_val, judge, spike=f.starts_with("went ")) {
+              told_by_draw
+            } else {
+              sizes_steady.centres.explains(i, down, sizes, seen_arr, judge)
+            }
+          }
+          told_by != 0
+        } => {
           set_aside = Some(f)
           // (its turning back judged all the same, as sizes_steady_fault's last)
           let off = flen - 4
@@ -2260,6 +2281,7 @@ fn Ctx::sizes_faults_from_buf(
         scroll_y_at[i] = scroll_y_at[p] + sy_off
         held_x_at[i] = (if has_legacy { t_x[i] + xb[i] } else { t_x[i] }) - col_at[i]
         held_y_at[i] = (if has_legacy { ya[i] * t_y[i] + yb[i] } else { t_y[i] }) - row_at[i]
+        centres.see_held(tr, fat, fgen, held_x_at[i], held_y_at[i], now, parent=p, epoch=reused_ep[i])
         in_row[i] = true
         set_out[i] = t_list_set_out[p]
       } else if t_scroll_held[i] || (has_legacy && (t_kind[p] == kind_list || t_kind[p] == kind_scroll || t_is_scroller[p])) {
@@ -2676,6 +2698,10 @@ fn Ctx::sizes_faults_from_buf(
       ns.turned_seq[5] = -1
       ns.first_unasked[5] = false
     }
+    if ns.aside != 0 && in_row_i && scroll_on && placed && !in_particle && al[i] > 0.05 &&
+    nw > 0.0 && bot0 > top0 && !resized && !holds_now && !(hand_now && by_scroll[i]) && !put_now[i] {
+      ns.check_start(i, now, period, px_val, shows, top0, bot0, left0, nw, row_top, row_left)
+    }
     if reach_on {
       if boxed {
         sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
@@ -2910,13 +2936,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   for k in gone {
     sizes_steady.seen.remove(k)
   }
-  if !rooms_aside.is_empty() {
-    steady_ok = false
-    for f in rooms_aside_said(false) { out.push(f) }
-  }
   let had_pruned = !rehead.is_empty() || !gone.is_empty()
   rehead.clear()
   gone.clear()
+  if !rooms_aside.is_empty() {
+    // Report the original stop first. Only the first fault for each
+    // node and axis survives deduplication in sizes_steady_report.
+    let earlier = rooms_aside_said(false)
+    for f in out { earlier.push(f) }
+    return earlier
+  }
   if steady_ok &&
   !had_pruned &&
   !old_whole.v &&

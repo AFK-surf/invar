@@ -25539,18 +25539,31 @@ pub fn Tree::went_over(self : Tree, id : NodeId) -> Option[Side] {
 /// view, hosted) is laid out once, and moved to where it is drawn (Tree::projected) as it is painted. None for one let go.
 pub fn Tree::laid_origin(self : Tree, id : NodeId) -> Option[(Double, Double)] {
   guard self.alive_id(id) else { return Option::None }
+  Some(self.laid_origin_at(id.at, id.gen))
+}
+
+///|
+/// Layout origin of a live node, or `(0.0, 0.0)` if dead. A traversal may
+/// supply the origin of an ancestor from this layout (index, generation, x, y).
+/// Use it only if we reach that very node on the way to the root.
+pub fn Tree::laid_origin_at(self : Tree, at : Int, gen : Int, above~ : Option[(Int, Int, Double, Double)] = Option::None) -> (Double, Double) {
+  guard at >= 0 && at < self.nodes.length() else { return (0.0, 0.0) }
+  guard self.nodes[at].is_live() && self.nodes[at].gen() == gen else { return (0.0, 0.0) }
   let mut x = 0.0
   let mut y = 0.0
-  let mut i = id.at
+  let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
+    if above is Some(a) && i == a.0 && n.gen() == a.1 {
+      return (x + a.2, y + a.3)
+    }
     if !n.slot() {
       x = x + n.flex.left
       y = y + n.flex.top
     }
     i = n.parent()
   }
-  Some((x, y))
+  (x, y)
 }
 
 ///|
