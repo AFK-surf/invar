@@ -1,0 +1,20 @@
+# Frames made at random, drawn by the GLES renderer (gles_render.h) on the picture it keeps, by the parts and the shift
+# `damage::Damage` tells and without what it hides, against each drawn whole: the same picture. Skipped where there is no
+# GLES 3 without a window (scripts/check-linux-host.sh has llvmpipe).
+[package]
+name = "damage_judge"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+damage = { path = ".." }
+halt = { path = "../../halt" }
+
+[link.linux]
+c_sources = ["native/judge.c"]
+cc_flags = ["-O2", "-w", "-I../../host/native", "-I../../host/compat"]
+libs = ["epoxy", "z", "dl", "pthread", "m"]
+
+[link.macos]
+c_sources = ["native/judge.c"]
+cc_flags = ["-I../../host/native", "-I../../host/compat"]
