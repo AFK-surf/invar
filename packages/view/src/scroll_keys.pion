@@ -6,7 +6,8 @@ import "signals"
 // once at the key's moment, as an old view's list is moved by them. They are the tree's keymap's (scroll_bindings,
 // after all an app binds: what it binds them to is its), never while a field has the focus, and go to one column alone,
 // decided once as the key is matched: the one with the focus in it (the innermost), else the one under the pointer (the
-// innermost there); at its end it keeps the key, as an old view's list does, nothing outside it moved.
+// innermost there; before any pointer was told, the window's middle: a page of words answers who goes by the keys
+// alone); at its end it keeps the key, as an old view's list does, nothing outside it moved.
 
 ///|
 /// The actions a column's keys do, by name (View::on_action's).
@@ -79,11 +80,14 @@ fn Tree::scroll_keys_here(self : Tree, at : Int) -> Bool {
 }
 
 ///|
-/// The innermost column that scrolls under the pointer, as things are drawn now: what of it is drawn topmost there
-/// (within what bounds it, as a wheel finds it: Tree::wheel_at), up to the first column that holds it.
+/// The innermost column that scrolls under the pointer (none told yet: at the window's middle), as things are drawn now:
+/// what of it is drawn topmost there (within what bounds it, as a wheel finds it: Tree::wheel_at), up to the first
+/// column that holds it.
 fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
-  let (px, py) = self.pointer_said()
-  guard px >= 0.0 && py >= 0.0 else { return Option::None }
+  let (px, py) = match self.pointer_said() {
+    (x, y) if x >= 0.0 && y >= 0.0 => (x, y)
+    _ => (self.last_w / 2.0, self.last_h / 2.0)
+  }
   let now = self.logic_said()
   let found : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   // (of what takes input there, as a wheel finds it: what is only drawn over it (a bar's glass) passed)
