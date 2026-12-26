@@ -99,8 +99,7 @@ pub fn liquid_dialog_shell_node(
   })
 }
 
-/// Alert geometry: an overlay's 28pt card, 32pt capsule buttons (r=16pt) 12pt in -> 12 + 16 = 28pt exact concentric.
-/// Hit target `ctrl_hit_least()` tall: the button reaches past the capsule above and below (zero visual shift).
+/// A 32pt capsule 12pt inside the card at normal sizes. Leave at least 2pt on each side of a taller line.
 fn dialog_button(
   parent : view::View,
   label : () -> String,
@@ -110,18 +109,20 @@ fn dialog_button(
   loc~ : String = "",
 ) -> view::View {
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, fn(b : view::View, btn : headless::Button) -> Unit {
-    let btn_r = button_h / 2.0
+    let style = words_at(15.0, weight=weight_medium)
+    let pill_h = fn() { dmax(button_h, ui::sp_line_at(b.words_scale(), style.size, style.line) + 4.0) }
+    let hit_h = fn() { dmax(pill_h(), ctrl_hit_least()) }
     let hover_t = open_hover_fade(b, btn)
     let press_t = press_fade(b, btn)
-    // `ctrl_hit_least()` hit area around the 32pt visual capsule: negative vertical margins keep layout height and the
-    // 12 + 16 = 28 concentric edge.
-    let hit_h = dmax(button_h, ctrl_hit_least())
-    let hit_out = (hit_h - button_h) / 2.0
+    // Extend the press target without moving the visible edge of the capsule.
     b
     .grow(view::Live::Is(1.0))
     .row(view::Live::Is(true))
-    .height(view::Live::Is(Some(hit_h)))
-    .margin(view::Live::Is((0.0, -hit_out, 0.0, -hit_out)))
+    .height(fn() { Some(hit_h()) })
+    .margin(fn() {
+      let out = (hit_h() - pill_h()) / 2.0
+      (0.0, -out, 0.0, -out)
+    })
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = b.box(fn(pill : view::View) -> Unit {
@@ -130,9 +131,9 @@ fn dialog_button(
       .row(view::Live::Is(true))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .height(view::Live::Is(Some(button_h)))
+      .height(fn() { Some(pill_h()) })
       .padding(view::Live::Is((button_px, 0.0, button_px, 0.0)))
-      .radius(view::Live::Is(btn_r))
+      .capsule(true)
       .ground(
         view::Live::By(fn() {
           let d = is_dark_in(pill)
@@ -148,15 +149,37 @@ fn dialog_button(
         }),
       )
       pill.box(fn(w : view::View) -> Unit {
-        let _ = w.words(view::Live::By(label), look=words_at(15.0, weight=weight_medium)).ink(view::Live::By(ink))
+        w.words(label, look=style).ink(ink) |> ignore
       })
       lg_focus_ring_btn(pill, btn)
     })
   })
 }
 
+/// The message has no tab stop. When the pointer is elsewhere and a button has focus, let the same scroll
+/// actions reach the message. The scroll box's own handlers take them first while the pointer is over it.
+fn dialog_scroll_keys(card : view::View, body : view::View, scroll : view::Scroll) -> Unit {
+  let can = fn() { card.has_focus_within() && scroll.most() > 0.0 }
+  let go = fn(y : Double) {
+    scroll.put(clamp(y, 0.0, scroll.most()))
+    true
+  }
+  let line = view::scroll_key_line
+  let page = fn() {
+    let h = body.laid_size().1
+    dmax(h - line, h / 2.0)
+  }
+  body
+  .on_action(view::scroll_line_down, fn(_) { go(scroll.drawn_now() + line) }, can=can)
+  .on_action(view::scroll_line_up, fn(_) { go(scroll.drawn_now() - line) }, can=can)
+  .on_action(view::scroll_page_down, fn(_) { go(scroll.drawn_now() + page()) }, can=can)
+  .on_action(view::scroll_page_up, fn(_) { go(scroll.drawn_now() - page()) }, can=can)
+  .on_action(view::scroll_top, fn(_) { go(0.0) }, can=can)
+  .on_action(view::scroll_foot, fn(_) { go(scroll.most()) }, can=can) |> ignore
+}
+
 /// A LiquidDialog in `parent` (the window's root, or a layer over all of it), open while `open` says.
-/// Compact iOS 26/27 Alert proportions (`width=320pt`, an overlay's `r=28pt`, concentric 32pt capsule buttons 12pt in).
+/// Only the message scrolls. The title and the two actions stay in place.
 pub fn liquid_dialog_node(
   parent : view::View,
   open : () -> Bool,
@@ -195,7 +218,7 @@ pub fn liquid_dialog_node(
           }
           (dialog_inset, top_ins, dialog_inset, dialog_inset)
         }))
-        let _ = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
+        let dialog = headless::dialog(room, title, open, on_close, description=text, fn(card : view::View, _dlg : headless::Dialog) -> Unit {
           ui::keep_keyboard_while_scrolling(card)
           card
           .max_height(view::Live::By(fn() {
@@ -222,26 +245,29 @@ pub fn liquid_dialog_node(
           .offset(view::Live::By(fn() { (0.0, look().dy) }))
           .lends(surface_context_lent, SurfaceContext::Content)
           card.box(fn(t : view::View) -> Unit {
-            t.padding(view::Live::Is((20.0, 20.0, 20.0, 6.0)))
+            t.shrink(0.0).padding((20.0, 20.0, 20.0, 6.0))
             let _ = t.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(title), look=words_at(17.0, weight=ovl_weight_semibold, wrap=true))
               .ink(view::Live::By(fn() { colors_in(w).content }))
             })
           })
-          card.box(fn(t : view::View) -> Unit {
-            t.padding(view::Live::Is((20.0, 0.0, 20.0, 20.0)))
-            let _ = t.box(fn(w : view::View) -> Unit {
-              let _ = w
-              .words(view::Live::By(text), look=words_at(type_dialog_text, wrap=true, lines=5))
-              .ink(view::Live::By(fn() {
+          // Without fill, the scroll box takes the message's height and can shrink to zero.
+          // Keep the gap above the actions outside its clip.
+          let scroll = view::Scroll::new()
+          let body = ui::scroll_box(card, fn(t : view::View) -> Unit {
+            t.padding((20.0, 0.0, 20.0, 0.0))
+            t.box(fn(w : view::View) -> Unit {
+              w.words(text, look=words_at(type_dialog_text, wrap=true)).ink(fn() {
                 let d = is_dark_in(w)
                 alpha(colors_for(d).content, if d { 0.78 } else { 0.72 })
-              }))
-            })
-          })
+              }) |> ignore
+            }) |> ignore
+          }, scroll=scroll, fill=false).margin((0.0, 0.0, 0.0, 20.0))
+          dialog_scroll_keys(card, body, scroll)
           let _ = card.box(fn(r : view::View) -> Unit {
             r
+            .shrink(0.0)
             .row(view::Live::Is(true))
             .gap(view::Live::Is(10.0))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -250,6 +276,8 @@ pub fn liquid_dialog_node(
             let _ = dialog_button(r, action, on_action, fn() { dialog_action_ground(is_dark_in(r)) }, fn() { white })
           })
         })
+        // Keep presses on the card, but let the message claim a vertical drag past the touch slop.
+        dialog.gesture(ui::touch_slop(), drag=fn(_) { () }) |> ignore
       })
     })
   })
