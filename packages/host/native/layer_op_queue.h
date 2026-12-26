@@ -49,6 +49,7 @@ enum {
   MB_LAYER_OP_SHADER_RUN = 14,   // a custom shader into layer `id`
   MB_LAYER_OP_MESH = 15,         // a mesh batch into layer `id`
   MB_LAYER_OP_SHADER_DROP = 16,  // shader `id` let go
+  MB_LAYER_OP_UPLOAD_RGBA = 17,  // pure-write RGBA8 pixels into layer `id`
 };
 
 static inline int mb_layer_op_is_3d_work(int kind) {
@@ -59,9 +60,9 @@ static inline int mb_layer_op_is_3d(int kind) {
   return kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_RESET;
 }
 
-// A 2D shader's or mesh's write into a layer, sampling others.
+// A 2D shader's, mesh's, or RGBA upload's write into a layer.
 static inline int mb_layer_op_is_2d_write(int kind) {
-  return kind == MB_LAYER_OP_SHADER_RUN || kind == MB_LAYER_OP_MESH;
+  return kind == MB_LAYER_OP_SHADER_RUN || kind == MB_LAYER_OP_MESH || kind == MB_LAYER_OP_UPLOAD_RGBA;
 }
 
 // What is handed over even with no new frame of the app's.
@@ -321,6 +322,22 @@ static inline int mb_layer_op_append(MBLayerOpQueue *q, MBLayerOp op, uint64_t p
   mb_layer_op_ensure_ctx_gen(q);
   if (q->next_seq == UINT64_MAX) return 0;
   // Only legacy 2D full-overwrite RENDER ops coalesce. Any later kind or reader is a strict barrier.
+  if (op.kind == MB_LAYER_OP_UPLOAD_RGBA && q->n > 0) {
+    // Consecutive unpublished full-overwrite RGBA uploads to the same layer and dimensions with no intervening op
+    // coalesce (different dimensions would skip texture recreation and preserve stale mipmap state).
+    MBLayerOp *prev = &q->ops[q->n - 1];
+    if (prev->seq > published_seq && prev->kind == MB_LAYER_OP_UPLOAD_RGBA && prev->id == op.id &&
+        prev->pw == op.pw && prev->ph == op.ph && !prev->reads_layers) {
+      if (q->queued_bytes >= prev->payload_len) q->queued_bytes -= prev->payload_len;
+      else q->queued_bytes = 0;
+      mb_layer_op_release_payload(q, prev);
+      op.seq = ++q->next_seq;
+      if (!op.ctx_gen) op.ctx_gen = q->ctx_gen;
+      *prev = op;
+      q->queued_bytes += op.payload_len;
+      return 1;
+    }
+  }
   if (op.kind == MB_LAYER_OP_RENDER || op.kind == MB_LAYER_OP_DESTROY) {
     for (size_t i = q->n; i && q->ops[i - 1].seq > published_seq; --i) {
       MBLayerOp *prev = &q->ops[i - 1];
@@ -540,6 +557,25 @@ static inline int mb_layer_op_push_shader_drop(MBLayerOpQueue *q, int32_t shader
   op.kind = MB_LAYER_OP_SHADER_DROP;
   op.id = shader_id;
   return mb_layer_op_push_parts(q, op, NULL, 0, 0, published_seq);
+}
+
+// Pure-write RGBA8 upload into layer `target_layer_id` (copies exactly pw * ph * 4 bytes).
+static inline int mb_layer_op_push_upload_rgba(MBLayerOpQueue *q, int32_t target_layer_id,
+                                               int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len,
+                                               uint64_t published_seq) {
+  mb_layer_op_ensure_ctx_gen(q);
+  if (target_layer_id <= 0 || pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384 || !rgba || len <= 0)
+    return MB_LAYER_OP_INVALID;
+  size_t need = (size_t)pw * 4u * (size_t)ph;
+  if ((size_t)len < need) return MB_LAYER_OP_INVALID;
+  MBLayerOp op = {0};
+  op.kind = MB_LAYER_OP_UPLOAD_RGBA;
+  op.id = target_layer_id;
+  op.pw = pw;
+  op.ph = ph;
+  op.reads_layers = 0;
+  const MBLayerPart parts[1] = {{rgba, need}};
+  return mb_layer_op_push_parts(q, op, parts, 1, 1, published_seq);
 }
 
 // Atomically adopts the current context generation (after old handles were marked dead and before

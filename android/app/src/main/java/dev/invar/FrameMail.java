@@ -528,6 +528,20 @@ final class FrameMail<G> {
     }
 
     /**
+     * Prepares a non-window {@code glSync} (anything other than {@code gles_drawn_pixels}, kind 1) without consuming
+     * the pending window frame: {@code pendingSeq}, {@code pendingMotion}, {@code pendingShows}, {@code pendingPaced},
+     * {@code pendingRetire}, and {@code redrawOwed} stay intact for the next {@link #take()} on {@code onDrawFrame}.
+     * Any queued glyphs (including those handed over via {@link #glyphsOnly}) are still moved out once in order so
+     * offscreen rendering sees up-to-date atlas pages.
+     */
+    synchronized Taken<G> takeForNonWindowSync() {
+        Taken<G> t = new Taken<>();
+        t.glyphs = pendingGlyphs;
+        pendingGlyphs = new ArrayList<>();
+        return t;
+    }
+
+    /**
      * How many frames handed over were never drawn, each's place taken by a newer one as it waited (the GL thread slower
      * than the app's thread makes them), since this was last read: read and put back to none at once (MBView, as the GL
      * thread draws).

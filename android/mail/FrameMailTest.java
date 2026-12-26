@@ -1191,6 +1191,55 @@ public final class FrameMailTest {
         check(by.get() == Thread.currentThread(), "said by the waiting thread");
     }
 
+    /**
+     * Non-window glSync (kinds != 1) must not consume pendingSeq, set redrawOwed, or hide dropped frames;
+     * queued glyphs are still drained once in order. Window readback (kind == 1) still uses takeForSync().
+     */
+    static void nonWindowSyncPreservesPendingFrame() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+
+        // Frame 1 handed over with glyph A, then a texture task and a stream task after it, then glyphsOnly B.
+        m.task(() -> log.add("before"));
+        n.present();
+        check(m.handOver(10, glyphs("A"), false), "frame 1 handed over");
+        m.task(() -> log.add("stream"));
+        m.texture(() -> log.add("icon"));
+        check(m.glyphsOnly(glyphs("B")), "glyphsOnly B queued");
+
+        // Non-window sync runs: pending frame stays intact, redrawOwed stays false, glyphs A+B drained once,
+        // icon texture runs, stream task does not run ahead of frame 1.
+        FrameMail.Taken<String> nw = m.takeForNonWindowSync();
+        check(!nw.took && m.pending() && !m.redrawOwed(), "non-window sync preserves pendingSeq and redrawOwed");
+        check(nw.glyphs.equals(List.of("A", "B")), "non-window sync drains glyphs A+B in order: " + nw.glyphs);
+        log.clear();
+        m.runForRead(nw);
+        check(log.equals(List.of("icon")), "non-window sync runs textures only: " + log);
+        check(m.takeForNonWindowSync().glyphs.isEmpty(), "glyphs drained exactly once");
+
+        // Frame 2 handed over while frame 1 is still pending -> dropped MUST be reported as 1!
+        n.present();
+        check(m.handOver(20, glyphs("C"), false), "frame 2 replaces still-pending frame 1");
+        check(m.takeDropped() == 1, "dropped frame accurately counted (not stolen by non-window sync)");
+
+        // Normal onDrawFrame takes frame 2 with glyph C and runs queued tasks in order.
+        log.clear();
+        FrameMail.Taken<String> draw2 = m.take();
+        check(draw2.took && draw2.shows == 20 && draw2.glyphs.equals(List.of("C")),
+                "onDrawFrame takes frame 2 with glyph C");
+        m.runTasks(draw2.seq);
+        check(log.equals(List.of("before", "stream")), "tasks run in order before frame 2: " + log);
+
+        // Window readback (kind == 1) still uses takeForSync() and consumes pendingSeq + owes redraw.
+        n.present();
+        check(m.handOver(30, glyphs("D"), false), "frame 3 handed over");
+        FrameMail.Taken<String> win = m.takeForSync();
+        check(win.took && !m.pending() && m.redrawOwed() && win.glyphs.equals(List.of("D")),
+                "window readback takeForSync() still consumes pendingSeq and owes redraw");
+    }
+
     private static void fail(String what) {
         check(false, what);
     }
@@ -1198,6 +1247,7 @@ public final class FrameMailTest {
     public static void main(String[] args) {
         readBackTextures();
         glSyncTimeoutKeepsGlyphOrder();
+        nonWindowSyncPreservesPendingFrame();
         quietFrames();
         newestDrawn();
         droppedCounted();

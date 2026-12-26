@@ -62,7 +62,15 @@ void glTexParameteri(GLenum t, GLenum n, GLint v) {}
 void glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint n, GLint l) {}
 GLenum glCheckFramebufferStatus(GLenum t) { return no_target ? GL_FRAMEBUFFER_UNSUPPORTED : GL_FRAMEBUFFER_COMPLETE; }
 GLenum glGetError(void) { return GL_NO_ERROR; }
-void glGetIntegerv(GLenum n, GLint *v) { memset(v, 0, (n == GL_VIEWPORT ? 4 : 1) * sizeof *v); }
+void glGetIntegerv(GLenum n, GLint *v) {
+  memset(v, 0, (n == GL_VIEWPORT ? 4 : 1) * sizeof *v);
+  if (n == GL_MAX_TEXTURE_SIZE) *v = 16384;
+}
+void glPixelStorei(GLenum p, GLint v) {}
+void glTexSubImage2D(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void *px) {
+  if (px && w > 0 && h > 0) say('u', ((const uint8_t *)px)[(size_t)(h - 1) * (size_t)w * 4u]);
+}
+void glGenerateMipmap(GLenum t) {}
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {}
 void glEnable(GLenum c) {}
 void glDisable(GLenum c) {}
@@ -221,6 +229,53 @@ int main(void) {
   CHECK(run(1, 30, 2) && waits == 0);
   frame();
   CHECK(did_say("s2 ") && gl_shaders_n == 1 && gl_shaders[0].id == 1);
+
+  // Async layer RGBA upload: queued without gl_sync wait, deep-copied, ordered with shader runs,
+  // falls back to gl_sync(11) when its layer's previous write failed or when queue is full.
+  waits = 0;
+  lost_told = 0;
+  uint8_t px_a[16] = {7, 0, 0, 255};
+  uint8_t px_b[16] = {8, 0, 0, 255};
+  CHECK(mb_host_layer_upload_rgba(40, 2, 2, px_a, sizeof px_a) == 1);
+  px_a[0] = 99;
+  CHECK(mb_host_layer_upload_rgba(40, 2, 2, px_b, sizeof px_b) == 1);
+  px_b[0] = 88;
+  CHECK(waits == 0 && did_say(""));
+  CHECK(run(1, 40, 9) && waits == 0);
+  uint8_t px_c[16] = {10, 0, 0, 255};
+  CHECK(mb_host_layer_upload_rgba(40, 2, 2, px_c, sizeof px_c) == 1 && waits == 0);
+  frame();
+  CHECK(waits == 0 && did_say("u8 s9 u10 "));
+  // Failure records layer_write_fails -> next upload waits via gl_sync(11).
+  no_target = 1;
+  CHECK(mb_host_layer_upload_rgba(41, 2, 2, px_c, sizeof px_c) == 1 && waits == 0);
+  frame();
+  CHECK(lost_told == 1 && lost_id == 41);
+  CHECK(mb_host_layer_upload_rgba(41, 2, 2, px_c, sizeof px_c) == 0 && waits == 1);
+  no_target = 0;
+  CHECK(mb_host_layer_upload_rgba(41, 2, 2, px_c, sizeof px_c) == 1 && waits == 2);
+  did[did_n = 0] = 0;
+
+  // glSyncRun only calls surface_forget() for kind == 1 (gles_drawn_pixels).
+  int non_window_kinds[] = {2, 3, 6, 7, 8, 9, 10, 11, 12};
+  for (size_t k = 0; k < sizeof non_window_kinds / sizeof non_window_kinds[0]; k++) {
+    MBGlSyncJob *j = mb_glsync_job_new(non_window_kinds[k], 0, 0, 0, 0, 0, 1.0, 0, 0, 1, 1, NULL, NULL, 0);
+    CHECK(j != NULL);
+    surface_run.shown = 1;
+    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j);
+    CHECK(surface_run.shown == 1);
+    mb_glsync_job_release(j);
+    mb_glsync_job_release(j);
+  }
+  {
+    MBGlSyncJob *j = mb_glsync_job_new(1, 0, 0, 0, 0, 0, 1.0, 0, 0, 1, 1, NULL, NULL, 4);
+    CHECK(j != NULL);
+    surface_run.shown = 1;
+    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j);
+    CHECK(surface_run.shown == 0);
+    mb_glsync_job_release(j);
+    mb_glsync_job_release(j);
+  }
 
   if (failed) {
     fprintf(stderr, "android_layer_writes_test: %d checks failed\n", failed);
