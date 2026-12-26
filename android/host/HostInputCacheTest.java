@@ -47,6 +47,19 @@ public final class HostInputCacheTest {
         check(!c.updateReduceMotion(-1f), "negative after NaN: no change");
         check(c.updateReduceMotion(-0f), "-0 after negative: motion reduced, changed");
 
+        // colour contrast (Android 14 on: -1 to 1, 0 its default, 0.5 medium, 1 high): asked for only over the default
+        eq(HostInputCache.increaseContrastFromLevel(0f), 0, "contrast 0: its default");
+        eq(HostInputCache.increaseContrastFromLevel(0.5f), 1, "contrast 0.5: medium");
+        eq(HostInputCache.increaseContrastFromLevel(1f), 1, "contrast 1: high");
+        eq(HostInputCache.increaseContrastFromLevel(-1f), 0, "contrast -1: less");
+        eq(HostInputCache.increaseContrastFromLevel(Float.NaN), 0, "contrast NaN");
+        eq(c.increaseContrast(), 0, "default increaseContrast");
+        check(!c.updateContrast(0f), "contrast 0 over the default: no change");
+        check(c.updateContrast(0.5f), "contrast to medium: changed");
+        eq(c.increaseContrast(), 1, "increaseContrast at medium");
+        check(!c.updateContrast(1f), "contrast to high: still more, no change");
+        check(c.updateContrast(0f), "contrast back: changed");
+
         // a first scan that failed (no update): the defaults read again and again, unchanged
         HostInputCache failedScan = new HostInputCache();
         for (int i = 0; i < 3; i++) {

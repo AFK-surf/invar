@@ -2901,8 +2901,8 @@ pub fn reduce_transparency() -> Bool {
 
 ///|
 /// Whether the system asks for more contrast (lines and quiet words drawn stronger): macOS's Increase Contrast,
-/// iOS's Increase Contrast (darker system colours), Windows' high contrast on; Android and Linux have no such setting
-/// an app reads (never).
+/// iOS's Increase Contrast (darker system colours), Windows' high contrast on, Android's colour contrast at medium or
+/// high (from Android 14), Linux's higher contrast as the desktop portal says it (GNOME's High Contrast).
 pub fn increase_contrast() -> Bool {
   (current.v.increase_contrast)()
 }

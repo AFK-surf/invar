@@ -1578,6 +1578,35 @@ public final class Host {
         syncReduceMotion(app);
     }
 
+    /** Whether the system asks for more contrast (@hostapi.increase_contrast): its colour contrast, from Android 14 on, at
+     * medium or high. Read from memory (inputCache), kept by the system's listener: no binder call per frame. */
+    static int increaseContrast() {
+        return inputCache.increaseContrast();
+    }
+
+    /** Whether the system's colour contrast is followed (attachContrast). */
+    private static boolean contrastFollowed;
+
+    /** The system's colour contrast followed (told on the main thread, registered once) and read now (main thread only:
+     * MainActivity.onCreate / onResume; a registration that failed is tried again at the next). */
+    static void attachContrast(Context ctx) {
+        if (ctx == null || android.os.Build.VERSION.SDK_INT < 34) return;
+        Context c = ctx.getApplicationContext();
+        try {
+            android.app.UiModeManager ui = (c != null ? c : ctx).getSystemService(android.app.UiModeManager.class);
+            if (ui == null) return;
+            if (!contrastFollowed) {
+                ui.addContrastChangeListener(main::post, level -> {
+                    if (inputCache.updateContrast(level)) requestFrame();
+                });
+                contrastFollowed = true;
+            }
+            if (inputCache.updateContrast(ui.getContrast())) requestFrame();
+        } catch (RuntimeException e) {
+            log("colour contrast: " + e);
+        }
+    }
+
     /**
      * A scripted run's input (src/ui/drive.mbt, from the app's thread), sent as an input method sends it: committed
      * words, composed words, Enter and backspace through the view's InputConnection, a paste as KEYCODE_PASTE (the

@@ -325,8 +325,9 @@ public class MainActivity extends Activity {
         NetworkWatch.hold(this);
         // screen-reader state cached and synced to C atomic (avoids per-frame JNI/Binder queries)
         A11y.attach(this);
-        // the animator duration scale and the input devices kept as they change (no binder call per frame)
+        // the animator duration scale, the colour contrast and the input devices kept as they change (no binder call per frame)
         Host.attachReduceMotion(this);
+        Host.attachContrast(this);
         Host.attachInputDevices(this);
         // this build's version code, whether it may install apps, the network's metering and what an earlier run left
         // of an update read ahead on Updates' worker: the app's threads read them from memory (Updates.warmUp)
@@ -997,6 +998,7 @@ public class MainActivity extends Activity {
         syncDensity();
         // (changed while paused: read again; not followed yet: registered again)
         Host.attachReduceMotion(this);
+        Host.attachContrast(this);
         Host.attachInputDevices(this);
         if ((edge || over()) && windowBars != null) sayBars(windowBars);
         ownCorners();

@@ -2139,15 +2139,21 @@ void mb_host_set_hide_to_tray(int32_t enabled) {
 
 // ---- the system's settings: its colours, its words' size and face, its animations ----
 
-static int portal_dark = -1;  // the desktop portal's color-scheme: 1 dark, 0 not, -1 unknown
+static int portal_dark = -1;     // the desktop portal's color-scheme: 1 dark, 0 not, -1 unknown
+static int portal_contrast = 0;  // its contrast: 1 higher, 0 not, or none said
 
-static void color_scheme_is(GVariant *v) {
+// What the portal says of its appearance's `key` kept (color-scheme 1: dark; contrast 1: higher), `v` let go.
+static void appearance_is(const char *key, GVariant *v) {
   while (v && g_variant_is_of_type(v, G_VARIANT_TYPE_VARIANT)) {
     GVariant *in = g_variant_get_variant(v);
     g_variant_unref(v);
     v = in;
   }
-  if (v && g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32)) portal_dark = g_variant_get_uint32(v) == 1;
+  if (v && g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32)) {
+    int on = g_variant_get_uint32(v) == 1;
+    if (!strcmp(key, "color-scheme")) portal_dark = on;
+    else if (!strcmp(key, "contrast")) portal_contrast = on;
+  }
   if (v) g_variant_unref(v);
 }
 
@@ -2157,28 +2163,37 @@ static void on_setting_changed(GDBusConnection *c, const char *sender, const cha
   const char *ns = NULL, *key = NULL;
   GVariant *v = NULL;
   g_variant_get(params, "(&s&sv)", &ns, &key, &v);
-  if (!strcmp(ns, "org.freedesktop.appearance") && !strcmp(key, "color-scheme")) color_scheme_is(v);
+  if (!strcmp(ns, "org.freedesktop.appearance")) appearance_is(key, v);
   else if (v) g_variant_unref(v);
   schedule();
+}
+
+// The portal asked for its appearance's `key` now (by `method`; NULL as it does not answer).
+static GVariant *appearance_ask(GDBusConnection *bus, const char *method, const char *key) {
+  return g_dbus_connection_call_sync(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                     "org.freedesktop.portal.Settings", method,
+                                     g_variant_new("(ss)", "org.freedesktop.appearance", key), NULL,
+                                     G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
 }
 
 static void settings_watch(void) {
   GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
   if (!bus) return;
-  GVariant *r = g_dbus_connection_call_sync(
-      bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings",
-      "ReadOne", g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"), NULL, G_DBUS_CALL_FLAGS_NONE, 500,
-      NULL, NULL);
-  if (!r)  // (a portal before ReadOne)
-    r = g_dbus_connection_call_sync(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                    "org.freedesktop.portal.Settings", "Read",
-                                    g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"), NULL,
-                                    G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
+  const char *method = "ReadOne";
+  GVariant *r = appearance_ask(bus, method, "color-scheme");
+  if (!r) r = appearance_ask(bus, method = "Read", "color-scheme");  // (a portal before ReadOne)
+  // (no portal there: not waited for again)
+  GVariant *more = r ? appearance_ask(bus, method, "contrast") : NULL;
+  GVariant *v = NULL;
   if (r) {
-    GVariant *v = NULL;
     g_variant_get(r, "(v)", &v);
-    color_scheme_is(v);
+    appearance_is("color-scheme", v);
     g_variant_unref(r);
+  }
+  if (more) {
+    g_variant_get(more, "(v)", &v);
+    appearance_is("contrast", v);
+    g_variant_unref(more);
   }
   g_dbus_connection_signal_subscribe(bus, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Settings",
                                      "SettingChanged", "/org/freedesktop/portal/desktop", NULL,
@@ -5300,7 +5315,8 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 }
 
 int32_t mb_host_reduce_transparency(void) { return 0; }
-int32_t mb_host_increase_contrast(void) { return 0; }
+// The desktop asks for higher contrast (GNOME's High Contrast, by the desktop portal: settings_watch)
+int32_t mb_host_increase_contrast(void) { return portal_contrast; }
 // Bit 3 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
 // so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
 int32_t mb_host_thermal_cause(void) {
