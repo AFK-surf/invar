@@ -230,3 +230,99 @@ test "layer return: three commits with a press, a named opener and delayed layou
     }
   }
 }
+
+///|
+/// A dialog opened from `way` (0 a key on its button, 1 a press of it, 2 a shortcut while a field of the page has the
+/// focus, 3 a row of a menu that button opened, which goes as it is pressed, 4 the app alone while that field has the
+/// focus); what gives the focus to something in it, by `take`: 0 the layer, to its first; 1 the app to a field as it
+/// makes it; 2 the app to a button as it makes it; 3 the app to that field right after it asked for the dialog. Who has
+/// the focus in it, and once it has closed.
+fn return_after_take(way : Int, take : Int) -> (String, String) {
+  let open = signals::signal(false)
+  let page = Field::new()
+  let name = Field::new()
+  let menu = signals::signal(false)
+  let ask = fn() {
+    menu.set(false)
+    open.set(true)
+    if take == 3 { name.focus() }
+  }
+  let t = Tester::tree(fn(root) {
+    root.on_key_first(fn(k) {
+      if k.code == 107 { ask() }
+      k.code == 107
+    })
+    layer_button(root).says(Some(view::said(.Button, label="Open"))).on_press(fn() { if way == 3 { menu.set(true) } else { ask() } })
+    field(root.box(fn(v) { v.width(200.0).height(32.0) }), page, label="Page")
+    root.show(fn() { menu.get() }, fn(v) {
+      v.over(true).modal(true).focus_opens_first()
+      layer_button(v).says(Some(view::said(.Button, label="Rename"))).on_press(ask)
+    }, at_once=true)
+    root.show(fn() { open.get() }, fn(v) {
+      v.over(true).modal(true).focusable(true, keys=0, tab=false).focus_opens_first()
+      layer_button(v).says(Some(view::said(.Button, label="Close"))).on_press(fn() { })
+      field(v.box(fn(b) { b.width(200.0).height(32.0) }), name, label="Name")
+      let save = layer_button(v).says(Some(view::said(.Button, label="Save"))).on_press(fn() { })
+      if take == 1 { name.focus() }
+      if take == 2 { save.ask_focus() |> ignore }
+    }, at_once=true)
+  })
+  let who = fn() -> String {
+    match t.focused() {
+      Some(n) => n.label
+      None => "none"
+    }
+  }
+  t.frame()
+  match way {
+    0 => { t.tab(); t.key(key_code_enter) }
+    1 => t.click(.Button, label="Open")
+    3 => { t.tab(); t.key(key_code_enter); t.frame(); t.key(key_code_enter) }
+    2 => { page.focus(); t.frame(); t.key(107, mods=mod_cmd) }
+    _ => { page.focus(); t.frame(); signals::batch(ask) }
+  }
+  t.frame()
+  let inside = who()
+  open.set(false)
+  t.frame()
+  let back = who()
+  t.dispose()
+  (inside, back)
+}
+
+test "layer return: the app's own focus in a layer it makes stays there, and goes back to what had it before" {
+  let wrong : Array[String] = []
+  for way in 0..<5 {
+    for take in 0..<4 {
+      // (a field asked for by the app alone before the dialog is there takes the focus from what had it, for nobody)
+      if way == 4 && take == 3 { continue }
+      let (inside, back) = return_after_take(way, take)
+      let asked = ["Close", "Name", "Save", "Name"][take]
+      let had = if way == 2 || way == 4 { "Page" } else { "Open" }
+      if inside != asked || back != had { wrong.push("way \{way}, take \{take}: \{inside}, then \{back}") }
+    }
+  }
+  debug_assert(wrong.is_empty(), wrong.join("\n"))
+}
+
+test "layer return: a layer that stands and has the focus in it as it opens gives it to its own, and back where it was" {
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      buttons.push(layer_button(v))
+      buttons.push(layer_button(v))
+      v.focusable(true, keys=0, tab=false).focus_opens(buttons[0], active=fn() { open.get() })
+    })
+  })
+  t.frame()
+  buttons[1].ask_focus() |> ignore
+  t.frame()
+  open.set(true)
+  t.frame()
+  debug_assert(buttons[0].focused(), "opened, its own has it")
+  open.set(false)
+  t.frame()
+  debug_assert(buttons[1].focused(), "closed, back where it was")
+  t.dispose()
+}

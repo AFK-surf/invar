@@ -688,6 +688,8 @@ struct FocusRule {
   target : Option[NodeId]
   mut open : Bool
   mut told : Bool
+  // (what had the focus as it was asked for: Tree::focus_had)
+  mut had : Option[NodeId]
   first : Bool
   takes : Option[(Said) -> Bool]
   returns : Bool
@@ -699,7 +701,8 @@ struct FocusRule {
 /// the old frame's layers do (Ctx::overlay's initial_focus and return_focus). Both done once the change that opened or
 /// closed it is committed whole, as what a modal layer says is (Tree::modals_now): the layers opened in one change
 /// each in turn from the lowest, as they are drawn, the focus on the topmost's `to`, each giving it back to what the
-/// one under it gave it to (Tree::on_layers_focus).
+/// one under it gave it to (Tree::on_layers_focus). Where the app itself has given the focus to something in the layer by
+/// then (Field::focus as it opens it) it stays there.
 /// With `active`, a retained layer opens each time it becomes active and closes when inactive.
 /// `return_focus=false` opts out of giving back focus when the layer closes.
 /// Without `active` the layer opens on mount. Leaving closes either kind until it comes back.
@@ -837,7 +840,7 @@ fn View::layer_focus(self : View, target : Option[NodeId], active? : () -> Bool,
       r
     }
     None => {
-      let r = FocusRule::{ target, active: None, open: false, told: false, first, takes, returns: return_focus.unwrap_or(true) }
+      let r = FocusRule::{ target, active: None, open: false, told: false, had: None, first, takes, returns: return_focus.unwrap_or(true) }
       tree.focus_rules.set(layer, r)
       r
     }

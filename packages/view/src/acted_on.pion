@@ -39,9 +39,11 @@ import "signals"
 
 ///|
 /// What a person acted on (Tree::acted_on_now): the node, and where it was handed a menu on (View::menu_behind), what
-/// a layer gone in the act that handed it on gave the focus back to, as that is told (Tree::acted_gave_back).
+/// a layer gone in the act that handed it on gave the focus back to, as that is told (Tree::acted_gave_back). `had`: what
+/// had the focus as the act began, before the app moved it (into the layer it opens: Tree::focus_had).
 struct Acted {
   id : NodeId
+  had : Option[NodeId]
   handed : Option[signals::Ref[Option[NodeId]]]
 }
 
@@ -183,7 +185,7 @@ fn Tree::with_acted(
   }
   if start_new {
     let cause = signals::next_cause()
-    self.acted_set(cause, Acted::{ id, handed })
+    self.acted_set(cause, Acted::{ id, had: self.focused, handed })
     signals::with_cause(cause, f)
   } else {
     f()
@@ -196,7 +198,7 @@ fn Tree::with_acted(
 fn Tree::with_acted_bool(self : Tree, id : NodeId, f : () -> Bool) -> Bool {
   if self.person_inputs > 0 && self.acted_now_entry() is None {
     let cause = signals::next_cause()
-    self.acted_set(cause, Acted::{ id, handed: Option::None })
+    self.acted_set(cause, Acted::{ id, had: self.focused, handed: Option::None })
     let took = signals::with_cause(cause, f)
     if !took {
       self.acted_drop_cause(cause)
@@ -267,6 +269,12 @@ fn Tree::acted_layers_remove(self : Tree, layer : NodeId) -> Unit {
 /// Layer `layer` opening (View::layer_focus): the node acted on under the active cause kept as what opened it, where
 /// there is one in this tree outside the layer and not holding it (what opened it is no part of it, nor what it is in).
 fn Tree::acted_open(self : Tree, layer : NodeId) -> Unit {
+  if self.focus_rules.get(layer) is Some(rule) {
+    rule.had = match self.acted_now_entry() {
+      Some(a) => a.had
+      None => self.focused
+    }
+  }
   let cause = signals::current_cause()
   if cause == 0 {
     self.layer_acted.remove(layer)
@@ -296,6 +304,13 @@ pub fn Tree::acted_opener_of(self : Tree, layer : NodeId) -> Option[NodeId] {
 }
 
 ///|
+/// What had the focus as layer `layer` was asked for (View::focus_opens): as the person's act that opened it began, else
+/// as it was said to give the focus. What it gives the focus back to where the app has moved it into the layer since.
+pub fn Tree::focus_had(self : Tree, layer : NodeId) -> Option[NodeId] {
+  collections::opt_bind(self.focus_rules.get(layer), fn(rule) { rule.had })
+}
+
+///|
 /// A layer gone gave the focus back to node `id` (what hosts the tree says so, as it gives it back): told the menus the
 /// person's act under way hands on (View::menu_behind); nothing kept besides.
 pub fn Tree::acted_gave_back(self : Tree, id : NodeId) -> Unit {
@@ -314,7 +329,7 @@ pub fn Tree::acted_given_back_to(self : Tree, layer : NodeId) -> Option[NodeId] 
     Some(a) =>
     match a.handed {
       Some(g) => {
-        self.layer_acted.set(layer, Acted::{ id: a.id, handed: Option::None })
+        self.layer_acted.set(layer, Acted::{ id: a.id, had: a.had, handed: Option::None })
         g.v
       }
       Option::None => Option::None
