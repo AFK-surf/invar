@@ -5937,7 +5937,7 @@ void mb_host_wake_now(void) {
   if (attached) (*vm)->DetachCurrentThread(vm);
 }
 
-void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
+void mb_host_set_window_close(int32_t (*f)(int32_t)) { (void)f; }
 void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 void mb_host_window_center(void) {}
 void mb_host_window_hide(void) {}

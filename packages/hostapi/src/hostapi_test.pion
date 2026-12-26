@@ -533,6 +533,13 @@ test "window_center, window_hide, and set_window_close default and custom dispat
   // Replacing close callback with allow-close returns true
   set_window_close(fn() -> Bool { true })
   debug_assert((close_cb[0])(), "close callback returns true to allow close")
+
+  // One beside the first is another hook's: nothing where the host has none, told the window's id where it has
+  set_window_close_beside(fn(_wid) { false })
+  let beside_cb : Array[(Int) -> Bool] = []
+  ext.set_window_close_beside = fn(f : (Int) -> Bool) -> Unit { beside_cb.push(f) }
+  set_window_close_beside(fn(wid) { wid == 2 })
+  debug_assert(!(beside_cb[0])(1) && (beside_cb[0])(2) && (close_cb[0])(), "the window asked is told")
   set_host(Host::noop())
   set_host_ext(HostExt::noop())
 }

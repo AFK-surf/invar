@@ -319,7 +319,7 @@ static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
 // snapshot where that is another), not its ground for the page's first moments.
 static int window_held, window_shown, window_to_show;
 static int window_hidden = 0;  // (also said in linux_life.h, whose bring_back clears it)
-typedef int32_t (*mb_window_close_fn)(void);
+typedef int32_t (*mb_window_close_fn)(int32_t wid);
 static mb_window_close_fn window_close_cb = NULL;
 static int dark_pending = -1;
 static int held_w, held_h;
@@ -3368,6 +3368,13 @@ static MbRoleSize role_now(const WinSlot *o) {
   return size;
 }
 
+// a window beside the first about to close by its person (gtk_window_destroy, the app's own close, asks nobody)
+static gboolean beside_close(GtkWindow *win, gpointer data) {
+  (void)win;
+  int wid = win_of_key(data);
+  return wid > 0 && window_close_cb && !window_close_cb(wid);
+}
+
 static gboolean role_close(GtkWindow *win, gpointer data) {
   (void)win;
   int wid = win_of_key(data);
@@ -3764,6 +3771,8 @@ static int win_open(moonbit_string_t what) {
   const jv *from_v = jget(&spec, "fromWindow");
   int from_wid = from_v && from_v->kind == 'n' ? mb_place_from_wid(jnum(&spec, "fromWindow", -1.0)) : -1;
   mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
+  // (first: one the app keeps is not to have its place kept as if it went)
+  g_signal_connect(o->win, "close-request", G_CALLBACK(beside_close), win_key(wid));
   if (mb_role_set(&o->size_role)) {
     g_signal_connect(o->win, "close-request", G_CALLBACK(role_close), win_key(wid));
     g_signal_connect(o->win, "notify::default-width", G_CALLBACK(role_resized), win_key(wid));

@@ -97,6 +97,44 @@ pub fn when_window_closed(f : (Int) -> Unit) -> Unit {
 }
 
 ///|
+/// Asks `f` as window `wid` of the run (one open beside the first; 0 the first, as @hostapi.set_window_close) is about to
+/// close by its person (its close button, ⌘W, the taskbar's Close): `false` keeps it, the app to show in it what it asks
+/// and to close it itself after (window_close_here, which asks nobody). `f` runs as an event of that window. One a
+/// window, the last said; gone with the window. Unsaid, it closes at once. macOS, Windows and Linux; the others have no
+/// window beside the first, and a program quitting asks @hostapi.set_before_quit alone.
+pub fn set_window_close_of(wid : Int, f : () -> Bool) -> Unit {
+  if wid == 0 {
+    hostapi::set_window_close(fn() { window_close_ask(0, f) })
+  } else if windows_beside.contains(wid) {
+    window_close_asks.set(wid, f)
+    hostapi::set_window_close_beside(window_close_asked)
+  }
+}
+
+///|
+/// What set_window_close_of said of each window beside the first, till it is gone (window_gone, window_close_inner) or
+/// the run is reset.
+// invar-process-global: process-wide wid -> its close hook, kept in lockstep with windows_beside
+let window_close_asks : collections::OrderedMap[Int, () -> Bool] = collections::ordered_map_new()
+
+///|
+fn window_close_ask(wid : Int, f : () -> Bool) -> Bool {
+  let closes = signals::ref_new(true)
+  in_host_window_id(wid, fn() { view_event(fn() { closes.v = f() }, what="window close") })
+  closes.v
+}
+
+///|
+/// The host asks whether window `wid` beside the first closes as its person has it. One `f` closed itself is not the
+/// host's to close again.
+fn window_close_asked(wid : Int) -> Bool {
+  match (window_close_asks.get(wid), window_live_gen.get(wid)) {
+    (Some(f), Some(gen)) => window_close_ask(wid, f) && window_gen_is(wid, gen)
+    _ => true
+  }
+}
+
+///|
 /// The windows open beside the first, by their ids, oldest first, and what each shows.
 pub fn windows_open_here() -> Array[(Int, String)] {
   if windows_beside.is_empty() { return [] }
@@ -768,6 +806,7 @@ fn window_gone(wid : Int) -> Unit {
   clipboard_cancel_image_writes_for_window(wid)
   idle_window_closed(wid)
   window_clear_ids.remove(wid)
+  window_close_asks.remove(wid)
   hostapi::window_backdrop_forget(wid)
   match fake.v {
     Some(f) => f.backdrop_rect_clear_gen(wid, window_live_gen.get(wid).unwrap_or(0))

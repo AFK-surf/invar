@@ -1035,3 +1035,77 @@ test "browser_delete_cookies tells a cookie by its whole identity, and what beca
   debug_assert(read[1].length() == 2 && read[1][0].path == "/" && read[1][1].path == "/app", "the two others kept")
   debug_assert(browser_delete_cookies("bad\npart", gone, fn(_) { () }) == 0, "no such partition")
 }
+
+test "a window beside the first is asked before its person closes it, in that window; the app's own close is not" {
+  let asking = signals::signal(-1)
+  let asked : Array[Int] = []
+  let t = Tester::tree(fn(root : view::View) { let _ = root.words("first") }, windows_beside=true)
+  set_window_tree(fn(wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::By(fn() { if asking.get() == wid { "Discard \{wid}?" } else { "clean" } }))
+    }
+  })
+  let ask = fn(wid : Int) {
+    set_window_close_of(wid, fn() {
+      asked.push(current_window_id())
+      asking.set(wid)
+      false
+    })
+  }
+  let w1 = window_open_here("one")
+  let w2 = window_open_here("two")
+  let w3 = window_open_here("three")
+  ask(w1)
+  ask(w2)
+  t.draw()
+
+  // (nothing said of the third: closed at once, as ever)
+  t.close_window_beside(w3)
+  t.draw()
+  debug_assert(asked.is_empty() && windows_open_here().length() == 2, "the third is gone unasked")
+
+  t.close_window_beside(w1)
+  t.draw()
+  debug_assert(asked == [w1] && window_shows(w1) is Some(_), "the first beside asked, in its own window, and kept")
+  debug_assert(ws_sees(t, w1, "Discard \{w1}?") && ws_sees(t, w2, "clean"), "what it asks is shown there alone")
+  debug_assert(t.window_lifecycle().contains("window_close_kept:\{w1}"), "kept, noted")
+
+  // (the button the app draws itself, in the second: the person's as well)
+  t.in_window(w2, fn() { hostapi::window_act(3) })
+  t.draw()
+  debug_assert(asked == [w1, w2] && window_shows(w2) is Some(_), "its own close button asks too")
+
+  // (the app closes it: asked nothing; then the other, its hook letting it go now)
+  window_close_here(w1)
+  set_window_close_of(w2, fn() { true })
+  t.draw()
+  debug_assert(asked == [w1, w2] && window_shows(w1) is Option::None, "closed by the app, unasked")
+  t.close_window_beside(w2)
+  t.draw()
+  debug_assert(windows_open_here().is_empty(), "let close")
+  t.dispose()
+}
+
+test "a window beside the first its own hook closes is not closed by the host again; its hook goes with it" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.words("first") }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words("beside") } })
+  let closed : Array[Int] = []
+  when_window_closed(fn(wid) { closed.push(wid) })
+  let w1 = window_open_here("one")
+  t.draw()
+  let asked = signals::ref_new(0)
+  set_window_close_of(w1, fn() {
+    asked.v += 1
+    window_close_here(w1)
+    true
+  })
+  t.close_window_beside(w1)
+  t.draw()
+  t.close_window_beside(w1)
+  t.draw()
+  debug_assert(asked.v == 1 && closed == [w1], "asked once and closed once")
+  // (the first, by the same word: @hostapi.set_window_close's)
+  set_window_close_of(0, fn() { asked.v += 1; false })
+  debug_assert(!t.close_first_window() && asked.v == 2, "the first is kept as well")
+  t.dispose()
+}

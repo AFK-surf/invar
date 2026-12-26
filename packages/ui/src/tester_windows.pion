@@ -60,9 +60,10 @@ pub fn Tester::in_window(self : Tester, wid : Int, f : () -> Unit) -> Unit {
 }
 
 ///|
-/// Window `wid` of the run closed by the person (its own close button): the host tells the app between frames, the next
-/// frame drawn.
+/// Window `wid` of the run closed by the person (its own close button): the app asked first (set_window_close_of: false
+/// keeps it, "window_close_kept:<wid>" in window_lifecycle), then told by the host between frames, the next frame drawn.
 pub fn Tester::close_window_beside(self : Tester, wid : Int) -> Unit {
+  guard self.fake.window_beside_closes(wid) else { return }
   if !self.fake.window_ids_closed.contains(wid) {
     self.fake.window_ids_closed.push(wid)
   }
@@ -233,7 +234,7 @@ pub fn Tester::reopen_app(self : Tester) -> Unit {
 
 ///|
 /// What befell the windows of the run, oldest first: "window_hide:<wid>", "window_show:<wid>" (the app's, or the
-/// host's), "window_close_kept:0" (the app's hook kept it), "run_end", "reopen", "window_close_id:<wid>".
+/// host's), "window_close_kept:<wid>" (the app's hook kept it), "run_end", "reopen", "window_close_id:<wid>".
 pub fn Tester::window_lifecycle(self : Tester) -> Array[String] {
   self.fake.lifecycle_log.copy()
 }

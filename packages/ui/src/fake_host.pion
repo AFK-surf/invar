@@ -144,6 +144,7 @@ fn FakeHost::window_shown_by_app(self : FakeHost, wid : Int, visible : Bool) -> 
 /// kept (Tester::close_first_window asks it), a window hidden or shown by the app said so (window_shown_by_app).
 fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.set_window_close = fn(f : () -> Bool) -> Unit { self.window_close_hook = Some(f) }
+  ext.set_window_close_beside = fn(f : (Int) -> Bool) -> Unit { self.window_close_beside_hook = Some(f) }
   ext.window_hide = fn() -> Unit { self.window_shown_by_app(0, false) }
   ext.window_set_visible = fn(wid : Int, visible : Bool) -> Unit { self.window_shown_by_app(wid, visible) }
   // (the browsers' data of a partition let go of: noted, its browsers open cleared as a host clears them)
@@ -3946,9 +3947,24 @@ pub fn FakeHost::set_file_drag_result(self : FakeHost, result : Bool) -> Unit {
 }
 
 ///|
+/// Whether window `wid` beside the first closes as its person has it, as a desktop's host asks the app; kept, it is
+/// noted, and a frame drawn next.
+fn FakeHost::window_beside_closes(self : FakeHost, wid : Int) -> Bool {
+  let closes = match self.window_close_beside_hook {
+    Some(f) if !self.window_ids_closed.contains(wid) => f(wid)
+    _ => true
+  }
+  if !closes {
+    self.lifecycle_log.push("window_close_kept:\{wid}")
+    self.wants = true
+  }
+  closes
+}
+
+///|
 /// What the app asked of the window's own buttons, oldest first (Tester's), the window in place's (window_acts_by;
 /// the first's in window_acts too, as ever). Close (3) in a window beside the first closes it as a host's own close
-/// does: told the app between frames, as the person's (Tester::close_window_beside).
+/// does: asked and told the app between frames, as the person's (Tester::close_window_beside).
 fn FakeHost::window_act(self : FakeHost, what : Int) -> Unit {
   let wid = self.window_at
   if wid == 0 {
@@ -3961,6 +3977,7 @@ fn FakeHost::window_act(self : FakeHost, what : Int) -> Unit {
   if what == 3 && wid > 0 {
     let closed_gen = FakeHost::backdrop_rect_gen(wid)
     after_frame(fn() {
+      guard self.window_beside_closes(wid) else { return }
       if !self.window_ids_closed.contains(wid) {
         self.window_ids_closed.push(wid)
       }
