@@ -6011,7 +6011,7 @@ def _in_pion_cache(invar_path):
 
 def _plain_url(url):
     """`url` without the user, password or token an http(s) address may carry: that is this machine's own."""
-    return re.sub(r"^(https?://)[^/@]*@", r"\1", url)
+    return re.sub(r"^(https?://)[^/]*@", r"\1", url)
 
 
 def _invar_source(invar_path):

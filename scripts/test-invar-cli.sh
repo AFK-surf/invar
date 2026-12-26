@@ -1261,7 +1261,7 @@ clone_git add scripts
 clone_git commit -q -m one
 clone_git remote add origin git@github.com:AFK-surf/invar.git
 clone_git remote add near "$ROOT"
-clone_git remote add fork https://someone:secret@example.com/someone/invar.git
+clone_git remote add fork https://someone:sec@ret@example.com/someone/invar.git
 new_refused "no remote has"
 clone_git update-ref refs/remotes/near/main HEAD
 new_refused "only a clone on this machine has"
@@ -1278,7 +1278,7 @@ MIRROR="$TMP/new_cache/git/repos-v2/fork.git"
 mkdir -p "$FORKED/scripts"
 cp "$ROOT/scripts/invar" "$FORKED/scripts/invar"
 git clone -q --bare "$CLONE" "$MIRROR"
-git -C "$MIRROR" remote set-url origin https://someone:secret@example.com/someone/invar.git
+git -C "$MIRROR" remote set-url origin https://someone:sec@ret@example.com/someone/invar.git
 new_app "$FORKED" my_cached_fork_app
 assert_py "
 import re, sys
