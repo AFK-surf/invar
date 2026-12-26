@@ -3355,6 +3355,12 @@ void mb_host_stream_pointer_at(int32_t id, double x, double y, int32_t shown) {
   pointer_put(s, 1);
 }
 
+// (no CVPixelBuffer here: a D3D11 texture gets a function of its own beside this one, @hostapi.stream_pixels)
+int64_t mb_host_stream_pixels(int32_t id, int64_t px, double ts, int32_t turn, int32_t mirrored, double at) {
+  (void)id, (void)px, (void)ts, (void)turn, (void)mirrored, (void)at;
+  return 0;
+}
+
 // H.265 where the GPU decodes it through the system's decoder (h265_decoder_here): the station asked for it first.
 int32_t mb_host_h265_here(void) { return h265_decoder_here(); }
 

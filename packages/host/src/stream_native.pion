@@ -20,6 +20,7 @@ extern "C" fn c_st_audio(id : Int, data : Ptr, data_len : Int64) -> Unit = "pion
 extern "C" fn c_st_layers() -> Int = "mb_host_stream_layers"
 extern "C" fn c_st_pointer(id : Int, png : Ptr, png_len : Int64, w : Double, h : Double, hx : Double, hy : Double) -> Unit = "pion_host_stream_pointer"
 extern "C" fn c_st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit = "mb_host_stream_pointer_at"
+extern "C" fn c_st_pixels(id : Int, px : Int64, ts : Double, turn : Int, mirrored : Int, at : Double) -> Int64 = "mb_host_stream_pixels"
 extern "C" fn c_st_direct(id : Int, route : Double, after : Double, what : Int) -> Unit = "mb_host_stream_direct"
 extern "C" fn c_st_frame_shown(id : Int, data : Ptr, data_len : Int64, key : Int, ts : Double, show : Int) -> Int = "pion_host_stream_frame_shown"
 extern "C" fn c_st_flush(id : Int, drain : Int) -> Unit = "mb_host_stream_flush"
@@ -83,6 +84,10 @@ fn st_pointer(id : Int, png : Bytes, w : Double, h : Double, hx : Double, hy : D
 
 fn st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit {
   unsafe { c_st_pointer_at(id, x, y, shown) }
+}
+
+fn st_pixels(id : Int, px : Int64, ts : Double, turn : Int, mirrored : Int, at : Double) -> Int64 {
+  unsafe { c_st_pixels(id, px, ts, turn, mirrored, at) }
 }
 
 fn st_direct(id : Int, route : Double, after : Double, what : Int) -> Unit {

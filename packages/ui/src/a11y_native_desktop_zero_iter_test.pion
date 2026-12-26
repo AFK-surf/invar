@@ -108,12 +108,16 @@ test "stream frames discard hidden timestamps and keep acknowledgement order" {
   s.open()
   s.open()
   debug_assert(t.stream_ids() == [s.id], "opened once")
-  s.hidden.extend([1.0, 4.0, 2.0, 6.0])
-  let hidden = s.unhide(2.0)
-  debug_assert(hidden && s.hidden == [4.0, 6.0], "hidden order")
+  for ts in [1.0, 4.0, 2.0, 6.0, 8.0] {
+    s.give(ts, jpeg=false, hidden=ts < 8.0)
+  }
+  s.settled_to(2.0, decoded=true)
+  let left = fn() { collections::arr_map(s.given, fn(f) { (f.ts, f.hidden, f.let_go) }) }
+  debug_assert(left() == [(1.0, true, true), (4.0, true, true), (6.0, true, false), (8.0, false, false)], "hidden order")
   s.own.extend(["f 4 10 20 7", "d 5 9", "f 8 30 40 11"])
   streams_frame_start()
-  debug_assert(s.at == Some(8.0) && s.size == Some((30, 40)) && s.hidden.is_empty(), "visible frame")
+  debug_assert(s.at == Some(8.0) && s.size == Some((30, 40)), "visible frame")
+  debug_assert(left() == [(6.0, true, true)], "what its host has still said nothing of")
   debug_assert(s.acks == [(4.0, 7.0), (5.0, 9.0), (8.0, 11.0)], "acknowledgements")
   s.close()
   debug_assert(t.stream_ids().is_empty(), "closed")

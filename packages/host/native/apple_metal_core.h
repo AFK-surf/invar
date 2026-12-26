@@ -118,6 +118,9 @@ typedef struct {
   // when a frame of its was last shown with the main thread's transaction for its own sake, s (apple_render.m
   // tx_rest_s)
   double with_tx_at;
+  // till when none of its frames is seen, s, 0 or past: each as soon as it is drawn (mb_render_hold); and the last such
+  // time one was presented for (the presenting queue's)
+  double held_till, presented_for;
   atomic_int missed;
   atomic_int gpu_failed;
   atomic_int gpu_fail_streak;

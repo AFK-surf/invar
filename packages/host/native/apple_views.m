@@ -12,6 +12,8 @@
 #import "apple.h"
 #include "invar_env.h"
 #import "apple_grab.h"
+#import "apple_layer_look.h"
+#import "apple_stream_view.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -511,8 +513,12 @@ void mb_views_forget(int wid) {
 // MP4 can contain a video track AVPlayer silently ignores. Choose its decoder before telling the app it is ready.
 @property(nonatomic) BOOL decidingCodec, avDetached, readFailed;
 @property(nonatomic, strong) NSMutableArray<NSArray<NSNumber *> *> *codecControls;
-// a stream's (kind 4): the stream whose frames its layer shows
+// where it is still seen till `looksTill` (s, 0 or past: where it is), whatever it was placed at since (looks_as_it_was)
+@property(nonatomic) CGRect looked;
+@property(nonatomic) double looksTill;
+// a stream's (kind 4): the stream whose frames its layer shows, and how often it left the screen (stream_leaves)
 @property(nonatomic) int32_t streamSid;
+@property(nonatomic) NSUInteger leaves;
 #if MB_CAMERA
 @property(nonatomic, strong) MBCamera *camera;  // a camera's (kind 6)
 #endif
@@ -1819,6 +1825,47 @@ static void round_layer(PView *c, double r0, double r1, double r2, double r3) {
   l.mask = m;
 }
 
+// For how long the view of a stream that the canvas draws from now on (its corners round, faded, something over it)
+// stays where it was, s. The canvas makes the stream's picture for that frame, of a 4K film's HDR a good part of a
+// refresh on the GPU: then its drawable reaches the screen a refresh after the transaction it went in. With the view
+// gone in that transaction, as the others' are, the window's ground showed through the last frame's hole meanwhile. Under
+// the canvas nobody sees that it is still there, and it lies under every other view. (A canvas on transparent ground
+// hides nothing: there it goes as the others do.)
+#define STREAM_LEAVES_S 0.1
+
+static void stream_leaves(MBNative *v) {
+  NSUInteger n = ++v.leaves;
+  v.box.layer.zPosition = -1;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(STREAM_LEAVES_S * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // (placed again meanwhile, or it left once more: that time counts)
+    if (v.shown || v.leaves != n) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    v.box.hidden = YES;
+    [CATransaction commit];
+  });
+}
+
+// A view placed elsewhere looks till `looksTill` as it did at `looked`; as it is where that is past or nothing of it was
+// seen, or is.
+static void looks_as_it_was(MBNative *v) {
+  CALayer *l = v.box.layer;
+  CATransform3D look = CATransform3DIdentity;
+  CGRect was = v.looked;
+  double till = v.looksTill;
+  if (till <= 0 || CGRectIsEmpty(was) || v.w <= 0 || v.h <= 0) {
+    till = 0;
+  } else {
+    // (a transform is about the layer's anchor point, here (x, y) of the window)
+    CGRect box = v.box.frame;
+    double x = box.origin.x + l.anchorPoint.x * box.size.width, y = box.origin.y + l.anchorPoint.y * box.size.height;
+    double kx = was.size.width / v.w, ky = was.size.height / v.h;
+    look = CATransform3DMakeTranslation(was.origin.x + (x - v.x) * kx - x, was.origin.y + (y - v.y) * ky - y, 0);
+    look = CATransform3DScale(look, kx, ky, 1);
+  }
+  layer_looks_till(l, look, till);
+}
+
 void mb_host_view_place(int32_t vid, double x, double y, double w, double h, double cx0, double cy0, double cx1,
                         double cy1, double r0, double r1, double r2, double r3, int32_t shown) {
   MBNative *v = views[@(vid)];
@@ -1837,6 +1884,11 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
       v.r3 == r3)
     return;
   BOOL resized = !v.placed || v.w != w || v.h != h;
+  // (its window held till a time, its hole there with it: seen in it, it looks till then as it does now, however often it
+  // is placed meanwhile)
+  double till = v.box.hidden || v.box.superview != views_root ? 0 : mb_render_held_till(wid);
+  if (till != v.looksTill) v.looked = CGRectMake(v.x, v.y, v.w, v.h);
+  v.looksTill = till;
   int oldWid = v.wid;
   BOOL movedWin = v.placed && oldWid != wid;
   // (gone from the window it was in, its hole there gone with it)
@@ -1864,6 +1916,13 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
+  if (v.kind == 4 && !s && !v.box.hidden && v.box.superview == views_root && !mb_render_clear_of(wid)) {
+    v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
+    stream_leaves(v);
+    [CATransaction commit];
+    return;
+  }
+  if (v.kind == 4) v.box.layer.zPosition = 0;
   if (is_page(v) && !s) {
 #if TARGET_OS_OSX
     leave_page_hover(v, nil);
@@ -1885,6 +1944,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
   v.box.frame = CGRectMake(cx0, cy0, fmax(0, cx1 - cx0), fmax(0, cy1 - cy0));
   v.content.frame = CGRectMake(x - cx0, y - cy0, fmax(0, w), fmax(0, h));
+  looks_as_it_was(v);
   if (v.bg) v.bg.frame = v.content.frame;
   if (v.scrubLayer) [v scrubLayout];
   // (a stream's pointer on its layer where it points on it now)
@@ -1909,7 +1969,8 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
     }
   } else
 #endif
-  if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.r0 != 0 || v.r1 != 0 || v.r2 != 0 || v.r3 != 0) {
+  // (the mask it has asked, not what was told last: a stream's view leaves as it was, its new corners only told)
+  if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.content.layer.mask) {
 #if TARGET_OS_OSX
     v.content.wantsLayer = YES;
 #endif
@@ -2804,6 +2865,12 @@ void mb_views_set_app_hidden(int hidden) {
 
 int mb_views_count(void) { return views ? (int)views.count : 0; }
 
+int mb_views_stream_window(int sid) {
+  for (MBNative *v in views.objectEnumerator)
+    if (v.streamSid == sid) return v.wid;
+  return -1;
+}
+
 // what the views in window `wid` said that the app has not taken
 int mb_views_said_count(int32_t wid) {
   NSUInteger n = 0;
@@ -3001,14 +3068,18 @@ void mb_views_snap_all(void) {
     else if (is_page(v) && !v.closed && v.loaded && v.shown) [v refreshSnap];
 }
 
+// (those that are seen in the window drawn now, and none of another window's: a snapshot is of that window)
 void mb_views_draw_under(CGContextRef ctx, double scale) {
-  if (!views || !views.count) return;
+  int wid = mb_render_wid();
+  PView *root = views_roots[wid];
+  if (!root || !views.count) return;
   size_t H = CGBitmapContextGetHeight(ctx);
   // as they are stacked: the one over the others drawn last
   NSArray<MBNative *> *order = [views.allValues sortedArrayUsingComparator:^NSComparisonResult(MBNative *a, MBNative *b) {
     return a.z < b.z ? NSOrderedAscending : a.z > b.z ? NSOrderedDescending : NSOrderedSame;
   }];
   for (MBNative *v in order) {
+    if (v.wid != wid || v.box.superview != root || v.box.hidden) continue;
     if (!v.shown || !v.placed || v.w <= 0 || v.h <= 0 || v.kind == 8) continue;
     CGContextSaveGState(ctx);
     // the app's coordinates: points from the top left
@@ -3019,7 +3090,11 @@ void mb_views_draw_under(CGContextRef ctx, double scale) {
     if (!is_page(v)) CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
     else CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
     CGContextFillRect(ctx, r);
-    CGImageRef img = v.webVideo ? [v copySnap] : v.kind == 1 ? [v copyFrame] : v.kind == 4 || v.kind == 6 ? NULL : [v copySnap];
+    CGImageRef img = v.webVideo    ? [v copySnap]
+                     : v.kind == 1 ? [v copyFrame]
+                     : v.kind == 4 ? mb_stream_copy_image(v.streamSid)
+                     : v.kind == 6 ? NULL
+                                   : [v copySnap];
     if (img) {
       // upright in its rect
       CGContextTranslateCTM(ctx, r.origin.x, r.origin.y + r.size.height);
