@@ -4136,9 +4136,12 @@ int main(int argc, const char **argv) {
     pump_ms(300);
     int restH = guest_frames(widH), restN = guest_frames(widN), restT = guest_frames(widT);
     pump_ms(300);
-    if (guest_frames(widH) != restH || guest_frames(widN) != restN || guest_frames(widT) != restT) {
-      fprintf(stderr, "FAIL: Gate 23 at rest out of sight, built %d, %d, %d frames more (want 0)\n",
-              guest_frames(widH) - restH, guest_frames(widN) - restN, guest_frames(widT) - restT);
+    if (guest_frames(widH) != restH || guest_frames(widN) != restN || guest_frames(widT) != restT ||
+        guest_page_said(widT) != 0) {
+      fprintf(stderr,
+              "FAIL: Gate 23 at rest out of sight, built %d, %d, %d frames more (want 0), tex page said %d (want 0)\n",
+              guest_frames(widH) - restH, guest_frames(widN) - restN, guest_frames(widT) - restT,
+              guest_page_said(widT));
       return 1;
     }
     int saidH = guest_page_said(widH);
@@ -4168,12 +4171,12 @@ int main(int argc, const char **argv) {
            !(guest_presents(widH) > 0 && guest_presents(widT) > 0 && G23_NEAR(guest_page_width(widH), wantShown)))
       pump_ms(10);
     if (guest_presents(widH) <= 0 || guest_presents(widT) <= 0 || !guest_first_whole(widH) || !guest_first_whole(widT) ||
-        !G23_NEAR(guest_page_width(widH), wantShown)) {
+        !G23_NEAR(guest_page_width(widH), wantShown) || guest_page_said(widT) != 0) {
       fprintf(stderr,
               "FAIL: Gate 23 shown: %d and %d presented (want 1 at least), the first whole %d and %d (want 1), the page %d "
-              "wide (want %d)\n",
+              "wide (want %d), tex page said %d (want 0)\n",
               guest_presents(widH), guest_presents(widT), guest_first_whole(widH), guest_first_whole(widT),
-              guest_page_width(widH), wantShown);
+              guest_page_width(widH), wantShown, guest_page_said(widT));
       return 1;
     }
     guest_detach(widT);
