@@ -89,6 +89,19 @@ static inline int mb_win_should_pace_skipped(int any, int any_presented, int any
   return any && !any_presented && any_want_after;
 }
 
+// The window the next round begins with (of `n`; `owed[k]`: its last Present was refused and it has not presented
+// since). How many Presents may wait for the compositor is counted by the device, all its windows together (DXGI's
+// SetMaximumFrameLatency: 1 on a software adapter, 2 on a GPU), so the first drawn takes them: were it always window 0,
+// one that moves for good would leave the others refused for as long, one just opened never seen. The one refused goes
+// first, in turn from the one the last round began with; none refused, window 0.
+static inline int mb_win_round_first(const int *owed, int n, int first) {
+  for (int i = 0; i < n; i++) {
+    int k = (first + i) % n;
+    if (owed[k]) return k;
+  }
+  return 0;
+}
+
 // A window's backoff deadline at the loop's pass (`now_ms`, the pass's one reading of the host's clock): dropped where
 // the window no longer must present; put off as a frame deferred where it is away; met: cleared and its frame asked;
 // 1 while it still stands (a deadline the loop's timer must wake for), 0 otherwise.

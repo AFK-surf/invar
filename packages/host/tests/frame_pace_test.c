@@ -48,6 +48,16 @@ static void test_every_edges(void) {
   // 240Hz with beats=2 -> top_hz = 120Hz -> 20Hz gives every=6 (not 12)
   CHECK(mb_frame_pace_every(240.0 / 2.0, 20.0) == 6);
   CHECK(mb_frame_pace_every(240.0, 20.0) == 12);
+  // an app's most: none said, each of the display's frames; 120, the nearest a display comes to it
+  CHECK(mb_frame_pace_every(480.0, 0.0) == 1);
+  CHECK(mb_frame_pace_every(120.0, 120.0) == 1);
+  CHECK(mb_frame_pace_every(144.0, 120.0) == 1);
+  CHECK(mb_frame_pace_every(165.0, 120.0) == 1);
+  CHECK(mb_frame_pace_every(239.76, 120.0) == 2);
+  CHECK(mb_frame_pace_every(240.0, 120.0) == 2);
+  CHECK(mb_frame_pace_every(300.0, 120.0) == 3);
+  CHECK(mb_frame_pace_every(360.0, 120.0) == 3);
+  CHECK(mb_frame_pace_every(240.0, 60.0) == 4);
 }
 
 static void test_tick_wake_ms(void) {
@@ -158,6 +168,72 @@ static void simulate_windows_dual_window(double refresh_hz, double req_hz, const
   CHECK(fired_count == count);
 }
 
+// A window that moves something every frame, on a fast display, `beats` of its beats a frame: whatever its frames'
+// work, short of those, and however late the timer comes back, a frame is begun on each of its beats, none left out and
+// none begun twice on one.
+static void simulate_windows_each_beat(double refresh_hz, int beats) {
+  const double work[8] = {0.1, 0.9, 0.5, 0.3, 0.7, 0.2, 0.8, 0.4};      // of a frame
+  const double late[8] = {0.0, 0.5, 0.1, 0.45, 0.3, 0.0, 0.2, 0.5};    // ms
+  const int vblank_offset[8] = {0, -3, 1, 2, -1, 0, -7, 4};
+  double refresh_ms = 1000.0 / refresh_hz;
+  double begins = 5000.0 * refresh_ms + 1.7;  // (its first frame begun anywhere in a beat)
+  for (int i = 0; i < 2000; i++) {
+    double beat = floor(begins / refresh_ms);
+    double now = begins + work[i % 8] * (refresh_ms * (double)beats - 0.75);
+    double vblank = (floor(now / refresh_ms) + (double)vblank_offset[(i * 5) % 8]) * refresh_ms;
+    double rest = mb_frame_pace_beat_wait_ms(now, begins, beats, vblank, refresh_ms);
+    CHECK(rest > 0.0 && rest < refresh_ms * ((double)beats + 0.1));
+    begins = now + rest + late[(i * 3) % 8];
+    CHECK(floor(begins / refresh_ms) == beat + (double)beats);
+  }
+}
+
+static void test_beat_wait_ms(void) {
+  const double r240 = 1000.0 / 240.0;
+  simulate_windows_each_beat(240.0, 1);
+  simulate_windows_each_beat(180.0, 1);
+  simulate_windows_each_beat(360.0, 1);
+  simulate_windows_each_beat(240.0, 2);
+  simulate_windows_each_beat(280.0, 2);
+  simulate_windows_each_beat(500.0, 8);
+  // work past the beat: none waited for, and the frame after is on the beat again
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0 + r240 + 0.3, 1000.0 + 0.3, 1, 1000.0, r240) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0 + 9.0 * r240, 1000.0 + 0.3, 1, 1000.0, r240) == 0.0);
+  CHECK(approx(mb_frame_pace_beat_wait_ms(1000.0 + r240 + 1.0, 1000.0 + r240 + 0.3, 1, 1000.0, r240),
+               r240 - 1.0 + mb_frame_pace_timer_margin_ms(r240), 1e-9));
+  // the first frame of all, and what is no time
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0, 0.0, 1, 1000.0, r240) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(NAN, 1000.0, 1, 1000.0, r240) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0, INFINITY, 1, 1000.0, r240) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0, 1000.0, 1, NAN, r240) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(1000.0, 1000.0, 1, 1000.0, 0.0) == 0.0);
+  CHECK(mb_frame_pace_beat_wait_ms(999.0, 1000.0, 1, 1000.0, r240) == 0.0);
+}
+
+// A host that waits for beats it is told of: after a frame late by any part of a beat, the next frames of any work
+// short of a beat are begun on every beat, none left out for the lateness.
+static void test_late_beat_ms(void) {
+  const double r = 1000.0 / 165.0;
+  for (int part = 1; part < 20; part++) {
+    double begins = 1000.0, now = begins + r * (1.0 + (double)part / 20.0);
+    double beat = mb_frame_pace_late_beat_ms(now, begins, 1, r);
+    CHECK(approx(beat, begins + r, 1e-9));
+    // (its work done past the beat after: late again by its own work alone, let go at once)
+    double done = now + r * 0.98;
+    beat = mb_frame_pace_late_beat_ms(done, beat, 1, r);
+    CHECK((beat > 0.0) == (done >= begins + 2.0 * r));
+  }
+  // on time, a beat short of its two, past them; ten beats late: the last gone by
+  CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 0.9, 1000.0, 1, r) == -1.0);
+  CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 1.9, 1000.0, 2, r) == -1.0);
+  CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 2.1, 1000.0, 2, r), 1000.0 + 2.0 * r, 1e-9));
+  CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 10.5, 1000.0, 1, r), 1000.0 + 10.0 * r, 1e-9));
+  // a clock gone back, and what is no time
+  CHECK(mb_frame_pace_late_beat_ms(900.0, 1000.0, 1, r) == -1.0);
+  CHECK(mb_frame_pace_late_beat_ms(NAN, 1000.0, 1, r) == -1.0);
+  CHECK(mb_frame_pace_late_beat_ms(1000.0, 1000.0, 1, 0.0) == -1.0);
+}
+
 static void test_clamp_wait_ms(void) {
   CHECK(mb_frame_pace_clamp_wait_ms(NAN, 86400000.0) == 0.0);
   CHECK(mb_frame_pace_clamp_wait_ms(INFINITY, 86400000.0) == 0.0);
@@ -172,6 +248,8 @@ static void test_clamp_wait_ms(void) {
 
 int main(void) {
   test_every_edges();
+  test_beat_wait_ms();
+  test_late_beat_ms();
   test_tick_wake_ms();
   test_grid_target_edges_and_normalization();
   simulate_windows_20_frames(60.0, 1, 20.0);
