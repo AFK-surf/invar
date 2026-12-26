@@ -2485,7 +2485,8 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
   let face = marks_face(weight, style)
   let known = marks_narrow.get(face).unwrap_or(0)
   let mut unknown = false
-  for i in 0..<utf16::len(text) {
+  let text_u16_len = utf16::len(text)
+  for i in 0..<text_u16_len {
     if text::width_mark(text, i) {
       let bit = width_mark_bit(utf16::code_unit_at(text, i).to_int())
       if bit == 0 || (known & bit) == 0 {
@@ -2522,16 +2523,16 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
   }
   guard wide else { return k }
   let cap = out.length() / 4
+  // A short segment may be using the scratch of a much longer paragraph.
   let part = match text_cache.part_buf {
-    Some(b) if b.length() >= out.length() => b
+    Some(b) if b.length() / 4 >= text_u16_len => b
     _ => {
-      let b = FixedArray::make(out.length(), 0.0)
-      text_cache.part_buf = Some(b)
+      let b = new_shape_buf(text_u16_len)
+      if text_u16_len <= shape_kept_units { text_cache.part_buf = Some(b) }
       b
     }
   }
   let mut k = 0
-  let text_u16_len = utf16::len(text)
   for run in runs {
     let (a, b, narrow) = run
     let style = if narrow { style | hostapi::style_proportional } else { style }
@@ -3738,12 +3739,25 @@ fn width_mode_of_code(c : Int) -> text::WidthMode {
 }
 
 ///|
-/// The shaping scratch, made on the first shape that misses the cache (none at start) and kept after.
-fn text_cache_buf() -> FixedArray[Double] {
+/// How much scratch to keep between calls, for the whole shape, its font segments and their width runs.
+let shape_kept_units : Int = 8192
+
+///|
+/// Each host row describes one nonempty cluster. Even with ligatures or extra glyphs drawn within
+/// a cluster there are at most as many rows as UTF-16 units. Keep the four slots per row in Int range.
+fn new_shape_buf(units : Int) -> FixedArray[Double] {
+  if units > 0x7FFFFFFF / 4 { panic("shaping output exceeds the array length limit") }
+  FixedArray::make(4 * imax(shape_kept_units, units), 0.0)
+}
+
+///|
+/// The first cache miss makes the usual scratch lazily. A longer shape owns its scratch for this call only.
+fn text_cache_buf(units : Int) -> FixedArray[Double] {
+  if units > shape_kept_units { return new_shape_buf(units) }
   match text_cache.buf {
     Some(b) => b
     None => {
-      let b = FixedArray::make(4 * 8192, 0.0)
+      let b = new_shape_buf(units)
       text_cache.buf = Some(b)
       b
     }
@@ -3769,7 +3783,6 @@ fn shape_made(
   if text_cache.shaped > shapes_most {
     shapes_thin()
   }
-  let out = text_cache_buf()
   let cjk_size = size * cjk_scale
   let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
   let cjk_style = if cjk_slot > 0 {
@@ -3782,6 +3795,7 @@ fn shape_made(
   let flags = (info & 0x1FL).to_int()
   let all_ascii = text.length() == 0 || (info & shape_flag_ascii.to_int64()) != 0L
   let u16_len = (info >> 8).to_int()
+  let out = text_cache_buf(u16_len)
   let simple = (flags & shape_flag_simple) != 0
   let has_cjk = (flags & shape_flag_cjk) != 0
   // (marks of ambiguous width a placed piece says how wide to set (widths, View::words_placed): set so whole, not cut where
@@ -3863,7 +3877,7 @@ fn shape_made(
         Some(b) if b.length() >= out.length() => b
         _ => {
           let b = FixedArray::make(out.length(), 0.0)
-          text_cache.seg_buf = Some(b)
+          if u16_len <= shape_kept_units { text_cache.seg_buf = Some(b) }
           b
         }
       }
