@@ -547,7 +547,9 @@ pub fn Tree::has_pending_keys(self : Tree) -> Bool {
   self.keyed.pending.untracked().length() > 0
 }
 
-/// Detect unbounded flex-ancestor scroll containers whose size exceeds the viewport with near-zero reach.
+/// Detect unbounded flex-ancestor scroll containers whose size exceeds the viewport with near-zero reach, `.scrolls` on
+/// a node that already held children, and scrollers laid out past what clips them, so their end never shows
+/// (Tree::scroll_end_hidden).
 pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
   let out : Array[String] = []
   // Recycled node indices may be out of insertion order. Only then materialize a sorted pass.
@@ -594,13 +596,18 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
         out.push(
           "unbounded horizontal scroller at node \{at}: scroller width (\{n.flex.width}) exceeds window (\{self.last_w}) with reach<=0; add .fill() or .min_width(Is(Some(0.0))) on its flex ancestors",
         )
+        continue
       }
     } else {
       if self.last_h > 0.0 && n.flex.height > self.last_h + 1.0 && held.flex.height - n.flex.height <= 0.5 {
         out.push(
           "unbounded vertical scroller at node \{at}: scroller height (\{n.flex.height}) exceeds window (\{self.last_h}) with reach<=0; add .fill() or .min_height(Is(Some(0.0))) on its flex ancestors",
         )
+        continue
       }
+    }
+    if self.scroll_end_hidden(at) is Some((past, by)) {
+      out.push(self.scroll_end_said(at, past, by))
     }
   }
   out
