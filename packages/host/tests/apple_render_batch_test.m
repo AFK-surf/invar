@@ -7,9 +7,7 @@
 //     packages/host/tests/apple_render_batch_test.m \
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
 //     -o target/apple_render_batch_test && target/apple_render_batch_test
-#import <AppKit/AppKit.h>
 #import <IOSurface/IOSurfaceObjC.h>
-__asm__(".linker_option \"-framework\", \"AppKit\"");
 #include <objc/runtime.h>
 #include <stdio.h>
 // next_room's realloc failed on purpose (memory out) while test_fail_next_room is set
@@ -3332,23 +3330,17 @@ static void main_queue_run(void) {
   CHECK(back);
 }
 
-// Two real layer-hosting windows. First let Metal's presented handlers answer, then control the answer times
-// for the same drawables' path so the exact causes do not depend on the test machine's refresh rate or load.
-static NSWindow *ps_window(int wid, CGFloat x) {
-  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, 40, 400, 300)
-                                                styleMask:NSWindowStyleMaskBorderless
-                                                  backing:NSBackingStoreBuffered defer:NO];
-  window.releasedWhenClosed = NO;
-  window.ignoresMouseEvents = YES;
+// ps_shown finds the window by its drawable's layer. Give each slot its own real Metal layer without
+// depending on a visible desktop. A callback with presentedTime zero still answers for that drawable.
+static CAMetalLayer *ps_window_layer(int wid) {
   CAMetalLayer *layer = [CAMetalLayer layer];
+  layer.allowsNextDrawableTimeout = NO;
   mb_render_use(wid);
   mb_render_init(layer);
-  window.contentView.layer = layer;
-  window.contentView.wantsLayer = YES;
-  [window orderFront:nil];
-  mb_render_set_size(400, 300, window.backingScaleFactor);
-  CHECK(window.isVisible && window.contentView.layer == layer && layer == render_wins[wid].layer);
-  return window;
+  mb_render_set_size(400, 300, 2);
+  CHECK(layer && render_wins[wid].layer == layer);
+  CHECK(atomic_load(&win_layer_id[wid]) == (uintptr_t)(__bridge void *)layer);
+  return layer;
 }
 
 static void ps_window_frame(Scene *s, int wid, int hz, double vsync, int requested, double x) {
@@ -3455,22 +3447,28 @@ static void ps_sample_while_settling(void) {
 static void test_present_window_causes(void) {
   int f0 = failed;
   enum { A = 2, B = 3 };
-  [NSApplication sharedApplication];
-  NSWindow *a = ps_window(A, 24), *b = ps_window(B, 440);
-  [CATransaction flush];
-  CHECK(a.windowNumber != b.windowNumber && a.contentView.layer != b.contentView.layer);
+  CAMetalLayer *a = ps_window_layer(A), *b = ps_window_layer(B);
+  CHECK(a != b);
   main_queue_run();
   dispatch_sync(present_q, ^{ ps_timer_set(60); });
   double out[MB_PS_OUT_SLOTS];
   mb_host_present_sample(out);
   Scene s = {.W = 400, .H = 300};
+  int64_t seq_a = win_ps_seq[A], seq_b = win_ps_seq[B];
   ps_window_frame(&s, A, 144, CACurrentMediaTime(), 1, 20);
   ps_window_frame(&s, B, 120, CACurrentMediaTime(), 1, 30);
   main_queue_run();
+  // A frame accepted by the queue may have had no drawable. Only a tracked drawable can answer.
+  int submitted = win_ps_seq[A] == seq_a + 1 && win_ps_seq[B] == seq_b + 1;
   double until = CACurrentMediaTime() + 10;
-  while ((!ps_answered(A) || !ps_answered(B)) && CACurrentMediaTime() < until)
+  while (submitted && (!ps_answered(A) || !ps_answered(B)) && CACurrentMediaTime() < until)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
-  CHECK(ps_answered(A) && ps_answered(B));
+  int answered_a = ps_answered(A), answered_b = ps_answered(B);
+  if (!submitted || !answered_a || !answered_b)
+    fprintf(stderr, "present causes: A seq %lld -> %lld answered=%d, B seq %lld -> %lld answered=%d\n",
+            seq_a, win_ps_seq[A], answered_a, seq_b, win_ps_seq[B], answered_b);
+  CHECK(submitted);
+  CHECK(answered_a && answered_b);
   dispatch_sync(present_q, ^{
     ps_poll(A, CACurrentMediaTime());
     ps_poll(B, CACurrentMediaTime());
@@ -3547,8 +3545,7 @@ static void test_present_window_causes(void) {
   mb_render_forget(A);
   mb_render_forget(B);
   present_drain();
-  [a close];
-  [b close];
+  CHECK(atomic_load(&win_layer_id[A]) == 0 && atomic_load(&win_layer_id[B]) == 0);
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: single and dual window present causes ok\n");
 }
