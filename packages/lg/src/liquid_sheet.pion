@@ -437,6 +437,7 @@ pub fn liquid_sheet_node(
                     }
                   },
                   slop=ui::touch_slop(),
+                  from_presses=true,
                 )
                 // Header row: optional leading `<` (when stepped) + title/subtitle + optional trailing `×`
                 // - Compact (< 600pt): iOS 27 `r=38pt` pane, `16pt` inset; root omits both `<` and `×` and centers
@@ -517,12 +518,17 @@ pub fn liquid_sheet_node(
                   )
                 })
                 // Top-center drag-indicator capsule overlaid at top edge so it never pushes header buttons downward.
+                // Only non-detent sheets mark `grab_wrap` as `points(false)` so the static grabber stays click-through;
+                // detent sheets host an interactive `Expand Sheet` / `Collapse Sheet` button inside `grab_wrap`, and
+                // `grab_wrap` itself carries no pointer handlers so it never intercepts `hdr` buttons.
                 let _ = handle.box(fn(grab_wrap : view::View) -> Unit {
-                  grab_wrap
+                  let _ = grab_wrap
                   .over(view::Live::Is(true))
-                  .points(view::Live::Is(false))
                   .lies_along(view::Live::Is(view::Lies::Start))
                   .lines_up(view::Live::Is(Some(view::Along::Middle)))
+                  if !detents {
+                    let _ = grab_wrap.points(view::Live::Is(false))
+                  }
                   let grab_w = fn() -> Double { if is_compact() { ovl_sheet_compact_grabber_w } else { ovl_sheet_grabber_w } }
                   if detents {
                     let _ = headless::button(
