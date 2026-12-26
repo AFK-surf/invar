@@ -1,9 +1,160 @@
 // Liquid Glass Menu and Select components over headless::Popover and headless::menu.
 
 import "headless"
+import "headless_core"
 import "motion"
 import "signals"
+import "ui"
+import "utf16"
 import "view"
+
+fn ovl_shortcut_mod_kind(low : String) -> Int {
+  if low == "ctrl" || low == "control" || low == "⌃" {
+    1
+  } else if low == "alt" || low == "option" || low == "opt" || low == "⌥" {
+    2
+  } else if low == "shift" || low == "⇧" {
+    3
+  } else if low == "cmd" || low == "command" || low == "meta" || low == "⌘" {
+    4
+  } else {
+    0
+  }
+}
+
+fn ovl_token_has_sep(tok : String) -> Bool {
+  let n = tok.length()
+  let mut i = 0
+  while i < n {
+    let cu = tok.code_unit_at(i)
+    if cu == 32 || cu == 9 || cu == 44 {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+/// Normalize shortcut text to Apple modifier symbols (`⌃⌥⇧⌘`) plus keycap on Apple key systems (macOS/iOS).
+/// Leaves non-Apple platforms, strings without `+`, chords, already-symbolic shortcuts, and plain labels unchanged.
+fn ovl_display_shortcut(raw : String) -> String {
+  if raw == "" {
+    return ""
+  }
+  let sys = ui::keys_system()
+  if sys != 0 && sys != 1 {
+    return raw
+  }
+  let n = raw.length()
+  let mut has_plus = false
+  let mut i = 0
+  while i < n {
+    if raw.code_unit_at(i) == 43 {
+      has_plus = true
+      break
+    }
+    i += 1
+  }
+  if !has_plus {
+    return raw
+  }
+  let mut has_ctrl = false
+  let mut has_alt = false
+  let mut has_shift = false
+  let mut has_cmd = false
+  let mut has_key = false
+  let mut key_raw = ""
+  let mut start = 0
+  let mut idx = 0
+  while idx <= n {
+    if idx == n || raw.code_unit_at(idx) == 43 {
+      let tok = raw.slice(start, idx).trim()
+      if tok == "" && idx == n && start > 0 && raw.code_unit_at(start - 1) == 43 {
+        if has_key {
+          return raw
+        }
+        has_key = true
+        key_raw = "+"
+      } else if tok != "" {
+        let m = ovl_shortcut_mod_kind(headless_core::ascii_lower(tok))
+        if m == 1 {
+          has_ctrl = true
+        } else if m == 2 {
+          has_alt = true
+        } else if m == 3 {
+          has_shift = true
+        } else if m == 4 {
+          has_cmd = true
+        } else {
+          if has_key || (tok.length() > 1 && ovl_token_has_sep(tok)) {
+            return raw
+          }
+          has_key = true
+          key_raw = tok
+        }
+      }
+      start = idx + 1
+    }
+    idx += 1
+  }
+  if !(has_ctrl || has_alt || has_shift || has_cmd) {
+    return raw
+  }
+  let out = StringBuilder()
+  if has_ctrl {
+    out.write_string("⌃")
+  }
+  if has_alt {
+    out.write_string("⌥")
+  }
+  if has_shift {
+    out.write_string("⇧")
+  }
+  if has_cmd {
+    out.write_string("⌘")
+  }
+  if key_raw != "" {
+    let klow = headless_core::ascii_lower(key_raw)
+    if klow == "enter" || klow == "return" {
+      out.write_string("↩")
+    } else if klow == "esc" || klow == "escape" {
+      out.write_string("⎋")
+    } else if klow == "tab" {
+      out.write_string("⇥")
+    } else if klow == "backspace" {
+      out.write_string("⌫")
+    } else if klow == "delete" || klow == "del" {
+      out.write_string("⌦")
+    } else if klow == "up" || klow == "arrowup" {
+      out.write_string("↑")
+    } else if klow == "down" || klow == "arrowdown" {
+      out.write_string("↓")
+    } else if klow == "left" || klow == "arrowleft" {
+      out.write_string("←")
+    } else if klow == "right" || klow == "arrowright" {
+      out.write_string("→")
+    } else if klow == "home" {
+      out.write_string("↖")
+    } else if klow == "end" {
+      out.write_string("↘")
+    } else if klow == "pageup" || klow == "pgup" {
+      out.write_string("⇞")
+    } else if klow == "pagedown" || klow == "pgdn" {
+      out.write_string("⇟")
+    } else if utf16::len(key_raw) == 1 {
+      let cu = key_raw.code_unit_at(0)
+      if key_raw.length() == 1 && cu >= 97 && cu <= 122 {
+        out.write_string("ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(cu - 97, cu - 96))
+      } else {
+        out.write_string(key_raw)
+      }
+    } else {
+      out.write_string(" ")
+      out.write_string(key_raw)
+    }
+  }
+  out.to_string()
+}
 
 /// One entry in a `liquid_menu_node`: an action item, a toggleable check item, a separator, or a cascading submenu.
 /// kind: 0 = Item, 1 = Check, 2 = Separator, 3 = Submenu.
@@ -1092,7 +1243,7 @@ fn ovl_draw_static_menu_entries(
           |> ignore
           if shortcut != "" {
             r.box(fn(sc : view::View) -> Unit {
-              sc.words(shortcut, look=words_at(ovl_type_meta)).ink(fn() { ovl_muted_ink(is_dark_in(sc)) }) |> ignore
+              sc.words(ovl_display_shortcut(shortcut), look=words_at(ovl_type_meta)).ink(fn() { ovl_muted_ink(is_dark_in(sc)) }) |> ignore
             })
             |> ignore
           }
@@ -1341,7 +1492,7 @@ fn ovl_draw_static_menu_entries(
           |> ignore
           if shortcut != "" {
             r.box(fn(sc : view::View) -> Unit {
-              sc.words(shortcut, look=words_at(ovl_type_meta)).ink(fn() { ovl_muted_ink(is_dark_in(sc)) }) |> ignore
+              sc.words(ovl_display_shortcut(shortcut), look=words_at(ovl_type_meta)).ink(fn() { ovl_muted_ink(is_dark_in(sc)) }) |> ignore
             })
             |> ignore
           }
@@ -1677,7 +1828,7 @@ fn ovl_draw_dynamic_menu_entries(
               fn() { row_sig.get().entry.shortcut != "" },
               fn(sc : view::View) -> Unit {
                 sc
-                .words(fn() { row_sig.get().entry.shortcut }, look=words_at(ovl_type_meta))
+                .words(fn() { ovl_display_shortcut(row_sig.get().entry.shortcut) }, look=words_at(ovl_type_meta))
                 .ink(fn() { ovl_muted_ink(is_dark_in(sc)) })
                 |> ignore
               },
@@ -1954,7 +2105,7 @@ fn ovl_draw_dynamic_menu_entries(
               fn() { row_sig.get().entry.shortcut != "" },
               fn(sc : view::View) -> Unit {
                 sc
-                .words(fn() { row_sig.get().entry.shortcut }, look=words_at(ovl_type_meta))
+                .words(fn() { ovl_display_shortcut(row_sig.get().entry.shortcut) }, look=words_at(ovl_type_meta))
                 .ink(fn() { ovl_muted_ink(is_dark_in(sc)) })
                 |> ignore
               },

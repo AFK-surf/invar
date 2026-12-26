@@ -9,6 +9,7 @@ icons = { path = "../icons" }
 halt = { path = "../halt" }
 hostapi = { path = "../hostapi" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
+utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.2", subdir = "packages/utf16" }
 signals = { path = "../signals" }
 paint = { path = "../paint" }
 text = { path = "../text" }

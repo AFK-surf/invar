@@ -1,0 +1,131 @@
+// Unit and render tests for `ovl_display_shortcut` across menus and tooltips.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "ovl_display_shortcut normalizes modifier text to Apple symbols on Apple platforms" {
+  let t = ui::Tester::tree(fn(_root : view::View) -> Unit { () }, w=100.0, h=100.0, theme=ui_theme, platform=0)
+  t.frame()
+  debug_assert(ovl_display_shortcut("Cmd+D") == "⌘D", "Cmd+D")
+  debug_assert(ovl_display_shortcut("Cmd+Shift+K") == "⇧⌘K", "Cmd+Shift+K")
+  debug_assert(ovl_display_shortcut("Alt+E") == "⌥E", "Alt+E")
+  debug_assert(ovl_display_shortcut("Ctrl+Option+Shift+Cmd+P") == "⌃⌥⇧⌘P", "all four modifiers")
+  debug_assert(ovl_display_shortcut("Cmd+Space") == "⌘ Space", "multi-char key adds space")
+  debug_assert(ovl_display_shortcut("Cmd+Enter") == "⌘↩", "Cmd+Enter")
+  debug_assert(ovl_display_shortcut("Cmd+Return") == "⌘↩", "Cmd+Return")
+  debug_assert(ovl_display_shortcut("Cmd+Esc") == "⌘⎋", "Cmd+Esc")
+  debug_assert(ovl_display_shortcut("Cmd+Tab") == "⌘⇥", "Cmd+Tab")
+  debug_assert(ovl_display_shortcut("Cmd+Backspace") == "⌘⌫", "Cmd+Backspace")
+  debug_assert(ovl_display_shortcut("Cmd+Delete") == "⌘⌦", "Cmd+Delete")
+  debug_assert(ovl_display_shortcut("Cmd+Home") == "⌘↖", "Cmd+Home")
+  debug_assert(ovl_display_shortcut("Cmd+End") == "⌘↘", "Cmd+End")
+  debug_assert(ovl_display_shortcut("Cmd+PageUp") == "⌘⇞", "Cmd+PageUp")
+  debug_assert(ovl_display_shortcut("Cmd+PageDown") == "⌘⇟", "Cmd+PageDown")
+  debug_assert(ovl_display_shortcut("Cmd+↑") == "⌘↑", "Cmd+↑ single unicode char has no space")
+  debug_assert(ovl_display_shortcut("Cmd+,") == "⌘,", "Cmd+,")
+  debug_assert(ovl_display_shortcut("Cmd+Shift+,") == "⇧⌘,", "Cmd+Shift+,")
+  debug_assert(ovl_display_shortcut("cmd+d") == "⌘D", "lowercase single letter")
+  debug_assert(ovl_display_shortcut("⌘D") == "⌘D", "symbol passthrough")
+  debug_assert(ovl_display_shortcut("⇧⌘K") == "⇧⌘K", "multi-symbol passthrough")
+  debug_assert(ovl_display_shortcut("") == "", "empty string")
+  debug_assert(ovl_display_shortcut("F12") == "F12", "plain key passthrough")
+  debug_assert(ovl_display_shortcut("Meta") == "Meta", "bare modifier word passthrough")
+  debug_assert(ovl_display_shortcut("Option") == "Option", "bare Option passthrough")
+  debug_assert(ovl_display_shortcut("Shift") == "Shift", "bare Shift passthrough")
+  debug_assert(ovl_display_shortcut("Cmd++") == "⌘+", "Cmd++")
+  debug_assert(ovl_display_shortcut("Cmd+Shift++") == "⇧⌘+", "Cmd+Shift++")
+  debug_assert(ovl_display_shortcut("Ctrl++") == "⌃+", "Ctrl++")
+  debug_assert(ovl_display_shortcut("Ctrl+K Ctrl+C") == "Ctrl+K Ctrl+C", "space chord passthrough")
+  debug_assert(ovl_display_shortcut("Cmd+K, Cmd+S") == "Cmd+K, Cmd+S", "comma-space chord passthrough")
+  debug_assert(ovl_display_shortcut("Cmd+K,Cmd+S") == "Cmd+K,Cmd+S", "comma chord passthrough")
+  debug_assert(ovl_display_shortcut("Cmd+A+B") == "Cmd+A+B", "multi-key passthrough")
+}
+
+test "ovl_display_shortcut preserves raw text on non-Apple platforms" {
+  let t = ui::Tester::tree(fn(_root : view::View) -> Unit { () }, w=100.0, h=100.0, theme=ui_theme, platform=3)
+  t.frame()
+  debug_assert(ovl_display_shortcut("Ctrl+S") == "Ctrl+S", "Windows Ctrl+S preserved")
+  debug_assert(ovl_display_shortcut("Alt+F4") == "Alt+F4", "Windows Alt+F4 preserved")
+  debug_assert(ovl_display_shortcut("Cmd+D") == "Cmd+D", "Windows Cmd+D preserved")
+}
+
+test "liquid_menu_panel_node renders normalized shortcut symbols" {
+  let t = lg_case(
+    fn(root : view::View) -> Unit {
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Duplicate", shortcut="Cmd+D", on_select=fn() { () }),
+            LiquidMenuEntry::check(
+              label="Command Palette",
+              shortcut="Cmd+Shift+K",
+              checked=fn() { true },
+              on_toggle=fn() { () },
+            ),
+          ]
+        },
+        fn() { () },
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+  )
+  t.frame()
+  debug_assert(t.find("⌘D") is Some(_), "menu item shortcut should render as ⌘D")
+  debug_assert(t.find("⇧⌘K") is Some(_), "menu check shortcut should render as ⇧⌘K")
+  debug_assert(t.find("Cmd+D") is None, "raw Cmd+D should not render")
+}
+
+test "liquid_menu_node renders normalized shortcut symbols when opened" {
+  let open = signals::signal(true)
+  let t = lg_case(
+    fn(root : view::View) -> Unit {
+      liquid_menu_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v : Bool) -> Unit { open.set(v) },
+        fn() { "Actions" },
+        fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+          btn.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          let _ = btn.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Actions"), look=words_at(15.0)) })
+        },
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Settings", shortcut="Cmd+,", on_select=fn() { () }),
+            LiquidMenuEntry::check(label="Show Grid", checked=fn() { true }, on_toggle=fn() { () }, shortcut="Alt+E"),
+          ]
+        },
+      )
+      |> ignore
+    },
+    w=480.0,
+    h=360.0,
+  )
+  t.frame()
+  debug_assert(t.find("⌘,") is Some(_), "liquid_menu_node should render ⌘,")
+  debug_assert(t.find("⌥E") is Some(_), "liquid_menu_node should render ⌥E")
+  debug_assert(t.find("Cmd+,") is None, "raw Cmd+, should not render")
+}
+
+test "liquid_tooltip_bubble_node renders normalized shortcut symbols" {
+  let t = lg_case(
+    fn(root : view::View) -> Unit {
+      liquid_tooltip_bubble_node(
+        root,
+        fn() { "Export Preset" },
+        shortcut=fn() { "Alt+E" },
+      )
+      |> ignore
+    },
+    w=320.0,
+    h=120.0,
+  )
+  t.frame()
+  debug_assert(t.find("⌥E") is Some(_), "tooltip shortcut should render as ⌥E")
+  debug_assert(t.find("Alt+E") is None, "raw Alt+E should not render")
+}
