@@ -361,6 +361,7 @@ extern "C" void mb_win_panel_backdrop_release(HWND hwnd) {
 // plain Win32 process: CompositionCapabilities.GetForCurrentView needs a CoreWindow.
 // The answer is kept per thread until settings, display, power or the device change.
 static thread_local int cached_support = -1;
+static thread_local uint64_t cached_support_dev_gen = 0;
 
 extern "C" void mb_win_panel_backdrop_invalidate_support(void) { cached_support = -1; }
 
@@ -384,7 +385,11 @@ static int probe_support(void) {
 }
 
 extern "C" int mb_win_panel_backdrop_supported(void) {
-  if (cached_support < 0) cached_support = probe_support();
+  uint64_t gen = mb_render_device_gen();
+  if (cached_support < 0 || cached_support_dev_gen != gen) {
+    cached_support = probe_support();
+    cached_support_dev_gen = gen;
+  }
   return cached_support;
 }
 

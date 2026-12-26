@@ -895,6 +895,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     layer_render_fail_next: 0,
     window_open_jsons: [],
     backdrop: 0,
+    backdrop_rects: collections::ordered_map_new(),
     font_scale: 1.0,
     utc_offset: 0,
     nav_able: nav_able,

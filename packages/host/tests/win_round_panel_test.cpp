@@ -55,6 +55,8 @@
 // adapter check still runs on a basic display driver.
 static int emergency_fallback;
 extern "C" int mb_render_is_software_fallback(void) { return emergency_fallback; }
+static uint64_t panel_dev_gen = 1;
+extern "C" uint64_t mb_render_device_gen(void) { return panel_dev_gen; }
 static int software_adapter;
 static int supported;
 
@@ -1220,6 +1222,12 @@ int main(int argc, char **argv) {
   mb_win_panel_backdrop_invalidate_support();
   supported = mb_win_panel_backdrop_supported();
   CHECK(mb_win_panel_backdrop_supported() == supported, "a kept answer is the same");
+  emergency_fallback = 1;
+  panel_dev_gen++;
+  CHECK(!mb_win_panel_backdrop_supported(), "device generation bump invalidates support cache on WARP fallback");
+  emergency_fallback = 0;
+  panel_dev_gen++;
+  CHECK(mb_win_panel_backdrop_supported() == supported, "device generation bump invalidates support cache on recovery");
   int mode = mb_win_backdrop_mode(1, 1, radius_pt, 1, SUCCEEDED(early) && supported);
   CHECK(mode == (supported ? 2 : 0), "a rounded panel never gets a window-wide backdrop");
   CHECK(!software_adapter || !supported, "the basic display adapter cannot sample a backdrop");

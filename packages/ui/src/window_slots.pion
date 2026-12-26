@@ -769,6 +769,10 @@ fn window_gone(wid : Int) -> Unit {
   idle_window_closed(wid)
   window_clear_ids.remove(wid)
   hostapi::window_backdrop_forget(wid)
+  match fake.v {
+    Some(f) => f.backdrop_rect_clear_gen(wid, window_live_gen.get(wid).unwrap_or(0))
+    None => ()
+  }
   perspective_clear_window(wid)
   nav_page_layer_clear_window(wid)
   shader_clear_window(wid)

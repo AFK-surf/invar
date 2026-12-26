@@ -1676,6 +1676,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     layer_render_fail_next: 0,
     window_open_jsons: [],
     backdrop: 0,
+    backdrop_rects: collections::ordered_map_new(),
     font_scale: 1.0,
     utc_offset: 0,
     nav_able: false,

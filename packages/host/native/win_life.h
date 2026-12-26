@@ -670,14 +670,29 @@ static void win_on_suspend_edge(int edge) {
     }
     win_occlusion_follow();
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
+    int panel_wake = 0;
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k])) continue;
+      if (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].backdrop_rect_on ||
+          win_slots[k].corner_radius > 0.0) {
+        panel_wake = 1;
+      }
       if (win_slots[k].is_embedded_texture) {
         if (win_slots[k].ext_visible && win_slots[k].ext_pw > 0 && win_slots[k].ext_ph > 0)
           mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
       } else if (win_slots[k].h && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
                  !win_slots[k].occluded) {
         mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
+      }
+    }
+    if (panel_wake) {
+      mb_win_panel_backdrop_invalidate_support();
+      for (int k = 0; k < MB_WINS; k++) {
+        if (win_slot_live(&win_slots[k]) &&
+            (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].backdrop_rect_on ||
+             win_slots[k].corner_radius > 0.0)) {
+          win_panel_changed(k);
+        }
       }
     }
     if (embed_mode) embed_schedule_wake();

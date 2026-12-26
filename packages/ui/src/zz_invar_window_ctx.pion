@@ -1368,6 +1368,10 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   let tree_opt = window_trees.get(wid)
   window_tree_unregister_wid(wid)
   window_live_gen.remove(wid)
+  match fake.v {
+    Some(f) => f.backdrop_rect_clear_gen(wid, live_gen)
+    None => ()
+  }
   if live_gen > 0 {
     let close_host_det = if window_now.now == wid && window_active_gen.v == live_gen {
       window_host_detached.v

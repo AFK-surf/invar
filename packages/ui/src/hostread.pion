@@ -614,6 +614,14 @@ pub fn Tester::window_backdrop(self : Tester) -> hostapi::WindowBackdrop {
 }
 
 ///|
+/// The clipped backdrop rectangle `(x, y, w, h, radius)` currently active on window `wid` (defaults to the current
+/// window) on the fake host (`hostapi::set_window_backdrop_rect`).
+pub fn Tester::window_backdrop_rect(self : Tester, wid? : Int) -> Option[(Double, Double, Double, Double, Double)] {
+  let wid = wid.unwrap_or(self.fake.window_at)
+  self.fake.backdrop_rect_of(wid)
+}
+
+///|
 /// Configure whether the fake host advertises Display P3 color gamut support (`hostapi::set_color_gamut` / `surface_gamut`).
 pub fn Tester::set_color_gamut_supported(self : Tester, supported : Bool) -> Unit {
   self.fake.color_gamut_supported = supported
