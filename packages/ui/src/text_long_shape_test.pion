@@ -1,0 +1,77 @@
+import "hostapi"
+import "text"
+import "view"
+
+fn wrapped_alphabet(n : Int) -> String {
+  let b = StringBuilder()
+  for i in 0..<n {
+    b.write_char((97 + i % 26).unsafe_to_char())
+  }
+  b.to_string()
+}
+
+fn check_wrapped_end(words : String, last : String) -> Unit {
+  let t = Tester::new(fn(_) { () }, w=512.0, h=200.0)
+  let n = words.length()
+  let key = shape(last, 16.0, 400).keys[0]
+  t.fake.shape_log.clear()
+  let tl = layout_text(words, 16.0, 400, 512.0, true)
+  let s = tl.shaped
+  let i = n - 1
+  let line = i / 64
+  debug_assert(s.count() == n, "\{n} ASCII letters stopped after \{s.count()} clusters")
+  debug_assert(s.start_at(i) == i && s.len_at(i) == 1 && s.keys[i] == key && s.adv[i] == 8.0, "last glyph of \{n}")
+  debug_assert(tl.line_count() == line + 1 && tl.line_of_at(i) == line && tl.line_end_of(line) == n, "last line of \{n}")
+  debug_assert(tl.x_at(i) == (i % 64).to_double() * 8.0 && tl.x_at(i) + s.adv[i] == tl.line_w_of(line), "last advance of \{n}")
+  debug_assert(t.fake.shape_log.length() == 1 && t.fake.shape_log[0].0 == words, "one host call for \{n}")
+  t.dispose()
+}
+
+test "wrapped paragraph ends at its last glyph for short text and 8192 letters" {
+  check_wrapped_end("abc", "c")
+  check_wrapped_end(wrapped_alphabet(8192), "b")
+}
+
+test "wrapped paragraph ends at its last glyph for 8193 letters" {
+  check_wrapped_end(wrapped_alphabet(8193), "c")
+}
+
+test "wrapped paragraph ends at its last glyph for 16 KiB of text" {
+  check_wrapped_end(wrapped_alphabet(16370) + "ZZZZZZZZZZZZZZ", "Z")
+}
+
+test "wrapped paragraph keeps whole clusters across long font and width runs" {
+  let t = Tester::new(fn(_) { () }, w=512.0, h=200.0)
+  t.words_spaced_here()
+  t.cjk_face_marks()
+  if !face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf") { panic("missing companion face") }
+  let ov = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+  let words = "书" + wrapped_alphabet(8190) + "e\u{301}🙂ABCDEFGHIJ…B书Z"
+  let tl = layout_text(words, 16.0, 400, 512.0, true, cjk_override=ov)
+  let s = tl.shaped
+  debug_assert(s.count() == 8207, "mixed text stopped after \{s.count()} clusters")
+  debug_assert(s.start_at(8191) == 8191 && s.len_at(8191) == 2 && s.start_at(8192) == 8193 && s.len_at(8192) == 2, "accent and surrogate pair")
+  debug_assert(s.adv[8203] == 8.0, "ellipsis reshaped narrow within a long segment")
+  debug_assert(s.start_at(8206) == 8208 && s.adv[8206] == 8.0 && s.keys[8206] == shape("Z", 16.0, 400).keys[0], "final letter")
+  debug_assert(tl.line_end_of(tl.line_count() - 1) == s.count(), "final line")
+  for buf in [text_cache.buf, text_cache.part_buf, text_cache.seg_buf] {
+    if buf is Some(b) { debug_assert(b.length() <= 4 * 8192, "oversized shaping scratch retained") }
+  }
+  t.dispose()
+}
+
+test "wrapped paragraph takes the last glyph of a 16 KiB run shaped ahead" {
+  let t = rpw_tester()
+  let words = wrapped_alphabet(16383) + "Z"
+  let spec = RichPrewarmSpec::new([text::plain(words)], max_w=512.0)
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  let taken = prewarm_shapes_taken()
+  debug_assert(p.submit([spec]) > 0 && p.drain() == 1 && prewarm_shapes_taken() > taken, "used the prewarmed shape")
+  let row = rich_kept_of(spec.rich()).lays[0].lay
+  debug_assert(row.cluster_count() == 16384, "prewarmed text stopped after \{row.cluster_count()} clusters")
+  debug_assert(row.prep.starts[16383] == 16383 && row.cluster_key_at(16383) == 90 && row.cluster_adv_at(16383) > 0.0, "prewarmed Z")
+  debug_assert(row.cluster_line_of(16383) == row.line_count() - 1, "prewarmed Z on the last line")
+  p.close()
+  t.detached_shaper(false)
+}

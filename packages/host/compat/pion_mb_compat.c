@@ -875,9 +875,9 @@ typedef struct {
 } pion_u16_stack_t;
 typedef char pion_u16_stack_offset_check[(offsetof(pion_u16_stack_t, data) == 8) ? 1 : -1];
 
-// Grow-only reusable scratch buffer for `pion_host_shape` output: `text_cache.buf` passes 32,768 doubles (256 KiB)
-// on every shape call, which would otherwise trigger Android Bionic Scudo's >64 KiB secondary mmap/munmap path
-// and 256 KiB calloc zero-fill per call. Guarded atomically so concurrent/reentrant callers fall back safely.
+// Reuse the usual 256 KiB shape scratch to avoid Android Bionic Scudo's secondary mmap/munmap
+// path. Larger shapes, like concurrent or reentrant calls, own their buffer for one call only.
+#define PION_SHAPE_KEPT (4 * 8192)
 #ifdef _MSC_VER
 static volatile long pion_shape_out_busy = 0;
 static int pion_shape_out_try_acquire(void) { return _InterlockedExchange(&pion_shape_out_busy, 1) == 0; }
@@ -913,7 +913,14 @@ int32_t pion_host_shape(const char *utf8, int64_t utf8_len, double size, int32_t
   }
   double *mb_out = NULL;
   int used_scratch = 0;
-  if (pion_shape_out_try_acquire()) {
+  // A segment can be much shorter than its paragraph's output buffer. Every row consumes
+  // at least one UTF-16 unit. Bound the product by out_doubles before multiplying.
+  if (out_doubles > PION_SHAPE_KEPT) {
+    int32_t units = Moonbit_array_length(s);
+    if (units <= PION_SHAPE_KEPT / 4) out_doubles = PION_SHAPE_KEPT;
+    else if (units < out_doubles / 4) out_doubles = 4 * units;
+  }
+  if (out_doubles <= PION_SHAPE_KEPT && pion_shape_out_try_acquire()) {
     if (out_doubles > pion_shape_out_cap) {
       size_t total = 8 + ((size_t)out_doubles + 1) * sizeof(double);
       uint32_t *next = (uint32_t *)malloc(total);
@@ -931,7 +938,8 @@ int32_t pion_host_shape(const char *utf8, int64_t utf8_len, double size, int32_t
     mb_out = (double *)(pion_shape_out_hdr + 2);
     used_scratch = 1;
   } else {
-    mb_out = (double *)mb_alloc_uninit(out_doubles, sizeof(double));
+    if ((size_t)out_doubles <= (SIZE_MAX - 8) / sizeof(double) - 1)
+      mb_out = (double *)mb_alloc_uninit(out_doubles, sizeof(double));
     if (!mb_out) {
       if (s_heap) moonbit_decref(s);
       return 0;

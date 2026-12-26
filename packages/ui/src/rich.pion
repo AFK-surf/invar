@@ -1636,7 +1636,7 @@ fn rich_can_batch_mono(r : Rich, run : text::Run, style : Int) -> Bool {
 }
 
 ///|
-/// Target UTF-16 code-unit budget per batched mono `shape()` call (well below `text_cache.buf`'s 8192-cluster cap).
+/// Target UTF-16 code-unit budget for batching mono runs. A longer run is shaped on its own.
 // moved to 00_init_order.pion: rich_mono_batch_budget
 
 ///|

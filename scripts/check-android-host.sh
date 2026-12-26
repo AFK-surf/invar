@@ -738,7 +738,7 @@ if [ -n "$HOST_CC" ]; then
       *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
     esac
     # (each compiles all of android_host.c, so unoptimised: a sixth of the time; built side by side, run one by one)
-    HOST_TESTS=(android_image_test android_gpu3d_status_test android_glsync_wait_test android_layer_writes_test)
+    HOST_TESTS=(android_image_test android_gpu3d_status_test android_glsync_wait_test android_layer_writes_test android_shape_test)
     HOST_PIDS=()
     for t in "${HOST_TESTS[@]}"; do
       "$HOST_CC" -O0 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
