@@ -28,16 +28,14 @@ fn pf_same_nodes(a : Array[Node], b : Array[Node]) -> Bool {
   true
 }
 
-// flow_children_into against flow_children on `node`, both zeroing and not; `out` handed in holding stale nodes.
+// flow_children_into against flow_children on `node`; `out` handed in holding stale nodes.
 fn pf_flow_same(node : Node, label : String) -> Unit {
   let stale = Node::new()
-  for z in [true, false] {
-    let out = [stale, stale, stale]
-    let want = flow_children(node, zeroing=z)
-    flow_children_into(node, out, zeroing=z)
-    pf_check(pf_same_nodes(want, out), label + ": flow (zeroing \{z}) \{out.length()} vs \{want.length()}")
-    pf_check(!physical_equal(out, want), label + ": made in the array handed in")
-  }
+  let out = [stale, stale, stale]
+  let want = flow_children(node)
+  flow_children_into(node, out)
+  pf_check(pf_same_nodes(want, out), label + ": flow \{out.length()} vs \{want.length()}")
+  pf_check(!physical_equal(out, want), label + ": made in the array handed in")
 }
 
 fn pf_rects(n : Node, out : Array[Double]) -> Unit {
@@ -108,7 +106,7 @@ test "pool flow: plain children, made again in place as flow_children has them" 
   pf_flow_same(empty, "empty")
 }
 
-test "pool flow: none shown left out, display: contents lifted up at any depth, zeroed as flow_children zeroes" {
+test "pool flow: none shown left out, display: contents lifted up at any depth, nothing written to any of them" {
   let row = Node::new()
   row.style.set_direction(FlexDirection::Row)
   let a = pf_leaf(10.0, 10.0)
@@ -131,17 +129,67 @@ test "pool flow: none shown left out, display: contents lifted up at any depth, 
   row.add(c1)
   row.add(pf_leaf(7.0, 7.0))
   pf_flow_same(row, "contents")
-  // zeroing: the contents boxes laid out of no size, as flow_children has it
   c1.width = 3.0
   c2.left = 4.0
   x.height = 9.0
   let out = []
   flow_children_into(row, out)
   pf_check(out.length() == 4, "a, x, y and the last: \{out.length()}")
-  pf_check(c1.width == 0.0 && c2.left == 0.0 && x.height == 0.0, "zeroed")
-  c1.width = 3.0
-  flow_children_into(row, out, zeroing=false)
-  pf_check(c1.width == 3.0, "not zeroed")
+  pf_check(c1.width == 3.0 && c2.left == 4.0 && x.height == 9.0, "as they were")
+}
+
+test "pool flow: what display: contents holds is where it was laid out until laid out anew, itself of no size, one in it shown nowhere as any is" {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Row)
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  let lifted = Node::new()
+  lifted.style.set_display(Display::Contents)
+  let x = pf_leaf(5.0, 5.0)
+  let holder = Node::new()
+  holder.style.set_direction(FlexDirection::Row)
+  let deep = pf_leaf(7.0, 7.0)
+  holder.add(deep)
+  let hidden = pf_leaf(9.0, 9.0)
+  lifted.add(x)
+  lifted.add(holder)
+  lifted.add(hidden)
+  row.add(pf_leaf(10.0, 10.0))
+  row.add(lifted)
+  let beside = pf_leaf(20.0, 20.0)
+  root.add(row)
+  root.add(beside)
+  let as_laid = fn(label : String, hides : Bool) {
+    let at = fn(n : Node, left : Double, width : Double, height : Double, what : String) {
+      pf_check(n.left == left && n.width == width && n.height == height, label + ", " + what + ": \{n.left}, \{n.width} x \{n.height}")
+    }
+    at(lifted, 0.0, 0.0, 0.0, "itself")
+    at(x, 10.0, 5.0, 5.0, "a box in it")
+    at(holder, 15.0, 7.0, 20.0, "one that holds another")
+    at(deep, 0.0, 7.0, 7.0, "the one that holds")
+    let size = if hides { 0.0 } else { 9.0 }
+    at(hidden, if hides { 0.0 } else { 22.0 }, size, size, "the last")
+    pf_check(hidden.left_out() == hides, label + ": the last left out \{hidden.left_out()}")
+  }
+  compute(root, width=200.0, height=20.0)
+  as_laid("laid out", false)
+  // measured at a width it was not laid out at, from outside a layout
+  measured_height(root, 100.0) |> ignore
+  as_laid("measured", false)
+  // measured anew in a layout as what is beside it changed, itself then as it was laid out before
+  beside.style.set_width(Dim::Pt(30.0))
+  for n in [beside, root] {
+    n.set_dirty(true)
+  }
+  compute(root, width=100.0, height=20.0, reuse=true)
+  as_laid("kept", false)
+  // laid out anew, one in it shown nowhere now, what another holds as it was
+  hidden.style.set_display(Display::DisplayNone)
+  for n in [hidden, lifted, row, root] {
+    n.set_dirty(true)
+  }
+  compute(root, width=100.0, height=20.0, reuse=true)
+  as_laid("one hidden", true)
 }
 
 test "pool flow: one taking no room holding nothing left out, beside and under display: contents" {
@@ -387,10 +435,8 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
   }
   compute(fresh, round=false, grid=3.0)
   pf_same_rects(list, fresh, "one row changed")
-  // the 34 rows kept, each a hit, and what the changed row's measures found kept: as size_node counted them, the same
-  // counts as the code before this had
-  pf_check(dh == 75, "hits \{dh}")
-  pf_check(ds == 16, "sizes \{ds}")
+  // the 34 rows kept, each a hit, and what the changed row's measures found kept: as size_node counts them
+  pf_check(dh == 77 && ds == 14, "hits \{dh}, sizes \{ds}")
   pf_pools_empty("reuse")
   // nothing changed: the root alone, kept
   let hits2 = counters[1]

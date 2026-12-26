@@ -41,7 +41,7 @@ struct MenuEntry {
 }
 
 ///|
-/// One submenu trigger registered on a `Menu`, cleaned up when its trigger node is disposed.
+/// One submenu trigger registered on a `Menu`.
 struct MenuSubmenu {
   trigger : view::View
   sub : Submenu
@@ -53,8 +53,8 @@ pub struct Menu {
   priv node : view::View
   priv off : () -> Bool
   priv rove : RovingFocus
-  priv mut entries : Array[MenuEntry]
-  priv mut submenus : Array[MenuSubmenu]
+  priv entries : Members[MenuEntry]
+  priv submenus : Members[MenuSubmenu]
   priv mut corridor_watching : Bool
   priv typeahead : Typeahead
   priv on_close : Option[() -> Unit]
@@ -99,8 +99,8 @@ pub fn Menu::reset_typeahead(self : Menu) -> Unit {
 ///|
 /// Whether any open submenu of this menu currently has the pointer inside its safe aiming corridor.
 pub fn Menu::in_submenu_corridor(self : Menu) -> Bool {
-  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
-    if self.submenus[i].sub.in_corridor() {
+  for s in self.submenus.list() {
+    if s.sub.in_corridor() {
       return true
     }
   }
@@ -110,10 +110,8 @@ pub fn Menu::in_submenu_corridor(self : Menu) -> Bool {
 ///|
 /// Whether any open submenu of this menu other than `item`'s own trigger currently has the pointer inside its aiming corridor.
 fn Menu::any_other_submenu_in_corridor(self : Menu, item : view::View) -> Bool {
-  let id = item.id()
-  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
-    let entry = self.submenus[i]
-    if entry.trigger.id() != id && entry.sub.in_corridor() {
+  for s in self.submenus.list() {
+    if !s.trigger.same(item) && s.sub.in_corridor() {
       return true
     }
   }
@@ -123,19 +121,13 @@ fn Menu::any_other_submenu_in_corridor(self : Menu, item : view::View) -> Bool {
 ///|
 /// Whether `id` is the node id of an entry in this menu.
 fn Menu::has_entry_id(self : Menu, id : view::NodeId) -> Bool {
-  for let mut i = 0; i < self.entries.length(); i = i + 1 {
-    if self.entries[i].node.id() == id {
-      return true
-    }
-  }
-  false
+  self.entries.get(member_in(self.node, id)) is Some(_)
 }
 
 ///|
 /// Whether any enabled entry in this menu is currently pointed at.
 fn Menu::any_enabled_entry_pointed(self : Menu) -> Bool {
-  for let mut i = 0; i < self.entries.length(); i = i + 1 {
-    let e = self.entries[i]
+  for e in self.entries.list() {
     if e.node.alive() && !(e.off)() && signals::untracked(fn() { e.node.pointed() }) {
       return true
     }
@@ -156,8 +148,7 @@ fn Menu::sync_pointer_focus(self : Menu, allow_shown : Bool) -> Unit {
       return
     }
   }
-  for let mut i = 0; i < self.entries.length(); i = i + 1 {
-    let e = self.entries[i]
+  for e in self.entries.list() {
     if e.node.alive() && signals::untracked(fn() { e.node.pointed() }) {
       if !(e.off)() {
         if !self.any_other_submenu_in_corridor(e.node) {
@@ -174,8 +165,8 @@ fn Menu::sync_pointer_focus(self : Menu, allow_shown : Bool) -> Unit {
 ///|
 /// Whether any registered submenu is currently open and waiting on pointer movement outside its trigger and panel.
 fn Menu::has_active_corridor_submenu(self : Menu) -> Bool {
-  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
-    if self.submenus[i].sub.watching_corridor() {
+  for s in self.submenus.list() {
+    if s.sub.watching_corridor() {
       return true
     }
   }
@@ -186,8 +177,8 @@ fn Menu::has_active_corridor_submenu(self : Menu) -> Bool {
 /// Update aiming-corridor timers on pointer movement and release suppressed `pointer_focus` once the corridor exits.
 fn Menu::on_corridor_pointer_move(self : Menu) -> Unit {
   let mut any_outside = false
-  for let mut i = 0; i < self.submenus.length(); i = i + 1 {
-    if self.submenus[i].sub.on_pointer_move() {
+  for s in self.submenus.list() {
+    if s.sub.on_pointer_move() {
       any_outside = true
     }
   }
@@ -242,26 +233,9 @@ fn Menu::ensure_corridor_watch(self : Menu) -> Unit {
 }
 
 ///|
-/// Register a submenu trigger on this menu and remove it when the trigger node is disposed.
+/// Register a submenu trigger on this menu, kept while the trigger node lives.
 fn Menu::register_submenu(self : Menu, trigger : view::View, sub : Submenu) -> Unit {
-  self.submenus.push(MenuSubmenu::{ trigger: trigger, sub: sub })
-  trigger.owns(fn() {
-    let mut write = 0
-    for let mut read = 0; read < self.submenus.length(); read = read + 1 {
-      let s = self.submenus[read]
-      if s.trigger.id() != trigger.id() {
-        if read != write {
-          self.submenus[write] = s
-        }
-        write = write + 1
-      }
-    }
-    self.submenus.truncate(write)
-    if self.submenus.is_empty() {
-      self.submenus = []
-    }
-  })
-  |> ignore
+  self.submenus.add(MenuSubmenu::{ trigger: trigger, sub: sub })
   self.ensure_corridor_watch()
 }
 
@@ -314,19 +288,7 @@ pub fn Menu::handle_key(self : Menu, k : view::Key) -> Bool {
       _ => return false
     }
   }
-  let on_item = match v.tree.focused_now().0 {
-    Some(f) => {
-      let mut found = false
-      for let mut i = 0; i < self.entries.length(); i = i + 1 {
-        if self.entries[i].node.id() == f {
-          found = true
-          break
-        }
-      }
-      found
-    }
-    Option::None => false
-  }
+  let on_item = self.entries.focused_in(v) is Some(_)
   if self.keep_field && !on_item {
     // Keep focus in the underlying field: intercept menu navigation keys without stealing focus until an item is focused.
     return k.mods == 0 &&
@@ -359,14 +321,10 @@ pub fn Menu::handle_key(self : Menu, k : view::Key) -> Bool {
       live = on
     }
     return self.typeahead.handle_key(k, live, fn(i) {
-      let id = live[i].id()
-      for let mut j = 0; j < self.entries.length(); j = j + 1 {
-        let e = self.entries[j]
-        if e.node.id() == id {
-          return (e.text)()
-        }
+      match self.entries.get(member_id(live[i])) {
+        Some(e) => (e.text)()
+        None => ""
       }
-      ""
     })
   }
   if k.mods != 0 {
@@ -505,8 +463,8 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
       node: v,
       off: disabled,
       rove: RovingFocus::new(axis=GroupAxis::Vertical, roving=roving, wraps=wraps),
-      entries: [],
-      submenus: [],
+      entries: Members::new(fn(e) { e.node }),
+      submenus: Members::new(fn(s) { s.trigger }),
       corridor_watching: false,
       typeahead: Typeahead::new(window_ms=typeahead_ms),
       on_close: on_close,
@@ -567,24 +525,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
       Some(f) => f
       Option::None => default_false
     }
-    self.entries.push(MenuEntry::{ node: v, text: label, off: off })
-    v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.entries.length(); read = read + 1 {
-        let e = self.entries[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.entries[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.entries.truncate(write)
-      if self.entries.is_empty() {
-        self.entries = []
-      }
-    })
-    |> ignore
+    self.entries.add(MenuEntry::{ node: v, text: label, off: off })
     look(v, MenuItem::{ node: v, on: on, off: off, open: expanded.unwrap_or(fn() { false }) })
     control_input(v, able, tab=false)
     .says(.By(fn() {
@@ -639,7 +580,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
     }
     // (roving: Tab's one stop among the items, the last with the focus; said after `focusable`, which lets a stop go)
     // (disabled under the focus it keeps it: a key meant for it never does what the next one does)
-    self.rove.add_member(v, off, default_false, true, keeps=true)
+    self.rove.add_member(v, off, default_false, keeps=true)
   }
   if in_node {
     setup(parent)

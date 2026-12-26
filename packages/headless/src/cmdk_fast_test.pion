@@ -1,6 +1,7 @@
 import "utf16"
 
-// Reference the original scalar and folding path, bypassing the rejection test.
+// command-score as it is written (its characters laid out whole, each label asked in full): what the palette's own must
+// agree with bit for bit.
 fn cmdk_reference_input(text : String) -> (Array[Int], Array[Int]) {
   let raw : Array[Int] = []
   let folded : Array[Int] = []
@@ -12,23 +13,76 @@ fn cmdk_reference_input(text : String) -> (Array[Int], Array[Int]) {
   (raw, folded)
 }
 
+fn cmdk_reference_at(s : Array[Int], at : Int) -> Int {
+  if at >= 0 && at < s.length() { s[at] } else { -1 }
+}
+
+fn cmdk_reference_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int], si : Int, ai : Int, memo : Array[Double]) -> Double {
+  if ai >= a.length() {
+    return if si == s.length() { 1.0 } else { 0.99 }
+  }
+  let key = si * (a.length() + 1) + ai
+  if memo[key] >= 0.0 { return memo[key] }
+  let mut high = 0.0
+  for index in si..<ls.length() {
+    if ls[index] != la[ai] { continue }
+    let mut score = cmdk_reference_inner(s, a, ls, la, index + 1, ai + 1, memo)
+    if score > high {
+      let before = cmdk_reference_at(s, index - 1)
+      if index != si {
+        let gap = "\\/_+.#\"@[({&".contains(before.unsafe_to_char().to_string()) && before < 0x80
+        let space = score_space(before)
+        score = score * (if gap { 0.8 } else if space { 0.9 } else { 0.17 })
+        let mut skipped = if gap || space { 0 } else { index - si }
+        if gap || space {
+          for i in si..<(index - 1) {
+            let alike = if gap { score_gap(s[i]) } else { score_space(s[i]) }
+            if alike { skipped += 1 }
+          }
+        }
+        if si > 0 {
+          let mut penalty = 1.0
+          for _ in 0..<skipped { penalty = penalty * 0.999 }
+          if skipped > 0 { score = score * penalty }
+        }
+      }
+      if s[index] != a[ai] { score = score * 0.9999 }
+    }
+    let ahead = cmdk_reference_at(la, ai + 1)
+    let behind = cmdk_reference_at(ls, index - 1)
+    if (score < 0.1 && behind == ahead) || (ahead == la[ai] && behind != la[ai]) {
+      let transposed = cmdk_reference_inner(s, a, ls, la, index + 1, ai + 2, memo)
+      if transposed * 0.1 > score { score = transposed * 0.1 }
+    }
+    if score > high { high = score }
+  }
+  memo[key] = high
+  high
+}
+
 fn cmdk_reference_score(words : String, query : String) -> Double {
   let (s, ls) = cmdk_reference_input(words)
   let (a, la) = cmdk_reference_input(query)
-  let memo = FixedArray::make((s.length() + 1) * (a.length() + 1), -1.0)
-  score_inner(s, a, ls, la, 0, 0, memo)
+  let memo = Array::make((s.length() + 1) * (a.length() + 1), -1.0)
+  cmdk_reference_inner(s, a, ls, la, 0, 0, memo)
 }
 
-test "cmdk scalar folding and fast rejection agree bit for bit with unrestricted scoring" {
+fn cmdk_reference_best(it : CmdkItem[Int], query : String) -> Double {
+  let mut best = if it.label == "" { return 0.0 } else { cmdk_reference_score(it.label, query) }
+  for k in it.keywords {
+    let score = cmdk_reference_score(k, query)
+    if score > best { best = score }
+  }
+  best
+}
+
+test "cmdk scores each label as command-score does, bit for bit" {
   let samples = [
     "", "a", "A", "Aa", "ab", "ba", "abb", "baa", "bba", "aba", "abc", "acb",
-    "a-b", "A B", "a\tb", "a b", "a　b", "a_b/c", "a b c", "汉字", "İi", "😀",
+    "a-b", "A B", "a\tb", "a b", "a　b", "a_b/c", "a b c", "汉字", "İi", "😀",
     "a😀B", "😀😀", "\xED\xA0\x80", "\xED\xBF\xBF", "\xF0\x9F",
   ]
   for words in samples {
-    let (raw, folded) = score_decode(words)
-    let (original, expected) = cmdk_reference_input(words)
-    assert(raw == original && folded == expected, "scalar and case alignment")
     for q in samples {
       let reference = cmdk_reference_score(words, q)
       assert(command_score(words, q).to_bits() == reference.to_bits(), "unrestricted score")
@@ -42,6 +96,66 @@ test "cmdk scalar folding and fast rejection agree bit for bit with unrestricted
   assert(command_score("ab", "ba") > 0.0 && command_score("a", "aa") > 0.0, "transposition and double")
   assert(cmdk_score("a", "", keywords=[""]) == 1.0, "empty keyword")
   assert(command_score("", "", aliases=[""]) == penalty_not_complete, "alias separator")
+}
+
+// Words out of few pieces, so that what is written is often in them: letters of either case, words' breaks, wide spaces,
+// Han, emoji, and bytes that are no character.
+struct CmdkWords {
+  mut seed : Int
+}
+
+fn CmdkWords::below(self : CmdkWords, n : Int) -> Int {
+  self.seed = (self.seed * 1021 + 12345) % 1000003
+  self.seed / 7 % n
+}
+
+fn CmdkWords::next(self : CmdkWords, most : Int) -> String {
+  let pieces = [
+    "a", "b", "c", "A", "B", "C", "a", "b", "c", " ", "-", "_", "/", ".", "&", "9", "0", "e", "汉", "字", "　", " ", "😀", "İ",
+    "\xE6", "\x80", "\xF0\x9F",
+  ]
+  let mut out = ""
+  for _ in 0..<self.below(most + 1) { out = out + pieces[self.below(pieces.length())] }
+  out
+}
+
+test "cmdk filters words made at random as command-score orders them" {
+  let words = CmdkWords::{ seed: 11 }
+  let mut shown = 0
+  for round in 0..<400 {
+    let query = words.next(1 + round % 5)
+    guard query.trim() != "" else { continue }
+    let items : Array[CmdkItem[Int]] = []
+    let scores : Array[Double] = []
+    // the best first, of those alike the one given first
+    let expected : Array[Int] = []
+    for i in 0..<30 {
+      let keywords = if i % 4 == 0 { [words.next(3), words.next(9)] } else { [] }
+      let it = cmdk_item(i, words.next(12), keywords=keywords)
+      let score = cmdk_reference_best(it, query)
+      items.push(it)
+      scores.push(score)
+      guard score > 0.0 else { continue }
+      let mut at = expected.length()
+      while at > 0 && scores[expected[at - 1]] < score { at -= 1 }
+      expected.insert(at, i)
+    }
+    let rows = cmdk_filter(items, query)
+    assert(cmdk_keys(rows) == expected, "what shows for \{query}, in order")
+    for r in rows {
+      guard r is CmdkEntry::Item(it, score) else { continue }
+      assert(score.to_bits() == scores[it.key].to_bits(), "\{it.label} for \{query}")
+    }
+    shown += expected.length()
+  }
+  assert(shown > 1000, "words that match: \{shown}")
+}
+
+test "cmdk reads no label a letter written is missing from, and each other one into the same room" {
+  let ask = ScoreAsk::new("Zé")
+  assert(ask.score("Open the door") == 0.0 && ask.label.raw.is_empty(), "no z")
+  assert(ask.score("Azure") == 0.0 && ask.label.length == 5, "é asked of its characters")
+  assert(ask.score("zé") > 0.0 && ask.label.length == 2 && ask.label.raw.length() == 5, "in the room of the last")
 }
 
 test "cmdk hidden first member still orders tied groups, with exact rows and custom scores" {
@@ -113,4 +227,78 @@ test "cmdk navigation skips disabled items and groups and keeps fallback behavio
   let disabled = cmdk_filter([cmdk_item(0, "", disabled=true)], "")
   assert(cmdk_first(disabled) is None && cmdk_keep(disabled, Some(0)) is None, "none valid")
   assert(cmdk_move(disabled, Some(9), CmdkMove::FirstItem) == Some(9), "unchanged")
+}
+
+fn cmdk_test_search(items : Array[CmdkItem[Int]]) -> CmdkSearch[CmdkItem[Int]] {
+  CmdkSearch::new(items, label=fn(it) { it.label }, keywords=fn(it) { it.keywords }, group=fn(it) { it.group })
+}
+
+/// What `found` shows, in words: each group's name before its first.
+fn cmdk_test_rows(items : Array[CmdkItem[Int]], found : CmdkFound) -> Array[String] {
+  let out : Array[String] = []
+  let mut next = 0
+  for at, i in found.places {
+    if next < found.groups.length() && found.groups[next].1 == at {
+      out.push("[" + found.groups[next].0 + "]")
+      next += 1
+    }
+    out.push("\{i} \{items[i].group}")
+  }
+  assert(next == found.groups.length(), "each group over a choice")
+  out
+}
+
+test "cmdk search asked one query after another shows what each asked alone does, whatever was written before" {
+  let words = CmdkWords::{ seed: 23 }
+  let groups = ["", "A", "B", "C"]
+  let mut went_on = 0
+  for _round in 0..<120 {
+    let items : Array[CmdkItem[Int]] = []
+    for i in 0..<24 {
+      let keywords = if i % 5 == 0 { [words.next(4)] } else { [] }
+      items.push(cmdk_item(i, words.next(12), keywords=keywords, group=groups[words.below(4)]))
+    }
+    let search = cmdk_test_search(items)
+    let mut query = ""
+    for _ in 0..<12 {
+      let was = query
+      query = match words.below(6) {
+        0 => ""
+        1 => words.next(3)
+        _ => query + words.next(1)
+      }
+      let rows = cmdk_test_rows(items, search.found(query))
+      assert(rows == cmdk_test_rows(items, cmdk_test_search(items).found(query)), "\{query} after \{was}")
+      let keys = cmdk_keys(cmdk_filter(items, query))
+      assert(keys == search.found(query).places, "\{query}: as cmdk_filter")
+      if was.trim() != "" && query != was && query.starts_with(was) && !rows.is_empty() { went_on += 1 }
+    }
+  }
+  // (bytes that end the character the last query broke off in: another character, not one more)
+  let han = cmdk_test_search([cmdk_item(0, "\u{6C49}")])
+  assert(han.found("\xE6\xB1").places.is_empty() && han.found("\u{6C49}").places.length() == 1, "a character's last byte")
+  assert(went_on > 100, "queries that went on and found some: \{went_on}")
+}
+
+test "cmdk search scores all its choices for a query's first letter, and for each after it those the last found" {
+  for n in [100, 1_000, 10_000] {
+    let items : Array[CmdkItem[Int]] = []
+    for i in 0..<n {
+      items.push(cmdk_item(i, if i % 10 == 0 { "Open \{i}" } else { "Close \{i}" }))
+    }
+    let search = cmdk_test_search(items)
+    let scored = fn(query : String) {
+      search.scores = Array::make(n, -1.0)
+      let _ = search.found(query)
+      let mut count = 0
+      for sc in search.scores { if sc >= 0.0 { count += 1 } }
+      count
+    }
+    assert(scored("p") == n, "a first letter")
+    assert(scored("pe") == n / 10, "a letter more")
+    assert(scored("pen") == n / 10, "and another")
+    assert(scored("") == 0, "nothing written")
+    assert(physical_equal(search.found("").places, search.found(" ").places), "worked out once")
+    assert(scored("c") == n, "another word")
+  }
 }

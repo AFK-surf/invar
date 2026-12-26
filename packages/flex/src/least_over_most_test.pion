@@ -1,0 +1,17 @@
+/// (`held` measured as a scroller is: as tall as what it holds, or as the room it is asked in where that is less)
+test "what scrolls in a column whose least is more than its most fills the least, in a page that scrolls and out of one" {
+  for scrolls in [true, false] {
+    let page = Node::new()
+    if scrolls { page.style.set_overflow(.Scroll) }
+    let column = Node::new()
+    column.style.set_min_height(.Pt(150.0))
+    column.style.set_max_height(.Pt(80.0))
+    let held = Node::new()
+    held.style.shrink = 1.0
+    held.set_measure(fn(_, _, h, mode) { (40.0, if mode == .Undefined { 280.0 } else { fmin(280.0, h) }) })
+    column.add(held)
+    page.add(column)
+    compute(page, width=320.0, height=500.0)
+    debug_assert(column.height == 150.0 && held.height == 150.0, "scrolls=\{scrolls}: \{held.height} in \{column.height}")
+  }
+}

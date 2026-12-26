@@ -312,3 +312,53 @@ test "occlude glass: occlude_moved matches full occlude byte-for-byte with cover
     }
   }
 }
+
+test "occlude glass: what is hidden never changes which capture the glass that is seen draws with" {
+  let w = 400.0
+  let h = 600.0
+  // (what is left of `units` (kind, x, y, w, h, capture), one behind another, by their numbers; a header draws the panel)
+  let left = fn(units : Array[(Int, Double, Double, Double, Double, Double)]) -> String {
+    let a = make_floats(units.length() * inst_size, f0)
+    for i, u in units {
+      og_set_inst(a, i, u.1, u.2, u.3, u.4, u.0, w, h)
+      if u.0 == 5 { a[i * inst_size + 7] = 2.0f }
+      if u.0 == 13 {
+        a[i * inst_size + 11] = f0
+        a[i * inst_size + 12] = 7.0f
+        a[i * inst_size + 14] = f1
+      }
+      a[i * inst_size + 20] = u.5.to_float()
+    }
+    let d = Damage::new()
+    let card = make_floats(inst_size, f0)
+    og_set_inst(card, 0, 0.0, 0.0, 300.0, 600.0, 0, w, h)
+    d.group_set(7, card, 1)
+    let _ = d.occlude(a, units.length(), w, h)
+    let mut out = ""
+    for i in 0..<units.length() { if !d.hidden[i] { out += i.to_string() } }
+    out
+  }
+  let row = (0, 40.0, 400.0, 100.0, 30.0, 0.0)
+  let bar = fn(id : Double) { (5, 40.0, 40.0, 100.0, 40.0, id) }
+  let panel = (0, 0.0, 0.0, 300.0, 600.0, 0.0)
+  let ball = fn(id : Double) { (5, 60.0, 395.0, 40.0, 40.0, id) }
+  let far = fn(id : Double) { (5, 340.0, 300.0, 40.0, 40.0, id) }
+  let word = (0, 330.0, 300.0, 20.0, 20.0, 0.0)
+  let side = (0, 300.0, 0.0, 100.0, 600.0, 0.0)
+  // (a ball on the panel frosts what the bar under it frosts, the row too; of a capture of its own, the panel)
+  debug_assert(left([row, bar(-1.0), panel, ball(-1.0)]) == "0123", "with the bar's: " + left([row, bar(-1.0), panel, ball(-1.0)]))
+  debug_assert(left([row, bar(-1.0), panel, ball(-2.0)]) == "23", "with its own: " + left([row, bar(-1.0), panel, ball(-2.0)]))
+  for over in [panel, (13, 0.0, 0.0, 0.0, 0.0, 0.0)] {
+    let said = left([row, bar(-1.0), over, ball(-1.0), side]) + " " + left([row, bar(-1.0), over, ball(-2.0), side])
+    debug_assert(said == "01234 234", "a cover after both, over none of them: " + said)
+  }
+  // (the cover drawn after both: the word between them is in no picture the far one shows, and the row in none either)
+  debug_assert(left([row, bar(-1.0), word, far(-1.0), panel]) == "1234", "a word between: " + left([row, bar(-1.0), word, far(-1.0), panel]))
+  debug_assert(left([row, bar(-1.0), far(-1.0), panel]) == "23", "nothing between: " + left([row, bar(-1.0), far(-1.0), panel]))
+  // (one between the two of a capture has the second take it anew)
+  debug_assert(left([far(-1.0), bar(-2.0), panel, far(-1.0)]) == "0123", "one between: " + left([far(-1.0), bar(-2.0), panel, far(-1.0)]))
+  // (all of a capture under the cover: none is left)
+  debug_assert(left([row, bar(-1.0), word, ball(-1.0), panel]) == "24", "all covered: " + left([row, bar(-1.0), word, ball(-1.0), panel]))
+  // (a cover before both hides what is under it)
+  debug_assert(left([row, panel, bar(-1.0), word, far(-1.0)]) == "1234", "a cover before: " + left([row, panel, bar(-1.0), word, far(-1.0)]))
+}

@@ -5,12 +5,19 @@ import "dmath"
 
 let undef : Double = 0.0 / 0.0
 
+// As `undef`, of a size kept on a node (cache_store's `kw`, `kh`): not given it as it was measured, and nothing in it
+// read that it was not, so that given just what it came to, it comes to the same (LayoutState's out_unread). Told from
+// `undef` by its bits alone (left_unread).
+let undef_unread : Double = Double::from_bits(0x7FF8000000000001L)
+
 // The layout's mutable state, one object never bound again (`ls`): what a layout reads and writes as it goes,
 // each field once a top-level cell of its own. A hot function reads `ls` once (`let st = ls`) and its fields from
 // there; nested layouts (a measure laying out another tree) save and restore what they change (LayoutFrame).
 struct LayoutState {
   mut out_h : Double
   mut out_b : Double
+  // Which of the sizes the node just measured was not given (UNREAD_W, UNREAD_H) nothing in it read (undef_unread).
+  mut out_unread : Int
   mut measure_cap_w : Bool
   mut measure_capped_hit : Bool
   mut reusing : Bool
@@ -59,6 +66,7 @@ struct LayoutState {
 let ls : LayoutState = LayoutState::{
   out_h: 0.0,
   out_b: 0.0,
+  out_unread: 0,
   measure_cap_w: false,
   measure_capped_hit: false,
   reusing: false,
@@ -192,9 +200,17 @@ let FITS : Int = 128
 
 let PAST_MAX : Int = 256
 
+// Its main size what it was measured to come to, none said.
+let ASKED : Int = 512
+
+let UNREAD_W : Int = 1
+
+let UNREAD_H : Int = 2
+
 // What some item of a container has, as layout_flex sizes them, each a bit of the one word it carries through them
 // (`seen`): an auto margin, stretched, a cross size or a column's main size depending on its height, a negative column
-// margin, lined up by its first line, one of a fitting row, coming along a row, on its way, said to keep no gap.
+// margin, lined up by its first line, one of a fitting row, coming along a row, on its way, said to keep no gap, counted
+// at what it holds past the basis it says.
 let SEEN_ANY_AUTO : Int = 1
 let SEEN_ANY_STRETCH : Int = 2
 let SEEN_CROSS_BY_HEIGHT : Int = 4
@@ -205,6 +221,7 @@ let SEEN_ANY_FITS : Int = 64
 let SEEN_COMES_ACROSS : Int = 128
 let SEEN_ANY_COME : Int = 256
 let SEEN_ANY_NO_GAP : Int = 512
+let SEEN_ANY_DECLARED : Int = 1024
 
 // Packed item alignment in `Pool::flags` (bits 12..14), avoiding an RC-managed `Array[Align]`.
 let ALIGN_SHIFT : Int = 12

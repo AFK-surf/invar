@@ -876,7 +876,7 @@ pub struct TagGroup[K] {
   priv on_select : Option[(K) -> Unit]
   priv on_remove : Option[(K) -> Unit]
   priv roving : RovingFocus
-  priv entries : Array[TagEntry[K]]
+  priv entries : Members[TagEntry[K]]
 }
 
 pub fn TagGroup::node[K](self : TagGroup[K]) -> view::View {
@@ -891,43 +891,21 @@ pub fn TagGroup::multiple[K](self : TagGroup[K]) -> Bool {
   self.multiple
 }
 
-fn TagGroup::adjacent_of[K](self : TagGroup[K], target_id : view::NodeId) -> Option[view::View] {
-  sort_views_by_tree_order(self.entries, fn(e : TagEntry[K]) { e.node })
-  let n = self.entries.length()
-  let mut pos = -1
-  let mut i = 0
-  while i < n {
-    if self.entries[i].node.id() == target_id {
-      pos = i
-      break
+/// The tag nearest `tag` that takes the focus, as they are shown: the next after it, else the last before it.
+fn TagGroup::adjacent_of[K](self : TagGroup[K], tag : view::View) -> Option[view::View] {
+  let mut before : Option[view::View] = Option::None
+  let mut past = false
+  for e in self.entries.shown() {
+    if e.node.same(tag) {
+      past = true
+    } else if e.node.alive() && !e.node.leaving() && e.node.takes_input() && !signals::untracked(e.off) {
+      if past {
+        return Some(e.node)
+      }
+      before = Some(e.node)
     }
-    i += 1
   }
-  if pos < 0 {
-    return Option::None
-  }
-  let ok = fn(e : TagEntry[K]) -> Bool {
-    e.node.id() != target_id &&
-    e.node.alive() &&
-    !e.node.leaving() &&
-    e.node.takes_input() &&
-    !signals::untracked(e.off)
-  }
-  let mut fwd = pos + 1
-  while fwd < n {
-    if ok(self.entries[fwd]) {
-      return Some(self.entries[fwd].node)
-    }
-    fwd += 1
-  }
-  let mut bwd = pos - 1
-  while bwd >= 0 {
-    if ok(self.entries[bwd]) {
-      return Some(self.entries[bwd].node)
-    }
-    bwd -= 1
-  }
-  Option::None
+  before
 }
 
 /// Remove the registered tag bound to `tag_node` (verifying that `tag_node` belongs to this group,
@@ -936,18 +914,7 @@ pub fn TagGroup::remove_tag[K](self : TagGroup[K], _key : K, tag_node : view::Vi
   if signals::untracked(self.off) {
     return false
   }
-  let tid = tag_node.id()
-  let mut found : Option[TagEntry[K]] = Option::None
-  for e in self.entries {
-    if physical_equal(e.node.tree, tag_node.tree) && e.node.id() == tid {
-      found = Some(e)
-      break
-    }
-  }
-  let entry = match found {
-    Some(e) => e
-    Option::None => return false
-  }
+  guard self.entries.get(member_id(tag_node)) is Some(entry) else { return false }
   if !entry.node.alive() ||
   entry.node.leaving() ||
   !entry.node.takes_input() ||
@@ -956,7 +923,7 @@ pub fn TagGroup::remove_tag[K](self : TagGroup[K], _key : K, tag_node : view::Vi
   }
   match self.on_remove {
     Some(f) => {
-      let neighbor = self.adjacent_of(tid)
+      let neighbor = self.adjacent_of(entry.node)
       f(entry.key)
       match neighbor {
         Some(nv) => if nv.alive() { let _ = nv.ask_focus(visible=true) }
@@ -997,7 +964,7 @@ pub fn tag_group[K](
       on_select,
       on_remove,
       roving: RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=wraps, rtl=rtl),
-      entries: [],
+      entries: Members::new(fn(e) { e.node }),
     }
     look(v, tg)
     let _ = v
@@ -1039,20 +1006,7 @@ pub fn TagGroup::tag[K](
     let off = either_disabled(self.off, disabled)
     let able = fn() -> Bool { !off() }
     let sel = fn() -> Bool { (self.is_selected)(key) }
-    self.entries.push(TagEntry::{ key, node: v, off })
-    let _ = v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.entries.length(); read = read + 1 {
-        let e = self.entries[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.entries[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.entries.truncate(write)
-    })
+    self.entries.add(TagEntry::{ key, node: v, off })
     bind_tag_option(v, label, sel, off, able, look)
     let _ = v
     .on_press(fn() {

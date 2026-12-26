@@ -198,6 +198,43 @@ test "list rows: a row edited in place draws that row alone, with or without a s
   }
 }
 
+test "list rows: a row gone by less than a shift tells is drawn again where the others stay" {
+  // (1.5x, where a place is told to a few hundred thousandths of a pixel)
+  for by in [0.0, 1.0 / 65536.0] {
+    let d = lr_eight(scale=1.5)
+    lr_rows(d, [23])
+    let rows = lr_at([10, 11, 12, 23, 14, 15, 16, 17])
+    rows[1] = (11, 70.0 + by)
+    let n = lr_list(d, 101, rows)
+    let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), scale=1.5)
+    debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "the row of another group drawn")
+    debug_assert(if by == 0.0 { lr_clear(parts, 0.0, 0.0, 400.0, 205.0) } else { lr_holds(parts, 16.0, 70.0, 384.0, 130.0) }, "the row gone by \{by}")
+    debug_assert(lr_clear(parts, 0.0, 285.0, 400.0, 600.0), "the rows after it left")
+  }
+}
+
+test "list rows: a list faded otherwise as a row of it changed is drawn again whole, one faded alike by that row alone" {
+  let faded = fn(id : Int, n : Int, by : Double) -> FixedArray[Float] {
+    let a = lr_frame([(id, n, 0.0, 0.0, 0.0, 400.0)])
+    a[64 + 11] = by.to_float()
+    a
+  }
+  for shift_ok in [false, true] {
+    for fades in [(0.0, 0.25), (0.25, 0.0), (0.5, 0.25), (0.25, 0.25)] {
+      let d = lr_eight()
+      let _ = lr_next(d, faded(100, 8, fades.0))
+      d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+      let parts = lr_next(d, faded(100, 8, fades.1), shift_ok~)
+      if fades.0 == fades.1 {
+        debug_assert(lr_holds(parts, 16.0, 210.0, 384.0, 270.0) && lr_clear(parts, 0.0, 0.0, 400.0, 205.0), "the row edited alone")
+      } else {
+        debug_assert(lr_whole(parts) || lr_holds(parts, 16.0, 0.0, 384.0, 550.0), "every row of another opacity")
+      }
+      debug_assert(d.shift() is None, "nothing shifted")
+    }
+  }
+}
+
 test "list rows: a row added at the foot, as a row or as the list's own, draws only it" {
   for shift_ok in [false, true] {
     let d = lr_eight()
@@ -241,84 +278,20 @@ test "list rows: Damage::moved leaves a list whose group changed to Damage::next
   debug_assert(e.moved(b, b.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1]) is Some(_), "moved whole")
 }
 
-test "list rows: a row gone whose glass shares a capture restores the capture's old union" {
+test "list rows: a kept row drawn from a stream is drawn again" {
   let d = Damage::new()
   lr_rows(d, lr_ids(10, 8))
-  // (row 13 with glass of capture -7, shared by a bar over the list)
-  let glassy = FixedArray::make(128, 0.0f)
-  blit_floats(lr_row(60.0, 0.3), 0, glassy, 0, 64)
-  glassy[64] = 100.0
-  glassy[65] = 10.0
-  glassy[66] = 40.0
-  glassy[67] = 40.0
-  glassy[69] = 5.0
-  glassy[71] = 4.0
-  glassy[84] = -7.0
-  glassy[82] = 400.0
-  glassy[83] = 600.0
-  d.group_set(13, glassy, 2, moves=lr_moves(2))
-  let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
-  let bar = fn(a : FixedArray[Float]) -> FixedArray[Float] {
-    let b = FixedArray::make(a.length() + 64, 0.0f)
-    blit_floats(a, 0, b, 0, a.length())
-    let o = a.length()
-    b[o] = 150.0
-    b[o + 1] = 300.0
-    b[o + 2] = 80.0
-    b[o + 3] = 30.0
-    b[o + 5] = 5.0
-    b[o + 7] = 4.0
-    b[o + 20] = -7.0
-    b[o + 18] = 400.0
-    b[o + 19] = 600.0
-    b
-  }
-  let _ = lr_next(d, bar(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)])))
-  // (it taken out of the list, as another list, the others where they were)
-  let m = lr_list(d, 101, [(10, 0.0), (11, 70.0), (12, 140.0), (14, 280.0), (15, 350.0), (16, 420.0), (17, 490.0)])
-  let parts = lr_next(d, bar(lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)])), shift_ok=false)
-  debug_assert(!lr_whole(parts), "not the whole")
-  debug_assert(lr_holds(parts, 100.0, 220.0, 140.0, 250.0), "where its glass was")
-  debug_assert(lr_holds(parts, 150.0, 300.0, 230.0, 330.0), "the capture it shared, as it was")
-}
-
-test "list rows: a kept row whose band's pieces changed, or drawn from a stream, is drawn again" {
-  let d = Damage::new()
-  lr_rows(d, lr_ids(10, 8))
-  // (row 15: a band of two pieces from 0; row 16: a stream's picture)
-  let banded = FixedArray::make(128, 0.0f)
-  blit_floats(lr_row(60.0, 0.3), 0, banded, 0, 64)
-  banded[64] = 20.0
-  banded[65] = 4.0
-  banded[66] = 100.0
-  banded[67] = 20.0
-  banded[69] = 11.0
-  banded[75] = 1.0
-  banded[76] = 0.0
-  banded[77] = 2.0
-  banded[82] = 400.0
-  banded[83] = 600.0
-  d.group_set(15, banded, 2, moves=lr_moves(2))
+  // (row 16: a stream's picture)
   let stream = lr_row(60.0, 0.4)
   stream[20] = 4194305.0
   d.group_set(16, stream, 1, moves=lr_moves(1))
   let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
-  let with_pieces = fn(a : FixedArray[Float], v : Float) -> FixedArray[Float] {
-    let b = FixedArray::make(a.length() + 64, 0.0f)
-    blit_floats(a, 0, b, 0, a.length())
-    let o = a.length()
-    b[o + 5] = 12.0
-    b[o] = v
-    b[o + 1] = v
-    b
-  }
-  let _ = lr_next(d, with_pieces(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), 1.0))
-  // (row 13 edited, row 15's pieces changed, row 16 still a stream)
+  let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+  // (row 13 edited, row 16 still a stream)
   d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
-  let parts = lr_next(d, with_pieces(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), 2.0), shift_ok=false)
+  let parts = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok=false)
   debug_assert(!lr_whole(parts), "not the whole")
   debug_assert(lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "the edited row")
-  debug_assert(lr_holds(parts, 20.0, 354.0, 120.0, 374.0), "the band whose pieces changed")
   debug_assert(lr_holds(parts, 16.0, 420.0, 384.0, 480.0), "the stream's row")
   debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 200.0), "the rows above left")
 }

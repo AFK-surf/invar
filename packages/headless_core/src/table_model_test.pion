@@ -203,3 +203,47 @@ test "table_model: the page held is kept while the rows shrink and shown again a
   data.set(tm_people())
   tm_assert(m.page() == 2, "the rows back: the page held again")
 }
+
+test "table_model: a selection the caller holds is read once as it changes, however many rows ask of it" {
+  let ids = signals::signal([1, 2, 3, 4, 5, 6])
+  let keys : signals::Signal[Array[Int]] = signals::signal([4, 2])
+  let reads = signals::ref_new(0)
+  let m = TableModel::new(
+    fn() { ids.get() },
+    fn(r) { r },
+    fn(_col, a, b) { a - b },
+    page_size=4,
+    selected=fn() {
+      reads.v = reads.v + 1
+      keys.get()
+    },
+    on_selected=fn(k) { keys.set(k) },
+  )
+  let asked = fn() -> String {
+    let on = StringBuilder()
+    for r in m.rows_shown() {
+      on.write_string(if m.is_selected(r) { "x" } else { "-" })
+    }
+    let head = fn(c : TableChecked) -> String {
+      match c {
+        CheckedNone => "none"
+        CheckedSome => "some"
+        CheckedAll => "all"
+      }
+    }
+    "\{on.to_string()} \{m.shown_selected_count()} \{head(m.page_checked())} \{head(m.all_checked())}"
+  }
+  tm_assert(asked() == "-x-x-- 2 some some", asked())
+  tm_assert(reads.v == 1, "read \{reads.v} times for what six rows and two heads ask")
+  m.set_page_selected(true)
+  tm_assert(keys.get() == [4, 2, 1, 3], "those there kept in their order, the page's others after them")
+  tm_assert(asked() == "xxxx-- 4 all some", asked())
+  // (a key of no row there is kept, and no row's)
+  keys.set([9, 6, 5])
+  tm_assert(asked() == "----xx 2 none some", asked())
+  m.set_all_selected(false)
+  tm_assert(keys.get() == [9] && asked() == "------ 0 none none", asked())
+  m.set_all_selected(true)
+  m.toggle_selected(3)
+  tm_assert(keys.get() == [9, 1, 2, 4, 5, 6] && asked() == "xx-xxx 5 some some", asked())
+}

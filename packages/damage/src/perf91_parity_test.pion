@@ -1,6 +1,6 @@
 // Perf-91 parity tests for `packages/damage/src/damage.pion`:
-// - Fully unrolled 24-core-slot `inst_hash` matches a 4-way loop reference over slots `0..<24` bit-for-bit,
-//   distinguishes every core slot `0..<24`, ignores tail slots `24..59`, and hashes identical instances equally.
+// - `inst_hash` tells apart the slots `0..<16` and `20..<24`, each on its own, ignores the cut (`16..19`) and tail slots
+//   `24..63`, and hashes identical instances equally; `look_hash` ignores the place (`0`, `1`) too.
 // - Under `seg != seg_old`, `Damage::next` still detects every single-slot mutation across ALL 60 slots (including
 //   tail slots `24..59`: rounded clip, rotation, corners, outer clip, fades) via unconditional `same_diff`
 //   verification on every matched pair.
@@ -11,45 +11,23 @@ fn d91_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn perf91_ref_inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
-  let o = k * inst_size
-  let prime = fnv_prime_val
-  let mut h0 = fnv_offset_val
-  let mut h1 = fnv_seed1
-  let mut h2 = fnv_seed2
-  let mut h3 = fnv_seed3
-  let end = o + 24
-  let mut p = o
-  while p + 3 < end {
-    h0 = (h0 ^ a[p].reinterpret_as_int().to_int64()) * prime
-    h1 = (h1 ^ a[p + 1].reinterpret_as_int().to_int64()) * prime
-    h2 = (h2 ^ a[p + 2].reinterpret_as_int().to_int64()) * prime
-    h3 = (h3 ^ a[p + 3].reinterpret_as_int().to_int64()) * prime
-    p = p + 4
-  }
-  let mut h = (h0 ^ h1) * prime
-  h = (h ^ h2) * prime
-  (h ^ h3) * prime
-}
-
-test "perf91: unrolled core inst_hash matches 4-way 24-slot reference and detects exactly core slot mutations" {
+test "perf91: inst_hash and look_hash tell exactly the slots they are of" {
   let a = make_floats(3 * inst_size, f0)
   for k in 0..<3 {
     for j in 0..<inst_size {
       a[k * inst_size + j] = ((k * 131 + j * 17 + 5).to_double() * 0.375 - 40.0).to_float()
     }
-    d91_check(inst_hash(a, k) == perf91_ref_inst_hash(a, k), "instance " + k.to_string() + " hash mismatch")
   }
   let base_h = inst_hash(a, 1)
   for j in 0..<inst_size {
     let b = a.copy()
     b[inst_size + j] = b[inst_size + j] + 0.000125
     let h = inst_hash(b, 1)
-    d91_check(h == perf91_ref_inst_hash(b, 1), "mutated slot " + j.to_string() + " hash mismatch")
-    if j < 24 {
+    d91_check((look_hash(b, 1) != look_hash(a, 1)) == (j >= 2 && h != base_h), "slot " + j.to_string() + " in look_hash")
+    if j < 24 && (j < 16 || j >= 20) {
       d91_check(h != base_h, "core slot " + j.to_string() + " must change inst_hash")
     } else {
-      d91_check(h == base_h, "tail slot " + j.to_string() + " must not change inst_hash")
+      d91_check(h == base_h, "cut or tail slot " + j.to_string() + " must not change inst_hash")
     }
   }
   // Identical instances at different indexes hash equally.
@@ -85,6 +63,8 @@ test "perf91: Damage::next with seg != seg_old detects single-slot mutations acr
   perf91_make_rect(base, 0, 10.0, 10.0, 40.0, 30.0)
   perf91_make_rect(base, 1, 100.0, 100.0, 50.0, 40.0)
   perf91_make_rect(base, 2, 300.0, 200.0, 40.0, 30.0)
+  // (cut close, so that each number of its cuts tells in what is drawn)
+  ic_cut_close(base, 1)
   let mut checked = 0
   for slot in 0..<inst_size {
     // Slots 5 (kind) and 20 (texture) carry special semantics when set arbitrarily; every other slot, especially the
@@ -96,7 +76,7 @@ test "perf91: Damage::next with seg != seg_old detects single-slot mutations acr
     let _ = d.next(base, 3, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
     let cur = make_floats(4 * inst_size, f0)
     base.blit_to(cur, len=3 * inst_size)
-    // A 4th rect makes `seg != seg_old`, forcing the `hash_at` + `common_sorted` + `match_between_checked` path.
+    // A 4th rect makes `seg != seg_old`, so the units are matched (match_runs).
     perf91_make_rect(cur, 3, 600.0, 450.0, 20.0, 20.0)
     cur[inst_size + slot] = cur[inst_size + slot] + 0.5
     let parts = d.next(cur, 4, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)

@@ -33,22 +33,16 @@ pub struct ScrollShift {
   pub dy_px : Int
 }
 
-/// What of a group's instances a pixel shift of what draws them cannot carry (group_info).
+/// What of a group's own instances a pixel shift of what draws them asks one by one (GroupInfo::shift_note).
 struct ShiftNote {
   /// The roundest of their clips' corners (inner and outer).
   mut round : Double
-  /// One drawn from a picture that changes as its numbers stay (a stream, a native view's hole, a layer), or one whose
-  /// pixels depend on where it is on the window (ink read from what is under it).
-  mut live : Bool
-  /// Where those a pixel shift cannot carry but can have drawn again there reach, uncut: each of `live`, and each layer
-  /// that reads nothing under it (14 to 15) with what it draws. None of their places and edges is noted below.
+  /// Where those a pixel shift cannot carry but can have drawn again there reach, uncut: each that is live
+  /// (GroupInfo's `live`), and each layer that reads nothing under it (14 to 15) with what it draws. None of their
+  /// places and edges is noted below.
   mut loose : Array[Rect]
   /// One of those cannot be told so (a content lens, a layer not closed here, more than loose_most): no shift.
   mut loose_untold : Bool
-  /// Whether any instance in the group has a non-zero rotation angle (slot 32, excluding kind 17).
-  mut has_rot : Bool
-  /// A projected quad or rotated glass, whose reach cannot certify a pixel copy.
-  mut unsafe_reach : Bool
   /// The edges of their clips that stay where they are as the header moves: the left and top furthest in, the right
   /// and foot furthest in (none: out of reach).
   mut fx0 : Double
@@ -61,7 +55,7 @@ struct ShiftNote {
   mut cx1 : Double
   mut cy1 : Double
   /// Leaf instance positions (x, y), checked for Float32 rounding drift and for where the hosts take a glyph's or an
-  /// icon's texels whole (shift_sample_fits).
+  /// icon's texels whole (shift_sample_fits). Of these and all below, each number is held once.
   mut px : Array[Float]
   mut py : Array[Float]
   /// Those of plain boxes (kind 0), checked for the drift alone: the hosts cover a box's pixels by how far they are
@@ -182,11 +176,8 @@ fn shift_dedup_sorted(a : Array[Float]) -> Unit {
 fn ShiftNote::new() -> ShiftNote {
   ShiftNote::{
     round: 0.0,
-    live: false,
     loose: empty_shift_rects,
     loose_untold: false,
-    has_rot: false,
-    unsafe_reach: false,
     fx0: -1.0e18,
     fy0: -1.0e18,
     fx1: 1.0e18,
@@ -210,6 +201,43 @@ fn ShiftNote::new() -> ShiftNote {
   }
 }
 
+/// The note of the first `n` instances of `a`, what of each moves with their header by `moves`.
+fn ShiftNote::of(a : FixedArray[Float], n : Int, moves : FixedArray[Int]) -> ShiftNote {
+  let note = ShiftNote::new()
+  // (one box for all a layer holds, those in it with it: what it draws shows within its own box, or where the hosts
+  // draw it with no layer, its box off the window, where it is)
+  let layer_box = Rect::none()
+  let mut layer_depth = 0
+  let mut lens_end = 0
+  for k in 0..<n {
+    let o = k * inst_size
+    let kind = a[o + 5].to_int()
+    let m = if k < moves.length() { moves[k] } else { 0 }
+    let layered = layer_depth > 0 || k < lens_end
+    note.note(a, o, kind, m, layered=layered || is_layer(kind))
+    // (cut by its own clip where that moves with it; a header's, not told here: Damage::shift_find_walk)
+    if layered && kind != 13 { reach(a, k, layer_box, cut=(m & 15) == 15 && ((m / 16384) & 15) == 15) }
+    if kind == 14 {
+      if layer_depth == 0 { layer_box.clear() }
+      reach(a, k, layer_box, cut=false)
+      layer_depth += 1
+    } else if kind == 15 {
+      if layer_depth > 0 { layer_depth -= 1 } else { note.loose_untold = true }
+      if layer_depth == 0 { note.loosen(layer_box) }
+    } else if kind == 8 {
+      // (a content lens reads what is drawn after it)
+      note.loose_untold = true
+      let end = k + 1 + dmax(a[o + 12].to_double(), 0.0).to_int()
+      if end > lens_end { lens_end = end }
+    }
+  }
+  if layer_depth > 0 { note.loose_untold = true }
+  for coords in [note.px, note.py, note.bx, note.by, note.mx, note.my, note.rx, note.ry, note.hx, note.hy, note.qx, note.qy] {
+    shift_dedup_sorted(coords)
+  }
+  note
+}
+
 /// The box `r` of what a pixel shift cannot carry put in `loose`.
 fn ShiftNote::loosen(self : ShiftNote, r : Rect) -> Unit {
   if self.loose_untold || r.empty() { return }
@@ -222,7 +250,7 @@ fn ShiftNote::loosen(self : ShiftNote, r : Rect) -> Unit {
 }
 
 /// Whether the instance at `o` of `a` is drawn from a picture that changes as its numbers stay, or by where it is on the
-/// window (ShiftNote's `live`).
+/// window (GroupInfo's `live`).
 fn shift_live(a : FixedArray[Float], o : Int, kind : Int, m : Int) -> Bool {
   // (a picture not framed (pad.z <= 0: tinted as a template, or the edge it took in, picture_take_ring) draws from its
   // own box alone, as it does wherever it is; a framed one (pad.z > 0) is cut by where its clip falls on the pixels:
@@ -248,31 +276,16 @@ fn ShiftNote::box_at(self : ShiftNote, x : Float, y : Float) -> Unit {
 }
 
 /// Instance at `o` of `a` (its kind `kind`, `m` its bits: groups.h mb_group_inst_moved) noted. `layered`: a layer's, or
-/// drawn in one: drawn again with it (`loose`).
+/// drawn in one: drawn again with it (`loose`, ShiftNote::of).
 fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int, m : Int, layered~ : Bool = false) -> Unit {
-  // (pieces are read by what draws them; a header in it is asked as the group it draws is: Damage::shift_try)
-  if kind == 12 || kind == 13 {
+  // (a header in it is asked as the group it draws is: Damage::shift_try)
+  if kind == 13 || layered {
     return
   }
-  if kind != 17 && a[o + 32] != f0 {
-    self.has_rot = true
-  }
-  // (a place or clip not finite: where it reaches cannot be told, nor where it cuts (ShiftNote::edges), as of a unit
-  // left alone: Damage::shift_reach)
-  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) || !place_told(a, o) {
-    self.unsafe_reach = true
-  }
-  let live = shift_live(a, o, kind, m)
-  if live {
-    self.live = true
-  }
-  if live || layered {
-    // (what a layer draws shows within it, and it is put in as it opens: group_info)
-    if !layered {
-      let r = Rect::none()
-      reach(a, o / inst_size, r, cut=false)
-      self.loosen(r)
-    }
+  if shift_live(a, o, kind, m) {
+    let r = Rect::none()
+    reach(a, o / inst_size, r, cut=false)
+    self.loosen(r)
     return
   }
   // (a box's moving fade is noted among a glyph's places, along one way alone: either array may start before the other)
@@ -316,21 +329,16 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   self.edges(a, o + 16, m, square=true)
   // (its outer clip and its first rounded shape's rect, where it has them, cut it as its own clip does)
   if a[o + 40] != f0 || a[o + 41] != f0 || a[o + 42] != f0 || a[o + 43] != f0 {
-    if !rect_told(a, o + 40) { self.unsafe_reach = true }
     self.edges(a, o + 40, m / 16)
   }
   if inner && (a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0) {
-    if !rect_told(a, o + 60) { self.unsafe_reach = true }
     self.edges(a, o + 60, m / 16384)
   }
   if kind == 17 {
     return
   }
-  // (a fade of a place or width not finite: where it starts cannot be told, so neither moved nor taken as a bound)
   if a[o + 53] != f0 {
-    if a[o + 52] - a[o + 52] + (a[o + 53] - a[o + 53]) != f0 {
-      self.unsafe_reach = true
-    } else if (m & 512) != 0 {
+    if (m & 512) != 0 {
       if a[o + 53].to_double().abs() < 1.0 {
         self.my = shift_push_coord(self.my, a[o + 52])
       } else {
@@ -341,9 +349,7 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 55] != f0 {
-    if a[o + 54] - a[o + 54] + (a[o + 55] - a[o + 55]) != f0 {
-      self.unsafe_reach = true
-    } else if (m & 1024) != 0 {
+    if (m & 1024) != 0 {
       if a[o + 55].to_double().abs() < 1.0 {
         self.my = shift_push_coord(self.my, a[o + 54])
       } else {
@@ -354,9 +360,7 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 57] != f0 {
-    if a[o + 56] - a[o + 56] + (a[o + 57] - a[o + 57]) != f0 {
-      self.unsafe_reach = true
-    } else if (m & 2048) != 0 {
+    if (m & 2048) != 0 {
       if a[o + 57].to_double().abs() < 1.0 {
         self.mx = shift_push_coord(self.mx, a[o + 56])
       } else {
@@ -367,9 +371,7 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 59] != f0 {
-    if a[o + 58] - a[o + 58] + (a[o + 59] - a[o + 59]) != f0 {
-      self.unsafe_reach = true
-    } else if (m & 4096) != 0 {
+    if (m & 4096) != 0 {
       if a[o + 59].to_double().abs() < 1.0 {
         self.mx = shift_push_coord(self.mx, a[o + 58])
       } else {
@@ -481,9 +483,18 @@ fn offset_only(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], k :
   if inst[o] == prev[oa] && inst[o + 1] == prev[oa + 1] {
     return false
   }
-  for j in 2..<inst_size {
-    if inst[o + j].reinterpret_as_int() != prev[oa + j].reinterpret_as_int() {
-      return false
+  guard oa + inst_size <= prev.length() && o + inst_size <= inst.length() else {
+    halt::saying("damage: an instance past its frame", loc="scroll_shift.pion:offset_only")
+  }
+  unsafe {
+    let was = ptr_offset(fixed_array_data_ptr(prev), oa.to_int64() * 4L)
+    let now = ptr_offset(fixed_array_data_ptr(inst), o.to_int64() * 4L)
+    let mut at = 8L
+    while at < 256L {
+      if ptr_read_i64(was, at) != ptr_read_i64(now, at) {
+        return false
+      }
+      at += 8L
     }
   }
   true
@@ -694,36 +705,7 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   if !rounded_rect_holds(ax + e, ay + e, ax1 - e, ay1 - e, box_reach_at(a, o, 0), box_reach_at(a, o, 1), box_reach_at(a, o, 2), box_reach_at(a, o, 3), reach_pad, clip) {
     return false
   }
-  // (its square cut, hard; its first rounded shape, whole: 60-63, its corners 24-27)
-  if !rounded_rect_holds(a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, clip) {
-    return false
-  }
-  if clip_rounds(a, o + 24) && !rounded_rect_holds(
-    a[o + 60].to_double(),
-    a[o + 61].to_double(),
-    a[o + 62].to_double(),
-    a[o + 63].to_double(),
-    clip_corner_reach(a[o + 24].to_double(), a[o + 28].to_double()),
-    clip_corner_reach(a[o + 25].to_double(), a[o + 29].to_double()),
-    clip_corner_reach(a[o + 26].to_double(), a[o + 30].to_double()),
-    clip_corner_reach(a[o + 27].to_double(), a[o + 31].to_double()),
-    reach_pad,
-    clip,
-  ) {
-    return false
-  }
-  !clip_rounds(a, o + 44) || rounded_rect_holds(
-    a[o + 40].to_double(),
-    a[o + 41].to_double(),
-    a[o + 42].to_double(),
-    a[o + 43].to_double(),
-    clip_corner_reach(a[o + 44].to_double(), a[o + 48].to_double()),
-    clip_corner_reach(a[o + 45].to_double(), a[o + 49].to_double()),
-    clip_corner_reach(a[o + 46].to_double(), a[o + 50].to_double()),
-    clip_corner_reach(a[o + 47].to_double(), a[o + 51].to_double()),
-    reach_pad,
-    clip,
-  )
+  cuts_clear(a, o, clip)
 }
 
 /// The largest flat inside of `clip` that box unit `j` of `a` paints one colour, opaque (one_colour_box): cut clear of
@@ -791,6 +773,19 @@ fn place_told(a : FixedArray[Float], o : Int) -> Bool {
 fn rect_told(a : FixedArray[Float], at : Int) -> Bool {
   // (an infinite or NaN number less itself is NaN)
   a[at] - a[at] + (a[at + 1] - a[at + 1]) + (a[at + 2] - a[at + 2]) + (a[at + 3] - a[at + 3]) == f0
+}
+
+/// Whether every rounded cut and fade of the instance at `o` of `a` is told: finite, where it has it. Where one not so
+/// cuts, or a fade starts, is not known.
+fn cuts_told(a : FixedArray[Float], o : Int, kind : Int) -> Bool {
+  if !(a[o + 40] == f0 && a[o + 41] == f0 && a[o + 42] == f0 && a[o + 43] == f0) && !rect_told(a, o + 40) { return false }
+  if (a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0) && !rect_told(a, o + 60) { return false }
+  if kind == 17 { return true }
+  for f in 0..<4 {
+    let at = o + 52 + f * 2
+    if a[at + 1] != f0 && a[at] - a[at] + (a[at + 1] - a[at + 1]) != f0 { return false }
+  }
+  true
 }
 
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box
@@ -1043,12 +1038,10 @@ fn shift_pixels(clip : Rect, scale : Double, dx_px : Double, dy_px : Double) -> 
 struct ShiftKeep {
   mut round : Double
   clean : Rect
-  /// Whether every group asked so far fits (Damage::shift_find's walk of them).
-  mut fit : Bool
 }
 
 fn ShiftKeep::new() -> ShiftKeep {
-  ShiftKeep::{ round: 0.0, clean: Rect::{ x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 }, fit: true }
+  ShiftKeep::{ round: 0.0, clean: Rect::{ x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 } }
 }
 
 /// As ShiftKeep::new makes it (the one a Damage keeps, set back for each shift asked).
@@ -1058,7 +1051,6 @@ fn ShiftKeep::reset(self : ShiftKeep) -> Unit {
   self.clean.y0 = -1.0e18
   self.clean.x1 = 1.0e18
   self.clean.y1 = 1.0e18
-  self.fit = true
 }
 
 /// `o`'s corners and fades taken in as well (a row's, a list's or a span's shift asks each it carries).
@@ -1069,9 +1061,6 @@ fn ShiftKeep::take(self : ShiftKeep, o : ShiftKeep) -> Unit {
   self.clean.x1 = dmin(self.clean.x1, o.clean.x1)
   self.clean.y1 = dmin(self.clean.y1, o.clean.y1)
 }
-
-/// No units of the frame compared stand in for those of the kept frame (Damage::shift_try): read alone, never written.
-let shift_no_swaps : Array[Int] = []
 
 /// Whether group `g`, drawn where `at` has it (its `shift_from` where it was), moved `dx`, `dy` points (`dx_px`, `dy_px`
 /// of the window's pixels), is carried by a pixel shift of `clip`: nothing of it reading what is under it, drawn from a
@@ -1136,6 +1125,8 @@ fn shift_positions_fit(
   true
 }
 
+/// As shift_fits, its header at `new_x`, `new_y` and before at `old_x`, `old_y`; `holds`: nothing it is cut by cuts into
+/// `clip`; `loose`: who asks has what is in the group's note's `loose` drawn again.
 fn shift_fits_scalars(
   g : GroupInfo,
   new_x : Float,
@@ -1153,128 +1144,54 @@ fn shift_fits_scalars(
   keep : ShiftKeep,
   loose~ : Bool = false,
 ) -> Bool {
-  let mut fit = true
-  // (`loose`: who asks has what is in the group's `loose` drawn again)
-  if g.is_glass || g.glass.length() > 0 || g.fixed.has_rot || g.fixed.unsafe_reach ||
-  (if loose { g.fixed.loose_untold } else { g.layers.length() > 0 || g.fixed.live }) {
-    fit = false
-  }
   // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
-  if !holds {
-    fit = false
+  if !holds || g.is_glass || g.has_rot || g.unsafe_reach || (!loose && (g.live || !g.layers.is_empty())) {
+    return false
   }
-  let f = g.fixed
-  if dx != 0.0 && (f.fx0 > clip.x0 || f.fx1 < clip.x1) {
-    fit = false
-  }
-  if dy != 0.0 && (f.fy0 > clip.y0 || f.fy1 < clip.y1) {
-    fit = false
+  let f = g.shift_note()
+  if f.loose_untold ||
+  (dx != 0.0 && (f.fx0 > clip.x0 || f.fx1 < clip.x1)) ||
+  (dy != 0.0 && (f.fy0 > clip.y0 || f.fy1 < clip.y1)) {
+    return false
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
-  if dx != 0.0 && fit {
-    fit = shift_positions_fit(f.px, old_x, new_x, dx, dx_px, scale, exact_scale, true) &&
-    (f.bx.is_empty() || shift_positions_fit(f.bx, old_x, new_x, dx, dx_px, scale, exact_scale, false))
-    if fit {
-      for c in f.mx {
-        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
-          fit = false
-          break
-        }
-      }
+  let along = fn(p : Array[Float], b : Array[Float], fade : Array[Float], r : Array[Float], h : Array[Float], q : Array[Float], from : Float, to : Float, d : Double, d_px : Double) -> Bool {
+    if !shift_positions_fit(p, from, to, d, d_px, scale, exact_scale, true) ||
+    !(b.is_empty() || shift_positions_fit(b, from, to, d, d_px, scale, exact_scale, false)) {
+      return false
     }
-    if fit {
-      for c in f.rx {
-        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true, round=true) {
-          fit = false
-          break
-        }
-      }
-    }
-    if fit {
-      for c in f.hx {
-        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true, clip=true) {
-          fit = false
-          break
-        }
-      }
-    }
-    if fit {
-      for c in f.qx {
-        if !shift_q64_origin_fits(c, old_x, new_x, dx_px, scale) {
-          fit = false
-          break
-        }
-      }
-    }
+    for c in fade { if !shift_coord_fits(c, from, to, d, d_px, scale, exact_scale, true) { return false } }
+    for c in r { if !shift_coord_fits(c, from, to, d, d_px, scale, exact_scale, true, round=true) { return false } }
+    for c in h { if !shift_coord_fits(c, from, to, d, d_px, scale, exact_scale, true, clip=true) { return false } }
+    for c in q { if !shift_q64_origin_fits(c, from, to, d_px, scale) { return false } }
+    true
   }
-  if dy != 0.0 && fit {
-    fit = shift_positions_fit(f.py, old_y, new_y, dy, dy_px, scale, exact_scale, true) &&
-    (f.by.is_empty() || shift_positions_fit(f.by, old_y, new_y, dy, dy_px, scale, exact_scale, false))
-    if fit {
-      for c in f.my {
-        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
-          fit = false
-          break
-        }
-      }
-    }
-    if fit {
-      for c in f.ry {
-        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true, round=true) {
-          fit = false
-          break
-        }
-      }
-    }
-    if fit {
-      for c in f.hy {
-        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true, clip=true) {
-          fit = false
-          break
-        }
-      }
-    }
-    if fit {
-      for c in f.qy {
-        if !shift_q64_origin_fits(c, old_y, new_y, dy_px, scale) {
-          fit = false
-          break
-        }
-      }
-    }
+  if (dx != 0.0 && !along(f.px, f.bx, f.mx, f.rx, f.hx, f.qx, old_x, new_x, dx, dx_px)) ||
+  (dy != 0.0 && !along(f.py, f.by, f.my, f.ry, f.hy, f.qy, old_y, new_y, dy, dy_px)) {
+    return false
   }
   keep.round = dmax(keep.round, f.round)
   keep.clean.x0 = dmax(keep.clean.x0, f.cx0)
   keep.clean.y0 = dmax(keep.clean.y0, f.cy0)
   keep.clean.x1 = dmin(keep.clean.x1, f.cx1)
   keep.clean.y1 = dmin(keep.clean.y1, f.cy1)
-  fit
+  true
 }
 
-/// Whether instance `target` of `a` sits inside an unclosed blur/opacity layer (`kind == 14..15`) or a
-/// `ContentLens` span (`kind == 8`), scanning `0..<target`.
+/// Whether unit `target` of `a` is in a blur or opacity layer (14, 15) open there, or held by a lens (8).
 fn layer_or_lens_open_at(a : FixedArray[Float], target : Int) -> Bool {
   let mut depth = 0
-  let mut lens_end = 0
-  let mut i = 0
-  while i < target {
+  for i in 0..<target {
     let kind = kind_at(a, i)
     if kind == 14 {
       depth += 1
     } else if kind == 15 {
-      if depth > 0 {
-        depth -= 1
-      }
-    } else if kind == 8 {
-      let span = dmax(a[i * inst_size + 12].to_double(), 0.0).to_int()
-      let end = i + 1 + span
-      if end > lens_end {
-        lens_end = end
-      }
+      if depth > 0 { depth -= 1 }
+    } else if kind == 8 && lens_last(a, i, target + 1) == target {
+      return true
     }
-    i += 1
   }
-  depth > 0 || target < lens_end
+  depth > 0
 }
 
 /// The largest of the four rectangles of `clip` left clear of `intrude` (above, below, left or right of it), the first
@@ -1360,59 +1277,57 @@ fn Damage::shift_ground_one_trim(self : Damage, a : FixedArray[Float], k : Int, 
   let mut j = k - 1
   while j >= 0 {
     let kind = kind_at(a, j)
-    if kind != 12 {
-      if kind == 15 {
-        closed_layer_depth += 1
-      } else if kind == 14 {
-        if closed_layer_depth > 0 {
-          closed_layer_depth -= 1
-        } else {
-          return (-2, clean)
-        }
-      }
-      if closed_layer_depth == 0 && paints_one_colour(a, j, clean) {
-        if layer_or_lens_open_at(a, j) {
-          return (-2, clean)
-        }
-        return (j, clean)
-      }
-      if !self.shift_reach(a, j, r, scale, old=old) {
+    if kind == 15 {
+      closed_layer_depth += 1
+    } else if kind == 14 {
+      if closed_layer_depth > 0 {
+        closed_layer_depth -= 1
+      } else {
         return (-2, clean)
       }
-      // (met against all of `clip`: what cannot be trimmed clear of is refused even where `clean` has left it)
-      if r.meets(clip) {
-        if closed_layer_depth > 0 {
-          return (-2, clean)
-        }
-        let trimmable = self.underlay_trimmable(a, j, old)
-        let ri = r.within(clip)
-        // (a box of one colour kept from all of `clean` by its rounded corners, border or clips (a card, a pane): the
-        // ground where its flat inside is more than trimming clear of it leaves)
-        if kind == 0 {
-          let flat = paints_one_colour_trim(a, j, clean)
-          if !flat.empty() {
-            let ground = if trimmable {
-              let all = Rect::{ x0: dmin(intrude.x0, ri.x0), y0: dmin(intrude.y0, ri.y0), x1: dmax(intrude.x1, ri.x1), y1: dmax(intrude.y1, ri.y1) }
-              flat.area() > trim_rect_outside(clip, all).area()
-            } else {
-              true
+    }
+    if closed_layer_depth == 0 && paints_one_colour(a, j, clean) {
+      if layer_or_lens_open_at(a, j) {
+        return (-2, clean)
+      }
+      return (j, clean)
+    }
+    if !self.shift_reach(a, j, r, scale, old=old) {
+      return (-2, clean)
+    }
+    // (met against all of `clip`: what cannot be trimmed clear of is refused even where `clean` has left it)
+    if r.meets(clip) {
+      if closed_layer_depth > 0 {
+        return (-2, clean)
+      }
+      let trimmable = self.underlay_trimmable(a, j, old)
+      let ri = r.within(clip)
+      // (a box of one colour kept from all of `clean` by its rounded corners, border or clips (a card, a pane): the
+      // ground where its flat inside is more than trimming clear of it leaves)
+      if kind == 0 {
+        let flat = paints_one_colour_trim(a, j, clean)
+        if !flat.empty() {
+          let ground = if trimmable {
+            let all = Rect::{ x0: dmin(intrude.x0, ri.x0), y0: dmin(intrude.y0, ri.y0), x1: dmax(intrude.x1, ri.x1), y1: dmax(intrude.y1, ri.y1) }
+            flat.area() > trim_rect_outside(clip, all).area()
+          } else {
+            true
+          }
+          if ground {
+            if layer_or_lens_open_at(a, j) {
+              return (-2, flat)
             }
-            if ground {
-              if layer_or_lens_open_at(a, j) {
-                return (-2, flat)
-              }
-              return (j, flat)
-            }
+            return (j, flat)
           }
         }
-        if !trimmable {
-          return (-2, clean)
-        }
-        intrude.add(ri.x0, ri.y0, ri.x1, ri.y1)
-        clean = trim_rect_outside(clip, intrude)
-        if clean.empty() {
-          return (-2, clean)
-        }
+      }
+      if !trimmable {
+        return (-2, clean)
+      }
+      intrude.add(ri.x0, ri.y0, ri.x1, ri.y1)
+      clean = trim_rect_outside(clip, intrude)
+      if clean.empty() {
+        return (-2, clean)
       }
     }
     j -= 1
@@ -1471,32 +1386,6 @@ fn add_excluded_strips(clip : Rect, clean : Rect, more : Array[Rect], more_at : 
   }
 }
 
-/// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
-/// `k`'s rows cannot carry, put in `more` (each cut to the clip, in the order of what draws it, `more_at`): the strips it
-/// bares, a band as deep as the roundest corner its rows are cut by, its fades left where they are, and what is drawn
-/// over it in its clip where it is and where its pixels were moved to. False (nothing of it to be used) where what is
-/// over it reaches where it cannot be told.
-fn Damage::shift_parts(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  k : Int,
-  clip : Rect,
-  px_box : (Double, Double, Double, Double),
-  dx : Double,
-  dy : Double,
-  dx_px : Double,
-  dy_px : Double,
-  scale : Double,
-  keep : ShiftKeep,
-  more : Array[Rect],
-  more_at : Array[Int],
-) -> Bool {
-  self.shift_parts_from(prev, seg_old, inst, seg, k, inst, shift_no_swaps, shift_no_swaps, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at)
-}
-
 // shift_reach clears this before every read. Only clipped copies escape.
 let overlay_reach : Rect = Rect::none()
 
@@ -1553,19 +1442,18 @@ fn put_shift_overlay(a : FixedArray[Float], j : Int, r : Rect, scale : Double, c
   put_shift_part(clip, more, more_at, inner.x1 + dx, inner.y0 + dy, r.x1 + dx, inner.y1 + dy, at)
 }
 
-/// As Damage::shift_parts, where unit `swap_u[m]` of this frame is instance `swap_k[m]` of `raw` and each other unit is
-/// that of `inst` (Damage::moved: `inst` the kept frame, `raw` the frame given, its headers moved at `swap_k`); what is
-/// over it in the kept frame after its unit `k_old` where given (`k` else).
-fn Damage::shift_parts_from(
+/// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
+/// `k`'s rows cannot carry, put in `more` (each cut to the clip, in the order of what draws it, `more_at`): the strips it
+/// bares, a band as deep as the roundest corner its rows are cut by, its fades left where they are, and what is drawn
+/// over it in its clip where it is and where its pixels were moved to (of the kept frame, what comes after its unit
+/// `k_old` where given, `k` else). False (nothing of it to be used) where what is over it reaches where it cannot be told.
+fn Damage::shift_parts(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
+  n_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
+  count : Int,
   k : Int,
-  raw : FixedArray[Float],
-  swap_u : Array[Int],
-  swap_k : Array[Int],
   clip : Rect,
   px_box : (Double, Double, Double, Double),
   dx : Double,
@@ -1620,66 +1508,39 @@ fn Damage::shift_parts_from(
   }
   // what is drawn over it in its clip: where it is, and where its pixels were moved to
   let r = overlay_reach
-  if swap_u.length() == 0 {
-    for j in (k + 1)..<seg {
-      if kind_at(inst, j) != 12 {
-        if !self.shift_reach(inst, j, r, scale) { return false }
-        put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
-      }
-    }
-  } else {
-    for j in (k + 1)..<seg {
-      // (the unit given in its place where one is: few, looked for one by one)
-      let mut m = -1
-      for q in 0..<swap_u.length() {
-        if swap_u[q] == j {
-          m = q
-          break
-        }
-      }
-      if m < 0 {
-        if kind_at(inst, j) != 12 {
-          if !self.shift_reach(inst, j, r, scale) { return false }
-          put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
-        }
-      } else if kind_at(raw, swap_k[m]) != 12 {
-        if !self.shift_reach(raw, swap_k[m], r, scale) { return false }
-        put_shift_overlay(raw, swap_k[m], r, scale, clip, 0.0, 0.0, more, more_at, j)
-      }
-    }
+  for j in (k + 1)..<count {
+    if !self.shift_reach(inst, j, r, scale) { return false }
+    put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
   }
-  for j in ((if k_old < 0 { k } else { k_old }) + 1)..<seg_old {
-    if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, r, scale, old=true) { return false }
-      // Old indices need not correspond to the current glass draw order.
-      put_shift_overlay(prev, j, r, scale, clip, dx, dy, more, more_at, if seg == seg_old { j } else { k })
-    }
+  for j in ((if k_old < 0 { k } else { k_old }) + 1)..<n_old {
+    if !self.shift_reach(prev, j, r, scale, old=true) { return false }
+    // Old indices need not correspond to the current glass draw order.
+    put_shift_overlay(prev, j, r, scale, clip, dx, dy, more, more_at, if count == n_old { j } else { k })
   }
   true
 }
 
-/// Header unit `k` of the frame `inst` (shapes up to `seg`), only moved from where unit `k` of the kept frame `prev`
+/// Header unit `k` of the frame `inst` (`count` in all), only moved from where unit `k` of the kept frame `prev`
 /// drew its group (offset_only, the units through this header in the same places): whether the move is said as a shift of
 /// the kept pixels (Damage::shift, set so), the parts the shift cannot carry added to `parts` (in the order of what
 /// draws them, `orders`). Not so: nothing added, the move left to be drawn as any change is.
 fn Damage::shift_try(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
+  n_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
+  count : Int,
   k : Int,
   scale : Double,
   window : Rect,
   parts : Array[Rect],
   orders : Array[Int],
-  old_changed : Array[GlassBox],
 ) -> Bool {
   let more = self.scratch_shift_more
   more.clear()
   let more_at = self.scratch_shift_more_at
   more_at.clear()
-  match self.shift_find(prev, seg_old, inst, seg, k, inst, k, shift_no_swaps, shift_no_swaps, scale, window, more, more_at, old_changed) {
+  match self.shift_find(prev, n_old, inst, count, k, inst, k, scale, window, more, more_at) {
     Some(sh) => {
       add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
       self.shift_now = Some(sh)
@@ -1689,50 +1550,45 @@ fn Damage::shift_try(
   }
 }
 
-/// As Damage::shift_try for Damage::moved, where the frame given (`inst`, raw) differs from the kept one (`prev`, its
-/// `seg_old` shapes) only in the units `changed_u` (its instances `changed_k`), none of them under header unit `u`
-/// (instance `k`): the shift found, the parts it cannot carry put in `more` (`more_at`); None where there is none.
-/// Nothing of the Damage is written (not `prev`, nor the shift said: Damage::moved says it once all else is).
+/// As Damage::shift_try for Damage::moved, where nothing under header unit `u` (instance `k` of the frame given, `inst`)
+/// differs from the kept frame (`prev`, its `n_old` units): the shift found, the parts it cannot carry put in `more`
+/// (`more_at`); None where there is none. What is over it is read as the kept frame has it: Damage::moved draws each unit
+/// that changed again where it was and where it is. Nothing of the Damage is written (not `prev`, nor the shift said:
+/// Damage::moved says it once all else is).
 fn Damage::shift_try_moved(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
+  n_old : Int,
   inst : FixedArray[Float],
   k : Int,
   u : Int,
-  changed_u : Array[Int],
-  changed_k : Array[Int],
   scale : Double,
   window : Rect,
   more : Array[Rect],
   more_at : Array[Int],
-  old_changed : Array[GlassBox],
 ) -> Option[ScrollShift] {
   more.clear()
   more_at.clear()
-  self.shift_find(prev, seg_old, prev, seg_old, u, inst, k, changed_u, changed_k, scale, window, more, more_at, old_changed)
+  self.shift_find(prev, n_old, prev, n_old, u, inst, k, scale, window, more, more_at)
 }
 
 /// What Damage::shift_try and Damage::shift_try_moved ask: header unit `k` of this frame, instance `raw_k` of `raw`,
-/// only moved from where unit `k` of the kept frame `prev` drew its group; this frame's units those of `inst` (shapes up
-/// to `seg`) but where `swap_u` has one (Damage::shift_parts_from), all those under `k` the same as `inst`'s. The shift
-/// found, the parts it cannot carry put in `more` (`more_at`); None where there is none.
+/// only moved from where unit `k` of the kept frame `prev` drew its group, among this frame's units `inst` (`count` in
+/// all), all those under it there as they are. The shift found, the parts it cannot carry put in `more` (`more_at`);
+/// None where there is none.
 fn Damage::shift_find(
   self : Damage,
   prev : FixedArray[Float],
-  seg_old : Int,
+  n_old : Int,
   inst : FixedArray[Float],
-  seg : Int,
+  count : Int,
   k : Int,
   raw : FixedArray[Float],
   raw_k : Int,
-  swap_u : Array[Int],
-  swap_k : Array[Int],
   scale : Double,
   window : Rect,
   more : Array[Rect],
   more_at : Array[Int],
-  old_changed : Array[GlassBox],
 ) -> Option[ScrollShift] {
   let o = k * inst_size
   let on = raw_k * inst_size
@@ -1772,26 +1628,15 @@ fn Damage::shift_find(
   // it moves; nested glass/adaptive-ink child groups are repainted instead of vetoing the whole shift)
   let keep = self.scratch_shift_keep
   keep.reset()
-  let glass = list_scratch.glass
-  glass.clear()
-  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.first, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass, 0) {
-    glass.clear()
-    more.clear()
-    more_at.clear()
-    keep.fit = false
-    return None
-  }
-  if !self.shift_parts_from(prev, seg_old, inst, seg, k, raw, swap_u, swap_k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
-    glass.clear()
+  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.first, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, 0) {
     more.clear()
     more_at.clear()
     return None
   }
-  if !glass.is_empty() {
-    for g in glass {
-      old_changed.push(g)
-    }
-    glass.clear()
+  if !self.shift_parts(prev, n_old, inst, count, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+    more.clear()
+    more_at.clear()
+    return None
   }
   add_excluded_strips(clip, clean, more, more_at)
   Some(ScrollShift::{
@@ -1827,7 +1672,7 @@ fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int
     Some(g) => g
     None => return false
   }
-  if g.fixed.unsafe_reach || !g.layers.is_empty() || g.fixed.has_rot {
+  if g.unsafe_reach || !g.layers.is_empty() || g.has_rot {
     return false
   }
   if g.heads.is_empty() { return true }
@@ -1848,7 +1693,7 @@ fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int
 }
 
 /// Nested subtree `(id, n)` at `depth`, which a shift does not carry, drawn again where the pixels moved leave it and
-/// where it is: put in `more`, its glass as it was in `glass_out`. False where that cannot be (Damage::shift_child_repaintable).
+/// where it is: put in `more`. False where that cannot be (Damage::shift_child_repaintable).
 fn Damage::shift_child_again(
   self : Damage,
   id : Int,
@@ -1866,7 +1711,6 @@ fn Damage::shift_child_again(
   k : Int,
   more : Array[Rect],
   more_at : Array[Int],
-  glass_out : Array[GlassBox],
   depth : Int,
 ) -> Bool {
   if !self.shift_child_repaintable(id, first, n, depth) { return false }
@@ -1879,14 +1723,12 @@ fn Damage::shift_child_again(
     has_shift_from: true,
     shift_from_x: old_x,
     shift_from_y: old_y,
-    seg_by: 0.0,
     cut: true,
     clip_x0: clip.x0,
     clip_y0: clip.y0,
     clip_x1: clip.x1,
     clip_y1: clip.y1,
   }
-  self.group_glass_at(at_old, k, glass_out, true)
   let r = overlay_reach
   r.clear()
   self.reach_of_at(at_old, r, true)
@@ -1902,7 +1744,6 @@ fn Damage::shift_child_again(
     has_shift_from: true,
     shift_from_x: x,
     shift_from_y: y,
-    seg_by: 0.0,
     cut: true,
     clip_x0: clip.x0,
     clip_y0: clip.y0,
@@ -1941,7 +1782,6 @@ fn Damage::shift_find_walk(
   k : Int,
   more : Array[Rect],
   more_at : Array[Int],
-  glass_out : Array[GlassBox],
   depth : Int,
 ) -> Bool {
   if depth >= group_depth { return false }
@@ -1953,17 +1793,17 @@ fn Damage::shift_find_walk(
     None => return false
   }
   // (a part of a group: which of its `loose` it draws is not told)
-  let whole = g.fixed.loose.is_empty() || (first == 0 && n >= group_whole_n(g))
-  if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, loose=whole) {
-    return depth >= 1 && self.shift_child_again(id, first, n, x, y, old_x, old_y, clip, clean, window, dx, dy, k, more, more_at, glass_out, depth)
+  let loose = (g.live || !g.layers.is_empty()) && first == 0 && n >= group_whole_n(g)
+  if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, loose~) {
+    return depth >= 1 && self.shift_child_again(id, first, n, x, y, old_x, old_y, clip, clean, window, dx, dy, k, more, more_at, depth)
   }
   // (what the shift cannot carry of its own: drawn again where the pixels moved leave it and where it is)
-  if !g.fixed.loose.is_empty() {
+  if loose {
     let x0 = old_x.to_double()
     let y0 = old_y.to_double()
     let x1 = x.to_double()
     let y1 = y.to_double()
-    for b in g.fixed.loose {
+    for b in g.shift_note().loose {
       list_moved_from(Rect::{ x0: b.x0 + x0, y0: b.y0 + y0, x1: b.x1 + x0, y1: b.y1 + y0 }, clean, dx, dy, window, more, more_at, k)
       list_now_at(Rect::{ x0: b.x0 + x1, y0: b.y0 + y1, x1: b.x1 + x1, y1: b.y1 + y1 }, window, more, more_at, k)
     }
@@ -1987,13 +1827,13 @@ fn Damage::shift_find_walk(
     if layers > 0 ||
     (h.cut && (h.clip_x0 > clean.x0 || h.clip_y0 > clean.y0 || h.clip_x1 < clean.x1 || h.clip_y1 < clean.y1)) {
       // (one cut short of the list's clip: what cuts it stays as the rows move; one in a layer: drawn again with it)
-      if !self.shift_child_again(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, k, more, more_at, glass_out, depth + 1) {
+      if !self.shift_child_again(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, k, more, more_at, depth + 1) {
         return false
       }
       extra += hn - 1
       continue
     }
-    if !self.shift_find_walk(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass_out, depth + 1) {
+    if !self.shift_find_walk(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, depth + 1) {
       return false
     }
     extra += hn - 1

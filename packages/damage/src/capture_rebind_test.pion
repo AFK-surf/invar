@@ -139,18 +139,11 @@ fn cr_far_group(kind : Int) -> FixedArray[Float] {
   g
 }
 
+/// A group of glass alone, of no capture.
 fn cr_glass_group(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
   let g = mk_frame([(x, y, w, h, 6)])
-  g[20] = -5.0
   g[7] = 4.0
   g
-}
-
-/// The capsule (group 10), the far units (11, 12) and the bar (13), each by a header.
-fn cr_headed_groups(d : Damage, layer : Bool) -> Unit {
-  d.group_set(10, cr_glass_group(40.0, 40.0, 120.0, 30.0), 1)
-  cr_far_set(d, layer)
-  d.group_set(13, cr_glass_group(40.0, 76.0, 300.0, 60.0), 1)
 }
 
 /// The far groups alone set again.
@@ -159,21 +152,29 @@ fn cr_far_set(d : Damage, layer : Bool) -> Unit {
   d.group_set(12, cr_far_group(if layer { 15 } else { 0 }), 1)
 }
 
-fn cr_headed() -> FixedArray[Float] {
-  gd_frame([(10, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (12, 0, 1, 0.0, 0.0), (13, 0, 1, 0.0, 0.0)])
+/// The capsule, the far units, each by a header (groups 11, 12), and the bar (`h` high), before them where `first`.
+fn cr_headed(first~ : Bool = false, h~ : Double = 60.0) -> FixedArray[Float] {
+  let far = if first { 3 } else { 2 }
+  let a = gd_frame([(11, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0)])
+  gd_head(a, far + 1, 12, 1, 0.0, 0.0)
+  for one in [(1, cr_glass_group(40.0, 40.0, 120.0, 30.0)), (if first { 2 } else { 4 }, cr_glass_group(40.0, 76.0, 300.0, h))] {
+    blit_floats(one.1, 0, a, one.0 * 64, 64)
+    a[one.0 * 64 + 20] = -5.0
+  }
+  a
 }
 
-test "capture rebind: headers, the far groups set again as a blur layer or not, redraw the bar's group" {
+test "capture rebind: headers, the far groups set again as a blur layer or not, redraw the bar" {
   for dir in [false, true] {
     let d = Damage::new()
-    cr_headed_groups(d, dir)
+    cr_far_set(d, dir)
     let _ = gd_next(d, cr_headed())
     cr_far_set(d, !dir)
     let got = gd_next(d, cr_headed())
     debug_assert(!cr_whole(got) && gd_holds(got, 40.0, 76.0, 340.0, 136.0), "next: " + cr_say(got))
     // (the same by the fast path of moved headers)
     let e = Damage::new()
-    cr_headed_groups(e, dir)
+    cr_far_set(e, dir)
     let _ = gd_next(e, cr_headed())
     cr_far_set(e, !dir)
     match gd_moved(e, cr_headed(), [2, 3]) {
@@ -184,10 +185,10 @@ test "capture rebind: headers, the far groups set again as a blur layer or not, 
 }
 
 test "capture rebind: headers, the far groups set again after the bar, leave it alone" {
-  let frame = gd_frame([(10, 0, 1, 0.0, 0.0), (13, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (12, 0, 1, 0.0, 0.0)])
+  let frame = cr_headed(first=true)
   for dir in [false, true] {
     let d = Damage::new()
-    cr_headed_groups(d, dir)
+    cr_far_set(d, dir)
     let _ = gd_next(d, frame)
     cr_far_set(d, !dir)
     let got = gd_next(d, frame)
@@ -209,6 +210,7 @@ test "capture rebind: a blur layer's start and end set again in one group betwee
   blit_floats(cr_glass_group(40.0, 40.0, 120.0, 30.0), 0, frame, 64, 64)
   gd_head(frame, 2, 20, 2, 0.0, 0.0)
   blit_floats(cr_glass_group(40.0, 76.0, 300.0, 60.0), 0, frame, 4 * 64, 64)
+  for k in [1, 4] { frame[k * 64 + 20] = -5.0 }
   for dir in [false, true] {
     let d = Damage::new()
     d.group_set(20, group(dir), 2)

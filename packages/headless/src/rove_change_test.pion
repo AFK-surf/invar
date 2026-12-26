@@ -17,7 +17,7 @@ test "rove change asks each of a thousand members once" {
     }
   })
   assert(calls.v == 1000, "initial reads " + calls.v.to_string())
-  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items[999].node.id(), "last preferred")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items.list()[999].node.id(), "last preferred")
   t.dispose()
 }
 
@@ -53,7 +53,7 @@ test "rove change reads Tab order midway and then adds more members" {
     }
   })
   assert(calls.v == 12, "one interim read and eleven final reads, got " + calls.v.to_string())
-  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items[10].node.id(), "last member takes Tab")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items.list()[10].node.id(), "last member takes Tab")
   t.dispose()
 }
 

@@ -55,7 +55,7 @@ iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](ht
 
 | 层级 | 包列表 | 数量 | 职责说明 |
 |---|---|---:|---|
-| **Layer 0（基础库）** | `collections`、`utf16`、`halt`、`redacted`、`causal`、`dmath`、`color`、`codec`、`signals`、`machine`、`headless_core`、`text`、`shader_source`、`layer0_check` | 14 | 零依赖集合与排序/迭代原语（`OrderedMap`/`OrderedSet`/`Cell`）、UTF-16/UTF-8 文本索引、中止与跨端 IO、敏感信息脱敏、因果追踪、确定性数学（含 0-ULP IEEE-754 编解码）、颜色空间、二进制与 JSON 编解码、细粒度响应式 Signals、有限状态机、无视图纯交互状态机（`headless_core`）、Unicode（Bidi/断行/字素）、可移植 GLSL→MSL/HLSL 着色器词法校验与转译（`shader_source`）及联合检查 |
+| **Layer 0（基础库）** | `collections`、`utf16`、`halt`、`redacted`、`causal`、`dmath`、`color`、`codec`、`signals`、`machine`、`headless_core`、`text`、`shader_source`、`layer0_check` | 14 | 零依赖集合与排序/迭代原语（`OrderedMap`/`OrderedSet`/`LruCache`/`Cell`）、UTF-16/UTF-8 文本索引、中止与跨端 IO、敏感信息脱敏、因果追踪、确定性数学（含 0-ULP IEEE-754 编解码）、颜色空间、二进制与 JSON 编解码、细粒度响应式 Signals、有限状态机、无视图纯交互状态机（`headless_core`）、Unicode（Bidi/断行/字素）、可移植 GLSL→MSL/HLSL 着色器词法校验与转译（`shader_source`）及联合检查 |
 | **Layer 1A（布局与绘制基础）** | `flex`、`pixels`、`paint`、`damage`、`layer1a_check` | 5 | Flexbox 布局、图像解码（PNG/JPEG/WebP）、矢量/圆角/液态玻璃绘制指令、脏区与遮挡裁剪及联合检查 |
 | **Layer 1B（图形与效果引擎）** | `shape`、`svg`、`ui_svg`、`font`、`skia`、`ui_effect`、`layer1b_check` | 7 | 文本塑形、SVG 解析与渲染、字体管理、2D 路径光栅化、后处理效果及联合检查 |
 | **Layer 2（节点树、动效、导航与交互框架）** | `view`、`ui_context`、`headless`、`ui`、`motion`、`editor`、`nav` | 7 | 保留模式纯节点树与 `ViewBlock` 快路径（`view`）、跨 Portal 响应式树作用域上下文（`ui_context`）、无头交互与无障碍原语（`headless`）、主题/输入法/只读选区与超链接/`ui::Worker`/6 道自动 UI 门禁/`InputTape` 回放/桌面缩放拖拽文件手柄/离屏 `Tester`（`ui`）、闭式弹簧与液态物理动效（`motion`，依赖 `view`/`ui`）、多行编辑器与光学放大镜（`editor`）、原生栈与手势导航（`nav`） |

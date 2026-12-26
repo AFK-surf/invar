@@ -13,43 +13,15 @@ fn ld_ref_kept(d : Damage, r : GroupAt, list : Int) -> Bool {
   kept[0]
 }
 
-fn ld_ref_same_pieces(
-  d : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  n_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  count : Int,
-  r : GroupAt,
-  list : Int,
-  still : Bool,
-) -> Bool {
-  let same : Array[Bool] = [true]
-  d.each_group(r, false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+fn ld_ref_still(d : Damage, r : GroupAt, list : Int) -> Bool {
+  let still : Array[Bool] = [true]
+  d.each_group(r, false, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
     match g {
-      None => same[0] = false
-      Some(g) => {
-        if still && g.fixed.live {
-          same[0] = false
-        }
-        if same[0] && g.bands.length() > 0 {
-          let (from, to) = g.drawn(at)
-          for b in g.bands {
-            if b.at < from || b.at >= to {
-              continue
-            }
-            let first = b.first + at.seg_by.to_int()
-            if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
-              same[0] = false
-              break
-            }
-          }
-        }
-      }
+      None => still[0] = false
+      Some(g) => if g.live { still[0] = false }
     }
   })
-  same[0]
+  still[0]
 }
 
 fn ld_ref_known(d : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
@@ -67,7 +39,7 @@ fn ld_ref_untold(d : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
   d.each_group(r, old, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
     match g {
       None => bad[0] = true
-      Some(g) => if g.fixed.unsafe_reach || g.layers.length() > 0 { bad[0] = true }
+      Some(g) => if g.unsafe_reach || g.layers.length() > 0 { bad[0] = true }
     }
   })
   bad[0]
@@ -94,7 +66,7 @@ fn ld_ref_shift(
     match g {
       None => verdict[0] = 2
       Some(g) =>
-      if g.fixed.unsafe_reach || g.layers.length() > 0 {
+      if g.unsafe_reach || g.layers.length() > 0 {
         verdict[0] = 2
       } else if verdict[0] == 0 && !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact, keep) {
         verdict[0] = 1
@@ -117,8 +89,8 @@ fn ld_holder(d : Damage, id : Int, heads : Array[(Int, Double)]) -> Unit {
   let _ = lr_list(d, id, heads)
 }
 
-/// A row's group as a band: its box, then a band of two pieces from 0 (as list_row_shift_test's).
-fn ld_banded() -> FixedArray[Float] {
+/// A row's group of two: its box, then a shape on it.
+fn ld_shaped() -> FixedArray[Float] {
   let g = FixedArray::make(128, 0.0f)
   blit_floats(lr_row(60.0, 0.3), 0, g, 0, 64)
   g[64] = 20.0
@@ -127,25 +99,17 @@ fn ld_banded() -> FixedArray[Float] {
   g[67] = 20.0
   g[69] = 11.0
   g[75] = 1.0
-  g[76] = 0.0
-  g[77] = 2.0
+  g[76] = 8.0
+  g[77] = 8.0
+  g[78] = 100.0
+  g[79] = 20.0
   g[82] = 400.0
   g[83] = 600.0
   g
 }
 
-/// A frame of `n` empty units, then two pieces `v`, `w` (kind 12): the frame, where its pieces start.
-fn ld_pieces(n : Int, v : Float, w : Float) -> (FixedArray[Float], Int) {
-  let a = FixedArray::make((n + 1) * 64, 0.0f)
-  let o = n * 64
-  a[o + 5] = 12.0
-  a[o] = v
-  a[o + 1] = w
-  (a, n)
-}
-
 /// The groups the rows are of: plain (10, 11), drawn from a stream (12), of a projected quad (13), of a blur layer
-/// (14), rounded with a hard clip edge (15), banded (16); holding a header of a plain one (50), of one from a stream and
+/// (14), rounded with a hard clip edge (15), a shape on a box (16); holding a header of a plain one (50), of one from a stream and
 /// a plain one (51), of one not known (52), of itself (53), of a holder (54), of the list (55), of one of a layer (56).
 fn ld_groups() -> Damage {
   let d = Damage::new()
@@ -167,7 +131,7 @@ fn ld_groups() -> Damage {
   round[17] = 0.5
   round[19] = 60.5
   d.group_set(15, round, 1, moves=lr_moves(1))
-  d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
+  d.group_set(16, ld_shaped(), 2, moves=lr_moves(2))
   ld_holder(d, 50, [(10, 0.0)])
   ld_holder(d, 51, [(12, 0.0), (11, 30.0)])
   ld_holder(d, 52, [(999, 0.0)])
@@ -190,7 +154,6 @@ fn ld_row(d : Damage, id : Int, x : Double, y : Double) -> GroupAt {
     n: if n < 1 { 1 } else { n },
     dx: x,
     dy: y,
-    seg_by: 0.0,
     has_shift_from: true, shift_from_x: x.to_float(), shift_from_y: y.to_float(),
     cut: true,
     clip_x0: 0.0, clip_y0: 0.0, clip_x1: 400.0, clip_y1: 600.0,
@@ -205,10 +168,7 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
   // (all kept as frame one, then some set again: those stale, as the kept frame has them)
   let _ = lr_next(d, lr_frame([(100, 2, 0.0, 0.0, 0.0, 400.0)]))
   d.group_set(11, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
-  d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
-  let (prev, seg_old) = ld_pieces(4, 1.0, 1.0)
-  let (inst, seg) = ld_pieces(4, 1.0, 1.0)
-  let (inst2, seg2) = ld_pieces(4, 2.0, 1.0)
+  d.group_set(16, ld_shaped(), 2, moves=lr_moves(2))
   let seen : Array[Bool] = [false, false, false, false, false, false, false, false]
   for id in ld_ids {
     for list in [100, id, 77] {
@@ -224,28 +184,15 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
           debug_assert(untold == ld_ref_untold(d, r, list, old), "row_untold " + id.to_string() + " of " + list.to_string())
           seen[if untold { 2 } else { 3 }] = true
         }
-        for still in [false, true] {
-          for p in [(inst, seg), (inst2, seg2)] {
-            let (now, s) = p
-            let count = now.length() / 64
-            let same = d.row_same_pieces(prev, seg_old, prev.length() / 64, now, s, count, [r], 0, list, still)
-            debug_assert(
-              same == ld_ref_same_pieces(d, prev, seg_old, prev.length() / 64, now, s, count, r, list, still),
-              "row_same_pieces " + id.to_string() + " of " + list.to_string(),
-            )
-            seen[if same { 4 } else { 5 }] = true
-          }
-        }
+        let still = d.row_still(r, list)
+        debug_assert(still == ld_ref_still(d, r, list), "row_still " + id.to_string() + " of " + list.to_string())
+        seen[if still { 4 } else { 5 }] = true
       }
     }
     // (a row of the list itself: none kept, known or told, as each_group's come round)
     let me = ld_row(d, id, 0.0, 0.0)
     debug_assert(!d.row_kept([me], 0, id) && !d.row_known(me, id, false) && d.row_untold(me, id, true), "of itself " + id.to_string())
   }
-  // (the band's pieces changed: a banded row of the same pieces no more)
-  let banded = ld_row(d, 16, 0.0, 0.0)
-  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 64, inst, seg, inst.length() / 64, [banded], 0, 100, false), "same")
-  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 64, inst2, seg2, inst2.length() / 64, [banded], 0, 100, false), "changed")
   debug_assert(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5], "both answers asked of each")
 }
 
@@ -352,7 +299,7 @@ test "list diff fast: rows of groups holding headers kept, drawn again or shifte
     let d = Damage::new()
     lr_rows(d, lr_ids(10, 8))
     ld_holder(d, 50, [(10, 0.0)])
-    d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
+    d.group_set(16, ld_shaped(), 2, moves=lr_moves(2))
     ld_holder(d, 54, [(50, 0.0), (16, 30.0)])
     let ids = [11, 50, 12, 54, 13, 14, 15, 17]
     let n = lr_list(d, 100, lr_at(ids))

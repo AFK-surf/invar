@@ -54,8 +54,7 @@ pub struct RadioGroup[K] {
   priv now : () -> K
   priv choose : (K) -> Unit
   priv off : () -> Bool
-  priv items : Array[GroupEntry[K]]
-  priv mut prune_due : Bool
+  priv items : Members[GroupEntry[K]]
   priv rove : RovingFocus
   priv building : signals::Ref[Bool]
   priv stops : Array[(view::View, () -> Unit)]
@@ -171,15 +170,13 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
   let manual = manual.unwrap_or(false)
 
   let setup = fn(v : view::View) {
-    let items : Array[GroupEntry[K]] = []
+    let items : Members[GroupEntry[K]] = Members::new(fn(e) { e.node })
     let rove = RovingFocus::new(axis=axis, roving=false, wraps=true, rtl?=rtl)
     let building = signals::ref_new(true)
     let stops : Array[(view::View, () -> Unit)] = []
     let refocus : signals::Ref[Option[(view::View, K)]] = signals::ref_new(Option::None)
-    let rg : RadioGroup[K] = RadioGroup::{ kind: kind, selected: selected, now: chosen, choose: choose, off: disabled, items: items, prune_due: false, rove: rove, building: building, stops: stops, refocus: refocus }
+    let rg : RadioGroup[K] = RadioGroup::{ kind: kind, selected: selected, now: chosen, choose: choose, off: disabled, items: items, rove: rove, building: building, stops: stops, refocus: refocus }
     look(v, rg)
-    // Establish the initial fallback order once, before binding the Tab stops.
-    sort_views_by_tree_order(rove.items, fn(e) { e.node })
     // (the keyboard handed on as the tab chosen after a close comes: its node made by then)
     if kind is GroupKind::Tab {
       v.reacts(chosen, fn(_) { rg.hand_on() }, at_start=false) |> ignore
@@ -208,16 +205,10 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
       }
       match rove.step(k.code) {
         Some(target_node) => {
-          if !manual {
-            for let mut i = 0; i < items.length(); i = i + 1 {
-              let target = items[i]
-              if target.node.same(target_node) {
-                let next_key = (target.key)()
-                if next_key != chosen() {
-                  choose(next_key)
-                }
-                break
-              }
+          if !manual && items.get(member_id(target_node)) is Some(target) {
+            let next_key = (target.key)()
+            if next_key != chosen() {
+              choose(next_key)
             }
           }
           true
@@ -236,34 +227,23 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
 }
 
 ///|
-/// Shared per-group Tab-stop calculation in visual tree order (tracks membership via `self.rove.made`
+/// Shared per-group Tab-stop calculation in visual tree order (tracks membership
 /// and scoped ancestor slot/root order changes, with O(1) previous-winner fast path on reorder).
 // single shared Tab-stop candidate evaluation for RadioGroup / TabList.
-fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[RoveId]) -> Option[RoveId] {
+fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[MemberId]) -> Option[MemberId] {
   if (self.off)() {
     return Option::None
   }
-  self.rove.track_members()
-  track_views_slot_order(self.items, fn(e) { e.node })
+  let items = self.items.followed()
   let cur = (self.now)()
-  match prev {
-    Some(prev_id) => {
-      for let mut i = 0; i < self.items.length(); i = i + 1 {
-        let e = self.items[i]
-        if rove_id(e.node) == prev_id {
-          if view_attached(e.node) && e.node.takes_input() && !(e.off)() && (e.key)() == cur {
-            return Some(prev_id)
-          }
-          break
-        }
-      }
+  if prev is Some(prev_id) && self.items.get(prev_id) is Some(e) {
+    if view_attached(e.node) && e.node.takes_input() && !(e.off)() && (e.key)() == cur {
+      return prev
     }
-    _ => ()
   }
   let matched : Array[view::View] = []
   let enabled : Array[view::View] = []
-  for let mut i = 0; i < self.items.length(); i = i + 1 {
-    let e = self.items[i]
+  for e in items {
     if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
       let e_key = (e.key)()
       if e_key == cur {
@@ -283,10 +263,9 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[RoveId]) -
 fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   guard self.refocus.v is Some((gone, gone_key)) else { return }
   let cur = signals::untracked(self.now)
-  // sort radio/tab entries in visual tree order and exclude parked/leaving items on close fallback.
-  sort_views_by_tree_order(self.items, fn(e) { e.node })
+  // radio/tab entries in visual tree order, parked/leaving items excluded on close fallback.
   let live : Array[GroupEntry[K]] = Array::with_capacity(self.items.length())
-  for e in self.items {
+  for e in self.items.shown() {
     if view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && !e.node.same(gone) && !signals::untracked(e.off) {
       live.push(e)
     }
@@ -332,15 +311,8 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     let off = match disabled { Some(f) => radio_item_off(self.off, f), None => self.off }
     let able = radio_item_able(off)
     let on = fn() { (self.now)() == key() }
-    self.items.push(GroupEntry::{ node: v, key: key, off: item_off })
-    self.rove.add_member(v, off, default_false, !self.building.v)
-    v.owns(fn() {
-      if !self.prune_due && !self.items.is_empty() {
-        self.prune_due = true
-        signals::after_flush(fn() { self.prune() })
-      }
-    })
-    |> ignore
+    self.items.add(GroupEntry::{ node: v, key: key, off: item_off })
+    self.rove.add_member(v, off, default_false)
     let close = match on_close {
       Some(f) if self.kind is GroupKind::Tab =>
       fn() {
@@ -381,14 +353,14 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
               }
               .Up if horizontal.v.unwrap_or(radio_across(d)) => {
                 match preview(Some(d)) {
-                  Some(k) =>
-                  { for let mut i = 0; i < self.items.length(); i = i + 1 {
-                    let item = self.items[i]
-                    if item.node.alive() && !(item.off)() && (item.key)() == k {
-                      item.node.press() |> ignore
-                      break
+                  Some(k) => {
+                    for item in self.items.list() {
+                      if item.node.alive() && !(item.off)() && (item.key)() == k {
+                        item.node.press() |> ignore
+                        break
+                      }
                     }
-                  } }
+                  }
                   None => if v.finger_target(d.wx, d.wy) { v.press() |> ignore }
                 }
                 preview(None) |> ignore
@@ -444,18 +416,6 @@ fn radio_item_off(group : () -> Bool, item : () -> Bool) -> () -> Bool {
   fn() { group() || item() }
 }
 
-fn RadioGroup::prune[K : Eq](self : RadioGroup[K]) -> Unit {
-  self.prune_due = false
-  let mut write = 0
-  for read, e in self.items {
-    if e.node.alive() && e.node.tree.alive() > 0 {
-      if read != write { self.items[write] = e }
-      write += 1
-    }
-  }
-  self.items.truncate(write)
-}
-
 fn radio_item_bind_close_key(v : view::View, off : () -> Bool, closes : () -> Bool, close : () -> Unit) -> Unit {
   v.on_key(fn(e) {
     if e.mods == 0 && (e.code == group_key_delete || e.code == group_key_backspace) && v.focused() && !off() && closes() {
@@ -498,6 +458,6 @@ fn radio_across(d : view::Drag) -> Bool {
   (d.x - d.ox).abs() > (d.y - d.oy).abs()
 }
 
-fn radio_bind_stop(v : view::View, stop_sel : signals::Keyed[RoveId]) -> Unit {
-  v.tab_stop(.By(fn() { stop_sel.has(rove_id(v)) })) |> ignore
+fn radio_bind_stop(v : view::View, stop_sel : signals::Keyed[MemberId]) -> Unit {
+  v.tab_stop(.By(fn() { stop_sel.has(member_id(v)) })) |> ignore
 }

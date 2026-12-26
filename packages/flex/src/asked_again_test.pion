@@ -1,0 +1,366 @@
+// A container is asked what it comes to, and then, by what holds it, what it comes to at the width or the height that
+// was: where nothing in it read that it was not given it, that is not worked out again (undef_unread), and it is what a
+// container asked just that from the start comes to.
+
+///|
+fn again_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("asked_again_test: " + msg)
+  }
+}
+
+///|
+fn again_near(a : Double, b : Double) -> Bool {
+  (!known(a) && !known(b)) || (a - b).abs() < 1.0e-6
+}
+
+///|
+/// Words as wide as `parts`, a space of 4 between them, broken where a line has not the room for the next, or `on_one`
+/// line; each line 18 tall: as wide as its widest.
+fn again_words(parts : Array[Double], on_one : Bool) -> Node {
+  let n = Node::new()
+  n.set_measure(fn(width : Double, wm : MeasureMode, height : Double, hm : MeasureMode) -> (Double, Double) {
+    let room = if on_one || wm is Undefined { 1.0e9 } else { width }
+    let mut lines = 1
+    let mut line = 0.0
+    let mut widest = 0.0
+    for p in parts {
+      if line > 0.0 && line + 4.0 + p > room + 0.001 {
+        lines += 1
+        line = 0.0
+      }
+      line = if line > 0.0 { line + 4.0 + p } else { p }
+      widest = fmax(widest, line)
+    }
+    (if wm is Exactly { width } else { fmin(widest, if wm is Undefined { 1.0e9 } else { width }) }, if hm is Exactly { height } else { lines.to_double() * 18.0 })
+  })
+  n
+}
+
+///|
+/// A tree of `depth` levels, every die thrown from `seed`: the same from the same. (Left out, as what these come to is by what
+/// they were asked first: words as tall as a ratio of their width; what is as tall as a share of what it holds, which is
+/// by the room that is in; what is on its way, as big as it was going to be.)
+fn again_tree(seed : Array[Int], depth : Int) -> Node {
+  let die = fn(n : Int) -> Int {
+    seed[0] = (seed[0] * 1103 + 12289) % 1000003
+    (seed[0] / 7) % n
+  }
+  let dim = fn() -> Dim {
+    match die(12) {
+      0 => Dim::Pct([25.0, 50.0, 100.0, 120.0][die(4)])
+      2 => Dim::Within([10.0, 40.0][die(2)])
+      _ => Dim::Pt([12.0, 20.5, 40.0, 60.0, 90.0, 150.0][die(6)])
+    }
+  }
+  let kind = if depth == 0 { die(3) } else { 3 + die(3) }
+  // (words held to a most on one line: measured in room without end, they are as tall as they are there)
+  let held = kind < 2 && die(2) == 0
+  let n = if kind < 2 {
+    let parts : Array[Double] = []
+    for _ in 0..<[2, 1, 3, 4, 5][die(5)] {
+      parts.push(8.0 + die(60).to_double() * 0.75)
+    }
+    again_words(parts, held)
+  } else {
+    Node::new()
+  }
+  if kind >= 3 {
+    n.set_style_fits(die(16) == 0)
+    for _ in 0..<[2, 1, 2, 3, 4][die(5)] {
+      n.add(again_tree(seed, if die(3) == 1 { 0 } else { depth - 1 }))
+    }
+    n.set_style_direction([FlexDirection::Row, FlexDirection::Row, FlexDirection::Column, FlexDirection::Column, FlexDirection::RowReverse, FlexDirection::ColumnReverse][die(6)])
+    if die(8) == 0 { n.set_style_wrap(FlexWrap::Wrap) }
+    if die(3) == 0 { n.set_style_justify([Align::Center, Align::FlexEnd, Align::SpaceBetween][die(3)]) }
+    if die(2) == 0 { n.set_style_align_items([Align::Center, Align::FlexStart, Align::FlexEnd, Align::Baseline][die(4)]) }
+    if die(3) == 0 { n.set_style_gap_pt([0.0, 2.0, 8.0][die(3)], [0.0, 4.0, 8.0][die(3)]) }
+    if die(20) == 0 { n.style_mut().set_gap_col(Dim::Pct(10.0)) }
+    if die(20) == 0 { n.style_mut().set_gap_row(Dim::Pct(10.0)) }
+    if die(3) == 0 { n.set_style_padding_pt(die(3).to_double() * 4.0, die(3).to_double() * 3.0, die(3).to_double() * 4.0, 2.5) }
+    if die(14) == 0 { n.set_style_overflow(Overflow::Scroll) }
+    if die(20) == 0 { n.set_style_gone_empty(true) }
+    if die(20) == 0 { n.set_style_rows_grid(2.0) }
+  }
+  if die(4) == 0 { n.set_style_width(dim()) }
+  if die(4) == 0 { n.set_style_height(dim()) }
+  if die(7) == 0 { n.set_style_min_width(dim()) }
+  if die(7) == 0 { n.set_style_min_height(dim()) }
+  if held { n.set_style_max_width(if die(4) == 0 { dim() } else { Dim::Pct([50.0, 100.0, 100.0][die(3)]) }) }
+  if kind >= 2 && die(7) == 0 { n.set_style_max_width(dim()) }
+  if die(7) == 0 { n.set_style_max_height(dim()) }
+  let grows = die(4) == 0
+  if grows { n.set_style_grow(1.0) }
+  if die(3) == 0 { n.set_style_shrink(1.0) }
+  if die(if grows { 2 } else { 8 }) == 0 { n.style_mut().set_basis(dim()) }
+  if die(6) == 0 { n.set_style_align_self([Align::Stretch, Align::Center, Align::FlexStart, Align::Baseline][die(4)]) }
+  if die(8) == 0 { n.set_style_margin_left([Dim::Pt(6.0), Dim::Pt(-4.0), Dim::Pct(10.0), Dim::Auto][die(4)]) }
+  if die(8) == 0 { n.set_style_margin_top([Dim::Pt(6.0), Dim::Pt(-4.0), Dim::Pct(10.0), Dim::Auto][die(4)]) }
+  if die(14) == 0 { n.style_mut().set_padding_left(Dim::Pct(10.0)) }
+  if kind >= 2 && die(16) == 0 { n.set_style_aspect(1.5) }
+  if die(16) == 0 { n.set_style_min_held(true) }
+  if die(20) == 0 { n.set_style_box_sizing(BoxSizing::ContentBox) }
+  if die(24) == 0 { n.set_style_position(PositionType::Absolute) }
+  if die(24) == 0 { n.set_style_display(if die(2) == 0 { Display::DisplayNone } else { Display::Contents }) }
+  if die(24) == 0 { n.set_style_no_gap(true) }
+  if die(24) == 0 { n.set_style_stretch_past_max(true) }
+  if die(24) == 0 { n.style_mut().set_soft_min(6.0) }
+  if die(24) == 0 { n.set_style_drop(1) }
+  n
+}
+
+///|
+/// What `n` comes to asked so, and whether that was kept of it already.
+fn again_ask(n : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb : (Double, Double), perform : Bool) -> (Double, Double, Bool) {
+  let worked = counters[0]
+  let w = size_node(n, kw, kh, aw, ah, cb.0, cb.1, perform)
+  (w, ls.out_h, counters[0] == worked)
+}
+
+///|
+/// Whether all of `a`'s tree is laid out as all of `b`'s is, in what each shows.
+fn again_same_places(a : Node, b : Node) -> Bool {
+  if !again_near(a.left, b.left) || !again_near(a.top, b.top) || !again_near(a.width, b.width) || !again_near(a.height, b.height) {
+    return false
+  }
+  if a.left_out() && b.left_out() {
+    return true
+  }
+  for i in 0..<a.kid_count() {
+    if !again_same_places(a.kid_at(i), b.kid_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// What is wrong with a tree `make` makes (alike each time) asked again at the width or the height it came to, in `aw` ×
+/// `ah` of room and the containing block `cb`; empty for nothing. `seen` counts what was kept: as wide, as tall, both.
+fn again_wrong(make : () -> Node, aw : Double, ah : Double, cb : (Double, Double), seen : Array[Int]) -> String {
+  let one = make()
+  let outer = start_layout()
+  let (w, h, _) = again_ask(one, undef, undef, aw, ah, cb, false)
+  let (w1, h1, kept_w) = again_ask(one, w, undef, w, ah, cb, false)
+  let (w2, h2, kept_h) = again_ask(one, undef, h, aw, h, cb, false)
+  let mut wrong = ""
+  if kept_w {
+    seen[0] += 1
+    let (fw, fh, _) = again_ask(make(), w, undef, w, ah, cb, false)
+    if !again_near(w1, fw) || !again_near(h1, fh) {
+      wrong = "as wide as it came to (\{w} x \{h}), \{w1} x \{h1}; asked that from the start \{fw} x \{fh}"
+    }
+  }
+  if kept_h && wrong == "" {
+    seen[1] += 1
+    let (fw, fh, _) = again_ask(make(), undef, h, aw, h, cb, false)
+    if !again_near(w2, fw) || !again_near(h2, fh) {
+      wrong = "as tall as it came to (\{w} x \{h}), \{w2} x \{h2}; asked that from the start \{fw} x \{fh}"
+    }
+  }
+  finish_layout(outer)
+  if wrong != "" || !kept_w || !kept_h {
+    return wrong
+  }
+  seen[2] += 1
+  let two = make()
+  let three = make()
+  let outer = start_layout()
+  again_ask(two, undef, undef, aw, ah, cb, false) |> ignore
+  again_ask(two, w, h, w, h, cb, true) |> ignore
+  let enabled = ls.pre_enabled
+  ls.pre_enabled = false
+  again_ask(three, w, h, w, h, cb, true) |> ignore
+  ls.pre_enabled = enabled
+  finish_layout(outer)
+  if again_same_places(two, three) { "" } else { "laid out at \{w} x \{h} as it was measured, not as laid out at that from the start" }
+}
+
+///|
+/// `n` and all it holds, each after what holds it, and which of them that is (`ups`).
+fn again_all(n : Node, up : Int, nodes : Array[Node], ups : Array[Int]) -> Unit {
+  let at = nodes.length()
+  nodes.push(n)
+  ups.push(up)
+  for i in 0..<n.kid_count() {
+    again_all(n.kid_at(i), at, nodes, ups)
+  }
+}
+
+///|
+/// The `step`th change to one of `n`'s tree, told as a change is.
+fn again_change(n : Node, step : Int) -> Unit {
+  let nodes : Array[Node] = []
+  let ups : Array[Int] = []
+  again_all(n, -1, nodes, ups)
+  let mut at = (step * 7 + 3) % nodes.length()
+  let changed = nodes[at]
+  match step {
+    0 => changed.set_style_width(Dim::Pt(33.0))
+    1 => changed.set_style_height(Dim::Pt(21.0))
+    2 => changed.set_style_width(Dim::Auto)
+    _ => changed.set_style_grow(1.0)
+  }
+  while at >= 0 {
+    nodes[at].set_dirty(true)
+    at = ups[at]
+  }
+}
+
+///|
+/// What is wrong with a tree `make` makes (alike each time), `w` × `h`, measured at another width from outside, then laid
+/// out again after each of four changes and in three other rooms, beside one laid out so from nothing; empty for nothing.
+fn again_wrong_later(make : () -> Node, w : Double, h : Double) -> String {
+  let one = make()
+  compute(one, width=w, height=h, round=false)
+  measured_height(one, w * 0.7) |> ignore
+  for step in 0..<7 {
+    if step < 4 {
+      again_change(one, step)
+    }
+    let room = [w, w, w, w, w * 1.5, w * 0.6, w][step]
+    compute(one, width=room, height=h, round=false, reuse=true)
+    let fresh = make()
+    for i in 0..<4 {
+      if i <= step { again_change(fresh, i) }
+    }
+    compute(fresh, width=room, height=h, round=false)
+    if !again_same_places(one, fresh) {
+      return if step < 4 { "after change \{step}" } else { "\{room} wide" } + ", not as laid out so from nothing"
+    }
+  }
+  ""
+}
+
+///|
+test "asked again: at the width or the height it came to, a container is what one asked that from the start is, and is laid out as it" {
+  let seen : Array[Int] = [0, 0, 0]
+  let rooms : Array[Double] = [undef, 30.0, 80.0, 140.0, 300.0]
+  for k in 0..<6000 {
+    let cb = (rooms[(k / 25) % 5], rooms[(k / 125) % 5])
+    let make = fn() -> Node { again_tree([k * 97 + 11], 3) }
+    let wrong = again_wrong(make, rooms[k % 5], rooms[(k / 5) % 5], cb, seen)
+    again_check(wrong == "", "\{k}: " + wrong)
+  }
+  again_check(seen[0] > 500 && seen[1] > 500 && seen[2] > 300, "kept as wide \{seen[0]}, as tall \{seen[1]}, both \{seen[2]}")
+}
+
+///|
+test "asked again: laid out again, something in it changed or its room another, a tree is as one laid out so from nothing" {
+  for k in 0..<2000 {
+    let make = fn() -> Node { again_tree([k * 97 + 11], 3) }
+    let wrong = again_wrong_later(make, [200.0, 30.0, 80.0, 140.0, 300.0][k % 5], [undef, 30.0, 80.0, 140.0, 300.0][(k / 5) % 5])
+    again_check(wrong == "", "\{k}: " + wrong)
+  }
+}
+
+///|
+test "asked again: what reads the width or the height it was not given is worked out again at it" {
+  let seen : Array[Int] = [0, 0, 0]
+  // words on their way along a row: of no width yet, and of none as tall as each on a line of its own
+  let coming = fn() -> Node {
+    let row = Node::new()
+    row.set_style_direction(FlexDirection::Row)
+    let words = again_words([20.0, 10.0], false)
+    let come = words.style_mut().come_mut()
+    come.come_now = 9.0
+    come.come_across = true
+    row.add(words)
+    row
+  }
+  let wrong = again_wrong(coming, 80.0, undef, (undef, undef), seen)
+  again_check(wrong == "" && seen[0] == 0, "on its way: \{seen[0]} kept, " + wrong)
+  // a column that wraps, no narrower than what it holds: measured taller than it comes to, and two columns, wider, where
+  // it has only that down it
+  let wrapped = fn() -> Node {
+    let row = Node::new()
+    row.set_style_direction(FlexDirection::Row)
+    row.set_style_align_items(Align::Center)
+    let column = Node::new()
+    column.set_style_direction(FlexDirection::Column)
+    column.set_style_wrap(FlexWrap::Wrap)
+    column.set_style_min_held(true)
+    column.add(again_words([60.0], false))
+    column.add(again_words([40.0, 40.0], false))
+    row.add(column)
+    row
+  }
+  let wrong = again_wrong(wrapped, 70.0, 300.0, (undef, undef), seen)
+  again_check(wrong == "" && seen[1] == 0, "wrapped: \{seen[1]} kept, " + wrong)
+  // words broken in the most of what holds them in room without end too: on one line, 40 wide, where the height is less
+  let cut = fn() -> Node {
+    let row = Node::new()
+    row.set_style_direction(FlexDirection::Row)
+    row.set_style_align_items(Align::Center)
+    row.set_style_max_width(Dim::Pt(60.0))
+    row.add(again_words([40.0, 40.0], false))
+    row
+  }
+  let cb = (undef, undef)
+  let (one, fresh) = (cut(), cut())
+  let outer = start_layout()
+  let (w, h, _) = again_ask(one, undef, undef, undef, undef, cb, false)
+  let (w1, h1, kept) = again_ask(one, undef, 18.0, 100.0, 18.0, cb, false)
+  let (fw, fh, _) = again_ask(fresh, undef, 18.0, 100.0, 18.0, cb, false)
+  finish_layout(outer)
+  again_check(w == 40.0 && h == 36.0 && !kept && w1 == fw && h1 == fh, "cut: \{w} x \{h}, then \{w1} x \{h1}, from the start \{fw} x \{fh}")
+}
+
+///|
+test "asked again: rows as wide as each other are measured once, all each holds once, and laid out where they were measured to be" {
+  let list = Node::new()
+  list.set_style_direction(FlexDirection::Column)
+  for _ in 0..<10 {
+    let row = Node::new()
+    row.set_style_direction(FlexDirection::Row)
+    row.set_style_align_items(Align::Center)
+    row.set_style_padding_pt(8.0, 5.0, 8.0, 5.0)
+    let label = Node::new()
+    label.set_style_direction(FlexDirection::Row)
+    let words = again_words([50.0], true)
+    words.set_style_max_width(Dim::Pct(100.0))
+    label.add(words)
+    row.add(label)
+    list.add(row)
+  }
+  let cb = (undef, undef)
+  let outer = start_layout()
+  let (sizes, leaves) = (counters[0], counters[2])
+  let (w, h, _) = again_ask(list, undef, undef, 300.0, undef, cb, false)
+  let (kept_w, kept_h) = (again_ask(list, w, undef, w, undef, cb, false).2, again_ask(list, undef, h, 300.0, h, cb, false).2)
+  let measured = (counters[0] - sizes, counters[2] - leaves)
+  again_ask(list, w, h, w, h, cb, true) |> ignore
+  let laid = (counters[0] - sizes - measured.0, counters[2] - leaves)
+  finish_layout(outer)
+  again_check(w == 66.0 && h == 280.0, "\{w} x \{h}")
+  again_check(measured.0 == 31 && measured.1 == 10, "\{measured.0} sizes worked out of 31, words measured \{measured.1} times")
+  again_check(kept_w && kept_h, "at the width it came to \{kept_w}, at the height \{kept_h}")
+  again_check(laid.0 == 31 && laid.1 == 10, "laid out: \{laid.0} sizes, words measured \{laid.1} times")
+  let last = list.kid_at(9)
+  again_check(last.top == 252.0 && last.width == 66.0 && last.height == 28.0 && last.kid_at(0).kid_at(0).width == 50.0, "the last at \{last.top}")
+}
+
+///|
+test "asked again: a row whose least is over its most breaks what it holds at its least, as laid out at it" {
+  for shrinks in [1.0, 0.0] {
+    let make = fn() -> (Node, Node) {
+      let row = Node::new()
+      row.set_style_direction(FlexDirection::Row)
+      row.set_style_min_width(Dim::Pt(90.0))
+      row.set_style_max_width(Dim::Pt(41.0))
+      let words = again_words([43.0, 43.0, 43.0], false)
+      words.set_style_shrink(shrinks)
+      row.add(words)
+      (row, words)
+    }
+    let holder = Node::new()
+    holder.set_style_direction(FlexDirection::Row)
+    let (row, words) = make()
+    holder.add(row)
+    let page = Node::new()
+    page.add(holder)
+    compute(page, width=300.0, height=260.0, round=false)
+    // (three words of 43, two to a line of 90: two lines of 18)
+    again_check(row.width == 90.0 && row.height == 36.0 && words.height == 36.0, "least over most: \{row.width} x \{row.height}, words \{words.height}")
+  }
+}
