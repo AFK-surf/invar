@@ -1,0 +1,988 @@
+// iOS's Back is a tap (its floating button's): no gesture to follow, and tapped again sooner than what it did is over.
+// One tap, one level: another before a double tap's time is over, or before the page it sent off is there, is that one
+// said again, and does nothing. Whatever else sends a page off holds up none, and elsewhere a back is a key's or a
+// gesture's, each its own.
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+fn bo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("back_once_test: \{msg}")
+  }
+}
+
+///|
+/// Pages "a", "b", "c" (the last on top) in the window's tree, at rest, `over` said over them; each page nodes of the
+/// tree's, or an `old` view in it.
+fn bo_pages(platform : Int, over? : (view::View) -> Unit, old? : Bool) -> (Tester, Nav[String]) {
+  let nav = Nav::new("a")
+  nav.push("b")
+  nav.push("c")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      nav_view(root, nav, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+        if old == Some(true) { None } else { Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.words(p) }) })) }
+      })
+      |> ignore
+      match over {
+        Some(f) => f(root)
+        None => ()
+      }
+    },
+    w=390.0,
+    h=844.0,
+    platform=platform,
+  )
+  t.run_for(move_most_ms)
+  bo_check(nav.depth() == 3 && nav.mode == 0, "three pages at rest, got \{nav.depth()} in mode \{nav.mode}")
+  (t, nav)
+}
+
+///|
+/// The same pages drawn by an old view (Ctx::nav), its slides the frames', `over` built after them.
+fn bo_old_pages(platform : Int, over? : (Ctx) -> Unit) -> (Tester, Nav[String]) {
+  let nav = Nav::new("a")
+  nav.push("b")
+  nav.push("c")
+  let t = Tester::new(fn(c) {
+    c.nav(nav, fn(p) { c.text(p) |> ignore }) |> ignore
+    match over {
+      Some(f) => f(c)
+      None => ()
+    }
+  }, w=390.0, h=844.0, platform=platform)
+  t.run_for(move_most_ms)
+  bo_check(nav.depth() == 3 && nav.mode == 0, "three pages at rest, got \{nav.depth()} in mode \{nav.mode}")
+  (t, nav)
+}
+
+///|
+/// The ways a stack is drawn, and iOS's pages drawn so.
+fn bo_ways() -> Array[(String, () -> (Tester, Nav[String]))] {
+  [
+    ("the tree's", fn() { bo_pages(1) }),
+    ("old pages in the tree's", fn() { bo_pages(1, old=true) }),
+    ("an old view's", fn() { bo_old_pages(1) }),
+  ]
+}
+
+///|
+/// The system's back as the host hands it on: where the app has said it takes back. Whether it was handed on, which is
+/// what the system is answered.
+fn bo_back() -> Bool {
+  fake_host_dispatch_back(0, 2, 0.0, 1.0, 0)
+}
+
+///|
+/// Where the page on top (or the one going off) is now, in its widths off to its side.
+fn bo_at(t : Tester, nav : Nav[String]) -> Double {
+  nav.p_at(t.time())
+}
+
+///|
+fn bo_rests(nav : Nav[String], depth : Int, when : String) -> Unit {
+  bo_check(nav.depth() == depth, "\{when}: \{depth} pages, got \{nav.depth()}")
+  bo_check(nav.mode == 0 && nav.offset() == 0.0, "\{when}: at rest, got mode \{nav.mode} at \{nav.offset()}")
+}
+
+///|
+/// A finger down on the page's left edge and on to `x`, a frame each step, still down.
+fn bo_swipe(t : Tester, x : Double) -> Unit {
+  t.touch(0, 5.0, 400.0)
+  for i in 1..=8 {
+    t.advance(input_step_ms)
+    t.touch(1, 5.0 + (x - 5.0) * i.to_double() / 8.0, 400.0)
+    t.draw()
+  }
+}
+
+///|
+test "iOS: the system's back tapped twice goes back one page" {
+  for way in bo_ways() {
+    let (drawn, pages) = way
+    for apart in [0.0, 5.0, 50.0, 120.0, 250.0] {
+      let what = "\{drawn}, tapped twice \{apart} ms apart"
+      let (t, nav) = pages()
+      bo_check(bo_back() && nav.depth() == 2, "\{what}: the first goes back, \{nav.depth()} pages")
+      if apart > input_step_ms { t.run_for(apart) } else { t.advance(apart) }
+      // (answered as taken; an old view's page in the tree says it takes back as it is next built, before that nothing
+      // is told)
+      let took = bo_back()
+      bo_check(took || (apart < input_step_ms && drawn == "old pages in the tree's"), "\{what}: the second is answered as taken")
+      bo_check(nav.depth() == 2, "\{what}: one page gone, \{nav.depth()} left")
+      t.run_for(move_most_ms)
+      bo_rests(nav, 2, what)
+      bo_check(bo_back(), "\{what}: the next is a back of its own")
+      t.run_for(move_most_ms)
+      bo_rests(nav, 1, "\{what}, then once more")
+      bo_check(!bo_back(), "\{what}: at the first page the system is told nothing took it")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "iOS: the system's back tapped while the page it sent off still slides: that page goes on to its end, no other goes" {
+  for way in bo_ways() {
+    let (drawn, pages) = way
+    let (t, nav) = pages()
+    bo_check(bo_back() && nav.depth() == 2, "\{drawn}: a page sent off")
+    // (its first frame late: an old view's page is on its way from that one)
+    t.advance(60.0)
+    t.draw()
+    let end = nav.rest()
+    // (past a double tap's time; a frame short of its end)
+    for left in [30.0, 17.0] {
+      t.run_for(end - t.time() - left)
+      let was = bo_at(t, nav)
+      bo_check(nav.mode == 2 && bo_back() && nav.depth() == 2, "\{drawn}, \{left} ms before its end: answered as taken, \{nav.depth()} pages")
+      bo_check(nav.rest() == end && (bo_at(t, nav) - was).abs() < 1.0e-9, "\{drawn}, \{left} ms before its end: it goes on as it did")
+    }
+    // (there: an old view's, as late as its first frame may have been)
+    t.advance(end - t.time() + (if nav.hosted is Some(_) { 1.0 } else { nav_late_most }))
+    bo_check(bo_back() && nav.depth() == 1, "\{drawn}: the next is a back of its own, \{nav.depth()} pages")
+    t.run_for(move_most_ms)
+    bo_rests(nav, 1, drawn)
+    t.dispose()
+  }
+}
+
+///|
+test "iOS: both taps of a double tap are on the run's tape, and played again they go back one page as they did" {
+  for way in bo_ways() {
+    let (drawn, pages) = way
+    let (t, nav) = pages()
+    t.start_tape()
+    bo_check(bo_back() && nav.depth() == 2, "\{drawn}: the first goes back, \{nav.depth()} pages")
+    t.run_for(120.0)
+    bo_check(bo_back() && nav.depth() == 2, "\{drawn}: the second does nothing, \{nav.depth()} pages")
+    t.run_for(move_most_ms)
+    let tape = t.tape()
+    t.dispose()
+    let taps = tape.split("\"back\"").length() - 1
+    bo_check(taps == 2, "\{drawn}: both on the tape, got \{taps}")
+    let (again, nav_again) = pages()
+    let rows = again.replay_frames(tape)
+    bo_rests(nav_again, 2, "\{drawn}, played again")
+    bo_check(rows.length() > 1, "\{drawn}: its frames drawn again, got \{rows.length()}")
+    for row in rows {
+      bo_check(row.1 == row.2, "\{drawn}: frame \{row.0} as it was")
+    }
+    again.dispose()
+  }
+}
+
+///|
+/// How an app that takes back itself may go back as it is told: what it does to the stack, the pages left of five.
+fn bo_goes() -> Array[(String, (Nav[String]) -> Unit, Int)] {
+  let child = Nav::new("child")
+  [
+    ("pop", fn(nav) { nav.pop() |> ignore }, 4),
+    ("pop_to", fn(nav) { nav.pop_to(nav.depth() - 1) |> ignore }, 4),
+    ("pop_onto", fn(nav) { nav.pop_onto("under") }, 5),
+    (
+      "pop twice",
+      fn(nav) {
+        nav.pop() |> ignore
+        nav.pop() |> ignore
+      },
+      3,
+    ),
+    // (another stack asked first, which has none to go back to)
+    ("the other's pop, then pop", fn(nav) { if !child.pop() { nav.pop() |> ignore } }, 4),
+    (
+      "pop till two are gone",
+      fn(nav) {
+        let left = nav.depth() - 2
+        while nav.depth() > left && nav.pop() {
+          ()
+        }
+      },
+      3,
+    ),
+  ]
+}
+
+///|
+test "iOS: an app that goes back by itself is told of a tap once, not again while the page it sent off slides" {
+  for old in [false, true] {
+    for way in bo_goes() {
+      let (how, go, left) = way
+      let what = "\{how}, old view \{old}"
+      let told = signals::ref_new(0)
+      let stack : signals::Ref[Option[Nav[String]]] = signals::ref_new(None)
+      let tell = fn() {
+        told.v = told.v + 1
+        if stack.v is Some(nav) { go(nav) }
+      }
+      let (t, nav) = if old {
+        bo_old_pages(1, over=fn(c) { c.take_back(tell) })
+      } else {
+        bo_pages(1, over=fn(root) { root.box(fn(v) { v.over(true).takes_back(tell) |> ignore }) |> ignore })
+      }
+      stack.v = Some(nav)
+      nav.push("d")
+      nav.push("e")
+      t.run_for(move_most_ms)
+      bo_check(bo_back() && told.v == 1, "\{what}: told")
+      bo_check(nav.depth() == left && nav.mode == 2, "\{what}: \{left} pages left, got \{nav.depth()} in mode \{nav.mode}")
+      // (past a double tap's time)
+      t.run_for(double_tap_ms + 20.0)
+      bo_check(nav.mode == 2 && bo_back(), "\{what}: answered as taken")
+      bo_check(told.v == 1 && nav.depth() == left, "\{what}: not told, told \{told.v}, \{nav.depth()} pages")
+      t.run_for(move_most_ms)
+      bo_rests(nav, left, what)
+      bo_check(bo_back() && told.v == 2, "\{what}: then told, got \{told.v}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "iOS: the system's back tapped again before the page it sent off is there is that tap said again, whatever changes meanwhile" {
+  for old in [false, true] {
+    // (what changes, and what the next tap does once that page is there)
+    for way in [
+      ("the app's own back gone", "own; 1 and 2 pages"),
+      ("one more of the app's under it", "own own; 1 and 2 pages"),
+      ("one less of the app's under it", "own own; 1 and 2 pages"),
+      ("a layer over the pages", "own layer; 2 and 2 pages"),
+      ("another stack in its place", "own; 2 and 1 pages"),
+    ] {
+      let (change, then) = way
+      let what = "\{change}, old view \{old}"
+      let nav = Nav::new("a")
+      nav.push("b")
+      nav.push("c")
+      let other = Nav::new("x")
+      other.push("y")
+      let own = signals::signal(true)
+      let under = signals::signal(change == "one less of the app's under it")
+      let layer = signals::signal(false)
+      let second = signals::signal(false)
+      let told : Array[String] = []
+      let go = fn() {
+        told.push("own")
+        nav.pop() |> ignore
+      }
+      let lower = fn() { told.push("under") }
+      let close = fn() {
+        told.push("layer")
+        layer.set(false)
+      }
+      let now = fn() { "\{told.join(" ")}; \{nav.depth()} and \{other.depth()} pages" }
+      let t = if old {
+        Tester::new(fn(c) {
+          c.nav(if second.get() { other } else { nav }, fn(p) { c.text(p) |> ignore }) |> ignore
+          if under.get() { c.take_back(lower) }
+          if own.get() { c.take_back(go) }
+          if layer.get() { c.take_back(close) }
+        }, w=390.0, h=844.0, platform=1)
+      } else {
+        let stack = fn(v : view::View, nav : Nav[String]) {
+          nav_view(v.fill(), nav, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }) |> ignore
+        }
+        let over = fn(root : view::View, on : signals::Signal[Bool], modal : Bool, f : () -> Unit) {
+          root.show(fn() { on.get() }, fn(v : view::View) { v.over(true).modal(modal).takes_back(f) |> ignore }) |> ignore
+        }
+        Tester::tree(
+          fn(root : view::View) {
+            root.show(fn() { !second.get() }, fn(v : view::View) { stack(v, nav) }) |> ignore
+            root.show(fn() { second.get() }, fn(v : view::View) { stack(v, other) }) |> ignore
+            over(root, under, false, lower)
+            over(root, own, false, go)
+            over(root, layer, true, close)
+          },
+          w=390.0,
+          h=844.0,
+          platform=1,
+        )
+      }
+      t.run_for(move_most_ms)
+      bo_check(bo_back() && now() == "own; 2 and 2 pages", "\{what}: the first tap, \{now()}")
+      t.run_for(50.0)
+      match change {
+        "the app's own back gone" => own.set(false)
+        "a layer over the pages" => layer.set(true)
+        "another stack in its place" => {
+          own.set(false)
+          second.set(true)
+        }
+        _ => under.set(!under.untracked())
+      }
+      t.run_for(double_tap_ms - 40.0)
+      bo_check(bo_back() && now() == "own; 2 and 2 pages", "\{what}: said again, \{now()}")
+      t.run_for(move_most_ms)
+      bo_check(bo_back() && now() == then, "\{what}: then on, \{now()}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "iOS: a page the app, its own back button or a finger sent off holds up no tap of the system's" {
+  for way in bo_ways() {
+    let (drawn, pages) = way
+    for by in ["the app", "its button", "a finger"] {
+      let what = "\{drawn}, by \{by}"
+      let (t, nav) = pages()
+      match by {
+        "the app" => nav.pop() |> ignore
+        "its button" => t.ctx().back() |> ignore
+        _ => {
+          bo_swipe(t, 250.0)
+          t.touch(2, 250.0, 400.0)
+        }
+      }
+      t.draw()
+      t.run_for(33.0)
+      bo_check(nav.depth() == 2 && nav.mode == 2, "\{what}: on its way off, \{nav.depth()} pages in mode \{nav.mode}")
+      bo_check(bo_back() && nav.depth() == 1, "\{what}: the next goes back, \{nav.depth()} pages")
+      t.run_for(move_most_ms)
+      bo_rests(nav, 1, what)
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "iOS: the app's own back button, and the app, go back as often as they are told" {
+  for way in bo_ways() {
+    let (drawn, pages) = way
+    for button in [false, true] {
+      let (t, nav) = pages()
+      bo_check(bo_back(), "taken")
+      t.draw()
+      t.run_for(33.0)
+      if button { t.ctx().back() |> ignore } else { nav.pop() |> ignore }
+      t.run_for(move_most_ms)
+      bo_rests(nav, 1, "\{drawn}, a page of the system's going, the button \{button}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "the system's back while a finger swipes the page back, iOS's or a browser's: gone from where it is, the finger's rest nobody's" {
+  for platform in [1, 4] {
+    for old in [false, true] {
+      for lifts in ["on its way off", "after it has gone", "called off"] {
+        let (t, nav) = if old { bo_old_pages(platform) } else { bo_pages(platform) }
+        let what = "platform \{platform}, old view \{old}, the finger \{lifts}"
+        bo_swipe(t, 120.0)
+        bo_check(nav.mode == 3, "\{what}: the page follows the finger")
+        let was = bo_at(t, nav)
+        bo_check(was > 0.2, "\{what}: a way off its place, got \{was}")
+        bo_check(bo_back(), "\{what}: taken")
+        bo_check(nav.depth() == 2 && nav.mode == 2, "\{what}: on its way off, got \{nav.depth()} in mode \{nav.mode}")
+        bo_check((bo_at(t, nav) - was).abs() < 1.0e-9, "\{what}: from where the finger had it, \{was}, not \{bo_at(t, nav)}")
+        // (the finger goes on, back toward the edge: the page not taken along)
+        for x in [100.0, 60.0, 30.0] {
+          t.advance(input_step_ms)
+          t.touch(1, x, 400.0)
+          t.draw()
+          bo_check(nav.mode == 2 && bo_at(t, nav) > was, "\{what}: on its own way, not the finger's: \{bo_at(t, nav)} in mode \{nav.mode}")
+        }
+        if platform == 1 {
+          bo_check(bo_back(), "\{what}: tapped again, the finger still down: answered as taken")
+        }
+        match lifts {
+          "on its way off" => t.touch(2, 200.0, 400.0)
+          "called off" => t.touch(3, 200.0, 400.0)
+          _ => {
+            t.run_for(move_most_ms)
+            t.touch(1, 200.0, 400.0)
+            t.draw()
+            t.touch(2, 260.0, 400.0)
+          }
+        }
+        t.run_for(move_most_ms)
+        bo_rests(nav, 2, what)
+        // (a swipe after it is its own)
+        bo_swipe(t, 250.0)
+        t.touch(2, 250.0, 400.0)
+        t.run_for(move_most_ms)
+        bo_rests(nav, 1, "\{what}, swiped again")
+        t.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "iOS: the system's back tapped twice, the page there by the second, a finger having had it most of the way off: one page" {
+  for old in [false, true] {
+    let (t, nav) = if old { bo_old_pages(1) } else { bo_pages(1) }
+    bo_swipe(t, 350.0)
+    bo_check(bo_back() && nav.mode == 2, "on its way off")
+    t.draw()
+    t.run_for(double_tap_ms - 20.0)
+    bo_check(nav.mode == 0 && nav.depth() == 2, "there, old view \{old}: \{nav.depth()} pages in mode \{nav.mode}")
+    bo_check(bo_back() && nav.depth() == 2, "tapped again: answered as taken, \{nav.depth()} pages")
+    t.touch(2, 350.0, 400.0)
+    t.run_for(move_most_ms)
+    bo_rests(nav, 2, "tapped twice, old view \{old}")
+    t.dispose()
+  }
+}
+
+///|
+test "an old view's page swiped from its edge and gone by a back with no gesture, iOS's, a mouse's or a browser's: the rest of the finger's way is nobody's" {
+  for platform in [1, 3, 4] {
+    let nav = Nav::new("a")
+    nav.push("b")
+    let steps : Array[String] = []
+    let t = Tester::new(fn(c) {
+      // (rows wider than the page, as a table in a message: the finger is on what goes sideways and on what goes up)
+      c.nav(nav, fn(p) {
+        c.list("rows", 60, 40.0, fn(i) {
+          c.sideways("row\{i}", fn() { c.box(w=Px(600.0), h=Px(40.0), fn() { c.text("\{p}\{i}") }) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      // (the first page follows back itself: something open in it)
+      if nav.top() == "a" && !nav.moving() {
+        c.follow_back(fn(s) { steps.push(s.to_string()) })
+      }
+    }, w=390.0, h=844.0, platform=platform)
+    t.run_for(move_most_ms)
+    bo_swipe(t, 120.0)
+    bo_check(nav.mode == 3, "the page follows the finger, got mode \{nav.mode}")
+    bo_check(bo_back(), "taken")
+    t.draw()
+    // (on up its list, while it slides off: not that list's)
+    let row = fn() -> Double { match t.find("b12") { Some((_, y)) => y; None => -1.0 } }
+    let was = row()
+    bo_check(was > 0.0, "a row of the page going off")
+    for y in [360.0, 300.0, 240.0, 180.0] {
+      t.advance(input_step_ms)
+      t.touch(1, 120.0, y)
+      t.draw()
+    }
+    bo_check(row() == was, "its list stays, from \{was} to \{row()}, platform \{platform}")
+    t.run_for(move_most_ms)
+    bo_check(nav.depth() == 1, "gone back, got \{nav.depth()}")
+    t.touch(1, 200.0, 180.0)
+    t.draw()
+    t.touch(2, 260.0, 180.0)
+    t.run_for(move_most_ms)
+    bo_check(steps.is_empty(), "what follows back under it was told nothing, got \{steps.join(" ")}, platform \{platform}")
+    bo_back() |> ignore
+    bo_check(steps.join(" ") == "Back", "the next back is its, got \{steps.join(" ")}")
+    t.dispose()
+  }
+}
+
+///|
+test "iOS: a page whose back another takes, swiped and gone by the system's back: told once" {
+  let steps : Array[String] = []
+  let (t, nav) = bo_pages(1, over=fn(root) {
+    root.box(fn(v : view::View) {
+      v.over(true).presses(true).follows_back(fn(s) { steps.push(s.to_string()) }) |> ignore
+    })
+    |> ignore
+  })
+  // (the page asks before it is left: its back, and the swipe from its edge, the shell's over it)
+  nav.set_back_held(Some(fn() { true }))
+  t.draw()
+  bo_swipe(t, 120.0)
+  bo_check(steps.length() > 1 && steps[0].starts_with("Began"), "the shell follows the finger, told \{steps.length()} steps")
+  let before = steps.length()
+  bo_check(bo_back(), "taken")
+  t.touch(1, 200.0, 400.0)
+  t.draw()
+  t.touch(2, 260.0, 400.0)
+  t.run_for(move_most_ms)
+  bo_check(steps.length() == before + 1 && steps[before] == "Back", "back and no more, got \{steps.length() - before}: \{steps[steps.length() - 1]}")
+  bo_rests(nav, 3, "the page stays till the shell says")
+  nav.clear_side_tables()
+  t.dispose()
+}
+
+///|
+test "iOS: the system's back tapped again while a finger swipes across the page still sliding off: one page" {
+  for old in [false, true] {
+    let (t, nav) = if old { bo_old_pages(1) } else { bo_pages(1) }
+    bo_check(bo_back(), "taken")
+    t.draw()
+    t.run_for(33.0)
+    bo_swipe(t, 80.0)
+    bo_check(nav.depth() == 2 && nav.mode == 2, "still on its way, old view \{old}")
+    bo_check(bo_back(), "answered as taken")
+    t.touch(1, 210.0, 400.0)
+    t.draw()
+    t.touch(2, 210.0, 400.0)
+    t.run_for(move_most_ms)
+    bo_rests(nav, 2, "tapped twice, a finger across it, old view \{old}")
+    bo_back() |> ignore
+    t.run_for(move_most_ms)
+    bo_rests(nav, 1, "the next goes back, old view \{old}")
+    t.dispose()
+  }
+}
+
+///|
+test "iOS: the system's back tapped twice closes the layer over a page and leaves the page" {
+  let open = signals::signal(true)
+  let closed = signals::ref_new(0)
+  let (t, nav) = bo_pages(1, over=fn(root) {
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      v.over(true).modal(true).takes_back(fn() {
+        closed.v = closed.v + 1
+        open.set(false)
+      })
+      |> ignore
+    })
+  })
+  bo_check(bo_back(), "taken by the layer")
+  t.run_for(120.0)
+  bo_check(bo_back(), "answered as taken")
+  t.run_for(move_most_ms)
+  bo_check(closed.v == 1, "the layer closed once, got \{closed.v}")
+  bo_rests(nav, 3, "the page under it stays")
+  bo_back() |> ignore
+  t.run_for(move_most_ms)
+  bo_rests(nav, 2, "the next is the page's")
+  t.dispose()
+}
+
+///|
+test "iOS: the system's back tapped twice lets go of the words a finger picked and leaves the page" {
+  let (t, nav) = bo_pages(1, over=fn(root) {
+    words_picked(root)
+    root.box(fn(v) { v.over_xy(60.0, 200.0).words_runs([text::plain("First second third")]) })
+  })
+  t.touch(0, 70.0, 208.0)
+  t.run_for(long_press_ms + 50.0)
+  t.touch(2, 70.0, 208.0)
+  t.run_for(double_tap_ms * 2.0)
+  bo_check(selected_words() == "First", "a word picked, got '\{selected_words()}'")
+  bo_check(bo_back(), "taken by the pick")
+  bo_check(selected_words() == "", "the pick let go")
+  t.run_for(120.0)
+  bo_check(bo_back(), "answered as taken")
+  t.run_for(move_most_ms)
+  bo_rests(nav, 3, "the page stays")
+  bo_back() |> ignore
+  t.run_for(move_most_ms)
+  bo_rests(nav, 2, "the next is the page's")
+  t.dispose()
+}
+
+///|
+/// A screen reader on, and what it asks of the dialog it reads, by its name: a message, taken by the next frame.
+fn bo_reader(t : Tester) -> (String) -> Unit {
+  t.set_a11y(true)
+  t.set_screen_reader(true)
+  t.frame()
+  let row = a11y_test_row(a11y_test_rows(t.a11y_update()), "Dialog", "dialog")
+  bo_check(row.length() >= 17 && row[14].contains("x"), "a dialog that can be told to go, got \{t.a11y_update()}")
+  let id = row[15]
+  fn(action) { t.post(hostapi::a11y_channel, "{\"action\":\"\{action}\",\"id\":\{id}}") }
+}
+
+///|
+/// Pages as bo_pages's, over them a dialog a screen reader has: back and the reader's dismiss each take it a step on, and
+/// it is gone after `steps` of them. How many steps are left, and what the reader asks of it, by its name.
+fn bo_dialog(platform : Int, steps : Int) -> (Tester, Nav[String], signals::Signal[Int], (String) -> Unit) {
+  let left = signals::signal(steps)
+  let step = fn() { left.set(left.untracked() - 1) }
+  let (t, nav) = bo_pages(platform, over=fn(root) {
+    root.show(fn() { left.get() > 0 }, fn(v : view::View) {
+      v
+      .over(true)
+      .modal(true)
+      .says(view::said(view::Role::Dialog, label="dialog", actions=[view::Action::Dismiss]))
+      .on_action("dismiss", fn(_a) {
+        step()
+        true
+      })
+      .takes_back(step)
+      .fill()
+      .bg(0xFFFFFFFFL)
+      v.box(fn(w) { w.words("in it") })
+    })
+  })
+  (t, nav, left, bo_reader(t))
+}
+
+///|
+test "iOS: the system's back asks the dialog read out to go, or the app: tapped twice, one level whichever it asked" {
+  for by_dialog in [(true, true), (true, false), (false, true), (false, false)] {
+    let (first, second) = by_dialog
+    let what = "\{if first { "the dialog" } else { "the app" }} asked, then \{if second { "the dialog" } else { "the app" }}"
+    // (two taps of a double tap; two apart; and where it is no tap)
+    for at in [(1, 120.0, 1), (1, double_tap_ms + 20.0, 0), (2, 120.0, 0)] {
+      let (platform, apart, left_then) = at
+      let (t, nav, left, ask) = bo_dialog(platform, 2)
+      let back = fn(by : Bool) { if by { ask("dismiss") } else { bo_check(bo_back(), "\{what}: taken") } }
+      back(first)
+      t.run_for(apart)
+      bo_check(left.untracked() == 1, "\{what}: a step on, \{left.untracked()} left")
+      back(second)
+      t.run_for(move_most_ms)
+      bo_check(left.untracked() == left_then, "\{what}, \{apart} ms apart on platform \{platform}: \{left_then} left, got \{left.untracked()}")
+      bo_rests(nav, 3, "\{what}: the page under it stays")
+      t.dispose()
+    }
+  }
+  // (what else a reader asks of it holds up none; its last step gone, the second tap finds the app alone)
+  let (t, nav, left, ask) = bo_dialog(1, 2)
+  ask("focus")
+  ask("dismiss")
+  t.draw()
+  bo_check(left.untracked() == 1, "a step on, \{left.untracked()} left")
+  t.run_for(double_tap_ms + 20.0)
+  ask("dismiss")
+  t.run_for(120.0)
+  bo_check(left.untracked() == 0, "gone")
+  bo_check(bo_back(), "answered as taken")
+  t.run_for(move_most_ms)
+  bo_rests(nav, 3, "the dialog gone, its page stays")
+  bo_back() |> ignore
+  t.run_for(move_most_ms)
+  bo_rests(nav, 2, "the next is the page's")
+  t.dispose()
+}
+
+///|
+/// Pages as bo_pages's, their slides the `frames`' (an old view's) or the tree's, in what is read out as a dialog: the
+/// reader's dismiss goes back a page, in a frame that takes it now.
+fn bo_read_out(frames : Bool) -> (Tester, Nav[String], () -> Unit) {
+  let nav = Nav::new("a")
+  nav.push("b")
+  nav.push("c")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v) {
+        v
+        .fill()
+        .says(view::said(view::Role::Dialog, label="dialog", actions=[view::Action::Dismiss]))
+        .on_action("dismiss", fn(_a) { nav.pop() })
+        |> ignore
+        if frames {
+          old(v, fn(c) { c.nav(nav, fn(p) { c.text(p) |> ignore }) |> ignore }).fill() |> ignore
+        } else {
+          nav_view(v, nav, fn(c, p) { c.text(p) |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    platform=1,
+  )
+  t.run_for(move_most_ms)
+  let ask = bo_reader(t)
+  (t, nav, fn() {
+    ask("dismiss")
+    t.draw()
+  })
+}
+
+///|
+test "iOS: a page the system's back or a reader sent off is gone before a tap takes another, however late its first frame, and then one does" {
+  // (sent off between two frames, its first the next, that late; or in one, by the reader, that one that late to the screen)
+  for frames in [false, true] {
+    for sent in ["by a tap", "by a tap as a finger swipes it", "by the reader"] {
+      for late in [0.0, 16.67, 75.0, nav_late_most] {
+        for reader in [false, true] {
+          let what = "sent off \{sent}, its slide the frames' \{frames}, \{late} ms late, then \{if reader { "the reader" } else { "a tap" }}"
+          let (t, nav, dismiss) = bo_read_out(frames)
+          let again = fn() { if reader { dismiss() } else { bo_check(bo_back(), "\{what}: answered as taken") } }
+          let finger = sent == "by a tap as a finger swipes it"
+          if finger { bo_swipe(t, 40.0) }
+          if sent == "by the reader" { dismiss() } else { bo_check(bo_back(), "\{what}: taken") }
+          let end = t.time() + nav.dur
+          if sent == "by the reader" {
+            t.frame_late(late)
+            t.advance(input_step_ms + late)
+          } else {
+            t.advance(late)
+          }
+          t.draw()
+          if finger { t.touch(2, 40.0, 400.0) }
+          bo_check(nav.depth() == 2 && nav.mode == 2 && nav.dur > double_tap_ms, "\{what}: on its way, \{nav.depth()} pages in mode \{nav.mode}, \{nav.dur} ms")
+          bo_check((nav.rest() - end - (if frames { late } else { 0.0 })).abs() < 1.0e-6, "\{what}: there at \{nav.rest()}, by itself at \{end}")
+          t.run_for(nav.rest() - t.time() - 1.0)
+          again()
+          bo_check(nav.depth() == 2 && nav.mode == 2, "\{what}: as it slides, \{nav.depth()} pages")
+          // (the tree's gone at its end; an old view's as late as it may have been)
+          t.run_for(end + (if frames { nav_late_most } else { 0.0 }) + 1.0 - t.time())
+          again()
+          bo_check(nav.depth() == 1, "\{what}: once it is gone, \{nav.depth()} pages")
+          t.run_for(move_most_ms)
+          bo_rests(nav, 1, what)
+          t.dispose()
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a page back sends off down to what its stack stays at: a back meanwhile is that one's still on iOS, elsewhere what is around it's" {
+  // (a pane's stack, a page pushed over the one in its place: the tree's, an old view's, an old view's its node holds)
+  for drawn_by in ["the tree", "an old view", "an old view, its node holding it"] {
+    for platform in [1, 2] {
+      let what = "by \{drawn_by}, platform \{platform}"
+      let around = signals::ref_new(0)
+      let back = fn() { around.v = around.v + 1 }
+      let pane = Nav::new("list")
+      pane.push("page")
+      pane.push_over("sheet")
+      let pages = fn(c : Ctx) {
+        c.take_back(back)
+        c.nav_flat(pane, fn(p) { c.text(p) |> ignore }, stacks=true) |> ignore
+      }
+      let t = if drawn_by == "an old view" {
+        Tester::new(pages, w=390.0, h=844.0, platform=platform)
+      } else {
+        Tester::tree(
+          fn(root : view::View) {
+            if drawn_by == "the tree" {
+              root.box(fn(v) { v.over(true).takes_back(back) |> ignore }) |> ignore
+              nav_flat_view(root, pane, fn(c, p) { c.text(p) |> ignore }, fn(_) { true }, 0.0) |> ignore
+            } else {
+              pane.held_over(old(root, pages).fill(), fn(_) { true }, 0.0)
+            }
+          },
+          w=390.0,
+          h=844.0,
+          platform=platform,
+        )
+      }
+      t.run_for(move_most_ms)
+      bo_check(bo_back() && pane.depth() == 2 && around.v == 0, "\{what}: the page goes, \{pane.depth()} left, \{around.v} told around it")
+      // (past a double tap's time)
+      t.run_for(double_tap_ms + 20.0)
+      let told = if platform == 1 { 0 } else { 1 }
+      bo_check(pane.mode == 2 && bo_back() && around.v == told, "\{what}: \{told} told around it as it goes, got \{around.v}")
+      t.run_for(move_most_ms)
+      bo_rests(pane, 2, what)
+      bo_check(bo_back() && around.v == told + 1, "\{what}: then on, got \{around.v}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+/// The three pages drawn `way`'s way (bo_ways's three; an old view's in the window's tree, 3, its node holding them, 4; the
+/// tree's own, the last two pushed over the first, 5), a layer over them that back closes, open while the signal says so
+/// (a modal one, but where `modal` says not); `own`: back the app's own over the pages, going back by itself (one page:
+/// bo_goes's last two ways, 1 and 2; 0: the stack's).
+fn bo_layered(way : Int, own : Int, modal? : Bool) -> (Tester, Nav[String], signals::Signal[Bool]) {
+  let modal = modal.unwrap_or(true)
+  let open = signals::signal(false)
+  let close = fn() { open.set(false) }
+  let child = Nav::new("child")
+  let stack : signals::Ref[Option[Nav[String]]] = signals::ref_new(None)
+  let go = fn() {
+    guard stack.v is Some(nav) else { return }
+    if own == 1 {
+      if !child.pop() { nav.pop() |> ignore }
+    } else {
+      let left = nav.depth() - 1
+      while nav.depth() > left && nav.pop() {
+        ()
+      }
+    }
+  }
+  let layer = fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(v : view::View) { v.over(true).modal(modal).takes_back(close) |> ignore })
+  }
+  let (t, nav) = if way == 5 {
+    let nav = Nav::new("a")
+    nav.push_over("b")
+    nav.push_over("c")
+    let t = Tester::tree(
+      fn(root : view::View) {
+        nav_flat_view(root, nav, fn(c, p) { c.text(p) |> ignore }, fn(_) { true }, 0.0)
+        if own > 0 { root.box(fn(v) { v.over(true).takes_back(go) |> ignore }) |> ignore }
+        layer(root)
+      },
+      w=390.0,
+      h=844.0,
+      platform=1,
+    )
+    t.run_for(move_most_ms)
+    (t, nav)
+  } else if way >= 3 {
+    let nav = Nav::new("a")
+    nav.push("b")
+    nav.push("c")
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let v = old(root, fn(c) {
+          c.nav(nav, fn(p) { c.text(p) |> ignore }) |> ignore
+          if own > 0 { c.take_back(go) }
+        }).fill()
+        if way == 4 { nav.held_over(v, fn(_) { true }, 0.0) }
+        layer(root)
+      },
+      w=390.0,
+      h=844.0,
+      platform=1,
+    )
+    t.run_for(move_most_ms)
+    (t, nav)
+  } else if way == 2 {
+    bo_old_pages(1, over=fn(c) {
+      if own > 0 { c.take_back(go) }
+      if open.get() && !modal {
+        c.take_back(close)
+      } else if open.get() {
+        c.with_dismissed(fn(_) { close() }, fn() {
+          c.overlay("layer", modal=true, fn() { c.box(w=Fill(1.0), h=Fill(1.0), bg=0xFFFFFFFFL, fn() { }) |> ignore }) |> ignore
+        })
+      }
+    })
+  } else {
+    bo_pages(1, old=way == 1, over=fn(root) {
+      if own > 0 { root.box(fn(v) { v.over(true).takes_back(go) |> ignore }) |> ignore }
+      layer(root)
+    })
+  }
+  stack.v = Some(nav)
+  (t, nav, open)
+}
+
+///|
+/// Steps at random to the pages of bo_layered, told by `first`: the system's back tapped, the app's own button, the app
+/// itself, a page pushed or put in place of another, the layer, a finger from the edge, each some time after the one
+/// before it, a frame drawn between or none. After each, what the rules have of it: a tap of the system's back takes one
+/// level, the layer or a page, or, before the last one's time is over (a double tap's, its page's slide), nothing; what
+/// the app does it does; and a finger lifting takes a page at most, none once a tap took the one it had. How many the taps
+/// took, and the fingers.
+fn bo_random(way : Int, own : Int, modal : Bool, first : Int) -> (Int, Int) {
+  let mut seed = first
+  let next = fn(from : Int) -> Int { (from * 1103515245 + 12345) & 0x7fffffff }
+  let (t, nav, open) = bo_layered(way, own, modal=modal)
+  // (a page pushed while one is going off puts that one where it goes at once, whoever sent it off)
+  t.motion_unjudged(true)
+  let steps : Array[String] = []
+  let mut till = -1.0
+  // (0: up; 1: down, across the page; 2: down, the page it had gone by a tap)
+  let mut finger = 0
+  let mut tapped = 0
+  let mut swiped = 0
+  for i in 0..<60 {
+    seed = next(seed)
+    let wait = [0.0, 5.0, 17.0, 50.0, 120.0, 200.0, 310.0][seed / 65536 % 7]
+    if wait > 10.0 { t.run_for(wait) } else { t.advance(wait) }
+    // (a finger down: every other step its lifting)
+    seed = next(seed)
+    let lifts = finger > 0 && seed / 65536 % 2 == 0
+    seed = next(seed)
+    let kind = if lifts { 19 } else { seed / 65536 % 20 }
+    let (now, pages, over) = (t.time(), nav.depth(), open.untracked())
+    steps.push("\{wait} ms on, \{kind} at \{now} with \{pages} pages in mode \{nav.mode}, the layer \{over}, a finger \{finger}, said again till \{till}")
+    let said = "way \{way}, back the app's \{own}, the layer modal \{modal}, by \{first}:\n" + steps.join("\n")
+    match kind {
+      0 | 1 | 2 | 3 | 4 | 5 | 6 => {
+        let took = bo_back()
+        let gone = pages - nav.depth()
+        // (none handed on where nothing takes it; nor before an old view's page in the tree, new on top, is built: it says
+        // it takes back as it is)
+        let unbuilt = (way == 1 || way == 5) && !over && wait < 10.0
+        bo_check(took || !(over || pages > 1 || own > 0) || unbuilt, "\{said}\nnot answered as taken")
+        let does = took && now >= till
+        bo_check((over && !open.untracked()) == (does && over), "\{said}\nthe layer open \{open.untracked()}")
+        bo_check(gone == (if does && !over && pages > 1 { 1 } else { 0 }), "\{said}\n\{gone} pages gone")
+        if !(over || pages > 1 || own > 0) && nav.mode == 0 && wait > 10.0 && finger == 0 {
+          // (told the host by a frame since; a finger swiping has back while it is down, whatever its page does)
+          bo_check(!took, "\{said}\nanswered as taken, nothing to take it")
+        }
+        if does { till = now + double_tap_ms }
+        if gone > 0 {
+          tapped = tapped + 1
+          till = dmax(till, if nav.hosted is Some(_) { nav.rest() } else { now + nav.dur + nav_late_most })
+          if finger == 1 { finger = 2 }
+        }
+      }
+      7 => bo_check(nav.pop() == (pages > 1) && nav.depth() == (if pages > 1 { pages - 1 } else { 1 }), "\{said}\nthe app's pop")
+      8 => {
+        // (a button pressed is one drawn)
+        t.draw()
+        t.ctx().back() |> ignore
+        let left = if over || pages == 1 { pages } else { pages - 1 }
+        bo_check(nav.depth() == left && !open.untracked(), "\{said}\nthe app's button: \{nav.depth()} pages, the layer \{open.untracked()}")
+        // (what an old view said of back is so till it is built anew: the layer it closed)
+        if over { t.draw() }
+      }
+      9 | 10 | 11 | 12 | 13 => {
+        let page = "p\{i}"
+        if pages == 6 {
+          nav.replace(page)
+        } else if way == 5 {
+          nav.push_over(page)
+        } else {
+          nav.push(page)
+        }
+        t.draw()
+      }
+      14 => {
+        nav.replace("r\{i}")
+        t.draw()
+      }
+      // (a layer that is not modal leaves a finger under it its swipe, of an old view's page back with it: never both here)
+      15 => if modal || finger == 0 {
+        open.set(!over)
+        t.draw()
+      }
+      _ if finger == 0 => if modal || !over {
+        bo_swipe(t, 130.0)
+        finger = 1
+      }
+      _ => {
+        for x in [200.0, 260.0] {
+          t.advance(input_step_ms)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        bo_check(nav.depth() == pages, "\{said}\ngone before the finger lifts")
+        t.touch(2, 260.0, 400.0)
+        let gone = pages - nav.depth()
+        bo_check(gone == 0 || (gone == 1 && finger == 1), "\{said}\n\{gone} pages gone with the finger")
+        swiped = swiped + gone
+        finger = 0
+      }
+    }
+  }
+  t.dispose()
+  (tapped, swiped)
+}
+
+///|
+test "iOS: whatever is done to a stack and when, a tap of the system's back takes one level, none till what the last did is over" {
+  for way in 0..<6 {
+    let mut tapped = 0
+    let mut swiped = 0
+    for own in 0..<3 {
+      for seed in 1..=10 {
+        let took = bo_random(way, own, seed % 2 == 0, seed * 7919 + way * 31 + own)
+        tapped = tapped + took.0
+        swiped = swiped + took.1
+      }
+    }
+    bo_check(tapped > 100 && swiped > 5, "way \{way}: \{tapped} pages gone by a tap, \{swiped} with a finger")
+  }
+}
+
+///|
+test "elsewhere a back is a key's or a gesture's: each is a back of its own" {
+  for platform in [0, 2, 3, 4, 5] {
+    let (t, nav) = bo_pages(platform)
+    bo_back() |> ignore
+    t.run_for(50.0)
+    bo_back() |> ignore
+    t.run_for(move_most_ms)
+    bo_rests(nav, 1, "two backs 50 ms apart on platform \{platform}")
+    t.dispose()
+  }
+}

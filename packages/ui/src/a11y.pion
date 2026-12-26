@@ -1535,7 +1535,11 @@ fn a11y_took(json : String) -> Unit {
         } else if aid > 0 && !tree_said_ids.contains(aid) && tree_said_ids.contains(-aid) {
           aid = -aid
         }
-        g().ask_action(aid, a)
+        let asked = aid
+        let ask = fn() { g().ask_action(asked, a) }
+        // (iOS's Back asks what is read out to go first, its dialog, and where that takes none the app itself (on_back):
+        // one tap, whichever it asked)
+        if a is .Dismiss { g().back_tapped(ask) |> ignore } else { ask() }
       }
       Option::None => ()
     }

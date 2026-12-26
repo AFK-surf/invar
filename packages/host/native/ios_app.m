@@ -1168,6 +1168,9 @@ _Static_assert(MB_IOS_ORIENT_ALL == UIInterfaceOrientationMaskAll, "all mask mis
 @end
 
 static MBController *the_controller;
+// (the system's back, asked of a controller, and the view it finds to ask: below, by mb_host_set_back and mb_host_a11y_on)
+static BOOL go_back(void);
+static UIView *back_spot(void);
 // Desired sideways/turnable flags kept on the main thread so calls before MBController creation take effect at init.
 static MBIOSOrientationState orientation_state = MB_IOS_ORIENTATION_STATE_INIT;
 // Cached device idiom (1 phone, 0 iPad, -1 unknown yet) for off-main-thread mb_host_set_turnable returns.
@@ -1215,6 +1218,7 @@ static _Atomic int32_t ios_is_phone_cached = -1;
 }
 - (BOOL)prefersStatusBarHidden { return self.sideways; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.sideways; }
+- (BOOL)accessibilityPerformEscape { return go_back(); }
 // the system's light or dark changed (@hostapi.system_dark, read as frames are built), or the display's scale (the
 // view's drawn at: MBView's drawFor): a frame; the window's size
 // classes changed (an iPhone Duo opened or closed, the app put beside another): said to the app; the hinge moved: said
@@ -1340,6 +1344,7 @@ static _Atomic int32_t ios_is_phone_cached = -1;
   take.delaysTouchesBegan = NO;
   take.delaysTouchesEnded = NO;
   [under addGestureRecognizer:take];
+  [root addSubview:back_spot()];
   [root addSubview:under];
   [root addSubview:the_view];
   UILayoutGuide *g = root.safeAreaLayoutGuide;
@@ -1502,9 +1507,22 @@ static BOOL ios_other_subview_focused(void) {
 // Observe hardware keys in the window even when the canvas has no text responder (e.g. iPad keyboard without IME).
 #include "ios_key_physical.h"
 
+// (when a back was last taken that the app is not told of, or hears of at its next frame only: go_back)
+static double back_taken_at;
+
 @interface MBInputWindow : UIWindow
 @end
 @implementation MBInputWindow
+// A menu of the system's (a button's, a bar item's, a bar's own of what it has no room for) takes a back itself, the app
+// told nothing: what it was presented in leaves as it shuts, the menu fading over the page yet, and it is presented no
+// more. (That takes no touch, where an alert's or a sheet's takes them all: it leaves once the alert is gone, and a back
+// from then on is another.)
+- (void)willRemoveSubview:(UIView *)subview {
+  [super willRemoveSubview:subview];
+  UIViewController *up = self.rootViewController.presentedViewController;
+  if (up.isBeingDismissed && up.presentationController.containerView == subview && !subview.userInteractionEnabled)
+    back_taken_at = mb_now_ms();
+}
 - (void)sendEvent:(UIEvent *)event {
   if (event.type == UIEventTypePresses) {
     NSSet<UIPress *> *presses = ((UIPressesEvent *)event).allPresses;
@@ -3117,14 +3135,35 @@ double mb_host_mem_bytes(void) {
   return (double)info.phys_footprint;
 }
 
-// Back (host_native.pion `set_back`): iOS has no system back of its own; the left edge's swipe back is the app's, a
-// page's own (packages/ui/src/nav.pion: from the touches, within 20 points of the edge, as UINavigationController's), so nothing
-// is told from here. Kept for a hardware keyboard's later.
+// Back (host_native.pion `set_back`): the left edge's swipe back is the app's, a page's own (packages/ui/src/nav.pion:
+// from the touches, within 20 points of the edge, as UINavigationController's); told from here is the system's, always
+// one with no gesture (kind 2): AssistiveTouch's Back (iOS 27.3: what a tap of its button can be set to do), VoiceOver's
+// two-finger scrub, Full Keyboard Access's Escape. Each asks an element of the app to escape
+// (accessibilityPerformEscape), then what holds it, and on up, a view's controller asked after its view, until one says
+// it did: the element with the accessibility focus, or where none has it the first AssistiveTouch finds in the app.
 static mb_back_fn back_cb;
 static int back_on;
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) { back_on = on; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) { if (wid == 0) mb_host_back_enabled(on); }
+// That back, come up to a controller of ours: what is up over the page first, else the app's own, where it takes one;
+// NO where there is nothing to go back from, for the system to know.
+static BOOL go_back(void) {
+  // (the system's sheet or alert over the app is its own to close, nothing under it going back meanwhile; one closing
+  // already is that back's)
+  UIViewController *over = the_controller.presentedViewController;
+  if (over) return over.isBeingDismissed;
+  // (tapped twice, as near as a double tap is (app.pion's double_tap_ms): what took the first was a menu, going yet or
+  // gone, or an element read out that was asked to go. One back, not the page's under it too)
+  if (mb_now_ms() - back_taken_at < 300) return YES;
+  if (nav_menu_takes_back()) {
+    back_taken_at = mb_now_ms();
+    return YES;
+  }
+  if (!back_cb || !back_on) return NO;
+  back_cb(0, 2, 0, 1, 0);
+  return YES;
+}
 
 // The app in front or not (@hostapi.set_app_state): 1 while its scene is on screen (in front, or behind the app switcher or
 // a system sheet), | 2 while it is also active; told as that changes.
@@ -3703,6 +3742,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   MBA11yNode *n = self.node;
   if (!n || !a11y_has(n.actions, 'x')) return NO;
   a11y_ask(n, @"dismiss");
+  back_taken_at = mb_now_ms();
   return YES;
 }
 // Independent prose in a row is not an extra table column.
@@ -3754,7 +3794,31 @@ static NSArray<NSNumber *> *a11y_cells(int row) {
 }
 @end
 
-// The view: no element itself, the container of the app's widgets
+int32_t mb_host_a11y_on(void);
+
+// The way back from a page that tells nothing to read (a picture alone, one still loading), read out in its place: a
+// button in the corner, in the system's word for it. Without it one who has the app read out finds nothing there, nor
+// does the system's back (go_back) anything to ask.
+@interface MBBackElement : UIAccessibilityElement
+@end
+@implementation MBBackElement
+- (NSString *)accessibilityLabel {
+  return [[NSBundle bundleForClass:UIApplication.class] localizedStringForKey:@"Back" value:@"Back" table:nil];
+}
+- (UIAccessibilityTraits)accessibilityTraits {
+  return UIAccessibilityTraitButton;
+}
+- (CGRect)accessibilityFrame {
+  UIEdgeInsets clear = the_view.safeAreaInsets;
+  return UIAccessibilityConvertFrameToScreenCoordinates(CGRectMake(clear.left, clear.top, 44, 44), the_view);
+}
+- (BOOL)accessibilityActivate {
+  return go_back();
+}
+@end
+
+// The view: no element itself, the container of the app's widgets (while something reads them out: what was told last
+// is not there to be found once nothing does)
 @interface MBView (A11y)
 @end
 @implementation MBView (A11y)
@@ -3762,7 +3826,13 @@ static NSArray<NSNumber *> *a11y_cells(int row) {
   return NO;
 }
 - (NSArray *)accessibilityElements {
-  return a11y_nodes ? a11y_elements_of(a11y_shown_kids(0), the_view) : nil;
+  if (!a11y_nodes || !mb_host_a11y_on()) return nil;
+  NSArray *told = a11y_elements_of(a11y_shown_kids(0), the_view);
+  if (told.count || !back_cb || !back_on) return told;
+  static MBBackElement *back;
+  if (!back) back = [[MBBackElement alloc] initWithAccessibilityContainer:self];
+  back.accessibilityContainer = self;
+  return @[ back ];
 }
 @end
 
@@ -3808,6 +3878,24 @@ int32_t mb_host_a11y_on(void) {
 
 int32_t mb_host_screen_reader_on(void) {
   return mb_host_a11y_on();
+}
+
+// With nothing reading them out the app tells no widgets, so a page of its own has no element, and the system's back
+// (go_back) finds nothing in the app to ask. This is what it finds then: a point in the corner under everything, that
+// takes no touch, has no name and is said to respond to none. While VoiceOver or Switch Control runs, the app's own are
+// there and this is no element: asked each time one is looked for, so it goes and comes back as they do.
+@interface MBBackSpot : UIView
+@end
+@implementation MBBackSpot
+- (BOOL)isAccessibilityElement {
+  return !mb_host_a11y_on();
+}
+@end
+static UIView *back_spot(void) {
+  MBBackSpot *v = [[MBBackSpot alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+  v.userInteractionEnabled = NO;
+  v.accessibilityRespondsToUserInteraction = NO;
+  return v;
 }
 
 static NSString *a11y_unescape(NSString *s) {

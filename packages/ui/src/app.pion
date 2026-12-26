@@ -3191,8 +3191,9 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
 ///|
 /// The system's back (host_native.pion set_back): its gesture followed (x
 /// from the edge it came from), let go to go back, called off; or a back
-/// with no gesture. Its steps are the hand's events but where it is as it goes: that is where what follows it reads it
-/// (Nav's `finger`), as a pointer moved is (inputrec.pion).
+/// with no gesture (a mouse's back button; iOS's, always so: its floating button's Back, a screen reader's escape). Its
+/// steps are the hand's events but where it is as it goes: that is where what follows it reads it (Nav's `finger`), as a
+/// pointer moved is (inputrec.pion).
 fn on_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   // (begun, gone back, called off: a doing of the hand's own; its gesture's moves go on as one, as a wheel's turn does)
   if kind == 1 {
@@ -3201,12 +3202,26 @@ fn on_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
     rows_steady_action()
   }
   // (one event, at its own moment: view_host.pion)
-  view_event(fn() { on_back_now(kind, x, progress, edge) }, what="back", input=true)
+  view_event(fn() {
+    let step = fn() { on_back_now(kind, x, progress, edge) }
+    if kind != 2 {
+      step()
+    } else if !g().back_tapped(step) && taping() {
+      // (the last one said again: nobody's, on the tape all the same)
+      input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
+    }
+  }, what="back", input=true)
 }
 
 ///|
 fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   let c = g()
+  // (one with no gesture as a finger swipes an old view's page from its edge: that page goes from where the finger has
+  // it, the rest of the finger's way nobody's)
+  if kind == 2 && c.edge == 2 {
+    c.edge = 0
+    c.take_press()
+  }
   // (words a finger picked: back lets go of them first, and nothing else, as Android's back puts away a text's pick and
   // its menu, the field being written in keeping the keyboard; a gesture begun so, all of it theirs)
   if (kind == 0 || (kind == 2 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {

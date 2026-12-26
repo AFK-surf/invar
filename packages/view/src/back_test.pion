@@ -1,0 +1,37 @@
+// Back as a node of the tree is told it (Tree::back_step): a back with no gesture that comes while the node still
+// follows one.
+
+fn back_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("back_test: \{msg}")
+  }
+}
+
+test "back: one with no gesture while a node follows a gesture ends that gesture, the rest of it told to nobody" {
+  let steps : Array[String] = []
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      ids.push(v.id())
+      v.width(100.0).height(40.0).follows_back(fn(s) { steps.push(s.to_string()) }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let id = ids[0]
+  back_check(t.back_step(id, BackStep::Began(5.0, 10.0), 10.0), "a gesture begun is followed")
+  back_check(t.back_step(id, BackStep::Moved(60.0, 20.0), 20.0), "and on")
+  back_check(t.back_step(id, BackStep::Back, 30.0), "a back with no gesture is taken")
+  back_check(!t.back_step(id, BackStep::Moved(80.0, 40.0), 40.0), "the gesture's next move is nobody's")
+  back_check(!t.back_step(id, BackStep::LetGo(200.0, 50.0), 50.0), "nor is its letting go a back")
+  back_check(
+    steps.length() == 3 && steps[0] == "Began(5, 10)" && steps[1] == "Moved(60, 20)" && steps[2] == "Back",
+    "told begun, moved, back, got \{steps.length()} steps",
+  )
+  // (one begun after it is its own)
+  back_check(t.back_step(id, BackStep::Began(5.0, 60.0), 60.0), "the next gesture is followed")
+  back_check(t.back_step(id, BackStep::LetGo(200.0, 70.0), 70.0), "to its end")
+  back_check(steps.length() == 5 && steps[4] == "LetGo(200, 70)", "told so")
+  t.dispose()
+}

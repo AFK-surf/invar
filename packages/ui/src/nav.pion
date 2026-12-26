@@ -829,6 +829,11 @@ fn Nav::go[P](self : Nav[P], mode : Int, p1 : Double, brings? : Bool, v? : Doubl
     Some(h) => (h.went)()
     Option::None => ()
   }
+  if mode == 2 {
+    // (its start is known where the window's tree holds it, else the frames': this one or the next, as late as it may be)
+    let from = if self.t0 >= 0.0 { self.t0 } else { view_moment() }
+    back_slides_till(from + self.dur + (if self.hosted is Some(_) { 0.0 } else { nav_late_most }))
+  }
   g().moving(self.mover, self.as_moving(), what="a stack's slide")
   self.shown_told()
 }
@@ -2228,6 +2233,38 @@ fn Ctx::forget(self : Ctx, serial : Int) -> Unit {
 /// Back done now, as Ctx::back does it, from a handler (an action of the window's tree's: ⌘[), no build's Ctx at hand.
 pub fn go_back() -> Bool {
   g().back()
+}
+
+///|
+/// A tap of iOS's Back, `hand` what it does. It has no gesture to follow and is often tapped again sooner than what it
+/// did is over, and one tap goes back one level: one that comes before `back_till` is the last one said again, whatever
+/// has changed since, and does nothing. That is a double tap's time after the last, and as long as a page it sent off is
+/// on its way (back_slides_till). Elsewhere a back is a key's or a gesture's, each its own. Whether it was handed on.
+fn Ctx::back_tapped(self : Ctx, hand : () -> Unit) -> Bool {
+  if h_platform() != 1 {
+    hand()
+    return true
+  }
+  let now = view_moment()
+  if now < self.back_till {
+    return false
+  }
+  self.back_till = now + double_tap_ms
+  self.back_tapping = true
+  hand()
+  self.back_tapping = false
+  true
+}
+
+///|
+/// Told by a stack that slides its own pages as it sends one off, there at `end` (the frames' clock): where a tap of
+/// iOS's Back did it, no other does anything till then (Ctx::back_tapped); sent off by the app itself, its own back
+/// button or a finger, nothing.
+pub fn back_slides_till(end : Double) -> Unit {
+  let c = g()
+  if c.back_tapping {
+    c.back_till = dmax(c.back_till, end)
+  }
 }
 
 ///|

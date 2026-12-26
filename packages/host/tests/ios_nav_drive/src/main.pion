@@ -7,6 +7,9 @@
 // - the app sent away and back in the middle: the host's frames ended, the app drawing as it comes back;
 // - a hand-over the host refuses (nothing to draw from): the app draws the slide itself, frame by frame;
 // - the view resized in the middle (a rotation's): the frame it draws there never before the host's last;
+// - the system's back (AssistiveTouch's) asked for from beside the app at rest, twice as a finger taps twice: a sheet
+//   over the page goes and the page stays, then one page goes, its slide drawn; asked for while a finger swipes the page
+//   back, that page alone; at the root, the system is told nothing took it;
 // - every frame the host drew alone is the app's frame handed over with each header moved by its path at that moment
 //   (ui::head_way_at), number for number; a sample of them (each hand-over's first, every 7th, the last) drawn again
 //   offscreen by the renderer (400 × 860 at 1×) the same to the pixel as the app's;
@@ -29,7 +32,11 @@ extern "C" fn probe_seen_n(i : Int) -> Int = "probe_seen_n"
 
 extern "C" fn probe_seen_inst(i : Int, out : Ptr, room : Int) -> Int = "probe_seen_inst"
 
-extern "C" fn probe_drag_after(ms : Double, x : Double, y : Double, x2 : Double) -> Unit = "probe_drag_after"
+extern "C" fn probe_drag_after(ms : Double, x : Double, y : Double, x2 : Double, held : Int) -> Unit = "probe_drag_after"
+
+extern "C" fn probe_back_after(ms : Double, times : Int) -> Unit = "probe_back_after"
+
+extern "C" fn probe_back_taken() -> Int = "probe_back_taken"
 
 extern "C" fn probe_away_after(ms : Double, back : Double) -> Unit = "probe_away_after"
 
@@ -67,6 +74,15 @@ struct Run {
   mut phase : Int
   mut phase_at : Double
   mut acted : Bool
+  // (no frame asked for at rest: whatever is drawn, something else asked for)
+  mut quiet : Bool
+  // (the page seen in a finger's hand)
+  mut in_hand : Bool
+  // (when each back of the system's came to the app, how many had as this step asked for its own; how often two came too
+  // far apart to be one)
+  back_at : Array[Double]
+  mut back_from : Int
+  mut apart : Int
   mut refuse_next : Bool
   // (the app's frames: when each was drawn and whether it was said whole)
   app_at : Array[Double]
@@ -201,8 +217,47 @@ fn idle(ctrl : nav::NavController[String]) -> Bool {
 }
 
 ///|
+/// The system's back asked for `times` in a row from beside the app, which asks for no frame of its own meanwhile: how
+/// many were taken, once what they did has ended.
+fn system_backs(run : Run, times : Int) -> Option[Int] {
+  if !run.acted {
+    run.acted = true
+    run.quiet = true
+    run.back_from = run.back_at.length()
+    unsafe { probe_back_after(300.0, times) }
+    return Option::None
+  }
+  let taken = unsafe { probe_back_taken() }
+  if taken == -1 {
+    return Option::None
+  }
+  run.quiet = false
+  Some(taken)
+}
+
+///|
+/// Whether this step's two backs both came to the app and were taken, but `within` ms or more apart, too far to be one
+/// (this computer busy): all of it from `phase` on once more then, a few times at most. Never where one is lost, or one
+/// too many came: that is what the step is there to see.
+fn Run::apart_again(self : Run, taken : Int, phase : Int, within : Double) -> Bool {
+  let n = self.back_at.length()
+  if taken != 2 || n - self.back_from != 2 || self.apart == 5 {
+    return false
+  }
+  let ms = self.back_at[n - 1] - self.back_at[n - 2]
+  if ms < within {
+    return false
+  }
+  self.apart = self.apart + 1
+  say("NAVDRIVE two backs \{ms} ms apart, this computer busy: once more")
+  next(self)
+  self.phase = phase
+  true
+}
+
+///|
 /// One step of the run, before each frame of the app's.
-fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int]) -> Unit {
+fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int], sheet : signals::Signal[Bool]) -> Unit {
   run.frames = run.frames + 1
   if run.frames == 1 {
     run.phase_at = ui::clock_now()
@@ -257,7 +312,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
     if !run.acted {
       ctrl.push("detail", "Detail")
       // (from the screen's left edge: the page taken in the hand, as the back swipe takes it)
-      unsafe { probe_drag_after(150.0, 3.0, 400.0, 120.0) }
+      unsafe { probe_drag_after(150.0, 3.0, 400.0, 120.0, 0) }
       run.acted = true
     } else if idle(ctrl) {
       let drawn = unsafe { probe_seen_count() } - run.seen_mark
@@ -350,7 +405,65 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
       unsafe { probe_resize_after(0.0, 0.0) }
       next(run)
     }
-    11 => {
+    // the system's back, twice: the sheet over the page goes, the page stays; then one page, its slide drawn (one back:
+    // the second in a double tap's time, or while that page slides, 564 ms)
+    11 =>
+    if !run.acted {
+      while ctrl.depth() < 3 {
+        ctrl.push("more \{ctrl.depth()}", "More")
+      }
+      sheet.set(true)
+      run.acted = true
+    } else if idle(ctrl) {
+      next(run)
+    }
+    12 => if system_backs(run, 2) is Some(taken) && !run.apart_again(taken, 11, ui::double_tap_ms - 10.0) {
+      let came = run.back_at.length() - run.back_from
+      say("NAVDRIVE the system's back twice, a sheet over the page: \{came} came, \{taken} taken, \{ctrl.depth()} pages, the sheet \{sheet.get()}")
+      run.check(came == 2 && taken == 2 && !sheet.get() && ctrl.depth() == 3, "the sheet gone, its page staying")
+      next(run)
+    }
+    13 => if system_backs(run, 2) is Some(taken) && !run.apart_again(taken, 11, 550.0) {
+      let came = run.back_at.length() - run.back_from
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
+      say("NAVDRIVE the system's back twice: \{came} came, \{taken} taken, \{ctrl.depth()} pages, \{drawn} frames drawn alone")
+      run.check(came == 2 && taken == 2 && ctrl.depth() == 2 && idle(ctrl), "one page gone back")
+      run.check(drawn >= 10, "its slide drawn: \{drawn}")
+      next(run)
+    }
+    // a finger swiping the page back, held as the system's back comes and let go after it (two pages under it: that
+    // one would be seen to go too)
+    14 =>
+    if !run.acted {
+      ctrl.push("last", "Last")
+      run.acted = true
+    } else if idle(ctrl) {
+      next(run)
+    }
+    15 => {
+      if !run.acted {
+        unsafe { probe_drag_after(100.0, 3.0, 400.0, 120.0, 1) }
+      }
+      if ctrl.mode() == nav::NavMode::Dragging {
+        run.in_hand = true
+      }
+      if system_backs(run, 1) is Some(taken) {
+        say("NAVDRIVE the system's back, a finger swiping the page: \{taken} taken, \{ctrl.depth()} pages, in its hand \{run.in_hand}")
+        run.check(run.in_hand && taken == 1 && ctrl.depth() == 2 && idle(ctrl), "that page alone gone back")
+        next(run)
+      }
+    }
+    16 => if system_backs(run, 1) is Some(taken) {
+      say("NAVDRIVE the system's back once more: \{taken} taken, \{ctrl.depth()} pages")
+      run.check(taken == 1 && ctrl.depth() == 1 && idle(ctrl), "the next page gone back")
+      next(run)
+    }
+    17 => if system_backs(run, 1) is Some(taken) {
+      say("NAVDRIVE the system's back at the root: \{taken} taken")
+      run.check(taken == 0 && ctrl.depth() == 1, "nothing to go back from")
+      next(run)
+    }
+    18 => {
       verify(run)
       // (the app's first frame after each hand-over the host took said whole)
       let mut not_whole = 0
@@ -379,7 +492,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
   // (frames kept coming while the stack is at rest, each a step; never while it slides: the host's then)
   // (asked as the frame ends, the stack's slide ended in it or not)
   ui::after_frame(fn() {
-    if idle(ctrl) {
+    if idle(ctrl) && !run.quiet {
       tick.set(tick.get() + 1)
     }
   })
@@ -395,6 +508,11 @@ pub fn main(_ : World) -> Int {
     phase: 0,
     phase_at: 0.0,
     acted: false,
+    quiet: false,
+    in_hand: false,
+    back_at: [],
+    back_from: 0,
+    apart: 0,
     refuse_next: false,
     app_at: [],
     app_seen: [],
@@ -447,10 +565,19 @@ pub fn main(_ : World) -> Int {
     run.handovers.push(Handover::{ at: ui::clock_now(), until, inst: c, n, ways: run.pending.copy(), refused })
     drive(until, inst, if refused { 0 } else { n })
   }
+  let set_back = h.set_back
+  h.set_back = fn(back) {
+    set_back(fn(window, kind, x, progress, edge) {
+      run.back_at.push(hostapi::now())
+      back(window, kind, x, progress, edge)
+    })
+  }
   let ctrl = nav::NavController::new("home", "Home")
   // (a step a frame: a frame drawn each while the stack is at rest, by a box that reads `tick`)
   let tick = signals::signal(0)
-  let _ = ui::on_before_frame(fn() { step(run, ctrl, tick) })
+  // (a sheet over the pages, which back closes)
+  let sheet = signals::signal(false)
+  let _ = ui::on_before_frame(fn() { step(run, ctrl, tick, sheet) })
   ui::run("nav drive", fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
       let _ = b.width(view::Live::Is(Some(1.0))).height(view::Live::Is(Some(1.0)))
@@ -464,6 +591,9 @@ pub fn main(_ : World) -> Int {
           let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
         })
       }
+    })
+    root.show(fn() { sheet.get() }, fn(v : view::View) {
+      v.over(true).modal(true).takes_back(fn() { sheet.set(false) })
     })
   })
   0

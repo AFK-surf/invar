@@ -444,6 +444,8 @@ pub struct Ctx {
   layers_gone : collections::OrderedSet[Int]
   mut back_held : Option[BackHeld]
   mut back_off : Bool
+  mut back_tapping : Bool
+  mut back_till : Double
   mut forward_held : Option[BackHeld]
   mut forward_off : Bool
   mut back_told : Bool
@@ -733,6 +735,8 @@ fn Ctx::new() -> Ctx {
     layers_gone: collections::ordered_set_new(),
     back_held: Option::None,
     back_off: false,
+    back_tapping: false,
+    back_till: -1.0,
     forward_held: Option::None,
     forward_off: false,
     back_node_next: -1,

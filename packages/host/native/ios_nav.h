@@ -573,6 +573,7 @@ API_AVAILABLE(ios(18.0))
 - (void)syncOverflowMenu;
 - (void)dismissOverflowMenu;
 - (BOOL)overflowMenuActive;
+- (BOOL)overflowMenuTakesBack;
 - (void)forgetRestingBar;
 - (void)refreshOverflowLayout;
 - (void)openOverflowFromTab;
@@ -720,6 +721,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 - (UIViewController *)childViewControllerForStatusBarHidden { return the_controller; }
 - (UIViewController *)childViewControllerForHomeIndicatorAutoHidden { return the_controller; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return the_controller.supportedInterfaceOrientations; }
+- (BOOL)accessibilityPerformEscape { return go_back(); }
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.delegate = self;
@@ -1969,6 +1971,14 @@ int32_t mb_host_nav_bar(moonbit_string_t spec) {
   return 0;
 }
 
+// Whether the system's back (go_back) is the tab bar's: its overflow slot's menu up over the page.
+static BOOL nav_menu_takes_back(void) {
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *))
+    return [the_root isKindOfClass:MBTabs.class] && [(MBTabs *)the_root overflowMenuTakesBack];
+#endif
+  return NO;
+}
 
 // How round the window's corners are (@hostapi.window_corner, window_corner_at): the app fills the screen, whose own
 // corners (40 and more) are rounder than anything by them could follow within the corner rule's ranges: said as none;

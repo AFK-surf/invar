@@ -8,6 +8,7 @@
 # The same for another stand-in app of the host's tests (scripts/test-ios-drive.sh): INVAR_IOS_TEST_SRC its source,
 # INVAR_IOS_TEST_NAME its name (an app and bundle of its own), INVAR_IOS_TEST_MARK the word its lines start with; or
 # INVAR_IOS_TEST_PKG a Pion package built for the simulator as the app (PIONC, and PION_SRC for its runtime).
+# INVAR_IOS_TEST_EDGE=true: the app laid out edge to edge (its Info.plist's InvarEdge).
 set -euo pipefail
 SRC="${INVAR_IOS_TEST_SRC:-packages/host/tests/ios_edit_menu_app.m}"
 NAME="${INVAR_IOS_TEST_NAME:-EditMenuTest}"
@@ -47,6 +48,7 @@ cat >"$APP/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSRequiresIPhoneOS</key><true/>
+<key>InvarEdge</key><${INVAR_IOS_TEST_EDGE:-false}/>
 <key>UILaunchScreen</key><dict/>
 <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>

@@ -390,6 +390,7 @@ fn NavCore::animate_pop(self : NavCore, at : Double, p : Double, v : Double, swi
   if self.way.goes_at(at) {
     self.schedule_settle(self.way.end())
     self.bump()
+    ui::back_slides_till(self.way.end())
     return
   }
   if swipe {
