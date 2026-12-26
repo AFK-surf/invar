@@ -108,6 +108,40 @@ test "between: a row that wraps, lines within each of its lines alone" {
   tree.dispose()
 }
 
+test "joined, between: right to left, the first's outer corners are its right ones and a column's lines start there" {
+  let way = signals::signal(Direction::Rtl)
+  let parts : Array[View] = []
+  let list : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.width(Some(300.0)).dir(fn() { Some(way.get()) })
+    let _ = root.box(fn(c : View) {
+      let _ = c.row(true).joined(Some(joined_corners(8.0)))
+      for _ in 0..<3 {
+        parts.push(c.box(fn(b : View) { let _ = b.width(Some(30.0)).height(Some(20.0)) }))
+      }
+    })
+    list.push(root.box(fn(c : View) {
+      let _ = c.gap(10.0).between(Some(between_line(0xFFL, inset=(40.0, 0.0))))
+      let _ = c.box(fn(b : View) { let _ = b.height(Some(20.0)) })
+      let _ = c.box(fn(b : View) { let _ = b.height(Some(20.0)) })
+      let _ = c.box(fn(b : View) { let _ = b.height(Some(20.0)).line_before_inset(Some((60.0, 4.0))) })
+    }))
+  })
+  let (left, square, right) = ((8.0, 0.0, 0.0, 8.0), (0.0, 0.0, 0.0, 0.0), (0.0, 8.0, 8.0, 0.0))
+  // (as it is made, and turned while it stands: nothing but its direction changed)
+  for at, to in [Direction::Rtl, Direction::Ltr, Direction::Rtl] {
+    way.set(to)
+    tree.frame(300.0, 300.0, now=at.to_double() * 16.0)
+    let rtl = to == Direction::Rtl
+    let (first, last) = if rtl { (right, left) } else { (left, right) }
+    jt_check(parts[0].placed_now().0 == (if rtl { 270.0 } else { 0.0 }), "\{to.to_string()}: where the first stands")
+    jt_check(parts[0].corners_drawn() == first && parts[1].corners_drawn() == square && parts[2].corners_drawn() == last, "\{to.to_string()}: the group round at its two ends")
+    let lines = if rtl { [(0.0, 24.5, 260.0, 1.0), (4.0, 54.5, 236.0, 1.0)] } else { [(40.0, 24.5, 260.0, 1.0), (60.0, 54.5, 236.0, 1.0)] }
+    jt_check(jt_lines(tree, list[0]) == lines, "\{to.to_string()}: the lines in from their start")
+  }
+  tree.dispose()
+}
+
 test "joined: the first and last given their outer corners, the rest square, one alone all four" {
   for row in [true, false] {
     let n = signals::signal(3)
