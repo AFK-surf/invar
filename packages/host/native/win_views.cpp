@@ -175,7 +175,7 @@ static void sync_hover_view(View *v) {
     return;
   }
   HWND top = WindowFromPoint(pt);
-  if (!top || GetAncestor(top, GA_ROOT) != hw || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, (pt.y - mb_app_top_inset_px(v->wid)) / s) != v)
+  if (!top || GetAncestor(top, GA_ROOT) != GetAncestor(hw, GA_ROOT) || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, (pt.y - mb_app_top_inset_px(v->wid)) / s) != v)
     clear_hover_view(v);
 }
 
@@ -381,7 +381,7 @@ static void moved_here(View *v) {
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
   stack(v);
-  if (v->ctl && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_now());
+  if (v->ctl && !v->hidden_parent_hwnd) web_park_or_reparent(v, (HWND)mb_app_hwnd_now());
 }
 
 static bool win_is_visible(int wid) {
@@ -443,7 +443,7 @@ static void apply_visibility(View *v) {
   if (vis) {
     if (v->hidden_parent_hwnd && on_screen) {
       HWND target = (HWND)mb_app_hwnd_of(v->wid);
-      if (!target || !IsWindow(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
+      if (!web_parent_hwnd_ok(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
         handoff_later(v);
         // (its window made ready: its page kept drawing there, it is in the window's visuals all the same)
@@ -1550,7 +1550,7 @@ extern "C" void mb_views_forget(int wid) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
-    if (v->ctl && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
+    if (v->ctl && !v->hidden_parent_hwnd) web_park_or_reparent(v, (HWND)mb_app_hwnd());
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
