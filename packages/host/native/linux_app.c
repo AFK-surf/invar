@@ -2165,7 +2165,7 @@ static void on_setting_changed(GDBusConnection *c, const char *sender, const cha
   g_variant_get(params, "(&s&sv)", &ns, &key, &v);
   if (!strcmp(ns, "org.freedesktop.appearance")) appearance_is(key, v);
   else if (v) g_variant_unref(v);
-  schedule();
+  schedule_all();  // (every window's: the first may be hidden while others are seen)
 }
 
 // The portal asked for its appearance's `key` now (by `method`; NULL as it does not answer).
@@ -2208,7 +2208,7 @@ static void on_font_name(GObject *o, GParamSpec *p, gpointer data) {
   if (d && pango_font_description_get_family(d)) mb_text_set_family(pango_font_description_get_family(d));
   if (d) pango_font_description_free(d);
   g_free(name);
-  schedule();
+  schedule_all();
 }
 
 // ---------------------------------------------------------------------------
