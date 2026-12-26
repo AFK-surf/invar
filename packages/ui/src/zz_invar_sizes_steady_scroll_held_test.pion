@@ -864,3 +864,630 @@ test "sizes_steady: scroll_held catches real jumps during steady 20/40 pt/frame 
     }
   }
 }
+
+///|
+/// A scroller driven a frame at a time, 60 a second: how far down it is laid out (`laid`), how far it is drawn off there
+/// (`off`), how far down a card stands in what it holds (`card`; all three `across` instead) and how far it is scrolled
+/// (`scrolled`), each a place a frame, from wherever its first is. The scroller draws nothing of its own, so the card
+/// alone is judged. How many faults were found, and what they say.
+fn scroller_ways_run(laid : Array[Double], off : Array[Double], card : Array[Double], scrolled : Array[Double], across~ : Bool = false) -> (Int, String) {
+  let period = 1000.0 / 60.0
+  let laid_at = signals::signal(400.0)
+  let off_by = signals::signal(0.0)
+  let card_by = signals::signal(0.0)
+  let way = fn(v : Double) { if across { (v, 0.0) } else { (0.0, v) } }
+  let sc = view::Scroll::new()
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().padding(.By(fn() {
+      let (x, y) = way(laid_at.get())
+      (x, y, 0.0, 0.0)
+    })).box(fn(port : view::View) {
+      port.size(300.0, 600.0).drawn_off(.By(fn() { way(off_by.get()) }), exact=true).scrolls(sc, fn(held : view::View) {
+        held.box(fn(top : view::View) {
+          top.size(200.0, 300.0) |> ignore
+        }) |> ignore
+        held.box(fn(row : view::View) {
+          row.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(.By(fn() { way(card_by.get()) }), exact=true) |> ignore
+        }) |> ignore
+        held.box(fn(foot : view::View) {
+          foot.size(200.0, 3000.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=1200.0, h=1200.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<6 {
+    t.frame(ms=period)
+  }
+  // (no frame drawn for a while, as before a tap: the frames after it are judged from the first of them)
+  t.frame(ms=100.0)
+  let mut scroll_off = 0.0
+  for j in 0..<laid.length() {
+    laid_at.set(400.0 + laid[j] - laid[0])
+    off_by.set(off[j] - off[0])
+    card_by.set(card[j] - card[0])
+    sc.put(scrolled[j] - scrolled[0])
+    t.frame(ms=period)
+    scroll_off = dmax(scroll_off, (sc.drawn_now() - scrolled[j] + scrolled[0]).abs())
+  }
+  let found = sizes_steady.found.length() + sizes_steady.found_across.length()
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  debug_assert(scroll_off < 0.01, "expected the scroll drawn where it was put, \{scroll_off} off")
+  (found, diags)
+}
+
+///|
+/// Each frame's place less another's.
+fn places_less(of : Array[Double], other : Array[Double]) -> Array[Double] {
+  let out : Array[Double] = []
+  for j, v in of {
+    out.push(v - other[j])
+  }
+  out
+}
+
+///|
+/// The places a way goes through, resting two frames and then going `speeds`, one a frame.
+fn places_going(speeds : Array[Double]) -> Array[Double] {
+  let out = [0.0, 0.0]
+  let mut at = 0.0
+  for v in speeds {
+    at = at + v
+    out.push(at)
+  }
+  out
+}
+
+///|
+test "sizes_steady: a sheet sinking from rest as what it holds still grows does not false-alarm" {
+  // Drawn frame by frame: a notice in a bottom sheet, below what opens in it; the sheet that scrolls it, not scrolled; and
+  // how far down the sheet has sunk, told to close between the second frame and the third.
+  let notice = [735.9974070165242, 725.7614476765577, 708.5823255482869, 699.3056169246504, 696.4570570502356, 699.3900577320632, 709.357007947604, 736.5682485820682]
+  let sheet = [486.99539736249494, 469.1989427952399, 437.5519586150955, 413.3282406744484, 397.55321873965715, 390.22689281072167, 392.45278221340754, 414.0138491950307]
+  let sunk = [0.0, 0.0, 3.7446710769279, 17.7110479792136, 36.4837449574464, 57.8685141448091, 82.7977600318978, 121.7377070344955]
+  let still = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  for across in [false, true] {
+    let (found, diags) = scroller_ways_run(places_less(sheet, sunk), sunk, places_less(notice, sheet), still, across~)
+    debug_assert(found == 0, "unexpected sizes_steady faults as the sheet sinks (across=\{across}): \{diags}")
+    // The same places with the sheet laid out so, all of it or all but a hundredth of the sinking: said as any such step.
+    let said = if across { "its left edge in its row went -17.179" } else { "its place in its row went -17.179" }
+    for part in [0.0, 0.01] {
+      let hardly : Array[Double] = []
+      for v in sunk {
+        hardly.push(v * part)
+      }
+      let (found, diags) = scroller_ways_run(places_less(sheet, hardly), hardly, places_less(notice, sheet), still, across~)
+      debug_assert(found == 1 && diags.contains(said), "expected the same places laid out so to be caught (across=\{across}, part=\{part}): \{diags}")
+    }
+  }
+}
+
+///|
+test "sizes_steady: a bottom sheet told to close at any moment of its growing does not false-alarm" {
+  let period = 1000.0 / 60.0
+  let (rests, grows) = (380.0, 300.0)
+  let took = move_ms(grows)
+  // How much taller it is `t` ms on, what opens in it opening over a Move, and how fast it grows then.
+  let grown = fn(t : Double) {
+    let (left, v) = move_path(-grows, 0.0, dmax(0.0, t), took)
+    (grows + left, v)
+  }
+  let mut red = 0
+  let said : Array[String] = []
+  for told in [10.0, 25.0, 45.0, 70.0, 95.0, 120.0, 180.0] {
+    let more = signals::signal(0.0)
+    // (how much of it is in sight; None: all, not told to close)
+    let shown : signals::Signal[Option[Double]] = signals::signal(Option::None)
+    let sc = view::Scroll::new()
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().lies_along(view::Lies::End).box(fn(sheet : view::View) {
+        sheet.width(280.0).moved_by(fn(_, h, _) {
+          match shown.get() {
+            Some(s) => (0.0, h - s)
+            Option::None => (0.0, 0.0)
+          }
+        }, fn(_, _) { 0.0 }).scrolls(sc, fill=false, fn(held : view::View) {
+          let opens = fn(part : Double) {
+            held.box(fn(room : view::View) {
+              room.width(200.0).height(fn() { Some(30.0 + more.get() * part) }) |> ignore
+            }) |> ignore
+          }
+          // (some of what opens above each card, the rest below the last)
+          for part in [0.3, 0.2, 0.1, 0.1, 0.1] {
+            opens(part)
+            held.box(fn(card : view::View) {
+              card.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+            }) |> ignore
+          }
+          opens(0.2)
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=900.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<6 {
+      t.frame(ms=period)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before it grows (told=\{told})")
+    let (was, v) = grown(told)
+    let mut sunk = 0.0
+    for j in 0..<45 {
+      let now = period * (j + 1).to_double()
+      let h = rests + grown(now).0
+      more.set(h - rests)
+      if now > told {
+        // (from where its top stands as it is told, as fast as that goes, to out of sight)
+        let (left, _) = come_way_by(rests + was, v, 0.0, 0.0, now - told)
+        shown.set(Some(left))
+        sunk = h - left
+      }
+      t.frame(ms=period)
+    }
+    let found = sizes_steady.found.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((sunk - rests - grows).abs() < 1.0, "expected it sunk out of sight, \{sunk} down")
+    red = red + found
+    said.push("told=\{told} found=\{found}: \{diags}")
+  }
+  let all = said.join("\n")
+  debug_assert(red == 0, "unexpected sizes_steady faults as a growing sheet closes: \{all}")
+}
+
+///|
+test "sizes_steady: a bottom sheet growing to its most and scrolling on from there does not false-alarm" {
+  let newest = Double::from_bits(0x7ff0000000000000L)
+  let period = 1000.0 / 60.0
+  let mut red = 0
+  let said : Array[String] = []
+  // What it holds grows 300pt on a spring, a third of it between its two cards, its end kept in sight; the sheet has
+  // room for less, met while it goes slowly, at its fastest and as it slows.
+  for room in [40.0, 90.0, 140.0, 190.0, 240.0] {
+    let grown = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    sc.put(newest)
+    let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+      root.fill().lies_along(view::Lies::End).box(fn(sight : view::View) {
+        sight.width(280.0).height(Some(280.0 + room)).lies_along(view::Lies::End).box(fn(port : view::View) {
+          port.fills_across(true).scrolls(sc, fill=false, fn(held : view::View) {
+            for part in [1.0, 2.0] {
+              held.box(fn(card : view::View) {
+                card.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+              }) |> ignore
+              held.box(fn(growth : view::View) {
+                growth.width(200.0).height(fn() { Some(100.0 + grown.get() * part / 3.0) }) |> ignore
+              }) |> ignore
+            }
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=700.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<6 {
+      t.frame(ms=period)
+    }
+    debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before it grows (room=\{room})")
+    for j in 0..<40 {
+      let u = 0.018 * period * (j + 1).to_double()
+      grown.set(300.0 * (1.0 - (1.0 + u) * dmath::exp(-u)))
+      sc.put(newest)
+      t.frame(ms=period)
+    }
+    let scrolled = sc.drawn_now()
+    let found = sizes_steady.found.length()
+    let diags = tester_diag_buf.v.join(" | ")
+    t.dispose()
+    debug_assert((scrolled - (300.0 - room)).abs() < 1.0, "expected it scrolled by \{300.0 - room}, got \{scrolled}")
+    red = red + found
+    said.push("room=\{room} found=\{found}: \{diags}")
+  }
+  let all = said.join("\n")
+  debug_assert(red == 0, "unexpected sizes_steady faults as a sheet scrolls on from its most: \{all}")
+}
+
+///|
+test "sizes_steady: real jumps are caught while a scroll or a sinking sheet sets out, goes on or takes over" {
+  let none = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let at_once = [0.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0]
+  let eased = [0.0, 4.0, 14.0, 24.0, 30.0, 32.0, 32.0, 32.0]
+  let faster = [20.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0]
+  let steady = [20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0]
+  // What a sheet holds growing on, and the sheet sinking from rest meanwhile.
+  let grows = [-10.0, -12.0, -14.0, -15.0, -15.0, -14.0, -12.0, -10.0]
+  let sinks = [0.0, 0.0, 4.0, 14.0, 19.0, 21.0, 25.0, 30.0]
+  // The scroller slowing at its most in one frame, and its scroll going on from there: steady together.
+  let stops = [-10.0, -10.0, -10.0, -4.0, 0.0, 0.0, 0.0, 0.0]
+  let goes_on = [0.0, 0.0, 0.0, 6.0, 10.0, 10.0, 10.0, 10.0]
+  let with_jump = fn(speeds : Array[Double], at : Int, jump : Double) {
+    let out = speeds.copy()
+    out[at] = out[at] + jump
+    out
+  }
+  // How fast the scroller is laid out, is drawn off there, the card goes in what it holds, and the scroll goes.
+  let cases : Array[(String, Array[Double], Array[Double], Array[Double], Array[Double])] = []
+  for jump in [8.0, -8.0, 16.0, -16.0] {
+    // All it holds, by its layout or by what draws it off, or one card alone, jumping as the scroll sets out or speeds up.
+    for scroll in [("sets out at once", at_once, 1), ("sets out at once", at_once, 2), ("sets out eased", eased, 1), ("sets out eased", eased, 2), ("speeds up", faster, 4), ("goes on", steady, 4)] {
+      let (goes, speeds, at) = scroll
+      cases.push(("laid out \{jump} off at \{at}, scroll \{goes}", with_jump(none, at, jump), none, none, speeds))
+      cases.push(("drawn \{jump} off at \{at}, scroll \{goes}", none, with_jump(none, at, jump), none, speeds))
+      cases.push(("card \{jump} off at \{at}, scroll \{goes}", none, none, with_jump(none, at, jump), speeds))
+    }
+    // One card alone jumping as the scroll takes over.
+    for at in [3, 4] {
+      cases.push(("card \{jump} off at \{at}, scroll takes over", stops, none, with_jump(none, at, jump), goes_on))
+    }
+  }
+  // The same as a sheet sinks, from rest or all along, and the sinking itself jumping.
+  for jump in [16.0, -16.0, 24.0, -24.0] {
+    for at in [2, 3, 4] {
+      cases.push(("laid out \{jump} off at \{at}, sheet sinks from rest", with_jump(grows, at, jump), sinks, none, none))
+      cases.push(("card \{jump} off at \{at}, sheet sinks from rest", grows, sinks, with_jump(none, at, jump), none))
+      cases.push(("sinking \{jump} off at \{at}", grows, with_jump(sinks, at, jump), none, none))
+      cases.push(("laid out \{jump} off at \{at}, sheet sinks all along", with_jump(none, at, jump), steady, none, none))
+      cases.push(("card \{jump} off at \{at}, sheet sinks all along", none, steady, with_jump(none, at, jump), none))
+    }
+  }
+  cases.push(("scroller slows as if at its most, scroll goes on", [-10.0, -10.0, -18.0, -10.0, -10.0, -10.0, -10.0, -10.0], none, none, steady))
+  cases.push(("scroller stops, scroll goes on", stops, none, none, steady))
+  cases.push(("scroller stops, scroll sets out a frame late", [-10.0, -10.0, -10.0, 0.0, 0.0, 0.0, 0.0, 0.0], none, none, [0.0, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0]))
+  cases.push(("scroller stops, scroll set out a frame early", [-10.0, -10.0, -10.0, 0.0, 0.0, 0.0, 0.0, 0.0], none, none, [0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]))
+  // A jump with nearly all of what is asked of a scroll taking over: the scroller jumping just before it, held back one
+  // frame, or stopping while it goes already, or without its going any faster.
+  let ways = [
+    ("scroller jumps -12, scroll sets out in the next frame", [-10.0, -10.0, -10.0, -10.0, -22.0, -10.0, -10.0, -10.0], [0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0]),
+    ("scroller jumps 20 back, scroll sets out in the next frame", [0.0, 0.0, 0.0, -20.0, 15.0, 15.0, 15.0, 15.0], [0.0, 0.0, 0.0, 0.0, 20.0, 20.0, 20.0, 20.0]),
+    ("scroller jumps -16 and stops, scroll goes on", [-30.0, -46.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0]),
+    ("scroller held back 8 as the scroll sets out at once", [-10.0, -10.0, -10.0, -10.0, -2.0, -10.0, -10.0, -10.0], [0.0, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0]),
+    ("scroller held back 12 as the scroll sets out eased", [-30.0, -24.0, -7.0, -15.0, -12.0, -10.0, -8.0, -6.0], [0.0, 0.0, 8.0, 15.0, 22.0, 30.0, 30.0, 30.0]),
+    ("scroller stops, scroll speeding up already", [-20.0, -20.0, -20.0, -20.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 5.0, 10.0, 15.0, 20.0, 20.0, 20.0]),
+    ("scroller stops, scroll goes on slowly", [-20.0, -20.0, -16.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]),
+  ]
+  for c in ways {
+    cases.push((c.0, c.1, none, none, c.2))
+  }
+  // And with nearly all of what is asked of a sheet setting out.
+  cases.push(("sheet sinks and stops", none, [20.0, 20.0, 20.0, 20.0, 20.0, 0.0, 0.0, 0.0], none, none))
+  cases.push(("card 20 off, sheet sinks and stops", none, [20.0, 20.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0], none))
+  cases.push(("card -8 off, sheet sinks as fast as it grows", [-20.0, -20.0, -20.0, -20.0, -20.0, -20.0, -20.0, -20.0], steady, [0.0, -8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], none))
+  cases.push(("laid out -16 off, sheet sinks from the next frame", [-20.0, -36.0, -20.0, -20.0, -20.0, -20.0, -20.0, -20.0], [0.0, 0.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0], none, none))
+  cases.push(("card 20 off, sheet stops growing after it sets out", [-20.0, -20.0, -20.0, -20.0, -20.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, -20.0, -20.0, -20.0, -20.0, -20.0], [0.0, 0.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0], none))
+  let missed : Array[String] = []
+  for c in cases {
+    let (found, _) = scroller_ways_run(places_going(c.1), places_going(c.2), places_going(c.3), places_going(c.4))
+    if found == 0 {
+      missed.push(c.0)
+    }
+  }
+  let said = missed.join("; ")
+  debug_assert(missed.length() == 0, "expected sizes_steady to catch: \{said}")
+}
+
+///|
+/// Keep drawing after the last step so a deferred fault has time to surface.
+/// Each vector is a series of per-frame increments in points, starting from rest.
+fn check_scroller_steps(laid : Array[Double], off : Array[Double], card : Array[Double], scroll : Array[Double], expected~ : Bool = true) -> Unit {
+  let path = fn(v : Array[Double]) {
+    let out = v.copy()
+    while out.length() < 21 {
+      out.push(0.0)
+    }
+    places_going(out)
+  }
+  let (found, why) = scroller_ways_run(path(laid), path(off), path(card), path(scroll))
+  debug_assert((found > 0) == expected, "expected detection=\{expected}, found=\{found} \{why}")
+}
+
+///|
+test "sizes_steady: scroll advances a hundred points in one frame then stays put" {
+  check_scroller_steps([-10.0, -10.0, -10.0], [], [], [0.0, 0.0, 0.0, 100.0])
+}
+
+///|
+test "sizes_steady: same screen as the scroll step in layout alone" {
+  check_scroller_steps([-10.0, -10.0, -10.0, -100.0], [], [], [])
+}
+
+///|
+test "sizes_steady: double reversal while a single scroll step delays the second reversal by a frame" {
+  check_scroller_steps([10.0, 10.0, -10.0, -10.0, -10.0, 10.0, 10.0, 10.0, 8.0, 6.0, 4.0, 2.0], [], [], [0.0, 0.0, 0.0, 0.0, 0.0, 20.0])
+}
+
+///|
+test "sizes_steady: same screen as the double reversal in layout alone" {
+  check_scroller_steps([10.0, 10.0, -10.0, -10.0, -10.0, -10.0, 10.0, 10.0, 8.0, 6.0, 4.0, 2.0], [], [], [])
+}
+
+///|
+test "sizes_steady: offset steps once while layout slows" {
+  check_scroller_steps([-60.0, -40.0, -20.0], [0.0, 0.0, 20.0], [], [])
+}
+
+///|
+test "sizes_steady: offset steps once while the card slows" {
+  check_scroller_steps([], [0.0, 0.0, 20.0], [-60.0, -40.0, -20.0], [])
+}
+
+///|
+test "sizes_steady: same screen as either offset step in layout alone" {
+  check_scroller_steps([-60.0, -40.0], [], [], [])
+}
+
+///|
+fn check_scroller_braking(start : Double, expected : Bool) -> Unit {
+  check_scroller_steps(
+    [start, -40.0, -20.0],
+    [0.0, -1.0, -4.0, -8.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -8.0, -6.0, -4.0, -2.0],
+    [8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 6.0, 4.0, 2.0],
+    [],
+    expected~,
+  )
+}
+
+///|
+test "sizes_steady: layout at speed for two frames then a partial frame then a stop" {
+  check_scroller_braking(-40.0, true)
+}
+
+///|
+test "sizes_steady: same screen as the cut in layout alone" {
+  check_scroller_steps([-32.0, -33.0, -16.0, 0.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0, -2.0], [], [], [])
+}
+
+///|
+test "sizes_steady: one earlier sample changes the cut to constant deceleration" {
+  check_scroller_braking(-60.0, false)
+}
+
+///|
+test "sizes_steady: a later offset cannot explain a speed spike in the previous step" {
+  let laid = places_going([-10.0, -20.0, -30.0, -30.0, -30.0])
+  let off = places_going([0.0, 0.0, 70.0, 70.0, 70.0])
+  let still = places_going([0.0, 0.0, 0.0, 0.0, 0.0])
+  for across in [false, true] {
+    let (found, why) = scroller_ways_run(laid, off, still, still, across~)
+    debug_assert(found == 1 && why.contains("went "), "late offset across=\{across}: \{why}")
+  }
+}
+
+///|
+/// The first scroll or offset alone could be a jump. Only a later sample of
+/// the same visible card can confirm that the motion continued.
+test "sizes_steady: a pending scroll or drawing offset survives redraw and is reported if unconfirmed" {
+  let dt = 1000.0 / 60.0
+  for scrolling in [false, true] {
+    for end in ["continue", "stop", "reverse", "hide", "remove", "replace", "gap", "finish", "dispose"] {
+      let pad = signals::signal(0.0)
+      let draw = signals::signal(0.0)
+      let visible = signals::signal(true)
+      let sc = view::Scroll::new()
+      let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+        root.fill().padding(.By(fn() { (0.0, 160.0 + pad.get(), 0.0, 0.0) })).box(fn(port) {
+          port.size(260.0, 360.0).drawn_off(.By(fn() { (0.0, draw.get()) }), exact=true).scrolls(sc, fn(held) {
+            held.box(fn(top) { top.size(140.0, 170.0) }) |> ignore
+            held.box(fn(row) {
+              row.size(140.0, 40.0)
+              if end == "remove" {
+                row.show(fn() { visible.get() }, fn(card) { card.size(140.0, 40.0).ground(0x3A86FFFFL) |> ignore }, at_once=true)
+              } else if end == "replace" {
+                row.pick(fn() { visible.get() }, fn(card, _) { card.size(140.0, 40.0).ground(0x3A86FFFFL) |> ignore }, at_once=true)
+              } else {
+                row.ground(0x3A86FFFFL).alpha(fn() { if visible.get() { 1.0 } else { 0.0 } }) |> ignore
+              }
+            }) |> ignore
+            held.box(fn(foot) { foot.size(140.0, 980.0) }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, w=560.0, h=560.0)
+      t.motion = MotionJudged::Count
+      t.set_frame_period(dt)
+      for _ in 0..<6 { t.frame(ms=dt) }
+      t.frame(ms=100.0)
+      let steps = if scrolling { [0.0, 0.0, -10.0, -20.0, -30.0] } else { [0.0, 0.0, -60.0, -100.0] }
+      for d in steps {
+        pad.set(d)
+        t.frame(ms=dt)
+      }
+      let advance = fn(part : Double) {
+        if scrolling {
+          sc.put(10.0 * part)
+        } else {
+          pad.set(-120.0)
+          draw.set(20.0 * part)
+        }
+      }
+      advance(1.0)
+      t.frame(ms=dt)
+      let what = "scroll=\{scrolling} end=\{end}"
+      debug_assert(sizes_steady.found.is_empty() && rooms_aside.length() == 1, "expected a pending stop: \{what}")
+      let original = rooms_aside[0].said
+      debug_assert(original.contains("stopped dead"), "expected the original stop: \{what} \{original}")
+      t.frame_at(t.fake.time)
+      debug_assert(sizes_steady.found.is_empty() && rooms_aside.length() == 1, "redraw confirmed a stop: \{what}")
+      if end == "dispose" {
+        let said = signals::ref_new(0)
+        set_tester_diag_sink(Some(fn(line : String) {
+          if line.contains(original) { said.v = said.v + 1 }
+        }))
+        t.dispose()
+        debug_assert(said.v == 1 && rooms_aside.is_empty(), "missing or repeated on dispose: \{what}")
+        continue
+      }
+      if end == "finish" {
+        sizes_steady_over()
+      } else {
+        if end == "hide" || end == "remove" || end == "replace" { visible.set(false) }
+        if end != "stop" { advance(if end == "reverse" { 0.0 } else { 2.0 }) }
+        t.frame(ms=if end == "gap" { 100.0 } else { dt })
+      }
+      let diags = tester_diag_buf.v.join(" | ")
+      debug_assert(rooms_aside.is_empty(), "still pending: \{what}")
+      if end == "continue" {
+        debug_assert(sizes_steady.found.is_empty(), "steady continuation: \{what} \{diags}")
+      } else {
+        debug_assert(sizes_steady.found.length() == 1 && diags.contains(original), "expected original stop: \{what} \{diags}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
+/// The layout, or the card in what is held, goes 20 points a frame and eases
+/// off. From the sixth frame the offset takes that back for `held` frames.
+test "sizes_steady: a drawing offset that stops a card dead is caught however long it holds it" {
+  let goes : Array[Double] = []
+  let still : Array[Double] = []
+  for j in 0..<28 {
+    goes.push(if j < 20 { -20.0 } else if j < 23 { 5.0 * (j - 23).to_double() } else { 0.0 })
+    still.push(0.0)
+  }
+  let rest = places_going(still)
+  for across in [false, true] {
+    for held in [1, 2, 3, 5, 23] {
+      let back : Array[Double] = []
+      let seen : Array[Double] = []
+      for j, v in goes {
+        let by = if j >= 5 && j < 5 + held { -v } else { 0.0 }
+        back.push(by)
+        seen.push(v + by)
+      }
+      let (way, off) = (places_going(goes), places_going(back))
+      for run in [("the layout", way, off, rest), ("the card", rest, off, way), ("no offset", places_going(seen), rest, rest)] {
+        let (found, why) = scroller_ways_run(run.1, run.2, run.3, rest, across~)
+        debug_assert(found == 1 && why.contains("stopped dead from -"), "\{run.0} held \{held} frames, across=\{across}: found=\{found} \{why}")
+      }
+    }
+  }
+}
+
+///|
+test "sizes_steady: offset steps twice while layout slows" {
+  check_scroller_steps([-60.0, -40.0, -20.0, -10.0], [0.0, 0.0, 20.0, 10.0], [], [])
+}
+
+///|
+test "sizes_steady: a growing sheet drawn no higher than its most is caught as it stops there" {
+  let grows = 300.0
+  let took = move_ms(grows)
+  for hz in [60.0, 120.0] {
+    let period = 1000.0 / hz
+    for most in [285.0, 375.0, 420.0, 465.0] {
+      for by_layout in [true, false] {
+        let tall = signals::signal(240.0)
+        let sc = view::Scroll::new()
+        let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+          root.fill().lies_along(view::Lies::End).box(fn(sheet : view::View) {
+            sheet.width(280.0).moved_by(fn(_, h, _) { (0.0, dmax(0.0, h - most)) }, fn(_, _) { 0.0 }).scrolls(sc, fill=false, fn(held : view::View) {
+              held.box(fn(card : view::View) {
+                card.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+              }) |> ignore
+              held.box(fn(room : view::View) {
+                room.width(200.0).height(fn() { Some(tall.get() - 40.0) }) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }, w=300.0, h=900.0)
+        t.motion = MotionJudged::Count
+        t.set_frame_period(period)
+        for _ in 0..<6 {
+          t.frame(ms=period)
+        }
+        for j in 0..<(0.8 * hz).to_int() {
+          let h = 240.0 + grows + move_path(-grows, 0.0, period * (j + 1).to_double(), took).0
+          tall.set(if by_layout { dmin(h, most) } else { h })
+          t.frame(ms=period)
+        }
+        let found = sizes_steady.found.length()
+        let diags = tester_diag_buf.v.join(" | ")
+        t.dispose()
+        debug_assert(found == 1 && diags.contains("stopped dead from -"), "\{hz} Hz, most=\{most}, by_layout=\{by_layout}: found=\{found} \{diags}")
+      }
+    }
+  }
+}
+
+///|
+test "sizes_steady: a card its scroll keeps still while the scroller goes to and fro does not false-alarm" {
+  let ways = [
+    [4.0, 8.0, 12.0, 8.0, 4.0, -4.0, -8.0, -12.0, -8.0, -4.0, 4.0, 8.0, 12.0, 8.0, 4.0, 0.0, 0.0, 0.0],
+    [4.0, 8.0, 12.0, 8.0, 4.0, 0.0, -4.0, -8.0, -12.0, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0, 8.0, 4.0, 0.0, 0.0, 0.0],
+    [0.0, 40.0, 0.0, -40.0, 0.0, 40.0, 0.0, 0.0, 0.0],
+  ]
+  for i, speeds in ways {
+    let way = places_going(speeds)
+    let rest : Array[Double] = []
+    for _ in way { rest.push(0.0) }
+    let (found, why) = scroller_ways_run(way, rest, rest, way)
+    debug_assert(found == 0, "kept still by the scroll, way \{i}: \{why}")
+    let (found, why) = scroller_ways_run(way, rest, rest, rest)
+    debug_assert(found == 1, "not kept still, way \{i}: found=\{found} \{why}")
+  }
+}
+
+///|
+test "sizes_steady: a scroller placed anew in its second frame with its scroll does not false-alarm" {
+  let period = 1000.0 / 60.0
+  for by in [4.0, 40.0, -40.0, 120.0] {
+    for kept in [true, false] {
+      let above = signals::signal(300.0)
+      let sc = view::Scroll::new()
+      sc.put(500.0)
+      let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+        root.fill().padding(.By(fn() { (0.0, above.get(), 0.0, 0.0) })).box(fn(port : view::View) {
+          port.size(300.0, 600.0).scrolls(sc, fn(held : view::View) {
+            held.box(fn(before : view::View) { before.size(200.0, 700.0) |> ignore }) |> ignore
+            held.box(fn(card : view::View) { card.size(200.0, 60.0).ground(0x3A86FFFFL) |> ignore }) |> ignore
+            held.box(fn(foot : view::View) { foot.size(200.0, 2000.0) |> ignore }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, w=300.0, h=1200.0)
+      t.motion = MotionJudged::Count
+      t.frame(ms=period)
+      // (told by nothing the user did: a hook before the second frame)
+      let hook = on_before_frame(fn() {
+        above.set(300.0 + by)
+        if kept { sc.put(500.0 + by) }
+      })
+      t.frame(ms=period)
+      remove_before_frame(hook)
+      for _ in 0..<5 {
+        t.frame(ms=period)
+      }
+      let found = sizes_steady.found.length()
+      let diags = tester_diag_buf.v.join(" | ")
+      t.dispose()
+      debug_assert(found == (if kept { 0 } else { 1 }), "placed \{by} further, scroll put with it=\{kept}: found=\{found} \{diags}")
+    }
+  }
+}
+
+///|
+/// The scroll takes over at ten points a frame. The card alone can stop
+/// on screen on the very frame that would confirm the handoff.
+test "sizes_steady: a continuing scroll must carry the card smoothly too" {
+  let laid = places_going([-10.0, -10.0, -10.0, 0.0, 0.0])
+  let scroll = places_going([0.0, 0.0, 0.0, 10.0, 10.0])
+  let rest = places_going([0.0, 0.0, 0.0, 0.0, 0.0])
+  for last in [0.0, 10.0] {
+    let card = places_going([0.0, 0.0, 0.0, 0.0, last])
+    let (found, why) = scroller_ways_run(laid, rest, card, scroll)
+    debug_assert(found == (if last == 0.0 { 0 } else { 1 }), "card went \{last}: found=\{found} \{why}")
+    if last != 0.0 { debug_assert(why.contains("stopped dead"), why) }
+  }
+}
+
+///|
+/// The screen speed went from -40 to zero. With the same layout and
+/// offset, two points of scroll make the next change nine instead of eleven.
+test "sizes_steady: a continuing drawing offset must change the speed on screen" {
+  let laid = places_going([-60.0, -40.0, -20.0, -10.0])
+  let off = places_going([0.0, 0.0, 20.0, 21.0])
+  let card = places_going([0.0, 0.0, 0.0, 0.0])
+  for last in [0.0, 2.0] {
+    let scroll = places_going([0.0, 0.0, 0.0, last])
+    let (found, why) = scroller_ways_run(laid, off, card, scroll)
+    debug_assert(found == (if last == 0.0 { 0 } else { 1 }), "scrolled \{last}: found=\{found} \{why}")
+    if last != 0.0 { debug_assert(why.contains("stopped dead"), why) }
+  }
+}
