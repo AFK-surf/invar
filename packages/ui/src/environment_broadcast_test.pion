@@ -3,33 +3,43 @@
 // `[FAN_OUT]`. Of a window's own, in every window: the first, one made anew, and one put aside as another is built.
 
 import "signals"
+import "paint"
 import "view"
 
 ///|
 /// One of them: its name, a read of it as a node reads it, and it told otherwise as it now stands (of a window's own,
-/// the window's in place).
+/// the window's in place), returning a closure that restores its previous value.
 struct EnvTold {
   name : String
   read : () -> Unit
-  turn : () -> Unit
+  turn : () -> () -> Unit
 }
 
 ///|
-fn env_host_turn[T](h : HostSaid[T], to : T) -> Unit {
+fn env_host_turn[T](h : HostSaid[T], to : T) -> () -> Unit {
   guard h.said is Some(sig) else { panic("not read yet") }
+  let was = sig.untracked()
   sig.set(to)
+  fn() { sig.set(was) }
+}
+
+///|
+fn env_sig_turn[T](sig : signals::Signal[T], to : T) -> () -> Unit {
+  let was = sig.untracked()
+  sig.set(to)
+  fn() { sig.set(was) }
 }
 
 ///|
 fn env_of_process() -> Array[EnvTold] {
   [
-    EnvTold::{ name: "system_bars", read: fn() { system_bars() |> ignore }, turn: fn() { system_bars_now.set(SystemBars::{ top: 24.0, bottom: 34.0, left: 0.0, right: 0.0 }) } },
-    EnvTold::{ name: "system_nav_action", read: fn() { system_nav_action() |> ignore }, turn: fn() { system_nav_action_now.set(Some((1.0, 2.0, 3.0, 4.0))) } },
-    EnvTold::{ name: "system_size_class", read: fn() { system_size_class() |> ignore }, turn: fn() { system_size_class_now.set(Some(SystemSizeClass::{ width: .Compact, height: .Medium })) } },
-    EnvTold::{ name: "system_fold", read: fn() { system_fold() |> ignore }, turn: fn() { system_fold_now.set(SystemFold::{ hinge: .NoHinge, divisions: [(0.0, 0.0, 10.0, 20.0)] }) } },
-    EnvTold::{ name: "app_visible", read: fn() { app_visible() |> ignore }, turn: fn() { app_shown_said.set(!app_shown_said.untracked()) } },
-    EnvTold::{ name: "app_focused", read: fn() { app_focused() |> ignore }, turn: fn() { app_front_said.set(!app_front_said.untracked()) } },
-    EnvTold::{ name: "app_awake", read: fn() { app_awake() |> ignore }, turn: fn() { app_on_said.set(!app_on_said.untracked()) } },
+    EnvTold::{ name: "system_bars", read: fn() { system_bars() |> ignore }, turn: fn() { env_sig_turn(system_bars_now, SystemBars::{ top: 24.0, bottom: 34.0, left: 0.0, right: 0.0 }) } },
+    EnvTold::{ name: "system_nav_action", read: fn() { system_nav_action() |> ignore }, turn: fn() { env_sig_turn(system_nav_action_now, Some((1.0, 2.0, 3.0, 4.0))) } },
+    EnvTold::{ name: "system_size_class", read: fn() { system_size_class() |> ignore }, turn: fn() { env_sig_turn(system_size_class_now, Some(SystemSizeClass::{ width: .Compact, height: .Medium })) } },
+    EnvTold::{ name: "system_fold", read: fn() { system_fold() |> ignore }, turn: fn() { env_sig_turn(system_fold_now, SystemFold::{ hinge: .NoHinge, divisions: [(0.0, 0.0, 10.0, 20.0)] }) } },
+    EnvTold::{ name: "app_visible", read: fn() { app_visible() |> ignore }, turn: fn() { env_sig_turn(app_shown_said, !app_shown_said.untracked()) } },
+    EnvTold::{ name: "app_focused", read: fn() { app_focused() |> ignore }, turn: fn() { env_sig_turn(app_front_said, !app_front_said.untracked()) } },
+    EnvTold::{ name: "app_awake", read: fn() { app_awake() |> ignore }, turn: fn() { env_sig_turn(app_on_said, !app_on_said.untracked()) } },
     EnvTold::{ name: "reads_out", read: fn() { reads_out() |> ignore }, turn: fn() { env_host_turn(reads_out_said, true) } },
     EnvTold::{ name: "screen_reader_on", read: fn() { screen_reader_on() |> ignore }, turn: fn() { env_host_turn(screen_reader_said, true) } },
     EnvTold::{ name: "pointers", read: fn() { pointers() |> ignore }, turn: fn() { env_host_turn(pointers_host_said, pointers_of(2, 1, 0)) } },
@@ -41,22 +51,35 @@ fn env_of_window() -> Array[EnvTold] {
   [
     EnvTold::{ name: "window_inset", read: fn() { window_inset() |> ignore }, turn: fn() { env_host_turn(inset_said.v, !window_inset()) } },
     EnvTold::{ name: "window_zoomed", read: fn() { window_zoomed() |> ignore }, turn: fn() { env_host_turn(zoomed_said.v, !window_zoomed()) } },
-    EnvTold::{ name: "window corner", read: fn() { tree_window_corner.v.get() |> ignore }, turn: fn() { tree_window_corner.v.set(tree_window_corner.v.untracked() + 1.0) } },
-    EnvTold::{ name: "window zoom", read: fn() { tree_window_zoom.v.get() |> ignore }, turn: fn() { tree_window_zoom.v.set(tree_window_zoom.v.untracked() + 1.0) } },
-    EnvTold::{ name: "tree inset", read: fn() { tree_inset_said.v.get() |> ignore }, turn: fn() { tree_inset_said.v.set(Some(!tree_inset_said.v.untracked().unwrap_or(false))) } },
-    EnvTold::{ name: "tree theme", read: fn() { tree_theme_said.v.get() |> ignore }, turn: fn() { tree_theme_said.v.set(match tree_theme_said.v.untracked() { Some(_) => None, None => Some(g().theme) }) } },
-    EnvTold::{ name: "theme provider", read: fn() { tree_theme() |> ignore }, turn: fn() { set_tree_theme(fn() { g().theme }) } },
-    EnvTold::{ name: "glass forced", read: fn() { glass_forced_said.v.get() |> ignore }, turn: fn() { glass_forced_said.v.set(glass_forced_said.v.untracked() + 1) } },
-    EnvTold::{ name: "glass material", read: fn() { glass_material_said.v.get() |> ignore }, turn: fn() { glass_material_said.v.set(if glass_material_said.v.untracked() == Solid { Liquid } else { Solid }) } },
-    EnvTold::{ name: "glass edge blurs", read: fn() { glass_edge_blurs_said.v.get() |> ignore }, turn: fn() { glass_edge_blurs_said.v.set(!glass_edge_blurs_said.v.untracked()) } },
-    EnvTold::{ name: "narrow below", read: fn() { tree_narrow_below_sig.v.get() |> ignore }, turn: fn() { tree_narrow_below_sig.v.set(tree_narrow_below_sig.v.untracked() + 1.0) } },
-    EnvTold::{ name: "narrow enabled", read: fn() { tree_narrow_enabled_sig.v.get() |> ignore }, turn: fn() { tree_narrow_enabled_sig.v.set(!tree_narrow_enabled_sig.v.untracked()) } },
-    EnvTold::{ name: "window size", read: fn() { tree_window_size_sig.v.get() |> ignore }, turn: fn() { tree_window_size_sig.v.set((tree_window_size_sig.v.untracked().0 + 1.0, 9.0)) } },
+    EnvTold::{ name: "window corner", read: fn() { tree_window_corner.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_window_corner.v, tree_window_corner.v.untracked() + 1.0) } },
+    EnvTold::{ name: "window zoom", read: fn() { tree_window_zoom.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_window_zoom.v, tree_window_zoom.v.untracked() + 1.0) } },
+    EnvTold::{ name: "tree inset", read: fn() { tree_inset_said.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_inset_said.v, Some(!tree_inset_said.v.untracked().unwrap_or(false))) } },
+    EnvTold::{ name: "tree theme", read: fn() { tree_theme_said.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_theme_said.v, match tree_theme_said.v.untracked() { Some(_) => None, None => Some(g().theme) }) } },
+    EnvTold::{
+      name: "theme provider",
+      read: fn() { tree_theme() |> ignore },
+      turn: fn() {
+        let was_none = tree_theme_of.v.untracked().is_none()
+        set_tree_theme(fn() { g().theme })
+        fn() {
+          if was_none {
+            set_tree_theme_provider(None)
+          }
+        }
+      },
+    },
+    EnvTold::{ name: "glass forced", read: fn() { glass_forced_said.v.get() |> ignore }, turn: fn() { env_sig_turn(glass_forced_said.v, glass_forced_said.v.untracked() + 1) } },
+    EnvTold::{ name: "glass material", read: fn() { glass_material_said.v.get() |> ignore }, turn: fn() { env_sig_turn(glass_material_said.v, if glass_material_said.v.untracked() == Solid { Liquid } else { Solid }) } },
+    EnvTold::{ name: "glass edge blurs", read: fn() { glass_edge_blurs_said.v.get() |> ignore }, turn: fn() { env_sig_turn(glass_edge_blurs_said.v, !glass_edge_blurs_said.v.untracked()) } },
+    EnvTold::{ name: "narrow below", read: fn() { tree_narrow_below_sig.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_narrow_below_sig.v, tree_narrow_below_sig.v.untracked() + 1.0) } },
+    EnvTold::{ name: "narrow enabled", read: fn() { tree_narrow_enabled_sig.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_narrow_enabled_sig.v, !tree_narrow_enabled_sig.v.untracked()) } },
+    EnvTold::{ name: "window size", read: fn() { tree_window_size_sig.v.get() |> ignore }, turn: fn() { env_sig_turn(tree_window_size_sig.v, (tree_window_size_sig.v.untracked().0 + 1.0, 9.0)) } },
   ]
 }
 
 ///|
 /// Each read by 70, told otherwise once: what of them was a fault, or told not all of its readers.
+/// Every mutation is restored after checking and stopping its readers so nothing leaks across tests.
 fn env_faults(t : Tester, which : String, all : Array[EnvTold]) -> Array[String] {
   let bad : Array[String] = []
   for e in all {
@@ -69,7 +92,7 @@ fn env_faults(t : Tester, which : String, all : Array[EnvTold]) -> Array[String]
       }))
     }
     let before = t.fanout_faults().length()
-    (e.turn)()
+    let restore = (e.turn)()
     if ran.v < 140 {
       bad.push("\{which} \{e.name}: \{ran.v - 70} of 70 told")
     }
@@ -79,6 +102,7 @@ fn env_faults(t : Tester, which : String, all : Array[EnvTold]) -> Array[String]
     for stop in stops {
       stop()
     }
+    signals::untracked(restore)
   }
   bad
 }
@@ -107,7 +131,7 @@ test "environment: what the system and the window say is read by 70, no FAN_OUT,
 test "environment: the app's theme, by a signal of its own, is read by 70, no FAN_OUT" {
   let dark = signals::signal(false)
   let t = Tester::tree(fn(_) { () }, w=300.0, h=200.0, theme=fn() { if dark.get() { Theme::dark() } else { Theme::light() } })
-  let bad = env_faults(t, "app", [EnvTold::{ name: "theme", read: fn() { tree_theme() |> ignore }, turn: fn() { dark.set(true) } }])
+  let bad = env_faults(t, "app", [EnvTold::{ name: "theme", read: fn() { tree_theme() |> ignore }, turn: fn() { env_sig_turn(dark, true) } }])
   t.dispose()
   if bad.length() > 0 {
     panic(bad.join("; "))
@@ -125,4 +149,47 @@ test "environment: read anew after a run ends, still no FAN_OUT" {
       panic("\{bad.length()}: " + bad.join("; "))
     }
   }
+}
+
+///|
+test "environment: repeated broadcast runs do not leak glass_solid or system globals" {
+  for run in 0..<2 {
+    let t = Tester::tree(fn(_) { () }, w=300.0, h=200.0)
+    let bad = env_faults(t, "run \{run}", env_of_process())
+    bad.extend(env_faults(t, "run \{run}", env_of_window()))
+    t.dispose()
+    if bad.length() > 0 {
+      panic("\{bad.length()}: " + bad.join("; "))
+    }
+  }
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(60.0)))
+        let _ = b.glass(view::Live::Is(Some(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1))))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  let solid = glass_solid()
+  let lenses = t2.drawn_glass().length()
+  let bars = system_bars()
+  let nav = system_nav_action()
+  let sc = system_size_class()
+  let fold = system_fold()
+  t2.dispose()
+  debug_assert(!solid, "glass_solid() leaked as true after environment broadcast test")
+  debug_assert(lenses > 0, "expected liquid glass lens to draw after environment broadcast test, got \{lenses}")
+  debug_assert(bars == SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }, "system_bars() leaked")
+  debug_assert(nav is None, "system_nav_action() leaked")
+  debug_assert(sc is None, "system_size_class() leaked")
+  debug_assert(fold == SystemFold::{ hinge: .NoHinge, divisions: [] }, "system_fold() leaked")
+  set_glass_solid(Some(true))
+  let t3 = Tester::tree(fn(_) { () }, w=300.0, h=200.0)
+  let kept_solid = glass_solid()
+  t3.dispose()
+  let kept_after_dispose = glass_solid()
+  set_glass_solid(None)
+  debug_assert(kept_solid && kept_after_dispose, "explicit set_glass_solid(Some(true)) must persist across Tester::tree and dispose")
 }

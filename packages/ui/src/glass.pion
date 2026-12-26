@@ -97,7 +97,7 @@ fn bare_text_who(id : view::NodeId) -> Double {
 /// Glass made solid or glass by the app (set_glass_solid: 1 solid, 0 glass, -1 as the system says), followed: what read
 /// it (a node's View::glass_solid, the paint) told as it changes, in the frame it changes, not as the next one paints.
 /// The window's, as glass_paint's `forced` is (window_kept.pion).
-// kept across runs: put back by each Tester (reset_glass)
+// kept across runs by reset_glass() so pre-Tester::tree overrides and multi-run test loops preserve set_glass_solid()
 // moved to 00_init_order.pion: glass_forced_said
 
 ///|
