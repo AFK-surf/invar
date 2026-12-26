@@ -1,0 +1,73 @@
+import "collections"
+import "halt"
+import "signals"
+import "view"
+
+/// A list in page `page` of a stack, that cuts none of its rows itself, made 640 -> 400 tall two frames after that page began to
+/// slide across, pushed over or by, or its tab to take the other's place. It goes across alone: no row it loses is hidden
+/// by the slide's end, so they go at once, and it is laid out once, no more as the slide is over.
+fn sliding_list(name : String, transition : NavTransition, tab : Bool, page : String) -> Unit {
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let short = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys = ["0", "1", "2", "3", "4", "5", "6"]
+  let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = Tester::tree(fn(root : view::View) {
+    nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, most=120.0, transition=transition, keeps_made=true, tab_moves_slot=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) {
+        if p == page {
+          m.box(fn(list) {
+            list.height(fn() { Some(if short.get() { 400.0 } else { 640.0 }) }).shrink(0.0)
+            list.scrolls_reused(sc, fn() { keys }, fn(row, key_by) {
+              let key = signals::untracked(key_by)
+              rows.set(key, row)
+              row.height(90.0).words(key)
+            }, reuses=fn(_) { false }, est=90.0, slop=0.0, at_once=true)
+            list.clips(false)
+          })
+        } else {
+          m.box(fn(row) { row.height(44.0).words(p) })
+        }
+        |> ignore
+      }))
+    })
+    |> ignore
+  }, w=390.0, h=844.0, platform=2)
+  t.motion = MotionJudged::Count
+  let made = fn() {
+    let mut n = 0
+    for key in keys {
+      if rows.get(key) is Some(row) && row.alive() {
+        n = n + 1
+      }
+    }
+    n
+  }
+  let laid = fn() { if t.frame_as_host() && t.frame_perf().tree_laid > 0 { 1 } else { 0 } }
+  t.frames(5, ms=16.0)
+  if tab { nav.replace_tab("detail", way=1) } else { nav.push("detail") }
+  t.frame_as_host() |> ignore
+  t.frame_as_host() |> ignore
+  let before = made()
+  short.set(true)
+  let at_once = laid()
+  let kept = made()
+  let mut later = 0
+  for _f in 0..<60 {
+    later = later + laid()
+  }
+  t.dispose()
+  if before != 7 || at_once != 1 || kept != 5 || later != 0 {
+    halt::saying("\{name}, a list in \{page}: \{before} rows, \{kept} as it is made shorter, laid out \{at_once} time then and \{later} later: expected 7, 5, 1 and 0")
+  }
+}
+
+test "a list made shorter in a page that slides across lets its rows go at once, and is laid out once" {
+  set_reduced_motion(Some(false))
+  for page in ["root", "detail"] {
+    sliding_list("a page pushed", NavTransition::layered(), false, page)
+    sliding_list("a page pushed, flat", NavTransition::flat(), false, page)
+    sliding_list("a tab", NavTransition::layered(), true, page)
+  }
+  set_reduced_motion(None)
+}
