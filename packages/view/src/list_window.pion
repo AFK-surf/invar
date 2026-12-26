@@ -901,7 +901,8 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 ///|
 /// A page's list (`s`: Scroll::list, what it holds above moved with it as it grows: Scroll::grew_above) scrolling up and
 /// down in it (View::scrolls, `slop` and `bar` as there) holding the
-/// blocks `keys` names, in their order, one under another from its top, nothing else: each made by `make` in a node of
+/// blocks `keys` names, in their order, one under another from its top, nothing else (a key said more than once a block at
+/// each of its places; asked for by its key, the one that was there before, else the last): each made by `make` in a node of
 /// its own as it comes to show (its room, from the column's top to its foot, met by any of it), let go as it no more
 /// does, as tall in the column meanwhile as it was last measured (`est` where it never was). What shows is made and
 /// measured as the column is laid out, in that layout (its fill, below: made by what was measured, measured in turn,
@@ -1067,8 +1068,8 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     ListBand::{ from: k(b.from), upto: k(b.upto), top: b.top, foot: b.foot }
   }
   let window = self.scrolls_window_ids(s, match count {
-    Some(c) => fn() { sl.all_chunked(ids.all(keys()), c) }
-    None => fn() { ids.all(keys()) }
+    Some(c) => fn() { sl.all_chunked(ids.rows(keys()), c) }
+    None => fn() { ids.rows(keys()) }
   }, match (sliced, make_slice) {
     (true, Some(ms)) => fn(v, i) { ms(sl.lent_to(v, place.at, fn() { i }), k(i), sl.slice_of(i)) }
     (true, None) => fn(v, i) { make(sl.lent_to(v, place.at, fn() { i }), k(i)) }
@@ -1227,7 +1228,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
   let band_keys = fn(b : ListBand[Int]) -> ListBand[K] {
     ListBand::{ from: k(b.from), upto: k(b.upto), top: b.top, foot: b.foot }
   }
-  self.scrolls_window_ids(s, fn() { ids.all(keys()) }, // (a key made once, not taken: its key alone)
+  self.scrolls_window_ids(s, fn() { ids.rows(keys()) }, // (a key made once, not taken: its key alone)
     fn(v, i) {
       let key = k(i)
       make(v, fn() { key })
@@ -12715,11 +12716,25 @@ struct ListKeys[K] {
   ids : collections::OrderedMap[K, Int]
   keys : Array[K]
   mut last : Array[Int]
+  // (by number, how many places of `last` it has; how many keys of `last` are said again)
+  places : Array[Int]
+  mut again : Int
+  // (`last` as rows: ListKeys::rows; the numbers a key's further rows have)
+  mut rows : Array[Int]
+  others : collections::OrderedMap[Int, Array[Int]]
 }
 
 ///|
 fn ListKeys::new[K : collections::Hash + Eq + collections::MapKey]() -> ListKeys[K] {
-  ListKeys::{ ids: collections::ordered_map_new(), keys: [], last: [] }
+  ListKeys::{
+    ids: collections::ordered_map_new(),
+    keys: [],
+    last: [],
+    places: [],
+    again: 0,
+    rows: [],
+    others: collections::ordered_map_new(),
+  }
 }
 
 ///|
@@ -12735,6 +12750,7 @@ fn ListKeys::id[K : collections::Hash + Eq + collections::MapKey](self : ListKey
       let i = self.keys.length()
       self.ids.set(k, i)
       self.keys.push(k)
+      self.places.push(0)
       i
     }
   }
@@ -12776,8 +12792,16 @@ fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKe
     suffix = suffix + 1
   }
   let nums = list_ids_prefix(was, p, n)
+  for i in p..<(was.length() - suffix) {
+    let id = was[i]
+    self.places[id] = self.places[id] - 1
+    if self.places[id] > 0 { self.again = self.again - 1 }
+  }
   for i in p..<(n - suffix) {
-    nums.push(self.id(ks[i]))
+    let id = self.id(ks[i])
+    self.places[id] = self.places[id] + 1
+    if self.places[id] > 1 { self.again = self.again + 1 }
+    nums.push(id)
   }
   if suffix == was.length() {
     nums.extend(was)
@@ -12788,6 +12812,74 @@ fn ListKeys::all[K : collections::Hash + Eq + collections::MapKey](self : ListKe
   }
   self.last = nums
   nums
+}
+
+///|
+/// `ks` as the list's rows: a number each to itself, as what lays them out finds a row by its number (one held twice
+/// stood at its last place alone, and nothing after its first showed). A key said once has its own, and the numbers are
+/// ListKeys::all's as they are. Of one said more than once the last has the key's own, unless what was there already
+/// had it; the others have numbers of their own that stand for the same key.
+fn ListKeys::rows[K : collections::Hash + Eq + collections::MapKey](self : ListKeys[K], ks : Array[K]) -> Array[Int] {
+  let (of, was) = (self.last, self.rows)
+  let nums = self.all(ks)
+  if physical_equal(nums, of) && was.length() == nums.length() { return was }
+  if self.again == 0 {
+    self.rows = nums
+    return nums
+  }
+  // (what stays at either end keeps its row)
+  let out = nums.copy()
+  let n = nums.length()
+  let has : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let mut end = n
+  let mut of_end = of.length()
+  while end > 0 && of_end > 0 && of[of_end - 1] == nums[end - 1] {
+    end = end - 1
+    of_end = of_end - 1
+    out[end] = was[of_end]
+    has.set(out[end], true)
+  }
+  let mut p = 0
+  while p < end && p < of_end && of[p] == nums[p] {
+    out[p] = was[p]
+    has.set(was[p], true)
+    p = p + 1
+  }
+  for back in 0..<(end - p) {
+    let i = end - 1 - back
+    if has.contains(nums[i]) { out[i] = self.other(nums[i], has) }
+    has.set(out[i], true)
+  }
+  // (one whose key's own row went has the key's own number: the key is asked for by it)
+  for i in 0..<n {
+    if !has.contains(nums[i]) {
+      out[i] = nums[i]
+      has.set(nums[i], true)
+    }
+  }
+  self.rows = out
+  out
+}
+
+///|
+/// A number beside key number `id`'s own, for another row of that key: one it had before that is not in `has`, else new.
+fn ListKeys::other[K](self : ListKeys[K], id : Int, has : collections::OrderedMap[Int, Bool]) -> Int {
+  let of = match self.others.get(id) {
+    Some(of) => of
+    Option::None => {
+      let of : Array[Int] = []
+      self.others.set(id, of)
+      of
+    }
+  }
+  for i in of {
+    if !has.contains(i) { return i }
+  }
+  let i = self.keys.length()
+  self.keys.push(self.keys[id])
+  self.places.push(0)
+  of.push(i)
+  i
 }
 
 ///|
