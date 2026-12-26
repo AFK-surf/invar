@@ -63,6 +63,15 @@ The default boot script emits structured progress events on `window` via both `w
 
 Stage tracking and monotonic progress bar updates live in `web/host.js` (`window.__mbhost.bootTracker` / `window.__mbhost.setBootStage`), keeping the boot HTML shell compact (< 9 KB raw). Host stage callbacks report only from the main window prior to the first presented frame and stop automatically on `ready` or fatal error, leaving custom Tier 2 shells unaffected.
 
+### The browser's Back (`window.__invarBootConfig.history`)
+While the app takes back (a page to go back to, a sheet or a menu open: `View::takes_back`), the browser's own Back goes back in the app: one entry of the host's lies in the page's history then, its address and `history.state` the page's own, and is gone back from as the app takes back no more. A page in a frame of another gets none, nor an app that puts entries on itself (`webpage::history_push`).
+
+A page with a router of its own beside the app, or one that leaves Back to the browser, keeps its history to itself by saying so before the app starts:
+
+```html
+<script>window.__invarBootConfig = { history: false };</script>
+```
+
 ### When the app's instance throws (`invar:fatal`)
 Whatever is thrown out of a call into the Wasm instance (a trap, a Pion panic or halt) ends it: `web/pion_host_bridge.mjs` routes every call into it (frames, input, messages, wakes, answers to what it asked of the browser, and the page's own `main` through `hb.enter`) through one guard. On the first throw it stops the host's frames and waits, makes every later call return without entering the instance, drops answers still on their way, and tells the page once:
 

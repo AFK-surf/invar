@@ -5573,6 +5573,7 @@ jobs:
                 scripts/test-clipboard-bridge.mjs \
                 scripts/test-share-bridge.mjs \
                 scripts/test-host-open-url.mjs \
+                scripts/test-host-back.mjs \
                 scripts/test-pick-web.mjs \
                 scripts/test-host-drop.mjs \
                 scripts/test-host-video-grab.mjs \

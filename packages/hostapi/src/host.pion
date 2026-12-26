@@ -2875,7 +2875,7 @@ pub fn mem_bytes() -> Double {
 
 ///|
 /// Where the system's back goes (Android's back gesture, predictive or not,
-/// and its back button; a mouse's back button): `back(kind, x, progress,
+/// and its back button; a mouse's back button; a browser's own Back): `back(kind, x, progress,
 /// edge)`, kind 0 a back gesture started at x (logical pixels), 1 it moved
 /// (to x, `progress` 0-1 as the system has it), 2 let go to go back (or a
 /// back with no gesture), 3 called off; edge 0 the left, 1 the right.
@@ -2886,7 +2886,7 @@ pub fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
 
 ///|
 /// Whether the app takes back now (a page to go back to): when not, the
-/// system does what it does (Android leaves the app).
+/// system does what it does (Android leaves the app, a browser the page).
 pub fn back_enabled(on : Bool) -> Unit {
   (current.v.back_enabled)(on)
 }
