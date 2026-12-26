@@ -5,9 +5,9 @@ import "signals"
 // Ctx::list_key): Home and End to its ends, Page Up and Page Down by what shows less a line, ↑ and ↓ by a line, each at
 // once at the key's moment, as an old view's list is moved by them. They are the tree's keymap's (scroll_bindings,
 // after all an app binds: what it binds them to is its), never while a field has the focus, and go to one column alone,
-// decided once as the key is matched: the one with the focus in it (the innermost), else the one under the pointer (the
-// innermost there; before any pointer was told, the window's middle: a page of words answers who goes by the keys
-// alone); at its end it keeps the key, as an old view's list does, nothing outside it moved.
+// decided as the key is matched. The innermost column containing focus wins. A focused container such as a dialog
+// prefers the pointed column inside it, then its first column. Otherwise use the column under the pointer (the
+// window's middle before any pointer was told). At its end a column keeps the key, nothing outside it moved.
 
 ///|
 /// The actions a column's keys do, by name (View::on_action's).
@@ -61,12 +61,10 @@ fn scroll_key_action(index : Int) -> String {
 }
 
 ///|
-/// Whether node `at` (a column that scrolls) is the one a column's key goes to as it is matched: the focus in it, or
-/// none in a column and the pointer over it (where it is drawn now, the window's points). Asked the innermost first
-/// (the focus's chain, then the nodes the one drawn last first: Tree::action_nodes), so the innermost such takes it.
+/// Tree::action_nodes asks the focus chain first, then the other nodes in reverse draw order.
 fn Tree::scroll_keys_here(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return false }
-  let me : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen() }
+  let me = self.nodes[at].draw_id_at(at)
   match self.focused {
     Some(f) if self.holds(me, f) => return true
     Some(f) if self.scroll_holding_focus(f) => return false
@@ -76,7 +74,33 @@ fn Tree::scroll_keys_here(self : Tree, at : Int) -> Bool {
   if signals::untracked(fn() { (self.by_host.old_scroll_here)() }) {
     return false
   }
-  self.scroll_under_pointer() == Some(at)
+  let under = self.scroll_under_pointer()
+  // Opening a dialog can leave the pointer on its opener and focus on the dialog itself.
+  if self.focused is Some(f) {
+    if under is Some(p) && self.holds(f, self.nodes[p].draw_id_at(p)) {
+      return p == at
+    }
+    if self.first_scroll_in(f) is Some(first) {
+      return first == at
+    }
+  }
+  under == Some(at)
+}
+
+///|
+/// The first vertical scroller that can take input in the focused subtree, in draw order.
+fn Tree::first_scroll_in(self : Tree, f : NodeId) -> Option[Int] {
+  let end = self.order_end_of_id(f)
+  guard end >= 0 else { return Option::None }
+  for i in (self.order_of[f.at] + 1)..<end {
+    let q = self.order[i]
+    let n = self.nodes[q]
+    if n.scroll_held() >= 0 && !n.interact.motion.scroll_across() && n.lw > 0.0 && n.lh > 0.0 &&
+    !self.pressless_at(q) && self.holds(f, n.draw_id_at(q)) {
+      return Some(q)
+    }
+  }
+  Option::None
 }
 
 ///|
@@ -111,7 +135,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
   guard found.v is Some(i) else { return Option::None }
   let mut q = i
   while q >= 0 {
-    if collections::ordered_map_contains_mapkey(self.scrolls_at, q) {
+    if collections::ordered_map_get_mapkey(self.scrolls_at, q) is Some(s) && !s.across {
       return Some(q)
     }
     q = self.nodes[q].parent()
@@ -190,10 +214,10 @@ fn Scroll::keyed(self : Scroll, v : View, t : Double, action : String) -> Bool {
 ///|
 /// A column's keys said on the node it scrolls in (View::scrolls, down a column alone).
 fn View::scroll_keys(self : View, s : Scroll) -> Unit {
-  let tree = self.tree
-  let at = self.at
+  let here = fn() { self.tree.scroll_keys_here(self.at) }
+  let run = fn(e : ActionAt) { s.keyed(self, e.at, e.action) }
   for a in [scroll_page_down, scroll_page_up, scroll_line_down, scroll_line_up, scroll_top, scroll_foot] {
-    self.on_action(a, fn(e) { s.keyed(self, e.at, a) }, can=fn() { tree.scroll_keys_here(at) })
+    self.on_action(a, run, can=here)
   }
 }
 
