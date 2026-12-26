@@ -208,6 +208,7 @@ struct WebView {
   bool parent_sync_due = false;
   bool visual_bind_due = false;
   bool visual_stacked = false;
+  void *visual_retry_under = NULL;
   std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made

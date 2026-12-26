@@ -7495,7 +7495,9 @@ static void test_browser_mute_order_and_parent_handoff(void) {
           mb_host_view_close(vid);
         }
       }
-      // Transiently retrying composed chain: defers and recovers when layer returns.
+      // Transiently retrying composed chain: placed BEFORE layer returns, made() defers binding,
+      // and when the single-window chain recovers, mb_views_said_in(1) (without any new mb_host_view_place)
+      // stacks, binds RootVisualTarget, hands off ParentWindow, and reveals; persistent failure does not spin.
       {
         g_side_retrying = 1;
         MuteEventLog log;
@@ -7510,12 +7512,28 @@ static void test_browser_mute_order_and_parent_handoff(void) {
         if (v) {
           HWND hp = browser_create_parent_hwnd(v);
           CHECK(hp != NULL && IsWindow(hp));
+          // Place fixed geometry while composed layer is absent (matching UI steady-state geometry).
+          mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
           made(v, &comp);
-          CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due && !v->visual_stacked);
+          CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due && !v->visual_stacked && !v->is_visible);
+          // Persistent failure on the recovered layer must only attempt once per `under` (no per-frame spin).
+          root_side.reject_add = true;
           g_side_under = saved_side;
           g_side_retrying = 0;
-          mb_host_view_place(vid, 0, 0, 120, 80, 0, 0, 120, 80, 0, 0, 0, 0, 1);
-          CHECK(!v->visual_bind_due && v->visual_stacked && comp.last_target == v->content.Get() &&
+          mb_views_said_in(1);
+          CHECK(v->visual_bind_due && !v->visual_stacked && v->visual_retry_under == saved_side && !v->is_visible);
+          size_t add_calls_after_first = root_side.kids.size();
+          int commits_before_spin = g_commits;
+          mb_views_said_in(1);
+          CHECK(v->visual_retry_under == saved_side && root_side.kids.size() == add_calls_after_first &&
+                g_commits == commits_before_spin);
+          // Simulate a fresh composed layer (reset retry marker) with AddVisual healthy:
+          // mb_views_said_in(1) alone (zero extra mb_host_view_place) recovers completely.
+          root_side.reject_add = false;
+          v->visual_retry_under = NULL;
+          mb_views_said_in(1);
+          CHECK(!v->visual_bind_due && v->visual_stacked && v->visual_retry_under == NULL &&
+                comp.last_target == v->content.Get() && kid_of(&root_side, v->box) &&
                 v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == embed_child && v->is_visible);
           mb_host_view_close(vid);
         }

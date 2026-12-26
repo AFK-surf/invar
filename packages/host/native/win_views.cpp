@@ -329,6 +329,7 @@ static void release_view_visuals(View *v) {
   v->bg_has_surf = false;
   v->bg_drawn = 0;
   v->visual_stacked = false;
+  v->visual_retry_under = NULL;
 }
 
 // Build the subtree hidden until placement. The caller stacks it: stack itself can recreate a player's layer.
@@ -394,6 +395,7 @@ static bool web_ensure_visual_target(View *v) {
     if (FAILED(v->comp->put_RootVisualTarget(v->content.Get()))) return false;
     v->visual_bind_due = false;
   }
+  v->visual_retry_under = NULL;
   return true;
 }
 
@@ -405,6 +407,7 @@ static void moved_here(View *v) {
   IDCompositionVisual *was = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
   if (was && v->box) was->RemoveVisual(v->box.Get());
   v->visual_stacked = false;
+  v->visual_retry_under = NULL;
   if (captured == v->vid) {
     captured = 0;
     ReleaseCapture();
@@ -1535,6 +1538,7 @@ extern "C" void mb_views_tell(mb_outside_fn f) {
 // (`wid`: that window's views alone, an embedded surface's, each building for its own; -1 every window's)
 static int views_said(int wid) {
   int said_new = 0;
+  std::vector<int> web_retry;
   for (auto &kv : views) {
     View *v = kv.second;
     if (wid >= 0 && v->wid != wid) continue;
@@ -1544,7 +1548,21 @@ static int views_said(int wid) {
       if (v->placed) apply_place(v);
       mb_render_commit_soon();
     }
+    if (is_web(v) && v->comp && !v->closed && !v->failed && v->wid >= 0 && v->placed && web_needs_visual_bind(v)) {
+      void *under = mb_render_views_visual_of(v->wid);
+      if (under && under != v->visual_retry_under) {
+        v->visual_retry_under = under;
+        web_retry.push_back(v->vid);
+      }
+    }
     if (!v->closed && mb_win_said_new(&v->said_seen, v->said_arrived, v->said.size())) said_new = 1;
+  }
+  if (!web_retry.empty()) {
+    for (int vid : web_retry) {
+      View *v = find(vid);
+      if (v && !v->closed && !v->failed && v->wid >= 0 && v->placed && web_needs_visual_bind(v)) apply_place(v);
+    }
+    mb_render_commit_soon();
   }
   return said_new;
 }
@@ -1627,6 +1645,7 @@ extern "C" void mb_views_forget(int wid) {
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
     v->visual_stacked = false;
+    v->visual_retry_under = NULL;
     if (v->ctl && !v->hidden_parent_hwnd) web_park_detached(v);
     if (captured == v->vid) {
       captured = 0;
