@@ -75,10 +75,10 @@ CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
-# Serialize Metal tests by default on Apple Paravirtual GPU runners: concurrent Metal command
-# submissions can trigger kIOGPUCommandBufferCallbackErrorHang or dropped/blank frames
-# (override with INVAR_IOS_GPU_JOBS=2 on local multi-core hardware).
-GPU_JOBS="${INVAR_IOS_GPU_JOBS:-1}"
+# Run lightweight Metal tests 2-way in parallel by default while heavy exclusive Metal tests
+# (apple_render_batch_test, apple_render_retry_test) hold all GPU_JOBS tokens via fd 6 and wait
+# for WebKit tests to finish. This avoids WebKit/Metal GPU contention while keeping CI under 130s.
+GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
 if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
 if [ "$GPU_JOBS" -gt "$RUN_JOBS" ]; then GPU_JOBS="$RUN_JOBS"; fi
 
@@ -374,6 +374,22 @@ PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 }
 
+wait_for_gate_files() {
+  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" gate_file wait_start
+  shift
+  for gate_file in "$@"; do
+    [ -n "$gate_file" ] || continue
+    wait_start=$SECONDS
+    while [ ! -e "$gate_file" ]; do
+      if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
+        echo "  WARN   $label: timed out after ${wait_limit}s waiting for $gate_file; proceeding" >&2
+        break
+      fi
+      sleep 0.2 6<&- 7<&- 8<&- 9<&-
+    done
+  done
+}
+
 # Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
 # took, and when in this script it ended.
 run_t() { run_timed slot "$@"; }
@@ -397,7 +413,7 @@ run_timed() {
         echo "  WARN   ${*##*/}: timed out after ${wait_limit}s waiting for $INVAR_GPU_WAIT_FILE; proceeding" >&2
         break
       fi
-      sleep 0.2
+      sleep 0.2 6<&- 7<&- 8<&- 9<&-
     done
   fi
   case "$when" in
@@ -437,6 +453,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_batch_test"
+    # Wait for all WebKit-using tests while holding zero slots to prevent GPU contention without risking deadlock.
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_render_batch_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
     run_gpu_exclusive_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
@@ -447,7 +468,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # policy of its own is never the active one.
   (
     set -euo pipefail
-    trap 'touch "$SLOT_DIR/apple-views-1.done"' EXIT
+    trap 'touch "$SLOT_DIR/apple-views-1.done" "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     build_one apple_views_test "$OUT_DIR/apple_views_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
       -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
@@ -456,8 +477,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_waiting "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
     rc=0
     run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
-    touch "$SLOT_DIR/apple-views-1.done"
+    touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&-
     wait "$!" || rc=1
+    touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-
     cat "$SLOT_DIR/apple-views-2.log"
     exit "$rc"
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
@@ -558,6 +580,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
+    # Wait for all WebKit-using tests while holding zero slots to prevent GPU contention without risking deadlock.
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_render_retry_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
     run_gpu_exclusive_t "$OUT_DIR/apple_render_retry_test"
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
@@ -658,6 +685,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # canvas beside it. One program may hold the canvas's views too: the two objects share no name.
   (
     set -euo pipefail
+    trap 'touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     build_one apple_webview.o "$OUT_DIR/apple_webview.o" \
       cc -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror -O2 -mmacosx-version-min=13.0 -fobjc-arc \
       -Ipackages/host/compat -Ipackages/host/native -c packages/host/native/apple_webview.m -o "$OUT_DIR/apple_webview.o"
@@ -679,28 +707,22 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
     # (its parts wait for pages: run sequentially, in no slot, to bound peak WebKit memory;
-    # stagger after web-shaders-metal and apple_views_test --part 1 so the 14 GB runner never
-    # compresses/swaps WebContent XPC shutdown past ENGINES_ZERO(20))
+    # stagger after apple_views_test --part 1 only so it finishes before exclusive Metal tests
+    # start while avoiding early compile/part-1 memory peaks)
     if [ "$BUILD_ONLY" != "1" ]; then
-      wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}"
-      for gate_file in ${INVAR_GPU_WAIT_FILE:+"$INVAR_GPU_WAIT_FILE"} "$SLOT_DIR/apple-views-1.done"; do
-        wait_start=$SECONDS
-        while [ ! -e "$gate_file" ]; do
-          if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
-            echo "  WARN   apple_webview_test: timed out after ${wait_limit}s waiting for $gate_file; proceeding" >&2
-            break
-          fi
-          sleep 0.2
-        done
-      done
+      wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-1.done"
     fi
     webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
-    webview_parts 2 1 6 5 4 3
+    rc=0
+    webview_parts 2 1 6 5 4 3 || rc=$?
+    touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&-
+    exit "$rc"
   ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
   PID_APPLE_WEBVIEW=$!
 
   (
     set -euo pipefail
+    trap 'if [ -f "$SLOT_DIR/mac-page-keys.out" ]; then cat "$SLOT_DIR/mac-page-keys.out" 6<&- 7<&- 8<&- 9<&-; fi; touch "$SLOT_DIR/mac-page-keys.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     build_one mac_page_keys_test "$OUT_DIR/mac_page_keys_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_page_keys_test.m \
@@ -711,9 +733,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     else
       pk_log="$SLOT_DIR/mac-page-keys.out"
       : > "$pk_log"
-      trap '[ -f "$SLOT_DIR/mac-page-keys.out" ] && cat "$SLOT_DIR/mac-page-keys.out"' EXIT
       rc=0
       run_t "$OUT_DIR/mac_page_keys_test" > "$pk_log" 2>&1 || rc=$?
+      touch "$SLOT_DIR/mac-page-keys.done" 6<&- 7<&- 8<&- 9<&-
       if [ "$rc" -ne 0 ]; then
         exit "$rc"
       fi
