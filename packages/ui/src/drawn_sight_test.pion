@@ -1,0 +1,395 @@
+import "paint"
+import "signals"
+import "text"
+import "view"
+
+fn sight_expect(v : view::View, area : (Double, Double, Double, Double), expected : Bool, what : String) -> Unit {
+  if drawn_shows_in(v, area) != expected {
+    panic("\{what}: expected visible = \{expected} in (\{area.0}, \{area.1}, \{area.2}, \{area.3})")
+  }
+}
+
+test "drawn sight uses glyphs, individual run colours and the drawn ground" {
+  let red = 0xFF0000FFL
+  let clear = 0xFF000000L
+  let gone = signals::signal(false)
+  let area = (0.0, 0.0, 390.0, 694.0)
+  for platform in [1, 2] {
+    gone.set(false)
+    let rows : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      keep_drawn_sight(root)
+      root.box(fn(column) {
+        column.over_xy(270.0, 0.0).size(120.0, 694.0).clips(true)
+        for i in 0..<5 {
+          rows.push(column.box(fn(row) {
+            row.size(120.0, 62.0)
+            row.box(fn(label) {
+              label.size(120.0, 62.0)
+              if i == 0 {
+                label.words("x", ink=red).words_centered(true)
+                label.drawn_off(fn() { (if gone.get() { 90.0 } else { 0.0 }, 0.0) })
+              } else if i == 1 {
+                label.words_runs(fn() { [text::span("m", color=if gone.get() { clear } else { red })] }, ink=red)
+              } else if i == 2 {
+                label.words("m").ink(fn() { if gone.get() { clear } else { red } })
+              } else {
+                label.ground(red).ground_drawn(fn() {
+                  let shift = gone.get() && i == 3
+                  let flat = gone.get() && i == 4
+                  view::GroundShape::{
+                    dx: if shift { 180.0 } else { 0.0 },
+                    dy: 0.0,
+                    dw: if flat { -120.0 } else { 0.0 },
+                    dh: if flat { -62.0 } else { 0.0 },
+                    corners: None,
+                  }
+                })
+              }
+            })
+          }))
+        }
+      })
+      sight_expect(rows[0], area, false, "before paint")
+    }, w=390.0, h=694.0, platform~)
+    t.draw()
+    for row in rows {
+      sight_expect(row, area, true, "visible label")
+    }
+    sight_expect(rows[0], (270.0, 0.0, 296.0, 62.0), false, "blank before the centred glyph")
+    gone.set(true)
+    t.draw()
+    for i in 0..<rows.length() {
+      sight_expect(rows[i], area, false, "hidden label \{i}")
+    }
+    gone.set(false)
+    t.draw()
+    for row in rows {
+      sight_expect(row, area, true, "visible again")
+    }
+    t.dispose()
+  }
+}
+
+test "drawn sight uses the paint's gradient stops, shadows, glass, layers and hosted content" {
+  let red = 0xFF0000FFL
+  let clear = 0xFF000000L
+  let boxes : Array[view::View] = []
+  let area = (0.0, 0.0, 390.0, 694.0)
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    let add = fn(make : (view::View) -> Unit) {
+      boxes.push(root.box(fn(b) {
+        b.size(120.0, 36.0)
+        make(b)
+      }))
+    }
+    add(fn(b) { b.gradient(Some(paint::linear_gradient(from=clear, to=red))) })
+    add(fn(b) { b.gradient(Some(paint::linear_gradient(from=red, to=clear))) })
+    add(fn(b) { b.gradient(Some(paint::linear_gradient(from=clear, to=clear))) })
+    add(fn(b) { b.inset_shadows([paint::inset_shadow(color=red, dy=3.0, blur=4.0)]) })
+    add(fn(b) { b.shadows([paint::drop_shadow(color=red, dx=8.0, dy=4.0, blur=6.0)]) })
+    add(fn(b) { b.glass(paint::Glass::frosted(blur=8.0, tint=0L, solid=red)) })
+    add(fn(b) { b.blur(2.0).ground(red) })
+    add(fn(b) { b.alpha(0.0).ground(red) })
+    for opacity in [0.0, 0.5] {
+      add(fn(b) {
+        b.group_alpha(opacity)
+        b.box(fn(child) { child.size(24.0, 20.0).ground(red) })
+      })
+    }
+    boxes.push(old(root, fn(c) {
+      c.box(w=.Px(32.0), h=.Px(16.0), bg=red, fn() { () })
+    }).size(120.0, 36.0))
+    boxes.push(old(root, fn(_) { () }).size(120.0, 36.0))
+    boxes.push(native(root, NativeView::page("<p>page</p>")).size(120.0, 36.0))
+    add(fn(b) { b.blur(3.0).ground(clear) })
+  }, w=390.0, h=694.0, platform=1)
+  t.draw()
+  let wants = [true, true, false, true, true, true, true, false, false, true, true, false, true, false]
+  for i in 0..<wants.length() {
+    sight_expect(boxes[i], area, wants[i], "paint \{i}")
+  }
+  sight_expect(boxes[4], (121.0, 145.0, 127.0, 180.0), true, "shadow outside the box")
+  sight_expect(boxes[0], (12.0, 12.0, 12.0, 40.0), false, "empty sight")
+  t.dispose()
+}
+
+test "drawn sight keeps disjoint children separate through a copied paint and an opaque cover" {
+  let dot = signals::signal(0x221133FFL)
+  let cover = signals::signal(false)
+  let saved : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    saved.push(root.box(fn(row) {
+      row.size(200.0, 40.0)
+      for x in [0.0, 160.0] {
+        row.box(fn(child) { child.over_xy(x, 0.0).size(40.0, 40.0).ground(0xFF0000FFL) })
+      }
+    }))
+    root.box(fn(b) { b.size(20.0, 20.0).ground(dot) })
+    root.show(fn() { cover.get() }, fn(b) {
+      b.over_xy(0.0, 0.0).size(200.0, 200.0).ground(0x112233FFL)
+    }, at_once=true)
+  }, w=200.0, h=200.0)
+  for i in 0..<5 {
+    dot.set(if i % 2 == 0 { 0x00FF00FFL } else { 0x221133FFL })
+    t.draw()
+    sight_expect(saved[0], (160.0, 0.0, 200.0, 40.0), true, "copied child")
+    sight_expect(saved[0], (40.0, 0.0, 160.0, 40.0), false, "gap between children")
+  }
+  cover.set(true)
+  for _ in 0..<2 {
+    t.draw()
+    sight_expect(saved[0], (0.0, 0.0, 200.0, 200.0), false, "covered")
+  }
+  cover.set(false)
+  t.draw()
+  sight_expect(saved[0], (0.0, 0.0, 200.0, 200.0), true, "uncovered")
+  t.dispose()
+}
+
+test "drawn sight follows the finger before the next paint, with the viewport still in place" {
+  let s = view::Scroll::new()
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    scroll_box(root, scroll=s, bar=false, fn(p) {
+      for _ in 0..<60 {
+        rows.push(p.box(fn(row) {
+          row.size(390.0, 62.0).shrink(0.0)
+          row.box(fn(mark) { mark.over_xy(20.0, 0.0).size(16.0, 4.0).ground(0xDD6600FFL) })
+          row.box(fn(edge) { edge.over_xy(100.0, 0.0).size(40.0, 62.0).ground(0x00CC44FFL) })
+        }))
+      }
+    })
+  }, w=390.0, h=694.0, platform=1)
+  t.draw()
+  s.put(360.0)
+  t.draw()
+  let mark = rows[7]
+  let y = fn() {
+    guard mark.tree.drawn_bounds(mark.id(), drawn=true) is Some(b) else { panic("mark has no position") }
+    b.1
+  }
+  let band = fn(top : Double) { (20.0, top + 1.0, 36.0, top + 3.0) }
+  sight_expect(mark, band(y()), true, "after scroll")
+  t.touch(0, 60.0, 70.0)
+  for j in 1..=4 {
+    let before = y()
+    t.advance(16.0)
+    t.touch(1, 60.0, 70.0 + 16.0 * j.to_double())
+    let after = y()
+    if j > 1 && (after - before - 16.0).abs() > 0.01 {
+      panic("drag \{j}: mark moved from \{before} to \{after}")
+    }
+    sight_expect(mark, band(after), true, "drag \{j} before frame")
+    if after - before >= 4.0 {
+      sight_expect(mark, band(before), false, "old position on drag \{j}")
+    }
+    if j == 2 {
+      sight_expect(rows[5], (100.0, 0.0, 140.0, 2.0), true, "newly revealed edge")
+    }
+    t.frame(ms=0.0)
+    sight_expect(mark, band(y()), true, "drag \{j} after frame")
+  }
+  t.touch(2, 60.0, 134.0)
+  t.dispose()
+}
+
+test "drawn sight reads the list and its rows from retained groups" {
+  let s = view::Scroll::list()
+  let rows : Array[(view::View, () -> Int)] = []
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    root.as_col().size(400.0, 1040.0).ground(0xFFFFFFFFL)
+    root.box(fn(body) {
+      body.fill()
+      body.list_uniform(fn() { 1_000_000 }, 52.0, fn(row, i) {
+        rows.push((row, i))
+        row.size(400.0, 52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+        row.box(fn(w) { w.words(fn() { "row\{i()}" }) })
+      }, scroll=s)
+    })
+  }, w=400.0, h=1040.0, scale=2.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.draw()
+  for step in 0..=4 {
+    if step > 0 {
+      s.put(step.to_double() * 52.0)
+      t.frame_at(step.to_double() * 16.0)
+    }
+    guard lrh_list() is Some(k) && lrh_heads(k).0 >= 20 && lrh_rows_grouped() >= 20 else {
+      panic("missing list or row headers at step \{step}")
+    }
+    let mut seen = 0
+    for pair in rows {
+      let (row, i) = pair
+      if row.alive() {
+        let n = i() - step
+        sight_expect(row, (0.0, 0.0, 400.0, 52.0), n == 0, "list step \{step}, row \{n}")
+        if n >= 0 && n < 20 {
+          let y = n.to_double() * 52.0
+          sight_expect(row, (160.0, y, 240.0, y + 52.0), true, "retained row \{n}")
+          seen += 1
+        }
+      }
+    }
+    if seen != 20 {
+      panic("expected 20 rows, saw \{seen}")
+    }
+  }
+  t.dispose()
+}
+
+test "drawn sight has no path to any of 5000 rows while the column is out of sight" {
+  let rows : Array[view::View] = []
+  let columns : Array[view::View] = []
+  let s = view::Scroll::new()
+  let area = (0.0, 0.0, 390.0, 694.0)
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    scroll_box(root, scroll=s, bar=false, fn(p) {
+      p.box(fn(first) { first.size(390.0, 36000.0).shrink(0.0).ground(0xEEEEEEFFL) })
+      columns.push(p.box(fn(col) {
+        col.width(390.0).shrink(0.0).clips(true)
+        for _ in 0..<5000 {
+          rows.push(col.box(fn(row) {
+            row.size(390.0, 62.0).shrink(0.0)
+            row.box(fn(leaf) { leaf.size(30.0, 62.0).ground(0xFF0000FFL) })
+          }))
+        }
+      }))
+    })
+  }, w=390.0, h=694.0, scroll_each_limit=5000)
+  t.draw()
+  for scroll in [7200.0, 36015.0, 7200.0] {
+    s.put(scroll)
+    t.draw()
+    let near = scroll > 36000.0
+    guard g().sight is Some(index) else { panic("missing index") }
+    if rows.length() != 5000 || index.nodes.length() > 100 {
+      panic("made \{rows.length()} rows and indexed \{index.nodes.length()} nodes")
+    }
+    sight_expect(columns[0], area, near, "whole column")
+    if !near && index.nodes.get(columns[0].id()) is Some(_) {
+      panic("offscreen column in the index")
+    }
+    let mut seen = 0
+    for row in rows {
+      if drawn_shows_in(row, area) {
+        seen += 1
+      } else if !near && index.nodes.get(row.id()) is Some(_) {
+        panic("offscreen row in the index")
+      }
+    }
+    if seen != (if near { 12 } else { 0 }) {
+      panic("saw \{seen} rows at \{scroll}")
+    }
+  }
+  t.dispose()
+}
+
+test "drawn sight belongs to the tree even when two windows use the same node id" {
+  let saved : Array[view::View] = []
+  let build = fn(root : view::View, x : Double) {
+    keep_drawn_sight(root)
+    saved.push(root.box(fn(b) { b.over_xy(x, 0.0).size(32.0, 24.0).ground(0xFF0000FFL) }))
+  }
+  let t = Tester::tree(fn(root) { build(root, 0.0) }, windows_beside=true)
+  t.draw()
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { build(root, 80.0) }
+  })
+  let w = window_open_here("beside")
+  t.run_for(50.0)
+  if saved.length() != 2 || saved[0].id() != saved[1].id() || saved[0].tree_id() == saved[1].tree_id() {
+    panic("expected a matching node id in two trees")
+  }
+  let left = (0.0, 0.0, 32.0, 24.0)
+  let right = (80.0, 0.0, 112.0, 24.0)
+  let check = fn() {
+    sight_expect(saved[0], left, true, "primary")
+    sight_expect(saved[0], right, false, "beside is elsewhere")
+    sight_expect(saved[1], left, false, "primary is elsewhere")
+    sight_expect(saved[1], right, true, "beside")
+  }
+  check()
+  t.in_window(w, check)
+  window_close_here(w)
+  sight_expect(saved[1], right, false, "closed")
+  sight_expect(saved[0], left, true, "still open")
+  t.dispose()
+}
+
+test "drawn sight starts on demand and drops the index with its last reader" {
+  let present = signals::signal(true)
+  let saved : Array[view::View] = []
+  let area = (0.0, 0.0, 100.0, 100.0)
+  let t = Tester::tree(fn(root) {
+    root.show(fn() { present.get() }, fn(b) {
+      saved.push(b.size(40.0, 40.0).ground(0xFF0000FFL))
+    }, at_once=true)
+  })
+  let before = inst_owners.track
+  inst_owners.track = false
+  t.draw()
+  let first = saved[0]
+  sight_expect(first, area, false, "untracked")
+  keep_drawn_sight(first)
+  sight_expect(first, area, false, "nothing tracked yet")
+  t.draw()
+  sight_expect(first, area, true, "mounted between frames")
+  guard g().sight is Some(index) && !inst_owners.track else { panic("tracking escaped the paint") }
+  present.set(false)
+  t.draw()
+  sight_expect(first, area, false, "removed")
+  if index.readers != 0 || index.nodes.length() != 0 || index.inst.length() != 0 {
+    panic("kept a dead reader's frame")
+  }
+  present.set(true)
+  t.draw()
+  sight_expect(saved[1], area, false, "new generation")
+  keep_drawn_sight(saved[1])
+  t.draw()
+  sight_expect(first, area, false, "old generation")
+  sight_expect(saved[1], area, true, "new reader")
+  inst_owners.track = before
+  t.dispose()
+}
+
+test "drawn sight rejects corners, holes, empty borders and the old place of a turned box" {
+  let saved : Array[view::View] = []
+  let red = 0xFF0000FFL
+  let t = Tester::tree(fn(root) {
+    keep_drawn_sight(root)
+    saved.push(root.box(fn(v) { v.over_xy(0.0, 0.0).size(80.0, 80.0).radius(40.0).ground(red) }))
+    saved.push(root.box(fn(cut) {
+      cut.over_xy(100.0, 0.0).size(80.0, 80.0).radius(40.0).clips(true)
+      cut.box(fn(v) { v.size(80.0, 80.0).ground(red) })
+    }))
+    saved.push(root.box(fn(v) { v.over_xy(0.0, 100.0).size(80.0, 80.0).edge((4.0, red)) }))
+    saved.push(root.box(fn(v) {
+      v.over_xy(100.0, 100.0).size(80.0, 80.0).clip_out(Some((20.0, 20.0, 40.0, 40.0, 5.0)))
+      v.box(fn(leaf) { leaf.size(80.0, 80.0).ground(red) })
+    }))
+    saved.push(root.box(fn(v) { v.over_xy(0.0, 200.0).size(80.0, 80.0).inset_shadows([paint::inset_shadow(color=red, dy=8.0, blur=0.0)]) }))
+    saved.push(root.box(fn(v) { v.over_xy(100.0, 230.0).size(80.0, 20.0).ground(red).turn(1.5707963267948966) }))
+  }, w=200.0, h=300.0)
+  t.draw()
+  for i in 0..<2 {
+    let x = i.to_double() * 100.0
+    sight_expect(saved[i], (x, 0.0, x + 4.0, 4.0), false, "rounded corner")
+    sight_expect(saved[i], (x + 32.0, 0.0, x + 48.0, 4.0), true, "top of the circle")
+  }
+  sight_expect(saved[2], (10.0, 110.0, 70.0, 170.0), false, "inside the border")
+  sight_expect(saved[2], (0.0, 110.0, 2.0, 170.0), true, "border")
+  sight_expect(saved[3], (136.0, 132.0, 150.0, 148.0), false, "cut out")
+  sight_expect(saved[3], (110.0, 110.0, 120.0, 120.0), true, "beside the hole")
+  sight_expect(saved[4], (10.0, 212.0, 70.0, 264.0), false, "inside the inset")
+  sight_expect(saved[4], (10.0, 201.0, 70.0, 205.0), true, "inset shadow")
+  sight_expect(saved[5], (100.0, 230.0, 110.0, 250.0), false, "before turning")
+  sight_expect(saved[5], (135.0, 205.0, 145.0, 215.0), true, "after turning")
+  t.dispose()
+}

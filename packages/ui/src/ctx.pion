@@ -509,6 +509,7 @@ pub struct Ctx {
   mut press_tree_stack : Int
   mut inst : FixedArray[Float]
   mut ninst : Int
+  mut sight : Option[DrawnSight]
   mut ime_sig : String
   // (what the host is to be told of this window's input method left unsaid, the host's window in place another's:
   // Ctx::sync_ime, hostapi::ime_owed)
@@ -800,6 +801,7 @@ fn Ctx::new() -> Ctx {
     press_tree_stack: -2,
     inst: empty_view_inst,
     ninst: 0,
+    sight: None,
     ime_sig: "",
     ime_owed: false,
     ime_action_told: 0,

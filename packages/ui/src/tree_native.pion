@@ -131,9 +131,15 @@ fn Ctx::paint_tree_native(self : Ctx, id : view::NodeId, tn : TreeNative, x : Do
   let radii = FixedArray::from_array([dmax(r0, 0.0) * s, dmax(r1, 0.0) * s, dmax(r2, 0.0) * s, dmax(r3, 0.0) * s])
   // (what is over it is what of the tree's is drawn after it and takes a finger (Tree::taken_over), and the old views'
   // targets after those of the old views the walk came to before it, found before the walk: tree_hits_passed)
-  if tn.view.paint_in(self, x, y, w, h, Option::None, radii, a) && !looks_ref_pass.v {
-    tn.view.island = Some(id)
-    tn.view.hits_before = tree_hits_passed.v
+  if tn.view.paint_in(self, x, y, w, h, Option::None, radii, a) {
+    // The hole is emitted outside the node's ground and words, with both their owners already restored.
+    if inst_owners_kept() {
+      inst_owners.set_entry(self.ninst - 1, -1, 0.0, 1.0, id.at, id.gen, 0)
+    }
+    if !looks_ref_pass.v {
+      tn.view.island = Some(id)
+      tn.view.hits_before = tree_hits_passed.v
+    }
   }
 }
 

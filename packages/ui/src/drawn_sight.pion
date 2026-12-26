@@ -1,0 +1,340 @@
+import "paint"
+import "view"
+
+// Keep only the paths to things the window painted. In particular, a row missed by the paint walk has no entry,
+// however many children it has. Node ids include the generation. The window owns the index, which holds no views.
+struct DrawnSight {
+  tree : Int
+  mut readers : Int
+  mut first : Int
+  mut width : Double
+  mut height : Double
+  mut inst : FixedArray[Float]
+  nodes : ByNode[SightNode]
+}
+
+struct SightNode {
+  id : view::NodeId
+  children : Array[SightNode]
+  // Float offset and the reach of any blur layers around it, in paint order.
+  ink : Array[(Int, Double)]
+  mut x : Double
+  mut y : Double
+  mut clip : (Double, Double, Double, Double)
+}
+
+///|
+/// Keep the window's drawings for `drawn_shows_in` while `owner` lives. Call once when mounting the part that will
+/// ask (e.g. a scroll box, once for all its rows), before its first paint. Parts in one window share the index.
+/// Windows with no reader keep neither the index nor instance owners for it.
+pub fn keep_drawn_sight(owner : view::View) -> Unit {
+  if !owner.alive() {
+    return
+  }
+  run_view_window_if_live(owner, fn() {
+    let c = g()
+    let tree = owner.tree_id()
+    let s = match c.sight {
+      Some(s) if s.tree == tree && s.readers > 0 => s
+      _ => {
+        let s = DrawnSight::{ tree, readers: 0, first: -1, width: 0.0, height: 0.0, inst: empty_view_inst, nodes: ByNode::new() }
+        c.sight = Some(s)
+        // If mounted between frames the next one must paint, even when the old frame could be replayed.
+        if !in_frame.v && !tree_building_here(owner.tree) {
+          looks_base.ok = false
+          c.request_frame()
+        }
+        s
+      }
+    }
+    s.readers += 1
+    owner.owns(fn() {
+      s.readers -= 1
+      if s.readers == 0 {
+        s.nodes.clear()
+        s.inst = empty_view_inst
+        s.first = -1
+      }
+    })
+  })
+}
+
+///|
+/// Does anything `v` or its descendants drew meet the open area (left, top, right, bottom) in window points?
+/// Call `keep_drawn_sight` once on mount. False before that window's first tracked paint, for a node no longer
+/// live, or for a subtree that paint skipped. Reads the last frame's individual nontransparent instance footprints
+/// (including native view holes), after full-window occlusion and clipping. Scroll and drawing translations since
+/// that frame and the current ancestor clips are applied when asked. No texture readback or test of individual
+/// texels inside a glyph or picture, and no subtraction of arbitrary overlapping siblings.
+pub fn drawn_shows_in(v : view::View, sight : (Double, Double, Double, Double)) -> Bool {
+  if !(sight.0 < sight.2 && sight.1 < sight.3) {
+    return false
+  }
+  if g().sight is Some(s) && s.tree == v.tree_id() {
+    return s.shows(v, sight)
+  }
+  view_window_read_bool(v, fn() {
+    g().sight is Some(s) && s.tree == v.tree_id() && s.shows(v, sight)
+  })
+}
+
+fn DrawnSight::begin(self : DrawnSight, c : Ctx) -> Unit {
+  guard self.readers > 0 && view_app.v is Some(t) && t.phys_id() == self.tree else {
+    c.sight = None
+    return
+  }
+  // The same switch keys the paint's caches and preserves owners on a copied subtree and retained row or list.
+  // Do this after shots and the underlay, which have no owners in the window tree.
+  self.first = c.ninst
+  inst_owners.track = true
+  inst_owners.clear_entries()
+}
+
+fn sight_owner(c : Ctx, k : Int) -> Option[view::NodeId] {
+  match inst_by(k) {
+    Node(id) => Some(id)
+    Old(i) if i < c.count => {
+      let island = c.nodes[i].island
+      if island is None && old_whole.v { old_whole_island() } else { island }
+    }
+    _ => None
+  }
+}
+
+// Add the shared path just once, even when the node drew many glyphs or its instances were raised out of order.
+fn DrawnSight::path(self : DrawnSight, v : view::View) -> SightNode {
+  if self.nodes.get_at(v.at, v.gen) is Some(n) {
+    return n
+  }
+  let n = SightNode::{ id: v.id(), children: [], ink: [], x: 0.0, y: 0.0, clip: (0.0, 0.0, 0.0, 0.0) }
+  self.nodes.put(n.id, n)
+  if v.parent() is Some(p) {
+    self.path(p).children.push(n)
+  }
+  n
+}
+
+// Both a paint and a frame made from its looks alone end here. The frame buffer can be overwritten by the
+// next paint (or a Tester's reference paint). Expand retained headers in our copy, leaving the host's intact.
+fn DrawnSight::painted(self : DrawnSight, c : Ctx) -> Unit {
+  self.nodes.clear()
+  guard self.first >= 0 && self.readers > 0 && view_app.v is Some(tree) && tree.phys_id() == self.tree else { return }
+  self.width = c.width
+  self.height = c.height
+  let n = c.ninst
+  let length = n * inst_size
+  if length > self.inst.length() {
+    self.inst = FixedArray::make(length + length / 2, 0.0f)
+  }
+  let a = self.inst
+  c.inst.blit_to(a, len=length)
+  for i = ride_spans.length() - 1; i >= 0; i = i - 1 {
+    ride_draw_out(a, ride_spans[i])
+  }
+  let shown = occlude_shown_from(a, n, c.width, c.height, c.scale)
+  let layers = inst_layers(a, n)
+  for k in (if shown > self.first { shown } else { self.first })..<n {
+    let b = k * inst_size
+    if !sight_ink(a, b) || layers.alpha_of(k) <= 0.0 {
+      continue
+    }
+    guard sight_owner(c, k) is Some(id) else { continue }
+    let node = match self.nodes.get(id) {
+      Some(node) => node
+      None => {
+        guard tree.view_of(id) is Some(v) else { continue }
+        self.path(v)
+      }
+    }
+    if node.ink.is_empty() {
+      guard tree.drawn_bounds(id, drawn=true) is Some((x, y, _, _)) else { continue }
+      node.x = x
+      node.y = y
+      node.clip = self.window_clip(tree.draw_clip_bounds(id))
+    }
+    let mut blur = 0.0
+    if !layers.push.is_empty() {
+      let mut layer = layers.of[k]
+      while layer >= 0 {
+        blur += a[layers.push[layer] * inst_size + 7].to_double().abs() * 3.0
+        layer = layers.up[layer]
+      }
+    }
+    node.ink.push((b, blur))
+  }
+}
+
+// Instance alpha, as faded by ride_fade_out. In particular, a glyph's ink is the run's, glass is as opaque
+// as its effect even with a clear tint, and either end of a gradient may be the only one with colour.
+fn sight_ink(a : FixedArray[Float], b : Int) -> Bool {
+  let kind = a[b + 5]
+  if (kind >= 12.0f && kind <= 15.0f) || !(a[b + 2] > 0.0f && a[b + 3] > 0.0f) {
+    return false
+  }
+  if kind == 5.0f || kind == 6.0f {
+    return a[b + 15] > 0.0f
+  }
+  a[b + 11] > 0.0f ||
+  ((kind == 16.0f || (kind == 0.0f && a[b + 6] > 0.0f)) && a[b + 15] > 0.0f) ||
+  (((kind == 1.0f && a[b + 4] > 0.5f) || is_gradient_shape_inst(a, b)) && a[b + 39] > 0.0f)
+}
+
+fn DrawnSight::window_clip(self : DrawnSight, box : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  (dmax(0.0, box.0), dmax(0.0, box.1), dmin(self.width, box.2), dmin(self.height, box.3))
+}
+
+fn DrawnSight::shows(self : DrawnSight, v : view::View, sight : (Double, Double, Double, Double)) -> Bool {
+  guard self.nodes.get_at(v.at, v.gen) is Some(node) && v.alive() else { return false }
+  let area = self.window_clip(sight)
+  area.0 < area.2 && area.1 < area.3 && node.shows(v.tree, self, area)
+}
+
+fn SightNode::shows(self : SightNode, tree : view::Tree, frame : DrawnSight, area : (Double, Double, Double, Double)) -> Bool {
+  if !self.ink.is_empty() && tree.drawn_bounds(self.id, drawn=true) is Some((x, y, _, _)) {
+    let dx = x - self.x
+    let dy = y - self.y
+    let clip = frame.window_clip(tree.draw_clip_bounds(self.id))
+    let x0 = dmax(area.0, clip.0)
+    let y0 = dmax(area.1, clip.1)
+    let x1 = dmin(area.2, clip.2)
+    let y1 = dmin(area.3, clip.3)
+    if x0 < x1 && y0 < y1 {
+      for part in self.ink {
+        if sight_meets(frame.inst, part.0, part.1, self.clip, clip, dx, dy, x0 - dx, y0 - dy, x1 - dx, y1 - dy) {
+          return true
+        }
+      }
+    }
+  }
+  for child in self.children {
+    if child.shows(tree, frame, area) {
+      return true
+    }
+  }
+  false
+}
+
+// In the last frame's coordinates an old viewport edge is replaced by the current clip above. A tighter local cut
+// travels with the ink. Moving an already intersected rectangle would leave a gap where a scroll uncovers an edge.
+fn sight_meets(
+  a : FixedArray[Float], b : Int, blur : Double, old : (Double, Double, Double, Double), clip : (Double, Double, Double, Double),
+  dx : Double, dy : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double,
+) -> Bool {
+  let kind = a[b + 5]
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  let inset = kind == 2.0f && a[b + 12] < -0.5f
+  let reach = if kind == 2.0f { 3.0 * dmax(0.0, a[b + 7].to_double()) } else { 0.0 }
+  let spread = if inset { 0.0 } else { reach + inst_tail_pad(a, b) }
+  let cut = inst_seen_clip(a, b)
+  let mut l = if clip_edge_is(cut.0, old.0) { -1.0e9 } else { cut.0 }
+  let mut t = if clip_edge_is(cut.1, old.1) { -1.0e9 } else { cut.1 }
+  let mut r = if clip_edge_is(cut.2, old.2) { 1.0e9 } else { cut.2 }
+  let mut d = if clip_edge_is(cut.3, old.3) { 1.0e9 } else { cut.3 }
+  // A scroll's edge fade stays at the viewport too. A perspective picture uses these slots for its corners.
+  if kind != 17.0f {
+    if a[b + 53] != 0.0f && !clip_edge_is(a[b + 52].to_double(), old.1) { t = dmax(t, a[b + 52].to_double()) }
+    if a[b + 55] != 0.0f && !clip_edge_is(a[b + 54].to_double(), old.3) { d = dmin(d, a[b + 54].to_double()) }
+    if a[b + 57] != 0.0f && !clip_edge_is(a[b + 56].to_double(), old.0) { l = dmax(l, a[b + 56].to_double()) }
+    if a[b + 59] != 0.0f && !clip_edge_is(a[b + 58].to_double(), old.2) { r = dmin(r, a[b + 58].to_double()) }
+  }
+  let turned = kind != 17.0f && a[b + 32] != 0.0f
+  let fixed = turned && a[b + 35] > 0.5f
+  let xlo = x - spread
+  let ylo = y - spread
+  let xhi = x + w + spread
+  let yhi = y + h + spread
+  if !fixed {
+    l = dmax(l, xlo)
+    t = dmax(t, ylo)
+    r = dmin(r, xhi)
+    d = dmin(d, yhi)
+  }
+  if !(l < r && t < d) {
+    return false
+  }
+  let left = dmax(x0, l - blur)
+  let top = dmax(y0, t - blur)
+  let right = dmin(x1, r + blur)
+  let bottom = dmin(y1, d + blur)
+  if turned && !fixed {
+    return sight_turned(a, b, l - blur, t - blur, r + blur, d + blur, x0, y0, x1, y1)
+  }
+  if !(left < right && top < bottom) {
+    return false
+  }
+  if inst_has_round(a, b) || inst_has_outer_in(a, b) {
+    // The viewport stays put when its contents move. A round cut inside it moves with those contents.
+    for rect in [60, 40] {
+      if (if rect == 60 { inst_has_round(a, b) } else { inst_has_outer_in(a, b) }) {
+        let ox = if clip_edge_is(a[b + rect].to_double(), old.0) { dx + old.0 - clip.0 } else { 0.0 }
+        let oy = if clip_edge_is(a[b + rect + 1].to_double(), old.1) { dy + old.1 - clip.1 } else { 0.0 }
+        let cx = (a[b + rect].to_double() + a[b + rect + 2].to_double()) * 0.5
+        let cy = (a[b + rect + 1].to_double() + a[b + rect + 3].to_double()) * 0.5
+        if !inst_in_round(a, b + rect, b + (if rect == 60 { 24 } else { 44 }), dclamp(cx, left + ox, right + ox), dclamp(cy, top + oy, bottom + oy)) {
+          return false
+        }
+      }
+    }
+  }
+  if inst_has_outer_out(a, b) &&
+  inst_in_round(a, b + 40, b + 44, left, top, negate=true) &&
+  inst_in_round(a, b + 40, b + 44, right, top, negate=true) &&
+  inst_in_round(a, b + 40, b + 44, right, bottom, negate=true) &&
+  inst_in_round(a, b + 40, b + 44, left, bottom, negate=true) {
+    return false
+  }
+  if fixed {
+    return sight_turned(a, b, xlo - blur, ylo - blur, xhi + blur, yhi + blur, left, top, right, bottom)
+  }
+  // A rounded box meets the sight at the point nearest its centre. A border or inset can still leave the
+  // entire intersection inside its clear hole. The hole is convex, so here all four corners count.
+  let border = kind == 0.0f && a[b + 11] <= 0.0f
+  let hollow = inset || border || (kind == 2.0f && a[b + 12] > 0.5f)
+  let rounded = (kind == 0.0f || kind == 2.0f || kind == 4.0f || kind == 5.0f || kind == 6.0f || kind == 9.0f || kind == 16.0f) && a[b + 4] != 0.0f
+  if rounded || hollow {
+    let cx = x + w * 0.5
+    let cy = y + h * 0.5
+    let dist = fn(px : Double, py : Double) {
+      paint::sd_box(px, py, w * 0.5, h * 0.5, inst_corner_radius(a, b, px, py))
+    }
+    if rounded && dist(dclamp(cx, left, right) - cx, dclamp(cy, top, bottom) - cy) > spread + blur {
+      return false
+    }
+    if hollow {
+      let hx = if inset { cx + a[b + 13].to_double() } else { cx }
+      let hy = if inset { cy + a[b + 14].to_double() } else if border { cy } else { cy - a[b + 13].to_double() }
+      let edge = if inset { a[b + 15].to_double() + reach } else if border { a[b + 6].to_double() } else { 0.0 }
+      let inside = -edge - blur
+      if dist(left - hx, top - hy) <= inside && dist(right - hx, top - hy) <= inside &&
+      dist(left - hx, bottom - hy) <= inside && dist(right - hx, bottom - hy) <= inside {
+        return false
+      }
+    }
+  }
+  true
+}
+
+// The projections must overlap along both window axes and both axes of the turned instance.
+fn sight_turned(
+  a : FixedArray[Float], b : Int, l : Double, t : Double, r : Double, d : Double,
+  x0 : Double, y0 : Double, x1 : Double, y1 : Double,
+) -> Bool {
+  let angle = a[b + 32].to_double()
+  let c = angle.cos()
+  let s = angle.sin()
+  let px = a[b + 33].to_double()
+  let py = a[b + 34].to_double()
+  let cx = (l + r) * 0.5 - px
+  let cy = (t + d) * 0.5 - py
+  let dx = px + c * cx - s * cy - (x0 + x1) * 0.5
+  let dy = py + s * cx + c * cy - (y0 + y1) * 0.5
+  let w = (r - l) * 0.5
+  let h = (d - t) * 0.5
+  let u = (x1 - x0) * 0.5
+  let v = (y1 - y0) * 0.5
+  dx.abs() < u + c.abs() * w + s.abs() * h && dy.abs() < v + s.abs() * w + c.abs() * h &&
+  (dx * c + dy * s).abs() < w + c.abs() * u + s.abs() * v && (dy * c - dx * s).abs() < h + s.abs() * u + c.abs() * v
+}
