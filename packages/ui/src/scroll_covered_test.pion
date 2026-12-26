@@ -1,0 +1,58 @@
+// What lies over a column's top and its foot, said to it (View::scrolls' and scroll_box's `top_covered`,
+// `foot_covered`): what the keys come to rests clear of both, and its bar stands between them.
+
+///|
+/// The keys' focus: its label and where it stands, top and foot.
+fn scv_keyed(t : Tester) -> (String, Double, Double) {
+  match t.focused() {
+    Some(s) => (s.label, s.rect.1, s.rect.1 + s.rect.3)
+    Option::None => ("", -1.0, -1.0)
+  }
+}
+
+///|
+test "scroll covered: what the keys come to rests under the bar over a column's top and over the one at its foot" {
+  let tabs = signals::signal(100.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.fill()
+      scroll_box(page, fn(col : view::View) {
+        col.padding(fn() { (0.0, 100.0, 0.0, tabs.get()) })
+        for i in 0..<40 {
+          col.box(fn(r : view::View) {
+            r.height(48.0).shrink(0.0).focusable(true).says(Some(view::said(view::Role::Button, label="Row \{i}")))
+          })
+        }
+      }, top_covered=fn() { 100.0 }, foot_covered=fn() { tabs.get() })
+      page.box(fn(bar : view::View) {
+        bar.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Option::None)).height(100.0).ground(0xEEEEEEFFL)
+      })
+      page.box(fn(bar : view::View) {
+        bar.over(true, edges=(Some(0.0), Option::None, Some(0.0), Some(0.0))).height(fn() { Some(tabs.get()) }).ground(0xEEEEEEFFL)
+      })
+    })
+  }, w=390.0, h=844.0, platform=1)
+  t.frames(3, ms=16.0)
+  for _ in 0..<30 {
+    t.key(key_tab)
+    t.frames(30, ms=16.0)
+    let (row, top, foot) = scv_keyed(t)
+    debug_assert(top >= 99.5 && foot <= 744.5, "down: \{row} stands \{top} to \{foot}, the bars to 100 and from 744")
+  }
+  for _ in 0..<24 {
+    t.key(key_tab, mods=mod_shift_key)
+    t.frames(30, ms=16.0)
+    let (row, top, foot) = scv_keyed(t)
+    debug_assert(top >= 99.5 && foot <= 744.5, "up: \{row} stands \{top} to \{foot}, the bars to 100 and from 744")
+  }
+  // (the tab bar gone: down to the window's foot again)
+  tabs.set(0.0)
+  t.frames(2, ms=16.0)
+  for _ in 0..<20 {
+    t.key(key_tab)
+    t.frames(30, ms=16.0)
+  }
+  let (row, _, foot) = scv_keyed(t)
+  debug_assert((foot - 844.0).abs() < 0.5, "with none there: \{row} down to \{foot} of 844")
+  t.dispose()
+}

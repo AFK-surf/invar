@@ -1797,9 +1797,10 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// overlay scrollbars should neither reserve layout space nor disappear entirely). Every bar keeps clear of the round corners of what cuts
 /// it (View::corner_clear). `top_covered`: down a column, how tall what lies over its top is now (the
 /// bar a page's list runs under: its room), a live value its page says once (Scroll::top_covered); what is brought into
-/// sight comes to rest under it. `bar_clear`: how much of its two ends its bar keeps clear of, as it is now (read
-/// again as that changes): down a column its top and its foot (by default what covers its top), as an old view's
-/// list's bar does; across (Scroll::across) its start and its end (its right and its left right to left; by default
+/// sight comes to rest under it. `foot_covered`: the same of what lies over its foot (a tab bar, a button that stays
+/// there: Scroll::foot_covered_now); what is brought into sight comes to rest over it. `bar_clear`: how much of its two
+/// ends its bar keeps clear of, as it is now (read again as that changes): down a column its top and its foot (by
+/// default what covers each), as an old view's list's bar does; across (Scroll::across) its start and its end (its right and its left right to left; by default
 /// none), each the more of that and `bar_in`, so a bar can stand under a column of what it holds that is in further
 /// from one side than the other, or as far as the window's width says. `bar_here`: whether this one has
 /// its bar now, as that changes (one of several scrolled beside each other as one, Scroll::beside: the last of a long
@@ -1817,7 +1818,7 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// and step out of reckoning (BarMetric's total), and its bar reckons in points as without it.
 /// `for_in`: what holds the field whose choices it scrolls, its keyboard kept as a finger scrolls them (View::claims'
 /// `for_in`).
-pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, fades~ : Bool = true) -> View {
+pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, foot_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, fades~ : Bool = true) -> View {
   let bar_in = bar_in.unwrap_or(0.0)
   let bar_by_hand = bar_by_hand.unwrap_or(false)
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
@@ -1844,9 +1845,14 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   let bar_clear = match bar_clear {
     Some(f) => f
-    Option::None => if s.across { fn() { (0.0, 0.0) } } else { fn() { (top_covered(), 0.0) } }
+    Option::None => if s.across { fn() { (0.0, 0.0) } } else { fn() { (top_covered(), match foot_covered { Some(f) => f(), None => 0.0 }) } }
   }
   s.top_cover = if s.across { fn() { 0.0 } } else { top_covered }
+  // (a page's list has said what its own pinned foot covers by now: View::scrolls_window)
+  match foot_covered {
+    Some(f) if !s.across => s.foot_covered = f
+    _ => ()
+  }
   // (a page's list's as its platform's is as it is held: what hosts the tree may say it after it is made)
   let slop = fn() {
     match slop {
@@ -3180,8 +3186,8 @@ pub fn Scroll::top_covered(self : Scroll) -> Double {
 }
 
 ///|
-/// How tall what is pinned over its foot covers what it shows now (a page's list's foot: View::scrolls_window's), read
-/// as it is said.
+/// How tall what is pinned over its foot covers what it shows now (a page's list's foot: View::scrolls_window's; a
+/// column's as its page says: View::scrolls' `foot_covered`), read as it is said.
 pub fn Scroll::foot_covered_now(self : Scroll) -> Double {
   dmax(0.0, (self.foot_covered)())
 }
