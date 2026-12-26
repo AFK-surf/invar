@@ -375,14 +375,15 @@ echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 }
 
 wait_for_gate_files() {
-  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" gate_file wait_start
+  local label="$1" wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}" gate_file wait_start ts
   shift
   for gate_file in "$@"; do
     [ -n "$gate_file" ] || continue
     wait_start=$SECONDS
     while [ ! -e "$gate_file" ]; do
       if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
-        echo "  WARN   $label: timed out after ${wait_limit}s waiting for $gate_file; proceeding" >&2
+        if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
+        echo "  WARN   $label: timed out after ${wait_limit}s waiting for $gate_file (at +${ts}s); proceeding" >&2
         break
       fi
       sleep 0.2 6<&- 7<&- 8<&- 9<&-
@@ -400,7 +401,7 @@ run_gpu_exclusive_t() { run_timed gpu_exclusive "$@"; }
 # As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
 run_waiting() { run_timed now "$@"; }
 run_timed() {
-  local when="$1" NATIVE_SLOT_START=$SECONDS rc=0 took
+  local when="$1" NATIVE_SLOT_START=$SECONDS rc=0 took ts
   shift
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  ${*##*/} (not run: --build-only)"
@@ -410,7 +411,8 @@ run_timed() {
     local wait_start=$SECONDS wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}"
     while [ ! -e "$INVAR_GPU_WAIT_FILE" ]; do
       if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
-        echo "  WARN   ${*##*/}: timed out after ${wait_limit}s waiting for $INVAR_GPU_WAIT_FILE; proceeding" >&2
+        if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
+        echo "  WARN   ${*##*/}: timed out after ${wait_limit}s waiting for $INVAR_GPU_WAIT_FILE (at +${ts}s); proceeding" >&2
         break
       fi
       sleep 0.2 6<&- 7<&- 8<&- 9<&-
@@ -423,8 +425,9 @@ run_timed() {
     *) native_with_slot 8 "$@" || rc=$? ;;
   esac
   took=$((SECONDS - NATIVE_SLOT_START))
+  if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then ts="$(( $(date +%s) - INVAR_STEP_START_EPOCH ))"; else ts="$SECONDS"; fi
   # (stderr: some callers read what the program says)
-  if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at ${SECONDS}s)" >&2; fi
+  if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at +${ts}s)" >&2; fi
   return "$rc"
 }
 
@@ -474,6 +477,13 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
       -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
       -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
+    if [ "$BUILD_ONLY" != "1" ]; then
+      if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then
+        echo "  [+$(( $(date +%s) - INVAR_STEP_START_EPOCH ))s] start apple_views_test" >&2
+      else
+        echo "  [+${SECONDS}s] start apple_views_test" >&2
+      fi
+    fi
     run_waiting "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
     rc=0
     run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
@@ -550,6 +560,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_sleep_test"
+    # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_render_sleep_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
     run_gpu_t "$OUT_DIR/apple_render_sleep_test"
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
@@ -570,6 +585,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
       -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_veil_test"
+    # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_render_veil_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
     run_gpu_t "$OUT_DIR/apple_render_veil_test"
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!

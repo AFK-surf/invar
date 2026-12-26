@@ -426,7 +426,22 @@ SPROBE
     *"BUILT  run (not run: --build-only)"*) ;;
     *) echo "FAIL: unexpected BUILD_ONLY=1 output: $b_out" >&2; exit 1 ;;
   esac
-  echo "OK: wait_for_gate_files and --build-only semantics"
+
+  # INVAR_GPU_WAIT_FILE timeout warns with relative timestamp and proceeds cleanly.
+  missing_gate="$sub/never-created.done"
+  rm -f "$missing_gate"
+  warn_out="$(INVAR_STEP_START_EPOCH="$(date +%s)" INVAR_GPU_WAIT_TIMEOUT=1 wait_for_gate_files apple_views_test "$missing_gate" 2>&1)"
+  case "$warn_out" in
+    *"WARN   apple_views_test: timed out after 1s waiting for $missing_gate (at +"*"s); proceeding"*) ;;
+    *) echo "FAIL: unexpected wait_for_gate_files timeout warning: $warn_out" >&2; exit 1 ;;
+  esac
+
+  # Verify heavy Metal tests apple_render_sleep_test and apple_render_veil_test wait for WebKit tests to finish.
+  grep -Fq 'wait_for_gate_files apple_render_sleep_test' "$ROOT/scripts/check-ios-host.sh" \
+    || { echo "FAIL: check-ios-host.sh missing WebKit gate for apple_render_sleep_test" >&2; exit 1; }
+  grep -Fq 'wait_for_gate_files apple_render_veil_test' "$ROOT/scripts/check-ios-host.sh" \
+    || { echo "FAIL: check-ios-host.sh missing WebKit gate for apple_render_veil_test" >&2; exit 1; }
+  echo "OK: wait_for_gate_files, timeout warning, and --build-only semantics"
 )
 
 # Syntax check all scripts/*.sh under the active bash.
