@@ -10,7 +10,8 @@ import "view"
 //
 // Time. Each stays `duration(toast)` ms (as it says now: one saying it stays longer stays that much longer) from the
 // moment it is given, then goes by itself (`gone` told its id, once). The time of all of them stops while the pointer
-// is over one, or the focus on one's action (`ToastItem::action`), and goes on from what each had left as they leave.
+// is over one, or the focus on one's action (`ToastItem::action`), and goes on from what each had left as they leave;
+// while its caller says so too (`holds`: the window behind another, where nobody reads them).
 // The moment the next goes by itself and the moment those moving are done are asked by the toaster's key
 // (`toaster_due`, `toaster_rest`): what a test runs to, and what a replay waits for.
 //
@@ -231,20 +232,22 @@ pub fn toaster_rest(key : String, in_tree? : view::Tree) -> Option[Double] {
 /// once, each its own. Given otherwise under the same id (not equal: "Uploading" turned "Uploaded"), it stays all of its
 /// time from then; one alike whose `duration` alone says otherwise is moved by the difference. A toast no longer given is held `leave` ms for its way out. Its times asked as `key`'s
 /// (toaster_due, toaster_rest). With `tap_slop`, a tap within that distance runs the card's on_press.
-/// Otherwise the card handles raw drags. The region's node.
+/// Otherwise the card handles raw drags. While `holds` says so the time of all of them is stopped, as the pointer over
+/// one stops it (its window behind another: `ui::this_window_focused`). The region's node.
 
-pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, region : (view::View) -> Unit, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, label? : String, leave? : Double, tap_slop? : Double, made_for? : String, loc~ : String = "") -> view::View {
+pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, region : (view::View) -> Unit, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, label? : String, leave? : Double, tap_slop? : Double, holds? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
   let key = match key { Some(v) => v, None => "toast" }
   let label = match label { Some(v) => v, None => "通知" }
   let leave = leave.unwrap_or(0.0)
 
-  // (how many hold the time of all of them: the pointer over one, the focus in one)
+  // (how many hold the time of all of them: the pointer over one, the focus in one, its caller)
   let held = signals::signal(0)
   let times : ToasterTimes = ToasterTimes::{ rows: collections::ordered_map_new(), tree: parent.tree_id() }
   register_toaster(key, times)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     v.owns(fn() { unregister_toaster(key, times) })
     |> ignore
+    if holds is Some(on) { hold_while(v, held, on) }
     region(v)
     v.says(Some(view::said(.Region, label=label))) |> ignore
     v.each(toasts, id, fn(row, item) { toast_lives(row, item, id, said, duration, held, times, look, acted, gone, tap_slop, loc) }, leave=leave)

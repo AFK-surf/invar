@@ -311,6 +311,65 @@ test "kit_headless_text_field_semantics_and_toaster_status" {
   t.dispose()
 }
 
+test "kit_headless_toaster_waits_while_its_window_is_not_in_front" {
+  let dismissed = ui::ref_new("")
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = toaster(
+      root,
+      "behind-toaster",
+      fn() -> Array[(String, String)] { if dismissed.v == "" { [("n1", "Moved to the bin")] } else { [] } },
+      fn(id : String) -> Unit { dismissed.v = id },
+    )
+  })
+  t.set_window_state(0, true, true)
+  t.frame(ms=3000.0)
+  // (another app's window in front: a second left, not counted)
+  t.set_window_state(0, true, false)
+  t.frame(ms=60000.0)
+  debug_assert(dismissed.v == "" && t.drawn_by_name("Moved to the bin", role=view::Role::Status).is_some(), "still there a minute later")
+  t.set_window_state(0, true, true)
+  t.frame(ms=900.0)
+  debug_assert(dismissed.v == "", "in front again: what was left of its time, not all of it gone")
+  t.frame(ms=200.0)
+  debug_assert(dismissed.v == "n1", "and then it goes by itself")
+  t.dispose()
+}
+
+test "kit_headless_toaster_in_a_window_never_in_front_yet_waits_only_while_it_is_not_shown" {
+  let gone = ui::ref_new(0)
+  let toasts : signals::Signal[Array[(String, String)]] = signals::signal([])
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.each(
+      fn() -> Array[Int] { if toasts.get().is_empty() { [] } else { [0] } },
+      fn(i : Int) -> Int { i },
+      fn(v : view::View, _i) {
+        let _ = toaster(v, "never-front-toaster", fn() -> Array[(String, String)] { toasts.get() }, fn(_id : String) -> Unit {
+          gone.v += 1
+          toasts.set([])
+        })
+      },
+    )
+  })
+  // (a panel floating over other apps, a page in another's frame: seen, and maybe never pressed)
+  t.set_window_state(0, true, false)
+  t.frame()
+  toasts.set([("n1", "Copied")])
+  t.frame()
+  t.frame(ms=4100.0)
+  debug_assert(gone.v == 1, "never in front: it goes by itself, nothing would let it go later")
+  // (minimized: nobody sees it)
+  t.set_window_state(0, false, false)
+  toasts.set([("n2", "Copied again")])
+  t.frame()
+  t.frame(ms=60000.0)
+  debug_assert(gone.v == 1, "not shown: it waits")
+  t.set_window_state(0, true, false)
+  t.frame()
+  t.frame(ms=4100.0)
+  debug_assert(gone.v == 2, "shown again: its time goes on")
+  t.dispose()
+}
+
 test "kit_headless_combobox_with_focused_field_without_keymap_routes_up_down_enter_escape" {
   let fld = ui::Field::new(text="al")
   let active : signals::Signal[Option[Int]] = signals::signal_by(Some(1), same=fn(a : Option[Int], b : Option[Int]) -> Bool {
