@@ -1,0 +1,434 @@
+import "view"
+
+// A card in a scrolling sheet can move because the sheet is being laid out,
+// because it is drawn away from its layout, or because its contents scroll.
+// A step at the start of one motion may be a jump. Keep the original report
+// until the same motion continues and the component checks still pass.
+
+let told_by_scroll : Int = 4
+let told_by_draw : Int = 8
+
+///|
+/// The layout origin of a scroller's content. Keep its drawing offset
+/// (excluding the scroll) and extent together, only as they change.
+struct HeldOff {
+  node : Int
+  gen : Int
+  epoch : Int
+  mut frame : Int
+  mut laid : Int
+  mut left : Double
+  mut top : Double
+  mut len : Int
+  at : FixedArray[Double]
+  x : FixedArray[Double]
+  y : FixedArray[Double]
+  widths : FixedArray[Double]
+  heights : FixedArray[Double]
+}
+
+///|
+/// Record the scroller's content at its scroll-adjusted position (x, y).
+fn CentreBook::see_held(self : CentreBook, tr : view::Tree, at : Int, gen : Int, x : Double, y : Double, now : Double, width~ : Double = 0.0, height~ : Double = 0.0, parent~ : Int = -1, epoch~ : Int = 0) -> Unit {
+  while self.offs.length() <= at {
+    self.offs.push(Option::None)
+  }
+  let off = match self.offs[at] {
+    Some(o) if o.gen == gen && o.epoch == epoch => o
+    _ => {
+      let o = HeldOff::{
+        node: at,
+        gen,
+        epoch,
+        frame: self.frame,
+        laid: -1,
+        left: 0.0,
+        top: 0.0,
+        len: 0,
+        at: FixedArray::make(centre_kept, 0.0),
+        x: FixedArray::make(centre_kept, 0.0),
+        y: FixedArray::make(centre_kept, 0.0),
+        widths: FixedArray::make(centre_kept, 0.0),
+        heights: FixedArray::make(centre_kept, 0.0),
+      }
+      self.offs[at] = Some(o)
+      o
+    }
+  }
+  off.frame = self.frame
+  // Parents have already been visited. Stop at the nearest measured one
+  // when layout changes, and reuse the origin across paint-only frames.
+  if off.laid != self.laid {
+    let above = match self.held_off(parent) {
+      Some(p) => Some((p.node, p.gen, p.left, p.top))
+      Option::None => Option::None
+    }
+    let (left, top) = tr.laid_origin_at(at, gen, above~)
+    off.left = left
+    off.top = top
+    off.laid = self.laid
+  }
+  let off_x = x - off.left
+  let off_y = y - off.top
+  let n = off.len
+  if n > 0 && off.x[n - 1] == off_x && off.y[n - 1] == off_y && off.widths[n - 1] == width && off.heights[n - 1] == height {
+    return
+  }
+  let i = if n > 0 && off.at[n - 1] == now {
+    n - 1
+  } else if n < centre_kept {
+    off.len = n + 1
+    n
+  } else {
+    for j in 1..<n {
+      off.at[j - 1] = off.at[j]
+      off.x[j - 1] = off.x[j]
+      off.y[j - 1] = off.y[j]
+      off.widths[j - 1] = off.widths[j]
+      off.heights[j - 1] = off.heights[j]
+    }
+    n - 1
+  }
+  off.at[i] = now
+  off.x[i] = off_x
+  off.y[i] = off_y
+  off.widths[i] = width
+  off.heights[i] = height
+}
+
+///|
+/// The offset and extent at `t`, as last seen by then.
+fn HeldOff::at_time(self : HeldOff, t : Double, down : Bool) -> Option[(Double, Double)] {
+  let mut i = self.len - 1
+  while i >= 0 && self.at[i] > t {
+    i = i - 1
+  }
+  guard i >= 0 else { return Option::None }
+  Some(if down { (self.y[i], self.heights[i]) } else { (self.x[i], self.widths[i]) })
+}
+
+///|
+fn HeldOff::by(self : HeldOff, t : Double, down : Bool) -> Option[Double] {
+  guard self.at_time(t, down) is Some((offset, _)) else { return Option::None }
+  Some(offset)
+}
+
+///|
+/// The nearest scroller holding node `i` in this frame.
+fn CentreBook::held_off(self : CentreBook, i : Int) -> Option[HeldOff] {
+  let tb = sizes_tree_buf
+  let mut q = i
+  while q >= 0 && q < tb.len {
+    let at = tb.fid_at[q]
+    if at >= 0 && at < self.offs.length() && self.offs[at] is Some(off) && off.gen == tb.fid_gen[q] && off.frame == self.frame {
+      return Some(off)
+    }
+    q = tb.parent[q]
+  }
+  Option::None
+}
+
+///|
+/// Sample one component on the original frame intervals.
+fn scroller_samples(seen : Array[(Double, Double, Double)], of : (Int) -> Double) -> Array[(Double, Double, Double)] {
+  let samples : Array[(Double, Double, Double)] = Array::with_capacity(seen.length())
+  for j, s in seen {
+    samples.push((s.0, s.1, of(j)))
+  }
+  samples
+}
+
+///|
+/// The fifth sample distinguishes a stop in mid-frame from steady braking.
+/// Also check the last four alone, so starting from rest cannot excuse a jump.
+fn steady_alone(seen : Array[(Double, Double, Double)], of : (Int) -> Double, period : Double, px : Double) -> Bool {
+  let samples = scroller_samples(seen, of)
+  guard sizes_steady_fault(samples, period, turned=-1.0e9, px~).0 is Option::None else { return false }
+  if samples.length() <= 4 { return true }
+  samples.remove(0) |> ignore
+  sizes_steady_fault(samples, period, turned=-1.0e9, px~).0 is Option::None
+}
+
+///|
+/// Check the first four of five samples alone. A fault there belongs to the
+/// frame before, when the offset had just started and could hide it.
+fn steady_before(seen : Array[(Double, Double, Double)], of : (Int) -> Double, period : Double, px : Double) -> Bool {
+  guard seen.length() == 5 else { return true }
+  let samples = scroller_samples(seen, of)
+  samples.remove(4) |> ignore
+  sizes_steady_fault(samples, period, turned=-1.0e9, px~).0 is Option::None
+}
+
+///|
+/// A drawing offset starts slowly and gains speed in one direction.
+/// Check the card without that offset, its position in the content and
+/// the layout of the content itself.
+fn CentreBook::held_off_tells(
+  self : CentreBook,
+  i : Int,
+  down : Bool,
+  seen : Array[(Double, Double, Double)],
+  held : FixedArray[Double],
+  base : Int,
+  period : Double,
+  px : Double,
+  judge : (Array[(Double, Double, Double)]) -> (Option[String], Double),
+  spike~ : Bool = false,
+) -> Bool {
+  let n = seen.length()
+  guard n >= 4 && held.length() > 0 && self.held_off(i) is Some(off) else { return false }
+  let by = FixedArray::make(n, 0.0)
+  for j, s in seen {
+    guard (j == 0 || s.1 > seen[j - 1].1) && off.by(s.1, down) is Some(v) else { return false }
+    by[j] = v
+  }
+  // A speed spike is in the penultimate step. A drawing offset that
+  // starts in the last step cannot account for it.
+  if spike && (by[n - 2] - by[n - 3]).abs() <= rows_sum_left { return false }
+  let speed = fn(j : Int) { (by[j] - by[j - 1]) / (seen[j].1 - seen[j - 1].1) }
+  let last = speed(n - 1)
+  let to = if last > 0.0 { 1.0 } else { -1.0 }
+  guard speed(1) * to > -rows_sum_left && speed(1) * to < 0.25 * last.abs() else { return false }
+  for j in 2..<n {
+    guard speed(j) * to >= speed(j - 1) * to - rows_sum_left else { return false }
+  }
+  let without = fn(j : Int) { seen[j].2 - by[j] }
+  let within = fn(j : Int) { seen[j].2 - held[base + j] }
+  // A jump just before the offset starts makes the start itself look like
+  // a dip. The offset cannot account for that jump.
+  if spike && !(steady_before(seen, without, period, px) && steady_before(seen, within, period, px)) { return false }
+  judge(scroller_samples(seen, without)).0 is Option::None &&
+  judge(scroller_samples(seen, within)).0 is Option::None &&
+  steady_alone(seen, fn(j) { held[base + j] - by[j] }, period, px)
+}
+
+///|
+/// Check that the card stayed in the same place on screen throughout
+/// the window, including the scroll in each sample.
+fn SizesSeen::still_on_screen(self : SizesSeen, base : Int, n : Int) -> Bool {
+  let first = self.seen_val[base] + self.seen_scroll[base]
+  for j in 1..<n {
+    let k = base + j
+    guard (self.seen_val[k] + self.seen_scroll[k] - first).abs() <= rows_sum_left else { return false }
+  }
+  true
+}
+
+///|
+/// The container slows without reversing. Scrolling starts from rest in
+/// the same direction and the combined position stays smooth.
+fn scroll_takes_over(seen : Array[(Double, Double, Double)], held : FixedArray[Double], scroll : FixedArray[Double], base : Int, period : Double, px : Double) -> Bool {
+  let n = seen.length()
+  guard n >= 4 else { return false }
+  for j in 1..<n {
+    guard seen[j].1 > seen[j - 1].1 else { return false }
+  }
+  let speed = fn(of : FixedArray[Double], j : Int) { (of[base + j] - of[base + j - 1]) / (seen[j].1 - seen[j - 1].1) }
+  let to = if speed(scroll, n - 1) > 0.0 { 1.0 } else { -1.0 }
+  let went = dmin(speed(held, n - 3) * to, speed(held, n - 2) * to)
+  for j in 1..<(n - 2) {
+    guard scroll[base + j] == scroll[base] else { return false }
+  }
+  speed(scroll, n - 2) * to >= 0.0 &&
+  speed(scroll, n - 1) * to > speed(scroll, n - 2) * to &&
+  went > 0.0 &&
+  speed(held, n - 1) * to >= 0.0 &&
+  speed(held, n - 1) * to < went &&
+  steady_alone(seen, fn(j) { held[base + j] + scroll[base + j] }, period, px)
+}
+
+///|
+/// A sheet growing from its far edge keeps that edge in place. Every
+/// sample must put the card the same fraction along the added room.
+/// Only the scroll can round the edge to a device pixel.
+fn RoomAside::follows_growth(self : RoomAside, off : HeldOff, anchor : (Int) -> Double, card : (Int) -> Double, extent : FixedArray[Double], scrolling : Bool, px : Double) -> Bool {
+  // Start at the first of the original samples, even if the confirming
+  // frame has pushed it out of the five used to check the braking.
+  let ns = self.seen
+  let first = self.slot * 5
+  guard off.at_time(ns.seen_t1[first], !self.across) is Some((d, size)) else { return false }
+  let grew = extent[4] - size
+  guard grew > 0.0 && extent[4] > extent[3] else { return false }
+  let start = ns.seen_held[first] + (if scrolling { ns.seen_scroll[first] } else { -d })
+  let place = ns.seen_val[first] - ns.seen_held[first]
+  let part = (card(4) - place) / grew
+  guard part >= 0.0 && part < 1.0 && (scrolling || part > 0.0) else { return false }
+  let tolerance = if scrolling { px } else { rows_sum_left }
+  for j in 0..<5 {
+    let extra = extent[j] - size
+    guard extent[j] >= (if j == 0 { size } else { extent[j - 1] }) &&
+    (anchor(j) - start + extra).abs() <= tolerance &&
+    (card(j) - place - part * extra).abs() <= rows_sum_left else { return false }
+  }
+  true
+}
+
+///|
+/// Check a pending start with one more sample. A scroll must continue to
+/// carry both the card and the content smoothly. For a drawing offset,
+/// check the layout without the offset and the card's speed on screen.
+fn RoomAside::continues(
+  self : RoomAside,
+  i : Int,
+  now : Double,
+  period : Double,
+  px : Double,
+  value : Double,
+  held : Double,
+  scroll : Double,
+) -> Bool {
+  let ns = self.seen
+  let base = self.slot * 5
+  let n = ns.seen_len[self.slot]
+  guard n >= 4 && self.source is Some((source, at, gen)) &&
+  sizes_tree_buf.fid_at[i] == at && sizes_tree_buf.fid_gen[i] == gen &&
+  sizes_steady.centres.held_off(i) is Some(off) && physical_equal(off, source) else { return false }
+  let scrolling = self.by_what == told_by_scroll
+  let samples : Array[(Double, Double, Double)] = Array::with_capacity(5)
+  let carrier = FixedArray::make(5, 0.0)
+  let extent = FixedArray::make(5, 0.0)
+  let motion = FixedArray::make(5, 0.0)
+  for j in 0..<5 {
+    let k = base + n - 4 + j
+    let t = if j == 4 { now } else { ns.seen_t1[k] }
+    guard j == 0 || t > samples[j - 1].1 else { return false }
+    let v = if j == 4 { value } else { ns.seen_val[k] }
+    samples.push((if j == 4 { now } else { ns.seen_t0[k] }, t, v))
+    carrier[j] = if j == 4 { held } else { ns.seen_held[k] }
+    guard off.at_time(t, !self.across) is Some((d, size)) else { return false }
+    extent[j] = size
+    if scrolling {
+      motion[j] = if j == 4 { scroll } else { ns.seen_scroll[k] }
+    } else {
+      motion[j] = -d
+    }
+  }
+  guard (motion[4] - motion[3]) * (motion[3] - motion[2]) > 0.0 else { return false }
+  let steady = fn(of : (Int) -> Double) {
+    sizes_steady_fault(scroller_samples(samples, of), period, turned=-1.0e9, px~).0 is Option::None
+  }
+  let anchor = fn(j : Int) { carrier[j] + motion[j] }
+  let card = fn(j : Int) { samples[j].2 - carrier[j] }
+  guard steady(fn(j) { motion[j] }) &&
+  steady(fn(j) { samples[j].2 + motion[j] }) &&
+  steady(card) &&
+  steady_alone(samples, anchor, period, px) else { return false }
+  let growing = self.follows_growth(off, anchor, card, extent, scrolling, px)
+  let fixed = fn() {
+    for j in 1..<5 {
+      if extent[j] != extent[0] { return false }
+    }
+    true
+  }
+  let step = fn(of : (Int) -> Double, j : Int) { (of(j) - of(j - 1)) * period / (samples[j].1 - samples[j - 1].1) }
+  if scrolling {
+    if growing { return true }
+    // With a fixed extent, a handoff must preserve both velocities.
+    guard fixed() else { return false }
+    for j in 2..<5 {
+      guard (step(anchor, j) - step(anchor, 1)).abs() <= rows_sum_left &&
+      (step(card, j) - step(card, 1)).abs() <= rows_sum_left else { return false }
+    }
+    return true
+  }
+  // Put the scroll back to check the speed on screen. The offset must
+  // keep changing that speed in its own direction, even if the layout
+  // alone is smooth. Here motion is the negative of the offset.
+  let shown = fn(j : Int) { samples[j].2 + (if j == 4 { scroll } else { ns.seen_scroll[base + n - 4 + j] }) }
+  let speed = fn(j : Int) { step(shown, j) }
+  let to = if motion[4] < motion[3] { 1.0 } else { -1.0 }
+  let previous = speed(3)
+  guard (speed(4) - previous) * to >= 0.25 * (previous - speed(2)).abs() else { return false }
+  // While the card turns, the sheet itself must still be braking on
+  // the way out. A turn slows at a constant rate (come_way_by). The
+  // first interval can include part of the move before the handoff.
+  let braking = fn() {
+    let sheet = fn(j : Int) { step(fn(k) { carrier[k] }, j) * to }
+    let before = (sheet(3) - sheet(2)) / (samples[3].1 - samples[1].1)
+    let after = (sheet(4) - sheet(3)) / (samples[4].1 - samples[2].1)
+    (motion[1] - motion[2]) * to > rows_sum_left &&
+    sheet(4) < 0.0 && after > 0.0 && before <= after + rows_sum_left &&
+    ((motion[1] - motion[0]).abs() <= rows_sum_left || (before - after).abs() <= rows_sum_left)
+  }
+  if growing {
+    // The card crosses the turn without spending a frame pinned there.
+    return braking() && speed(2) * to < 0.0 && speed(4) * to > 0.0 &&
+    (shown(3) - shown(2)).abs() > rows_sum_left
+  }
+  // If the layout is braking to rest at a constant rate, the next
+  // step from rest can carry on at that rate, but no faster. The
+  // card itself must have stayed put in the same amount of room.
+  let brake = step(anchor, 2) - step(anchor, 1)
+  if brake * to > 0.0 && (step(anchor, 3) - step(anchor, 2) - brake).abs() <= rows_sum_left &&
+  (step(anchor, 3) + brake).abs() <= rows_sum_left {
+    guard fixed() && previous.abs() <= rows_sum_left &&
+    speed(4) * to <= brake * to + rows_sum_left &&
+    (motion[2] - motion[0]).abs() <= rows_sum_left else { return false }
+    for j in 0..<5 {
+      guard (card(j) - (ns.seen_val[base] - ns.seen_held[base])).abs() <= rows_sum_left else { return false }
+    }
+    return true
+  }
+  // A card moving inside a displaced sheet can crest one frame earlier
+  // on screen. Both opposing motions and their sum without the drawing
+  // offset must crest together, with no stop or reversal on screen.
+  let crests = fn(of : (Int) -> Double, sign : Double) {
+    let first = sign * step(of, 1)
+    let next = sign * step(of, 2)
+    let peak = sign * step(of, 3)
+    let last = sign * step(of, 4)
+    first > 0.0 && first < next && next < peak && peak > last && last > 0.0
+  }
+  braking() && speed(1) * to < 0.0 && crests(anchor, -to) && crests(card, to) &&
+  crests(fn(j) { samples[j].2 + motion[j] }, -to) &&
+  speed(1) * to > speed(2) * to && speed(2) * to < previous * to &&
+  previous * to < speed(4) * to && speed(4) * to < 0.0
+}
+
+///|
+/// Resolve a pending start before adding this frame or resetting the window.
+/// A card may have just scrolled out of its clip. Its live geometry still
+/// proves the handoff if the same card would show at the previous scroll.
+/// Removal, hiding and reuse supply no such evidence.
+fn SizesSeen::check_start(
+  self : SizesSeen,
+  i : Int,
+  now : Double,
+  period : Double,
+  px : Double,
+  shows : Bool,
+  top : Double,
+  bottom : Double,
+  left : Double,
+  width : Double,
+  row_top : Double,
+  row_left : Double,
+) -> Unit {
+  let scratch = sizes_steady.scratch
+  for slot in [measure_slot(MEASURE_TOP, true), measure_slot(MEASURE_LEFT, true)] {
+    let index = room_aside_at(self, slot)
+    guard index >= 0 else { continue }
+    let a = rooms_aside[index]
+    guard a.by_what == told_by_scroll || a.by_what == told_by_draw else { continue }
+    if (a.across && scratch.shaken[i]) || (!a.across && scratch.stuck[i]) { continue }
+    let last = slot * 5 + self.seen_len[slot] - 1
+    guard now - self.seen_t0[last] >= 0.5 * period else { continue }
+    let (value, held, scroll) = if a.across {
+      (left - row_left, scratch.held_x_at[i], scratch.scroll_x_at[i])
+    } else {
+      (top - row_top, scratch.held_y_at[i], scratch.scroll_y_at[i])
+    }
+    let delta = scroll - self.seen_scroll[last]
+    let dx = if a.across { delta } else { 0.0 }
+    let dy = if a.across { 0.0 } else { delta }
+    let scrolled_out = a.by_what == told_by_scroll &&
+    dmin(bottom - dy, scratch.c_bot[i]) > dmax(top - dy, scratch.c_top[i]) &&
+    dmin(left + width - dx, scratch.c_right[i]) > dmax(left - dx, scratch.c_left[i])
+    if (shows || scrolled_out) && now - self.seen_t1[last] <= 2.5 * period &&
+    a.continues(i, now, period, px, value, held, scroll) {
+      room_aside_explained(self, slot)
+    } else {
+      room_aside_lapse(self, slot)
+    }
+  }
+}
