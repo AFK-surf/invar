@@ -226,10 +226,19 @@ static double test_present_time_ms = 0.0;
 // The compositor's refresh period as a case says it (never the machine's own), its beats waited for counted.
 #include <dwmapi.h>
 static double test_dwm_period_ms = 16.67;
+// What was asked of the system and waited for, in order: T the compositor's timing, F its next beat, R a timer's rest.
+static char test_waits[64];
+static void test_waited(char what) {
+  size_t n = strlen(test_waits);
+  if (n + 1 < sizeof test_waits) test_waits[n] = what, test_waits[n + 1] = 0;
+}
+static double test_dwm_vblank_ms = 0.0;
 static HRESULT test_dwm_timing(DWM_TIMING_INFO *ti) {
+  test_waited('T');
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   ti->qpcRefreshPeriod = (QPC_TIME)(test_dwm_period_ms * (double)f.QuadPart / 1000.0 + 0.5);
+  ti->qpcVBlank = (QPC_TIME)(test_dwm_vblank_ms * (double)f.QuadPart / 1000.0 + 0.5);
   ti->rateRefresh.uiNumerator = (UINT32)(1000000.0 / test_dwm_period_ms + 0.5);
   ti->rateRefresh.uiDenominator = 1000;
   return S_OK;
@@ -237,10 +246,33 @@ static HRESULT test_dwm_timing(DWM_TIMING_INFO *ti) {
 static int test_dwm_flushes = 0;
 static HRESULT test_dwm_flush(void) {
   test_dwm_flushes++;
+  test_waited('F');
   return DwmFlush();
+}
+static BOOL test_set_timer(HANDLE h, const LARGE_INTEGER *due) {
+  test_waited('R');
+  return SetWaitableTimer(h, due, 0, NULL, NULL, FALSE);
 }
 #define MB_WIN_DWM_TIMING(ti) test_dwm_timing((ti))
 #define MB_WIN_DWM_FLUSH() test_dwm_flush()
+// The display each window is on, where a case plays them (0: the machine's own): 1 the primary, whose beat is
+// test_dwm_period_ms, 2 another of test_other_ms, its rate's askings counted.
+static int test_on_display[2] = {0, 0};
+static double test_other_ms = 0.0;
+static int test_rate_asked = 0;
+static HMONITOR test_monitor_of(HWND h) {
+  uintptr_t k = (uintptr_t)h - 1;
+  return k < 2 && test_on_display[k] ? (HMONITOR)(uintptr_t)test_on_display[k]
+                                     : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+}
+static double win_monitor_refresh_ms(HMONITOR mon);
+static double test_monitor_refresh_ms(HMONITOR mon) {
+  if ((uintptr_t)mon > 2) return win_monitor_refresh_ms(mon);
+  test_rate_asked++;
+  return (uintptr_t)mon == 2 ? test_other_ms : 0.0;
+}
+#define MB_WIN_MONITOR_OF(h) test_monitor_of(h)
+#define MB_WIN_MONITOR_REFRESH_MS(mon) test_monitor_refresh_ms(mon)
 #include <d3d11_1.h>
 struct AppliedClip {
   void *clip;
@@ -254,7 +286,9 @@ static void record_clip(void *clip, float l, float t, float r, float b, float ra
   if (!clips_applied++) first_clip = last_clip;
 }
 #define MB_WIN_PANEL_CLIP_APPLIED record_clip
+#define SetWaitableTimer(h, due, ...) test_set_timer((h), (due))
 #include "win_render.cpp"
+#undef SetWaitableTimer
 #include "embed_receipt.h"
 #include "frame_late.h"
 
@@ -292,11 +326,8 @@ static void fence_busy(RenderWin *w) {
 static int pace_flushes(double period_ms, double beats_ago) {
   double was = test_dwm_period_ms;
   int flushes0 = test_dwm_flushes;
-  LARGE_INTEGER f, now;
-  QueryPerformanceFrequency(&f);
-  QueryPerformanceCounter(&now);
   test_dwm_period_ms = period_ms;
-  pace_last_beat.QuadPart = now.QuadPart - (LONGLONG)(period_ms * beats_ago * (double)f.QuadPart / 1000.0);
+  pace_let_go(win_now_qpc_ms() - period_ms * beats_ago);
   pace_owed = 1;
   render_pace_beats(1, 1);
   test_dwm_period_ms = was;
@@ -327,6 +358,11 @@ static void fill_rect_instances(float *inst, int count) {
 // tracks per-window visible presentation status (S_OK vs DXGI_STATUS_OCCLUDED / failure).
 // How smooth both rounded rects' corners are reach the GPU as snorm16 pairs in 28-31 (vs_4_0's 16 inputs), as GLSL's
 // packSnorm2x16 packs them: -1, 0 and 1 exact, the rest within half a step, out of range clamped; all else as it was.
+// Written into memory that is never read back: a number that can only be written stands for it.
+struct WriteOnly {
+  float v;
+  void operator=(float x) { v = x; }
+};
 static void test_pack_rs_ors(void) {
   CHECK(win_pack_snorm2x16(0.0f, 0.0f) == 0u);
   CHECK(win_pack_snorm2x16(1.0f, -1.0f) == (0x7FFFu | (0x8001u << 16)));
@@ -353,6 +389,9 @@ static void test_pack_rs_ors(void) {
     CHECK(fabsf(rs - src[MB_INST + 28 + j]) <= 0.5f / 32767.0f);
     CHECK(fabsf(ors - src[MB_INST + 48 + j]) <= 0.5f / 32767.0f);
   }
+  WriteOnly mapped[2 * MB_INST] = {};
+  win_pack_insts(mapped, src, 2);
+  CHECK(memcmp(mapped, dst, sizeof dst) == 0);
 }
 
 static void test_present_stats_logic(void) {
@@ -801,6 +840,91 @@ static void test_bare_veil_donor(void) {
   }
   printf("win_vbuf: bare words over dark %d -> over light %d\n", light, dark);
   CHECK(dark < 90);
+  vw = saved_vw;
+  vh = saved_vh;
+  vscale = saved_vscale;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+}
+
+// How long a frame of `n` instances takes, every other one of a kind of its own (a run each), a small part of it
+// drawn again: microseconds, the least of a few.
+static double frame_of_runs_us(int32_t n) {
+  float *sc = (float *)calloc((size_t)n * MB_INST, sizeof(float));
+  for (int32_t i = 0; i < n; i++) {
+    fill_p0_rect(sc + (size_t)i * MB_INST, (i % 64) * 2.0, (i / 64 % 64) * 2.0, 1.5, 1.5, 0, 0.2, 0.4, 0.6, 1.0, 0.0);
+    if (i % 2) sc[(size_t)i * MB_INST + 4] = 0.5f;
+  }
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  CHECK(submit(sc, n, 0.0, 0.0, 0.0) == 1);
+  LARGE_INTEGER hz, t0, t1;
+  QueryPerformanceFrequency(&hz);
+  double least = 1e12;
+  for (int q = 0; q < 12; q++) {
+    mb_host_render_dirty(0.0, 0.0, 2.0, 2.0);
+    QueryPerformanceCounter(&t0);
+    CHECK(submit(sc, n, 0.0, 0.0, 0.0) == 1);
+    QueryPerformanceCounter(&t1);
+    double us = (double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)hz.QuadPart;
+    if (us < least) least = us;
+  }
+  free(sc);
+  return least;
+}
+
+// A run costs what it holds, not what follows it: a frame of eight times the runs takes about eight times as long, far
+// from the sixty-four of one gone through again for each.
+static void test_runs_cost_what_they_hold(void) {
+  const double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  const int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  vw = vh = 128.0;
+  vscale = 1.0;
+  fb_w = fb_h = 128;
+  double few = frame_of_runs_us(1500), many = frame_of_runs_us(12000);
+  printf("win_vbuf: runs few %.0f us many %.0f us\n", few, many);
+  CHECK(many < few * 24.0);
+  off_ok = 0;
+  vw = saved_vw;
+  vh = saved_vh;
+  vscale = saved_vscale;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+}
+
+// A frame is gone over for what it has alone: one with no glass, no bare words, no hole and no picture is drawn with
+// none of its instances looked at for them, and one drawn out already is kept as it is, not copied.
+static void test_frame_gone_over_for_what_it_has(void) {
+  const double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  const int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  vw = vh = 128.0;
+  vscale = 1.0;
+  fb_w = fb_h = 128;
+  enum { N = 64 };
+  static float sc[(N + 1) * MB_INST];
+  for (int i = 0; i < N; i++) fill_p0_rect(sc + i * MB_INST, (i % 8) * 16.0, (i / 8) * 16.0, 12, 12, 0, 0.2, 0.4, 0.6, 1.0, 0.0);
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  free(d3d_passes.donor_of_buf);
+  d3d_passes.donor_of_buf = NULL;
+  d3d_passes.donor_of_cap = 0;
+  CHECK(submit(sc, N, 0.0, 0.0, 0.0) == 1);
+  CHECK(last_count == N);
+  CHECK(frame_having(MB_SCAN_GLASS | MB_SCAN_VEIL | MB_SCAN_HOLE | MB_SCAN_POS_TEX) == 0);
+  CHECK(d3d_passes.donor_of_cap == 0);
+  // the next drawn out ahead, a glass in it
+  fill_p0_rect(sc + N * MB_INST, 8, 8, 80, 24, 5, 0.9, 0.9, 0.95, 0.35, -590.0);
+  sc[N * MB_INST + 15] = 1.0f;
+  rw->next_cap = sizeof sc;
+  rw->next_inst = (float *)realloc(rw->next_inst, rw->next_cap);
+  uint32_t scan = 0;
+  int32_t made = mb_groups_floats_as(rw->next_inst, sc, N + 1, 1, &scan);
+  float *ahead = rw->next_inst, *before = last_inst;
+  CHECK(submit(sc, N + 1, 0.0, 0.0, 0.0, NULL, NULL, 0, made, scan) == 1);
+  CHECK(last_inst == ahead && rw->next_inst == before && last_count == N + 1);
+  CHECK(frame_having(MB_SCAN_GLASS) == N + 1 && frame_having(MB_SCAN_HOLE) == 0);
+  CHECK(d3d_passes.donor_of_cap >= N + 1);
+  off_ok = 0;
   vw = saved_vw;
   vh = saved_vh;
   vscale = saved_vscale;
@@ -5681,6 +5805,8 @@ int main(int argc, char **argv) {
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
   test_partial_redraw_cull();
   test_bare_veil_donor();
+  test_runs_cost_what_they_hold();
+  test_frame_gone_over_for_what_it_has();
   test_clear_surface_layer_isolation();
   test_ensure_ad_tex_partial();
   test_blur_py_keeps_layers();
@@ -5752,6 +5878,7 @@ int main(int argc, char **argv) {
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
     uint32_t submits_before_retry = submit_total_calls;
     CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
+    CHECK(mb_render_present_owed((int)(rw - render_wins)) == 1);
     force_fence_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
     CHECK(force_fence_busy_count == 1);  // unchanged retry bypasses GPU-busy gate and goes straight to Present
@@ -5759,6 +5886,7 @@ int main(int argc, char **argv) {
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
+    CHECK(mb_render_present_owed((int)(rw - render_wins)) == 0);
 
     // 23c1. Embed mode Present: sync_interval=0, DXGI_PRESENT_DO_NOT_WAIT, single attempt (0 UI sleep),
     //       even with must_present=1; WAS_STILL_DRAWING sets present_pending=1 and recovers on retry with 0 submits.
@@ -6258,8 +6386,10 @@ int main(int argc, char **argv) {
       sc_res.persist_count = 10;
       fill_p0_rect(sc_q + 0 * MB_INST, 10.0, 10.0, 20.0, 20.0, 0.0, 0.38, 0.35, 0.40, 1.0, 0.0);
       mb_host_render_dirty(10.0, 10.0, 20.0, 20.0);
+      force_fence_busy_count = 1000;  // (however fast the device)
       CHECK(mb_render_present_opts(sc_q, 2, 0.10, 0.15, 0.25, 0) == 0);
       CHECK(rw->fence_n == 1);
+      force_fence_busy_count = 0;
       CHECK(fence_drain(rw) == 1);
       sc_res.persist_count = 0;
       win_present_retry_reset(rw);
@@ -7919,27 +8049,281 @@ int main(int argc, char **argv) {
     if (failed == f0) printf("win_vbuf: bands_border_and_tail_parity ok\n");
   }
 
-  // 23c7. Pace idle-wake skip-when-late guard + held-window must_flush (24/25/60/144Hz & WARP).
+  // 23c7. Which frames wait for the compositor (periods of seconds: a test thread held up changes no answer).
   {
     int f0 = failed;
-    const ULONGLONG beat60 = 166667ULL;  // ~16.67ms at 10 MHz QPC
-    // On-time frame (< 1 beat) never skips DwmFlush.
-    CHECK(win_pace_should_skip_late(beat60 - 1ULL, beat60, 1, 0) == 0);
-    // Genuine 1..2 beat overrun during continuous animation skips redundant DwmFlush.
-    CHECK(win_pace_should_skip_late(beat60, beat60, 1, 0) == 1);
-    CHECK(win_pace_should_skip_late(beat60 * 2ULL, beat60, 1, 0) == 1);
-    CHECK(win_pace_should_skip_late(beat60 * 3ULL - 1ULL, beat60, 1, 0) == 1);
-    // Waking from idle (>= 3 beats) must NOT skip DwmFlush so VBlank phase re-locks without +1 queued frame latency.
-    CHECK(win_pace_should_skip_late(beat60 * 3ULL, beat60, 1, 0) == 0);
-    CHECK(win_pace_should_skip_late(beat60 * 60ULL, beat60, 1, 0) == 0);
-    // Held / newly revealed window (must_flush=1) always runs DwmFlush before held_shown_now() uncloaks.
-    CHECK(win_pace_should_skip_late(beat60, beat60, 1, 1) == 0);
-    CHECK(win_pace_should_skip_late(beat60 * 2ULL, beat60, 1, 1) == 0);
-    // Disabled allow_skip_when_late or zero target never skips.
-    CHECK(win_pace_should_skip_late(beat60, beat60, 0, 0) == 0);
-    CHECK(win_pace_should_skip_late(beat60, 0ULL, 1, 0) == 0);
-
+    // (the pacing asks only whether there is a composition: any will do where the machine makes none)
+    auto *dcomp0 = dcomp;
+    if (!dcomp) dcomp = (decltype(dcomp))(uintptr_t)1;
+    pace_relock = 0;
+    // On time: waited for. Late by a beat or by sixty while the frames go on: the next begun at once.
+    CHECK(pace_flushes(5000.0, 0.0) == 1);
+    CHECK(pace_flushes(5000.0, 1.2) == 0);
+    // (a tenth of a second a beat: the last one lies after the machine's start, on one just started too)
+    CHECK(pace_flushes(100.0, 60.2) == 0);
+    // Two windows in a round: what one presented owes is waited for, though the other's frame, drawn after, owes nothing.
+    {
+      RenderWin *back = rw;
+      double was = test_dwm_period_ms;
+      int flushes0 = test_dwm_flushes;
+      test_dwm_period_ms = 5000.0;
+      mb_render_pace_stopped();
+      mb_render_use(1);
+      pace_owed = 1;
+      mb_render_use(0);
+      pace_owed = 0;
+      render_pace_beats(1, 1);
+      CHECK(test_dwm_flushes == flushes0 + 1);
+      render_pace_beats(1, 1);
+      CHECK(test_dwm_flushes == flushes0 + 1);
+      test_dwm_period_ms = was;
+      rw = back;
+    }
+    // The next counts from the beat gone by, not from when the late one was done: late in its turn where its work ends
+    // past the beat after.
+    LARGE_INTEGER f, now;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&now);
+    CHECK(pace_flushes(5000.0, 1.8) == 0);
+    double gone = win_now_qpc_ms() / 1000.0 - pace_let_go_last() / 1000.0;
+    CHECK(gone > 3.0 && gone < 4.1);
+    // The first after the frames stopped waits, however long ago the last was.
+    double was = test_dwm_period_ms;
+    double periods[2] = {5000.0, 5.0};
+    for (int i = 0; i < 2; i++) {
+      test_dwm_period_ms = periods[i];
+      QueryPerformanceCounter(&now);
+      pace_let_go(win_now_qpc_ms() - 60000.0);
+      mb_render_pace_stopped();
+      pace_owed = 1;
+      int flushes0 = test_dwm_flushes;
+      QueryPerformanceCounter(&now);
+      render_pace_beats(1, 1);
+      // (by the compositor, or, on a fast display, timed: to the beat after, its margin past it)
+      LARGE_INTEGER to;
+      QueryPerformanceCounter(&to);
+      double beat = periods[i] * (double)f.QuadPart / 1000.0;
+      if (i == 0) CHECK(test_dwm_flushes == flushes0 + 1);
+      else CHECK(test_dwm_flushes == flushes0 && floor((double)to.QuadPart / beat) > floor((double)now.QuadPart / beat));
+    }
+    test_dwm_period_ms = was;
+    // A display of any rate up to 2000 Hz is known by its own, not taken for one of 60.
+    double rates[4] = {60.0, 240.0, 500.04, 540.0};
+    for (double hz : rates) {
+      test_dwm_period_ms = 1000.0 / hz;
+      cached_refresh_ms = 0.0;
+      CHECK(fabs(win_refresh_period_ms() - 1000.0 / hz) < 0.01);
+    }
+    test_dwm_period_ms = was;
+    cached_refresh_ms = 0.0;
+    // A held or newly shown window's frame waits for the compositor, late or not.
+    pace_must_flush = 1;
+    CHECK(pace_flushes(5000.0, 1.2) == 1);
+    dcomp = dcomp0;
     if (failed == f0) printf("win_vbuf: pace_idle_flush ok\n");
+  }
+
+  // 23c8. Two windows on two displays: each has as many frames as its own display shows, whichever is the primary, and
+  // a window that leaves its display goes by the one it comes to. (By a clock that is played.)
+  {
+    int f0 = failed;
+    auto *dcomp0 = dcomp;
+    if (!dcomp) dcomp = (decltype(dcomp))(uintptr_t)1;
+    double was = test_dwm_period_ms, time0 = test_present_time_ms, clock = 100000.0;
+    RenderWin *back = rw;
+    HWND hwnds[2] = {render_win_hwnd(&render_wins[0]), render_win_hwnd(&render_wins[1])};
+    pace_relock = 0;
+    pace_must_flush = 0;
+    pace_owed_take();
+    mb_render_pace_stopped();
+    // As the loop goes (win_app.c): what is due let go of, each window not held back drawn, the round paced; till the
+    // next is due where none drew. The frames of each over 320 ms, the first's work 1 ms and the second's 2.
+    int n[2];
+    auto play = [&] {
+      n[0] = n[1] = 0;
+      for (double to = clock + 320.0; clock < to;) {
+        mb_render_pace_tick(clock);
+        int any = 0;
+        for (int k = 0; k < 2; k++) {
+          if (mb_render_pace_holds(k)) continue;
+          any = 1, n[k]++, clock += 1.0 + k;
+          mb_render_use(k);
+          pace_owed = 1;
+        }
+        test_present_time_ms = clock;
+        if (any) mb_render_pace();
+        double due = mb_render_pace_due_ms();
+        if (due > clock) clock = due;
+        else if (!any || due < 0.0) break;
+      }
+    };
+    for (int k = 0; k < 2; k++) {
+      mb_render_use(k);
+      target_hwnd = (HWND)(uintptr_t)(k + 1);
+      test_on_display[k] = k + 1;
+    }
+    struct { double primary, other; } rates[4] = {{16.0, 4.0}, {4.0, 16.0}, {16.0, 6.4}, {6.4, 16.0}};
+    int flushes0 = test_dwm_flushes;
+    for (auto &r : rates) {
+      test_dwm_period_ms = r.primary;
+      test_other_ms = r.other;
+      mb_render_display_changed();
+      int asked = test_rate_asked;
+      play();
+      CHECK(abs(n[0] - (int)(320.0 / r.primary)) <= 1 && abs(n[1] - (int)(320.0 / r.other)) <= 1);
+      // (its rate asked once a display, however often a window goes over the border and back)
+      for (int over = 0; over < 100; over++) {
+        test_on_display[1] = 1 + over % 2;
+        win_own_refresh_ms(&render_wins[1]);
+      }
+      CHECK(test_rate_asked == asked + 2);
+    }
+    CHECK(test_dwm_flushes == flushes0);
+    // One's frame drawn alone, first after the frames stopped, waits for the next beat of its own display; the other,
+    // which drew none, is not held back.
+    test_dwm_period_ms = 4.0;
+    test_other_ms = 16.0;
+    mb_render_display_changed();
+    mb_render_pace_tick(clock += 100.0);
+    mb_render_pace_stopped();
+    test_present_time_ms = clock = ceil(clock / 16.0) * 16.0 + 10.0;
+    mb_render_use(1);
+    pace_owed = 1;
+    mb_render_pace();
+    CHECK(!mb_render_pace_holds(0) && mb_render_pace_holds(1) && fabs(mb_render_pace_due_ms() - clock - 6.25) < 0.01);
+    double vblank;
+    CHECK(fabs(mb_render_beat_ms(&vblank) - 16.0) < 0.01);
+    // The one after, its work past the beat after its own: the next begun at once.
+    mb_render_pace_tick(clock += 6.25);
+    test_present_time_ms = clock += 20.0;
+    pace_owed = 1;
+    mb_render_pace();
+    CHECK(!mb_render_pace_holds(1));
+    // The primary's window beside it goes by the primary's beats, where the compositor says they stand.
+    test_dwm_vblank_ms = 2.0;
+    pace_owed = 1;
+    mb_render_use(0);
+    pace_owed = 1;
+    mb_render_pace();
+    CHECK(fabs(fmod(render_wins[0].pace_due_ms, 4.0) - 2.2) < 0.01);
+    CHECK(fabs(fmod(render_wins[1].pace_due_ms, 16.0) - 0.25) < 0.01);
+    test_dwm_vblank_ms = 0.0;
+    mb_render_use(1);
+    // Its display's rate is the primary's to a hair (59.94 beside 60), or its display is gone and it stands on the
+    // primary: the compositor's beat is waited for, none held back.
+    for (int gone = 0; gone < 2; gone++) {
+      mb_render_pace_tick(clock += 100.0);
+      test_present_time_ms = clock;
+      test_dwm_period_ms = 1000.0 / 60.0;
+      test_other_ms = gone ? 4.0 : 1001.0 / 60.0;
+      test_on_display[1] = gone ? 1 : 2;
+      mb_render_display_changed();
+      int flushes = test_dwm_flushes;
+      mb_render_pace_stopped();
+      pace_owed = 1;
+      mb_render_pace();
+      CHECK(test_dwm_flushes == flushes + 1 && !mb_render_pace_holds(1) && fabs(mb_render_beat_ms(&vblank) - test_dwm_period_ms) < 0.01);
+    }
+    for (int k = 0; k < 2; k++) {
+      mb_render_use(k);
+      target_hwnd = hwnds[k];
+      test_on_display[k] = 0;
+    }
+    rw = back;
+    test_dwm_period_ms = was;
+    test_present_time_ms = time0;
+    mb_render_display_changed();
+    mb_render_pace_stopped();
+    dcomp = dcomp0;
+    if (failed == f0) printf("win_vbuf: two_displays_each_its_own ok\n");
+  }
+
+  // 23c8b. Clone-mode multi-path refresh rate: do not break on the first matching path when multiple active paths
+  // share one viewGdiDeviceName (first may have Numerator==0 or a slower clone); take the shortest valid period.
+  {
+    int f0 = failed;
+    struct FakeInfo {
+      static LONG WINAPI get(DISPLAYCONFIG_DEVICE_INFO_HEADER *h) {
+        auto *s = (DISPLAYCONFIG_SOURCE_DEVICE_NAME *)h;
+        wcscpy(s->viewGdiDeviceName, s->header.id == 99 ? L"\\\\.\\DISPLAY_OTHER" : L"\\\\.\\DISPLAY2");
+        return ERROR_SUCCESS;
+      }
+    };
+    DISPLAYCONFIG_PATH_INFO p1[2] = {};
+    p1[0].sourceInfo.id = 1; p1[0].targetInfo.refreshRate = {0, 1};       // Numerator == 0 on first clone path
+    p1[1].sourceInfo.id = 2; p1[1].targetInfo.refreshRate = {120000, 1000};
+    double ms1 = win_refresh_ms_from_paths(p1, 2, L"\\\\.\\DISPLAY2", FakeInfo::get);
+    CHECK(fabs(ms1 - 1000.0 / 120.0) < 0.01);
+
+    DISPLAYCONFIG_PATH_INFO p2[5] = {};
+    p2[0].sourceInfo.id = 1; p2[0].targetInfo.refreshRate = {60000, 1000};   // 60 Hz (16.67 ms)
+    p2[1].sourceInfo.id = 99; p2[1].targetInfo.refreshRate = {360000, 1000}; // other display (ignored)
+    p2[2].sourceInfo.id = 2; p2[2].targetInfo.refreshRate = {10000, 1};      // 0.1 ms (<= 0.5, filtered)
+    p2[3].sourceInfo.id = 3; p2[3].targetInfo.refreshRate = {10, 1};         // 100 ms (> 50.0, filtered)
+    p2[4].sourceInfo.id = 4; p2[4].targetInfo.refreshRate = {240000, 1000};  // 240 Hz (4.167 ms, winner)
+    double ms2 = win_refresh_ms_from_paths(p2, 5, L"\\\\.\\DISPLAY2", FakeInfo::get);
+    CHECK(fabs(ms2 - 1000.0 / 240.0) < 0.01);
+    if (failed == f0) printf("win_vbuf: clone_mode_refresh_ms ok\n");
+  }
+
+  // 23c9. One display, or two of one rate: what is asked and waited for, in order, for one window and for two, on a slow
+  // display and on a fast one (the clock held still, 3 ms past a beat: a test thread held up changes no answer).
+  {
+    int f0 = failed;
+    auto *dcomp0 = dcomp;
+    if (!dcomp) dcomp = (decltype(dcomp))(uintptr_t)1;
+    double was = test_dwm_period_ms, time0 = test_present_time_ms, vblank0 = test_dwm_vblank_ms;
+    test_present_time_ms = 100003.0;
+    test_dwm_vblank_ms = 100000.0;
+    RenderWin *back = rw;
+    HWND hwnds[2] = {render_win_hwnd(&render_wins[0]), render_win_hwnd(&render_wins[1])};
+    // the last let go on so many beats ago (-1: the frames stopped since); beats a frame; what else is so
+    struct { double ago; int beats; char how; const char *slow, *fast; } cases[9] = {
+        {-1.0, 1, ' ', "TF", "TR"}, {0.1, 1, ' ', "TF", "TR"},     {1.2, 1, ' ', "T", "T"},
+        {7.2, 1, ' ', "T", "T"},    {0.1, 1, 'h', "F", "F"},       {0.1, 1, 'r', "F", "F"},
+        {0.1, 2, ' ', "TFTF", "TR"}, {2.2, 2, ' ', "T", "T"},      {1.2, 0, 'n', "", ""}};
+    for (int windows = 1; windows <= 3; windows++) {
+      for (int fast = 0; fast < 2; fast++) {
+        double period = fast ? 5.0 : 5000.0;
+        test_dwm_period_ms = period;
+        // (three: the second's display is another, of the same rate to a hair)
+        test_on_display[0] = 1;
+        test_on_display[1] = windows == 3 ? 2 : 1;
+        test_other_ms = period * 1.001;
+        mb_render_display_changed();
+        for (auto &c : cases) {
+          cached_refresh_ms = period;
+          cached_refresh_at_ms = GetTickCount64();
+          pace_relock = c.how == 'r';
+          pace_must_flush = c.how == 'h';
+          mb_render_pace_stopped();
+          if (c.ago >= 0.0) pace_let_go(win_now_qpc_ms() - c.ago * period);
+          for (int k = 0; k < 2; k++) {
+            mb_render_use(k);
+            target_hwnd = (HWND)(uintptr_t)(k + 1);
+            pace_owed = c.how != 'n' && (k == 0 || windows > 1);
+          }
+          mb_render_use(0);
+          test_waits[0] = 0;
+          render_pace_beats(c.beats, 1);
+          CHECK(!strcmp(test_waits, fast ? c.fast : c.slow));
+        }
+      }
+    }
+    for (int k = 0; k < 2; k++) {
+      mb_render_use(k);
+      target_hwnd = hwnds[k];
+      test_on_display[k] = 0;
+    }
+    rw = back;
+    pace_relock = 0;
+    test_dwm_period_ms = was;
+    test_present_time_ms = time0;
+    test_dwm_vblank_ms = vblank0;
+    cached_refresh_ms = 0.0;
+    mb_render_pace_stopped();
+    dcomp = dcomp0;
+    if (failed == f0) printf("win_vbuf: one_display_the_same_waits ok\n");
   }
 
   // Headless DXGI shared-texture embed test: render a premultiplied magenta rect
