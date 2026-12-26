@@ -1042,6 +1042,9 @@ fn frame_said_told(c : Ctx, at : Int) -> Unit {
 /// The frame painted, told where a test asks (frame_hook): drawn out first where a header stands for what a host keeps,
 /// as the host draws it, what it reads read so.
 fn frame_hook_told(c : Ctx) -> Unit {
+  if c.sight is Some(s) && !looks_ref_pass.v {
+    s.painted(c)
+  }
   match frame_hook.v {
     Some(f) => {
       c.flat_from(0)
@@ -1469,6 +1472,10 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   // (the window's tree in its order, the old frame or its old views in their places in it: view_host.pion)
   let underlay_n = c.ninst
+  let tracked = inst_owners.track
+  if c.sight is Some(s) && !looks_ref_pass.v {
+    s.begin(c)
+  }
   finger_ends_done.v = false
   hostapi::work_part(fn() { "paint/view" }, fn() {
     c.view_paint(root)
@@ -1647,6 +1654,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     paint_glyph_flush()
     paint_ahead_clear()
   })
+  inst_owners.track = tracked
   paint_phase.v = 2
   tree_theme_paint_cache.v = None
 }
