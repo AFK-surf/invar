@@ -13199,10 +13199,13 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
           gl_bind_fb(GL_FRAMEBUFFER, target_fb);
           glViewport(0, vy0, fb_w, vhp);
-          glEnable(GL_SCISSOR_TEST);
-          glScissor(px0, pb0, bw, bh);
+          // (all of it, as in the other hosts: glass in the layer reads past the layer's box, where an earlier frame's
+          // layer was)
+          glDisable(GL_SCISSOR_TEST);
           glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
           glClear(GL_COLOR_BUFFER_BIT);
+          glEnable(GL_SCISSOR_TEST);
+          glScissor(px0, pb0, bw, bh);
         } else {
           if (visible) {
             encode_missing = 1;
@@ -13419,20 +13422,16 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (ph < 1) ph = 1;
         if (pw > max_w) pw = max_w;
         if (ph > max_h) ph = max_h;
-        // (a lens wholly outside the part drawn: not drawn, its children neither; parts drawn at once (sync): put
-        // only into those it is not culled from, each told as it is told drawn on its own, drawn and blurred once if
-        // any; lens_parts, bit i part i)
+        // (a lens wholly outside the part drawn, by its own box, which shows what its children draw elsewhere too, by
+        // its refraction: not drawn, its children neither; parts drawn at once (sync): put only into those it is not
+        // culled from, each told as it is told drawn on its own, drawn and blurred once if any; lens_parts, bit i part i)
         unsigned lens_parts = (1u << parts_n) - 1u;
-        if (cut_on && hb[32] == 0.0f) {
-          int lx0 = (int)floorf(ox * sx) - 2;
-          int ly0 = (int)floorf(oy * sy) - 2;
-          int lx1 = (int)ceilf((ox + (float)pw / sc_f) * sx) + 2;
-          int ly1 = (int)ceilf((oy + (float)ph / sc_f) * sy) + 2;
+        if (cut_on) {
           lens_parts = 0u;
           for (int ri = 0; ri < parts_n; ri++) {
             const int *pc = sync ? cuts[ri] : cut;
             int rx0 = pc[0], rx1 = pc[0] + pc[2], ry0 = top - (pc[1] + pc[3]), ry1 = top - pc[1];
-            int can_cull = lx1 <= rx0 || lx0 >= rx1 || ly1 <= ry0 || ly0 >= ry1;
+            int can_cull = !inst_in_px_rect(hb, sx, sy, rx0, ry0, rx1, ry1);
             // (but not when adaptive ink or bare adaptive words after it, before the next glass, can reach the part: a
             // lens drawn leaves its backdrop's map (gmap, guvc) set, which they read, as the frame drawn whole has them;
             // past a blur layer, whose part differs, kept as well: apple_render.m's guard, #824)

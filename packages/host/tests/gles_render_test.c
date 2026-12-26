@@ -1019,6 +1019,8 @@ static double now_ms(void) {
   X(vertex_attrib_budget, 80) \
   X(flat_either_vertex, 5) \
   X(inst_ring, 9) \
+  X(blur_layer_clear_partial, 25) \
+  X(lens_cull_own_box, 25) \
   X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
   X(progs_ahead_gate, 231)
@@ -2812,6 +2814,9 @@ static void fractional_floor_test(void) {
 // Compare a real ping-pong swap with a cold full render at the same offset: the canvas's own path (a desktop's,
 // !gl_parts_whole; a tiler's scroll clip is drawn straight onto the surface, tiler_damage_test).
 static void scroll_density_test(double scale, int keyboard) {
+  GLuint saved_target = target_fb;
+  int saved_offscreen = offscreen, saved_fb_w = fb_w, saved_fb_h = fb_h;
+  double saved_w = cur_w, saved_h = cur_h, saved_scale = cur_scale;
   const int rows = 12;
   const double w = 351, h = keyboard ? 565 : 805;
   offscreen = 0;
@@ -2917,6 +2922,15 @@ static void scroll_density_test(double scale, int keyboard) {
   free(ref);
   for (int i = 0; i <= rows; i++) mb_host_group_drop(9200 + i);
   mb_render_trim();
+  target_fb = saved_target;
+  offscreen = saved_offscreen;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+  cur_w = saved_w;
+  cur_h = saved_h;
+  cur_scale = saved_scale;
+  glBindFramebuffer(GL_FRAMEBUFFER, saved_target);
+  current_draw_fb = saved_target;
   glDeleteFramebuffers(1, &fb);
   glDeleteTextures(1, &tex);
   CHECK(glGetError() == GL_NO_ERROR);
@@ -15199,6 +15213,158 @@ int main(int argc, char **argv) {
   SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
   SEG(flat_either_vertex) flat_either_vertex_test();
   SEG(inst_ring) inst_ring_test(test_fb);
+  SEG(blur_layer_clear_partial) {
+    int f0 = failed;
+    fb_w = 300;
+    fb_h = 600;
+    vhp = fb_h;
+    vy0 = 0;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 1;
+    target_fb = test_fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+    size_t pixels = (size_t)fb_w * (size_t)fb_h;
+
+    float small_sc[5 * MB_INST];
+    int sn = 0;
+    rect_at(small_sc + sn++ * MB_INST, 0, 0, 150, 300, 0, 0.15, 0.15, 0.18, 0, 150.0, 300.0);
+    rect_at(small_sc + sn * MB_INST, 50, 50, 50, 50, 14, 0, 0, 0, 0, 150.0, 300.0);
+    small_sc[sn++ * MB_INST + 7] = 1.0f;
+    rect_at(small_sc + sn++ * MB_INST, 50, 50, 50, 50, 0, 0.10, 0.10, 0.12, 0, 150.0, 300.0);
+    // Frosted glass with sigma=16 inside the small blur layer: its blur kernel reads well past (45..105),
+    // so stale red pixels left in bl_lv[0] outside the scissored clear bleed into the glass.
+    rect_at(small_sc + sn * MB_INST, 50, 50, 50, 50, 5, 1.0, 1.0, 1.0, -1, 150.0, 300.0);
+    small_sc[sn * MB_INST + 4] = 8.0f;
+    small_sc[sn * MB_INST + 6] = 1.0f;
+    small_sc[sn * MB_INST + 7] = 16.0f;
+    small_sc[sn * MB_INST + 11] = 0.05f;
+    small_sc[sn * MB_INST + 15] = 1.0f;
+    sn++;
+    rect_at(small_sc + sn++ * MB_INST, 50, 50, 50, 50, 15, 0, 0, 0, 0, 150.0, 300.0);
+
+    float big_sc[4 * MB_INST];
+    int bn = 0;
+    rect_at(big_sc + bn++ * MB_INST, 0, 0, 150, 300, 0, 0.15, 0.15, 0.18, 0, 150.0, 300.0);
+    rect_at(big_sc + bn * MB_INST, 10, 10, 130, 130, 14, 0, 0, 0, 0, 150.0, 300.0);
+    big_sc[bn++ * MB_INST + 7] = 1.0f;
+    rect_at(big_sc + bn++ * MB_INST, 10, 10, 130, 130, 0, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+    rect_at(big_sc + bn++ * MB_INST, 10, 10, 130, 130, 15, 0, 0, 0, 0, 150.0, 300.0);
+
+    // Cold reference with a freshly allocated blur-layer target (transparent outside the small layer).
+    // Warm up the blur-layer scratch pyramid to big_sc's size first with an empty transparent layer so ref and got
+    // share identical scratch dimensions and differ only when stale red pixels survive outside glScissor.
+    glass_free();
+    canvas_lost();
+    gl_adaptive_reset();
+    {
+      float warm_sc[3 * MB_INST];
+      int wn = 0;
+      rect_at(warm_sc + wn++ * MB_INST, 0, 0, 150, 300, 0, 0.15, 0.15, 0.18, 0, 150.0, 300.0);
+      rect_at(warm_sc + wn * MB_INST, 10, 10, 130, 130, 14, 0, 0, 0, 0, 150.0, 300.0);
+      warm_sc[wn++ * MB_INST + 7] = 1.0f;
+      rect_at(warm_sc + wn++ * MB_INST, 10, 10, 130, 130, 15, 0, 0, 0, 0, 150.0, 300.0);
+      mb_host_render_dirty(0, 0, -1, -1);
+      gl_present(warm_sc, wn, 0.0, 0.0, 0.0);
+    }
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(small_sc, sn, 0.0, 0.0, 0.0);
+    unsigned char *ref = pixels_of_fb(test_fb);
+
+    // Draw a larger red blur layer to populate bl_lv[0] outside (50, 50, 50, 50), then redraw small_sc in parts.
+    // Forget cached glass slots before got so the glass inside small_sc actually recaptures from bl_lv[0].
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(big_sc, bn, 0.0, 0.0, 0.0);
+    glass_forget();
+    mb_host_render_dirty(0, 0, 150, 155);
+    gl_present(small_sc, sn, 0.0, 0.0, 0.0);
+    unsigned char *got = pixels_of_fb(test_fb);
+
+    int diff = 0, max_d = 0;
+    for (size_t i = 0; i < pixels; i++) {
+      int d = 0;
+      for (int c = 0; c < 4; c++) {
+        int cd = abs((int)ref[4 * i + c] - (int)got[4 * i + c]);
+        if (cd > d) d = cd;
+      }
+      if (d > 0) {
+        diff++;
+        if (d > max_d) max_d = d;
+      }
+    }
+    if (diff > 0)
+      printf("gles_render: blur_layer_clear_partial diff=%d max_delta=%d\n", diff, max_d);
+    CHECK(diff == 0);
+    free(ref);
+    free(got);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: blur_layer_clear_partial ok\n");
+  }
+  SEG(lens_cull_own_box) {
+    int f0 = failed;
+    fb_w = 300;
+    fb_h = 600;
+    vhp = fb_h;
+    vy0 = 0;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 1;
+    target_fb = test_fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+    size_t pixels = (size_t)fb_w * (size_t)fb_h;
+
+    float sc[3 * MB_INST];
+    int n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 0.10, 0.25, 0.75, 0, 150.0, 300.0);
+    float *ln = sc + n++ * MB_INST;
+    rect_at(ln, 40, 40, 50, 50, 8, 1.0, 0.95, 0.90, 0, 150.0, 300.0);
+    ln[4] = 8.0f;
+    ln[7] = 0.0f;
+    ln[11] = 1.0f;
+    ln[12] = 1.0f;
+    ln[13] = 24.0f;
+    ln[14] = 24.0f;
+    ln[15] = 1.0f;
+    // Child stops at x=70 (cx1=71, bpad=2 -> bx1_lim=73 -> lx1=148 <= rx0=150), while the lens's own box extends to
+    // x=90 and its bevel refraction pulls child pixels from x~68 into the partial dirty rect (75, 40, 15, 50).
+    rect_at(sc + n++ * MB_INST, 42, 46, 28, 38, 0, 1.0, 0.90, 0.10, 0, 150.0, 300.0);
+
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    unsigned char *ref = pixels_of_fb(test_fb);
+
+    // Partial redraw covering only the right edge of the lens (outside the child's padded bbox).
+    mb_host_render_dirty(75, 40, 15, 50);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    unsigned char *got = pixels_of_fb(test_fb);
+
+    int diff = 0, max_d = 0;
+    for (size_t i = 0; i < pixels; i++) {
+      int d = 0;
+      for (int c = 0; c < 4; c++) {
+        int cd = abs((int)ref[4 * i + c] - (int)got[4 * i + c]);
+        if (cd > d) d = cd;
+      }
+      if (d > 0) {
+        diff++;
+        if (d > max_d) max_d = d;
+      }
+    }
+    if (diff > 0)
+      printf("gles_render: lens_cull_own_box diff=%d max_delta=%d\n", diff, max_d);
+    CHECK(diff == 0);
+    free(ref);
+    free(got);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: lens_cull_own_box ok\n");
+  }
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);
