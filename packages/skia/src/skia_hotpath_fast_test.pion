@@ -94,7 +94,7 @@ test "clipped subpixel star and circle preserve coverage and blend channels" {
       }
     }
   }
-  if !(hash == 2856380700U) { panic("clipped AA raster digest") }
+  if !(hash == 3631385887U) { panic("clipped AA raster digest \{hash}") }
 }
 
 ///|

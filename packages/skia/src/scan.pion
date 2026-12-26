@@ -2,21 +2,35 @@ import "halt"
 
 // tiny-skia's scan conversion (src/blitter.rs, src/alpha_runs.rs, src/scan/mod.rs, path.rs, path_aa.rs; after
 // Skia's SkScan_Path.cpp, SkScan_AntiPath.cpp, SkAlphaRuns.cpp): a path's edges walked down the scanlines, spans
-// handed to a blitter; anti-aliased by 4x4 supersampling into runs of alpha.
+// handed to a blitter; anti-aliased by 4 scanlines a pixel, each as far across it as it goes, a row of pixels at a time.
+
+///|
+/// What takes the spans of a walk, scanline after scanline: `n` numbers of `cuts`, where each span of scanline `y`
+/// begins and where it ends, from left to right.
+trait Spans {
+  blit_spans(self : Self, y : Int, cuts : FixedArray[Int], n : Int) -> Unit
+}
 
 ///|
 /// What scan conversion draws with (Blitter): spans, runs of alpha, columns, pairs, rects and masks. A blitter
 /// implements what its callers use; asking one for what it does not draw halts.
 enum Blitter {
-  Super(SuperBlitter)
   Raster(RasterPipelineBlitter)
   RectClip(RectClipBlitter)
 }
 
 ///|
+impl Spans for RasterPipelineBlitter {
+  fn blit_spans(self : RasterPipelineBlitter, y : Int, cuts : FixedArray[Int], n : Int) -> Unit {
+    for i in 0..<(n >> 1) {
+      self.blit_h(cuts[2 * i], y, cuts[2 * i + 1] - cuts[2 * i])
+    }
+  }
+}
+
+///|
 fn Blitter::blit_h(self : Blitter, x : Int, y : Int, width : Int) -> Unit {
   match self {
-    .Super(b) => b.blit_h(x, y, width)
     .Raster(b) => b.blit_h(x, y, width)
     .RectClip(_) => halt::saying("RectClipBlitter: blit_h", loc="scan.pion:21:21")
   }
@@ -25,7 +39,6 @@ fn Blitter::blit_h(self : Blitter, x : Int, y : Int, width : Int) -> Unit {
 ///|
 fn Blitter::blit_anti_h(self : Blitter, x : Int, y : Int, alpha : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_h", loc="scan.pion:28:18")
     .Raster(b) => b.blit_anti_h(x, y, alpha, runs)
     .RectClip(b) => b.blit_anti_h(x, y, alpha, runs)
   }
@@ -34,7 +47,6 @@ fn Blitter::blit_anti_h(self : Blitter, x : Int, y : Int, alpha : FixedArray[Int
 ///|
 fn Blitter::blit_v(self : Blitter, x : Int, y : Int, height : Int, alpha : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_v", loc="scan.pion:37:18")
     .Raster(b) => b.blit_v(x, y, height, alpha)
     .RectClip(b) => b.blit_v(x, y, height, alpha)
   }
@@ -43,7 +55,6 @@ fn Blitter::blit_v(self : Blitter, x : Int, y : Int, height : Int, alpha : Int) 
 ///|
 fn Blitter::blit_anti_h2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_h2", loc="scan.pion:46:18")
     .Raster(b) => b.blit_anti_h2(x, y, alpha0, alpha1)
     .RectClip(b) => b.blit_anti_h2(x, y, alpha0, alpha1)
   }
@@ -52,7 +63,6 @@ fn Blitter::blit_anti_h2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 
 ///|
 fn Blitter::blit_anti_v2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_anti_v2", loc="scan.pion:55:18")
     .Raster(b) => b.blit_anti_v2(x, y, alpha0, alpha1)
     .RectClip(b) => b.blit_anti_v2(x, y, alpha0, alpha1)
   }
@@ -61,7 +71,6 @@ fn Blitter::blit_anti_v2(self : Blitter, x : Int, y : Int, alpha0 : Int, alpha1 
 ///|
 fn Blitter::blit_rect(self : Blitter, rect : ScreenIntRect) -> Unit {
   match self {
-    .Super(_) => halt::saying("SuperBlitter: blit_rect", loc="scan.pion:64:18")
     .Raster(b) => b.blit_rect(rect)
     .RectClip(_) => halt::saying("RectClipBlitter: blit_rect", loc="scan.pion:66:21")
   }
@@ -91,138 +100,14 @@ fn fill_rect_nonaa(rect : Rect, clip : ScreenIntRect, blitter : Blitter) -> Unit
   }
 }
 
-// ── alpha runs ────────────────────────────────────────────────────────
-
-///|
-/// A row's coverage as runs: runs[i] the length of the run at i (0 where none: Rust's None), alpha[i] its alpha.
-struct AlphaRuns {
-  runs : FixedArray[Int]
-  alpha : FixedArray[Int]
-}
-
-///|
-fn AlphaRuns::new(width : Int) -> AlphaRuns {
-  let runs = FixedArray::make(width + 1, 0)
-  runs[0] = width & 0xFFFF
-  AlphaRuns::{ runs: runs, alpha: FixedArray::make(width + 1, 0) }
-}
-
-///|
-fn catch_overflow(alpha : Int) -> Int {
-  (alpha - (alpha >> 8)) & 0xFF
-}
-
-///|
-fn AlphaRuns::is_empty(self : AlphaRuns) -> Bool {
-  let run = self.runs[0]
-  run == 0 || (self.alpha[0] == 0 && self.runs[run] == 0)
-}
-
-///|
-fn AlphaRuns::reset(self : AlphaRuns, width : Int) -> Unit {
-  self.runs[0] = width & 0xFFFF
-  self.runs[width] = 0
-  self.alpha[0] = 0
-}
-
-///|
-fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : Int, stop_alpha : Int, max_value : Int, offset_x : Int) -> Int {
-  // Spans arrive left to right within each supersampled row. Split at x once,
-  // then split and update each covered run in the same forward pass.
-  let runs = self.runs
-  let alpha = self.alpha
-  let limit = x.to_int64() + middle_count.to_int64() +
-  (if start_alpha == 0 { 0L } else { 1L }) + (if stop_alpha == 0 { 0L } else { 1L })
-  if offset_x < 0 || offset_x > x || middle_count < 0 || limit >= runs.length().to_int64() || limit >= alpha.length().to_int64() {
-    halt::saying("invalid coverage span")
-  }
-  let rp = unsafe { fixed_array_data_ptr(runs) }
-  let ap = unsafe { fixed_array_data_ptr(alpha) }
-  let mut at = offset_x
-  while at < x {
-    let next = at + unsafe { ptr_read_i32(rp, at.to_int64() * 4L) }
-    if next > x {
-      unsafe { ptr_write_i32(rp, at.to_int64() * 4L, x - at) }
-      unsafe { ptr_write_i32(rp, x.to_int64() * 4L, next - x) }
-      unsafe { ptr_write_i32(ap, x.to_int64() * 4L, ptr_read_i32(ap, at.to_int64() * 4L)) }
-      break
-    }
-    at = next
-  }
-  at = x
-  if start_alpha != 0 {
-    let prior = unsafe { ptr_read_i32(ap, at.to_int64() * 4L) }
-    let width = unsafe { ptr_read_i32(rp, at.to_int64() * 4L) }
-    if width > 1 {
-      unsafe { ptr_write_i32(rp, (at + 1).to_int64() * 4L, width - 1) }
-      unsafe { ptr_write_i32(ap, (at + 1).to_int64() * 4L, prior) }
-      unsafe { ptr_write_i32(rp, at.to_int64() * 4L, 1) }
-    }
-    unsafe { ptr_write_i32(ap, at.to_int64() * 4L, catch_overflow(prior + start_alpha)) }
-    if middle_count == 0 && stop_alpha == 0 {
-      // The next span may begin in this same pixel.
-      return at
-    }
-    at += 1
-  }
-  let end = at + middle_count
-  while at < end {
-    let next = at + unsafe { ptr_read_i32(rp, at.to_int64() * 4L) }
-    let prior = unsafe { ptr_read_i32(ap, at.to_int64() * 4L) }
-    if next > end {
-      unsafe { ptr_write_i32(rp, at.to_int64() * 4L, end - at) }
-      unsafe { ptr_write_i32(rp, end.to_int64() * 4L, next - end) }
-      unsafe { ptr_write_i32(ap, end.to_int64() * 4L, prior) }
-    }
-    unsafe { ptr_write_i32(ap, at.to_int64() * 4L, catch_overflow(prior + max_value)) }
-    at = next
-  }
-  if stop_alpha != 0 {
-    let prior = unsafe { ptr_read_i32(ap, end.to_int64() * 4L) }
-    let width = unsafe { ptr_read_i32(rp, end.to_int64() * 4L) }
-    if width > 1 {
-      unsafe { ptr_write_i32(rp, (end + 1).to_int64() * 4L, width - 1) }
-      unsafe { ptr_write_i32(ap, (end + 1).to_int64() * 4L, prior) }
-      unsafe { ptr_write_i32(rp, end.to_int64() * 4L, 1) }
-    }
-    unsafe { ptr_write_i32(ap, end.to_int64() * 4L, (prior + stop_alpha) & 0xFF) }
-  }
-  end
-}
-
-///|
-/// AlphaRuns::break_at (as tiny-skia has it: its runs written from the first).
-fn break_at(alpha : FixedArray[Int], ao : Int, runs : FixedArray[Int], ro : Int, x : Int) -> Unit {
-  let mut x = x
-  let mut alpha_i = ao
-  let mut run_i = ro
-  while x > 0 {
-    let n = runs[run_i]
-    if x < n {
-      alpha[alpha_i + x] = alpha[alpha_i]
-      runs[ro] = x & 0xFFFF
-      runs[ro + x] = (n - x) & 0xFFFF
-      break
-    }
-    run_i += n
-    alpha_i += n
-    x -= n
-  }
-}
-
 // ── filling a path ────────────────────────────────────────────────────
 
 ///|
-fn fill_path_nonaa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter : Blitter) -> Unit {
-  let ir = match conservative_round_to_int(path.bounds) {
-    Some(v) => v
-    Option::None => return
-  }
-  let contained = match ir.to_screen_int_rect() {
-    Some(b) => clip.contains(b)
-    Option::None => false
-  }
-  fill_path_impl(path, fill_rule, clip, ir.y, ir.bottom(), 0, contained, blitter)
+fn fill_path_nonaa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter : RasterPipelineBlitter) -> Unit {
+  let clip = clip.to_int_rect()
+  guard conservative_round_to_int(path.bounds) is Some(ir) else { return }
+  guard ir.intersect(clip) is Some(sect) else { return }
+  fill_path_impl(path, fill_rule, clip, sect, sect == ir, 0, 0, blitter)
 }
 
 ///|
@@ -234,258 +119,235 @@ fn conservative_round_to_int(src : Rect) -> Option[IntRect] {
 // moved to 00_init_order.pion: conservative_round_bias
 
 ///|
-/// i32::saturate_from(f64)
-fn saturate_i32_d(x : Double) -> Int {
-  let x = if x < 2147483647.0 { x } else { 2147483647.0 }
-  let x = if x > -2147483648.0 { x } else { -2147483648.0 }
-  d2i(x)
-}
-
-///|
 fn round_down_to_int(x : Float) -> Int {
-  saturate_i32_d((x.to_double() - conservative_round_bias).ceil())
+  saturate_side((x.to_double() - conservative_round_bias).ceil())
 }
 
 ///|
 fn round_up_to_int(x : Float) -> Int {
-  saturate_i32_d((x.to_double() + conservative_round_bias).floor())
+  saturate_side((x.to_double() + conservative_round_bias).floor())
 }
 
 ///|
-/// Stable sort of the edges by first y, then x (Rust's sort_by is stable).
-fn sort_edges(edges : Array[Edge]) -> Array[Edge] {
-  let key_lt = fn(a : Edge, b : Edge) {
-    if a.first_y == b.first_y {
-      a.x < b.x
-    } else {
-      a.first_y < b.first_y
-    }
-  }
-  // (a merge sort: stable)
-  let n = edges.length()
-  // The edge builder transfers its array to the scan converter.
-  let mut src = edges
-  let mut dst = edges.copy()
-  let mut width = 1
-  while width < n {
-    let mut lo = 0
-    while lo < n {
-      let mid = if lo + width < n { lo + width } else { n }
-      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
-      let mut i = lo
-      let mut j = mid
-      for k in lo..<hi {
-        if j < hi && (i == mid || key_lt(src[j], src[i])) {
-          dst[k] = src[j]
-          j += 1
-        } else {
-          dst[k] = src[i]
-          i += 1
-        }
-      }
-      lo += 2 * width
-    }
-    let t = src
-    src = dst
-    dst = t
-    width *= 2
-  }
-  src
+/// Hands to `spans` what `path` covers of `sect`, the pixels it reaches of `clip` (`whole`: it reaches none past them).
+/// Scanlines are `shift` binary places finer than pixels, and the places across them that it is told `fine` more.
+fn fill_path_impl[S : Spans](path : Path, fill_rule : FillRule, clip : IntRect, sect : IntRect, whole : Bool, shift : Int, fine : Int, spans : S) -> Unit {
+  guard build_edges(path, if whole { None } else { Some(clip.to_rect()) }, shift) is Some(edges) else { return }
+  walk_edges(edges, fill_rule, sect.y << shift, sect.bottom() << shift, clip.right() << (shift + fine), fine, spans)
 }
 
 ///|
-fn sentinel_edge(prev : Int, next : Int, x : Int, first_y : Int) -> Edge {
-  Edge::{
-    kind: .ELine,
-    prev: prev,
-    next: next,
-    x: x,
-    dx: 0,
-    first_y: first_y,
-    last_y: 0,
-    winding: 0,
-    curve_count: 0,
-    curve_shift: 0,
-    dshift: 0,
-    cx: 0,
-    cy: 0,
-    cdx: 0,
-    cdy: 0,
-    cddx: 0,
-    cddy: 0,
-    cdddx: 0,
-    cdddy: 0,
-    c_last_x: 0,
-    c_last_y: 0,
-  }
+/// An edge that a scanline crosses, in one number: its x now in the upper half, and in the lower which way it winds and
+/// where its row is. So entries stand among each other as their x do.
+unsafe fn edge_entry(d : Ptr, e : Int) -> Int64 {
+  unsafe { (row_get(d, e, edge_x).to_int64() << 32) | ((row_get(d, e, edge_winding) << 30) | e).reinterpret_as_uint().to_int64() }
 }
 
 ///|
-fn fill_path_impl(path : Path, fill_rule : FillRule, clip_rect : ScreenIntRect, start_y : Int, stop_y : Int, shift_edges_up : Int, path_contained_in_clip : Bool, blitter : Blitter) -> Unit {
-  let shifted_clip = match ShiftedIntRect::new(clip_rect, shift_edges_up) {
-    Some(v) => v
-    Option::None => return
-  }
-  let clip = if path_contained_in_clip { None } else { Some(shifted_clip) }
-  let built = match build_edges(path, clip, shift_edges_up) {
-    Some(v) => v
-    Option::None => return
-  }
-  let edges = sort_edges(built)
-  let n = edges.length()
-  for i, e in edges {
-    e.prev = i - 1
-    e.next = i + 1
-  }
-  // Keep the sorted edge array. Its last real edge points directly to the
-  // appended tail; the head precedes edge zero in the linked list.
-  edges.push(sentinel_edge(n - 1, -1, 0, 2147483647))
-  edges[0].prev = n + 1
-  let head = sentinel_edge(-1, 0, -2147483648, -2147483648)
-  edges.push(head)
-  let mut start_y = start_y << shift_edges_up
-  let mut stop_y = stop_y << shift_edges_up
-  let top = shifted_clip.shifted.y
-  if !path_contained_in_clip && start_y < top {
-    start_y = top
-  }
-  let bottom = shifted_clip.shifted.bottom()
-  if !path_contained_in_clip && stop_y > bottom {
-    stop_y = bottom
-  }
-  if start_y < 0 || stop_y < 0 {
-    return
-  }
-  walk_edges(fill_rule, start_y, stop_y, shifted_clip.shifted.right(), edges, head, blitter)
+/// What stands left of every entry.
+let entry_none : Int64 = -9223372036854775808L
+
+///|
+/// The last that an entry at the x of this one can be.
+fn entry_last(entry : Int64) -> Int64 {
+  entry | 0xFFFFFFFFL
 }
 
 ///|
-fn walk_edges(fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, edges : Array[Edge], head : Edge, blitter : Blitter) -> Unit {
-  let mut curr_y = start_y
+/// Where the row of its edge is.
+fn entry_row(entry : Int64) -> Int {
+  entry.to_int() & 0x3FFFFFFF
+}
+
+///|
+/// Entry `at` of `entries`, a place known to be among them.
+unsafe fn entry_get(entries : Ptr, at : Int64) -> Int64 {
+  unsafe { ptr_read_i64(entries, at * 8L) }
+}
+
+///|
+unsafe fn entry_set(entries : Ptr, at : Int64, entry : Int64) -> Unit {
+  unsafe { ptr_write_i64(entries, at * 8L, entry) }
+}
+
+///|
+/// Walks the edges down the scanlines from `start_y` to `stop_y` and hands on the spans they wind round (walk_edges), their
+/// ends `fine` binary places finer than scanlines, as `right_clip` is.
+/// `active` holds those the scanline crosses, by x: one that comes to stand left of others goes back past them.
+fn walk_edges[S : Spans](edges : EdgeBuilder, fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, fine : Int, spans : S) -> Unit {
+  let d = unsafe { fixed_array_data_ptr(edges.d) }
+  let firsts = unsafe { edges_by_start(d, edges.edges, start_y, stop_y - start_y) }
+  let room = edges.edges / edge_len
+  // (each with entry_none before its first, where what goes back stops)
+  let begun = FixedArray::make(room + 1, entry_none)
+  let active = FixedArray::make(room + 1, entry_none)
+  // a span takes two edges, or runs on to the side
+  let cuts = FixedArray::make(room + 2, 0)
+  let b = unsafe { ptr_offset(fixed_array_data_ptr(begun), 8L) }
+  let a = unsafe { ptr_offset(fixed_array_data_ptr(active), 8L) }
+  let c = unsafe { fixed_array_data_ptr(cuts) }
   let winding_mask = if fill_rule == FillRule::EvenOdd { 1 } else { -1 }
-  while true {
+  let half = 0x8000 >> fine
+  let mut live = 0L
+  for y in start_y..<stop_y {
+    let first = firsts[y - start_y]
+    if first >= 0 {
+      live += unsafe { edges_join(d, a, live, b, first) }
+    }
     let mut w = 0
     let mut left = 0
-    let mut prev_x = -2147483648
-    let mut curr_idx = head.next
-    let mut next_y = 0
+    let mut cut = 0
+    for i in 0L..<live {
+      unsafe {
+        let entry = entry_get(a, i)
+        let at = ((entry >> 32).to_int() + half) >> (16 - fine)
+        if (w & winding_mask) == 0 {
+          left = at
+        }
+        w += entry.to_int() >> 30
+        if (w & winding_mask) == 0 && at != left {
+          row_set(c, cut, 0, left)
+          row_set(c, cut + 1, 0, at)
+          cut += 2
+        }
+      }
+    }
+    if (w & winding_mask) != 0 && right_clip != left {
+      unsafe {
+        row_set(c, cut, 0, left)
+        row_set(c, cut + 1, 0, right_clip)
+      }
+      cut += 2
+    }
+    if cut > 0 {
+      spans.blit_spans(y, cuts, cut)
+    }
+    // On to the next scanline.
+    let mut kept = 0L
+    for i in 0L..<live {
+      unsafe {
+        let mut entry = entry_get(a, i)
+        let e = entry_row(entry)
+        if row_get(d, e, edge_last_y) != y {
+          entry += row_get(d, e, edge_dx).to_int64() << 32
+        } else {
+          entry = edges.entry_after(entry)
+          if entry == 0L {
+            continue
+          }
+        }
+        if entry < entry_get(a, kept - 1L) {
+          edges_back(a, kept, entry)
+        } else {
+          entry_set(a, kept, entry)
+        }
+        kept += 1L
+      }
+    }
+    live = kept
+  }
+}
+
+///|
+/// `entry`, whose line ends on this scanline, on the next line of its curve; 0 where there is none.
+unsafe fn EdgeBuilder::entry_after(self : EdgeBuilder, entry : Int64) -> Int64 {
+  let d = unsafe { fixed_array_data_ptr(self.d) }
+  let e = entry_row(entry)
+  let curve = unsafe { row_get(d, e, edge_curve) }
+  if curve >= 0 && unsafe { self.next_line(e, curve) } { unsafe { edge_entry(d, e) } } else { 0L }
+}
+
+///|
+/// For each of the `rows` scanlines from `start_y` on the first edge that begins there, or -1; an edge has the next one in
+/// the place of its first scanline, in the order they came. What begins above begins on the first of the scanlines, and
+/// what begins past them is left out.
+unsafe fn edges_by_start(d : Ptr, edges : Int, start_y : Int, rows : Int) -> FixedArray[Int] {
+  let firsts = FixedArray::make(rows, -1)
+  let mut e = edges
+  while e > 0 {
+    e -= edge_len
+    let row = (unsafe { row_get(d, e, edge_first_y) } - start_y).max(0)
+    if row < rows {
+      unsafe { row_set(d, e, edge_next, firsts[row]) }
+      firsts[row] = e
+    }
+  }
+  firsts
+}
+
+///|
+/// Puts the edge `first` and those that begin with it among the first `live` of `active`, all by x (insert_new_edges);
+/// how many they are. Where new ones stand at the x of others, the first of them goes behind, and the rest before.
+/// `begun` is room to put them in order.
+unsafe fn edges_join(d : Ptr, active : Ptr, live : Int64, begun : Ptr, first : Int) -> Int64 {
+  let mut more = 0L
+  let mut e = first
+  while e >= 0 {
+    unsafe {
+      entry_set(begun, more, edge_entry(d, e))
+      e = row_get(d, e, edge_next)
+    }
+    more += 1L
+  }
+  if more > 1L {
+    unsafe { edges_sort_by_x(d, begun, more) }
+  }
+  let first = entry_last(unsafe { entry_get(begun, 0L) })
+  let mut before = live
+  let mut k = more
+  while k > 0L {
+    k -= 1L
+    let entry = unsafe { entry_get(begun, k) }
     while true {
-      let e = edges[curr_idx]
-      let first_y = e.first_y
-      if first_y > curr_y {
-        next_y = first_y
+      let other = unsafe { entry_get(active, before - 1L) }
+      if other <= first || entry_last(other) < entry {
         break
       }
-      let x = fdot16_round_to_i32(e.x)
-      if (w & winding_mask) == 0 {
-        left = x
-      }
-      w += e.winding
-      // Advance the edge before emitting the span so only scalars live
-      // across the blitter call. A curve can change winding at a join.
-      let next_idx = e.next
-      let expired = e.last_y == curr_y
-      if !expired {
-        e.x += e.dx
-      }
-      if expired && (e.curve_count == 0 || !e.update()) {
-        remove_edge(curr_idx, edges)
-      } else if e.x < prev_x {
-        backward_insert_edge_based_on_x(curr_idx, edges)
-      } else {
-        prev_x = e.x
-      }
-      if (w & winding_mask) == 0 && x != left {
-        blitter.blit_h(left, curr_y, x - left)
-      }
-      curr_idx = next_idx
+      unsafe { entry_set(active, before + k, other) }
+      before -= 1L
     }
-    if (w & winding_mask) != 0 {
-      let width = right_clip - left
-      if width != 0 {
-        blitter.blit_h(left, curr_y, width)
-      }
-    }
-    curr_y += 1
-    if curr_y >= stop_y {
+    unsafe { entry_set(active, before + k, entry) }
+  }
+  more
+}
+
+///|
+/// Puts `entry` at `at`, or before those there that stand right of it, each moved on by one.
+unsafe fn edges_back(order : Ptr, at : Int64, entry : Int64) -> Unit {
+  let last = entry_last(entry)
+  let mut at = at
+  while true {
+    let other = unsafe { entry_get(order, at - 1L) }
+    if other <= last {
       break
     }
-    if next_y == curr_y {
-      insert_new_edges(curr_idx, curr_y, edges)
+    unsafe { entry_set(order, at, other) }
+    at -= 1L
+  }
+  unsafe { entry_set(order, at, entry) }
+}
+
+///|
+/// Sorts the first `n` of `order` by x, what is equal left as it stands: as their rows do.
+unsafe fn edges_sort_by_x(d : Ptr, order : Ptr, n : Int64) -> Unit {
+  if n <= 16L {
+    for i in 1L..<n {
+      unsafe {
+        let entry = entry_get(order, i)
+        if entry_get(order, i - 1L) > entry {
+          edges_back(order, i, entry)
+        }
+      }
     }
-  }
-}
-
-///|
-fn remove_edge(curr_idx : Int, edges : Array[Edge]) -> Unit {
-  let edge = edges[curr_idx]
-  let prev = edge.prev
-  let next = edge.next
-  edges[prev].next = next
-  edges[next].prev = prev
-}
-
-///|
-fn backward_insert_edge_based_on_x(curr_idx : Int, edges : Array[Edge]) -> Unit {
-  let x = edges[curr_idx].x
-  let prev_idx = backward_insert_start(curr_idx, x, edges)
-  let next_idx = edges[prev_idx].next
-  if next_idx != curr_idx {
-    remove_edge(curr_idx, edges)
-    insert_edge_after(curr_idx, prev_idx, edges)
-  }
-}
-
-///|
-fn insert_edge_after(curr_idx : Int, after_idx : Int, edges : Array[Edge]) -> Unit {
-  let edge = edges[curr_idx]
-  let after_next_idx = edges[after_idx].next
-  edge.prev = after_idx
-  edge.next = after_next_idx
-  edges[after_next_idx].prev = curr_idx
-  edges[after_idx].next = curr_idx
-}
-
-///|
-fn backward_insert_start(prev_idx : Int, x : Int, edges : Array[Edge]) -> Int {
-  let mut prev_idx = prev_idx
-  while edges[prev_idx].prev != -1 {
-    prev_idx = edges[prev_idx].prev
-    if edges[prev_idx].x <= x {
-      break
-    }
-  }
-  prev_idx
-}
-
-///|
-fn insert_new_edges(new_idx : Int, curr_y : Int, edges : Array[Edge]) -> Unit {
-  let mut new_idx = new_idx
-  let prev_idx = edges[new_idx].prev
-  if edges[prev_idx].x <= edges[new_idx].x {
     return
   }
-  let mut start_idx = backward_insert_start(prev_idx, edges[new_idx].x, edges)
-  while true {
-    let next_idx = edges[new_idx].next
-    let x = edges[new_idx].x
-    while true {
-      let after_idx = edges[start_idx].next
-      if after_idx == new_idx {
-        break
-      }
-      if edges[after_idx].x >= x {
-        remove_edge(new_idx, edges)
-        insert_edge_after(new_idx, start_idx, edges)
-        break
-      }
-      start_idx = after_idx
-    }
-    start_idx = new_idx
-    new_idx = next_idx
-    if edges[new_idx].first_y != curr_y {
-      break
-    }
+  let many = Array::make(n.to_int(), 0L)
+  for i in 0..<many.length() {
+    many[i] = unsafe { entry_get(order, i.to_int64()) } & 0xFFFFFFFF3FFFFFFFL
+  }
+  many.sort()
+  for i in 0..<many.length() {
+    unsafe { entry_set(order, i.to_int64(), edge_entry(d, many[i].to_int())) }
   }
 }
 
@@ -495,45 +357,19 @@ fn insert_new_edges(new_idx : Int, curr_y : Int, edges : Array[Edge]) -> Unit {
 // moved to 00_init_order.pion: supersample_shift
 
 ///|
-// moved to 00_init_order.pion: ss_scale
-
-///|
-// moved to 00_init_order.pion: ss_mask
-
-///|
-fn fill_path_aa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter : Blitter) -> Unit {
-  let b = path.bounds
-  let ir = match Rect::from_ltrb(b.left.floor(), b.top.floor(), b.right.ceil(), b.bottom.ceil()) {
-    Some(r) => r.round_out()
-    Option::None => None
-  }
-  let ir = match ir {
-    Some(v) => v
-    Option::None => return
-  }
-  let clipped_ir = match ir.intersect(clip.to_int_rect()) {
-    Some(v) => v
-    Option::None => return
-  }
-  if rect_overflows_short_shift(clipped_ir, supersample_shift) != 0 {
+fn fill_path_aa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter : RasterPipelineBlitter) -> Unit {
+  guard path.bounds.round_out() is Some(ir) else { return }
+  guard ir.intersect(clip.to_int_rect()) is Some(sect) else { return }
+  if rect_overflows_short_shift(sect, supersample_shift) != 0 {
     fill_path_nonaa(path, fill_rule, clip, blitter)
     return
   }
   if clip.right() > 32767 || clip.bottom() > 32767 {
     return
   }
-  let sect = match clipped_ir.to_screen_int_rect() {
-    Some(v) => v
-    Option::None => return
-  }
-  let sb = SuperBlitter::new(sect, blitter)
-  let contained = match ir.to_screen_int_rect() {
-    Some(bounds) => clip.contains(bounds)
-    Option::None => false
-  }
-  fill_path_impl(path, fill_rule, clip, ir.y, ir.bottom(), supersample_shift, contained, .Super(sb))
-  // (Drop)
-  sb.flush()
+  let row = CoverRow::new(sect, blitter)
+  fill_path_impl(path, fill_rule, clip.to_int_rect(), sect, sect == ir, supersample_shift, cover_shift - supersample_shift, row)
+  row.flush()
 }
 
 ///|
@@ -551,81 +387,211 @@ fn overflows_short_shift(value : Int, shift : Int) -> Int {
 }
 
 ///|
-/// The supersampling blitter: 4 subscanlines summed into a row of alpha runs, handed on to the real blitter.
-struct SuperBlitter {
-  real_blitter : Blitter
-  width : Int
+/// A row of pixels as its 4 scanlines cover it, drawn once they are through. A span steps the coverage up where it begins
+/// and down where it ends, so it costs the same however long it is; a pixel's coverage is the sum of the steps up to it,
+/// 64 a scanline and 256 for all of it. `steps` has 16 bits for each pixel's steps up, 4 to a number, and after `room` of
+/// those as many for its steps down. No two spans of a scanline lie over each other, so no more than 64 of them step in one pixel,
+/// by 64 each at most: 4 scanlines of them, and of the pixel before, stay below 1 << 16.
+struct CoverRow {
+  blitter : RasterPipelineBlitter
   left : Int
-  super_left : Int
-  top : Int
-  mut curr_y : Int
-  runs : AlphaRuns
-  mut offset_x : Int
+  width : Int
+  room : Int
+  steps : FixedArray[Int64]
+  dirty : FixedArray[UInt64]
+  alpha : FixedArray[Int]
+  runs : FixedArray[Int]
+  mut row : Int
 }
 
 ///|
-fn SuperBlitter::new(sect : ScreenIntRect, blitter : Blitter) -> SuperBlitter {
-  SuperBlitter::{
-    real_blitter: blitter,
-    width: sect.width,
+fn CoverRow::new(sect : IntRect, blitter : RasterPipelineBlitter) -> CoverRow {
+  // A span that ends at the right side steps down on the pixel past it, and row_step writes 2 from there.
+  let room = (sect.width + 5) >> 2
+  let runs = if blitter.is_mask { 0 } else { sect.width + 1 }
+  CoverRow::{
+    blitter,
     left: sect.x,
-    super_left: sect.x << 2,
-    top: sect.y,
-    curr_y: (sect.y << 2) - 1,
-    runs: AlphaRuns::new(sect.width),
-    offset_x: 0,
+    width: sect.width,
+    room,
+    steps: FixedArray::make(2 * room, 0L),
+    dirty: FixedArray::make((room + 63) >> 6, 0UL),
+    alpha: FixedArray::make(runs, 0),
+    runs: FixedArray::make(runs, 0),
+    row: sect.y,
   }
 }
 
 ///|
-fn SuperBlitter::flush(self : SuperBlitter) -> Unit {
-  let runs = self.runs
-  let row = self.curr_y >> 2
-  if row >= self.top && !runs.is_empty() {
-    self.real_blitter.blit_anti_h(self.left, row, runs.alpha, runs.runs)
-    runs.reset(self.width)
-  }
-}
-
-///|
-fn SuperBlitter::blit_h(self : SuperBlitter, x : Int, y : Int, width : Int) -> Unit {
-  let mut x = x
-  let mut width = width
-  if x >= self.super_left {
-    x = x - self.super_left
-  } else {
-    width = width + x - self.super_left
-    if width <= 0 {
-      return
-    }
-    x = 0
-  }
-  let offset = if self.curr_y == y {
-    self.offset_x
-  } else {
-    if (y >> 2) != (self.curr_y >> 2) {
+impl Spans for CoverRow {
+  fn blit_spans(self : CoverRow, y : Int, cuts : FixedArray[Int], n : Int) -> Unit {
+    if (y >> supersample_shift) != self.row {
       self.flush()
+      self.row = y >> supersample_shift
     }
-    self.curr_y = y
-    0
+    let up = unsafe { fixed_array_data_ptr(self.steps) }
+    let down = unsafe { ptr_offset(up, self.room.to_int64() * 8L) }
+    let dirty = self.dirty
+    let side = self.left << cover_shift
+    let end = self.width << cover_shift
+    for i in 0..<(n >> 1) {
+      let from = (cuts[2 * i] - side).max(0).min(end)
+      let to = (cuts[2 * i + 1] - side).max(0).min(end)
+      if from < to {
+        unsafe {
+          row_step(up, dirty, from)
+          row_step(down, dirty, to)
+        }
+      }
+    }
   }
-  let left = x >> 2
-  let stop = x + width
-  let mut n = (stop >> 2) - left
-  let mut fb = (-x) & 3
-  let mut fe = stop & 3
-  if n <= 0 {
-    fb = fe - (x & 3)
-    n = 0
-    fe = 0
-  } else if fb != 0 {
-    n -= 1
-  }
-  let max_value = 64 - (((y & 3) + 1) >> 2)
-  self.offset_x = self.runs.add(left, coverage_to_partial_alpha(fb), n, coverage_to_partial_alpha(fe), max_value, offset)
 }
 
 ///|
-fn coverage_to_partial_alpha(aa : Int) -> Int {
-  (aa << 4) & 0xFF
+/// Steps a row from `at` on: the pixel there has what is right of it more covered, and the one after all of the scanline.
+unsafe fn row_step(steps : Ptr, dirty : FixedArray[UInt64], at : Int) -> Unit {
+  let px = at >> cover_shift
+  let pixel = px.to_int64() * 2L
+  let past = at & (cover_line - 1)
+  unsafe { ptr_write_i32(steps, pixel, ptr_read_i32(steps, pixel) + (cover_line - past) + (past << 16)) }
+  let w0 = px >> 2
+  dirty[w0 >> 6] = dirty[w0 >> 6] | (1UL << (w0 & 63))
+  if (px & 3) == 3 {
+    let w1 = w0 + 1
+    dirty[w1 >> 6] = dirty[w1 >> 6] | (1UL << (w1 & 63))
+  }
+}
+
+///|
+/// Draws the row, and leaves none of it.
+fn CoverRow::flush(self : CoverRow) -> Unit {
+  if self.blitter.is_mask { self.flush_mask() } else { self.flush_runs() }
+}
+
+///|
+/// Index of the first 4-pixel word >= `w` with a step in it, or `room`.
+fn dirty_next(dirty : FixedArray[UInt64], w : Int, room : Int) -> Int {
+  let mut b = w >> 6
+  let n = dirty.length()
+  if b >= n { return room }
+  let m0 = dirty[b] & (0xFFFFFFFFFFFFFFFFUL << (w & 63))
+  if m0 != 0UL { return (b << 6) + m0.trailing_zeros() }
+  b += 1
+  while b < n {
+    let m = dirty[b]
+    if m != 0UL { return (b << 6) + m.trailing_zeros() }
+    b += 1
+  }
+  room
+}
+
+///|
+/// How far the 4 pixels whose steps are at `i` are covered, 16 bits each; `sum` is the pixel before them. The product has
+/// in each the sum of those up to it, and none passes 256. The steps are taken out.
+unsafe fn cover_take(up : Ptr, down : Ptr, i : Int64, sum : UInt64) -> UInt64 {
+  unsafe {
+    let steps = ptr_read_i64(up, i) - ptr_read_i64(down, i)
+    ptr_write_i64(up, i, 0L)
+    ptr_write_i64(down, i, 0L)
+    (steps.reinterpret_as_uint64() + sum) * cover_each
+  }
+}
+
+///|
+/// What `coverage` is of 255, a byte each in the lower half: 256 is 255.
+fn cover_alpha(coverage : UInt64) -> UInt64 {
+  let alpha = coverage - ((coverage >> 8) & cover_each)
+  let pairs = (alpha | (alpha >> 8)) & 0x0000FFFF0000FFFFUL
+  (pairs | (pairs >> 16)) & 0xFFFFFFFFUL
+}
+
+///|
+/// A mask takes the row 4 pixels at a time, and what is covered whole with no step in it as one run.
+fn CoverRow::flush_mask(self : CoverRow) -> Unit {
+  let data = self.blitter.pixmap.data
+  let bytes = unsafe { fixed_array_data_ptr(data) }
+  let up = unsafe { fixed_array_data_ptr(self.steps) }
+  let room = self.room
+  let down = unsafe { ptr_offset(up, room.to_int64() * 8L) }
+  let dirty = self.dirty
+  let start = self.blitter.pixmap.offset_at(self.left, self.row)
+  let mut sum = 0UL
+  let mut w = 0
+  while true {
+    if sum == 0UL { w = dirty_next(dirty, w, room) }
+    if w >= room { break }
+    let coverage = unsafe { cover_take(up, down, w.to_int64() * 8L, sum) }
+    let alpha = cover_alpha(coverage)
+    sum = coverage >> 48
+    let x = w << 2
+    let at = start + x
+    // The pixels past the right side are covered by none, so what is there may be written as it is.
+    if at >= 0 && at <= data.length() - 4 && unsafe { ptr_read_i32(bytes, at.to_int64()) } == 0 {
+      unsafe { ptr_write_i32(bytes, at.to_int64(), alpha.to_int()) }
+    } else {
+      mask_lay(data, at, (self.width - x).min(4), alpha)
+    }
+    w += 1
+    // (all of the last: up to the next step whole white, whatever is there. What is covered steps down in the row or just
+    // past it, so the run ends inside)
+    if sum >= 256UL {
+      let to = dirty_next(dirty, w, room)
+      if to > w {
+        simd_fill_rgba8(data, at + 4, to - w, 0xFFFFFFFFU)
+        w = to
+      }
+    }
+  }
+  for b in 0..<dirty.length() { dirty[b] = 0UL }
+}
+
+///|
+/// A pixmap takes the row as runs of pixels covered alike. Where nothing steps they are covered as the one before.
+fn CoverRow::flush_runs(self : CoverRow) -> Unit {
+  let alpha = self.alpha
+  let runs = self.runs
+  let up = unsafe { fixed_array_data_ptr(self.steps) }
+  let down = unsafe { ptr_offset(up, self.room.to_int64() * 8L) }
+  let dirty = self.dirty
+  let mut run = 0
+  let mut sum = 0UL
+  let mut was = 0UL
+  for b in 0..<dirty.length() {
+    let mut m = dirty[b]
+    if m == 0UL { continue }
+    dirty[b] = 0UL
+    while m != 0UL {
+      let w = (b << 6) + m.trailing_zeros()
+      m = m & (m - 1UL)
+      let coverage = unsafe { cover_take(up, down, w.to_int64() * 8L, sum) }
+      let taken = cover_alpha(coverage)
+      sum = coverage >> 48
+      // (a byte for each pixel covered unlike the one before it; the last may be the one past the right side)
+      let mut unlike = taken ^ (((taken << 8) | was) & 0xFFFFFFFFUL)
+      was = taken >> 24
+      while unlike != 0UL {
+        let bit = unlike.trailing_zeros() & 56
+        let x = (w << 2) + (bit >> 3)
+        runs[run] = x - run
+        alpha[x] = ((taken >> bit) & 255UL).to_int()
+        run = x
+        unlike = unlike & ((0UL - 256UL) << bit)
+      }
+    }
+  }
+  if run > 0 || alpha[0] != 0 {
+    runs[run] = self.width - run
+    runs[self.width] = 0
+    self.blitter.blit_anti_h(self.left, self.row, alpha, runs)
+    alpha[0] = 0
+  }
+}
+
+///|
+/// Lays opaque white on `n` pixels of a mask from `at` on, each by its byte of `alpha`.
+fn mask_lay(data : FixedArray[Byte], at : Int, n : Int, alpha : UInt64) -> Unit {
+  for i in 0..<n {
+    let a = ((alpha >> (8 * i)) & 255UL).to_int()
+    data[at + i] = ((data[at + i].to_int() * (255 - a) + 255 * a + 255) >> 8).to_byte()
+  }
 }

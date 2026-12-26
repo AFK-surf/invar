@@ -298,6 +298,8 @@ fn RasterPipelineBlitter::blit_solid_anti_h(self : RasterPipelineBlitter, c : Pr
 }
 
 ///|
+/// The pixels of row `y` from `x` on, as runs covered alike: runs[i] is how many the one at i is (0: there are no more),
+/// aa[i] how far they are covered, of 255 (AlphaRuns).
 fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y : Int, aa : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
   if self.solid_aa {
     match self.solid_color {
@@ -317,13 +319,6 @@ fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y :
     match aa[offset] {
       0 => ()
       255 => self.blit_rect_xywh(x, y, width, 1)
-      // Opaque white on A8. The run already holds the coverage byte the
-      // lowp pipeline would recover from a float. Preserve its lerp rounding.
-      alpha if self.is_mask => {
-        let data = self.pixmap.data
-        let start = self.pixmap.offset_at(x, y)
-        lowp_lerp_a8_span(data, start, width, 255 - alpha, 255 * alpha + 255)
-      }
       alpha => {
         let rp = self.get_anti_h_rp()
         rp.ctx.current_coverage = fi(alpha) * (1.0 / 255.0)
@@ -486,9 +481,9 @@ pub fn Pixmap::fill_path(self : Pixmap, path : Path, paint : Paint, fill_rule : 
             match RasterPipelineBlitter::new(paint, submask, sub) {
               Some(bl) =>
               if paint.anti_alias {
-                fill_path_aa(path, fill_rule, clip_rect, Blitter::Raster(bl))
+                fill_path_aa(path, fill_rule, clip_rect, bl)
               } else {
-                fill_path_nonaa(path, fill_rule, clip_rect, Blitter::Raster(bl))
+                fill_path_nonaa(path, fill_rule, clip_rect, bl)
               }
               Option::None => ()
             }
@@ -512,9 +507,9 @@ pub fn Pixmap::fill_path(self : Pixmap, path : Path, paint : Paint, fill_rule : 
       match RasterPipelineBlitter::new(paint, mctx, self.as_subpixmap()) {
         Some(bl) =>
         if paint.anti_alias {
-          fill_path_aa(path, fill_rule, clip_rect, .Raster(bl))
+          fill_path_aa(path, fill_rule, clip_rect, bl)
         } else {
-          fill_path_nonaa(path, fill_rule, clip_rect, .Raster(bl))
+          fill_path_nonaa(path, fill_rule, clip_rect, bl)
         }
         Option::None => ()
       }
