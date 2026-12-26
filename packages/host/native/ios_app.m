@@ -1139,12 +1139,17 @@ static void abandon_pending_page(void) {
 
 // ---------------------------------------------------------------------------
 
-// Which way the app is held while it has not turned itself: a phone upright only (an iPhone), a tablet as the person
-// turns it. A foldable (an iPhone Duo) turns as it is held on either panel (MBController's `held`). The idiom is the
-// controller's traits', not the device's.
-static UIInterfaceOrientationMask mb_upright(UITraitCollection *t) {
-  return t.userInterfaceIdiom == UIUserInterfaceIdiomPad ? UIInterfaceOrientationMaskAll : UIInterfaceOrientationMaskPortrait;
-}
+// Ensure pure-C orientation mask constants in ios_window_state.h match UIKit.
+_Static_assert(MB_IOS_ORIENT_PORTRAIT == UIInterfaceOrientationMaskPortrait, "portrait mask mismatch");
+_Static_assert(MB_IOS_ORIENT_PORTRAIT_UPSIDE_DOWN == UIInterfaceOrientationMaskPortraitUpsideDown,
+               "upside-down mask mismatch");
+_Static_assert(MB_IOS_ORIENT_LANDSCAPE_LEFT == UIInterfaceOrientationMaskLandscapeLeft, "landscape-left mask mismatch");
+_Static_assert(MB_IOS_ORIENT_LANDSCAPE_RIGHT == UIInterfaceOrientationMaskLandscapeRight,
+               "landscape-right mask mismatch");
+_Static_assert(MB_IOS_ORIENT_LANDSCAPE == UIInterfaceOrientationMaskLandscape, "landscape mask mismatch");
+_Static_assert(MB_IOS_ORIENT_ALL_BUT_UPSIDE_DOWN == UIInterfaceOrientationMaskAllButUpsideDown,
+               "all-but-upside-down mask mismatch");
+_Static_assert(MB_IOS_ORIENT_ALL == UIInterfaceOrientationMaskAll, "all mask mismatch");
 
 @interface MBController : UIViewController
 @property(nonatomic, strong) NSLayoutConstraint *bottom;
@@ -1168,8 +1173,26 @@ static UIInterfaceOrientationMask mb_upright(UITraitCollection *t) {
 @end
 
 static MBController *the_controller;
+// Desired sideways/turnable flags kept on the main thread so calls before MBController creation take effect at init.
+static MBIOSOrientationState orientation_state = MB_IOS_ORIENTATION_STATE_INIT;
+// Cached device idiom (1 phone, 0 iPad, -1 unknown yet) for off-main-thread mb_host_set_turnable returns.
+static _Atomic int32_t ios_is_phone_cached = -1;
 
 @implementation MBController
+- (instancetype)initWithNibName:(NSString *)nibNameOrNil bundle:(NSBundle *)nibBundleOrNil {
+  self = [super initWithNibName:nibNameOrNil bundle:nibBundleOrNil];
+  if (self) {
+    int32_t sideways = 0, turnable = 0;
+    mb_ios_orientation_attach(&orientation_state, &sideways, &turnable);
+    _sideways = sideways != 0;
+    _turnable = turnable != 0;
+    _hinge = -1;
+    atomic_store_explicit(&ios_is_phone_cached,
+                          self.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPad ? 1 : 0,
+                          memory_order_release);
+  }
+  return self;
+}
 // the status bar's words light over the app drawn dark, dark over it drawn light (@hostapi.set_dark)
 - (UIStatusBarStyle)preferredStatusBarStyle {
   return self.dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
@@ -1186,13 +1209,14 @@ static MBController *the_controller;
 }
 // on its side while a film asks (@hostapi.set_sideways), the status bar and the home indicator out of its way then (as
 // Android's system bars: a swipe brings them for a while); else as turned on a foldable, closed or open (a foldable's cover turns with its inner panel as iOS dictates), upright on
-// an iPhone, as turned on an iPad (mb_upright), an iPhone as turned too while the app lets it (@hostapi.set_turnable)
+// an iPhone, as turned on an iPad (mb_ios_orientation_mask), an iPhone as turned too while the app lets it (@hostapi.set_turnable)
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return [self held]; }
 - (UIInterfaceOrientationMask)held {
-  if (self.sideways) return UIInterfaceOrientationMaskLandscape;
-  if (self.hinge >= 0) return UIInterfaceOrientationMaskAllButUpsideDown;
-  UIInterfaceOrientationMask upright = mb_upright(self.traitCollection);
-  return self.turnable ? UIInterfaceOrientationMaskAllButUpsideDown | upright : upright;
+  return (UIInterfaceOrientationMask)mb_ios_orientation_mask(
+      self.sideways ? 1 : 0,
+      self.hinge >= 0 ? 1 : 0,
+      self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 1 : 0,
+      self.turnable ? 1 : 0);
 }
 - (BOOL)prefersStatusBarHidden { return self.sideways; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.sideways; }
@@ -4073,35 +4097,62 @@ void mb_host_update_mark_ready(void) {}
 // Turned sideways for a film (@hostapi.set_sideways, as Android's requested orientation): the scene asked to turn on
 // its side (either way the phone is held), and back upright.
 void mb_host_set_sideways(int32_t on) {
-  MBController *c = the_controller;
-  if (!c || c.sideways == (on != 0)) return;
-  c.sideways = on != 0;
-  [c setNeedsUpdateOfSupportedInterfaceOrientations];
-  [c setNeedsStatusBarAppearanceUpdate];
-  [c setNeedsUpdateOfHomeIndicatorAutoHidden];
-  UIWindowScene *scene = c.view.window.windowScene;
-  UIWindowSceneGeometryPreferencesIOS *g = [[UIWindowSceneGeometryPreferencesIOS alloc]
-      initWithInterfaceOrientations:[c held]];
-  [scene requestGeometryUpdateWithPreferences:g errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"sideways: %@", e]); }];
+  int32_t next = on != 0 ? 1 : 0;
+  void (^apply)(void) = ^{
+    int32_t changed = mb_ios_orientation_set_sideways(&orientation_state, next);
+    MBController *c = the_controller;
+    if (!c || !changed) return;
+    c.sideways = next != 0;
+    [c setNeedsUpdateOfSupportedInterfaceOrientations];
+    [c setNeedsStatusBarAppearanceUpdate];
+    [c setNeedsUpdateOfHomeIndicatorAutoHidden];
+    UIWindowScene *scene = c.viewIfLoaded.window.windowScene;
+    if (scene) {
+      UIWindowSceneGeometryPreferencesIOS *g = [[UIWindowSceneGeometryPreferencesIOS alloc]
+          initWithInterfaceOrientations:[c held]];
+      [scene requestGeometryUpdateWithPreferences:g
+                                     errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"sideways: %@", e]); }];
+    }
+  };
+  if ([NSThread isMainThread]) {
+    apply();
+  } else {
+    dispatch_async(dispatch_get_main_queue(), apply);
+  }
 }
 
 // An iPhone let turn as held, or upright only again (@hostapi.set_turnable, as Android's user rotation): whether it is
 // one held upright (not an iPad).
 int32_t mb_host_set_turnable(int32_t on) {
-  MBController *c = the_controller;
-  UITraitCollection *t = c ? c.traitCollection : UITraitCollection.currentTraitCollection;
-  BOOL phone = t.userInterfaceIdiom != UIUserInterfaceIdiomPad;
-  if (!c || c.turnable == (on != 0)) return phone ? 1 : 0;
-  c.turnable = on != 0;
-  [c setNeedsUpdateOfSupportedInterfaceOrientations];
-  // upright again as it is let go, if it was turned
-  if (!on && !c.sideways) {
-    UIWindowSceneGeometryPreferencesIOS *g = [[UIWindowSceneGeometryPreferencesIOS alloc]
-        initWithInterfaceOrientations:[c held]];
-    [c.view.window.windowScene requestGeometryUpdateWithPreferences:g
-                                                      errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"turnable: %@", e]); }];
+  int32_t next = on != 0 ? 1 : 0;
+  void (^apply)(void) = ^{
+    int32_t changed = mb_ios_orientation_set_turnable(&orientation_state, next);
+    MBController *c = the_controller;
+    if (!c || !changed) return;
+    c.turnable = next != 0;
+    [c setNeedsUpdateOfSupportedInterfaceOrientations];
+    // upright again as it is let go, if it was turned
+    if (!next && !c.sideways) {
+      UIWindowScene *scene = c.viewIfLoaded.window.windowScene;
+      if (scene) {
+        UIWindowSceneGeometryPreferencesIOS *g = [[UIWindowSceneGeometryPreferencesIOS alloc]
+            initWithInterfaceOrientations:[c held]];
+        [scene requestGeometryUpdateWithPreferences:g
+                                       errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"turnable: %@", e]); }];
+      }
+    }
+  };
+  if ([NSThread isMainThread]) {
+    MBController *c = the_controller;
+    UITraitCollection *t = c ? c.traitCollection : UITraitCollection.currentTraitCollection;
+    int32_t phone = t.userInterfaceIdiom != UIUserInterfaceIdiomPad ? 1 : 0;
+    if (c) atomic_store_explicit(&ios_is_phone_cached, phone, memory_order_release);
+    apply();
+    return phone;
   }
-  return phone ? 1 : 0;
+  dispatch_async(dispatch_get_main_queue(), apply);
+  int32_t cached = atomic_load_explicit(&ios_is_phone_cached, memory_order_acquire);
+  return cached >= 0 ? cached : 1;
 }
 
 // The app drawn dark or light (@hostapi.set_dark): what shows under the status bar and the home indicator (the app's view

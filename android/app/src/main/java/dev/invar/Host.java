@@ -390,28 +390,33 @@ public final class Host {
         });
     }
 
+    /** Orientation overrides kept across pre-Activity calls and fold/config changes (main thread writes). */
+    static final OrientationState orientation = new OrientationState();
+
+    /** Apply transient immersive system-bar visibility for {@link #setSideways}. */
+    static void applySidewaysBars(android.app.Activity a, boolean on) {
+        android.view.WindowInsetsController c = a.getWindow().getInsetsController();
+        if (c != null) {
+            c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (on) c.hide(android.view.WindowInsets.Type.systemBars());
+            else c.show(android.view.WindowInsets.Type.systemBars());
+        }
+    }
+
     /**
      * Turned sideways for a film (@hostapi.set_sideways): landscape asked for (a phone with rotation
      * locked turns too) and the system bars away, a swipe bringing them for a while; off, upright and the bars back.
      */
     static void setSideways(boolean on) {
         main.post(() -> {
+            orientation.setSideways(on);
             if (activity == null) return;
-            android.view.WindowInsetsController c = activity.getWindow().getInsetsController();
-            if (c != null) {
-                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                if (on) c.hide(android.view.WindowInsets.Type.systemBars());
-                else c.show(android.view.WindowInsets.Type.systemBars());
-            }
-            sideways = on;
-            if (on) activity.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-            else holdUpright(activity);
+            boolean over = activity instanceof MainActivity && ((MainActivity) activity).over();
+            if (!over) applySidewaysBars(activity, on);
+            holdUpright(activity);
             log(on ? "sideways: landscape, the system bars away" : "sideways: upright");
         });
     }
-
-    /** Whether the app has turned the device sideways itself (setSideways), main thread. */
-    static boolean sideways;
 
     /**
      * A phone held upright only let turn as the person holds it (@hostapi.set_turnable, a station's screen looked at):
@@ -423,14 +428,11 @@ public final class Host {
         boolean phone = a != null && upright(a.getResources().getConfiguration())
                 == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         main.post(() -> {
-            turnable = on;
+            orientation.setTurnable(on);
             if (activity != null) holdUpright(activity);
         });
         return phone;
     }
-
-    /** Whether the app lets a phone turn as it is held (setTurnable), main thread. */
-    static boolean turnable;
 
     /**
      * Which way the activity asks to be held while the app has not turned it (setSideways off): a phone upright only
@@ -444,11 +446,18 @@ public final class Host {
 
     /**
      * The activity's held way set again as its screen may have changed (made, a fold opened or closed), or as the app
-     * lets it turn or not (setTurnable), unless sideways.
+     * sets sideways / lets it turn (setSideways / setTurnable).
      */
     static void holdUpright(android.app.Activity a) {
-        if (sideways) return;
-        a.setRequestedOrientation(turnable ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+        boolean over = a instanceof MainActivity && ((MainActivity) a).over();
+        int mode = orientation.modeFor(over);
+        if (mode == OrientationState.MODE_KEEP) return;
+        if (mode == OrientationState.MODE_SIDEWAYS) {
+            a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            return;
+        }
+        a.setRequestedOrientation(mode == OrientationState.MODE_USER
+                ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
                 : upright(a.getResources().getConfiguration()));
     }
 
