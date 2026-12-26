@@ -18,6 +18,7 @@
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <pango/pangocairo.h>
@@ -66,9 +67,10 @@ static double text_scale = 1;
 // round Pango, fontconfig or cairo. The pages are let go of only on the frames' thread (keys_sweep), outside the lock:
 // a thread shaping off it reads them (same, table_put) only under key_lock, and keeps no more than integer keys after.
 //
-// fc_lock holds fontconfig's current configuration: written by face_take alone (FcConfigAppFontAddFile, the frames'
-// thread), read by a thread shaping off it round all it asks Pango and fontconfig; never taken with key_lock held, and
-// key_lock never taken with it held. (The frames' thread is the only writer, so it asks Pango with no lock.)
+// fc_lock holds fontconfig's current configuration: written by face_take alone (scan rule + FcConfigAppFontAddFile on
+// the frames' thread), read by a thread shaping off it round all it asks Pango and fontconfig;
+// never taken with key_lock held, and key_lock never taken with it held. (The frames' thread is the only writer, so it
+// asks Pango with no lock.)
 #define KEY_PAGE_SHIFT 10
 #define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
 #define KEY_PAGES 256
@@ -160,17 +162,22 @@ static PangoContext *context_new(PangoFontMap *fm) {
 }
 
 // (the frames' thread's) the words' and the code's Latin faces asked of fontconfig (outside key_lock) and kept (in
-// it: a thread shaping off this one reads them there), and the Pango context made
+// it: a thread shaping off this one reads them there)
+static void latin_faces(void) {
+  if (face_ui[0] && face_mono[0]) return;
+  char ui[128] = "", mono[128] = "";
+  if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
+  if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
+  pthread_mutex_lock(&key_lock);
+  if (ui[0]) strcpy(face_ui, ui);
+  if (mono[0]) strcpy(face_mono, mono);
+  pthread_mutex_unlock(&key_lock);
+}
+
+// (the frames' thread's) those faces, and the Pango map and context made where there are none: before the first text,
+// and after a font was added (face_take)
 static void init(void) {
-  if (!face_ui[0] || !face_mono[0]) {
-    char ui[128] = "", mono[128] = "";
-    if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
-    if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
-    pthread_mutex_lock(&key_lock);
-    if (ui[0]) strcpy(face_ui, ui);
-    if (mono[0]) strcpy(face_mono, mono);
-    pthread_mutex_unlock(&key_lock);
-  }
+  latin_faces();
   if (ctx) return;
   fontmap = pango_cairo_font_map_new();
   ctx = context_new(fontmap);
@@ -216,18 +223,92 @@ static void utf8_free(utf8_text *t) {
   free(t->at);
 }
 
-// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by the family their files make ----
+// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by a name of the face's own ----
 
 #define MB_FACES 32
-// (`fallback`: the face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
+typedef struct {
+  char *path;
+  char *family;
+} FaceSlotFile;
+
+// (`family`: what Pango is asked for the face by; `files`: what its files call their family (face_take), the shortest of
+// them (a cut's name is its family's with its own after it), "" where it is a family installed here; `fallback`: the
+// face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
 static struct {
   char family[128];
+  char files[128];
   int has;
   int no_lig;
   int feat_set;
   char *feat_spec;
   int fallback;
+  FaceSlotFile *slot_files;
+  size_t slot_files_n, slot_files_cap;
 } faces[MB_FACES];
+
+static FcConfig *face_cfg;
+
+#ifdef INVAR_LINUX_TEXT_TEST
+static int face_alloc_fail_countdown = 0;
+static int face_add_file_fail_countdown = 0;
+static int face_rule_parse_fail_countdown = 0;
+static const char *face_add_file_fail_path = NULL;
+static int face_add_file_fail_hits = 0;
+static void *face_realloc(void *ptr, size_t sz) {
+  if (face_alloc_fail_countdown > 0 && --face_alloc_fail_countdown == 0) return NULL;
+  return realloc(ptr, sz);
+}
+static char *face_strdup(const char *s) {
+  if (face_alloc_fail_countdown > 0 && --face_alloc_fail_countdown == 0) return NULL;
+  return s ? strdup(s) : NULL;
+}
+static FcBool face_app_font_add_file(FcConfig *cfg, const FcChar8 *path) {
+  if (face_add_file_fail_path && path && strcmp((const char *)path, face_add_file_fail_path) == 0) {
+    face_add_file_fail_hits++;
+    return FcFalse;
+  }
+  if (cfg == face_cfg && face_add_file_fail_countdown > 0 && --face_add_file_fail_countdown == 0) return FcFalse;
+  return FcConfigAppFontAddFile(cfg, path);
+}
+static FcBool face_parse_and_load_memory(FcConfig *cfg, const char *xml) {
+  if (face_rule_parse_fail_countdown > 0 && --face_rule_parse_fail_countdown == 0) return FcFalse;
+  return FcConfigParseAndLoadFromMemory(cfg, (const FcChar8 *)xml, FcTrue);
+}
+#else
+static void *face_realloc(void *ptr, size_t sz) { return realloc(ptr, sz); }
+static char *face_strdup(const char *s) { return s ? strdup(s) : NULL; }
+static FcBool face_app_font_add_file(FcConfig *cfg, const FcChar8 *path) { return FcConfigAppFontAddFile(cfg, path); }
+static FcBool face_parse_and_load_memory(FcConfig *cfg, const char *xml) {
+  return FcConfigParseAndLoadFromMemory(cfg, (const FcChar8 *)xml, FcTrue);
+}
+#endif
+
+static void face_slot_clear_files(int f) {
+  for (size_t i = 0; i < faces[f].slot_files_n; i++) {
+    free(faces[f].slot_files[i].path);
+    free(faces[f].slot_files[i].family);
+  }
+  faces[f].slot_files_n = 0;
+}
+
+static int face_slot_has_file(int f, const char *path, const char *family) {
+  for (size_t i = 0; i < faces[f].slot_files_n; i++) {
+    if (strcmp(faces[f].slot_files[i].path, path) == 0 && strcmp(faces[f].slot_files[i].family, family) == 0)
+      return 1;
+  }
+  return 0;
+}
+
+static int face_slot_reserve(int f, size_t need) {
+  if (need <= faces[f].slot_files_cap) return 1;
+  size_t cap = faces[f].slot_files_cap ? faces[f].slot_files_cap : 4;
+  while (cap < need) cap *= 2;
+  FaceSlotFile *grown = (FaceSlotFile *)face_realloc(faces[f].slot_files, cap * sizeof *grown);
+  if (!grown) return 0;
+  faces[f].slot_files = grown;
+  faces[f].slot_files_cap = cap;
+  return 1;
+}
 
 static int face_id(int style) {
   int f = (style >> 8) & 31;
@@ -243,8 +324,7 @@ static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
 // A face changed: said under key_lock with the change, so a thread shaping off the frames' one sees it as it next
 // makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
-// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts). Then
-// (face_changed_after, the lock let go) the frames' thread's Pango font map made anew.
+// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts).
 // What falls back to `f` (mb_host_face_set_fallback) changes with it: a face tried out, its keys made anew; any
 // other, as a change of every face.
 static void face_changed_locked(int f) {
@@ -266,43 +346,602 @@ static void face_changed_locked(int f) {
   gen_moved();
 }
 
-static void face_changed_after(void) {
-  // (Pango's font map made anew where there is one: before the first text (init) there is none yet, and the faces'
-  // state alone changes, the map made with it as text first asks for it)
-  if (fontmap && ctx) {
-    pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(fontmap));
-    g_object_unref(ctx);
-    ctx = NULL;
-    PangoFontMap *fm = fontmap;
-    fontmap = NULL;
-    init();
-    g_object_unref(fm);
+// (the frames' thread's) frees the font maps let go of (`gone`, a GSList **) that no one else holds, and says whether one
+// is left. Pango's own thread holds a map for each font set it still looks up. Were that thread the last to hold it, the
+// map's fonts would close cairo's faces there (shape_font_map_new); were the map closed meanwhile
+// (pango_fc_font_map_shutdown), both threads would go through one table of Pango's at once.
+static gboolean fontmaps_free(gpointer gone) {
+  for (GSList **at = gone; *at;) {
+    GObject *map = (*at)->data;
+    if (g_atomic_int_get(&map->ref_count) > 1) {
+      at = &(*at)->next;
+      continue;
+    }
+    *at = g_slist_delete_link(*at, *at);
+    g_object_unref(map);
   }
+  return *(GSList **)gone != NULL;
 }
 
-// The file at `path` (fontconfig reads it) made part of face `f`: its family's name kept. (fontconfig's configuration
-// changed under fc_lock written, no thread shaping off this one asking it meanwhile; the face under key_lock after.)
-static int face_take(int f, const char *path) {
-  init();
-  if (f <= 0 || f >= MB_FACES) return 0;
+// The frames' thread's Pango map and context let go of, a font added to fontconfig's configuration: a map keeps the
+// list of the fonts there were as it was first asked. The next is made as text is next asked for (init), one for
+// however many were added. (What else a face changes, a map is only asked for: its family, the one fallen back to, the
+// features.)
+//
+// A timer frees it, between two frames. Where no loop is turned, in a program that draws pictures and has no window, each
+// is freed as the next is let go of, and the last stays.
+static void fontmap_let_go(void) {
+  static GSList *gone;
+  g_clear_object(&ctx);
+  if (!fontmap) return;
+  fontmaps_free(&gone);
+  gone = g_slist_prepend(gone, fontmap);
+  fontmap = NULL;
+  g_source_remove_by_user_data(&gone);
+  g_timeout_add(100, fontmaps_free, &gone);
+}
+
+// The faces of family `family` in the file at `path` are tagged with a group-owned `FACE_NAME` alias via official
+// Fontconfig `<match target="scan">` rules (`FcConfigParseAndLoadFromMemory`) and `FcConfigAppFontAddFile`. Any prior
+// `FACE_NAME` on the same file is deleted before appending the group's single alias so every pattern carries at most
+// one `FACE_NAME` (`names <= 1`). Before touching `cfg`, missing files are pre-flight probed in a throwaway
+// `FcConfigCreate()` so unreadable/failing files add zero scan rules and zero application patterns to `cfg`.
+#define FACE_NAME "invar-face-"
+typedef struct {
+  char *path;
+  char *family;
+  char *last_name;
+} FaceRule;
+static FaceRule *face_rules;
+static size_t face_rules_n, face_rules_cap;
+#ifdef INVAR_LINUX_TEXT_TEST
+static size_t face_rules_added;
+#endif
+static int face_cfg_atexit_done;
+static int face_replay_pending;
+
+static void face_rules_clear_locked(void) {
+  for (size_t i = 0; i < face_rules_n; i++) {
+    free(face_rules[i].path);
+    free(face_rules[i].family);
+    free(face_rules[i].last_name);
+  }
+  face_rules_n = 0;
+}
+
+static void face_cfg_cleanup(void) {
+  pthread_rwlock_wrlock(&fc_lock);
+  face_rules_clear_locked();
+  free(face_rules);
+  face_rules = NULL;
+  face_rules_cap = 0;
+  if (face_cfg) {
+    FcConfigDestroy(face_cfg);
+    face_cfg = NULL;
+  }
+  face_replay_pending = 0;
+  pthread_rwlock_unlock(&fc_lock);
+}
+
+static FcConfig *face_sync_cfg_locked(int *cfg_changed) {
+  if (cfg_changed) *cfg_changed = 0;
+  FcConfig *cur = FcConfigReference(NULL);
+  if (cur == face_cfg) {
+    if (cur) FcConfigDestroy(cur);
+    return face_cfg;
+  }
+  face_rules_clear_locked();
+  if (face_cfg) FcConfigDestroy(face_cfg);
+  face_cfg = cur;
+  if (cfg_changed) *cfg_changed = 1;
+  if (face_cfg && !face_cfg_atexit_done) {
+    atexit(face_cfg_cleanup);
+    face_cfg_atexit_done = 1;
+  }
+  return face_cfg;
+}
+
+typedef struct {
+  char *name;
+  FaceSlotFile *files;
+  uint8_t *file_done;
+  size_t n;
+  int ready;
+} FaceGroup;
+static FaceGroup *face_groups;
+static size_t face_groups_n, face_groups_cap;
+
+static int face_file_cmp(const void *a, const void *b) {
+  const FaceSlotFile *fa = (const FaceSlotFile *)a, *fb = (const FaceSlotFile *)b;
+  int c = strcmp(fa->path, fb->path);
+  return c != 0 ? c : strcmp(fa->family, fb->family);
+}
+
+static int face_set_eq(const FaceSlotFile *a, size_t na, const FaceSlotFile *b, size_t nb) {
+  if (na != nb) return 0;
+  for (size_t i = 0; i < na; i++) {
+    if (strcmp(a[i].path, b[i].path) != 0 || strcmp(a[i].family, b[i].family) != 0) return 0;
+  }
+  return 1;
+}
+
+static void face_set_free(FaceSlotFile *s, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    free(s[i].path);
+    free(s[i].family);
+  }
+  free(s);
+}
+
+static FaceSlotFile *face_set_build(const FaceSlotFile *base, size_t base_n, const char *path, const char *family,
+                                    size_t *out_n) {
+  FaceSlotFile *s = (FaceSlotFile *)face_realloc(NULL, (base_n + 1) * sizeof *s);
+  if (!s) return NULL;
+  size_t n = 0;
+  for (size_t i = 0; i < base_n; i++) {
+    char *p = face_strdup(base[i].path), *fam = face_strdup(base[i].family);
+    if (!p || !fam) {
+      free(p);
+      free(fam);
+      face_set_free(s, n);
+      return NULL;
+    }
+    s[n++] = (FaceSlotFile){p, fam};
+  }
+  char *np = face_strdup(path), *nf = face_strdup(family);
+  if (!np || !nf) {
+    free(np);
+    free(nf);
+    face_set_free(s, n);
+    return NULL;
+  }
+  s[n++] = (FaceSlotFile){np, nf};
+  qsort(s, n, sizeof *s, face_file_cmp);
+  size_t w = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (w > 0 && strcmp(s[w - 1].path, s[i].path) == 0 && strcmp(s[w - 1].family, s[i].family) == 0) {
+      free(s[i].path);
+      free(s[i].family);
+    } else {
+      s[w++] = s[i];
+    }
+  }
+  *out_n = w;
+  return s;
+}
+
+static FaceGroup *face_group_find_set(const FaceSlotFile *s, size_t n) {
+  for (size_t i = 0; i < face_groups_n; i++) {
+    if (face_set_eq(face_groups[i].files, face_groups[i].n, s, n)) return &face_groups[i];
+  }
+  return NULL;
+}
+
+static FaceGroup *face_group_find_name(const char *name) {
+  for (size_t i = 0; i < face_groups_n; i++) {
+    if (strcmp(face_groups[i].name, name) == 0) return &face_groups[i];
+  }
+  return NULL;
+}
+
+static int face_groups_reserve(size_t need) {
+  if (need <= face_groups_cap) return 1;
+  size_t cap = face_groups_cap ? face_groups_cap : 16;
+  while (cap < need) cap *= 2;
+  FaceGroup *grown = (FaceGroup *)face_realloc(face_groups, cap * sizeof *grown);
+  if (!grown) return 0;
+  face_groups = grown;
+  face_groups_cap = cap;
+  return 1;
+}
+
+static FaceRule *face_rule_find(const char *path, const char *family) {
+  for (size_t i = 0; i < face_rules_n; i++) {
+    if (strcmp(face_rules[i].path, path) == 0 && strcmp(face_rules[i].family, family) == 0) return &face_rules[i];
+  }
+  return NULL;
+}
+
+static int face_rules_reserve(size_t need) {
+  if (need <= face_rules_cap) return 1;
+  size_t cap = face_rules_cap ? face_rules_cap : 16;
+  while (cap < need) cap *= 2;
+  FaceRule *grown = (FaceRule *)face_realloc(face_rules, cap * sizeof *grown);
+  if (!grown) return 0;
+  face_rules = grown;
+  face_rules_cap = cap;
+  return 1;
+}
+
+typedef struct {
+  int need_add;
+  int need_rule;
+  FaceRule *existing;
+  char *path;
+  char *family;
+  char *name_copy;
+  char *xml;
+} FaceRulePrep;
+
+static void face_rule_preps_free(FaceRulePrep *preps, size_t n) {
+  if (!preps) return;
+  for (size_t i = 0; i < n; i++) {
+    free(preps[i].path);
+    free(preps[i].family);
+    free(preps[i].name_copy);
+    free(preps[i].xml);
+  }
+  free(preps);
+}
+
+static size_t face_xml_escaped_len(const char *s) {
+  size_t n = 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    if (*p == '&') n += 5;
+    else if (*p == '<' || *p == '>') n += 4;
+    else if (*p == '"' || *p == '\'') n += 6;
+    else if (*p == '\r') n += 5;
+    else n += 1;
+  }
+  return n;
+}
+
+static char *face_xml_append_escaped(char *dst, const char *s) {
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    const char *rep = NULL;
+    if (*p == '&') rep = "&amp;";
+    else if (*p == '<') rep = "&lt;";
+    else if (*p == '>') rep = "&gt;";
+    else if (*p == '"') rep = "&quot;";
+    else if (*p == '\'') rep = "&apos;";
+    else if (*p == '\r') rep = "&#13;";
+    if (rep) {
+      size_t rlen = strlen(rep);
+      memcpy(dst, rep, rlen);
+      dst += rlen;
+    } else {
+      *dst++ = (char)*p;
+    }
+  }
+  return dst;
+}
+
+static int face_xml_valid(const char *s) {
+  if (!g_utf8_validate(s, -1, NULL)) return 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    if (*p < 0x20 && *p != '\t' && *p != '\n' && *p != '\r') return 0;
+    if (p[0] == 0xEF && p[1] == 0xBF && p[2] >= 0xBE) return 0;  // (U+FFFE, U+FFFF)
+  }
+  return 1;
+}
+
+static char *face_rule_build_xml(const char *path, const char *family, const char *name) {
+  if (!face_xml_valid(path) || !face_xml_valid(family)) return NULL;
+  static const char p0[] =
+      "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+      "<match target=\"scan\"><test name=\"file\"><string>";
+  static const char p1[] =
+      "</string></test>"
+      "<test name=\"family\" compare=\"contains\"><string>" FACE_NAME "</string></test>"
+      "<test name=\"family\" compare=\"not_contains\"><string>" FACE_NAME "</string></test>"
+      "<edit name=\"family\" mode=\"delete\"/></match>"
+      "<match target=\"scan\"><test name=\"file\"><string>";
+  static const char p2[] = "</string></test><test name=\"family\"><string>";
+  static const char p3[] = "</string></test><edit name=\"family\" mode=\"append_last\"><string>";
+  static const char p4[] = "</string></edit></match></fontconfig>";
+  size_t fl = face_xml_escaped_len(path), ol = face_xml_escaped_len(family), nl = strlen(name);
+  size_t total = (sizeof p0 - 1) + fl + (sizeof p1 - 1) + fl + (sizeof p2 - 1) + ol + (sizeof p3 - 1) + nl +
+                 (sizeof p4 - 1) + 1;
+  char *buf = (char *)face_realloc(NULL, total);
+  if (!buf) return NULL;
+  char *w = buf;
+  memcpy(w, p0, sizeof p0 - 1); w += sizeof p0 - 1;
+  w = face_xml_append_escaped(w, path);
+  memcpy(w, p1, sizeof p1 - 1); w += sizeof p1 - 1;
+  w = face_xml_append_escaped(w, path);
+  memcpy(w, p2, sizeof p2 - 1); w += sizeof p2 - 1;
+  w = face_xml_append_escaped(w, family);
+  memcpy(w, p3, sizeof p3 - 1); w += sizeof p3 - 1;
+  memcpy(w, name, nl); w += nl;
+  memcpy(w, p4, sizeof p4 - 1); w += sizeof p4 - 1;
+  *w = '\0';
+  return buf;
+}
+
+static int app_font_has_alias(FcConfig *cfg, const char *path, const char *name) {
+  FcFontSet *fs = FcConfigGetFonts(cfg, FcSetApplication);
+  if (!fs) return 0;
+  for (int k = 0; k < fs->nfont; k++) {
+    FcChar8 *fp = NULL;
+    if (FcPatternGetString(fs->fonts[k], FC_FILE, 0, &fp) != FcResultMatch) continue;
+    if (strcmp((const char *)fp, path) != 0) continue;
+    FcChar8 *fam = NULL;
+    for (int v = 0; FcPatternGetString(fs->fonts[k], FC_FAMILY, v, &fam) == FcResultMatch; v++) {
+      if (strcmp((const char *)fam, name) == 0) return 1;
+    }
+  }
+  return 0;
+}
+
+static int face_group_register_locked(FcConfig *cfg, FaceGroup *grp, int *cfg_mutated) {
+  if (!cfg || !grp || grp->n == 0) return 1;
+  size_t missing = 0;
+  for (size_t i = 0; i < grp->n; i++) {
+    if (grp->file_done[i] && app_font_has_alias(cfg, grp->files[i].path, grp->name)) continue;
+    grp->file_done[i] = 0;
+    missing++;
+  }
+  if (missing == 0) {
+    grp->ready = 1;
+    return 1;
+  }
+  grp->ready = 0;
+
+  // Step 1: Pre-flight probe in a throwaway FcConfigCreate() catches all unreadable/missing/corrupt file failures
+  // before touching `cfg` (0 scan rules and 0 patterns added across alternating retries); test-only
+  // `face_add_file_fail_countdown` is gated to `cfg == face_cfg` to exercise single TOCTOU partial-commit isolation.
+  FcConfig *probe = FcConfigCreate();
+  if (!probe) return 0;
+  for (size_t i = 0; i < grp->n; i++) {
+    if (grp->file_done[i]) continue;
+    if (!face_app_font_add_file(probe, (const FcChar8 *)grp->files[i].path)) {
+      FcConfigDestroy(probe);
+      return 0;
+    }
+  }
+  FcConfigDestroy(probe);
+
+  // Step 2: Pre-reserve face_rules and pre-build all XML strings before mutating `cfg` (OOM-atomic).
+  if (!face_rules_reserve(face_rules_n + missing)) return 0;
+  FaceRulePrep *preps = (FaceRulePrep *)face_realloc(NULL, grp->n * sizeof *preps);
+  if (!preps) return 0;
+  memset(preps, 0, grp->n * sizeof *preps);
+  for (size_t i = 0; i < grp->n; i++) {
+    if (grp->file_done[i]) continue;
+    preps[i].need_add = 1;
+    FaceRule *r = face_rule_find(grp->files[i].path, grp->files[i].family);
+    preps[i].existing = r;
+    if (!r || strcmp(r->last_name, grp->name) != 0) {
+      preps[i].need_rule = 1;
+      if (!r) {
+        preps[i].path = face_strdup(grp->files[i].path);
+        preps[i].family = face_strdup(grp->files[i].family);
+      }
+      preps[i].name_copy = face_strdup(grp->name);
+      preps[i].xml = face_rule_build_xml(grp->files[i].path, grp->files[i].family, grp->name);
+      if ((!r && (!preps[i].path || !preps[i].family)) || !preps[i].name_copy || !preps[i].xml) {
+        face_rule_preps_free(preps, grp->n);
+        return 0;
+      }
+    }
+  }
+
+  // Step 3: Publish to `cfg` with zero our-side heap allocation; XML rule parse failure is strictly fail-closed.
+  int ok = 1;
+  for (size_t i = 0; ok && i < grp->n; i++) {
+    if (!preps[i].need_add) continue;
+    if (preps[i].need_rule) {
+      if (!face_parse_and_load_memory(cfg, preps[i].xml)) {
+        ok = 0;
+        break;
+      }
+      if (cfg_mutated) *cfg_mutated = 1;
+#ifdef INVAR_LINUX_TEXT_TEST
+      face_rules_added++;
+#endif
+      FaceRule *r = preps[i].existing;
+      if (r) {
+        free(r->last_name);
+        r->last_name = preps[i].name_copy;
+        preps[i].name_copy = NULL;
+      } else {
+        face_rules[face_rules_n] = (FaceRule){preps[i].path, preps[i].family, preps[i].name_copy};
+        preps[i].path = NULL;
+        preps[i].family = NULL;
+        preps[i].name_copy = NULL;
+        face_rules_n++;
+      }
+    }
+    if (!face_app_font_add_file(cfg, (const FcChar8 *)grp->files[i].path)) {
+      ok = 0;
+      break;
+    }
+    if (cfg_mutated) *cfg_mutated = 1;
+    if (!app_font_has_alias(cfg, grp->files[i].path, grp->name)) {
+      ok = 0;
+      break;
+    }
+    grp->file_done[i] = 1;
+  }
+  face_rule_preps_free(preps, grp->n);
+  if (ok) grp->ready = 1;
+  return ok;
+}
+
+static size_t face_snapshot_active(char active_names[MB_FACES][128]) {
+  size_t active_n = 0;
+  pthread_mutex_lock(&key_lock);
+  for (int j = 1; j < MB_FACES; j++) {
+    if (!faces[j].has || !faces[j].files[0] || !faces[j].family[0]) continue;
+    int dup = 0;
+    for (size_t k = 0; k < active_n; k++) {
+      if (strcmp(active_names[k], faces[j].family) == 0) {
+        dup = 1;
+        break;
+      }
+    }
+    if (!dup && strlen(faces[j].family) < 128) strcpy(active_names[active_n++], faces[j].family);
+  }
+  pthread_mutex_unlock(&key_lock);
+  return active_n;
+}
+
+static FcConfig *face_sync_and_replay_locked(const char active_names[][128], size_t active_n, int *need_let_go) {
+  int cfg_changed = 0;
+  FcConfig *cfg = face_sync_cfg_locked(&cfg_changed);
+  if (cfg_changed) {
+    for (size_t i = 0; i < face_groups_n; i++) {
+      face_groups[i].ready = 0;
+      if (face_groups[i].file_done) memset(face_groups[i].file_done, 0, face_groups[i].n);
+    }
+    face_replay_pending = 1;
+    if (need_let_go) *need_let_go = 1;
+  }
+  if (face_replay_pending) {
+    int all_replayed = 1;
+    for (size_t a = 0; a < active_n; a++) {
+      FaceGroup *ag = face_group_find_name(active_names[a]);
+      if (ag && !ag->ready) {
+        int mutated = 0;
+        if (face_group_register_locked(cfg, ag, &mutated)) {
+          if (need_let_go) *need_let_go = 1;
+        } else {
+          if (mutated && need_let_go) *need_let_go = 1;
+          all_replayed = 0;
+        }
+      }
+    }
+    if (all_replayed) face_replay_pending = 0;
+  }
+  return cfg;
+}
+
+static int face_file_readable_as(const char *path, const char *expected_family) {
   int count = 0;
-  FcPattern *p = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
+  FcPattern *q = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
+  FcChar8 *fam = NULL;
+  int ok = q && FcPatternGetString(q, FC_FAMILY, 0, &fam) == FcResultMatch &&
+           strcmp((const char *)fam, expected_family) == 0;
+  if (q) FcPatternDestroy(q);
+  return ok;
+}
+
+// The file at `path` (fontconfig reads it) made part of face `f`. Pango and fontconfig know a face by its family's name
+// alone, and the files of two faces may well give one name (two cuts of one family), or the name of a family installed
+// here, which is then drawn in their place. So a face's files go by a name of the face's own too (via a Fontconfig
+// scan rule), the one it is asked for by: each is drawn in its own files, as on every other host. Canonical file sets
+// share a single FaceGroup alias so repeated clear+add cycles (single or multi-weight, solo or shared) reach a steady
+// state with zero extra Fontconfig scan rules or application font patterns.
+// (fontconfig's configuration changed under fc_lock written, no thread shaping off this one asking it meanwhile; the
+// face under key_lock after.)
+static int face_take(int f, const char *raw_path) {
+  static uint64_t made;
+  if (f <= 0 || f >= MB_FACES || !raw_path) return 0;
+  // (the words' and the code's own faces asked for while this file cannot yet be found for them)
+  latin_faces();
+  // Sync FcConfig and replay all active slots (including slot `f`) up front so an invalid new path or early OOM
+  // never leaves existing custom slots un-replayed after an external FcConfigSetCurrent().
+  char active_names[MB_FACES][128];
+  size_t active_n = face_snapshot_active(active_names);
+  int need_let_go = 0;
+  int cfg_mutated = 0;
+  pthread_rwlock_wrlock(&fc_lock);
+  face_sync_and_replay_locked(active_names, active_n, &need_let_go);
+  pthread_rwlock_unlock(&fc_lock);
+
+  errno = 0;
+  char *canon = realpath(raw_path, NULL);
+  int ok = !(!canon && errno == ENOMEM);
+  const char *path = canon ? canon : raw_path;
+  int count = 0;
+  FcPattern *p = ok ? FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count) : NULL;
   FcChar8 *family = NULL;
-  int ok = p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128;
+  ok = ok && p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128;
+  char name[128];
+  int more = 0;
+  char *slot_path = NULL, *slot_fam = NULL;
+  int slot_need_add = 0;
   if (ok) {
-    pthread_rwlock_wrlock(&fc_lock);
-    ok = FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path);
-    pthread_rwlock_unlock(&fc_lock);
+    more = faces[f].has && faces[f].files[0];
+    size_t target_n = 0;
+    FaceSlotFile *target = face_set_build(more ? faces[f].slot_files : NULL, more ? faces[f].slot_files_n : 0, path,
+                                          (char *)family, &target_n);
+    if (!target) {
+      ok = 0;
+    } else {
+      // Pre-validate every file in the target group before touching Fontconfig or allocating an alias.
+      for (size_t i = 0; ok && i < target_n; i++) {
+        if (strcmp(target[i].path, path) == 0 && strcmp(target[i].family, (char *)family) == 0) continue;
+        if (!face_file_readable_as(target[i].path, target[i].family)) ok = 0;
+      }
+      // Pre-reserve slot_files capacity and strings before touching Fontconfig.
+      if (ok) {
+        slot_need_add = !more || !face_slot_has_file(f, path, (char *)family);
+        size_t need_slots = more ? (faces[f].slot_files_n + (slot_need_add ? 1 : 0)) : 1;
+        if (!face_slot_reserve(f, need_slots)) ok = 0;
+        if (ok && slot_need_add) {
+          slot_path = face_strdup(path);
+          slot_fam = face_strdup((char *)family);
+          if (!slot_path || !slot_fam) ok = 0;
+        }
+      }
+      if (ok) {
+        pthread_rwlock_wrlock(&fc_lock);
+        FcConfig *cfg = face_sync_and_replay_locked(active_names, active_n, &need_let_go);
+        FaceGroup *hit = face_group_find_set(target, target_n);
+        uint64_t next_made = made;
+        char *new_group_name = NULL;
+        uint8_t *new_file_done = NULL;
+        if (hit && strlen(hit->name) < sizeof name) {
+          strcpy(name, hit->name);
+        } else {
+          hit = NULL;
+          next_made = made + 1;
+          snprintf(name, sizeof name, FACE_NAME "%llu", (unsigned long long)next_made);
+          if (!face_groups_reserve(face_groups_n + 1)) ok = 0;
+          if (ok) {
+            new_group_name = face_strdup(name);
+            new_file_done = (uint8_t *)face_realloc(NULL, target_n * sizeof *new_file_done);
+            if (!new_group_name || !new_file_done) ok = 0;
+            else memset(new_file_done, 0, target_n);
+          }
+        }
+        // Register the immutable group (ready=0) and permanently consume `made` before publishing so retries of the
+        // exact same set reuse the same alias without growing face_groups_n, while pre-flight probe + OOM pre-build
+        // leave `cfg` clean on any probe/OOM failure.
+        FaceGroup *grp = hit;
+        if (ok && !grp) {
+          made = next_made;
+          face_groups[face_groups_n] = (FaceGroup){new_group_name, target, new_file_done, target_n, 0};
+          grp = &face_groups[face_groups_n++];
+          new_group_name = NULL;
+          new_file_done = NULL;
+          target = NULL;
+          target_n = 0;
+        }
+        if (ok && grp) {
+          ok = face_group_register_locked(cfg, grp, &cfg_mutated);
+        }
+        free(new_group_name);
+        free(new_file_done);
+        face_set_free(target, target_n);
+        pthread_rwlock_unlock(&fc_lock);
+      } else {
+        face_set_free(target, target_n);
+      }
+    }
   }
   if (ok) {
     pthread_mutex_lock(&key_lock);
-    strcpy(faces[f].family, (char *)family);
+    if (!more) face_slot_clear_files(f);
+    if (slot_need_add) {
+      faces[f].slot_files[faces[f].slot_files_n++] = (FaceSlotFile){slot_path, slot_fam};
+      slot_path = NULL;
+      slot_fam = NULL;
+    }
+    strcpy(faces[f].family, name);
+    if (!more || strlen((char *)family) < strlen(faces[f].files)) strcpy(faces[f].files, (char *)family);
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
+    fontmap_let_go();
+  } else if (need_let_go || cfg_mutated) {
+    fontmap_let_go();
   }
+  free(slot_path);
+  free(slot_fam);
   if (p) FcPatternDestroy(p);
-  if (ok) face_changed_after();
+  free(canon);
   return ok;
 }
 
@@ -323,14 +962,20 @@ int32_t mb_host_face_add(int32_t f, moonbit_string_t path, int32_t weight) {
 
 // The files fonts given as bytes were written to, removed as the run ends (atexit): not before, fontconfig and FreeType
 // opening them again whenever they draw in them.
-static char **font_files;
+typedef struct {
+  char *path;
+  uint8_t sha256[32];
+  size_t len;
+} FontByteFile;
+static FontByteFile *font_files;
 static int n_font_files;
+static int font_files_atexit;
 static void font_files_remove(void) {
   // (no thread shaping off the frames' one opening them meanwhile: fc_lock written)
   pthread_rwlock_wrlock(&fc_lock);
   for (int i = 0; i < n_font_files; i++) {
-    g_unlink(font_files[i]);
-    g_free(font_files[i]);
+    g_unlink(font_files[i].path);
+    g_free(font_files[i].path);
   }
   free(font_files);
   font_files = NULL;
@@ -338,22 +983,111 @@ static void font_files_remove(void) {
   pthread_rwlock_unlock(&fc_lock);
 }
 
-// A font as bytes: written to a file of this run's (fontconfig reads files), then as a file.
+static void sha256_bytes(const uint8_t *buf, size_t len, uint8_t out[32]) {
+  GChecksum *cs = g_checksum_new(G_CHECKSUM_SHA256);
+  if (len > 0) g_checksum_update(cs, buf, (gssize)len);
+  gsize dlen = 32;
+  g_checksum_get_digest(cs, out, &dlen);
+  g_checksum_free(cs);
+}
+
+static void sha256_hex(const uint8_t digest[32], char out[65]) {
+  static const char hex[] = "0123456789abcdef";
+  for (int i = 0; i < 32; i++) {
+    out[i * 2] = hex[(digest[i] >> 4) & 0xf];
+    out[i * 2 + 1] = hex[digest[i] & 0xf];
+  }
+  out[64] = '\0';
+}
+
+// A font as bytes: written to a content-addressed file of this run's (fontconfig reads files), then as a file.
+// Identical byte payloads reuse the same on-disk path (verified byte-for-byte; rewritten to the same path if removed).
 int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32_t weight) {
   (void)weight;
-  static int n;
-  if (!n) atexit(font_files_remove);
+  if (f <= 0 || f >= MB_FACES) return 0;
+  size_t len = (size_t)Moonbit_array_length(data);
+  const uint8_t *bytes = (const uint8_t *)data;
+  uint8_t sha256[32];
+  sha256_bytes(bytes, len, sha256);
+  if (!font_files_atexit) {
+    atexit(font_files_remove);
+    font_files_atexit = 1;
+  }
+  // Pass 1: scan all matching (sha256, len) entries for an existing readable byte-identical file.
+  int enoent_idx = -1;
+  int non_enoent_err = 0;
+  for (int i = 0; i < n_font_files; i++) {
+    if (font_files[i].len != len || memcmp(font_files[i].sha256, sha256, 32) != 0) continue;
+    GError *err = NULL;
+    gchar *disk = NULL;
+    gsize disk_len = 0;
+    if (g_file_get_contents(font_files[i].path, &disk, &disk_len, &err)) {
+      int same = (disk_len == len) && (len == 0 || memcmp(disk, bytes, len) == 0);
+      g_free(disk);
+      if (same) return face_take(f, font_files[i].path);
+      continue;
+    }
+    int is_enoent = err && g_error_matches(err, G_FILE_ERROR, G_FILE_ERROR_NOENT);
+    if (err) g_error_free(err);
+    if (is_enoent) {
+      if (enoent_idx < 0) enoent_idx = i;
+    } else {
+      non_enoent_err = 1;
+    }
+  }
+  // Pass 2: if no existing readable file matched, fail closed on non-ENOENT read errors; otherwise recover ENOENT.
+  if (non_enoent_err) return 0;
+  if (enoent_idx >= 0) {
+    if (!g_file_set_contents(font_files[enoent_idx].path, (const char *)bytes, (gssize)len, NULL)) return 0;
+    return face_take(f, font_files[enoent_idx].path);
+  }
+  char digest_hex[65];
+  sha256_hex(sha256, digest_hex);
   char *dir = g_build_filename(g_get_user_runtime_dir(), "invar-fonts", NULL);
   g_mkdir_with_parents(dir, 0700);
-  char name[64];
-  snprintf(name, sizeof name, "%d-%d.font", (int)getpid(), n++);
-  char *path = g_build_filename(dir, name, NULL);
-  int written = g_file_set_contents(path, (const char *)data, Moonbit_array_length(data), NULL);
-  if (written) {
-    font_files = realloc(font_files, sizeof(char *) * (size_t)(n_font_files + 1));
-    font_files[n_font_files++] = g_strdup(path);
+  int seq = 0;
+  char *path = NULL;
+  for (;;) {
+    char name[128];
+    snprintf(name, sizeof name, "%d-%s-%zu-%d.font", (int)getpid(), digest_hex, len, seq++);
+    g_free(path);
+    path = g_build_filename(dir, name, NULL);
+    int used = 0;
+    for (int i = 0; i < n_font_files; i++) {
+      if (strcmp(font_files[i].path, path) == 0) {
+        used = 1;
+        break;
+      }
+    }
+    if (!used) break;
   }
-  int ok = written && face_take(f, path);
+  int written = g_file_set_contents(path, (const char *)bytes, (gssize)len, NULL);
+  if (!written) {
+    g_free(path);
+    g_free(dir);
+    return 0;
+  }
+  FontByteFile *grown = (FontByteFile *)realloc(font_files, sizeof *grown * (size_t)(n_font_files + 1));
+  char *path_copy = grown ? g_strdup(path) : NULL;
+  if (!grown || !path_copy) {
+    g_free(path_copy);
+    g_unlink(path);
+    g_free(path);
+    g_free(dir);
+    return 0;
+  }
+  font_files = grown;
+  int ok = face_take(f, path);
+  if (ok) {
+    FontByteFile entry;
+    entry.path = path_copy;
+    memcpy(entry.sha256, sha256, 32);
+    entry.len = len;
+    font_files[n_font_files++] = entry;
+  } else {
+    g_unlink(path);
+    g_free(path_copy);
+  }
   g_free(path);
   g_free(dir);
   return ok;
@@ -362,6 +1096,7 @@ int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32_t weight) 
 void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
   pthread_mutex_lock(&key_lock);
+  face_slot_clear_files(f);
   faces[f].no_lig = 0;
   int had_feats = faces[f].feat_set;
   faces[f].feat_set = 0;
@@ -373,7 +1108,6 @@ void mb_host_face_clear(int32_t f) {
   if (had) face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  if (had) face_changed_after();
 }
 
 void mb_host_face_set_ligatures(int32_t f, int32_t on) {
@@ -384,7 +1118,6 @@ void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spec) {
@@ -416,7 +1149,6 @@ void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spe
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  face_changed_after();
 }
 
 // Face `fb` what face `f` falls back to for a character it has none of, ahead of fontconfig's own (0, `f` itself or one
@@ -429,7 +1161,6 @@ void mb_host_face_set_fallback(int32_t f, int32_t fb) {
   faces[f].fallback = next;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_set_host_autospace(int32_t on) { (void)on; }
@@ -449,11 +1180,12 @@ int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   int ok = name && f > 0 && f < MB_FACES && strlen(name) > 0 && strlen(name) < 128 && family_installed(name);
   if (ok) {
     pthread_mutex_lock(&key_lock);
+    face_slot_clear_files(f);
     strcpy(faces[f].family, name);
+    faces[f].files[0] = 0;
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
-    face_changed_after();
   }
   free(name);
   return ok;
@@ -634,11 +1366,14 @@ moonbit_string_t mb_host_local_font_info(void) {
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
 // whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
-// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback); `own_family`
-// the face's own alone, what its lines are measured by (desc_for).
+// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
+// files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
+// among the like of them. `own_family` is the same without the face fallen back to, for a line is as high as with none:
+// Han's font is looked for in it, and the face's own where the font set of `family` begins with another
+// (mb_host_font_metrics_base).
 typedef struct {
-  char family[260];
-  char own_family[128];
+  char family[390];
+  char own_family[260];
   char latin_of[128];
   int no_lig, fg, feat_set;
   char *feat_spec;
@@ -650,12 +1385,13 @@ static void face_pick_clear(face_pick *p) {
 static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
-  snprintf(p->own_family, sizeof p->own_family, "%s", family);
+  const char *files = face ? faces[face].files : "", *then = files[0] ? ", " : "";
+  snprintf(p->own_family, sizeof p->own_family, "%s%s%s", family, then, files);
   int fb = face > 0 ? faces[face].fallback : 0;
   if (fb > 0 && fb < MB_FACES && fb != face && faces[fb].has && strcmp(family, faces[fb].family) != 0)
-    snprintf(p->family, sizeof p->family, "%s, %s", family, faces[fb].family);
+    snprintf(p->family, sizeof p->family, "%s, %s%s%s", family, faces[fb].family, then, files);
   else
-    snprintf(p->family, sizeof p->family, "%s", family);
+    snprintf(p->family, sizeof p->family, "%s", p->own_family);
   p->latin_of[0] = 0;
   if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
   p->no_lig = face > 0 && faces[face].no_lig;

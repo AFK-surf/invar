@@ -14,8 +14,12 @@
 // (detached_stress); threads shaping in more font files than cairo keeps open while this one draws them: no crash
 // (detached_many_files). Text with a glyph in no face installed is left to the frames' thread (-1).
 //
+// Files of two faces that call their families the same, or as a family installed here is called, are drawn each in its
+// own face (faces_of_one_name).
+//
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
+#define INVAR_LINUX_TEXT_TEST 1
 #include "linux_text.c"
 
 #include <limits.h>
@@ -23,6 +27,7 @@
 #include <pango/pangofc-fontmap.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -91,7 +96,8 @@ static char *cstr(moonbit_string_t s) {
   return g_utf16_to_utf8((const gunichar2 *)s, Moonbit_array_length(s), NULL, NULL, NULL);
 }
 
-// The first installed family fontconfig lists (by name, for a stable choice), or NULL.
+// The first installed family fontconfig lists (by name, for a stable choice) that a face takes (one of Type 1 files alone
+// Pango leaves out), or NULL.
 static char *some_family(void) {
   FcPattern *pat = FcPatternCreate();
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
@@ -100,6 +106,7 @@ static char *some_family(void) {
   for (int i = 0; fs && i < fs->nfont; i++) {
     FcChar8 *fam = NULL;
     if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam) continue;
+    if (!family_installed((char *)fam)) continue;
     if (!best || strcmp((const char *)fam, best) < 0) {
       g_free(best);
       best = g_strdup((const char *)fam);
@@ -177,7 +184,7 @@ static void face_slots(void) {
   printf("face_slots: %s\n", failures == before ? "ok" : "FAILED");
 }
 
-// The installed family fontconfig lists last by name other than `not` (another stable choice), or NULL.
+// The installed family fontconfig lists last by name other than `not` (another stable choice) that a face takes, or NULL.
 static char *other_family(const char *not) {
   FcPattern *pat = FcPatternCreate();
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
@@ -186,6 +193,7 @@ static char *other_family(const char *not) {
   for (int i = 0; fs && i < fs->nfont; i++) {
     FcChar8 *fam = NULL;
     if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam) continue;
+    if (!family_installed((char *)fam)) continue;
     if (strcmp((const char *)fam, not) == 0 || strchr((const char *)fam, ',')) continue;
     if (!best || strcmp((const char *)fam, best) > 0) {
       g_free(best);
@@ -199,9 +207,10 @@ static char *other_family(const char *not) {
 }
 
 // What a face falls back to (mb_host_face_set_fallback): the code face's layouts set in its family then the one it
-// falls back to, its lines measured in its own alone (desc_for: own_family), only while the face fallen back to is
-// given; set again, to itself or out of range, nothing changes; what falls back to a face changes with it (the code
-// face: the words' generation; a face tried out: its own); cleared, it falls back to nothing.
+// falls back to, its lines as high as in its own alone, Han's font looked for without the one fallen back to
+// (own_family), only while the face fallen back to is given; set again, to itself or out of range, nothing changes;
+// what falls back to a face changes with it (the code face: the words' generation; a face tried out: its own); cleared,
+// it falls back to nothing.
 static void face_fallback_chain(void) {
   int before = failures;
   char *a = some_family();
@@ -226,7 +235,7 @@ static void face_fallback_chain(void) {
   char want[300];
   snprintf(want, sizeof want, "%s, %s", a, b);
   check(strcmp(p.family, want) == 0, "falling back: set in '%s', want '%s'", p.family, want);
-  check(strcmp(p.own_family, a) == 0, "falling back: measured in '%s', want '%s'", p.own_family, a);
+  check(strcmp(p.own_family, a) == 0, "falling back: Han looked for in '%s', want '%s'", p.own_family, a);
   mb_host_font_metrics_base(15.0, 400, 2, m1);
   for (int i = 0; i < 3; i++) check(m0[i] == m1[i], "line metric %d moved: %.4f -> %.4f", i, m0[i], m1[i]);
   // (a layout made in it: shaped and measured)
@@ -279,6 +288,988 @@ static void face_fallback_chain(void) {
   g_free(a);
   g_free(b);
   printf("face_fallback_chain: %s\n", failures == before ? "ok" : "FAILED");
+}
+
+static void put16(GString *s, unsigned v) {
+  g_string_append_c(s, (char)(v >> 8));
+  g_string_append_c(s, (char)v);
+}
+
+static void put32(GString *s, unsigned v) {
+  put16(s, v >> 16);
+  put16(s, v);
+}
+
+// The font file at `src` written to `dst` with `table` for its table `tag`: put at its end, the file's directory
+// pointing there (`table` let go of). 0 where `src` is not one font of tables (a collection, Type 1).
+static int with_table(const char *src, const char *tag, GString *table, const char *dst) {
+  char *d = NULL;
+  gsize n = 0;
+  int found = 0;
+  if (g_file_get_contents(src, &d, &n, NULL) && n >= 12 && (!memcmp(d, "\0\1\0\0", 4) || !memcmp(d, "OTTO", 4))) {
+    GString *out = g_string_new_len(d, (gssize)n);
+    while (out->len % 4) g_string_append_c(out, 0);
+    size_t at = out->len, len = table->len;
+    g_string_append_len(out, table->str, (gssize)len);
+    int tables = (uint8_t)out->str[4] << 8 | (uint8_t)out->str[5];
+    for (int t = 0; t < tables && !found; t++) {
+      uint8_t *e = (uint8_t *)out->str + 12 + 16 * t;
+      if (memcmp(e, tag, 4)) continue;
+      for (int k = 0; k < 4; k++) {
+        e[8 + k] = (uint8_t)(at >> (24 - 8 * k));
+        e[12 + k] = (uint8_t)(len >> (24 - 8 * k));
+      }
+      found = 1;
+    }
+    found = found && g_file_set_contents(dst, out->str, (gssize)out->len, NULL);
+    g_string_free(out, TRUE);
+  }
+  g_free(d);
+  g_string_free(table, TRUE);
+  return found;
+}
+
+// The font file `src` written to `dst` with its family called `family`. 0 where it cannot be (with_table).
+static int renamed(const char *src, const char *family, const char *dst) {
+  GString *name = g_string_new(NULL);
+  size_t units = strlen(family);
+  // (family, style, full name, PostScript's; Windows, Unicode, English; the style "Regular", every other the family's)
+  static const int ids[4] = {1, 2, 4, 6};
+  static const char regular[] = "Regular";
+  put16(name, 0), put16(name, 4), put16(name, 6 + 4 * 12);
+  for (int i = 0; i < 4; i++) {
+    int style = ids[i] == 2;
+    put16(name, 3), put16(name, 1), put16(name, 0x409), put16(name, (unsigned)ids[i]);
+    put16(name, (unsigned)((style ? strlen(regular) : units) * 2)), put16(name, (unsigned)(style ? units * 2 : 0));
+  }
+  for (const char *c = family; *c; c++) put16(name, (unsigned char)*c);
+  for (const char *c = regular; *c; c++) put16(name, (unsigned char)*c);
+  return with_table(src, "name", name, dst);
+}
+
+// The font file at `path` left with the ten digits alone, as a cut for figures is: a character map of nothing else.
+static int digits_alone(const char *path) {
+  hb_blob_t *blob = hb_blob_create_from_file(path);
+  hb_face_t *face = hb_face_create(blob, 0);
+  hb_font_t *font = hb_font_create(face);
+  GString *map = g_string_new(NULL);
+  // (one map, Windows' of all of Unicode, in format 12: a group a digit, its first and last character and its glyph)
+  put16(map, 0), put16(map, 1), put16(map, 3), put16(map, 10), put32(map, 12);
+  put16(map, 12), put16(map, 0), put32(map, 16 + 10 * 12), put32(map, 0), put32(map, 10);
+  for (unsigned c = '0'; c <= '9'; c++) {
+    hb_codepoint_t glyph = 0;
+    hb_font_get_nominal_glyph(font, c, &glyph);
+    put32(map, c), put32(map, c), put32(map, glyph);
+  }
+  hb_font_destroy(font);
+  hb_face_destroy(face);
+  hb_blob_destroy(blob);
+  return with_table(path, "cmap", map, path);
+}
+
+// Whether face `f` is drawn in the file at `path`.
+static int drawn_from(int f, const char *path) {
+  init();
+  PangoLayout *l = make_layout("H", -1, 40.0, 400, f << 8);
+  PangoLayoutLine *line = pango_layout_get_line_readonly(l, 0);
+  PangoFont *font = (line && line->runs) ? ((PangoGlyphItem *)line->runs->data)->item->analysis.font : NULL;
+  FcChar8 *file = NULL;
+  int is = font && FcPatternGetString(pango_fc_font_get_pattern(PANGO_FC_FONT(font)), FC_FILE, 0, &file) == FcResultMatch &&
+           !strcmp((char *)file, path);
+  g_object_unref(l);
+  return is;
+}
+
+// How wide `words` are, asked for by family `family`, or in face `f` where it is none, at `weight`.
+static double wide_as_weight(const char *words, const char *family, int f, int weight) {
+  init();
+  PangoLayout *l = make_layout(words, -1, 40.0, weight, f << 8);
+  if (family) {
+    PangoFontDescription *d = desc_with(family, 40.0, weight, 0);
+    pango_layout_set_font_description(l, d);
+    pango_font_description_free(d);
+  }
+  int w = 0;
+  pango_layout_get_size(l, &w, NULL);
+  g_object_unref(l);
+  return w / (double)PANGO_SCALE;
+}
+
+static double wide_as(const char *words, const char *family, int f) { return wide_as_weight(words, family, f, 400); }
+
+// How wide some words are in face `f`, upright and at a book's weight (or a given weight).
+static double wide_in(int f) { return wide_as("Wimmill 0123", NULL, f); }
+static double wide_in_weight(int f, int weight) { return wide_as_weight("Wimmill 0123", NULL, f, weight); }
+
+static gint str_order(gconstpointer a, gconstpointer b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// The installed files that have the words' letters (a file of emoji or of symbols has them drawn in another), by path
+// for a stable choice.
+static GPtrArray *letter_files(void) {
+  FcPattern *pat = FcPatternCreate();
+  FcObjectSet *os = FcObjectSetBuild(FC_FILE, FC_FAMILY, FC_CHARSET, NULL);
+  FcFontSet *fs = FcFontList(NULL, pat, os);
+  GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; fs && i < fs->nfont; i++) {
+    FcChar8 *file = NULL;
+    FcCharSet *has = NULL;
+    if (FcPatternGetCharSet(fs->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, 'W')) continue;
+    if (FcPatternGetString(fs->fonts[i], FC_FILE, 0, &file) == FcResultMatch) g_ptr_array_add(files, g_strdup((char *)file));
+  }
+  if (fs) FcFontSetDestroy(fs);
+  FcObjectSetDestroy(os);
+  FcPatternDestroy(pat);
+  g_ptr_array_sort(files, str_order);
+  return files;
+}
+
+// The first two of `files` whose words are not as wide (`two`), and how wide some words are in each (`wide`); `one` and
+// `other` written for it. 0 where there are none.
+static int two_files(const GPtrArray *files, const char *one, const char *other, const char *two[2], double wide[2]) {
+  int n = 0;
+  for (guint i = 0; i < files->len && n < 2; i++) {
+    const char *file = files->pdata[i], *at = n ? other : one;
+    char alone[64];
+    // (each measured under a name nothing else has)
+    snprintf(alone, sizeof alone, "Invar Alone %u", i);
+    if (!renamed(file, alone, at) || !mb_host_face_add(20, mstr(at), 0)) continue;
+    double w = wide_in(20);
+    int own = drawn_from(20, at);
+    mb_host_face_clear(20);
+    check(own, "face 20 is not drawn in the one file it was given (%s, called '%s')", file, alone);
+    if (!own) break;
+    if (!n || fabs(w - wide[0]) > 4.0) two[n] = file, wide[n++] = w;
+  }
+  return n == 2;
+}
+
+// Files that call their families the same, each given to a face of its own: each face is drawn in its own file. So is a
+// file called as a family installed here is, the installed one never taken for it. One more file given to a face is one
+// more cut of it, whatever family it says (the face goes by the name it had); a face given up, then given the other
+// file, is drawn in that alone. What a file has none of is looked for as by the name it gives. Such a face's name for
+// its files is nobody else's to see: no family by it is listed.
+static void faces_of_one_name(void) {
+  int before = failures;
+  GPtrArray *files = letter_files();
+  char *dir = g_dir_make_tmp("invar-text-XXXXXX", NULL);
+  check(dir != NULL, "no directory for the test's fonts");
+  char *one = g_build_filename(dir ? dir : "", "one.ttf", NULL), *two = g_build_filename(dir ? dir : "", "two.ttf", NULL),
+       *like = g_build_filename(dir ? dir : "", "like & <so>.ttf", NULL);
+  const char *pair[2];
+  double wide[2];
+  if (!dir || !two_files(files, one, two, pair, wide)) {
+    printf("faces_of_one_name: skipped (no two installed font files of different widths)\n");
+  } else {
+    const char *first = pair[0], *second = pair[1];
+    double w_one = wide[0], w_two = wide[1];
+    check(renamed(first, "Invar Twins", one) && renamed(second, "Invar Twins", two), "two files of one name");
+    check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(two), 0), "faces 17 and 18 taken");
+    check(fabs(wide_in(17) - w_one) < 0.01, "face 17 is %g wide in its own file, drawn %g", w_one, wide_in(17));
+    check(fabs(wide_in(18) - w_two) < 0.01, "face 18 is %g wide in its own file, drawn %g", w_two, wide_in(18));
+
+    // (called as a family installed here is: the one of the two that is not as wide as the installed)
+    char *fam = some_family();
+    if (fam && g_str_is_ascii(fam)) {
+      check(mb_host_face_add_family(19, mstr(fam)), "face 19 taken");
+      double installed = wide_in(19);
+      int f_one = fabs(installed - w_one) > 2.0;
+      double w_like = f_one ? w_one : w_two;
+      check(renamed(f_one ? first : second, fam, like) && mb_host_face_add(19, mstr(like), 0), "a file called %s taken",
+            fam);
+      check(fabs(wide_in(19) - w_like) < 0.01, "face 19, its file called %s, is %g wide in it, drawn %g (installed %g)",
+            fam, w_like, wide_in(19), installed);
+    } else {
+      printf("faces_of_one_name: a file called as an installed family skipped (%s)\n", fam ? fam : "none installed");
+    }
+
+    // (one more file of the name: one more weight of the same face)
+    face_pick was, now;
+    pick_face(17 << 8, &was);
+    size_t rules_before = face_rules_added;
+    check(mb_host_face_add(17, mstr(one), 400) && mb_host_face_add(17, mstr(one), 700),
+          "face 17 repeated same file taken");
+    check(face_rules_added == rules_before,
+          "repeated mb_host_face_add with same (path, family, name) added %zu rules", face_rules_added - rules_before);
+    check(mb_host_face_add(17, mstr(two), 700), "face 17 takes another weight");
+    pick_face(17 << 8, &now);
+    check(strncmp(now.family, FACE_NAME, strlen(FACE_NAME)) == 0 && strstr(now.family, ", Invar Twins") != NULL &&
+              strcmp(faces[17].files, "Invar Twins") == 0,
+          "face 17 given another weight: set in '%s' (files='%s', before '%s')", now.family, faces[17].files, was.family);
+    // (and one that says a family of its own, as a cut made smaller may: a cut of it all the same)
+    check(renamed(second, "Invar Twins Medium", like) && mb_host_face_add(17, mstr(like), 500), "a cut of another name taken");
+    pick_face(17 << 8, &now);
+    check(strncmp(now.family, FACE_NAME, strlen(FACE_NAME)) == 0 && strstr(now.family, ", Invar Twins") != NULL &&
+              strcmp(faces[17].files, "Invar Twins") == 0,
+          "face 17 given a cut of another name: set in '%s' (files='%s', before '%s')", now.family, faces[17].files,
+          was.family);
+    mb_host_face_clear(17);
+    check(mb_host_face_add(17, mstr(two), 0), "face 17 taken again");
+    check(fabs(wide_in(17) - w_two) < 0.01, "face 17 given up, then given the other file (%g wide): drawn %g", w_two,
+          wide_in(17));
+    // (read as often as it is given, it goes by at most one FACE_NAME alias per pattern,
+    // and repeated clear+add cycles reach a steady state with 0 extra Fontconfig scan rules or patterns)
+    size_t rules_steady = face_rules_added;
+    FcFontSet *given_before = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    int nfont_steady = given_before ? given_before->nfont : 0;
+    for (int i = 0; i < 10; i++) {
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(two), 0), "face 17 clear+add cycle %d taken", i);
+    }
+    check(face_rules_added == rules_steady,
+          "clear+add(17, two) x10 added %zu extra scan rules (expected 0)", face_rules_added - rules_steady);
+    FcFontSet *given = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    check((given ? given->nfont : 0) == nfont_steady,
+          "clear+add(17, two) x10 grew FcSetApplication nfont %d -> %d", nfont_steady, given ? given->nfont : 0);
+    for (int k = 0; given && k < given->nfont; k++) {
+      FcChar8 *too = NULL;
+      int names = 0;
+      for (int v = 0; FcPatternGetString(given->fonts[k], FC_FAMILY, v, &too) == FcResultMatch; v++)
+        names += strncmp((char *)too, FACE_NAME, strlen(FACE_NAME)) == 0;
+      check(names <= 1, "a file read once goes by %d names of faces", names);
+    }
+
+    // (two slots alternating one/two and sharing one: steady-state 0 extra scan rules, strict width isolation)
+    mb_host_face_clear(17);
+    mb_host_face_clear(18);
+    check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(two), 0), "warmup 17/18 solo");
+    size_t rules_alt = face_rules_added;
+    for (int i = 0; i < 10; i++) {
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      if (i % 3 == 0) {
+        check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(two), 0), "alt cycle %d (one/two)", i);
+        check(fabs(wide_in(17) - w_one) < 0.01 && fabs(wide_in(18) - w_two) < 0.01,
+              "alt cycle %d widths: 17=%g (exp %g), 18=%g (exp %g)", i, wide_in(17), w_one, wide_in(18), w_two);
+      } else if (i % 3 == 1) {
+        check(mb_host_face_add(17, mstr(two), 0) && mb_host_face_add(18, mstr(one), 0), "alt cycle %d (two/one)", i);
+        check(fabs(wide_in(17) - w_two) < 0.01 && fabs(wide_in(18) - w_one) < 0.01,
+              "alt cycle %d widths: 17=%g (exp %g), 18=%g (exp %g)", i, wide_in(17), w_two, wide_in(18), w_one);
+      } else {
+        check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(one), 0), "alt cycle %d (one/one)", i);
+        check(fabs(wide_in(17) - w_one) < 0.01 && fabs(wide_in(18) - w_one) < 0.01,
+              "alt cycle %d widths: 17=%g, 18=%g (exp %g)", i, wide_in(17), wide_in(18), w_one);
+      }
+    }
+    check(face_rules_added == rules_alt,
+          "alternating 17/18 x10 added %zu extra scan rules (expected 0)", face_rules_added - rules_alt);
+
+    // (two slots sharing one's group, then slot 17 appends second weight two: slot 18 stays isolated at w_one)
+    mb_host_face_clear(17);
+    mb_host_face_clear(18);
+    check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(one), 0), "17/18 share one");
+    check(mb_host_face_add(17, mstr(two), 700), "17 appends second weight two while 18 shares one");
+    check(fabs(wide_in(18) - w_one) < 0.01, "slot 18 polluted after slot 17 appended two: drawn %g (exp %g)",
+          wide_in(18), w_one);
+
+    // (unshared multi-weight clear+add cycle x10: steady state adds 0 scan rules and 0 FcSetApplication patterns)
+    mb_host_face_clear(17);
+    mb_host_face_clear(18);
+    for (int i = 0; i < 2; i++) {
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(one), 400) && mb_host_face_add(17, mstr(two), 700),
+            "unshared multi-weight warmup %d", i);
+    }
+    size_t rules_mw = face_rules_added;
+    FcFontSet *fs_mw0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    int nfont_mw0 = fs_mw0 ? fs_mw0->nfont : 0;
+    for (int i = 0; i < 10; i++) {
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(one), 400) && mb_host_face_add(17, mstr(two), 700),
+            "unshared multi-weight cycle %d", i);
+    }
+    FcFontSet *fs_mw1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    int nfont_mw1 = fs_mw1 ? fs_mw1->nfont : 0;
+    check(face_rules_added == rules_mw,
+          "unshared multi-weight clear+add x10 added %zu extra scan rules (expected 0)", face_rules_added - rules_mw);
+    check(nfont_mw1 == nfont_mw0,
+          "unshared multi-weight clear+add x10 grew FcSetApplication nfont %d -> %d (expected 0)", nfont_mw0, nfont_mw1);
+
+    // (shared solo slot 18 + forked multi-weight slot 17 cycle x10: 0 extra rules, 0 extra patterns, slot 18 isolated)
+    mb_host_face_clear(17);
+    mb_host_face_clear(18);
+    check(mb_host_face_add(18, mstr(one), 400), "slot 18 holds solo one");
+    mb_host_face_clear(17);
+    check(mb_host_face_add(17, mstr(one), 400) && mb_host_face_add(17, mstr(two), 700),
+          "shared fork multi-weight warmup");
+    size_t rules_sh = face_rules_added;
+    FcFontSet *fs_sh0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    int nfont_sh0 = fs_sh0 ? fs_sh0->nfont : 0;
+    for (int i = 0; i < 10; i++) {
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(one), 400) && mb_host_face_add(17, mstr(two), 700),
+            "shared fork multi-weight cycle %d", i);
+      check(fabs(wide_in(18) - w_one) < 0.01, "shared fork cycle %d polluted slot 18: drawn %g (exp %g)",
+            i, wide_in(18), w_one);
+    }
+    FcFontSet *fs_sh1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    int nfont_sh1 = fs_sh1 ? fs_sh1->nfont : 0;
+    check(face_rules_added == rules_sh,
+          "shared fork multi-weight x10 added %zu extra scan rules (expected 0)", face_rules_added - rules_sh);
+    check(nfont_sh1 == nfont_sh0,
+          "shared fork multi-weight x10 grew FcSetApplication nfont %d -> %d (expected 0)", nfont_sh0, nfont_sh1);
+
+    // (verify real weight selection 400 vs 700 when a Regular + Bold pair of distinct widths is installed)
+    {
+      const char *reg_src = NULL, *bold_src = NULL;
+      double w_reg = 0.0, w_bold = 0.0;
+      char *w_reg_f = g_build_filename(dir, "w_reg.ttf", NULL);
+      char *w_bold_f = g_build_filename(dir, "w_bold.ttf", NULL);
+      for (guint i = 0; i < files->len && (!reg_src || !bold_src); i++) {
+        const char *fsrc = files->pdata[i];
+        int cnt = 0, wt = -1;
+        FcPattern *qp = FcFreeTypeQuery((const FcChar8 *)fsrc, 0, NULL, &cnt);
+        int has_wt = qp && FcPatternGetInteger(qp, FC_WEIGHT, 0, &wt) == FcResultMatch;
+        if (qp) FcPatternDestroy(qp);
+        if (!has_wt) continue;
+        if (!reg_src && wt <= FC_WEIGHT_REGULAR) {
+          if (renamed(fsrc, "Invar Weight Pair", w_reg_f) && mb_host_face_add(20, mstr(w_reg_f), 400)) {
+            w_reg = wide_in_weight(20, 400);
+            mb_host_face_clear(20);
+            reg_src = fsrc;
+          }
+        } else if (!bold_src && wt >= FC_WEIGHT_BOLD) {
+          if (renamed(fsrc, "Invar Weight Pair", w_bold_f) && mb_host_face_add(20, mstr(w_bold_f), 700)) {
+            double wb = wide_in_weight(20, 700);
+            mb_host_face_clear(20);
+            if (!reg_src || fabs(wb - w_reg) > 1.0) {
+              w_bold = wb;
+              bold_src = fsrc;
+            }
+          }
+        }
+      }
+      check(reg_src && bold_src && fabs(w_bold - w_reg) > 1.0,
+            "weight pair 400+700 must be found on host (w_reg=%g, w_bold=%g)", w_reg, w_bold);
+      if (reg_src && bold_src && fabs(w_bold - w_reg) > 1.0) {
+        mb_host_face_clear(17);
+        check(mb_host_face_add(17, mstr(w_reg_f), 400) && mb_host_face_add(17, mstr(w_bold_f), 700),
+              "weight pair 400+700 added");
+        double got_400 = wide_in_weight(17, 400), got_700 = wide_in_weight(17, 700);
+        check(fabs(got_400 - w_reg) < 0.01, "weight 400 mismatch: %g (exp %g)", got_400, w_reg);
+        check(fabs(got_700 - w_bold) < 0.01, "weight 700 mismatch: %g (exp %g)", got_700, w_bold);
+        printf("faces_of_one_name: weight pair verified (400=%g, 700=%g)\n", got_400, got_700);
+      }
+      g_unlink(w_reg_f);
+      g_unlink(w_bold_f);
+      g_free(w_reg_f);
+      g_free(w_bold_f);
+    }
+
+    // (clear + mb_host_face_add_bytes x10 with identical bytes -> 0 extra rules, 0 extra nfont, 0 extra temp files)
+    {
+      gchar *raw_bytes = NULL;
+      gsize raw_len = 0;
+      check(g_file_get_contents(one, &raw_bytes, &raw_len, NULL) && raw_len > 0, "read one.ttf bytes");
+      if (raw_bytes && raw_len > 0) {
+        moonbit_bytes_t mb = moonbit_make_bytes((int32_t)raw_len, 0);
+        memcpy(mb, raw_bytes, raw_len);
+        mb_host_face_clear(17);
+        check(mb_host_face_add_bytes(17, mb, 400), "add_bytes warmup");
+        size_t rules_b0 = face_rules_added;
+        FcFontSet *fs_b0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+        int nfont_b0 = fs_b0 ? fs_b0->nfont : 0;
+        int nfiles_b0 = n_font_files;
+        for (int i = 0; i < 10; i++) {
+          mb_host_face_clear(17);
+          check(mb_host_face_add_bytes(17, mb, 400), "add_bytes cycle %d", i);
+        }
+        FcFontSet *fs_b1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+        int nfont_b1 = fs_b1 ? fs_b1->nfont : 0;
+        check(face_rules_added == rules_b0, "add_bytes x10 added %zu rules (expected 0)", face_rules_added - rules_b0);
+        check(nfont_b1 == nfont_b0, "add_bytes x10 grew nfont %d -> %d (expected 0)", nfont_b0, nfont_b1);
+        check(n_font_files == nfiles_b0, "add_bytes x10 grew temp files %d -> %d (expected 0)", nfiles_b0, n_font_files);
+
+        // (a) Unlinking the cached temp file (ENOENT) recovers by rewriting to the exact same path.
+        const char *cached_path = n_font_files > 0 ? font_files[n_font_files - 1].path : NULL;
+        check(cached_path != NULL && g_unlink(cached_path) == 0, "unlink cached byte-font temp file");
+        mb_host_face_clear(17);
+        check(mb_host_face_add_bytes(17, mb, 400), "add_bytes ENOENT recovery");
+        check(n_font_files == nfiles_b0, "add_bytes ENOENT recovery grew temp files %d -> %d", nfiles_b0, n_font_files);
+        check(cached_path && access(cached_path, R_OK) == 0, "add_bytes ENOENT recovery restored same path");
+
+        // (b) Non-ENOENT read error (e.g. EACCES via chmod 0000) must fail closed without overwriting.
+        if (cached_path && geteuid() != 0) {
+          check(chmod(cached_path, 0000) == 0, "chmod 0000 cached byte-font");
+          mb_host_face_clear(17);
+          check(!mb_host_face_add_bytes(17, mb, 400), "add_bytes EACCES must fail closed");
+          check(n_font_files == nfiles_b0, "add_bytes EACCES grew temp files %d -> %d", nfiles_b0, n_font_files);
+          struct stat st_acc = {0};
+          check(stat(cached_path, &st_acc) == 0 && (st_acc.st_mode & 0777) == 0000,
+                "add_bytes EACCES must not overwrite unreadable file");
+          check(chmod(cached_path, 0600) == 0, "restore chmod 0600 cached byte-font");
+        }
+
+        // (c) Invalid bytes failing face_take must unlink temp file and leave 0 cache entries and 0 files on disk.
+        static const char bad_payload[] = "not-a-valid-font-payload-for-invar";
+        moonbit_bytes_t bad_mb = moonbit_make_bytes((int32_t)sizeof(bad_payload), 0);
+        memcpy(bad_mb, bad_payload, sizeof(bad_payload));
+        uint8_t bad_sha[32];
+        char bad_hex[65];
+        sha256_bytes((const uint8_t *)bad_payload, sizeof(bad_payload), bad_sha);
+        sha256_hex(bad_sha, bad_hex);
+        char bad_fname[128];
+        snprintf(bad_fname, sizeof bad_fname, "%d-%s-%zu-0.font", (int)getpid(), bad_hex, sizeof(bad_payload));
+        char *bad_dir = g_build_filename(g_get_user_runtime_dir(), "invar-fonts", NULL);
+        char *bad_expected_path = g_build_filename(bad_dir, bad_fname, NULL);
+        int nfiles_bad0 = n_font_files;
+        mb_host_face_clear(17);
+        check(!mb_host_face_add_bytes(17, bad_mb, 400), "add_bytes invalid payload must fail");
+        check(n_font_files == nfiles_bad0, "add_bytes invalid payload leaked cache entry %d -> %d",
+              nfiles_bad0, n_font_files);
+        check(access(bad_expected_path, F_OK) != 0, "add_bytes invalid payload left temp file on disk: %s",
+              bad_expected_path);
+        g_free(bad_expected_path);
+        g_free(bad_dir);
+        free((uint32_t *)bad_mb - 2);
+        free((uint32_t *)mb - 2);
+        g_free(raw_bytes);
+      }
+    }
+
+    // (slots 17/18 share z.ttf, then unlink(z.ttf); repeated add(17, a.ttf) x10 must all fail with 0 rule/nfont growth)
+    {
+      char *zf = g_build_filename(dir, "z_gone.ttf", NULL);
+      char *af = g_build_filename(dir, "a_new.ttf", NULL);
+      check(renamed(first, "Invar GoneZ", zf) && renamed(second, "Invar GoneZ", af), "prepare z_gone and a_new");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      check(mb_host_face_add(17, mstr(zf), 400) && mb_host_face_add(18, mstr(zf), 400), "17/18 share z_gone");
+      g_unlink(zf);
+      size_t rules_z0 = face_rules_added;
+      FcFontSet *fs_z0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_z0 = fs_z0 ? fs_z0->nfont : 0;
+      for (int i = 0; i < 10; i++) {
+        check(!mb_host_face_add(17, mstr(af), 700), "fork with unlinked z_gone cycle %d should fail", i);
+      }
+      FcFontSet *fs_z1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_z1 = fs_z1 ? fs_z1->nfont : 0;
+      check(face_rules_added == rules_z0, "unlinked fork x10 leaked %zu rules (expected 0)", face_rules_added - rules_z0);
+      check(nfont_z1 == nfont_z0, "unlinked fork x10 leaked nfont %d -> %d (expected 0)", nfont_z0, nfont_z1);
+      g_unlink(af);
+      g_free(zf);
+      g_free(af);
+    }
+
+    // (dynamic OOM fault injection across every allocation in face_take — both solo and multi-file groups ->
+    // 0 state published, 0 rule leaks, 0 nfont leaks, strict isolation preserved)
+    {
+      char *fa = g_build_filename(dir, "oom_a.ttf", NULL);
+      char *fb = g_build_filename(dir, "oom_b.ttf", NULL);
+      check(renamed(first, "Invar OOM", fa) && renamed(second, "Invar OOM", fb), "prepare oom_a and oom_b");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      int oom_solo_hits = 0;
+      for (int fail_at = 1; fail_at <= 64; fail_at++) {
+        size_t rules_o0 = face_rules_added;
+        FcFontSet *fs_o0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+        int nfont_o0 = fs_o0 ? fs_o0->nfont : 0;
+        face_alloc_fail_countdown = fail_at;
+        int res = mb_host_face_add(17, mstr(fa), 400);
+        int fired = (face_alloc_fail_countdown == 0);
+        face_alloc_fail_countdown = 0;
+        if (fired) {
+          oom_solo_hits++;
+          FcFontSet *fs_o1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+          int nfont_o1 = fs_o1 ? fs_o1->nfont : 0;
+          check(!res, "solo OOM at alloc #%d should fail", fail_at);
+          check(!faces[17].has && faces[17].slot_files_n == 0, "solo OOM at alloc #%d published partial slot state", fail_at);
+          check(face_rules_added == rules_o0, "solo OOM at alloc #%d leaked %zu rules", fail_at, face_rules_added - rules_o0);
+          check(nfont_o1 == nfont_o0, "solo OOM at alloc #%d leaked nfont %d -> %d", fail_at, nfont_o0, nfont_o1);
+        } else {
+          check(res == 1, "solo OOM loop expected success after %d steps", oom_solo_hits);
+          break;
+        }
+      }
+      check(oom_solo_hits >= 4, "solo OOM injection hit only %d steps", oom_solo_hits);
+
+      // Now slot 17 holds oom_a.ttf and slot 18 shares oom_a.ttf: inject OOM across every allocation of the multi-file fork!
+      check(mb_host_face_add(18, mstr(fa), 400), "slot 18 share oom_a before multi-file OOM");
+      int oom_multi_hits = 0;
+      for (int fail_at = 1; fail_at <= 64; fail_at++) {
+        size_t rules_m0 = face_rules_added;
+        FcFontSet *fs_m0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+        int nfont_m0 = fs_m0 ? fs_m0->nfont : 0;
+        size_t slot17_n0 = faces[17].slot_files_n;
+        face_alloc_fail_countdown = fail_at;
+        int res = mb_host_face_add(17, mstr(fb), 700);
+        int fired = (face_alloc_fail_countdown == 0);
+        face_alloc_fail_countdown = 0;
+        if (fired) {
+          oom_multi_hits++;
+          FcFontSet *fs_m1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+          int nfont_m1 = fs_m1 ? fs_m1->nfont : 0;
+          check(!res, "multi OOM at alloc #%d should fail", fail_at);
+          check(faces[17].slot_files_n == slot17_n0, "multi OOM at alloc #%d mutated slot 17 files", fail_at);
+          check(face_rules_added == rules_m0, "multi OOM at alloc #%d leaked %zu rules", fail_at, face_rules_added - rules_m0);
+          check(nfont_m1 == nfont_m0, "multi OOM at alloc #%d leaked nfont %d -> %d", fail_at, nfont_m0, nfont_m1);
+        } else {
+          check(res == 1, "multi OOM loop expected success after %d steps", oom_multi_hits);
+          break;
+        }
+      }
+      check(oom_multi_hits >= 4, "multi OOM injection hit only %d steps", oom_multi_hits);
+      printf("faces_of_one_name: OOM injection verified (solo=%d steps, multi=%d steps)\n",
+             oom_solo_hits, oom_multi_hits);
+      // Subsequent solo add of B in slot 18 must work cleanly with strict isolation.
+      mb_host_face_clear(18);
+      check(mb_host_face_add(18, mstr(fb), 400), "slot 18 solo add B after OOM tests");
+      check(fabs(wide_in(18) - w_two) < 0.01, "slot 18 width after OOM tests: %g (exp %g)", wide_in(18), w_two);
+      g_unlink(fa);
+      g_unlink(fb);
+      g_free(fa);
+      g_free(fb);
+    }
+
+    // (partial AddFile failure: slots 17/18 share A -> slot 17 adds B and 2nd FcConfigAppFontAddFile fails after A
+    // was written under alias N -> unrelated slot 19 loads same-family C and must measure pure C, never polluted by A)
+    {
+      char *pa = g_build_filename(dir, "partial_a.ttf", NULL);
+      char *pb = g_build_filename(dir, "partial_b.ttf", NULL);
+      char *pc = g_build_filename(dir, "partial_c.ttf", NULL);
+      check(renamed(first, "Invar Partial", pa) && renamed(second, "Invar Partial", pb) &&
+                renamed(second, "Invar Partial", pc),
+            "prepare partial_a, partial_b, partial_c");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      check(mb_host_face_add(17, mstr(pa), 400) && mb_host_face_add(18, mstr(pa), 400),
+            "slots 17/18 share partial_a");
+      char *pb_canon = realpath(pb, NULL);
+      const char *pb_match = pb_canon ? pb_canon : pb;
+      size_t groups_before = face_groups_n;
+      face_add_file_fail_hits = 0;
+      face_add_file_fail_path = pb_match;
+      int res_fail = mb_host_face_add(17, mstr(pb), 700);
+      check(!res_fail && face_add_file_fail_hits == 1,
+            "initial path-targeted FcConfigAppFontAddFile failure on B must fire once (hits=%d)",
+            face_add_file_fail_hits);
+      check(face_groups_n == groups_before + 1 && face_groups[groups_before].ready == 0,
+            "partial failure must register ready=0 FaceGroup");
+      char failed_alias[128];
+      snprintf(failed_alias, sizeof failed_alias, "%s", face_groups[groups_before].name);
+      // Retrying the exact same set {A, B} 10 times while B keeps failing AddFile (matched by canonical path of B)
+      // must reuse the ready=0 group alias with 0 extra scan rules and 0 extra FcSetApplication patterns.
+      size_t rules_p0 = face_rules_added;
+      FcFontSet *fs_p0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_p0 = fs_p0 ? fs_p0->nfont : 0;
+      face_add_file_fail_hits = 0;
+      for (int i = 0; i < 10; i++) {
+        int retry_res = mb_host_face_add(17, mstr(pb), 700);
+        check(!retry_res, "same-set AddFile retry %d must fail on B", i);
+        check(face_groups[groups_before].ready == 0, "group must remain ready=0 during retry %d", i);
+      }
+      face_add_file_fail_path = NULL;
+      FcFontSet *fs_p1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_p1 = fs_p1 ? fs_p1->nfont : 0;
+      check(face_add_file_fail_hits == 10,
+            "same-set AddFile retry x10 expected 10 hits on B path, got %d", face_add_file_fail_hits);
+      check(face_groups_n == groups_before + 1,
+            "same-set AddFile retry x10 grew face_groups_n %zu -> %zu", groups_before + 1, face_groups_n);
+      check(face_rules_added == rules_p0,
+            "same-set AddFile retry x10 added %zu extra scan rules (expected 0)", face_rules_added - rules_p0);
+      check(nfont_p1 == nfont_p0,
+            "same-set AddFile retry x10 grew FcSetApplication nfont %d -> %d (expected 0)", nfont_p0, nfont_p1);
+      // Unrelated slot 19 loads partial_c and must get a fresh alias (strictly pure C, never polluted by A).
+      check(mb_host_face_add(19, mstr(pc), 400), "unrelated slot 19 loads partial_c after partial failure");
+      check(fabs(wide_in(19) - w_two) < 0.01,
+            "slot 19 polluted by partial_a after failed alias: drawn %g (exp %g)", wide_in(19), w_two);
+      check(fabs(wide_in(18) - w_one) < 0.01 && fabs(wide_in(17) - w_one) < 0.01,
+            "slots 17/18 width changed after failed fork: 17=%g 18=%g (exp %g)", wide_in(17), wide_in(18), w_one);
+      // Recovery: clearing the fault injection and calling add(17, B) reuses the exact same alias, flips ready=1, and
+      // switches slot 17 into that group.
+      check(mb_host_face_add(17, mstr(pb), 700), "recovery add(17, B) after clearing path fault must succeed");
+      check(face_groups[groups_before].ready == 1, "recovered group must transition ready=0 -> ready=1");
+      check(strcmp(faces[17].family, failed_alias) == 0,
+            "recovery must reuse alias '%s', got '%s'", failed_alias, faces[17].family);
+      free(pb_canon);
+      mb_host_face_clear(19);
+      g_unlink(pa);
+      g_unlink(pb);
+      g_unlink(pc);
+      g_free(pa);
+      g_free(pb);
+      g_free(pc);
+    }
+
+    // (alternating retries of two failing sets {A, B} on slot 17 and {B} on slot 18 while B fails AddFile:
+    // pre-flight probe catches B before touching cfg, so from BEFORE the very first failing call through 10
+    // alternating retry rounds, face_rules_added and FcSetApplication nfont grow by strictly 0;
+    // clearing the fault lets both slots recover and select their expected fonts)
+    {
+      char *aa = g_build_filename(dir, "alt_a.ttf", NULL);
+      char *ab = g_build_filename(dir, "alt_b.ttf", NULL);
+      check(renamed(first, "Invar Alt", aa) && renamed(second, "Invar Alt", ab), "prepare alt_a, alt_b");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      check(mb_host_face_add(17, mstr(aa), 400), "slot 17 loads alt_a");
+      char *ab_canon = realpath(ab, NULL);
+      const char *ab_match = ab_canon ? ab_canon : ab;
+      size_t rules_pre = face_rules_added;
+      FcFontSet *fs_pre = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_pre = fs_pre ? fs_pre->nfont : 0;
+      face_add_file_fail_hits = 0;
+      face_add_file_fail_path = ab_match;
+      check(!mb_host_face_add(17, mstr(ab), 700), "round 0: slot 17 {A,B} fails on B");
+      check(!mb_host_face_add(18, mstr(ab), 400), "round 0: slot 18 {B} fails on B");
+      size_t groups_r0 = face_groups_n;
+      for (int i = 0; i < 10; i++) {
+        check(!mb_host_face_add(17, mstr(ab), 700), "alt retry %d: slot 17 fails on B", i);
+        check(!mb_host_face_add(18, mstr(ab), 400), "alt retry %d: slot 18 fails on B", i);
+      }
+      face_add_file_fail_path = NULL;
+      FcFontSet *fs_post = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_post = fs_post ? fs_post->nfont : 0;
+      check(face_add_file_fail_hits == 22, "alt retry expected 22 B hits (round 0 + 10 rounds), got %d",
+            face_add_file_fail_hits);
+      check(face_rules_added == rules_pre,
+            "alt retry grew face_rules_added %zu -> %zu from pre-failure baseline (expected 0)", rules_pre,
+            face_rules_added);
+      check(nfont_post == nfont_pre,
+            "alt retry grew FcSetApplication nfont %d -> %d from pre-failure baseline (expected 0)", nfont_pre,
+            nfont_post);
+      check(face_groups_n == groups_r0,
+            "alt retry x10 grew face_groups_n %zu -> %zu (expected 0 growth)", groups_r0, face_groups_n);
+      check(mb_host_face_add(17, mstr(ab), 700) && mb_host_face_add(18, mstr(ab), 400),
+            "both alternating slots recover after clearing B fault");
+      check(fabs(wide_in(18) - w_two) < 0.01,
+            "slot 18 width after alt recovery: %g (exp %g)", wide_in(18), w_two);
+      check(fabs(wide_in(17) - w_one) < 0.01 || fabs(wide_in(17) - w_two) < 0.01,
+            "slot 17 width after alt recovery: %g (exp %g or %g)", wide_in(17), w_one, w_two);
+      free(ab_canon);
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      g_unlink(aa);
+      g_unlink(ab);
+      g_free(aa);
+      g_free(ab);
+    }
+
+    // (TOCTOU countdown failure on real cfg after probe passes: slot 17/18 share A -> slot 17 adds B -> probe passes,
+    // real cfg 2nd AddFile fails on B after A was written under alias N -> unrelated slot 19 loads C cleanly ->
+    // retry resumes from file_done without re-adding A)
+    {
+      char *ta = g_build_filename(dir, "toctou_a.ttf", NULL);
+      char *tb = g_build_filename(dir, "toctou_b.ttf", NULL);
+      char *tc = g_build_filename(dir, "toctou_c.ttf", NULL);
+      check(renamed(first, "Invar Toctou", ta) && renamed(second, "Invar Toctou", tb) &&
+                renamed(second, "Invar Toctou", tc),
+            "prepare toctou_a, toctou_b, toctou_c");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      check(mb_host_face_add(17, mstr(ta), 400) && mb_host_face_add(18, mstr(ta), 400),
+            "slots 17/18 share toctou_a");
+      face_add_file_fail_countdown = 2;
+      check(!mb_host_face_add(17, mstr(tb), 700), "TOCTOU 2nd AddFile on real cfg must fail");
+      face_add_file_fail_countdown = 0;
+      check(mb_host_face_add(19, mstr(tc), 400), "slot 19 loads toctou_c after TOCTOU partial failure");
+      check(fabs(wide_in(19) - w_two) < 0.01, "slot 19 isolated from toctou_a: %g (exp %g)", wide_in(19), w_two);
+      check(mb_host_face_add(17, mstr(tb), 700), "slot 17 resumes and finishes {toctou_a, toctou_b}");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      g_unlink(ta);
+      g_unlink(tb);
+      g_unlink(tc);
+      g_free(ta);
+      g_free(tb);
+      g_free(tc);
+    }
+
+    // (FcConfig replacement: slot 18 loads a custom font -> FcConfigSetCurrent replaces global config ->
+    // only slot 19 adds a new font -> slot 18 must be replayed onto the new FcConfig and keep its exact width)
+    {
+      char *ca = g_build_filename(dir, "cfg_slot18.ttf", NULL);
+      char *cb = g_build_filename(dir, "cfg_slot19.ttf", NULL);
+      check(renamed(second, "Invar CfgReplay", ca) && renamed(first, "Invar CfgReplay", cb),
+            "prepare cfg_slot18 and cfg_slot19");
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      check(mb_host_face_add(18, mstr(ca), 700), "slot 18 loads cfg_slot18");
+      double w18_before = wide_in(18);
+      check(fabs(w18_before - w_two) < 0.01, "slot 18 initial width %g (exp %g)", w18_before, w_two);
+      FcConfig *fresh = FcInitLoadConfigAndFonts();
+      check(fresh && FcConfigSetCurrent(fresh), "FcConfigSetCurrent(fresh) succeeded");
+      if (fresh) FcConfigDestroy(fresh);
+      check(mb_host_face_add(19, mstr(cb), 400), "slot 19 loads cfg_slot19 on new FcConfig");
+      double w18_after = wide_in(18);
+      double w19_after = wide_in(19);
+      check(fabs(w18_after - w18_before) < 0.01,
+            "slot 18 lost custom font after FcConfig replacement: %g vs before %g", w18_after, w18_before);
+      check(fabs(w19_after - w_one) < 0.01,
+            "slot 19 width on new FcConfig: %g (exp %g)", w19_after, w_one);
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      g_unlink(ca);
+      g_unlink(cb);
+      g_free(ca);
+      g_free(cb);
+    }
+
+    // (FcConfig replacement self-slot preservation: slot 17 exclusively holds A -> FcConfigSetCurrent(fresh) ->
+    // appending B to slot 17 fails via fail_path -> slot 17's existing A must be replayed and keep width w_one ->
+    // clearing fail_path lets slot 17 append B and recover)
+    {
+      char *sa = g_build_filename(dir, "self_a.ttf", NULL);
+      char *sb = g_build_filename(dir, "self_b.ttf", NULL);
+      check(renamed(first, "Invar SelfReplay", sa) && renamed(second, "Invar SelfReplay", sb),
+            "prepare self_a and self_b");
+      mb_host_face_clear(17);
+      mb_host_face_clear(18);
+      check(mb_host_face_add(17, mstr(sa), 400), "slot 17 exclusively loads self_a");
+      check(fabs(wide_in(17) - w_one) < 0.01, "slot 17 initial self_a width %g (exp %g)", wide_in(17), w_one);
+      FcConfig *fresh = FcInitLoadConfigAndFonts();
+      check(fresh && FcConfigSetCurrent(fresh), "FcConfigSetCurrent(fresh) for self-slot test");
+      if (fresh) FcConfigDestroy(fresh);
+      char *sb_canon = realpath(sb, NULL);
+      face_add_file_fail_path = sb_canon ? sb_canon : sb;
+      check(!mb_host_face_add(17, mstr(sb), 700), "slot 17 append self_b fails on new FcConfig");
+      face_add_file_fail_path = NULL;
+      check(fabs(wide_in(17) - w_one) < 0.01,
+            "slot 17 lost exclusive self_a after failed append on new FcConfig: %g (exp %g)", wide_in(17), w_one);
+      // Also verify that appending a nonexistent path after FcConfigSetCurrent still syncs and replays slot 17!
+      FcConfig *fresh2 = FcInitLoadConfigAndFonts();
+      check(fresh2 && FcConfigSetCurrent(fresh2), "FcConfigSetCurrent(fresh2) for nonexistent-path replay test");
+      if (fresh2) FcConfigDestroy(fresh2);
+      check(!mb_host_face_add(17, mstr("/nonexistent-invar-test-font.ttf"), 0),
+            "nonexistent path append must fail");
+      check(fabs(wide_in(17) - w_one) < 0.01,
+            "slot 17 lost exclusive self_a after nonexistent-path append on new FcConfig: %g (exp %g)", wide_in(17),
+            w_one);
+      check(mb_host_face_add(17, mstr(sb), 700), "slot 17 append self_b succeeds after clearing fault");
+      check(fabs(wide_in(17) - w_one) < 0.01 || fabs(wide_in(17) - w_two) < 0.01,
+            "slot 17 width after self-slot recovery: %g", wide_in(17));
+      free(sb_canon);
+      mb_host_face_clear(17);
+      g_unlink(sa);
+      g_unlink(sb);
+      g_free(sa);
+      g_free(sb);
+    }
+
+    // (FcConfig replacement pending-replay retry on same FcConfig: slot 18 holds A -> FcConfigSetCurrent(fresh) ->
+    // fail_path=A makes slot 18 replay fail while slot 19 loads C -> clear fail_path -> another mb_host_face_add on
+    // the SAME FcConfig retries pending replay and restores slot 18's exact width)
+    {
+      char *ra = g_build_filename(dir, "pend_a.ttf", NULL);
+      char *rc = g_build_filename(dir, "pend_c.ttf", NULL);
+      char *rd = g_build_filename(dir, "pend_d.ttf", NULL);
+      check(renamed(second, "Invar PendReplay", ra) && renamed(first, "Invar PendReplay", rc) &&
+                renamed(first, "Invar PendReplay", rd),
+            "prepare pend_a, pend_c, pend_d");
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      mb_host_face_clear(20);
+      check(mb_host_face_add(18, mstr(ra), 700), "slot 18 loads pend_a");
+      check(fabs(wide_in(18) - w_two) < 0.01, "slot 18 initial pend_a width %g (exp %g)", wide_in(18), w_two);
+      FcConfig *fresh = FcInitLoadConfigAndFonts();
+      check(fresh && FcConfigSetCurrent(fresh), "FcConfigSetCurrent(fresh) for pending-replay test");
+      if (fresh) FcConfigDestroy(fresh);
+      char *ra_canon = realpath(ra, NULL);
+      face_add_file_fail_path = ra_canon ? ra_canon : ra;
+      check(mb_host_face_add(19, mstr(rc), 400), "slot 19 loads pend_c while slot 18 replay fails");
+      face_add_file_fail_path = NULL;
+      // Trigger another face_take on the SAME FcConfig: face_replay_pending must replay slot 18.
+      check(mb_host_face_add(20, mstr(rd), 400), "slot 20 loads pend_d on same FcConfig to trigger pending replay");
+      check(fabs(wide_in(18) - w_two) < 0.01,
+            "slot 18 not restored by face_replay_pending on same FcConfig: %g (exp %g)", wide_in(18), w_two);
+      check(fabs(wide_in(19) - w_one) < 0.01 && fabs(wide_in(20) - w_one) < 0.01,
+            "slots 19/20 widths: 19=%g 20=%g (exp %g)", wide_in(19), wide_in(20), w_one);
+      free(ra_canon);
+      mb_host_face_clear(18);
+      mb_host_face_clear(19);
+      mb_host_face_clear(20);
+      g_unlink(ra);
+      g_unlink(rc);
+      g_unlink(rd);
+      g_free(ra);
+      g_free(rc);
+      g_free(rd);
+    }
+
+    // (what a file has none of is looked for as by the name it gives, which fontconfig may know for a code's or a serif's:
+    // whichever of these the file has, all are as wide as asked for by that name)
+    static const char *const words[] = {"\u0416\u0443\u043a", "\u03a9\u03bb", "\u05d0\u05d1", "\u0e01\u0e02", "\u2502\u2713"};
+    static const char *const known[] = {"Luxi Mono", "Luxi Serif"};
+    for (size_t k = 0; k < G_N_ELEMENTS(known); k++) {
+      if (family_installed(known[k])) continue;
+      mb_host_face_clear(18);
+      check(renamed(first, known[k], like) && mb_host_face_add(18, mstr(like), 0), "a file called %s taken", known[k]);
+      for (size_t i = 0; i < G_N_ELEMENTS(words); i++) {
+        double in_face = wide_as(words[i], NULL, 18), by_name = wide_as(words[i], known[k], 0);
+        check(in_face == by_name, "'%s' in a file called %s: %g wide in its face, %g by its name", words[i], known[k],
+              in_face, by_name);
+      }
+    }
+
+    // (one with a face's name for its own, and one lying where no rule can say, which fontconfig complains of: each drawn
+    // in its own file all the same)
+    // (XML rule parse failure must fail closed: no AddFile, no slot switch, ready stays 0, and retry succeeds cleanly)
+    {
+      char *xa = g_build_filename(dir, "xml_fail_a.ttf", NULL);
+      char *xb = g_build_filename(dir, "xml_fail_b.ttf", NULL);
+      check(renamed(first, "Invar XmlFail", xa) && renamed(second, "Invar XmlFail", xb),
+            "prepare xml_fail_a and xml_fail_b");
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(xa), 400), "slot 17 loads xml_fail_a");
+      char prev_family[128];
+      strcpy(prev_family, faces[17].family);
+      size_t groups_x0 = face_groups_n;
+      size_t rules_x0 = face_rules_added;
+      FcFontSet *fs_x0 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_x0 = fs_x0 ? fs_x0->nfont : 0;
+      face_rule_parse_fail_countdown = 1;
+      check(!mb_host_face_add(17, mstr(xb), 700), "XML rule parse failure must fail closed");
+      face_rule_parse_fail_countdown = 0;
+      FcFontSet *fs_x1 = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int nfont_x1 = fs_x1 ? fs_x1->nfont : 0;
+      check(strcmp(faces[17].family, prev_family) == 0,
+            "slot 17 family mutated on XML parse failure: '%s' vs '%s'", faces[17].family, prev_family);
+      check(face_groups_n == groups_x0 + 1 && face_groups[groups_x0].ready == 0,
+            "XML parse failure must leave group ready=0");
+      check(face_rules_added == rules_x0,
+            "XML parse failure incremented face_rules_added %zu -> %zu", rules_x0, face_rules_added);
+      check(nfont_x1 == nfont_x0,
+            "XML parse failure leaked FcSetApplication nfont %d -> %d", nfont_x0, nfont_x1);
+      check(fabs(wide_in(17) - w_one) < 0.01,
+            "slot 17 width changed after XML parse failure: %g (exp %g)", wide_in(17), w_one);
+      // Clearing the fault lets retry succeed and select the target alias.
+      check(mb_host_face_add(17, mstr(xb), 700), "retry after XML parse failure must succeed");
+      check(face_groups[groups_x0].ready == 1, "recovered group must transition to ready=1");
+      check(strcmp(faces[17].family, face_groups[groups_x0].name) == 0,
+            "slot 17 must switch to target alias '%s', got '%s'", face_groups[groups_x0].name, faces[17].family);
+      check(fabs(wide_in(17) - w_one) < 0.01 || fabs(wide_in(17) - w_two) < 0.01,
+            "slot 17 width after XML recovery: %g (exp %g or %g)", wide_in(17), w_one, w_two);
+      mb_host_face_clear(17);
+      face_rule_parse_fail_countdown = 1;
+      check(!mb_host_face_add(17, mstr(xb), 400), "solo XML rule parse failure must fail closed");
+      face_rule_parse_fail_countdown = 0;
+      check(!faces[17].has, "solo XML parse failure must leave slot 17 empty");
+      check(mb_host_face_add(17, mstr(xb), 400), "solo retry after XML parse failure must succeed");
+      check(fabs(wide_in(17) - w_two) < 0.01,
+            "slot 17 solo width after XML recovery: %g (exp %g)", wide_in(17), w_two);
+      mb_host_face_clear(17);
+      g_unlink(xa);
+      g_unlink(xb);
+      g_free(xa);
+      g_free(xb);
+    }
+
+    // (a file of a name XML has no letter for (U+FFFE, U+FFFF), or whose CR is read back as a LF: refused, or drawn by the
+    // face's own name, and never again one more of it kept)
+    {
+      static const char *const odd[] = {"odd\xEF\xBF\xBF.ttf", "odd\xEF\xBF\xBE.ttf", "odd\r.ttf"};
+      for (size_t k = 0; k < G_N_ELEMENTS(odd); k++) {
+        char *xo = g_build_filename(dir, odd[k], NULL);
+        check(renamed(first, "Invar Odd", xo), "prepare a file of an odd name (%zu)", k);
+        mb_host_face_clear(17);
+        int nfont_a = -1;
+        for (int r = 0; r < 11; r++) {
+          mb_host_face_clear(17);
+          int taken = mb_host_face_add(17, mstr(xo), 0);
+          check(taken ? app_font_has_alias(FcConfigGetCurrent(), xo, faces[17].family) : !faces[17].has,
+                "a file of an odd name (%zu) taken without the face's own name", k);
+          FcFontSet *fs_o = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+          int nfont_o = fs_o ? fs_o->nfont : 0;
+          if (r == 0) nfont_a = nfont_o;
+          check(nfont_o == nfont_a, "a file of an odd name (%zu) given again grew nfont %d -> %d", k, nfont_a, nfont_o);
+        }
+        mb_host_face_clear(17);
+        g_unlink(xo);
+        g_free(xo);
+      }
+    }
+
+    // (External FcConfigAppFontClear on the SAME FcConfig: re-adding a previously registered file must detect that its
+    // alias is no longer in FcSetApplication, reload it, and restore exact width)
+    {
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(one), 0), "pre-clear slot 17 loads one");
+      check(fabs(wide_in(17) - w_one) < 0.01, "pre-clear slot 17 width %g (exp %g)", wide_in(17), w_one);
+      FcConfigAppFontClear(FcConfigGetCurrent());
+      fontmap_let_go();
+      mb_host_face_clear(17);
+      check(mb_host_face_add(17, mstr(one), 0), "post-FcConfigAppFontClear slot 17 reloads one");
+      FcFontSet *cur_fs = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      int found_alias = 0;
+      char *one_canon = realpath(one, NULL);
+      const char *one_path = one_canon ? one_canon : one;
+      for (int k = 0; cur_fs && k < cur_fs->nfont; k++) {
+        FcChar8 *fp = NULL, *fam = NULL;
+        if (FcPatternGetString(cur_fs->fonts[k], FC_FILE, 0, &fp) != FcResultMatch) continue;
+        if (strcmp((const char *)fp, one_path) != 0) continue;
+        for (int v = 0; FcPatternGetString(cur_fs->fonts[k], FC_FAMILY, v, &fam) == FcResultMatch; v++) {
+          if (strcmp((const char *)fam, faces[17].family) == 0) found_alias = 1;
+        }
+      }
+      free(one_canon);
+      check(found_alias, "post-FcConfigAppFontClear FcSetApplication missing alias '%s' for one", faces[17].family);
+      check(fabs(wide_in(17) - w_one) < 0.01,
+            "post-FcConfigAppFontClear slot 17 width %g (exp %g)", wide_in(17), w_one);
+      mb_host_face_clear(17);
+    }
+
+    char *odd = g_build_filename(dir, "od\033d.ttf", NULL);
+    mb_host_face_clear(18);
+    check(renamed(first, "INVAR-FACE-1 Own", like) && mb_host_face_add(18, mstr(like), 0),
+          "a file called INVAR-FACE-1 Own taken");
+    check(drawn_from(18, like), "a file called INVAR-FACE-1 Own is not drawn in itself");
+    // A path containing an illegal XML 1.0 control character (\033) fails Fontconfig XML rule parse and fails closed.
+    check(renamed(first, "Invar Odd", odd) && !mb_host_face_add(18, mstr(odd), 0),
+          "a path with illegal XML 1.0 byte must fail closed");
+    check(drawn_from(18, like), "slot 18 kept prior font after illegal-XML path fail-closed");
+    g_unlink(odd);
+    g_free(odd);
+
+    // (a file of several families, a collection: a face given it is set in the first of them, the others not called so)
+    for (guint i = 0; i < files->len; i++) {
+      const char *file = files->pdata[i];
+      if (!g_str_has_suffix(file, ".ttc") && !g_str_has_suffix(file, ".otc")) continue;
+      mb_host_face_clear(19);
+      check(mb_host_face_add(19, mstr(file), 0), "face 19 taken from a collection");
+      FcFontSet *cur_given = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+      check(cur_given != NULL, "collection test: FcSetApplication must not be NULL");
+      int matched = 0;
+      for (int k = 0; cur_given && k < cur_given->nfont; k++) {
+        FcChar8 *of = NULL, *own = NULL, *too = NULL;
+        if (FcPatternGetString(cur_given->fonts[k], FC_FILE, 0, &of) != FcResultMatch || strcmp((char *)of, file)) continue;
+        matched++;
+        FcPatternGetString(cur_given->fonts[k], FC_FAMILY, 0, &own);
+        int called = 0, face_names = 0;
+        for (int v = 0; FcPatternGetString(cur_given->fonts[k], FC_FAMILY, v, &too) == FcResultMatch; v++) {
+          called |= strcmp((char *)too, faces[19].family) == 0;
+          face_names += strncmp((char *)too, FACE_NAME, strlen(FACE_NAME)) == 0;
+        }
+        check(face_names <= 1, "collection pattern has %d FACE_NAME aliases (> 1)", face_names);
+        check(called == !strcmp((char *)own, faces[19].files), "a collection of %s: its %s %s", faces[19].files, own,
+              called ? "called by the face's name" : "not called by the face's name");
+      }
+      check(matched > 0, "collection file %s matched 0 patterns in FcSetApplication", file);
+      break;
+    }
+
+    PangoFontFamily **fams = NULL;
+    int n = 0;
+    init();
+    pango_font_map_list_families(fontmap, &fams, &n);
+    for (int i = 0; i < n; i++) {
+      const char *f = pango_font_family_get_name(fams[i]);
+      check(strncmp(f, FACE_NAME, strlen(FACE_NAME)) != 0, "'%s' listed among the families", f);
+    }
+    g_free(fams);
+    g_free(fam);
+    for (int f = 17; f <= 19; f++) mb_host_face_clear(f);
+    printf("faces_of_one_name: %s\n", failures == before ? "ok" : "FAILED");
+  }
+  g_ptr_array_free(files, TRUE);
+  g_unlink(one), g_unlink(two), g_unlink(like);
+  // (and what fontconfig read of them: no words after this are set in a file that is gone)
+  FcConfigAppFontClear(FcConfigGetCurrent());
+  fontmap_let_go();
+  if (dir) g_rmdir(dir);
+  g_free(one), g_free(two), g_free(like), g_free(dir);
 }
 
 static void atlas_lost(void) {
@@ -1630,6 +2621,7 @@ int main(void) {
   face_slots();
   face_features();
   face_fallback_chain();
+  faces_of_one_name();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();
