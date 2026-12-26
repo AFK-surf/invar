@@ -3015,8 +3015,8 @@ pub fn display_hz() -> Double {
 }
 
 ///|
-/// An environment variable ("" when unset; in a browser, the page's query
-/// parameter of that name).
+/// An environment variable ("" when unset, and before `host::install()`, when there is no host to ask: `process_env`
+/// reads the program's own from the start; in a browser, the page's query parameter of that name).
 pub fn env(name : String) -> String {
   (current.v.env)(name)
 }

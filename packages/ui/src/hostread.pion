@@ -427,7 +427,8 @@ pub fn display_corner_at(k : Int) -> Double {
 }
 
 ///|
-/// The host's environment variable `name`, "" unset (a Tester's `env`).
+/// The host's environment variable `name` (a Tester's `env`): "" unset, and "" for every name before `host::install()`,
+/// when there is no host to ask; what a program reads before that, @hostapi.process_env gives (not in a browser).
 pub fn env(name : String) -> String {
   h_env(name)
 }
