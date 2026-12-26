@@ -7,9 +7,10 @@ pull request passed it on a merge commit that differs from this one in none of t
 
   ci-pr-reuse.py --jobs macos-native=apple_native+web_shaders [linux-native=host ...]
 
-prints `<job with _>=true|false` for each job (true: run it) and `record=<merge sha> <job>=<lanes> ...`. The gate names
-a step after the record. That name is how a later run learns which merge commit this run tested: GitHub's API gives a
-pull request run's head commit, never the merge commit it checked out.
+takes the jobs of one gate, and prints `<job with _>=true|false` for each (true: run it) and
+`record=<merge sha> <job>=<lanes> ...`. The gate names a step after the record. That name is how a later run learns
+which merge commit this run tested: GitHub's API gives a pull request run's head commit, never the merge commit it
+checked out.
 
 A job is skipped only when all of this holds:
   - this is the first attempt of a same-repository pull request run into main, and HEAD is GitHub's merge of its head;
@@ -19,12 +20,12 @@ A job is skipped only when all of this holds:
   - that run covered every lane this one needs, by its record and by the steps the job leaves behind (LANE_STEPS);
   - the merge commit it recorded is GitHub's merge of that run's head, and the diff between both merge commits (main's
     own moves included) has under MAX_FILES files and touches no input of the job (`touches`).
-Anything else, any error and any timeout runs the job. A skipped job is never evidence itself: the search goes back to
-the run that really ran it, so MAX_AGE_S counts from there.
+Anything else runs the job. An error or a timeout runs all of them, those already found reusable too, and leaves no
+record. A skipped job is never evidence itself: the search goes back to the run that really ran it, so MAX_AGE_S counts
+from there.
 
 macos-arm64 and macos-smoke are not here and must not be: MERGING.md asks for both to pass on the head being cleared.
-linux-x86_64 and linux-web-android are left out too: nearly every file is an input of theirs. So are the Windows jobs:
-push:main has no baseline of its own to fall back on for them.
+linux-x86_64 and linux-web-android are left out too: nearly every file is an input of theirs.
 On push:main ci-main-reuse.py never takes a skipped job as evidence, so a job skipped here runs there, or stands on
 main's own fresh run.
 """
@@ -34,6 +35,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from datetime import datetime, timezone
+import fnmatch
 import importlib.util
 import io
 import itertools
@@ -52,14 +54,19 @@ HERE = Path(__file__).resolve().parent
 MAX_AGE_S = 7200  # as ci-main-reuse.py's MAIN_CACHE_MAX_AGE_S
 MAX_RUNS = 3
 MAX_FILES = 300
-# All of it, under the 8 s the gate step allows: past it the jobs run, and the record of this run is still printed.
+# All of it, under the 8 s the gate step allows: past it every job runs, and this run leaves no record.
 BUDGET_S = 6.0
-WORKFLOW = "ci.yml"
-# job: (the gate that decides it, its lanes)
+UNREADABLE = "earlier runs unreadable"  # why every job runs when the search for an earlier pass broke off
+WORKFLOWS = {"macos-gate": "ci.yml", "linux-gate": "ci.yml", "win-gate": "win-shaders.yml"}  # each gate's
+# job: (the gate that decides it, its lanes). A Windows job has one, named as ci-win-relevant.py --job names it.
 JOBS = {
     "macos-native": ("macos-gate", ("apple_native", "web_shaders")),
     "linux-native": ("linux-gate", ("host", "gles_render", "webkit_probe")),
     "linux-static-js-java": ("linux-gate", ("wire", "web_js", "android_java")),
+    "win-shaders-bake": ("win-gate", ("shaders-bake",)),
+    "win-shaders": ("win-gate", ("shaders",)),
+    "win-host-tests": ("win-gate", ("host",)),
+    "win-embed-smoke": ("win-gate", ("embed",)),
 }
 # (job, lanes): a step of the job that must have succeeded there when this run needs all of those lanes. The steps that
 # show full coverage are ci-main-reuse.py's (`covers`).
@@ -67,14 +74,28 @@ LANE_STEPS = (
     ("linux-native", {"host"}, "Run Linux native host checks"),
     ("linux-native", {"webkit_probe"}, "Run live WebKitGTK unbridged egress probe"),
     ("linux-static-js-java", {"wire"}, "Check the standalone frame codec under ASan and UBSan"),
+    ("win-shaders-bake", {"shaders-bake"}, "Run Pass 1 shader compile on WARP (26 shaders)"),
+    # (skipped when main verified the same shaders before: such a run baked nothing itself, so it is no evidence)
+    ("win-shaders-bake", {"shaders-bake"}, "Pass 1 — Bake win_shaders_baked.h from generated .cso files"),
+    ("win-shaders-bake", {"shaders-bake"}, "Verify baked key count and 0-diff vs committed header"),
+    ("win-shaders", {"shaders"}, "Run baked WARP shader tests (parallel)"),
+    ("win-shaders", {"shaders"}, "Verify committed baked header table count and Pass 2 0-.cso invariant"),
+    ("win-host-tests", {"host"}, "Run Windows host tests (parallel)"),
+    ("win-embed-smoke", {"embed"},
+     "Verify DLL exports, run host and updater E2Es, then run standalone BackdropWarp probe"),
 )
+# These are skipped only when this step before them ran the tests itself, beside its builds (its `tests_ran`).
+RAN_BY = {
+    "Run baked WARP shader tests (parallel)": "Build changed Windows binaries (incremental, parallel)",
+    "Run Windows host tests (parallel)": "Build changed Windows binaries (incremental, parallel)",
+}
 FULL_LANES = {
     "macos-native": {"apple_native", "web_shaders"},
     "linux-native": {"host", "gles_render"},
     "linux-static-js-java": {"wire", "web_js", "android_java"},
 }
 RECORD = "Tested merge "
-RECORD_RE = re.compile(r"Tested merge ([0-9a-f]{40})((?: [a-z0-9-]+=[a-z0-9_+]+)+)")
+RECORD_RE = re.compile(r"Tested merge ([0-9a-f]{40})((?: [a-z0-9-]+=[a-z0-9_+-]+)+)")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 _modules: dict[str, object] = {}
 _deadline: float | None = None
@@ -91,9 +112,15 @@ def load(name: str):
 
 
 def touches(job: str, path: str) -> bool:
-    """Is `path` an input of `job`? The union of the lists the pull request gate and push:main's reuse go by."""
+    """Is `path` an input of `job`? The union of the lists the pull request gate and push:main's reuse go by; for a
+    Windows job the gate's list alone, which push:main's gate asks too (ci-main-reuse.py's is coarser there)."""
     # The workflow, the toolchain pin and the gates' other scripts are on those lists already.
-    if path == "scripts/ci-pr-reuse.py" or load("ci-main-reuse").path_invalidates_job(job, WORKFLOW, path):
+    if path == "scripts/ci-pr-reuse.py":
+        return True
+    gate, lanes = JOBS[job]
+    if gate == "win-gate":
+        return load("ci-win-relevant").relevant(lanes[0], path)
+    if load("ci-main-reuse").path_invalidates_job(job, WORKFLOWS[gate], path):
         return True
     if job == "macos-native":
         m = load("ci-macos-relevant")
@@ -138,24 +165,35 @@ def read_record(gate: dict | None) -> tuple[str, dict[str, set[str]]] | None:
     return m[1], {k: set(v.split("+")) for k, v in pairs}
 
 
+def step_done(job_obj: dict, step: str) -> bool:
+    """Did that step succeed, or was it skipped after the one that did its work (RAN_BY)? Every one of a name counts."""
+    def all_ended(name: str, conclusion: str) -> bool:
+        found = [s for s in job_obj.get("steps") or [] if isinstance(s, dict) and s.get("name") == name]
+        return bool(found) and all(s.get("status") == "completed" and s.get("conclusion") == conclusion for s in found)
+
+    return all_ended(step, "success") or (step in RAN_BY and all_ended(step, "skipped")
+                                          and all_ended(RAN_BY[step], "success"))
+
+
 def covers(job: str, need: set[str], have: set[str], job_obj: dict) -> bool:
     """Did that run of the job pass every lane this one needs? Its record says so, and its own steps must agree."""
     main = load("ci-main-reuse")
     steps = [step for j, lanes, step in LANE_STEPS if j == job and lanes <= need]
-    if FULL_LANES[job] <= need:
+    if job in FULL_LANES and FULL_LANES[job] <= need:
         steps.append(main.FULL_COVERAGE_STEPS[job])
     if "web_shaders" in need:
         steps.append(main.PARTIAL_WEB_SHADERS_STEP)
-    return need <= have and all(main.has_step(job_obj, step) for step in steps)
+    return need <= have and all(step_done(job_obj, step) for step in steps)
 
 
 def decide(jobs, *, repo, pr, ref, run_id, run_number, fetch, changed, now) -> dict[str, tuple[bool, str]]:
     """{job: (run it, why)}. `fetch(path)` reads GitHub's API, `changed(merge, head)` lists the paths that differ
-    between that recorded merge commit and HEAD, or None when it cannot tell. Both may raise."""
+    between that recorded merge commit and HEAD, or None when it cannot tell. Both may raise: then every job runs."""
     out = {job: (True, "no earlier run of this pull request passed it on the same inputs") for job in jobs}
     left = list(jobs)
     try:
-        payload = fetch(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?event=pull_request"
+        workflow, = {WORKFLOWS[JOBS[job][0]] for job in jobs}
+        payload = fetch(f"repos/{repo}/actions/workflows/{workflow}/runs?event=pull_request"
                         f"&branch={urllib.parse.quote(ref, safe='')}&per_page=20")
         runs = []
         for run in payload["workflow_runs"]:
@@ -177,6 +215,10 @@ def decide(jobs, *, repo, pr, ref, run_id, run_number, fetch, changed, now) -> d
             if listed.get("total_count") != len(items):
                 raise ValueError(f"incomplete job list of run {run['id']}")
             for job in list(left):
+                if sum(isinstance(i, dict) and i.get("name") == job for i in items) > 1:
+                    out[job] = (True, f"run {run['id']} lists it more than once")
+                    left.remove(job)
+                    continue
                 obj = one(items, job)
                 if obj is None or obj.get("status") != "completed" or obj.get("conclusion") in ("skipped", "cancelled"):
                     continue
@@ -205,9 +247,9 @@ def decide(jobs, *, repo, pr, ref, run_id, run_number, fetch, changed, now) -> d
                 out[job] = (False, f"passed in run {run['id']} on merge {merge[:12]}; none of its inputs changed since "
                                    f"({len(paths)} other files did)")
                 left.remove(job)
-    except Exception as exc:  # whatever cannot be read runs
-        for job in left:
-            out[job] = (True, f"earlier runs unreadable: {type(exc).__name__}: {exc}")
+        time_left()  # an answer read slowly may end past the budget
+    except Exception as exc:  # no answer in part: the jobs already found reusable run too
+        out = {job: (True, f"{UNREADABLE}: {type(exc).__name__}: {exc}") for job in jobs}
     return out
 
 
@@ -218,9 +260,13 @@ def time_left() -> float:
     return left
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, timeout=time_left(),
+def git_bytes(*args: str) -> bytes:
+    return subprocess.run(["git", *args], check=True, capture_output=True, timeout=time_left(),
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).stdout
+
+
+def git(*args: str) -> str:
+    return os.fsdecode(git_bytes(*args))
 
 
 def merge_of(commit: str, head: str) -> bool:
@@ -231,11 +277,19 @@ def merge_of(commit: str, head: str) -> bool:
 
 
 def changed_since(merge: str, head: str) -> list[str] | None:
-    """Paths that differ between an earlier merge commit and HEAD. Trees only: no file contents are fetched."""
+    """Paths that differ between an earlier merge commit and HEAD. Trees only: no file contents are fetched. None when
+    that merge is not GitHub's of `head`, or a submodule differs: its path does not say what changed in it."""
     git("fetch", "-q", "--no-tags", "--depth=1", "--filter=blob:none", "origin", merge)
     if not merge_of(merge, head):
         return None
-    return [p for p in git("diff-tree", "-r", "-z", "--no-renames", "--name-only", merge, "HEAD").split("\0") if p]
+    # `:<old mode> <new mode> <old id> <new id> <status>`, then the path. Bytes: reading text would turn \r into \n.
+    fields = git_bytes("diff-tree", "-r", "-z", "--no-renames", "--raw", "--no-abbrev", merge, "HEAD").split(b"\0")[:-1]
+    entries, paths = fields[::2], fields[1::2]
+    if len(entries) != len(paths) or not all(e.startswith(b":") for e in entries):
+        raise ValueError("unreadable git diff-tree")
+    if any(b"160000" in e[1:].split()[:2] for e in entries):
+        return None
+    return [os.fsdecode(p) for p in paths]
 
 
 def parse_jobs(specs: list[str]) -> dict[str, set[str]]:
@@ -246,6 +300,8 @@ def parse_jobs(specs: list[str]) -> dict[str, set[str]]:
         if job in jobs or job not in JOBS or not have <= set(JOBS[job][1]):
             raise ValueError(f"unknown job or lane: {spec}")
         jobs[job] = have
+    if len({JOBS[job][0] for job in jobs}) != 1:
+        raise ValueError(f"not the jobs of one gate: {specs}")
     return jobs
 
 
@@ -285,9 +341,12 @@ def main() -> int:
         print(f"{job}: {'runs' if run else 'reused'} ({reason})", file=sys.stderr)
         if not run:
             print(f"::notice title={job} reused::{reason}", file=sys.stderr)
-    for job, (run, _) in decisions.items():
-        print(f"{job.replace('-', '_')}={'true' if run else 'false'}")
-    print("record=" + " ".join([head, *(f"{j}={'+'.join(sorted(v))}" for j, v in jobs.items())]))
+    # Written at once, when all of it is known: an answer cut short must not skip a job. No record if the
+    # search broke off.
+    out = [f"{job.replace('-', '_')}={'true' if run else 'false'}\n" for job, (run, _) in decisions.items()]
+    if not any(why.startswith(UNREADABLE) for _, why in decisions.values()):
+        out.append("record=" + " ".join([head, *(f"{j}={'+'.join(sorted(v))}" for j, v in jobs.items())]) + "\n")
+    sys.stdout.write("".join(out))
     return 0
 
 
@@ -302,7 +361,7 @@ def self_test() -> int:
 
     def job(name, lanes, conclusion="success", age=600, drop=()):
         steps = [step for j, need, step in LANE_STEPS if j == name and need <= lanes]
-        steps += [main_reuse.FULL_COVERAGE_STEPS[name]] if FULL_LANES[name] <= lanes else []
+        steps += [main_reuse.FULL_COVERAGE_STEPS[name]] if name in FULL_LANES and FULL_LANES[name] <= lanes else []
         steps += [main_reuse.PARTIAL_WEB_SHADERS_STEP] if "web_shaders" in lanes else []
         return {**ok(name), "conclusion": conclusion, "completed_at": stamp(age),
                 "steps": [ok(s) for s in steps if s not in drop]}
@@ -358,6 +417,13 @@ def self_test() -> int:
                                  "examples/embed_host/host.m", "packages/signals/src/system.pion"],
         "macos-native": ["packages/host/tests/linux_gpu_retry_test.c", "packages/ui/src/view_host.pion", "README.md"],
         "linux-native": ["packages/host/tests/win_player_test.cpp", "packages/host/native/apple_render.m", "web/host.js"],
+        "win-shaders-bake": ["packages/host/native/win_app.c", "packages/host/native/win_render.cpp", "pion.lock"],
+        "win-shaders": ["packages/host/native/win_app.c", "packages/host/tests/win_player_test.cpp",
+                        "packages/ui/src/app.pion", "packages/host/tools/win_bake_pass1.cpp"],
+        "win-host-tests": ["packages/host/native/win_render.cpp", "packages/ui/src/app.pion", "pion.lock",
+                           "scripts/ci-win-embed.cmd"],
+        "win-embed-smoke": ["packages/host/tests/win_player_test.cpp", "packages/ui/src/app_test.pion",
+                            "packages/editor/src/buf.pion", "packages/host/native/apple_render.m", "web/host.js"],
     }
     related = {
         "linux-static-js-java": ["web/host.js", "packages/host/wire/iv_wire.c", "scripts/check-web-shaders.mjs",
@@ -369,9 +435,19 @@ def self_test() -> int:
         "linux-native": ["packages/host/native/linux_views.c", "packages/host/tests/linux_gpu_retry_test.c",
                          "packages/host/native/gles_render.h", "scripts/check-linux-host.sh",
                          "packages/host/tests/ios_nav_drive/native/probe.m", "scripts/ci-ccache-stats.sh"],
+        "win-shaders-bake": ["packages/host/tools/win_bake_pass1.cpp", "packages/host/native/win_shaders_baked.h",
+                             "Packages/Host/Native/WIN_D3D_CORE.H", "scripts/ci-win-run.ps1"],
+        "win-shaders": ["packages/host/native/win_render.cpp", "packages/host/tests/win_render_test.cpp", "pion.lock",
+                        "scripts/ci-win-build.ps1"],
+        "win-host-tests": ["packages/host/native/win_app.c", "packages/host/tests/win_player_test.cpp",
+                           "packages/host/tests/fixtures/playcheck-hold.mp4", "scripts/ci-win-live-launch.cs"],
+        "win-embed-smoke": ["packages/host/native/win_app.c", "packages/ui/src/app.pion", "packages/nav/pion.toml",
+                            "examples/embed_host/host_win.c", "scripts/ci-win-embed.cmd", "pion.lock"],
     }
-    ci = [".github/workflows/ci.yml", ".pion-rev", "pion.lock", "pion.toml", "scripts/pion-rev.sh", "scripts/invar",
-          "scripts/ci-pr-reuse.py", "scripts/ci-main-reuse.py"]
+    ci = {"ci.yml": [".github/workflows/ci.yml", ".pion-rev", "pion.lock", "pion.toml", "scripts/pion-rev.sh",
+                     "scripts/invar", "scripts/ci-pr-reuse.py", "scripts/ci-main-reuse.py"],
+          "win-shaders.yml": [".github/workflows/win-shaders.yml", "scripts/ci-pr-reuse.py", "scripts/ci-main-reuse.py",
+                              "scripts/ci-win-relevant.py", "scripts/ci-win-vcvars.py"]}
     for name, (gate_name, lanes) in JOBS.items():
         full = set(lanes)
         rec = lambda n, have=full, names=(name,): sha(n) + "".join(f" {j}={'+'.join(sorted(have))}" for j in names)
@@ -381,7 +457,7 @@ def self_test() -> int:
 
         check(f"{name}: same inputs", False, go([green(9)]))
         check(f"{name}: identical trees", False, go([green(9)], {sha(9): []}))
-        for path in related[name] + ci:
+        for path in related[name] + ci[WORKFLOWS[gate_name]]:
             check(f"{name}: {path} changed", True, go([green(9)], {sha(9): unrelated[name] + [path]}))
         for n in range(1, len(lanes) + 1):
             for need in itertools.combinations(lanes, n):
@@ -393,6 +469,29 @@ def self_test() -> int:
                     check(f"{name}: all lanes of a run of {need}", True, go([green(9, set(need))]))
         for step in [s["name"] for s in job(name, full)["steps"]]:
             check(f"{name}: record says all, step missing: {step}", True, go([green(9, drop=(step,))]))
+        check(f"{name}: record says all, no steps", True,
+              go([run(9, [gate(gate_name, [rec(9)]), {**job(name, full), "steps": []}])]))
+        for step in [s["name"] for s in job(name, full)["steps"]]:
+            for what, want, extra in (("twice", False, ok(step)),
+                                      ("skipped too", True, {**ok(step), "conclusion": "skipped"}),
+                                      ("red too", True, {**ok(step), "conclusion": "failure"}),
+                                      ("running too", True, {**ok(step), "status": "in_progress"}),
+                                      ("without a result too", True, {**ok(step), "conclusion": None})):
+                for at in (0, 99):
+                    obj = job(name, full)
+                    obj["steps"].insert(at, extra)
+                    check(f"{name}: {step} {what}", want, go([run(9, [gate(gate_name, [rec(9)]), obj])]))
+        for step in [s for j, _, s in LANE_STEPS if j == name and s in RAN_BY]:
+            built, left_out = ok(RAN_BY[step]), {**ok(step), "conclusion": "skipped"}
+            for what, want, steps in (("in the build step", False, [built, left_out]),
+                                      ("nowhere", True, [left_out]), ("in neither step", True, [built]),
+                                      ("in one of two build steps", True,
+                                       [built, {**built, "conclusion": "failure"}, left_out]),
+                                      ("in a red step", True, [built, {**left_out, "conclusion": "failure"}]),
+                                      ("after a red build", True, [{**built, "conclusion": "failure"}, left_out])):
+                obj = job(name, full, drop=(step,))
+                obj["steps"] += steps
+                check(f"{name}: tests ran {what}", want, go([run(9, [gate(gate_name, [rec(9)]), obj])]))
         check(f"{name}: no record", True, go([run(9, [gate(gate_name, []), job(name, full)])]))
         check(f"{name}: two records", True, go([run(9, [gate(gate_name, [rec(9), rec(8)]), job(name, full)])]))
         check(f"{name}: record of another job", True,
@@ -402,7 +501,7 @@ def self_test() -> int:
             check(f"{name}: record {text[:50]!r}", True, go([run(9, [gate(gate_name, [text]), job(name, full)])]))
         check(f"{name}: red gate", True, go([run(9, [gate(gate_name, [rec(9)], "failure"), job(name, full)])]))
         check(f"{name}: job listed twice", True,
-              go([run(9, [gate(gate_name, [rec(9)]), job(name, full), job(name, full)])]))
+              go([run(9, [gate(gate_name, [rec(9)]), job(name, full), job(name, full)]), green(8)]))
         check(f"{name}: job missing", True, go([run(9, [gate(gate_name, [rec(9)])])]))
         check(f"{name}: job list cut short", True,
               go([run(9, {"total_count": 3, "jobs": [gate(gate_name, [rec(9)]), job(name, full)]})]))
@@ -435,11 +534,48 @@ def self_test() -> int:
     check("runs unreadable", (True,), decide({"linux-native": {"host"}}, repo=repo, pr=7, ref="b", run_id=1, run_number=1,
                                              fetch=lambda _: {}, changed=None, now=now)["linux-native"][:1])
 
-    # The jobs MERGING.md needs on the cleared head, and jobs with no baseline, can never be asked for.
+    # When main's stamp says these shaders were verified, the bake step is skipped and the two around it still succeed.
+    bake = "Pass 1 — Bake win_shaders_baked.h from generated .cso files"
+    obj = job("win-shaders-bake", {"shaders-bake"})
+    for s in obj["steps"]:
+        s["conclusion"] = "skipped" if s["name"] == bake else "success"
+    check("win-shaders-bake: baked nothing, main's stamp stood in", (True, 1), (
+        ask("win-shaders-bake", {"shaders-bake"},
+            [run(9, [gate("win-gate", [sha(9) + " win-shaders-bake=shaders-bake"]), obj])], {sha(9): []})[0],
+        sum(s["conclusion"] == "skipped" for s in obj["steps"])))
+
+    # The Windows jobs of one push are judged each by its own inputs, on one list of runs and one difference.
+    windows = {name: set(lanes) for name, (gate_name, lanes) in JOBS.items() if gate_name == "win-gate"}
+    record = sha(9) + "".join(f" {name}={'+'.join(lanes)}" for name, lanes in windows.items())
+    green = run(9, [gate("win-gate", [record]), *(job(name, lanes) for name, lanes in windows.items())])
+    for paths, want in (
+            (["README.md"], set()), (["packages/host/tools/win_bake_pass1.cpp"], {"win-shaders-bake"}),
+            (["packages/host/tests/win_render_test.cpp"], {"win-shaders"}),
+            (["packages/host/tests/win_text_test.cpp"], {"win-host-tests"}),
+            (["packages/ui/src/app.pion"], {"win-embed-smoke"}),
+            # (a renamed file is listed under both its names)
+            (["docs/a.cpp", "packages/host/tests/win_text_test.cpp"], {"win-host-tests"}),
+            (["packages/host/native/win_render.cpp", "web/a.cpp"], {"win-shaders", "win-embed-smoke"}),
+            (["packages/host/native/win.h"], {"win-shaders", "win-host-tests", "win-embed-smoke"}),
+            ([".github/workflows/win-shaders.yml"], set(windows))):
+        asked, compared = [], []
+
+        def fetch(url):
+            asked.append(url)
+            return {"total_count": 5, "jobs": green["_jobs"]} if "/jobs" in url else {"workflow_runs": [green]}
+
+        res = decide(windows, repo=repo, pr=7, ref="b", run_id=50, run_number=50, fetch=fetch,
+                     changed=lambda *a: compared.append(a) or paths, now=now)
+        check(f"windows: {paths} changed", (want, 2, 1),
+              ({name for name, (again, _) in res.items() if again}, len(asked), len(compared)))
+        check("windows: workflow", True, "/workflows/win-shaders.yml/runs?" in asked[0])
+
+    # The jobs MERGING.md needs on the cleared head, and lanes of another job, can never be asked for.
     for spec in ("macos-arm64=all", "macos-smoke=all", "linux-x86_64=all", "win-host-tests=all", "macos-native=",
-                 "linux-static-js-java=", "macos-native=wire", "macos-native"):
+                 "linux-static-js-java=", "macos-native=wire", "macos-native", "win-shaders=host",
+                 "win-shaders=shaders macos-native=web_shaders", ""):
         try:
-            parse_jobs([spec])
+            parse_jobs(spec.split())
             check(f"spec {spec}", "refused", "taken")
         except ValueError:
             check(f"spec {spec}", 0, 0)
@@ -460,11 +596,12 @@ def self_test() -> int:
                 git("add", "-A")
 
             git("init", "-q")
-            put(a="1", b="1")
+            put(a="1", b="1", c="moved\n" * 9)
             base = commit("base")
             put(a="2")
             head1 = commit("head 1", base)
             merge1 = commit("merge 1", base, head1)
+            os.rename("c", "d")
             put(b="2")
             head2 = commit("head 2", head1)
             merge2 = commit("merge 2", base, head2)
@@ -480,7 +617,28 @@ def self_test() -> int:
             git("checkout", "-q", merge2)
             check("git: this merge", True, merge_of(merge2, head2))
             check("git: other head", False, merge_of(merge2, head1))
-            check("git: difference", ["b"], changed_since(merge1, head1))
+            check("git: difference, a renamed file under both names", ["b", "c", "d"], changed_since(merge1, head1))
+            for what, before, after in (("added", None, sha(1)), ("moved on", sha(1), sha(2)),
+                                        ("taken out", sha(1), None)):
+                merges = []
+                for link in (before, after):
+                    git("read-tree", merge2)
+                    if link:
+                        git("update-index", "--add", "--cacheinfo", f"160000,{link},sub")
+                    merges.append(commit(what, base, head2))
+                git("push", "-q", "origin", *(f"{m}:refs/heads/{m}" for m in merges))
+                git("update-ref", "--no-deref", "HEAD", merges[1])
+                check(f"git: submodule {what}", None, changed_since(merges[0], head2))
+                check(f"git: submodule {what}, then the same", [], changed_since(merges[1], head2))
+            names = sorted(["a\rb", "c\r\nd", "e\nf", "g\th", os.fsdecode(b"i\xff")])
+            blob = git("rev-parse", f"{merge2}:a").strip()
+            git("read-tree", merge2)
+            for name in names:
+                git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+            git("update-ref", "--no-deref", "HEAD", commit("odd names", base, head2))
+            check("git: odd file names stay as they are", names, sorted(changed_since(merge2, head2)))
+            git("update-ref", "--no-deref", "HEAD", merge2)
+            git("read-tree", merge2)
             check("git: record of another head", None, changed_since(merge1, head2))
             check("git: not a merge", None, changed_since(head1, base))
             try:
@@ -511,43 +669,117 @@ def self_test() -> int:
             def broken(url):
                 raise OSError("x")
 
+            def whole(fetcher, over, specs):
+                """main()'s exit code, the lines it wrote and in how many writes."""
+                global _deadline
+                out, writes = io.StringIO(), []
+                keep = out.write
+                out.write = lambda text: writes.append(text) or keep(text)
+                with mock.patch.dict(os.environ, {**env, **over}), mock.patch.object(
+                        main_reuse, "make_github_fetcher", lambda *_: fetcher), mock.patch.object(
+                        sys, "argv", ["x", "--jobs", *specs]), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    code = main()
+                _deadline = None
+                return code, out.getvalue().splitlines(), len(writes)
+
             record = f"record={merge2} macos-native=apple_native"
             for what, fetcher, over, want in (
                     ("answers", answer, {}, ["macos_native=false", record]),
-                    ("fails", broken, {}, ["macos_native=true", record]),
-                    ("is too slow", late, {}, ["macos_native=true", record]),
+                    ("fails", broken, {}, ["macos_native=true"]),
+                    ("is too slow", late, {}, ["macos_native=true"]),
                     ("is not asked on a re-run", answer, {"GITHUB_RUN_ATTEMPT": "2"}, []),
                     ("is not asked for a fork", answer, {"HEAD_REPO": "x/r"}, []),
                     ("is not asked off main", answer, {"GITHUB_BASE_REF": "dev"}, []),
                     ("is not asked for another checkout", answer, {"GITHUB_SHA": merge1}, []),
                     ("is not asked for another head", answer, {"PR_HEAD": head1}, [])):
-                out, err = io.StringIO(), io.StringIO()
-                with mock.patch.dict(os.environ, {**env, **over}), mock.patch.object(
-                        main_reuse, "make_github_fetcher", lambda *_: fetcher), mock.patch.object(
-                        sys, "argv", ["x", "--jobs", "macos-native=apple_native"]), \
-                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    code = main()
+                code, lines, writes = whole(fetcher, over, ["macos-native=apple_native"])
+                check(f"main: GitHub {what}", (0, want), (code, lines))
+                check(f"main: GitHub {what}: writes", 1 if want else 0, writes)
+
+            # Run 2 passed three of the four Windows jobs; the older run 1, read for the fourth, answers, fails or answers
+            # late.
+            specs = [f"{name}={'+'.join(lanes)}" for name, lanes in windows.items()]
+            both = [gate("win-gate", [" ".join([merge1, *specs])]),
+                    *(job(name, lanes) for name, lanes in windows.items())]
+            for obj in both:
+                obj["completed_at"] = stamps
+                for s in obj["steps"]:
+                    if s["name"] == bake:
+                        s["conclusion"] = "skipped"
+            pair = [{**run(n, both), "head_sha": head1, "created_at": stamps} for n in (2, 1)]
+            flags = lambda *again: [f"{name.replace('-', '_')}={'true' if name in again else 'false'}"
+                                    for name in windows]
+            for exc, want in ((None, [*flags("win-shaders-bake"), " ".join([f"record={merge2}", *specs])]),
+                              (TimeoutError("late"), flags(*windows)), (OSError("x"), flags(*windows)),
+                              ("late", flags(*windows))):
+                asked = []
+
+                def older(url):
+                    global _deadline
+                    asked.append(url)
+                    if "/runs/1/" in url and exc == "late":  # it answers, with the budget gone
+                        _deadline = time.monotonic() - 1
+                    elif "/runs/1/" in url and exc:
+                        raise exc
+                    return {"total_count": len(both), "jobs": both} if "/jobs" in url else {"workflow_runs": pair}
+
+                res = decide(windows, repo=repo, pr=7, ref="b", run_id=50, run_number=50, fetch=older,
+                             changed=changed_since, now=time.time())
                 _deadline = None
-                check(f"main: GitHub {what}", (0, want), (code, out.getvalue().splitlines()))
+                check(f"four jobs, older run {exc!r}: decide", (set(windows) if exc else {"win-shaders-bake"}, 3),
+                      ({name for name, (again, _) in res.items() if again}, len(asked)))
+                check(f"four jobs, older run {exc!r}: main", (0, want, 1), whole(older, {}, specs))
         finally:
             os.chdir(here)
 
-    # ci.yml: the steps this script reads are there, and the gates hand its answer to the jobs.
-    text = (HERE.parent / ".github" / "workflows" / WORKFLOW).read_text()
-    for step in [s for _, _, s in LANE_STEPS] + [RECORD + "${{ steps.pr-reuse.outputs.record }}"]:
-        check(f"ci.yml step {step}", True, f"      - name: {step}\n" in text)
+    # The workflows: the steps this script reads are there, and the gates hand its answer to the jobs.
+    aside = ("scripts/ci-timing-report.py",  # only prints what the job took
+             "scripts/ci-prune-caches.py", "scripts/web_fail_stop_probe/pion.lock")  # main's caches, on main alone
     for name, (gate_name, _) in JOBS.items():
-        block = text.split(f"\n  {gate_name}:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        workflow = WORKFLOWS[gate_name]
+        text = (HERE.parent / ".github" / "workflows" / workflow).read_text()
+        gate_block = re.split(r"\n  [a-z0-9_-]+:\n", text.split(f"\n  {gate_name}:\n", 1)[1])[0]
+        block = gate_block.split("\n    steps:\n", 1)[0]
+        check(f"{gate_name} leaves its record", 1,
+              gate_block.count("      - name: " + RECORD + "${{ steps.pr-reuse.outputs.record }}\n"))
         # Every script the job runs, and those a shell script of its runs in turn, is an input of it.
         job_block = re.split(r"\n  [a-z0-9_-]+:\n", text.split(f"\n  {name}:\n", 1)[1])[0]
-        named = lambda t: {p.rstrip(".") for p in re.findall(r"scripts/[\w./-]+", t)}
+        for step in [s for j, _, s in LANE_STEPS if j == name]:
+            check(f"{name} step {step}", 1, job_block.count(f"      - name: {step}\n"))
+            if step in RAN_BY:
+                m = re.search(rf"      - name: {re.escape(RAN_BY[step])}\n        id: ([\w-]+)\n", job_block)
+                check(f"{name}: {step} is skipped for its tests alone", True, m is not None and
+                      f"      - name: {step}\n        if: steps.{m[1]}.outputs.tests_ran != 'true'\n" in job_block)
+        named = lambda t: {p.rstrip(".") for p in re.findall(r"scripts/[\w./-]+", t.replace("\\", "/"))}
         ran = named(job_block)
-        ran |= {q for p in ran if p.endswith(".sh") and (HERE.parent / p).is_file()
+        ran |= {q for p in ran if p.endswith((".sh", ".ps1", ".cmd")) and (HERE.parent / p).is_file()
                 for q in named((HERE.parent / p).read_text())}
+        # (a Windows job checks out just the scripts it lists: what its suite does not use is not there)
+        listed = re.findall(r"(?m)^ +/(scripts/\S+)$", job_block)
         for path in sorted(p for p in ran if (HERE.parent / p).is_file()):
-            if path != "scripts/ci-timing-report.py":  # only prints what the job took
+            if path not in aside and (not listed or any(fnmatch.fnmatchcase(path, p) for p in listed)):
                 check(f"{name}: {path} is an input", True, touches(name, path))
-        check(f"ci.yml {gate_name} hands on {name}", True, f"steps.pr-reuse.outputs.{name.replace('-', '_')} ||" in block)
+        check(f"{workflow} {gate_name} hands on {name}", True,
+              f"steps.pr-reuse.outputs.{name.replace('-', '_')} ||" in block)
+
+    # win-gate hands on a whole answer only: none of it when the script fails or its time is up.
+    text = (HERE.parent / ".github" / "workflows" / WORKFLOWS["win-gate"]).read_text()
+    script = re.search(r"        id: pr-reuse\n(?:        .*\n)*?        run: \|\n((?: {10}.*\n)+)", text)
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "timeout").write_text(
+            '#!/bin/sh\n[ "$*" = "8s python3 scripts/ci-pr-reuse.py --jobs a=b c=d" ] || exit 9\n'
+            'printf "$SAYS"\nexit "$RC"\n')
+        Path(tmp, "timeout").chmod(0o755)
+        for says, code, want in (("a=false\\nrecord=x y=z\\n", 0, "a=false\nrecord=x y=z\n"), ("", 0, ""),
+                                 ("a=false\\n", 124, ""), ("a=false\\nc=fa", 1, "")):
+            Path(tmp, "output").write_text("")
+            got = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script[1]], capture_output=True,
+                env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "JOBS": "a=b c=d", "SAYS": says,
+                     "RC": str(code), "GITHUB_OUTPUT": f"{tmp}/output"})
+            check(f"win-gate: answer {says!r}, exit {code}", (code, want),
+                  (got.returncode, Path(tmp, "output").read_text()))
 
     for line in bad:
         print(f"FAIL {line}")
