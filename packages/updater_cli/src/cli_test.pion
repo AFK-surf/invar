@@ -946,7 +946,8 @@ fn save_cut_update(
 fn opened_builds(log : String, wait : Bool = true) -> String {
   if wait {
     for _ in 0..<400 {
-      if updater_sys::exists(log) {
+      // (a shell makes the file, and only then writes to it)
+      if updater_sys::exists(log) && updater_sys::file_size(log) > 0L {
         break
       }
       updater_sys::sleep_ms(5L)
