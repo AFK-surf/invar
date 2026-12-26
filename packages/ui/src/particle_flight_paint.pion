@@ -515,7 +515,11 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       let sub_vh = vh / ny.to_double()
       let img_kx = if pf.shared_box { 1.0 } else { kx }
       let img_ky = if pf.shared_box { 1.0 } else { ky }
-      let img_r = dmax(snap[o + 4].to_double(), dmax(dmax(snap[o + 24].to_double(), snap[o + 25].to_double()), dmax(snap[o + 26].to_double(), snap[o + 27].to_double())))
+      // (a radius below 0 a circular arc's (Ctx::push_inst), its clip's as smooth as -1: as round either way, and drawn
+      // as the picture was)
+      let own_r = snap[o + 4].to_double()
+      let img_r = dmax(own_r.abs(), dmax(dmax(snap[o + 24].to_double(), snap[o + 25].to_double()), dmax(snap[o + 26].to_double(), snap[o + 27].to_double())))
+      let arcs = own_r < 0.0 || (own_r == 0.0 && (snap[o + 28] < 0.0f || snap[o + 29] < 0.0f || snap[o + 30] < 0.0f || snap[o + 31] < 0.0f))
       let rad_to = dmin(img_r, dmin(gw, gh) * 0.5)
       let bw0 = gw * img_kx
       let bh0 = gh * img_ky
@@ -544,7 +548,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if all_before {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        let rf = rad_from.to_float()
+        let rf = (if arcs { -rad_from } else { rad_from }).to_float()
         { a[b] = (pf.from_x + rx * img_kx).to_float() }
         { a[b + 1] = (pf.from_y + ry * img_ky).to_float() }
         { a[b + 2] = bw0.to_float() }
@@ -561,7 +565,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if all_after && !pf.old {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        let rt = rad_to.to_float()
+        let rt = (if arcs { -rad_to } else { rad_to }).to_float()
         { a[b] = ex.to_float() }
         { a[b + 1] = ey.to_float() }
         { a[b + 4] = rt }
@@ -578,7 +582,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if origin_hold > 0.002 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        let rf = rad_from.to_float()
+        let rf = (if arcs { -rad_from } else { rad_from }).to_float()
         { a[b] = (pf.from_x + rx * img_kx).to_float() }
         { a[b + 1] = (pf.from_y + ry * img_ky).to_float() }
         { a[b + 2] = bw0.to_float() }
@@ -596,7 +600,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       if settle > 0.001 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
-        let rt = rad_to.to_float()
+        let rt = (if arcs { -rad_to } else { rad_to }).to_float()
         { a[b] = ex.to_float() }
         { a[b + 1] = ey.to_float() }
         { a[b + 4] = rt }
@@ -719,14 +723,17 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
       } else {
         // Grounded card (file card, quote card, video frame): smooth fade-out at full origin width, fade-in at
         // destination, and a clearly visible 80-140 particle dust stream sweeping along the diagonal wave.
-        let orig_r = snap[o + 4].to_double()
+        // (below 0: circular arcs, as the image's above)
+        let arcs = snap[o + 4] < 0.0f
+        let orig_r = snap[o + 4].to_double().abs()
         if !pf.shared_box || pf.old || !pf.has_old {
           let fade_out = 1.0 - particle_smoothstep(0.0, 0.32, t)
           if fade_out > 0.001 {
             let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
             let a = self.inst
             if !pf.old && !pf.has_old {
-              let r0f = dmin(orig_r, pf.from_h * 0.5).to_float()
+              let r0 = dmin(orig_r, pf.from_h * 0.5)
+              let r0f = (if arcs { -r0 } else { r0 }).to_float()
               { a[b] = pf.from_x.to_float() }
               { a[b + 1] = pf.from_y.to_float() }
               { a[b + 2] = pf.from_w.to_float() }

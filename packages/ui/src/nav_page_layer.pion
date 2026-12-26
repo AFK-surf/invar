@@ -1387,7 +1387,7 @@ fn Ctx::nav_page_pictures_same(self : Ctx, e : NavPageLayer) -> Bool {
         clip_say_apart(sp.apart)
         clip_say_window(sp.window)
         let at = self.ninst
-        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
+        self.spot_picture(sp, 0.0, 0.0)
         let n = self.ninst - at
         pop_clip()
         if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {

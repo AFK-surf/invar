@@ -5835,7 +5835,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           } else {
             (x0, y0, x1, y1)
           }
-          push_box_clip(lx0, ly0, dmax(0.0, lx1 - lx0), dmax(0.0, ly1 - ly0), tl, tr, br, bl)
+          push_box_clip(lx0, ly0, dmax(0.0, lx1 - lx0), dmax(0.0, ly1 - ly0), tl, tr, br, bl, circular=tree.lift_cut_circular(cid))
           if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
           st.open_scope(tree, walk_ord)
@@ -8546,7 +8546,7 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
     for i in 0..<r.spots.length() {
       let sp = r.spots[i]
       if sp.at > k {
-        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
+        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, round: base_2.round, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
       }
     }
   }
