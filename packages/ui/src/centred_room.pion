@@ -49,11 +49,14 @@ struct CentreTrack {
 
 ///|
 /// Tracks by the node's index: of what a node lays out down its middle (`lines`), of a node itself in the middle of what
-/// holds it, down (`down`) and across (`across`).
+/// holds it, down (`down`) and across (`across`), and of what a scroller holds, drawn off its place (`offs`:
+/// scroller_ways.pion).
 struct CentreBook {
   lines : Array[Option[CentreTrack]]
   down : Array[Option[CentreTrack]]
   across : Array[Option[CentreTrack]]
+  offs : Array[Option[HeldOff]]
+  mut frame : Int
   read : FixedArray[Double]
   // (by the node's index: the tree's layout, by view's Tree::layouts_run, it was last asked in with none of these kept of it.
   // Until another, nothing of its room can be new: it is asked no more. -1: ask it)
@@ -95,7 +98,7 @@ let centre_same : Double = 0.01
 
 ///|
 fn CentreBook::new() -> CentreBook {
-  CentreBook::{ lines: [], down: [], across: [], read: FixedArray::make(view::centred_len, 0.0), asked: [], kept: [], laid: 0, tree: Option::None, tree_id: -1 }
+  CentreBook::{ lines: [], down: [], across: [], offs: [], frame: 0, read: FixedArray::make(view::centred_len, 0.0), asked: [], kept: [], laid: 0, tree: Option::None, tree_id: -1 }
 }
 
 ///|
@@ -103,6 +106,7 @@ fn CentreBook::clear(self : CentreBook) -> Unit {
   self.lines.clear()
   self.down.clear()
   self.across.clear()
+  self.offs.clear()
   self.asked.clear()
   self.kept.clear()
 }
@@ -114,6 +118,7 @@ fn CentreBook::begin(self : CentreBook, tree : Option[view::Tree]) -> Unit {
     self.clear()
     self.tree_id = tr.phys_id()
   }
+  self.frame = self.frame + 1
   self.tree = tree
   self.laid = match tree {
     Some(tr) => tr.layouts_run()
@@ -466,7 +471,8 @@ fn CentreBook::explains(self : CentreBook, i : Int, down : Bool, sizes : Bool, s
 }
 
 ///|
-/// A fault of a place that the room run out tells so far, until the next frame's sample tells whether it does.
+/// A possible effect of centring or of a scroller setting out. Keep the
+/// original fault until a later sample confirms the same explanation.
 struct RoomAside {
   seen : SizesSeen
   slot : Int
@@ -474,8 +480,9 @@ struct RoomAside {
   // (the node in the frame it was found in, and how far its place went in it)
   node : Int
   went : Double
-  // (what told it: told_by_room, told_by_side)
   by_what : Int
+  // Only the same scroller and card can confirm a start.
+  source : Option[(HeldOff, Int, Int)]
   fault : String
   // (as it is said, of whom: "" until that frame is judged)
   mut said : String
@@ -494,7 +501,13 @@ let rooms_aside : Array[RoomAside] = []
 fn room_aside_put(seen : SizesSeen, slot : Int, across : Bool, node : Int, went : Double, by_what : Int, fault : String) -> Unit {
   room_aside_explained(seen, slot)
   seen.aside = seen.aside | (1 << slot)
-  rooms_aside.push(RoomAside::{ seen, slot, across, node, went, by_what, fault, said: "", by: Option::None, lapsed: false })
+  let source = if (by_what == told_by_scroll || by_what == told_by_draw) &&
+  sizes_steady.centres.held_off(node) is Some(off) {
+    Some((off, sizes_tree_buf.fid_at[node], sizes_tree_buf.fid_gen[node]))
+  } else {
+    Option::None
+  }
+  rooms_aside.push(RoomAside::{ seen, slot, across, node, went, by_what, source, fault, said: "", by: Option::None, lapsed: false })
 }
 
 ///|
@@ -502,7 +515,9 @@ fn room_aside_put(seen : SizesSeen, slot : Int, across : Bool, node : Int, went 
 /// over is borne out only by one, not by a room run out.
 fn room_aside_holds(seen : SizesSeen, slot : Int, by : Int) -> Bool {
   let i = room_aside_at(seen, slot)
-  by != 0 && (i < 0 || (rooms_aside[i].by_what & told_by_side & (by ^ told_by_side)) == 0)
+  guard i >= 0 && by != 0 else { return false }
+  let previous = rooms_aside[i].by_what
+  previous != told_by_scroll && previous != told_by_draw && (previous & told_by_side & (by ^ told_by_side)) == 0
 }
 
 ///|
