@@ -38,7 +38,8 @@ pub fn on_message(channel : String, handler : (String, Option[Bytes]) -> Unit) -
 /// decided what the frame does: `said` answers whether it took it (all it changes said by signals: what read them is
 /// built again, nothing else); one it does not take is handed to the channel's handler (on_message) as the frame is
 /// built, which builds the whole frame again (what came from outside and is no signal). In the order they came: once one
-/// is left for the handler, those after it are too.
+/// is left for the handler, those after it are too. A channel that registers only `on_message_said` (without
+/// `on_message`) is still delivered in FIFO order when queued behind ordinary messages in the foreground.
 pub fn on_message_said(channel : String, said : (String, Option[Bytes]) -> Bool) -> Unit {
   message_said.set(channel, said)
 }
@@ -1027,7 +1028,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     for i in messages_staged_head.v..<messages_staged.length() {
       let m = messages_staged[i]
       if (drop_channel == "" || m.0 != drop_channel) && channel_epoch(m.0) == m.3 {
-        messages_in_push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped: false, ahead_group: 0, order: m.6, billed_seq: 0, deferred: false, said_blocked: false })
+        messages_in_push(PendingMessage::{ channel: m.0, json: m.1, bytes: m.2, epoch: m.3, taped: false, ahead_group: 0, order: m.6, billed_seq: 0, deferred: false, said_blocked: message_said.contains(m.0) && !message_handlers.contains(m.0) })
       }
     }
     messages_staged_clear()
@@ -1038,7 +1039,7 @@ fn drain_ordinary_snapshot_tail(drop_channel~ : String = "") -> Bool {
     }
     let bytes = if b.length() > 0 { Some(b) } else { Option::None }
     let ep = channel_epoch(channel)
-    messages_in_push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false, said_blocked: false })
+    messages_in_push(PendingMessage::{ channel, json, bytes, epoch: ep, taped: false, ahead_group: 0, order: 0, billed_seq: 0, deferred: false, said_blocked: message_said.contains(channel) && !message_handlers.contains(channel) })
   }
   messages_snap_ordinary.v = false
   if !messages_in_empty() {
@@ -1273,7 +1274,7 @@ fn messages_arrive_one_batch(seq : Int, more~ : Bool = false) -> Bool {
         }
       }
       let item_ahead = if j <= ahead_last { ahead_group } else { 0 }
-      messages_in_push(PendingMessage::{ channel: mj.0, json: mj.1, bytes: mj.2, epoch: mj.3, taped: false, ahead_group: item_ahead, order: mj.6, billed_seq: mj.5, deferred: false, said_blocked: false })
+      messages_in_push(PendingMessage::{ channel: mj.0, json: mj.1, bytes: mj.2, epoch: mj.3, taped: false, ahead_group: item_ahead, order: mj.6, billed_seq: mj.5, deferred: false, said_blocked: message_said.contains(mj.0) && !message_handlers.contains(mj.0) })
       j += 1
     }
     messages_planned_clear()
@@ -1893,7 +1894,7 @@ fn take_messages_now() -> Unit {
         if channel_epoch(m.channel) != m.epoch {
           continue
         }
-        hand_on(m.channel, m.json, m.bytes, taped=m.taped)
+        hand_on(m.channel, m.json, m.bytes, taped=m.taped, said_blocked=m.said_blocked)
       }
     }, what="messages")
     signals::pop_owner(owner_depth)
@@ -1963,7 +1964,7 @@ fn take_messages_now() -> Unit {
                 }
                 prune_active_skip_target(item.order)
               }
-              hand_on(item.channel, item.json, item.bytes, taped=item.taped)
+              hand_on(item.channel, item.json, item.bytes, taped=item.taped, said_blocked=item.said_blocked)
             }
           }
         }, what="messages")
@@ -1993,7 +1994,7 @@ fn take_messages_now() -> Unit {
           }
           prune_active_skip_target(m.order)
         }
-        hand_on(m.channel, m.json, m.bytes, taped=m.taped)
+        hand_on(m.channel, m.json, m.bytes, taped=m.taped, said_blocked=m.said_blocked)
       }
     }, what="messages")
   }
@@ -2004,7 +2005,7 @@ fn take_messages_now() -> Unit {
 }
 
 ///|
-fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool = false) -> Unit {
+fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool = false, said_blocked~ : Bool = false) -> Unit {
   outside_came()
   meter_message(channel, json, bytes)
   if !taped && taping() {
@@ -2034,7 +2035,28 @@ fn hand_on(channel : String, json : String, bytes : Option[Bytes], taped~ : Bool
         hostapi::work_took("msgs effects", hostapi::work_began() - effects_began)
       }
     }
-    Option::None => h_log("MSG on \{channel}: no handler for it (@ui.on_message): left")
+    Option::None =>
+    if said_blocked {
+      match message_said.get(channel) {
+        Some(said) => {
+          signals::start_batch()
+          let handled = said(json, bytes)
+          let effects_began = hostapi::work_began()
+          signals::end_batch()
+          if effects_began >= 0.0 {
+            hostapi::work_took("msgs effects", hostapi::work_began() - effects_began)
+          }
+          if handled {
+            messages_handed.v += 1
+          } else {
+            h_log("MSG on \{channel}: no handler for it (@ui.on_message): left")
+          }
+        }
+        Option::None => h_log("MSG on \{channel}: no handler for it (@ui.on_message): left")
+      }
+    } else {
+      h_log("MSG on \{channel}: no handler for it (@ui.on_message): left")
+    }
   }
 }
 
