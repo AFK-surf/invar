@@ -18,3 +18,19 @@ v.says(view::said(.Button, label="Close")).on_press(close).presses(fn() { open.g
 // after
 v.says(view::said(.Button, label="Close")).on_press(close).presses(fn() { open.get() }).hides(fn() { !open.get() })
 ```
+
+## What a group fades out whole takes no press either
+
+`group_alpha(0)` lets the press through now, as `alpha(0)` always has. What is drawn nowhere and is there to be pressed
+(a field laid over the cells that show its figures, the handle of a pane that is shut) says so on the node that takes
+the press:
+
+```pion
+// before
+slot.group_alpha(0.0)
+ui::field(slot, code)
+
+// after
+slot.group_alpha(0.0)
+ui::field(slot, code).takes_unseen(true)
+```
