@@ -264,18 +264,19 @@ pub fn Tree::focus_order_rev(self : Tree) -> Int {
 /// before what it holds, what it holds in its order): those that may have the keyboard's focus now (Tree::keys_at: a
 /// modal layer over them says not, Tree::allows; not leaving, not said to take no press; in use, View::in_use).
 /// A disabled control retaining focus stays in the order only as the starting point for the next Tab.
-/// With `within`, visit only that node and its descendants, still respecting modal layers above them.
-pub fn Tree::focus_order(self : Tree, within? : NodeId) -> Array[FocusAt] {
+/// With `within`, visit only that node and its descendants, still respecting modal layers above them. With
+/// `under_modals`, those a modal layer is over too: what the order is once it has gone.
+pub fn Tree::focus_order(self : Tree, within? : NodeId, under_modals~ : Bool = false) -> Array[FocusAt] {
   self.finish_box_changes()
   let out : Array[FocusAt] = []
   let out_cap = out; let self_cap = self; ()
 
   if within is Some(root) {
     if self.alive_id(root) && self.held_from_root(root.at) {
-      tree_focus_order_walk(out_cap, self_cap, root.at)
+      tree_focus_order_walk(out_cap, self_cap, root.at, under_modals)
     }
   } else if self.nodes.length() > 0 {
-    tree_focus_order_walk(out_cap, self_cap, 0)
+    tree_focus_order_walk(out_cap, self_cap, 0, under_modals)
   }
   out
 }
@@ -1029,7 +1030,7 @@ pub fn Tree::keys_own(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::focus_park(self : Tree, id : NodeId, visible : Bool) -> Unit {
   self.focus_parked = Some((id, visible))
 }
-fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) -> Unit {
+fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int, under_modals : Bool) -> Unit {
   let n = self_cap.nodes[at]
   if !n.is_live() {
     return
@@ -1037,12 +1038,12 @@ fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) ->
   let input = n.interact.input
   // A disabled stop only marks the starting point for Tab until the user moves away.
   let stop = n.hosted() || (input.bit(input_focusable) && input.bit(input_focus_tab))
-  if (stop && self_cap.keys_at(at)) ||
+  if (stop && (if under_modals { !self_cap.pressless_own_at(at) && self_cap.in_use_at(at) } else { self_cap.keys_at(at) })) ||
   (input.bit(input_keeps_focus) && node_id_is(self_cap.focused, at, n.gen()) &&
     (!input.bit(input_focusable) || self_cap.pressless_own_at(at))) {
     out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen() }, hosted: n.hosted(), keys: n.interact.input.focus_keys() })
   }
   for k in self_cap.kids_in_order(at) {
-    tree_focus_order_walk(out_cap, self_cap, k)
+    tree_focus_order_walk(out_cap, self_cap, k, under_modals)
   }
 }

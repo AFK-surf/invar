@@ -16617,8 +16617,9 @@ fn Ctx::in_window_within(self : Ctx, f : () -> Unit) -> Unit {
 /// it is read out by (tree_said_id), and at each node hosting an old view, of that old view's as its last build said
 /// them, those built in it (the one old view the whole window: all of the old frame's own); what the old frame put over
 /// all of it at its root (its layers) last. An old view's let go, leaving, taking no press or under a modal layer that
-/// does not hold it: none of its. Where the window is no tree, the old frame's as its last build said them.
-fn Ctx::focus_spliced(self : Ctx) -> Array[Focusable] {
+/// does not hold it: none of its. Where the window is no tree, the old frame's as its last build said them. With
+/// `under_modals`, those a modal layer is over too (Tree::focus_order).
+fn Ctx::focus_spliced(self : Ctx, under_modals~ : Bool = false) -> Array[Focusable] {
   guard view_app.v is Some(tree) else { return self.last_focusables }
   let out : Array[Focusable] = []
   // (what the old frame put over all of it at its root: after the tree, each at its place in the window's stack of
@@ -16636,7 +16637,7 @@ fn Ctx::focus_spliced(self : Ctx) -> Array[Focusable] {
       }
     }
   }
-  for at in tree.focus_order() {
+  for at in tree.focus_order(under_modals~) {
     let stack = tree.stack_of(at.id)
     if stack >= 0 {
       put_layers_under(stack)
@@ -16940,6 +16941,8 @@ struct LayerFocus {
   mut fresh : Bool
   mut pending : Option[view::NodeId]
   mut first_seen : Int
+  // (where Tab goes on from as it closes with none of `stops` left: Ctx::tab_place)
+  before : Array[Int]
 }
 
 ///|
@@ -17365,6 +17368,17 @@ fn layer_take(t : view::Tree, i : Int) -> LayerFocus {
 }
 
 ///|
+/// Where what a layer opened from is in the order of Tab, under what is over it: of the first of its `stops` that is
+/// still there, or of what has the focus as it opens; where that is in another layer, where that one opened from.
+fn layer_before(c : Ctx, stops : Array[(Int, Option[view::NodeId], Bool)]) -> Array[Int] {
+  for s in stops {
+    if s.1 is Some(owner) && arr_find_first(layer_focus_open, fn(l) { l.layer == owner }) is Some(l) { return l.before }
+    if c.tab_place(s.0, under_modals=true) is Some(before) { return before }
+  }
+  c.tab_place(c.focus, under_modals=true).unwrap_or([])
+}
+
+///|
 fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[(view::NodeId, Option[view::NodeId])]) -> Unit {
   let c = g()
   let (held_now, vis_now) = t.focused_now()
@@ -17397,6 +17411,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       if rem.pending is Some(_) { back = rem.claim(t) }
     }
     layer_give(t, back, true)
+    if back == 0 { tab_before.v = l.before }
   }
   if opened.is_empty() { return }
   // (what had the focus as these opened: none where a layer gone in the act of the person's that opened one of them
@@ -17426,9 +17441,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       let old = layer_take(t, i)
       if had == 0 || (focus_node_of(had) is Some(n) && t.holds(layer, n)) { back = old.stops }
     }
+    let stops = stops_join(t, layer, collections::arr_map(openers, fn(id) { (id, owner(id), id == lent) }), back)
     let current = LayerFocus::{
-      layer, returns: t.returns_focus(layer), pending: to, fresh: true, first_seen: -1,
-      stops: stops_join(t, layer, collections::arr_map(openers, fn(id) { (id, owner(id), id == lent) }), back),
+      layer, returns: t.returns_focus(layer), pending: to, fresh: true, first_seen: -1, stops, before: layer_before(c, stops),
     }
     layer_focus_open.push(current)
     if t.opens_first(layer) { layer_first_waiting.push(current) }

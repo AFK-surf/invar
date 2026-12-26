@@ -281,18 +281,18 @@ fn Ctx::focus_frame_start(self : Ctx) -> Unit {
 ///|
 /// What can take the focus now, in Tab's order: the last frame's (where the window is a tree, spliced with its nodes'
 /// as it is now: Ctx::focus_spliced), those of the layer that traps it if one does, each roving group once (at its
-/// stop).
-fn Ctx::tab_stops(self : Ctx) -> Array[Focusable] {
+/// stop). With `under_modals`, those a modal layer of the window's tree is over too (Tree::focus_order).
+fn Ctx::tab_stops(self : Ctx, under_modals~ : Bool = false) -> Array[Focusable] {
   let trap = self.trapping_layer()
   let out : Array[Focusable] = []
   let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
-  for f in self.focus_spliced() {
+  for f in self.focus_spliced(under_modals~) {
     // (and what of the window's tree is over the trapping layer in the window's stack of layers: no layer under it
     // traps it, View::stacked; under a modal layer of the tree's over it, an old one's none: Tree::allows)
     if trap != 0 && !self.layer_within(f.layer, trap) && focus_stack(f.id) <= self.trap_stack(trap) {
       continue
     }
-    if f.layer != 0 && self.layer_stack_of(f.layer) < tree_modal_stack() {
+    if f.layer != 0 && !under_modals && self.layer_stack_of(f.layer) < tree_modal_stack() {
       continue
     }
     if self.layer_inert(f.layer) || !island_keys(f.island) {
@@ -337,11 +337,17 @@ fn Ctx::group_items(self : Ctx, gid : Int) -> Array[Focusable] {
 
 ///|
 /// Keep where Tab goes on from while nothing has the focus: the stop that
-/// let go of it or was pressed, or the gap left by a disappearing one. Earlier
+/// let go of it or was pressed, or the gap left by a disappearing one.
+fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
+  if self.tab_place(id) is Some(before) { tab_before.v = before }
+}
+
+///|
+/// Where Tab goes on from after `id`: the stops before it, and it last. Earlier
 /// stops can leave in the same change, so resolve the last surviving
 /// predecessor only at the next Tab.
-fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
-  let stops = self.tab_stops()
+fn Ctx::tab_place(self : Ctx, id : Int, under_modals~ : Bool = false) -> Option[Array[Int]] {
+  let stops = self.tab_stops(under_modals~)
   let mut end = stops.length()
   for i, f in stops {
     if f.id == id { end = i; break }
@@ -350,7 +356,7 @@ fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
   // without comparing a full path for every item in a long list. One already
   // gone from the tree has none: what was kept as it went stays.
   if end == stops.length() {
-    guard view_app.v is Some(t) && focus_node_of(id) is Some(node) && t.holds(t.root().id(), node) else { return }
+    guard view_app.v is Some(t) && focus_node_of(id) is Some(node) && t.holds(t.root().id(), node) else { return None }
     let stack = t.stack_of(node)
     let mut lo = 0
     while lo < end {
@@ -372,7 +378,7 @@ fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
   let before : Array[Int] = Array::with_capacity(end + 1)
   for i in 0..<end { before.push(stops[i].id) }
   before.push(id)
-  tab_before.v = before
+  Some(before)
 }
 
 ///|
