@@ -237,6 +237,16 @@
   const wins = new Array(MB_WINS).fill(null);
   let winActive = 0, winsOpen = 0;
   let sizeDirty = true, sizeObserver = null;
+  let lastOriAngle = null, orientRecheckUntil = 0, orientChecksLeft = 0;
+  function readOriAngle(w) {
+    const o = w && w.screen && w.screen.orientation;
+    if (o && typeof o.angle === 'number') return ((o.angle % 360) + 360) % 360;
+    if (w && typeof w.orientation === 'number') return ((w.orientation % 360) + 360) % 360;
+    return null;
+  }
+  function isRightAngleTurn(a, b) {
+    return a !== null && b !== null && (((a - b) % 180) + 180) % 180 === 90;
+  }
   // the numbers of an instance (packages/ui/src/scene.pion)
   const INST = 64;
   // What the GPU reads of an instance: its 64 numbers 16 RGBA32F texels of instTex, 64 instances to a row of
@@ -614,6 +624,18 @@
       frames++;
       if (!inGestureTick) glyphAheadAfterFrame(entered);
       resumeDeferredIdlePrewarm();
+      if (winActive === 0 && orientRecheckUntil > 0) {
+        if (!rendering && performance.now() < orientRecheckUntil && orientChecksLeft-- > 0) {
+          sizeDirty = true;
+          rectValid = false;
+          H.requestFrame();
+        } else {
+          const curAngle = readOriAngle(hostWin);
+          if (curAngle !== null) lastOriAngle = curAngle;
+          orientRecheckUntil = 0;
+          orientChecksLeft = 0;
+        }
+      }
       return;
     }
     if (frameDeferredThisTick) return; // deferred (e.g. WebGPU init or pipeline compile): retry when ready
@@ -1262,7 +1284,8 @@
     rectLeft = rect.left;
     rectTop = rect.top;
     rectValid = true;
-    const cssChanged = cssW !== rect.width || cssH !== rect.height;
+    const widthChanged = cssW !== rect.width;
+    const cssChanged = widthChanged || cssH !== rect.height;
     cssW = rect.width;
     cssH = rect.height;
     const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
@@ -1281,6 +1304,28 @@
     }
     // (the system's bars as the page's size changes: a phone turned, a window moved)
     if (barsSetUp && winActive === 0) barsNow();
+    if (winActive === 0) {
+      const curAngle = readOriAngle(hostWin);
+      if (rendering || shotAt >= 0 || rect.width === rect.height) {
+        if (curAngle !== null) lastOriAngle = curAngle;
+        orientRecheckUntil = 0;
+        orientChecksLeft = 0;
+      } else if (lastOriAngle === null) {
+        if (curAngle !== null) lastOriAngle = curAngle;
+      } else if (orientRecheckUntil > 0) {
+        if (widthChanged || (curAngle !== null && !isRightAngleTurn(curAngle, lastOriAngle))) {
+          if (curAngle !== null) lastOriAngle = curAngle;
+          orientRecheckUntil = 0;
+          orientChecksLeft = 0;
+        }
+      } else if (isRightAngleTurn(curAngle, lastOriAngle) && !widthChanged) {
+        // Orientation turned by 90 deg before layout width changed: keep lastOriAngle intact and recheck.
+        orientRecheckUntil = performance.now() + 1500;
+        orientChecksLeft = 180;
+      } else if (curAngle !== null) {
+        lastOriAngle = curAngle;
+      }
+    }
   }
 
   // ---- WebGL2 renderer ----
@@ -15043,7 +15088,7 @@ void main() {
   // A pointer moved over the canvas, changing nothing, uploaded the whole frame and its shapes' pieces each time.
   // Whether the frame being presented was told to draw nothing again over the picture kept whole in cv.
   function toldUnchanged() {
-    return dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && !!cv && cvOk &&
+    return dirtyTold && !sizeDirty && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && !!cv && cvOk &&
       cv.w === canvas.width && cv.h === canvas.height;
   }
   function canPresentQuiet() {
@@ -20903,6 +20948,11 @@ void main() {
       rectLeft = r.left;
       rectTop = r.top;
       rectValid = true;
+      if (!rendering && typeof r.width === 'number' && typeof r.height === 'number' &&
+          (r.width !== cssW || r.height !== cssH)) {
+        sizeDirty = true;
+        H.requestFrame();
+      }
     }
     return [e.clientX - rectLeft, e.clientY - rectTop];
   }
@@ -20994,6 +21044,8 @@ void main() {
         e.preventDefault();
         // A key may have been held before the browser gained focus.
         tellModifiers(modsOf(e));
+        // Re-read canvas bounds on press so a dropped resize/orientation event self-heals on tap.
+        rectValid = false;
         // (a box over a site goes as the app says, the press going on: `under` stays; when the canvas takes the
         // press, it stays too and can capture it itself)
         const cap = el === canvas ? canvas : under || el;
@@ -21560,9 +21612,25 @@ void main() {
     const sizeChanged = () => inWin(wid, () => { sizeDirty = true; rectValid = false; H.requestFrame(); });
     on(win, 'resize', sizeChanged);
     on(win, 'scroll', () => { rectValid = false; });
-    // (the soft keyboard coming or going changes no size of the page's: keyboardOver)
+    if (wid === 0) {
+      const oriChanged = () => {
+        const angle = readOriAngle(win);
+        const turned = angle === null || lastOriAngle === null || isRightAngleTurn(angle, lastOriAngle);
+        if (turned && !rendering && shotAt < 0 && orientRecheckUntil === 0) {
+          orientRecheckUntil = performance.now() + 1500;
+          orientChecksLeft = 180;
+        }
+        sizeChanged();
+      };
+      on(win, 'orientationchange', oriChanged);
+      if (win.screen && win.screen.orientation && typeof win.screen.orientation.addEventListener === 'function') {
+        on(win.screen.orientation, 'change', oriChanged);
+      }
+    }
+    // Mobile rotation may report visualViewport.resize before window resize/ResizeObserver;
+    // when the canvas box is unchanged (soft keyboard only), resizeOnly leaves cvOk intact.
     if (win.visualViewport) {
-      on(win.visualViewport, 'resize', () => { rectValid = false; H.requestFrame(); });
+      on(win.visualViewport, 'resize', sizeChanged);
       on(win.visualViewport, 'scroll', () => { rectValid = false; H.requestFrame(); });
     }
     const Observer = win.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined);
@@ -23604,6 +23672,7 @@ void main() {
       get deviceGen() { return deviceGen; }, set deviceGen(v) { deviceGen = v; },
       get dirty() { return dirty; }, set dirty(v) { dirty = v; },
       get dirtyTold() { return dirtyTold; }, set dirtyTold(v) { dirtyTold = v; },
+      get sizeDirty() { return sizeDirty; },
       get dirtyWhole() { return dirtyWhole; }, set dirtyWhole(v) { dirtyWhole = v; },
       get donorOfBuf() { return donorOfBuf; }, set donorOfBuf(v) { donorOfBuf = v; },
       get donorPlanReady() { return donorPlanReady; }, set donorPlanReady(v) { donorPlanReady = v; },
@@ -25087,6 +25156,7 @@ void main() {
     // (and as the page's size is measured again: resize)
     const barsChanged = () => { barsNow(); };
     window.addEventListener('orientationchange', barsChanged);
+    window.screen?.orientation?.addEventListener?.('change', barsChanged);
     window.visualViewport?.addEventListener('resize', barsChanged);
     window.addEventListener('popstate', () => { H.post('history', JSON.stringify({ location: where() })); });
     barsSetUp = true;
@@ -25193,7 +25263,15 @@ void main() {
     if (winActive !== 0) return 0;
     const v = window.visualViewport;
     if (!v || Math.abs(v.scale - 1) > 0.001) return 0;
-    const over = cssH - v.height - v.offsetTop;
+    const docEl = document.documentElement;
+    const docW = docEl && docEl.clientWidth;
+    if (v.width > 0 && docW > 0 && Math.abs(v.width - docW) > 2) return 0;
+    let h = cssH;
+    if (!rectValid && !rendering && canvas && typeof canvas.getBoundingClientRect === 'function') {
+      const r = canvas.getBoundingClientRect();
+      if (r && r.height > 0) h = r.height;
+    }
+    const over = h - v.height - v.offsetTop;
     return over >= 1 ? over : 0;
   }
   H.imeInset = keyboardOver;

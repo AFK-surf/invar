@@ -10536,7 +10536,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function wgpuQuiet(same) {
-      return same && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
+      return same && !B.sizeDirty && !B.adSettling && !B.videoPending() && shotAt < 0 && !B.rendering && B.refFrameName === null;
     }
 
     function canPresentQuiet() {
