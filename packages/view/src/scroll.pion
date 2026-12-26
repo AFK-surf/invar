@@ -2800,7 +2800,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     } else { to }
     // A clipped ring at a limit must not interrupt a fling or a following foot.
     if dclamp(to, 0.0, s.most()) == x { return 0.0 }
-    s.sent(t, to) |> ignore
+    // (at once, as a scroll key moves it: no step of its rows' own, Tree::scroll_put_at)
+    if s.sent(t, to) {
+      s.put_at = t
+    }
     (if rtl { -1.0 } else { 1.0 }) * (s.at(self.tree) - x)
   }, across=across, room?=if across {
     Option::None
@@ -3133,7 +3136,8 @@ pub fn Tree::scroller_over(self : Tree, id : NodeId) -> Option[NodeId] {
 }
 
 ///|
-/// The logic's moment column `at` (View::scrolls) was last put at once by Scroll::put or moved by a scroll key.
+/// The logic's moment column `at` (View::scrolls) was last put at once by Scroll::put, moved by a scroll key, or moved
+/// to bring a part of what it holds into sight (Tree::show_in_sight: the focus come to it).
 /// The motion checks use it for the column's rows and its bar's thumb. Returns -1e9 if it never moved this way
 /// or the node scrolls nothing.
 pub fn Tree::scroll_put_at(self : Tree, at : Int) -> Double {

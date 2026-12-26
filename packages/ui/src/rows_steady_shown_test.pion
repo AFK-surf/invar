@@ -1,0 +1,27 @@
+import "view"
+
+// A page's list moved to bring the row the focus comes to into sight is moved at once, as a scroll key moves it: no
+// step of its rows' own (rows_steady.pion), so an app's test may go through its lists by Tab.
+test "rows_steady: a list brings the row Tab comes to into sight" {
+  for foot in [420.0, 430.0] {
+    let scroll = view::Scroll::list()
+    let t = Tester::tree(w=200.0, h=foot, fn(root : view::View) {
+      let _ = root.list_reused(fn() {
+        let ks : Array[Int] = []
+        for i in 0..<100 { ks.push(i) }
+        ks
+      }, fn(r, k) {
+        let _ = r.height(40.0).shrink(0.0).focusable(true).says(view::Live::By(fn() { Some(view::said(.Button, label="Row \{k()}")) }))
+      }, scroll~, est=40.0)
+    })
+    t.frames(3, ms=16.0)
+    // (to the row cut at the foot, then on)
+    for _ in 0..<12 {
+      t.tab()
+      t.frames(3, ms=16.0)
+      guard t.focused() is Some(n) else { panic("the focus in no row") }
+      debug_assert(n.rect.1 >= 0.0 && n.rect.1 + n.rect.3 <= foot, "\{n.label} at \{n.rect.1}, the list scrolled by \{scroll.drawn_now()}")
+    }
+    t.dispose()
+  }
+}
