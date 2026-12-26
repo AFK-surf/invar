@@ -86,13 +86,15 @@ jobs:
             echo "macos-native: $native (apple-native: $1, web-shaders-metal: $2, $3)"
           }
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            run=true; smoke=true; native=true
+            run=true; smoke=true; native=true; apple_native=true; web_shaders=true
             if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run macos-smoke=run_smoke macos-native=run_native); then
               if [ "$(field run)" = false ]; then run=false; fi
               if [ "$(field run_smoke)" = false ]; then smoke=false; fi
               if [ "$(field run_native)" = false ]; then native=false; fi
+              if [ "$(field run_apple_native)" = false ]; then apple_native=false; fi
+              if [ "$(field run_web_shaders)" = false ]; then web_shaders=false; fi
             fi
-            scopes true true "push:main" "$native"
+            scopes "$apple_native" "$web_shaders" "push:main" "$native"
             decide "$run" "push:main" "$smoke"
             exit 0
           fi
@@ -2089,6 +2091,10 @@ jobs:
             fi
           fi
           if [ "$EVENT" = pull_request ] && [ "$GATE_WEB" = false ]; then web=skip; fi
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if [ "$GATE_APPLE" = false ]; then apple=skip; fi
+            if [ "$GATE_WEB" = false ]; then web=skip; fi
+          fi
           printf 'apple_native=%s\nweb_shaders=%s\n' "$apple" "$web" >> "$GITHUB_OUTPUT"
           echo "apple-native: $apple, web-shaders-metal: $web"
 
@@ -2138,7 +2144,7 @@ jobs:
               exit 0
             fi
             SECONDS=0; trap 'rc=$?; [ -n "$WEB_SHADERS_GPU_DONE" ] && touch "$WEB_SHADERS_GPU_DONE" || true; cpu_s; echo "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
-            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs
+            INVAR_STEP_START_EPOCH="$STEP_START" WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs
           ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
           PID_WEB_SHADERS=$!
 
@@ -2173,7 +2179,7 @@ jobs:
             else
               unset INVAR_GPU_WAIT_FILE
             fi
-            INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            INVAR_STEP_START_EPOCH="$STEP_START" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
               BUILD_T0=$SECONDS
               if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
@@ -2211,6 +2217,10 @@ jobs:
         # web-shaders-metal and apple-native inputs are unchanged since a fresh full-coverage main run.
         if: success() && steps.scope.outputs.web_shaders == 'run'
         run: echo "web-shaders-metal ran and passed"
+
+      - name: Apple native coverage (apple-native ran)
+        if: success() && steps.scope.outputs.apple_native == 'run'
+        run: echo "apple-native ran and passed"
 
       - name: Check if Apple native build artifacts are ready
         id: native-ready
