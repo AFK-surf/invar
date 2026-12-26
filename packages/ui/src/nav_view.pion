@@ -938,7 +938,7 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
     }
     down_wx.v = down_left.v + x * down_scale.v
     h_platform() != 2 && desk.mouse_drags && x < edge && (backs(false) || elsewhere() is Some(_))
-  })
+  }, before=true)
   .on_drag(fn(d) {
     if swiped.v {
       let w = d.w

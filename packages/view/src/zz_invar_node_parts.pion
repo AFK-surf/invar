@@ -3778,6 +3778,11 @@ fn Node::set_claims_scroll(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_claims_before(self : Node, v : Bool) -> Unit {
+  self.set_input_bit(input_claims_before, v)
+}
+
+///|
 fn Node::set_claims_for(self : Node, v : Option[NodeId]) -> Unit {
   if self.interact.input.extra_owned() {
     self.interact.input.extra.claims_for = v
@@ -4989,6 +4994,7 @@ let input_keeps_focus : Int64 = 1L << 52
 // (it is one that takes the focus, now or as what is followed says so (View::focusable): what it is, not what it does at
 // the moment, so that a row lays it out one way whichever it is: Tree::soft_min_applied)
 let input_focus_said : Int64 = 1L << 53
+let input_claims_before : Int64 = 1L << 54
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)

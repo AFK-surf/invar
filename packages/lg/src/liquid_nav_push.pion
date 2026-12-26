@@ -146,6 +146,7 @@ pub fn liquid_nav_push_node(
                 y >= edge_top &&
                 (edge_bottom <= 0.0 || ph <= 0.0 || y <= ph - edge_bottom)
               },
+              before=true,
             )
             .on_drag(whole=true, fn(d : view::Drag) -> Unit {
               let w = own_w()

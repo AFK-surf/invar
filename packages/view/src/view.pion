@@ -7296,15 +7296,19 @@ pub fn Tree::scrims_up(self : Tree) -> Bool {
 ///|
 /// Whether it takes over a hold that began on what it holds (a finger or the pointer down on one of them that takes a
 /// press, on an old view hosted in it, on nothing that takes one): asked as the hold moves, given how far from where it
-/// went down (dx, dy, in the window's points), the innermost that holds what it went down on first (Tree::claimer_of);
-/// taken over, what had it is called off and the rest of it is this one's (View::on_drag: down where it is then).
+/// went down (dx, dy, in the window's points), the innermost that holds what it went down on first (Tree::claimer_of;
+/// `before`: ahead of it); taken over, what had it is called off and the rest of it is this one's (View::on_drag: down
+/// where it is then).
 /// One that does takes none at its own down. `scrolls`: what it takes them over for is scrolling what it holds (what
 /// hosts the tree lets go of the keyboard for that, as a finger scrolling a list does: Tree::claims_scroll). `for_in`:
 /// what holds the field whose choices it scrolls, its keyboard kept as a finger scrolls them
 /// (Tree::scroll_keeps_typing). `from`:
 /// whether it may take over a hold that went down there (in its own terms, as it was drawn then): one that went down
 /// elsewhere it is not asked of (a stack's page taking a swipe back from its edge alone); none, from anywhere.
-pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, for_in? : NodeId, from? : (Double, Double) -> Bool) -> View {
+/// `before`: asked ahead of what it holds that does not say so too (that swipe back, over a row in the page that
+/// scrolls across, as UIKit's from the screen's edge comes before what scrolls under it; of a stack in a stack, the
+/// inner one's still first): say with it `from` where, and no longer a way than theirs, or theirs is taken first.
+pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, for_in? : NodeId, from? : (Double, Double) -> Bool, before~ : Bool = false) -> View {
   let scrolls = scrolls.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
@@ -7315,6 +7319,7 @@ pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, 
   self.tree.inputs_own_said(self.at)
   n.set_claims_from(from)
   n.set_claims_scroll(scrolls)
+  n.set_claims_before(before)
   n.set_claims_for(for_in)
   n.set_claims_said(n.interact.input.extra.claims_said + 1)
   self.tree.hits_bump()
@@ -7324,7 +7329,8 @@ pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, 
 ///|
 /// What may take over a hold that goes down at (x, y) now (View::claims), as a press finds what it is on (the topmost
 /// drawn there that takes a press, is held, hosts an old view or takes over holds: Tree::target_at's): it and what holds
-/// it that take over holds, the innermost first, each as it is said now. `from`: that one instead of what is found
+/// it that take over holds, the innermost first (ahead of all, those said to come `before` what they hold, the innermost
+/// of them first), each as it is said now. `from`: that one instead of what is found
 /// there (an old view a press goes on to under an empty one over it); `there`: whether one hosting an old view has
 /// something of its own there (one with nothing there passed, as though it were not there: Tree::wheel_at's). Asked
 /// again as the hold moves (Tree::claimer_of).
@@ -7420,6 +7426,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
     }
   }
   guard start is Some(id) && self.alive_id(id) else { return out }
+  let mut ahead = 0
   let mut i = id.at
   while i >= 0 {
     let n = self.nodes[i]
@@ -7432,7 +7439,13 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
       Option::None => true
     }
     if n.interact.input.extra.claims is Some(_) && there {
-      out.push((NodeId::{ at: i, gen: n.gen() }, n.interact.input.extra.claims_said))
+      let e = (NodeId::{ at: i, gen: n.gen() }, n.interact.input.extra.claims_said)
+      if n.interact.input.bit(input_claims_before) {
+        out.insert(ahead, e)
+        ahead = ahead + 1
+      } else {
+        out.push(e)
+      }
     }
     i = n.parent()
   }
@@ -7480,7 +7493,7 @@ pub fn Tree::scroll_keeps_typing(self : Tree, id : NodeId, focus : Option[NodeId
 
 ///|
 /// What of `chain` (Tree::claimers_at, as the hold went down) takes it over now it has moved (dx, dy) in the window's
-/// points since: the first, innermost first, still as it was then (living, the same node, said to take over holds as it
+/// points since: the first, in its order, still as it was then (living, the same node, said to take over holds as it
 /// was then), taking input, that says it does; none, none.
 pub fn Tree::claimer_of(self : Tree, chain : Array[(NodeId, Int)], dx : Double, dy : Double) -> Option[NodeId] {
   for e in chain {

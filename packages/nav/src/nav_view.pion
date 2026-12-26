@@ -99,6 +99,7 @@ fn nav_stack_core(
             false
           }
         },
+        before=true,
       )
       stack_v.on_drag(fn(d : view::Drag) {
         match d.kind {
