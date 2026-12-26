@@ -101,6 +101,7 @@ struct WinD3DGlassSlot {
   float *under;
   size_t under_cap, under_n;
   int32_t picked;
+  uint64_t copies;
   WinD3DGrab grab;
   double key[7];
   int32_t atlas_gen;
@@ -211,6 +212,7 @@ struct WinD3DPasses {
   float *under_now;
   size_t under_now_cap, under_now_n;
   int32_t under_picked;
+  uint64_t under_copies;
   int under_has_image;
   int *donor_of_buf;
   size_t donor_of_cap;
@@ -251,6 +253,10 @@ static inline ID3D11ShaderResourceView *pass_srv(WinD3DPasses *p, int tid) {
 
 static inline bool is_backdrop_stream(WinD3DPasses *p, int kind, int tex) {
   return p->e->is_host_backdrop && p->e->is_host_backdrop(p->e->user, kind, tex) != 0;
+}
+
+static inline bool is_backdrop_stream_ready(WinD3DPasses *p, int kind, int tex) {
+  return is_backdrop_stream(p, kind, tex) && pass_srv(p, tex) != NULL;
 }
 
 static inline WinD3DCacheGen pass_cache_gen(WinD3DPasses *p) {
@@ -1884,6 +1890,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
     p->under_now_cap = most;
   }
   float *o = p->under_now;
+  MBGlassCopies copies = {};
   int32_t picked = 0, run = 0;
   int has_shape = 0, has_img = 0;
   int in_blur = 0, blur_hit = 0;
@@ -1892,6 +1899,8 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
     float tid = bi[20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     int k = (int)(bi[5] + 0.5f);
+    mb_glass_copy_step(&copies, k, tid, picked);
+    if (is_backdrop_stream_ready(p, k, (int)tid)) mb_glass_copy_reset(&copies);
     // (a lens: its head and its children, drawn through it, taken together where any of them reaches)
     if (k == 8) {
       int32_t cn = (int32_t)(bi[12] + 0.5f);
@@ -1925,6 +1934,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
+    mb_glass_copy_taken(&copies, tid, picked);
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!pass_srv(p, itid)) return 0;
@@ -1938,6 +1948,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
   (void)has_shape;
   p->under_now_n = (size_t)(o - p->under_now);
   p->under_picked = picked;
+  p->under_copies = copies.said;
   p->under_has_image = has_img;
   return 1;
 }
@@ -1948,6 +1959,7 @@ static inline int slot_same(WinD3DPasses *p, const WinD3DGrab *m, const double k
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     WinD3DGlassSlot *s = &p->gslots[i];
     if (s->valid && s->bt.srv && s->under_n == p->under_now_n && s->picked == p->under_picked &&
+        s->copies == p->under_copies &&
         s->atlas_gen == gen.atlas_gen && s->atlas_overwrite_seq == gen.atlas_overwrite_seq &&
         s->has_image == p->under_has_image && (!p->under_has_image || s->image_free_seq == gen.image_free_seq) &&
         memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0 &&
@@ -2358,6 +2370,7 @@ static inline void slot_keep(WinD3DPasses *p, int i, const WinD3DGrab *m, const 
   if (p->under_now_n) memcpy(s->under, p->under_now, p->under_now_n * sizeof(float));
   s->under_n = p->under_now_n;
   s->picked = p->under_picked;
+  s->copies = p->under_copies;
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   WinD3DCacheGen gen = pass_cache_gen(p);
@@ -3097,7 +3110,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         start = end;
         continue;
       }
-      if (is_backdrop_stream(p, kind, tid)) {
+      if (is_backdrop_stream_ready(p, kind, tid)) {
         if (first_backdrop_stream < 0) first_backdrop_stream = start;
         bound = 0;
         start = end;
