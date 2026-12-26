@@ -889,7 +889,7 @@ pub struct Tree {
   in_hand_nodes : collections::OrderedSet[Int]
   muted_icons : collections::OrderedSet[Int]
   rows_order_by_number : collections::OrderedMap[Int, (Int, (Int) -> Option[Int])]
-  carried : collections::OrderedMap[Int, (Int, () -> Double)]
+  carried : collections::OrderedMap[Int, (Int, Array[CarryEntry])]
   words_edges : collections::OrderedMap[Int, (Int, (Double, Int64))]
   // (each page's list live now, as (its node, its scroll), in the order it was made: a few at most, looked through)
   lists_scrolled : Array[(Int, Scroll)]
