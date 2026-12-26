@@ -456,7 +456,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      */
     static void glyphsOnly() {
         if (ONE) {
-            MBText.flush();
+            MBText.flush(false);
             return;
         }
         MBView v = Host.view;
@@ -516,6 +516,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         lastUploadNs = 0L;
         if (ONE) {
             systemFrameNeeded = true;
+            mail.contextTold(mail.contextMade());
             MBText.reset();
             if (lost) Native.imagesUntold();
             if (!started) {
@@ -696,6 +697,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         // (a run to a moment: the native views' frames put where they show at once)
         NativeViews.framed(false);
+        // Keep the clock at this instant until the replacement frame can actually be shown.
+        if (mail.needsAtlasFrame()) return;
         Script.frameDrawn();
         if (shotTaken) return;
         shotFrames++;
@@ -784,6 +787,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // up again here, at this view's size
         if (mine != setUp) {
             Native.surfaceCreated();
+            mail.contextTold(mail.contextMade());
             MBText.reset();
             Native.imagesUntold();
             Native.resize(getWidth(), getHeight());
@@ -805,9 +809,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // redraw the kept frame so GLSurfaceView's unconditional eglSwapBuffers always presents valid content
         long[] at = tk.vsyncAt;
         if (!app && !sys && d == appDensity) {
-            Native.redraw(0);
+            if (mail.needsAtlasFrame()) Native.atlasFallback(false);
+            else Native.redraw(0);
             gpuErrors();
-            glSettling = Native.adaptiveSettling();
+            glSettling = !mail.needsAtlasFrame() && Native.adaptiveSettling();
             if (pictured) notePictureActivity();
             showAt(at[1]);
             NativeViews.framed(false);
@@ -836,7 +841,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             MBText.flushAhead();
             MBText.endFrame();
         }
-        glSettling = Native.adaptiveSettling();
+        glSettling = !mail.needsAtlasFrame() && Native.adaptiveSettling();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
         StreamLayer.frameEnded();
         showAt(b.shows);
@@ -929,6 +934,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     /** Apply the frame's density before the glyph workers are paused for foreground text. */
     private static boolean beginFrame(float d) {
+        mail.beginFrame();
         boolean rescaled = d != appDensity;
         if (rescaled) {
             appDensity = d;
@@ -1204,6 +1210,18 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return id;
     }
 
+    private final Runnable retryAtlas = () -> postToApp(this::wantFrame);
+
+    static boolean uploadedInline(boolean lost, boolean presenting) {
+        MBView v = Host.view;
+        return v == null ? lost : mail.uploadedInline(lost, presenting, v.retryAtlas);
+    }
+
+    /** GL thread, including drive, redraw and synchronous reads. A failed upload still consumes all its glyphs. */
+    private boolean upload(FrameMail.Taken<MBText.Placed> t) {
+        return mail.uploaded(t, MBText.upload(t.glyphs), retryAtlas);
+    }
+
     /**
      * The frame handed over drawn (GL thread), the GL thread's queue's tasks before it done first and those after it
      * after, and what the frames it took the place of used let go once it is drawn; else the frame kept drawn again (a
@@ -1252,18 +1270,23 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // the native views' pictures come since the last frame, for this one to draw where it shows them
         boolean nativeLatched = NativeViews.latch();
         long driveShows = 0L;
-        boolean onlySettling = false;
+        DriveScheduler.Pending dp = t.took ? null : driveScheduler.takePending();
+        if (!t.took) t.glyphs = mail.takeGlyphs();
+        boolean onlySettling = !t.took && dp == null && !t.redraw && !nativeLatched && t.glyphs.isEmpty();
+        boolean rejected = upload(t);
+        if (rejected) {
+            // GLSurfaceView swaps on return. Fill the back buffer from the frame we kept before this take.
+            Native.atlasFallback(t.took);
+            mail.keepPictures(t);
+        }
         if (t.took) {
-            MBText.upload(t.glyphs);
-            Native.draw(t.redraw ? 0 : viewGen);
-            long rearm = driveScheduler.onAppFrameDrawn(!paused && glAlive && Native.driveActive(), pacer.appWanted.get());
+            if (!rejected) Native.draw(t.redraw ? 0 : viewGen);
+            long rearm = driveScheduler.onAppFrameDrawn(!rejected && !paused && glAlive && Native.driveActive(),
+                    pacer.appWanted.get());
             if (rearm > 0L) postDriveVsync(rearm);
-        } else {
-            DriveScheduler.Pending dp = driveScheduler.takePending();
+        } else if (!rejected) {
             if (dp != null) {
                 double atMs = dp.vsyncNs / 1e6;
-                java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
-                MBText.upload(glyphs);
                 int res = Native.drawDrive(dp.gen, atMs, viewGen);
                 if (res == 1) {
                     pacer.telemetry.noteDrivenAt(atMs);
@@ -1284,19 +1307,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     Native.redraw(0);
                 }
             } else {
-                // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
-                java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
-                // Upload consumes the list and can replace an entire atlas.
-                onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
-                MBText.upload(glyphs);
                 Native.redraw(onlySettling ? viewGen : 0);
             }
         }
-        drawnBy = mine;
+        if (!rejected) drawnBy = mine;
         glDrawGen++;
         int mailDropped = mail.takeDropped();
         gpuErrors();
-        boolean settlingNow = Native.adaptiveSettling();
+        boolean settlingNow = !rejected && Native.adaptiveSettling();
         if (onlySettling && (settlingNow || glSettling)) present.noteSettlingRedraw();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {
@@ -1314,7 +1332,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         showAt(t.shows != 0L ? t.shows : driveShows);
         if (t.ref != null) MBText.frameDrawn(t.ref);
         // (the swap's id asked once, for both what the screen does with it and a latency run's frame)
-        long frameId = presentFrameId(t);
+        long frameId = rejected ? Long.MIN_VALUE : presentFrameId(t);
         Latency.frameEnds(t.lat, frameId);
         // what the app asked of it after: done now, but for what follows a frame handed over meanwhile
         mail.runTasks(mail.pendingSeqNow());
@@ -1336,9 +1354,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     t.replaced);
             present.timedLast(Native.gpuStagesTimedLast());
         }
-        swapDropped = mailDropped;
+        swapDropped = mailDropped + (rejected && t.took ? 1 : 0);
         swapCtx = mine;
-        swapHadApp = t.took;
+        swapHadApp = t.took && !rejected;
         swapPending = true;
         queueEvent(afterSwap);
     }
@@ -1393,10 +1411,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                         Latency.frameEnds(t.lat);
                     }
                     mail.runForRead(t);
-                    MBText.upload(t.glyphs);
+                    boolean rejected = v.upload(t);
                     imageUploads.drainAll(MBView::logGlTaskError);
                     ranNative.set(true);
-                    Native.glSyncRun(job);
+                    Native.glSyncRun(job, rejected);
                     if (mail.clear3dBacklog()) v.wantFrame();
                     return true;
                 },

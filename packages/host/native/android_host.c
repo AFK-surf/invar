@@ -238,7 +238,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_face_set_features = (*env)->GetStaticMethodID(env, text_cls, "faceSetFeatures", "(IILjava/lang/String;)V");
   m_face_set_fallback = (*env)->GetStaticMethodID(env, text_cls, "faceSetFallback", "(II)V");
   m_ahead = (*env)->GetStaticMethodID(env, text_cls, "ahead", "([II)V");
-  m_flush = (*env)->GetStaticMethodID(env, text_cls, "flush", "()V");
+  m_flush = (*env)->GetStaticMethodID(env, text_cls, "flush", "(Z)Z");
   m_atlas_pages = (*env)->GetStaticMethodID(env, text_cls, "atlasPages", "(ZIZ)V");
   m_ref_begin = (*env)->GetStaticMethodID(env, text_cls, "refBegin", "(DDDI)V");
   m_ref_text = (*env)->GetStaticMethodID(env, text_cls, "refText", "(Ljava/lang/String;DIIDDI[D)V");
@@ -809,6 +809,7 @@ static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
 static uint64_t app_ctx_gen = 1;
 static int app_in_frame;
 static int gl_ops_only_frame;
+static int gl_kept_valid;  // the kept frame belongs to this surface at its current size
 static int fm_last_pub_had_3d;
 static atomic_int gl_max_tex_cached;
 
@@ -1056,7 +1057,7 @@ static void push_lost_layer(int32_t **ids, size_t *n, size_t *cap, int32_t id) {
   (*ids)[(*n)++] = id;
 }
 
-static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_on_render) {
+static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int reject_render) {
   MBLayerOp *ops;
   size_t n = 0, batch_cap = 0;
   pthread_mutex_lock(&layer_op_mu);
@@ -1188,12 +1189,9 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
       }
       continue;
     }
-    // Only glSync has the app waiting. draw already uploaded the taken glyphs.
-    if (flush_text_on_render && env && text_cls) {
-      (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
-      flush_text_on_render = 0;
-    }
-    if (!gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) || encode_missing) ok = 0;
+    // Layers using the frame's instances have the same atlas coordinates as the window.
+    if (reject_render || !gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) ||
+        encode_missing) ok = 0;
   }
   pthread_mutex_lock(&layer_op_mu);
   uint64_t cur_gen = layer_ops.ctx_gen;
@@ -1251,6 +1249,7 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
+  gl_kept_valid = 0;
   mb_resume_log_arm(&resume_log, MB_RESUME_SURFACE_CREATED);
   __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
@@ -1376,6 +1375,7 @@ static void window_set_damage(const int (*rects)[4], int n) {
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
+  gl_kept_valid = 0;
   mb_resume_log_arm(&resume_log, MB_RESUME_RESIZE);
   drive_stop();
   fm_shown(0);
@@ -1434,6 +1434,7 @@ static void android_retry_glass(void) {
 // publish, take and dropPending, and hands the frame's glyphs (MBText) over with it. With both on one thread
 // (MBView.ONE) a frame is drawn as it is presented, as before.
 #include "frame_mail.h"
+static handed_frame gl_taken;
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_twoThreads(JNIEnv *env, jclass c) { one_thread = 0; }
 
@@ -1506,9 +1507,13 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   JNIEnv *env = env_();
   if (one_thread) {
     // the glyphs placed in the atlas as the frame was painted, uploaded before it is drawn (MBText.flush)
-    (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+    if ((*env)->CallStaticBooleanMethod(env, text_cls, m_flush, JNI_TRUE)) {
+      fm_reject(&gl_taken, 1, gl_kept_valid);
+      return;
+    }
     android_retry_glass();
     gl_present(buf, count, r, g, b);
+    gl_kept_valid = 1;
     return;
   }
   if (image_log()) image_log_made(buf, count);
@@ -1564,25 +1569,30 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_quiet(JNIEnv *env, jclass c) {
 // (the app's thread, under MBView's lock) the frame made let go, not handed over: nothing drawn, no swap
 JNIEXPORT void JNICALL Java_dev_invar_Native_dropMade(JNIEnv *env, jclass c) { fm_drop_made(); }
 
-// (GL thread, under MBView's lock) the frame pending taken as the one kept (fbuf), to be drawn (Native.draw) or, not
-// `shown`, only read back (MBView.glSync): whether there was one
+// Take under MBView's lock, then wait for the glyph upload before replacing fbuf. GLSurfaceView swaps even when
+// allocation fails, so the old instances must still be available to fill that back buffer.
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jboolean shown) {
-  handed_frame got;
-  int has_frame = fm_take(&got);
+  int has_frame = fm_take(&gl_taken);
   int ops_only = 0;
   pthread_mutex_lock(&layer_op_mu);
   int took = mb_layer_op_take_step(has_frame, shown ? 1 : 0, &gl_taken_layer_seq, fm_published_layer_seq, &ops_only);
   pthread_mutex_unlock(&layer_op_mu);
-  if (!took) return JNI_FALSE;
-  if (has_frame) {
-    int had_layers = gl_layers_n > 0;
-    fm_keep(&got, shown ? 1 : 0);
-    kept_layer_uvs_flipped = had_layers;
-    gl_ops_only_frame = 0;
-  } else {
-    gl_ops_only_frame = ops_only;
-  }
-  return JNI_TRUE;
+  gl_ops_only_frame = ops_only;
+  return took ? JNI_TRUE : JNI_FALSE;
+}
+
+static void keep_taken(int shown) {
+  if (!gl_taken.has) return;
+  fm_keep(&gl_taken, shown);
+  kept_layer_uvs_flipped = gl_layers_n > 0;
+  gl_kept_valid = 1;
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_atlasFallback(JNIEnv *env, jclass c, jboolean took) {
+  fm_reject(&gl_taken, 1, gl_kept_valid);
+  gl_ops_only_frame = 0;
+  // Finish the rejected frame's layer operations only after replaying the layers the previous frame used.
+  if (took) drain_layer_ops_up_to(env, taken_layer_seq(), 1);
 }
 
 // (under MBView's lock) the frame pending let go undrawn: made before the GL context it would be drawn in (MBView
@@ -1693,6 +1703,7 @@ static void resume_frame_log(const char *path, int can_age, int layers_ok, int h
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
+  keep_taken(1);
   int ops_only = gl_ops_only_frame;
   gl_ops_only_frame = 0;
   android_retry_glass();
@@ -2020,7 +2031,7 @@ static int32_t gl_sync_run_args(int kind, int id, const void *in, int32_t count,
       // clears MBText.placed on the app thread before enqueuing so GL never races it.
       if (one_thread) {
         JNIEnv *env = env_();
-        (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+        if ((*env)->CallStaticBooleanMethod(env, text_cls, m_flush, JNI_FALSE)) return 0;
       }
       return gles_pixels_of(in, count, r, g, b, scale, w, h, out);
     }
@@ -2218,18 +2229,21 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncStillWaiting(JNIEnv *env, jcl
   if (mb_glsync_wait_line(&gl_sync_wait, android_monotonic_ns(), line, sizeof line)) LOG("%s", line);
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jlong job_ptr) {
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jlong job_ptr, jboolean rejected) {
   (void)c;
+  if (rejected) fm_reject(&gl_taken, 0, gl_kept_valid);
+  else keep_taken(0);
   MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
   if (!j) return;
   if (!mb_glsync_job_cancelled(j)) {
     if (j->kind == 1) surface_forget();
     // Never call MBText.flush() from the GL thread; MBView.glSyncJob queued glyphs via glyphsOnly.
-    drain_layer_ops_up_to(env, UINT64_MAX, 0);
+    drain_layer_ops_up_to(env, UINT64_MAX, rejected);
     // Single CAS PENDING -> STARTED: cannot race with gl_sync's PENDING -> CANCELLED.
     if (mb_glsync_job_try_start(j)) {
       mb_glsync_wait_phase(&gl_sync_wait, j, MB_GLSYNC_WAIT_RUNNING);
-      j->result = gl_sync_run_job(j);
+      // A read of the window still sees its kept picture. An explicit instance list cannot be drawn on loss.
+      j->result = rejected && j->kind == 2 ? 0 : gl_sync_run_job(j);
     }
   }
 }
@@ -2441,6 +2455,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
   app_h = h;
   app_scale = scale;
   if (one_thread) {
+    if (cur_w != w || cur_h != h || cur_scale != scale) gl_kept_valid = 0;
     cur_w = w;
     cur_h = h;
     cur_scale = scale;
@@ -5557,7 +5572,7 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
       count < 0 || (count && !inst) || (size_t)count > SIZE_MAX / MB_INST / sizeof(float)) return 0;
   if (one_thread) {
     JNIEnv *env = env_();
-    if (env && text_cls) (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+    if (env && text_cls && (*env)->CallStaticBooleanMethod(env, text_cls, m_flush, JNI_FALSE)) return 0;
     return gl_layer_render(id, pw, ph, scale, inst, count);
   }
   // Resolve mutable groups and detect possible layer reads in one pass
@@ -6176,14 +6191,20 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   return 1;
 }
 
+// Keep the deferred trim and any earlier OOM. Text already asks once for a new frame, so don't also
+// arm the solid-glass timer for an atlas that may never fit.
+static jboolean atlas_upload_failed(int prior_oom) {
+  gl_oom_seen = prior_oom;
+  atomic_fetch_add(&atlas_lost, 1);
+  return JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_atlasPrepareUpload(JNIEnv *env, jclass cls, jboolean colour,
                                                                     jint x, jint y, jint w, jint h) {
   (void)env;
   (void)cls;
-  if (!gl_atlas_prepare_upload(colour, x, y, w, h)) {
-    atomic_fetch_add(&atlas_lost, 1);
-    return JNI_FALSE;
-  }
+  int prior_oom = gl_oom_seen;
+  if (!gl_atlas_prepare_upload(colour, x, y, w, h)) return atlas_upload_failed(prior_oom);
   int side = gl_atlas_side_for(colour);
   gl_atlas_plots_mark(!!colour, y / side, x, y % side, w, h);
   return JNI_TRUE;
@@ -6193,9 +6214,9 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_atlasPrepareUpload(JNIEnv *env,
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_atlasPages(JNIEnv *env, jclass c, jboolean colour, jint n) {
   (void)env;
   (void)c;
+  int prior_oom = gl_oom_seen;
   if (gl_atlas_pages(colour ? 1 : 0, n)) return JNI_TRUE;
-  atomic_fetch_add(&atlas_lost, 1);
-  return JNI_FALSE;
+  return atlas_upload_failed(prior_oom);
 }
 
 // (GL thread, MBText.upload) how many pages the atlas has: a glyph on a page past them is not put.

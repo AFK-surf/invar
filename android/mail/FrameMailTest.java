@@ -1240,6 +1240,80 @@ public final class FrameMailTest {
                 "window readback takeForSync() still consumes pendingSeq and owes redraw");
     }
 
+    static void atlasRecovery() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        Runnable retry = () -> log.add("wake");
+        // The very first paint may already need a larger atlas. No resize or subsequent input to help it.
+        m.beginFrame();
+        frame(m, n, 0, "cold growth");
+        check(m.uploaded(m.take(), true, retry), "first paint rejects the old stride");
+        check(log.equals(List.of("wake")), "cold loss wakes the app once");
+        log.clear();
+        m.beginFrame();
+        frame(m, n, 10, "first");
+        check(!m.uploaded(m.take(), false, retry), "draw the first complete frame");
+
+        m.beginFrame();
+        m.retire(() -> log.add("retire first"));
+        frame(m, n, 20, "grow");
+        FrameMail.Taken<String> failed = m.take();
+        m.beginFrame(); // the app started another frame before GL finished uploading
+        check(m.uploaded(failed, true, retry), "replay the kept frame after growth fails");
+        m.keepPictures(failed);
+        m.runAll(failed.retire);
+        check(log.equals(List.of("wake")), "wake once and keep the old pictures: " + log);
+        frame(m, n, 30);
+        FrameMail.Taken<String> stale = m.take();
+        check(m.uploaded(stale, false, retry), "a frame already being made still has the old stride");
+        m.keepPictures(stale);
+        check(m.uploaded(m.take(), false, retry), "an empty redraw cannot repair an atlas");
+
+        for (int i = 0; i < 5; i++) {
+            m.beginFrame();
+            frame(m, n, 40 + i, "grow again");
+            FrameMail.Taken<String> again = m.take();
+            check(m.uploaded(again, true, retry), "a repeated failure still replays the kept frame");
+            m.keepPictures(again);
+        }
+        check(log.equals(List.of("wake")), "no retry loop: " + log);
+        m.beginFrame();
+        frame(m, n, 50, "fits");
+        FrameMail.Taken<String> healed = m.take();
+        check(!m.uploaded(healed, false, retry), "draw the repaired frame");
+        m.runAll(healed.retire);
+        check(log.equals(List.of("wake", "retire first")), "retired once on replacement: " + log);
+
+        m.beginFrame();
+        frame(m, n, 60, "add page");
+        check(m.uploaded(m.takeForNonWindowSync(), true, retry), "loss during a layer read");
+        FrameMail.Taken<String> pending = m.take();
+        check(pending.took && pending.glyphs.isEmpty() && m.uploaded(pending, false, retry),
+                "the pending window frame whose glyphs the read consumed is rejected too");
+        m.beginFrame();
+        frame(m, n, 70, "fits again");
+        check(!m.uploaded(m.takeForSync(), false, retry), "a successful window read restores the kept frame");
+        check(m.uploaded(m.take(), true, retry), "a glyph-only upload failure on redraw needs a repair");
+        check(log.equals(List.of("wake", "retire first", "wake", "wake")), "one wake per loss: " + log);
+
+        // The inline path flushes for layers and pixel reads as well as for the final presentation.
+        m.contextTold(m.contextMade());
+        log.clear();
+        m.beginFrame();
+        check(m.uploadedInline(true, false, retry), "layer upload lost");
+        check(m.uploadedInline(false, true, retry) && m.needsAtlasFrame(),
+                "empty flush cannot complete a shot after a failed layer");
+        m.beginFrame();
+        check(m.uploadedInline(true, true, retry) && log.size() == 1, "bounded inline retry");
+        m.beginFrame();
+        check(!m.uploadedInline(false, true, retry) && !m.needsAtlasFrame(), "inline recovery");
+        check(m.uploadedInline(true, true, retry) && log.size() == 2, "inline retry armed again");
+        m.contextTold(m.contextMade());
+        check(!m.needsAtlasFrame(), "a new GL context starts with its own retry");
+    }
+
     private static void fail(String what) {
         check(false, what);
     }
@@ -1248,6 +1322,7 @@ public final class FrameMailTest {
         readBackTextures();
         glSyncTimeoutKeepsGlyphOrder();
         nonWindowSyncPreservesPendingFrame();
+        atlasRecovery();
         quietFrames();
         newestDrawn();
         droppedCounted();

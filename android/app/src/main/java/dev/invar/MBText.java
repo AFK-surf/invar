@@ -1506,14 +1506,14 @@ final class MBText {
      * glyph's cover alone (drawn in white: its alpha), a byte a texel. The texture bound on the unit active, as it was
      * bound for each glyph before.
      */
-    static void flush() {
-        upload(placed);
+    static boolean flush(boolean presenting) {
+        return MBView.uploadedInline(upload(placed), presenting);
     }
 
-    /** The glyphs `placed` (in the order put) into their atlases, as flush says, and the list let go (GL thread). */
-    static void upload(ArrayList<Placed> placed) {
+    /** Consume the list in order on the GL thread. True if a storage failure invalidated either atlas. */
+    static boolean upload(ArrayList<Placed> placed) {
         int n = placed.size();
-        if (n == 0) return;
+        if (n == 0) return false;
         int bound = -1;
         // (how many pages each atlas has and its active page side: a glyph on a page past them or out of bounds is not put)
         int[] have = {Native.atlasPagesHave(false), Native.atlasPagesHave(true)};
@@ -1645,6 +1645,7 @@ final class MBText {
             i = j;
         }
         placed.clear();
+        return lost[0] || lost[1];
     }
 
     /**

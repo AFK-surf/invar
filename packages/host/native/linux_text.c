@@ -1989,8 +1989,7 @@ int32_t mb_host_atlas_generation(void) {
   return generation;
 }
 
-// What the atlases held is gone (linux_render.c: a context made anew, pages there was no memory for): every glyph
-// drawn again.
+// A context made anew (linux_render.c): every glyph drawn again in the frame already due.
 void mb_text_atlas_lost(void) { gen_moved(); }
 
 int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
@@ -2012,11 +2011,21 @@ static void put_refused(void) {
   refusals->asked = 1;
   mb_host_request_frame();
 }
+// A failed allocation needs the same bounded retry as a refused queue entry. An earlier flush (a layer or a
+// read back) can have emptied the queue already. Keep that failure for the rest of this window's frame.
+int mb_text_atlas_uploaded(int lost) {
+  if (lost) {
+    refusals->upload_lost = 1;
+    put_refused();
+  }
+  return !lost && (refusals == &own_refusals || !refusals->upload_lost);
+}
 // A frame of a window begins (mb_text_set_scale, as the host draws each): one of its before it with none refused ends
 // what was asked for them.
 static void frame_begins(void) {
   if (!refusals->in_frame) refusals->asked = 0;
   refusals->in_frame = 0;
+  refusals->upload_lost = 0;
 }
 
 // Drawn at this many pixels a point (the screen the window is on): the app keys glyphs by quantized scale, so a
