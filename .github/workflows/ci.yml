@@ -3332,10 +3332,9 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/ws_test_pure.ready" "$CI_JSON_DIR/pure_cas.ready" || true; echo "ws-test-pure ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test-pure (${SECONDS}s, rc=$rc)"' EXIT
-            # Stage 0 (--pure): every testable package with zero Linux apt/external-library deps.
-            # Runs during the ~23s background dpkg window so idle cores warm pure-Pion CAS and finish
-            # pure suites before apt completes. PION_NO_FAST_LD=1 avoids racing dpkg installing lld
-            # and only affects link keys, never .o CAS keys.
+            # Warm shared dependencies during apt. Defer suites that depend on ui until
+            # Stage 1 has built it so the two processes cannot race on a cache miss.
+            # PION_NO_FAST_LD=1 avoids racing dpkg installing lld and only affects link keys.
             PURE_OUT="$(python3 scripts/ci-linux-pkgs.py --pure)"
             PURE_EXCL="$(python3 scripts/ci-linux-pkgs.py --exclude-for-pure)"
             PURE_ARGS=()
@@ -3448,9 +3447,9 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
               # Every testable workspace package across disjoint slices (scripts/ci-linux-pkgs.py):
-              #   Stage 0 (--pure):   started at T=0 alongside apt (zero apt/external-library deps);
-              #   Stage 1: one shared build graph and four workers for ui, film, host, lg and lg_pages;
-              #   Stage 2: one worker for the remaining apt-dependent suites and damage/parity.
+              #   Stage 0 runs alongside apt with no apt or Stage 1 dependencies.
+              #   Stage 1 shares four workers across ui, film, host, lg and lg_pages.
+              #   Stage 2 uses two workers for suites that need apt or depend on Stage 1.
               # --verify-json requires every testable package exactly once across all three slices.
               STAGE1_OUT="$(python3 scripts/ci-linux-pkgs.py --stage1)"
               REST_OUT="$(python3 scripts/ci-linux-pkgs.py --rest)"
@@ -3488,7 +3487,7 @@ jobs:
               STAGE1_PID=$!
               (
                 STAGE2_T0=$SECONDS
-                python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
+                python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
                 echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               ) &
               REST_PID=$!
