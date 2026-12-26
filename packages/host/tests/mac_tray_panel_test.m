@@ -522,7 +522,8 @@ int mb_views_said_count(int32_t wid) { return (void)wid, test_views_said; }
 
 static int frame_calls;
 static int close_cb_calls;
-static int32_t dummy_window_close(void) {
+static int32_t dummy_window_close(int32_t wid) {
+  (void)wid;
   close_cb_calls++;
   return 1;
 }
