@@ -6772,7 +6772,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       trans_refresh_due.v = false
       guard self.alive() && trans_vh.v > 0.0 else { return }
       let now = self.tree.cause_now()
-      let end_t = self.tree.on_way_end_at(self.at, now)
+      let (end_t, _) = self.tree.on_way_end_at(self.at, now)
       if end_t > now {
         if (end_t - trans_end.v).abs() > 0.0001 {
           schedule_trans_end(end_t)
@@ -6788,7 +6788,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       return
     }
     let now = self.tree.cause_now()
-    let end_t = self.tree.on_way_end_at(self.at, now)
+    let (end_t, _) = self.tree.on_way_end_at(self.at, now)
     if end_t > now {
       schedule_trans_end(end_t)
       return
@@ -6825,10 +6825,27 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if prev > 0.0 && vh < prev - 0.0001 {
       let now = self.tree.cause_now()
-      let end_t = self.tree.on_way_end_at(self.at, now)
-      if end_t > now {
+      let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
+      // (only where the rows it loses are seen on the way: a way sets off with this layout, its end not known yet, or one
+      // whose end is known shows them. A way that shows none of them, going on since before something else made the list
+      // shorter, keeps none: the list would be laid out once more at its end)
+      if sets_off || (end_t > now && self.tree.way_may_show_lost(self.at, foot_now)) {
         if trans_vh.v == 0.0 {
           trans_at_foot.v = foot_now
+          if !sets_off {
+            // (whether it does shows once all of it is laid out: let go of then where it does not, in the same frame,
+            // laid out again only where that leaves a row out)
+            self.tree.once_laid_out(fn() {
+              guard self.alive() && trans_vh.v > 0.0 else { return }
+              let vh = last_seen_vh.v
+              if !self.tree.way_shows_lost(self.at, trans_vh.v - vh, trans_at_foot.v, self.tree.cause_now()) {
+                clear_trans()
+                if past_made_at(window_top(places(laid.untracked()), signals::untracked(at), vh), vh, made.untracked()) {
+                  laid_again()
+                }
+              }
+            })
+          }
         }
         trans_vh.v = dmax(trans_vh.v, prev)
         if end_t > trans_end.v + 0.0001 {
@@ -6844,8 +6861,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         return vh
       }
       let now = self.tree.cause_now()
-      let end_t = self.tree.on_way_end_at(self.at, now)
-      if end_t > now {
+      let (end_t, sets_off) = self.tree.on_way_end_at(self.at, now)
+      if sets_off || end_t > now {
         let end_changed = (end_t - trans_end.v).abs() > 0.0001
         if end_t > trans_end.v + 0.0001 {
           schedule_trans_end(end_t)

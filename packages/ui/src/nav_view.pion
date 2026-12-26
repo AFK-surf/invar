@@ -575,7 +575,7 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
       if nav.t0 == t0 && (nav.mode == 1 || nav.mode == 2 || nav.mode == 4) {
         nav.settle()
       }
-    })
+    }, goes_from=t0)
   }
   let swap_sets_out = fn() {
     (swap_due.v)()
@@ -586,7 +586,7 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
         if nav.swap_t0 == t0 && nav.swap_out is Some(_) {
           nav.settle_swap()
         }
-      })
+      }, goes_from=t0)
     }
   }
   // the page waited for goes now (it has what it shows, or its wait is over): its slide from now

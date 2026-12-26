@@ -47,7 +47,7 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
         self.stop()
       }
       self.ended.set(self.ended.untracked() + 1)
-    })
+    }, goes_from=self.way.goes_from())
     // (`n` let go mid-way: the moment called off with it, nothing of it kept, nothing let go twice)
     let unkeep = n.owns_while(fn() {
       if armed.v {
