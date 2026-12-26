@@ -5062,10 +5062,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     for (const im of images.values()) {
       if (im && im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; im.wgpuView0 = null; }
     }
-    for (const v of views.values()) if (v.wgpuTex) freeVideoPicture(v);
+    for (const v of views.values()) {
+      if (v.wgpuTex) freeVideoPicture(v);
+      if (v.kind === 4 && v.wgpuCtx) {
+        try { v.wgpuCtx.unconfigure(); } catch {}
+        v.wgpuDeviceGen = 0;
+        v.wgpuColorSpace = null;
+      }
+    }
     for (const s of streams.values()) {
       if (s && s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
-      if (s) s.uploadedGen = 0;
+      if (s) { s.uploadedGen = 0; s.slBg = null; s.slBgView = null; s.slBgGen = 0; }
     }
     if (!st) return;
     st.lost = true;
@@ -5089,6 +5096,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     try { if (st.blitUboBuf) st.blitUboBuf.destroy(); } catch {}
     try { if (st.blurCsUboBuf) st.blurCsUboBuf.destroy(); } catch {}
     st.blurCsUboBuf = null;
+    try { if (st.streamLayerPipe && st.streamLayerPipe.ubo) st.streamLayerPipe.ubo.destroy(); } catch {}
+    st.streamLayerPipe = null;
     try { if (st.cullDummyIdxBuf) st.cullDummyIdxBuf.destroy(); } catch {}
     st.cullDummyIdxBuf = null;
     try { if (st.cullIdxBuf) st.cullIdxBuf.destroy(); } catch {}
@@ -5319,7 +5328,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
   }
 
-  function wgpuUploadStream(s, video = null) {
+  function wgpuUploadStream(s, video = null, skipInvalidate = false) {
     const st = B.wgpuState;
     if (!st || st.lost || !s) return false;
     const src = video || s.shown;
@@ -5366,10 +5375,283 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         );
       }
       s.gamutP3 = gamutP3;
-      if (!video) invalidateWgpuSurfaces(true);
+      if (!video && !skipInvalidate) invalidateWgpuSurfaces(true);
       return true;
     } catch (err) {
       if (video) throw err;
+      return false;
+    }
+  }
+
+  const STREAM_LAYER_WGSL = `
+struct StreamLayerUbo {
+  inv_dst: vec2<f32>,
+  gamut_flags: f32,
+  _pad: f32,
+};
+@group(0) @binding(0) var<uniform> u: StreamLayerUbo;
+@group(0) @binding(1) var u_img: texture_2d<f32>;
+@group(0) @binding(2) var s_img: sampler;
+
+fn mb_srgb_to_lin_1(c: f32) -> f32 {
+  if (c <= 0.04045) { return c / 12.92; }
+  return pow((c + 0.055) / 1.055, 2.4);
+}
+fn mb_lin_to_srgb_1(c: f32) -> f32 {
+  let x = clamp(c, 0.0, 1.0);
+  if (x <= 0.0031308) { return x * 12.92; }
+  return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+fn mb_srgb_to_p3(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let p = vec3<f32>(
+    0.8224619687 * l.r + 0.1775380313 * l.g,
+    0.0331941989 * l.r + 0.9668058011 * l.g,
+    0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));
+}
+fn mb_p3_to_srgb(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let s = vec3<f32>(
+    1.2249401763 * l.r - 0.2249401763 * l.g,
+    -0.0420569547 * l.r + 1.0420569547 * l.g,
+    -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));
+}
+fn mb_convert_ext_tex(pic: vec4<f32>, gf_f: f32) -> vec4<f32> {
+  let gf = i32(gf_f + 0.5);
+  if ((gf & 2) != 0) {
+    if (pic.a <= 1e-5) { return pic; }
+    let unp = clamp(pic.rgb / pic.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mb_p3_to_srgb(unp) * pic.a, pic.a);
+  }
+  if ((gf & 4) != 0) {
+    if (pic.a <= 1e-5) { return pic; }
+    let unp = clamp(pic.rgb / pic.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mb_srgb_to_p3(unp) * pic.a, pic.a);
+  }
+  return pic;
+}
+fn mb_cr(x_in: f32) -> f32 {
+  let x = abs(x_in);
+  if (x >= 2.0) { return 0.0; }
+  if (x < 1.0) { return (1.5 * x - 2.5) * x * x + 1.0; }
+  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+}
+struct Cr5 {
+  u: array<f32, 5>,
+  w: array<f32, 5>,
+};
+fn mb_cr5(tc: f32, inv_sz: f32, s: f32) -> Cr5 {
+  let c = floor(tc);
+  let f = tc - c;
+  let inv_s = 1.0 / s;
+  let k0 = mb_cr((-3.0 - f) * inv_s);
+  let k1 = mb_cr((-2.0 - f) * inv_s);
+  let k2 = mb_cr((-1.0 - f) * inv_s);
+  let k3 = mb_cr(( 0.0 - f) * inv_s);
+  let k4 = mb_cr(( 1.0 - f) * inv_s);
+  let k5 = mb_cr(( 2.0 - f) * inv_s);
+  let k6 = mb_cr(( 3.0 - f) * inv_s);
+  let k7 = mb_cr(( 4.0 - f) * inv_s);
+  let wA = k0 + k1;
+  let wC = k3 + k4;
+  let wE = k6 + k7;
+  let sum = wA + k2 + wC + k5 + wE;
+  let norm = select(1.0, 1.0 / sum, sum > 1e-6);
+  var out: Cr5;
+  out.u[0] = (c - 2.5 + select(0.0, k1 / wA, wA < -1e-6)) * inv_sz;
+  out.u[1] = (c - 0.5) * inv_sz;
+  out.u[2] = (c + 0.5 + select(0.0, k4 / wC, wC >  1e-6)) * inv_sz;
+  out.u[3] = (c + 2.5) * inv_sz;
+  out.u[4] = (c + 3.5 + select(0.0, k7 / wE, wE < -1e-6)) * inv_sz;
+  out.w[0] = wA * norm;
+  out.w[1] = k2 * norm;
+  out.w[2] = wC * norm;
+  out.w[3] = k5 * norm;
+  out.w[4] = wE * norm;
+  return out;
+}
+fn mb_sample_pic(uv: vec2<f32>, dudx: vec2<f32>, dudy: vec2<f32>) -> vec4<f32> {
+  let sz = vec2<f32>(textureDimensions(u_img, 0));
+  let rate = vec2<f32>(length(dudx * sz), length(dudy * sz));
+  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005) {
+    return textureSampleLevel(u_img, s_img, uv, 0.0);
+  }
+  if (max(rate.x, rate.y) <= 1.005) {
+    let pos = uv * sz - vec2<f32>(0.5);
+    let tc = floor(pos);
+    let f = pos - tc;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = -0.5 * f3 + f2 - 0.5 * f;
+    let w1 =  1.5 * f3 - 2.5 * f2 + vec2<f32>(1.0);
+    let w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+    let w3 =  0.5 * f3 - 0.5 * f2;
+    let w12 = w1 + w2;
+    let t0 = (tc - vec2<f32>(0.5)) / sz;
+    let t12 = (tc + vec2<f32>(0.5) + w2 / w12) / sz;
+    let t3 = (tc + vec2<f32>(2.5)) / sz;
+    var c =
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t0.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t0.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t12.y), 0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t12.y), 0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +
+      (textureSampleLevel(u_img, s_img, vec2<f32>(t0.x,  t3.y),  0.0) * w0.x  +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t12.x, t3.y),  0.0) * w12.x +
+       textureSampleLevel(u_img, s_img, vec2<f32>(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;
+    let ca = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+  }
+  if (max(rate.x, rate.y) > 2.05) {
+    return textureSampleGrad(u_img, s_img, uv, dudx, dudy);
+  }
+  let cx = mb_cr5(uv.x * sz.x - 0.5, 1.0 / sz.x, max(rate.x, 1.0));
+  let cy = mb_cr5(uv.y * sz.y - 0.5, 1.0 / sz.y, max(rate.y, 1.0));
+  var c = vec4<f32>(0.0);
+  for (var j = 0; j < 5; j = j + 1) {
+    var row = vec4<f32>(0.0);
+    for (var i = 0; i < 5; i = i + 1) {
+      row = row + textureSampleLevel(u_img, s_img, vec2<f32>(cx.u[i], cy.u[j]), 0.0) * cx.w[i];
+    }
+    c = c + row * cy.w[j];
+  }
+  let ca = clamp(c.a, 0.0, 1.0);
+  return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(ca)), ca);
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  var pos = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  return vec4<f32>(pos[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let uv = clamp(pos.xy * u.inv_dst, vec2<f32>(0.0), vec2<f32>(1.0));
+  let dudx = vec2<f32>(u.inv_dst.x, 0.0);
+  let dudy = vec2<f32>(0.0, u.inv_dst.y);
+  let pic = mb_convert_ext_tex(mb_sample_pic(uv, dudx, dudy), u.gamut_flags);
+  return vec4<f32>(pic.rgb, 1.0);
+}
+`;
+
+  function ensureStreamLayerPipe(st) {
+    if (st.streamLayerPipe) return st.streamLayerPipe;
+    const mod = st.device.createShaderModule({ label: 'invar-stream-layer', code: STREAM_LAYER_WGSL });
+    const stageFrag = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+    const bgl = st.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: stageFrag, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageFrag, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: stageFrag, sampler: { type: 'filtering' } },
+      ],
+    });
+    const pipe = st.device.createRenderPipeline({
+      layout: st.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: { module: mod, entryPoint: 'vs_main' },
+      fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format: st.surfFmt }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    const ubo = st.device.createBuffer({
+      size: 16,
+      usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST,
+    });
+    const sampler = st.device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+    st.streamLayerPipe = { pipe, bgl, ubo, sampler, uboF32: new Float32Array(4) };
+    return st.streamLayerPipe;
+  }
+
+  function wgpuDrawStreamLayer(s, v, targetW, targetH, wantP3Override) {
+    const st = B.wgpuState;
+    if (!st || st.lost || !s || !s.shown || !v || v.closed || !v.el || v.ctx2d || v.gl2) return false;
+    if (!(targetW > 0 && targetH > 0)) return false;
+    const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+    const dw = Math.min(targetW | 0, maxDim);
+    const dh = Math.min(targetH | 0, maxDim);
+    if (s.uploadedGen !== s.shownGen || !s.wgpuTex || !s.wgpuView) {
+      if (!wgpuUploadStream(s, null, true)) return false;
+      s.uploadedGen = s.shownGen;
+    }
+    const wantP3 = wantP3Override !== undefined ? !!wantP3Override : !!(B.surfaceGamutP3 && B.surfaceGamutP3());
+    const wantCs = wantP3 ? 'display-p3' : 'srgb';
+    try {
+      if (!v.wgpuCtx) {
+        v.wgpuCtx = v.el.getContext('webgpu');
+        if (!v.wgpuCtx) return false;
+      }
+      if (v.el.width !== dw) v.el.width = dw;
+      if (v.el.height !== dh) v.el.height = dh;
+      if (v.wgpuDeviceGen !== st.gen || v.wgpuColorSpace !== wantCs) {
+        const cfg = { device: st.device, format: st.surfFmt, alphaMode: 'opaque', usage: WGPU_TEX_RENDER };
+        if (wantP3) cfg.colorSpace = 'display-p3';
+        try {
+          v.wgpuCtx.configure(cfg);
+        } catch {
+          delete cfg.colorSpace;
+          v.wgpuCtx.configure(cfg);
+        }
+        v.wgpuDeviceGen = st.gen;
+        v.wgpuColorSpace = cfg.colorSpace || 'srgb';
+      }
+      const sl = ensureStreamLayerPipe(st);
+      if (s.slBgView !== s.wgpuView || s.slBgGen !== st.gen) {
+        s.slBg = st.device.createBindGroup({
+          layout: sl.bgl,
+          entries: [
+            { binding: 0, resource: { buffer: sl.ubo } },
+            { binding: 1, resource: s.wgpuView },
+            { binding: 2, resource: sl.sampler },
+          ],
+        });
+        s.slBgView = s.wgpuView;
+        s.slBgGen = st.gen;
+      }
+      const surfP3 = v.wgpuColorSpace === 'display-p3' ? 1 : 0;
+      const texP3 = s.gamutP3 ? 1 : 0;
+      let gf = surfP3;
+      if (texP3 && !surfP3) gf |= 2;
+      else if (!texP3 && surfP3) gf |= 4;
+      sl.uboF32[0] = 1 / dw;
+      sl.uboF32[1] = 1 / dh;
+      sl.uboF32[2] = gf;
+      sl.uboF32[3] = 0;
+      st.queue.writeBuffer(sl.ubo, 0, sl.uboF32);
+      const dstTex = v.wgpuCtx.getCurrentTexture();
+      const enc = st.device.createCommandEncoder();
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: dstTex.createView(),
+          loadOp: 'clear',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          storeOp: 'store',
+        }],
+      });
+      pass.setViewport(0, 0, dw, dh, 0, 1);
+      pass.setPipeline(sl.pipe);
+      pass.setBindGroup(0, s.slBg);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+      st.queue.submit([enc.finish()]);
+      v.info[3] = s.wgpuW;
+      v.info[4] = s.wgpuH;
+      v.drawnGen = s.shownGen;
+      return true;
+    } catch (e) {
+      if (H && H.log) H.log('invar wgpuDrawStreamLayer error: ' + (e && e.message ? e.message : String(e)));
       return false;
     }
   }
@@ -13587,6 +13869,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       wgpuUploadRgbaTexture,
       wgpuUploadBitmapTexture,
       wgpuUploadStream,
+      wgpuDrawStreamLayer,
       wgpuPutGlyph,
       wgpuAtlasPut,
       wgpuAtlasResizePages,

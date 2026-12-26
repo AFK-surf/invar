@@ -613,6 +613,7 @@
     buildingFor = -1;
     inFrame = false;
     if (stopped) return;
+    flushStreamLayers();
     if (shotAt === -2) {
       frames++;
       const fail = 'shot_at is a moment in ms on the run\'s clock, not ' + JSON.stringify(shotParam);
@@ -696,12 +697,24 @@
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
     for (const v of views.values()) if (isVideo(v)) freeVideoPicture(v);
+    for (const v of views.values()) if (v.kind === 4) {
+      releaseStreamLayerGl2(v);
+      if (v.wgpuCtx) {
+        try { v.wgpuCtx.unconfigure(); } catch {}
+        v.wgpuCtx = null;
+      }
+    }
     for (const s of streams.values()) revokePointerUrl(s);
     // (a camera let go as the app ends: none held after it, an ask still out answered into nothing)
     for (const v of views.values()) if (v.kind === 6) { v.camGen++; camStop(v); }
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
     if (!readySettled) markBackendReady('none', 'stopped');
     if (pendingRaf) cancelPageFrame(pendingRaf);
+    if (streamLayerRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamLayerRaf);
+      streamLayerRaf = 0;
+    }
+    dirtyStreamLayers.clear();
     frameWorkerEnd();
     pending = false;
     pendingRaf = 0;
@@ -1284,6 +1297,7 @@
       // Glyph pictures in the atlas were rasterized at the old scale. The UI keeps their boxes and atlas places until
       // the generation changes, so it must draw and place them again before presenting a frame at the new scale.
       textChanged();
+      redrawStreamLayersForWin(winActive);
       sizeDirty = true;
     }
     // The observer marks the size dirty only when it changes. On older browsers without one, measure each frame as
@@ -16434,15 +16448,16 @@ void main() {
       v.state = 1;
       v.info[6] = 1;
       v.ctx2d = null;
+      v.gl2 = null;
+      v.gl2Res = null;
+      v.wgpuCtx = null;
+      v.wgpuDeviceGen = 0;
+      v.wgpuColorSpace = null;
+      v.drawnGen = -1;
       v.pointerEl = null;
       v.pointerUrl = null;
       v.closed = false;
-      el.addEventListener('contextrestored', () => {
-        if (v.closed) return;
-        v.ctx2d = null;
-        const s = streams.get(v.streamId);
-        if (s && !s.closed && s.layerView === v && s.shown) drawStreamLayer(s, v);
-      });
+      attachStreamLayerCanvasListeners(v, el);
       streamForLayer.layerView = v;
       if (streamForLayer.shown) drawStreamLayer(streamForLayer, v);
     } else if (kind === 6) {
@@ -16588,7 +16603,19 @@ void main() {
       borderRadius: round ? rs.map((r) => r / k + 'px').join(' ') : '', overflow: round ? 'hidden' : '' });
     // (where it was placed kept, to place it again as its scale, facing or remote pointer changes)
     if (v.kind === 3 || v.kind === 4 || v.kind === 6) v.placed = [x, y, w, h, cx0, cy0, cx1, cy1, shown, r0, r1, r2, r3];
-    if (v.kind === 4) updateStreamPointer(streams.get(v.streamId));
+    if (v.kind === 4) {
+      const s = streams.get(v.streamId);
+      updateStreamPointer(s);
+      if (s && s.shown && shown && w > 0 && h > 0) {
+        const wm = streamLayerWinMetrics(v);
+        const pw = Math.max(1, Math.round(w * wm.dpr));
+        const ph = Math.max(1, Math.round(h * wm.dpr));
+        const sizeMismatch = !v.ctx2d && (v.el.width !== pw || v.el.height !== ph);
+        if (sizeMismatch || v.drawnGen !== s.shownGen) {
+          scheduleStreamLayerDraw(s, v);
+        }
+      }
+    }
     if (v.kind === 3) {
       v.el.style.transform = k === 1 ? '' : `scale(${k})`;
       v.seen = shown && cx1 > cx0 && cy1 > cy0 ? [cx0, cy0, cx1, cy1] : null;
@@ -16622,12 +16649,20 @@ void main() {
     if (v.kind === 4) {
       v.closed = true;
       const s = streams.get(v.streamId);
-      if (s && s.layerView === v) s.layerView = null;
+      if (s) {
+        dirtyStreamLayers.delete(s);
+        if (s.layerView === v) s.layerView = null;
+      }
       if (v.pointerEl) {
         v.pointerEl.remove();
         v.pointerEl = null;
       }
       v.pointerUrl = null;
+      if (v.wgpuCtx) {
+        try { v.wgpuCtx.unconfigure(); } catch {}
+        v.wgpuCtx = null;
+      }
+      releaseStreamLayerGl2(v);
       v.ctx2d = null;
     }
     // (a camera let go at once; an ask still out answered into nothing: camStart)
@@ -17856,6 +17891,8 @@ void main() {
   H.streamLayers = () => 2;
   const num = (v) => String(v);
   const MAX_DECODER_FAIL_STREAK = 3;
+  let inStreamPresentRaf = false;
+  let inStreamPresentMicrotask = false;
   function say(s, e) {
     if (s.closed) return;
     if (e === 'b') {
@@ -17864,11 +17901,18 @@ void main() {
     }
     s.events.push(e);
     if (s.layerView && !s.layerView.closed && outside) {
+      if (inStreamPresentRaf) s.streamedFromRaf = true;
       if (!s.streamedPending) {
         s.streamedPending = true;
         queueMicrotask(() => {
           s.streamedPending = false;
-          if (!stopped && !s.closed && outside) outside(OUTSIDE_STREAMED, s.id, 0);
+          const fromRaf = !!s.streamedFromRaf;
+          s.streamedFromRaf = false;
+          if (!stopped && !s.closed && outside) {
+            const prev = inStreamPresentMicrotask;
+            if (fromRaf) inStreamPresentMicrotask = true;
+            try { outside(OUTSIDE_STREAMED, s.id, 0); } finally { inStreamPresentMicrotask = prev; }
+          }
         });
       }
     } else {
@@ -17959,15 +18003,21 @@ void main() {
   function present(s) {
     s.paceRaf = 0;
     if (s.closed) return;
-    s.drawnThisFrame = false;
-    const now = performance.now();
-    trimDecoded(s, now, 1);
-    let drew = false;
-    if (s.paced.length && isDue(s, s.paced[0], now)) {
-      emitFrame(s, s.paced.shift(), now);
-      drew = true;
+    const prevInRaf = inStreamPresentRaf;
+    inStreamPresentRaf = true;
+    try {
+      s.drawnThisFrame = false;
+      const now = performance.now();
+      trimDecoded(s, now, 1);
+      let drew = false;
+      if (s.paced.length && isDue(s, s.paced[0], now)) {
+        emitFrame(s, s.paced.shift(), now);
+        drew = true;
+      }
+      if (drew || s.paced.length) schedulePresent(s);
+    } finally {
+      inStreamPresentRaf = prevInRaf;
     }
-    if (drew || s.paced.length) schedulePresent(s);
   }
   function presentDecoded(s, item) {
     const now = performance.now();
@@ -18189,13 +18239,366 @@ void main() {
     if (e === 'b') s.brokenPending = false;
     return e;
   };
+  const STREAM_LAYER_GL2_VS = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+  const STREAM_LAYER_GL2_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_img;
+uniform vec2 u_inv_dst;
+uniform float u_gamut;
+out vec4 o;
+float mb_srgb_to_lin_1(float v) { return v <= 0.04045 ? v / 12.92 : pow(max((v + 0.055) / 1.055, 0.0), 2.4); }
+float mb_lin_to_srgb_1(float v) { float x = clamp(v, 0.0, 1.0); return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055; }
+vec3 mb_srgb_to_p3(vec3 c) {
+  vec3 l = vec3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  vec3 p = vec3(0.8224619687 * l.r + 0.1775380313 * l.g, 0.0331941989 * l.r + 0.9668058011 * l.g, 0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b);
+  return vec3(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));
+}
+vec3 mb_p3_to_srgb(vec3 c) {
+  vec3 l = vec3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  vec3 s = vec3(1.2249401763 * l.r - 0.2249401763 * l.g, -0.0420569547 * l.r + 1.0420569547 * l.g, -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b);
+  return vec3(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));
+}
+vec4 mb_convert_ext_tex(vec4 pic, float gf_f) {
+  int gf = int(gf_f + 0.5);
+  if ((gf & 2) != 0) {
+    if (pic.a <= 1e-5) return pic;
+    vec3 unp = clamp(pic.rgb / pic.a, 0.0, 1.0);
+    return vec4(mb_p3_to_srgb(unp) * pic.a, pic.a);
+  }
+  if ((gf & 4) != 0) {
+    if (pic.a <= 1e-5) return pic;
+    vec3 unp = clamp(pic.rgb / pic.a, 0.0, 1.0);
+    return vec4(mb_srgb_to_p3(unp) * pic.a, pic.a);
+  }
+  return pic;
+}
+float mb_cr(float x) {
+  x = abs(x);
+  if (x >= 2.0) return 0.0;
+  if (x < 1.0) return (1.5 * x - 2.5) * x * x + 1.0;
+  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+}
+void mb_cr5(float tc, float inv_sz, float s, out float u[5], out float w[5]) {
+  float c = floor(tc), f = tc - c, is = 1.0 / s;
+  float k0 = mb_cr((-3.0 - f) * is), k1 = mb_cr((-2.0 - f) * is);
+  float k2 = mb_cr((-1.0 - f) * is), k3 = mb_cr(( 0.0 - f) * is);
+  float k4 = mb_cr(( 1.0 - f) * is), k5 = mb_cr(( 2.0 - f) * is);
+  float k6 = mb_cr(( 3.0 - f) * is), k7 = mb_cr(( 4.0 - f) * is);
+  float wA = k0 + k1, wC = k3 + k4, wE = k6 + k7;
+  float sum = wA + k2 + wC + k5 + wE;
+  float norm = sum > 1e-6 ? 1.0 / sum : 1.0;
+  u[0] = (c - 2.5 + (wA < -1e-6 ? k1 / wA : 0.0)) * inv_sz;
+  u[1] = (c - 0.5) * inv_sz;
+  u[2] = (c + 0.5 + (wC >  1e-6 ? k4 / wC : 0.0)) * inv_sz;
+  u[3] = (c + 2.5) * inv_sz;
+  u[4] = (c + 3.5 + (wE < -1e-6 ? k7 / wE : 0.0)) * inv_sz;
+  w[0] = wA * norm; w[1] = k2 * norm; w[2] = wC * norm; w[3] = k5 * norm; w[4] = wE * norm;
+}
+vec4 mb_sample_pic(vec2 uv, vec2 dudx, vec2 dudy) {
+  vec2 sz = vec2(textureSize(u_img, 0));
+  vec2 rate = vec2(length(dudx * sz), length(dudy * sz));
+  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005)
+    return textureLod(u_img, uv, 0.0);
+  if (max(rate.x, rate.y) <= 1.005) {
+    vec2 pos = uv * sz - 0.5;
+    vec2 tc = floor(pos), f = pos - tc;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;
+    vec2 w1 =  1.5 * f3 - 2.5 * f2 + 1.0;
+    vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+    vec2 w3 =  0.5 * f3 - 0.5 * f2;
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (tc - 0.5) / sz;
+    vec2 t12 = (tc + 0.5 + w2 / w12) / sz;
+    vec2 t3 = (tc + 2.5) / sz;
+    vec4 c =
+      (textureLod(u_img, vec2(t0.x,  t0.y),  0.0) * w0.x  +
+       textureLod(u_img, vec2(t12.x, t0.y),  0.0) * w12.x +
+       textureLod(u_img, vec2(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +
+      (textureLod(u_img, vec2(t0.x,  t12.y), 0.0) * w0.x  +
+       textureLod(u_img, vec2(t12.x, t12.y), 0.0) * w12.x +
+       textureLod(u_img, vec2(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +
+      (textureLod(u_img, vec2(t0.x,  t3.y),  0.0) * w0.x  +
+       textureLod(u_img, vec2(t12.x, t3.y),  0.0) * w12.x +
+       textureLod(u_img, vec2(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;
+    c.a = clamp(c.a, 0.0, 1.0);
+    c.rgb = clamp(c.rgb, 0.0, c.a);
+    return c;
+  }
+  if (max(rate.x, rate.y) > 2.05) return textureGrad(u_img, uv, dudx, dudy);
+  float ux[5], wx[5], uy[5], wy[5];
+  mb_cr5(uv.x * sz.x - 0.5, 1.0 / sz.x, max(rate.x, 1.0), ux, wx);
+  mb_cr5(uv.y * sz.y - 0.5, 1.0 / sz.y, max(rate.y, 1.0), uy, wy);
+  vec4 c = vec4(0.0);
+  for (int j = 0; j < 5; j++) {
+    vec4 row = vec4(0.0);
+    for (int i = 0; i < 5; i++)
+      row += textureLod(u_img, vec2(ux[i], uy[j]), 0.0) * wx[i];
+    c += row * wy[j];
+  }
+  c.a = clamp(c.a, 0.0, 1.0);
+  c.rgb = clamp(c.rgb, 0.0, c.a);
+  return c;
+}
+void main() {
+  vec2 uv = clamp(vec2(gl_FragCoord.x * u_inv_dst.x, 1.0 - gl_FragCoord.y * u_inv_dst.y), 0.0, 1.0);
+  vec2 dudx = vec2(u_inv_dst.x, 0.0);
+  vec2 dudy = vec2(0.0, u_inv_dst.y);
+  vec4 pic = mb_convert_ext_tex(mb_sample_pic(uv, dudx, dudy), u_gamut);
+  o = vec4(pic.rgb, 1.0);
+}`;
+
+  function attachStreamLayerCanvasListeners(v, el) {
+    el.addEventListener('contextrestored', () => {
+      if (v.closed) return;
+      v.ctx2d = null;
+      const s = streams.get(v.streamId);
+      if (s && !s.closed && s.layerView === v && s.shown) drawStreamLayer(s, v);
+    });
+    el.addEventListener('webglcontextlost', (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      v.gl2Res = null;
+    });
+    el.addEventListener('webglcontextrestored', () => {
+      if (v.closed) return;
+      v.gl2Res = null;
+      const s = streams.get(v.streamId);
+      if (s && !s.closed && s.layerView === v && s.shown) drawStreamLayer(s, v);
+    });
+  }
+
+  // Cap concurrent kind-4 WebGL2 contexts to avoid browser context-pool eviction; additional layers stay on 2D fallback.
+  const MAX_STREAM_LAYER_GL2 = 4;
+  const activeStreamGl2Views = new Set();
+
+  function streamLayerWinMetrics(v) {
+    const wid = v && v.wid ? v.wid : 0;
+    if (wid === winActive) {
+      return { dpr: (hostWin && hostWin.devicePixelRatio) || dpr || 1, gamutP3: !!surfaceGamutP3 };
+    }
+    const ws = wins[wid];
+    if (ws && !ws.closed) {
+      return { dpr: (ws.hostWin && ws.hostWin.devicePixelRatio) || ws.dpr || 1, gamutP3: !!ws.surfaceGamutP3 };
+    }
+    return { dpr: dpr || 1, gamutP3: !!surfaceGamutP3 };
+  }
+
+  function releaseStreamLayerGl2(v) {
+    if (!v) return;
+    activeStreamGl2Views.delete(v);
+    if (!v.gl2) return;
+    if (v.gl2Res) {
+      try {
+        if (v.gl2Res.tex) v.gl2.deleteTexture(v.gl2Res.tex);
+        if (v.gl2Res.vao) v.gl2.deleteVertexArray(v.gl2Res.vao);
+        if (v.gl2Res.prog) v.gl2.deleteProgram(v.gl2Res.prog);
+      } catch {}
+      v.gl2Res = null;
+    }
+    try {
+      const lose = v.gl2.getExtension && v.gl2.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch {}
+    v.gl2 = null;
+  }
+
+  function replaceStreamLayerCanvas(v) {
+    const oldEl = v && v.el;
+    const ownerDoc = (v && v.doc) || doc;
+    if (!oldEl || !ownerDoc || typeof ownerDoc.createElement !== 'function') return false;
+    const fresh = ownerDoc.createElement('canvas');
+    fresh.style.cssText = oldEl.style.cssText;
+    if (v.clip && typeof v.clip.insertBefore === 'function') {
+      v.clip.insertBefore(fresh, oldEl);
+    }
+    if (typeof oldEl.remove === 'function') oldEl.remove();
+    v.el = fresh;
+    v.ctx2d = null;
+    v.drawnGen = -1;
+    attachStreamLayerCanvasListeners(v, fresh);
+    return true;
+  }
+
+  function redrawStreamLayersForWin(wid) {
+    if (stopped) return;
+    for (const v of views.values()) {
+      if (v.kind !== 4 || v.closed || (v.wid || 0) !== wid || !v.placed || !v.placed[8]) continue;
+      const s = streams.get(v.streamId);
+      if (s && !s.closed && s.shown) {
+        dirtyStreamLayers.delete(s);
+        drawStreamLayer(s, v);
+      }
+    }
+  }
+
+  function glDrawStreamLayer(s, v, targetW, targetH, srcW, srcH, wantP3) {
+    if (!s || !s.shown || !v || v.closed || !v.el || v.ctx2d || v.wgpuCtx || v.gl2Failed) return false;
+    if (!(targetW > 0 && targetH > 0)) return false;
+    try {
+      if (!v.gl2) {
+        if (!activeStreamGl2Views.has(v) && activeStreamGl2Views.size >= MAX_STREAM_LAYER_GL2) return false;
+        v.gl2 = v.el.getContext('webgl2', {
+          alpha: false, antialias: false, depth: false, stencil: false,
+          preserveDrawingBuffer: false,
+        });
+        if (!v.gl2) return false;
+        activeStreamGl2Views.add(v);
+      }
+      const g = v.gl2;
+      if (typeof g.isContextLost === 'function' && g.isContextLost()) {
+        v.gl2Res = null;
+        return false;
+      }
+      if (!v.gl2Res) {
+        const vs = g.createShader(g.VERTEX_SHADER);
+        g.shaderSource(vs, STREAM_LAYER_GL2_VS);
+        g.compileShader(vs);
+        const fs = g.createShader(g.FRAGMENT_SHADER);
+        g.shaderSource(fs, STREAM_LAYER_GL2_FS);
+        g.compileShader(fs);
+        const prog = g.createProgram();
+        g.attachShader(prog, vs);
+        g.attachShader(prog, fs);
+        g.linkProgram(prog);
+        g.deleteShader(vs);
+        g.deleteShader(fs);
+        if (!g.getProgramParameter(prog, g.LINK_STATUS)) {
+          g.deleteProgram(prog);
+          releaseStreamLayerGl2(v);
+          v.gl2Failed = true;
+          replaceStreamLayerCanvas(v);
+          return false;
+        }
+        const tex = g.createTexture();
+        g.activeTexture(g.TEXTURE0);
+        g.bindTexture(g.TEXTURE_2D, tex);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+        const vao = g.createVertexArray();
+        const uImg = g.getUniformLocation(prog, 'u_img');
+        const uInvDst = g.getUniformLocation(prog, 'u_inv_dst');
+        const uGamut = g.getUniformLocation(prog, 'u_gamut');
+        v.gl2Res = { prog, tex, vao, uImg, uInvDst, uGamut, uploadedGen: -1, gamutP3: 0, cs: null };
+      }
+      const maxDim = glMaxTex(g) || 8192;
+      const dw = Math.min(targetW | 0, maxDim);
+      const dh = Math.min(targetH | 0, maxDim);
+      if (v.el.width !== dw) v.el.width = dw;
+      if (v.el.height !== dh) v.el.height = dh;
+      const r = v.gl2Res;
+      const wantCs = wantP3 ? 'display-p3' : 'srgb';
+      if (r.cs !== wantCs) {
+        let surfP3 = 0;
+        if (wantP3 && 'drawingBufferColorSpace' in g) {
+          try { g.drawingBufferColorSpace = 'display-p3'; if (g.drawingBufferColorSpace === 'display-p3') surfP3 = 1; } catch {}
+        } else if ('drawingBufferColorSpace' in g) {
+          try { g.drawingBufferColorSpace = 'srgb'; } catch {}
+        }
+        if ('unpackColorSpace' in g) {
+          try { g.unpackColorSpace = surfP3 ? 'display-p3' : 'srgb'; } catch {}
+        }
+        r.cs = surfP3 ? 'display-p3' : 'srgb';
+        r.uploadedGen = -1;
+      }
+      g.activeTexture(g.TEXTURE0);
+      g.bindTexture(g.TEXTURE_2D, r.tex);
+      if (r.uploadedGen !== s.shownGen) {
+        g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, s.shown);
+        r.gamutP3 = (g.unpackColorSpace === 'display-p3') ? 1 : 0;
+        r.uploadedGen = s.shownGen;
+      }
+      const surfP3 = r.cs === 'display-p3' ? 1 : 0;
+      let gf = surfP3;
+      if (r.gamutP3 && !surfP3) gf |= 2;
+      else if (!r.gamutP3 && surfP3) gf |= 4;
+      g.viewport(0, 0, dw, dh);
+      g.useProgram(r.prog);
+      g.bindVertexArray(r.vao);
+      g.uniform1i(r.uImg, 0);
+      g.uniform2f(r.uInvDst, 1 / dw, 1 / dh);
+      g.uniform1f(r.uGamut, gf);
+      g.drawArrays(g.TRIANGLES, 0, 3);
+      v.info[3] = srcW;
+      v.info[4] = srcH;
+      v.drawnGen = s.shownGen;
+      return true;
+    } catch (e) {
+      if (H && H.log) H.log('invar glDrawStreamLayer error: ' + (e && e.message ? e.message : String(e)));
+      if (!v.gl2Res) {
+        releaseStreamLayerGl2(v);
+        v.gl2Failed = true;
+        replaceStreamLayerCanvas(v);
+      }
+      return false;
+    }
+  }
+
+  const dirtyStreamLayers = new Set();
+  let streamLayerRaf = 0;
+  function flushStreamLayers() {
+    if (streamLayerRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamLayerRaf);
+    }
+    streamLayerRaf = 0;
+    if (stopped) {
+      dirtyStreamLayers.clear();
+      return;
+    }
+    if (dirtyStreamLayers.size === 0) return;
+    const list = [...dirtyStreamLayers];
+    dirtyStreamLayers.clear();
+    for (const s of list) {
+      if (s.closed) continue;
+      const lv = s.layerView && !s.layerView.closed ? s.layerView : null;
+      if (lv) drawStreamLayer(s, lv);
+    }
+    // Asked for again while pictures come: a page that hands one in from its own animation frame callback asks before
+    // this one each frame, so its picture is drawn in that frame instead of being replaced unseen in the next.
+    if (!pending && !streamLayerRaf && typeof requestAnimationFrame === 'function') {
+      streamLayerRaf = requestAnimationFrame(flushStreamLayers);
+    }
+  }
+  function scheduleStreamLayerDraw(s, lv) {
+    if (stopped) return;
+    const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    if (inFrame || inStreamPresentMicrotask || shotAt >= 0 || !visible || typeof requestAnimationFrame !== 'function') {
+      dirtyStreamLayers.delete(s);
+      drawStreamLayer(s, lv);
+      return;
+    }
+    dirtyStreamLayers.add(s);
+    if (!pending && !streamLayerRaf) {
+      streamLayerRaf = requestAnimationFrame(flushStreamLayers);
+    }
+  }
   // Draw the stream's current frame directly onto its kind-4 underlay <canvas> so playback needs no UI repaint.
+  // Renders at physical stage pixels using Invar's Catmull-Rom shader on WebGPU (primary) and WebGL2 (fallback)
+  // so 2x/3x Retina sharpness matches the main canvas, falling back to 2D canvas if neither GPU context is available.
   function drawStreamLayer(s, v) {
     if (!s || !s.shown || !v || v.closed || !v.el) return false;
     const src = s.shown;
     const w = (src.displayWidth || src.codedWidth || src.videoWidth || src.width || 0) | 0;
     const h = (src.displayHeight || src.codedHeight || src.videoHeight || src.height || 0) | 0;
     if (!(w > 0 && h > 0)) return false;
+    const wm = streamLayerWinMetrics(v);
+    const targetW = (v.placed && v.placed[2] > 0) ? Math.max(1, Math.round(v.placed[2] * wm.dpr)) : w;
+    const targetH = (v.placed && v.placed[3] > 0) ? Math.max(1, Math.round(v.placed[3] * wm.dpr)) : h;
+    if (activeBackendKind === 'webgpu' && isWgpuActive() && wgpuMod && typeof wgpuMod.wgpuDrawStreamLayer === 'function') {
+      if (wgpuMod.wgpuDrawStreamLayer(s, v, targetW, targetH, wm.gamutP3)) return true;
+      if (v.wgpuCtx) return false;
+    }
+    if (!v.wgpuCtx && !v.ctx2d && !v.gl2Failed) {
+      if (glDrawStreamLayer(s, v, targetW, targetH, w, h, wm.gamutP3)) return true;
+      if (v.gl2) return false;
+    }
+    if (v.wgpuCtx || v.gl2) return false;
     let resized = false;
     if (v.el.width !== w) { v.el.width = w; resized = true; }
     if (v.el.height !== h) { v.el.height = h; resized = true; }
@@ -18218,6 +18621,7 @@ void main() {
       v.ctx2d.drawImage(src, 0, 0, w, h);
       v.info[3] = w;
       v.info[4] = h;
+      v.drawnGen = s.shownGen;
       return true;
     } catch {
       return false;
@@ -18436,7 +18840,7 @@ void main() {
     s.recoverOomExhaustedGen = 0;
     const lv = s.layerView && !s.layerView.closed ? s.layerView : null;
     if (lv) {
-      drawStreamLayer(s, lv);
+      scheduleStreamLayerDraw(s, lv);
       // While the underlay canvas is visible, skip eager GPU upload; if any non-layered draw needs
       // the GPU texture, texSourceOf uploads lazily (glass over a kind-4 hole frosts the canvas alone).
       if (lv.clip && lv.clip.style.display !== 'none') return;
@@ -18448,11 +18852,13 @@ void main() {
     const s = texTake(streams, STREAM_TEX, id);
     if (!s) return;
     stopDecoder(s);
+    dirtyStreamLayers.delete(s);
     s.closed = true;
     s.events.length = 0;
     s.eventsHead = 0;
     s.brokenPending = false;
     s.streamedPending = false;
+    s.streamedFromRaf = false;
     if (s.layerView) {
       if (s.layerView.pointerEl) {
         s.layerView.pointerEl.remove();
@@ -18469,6 +18875,9 @@ void main() {
     if (s.shown && typeof s.shown.close === 'function') s.shown.close();
     s.shown = null;
     s.uploadedGen = 0;
+    s.slBg = null;
+    s.slBgView = null;
+    s.slBgGen = 0;
     if (s.wgpuTex) { destroyWgpuTex(s.wgpuTex); s.wgpuTex = null; s.wgpuView = null; }
     if (s.tex) {
       const g = mainGl();
@@ -22268,6 +22677,9 @@ void main() {
           wgpuWin.swapOk = false;
           wgpuWin.solidBundle = null;
           dirtyWhole = true;
+          for (const s of streams.values()) {
+            if (s && s.shown && streamHasVisibleLayer(s)) scheduleStreamLayerDraw(s, s.layerView);
+          }
           H.requestFrame();
         }
       }
@@ -22300,6 +22712,9 @@ void main() {
           cvOk = false;
           dirtyWhole = true;
           progGen++;
+          for (const s of streams.values()) {
+            if (s && s.shown && streamHasVisibleLayer(s)) scheduleStreamLayerDraw(s, s.layerView);
+          }
           H.requestFrame();
         }
       }
@@ -24184,10 +24599,26 @@ void main() {
         s.tex = null;
         s.wgpuTex = null;
         s.wgpuView = null;
+        s.slBg = null;
+        s.slBgView = null;
+        s.slBgGen = 0;
         s.uploadedGen = 0;
         s.recoverOomRetries = 0;
         s.recoverOomExhaustedGen = 0;
-        if (!streamHasVisibleLayer(s)) uploadStream(s, true);
+        const lv = s.layerView && !s.layerView.closed ? s.layerView : null;
+        if (lv && lv.wgpuCtx) {
+          // A <canvas> bound to WebGPU cannot acquire a WebGL2 context; replace it inside v.clip.
+          try { lv.wgpuCtx.unconfigure(); } catch {}
+          lv.wgpuCtx = null;
+          lv.wgpuDeviceGen = 0;
+          lv.wgpuColorSpace = null;
+          replaceStreamLayerCanvas(lv);
+        }
+        if (streamHasVisibleLayer(s)) {
+          if (s.shown) scheduleStreamLayerDraw(s, s.layerView);
+        } else {
+          uploadStream(s, true);
+        }
       }
       const devMax = glMaxTex(gl);
       for (const [id, im] of images) {
