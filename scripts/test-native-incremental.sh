@@ -257,7 +257,35 @@ sleep 0.04
 echo "shared-end" >> "$1"
 exit 17
 SPROBE
+  # Deterministic dual-exclusive deadlock regression test: drain both fd 9 tokens, launch two
+  # concurrent exclusive callers, wait for both to block, then stagger-return tokens one by one.
+  # Without fd 6 mutex, caller 1 and caller 2 each grab one token and deadlock waiting for the second.
+  IFS= read -r -n 1 -t 5 -u 9 tok1 || { echo "FAIL: could not drain fd 9 token 1" >&2; exit 1; }
+  IFS= read -r -n 1 -t 5 -u 9 tok2 || { echo "FAIL: could not drain fd 9 token 2" >&2; exit 1; }
+  rm -f "$events"
+  e_pids=()
+  for ((e=0; e<2; e++)); do
+    (
+      read() { builtin read -t 5 "$@"; }
+      rc=0
+      native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
+      [ "$rc" = 19 ] || { echo "FAIL: deterministic dual-exclusive caller $e returned $rc" >&2; exit 1; }
+    ) &
+    e_pids+=($!)
+  done
+  sleep 0.15
+  printf '\n' >&9
+  sleep 0.15
+  printf '\n' >&9
+  for pid in "${e_pids[@]}"; do wait "$pid"; done
+  awk '
+    /^excl-start$/ { if (excl) bad=1; excl++; ecount++ }
+    /^excl-end$/   { excl--; if (excl < 0) bad=1 }
+    END { exit (bad || excl || ecount != 2) }
+  ' "$events" || { echo "FAIL: deterministic dual-exclusive concurrency violated:" >&2; cat "$events" >&2; exit 1; }
+
   # Two concurrent exclusive callers contending with 6 shared callers (must not deadlock on fd 9).
+  rm -f "$events"
   for ((wave=0; wave<2; wave++)); do
     pids=()
     for ((e=0; e<2; e++)); do
@@ -332,6 +360,49 @@ SPROBE
   for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
   echo "OK: native_with_all_and_slot excludes shared GPU jobs, survives failures, and honors INVAR_GPU_WAIT_FILE"
 )
+
+# Verify wait_for_gate_files waits for every non-empty gate file, skips empty entries,
+# and --build-only bypasses execution cleanly.
+(
+  set -euo pipefail
+  sub="$WORK/gate-helper"
+  mkdir -p "$sub"
+  eval "$(awk '/^wait_for_gate_files\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  g1="$sub/g1.done"
+  g2="$sub/g2.done"
+  out="$sub/order"
+  rm -f "$g1" "$g2" "$out"
+  (
+    wait_for_gate_files gate_test "" "$g1" "$g2"
+    echo "unblocked" >> "$out"
+  ) &
+  p_wait=$!
+  sleep 0.15
+  if [ -e "$out" ]; then echo "FAIL: wait_for_gate_files returned before gates existed" >&2; exit 1; fi
+  : > "$g1"
+  sleep 0.15
+  if [ -e "$out" ]; then echo "FAIL: wait_for_gate_files returned before second gate existed" >&2; exit 1; fi
+  : > "$g2"
+  wait "$p_wait"
+  [ "$(cat "$out")" = "unblocked" ] || { echo "FAIL: wait_for_gate_files order" >&2; exit 1; }
+
+  # BUILD_ONLY=1 skips running commands without touching slot fds.
+  BUILD_ONLY=1
+  b_out="$(run_gpu_exclusive_t /nonexistent/binary/must/not/run)"
+  case "$b_out" in
+    *"BUILT  run (not run: --build-only)"*) ;;
+    *) echo "FAIL: unexpected BUILD_ONLY=1 output: $b_out" >&2; exit 1 ;;
+  esac
+  echo "OK: wait_for_gate_files and --build-only semantics"
+)
+
+# Syntax check all scripts/*.sh under the active bash.
+for script in "$ROOT"/scripts/*.sh; do
+  "$BASH" -n "$script"
+done
+echo "OK: bash -n scripts/*.sh"
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
