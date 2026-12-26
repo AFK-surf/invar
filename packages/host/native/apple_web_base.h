@@ -147,6 +147,8 @@ static void vlog(NSString *fmt, ...) {
 // a browser's: the preload script of the popup its page is being asked of, where the app gave it one of its own
 // (view_tell 14, within the asking); nil: the browser's
 @property(nonatomic, copy) NSString *popupPreload;
+// Only the current popup ask can supply these settings. No isolated configuration comes from the opener.
+@property(nonatomic, copy) NSString *popupIsolated;
 // a browser's: cancelled download intents told to the app (`download`), and site media capture
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
@@ -166,6 +168,20 @@ static void vlog(NSString *fmt, ...) {
 // handler (`browserBridge`), and scripts of the app's run in it (`browserBridged`: either asked); neither by default
 @property(nonatomic) BOOL browserBridge;
 @property(nonatomic) BOOL browserBridged;
+// Non-nil only for a browser with an isolated preload or callback. A page message cannot release this queue.
+// What waits in it runs once the document on screen takes it (isoThere: that document said something, or its load is
+// over) and nothing may take that document away any more: what the app asked for, isoWantNav to isoWant, that the page's
+// process has not answered (isoAsked: the answers still to come, isoAsk the last question's number); that let go on and
+// still to start (isoLet, no longer than its timer); one that has started (isoGoing: isoNav). isoStopping: a stop is what
+// it asked for.
+@property(nonatomic, strong) NSMutableArray<NSString *> *isoScripts;
+@property(nonatomic) BOOL isoThere, isoBridge, isoHasDoc, isoStopping, isoLet, isoGoing;
+@property(nonatomic) int isoAsked;
+@property(nonatomic, strong) NSURL *isoWant;
+@property(nonatomic, copy) NSString *isoDocTok, *isoLeavingTok, *isoCommittedOrigin;
+@property(nonatomic, strong) NSMutableArray<NSString *> *isoRetiredTokens;
+@property(nonatomic, strong) WKNavigation *isoNav, *isoWantNav;
+@property(nonatomic) uint64_t isoAsk, isoLetSeq;
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key

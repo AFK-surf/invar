@@ -1354,7 +1354,7 @@ fn noop_browser_caps() -> Int {
 
 let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
 
-/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `32` = popups).
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `32` = popups, `64` = isolated scripts).
 pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
   browser_caps_hooks.caps = caps
 }
@@ -1404,6 +1404,11 @@ pub fn browser_audio_playing_supported() -> Bool {
 /// Whether the active host opens a browser's popups (`window_open`), their `window.opener` kept.
 pub fn browser_popup_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 32) != 0
+}
+
+/// Whether a browser can run app scripts in a separate JavaScript world in its main frame.
+pub fn browser_isolated_world_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 64) != 0
 }
 
 struct BrowserPopupAsk {

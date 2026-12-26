@@ -22,7 +22,8 @@
 // host's in whatever world among them, and keeps the window for the document that loads: it may have put its own function
 // for the handler's `postMessage` (or its prototype's), or for a builtin such as `JSON.stringify`, or something of its own
 // under KEY, and the engine's own is then nowhere to be taken from (`window.webkit` itself cannot be redefined). A world of
-// the host's own is no way round it: `post` is called, and an app's preload run, in the page's. So a popup's preload
+// the host's own cannot protect a bridge in the page world. Keep both the preload and its bridge in the isolated
+// world when they must be private. A popup's page-world preload
 // should hold no secret (`PopupSpec`'s `preload`), and one with a secret should say nothing in a frame: ask
 // `top !== window`, which no script can redefine, not by way of `globalThis` or `self`, which any can.
 #define MB_HOST_BRIDGE_JS(HANDLER, KEY, PREFIX)                                                                        \
@@ -33,7 +34,24 @@
   "var s=n.post,S=n.text;"                                                                                             \
   "w.invarHost={post:function(t){s(k+(typeof t==='string'?t:S(t)))}}"                                                  \
   "})(window,'__invar" KEY "','" PREFIX "');"
+// WebKit's isolated main-frame bridge: tags each document with a fresh id and bfcache sequence,
+// sends an internal handshake ('H') at document start and on persisted pageshow, and marks posts
+// sent during/after pagehide ('P') separately from active posts ('A') so an outgoing document can
+// deliver its final messages without releasing work queued for a pending navigation.
+#define MB_HOST_BRIDGE_ISO_JS(HANDLER, KEY, PREFIX)                                                                    \
+  "(function(w,q,k){'use strict';"                                                                                     \
+  "var n=w[q];"                                                                                                        \
+  "if(!n){var h=" HANDLER ";n=Object.freeze({post:h.postMessage.bind(h),text:String,add:w.addEventListener.bind(w)});" \
+  "Object.defineProperty(w,q,{value:n})}"                                                                              \
+  "var s=n.post,S=n.text,a=n.add,id='',seq=0,alive=1,i=0;"                                                             \
+  "for(;i<16;i++)id+=((Math.random()*16)|0).toString(16);"                                                             \
+  "s(k+'H'+id+':0:');"                                                                                                 \
+  "a('pagehide',function(){alive=0},true);"                                                                            \
+  "a('pageshow',function(e){alive=1;if(e&&e.persisted){seq++;s(k+'H'+id+':'+seq+':')}},true);"                         \
+  "w.invarHost={post:function(t){s(k+(alive?'A':'P')+id+':'+seq+':'+(typeof t==='string'?t:S(t)))}}"                   \
+  "})(window,'__invar" KEY "','" PREFIX "');"
 #define MB_HOST_BRIDGE_WEBKIT "window.webkit.messageHandlers.invar"
+#define MB_HOST_BRIDGE_WEBKIT_ISO "window.webkit.messageHandlers.invarIso"
 
 // WebView2's, of every view but a popup: what it calls is taken here, before a script of the page's, and nothing the page
 // puts in its place afterwards is asked for or given a word. At `about:blank` too: a page its own opened can send it there
