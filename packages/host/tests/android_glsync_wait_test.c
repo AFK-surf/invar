@@ -84,7 +84,7 @@ static jint JNICALL call_int(JNIEnv *e, jclass c, jmethodID m, ...) {
   Java_dev_invar_Native_glSyncBegan(e, c, job);
   CHECK(says("kind=6 (shader_create) id=41 ", "GL thread began: at the work queued before it"));
   usleep(10000);
-  Java_dev_invar_Native_glSyncRun(e, c, job);
+  Java_dev_invar_Native_glSyncRun(e, c, job, JNI_FALSE);
   Java_dev_invar_Native_glSyncFinish(e, c, job, 0);
   return 1;
 }
