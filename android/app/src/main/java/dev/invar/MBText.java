@@ -291,7 +291,7 @@ final class MBText {
      * its own): a reusable canvas for oversized/colour bitmaps, two tiered persistently-bound ALPHA_8 scratch bitmaps
      * (48x64 for typical body/code glyphs and 96x96 for headings) to avoid per-glyph setBitmap JNI overhead and cut
      * copyPixelsToBuffer bandwidth by 3x, and the pixel buffers. A lazy 96x96 ARGB_8888 bitmap and its canvas
-     * serve small potential colour glyphs. Only independently owned bitmaps can leave this thread.
+     * serve small colour glyphs and checks for high contrast outlines. Only independently owned bitmaps can leave this thread.
      */
     static final class Scratch {
         static final int SMALL_W = 48;
@@ -311,6 +311,8 @@ final class MBText {
         Canvas alphaCanvas;
         ByteBuffer alphaBuf;
         int alphaStride;
+        // A hint for this thread's next plain glyph. Each glyph is checked on its own.
+        boolean lastOutlined;
         Bitmap colorBmp;
         Canvas colorCanvas;
         Paint clearPaint;
@@ -1373,67 +1375,89 @@ final class MBText {
         int x0 = (int) Math.floor(b.left + subDx) - pad, x1 = (int) Math.ceil(b.right + subDx) + pad;
         int pw = x1 - x0, ph = b.height() + 2 * pad;
         if (pw > 512 || ph > 512) return d;
-        int[] m = scratch.trimMetrics;
         d.x0 = x0;
         d.y0 = b.top - pad;
-        if (!e.mayColour && pw <= Scratch.SMALL_W && ph <= Scratch.SMALL_H) {
-            if (scratch.smallAlphaBmp == null) scratch.initSmallAlpha();
-            scratch.smallAlphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
-            scratch.smallAlphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
-            ByteBuffer pixels = scratch.smallAlphaBuf;
-            pixels.clear();
-            scratch.smallAlphaBmp.copyPixelsToBuffer(pixels);
-            d.bytes = GlyphTrim.trimAlphaFromStrided(pixels.array(), scratch.smallAlphaStride, pw, ph, m);
-        } else if (!e.mayColour && pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE) {
-            if (scratch.alphaBmp == null) scratch.initAlpha();
-            scratch.alphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
-            scratch.alphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
-            ByteBuffer pixels = scratch.alphaBuf;
-            pixels.clear();
-            scratch.alphaBmp.copyPixelsToBuffer(pixels);
-            d.bytes = GlyphTrim.trimAlphaFromStrided(pixels.array(), scratch.alphaStride, pw, ph, m);
-        } else if (e.mayColour && pw <= Scratch.COLOR_SIZE && ph <= Scratch.COLOR_SIZE) {
+        float x = -x0 + subDx, y = pad - b.top;
+        if (!e.mayColour && !scratch.lastOutlined && drawAlpha(d, e.text, x, y, p, pw, ph, scratch)) return d;
+
+        // The setting can change between draws. Check the actual ARGB pixels even after an alpha retry.
+        if (pw <= Scratch.COLOR_SIZE && ph <= Scratch.COLOR_SIZE) {
             if (scratch.colorBmp == null) scratch.initColor();
             scratch.colorCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
-            scratch.colorCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
-            trimArgb(d, scratch.colorBmp, pw, ph, scratch, true);
-            return d;
+            scratch.colorCanvas.drawText(e.text, x, y, p);
+            trimArgb(d, scratch.colorBmp, pw, ph, scratch, !e.mayColour);
         } else {
-            Bitmap bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
-            // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
-            // bitmap the frame's alone)
-            Canvas c = scratch.canvas;
-            c.setBitmap(bmp);
+            Bitmap bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888);
             try {
-                c.drawText(e.text, -x0 + subDx, pad - b.top, p);
+                drawLarge(scratch.canvas, bmp, e.text, x, y, p);
+                trimArgb(d, bmp, pw, ph, scratch, !e.mayColour);
             } finally {
-                c.setBitmap(null);
+                if (d.bmp != bmp) bmp.recycle();
             }
-            if (e.mayColour) {
-                trimArgb(d, bmp, pw, ph, scratch, false);
-                return d;
-            }
-            int stride = bmp.getRowBytes();
-            if (scratch.largeAlphaBuf == null || scratch.largeAlphaBuf.capacity() < stride * ph) {
-                scratch.largeAlphaBuf = ByteBuffer.allocate(stride * ph);
-            }
-            ByteBuffer pixels = scratch.largeAlphaBuf;
-            pixels.clear();
-            bmp.copyPixelsToBuffer(pixels);
-            bmp.recycle();
-            d.bytes = GlyphTrim.trimAlphaFromStrided(pixels.array(), stride, pw, ph, m);
         }
+        return d;
+    }
+
+    private static void drawLarge(Canvas canvas, Bitmap bmp, String text, float x, float y, Paint p) {
+        canvas.setBitmap(bmp);
+        try {
+            canvas.drawText(text, x, y, p);
+        } finally {
+            canvas.setBitmap(null);
+        }
+    }
+
+    /** False if the alpha mask may include a black outline and needs a second draw in colour. */
+    private static boolean drawAlpha(Drawn d, String text, float x, float y, Paint p, int pw, int ph, Scratch scratch) {
+        ByteBuffer pixels;
+        int stride;
+        if (pw <= Scratch.SMALL_W && ph <= Scratch.SMALL_H) {
+            if (scratch.smallAlphaBmp == null) scratch.initSmallAlpha();
+            scratch.smallAlphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.smallAlphaCanvas.drawText(text, x, y, p);
+            pixels = scratch.smallAlphaBuf;
+            stride = scratch.smallAlphaStride;
+            pixels.clear();
+            scratch.smallAlphaBmp.copyPixelsToBuffer(pixels);
+        } else if (pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE) {
+            if (scratch.alphaBmp == null) scratch.initAlpha();
+            scratch.alphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.alphaCanvas.drawText(text, x, y, p);
+            pixels = scratch.alphaBuf;
+            stride = scratch.alphaStride;
+            pixels.clear();
+            scratch.alphaBmp.copyPixelsToBuffer(pixels);
+        } else {
+            Bitmap bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ALPHA_8);
+            try {
+                drawLarge(scratch.canvas, bmp, text, x, y, p);
+                stride = bmp.getRowBytes();
+                if (scratch.largeAlphaBuf == null || scratch.largeAlphaBuf.capacity() < stride * ph) {
+                    scratch.largeAlphaBuf = ByteBuffer.allocate(stride * ph);
+                }
+                pixels = scratch.largeAlphaBuf;
+                pixels.clear();
+                bmp.copyPixelsToBuffer(pixels);
+            } finally {
+                bmp.recycle();
+            }
+        }
+        if (HighTextContrast.mayBeOutlined(pixels.array(), stride, pw, ph)) return false;
+        int[] m = scratch.trimMetrics;
+        d.bytes = GlyphTrim.trimAlphaFromStrided(pixels.array(), stride, pw, ph, m);
         d.w = m[0];
         d.h = m[1];
         d.x0 += m[2];
         d.y0 += m[3];
-        return d;
+        return true;
     }
 
-    private static void trimArgb(Drawn d, Bitmap bmp, int pw, int ph, Scratch scratch, boolean borrowed) {
+    private static void trimArgb(Drawn d, Bitmap bmp, int pw, int ph, Scratch scratch, boolean plain) {
         int[] m = scratch.trimMetrics;
         if (scratch.px.length < pw * ph) scratch.px = new int[Math.max(pw * ph, scratch.px.length * 2)];
         bmp.getPixels(scratch.px, 0, pw, 0, 0, pw, ph);
+        boolean outlined = HighTextContrast.removeOutline(scratch.px, pw, ph, plain);
+        if (plain) scratch.lastOutlined = outlined;
         d.bytes = GlyphTrim.inspectAndTrimArgb(scratch.px, pw, ph, m);
         d.color = m[0];
         d.w = m[1];
@@ -1443,27 +1467,25 @@ final class MBText {
             d.x0 += left - 1;
             d.y0 += top - 1;
         }
-        GlyphTrim.ArgbOutput output = GlyphTrim.argbOutput(m, pw, ph, borrowed);
-        if (output == GlyphTrim.ArgbOutput.NONE) {
-            if (!borrowed) bmp.recycle();
-            return;
-        }
+        GlyphTrim.ArgbOutput output = GlyphTrim.argbOutput(m, pw, ph, bmp == scratch.colorBmp);
+        if (output == GlyphTrim.ArgbOutput.NONE) return;
         if (output == GlyphTrim.ArgbOutput.KEEP) {
             d.bmp = bmp;
             return;
         }
 
         // Copy the original premultiplied pixels, avoiding a round trip through straight ARGB.
-        d.bmp = Bitmap.createBitmap(d.w, d.h, Bitmap.Config.ARGB_8888);
+        Bitmap copy = Bitmap.createBitmap(d.w, d.h, Bitmap.Config.ARGB_8888);
         scratch.trimSrc.set(left, top, left + iw, top + ih);
         scratch.trimDst.set(1, 1, 1 + iw, 1 + ih);
         Canvas c = scratch.canvas;
-        c.setBitmap(d.bmp);
         try {
+            c.setBitmap(copy);
             c.drawBitmap(bmp, scratch.trimSrc, scratch.trimDst, null);
+            d.bmp = copy;
         } finally {
             c.setBitmap(null);
-            if (!borrowed) bmp.recycle();
+            if (d.bmp == null) copy.recycle();
         }
     }
 
