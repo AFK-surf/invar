@@ -21,6 +21,7 @@
 #import "apple_share_pick.h"
 #import "url_parts.h"
 #import "ios_theme_pref.h"
+#include "ios_window_state.h"
 #include "ios_open_tab_state.h"
 #import "ios_push_hook.h"  // mb_core_pushed_info: the full remote notification to the app core
 #include <fcntl.h>
@@ -4408,8 +4409,8 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
   return mb_string_from_ns(v ? [NSString stringWithUTF8String:v] ?: @"" : @"");
 }
 
-// The desktop's window and pointer (@hostapi.window_setup, window_inset, window_drag, set_cursor): no window to size
-// or move here, no pointer to shape.
+// The desktop's window and pointer (@hostapi.window_setup, window_drag, set_cursor): no window to size or move here,
+// no pointer to shape. (window_inset reports iPadOS 26+ windowed top-left controls below.)
 // The window held till the app shows it (@hostapi.window_hold): the system shows the app's own here, as it opens.
 void mb_host_window_hold(void) {}
 void mb_host_window_show(void) {}
@@ -4522,7 +4523,27 @@ int32_t mb_host_set_window_backdrop_opacity(double opacity) {
   (void)opacity;
   return 0;
 }
-int32_t mb_host_window_inset(void) { return 0; }
+// Whether iPadOS 26+ draws its windowed controls ("traffic lights") in the app's top-left corner (LTR only; RTL places
+// them at the top right and returns 0 for now). Raw safeAreaInsets stay unchanged when this returns 1, so
+// ui::window_keys_left() reserves space without double-insetting.
+int32_t mb_host_window_inset(void) {
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    UIView *v = the_controller ? the_controller.viewIfLoaded : nil;
+    if (!v || !v.window || ![v respondsToSelector:@selector(edgeInsetsForLayoutRegion:)]) return 0;
+    UIEdgeInsets sa = v.safeAreaInsets;
+    UIEdgeInsets regH = [v edgeInsetsForLayoutRegion:
+        [UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisHorizontal]];
+    UIEdgeInsets regV = [v edgeInsetsForLayoutRegion:
+        [UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisVertical]];
+    MBIOSEdgeInsets msa = { sa.top, sa.left, sa.bottom, sa.right };
+    MBIOSEdgeInsets mh = { regH.top, regH.left, regH.bottom, regH.right };
+    MBIOSEdgeInsets mv = { regV.top, regV.left, regV.bottom, regV.right };
+    return mb_ios_window_has_top_left_controls(msa, mh, mv);
+  }
+#endif
+  return 0;
+}
 // A window filling the screen (@hostapi.full_screen): not one of this host's.
 int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_set_full_screen(int32_t on) { (void)on; }
