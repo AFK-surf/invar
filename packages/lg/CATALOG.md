@@ -196,7 +196,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ### 14–16. 悬浮弹层与模态容器（单层液态玻璃）
 - `lg::liquid_popover_node`、`lg::liquid_popover_button_node`、`lg::liquid_tooltip_node`
-- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12 -> 32pt 胶囊按钮 r=16`）
+- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12`，胶囊按钮默认高 32pt，字号放大时按需增高，圆角半径始终为按钮高度的一半）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
 - `lg::liquid_nav_push_node` / `<lg::NavPush>`（iOS 导航推入/弹出栈：按容器自身宽度滑入与 `-28%` 底页视差、渐暗遮罩及可选左侧边缘右滑返回）
 - `lg::liquid_tab_search_dock_node` / `<lg::TabSearchDock>`（iOS 26/27 底部标签栏与搜索球连续液态玻璃形变：单颗左侧玻璃胶囊收拢为返回球 + 搜索胶囊 + 取消球，零交叉淡化）

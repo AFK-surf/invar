@@ -1,0 +1,245 @@
+import "signals"
+import "ui"
+import "view"
+
+fn dialog_file_list() -> String {
+  let text = StringBuilder::new()
+  text.write_string("Files to delete\n")
+  // Leave room for a full page step even in the tallest window.
+  for i in 1..<79 {
+    text.write_string("Photo \{i}\n")
+  }
+  text.write_string("No undo.")
+  text.to_string()
+}
+
+// A dialog's description always includes the whole message, even when its last line is outside the clip.
+fn dialog_line_shown(t : ui::Tester, line : String) -> Bool {
+  for run in t.text_runs() {
+    if run.text == line { return true }
+  }
+  false
+}
+
+fn dialog_text_rect(t : ui::Tester, text : String) -> (Double, Double, Double, Double) {
+  match t.rect_of(text) {
+    Some(rect) => rect
+    None => abort("missing dialog text: \{text}")
+  }
+}
+
+// In a right-to-left paragraph a final period can stand to the left of the first letter.
+// Check the last line's glyphs in the visible space between the title and the buttons.
+fn dialog_last_line_shown(t : ui::Tester, last : String) -> Bool {
+  let lines = t.lines_of(last)
+  guard lines.length() > 0 && lines[lines.length() - 1] == last else { return false }
+  let (_, y, _, h) = dialog_text_rect(t, last)
+  let bottom = y + h
+  let top = bottom - h / lines.length().to_double()
+  if (t.get(.Button, label="Delete").rect.1 - bottom - 20.0).abs() > 0.5 { return false }
+  for glyph in t.glyphs_shown() {
+    if glyph.1 >= top && glyph.3 <= bottom { return true }
+  }
+  false
+}
+
+fn dialog_focused_capsule(t : ui::Tester, label : String, height : Double) -> Bool {
+  let button = t.get(.Button, label=label)
+  if !button.focused { return false }
+  for v in t.drawn() {
+    if v.ring.0 > 0.0 && (v.x - button.rect.0).abs() < 0.5 {
+      return (v.h - height).abs() < 0.01 && (v.radius * 2.0 - v.h).abs() < 0.01
+    }
+  }
+  false
+}
+
+test "liquid_dialog_scroll: short messages keep their height and a sixth line fits without scrolling" {
+  let message = signals::signal("No undo.")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill()
+    liquid_dialog_node(root, fn() { true }, fn() { () }, fn() { "Delete files?" }, fn() { message.get() }) |> ignore
+  }, w=390.0, h=844.0, scale=3.0, theme=ui_theme)
+  for size in [(1.0, 133.4), (1.3, 145.58)] {
+    let (font, height) = size
+    t.set_font_scale(font)
+    message.set("No undo.")
+    t.run_shown(500.0)
+    let rect = t.get(.Dialog, label="Delete files?").rect
+    debug_assert((rect.3 - height).abs() < 0.01 && rect.2 == 320.0, "short alert keeps its original size")
+    debug_assert(t.get(.Button, label="Cancel").rect.3 == 36.0, "the hit area stays 36pt tall")
+    let before = t.drawn_instances_text()
+    t.wheel(195.0, 422.0, 100.0)
+    t.run_shown(500.0)
+    debug_assert(t.drawn_instances_text() == before, "scrolling a short message must leave the frame unchanged")
+    assert_apple_ui(t, label="short alert")
+    message.set("One\nTwo\nThree\nFour\nFive\nNo undo.")
+    t.run_shown(500.0)
+    debug_assert(dialog_line_shown(t, "One") && dialog_line_shown(t, "No undo."), "all six lines fit at once")
+    assert_apple_ui(t, label="six lines")
+  }
+  t.dispose()
+}
+
+test "liquid_dialog_scroll: the whole warning scrolls between a fixed title and reachable actions" {
+  let message = dialog_file_list()
+  for size in [(390.0, 844.0, 1.0), (390.0, 844.0, 1.3), (800.0, 360.0, 2.0)] {
+    let (w, h, font) = size
+    let open = signals::signal(true)
+    let acted = signals::ref_new(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill()
+      liquid_dialog_node(
+        root, fn() { open.get() }, fn() { open.set(false) }, fn() { "Delete files?" }, fn() { message },
+        action=fn() { "Delete" },
+        on_action=fn() {
+          acted.v = true
+          open.set(false)
+        },
+      ) |> ignore
+    }, w=w, h=h, scale=3.0, theme=ui_theme)
+    t.set_font_scale(font)
+    t.run_shown(500.0)
+    let card = t.get(.Dialog, label="Delete files?")
+    let cancel = t.get(.Button, label="Cancel").rect
+    let action = t.get(.Button, label="Delete").rect
+    let title = dialog_text_rect(t, "Delete files?")
+    let pill_h = if font == 2.0 { 41.8 } else { 32.0 }
+    let lines = t.lines_of("No undo.")
+    debug_assert(card.description == message, "the accessible description contains the whole warning")
+    debug_assert(lines.length() == 80 && lines[79] == "No undo.", "the last line must be laid out")
+    debug_assert(!lines.join("").contains("…"), "no line may be ellipsized")
+    debug_assert(dialog_line_shown(t, "Files to delete") && !dialog_line_shown(t, "No undo."), "only the start is visible")
+    debug_assert(card.rect.1 >= 0.0 && card.rect.1 + card.rect.3 <= h, "the card fits the window")
+    let (_, y, _, height) = title
+    debug_assert(height > 0.0 && y >= card.rect.1, "the title fits at the top of the card")
+    for b in [cancel, action] {
+      debug_assert(b.1 >= y + height && b.1 + b.3 <= card.rect.1 + card.rect.3, "both targets fit inside the card")
+      debug_assert(b.3 >= pill_h, "the whole capsule responds to a press")
+    }
+    assert_apple_ui(t, label="warning at \{font}", allow_large_overlay=true)
+
+    t.wheel(w / 2.0, h / 2.0, 10000.0)
+    t.run_shown(500.0)
+    debug_assert(dialog_line_shown(t, "No undo."), "the wheel reaches the last line")
+    let (_, end_y, _, message_h) = dialog_text_rect(t, "No undo.")
+    t.move_to(2.0, 2.0)
+    t.key(ui::key_tab)
+    t.frame()
+    debug_assert(dialog_focused_capsule(t, "Delete", pill_h), "Tab moves the focus ring from Cancel to Delete")
+    t.key(ui::key_code_home)
+    t.frame()
+    debug_assert(dialog_line_shown(t, "Files to delete"), "Home returns to the start")
+    // The last line at the foot and the first line at Home mark the two edges of the viewport.
+    let start_y = dialog_text_rect(t, "No undo.").1
+    let page = end_y + message_h - start_y - view::scroll_key_line
+    t.key(ui::key_code_down)
+    t.frame()
+    debug_assert(!dialog_line_shown(t, "Files to delete"), "Down scrolls with the pointer outside the card")
+    // Start two lines down so neither upward step can be shortened by the top edge.
+    t.key(ui::key_code_down)
+    t.frame()
+    let before_page = dialog_text_rect(t, "No undo.").1
+    t.key(ui::key_code_page_down)
+    t.frame()
+    let after_page = dialog_text_rect(t, "No undo.").1
+    debug_assert((before_page - after_page - page).abs() < 0.5, "Page Down advances one viewport with one line of overlap")
+    t.key(ui::key_code_page_up)
+    t.frame()
+    debug_assert((dialog_text_rect(t, "No undo.").1 - before_page).abs() < 0.5, "Page Up reverses one Page Down")
+    t.key(ui::key_code_up)
+    t.frame()
+    debug_assert((dialog_text_rect(t, "No undo.").1 - before_page - view::scroll_key_line).abs() < 0.5, "Up moves back one line")
+    t.key(ui::key_code_end)
+    t.frame()
+    debug_assert(dialog_line_shown(t, "No undo."), "End reveals the warning")
+    debug_assert(dialog_text_rect(t, "Delete files?") == title, "the title stays in place")
+    debug_assert(t.get(.Button, label="Cancel").rect == cancel && t.get(.Button, label="Delete").rect == action, "actions stay in place")
+    t.key(ui::key_tab, mods=ui::mod_shift_key)
+    t.frame()
+    debug_assert(dialog_focused_capsule(t, "Cancel", pill_h), "Shift Tab returns the focus ring to Cancel")
+    assert_apple_ui(t, label="warning end at \{font}", allow_large_overlay=true)
+    t.tap(action.0 + action.2 / 2.0, action.1 + action.3 / 2.0)
+    t.run_shown(500.0)
+    debug_assert(acted.v && !open.get(), "the original Delete target still works")
+    t.dispose()
+  }
+}
+
+test "liquid_dialog_scroll: a finger can scroll wrapped text without dismissing the dialog" {
+  let message = "Deleting this folder will remove the photos, notes and videos from all your devices. Other people will lose access to shared links. Save a copy of anything you want to keep before continuing.\nNo undo."
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill()
+    liquid_dialog_node(root, fn() { open.get() }, fn() { open.set(false) }, fn() { "Delete files?" }, fn() { message }) |> ignore
+  }, w=800.0, h=360.0, scale=3.0, platform=1, pointing=ui::Pointing::Finger, theme=ui_theme)
+  t.set_font_scale(2.0)
+  t.run_shown(500.0)
+  let cancel = t.get(.Button, label="Cancel").rect
+  debug_assert(cancel.3 >= 44.0 && !dialog_line_shown(t, "No undo."), "the warning starts below the fold")
+  for _ in 0..<6 {
+    t.drag(400.0, 236.0, 400.0, 120.0)
+    t.run_shown(500.0)
+    if dialog_line_shown(t, "No undo.") { break }
+  }
+  debug_assert(open.get() && dialog_line_shown(t, "No undo."), "dragging reveals the warning")
+  debug_assert(t.get(.Button, label="Cancel").rect == cancel, "the touch target stays in place")
+  assert_apple_ui(t, label="touch at 200%")
+  t.tap(cancel.0 + cancel.2 / 2.0, cancel.1 + cancel.3 / 2.0)
+  t.run_shown(500.0)
+  debug_assert(!open.get(), "Cancel is still tappable")
+  t.dispose()
+}
+
+test "liquid_dialog_scroll: live content, scale and repeated dismissal in a right-to-left window" {
+  let open = signals::signal(true)
+  let title = signals::signal("Delete files?")
+  let message = signals::signal(dialog_file_list())
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill().dir(fn() { Some(view::Direction::Rtl) })
+    liquid_dialog_node(
+      root, fn() { open.get() }, fn() { open.set(false) }, fn() { title.get() }, fn() { message.get() },
+      action=fn() { "Delete" },
+    ) |> ignore
+  }, w=390.0, h=844.0, scale=3.0, theme=ui_theme)
+  t.run_shown(500.0)
+  t.key(ui::key_escape)
+  t.run_shown(500.0)
+  let tree = match ui::view_tree() {
+    Some(tree) => tree
+    None => abort("expected the dialog host")
+  }
+  let alive = tree.alive()
+  let bindings = tree.bindings_held()
+  for i in 0..<4 {
+    open.set(true)
+    t.run_shown(500.0)
+    debug_assert(dialog_line_shown(t, "Files to delete"), "a new alert starts at the top")
+    debug_assert(t.get(.Button, label="Delete").rect.0 < t.get(.Button, label="Cancel").rect.0, "actions mirror in RTL")
+    t.set_font_scale(2.0)
+    t.resize(390.0, 480.0)
+    t.set_ime_inset(364.0)
+    t.run_shown(500.0)
+    t.key(ui::key_code_end)
+    t.frame()
+    debug_assert(dialog_last_line_shown(t, "No undo."), "the last line is reachable above the keyboard")
+    assert_apple_ui(t, label="large RTL alert", allow_large_overlay=true)
+    title.set("Erase files?")
+    message.set("Erase all.")
+    t.run_shown(500.0)
+    debug_assert(t.get(.Dialog, label="Erase files?").description == "Erase all.", "the accessible title and description update")
+    debug_assert(dialog_last_line_shown(t, "Erase all."), "a shorter replacement cannot stay scrolled out of view")
+    t.set_font_scale(1.0)
+    t.resize(390.0, 844.0)
+    t.set_ime_inset(0.0)
+    title.set("Delete files?")
+    message.set(dialog_file_list())
+    t.run_shown(500.0)
+    debug_assert(dialog_line_shown(t, "Files to delete"), "growing the message again starts at the top")
+    t.key(ui::key_escape)
+    t.run_shown(500.0)
+    debug_assert(!open.get() && !title.watched() && !message.watched(), "Escape releases the content on close \{i}")
+    debug_assert(tree.alive() == alive && tree.bindings_held() == bindings, "no retained nodes or bindings after close \{i}")
+  }
+  t.dispose()
+}
