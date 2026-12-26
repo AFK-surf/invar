@@ -27,9 +27,10 @@
 #include "apple_web_base.h"
 __asm__(".linker_option \"-framework\", \"UniformTypeIdentifiers\"");
 
-// Whether a camera's preview is a view here (kind 6, apple_camera.h): iOS's. A Mac opens none.
+// Whether a camera's preview is a view here (kind 6, apple_camera.h): iOS's, where it is built in (apple.h). A Mac
+// opens none.
 #if TARGET_OS_IOS && !defined(MB_CAMERA)
-#define MB_CAMERA 1
+#define MB_CAMERA INVAR_IOS_CAMERA
 #endif
 
 // a read's most bytes (a part of the core's)
@@ -809,7 +810,7 @@ static void popup_made(MBNative *v, int32_t vid);
     AVAsset *asset = self.item.asset;
     __weak MBNative *wv = self;
     int32_t vid = self.vid;
-    [asset loadTracksWithMediaType:AVMediaTypeVideo
+    [asset loadTracksWithMediaType:MB_MEDIA_VIDEO
                  completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *error) {
                    NSMutableArray<NSNumber *> *times = [NSMutableArray new];
                    AVAssetTrack *track = tracks.firstObject;
@@ -1342,7 +1343,7 @@ static void mp4_decided(MBNative *v, BOOL vp9, BOOL unplayable) {
 
 static void mp4_choose_decoder(MBNative *v, AVAsset *asset) {
   __weak MBNative *weak = v;
-  [asset loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *error) {
+  [asset loadTracksWithMediaType:MB_MEDIA_VIDEO completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *error) {
     AVAssetTrack *track = tracks.firstObject;
     if (!track) {
       dispatch_async(dispatch_get_main_queue(), ^{ mp4_decided(weak, NO, NO); });
@@ -1634,7 +1635,12 @@ static void view_made(MBNative *v, int32_t vid, int32_t kind) {
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind < 1 || kind > 8) return 0;
 #if !MB_CAMERA
-  if (kind == 6) return 0;
+  if (kind == 6) {
+#if TARGET_OS_IPHONE
+    mb_not_built_in(@"INVAR_IOS_CAMERA");
+#endif
+    return 0;
+  }
 #endif
 #if !TARGET_OS_OSX
   if (kind == 8) return 0;
@@ -3340,7 +3346,8 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 // Files kept (keep.pion): the bytes put into a part file of the temporary
 // directory as they come, then, finished, moved to their place. macOS:
 // Downloads, nothing asked, or a save panel over the window; iOS: the Files
-// sheet either way (UIDocumentPickerViewController exporting a copy).
+// sheet either way (UIDocumentPickerViewController exporting a copy), for one
+// file at a time (apple_sheet_queue.h).
 // INVAR_DOWNLOADS_DIR set (a scripted run), either way the file goes there and
 // nothing is asked. All on the main thread but the moves, which go to a queue
 // and come back.
@@ -3356,6 +3363,8 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 @property(nonatomic, strong) NSLock *ioLock;
 #if TARGET_OS_OSX
 @property(nonatomic, weak) NSSavePanel *panel;  // way 4's, while it asks
+#else
+@property(nonatomic, weak) UIViewController *sheet;  // the Files sheet last asked for
 #endif
 @end
 @implementation MBKeep
@@ -3378,9 +3387,10 @@ static void keep_drop(MBKeep *k) {
 extern void mb_host_wake_now(void);
 static pthread_mutex_t g_keep_mu = PTHREAD_MUTEX_INITIALIZER;
 
+// (the first answer stands)
 static void keep_answer(MBKeep *k, int32_t state, NSString *where) {
   pthread_mutex_lock(&g_keep_mu);
-  BOOL publish = !k.ended;
+  BOOL publish = !k.ended && k.state == 0;
   if (publish) {
     k.where = where ?: @"";
     k.state = state;
@@ -3416,22 +3426,36 @@ static NSString *keep_move_into(NSString *dir, MBKeep *k) {
 }
 
 #if !TARGET_OS_OSX
+#include "apple_sheet_queue.h"
+static MBSheetQueue *keep_sheets(void);
+
+// What the person says in the Files sheet of one keep. The sheet's controller holds it.
 @interface MBKeepSheet : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic, strong) MBKeep *keep;
 @end
-static NSMutableSet *keep_sheets;
 @implementation MBKeepSheet
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
   vlog(@"keep: exported (a path of %lu)", (unsigned long)urls.firstObject.path.length);
   keep_answer(self.keep, 1, urls.firstObject.lastPathComponent ?: self.keep.name);
-  [keep_sheets removeObject:self];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)c {
   keep_answer(self.keep, 2, nil);
-  [keep_sheets removeObject:self];
 }
 @end
 
+// Whether the sheet came up at all. The block UIKit runs once it is up holds this: refusing a sheet, UIKit lets go of
+// the block unused, and nothing else tells.
+@interface MBKeepAsked : NSObject
+@property(nonatomic, strong) MBKeep *keep;  // nil once it is up
+@end
+@implementation MBKeepAsked
+- (void)dealloc {
+  MBKeep *k = _keep;
+  if (k) dispatch_async(dispatch_get_main_queue(), ^{ [keep_sheets() refused:k]; });
+}
+@end
+
+#if INVAR_IOS_PHOTOS
 // A picture or a film into Photos: the system asks once whether the app may add to it
 // (NSPhotoLibraryAddUsageDescription), then it is added from its part file (a film by its name's .mp4, .m4v or .mov);
 // not allowed, or not one Photos takes: failed.
@@ -3461,6 +3485,7 @@ static void keep_photos(MBKeep *k) {
      }];
   }];
 }
+#endif
 
 static UIViewController *keep_top(void) {
   UIWindow *w = nil;
@@ -3471,6 +3496,58 @@ static UIViewController *keep_top(void) {
   UIViewController *vc = w.rootViewController;
   while (vc.presentedViewController) vc = vc.presentedViewController;
   return vc;
+}
+
+static BOOL keep_wanted(MBKeep *k) {
+  pthread_mutex_lock(&g_keep_mu);
+  BOOL wanted = (keeps[@(k.kid)] == k && !k.ended && k.state == 0);
+  pthread_mutex_unlock(&g_keep_mu);
+  return wanted;
+}
+
+static MBSheetResult keep_show(MBKeep *k) {
+  if (!keep_wanted(k)) return MBSheetNever;
+  UIViewController *top = keep_top();
+  if (!top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed) return MBSheetNotNow;
+  UIDocumentPickerViewController *c =
+      [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ [NSURL fileURLWithPath:k.part] ] asCopy:YES];
+  MBKeepSheet *s = [MBKeepSheet new];
+  s.keep = k;
+  c.delegate = s;
+  static char held;
+  objc_setAssociatedObject(c, &held, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  k.sheet = c;
+  MBKeepAsked *asked = [MBKeepAsked new];
+  asked.keep = k;
+  [top presentViewController:c
+                    animated:YES
+                  completion:^{
+                    asked.keep = nil;
+                    [keep_sheets() shown:k];
+                  }];
+  return MBSheetAsked;
+}
+
+static MBSheetQueue *keep_sheets(void) {
+  static MBSheetQueue *q;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    q = [MBSheetQueue new];
+    q.show = ^(MBKeep *k) { return keep_show(k); };
+    // (a full screen over it takes its view out of the window)
+    q.up = ^BOOL(MBKeep *k) { return k.sheet.presentingViewController || k.sheet.viewIfLoaded.window; };
+    // What the person said comes as it leaves (iOS 27.0). With nothing said it was closed by the app: called off, at
+    // once where it is gone, and else once there was time to say it.
+    q.left = ^(MBKeep *k) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, k.sheet ? (int64_t)kSheetWait : 0), dispatch_get_main_queue(),
+                     ^{ keep_answer(k, 2, nil); });
+    };
+    q.giveUp = ^(MBKeep *k) {
+      vlog(@"keep a file (name of %lu): its sheet not shown", (unsigned long)k.name.length);
+      keep_answer(k, -1, nil);
+    };
+  });
+  return q;
 }
 #endif
 
@@ -3656,37 +3733,21 @@ void mb_host_keep_finish(int32_t kid) {
     keep_answer(k, p ? 1 : -1, p);
     return;
   }
-  if (k.way == 3) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      pthread_mutex_lock(&g_keep_mu);
-      BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
-      pthread_mutex_unlock(&g_keep_mu);
-      if (alive) keep_photos(k);
-      else keep_drop(k);
-    });
-    return;
-  }
+#if !INVAR_IOS_PHOTOS
+  if (k.way == 3) mb_not_built_in(@"INVAR_IOS_PHOTOS");  // (kept as Downloads is, then: the Files sheet asks where)
+#endif
   dispatch_async(dispatch_get_main_queue(), ^{
-    pthread_mutex_lock(&g_keep_mu);
-    BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
-    pthread_mutex_unlock(&g_keep_mu);
-    if (!alive) {
+    if (!keep_wanted(k)) {
       keep_drop(k);
       return;
     }
-    UIViewController *top = keep_top();
-    if (!top) {
-      keep_answer(k, -1, nil);
+#if INVAR_IOS_PHOTOS
+    if (k.way == 3) {
+      keep_photos(k);
       return;
     }
-    MBKeepSheet *s = [MBKeepSheet new];
-    s.keep = k;
-    if (!keep_sheets) keep_sheets = [NSMutableSet new];
-    [keep_sheets addObject:s];
-    UIDocumentPickerViewController *c =
-        [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ [NSURL fileURLWithPath:part] ] asCopy:YES];
-    c.delegate = s;
-    [top presentViewController:c animated:YES completion:nil];
+#endif
+    [keep_sheets() add:k];
   });
 #endif
 }
@@ -3732,6 +3793,16 @@ void mb_host_keep_end(int32_t kid) {
 #else
   pthread_mutex_unlock(&g_keep_mu);
 #endif
-  // one whose bytes are still coming is called off; one being moved or asked about finishes on its own
+  // one whose bytes are still coming is called off, and on iOS one that waits for its sheet; one being moved or asked
+  // about finishes on its own
   if (drop_now) keep_drop(k);
+#if !TARGET_OS_OSX
+  else {
+    dispatch_block_t off = ^{
+      if ([keep_sheets() drop:k]) keep_drop(k);
+    };
+    if (NSThread.isMainThread) off();
+    else dispatch_async(dispatch_get_main_queue(), off);
+  }
+#endif
 }

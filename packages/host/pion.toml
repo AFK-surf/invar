@@ -53,6 +53,12 @@ libs = ["z"]
 # iOS Metal native host (verified on iphonesimulator arm64 via scripts/check-ios-host.sh;
 # ios_share.m is built as the separate Share.appex extension target when bundling an iOS app,
 # and film_none.c can replace apple_film.m if offscreen MP4 recording is omitted).
+# The microphone, the camera and the photo library are not built in: an app that names them is turned down by the App
+# Store unless its Info.plist says why (ITMS-90683). One that uses them asks for each in its own pion.toml:
+#   [link.dep.host.ios]
+#   cc_flags = ["-DINVAR_IOS_MIC=1", "-DINVAR_IOS_CAMERA=1", "-DINVAR_IOS_PHOTOS=1"]
+# INVAR_IOS_PHOTOS links Photos by itself; PhotosUI, the system's photo picker, needs no leave
+# (docs/upgrade/ios-privacy.md).
 c_sources = [
   "compat/pion_mb_compat.c",
   "native/apple_render.m",
@@ -89,7 +95,6 @@ frameworks = [
   "UserNotifications",
   "GameController",
   "CoreMotion",
-  "Photos",
   "PhotosUI",
   "SafariServices",
   "CoreMIDI",

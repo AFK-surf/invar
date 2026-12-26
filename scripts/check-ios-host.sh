@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Compile all 12 iOS Metal native host sources against the iOS Simulator SDK (arm64),
-# archive them into libinvar_host_ios.a, and verify core exported symbols.
+# Compile all 13 iOS Metal native host sources against the iOS Simulator SDK (arm64),
+# archive them into libinvar_host_ios.a, and verify core exported symbols; and that a program linked with it names
+# nothing of the microphone, the camera or the photo library, which are built in only where an app asks for them
+# (apple.h's INVAR_IOS_*): the sources they are in are compiled a second time with all three.
 #
 #   --with-native-tests  also build and run the Apple native unit tests (and a macOS 13.0 syntax pass)
 #   --build-only         build everything the options above name but run no test (CI builds and saves the
@@ -8,9 +10,9 @@
 #   --incremental        rebuild only the objects, tests and syntax checks whose inputs changed: each target
 #                        keeps a fingerprint (scripts/native-fingerprint.py: compiler and SDK versions, the
 #                        command line, every repository file it reads through quoted #include/#import) in
-#                        $OUT_DIR/stamps and is rebuilt when it differs or its output is missing
+#                        $OUT_DIR/stamps and is rebuilt when it differs or its output is missing or empty
 #   --reuse-archive      trust every output already in $OUT_DIR without looking (the caller's own content hash
-#                        covers all native inputs); a missing one is still built
+#                        covers all native inputs); a missing or empty one is still built
 # INVAR_IOS_CC_JOBS bounds the compiles and links this script runs at once (default: the CPU count).
 set -euo pipefail
 
@@ -63,8 +65,9 @@ COMMON_FLAGS=(
   -arch "$ARCH"
   "$MIN_FLAG"
   -O2
+  -Wall
+  -Werror
   -Wunguarded-availability-new
-  -Werror=unguarded-availability-new
   -Ipackages/host/compat
   -Ipackages/host/native
 )
@@ -116,16 +119,40 @@ OBJC_SOURCES=(
   "packages/host/native/ios_share.m"
 )
 
+# The sources with the microphone, the camera or the photo library in them, and what builds all three in (not
+# optimized: these are only looked at, and it takes half the time).
+ASKED_SOURCES=(
+  "packages/host/native/apple_image.m"
+  "packages/host/native/apple_views.m"
+  "packages/host/native/apple_stream.m"
+  "packages/host/native/ios_app.m"
+)
+ASKED_FLAGS=(-O0 -DINVAR_IOS_MIC=1 -DINVAR_IOS_CAMERA=1 -DINVAR_IOS_PHOTOS=1)
+
+# Whether the archive and all that was compiled for it and for the checks is there, none of it empty.
+ios_built() {
+  local src base
+  [ -s "$LIB" ] || return 1
+  for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
+    base="${src##*/}"
+    [ -s "$OBJ_DIR/${base%.*}.o" ] || return 1
+  done
+  for src in "${ASKED_SOURCES[@]}"; do
+    base="${src##*/}"
+    [ -s "$OBJ_DIR/asked/${base%.*}.o" ] || return 1
+  done
+}
+
 # The iOS Simulator archive: compile, archive, symbol and film bridge checks. Under --with-native-tests it runs
 # in the background beside the macOS tests (it writes only $OBJ_DIR, $LIB and $OUT_DIR/cc-logs; no test reads
 # them), so the slowest test no longer starts after it. (Body not indented: it holds a column-0 heredoc.)
 ios_archive() {
-if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
+if [ "$REUSE_ARCHIVE" = "1" ] && ios_built; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
   exec 6<&- 7<&- 8<&- 9<&-
   OBJS_LABEL="cached archive"
 else
-  if [ "$INCREMENTAL" != "1" ]; then
+  if [ "$INCREMENTAL" != "1" ] && [ "$REUSE_ARCHIVE" != "1" ]; then
     rm -f "${OBJ_DIR:?}"/*.o "$LIB" 6<&- 7<&- 8<&- 9<&-
   fi
   OBJS=()
@@ -145,6 +172,15 @@ else
       > "$CC_LOG_DIR/ios-$base.log" 2>&1 &
     CC_PIDS+=($!)
     OBJS+=("$obj")
+  done
+  mkdir -p "$OBJ_DIR/asked" 6<&- 7<&- 8<&- 9<&-
+  for src in "${ASKED_SOURCES[@]}"; do
+    base="${src##*/}"
+    base="${base%.*}"
+    obj="$OBJ_DIR/asked/${base}.o"
+    build_one "ios-asked-$base" "$obj" "$IOS_CLANG" "${COMMON_FLAGS[@]}" "${ASKED_FLAGS[@]}" -fobjc-arc -c "$src" -o "$obj" \
+      > "$CC_LOG_DIR/ios-asked-$base.log" 2>&1 &
+    CC_PIDS+=($!)
   done
   CC_FAIL=0
   for pid in "${CC_PIDS[@]}"; do
@@ -296,6 +332,81 @@ fi
 echo "  OK   weak external _mb_core_pushed + _mb_core_pushed_info + MBAppDelegate didReceiveRemoteNotification"
 
 ls -lh "$LIB"
+echo "==> Verifying that $LIB names no API the App Store wants a purpose string for (ITMS-90683)"
+printf 'int main(void) { return 0; }\n' > "$SLOT_DIR/main.c"
+HOST_LIB="$LIB" OBJ_DIR="$OBJ_DIR" ASKED="${ASKED_SOURCES[*]}" TMP="$SLOT_DIR" python3 - \
+  "$IOS_CLANG" -isysroot "$IOS_SDK_PATH" -arch "$ARCH" "$MIN_FLAG" <<'PY'
+import os, re, subprocess, sys
+
+# What each switch builds in, and what no iOS source names at all (a first use needs a switch of its own).
+ASKED = {
+    "INVAR_IOS_MIC": ["requestRecordPermission", "recordPermission", "AVAudioSessionCategoryPlayAndRecord", "inputNode"],
+    "INVAR_IOS_CAMERA": ["AVCaptureDevice", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaTypeVideo",
+                         "UIImagePickerController"],
+    "INVAR_IOS_PHOTOS": ["PHPhotoLibrary", "PHAsset", "PHImageManager"],
+}
+ALL_ASKED = [n for names in ASKED.values() for n in names]
+NEVER = ["AVAudioSessionCategoryRecord", "AVMediaTypeAudio", "AVAudioRecorder", "CLLocationManager", "CBCentralManager",
+         "CBPeripheralManager", "CNContactStore", "EKEventStore", "LAContext", "SFSpeechRecognizer", "CMPedometer",
+         "CMMotionActivityManager", "MPMediaQuery", "MPMediaLibrary", "HMHomeManager", "HKHealthStore",
+         "ATTrackingManager", "NFCReaderSession"]
+lib, obj_dir, tmp = os.environ["HOST_LIB"], os.environ["OBJ_DIR"], os.environ["TMP"]
+bases = [os.path.basename(s).replace(".m", ".o") for s in os.environ["ASKED"].split()]
+default = [os.path.join(obj_dir, b) for b in bases]
+asked = [os.path.join(obj_dir, "asked", b) for b in bases]
+bad = []
+
+def out(*args):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+# (a selector is an undefined symbol in an object and a string in a linked program: both are read of either)
+def named(*paths):
+    text = out("nm", "-u", *paths) + out("strings", "-a", *paths)
+    return {n for n in ALL_ASKED + NEVER if n in text}
+
+def functions(path):  # (what Pion links to)
+    return {s for s in out("nm", "-gjU", path).split() if s.startswith(("_mb_", "_pion_", "_invar_"))}
+
+toml = open("packages/host/pion.toml", encoding="utf-8").read()
+table = re.search(r"^\[link\.ios\]\n.*?^frameworks = \[\n(.*?)^\]", toml, re.S | re.M).group(1)
+frameworks = re.findall(r'^ *"(\w+)"', table, re.M)
+
+# A program with every object in it, linked with [link.ios]'s frameworks: its path, and whether it loads Photos.
+def link(name, *objects):
+    app = os.path.join(tmp, name)
+    command = [*sys.argv[1:], os.path.join(tmp, "main.c"), *objects]
+    for f in frameworks:
+        command += ["-framework", f]
+    if subprocess.run([*command, "-lz", "-o", app]).returncode:
+        sys.exit(f"ERROR: the host does not link ({name})")
+    return app, "/Photos.framework/" in out("otool", "-L", app)
+
+app, photos = link("asked-nothing", f"-Wl,-force_load,{lib}")
+for what, path in (("the archive", lib), ("a program linked with it", app)):
+    if named(path):
+        bad.append(f"{what} names {sorted(named(path))}: an app that asked for none of it has to say what for")
+if photos:
+    bad.append("an app that asked for nothing loads Photos.framework")
+
+# With everything on, the same search finds every name (one misspelled above would be found nowhere, and pass), Photos
+# is loaded without [link.ios] naming it, and the functions are the same: none is left without its stand-in.
+app, photos = link("asked-everything", *asked, lib)
+for what, paths in (("the objects", asked), ("a program linked with them", [app])):
+    lost = sorted(set(ALL_ASKED) - named(*paths))
+    if lost:
+        bad.append(f"{lost} not found in {what} built with {' '.join(ASKED)}")
+if not photos:
+    bad.append("INVAR_IOS_PHOTOS does not link Photos.framework")
+for off, on in zip(default, asked):
+    if functions(off) != functions(on):
+        bad.append(f"{off} and {on} export different functions: {sorted(functions(off) ^ functions(on))}")
+
+if bad:
+    sys.exit("\n".join("ERROR: " + b for b in bad))
+print(f"  OK   asked for nothing: links with {len(frameworks)} frameworks, Photos not loaded, none of"
+      f" {len(ALL_ASKED + NEVER)} names in the archive or the program (nm -u, strings -a)")
+print(f"  OK   {' '.join(ASKED)}: all {len(ALL_ASKED)} names there, Photos loaded, the same functions")
+PY
 echo "==> Verifying packages/film iOS bridge compile & symbol resolution against $LIB"
 FILM_OBJ="$OBJ_DIR/film_bridge.o"
 FILM_NONE_OBJ="$OBJ_DIR/film_none.o"
@@ -1231,6 +1342,10 @@ PY
       cc -Wall -Wextra -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_pasteboard_test.m \
       -framework Foundation -framework ImageIO -framework CoreGraphics -o "$OUT_DIR/ios_pasteboard_test"
     run_t "$OUT_DIR/ios_pasteboard_test"
+    build_one apple_sheet_queue_test "$OUT_DIR/apple_sheet_queue_test" \
+      cc -Wall -Wextra -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/apple_sheet_queue_test.m \
+      -framework Foundation -o "$OUT_DIR/apple_sheet_queue_test"
+    run_t "$OUT_DIR/apple_sheet_queue_test"
     # The weak mb_core_pushed_info default alone, then under a strong override from another translation unit.
     build_one ios_push_hook_test "$OUT_DIR/ios_push_hook_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_push_hook_test.m \

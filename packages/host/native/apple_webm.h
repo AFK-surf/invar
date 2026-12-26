@@ -592,7 +592,7 @@ static void set_up_web_video(MBNative *v, NSString *mime) {
   vlog(@"view %d: open %@ with WebKit", v.vid, mime);
 }
 
-static MBNative *open_web_video(int32_t vid, NSString *mime) {
+__attribute__((unused)) static MBNative *open_web_video(int32_t vid, NSString *mime) {
   MBNative *v = [MBNative new];
   v.vid = vid; v.kind = 1; v.total = -1;
   set_up_web_video(v, mime);

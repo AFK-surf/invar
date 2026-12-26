@@ -25,7 +25,7 @@ rm -rf "$APP"
 mkdir -p "$APP"
 FW=(Foundation UIKit Metal QuartzCore CoreText CoreGraphics CoreImage ImageIO CoreFoundation AVFoundation CoreMedia
   CoreVideo VideoToolbox WebKit Security Network AuthenticationServices UniformTypeIdentifiers UserNotifications
-  GameController CoreMotion Photos PhotosUI SafariServices CoreMIDI)
+  GameController CoreMotion PhotosUI SafariServices CoreMIDI)
 LINK=()
 for f in "${FW[@]}"; do LINK+=(-framework "$f"); done
 if [ -n "${INVAR_IOS_TEST_PKG:-}" ]; then

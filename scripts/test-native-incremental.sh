@@ -7,8 +7,8 @@
 #     through a .inc file, a new header that shadows one found later on the path;
 #   - the command line, the compiler or SDK identity, the environment the compiler reads (CPATH, SDKROOT,
 #     MACOSX_DEPLOYMENT_TARGET);
-#   - fail closed: no stamp, an unreadable stamp, a dependency pass that fails, a missing output;
-# and changing a file it does not read leaves it fresh.
+#   - fail closed: no stamp, an unreadable stamp, a dependency pass that fails, a missing or an empty output;
+# and changing a file it does not read leaves it fresh. --reuse-archive looks at no input, but at every output.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -757,7 +757,7 @@ change() {
   expect FRESH "  then unchanged"
 }
 
-# Run the three independent test groups in parallel, each in its own isolated working directory.
+# Run the four independent test groups in parallel, each in its own isolated working directory.
 (
   set -euo pipefail
   G="$WORK/g1"
@@ -827,6 +827,8 @@ change() {
   done
   rm out/main.o
   expect REBUILD "its output is gone"
+  : > out/main.o
+  expect REBUILD "its output is empty"
   rm -f "$STAMP_DIR/main"
   expect REBUILD "its stamp is gone"
   printf 'not json' > "$STAMP_DIR/main"
@@ -1093,19 +1095,84 @@ PY
 ) > "$WORK/g3.log" 2>&1 &
 PID_G3=$!
 
-RC_G1=0 RC_G2=0 RC_G3=0
+# Group 4: --reuse-archive takes the iOS archive as it is only with every object there; of a cache that lacks some, or
+# has some empty, those alone are compiled and the archive is made again. The first part of the real ios_archive runs,
+# up to its first `fi`, with a compiler and an archiver of its own.
+(
+  set -euo pipefail
+  FAILS=0
+  OUT_DIR="$WORK/g4" SDK=none IOS_SDK_VER=0 CC_JOBS=2 INCREMENTAL=0 COMMON_FLAGS=(-c)
+  OBJ_DIR="$OUT_DIR/obj" STAMP_DIR="$OUT_DIR/stamps" LIB="$OUT_DIR/lib.a"
+  mkdir -p "$OBJ_DIR" "$STAMP_DIR"
+  eval "$(awk '/^(C|OBJC|ASKED)_SOURCES=\(/,/^\)/; /^ASKED_FLAGS=/; /^ios_built\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  eval "ios_compile() {
+    $(awk '/^ios_archive\(\)/ { on = 1; next } on { print } on && /^fi$/ { exit }' "$ROOT/scripts/check-ios-host.sh")
+  }"
+  fake_cc() { echo "${!#}" >> "$OUT_DIR/compiled" && echo object > "${!#}"; }
+  fake_ar() { cat "${@:3}" > "$2"; }
+  IOS_CLANG=fake_cc IOS_AR=fake_ar IOS_RANLIB=true
+
+  # reused <case> <the objects it has to compile>: with --reuse-archive on what is there
+  reused() {
+    local what="$1" want got
+    shift
+    want="$(printf '%s\n' "$@" | sort)"
+    : > "$OUT_DIR/compiled"
+    if ! (REUSE_ARCHIVE=1; ios_compile) > "$OUT_DIR/log" 2>&1; then
+      echo "FAIL: $what: $(tail -n 3 "$OUT_DIR/log")" >&2
+      FAILS=$((FAILS + 1))
+    fi
+    got="$(sort "$OUT_DIR/compiled")"
+    # (a line in the archive for each object it is made of)
+    if [ "$got" != "$want" ] || [ "$(grep -c '^object$' "$LIB")" != "${#DEFAULT[@]}" ] || ! ios_built; then
+      echo "FAIL: $what: compiled ${got:-nothing} (want ${want:-nothing})" >&2
+      FAILS=$((FAILS + 1))
+    fi
+  }
+
+  DEFAULT=() ASKED=()
+  for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
+    base="${src##*/}"
+    DEFAULT+=("$OBJ_DIR/${base%.*}.o")
+  done
+  for src in "${ASKED_SOURCES[@]}"; do
+    base="${src##*/}"
+    ASKED+=("$OBJ_DIR/asked/${base%.*}.o")
+  done
+  reused "nothing there" "${DEFAULT[@]}" "${ASKED[@]}"
+  reused "all there"
+  grep -q '^==> Reusing cached' "$OUT_DIR/log" || { echo "FAIL: all there, and archived again" >&2; FAILS=$((FAILS + 1)); }
+  for out in "$LIB" "${DEFAULT[@]}" "${ASKED[@]}"; do
+    : > "$out"
+    if ios_built; then echo "FAIL: taken with ${out#"$OUT_DIR/"} empty" >&2; FAILS=$((FAILS + 1)); fi
+    rm "$out"
+    if [ "$out" = "$LIB" ]; then reused "without the archive"; else reused "without ${out#"$OUT_DIR/"}" "$out"; fi
+  done
+  rm "$OBJ_DIR"/asked/*
+  reused "with nothing in obj/asked" "${ASKED[@]}"
+  for out in "$LIB" "${DEFAULT[@]}" "${ASKED[@]}"; do : > "$out"; done
+  reused "with every one empty" "${DEFAULT[@]}" "${ASKED[@]}"
+  [ "$FAILS" -ne 0 ] \
+    || echo "OK: --reuse-archive compiles each of ${#DEFAULT[@]} + ${#ASKED[@]} iOS objects not there, and no other"
+  echo "$FAILS" > "$WORK/g4.fails"
+  [ "$FAILS" -eq 0 ]
+) > "$WORK/g4.log" 2>&1 &
+PID_G4=$!
+
+RC_G1=0 RC_G2=0 RC_G3=0 RC_G4=0
 wait "$PID_G1" || RC_G1=$?
 wait "$PID_G2" || RC_G2=$?
 wait "$PID_G3" || RC_G3=$?
-cat "$WORK/g1.log" "$WORK/g2.log" "$WORK/g3.log"
+wait "$PID_G4" || RC_G4=$?
+cat "$WORK/g1.log" "$WORK/g2.log" "$WORK/g3.log" "$WORK/g4.log"
 
 FAILS=0
-for g in g1 g2 g3; do
+for g in g1 g2 g3 g4; do
   if [ -f "$WORK/$g.fails" ]; then
     FAILS=$((FAILS + $(cat "$WORK/$g.fails")))
   fi
 done
-if [ "$RC_G1" -ne 0 ] || [ "$RC_G2" -ne 0 ] || [ "$RC_G3" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
+if [ "$((RC_G1 + RC_G2 + RC_G3 + RC_G4 + FAILS))" -ne 0 ]; then
   if [ "$FAILS" -eq 0 ]; then FAILS=1; fi
   echo "FAIL: $FAILS incremental native build case(s)" >&2
   exit 1

@@ -4,9 +4,11 @@
 // Three ways: `Downloads`, nothing asked, where the system keeps downloads (Android: Downloads through MediaStore;
 // macOS: ~/Downloads; Windows: the Downloads known folder); `Choose`, where the person says (Android: the documents
 // UI's ACTION_CREATE_DOCUMENT; macOS: a save panel over the window; Windows: the Downloads folder still); `Photos`, a
-// picture or a film into the phone's photo album (iOS: Photos, the system asking once whether the app may add to it;
-// Android: Pictures/ or Movies/<the app's name> through MediaStore, nothing asked), as Downloads elsewhere. iOS has no downloads of its
-// own: Downloads and Choose both have the Files sheet ask where (UIDocumentPickerViewController exporting a copy).
+// picture or a film into the phone's photo album (iOS: Photos, the system asking once whether the app may add to it, in
+// an app built with INVAR_IOS_PHOTOS: docs/upgrade/ios-privacy.md; Android: Pictures/ or Movies/<the app's name> through
+// MediaStore, nothing asked), as Downloads elsewhere. iOS has no downloads of its own: Downloads and Choose both have
+// the Files sheet ask where (UIDocumentPickerViewController exporting a copy), about one file at a time, in the order
+// they were finished: the next is Keeping until its turn, and Failed when no sheet can be shown for five seconds.
 // INVAR_DOWNLOADS_DIR (macOS, iOS, Windows) is the downloads for scripted runs, nothing asked either way.
 //
 // The bytes come a part at a time as they are read (`append`: into a file of the host's temporary directory, never

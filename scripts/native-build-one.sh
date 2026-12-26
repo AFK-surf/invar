@@ -113,11 +113,11 @@ native_lists_itself() {
 build_one() {
   local name="$1" out="$2"
   shift 2
-  if [ "$REUSE_ARCHIVE" = "1" ] && { [ "$out" = "-" ] || [ -e "$out" ]; }; then
+  if [ "$REUSE_ARCHIVE" = "1" ] && { [ "$out" = "-" ] || [ -s "$out" ]; }; then
     return 0
   fi
   local stamp="$STAMP_DIR/$name"
-  if [ "$INCREMENTAL" = "1" ] && { [ "$out" = "-" ] || [ -e "$out" ]; } \
+  if [ "$INCREMENTAL" = "1" ] && { [ "$out" = "-" ] || [ -s "$out" ]; } \
     && python3 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" check "$stamp" "$COMPILER_ID" "$@"; then
     echo "  FRESH   $name"
     return 0

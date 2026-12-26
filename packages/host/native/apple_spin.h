@@ -439,7 +439,7 @@ static void mb_spin_end(MBSpinSet *set) {
 }
 
 // All window `wid` showed let go of (it closed, was detached or cleared).
-static void mb_spin_drop(int wid) {
+__attribute__((unused)) static void mb_spin_drop(int wid) {
   MBSpinSet *set = mb_spin_sets[@(wid)];
   if (!set) return;
   [CATransaction begin];

@@ -1026,7 +1026,7 @@ static font_snap font_snap_of(int style, NSArray *__strong *descs, NSArray<NSNum
 }
 
 // (the frames' thread's) the font of `style` in the faces as they are now
-static CTFontRef make_font(double size, int weight, int style) {
+__attribute__((unused)) static CTFontRef make_font(double size, int weight, int style) {
   NSArray *descs = nil, *fb_descs = nil;
   NSArray<NSNumber *> *ws = nil, *fb_ws = nil;
   NSArray<NSDictionary *> *feats = nil;
@@ -1503,7 +1503,9 @@ static bmp_keys *ctx_bmp_for(shape_ctx *c, double size, int weight, int style) {
 }
 
 // (the frames' thread's)
-static bmp_keys *bmp_for(double size, int weight, int style) { return ctx_bmp_for(&main_ctx, size, weight, style); }
+__attribute__((unused)) static bmp_keys *bmp_for(double size, int weight, int style) {
+  return ctx_bmp_for(&main_ctx, size, weight, style);
+}
 
 // The key of a single-unit BMP cluster (dx == 0) in this font (`fe`'s: its face's generation). Off the frames' thread a
 // key its guard no longer holds for is none: -1, `c` aborted, nothing kept.
@@ -1610,7 +1612,7 @@ static int scan_line_flags(const unichar *u, int32_t len) {
   return flags;
 }
 
-static int is_unit_clusters(const unichar *u, int32_t len) {
+__attribute__((unused)) static int is_unit_clusters(const unichar *u, int32_t len) {
   return (scan_line_flags(u, len) & SCAN_UNITS) != 0;
 }
 
@@ -2529,7 +2531,8 @@ static MBDrawn *draw_cluster_with(NSString *cluster, CTFontRef f, int style, boo
   return draw_cluster_with_attrs(cluster, (__bridge CFDictionaryRef)attrs, style, e_dx, sub_px, sc);
 }
 
-static MBDrawn *draw_cluster(NSString *cluster, CTFontRef f, int style, double e_dx, double sub_px, double sc) {
+__attribute__((unused)) static MBDrawn *draw_cluster(NSString *cluster, CTFontRef f, int style, double e_dx,
+                                                     double sub_px, double sc) {
   return draw_cluster_with(cluster, f, style, style_no_ligatures(style), unspaced() != 0, e_dx, sub_px, sc);
 }
 

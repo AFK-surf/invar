@@ -13,7 +13,7 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <unistd.h>
-#include "moonbit.h"
+#import "apple.h"
 
 int mb_render_init_offscreen(double w, double h, double scale);
 void mb_render_set_size(double w, double h, double scale);
@@ -119,7 +119,7 @@ int32_t mbf_open_path(NSString *path, int32_t w, int32_t h, int32_t fps) {
         AVVideoAllowFrameReorderingKey : @NO,
       },
     };
-    input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:settings];
+    input = [AVAssetWriterInput assetWriterInputWithMediaType:MB_MEDIA_VIDEO outputSettings:settings];
     input.expectsMediaDataInRealTime = NO;
     NSDictionary *px = @{
       (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
