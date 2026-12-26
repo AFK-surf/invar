@@ -1,0 +1,75 @@
+import "hostapi"
+import "signals"
+import "view"
+
+test "film: picture_tree restores detached text bridges inside callback and on exit" {
+  let was_shape_able = hostapi::shape_detached_able()
+  let was_ink_able = hostapi::glyph_ink_bbox_detached_able()
+  let shape_able_in = signals::ref_new(false)
+  let ink_able_in = signals::ref_new(false)
+  let shape_count = signals::ref_new(-1)
+  let shape_adv_sum = signals::ref_new(0.0)
+  let ink_count = signals::ref_new(-1)
+  let ink_adv_sum = signals::ref_new(0.0)
+  let ink_height_max = signals::ref_new(0.0)
+  // Use ASCII text covered by bundled fonts so Linux runners without CJK fallback
+  // do not hit linux_text.c's intentional missing-glyph fallback (returns -1).
+  let sample = "Hello"
+  let made = film_test_tmp("invar_film_test_detached_text_bridges.png")
+  let ok = picture_tree(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+    shape_able_in.v = hostapi::shape_detached_able()
+    ink_able_in.v = hostapi::glyph_ink_bbox_detached_able()
+    let gen = (hostapi::host().atlas_generation)()
+    let shape_out = FixedArray::make(64, 0.0)
+    let n_shape = hostapi::shape_detached(sample, 14.0, 400, 0, shape_out, gen)
+    shape_count.v = n_shape
+    if n_shape > 0 {
+      let mut adv = 0.0
+      for i = 0; i < n_shape; i = i + 1 {
+        adv = adv + shape_out[i * 4 + 2]
+      }
+      shape_adv_sum.v = adv
+    }
+    let ink_out = FixedArray::make(112, 0.0)
+    let n_ink = hostapi::glyph_ink_bbox_detached(sample, 14.0, 400, 0, ink_out, gen)
+    ink_count.v = n_ink
+    if n_ink > 0 {
+      let mut adv = 0.0
+      let mut hmax = 0.0
+      for i = 0; i < n_ink; i = i + 1 {
+        adv = adv + ink_out[i * 7 + 2]
+        let h = ink_out[i * 7 + 6] - ink_out[i * 7 + 4]
+        if h > hmax {
+          hmax = h
+        }
+      }
+      ink_adv_sum.v = adv
+      ink_height_max.v = hmax
+    }
+  }, path=made, w=80.0, h=40.0)
+  if !is_supported() {
+    return
+  }
+  if !ok {
+    panic("film detached bridges: picture_tree failed")
+  }
+  if !shape_able_in.v {
+    panic("film detached bridges: shape_detached_able() was false inside picture_tree callback")
+  }
+  if !ink_able_in.v {
+    panic("film detached bridges: glyph_ink_bbox_detached_able() was false inside picture_tree callback")
+  }
+  if shape_count.v <= 0 || shape_adv_sum.v <= 0.0 {
+    panic("film detached bridges: expected non-zero shape_detached metrics, got n=\{shape_count.v} adv=\{shape_adv_sum.v}")
+  }
+  if ink_count.v <= 0 || ink_adv_sum.v <= 0.0 || ink_height_max.v <= 0.0 {
+    panic("film detached bridges: expected non-zero glyph_ink_bbox_detached metrics, got n=\{ink_count.v} adv=\{ink_adv_sum.v} h=\{ink_height_max.v}")
+  }
+  if hostapi::shape_detached_able() != was_shape_able {
+    panic("film detached bridges: shape_detached_able() leaked across picture_tree exit")
+  }
+  if hostapi::glyph_ink_bbox_detached_able() != was_ink_able {
+    panic("film detached bridges: glyph_ink_bbox_detached_able() leaked across picture_tree exit")
+  }
+}
