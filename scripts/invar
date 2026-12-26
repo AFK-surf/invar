@@ -6009,14 +6009,40 @@ def _in_pion_cache(invar_path):
     return re.match(r"^[0-9a-f]{40}$", name) is not None and os.path.basename(up) == "checkouts"
 
 
-def _invar_commit(invar_path):
-    """The commit this Invar is at: its directory's name in Pion's cache, else the clone's HEAD ("" where it is neither)."""
+def _plain_url(url):
+    """`url` without the user, password or token an http(s) address may carry: that is this machine's own."""
+    return re.sub(r"^(https?://)[^/@]*@", r"\1", url)
+
+
+def _invar_source(invar_path):
+    """Where others get this Invar: `(repository, commit, "")`, or `("", "", why)` where nobody else does. In Pion's
+    cache the commit is the directory's name, and the repository the one the cache fetched it from. In a clone it is
+    HEAD, and a remote known here to have it: AFK-surf/invar before a fork, never a clone on this machine."""
     if _in_pion_cache(invar_path):
-        return os.path.basename(invar_path)
-    if not os.path.exists(os.path.join(invar_path, ".git")):
-        return ""
-    rc, out, _err, _ms = run_cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=invar_path)
-    return out.strip() if rc == 0 else ""
+        checkouts, commit = os.path.split(invar_path)
+        urls = []
+        for repo in sorted(glob.glob(os.path.join(os.path.dirname(checkouts), "repos-v2", "*.git"))):
+            if run_cmd(["git", "--git-dir", repo, "cat-file", "-e", commit + "^{commit}"])[0] == 0:
+                urls += [_plain_url(u) for u in run_cmd(["git", "--git-dir", repo, "config", "--get", "remote.origin.url"])[1].split()]
+        return (urls[0] if urls and INVAR_GIT_URL not in urls else INVAR_GIT_URL), commit, ""
+    rc, commit, _err, _ms = run_cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=invar_path)
+    if rc != 0 or not os.path.exists(os.path.join(invar_path, ".git")):
+        return "", "", f"no commit to name, {invar_path} is neither a clone of Invar nor a package in Pion's cache"
+    commit = commit.strip()
+    urls = []
+    _rc, remotes, _err, _ms = run_cmd(["git", "config", "--get-regexp", r"^remote\..*\.url$"], cwd=invar_path)
+    for row in remotes.splitlines():
+        key, _, url = row.partition(" ")
+        if re.search(r"[/@]github\.com[/:]AFK-surf/invar(\.git)?/?$", url, re.I):
+            url = INVAR_GIT_URL
+        elif not re.match(r"(https?|ssh|git)://|[\w.@-]{2,}:(?!//)", url):
+            continue
+        refs = f"refs/remotes/{key[len('remote.'):-len('.url')]}/"
+        if run_cmd(["git", "for-each-ref", "--count=1", "--contains", commit, refs], cwd=invar_path)[1].strip():
+            urls.append(_plain_url(url))
+    if not urls:
+        return "", "", f"no remote of {invar_path} is known to have its commit {commit}: push it, or `git fetch` where it is pushed"
+    return (INVAR_GIT_URL if INVAR_GIT_URL in urls else urls[0]), commit, ""
 
 
 def cmd_new(args):
@@ -6045,11 +6071,11 @@ def cmd_new(args):
         pkgs_path = pkgs_abs
     # By its commit where that is asked for, and where the path would be one of Pion's cache (this machine's alone, and
     # gone once the cache is cleared)
-    commit = ""
+    commit = git_url = ""
     if args.git or (_in_pion_cache(invar_path) and not args.relative):
-        commit = _invar_commit(invar_path)
+        git_url, commit, why = _invar_source(invar_path)
         if not commit:
-            msg = f"--git: no commit to name, {invar_path} is neither a clone of Invar nor a package in Pion's cache"
+            msg = f"--git: {why}"
             emit_json({"ok": False, "error": msg}) if args.json else print(msg, file=sys.stderr)
             return 1
     tpl = args.template
@@ -6150,7 +6176,7 @@ test "web app view mounts with zero nested glass and zero scroll faults" {
     if commit:
         files["pion.toml"] = re.sub(
             r'path = "' + re.escape(pkgs_path) + r'/(\w+)"',
-            lambda m: f'git = "{INVAR_GIT_URL}", rev = "{commit}", subdir = "packages/{m[1]}"',
+            lambda m: f'git = "{git_url}", rev = "{commit}", subdir = "packages/{m[1]}"',
             files["pion.toml"],
         )
 
@@ -6185,7 +6211,7 @@ test "web app view mounts with zero nested glass and zero scroll faults" {
         for rel in created:
             print(f"  + {rel}")
         if commit:
-            print(f"Invar: commit {commit}, wherever it is built")
+            print(f"Invar: commit {commit} of {git_url}, wherever it is built")
         else:
             print(f"Invar: {pkgs_path}, as it lies on this machine (`invar new --git` names its commit, for others to build)")
         print("Next:")
@@ -10893,7 +10919,7 @@ def build_parser():
     sp.add_argument("--name", default="", help="Package name (defaults to directory basename)")
     dep_grp = sp.add_mutually_exclusive_group()
     dep_grp.add_argument("--relative", action="store_true", help="Use relative paths to Invar packages in pion.toml")
-    dep_grp.add_argument("--git", action="store_true", help="Name Invar in pion.toml by its repository and this checkout's commit, for an app others build too")
+    dep_grp.add_argument("--git", action="store_true", help="Name Invar in pion.toml by its repository and this checkout's commit, for an app others build too (a remote must have it)")
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.add_argument("dir", help="Target directory for new app")
     sp.set_defaults(func=cmd_new)

@@ -1236,23 +1236,63 @@ if "$INVAR_RUN" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
 fi
 echo "OK: new refuses overwrite"
 
-# An app others build too names Invar by its commit. So does one made from Pion's package cache, with nothing said: a
-# path there is this machine's alone.
+# An app others build too names Invar by its commit, and by the repository that has it. So does one made from Pion's
+# package cache, with nothing said: a path there is this machine's alone.
 CACHED="$TMP/new_cache/git/checkouts/0123456789abcdef0123456789abcdef01234567"
-mkdir -p "$CACHED/scripts"
+CLONE="$TMP/new_clone"
+mkdir -p "$CACHED/scripts" "$CLONE/scripts"
 cp "$ROOT/scripts/invar" "$CACHED/scripts/invar"
-"$INVAR" new --template web-app --git --json "$TMP/my_git_app" >/dev/null
-python3 "$CACHED/scripts/invar" new --template web-app --json "$TMP/my_cached_app" >/dev/null
+cp "$ROOT/scripts/invar" "$CLONE/scripts/invar"
+clone_git() { git -C "$CLONE" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+new_app() {
+  local from="$1/scripts/invar" to="$TMP/$2"
+  shift 2
+  python3 "$from" new --template web-app --json "$@" "$to" >/dev/null
+}
+new_refused() {
+  if new_app "$CLONE" my_unpushed_app --git; then
+    echo "FAIL: invar new --git should refuse a commit $1" >&2
+    exit 1
+  fi
+  [ ! -e "$TMP/my_unpushed_app" ]
+}
+clone_git init -q
+clone_git add scripts
+clone_git commit -q -m one
+clone_git remote add origin git@github.com:AFK-surf/invar.git
+clone_git remote add near "$ROOT"
+clone_git remote add fork https://someone:secret@example.com/someone/invar.git
+new_refused "no remote has"
+clone_git update-ref refs/remotes/near/main HEAD
+new_refused "only a clone on this machine has"
+clone_git update-ref refs/remotes/origin/main HEAD
+new_app "$CLONE" my_git_app --git
+PUSHED="$(clone_git rev-parse HEAD)"
+clone_git commit -q --allow-empty -m two
+new_refused "not pushed yet"
+clone_git update-ref refs/remotes/fork/main HEAD
+new_app "$CLONE" my_fork_app --git
+new_app "$CACHED" my_cached_app
+FORKED="$TMP/new_cache/git/checkouts/$(clone_git rev-parse HEAD)"
+MIRROR="$TMP/new_cache/git/repos-v2/fork.git"
+mkdir -p "$FORKED/scripts"
+cp "$ROOT/scripts/invar" "$FORKED/scripts/invar"
+git clone -q --bare "$CLONE" "$MIRROR"
+git -C "$MIRROR" remote set-url origin https://someone:secret@example.com/someone/invar.git
+new_app "$FORKED" my_cached_fork_app
 assert_py "
 import re, sys
-for app, commit in zip(sys.argv[1::2], sys.argv[2::2]):
+for app, url, commit in zip(sys.argv[1::3], sys.argv[2::3], sys.argv[3::3]):
     with open(app + '/pion.toml', encoding='utf-8') as f:
         rows = dict(re.findall(r'^(\w+) = (\{.*\})\$', f.read(), re.M))
-    want = {p: '{ git = \"https://github.com/AFK-surf/invar.git\", rev = \"%s\", subdir = \"packages/%s\" }' % (commit, p)
+    want = {p: '{ git = \"%s\", rev = \"%s\", subdir = \"packages/%s\" }' % (url, commit, p)
             for p in ('host_web', 'signals', 'view', 'ui', 'lg')}
     assert rows == want, f'{app}: {rows}'
-print('OK: new --git and new from the package cache name Invar by its commit')
-" "$TMP/my_git_app" "$(git -C "$ROOT" rev-parse HEAD)" "$TMP/my_cached_app" "$(basename "$CACHED")"
+print('OK: new --git and new from the package cache name Invar by its commit and the repository that has it')
+" "$TMP/my_git_app" https://github.com/AFK-surf/invar.git "$PUSHED" \
+  "$TMP/my_fork_app" https://example.com/someone/invar.git "$(clone_git rev-parse HEAD)" \
+  "$TMP/my_cached_app" https://github.com/AFK-surf/invar.git "$(basename "$CACHED")" \
+  "$TMP/my_cached_fork_app" https://example.com/someone/invar.git "$(basename "$FORKED")"
 [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$JSX_DIR/pion.lock"
 
 (
