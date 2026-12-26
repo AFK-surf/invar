@@ -601,7 +601,7 @@ static const char *FS =
     "  if (x < 1.0) return (1.5 * x - 2.5) * x * x + 1.0;\n"
     "  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;\n"
     "}\n"
-    "void mb_cr5(float tc, float inv_sz, float s, out float u[5], out float w[5]) {\n"
+    "void mb_cr5v(float tc, float inv_sz, float s, out vec4 u03, out float u4, out vec4 w03, out float w4) {\n"
     "  float c = floor(tc), f = tc - c, is = 1.0 / s;\n"
     "  float k0 = mb_cr((-3.0 - f) * is), k1 = mb_cr((-2.0 - f) * is);\n"
     "  float k2 = mb_cr((-1.0 - f) * is), k3 = mb_cr(( 0.0 - f) * is);\n"
@@ -610,12 +610,21 @@ static const char *FS =
     "  float wA = k0 + k1, wC = k3 + k4, wE = k6 + k7;\n"
     "  float sum = wA + k2 + wC + k5 + wE;\n"
     "  float norm = sum > 1e-6 ? 1.0 / sum : 1.0;\n"
-    "  u[0] = (c - 2.5 + (wA < -1e-6 ? k1 / wA : 0.0)) * inv_sz;\n"
-    "  u[1] = (c - 0.5) * inv_sz;\n"
-    "  u[2] = (c + 0.5 + (wC >  1e-6 ? k4 / wC : 0.0)) * inv_sz;\n"
-    "  u[3] = (c + 2.5) * inv_sz;\n"
-    "  u[4] = (c + 3.5 + (wE < -1e-6 ? k7 / wE : 0.0)) * inv_sz;\n"
-    "  w[0] = wA * norm; w[1] = k2 * norm; w[2] = wC * norm; w[3] = k5 * norm; w[4] = wE * norm;\n"
+    "  u03 = vec4(\n"
+    "    (c - 2.5 + (wA < -1e-6 ? k1 / wA : 0.0)) * inv_sz,\n"
+    "    (c - 0.5) * inv_sz,\n"
+    "    (c + 0.5 + (wC >  1e-6 ? k4 / wC : 0.0)) * inv_sz,\n"
+    "    (c + 2.5) * inv_sz);\n"
+    "  u4 = (c + 3.5 + (wE < -1e-6 ? k7 / wE : 0.0)) * inv_sz;\n"
+    "  w03 = vec4(wA, k2, wC, k5) * norm;\n"
+    "  w4 = wE * norm;\n"
+    "}\n"
+    "vec4 mb_cr5_row(vec4 ux03, float ux4, float uy, vec4 wx03, float wx4, float lv) {\n"
+    "  return textureLod(u_img, vec2(ux03.x, uy), lv) * wx03.x +\n"
+    "         textureLod(u_img, vec2(ux03.y, uy), lv) * wx03.y +\n"
+    "         textureLod(u_img, vec2(ux03.z, uy), lv) * wx03.z +\n"
+    "         textureLod(u_img, vec2(ux03.w, uy), lv) * wx03.w +\n"
+    "         textureLod(u_img, vec2(ux4,    uy), lv) * wx4;\n"
     "}\n"
     "vec4 mb_sample_pic(vec2 uv, vec2 dudx, vec2 dudy) {\n"
     "  vec2 sz = vec2(textureSize(u_img, 0));\n"
@@ -654,17 +663,16 @@ static const char *FS =
     "  vec2 msz = vec2(textureSize(u_img, L));\n"
     "  vec2 s = vec2(length(dudx * msz), length(dudy * msz));\n"
     "  if (max(s.x, s.y) > 2.05) return textureGrad(u_img, uv, dudx, dudy);\n"
-    "  float ux[5], wx[5], uy[5], wy[5];\n"
-    "  mb_cr5(uv.x * msz.x - 0.5, 1.0 / msz.x, max(s.x, 1.0), ux, wx);\n"
-    "  mb_cr5(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0), uy, wy);\n"
-    "  vec4 c = vec4(0.0);\n"
+    "  vec4 ux03, wx03, uy03, wy03;\n"
+    "  float ux4, wx4, uy4, wy4;\n"
+    "  mb_cr5v(uv.x * msz.x - 0.5, 1.0 / msz.x, max(s.x, 1.0), ux03, ux4, wx03, wx4);\n"
+    "  mb_cr5v(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0), uy03, uy4, wy03, wy4);\n"
     "  float lv = float(L);\n"
-    "  for (int j = 0; j < 5; j++) {\n"
-    "    vec4 row = vec4(0.0);\n"
-    "    for (int i = 0; i < 5; i++)\n"
-    "      row += textureLod(u_img, vec2(ux[i], uy[j]), lv) * wx[i];\n"
-    "    c += row * wy[j];\n"
-    "  }\n"
+    "  vec4 c = mb_cr5_row(ux03, ux4, uy03.x, wx03, wx4, lv) * wy03.x +\n"
+    "           mb_cr5_row(ux03, ux4, uy03.y, wx03, wx4, lv) * wy03.y +\n"
+    "           mb_cr5_row(ux03, ux4, uy03.z, wx03, wx4, lv) * wy03.z +\n"
+    "           mb_cr5_row(ux03, ux4, uy03.w, wx03, wx4, lv) * wy03.w +\n"
+    "           mb_cr5_row(ux03, ux4, uy4,    wx03, wx4, lv) * wy4;\n"
     "  c.a = clamp(c.a, 0.0, 1.0);\n"
     "  c.rgb = clamp(c.rgb, 0.0, c.a);\n"
     "  return c;\n"
@@ -2506,6 +2514,1173 @@ static const char *FS_RECT =
     "  o = (vec4(v_color.rgb, 1.0) * v_color.a) * a;\n"
     "}\n";
 
+// Lossless lean fast paths for axis-aligned linear gradients (kind 16), plain images/layers (kind 4), and outer box
+// shadows (kind 2): each hoists quantized clip bounds and per-quad constants into a compact vertex shader so mobile
+// tilers (Adreno/Mali) avoid MB_PROG_UI's 14-varying register-occupancy cliff.
+static const char *VS_GRAD =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
+    "flat out vec4 v_box;\n"
+    "flat out vec4 v_cq;\n"
+    "flat out vec4 v_c0;\n"
+    "flat out vec4 v_c1;\n"
+    "flat out vec2 v_gd;\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  vec4 a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  vec4 a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  vec4 a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  vec4 a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  vec4 a_pad = texelFetch(u_inst, inst_at + ivec2(5, 0), 0);\n"
+    "  vec2 pos = a_rect.xy - 1.0 + a_quad.xy * (a_rect.zw + 2.0);\n"
+    "  vec2 qlo = min(a_rect.xy - 1.0, a_rect.xy + a_rect.zw + 1.0);\n"
+    "  vec2 qhi = max(a_rect.xy - 1.0, a_rect.xy + a_rect.zw + 1.0);\n"
+    "  float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
+    "  bool off_clip = a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "                  qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "                  qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep;\n"
+    "  vec2 ndc = vec2(pos.x / u_vp.x * 2.0 - 1.0, 1.0 - pos.y / u_vp.y * 2.0);\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);\n"
+    "  vec2 hs = a_rect.zw * 0.5;\n"
+    "  v_box = vec4(a_rect.xy + hs, hs);\n"
+    "  v_cq = vec4(mb_qpx(a_clip.x, u_scale), mb_qpx(a_clip.y, u_scale), mb_qpx(a_clip.z, u_scale), mb_qpx(a_clip.w, u_scale));\n"
+    "  v_c0 = vec4(a_color.rgb, 1.0) * a_color.a;\n"
+    "  v_c1 = vec4(a_c2.rgb, 1.0) * a_c2.a;\n"
+    "  vec2 gd = a_pad.yz / max(length(a_pad.yz), 1e-6);\n"
+    "  v_gd = gd / max(abs(a_rect.z * gd.x) + abs(a_rect.w * gd.y), 1e-6);\n"
+    "}\n";
+
+static const char *FS_GRAD =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_box;\n"
+    "flat in vec4 v_cq;\n"
+    "flat in vec4 v_c0;\n"
+    "flat in vec4 v_c1;\n"
+    "flat in vec2 v_gd;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec3 u_fc;\n"
+    "out vec4 o;\n"
+    "void main() {\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  if (fp.x < v_cq.x || fp.y < v_cq.y || fp.x > v_cq.z || fp.y > v_cq.w) discard;\n"
+    "  vec2 p = fp / u_scale;\n"
+    "  vec2 dp = p - v_box.xy;\n"
+    "  vec2 q = abs(dp) - v_box.zw;\n"
+    "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
+    "  float a = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
+    "  float gt = clamp(dot(dp, v_gd) + 0.5, 0.0, 1.0);\n"
+    "  vec4 gf = mix(v_c0, v_c1, gt);\n"
+    "  vec2 px = p * u_scale;\n"
+    "  int ix = int(floor(px.x)) & 7;\n"
+    "  int iy = (int(floor(px.y)) & 7) ^ ix;\n"
+    "  int bm = ((iy & 1) << 5) | ((ix & 1) << 4) | ((iy & 2) << 2) | ((ix & 2) << 1) | ((iy & 4) >> 1) | ((ix & 4) >> 2);\n"
+    "  float dith = float(bm) / 64.0 - 63.0 / 128.0;\n"
+    "  gf.rgb = clamp(gf.rgb + vec3(dith * gf.a / 255.0), vec3(0.0), vec3(gf.a));\n"
+    "  o = gf * a;\n"
+    "}\n";
+
+static const char *VS_PIC =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
+    "flat out vec4 v_orig_rect;\n"
+    "flat out vec4 v_cq;\n"
+    "flat out vec4 v_c2;\n"
+    "flat out vec4 v_col;\n"
+    "flat out vec4 v_rr;\n"
+    "flat out vec4 v_rc;\n"
+    "flat out vec4 v_rclip_q;\n"
+    "flat out uvec2 v_rs_pk;\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  vec4 a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  vec4 a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  vec4 a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  vec4 a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  vec4 a_rc = texelFetch(u_inst, inst_at + ivec2(6, 0), 0);\n"
+    "  vec4 a_rs = texelFetch(u_inst, inst_at + ivec2(7, 0), 0);\n"
+    "  vec4 a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);\n"
+    "  vec4 a_rclip = texelFetch(u_inst, inst_at + ivec2(15, 0), 0);\n"
+    "  vec2 pos = a_rect.xy - 1.0 + a_quad.xy * (a_rect.zw + 2.0);\n"
+    "  vec2 qlo = min(a_rect.xy - 1.0, a_rect.xy + a_rect.zw + 1.0);\n"
+    "  vec2 qhi = max(a_rect.xy - 1.0, a_rect.xy + a_rect.zw + 1.0);\n"
+    "  float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
+    "  vec4 rc = a_rc;\n"
+    "  bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
+    "  vec2 r_hi = max(a_rclip.zw, a_rclip.xy);\n"
+    "  bool off_clip = a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "                  qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "                  qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||\n"
+    "                  (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep));\n"
+    "  if (!off_clip && rc_pos &&\n"
+    "      qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&\n"
+    "      qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {\n"
+    "    vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) rc.x = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) rc.y = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) rc.z = 0.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) rc.w = 0.0;\n"
+    "  }\n"
+    "  vec2 ndc = vec2(pos.x / u_vp.x * 2.0 - 1.0, 1.0 - pos.y / u_vp.y * 2.0);\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);\n"
+    "  v_orig_rect = vec4(mb_qpx(a_rect.x, u_scale), mb_qpx(a_rect.y, u_scale), a_rect.zw);\n"
+    "  v_cq = vec4(mb_qpx(a_clip.x, u_scale), mb_qpx(a_clip.y, u_scale), mb_qpx(a_clip.z, u_scale), mb_qpx(a_clip.w, u_scale));\n"
+    "  v_c2 = a_c2;\n"
+    "  v_col = a_color;\n"
+    "  v_rr = a_rr;\n"
+    "  v_rc = rc;\n"
+    "  v_rclip_q = vec4(mb_qpx(a_rclip.x, u_scale), mb_qpx(a_rclip.y, u_scale), mb_qpx(a_rclip.z, u_scale), mb_qpx(a_rclip.w, u_scale));\n"
+    "  v_rs_pk = uvec2(packSnorm2x16(a_rs.xy), packSnorm2x16(a_rs.zw));\n"
+    "}\n";
+
+static const char *FS_PIC =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_orig_rect;\n"
+    "flat in vec4 v_cq;\n"
+    "flat in vec4 v_c2;\n"
+    "flat in vec4 v_col;\n"
+    "flat in vec4 v_rr;\n"
+    "flat in vec4 v_rc;\n"
+    "flat in vec4 v_rclip_q;\n"
+    "flat in uvec2 v_rs_pk;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec3 u_fc;\n"
+    "uniform sampler2D u_img;\n"
+    "out vec4 o;\n"
+    "#define float2 vec2\n"
+    "#define float4 vec4\n"
+    MB_CORNER_SL
+    "void main() {\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  if (fp.x < v_cq.x || fp.y < v_cq.y || fp.x > v_cq.z || fp.y > v_cq.w) discard;\n"
+    "  float cover = 1.0;\n"
+    "  float rmax = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w));\n"
+    "  if (rmax > 0.0) {\n"
+    "    vec2 cp = fp - v_rclip_q.xy;\n"
+    "    vec2 csz = v_rclip_q.zw - v_rclip_q.xy;\n"
+    "    float m = rmax * 1.75 * u_scale + 2.0;\n"
+    "    if (cp.x < m || cp.x > csz.x - m || cp.y < m || cp.y > csz.y - m) {\n"
+    "      vec4 rs = vec4(unpackSnorm2x16(v_rs_pk.x), unpackSnorm2x16(v_rs_pk.y));\n"
+    "      float cd = mb_sd_clip(cp / u_scale, vec4(0.0, 0.0, csz / u_scale), v_rc, rs, 1.0 + 2.0 / u_scale);\n"
+    "      cover = clamp(0.5 - cd * u_scale, 0.0, 1.0);\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
+    "  }\n"
+    "  vec2 local_px = fp - v_orig_rect.xy;\n"
+    "  vec2 size_px = v_orig_rect.zw * u_scale;\n"
+    "  vec2 inv_sz_px = 1.0 / max(size_px, vec2(1e-6));\n"
+    "  vec2 uv = clamp(v_c2.xy + clamp(local_px * inv_sz_px, 0.0, 1.0) * v_c2.zw, 0.0, 1.0);\n"
+    "  vec2 sz = vec2(textureSize(u_img, 0));\n"
+    "  vec2 rate = abs(v_c2.zw) * inv_sz_px * sz;\n"
+    "  vec4 pic;\n"
+    "  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005) {\n"
+    "    pic = textureLod(u_img, uv, 0.0);\n"
+    "  } else {\n"
+    "    vec2 inv_sz = 1.0 / sz;\n"
+    "    vec2 pos = uv * sz - 0.5;\n"
+    "    vec2 tc = floor(pos), f = pos - tc;\n"
+    "    vec2 f2 = f * f, f3 = f2 * f;\n"
+    "    vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;\n"
+    "    vec2 w1 =  1.5 * f3 - 2.5 * f2 + 1.0;\n"
+    "    vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;\n"
+    "    vec2 w3 =  0.5 * f3 - 0.5 * f2;\n"
+    "    vec2 w12 = w1 + w2;\n"
+    "    vec2 t0 = (tc - 0.5) * inv_sz;\n"
+    "    vec2 t12 = (tc + 0.5 + w2 / w12) * inv_sz;\n"
+    "    vec2 t3 = (tc + 2.5) * inv_sz;\n"
+    "    pic =\n"
+    "      (textureLod(u_img, vec2(t0.x,  t0.y),  0.0) * w0.x  +\n"
+    "       textureLod(u_img, vec2(t12.x, t0.y),  0.0) * w12.x +\n"
+    "       textureLod(u_img, vec2(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +\n"
+    "      (textureLod(u_img, vec2(t0.x,  t12.y), 0.0) * w0.x  +\n"
+    "       textureLod(u_img, vec2(t12.x, t12.y), 0.0) * w12.x +\n"
+    "       textureLod(u_img, vec2(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +\n"
+    "      (textureLod(u_img, vec2(t0.x,  t3.y),  0.0) * w0.x  +\n"
+    "       textureLod(u_img, vec2(t12.x, t3.y),  0.0) * w12.x +\n"
+    "       textureLod(u_img, vec2(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;\n"
+    "    pic.a = clamp(pic.a, 0.0, 1.0);\n"
+    "    pic.rgb = clamp(pic.rgb, 0.0, pic.a);\n"
+    "  }\n"
+    "  float edge = 1.0;\n"
+    "  float rrmax = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w)));\n"
+    "  float mr = rrmax * 1.75 * u_scale + 2.0;\n"
+    "  if (local_px.x < mr || local_px.x > size_px.x - mr || local_px.y < mr || local_px.y > size_px.y - mr) {\n"
+    "    vec2 hs = v_orig_rect.zw * 0.5;\n"
+    "    vec2 local_q = local_px / u_scale - hs;\n"
+    "    float d;\n"
+    "    if (rrmax <= 0.0) {\n"
+    "      vec2 q = abs(local_q) - hs;\n"
+    "      d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
+    "    } else {\n"
+    "      d = mb_sd_box(local_q, hs, mb_corner_of(local_q, v_rr), 1.0 + 2.0 / u_scale);\n"
+    "    }\n"
+    "    edge = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
+    "  }\n"
+    "  pic.rgb *= v_col.rgb;\n"
+    "  o = pic * (v_col.a * edge) * cover;\n"
+    "}\n";
+
+static const char *VS_SHADOW =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
+    "flat out vec4 v_box;\n"
+    "flat out vec4 v_cq;\n"
+    "flat out vec4 v_col;\n"
+    "flat out vec4 v_rr;\n"
+    "flat out vec4 v_sp;\n"
+    "flat out vec4 v_qcut;\n"
+    "flat out vec4 v_rc;\n"
+    "flat out vec4 v_rclip_q;\n"
+    "flat out vec4 v_rs;\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  vec4 a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  vec4 a_p = texelFetch(u_inst, inst_at + ivec2(1, 0), 0);\n"
+    "  vec4 a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  vec4 a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  vec4 a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  vec4 a_rc = texelFetch(u_inst, inst_at + ivec2(6, 0), 0);\n"
+    "  vec4 a_rs = texelFetch(u_inst, inst_at + ivec2(7, 0), 0);\n"
+    "  vec4 a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);\n"
+    "  vec4 a_rclip = texelFetch(u_inst, inst_at + ivec2(15, 0), 0);\n"
+    "  float grow = a_p.w * 3.0 + 2.0;\n"
+    "  vec2 pos = a_rect.xy - grow + a_quad.xy * (a_rect.zw + 2.0 * grow);\n"
+    "  vec2 qlo = min(a_rect.xy - grow, a_rect.xy + a_rect.zw + grow);\n"
+    "  vec2 qhi = max(a_rect.xy - grow, a_rect.xy + a_rect.zw + grow);\n"
+    "  float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
+    "  vec4 rc = a_rc;\n"
+    "  bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
+    "  vec2 r_hi = max(a_rclip.zw, a_rclip.xy);\n"
+    "  bool off_clip = a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "                  qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "                  qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||\n"
+    "                  (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep));\n"
+    "  if (!off_clip && rc_pos &&\n"
+    "      qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&\n"
+    "      qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {\n"
+    "    vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) rc.x = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) rc.y = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) rc.z = 0.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) rc.w = 0.0;\n"
+    "  }\n"
+    "  vec2 ndc = vec2(pos.x / u_vp.x * 2.0 - 1.0, 1.0 - pos.y / u_vp.y * 2.0);\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);\n"
+    "  vec2 hs = a_rect.zw * 0.5;\n"
+    "  v_box = vec4(a_rect.xy + hs, hs);\n"
+    "  v_cq = vec4(mb_qpx(a_clip.x, u_scale), mb_qpx(a_clip.y, u_scale), mb_qpx(a_clip.z, u_scale), mb_qpx(a_clip.w, u_scale));\n"
+    "  v_col = vec4(a_color.rgb, 1.0) * a_color.a;\n"
+    "  v_rr = a_rr;\n"
+    "  float sig = max(a_p.w, 0.25);\n"
+    "  v_sp = vec4(sig, 0.5 / (sig * sig), 1.0 / (2.5066282746310002 * sig), 0.7071067811865476 / sig);\n"
+    "  v_qcut = vec4(mb_qpx(a_rect.x, u_scale), mb_qpx(a_rect.y, u_scale), a_c2.x, a_c2.y);\n"
+    "  v_rc = rc;\n"
+    "  v_rclip_q = vec4(mb_qpx(a_rclip.x, u_scale), mb_qpx(a_rclip.y, u_scale), mb_qpx(a_rclip.z, u_scale), mb_qpx(a_rclip.w, u_scale));\n"
+    "  v_rs = a_rs;\n"
+    "}\n";
+
+static const char *FS_SHADOW =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_box;\n"
+    "flat in vec4 v_cq;\n"
+    "flat in vec4 v_col;\n"
+    "flat in vec4 v_rr;\n"
+    "flat in vec4 v_sp;\n"
+    "flat in vec4 v_qcut;\n"
+    "flat in vec4 v_rc;\n"
+    "flat in vec4 v_rclip_q;\n"
+    "flat in vec4 v_rs;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec3 u_fc;\n"
+    "out vec4 o;\n"
+    "#define float2 vec2\n"
+    "#define float4 vec4\n"
+    MB_CORNER_SL
+    "void main() {\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  if (fp.x < v_cq.x || fp.y < v_cq.y || fp.x > v_cq.z || fp.y > v_cq.w) discard;\n"
+    "  float cover = 1.0;\n"
+    "  float rmax = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w));\n"
+    "  if (rmax > 0.0) {\n"
+    "    vec2 cp = fp - v_rclip_q.xy;\n"
+    "    vec2 csz = v_rclip_q.zw - v_rclip_q.xy;\n"
+    "    float m = rmax * 1.75 * u_scale + 2.0;\n"
+    "    if (cp.x < m || cp.x > csz.x - m || cp.y < m || cp.y > csz.y - m) {\n"
+    "      float cd = mb_sd_clip(cp / u_scale, vec4(0.0, 0.0, csz / u_scale), v_rc, v_rs, 1.0 + 2.0 / u_scale);\n"
+    "      cover = clamp(0.5 - cd * u_scale, 0.0, 1.0);\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
+    "  }\n"
+    "  vec2 hs = v_box.zw;\n"
+    "  vec2 lq = u_fc.z > 0.0 ? (fp - v_qcut.xy) / u_scale - hs : fp / u_scale - v_box.xy;\n"
+    "  float rr = min(abs(mb_corner_of(lq, v_rr)), min(hs.x, hs.y));\n"
+    "  float sig3 = 3.0 * v_sp.x;\n"
+    "  float lo = clamp(-sig3, lq.y - hs.y, lq.y + hs.y);\n"
+    "  float hi = clamp( sig3, lq.y - hs.y, lq.y + hs.y);\n"
+    "  float st = (hi - lo) * 0.25;\n"
+    "  float y = lo + st * 0.5;\n"
+    "  float v = 0.0;\n"
+    "  float inv2s2 = v_sp.y;\n"
+    "  float norm_st = v_sp.z * st;\n"
+    "  float k = v_sp.w;\n"
+    "  float r2 = rr * rr;\n"
+    "  float hy_r = hs.y - rr;\n"
+    "  float hx_r = hs.x - rr;\n"
+    "  for (int i = 0; i < 4; i++) {\n"
+    "    float dy = lq.y - y;\n"
+    "    float delta = min(hy_r - abs(dy), 0.0);\n"
+    "    float curved = hx_r + sqrt(max(0.0, r2 - delta * delta));\n"
+    "    float row = 0.5 * (mb_erf((lq.x + curved) * k) - mb_erf((lq.x - curved) * k));\n"
+    "    v += row * exp(-(y * y) * inv2s2) * norm_st;\n"
+    "    y += st;\n"
+    "  }\n"
+    "  if (v_qcut.z > 0.5) {\n"
+    "    vec2 q = lq + vec2(0.0, v_qcut.w);\n"
+    "    float band = 1.0 + 2.0 / u_scale + max(v_sp.x, 0.5);\n"
+    "    float db = mb_sd_box(q, hs, mb_corner_of(q, v_rr), band);\n"
+    "    v *= clamp(0.5 + db * u_scale, 0.0, 1.0);\n"
+    "  }\n"
+    "  o = v_col * v * cover;\n"
+    "}\n";
+
+static const char *VS_ATLAS =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
+    "flat out vec4 v_rect;\n"
+    "flat out vec4 v_cq;\n"
+    "flat out vec4 v_col;\n"
+    "flat out vec4 v_c2;\n"
+    "flat out vec4 v_rr;\n"
+    "flat out vec4 v_pad;\n"
+    "flat out vec4 v_rc;\n"
+    "flat out vec4 v_rclip_q;\n"
+    "flat out uvec2 v_rs_pk;\n"
+    "flat out vec2 v_qorig;\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  vec4 a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  vec4 a_p = texelFetch(u_inst, inst_at + ivec2(1, 0), 0);\n"
+    "  vec4 a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  vec4 a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  vec4 a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  vec4 a_pad = texelFetch(u_inst, inst_at + ivec2(5, 0), 0);\n"
+    "  vec4 a_rc = texelFetch(u_inst, inst_at + ivec2(6, 0), 0);\n"
+    "  vec4 a_rs = texelFetch(u_inst, inst_at + ivec2(7, 0), 0);\n"
+    "  vec4 a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);\n"
+    "  vec4 a_rclip = texelFetch(u_inst, inst_at + ivec2(15, 0), 0);\n"
+    "  vec2 pos = a_rect.xy + a_quad.xy * a_rect.zw;\n"
+    "  vec2 qlo = min(a_rect.xy, a_rect.xy + a_rect.zw);\n"
+    "  vec2 qhi = max(a_rect.xy, a_rect.xy + a_rect.zw);\n"
+    "  float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
+    "  vec4 rc = a_rc;\n"
+    "  bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
+    "  vec2 r_hi = max(a_rclip.zw, a_rclip.xy);\n"
+    "  bool off_clip = a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "                  qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "                  qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep ||\n"
+    "                  (rc_pos && (qhi.x < a_rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < a_rclip.y - ep || qlo.y > r_hi.y + ep));\n"
+    "  if (!off_clip && rc_pos &&\n"
+    "      qlo.x >= a_rclip.x + ep && qlo.y >= a_rclip.y + ep &&\n"
+    "      qhi.x <= a_rclip.z - ep && qhi.y <= a_rclip.w - ep) {\n"
+    "    vec4 lim = rc * mix(vec4(1.75), vec4(1.25), step(vec4(1.0), a_rs)) + 1.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.x && qlo.y < a_rclip.y + lim.x)) rc.x = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.y && qlo.y < a_rclip.y + lim.y)) rc.y = 0.0;\n"
+    "    if (!(qhi.x > a_rclip.z - lim.z && qhi.y > a_rclip.w - lim.z)) rc.z = 0.0;\n"
+    "    if (!(qlo.x < a_rclip.x + lim.w && qhi.y > a_rclip.w - lim.w)) rc.w = 0.0;\n"
+    "  }\n"
+    "  vec2 ndc = vec2(pos.x / u_vp.x * 2.0 - 1.0, 1.0 - pos.y / u_vp.y * 2.0);\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);\n"
+    "  int kind = int(a_p.y + 0.5);\n"
+    "  float mode = kind == 1 ? (a_p.x > 0.5 ? 2.0 : 1.0) : ((a_pad.y != 0.0 || a_pad.z != 0.0) ? -1.0 : 0.0);\n"
+    "  v_rect = a_rect;\n"
+    "  v_cq = vec4(mb_qpx(a_clip.x, u_scale), mb_qpx(a_clip.y, u_scale), mb_qpx(a_clip.z, u_scale), mb_qpx(a_clip.w, u_scale));\n"
+    "  v_col = a_color;\n"
+    "  v_c2 = a_c2;\n"
+    "  v_rr = a_rr;\n"
+    "  v_pad = vec4(a_pad.xyz, mode);\n"
+    "  v_rc = rc;\n"
+    "  v_rclip_q = vec4(mb_qpx(a_rclip.x, u_scale), mb_qpx(a_rclip.y, u_scale), mb_qpx(a_rclip.z, u_scale), mb_qpx(a_rclip.w, u_scale));\n"
+    "  v_rs_pk = uvec2(packSnorm2x16(a_rs.xy), packSnorm2x16(a_rs.zw));\n"
+    "  v_qorig = vec2(mb_qpx(a_rect.x, u_scale), mb_qpx(a_rect.y, u_scale));\n"
+    "}\n";
+
+static const char *FS_ATLAS =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_rect;\n"
+    "flat in vec4 v_cq;\n"
+    "flat in vec4 v_col;\n"
+    "flat in vec4 v_c2;\n"
+    "flat in vec4 v_rr;\n"
+    "flat in vec4 v_pad;\n"
+    "flat in vec4 v_rc;\n"
+    "flat in vec4 v_rclip_q;\n"
+    "flat in uvec2 v_rs_pk;\n"
+    "flat in vec2 v_qorig;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec3 u_fc;\n"
+    "uniform highp sampler2DArray u_atlas;\n"
+    "out vec4 o;\n"
+    "#define float2 vec2\n"
+    "#define float4 vec4\n"
+    MB_CORNER_SL
+    "void main() {\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  if (fp.x < v_cq.x || fp.y < v_cq.y || fp.x > v_cq.z || fp.y > v_cq.w) discard;\n"
+    "  float cover = 1.0;\n"
+    "  float rmax = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w));\n"
+    "  if (rmax > 0.0) {\n"
+    "    vec2 cp = fp - v_rclip_q.xy;\n"
+    "    vec2 csz = v_rclip_q.zw - v_rclip_q.xy;\n"
+    "    float m = rmax * 1.75 * u_scale + 2.0;\n"
+    "    if (cp.x < m || cp.x > csz.x - m || cp.y < m || cp.y > csz.y - m) {\n"
+    "      vec4 rs = vec4(unpackSnorm2x16(v_rs_pk.x), unpackSnorm2x16(v_rs_pk.y));\n"
+    "      float cd = mb_sd_clip(cp / u_scale, vec4(0.0, 0.0, csz / u_scale), v_rc, rs, 1.0 + 2.0 / u_scale);\n"
+    "      cover = clamp(0.5 - cd * u_scale, 0.0, 1.0);\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
+    "  }\n"
+    "  float side = float(textureSize(u_atlas, 0).y);\n"
+    "  float layer = max(floor(v_c2.y / side), 0.0);\n"
+    "  vec2 at = vec2(v_c2.x, v_c2.y - layer * side);\n"
+    "  vec2 off = abs(v_rect.zw * u_scale - v_c2.zw);\n"
+    "  vec2 r0 = v_rect.xy * u_scale, r0i = floor(r0 + 0.5);\n"
+    "  bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
+    "  bool local_glyph = u_fc.z > 0.0 && v_pad.w > 0.5;\n"
+    "  vec2 p = fp / u_scale;\n"
+    "  vec2 tex = exact ? floor((local_glyph ? fp : p * u_scale) - r0i) + 0.5\n"
+    "      : (local_glyph ? (fp - v_qorig) / (v_rect.zw * u_scale) : (p - v_rect.xy) / v_rect.zw) * v_c2.zw;\n"
+    "  vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
+    "  float ta = textureLod(u_atlas, vec3(uv / side, layer), 0.0).r;\n"
+    "  if (v_pad.w > 1.5) {\n"
+    "    float gt = clamp(local_glyph ? (fp.x - v_qorig.x) / max(v_rect.z * u_scale, 1e-6) : (p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);\n"
+    "    vec4 c0 = vec4(v_col.rgb * v_col.a, v_col.a);\n"
+    "    vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);\n"
+    "    o = mix(c0, c1, gt) * ta * cover;\n"
+    "  } else if (v_pad.w < -0.5) {\n"
+    "    vec2 guv = (p - v_rect.xy) / max(v_rect.zw, vec2(1e-6));\n"
+    "    float gt = clamp(v_pad.x + guv.x * v_pad.y + guv.y * v_pad.z, 0.0, 1.0);\n"
+    "    vec4 c0 = vec4(v_col.rgb * v_col.a, v_col.a);\n"
+    "    vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);\n"
+    "    vec4 gf = mix(c0, c1, gt);\n"
+    "    gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));\n"
+    "    o = gf * ta * cover;\n"
+    "  } else {\n"
+    "    o = vec4(v_col.rgb, 1.0) * (ta * v_col.a) * cover;\n"
+    "  }\n"
+    "}\n";
+
+static const char *VS_LIQUID_FAST =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "uniform vec2 u_vp;\n"
+    "uniform float u_scale;\n"
+    "uniform highp sampler2D u_bd;\n"
+    "uniform vec4 u_map;\n"
+    "uniform vec4 u_uvc;\n"
+    "uniform highp sampler2D u_ad;\n"
+    "uniform vec4 u_ad_box[16];\n"
+    "uniform int u_ad_n;\n"
+    "const float u_through = 0.0;\n"
+    MB_BACKDROP_GLSL
+    "vec2 ad_sample(vec2 ac, float fallback_r, bool is_dark_glass, float tint_a) {\n"
+    "  if (u_ad_n > 0) {\n"
+    "    int best = -1;\n"
+    "    float best_d = 1e9;\n"
+    "    vec4 best_px = vec4(0.0);\n"
+    "    for (int i = 0; i < 16; i++) {\n"
+    "      if (i >= u_ad_n) break;\n"
+    "      float d = length(ac - u_ad_box[i].xy);\n"
+    "      if (d <= 2.0 && d < best_d) {\n"
+    "        vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);\n"
+    "        int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "        bool slot_dark = (code >= 48 && code <= 95);\n"
+    "        if (slot_dark != is_dark_glass) continue;\n"
+    "        best = i; best_d = d; best_px = px;\n"
+    "      }\n"
+    "    }\n"
+    "    if (best < 0) {\n"
+    "      best_d = 1e9;\n"
+    "      for (int i = 0; i < 16; i++) {\n"
+    "        if (i >= u_ad_n) break;\n"
+    "        vec2 diff = abs(ac - u_ad_box[i].xy);\n"
+    "        if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {\n"
+    "          float d = length(diff);\n"
+    "          if (d < best_d) {\n"
+    "            vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);\n"
+    "            int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "            bool slot_dark = (code >= 48 && code <= 95);\n"
+    "            if (slot_dark != is_dark_glass) continue;\n"
+    "            best = i; best_d = d; best_px = px;\n"
+    "          }\n"
+    "        }\n"
+    "      }\n"
+    "    }\n"
+    "    if (best >= 0) return vec2(mb_unpack16(best_px.rg), 1.0);\n"
+    "  }\n"
+    "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);\n"
+    "  float baseDens = mix(0.404, tint_a, smoothstep(0.405, 0.46, tint_a));\n"
+    "  float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "  if (is_dark_glass) return vec2(smoothstep(0.08, 0.42, bgL) * (1.0 - extra), 0.0);\n"
+    "  float c_eq = mix(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));\n"
+    "  float effBgL = c_eq * c_eq;\n"
+    "  return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);\n"
+    "}\n"
+    "flat out vec4 v_rect;\n"
+    "flat out vec4 v_cq;\n"
+    "flat out vec4 v_rr;\n"
+    "flat out vec4 v_opt;\n"
+    "flat out vec4 v_em_tr;\n"
+    "flat out vec4 v_mat;\n"
+    "flat out vec4 v_reg;\n"
+    "flat out vec4 v_ext;\n"
+    "flat out vec4 v_ext2;\n"
+    "flat out vec4 v_misc;\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  vec4 a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  vec4 a_p = texelFetch(u_inst, inst_at + ivec2(1, 0), 0);\n"
+    "  vec4 a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  vec4 a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  vec4 a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  vec4 a_pad = texelFetch(u_inst, inst_at + ivec2(5, 0), 0);\n"
+    "  vec4 a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);\n"
+    "  vec2 pos = a_rect.xy - 2.0 + a_quad.xy * (a_rect.zw + 4.0);\n"
+    "  vec2 qlo = min(a_rect.xy - 2.0, a_rect.xy + a_rect.zw + 2.0);\n"
+    "  vec2 qhi = max(a_rect.xy - 2.0, a_rect.xy + a_rect.zw + 2.0);\n"
+    "  float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
+    "  bool off_clip = a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
+    "                  qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||\n"
+    "                  qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep;\n"
+    "  vec2 ndc = vec2(pos.x / u_vp.x * 2.0 - 1.0, 1.0 - pos.y / u_vp.y * 2.0);\n"
+    "  gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc, 0.0, 1.0);\n"
+    "  v_rect = a_rect;\n"
+    "  v_cq = vec4(mb_qpx(a_clip.x, u_scale), mb_qpx(a_clip.y, u_scale), mb_qpx(a_clip.z, u_scale), mb_qpx(a_clip.w, u_scale));\n"
+    "  v_rr = max(max(abs(a_rr.x), abs(a_rr.y)), max(abs(a_rr.z), abs(a_rr.w))) > 0.0 ? a_rr : vec4(a_p.x);\n"
+    "  v_opt = vec4(0.0); v_em_tr = vec4(0.0); v_mat = vec4(0.0);\n"
+    "  v_reg = vec4(0.0); v_ext = vec4(0.0); v_ext2 = vec4(0.0); v_misc = vec4(0.0);\n"
+    "  int vid = int(a_quad.z + 0.5);\n"
+    "  if (vid % 3 != 1) {\n"
+    "    float halfMinor = max(min(a_rect.z, a_rect.w) * 0.5, 1.0);\n"
+    "    float regMix = smoothstep(0.105, 0.305, a_color.a);\n"
+    "    bool is_clear = (regMix <= 0.0);\n"
+    "    bool is_adaptive = (a_c2.z < -0.5);\n"
+    "    bool is_dark = (!is_clear && luma(a_color.rgb) < 0.35);\n"
+    "    float clearVeil = is_clear ? smoothstep(0.005, 0.102, a_color.a) : 0.0;\n"
+    "    float solidFade = 1.0 - smoothstep(0.88, 0.99, a_color.a);\n"
+    "    float rawBevel = abs(a_c2.y);\n"
+    "    float rawAmount = max(a_pad.y, 0.0);\n"
+    "    float lensScale = min(1.0, halfMinor / max(rawBevel, 0.001));\n"
+    "    float bevel = mix(min(rawBevel * lensScale, halfMinor * 0.72), min(rawBevel * 0.90, 0.58 * halfMinor), regMix);\n"
+    "    float amount = mix(min(rawAmount * lensScale, halfMinor * 0.58), min(rawAmount * 0.96, 0.88 * halfMinor), regMix);\n"
+    "    vec2 ad = (is_adaptive && regMix > 0.0) ? ad_sample(a_rect.xy + a_rect.zw * 0.5, halfMinor * 0.5, is_dark, a_color.a) : vec2(0.0);\n"
+    "    vec3 emission;\n"
+    "    float transmittance, lift, chromaGain, contourStr, contourDirAmt, bevelShadowStr;\n"
+    "    float fogT = 0.0, darkAdGlareW = 0.0, darkMixSaved = 0.0, regExtra = 0.0;\n"
+    "    if (is_clear) {\n"
+    "      emission = vec3(0.1255 * clearVeil);\n"
+    "      transmittance = mix(1.0, 0.95, clearVeil);\n"
+    "      lift = 0.0;\n"
+    "      chromaGain = mix(1.08, 1.06, clearVeil);\n"
+    "      contourStr = 0.0;\n"
+    "      contourDirAmt = mix(0.32, 0.77, clearVeil);\n"
+    "      bevelShadowStr = 0.0;\n"
+    "    } else if (is_adaptive) {\n"
+    "      bool is_inverting = (a_p.z < 0.0);\n"
+    "      float val = ad.x;\n"
+    "      bool ad_slotted = (ad.y > 0.5);\n"
+    "      float baseDens = mix(0.404, a_color.a, smoothstep(0.405, 0.46, a_color.a));\n"
+    "      if (is_dark) {\n"
+    "        float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "        float denseT = val * solidFade;\n"
+    "        fogT = denseT * 0.65;\n"
+    "        regExtra = extra;\n"
+    "        float darkPow = pow(extra, 1.00);\n"
+    "        float darkCPow = pow(extra, 1.05);\n"
+    "        float darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));\n"
+    "        emission = mix(vec3((34.0 + darkBump) / 255.0), a_color.rgb, pow(extra, 1.5));\n"
+    "        float darkTrans = mix(0.59, 0.0, darkPow);\n"
+    "        transmittance = mix(darkTrans, min(darkTrans, 0.24), denseT);\n"
+    "        lift = mix(mix(0.55, 0.0, extra), 0.10, denseT);\n"
+    "        chromaGain = mix(mix(1.05, 0.0, darkCPow), 0.55, denseT);\n"
+    "        darkAdGlareW = (1.0 - extra);\n"
+    "        contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;\n"
+    "      } else if (is_inverting && ad_slotted) {\n"
+    "        float darkMix = val * solidFade;\n"
+    "        darkMixSaved = darkMix;\n"
+    "        float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "        float lightPow = pow(extra, 1.35);\n"
+    "        float lightBaseDens = mix(0.525, 1.0, lightPow);\n"
+    "        regExtra = extra;\n"
+    "        float darkPow = pow(extra, 1.00);\n"
+    "        float darkCPow = pow(extra, 1.05);\n"
+    "        float darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));\n"
+    "        vec3 lightEm = mix(vec3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), a_color.rgb, extra) * lightBaseDens;\n"
+    "        vec3 darkEm = mix(vec3((34.0 + darkBump) / 255.0), vec3(32.0 / 255.0), pow(extra, 1.5));\n"
+    "        float lightLift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
+    "        emission = mix(lightEm, darkEm, darkMix);\n"
+    "        transmittance = mix(1.0 - lightBaseDens, mix(0.59, 0.0, darkPow), darkMix);\n"
+    "        lift = mix(lightLift, mix(0.55, 0.0, extra), darkMix);\n"
+    "        chromaGain = mix(mix(1.00, 0.0, lightPow), mix(1.05, 0.0, darkCPow), darkMix);\n"
+    "        contourStr = mix(0.43, 0.88, darkMix);\n"
+    "        contourDirAmt = mix(0.77, 1.0, darkMix);\n"
+    "        bevelShadowStr = 0.036;\n"
+    "      } else {\n"
+    "        float denseT = val * solidFade;\n"
+    "        fogT = denseT * 0.60;\n"
+    "        float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "        regExtra = extra;\n"
+    "        float lightPow = pow(extra, 1.35);\n"
+    "        float lightBaseDens = mix(0.525, 1.0, lightPow);\n"
+    "        float lightDens = mix(lightBaseDens, max(lightBaseDens, 0.74), denseT);\n"
+    "        float lightLift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
+    "        emission = mix(vec3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), a_color.rgb, extra) * lightDens;\n"
+    "        transmittance = 1.0 - lightDens;\n"
+    "        lift = lightLift * (1.0 - 0.5 * denseT);\n"
+    "        chromaGain = mix(mix(1.00, 0.0, lightPow), 0.55, denseT);\n"
+    "        contourStr = 0.43; contourDirAmt = 0.77; bevelShadowStr = 0.036;\n"
+    "      }\n"
+    "    } else if (is_dark) {\n"
+    "      float darkDens = mix(0.404, a_color.a, smoothstep(0.405, 0.46, a_color.a));\n"
+    "      float extra = clamp((darkDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "      regExtra = extra;\n"
+    "      float darkPow = pow(extra, 1.00);\n"
+    "      float darkCPow = pow(extra, 1.05);\n"
+    "      float darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));\n"
+    "      emission = mix(vec3((34.0 + darkBump) / 255.0), a_color.rgb, pow(extra, 1.5));\n"
+    "      transmittance = mix(0.59, 0.0, darkPow);\n"
+    "      lift = mix(0.55, 0.0, extra);\n"
+    "      chromaGain = mix(1.05, 0.0, darkCPow);\n"
+    "      contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;\n"
+    "    } else {\n"
+    "      float baseDens = mix(0.404, a_color.a, smoothstep(0.405, 0.46, a_color.a));\n"
+    "      float extra = clamp((baseDens - 0.404) / (1.0 - 0.404), 0.0, 1.0);\n"
+    "      regExtra = extra;\n"
+    "      float lightPow = pow(extra, 1.35);\n"
+    "      float lightDens = mix(0.525, 1.0, lightPow);\n"
+    "      emission = mix(vec3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), a_color.rgb, extra) * lightDens;\n"
+    "      transmittance = 1.0 - lightDens;\n"
+    "      lift = mix(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
+    "      chromaGain = mix(1.00, 0.0, lightPow);\n"
+    "      contourStr = 0.43; contourDirAmt = 0.77; bevelShadowStr = 0.036;\n"
+    "    }\n"
+    "    if (regMix > 0.0 && regMix < 1.0) {\n"
+    "      emission = mix(vec3(0.1255), emission, regMix);\n"
+    "      transmittance = mix(0.95, transmittance, regMix);\n"
+    "      lift = mix(0.0, lift, regMix);\n"
+    "      chromaGain = mix(1.06, chromaGain, regMix);\n"
+    "      contourStr = mix(0.0, contourStr, regMix);\n"
+    "      contourDirAmt = mix(0.77, contourDirAmt, regMix);\n"
+    "      bevelShadowStr = mix(0.0, bevelShadowStr, regMix);\n"
+    "    }\n"
+    "    float regDark = is_dark ? 1.0 : darkMixSaved;\n"
+    "    float overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * (is_adaptive ? 0.0 : 1.0);\n"
+    "    float extDensFade = 1.0 - smoothstep(0.35, 0.85, regExtra);\n"
+    "    float extBlur = max(a_p.w, 0.0);\n"
+    "    float extRefrSigned = min(a_pad.y, a_pad.y * (1.0 + abs(a_pad.z)));\n"
+    "    float extRefrGate = smoothstep(-1.0, 0.0, a_pad.y);\n"
+    "    float extMaxReach = (extDensFade > 0.001) ? (max(3.0 * extBlur + extRefrSigned - 2.0, 0.0) * extRefrGate) : 0.0;\n"
+    "    float extBlurT = smoothstep(2.0, 10.0, extBlur);\n"
+    "    float extBaseValid = smoothstep(1.0, 4.0, extMaxReach) * extDensFade * extRefrGate;\n"
+    "    float clearClampW = smoothstep(0.005, 0.102, a_color.a);\n"
+    "    float clearVeilR = clearClampW * (1.0 - smoothstep(0.001, 0.008, abs(a_p.w))) * (1.0 - regMix);\n"
+    "    v_opt = vec4(a_c2.x, bevel, amount, a_c2.w);\n"
+    "    v_em_tr = vec4(emission, transmittance);\n"
+    "    v_mat = vec4(lift, chromaGain * abs(a_p.z), bevelShadowStr, contourStr);\n"
+    "    v_reg = vec4(regMix, solidFade, fogT, darkAdGlareW);\n"
+    "    v_ext = vec4(regDark, regExtra, overlayKnee, extMaxReach);\n"
+    "    v_ext2 = vec4(extBlurT, extBaseValid, clearVeil, a_pad.z);\n"
+    "    v_misc = vec4(extBlur, contourDirAmt, clearClampW, clearVeilR);\n"
+    "  }\n"
+    "}\n";
+
+static const char *FS_LIQUID_FAST =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_rect;\n"
+    "flat in vec4 v_cq;\n"
+    "flat in vec4 v_rr;\n"
+    "flat in vec4 v_opt;\n"
+    "flat in vec4 v_em_tr;\n"
+    "flat in vec4 v_mat;\n"
+    "flat in vec4 v_reg;\n"
+    "flat in vec4 v_ext;\n"
+    "flat in vec4 v_ext2;\n"
+    "flat in vec4 v_misc;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec3 u_fc;\n"
+    "uniform highp sampler2D u_bd;\n"
+    "uniform vec4 u_map;\n"
+    "uniform vec4 u_uvc;\n"
+    "uniform vec2 u_glight;\n"
+    "out vec4 o;\n"
+    "#define float2 vec2\n"
+    "#define float4 vec4\n"
+    MB_CORNER_SL
+    "vec3 backdrop(vec2 p) {\n"
+    "  return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0).rgb;\n"
+    "}\n"
+    "float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+    "float sd_rr(vec2 p, vec4 r, vec4 rad) {\n"
+    "  vec2 hs = r.zw * 0.5;\n"
+    "  return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);\n"
+    "}\n"
+    "float mb_contour_int(float t, float w) {\n"
+    "  float u = clamp(t, 0.0, w);\n"
+    "  return u - u * u / (2.0 * w);\n"
+    "}\n"
+    "float mb_bevel_F(float t, float w0, float L) {\n"
+    "  if (t <= w0) return t;\n"
+    "  return w0 + L * (1.0 - exp(-(t - w0) / max(L, 0.0001)));\n"
+    "}\n"
+    "float mb_bevel_cov(float sd_px, float sc, float w0_pt, float L_pt) {\n"
+    "  float invS = 1.0 / max(sc, 1.0);\n"
+    "  float s0 = max(sd_px - 0.5, 0.0) * invS;\n"
+    "  float s1 = max(sd_px + 0.5, 0.0) * invS;\n"
+    "  if (s1 <= s0) return 0.0;\n"
+    "  return max(sc * (mb_bevel_F(s1, w0_pt, L_pt) - mb_bevel_F(s0, w0_pt, L_pt)), 0.0);\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  if (fp.x < v_cq.x || fp.y < v_cq.y || fp.x > v_cq.z || fp.y > v_cq.w) discard;\n"
+    "  vec2 p = fp / u_scale;\n"
+    "  vec2 hs = v_rect.zw * 0.5;\n"
+    "  float halfMinor = max(min(hs.x, hs.y), 1.0);\n"
+    "  vec2 ct = v_rect.xy + hs;\n"
+    "  vec2 ch = max(hs - vec2(min(hs.x, hs.y)), vec2(0.0));\n"
+    "  vec2 extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
+    "  float d;\n"
+    "  bool analytic_grad = false;\n"
+    "  vec2 a_normal = vec2(0.0);\n"
+    "  float hm0 = min(hs.x, hs.y);\n"
+    "  float rmax = min(max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)), hm0);\n"
+    "  float reach = ((rmax <= 0.8 * hm0) ? (rmax * 1.25) : min(rmax * 1.75, hm0 * 1.4)) + 0.51;\n"
+    "  vec2 rel = p - ct;\n"
+    "  vec2 ap = abs(rel);\n"
+    "  float dx = ap.x - hs.x;\n"
+    "  float dy = ap.y - hs.y;\n"
+    "  if (ap.x <= hs.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {\n"
+    "    d = dy;\n"
+    "    a_normal = vec2(0.0, rel.y >= 0.0 ? 1.0 : -1.0);\n"
+    "    analytic_grad = true;\n"
+    "  } else if (ap.y <= hs.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {\n"
+    "    d = dx;\n"
+    "    a_normal = vec2(rel.x >= 0.0 ? 1.0 : -1.0, 0.0);\n"
+    "    analytic_grad = true;\n"
+    "  } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {\n"
+    "    d = max(dx, dy);\n"
+    "  } else {\n"
+    "    d = sd_rr(p, v_rect, v_rr);\n"
+    "  }\n"
+    "  float sd_px = -d * u_scale;\n"
+    "  float materialAlpha = clamp(sd_px + 0.5, 0.0, 1.0);\n"
+    "  float edgeW = max(0.90 * u_scale, 2.6);\n"
+    "  float outward = -sd_px;\n"
+    "  float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW) - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;\n"
+    "  if (materialAlpha < 0.01 && ext_cov < 0.01) discard;\n"
+    "  float inward = max(-d, 0.0);\n"
+    "  float regMix = v_reg.x;\n"
+    "  float solidFade = v_reg.y;\n"
+    "  float fogT = v_reg.z;\n"
+    "  float darkAdGlareW = v_reg.w;\n"
+    "  float clearVeil = v_ext2.z;\n"
+    "  float droplet = regMix <= 0.0 ? (1.0 - clearVeil) : 0.0;\n"
+    "  bool is_drop = (droplet > 0.001);\n"
+    "  float bevel = v_opt.y;\n"
+    "  float amount = v_opt.z;\n"
+    "  vec2 surfaceNormal = vec2(0.0);\n"
+    "  float shortening = 0.0;\n"
+    "  vec2 disp = vec2(0.0);\n"
+    "  bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop;\n"
+    "  if (need_grad) {\n"
+    "    if (analytic_grad) {\n"
+    "      surfaceNormal = a_normal;\n"
+    "      shortening = 1.0;\n"
+    "    } else {\n"
+    "      vec2 grad = vec2(\n"
+    "        sd_rr(p + vec2(0.5, 0.0), v_rect, v_rr) - sd_rr(p - vec2(0.5, 0.0), v_rect, v_rr),\n"
+    "        sd_rr(p + vec2(0.0, 0.5), v_rect, v_rr) - sd_rr(p - vec2(0.0, 0.5), v_rect, v_rr)\n"
+    "      );\n"
+    "      float gradLen = length(grad);\n"
+    "      surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0);\n"
+    "      shortening = sqrt(clamp(gradLen, 0.0, 1.0));\n"
+    "    }\n"
+    "    if (inward < bevel && bevel > 0.001 && amount > 0.0) {\n"
+    "      float bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);\n"
+    "      float regMag = amount * (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0))) * shortening;\n"
+    "      float mag = regMag;\n"
+    "      if (regMix < 1.0) {\n"
+    "        float clearVeilR = v_misc.w;\n"
+    "        float clearBevelX = pow(bevelX, mix(1.0, 0.78, clearVeilR));\n"
+    "        float clearAmt = amount * mix(1.0, 2.20, clearVeilR);\n"
+    "        float clearMag = clearAmt * (1.0 - sqrt(max(1.0 - clearBevelX * clearBevelX, 0.0))) * shortening;\n"
+    "        mag = mix(clearMag, regMag, regMix);\n"
+    "      }\n"
+    "      disp = surfaceNormal * (-mag);\n"
+    "    }\n"
+    "  }\n"
+    "  float pressAmt = 0.0;\n"
+    "  float dropHairline = 0.0;\n"
+    "  if (is_drop) {\n"
+    "    pressAmt = clamp(v_opt.x, 0.0, 1.0);\n"
+    "    dropHairline = (1.0 - smoothstep(0.18, 0.62, inward)) * pressAmt;\n"
+    "    float bevelX = (bevel > 0.001) ? (1.0 - clamp(inward / bevel, 0.0, 1.0)) : 0.0;\n"
+    "    vec2 paraxialDisp = -surfaceNormal * (bevelX * bevelX * 3.6 * pressAmt);\n"
+    "    vec2 dropDisp = mix(paraxialDisp, surfaceNormal * 0.85, dropHairline);\n"
+    "    float dLen = length(dropDisp);\n"
+    "    if (dLen > halfMinor) dropDisp *= (halfMinor / dLen);\n"
+    "    disp = mix(disp, dropDisp, droplet);\n"
+    "  }\n"
+    "  vec3 refractColor;\n"
+    "  if (inward >= bevel || abs(v_ext2.w) * (1.0 - regMix) * amount * u_scale <= 0.25) {\n"
+    "    refractColor = backdrop(p + disp);\n"
+    "  } else {\n"
+    "    float ds = v_ext2.w * 0.5 * (1.0 - regMix);\n"
+    "    refractColor = vec3(backdrop(p + disp * (1.0 + ds)).r, backdrop(p + disp).g, backdrop(p + disp * (1.0 - ds)).b);\n"
+    "  }\n"
+    "  if (regMix > 0.001 && fogT > 0.001) {\n"
+    "    vec2 fc = p + disp;\n"
+    "    float rD = mix(3.2, 4.2, fogT);\n"
+    "    vec3 lowC = (refractColor * 2.0 + backdrop(fc + vec2( rD,  rD)) + backdrop(fc + vec2(-rD,  rD)) + backdrop(fc + vec2( rD, -rD)) + backdrop(fc + vec2(-rD, -rD))) * (1.0 / 6.0);\n"
+    "    float interior = (bevel > 0.001) ? smoothstep(0.30 * bevel, 0.85 * bevel, inward) : 1.0;\n"
+    "    refractColor = mix(refractColor, lowC, interior * (fogT * 0.72) * regMix);\n"
+    "  }\n"
+    "  vec3 rawRefractColor = refractColor;\n"
+    "  vec3 extRimEnv = refractColor;\n"
+    "  float extRimValid = 0.0;\n"
+    "  float regDark = v_ext.x;\n"
+    "  float regExtra = v_ext.y;\n"
+    "  float extMaxReach = v_ext.w;\n"
+    "  float extBlurT = v_ext2.x;\n"
+    "  float extBaseValid = v_ext2.y;\n"
+    "  if (regMix > 0.001 && solidFade > 0.001 && extMaxReach > 1.0 && inward < 76.0) {\n"
+    "    float extRadLen = length(extSpineVec);\n"
+    "    vec2 extRadDir = extRadLen > 0.001 ? extSpineVec / extRadLen : vec2(0.0, 1.0);\n"
+    "    float diffTail = exp(-max(inward - 2.0, 0.0) / 30.0) * (1.0 - smoothstep(52.0, 76.0, inward));\n"
+    "    float radCenterGate = smoothstep(0.18, 0.55, extRadLen / halfMinor);\n"
+    "    float wideGate = smoothstep(4.0, 10.0, v_misc.x) * smoothstep(24.0, 48.0, halfMinor) * diffTail * radCenterGate;\n"
+    "    if (wideGate > 0.001) {\n"
+    "      vec2 tDir = vec2(-extRadDir.y, extRadDir.x);\n"
+    "      float dOutNear = inward + min(mix(10.0, 22.0, extBlurT), extMaxReach * 0.60);\n"
+    "      float dOutFar  = inward + min(mix(18.0, 40.0, extBlurT), extMaxReach * 0.88);\n"
+    "      float spread   = min(14.0 + 0.36 * inward, extMaxReach * 0.45);\n"
+    "      float dBack    = min(mix(10.0, 22.0, extBlurT), extMaxReach * 0.45);\n"
+    "      vec3 wideAmb = backdrop(p + extRadDir * dOutNear) * 0.24 + (backdrop(p + extRadDir * dOutFar - tDir * spread) + backdrop(p + extRadDir * dOutFar + tDir * spread)) * 0.32 + backdrop(p - extRadDir * dBack) * 0.12;\n"
+    "      float ambDelta = smoothstep(0.008, 0.052, length(wideAmb - refractColor));\n"
+    "      float ambY = luma(wideAmb);\n"
+    "      vec3 ambCh = wideAmb - vec3(ambY);\n"
+    "      float ambChLen = length(ambCh);\n"
+    "      float refY = luma(refractColor);\n"
+    "      float refChLen = length(refractColor - vec3(refY));\n"
+    "      float neutralRefGate = 1.0 - smoothstep(0.06, 0.16, refChLen);\n"
+    "      float lightHeadroom = min(refY + 0.036 * diffTail * smoothstep(0.01, 0.08, ambChLen) * neutralRefGate, mix(0.995, 0.945, smoothstep(0.015, 0.08, ambChLen)));\n"
+    "      float lightAmbY = clamp(lightHeadroom, 0.0, 0.995);\n"
+    "      vec3 lightAmbD = ambCh * mix(1.00, 1.48, diffTail * neutralRefGate);\n"
+    "      float sLA = 1.0;\n"
+    "      if (lightAmbD.r > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.r); else if (lightAmbD.r < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.r));\n"
+    "      if (lightAmbD.g > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.g); else if (lightAmbD.g < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.g));\n"
+    "      if (lightAmbD.b > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.b); else if (lightAmbD.b < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.b));\n"
+    "      vec3 lightAmbTarget = clamp(vec3(lightAmbY) + lightAmbD * clamp(sLA, 0.0, 1.0), 0.0, 1.0);\n"
+    "      float darkAmbY = clamp(mix(refY, ambY, 0.65) + 0.024 * diffTail * smoothstep(0.01, 0.08, ambChLen), 0.0, 0.995);\n"
+    "      vec3 darkAmbD = ambCh * mix(0.90, 1.12, diffTail);\n"
+    "      float sDA = 1.0;\n"
+    "      if (darkAmbD.r > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.r); else if (darkAmbD.r < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.r));\n"
+    "      if (darkAmbD.g > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.g); else if (darkAmbD.g < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.g));\n"
+    "      if (darkAmbD.b > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.b); else if (darkAmbD.b < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.b));\n"
+    "      vec3 darkAmbTarget = clamp(vec3(darkAmbY) + darkAmbD * clamp(sDA, 0.0, 1.0), 0.0, 1.0);\n"
+    "      vec3 ambTarget = mix(lightAmbTarget, darkAmbTarget, regDark);\n"
+    "      float ambStr = mix(0.48, 0.30, regDark) * neutralRefGate;\n"
+    "      refractColor = mix(refractColor, ambTarget, ambStr * wideGate * extBaseValid * solidFade * regMix * ambDelta);\n"
+    "    }\n"
+    "    if (need_grad && inward < 1.3) {\n"
+    "      vec2 rimDirRaw = mix(surfaceNormal, extRadDir, 0.36 * extBlurT);\n"
+    "      float rimDirLen = length(rimDirRaw);\n"
+    "      vec2 rimDir = rimDirLen > 0.001 ? rimDirRaw / rimDirLen : surfaceNormal;\n"
+    "      vec2 pEdge = p + surfaceNormal * inward;\n"
+    "      float dRimNear = min(mix(6.5, 18.0, extBlurT), extMaxReach);\n"
+    "      float dRimFar  = min(mix(10.0, 38.0, extBlurT), extMaxReach);\n"
+    "      extRimEnv = mix(backdrop(pEdge + rimDir * dRimNear), backdrop(pEdge + rimDir * dRimFar), mix(0.42, 0.72, extBlurT));\n"
+    "      extRimValid = extBaseValid * shortening;\n"
+    "    }\n"
+    "  }\n"
+    "  float Y = luma(refractColor);\n"
+    "  float tintDarkEnv = 1.0 - smoothstep(0.18, 0.55, Y);\n"
+    "  float regDarkContour = tintDarkEnv * regDark;\n"
+    "  float contourStr = mix(v_mat.w, mix(0.34, 0.85, regDarkContour) * solidFade, regMix);\n"
+    "  vec3 emission = v_em_tr.rgb;\n"
+    "  float transmittance = v_em_tr.a;\n"
+    "  float lift = v_mat.x;\n"
+    "  float transLum = clamp(Y * (1.0 + lift * (1.0 - Y)), 0.0, 1.0);\n"
+    "  float Lt = clamp(transLum * transmittance, 0.0, 1.0);\n"
+    "  float overlayKnee = v_ext.z;\n"
+    "  float baseLum = Lt;\n"
+    "  float kneeScale = 1.0;\n"
+    "  if (overlayKnee > 0.0) {\n"
+    "    float darkKneeW = overlayKnee * regDark;\n"
+    "    float lightKneeW = overlayKnee * (1.0 - regDark);\n"
+    "    float kt = transLum * 2.0;\n"
+    "    float kt2 = kt * kt;\n"
+    "    float kDenom = 1.0 + kt2 * kt2;\n"
+    "    float kInv = pow(kDenom, -0.25);\n"
+    "    float Lc = Lt * kInv;\n"
+    "    float D = max(transmittance - Lt, 0.0);\n"
+    "    float dt = D / 0.205;\n"
+    "    float dt2 = dt * dt;\n"
+    "    float dInv = pow(1.0 + dt2 * dt2, -0.25);\n"
+    "    float Dc = D * dInv;\n"
+    "    baseLum = Lt + (Lc - Lt) * darkKneeW + (max(transmittance - Dc, 0.0) - Lt) * lightKneeW;\n"
+    "    kneeScale = 1.0 + (pow(kDenom, -0.075) - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;\n"
+    "  }\n"
+    "  vec3 chromaVec = (refractColor - vec3(Y)) * (v_mat.y * kneeScale);\n"
+    "  if (darkAdGlareW > 0.001) {\n"
+    "    if (baseLum > 0.18) {\n"
+    "      float over = baseLum - 0.18;\n"
+    "      float capped = 0.18 + 0.115 * (over / (over + 0.115));\n"
+    "      float newLum = mix(baseLum, capped, darkAdGlareW);\n"
+    "      chromaVec *= (newLum / max(baseLum, 0.0001));\n"
+    "      baseLum = newLum;\n"
+    "    }\n"
+    "    vec3 testRaw = emission + vec3(baseLum) + chromaVec;\n"
+    "    float peak = max(testRaw.r, max(testRaw.g, testRaw.b));\n"
+    "    if (peak > 0.44) {\n"
+    "      float lum0 = luma(emission) + baseLum;\n"
+    "      float s = clamp((0.44 - lum0) / max(peak - lum0, 0.0001), 0.0, 1.0);\n"
+    "      chromaVec *= mix(1.0, s, darkAdGlareW);\n"
+    "    }\n"
+    "  }\n"
+    "  vec3 transmittedColor = vec3(baseLum) + chromaVec;\n"
+    "  vec3 rawBase = emission + transmittedColor;\n"
+    "  float maxC = max(rawBase.r, max(rawBase.g, rawBase.b));\n"
+    "  vec3 baseColor;\n"
+    "  if (v_misc.z >= 1.0) {\n"
+    "    baseColor = clamp(rawBase, vec3(0.0), vec3(1.0));\n"
+    "  } else {\n"
+    "    vec3 legacyBase = rawBase;\n"
+    "    if (maxC > 1.0) {\n"
+    "      float lumL = clamp(luma(emission) + baseLum, 0.0, 0.999);\n"
+    "      float sL = clamp((1.0 - lumL) / max(maxC - lumL, 0.0001), 0.0, 1.0);\n"
+    "      legacyBase = vec3(lumL) + (rawBase - vec3(lumL)) * sL;\n"
+    "    }\n"
+    "    baseColor = mix(clamp(legacyBase, 0.0, 1.0), clamp(rawBase, vec3(0.0), vec3(1.0)), v_misc.z);\n"
+    "  }\n"
+    "  if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {\n"
+    "    float lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);\n"
+    "    vec3 dC = rawBase - vec3(lumR);\n"
+    "    float s = 1.0;\n"
+    "    if (dC.r > 0.0001) s = min(s, (1.0 - lumR) / dC.r); else if (dC.r < -0.0001) s = min(s, lumR / (-dC.r));\n"
+    "    if (dC.g > 0.0001) s = min(s, (1.0 - lumR) / dC.g); else if (dC.g < -0.0001) s = min(s, lumR / (-dC.g));\n"
+    "    if (dC.b > 0.0001) s = min(s, (1.0 - lumR) / dC.b); else if (dC.b < -0.0001) s = min(s, lumR / (-dC.b));\n"
+    "    vec3 regProjected = clamp(vec3(lumR) + dC * clamp(s, 0.0, 1.0), 0.0, 1.0);\n"
+    "    float projMix = mix(0.25, mix(0.08, 0.35, regDark), smoothstep(0.08, 0.16, regExtra));\n"
+    "    baseColor = mix(baseColor, mix(clamp(rawBase, 0.0, 1.0), regProjected, projMix), regMix);\n"
+    "  }\n"
+    "  vec2 rn = vec2(0.0);\n"
+    "  float tangency = 0.0;\n"
+    "  if (need_grad) {\n"
+    "    vec2 la = u_glight;\n"
+    "    rn = vec2(surfaceNormal.x * la.x + surfaceNormal.y * la.y, -surfaceNormal.x * la.y + surfaceNormal.y * la.x);\n"
+    "    tangency = abs(rn.x);\n"
+    "  }\n"
+    "  vec3 result = baseColor;\n"
+    "  if (v_mat.z >= 0.001 && inward < 23.0) {\n"
+    "    float lightFacing = -rn.y;\n"
+    "    float shadowShift = 6.0 * lightFacing;\n"
+    "    float penumbra = 2.0 * shadowShift;\n"
+    "    float bevelLeading = penumbra > 0.001 ? smoothstep(0.0, penumbra, inward) : 1.0;\n"
+    "    float bevelFalloff = 1.0 - smoothstep(0.0, 16.0, inward - shadowShift);\n"
+    "    float wrappedFacing = smoothstep(0.0, 1.0, lightFacing * 0.5 + 0.5);\n"
+    "    float bevelDir = mix(1.0, wrappedFacing, 0.5);\n"
+    "    result = max(result - transmittedColor * clamp(bevelLeading * bevelFalloff * bevelDir * v_mat.z, 0.0, 1.0), vec3(0.0));\n"
+    "  }\n"
+    "  if (regMix < 0.999) {\n"
+    "    float clearVeilC = v_misc.z;\n"
+    "    if (v_opt.x > 0.01 && inward < 6.0) {\n"
+    "      float glintProfile = mix(\n"
+    "        clamp(1.0 - inward / 1.2, 0.0, 1.0) + 0.21 * clamp(1.0 - inward / 4.8, 0.0, 1.0),\n"
+    "        clamp(1.0 - inward / 1.35, 0.0, 1.0) + 0.24 * clamp(1.0 - inward / 5.5, 0.0, 1.0), clearVeilC);\n"
+    "      float dirLobe = pow(max(1.0 - tangency, 0.0), mix(0.85, 1.35, clearVeilC));\n"
+    "      float lobe = mix(mix(0.30, 0.08, clearVeilC), 1.0, dirLobe);\n"
+    "      float glint = clamp(v_opt.x * (0.58 * clearVeilC) * lobe * glintProfile, 0.0, 1.0) * (1.0 - regMix);\n"
+    "      float glintLum = (regMix <= 0.0) ? mix(1.85, 1.35, clearVeil) : mix(1.35, 1.6, regMix);\n"
+    "      float glintFaceGain = (regMix <= 0.0) ? mix(0.14, 0.25, clearVeil) : mix(0.25, 0.0, regMix);\n"
+    "      float glintVib = (regMix <= 0.0) ? mix(2.4, 1.5, clearVeil) : mix(1.5, 2.85, regMix);\n"
+    "      float resLum = luma(result);\n"
+    "      vec3 glintTarget = vec3(glintLum) + result * glintFaceGain + (result - vec3(resLum)) * glintVib;\n"
+    "      result = clamp(mix(result, glintTarget, glint), 0.0, 1.0);\n"
+    "    }\n"
+    "    float clrWallW = clearVeilC * (1.0 - regMix);\n"
+    "    if (clrWallW > 0.001 && inward < 4.0) {\n"
+    "      float clrAcross = pow(max(1.0 - rn.y * rn.y, 0.0), 1.8);\n"
+    "      float clrInvS = 1.0 / max(u_scale, 1.0);\n"
+    "      float clrW0 = mix(max(0.20, 0.50 * clrInvS), max(0.28, 0.75 * clrInvS), clrAcross);\n"
+    "      float clrL  = mix(0.06, 0.12, clrAcross);\n"
+    "      float clrCov = mb_bevel_cov(sd_px, u_scale, clrW0, clrL);\n"
+    "      float clrHair = clamp(clrCov / max(materialAlpha, 0.001), 0.0, 1.0) * clrAcross * clrWallW;\n"
+    "      if (clrHair > 0.001) {\n"
+    "        vec3 clrEnv = backdrop(p + surfaceNormal * 1.2);\n"
+    "        float clrBrightGate = smoothstep(0.55, 0.90, luma(clrEnv)) * 0.55;\n"
+    "        result = mix(result, pow(max(clrEnv, vec3(1e-6)), vec3(1.75)) * 0.695, clrHair * clrBrightGate);\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  if (regMix > 0.001 && v_opt.x > 0.01 && inward < 12.0 && solidFade > 0.001) {\n"
+    "    float regDarkRim = regDark * tintDarkEnv;\n"
+    "    float along = -rn.y;\n"
+    "    float lit = max(along, 0.0), opp = max(-along, 0.0);\n"
+    "    float lit2 = lit * lit, opp2 = opp * opp;\n"
+    "    float diagPos = max(rn.x * rn.y, 0.0) * 2.0, diagNeg = max(-rn.x * rn.y, 0.0) * 2.0;\n"
+    "    float regLobe = (lit2 * lit2) + mix(0.96, 0.94, regDark) * (opp2 * opp2) + mix(0.22, 0.30, regDark) * (diagPos * diagPos) + mix(0.18, 0.24, regDark) * (diagNeg * diagNeg) + 0.06 * regDark;\n"
+    "    float regCore = exp(-max(0.0, inward - 0.15) / 0.55);\n"
+    "    float regTail = mix(exp(-inward / 2.2), exp(-inward / 3.8), regDark);\n"
+    "    float resY = luma(result);\n"
+    "    float regEase = mix(1.0 / max(1.0 - 0.75 * resY, 0.25), pow(max(1.0 - resY, 0.0), 0.25), regDarkRim);\n"
+    "    float regRimGain = clamp(v_opt.x / 0.6, 0.0, 1.5);\n"
+    "    float regCoreW = mix(0.21, 0.24, regDark);\n"
+    "    float regTailW = mix(0.030, 0.055, regDark);\n"
+    "    float lipY = resY;\n"
+    "    if (inward < 3.0 && regDarkRim < 0.999) {\n"
+    "      vec2 tang = vec2(-surfaceNormal.y, surfaceNormal.x) * 3.0;\n"
+    "      float avgBgY = (Y + luma(backdrop(p + disp + tang)) + luma(backdrop(p + disp - tang))) * (1.0 / 3.0);\n"
+    "      lipY = clamp(luma(emission) + clamp(avgBgY * (1.0 + lift * (1.0 - avgBgY)) * transmittance, 0.0, 1.0), 0.0, 1.0);\n"
+    "    }\n"
+    "    float brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim);\n"
+    "    float lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);\n"
+    "    float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile)) * solidFade * regMix;\n"
+    "    float extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);\n"
+    "    float extRimW = extRimValid * extRimCoreMask;\n"
+    "    vec3 rimSrc = mix(refractColor, extRimEnv, extRimW);\n"
+    "    float rimSrcY = luma(rimSrc);\n"
+    "    vec3 rimSrcChroma = rimSrc - vec3(rimSrcY);\n"
+    "    float rimPeak = max(0.0, max(rimSrcChroma.r, max(rimSrcChroma.g, rimSrcChroma.b)));\n"
+    "    vec3 rimTarget = clamp(vec3(1.0 - rimPeak * 0.25 * extRimW) + rimSrcChroma * mix(1.0, mix(1.12, 1.40, regDark), extRimW), 0.0, 1.0);\n"
+    "    result = mix(result, rimTarget, clamp(regRim, 0.0, 1.0));\n"
+    "    if (extRimValid > 0.001 && inward < 1.2) {\n"
+    "      float extRimGate = smoothstep(0.0, 0.6, v_opt.x);\n"
+    "      float extDiff = smoothstep(0.02, 0.18, length(extRimEnv - rawRefractColor));\n"
+    "      float extLip = exp(-inward / 0.28) * (1.0 - smoothstep(0.65, 1.05, inward));\n"
+    "      float extDir = mix(0.62, 1.0, min(abs(rn.y) * 1.15, 1.0));\n"
+    "      float extY = luma(extRimEnv);\n"
+    "      vec3 extCh = extRimEnv - vec3(extY);\n"
+    "      float lightLum = clamp(mix(0.985, extY, mix(0.24, 0.14, extBlurT)), 0.84, 0.985);\n"
+    "      vec3 lightD = extCh * mix(0.95, 0.55, extBlurT);\n"
+    "      float sL = 1.0;\n"
+    "      if (lightD.r > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.r); else if (lightD.r < -0.0001) sL = min(sL, lightLum / (-lightD.r));\n"
+    "      if (lightD.g > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.g); else if (lightD.g < -0.0001) sL = min(sL, lightLum / (-lightD.g));\n"
+    "      if (lightD.b > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.b); else if (lightD.b < -0.0001) sL = min(sL, lightLum / (-lightD.b));\n"
+    "      vec3 extReflLight = clamp(vec3(lightLum) + lightD * clamp(sL, 0.0, 1.0), 0.0, 1.0);\n"
+    "      float darkLum = clamp(extY * 1.28 + 0.16, 0.0, 0.90);\n"
+    "      vec3 darkD = extCh * mix(2.15, 2.75, extBlurT);\n"
+    "      float sD = 1.0;\n"
+    "      if (darkD.r > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.r); else if (darkD.r < -0.0001) sD = min(sD, darkLum / (-darkD.r));\n"
+    "      if (darkD.g > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.g); else if (darkD.g < -0.0001) sD = min(sD, darkLum / (-darkD.g));\n"
+    "      if (darkD.b > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.b); else if (darkD.b < -0.0001) sD = min(sD, darkLum / (-darkD.b));\n"
+    "      vec3 extReflDark = clamp(vec3(darkLum) + darkD * clamp(sD, 0.0, 1.0), 0.0, 1.0);\n"
+    "      vec3 extRefl = mix(extReflLight, extReflDark, regDark);\n"
+    "      float extMixW = clamp(mix(mix(0.65, 0.52, extBlurT), mix(0.88, 0.86, extBlurT), regDark) * extRimGate * extDir * extLip * extDiff * extRimValid * solidFade * regMix, 0.0, 0.90);\n"
+    "      result = mix(result, extRefl, extMixW);\n"
+    "    }\n"
+    "  }\n"
+    "  if (is_drop) {\n"
+    "    float backdropLuma = clamp(Y, 0.0, 1.0);\n"
+    "    float brightBg = smoothstep(0.35, 0.75, backdropLuma);\n"
+    "    result = clamp(result + vec3(0.101 * pressAmt * (1.0 - backdropLuma) * (1.0 - dropHairline)), 0.0, 1.0);\n"
+    "    float domeScale = clamp(v_rect.w / 38.0, 0.85, 1.35);\n"
+    "    float sizeGate = smoothstep(28.0, 36.0, v_rect.w);\n"
+    "    float upperFace = smoothstep(0.0, 0.75, -surfaceNormal.y);\n"
+    "    float qDome = (inward - 9.2 * domeScale) / (5.6 * domeScale);\n"
+    "    float domeEnv = exp(-qDome * qDome) * upperFace * smoothstep(0.65, 1.85, inward);\n"
+    "    result *= (1.0 - mix(0.196, 0.086, brightBg) * sizeGate * domeEnv * pressAmt);\n"
+    "    float lightSh = smoothstep(0.75, 1.80, inward) * (1.0 - smoothstep(4.5, 8.5, inward)) * upperFace * brightBg * sizeGate;\n"
+    "    result *= (1.0 - 0.032 * lightSh * pressAmt);\n"
+    "    if (pressAmt > 0.001 && inward < 12.0) {\n"
+    "      float lit = max(surfaceNormal.y, 0.0), opp = max(-surfaceNormal.y, 0.0);\n"
+    "      float lobe = lit * lit * lit + opp * opp * opp + 0.14;\n"
+    "      float insetPt = max(0.0, inward - 0.60);\n"
+    "      float ease = pow(max(1.0 - clamp(luma(result), 0.0, 1.0), 0.0), 0.30);\n"
+    "      float rimLight = pressAmt * lobe * ease * (0.205 * exp(-insetPt / 0.48) + 0.025 * exp(-insetPt / 1.8)) * (1.0 - dropHairline);\n"
+    "      result = mix(result, vec3(1.0), clamp(rimLight, 0.0, 1.0));\n"
+    "    }\n"
+    "    if (dropHairline > 0.001) {\n"
+    "      float across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.75);\n"
+    "      float shade = mix(mix(0.047, 0.161, brightBg), mix(0.063, 0.239, brightBg), across) * pressAmt;\n"
+    "      result = max(result - vec3(shade * dropHairline), vec3(0.0));\n"
+    "    }\n"
+    "  }\n"
+    "  result = clamp(result + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);\n"
+    "  float extUseCov = ext_cov;\n"
+    "  float contourDir = mix(1.0, tangency, v_misc.y);\n"
+    "  if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {\n"
+    "    float extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), mix(1.6, 2.2, regDarkContour));\n"
+    "    float extRegDir = mix(mix(0.30, 1.0, extAcross), extAcross, regDarkContour);\n"
+    "    float regExtCov = mb_bevel_cov(outward, u_scale, mix(0.28, 0.36, extAcross), mix(0.08, 0.14, extAcross));\n"
+    "    extUseCov = mix(ext_cov, regExtCov, regMix);\n"
+    "    contourDir = mix(contourDir, extRegDir, regMix);\n"
+    "  }\n"
+    "  float extA = extUseCov * contourStr * contourDir * v_opt.w;\n"
+    "  float visA = materialAlpha * v_opt.w;\n"
+    "  o = vec4(result * visA, clamp(visA + extA, 0.0, 1.0));\n"
+    "}\n";
+
 static const char *PVS =
     "#version 300 es\n"
     "void main() {\n"
@@ -3046,6 +4221,14 @@ static GLuint prog_flat;
 static GLint uf_vp, uf_base_inst = -1;
 static GLuint prog_rect;
 static GLint ur_vp = -1, ur_scale = -1, ur_top = -1, ur_fc = -1, ur_base_inst = -1;
+static GLuint prog_grad;
+static GLint ug_vp = -1, ug_scale = -1, ug_top = -1, ug_fc = -1, ug_base_inst = -1;
+static GLuint prog_pic;
+static GLint up_vp = -1, up_scale = -1, up_top = -1, up_fc = -1, up_base_inst = -1;
+static GLuint prog_shadow;
+static GLint us_vp = -1, us_scale = -1, us_top = -1, us_fc = -1, us_base_inst = -1;
+static GLuint prog_atlas;
+static GLint ua_vp = -1, ua_scale = -1, ua_top = -1, ua_fc = -1, ua_base_inst = -1;
 static GLint pu_src, pu_lv1, pu_lv2, pu_lv3, pu_a, pu_b, pu_c;
 static GLint adu_bd, adu_prev, adu_peak, adu_map, adu_uvc, adu_box, adu_param;
 static GLint adpu_bd, adpu_map, adpu_uvc, adpu_box;
@@ -3109,6 +4292,155 @@ static int is_simple_rect(const float *f, int32_t i) {
   return 1;
 }
 
+static int is_simple_grad(const float *f, int32_t i) {
+  const float *b = f + (size_t)i * MB_INST;
+  if (!(mb_kind_is(b[5], 16) && mb_box_finite(b) && b[2] >= 0.0f && b[3] >= 0.0f &&
+        b[20] == 0.0f && b[23] == 0.0f &&
+        b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f &&
+        isfinite(b[21]) && isfinite(b[22]))) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+}
+
+static int mb_inner_rclip_finite(const float *b) {
+  if (b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f) return 1;
+  for (int k = 0; k < 4; k++)
+    if (!(isfinite(b[24 + k]) && isfinite(b[28 + k]) && isfinite(b[60 + k]))) return 0;
+  return 1;
+}
+
+static double cur_scale;
+static int mb_layer_gl_dims(int id, int *w, int *h);
+
+static int pic_dims(int tid, int *w, int *h) {
+  if (tid > MB_LAYER_TEX) return mb_layer_gl_dims(tid - MB_LAYER_TEX, w, h);
+#ifdef MB_GL3D_IMAGE_DIMS
+  if (tid > 0 && tid <= MB_STREAM_TEX) return MB_GL3D_IMAGE_DIMS(tid, w, h);
+#endif
+  return 0;
+}
+
+static int is_simple_pic(const float *f, int32_t i, int tid) {
+#if MB_GLES_WIDE_GAMUT
+  (void)f;
+  (void)i;
+  (void)tid;
+  return 0;
+#else
+  if (tid <= 0 || !(cur_scale > 0.0)) return 0;
+  const float *b = f + (size_t)i * MB_INST;
+  if (!(mb_kind_is(b[5], 4) && mb_box_finite(b) && b[2] > 0.0f && b[3] > 0.0f &&
+        b[32] == 0.0f && b[6] <= 0.0f && b[7] <= 0.0f && b[22] == 0.0f &&
+        isfinite(b[12]) && isfinite(b[13]) && isfinite(b[14]) && isfinite(b[15]) &&
+        isfinite(b[36]) && isfinite(b[37]) && isfinite(b[38]) && isfinite(b[39]) &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
+  int iw = 0, ih = 0;
+  if (!pic_dims(tid, &iw, &ih) || iw <= 0 || ih <= 0) return 0;
+  float rx = fabsf(b[14]) * (float)iw / fmaxf(b[2] * (float)cur_scale, 1.0e-6f);
+  float ry = fabsf(b[15]) * (float)ih / fmaxf(b[3] * (float)cur_scale, 1.0e-6f);
+  if (fmaxf(rx, ry) > 1.004f) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  if (!mb_inner_rclip_finite(b)) return 0;
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+#endif
+}
+
+static int is_simple_shadow(const float *f, int32_t i) {
+#if MB_GLES_WIDE_GAMUT
+  (void)f;
+  (void)i;
+  return 0;
+#else
+  const float *b = f + (size_t)i * MB_INST;
+  if (!(mb_kind_is(b[5], 2) && mb_box_finite(b) && b[2] >= 0.0f && b[3] >= 0.0f &&
+        isfinite(b[7]) && b[7] >= 0.0f && b[32] == 0.0f && b[20] == 0.0f && b[23] == 0.0f &&
+        isfinite(b[12]) && isfinite(b[13]) && b[12] >= -0.5f &&
+        isfinite(b[36]) && isfinite(b[37]) && isfinite(b[38]) && isfinite(b[39]) &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  if (!mb_inner_rclip_finite(b)) return 0;
+  float grow = b[7] * 3.0f + 2.0f;
+  float qx0 = b[0] - grow, qy0 = b[1] - grow, qx1 = b[0] + b[2] + grow, qy1 = b[1] + b[3] + grow;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+#endif
+}
+
+static int is_simple_atlas(const float *f, int32_t i, int kind) {
+  const float *b = f + (size_t)i * MB_INST;
+  if (!(mb_kind_is(b[5], kind) && mb_box_finite(b) && b[2] > 0.0f && b[3] > 0.0f &&
+        b[32] == 0.0f && b[23] == 0.0f &&
+        isfinite(b[12]) && isfinite(b[13]) && isfinite(b[14]) && isfinite(b[15]) &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
+  if (kind == 1 && b[12] >= 16384.0f) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  if (!mb_inner_rclip_finite(b)) return 0;
+  float qx0 = b[0], qy0 = b[1], qx1 = b[0] + b[2], qy1 = b[1] + b[3];
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+}
+
+static int is_simple_liquid_fast(const float *f, int32_t i) {
+#if MB_GLES_WIDE_GAMUT
+  (void)f;
+  (void)i;
+  return 0;
+#else
+  const float *b = f + (size_t)i * MB_INST;
+  if (!(mb_kind_is(b[5], 6) && mb_box_finite(b) && b[2] > 0.0f && b[3] > 0.0f &&
+        b[23] == 0.0f && b[32] == 0.0f && b[13] >= 0.0f && b[7] >= 0.0f &&
+        isfinite(b[4]) && isfinite(b[6]) && isfinite(b[7]) &&
+        isfinite(b[8]) && isfinite(b[9]) && isfinite(b[10]) && isfinite(b[11]) &&
+        isfinite(b[12]) && isfinite(b[13]) && isfinite(b[14]) && isfinite(b[15]) &&
+        isfinite(b[21]) && isfinite(b[22]) &&
+        isfinite(b[36]) && isfinite(b[37]) && isfinite(b[38]) && isfinite(b[39]) &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
+  float cmax = fmaxf(b[8], fmaxf(b[9], b[10]));
+  float cmin = fminf(b[8], fminf(b[9], b[10]));
+  if (cmax - cmin > 0.08f) return 0;
+  float spot_raw = b[14] < -0.5f ? (-b[14] - 1.0f) : b[14];
+  if (spot_raw > 0.5f) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  float qx0 = b[0] - 2.0f, qy0 = b[1] - 2.0f, qx1 = b[0] + b[2] + 2.0f, qy1 = b[1] + b[3] + 2.0f;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+#endif
+}
+
+enum {
+  MB_FAST_NONE = 0,
+  MB_FAST_RECT = 1,
+  MB_FAST_GRAD = 2,
+  MB_FAST_PIC = 3,
+  MB_FAST_SHADOW = 4,
+  MB_FAST_ATLAS = 5,
+  MB_FAST_COUNT = 6,
+};
+
+static float cur_ox, cur_oy, cur_vpw, cur_vph;
+
+static int fast_kind_of(const float *f, int32_t i, int tid, int kind) {
+  if (!fast_rect_enabled() || cur_ox != 0.0f || cur_oy != 0.0f) return MB_FAST_NONE;
+  if (tid == 0 && kind == 0 && is_simple_rect(f, i)) return MB_FAST_RECT;
+  if (tid == 0 && kind == 16 && is_simple_grad(f, i)) return MB_FAST_GRAD;
+  if (tid > 0 && kind == 4 && is_simple_pic(f, i, tid)) return MB_FAST_PIC;
+  if (tid == 0 && kind == 2 && is_simple_shadow(f, i)) return MB_FAST_SHADOW;
+  if (tid == 0 && (kind == 1 || kind == 11) && is_simple_atlas(f, i, kind)) return MB_FAST_ATLAS;
+  return MB_FAST_NONE;
+}
+
 static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh, float cr, float cg, float cb) {
   if (vw <= 0.0f || vh <= 0.0f || !is_simple_rect(f, i)) return 0;
   const float *b = f + (size_t)i * MB_INST;
@@ -3139,6 +4471,7 @@ enum {
 };
 
 static int gl_liquid_plain_off;
+static int gl_liquid_fast_off;
 static int prog_group_of(int kind, float pad_w, float col_a) {
   if (kind == 5) return MB_PROG_FROSTED;
   // (a single liquid not clear, its alpha past the shader's smoothstep(0.105, ..) floor: never a droplet)
@@ -3177,6 +4510,7 @@ typedef struct {
   uint32_t ad_cur_sent;
 } kprog;
 static kprog progs[MB_PROGS];
+static kprog prog_liquid_fast;
 // (tests: a run of instances broken where their kind changes, as if each kind had a program of its own: what the
 // groups' runs must draw the same to the byte)
 static int gl_batch_split_kinds;
@@ -3205,6 +4539,11 @@ static void set_base_inst(int32_t first) {
     GLint loc = -2;
     if (gl_bound == prog_flat) loc = uf_base_inst;
     else if (gl_bound == prog_rect) loc = ur_base_inst;
+    else if (gl_bound == prog_grad) loc = ug_base_inst;
+    else if (gl_bound == prog_pic) loc = up_base_inst;
+    else if (gl_bound == prog_shadow) loc = us_base_inst;
+    else if (gl_bound == prog_atlas) loc = ua_base_inst;
+    else if (gl_bound == prog_liquid_fast.p) loc = prog_liquid_fast.base_inst;
     else
       for (int i = 0; i < MB_PROGS; i++)
         if (progs[i].p == gl_bound) {
@@ -3446,9 +4785,15 @@ static int in_layer_render;
 #define MB_SLOT_ADAPTIVE (MB_PROGS + 3)
 #define MB_SLOT_VEIL (MB_PROGS + 4)
 #define MB_SLOT_AD_PEAK (MB_PROGS + 5)
-#define MB_SLOTS (MB_PROGS + 6)
-// (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS)
-static GLuint vs_main, vs_main_ad, vs_main_glass, vs_post;
+#define MB_SLOT_GRAD (MB_PROGS + 6)
+#define MB_SLOT_PIC (MB_PROGS + 7)
+#define MB_SLOT_SHADOW (MB_PROGS + 8)
+#define MB_SLOT_ATLAS (MB_PROGS + 9)
+#define MB_SLOT_LIQUID_FAST (MB_PROGS + 10)
+#define MB_SLOTS (MB_PROGS + 11)
+// (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS,
+// 3 VS with MB_VS_ADAPTIVE 2, 4 VS_GRAD, 5 VS_PIC, 6 VS_SHADOW, 7 VS_ATLAS, 8 VS_LIQUID_FAST)
+static GLuint vs_main, vs_main_ad, vs_main_glass, vs_post, vs_grad, vs_pic, vs_shadow, vs_atlas, vs_liquid_fast;
 // (GL thread) a slot that exhausted its source builds stays unavailable until trim or a new context.
 static unsigned char prog_failed[MB_SLOTS];
 
@@ -3735,6 +5080,26 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
       prog_src f = {"rect", head_plain, VS, NULL, FS_RECT, 0};
       return f;
     }
+    case MB_SLOT_GRAD: {
+      prog_src f = {"grad", NULL, VS_GRAD, NULL, FS_GRAD, 4};
+      return f;
+    }
+    case MB_SLOT_PIC: {
+      prog_src f = {"pic", NULL, VS_PIC, NULL, FS_PIC, 5};
+      return f;
+    }
+    case MB_SLOT_SHADOW: {
+      prog_src f = {"shadow", NULL, VS_SHADOW, NULL, FS_SHADOW, 6};
+      return f;
+    }
+    case MB_SLOT_ATLAS: {
+      prog_src f = {"atlas", NULL, VS_ATLAS, NULL, FS_ATLAS, 7};
+      return f;
+    }
+    case MB_SLOT_LIQUID_FAST: {
+      prog_src f = {"liquid_fast", NULL, VS_LIQUID_FAST, NULL, FS_LIQUID_FAST, 8};
+      return f;
+    }
     case MB_SLOT_POST: {
       prog_src f = {"post", NULL, PVS, NULL, PFS, 2};
       return f;
@@ -3822,7 +5187,8 @@ static int ahead_rearm;
 // and skipped in O(1).
 static const int gl_progs_ahead_order[MB_SLOTS] = {
     MB_PROG_UI,       MB_SLOT_RECT,         MB_SLOT_FLAT,          MB_SLOT_POST,     MB_PROG_FROSTED,
-    MB_PROG_UI_AD,    MB_PROG_LIQUID_PLAIN, MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,
+    MB_PROG_UI_AD,    MB_PROG_LIQUID_PLAIN, MB_PROG_LIQUID_SINGLE, MB_SLOT_GRAD,     MB_SLOT_PIC,
+    MB_SLOT_SHADOW,   MB_SLOT_ATLAS,        MB_SLOT_LIQUID_FAST,   MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,
     MB_SLOT_AD_PEAK,  MB_PROG_LENS,         MB_PROG_LIQUID_MERGED,
 };
 _Static_assert(sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0] == MB_SLOTS,
@@ -4207,7 +5573,7 @@ static GLuint slot_prog(int slot, int mode) {
       return p;
     }
   }
-  GLuint *vs_slots[4] = {&vs_main, &vs_main_ad, &vs_post, &vs_main_glass};
+  GLuint *vs_slots[9] = {&vs_main, &vs_main_ad, &vs_post, &vs_main_glass, &vs_grad, &vs_pic, &vs_shadow, &vs_atlas, &vs_liquid_fast};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   GLuint p = link_prog_impl(&s, vs_slots[s.vs], mode != 0);
@@ -4297,17 +5663,125 @@ static void ensure_prog_rect_impl(int cache_only) {
   gl_inst_unit(prog_rect);
 }
 
+static void ensure_prog_grad_impl(int cache_only) {
+  if (prog_grad) return;
+  GLuint p = slot_prog(MB_SLOT_GRAD, cache_only);
+  if (!p) return;
+  prog_grad = p;
+  ug_vp = glGetUniformLocation(prog_grad, "u_vp");
+  ug_scale = glGetUniformLocation(prog_grad, "u_scale");
+  ug_top = glGetUniformLocation(prog_grad, "u_top");
+  ug_fc = glGetUniformLocation(prog_grad, "u_fc");
+  ug_base_inst = glGetUniformLocation(prog_grad, "u_base_inst");
+  gl_inst_unit(prog_grad);
+}
+
+static void ensure_prog_pic_impl(int cache_only) {
+  if (prog_pic) return;
+  GLuint p = slot_prog(MB_SLOT_PIC, cache_only);
+  if (!p) return;
+  prog_pic = p;
+  up_vp = glGetUniformLocation(prog_pic, "u_vp");
+  up_scale = glGetUniformLocation(prog_pic, "u_scale");
+  up_top = glGetUniformLocation(prog_pic, "u_top");
+  up_fc = glGetUniformLocation(prog_pic, "u_fc");
+  up_base_inst = glGetUniformLocation(prog_pic, "u_base_inst");
+  GLuint was = gl_bound;
+  gl_use(prog_pic);
+  GLint loc;
+  if ((loc = glGetUniformLocation(prog_pic, "u_img")) >= 0) glUniform1i(loc, 1);
+  if ((loc = glGetUniformLocation(prog_pic, "u_inst")) >= 0) glUniform1i(loc, 7);
+  if (was != prog_pic) gl_use(was);
+}
+
+static void ensure_prog_shadow_impl(int cache_only) {
+  if (prog_shadow) return;
+  GLuint p = slot_prog(MB_SLOT_SHADOW, cache_only);
+  if (!p) return;
+  prog_shadow = p;
+  us_vp = glGetUniformLocation(prog_shadow, "u_vp");
+  us_scale = glGetUniformLocation(prog_shadow, "u_scale");
+  us_top = glGetUniformLocation(prog_shadow, "u_top");
+  us_fc = glGetUniformLocation(prog_shadow, "u_fc");
+  us_base_inst = glGetUniformLocation(prog_shadow, "u_base_inst");
+  gl_inst_unit(prog_shadow);
+}
+
+static void ensure_prog_atlas_impl(int cache_only) {
+  if (prog_atlas) return;
+  GLuint p = slot_prog(MB_SLOT_ATLAS, cache_only);
+  if (!p) return;
+  prog_atlas = p;
+  ua_vp = glGetUniformLocation(prog_atlas, "u_vp");
+  ua_scale = glGetUniformLocation(prog_atlas, "u_scale");
+  ua_top = glGetUniformLocation(prog_atlas, "u_top");
+  ua_fc = glGetUniformLocation(prog_atlas, "u_fc");
+  ua_base_inst = glGetUniformLocation(prog_atlas, "u_base_inst");
+  GLuint was = gl_bound;
+  gl_use(prog_atlas);
+  GLint loc;
+  if ((loc = glGetUniformLocation(prog_atlas, "u_atlas")) >= 0) glUniform1i(loc, 0);
+  if ((loc = glGetUniformLocation(prog_atlas, "u_inst")) >= 0) glUniform1i(loc, 7);
+  if (was != prog_atlas) gl_use(was);
+}
+
+static void ensure_prog_liquid_fast_impl(int cache_only) {
+  if (prog_liquid_fast.p) return;
+  prog_liquid_fast = make_prog_impl(MB_SLOT_LIQUID_FAST, cache_only);
+}
+
 // Cold-start Android splash frames emit 6 instances (1 ground + 5 mascot SDF rects; Starting->Stacked emits 8 before
 // Home arrives). Frames with at most 16 instances reuse MB_PROG_UI instead of synchronously compiling auxiliary
-// fast-path programs (prog_rect / prog_flat) on the GL thread; they still pick them up immediately if gl_setup()
-// preloaded them from disk or gl_progs_ahead() finished linking them (mode 2: zero disk I/O or SHA-256 per frame).
+// fast-path programs (prog_rect / prog_flat / prog_grad / prog_pic / prog_shadow / prog_atlas / prog_liquid_fast) on
+// the GL thread; they still pick them up immediately if gl_setup() preloaded them from disk or gl_progs_ahead()
+// finished linking them (mode 2: zero disk I/O or SHA-256 per frame).
 #define MB_TINY_FRAME_PIECES 16
 
-// (GL thread) whether plain rects are drawn by a program of their own: taken from ahead if ready on tiny frames
-// (mode 2), and compiled synchronously only when `allow_compile` (larger frames).
+static int fast_slot_of(int fk) {
+  switch (fk) {
+    case MB_FAST_RECT: return MB_SLOT_RECT;
+    case MB_FAST_GRAD: return MB_SLOT_GRAD;
+    case MB_FAST_PIC: return MB_SLOT_PIC;
+    case MB_FAST_SHADOW: return MB_SLOT_SHADOW;
+    case MB_FAST_ATLAS: return MB_SLOT_ATLAS;
+    default: return -1;
+  }
+}
+
+static GLuint fast_prog_get(int fk) {
+  switch (fk) {
+    case MB_FAST_RECT: return prog_rect;
+    case MB_FAST_GRAD: return prog_grad;
+    case MB_FAST_PIC: return prog_pic;
+    case MB_FAST_SHADOW: return prog_shadow;
+    case MB_FAST_ATLAS: return prog_atlas;
+    default: return 0;
+  }
+}
+
+static int fast_prog_available(int fk, int allow_compile) {
+  if (fk == MB_FAST_NONE) return 0;
+  if (fast_prog_get(fk)) return 1;
+  int sl = fast_slot_of(fk);
+  return sl >= 0 && allow_compile && !prog_failed[sl];
+}
+
+// (GL thread) whether fast-path `fk` is ready to draw: taken from ahead if ready on tiny frames (mode 2), and
+// compiled synchronously only when `allow_compile` (larger frames).
+static int fast_prog_ready(int fk, int allow_compile) {
+  int mode = allow_compile ? 0 : 2;
+  switch (fk) {
+    case MB_FAST_RECT: ensure_prog_rect_impl(mode); return prog_rect ? MB_FAST_RECT : MB_FAST_NONE;
+    case MB_FAST_GRAD: ensure_prog_grad_impl(mode); return prog_grad ? MB_FAST_GRAD : MB_FAST_NONE;
+    case MB_FAST_PIC: ensure_prog_pic_impl(mode); return prog_pic ? MB_FAST_PIC : MB_FAST_NONE;
+    case MB_FAST_SHADOW: ensure_prog_shadow_impl(mode); return prog_shadow ? MB_FAST_SHADOW : MB_FAST_NONE;
+    case MB_FAST_ATLAS: ensure_prog_atlas_impl(mode); return prog_atlas ? MB_FAST_ATLAS : MB_FAST_NONE;
+    default: return MB_FAST_NONE;
+  }
+}
+
 static int prog_rect_ready(int allow_compile) {
-  ensure_prog_rect_impl(allow_compile ? 0 : 2);
-  return prog_rect != 0;
+  return fast_prog_ready(MB_FAST_RECT, allow_compile) != MB_FAST_NONE;
 }
 
 static void ensure_post_impl(int cache_only) {
@@ -4385,7 +5859,7 @@ static int gl_progs_ahead(unsigned gen) {
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
   char dir[512];
   int use_cache = prog_cache_dir_copy(dir) && nfmt > 0;
-  GLuint vs[4] = {0, 0, 0, 0};
+  GLuint vs[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   int made = 0;
   for (size_t i = 0; i < sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0]; i++) {
     int slot = gl_progs_ahead_order[i];
@@ -4443,7 +5917,7 @@ static int gl_progs_ahead(unsigned gen) {
     }
     pthread_mutex_unlock(&ahead_mu);
   }
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < 9; i++)
     if (vs[i]) glDeleteShader(vs[i]);
   return made;
 }
@@ -4457,6 +5931,11 @@ static void gl_preload_cached_progs(void) {
     if (!progs[g].p) progs[g] = make_prog_impl(g, 1);
   ensure_prog_flat_impl(1);
   ensure_prog_rect_impl(1);
+  ensure_prog_grad_impl(1);
+  ensure_prog_pic_impl(1);
+  ensure_prog_shadow_impl(1);
+  ensure_prog_atlas_impl(1);
+  ensure_prog_liquid_fast_impl(1);
   ensure_post_impl(1);
   ensure_ad_prog_impl(1);
   ensure_ad_peak_prog_impl(1);
@@ -4567,13 +6046,41 @@ static int gl_atlas_resize(int c, int side, int n) {
   int copy_side = gl_atlas_tex_side[c] < side ? gl_atlas_tex_side[c] : side;
   int copied = 1;
   if (keep > 0 && *tex) {
-    GLint read_was = 0;
+    GLint read_was = 0, pack_pbo = 0, unpack_pbo = 0;
+    GLint p_align = 4, p_row = 0, p_spx = 0, p_srow = 0;
+    GLint u_align = 4, u_row = 0, u_spx = 0, u_srow = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_was);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_pbo);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack_pbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &p_align);
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &p_row);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS, &p_spx);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &p_srow);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &u_align);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &u_row);
+    glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &u_spx);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS, &u_srow);
+    if (pack_pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (unpack_pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
     GLuint fb = 0;
     glGenFramebuffers(1, &fb);
     gl_bind_fb(GL_READ_FRAMEBUFFER, fb);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, t);
+    // Mobile GLES3 drivers (e.g. Adreno 840) can silently alias or corrupt layer > 0 on GL_TEXTURE_2D_ARRAY
+    // glCopyTexSubImage3D / glBlitFramebuffer for GL_R8; stage each dirty 512x512 plot via glReadPixels +
+    // glTexSubImage3D (matching Apple Metal PR #154's CPU slice copy).
+    uint8_t *buf = NULL;
+    size_t buf_cap = 0;
+    int read_r8_direct = -1;
     for (int i = 0; i < keep && copied; i++) {
       uint64_t mask = gl_atlas_written_plots[c][i];
       if (!mask) continue;
@@ -4584,17 +6091,54 @@ static int gl_atlas_resize(int c, int side, int n) {
         copied = 0;
         break;
       }
+      if (!c && read_r8_direct < 0) {
+        read_r8_direct = 0;
+#ifdef GL_IMPLEMENTATION_COLOR_READ_FORMAT
+        GLint rf = 0, rt = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &rf);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &rt);
+        if (rf == GL_RED && rt == GL_UNSIGNED_BYTE) read_r8_direct = 1;
+#endif
+      }
+      GLenum read_fmt = (!c && read_r8_direct == 1) ? GL_RED : GL_RGBA;
+      size_t read_bpp = read_fmt == GL_RED ? 1u : 4u;
       for (int b = 0; mask; b++, mask >>= 1) {
         if (!(mask & 1)) continue;
         int x = (b % grid) << 9, y = (b / grid) << 9;
         if (x >= copy_side || y >= copy_side) continue;
         int w = copy_side - x < 512 ? copy_side - x : 512;
         int h = copy_side - y < 512 ? copy_side - y : 512;
-        glCopyTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, y, i, x, y, w, h);
+        size_t px_n = (size_t)w * (size_t)h;
+        size_t need = px_n * read_bpp;
+        if (need > buf_cap) {
+          uint8_t *nb = (uint8_t *)realloc(buf, need);
+          if (!nb) {
+            copied = 0;
+            break;
+          }
+          buf = nb;
+          buf_cap = need;
+        }
+        glReadPixels(x, y, w, h, read_fmt, GL_UNSIGNED_BYTE, buf);
+        if (!c && read_fmt == GL_RGBA) {
+          for (size_t j = 0; j < px_n; j++) buf[j] = buf[j * 4u];
+        }
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, y, i, w, h, 1, c ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, buf);
       }
     }
+    free(buf);
     gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)read_was);
     glDeleteFramebuffers(1, &fb);
+    glPixelStorei(GL_PACK_ALIGNMENT, p_align);
+    glPixelStorei(GL_PACK_ROW_LENGTH, p_row);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, p_spx);
+    glPixelStorei(GL_PACK_SKIP_ROWS, p_srow);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, u_align);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, u_row);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, u_spx);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, u_srow);
+    if (pack_pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack_pbo);
+    if (unpack_pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpack_pbo);
   }
   GLenum copy_err = glGetError();
   if (!copied || copy_err != GL_NO_ERROR) {
@@ -4666,14 +6210,23 @@ static void gl_setup(void) {
   gs_lost();
   ahead_reset();
   gl_surface_told();
-  vs_main = vs_main_ad = vs_main_glass = vs_post = 0;
+  vs_main = vs_main_ad = vs_main_glass = vs_post = vs_grad = vs_pic = vs_shadow = vs_atlas = vs_liquid_fast = 0;
   memset(progs, 0, sizeof progs);
+  memset(&prog_liquid_fast, 0, sizeof prog_liquid_fast);
   prog_cur = NULL;
   prog_flat = 0;
   uf_vp = -1;
   prog_rect = 0;
+  prog_grad = 0;
+  prog_pic = 0;
+  prog_shadow = 0;
+  prog_atlas = 0;
   memset(prog_failed, 0, sizeof prog_failed);
   ur_vp = ur_scale = ur_top = ur_fc = -1;
+  ug_vp = ug_scale = ug_top = ug_fc = -1;
+  up_vp = up_scale = up_top = up_fc = -1;
+  us_vp = us_scale = us_top = us_fc = -1;
+  ua_vp = ua_scale = ua_top = ua_fc = -1;
   post = 0;
   ad_prog = 0;
   ad_peak_prog = 0;
@@ -4688,7 +6241,7 @@ static void gl_setup(void) {
   canvas_lost();
   // (a context made anew: its textures gone with the old one, made again as a frame needs them)
   inst_tex_forget();
-  uf_base_inst = ur_base_inst = -1;
+  uf_base_inst = ur_base_inst = ug_base_inst = up_base_inst = us_base_inst = ua_base_inst = -1;
   gl_bound = base_loc_of_prog = 0;
   base_known = 0;
   glGenVertexArrays(1, &vao);
@@ -4753,7 +6306,6 @@ static level lv[5];
 static int lv_w, lv_h;
 static level lens_lv[4];
 static int lens_w, lens_h, cur_lens_ph;
-static float cur_ox, cur_oy, cur_vpw, cur_vph;
 // (u_fc: the surface's pixel a level's (0, 0) is, while glass is drawn into lv[0] off the surface: lookahead_chain)
 static float cur_fcx, cur_fcy;
 static int lv_shrink_frames, lv_win_max_w, lv_win_max_h;
@@ -5398,9 +6950,9 @@ static int glass_unseen(const float *f, int32_t start, int32_t end, int32_t coun
     const float *b = f + (size_t)i * MB_INST;
     int k = (int)(b[5] + 0.5f);
     if (k == 12) continue;
-    if (b[20] < 0.0f && b[20] != tid) other_glass = 1;
+    if (mb_is_glass_capture(k, b[20]) && b[20] != tid) other_glass = 1;
     int reads = 0;
-    if (b[20] == tid) {
+    if (mb_is_glass_capture(k, b[20]) && b[20] == tid) {
       // (its capture's glass again: its own bounds, as far out as liquid's merge reaches)
       float g = pad + fmaxf(b[23], 0.0f) + 8.0f;
       if (b[32] != 0.0f || (fmaxf(b[0], b[0] + b[2]) + g > 0.0f && fminf(b[0], b[0] + b[2]) - g < vw &&
@@ -5493,7 +7045,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   }
   for (int32_t i = end; (kind == 5 || unmerged_liquid) && i < count; i++) {
     const float *b = f + i * MB_INST;
-    if (b[20] != a[20]) continue;
+    if (!mb_is_glass_capture((int)(b[5] + 0.5f), b[20]) || b[20] != a[20]) continue;
     if (kind == 5 && b[12] + b[13] + b[14] > 0.0f) has_rim = 1;
     float bx0, by0, bx1, by1;
     if (unmerged_liquid) {
@@ -5754,6 +7306,7 @@ static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
 static float drawing_blur_layer(void);
 static int use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
+static int use_glass_run_prog(const float *f, int32_t start, int32_t end, int allow_fast_compile);
 static void draw_glass_run(int32_t start, int32_t count, int kind, int merged_liquid, int gs_merged);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
@@ -5776,6 +7329,31 @@ static int band_lv_on, band_lv_x, band_lv_y, band_lv_sx0, band_lv_sy0, band_lv_s
 // into it first and the copy taken after. Where the frame is drawn in part (cut_on), only within the part (each of
 // the parts drawn at once that meets the copy, chain_draw_into_lv0): target_fb holds the frame before outside it (that
 // glass drawn there already), and the frame draws nothing there. This, within lv[0]'s [sx0, sx1) x [sy0, sy1).
+static void use_fast_prog(int fk, unsigned *u_gen) {
+  GLuint p = 0;
+  GLint u_vp = -1, u_sc = -1, u_t = -1, u_f = -1;
+  switch (fk) {
+    case MB_FAST_RECT:   p = prog_rect;   u_vp = ur_vp; u_sc = ur_scale; u_t = ur_top; u_f = ur_fc; break;
+    case MB_FAST_GRAD:   p = prog_grad;   u_vp = ug_vp; u_sc = ug_scale; u_t = ug_top; u_f = ug_fc; break;
+    case MB_FAST_PIC:    p = prog_pic;    u_vp = up_vp; u_sc = up_scale; u_t = up_top; u_f = up_fc; break;
+    case MB_FAST_SHADOW: p = prog_shadow; u_vp = us_vp; u_sc = us_scale; u_t = us_top; u_f = us_fc; break;
+    case MB_FAST_ATLAS:  p = prog_atlas;  u_vp = ua_vp; u_sc = ua_scale; u_t = ua_top; u_f = ua_fc; break;
+    default: return;
+  }
+  if (prog_now != p) {
+    prog_now = p;
+    prog_cur = NULL;
+    gl_use(p);
+  }
+  if (!u_gen || *u_gen != prog_gen) {
+    if (u_gen) *u_gen = prog_gen;
+    if (u_vp >= 0) glUniform2f(u_vp, (float)cur_w, (float)cur_h);
+    if (u_sc >= 0) glUniform1f(u_sc, (float)cur_scale);
+    if (u_t >= 0) glUniform1f(u_t, (float)(vy0 + vhp));
+    if (u_f >= 0) glUniform3f(u_f, cur_fcx, cur_fcy, drawing_blur_layer());
+  }
+}
+
 static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int sy0, int sx1, int sy1) {
   int top = vy0 + vhp;
   // (the surface's pixels, top down, that instances are culled to)
@@ -5812,7 +7390,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       // (as the frame draws a run of the capture bound again: no capture made, the mask advanced on)
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
-        if (!use_prog(glass_run_prog(fbuf, o->start, o->end))) continue;
+        if (!use_glass_run_prog(fbuf, o->start, o->end, c->allow_fast)) continue;
         draw_glass_run(o->start, o->end - o->start, kind, kind == 6 && a[23] > 0.0f, 0);
         lookahead_chain_more++;
       }
@@ -5827,24 +7405,16 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       prog_gen++;
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
-        if (!use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]))) continue;
+        if (!use_glass_run_prog(fbuf, c->start[g], c->end[g], c->allow_fast)) continue;
         draw_glass_run(c->start[g], c->end[g] - c->start[g], kind, merged_liquid, 0);
       }
       continue;
     }
-    int tid = (int)a[20];
+    int tid = mb_inst_tid(kind, a[20]);
     GLuint t = tid ? image_tex(tid) : stand_tex;
     if (!t) continue;
     if (o->fast) {
-      if (prog_now != prog_rect) {
-        prog_now = prog_rect;
-        prog_cur = NULL;
-        gl_use(prog_rect);
-      }
-      glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
-      glUniform1f(ur_scale, (float)cur_scale);
-      glUniform1f(ur_top, (float)(vy0 + vhp));
-      glUniform3f(ur_fc, cur_fcx, cur_fcy, drawing_blur_layer());
+      use_fast_prog(o->fast, NULL);
     } else {
       if (!use_prog(prog_group_of(kind, a[23], a[11]))) continue;
     }
@@ -7605,7 +9175,10 @@ static int floor_reads_before(const float *f, int32_t fl, int32_t start, int32_t
 static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *donor_of) {
   if (fl <= 0) return 1;
   int glass_before = 0;
-  for (int32_t i = 0; i < fl && !glass_before; i++) glass_before = f[(size_t)i * MB_INST + 20] < 0.0f;
+  for (int32_t i = 0; i < fl && !glass_before; i++) {
+    const float *bi = f + (size_t)i * MB_INST;
+    glass_before = mb_is_glass_capture((int)(bi[5] + 0.5f), bi[20]);
+  }
   float early[MB_ADAPTIVE_MAX * 4];
   int early_n = glass_before ? floor_early_ad_boxes(f, fl, early, MB_ADAPTIVE_MAX) : 0;
   int glass_since = 0, in_blur = 0, later_ad = 0;
@@ -7624,8 +9197,8 @@ static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *
     if (ki == 14) in_blur++;
     else if (ki == 15 && in_blur > 0) in_blur--;
     else if (ki == 8 && i >= lens_end) lens_end = i + 1 + (int32_t)fmaxf(bi[12] + 0.5f, 0.0f);
-    else if (bi[20] < 0.0f && floor_glass_binds(bi, in_blur > 0 || i < lens_end)) glass_since = 1;
-    float t = f[(size_t)i * MB_INST + 20];
+    else if (mb_is_glass_capture(ki, bi[20]) && floor_glass_binds(bi, in_blur > 0 || i < lens_end)) glass_since = 1;
+    float t = mb_is_glass_capture(ki, bi[20]) ? bi[20] : 0.0f;
     float dt = (donor_of && donor_of[i] < 0) ? (float)donor_of[i] : 0.0f;
     for (int q = 0; q < 2; q++) {
       float v = q == 0 ? t : dt;
@@ -7641,8 +9214,9 @@ static int under_floor_ok(const float *f, int32_t fl, int32_t start, const int *
   }
   if (nt == 0) return 1;
   for (int32_t i = 0; i < fl; i++) {
-    float t = f[(size_t)i * MB_INST + 20];
-    if (t >= 0.0f) continue;
+    const float *bi = f + (size_t)i * MB_INST;
+    float t = bi[20];
+    if (!mb_is_glass_capture((int)(bi[5] + 0.5f), t)) continue;
     for (int u = 0; u < nt; u++) {
       if (tids[u] == t) return 0;
     }
@@ -7669,24 +9243,27 @@ static uint32_t main_floor_skipped, clear_skipped;
 static int floor_inert(const float *b, int donor) {
   int k = (int)(b[5] + 0.5f);
   if (k == 5 || k == 6 || k == 8 || k == 9 || k == 12 || k == 13 || k == 14 || k == 15) return 0;
-  if (b[20] < 0.0f || b[20] > (float)MB_STREAM_TEX || donor != 0) return 0;
+  int tid = mb_inst_tid(k, b[20]);
+  if (tid < 0 || tid > MB_STREAM_TEX || donor != 0) return 0;
   // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
-  if (b[20] > 0.0f && !image_tex((int)b[20])) return 0;
+  if (tid > 0 && !image_tex(tid)) return 0;
   return !inst_inked(b);
 }
 
-// Whether instance i of f, under a floor, would be drawn by a program already made (nothing compiled, no GL call): a
-// plain rect by its own (prog_rect), its flat bands by prog_flat (bands.h), where the frame would compile them
-// (`compile`: more than MB_TINY_FRAME_PIECES pieces, not failed before); else, and the rest, by its group's
-// (prog_group_of). One not made yet is drawn as the frame would be without the floor: what its first use compiles
-// made, a program that fails telling the frame missing (use_prog).
 static int floor_prog_ready(const float *f, int32_t i, int compile) {
   const float *b = f + (size_t)i * MB_INST;
   int k = (int)(b[5] + 0.5f);
+  int tid = mb_inst_tid(k, b[20]);
   if (mb_band_kind(f, i) && !prog_flat && compile && !prog_failed[MB_SLOT_FLAT]) return 0;
-  if (b[20] == 0.0f && k == 0 && fast_rect_enabled() && is_simple_rect(f, i)) {
-    if (prog_rect) return 1;
-    if (compile && !prog_failed[MB_SLOT_RECT]) return 0;
+  int fk = fast_kind_of(f, i, tid, k);
+  if (fk) {
+    if (fast_prog_get(fk)) return 1;
+    if (compile && !prog_failed[fast_slot_of(fk)]) return 0;
+  }
+  if (k == 6 && fast_rect_enabled() && !gl_liquid_plain_off && !gl_liquid_fast_off &&
+      gthrough <= 0.5f && cur_ox == 0.0f && cur_oy == 0.0f && is_simple_liquid_fast(f, i)) {
+    if (prog_liquid_fast.p) return 1;
+    if (compile && !prog_failed[MB_SLOT_LIQUID_FAST]) return 0;
   }
   return progs[prog_group_of(k, b[23], b[11])].p != 0;
 }
@@ -7715,9 +9292,10 @@ static void floor_dep_of_px(int px0, int py0, int px1, int py1, float dep[4]) {
 static int floor_bars(const float *b) {
   int k = (int)(b[5] + 0.5f);
   if (k == 12) return 0;
-  if (k == 9 || k == 13 || b[20] > (float)MB_STREAM_TEX) return 1;
+  int tid = mb_inst_tid(k, b[20]);
+  if (k == 9 || k == 13 || tid > MB_STREAM_TEX) return 1;
   // (a decoded image's texture looked up, nothing made: image_tex at or below MB_STREAM_TEX)
-  return b[20] > 0.0f && !image_tex((int)b[20]);
+  return tid > 0 && !image_tex(tid);
 }
 
 // The surface's pass's floor within dep (floor_dep_of_px's): the last instance whose own pixels cover every pixel of
@@ -7954,12 +9532,16 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
         }
         continue;
       }
-      int is_glass = tid < 0.0f;
+      int is_glass = mb_is_glass_capture(k, tid);
       int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+        while (run > 0) {
+          const float *pr = f + (size_t)(run - 1) * MB_INST;
+          if (!mb_is_glass_capture((int)(pr[5] + 0.5f), pr[20]) || pr[20] != tid) break;
+          run--;
+        }
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -7972,12 +9554,14 @@ static int under_dep_rect(const float *f, int32_t start, int32_t count, const Gr
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+          const float *bj = f + (size_t)j * MB_INST;
+          if (mb_is_glass_capture((int)(bj[5] + 0.5f), bj[20]) && bj[20] == tid) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
-          int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
-          if (ek == 8 || ek == 14 || ek == 15) break;
+        while (run_end < count) {
+          const float *be = f + (size_t)run_end * MB_INST;
+          int ek = (int)(be[5] + 0.5f);
+          if (!mb_is_glass_capture(ek, be[20]) || be[20] != tid) break;
           run_end++;
         }
         int saved_cut = cut_on;
@@ -8050,7 +9634,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          int32_t jtid = mb_inst_tid((int)(bj[5] + 0.5f), bj[20]);
           if (jtid > MB_LAYER_TEX) {
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return 0;
           } else if (jtid > MB_STREAM_TEX) return 0;
@@ -8078,8 +9662,8 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
-    mb_glass_copy_taken(&copies, tid, picked);
-    int32_t itid = (int32_t)tid;
+    mb_glass_copy_taken_kind(&copies, k, tid, picked);
+    int32_t itid = mb_inst_tid(k, tid);
     if (itid > MB_LAYER_TEX) {
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
@@ -8221,7 +9805,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       if (lhit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          int32_t jtid = (int32_t)bj[20];
+          int32_t jtid = mb_inst_tid((int)(bj[5] + 0.5f), bj[20]);
           if (jtid > MB_LAYER_TEX) {
             if (!mb_layer_gl_tex(jtid - MB_LAYER_TEX)) return NULL;
           } else if (jtid > MB_STREAM_TEX) return NULL;
@@ -8256,8 +9840,8 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       take = (in_blur > 0 && blur_hit) || reaches(f, i, run, dep);
     }
     if (!take) continue;
-    mb_glass_copy_taken(&copies, tid, matched);
-    int32_t itid = (int32_t)tid;
+    mb_glass_copy_taken_kind(&copies, k, tid, matched);
+    int32_t itid = mb_inst_tid(k, tid);
     if (itid > MB_LAYER_TEX) {
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return NULL;
     } else if (itid > MB_STREAM_TEX) return NULL;
@@ -8380,7 +9964,7 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
       }
       case 41: case 42: case 43: break;
       case 20:
-        if (u[20] < 0.0f && s[20] < 0.0f) {
+        if (mb_is_glass_capture(kind, u[20]) && mb_is_glass_capture(kind, s[20])) {
           int found = 0;
           for (int q = 0; q < tm->n; q++) {
             if (bits_eq(tm->from[q], s[20]) || bits_eq(tm->to[q], u[20])) {
@@ -8736,7 +10320,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       k += 1 + cn;
       continue;
     }
-    int t = (int)pk[20];
+    int t = mb_inst_tid(kk, pk[20]);
     if (t < 0) {
       if (kk == 5 && pk[22] < -0.5f && pk[11] <= 0.001f) has_elig_cand = 1;
       int found = 0;
@@ -8797,7 +10381,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
       i += 1 + child_n;
       continue;
     }
-    int tid = (int)p[20];
+    int tid = mb_inst_tid(kind, p[20]);
     if (tid < 0 && kind == 5 && p[22] < -0.5f && n_elig < MB_MAX_DONORS &&
         p[11] <= 0.001f && p[15] >= 0.999f && fabsf(p[6] - 1.0f) <= 0.001f &&
         p[12] == 0.0f && p[13] == 0.0f && p[14] == 0.0f && p[32] == 0.0f &&
@@ -8917,7 +10501,7 @@ static int compute_donor_plan(const float *f, int32_t count, float vp_w, float v
                     continue;
                   }
                   float tid_j = bj[20];
-                  if (tid_j < 0.0f) {
+                  if (mb_is_glass_capture(kj, tid_j)) {
                     if (!has_prev_tid || tid_j != prev_tid_j) {
                       run_j = j;
                       prev_tid_j = tid_j;
@@ -9235,10 +10819,16 @@ static int region_untouched_in_range(const float *f, int32_t from, int32_t to, i
       continue;
     }
     int32_t rj = j;
-    if (b[20] < 0.0f) {
-      if (run_j < 0 || b[20] != run_tid || j == 0 || f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
+    if (mb_is_glass_capture(kind, b[20])) {
+      if (run_j < 0 || b[20] != run_tid || j == 0 ||
+          !mb_is_glass_capture((int)(f[(size_t)(j - 1) * MB_INST + 5] + 0.5f), f[(size_t)(j - 1) * MB_INST + 20]) ||
+          f[(size_t)(j - 1) * MB_INST + 20] != b[20]) {
         run_j = j;
-        while (run_j > 0 && f[(size_t)(run_j - 1) * MB_INST + 20] == b[20]) run_j--;
+        while (run_j > 0) {
+          const float *pr = f + (size_t)(run_j - 1) * MB_INST;
+          if (!mb_is_glass_capture((int)(pr[5] + 0.5f), pr[20]) || pr[20] != b[20]) break;
+          run_j--;
+        }
         run_tid = b[20];
       }
       rj = run_j;
@@ -9400,12 +10990,12 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       j += 1 + cn;
       continue;
     }
-    int tid = (int)b[20];
+    int tid = mb_inst_tid(kind, b[20]);
     if (tid < 0) {
       int32_t e = j + 1;
-      while (e < to && (int)f[(size_t)e * MB_INST + 20] == tid) {
+      while (e < to) {
         int ek = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
-        if (ek == 8 || ek == 14 || ek == 15) break;
+        if (ek == 8 || ek == 14 || ek == 15 || mb_inst_tid(ek, f[(size_t)e * MB_INST + 20]) != tid) break;
         e++;
       }
       int touches = !region_untouched_in_range(f, j, e, count, box);
@@ -9459,16 +11049,17 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
     // a run as the frame draws it (draw_into_rects): one picture, one program, one donor, rects by the rect program or
     // not
     int grp = prog_group_of(kind, b[23], b[11]);
-    int fast = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(f, j) && prog_rect_ready(allow);
+    int fk_want = fast_kind_of(f, j, tid, kind);
+    int fast = fk_want ? fast_prog_ready(fk_want, allow) : MB_FAST_NONE;
     int run_donor = donor_of ? donor_of[j] : 0;
     int32_t e = j + 1;
-    while (e < pieces && (int)f[(size_t)e * MB_INST + 20] == tid) {
+    while (e < pieces) {
       int k = (int)(f[(size_t)e * MB_INST + 5] + 0.5f);
-      if (k == 8 || k == 14 || k == 15) break;
+      if (k == 8 || k == 14 || k == 15 || mb_inst_tid(k, f[(size_t)e * MB_INST + 20]) != tid) break;
       if (prog_group_of(k, f[(size_t)e * MB_INST + 23], f[(size_t)e * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind)) break;
-      if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
-          is_simple_rect(f, e) != fast)
-        break;
+      int ek_want = fast_kind_of(f, e, tid, k);
+      int ek_fast = (ek_want && fast_prog_available(ek_want, allow)) ? ek_want : MB_FAST_NONE;
+      if (ek_fast != fast) break;
       if ((donor_of ? donor_of[e] : 0) != run_donor) break;
       e++;
     }
@@ -9887,24 +11478,7 @@ static float drawing_blur_layer(void) {
   return 0.0f;
 }
 
-static int use_prog(int group) {
-  int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
-  kprog *k = &progs[g];
-  // (made on first use: gl_setup compiles none)
-  if (!k->p) {
-    *k = make_prog(g);
-    if (!k->p && g == MB_PROG_LIQUID_PLAIN) {
-      // The general single-liquid program also draws every non-droplet.
-      k = &progs[MB_PROG_LIQUID_SINGLE];
-      if (!k->p) *k = make_prog(MB_PROG_LIQUID_SINGLE);
-    }
-    if (!k->p) {
-      if (g == MB_PROG_FROSTED || g == MB_PROG_LIQUID_MERGED || g == MB_PROG_LIQUID_SINGLE ||
-          g == MB_PROG_LIQUID_PLAIN) gl_glass_failed = 1;
-      encode_missing = 1;
-      return 0;
-    }
-  }
+static int use_kprog(kprog *k) {
   prog_cur = k;
   int need_all = (k->gen != prog_gen);
   int need_ad_cur = (k->ad_cur >= 0 && k->ad_cur_sent != ad_cur_mask);
@@ -9945,6 +11519,42 @@ static int use_prog(int group) {
     glUniform1i(k->ad_cur, (int)ad_cur_mask);
   }
   return 1;
+}
+
+static int use_prog(int group) {
+  int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
+  kprog *k = &progs[g];
+  // (made on first use: gl_setup compiles none)
+  if (!k->p) {
+    *k = make_prog(g);
+    if (!k->p && g == MB_PROG_LIQUID_PLAIN) {
+      // The general single-liquid program also draws every non-droplet.
+      k = &progs[MB_PROG_LIQUID_SINGLE];
+      if (!k->p) *k = make_prog(MB_PROG_LIQUID_SINGLE);
+    }
+    if (!k->p) {
+      if (g == MB_PROG_FROSTED || g == MB_PROG_LIQUID_MERGED || g == MB_PROG_LIQUID_SINGLE ||
+          g == MB_PROG_LIQUID_PLAIN) gl_glass_failed = 1;
+      encode_missing = 1;
+      return 0;
+    }
+  }
+  return use_kprog(k);
+}
+
+static int use_glass_run_prog(const float *f, int32_t start, int32_t end, int allow_fast_compile) {
+  if (fast_rect_enabled() && !gl_liquid_plain_off && !gl_liquid_fast_off &&
+      gthrough <= 0.5f && cur_ox == 0.0f && cur_oy == 0.0f && !prog_failed[MB_SLOT_LIQUID_FAST]) {
+    int ok = 1;
+    for (int32_t j = start; j < end; j++) {
+      if (!is_simple_liquid_fast(f, j)) { ok = 0; break; }
+    }
+    if (ok) {
+      ensure_prog_liquid_fast_impl(allow_fast_compile ? 0 : 2);
+      if (prog_liquid_fast.p) return use_kprog(&prog_liquid_fast);
+    }
+  }
+  return use_prog(glass_run_prog(f, start, end));
 }
 
 static void main_bindings(void);
@@ -10002,7 +11612,8 @@ static void canvas_shown(void);
 static int views_drawn_in(void) {
   if (!(active_scan_flags & MB_SCAN_POS_TEX)) return 0;
   for (int32_t i = 0; i < kept_count; i++) {
-    int tid = (int)fbuf[i * MB_INST + 20];
+    int k = (int)(fbuf[i * MB_INST + 5] + 0.5f);
+    int tid = mb_inst_tid(k, fbuf[i * MB_INST + 20]);
     if (tid <= MB_VIEW_TEX || tid > MB_LAYER_TEX) continue;
 #ifdef MB_VIEWS_UNDER
     if (view_under(tid)) continue;
@@ -10049,6 +11660,14 @@ static MBOffLayer *gl_layer_find(int id) {
 static GLuint mb_layer_gl_tex(int id) {
   MBOffLayer *l = gl_layer_find(id);
   return l ? l->tex : 0;
+}
+
+static int mb_layer_gl_dims(int id, int *w, int *h) {
+  MBOffLayer *l = gl_layer_find(id);
+  if (!l || !l->tex || l->pw <= 0 || l->ph <= 0) return 0;
+  *w = l->pw;
+  *h = l->ph;
+  return 1;
 }
 
 static int flip_layer_instances(float *buf, int32_t count, int only_tid);
@@ -11898,7 +13517,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   if (active_scan_flags & (MB_SCAN_BLUR_LAYER | MB_SCAN_HOLE | MB_SCAN_POS_TEX)) {
     for (int32_t i = 0; i < count; i++) {
       const float *a = fbuf + (size_t)i * MB_INST;
-      int k = (int)(a[5] + 0.5f), tid = (int)a[20];
+      int k = (int)(a[5] + 0.5f), tid = mb_inst_tid(k, a[20]);
       if (k == 12) continue;
       // (an offscreen layer there, above MB_LAYER_TEX, is a picture as any: this rests on every write to one having
       // called canvas_invalidate, layer_changed, so the run holds only frames that showed it as it is now)
@@ -11929,8 +13548,10 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
         fail_sub = 0x20000000u;
       } else {
         int total_glass = 0;
-        for (int32_t i = 0; i < count; i++)
-          if (fbuf[(size_t)i * MB_INST + 20] < 0.0f) total_glass++;
+        for (int32_t i = 0; i < count; i++) {
+          const float *gi = fbuf + (size_t)i * MB_INST;
+          if (mb_is_glass_capture((int)(gi[5] + 0.5f), gi[20])) total_glass++;
+        }
         fail_sub = total_glass > MB_GLASS_GROUPS_MAX ? (0x10000000u | (uint32_t)total_glass) : 0x30000000u;
       }
     }
@@ -12434,6 +14055,7 @@ static int64_t gl_solid_step(int64_t until, int64_t now, int flags) {
     prog_failed[MB_PROG_LIQUID_PLAIN] = 0;
     prog_failed[MB_PROG_LIQUID_SINGLE] = 0;
     prog_failed[MB_PROG_LIQUID_MERGED] = 0;
+    prog_failed[MB_SLOT_LIQUID_FAST] = 0;
     slots_invalidate();
     canvas_invalidate();
     pictures_missing = 1;
@@ -12857,13 +14479,13 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         s0 += 1 + cn;
         continue;
       }
-      int stid = (int)fbuf[s0 * MB_INST + 20];
+      int stid = mb_inst_tid(sk, fbuf[s0 * MB_INST + 20]);
       int32_t e0 = s0 + 1;
       if (scan_bd == 0 && stid < 0) {
         any_glass = 1;
-        while (e0 < pieces && (int)fbuf[e0 * MB_INST + 20] == stid) {
+        while (e0 < pieces) {
           int ek = (int)(fbuf[e0 * MB_INST + 5] + 0.5f);
-          if (ek == 8 || ek == 14 || ek == 15) break;
+          if (ek == 8 || ek == 14 || ek == 15 || mb_inst_tid(ek, fbuf[e0 * MB_INST + 20]) != stid) break;
           e0++;
         }
         if (stid != scan_bound) {
@@ -13154,11 +14776,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     int la_hits_n = 0;
     donor_slot_mask = 0;
     lookahead_slot_mask = 0;
-    unsigned rect_u_gen = prog_gen - 1;
+    unsigned fast_u_gen[MB_FAST_COUNT];
+    for (int fi = 0; fi < MB_FAST_COUNT; fi++) fast_u_gen[fi] = prog_gen - 1;
     GLuint tex1_now = 0;
     while (start < pieces) {
-      int tid = (int)fbuf[start * MB_INST + 20];
       int kind = (int)(fbuf[start * MB_INST + 5] + 0.5f);
+      int tid = mb_inst_tid(kind, fbuf[start * MB_INST + 20]);
       // Only carry a binding across ordinary runs. Captures, lenses, layers and
       // external picture callbacks may all change texture units, even on a skipped run.
       if (tid < 0 || tid > MB_STREAM_TEX || mb_glass_binding_boundary(kind)) tex1_now = 0;
@@ -13439,7 +15062,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             for (int32_t j = start + 1 + child_n; can_cull && j < pieces; j++) {
               const float *jb = fbuf + (size_t)j * MB_INST;
               int jk = (int)(jb[5] + 0.5f);
-              if ((int)jb[20] < 0) break;
+              if (mb_is_glass_capture(jk, jb[20])) break;
               if (jk == 8) {
                 int32_t cn = (int32_t)(jb[12] + 0.5f);
                 if (cn < 0) cn = 0;
@@ -13461,8 +15084,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             // (an image among its children with no texture yet: the frame is not kept as drawn whole, as when the
             // lens is drawn: apple_render.m's culled lens)
             for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
-              int ctid = (int)fbuf[ci * MB_INST + 20];
               int ck = (int)(fbuf[ci * MB_INST + 5] + 0.5f);
+              int ctid = mb_inst_tid(ck, fbuf[ci * MB_INST + 20]);
               if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid <= 0 ||
                   ctid > MB_STREAM_TEX)
                 continue;
@@ -13498,17 +15121,18 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         prog_gen++;
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
-          int ctid = (int)fbuf[cs * MB_INST + 20];
           int ck = (int)(fbuf[cs * MB_INST + 5] + 0.5f);
+          int ctid = mb_inst_tid(ck, fbuf[cs * MB_INST + 20]);
           if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid < 0) {
             cs++;
             continue;
           }
           int cgrp = prog_group_of(ck, fbuf[cs * MB_INST + 23], fbuf[cs * MB_INST + 11]);
           int32_t ce = cs + 1;
-          while (ce < cend_all && (int)fbuf[ce * MB_INST + 20] == ctid) {
+          while (ce < cend_all) {
             int kk = (int)(fbuf[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
+            if (mb_inst_tid(kk, fbuf[ce * MB_INST + 20]) != ctid) break;
             if (prog_group_of(kk, fbuf[ce * MB_INST + 23], fbuf[ce * MB_INST + 11]) != cgrp || (gl_batch_split_kinds && kk != ck)) break;
             ce++;
           }
@@ -13579,17 +15203,21 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       // (a run: the instances after it of the same picture (or capture) drawn by the same program, whatever their kind)
       int grp = prog_group_of(kind, fbuf[start * MB_INST + 23], fbuf[start * MB_INST + 11]);
       int allow_fast_compile = pieces > MB_TINY_FRAME_PIECES;
-      int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready(allow_fast_compile);
+      int fk_want = fast_kind_of(fbuf, start, tid, kind);
+      int fast_mode = fk_want ? fast_prog_ready(fk_want, allow_fast_compile) : MB_FAST_NONE;
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
       int has_band = kind == 0 || kind == 2;
       int32_t end = start + 1;
-      while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
+      while (end < pieces) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
-        if (k == 8 || k == 14 || k == 15) break;
+        if (k == 8 || k == 14 || k == 15 || mb_inst_tid(k, fbuf[end * MB_INST + 20]) != tid) break;
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
-        if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
-            is_simple_rect(fbuf, end) != fast_rect) break;
+        if (tid >= 0) {
+          int ek_want = fast_kind_of(fbuf, end, tid, k);
+          int ek_fast = (ek_want && fast_prog_available(ek_want, allow_fast_compile)) ? ek_want : MB_FAST_NONE;
+          if (ek_fast != fast_mode) break;
+        }
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         if (k == 0 || k == 2) has_band = 1;
         end++;
@@ -13601,10 +15229,11 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           levels_sized = 1;
           int max_w = 0, max_h = 0, scan_bound = 0;
           for (int32_t s0 = start; s0 < pieces;) {
-            int stid = (int)fbuf[s0 * MB_INST + 20];
+            int sk0 = (int)(fbuf[s0 * MB_INST + 5] + 0.5f);
+            int stid = mb_inst_tid(sk0, fbuf[s0 * MB_INST + 20]);
             int32_t e0 = s0 + 1;
             if (stid < 0) {
-              while (e0 < pieces && (int)fbuf[e0 * MB_INST + 20] == stid) e0++;
+              while (e0 < pieces && mb_inst_tid((int)(fbuf[e0 * MB_INST + 5] + 0.5f), fbuf[e0 * MB_INST + 20]) == stid) e0++;
               if (stid != scan_bound) {
                 scan_bound = stid;
                 Grab gm;
@@ -13679,7 +15308,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (bdepth == 0) ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
-          if (!use_prog(glass_run_prog(fbuf, start, end))) { start = end; continue; }
+          if (!use_glass_run_prog(fbuf, start, end, allow_fast_compile)) { start = end; continue; }
           set_base_inst(start);
           // (a merged group drawn as one: its pieces' rects, what it covers; into each part drawn at once)
           for (int ri = 0; ri < parts_n; ri++) {
@@ -13727,19 +15356,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               break;
             }
           }
-          if (fast_rect) {
-            if (prog_now != prog_rect) {
-              prog_now = prog_rect;
-              prog_cur = NULL;
-              gl_use(prog_rect);
-            }
-            if (rect_u_gen != prog_gen) {
-              rect_u_gen = prog_gen;
-              glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
-              glUniform1f(ur_scale, (float)cur_scale);
-              glUniform1f(ur_top, (float)(vy0 + vhp));
-              glUniform3f(ur_fc, cur_fcx, cur_fcy, drawing_blur_layer());
-            }
+          if (fast_mode) {
+            use_fast_prog(fast_mode, &fast_u_gen[fast_mode]);
           } else if (!use_prog(grp)) {
             goto restore_donor;
           }
@@ -13749,7 +15367,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glBindTexture(GL_TEXTURE_2D, t);
             tex1_now = t;
           }
-          if (!fast_rect) set_img_mips(tid ? image_mips(tid) : 1);
+          if (!fast_mode) set_img_mips(tid ? image_mips(tid) : 1);
 #ifdef MB_VIEWS_UNDER
           // (a view under the surface: its picture a white texel, so what kind 9 draws is how much of each pixel it
           // covers, and that much of the canvas is taken away there: a hole the view shows through, its round edge as

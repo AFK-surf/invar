@@ -592,6 +592,37 @@ int main(void) {
     mb_glass_copy_taken(&without_stream, -1.0f, 1);
     CHECK(with_stream.at == 1 && without_stream.at == 0);
     CHECK(with_stream.said != without_stream.said);
+
+    // (e) kind 11 negative gradient offset (slot 20 < 0) and kind 2 popover arrow (slot 20 <= -2.5) are NOT glass captures
+    MBGlassCopies with_grad = {0}, plain = {0};
+    mb_glass_copy_step(&with_grad, 5, -1.0f, 0);
+    mb_glass_copy_taken_kind(&with_grad, 5, -1.0f, 0);
+    mb_glass_copy_step(&with_grad, 11, -0.0481f, 1);
+    mb_glass_copy_taken_kind(&with_grad, 11, -0.0481f, 1);
+    mb_glass_copy_step(&with_grad, 2, -100.0f, 2);
+    mb_glass_copy_taken_kind(&with_grad, 2, -100.0f, 2);
+    mb_glass_copy_step(&with_grad, 5, -1.0f, 3);
+    mb_glass_copy_taken_kind(&with_grad, 5, -1.0f, 3);
+
+    mb_glass_copy_step(&plain, 5, -1.0f, 0);
+    mb_glass_copy_taken_kind(&plain, 5, -1.0f, 0);
+    mb_glass_copy_step(&plain, 0, 0.0f, 1);
+    mb_glass_copy_step(&plain, 0, 0.0f, 2);
+    mb_glass_copy_step(&plain, 5, -1.0f, 3);
+    mb_glass_copy_taken_kind(&plain, 5, -1.0f, 3);
+    CHECK(with_grad.bound == -1.0f && with_grad.at == 0);
+    CHECK(with_grad.said == plain.said);
+
+    // Non-glass instances with negative slot 20 must not create bogus glass damage groups
+    float gf[4 * MB_INST];
+    inst(gf + 0 * MB_INST, 0, 0, 320, 230, 0, 0);
+    inst(gf + 1 * MB_INST, 10, 10, 40, 40, 11, -0.0481f);
+    inst(gf + 2 * MB_INST, 60, 10, 40, 40, 11, -1.5f);
+    inst(gf + 3 * MB_INST, 120, 10, 40, 40, 2, -100.0f);
+    double gd[1][4] = {{15, 15, 20, 20}};
+    int gn = 1;
+    CHECK(mb_glass_damage_plan(gf, 4, gd, &gn, 320, 230, 2, NULL, NULL, NULL, NULL));
+    CHECK(gn == 1 && gd[0][0] == 15 && gd[0][1] == 15 && gd[0][2] == 20 && gd[0][3] == 20);
   }
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;

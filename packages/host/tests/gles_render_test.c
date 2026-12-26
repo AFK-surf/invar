@@ -28,9 +28,16 @@
 #define MB_VIEWS_UNDER 1
 static GLuint test_under_white_tex;
 static GLuint test_pic_tex;
+static int test_pic_w, test_pic_h;
 // (a plain white picture, image id 41: a picture's smooth fade drawn byte for byte as a white box's)
 static GLuint test_white_pic_tex;
 static GLuint test_dark_pic_tex;
+static int test_image_dims(int id, int *w, int *h) {
+  if (id == 1 && test_pic_tex && test_pic_w > 0 && test_pic_h > 0) { *w = test_pic_w; *h = test_pic_h; return 1; }
+  if ((id == 41 && test_white_pic_tex) || (id == 42 && test_dark_pic_tex)) { *w = 1; *h = 1; return 1; }
+  return 0;
+}
+#define MB_GL3D_IMAGE_DIMS test_image_dims
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
 // (view_parts_pixels: a native view's picture, its id, and the part of its content it holds: top, height)
@@ -614,14 +621,30 @@ static void checked_clear(GLbitfield mask) {
 #define glDeleteFramebuffers checked_delete_fbs
 #undef glTexStorage2D
 #define glTexStorage2D checked_tex_storage_2d
+static int is_live_atlas_tex(GLuint tex);
 static void checked_atlas_copy(GLenum target, GLint level, GLint dx, GLint dy, GLint layer, GLint x, GLint y,
                                GLsizei width, GLsizei height) {
   atlas_copy_calls++;
   atlas_copy_texels += (size_t)width * height;
   epoxy_glCopyTexSubImage3D(target, level, dx, dy, layer, x, y, width, height);
 }
+static void checked_tex_sub_image_3d(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+                                     GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
+                                     const void *pixels) {
+  if (target == GL_TEXTURE_2D_ARRAY && depth == 1) {
+    GLint bound = 0;
+    epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &bound);
+    if (bound != 0 && !is_live_atlas_tex((GLuint)bound)) {
+      atlas_copy_calls++;
+      atlas_copy_texels += (size_t)width * (size_t)height;
+    }
+  }
+  epoxy_glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+}
 #undef glCopyTexSubImage3D
 #define glCopyTexSubImage3D checked_atlas_copy
+#undef glTexSubImage3D
+#define glTexSubImage3D checked_tex_sub_image_3d
 #undef glTexStorage3D
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
@@ -739,6 +762,7 @@ static int sync3(int kind, int id, const void *request, ...);
 #endif
 #define MB_PROGS_AHEAD 1  // (as Android's host: here the test starts the threads itself)
 #include "gles_render.h"
+static int is_live_atlas_tex(GLuint tex) { return tex == atlas || tex == catlas || tex == stand_catlas; }
 static unsigned test_progs_ahead_started;
 static void progs_ahead_start(unsigned gen) {
   (void)gen;
@@ -1021,6 +1045,8 @@ static double now_ms(void) {
   X(inst_ring, 9) \
   X(blur_layer_clear_partial, 25) \
   X(lens_cull_own_box, 25) \
+  X(kind11_glass_cache, 25) \
+  X(fast_paths_parity, 30) \
   X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
   X(progs_ahead_gate, 231)
@@ -2154,11 +2180,12 @@ static void progs_ahead_gate_test(void) {
       pos[slot] = i;
     }
   }
-  CHECK(MB_SLOTS == 13 && seen == slots_all());
+  CHECK(MB_SLOTS == 18 && seen == slots_all());
   {
     static const int want[MB_SLOTS] = {
         MB_PROG_UI,       MB_SLOT_RECT,         MB_SLOT_FLAT,          MB_SLOT_POST,     MB_PROG_FROSTED,
-        MB_PROG_UI_AD,    MB_PROG_LIQUID_PLAIN, MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,
+        MB_PROG_UI_AD,    MB_PROG_LIQUID_PLAIN, MB_PROG_LIQUID_SINGLE, MB_SLOT_GRAD,     MB_SLOT_PIC,
+        MB_SLOT_SHADOW,   MB_SLOT_ATLAS,        MB_SLOT_LIQUID_FAST,   MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,
         MB_SLOT_AD_PEAK,  MB_PROG_LENS,         MB_PROG_LIQUID_MERGED,
     };
     for (int i = 0; i < MB_SLOTS; i++) CHECK(gl_progs_ahead_order[i] == want[i]);
@@ -3068,6 +3095,8 @@ static void retry_glass(unsigned char *ref, int W, int H) {
 // Each case gets a new, unshared context.
 // The second frame changes just the strokes under the capsule; compare both to independent cold full frames.
 static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs) {
+  int saved_lf = gl_liquid_fast_off;
+  gl_liquid_fast_off = 1;
   const int W = 160, H = 300, scale = 3;
   const size_t bytes = W * H * scale * scale * 4;
   unsigned char *ref[2][2] = {{NULL}};
@@ -3176,6 +3205,7 @@ static void program_recovery(EGLDisplay dpy, EGLConfig cfg, const EGLint *attrs)
     free(ref[j][0]);
     free(ref[j][1]);
   }
+  gl_liquid_fast_off = saved_lf;
 }
 
 // Real rotating color attachments, simulated EGL_EXT_buffer_age and EGL_KHR_partial_update. Record each pass's ground
@@ -5262,6 +5292,11 @@ static void vertex_attrib_budget_test(GLuint fb) {
     if (!progs[g].p) progs[g] = make_prog(g);
   ensure_prog_flat();
   ensure_prog_rect_impl(0);
+  ensure_prog_grad_impl(0);
+  ensure_prog_pic_impl(0);
+  ensure_prog_shadow_impl(0);
+  ensure_prog_atlas_impl(0);
+  ensure_prog_liquid_fast_impl(0);
   ensure_post_impl(0);
   ensure_ad_prog();
   ensure_ad_peak_prog();
@@ -5276,6 +5311,11 @@ static void vertex_attrib_budget_test(GLuint fb) {
     GLuint p = slot < MB_PROGS ? progs[slot].p
                : slot == MB_SLOT_FLAT ? prog_flat
                : slot == MB_SLOT_RECT ? prog_rect
+               : slot == MB_SLOT_GRAD ? prog_grad
+               : slot == MB_SLOT_PIC ? prog_pic
+               : slot == MB_SLOT_SHADOW ? prog_shadow
+               : slot == MB_SLOT_ATLAS ? prog_atlas
+               : slot == MB_SLOT_LIQUID_FAST ? prog_liquid_fast.p
                : slot == MB_SLOT_POST ? post
                : slot == MB_SLOT_ADAPTIVE ? ad_prog
                : slot == MB_SLOT_AD_PEAK ? ad_peak_prog
@@ -5304,6 +5344,9 @@ static void vertex_attrib_budget_test(GLuint fb) {
     int total = active + vid + iid;
     if (src.vs_body == VS) {
       mains++;
+      CHECK(active == 1 && max_loc == 0 && !vid);
+    } else if (src.vs_body == VS_GRAD || src.vs_body == VS_PIC || src.vs_body == VS_SHADOW ||
+               src.vs_body == VS_ATLAS || src.vs_body == VS_LIQUID_FAST) {
       CHECK(active == 1 && max_loc == 0 && !vid);
     }
     CHECK(total <= 16 && total <= 8 && max_loc < 14);
@@ -6049,8 +6092,10 @@ int main(int argc, char **argv) {
     CHECK(shader_compiles == 0);
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
-    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
-    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_main_glass == 0 && vs_post == 0);
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && prog_grad == 0 && prog_pic == 0 && prog_shadow == 0 &&
+          post == 0 && ad_prog == 0 && veil_prog == 0);
+    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_main_glass == 0 && vs_post == 0 &&
+          vs_grad == 0 && vs_pic == 0 && vs_shadow == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
 
@@ -7557,6 +7602,36 @@ int main(int argc, char **argv) {
     CHECK(abs(r0 - 200) <= 2);
     CHECK(abs(r1 - 90) <= 2);
     free(px);
+    // Multi-page grow (2 -> 3) and shrink (3 -> 2): page 1 must preserve its own texels rather than inheriting page 0.
+    CHECK(gl_atlas_pages(0, 3) == 1 && gl_atlas_have[0] == 3);
+    uint8_t c2[16 * 16];
+    memset(c2, 145, sizeof c2);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    gl_atlas_sub(0, 0, side * 2, 16, 16, c2);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    float scene3[3 * MB_INST];
+    memcpy(scene3, scene, sizeof scene);
+    rect_at(scene3 + 2 * MB_INST, 105, 10, 40, 40, 1, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    scene3[2 * MB_INST + 12] = 0.0;
+    scene3[2 * MB_INST + 13] = (double)(side * 2);
+    scene3[2 * MB_INST + 14] = 16.0;
+    scene3[2 * MB_INST + 15] = 16.0;
+    glass_forget();
+    reset_counters(test_fb);
+    gl_present(scene3, 3, 0.0, 0.0, 0.0);
+    px = pixels_of_fb(test_fb);
+    CHECK(abs((int)px[row + 60 * 4] - 200) <= 2);
+    CHECK(abs((int)px[row + 160 * 4] - 90) <= 2);
+    CHECK(abs((int)px[row + 250 * 4] - 145) <= 2);
+    free(px);
+    CHECK(gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+    glass_forget();
+    reset_counters(test_fb);
+    gl_present(scene, 2, 0.0, 0.0, 0.0);
+    px = pixels_of_fb(test_fb);
+    CHECK(abs((int)px[row + 60 * 4] - 200) <= 2);
+    CHECK(abs((int)px[row + 160 * 4] - 90) <= 2);
+    free(px);
     CHECK(gl_atlas_pages(0, 1) == 1 && gl_atlas_have[0] == 1);
     CHECK(!gl_atlas_written_plots[0][1]);
     glass_forget();
@@ -8335,7 +8410,7 @@ int main(int argc, char **argv) {
   //     atlas's second page.
   SEG(wave_h5) {
     // (a) the groups
-    CHECK(MB_PROGS == 7 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
+    CHECK(MB_PROGS == 7 && MB_SLOTS == 18 && slots_all() == 0x3ffffu);
     for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(9, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(10, 0.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(16, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(17, 0.0f, 1.0f) == MB_PROG_UI &&
@@ -8707,6 +8782,7 @@ int main(int argc, char **argv) {
         }
         gl_batch_split_kinds = mode == 0;
         gl_liquid_plain_off = mode == 0;
+        gl_liquid_fast_off = 1;
         glass_forget();
         gl_adaptive_reset();
         canvas_lost();
@@ -8722,6 +8798,7 @@ int main(int argc, char **argv) {
       }
       gl_batch_split_kinds = 0;
       gl_liquid_plain_off = 0;
+      gl_liquid_fast_off = 0;
       int md = max_pixel_diff(split, grouped, px_bytes);
       CHECK(md == 0 && memcmp(split, grouped, px_bytes) == 0);
       CHECK(draws[1] < draws[0]);
@@ -12442,6 +12519,8 @@ int main(int argc, char **argv) {
           want_skip = FL + 1;
           break;
         case 10:  // drawn in a capture's run, its capture's id after the floor too
+          v[1 * MB_INST + 5] = 5.0f;
+          v[1 * MB_INST + 15] = 1.0f;
           v[1 * MB_INST + 20] = -1.0f;
           break;
         case 11:  // a decoded image not there yet (the frame drawn whole again once it is)
@@ -14290,6 +14369,7 @@ int main(int argc, char **argv) {
       glGenTextures(1, &test_pic_tex);
       glBindTexture(GL_TEXTURE_2D, test_pic_tex);
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic_px);
+      test_pic_w = 2; test_pic_h = 2;
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
@@ -15364,6 +15444,239 @@ int main(int argc, char **argv) {
     free(got);
     CHECK(glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: lens_cull_own_box ok\n");
+  }
+  SEG(kind11_glass_cache) {
+    int f0 = failed;
+    fb_w = 300;
+    fb_h = 600;
+    vhp = fb_h;
+    vy0 = 0;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 1;
+    target_fb = test_fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+
+    // 40 gradient vector shapes (kind 11) carrying negative gt0 in slot 20 under an overlapping frosted glass bar:
+    // must not blow up under_dep_rect's 32-group cap or force endless glass recaptures / adaptive settling.
+    float sc[64 * MB_INST];
+    int n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 0.94, 0.91, 0.85, 0, 150.0, 300.0);
+    for (int i = 0; i < 40; i++) {
+      float *g = sc + n++ * MB_INST;
+      rect_at(g, 10.0 + (i % 8) * 14.0, 20.0 + (i / 8) * 12.0, 12.0, 10.0, 11, 0.2, 0.2, 0.2, 0, 150.0, 300.0);
+      g[20] = -0.05f * (float)(i + 1);
+      g[21] = 1.0f;
+      g[22] = 0.0f;
+    }
+    float *bar1 = sc + n++ * MB_INST;
+    rect_at(bar1, 8, 16, 134, 68, 5, 1.0, 1.0, 1.0, -1, 150.0, 300.0);
+    bar1[7] = 10.0f;
+    bar1[11] = 0.3f;
+    bar1[15] = 1.0f;
+    float *bar2 = sc + n++ * MB_INST;
+    rect_at(bar2, 8, 16, 134, 40, 5, 1.0, 1.0, 1.0, -2, 150.0, 300.0);
+    bar2[7] = 10.0f;
+    bar2[11] = 0.25f;
+    bar2[15] = 1.0f;
+
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    int valid_slots = 0;
+    for (int i = 0; i < MB_GLASS_SLOTS; i++)
+      if (slots[i].valid && slots[i].bt) valid_slots++;
+    CHECK(valid_slots >= 2);
+    reset_counters(test_fb);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    CHECK(fb_blits == 0 && target_fb_resolves == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: kind11_glass_cache ok\n");
+  }
+  SEG(fast_paths_parity) {
+    int f0 = failed;
+    fb_w = 300;
+    fb_h = 600;
+    vhp = fb_h;
+    vy0 = 0;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 1;
+    target_fb = test_fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    current_draw_fb = test_fb;
+    size_t pixels = (size_t)fb_w * (size_t)fb_h;
+
+    if (!test_pic_tex) {
+      unsigned char px4[64 * 64 * 4];
+      for (int y = 0; y < 64; y++) {
+        for (int x = 0; x < 64; x++) {
+          size_t idx = ((size_t)y * 64 + (size_t)x) * 4;
+          unsigned char a = (x < 4 || y < 4) ? 180 : 255;
+          px4[idx + 0] = (unsigned char)((x * 4 * a) / 255);
+          px4[idx + 1] = (unsigned char)((y * 4 * a) / 255);
+          px4[idx + 2] = (unsigned char)((((x ^ y) * 3) % 256) * a / 255);
+          px4[idx + 3] = a;
+        }
+      }
+      glGenTextures(1, &test_pic_tex);
+      glBindTexture(GL_TEXTURE_2D, test_pic_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, px4);
+      test_pic_w = 64; test_pic_h = 64;
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    // Populate mono atlas tile for kind 1 & kind 11 fast-path parity.
+    {
+      unsigned char cover[16 * 16];
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++)
+          cover[y * 16 + x] = (unsigned char)(((x + y) * 8) & 255);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+      gl_atlas_sub(0, 0, 0, 16, 16, cover);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+
+    // Scene exercising all lean fast paths: kind 16 linear gradient, kind 2 outer + glass-cutout + rounded-clip shadow,
+    // kind 4 image (1:1, upscale, downscale, rounded corners + rounded parent clip), kind 1 mono glyph (solid +
+    // horizontal gradient), kind 11 vector shape (solid + linear gradient + rounded clip), and kind 6 single liquid
+    // glass (regular light, regular dark, adaptive, and clear 0xFFFFFF14).
+    float sc[40 * MB_INST];
+    int n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 0.92, 0.90, 0.86, 0, 150.0, 300.0);
+    // Linear gradients (vertical + diagonal)
+    float *g1 = sc + n++ * MB_INST;
+    rect_at(g1, 0, 0, 150, 90, 16, 0.15, 0.28, 0.45, 0, 150.0, 300.0);
+    g1[12] = 0.85f; g1[13] = 0.72f; g1[14] = 0.55f; g1[15] = 0.9f;
+    g1[21] = 0.0f; g1[22] = 1.0f;
+    float *g2 = sc + n++ * MB_INST;
+    rect_at(g2, 10, 95, 130, 45, 16, 0.80, 0.25, 0.20, 0, 150.0, 300.0);
+    g2[11] = 0.7f;
+    g2[12] = 0.20f; g2[13] = 0.65f; g2[14] = 0.75f; g2[15] = 0.35f;
+    g2[21] = 1.0f; g2[22] = 0.6f;
+    // Outer shadows: rounded, glass-cutout, and inner rounded clip
+    float *sh1 = sc + n++ * MB_INST;
+    rect_at(sh1, 20, 150, 50, 36, 2, 0.05, 0.04, 0.03, 0, 150.0, 300.0);
+    sh1[7] = 6.0f; sh1[11] = 0.35f;
+    sh1[36] = 10.0f; sh1[37] = 10.0f; sh1[38] = 10.0f; sh1[39] = 10.0f;
+    float *sh2 = sc + n++ * MB_INST;
+    rect_at(sh2, 85, 150, 45, 36, 2, 0.12, 0.08, 0.06, 0, 150.0, 300.0);
+    sh2[7] = 5.0f; sh2[11] = 0.45f;
+    sh2[12] = 1.0f; sh2[13] = -3.0f;
+    sh2[36] = 12.0f; sh2[37] = 12.0f; sh2[38] = 12.0f; sh2[39] = 12.0f;
+    sh2[24] = sh2[25] = sh2[26] = sh2[27] = 8.0f;
+    sh2[28] = sh2[29] = sh2[30] = sh2[31] = 1.0f;
+    sh2[60] = 80.0f; sh2[61] = 145.0f; sh2[62] = 135.0f; sh2[63] = 192.0f;
+    // Images: 1:1, upscale + rounded corners, upscale + rounded parent clip, and 2x downscale (falls back to mb_cr5)
+    float *p1 = sc + n++ * MB_INST;
+    rect_at(p1, 10, 195, 32, 32, 4, 1.0, 1.0, 1.0, 1, 150.0, 300.0);
+    p1[12] = 0.0f; p1[13] = 0.0f; p1[14] = 1.0f; p1[15] = 1.0f;
+    float *p2 = sc + n++ * MB_INST;
+    rect_at(p2, 48, 195, 44, 44, 4, 0.95, 0.98, 1.0, 1, 150.0, 300.0);
+    p2[11] = 0.9f;
+    p2[12] = 0.1f; p2[13] = 0.1f; p2[14] = 0.8f; p2[15] = 0.8f;
+    p2[36] = 8.0f; p2[37] = 12.0f; p2[38] = 6.0f; p2[39] = 8.0f;
+    float *p3 = sc + n++ * MB_INST;
+    rect_at(p3, 100, 195, 36, 36, 4, 1.0, 1.0, 1.0, 1, 150.0, 300.0);
+    p3[12] = 0.0f; p3[13] = 0.0f; p3[14] = 1.0f; p3[15] = 1.0f;
+    p3[24] = p3[25] = p3[26] = p3[27] = 10.0f;
+    p3[28] = p3[29] = p3[30] = p3[31] = 1.0f;
+    p3[60] = 100.0f; p3[61] = 195.0f; p3[62] = 136.0f; p3[63] = 231.0f;
+    float *p4 = sc + n++ * MB_INST;
+    rect_at(p4, 104, 240, 16, 16, 4, 1.0, 1.0, 1.0, 1, 150.0, 300.0);
+    p4[12] = 0.0f; p4[13] = 0.0f; p4[14] = 1.0f; p4[15] = 1.0f;
+    // Mono glyphs (solid + horizontal gradient) and kind 11 shapes (solid + linear gradient + rounded clip)
+    float *gl1 = sc + n++ * MB_INST;
+    rect_at(gl1, 8, 240, 16, 16, 1, 0.15, 0.12, 0.10, 0, 150.0, 300.0);
+    gl1[14] = 16.0f; gl1[15] = 16.0f;
+    float *gl2 = sc + n++ * MB_INST;
+    rect_at(gl2, 28, 240, 16, 16, 1, 0.80, 0.20, 0.15, 0, 150.0, 300.0);
+    gl2[4] = 1.0f; gl2[14] = 16.0f; gl2[15] = 16.0f;
+    gl2[36] = 0.15f; gl2[37] = 0.35f; gl2[38] = 0.85f; gl2[39] = 0.9f;
+    float *shv1 = sc + n++ * MB_INST;
+    rect_at(shv1, 48, 240, 20, 18, 11, 0.25, 0.45, 0.30, 0, 150.0, 300.0);
+    shv1[14] = 16.0f; shv1[15] = 16.0f;
+    float *shv2 = sc + n++ * MB_INST;
+    rect_at(shv2, 72, 240, 24, 18, 11, 0.90, 0.65, 0.25, 0, 150.0, 300.0);
+    shv2[14] = 16.0f; shv2[15] = 16.0f;
+    shv2[20] = 0.0f; shv2[21] = 1.0f; shv2[22] = 0.5f;
+    shv2[36] = 0.25f; shv2[37] = 0.15f; shv2[38] = 0.10f; shv2[39] = 0.85f;
+    shv2[24] = shv2[25] = shv2[26] = shv2[27] = 6.0f;
+    shv2[28] = shv2[29] = shv2[30] = shv2[31] = 1.0f;
+    shv2[60] = 72.0f; shv2[61] = 240.0f; shv2[62] = 96.0f; shv2[63] = 258.0f;
+    // Single liquid glass panels: regular light, regular dark, adaptive, clear (0xFFFFFF14)
+    float *lg1 = sc + n++ * MB_INST;
+    rect_at(lg1, 6, 8, 64, 40, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -91, 150.0, 300.0);
+    lg1[4] = 14.0f; lg1[6] = 1.0f; lg1[7] = 8.0f; lg1[11] = 0.404f; lg1[12] = 0.6f; lg1[13] = 16.0f; lg1[15] = 1.0f; lg1[21] = 12.0f;
+    float *lg2 = sc + n++ * MB_INST;
+    rect_at(lg2, 78, 8, 66, 40, 6, 0.12, 0.12, 0.12, -92, 150.0, 300.0);
+    lg2[4] = 14.0f; lg2[6] = 1.0f; lg2[7] = 14.0f; lg2[11] = 0.502f; lg2[12] = 0.6f; lg2[13] = 20.0f; lg2[15] = 1.0f; lg2[21] = 16.0f;
+    float *lg3 = sc + n++ * MB_INST;
+    rect_at(lg3, 6, 54, 64, 34, 6, 1.0, 1.0, 1.0, -93, 150.0, 300.0);
+    lg3[4] = 14.0f; lg3[6] = 1.0f; lg3[7] = 2.4f; lg3[11] = 20.0f / 255.0f; lg3[12] = 0.6f; lg3[13] = 20.0f; lg3[15] = 1.0f; lg3[21] = 16.0f;
+    float *lg4 = sc + n++ * MB_INST;
+    rect_at(lg4, 78, 54, 66, 34, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -94, 150.0, 300.0);
+    lg4[4] = 14.0f; lg4[6] = 1.0f; lg4[7] = 6.0f; lg4[11] = 0.404f; lg4[12] = 0.6f; lg4[13] = 14.0f; lg4[14] = -1.0f; lg4[15] = 1.0f; lg4[21] = 10.0f;
+    // Pad past MB_TINY_FRAME_PIECES (16) so fast-path shaders compile eagerly.
+    for (int i = 0; i < 6; i++) {
+      rect_at(sc + n++ * MB_INST, 2.0 + i * 16.0, 280.0, 10.0, 10.0, 0, 0.3, 0.4, 0.5, 0, 150.0, 300.0);
+    }
+
+    // Render with fast paths enabled.
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    CHECK(prog_grad != 0 && prog_pic != 0 && prog_shadow != 0 && prog_atlas != 0 && prog_liquid_fast.p != 0);
+    unsigned char *fast_px = pixels_of_fb(test_fb);
+
+    // Render with fast paths bypassed (via prog_failed / gl_liquid_fast_off) to verify parity against general shaders.
+    GLuint sg = prog_grad, sp = prog_pic, ss = prog_shadow, sr = prog_rect, sa = prog_atlas;
+    prog_grad = prog_pic = prog_shadow = prog_rect = prog_atlas = 0;
+    prog_failed[MB_SLOT_GRAD] = prog_failed[MB_SLOT_PIC] = prog_failed[MB_SLOT_SHADOW] = prog_failed[MB_SLOT_RECT] =
+        prog_failed[MB_SLOT_ATLAS] = 1;
+    gl_liquid_fast_off = 1;
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    mb_host_render_dirty(0, 0, -1, -1);
+    gl_present(sc, n, 0.0, 0.0, 0.0);
+    unsigned char *ui_px = pixels_of_fb(test_fb);
+    gl_liquid_fast_off = 0;
+    prog_failed[MB_SLOT_GRAD] = prog_failed[MB_SLOT_PIC] = prog_failed[MB_SLOT_SHADOW] = prog_failed[MB_SLOT_RECT] =
+        prog_failed[MB_SLOT_ATLAS] = 0;
+    prog_grad = sg; prog_pic = sp; prog_shadow = ss; prog_rect = sr; prog_atlas = sa;
+
+    int diff = 0, max_d = 0;
+    for (size_t i = 0; i < pixels; i++) {
+      int d = 0;
+      for (int c = 0; c < 4; c++) {
+        int cd = abs((int)fast_px[4 * i + c] - (int)ui_px[4 * i + c]);
+        if (cd > d) d = cd;
+      }
+      if (d > 0) {
+        diff++;
+        if (d > max_d) max_d = d;
+      }
+    }
+    if (max_d > 1)
+      printf("gles_render: fast_paths_parity diff=%d max_delta=%d\n", diff, max_d);
+    CHECK(max_d <= 1);
+    free(fast_px);
+    free(ui_px);
+    CHECK(glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: fast_paths_parity ok (diff=%d max_d=%d)\n", diff, max_d);
   }
   glass_free();
   glDeleteFramebuffers(1, &test_fb);

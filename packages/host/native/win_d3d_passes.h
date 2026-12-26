@@ -1826,12 +1826,16 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
         }
         continue;
       }
-      int is_glass = tid < 0.0f;
+      int is_glass = mb_is_glass_capture(k, tid);
       int is_ad = k == 7 || ((k == 10 || k == 11 || k == 18) && bi[23] > 0.0f);
       if (!is_glass && !is_ad) continue;
       int32_t run = i;
       if (is_glass) {
-        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+        while (run > 0) {
+          const float *pr = f + (size_t)(run - 1) * MB_INST;
+          if (!mb_is_glass_capture((int)(pr[5] + 0.5f), pr[20]) || pr[20] != tid) break;
+          run--;
+        }
       }
       if (!reaches(f, i, run, dep)) continue;
       if (is_glass) {
@@ -1844,12 +1848,14 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
         seen_tids[seen_n++] = tid;
         int32_t first_i = run;
         for (int32_t j = 0; j < run; j++) {
-          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+          const float *bj = f + (size_t)j * MB_INST;
+          if (mb_is_glass_capture((int)(bj[5] + 0.5f), bj[20]) && bj[20] == tid) { first_i = j; break; }
         }
         int32_t run_end = first_i + 1;
-        while (run_end < count && f[(size_t)run_end * MB_INST + 20] == tid) {
-          int ek = (int)(f[(size_t)run_end * MB_INST + 5] + 0.5f);
-          if (ek == 8 || ek == 14 || ek == 15) break;
+        while (run_end < count) {
+          const float *be = f + (size_t)run_end * MB_INST;
+          int ek = (int)(be[5] + 0.5f);
+          if (!mb_is_glass_capture(ek, be[20]) || be[20] != tid) break;
           run_end++;
         }
         WinD3DGrab gm;
@@ -1934,12 +1940,12 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
-    mb_glass_copy_taken(&copies, tid, picked);
-    int32_t itid = (int32_t)tid;
+    mb_glass_copy_taken_kind(&copies, k, tid, picked);
+    int32_t itid = mb_inst_tid(k, tid);
     if (itid > MB_LAYER_TEX) {
       if (!pass_srv(p, itid)) return 0;
     } else if (itid > MB_STREAM_TEX) return 0;
-    if (tid > 0.0f) has_img = 1;
+    if (itid > 0) has_img = 1;
     memcpy(o, bi, MB_INST * sizeof(float));
     o += MB_INST;
     picked++;
@@ -2031,7 +2037,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
       k += 1 + cn;
       continue;
     }
-    int t = (int)pk[20];
+    int t = mb_inst_tid(kk, pk[20]);
     if (t < 0) {
       int found = 0;
       for (int u = 0; u < neg_n; u++) {
@@ -2080,7 +2086,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
       i += 1 + child_n;
       continue;
     }
-    int tid = (int)pi[20];
+    int tid = mb_inst_tid(kind, pi[20]);
     if (tid < 0 && kind == 5 && pi[22] < -0.5f && n_elig < MB_MAX_DONORS &&
         pi[11] <= 0.001f && pi[15] >= 0.999f && fabsf(pi[6] - 1.0f) <= 0.001f &&
         pi[12] == 0.0f && pi[13] == 0.0f && pi[14] == 0.0f && pi[32] == 0.0f &&
@@ -2200,7 +2206,7 @@ static inline int compute_donor_plan(WinD3DPasses *p, const float *f, int32_t co
                     continue;
                   }
                   float tid_j = bj[20];
-                  if (tid_j < 0.0f) {
+                  if (mb_is_glass_capture(kj, tid_j)) {
                     if (!has_prev_tid || tid_j != prev_tid_j) {
                       run_j = j;
                       prev_tid_j = tid_j;
@@ -2643,8 +2649,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
     int n_donors = 0;
     p->donor_slot_mask = 0;
     while (start < count) {
-      int tid = (int)f[start * MB_INST + 20];
       int kind0 = (int)(f[start * MB_INST + 5] + 0.5f);
+      int tid = mb_inst_tid(kind0, f[start * MB_INST + 20]);
       if (mb_glass_binding_boundary(kind0)) bound = 0;
       if (kind0 == 14 || kind0 == 15) first_backdrop_stream = -1;
       if (kind0 == 14) {
@@ -2838,7 +2844,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         continue;
       }
       int32_t end = start + 1;
-      while (end < count && (int)f[end * MB_INST + 20] == tid) end++;
+      while (end < count && mb_inst_tid((int)(f[end * MB_INST + 5] + 0.5f), f[end * MB_INST + 20]) == tid) end++;
       if (tid < 0) {
         int new_capture = (tid != bound);
         p->glass_drawn = 1;
@@ -2975,7 +2981,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         for (int32_t j = start + 1 + child_n; can_cull_lens && j < count; j++) {
           const float *jb = f + (size_t)j * MB_INST;
           int jk = (int)(jb[5] + 0.5f);
-          if ((int)jb[20] < 0) break;
+          if (mb_is_glass_capture(jk, jb[20])) break;
           if (jk == 8) {
             int32_t cn = (int32_t)(jb[12] + 0.5f);
             if (cn < 0) cn = 0;
@@ -3023,17 +3029,18 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         ctx->PSSetShaderResources(2, 1, &core->stand_srv);
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
-          int ctid = (int)f[cs * MB_INST + 20];
           int ck = (int)(f[cs * MB_INST + 5] + 0.5f);
+          int ctid = mb_inst_tid(ck, f[cs * MB_INST + 20]);
           if (ck == 5 || ck == 6 || ck == 8 || ck == 9 || ck == 12 || ck == 14 || ck == 15 || ctid < 0) {
             cs++;
             continue;
           }
           int cown = has_own_ps(ck);
           int32_t ce = cs + 1;
-          while (ce < cend_all && (int)f[ce * MB_INST + 20] == ctid) {
+          while (ce < cend_all) {
             int kk = (int)(f[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
+            if (mb_inst_tid(kk, f[ce * MB_INST + 20]) != ctid) break;
             if (cown ? kk != ck : has_own_ps(kk)) break;
             ce++;
           }
@@ -3094,9 +3101,9 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
       // 0) a run of their own, drawn over its capture)
       int run_donor = donor_of ? donor_of[start] : 0;
       end = start + 1;
-      while (end < count && (int)f[end * MB_INST + 20] == tid) {
+      while (end < count) {
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
-        if (k == 8 || k == 14 || k == 15) break;
+        if (k == 8 || k == 14 || k == 15 || mb_inst_tid(k, f[end * MB_INST + 20]) != tid) break;
         if ((k == 9) != hole || (own ? k != kind : (k != 6 && has_own_ps(k)))) break;
         if (!hole && tid == 0 && kind == 0 && core->rect_ps && !env->fast_rect_off && is_simple_rect(f, end) != fast_rect) break;
         if ((donor_of ? donor_of[end] : 0) != run_donor) break;

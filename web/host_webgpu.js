@@ -8430,7 +8430,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       for (let p = 0; p < B.underPicked; p++) {
         const b = B.underIdx[p] * INST;
         const tid = B.f32[b + 20];
-        if (tid < 0) {
+        const pk = Math.round(B.f32[b + 5]);
+        if ((pk === 5 || pk === 6) && tid < 0) {
           const child = captureKeys.get(tid);
           if (!child || tid === B.f32[start * INST + 20]) return;
           (refs ??= [])[p] = child;
@@ -9599,7 +9600,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           }
 
           const h = kind === 9;
-          if (tid < 0) {
+          if ((kind === 5 || kind === 6) && tid < 0) {
             let end = start + 1;
             while (end < n && (arr[end * INST + 20] | 0) === tid) {
               const ek = Math.round(arr[end * INST + 5]);
@@ -10389,7 +10390,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
           break;
         }
         const tid = arr[b + 20] | 0;
-        if (tid < 0) {
+        if ((kind === 5 || kind === 6) && tid < 0) {
           hasGlass = true;
           if (tid !== prevGlassTid) {
             glassCaptures++;
@@ -10456,7 +10457,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         if (kind === 5 || kind === 6) hasGlass = true;
         if (kind === 9) seenHole = true;
-        if (tid < 0) {
+        if ((kind === 5 || kind === 6) && tid < 0) {
           if ((kind === 7 || kind === 2) && arr[b + 23] < 0 && arr[b + 6] !== 0) hasVeil = true;
           if (kind === 6 && arr[b + 23] <= 0) {
             const gk = liquidKindFor(b);

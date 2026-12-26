@@ -4815,9 +4815,10 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   if (drawn) {
     win_track_stream_glass(rw, last_inst, last_count);
     for (int32_t i = 0; i < last_count; i++) {
-      float tid = last_inst[(size_t)i * MB_INST + 20];
-      if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
-        int32_t sid = (int32_t)(tid - (float)MB_STREAM_TEX);
+      int k = (int)(last_inst[(size_t)i * MB_INST + 5] + 0.5f);
+      int tid = mb_inst_tid(k, last_inst[(size_t)i * MB_INST + 20]);
+      if (tid > MB_STREAM_TEX && tid < MB_VIEW_TEX) {
+        int32_t sid = (int32_t)(tid - MB_STREAM_TEX);
         int seen = 0;
         for (int j = 0; j < frame_sn; j++) {
           if (frame_sids[j] == sid) { seen = 1; break; }
@@ -4831,7 +4832,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
             streams = 1;
           }
         }
-      } else if (tid > 0.0f && tid <= (float)MB_STREAM_TEX) {
+      } else if (tid > 0 && tid <= MB_STREAM_TEX) {
         has_images = 1;
       }
     }
