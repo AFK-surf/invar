@@ -3,7 +3,7 @@ import "view"
 
 // The popover and the hover card: what floats beside what opened it, open while its caller says so.
 //
-// A popover (`Popover`): opened and closed by its trigger, a disclosure (disclosure.pion: a button read out expanded while
+// A popover (`Popover`): positioned by a passive anchor or opened and closed by its trigger, a disclosure (a button read out expanded while
 // it is open, pressed by the pointer, Enter or Space, a screen reader's Activate); its content (`Popover::content`) read
 // out a `Dialog` called by its label (not modal: what is beside it stays the hand's). As it opens the focus goes to the
 // first of what the content holds that takes it (its own ground where none does), and as it goes back to what had it as
@@ -24,7 +24,7 @@ import "view"
 // Controlled (headless.pion, State): whether either is open is its caller's (`open`), told what it is to be (`set_open`).
 
 ///|
-/// A popover's trigger and content, made once by its caller and handed to each (`Popover::trigger`, `Popover::content`).
+/// One popover shared by its trigger or anchor and its content.
 pub struct Popover {
   priv now : () -> Bool
   priv set : (Bool) -> Unit
@@ -32,7 +32,7 @@ pub struct Popover {
   priv outside : Bool
   priv opener : signals::Ref[Option[view::View]]
   priv trigger_id : signals::Signal[Option[view::NodeId]]
-  // pending layer scope binders registered before trigger mounts
+  // Layer scope binders registered before the trigger or anchor mounts.
   priv layers : signals::Ref[Array[(view::View) -> Unit]]
 }
 
@@ -61,9 +61,38 @@ pub fn Popover::close(self : Popover) -> Unit {
 }
 
 ///|
-/// Its trigger's node while it is made, or `None` when none is mounted.
+/// Its trigger or positioning anchor, or `None` when neither is mounted.
 pub fn Popover::opener(self : Popover) -> Option[view::View] {
   self.opener.v
+}
+
+///|
+/// Both kinds of opener own the layer. Only a disclosure can be its activation target.
+fn Popover::bind_opener(self : Popover, v : view::View) -> Unit {
+  self.opener.v = Some(v)
+  let pending = self.layers.v
+  self.layers.v = []
+  for tie in pending {
+    tie(v)
+  }
+  v.owns(fn() {
+    if same_node(self.opener.v, Some(v)) {
+      self.opener.v = Option::None
+    }
+    if self.trigger_id.untracked() == Some(v.id()) {
+      self.trigger_id.set(Option::None)
+    }
+  })
+}
+
+///|
+/// A plain box for positioning an externally controlled popover. `look` lays it out. The popover
+/// adds no press handler, Tab stop or button role. Use `Popover::trigger` for a disclosure instead.
+pub fn Popover::anchor(self : Popover, parent : view::View, look : (view::View) -> Unit, made_for? : String, loc~ : String = "") -> view::View {
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
+    self.bind_opener(v)
+    look(v)
+  })
 }
 
 ///|
@@ -75,31 +104,15 @@ pub fn Popover::trigger(self : Popover, parent : view::View, label : () -> Strin
   let disabled = match disabled { Some(v) => v, None => default_false }
 
   disclosure(parent, label, self.now, fn(_) { (self.set)(!signals::untracked(self.now)) }, fn(v, d) {
-    self.opener.v = Some(v)
+    self.bind_opener(v)
     self.trigger_id.set(Some(v.id()))
-    // bind any layers created before trigger to this trigger's lifetime
-    let pending = self.layers.v
-    self.layers.v = []
-    for tie in pending {
-      tie(v)
-    }
-    v.owns(fn() {
-      match self.opener.v {
-        Some(o) if o.id() == v.id() => {
-          self.opener.v = Option::None
-          self.trigger_id.set(Option::None)
-        }
-        _ => ()
-      }
-    })
-    |> ignore
     look(v, d)
   }, disabled=disabled, made_for=made_for.unwrap_or(loc), loc=loc)
 }
 
 ///|
 /// Its content in `parent`, read out a `Dialog` called `label` while it is open. `look` is run once as it is made, given
-/// its node: all that is drawn of it and where it goes (beside its trigger: View::beside). Its caller makes it while it
+/// its node: all that is drawn of it and where it goes (beside its trigger or anchor: View::beside). Its caller makes it while it
 /// shows (View::show). As it opens the focus goes to the first of what it holds that is a stop of Tab's, else to its own
 /// ground: a menu in it (menu.pion), whose items are no stops of Tab's, is made with `takes_focus=true`, so the focus
 /// comes onto the menu and its keys are the menu's (↓ the first item), else it lands on this ground, outside the menu,
@@ -129,10 +142,9 @@ pub fn Popover::content(self : Popover, parent : view::View, label : () -> Strin
 }
 
 ///|
-/// Mount its content in `host` while it is open (`View::show`), passing `look` the content node and its trigger node
+/// Mount its content in `host` while it is open (`View::show`), passing `look` the content node and its trigger or anchor
 /// (`Popover::opener`) so a look can float and position it in one step.
 
-// scope layer lifetime to trigger via `show_scoped` and forward `held_back_goes_on?`.
 pub fn Popover::layer(self : Popover, host : view::View, label : () -> String, look : (view::View, Option[view::View]) -> Unit, leave? : Double, at_once? : Bool, held_back_goes_on? : Bool, made_for? : String, loc~ : String = "") -> Unit {
   let leave = leave.unwrap_or(0.0)
   let at_once = at_once.unwrap_or(false)
@@ -142,7 +154,7 @@ pub fn Popover::layer(self : Popover, host : view::View, label : () -> String, l
     self.content(s, label, fn(v) { look(v, self.opener.v) }, held_back_goes_on?=held_back_goes_on, made_for=place, loc=loc) |> ignore
   }, leave=leave, at_once=at_once, loc=loc)
   match self.opener.v {
-    Some(trig) => tie(trig)
+    Some(owner) => tie(owner)
     Option::None => self.layers.v.push(tie)
   }
 }

@@ -127,7 +127,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 | 搜索栏 / 球形展开搜索框 | `lg::liquid_search_bar_node` / `lg::liquid_search_morph_node` | 严禁手写搜索变形动效 |
 | 触发式下拉菜单 / 图标菜单按钮 / 独立命令面板 | `lg::liquid_menu_node` / `lg::liquid_menu_button_node` / `lg::liquid_menu_panel_node` | 严禁手写浮层菜单与键盘导航 |
 | 下拉选择器（Select） | `lg::liquid_select_node` + `lg::LiquidSelectOption` | 严禁手写按钮 + 弹出列表 |
-| 气泡弹层 / 悬浮提示 | `lg::liquid_popover_node` / `lg::liquid_tooltip_node` | 严禁绝对定位手绘气泡 |
+| 气泡弹层 / 悬浮提示 | `lg::liquid_popover_node` / `lg::liquid_popover_anchor_node` / `lg::liquid_tooltip_node` | 严禁绝对定位手绘气泡 |
 | 弹窗 / 底部 Sheet / 操作表 / 侧边浮岛抽屉 | `lg::liquid_dialog_node` / `lg::liquid_sheet_node` / `lg::liquid_action_sheet_node` / `lg::liquid_drawer_node` + `lg::DrawerSide` | 严禁手写模态遮罩、拖拽关闭与 Escape 关闭 |
 | 开关 / 滑块 / 分段控制 / 步进器 / 标签 | `lg::liquid_toggle_node` / `lg::liquid_slider_node` / `lg::liquid_segmented_node` / `lg::liquid_stepper_node` / `lg::liquid_chip_node`（放在内容层容器 `SurfaceCard`/`PageShell` body/`List` 或玻璃浮层 `Sheet`/`Drawer`/`Dialog`/`Popover` 内时，通过 `SurfaceContext::Content` 自动切统一苹果实色控件体系，零玻璃叠玻璃，无需到处手写 `flat=true`；浮在画布/顶底栏上的自动保持液态玻璃，也可显式传 `flat=false/true` 覆写） | 严禁手写按压折射透镜；严禁内容层里的控件用玻璃 |
 | 文本输入 / 选择器 / 复选框 / 单选组 | `lg::liquid_text_field_node` / `lg::liquid_select_node` / `lg::liquid_checkbox_node` / `lg::liquid_radio_group_node`（内容层与浮层内自动切统一凹槽/实色底，零玻璃叠玻璃） | 严禁在玻璃内再嵌玻璃输入项 |
@@ -195,7 +195,9 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - **签名**：`pub fn liquid_disclosure_node(parent : view::View, title : () -> String, open : () -> Bool, on_toggle : (Bool) -> Unit, content : (view::View) -> Unit, subtitle~ : () -> String = fn() { "" }, disabled~ : () -> Bool = fn() { false }, glass~ : Bool = false, loc~ : String = "") -> view::View`
 
 ### 14–16. 悬浮弹层与模态容器（单层液态玻璃）
-- `lg::liquid_popover_node`、`lg::liquid_popover_button_node`、`lg::liquid_tooltip_node`
+- `lg::liquid_popover_node` 自带触发按钮，`disabled=fn() { ... }` 只禁用按钮，弹层仍由 `open` 控制。标准按钮用 `lg::liquid_popover_button_node`。
+- 按钮和弹层锚点分开时，用 `lg::liquid_popover_anchor_node`。用 `anchor_look` 摆放定位盒，在按钮里更新 `open`，通过 `set_open` 接收关闭请求。定位盒不会响应点击、进入 Tab 顺序或被读成按钮。
+- `lg::liquid_tooltip_node`
 - `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12`，胶囊按钮默认高 32pt，字号放大时按需增高，圆角半径始终为按钮高度的一半）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
 - `lg::liquid_nav_push_node` / `<lg::NavPush>`（iOS 导航推入/弹出栈：按容器自身宽度滑入与 `-28%` 底页视差、渐暗遮罩及可选左侧边缘右滑返回）

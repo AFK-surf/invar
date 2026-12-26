@@ -1,0 +1,98 @@
+import "signals"
+import "ui"
+import "view"
+
+test "liquid_popover_node disables the disclosure without blocking external control" {
+  let open = signals::signal(false)
+  let disabled = signals::signal(true)
+  let calls : Array[Bool] = []
+  let t = lg_case(fn(page) {
+    liquid_popover_node(
+      page, page,
+      fn() { open.get() },
+      fn(on) { calls.push(on); open.set(on) },
+      fn() { "Details" },
+      fn(v, d) {
+        v.fixed(96.0, 44.0).center()
+        v.box(fn(w) { w.words("Details", look=words_at(14.0)).ink(fn() { surface().ink }) })
+        lg_focus_ring(v, fn() { d.focus_shown() })
+      },
+      fn() { "Inspector" },
+      fn(body) { liquid_button_node(body, fn() { "Done" }, fn() { open.set(false) }) },
+      disabled=fn() { disabled.get() },
+    )
+  })
+  let (x, y, w, h) = t.get(.Button, label="Details", disabled=true).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.tab()
+  t.press("Enter")
+  debug_assert(calls.is_empty() && !open.get() && t.all(.Dialog).is_empty(), "disabled trigger never opens")
+  assert_apple_ui(t, label="disabled disclosure")
+  open.set(true)
+  t.run_shown(springs_out)
+  debug_assert(t.query(.Dialog, label="Inspector") is Some(_), "the owner can still open the panel")
+  t.press("Escape")
+  t.run_shown(springs_out)
+  debug_assert(calls.length() == 1 && !calls[0] && !open.get(), "dismissal still reaches the owner")
+  disabled.set(false)
+  t.frame()
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(calls.length() == 2 && calls[1] && open.get(), "the same tap opens after enabling")
+  assert_apple_ui(t, label="enabled disclosure")
+  t.dispose()
+  set_dark(None)
+}
+
+test "liquid_popover_anchor_node positions a panel at the window edge without a ghost button" {
+  let open = signals::signal(false)
+  let set_open = fn(on : Bool) { open.set(on) }
+  let anchors : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    root.fill().ground(fn() { surface().canvas })
+    liquid_button_node(root, fn() { "Inspect" }, fn() { set_open(true) }, flat=true).over_xy(40.0, 40.0)
+    anchors.push(liquid_popover_anchor_node(
+      root, root,
+      fn() { open.get() }, set_open,
+      fn(v) { v.over_xy(1022.0, 220.0).fixed(2.0, 36.0) },
+      fn() { "Inspector" },
+      fn(body) { liquid_button_node(body, fn() { "Done" }, fn() { set_open(false) }) },
+      placement=.LeftCenter,
+      width=248.0,
+    ))
+    liquid_button_node(root, fn() { "Next" }, fn() { }, flat=true).over_xy(180.0, 40.0)
+  }, w=1024.0, h=640.0, theme=ui_theme, pointing=.Finger, native=.Finger)
+  let anchor = anchors[0]
+  debug_assert(anchor.placed_window_now() == (1022.0, 220.0, 2.0, 36.0), "anchor on the right edge")
+  debug_assert(t.all(.Button).length() == 2, "only the two visible buttons are announced")
+  for x in [1023.0, 1003.0, 985.0] {
+    debug_assert(t.press_target_at(x, 238.0) is .Nothing, "no touch target at \{x}")
+    t.tap(x, 238.0)
+    debug_assert(!open.get() && t.all(.Dialog).is_empty(), "tap at \{x} leaves the panel closed")
+  }
+  assert_apple_ui(t, label="edge anchor closed")
+  t.tab()
+  debug_assert(t.get(.Button, label="Inspect").focused, "first Tab reaches the real opener")
+  t.tab()
+  debug_assert(t.get(.Button, label="Next").focused, "Tab skips the anchor")
+  t.tab(back=true)
+  t.press("Enter")
+  t.run_shown(springs_out)
+  let (px, py, pw, ph) = t.get(.Dialog, label="Inspector").rect
+  debug_assert(pw == 248.0 && (px + pw + ovl_float_gap - 1022.0).abs() < 0.5, "panel left of the anchor")
+  debug_assert((py + ph / 2.0 - 238.0).abs() < 0.5, "panel centered on the anchor")
+  debug_assert(count_liquid_glass(t) == 1 && t.find("Done") is Some(_), "glass and content rendered")
+  debug_assert(!anchor.has_opener_active(), "the anchor stays passive while open")
+  assert_apple_ui(t, label="edge anchor open")
+  t.press("Escape")
+  t.run_shown(springs_out)
+  debug_assert(!open.get() && t.get(.Button, label="Inspect").focused, "Escape restores focus to the real opener")
+  set_open(true)
+  t.run_shown(springs_out)
+  debug_assert(t.query(.Dialog, label="Inspector") is Some(_), "programmatic open")
+  t.tap(500.0, 500.0)
+  t.run_shown(springs_out)
+  debug_assert(!open.get() && t.all(.Dialog).is_empty() && count_liquid_glass(t) == 0, "outside tap dismisses")
+  assert_apple_ui(t, label="edge anchor dismissed")
+  t.dispose()
+}
