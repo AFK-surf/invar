@@ -13,10 +13,11 @@ native_slots() {
     echo "Invalid native job counts: $cc_jobs $run_jobs $gpu_jobs" >&2
     return 1
   }
-  mkfifo "$dir/cc" "$dir/run" "$dir/gpu"
-  exec 7<>"$dir/cc" 8<>"$dir/run" 9<>"$dir/gpu"
-  rm "$dir/cc" "$dir/run" "$dir/gpu" 7<&- 8<&- 9<&-
+  mkfifo "$dir/cc" "$dir/run" "$dir/gpu" "$dir/gpu_excl"
+  exec 7<>"$dir/cc" 8<>"$dir/run" 9<>"$dir/gpu" 6<>"$dir/gpu_excl"
+  rm "$dir/cc" "$dir/run" "$dir/gpu" "$dir/gpu_excl" 6<&- 7<&- 8<&- 9<&-
   # There are fewer than 128 targets. Bound writes before any reader starts.
+  printf '\n' >&6
   for ((i=0; i<128; i++)); do
     if [ "$i" -lt "$cc_jobs" ]; then printf '\n' >&7; fi
     if [ "$i" -lt "$run_jobs" ]; then printf '\n' >&8; fi
@@ -31,7 +32,7 @@ native_with_slot() {
   shift
   IFS= read -r -n 1 -u "$fd" token || return 1
   NATIVE_SLOT_START=$SECONDS
-  "$@" 7<&- 8<&- 9<&- || rc=$?
+  "$@" 6<&- 7<&- 8<&- 9<&- || rc=$?
   printf '\n' >&"$fd" || return 1
   return "$rc"
 }
@@ -47,35 +48,39 @@ native_with_two_slots() {
     return 1
   fi
   NATIVE_SLOT_START=$SECONDS
-  "$@" 7<&- 8<&- 9<&- || rc=$?
+  "$@" 6<&- 7<&- 8<&- 9<&- || rc=$?
   printf '\n' >&"$fd2" || rc=1
   printf '\n' >&"$fd1" || rc=1
   return "$rc"
 }
 
-# Acquire all n1 tokens from fd1, then one token from fd2, in fixed order
-# (never nesting native_with_slot, which closes the other slot fds before running
-# the command) and release them in reverse order. Only one caller may use this
-# helper on a given fd1 at a time (otherwise two callers can each hold part of fd1).
+# Acquire the exclusive mutex (fd 6), then all n1 tokens from fd1, then one token from fd2,
+# in fixed order (never nesting native_with_slot, which closes the other slot fds before running
+# the command) and release them in reverse order. Multiple callers may contend safely because
+# only the holder of fd 6 collects tokens from fd1.
 native_with_all_and_slot() {
   local fd1="$1" n1="$2" fd2="$3" token rc=0 got=0 i
   shift 3
   [ "$n1" -gt 0 ] || return 1
+  IFS= read -r -n 1 -u 6 token || return 1
   while [ "$got" -lt "$n1" ]; do
     if ! IFS= read -r -n 1 -u "$fd1" token; then
       for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || true; done
+      printf '\n' >&6 || true
       return 1
     fi
     got=$((got + 1))
   done
   if ! IFS= read -r -n 1 -u "$fd2" token; then
     for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || true; done
+    printf '\n' >&6 || true
     return 1
   fi
   NATIVE_SLOT_START=$SECONDS
-  "$@" 7<&- 8<&- 9<&- || rc=$?
+  "$@" 6<&- 7<&- 8<&- 9<&- || rc=$?
   printf '\n' >&"$fd2" || rc=1
   for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || rc=1; done
+  printf '\n' >&6 || rc=1
   return "$rc"
 }
 
@@ -113,24 +118,24 @@ build_one() {
   fi
   local stamp="$STAMP_DIR/$name"
   if [ "$INCREMENTAL" = "1" ] && { [ "$out" = "-" ] || [ -e "$out" ]; } \
-    && python3 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" check "$stamp" "$COMPILER_ID" "$@"; then
+    && python3 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" check "$stamp" "$COMPILER_ID" "$@"; then
     echo "  FRESH   $name"
     return 0
   fi
-  rm -f "$stamp" 7<&- 8<&- 9<&-
+  rm -f "$stamp" 6<&- 7<&- 8<&- 9<&-
   local NATIVE_SLOT_START=$SECONDS rc=0 keep=0 deps=()
   # INVAR_NATIVE_RECORD=0: a build whose stamps nobody keeps, a pull request's, records nothing
   if [ "$INCREMENTAL" = "1" ] && [ "${INVAR_NATIVE_RECORD:-1}" = "1" ]; then
     keep=1
     if native_lists_itself "$@"; then deps=(-MD -MF "$stamp.d"); fi
   fi
-  rm -f "$stamp.d" 7<&- 8<&- 9<&-
+  rm -f "$stamp.d" 6<&- 7<&- 8<&- 9<&-
   native_with_slot 7 "$@" ${deps[@]+"${deps[@]}"} || rc=$?
   # (after the slot: a dependency pass only preprocesses, and in the slot it doubled a cold build's time)
   if [ "$rc" -eq 0 ] && [ "$keep" = 1 ]; then
-    NATIVE_DEPS="$stamp.d" python3 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
+    NATIVE_DEPS="$stamp.d" python3 6<&- 7<&- 8<&- 9<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
   fi
-  rm -f "$stamp.d" 7<&- 8<&- 9<&-
+  rm -f "$stamp.d" 6<&- 7<&- 8<&- 9<&-
   if [ "$rc" -ne 0 ]; then
     echo "  FAILED  $name (rc=$rc)"
     return "$rc"

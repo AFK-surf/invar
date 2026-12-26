@@ -139,7 +139,7 @@ PID_RUN_JOIN=$!
     fi
   done
   kill "$PID_GPU_HOLD" "$PID_RUN_JOIN" 2>/dev/null || true
-) 7<&- 8<&- 9<&- &
+) 6<&- 7<&- 8<&- 9<&- &
 PID_FIFO_WATCHDOG=$!
 RC_GPU_HOLD=0
 RC_RUN_JOIN=0
@@ -204,7 +204,7 @@ CPUJOB
     wait "$sleep_pid" 2>/dev/null || exit 0
     : > "$sub/timed-out"
     kill "$pid_gpu" "$pid_cpu" 2>/dev/null || true
-  ) 7<&- 8<&- 9<&- &
+  ) 6<&- 7<&- 8<&- 9<&- &
   pid_wd=$!
   rc_gpu=0 rc_cpu=0
   wait "$pid_gpu" || rc_gpu=$?
@@ -243,7 +243,7 @@ CPUJOB
   rm -f "$events"
   cat > "$sub/excl-probe" <<'EPROBE'
 set -eu
-if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+if [ -p /dev/fd/6 ] || [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo "excl-start" >> "$1"
 sleep 0.08
 echo "excl-end" >> "$1"
@@ -251,22 +251,83 @@ exit 19
 EPROBE
   cat > "$sub/shared-probe" <<'SPROBE'
 set -eu
-if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+if [ -p /dev/fd/6 ] || [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo "shared-start" >> "$1"
 sleep 0.04
 echo "shared-end" >> "$1"
 exit 17
 SPROBE
-  # One exclusive caller at a time on fd 9 (its contract), contending with 6 shared callers.
-  for ((wave=0; wave<2; wave++)); do
-    pids=()
+  # Deterministic dual-exclusive deadlock regression test: drain both fd 9 tokens, launch two
+  # concurrent exclusive callers, and verify via a read wrapper that at most one caller is reading
+  # fd 9 at a time (the other must remain blocked on the fd 6 mutex). Without fd 6, both callers
+  # enter read -u 9 simultaneously and can split the two tokens or deadlock.
+  IFS= read -r -n 1 -t 5 -u 9 tok1 || { echo "FAIL: could not drain fd 9 token 1" >&2; exit 1; }
+  IFS= read -r -n 1 -t 5 -u 9 tok2 || { echo "FAIL: could not drain fd 9 token 2" >&2; exit 1; }
+  rm -f "$events" "$sub/fd9-reader-0" "$sub/fd9-reader-1"
+  e_pids=()
+  for ((e=0; e<2; e++)); do
     (
-      read() { builtin read -t 10 "$@"; }
+      read() {
+        local prev='' is_fd9=0 arg rc=0
+        for arg in "$@"; do
+          if [ "$prev" = "-u" ] && [ "$arg" = "9" ]; then is_fd9=1; fi
+          prev="$arg"
+        done
+        if [ "$is_fd9" -eq 1 ]; then
+          : > "$sub/fd9-reader-$e"
+          builtin read -t 5 "$@" || rc=$?
+          rm -f "$sub/fd9-reader-$e"
+          return "$rc"
+        fi
+        builtin read -t 5 "$@"
+      }
       rc=0
       native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
-      [ "$rc" = 19 ] || { echo "FAIL: gpu exclusive returned $rc" >&2; exit 1; }
+      [ "$rc" = 19 ] || { echo "FAIL: deterministic dual-exclusive caller $e returned $rc" >&2; exit 1; }
     ) &
-    pids+=($!)
+    e_pids+=($!)
+  done
+  for ((w=0; w<50; w++)); do
+    if [ -e "$sub/fd9-reader-0" ] || [ -e "$sub/fd9-reader-1" ]; then break; fi
+    sleep 0.02
+  done
+  sleep 0.15
+  fd9_readers=0
+  [ -e "$sub/fd9-reader-0" ] && fd9_readers=$((fd9_readers + 1))
+  [ -e "$sub/fd9-reader-1" ] && fd9_readers=$((fd9_readers + 1))
+  printf '\n' >&9
+  sleep 0.15
+  printf '\n' >&9
+  rc_bad=0
+  for pid in "${e_pids[@]}"; do wait "$pid" || rc_bad=1; done
+  if [ "$fd9_readers" -gt 1 ]; then
+    echo "FAIL: deterministic dual-exclusive allowed $fd9_readers concurrent readers on fd 9 (expected <= 1)" >&2
+    exit 1
+  fi
+  if [ "$fd9_readers" -eq 0 ]; then
+    echo "FAIL: deterministic dual-exclusive observed 0 readers blocked on fd 9" >&2
+    exit 1
+  fi
+  [ "$rc_bad" -eq 0 ] || { echo "FAIL: deterministic dual-exclusive caller failed" >&2; exit 1; }
+  awk '
+    /^excl-start$/ { if (excl) bad=1; excl++; ecount++ }
+    /^excl-end$/   { excl--; if (excl < 0) bad=1 }
+    END { exit (bad || excl || ecount != 2) }
+  ' "$events" || { echo "FAIL: deterministic dual-exclusive concurrency violated:" >&2; cat "$events" >&2; exit 1; }
+
+  # Two concurrent exclusive callers contending with 6 shared callers (must not deadlock on fd 9).
+  rm -f "$events"
+  for ((wave=0; wave<2; wave++)); do
+    pids=()
+    for ((e=0; e<2; e++)); do
+      (
+        read() { builtin read -t 10 "$@"; }
+        rc=0
+        native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
+        [ "$rc" = 19 ] || { echo "FAIL: gpu exclusive returned $rc" >&2; exit 1; }
+      ) &
+      pids+=($!)
+    done
     for ((i=0; i<6; i++)); do
       (
         read() { builtin read -t 10 "$@"; }
@@ -283,7 +344,7 @@ SPROBE
     /^excl-end$/     { excl--; if (excl < 0) bad=1 }
     /^shared-start$/ { if (excl || shared >= 2) bad=1; shared++; scount++ }
     /^shared-end$/   { shared--; if (shared < 0) bad=1 }
-    END { exit (bad || excl || shared || ecount != 2 || scount != 12) }
+    END { exit (bad || excl || shared || ecount != 4 || scount != 12) }
   ' "$events" || { echo "FAIL: gpu exclusive concurrency violated:" >&2; cat "$events" >&2; exit 1; }
 
   # Verify a plain slot-8 worker runs concurrently while an exclusive (all 9 + one 8) holder waits on it.
@@ -320,14 +381,59 @@ SPROBE
   wait "$p_e" && wait "$p_c"
   [ "$(head -n 1 "$events")" = "cpu-first" ] || { echo "FAIL: unexpected exclusive wait order: $(cat "$events")" >&2; exit 1; }
 
-  # Verify all tokens survived (2 on fd 9, 2 on fd 8).
+  # Verify all tokens survived (1 on fd 6, 2 on fd 9, 2 on fd 8).
+  IFS= read -r -n 1 -t 5 -u 6 token || { echo "FAIL: lost slot 6 after exclusive tests" >&2; exit 1; }
   for ((i=0; i<2; i++)); do
     IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9 after exclusive tests" >&2; exit 1; }
     IFS= read -r -n 1 -t 5 -u 8 token || { echo "FAIL: lost slot 8 after exclusive tests" >&2; exit 1; }
   done
+  printf '\n' >&6
   for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
   echo "OK: native_with_all_and_slot excludes shared GPU jobs, survives failures, and honors INVAR_GPU_WAIT_FILE"
 )
+
+# Verify wait_for_gate_files waits for every non-empty gate file, skips empty entries,
+# and --build-only bypasses execution cleanly.
+(
+  set -euo pipefail
+  sub="$WORK/gate-helper"
+  mkdir -p "$sub"
+  eval "$(awk '/^wait_for_gate_files\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  g1="$sub/g1.done"
+  g2="$sub/g2.done"
+  out="$sub/order"
+  rm -f "$g1" "$g2" "$out"
+  (
+    wait_for_gate_files gate_test "" "$g1" "$g2"
+    echo "unblocked" >> "$out"
+  ) &
+  p_wait=$!
+  sleep 0.15
+  if [ -e "$out" ]; then echo "FAIL: wait_for_gate_files returned before gates existed" >&2; exit 1; fi
+  : > "$g1"
+  sleep 0.15
+  if [ -e "$out" ]; then echo "FAIL: wait_for_gate_files returned before second gate existed" >&2; exit 1; fi
+  : > "$g2"
+  wait "$p_wait"
+  [ "$(cat "$out")" = "unblocked" ] || { echo "FAIL: wait_for_gate_files order" >&2; exit 1; }
+
+  # BUILD_ONLY=1 skips running commands without touching slot fds.
+  BUILD_ONLY=1
+  b_out="$(run_gpu_exclusive_t /nonexistent/binary/must/not/run)"
+  case "$b_out" in
+    *"BUILT  run (not run: --build-only)"*) ;;
+    *) echo "FAIL: unexpected BUILD_ONLY=1 output: $b_out" >&2; exit 1 ;;
+  esac
+  echo "OK: wait_for_gate_files and --build-only semantics"
+)
+
+# Syntax check all scripts/*.sh under the active bash.
+for script in "$ROOT"/scripts/*.sh; do
+  "$BASH" -n "$script"
+done
+echo "OK: bash -n scripts/*.sh"
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
