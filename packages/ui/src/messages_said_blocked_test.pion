@@ -1,0 +1,138 @@
+import "signals"
+import "view"
+
+///|
+fn msb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn msb_tree(budget_ms : Double) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.words("msb") |> ignore }) |> ignore
+    },
+    begun=fn() {
+      if budget_ms > 0.0 {
+        set_frame_work_budget(budget_ms)
+      }
+    },
+  )
+}
+
+///|
+test "messages said_blocked: foreground non-budgeted delivers said-only channel in FIFO order" {
+  let order : Array[String] = []
+  let said_calls = signals::ref_new(0)
+  on_message("msb_nb_ord", fn(json, _) { order.push("ord:\{json}") })
+  on_message_said("msb_nb_said", fn(json, _) {
+    said_calls.v += 1
+    order.push("said:\{json}")
+    true
+  })
+  let t = msb_tree(0.0)
+  t.frame(ms=16.0)
+  msb_assert(app_awake(), "expected app_awake() == true")
+  msb_assert(!frame_budget_enabled(), "expected non-budgeted mode")
+  t.post("msb_nb_ord", "1")
+  t.post("msb_nb_said", "2")
+  t.frame(ms=16.0)
+  msb_assert(said_calls.v == 1, "expected said-only channel delivered once, got \{said_calls.v}")
+  msb_assert(order.length() == 2, "expected 2 messages delivered in FIFO order, got \{order.length()}")
+  msb_assert(order[0] == "ord:1" && order[1] == "said:2", "expected [ord:1, said:2], got [\{order[0]}, \{order[1]}]")
+  t.dispose()
+}
+
+///|
+test "messages said_blocked: foreground budgeted delivers said-only channel in FIFO order" {
+  let order : Array[String] = []
+  let said_calls = signals::ref_new(0)
+  on_message("msb_b_ord", fn(json, _) { order.push("ord:\{json}") })
+  on_message_said("msb_b_said", fn(json, _) {
+    said_calls.v += 1
+    order.push("said:\{json}")
+    true
+  })
+  let t = msb_tree(100.0)
+  t.frame(ms=16.0)
+  msb_assert(app_awake(), "expected app_awake() == true")
+  msb_assert(frame_budget_enabled(), "expected budgeted mode")
+  t.post("msb_b_ord", "1")
+  t.post("msb_b_said", "2")
+  t.frame(ms=16.0)
+  msb_assert(said_calls.v == 1, "expected said-only channel delivered once in budgeted mode, got \{said_calls.v}")
+  msb_assert(order.length() == 2, "expected 2 messages delivered in FIFO order, got \{order.length()}")
+  msb_assert(order[0] == "ord:1" && order[1] == "said:2", "expected [ord:1, said:2], got [\{order[0]}, \{order[1]}]")
+  t.dispose()
+}
+
+///|
+test "messages said_blocked: dual-registered channel prefers on_message without double-calling said" {
+  let events : Array[String] = []
+  let said_calls = signals::ref_new(0)
+  let handler_calls = signals::ref_new(0)
+  on_message("msb_dual_ord", fn(json, _) { events.push("ord:\{json}") })
+  on_message_said("msb_dual_ch", fn(json, _) {
+    said_calls.v += 1
+    events.push("said:\{json}")
+    false
+  })
+  on_message("msb_dual_ch", fn(json, _) {
+    handler_calls.v += 1
+    events.push("handler:\{json}")
+  })
+  let t = msb_tree(0.0)
+  t.frame(ms=16.0)
+  msb_assert(app_awake(), "expected app_awake() == true")
+  // 1) Empty queue: said returns false -> only on_message runs afterward, said is not called twice.
+  t.post("msb_dual_ch", "empty")
+  t.frame(ms=16.0)
+  msb_assert(said_calls.v == 1, "empty queue: expected said once, got \{said_calls.v}")
+  msb_assert(handler_calls.v == 1, "empty queue: expected handler once, got \{handler_calls.v}")
+  msb_assert(
+    events.length() == 2 && events[0] == "said:empty" && events[1] == "handler:empty",
+    "empty queue: expected [said:empty, handler:empty]",
+  )
+  // 2) Blocked behind ordinary message: said_blocked == true -> on_message runs directly without calling said.
+  events.clear()
+  said_calls.v = 0
+  handler_calls.v = 0
+  t.post("msb_dual_ord", "first")
+  t.post("msb_dual_ch", "blocked")
+  t.frame(ms=16.0)
+  msb_assert(said_calls.v == 0, "blocked: expected said skipped in favor of on_message, got \{said_calls.v}")
+  msb_assert(handler_calls.v == 1, "blocked: expected on_message once, got \{handler_calls.v}")
+  msb_assert(
+    events.length() == 2 && events[0] == "ord:first" && events[1] == "handler:blocked",
+    "blocked: expected [ord:first, handler:blocked]",
+  )
+  t.dispose()
+}
+
+///|
+test "messages said_blocked: said-only returning false does not crash and calls said once" {
+  let said_calls = signals::ref_new(0)
+  let ord_calls = signals::ref_new(0)
+  on_message("msb_false_ord", fn(_, _) { ord_calls.v += 1 })
+  on_message_said("msb_false_ch", fn(_, _) {
+    said_calls.v += 1
+    false
+  })
+  let t = msb_tree(0.0)
+  t.frame(ms=16.0)
+  msb_assert(app_awake(), "expected app_awake() == true")
+  // Empty queue
+  t.post("msb_false_ch", "empty")
+  t.frame(ms=16.0)
+  msb_assert(said_calls.v == 1, "empty queue false: expected said called once, got \{said_calls.v}")
+  // Blocked behind ordinary message
+  said_calls.v = 0
+  t.post("msb_false_ord", "1")
+  t.post("msb_false_ch", "blocked")
+  t.frame(ms=16.0)
+  msb_assert(ord_calls.v == 1, "blocked false: expected ordinary message delivered, got \{ord_calls.v}")
+  msb_assert(said_calls.v == 1, "blocked false: expected said called once, got \{said_calls.v}")
+  t.dispose()
+}
