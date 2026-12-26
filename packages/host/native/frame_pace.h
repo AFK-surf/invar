@@ -68,13 +68,11 @@ static inline double mb_frame_pace_beat_wait_ms(double now_ms, double begins_ms,
 // The beat (ms) a late frame's successor counts as begun on, where a host waits for beats it is told of and not when
 // they stand (Windows' DwmFlush): the last one gone by at `now_ms`, counted from the beat at `begins_ms` the late frame
 // was let go on. Counted from `now_ms`, its lateness would be added to the next frame's, a beat more left out.
-// -1.0 where the frame is not late, its `beats` beats not over, and where it is three frames late or more: the compositor
-// is waited for then. Where every frame is that slow (a machine that draws and composes by processor) it would never be,
-// and the frames would leave it no time to show what they present: a window just opened was not seen in 8 s.
+// -1.0 where the frame is not late: its `beats` beats are not over.
 static inline double mb_frame_pace_late_beat_ms(double now_ms, double begins_ms, int beats, double refresh_ms) {
   if (!isfinite(now_ms) || !isfinite(begins_ms) || !isfinite(refresh_ms) || refresh_ms <= 0.0) return -1.0;
-  double gone = floor((now_ms - begins_ms) / refresh_ms), own = beats > 1 ? (double)beats : 1.0;
-  return gone >= own && gone < 3.0 * own ? begins_ms + gone * refresh_ms : -1.0;
+  double gone = floor((now_ms - begins_ms) / refresh_ms);
+  return gone >= (beats > 1 ? (double)beats : 1.0) ? begins_ms + gone * refresh_ms : -1.0;
 }
 
 // Clamps a remaining wait duration (ms) safely into [0.0, max_ms] (guards NaN/Inf/negative/overflow).

@@ -223,15 +223,11 @@ static void test_late_beat_ms(void) {
     beat = mb_frame_pace_late_beat_ms(done, beat, 1, r);
     CHECK((beat > 0.0) == (done >= begins + 2.0 * r));
   }
-  // on time, a beat short of its two, past them
+  // on time, a beat short of its two, past them; ten beats late: the last gone by
   CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 0.9, 1000.0, 1, r) == -1.0);
   CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 1.9, 1000.0, 2, r) == -1.0);
   CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 2.1, 1000.0, 2, r), 1000.0 + 2.0 * r, 1e-9));
-  // (three frames late: the compositor waited for, whatever a frame's beats)
-  CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 2.9, 1000.0, 1, r), 1000.0 + 2.0 * r, 1e-9));
-  CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 3.1, 1000.0, 1, r) == -1.0);
-  CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 5.9, 1000.0, 2, r), 1000.0 + 5.0 * r, 1e-9));
-  CHECK(mb_frame_pace_late_beat_ms(1000.0 + r * 6.1, 1000.0, 2, r) == -1.0);
+  CHECK(approx(mb_frame_pace_late_beat_ms(1000.0 + r * 10.5, 1000.0, 1, r), 1000.0 + 10.0 * r, 1e-9));
   // a clock gone back, and what is no time
   CHECK(mb_frame_pace_late_beat_ms(900.0, 1000.0, 1, r) == -1.0);
   CHECK(mb_frame_pace_late_beat_ms(NAN, 1000.0, 1, r) == -1.0);
