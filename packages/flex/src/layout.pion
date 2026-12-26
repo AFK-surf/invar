@@ -1755,6 +1755,12 @@ fn laid_in_cb(node : Node, p : FixedArray[Double], kw : Double, kh : Double, cb_
 fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
   let st = ls
   let s = node.style
+  // (on no way and holding none on one across, as most are)
+  if physical_equal(s.extra_dims.come_style, no_come_style) {
+    return size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, perform)
+  }
+  // (how wide it asks once every way across in it is done: said again below where it is on one or holds one still)
+  if !known(kw) { s.extra_dims.come_style.come_ask = undef }
   // what it holds kept to its foot while its height goes its way (Style's come_foot), given that height by what lays it
   // out: laid out whole at the height it comes to, measured so, and moved so its bottom is the node's bottom (its top
   // cut there as it grows, the room over it empty as it closes)
@@ -1768,18 +1774,29 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
   }
   // an item coming or going along a row: as wide as its way has got of what it comes to, what it holds laid out whole
   // from its start at that (Style's come_across), as tall as that makes it; given its width by what lays it out (a
-  // row's item at its basis), what it holds laid out whole all the same
+  // row's item at its basis), what it holds laid out whole all the same, and measured whole too: measured in the part of
+  // it its way has got, words that wrap make their row a line taller on every frame till it is there. Whole, as it is
+  // once it is there: what it is given then, what is beside it counted, which is less than it asks where the row has not
+  // the room; going, as wide as it was (come_room, both)
   if known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_across {
+    let come = s.extra_dims.come_style
     if !known(kw) {
       let natural = size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, false)
+      // (what it holds on a way of its own: what that comes to there, said as it was laid out, layout_flex)
+      let whole = or_else(come.come_ask, natural)
+      come.come_ask = whole
       let wide = come_height_counted(s, natural)
       if known(wide) {
-        size_uncached_raw(node, s, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+        let at = if come.come_to > 0.0 { whole } else { or_else(come.come_room, whole) }
+        size_uncached_raw(node, s, at, kh, aw, ah, cb_w, cb_h, perform) |> ignore
         return wide
       }
-    } else if perform && s.extra_dims.come_style.come_k < 1.0 && s.extra_dims.come_style.come_whole > kw {
-      size_uncached_raw(node, s, s.extra_dims.come_style.come_whole, kh, aw, ah, cb_w, cb_h, perform) |> ignore
-      return kw
+    } else {
+      let at = come_laid(come, kw)
+      if at != kw {
+        size_uncached_raw(node, s, at, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+        return kw
+      }
     }
   } else if known(s.extra_dims.come_style.come_now) && !known(kh) {
     // an item coming or going: as tall as its way has got of what it comes to (as its style says, or what it holds comes
@@ -2415,6 +2432,333 @@ fn cap_candidate(flow : Array[Node], row : Bool, forwarding : Bool, cb_w : Doubl
 }
 
 ///|
+/// How wide what an item on its way across (`come`, its Style's come_across) holds is laid out, the item itself `wide`:
+/// as it is once it is there, or as it was, going (come_room); where neither is said, all it comes to.
+fn come_laid(come : ComeStyle, wide : Double) -> Double {
+  if known(come.come_room) {
+    fmax(wide, come.come_room)
+  } else if come.come_k < 1.0 && come.come_whole > wide {
+    come.come_whole
+  } else {
+    wide
+  }
+}
+
+///|
+/// How wide what a node of this style holds, its own words too, is laid out, the node itself `wide`: as wide, but on its
+/// way across (come_across) whole, which the node cuts.
+pub fn Style::laid_across(self : Style, wide : Double) -> Double {
+  let come = self.extra_dims.come_style
+  if known(come.come_now) && come.come_across { come_laid(come, wide) } else { wide }
+}
+
+///|
+/// Whether an item on its way so (its Style's `come`) is there once every way across is done, how wide it is then told
+/// it by what lays it out (rest_given): one coming across, or one holding such, which says how wide it asks (come_ask).
+fn asks_at_rest(come : ComeStyle) -> Bool {
+  if known(come.come_now) && come.come_across { come.come_to > 0.0 } else { known(come.come_ask) }
+}
+
+///|
+/// How much of an item on its way so is there once every way across is done, for the gap before it (its come_k then).
+fn there_at_rest(come : ComeStyle) -> Double {
+  if known(come.come_now) && come.come_across { if come.come_to > 0.0 { 1.0 } else { 0.0 } } else { come.come_k }
+}
+
+///|
+/// How wide the content box of a box of `s`, `inner` wide as it is laid out now (NaN: not known), is once every way
+/// across in it is done: of what it is given then, where it asks (come_ask) and what lays it out says (come_inner),
+/// else as it is. One on its way itself is laid out as wide as it is once there already.
+fn rest_inner(s : Style, inner : Double) -> Double {
+  let come = s.extra_dims.come_style
+  if known(inner) && known(come.come_ask) && known(come.come_inner) && !(known(come.come_now) && come.come_across) {
+    come.come_inner
+  } else {
+    inner
+  }
+}
+
+///|
+/// How `node` was measured and laid out so far forgotten: what it holds is to be laid out otherwise.
+fn forget_sizes(node : Node) -> Unit {
+  let st = ls
+  if !st.probe_active {
+    if st.measuring_outside { node.clear_extra_pre_gen() } else { node.clear_pre_gen() }
+  }
+  node.set_cache_used(0)
+  node.set_p_ok(false)
+}
+
+///|
+/// Item `c`, in a content box `cb_w` by `cb_h`, told how wide it is once every way across is done (Style's come_room;
+/// NaN: as it is).
+fn rest_given(c : Node, wide : Double, cb_w : Double, cb_h : Double) -> Unit {
+  let come = c.style.extra_dims.come_style
+  come.come_inner = if known(wide) { fmax(wide - box_for(c, cb_w, cb_h).pbw(), 0.0) } else { undef }
+  if !same(come.come_room, wide) {
+    come.come_room = wide
+    forget_sizes(c)
+  } else if wide < come.come_ask && c.has_measure() {
+    // (words of its own given less than they ask: as tall as that makes them, not as they were found asking, which a leaf
+    // as wide as it came to is taken to be still: kept_at)
+    c.set_cache_used(0)
+  }
+}
+
+///|
+/// The room `room` an item of `cs` is measured in, its margins `margin` out, in a box of `s` whose content box is `inner`
+/// wide: where it is coming across or holds what is, what there is once every way across is done, not what a box as wide
+/// as what it holds has got to.
+fn room_at_rest(cs : Style, room : Double, margin : Double, s : Style, inner : Double) -> Double {
+  if known(room) && known(inner) && asks_at_rest(cs.extra_dims.come_style) {
+    rest_inner(s, inner) - margin
+  } else {
+    room
+  }
+}
+
+///|
+/// Item `c` of a column of `s`, its content box `cb_w` by `cb_h`, where it is coming across or holds what is, told how
+/// wide it is once every way across is done (rest_given): as wide as the column is then where it is stretched to it (`cb`
+/// its box, `fl` its flags), as it is where it says its own; else it is told what it asks, once measured (column_asks).
+fn column_tells(c : Node, cb : Box, fl : Int, s : Style, cb_w : Double, cb_h : Double) -> Unit {
+  let stretched = (fl & STRETCH) != 0 && known(cb_w) && (s.layout_flags & LFM_WRAP) == 0L
+  if !asks_at_rest(c.style.extra_dims.come_style) || !(stretched || known(cb.w)) {
+    return
+  }
+  let wide = if known(cb.w) {
+    undef
+  } else {
+    let most = if (fl & PAST_MAX) != 0 { undef } else { cb.max_w }
+    clamp_size(fmax(rest_inner(s, cb_w) - (cb.mar_l + cb.mar_r), 0.0), cb.min_w, most)
+  }
+  rest_given(c, wide, cb_w, cb_h)
+}
+
+///|
+/// How wide item `c` (`cb` its box, `fl` its flags, `margin_m` and `margin_c` its margins) comes to of itself in a row or
+/// a column of `s`, where it is on a way or holds one that is: size_node as layout_flex asks it of every other item, `kc`
+/// its size across where that is known and `room_m` and `room_c` the room there is, but in the room there is once every
+/// way across is done, told first how wide it is then where the column says it.
+fn come_sized(c : Node, cb : Box, fl : Int, row : Bool, kc : Double, room_m : Double, room_c : Double, margin_m : Double, margin_c : Double, s : Style, cb_w : Double, cb_h : Double) -> Double {
+  if row {
+    return size_node(c, undef, kc, room_at_rest(c.style, room_m, margin_m, s, cb_w), room_c, cb_w, cb_h, false)
+  }
+  column_tells(c, cb, fl, s, cb_w, cb_h)
+  size_node(c, kc, undef, room_at_rest(c.style, room_c, margin_c, s, cb_w), room_m, cb_w, cb_h, false)
+}
+
+///|
+/// The one line of row `node` (its `count` items, its box `b`) solved as layout_flex solves it once every way across in
+/// it is done, in the room there is then: each item that asks (asks_at_rest) as wide as it does, held by its least again,
+/// one on its way out nothing. How wide each that asks is then kept on it (rest_given), what it holds laid out at that
+/// all the way, and how wide the row asks to be then on the row (Style's come_ask), where that is its own to say. The
+/// items' numbers left as they are now, but for how wide each is then (REST_MAIN; NaN one not there then, and one that
+/// holds what is on its way, which has that by its own rows), read by row_tall_at_rest. One that wraps: wrap_at_rest.
+fn row_at_rest(node : Node, pool : Pool, flow : Array[Node], count : Int, b : Box, avail : Double, gap : Double, seen : Int, cb_w : Double, cb_h : Double) -> Unit {
+  let s = node.style
+  if (s.layout_flags & LFM_WRAP) != 0L {
+    wrap_at_rest(node, pool, flow, count, b, avail, gap, cb_w, cb_h)
+    return
+  }
+  let f = pool.f
+  let was = FixedArray::make(count * ITEM, 0.0)
+  for i in 0..<(count * ITEM) {
+    was[i] = f[i]
+  }
+  // (the gap before each as much as it is there and some before it is: its layout's)
+  let no_gaps = (seen & SEEN_ANY_NO_GAP) != 0
+  let mut gaps = 0.0
+  let mut before = 0.0
+  for k in 0..<count {
+    let c = flow[pool.at[k]]
+    let cs = c.style
+    let come = cs.extra_dims.come_style
+    let i = k * ITEM
+    let way = known(come.come_now) && come.come_across
+    if way && !(come.come_to > 0.0) {
+      for n in [BASIS, HYP, PB_MAIN, MARGIN_MAIN, GROW, SHRINK] {
+        f[i + n] = 0.0
+      }
+      for n in [MIN_MAIN, SOFT_MIN, DECLARED] {
+        f[i + n] = undef
+      }
+    } else if known(come.come_ask) {
+      let cb = box_for(c, cb_w, cb_h)
+      if way {
+        f[i + PB_MAIN] = cb.pbw()
+        f[i + MIN_MAIN] = cb.min_w
+        // (its least as a last resort, worked out where the line overflows: last_resort_line)
+        f[i + SOFT_MIN] = -1.0
+      }
+      if cs.min_held() && (cs.layout_flags & LF_FITS) == 0L {
+        f[i + MIN_MAIN] = fmax(or_else(cb.min_w, 0.0), come.come_ask)
+      }
+      if way || (pool.flags[k] & ASKED) != 0 {
+        f[i + BASIS] = fmax(fmax(come.come_ask, cb.pbw()), or_else(f[i + DECLARED], 0.0))
+      }
+      f[i + HYP] = clamp_size(f[i + BASIS], f[i + MIN_MAIN], f[i + MAX_MAIN])
+    }
+    if no_gaps && (cs.dim_kinds & STYLE_NO_GAP) != 0L {
+      before = 0.0
+      continue
+    }
+    let here = there_at_rest(come)
+    if before > 0.0 && !(no_gaps && (cs.dim_kinds & STYLE_NO_GAP_BEFORE) != 0L) {
+      gaps = gaps + gap * fmin(here, before)
+    }
+    before = fmax(before, here)
+  }
+  let mut sum_hyp = gaps
+  let mut items_hyp = 0.0
+  for k in 0..<count {
+    sum_hyp = sum_hyp + f[k * ITEM + HYP] + f[k * ITEM + MARGIN_MAIN]
+    items_hyp = items_hyp + f[k * ITEM + HYP] + f[k * ITEM + MARGIN_MAIN]
+  }
+  let pbw = b.pbw()
+  let mut space = rest_inner(s, cb_w)
+  if !known(space) {
+    let least = b.min_w - pbw
+    if known(avail) && sum_hyp > avail {
+      space = avail
+    } else if known(least) && sum_hyp < least {
+      space = least
+    }
+    // (as wide as that and not as what it holds: what grows counted at what it holds back at its own basis)
+    for k in 0..<count {
+      let i = k * ITEM
+      if known(space) && known(f[i + DECLARED]) {
+        let back = clamp_size(f[i + DECLARED], f[i + MIN_MAIN], f[i + MAX_MAIN])
+        sum_hyp = sum_hyp - f[i + HYP] + back
+        items_hyp = items_hyp - f[i + HYP] + back
+        f[i + BASIS] = f[i + DECLARED]
+        f[i + HYP] = back
+      }
+    }
+  }
+  if (seen & SEEN_ANY_FITS) != 0 && known(space) && sum_hyp > space + 0.01 {
+    items_hyp = fit_line(pool, flow, 0, count, space - gaps, cb_w, cb_h)
+  }
+  let mut used = undef
+  if known(space) {
+    resolve_flexible(pool, 0, count, items_hyp, space - gaps)
+    if (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
+      used = last_resort_line(pool, flow, 0, count, gaps, space - gaps, cb_w, cb_h)
+    }
+  } else {
+    for k in 0..<count {
+      f[k * ITEM + MAIN] = f[k * ITEM + HYP]
+    }
+  }
+  if !known(used) {
+    used = gaps
+    for k in 0..<count {
+      used = used + f[k * ITEM + MAIN] + f[k * ITEM + MARGIN_MAIN]
+    }
+  }
+  for k in 0..<count {
+    let c = flow[pool.at[k]]
+    let come = c.style.extra_dims.come_style
+    let i = k * ITEM
+    let main = f[i + MAIN]
+    let asks = asks_at_rest(come)
+    let way = known(come.come_now) && come.come_across
+    if asks { rest_given(c, main, cb_w, cb_h) }
+    was[i + REST_MAIN] = if asks == way { main } else { undef }
+    // (one that gives way as a last resort alone, which none on its way does: no wider than it is then on it)
+    if asks && way && was[i + SHRINK] == 0.0 { was[i + HYP] = fmin(was[i + HYP], fmax(come.come_from, main)) }
+  }
+  for i in 0..<(count * ITEM) {
+    f[i] = was[i]
+  }
+  if !known(cb_w) { node.style_mut().come_mut().come_ask = clamp_size(used + pbw, b.min_w, b.max_w) }
+}
+
+///|
+/// A row that wraps as row_at_rest has one that does not: each item that asks as wide as it does, or as a line of the row
+/// is where that is less and it gives way, and how wide the row asks to be then.
+fn wrap_at_rest(node : Node, pool : Pool, flow : Array[Node], count : Int, b : Box, avail : Double, gap : Double, cb_w : Double, cb_h : Double) -> Unit {
+  let f = pool.f
+  let room = or_else(rest_inner(node.style, cb_w), avail)
+  let mut used = undef
+  for k in 0..<count {
+    let c = flow[pool.at[k]]
+    let cs = c.style
+    let come = cs.extra_dims.come_style
+    let i = k * ITEM
+    let margin = f[i + MARGIN_MAIN]
+    let way = known(come.come_now) && come.come_across
+    let mut wide = f[i + HYP]
+    if asks_at_rest(come) {
+      let sinks = cs.shrink > 0.0 || (cs.layout_flags & LF_SOFT_MIN_MASK) != 0L
+      wide = clamp_size(or_else(come.come_ask, wide), undef, if sinks { room - margin } else { undef })
+      rest_given(c, wide, cb_w, cb_h)
+    } else if way {
+      continue
+    }
+    // (on more lines than one it takes all the room it is given)
+    used = if known(used) { fmin(room, used + gap + wide + margin) } else { wide + margin }
+  }
+  if !known(cb_w) { node.style_mut().come_mut().come_ask = clamp_size(or_else(used, 0.0) + b.pbw(), b.min_w, b.max_w) }
+}
+
+///|
+/// The items of a row that are narrower once every way across in it is done (row_at_rest) as tall already as their words,
+/// on more lines then, make them; `inner` and `room` its content box's height and the room across it, NaN where unknown.
+fn row_tall_at_rest(pool : Pool, flow : Array[Node], count : Int, inner : Double, room : Double, cb_w : Double, cb_h : Double) -> Unit {
+  let st = ls
+  let f = pool.f
+  for k in 0..<count {
+    let i = k * ITEM
+    let wide = f[i + REST_MAIN]
+    let fl = pool.flags[k]
+    // (one its height said, or the row's, as tall as that)
+    if !(wide < f[i + MAIN]) || known(f[i + CROSS_STYLE]) || ((fl & STRETCH) != 0 && known(inner)) {
+      continue
+    }
+    let prev = want_first_item(true, fl)
+    size_node(flow[pool.at[k]], wide, undef, wide, room - f[i + MARGIN_CROSS], cb_w, cb_h, false) |> ignore
+    st.first_wanted = prev
+    f[i + CROSS] = fmax(f[i + CROSS], clamp_size(st.out_h, f[i + MIN_CROSS], f[i + MAX_CROSS]))
+  }
+}
+
+///|
+/// What a column's items ask once every way across in them is done, now that all of them are measured: each that asks and
+/// is not told by the column (column_tells) told that it has that, and how wide the column asks to be then said on it
+/// (Style's come_ask), where that is its own to say: its lines beside one another, `gap` between two, each as wide as the
+/// widest it holds then, those that ask as wide as they do and the rest as they are.
+fn column_asks(node : Node, pool : Pool, flow : Array[Node], b : Box, gap : Double, cb_w : Double, cb_h : Double) -> Unit {
+  let f = pool.f
+  let wrap = (node.style.layout_flags & LFM_WRAP) != 0L
+  let mut asked = false
+  let mut wide = 0.0
+  for li, ln in pool.lines {
+    let mut widest = 0.0
+    for k in ln.start..<ln.end {
+      let c = flow[pool.at[k]]
+      let come = c.style.extra_dims.come_style
+      let i = k * ITEM
+      let way = known(come.come_now) && come.come_across
+      let asks = asks_at_rest(come)
+      asked = asked || way || asks
+      if asks && ((pool.flags[k] & STRETCH) == 0 || wrap) { rest_given(c, come.come_ask, cb_w, cb_h) }
+      widest = fmax(widest, if asks && !known(f[i + CROSS_STYLE]) {
+        clamp_size(or_else(come.come_ask, f[i + CROSS]), f[i + MIN_CROSS], f[i + MAX_CROSS]) + f[i + MARGIN_CROSS]
+      } else if way && !asks {
+        0.0
+      } else {
+        f[i + CROSS] + f[i + MARGIN_CROSS]
+      })
+    }
+    wide = wide + widest + (if li > 0 { gap } else { 0.0 })
+  }
+  if asked && !known(cb_w) {
+    node.style_mut().come_mut().come_ask = clamp_size(wide + b.pbw(), b.min_w, b.max_w)
+  }
+}
+
+///|
 fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah : Double, perform : Bool) -> Double {
   let st = ls
   // (the shared objects its items are compared with, and the counters, read once: never bound again)
@@ -2515,16 +2859,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     measures_called.n = measures_called.n + 1
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     st.performing_now = was_performing
-    if changed > 0.0 && !st.probe_active {
-      if st.measuring_outside {
-        node.clear_extra_pre_gen()
-      } else {
-        node.clear_pre_gen()
-      }
-      node.set_cache_used(0)
-      // (what it holds changed as it was measured: its place worked out before no longer to be kept)
-      node.set_p_ok(false)
-    }
+    // (what it holds changed as it was measured)
+    if changed > 0.0 && !st.probe_active { forget_sizes(node) }
   }
   // flex items, from the pool of this depth
   let d = st.depth
@@ -2984,7 +3320,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             cap_cross = !row
             st.measure_cap_w = true
           }
-          let cw = if row {
+          let cw = if !no_come {
+            // (on a way, or holding one that is: a call of its own, what most items need none of kept out of this loop)
+            come_sized(c, cb, fl, row, kc, avail_m, avail_c, margin_main, margin_cross, s, cb_w, cb_h)
+          } else if row {
             size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
           } else {
             size_node(c, kc, undef, avail_c, avail_m, cb_w, cb_h, false)
@@ -3058,6 +3397,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             unsafe { item_set(fp, ix, SOFT_MIN, undef) }
           }
           if said_main {
+            if row { c_come.come_ask = basis }
             let tall = come_height_counted(cs, basis)
             if known(tall) {
               basis = tall
@@ -3068,6 +3408,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             unsafe { item_set(fp, ix, MIN_MAIN, undef) }
             unsafe { item_set(fp, ix, PB_MAIN, 0.0) }
           }
+        } else if row && said_main {
+          // (as wide as it is said to be: it asks nothing)
+          c_come.come_ask = undef
+        }
+        // (down a column, its height said: measured after this, if at all)
+        if !row && said_main { column_tells(c, cb, fl, s, cb_w, cb_h) }
+        if known(c_come.come_ask) || (known(c_come.come_now) && c_come.come_across) {
+          seen = seen | SEEN_ASKS
         }
         !known(c_come.come_now)
       }
@@ -3115,6 +3463,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             break
           }
         }
+      }
+      // (a row with one on its way across in it, or in what it holds: its line as it is once every such way is done found
+      // first, how wide each of them is then kept on it: Style's come_room)
+      if row && (seen & SEEN_ASKS) != 0 {
+        row_at_rest(node, pool, flow, count, b, avail_main, gap_main, seen, cb_w, cb_h)
       }
     }
     if any_no_gap && gap_main != 0.0 {
@@ -3319,6 +3672,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       clamp_size(max_line_main + pb, lo, hi) - pb
     }
     // hypothetical cross sizes
+    // (a column's items measured otherwise than as they are: one for the most it may be, those on a way in the room there
+    // is once it is done, as their bases were)
+    let cross_apart = cap_cross || any_come
+    let cross_restyled = st.style_restyles
     for k in 0..<count {
       let ix = item_at(k)
       let cross_style = unsafe { item_get(fp, ix, CROSS_STYLE) }
@@ -3350,11 +3707,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let item_prev = want_first_item(row, fl)
         let cw = if row {
           size_node(flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
-        } else {
-          if cap_cross { st.measure_cap_w = true }
+        } else if cross_apart {
+          let ac = room_at_rest(flow[at[k]].style, ac, unsafe { item_get(fp, ix, MARGIN_CROSS) }, s, cb_w)
+          st.measure_cap_w = cap_cross
           let width = size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
-          if cap_cross { st.measure_cap_w = false }
+          st.measure_cap_w = false
           width
+        } else {
+          size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
         }
         let ch = st.out_h
         st.first_wanted = item_prev
@@ -3362,6 +3722,15 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let lo = unsafe { item_get(fp, ix, MIN_CROSS) }
         let hi = unsafe { item_get(fp, ix, MAX_CROSS) }
         unsafe { item_set(fp, ix, CROSS, if known(lo) || known(hi) { clamp_size(raw_c, lo, hi) } else { raw_c }) }
+      }
+    }
+    // (once every way across in it is done: down a column, one its height said was measured here first, none above
+    // having known what it holds is on its way)
+    if any_come || st.style_restyles != cross_restyled {
+      if !row {
+        column_asks(node, pool, flow, b, gap_cross, cb_w, cb_h)
+      } else if (seen & SEEN_ASKS) != 0 && !wrap {
+        row_tall_at_rest(pool, flow, count, inner_cross, avail_cross, cb_w, cb_h)
       }
     }
     // line cross sizes; items aligned by baseline share the line's baseline, those by their first lines' middles that
@@ -5432,6 +5801,10 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
   st.abs_auto_h = false
   let fw = size_node(c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
   let fh = st.out_h
+  let come = c.style.extra_dims.come_style
+  if !physical_equal(come, no_come_style) && asks_at_rest(come) {
+    rest_given(c, if known(w) { undef } else { come.come_ask }, cw, ch)
+  }
   st.abs_auto_w = !known(w)
   st.abs_auto_h = !known(h)
   let rw = size_node(c, fw, fh, fw, fh, cw, ch, true)

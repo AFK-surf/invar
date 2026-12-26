@@ -4837,9 +4837,10 @@ fn Node::set_look_words_inset(self : Node, t : Tree, at : Int, v : Bool) -> Unit
 
 ///|
 /// Whether its own words are set anywhere but its whole box (Look::words_framed): a padding (node_words_inset, kept in
-/// its flags whether or not it has a Look of its own) or its words in the middle.
+/// its flags whether or not it has a Look of its own) or its words in the middle, or it is on its way, which along a
+/// row cuts them (Tree::words_frame).
 fn Node::words_framed(self : Node) -> Bool {
-  self.draw_flag(node_words_inset) || self.look.words_framed()
+  self.draw_flag(node_words_inset | node_coming) || self.look.words_framed()
 }
 
 ///|

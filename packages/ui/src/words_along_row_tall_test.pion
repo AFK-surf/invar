@@ -1,0 +1,291 @@
+import "signals"
+import "view"
+
+// What comes or goes along a row (View::pick, show, each said `along_row`, View::resizes said `across`) is laid out as
+// it is once it is there, what is beside it counted, and as it stood where it goes, on every frame of its way, and cut
+// to the part its way has got: its words keep their lines, and what is under the row stands where it stood or where it
+// stands once all is there, never anywhere between or past them.
+
+///|
+let war_under : Int64 = 0x3366FFFFL
+
+///|
+let war_after : Int64 = 0xAA6622FFL
+
+///|
+/// A row of a mark, what `says` puts in it and a mark after that, over a box, in a window `wide` drawn at `hz` a second:
+/// what turns it.
+fn war_page(wide : Double, hz : Double, says : (view::View, signals::Signal[Bool]) -> Unit) -> (Tester, signals::Signal[Bool]) {
+  let turned = signals::signal(false)
+  let t = Tester::tree(w=wide, h=300.0, platform=1, fn(root : view::View) {
+    root.box(fn(p : view::View) -> Unit {
+      p.fill()
+      p.box(fn(row : view::View) {
+        row.row(true).gap(8.0)
+        row.box(fn(mark : view::View) { mark.fixed(16.0, 16.0).ground(0x2266AAFFL) })
+        says(row, turned)
+        row.box(fn(mark : view::View) { mark.fixed(16.0, 16.0).ground(war_after) })
+      })
+      p.box(fn(under : view::View) { under.height(20.0).ground(war_under) })
+    })
+  })
+  t.set_frame_period(1000.0 / hz)
+  t.frames(4, ms=1000.0 / hz) |> ignore
+  (t, turned)
+}
+
+///|
+/// `v` says `words`, its own or, `boxed`, those of a box in it, giving way to what is beside it where `sinks`.
+fn war_says(v : view::View, words : String, boxed : Bool, sinks? : Bool) -> Unit {
+  if sinks.unwrap_or(true) { v.shrink(1.0) |> ignore }
+  if boxed {
+    v.box(fn(w : view::View) { w.words(words) }) |> ignore
+  } else {
+    v.words(words) |> ignore
+  }
+}
+
+///|
+/// A pick along `row` of words: `from`, then `to`.
+fn war_picks(row : view::View, turned : signals::Signal[Bool], from : String, to : String, boxed : Bool, sinks? : Bool) -> Unit {
+  row.pick(fn() { turned.get() }, fn(v : view::View, now : Bool) { war_says(v, if now { to } else { from }, boxed, sinks=sinks.unwrap_or(true)) }, along_row=true)
+}
+
+///|
+/// Where the box of ground `ground` is drawn.
+fn war_at(t : Tester, ground : Int64) -> (Double, Double) {
+  for d in t.drawn() {
+    if d.ground == ground {
+      return (d.x, d.y)
+    }
+  }
+  (-1.0, -1.0)
+}
+
+test "pick along a row: words in the place of others, shorter or longer, leave what is under the row where it is on every frame of their way" {
+  for hz in [60.0, 120.0] {
+    for boxed in [true, false] {
+      for words in [("Save", "Restart to finish"), ("Restart to finish", "Save")] {
+        let (from, to) = words
+        let label = "\{from} to \{to}, in a box \{boxed}, \{hz} Hz"
+        let (t, turned) = war_page(300.0, hz, fn(row, turned) { war_picks(row, turned, from, to, boxed, sinks=false) })
+        let under = war_at(t, war_under).1
+        let start = war_at(t, war_after).0
+        view::transition(fn() { turned.set(true) })
+        let after : Array[Double] = []
+        for i in 0..<(hz * 0.7).to_int() {
+          t.frame(ms=1000.0 / hz)
+          let now = war_at(t, war_under).1
+          debug_assert((now - under).abs() < 0.01, "\{label}: frame \{i}, what is under the row at \{now}, was at \{under}")
+          // (on the one line they are on there, cut to what their way has got)
+          let lines = t.lines_of(to)
+          debug_assert(lines.length() == 1 && lines[0] == to, "\{label}: frame \{i}, drawn on \{lines.length()} lines, the first \{lines[0]}")
+          let glyphs = t.drawn_glyphs()
+          for g in glyphs {
+            debug_assert((g.1 - glyphs[0].1).abs() < 0.01, "\{label}: frame \{i}, letters drawn at \{glyphs[0].1} and at \{g.1}")
+          }
+          after.push(war_at(t, war_after).0)
+        }
+        let end = after[after.length() - 1]
+        let mut between = 0
+        for x in after {
+          if (x - start).abs() > 1.0 && (x - end).abs() > 1.0 {
+            between = between + 1
+          }
+        }
+        debug_assert((end - start).abs() > 40.0 && between > 3, "\{label}: the words take \{between} frames on their way, \{start} to \{end}")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "pick along a row with no room for its words on a line: on the lines they come to from the first frame, what is under the row where it is" {
+  for hz in [60.0, 120.0] {
+    for wide in [130.0, 145.0, 160.0] {
+      for boxed in [true, false] {
+        for words in [("Restart to finish", "Install tomorrow"), ("Install tomorrow", "Restart to finish")] {
+          let (from, to) = words
+          let label = "\{from} to \{to}, \{wide} wide, in a box \{boxed}, \{hz} Hz"
+          let (t, turned) = war_page(wide, hz, fn(row, turned) { war_picks(row, turned, from, to, boxed) })
+          let under = war_at(t, war_under).1
+          view::transition(fn() { turned.set(true) })
+          for i in 0..<(hz * 0.7).to_int() {
+            t.frame(ms=1000.0 / hz)
+            let now = war_at(t, war_under).1
+            debug_assert((now - under).abs() < 0.01, "\{label}: frame \{i}, what is under the row at \{now}, was at \{under}")
+            let lines = t.lines_of(to).length()
+            debug_assert(lines == 2, "\{label}: frame \{i}, drawn on \{lines} lines")
+          }
+          t.dispose()
+        }
+      }
+    }
+  }
+}
+
+///|
+/// What `says` puts in the row turned, `wide` wide: where what is under the row stands before that, on every frame of
+/// the ways it sets out and once they are done. (The frames' own check is off, Tester::motion_unjudged: a row not as
+/// tall after them as before steps, once.)
+fn war_way(wide : Double, says : (view::View, signals::Signal[Bool]) -> Unit) -> Array[Double] {
+  let (t, turned) = war_page(wide, 60.0, says)
+  let way = [war_at(t, war_under).1]
+  t.motion_unjudged(true)
+  view::transition(fn() { turned.set(true) })
+  for _ in 0..<42 {
+    t.frame(ms=1000.0 / 60.0)
+    way.push(war_at(t, war_under).1)
+  }
+  t.dispose()
+  way
+}
+
+test "along a row: what comes beside others, more at once or in a row within it makes the row as tall as it is once all is there from the first frame" {
+  let ways : Array[(String, (view::View, signals::Signal[Bool], String, String, Bool) -> Unit)] = [
+    ("two picks", fn(row, turned, from, to, boxed) {
+      war_picks(row, turned, from, to, boxed)
+      war_picks(row, turned, "Not now", "Later today", boxed)
+    }),
+    ("a pick in a row that hugs it", fn(row, turned, from, to, boxed) {
+      row.box(fn(inner : view::View) {
+        inner.row(true).gap(4.0).shrink(1.0)
+        inner.box(fn(m : view::View) { m.fixed(6.0, 6.0) })
+        war_picks(inner, turned, from, to, boxed)
+      })
+    }),
+    ("a pick in a column that hugs it", fn(row, turned, from, to, boxed) {
+      row.box(fn(column : view::View) {
+        column.shrink(1.0)
+        column.box(fn(inner : view::View) {
+          inner.row(true).gap(4.0)
+          inner.box(fn(m : view::View) { m.fixed(6.0, 6.0) })
+          war_picks(inner, turned, from, to, boxed)
+        })
+      })
+    }),
+    ("words shown", fn(row, turned, _, to, boxed) {
+      row.show(fn() { turned.get() }, fn(v : view::View) { war_says(v, to, boxed) }, along_row=true)
+    }),
+    ("words shown beside words", fn(row, turned, _, to, boxed) {
+      row.show(fn() { turned.get() }, fn(v : view::View) { war_says(v, to, boxed) }, along_row=true)
+      row.box(fn(v : view::View) { v.shrink(1.0).words("Some longer words here") })
+    }),
+    ("one more of a list", fn(row, turned, from, to, boxed) {
+      row.each(fn() { if turned.get() { [to, from] } else { [from] } }, fn(k : String) { k }, fn(v : view::View, k : signals::Signal[String]) -> Unit { war_says(v, k.untracked(), boxed) }, along_row=true)
+    }),
+  ]
+  for way in ways {
+    let (name, says) = way
+    for words in [("Restart to finish", "Install tomorrow"), ("Save", "Restart to finish")] {
+      let (from, to) = words
+      for wide in [130.0, 160.0, 200.0] {
+        for boxed in [true, false] {
+          let under = war_way(wide, fn(row, turned) { says(row, turned, from, to, boxed) })
+          let end = under[under.length() - 1]
+          for i in 1..<under.length() {
+            debug_assert(
+              (under[i] - end).abs() < 0.01,
+              "\{name}, \{from} to \{to}, \{wide} wide, in a box \{boxed}: frame \{i}, what is under the row at \{under[i]}, before it at \{under[0]}, once all is there at \{end}",
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+test "resizes across: a box whose words change goes to its new width with them on the lines they come to, what is under the row where it is" {
+  for wide in [130.0, 160.0, 300.0] {
+    for words in [("Restart to finish", "Install tomorrow"), ("Install tomorrow", "Restart to finish")] {
+      let (from, to) = words
+      let said : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let (t, turned) = war_page(wide, 60.0, fn(row, turned) {
+        row.box(fn(v : view::View) {
+          said.v = Some(v)
+          v.shrink(1.0)
+          v.box(fn(w : view::View) { w.words(view::Live::By(fn() { if turned.get() { to } else { from } })) })
+        })
+      })
+      let under = war_at(t, war_under).1
+      let lines = t.lines_of(from).length()
+      view::transition(fn() {
+        if said.v is Some(v) { v.resizes(across=true) |> ignore }
+        turned.set(true)
+      })
+      for i in 0..<42 {
+        t.frame(ms=1000.0 / 60.0)
+        let now = war_at(t, war_under).1
+        let on = t.lines_of(to).length()
+        debug_assert((now - under).abs() < 0.01 && on == lines, "\{from} to \{to}, \{wide} wide: frame \{i}, what is under the row at \{now}, was at \{under}, on \{on} lines")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "along a row: words that go keep the lines they had till they are gone, and the row its height" {
+  let none : Array[String] = []
+  for boxed in [true, false] {
+    for listed in [true, false] {
+      for wide in [130.0, 300.0] {
+        let label = "\{wide} wide, in a box \{boxed}, of a list \{listed}"
+        let (t, turned) = war_page(wide, 60.0, fn(row, turned) {
+          if listed {
+            row.each(fn() { if turned.get() { none } else { ["Restart to finish"] } }, fn(k : String) { k }, fn(v : view::View, k : signals::Signal[String]) -> Unit { war_says(v, k.untracked(), boxed) }, along_row=true)
+          } else {
+            row.show(fn() { !turned.get() }, fn(v : view::View) { war_says(v, "Restart to finish", boxed) }, along_row=true)
+          }
+        })
+        let under = war_at(t, war_under).1
+        let start = war_at(t, war_after).0
+        let lines = t.lines_of("Restart to finish").length()
+        debug_assert(lines == (if wide == 130.0 { 2 } else { 1 }), "\{label}: on \{lines} lines to begin with")
+        t.motion_unjudged(true)
+        view::transition(fn() { turned.set(true) })
+        let mut between = 0
+        for i in 0..<42 {
+          t.frame(ms=1000.0 / 60.0)
+          let on = t.lines_of("Restart to finish").length()
+          if on == 0 {
+            continue
+          }
+          let now = war_at(t, war_under).1
+          debug_assert((now - under).abs() < 0.01 && on == lines, "\{label}: frame \{i}, drawn on \{on} lines, had \{lines}; what is under the row at \{now}, was at \{under}")
+          if (war_at(t, war_after).0 - start).abs() > 1.0 { between = between + 1 }
+        }
+        debug_assert(between > 3 && war_at(t, war_after).0 == 24.0, "\{label}: gone in \{between} frames, the mark after them at \{war_at(t, war_after).0}")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "along a row: words that come and are turned back before they are there keep the lines they were to be on till they are gone" {
+  for hz in [60.0, 120.0] {
+    for boxed in [true, false] {
+      let label = "in a box \{boxed}, \{hz} Hz"
+      let (t, turned) = war_page(130.0, hz, fn(row, turned) {
+        row.show(fn() { turned.get() }, fn(v : view::View) { war_says(v, "Restart to finish", boxed) }, along_row=true)
+      })
+      t.motion_unjudged(true)
+      view::transition(fn() { turned.set(true) })
+      for _ in 0..<6 { t.frame(ms=1000.0 / hz) }
+      let under = war_at(t, war_under).1
+      view::transition(fn() { turned.set(false) })
+      let mut between = 0
+      for i in 0..<(hz * 0.7).to_int() {
+        t.frame(ms=1000.0 / hz)
+        let on = t.lines_of("Restart to finish").length()
+        if on == 0 {
+          continue
+        }
+        between = between + 1
+        let now = war_at(t, war_under).1
+        debug_assert((now - under).abs() < 0.01 && on == 2, "\{label}: frame \{i}, drawn on \{on} lines, what is under the row at \{now}, was at \{under}")
+      }
+      debug_assert(between > 3 && war_at(t, war_after).0 == 24.0, "\{label}: gone in \{between} frames, the mark after them at \{war_at(t, war_after).0}")
+      t.dispose()
+    }
+  }
+}
