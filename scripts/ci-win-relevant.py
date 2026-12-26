@@ -90,6 +90,7 @@ SHADERS_ONLY_NATIVE = (
 SHADERS_EXCLUDED = (
     "packages/host/native/webview2/**",
     "packages/host/native/web_audio_hook.h",
+    "packages/host/native/web_host_bridge.h",
     "packages/host/native/film_none.c",
     "packages/host/native/win_a11y.cpp",
     "packages/host/native/win_altgr.h",
@@ -606,7 +607,8 @@ CASES = {
         "packages/host/native/win_files.h", "packages/host/native/win_tray_menu.h",
         "packages/host/native/win_mic.h", "packages/host/native/win_midi.h",
         "packages/host/native/win_update.h", "packages/host/native/film_none.c",
-        "packages/host/native/web_audio_hook.h", "packages/host/native/webview2/sdk/WebView2.h",
+        "packages/host/native/web_audio_hook.h", "packages/host/native/web_host_bridge.h",
+        "packages/host/native/webview2/sdk/WebView2.h",
         "packages/updater_sys/native/updater_sys.h",
         "packages/updater_sys/native/updater_sys.c",
         "packages/updater_sys/native/updater_sys_win.c",

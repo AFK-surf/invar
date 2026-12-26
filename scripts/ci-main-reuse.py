@@ -155,6 +155,7 @@ WINDOWS_DEVICE = "packages/host/remote/iv_d3d11.cpp"
 # Linux, and Windows WebView hosts).
 NATIVE_SHARED_FILES = frozenset({
     "web_audio_hook.h",
+    "web_host_bridge.h",
 })
 
 JOB_INVALIDATE: dict[str, tuple[str, ...]] = {

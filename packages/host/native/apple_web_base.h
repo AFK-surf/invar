@@ -16,6 +16,7 @@
 #import "browser_bridge.h"
 #import "download_guard.h"
 #import "web_audio_hook.h"
+#import "web_host_bridge.h"
 #import <WebKit/WebKit.h>
 #import <Network/Network.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -143,6 +144,9 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) BOOL isPopup;
 @property(nonatomic, copy) NSString *popupBlob;
 @property(nonatomic, copy) NSString *preload;
+// a browser's: the preload script of the popup its page is being asked of, where the app gave it one of its own
+// (view_tell 14, within the asking); nil: the browser's
+@property(nonatomic, copy) NSString *popupPreload;
 // a browser's: cancelled download intents told to the app (`download`), and site media capture
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
@@ -167,9 +171,11 @@ static void vlog(NSString *fmt, ...) {
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key
 // pressed down on it on macOS, mb_views_note_input; a finger touching down on it on iOS, MBInputNote; VoiceOver's press
 // on a page that needs one to sound, MBPagePress), never a page script's; told with each `said` as its age
-// (`input_age_ms`, -1 where none came yet)
+// (`input_age_ms`, -1 where none came yet). Which one it was (`inputSeq`, one more each time, 0 none: note_input), told as a window is asked for: two
+// asked for after the same one are told the same number, however coarse the clock
 @property(nonatomic) double lastInputMs;
 @property(nonatomic) BOOL hasInput;
+@property(nonatomic) int64_t inputSeq;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something
 // since it started); who takes a finger on it (view_tell 2: "all", "through", "pinch", "vertical") and the slop; how
 // long a site's request waits for its head before the app is told (view_tell 3); where the app draws what takes a press

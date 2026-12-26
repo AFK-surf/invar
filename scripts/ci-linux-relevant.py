@@ -198,6 +198,9 @@ STATIC_WEB_JS = (
     "packages/host/native/gles_render.h",
     "packages/host/native/linux_render.c",
     "packages/host/native/corner_sl.h",
+    # test-webview2-bridge.mjs runs the scripts in them.
+    "packages/host/native/web_host_bridge.h",
+    "android/app/src/main/java/dev/invar/NativeViews.java",
     "android/app/src/main/java/dev/invar/Streams.java",
     "web/**",
     "packages/host_web/**",
@@ -249,9 +252,12 @@ WEBKIT_PROBE = (
     "packages/host/tests/linux_grab_page_test.c",
     "packages/host/tests/linux_unbridged_live_probe.h",
     "packages/host/tests/media_tap_page.h",
+    "packages/host/tests/host_bridge_page.h",
     # (where an unbridged site's addresses are classed and its own network is set up)
     "packages/host/native/url_parts.h",
     "packages/host/native/linux_soup.h",
+    # (the script a page's `invarHost` is: the test drives it in the live web view)
+    "packages/host/native/web_host_bridge.h",
     "scripts/check-linux-host.sh",
     "scripts/ci-install-linux-deps.sh",
     "scripts/ci-linux-relevant.py",
@@ -1199,6 +1205,7 @@ WEBKIT_PROBE_SELF_TEST = {
     "packages/host/tests/linux_unbridged_live_probe.h": True,
     "packages/host/native/url_parts.h": True,
     "packages/host/native/linux_soup.h": True,
+    "packages/host/native/web_host_bridge.h": True,
     "scripts/check-linux-host.sh": True,
     "scripts/ci-install-linux-deps.sh": True,
     "scripts/ci-linux-relevant.py": True,
@@ -1218,6 +1225,7 @@ WEBKIT_PROBE_SELF_TEST = {
 # name: (input, mode, webkit_probe, failopen set)
 WEBKIT_DECISION_SELF_TEST = {
     "pr linux_views.c": (json.dumps([_rec("packages/host/native/linux_views.c")]), "pr", True, False),
+    "pr web_host_bridge.h": (json.dumps([_rec("packages/host/native/web_host_bridge.h")]), "pr", True, False),
     "pr probe header renamed away": (
         json.dumps([_rec("packages/host/tests/old_probe.h", "packages/host/tests/linux_unbridged_live_probe.h")]),
         "pr", True, False,

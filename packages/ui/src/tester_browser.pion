@@ -52,10 +52,11 @@ fn fake_browser_rule(url : String) -> String {
 /// followed, stopped or told to the app as its host's rule has it, a main frame going into one of its `leave_zones`
 /// told to the app as a link left by, not followed (each noted in Tester::views: "browser ID go|stop|leave URL", " new
 /// window", " gesture"). `user_gesture`: whether a person's click, tap or key set it off (default `false`: its page's
-/// script alone), as the host tells it with the link left by. A browser opened with `open_tab` has a new window's
+/// script alone), as the host tells it with the link left by; `input_age_ms` how long before a person's own input last
+/// reached the view, as told with a new window (none unless said) and `input_seq` as Tester::browser_opens_window has it. A browser opened with `open_tab` has a new window's
 /// http(s) address told to the app (`{"open_tab":…}`, noted "browser ID tab URL") instead of followed, and one of
 /// `about:blank` stopped, as its host does.
-pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool, user_gesture? : Bool) -> Unit {
+pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window? : Bool, user_gesture? : Bool, input_age_ms? : Double, input_seq? : Int64) -> Unit {
   let new_window = new_window.unwrap_or(false)
   let user_gesture = user_gesture.unwrap_or(false)
   let f = self.fake
@@ -72,7 +73,7 @@ pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window
   }
   f.views.push("browser \{id} \{rule} \{url}" + (if new_window { " new window" } else { "" }) + (if user_gesture { " gesture" } else { "" }))
   if rule == "tab" {
-    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture)), ("input_age_ms", codec::Json::number(input_age_ms.unwrap_or(-1.0))), ("input_seq", codec::Json::number(b.input_told(input_age_ms, input_seq).to_double()))])).stringify())
   } else if rule == "go" {
     self.browser_dialog_gone(id)
     b.go(url)
@@ -808,11 +809,25 @@ pub fn Tester::browser_page_says(self : Tester, id : Int, text : String, origin?
 }
 
 ///|
+/// Which of a person's inputs reached it last by an ask told `age` and `seq`.
+fn FakeBrowser::input_told(self : FakeBrowser, age : Option[Double], seq : Option[Int64]) -> Int64 {
+  match (seq, age) {
+    (Some(n), _) => self.input_seq = n
+    (None, Some(a)) if a >= 0.0 => self.input_seq += 1L
+    _ => ()
+  }
+  self.input_seq
+}
+
+///|
 /// Browser view `id`'s page asks for a window at `url` (`window.open`, `target="_blank"`), "" a blank one: `window_open`
 /// asked of it as its host asks. The id of the popup let open, for Tester::browser_follows and the rest (its `opened` told
 /// as the next frame begins, as by a host); None where none was. An address told to `leave` or stopped is as Tester::browser_follows has it, and so is every new window of a
-/// browser with no `window_open`, of one answered `Link`, and on a host with no popups.
-pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gesture? : Bool, name? : String, size? : (Double, Double)) -> Option[Int] {
+/// browser with no `window_open`, of one answered `Link`, and on a host with no popups. `input_age_ms` is how long before
+/// a person's own input last reached the view, as its host saw it (`WindowRequest::input_age_ms`; none unless said).
+/// `input_seq` is which one it was (`WindowRequest::input_seq`): windows asked for after one press are given the same.
+/// Unless said, each with an age is after an input of its own, one more than before.
+pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gesture? : Bool, name? : String, size? : (Double, Double), input_age_ms? : Double, input_seq? : Int64) -> Option[Int] {
   let gesture = gesture.unwrap_or(false)
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return None }
@@ -820,12 +835,14 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   let lower = utf16::to_lower(at)
   let rule = if lower.starts_with("blob:http://") || lower.starts_with("blob:https://") { "go" } else { fake_browser_rule(at) }
   if !b.window_open || rule != "go" || browser_in_zones(at, b.zones) {
-    self.browser_follows(id, at, new_window=true, user_gesture=gesture)
+    self.browser_follows(id, at, new_window=true, user_gesture=gesture, input_age_ms?=input_age_ms, input_seq?=input_seq)
     return None
   }
   f.view_ids += 1
   let child = f.view_ids
-  let asked : Array[(String, codec::Json)] = [("url", codec::Json::string(url)), ("gesture", codec::Json::boolean(gesture))]
+  let input_seq = b.input_told(input_age_ms, input_seq)
+  b.popup_preload = None
+  let asked : Array[(String, codec::Json)] = [("url", codec::Json::string(url)), ("gesture", codec::Json::boolean(gesture)), ("input_age_ms", codec::Json::number(input_age_ms.unwrap_or(-1.0))), ("input_seq", codec::Json::number(input_seq.to_double()))]
   match name {
     Some(n) => asked.push(("name", codec::Json::string(n)))
     None => ()
@@ -841,7 +858,7 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   f.wants = true
   g().wants_frame = true
   if answer == 2 {
-    self.browser_follows(id, at, new_window=true, user_gesture=gesture)
+    self.browser_follows(id, at, new_window=true, user_gesture=gesture, input_age_ms?=input_age_ms, input_seq=input_seq)
     return None
   }
   if answer != 1 {
@@ -851,7 +868,7 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   f.views.push("browser \{id} window \{child} \{at}")
   f.view_kinds.set(child, 5)
   // (the same store and what its opener's page was given; what is the opener's own state not)
-  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.preload, window_open: true }
+  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.popup_preload.unwrap_or(b.preload), window_open: true }
   f.browsers.set(child, fake_browser_new(at, set, b.persistent))
   fake_site_push(f, child, "{\"popup_made\":true}")
   Some(child)

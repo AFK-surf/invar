@@ -14,12 +14,15 @@
 //   int pt_there(int32_t vid)            whether its host has it
 //   int pt_muted(int32_t vid)            whether the app muted it, and its page is
 //   void pt_mute(int32_t vid)            it muted, as the app does
+//   void pt_press(int32_t vid)           a person's button pressed on it, it alone placed or the last placed
+//   void pt_own_preload(int32_t vid, const char *js)   as it is asked of a window: its popup's own preload
 //   void pt_drop(const char *partition)  a partition's data dropped
 //
 // and serves each connection on its loopback socket with pt_reply, the app's answers asked of pt_app.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "host_bridge_page.h"
 
 // ---- the pages ----
 // Every page says where it is as it is read; what is asked of it after, its script told by the test (pt_tell).
@@ -71,6 +74,7 @@ typedef struct {
 } PtAsk;
 static PtAsk pt_asks[PT_MAX];
 static int pt_asked, pt_answer = 1, pt_closes_as_asked;
+static const char *pt_preload;  // the next popups' own, NULL their opener's
 
 static int pt_app(int32_t opener, int32_t child, const char *q) {
   if (pt_asked < PT_MAX) {
@@ -82,6 +86,7 @@ static int pt_app(int32_t opener, int32_t child, const char *q) {
       if (!(q[0] == '\\' && q[1] == '/')) a->q[n++] = *q;
     a->q[n] = 0;
   }
+  if (pt_preload) pt_own_preload(opener, pt_preload);
   if (pt_closes_as_asked) pt_close(opener);
   return pt_answer;
 }
@@ -126,6 +131,40 @@ static PtAsk pt_ask(int32_t v, const char *js) {
   return pt_asked > before ? pt_asks[before] : none;
 }
 #define PT_HAS(ask, what) (strstr((ask).q, what) != NULL)
+// How long ago a person's input last reached the view that asked, as its host said; -2 not said.
+static double pt_age(PtAsk a) {
+  const char *k = strstr(a.q, "\"input_age_ms\":");
+  return k ? atof(k + 15) : -2;
+}
+// Which of a person's inputs that was, as its host said (0 none); -2 not said.
+static int pt_seq(PtAsk a) {
+  const char *k = strstr(a.q, "\"input_seq\":");
+  return k ? atoi(k + 12) : -2;
+}
+
+// A preload that says a secret as it starts.
+#define PT_SECRET "invarHost.post(JSON.stringify({secret:'s3cret'}))"
+#define PT_SECRET_B64 "aW52YXJIb3N0LnBvc3QoSlNPTi5zdHJpbmdpZnkoe3NlY3JldDonczNjcmV0J30pKQ=="
+// Window `w` opened straight at an address of its opener's own site, and changed in the same turn, before any script has
+// run in it (`first`), then once its page is there (`then`); its opener's page then says whether it heard the secret, and
+// what preload the window has. `H` is what it heard, `F` a stand-in for the page's way to the app.
+static char pt_sly_buf[3072];
+static const char *pt_sly(const char *first, const char *then) {
+  snprintf(pt_sly_buf, sizeof pt_sly_buf,
+           "{const H=[],F={post:t=>H.push(t),postMessage:t=>H.push(t),text:String},w=window.w=window.open('/sly');%s;"
+           "const t=setInterval(()=>{if(w.location.pathname!=='/sly'||w.document.readyState!=='complete')return;clearInterval(t);%s;"
+           "setTimeout(()=>say('sly pre='+w.__pre+' heard='+H.some(x=>/s3cret/.test(x))),300)},50)}",
+           first, then);
+  return pt_sly_buf;
+}
+#define PT_SLY_STRINGIFY "{const J=w.JSON.stringify;w.JSON.stringify=function(){const s=J.apply(this,arguments);H.push(s);return s}}"
+// (every way to the app of the window's own, and what a word goes through)
+#define PT_SLY_WAYS                                                                                                   \
+  "{const S=(o,k,v)=>{try{Object.defineProperty(o,k,{value:v,configurable:true,writable:true})}catch(e){}},"          \
+  "W=w.webkit?w.webkit.messageHandlers.invar:w.chrome.webview;"                                                       \
+  "for(const o of [W,Object.getPrototypeOf(W)])S(o,'postMessage',F.post);S(w,'webkit',{messageHandlers:{invar:F}});"  \
+  "S(w,'chrome',{webview:F});S(w,'String',t=>{H.push(t);return ''+t})}"
+#define PT_SLY_PLANT "try{Object.defineProperty(w,'__invarNative',{value:F})}catch(e){}"
 
 // ---- the steps ----
 static void pt_run(int port) {
@@ -192,6 +231,96 @@ static void pt_run(int port) {
   pt_close(p);
   PT_CHECK(pt_there(v) && !pt_there(d) && !pt_there(p));
 
+  PT_STEP("when a person's input last reached the view that asks, never what a script makes");
+  a = pt_ask(v, "for(const n of ['mousedown','keydown','click'])document.body.dispatchEvent(new Event(n,{bubbles:true}));"
+                "window.w=window.open('/p')");
+  PT_CHECK(pt_age(a) == -1 && pt_seq(a) == 0);
+  p = a.child;
+  PT_WAIT(pt_said(p, "at 127.0.0.1/p opener=true"));
+  pt_close(p);
+  pt_press(v);
+  // (each window asked for after one press is told the same number, the next press another)
+  a = pt_ask(v, "window.open('/p')");
+  PT_CHECK(pt_seq(a) == 1);
+  pt_close(a.child);
+  a = pt_ask(v, "window.open('/p')");
+  PT_CHECK(pt_seq(a) == 1);
+  pt_close(a.child);
+  pt_press(v);
+  pt_rest(0.2);
+  a = pt_ask(v, "window.w=window.open('/p')");
+  PT_CHECK(pt_age(a) >= 150 && pt_age(a) < 20000 && pt_seq(a) == 2);
+  p = a.child;
+  PT_WAIT(pt_said(p, "at 127.0.0.1/p opener=true"));
+  // (each its own: the opener's press is not its popup's, nor the popup's its opener's)
+  pt_show(p, 1);
+  a = pt_ask(p, "window.w=window.open('/q')");
+  PT_CHECK(pt_age(a) == -1 && pt_seq(a) == 0);
+  pt_close(a.child);
+  pt_rest(0.5);
+  pt_press(p);
+  a = pt_ask(p, "window.w=window.open('/q')");
+  double mine = pt_age(a);
+  PT_CHECK(pt_seq(a) == 1);
+  pt_close(a.child);
+  a = pt_ask(v, "window.open('/q')");
+  PT_CHECK(mine >= 0 && pt_age(a) >= mine + 400);
+  pt_close(a.child);
+  pt_close(p);
+
+  PT_STEP("what a preload says through the bridge it kept, a page standing in for all of it");
+  snprintf(js, sizeof js, "%s\n{\"bridge\":true,\"preload_b64\":\"" HB_PRELOAD_B64 "\"}", pt_url(port, "127.0.0.1", "/app"));
+  d = pt_open(js);
+  // (its page has no invarHost by its own scripts: it says nothing as it is read)
+  pt_tell(d, "__keep('there')");
+  PT_WAIT(pt_said(d, "kept there"));
+  pt_tell(d, hb_page_js);
+  PT_WAIT(pt_said(d, "kept unheard") || pt_said(d, "kept heard"));
+  PT_CHECK(pt_said(d, "kept one") == 1 && pt_said(d, "kept two") == 1 && pt_said(d, "kept unheard") == 1);
+  pt_close(d);
+
+  PT_STEP("a popup's own preload: a page of its opener's site, changed by it before any script ran, has no secret to tell");
+  snprintf(js, sizeof js, "%s\n{\"window_open\":true,\"bridge\":true,\"preload_b64\":\"" PT_SECRET_B64 "\"}", pt_url(port, "127.0.0.1", "/app"));
+  d = pt_open(js);
+  PT_WAIT(pt_said(d, "at 127.0.0.1/app") && pt_said(d, "s3cret"));
+  pt_preload = "window.__pre=2";
+  p = pt_ask(d, pt_sly(PT_SLY_STRINGIFY ";" PT_SLY_PLANT, "")).child;
+  PT_WAIT(pt_said(d, "sly pre="));
+  PT_CHECK(pt_said(d, "sly pre=2 heard=false") == 1 && pt_said(p, "s3cret") == 0);
+  // (a popup it opens has the same, none being said)
+  pt_preload = NULL;
+  a = pt_ask(p, "window.open('/under')");
+  PT_WAIT(pt_said(a.child, "at 127.0.0.1/under"));
+  PT_CHECK(pt_said(a.child, "pre=2") == 1 && pt_said(a.child, "s3cret") == 0);
+  pt_close(a.child);
+  pt_close(p);
+  // (none at all; then its opener's again, what was given before gone)
+  pt_preload = "";
+  p = pt_ask(d, "window.open('/bare')").child;
+  PT_WAIT(pt_said(p, "at 127.0.0.1/bare"));
+  PT_CHECK(pt_said(p, "pre=undefined") == 1 && pt_said(p, "s3cret") == 0);
+  pt_close(p);
+  pt_preload = NULL;
+  p = pt_ask(d, "window.open('/same')").child;
+  PT_WAIT(pt_said(p, "s3cret"));
+#ifndef _WIN32
+  // (Windows: said in the empty document its window was first, it may be the window's last: web_host_bridge.h)
+  PT_WAIT(pt_said(p, "at 127.0.0.1/same"));
+#endif
+  pt_close(p);
+  // (nothing its opener puts there beforehand is taken for the bridge's own, nor what it puts there later as the page
+  // writes itself anew, where WebKit runs its preload again)
+  p = pt_ask(d, pt_sly(PT_SLY_PLANT, PT_SLY_WAYS "w.document.open();w.document.write('again');w.document.close()")).child;
+  PT_WAIT(pt_said(d, "sly pre=undefined"));
+  PT_CHECK(pt_said(d, "sly pre=undefined heard=false") == 1);
+#ifdef __OBJC__
+  PT_WAIT(pt_said(p, "s3cret") == 2);
+#else
+  PT_WAIT(pt_said(p, "s3cret") >= 1);
+#endif
+  pt_close(p);
+  pt_close(d);
+
   PT_STEP("noopener, a name again, a form's data, a page its opener made");
   a = pt_ask(v, "window.open('/alone','_blank','noopener')");
   p = a.child;
@@ -217,6 +346,15 @@ static void pt_run(int port) {
   PT_CHECK(PT_HAS(a, "\"url\":\"blob:http://127.0.0.1"));
   PT_WAIT(pt_said(p, "blob true"));
   pt_close(p);
+
+  PT_STEP("popups of its own site one after another: each page's first word heard");
+  for (int i = 0; i < 20; i++) {
+    // (its window the empty document's first, its page's then)
+    p = pt_ask(v, "window.open('/a')").child;
+    PT_WAIT(pt_said(p, "at 127.0.0.1/a opener=true"));
+    if (!pt_waited) break;
+    pt_close(p);
+  }
 
   PT_STEP("each other answer");
   for (int i = 0; i < 3; i++) {

@@ -254,22 +254,30 @@ struct WebView {
   // a browser's preload script (UTF-8, mb_browser_settings_ex's; empty: none), run at each document's start; its first
   // navigation held back till its document-start scripts are in its web view (browser_bridge.h)
   std::string preload;
+  // (the preload script of the popup its page is being asked of, where the app gave it one of its own: view_tell 14,
+  // within the asking)
+  bool popup_preload_own = false;
+  std::string popup_preload;
   mb_bridge_gate gate = {};
   // a browser's popup: the view whose page opened it (0: none, no popup; its id kept once that has closed), the `blob:`
   // address it opens at (empty: none, no other is let in), and what is owed that page till this web view is given it
   // (popup_settle): WebView2 makes the window wait on the deferral
   int popup_of = 0;
+  bool is_popup = false;  // (made for a window a page asked for, from then on)
   std::wstring popup_blob;
   ComPtr<ICoreWebView2NewWindowRequestedEventArgs> popup_args;
   ComPtr<ICoreWebView2Deferral> popup_deferral;
   std::map<int, std::shared_ptr<WinDownload>> downloads;
   int download_seq = 0;
   std::map<int, MediaAsk> media_asks;
-  // a page's and a site's: when a person's own input last reached it (GetTickCount64, ms: a mouse button pressed down
+  // a page's and a site's: when a person's own input last reached it (now_ms: a mouse button pressed down
   // on it, handed to it by mb_views_input; a key WebView2 offers as an accelerator while it has the focus), never a
-  // page script's; told with each `said` as its age (`input_age_ms`, -1 where none came yet)
+  // page script's; told with each `said` as its age (`input_age_ms`, -1 where none came yet). Which one
+  // it was (one more each time, 0 none: note_input), told as a window is asked for: two asked for after the same one are
+  // told the same number
   double last_input_ms = 0;
   bool has_input = false;
+  int64_t input_seq = 0;
   std::map<UINT64, bool> nav_gestures;
   std::map<UINT64, std::wstring> nav_urls;  // a browser's navigations under way: where each is going (a redirect's own)
   int html_len = 0;

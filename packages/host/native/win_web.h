@@ -1068,6 +1068,33 @@ static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
   }
 }
 
+// Now, ms, to well under one (GetTickCount64 goes on some 16 at a time).
+static double now_ms(void) {
+  LARGE_INTEGER f, c;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&c);
+  return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+// A person's own input reached `v` now.
+static void note_input(View *v) {
+  v->last_input_ms = now_ms();
+  v->has_input = true;
+  v->input_seq++;
+}
+
+// How long ago a person's own input last reached `v`, ms (last_input_ms): none of a script's counted; -1 none yet.
+static double input_age(const View *v) {
+  if (!v->has_input) return -1.0;
+  double age = now_ms() - v->last_input_ms;
+  return age < 0 ? 0.0 : age;
+}
+
+// `invarHost`, as a web view runs it, a popup's its own (web_host_bridge.h).
+static std::wstring host_bridge_js(bool is_popup) {
+  return uri_wide(is_popup ? MB_HOST_BRIDGE_WEBVIEW2_POPUP_JS : MB_HOST_BRIDGE_WEBVIEW2_JS);
+}
+
 // What a bridged browser's page (its main frame, `main`, or an iframe) said to the app (`invarHost.post(text)`): told as
 // `{"said":…}` with whether it is the main frame and origin "null" always: WebView2 gives the document's address
 // (`Source`) alone, never its security origin (a sandboxed frame, or a document a Content-Security-Policy `sandbox`
@@ -1085,8 +1112,7 @@ static HRESULT browser_said(View *v, ICoreWebView2WebMessageReceivedEventArgs *a
   CoTaskMemFree(text);
   e += main ? L",\"origin\":\"null\",\"main_frame\":true" : L",\"origin\":\"null\",\"main_frame\":false";
   // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-  double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
-  if (v->has_input && age < 0) age = 0;
+  double age = input_age(v);
   e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
   e += L'}';
   said_push(v, e);
@@ -1287,7 +1313,7 @@ static void configure_webview_core(View *v) {
     v->audio_tok = new_audio_token();
     static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
     std::wstring init_js =
-        L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+        host_bridge_js(v->is_popup);
     init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
     init_js += L"('";
     init_js += v->audio_tok;
@@ -1308,8 +1334,7 @@ static void configure_webview_core(View *v) {
                 std::wstring e = L"{\"said\":";
                 jstr(e, text);
                 // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-                double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
-                if (v->has_input && age < 0) age = 0;
+                double age = input_age(v);
                 e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
                 e += L'}';
                 said_push(v, e);
@@ -1335,7 +1360,7 @@ static void configure_webview_core(View *v) {
     if (v->opts.bridge) mb_bridge_gate_add(&v->gate);
     if (v->opts.preload) mb_bridge_gate_add(&v->gate);
     if (v->opts.bridge)
-      gate_script(v, L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};",
+      gate_script(v, host_bridge_js(v->is_popup),
                   v->opts.preload != 0);
     else
       gate_script(v, uri_wide(v->preload), false);
@@ -1468,8 +1493,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               return S_OK;
             // (a person's own key on its page: WebView2's from the system's keyboard, none a script makes; plain
             // character keys are the page's alone and never offered here)
-            view->last_input_ms = (double)GetTickCount64();
-            view->has_input = true;
+            note_input(view);
             // (a character the page is typed with AltGr: its own, no shortcut of the app's)
             int32_t mods = 0;
             if (mb_win_key_types(key, &mods)) return S_OK;
@@ -2065,6 +2089,8 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   std::wstring q = L"{\"url\":";
   jstr(q, uri);
   q += user ? L",\"gesture\":true" : L",\"gesture\":false";
+  q += L",\"input_age_ms\":" + std::to_wstring((long long)input_age(v));
+  q += L",\"input_seq\":" + std::to_wstring(v->input_seq);
   ComPtr<ICoreWebView2NewWindowRequestedEventArgs2> a2;
   LPWSTR name = NULL;
   if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && SUCCEEDED(a2->get_Name(&name))) {
@@ -2091,6 +2117,9 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   int32_t answer = mb_host_browser_popup(opener, child, utf8(q.c_str()).c_str());
   v = find(opener);
   if (!v || v->closed) return true;  // (closed by the app as it was asked)
+  std::string preload = v->popup_preload_own ? v->popup_preload : v->preload;
+  v->popup_preload_own = false;
+  v->popup_preload.clear();
   if (answer == 2) return false;
   if (answer != 1) {
     vlog("view %d: browser new window not opened%s", opener, answer < 0 ? ": the app could not be asked" : "");
@@ -2103,6 +2132,7 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   c->wid = v->wid;
   c->z = ++next_z;
   c->popup_of = opener;
+  c->is_popup = true;
   if (blob) c->popup_blob = u;
   // (what the app gave its opener its own too, but for the opener's own state: hover, mute)
   c->partition = v->partition;
@@ -2110,7 +2140,8 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   c->opts = v->opts;
   c->opts.hover = 0;
   c->opts.muted = 0;
-  c->preload = v->preload;
+  c->preload = preload;
+  c->opts.preload = !preload.empty();
   c->gen = v->gen;
   c->profile = v->profile;
   views[child] = c;

@@ -1416,7 +1416,8 @@ pub fn set_browser_popup_ask(ask : (Int, Int, String) -> Int) -> Unit {
 }
 
 /// A browser's page (view `opener`) asks for a window, on its window's thread: `child` the view id its popup would have,
-/// `request` a JSON object (`url`, `gesture`, and where known `name`, `x`, `y`, `w`, `h`, `form`: a form sent to it).
+/// `request` a JSON object (`url`, `gesture`, `input_age_ms` as with `said`, `input_seq` which of a person's inputs that
+/// was, one more each time (0 none), and where known `name`, `x`, `y`, `w`, `h`, `form`: a form sent to it).
 /// Answers at once what the host is to do: `1` open the popup as `child`, `{"popup_made":true}` the first of its events,
 /// said once its view can be asked by that id; `2` as a browser with no `window_open` does
 /// (`open_tab`, or in the view); `3` none, said as a form not followed; `0` or less none.

@@ -2553,7 +2553,7 @@ static void run_browser_bridge(void) {
   MBNative *v = views[@(b)];
   CHECK(v && v.browserBridge && v.browserBridged && v.audioTok.length == 0);
   NSArray<WKUserScript *> *us = v.web.configuration.userContentController.userScripts;
-  CHECK(us.count == 2 && [us[0].source isEqualToString:kHostScript] && [us[1].source isEqualToString:preload]);
+  CHECK(us.count == 2 && [us[0].source containsString:@"w.invarHost="] && [us[1].source isEqualToString:preload]);
   CHECK(us.count == 2 && us[1].injectionTime == WKUserScriptInjectionTimeAtDocumentStart && !us[1].forMainFrameOnly);
   NSArray<NSDictionary *> *all = said_wait(v, 2, 20);
   NSDictionary *m = said_starting(all, @"main:"), *f = said_starting(all, @"frame:");
@@ -4078,6 +4078,20 @@ static int pt_muted(int32_t vid) {
   }
 }
 static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
+static void pt_press(int32_t vid) {
+  @autoreleasepool {
+    MBNative *v = views[@(vid)];
+    NSWindow *w = v.box.window;
+    NSPoint at = [v.box.superview convertPoint:NSMakePoint(NSMidX(v.box.frame), NSMidY(v.box.frame)) toView:nil];
+    mb_views_note_input(9, [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:at modifierFlags:0 timestamp:0
+                                          windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1]);
+  }
+}
+static void pt_own_preload(int32_t vid, const char *js) {
+  @autoreleasepool {
+    mb_host_view_tell(vid, 14, u16(@(js)));
+  }
+}
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(u16(@(partition))); }
 #include "browser_popup_test.h"
 

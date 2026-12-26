@@ -37,6 +37,7 @@
 #include "download_guard.h"
 #include "download_target.h"
 #include "web_audio_hook.h"
+#include "web_host_bridge.h"
 
 void mb_host_request_frame(void);
 
@@ -546,9 +547,11 @@ typedef struct View {
   int media_id[64];
   void *media_req[64];
   // a page's and a site's: when a person's own input last reached it (g_get_monotonic_time, ms: a mouse button, touch
-  // or key pressed on it, as GTK hands it), never a page script's; told with each `said` as its age (`input_age_ms`)
+  // or key pressed on it, as GTK hands it), never a page script's; told with each `said` as its age (`input_age_ms`),
+  // and which one it was (one more each time) with a new window's address
   double last_input_ms;
   int has_input;
+  gint64 input_seq;
   // a site's: what it said (JSON, oldest first), its requests waiting on the app
   GQueue said;
   Req *reqs;
@@ -902,6 +905,11 @@ static void run_scripts(View *v) {
   g_ptr_array_set_size(v->scripts, 0);
 }
 
+// How long ago a person's own input last reached `v`, ms (last_input_ms): none of a script's counted; -1 none yet.
+static double input_age(const View *v) {
+  return v->has_input ? fmax(0, (double)g_get_monotonic_time() / 1000.0 - v->last_input_ms) : -1;
+}
+
 // the page's way to the app (invarHost.post): its own messages, nothing else of the app's. A bridged browser's (kind 5):
 // only what its main frame's invarHost.post sent (its token first: WebKitGTK 6.0's script messages say not which frame
 // sent them, and every frame of the page can reach the handler), told with `main_frame` true and origin "null":
@@ -925,9 +933,7 @@ static void on_said(void *ucm, void *value, gpointer data) {
   GString *e = g_string_new("{\"said\":");
   jquote(e, text);
   if (v->kind == 5) g_string_append(e, ",\"origin\":\"null\",\"main_frame\":true");
-  // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
-  double age = v->has_input ? fmax(0, (double)g_get_monotonic_time() / 1000.0 - v->last_input_ms) : -1;
-  g_string_append_printf(e, ",\"input_age_ms\":%.0f}", age);
+  g_string_append_printf(e, ",\"input_age_ms\":%.0f}", input_age(v));
   g_free(text);
   say(v, e);
   int first = !v->there;
@@ -1224,7 +1230,8 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         // (the app asked to be told of new windows: an http(s) address told as a tab to open, nothing loaded here)
         GString *e = g_string_new("{\"open_tab\":");
         jquote(e, u);
-        g_string_append(e, gesture ? ",\"gesture\":true}" : ",\"gesture\":false}");
+        g_string_append_printf(e, ",\"gesture\":%s,\"input_age_ms\":%.0f,\"input_seq\":%" G_GINT64_FORMAT "}", gesture ? "true" : "false",
+                               input_age(v), v->input_seq);
         say(v, e);
         vlog("view %d: browser new window told as a tab%s", v->vid, gesture ? " (gesture)" : "");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
@@ -1670,6 +1677,7 @@ static void page_pressed(View *v) {
   int first = !v->has_input;
   v->last_input_ms = (double)g_get_monotonic_time() / 1000.0;
   v->has_input = 1;
+  v->input_seq++;
   if (first && v->needs_tap) sync_audio(v);
 }
 
@@ -3073,9 +3081,11 @@ static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
   if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
-    void *host_script = wk.webkit_user_script_new(
-        "window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};", WK_TOP_FRAME,
-        WK_AT_DOCUMENT_START, NULL, NULL);
+    char *key = g_uuid_string_random();
+    char *js = g_strdup_printf(MB_HOST_BRIDGE_JS(MB_HOST_BRIDGE_WEBKIT, "%s", ""), key);
+    g_free(key);
+    void *host_script = wk.webkit_user_script_new(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, NULL, NULL);
+    g_free(js);
     wk.webkit_user_content_manager_add_script(ucm, host_script);
     wk.webkit_user_script_unref(host_script);
     char *uuid = g_uuid_string_random();
@@ -3103,9 +3113,9 @@ static void make_web(View *v) {
     char *uuid = g_uuid_string_random();
     g_strlcpy(v->bridge_tok, uuid, sizeof v->bridge_tok);
     g_free(uuid);
-    char *js = g_strdup_printf("(function(h,k){window.invarHost={post:function(t){h.postMessage(k+String(t))}}})"
-                               "(window.webkit.messageHandlers.invar,'%s');",
-                               v->bridge_tok);
+    char *key = g_uuid_string_random();
+    char *js = g_strdup_printf(MB_HOST_BRIDGE_JS(MB_HOST_BRIDGE_WEBKIT, "%s", "%s"), key, v->bridge_tok);
+    g_free(key);
     void *host_script = wk.webkit_user_script_new(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, NULL, NULL);
     g_free(js);
     wk.webkit_user_content_manager_add_script(ucm, host_script);

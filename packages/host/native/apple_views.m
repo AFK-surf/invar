@@ -2498,6 +2498,11 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     if (v.kind == 5 && v.web && digits && c >= 0 && c <= 0xFFFFFFFFll) browser_set_background(v, (uint32_t)c);
     return;
   }
+  // the preload script of the popup being asked of, its own ("" none) instead of this browser's (popup:configuration:…)
+  if (what == 14) {
+    if (v.kind == 5) v.popupPreload = t;
+    return;
+  }
   // Optional Display P3 background channels ("r10,g10,b10,a8" integers in 0..1023 / 0..255,
   // locale-independent) paired with what == 8.
   if (what == 13) {
@@ -2703,8 +2708,7 @@ void mb_views_note_input(int wid, id event) {
     for (MBNative *v in views.allValues)
       if (v != hit) v.pendingFocus = NO;
   if (!hit || hit.closed) return;
-  hit.lastInputMs = CACurrentMediaTime() * 1000.0;
-  hit.hasInput = YES;
+  note_input(hit);
 }
 
 void mb_views_sync_hover(double x, double y, id event) {

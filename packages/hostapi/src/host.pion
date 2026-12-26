@@ -3626,6 +3626,8 @@ pub fn view_site_load(id : Int, path : String) -> Unit {
 /// to where they meet (ui's stack_views, as the app paints them); a view opened goes over those opened before it.
 /// 6 (a video) how the host's own reader, where it has one, reads its bytes itself rather than asking the app
 /// (`view_read_next`): what the app's reader of it gave it (for example: a core call; Android's NativeViews.Direct).
+/// 14 (a browser), within `browser_popup_ask` alone, before it answers `1`: the preload script of the popup it opens (""
+/// none), in place of the opener's.
 pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
   (current.v.view_tell)(id, what, text)
 }

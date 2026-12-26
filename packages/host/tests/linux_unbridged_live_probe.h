@@ -9,7 +9,7 @@
 //
 // After it, in the same WebKitGTK, a page's sound while its window is out of sight (live_page_sound), and a browser's
 // page loaded again past its cache (live_reload_past_cache), and the address a browser is told at
-// (live_browser_address). Then, in a process and on a session bus of its own, a page pressed by a screen reader
+// (live_browser_address), and what its preload says through the bridge it kept (live_host_bridge). Then, in a process and on a session bus of its own, a page pressed by a screen reader
 // (live_page_tap_by_reader).
 //
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
@@ -27,6 +27,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "media_tap_page.h"
+#include "host_bridge_page.h"
 
 enum { LIVE_PASS = 0, LIVE_FAIL = 1, LIVE_SKIP = 77 };
 
@@ -707,6 +708,60 @@ static int live_browser_address(void) {
   return ok;
 }
 
+// What a browser's preload says through the bridge it kept, its page standing in for all it could call
+// (host_bridge_page.h): the app's alone, its token said to no script of the page's.
+static int live_said(View *v, const char *what) {
+  int n = 0;
+  for (GList *l = v ? v->said.head : NULL; l; l = l->next) n += strstr(l->data, what) != NULL;
+  return n;
+}
+static gboolean live_tick(gpointer data) {
+  (void)data;
+  return G_SOURCE_CONTINUE;
+}
+static int live_host_bridge(void) {
+  LiveAddressServer s = {.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t al = sizeof a;
+  if (s.fd < 0 || bind(s.fd, (struct sockaddr *)&a, sizeof a) || listen(s.fd, 16) ||
+      getsockname(s.fd, (struct sockaddr *)&a, &al)) {
+    printf("live host bridge: FAIL (no loopback server: %s)\n", strerror(errno));
+    return 0;
+  }
+  GThread *thread = g_thread_new("live-bridge", live_address_serve, &s);
+  char *arg = g_strdup_printf("http://127.0.0.1:%d/one\n{\"bridge\":true,\"preload_b64\":\"" HB_PRELOAD_B64 "\"}",
+                              ntohs(a.sin_port));
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(5, make_u16_str(arg, &raw));
+  g_free(raw);
+  g_free(arg);
+  View *v = vid > 0 ? find(vid) : NULL;
+  if (!v) printf("live host bridge: the browser was refused\n");
+  if (v) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  guint tick = g_timeout_add(50, live_tick, NULL);
+  gint64 t0 = g_get_monotonic_time();
+#define JS(code) wk.webkit_web_view_evaluate_javascript(v->web, code, -1, NULL, NULL, NULL, NULL, NULL)
+  // (its page there, by its preload's own word)
+  while (v && !live_said(v, "kept there") && g_get_monotonic_time() - t0 < 10 * (gint64)G_USEC_PER_SEC) {
+    if (v->web) JS("location.pathname=='/one'&&document.readyState=='complete'&&__keep('there')");
+    g_main_context_iteration(NULL, TRUE);
+  }
+  if (v && v->web) JS(hb_page_js);
+#undef JS
+  while (v && !live_said(v, "kept unheard") && !live_said(v, "kept heard") &&
+         g_get_monotonic_time() - t0 < 20 * (gint64)G_USEC_PER_SEC)
+    g_main_context_iteration(NULL, TRUE);
+  int ok = v && live_said(v, "kept one") == 1 && live_said(v, "kept two") == 1 && live_said(v, "kept unheard") == 1;
+  for (GList *l = !ok && v ? v->said.head : NULL; l; l = l->next) printf("live host bridge: %s\n", (char *)l->data);
+  g_source_remove(tick);
+  if (v) mb_host_view_close(vid);
+  shutdown(s.fd, SHUT_RDWR);
+  g_thread_join(thread);
+  close(s.fd);
+  printf("live host bridge: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+
 // What the page of live_page_tap (media_tap_page.h) last said of itself, waited for till it has `all` of it, 15 s at most.
 static int live_tap_until(View *v, int n, int all) {
   for (gint64 t0 = g_get_monotonic_time(); (n & all) != all && g_get_monotonic_time() - t0 < 15 * (gint64)G_USEC_PER_SEC;) {
@@ -1004,6 +1059,7 @@ static int live_probe_run(void) {
   if (!live_page_sound(win)) ok = 0;
   if (!live_reload_past_cache()) ok = 0;
   if (!live_browser_address()) ok = 0;
+  if (!live_host_bridge()) ok = 0;
   if (!live_page_tap()) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
