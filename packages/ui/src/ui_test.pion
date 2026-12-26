@@ -5190,7 +5190,7 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
   set_glass_frost(0.0)
   debug_assert(!glass_solid(), "glass_solid returns false when frost is 0.0")
 
-  // Direct effective_glass curve verification at frost = 0.5 (f=0.5, mix=0.25)
+  // Direct effective_glass curve verification at frost = 0.5 (f=0.5, a_target=0.94, blur_mix=0.25)
   let liq = paint::Glass::liquid(
     tint=rgba(255, 255, 255, 40),
     solid=rgba(200, 180, 160, 255),
@@ -5198,13 +5198,13 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
     refraction=9.0,
   )
   let liq_eff = test_effective_glass(liq, 0.5)
-  // RGB: 255 + (solid - 255) * 0.25 -> R=241, G=236, B=231
-  // Alpha: ta = 40/255, na = round((ta + (0.94 - ta) * 0.5) * 255) = round((40 + (239.7 - 40)*0.5)) = 140
+  // Alpha: ta = 40/255, a_frac = ta + (0.94 - ta) * 0.5 ~= 0.54843 -> a = round(a_frac * 255) = 140
+  // Premultiplied RGB: rgb_mix = (0.94 * 0.5) / a_frac ~= 0.85699 -> R=208, G=191, B=174 (was 241, 236, 231 with mix=0.25)
   let lr = (liq_eff.tint >> 24) & 0xFFL
   let lg_c = (liq_eff.tint >> 16) & 0xFFL
   let lb = (liq_eff.tint >> 8) & 0xFFL
   let la = liq_eff.tint & 0xFFL
-  debug_assert(lr == 241L && lg_c == 236L && lb == 231L && la == 140L,
+  debug_assert(lr == 208L && lg_c == 191L && lb == 174L && la == 140L,
     "effective_glass liquid tint mismatch: (\{lr}, \{lg_c}, \{lb}, \{la})")
   // Blur: 2.0 + (14.0 - 2.0) * 0.25 = 5.0
   debug_assert((liq_eff.blur - 5.0).abs() < 0.001, "effective_glass liquid blur expected 5.0, got \{liq_eff.blur}")
@@ -5216,9 +5216,10 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
   let fr_eff = test_effective_glass(fr_gl, 0.5)
   debug_assert((fr_eff.blur - 9.5).abs() < 0.001, "effective_glass frosted blur expected 9.5, got \{fr_eff.blur}")
   debug_assert((fr_eff.refraction - 0.0).abs() < 0.001, "effective_glass frosted refraction stays 0.0")
+  let fr_r = (fr_eff.tint >> 24) & 0xFFL
   let fa = fr_eff.tint & 0xFFL
-  // round((80/255 + (0.94 - 80/255) * 0.5) * 255) = round(80 + (239.7 - 80)*0.5) = 160
-  debug_assert(fa == 160L, "effective_glass frosted tint alpha expected 160, got \{fa}")
+  // round((80/255 + (0.94 - 80/255) * 0.5) * 255) = 160; rgb_mix = 0.47 / a_frac ~= 0.74977 -> R=G=B=229 (was 246)
+  debug_assert(fr_r == 229L && fa == 160L, "effective_glass frosted tint expected rgb=229 a=160, got r=\{fr_r} a=\{fa}")
 
   // Pure optical magnifying lens (tint alpha == 0 && zoom > 1.0001) is exempt
   let pure_mag = paint::Glass::liquid(tint=rgba(255, 255, 255, 0), solid=rgba(240, 240, 240, 255), blur=0.0, zoom=1.4, refraction=12.0)
@@ -5582,6 +5583,127 @@ test "effective_glass zeroes rim_back for liquid glass under frost or contrast a
   let non_liq_contrast = effective_glass(non_liq, true)
   debug_assert(liq_contrast.rim_back == 0.0, "liquid rim_back must zero under contrast=true, got \{liq_contrast.rim_back}")
   debug_assert((non_liq_contrast.rim_back - 0.75).abs() < 1.0e-6, "non-liquid rim_back must be preserved under contrast=true, got \{non_liq_contrast.rim_back}")
+}
+
+test "material_glass and effective_glass use premultiplied alpha interpolation without washing out dark glass" {
+  set_glass_solid(None)
+  set_glass_frost(0.0)
+  let dark_solid = rgba(42, 37, 34, 255)
+  let low_white = rgba(255, 255, 255, 26)
+  let clear_white = rgba(255, 255, 255, 0)
+  let light_ink = rgba(245, 242, 238, 255)
+
+  // Low-alpha white tint over dark solid: composited luminance must decrease monotonically toward solid
+  // as f rises (0.0 -> 0.22 -> 0.50 -> 0.95), and blur keeps its f * 0.5 slope (not rgb_mix).
+  let low_gl = paint::Glass::liquid(tint=low_white, solid=dark_solid, blur=2.0, refraction=10.0)
+  let c0 = color::over_rgba(dark_solid, low_gl.tint)
+  let eff_22 = test_effective_glass(low_gl, 0.0, contrast=true)
+  let eff_50 = test_effective_glass(low_gl, 0.50, contrast=false)
+  let eff_95 = test_effective_glass(low_gl, 0.95, contrast=false)
+  let c22 = color::over_rgba(dark_solid, eff_22.tint)
+  let c50 = color::over_rgba(dark_solid, eff_50.tint)
+  let c95 = color::over_rgba(dark_solid, eff_95.tint)
+  let l_solid = color::relative_luminance(dark_solid)
+  let l0 = color::relative_luminance(c0)
+  let l22 = color::relative_luminance(c22)
+  let l50 = color::relative_luminance(c50)
+  let l95 = color::relative_luminance(c95)
+  debug_assert(l22 < l0 && l50 < l22 && l95 < l50 && l95 >= l_solid,
+    "effective_glass low-alpha white tint must darken monotonically toward solid: \{l0} -> \{l22} -> \{l50} -> \{l95} (solid=\{l_solid})")
+  debug_assert(color::contrast_ratio(c22, light_ink) > color::contrast_ratio(c0, light_ink),
+    "contrast=true must increase light-text contrast over dark glass")
+  let dr95 = (((c95 >> 24) & 0xFFL) - ((dark_solid >> 24) & 0xFFL)).abs()
+  let dg95 = (((c95 >> 16) & 0xFFL) - ((dark_solid >> 16) & 0xFFL)).abs()
+  let db95 = (((c95 >> 8) & 0xFFL) - ((dark_solid >> 8) & 0xFFL)).abs()
+  debug_assert(dr95 <= 2L && dg95 <= 2L && db95 <= 2L,
+    "effective_glass f=0.95 must converge smoothly to solid: got (\{dr95}, \{dg95}, \{db95}) delta")
+  debug_assert((eff_22.blur - 3.32).abs() < 0.001 && (eff_50.blur - 5.0).abs() < 0.001 && (eff_95.blur - 7.7).abs() < 0.001,
+    "blur must retain blur_mix = f * 0.5 slope, got \{eff_22.blur}/\{eff_50.blur}/\{eff_95.blur}")
+  let r22 = (eff_22.tint >> 24) & 0xFFL
+  let g22 = (eff_22.tint >> 16) & 0xFFL
+  let b22 = (eff_22.tint >> 8) & 0xFFL
+  let a22 = eff_22.tint & 0xFFL
+  debug_assert(r22 == 101L && g22 == 98L && b22 == 95L && a22 == 73L,
+    "effective_glass contrast=true tint mismatch: (\{r22}, \{g22}, \{b22}, \{a22})")
+
+  // Zero-alpha white tint (zoom=1.0, droplet_role=0): RGB must be exact solid RGB at all f > 0.
+  let clear_gl = paint::Glass::liquid(tint=clear_white, solid=dark_solid, blur=0.0, zoom=1.0, refraction=8.0)
+  for pair in [(0.0, true), (0.50, false), (0.95, false)] {
+    let eff = test_effective_glass(clear_gl, pair.0, contrast=pair.1)
+    let rgb = eff.tint & -256L
+    let s_rgb = dark_solid & -256L
+    debug_assert(rgb == s_rgb && (eff.tint & 0xFFL) > 0L,
+      "clear white tint at (\{pair.0}, contrast=\{pair.1}) must take solid RGB, got \{eff.tint}")
+  }
+  let (zero_f_tint, zero_f_a) = mix_glass_tint(clear_white, dark_solid, 0.0, 0.94)
+  debug_assert(zero_f_a == 0.0 && (zero_f_tint & 0xFFL) == 0L && (zero_f_tint & -256L) == (dark_solid & -256L),
+    "mix_glass_tint at a_frac == 0 must stay finite and select solid RGB")
+
+  // GlassMaterial::Frosted (material_glass, f=0.22, a_target=0.90) on low-alpha and clear white tints
+  let fr_low = material_glass(low_gl, GlassMaterial::Frosted)
+  let fr_r = (fr_low.tint >> 24) & 0xFFL
+  let fr_g = (fr_low.tint >> 16) & 0xFFL
+  let fr_b = (fr_low.tint >> 8) & 0xFFL
+  let fr_a = fr_low.tint & 0xFFL
+  debug_assert(fr_r == 103L && fr_g == 99L && fr_b == 97L && fr_a == 71L,
+    "material_glass Frosted low-alpha tint mismatch: (\{fr_r}, \{fr_g}, \{fr_b}, \{fr_a})")
+  let fr_c = color::over_rgba(dark_solid, fr_low.tint)
+  debug_assert(color::relative_luminance(fr_c) < l0 && color::contrast_ratio(fr_c, light_ink) > color::contrast_ratio(c0, light_ink),
+    "material_glass Frosted must stay dark and preserve contrast")
+  let fr_then_hc = test_effective_glass(fr_low, 0.0, contrast=true)
+  debug_assert(color::relative_luminance(color::over_rgba(dark_solid, fr_then_hc.tint)) <= color::relative_luminance(fr_c),
+    "effective_glass after material_glass Frosted must not lighten dark glass")
+  let fr_clear = material_glass(clear_gl, GlassMaterial::Frosted)
+  debug_assert((fr_clear.tint & -256L) == (dark_solid & -256L) && (fr_clear.tint & 0xFFL) == 50L,
+    "material_glass Frosted clear tint must take solid RGB with alpha 50, got \{fr_clear.tint}")
+
+  // Display P3 dark solid (chromatic wide-gamut tone) + low-alpha & clear P3 white tints
+  let p3_solid_c = color::P3a::new(0.18, 0.09, 0.13, alpha=1.0)
+  let p3_solid = color::pack_p3(p3_solid_c)
+  let p3_low_white = color::pack_p3(color::P3a::new(1.0, 1.0, 1.0, alpha=26.0 / 255.0))
+  let p3_clear_white = color::pack_p3(color::P3a::new(1.0, 1.0, 1.0, alpha=0.0))
+  let p3_low_gl = paint::Glass::liquid(tint=p3_low_white, solid=p3_solid, blur=2.0, refraction=10.0)
+  let p3_clear_gl = paint::Glass::liquid(tint=p3_clear_white, solid=p3_solid, blur=0.0, zoom=1.0, refraction=8.0)
+  let p3_lum = fn(c : Int64) -> Double {
+    color::relative_luminance(color::over_rgba(p3_solid, c))
+  }
+  let p3_l0 = p3_lum(p3_low_white)
+  let p3_eff22 = test_effective_glass(p3_low_gl, 0.0, contrast=true)
+  let p3_eff50 = test_effective_glass(p3_low_gl, 0.50, contrast=false)
+  let p3_eff95 = test_effective_glass(p3_low_gl, 0.95, contrast=false)
+  let p3_fr = material_glass(p3_low_gl, GlassMaterial::Frosted)
+  debug_assert(color::is_p3(p3_eff22.tint) && color::is_p3(p3_eff50.tint) && color::is_p3(p3_eff95.tint) && color::is_p3(p3_fr.tint),
+    "Display P3 tag must be preserved across effective_glass and material_glass")
+  let p3_l22 = p3_lum(p3_eff22.tint)
+  let p3_l50 = p3_lum(p3_eff50.tint)
+  let p3_l95 = p3_lum(p3_eff95.tint)
+  let p3_lfr = p3_lum(p3_fr.tint)
+  let p3_l_solid = color::relative_luminance(p3_solid)
+  debug_assert(p3_l22 < p3_l0 && p3_l50 < p3_l22 && p3_l95 < p3_l50 && p3_l95 >= p3_l_solid,
+    "P3 effective_glass must darken monotonically toward solid: \{p3_l0} -> \{p3_l22} -> \{p3_l50} -> \{p3_l95} (solid=\{p3_l_solid})")
+  debug_assert(p3_lfr < p3_l0, "P3 material_glass Frosted must stay darker than low-alpha baseline")
+  let p3_c_eff = test_effective_glass(p3_clear_gl, 0.0, contrast=true)
+  let p3_c_fr = material_glass(p3_clear_gl, GlassMaterial::Frosted)
+  let p3_rgb_mask = -256L
+  debug_assert(color::is_p3(p3_c_eff.tint) && (p3_c_eff.tint & p3_rgb_mask) == (p3_solid & p3_rgb_mask),
+    "P3 clear effective_glass must match exact P3 solid RGB and fallback")
+  debug_assert(color::is_p3(p3_c_fr.tint) && (p3_c_fr.tint & p3_rgb_mask) == (p3_solid & p3_rgb_mask),
+    "P3 clear material_glass Frosted must match exact P3 solid RGB and fallback")
+
+  // Cross-gamut clear tint + solid pairs
+  let mixed_srgb_p3 = test_effective_glass(paint::Glass::liquid(tint=clear_white, solid=p3_solid, blur=0.0, zoom=1.0), 0.0, contrast=true)
+  debug_assert(color::is_p3(mixed_srgb_p3.tint) && (mixed_srgb_p3.tint & p3_rgb_mask) == (p3_solid & p3_rgb_mask),
+    "sRGB clear tint + P3 solid must preserve exact P3 solid RGB")
+  let mixed_p3_srgb = test_effective_glass(paint::Glass::liquid(tint=p3_clear_white, solid=dark_solid, blur=0.0, zoom=1.0), 0.0, contrast=true)
+  debug_assert(!color::is_p3(mixed_p3_srgb.tint) && (mixed_p3_srgb.tint & p3_rgb_mask) == (dark_solid & p3_rgb_mask),
+    "P3 clear tint + sRGB solid must return exact sRGB solid RGB")
+
+  // Built-in clear droplet (droplet_role > 0) stays blur == 0.0 at low frost while adopting solid RGB
+  let droplet = paint::Glass::liquid(tint=clear_white, solid=dark_solid, blur=0.0, zoom=1.0, refraction=8.0, droplet_role=2)
+  let dr_10 = test_effective_glass(droplet, 0.10, contrast=false)
+  debug_assert(dr_10.blur == 0.0 && (dr_10.tint & p3_rgb_mask) == (dark_solid & p3_rgb_mask),
+    "clear droplet at frost=0.10 must stay blur==0.0 and take solid RGB")
+  set_glass_frost(0.0)
 }
 
 test "view_host wires tree.tapped on tap within slop (not drag or cancel) and on_key_first beats keymap" {
