@@ -617,6 +617,8 @@ pub struct Tree {
   scrolls_at : collections::OrderedMap[Int, Scroll]
   // the nodes that slide by themselves till an end of their own (View::slides), by where they are
   slides_at : collections::OrderedMap[Int, () -> Double]
+  // (where each of those was drawn off to as what goes beside what it holds was last placed: Tree::scroll_dependents_due)
+  slides_placed : collections::OrderedMap[Int, (Double, Double)]
   priv reused_slots : collections::OrderedMap[Int, ReusedSlot]
   bar_cols : Array[(Int, Int)]
   drawn_marks : Array[DrawnMark]
@@ -1440,6 +1442,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     points_hover: Option::None,
     scrolls_at: collections::ordered_map_new(),
     slides_at: collections::ordered_map_new(),
+    slides_placed: collections::ordered_map_new(),
     reused_slots: collections::ordered_map_new(),
     bar_cols: [],
     drawn_marks: [],
@@ -3228,6 +3231,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.retired_slots = 0
   self.scrolls_at.clear()
   self.slides_at.clear()
+  self.slides_placed.clear()
   self.reused_slots.clear()
   self.shows_due.clear()
   self.focus_holds.clear()
@@ -20409,7 +20413,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   let h = self.last_h
   // (a page's list moved by its offset alone since what goes beside a row of it or in a margin by one was placed (a
   // notch easing in, a fling's glide: nothing told between): those placed again in this pass, as it is drawn now)
-  if self.laid_depth == 1 && !self.lists_scrolled.is_empty() {
+  if self.laid_depth == 1 && (!self.lists_scrolled.is_empty() || !self.slides_at.is_empty()) {
     self.scroll_dependents_due()
   }
   if !self.due {
@@ -20848,7 +20852,8 @@ fn Tree::moves_with_scroll(self : Tree, at : Int, held : Int, target : Int) -> B
 /// outermost pass begins at the tree's moment: what is placed by where each draws what it scrolls found first
 /// (Tree::collect_scroll_dependents: the tree as it was, none marked), then marked to be placed again in this pass, the
 /// tree due for it with nothing asked of its host (this pass is the frame's). Nothing beside or in a margin, or no list
-/// moved: nothing looked at, nothing made, the list moves by its offset alone.
+/// moved: nothing looked at, nothing made, the list moves by its offset alone. So too what slides by itself (View::slides:
+/// a stack's page), by the clock alone.
 fn Tree::scroll_dependents_due(self : Tree) -> Unit {
   guard !self.besides_at.is_empty() || self.has_margin_items() else { return }
   guard !self.in_change() else { return }
@@ -20870,6 +20875,21 @@ fn Tree::scroll_dependents_due(self : Tree) -> Unit {
       self.collect_scroll_dependents(at, into)
     }
   }
+  self.slides_at.each(fn(at, _) {
+    guard at < self.nodes.length() && self.nodes[at].interact.motion.scroll_off is Some(o) else { return }
+    let to = o.at(t)
+    if collections::ordered_map_get_mapkey(self.slides_placed, at) == Some(to) { return }
+    self.slides_placed.set(at, to)
+    let into = match found {
+      Some(f) => f
+      Option::None => {
+        let f : Array[NodeId] = []
+        found = Some(f)
+        f
+      }
+    }
+    self.collect_scroll_dependents(at, into)
+  })
   guard found is Some(f) && !f.is_empty() else { return }
   // (marked as the pass runs: place_marked_at asks no frame of the host)
   self.due = true
@@ -25164,7 +25184,8 @@ pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double,
 /// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
 /// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `placed_overlay_dy` is subtracted
 /// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
-/// For scroll reveals, settled replaces each moved_by translation with its endpoint and ignores shared flights.
+/// For scroll reveals, settled replaces each moved_by translation and each way of View::slides with its endpoint and
+/// ignores shared flights.
 fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false) -> (Double, Double, Double, Double) {
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
@@ -25259,6 +25280,11 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
       })
       ox += dx - m.interact.motion.moved.0
       oy += dy - m.interact.motion.moved.1
+    }
+    if settled && m.interact.motion.scroll_off is Some(o) && m.interact.input.extra.beside is None {
+      let (dx, dy) = o.to_rest(self.clock.untracked())
+      ox += dx
+      oy += dy
     }
     let ms = if for_beside && !m.look.extra_part.xform.scale_for_beside {
       1.0
@@ -26523,6 +26549,7 @@ pub fn View::slides(
       self.tree.slides_at.set(self.at, till)
     } else {
       self.tree.slides_at.remove(self.at)
+      self.tree.slides_placed.remove(self.at)
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)
     }
@@ -26562,8 +26589,10 @@ pub fn View::slides(
       if !self.tree.thumbs.is_empty() { self.tree.bar_corners_due = true }
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)
-      self.tree.slides_at.remove(self.at)
     }
+    // (a node let go of is dead before what it owns is run: its slot, not given to another yet, is out of both either way)
+    self.tree.slides_at.remove(self.at)
+    self.tree.slides_placed.remove(self.at)
   })
   self
 }

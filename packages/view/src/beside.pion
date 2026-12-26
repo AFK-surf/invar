@@ -619,8 +619,8 @@ fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
 
 ///|
 /// The side node `at` goes on beside its anchor as `b` says, `w` by `h` and drawn at `scale`, while what holds the anchor
-/// (or it) is on a way not at its end yet (View::moved_by: a page sliding in): by where the anchor comes to rest, that
-/// way alone taken out of `rect`, where it is drawn now (scrolled, laid out anew, the window made another size, its
+/// (or it) is on a way not at its end yet (View::moved_by, View::slides: a page sliding in): by where the anchor comes to
+/// rest, that way alone taken out of `rect`, where it is drawn now (scrolled, laid out anew, the window made another size, its
 /// bars (`clear`) come up: in it as ever, the side worked out again by them), so that it is on that side from its first
 /// frame and never crosses over its anchor in the middle of the way. Where it goes on that side follows the anchor as
 /// it is drawn. An anchor that comes to rest out of the window (its page going) tells no side: it stays `on` the one it
@@ -638,6 +638,9 @@ fn Tree::beside_rest_side(self : Tree, at : Int, b : Beside, rect : (Double, Dou
     let m = self.nodes[i]
     if m.interact.motion.moved_by is Some(_) && m.interact.motion.moved_ends is Some(ends) {
       moving = signals::untracked(fn() { ends(m.flex.width, m.flex.height) > self.clock.untracked() })
+    }
+    if !moving && m.interact.motion.scroll_off is Some(o) {
+      moving = o.on_way(self.clock.untracked())
     }
     i = m.parent()
   }
@@ -658,8 +661,8 @@ fn Tree::beside_rest_side(self : Tree, at : Int, b : Beside, rect : (Double, Dou
 }
 
 ///|
-/// How far node `at` still is from where the ways of what holds it (View::moved_by) leave it, as of the layout under
-/// way, at the moment drawn (Tree::laid_window_at's terms, no scale in them): each way's end less where it is now. What
+/// How far node `at` still is from where the ways of what holds it (View::moved_by, View::slides) leave it, as of the
+/// layout under way, at the moment drawn (Tree::laid_window_at's terms, no scale in them): each way's end less where it is now. What
 /// goes beside another is not moved by its own way (Tree::beside_laid), only by those of what holds it, as
 /// Tree::projected's `settled` has it.
 fn Tree::laid_to_rest(self : Tree, at : Int) -> (Double, Double) {
@@ -680,6 +683,11 @@ fn Tree::laid_to_rest(self : Tree, at : Int) -> (Double, Double) {
           y += y1 - y0
         }
       })
+    }
+    if !m.slot() && m.interact.motion.scroll_off is Some(o) && m.interact.input.extra.beside is None {
+      let (dx, dy) = o.to_rest(self.clock.untracked())
+      x += dx
+      y += dy
     }
     i = m.parent()
   }

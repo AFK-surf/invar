@@ -1,8 +1,8 @@
 import "halt"
 import "signals"
 
-// What goes beside an anchor whose page is on a way (View::moved_by): on the side the anchor's place at rest has it on,
-// from its first frame; all else that moves the anchor or its room works the side out again as ever.
+// What goes beside an anchor whose page is on a way (View::moved_by, or View::slides, a stack's page's): on the side
+// the anchor's place at rest has it on, from its first frame; all else that moves the anchor or its room works the side out again as ever.
 
 ///|
 /// A page sliding across, an anchor in what it scrolls, and what goes beside it. `slid`: how far off its place the page
@@ -33,7 +33,7 @@ fn node_in(r : signals::Ref[Option[NodeId]]) -> NodeId {
 }
 
 ///|
-fn rest_side_new(w~ : Double, h~ : Double, anchor~ : (Double, Double), anchor_w~ : Double, side~ : Side, wide~ : Double, tall~ : Double, holds? : Bool, scale? : Double) -> RestSide {
+fn rest_side_new(w~ : Double, h~ : Double, anchor~ : (Double, Double), anchor_w~ : Double, side~ : Side, wide~ : Double, tall~ : Double, holds? : Bool, scale? : Double, slides? : Bool) -> RestSide {
   let now = signals::ref_new(0.0)
   let slid = signals::signal((0.0, 0.0, 0.0, 1.0))
   let ends = signals::signal(-1.0)
@@ -46,7 +46,11 @@ fn rest_side_new(w~ : Double, h~ : Double, anchor~ : (Double, Double), anchor_w~
     fn(root) {
       root.box(fn(page) {
         page.grow(Live::Is(1.0)).min_height(Live::Is(Some(0.0))) |> ignore
-        page.moved_by(fn(_, _, t) { (slid_at(slid.get(), t), 0.0) }, fn(_, _) { ends.get() }) |> ignore
+        if slides.unwrap_or(false) {
+          page.slides(fn(t) { slid_at(slid.get(), t) }, fn() { ends.get() }, woke=fn() { ends.get() }) |> ignore
+        } else {
+          page.moved_by(fn(_, _, t) { (slid_at(slid.get(), t), 0.0) }, fn(_, _) { ends.get() }) |> ignore
+        }
         if scale is Some(z) { page.scale(Live::Is(z)) |> ignore }
         page.box(fn(col) {
           col.grow(Live::Is(1.0)).min_height(Live::Is(Some(0.0))).basis(Live::Is(Some(0.0))) |> ignore
@@ -110,27 +114,29 @@ fn side_is(got : (Double, Double, Side), side : Side, what : String) -> Unit {
 
 ///|
 test "beside: on one side from its first frame as its anchor's page slides in, never across it" {
-  // At rest it fits on neither side and has more room on the right. As the page sets out it would fit on the left.
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0)
-  r.slides(240.0, 0.0, 300.0)
-  for i in 0..<20 {
-    let got = r.next()
-    side_is(got, Side::Right, "frame \{i}")
-    if (got.0 - 282.0).abs() > 0.01 { halt::saying("frame \{i}: at \{got.0}, not 282") }
+  for slides in [false, true] {
+    // At rest it fits on neither side and has more room on the right. As the page sets out it would fit on the left.
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, slides=slides)
+    r.slides(240.0, 0.0, 300.0)
+    for i in 0..<20 {
+      let got = r.next()
+      side_is(got, Side::Right, "frame \{i}")
+      if (got.0 - 282.0).abs() > 0.01 { halt::saying("frame \{i}: at \{got.0}, not 282") }
+    }
+    // As one opened at rest.
+    let still = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, slides=slides)
+    let got = still.next()
+    side_is(got, Side::Right, "opened at rest")
+    if (got.0 - 282.0).abs() > 0.01 { halt::saying("opened at rest: at \{got.0}, not 282") }
   }
-  // As one opened at rest.
-  let still = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0)
-  let got = still.next()
-  side_is(got, Side::Right, "opened at rest")
-  if (got.0 - 282.0).abs() > 0.01 { halt::saying("opened at rest: at \{got.0}, not 282") }
 }
 
 ///|
 /// Its side and place in the last frame of its anchor's way, in the first at rest and in one after it: the same, and as
 /// one opened at rest has them. Where it fits on the side asked for, on the other only, and on neither.
-fn rest_side_ends(holds : Bool) -> Unit {
+fn rest_side_ends(holds : Bool, slides : Bool) -> Unit {
   for at in [(86.0, 230.0, Side::Left, 310.0), (86.0, 230.0, Side::Right, 310.0), (100.0, 40.0, Side::Right, 150.0), (400.0, 40.0, Side::Right, 200.0), (100.0, 40.0, Side::Left, 200.0), (300.0, 40.0, Side::Bottom, 200.0)] {
-    let made = fn() { rest_side_new(w=600.0, h=400.0, anchor=(at.0, 60.0), anchor_w=at.1, side=at.2, wide=at.3, tall=100.0, holds=holds) }
+    let made = fn() { rest_side_new(w=600.0, h=400.0, anchor=(at.0, 60.0), anchor_w=at.1, side=at.2, wide=at.3, tall=100.0, holds=holds, slides=slides) }
     let still = made().next()
     for from in [240.0, 600.0, -240.0] {
       let r = made()
@@ -151,103 +157,117 @@ fn rest_side_ends(holds : Bool) -> Unit {
 
 ///|
 test "beside: from the last frame of its anchor's way to the first at rest its side and place are the same" {
-  rest_side_ends(true)
+  for slides in [false, true] { rest_side_ends(true, slides) }
 }
 
 ///|
 test "beside: so too where it holds no side" {
-  rest_side_ends(false)
+  for slides in [false, true] { rest_side_ends(false, slides) }
 }
 
 ///|
 test "beside: it follows its anchor on the way, on the side it comes to rest on" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 60.0), anchor_w=40.0, side=Side::Right, wide=150.0, tall=100.0)
-  r.slides(200.0, 0.0, 200.0)
-  let mut last = 1000.0
-  for i in 0..<12 {
-    let got = r.next()
-    side_is(got, Side::Right, "frame \{i}")
-    let a = match r.tree.drawn_of(node_in(r.anchor)) { Some(a) => a; Option::None => halt::saying("no anchor drawn") }
-    if (got.0 - (a.x + 44.0)).abs() > 0.01 || got.0 > last { halt::saying("frame \{i}: at \{got.0} beside an anchor at \{a.x}") }
-    last = got.0
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 60.0), anchor_w=40.0, side=Side::Right, wide=150.0, tall=100.0, slides=slides)
+    r.slides(200.0, 0.0, 200.0)
+    let mut last = 1000.0
+    for i in 0..<12 {
+      let got = r.next()
+      side_is(got, Side::Right, "frame \{i}")
+      let a = match r.tree.drawn_of(node_in(r.anchor)) { Some(a) => a; Option::None => halt::saying("no anchor drawn") }
+      if (got.0 - (a.x + 44.0)).abs() > 0.01 || got.0 > last { halt::saying("frame \{i}: at \{got.0} beside an anchor at \{a.x}") }
+      last = got.0
+    }
   }
 }
 
 ///|
 test "beside: scrolled while its anchor's page slides, the side is worked out again" {
-  // Under its anchor at 60; scrolled up to 200 of 400, under it no more room, over it there is.
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 420.0), anchor_w=40.0, side=Side::Bottom, wide=150.0, tall=150.0)
-  r.next() |> ignore
-  r.scroll.put(360.0)
-  r.next() |> ignore
-  r.slides(200.0, 0.0, 400.0)
-  side_is(r.next(), Side::Bottom, "scrolled to 60 down")
-  r.scroll.put(180.0)
-  side_is(r.next(), Side::Top, "scrolled to 240 down on the way")
-  for i in 0..<25 { side_is(r.next(), Side::Top, "after, frame \{i}") }
+  for slides in [false, true] {
+    // Under its anchor at 60; scrolled up to 200 of 400, under it no more room, over it there is.
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 420.0), anchor_w=40.0, side=Side::Bottom, wide=150.0, tall=150.0, slides=slides)
+    r.next() |> ignore
+    r.scroll.put(360.0)
+    r.next() |> ignore
+    r.slides(200.0, 0.0, 400.0)
+    side_is(r.next(), Side::Bottom, "scrolled to 60 down")
+    r.scroll.put(180.0)
+    side_is(r.next(), Side::Top, "scrolled to 240 down on the way")
+    for i in 0..<25 { side_is(r.next(), Side::Top, "after, frame \{i}") }
+  }
 }
 
 ///|
 test "beside: its anchor laid out elsewhere while the page slides, the side is worked out again" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 60.0), anchor_w=40.0, side=Side::Right, wide=200.0, tall=100.0)
-  r.slides(200.0, 0.0, 400.0)
-  side_is(r.next(), Side::Right, "at 100")
-  r.anchor_at.set((450.0, 60.0))
-  side_is(r.next(), Side::Left, "at 450 on the way")
-  for i in 0..<25 { side_is(r.next(), Side::Left, "after, frame \{i}") }
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 60.0), anchor_w=40.0, side=Side::Right, wide=200.0, tall=100.0, slides=slides)
+    r.slides(200.0, 0.0, 400.0)
+    side_is(r.next(), Side::Right, "at 100")
+    r.anchor_at.set((450.0, 60.0))
+    side_is(r.next(), Side::Left, "at 450 on the way")
+    for i in 0..<25 { side_is(r.next(), Side::Left, "after, frame \{i}") }
+  }
 }
 
 ///|
 test "beside: the window made smaller while the page slides, the side is worked out again" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(200.0, 60.0), anchor_w=40.0, side=Side::Right, wide=150.0, tall=100.0)
-  r.slides(100.0, 0.0, 400.0)
-  side_is(r.next(), Side::Right, "600 wide")
-  r.w = 300.0
-  side_is(r.next(), Side::Left, "300 wide on the way")
-  for i in 0..<25 { side_is(r.next(), Side::Left, "after, frame \{i}") }
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(200.0, 60.0), anchor_w=40.0, side=Side::Right, wide=150.0, tall=100.0, slides=slides)
+    r.slides(100.0, 0.0, 400.0)
+    side_is(r.next(), Side::Right, "600 wide")
+    r.w = 300.0
+    side_is(r.next(), Side::Left, "300 wide on the way")
+    for i in 0..<25 { side_is(r.next(), Side::Left, "after, frame \{i}") }
+  }
 }
 
 ///|
 test "beside: the keyboard up while the page slides, the side is worked out again" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 180.0), anchor_w=40.0, side=Side::Bottom, wide=150.0, tall=150.0)
-  r.slides(200.0, 0.0, 400.0)
-  side_is(r.next(), Side::Bottom, "no keyboard")
-  r.tree.clear_of(0.0, 0.0, 160.0, 0.0)
-  side_is(r.next(), Side::Top, "the keyboard up on the way")
-  for i in 0..<25 { side_is(r.next(), Side::Top, "after, frame \{i}") }
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(100.0, 180.0), anchor_w=40.0, side=Side::Bottom, wide=150.0, tall=150.0, slides=slides)
+    r.slides(200.0, 0.0, 400.0)
+    side_is(r.next(), Side::Bottom, "no keyboard")
+    r.tree.clear_of(0.0, 0.0, 160.0, 0.0)
+    side_is(r.next(), Side::Top, "the keyboard up on the way")
+    for i in 0..<25 { side_is(r.next(), Side::Top, "after, frame \{i}") }
+  }
 }
 
 ///|
 test "beside: its anchor's page turned back halfway, it stays in the window and never jumps" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0)
-  let mut last = r.next().0
-  let goes = fn(from : Double, to : Double, ms : Double, frames : Int, what : String) {
-    r.slides(from, to, ms)
-    for i in 0..<frames {
-      let got = r.next()
-      if got.0 < 8.0 - 0.01 || got.0 + 310.0 > 592.01 { halt::saying("\{what}, frame \{i}: out of the window at \{got.0}") }
-      if (got.0 - last).abs() > 40.0 { halt::saying("\{what}, frame \{i}: jumped from \{last} to \{got.0}") }
-      last = got.0
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, slides=slides)
+    let mut last = r.next().0
+    let goes = fn(from : Double, to : Double, ms : Double, frames : Int, what : String) {
+      r.slides(from, to, ms)
+      for i in 0..<frames {
+        let got = r.next()
+        if got.0 < 8.0 - 0.01 || got.0 + 310.0 > 592.01 { halt::saying("\{what}, frame \{i}: out of the window at \{got.0}") }
+        if (got.0 - last).abs() > 40.0 { halt::saying("\{what}, frame \{i}: jumped from \{last} to \{got.0}") }
+        last = got.0
+      }
+      slid_at(r.slid.untracked(), r.now.v)
     }
-    slid_at(r.slid.untracked(), r.now.v)
+    // In, back out of the window before it is there (its anchor gone past the edge), in again and caught on the way.
+    let at = goes(600.0, 0.0, 300.0, 8, "in")
+    goes(at, 600.0, 200.0, 16, "out") |> ignore
+    let at = goes(600.0, 0.0, 300.0, 5, "in again")
+    goes(at, 0.0, 200.0, 12, "in again, caught") |> ignore
+    side_is(r.next(), Side::Right, "in again")
+    if (last - 282.0).abs() > 0.01 { halt::saying("in again: at \{last}, not 282") }
   }
-  // In, back out of the window before it is there (its anchor gone past the edge), in again and caught on the way.
-  let at = goes(600.0, 0.0, 300.0, 8, "in")
-  goes(at, 600.0, 200.0, 16, "out") |> ignore
-  let at = goes(600.0, 0.0, 300.0, 5, "in again")
-  goes(at, 0.0, 200.0, 12, "in again, caught") |> ignore
-  side_is(r.next(), Side::Right, "in again")
-  if (last - 282.0).abs() > 0.01 { halt::saying("in again: at \{last}, not 282") }
 }
 
 ///|
 test "beside: shown nowhere once its anchor is let go on the way" {
-  let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0)
-  r.slides(240.0, 0.0, 300.0)
-  r.next() |> ignore
-  r.shown.set(false)
-  for _ in 0..<40 { r.now.v = r.now.v + 20.0; r.tree.at(r.now.v); r.tree.frame(r.w, r.h, now=r.now.v) |> ignore }
-  if r.tree.alive_id(node_in(r.id)) { halt::saying("still there") }
+  for slides in [false, true] {
+    let r = rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, slides=slides)
+    r.slides(240.0, 0.0, 300.0)
+    r.next() |> ignore
+    r.shown.set(false)
+    for _ in 0..<40 { r.now.v = r.now.v + 20.0; r.tree.at(r.now.v); r.tree.frame(r.w, r.h, now=r.now.v) |> ignore }
+    if r.tree.alive_id(node_in(r.id)) { halt::saying("still there") }
+  }
 }
 
 ///|
@@ -272,21 +292,23 @@ fn laid_is_drawn(laid : (Double, Double), drawn : (Double, Double, Side), what :
 
 ///|
 test "beside: where it is laid, read before the frame, is where the frame draws it, all along its anchor's way" {
-  for holds in [true, false] {
-    for at in [(86.0, 230.0, Side::Left, 310.0), (100.0, 40.0, Side::Right, 150.0), (400.0, 40.0, Side::Right, 200.0), (300.0, 40.0, Side::Bottom, 200.0)] {
-      for from in [240.0, 600.0, -240.0] {
-        let r = rest_side_new(w=600.0, h=400.0, anchor=(at.0, 60.0), anchor_w=at.1, side=at.2, wide=at.3, tall=100.0, holds=holds)
-        r.next() |> ignore
-        let what = "asked for the \{side_said(at.2)} beside one at \{at.0}, from \{from}"
-        // As its way is told, nothing of it drawn yet.
-        r.slides(from, 0.0, 300.0)
-        laid_is_drawn(r.laid(), r.next(ms=0.0), "\{what}, as it sets out")
-        // The clock on, the last frame's place left behind; turned back halfway; at its end.
-        for i in 0..<5 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, step \{i}") }
-        r.slides(slid_at(r.slid.untracked(), r.now.v), from, 200.0)
-        for i in 0..<3 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, back, step \{i}") }
-        r.slides(slid_at(r.slid.untracked(), r.now.v), 0.0, 100.0)
-        for i in 0..<5 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, in again, step \{i}") }
+  for slides in [false, true] {
+    for holds in [true, false] {
+      for at in [(86.0, 230.0, Side::Left, 310.0), (100.0, 40.0, Side::Right, 150.0), (400.0, 40.0, Side::Right, 200.0), (300.0, 40.0, Side::Bottom, 200.0)] {
+        for from in [240.0, 600.0, -240.0] {
+          let r = rest_side_new(w=600.0, h=400.0, anchor=(at.0, 60.0), anchor_w=at.1, side=at.2, wide=at.3, tall=100.0, slides=slides, holds=holds)
+          r.next() |> ignore
+          let what = "asked for the \{side_said(at.2)} beside one at \{at.0}, from \{from}"
+          // As its way is told, nothing of it drawn yet.
+          r.slides(from, 0.0, 300.0)
+          laid_is_drawn(r.laid(), r.next(ms=0.0), "\{what}, as it sets out")
+          // The clock on, the last frame's place left behind; turned back halfway; at its end.
+          for i in 0..<5 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, step \{i}") }
+          r.slides(slid_at(r.slid.untracked(), r.now.v), from, 200.0)
+          for i in 0..<3 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, back, step \{i}") }
+          r.slides(slid_at(r.slid.untracked(), r.now.v), 0.0, 100.0)
+          for i in 0..<5 { laid_is_drawn(r.laid(ms=30.0), r.next(ms=0.0), "\{what}, in again, step \{i}") }
+        }
       }
     }
   }
@@ -294,25 +316,27 @@ test "beside: where it is laid, read before the frame, is where the frame draws 
 
 ///|
 test "beside: where it is laid counts no scale of what holds its anchor" {
-  let made = fn(z : Double) { rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, scale=z) }
-  let small = made(0.5)
-  let whole = made(1.0)
-  for r in [small, whole] {
-    r.tree.at(r.now.v)
-    r.tree.frame(r.w, r.h, now=r.now.v) |> ignore
-    r.slides(240.0, 0.0, 300.0)
-  }
-  for i in 0..<11 {
-    let a = small.laid(ms=30.0)
-    let b = whole.laid(ms=30.0)
-    if (a.0 - b.0).abs() > 0.01 || (a.1 - b.1).abs() > 0.01 || (b.0 - 282.0).abs() > 0.01 {
-      halt::saying("step \{i}: laid at \{a.0}, \{a.1} in one half as big, \{b.0}, \{b.1} in one as big as it is, not 282")
+  for slides in [false, true] {
+    let made = fn(z : Double) { rest_side_new(w=600.0, h=400.0, anchor=(86.0, 60.0), anchor_w=230.0, side=Side::Left, wide=310.0, tall=100.0, slides=slides, scale=z) }
+    let small = made(0.5)
+    let whole = made(1.0)
+    for r in [small, whole] {
+      r.tree.at(r.now.v)
+      r.tree.frame(r.w, r.h, now=r.now.v) |> ignore
+      r.slides(240.0, 0.0, 300.0)
     }
-    // (a frame every third step only: the others read with the last one's place left behind)
-    if i % 3 == 2 {
-      for r in [small, whole] {
-        r.tree.at(r.now.v)
-        r.tree.frame(r.w, r.h, now=r.now.v) |> ignore
+    for i in 0..<11 {
+      let a = small.laid(ms=30.0)
+      let b = whole.laid(ms=30.0)
+      if (a.0 - b.0).abs() > 0.01 || (a.1 - b.1).abs() > 0.01 || (b.0 - 282.0).abs() > 0.01 {
+        halt::saying("step \{i}: laid at \{a.0}, \{a.1} in one half as big, \{b.0}, \{b.1} in one as big as it is, not 282")
+      }
+      // (a frame every third step only: the others read with the last one's place left behind)
+      if i % 3 == 2 {
+        for r in [small, whole] {
+          r.tree.at(r.now.v)
+          r.tree.frame(r.w, r.h, now=r.now.v) |> ignore
+        }
       }
     }
   }
@@ -369,4 +393,80 @@ test "beside: beside one that goes beside another in the page sliding, it is lai
     if (x - d).abs() > 0.01 { halt::saying("step \{i}: laid at \{x}, drawn at \{d}") }
     now.v = now.v + 30.0
   }
+}
+
+///|
+/// A page on its way (View::slides) let go of as it slides, at once or `parked` and then given up, and columns made that
+/// scroll, one in its slot: nothing of its way is left for them.
+fn slid_page_gone(parked : Bool) -> Unit {
+  let now = signals::ref_new(0.0)
+  let page_on = signals::signal(true)
+  let cols_on = signals::signal(false)
+  let asked = signals::ref_new(0)
+  let page : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let held : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root) {
+    root.box(fn(a) {
+      held.v = Some(a.id())
+      a.width(40.0).height(40.0) |> ignore
+    })
+    |> ignore
+    // (something beside another, or where a page slides to is not kept)
+    root.box(fn(b) { b.over(true).width(60.0).height(20.0).beside(node_in(held), side=Side::Right) |> ignore }) |> ignore
+    let made = fn(p : View) {
+      page.v = Some(p)
+      p.width(100.0).height(40.0).slides(fn(at) { 1000.0 - at }, fn() {
+        asked.v += 1
+        1000.0
+      })
+      |> ignore
+    }
+    if parked { root.box(made) |> ignore } else { root.show(fn() { page_on.get() }, at_once=true, fn(slot) { slot.box(made) |> ignore }) }
+    root.show(fn() { cols_on.get() }, at_once=true, fn(slot) {
+      for _i in 0..<6 {
+        slot.box(fn(c) {
+          c.width(100.0).height(40.0).scrolls(Scroll::new(), fn(body) { body.box(fn(k) { k.height(400.0) |> ignore }) |> ignore }) |> ignore
+        })
+        |> ignore
+      }
+    })
+  }, time=fn() { now.v })
+  let frame = fn() {
+    now.v = now.v + 16.0
+    t.at(now.v)
+    t.frame(400.0, 300.0, now=now.v) |> ignore
+  }
+  for _i in 0..<3 { frame() }
+  guard page.v is Some(p) else { halt::saying("no page made") }
+  if t.slides_at.length() != 1 || t.slides_placed.length() != 1 {
+    halt::saying("a page on its way kept \{t.slides_at.length()} and \{t.slides_placed.length()} times, not once")
+  }
+  if parked {
+    t.root().park(p)
+    p.retire_parked()
+    t.drain_parked_garbage()
+  } else {
+    page_on.set(false)
+    frame()
+  }
+  if !t.slides_at.is_empty() || !t.slides_placed.is_empty() {
+    halt::saying("a page let go of kept still: \{t.slides_at.length()} and \{t.slides_placed.length()}")
+  }
+  asked.v = 0
+  cols_on.set(true)
+  for _i in 0..<3 { frame() }
+  if t.nodes[p.at].gen() == p.gen || !t.nodes[p.at].is_live() { halt::saying("its slot not given to another") }
+  if t.slides_end(now.v, fn(_) { true }) is Some(end) { halt::saying("a slide said to end at \{end}, none there") }
+  if asked.v != 0 { halt::saying("the way of a page gone asked \{asked.v} times") }
+  t.dispose()
+}
+
+///|
+test "slides: a page let go of on its way leaves nothing of it to what its slot is given to" {
+  slid_page_gone(false)
+}
+
+///|
+test "slides: a page parked on its way and given up leaves nothing of it to what its slot is given to" {
+  slid_page_gone(true)
 }
