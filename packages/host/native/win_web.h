@@ -1501,9 +1501,9 @@ static void kept_proc_ended(const std::string &hex, DWORD pid);
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then;
-  // if its window was detached while creation was in flight (`wid < 0`), bind visuals once re-placed in moved_here)
-  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) ||
-      (v->wid >= 0 && !ensure_web_visuals(v))) {
+  // if its window was detached (`wid < 0`) or lacks a DComp views visual yet (e.g. embed_mode slot 0 before first
+  // place on an embedded child surface), defer visual creation and binding until moved_here / apply_place)
+  if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web))) {
     if (v->ctl) v->ctl->Close();
     destroy_hidden_parent(v);
     v->ctl.Reset();
@@ -1534,7 +1534,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     }
     win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
-  if (v->wid < 0 || !v->content) {
+  if (v->wid < 0 || !ensure_web_visuals(v)) {
     v->visual_bind_due = true;
   } else if (FAILED(cc->put_RootVisualTarget(v->content.Get()))) {
     v->visual_bind_due = true;

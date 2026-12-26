@@ -7356,6 +7356,85 @@ static void test_browser_mute_order_and_parent_handoff(void) {
       }
     }
 
+    // 2d. Embed-mode view opened while mb_app_wid() == 0 (slot 0 is embed_msg_hwnd with NULL DComp visual layer,
+    //     e.g. Zan's drm_container opened from a snapshot push before the child surface paints its first frame):
+    //     made() must NOT fail with E_FAIL; it defers visual creation/binding and parent handoff until the first
+    //     mb_host_view_place on wid=1 moves the view onto the embedded child surface.
+    {
+      void *saved_main_under = g_stub_under;
+      g_stub_under = NULL;
+      g_stub_wid = 0;
+      MuteEventLog log;
+      FakeWeb8 web; web.log = &log;
+      FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = msg_hwnd; ctl.hw1 = embed_child;
+      FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+      env_state = 1;
+      int32_t vid = mb_host_view_open(
+          5, U16Arg(std::string("https://example.invalid/embed-slot0-open\n{\"background_playback\":true}")).ptr());
+      env_state = saved_env_state;
+      View *v = find(vid);
+      CHECK(v != NULL);
+      if (v) {
+        CHECK(v->wid == 0 && !v->box && !v->content);
+        HWND hp = browser_create_parent_hwnd(v);
+        CHECK(hp != NULL && hp != msg_hwnd && hp == v->hidden_parent_hwnd && web_parent_hwnd_ok(hp));
+        made(v, &comp);
+        CHECK(!v->failed && v->ctl != NULL && v->visual_bind_due && !v->visual_stacked &&
+              v->hidden_parent_hwnd == hp && !v->is_visible);
+        // First place runs on the real embedded surface (wid=1): moves 0 -> 1, creates/stacks visuals,
+        // binds RootVisualTarget, hands off ParentWindow to embed_child, and reveals.
+        g_stub_wid = 1;
+        mb_host_view_place(vid, 0, 0, 240, 160, 0, 0, 240, 160, 0, 0, 0, 0, 1);
+        CHECK(v->wid == 1 && !v->failed && !v->visual_bind_due && v->visual_stacked &&
+              v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == embed_child &&
+              v->box != NULL && v->content != NULL && comp.last_target == v->content.Get() &&
+              std::count(root_side.kids.begin(), root_side.kids.end(), v->box.Get()) == 1 && v->is_visible);
+        mb_host_view_close(vid);
+      }
+      g_stub_under = saved_main_under;
+    }
+
+    // 2e. Multi-view stacking recovery: if an upper sibling failed AddVisual (has box but !visual_stacked),
+    //     stack() must skip it as a reference visual so recovering a lower sibling succeeds instead of E_INVALIDARG.
+    {
+      g_stub_wid = 1;
+      MuteEventLog log_lo, log_hi;
+      FakeWeb8 web_lo, web_hi; web_lo.log = &log_lo; web_hi.log = &log_hi;
+      FakeCtrl ctl_lo, ctl_hi;
+      ctl_lo.log = &log_lo; ctl_lo.web = &web_lo; ctl_lo.hw0 = msg_hwnd; ctl_lo.hw1 = embed_child;
+      ctl_hi.log = &log_hi; ctl_hi.web = &web_hi; ctl_hi.hw0 = msg_hwnd; ctl_hi.hw1 = embed_child;
+      FakeCompCtrl comp_lo, comp_hi;
+      comp_lo.ctl = &ctl_lo; ctl_lo.comp = &comp_lo;
+      comp_hi.ctl = &ctl_hi; ctl_hi.comp = &comp_hi;
+      env_state = 1;
+      int32_t vid_lo = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-stack-lo")).ptr());
+      int32_t vid_hi = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/embed-stack-hi")).ptr());
+      env_state = saved_env_state;
+      View *v_lo = find(vid_lo);
+      View *v_hi = find(vid_hi);
+      CHECK(v_lo != NULL && v_hi != NULL && v_hi->z > v_lo->z);
+      if (v_lo && v_hi) {
+        (void)browser_create_parent_hwnd(v_lo);
+        (void)browser_create_parent_hwnd(v_hi);
+        mb_views_forget(1);
+        made(v_lo, &comp_lo);
+        made(v_hi, &comp_hi);
+        g_stub_wid = 1;
+        root_side.reject_add = true;
+        mb_host_view_place(vid_hi, 0, 0, 100, 80, 0, 0, 100, 80, 0, 0, 0, 0, 1);
+        mb_host_view_place(vid_lo, 0, 0, 100, 80, 0, 0, 100, 80, 0, 0, 0, 0, 1);
+        CHECK(!v_hi->visual_stacked && !v_lo->visual_stacked);
+        root_side.reject_add = false;
+        // Recover lower sibling first while upper sibling is still unstacked.
+        mb_host_view_place(vid_lo, 0, 0, 100, 80, 0, 0, 100, 80, 0, 0, 0, 0, 1);
+        CHECK(v_lo->visual_stacked && !v_lo->visual_bind_due && kid_of(&root_side, v_lo->box));
+        mb_host_view_place(vid_hi, 0, 0, 100, 80, 0, 0, 100, 80, 0, 0, 0, 0, 1);
+        CHECK(v_hi->visual_stacked && !v_hi->visual_bind_due && kid_of(&root_side, v_hi->box));
+        mb_host_view_close(vid_hi);
+        mb_host_view_close(vid_lo);
+      }
+    }
+
     // 3. Failure during creation cleans up hidden_parent_hwnd immediately (no leak until close).
     {
       g_stub_wid = 1;

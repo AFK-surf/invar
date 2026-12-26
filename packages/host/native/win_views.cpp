@@ -242,7 +242,8 @@ static bool stack(View *v) {
     View *over = NULL;
     for (auto &kv : views) {
       View *o = kv.second;
-      if (o != v && o->wid == v->wid && o->box && o->z > v->z && (!over || o->z < over->z)) over = o;
+      if (o != v && o->wid == v->wid && o->box && o->visual_stacked && o->z > v->z && (!over || o->z < over->z))
+        over = o;
     }
     under->RemoveVisual(v->box.Get());
     HRESULT hr = under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
