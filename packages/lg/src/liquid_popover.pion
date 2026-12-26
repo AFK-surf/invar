@@ -2462,7 +2462,7 @@ pub fn liquid_tooltip_bubble_node(
       .radius(view::Live::Is((ovl_type_meta * 1.4 + 4.0) / 2.0))
       .ground(view::Live::By(fn() { ovl_close_ground(is_dark_in(kbd)) }))
       let _ = kbd.box(fn(kw : view::View) -> Unit {
-        let _ = kw.words(view::Live::By(shortcut), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(kw)) }))
+        let _ = kw.words(view::Live::By(fn() { ovl_display_shortcut(shortcut()) }), look=words_at(ovl_type_meta, weight=weight_medium)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(kw)) }))
       })
     })
   })
