@@ -58,10 +58,18 @@ void glBindVertexArray(GLuint n) {}
 void glBindBuffer(GLenum t, GLuint n) {}
 void glActiveTexture(GLenum t) {}
 void glTexStorage2D(GLenum t, GLsizei l, GLenum f, GLsizei w, GLsizei h) {}
+static GLenum storage_error;
+void glTexStorage3D(GLenum t, GLsizei l, GLenum f, GLsizei w, GLsizei h, GLsizei d) {
+  storage_error = w > 2048 ? GL_INVALID_VALUE : GL_OUT_OF_MEMORY;
+}
 void glTexParameteri(GLenum t, GLenum n, GLint v) {}
 void glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint n, GLint l) {}
 GLenum glCheckFramebufferStatus(GLenum t) { return no_target ? GL_FRAMEBUFFER_UNSUPPORTED : GL_FRAMEBUFFER_COMPLETE; }
-GLenum glGetError(void) { return GL_NO_ERROR; }
+GLenum glGetError(void) {
+  GLenum error = storage_error;
+  storage_error = GL_NO_ERROR;
+  return error;
+}
 void glGetIntegerv(GLenum n, GLint *v) {
   memset(v, 0, (n == GL_VIEWPORT ? 4 : 1) * sizeof *v);
   if (n == GL_MAX_TEXTURE_SIZE) *v = 16384;
@@ -121,7 +129,7 @@ static jint JNICALL call_int(JNIEnv *e, jclass c, jmethodID m, ...) {
   va_end(ap);
   waits++;
   Java_dev_invar_Native_glSyncBegan(e, c, job);
-  Java_dev_invar_Native_glSyncRun(e, c, job);
+  Java_dev_invar_Native_glSyncRun(e, c, job, JNI_FALSE);
   Java_dev_invar_Native_glSyncFinish(e, c, job, 0);
   return 1;
 }
@@ -162,7 +170,7 @@ static int mesh(int layer, float said, int n_verts) {
 static void frame(void) {
   Java_dev_invar_Native_publish(&env, NULL);
   Java_dev_invar_Native_take(&env, NULL, 1);
-  drain_layer_ops_up_to(&env, taken_layer_seq(), 0);
+  drain_layer_ops_up_to(&env, taken_layer_seq(), LAYERS_FRAME);
 }
 
 int main(void) {
@@ -262,7 +270,7 @@ int main(void) {
     MBGlSyncJob *j = mb_glsync_job_new(non_window_kinds[k], 0, 0, 0, 0, 0, 1.0, 0, 0, 1, 1, NULL, NULL, 0);
     CHECK(j != NULL);
     surface_run.shown = 1;
-    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j);
+    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j, JNI_FALSE);
     CHECK(surface_run.shown == 1);
     mb_glsync_job_release(j);
     mb_glsync_job_release(j);
@@ -271,11 +279,66 @@ int main(void) {
     MBGlSyncJob *j = mb_glsync_job_new(1, 0, 0, 0, 0, 0, 1.0, 0, 0, 1, 1, NULL, NULL, 4);
     CHECK(j != NULL);
     surface_run.shown = 1;
-    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j);
+    Java_dev_invar_Native_glSyncRun(&env, NULL, (jlong)(intptr_t)j, JNI_FALSE);
     CHECK(surface_run.shown == 0);
     mb_glsync_job_release(j);
     mb_glsync_job_release(j);
   }
+
+  // A static first frame, with a square already full at 2048. Failing to grow invalidates its coordinates.
+  atlas = 1;
+  gl_atlas_tex_side[0] = gl_max_3d = 2048;
+  int losses = atomic_load(&atlas_lost);
+  float *staged = fm_present(MB_INST, 1, 1, 0, 0, 2480 / 3.25, 2017 / 3.25, 3.25);
+  CHECK(staged && Java_dev_invar_Native_publish(&env, NULL));
+  CHECK(Java_dev_invar_Native_take(&env, NULL, JNI_TRUE) && gl_taken.f == staged && fbuf != staged);
+  CHECK(!Java_dev_invar_Native_atlasPrepareUpload(&env, NULL, JNI_FALSE, 2200, 64, 16, 16));
+  CHECK(gl_atlas_side_for(0) == 2048 && atomic_load(&atlas_lost) == losses + 1);
+  CHECK(Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_FALSE));
+  CHECK(Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+  CHECK(!Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+  Java_dev_invar_Native_atlasFallback(&env, NULL, JNI_TRUE);
+  CHECK(!gl_taken.has && !fm_shown_ok && fbuf != staged);
+  CHECK(Java_dev_invar_Native_atlasPrepareUpload(&env, NULL, JNI_FALSE, 64, 64, 16, 16));
+  CHECK(!Java_dev_invar_Native_atlasPages(&env, NULL, JNI_FALSE, 2));
+  CHECK(atomic_load(&atlas_lost) == losses + 2 && gl_oom_trim_pending && !gl_oom_seen);
+  CHECK(Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE) && gl_atlas_most(0) == 1);
+  CHECK(!Java_dev_invar_Native_atlasPages(&env, NULL, JNI_FALSE, 2));
+  CHECK(!Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+
+  // A queued card is considered drawn by the app. Keep its ID through consecutive rejected
+  // frames and intermediate syncs, then notify once even with no layer work on the accepted frame.
+  lost_told = 0;
+  for (int i = 0; i < 3; ++i) {
+    CHECK(mb_host_layer_render(52, 8, 8, 1, NULL, 0));
+    CHECK(fm_present(MB_INST, 1, 1, 0, 0, 320, 240, 1) != NULL);
+    CHECK(Java_dev_invar_Native_publish(&env, NULL));
+    CHECK(Java_dev_invar_Native_take(&env, NULL, JNI_TRUE));
+    Java_dev_invar_Native_atlasFallback(&env, NULL, JNI_TRUE);
+    CHECK(layer_ops.n == 0 && lost_told == 0);
+  }
+  drain_layer_ops_up_to(&env, UINT64_MAX, LAYERS_OTHER);
+  CHECK(lost_told == 0);
+  frame();
+  CHECK(lost_told == 1 && lost_id == 52);
+  frame();
+  CHECK(lost_told == 1);
+
+  // A new surface size cannot replay even a valid retained frame. Recreating the context
+  // invalidates all the old layer IDs as well as the retained frame.
+  gl_kept_valid = 1;
+  one_thread = 1;
+  Java_dev_invar_Native_resize(&env, NULL, 2480, 2017);
+  one_thread = 0;
+  CHECK(!gl_kept_valid);
+  CHECK(mb_host_layer_render(53, 8, 8, 1, NULL, 0));
+  CHECK(!drain_layer_ops_up_to(&env, UINT64_MAX, LAYERS_REJECTED));
+  CHECK(dropped_n == 1);
+  gl_kept_valid = atlas_lowered = 1;
+  discard_context_layer_ops();
+  CHECK(!gl_kept_valid && !dropped_n && !Java_dev_invar_Native_atlasLowered(&env, NULL, JNI_TRUE));
+  frame();
+  CHECK(lost_told == 1);
 
   if (failed) {
     fprintf(stderr, "android_layer_writes_test: %d checks failed\n", failed);

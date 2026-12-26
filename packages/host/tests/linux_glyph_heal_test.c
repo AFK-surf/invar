@@ -7,6 +7,8 @@
 //     again;
 //   - refused on and on with a frame begun outside the window after each of its (a film's, in the same run): the
 //     window's count kept its own (linux_app.c names no window once its frame is over), one frame asked still.
+// Also refuse texture storage at upload time, first a larger square and then an extra page. Check the actual texture
+// handed to GTK across the failures and a recovery with only a small part said to differ.
 // The app is a stand-in for ui's text (text.pion): each frame it reads the atlas generation, and where it moved on,
 // draws and puts its glyphs again (mb_host_glyph, mb_host_glyph_put). The window shown and drawn by its frame clock,
 // as a run's is (linux_app.c); the queue's refusals made by the test (-Wl,--wrap=mb_atlas_put), the frames the text
@@ -57,7 +59,12 @@ extern int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weig
 extern void mb_host_glyph(int32_t key, double *out);
 extern void mb_host_glyph_put(int32_t key, int32_t x, int32_t y);
 extern int32_t mb_host_atlas_generation(void);
-extern void mb_text_atlas_lost(void);
+extern int32_t mb_host_atlas_pages(int32_t colour, int32_t n);
+extern int32_t mb_host_atlas_pages_most(int32_t colour);
+extern int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
+extern void mb_host_render_dirty(double x, double y, double w, double h);
+extern void mb_host_render_scroll_shift(double x, double y, double w, double h, int32_t dx, int32_t dy);
+extern int mb_linux_test_canvas_state(int *damage, int *shift);
 
 static int g_failed = 0;
 #define CHECK(cond, ...)                                          \
@@ -103,13 +110,60 @@ int __wrap_mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *p
 // ---- the frames the text asks for ----
 
 void __real_mb_host_request_frame(void);
-static int text_asked;
+static int text_asked, defer_wake;
 void __wrap_mb_host_request_frame(void) {
   text_asked++;
-  __real_mb_host_request_frame();
+  if (!defer_wake) __real_mb_host_request_frame();
 }
 
 // ---- the app: words of two glyphs, standing still ----
+
+static enum { NORMAL, COLD, PRIME, OUTSIDE, RECOVER, NO_MEMORY } upload;
+static void (*storage)(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLsizei);
+static int storage_failures;
+static GLenum (*get_error)(void);
+static GLenum out_of_memory(void) {
+  epoxy_glGetError = get_error;
+  return GL_OUT_OF_MEMORY;
+}
+static void refuse_storage(GLenum target, GLsizei levels, GLenum format, GLsizei w, GLsizei h, GLsizei depth) {
+  if (target == GL_TEXTURE_2D_ARRAY &&
+      ((upload == NO_MEMORY && format == GL_RGBA8) || (format == GL_R8 && depth > 1))) {
+    if (format == GL_R8) storage_failures++;
+    get_error = epoxy_glGetError;
+    epoxy_glGetError = out_of_memory;
+    return;
+  }
+  if (target == GL_TEXTURE_2D_ARRAY && format == GL_R8 && w > 2048) {
+    storage_failures++;
+    w = 0;  // GL_INVALID_VALUE, leaving the previous array intact
+  }
+  storage(target, levels, format, w, h, depth);
+}
+
+// One ink mark per 512 square. Sixteen fit a 2048 page, the other four need either a larger
+// square or another page. Read the actual marks back from GTK, not just the number queued.
+static void cold_frame(double w, double h) {
+  int side = mb_render_atlas_side(0), count = 20;
+  if (side == 2048) {
+    if (mb_host_atlas_pages_most(0) == 1) count = 16;
+    else CHECK(mb_host_atlas_pages(0, 2), "queue second page");
+  }
+  uint8_t ink[16 * 16];
+  memset(ink, 255, sizeof ink);
+  float cells[20 * 64] = {0};
+  for (int i = 0; i < count; ++i) {
+    int x = (i % 4) * 512 + 128, y = (i / 4) * 512 + 128;
+    CHECK(__real_mb_atlas_put(0, x, y, 16, 16, ink), "queue cell %d", i);
+    float *d = cells + i * 64;
+    d[0] = 12 + (i % 5) * 60, d[1] = 12 + (i / 5) * 50;
+    d[2] = d[3] = 16, d[5] = d[11] = 1;
+    d[12] = x, d[13] = y, d[14] = d[15] = 16, d[18] = w, d[19] = h;
+  }
+  if (side == 2048 && count == 20)
+    CHECK(!mb_host_layer_render(1, 4, 4, 1, cells, 1), "a failed layer flush rendered");
+  mb_host_present(cells, count, 1, 1, 1);
+}
 
 static int32_t keys[2];
 static int frames;
@@ -117,7 +171,7 @@ static int32_t seen_generation = -1;
 static double frame_scale = 1.0;  // the window's, as its frames are drawn
 static void frame(int32_t wid, double w, double h, double scale, double t) {
   (void)wid;
-  (void)w, (void)h, (void)t;
+  (void)t;
   frames++;
   frame_scale = scale;
   refusing = refuse_frames != 0;
@@ -134,8 +188,62 @@ static void frame(int32_t wid, double w, double h, double scale, double t) {
       put_slot = -1;
     }
   }
-  float inst[60] = {0};
-  mb_host_present(inst, 1, 1, 1, 1);
+  storage = epoxy_glTexStorage3D;
+  epoxy_glTexStorage3D = refuse_storage;
+  if (upload == COLD) {
+    cold_frame(w, h);
+    epoxy_glTexStorage3D = storage;
+    return;
+  }
+  int damage, shift;
+  if (upload == OUTSIDE) {
+    uint8_t px = 255;
+    CHECK(__real_mb_atlas_put(0, mb_render_atlas_side(0), 0, 1, 1, &px), "queue the test glyph");
+    mb_host_render_dirty(0, 0, 2, 2);
+    mb_host_render_scroll_shift(0, 0, w, h, 0, 4);
+    CHECK(mb_linux_test_canvas_state(&damage, &shift) && damage && shift, "missing partial update before loss");
+  } else if (upload == NO_MEMORY) {
+    uint8_t rgba[4] = {255, 255, 255, 255};
+    CHECK(__real_mb_atlas_put(1, 0, 0, 1, 1, rgba), "queue a colour glyph");
+  }
+  if (upload == PRIME || upload == RECOVER) mb_host_render_dirty(0, 0, 2, 2);
+  float inst[64] = {0};
+  int white = upload == NORMAL || upload == PRIME || upload == NO_MEMORY;
+  mb_host_present(inst, 1, 1, white, white);
+  if (upload == OUTSIDE)
+    CHECK(!mb_linux_test_canvas_state(&damage, &shift) && !damage && !shift, "rejected frame retained canvas or damage");
+  epoxy_glTexStorage3D = storage;
+}
+
+// The canvas appends a texture, flipped vertically, to the window's snapshot. Keep a reference so it cannot be
+// recycled for the following frame, and check a pixel outside the recovery frame's damage.
+static GdkTexture *snapshot(GtkWidget *area, int white) {
+  GtkSnapshot *s = gtk_snapshot_new();
+  GTK_WIDGET_GET_CLASS(area)->snapshot(area, s);
+  GskRenderNode *root = gtk_snapshot_free_to_node(s), *node = root;
+  while (node && gsk_render_node_get_node_type(node) == GSK_TRANSFORM_NODE) node = gsk_transform_node_get_child(node);
+  GdkTexture *tex = NULL;
+  if (node && gsk_render_node_get_node_type(node) == GSK_TEXTURE_NODE) {
+    tex = g_object_ref(gsk_texture_node_get_texture(node));
+    int w = gdk_texture_get_width(tex), h = gdk_texture_get_height(tex);
+    uint8_t *pixels = g_malloc((size_t)w * h * 4);
+    gdk_texture_download(tex, pixels, w * 4);
+    uint8_t *p = pixels + ((h / 2) * w + w / 2) * 4;
+    CHECK(p[1] == (white ? 255 : 0) && p[3] == 255, "unexpected green/alpha %d/%d", p[1], p[3]);
+    if (upload == COLD) {
+      int visible = 0;
+      for (int i = 0; i < 20; ++i) {
+        int x = (20 + i % 5 * 60) * w / 320, y = h - 1 - (20 + i / 5 * 50) * h / 240;
+        uint8_t *cell = pixels + (y * w + x) * 4;
+        visible += cell[1] < 64 && cell[3] == 255;
+      }
+      CHECK(visible == 16, "cold recovery showed %d of 20 cells", visible);
+    }
+    g_free(pixels);
+  }
+  CHECK(tex, "no texture in the canvas snapshot");
+  if (root) gsk_render_node_unref(root);
+  return tex;
 }
 
 static void pump(int ms) {
@@ -164,14 +272,27 @@ int main(void) {
   mb_linux_test_bind_window_slot(0, win);
   GtkWidget *area = mb_linux_test_canvas(0, 320, 240);
   gtk_window_set_child(GTK_WINDOW(win), area);
+  gtk_widget_realize(win);
+  gtk_widget_realize(area);
+  gtk_gl_area_make_current(GTK_GL_AREA(area));
+  if (gtk_gl_area_get_error(GTK_GL_AREA(area))) return 1;
+  mb_render_setup();
   keys[0] = key_of('W'), keys[1] = key_of('g');
   mb_cb.frame = frame;
+  // First paint at a fixed size and scale. There is no previous GTK texture and no resize to wake the app.
+  upload = COLD;
   gtk_window_present(GTK_WINDOW(win));
   for (int i = 0; i < 300 && !gtk_widget_get_mapped(win); i++) pump(10);
   CHECK(gtk_widget_get_mapped(win), "the window never shown");
-  pump(300);
-  CHECK(frames >= 1 && taken == 2 && refused == 0, "the first frame: %d frames, %d taken, %d refused", frames, taken,
-        refused);
+  for (int i = 0; i < 300 && frames < 3; i++) pump(10);
+  CHECK(storage_failures == 2 && mb_render_atlas_side(0) == 2048 && mb_host_atlas_pages_most(0) == 1,
+        "growth: %d failures, side %d",
+        storage_failures, mb_render_atlas_side(0));
+  CHECK(frames >= 3 && text_asked == 2 && taken == 6 && refused == 0,
+        "first paint: %d frames, %d asks, %d taken, %d refused", frames, text_asked, taken, refused);
+  GdkTexture *first = snapshot(area, 1);
+  g_clear_object(&first);
+  upload = NORMAL;
   pump(200);
 
   // 1. the atlas started over, the queue refusing both glyphs in the frame that puts them again: that frame asks one
@@ -238,6 +359,44 @@ int main(void) {
   __real_mb_host_request_frame();
   pump(400);
   CHECK(taken == 2, "once taken again: %d taken", taken);
+
+  // 4. Start with a valid partial canvas. Hold the requested retry until we see which texture GTK kept.
+  upload = PRIME;
+  __real_mb_host_request_frame();
+  pump(300);
+  GdkTexture *before = snapshot(area, 1);
+  f0 = frames, asked0 = text_asked;
+  upload = OUTSIDE;
+  defer_wake = 1;
+  mb_text_atlas_lost();
+  __real_mb_host_request_frame();
+  pump(400);
+  CHECK(frames == f0 + 1 && text_asked == asked0 + 1, "deferred retry: %d frames, %d asks", frames - f0,
+        text_asked - asked0);
+  GdkTexture *held = snapshot(area, 1);
+  CHECK(held == before, "the window published a failed frame");
+  g_clear_object(&held);
+
+  // A complete upload makes the new frame visible, including the area outside its damage.
+  defer_wake = 0;
+  upload = RECOVER;
+  __real_mb_host_request_frame();
+  pump(300);
+  GdkTexture *after = snapshot(area, 0);
+  CHECK(after != before && frames == f0 + 2, "recovery did not publish exactly one frame");
+  g_clear_object(&before);
+  g_clear_object(&after);
+
+  // 5. Even the smallest colour texture runs out of memory. The GPU's general 250 ms OOM timer must not
+  // keep asking for frames after the single text retry has failed. The new white background must appear.
+  upload = NO_MEMORY;
+  f0 = frames, asked0 = text_asked;
+  __real_mb_host_request_frame();
+  pump(600);
+  CHECK(frames == f0 + 2 && text_asked == asked0 + 1, "persistent OOM: %d frames, %d asks",
+        frames - f0, text_asked - asked0);
+  held = snapshot(area, 1);
+  g_clear_object(&held);
 
   if (g_failed) return 1;
   printf("linux_glyph_heal_test: ok\n");

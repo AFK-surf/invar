@@ -1989,8 +1989,7 @@ int32_t mb_host_atlas_generation(void) {
   return generation;
 }
 
-// What the atlases held is gone (linux_render.c: a context made anew, pages there was no memory for): every glyph
-// drawn again.
+// A context made anew (linux_render.c): every glyph drawn again in the frame already due.
 void mb_text_atlas_lost(void) { gen_moved(); }
 
 int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
@@ -2009,14 +2008,27 @@ static void put_refused(void) {
   gen_moved();
   refusals->in_frame++;
   if (refusals->asked) return;
-  refusals->asked = 1;
+  refusals->asked = refusals->woke = 1;
   mb_host_request_frame();
+}
+// Each smaller square or lower page cap needs a new layout, even on a retry. Neither limit can keep
+// falling. If the retry fails without making progress, present what fits instead of freezing the window.
+int mb_text_atlas_uploaded(int lost, int lowered) {
+  if (lost) {
+    if (lowered && !refusals->woke) refusals->asked = 0;
+    put_refused();
+    if (refusals->woke) refusals->upload_lost = 1;
+  }
+  // Hold the entire window frame after a failed layer flush. Standalone reads have no window to keep.
+  return refusals == &own_refusals ? !lost : !refusals->upload_lost;
 }
 // A frame of a window begins (mb_text_set_scale, as the host draws each): one of its before it with none refused ends
 // what was asked for them.
 static void frame_begins(void) {
   if (!refusals->in_frame) refusals->asked = 0;
   refusals->in_frame = 0;
+  refusals->woke = 0;
+  refusals->upload_lost = 0;
 }
 
 // Drawn at this many pixels a point (the screen the window is on): the app keys glyphs by quantized scale, so a

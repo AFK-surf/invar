@@ -124,6 +124,8 @@ final class MBText {
         final int w, h, x, y;
         final boolean colour;
         int pages;
+        // GL thread, on the first glyph of each prepared row only. Zero means there is no row to write.
+        int rowEnd, rowHeight;
 
         Placed(byte[] bytes, Bitmap bmp, int w, int h, int x, int y, boolean colour) {
             this.bytes = bytes;
@@ -1506,38 +1508,43 @@ final class MBText {
      * glyph's cover alone (drawn in white: its alpha), a byte a texel. The texture bound on the unit active, as it was
      * bound for each glyph before.
      */
-    static void flush() {
-        upload(placed);
+    static boolean flush(boolean presenting) {
+        return MBView.uploadedInline(upload(placed), presenting);
     }
 
-    /** The glyphs `placed` (in the order put) into their atlases, as flush says, and the list let go (GL thread). */
-    static void upload(ArrayList<Placed> placed) {
+    /** Consume the list in order on the GL thread. True if a storage failure invalidated either atlas. */
+    static boolean upload(ArrayList<Placed> placed) {
         int n = placed.size();
-        if (n == 0) return;
-        int bound = -1;
+        if (n == 0) return false;
         // (how many pages each atlas has and its active page side: a glyph on a page past them or out of bounds is not put)
         int[] have = {Native.atlasPagesHave(false), Native.atlasPagesHave(true)};
         int s0 = Native.atlasSide(false), s1 = Native.atlasSide(true);
         boolean[] lost = {false, false};
         int[] sides = {s0 > 0 ? s0 : ATLAS_SIDE, s1 > 0 ? s1 : COLOUR_ATLAS_SIDE};
+        // Reserve every row and page before overwriting any texels. A late growth failure can require
+        // replaying the previous frame, whose glyphs may still occupy the very same slots.
         int i = 0;
         while (i < n) {
             Placed first = placed.get(i);
             int ci = first.colour ? 1 : 0;
             if (first.pages > 0) {
-                // (the atlas's texture made anew, or as it was where there was no memory: bound again for the glyphs
-                // after)
+                int previous = have[ci];
                 if (!Native.atlasPages(first.colour, first.pages)) lost[ci] = true;
                 have[ci] = Native.atlasPagesHave(first.colour);
                 sides[ci] = Native.atlasSide(first.colour);
-                bound = -1;
+                if (have[ci] < previous) {
+                    // A page returned here may be allocated again later in this same batch.
+                    for (int k = 0; k < i; k++) {
+                        Placed g = placed.get(k);
+                        if (g.colour == first.colour && g.y >= have[ci] * sides[ci]) g.rowEnd = 0;
+                    }
+                }
                 i++;
                 continue;
             }
             // After a failed allocation the rest of this channel still uses the old page stride.
             // Keep processing page operations, but only the next layout can supply valid glyphs.
             if (lost[ci]) {
-                first.release();
                 i++;
                 continue;
             }
@@ -1545,7 +1552,6 @@ final class MBText {
             int page = side > 0 && first.y >= 0 ? first.y / side : -1;
             int ly = page >= 0 ? first.y - page * side : -1;
             if (page < 0 || page >= have[ci] || first.x < 0 || first.x + first.w > side || ly < 0 || ly + first.h > side) {
-                first.release();
                 i++;
                 continue;
             }
@@ -1558,15 +1564,31 @@ final class MBText {
                 h = Math.max(h, g.h);
                 j++;
             }
-            int w = right - first.x;
-            if (!Native.atlasPrepareUpload(first.colour, first.x, first.y, w, h)) {
+            if (Native.atlasPrepareUpload(first.colour, first.x, first.y, right - first.x, h)) {
+                first.rowEnd = j;
+                first.rowHeight = h;
+            } else {
                 lost[ci] = true;
-                sides[ci] = Native.atlasSide(first.colour);
-                for (int k = i; k < j; k++) placed.get(k).release();
-                bound = -1;
-                i = j;
+            }
+            i = j;
+        }
+
+        boolean failed = lost[0] || lost[1];
+        boolean hold = failed && !MBView.allowPartialAtlas();
+        int bound = -1;
+        i = 0;
+        while (i < n) {
+            Placed first = placed.get(i);
+            int ci = first.colour ? 1 : 0;
+            if (hold || lost[ci] || first.rowEnd == 0) {
+                first.release();
+                i++;
                 continue;
             }
+            int j = first.rowEnd, h = first.rowHeight;
+            Placed last = placed.get(j - 1);
+            int w = last.x + last.w - first.x;
+            int page = first.y / sides[ci], ly = first.y % sides[ci];
             int tex = first.colour ? Native.colourAtlasTexture() : Native.atlasTexture();
             if (tex != bound) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, tex);
@@ -1645,6 +1667,7 @@ final class MBText {
             i = j;
         }
         placed.clear();
+        return failed;
     }
 
     /**

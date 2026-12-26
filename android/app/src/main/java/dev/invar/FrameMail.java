@@ -77,6 +77,8 @@ final class FrameMail<G> {
         long shows;
         /** The glyphs to put in the atlases before it is drawn. */
         ArrayList<G> glyphs;
+        private int atlasVersion;
+        private boolean nonWindowSync;
         /** The picture asked of it (MBText.refFrame), null none. */
         String ref;
         /** Its frame of a latency run, -1 none. */
@@ -170,6 +172,12 @@ final class FrameMail<G> {
     private final ArrayDeque<Task> tasks = new ArrayDeque<>();
     private long pendingSeq = -1;
     private ArrayList<G> pendingGlyphs = new ArrayList<>();
+    // The app can already be making the next frame when the GL thread loses an atlas. Only a frame begun
+    // after the loss can have laid out its glyphs at the new stride.
+    private volatile int atlasVersion;
+    private int buildingAtlas, pendingAtlas;
+    private volatile boolean atlasRetry;
+    private boolean retrySpent, degraded; // GL thread, including intermediate layer flushes
     private long pendingShows;
     private String pendingRef;
     private int pendingLat = -1;
@@ -275,8 +283,8 @@ final class FrameMail<G> {
         // with it, its drawing the one set up and the last drawn: mayQuiet) and nothing else rides on a frame drawn (a
         // frame waiting, the frame kept owed a drawing, the GL context's tasks, glyphs to put in the atlases, what is let
         // go once a frame is shown), which then draws it as any.
-        if (mayQuiet && pendingSeq < 0 && !redrawOwed && tasks.isEmpty() && placed.isEmpty() && pendingGlyphs.isEmpty()
-                && retiring.isEmpty() && pendingRetire.isEmpty() && f.quiet()) {
+        if (mayQuiet && !atlasRetry && pendingSeq < 0 && !redrawOwed && tasks.isEmpty() && placed.isEmpty()
+                && pendingGlyphs.isEmpty() && retiring.isEmpty() && pendingRetire.isEmpty() && f.quiet()) {
             f.dropMade();
             quiet++;
             quietSince = true;
@@ -295,6 +303,7 @@ final class FrameMail<G> {
             else lat = pendingLat;
         }
         pendingSeq = ++seq;
+        pendingAtlas = buildingAtlas;
         pendingShows = shows;
         pendingLat = lat;
         pendingPaced = paced;
@@ -364,6 +373,7 @@ final class FrameMail<G> {
      * nothing; the context's count, to tell the app's thread (contextTold) once it let go of what it kept of the old.
      */
     synchronized long contextMade() {
+        atlasRetry = retrySpent = degraded = false;
         if (pendingSeq >= 0) {
             f.dropPending();
             f.dropped(pendingGlyphs);
@@ -444,6 +454,7 @@ final class FrameMail<G> {
         Taken<G> t = new Taken<>();
         t.took = pendingSeq >= 0 && f.take(true);
         if (t.took) {
+            t.atlasVersion = pendingAtlas;
             t.seq = pendingSeq;
             pendingSeq = -1;
             t.glyphs = pendingGlyphs;
@@ -506,6 +517,7 @@ final class FrameMail<G> {
         pendingGlyphs = new ArrayList<>();
         t.took = pendingSeq >= 0 && f.take(false);
         if (!t.took) return t;
+        t.atlasVersion = pendingAtlas;
         t.seq = pendingSeq;
         pendingSeq = -1;
         t.lat = pendingLat;
@@ -536,9 +548,67 @@ final class FrameMail<G> {
      */
     synchronized Taken<G> takeForNonWindowSync() {
         Taken<G> t = new Taken<>();
+        t.nonWindowSync = true;
         t.glyphs = pendingGlyphs;
         pendingGlyphs = new ArrayList<>();
         return t;
+    }
+
+    /** App thread, before layout. */
+    void beginFrame() {
+        buildingAtlas = atlasVersion;
+    }
+
+    boolean needsAtlasFrame() {
+        return atlasRetry;
+    }
+
+    boolean allowPartialAtlas(boolean lowered) {
+        return retrySpent && !lowered;
+    }
+
+    // A smaller square or a lower page cap makes even a repair already in flight stale. Each limit
+    // can only fall finitely often. With no further progress, show what fits and stop asking.
+    private boolean atlasLost(boolean lowered, Runnable retry) {
+        if (allowPartialAtlas(lowered)) {
+            degraded = true;
+            return false;
+        }
+        atlasVersion++;
+        degraded = false;
+        atlasRetry = retrySpent = true;
+        retry.run();
+        return true;
+    }
+
+    private void accepted() {
+        atlasRetry = false;
+        retrySpent = degraded;
+        degraded = false;
+    }
+
+    /** Only a fresh window frame can complete a repair. A clean synchronous job can run in the meantime. */
+    boolean uploaded(Taken<G> t, boolean lost, boolean lowered, Runnable retry) {
+        boolean stale = t.took && t.atlasVersion != atlasVersion;
+        if (lost && (lowered || !stale) && atlasLost(lowered, retry)) return true;
+        if (t.nonWindowSync) return false;
+        if (stale) return true;
+        if (t.took) accepted();
+        return atlasRetry;
+    }
+
+    /** One-thread mode can flush several times. A rejected layer invalidates the rest of this frame. */
+    boolean uploadedInline(boolean lost, boolean lowered, boolean presenting, Runnable retry) {
+        if (lost && (lowered || buildingAtlas == atlasVersion)) atlasLost(lowered, retry);
+        if (buildingAtlas != atlasVersion) return true;
+        if (presenting) accepted();
+        return false;
+    }
+
+    /** The old frame is still being drawn. Its pictures must live until a replacement is accepted. */
+    synchronized void keepPictures(Taken<G> t) {
+        pendingRetire.addAll(0, t.retire);
+        t.retire.clear();
     }
 
     /**

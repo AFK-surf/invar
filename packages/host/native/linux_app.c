@@ -517,8 +517,10 @@ static int canvas_draw(GtkWidget *w, int lw, int lh, double k) {
   canvas_resized(pw, ph);
   c->needs_render = 0;
   draw_lw = lw, draw_lh = lh;
-  on_render(GTK_GL_AREA(w), ctx, NULL);
+  int drawn = on_render(GTK_GL_AREA(w), ctx, NULL);
   glBindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+  // This FBO targets a free texture, not the one in GTK's last snapshot. Keep that snapshot on atlas loss.
+  if (!drawn) return c->last != NULL;
   GdkGLTextureBuilder *b = gdk_gl_texture_builder_new();
   gdk_gl_texture_builder_set_context(b, ctx);
   gdk_gl_texture_builder_set_id(b, t->id);
@@ -785,13 +787,13 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
     update_commit_health_once();
   }
   if (ws->want_frame) schedule();
-  else if (mb_render_adaptive_settling()) {
+  else if (!ws->refusals.upload_lost && mb_render_adaptive_settling()) {
     ws->ad_stepping = 1;
     gtk_gl_area_queue_render(a);
   }
   // (its frame over: what begins a frame outside a window (a film's, an offscreen one) keeps the text's own)
   mb_text_window(NULL);
-  return TRUE;
+  return !ws->refusals.upload_lost;
 }
 
 // While no window of the run is on the screen (minimized, unmapped, hidden, put away; one the compositor suspended), no
@@ -3993,7 +3995,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   gl_current();  // (the frame may have opened a web view)
   mb_render_present(buf, count, r, g, b);
   static int presented_first;
-  if (!presented_first && win_active == 0) {
+  if (!presented_first && win_active == 0 && !ws->refusals.upload_lost) {
     presented_first = 1;
     mb_start_mark("first frame presented");
   }

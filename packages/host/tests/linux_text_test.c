@@ -1409,6 +1409,37 @@ static void atlas_put_and_picture(void) {
     mb_text_set_scale(text_scale);
     mb_text_set_scale(text_scale);
   }
+  // An empty flush after a failed layer does not heal that window. Another window's success and a context
+  // rebuild neither spend its retry nor arm it again.
+  {
+    mb_text_refusals a = {0}, b = {0};
+    int asked0 = frames_asked;
+    for (int i = 0; i < 3; i++) {
+      mb_text_window(&a);
+      mb_text_set_scale(text_scale);
+      check(mb_text_atlas_uploaded(1, 0) == (i != 0) && mb_text_atlas_uploaded(0, 0) == (i != 0),
+            "a lost layer should hold only the first frame at the same limits");
+      mb_text_window(&b);
+      mb_text_set_scale(text_scale);
+      check(mb_text_atlas_uploaded(0, 0), "another window inherited a failed upload");
+    }
+    mb_text_atlas_lost();
+    check(frames_asked == asked0 + 1, "a failed window asked %d frames", frames_asked - asked0);
+    check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 2, "second window lost its retry");
+    mb_text_window(&a);
+    mb_text_set_scale(text_scale);
+    check(mb_text_atlas_uploaded(1, 0), "a persistent loss froze this window");
+    check(!mb_text_atlas_uploaded(1, 1) && !mb_text_atlas_uploaded(1, 1) && !mb_text_atlas_uploaded(0, 0),
+          "a second atlas lowered its limit during a later flush");
+    check(frames_asked == asked0 + 3, "lower limits need one replacement per frame");
+    mb_text_set_scale(text_scale);
+    check(!mb_text_atlas_uploaded(1, 1) && frames_asked == asked0 + 4, "a lower page cap needs another layout");
+    mb_text_set_scale(text_scale);
+    check(mb_text_atlas_uploaded(0, 0), "clean replacement rejected");
+    mb_text_set_scale(text_scale);
+    check(!mb_text_atlas_uploaded(1, 0) && frames_asked == asked0 + 5, "clean window did not reset the retry");
+    mb_text_window(NULL);
+  }
   printf("atlas_put_and_picture: %s\n", failures == before ? "ok" : "FAILED");
 }
 
