@@ -4221,6 +4221,10 @@ extern "C" int mb_render_last_presented(int wid) {
   return render_wins[wid].last_presented;
 }
 
+int mb_render_present_owed(int wid) {
+  return wid >= 0 && wid < MB_WINS && render_wins[wid].present_drop_streak > 0;
+}
+
 void mb_render_pace_skipped(void) {
   pace_owed = pace_owed ? pace_owed : 1;
 }

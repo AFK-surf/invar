@@ -1579,14 +1579,16 @@ static int any_want_frame(void) {
 }
 
 // The windows of the run that want a frame each drawn, put in place for it, then the compositor's beat waited for once
-// (mb_render_pace): 1 when any was drawn.
+// (mb_render_pace): 1 when any was drawn. Begun with the one refused (win_reveal.h mb_win_round_first).
 static int frames_round(void) {
+  static int first;
   int any = 0, drew = 0;
   for (int k = 0; k < MB_WINS; k++) {
     win_slots[k].presented_this = 0;
     win_slots[k].submitted_this = 0;
   }
-  for (int k = 0; k < MB_WINS; k++) {
+  for (int i = 0; i < MB_WINS; i++) {
+    int k = (first + i) % MB_WINS;
     if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
     // (held back: neither drawn nor stepped, its wanted frame kept for when that ends)
     if (win_slot_held_back(k)) continue;
@@ -1627,10 +1629,13 @@ static int frames_round(void) {
       }
     }
   }
-  int any_presented = 0;
+  int any_presented = 0, owed[MB_WINS];
   for (int k = 0; k < MB_WINS; k++) {
-    if (win_slots[k].presented_this) any_presented = 1;
+    WinSlot *s = &win_slots[k];
+    if (s->presented_this) any_presented = 1;
+    owed[k] = win_slot_live(s) && !s->closing && !win_slot_away(s) && mb_render_present_owed(k);
   }
+  first = mb_win_round_first(owed, MB_WINS, first);
   if (mb_win_should_pace_skipped(any, any_presented, any_want_frame())) {
     // (owed by a window that drew: one held back, or on a slower display, does not hold up the rest)
     int back = win_active;

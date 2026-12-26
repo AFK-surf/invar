@@ -5878,6 +5878,7 @@ int main(int argc, char **argv) {
     int calls_before_retry = sc_res.present_full_calls + sc_res.present1_calls;
     uint32_t submits_before_retry = submit_total_calls;
     CHECK(rw->present_pending == 1 && rw->present_drop_streak == 1);
+    CHECK(mb_render_present_owed((int)(rw - render_wins)) == 1);
     force_fence_busy_count = 1;
     CHECK(mb_render_present_opts(inst, 4, 0.25, 0.35, 0.45, 0) == 1);
     CHECK(force_fence_busy_count == 1);  // unchanged retry bypasses GPU-busy gate and goes straight to Present
@@ -5885,6 +5886,7 @@ int main(int argc, char **argv) {
     CHECK(submit_total_calls == submits_before_retry);  // zero re-submit/CopyResource on unchanged retry!
     CHECK((sc_res.present_full_calls + sc_res.present1_calls) == calls_before_retry + 1);
     CHECK(rw->swap_needs_full == 0 && canvas_ok == 1 && rw->present_pending == 0 && rw->present_drop_streak == 0);
+    CHECK(mb_render_present_owed((int)(rw - render_wins)) == 0);
 
     // 23c1. Embed mode Present: sync_interval=0, DXGI_PRESENT_DO_NOT_WAIT, single attempt (0 UI sleep),
     //       even with must_present=1; WAS_STILL_DRAWING sets present_pending=1 and recovers on retry with 0 submits.
