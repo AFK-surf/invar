@@ -18,6 +18,15 @@ fn sm_focused_label(t : ui::Tester) -> String {
   }
 }
 
+/// Tab, going on from what was pressed last, till what reads `label` has the focus.
+fn sm_tab_to(t : ui::Tester, label : String) -> Unit {
+  for _ in 0..<8 {
+    t.tab()
+    if sm_focused_label(t) == label { return }
+  }
+  sm_assert(false, "Tab comes to " + label + ", ended on " + sm_focused_label(t))
+}
+
 test "kit_headless_tabs_pointer_keyboard_disabled_and_the_one_tab_stop" {
   let chosen = signals::signal("a")
   let off = signals::signal(false)

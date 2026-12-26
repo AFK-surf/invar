@@ -35,8 +35,7 @@ test "kit_headless_accordion_header_tap_opens_closes_arrows_home_end_move_focus_
   t.click(view::Role::Button, label="Head b")
   sm_assert(open.get() == [], "tap open Head b closes it (collapsible)")
   // keyboard
-  t.tab()
-  sm_assert(sm_focused_label(t) == "Head a", "Tab on Head a, got " + sm_focused_label(t))
+  sm_tab_to(t, "Head a")
   t.key(ui::key_code_down)
   sm_assert(sm_focused_label(t) == "Head b", "↓ to Head b, got " + sm_focused_label(t))
   t.key(ui::key_enter)
@@ -93,8 +92,7 @@ test "kit_headless_toggle_group_tap_turns_roving_arrows_turn_nothing_one_tab_sto
   sm_assert(on.get() == "", "tap center again turns it off")
   t.click(view::Role::Button, label="right")
   // keyboard: Tab in from before stops once on the group (the one on), arrows move focus only
-  t.tab()
-  sm_assert(sm_focused_label(t) == "before", "Tab 1 on before, got " + sm_focused_label(t))
+  sm_tab_to(t, "before")
   t.tab()
   sm_assert(sm_focused_label(t) == "right", "Tab 2 on the item on (right), got " + sm_focused_label(t))
   let n = turns.length()

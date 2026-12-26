@@ -264,18 +264,19 @@ pub fn Tree::focus_order_rev(self : Tree) -> Int {
 /// before what it holds, what it holds in its order): those that may have the keyboard's focus now (Tree::keys_at: a
 /// modal layer over them says not, Tree::allows; not leaving, not said to take no press; in use, View::in_use).
 /// A disabled control retaining focus stays in the order only as the starting point for the next Tab.
-/// With `within`, visit only that node and its descendants, still respecting modal layers above them.
-pub fn Tree::focus_order(self : Tree, within? : NodeId) -> Array[FocusAt] {
+/// With `within`, visit only that node and its descendants, still respecting modal layers above them. With
+/// `under_modals`, those a modal layer is over too: what the order is once it has gone.
+pub fn Tree::focus_order(self : Tree, within? : NodeId, under_modals~ : Bool = false) -> Array[FocusAt] {
   self.finish_box_changes()
   let out : Array[FocusAt] = []
   let out_cap = out; let self_cap = self; ()
 
   if within is Some(root) {
     if self.alive_id(root) && self.held_from_root(root.at) {
-      tree_focus_order_walk(out_cap, self_cap, root.at)
+      tree_focus_order_walk(out_cap, self_cap, root.at, under_modals)
     }
   } else if self.nodes.length() > 0 {
-    tree_focus_order_walk(out_cap, self_cap, 0)
+    tree_focus_order_walk(out_cap, self_cap, 0, under_modals)
   }
   out
 }
@@ -687,6 +688,8 @@ struct FocusRule {
   target : Option[NodeId]
   mut open : Bool
   mut told : Bool
+  // (what had the focus as it was asked for: Tree::focus_had)
+  mut had : Option[NodeId]
   first : Bool
   takes : Option[(Said) -> Bool]
   returns : Bool
@@ -698,7 +701,8 @@ struct FocusRule {
 /// the old frame's layers do (Ctx::overlay's initial_focus and return_focus). Both done once the change that opened or
 /// closed it is committed whole, as what a modal layer says is (Tree::modals_now): the layers opened in one change
 /// each in turn from the lowest, as they are drawn, the focus on the topmost's `to`, each giving it back to what the
-/// one under it gave it to (Tree::on_layers_focus).
+/// one under it gave it to (Tree::on_layers_focus). Where the app itself has given the focus to something in the layer by
+/// then (Field::focus as it opens it) it stays there.
 /// With `active`, a retained layer opens each time it becomes active and closes when inactive.
 /// `return_focus=false` opts out of giving back focus when the layer closes.
 /// Without `active` the layer opens on mount. Leaving closes either kind until it comes back.
@@ -836,7 +840,7 @@ fn View::layer_focus(self : View, target : Option[NodeId], active? : () -> Bool,
       r
     }
     None => {
-      let r = FocusRule::{ target, active: None, open: false, told: false, first, takes, returns: return_focus.unwrap_or(true) }
+      let r = FocusRule::{ target, active: None, open: false, told: false, had: None, first, takes, returns: return_focus.unwrap_or(true) }
       tree.focus_rules.set(layer, r)
       r
     }
@@ -1029,7 +1033,7 @@ pub fn Tree::keys_own(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::focus_park(self : Tree, id : NodeId, visible : Bool) -> Unit {
   self.focus_parked = Some((id, visible))
 }
-fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) -> Unit {
+fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int, under_modals : Bool) -> Unit {
   let n = self_cap.nodes[at]
   if !n.is_live() {
     return
@@ -1037,12 +1041,12 @@ fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) ->
   let input = n.interact.input
   // A disabled stop only marks the starting point for Tab until the user moves away.
   let stop = n.hosted() || (input.bit(input_focusable) && input.bit(input_focus_tab))
-  if (stop && self_cap.keys_at(at)) ||
+  if (stop && (if under_modals { !self_cap.pressless_own_at(at) && self_cap.in_use_at(at) } else { self_cap.keys_at(at) })) ||
   (input.bit(input_keeps_focus) && node_id_is(self_cap.focused, at, n.gen()) &&
     (!input.bit(input_focusable) || self_cap.pressless_own_at(at))) {
     out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen() }, hosted: n.hosted(), keys: n.interact.input.focus_keys() })
   }
   for k in self_cap.kids_in_order(at) {
-    tree_focus_order_walk(out_cap, self_cap, k)
+    tree_focus_order_walk(out_cap, self_cap, k, under_modals)
   }
 }

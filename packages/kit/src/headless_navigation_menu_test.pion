@@ -768,8 +768,8 @@ test "kit_headless_navigation_menu_escape_closes_it_wherever_the_focus_is" {
   nm_assert(open.get() == Some("a"), "a press opens a")
   t.key(ui::key_escape)
   nm_assert(open.get() is None, "Escape with the focus nowhere: closed")
-  // opened by the keys, the focus moved on to b
-  t.tab()
+  // opened by the keys (Tab going on from a, pressed, and round to it), the focus moved on to b
+  while nm_focus(t) != "Open a" { t.tab() }
   t.key(ui::key_code_enter)
   t.run_for(16.0)
   t.key(ui::key_code_right)

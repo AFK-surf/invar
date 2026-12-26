@@ -1,0 +1,88 @@
+import "view"
+
+///| A list of 60 rows, `gap` apart, of which `stop` says those Tab stops at, and a button after it.
+fn tr_list(h : Double, scroll : view::Scroll, gap~ : Double, stop~ : (Int) -> Bool) -> Tester {
+  Tester::tree(w=200.0, h~, fn(root : view::View) {
+    let _ = root.as_col()
+    let _ = root.box(fn(list) {
+      let _ = list.fill().list_reused(fn() {
+        let ks : Array[Int] = []
+        for i in 0..<60 { ks.push(i) }
+        ks
+      }, fn(r, k) {
+        let _ = r.height(40.0).shrink(0.0).focusable(view::Live::By(fn() { stop(k()) }))
+        let _ = r.says(view::Live::By(fn() { Some(view::said(.Button, label="Row \{k()}")) }))
+      }, scroll~, est=40.0, gap~)
+    })
+    let _ = root.box(fn(b) { let _ = b.height(40.0).shrink(0.0).focusable(true).says(view::said(.Button, label="After")) })
+  })
+}
+
+///| Tab (`back`: Shift+Tab) comes to `want`, which is in sight.
+fn tr_tab(t : Tester, h : Double, want : String, back~ : Bool = false) -> Unit {
+  t.tab(back~)
+  t.frames(2, ms=16.0)
+  guard t.focused() is Some(n) else { panic("Tab came to nothing, for \{want}") }
+  debug_assert(n.label == want, "Tab came to \{n.label}, for \{want}")
+  if want != "After" {
+    debug_assert(n.rect.1 >= -0.01 && n.rect.1 + n.rect.3 <= h - 40.0 + 0.01, "\{want} at \{n.rect.1}")
+  }
+}
+
+test "Tab goes on through the rows a list has yet to make, and out after its last" {
+  let every : Array[(Double, Double, (Int) -> Bool)] = [
+    (240.0, 0.0, fn(_) { true }),
+    (255.0, 0.0, fn(_) { true }),
+    // (rows apart, and rows Tab passes by)
+    (240.0, 12.0, fn(_) { true }),
+    (240.0, 0.0, fn(i) { i % 4 != 0 }),
+    (240.0, 0.0, fn(i) { i % 4 == 0 }),
+  ]
+  for c in every {
+    let (h, gap, stop) = c
+    let scroll = view::Scroll::list()
+    let t = tr_list(h, scroll, gap~, stop~)
+    t.frames(3, ms=16.0)
+    let stops : Array[Int] = []
+    for i in 0..<60 { if stop(i) { stops.push(i) } }
+    for i in stops { tr_tab(t, h, "Row \{i}") }
+    tr_tab(t, h, "After")
+    for j in 0..<stops.length() { tr_tab(t, h, "Row \{stops[stops.length() - 1 - j]}", back=true) }
+    t.dispose()
+  }
+}
+
+test "Tab leaves a list where it stands when none of the rows to come takes it" {
+  let scroll = view::Scroll::list()
+  let t = tr_list(255.0, scroll, gap=0.0, stop=fn(i) { i < 3 })
+  t.frames(3, ms=16.0)
+  for i in 0..<3 { tr_tab(t, 255.0, "Row \{i}") }
+  scroll.put(30.0)
+  t.frames(3, ms=16.0)
+  tr_tab(t, 255.0, "After")
+  debug_assert(scroll.drawn_now() == 30.0, "moved to \{scroll.drawn_now()}")
+  tr_tab(t, 255.0, "Row 2", back=true)
+  debug_assert(scroll.drawn_now() == 30.0, "moved to \{scroll.drawn_now()}")
+  t.dispose()
+}
+
+test "Tab in a list still easing a wheel's notch in goes on from where it is by then" {
+  // (a row to come that takes it, and none)
+  for more in [true, false] {
+    let scroll = view::Scroll::list()
+    let t = tr_list(240.0, scroll, gap=0.0, stop=fn(r) { if more { r % 4 == 0 } else { r == 4 } })
+    t.frames(3, ms=16.0)
+    if more { tr_tab(t, 240.0, "Row 0") }
+    tr_tab(t, 240.0, "Row 4")
+    t.wheel_with(100.0, 100.0, 0.0, 60.0, view::wheel_notch)
+    t.frames(3, ms=16.0)
+    let was = scroll.drawn_now()
+    debug_assert(scroll.glides_till() is Some(_) && was > 1.0 && was < 59.0, "at \{was}, not on its way")
+    t.tab()
+    // (the row to come just in sight, at the list's foot; with none, the list where it was)
+    let (want, at) = if more { ("Row 8", 160.0) } else { ("After", was) }
+    debug_assert(t.focused() is Some(n) && n.label == want, "Tab not at \{want}")
+    debug_assert((scroll.drawn_now() - at).abs() < 0.01, "from \{was} to \{scroll.drawn_now()}, for \{at}")
+    t.dispose()
+  }
+}

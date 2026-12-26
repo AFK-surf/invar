@@ -1,0 +1,67 @@
+import "signals"
+import "view"
+
+// Tab goes on from where what a modal layer opened from stood, where the answer takes that away (Ctx::tab_place).
+
+/// Rows "0" to "4", the ones in `rows`, each asking whether it is to go: a modal layer with "Yes" in it, or, `by_menu`, a
+/// menu with a row "Delete" that opens it. `first`: the row goes as Yes is pressed, the question the change after.
+fn resume_asked(back : Bool, by_menu : Bool, first : Bool) -> String {
+  let rows : signals::Signal[Array[Int]] = signals::signal([0, 1, 2, 3, 4])
+  let menu : signals::Signal[Option[Int]] = signals::signal(None)
+  let asks : signals::Signal[Option[Int]] = signals::signal(None)
+  let button = fn(v : view::View, label : String, f : () -> Unit) -> view::View {
+    v.box(fn(b) {
+      b.width(120.0).height(40.0).focusable(true).says(Some(view::said(.Button, label~))).on_press(f)
+    })
+  }
+  let t = Tester::tree(fn(root) {
+    root.each(fn() { rows.get() }, fn(i) { i.to_string() }, fn(slot, i) {
+      let i = i.untracked()
+      button(slot, i.to_string(), fn() { if by_menu { menu.set(Some(i)) } else { asks.set(Some(i)) } })
+    }, at_once=true)
+    root.show(fn() { menu.get() is Some(_) }, fn(slot) {
+      slot.box(fn(v) {
+        v.over(true).modal(true)
+        v.focus_opens(button(v, "Delete", fn() {
+          let i = menu.untracked()
+          menu.set(None)
+          asks.set(i)
+        }))
+      })
+    }, at_once=true)
+    root.show(fn() { asks.get() is Some(_) }, fn(slot) {
+      slot.box(fn(v) {
+        v.over(true).modal(true)
+        v.focus_opens(button(v, "Yes", fn() {
+          let left : Array[Int] = []
+          for r in rows.untracked() { if asks.untracked() != Some(r) { left.push(r) } }
+          rows.set(left)
+          if !first { asks.set(None) }
+        }))
+      })
+    }, at_once=true)
+  })
+  t.frame()
+  for _ in 0..<3 { t.tab() }
+  t.key(key_enter)
+  t.frame()
+  if by_menu { t.key(key_enter); t.frame() }
+  debug_assert(t.get(.Button, label="Yes").focused, "asked of row 2, the focus on Yes")
+  t.key(key_enter)
+  t.frame()
+  if first { asks.set(None); t.frame() }
+  debug_assert(t.focused() is None && t.query(.Button, label="2") is None, "row 2 gone, none with the focus")
+  t.tab(back=back)
+  let at = match t.focused() { Some(s) => s.label, None => "none" }
+  t.dispose()
+  at
+}
+
+test "resume focus: Tab after an answer that takes away what asked" {
+  for by_menu in [false, true] {
+    for first in [false, true] {
+      let (next, before) = (resume_asked(false, by_menu, first), resume_asked(true, by_menu, first))
+      debug_assert((next, before) == ("3", "1"), "by a menu \{by_menu}, the row first \{first}: Tab to \{next}, Shift+Tab to \{before}")
+    }
+  }
+}

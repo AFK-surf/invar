@@ -1,0 +1,40 @@
+// The keys of a page of words, nothing in it to have the focus: taken by its column where no pointer was told yet (an
+// app gone through by the keys alone), as where one is over it.
+
+///|
+fn sku_page(root : view::View, sc : view::Scroll) -> Unit {
+  scroll_box(root, fn(col : view::View) {
+    for i in 0..<60 {
+      col.box(fn(r : view::View) { r.height(40.0).shrink(0.0).words("Line \{i}") })
+    }
+  }, scroll=sc)
+}
+
+///|
+test "scroll keys: a page of words answers the keys before any pointer was told, and none under what is modal" {
+  let sc = view::Scroll::new()
+  let up = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.fill()
+      sku_page(b, sc)
+      b.show(fn() { up.get() }, fn(d : view::View) { d.over(true).modal(true).says(Some(view::said(view::Role::Dialog, label="Ask"))) }, at_once=true)
+    })
+  }, w=800.0, h=600.0)
+  t.frames(2, ms=16.0)
+  t.key(key_code_page_down)
+  t.frames(30, ms=16.0)
+  debug_assert(sc.drawn_now() == 560.0, "a page down: \{sc.drawn_now()}")
+  t.key(key_code_down)
+  t.frames(2, ms=16.0)
+  debug_assert(sc.drawn_now() == 600.0, "a line: \{sc.drawn_now()}")
+  t.key(key_code_home)
+  t.frames(2, ms=16.0)
+  debug_assert(sc.drawn_now() == 0.0, "to its top: \{sc.drawn_now()}")
+  up.set(true)
+  t.frames(2, ms=16.0)
+  t.key(key_code_page_down)
+  t.frames(30, ms=16.0)
+  debug_assert(sc.drawn_now() == 0.0, "what is modal over it: not moved, \{sc.drawn_now()}")
+  t.dispose()
+}

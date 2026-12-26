@@ -86,12 +86,13 @@ const f10 = async (phase) => {
   const got = await during(phase, async () => { await key('rawKeyDown', 'F10', 'F10', 121, 8); await key('keyUp', 'F10', 'F10', 121, 8); });
   return { kept: (await evaluate('__keys.slice()'))[0], said: got.said };
 };
-const tab = async () => { await key('rawKeyDown', 'Tab', 'Tab', 9); await key('keyUp', 'Tab', 'Tab', 9); await settle(); };
+const tabBack = async () => { await key('rawKeyDown', 'Tab', 'Tab', 9, 8); await key('keyUp', 'Tab', 'Tab', 9, 8); await settle(); };
 await click(...plain, 'left');
 await evaluate('window.focus()');
 const onPlain = await f10('Shift+F10 on Plain');
 if (onPlain.kept !== false || onPlain.said.length) fail(`Shift+F10 with the focus on a button with no menu: ${JSON.stringify(onPlain)}`);
-await tab();
+// (from the button pressed, as in any page: Shift+Tab to the one before it)
+await tabBack();
 const onRow = await f10('Shift+F10 on Row');
 if (onRow.kept !== true || onRow.said.join() !== 'menu Row,menu shown') fail(`Shift+F10 with the focus on the node with a menu: ${JSON.stringify(onRow)}`);
 pass('the right click\'s menu in a browser: the app\'s where a node asks for one or a menu is up, the browser\'s elsewhere');

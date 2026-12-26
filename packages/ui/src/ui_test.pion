@@ -1344,6 +1344,8 @@ test "44 pointer/wheel/key/text interceptors, middle button=3, wheel phase, and 
   debug_assert(tree_pressed.v == 1, "primary pointer press reached tree")
   view_wheel(50.0, 50.0, 0.0, -10.0, 0)
   debug_assert((wheel_dy.v - (-10.0)).abs() < 0.01, "view_wheel delivered dy=-10.0 to tree")
+  // (on from what was pressed: the field, and round to it)
+  t.key(key_tab)
   t.key(key_tab)
   let handled = view_key(65, 0)
   debug_assert(handled, "view_key handled by focused node")

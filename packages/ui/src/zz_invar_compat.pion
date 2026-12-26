@@ -86,6 +86,8 @@ pub fn clear_tree_theme() -> Unit {
 
 // --- Scroll view convenience wrappers ---
 // (`bar_by_hand`: its bar woken only by the user's hand or keys, never by what the app's code scrolls: View::scrolls)
+// (`top_covered`, `foot_covered`: how tall what lies over its top and its foot is now, a bar's or a button's that stays
+// there: View::scrolls)
 
 pub fn scroll_box(
   parent : view::View,
@@ -96,6 +98,8 @@ pub fn scroll_box(
   bar_by_hand~ : Bool = false,
   bar_extra? : () -> Double,
   bar_metric? : view::BarMetric,
+  top_covered? : () -> Double,
+  foot_covered? : () -> Double,
   loc~ : String = "",
 ) -> view::View {
   let _ = loc
@@ -105,9 +109,9 @@ pub fn scroll_box(
   }
   parent.box(fn(vp : view::View) {
     let _ = if bar {
-      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), bar=tree_scroll_bar(), bar_by_hand=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, top_covered?=top_covered, foot_covered?=foot_covered, fill=false)
     } else {
-      vp.scrolls(s, body, slop=touch_slop(), fill=false)
+      vp.scrolls(s, body, slop=touch_slop(), top_covered?=top_covered, foot_covered?=foot_covered, fill=false)
     }
     if fill {
       let _ = vp.fill(loc=loc)

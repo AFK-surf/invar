@@ -13314,11 +13314,13 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         // (held by a node of the tree's: the finger its, each event at its moment)
         // (held by a node of the tree's: the finger its, each event at its moment)
         .Dragged(id) if button != 2 => {
+          view_press_unfocused(g())
           if tree.is_thumb(id) {
             reset_press_clicks(g())
             tree.host_press_clicks(0)
+          } else {
+            view_tab_from(tree, g(), x, y, on=id)
           }
-          view_press_unfocused(g())
           view_held.v = Some(Dragging(id))
           view_fingers[0] = 0
           view_fingers[1] = -1
@@ -13337,6 +13339,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         .Pressed(id) => {
           if button != 2 {
             view_press_unfocused(g())
+            view_tab_from(tree, g(), x, y, on=id)
           }
           view_held.v = (Some(if button == 2 { Nowhere } else { ViewHeld::Node(id) }))
           // (the hold its, called off as any is: the window behind, the node taking no press, a second finger)
@@ -13440,6 +13443,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         .Nothing => {
           if button != 2 {
             view_press_nothing(tree, g(), x, y)
+            view_tab_from(tree, g(), x, y)
           }
           view_held.v = Some(Nowhere)
           view_nothing_down.v = (if button != 2 { Some((x, y)) } else { None })
@@ -16613,8 +16617,9 @@ fn Ctx::in_window_within(self : Ctx, f : () -> Unit) -> Unit {
 /// it is read out by (tree_said_id), and at each node hosting an old view, of that old view's as its last build said
 /// them, those built in it (the one old view the whole window: all of the old frame's own); what the old frame put over
 /// all of it at its root (its layers) last. An old view's let go, leaving, taking no press or under a modal layer that
-/// does not hold it: none of its. Where the window is no tree, the old frame's as its last build said them.
-fn Ctx::focus_spliced(self : Ctx) -> Array[Focusable] {
+/// does not hold it: none of its. Where the window is no tree, the old frame's as its last build said them. With
+/// `under_modals`, those a modal layer is over too (Tree::focus_order).
+fn Ctx::focus_spliced(self : Ctx, under_modals~ : Bool = false) -> Array[Focusable] {
   guard view_app.v is Some(tree) else { return self.last_focusables }
   let out : Array[Focusable] = []
   // (what the old frame put over all of it at its root: after the tree, each at its place in the window's stack of
@@ -16632,7 +16637,7 @@ fn Ctx::focus_spliced(self : Ctx) -> Array[Focusable] {
       }
     }
   }
-  for at in tree.focus_order() {
+  for at in tree.focus_order(under_modals~) {
     let stack = tree.stack_of(at.id)
     if stack >= 0 {
       put_layers_under(stack)
@@ -16940,6 +16945,8 @@ struct LayerFocus {
   mut fresh : Bool
   mut pending : Option[view::NodeId]
   mut first_seen : Int
+  // (where Tab goes on from as it closes with none of `stops` left: Ctx::tab_place)
+  before : Array[Int]
 }
 
 ///|
@@ -17365,6 +17372,17 @@ fn layer_take(t : view::Tree, i : Int) -> LayerFocus {
 }
 
 ///|
+/// Where what a layer opened from is in the order of Tab, under what is over it: of the first of its `stops` that is
+/// still there, or of `had`, what had the focus as it opened; where that is in another layer, where that one opened from.
+fn layer_before(c : Ctx, stops : Array[(Int, Option[view::NodeId], Bool)], had : Int) -> Array[Int] {
+  for s in stops {
+    if s.1 is Some(owner) && arr_find_first(layer_focus_open, fn(l) { l.layer == owner }) is Some(l) { return l.before }
+    if c.tab_place(s.0, under_modals=true) is Some(before) { return before }
+  }
+  c.tab_place(had, under_modals=true).unwrap_or([])
+}
+
+///|
 fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[(view::NodeId, Option[view::NodeId])]) -> Unit {
   let c = g()
   let (held_now, vis_now) = t.focused_now()
@@ -17372,15 +17390,22 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     c.set_focus_id(tree_said_id(nid), false)
     c.focus_visible = vis_now
   }
+  // (what had the focus before these opened: where the app has given it into one of them since that was asked for, what
+  // had it as the lowest was; one that stands there and had it in it already gives it as ever)
+  let given = fn(layer : view::NodeId) {
+    focus_node_of(c.focus) is Some(n) && t.holds(layer, n) && !(t.focus_had(layer) is Some(had) && t.holds(layer, had))
+  }
+  let taken = arr_any(opened, fn(o) { given(o.0) })
+  let mut before = if taken { collections::opt_map_or(t.focus_had(opened[0].0), 0, tree_said_id) } else { c.focus }
   // Close bottom up, including layers that are themselves about to close.
   let mut returning : Option[LayerFocus] = None
-  let focus = focus_node_of(c.focus)
+  let focus = focus_node_of(before)
   let mut i = 0
   while i < layer_focus_open.length() {
     let l = layer_focus_open[i]
     if !gone.contains(l.layer) { i += 1; continue }
     layer_take(t, i)
-    if l.returns && (c.focus == 0 || (focus is Some(n) && (t.holds(l.layer, n) || !t.lives(n)))) {
+    if l.returns && (before == 0 || (focus is Some(n) && (t.holds(l.layer, n) || !t.lives(n)))) {
       // A layer opting out breaks its own chain, not the outer layer's return.
       if returning is Some(outer) {
         l.stops = stops_join(t, l.layer, l.stops, outer.stops)
@@ -17396,13 +17421,16 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       let rem = layer_focus_open[j]
       if rem.pending is Some(_) { back = rem.claim(t) }
     }
-    layer_give(t, back, true)
+    // (the app's own stays where it is: they give it back to what `l` would have)
+    if !taken { layer_give(t, back, true) }
+    before = if taken { back } else { c.focus }
+    if back == 0 { tab_before.v = l.before }
   }
   if opened.is_empty() { return }
   // (what had the focus as these opened: none where a layer gone in the act of the person's that opened one of them
   // gave it back there (closed as it opened: what it gave the focus back to is no node it opened over, as
   // Tree::acted_opener_of tells), each read of its own layer once: Tree::acted_given_back_to)
-  let focus_n = focus_node_of(c.focus)
+  let focus_n = focus_node_of(before)
   let mut given_back = false
   for o in opened {
     let (layer, _) = o
@@ -17412,25 +17440,31 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
   }
   let owner = fn(id : Int) { collections::opt_map(layer_focus_holding(t, focus_node_of(id)), fn(l) { l.layer }) }
-  let mut had = if given_back { 0 } else { c.focus }
+  let mut had = if given_back { 0 } else { before }
   let mut top = 0
   for o in opened {
     let (layer, to) = o
     let openers = layer_openers(t, layer, had == 0)
     // A key press can open a dialog without an anchor, or a menu anchored
     // to a wrapper. The focused button lent its focus only if it opened the layer.
-    let lent = if had == c.focus { had } else { 0 }
+    let lent = if had == before { had } else { 0 }
     let acted = lent != 0 && focus_n is Some(n) && t.acted_opener_of(layer) == Some(n)
     let mut back = if had == 0 && !given_back && returning is Some(l) { l.stops } else { [(had, owner(had), acted)] }
     if arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) is Some(i) {
       let old = layer_take(t, i)
       if had == 0 || (focus_node_of(had) is Some(n) && t.holds(layer, n)) { back = old.stops }
     }
+    let stops = stops_join(t, layer, collections::arr_map(openers, fn(id) { (id, owner(id), id == lent) }), back)
     let current = LayerFocus::{
-      layer, returns: t.returns_focus(layer), pending: to, fresh: true, first_seen: -1,
-      stops: stops_join(t, layer, collections::arr_map(openers, fn(id) { (id, owner(id), id == lent) }), back),
+      layer, returns: t.returns_focus(layer), pending: if given(layer) { None } else { to }, fresh: true, first_seen: -1, stops,
+      before: layer_before(c, stops, before),
     }
     layer_focus_open.push(current)
+    if given(layer) {
+      had = c.focus
+      top = 0
+      continue
+    }
     if t.opens_first(layer) { layer_first_waiting.push(current) }
     if to is Some(target) {
       let stop = current.claim(t)
@@ -17484,7 +17518,9 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
       hand_focus_said(c)
       h_frame_owed()
     }
-    _ => ()
+    // (come to by the tree alone, Tree::focus_to, and gone before the frame that has Ctx's follow it)
+    Option::Some(k) => c.remember_tab(k)
+    Option::None => ()
   }
 }
 
@@ -17517,6 +17553,22 @@ fn view_press_unfocused(c : Ctx) -> Unit {
   } else {
     c.focus_moved(c.focus, visible=false, returned=c.focus_returned)
   }
+}
+
+///|
+/// A press of the primary button going down at (x, y) having left nothing with the focus, Tab goes on from there: from
+/// `on`, what takes the press, where that is a stop itself, else from what is drawn there (words between two controls).
+fn view_tab_from(tree : view::Tree, c : Ctx, x : Double, y : Double, on? : view::NodeId) -> Unit {
+  guard c.focus == 0 else { return }
+  let at = match on {
+    Some(n) if tree.can_focus(n) => on
+    _ =>
+    match tree.drop_at(x, y) {
+      Some(view::DropOn::OnNode(n)) => Some(n)
+      _ => Option::None
+    }
+  }
+  if at is Some(n) { c.remember_tab(tree_said_id(n)) }
 }
 
 ///|
