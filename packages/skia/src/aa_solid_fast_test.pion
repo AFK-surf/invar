@@ -86,8 +86,8 @@ test "solid path coverage preserves clipped curves, winding and pipeline precisi
             scratch: None,
             is_mask: false,
           }
-          fill_path_aa(path, rule, clip, .Raster(bl))
-          fill_path_aa(path, rule, clip, .Raster(reference))
+          fill_path_aa(path, rule, clip, bl)
+          fill_path_aa(path, rule, clip, reference)
           aa_check_pixels(actual, expected)
         }
       }

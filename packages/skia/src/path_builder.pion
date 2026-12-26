@@ -1,6 +1,3 @@
-import "collections"
-
-
 // tiny-skia's PathBuilder.
 
 ///|
@@ -12,16 +9,60 @@ enum PathDirection {
 }
 
 ///|
+/// A path in the making. Its arrays are room for more than it has: `verb_count` and `point_count` say how much is made.
+/// Up to `full` points a verb can come with no look at the room; after a contour is closed none can.
 pub struct PathBuilder {
-  pub verbs : Array[PathVerb]
-  pub points : Array[Point]
-  pub mut last_move_to_index : Int
-  pub mut move_to_required : Bool
+  priv mut verbs : Array[PathVerb]
+  priv mut points : Array[Point]
+  priv mut verb_count : Int
+  priv mut point_count : Int
+  priv mut last_move_to_index : Int
+  priv mut move_to_required : Bool
+  priv mut full : Int
 }
 
 ///|
 pub fn PathBuilder::new() -> PathBuilder {
-  PathBuilder::{ verbs: [], points: [], last_move_to_index: 0, move_to_required: true }
+  PathBuilder::{ verbs: [], points: [], verb_count: 0, point_count: 0, last_move_to_index: 0, move_to_required: true, full: -1 }
+}
+
+///|
+/// Room for `verbs` and `points` more (geometric doubling to avoid quadratic copies on repeated appends).
+fn PathBuilder::reserve(self : PathBuilder, verbs : Int, points : Int) -> Unit {
+  let need_v = self.verb_count + verbs
+  if need_v > self.verbs.length() {
+    let cap_v = need_v.max(self.verbs.length() * 2)
+    let to = Array::make(cap_v, PathVerb::Move)
+    for i in 0..<self.verb_count {
+      to[i] = self.verbs[i]
+    }
+    self.verbs = to
+  }
+  let need_p = self.point_count + points
+  if need_p > self.points.length() {
+    let cap_p = need_p.max(self.points.length() * 2)
+    let to = Array::make(cap_p, Point::zero())
+    for i in 0..<self.point_count {
+      to[i] = self.points[i]
+    }
+    self.points = to
+  }
+}
+
+///|
+/// Has room for a verb and its points in an open contour: one closed or never moved to begins where the last one did, and
+/// what is full takes twice what it has.
+fn PathBuilder::make_room(self : PathBuilder) -> Unit {
+  if self.move_to_required {
+    let p = if self.last_move_to_index < self.point_count { self.points[self.last_move_to_index] } else { Point::zero() }
+    self.move_to(p.x, p.y)
+  }
+  // a verb has from 1 to 3 points
+  let full = fn() { (self.points.length() - 3).min(self.point_count + self.verbs.length() - self.verb_count - 1) }
+  if full() < self.point_count {
+    self.reserve(self.verb_count + 16, self.point_count + 16)
+  }
+  self.full = full()
 }
 
 ///|
@@ -54,81 +95,66 @@ pub fn PathBuilder::from_oval(oval : Rect) -> Option[Path] {
 
 ///|
 pub fn PathBuilder::len(self : PathBuilder) -> Int {
-  self.verbs.length()
+  self.verb_count
 }
 
 ///|
 pub fn PathBuilder::is_empty(self : PathBuilder) -> Bool {
-  self.verbs.is_empty()
+  self.verb_count == 0
+}
+
+///|
+fn PathBuilder::last_verb_is(self : PathBuilder, verb : PathVerb) -> Bool {
+  self.verb_count > 0 && self.verbs[self.verb_count - 1] == verb
 }
 
 ///|
 pub fn PathBuilder::move_to(self : PathBuilder, x : Float, y : Float) -> Unit {
-  if collections::arr_last(self.verbs) is Some(PathVerb::Move) {
-    self.points[self.points.length() - 1] = Point::from_xy(x, y)
+  if self.last_verb_is(PathVerb::Move) {
+    self.points[self.point_count - 1] = Point::from_xy(x, y)
   } else {
-    self.last_move_to_index = self.points.length()
+    self.last_move_to_index = self.point_count
     self.move_to_required = false
-    self.verbs.push(PathVerb::Move)
-    self.points.push(Point::from_xy(x, y))
-  }
-}
-
-///|
-fn PathBuilder::inject_move_to_if_needed(self : PathBuilder) -> Unit {
-  if self.move_to_required {
-    match collections::arr_get(self.points, self.last_move_to_index) {
-      Some(p) => self.move_to(p.x, p.y)
-      Option::None => self.move_to(0.0, 0.0)
+    if self.point_count > self.full {
+      self.make_room()
     }
+    self.verbs[self.verb_count] = PathVerb::Move
+    self.points[self.point_count] = Point::from_xy(x, y)
+    self.verb_count += 1
+    self.point_count += 1
   }
 }
 
 ///|
 pub fn PathBuilder::line_to(self : PathBuilder, x : Float, y : Float) -> Unit {
-  self.inject_move_to_if_needed()
-  self.verbs.push(PathVerb::Line)
-  self.points.push(Point::from_xy(x, y))
+  if self.point_count > self.full {
+    self.make_room()
+  }
+  let verb = self.verb_count
+  let at = self.point_count
+  self.verbs[verb] = PathVerb::Line
+  self.points[at] = Point::from_xy(x, y)
+  self.verb_count = verb + 1
+  self.point_count = at + 1
 }
 
 ///|
 pub fn PathBuilder::quad_to(self : PathBuilder, x1 : Float, y1 : Float, x : Float, y : Float) -> Unit {
-  self.inject_move_to_if_needed()
-  self.verbs.push(PathVerb::Quad)
-  self.points.push(Point::from_xy(x1, y1))
-  self.points.push(Point::from_xy(x, y))
+  if self.point_count > self.full {
+    self.make_room()
+  }
+  let verb = self.verb_count
+  let at = self.point_count
+  self.verbs[verb] = PathVerb::Quad
+  self.points[at] = Point::from_xy(x1, y1)
+  self.points[at + 1] = Point::from_xy(x, y)
+  self.verb_count = verb + 1
+  self.point_count = at + 2
 }
 
 ///|
 fn PathBuilder::quad_to_pt(self : PathBuilder, p1 : Point, p : Point) -> Unit {
   self.quad_to(p1.x, p1.y, p.x, p.y)
-}
-
-///|
-fn PathBuilder::conic_to(self : PathBuilder, x1 : Float, y1 : Float, x : Float, y : Float, weight : Float) -> Unit {
-  if !(weight > 0.0) {
-    self.line_to(x, y)
-  } else if !fin(weight) {
-    self.line_to(x1, y1)
-    self.line_to(x, y)
-  } else if weight == 1.0 {
-    self.quad_to(x1, y1, x, y)
-  } else {
-    self.inject_move_to_if_needed()
-    let last = collections::opt_unwrap(self.last_point())
-    match AutoConicToQuads::compute(last, Point::from_xy(x1, y1), Point::from_xy(x, y), weight) {
-      Some(quadder) => {
-        let mut offset = 1
-        for _ in 0..<quadder.len {
-          let pt1 = quadder.points[offset + 0]
-          let pt2 = quadder.points[offset + 1]
-          self.quad_to(pt1.x, pt1.y, pt2.x, pt2.y)
-          offset += 2
-        }
-      }
-      Option::None => ()
-    }
-  }
 }
 
 ///|
@@ -138,11 +164,17 @@ fn PathBuilder::conic_points_to(self : PathBuilder, pt1 : Point, pt2 : Point, we
 
 ///|
 pub fn PathBuilder::cubic_to(self : PathBuilder, x1 : Float, y1 : Float, x2 : Float, y2 : Float, x : Float, y : Float) -> Unit {
-  self.inject_move_to_if_needed()
-  self.verbs.push(PathVerb::Cubic)
-  self.points.push(Point::from_xy(x1, y1))
-  self.points.push(Point::from_xy(x2, y2))
-  self.points.push(Point::from_xy(x, y))
+  if self.point_count > self.full {
+    self.make_room()
+  }
+  let verb = self.verb_count
+  let at = self.point_count
+  self.verbs[verb] = PathVerb::Cubic
+  self.points[at] = Point::from_xy(x1, y1)
+  self.points[at + 1] = Point::from_xy(x2, y2)
+  self.points[at + 2] = Point::from_xy(x, y)
+  self.verb_count = verb + 1
+  self.point_count = at + 3
 }
 
 ///|
@@ -152,31 +184,34 @@ fn PathBuilder::cubic_to_pt(self : PathBuilder, p1 : Point, p2 : Point, p : Poin
 
 ///|
 pub fn PathBuilder::close(self : PathBuilder) -> Unit {
-  if !self.verbs.is_empty() {
-    if !(collections::arr_last(self.verbs) is Some(PathVerb::Close)) {
-      self.verbs.push(PathVerb::Close)
+  if !self.is_empty() && !self.last_verb_is(PathVerb::Close) {
+    if self.verb_count == self.verbs.length() {
+      self.reserve(self.verb_count + 16, 0)
     }
+    self.verbs[self.verb_count] = PathVerb::Close
+    self.verb_count += 1
   }
   self.move_to_required = true
+  self.full = -1
 }
 
 ///|
 pub fn PathBuilder::last_point(self : PathBuilder) -> Option[Point] {
-  collections::arr_last(self.points)
+  if self.point_count > 0 { Some(self.points[self.point_count - 1]) } else { Option::None }
 }
 
 ///|
 fn PathBuilder::set_last_point(self : PathBuilder, pt : Point) -> Unit {
-  if self.points.is_empty() {
+  if self.point_count == 0 {
     self.move_to(pt.x, pt.y)
   } else {
-    self.points[self.points.length() - 1] = pt
+    self.points[self.point_count - 1] = pt
   }
 }
 
 ///|
 fn PathBuilder::is_zero_length_since_point(self : PathBuilder, start : Int) -> Bool {
-  let count = self.points.length() - start
+  let count = self.point_count - start
   if count < 2 {
     return true
   }
@@ -231,9 +266,8 @@ pub fn PathBuilder::push_circle(self : PathBuilder, x : Float, y : Float, r : Fl
 
 ///|
 pub fn PathBuilder::push_path(self : PathBuilder, other : Path) -> Unit {
-  self.last_move_to_index = self.points.length()
-  self.verbs.extend(other.verbs)
-  self.points.extend(other.points)
+  self.last_move_to_index = self.point_count
+  self.append(other.verbs, other.verbs.length(), other.points, other.points.length())
 }
 
 ///|
@@ -242,62 +276,81 @@ fn PathBuilder::push_path_builder(self : PathBuilder, other : PathBuilder) -> Un
     return
   }
   if self.last_move_to_index != 0 {
-    self.last_move_to_index = self.points.length() + other.last_move_to_index
+    self.last_move_to_index = self.point_count + other.last_move_to_index
   }
-  self.verbs.extend(other.verbs)
-  self.points.extend(other.points)
+  self.append(other.verbs, other.verb_count, other.points, other.point_count)
 }
 
 ///|
+/// The first `verb_count` of `verbs` and `point_count` of `points` after what there is.
+fn PathBuilder::append(self : PathBuilder, verbs : Array[PathVerb], verb_count : Int, points : Array[Point], point_count : Int) -> Unit {
+  self.reserve(verb_count, point_count)
+  let to = self.verbs
+  let at = self.verb_count
+  for i in 0..<verb_count {
+    to[at + i] = verbs[i]
+  }
+  let to = self.points
+  let at = self.point_count
+  for i in 0..<point_count {
+    to[at + i] = points[i]
+  }
+  self.verb_count += verb_count
+  self.point_count += point_count
+  self.full = -1
+}
+
+///|
+/// `other`, one open contour, gone back over: from its end, where this path is, to its start.
 fn PathBuilder::reverse_path_to(self : PathBuilder, other : PathBuilder) -> Unit {
-  if other.is_empty() {
+  let verbs = other.verb_count - 1
+  let points = other.point_count - 1
+  if verbs < 1 {
     return
   }
-  let mut off = other.points.length() - 1
-  let mut i = other.verbs.length() - 1
-  while i >= 0 {
-    match other.verbs[i] {
-      PathVerb::Move => break
-      PathVerb::Line => {
-        let pt = other.points[off - 1]
-        off -= 1
-        self.line_to(pt.x, pt.y)
-      }
-      PathVerb::Quad => {
-        let pt1 = other.points[off - 1]
-        let pt2 = other.points[off - 2]
-        off -= 2
-        self.quad_to(pt1.x, pt1.y, pt2.x, pt2.y)
-      }
-      PathVerb::Cubic => {
-        let pt1 = other.points[off - 1]
-        let pt2 = other.points[off - 2]
-        let pt3 = other.points[off - 3]
-        off -= 3
-        self.cubic_to(pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y)
-      }
-      PathVerb::Close => ()
-    }
-    i -= 1
+  self.reserve(verbs, points)
+  let from = other.verbs
+  let to = self.verbs
+  let at = self.verb_count
+  for i in 0..<verbs {
+    to[at + i] = from[verbs - i]
   }
+  let from = other.points
+  let to = self.points
+  let at = self.point_count
+  for i in 0..<points {
+    to[at + i] = from[points - 1 - i]
+  }
+  self.verb_count += verbs
+  self.point_count += points
+  self.full = -1
 }
 
 ///|
 pub fn PathBuilder::clear(self : PathBuilder) -> Unit {
-  self.verbs.clear()
-  self.points.clear()
+  self.verb_count = 0
+  self.point_count = 0
   self.last_move_to_index = 0
   self.move_to_required = true
+  self.full = -1
 }
 
 ///|
-/// The path made (None when it is empty, a lone move, or its bounds are not finite).
+/// The path made (None when it is empty, a lone move, or its bounds are not finite). It has the builder's arrays: the
+/// builder begins anew.
 pub fn PathBuilder::finish(self : PathBuilder) -> Option[Path] {
-  if self.is_empty() || self.verbs.length() == 1 {
+  let verbs = self.verbs
+  let points = self.points
+  verbs.truncate(self.verb_count)
+  points.truncate(self.point_count)
+  self.verbs = []
+  self.points = []
+  self.clear()
+  if verbs.length() <= 1 {
     return Option::None
   }
-  match Rect::from_points(self.points) {
-    Some(bounds) => Some(Path::{ bounds: bounds, verbs: self.verbs.copy(), points: self.points.copy() })
+  match Rect::from_points(points) {
+    Some(bounds) => Some(Path::{ bounds: bounds, verbs: verbs, points: points })
     Option::None => Option::None
   }
 }

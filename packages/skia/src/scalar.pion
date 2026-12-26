@@ -30,7 +30,7 @@ import "dmath"
 
 ///|
 fn fin(x : Float) -> Bool {
-  !(x.is_nan() || x.is_inf())
+  (x.reinterpret_as_int() & 0x7F800000) != 0x7F800000
 }
 
 ///|
@@ -127,15 +127,7 @@ fn almost_dequal_ulps(a : Float, b : Float) -> Bool {
 ///|
 /// Rust's `x as i32`: saturating, NaN to 0.
 fn f2i(x : Float) -> Int {
-  if x.is_nan() {
-    0
-  } else if x >= 2147483648.0 {
-    2147483647
-  } else if x <= -2147483648.0 {
-    -2147483648
-  } else {
-    x.to_double().to_int()
-  }
+  x.to_int()
 }
 
 ///|
@@ -174,18 +166,24 @@ fn saturate_i32(x : Float) -> Int {
 }
 
 ///|
+/// A side of a rect as a whole number, no further off than `side_max`: what lies between any two is an Int.
+fn saturate_side(x : Double) -> Int {
+  d2i(x.max(-side_max).min(side_max))
+}
+
+///|
 fn saturate_floor(x : Float) -> Int {
-  saturate_i32(x.floor())
+  saturate_side(x.floor().to_double())
 }
 
 ///|
 fn saturate_ceil(x : Float) -> Int {
-  saturate_i32(x.ceil())
+  saturate_side(x.ceil().to_double())
 }
 
 ///|
 fn saturate_round(x : Float) -> Int {
-  saturate_i32(x.floor() + 0.5)
+  saturate_side((x.floor() + 0.5).to_double())
 }
 
 ///|

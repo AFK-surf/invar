@@ -1,6 +1,5 @@
 import "collections"
 
-
 // tiny-skia's geometry (path/src/lib.rs Point): points, integer and float rects, sizes.
 
 ///|
@@ -33,20 +32,14 @@ pub fn Point::is_finite(self : Point) -> Bool {
 }
 
 ///|
-fn Point::almost_equal(self : Point, other : Point) -> Bool {
-  !(mbt_op_sub_Point(self, other)).can_normalize()
-}
-
-///|
 fn Point::equals_within_tolerance(self : Point, other : Point, tolerance : Float) -> Bool {
   is_nearly_zero_within(self.x - other.x, tolerance) &&
   is_nearly_zero_within(self.y - other.y, tolerance)
 }
 
 ///|
-/// The point at length 1 (Point::normalize), None where it cannot be (zero, or not finite: Rust's false, and the
-/// point zeroed).
-pub fn Point::normalized(self : Point) -> Option[Point] {
+/// The point at length 1 (Point::normalize), zero where it cannot be (zero, or not finite), as Rust leaves it.
+pub fn Point::normalized(self : Point) -> Point {
   set_length_from(self.x, self.y, 1.0)
 }
 
@@ -68,8 +61,8 @@ pub fn Point::length(self : Point) -> Float {
 }
 
 ///|
-/// The point at `length` (Point::set_length), None where it cannot be.
-pub fn Point::with_length(self : Point, length : Float) -> Option[Point] {
+/// The point at `length` (Point::set_length), zero where it cannot be.
+pub fn Point::with_length(self : Point, length : Float) -> Point {
   set_length_from(self.x, self.y, length)
 }
 
@@ -116,28 +109,18 @@ fn Point::rotated_ccw(self : Point) -> Point {
 }
 
 ///|
-/// (x, y) at `length` (set_point_length, in doubles: no overflow); None where it cannot be (Rust zeroes the point and
-/// says false).
-fn set_length_from(x : Float, y : Float, length : Float) -> Option[Point] {
-  match set_length_from_orig(x, y, length) {
-    Some((p, _)) => Some(p)
-    Option::None => Option::None
-  }
-}
-
-///|
-/// The same, with the length it had.
-fn set_length_from_orig(x : Float, y : Float, length : Float) -> Option[(Point, Float)] {
+/// (x, y) at `length` (set_point_length, in doubles: no overflow); zero where it cannot be, as Rust leaves the point.
+fn set_length_from(x : Float, y : Float, length : Float) -> Point {
   let xx = x.to_double()
   let yy = y.to_double()
-  let dmag = (xx * xx + yy * yy).sqrt()
-  let dscale = length.to_double() / dmag
-  let x = x * fd(dscale)
-  let y = y * fd(dscale)
-  if !fin(x) || !fin(y) || (x == 0.0 && y == 0.0) {
-    return Option::None
+  let scale = fd(length.to_double() / (xx * xx + yy * yy).sqrt())
+  let x = x * scale
+  let y = y * scale
+  if fin(x) && fin(y) {
+    Point::{ x: x, y: y }
+  } else {
+    Point::zero()
   }
-  Some((Point::{ x: x, y: y }, fd(dmag)))
 }
 
 ///|
@@ -367,65 +350,47 @@ pub fn Rect::join(self : Rect, other : Rect) -> Option[Rect] {
 }
 
 ///|
-/// The bounds of `points` (Rect::from_points: the f32x4 run, its lanes min'd and max'd as SIMD does, no NaN rule).
+/// The bounds of `points` (Rect::from_points); None where there are none, or one of them is not finite.
 pub fn Rect::from_points(points : Array[Point]) -> Option[Rect] {
-  let n = points.length()
-  match n {
-    0 => return Option::None
-    1 => return Rect::from_xywh(points[0].x, points[0].y, 0.0, 0.0)
-    2 => {
-      let x0 = points[0].x
-      let y0 = points[0].y
-      let x1 = points[1].x
-      let y1 = points[1].y
-      let (l, r) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
-      let (t, b) = if y0 < y1 { (y0, y1) } else { (y1, y0) }
-      return Rect::from_ltrb(l, t, r, b)
+  bounds_of(points, 0, points.length())
+}
+
+///|
+/// The bounds of `n` of the points from `at` on; None where there is none, or one of them is not finite.
+fn bounds_of(points : Array[Point], at : Int, n : Int) -> Option[Rect] {
+  if n == 0 {
+    return Option::None
+  }
+  let first = points[at]
+  let mut left = first.x
+  let mut top = first.y
+  let mut right = left
+  let mut bottom = top
+  for i in at..<(at + n) {
+    let p = points[i]
+    let x = p.x
+    let y = p.y
+    // what is neither to the one side nor to the other is not a number
+    if x >= left {
+      if x > right {
+        right = x
+      }
+    } else if x < left {
+      left = x
+    } else {
+      return Option::None
     }
-    _ => ()
-  }
-  let min = FixedArray::make(4, Float::from_double(0.0))
-  let max = FixedArray::make(4, Float::from_double(0.0))
-  let mut offset = 0
-  if (n & 1) != 0 {
-    let pt = points[0]
-    min[0] = pt.x
-    min[1] = pt.y
-    min[2] = pt.x
-    min[3] = pt.y
-    offset = 1
-  } else {
-    min[0] = points[0].x
-    min[1] = points[0].y
-    min[2] = points[1].x
-    min[3] = points[1].y
-    offset = 2
-  }
-  for i in 0..<4 {
-    max[i] = min[i]
-  }
-  let accum = FixedArray::make(4, Float::from_double(0.0))
-  while offset != n {
-    let xy = [points[offset].x, points[offset].y, points[offset + 1].x, points[offset + 1].y]
-    for i in 0..<4 {
-      accum[i] = accum[i] * xy[i]
-      // (SIMD min/max: b where b < a, else a; a NaN in `xy` is not taken, one in `min` stays)
-      min[i] = if xy[i] < min[i] { xy[i] } else { min[i] }
-      max[i] = if max[i] < xy[i] { xy[i] } else { max[i] }
-    }
-    offset += 2
-  }
-  let mut all_finite = true
-  for i in 0..<4 {
-    if !(accum[i] * 0.0 == 0.0) {
-      all_finite = false
+    if y >= top {
+      if y > bottom {
+        bottom = y
+      }
+    } else if y < top {
+      top = y
+    } else {
+      return Option::None
     }
   }
-  if all_finite {
-    Rect::from_ltrb(fmin(min[0], min[2]), fmin(min[1], min[3]), fmax(max[0], max[2]), fmax(max[1], max[3]))
-  } else {
-    Option::None
-  }
+  Rect::from_ltrb(left, top, right, bottom)
 }
 
 ///|

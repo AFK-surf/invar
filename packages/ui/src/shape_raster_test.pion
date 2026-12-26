@@ -1985,9 +1985,10 @@ fn sr_exact_match(
 
 ///|
 test "shape_raster: keep_shape_cache isolates exact geometry, scales, tile widths, and frame hash" {
-  // 1. 1x same outer 20x16 bounds with differing internal vertical edge (12.1249 vs 12.1251)
-  let step_a = paint::shape_of([([2.0, 2.0, 14.1249, 2.0, 14.1249, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
-  let step_b = paint::shape_of([([2.0, 2.0, 14.1251, 2.0, 14.1251, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+  // 1. 1x same outer 20x16 bounds with differing internal vertical edge (14.1328 vs 14.1329, a 64th of a pixel
+  // apart as skia counts what they cover)
+  let step_a = paint::shape_of([([2.0, 2.0, 14.1328, 2.0, 14.1328, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+  let step_b = paint::shape_of([([2.0, 2.0, 14.1329, 2.0, 14.1329, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
   let cold_step_a = sr_draw_exact_case(step_a, 1.0, false, 14.5, 9.0)
   let cold_step_b = sr_draw_exact_case(step_b, 1.0, false, 14.5, 9.0)
   debug_assert(cold_step_a.2.to_bits() != cold_step_b.2.to_bits(), "cold 1x internal edge must differ")

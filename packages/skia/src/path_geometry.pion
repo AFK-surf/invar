@@ -418,213 +418,139 @@ fn calc_cubic_precision(src : Array[Point]) -> Float {
 // ── conics ────────────────────────────────────────────────────────────
 
 ///|
-struct Conic {
-  points : Array[Point]
-  weight : Float
-}
-
-///|
-fn Conic::new(pt0 : Point, pt1 : Point, pt2 : Point, weight : Float) -> Conic {
-  Conic::{ points: [pt0, pt1, pt2], weight: weight }
-}
-
-///|
-fn Conic::compute_quad_pow2(self : Conic, tolerance : Float) -> Option[Int] {
-  if tolerance < 0.0 || !fin(tolerance) {
-    return Option::None
-  }
-  if !self.points[0].is_finite() || !self.points[1].is_finite() || !self.points[2].is_finite() {
-    return Option::None
-  }
-  let a = self.weight - 1.0
-  let k : Float = a / (4.0 * (2.0 + a))
-  let x = k * (self.points[0].x - 2.0 * self.points[1].x + self.points[2].x)
-  let y = k * (self.points[0].y - 2.0 * self.points[1].y + self.points[2].y)
-  let mut error = (x * x + y * y).sqrt()
-  let mut pow2 = 0
-  for _ in 0..<4 {
-    if error <= tolerance {
-      break
-    }
-    error = error * 0.25
-    pow2 += 1
-  }
-  Some(if pow2 < 1 { 1 } else { pow2 })
-}
-
-///|
-fn Conic::chop_into_quads_pow2(self : Conic, pow2 : Int, points : Array[Point]) -> Int {
-  points[0] = self.points[0]
-  ignore(subdivide(self, points, 1, pow2))
-  let quad_count = 1 << pow2
-  let pt_count = 2 * quad_count + 1
-  let mut any = false
-  for i in 0..<pt_count {
-    if !points[i].is_finite() {
-      any = true
-    }
-  }
-  if any {
-    for i in 1..<(pt_count - 1) {
-      points[i] = self.points[1]
-    }
-  }
-  1 << pow2
-}
-
-///|
-fn Conic::chop(self : Conic) -> (Conic, Conic) {
-  let s = invert(1.0 + self.weight)
-  let scale = Point::from_xy(s, s)
-  let new_w = subdivide_weight_value(self.weight)
-  let p0 = self.points[0]
-  let p1 = self.points[1]
-  let p2 = self.points[2]
-  let ww = Point::from_xy(self.weight, self.weight)
-  let wp1 = mbt_op_mul_Point(ww, p1)
-  let m = mbt_op_mul_Point(mbt_op_mul_Point((mbt_op_add_Point(mbt_op_add_Point(p0, times_2(wp1)), p2)), scale), Point::from_xy(0.5, 0.5))
-  let mut m_pt = m
-  if !m_pt.is_finite() {
-    let w_d = self.weight.to_double()
-    let w_2 = w_d * 2.0
-    let scale_half = 1.0 / (1.0 + w_d) * 0.5
-    m_pt = Point::{
-      x: fd((self.points[0].x.to_double() + w_2 * self.points[1].x.to_double() + self.points[2].x.to_double()) *
-        scale_half),
-      y: fd((self.points[0].y.to_double() + w_2 * self.points[1].y.to_double() + self.points[2].y.to_double()) *
-        scale_half),
-    }
-  }
-  (Conic::{ points: [self.points[0], mbt_op_mul_Point((mbt_op_add_Point(p0, wp1)), scale), m_pt], weight: new_w }, Conic::{ points: [m_pt, mbt_op_mul_Point((mbt_op_add_Point(wp1, p2)), scale), self.points[2]], weight: new_w })
-}
-
-///|
-/// The unit arc from `u_start` to `u_stop` in `dir` as conics, mapped by `user_transform` (Conic::build_unit_arc).
-fn Conic::build_unit_arc(u_start : Point, u_stop : Point, dir : PathDirection, user_transform : Transform) -> Option[Array[Conic]] {
-  let x = u_start.dot(u_stop)
-  let mut y = u_start.cross(u_stop)
-  let abs_y = y.abs()
-  if abs_y <= scalar_nearly_zero &&
-  x > 0.0 &&
-  ((y >= 0.0 && dir == .CW) || (y <= 0.0 && dir == .CCW)) {
-    return Option::None
-  }
-  if dir == .CCW {
-    y = -y
-  }
-  let mut quadrant = 0
-  if y == 0.0 {
-    quadrant = 2
-  } else if x == 0.0 {
-    quadrant = if y > 0.0 { 1 } else { 3 }
-  } else {
-    if y < 0.0 {
-      quadrant += 2
-    }
-    if (x < 0.0) != (y < 0.0) {
-      quadrant += 1
-    }
-  }
-  let qp = [
-    Point::from_xy(1.0, 0.0),
-    Point::from_xy(1.0, 1.0),
-    Point::from_xy(0.0, 1.0),
-    Point::from_xy(-1.0, 1.0),
-    Point::from_xy(-1.0, 0.0),
-    Point::from_xy(-1.0, -1.0),
-    Point::from_xy(0.0, -1.0),
-    Point::from_xy(1.0, -1.0),
-  ]
-  let dst : Array[Conic] = []
-  for i in 0..<quadrant {
-    dst.push(Conic::new(qp[i * 2], qp[i * 2 + 1], qp[(i * 2 + 2) % 8], scalar_root_2_over_2))
-  }
-  let final_pt = Point::from_xy(x, y)
-  let last_q = qp[quadrant * 2]
-  let dot = last_q.dot(final_pt)
-  if dot < 1.0 {
-    let cos_theta_over_2 : Float = (Float::from_double(1.0) + dot) / 2.0
-    let cos_theta_over_2 = cos_theta_over_2.sqrt()
-    // (set_length: a point it cannot be stays as it was zeroed)
-    let off_curve = match Point::from_xy(last_q.x + x, last_q.y + y).with_length(invert(cos_theta_over_2)) {
-      Some(p) => p
-      None => Point::zero()
-    }
-    if !last_q.almost_equal(off_curve) {
-      dst.push(Conic::new(last_q, off_curve, final_pt, cos_theta_over_2))
-    }
-  }
-  let mut transform = Transform::from_sin_cos(u_start.y, u_start.x)
-  if dir == .CCW {
-    transform = transform.pre_scale(1.0, -1.0)
-  }
-  transform = transform.post_concat(user_transform)
-  for c in dst {
-    transform.map_points(c.points)
-  }
-  if dst.is_empty() {
-    Option::None
-  } else {
-    Some(dst)
-  }
-}
-
-///|
-fn subdivide_weight_value(w : Float) -> Float {
-  let v : Float = 0.5 + w * 0.5
-  v.sqrt()
-}
-
-///|
-/// Writes `src` cut 2^level times as quads' points into `points` from `at`; where it ended.
-fn subdivide(src : Conic, points : Array[Point], at : Int, level : Int) -> Int {
-  if level == 0 {
-    points[at] = src.points[1]
-    points[at + 1] = src.points[2]
-    at + 2
-  } else {
-    let (d0, d1) = src.chop()
-    let start_y = src.points[0].y
-    let end_y = src.points[2].y
-    if between(start_y, src.points[1].y, end_y) {
-      let mid_y = d0.points[2].y
-      if !between(start_y, mid_y, end_y) {
-        let closer_y = if (mid_y - start_y).abs() < (mid_y - end_y).abs() { start_y } else { end_y }
-        d0.points[2] = Point::{ x: d0.points[2].x, y: closer_y }
-        d1.points[0] = Point::{ x: d1.points[0].x, y: closer_y }
-      }
-      if !between(start_y, d0.points[1].y, d0.points[2].y) {
-        d0.points[1] = Point::{ x: d0.points[1].x, y: start_y }
-      }
-      if !between(d1.points[0].y, d1.points[1].y, end_y) {
-        d1.points[1] = Point::{ x: d1.points[1].x, y: end_y }
-      }
-    }
-    let at = subdivide(d0, points, at, level - 1)
-    subdivide(d1, points, at, level - 1)
-  }
-}
-
-///|
 fn between(a : Float, b : Float, c : Float) -> Bool {
   (a - b) * (c - b) <= 0.0
 }
 
 ///|
-struct AutoConicToQuads {
-  points : Array[Point]
-  len : Int
+/// The conic from the last point by (x1, y1) to (x, y), as quads within a quarter of a pixel of it.
+fn PathBuilder::conic_to(self : PathBuilder, x1 : Float, y1 : Float, x : Float, y : Float, weight : Float) -> Unit {
+  if !(weight > 0.0) {
+    self.line_to(x, y)
+  } else if !fin(weight) {
+    self.line_to(x1, y1)
+    self.line_to(x, y)
+  } else if weight == 1.0 {
+    self.quad_to(x1, y1, x, y)
+  } else {
+    if self.point_count > self.full {
+      self.make_room()
+    }
+    let at = self.point_count
+    let last = self.points[at - 1]
+    let x0 = last.x
+    let y0 = last.y
+    // so far out that a float may not hold what is made of it
+    let far = !(x0.abs() + y0.abs() + x1.abs() + y1.abs() + x.abs() + y.abs() < 1.0e18)
+    if far && (!fin(x0 * y0) || !fin(x1 * y1) || !fin(x * y)) {
+      return
+    }
+    // (Conic::compute_quad_pow2: at least 1)
+    let a = weight - 1.0
+    let k = a / (4.0 * (2.0 + a))
+    let dx = k * (x0 - 2.0 * x1 + x)
+    let dy = k * (y0 - 2.0 * y1 + y)
+    let mut error = (dx * dx + dy * dy).sqrt() * 0.25
+    let mut level = 1
+    while level < 4 && !(error <= 0.25) {
+      error = error * 0.25
+      level += 1
+    }
+    self.conic_quads(x0, y0, x1, y1, x, y, weight, level)
+    // where a cut is past it, every point between the ends is the conic's own middle one
+    let made = self.point_count - at - 1
+    if far && bounds_of(self.points, at, made).is_none() {
+      for i in 0..<made {
+        self.points[at + i] = Point::from_xy(x1, y1)
+      }
+    }
+  }
 }
 
 ///|
-fn AutoConicToQuads::compute(pt0 : Point, pt1 : Point, pt2 : Point, weight : Float) -> Option[AutoConicToQuads] {
-  let conic = Conic::new(pt0, pt1, pt2, weight)
-  match conic.compute_quad_pow2(0.25) {
-    Some(pow2) => {
-      let points = Array::make(64, Point::zero())
-      let len = conic.chop_into_quads_pow2(pow2, points)
-      Some(AutoConicToQuads::{ points: points, len: len })
-    }
-    Option::None => Option::None
+/// The conic cut in two, and each half again until `level` cuts are made: a quad a piece. One that goes one way in y
+/// gives pieces that do.
+fn PathBuilder::conic_quads(self : PathBuilder, x0 : Float, y0 : Float, x1 : Float, y1 : Float, x2 : Float, y2 : Float, weight : Float, level : Int) -> Unit {
+  let scale = invert(1.0 + weight)
+  let wx = weight * x1
+  let wy = weight * y1
+  let mut x = (x0 + (wx + wx) + x2) * scale * 0.5
+  let mut y = (y0 + (wy + wy) + y2) * scale * 0.5
+  if !fin(x * y) {
+    let w = weight.to_double()
+    let scale = 1.0 / (1.0 + w) * 0.5
+    x = fd((x0.to_double() + w * 2.0 * x1.to_double() + x2.to_double()) * scale)
+    y = fd((y0.to_double() + w * 2.0 * y1.to_double() + y2.to_double()) * scale)
   }
+  let mut before = (y0 + wy) * scale
+  let mut after = (wy + y2) * scale
+  if between(y0, y1, y2) {
+    if !between(y0, y, y2) {
+      y = if (y - y0).abs() < (y - y2).abs() { y0 } else { y2 }
+    }
+    if !between(y0, before, y) {
+      before = y0
+    }
+    if !between(y, after, y2) {
+      after = y2
+    }
+  }
+  if level == 1 {
+    self.quad_to((x0 + wx) * scale, before, x, y)
+    self.quad_to((wx + x2) * scale, after, x2, y2)
+  } else {
+    let half = half(1.0f + weight).sqrt()
+    self.conic_quads(x0, y0, (x0 + wx) * scale, before, x, y, half, level - 1)
+    self.conic_quads(x, y, (wx + x2) * scale, after, x2, y2, half, level - 1)
+  }
+}
+
+///|
+/// The arc round `pivot` at `radius` from the unit vector `start` to `stop`, turning in `dir`, after the point it
+/// starts from (Conic::build_unit_arc). False where the two are one direction: no arc.
+fn PathBuilder::arc_to(self : PathBuilder, pivot : Point, start : Point, stop : Point, dir : PathDirection, radius : Float) -> Bool {
+  // seen with `start` at (1, 0) and the turn clockwise, it stops at (x, y)
+  let turn : Float = if dir == .CW { 1.0 } else { -1.0 }
+  let x = start.dot(stop)
+  let y = start.cross(stop) * turn
+  if x > 0.0 && y >= 0.0 && y <= scalar_nearly_zero {
+    return false
+  }
+  let sx = radius * start.x
+  let ky = radius * start.y
+  let kx = -ky * turn
+  let sy = sx * turn
+  let quadrants = if y == 0.0 {
+    2
+  } else if x == 0.0 {
+    if y > 0.0 { 1 } else { 3 }
+  } else if y > 0.0 {
+    if x > 0.0 { 0 } else { 1 }
+  } else if x < 0.0 {
+    2
+  } else {
+    3
+  }
+  // (u, v): where the quadrant begins
+  let mut u : Float = 1.0
+  let mut v : Float = 0.0
+  for _ in 0..<quadrants {
+    let mx = u - v
+    let my = v + u
+    let to_u = -v
+    let to_v = u
+    self.conic_to(mx * sx + my * kx + pivot.x, mx * ky + my * sy + pivot.y, to_u * sx + to_v * kx + pivot.x, to_u * ky + to_v * sy + pivot.y, scalar_root_2_over_2)
+    u = to_u
+    v = to_v
+  }
+  let dot = u * x + v * y
+  if dot < 1.0 {
+    let weight = half(1.0f + dot).sqrt()
+    let mid = set_length_from(u + x, v + y, invert(weight))
+    if mid.x != u || mid.y != v {
+      self.conic_to(mid.x * sx + mid.y * kx + pivot.x, mid.x * ky + mid.y * sy + pivot.y, x * sx + y * kx + pivot.x, x * ky + y * sy + pivot.y, weight)
+      return true
+    }
+  }
+  quadrants > 0
 }
