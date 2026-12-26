@@ -1,0 +1,681 @@
+// `lg::Segmented` and its owner: the thumb rests where `selected` says, whatever was asked for by hand or by key.
+
+import "signals"
+import "ui"
+import "view"
+
+let seg_words : Array[String] = ["Day", "Week", "Month"]
+
+fn seg_drag_of(first : Int) -> DampedDrag {
+  DampedDrag::new(first.to_double(), lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+}
+
+fn seg_page(finger~ : Bool = false, build : (view::View) -> Unit) -> ui::Tester {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  lg_case(build, finger=finger)
+}
+
+fn seg_case(
+  into selected : view::Live[Int],
+  on_select : (Int) -> Unit,
+  labels~ : () -> Array[String] = fn() { seg_words },
+  drag? : DampedDrag,
+  finger~ : Bool = false,
+  lens~ : Bool = true,
+) -> ui::Tester {
+  seg_page(finger=finger, fn(p : view::View) -> Unit {
+    Segmented(p, labels_by=labels, selected=selected, on_select=on_select, width=270.0, drag?=drag, lens=lens) |> ignore
+  })
+}
+
+fn seg_done(t : ui::Tester) -> Unit {
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn seg_mid(t : ui::Tester, name : String) -> (Double, Double) {
+  let r = require_drawn(t, name, view::Role::Tab)
+  (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A press long enough for the lens to come up and the thumb to be most of the way to the finger as it lifts.
+fn seg_tap(t : ui::Tester, name : String) -> Unit {
+  let (x, y) = seg_mid(t, name)
+  t.press_at(x, y)
+  t.run_for(80.0)
+  t.release(x, y)
+}
+
+/// Held long enough for the thumb to have come to rest under the finger.
+fn seg_drag_held(t : ui::Tester, from : String, to : String) -> Unit {
+  let (x, y) = seg_mid(t, from)
+  t.press_at(x, y)
+  t.run_for(60.0)
+  t.move_to(seg_mid(t, to).0, y)
+  t.run_for(500.0)
+}
+
+fn seg_drag(t : ui::Tester, from : String, to : String) -> Unit {
+  seg_drag_held(t, from, to)
+  let (x, y) = seg_mid(t, to)
+  t.release(x, y)
+}
+
+fn seg_thumb_is_on(t : ui::Tester, name : String, saying : String) -> Unit {
+  let label = require_drawn(t, name, view::Role::Tab)
+  let (x, _, w, _) = p0_seg_thumb_rect(t)
+  debug_assert((x - label.x).abs() < 0.5 && (w - label.w).abs() < 0.5, "\{saying}: the thumb must be on \{name} (x \{label.x}), it is at \{x}")
+}
+
+/// All of it settled: the thumb on the label `name`, no lens left up, nothing still moving.
+fn seg_rests_on(t : ui::Tester, name : String, saying : String) -> Unit {
+  t.run_shown(springs_out)
+  seg_thumb_is_on(t, name, saying)
+  debug_assert(lg_max_droplet_width(t, -48.0) == 0.0, "\{saying}: no lens may stay up")
+  assert_apple_ui(t, label=saying)
+  t.assert_idle()
+}
+
+fn seg_node_of(dd : DampedDrag) -> view::View {
+  match dd.node.v {
+    Some(n) => n
+    None => panic("a drag moves with its control's node")
+  }
+}
+
+test "lg_segmented_thumb_goes_back_from_a_refused_choice" {
+  for finger in [false, true] {
+    for lens in [true, false] {
+      let saying = "finger=\{finger} lens=\{lens}"
+      let asked : Array[Int] = []
+      let t = seg_case(signals::signal(0), fn(i) { asked.push(i) }, finger=finger, lens=lens)
+      seg_tap(t, "Month")
+      seg_rests_on(t, "Day", "\{saying}: a refused tap")
+      seg_drag(t, "Day", "Month")
+      seg_rests_on(t, "Day", "\{saying}: a refused drag")
+      // Refused once, it can be asked for again.
+      seg_tap(t, "Month")
+      seg_rests_on(t, "Day", "\{saying}: the same tap again")
+      debug_assert(asked == [2, 2, 2], "\{saying}: each gesture asks once")
+      seg_done(t)
+    }
+  }
+}
+
+test "lg_segmented_refused_thumb_turns_back_at_once_with_its_lens" {
+  for dragged in [false, true] {
+    let dd = seg_drag_of(0)
+    let t = seg_case(signals::signal(0), fn(_i) { () }, drag=dd)
+    if dragged { seg_drag(t, "Day", "Month") } else { seg_tap(t, "Month") }
+    let n = seg_node_of(dd)
+    let mut was = dd.value(n)
+    debug_assert(was > 1.0, "dragged=\{dragged}: the thumb had gone with the finger")
+    while was > 0.4 {
+      debug_assert(dd.pressing(), "dragged=\{dragged}: the lens stays up on the way back, it went down at \{was}")
+      debug_assert(dragged || dd.velocity(n) == 0.0, "a refused tap launches no jelly")
+      t.run_for(16.0)
+      let at = dd.value(n)
+      debug_assert(at < was, "dragged=\{dragged}: the thumb goes back only, from \{was} to \{at}")
+      was = at
+    }
+    seg_rests_on(t, "Day", "dragged=\{dragged}")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_thumb_goes_where_the_owner_sends_a_choice" {
+  let selected = signals::signal(0)
+  let asked : Array[Int] = []
+  let t = seg_case(selected, fn(i) { asked.push(i); selected.set(1) })
+  seg_tap(t, "Month")
+  seg_rests_on(t, "Week", "a tap sent to another segment")
+  seg_drag(t, "Week", "Day")
+  seg_rests_on(t, "Week", "a drag sent back to where it began")
+  debug_assert(asked == [2, 0], "each gesture asks once")
+  seg_done(t)
+}
+
+test "lg_segmented_choice_taken_moves_the_thumb_on_without_a_turn" {
+  // Taken at once, or shown at once and saved later.
+  for shown_first in [false, true] {
+    for dragged in [false, true] {
+      let saying = "dragged=\{dragged} shown first=\{shown_first}"
+      let chosen = signals::signal(0)
+      let shown = signals::optimistic(fn() { chosen.get() })
+      let unsaved : Array[() -> Unit] = []
+      let asked : Array[Int] = []
+      let dd = seg_drag_of(0)
+      let t = seg_case(shown, fn(i) {
+        asked.push(i)
+        if shown_first { unsaved.push(shown.set_value(i)) } else { chosen.set(i) }
+      }, drag=dd)
+      if dragged { seg_drag(t, "Day", "Month") } else { seg_tap(t, "Month") }
+      let n = seg_node_of(dd)
+      let mut was = dd.value(n)
+      for _ in 0..<20 {
+        t.run_for(16.0)
+        let at = dd.value(n)
+        debug_assert(at >= was, "\{saying}: the thumb goes on only, from \{was} to \{at}")
+        was = at
+      }
+      seg_rests_on(t, "Month", saying)
+      debug_assert(asked == [2], "\{saying}: asked once")
+      for take_back in unsaved {
+        take_back()
+        seg_rests_on(t, "Day", "\{saying}: not saved after all")
+      }
+      seg_done(t)
+    }
+  }
+}
+
+test "lg_segmented_choice_taken_later" {
+  // While the lens is still up from the tap, it stays up till the thumb is there.
+  for late in [16.0, 48.0, 96.0] {
+    let selected = signals::signal(0)
+    let dd = seg_drag_of(0)
+    let t = seg_case(selected, fn(_i) { () }, drag=dd)
+    seg_tap(t, "Month")
+    t.run_for(late)
+    selected.set(2)
+    let n = seg_node_of(dd)
+    for _ in 0..<20 {
+      debug_assert(dd.pressing() || dd.value(n) > 1.6, "taken \{late} ms later: the lens went down on the way, at \{dd.value(n)}")
+      t.run_for(16.0)
+    }
+    seg_rests_on(t, "Month", "taken \{late} ms later")
+    seg_done(t)
+  }
+  // Long after, the thumb has gone back and slides there.
+  let selected = signals::signal(0)
+  let t = seg_case(selected, fn(_i) { () })
+  seg_tap(t, "Month")
+  seg_rests_on(t, "Day", "not taken yet")
+  selected.set(2)
+  seg_rests_on(t, "Month", "taken after the thumb went back")
+  seg_done(t)
+}
+
+test "lg_segmented_lens_its_owner_holds_stays_up" {
+  // (`drag=` is the owner's too: a lens it holds up itself is not the control's to let down as the choice moves)
+  let selected = signals::signal(0)
+  let dd = seg_drag_of(0)
+  let t = seg_case(selected, fn(_i) { () }, drag=dd)
+  let n = seg_node_of(dd)
+  dd.press()
+  t.run_for(200.0)
+  selected.set(2)
+  t.run_shown(springs_out)
+  debug_assert(dd.value(n) == 2.0 && dd.pressed(n) == 1.0, "the thumb is on Month with its lens up: at \{dd.value(n)}, pressed \{dd.pressed(n)}")
+  dd.release()
+  seg_rests_on(t, "Month", "let down by its owner")
+  seg_done(t)
+}
+
+test "lg_segmented_keeps_the_application_press_across_a_gesture" {
+  // The application takes the lens before the press (0), during it (1), or inside on_select
+  // before (2) or after (3) updating the selection.
+  for taken in 0..<4 {
+    for dragged in [false, true] {
+      let saying = "taken=\{taken} dragged=\{dragged}"
+      let selected = signals::signal(0)
+      let asked : Array[Int] = []
+      let dd = seg_drag_of(0)
+      let t = seg_case(selected, fn(i) {
+        asked.push(i)
+        if asked.length() == 1 && taken == 2 { dd.press() }
+        selected.set(i)
+        if asked.length() == 1 && taken == 3 { dd.press() }
+      }, drag=dd)
+      if taken == 0 { dd.press() }
+      t.run_for(200.0)
+      let (x, y) = seg_mid(t, "Month")
+      t.press_at(if dragged { seg_mid(t, "Day").0 } else { x }, y)
+      t.run_for(60.0)
+      if dragged { t.move_to(x, y) }
+      if taken == 1 { dd.press() }
+      t.run_for(40.0)
+      t.release(x, y)
+      debug_assert(asked == [2], "Month requested once")
+      t.run_shown(springs_out)
+      let n = seg_node_of(dd)
+      debug_assert(dd.value(n) == 2.0 && dd.pressed(n) == 1.0, "\{saying}: on Month with its lens up, it is at \{dd.value(n)}, pressed \{dd.pressed(n)}")
+      dd.release()
+      seg_rests_on(t, "Month", "\{saying}: let down by its owner")
+      // The next one is a finger's own again.
+      if dragged { seg_drag(t, "Month", "Day") } else { seg_tap(t, "Day") }
+      seg_rests_on(t, "Day", "\{saying}: by a finger after that")
+      seg_done(t)
+    }
+  }
+  // The application still owns the press when a replacement control attaches.
+  let shown = signals::signal(true)
+  let selected = signals::signal(0)
+  let dd = seg_drag_of(0)
+  let t = seg_page(fn(p : view::View) -> Unit {
+    p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+      Segmented(b, labels=seg_words, selected=selected, on_select=fn(_i) { () }, width=270.0, drag=dd) |> ignore
+    })
+  })
+  dd.press()
+  for on in [false, true] {
+    shown.set(on)
+    t.run_shown(springs_out)
+  }
+  debug_assert(dd.pressed(seg_node_of(dd)) == 1.0, "up on the next control")
+  dd.release()
+  seg_rests_on(t, "Day", "let down by its owner on the next control")
+  seg_done(t)
+}
+
+test "lg_segmented_honors_an_application_release_when_the_control_goes_away" {
+  for wait in [0.0, 16.0] {
+    let chosen = signals::signal(0)
+    let visible = signals::signal(true)
+    let dd = seg_drag_of(0)
+    let t = seg_page(fn(p : view::View) -> Unit {
+      p.show(fn() { visible.get() }, fn(b : view::View) -> Unit {
+        Segmented(b, labels=seg_words, selected=chosen, on_select=fn(i) {
+          chosen.set(i)
+          dd.press()
+          dd.release()
+        }, width=270.0, drag=dd) |> ignore
+      })
+    })
+    seg_tap(t, "Month")
+    debug_assert(dd.letting_go.v.is_some(), "the application scheduled a release on the first control")
+    t.run_for(wait)
+    visible.set(false)
+    t.run_for(100.0)
+    visible.set(true)
+    debug_assert(!dd.pressing() && dd.letting_go.v is None, "the app released, pressing=\{dd.pressing()} pending=\{dd.letting_go.v.is_some()}")
+    seg_rests_on(t, "Month", "remount after explicit release")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_drag_kept_for_the_next_control" {
+  // Replace the control synchronously or after a gap. A shared drag must behave like a fresh one.
+  for kept in [true, false] {
+    for lens in [true, false] {
+      for dragged in [false, true] {
+        for swapped in [false, true] {
+          let saying = "kept=\{kept} lens=\{lens} dragged=\{dragged} swapped=\{swapped}"
+          let chosen = signals::signal(0)
+          let place = signals::signal(0)
+          let dd = seg_drag_of(0)
+          let asked : Array[Int] = []
+          let t = seg_page(fn(p : view::View) -> Unit {
+            for at in 0..<2 {
+              p.show(fn() { place.get() == at }, fn(b : view::View) -> Unit {
+                Segmented(b, labels=seg_words, selected=chosen, on_select=fn(i) {
+                  asked.push(i)
+                  chosen.set(i)
+                  signals::isolate_turn(fn() { place.set(if swapped { 1 - at } else { -1 }) })
+                }, width=270.0, drag?=if kept { Some(dd) } else { None }, lens=lens) |> ignore
+              })
+            }
+          })
+          // Exercise both orders of mounting the replacement and disposing the old control.
+          for name in ["Month", "Day"] {
+            if dragged { seg_drag(t, if name == "Day" { "Month" } else { "Day" }, name) } else { seg_tap(t, name) }
+            if !swapped {
+              t.run_shown(springs_out)
+              place.set(0)
+            }
+            seg_rests_on(t, name, "\{saying}: \{name}")
+            debug_assert(!dd.pressing() && dd.letting_go.v is None, "no pending press after remount")
+          }
+          debug_assert(asked == [2, 0], "one request per gesture across replacements")
+          seg_done(t)
+        }
+      }
+    }
+  }
+}
+
+test "lg_segmented_tap_launches_by_the_segments_passed" {
+  // (what was chosen, what is as a tap lifts, and how many labels are left then)
+  let peak_of = fn(kase : (Int, Int, Int)) -> Double {
+    let (before, after, left) = kase
+    let selected = signals::signal(before)
+    let labels = signals::signal(seg_words)
+    let dd = seg_drag_of(if before > 2 { 2 } else { before })
+    let t = seg_case(selected, fn(_i) {
+      selected.set(after)
+      if left == 2 { labels.set(["Day", "Week"]) }
+    }, labels=fn() { labels.get() }, drag=dd)
+    seg_tap(t, if before == 2 || before == 99 { "Week" } else { "Month" })
+    let n = seg_node_of(dd)
+    let mut peak = 0.0
+    for _ in 0..<16 {
+      peak = dmax(peak, dd.velocity(n).abs())
+      t.run_for(16.0)
+    }
+    seg_done(t)
+    peak
+  }
+  let one = peak_of((1, 2, 3))
+  let two = peak_of((0, 2, 3))
+  debug_assert(one > 0.5 && two > one + 0.2, "one segment launches at \{one}, two at \{two}")
+  for kase in [
+    ((1, 99, 3), one, "a choice past the last label is the last"),
+    ((99, 1, 3), one, "as is the one before"),
+    ((2, 99, 3), 0.0, "the last again"),
+    ((99, 2, 3), 0.0, "the last as before"),
+    ((0, 2, 2), one, "its label gone with it, the last left"),
+    ((1, 2, 2), 0.0, "the last left is where it was"),
+  ] {
+    let (at, launch, saying) = kase
+    let peak = peak_of(at)
+    debug_assert((peak - launch).abs() < 0.00001, "\{saying}: launched at \{peak}, not \{launch}")
+  }
+}
+
+test "lg_segmented_lens_let_go_of_at_speed_narrows_steadily" {
+  // The default sizes_across check catches a sudden width change after a fast drag.
+  // Exercise release, cancellation and an external change at different frame phases.
+  let drag = fn(hz : Double, finger : Bool, from : String, moves : Int, waits : Array[Double], moved : Bool, off : Bool) -> Unit {
+    let selected = signals::signal(0)
+    let t = seg_case(selected, fn(i) { selected.set(i) }, finger=finger)
+    if hz > 0.0 { t.set_frame_period(1000.0 / hz) }
+    let (x, y) = seg_mid(t, from)
+    let (to, _) = seg_mid(t, "Week")
+    let send = fn(phase : Int, x : Double) -> Unit {
+      if finger { t.touch(phase, x, y) } else if phase == 0 { t.press_at(x, y) } else if phase == 1 { t.move_to(x, y) } else { t.release(x, y) }
+    }
+    send(0, x)
+    t.run_for(60.0)
+    for k in 1..<(moves + 1) {
+      send(1, x + (to - x) * k.to_double() / moves.to_double())
+      if k < moves { t.run_for(8.0) }
+    }
+    for wait in waits {
+      t.run_for(wait)
+      if moved { selected.set(1) }
+    }
+    send(if off { 3 } else { 2 }, to)
+    seg_rests_on(t, "Week", "hz=\{hz} finger=\{finger} from \{from} moved=\{moved} off=\{off}")
+    seg_done(t)
+  }
+  for held in [208.0, 221.0, 234.0, 247.0] {
+    drag(60.0, true, "Day", 6, [held], false, false)
+  }
+  drag(60.0, false, "Month", 1, [80.0, 100.0], true, false)
+  for finger in [false, true] {
+    drag(0.0, finger, "Month", 1, [180.0, 100.0], true, false)
+  }
+  drag(0.0, true, "Month", 1, [180.0, 100.0], true, true)
+}
+
+test "lg_segmented_choice_taken_and_put_back_at_once" {
+  // The owner takes every choice, and its own watch puts back all but the one it allows: told before the control's
+  // watch or after it, `selected` ends as it was.
+  for first in [true, false] {
+    let selected = signals::signal(0)
+    let allowed = ui::ref_new(0)
+    let allow = fn(i : Int) -> Unit {
+      allowed.v = i
+      selected.set(i)
+    }
+    let t = seg_page(fn(p : view::View) -> Unit {
+      let put_back = fn() -> Unit {
+        p.reacts(fn() { selected.get() }, fn(i : Int) -> Unit { if i != allowed.v { selected.set(allowed.v) } }, at_start=false)
+      }
+      if first { put_back() }
+      Segmented(p, labels=seg_words, selected_by=fn() { selected.get() }, on_select=fn(i) { selected.set(i) }, width=270.0) |> ignore
+      if !first { put_back() }
+    })
+    seg_tap(t, "Month")
+    seg_rests_on(t, "Day", "told first=\{first}: put back")
+    allow(1)
+    seg_rests_on(t, "Week", "told first=\{first}: another allowed")
+    seg_tap(t, "Day")
+    seg_rests_on(t, "Week", "told first=\{first}: put back to that one")
+    // Allowed while a press is held on the thumb, whose own segment is then the one put back.
+    let (x, y) = seg_mid(t, "Week")
+    t.press_at(x, y)
+    t.run_for(80.0)
+    allow(2)
+    t.run_for(80.0)
+    t.release(x, y)
+    seg_rests_on(t, "Month", "told first=\{first}: put back as a press lifts")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_thumb_stays_among_the_labels_a_choice_leaves" {
+  let two = ["Day", "Week"]
+  // (what is chosen and which labels there are once Month is asked for, and the one the thumb rests on then)
+  for kase in [(0, two, 0), (1, two, 1), (2, two, 1), (3, ["Day", "Week", "Month", "Year"], 3)] {
+    let (chosen, words, rests) = kase
+    let selected = signals::signal(0)
+    let labels = signals::signal(seg_words)
+    let dd = seg_drag_of(0)
+    let t = seg_case(selected, fn(_i) {
+      selected.set(chosen)
+      labels.set(words)
+    }, labels=fn() { labels.get() }, drag=dd)
+    seg_tap(t, "Month")
+    seg_rests_on(t, words[rests], "\{chosen} chosen of \{words.length()}")
+    debug_assert(dd.target() == rests.to_double(), "\{chosen} chosen of \{words.length()}: aimed at \{rests}, not past the last label")
+    // The labels back as they were, the thumb is on the choice again where it is one of them.
+    labels.set(seg_words)
+    seg_rests_on(t, seg_words[if chosen < 3 { chosen } else { 2 }], "\{chosen} chosen, the labels back")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_labels_that_come_after_the_choice" {
+  let selected = signals::signal(2)
+  let labels : signals::Signal[Array[String]] = signals::signal([])
+  // (an owner that loads them again for each choice)
+  let t = seg_case(selected, fn(i) { selected.set(i); labels.set([]) }, labels=fn() { labels.get() })
+  let come = fn(name : String, saying : String) -> Unit {
+    t.run_shown(springs_out)
+    labels.set(seg_words)
+    t.run_for(16.0)
+    seg_thumb_is_on(t, name, "\{saying}, as the labels come")
+    seg_rests_on(t, name, saying)
+  }
+  come("Month", "chosen before there were labels")
+  labels.set([])
+  t.run_shown(springs_out)
+  selected.set(1)
+  come("Week", "chosen while there were none")
+  seg_tap(t, "Month")
+  come("Month", "chosen by hand, the labels gone with it")
+  seg_done(t)
+}
+
+test "lg_segmented_thumb_stays_with_the_finger_that_has_it" {
+  // The choice changes elsewhere meanwhile, or (3) its label goes: the finger's own segment is asked for as it lifts.
+  for kase in [1, 2, 3] {
+    let selected = signals::signal(2)
+    let labels = signals::signal(seg_words)
+    let asked : Array[Int] = []
+    let dd = seg_drag_of(2)
+    // (1: a drag, 2: a press held still, 3: a drag without a lens)
+    let t = seg_case(selected, fn(i) { asked.push(i); selected.set(i) }, labels=fn() { labels.get() }, drag=dd, lens=kase != 3)
+    seg_drag_held(t, if kase == 2 { "Day" } else { "Week" }, "Day")
+    if kase == 3 { labels.set(["Day", "Week"]) } else { selected.set(1) }
+    t.run_for(200.0)
+    let at = dd.value(seg_node_of(dd))
+    debug_assert(at < 0.01, "case \{kase}: the thumb stays with the finger, it is at \{at}")
+    let (x, y) = seg_mid(t, "Day")
+    t.release(x, y)
+    seg_rests_on(t, "Day", "case \{kase}")
+    debug_assert(asked == [0], "case \{kase}: asked for where the finger lifted")
+    seg_done(t)
+  }
+  // Called off instead, nothing is asked for and the thumb goes to what was chosen meanwhile.
+  let selected = signals::signal(0)
+  let t = seg_case(selected, fn(_i) { debug_assert(false, "a drag called off asks for nothing") }, finger=true)
+  let (x, y) = seg_mid(t, "Day")
+  let (to, _) = seg_mid(t, "Month")
+  t.touch(0, x, y)
+  t.run_for(60.0)
+  t.touch(1, to, y)
+  t.run_for(200.0)
+  selected.set(1)
+  t.run_for(50.0)
+  t.touch(3, to, y)
+  seg_rests_on(t, "Week", "called off")
+  seg_done(t)
+}
+
+test "lg_segmented_refused_keys_leave_the_thumb" {
+  let selected = signals::signal(0)
+  let taken = ui::ref_new(false)
+  let asked : Array[Int] = []
+  let t = seg_case(selected, fn(i) {
+    asked.push(i)
+    if taken.v { selected.set(i) }
+  })
+  t.key(ui::key_tab)
+  t.key(ui::key_code_end)
+  seg_rests_on(t, "Day", "a refused key")
+  taken.v = true
+  t.key(ui::key_code_left)
+  seg_rests_on(t, "Week", "a key taken")
+  debug_assert(asked == [2, 1], "each key asks once")
+  seg_done(t)
+}
+
+test "lg_segmented_let_go_by_its_own_choice_reads_its_owner_no_more" {
+  let shown = signals::signal(true)
+  let reads = ui::ref_new(0)
+  let t = seg_page(fn(p : view::View) -> Unit {
+    p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+      Segmented(b, labels=seg_words, selected_by=fn() { reads.v += 1; 0 }, on_select=fn(_i) {
+        // (told at once: the control is gone as its `on_select` returns)
+        signals::isolate_turn(fn() { shown.set(false) })
+        reads.v = 0
+      }, width=270.0) |> ignore
+    })
+  })
+  seg_tap(t, "Month")
+  t.run_shown(springs_out)
+  debug_assert(t.drawn_by_name("Month", role=view::Role::Tab) is None, "the control is gone")
+  debug_assert(reads.v == 0, "a control let go reads its owner no more, it did \{reads.v} times")
+  seg_done(t)
+}
+
+test "lg_segmented_press_without_a_lens_tracks_the_final_choice_once" {
+  for off in [false, true] {
+    let selected = signals::signal(0)
+    let dd = seg_drag_of(0)
+    let asked : Array[Int] = []
+    let t = seg_case(selected, fn(i) { asked.push(i) }, drag=dd, finger=true, lens=false)
+    let (x, y) = seg_mid(t, "Month")
+    t.touch(0, x, y)
+    t.run_for(244.0)
+    selected.set(2)
+    t.run_for(48.0)
+    selected.set(1)
+    t.touch(if off { 3 } else { 2 }, x, y)
+    let n = seg_node_of(dd)
+    let mut last = dd.value(n)
+    for _ in 0..<20 {
+      t.run_for(16.0)
+      let at = dd.value(n)
+      debug_assert(at >= last && at <= 1.0, "the thumb moved past Week or reversed: \{last} to \{at}")
+      last = at
+    }
+    debug_assert(if off { asked.is_empty() } else { asked == [2] }, "only the release asks for Month")
+    seg_rests_on(t, "Week", "two changes during a stationary press")
+    selected.set(0)
+    seg_rests_on(t, "Day", "the next change after the press")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_honors_an_application_release_after_the_control_is_gone" {
+  for gap in [0.0, 16.0, 48.0, 96.0, 400.0] {
+    for delay in [0.0, 500.0] {
+      let chosen = signals::signal(0)
+      let visible = signals::signal(true)
+      let dd = seg_drag_of(0)
+      let t = seg_page(fn(p : view::View) -> Unit {
+        p.show(fn() { visible.get() }, fn(b : view::View) -> Unit {
+          Segmented(b, labels=seg_words, selected=chosen, on_select=fn(i) {
+            chosen.set(i)
+            dd.press()
+          }, width=270.0, drag=dd) |> ignore
+        })
+      })
+      seg_tap(t, "Month")
+      let old = seg_node_of(dd)
+      visible.set(false)
+      t.run_for(gap)
+      debug_assert(!old.alive() && dd.pressing(), "the app still holds the lens after disposal")
+      dd.release()
+      t.run_for(delay)
+      visible.set(true)
+      seg_rests_on(t, "Month", "released after \{gap} ms, remounted \{delay} ms later")
+      debug_assert(!dd.pressing() && dd.letting_go.v is None, "no release left on the previous control")
+      seg_done(t)
+    }
+  }
+}
+
+test "lg_segmented_moves_from_the_visible_end_after_labels_shrink" {
+  // A move to Day either starts just after Month disappears or is already under way.
+  for moving in [false, true] {
+    let chosen = signals::signal(2)
+    let labels = signals::signal(seg_words)
+    let dd = seg_drag_of(2)
+    let t = seg_case(chosen, fn(_i) { () }, labels=fn() { labels.get() }, drag=dd)
+    let n = seg_node_of(dd)
+    if moving {
+      chosen.set(0)
+      t.run_for(16.0)
+    }
+    labels.set(["Day", "Week"])
+    t.run_for(40.0)
+    if moving {
+      debug_assert(dd.target() == 0.0 && dd.value(n) < 1.0, "the earlier move to Day continues")
+    } else {
+      seg_thumb_is_on(t, "Week", "the last remaining label")
+      debug_assert(dd.value(n) == 1.0, "the next move starts on Week")
+      chosen.set(0)
+    }
+    seg_rests_on(t, "Day", "after removing Month")
+    seg_done(t)
+  }
+}
+
+test "lg_segmented_tapping_the_selection_does_not_request_it_again" {
+  let t = seg_case(1, fn(_i) { debug_assert(false, "Week is already selected") })
+  seg_tap(t, "Week")
+  seg_rests_on(t, "Week", "tapped the current selection")
+  seg_done(t)
+}
+
+test "lg_segmented_tapping_the_last_label_requests_it_for_an_out_of_range_selection" {
+  let asked : Array[Int] = []
+  let t = seg_case(99, fn(i) { asked.push(i) })
+  seg_tap(t, "Month")
+  debug_assert(asked == [2], "the thumb is on Month but the selection is out of range")
+  seg_rests_on(t, "Month", "tapped the last visible label")
+  seg_done(t)
+}
+
+test "lg_segmented_turning_off_glass_during_a_press_drops_the_lens" {
+  let dd = seg_drag_of(0)
+  let selected = signals::signal(0)
+  let t = seg_case(selected, fn(i) { selected.set(i) }, drag=dd)
+  let (x, y) = seg_mid(t, "Month")
+  t.press_at(x, y)
+  t.run_for(80.0)
+  debug_assert(dd.pressing() && lg_max_droplet_width(t, -48.0) > 0.0, "the lens came up")
+  ui::set_glass_solid(Some(true))
+  t.frame(ms=16.0)
+  debug_assert(lg_max_droplet_width(t, -48.0) == 0.0, "solid glass hides the lens on the next frame")
+  t.release(x, y)
+  debug_assert(dd.pressed_now() == 0.0 && dd.letting_go.v is None, "no lift remains on release")
+  ui::set_glass_solid(None)
+  seg_rests_on(t, "Month", "restoring glass after release")
+  seg_done(t)
+}

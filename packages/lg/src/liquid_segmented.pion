@@ -101,17 +101,25 @@ pub fn liquid_segmented_node(
       None => ph / 2.0
     }
   }
+  // Keep the selection until labels arrive, then clamp it to the visible range.
+  let resting = fn() -> Int {
+    let i = selected()
+    let n = labels().length()
+    clamp_int(i, 0, if n > 0 { n - 1 } else { i })
+  }
   let init_count = signals::untracked(labels).length()
   let last_init = if init_count > 1 { (init_count - 1).to_double() } else { 0.0 }
-  let first = signals::untracked(selected).to_double()
+  let first = signals::untracked(resting)
   let dd = match drag {
     Some(d) => d
-    None => DampedDrag::new(first, lo=0.0, hi=last_init, held_scale=ctrl_seg_held_scale)
+    None => DampedDrag::new(first.to_double(), lo=0.0, hi=dmax(last_init, first.to_double()), held_scale=ctrl_seg_held_scale)
   }
-  let current = ui::ref_new(signals::untracked(selected))
+  // Track the last destination as well as the selection. A same-turn rollback can leave the selection unchanged.
+  let current = signals::signal(first)
+  let pressed_idx = ui::ref_new(-1)
+  let did_drag = ui::ref_new(false)
   let lifted = ui::ref_new(false)
   let lifted_before_press = ui::ref_new(false)
-  let pressed_idx = ui::ref_new(signals::untracked(selected))
   let strip_origin_x = fref(0.0)
   headless::radio_group(
     loc=loc,
@@ -124,6 +132,37 @@ pub fn liquid_segmented_node(
     shown=shown,
     in_node=in_node,
     fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
+      // Only the gesture that raised the lens can lower it. An application can call press() at any point,
+      // including from on_select, to keep the lens up until its own release().
+      let press_gen = ui::ref_new(-1)
+      let owns_press = fn() -> Bool { press_gen.v == dd.press_gen.untracked() }
+      let lift = fn() -> Unit {
+        dd.attach(g)
+        if !dd.pressing() || dd.letting_go.v.is_some() || owns_press() {
+          dd.press()
+          press_gen.v = dd.press_gen.untracked()
+        }
+      }
+      if drag.is_some() {
+        // A replacement can mount on either side of the old control's disposal. Preserve a fresh drag's
+        // initial position, and leave an overlapping gesture alone until its control goes away.
+        match dd.node.v {
+          Some(old) if old.alive() => {
+            let _ = g.owns(old.owns_while(fn() { current.set(-1) }))
+          }
+          Some(_) => {
+            // The old control is gone: a release still waiting on its node was asked for and can never come due.
+            if dd.letting_go.v.is_some() { dd.drop_lens() }
+            dd.value_w.put(first.to_double())
+          }
+          None => ()
+        }
+        let _ = g.owns(fn() {
+          // A release scheduled on this node cannot run after disposal. A new press cancels that
+          // release, so a lens the application is still holding survives the handoff.
+          if owns_press() || (dd.at().same(g) && dd.letting_go.v.is_some()) { dd.drop_lens() }
+        })
+      }
       dd.attach(g)
       g
       .height(view::Live::By(fn() { Some(total_h()) }))
@@ -179,15 +218,31 @@ pub fn liquid_segmented_node(
           }
         }
       }
-      g.reacts(fn() { labels().length() }, fn(n : Int) -> Unit {
+      dd.set_hi(last_init)
+      g.reacts(at_start=false, fn() { labels().length() }, fn(n : Int) -> Unit {
         let last = if n > 1 { (n - 1).to_double() } else { 0.0 }
         dd.set_hi(last)
+        // The thumb is already drawn at the last remaining label. Start its next move there,
+        // even if it was on its way back to an earlier label when the list shrank.
+        if n > 0 && dd.value_w.value_at(g.cause_at()) > last {
+          let to = dd.target()
+          dd.value_w.put(last)
+          if to < last { dd.slide_to(to) }
+        }
       })
-      g.reacts(at_start=false, selected, fn(i : Int) -> Unit {
+      // Changes from keys, delayed decisions and label updates move the thumb unless a press is in progress.
+      // Even a press without a lens ends in end_on, which re-reads the selection on release or cancellation.
+      g.reacts(at_start=false, fn() -> Option[Int] {
+        let i = resting()
+        if i == current.get() || pressed_idx.v >= 0 { None } else { Some(i) }
+      }, fn(sent : Option[Int]) -> Unit {
+        guard sent is Some(i) else { return }
+        current.set(i)
         let n = signals::untracked(labels).length()
-        dd.set_hi(if n > 1 { (n - 1).to_double() } else { 0.0 })
-        if i != current.v {
-          current.v = i
+        dd.set_hi(dmax((n - 1).to_double(), i.to_double()))
+        if dd.letting_go.v.is_some() {
+          dd.settle_to(i.to_double(), within_frac=0.08, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
+        } else {
           dd.slide_to(i.to_double())
         }
       })
@@ -308,50 +363,38 @@ pub fn liquid_segmented_node(
         let pos_at = fn(wx : Double) -> Double {
           clamp(index_at(wx - strip_origin_x.v), 0.0, last_fn())
         }
-        let did_drag = ui::ref_new(false)
-        let tap_finish = fn() -> Unit {
-          dd.set_hi(last_fn())
-          let prev = signals::untracked(selected)
-          let i = pressed_idx.v
+        // Ask once using the raw selection. Only the effective positions before and after the callback
+        // determine the tap impulse, even when the callback changes the labels too.
+        let end_on = fn(request : Option[Int]) -> Unit {
+          let from = signals::untracked(resting)
+          let was_lifted = lifted.v
           let was_already_lifted = lifted_before_press.v
-          current.v = i
-          if no_lens() {
-            dd.drop_lens()
-            dd.slide_to(i.to_double())
-          } else if lifted.v {
-            dd.tap_switch(i.to_double(), (i - prev).to_double(), was_already_lifted=was_already_lifted)
-          } else {
-            dd.slide_to(i.to_double())
-          }
+          let was_drag = did_drag.v || request is None
           did_drag.v = false
           lifted.v = false
           lifted_before_press.v = false
           holding.set(false)
-          if i != prev {
+          if request is Some(i) && i != signals::untracked(selected) {
             on_select(i)
+            if !g.alive() { return }
           }
-        }
-        let stopped = fn() -> Unit {
-          let last = last_fn()
-          dd.set_hi(last)
-          let to = clamp(dd.target().round(), 0.0, last)
-          let i = to.to_int()
-          current.v = i
-          if no_lens() {
+          pressed_idx.v = -1
+          let at = signals::untracked(resting)
+          let to = at.to_double()
+          current.set(at)
+          dd.set_hi(dmax(last_fn(), to))
+          if !owns_press() {
+            dd.slide_to(to)
+          } else if no_lens() {
             dd.drop_lens()
             dd.slide_to(to)
-          } else if lifted.v {
+          } else if !was_lifted {
+            dd.slide_to(to)
+          } else if was_drag {
             dd.settle_to(to, within_frac=0.18, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
           } else {
-            dd.slide_to(to)
+            dd.tap_switch(to, (at - from).to_double(), was_already_lifted=was_already_lifted)
           }
-          if i != signals::untracked(selected) {
-            on_select(i)
-          }
-          did_drag.v = false
-          lifted.v = false
-          lifted_before_press.v = false
-          holding.set(false)
         }
         let on_drag = fn(d : view::Drag) -> Unit {
           dd.set_hi(last_fn())
@@ -361,7 +404,7 @@ pub fn liquid_segmented_node(
               if !lifted.v && !no_lens() {
                 lifted.v = true
                 holding.set(true)
-                dd.press()
+                lift()
               }
               let p = pos_at(d.wx)
               if no_lens() {
@@ -381,36 +424,12 @@ pub fn liquid_segmented_node(
             }
             Up =>
             if !did_drag.v {
-              tap_finish()
-            } else if lifted.v {
-              stopped()
+              end_on(Some(pressed_idx.v))
             } else {
-              let to = clamp(pos_at(d.wx).round(), 0.0, last_fn())
-              let i = to.to_int()
-              current.v = i
-              did_drag.v = false
-              dd.slide_to(to)
-              if i != signals::untracked(selected) {
-                on_select(i)
-              }
+              let p = if lifted.v { dd.target() } else { pos_at(d.wx) }
+              end_on(Some(clamp(p.round(), 0.0, last_fn()).to_int()))
             }
-            Off => {
-              let was_drag = did_drag.v
-              did_drag.v = false
-              if lifted.v || was_drag {
-                let orig = clamp(signals::untracked(selected).to_double(), 0.0, last_fn())
-                current.v = orig.to_int()
-                if no_lens() {
-                  dd.drop_lens()
-                  dd.slide_to(orig)
-                } else {
-                  dd.settle_to(orig, within_frac=0.18, relative_trip=true, press_cutoff=lg_lens_alpha_floor)
-                }
-                lifted.v = false
-                lifted_before_press.v = false
-                holding.set(false)
-              }
-            }
+            Off => end_on(None)
           }
         }
         inner.box(fn(row : view::View) -> Unit {
@@ -504,13 +523,13 @@ pub fn liquid_segmented_node(
                         if !no_lens() {
                           lifted.v = true
                           holding.set(true)
-                          dd.press()
+                          lift()
                           dd.update_value(pos_at(d.wx))
                         } else {
                           lifted.v = false
                         }
                       },
-                      tap=fn(_d : view::Drag) -> Unit { tap_finish() },
+                      tap=fn(_d : view::Drag) -> Unit { end_on(Some(pressed_idx.v)) },
                       hold=(150.0, fn(_d : view::Drag) -> Unit { () }),
                       drag=on_drag,
                     )
@@ -544,10 +563,11 @@ pub fn liquid_segmented_node(
           let th_tot = total_h()
           let ih = inner_h()
           let lp = lg_lift_curve(p)
-          let vel_scale = lm_smoothstep(0.0, 0.25, lp)
-          let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 10.0).abs() * vel_scale }
-          let stretch_x = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2))
-          let stretch_y = 1.0 - clamp(v * 0.25, 0.0, 0.2)
+          // Fade the bounded stretch with the lift. Scaling before the cap held the full stretch
+          // until the last frames of a fast release, then lost it almost at once.
+          let v = if no_lens() { 0.0 } else { (dd.velocity(n) / 10.0).abs() }
+          let stretch_x = 1.0 / (1.0 - clamp(v * 0.75, 0.0, 0.2) * lp)
+          let stretch_y = 1.0 - clamp(v * 0.25, 0.0, 0.2) * lp
           let base_grow_x = lerp(0.0, 20.0, lp)
           let grow_x = lg_soft_cap_grow_x(base_grow_x, rw * (stretch_x - 1.0), ctrl_seg_max_grow_x)
           let base_lh = lerp(ih, th_tot + 13.0, lp)
