@@ -74,6 +74,7 @@ DEFAULT_TOTAL_TIMEOUT_S = 15.0
 PER_REQUEST_MAX_TIMEOUT_S = 5.0
 PR_RUN_MAX_AGE_S = 86400  # 24 hours
 MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
+WEB_SHADERS_CACHE_MAX_AGE_S = 21600  # 6 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
 MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
 LINUX_BASELINE_JOBS = frozenset({"linux-x86_64", "linux-web-android"})
@@ -339,6 +340,7 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
 }
 
 PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
+PARTIAL_APPLE_NATIVE_STEP = "Apple native coverage (apple-native ran)"
 
 # Unconditional ubuntu-latest gate jobs emit this step only on same-repo PRs targeting main.
 # GitHub clears workflow_runs[].pull_requests to [] after merge, so push:main checks this marker
@@ -365,6 +367,18 @@ WEB_SHADERS_EXEMPT = frozenset({
     "web/pion_host_bridge.mjs",
     "web/pion_wasm_rt_web.mjs",
 })
+
+WEB_SHADERS_INVALIDATE = (
+    "web/**",
+    "scripts/check-web-shaders.mjs",
+    "scripts/test-web-shaders-retry.mjs",
+    "scripts/check-ios-host.sh",
+    "scripts/native-build-one.sh",
+    "scripts/ci-macos-relevant.py",
+    "scripts/ci-main-reuse.py",
+    ".github/workflows/ci.yml",
+    ".github/workflows/macos-ready.yml",
+)
 
 APPLE_NATIVE_INVALIDATE = (
     "packages/host/native/**",
@@ -584,6 +598,15 @@ def other_platform_file(name: str) -> bool:
     return ("/" not in name and name not in NATIVE_SHARED_FILES and name not in NATIVE_TEST_WIN_HEADERS
             and name.startswith(("linux_", "gles_", "win_", "android_"))
             and not name.endswith((".m", ".mm", ".metal", ".swift")))
+
+
+def path_invalidates_web_shaders(workflow: str, path: str) -> bool:
+    norm = normalize_path(path)
+    if any(fnmatch.fnmatchcase(norm, p) for p in (workflow, f".github/workflows/{workflow}") + COMMON_INVALIDATE):
+        return True
+    if norm.lower().endswith(".md") or norm in WEB_SHADERS_EXEMPT:
+        return False
+    return any(fnmatch.fnmatchcase(norm, p) for p in WEB_SHADERS_INVALIDATE)
 
 
 def path_invalidates_apple_native(workflow: str, path: str) -> bool:
@@ -982,6 +1005,20 @@ def has_full_coverage(job_name: str, job_obj: dict) -> bool:
     return has_step(job_obj, step_name)
 
 
+def has_apple_native_coverage(job_obj: dict) -> bool:
+    return (
+        has_step(job_obj, FULL_COVERAGE_STEPS["macos-native"])
+        or has_step(job_obj, PARTIAL_APPLE_NATIVE_STEP)
+    )
+
+
+def has_web_shaders_coverage(job_obj: dict) -> bool:
+    return (
+        has_step(job_obj, FULL_COVERAGE_STEPS["macos-native"])
+        or has_step(job_obj, PARTIAL_WEB_SHADERS_STEP)
+    )
+
+
 def extract_compare_paths(compare_payload: object, *, allow_identical: bool = False) -> list[str] | None:
     if not isinstance(compare_payload, dict):
         return None
@@ -1117,10 +1154,14 @@ def evaluate_reuse(
     fetcher: Callable[[str], object],
     now_epoch: float | None = None,
     current_run_id: int | None = None,
+    macos_native_lanes: dict[str, Decision] | None = None,
 ) -> dict[str, Decision]:
     now = time.time() if now_epoch is None else now_epoch
 
     def fail_open_all(reason: str) -> dict[str, Decision]:
+        if macos_native_lanes is not None:
+            macos_native_lanes["apple_native"] = Decision(True, reason)
+            macos_native_lanes["web_shaders"] = Decision(True, reason)
         return {job: Decision(True, reason) for job in jobs}
 
     if not repo or "/" not in repo:
@@ -1169,7 +1210,11 @@ def evaluate_reuse(
                     main_runs_list = payload["workflow_runs"]
         return main_runs_list, main_runs_err
 
-    def collect_recent_main_runs(workflow_runs: list[dict], limit: int) -> list[tuple[int, object]]:
+    def collect_recent_main_runs(
+        workflow_runs: list[dict],
+        limit: int,
+        max_age_s: float = MAIN_CACHE_MAX_AGE_S,
+    ) -> list[tuple[int, object]]:
         recent: list[tuple[int, object]] = []
         for run in workflow_runs:
             if not isinstance(run, dict):
@@ -1187,7 +1232,7 @@ def evaluate_reuse(
             ts = parse_iso8601(run.get("created_at") or run.get("updated_at"))
             if ts is None:
                 continue
-            if (now - ts) > MAIN_CACHE_MAX_AGE_S:
+            if (now - ts) > max_age_s:
                 continue
             recent.append((run_id, run.get("head_sha")))
             if len(recent) >= limit:
@@ -1549,6 +1594,138 @@ def evaluate_reuse(
                                 f"since parent {before[:12]} covered by PR run {rid}",
                             )
 
+        # Independent push:main sub-task baseline evaluation for macos-native:
+        # apple-native uses <2h baseline with full or partial apple-native marker;
+        # web-shaders-metal uses <6h baseline with full or partial web-shaders marker.
+        if "macos-native" in candidates:
+            lane_apple = Decision(True, "default fail-open")
+            lane_web = Decision(True, "default fail-open")
+            if not decisions["macos-native"].run:
+                lane_apple = Decision(False, decisions["macos-native"].reason)
+                lane_web = Decision(False, decisions["macos-native"].reason)
+            elif workflow_runs is not None:
+                recent_6h_runs = collect_recent_main_runs(
+                    workflow_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT, max_age_s=WEB_SHADERS_CACHE_MAX_AGE_S
+                )
+                apple_base: tuple[int, str] | None = None
+                web_base: tuple[int, str] | None = None
+                apple_done = False
+                web_done = partial_web_shaders_pr is not None
+                if web_done:
+                    lane_web = Decision(False, f"exact-tree PR run {partial_web_shaders_pr} passed web-shaders-metal")
+                for main_run_id, raw_head_sha in recent_6h_runs:
+                    if apple_done and web_done:
+                        break
+                    main_completed, jerr = get_main_completed_jobs(main_run_id)
+                    if main_completed is None:
+                        if not apple_done:
+                            lane_apple = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
+                            apple_done = True
+                        if not web_done:
+                            lane_web = Decision(True, jerr or f"main run {main_run_id} jobs unavailable")
+                            web_done = True
+                        break
+                    job_obj = main_completed.get("macos-native")
+                    if job_obj is None or job_obj.get("conclusion") == "skipped":
+                        continue
+                    ok_status = job_obj.get("status") == "completed" and job_obj.get("conclusion") == "success"
+                    comp_ts = parse_iso8601(job_obj.get("completed_at"))
+                    sha_ok = is_valid_sha(raw_head_sha) and not is_all_zero_sha(raw_head_sha)
+                    has_apple = has_apple_native_coverage(job_obj)
+                    has_web = has_web_shaders_coverage(job_obj)
+                    if not apple_done:
+                        if ok_status and has_web and not has_apple:
+                            pass  # web-shaders-only run does not block an earlier <2h apple-native baseline
+                        elif not ok_status:
+                            lane_apple = Decision(True, f"latest apple-native main run {main_run_id} ended with {job_obj.get('conclusion')}")
+                            apple_done = True
+                        elif not has_apple:
+                            lane_apple = Decision(True, f"latest apple-native main run {main_run_id} lacked apple-native coverage step")
+                            apple_done = True
+                        elif comp_ts is None or not 0 <= now - comp_ts < MAIN_CACHE_MAX_AGE_S:
+                            lane_apple = Decision(True, f"latest apple-native main run {main_run_id} completed_at missing or >2h old")
+                            apple_done = True
+                        elif not sha_ok:
+                            lane_apple = Decision(True, f"latest apple-native main run {main_run_id} has invalid head_sha")
+                            apple_done = True
+                        else:
+                            assert isinstance(raw_head_sha, str)
+                            apple_base = (main_run_id, raw_head_sha.lower())
+                            apple_done = True
+                    if not web_done:
+                        if ok_status and has_apple and not has_web:
+                            pass  # apple-native-only run does not block an earlier <6h web-shaders baseline
+                        elif not ok_status:
+                            lane_web = Decision(True, f"latest web-shaders main run {main_run_id} ended with {job_obj.get('conclusion')}")
+                            web_done = True
+                        elif not has_web:
+                            lane_web = Decision(True, f"latest web-shaders main run {main_run_id} lacked web-shaders coverage step")
+                            web_done = True
+                        elif comp_ts is None or not 0 <= now - comp_ts < WEB_SHADERS_CACHE_MAX_AGE_S:
+                            lane_web = Decision(True, f"latest web-shaders main run {main_run_id} completed_at missing or >6h old")
+                            web_done = True
+                        elif not sha_ok:
+                            lane_web = Decision(True, f"latest web-shaders main run {main_run_id} has invalid head_sha")
+                            web_done = True
+                        else:
+                            assert isinstance(raw_head_sha, str)
+                            web_base = (main_run_id, raw_head_sha.lower())
+                            web_done = True
+                if not apple_done:
+                    lane_apple = Decision(True, "no fresh (<2h) apple-native main baseline")
+                if not web_done:
+                    lane_web = Decision(True, "no fresh (<6h) web-shaders main baseline")
+                if apple_base is not None:
+                    rid, base_sha = apple_base
+                    cmp_payload, cmp_err = get_compare_payload(base_sha)
+                    if cmp_err is not None:
+                        lane_apple = Decision(True, f"compare since apple-native main run {rid} failed: {cmp_err}")
+                    else:
+                        cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
+                        if cmp_paths is None:
+                            lane_apple = Decision(True, f"compare since apple-native main run {rid} not ahead/identical or >=300 files or malformed")
+                        elif partial_web_shaders_pr is not None and not (
+                            cmp_payload.get("status") == "identical" or complete_forward_paths(cmp_payload) is not None
+                        ):
+                            lane_apple = Decision(True, f"compare since apple-native main run {rid} incomplete or malformed for partial web-shaders reuse")
+                        else:
+                            hit = next((p for p in cmp_paths if path_invalidates_apple_native(workflow, p)), None)
+                            if hit is None:
+                                lane_apple = Decision(False, f"no apple-native inputs changed since main run {rid} ({base_sha[:12]})")
+                            else:
+                                lane_apple = Decision(True, f"diff since main run {rid} touches apple-native input {hit}")
+                if web_base is not None:
+                    rid, base_sha = web_base
+                    cmp_payload, cmp_err = get_compare_payload(base_sha)
+                    if cmp_err is not None:
+                        lane_web = Decision(True, f"compare since web-shaders main run {rid} failed: {cmp_err}")
+                    else:
+                        cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
+                        if cmp_paths is None:
+                            lane_web = Decision(True, f"compare since web-shaders main run {rid} not ahead/identical or >=300 files or malformed")
+                        else:
+                            hit = next((p for p in cmp_paths if path_invalidates_web_shaders(workflow, p)), None)
+                            if hit is None:
+                                lane_web = Decision(False, f"no web-shaders inputs changed since main run {rid} ({base_sha[:12]})")
+                            else:
+                                lane_web = Decision(True, f"diff since main run {rid} touches web-shaders input {hit}")
+                if not lane_apple.run and not lane_web.run:
+                    decisions["macos-native"] = Decision(
+                        False, f"apple-native ({lane_apple.reason}); web-shaders-metal ({lane_web.reason})"
+                    )
+            if macos_native_lanes is not None:
+                macos_native_lanes["apple_native"] = lane_apple
+                macos_native_lanes["web_shaders"] = lane_web
+    if macos_native_lanes is not None and workflow == "ci.yml" and "macos-native" in candidates:
+        if "apple_native" not in macos_native_lanes:
+            macos_native_lanes["apple_native"] = Decision(
+                decisions["macos-native"].run, decisions["macos-native"].reason
+            )
+        if "web_shaders" not in macos_native_lanes:
+            macos_native_lanes["web_shaders"] = Decision(
+                decisions["macos-native"].run, decisions["macos-native"].reason
+            )
+
     return decisions
 
 
@@ -1888,6 +2065,8 @@ def self_test() -> int:
         mac_native_body = re.search(r"^  macos-native:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
         if not mac_native_body or f"- name: {PARTIAL_WEB_SHADERS_STEP}\n" not in mac_native_body.group(1):
             errors.append(f"ci.yml has no step named {PARTIAL_WEB_SHADERS_STEP!r} for macos-native")
+        if not mac_native_body or f"- name: {PARTIAL_APPLE_NATIVE_STEP}\n" not in mac_native_body.group(1):
+            errors.append(f"ci.yml has no step named {PARTIAL_APPLE_NATIVE_STEP!r} for macos-native")
     expected_gate_block = (
         f"      - name: {PR_MAIN_TARGET_CHECK_STEP}\n"
         "        id: main-target\n"
@@ -4165,6 +4344,130 @@ def self_test() -> int:
             if not path_invalidates_job("linux-static-js-java", "ci.yml", p):
                 errors.append(f"linux-static-js-java wire closure: {p} does not invalidate linux-static-js-java")
 
+    # 10g. Independent push:main macos-native lane reuse (apple-native <2h, web-shaders-metal <6h).
+    def lane_run(
+        name: str,
+        *,
+        main_runs: list[dict],
+        main_jobs_by_id: dict[int, dict],
+        compare_by_base: dict[str, object],
+        want_native: bool,
+        want_apple: bool,
+        want_web: bool,
+    ) -> None:
+        nonlocal scenarios
+        scenarios += 1
+        lanes: dict[str, Decision] = {}
+        got = evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            macos_native_lanes=lanes,
+            fetcher=make_mock(
+                pr_runs={"workflow_runs": []},
+                main_runs={"workflow_runs": main_runs},
+                main_jobs_by_id=main_jobs_by_id,
+                compare_by_base=compare_by_base,
+            ),
+        )
+        got_tuple = (got["macos-native"].run, lanes["apple_native"].run, lanes["web_shaders"].run)
+        want_tuple = (want_native, want_apple, want_web)
+        if got_tuple != want_tuple:
+            errors.append(f"{name}: got (native,apple,web)={got_tuple} ({got}, {lanes}), expected {want_tuple}")
+
+    base_a = "8" * 40
+    base_w = "9" * 40
+    iso_4h = datetime.fromtimestamp(now - 4 * 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_6h_stale = datetime.fromtimestamp(now - WEB_SHADERS_CACHE_MAX_AGE_S - 1, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def partial_main_job(step_name: str, ts: str) -> dict:
+        return {
+            "name": "macos-native",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": ts,
+            "steps": [
+                {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                {"name": step_name, "status": "completed", "conclusion": "success"},
+            ],
+        }
+
+    # ① Only apple_text.m changed -> run apple-native, skip web-shaders-metal.
+    lane_run(
+        "lane-apple-only-skips-web",
+        main_runs=[native_main_run(1101, base_a, ts=iso_recent)],
+        main_jobs_by_id={1101: {"jobs": [native_main_job("macos-native", completed_at=iso_recent)]}},
+        compare_by_base={base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/host/native/apple_text.m"}]}},
+        want_native=True, want_apple=True, want_web=False,
+    )
+    # ② Pure Pion change with <2h partial apple-native and <6h partial web-shaders -> skip whole job.
+    lane_run(
+        "lane-partial-apple-plus-4h-partial-web-skips-all",
+        main_runs=[
+            native_main_run(1102, base_a, ts=iso_recent),
+            native_main_run(1103, base_w, ts=iso_4h),
+        ],
+        main_jobs_by_id={
+            1102: {"jobs": [partial_main_job(PARTIAL_APPLE_NATIVE_STEP, iso_recent)]},
+            1103: {"jobs": [partial_main_job(PARTIAL_WEB_SHADERS_STEP, iso_4h)]},
+        },
+        compare_by_base={
+            base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/button.pion"}]},
+            base_w: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/host/native/apple_text.m"}, {"filename": "packages/ui/src/button.pion"}]},
+        },
+        want_native=False, want_apple=False, want_web=False,
+    )
+    # ③ web/host.js forces web-shaders-metal; check-ios-host.sh forces both.
+    lane_run(
+        "lane-web-host-js-runs-web-only",
+        main_runs=[native_main_run(1104, base_a, ts=iso_recent)],
+        main_jobs_by_id={1104: {"jobs": [native_main_job("macos-native", completed_at=iso_recent)]}},
+        compare_by_base={base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "web/host.js"}]}},
+        want_native=True, want_apple=False, want_web=True,
+    )
+    lane_run(
+        "lane-check-ios-host-runs-both",
+        main_runs=[native_main_run(1105, base_a, ts=iso_recent)],
+        main_jobs_by_id={1105: {"jobs": [native_main_job("macos-native", completed_at=iso_recent)]}},
+        compare_by_base={base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "scripts/check-ios-host.sh"}]}},
+        want_native=True, want_apple=True, want_web=True,
+    )
+    # ④ web-shaders baseline > 6h forces web-shaders-metal rerun.
+    lane_run(
+        "lane-web-baseline-over-6h-reruns-web",
+        main_runs=[
+            native_main_run(1106, base_a, ts=iso_recent),
+            native_main_run(1107, base_w, ts=iso_6h_stale),
+        ],
+        main_jobs_by_id={
+            1106: {"jobs": [partial_main_job(PARTIAL_APPLE_NATIVE_STEP, iso_recent)]},
+            1107: {"jobs": [partial_main_job(PARTIAL_WEB_SHADERS_STEP, iso_6h_stale)]},
+        },
+        compare_by_base={
+            base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "packages/ui/src/button.pion"}]},
+        },
+        want_native=True, want_apple=False, want_web=True,
+    )
+    # ⑤ compare failure or >= 300 files fails open for both lanes.
+    lane_run(
+        "lane-compare-300-files-fail-open",
+        main_runs=[native_main_run(1108, base_a, ts=iso_recent)],
+        main_jobs_by_id={1108: {"jobs": [native_main_job("macos-native", completed_at=iso_recent)]}},
+        compare_by_base={base_a: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "docs/a.md"}] * 300}},
+        want_native=True, want_apple=True, want_web=True,
+    )
+    lane_run(
+        "lane-compare-error-fail-open",
+        main_runs=[native_main_run(1109, base_a, ts=iso_recent)],
+        main_jobs_by_id={1109: {"jobs": [native_main_job("macos-native", completed_at=iso_recent)]}},
+        compare_by_base={base_a: ApiError("compare 500")},
+        want_native=True, want_apple=True, want_web=True,
+    )
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
@@ -4212,6 +4515,7 @@ def main(argv: list[str] | None = None) -> int:
     current_run_id_raw = os.environ.get("GITHUB_RUN_ID", "")
     current_run_id = int(current_run_id_raw) if current_run_id_raw.isdigit() else None
 
+    macos_native_lanes: dict[str, Decision] = {}
     if not token:
         decisions = {job: Decision(True, "missing GitHub token") for job in job_names}
     else:
@@ -4226,6 +4530,7 @@ def main(argv: list[str] | None = None) -> int:
             jobs=job_names,
             fetcher=fetcher,
             current_run_id=current_run_id,
+            macos_native_lanes=macos_native_lanes,
         )
 
     for job, key in specs:
@@ -4233,6 +4538,12 @@ def main(argv: list[str] | None = None) -> int:
         val = "true" if dec.run else "false"
         print(f"{key}={val}")
         print(f"ci-main-reuse: {job} -> {val} ({dec.reason})", file=sys.stderr)
+    if args.workflow == "ci.yml" and "macos-native" in job_names:
+        for lane, key in (("apple_native", "run_apple_native"), ("web_shaders", "run_web_shaders")):
+            ldec = macos_native_lanes.get(lane, Decision(True, "missing lane decision"))
+            lval = "true" if ldec.run else "false"
+            print(f"{key}={lval}")
+            print(f"ci-main-reuse: macos-native:{lane} -> {lval} ({ldec.reason})", file=sys.stderr)
     return 0
 
 
