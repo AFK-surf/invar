@@ -408,10 +408,12 @@ APPLE_NATIVE_EXCLUDES = (
     "packages/host/native/win_*",
     "packages/host/native/android_*",
     "packages/host/native/android/**",
+    "packages/host/native/layer_op_queue.h",
     "packages/host/tests/linux_*",
     "packages/host/tests/gles_*",
     "packages/host/tests/win_*",
     "packages/host/tests/android_*",
+    "packages/host/tests/layer_op_queue_test.c",
     *WINDOWS_TESTS,
 )
 
@@ -535,6 +537,8 @@ def native_path_jobs(norm: str) -> frozenset[str]:
         or rel.startswith(("linux_", "gtk_", "wayland_", "x11_"))
     ):
         return frozenset({"linux-native", "linux-x86_64"})
+    if rel == "layer_op_queue.h":
+        return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"})
     if rel.startswith(("android_", "android/", "jni_", "web_", "wasm_")):
         return frozenset({"linux-web-android", "linux-static-js-java"})
     # Cross-platform shared headers/shaders/sources fail open to all native jobs.
@@ -563,6 +567,11 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     # Native test binaries are cached by macos-native and linux-native. Include the Windows
     # headers compiled by cross-platform native tests too.
     if job in ("macos-native", "linux-native") and path in WINDOWS_TESTS:
+        return False
+    if job == "macos-native" and norm in (
+        "packages/host/native/layer_op_queue.h",
+        "packages/host/tests/layer_op_queue_test.c",
+    ):
         return False
     if job == "macos-native":
         if norm.startswith("packages/host/tests/"):
