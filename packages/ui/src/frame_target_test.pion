@@ -1,0 +1,126 @@
+///|
+test "frame_target_ms exposes the frame target timestamp inside on_before_frame hooks" {
+  let seen_target : Array[Double] = []
+  let seen_clock : Array[Double] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(b : view::View) { b.width(100.0).height(100.0) })
+  })
+  let hook = on_before_frame(fn() -> Unit {
+    seen_target.push(frame_target_ms())
+    seen_clock.push(clock_now())
+  })
+  let base = t.time()
+  view_frame(100.0, 100.0, 1.0, base + 16.667)
+  debug_assert(seen_target.length() >= 1, "before_frame hook ran")
+  let got_target = seen_target[seen_target.length() - 1]
+  let got_clock = seen_clock[seen_clock.length() - 1]
+  debug_assert(
+    (got_target - (base + 16.667)).abs() < 0.01,
+    "frame_target_ms returns display target: got \{got_target}, expected \{base + 16.667}",
+  )
+  debug_assert(
+    got_target > got_clock,
+    "frame_target_ms (\{got_target}) stays ahead of logic clock_now (\{got_clock})",
+  )
+  // Between frames: frame_moment is cleared to -1.0, so frame_target_ms falls back to clock_now().
+  let between_target = frame_target_ms()
+  let between_clock = clock_now()
+  debug_assert(
+    (between_target - between_clock).abs() < 0.01,
+    "between frames frame_target_ms (\{between_target}) falls back to clock_now (\{between_clock})",
+  )
+  remove_before_frame(hook)
+  t.dispose()
+}
+
+///|
+test "frame_target_ms follows frame_offscreen after view_frame and clears on exit" {
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(b : view::View) { b.width(100.0).height(100.0) })
+  })
+  let base = t.time()
+  // Run a windowed frame whose target is base + 100 while fake clock stays at base.
+  view_frame(100.0, 100.0, 1.0, base + 100.0)
+  // Now run an offscreen frame at base + 10 on the same context: must see base + 10, not stale base + 100.
+  let seen_offscreen : Array[Double] = []
+  let _ = frame_offscreen(
+    fn(_c : Ctx) { seen_offscreen.push(frame_target_ms()) },
+    100.0,
+    100.0,
+    1.0,
+    base + 10.0,
+  )
+  debug_assert(seen_offscreen.length() == 1, "offscreen view ran once")
+  debug_assert(
+    (seen_offscreen[0] - (base + 10.0)).abs() < 0.01,
+    "frame_offscreen sees its own target base+10 (\{base + 10.0}), got \{seen_offscreen[0]}",
+  )
+  // After frame_offscreen returns, frame_target_ms must fall back to clock_now() (base + 10), never base + 100.
+  let after_target = frame_target_ms()
+  let after_clock = clock_now()
+  debug_assert(
+    (after_target - after_clock).abs() < 0.01 && after_target < base + 50.0,
+    "after frame_offscreen frame_target_ms (\{after_target}) falls back to clock_now (\{after_clock}), not stale base+100",
+  )
+  t.dispose()
+}
+
+///|
+test "frame_target_ms is isolated per window across as_window round trips" {
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(b : view::View) { b.width(100.0).height(100.0) })
+  })
+  let base = t.time()
+  let mut w0_before = -1.0
+  let mut w1_inside = -1.0
+  let mut w1_clock = -1.0
+  let mut w0_after = -1.0
+  let hook = on_before_frame(fn() -> Unit {
+    w0_before = frame_target_ms()
+    as_window(7, fn() {
+      w1_inside = frame_target_ms()
+      w1_clock = clock_now()
+    })
+    w0_after = frame_target_ms()
+  })
+  view_frame(100.0, 100.0, 1.0, base + 100.0)
+  debug_assert(
+    (w0_before - (base + 100.0)).abs() < 0.01,
+    "window 0 before as_window sees base+100, got \{w0_before}",
+  )
+  debug_assert(
+    (w1_inside - w1_clock).abs() < 0.01 && w1_inside < base + 50.0,
+    "secondary window sees its own clock (\{w1_clock}), not window 0 target (\{w1_inside})",
+  )
+  debug_assert(
+    (w0_after - (base + 100.0)).abs() < 0.01,
+    "window 0 after as_window restores base+100, got \{w0_after}",
+  )
+  remove_before_frame(hook)
+  t.dispose()
+}
+
+///|
+test "frame_target_ms does not keep previous frame's larger target when lead shortens" {
+  let seen : Array[Double] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(b : view::View) { b.width(100.0).height(100.0) })
+  })
+  let hook = on_before_frame(fn() -> Unit { seen.push(frame_target_ms()) })
+  let b = t.time()
+  t.frame_shown_at(b + 1.0, b + 100.0)
+  t.frame_shown_at(b + 2.0, b + 10.0)
+  debug_assert(seen.length() >= 2, "before_frame hook ran twice, got \{seen.length()}")
+  let first = seen[seen.length() - 2]
+  let second = seen[seen.length() - 1]
+  debug_assert(
+    (first - (b + 100.0)).abs() < 0.01,
+    "first frame sees b+100 (\{b + 100.0}), got \{first}",
+  )
+  debug_assert(
+    (second - (b + 10.0)).abs() < 0.01,
+    "second frame sees shortened target b+10 (\{b + 10.0}), not stale b+100, got \{second}",
+  )
+  remove_before_frame(hook)
+  t.dispose()
+}
