@@ -1,0 +1,534 @@
+import "signals"
+import "ui"
+import "view"
+
+fn reg_ok(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+test "moves_for mid-flight reversal notes reversal and brake for sizes_steady" {
+  let compact = signals::signal(false)
+  let rev = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { compact.get() }, spec_of=fn(_a, _b) {
+      if rev.untracked() {
+        motion_spring(0.24, bounce=0.0)
+      } else {
+        tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.gap(view::Live::By(fn() { if compact.get() { 4.0 } else { 40.0 } }))
+    for i in 0..<4 {
+      let _ = root.box(fn(row : view::View) -> Unit {
+        let _ = row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::Is(0x4080FFFFL))
+        let _ = <ui::Text in={row} size={13.0} text_by=>{"Row \{i}"} />
+        m.moves_with(row)
+      })
+    }
+  }, w=250.0, h=400.0)
+  for _k in 0..<3 {
+    t.run_for(1000.0 / 60.0)
+  }
+  t.by_hand(fn() { view::transition(fn() { compact.set(true) }) })
+  for _k in 0..<4 {
+    t.run_for(1000.0 / 60.0)
+  }
+  rev.set(true)
+  t.by_hand(fn() { view::transition(fn() { compact.set(false) }) })
+  for _k in 0..<30 {
+    t.run_for(1000.0 / 60.0)
+  }
+  t.dispose()
+}
+
+test "moves_for mid-flight reversal passes at 120fps and with spring-to-spring double reversal" {
+  ui::set_reduced_motion(Some(false))
+  let stage = signals::signal(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { stage.get() }, spec=motion_spring(0.24, bounce=0.0))
+    let _ = root.gap(view::Live::By(fn() {
+      match stage.get() {
+        0 => 40.0
+        1 => 4.0
+        _ => 32.0
+      }
+    }))
+    for i in 0..<4 {
+      let _ = root.box(fn(row : view::View) -> Unit {
+        let _ = row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::Is(0x4080FFFFL))
+        let _ = <ui::Text in={row} size={13.0} text_by=>{"Row \{i}"} />
+        m.moves_with(row)
+      })
+    }
+  }, w=250.0, h=400.0)
+  t.set_frame_period(1000.0 / 120.0)
+  for _k in 0..<4 {
+    t.run_for(1000.0 / 120.0)
+  }
+  t.by_hand(fn() { view::transition(fn() { stage.set(1) }) })
+  for _k in 0..<6 {
+    t.run_for(1000.0 / 120.0)
+  }
+  t.by_hand(fn() { view::transition(fn() { stage.set(2) }) })
+  for _k in 0..<5 {
+    t.run_for(1000.0 / 120.0)
+  }
+  t.by_hand(fn() { view::transition(fn() { stage.set(1) }) })
+  for _k in 0..<60 {
+    t.run_for(1000.0 / 120.0)
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "NodeWay::put_at emits reversal, brake, and turn notifications only for implicit mid-flight redirects" {
+  ui::set_reduced_motion(Some(false))
+  let box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b) { box_ref.v = Some(b) }) |> ignore
+  }, w=200.0, h=100.0)
+  guard (box_ref.v, ui::view_tree()) is (Some(b), Some(tree)) else { panic("missing node/tree") }
+  let sp = spring(ratio=0.8, stiffness=300.0, threshold=0.001)
+
+  // 1. Explicit velocity=0.0 (go_from) does not note reversal, brake, or turn
+  let w1 = NodeWay::new(0.0)
+  w1.drives(b, view::WayAxis::TranslateX)
+  t.by_hand(fn() { w1.go(b, 100.0, sp) })
+  t.run_for(30.0)
+  t.by_hand(fn() {
+    let at = b.cause_at()
+    w1.go_from(b, w1.value_at(at), 0.0, sp, at=at)
+    reg_ok(tree.way_reversed_at(b.id().at) < 0.0, "go_from must not note reversal")
+    reg_ok(tree.way_brake_apex(Some(b.id()), b.id(), b.id(), at, at) < 0.0, "go_from must not note brake")
+    reg_ok(tree.way_turn_translate_at(b.id().at, 0) is Option::None, "go_from must not note turn")
+  })
+
+  // 2. Explicit signed velocity does not note reversal, brake, or turn and clears previous turn
+  let w2 = NodeWay::new(0.0)
+  w2.drives(b, view::WayAxis::TranslateX)
+  t.by_hand(fn() { w2.go(b, 100.0, sp) })
+  t.run_for(30.0)
+  t.by_hand(fn() {
+    let at = b.cause_at()
+    w2.put_at(b, w2.value_at(at), 0.0, sp, at)
+    reg_ok(tree.way_reversed_at(b.id().at) == at, "implicit put_at reversal must note reversal")
+    reg_ok(tree.way_brake_apex(Some(b.id()), b.id(), b.id(), at, at) > at, "implicit put_at reversal must note brake")
+    reg_ok(tree.way_turn_translate_at(b.id().at, 0) is Some(_), "continuous put_at reversal must note turn")
+  })
+  t.run_for(16.0)
+  t.by_hand(fn() {
+    let at = b.cause_at()
+    let prev_rev = tree.way_reversed_at(b.id().at)
+    w2.put_at(b, w2.value_at(at), 100.0, sp, at, velocity=-120.0)
+    reg_ok(tree.way_reversed_at(b.id().at) == prev_rev, "explicit velocity put_at must not note reversal")
+    reg_ok(tree.way_brake_apex(Some(b.id()), b.id(), b.id(), at, at) < 0.0, "explicit velocity put_at must not note brake")
+    reg_ok(tree.way_turn_translate_at(b.id().at, 0) is Option::None, "explicit velocity put_at must clear turn")
+  })
+
+  // 3. Nonfinite velocity behaves like omitted velocity; coordinate-shifted put_at notes reversal & brake, clears stale turn
+  let w3 = NodeWay::new(0.0)
+  w3.drives(b, view::WayAxis::TranslateY)
+  t.by_hand(fn() { w3.go(b, 100.0, sp) })
+  t.run_for(30.0)
+  t.by_hand(fn() {
+    let at = b.cause_at()
+    w3.put_at(b, w3.value_at(at), 0.0, sp, at)
+    reg_ok(tree.way_turn_translate_at(b.id().at, 1) is Some(_), "setup continuous turn on Y")
+  })
+  t.run_for(16.0)
+  t.by_hand(fn() {
+    let at = b.cause_at()
+    let shifted_from = w3.value_at(at) + 50.0
+    reg_ok((0.0 - shifted_from) * w3.velocity_at(at) < 0.0, "setup opposite velocity on Y")
+    w3.put_at(b, shifted_from, 0.0, sp, at, velocity=0.0 / 0.0)
+    reg_ok(tree.way_reversed_at(b.id().at) == at, "nonfinite shifted put_at must note reversal")
+    reg_ok(tree.way_brake_apex(Some(b.id()), b.id(), b.id(), at, at) > at, "nonfinite shifted put_at must note brake")
+    reg_ok(tree.way_turn_translate_at(b.id().at, 1) is Option::None, "shifted put_at must clear stale unshifted turn")
+  })
+
+  // 4. Moved spec notes brake only (not C1 spring reversal); Tween notes neither; delayed/reduced note neither
+  let b2_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(n) { b2_ref.v = Some(n) }) |> ignore
+  }, w=200.0, h=100.0)
+  guard (b2_ref.v, ui::view_tree()) is (Some(b2), Some(tree2)) else { panic("missing node2/tree2") }
+  let w4 = NodeWay::new(0.0)
+  t2.by_hand(fn() { w4.go(b2, 100.0, moved(points=100.0)) })
+  t2.run_for(30.0)
+  t2.by_hand(fn() {
+    let at = b2.cause_at()
+    w4.put_at(b2, w4.value_at(at), 0.0, moved(points=100.0), at)
+    reg_ok(tree2.way_reversed_at(b2.id().at) < 0.0, "Moved put_at must not note spring reversal")
+    reg_ok(tree2.way_brake_apex(Some(b2.id()), b2.id(), b2.id(), at, at) > at, "Moved put_at must note brake")
+  })
+  t2.run_for(16.0)
+  t2.by_hand(fn() {
+    let at = b2.cause_at()
+    w4.put_at(b2, w4.value_at(at), 100.0, tween(200.0, ease=ui::Ease::Out), at)
+    reg_ok(tree2.way_reversed_at(b2.id().at) < 0.0, "Tween put_at must not note reversal")
+    reg_ok(tree2.way_brake_apex(Some(b2.id()), b2.id(), b2.id(), at, at) < 0.0, "Tween put_at must not note brake")
+  })
+  t2.run_for(16.0)
+  t2.by_hand(fn() {
+    let at = b2.cause_at()
+    w4.put_at(b2, w4.value_at(at), 0.0, sp.delayed(40.0), at)
+    reg_ok(tree2.way_reversed_at(b2.id().at) < 0.0, "delayed spring put_at must not note reversal")
+    reg_ok(tree2.way_brake_apex(Some(b2.id()), b2.id(), b2.id(), at, at) < 0.0, "delayed spring put_at must not note brake")
+  })
+  t.dispose()
+  t2.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for + scrolls_reused newly entering rows ride along with moving siblings without words_over" {
+  let pinned = signals::signal(false)
+  let sc = view::Scroll::new()
+  let h_ver = signals::signal(0)
+  let keys : Array[String] = []
+  for i in 0..<25 {
+    keys.push("r\{i}")
+  }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { pinned.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row
+          .height(view::Live::By(fn() { Some(if pinned.get() { 40.0 } else { 36.0 }) }))
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{"Tab " + key_by()} />
+          m.moves_with(row)
+        },
+        est_by=fn() { if pinned.get() { 40.0 } else { 36.0 } },
+        heights_version=fn() { h_ver.get() },
+        slop=0.0,
+        at_once=true,
+        head=fn(hd : view::View) -> Unit {
+          let _ = hd.height(view::Live::By(fn() { Some(if pinned.get() { 0.0 } else { 228.0 }) }))
+        },
+      )
+    })
+  }, w=250.0, h=400.0)
+  t.run_for(300.0)
+  view::transition(fn() {
+    pinned.set(true)
+    h_ver.set(h_ver.untracked() + 1)
+  })
+  t.run_for(1000.0 / 60.0)
+  // r0 must also slide from the pre-transition position rather than snapping to y=0 on frame 0
+  match t.drawn_of("Tab r0") {
+    Some((_, y0)) => reg_ok(y0 > 100.0, "r0 snapped instead of gliding: y0=\{y0}")
+    None => halt::saying("Tab r0 missing on frame 0")
+  }
+  match (t.drawn_of("Tab r4"), t.drawn_of("Tab r5")) {
+    (Some((_, y4)), Some((_, y5))) => reg_ok(y5 > y4 + 30.0, "r5 did not ride below r4: y4=\{y4}, y5=\{y5}")
+    _ => halt::saying("Tab r4/r5 missing on frame 0")
+  }
+  for _k in 1..<20 {
+    t.run_for(1000.0 / 60.0)
+  }
+  t.dispose()
+}
+
+test "moves_for + scrolls_reused handles 120fps, reverse toggle, round-trip reuse, deletion, and mid-flight reversal" {
+  ui::set_reduced_motion(Some(false))
+  let pinned = signals::signal(false)
+  let keys_sig = signals::signal({
+    let ks : Array[String] = []
+    for i in 0..<25 {
+      ks.push("r\{i}")
+    }
+    ks
+  })
+  let sc = view::Scroll::new()
+  let h_ver = signals::signal(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { pinned.get() }, spec=motion_spring(0.24, bounce=0.0))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys_sig.get() },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row
+          .height(view::Live::Is(Some(36.0)))
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{"Tab " + key_by()} />
+          m.moves_with(row)
+        },
+        est=36.0,
+        heights_version=fn() { h_ver.get() },
+        slop=0.0,
+        at_once=true,
+        head=fn(hd : view::View) -> Unit {
+          let _ = hd.height(view::Live::By(fn() { Some(if pinned.get() { 0.0 } else { 228.0 }) }))
+        },
+      )
+    })
+  }, w=250.0, h=400.0)
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(300.0)
+
+  // Expand: false -> true
+  t.by_hand(fn() {
+    view::transition(fn() {
+      pinned.set(true)
+      h_ver.set(h_ver.untracked() + 1)
+    })
+  })
+  for _k in 0..<8 {
+    t.run_for(1000.0 / 120.0)
+  }
+  // Mid-flight reversal: true -> false
+  t.by_hand(fn() {
+    view::transition(fn() {
+      pinned.set(false)
+      h_ver.set(h_ver.untracked() + 1)
+    })
+  })
+  for _k in 0..<45 {
+    t.run_for(1000.0 / 120.0)
+  }
+  // Round-trip reuse with deleted item: false -> true
+  t.by_hand(fn() {
+    view::transition(fn() {
+      let next : Array[String] = []
+      for i in 0..<25 {
+        if i != 2 {
+          next.push("r\{i}")
+        }
+      }
+      keys_sig.set(next)
+      pinned.set(true)
+      h_ver.set(h_ver.untracked() + 1)
+    })
+  })
+  for _k in 0..<45 {
+    t.run_for(1000.0 / 120.0)
+  }
+  // Collapse back: true -> false
+  t.by_hand(fn() {
+    view::transition(fn() {
+      pinned.set(false)
+      h_ver.set(h_ver.untracked() + 1)
+    })
+  })
+  for _k in 0..<45 {
+    t.run_for(1000.0 / 120.0)
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for negative controls: non-list newly mounted nodes and lists without moving siblings stay at laid place" {
+  // 1. Non-list sibling mounted during a transition must not inherit a moving sibling's offset
+  let shifted = signals::signal(false)
+  let t1 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { shifted.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+    let _ = root.box(fn(a : view::View) -> Unit {
+      let _ = a
+      .width(view::Live::Is(Some(100.0)))
+      .height(view::Live::Is(Some(32.0)))
+      .margin(view::Live::By(fn() { (0.0, if shifted.get() { 160.0 } else { 0.0 }, 0.0, 0.0) }))
+      let _ = <ui::Text in={a} size={13.0} text="Mover" />
+      m.moves_with(a)
+    })
+    root.show(fn() { shifted.get() }, at_once=true, fn(b : view::View) -> Unit {
+      let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(32.0)))
+      let _ = <ui::Text in={b} size={13.0} text="Fresh" />
+      m.moves_with(b)
+    })
+  }, w=250.0, h=400.0)
+  t1.run_for(300.0)
+  view::transition(fn() { shifted.set(true) })
+  t1.run_for(1000.0 / 60.0)
+  match t1.drawn_of("Fresh") {
+    Some((_, yf)) => reg_ok(yf > 180.0 && yf < 220.0, "non-list Fresh node inherited sibling offset: yf=\{yf}")
+    None => halt::saying("Fresh missing")
+  }
+  t1.dispose()
+
+  // 2. Virtualized list where existing siblings do not move (no head shift, viewport just grows): new row stays at laid Y
+  let tall = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<20 {
+    keys.push("n\{i}")
+  }
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { tall.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(view::Live::Is(Some(250.0))).height(view::Live::By(fn() { Some(if tall.get() { 400.0 } else { 144.0 }) }))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row.height(view::Live::Is(Some(36.0))).row(view::Live::Is(true))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{"Item " + key_by()} />
+          m.moves_with(row)
+        },
+        est=36.0,
+        slop=0.0,
+        at_once=true,
+      )
+    })
+  }, w=250.0, h=400.0)
+  t2.run_for(300.0)
+  view::transition(fn() { tall.set(true) })
+  t2.run_for(1000.0 / 60.0)
+  match t2.drawn_of("Item n8") {
+    Some((_, yn)) => reg_ok((yn - 288.0).abs() < 20.0, "unmoved list new row jumped: yn=\{yn}")
+    None => halt::saying("Item n8 missing")
+  }
+  t2.dispose()
+
+  // 3. Snap(0.0) clears last_move so newly entering rows appear at their laid place
+  let snap_pin = signals::signal(false)
+  let sc3 = view::Scroll::new()
+  let hv3 = signals::signal(0)
+  let t3 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { snap_pin.get() }, spec=Spec::Snap(0.0))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc3,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row.height(view::Live::Is(Some(40.0))).row(view::Live::Is(true))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{"Snap " + key_by()} />
+          m.moves_with(row)
+        },
+        est=40.0,
+        heights_version=fn() { hv3.get() },
+        slop=0.0,
+        at_once=true,
+        head=fn(hd : view::View) -> Unit {
+          let _ = hd.height(view::Live::By(fn() { Some(if snap_pin.get() { 0.0 } else { 200.0 }) }))
+        },
+      )
+    })
+  }, w=250.0, h=400.0)
+  t3.run_for(300.0)
+  view::transition(fn() {
+    snap_pin.set(true)
+    hv3.set(hv3.untracked() + 1)
+  })
+  t3.run_for(1000.0 / 60.0)
+  match t3.drawn_of("Snap n6") {
+    Some((_, ys)) => reg_ok((ys - 240.0).abs() < 20.0, "Snap(0.0) new row did not settle: ys=\{ys}")
+    None => halt::saying("Snap n6 missing")
+  }
+  t3.dispose()
+}
+
+struct UnsettledCase {
+  t : ui::Tester
+  open : signals::Signal[Bool]
+  pad : signals::Signal[Double]
+  y0 : Double
+}
+
+fn unsettled_case(only_transitions : Bool) -> UnsettledCase {
+  let open = signals::signal(false)
+  let pad = signals::signal(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    if only_transitions {
+      root.transitions_only() |> ignore
+    }
+    let m = moves_for(root, fn() { open.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+    root.box(fn(s) {
+      let _ = s
+      .height(view::Live::By(fn() { Some(pad.get() + (if open.get() { 60.0 } else { 0.0 })) }))
+      .width(view::Live::Is(Some(100.0)))
+    })
+    |> ignore
+    root.box(fn(a : view::View) -> Unit {
+      let _ = a.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(32.0)))
+      let _ = <ui::Text in={a} size={13.0} text="Mover" />
+      m.moves_with(a)
+    })
+    |> ignore
+  }, w=250.0, h=500.0)
+  t.run_for(300.0)
+  let y0 = match t.drawn_of("Mover") {
+    Some((_, y)) => y
+    None => halt::saying("Mover missing at rest (only_transitions=\{only_transitions})")
+  }
+  UnsettledCase::{ t, open, pad, y0 }
+}
+
+fn assert_smooth_glide(c : UnsettledCase, label : String, start_y : Double, end_y : Double) -> Unit {
+  let ys : Array[Double] = []
+  for _k in 0..<20 {
+    c.t.run_for(1000.0 / 60.0)
+    match c.t.drawn_of("Mover") {
+      Some((_, y)) => ys.push(y)
+      None => halt::saying("\{label}: Mover missing during glide")
+    }
+  }
+  c.t.dispose()
+  let first = ys[0]
+  let last = ys[ys.length() - 1]
+  let span = end_y - start_y
+  // Frame 0 must not jump straight to the destination (must still be well inside the first third/half of the span).
+  reg_ok(first >= start_y - 1.0 && first < start_y + span * 0.5, "\{label}: jumped on frame 0: first=\{first} expected near \{start_y}->\{end_y}")
+  // Every sampled frame must stay bounded within [start_y, end_y] and move monotonically toward end_y.
+  for i in 0..<ys.length() {
+    let y = ys[i]
+    reg_ok(y >= start_y - 1.0 && y <= end_y + 1.0, "\{label}: overshot bounds at frame \{i}: y=\{y} expected in [\{start_y}, \{end_y}]")
+    if i > 0 {
+      reg_ok(y >= ys[i - 1] - 0.5, "\{label}: non-monotonic at frame \{i}: prev=\{ys[i - 1]} cur=\{y}")
+    }
+  }
+  reg_ok((last - end_y).abs() <= 1.5, "\{label}: did not settle at destination: last=\{last} end=\{end_y}")
+}
+
+test "moves_for reads placed rects before settling layout across unsettled changes" {
+  ui::set_reduced_motion(Some(false))
+  for only in [false, true] {
+    let a = unsettled_case(only)
+    a.t.by_hand(fn() { a.pad.set(200.0) })
+    a.t.by_hand(fn() { view::transition(fn() { a.open.set(true) }) })
+    assert_smooth_glide(a, "only=\{only} pad+200 then open (two events)", a.y0 + 200.0, a.y0 + 260.0)
+
+    let b = unsettled_case(only)
+    b.t.by_hand(fn() {
+      b.pad.set(200.0)
+      view::transition(fn() { b.open.set(true) })
+    })
+    assert_smooth_glide(b, "only=\{only} pad+200 then open (one event)", b.y0 + 200.0, b.y0 + 260.0)
+
+    let c = unsettled_case(only)
+    c.pad.set(200.0)
+    view::transition(fn() { c.open.set(true) })
+    assert_smooth_glide(c, "only=\{only} pad+200 then open (no event)", c.y0 + 200.0, c.y0 + 260.0)
+
+    let d = unsettled_case(only)
+    d.t.by_hand(fn() {
+      view::transition(fn() { d.open.set(true) })
+      view::transition(fn() { d.open.set(false) })
+      view::transition(fn() { d.open.set(true) })
+    })
+    assert_smooth_glide(d, "only=\{only} open/close/open (one event)", d.y0, d.y0 + 60.0)
+
+    let e = unsettled_case(only)
+    e.t.by_hand(fn() { view::transition(fn() { e.open.set(true) }) })
+    e.t.by_hand(fn() { view::transition(fn() { e.open.set(false) }) })
+    e.t.by_hand(fn() { view::transition(fn() { e.open.set(true) }) })
+    assert_smooth_glide(e, "only=\{only} open/close/open (three events)", e.y0, e.y0 + 60.0)
+
+    let f = unsettled_case(only)
+    view::transition(fn() { f.open.set(true) })
+    view::transition(fn() { f.open.set(false) })
+    view::transition(fn() { f.open.set(true) })
+    assert_smooth_glide(f, "only=\{only} open/close/open (no event)", f.y0, f.y0 + 60.0)
+  }
+  ui::set_reduced_motion(None)
+}

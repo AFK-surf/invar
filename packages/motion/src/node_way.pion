@@ -210,48 +210,27 @@ pub fn NodeWay::end_count(self : NodeWay) -> Int {
 }
 
 ///|
-/// Off to `to` as `spec` says from `n`'s cause's moment, from where it is then (as fast as it goes then, or at
-/// `velocity` per second); its end a moment of `n`'s, what reads it told then.
-/// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
-/// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`. `axis`: the measure of `n` it drives
-/// (NodeWay::drives), its turns told there so sizes_steady lets their speed crests pass.
-/// `reduced_fade_ms`: an opacity's or a colour's way, a fade that long with motion reduced (Way::go's), never one that
-/// moves or sizes anything.
-
-pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, axis? : view::WayAxis, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
-  let marks_turn = marks_turn.unwrap_or(false)
-  match axis {
-    Some(ax) => self.drives(n, ax)
-    Option::None => ()
-  }
-  // (one that is no speed told as none: said again to where it goes, it would set off anew)
-  let velocity = speed_said(velocity)
-  if self.way.target() == to && velocity is Option::None {
-    return
-  }
-  let at = n.cause_at()
-  // (a C1 spring's own turn: opted in, no speed given, no delay, motion not reduced)
-  let goes_on = (marks_turn || self.places) &&
-  (match (velocity, spec) {
+/// Whether `velocity` and `spec` form a delay-free C1 velocity-preserving spring handoff without reduced motion.
+fn is_c1_spring(velocity : Option[Double], spec : Spec, n : view::View) -> Bool {
+  match (velocity, spec) {
     (Option::None, Spec::Spring(_, _, _, delay)) => delay <= 0.0 && !n.is_motion_reduced() && !signals::untracked(ui::reduced_motion)
     _ => false
-  })
-  let turns = marks_turn && goes_on
-  let going = turns && self.way.goes_at(at)
-  let reversed = going &&
-  {
-    let (cur, vel) = self.way.at(at)
-    (to - cur) * vel < 0.0
   }
-  // (sent on mid-way at the speed it goes; not an opacity's or a colour's way, which moves nothing)
-  let mid_way = velocity is Option::None && reduced_fade_ms is Option::None && self.way.goes_at(at)
-  // (the path it was on, and the one before, kept only where it turns: what it drives told nothing else)
-  let before = if going { self.way.head_path() } else { Option::None }
-  self.stop()
-  self.way.go(to, spec, at=at, velocity?=velocity, reduced_fade_ms?=reduced_fade_ms, loc=loc)
-  if self.places {
-    if goes_on { self.path_on() } else { self.path_cut() }
-  }
+}
+
+///|
+/// Emit reversal, brake, and turn notifications after starting a new way from a previously moving one.
+fn NodeWay::note_mid_flight(
+  self : NodeWay,
+  n : view::View,
+  at : Double,
+  to : Double,
+  spec : Spec,
+  mid_way : Bool,
+  reversed : Bool,
+  turns : Bool,
+  before : Option[view::HeadPath],
+) -> Unit {
   if reversed {
     n.note_way_reversed(at)
   }
@@ -288,6 +267,48 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
     }
     self.prev_path = before
   }
+}
+
+///|
+/// Off to `to` as `spec` says from `n`'s cause's moment, from where it is then (as fast as it goes then, or at
+/// `velocity` per second); its end a moment of `n`'s, what reads it told then.
+/// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
+/// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`. `axis`: the measure of `n` it drives
+/// (NodeWay::drives), its turns told there so sizes_steady lets their speed crests pass.
+/// `reduced_fade_ms`: an opacity's or a colour's way, a fade that long with motion reduced (Way::go's), never one that
+/// moves or sizes anything.
+
+pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, axis? : view::WayAxis, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
+  let marks_turn = marks_turn.unwrap_or(false)
+  match axis {
+    Some(ax) => self.drives(n, ax)
+    Option::None => ()
+  }
+  // (one that is no speed told as none: said again to where it goes, it would set off anew)
+  let velocity = speed_said(velocity)
+  if self.way.target() == to && velocity is Option::None {
+    return
+  }
+  let at = n.cause_at()
+  // (a C1 spring's own turn: opted in, no speed given, no delay, motion not reduced)
+  let goes_on = (marks_turn || self.places) && is_c1_spring(velocity, spec, n)
+  let turns = marks_turn && goes_on
+  let going = turns && self.way.goes_at(at)
+  let reversed = going &&
+  {
+    let (cur, vel) = self.way.at(at)
+    (to - cur) * vel < 0.0
+  }
+  // (sent on mid-way at the speed it goes; not an opacity's or a colour's way, which moves nothing)
+  let mid_way = velocity is Option::None && reduced_fade_ms is Option::None && self.way.goes_at(at)
+  // (the path it was on, and the one before, kept only where it turns: what it drives told nothing else)
+  let before = if going { self.way.head_path() } else { Option::None }
+  self.stop()
+  self.way.go(to, spec, at=at, velocity?=velocity, reduced_fade_ms?=reduced_fade_ms, loc=loc)
+  if self.places {
+    if goes_on { self.path_on() } else { self.path_cut() }
+  }
+  self.note_mid_flight(n, at, to, spec, mid_way, reversed, turns, before)
   self.arm(n)
 }
 
@@ -303,20 +324,32 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 
 ///|
 /// Start at `from` at the moment `at` and tell `n` when the way ends. An explicit `velocity` is in units per second.
-/// Pass zero to start at rest. An omitted or nonfinite velocity keeps the previous way's speed at `at`.
+/// Pass zero to start at rest. An omitted or nonfinite velocity keeps the previous way's speed at `at` and emits
+/// mid-flight reversal/brake/turn notifications when redirecting a running way.
 
 pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, loc~ : String = "") -> Unit {
-  self.stop()
-  self.path_cut()
-  if self.prev_path is Some(_) || self.targets is Some(_) {
-    self.turns_cleared()
-  }
-  let v = match speed_said(velocity) {
+  let vel_said = speed_said(velocity)
+  let was_going = vel_said is Option::None && self.way.goes_at(at)
+  let (cur, vel) = if was_going { self.way.at(at) } else { (0.0, 0.0) }
+  let v = match vel_said {
     Some(speed) => speed
-    None => self.way.velocity_at(at)
+    None => if was_going { vel } else { self.way.velocity_at(at) }
   }
+  let spring_c1 = was_going && is_c1_spring(vel_said, spec, n)
+  let reversed = spring_c1 && (to - from) * v < 0.0
+  let continuous = was_going && from == cur
+  let goes_on = continuous && self.places && spring_c1
+  let turns = continuous && spring_c1 && self.targets is Some(_)
+  let before = if turns { self.way.head_path() } else { Option::None }
+  self.stop()
   self.way.put(from, loc=loc)
   self.way.go(to, spec, at=at, velocity=v, loc=loc)
+  if self.places && goes_on {
+    self.path_on()
+  } else {
+    self.path_cut()
+  }
+  self.note_mid_flight(n, at, to, spec, was_going, reversed, turns, before)
   self.arm(n)
 }
 

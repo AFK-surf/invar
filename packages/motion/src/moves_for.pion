@@ -65,11 +65,24 @@ fn same_ride(a : Option[(Shape, Int)], b : Option[(Shape, Int)]) -> Bool {
 }
 
 ///|
+/// Snapshot of the latest `Moves::set_off` transition for newly mounted virtualized-list rows that arrive after
+/// `set_off` finishes (e.g. during `after_flush` or the first frame's layout pass).
+struct LastMove {
+  seq : Int
+  at : Double
+  ends_at : Double
+  spec : Spec
+  placed_rows : Array[PlacedRow]
+}
+
+///|
 /// What moves in the window's tree for one cause (moves_for): its owner, its shapes and its parts.
 pub struct Moves {
   priv owner : view::View
   priv shapes : Array[Shape]
   priv parts : Array[Part]
+  priv mut move_seq : Int
+  priv mut last_move : Option[LastMove]
 }
 
 ///|
@@ -82,7 +95,7 @@ pub struct Moves {
 pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of? : (T, T) -> Spec, carry_of? : (T, T) -> Bool) -> Moves {
   let spec = match spec { Some(v) => v, None => moved() }
 
-  let m = Moves::{ owner: owner, shapes: [], parts: [] }
+  let m = Moves::{ owner: owner, shapes: [], parts: [], move_seq: 0, last_move: Option::None }
   // (where each stands as a change comes laid out and placed then, whatever changed it before, frame or none; under
   // View::transitions_only, settled lazily on frame or @view.transition entry)
   owner.laid_before_moves()
@@ -190,11 +203,56 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   // (made for a change while a shape it is in goes with what it holds, after that set off: carried on its ground, by
   // the edges of it it is nearer as the change lays it out, worked out at that change's moment once it is laid out)
   let at = self.owner.cause_at()
+  let mut rode = false
   for let mut i = 0; i < self.shapes.length(); i = i + 1 {
     let s = self.shapes[i]
     if s.carrying && s.round.goes_at(at) && held_in(v, s.v) {
+      rode = true
       v.at_moment(at, fn() { p.ride.set(Some((s, carried_edges(v.laid_window_now(), s.to)))) }) |> ignore
       break
+    }
+  }
+  // (newly mounted row of a virtualized list created after `set_off` returned while its siblings are still gliding:
+  // wait until layout settles before the first paint, then join the siblings' curve from `lm.at` so moving rows do
+  // not cross through it on frame 0)
+  if !rode && !v.was_placed() {
+    match self.last_move {
+      Some(lm) if at >= lm.at && at < lm.ends_at =>
+      if v.row_named() is Some((p_row, p_list, _)) && !p_row.was_placed() {
+        let mut has_sib = false
+        for r in lm.placed_rows {
+          if r.list == p_list && r.row != p_row.id() {
+            has_sib = true
+            break
+          }
+        }
+        if has_sib {
+          let set_seq = lm.seq
+          let set_at = lm.at
+          let p_row_id = p_row.id()
+          let p_is_row = v.same(p_row)
+          let lm_spec = lm.spec
+          let lm_rows = lm.placed_rows
+          v.after_layout(fn() {
+            guard p.v.alive() && !p.v.leaving_now() && !p.v.shown_nowhere() else { return }
+            guard signals::untracked(fn() { p.ride.get() is Option::None }) else { return }
+            guard self.last_move is Some(cur) && cur.seq == set_seq else { return }
+            if p.x.goes_at(set_at) || p.y.goes_at(set_at) {
+              return
+            }
+            let p_laid = p.v.laid_window_now()
+            guard sibling_entry_offset(lm_rows, p_list, p_row_id, p_is_row, p_laid.1) is Some((fx, fy, vx, vy)) else {
+              return
+            }
+            if fx.abs() > 0.5 || fy.abs() > 0.5 || vx.abs() > 0.5 || vy.abs() > 0.5 {
+              p.x.put_at(p.v, fx, 0.0, lm_spec, set_at, velocity=vx)
+              p.y.put_at(p.v, fy, 0.0, lm_spec, set_at, velocity=vy)
+            }
+          })
+          |> ignore
+        }
+      }
+      _ => ()
     }
   }
   // (let go with its node: its ways' ends let go, it no more of what moves)
@@ -350,11 +408,72 @@ fn held_in(v : view::View, of : view::View) -> Bool {
 }
 
 ///|
+/// A placed virtualized-list row sibling's position and motion state at a transition moment.
+struct PlacedRow {
+  list : view::NodeId
+  row : view::NodeId
+  is_row : Bool
+  laid_y : Double
+  fx : Double
+  fy : Double
+  vx : Double
+  vy : Double
+}
+
+///|
+/// Interpolate initial offset and velocity for a newly entering virtualized-list row from its nearest placed siblings
+/// in the same list (linearly interpolated when bounded on both sides, clamped to the nearest edge sibling otherwise).
+fn sibling_entry_offset(
+  placed_rows : Array[PlacedRow],
+  list : view::NodeId,
+  row : view::NodeId,
+  is_row : Bool,
+  laid_y : Double,
+) -> Option[(Double, Double, Double, Double)] {
+  let mut same_kind = false
+  for r in placed_rows {
+    if r.list == list && r.row != row && r.is_row == is_row {
+      same_kind = true
+      break
+    }
+  }
+  let mut lo : Option[PlacedRow] = Option::None
+  let mut hi : Option[PlacedRow] = Option::None
+  for r in placed_rows {
+    if r.list != list || r.row == row || (same_kind && r.is_row != is_row) {
+      continue
+    }
+    if r.laid_y <= laid_y {
+      match lo {
+        Some(cur) if cur.laid_y >= r.laid_y => ()
+        _ => lo = Some(r)
+      }
+    }
+    if r.laid_y >= laid_y {
+      match hi {
+        Some(cur) if cur.laid_y <= r.laid_y => ()
+        _ => hi = Some(r)
+      }
+    }
+  }
+  match (lo, hi) {
+    (Some(a), Some(b)) if b.laid_y > a.laid_y => {
+      let t = (laid_y - a.laid_y) / (b.laid_y - a.laid_y)
+      Some((a.fx + (b.fx - a.fx) * t, a.fy + (b.fy - a.fy) * t, a.vx + (b.vx - a.vx) * t, a.vy + (b.vy - a.vy) * t))
+    }
+    (Some(a), _) => Some((a.fx, a.fy, a.vx, a.vy))
+    (_, Some(b)) => Some((b.fx, b.fy, b.vx, b.vy))
+    _ => Option::None
+  }
+}
+
+///|
 /// What it moves for changed: at that moment, each shape from the shape it was drawn in and each part from where it
 /// was drawn (on its way, where that has it) to where the change lays it out, as an old view's layout and reshape
 /// set off in the frame their cause changed (layer.pion's layout_entry, by the same functions), on ways as long as the
 /// furthest goes. What was never drawn has nowhere to go from: where it is laid out (carried on a shape going with what
-/// it holds, if it is in one).
+/// it holds, if it is in one, or riding alongside placed siblings in the same virtualized list so moving rows do not
+/// cross newly mounted ones).
 fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   let at = self.owner.cause_at()
   match spec {
@@ -380,6 +499,7 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
         p.shape.set(Option::None)
         p.ride.set(Option::None)
       }
+      self.last_move = Option::None
       return
     }
     _ => ()
@@ -396,18 +516,29 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
       parts.push(p)
     }
   }
-  // (where each stood in the window as the change came, and where the change lays it out, as of this moment: laid out
-  // once for all of them)
-  let shapes_at : Array[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Array::with_capacity(shapes.length())
+  // (where each stood in the window as the change came, and where the change lays it out, as of this moment:
+  // read all `placed_window_now()` rects first so an unsettled prior change settles before this change's bindings
+  // lay out, then settle `measured_now()` twice before reading any `laid_window_now()` rect so a virtualized list's
+  // `head_tall` update during the first pass cannot leave `parts[0]` on a stale pre-fill layout)
+  let shapes_placed : Array[(Double, Double, Double, Double)] = Array::with_capacity(shapes.length())
   for s in shapes {
-    shapes_at.push((s.v.placed_window_now(), s.v.laid_window_now()))
+    shapes_placed.push(s.v.placed_window_now())
+  }
+  let parts_placed : Array[Option[(Double, Double, Double, Double)]] = Array::with_capacity(parts.length())
+  for p in parts {
+    parts_placed.push(if p.v.was_placed() { Some(p.v.placed_window_now()) } else { None })
+  }
+  let _ = self.owner.laid_window_now()
+  let _ = self.owner.laid_window_now()
+  let shapes_at : Array[((Double, Double, Double, Double), (Double, Double, Double, Double))] = Array::with_capacity(shapes.length())
+  for i, s in shapes {
+    shapes_at.push((shapes_placed[i], s.v.laid_window_now()))
   }
   let parts_at : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] = Array::with_capacity(parts.length())
-  for p in parts {
-    if p.v.was_placed() {
-      parts_at.push(Some((p.v.placed_window_now(), p.v.laid_window_now())))
-    } else {
-      parts_at.push(None)
+  for i, p in parts {
+    match parts_placed[i] {
+      Some(placed) => parts_at.push(Some((placed, p.v.laid_window_now())))
+      None => parts_at.push(None)
     }
   }
   let mut most = 0.0
@@ -445,6 +576,8 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   }
   // parts: from where each was drawn as the change came (its offset then and where it stood) to its place
   let moving : Array[(Part, Double, Double)] = []
+  let mut has_unplaced = false
+  let placed_rows : Array[PlacedRow] = []
   for i, p in parts {
     match parts_at[i] {
       None => {
@@ -459,6 +592,9 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
           }
         }
         p.ride.set(ride)
+        if ride is Option::None {
+          has_unplaced = true
+        }
       }
       Some((placed, laid)) => {
         p.ride.set(Option::None)
@@ -523,14 +659,51 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
         } else {
           p.shape.set(Option::None)
           let dx = placed.0 - laid.0
-          let far = way_far(ox + dx, oy + dy + foot, laid.2 - placed.2, laid.3 - placed.3, 0.0)
-          if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
-            // (not moved: its own way going on as it was)
-            continue
+          let fy = oy + (dy + foot)
+          let fx = ox + dx
+          let moved = dx.abs() > 0.5 || dy.abs() > 0.5
+          if moved {
+            let far = way_far(fx, fy, laid.2 - placed.2, laid.3 - placed.3, 0.0)
+            most = dmax(most, far)
+            moving.push((p, fx, fy))
           }
-          most = dmax(most, far)
-          moving.push((p, ox + dx, oy + (dy + foot)))
+          if p.v.row_named() is Some((s_row, list_id, _)) && !p.v.shown_nowhere() {
+            let vx = if p.x.goes_at(at) { p.x.velocity_at(at) } else { 0.0 }
+            let vy = if p.y.goes_at(at) { p.y.velocity_at(at) } else { 0.0 }
+            placed_rows.push(PlacedRow::{
+              list: list_id,
+              row: s_row.id(),
+              is_row: p.v.same(s_row),
+              laid_y: laid.1,
+              fx: if moved { fx } else { ox },
+              fy: if moved { fy } else { oy },
+              vx: vx,
+              vy: vy,
+            })
+          }
         }
+      }
+    }
+  }
+  // Newly mounted rows in a virtualized list (whether already registered before `set_off` or mounted while
+  // `laid_window_now()` ran) inherit their displacement and velocity from the nearest placed row siblings so moving
+  // siblings do not slide through them.
+  let entered : Array[(Part, Double, Double, Double, Double)] = []
+  if !placed_rows.is_empty() && (has_unplaced || self.parts.length() > parts.length()) {
+    for p in self.parts {
+      if !p.v.alive() || p.v.leaving_now() || p.v.was_placed() || p.v.shown_nowhere() {
+        continue
+      }
+      if signals::untracked(fn() { p.ride.get() is Some(_) }) {
+        continue
+      }
+      guard p.v.row_named() is Some((p_row, p_list, _)) && !p_row.was_placed() else { continue }
+      let p_laid = p.v.laid_window_now()
+      guard sibling_entry_offset(placed_rows, p_list, p_row.id(), p.v.same(p_row), p_laid.1) is Some((fx, fy, vx, vy)) else {
+        continue
+      }
+      if fx.abs() > 0.5 || fy.abs() > 0.5 || vx.abs() > 0.5 || vy.abs() > 0.5 {
+        entered.push((p, fx, fy, vx, vy))
       }
     }
   }
@@ -561,9 +734,38 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     }
     s.round.go_from(s.v, 0.0, 1.0, spec, at=at)
   }
+  let mut ends_at = -1.0
   for m in moving {
     let (p, fx, fy) = m
     p.x.put_at(p.v, fx, 0.0, spec_part, at)
     p.y.put_at(p.v, fy, 0.0, spec_part, at)
+    let ex = p.x.ends_at()
+    let ey = p.y.ends_at()
+    if ex > ends_at {
+      ends_at = ex
+    }
+    if ey > ends_at {
+      ends_at = ey
+    }
+  }
+  for en in entered {
+    let (p, fx, fy, vx, vy) = en
+    p.x.put_at(p.v, fx, 0.0, spec_part, at, velocity=vx)
+    p.y.put_at(p.v, fy, 0.0, spec_part, at, velocity=vy)
+    let ex = p.x.ends_at()
+    let ey = p.y.ends_at()
+    if ex > ends_at {
+      ends_at = ex
+    }
+    if ey > ends_at {
+      ends_at = ey
+    }
+  }
+  self.last_move = if ends_at > at && !placed_rows.is_empty() {
+    let seq = self.move_seq + 1
+    self.move_seq = seq
+    Some(LastMove::{ seq, at, ends_at, spec: spec_part, placed_rows })
+  } else {
+    Option::None
   }
 }
