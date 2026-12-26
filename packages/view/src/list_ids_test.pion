@@ -175,6 +175,30 @@ test "list ids match full slice expansion across duplicate keys and early reques
   }
 }
 
+test "a list's first keys are each hashed once; one there twice has one number" {
+  for n in [100, 1_000, 10_000] {
+    let ids : ListKeys[ListProbeKey] = ListKeys::new()
+    let keys : Array[ListProbeKey] = []
+    for i in 0..<n {
+      keys.push(ListProbeKey::{ value: 3 * i, hashes: 0 })
+    }
+    let nums = ids.all(keys)
+    let mut hashes = 0
+    for i, k in keys {
+      hashes = hashes + k.hashes
+      debug_assert(nums[i] == i && ids.key(i).value == 3 * i, "key \{i} numbered by its place")
+    }
+    debug_assert(hashes == n, "\{n} keys hashed \{hashes} times")
+    // (one more: the first of them keep theirs)
+    keys.push(ListProbeKey::{ value: 1, hashes: 0 })
+    debug_assert(ids.all(keys)[n] == n && ids.find(keys[7]) == Some(7), "one more after \{n}")
+  }
+  let twice : ListKeys[Int] = ListKeys::new()
+  debug_assert(twice.all([5, 6, 5, 7, 6]) == [0, 1, 0, 2, 1], "one there twice")
+  debug_assert(twice.key(2) == 7, "one there twice")
+  debug_assert(twice.all([7, 8]) == [2, 3], "one more after one there twice")
+}
+
 test "list ids keep slice dependencies when keys and counts change together" {
   let keys = signals::signal([1])
   let n = signals::signal(1)
@@ -197,4 +221,73 @@ test "list ids keep slice dependencies when keys and counts change together" {
   if frames != [[0], [0], [0, 1, 2, 3], [0, 1, 3]] || !physical_equal(frames[0], frames[1]) {
     panic("a slice count was stale or its dependency was lost")
   }
+}
+
+test "a set of a list's keys is emptied at once, and has none of those it had" {
+  let set = KeySet::new()
+  for k in [4, 0, 4, 900] { set.add(k) }
+  assert(set.length == 3 && set.has(0) && set.has(4) && set.has(900), "put in")
+  assert(!set.has(5) && !set.has(901) && !set.has(-1), "never put in")
+  set.remove(4)
+  set.remove(5)
+  assert(set.length == 2 && !set.has(4), "taken out")
+  set.clear()
+  assert(set.length == 0 && !set.has(0) && !set.has(900), "emptied")
+  set.add(4)
+  assert(set.length == 1 && set.has(4) && !set.has(0), "used again")
+}
+
+test "of a list's keys that stay the fewest moved, the others in the order they were in" {
+  let mut seed = 5
+  let below = fn(n : Int) -> Int {
+    seed = (seed * 1021 + 12345) % 1000003
+    seed / 7 % n
+  }
+  let at = LaidIndex::new()
+  let mut moved = 0
+  for round in 0..<2000 {
+    // (few keys, so that some go, come and move, and some are there twice)
+    let was : Array[Int] = []
+    let ks : Array[Int] = []
+    for _ in 0..<below(10) { was.push(below(8)) }
+    for _ in 0..<below(10) { ks.push(below(8)) }
+    let mut p = 0
+    while p < was.length() && p < ks.length() && was[p] == ks[p] { p += 1 }
+    for k in 0..<8 { at.remove(k) }
+    for i, k in ks { at.set(k, i) }
+    // those that stay and the last place each had, the longest run of them that rises
+    let stay : Array[Int] = []
+    let places : Array[Int] = []
+    let runs : Array[Int] = []
+    let mut most = 0
+    for i in p..<ks.length() {
+      let mut j = was.length() - 1
+      while j >= p && was[j] != ks[i] { j -= 1 }
+      guard j >= p else { continue }
+      let mut run = 1
+      for h, place in places {
+        if place < j && runs[h] >= run { run = runs[h] + 1 }
+      }
+      stay.push(ks[i])
+      places.push(j)
+      runs.push(run)
+      if run > most { most = run }
+    }
+    match list_moved_among(was, ks, at, p) {
+      None => assert(most == stay.length() || at.length != ks.length(), "list \{round}: some moved")
+      Some((keys, kept)) => {
+        let mut last = -1
+        let mut n = 0
+        for i, k in kept {
+          guard k else { continue }
+          assert(places[i] > last, "list \{round}: out of order")
+          last = places[i]
+          n += 1
+        }
+        assert(keys == stay && n == most, "list \{round}: \{n} kept of \{most}")
+        moved += 1
+      }
+    }
+  }
+  assert(moved > 500, "lists with keys that moved: \{moved}")
 }

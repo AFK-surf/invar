@@ -193,6 +193,32 @@ test "big fill: one picture as it moves, made anew where it rests" {
 }
 
 ///|
+test "big fill: at rest it is drawn from the picture made there, not from one made where it rested before" {
+  if test_at_a_rate() { return }
+  let square_at = fn(at : signals::Signal[(Double, Double)]) -> Tester {
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(v : view::View) {
+        v.over_xy(0.0, 0.0).size(200.0, 200.0).offset(fn() { at.get() }).shapes([paint::shape_of([area_square(10.0, 10.0, 150.1, 150.1, false)], fill=0x3D5263FFL)])
+      })
+    }, w=400.0, h=300.0, scale=2.0, corners_held=false, transitions_only=false)
+    t.motion = MotionJudged::Count
+    t.frame()
+    t
+  }
+  // (half a pixel down; then an eighth of one across, which is a quarter of that)
+  let at = signals::signal((0.0, 0.25))
+  let t = square_at(at)
+  at.set((0.0625, 0.0))
+  t.run_for(400.0)
+  let rested = t.drawn_instances_text()
+  t.dispose()
+  let there = square_at(signals::signal((0.0625, 0.0)))
+  debug_assert(there.drawn_instances_text() == rested, "as one that never was elsewhere")
+  there.dispose()
+}
+
+///|
 test "big fill: moved by steps it is made anew once it has stood still a while, on a host that draws only what is asked for, whatever else draws till then" {
   if test_at_a_rate() { return }
   for others in [false, true] {

@@ -40,6 +40,48 @@ fn scroll_said(c : Ctx) -> Array[String] {
   out
 }
 
+///|
+/// Whether the instance at `b` of `a` draws elsewhere than in its box: a shadow's blur past it, or turned about its point.
+fn looks_past_box(a : FixedArray[Float], b : Int) -> Bool {
+  let kind = a[b + 5]
+  kind == 2.0f || kind == 8.0f || a[b + 32] != 0.0f
+}
+
+///|
+/// How far the instance at `b` of `a` may draw where that is elsewhere than in its box (looks_past_box): its left, its
+/// top, its right and its foot.
+fn looks_reach(a : FixedArray[Float], b : Int) -> (Double, Double, Double, Double) {
+  let kind = a[b + 5]
+  let ax = a[b]
+  let ay = a[b + 1]
+  let rw = a[b + 2]
+  let rh = a[b + 3]
+  let grow = if kind == 2.0f {
+    3.0f * a[b + 7] + 2.0f
+  } else if kind == 8.0f {
+    let blur = a[b + 7]
+    let spread = a[b + 14]
+    3.0f * (if blur > 0.0f { blur } else { 0.0f }) + (if spread > 0.0f { spread } else { 0.0f }) + 4.0f
+  } else {
+    0.0f
+  }
+  let x0 = (ax - grow).to_double()
+  let y0 = (ay - grow).to_double()
+  let x1 = (ax + (if rw > 0.0f { rw } else { 0.0f }) + grow).to_double()
+  let y1 = (ay + (if rh > 0.0f { rh } else { 0.0f }) + grow).to_double()
+  if a[b + 32] == 0.0f {
+    return (x0, y0, x1, y1)
+  }
+  let px = a[b + 33].to_double()
+  let py = a[b + 34].to_double()
+  let dx = dmax((x0 - px).abs(), (x1 - px).abs())
+  let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+  let rr = (dx * dx + dy * dy).sqrt()
+  (px - rr, py - rr, px + rr, py + rr)
+}
+
+///|
+/// Whether the instance at `b` of `a` lies wholly outside the clip it says from slot `c` on (none: all 0).
 fn looks_away(a : FixedArray[Float], b : Int, c : Int) -> Bool {
   let c0 = a[b + c]
   let c1 = a[b + c + 1]
@@ -53,6 +95,12 @@ fn looks_away(a : FixedArray[Float], b : Int, c : Int) -> Bool {
   if !(rw > 0.0f && rh > 0.0f) {
     return false
   }
+  // (not a strip in perspective, drawn by its corners)
+  if looks_past_box(a, b) && a[b + 5] != 17.0f {
+    let (x0, y0, x1, y1) = looks_reach(a, b)
+    // (a clip cut to nothing by another shows nothing, however far a shadow reaches past both)
+    return c2 <= c0 || c3 <= c1 || x1 <= c0.to_double() || x0 >= c2.to_double() || y1 <= c1.to_double() || y0 >= c3.to_double()
+  }
   let rx = a[b]
   let ry = a[b + 1]
   let ix0 = if rx > c0 { rx } else { c0 }
@@ -65,44 +113,20 @@ fn looks_away(a : FixedArray[Float], b : Int, c : Int) -> Bool {
 fn looks_off_window_f(a : FixedArray[Float], b : Int, wf : Float, hf : Float) -> Bool {
   let kind = a[b + 5]
   // (glass and adaptive words: by the capture they are drawn of alone, looks_glass_off_groups)
-  if kind == 12.0f || kind == 5.0f || kind == 6.0f || kind == 7.0f {
+  if kind == 5.0f || kind == 6.0f || kind == 7.0f {
     return false
+  }
+  if looks_past_box(a, b) {
+    let (x0, y0, x1, y1) = looks_reach(a, b)
+    return x1 <= 0.0 || x0 >= wf.to_double() || y1 <= 0.0 || y0 >= hf.to_double()
   }
   let ax = a[b]
   let ay = a[b + 1]
   let rw = a[b + 2]
   let rh = a[b + 3]
-  if kind != 2.0f && kind != 8.0f && a[b + 32] == 0.0f {
-    let x1 = if rw > 0.0f { ax + rw } else { ax }
-    let y1 = if rh > 0.0f { ay + rh } else { ay }
-    return x1 <= 0.0f || ax >= wf || y1 <= 0.0f || ay >= hf
-  }
-  let grow = if kind == 2.0f {
-    3.0f * a[b + 7] + 2.0f
-  } else if kind == 8.0f {
-    let blur = a[b + 7]
-    let spread = a[b + 14]
-    3.0f * (if blur > 0.0f { blur } else { 0.0f }) + (if spread > 0.0f { spread } else { 0.0f }) + 4.0f
-  } else {
-    0.0f
-  }
-  let mut x0 = ax - grow
-  let mut y0 = ay - grow
-  let mut x1 = ax + (if rw > 0.0f { rw } else { 0.0f }) + grow
-  let mut y1 = ay + (if rh > 0.0f { rh } else { 0.0f }) + grow
-  if a[b + 32] != 0.0f {
-    let px = a[b + 33].to_double()
-    let py = a[b + 34].to_double()
-    let dx = dmax((x0.to_double() - px).abs(), (x1.to_double() - px).abs())
-    let dy = dmax((y0.to_double() - py).abs(), (y1.to_double() - py).abs())
-    let rr = (dx * dx + dy * dy).sqrt()
-    let x0d = px - rr
-    let y0d = py - rr
-    let x1d = px + rr
-    let y1d = py + rr
-    return x1d <= 0.0 || x0d >= wf.to_double() || y1d <= 0.0 || y0d >= hf.to_double()
-  }
-  x1 <= 0.0f || x0 >= wf || y1 <= 0.0f || y0 >= hf
+  let x1 = if rw > 0.0f { ax + rw } else { ax }
+  let y1 = if rh > 0.0f { ay + rh } else { ay }
+  x1 <= 0.0f || ax >= wf || y1 <= 0.0f || ay >= hf
 }
 
 ///|
@@ -188,6 +212,12 @@ let looks_seen_buf_a : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedA
 let looks_seen_buf_b : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 // invar-process-global: FakeHost / Tester harness state
 let looks_alone_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+// invar-process-global: FakeHost / Tester harness state
+let looks_image_arrived : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: FakeHost / Tester harness state
+let looks_underlay_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+// invar-process-global: FakeHost / Tester harness state
+let looks_underlay_n : signals::Ref[Int] = signals::ref_new(0)
 
 struct LooksNodesSnap {
   mut len : Int
@@ -439,10 +469,10 @@ fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bo
 }
 
 ///|
-/// The frame painted alone or of the looks alone (`painted`; `alone`, `n` instances; its looks asking to be woken at
-/// `wake`, or drawn each frame: `cycling`) against the same frame built whole (`c`'s): the same instances, its looks
-/// asking the same, else the test fails, saying where they part: the first instance that differs (what it is and
-/// where), and how many each drew.
+/// The frame painted alone, of the looks alone or built whole (`kind`, looks_looked's; `alone`, `n` instances; its looks
+/// asking to be woken at `wake`, or drawn each frame: `cycling`) against the same frame built, or painted, whole
+/// (`c`'s): the same instances, its looks asking the same, else the test fails, saying where they part: the first
+/// instance that differs (what it is and where), and how many each drew.
 fn looks_compare(
   c : Ctx,
   alone : FixedArray[Float],
@@ -454,11 +484,11 @@ fn looks_compare(
   cycle_paced : Bool,
   t : Double,
   then : LooksNodesSnap,
-  painted~ : Bool,
+  kind~ : Int,
   trim_occluded~ : Bool,
 ) -> Unit {
   let at = t.to_int()
-  let kind = if painted { "painted alone" } else { "of its looks alone" }
+  let kind = if kind == 0 { "built, painted from the last one," } else if kind == 1 { "painted alone" } else { "of its looks alone" }
   // Fast path: when raw instance buffers are float-for-float identical, `looks_seen_into` is deterministic and
   // guaranteed to produce identical visible instances (`drawn_parted == (-1, -1)`). Any single float difference
   // (including NaN or culled instances) falls through to the full visibility-filtered comparison.
@@ -810,6 +840,16 @@ fn looks_go_on(c : Ctx) -> Bool {
 }
 
 ///|
+/// Whether the frame just built and painted left what it changed itself to the next (what is composed let go of as it
+/// ends, a picture come in the middle of it): a value its paint read, or something the window's tree was told since.
+fn looks_changed_since() -> Bool {
+  looks_image_arrived.v || paint_watch_of().is_stale() || (match view_app.v {
+    Some(tree) => view_owes(tree)
+    Option::None => false
+  })
+}
+
+///|
 /// Whether frame `run` of those painted alone one after another (0 the first) is built whole and compared, one in
 /// `every` of them: the first, each `every`th after it, and any that nothing goes on after (`goes` false: a motion's
 /// last, one alone). What is kept too long stays wrong till it is painted again, so those see it; what is wrong for
@@ -820,10 +860,10 @@ fn looks_due(run : Int, every : Int, goes : Bool) -> Bool {
 }
 
 ///|
-/// Whether a frame drawn of `kind` (looks_looked) is one painted alone that is passed over, not compared (looks_due).
+/// Whether a frame drawn of `kind` (looks_looked) is one `painted` that is passed over, not compared (looks_due).
 /// What it kept of its rows is noted (looks_unlooked), so that the next one compared is held to none of it.
-fn looks_passed_over(c : Ctx, kind : Int) -> Bool {
-  if kind == 1 {
+fn looks_passed_over(c : Ctx, kind : Int, painted : Bool) -> Bool {
+  if painted {
     let run = looks_painted_run.v
     let goes = looks_go_on(c)
     // (nothing after it: the next one painted alone is another motion's first)
@@ -833,11 +873,11 @@ fn looks_passed_over(c : Ctx, kind : Int) -> Bool {
       return true
     }
   }
-  if kind != 1 {
+  if !painted {
     looks_painted_run.v = 0
   }
-  if kind == 0 {
-    // (built whole, what it kept drawn from what changed)
+  if !painted && kind == 0 {
+    // (built and painted whole, what it kept drawn from what changed)
     looks_unlooked.truncate(looks_unlooked_passed.v)
   }
   false
@@ -846,15 +886,35 @@ fn looks_passed_over(c : Ctx, kind : Int) -> Bool {
 ///|
 /// That the row or list `id` was kept, noted where some frames are passed over (looks_unlooked_let_go).
 fn looks_unlooked_said(id : view::NodeId) -> Unit {
-  if looks_every.v > 1 && looks_check.v {
+  if looks_every.v > 1 && looks_check.v && tester_checks.v {
     looks_unlooked.push(id)
   }
 }
 
 ///|
-/// What was kept since the last frame compared, let go: kept as a frame passed over drew it, wrong or not, the frame
-/// built whole to be compared would draw it again as wrong, and the two agree. What the frame compared kept itself goes
-/// too: a row is kept once it stood still for some frames, those passed over among them.
+/// That a part of the row being drawn, and of the list drawn whole it is in, is not gone through, as the last paint
+/// drew it or far off: what is kept of either is noted (looks_unlooked_let_go).
+fn looks_unlooked_part() -> Unit {
+  guard looks_check.v else { return }
+  let note = fn(id : view::NodeId) {
+    let n = looks_unlooked.length()
+    if !(n > 0 && looks_unlooked[n - 1] == id) && !(n > 1 && looks_unlooked[n - 2] == id) {
+      looks_unlooked.push(id)
+    }
+  }
+  if row_riding.v is Some(r) {
+    note(r.id)
+  }
+  if list_riding.v is Some(l) {
+    note(l.id)
+  }
+}
+
+///|
+/// What was kept since the last frame compared, let go: kept as a frame passed over drew it, or with a part of it not
+/// gone through, wrong or not, the frame built whole to be compared would draw it again as wrong, and the two agree. What
+/// the frame compared kept itself goes too: a row is kept once it stood still for some frames, those passed over among
+/// them.
 fn looks_unlooked_let_go() -> Unit {
   for id in looks_unlooked {
     ride_let_go(id)
@@ -878,29 +938,30 @@ fn looks_every_over() -> Unit {
 }
 
 ///|
-/// A frame as it is drawn, looked at where the Tester checks the looks (frame_look, looks_check): built whole or
+/// A frame as it is drawn, looked at where the Tester checks the looks (tester_checks, looks_check): built whole or
 /// painted alone, its nodes kept for the compare after it; painted alone or of its looks alone, built whole again as
 /// it began (no row kept; what its builds say to tell told only where the frame told nothing of its own, a list moved
-/// in it having told what follows it) and the two compared, the test failing where they differ. Of the frames painted
-/// alone, those looks_due says (every one, unless the run is built with `-D INVAR_LOOKS_EVERY`).
+/// in it having told what follows it) and the two compared, the test failing where they differ. One built whole whose
+/// paint drew from the last one is painted again, all of it gone through, and compared so, but where what it changed
+/// itself is the next one's to draw (looks_changed_since). Of the frames painted, those looks_due says (every one, unless
+/// the run is built with `-D INVAR_LOOKS_EVERY`).
 fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, kind : Int, scrolled : Bool) -> Unit {
-  if !looks_check.v {
+  if !tester_checks.v || !looks_check.v || frame_unseen.v {
     return
   }
   if kind < 2 {
     looks_nodes_snap_keep(c)
   }
+  let painted = kind == 1 || (kind == 0 && last_paint.v.drew_on)
   // (asked only of a run told to pass some over: what looks_go_on asks forgets the motions at rest)
-  if looks_every.v > 1 && looks_passed_over(c, kind) {
+  if looks_every.v > 1 && looks_passed_over(c, kind, painted) {
     return
   }
-  if kind == 0 {
+  if (kind == 0 && !painted) || looks_changed_since() {
     return
   }
   c.flat_from(0)
-  if looks_every.v > 1 {
-    looks_unlooked_let_go()
-  }
+  looks_unlooked_let_go()
   let n = c.ninst
   let need = n * inst_size + 1
   let alone = if looks_alone_buf.v.length() >= need {
@@ -917,7 +978,6 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   let node_full = looks_own.node_full
   let cycle_paced = looks_own.cycle_paced
   let then = looks_nodes_snap.v
-  let painted = kind == 1
   // (whether the frame painted alone or of its looks alone passed over anything under a full-window cover: compared from the cover on)
   let trim_occluded = occlude_hid_now()
   // (a list moved with nothing built: what it is found and read out by, and its words, compared too)
@@ -926,20 +986,26 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   // app's, what a test asks of each frame not told of it)
   let hook = frame_hook.v
   let saved_looks_hook = in_frame_looks_hook.v
-  let saved_made = view_paint_work.made
-  let saved_copied = view_paint_work.copied
-  let saved_handed = view_paint_work.handed
+  let saved_work = ViewPaintWork::{ ..view_paint_work }
+  let saved_walk = WalkCounts::{ ..walk_counts }
+  let saved_drop_looked = view_drop_looked.v
+  let saved_insts_dropped = view_insts_dropped.v
+  let saved_cycle_gone = cycle_looks_gone.v
   frame_hook.v = None
   in_frame_looks_hook.v = None
   paint_phase.v = 0
   tree_theme_paint_cache.v = None
-  nodes_run.fresh = true
-  nodes_run.whole = true
   // mark Tester-only reference rebuild pass without mutating production looks_drawn
   let saved_text_short = paint_faults.v.short
   looks_ref_seq.v += 1
   looks_ref_pass.v = true
-  frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
+  if kind == 0 {
+    paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
+  } else {
+    nodes_run.fresh = true
+    nodes_run.whole = true
+    frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
+  }
   looks_ref_pass.v = false
   // (built whole, what it kept drawn from what is there now)
   looks_unlooked_forget()
@@ -949,12 +1015,14 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   c.flat_from(0)
   frame_hook.v = hook
   in_frame_looks_hook.v = saved_looks_hook
-  view_paint_work.made = saved_made
-  view_paint_work.copied = saved_copied
-  view_paint_work.handed = saved_handed
+  view_paint_work.put_back(saved_work)
+  walk_counts.put_back(saved_walk)
+  view_drop_looked.v = saved_drop_looked
+  view_insts_dropped.v = saved_insts_dropped
+  cycle_looks_gone.v = saved_cycle_gone
   looks_drawn.v = false
   painted_alone.v = false
-  looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, painted=painted, trim_occluded=trim_occluded)
+  looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, kind=kind, trim_occluded=trim_occluded)
   looks_nodes_snap_keep(c)
   match was {
     Some(was) => {

@@ -170,7 +170,6 @@ fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> U
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
   }
-  inst_owners.track = true
 }
 
 ///|

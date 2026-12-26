@@ -41,7 +41,7 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   // changes, as the change saying it is committed, the focus on it let go of then; said anew, what was said before let
   // go of)
   guard self.live() is Some(n) else { return self }
-  if !self.mark_structure_own() {
+  if !self.mark_structure_own(n) {
     self.slot_said("View::focusable", "")
     return self
   }
@@ -908,13 +908,13 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
   let pending = self.focus_pending
   if !self.has_layers_focus || pending.is_empty() { return }
   let gone : Array[NodeId] = []
-  let by : Array[((NodeId, Option[NodeId]), Array[Int])] = []
+  let by : Array[(NodeId, Option[NodeId])] = []
   for id in pending.keys() {
     guard pending.get(id) is Some(rule) else { continue }
-    if rule.open && self.alive_id(id) && !self.leaving_at(id.at) && self.layer_path(id.at) is Some(path) {
+    if rule.open && self.alive_id(id) && !self.leaving_at(id.at) && self.top_of(id.at) >= 0 {
       let mut j = by.length()
-      while j > 0 && drawn_after(by[j - 1].1, path) { j -= 1 }
-      collections::arr_insert(by, j, ((id, rule.target), path))
+      while j > 0 && self.drawn_over(by[j - 1].0.at, id.at) { j -= 1 }
+      collections::arr_insert(by, j, (id, rule.target))
       rule.told = true
     } else if rule.told {
       gone.push(id)
@@ -922,7 +922,7 @@ fn Tree::layers_focus_told(self : Tree) -> Unit {
     }
   }
   pending.clear()
-  (self.by_host.on_layers_focus)(gone, collections::arr_map(by, fn(e) { e.0 }))
+  (self.by_host.on_layers_focus)(gone, by)
 }
 
 ///|

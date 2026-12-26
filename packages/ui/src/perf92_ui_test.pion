@@ -164,35 +164,17 @@ test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_inst
   u92_check(bones.contains(4) && bones.contains(17) && bones.contains(25), "bones must follow their instances")
 }
 
-fn u92_ref_scan(inst : FixedArray[Float], i0 : Int, i1 : Int) -> (Array[Int], Array[Int], Bool) {
-  let bands : Array[Int] = []
-  let glasses : Array[Int] = []
+fn u92_ref_scan(inst : FixedArray[Float], i0 : Int, i1 : Int) -> Bool {
   let mut groupable = true
   let stream_base = damage::stream_tex_base.to_float()
   for i in i0..<i1 {
     let b = i * inst_size
-    let kind = inst[b + 5]
     let t = inst[b + 20]
-    if groupable && (t < 0.0 || kind == 9.0 || t >= stream_base) {
+    if groupable && (t < 0.0 || inst[b + 5] == 9.0 || t >= stream_base) {
       groupable = false
     }
-    if t < 0.0 && (kind == 5.0 || kind == 6.0) {
-      glasses.push(i)
-    }
   }
-  (bands, glasses, groupable)
-}
-
-fn u92_same_ints(a : Array[Int], b : Array[Int]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
+  groupable
 }
 
 test "perf92: ride_scan_range reordered kind/texture branches match the reference classification" {
@@ -218,12 +200,10 @@ test "perf92: ride_scan_range reordered kind/texture branches match the referenc
         inst[inst_size + 20] = combos[bi].1.to_float()
       }
       let moves = FixedArray::make(count, 0)
-      let (bands, glasses, _, _, groupable) = ride_scan_range(
-        inst, moves, 0, count, FixedArray::make(clip_n, 0.0), empty_ride_ints, empty_ride_ints, false, 0, true,
+      let (_, _, groupable) = ride_scan_range(
+        inst, moves, 0, count, FixedArray::make(clip_n, 0.0), false, 0, true,
       )
-      let (rb, rg, rgroup) = u92_ref_scan(inst, 0, count)
-      u92_check(u92_same_ints(bands, rb), "band_ats differ at case " + cases.to_string())
-      u92_check(u92_same_ints(glasses, rg), "glass_ats differ at case " + cases.to_string())
+      let rgroup = u92_ref_scan(inst, 0, count)
       u92_check(groupable == rgroup, "groupable differs at case " + cases.to_string())
       cases = cases + 1
     }
@@ -305,10 +285,9 @@ test "perf92: ride_scan_range keeps a gradient piece that begins before its box,
     if slope {
       inst[22] = 0.04f
     }
-    let (bands, glasses, _, _, groupable) = ride_scan_range(
-      inst, FixedArray::make(1, 0), 0, 1, FixedArray::make(clip_n, 0.0), empty_ride_ints, empty_ride_ints, false, 0, true,
+    let (_, _, groupable) = ride_scan_range(
+      inst, FixedArray::make(1, 0), 0, 1, FixedArray::make(clip_n, 0.0), false, 0, true,
     )
     u92_check(groupable == slope, "a piece below 0 in slot 20, gradient \{slope}: groupable \{groupable}")
-    u92_check(bands.is_empty() && glasses.is_empty(), "no glass nor band, gradient \{slope}")
   }
 }

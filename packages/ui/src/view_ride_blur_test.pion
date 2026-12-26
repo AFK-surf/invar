@@ -2,8 +2,8 @@ import "signals"
 import "view"
 
 ///|
-/// A blurred node drawn last inside what holds others kept as it is drawn (a card, ride_holder): its blur layer closes
-/// before the card's own clip and edge do, the frame the card begins to be kept as the frames before and after it.
+/// A blurred node drawn last in a card copied from the last paint while something beside it changes: its blur layer
+/// closes before the card's own clip and edge do, in each frame.
 test "a blur layer drawn last in a kept card closes before the card's clip and edge" {
   let outside = signals::signal(0x336699FFL)
   let edge_color = 0x123456FFL

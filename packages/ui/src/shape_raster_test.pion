@@ -21,6 +21,14 @@ fn sr_first_kind(sc : Scene, target : Double) -> Int {
   -1
 }
 
+fn sr_raster_bytes() -> Int {
+  shapes_cache.rasters.current_weight().to_int()
+}
+
+fn sr_persist_bytes() -> Int {
+  shapes_cache.persist_rasters.current_weight().to_int()
+}
+
 test "shape_raster: static icon emits kind 11 atlas tile, zero kind 12, and hits L2 cache on frame 2" {
   let tri = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 12.0, 22.0], true)], fill=0x112233FFL)
   let t = Tester::tree(
@@ -379,7 +387,7 @@ test "shape_raster: cached ViewBlock survives shape_content_intern 2048-entry ev
     scale=2.0,
   )
   debug_assert(t.shape_cover(22.0, 22.0) > 0.9, "initial cached ViewBlock shape visible")
-  // Intern 2100 distinct geometries to evict earlier entries from `shapes_cache.content_ids` / `contents`.
+  // Intern 2100 distinct geometries to evict earlier entries from `shapes_cache.contents`.
   for k in 0..<2100 {
     let dk = k.to_double() * 0.01
     let _ = shape_content_intern([([0.0, 0.0, 10.0 + dk, 0.0, 5.0, 10.0], true)], true, 0.0, false)
@@ -474,8 +482,8 @@ test "shape_raster: oversized static shape (> 8 MiB) respects L1 LRU byte cap an
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
-    "L1 raster_bytes must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+    sr_raster_bytes() <= shape_lru_bytes_max,
+    "L1 raster_bytes must stay <= 8 MiB cap (got " + sr_raster_bytes().to_string() + ")",
   )
   debug_assert(sr_count_kind(t.scene(), 11.0) >= 1, "visible tile(s) of oversized shape emitted as kind=11")
   let sc_ov = t.scene()
@@ -504,7 +512,7 @@ test "shape_raster: oversized static shape (> 8 MiB) respects L1 LRU byte cap an
     "," +
     sc_ov.inst[i_ov * inst_size + 15].to_string() +
     ", rb=" +
-    shapes_cache.raster_bytes.to_string() +
+    sr_raster_bytes().to_string() +
     ")",
   )
   t.dispose()
@@ -652,8 +660,8 @@ test "shape_raster: oversized (> 8 MiB) shape rotated 180 deg or scaled still re
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
-    "rotated oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+    sr_raster_bytes() <= shape_lru_bytes_max,
+    "rotated oversized shape must stay <= 8 MiB cap (got " + sr_raster_bytes().to_string() + ")",
   )
   debug_assert(sr_count_kind(t_rot.scene(), 11.0) >= 1, "rotated oversized shape must emit visible kind=11 tile(s)")
   let sc_rot = t_rot.scene()
@@ -697,8 +705,8 @@ test "shape_raster: oversized (> 8 MiB) shape rotated 180 deg or scaled still re
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
-    "scaled oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+    sr_raster_bytes() <= shape_lru_bytes_max,
+    "scaled oversized shape must stay <= 8 MiB cap (got " + sr_raster_bytes().to_string() + ")",
   )
   debug_assert(sr_count_kind(t_sc.scene(), 11.0) >= 1, "scaled oversized shape must emit visible kind=11 tile(s)")
   debug_assert(t_sc.shape_cover(180.0, 180.0) > 0.9, "scaled 0.5x oversized shape must cover (180, 180) inside viewport")
@@ -756,9 +764,9 @@ test "shape_raster: Ctx::shapes + Look rotated pi on oversized (> 8 MiB) square 
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    sr_raster_bytes() <= shape_lru_bytes_max,
     "Ctx::shapes + Look rotated oversized shape must stay <= 8 MiB cap (got " +
-    shapes_cache.raster_bytes.to_string() +
+    sr_raster_bytes().to_string() +
     ")",
   )
   debug_assert(sr_count_kind(t.scene(), 11.0) >= 1, "Ctx::shapes + Look rotated oversized shape emits kind=11")
@@ -826,7 +834,7 @@ test "shape_raster: shape_cover stays accurate after L1 eviction while L2 atlas 
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
+    sr_raster_bytes() <= shape_lru_bytes_max,
     "L1 must have evicted entries to stay <= 8 MiB cap",
   )
   debug_assert(
@@ -851,8 +859,8 @@ test "shape_raster: Ctx::shapes + Look dx=400 on oversized (> 8 MiB) square does
     scale=2.0,
   )
   debug_assert(
-    shapes_cache.raster_bytes <= shape_lru_bytes_max,
-    "translated oversized shape must stay <= 8 MiB cap (got " + shapes_cache.raster_bytes.to_string() + ")",
+    sr_raster_bytes() <= shape_lru_bytes_max,
+    "translated oversized shape must stay <= 8 MiB cap (got " + sr_raster_bytes().to_string() + ")",
   )
   debug_assert(
     t.shape_cover(900.0, 100.0) > 0.9,
@@ -1098,16 +1106,20 @@ test "shape_ride_atlas_keepalive_and_eviction" {
   let tick = signals::signal(0)
   let t = Tester::tree(
     fn(root : view::View) {
-      // Container with >= 2 children qualifies as a ride_holder once drawn stably.
-      let _ = root.box(fn(holder : view::View) {
-        let _ = holder.size(80.0, 40.0)
-        let _ = holder.box(fn(icon : view::View) {
-          let _ = icon.size(20.0, 20.0).shapes(
-            [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
-          )
-        })
-        let _ = holder.box(fn(pad : view::View) {
-          let _ = pad.size(10.0, 10.0).ground(0xEEEEEEFFL)
+      // A row of a scroller, kept as it is drawn.
+      let _ = root.box(fn(list : view::View) {
+        let _ = list.size(100.0, 60.0).scroll_box(fn(rows : view::View) {
+          let _ = rows.box(fn(row : view::View) {
+            let _ = row.size(80.0, 40.0)
+            let _ = row.box(fn(icon : view::View) {
+              let _ = icon.size(20.0, 20.0).shapes(
+                [paint::shape_of([([2.0, 2.0, 18.0, 10.0, 2.0, 18.0], true)], fill=0x2266CCFFL)],
+              )
+            })
+            let _ = row.box(fn(pad : view::View) {
+              let _ = pad.size(10.0, 10.0).ground(0xEEEEEEFFL)
+            })
+          })
         })
       })
       let _ = root.box(fn(mover : view::View) {
@@ -1120,9 +1132,9 @@ test "shape_ride_atlas_keepalive_and_eviction" {
     h=120.0,
     scale=2.0,
   )
-  // Draw enough frames with sibling repaints so `holder` is recorded into `ride_kept` and replayed.
+  // Draw frames with sibling repaints: the row is recorded into `ride_kept` and replayed.
   let mut step = 0
-  for _ in 0..<(ride_holder_after + 4) {
+  for _ in 0..<6 {
     step += 1
     tick.set(step)
     t.frame()
@@ -1223,7 +1235,7 @@ test "shape_ride_l1_eviction_reuses_live_l2_atlas_slot" {
   t.check_looks(true)
   // Build and stabilize Ride with check_looks enabled.
   let mut step = 0
-  for _ in 0..<(ride_holder_after + 4) {
+  for _ in 0..<6 {
     step += 1
     tick.set(step)
     t.frame()
@@ -1241,7 +1253,6 @@ test "shape_ride_l1_eviction_reuses_live_l2_atlas_slot" {
   debug_assert(old_u >= 0.0 && old_v >= 0.0, "expected kind 11 instance before L1 eviction")
   // Evict L1 A8 rasters while keeping L2 atlas (`text_cache.glyphs`) live.
   shapes_cache.rasters.clear()
-  shapes_cache.raster_bytes = 0
   let (rast_before, _, put_before, _) = t.shape_stats()
   // Next frame triggers painted-alone (Ride) + looks_ref_pass (built-whole):
   // must pass check_looks parity, reuse the exact same (u, v), and do zero CPU re-rasterisation / GPU re-upload.
@@ -1377,7 +1388,7 @@ test "shape_alloc_glyph_key_wraparound_forgets_atlas_and_invalidates_ride" {
   )
   t.check_looks(true)
   let mut step = 0
-  for _ in 0..<(ride_holder_after + 4) {
+  for _ in 0..<6 {
     step += 1
     tick.set(step)
     t.frame()
@@ -1857,7 +1868,7 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
     keep_shape_cache=true,
   )
   debug_assert(shapes_cache.rasterized >= 1 && paint_faults.v.shape_ever_put, "first run rasterized and uploaded shape")
-  debug_assert(shapes_cache.persist_on && shapes_cache.persist_rasters.length() >= 1 && shapes_cache.persist_raster_bytes > 0, "first run populated exact-key persistent cache")
+  debug_assert(shapes_cache.persist_on && shapes_cache.persist_rasters.len() >= 1 && sr_persist_bytes() > 0, "first run populated exact-key persistent cache")
   let cov1 = t1.shape_cover(11.0, 10.0)
   debug_assert(cov1 > 0.5, "first run sample point must hit triangle interior (got \{cov1})")
   let k1_after = shapes_cache.next_glyph_key
@@ -1867,11 +1878,9 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
   let t2 = Tester::tree(
     fn(root : view::View) {
       debug_assert(
-        shapes_cache.content_ids.is_empty() &&
         shapes_cache.contents.is_empty() &&
         shapes_cache.next_content_id == 1 &&
         shapes_cache.rasters.is_empty() &&
-        shapes_cache.raster_bytes == 0 &&
         shapes_cache.rasterized == 0 &&
         shapes_cache.lru_hits == 0 &&
         shapes_cache.put_count == 0 &&
@@ -1905,13 +1914,10 @@ test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates de
   let t3 = Tester::tree(
     fn(root : view::View) {
       debug_assert(
-        shapes_cache.content_ids.is_empty() &&
         shapes_cache.contents.is_empty() &&
         shapes_cache.rasters.is_empty() &&
-        shapes_cache.raster_bytes == 0 &&
         !shapes_cache.persist_on &&
         shapes_cache.persist_rasters.is_empty() &&
-        shapes_cache.persist_raster_bytes == 0 &&
         shapes_cache.next_content_id == 1 &&
         shapes_cache.rasterized == 0 &&
         shapes_cache.lru_hits == 0 &&
@@ -2077,6 +2083,16 @@ fn sr_make_1024_pts(variant : Int) -> Array[Double] {
 }
 
 ///|
+test "shape_raster: rasters of a few pixels are bounded in number, as their weight would let in millions" {
+  shapes_forget_all()
+  let raster_of = fn(id : Int) -> ShapeRasterKey { ShapeRasterKey::{ content_id: id, sc_bits: 0L, px_q: 0, py_q: 0, tile_sx: 0, tile_sy: 0, local: false } }
+  let one = ShapeRaster::{ key: raster_of(0), geom_hash: 0, tw: 1, th: 1, cover: FixedArray::make(1, 0.to_byte()), bytes: 1, rows: empty_shape_rows }
+  for id in 0..<(shape_rasters_max + 100) { shape_lru_insert(raster_of(id), one) }
+  debug_assert(shapes_cache.rasters.len() == shape_rasters_max, "\{shapes_cache.rasters.len()} kept")
+  shapes_forget_all()
+}
+
+///|
 test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips oversized outlines" {
   shapes_forget_all()
   shapes_reset_run()
@@ -2094,10 +2110,10 @@ test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips
   }
   let expected_entry = 36 + (2 + 2 * 1024) * 8 + 256
   debug_assert(
-    shapes_cache.persist_rasters.length() == 502 &&
-    shapes_cache.persist_raster_bytes == 502 * expected_entry &&
-    shapes_cache.persist_raster_bytes <= shape_lru_bytes_max,
-    "expected 502 billed entries <= 8 MiB, got len=\{shapes_cache.persist_rasters.length()} bytes=\{shapes_cache.persist_raster_bytes}",
+    shapes_cache.persist_rasters.len() == 502 &&
+    sr_persist_bytes() == 502 * expected_entry &&
+    sr_persist_bytes() <= shape_lru_bytes_max,
+    "expected 502 billed entries <= 8 MiB, got len=\{shapes_cache.persist_rasters.len()} bytes=\{sr_persist_bytes()}",
   )
   // L1 must still bill only A8 pixel bytes (36), never key/entry overhead.
   shapes_reset_run()
@@ -2106,7 +2122,7 @@ test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips
       let hit = shape_raster_get(lc, 1.0, 0, 0)
       debug_assert(hit is Some(r) && r.bytes == 36, "L1 raster.bytes must stay A8-only (36)")
       debug_assert(shapes_cache.rasterized == 0 && shapes_cache.lru_hits == 1, "last variant must hit persistent cache")
-      debug_assert(shapes_cache.raster_bytes == 36, "L1 raster_bytes must equal 36, got \{shapes_cache.raster_bytes}")
+      debug_assert(sr_raster_bytes() == 36, "L1 raster_bytes must equal 36, got \{sr_raster_bytes()}")
     }
     Option::None => panic("missing last_content")
   }
@@ -2150,7 +2166,7 @@ test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips
   shapes_forget_all()
   shapes_reset_run()
   shape_raster_get(huge_content, 1.0, 0, 0) |> ignore
-  debug_assert(shapes_cache.persist_rasters.is_empty() && shapes_cache.persist_raster_bytes == 0, "oversized outline must not enter persist_rasters")
+  debug_assert(shapes_cache.persist_rasters.is_empty() && sr_persist_bytes() == 0, "oversized outline must not enter persist_rasters")
   // Exact FixedArray sizing and cap boundary check for 1023 vs 1024 vertices.
   for n_verts in [1023, 1024] {
     let pts : Array[Double] = []

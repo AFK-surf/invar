@@ -162,7 +162,9 @@ pub struct Scroll {
   priv seen : signals::Signal[Option[(Double, Double)]]
   priv mut fill : (Option[Double], Option[(Option[Double], Double)], Bool) -> Unit
   priv mut fill_put : () -> Unit
-  priv mut whole : Option[() -> Double]
+  // (a page's list's: how tall what it holds comes to, and how much of that is the room kept under it for what was
+  // pressed in it, press_stays.pion)
+  priv mut whole : Option[(() -> Double, () -> Double)]
   priv settle_off : signals::Ref[() -> Unit]
   priv settle_owner : signals::Ref[Option[(View, Double, (Scroll) -> Unit)]]
   priv hand_fingers : Array[(Int, Double, Double)]
@@ -1055,21 +1057,6 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
       // (what it holds put again, not its own size: laid out from it where it lays out alone)
       host.tree.layout_marked_at(host.at, within=true)
     })
-  } else if adaptive_window {
-    // (adaptive virtualized lists (`s.whole is Some`, e.g. `hugs=true` sheets) subtract the tucked bar from
-    // `held.margin_bottom` via `host.reacts` so the effect survives `v` unmounting while scrolled off-screen)
-    let held_at = host.tree.nodes[host.at].scroll_held()
-    if held_at >= 0 {
-      host.reacts(at_start=false, fn() {
-        match self.tuck_at.get() {
-          Some(at) if (self.tuck_kept)() => at
-          _ => 0.0
-        }
-      }, fn(tuck) {
-        host.tree.nodes[held_at].flex.set_style_margin_bottom(.Pt(-tuck))
-        host.tree.layout_marked_at(host.at)
-      })
-    }
   }
   // (as far as it goes with less than it is tall: its foot keeps the room it lacks to go there; put there again where it
   // came short of it as it was laid out, till the hand is on it. Uses signed `(self.room)()` rather than clamped
@@ -1824,13 +1811,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let fill = fill.unwrap_or(false)
 
-  guard self.live() is Some(_) else { return self }
+  guard self.live() is Some(n) else { return self }
   // record sibling count before View::scrolls for Tree::scroll_faults
   let prev_kids = self.tree.kid_count(self.at)
   if prev_kids > 0 {
-    self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
+    n.set_scroll_had_siblings(prev_kids)
   }
-  if !self.mark_structure_own() {
+  if !self.mark_structure_own(n) {
     self.slot_said("View::scrolls", "")
     return self
   }
@@ -1936,6 +1923,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // it laid out again by it)
   let last_whole = signals::ref_new(0.0)
   let sized_by : signals::Ref[Option[(Int, Double, Double)]] = signals::ref_new(Option::None)
+  // (what it was measured at, what it came to and what it was given as it last asked to be laid out again by that)
+  let asked_by : signals::Ref[Option[(Double, Double, Double)]] = signals::ref_new(Option::None)
   let adaptive_gen : signals::Ref[Int] = signals::ref_new(-1)
   let tucked_h = fn() -> Double {
     match s.tuck_at.get() {
@@ -1946,35 +1935,37 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (the room kept under what it holds for what was pressed in it, press_stays.pion: below)
   let press_room : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   // (how big what it holds comes to, its natural height without tucked header/padding, and how big it shows it, given
-  // `w` by `h` so)
+  // `w` by `h` so. What it holds is laid out as big as this makes it: measured not from outside, so that what in it is
+  // sized by what it holds is known to be, and laid out by that again as it changes)
   let sizes = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double, Double) {
-    let outside = flex::performing() || (if across { wm is .Exactly } else { hm is .Exactly })
     let hs = tree.nodes[held.at].flex.style
     let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
     if across {
       let along = pt(hs.margin_left_kind(), hs.margin_left_value()) +
       pt(hs.margin_right_kind(), hs.margin_right_value())
-      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0, outside=outside) + along
+      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0, outside=false) + along
       (size, size, if wm is .Undefined { size } else if wm is .AtMost { dmin(size, w) } else { w })
     } else {
-      let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
-      pt(hs.margin_right_kind(), hs.margin_right_value())
-      let along = pt(hs.margin_top_kind(), hs.margin_top_value()) +
-      pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
-      let held_h = match s.whole {
-        Some(f) => f()
-        Option::None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side), outside=outside)
-      }
       let tuck = signals::untracked(tucked_h)
-      // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
-      // without the tucked header; add it back only then for total scrollable `whole`)
-      let tuck_margin = if s.tuck_margin_sub { tuck } else { 0.0 }
-      // (the room kept under it for what was pressed (press_stays.pion) is no margin of `held`: flex sizes adaptive
-      // containers by what it holds alone, the room counted here for how far it can go)
-      let whole = held_h + along + tuck_margin + press_room.untracked()
-      // (less the room kept under it for what was pressed (press_stays.pion): adaptive containers (`AtMost` /
-      // `Undefined`) size to what it holds, never to that room)
-      let natural = dmax(0.0, whole - s.tuck_room.untracked() - tuck - press_room.untracked())
+      // (all of it, and how much of that is the room kept under it for what was pressed (press_stays.pion): counted for
+      // how far it can go alone, never in how tall what is as tall as what it holds is)
+      let (whole, room) = match s.whole {
+        Some((whole, pressed)) => (whole(), signals::untracked(pressed))
+        Option::None => {
+          let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
+          pt(hs.margin_right_kind(), hs.margin_right_value())
+          let along = pt(hs.margin_top_kind(), hs.margin_top_value()) +
+          pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
+          // (only measured within a room: as tall as at the width it comes to there, not at that room's)
+          let across_it = if wm is .Undefined { 0.0 / 0.0 } else { dmax(0.0, w - side) }
+          let held_h = tree.measured_height_of(tree.nodes[held.at].flex, across_it, outside=false, within=!(wm is .Exactly))
+          // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
+          // without the tucked header; add it back only then for total scrollable `whole`)
+          let tuck_margin = if s.tuck_margin_sub { tuck } else { 0.0 }
+          (held_h + along + tuck_margin + press_room.untracked(), press_room.untracked())
+        }
+      }
+      let natural = dmax(0.0, whole - s.tuck_room.untracked() - tuck - room)
       (whole, natural, if hm is .Undefined { natural } else if hm is .AtMost { dmin(natural, h) } else { h })
     }
   }
@@ -2228,9 +2219,15 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           // within, which what is made by it would be made again by, and back)
           let given = fn(m : flex::MeasureMode, v : Double) { if performing || m is .Exactly { Some(v) } else { None } }
           // (how tall it shows: exactly as given, or within the most it may be, or bound by nothing; none told where it
-          // is only measured within a room)
+          // is only measured within a room. Given what it asked for by what it holds, it is given more once that comes to
+          // more, up to its most: all a page's list then shows made at once, not a stretch more in each layout, and none
+          // of it let go of in between)
           let tall_given = if hm is .Exactly {
-            Some((Some(h), h))
+            let most = match sized_by.v {
+              Some((g, was, most)) if performing && g == flex::computes() && (h - was).abs() <= 0.5 => dmax(h, most)
+              _ => h
+            }
+            Some((Some(h), most))
           } else if performing {
             Some((None, if hm is .AtMost { h } else { Double::from_bits(0x7ff0000000000000L) }))
           } else {
@@ -2249,50 +2246,58 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           if !performing && !(if across { wm is .Exactly } else { hm is .Exactly }) {
             adaptive_gen.v = flex::computes()
           }
-          if told || !(hm is .Undefined) {
-            if told {
-              // (what reads them may change what it holds (room kept at its foot for its bar, or for what is tucked
-              // over its top): measured again till it comes out as it was, in this same layout)
-              let mut rounds = 0
-              while measure_reach(held, w, wm, h, hm) {
-                // (what shows of it made again by that: made and measured in turn)
-                (s.fill)(Option::None, Option::None, true)
-                rounds = rounds + 1
-                if rounds > 8 {
-                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
-                }
+          if told {
+            // (what reads them may change what it holds (room kept at its foot for its bar, or for what is tucked
+            // over its top): measured again till it comes out as it was, in this same layout)
+            let mut rounds = 0
+            while measure_reach(held, w, wm, h, hm) {
+              // (what shows of it made again by that: made and measured in turn)
+              (s.fill)(Option::None, Option::None, true)
+              rounds = rounds + 1
+              if rounds > 8 {
+                halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
               }
-            } else {
-              last_whole.v = sizes(held, w, wm, h, hm).1
             }
-            let (m, most) = if across { (wm, w) } else { (hm, h) }
-            if !performing && !(m is .Exactly) {
-              // (measured by what it holds, within the most it may be: as big as that made it; within the same
-              // compute pass a parent's perform pre-measure can re-measure with a tighter inner_h, which must not
-              // overwrite the outer hugs container's real cap `most`, while still updating `was` for the current width)
-              let gen = flex::computes()
-              let most = if m is .AtMost { most } else { Double::from_bits(0x7ff0000000000000L) }
-              let most = match sized_by.v {
-                Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
-                _ => most
-              }
-              sized_by.v = Some((gen, dmin(last_whole.v, most), most))
-            } else if performing {
-              // (laid out as big as what it held made it as it was measured, what it holds now another size within the
-              // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room))
-              match sized_by.v {
-                Some((g, was, most)) => {
-                  sized_by.v = Option::None
-                  let target = dmin(last_whole.v, most)
-                  let cur = if across { w } else { h }
-                  if g == flex::computes() &&
-                  (target - was).abs() > 0.5 &&
-                  (!(m is .Exactly) || (target - cur).abs() > 0.5) {
-                    tree.scroll_spill.push(self.id())
-                  }
+          } else {
+            last_whole.v = sizes(held, w, wm, h, hm).1
+          }
+          let (m, most) = if across { (wm, w) } else { (hm, h) }
+          if !performing && !(m is .Exactly) {
+            // (measured by what it holds, within the most it may be: as big as that made it, and what holds it is given
+            // that whatever it measured it within, no bound at all too (a list in a page that scrolls, its rows come
+            // out otherwise than counted); within the same compute pass a parent's perform pre-measure can re-measure
+            // with a tighter inner_h, which must not overwrite the outer hugs container's real cap `most`, while still
+            // updating `was` for the current width)
+            let gen = flex::computes()
+            let most = if m is .AtMost { most } else { Double::from_bits(0x7ff0000000000000L) }
+            let most = match sized_by.v {
+              Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
+              _ => most
+            }
+            sized_by.v = Some((gen, dmin(last_whole.v, most), most))
+          } else if performing {
+            // (laid out as big as what it held made it as it was measured, what it holds now another size within the
+            // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room).
+            // Asked with the same three once and come out so again, it is measured so whatever it comes to (in another
+            // room than it is laid out in, what it holds made by that room): asked no more, or it never comes to rest)
+            match sized_by.v {
+              Some((g, was, most)) => {
+                sized_by.v = Option::None
+                let target = dmin(last_whole.v, most)
+                let cur = if across { w } else { h }
+                let asks = if g == flex::computes() &&
+                (target - was).abs() > 0.5 &&
+                (!(m is .Exactly) || (target - cur).abs() > 0.5) {
+                  Some((was, target, cur))
+                } else {
+                  Option::None
                 }
-                Option::None => ()
+                if asks is Some(_) && asks != asked_by.v {
+                  tree.scroll_spill.push(self.id())
+                }
+                asked_by.v = asks
               }
+              Option::None => ()
             }
           }
         })
@@ -2345,9 +2350,17 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     // (down a column: room under what it holds for a tucked header on short lists (`tuck_room`), less `tucked_h` so
     // adaptive containers (`AtMost`/`Undefined`) size to the visible content without the tucked header; the room for
-    // what was pressed in it (press_stays.pion) is counted in how far it can go alone, `sizes`)
-    if !across && s.whole is Option::None {
-      held.margin(Live::By(fn() { (0.0, 0.0, 0.0, s.tuck_room.get() - tucked_h()) })) |> ignore
+    // what was pressed in it (press_stays.pion) is counted in how far it can go alone, `sizes`: a page's list has both
+    // rooms in its padding (View::scrolls_window), that one taken off again here)
+    if !across {
+      held.margin(Live::By(match s.whole {
+        Some((_, pressed)) => fn() {
+          let tuck = tucked_h()
+          (0.0, 0.0, 0.0, (if s.tuck_margin_sub { 0.0 - tuck } else { 0.0 }) - pressed())
+        }
+        Option::None => fn() { (0.0, 0.0, 0.0, s.tuck_room.get() - tucked_h()) }
+      }))
+      |> ignore
     }
     build(held)
   })
@@ -3106,9 +3119,16 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
 /// What lays out node `id` (past the slots holding it), where that draws a ground or an edge of its own: the box it lies in.
 pub fn Tree::box_over(self : Tree, id : NodeId) -> Option[NodeId] {
   guard self.alive_id(id) else { return None }
-  let p = self.column_of(id.at)
-  guard p >= 0 && (self.nodes[p].look.ground != 0L || self.nodes[p].look.extra_part.glass is Some(_)) else { return None }
-  Some(NodeId::{ at: p, gen: self.nodes[p].gen() })
+  let p = self.box_holder(id.at)
+  guard p >= 0 else { return None }
+  let by = NodeId::{ at: p, gen: self.nodes[p].gen() }
+  if self.draws_box(by) { Some(by) } else { None }
+}
+
+///|
+/// Whether node `id` draws a box of its own, a ground or glass: one that what lies in it is seen to lie in.
+pub fn Tree::draws_box(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && (self.nodes[id.at].look.ground != 0L || self.nodes[id.at].look.extra_part.glass is Some(_))
 }
 
 ///|
@@ -3116,7 +3136,7 @@ pub fn Tree::box_over(self : Tree, id : NodeId) -> Option[NodeId] {
 /// holds to a circle: a picture that fills a round mark.
 pub fn Tree::fills_circle(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
-  let p = self.column_of(id.at)
+  let p = self.box_holder(id.at)
   guard p >= 0 && self.nodes[p].look.clips() else { return false }
   let n = self.nodes[id.at]
   let m = self.nodes[p]

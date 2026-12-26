@@ -7,8 +7,6 @@ import "view"
 // (a 351 by 805 page of solid material scrolling its whole height, a long block of words scrolled across its top edge;
 // `tall`: none of it reaching past the window)
 fn clh_page_run(cut : Bool, tall : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = cut
   set_glass_material(GlassMaterial::Solid)
   let scroll = view::Scroll::new()
   let t = Tester::tree(fn(root : view::View) {
@@ -29,7 +27,7 @@ fn clh_page_run(cut : Bool, tall : Bool) -> (Int, Int, Int, Array[Array[Float]])
         })
       }
     })
-  }, w=351.0, h=805.0, scale=3.0, time=0.0)
+  }, w=351.0, h=805.0, scale=3.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
   t.frame_at(16.0)
   if tall {
     scroll.put(500.0)
@@ -43,7 +41,6 @@ fn clh_page_run(cut : Bool, tall : Bool) -> (Int, Int, Int, Array[Array[Float]])
   let slots = vpc_slots()
   t.dispose()
   set_glass_material(GlassMaterial::Liquid)
-  view_window_cut_enabled.v = was
   (dropped, passes, slots.length(), slots)
 }
 
@@ -222,10 +219,8 @@ struct ClhRun {
 }
 
 fn clh_scroll_run(cut : Bool, rows : Bool, to : Array[Double]) -> ClhRun {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = cut
   let scroll = view::Scroll::list()
-  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
   t.set_groups(true)
   t.set_rows_on_pixels(rows)
   t.check_looks(false)
@@ -298,7 +293,6 @@ fn clh_scroll_run(cut : Bool, rows : Bool, to : Array[Double]) -> ClhRun {
     if list_cull_bands.length() > bands { bands = list_cull_bands.length() }
   }
   t.dispose()
-  view_window_cut_enabled.v = was
   ClhRun::{ frames, why, loose, heads, bands }
 }
 
@@ -406,22 +400,19 @@ test "cull list heads: a frame of headers alone says each instance once, in the 
 // (a 300 by 300 window holding a panel cut to 0..200 by 0..100, `inner` built in it: what the window's edge left out,
 // and the frame's instances)
 fn clh_clip_run(cut : Bool, inner : (view::View) -> Unit) -> (Int, Array[Array[Float]]) {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = cut
   let t = Tester::tree(fn(root : view::View) {
     root.fill().ground(0xFFFFFFFFL)
     root.box(fn(panel : view::View) {
       vpc_at(panel, 0.0, 0.0, 200.0, 100.0).clips(true).ground(0xF2F2F7FFL)
       inner(panel)
     })
-  }, w=300.0, h=300.0, scale=2.0, time=0.0)
+  }, w=300.0, h=300.0, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
   let d0 = view_insts_dropped.v
   t.frame_at(16.0)
   t.frame_at(32.0)
   let dropped = view_insts_dropped.v - d0
   let slots = vpc_slots()
   t.dispose()
-  view_window_cut_enabled.v = was
   (dropped, slots)
 }
 

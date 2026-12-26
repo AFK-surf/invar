@@ -26,9 +26,8 @@ pub fn Tester::frame_hash(self : Tester) -> Int64 {
 
 ///|
 /// What the last frame drew as text: the laid-out tree (`dump`), then each instance drawn, one a line (its 24
-/// numbers, positions and sizes in 1/64 px, colours in 1/255): what two frames' hashes part on, line by line. A band of
-/// a shape says its pieces by what they are, not where they stand among the frame's (its hash takes them as they
-/// stand): what draws the same reads the same, whatever drew before it.
+/// numbers, positions and sizes in 1/64 px, colours in 1/255): what two frames' hashes part on, line by line. A shape
+/// says what it draws, not where that stands in the atlas: what draws the same reads the same, whatever drew before it.
 pub fn Tester::drawn_text(self : Tester) -> String {
   self.reads_own()
   ignore(self)
@@ -87,14 +86,10 @@ fn drawn_insts_into(sb : StringBuilder, c : Ctx) -> Unit {
   let named = image_numbers(c)
   let keys = glyph_keys_by_uv()
   for k in 0..<c.ninst {
-    // (the pieces of the frame's shapes, none drawn: what each band of a shape draws from, said with it)
-    if c.inst[k * inst_size + 5] == 12.0f {
-      continue
-    }
     sb.write_string("inst")
     for j in 0..<inst_size {
       let v = if j == 12 && c.inst[k * inst_size + 5] == 11.0f {
-        shape_pieces_key(c, k)
+        shape_tile_key(c, k)
       } else {
         inst_named(c, named, keys, k, j)
       }
@@ -112,23 +107,20 @@ fn drawn_insts_into(sb : StringBuilder, c : Ctx) -> Unit {
 }
 
 ///|
-/// Every instance drawn in the last frame in the order drawn, as drawn_text says them: a shape's band (kind 11) its
-/// pieces by what they are (shape_pieces_key) in the place of where they stand among the frame's, the pieces' own
-/// instances (kind 12, none drawn) left out. What draws the same reads the same, whatever drew before it.
+/// Every instance drawn in the last frame in the order drawn, as drawn_text says them: a shape (kind 11) by what it
+/// draws (shape_tile_key), not where that stands in the atlas. What draws the same reads the same, whatever drew before
+/// it.
 pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
   self.reads_own()
   ignore(self)
   let c = g()
   let out : Array[Array[Double]] = Array::with_capacity(c.ninst)
   for k in 0..<c.ninst {
-    if c.inst[k * inst_size + 5] == 12.0f {
-      continue
-    }
     let row : Array[Double] = Array::with_capacity(inst_size)
     let shape = c.inst[k * inst_size + 5] == 11.0f
     for j in 0..<inst_size {
       if shape && j == 12 {
-        row.push(shape_pieces_key(c, k))
+        row.push(shape_tile_key(c, k))
       } else if shape && j == 13 {
         row.push(0.0)
       } else {
@@ -142,7 +134,7 @@ pub fn Tester::drawn_instances_keyed(self : Tester) -> Array[Array[Double]] {
 
 ///|
 /// Content-based snapshot key for a `kind 11` shape atlas tile (independent of atlas row/col placement).
-fn shape_pieces_key(c : Ctx, k : Int) -> Double {
+fn shape_tile_key(c : Ctx, k : Int) -> Double {
   let b = k * inst_size
   shape_tile_snapshot_key(
     c.inst[b + 12].to_double(),
@@ -181,7 +173,7 @@ fn inst_named(c : Ctx, named : collections::OrderedMap[Int, Int], keys : collect
     if j == 13 {
       0.0
     } else if kind == 11.0f {
-      shape_pieces_key(c, k)
+      shape_tile_key(c, k)
     } else {
       keys.get(glyph_uv_pack(c.inst[b + 12], c.inst[b + 13])).unwrap_or(-1).to_double()
     }

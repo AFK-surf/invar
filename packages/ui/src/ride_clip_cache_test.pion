@@ -73,7 +73,7 @@ test "scan matches scalar moves for every slot, nonfinite values and projected q
       a[b + 19] = e[3].to_float()
       a[b + i] = value
     }
-    let (_, _, _, union, _) = ride_scan_range(a, moves, 0, inst_size, e, empty_ride_ints, empty_ride_ints, false, 0, true)
+    let (_, union, _) = ride_scan_range(a, moves, 0, inst_size, e, false, 0, true)
     for i in 0..<inst_size {
       let mv = ride_moves_fast(a, i * inst_size, e)
       u89_check(moves[i] == mv, "move bits")

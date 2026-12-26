@@ -341,7 +341,7 @@ fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Doub
     return
   }
   let off = self.pressless_at(id.at)
-  if off && !(on && self.said_off(id)) || !off && !small {
+  if off && !(on && self.said_off(id) && self.point_in_input_bounds(id, x, y)) || !off && !small {
     return
   }
   let target = if dragged { Dragged(id) } else { Pressed(id) }

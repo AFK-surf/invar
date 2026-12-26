@@ -1,0 +1,276 @@
+import "signals"
+
+// What a node says to all it holds, however deep: a value it lends (View::lends, ui's Context), where what is shown in
+// it takes its context from (View::inherit_context_from), that it moves only for a cause (View::transitions_only), the
+// face of its words (View::words_face), its direction (View::dir).
+// Each node keeps the nearest that says something, itself first (Tree::nearest): its holder's as it is made, put right
+// under what is held elsewhere (View::park, View::take_in) and under what holds some as it says its first thing. A
+// reading goes from one that says something to the next above it, so it costs as many steps as there are of those,
+// never as many as there are nodes between.
+
+///|
+/// Where what is shown in it takes its context from is linked on it, or is to be (View::inherit_context_from).
+let says_origin : Int64 = 1L
+
+///|
+/// It and what it holds move only for a cause (View::transitions_only).
+let says_only_moves : Int64 = 2L
+
+///|
+/// It says a face for the words of what it holds (View::words_face), and which it says now: in the five bits over that
+/// (says_face_which), 0 none.
+let says_face : Int64 = 4L
+
+let says_face_which : Int64 = 0xF8L
+
+let says_face_shift : Int = 3
+
+///|
+/// It was given a direction for what it holds (View::dir), and which it says now: one of the two over that
+/// (says_dir_which), neither where it says none.
+let says_dir : Int64 = 0x100L
+
+let says_dir_ltr : Int64 = 0x200L
+
+let says_dir_rtl : Int64 = 0x400L
+
+let says_dir_which : Int64 = 0x600L
+
+// (the bits over these: a kind of value lent each, in turn, Lent::new)
+let says_lent_from : Int = 11
+
+///|
+/// A node that says something to all it holds.
+val struct Sayer {
+  // its index; -1 where it was let go of, to be another's
+  at : Int
+  // the nearest above it that says something, by its place among the tree's: -1 none (where it was let go of, the next
+  // that is another's to take)
+  outer : Int
+  // what it says, a bit a kind
+  says : Int64
+}
+
+///|
+/// The bit of a kind of value lent, a new one each time while there are any: two kinds that share one are told apart by
+/// who lends of each (View::lent_find).
+fn says_lent_next() -> Int64 {
+  let i = says_lent_made.v
+  says_lent_made.v = i + 1
+  1L << (says_lent_from + i % (64 - says_lent_from))
+}
+
+///|
+/// Node `at` says `kind` to all it holds, till it is let go; instead of what it said of `instead`.
+fn Tree::says(self : Tree, at : Int, kind : Int64, instead~ : Int64 = 0L) -> Unit {
+  let near = self.nearest[at]
+  if near >= 0 && self.sayers[near].at == at {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: at, outer: s.outer, says: (s.says & instead.lnot()) | kind }
+    return
+  }
+  let own = Sayer::{ at: at, outer: near, says: kind }
+  let i = self.sayers_free
+  if i >= 0 {
+    self.sayers_free = self.sayers[i].outer
+    self.sayers[i] = own
+    self.nearest_put(at, near, i)
+  } else {
+    self.sayers.push(own)
+    self.nearest_put(at, near, self.sayers.length() - 1)
+  }
+}
+
+///|
+/// Whether node `at` itself says one of `kinds`.
+fn Tree::says_itself(self : Tree, at : Int, kinds : Int64) -> Bool {
+  let near = self.nearest[at]
+  near >= 0 && self.sayers[near].at == at && (self.sayers[near].says & kinds) != 0L
+}
+
+///|
+/// The nearest node that says one of `kinds`, node `at` itself first: -1 where none does.
+fn Tree::said_by(self : Tree, at : Int, kinds : Int64) -> Int {
+  let mut i = self.nearest[at]
+  while i >= 0 {
+    let s = self.sayers[i]
+    if (s.says & kinds) != 0L {
+      return s.at
+    }
+    i = s.outer
+  }
+  -1
+}
+
+///|
+/// What node `at` itself says now of `kinds`: 0 nothing.
+fn Tree::says_own(self : Tree, at : Int, kinds : Int64) -> Int64 {
+  let near = self.nearest[at]
+  if near >= 0 && self.sayers[near].at == at {
+    self.sayers[near].says & kinds
+  } else {
+    0L
+  }
+}
+
+///|
+/// What is said of `kinds` at node `at`: by the nearest that says something of them now, itself first, through where
+/// what is shown in another's place takes its context from (View::inherit_context_from); 0 nothing. Not followed.
+fn Tree::said_at(self : Tree, at : Int, kinds : Int64) -> Int64 {
+  let mut i = self.said_by(at, kinds | says_origin)
+  while i >= 0 {
+    let own = self.says_own(i, kinds)
+    if own != 0L {
+      return own
+    }
+    let linked = self.context_linked_to(i)
+    let up = if linked >= 0 { linked } else { self.nodes[i].parent() }
+    i = if up >= 0 { self.said_by(up, kinds | says_origin) } else { -1 }
+  }
+  0L
+}
+
+///|
+/// What is said of `kinds` at node `at` (Tree::said_at), told by `put` to it and to what it holds, down to what says
+/// something of them itself or takes its context from elsewhere, and to what is shown in another's place and linked to
+/// one of these.
+fn Tree::said_told(self : Tree, at : Int, kinds : Int64, put : (Int, Int64) -> Unit) -> Unit {
+  let said = self.said_at(at, kinds)
+  guard self.said_put(at, said, kinds, put, Option::None) is Some(first_anchors) else { return }
+  let by_anchor : Map[Int, Array[Int]] = Map::new()
+  self.context_origins.each(fn(o, _e) {
+    if self.says_own(o, kinds) == 0L {
+      let to = self.context_linked_to(o)
+      if to >= 0 {
+        match by_anchor.get(to) {
+          Some(arr) => arr.push(o)
+          None => by_anchor[to] = [o]
+        }
+      }
+    }
+  })
+  let visited : Map[Int, Bool] = Map::new()
+  visited[at] = true
+  let mut cur_anchors = first_anchors
+  while !cur_anchors.is_empty() {
+    let mut next_anchors : Option[Array[Int]] = Option::None
+    for a in cur_anchors {
+      if by_anchor.get(a) is Some(origins) {
+        for o in origins {
+          if visited.get(o) is None {
+            visited[o] = true
+            next_anchors = self.said_put(o, said, kinds, put, next_anchors)
+          }
+        }
+      }
+    }
+    match next_anchors {
+      Some(arr) => cur_anchors = arr
+      None => break
+    }
+  }
+}
+
+///|
+/// `said` told by `put` to node `at` and to what it holds, as Tree::said_told says. Collects visited nodes whose
+/// context is taken by another (`context_taken`) lazily so the common path allocates nothing.
+fn Tree::said_put(
+  self : Tree,
+  at : Int,
+  said : Int64,
+  kinds : Int64,
+  put : (Int, Int64) -> Unit,
+  anchors : Option[Array[Int]],
+) -> Option[Array[Int]] {
+  put(at, said)
+  let n = self.nodes[at]
+  let mut out = anchors
+  if n.life.extra.context_taken {
+    match out {
+      Some(arr) => arr.push(at)
+      None => out = Some([at])
+    }
+  }
+  let one = self.kid0(at)
+  if one >= 0 {
+    out = self.said_put_kid(one, said, kinds, put, out)
+  } else {
+    for k in n.kids_arr() {
+      out = self.said_put_kid(k, said, kinds, put, out)
+    }
+  }
+  out
+}
+
+fn Tree::said_put_kid(
+  self : Tree,
+  at : Int,
+  said : Int64,
+  kinds : Int64,
+  put : (Int, Int64) -> Unit,
+  anchors : Option[Array[Int]],
+) -> Option[Array[Int]] {
+  if self.says_own(at, kinds) != 0L || self.context_linked_to(at) >= 0 {
+    return anchors
+  }
+  self.said_put(at, said, kinds, put, anchors)
+}
+
+///|
+/// Node `at` and what it holds as they are held now, `at`'s holder being another than it was (none: -1).
+fn Tree::held_by_another(self : Tree, at : Int) -> Unit {
+  let near = self.nearest[at]
+  let p = self.nodes[at].parent()
+  let to = if p >= 0 { self.nearest[p] } else { -1 }
+  if near >= 0 && self.sayers[near].at == at {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: at, outer: to, says: s.says }
+  } else if near != to {
+    self.nearest_put(at, near, to)
+  }
+}
+
+///|
+/// The nearest of node `at`, and of what it holds that had the same (`was`), is `to` now: past what says something
+/// itself nothing changes but what is above that.
+fn Tree::nearest_put(self : Tree, at : Int, was : Int, to : Int) -> Unit {
+  self.nearest[at] = to
+  let one = self.kid0(at)
+  if one >= 0 {
+    self.nearest_put_kid(one, was, to)
+  } else {
+    for k in self.nodes[at].kids_arr() {
+      self.nearest_put_kid(k, was, to)
+    }
+  }
+}
+
+fn Tree::nearest_put_kid(self : Tree, at : Int, was : Int, to : Int) -> Unit {
+  let near = self.nearest[at]
+  if near == was {
+    self.nearest_put(at, was, to)
+  } else {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: s.at, outer: to, says: s.says }
+  }
+}
+
+///|
+/// Node `at`, let go (View::park's too, as it is retired), says nothing more: its index is another's from here on.
+fn Tree::says_no_more(self : Tree, at : Int) -> Unit {
+  let near = self.nearest[at]
+  if near >= 0 && self.sayers[near].at == at {
+    if (self.sayers[near].says & says_face) != 0L {
+      self.faces_said = self.faces_said - 1
+    }
+    if (self.sayers[near].says & says_only_moves) != 0L {
+      self.transitions_only_set = self.transitions_only_set - 1
+    }
+    if (self.sayers[near].says & says_dir) != 0L {
+      self.dir_let_go((self.sayers[near].says & says_dir_rtl) != 0L)
+    }
+    self.sayers[near] = Sayer::{ at: -1, outer: self.sayers_free, says: 0L }
+    self.sayers_free = near
+  }
+  self.nearest[at] = -1
+}

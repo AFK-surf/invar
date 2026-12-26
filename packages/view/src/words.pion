@@ -1113,7 +1113,7 @@ pub fn View::words_look(self : View, into look : Live[WordsLook], loc~ : String 
     tree.cut_applied(at)
     // (saying shorter words: how narrow it may be as they look now, and whether they are on one line)
     if n.interact.motion.shorter.length() > 0 {
-      tree.give_way_applied(at)
+      tree.shorter_applied(at)
     }
     tree.soft_min_applied(at)
     tree.structure_row_sync(at)
@@ -1294,7 +1294,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     while p >= 0 && (self.nodes[p].slot() || self.is_bare_single_structure(p)) {
       p = self.nodes[p].parent()
     }
-    let in_row = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+    let in_row = p >= 0 && self.lays_in_row(p)
     let max_said = n.max_w_said_has_value() || n.interact.motion.max_w_within()
     // (giving way or growing along its row: the words' own say alone)
     let along = in_row && (n.shrink_said_pos() || style.grow > 0.0)
@@ -1311,11 +1311,14 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 
 fn apply_shrink(tree : Tree, at : Int, s : Double) -> Unit {
   let n = tree.nodes[at]
-  if (n.interact.input.bits & input_cut) != 0L { n.set_input_bit(input_cut, false) }
-  tree.nodes[at].set_shrink_said(Some(s))
+  let was_cut = n.interact.input.bit(input_cut)
+  if was_cut { n.set_input_bit(input_cut, false) }
+  n.set_shrink_said(Some(s))
   tree.give_way_applied(at)
-  // (no longer held to its column's width as cut short: Tree::capped_applied)
-  tree.capped_applied(at)
+  if was_cut {
+    // (no longer held to its column's width as cut short: Tree::capped_applied)
+    tree.capped_applied(at)
+  }
 }
 
 ///|
@@ -1389,11 +1392,8 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
     return
   }
   // (what lays it out: what holds it, past any slot, which lays what it holds out in its own place)
-  let mut p = n.parent()
-  while p >= 0 && self.nodes[p].slot() {
-    p = self.nodes[p].parent()
-  }
-  let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+  let p = self.box_holder(at)
+  let along = p >= 0 && self.lays_in_row(p)
   let s = if along { 1.0 } else { 0.0 }
   if n.flex.style.shrink != s {
     n.flex.set_style_shrink(s)
@@ -1431,7 +1431,7 @@ fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
     self.capped_applied(k)
     // (saying shorter words, giving way along a row alone)
     if self.nodes[k].interact.motion.shorter.length() > 0 {
-      self.give_way_applied(k)
+      self.shorter_applied(k)
     }
     if self.nodes[k].draw_flag(node_structure_box) {
       self.cuts_under(k)
@@ -1528,7 +1528,8 @@ fn apply_wraps(tree : Tree, at : Int, lines : Option[Double], reverse : Bool) ->
 
 fn apply_min_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
   tree.nodes[at].set_min_w_said(Some(w))
-  tree.give_way_applied(at)
+  tree.least_applied(at)
+  tree.soft_min_applied(at)
 }
 
 ///|
@@ -1761,7 +1762,7 @@ pub fn View::lies_along(self : View, into along : Live[Lies], loc~ : String = ""
 pub fn View::width_share(self : View, into share : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Width, share, .Layout, fn(tree, at, s) {
     tree.nodes[at].flex.set_style_width(.Pct(s * 100.0))
-    tree.capped_applied(at)
+    tree.width_told(at)
   })
   self
 }

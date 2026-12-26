@@ -68,7 +68,7 @@ fn occ_same_all(a : Array[Float], b : Array[Float]) -> Bool {
 /// (the walk of the Tester's whole frame drawn to compare counted too, where it checks the looks).
 fn occ_frame(t : Tester, on : Bool) -> (Array[Float], Int, Int) {
   occlude_enabled.v = on
-  let w0 = paint_nodes_walked.v
+  let w0 = walk_counts.walked
   let p0 = occlude_passed.v
   // (painted, not drawn of its looks alone: the walk is what is looked at)
   match view_tree() {
@@ -77,7 +77,7 @@ fn occ_frame(t : Tester, on : Bool) -> (Array[Float], Int, Int) {
   }
   t.fake.wants = true
   t.frame(ms=16.0)
-  let out = (occ_scene_copy(t.scene()), paint_nodes_walked.v - w0, occlude_passed.v - p0)
+  let out = (occ_scene_copy(t.scene()), walk_counts.walked - w0, occlude_passed.v - p0)
   occlude_enabled.v = true
   out
 }
@@ -360,14 +360,13 @@ test "overlay occlude: nothing passed over while a shared flight to the cover is
 }
 
 test "overlay occlude: off with the cull, nothing passed over; a hit's walk passes over nothing" {
-  set_view_cull_enabled(false)
   let pressed = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
     occ_page(root, 40, fn(v) {
       occ_full(v)
       let _ = v.bg(0x101418FFL).on_press(fn() { pressed.set(pressed.get() + 1) })
     })
-  }, w=occ_w, h=occ_h, scale=2.0)
+  }, w=occ_w, h=occ_h, scale=2.0, begun=fn() { set_view_cull_enabled(false) })
   t.frames(3, ms=16.0)
   occ_frame(t, true)
   let (_, _, passed) = occ_frame(t, true)
@@ -457,6 +456,14 @@ test "overlay occlude: an outer clip short of the window, or a negative place, i
   a[19] = 100.0f
   debug_assert(damage::inst_covers_window(a, 0, 100.0, 100.0), "a solid square fill over the window covers it")
   debug_assert(!damage::inst_covers_window(a, -1, 100.0, 100.0), "no instance at -1")
+  let (ax, aw) = (a[0], a[2])
+  a[0] = -82.76856231689453f
+  a[2] = 182.76855468f
+  debug_assert(damage::inst_covers_window(a, 0, 100.0, 100.0), "a fill cut at the window's edge, a last place of a float short of it: a cover")
+  a[2] = 182.7675f
+  debug_assert(!damage::inst_covers_window(a, 0, 100.0, 100.0), "a thousandth of a point short: not a cover")
+  a[0] = ax
+  a[2] = aw
   a[42] = 60.0f
   a[43] = 100.0f
   debug_assert(!damage::inst_covers_window(a, 0, 100.0, 100.0), "an outer clip short of the window: not a cover")
@@ -976,16 +983,18 @@ test "glass retained cover: painted sharing frost agrees with a whole paint" {
   let frost = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(v : view::View) { v.over_xy(5.0, 5.0).size(32.0, 32.0).glass(frost) |> ignore })
-    root.box(fn(holder : view::View) {
-      holder.over(true)
-      occ_full(holder)
-      holder.box(fn(v : view::View) {
-        occ_full(v)
-        v.bg(0x101418FFL)
+    root.box(fn(list : view::View) {
+      list.over(true)
+      occ_full(list)
+      list.scrolls(view::Scroll::list(), fn(held : view::View) {
+        held.box(fn(row : view::View) {
+          occ_full(row)
+          row.bg(0x101418FFL)
+          for i in 0..<3 {
+            row.box(fn(v : view::View) { v.over_xy(5.0, 20.0 * i.to_double()).size(18.0, 12.0).bg(0xFFFFFFFFL) |> ignore })
+          }
+        })
       })
-      for i in 0..<3 {
-        holder.box(fn(v : view::View) { v.over_xy(5.0, 20.0 * i.to_double()).size(18.0, 12.0).bg(0xFFFFFFFFL) |> ignore })
-      }
     })
     root.box(fn(v : view::View) { v.over_xy(60.0, 80.0).size(32.0, 32.0).glass(frost.sharing()) |> ignore })
   }, w=occ_w, h=occ_h, scale=2.0)
@@ -1002,7 +1011,7 @@ test "glass retained cover: painted sharing frost agrees with a whole paint" {
     }
     debug_assert(caps.length() == 2 && caps[0] != caps[1], "the front frost captures the retained cover")
   }
-  debug_assert(groups_on() && ride_heads.v > heads, "the cover holder emitted a retained group header")
+  debug_assert(groups_on() && ride_heads.v > heads, "what holds the cover emitted a retained group header")
   t.dispose()
 }
 
@@ -1042,16 +1051,15 @@ test "glass retained cover: moved clipped and faded group headers" {
   packed[0] = 1.0f
   packed[18] = 100.0f
   packed[19] = 100.0f
-  packed[inst_size + 5] = 12.0f
   let list = next_ride_group_id()
   ride_groups.set(list, u86_make_ride_kept(packed, FixedArray::make(clip_n, 0.0), FixedArray::make(2, 0), 0))
   let nested = fn() { occlude_group_cover(list, 0, 2, -1.0, 0.0, 0.0, 0.0, 100.0, 100.0, 0.0f, 100.0, 100.0) }
-  debug_assert(nested() == (true, true), "nested offsets cancel and the path data ends the scan")
+  debug_assert(nested(), "nested offsets cancel")
   packed[18] = 99.0f
-  debug_assert(nested() == (false, true), "nested header clip intersects the outer clip")
+  debug_assert(!nested(), "nested header clip intersects the outer clip")
   packed[18] = 100.0f
   packed[11] = 0.5f
-  debug_assert(nested() == (false, true), "nested fade blocks the cover")
+  debug_assert(!nested(), "nested fade blocks the cover")
   ride_groups.remove(list)
   ride_groups_reserved.remove(list)
   ride_groups.remove(gid)
@@ -1226,12 +1234,12 @@ test "overlay occlude: a node look still for good under the cover is passed over
     t.frames(3, ms=16.0)
     let (whole, _, _) = occ_frame(t, false)
     occ_frame(t, true)
-    let skip0 = view_skip_passed.v + view_skip_plain_passed.v
+    let skip0 = skip_passed() + walk_counts.far_plain
     let (skipped, walked, passed) = occ_frame(t, true)
-    let far = view_skip_passed.v + view_skip_plain_passed.v - skip0
+    let far = skip_passed() + walk_counts.far_plain - skip0
     debug_assert(occ_kept(dot.v), "a look not still kept (\{which})")
     // (the box holding the rows gone through to the dot, each other row passed over: under the cover, or wholly off
-    // the window below it, zz_invar_view_skip.pion)
+    // the window below it, last_paint.pion)
     debug_assert(passed + far >= 59, "the other rows passed over (\{passed} under the cover, \{far} off the window)")
     debug_assert(walked > still_walked, "the dot's way walked: \{walked} vs \{still_walked} still")
     debug_assert(occ_same_shown(whole, skipped, occ_w, occ_h), "the same shown over the cover (\{which})")
@@ -1442,7 +1450,6 @@ test "glass cover: a glass capture wholly off the window seen in neither frame, 
 test "overlay occlude: quiet cover stays on looks_alone at rest, then fading or moving off-screen repaints underlying page identically (on vs off)" {
   set_view_cull_enabled(true)
   let run_case = fn(occ_on : Bool, check_looks : Bool) -> (Int, Array[Int64]) {
-    occlude_enabled.v = occ_on
     let alpha = signals::signal(1.0)
     let slide_x = signals::signal(0.0)
     let t = Tester::tree(fn(root : view::View) {
@@ -1452,7 +1459,7 @@ test "overlay occlude: quiet cover stays on looks_alone at rest, then fading or 
         v.alpha(fn() { alpha.get() })
         v.offset(fn() { (slide_x.get(), 0.0) })
       })
-    }, w=occ_w, h=occ_h, scale=2.0)
+    }, w=occ_w, h=occ_h, scale=2.0, begun=fn() { occlude_enabled.v = occ_on })
     t.check_looks(check_looks)
     let passed_before = occlude_passed.v
     let _ = t.frames(3, ms=16.0)
@@ -1508,7 +1515,6 @@ test "overlay occlude: quiet cover stays on looks_alone at rest, then fading or 
 test "overlay occlude: quiet 0-angle turn cover rotated in on_before_frame repaints underlying page (check_looks off and on)" {
   set_view_cull_enabled(true)
   let run_case = fn(occ_on : Bool, check_looks : Bool) -> (Int, Array[Int64]) {
-    occlude_enabled.v = occ_on
     let angle = signals::signal(0.0)
     let arm_turn = signals::ref_new(false)
     let t = Tester::tree(fn(root : view::View) {
@@ -1517,7 +1523,7 @@ test "overlay occlude: quiet 0-angle turn cover rotated in on_before_frame repai
         v.bg(0x101418FFL)
         v.turn(fn() { angle.get() }) |> ignore
       })
-    }, w=occ_w, h=occ_h, scale=2.0)
+    }, w=occ_w, h=occ_h, scale=2.0, begun=fn() { occlude_enabled.v = occ_on })
     t.check_looks(check_looks)
     let hook = on_before_frame(fn() {
       if arm_turn.v {

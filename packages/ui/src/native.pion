@@ -3209,7 +3209,11 @@ fn NativeView::tell_place(self : NativeView, c : Ctx, shown : Bool, z : Double) 
       let by = v.wanted_by
       v.wanted_by = -1
       if by != window_now.now && (by == 0 || windows_beside.contains(by)) {
-        as_window(by, fn() { tree_natives_rev.v = tree_natives_rev.v + 1 })
+        // (nothing of that tree changed: painted for the view alone, else its frame draws what it drew)
+        as_window(by, fn() {
+          tree_natives_rev.v = tree_natives_rev.v + 1
+          paint_watch_of().touch()
+        })
         hostapi::request_frame()
       }
     }

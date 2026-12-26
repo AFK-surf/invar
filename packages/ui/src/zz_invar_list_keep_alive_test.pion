@@ -673,7 +673,7 @@ test "list_window keep_alive: offscreen kept slots skip paint walk and words_ahe
 
   // Visible rows 0..5 are already painted & warmed above; now idle-prebuild all 75 rows in keep_alive
   // (their words' new glyphs asked for once, as those of any row kept out of sight are: view_exact_ahead) and trigger
-  // the open shared-element flight (`flies_now() == true`, which disables `view_skip`).
+  // the open shared-element flight (`flies_now() == true`).
   asked.clear()
   kept.set(lka_make_keys(75))
   t.frame(ms=16.0)

@@ -81,17 +81,23 @@ fn EditorState::look_shown(self : EditorState) -> (String, Array[(Int, Int, Int6
 fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
   guard !self.secret else { return empty_words_set }
   guard self.sets_fn is Some(f) else { return empty_words_set }
+  if looks_ref_pass.v {
+    return self.ref_sets
+  }
   let set = f(self.text)
   let ml = utf16::len(self.marked)
-  if ml == 0 || set.is_empty() {
-    return set
+  let out = if ml == 0 || set.is_empty() {
+    set
+  } else {
+    let at = self.caret
+    let moved : Array[WordsSet] = Array::with_capacity(set.length())
+    for s in set {
+      moved.push(WordsSet::{ ..s, from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to } })
+    }
+    moved
   }
-  let at = self.caret
-  let moved : Array[WordsSet] = Array::with_capacity(set.length())
-  for s in set {
-    moved.push(WordsSet::{ ..s, from: if s.from >= at { s.from + ml } else { s.from }, to: if s.to > at { s.to + ml } else { s.to } })
-  }
-  moved
+  self.ref_sets = out
+  out
 }
 
 ///|
@@ -4000,6 +4006,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     pick_wait: Option::None,
     caret_put: -1,
     laid_focused_id: 0,
+    ref_sets: empty_words_set,
   }
 }
 

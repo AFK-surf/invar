@@ -1,0 +1,36 @@
+// A wait paused and shown again goes on from where it was after the same while at any rate.
+
+///|
+/// How long a wait no longer asked is kept, while another is asked each frame, looked at each 100 ms.
+fn wait_kept(hz : Double) -> Double {
+  let shown = signals::ref_new(true)
+  let built = signals::signal(0)
+  let t = Tester::new(fn(c) {
+    built.get() |> ignore
+    c.held("other", false, 100.0) |> ignore
+    if shown.v { c.held("toast", false, 4000.0, keep=true) |> ignore }
+  })
+  t.set_frame_period(1000.0 / hz)
+  let asked = fn(ms : Double) {
+    let till = t.time() + ms
+    while t.time() < till - 0.001 {
+      built.set(built.untracked() + 1)
+      t.frame()
+    }
+  }
+  asked(500.0)
+  let from = t.time()
+  let both = helds.length()
+  shown.v = false
+  while helds.length() == both && t.time() - from < 9000.0 { asked(100.0) }
+  let kept = t.time() - from
+  t.dispose()
+  kept
+}
+
+test "a wait asked no more is kept as long at 60 frames a second as at 360" {
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    let kept = wait_kept(hz)
+    debug_assert(kept >= 2000.0 && kept <= 4200.0, "\{hz} a second: kept \{kept} ms")
+  }
+}

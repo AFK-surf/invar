@@ -230,14 +230,14 @@ test "nav page layer: a paint during the slide draws the quads again without goi
   // (a sibling's words change: the frame is painted, the pages drawn again from their layers)
   for i in 0..<3 {
     bar.set("bar \{i}")
-    let walked = paint_nodes_walked.v
+    let walked = walk_counts.walked
     let looks = t.looks_alone()
     debug_assert(t.frame_as_host(), "the bar asks for a frame")
     debug_assert(t.looks_alone() == looks, "a paint, not looks alone")
     let (all, quads, glyphs) = npl_counts(t)
     debug_assert(quads == 2 && h.renders.length() == 2, "no page rendered again: \{h.renders.length()} renders, \{quads} quads")
     debug_assert(all <= 12 && glyphs <= 8, "pages not drawn out: \{all} instances, \{glyphs} glyphs")
-    debug_assert(paint_nodes_walked.v - walked < 12, "the pages' nodes not gone through: \{paint_nodes_walked.v - walked}")
+    debug_assert(walk_counts.walked - walked < 12, "the pages' nodes not gone through: \{walk_counts.walked - walked}")
   }
   // (what the sliding page draws changes: its layer rendered again, the other page's kept)
   tick.set(1)
@@ -592,11 +592,11 @@ test "nav page layer: a page with a decoded picture is drawn again from its laye
   debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
   for i in 0..<3 {
     bar.set("bar \{i}")
-    let walked = paint_nodes_walked.v
+    let walked = walk_counts.walked
     debug_assert(t.frame_as_host(), "the bar asks for a frame")
     let (_, quads, _) = npl_counts(t)
     debug_assert(quads == 2 && h.renders.length() == 2, "no page rendered again: \{h.renders.length()} renders")
-    debug_assert(paint_nodes_walked.v - walked < 12, "the pages not gone through: \{paint_nodes_walked.v - walked}")
+    debug_assert(walk_counts.walked - walked < 12, "the pages not gone through: \{walk_counts.walked - walked}")
   }
   // (the new picture decoding: the pages drawn out, their layers let go; decoded, each rendered again)
   src.set("npl/b.png")

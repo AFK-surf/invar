@@ -1,0 +1,65 @@
+import "signals"
+import "view"
+
+// A run at a rate that judges motion: the frames a test draws itself come the display's apart in it too, and how what
+// moves goes over them is seen as in the default run (Tester::motion_period).
+
+///|
+/// A box over another, 40 tall at rest, then 40 taller at once: how many faults are found, `hz` the run's rate (0: none).
+fn jr_step(hz : Double, step : Bool) -> Int {
+  let height = signals::signal(40.0)
+  let made = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.box(fn(v : view::View) { v.height(fn() { Some(height.get()) }).ground(0x2244CCFFL) })
+    root.box(fn(v : view::View) { v.height(40.0).ground(0xCC2244FFL) })
+  }, w=320.0, h=240.0)
+  let t = if hz > 0.0 { Tester::{ ..made, between: 1000.0 / hz } } else { made }
+  t.motion = MotionJudged::Count
+  for _ in 0..<8 { t.frame() }
+  if step { height.set(80.0) }
+  for _ in 0..<4 { t.frame() }
+  let found = sizes_steady.found.length()
+  made.dispose()
+  found
+}
+
+test "judged at a rate: a step on the frames a test draws itself is said at any rate" {
+  let want = jr_step(0.0, true)
+  debug_assert(want > 0, "a step is said")
+  for hz in [60.0, 120.0, 144.0, 240.0, 360.0] {
+    debug_assert(jr_step(hz, true) == want, "at \{hz}: \{jr_step(hz, true)} for \{want}")
+    debug_assert(jr_step(hz, false) == 0, "at \{hz}: nothing at rest")
+  }
+}
+
+///|
+/// The periods motion is judged by on the frames run_for draws in 50 ms at `hz`, a frame asked for each time, then on
+/// one a test draws.
+fn jr_periods(hz : Double) -> (Array[Double], Double) {
+  let made = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(20.0, 20.0).ground(0xCC2244FFL) })
+  }, w=320.0, h=240.0)
+  let t = Tester::{ ..made, between: 1000.0 / hz }
+  t.motion = MotionJudged::Count
+  t.frame()
+  t.fake.wants = true
+  let seen : Array[Double] = []
+  t.each = Some(fn() {
+    t.fake.wants = true
+    seen.push(t.motion_period())
+  })
+  t.run_for(50.0)
+  t.each = None
+  t.frame()
+  let after = t.motion_period()
+  made.dispose()
+  (seen, after)
+}
+
+test "judged at a rate: a run's own frames are judged by its period, a test's after them by the display's" {
+  for hz in [120.0, 144.0, 240.0, 360.0] {
+    let (seen, after) = jr_periods(hz)
+    debug_assert(seen.length() > 4, "at \{hz}: \{seen.length()} frames on the way")
+    for p in seen { debug_assert(p == 1000.0 / hz, "at \{hz}: judged by \{p}") }
+    debug_assert(after == frame_period_default, "at \{hz}: a frame of the test's judged by \{after}")
+  }
+}

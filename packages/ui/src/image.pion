@@ -803,6 +803,7 @@ fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
   if self.state == 0 {
     let st = h_image_info(self.id, image_info_out)
     if st == 1 {
+      looks_image_arrived.v = true
       self.w = image_info_out[0]
       self.h = image_info_out[1]
       image_bytes.v = image_bytes.v + self.w * self.h * 4.0
@@ -1371,61 +1372,70 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       // thread; every visible GIF is guaranteed >=1 frame per paint for fairness, paused catch-up publishes its furthest
       // rendered frame fail-open so slow CPUs never freeze, and deterministic `shooting` snapshots bypass the cap without
       // polluting `gif_pixels_spent`)
-      let unbounded = shooting.v
-      let budget = gif_frame_pixel_budget.v
-      let spent = signals::ref_new(self.gif_pixels_spent)
-      let want_was_made = m.made[want]
-      let got = if want_was_made {
-        want
+      let want_made = if looks_ref_pass.v {
+        let made_now = m.made[want]
+        if !made_now || (next != want && !m.made[next]) {
+          self.wake_in(gif_budget_wake_ms, later=true)
+        }
+        made_now
       } else {
-        m.make_budgeted(want, spent, budget, unbounded)
-      }
-      let want_made = got == want
-      if want_made {
-        catch_up_at = -1.0
-        catch_up_shown = -1
-        if next != want && !m.made[next] {
-          let next_cost = m.frame_meta[next].cost_px
-          // When `want` was already cached AND nothing has spent the shared frame budget yet (`spent.v == 0`), allow
-          // `next` to take one guaranteed frame even if a single frame exceeds `budget`; once the shared budget has
-          // been consumed by earlier GIFs in the same paint, defer remaining `next` prefetches to subsequent frames so
-          // N visible GIFs do not bypass the shared budget together.
-          if unbounded || budget <= 0 || (want_was_made && spent.v == 0) || (spent.v < budget && next_cost <= budget - spent.v) {
-            let next_got = m.make_budgeted(next, spent, budget, unbounded)
-            if next_got != next {
+        let unbounded = shooting.v
+        let budget = gif_frame_pixel_budget.v
+        let spent = signals::ref_new(self.gif_pixels_spent)
+        let want_was_made = m.made[want]
+        let got = if want_was_made {
+          want
+        } else {
+          m.make_budgeted(want, spent, budget, unbounded)
+        }
+        let want_made = got == want
+        if want_made {
+          catch_up_at = -1.0
+          catch_up_shown = -1
+          if next != want && !m.made[next] {
+            let next_cost = m.frame_meta[next].cost_px
+            // When `want` was already cached AND nothing has spent the shared frame budget yet (`spent.v == 0`), allow
+            // `next` to take one guaranteed frame even if a single frame exceeds `budget`; once the shared budget has
+            // been consumed by earlier GIFs in the same paint, defer remaining `next` prefetches to subsequent frames so
+            // N visible GIFs do not bypass the shared budget together.
+            if unbounded || budget <= 0 || (want_was_made && spent.v == 0) || (spent.v < budget && next_cost <= budget - spent.v) {
+              let next_got = m.make_budgeted(next, spent, budget, unbounded)
+              if next_got != next {
+                self.wake_in(gif_budget_wake_ms, later=true)
+              }
+            } else {
               self.wake_in(gif_budget_wake_ms, later=true)
             }
-          } else {
-            self.wake_in(gif_budget_wake_ms, later=true)
           }
-        }
-      } else {
-        // Hold frame 0 during fast catch-up (e.g. returning from another view after `trim_gif_frames` evicted the
-        // streaming decoder) so intermediate frames are neither uploaded to the host nor flashed at 60-120 fps
-        // fast-forward; only promote an intermediate frame for fail-open display if catch-up stalls past 500 ms (and
-        // never faster than the GIF's own frame cadence thereafter).
-        if catch_up_at < 0.0 || self.clock < catch_up_at {
-          catch_up_at = self.clock
-          catch_up_shown = -1
-        }
-        let fail_open_ms = if catch_up_shown < 0 {
-          dmax(want_delay, 500.0)
         } else {
-          dmax(want_delay, 100.0)
+          // Hold frame 0 during fast catch-up (e.g. returning from another view after `trim_gif_frames` evicted the
+          // streaming decoder) so intermediate frames are neither uploaded to the host nor flashed at 60-120 fps
+          // fast-forward; only promote an intermediate frame for fail-open display if catch-up stalls past 500 ms (and
+          // never faster than the GIF's own frame cadence thereafter).
+          if catch_up_at < 0.0 || self.clock < catch_up_at {
+            catch_up_at = self.clock
+            catch_up_shown = -1
+          }
+          let fail_open_ms = if catch_up_shown < 0 {
+            dmax(want_delay, 500.0)
+          } else {
+            dmax(want_delay, 100.0)
+          }
+          if got >= 0 && m.made[got] && self.clock - catch_up_at >= fail_open_ms {
+            catch_up_shown = got
+            catch_up_at = self.clock
+            self.image_prefetch(m.keys[got], px)
+          }
+          if m.streaming && catch_up_shown >= 0 && m.made[catch_up_shown] {
+            m.frame_used[catch_up_shown] = self.frame_no
+          }
+          self.wake_in(gif_budget_wake_ms, later=true)
         }
-        if got >= 0 && m.made[got] && self.clock - catch_up_at >= fail_open_ms {
-          catch_up_shown = got
-          catch_up_at = self.clock
-          self.image_prefetch(m.keys[got], px)
+        gif_catch_up.set(cu_key, (self.clock, catch_up_at, catch_up_shown))
+        if !unbounded {
+          self.gif_pixels_spent = spent.v
         }
-        if m.streaming && catch_up_shown >= 0 && m.made[catch_up_shown] {
-          m.frame_used[catch_up_shown] = self.frame_no
-        }
-        self.wake_in(gif_budget_wake_ms, later=true)
-      }
-      gif_catch_up.set(cu_key, (self.clock, catch_up_at, catch_up_shown))
-      if !unbounded {
-        self.gif_pixels_spent = spent.v
+        want_made
       }
       if m.streaming {
         if want_made {
@@ -1534,7 +1544,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let px = dmin(self.image_px(src, dw, dh, fit), max_px.to_double())
   let px = if px <= 0.0 { 256.0 } else { px }
   let found = if cached_only { self.image_for_cached(src, px) } else { self.image_for(src, px) }
-  // The failed pictures this frame actually needed (frame_failed_images). A good decode at the requested size makes
+  // The failed pictures this frame actually needed (paint_faults). A good decode at the requested size makes
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
   if !cached_only && !shooting.v {
     let want = image_want_px(src, px)
@@ -2002,12 +2012,6 @@ fn images_on_gpu_reset() -> Unit {
     image_done(src, e, now)
   }
 }
-
-///|
-/// Failed decodes the frame painted last needed, by the host's image id (Ctx::image): not every failed decode still in
-/// the cache, those of pictures no longer in the frame not among them.
-// kept across runs: emptied as each frame is painted (frame_paint)
-// moved to 00_init_order.pion: frame_failed_images
 
 ///|
 /// Whether Ctx::image_ready would say `src` is ready, asking for no decode and marking none used: a decode of it of any

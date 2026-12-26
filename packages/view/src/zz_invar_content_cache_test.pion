@@ -472,7 +472,7 @@ test "content cache: scalar paint geometry and scroll opt-out match the full wal
           calls += 1
           allow
         },
-        skip_at=fn(_, _, at, gen, _, _, w, h, _, _) {
+        skip_at=fn(_, _, at, gen, _, _, w, h, _, _, _, _) {
           if at == child.at {
             debug_assert(gen == child.gen && w == 73.0 && h == 41.0, "pruning sees committed snapshot overrides")
           }
@@ -511,7 +511,7 @@ test "content cache: 42k viewport paint admits only the visible rows over two fr
         visited += 1
         false
       },
-      skip_at=fn(_, _, at, _, _, y, _, _, _, _) { prune_row(tree, at, y) },
+      skip_at=fn(_, _, at, _, _, y, _, _, _, _, _, _) { prune_row(tree, at, y) },
     )
     debug_assert(visited == expected.length(), "every visible node is delivered")
     let mut rejected = 0
@@ -601,7 +601,7 @@ test "content cache: scalar plain leaf check leaves admission untouched and reje
   debug_assert(!t.plain_paint_leaf_at(plain.at, plain.gen + 1), "wrong generation is rejected")
   for _ in 0..<2 {
     t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false },
-      skip_at=fn(_, _, at, gen, _, _, _, _, _, _) { t.plain_paint_leaf_at(at, gen) })
+      skip_at=fn(_, _, at, gen, _, _, _, _, _, _, _, _) { t.plain_paint_leaf_at(at, gen) })
     let n = t.nodes[plain.at]
     debug_assert(n.content(t, plain.at) is None && !n.draw_flag(content_seen), "plain leaf never enters admission")
   }

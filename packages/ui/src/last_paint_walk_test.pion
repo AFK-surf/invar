@@ -1,0 +1,242 @@
+import "halt"
+import "hostapi"
+import "paint"
+import "shader_source"
+import "signals"
+import "view"
+
+// What a node draws by that is neither what it is, nor where and how it is drawn, nor what is open round it: each found
+// painting random trees from the last paint and whole, the pictures of both compared (last_paint_random_test.pion, which
+// holds the others).
+
+/// `steps` frames of what `build` builds, each after `step(frame)` moved something:
+/// from the last paint (`whole` false) or gone through whole, each compared by the Tester with one built whole too, its
+/// faults in `said`. What each draws, as is seen.
+fn lpw_run(build : (view::View) -> Unit, step : (Tester, Int) -> Unit, steps : Int, rest : Int, scale : Double, groups : Bool, whole : Bool, said : Array[String]) -> Array[(FixedArray[Float], Int)] {
+  // (something else drawn otherwise in every frame, by the clock: the window painted, not its lists moved alone, and what
+  // moves in it sliding, View::drawn_while)
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    build(root)
+    root.box(fn(dot) {
+      dot.over_xy(180.0, 200.0).size(20.0, 20.0).ground(fn() {
+        dot.drawn_while(fn(_) { true }) |> ignore
+        if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL }
+      })
+    })
+  }, w=240.0, h=230.0, scale~, time=0.0, images=[("zp-a", 40, 40)])
+  t.motion_unjudged(true)
+  t.frames_unjudged(true)
+  t.corners_look(false)
+  looks_every.v = 1
+  t.set_layer_host(true)
+  t.set_groups(groups)
+  view_skip_enabled.v = !whole
+  let faults : Array[String] = []
+  looks_fail_catch.v = Some(faults)
+  let shots : Array[(FixedArray[Float], Int)] = []
+  for f in 0..<steps {
+    step(t, f)
+    tick.set(f)
+    // (at rest a while before each `rest`th)
+    t.frame(ms=if f % rest == rest - 1 { 250.0 } else { 16.0 })
+    let sc = t.scene()
+    let (seen, c) = looks_seen(sc.inst, sc.ninst, 240.0, 230.0)
+    let kept = FixedArray::make(c * inst_size + 1, 0.0f)
+    seen.blit_to(kept, len=c * inst_size, src_offset=0, dst_offset=0)
+    looks_norm_glass_runs(kept, c)
+    shots.push((kept, c))
+    for q in faults { if said.length() < 3 { said.push("frame \{f}, groups \{groups}: \{q}") } }
+    faults.clear()
+  }
+  looks_fail_catch.v = None
+  view_skip_enabled.v = true
+  t.dispose()
+  shots
+}
+
+/// `make` built and moved as lpw_run does, with the host's groups and without: every frame painted from the last paint
+/// draws what one built whole draws.
+fn lpw_same(make : () -> ((view::View) -> Unit, (Tester, Int) -> Unit), steps~ : Int = 12) -> Unit {
+  let said : Array[String] = []
+  for groups in [false, true] {
+    let (build, step) = make()
+    let kept = lpw_run(build, step, steps, 4, 1.0, groups, false, said)
+    let (build, step) = make()
+    let whole = lpw_run(build, step, steps, 4, 1.0, groups, true, said)
+    for f in 0..<steps {
+      let (a, n) = kept[f]
+      let (b, m) = whole[f]
+      let (first, slot) = drawn_parted(a, n, b, m)
+      if first >= 0 && said.length() < 3 {
+        said.push("frame \{f}, groups \{groups}: \{n} and \{m} drawn, parting at \{first}, number \{slot}")
+      }
+    }
+  }
+  if !said.is_empty() { halt::saying(said.join("\n"), loc="last_paint_walk_test") }
+}
+
+/// A list of `rows` rows (`row` each) in a box `h` tall, scrolled by `scroll`.
+fn lpw_list(v : view::View, scroll : view::Scroll, h : Double, rows : Int, row : (view::View, Int) -> Unit) -> Unit {
+  v.box(fn(hold) {
+    hold.size(140.0, h).shrink(0.0)
+    hold.scroll_y(fn(body) {
+      for i in 0..<rows { body.box(fn(r) { r.shrink(0.0).min_height(24.0); row(r, i) }) }
+    }, scroll~)
+  }) |> ignore
+}
+
+test "ui: a picture with circular corners in a row kept is drawn again with them" {
+  lpw_same(fn() {
+    let k = signals::signal(0)
+    let scroll = view::Scroll::list()
+    (fn(root) {
+      root.fill().ground(0xFFFFFFFFL)
+      lpw_list(root, scroll, 90.0, 3, fn(r, i) {
+        r.box(fn(p) { p.size(20.0, 18.0).radius(8.0).circular_corners(true).image(Some(("zp-a", "", 0))) })
+        if i == 1 { r.box(fn(b) { b.size(30.0, 10.0).ground(fn() { if k.get() == 0 { 0x336699FFL } else { 0x993366FFL } }) }) }
+      })
+    }, fn(_, f) { if f % 3 == 2 { k.set(1 - k.untracked()) } })
+  })
+}
+
+test "ui: a still look taken off a node, or another in its place, is no longer drawn in its list" {
+  lpw_same(fn() {
+    let k = signals::signal(0)
+    let other = signals::signal(0)
+    let scroll = view::Scroll::list()
+    (fn(root) {
+      root.fill().ground(0xFFFFFFFFL)
+      lpw_list(root, scroll, 90.0, 3, fn(r, i) {
+        r.box(fn(p) { p.size(20.0, 10.0).ground(fn() { if other.get() == i { 0x336699FFL } else { 0x993366FFL } }) })
+        if i == 1 {
+          r.box(fn(p) {
+            p.size(10.0, 10.0).ground(0x118833FFL)
+            p.reacts(fn() { k.get() }, fn(k) {
+              if k == 0 { p.visual_look_clear() } else { p.visual_look(fn(_) { (if k == 1 { 0.6 } else { 0.3 }, 0.0, 2.0 * k.to_double(), 1.0e300) }) |> ignore }
+            })
+          })
+        }
+      })
+    }, fn(_, f) {
+      if f == 3 { k.set(1) }
+      if f == 5 { k.set(2) }
+      if f == 7 { k.set(0) }
+      if f % 2 == 1 { other.set(f % 3) }
+    })
+  })
+}
+
+test "ui: a still look taken off is gone with nothing else drawn otherwise" {
+  for groups in [false, true] {
+    let k = signals::signal(1)
+    let t = Tester::tree(fn(root) {
+      root.fill().ground(0xFFFFFFFFL)
+      lpw_list(root, view::Scroll::list(), 90.0, 3, fn(r, i) {
+        r.box(fn(p) {
+          p.size(10.0 + i.to_double(), 10.0).ground(0x118833FFL)
+          if i == 1 {
+            p.reacts(fn() { k.get() }, fn(k) { if k == 0 { p.visual_look_clear() } else { p.visual_look(fn(_) { (0.6, 0.0, 0.0, 1.0e300) }) |> ignore } })
+          }
+        })
+      })
+    }, w=240.0, h=230.0, scale=1.0, time=0.0)
+    t.set_groups(groups)
+    let alpha = fn() {
+      let mut a = -1.0
+      for inst in t.drawn_instances() { if inst[2] == 11.0 { a = inst[11] } }
+      a
+    }
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    debug_assert((alpha() - 0.6).abs() < 1.0e-6, "faint: \{alpha()}")
+    k.set(0)
+    t.frame(ms=16.0)
+    debug_assert(alpha() == 1.0, "groups \{groups}, whole again: \{alpha()}")
+    t.dispose()
+  }
+}
+
+test "ui: an effect is drawn as ever in a frame whose words are all laid out anew, what it holds out of its layer" {
+  lpw_same(fn() {
+    let sh : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+    (fn(root) {
+      let ext = hostapi::host_ext()
+      ext.layer_supported = fn() -> Bool { true }
+      ext.layer_render = fn(_, _, _, _, _, _) -> Bool { true }
+      hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, _, _, _, _, _, _, _, _) { true })
+      sh.v = CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }"))
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(card) {
+        card.size(60.0, 28.0)
+        effect_layer(card, fn() { match sh.v { Some(s) => Effect::shader(s, uniforms=[1.0]), None => Effect::none() } }) |> ignore
+        card.box(fn(w) {
+          w.words("words").shift((260.0, 60.0))
+          perspective_3d(w, fn() { Perspective3D::of(rotate_y=0.4) }) |> ignore
+        })
+      })
+    }, fn(_, f) { if f == 5 { set_tree_theme(fn() { Theme::dark() }) } })
+  })
+}
+
+test "ui: a look in a layer is drawn in its picture, and nothing after it moved by it" {
+  let in_layer = [-1.0]
+  let k = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(b) {
+      b.size(100.0, 40.0)
+      perspective_3d(b, fn() { Perspective3D::of(rotate_y=0.4) }) |> ignore
+      b.box(fn(w) {
+        w.size(17.0, 10.0).ground(fn() { if k.get() == 0 { 0x118833FFL } else { 0x883311FFL } })
+        w.visual_look(fn(_) { (0.5, 1.0, 3.0, 1.0e300) }) |> ignore
+      })
+    })
+    root.box(fn(b) { b.size(30.0, 10.0).ground(0x336699FFL) })
+  }, w=240.0, h=230.0, scale=1.0, time=0.0)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_, _, _, _, inst, n) -> Bool {
+    for q in 0..<n { if inst[q * inst_size + 2] == 17.0f { in_layer[0] = inst[q * inst_size + 1].to_double() } }
+    true
+  }
+  t.frame(ms=16.0)
+  // (its picture made again, for the host said above)
+  k.set(1)
+  t.frame(ms=16.0)
+  debug_assert(in_layer[0] == 3.0, "in its layer 3 lower: \{in_layer[0]}")
+  let mut at = (-1.0, -1.0)
+  for inst in t.drawn_instances() { if inst[2] == 30.0 && inst[3] == 10.0 { at = (inst[1], inst[11]) } }
+  debug_assert(at == (40.0, 1.0), "the box after it where it is laid out, as opaque as it is: \{at.0}, \{at.1}")
+  t.dispose()
+}
+
+test "ui: the ink of words in a list is picked by where they are, as the list scrolls" {
+  for groups in [false, true] {
+    let scroll = view::Scroll::list()
+    let t = Tester::tree(fn(root) {
+      root.fill().scrolls(scroll, fn(held) {
+        held.as_col()
+        for i in 0..<12 {
+          held.box(fn(row) {
+            row.height(40.0).shrink(0.0)
+            row.box(fn(b) { b.size(40.0, 20.0).adaptive_ink(true).lines([paint::line([(1.0, 1.0), (30.0, 9.0)], width=1.0 + i.to_double() * 0.01, color=0x000000FFL)]) })
+          })
+        }
+      })
+    }, w=200.0, h=200.0, scale=2.0, time=0.0)
+    t.set_groups(groups)
+    t.frame(ms=16.0)
+    for y in [0.0, 10.0, 25.0] {
+      scroll.put(y)
+      t.frame(ms=16.0)
+      t.frame(ms=300.0)
+      let mut off = 1.0e9
+      for inst in t.drawn_instances() {
+        if (inst[5] == 7.0 || inst[5] == 10.0) && off > 1.0e8 { off = inst[22] - inst[1] }
+      }
+      debug_assert(off.abs() <= 12.0, "groups \{groups}, scrolled \{y}: its ink is picked \{off} from it")
+    }
+    t.dispose()
+  }
+}

@@ -218,6 +218,7 @@ test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces ze
         t.frame(ms=16.0)
         tuw_check(latest.get() == i, "event \{i} drained in the frame it was emitted in (latest=\{latest.get()})")
       }
+      t.frame(ms=16.0)
       worker.close()
     })
   })

@@ -2495,8 +2495,6 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
       anew=false,
       pictures=empty_ride_spots,
       scrims=0,
-      band_ats=[],
-      glass_ats=[],
       has_outer_clip=false,
       moves_union=0,
       clips_match_e=true,
@@ -2509,9 +2507,9 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
   ride_spans.clear()
   list_heads.clear()
   let hc = FixedArray::make(4, 0.0)
-  c.list_head_put(0, 9991, 0, 3, 0.0, 0.0, 0.0, view::NodeId::{ at: 1, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(0, 9991, 0, 3, 0.0, 0.0, view::NodeId::{ at: 1, gen: 0 }, 1.0, 0.0, 0.0, hc)
   ride_spans.push(0)
-  c.list_head_put(3, 9992, 0, 4, 0.0, 0.0, 0.0, view::NodeId::{ at: 2, gen: 0 }, 1.0, 0.0, 0.0, hc)
+  c.list_head_put(3, 9992, 0, 4, 0.0, 0.0, view::NodeId::{ at: 2, gen: 0 }, 1.0, 0.0, 0.0, hc)
   ride_spans.push(3)
   // Trailing ListHead at index 8 (span [8, 10)).
   let h_trail = FixedArray::make(inst_size, 0.0f)

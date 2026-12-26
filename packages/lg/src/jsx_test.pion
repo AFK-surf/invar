@@ -645,7 +645,8 @@ test "jsx: Theme.dark into Live[Bool], dark_by precedence, and zero static bindi
   debug_assert(b_omit_child == 1 && b_stat_child == 1 && b_false_child == 1 && b_dyn_child == 1, "only the child ink binding is held on tree")
   debug_assert(!omit_watched && !stat_watched && dyn_watched && !dyn_after_dispose, "only dynamic <Theme dark=>{...}> watches dyn_s and releases on dispose")
   debug_assert(dl_stat == dl_false, "static <Theme dark> and <Theme dark={false}> have equal signal links (\{dl_stat} vs \{dl_false})")
-  debug_assert(dl_dyn == dl_stat + 1, "dynamic <Theme dark=>{...}> adds exactly 1 signal link over static <Theme dark> (\{dl_dyn} vs \{dl_stat})")
+  // (nothing worked out for one that never changes)
+  debug_assert(dl_dyn == dl_stat + 2, "dynamic <Theme dark=>{...}>: its signal to what is worked out of it, that to what reads it, two links over static <Theme dark> (\{dl_dyn} vs \{dl_stat})")
   debug_assert(dl_omit <= dl_stat + 1, "omitted <Theme> only links global dark_said when reading fallback (got \{dl_omit} vs \{dl_stat})")
   set_dark(None)
 }

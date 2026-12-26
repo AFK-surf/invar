@@ -41,13 +41,13 @@ pub struct Focusable {
 ///|
 /// A roving group's state, kept by its id: how its items lie, whether the arrows go round, its current item, the item
 /// it says holds the stop when none has been focused (a radio group's checked one, the tabs' selected one), the
-/// frame it was last built.
+/// moment it was last built (Ctx::drawn_ms).
 pub struct Group {
   priv mut orientation : Orientation
   priv mut wrap : Bool
   priv mut current : Int
   priv mut preferred : Int
-  priv mut frame : Int
+  priv mut built : Double
 }
 
 ///|
@@ -56,6 +56,10 @@ pub struct Group {
 
 ///|
 // moved to 00_init_order.pion: press_space
+
+///|
+/// How long a roving group not built is kept, so that one shown again soon has its item still (ms of Ctx::drawn_ms).
+let groups_kept_ms : Double = 2000.0
 
 ///|
 /// The arrows, Home, End, Page Up and Page Down are its own (a slider's thumb: Ctx::take_key reads them), not a list's
@@ -130,7 +134,7 @@ pub fn Ctx::roving(self : Ctx, key : String, orientation? : Orientation, wrap? :
   let gr = match self.groups.get(id) {
     Some(gr) => gr
     Option::None => {
-      let gr = Group::{ orientation: orientation, wrap: wrap, current: 0, preferred: current, frame: -1 }
+      let gr = Group::{ orientation: orientation, wrap: wrap, current: 0, preferred: current, built: self.drawn_ms }
       self.groups.set(id, gr)
       self.own(id)
       gr
@@ -139,7 +143,7 @@ pub fn Ctx::roving(self : Ctx, key : String, orientation? : Orientation, wrap? :
   gr.orientation = orientation
   gr.wrap = wrap
   gr.preferred = current
-  gr.frame = self.frame_no
+  gr.built = self.drawn_ms
   let saved = self.group_cur
   self.group_cur = id
   body()
@@ -684,11 +688,12 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
   self.last_focusables = self.focusables
   last.clear()
   self.focusables = last
-  // groups not built for a while are forgotten
-  if self.frame_no % 120 == 0 && !self.groups.is_empty() {
+  // groups not built for a while are forgotten: so long of drawing, however many frames that is
+  if self.drawn_ms - self.groups_swept >= groups_kept_ms {
+    self.groups_swept = self.drawn_ms
     let mut old : Option[Array[Int]] = None
     for i in 0..<self.groups.slot_len() {
-      if self.groups.slot_live(i) && self.frame_no - self.groups.slot_val(i).frame > 120 {
+      if self.groups.slot_live(i) && self.drawn_ms - self.groups.slot_val(i).built > groups_kept_ms {
         old = queue_removed_id(old, self.groups.slot_key(i))
       }
     }

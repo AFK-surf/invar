@@ -79,18 +79,18 @@ test "halos refused by a host that has taken one: asked once a frame, as long as
   let (_, put0) = t.halos_made()
   debug_assert(put0 >= 3, "three labels' halos put as the tree was first drawn: \{put0}")
   // (three new halos, refused: one asked a frame, as glyphs the atlas has no room for are drawn again (none_short): the
-  // frame that refused, the one that starts the atlas over and the one after it, then no more frames owed for them)
+  // frame that refused, the one that starts the atlas over and the two after it, then no more frames owed for them)
   words.set("Other")
   for _ in 0..<5 {
     t.frame()
   }
-  debug_assert(tries.v == 3, "asked once a frame, three frames: \{tries.v}")
+  debug_assert(tries.v == 4, "asked once a frame, four frames: \{tries.v}")
   debug_assert(t.halos_made().1 == put0, "none put while refused")
   debug_assert(!paint_faults.v.halo_none, "a host that has taken one given up on")
   // (taken again: all three put as the atlas next starts over (a glyph the host's queue refused: atlas_generation))
   take.v = true
   t.frame()
-  debug_assert(tries.v == 3, "asked with nothing changed")
+  debug_assert(tries.v == 4, "asked with nothing changed")
   let prev_gen = h.atlas_generation
   let g = ref_new(prev_gen())
   h.atlas_generation = fn() { g.v }

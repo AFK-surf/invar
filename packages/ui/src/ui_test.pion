@@ -888,7 +888,7 @@ test "34 merged liquid glass shares capture ID when contiguous and splits after 
   t.dispose()
 }
 
-test "35 d.shapes emits kind=11.0 bands and frame-tail kind=12.0 segment packs" {
+test "35 d.shapes emits kind=11.0 atlas tiles" {
   let tri = paint::shape_of([([0.0, 0.0, 24.0, 0.0, 12.0, 20.0], true)], fill=0xFF3366FFL)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
@@ -1223,7 +1223,7 @@ test "41 host_words_measure uses real hostapi::shape advances and avoids spuriou
   t.dispose()
 }
 
-test "42 set_underlay_painter runs before tree nodes, shares frame-tail kind=12 segs, and set_fast_present works" {
+test "42 set_underlay_painter runs before tree nodes, and set_fast_present works" {
   let tri_tree = paint::shape_of([([0.0, 0.0, 16.0, 0.0, 8.0, 12.0], true)], fill=0x00FF00FFL)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {

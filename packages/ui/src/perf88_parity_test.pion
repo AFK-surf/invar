@@ -1,8 +1,7 @@
 // Perf-88 parity tests for `packages/ui`:
 // - `ride_put` O(1) `clips_match_e` clip elision matches `u87_reference_ride_put_full` across
 //   square clips, rounded clips strictly inside `(h0..h3)`, straddling clips, outer clips, shifts, and NaN.
-// - `ShapeBands.(segs, pack)` reuse & `emit_bands_at` match `emit_bands` bit-for-bit across multi-shape fill+stroke
-//   and transparent-fill (`(fc & 0xFFL) == 0L`) offset advancement, plus end-to-end `Tester` tint animation.
+// - A picture's tint on its way through the `Tester`, a fill of no alpha skipped.
 
 fn u88_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -52,8 +51,8 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
     let (dx, dy, h0, h1, h2, h3) = c
     let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
-    ride_put(k_a, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
-    u87_reference_ride_put_full(k_a, 0, 3, want, 0, dx, dy, 0.0, h0, h1, h2, h3)
+    ride_put(k_a, 0, 3, got, 0, dx, dy, h0, h1, h2, h3)
+    u87_reference_ride_put_full(k_a, 0, 3, want, 0, dx, dy, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "group_a")
   }
 
@@ -78,8 +77,8 @@ test "perf88: ride_put O(1) clips_match_e clip elision matches reference across 
   let k_b : RideKept = u86_make_ride_kept(inst_b, clip, mv_b, 0).remade(has_outer_clip=true, clips_match_e=true)
   let got_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
   let want_b : FixedArray[Float] = FixedArray::make(2 * inst_size, 0.0)
-  ride_put(k_b, 0, 2, got_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
-  u87_reference_ride_put_full(k_b, 0, 2, want_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
+  ride_put(k_b, 0, 2, got_b, 0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
+  u87_reference_ride_put_full(k_b, 0, 2, want_b, 0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
   u86_assert_same_bits(got_b, want_b, "group_b")
 }
 
@@ -112,6 +111,6 @@ test "perf88: view_made tint animation through Tester including alpha-0 fill ski
   let s2 = t.drawn_shapes()
   u88_check(s2.length() == s1.length(), "shape count must stay equal after tint update")
   u88_check(s2[0].5 == 0xEE5511FFL, "tinted shape must pick up new tint")
-  u88_check(s2[s2.length() - 1].5 == 0x33AA44FFL, "mixed alpha-0 fill + opaque stroke shape must render with valid seg offset")
+  u88_check(s2[s2.length() - 1].5 == 0x33AA44FFL, "mixed alpha-0 fill + opaque stroke shape must keep its stroke's colour")
   t.dispose()
 }

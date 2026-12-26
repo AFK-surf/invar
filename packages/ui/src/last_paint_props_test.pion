@@ -1,0 +1,405 @@
+import "hostapi"
+import "halt"
+import "paint"
+import "pixels"
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+// Every property a view can be told, set on a node already drawn, in turn, live and said later: the frame after painted
+// from the last paint draws what one painted whole does (last_paint.pion).
+
+///|
+/// A property, and how it is told a view: as one of three values, the first most often the one it has unsaid.
+struct LppProp {
+  name : String
+  set : (view::View, () -> Int) -> Unit
+}
+
+fn lpp(name : String, set : (view::View, () -> Int) -> Unit) -> LppProp {
+  LppProp::{ name, set }
+}
+
+fn lpp_num(k : Int, a : Double, b : Double, c : Double) -> Double {
+  if k == 0 { a } else if k == 1 { b } else { c }
+}
+
+fn lpp_int(k : Int, a : Int64, b : Int64, c : Int64) -> Int64 {
+  if k == 0 { a } else if k == 1 { b } else { c }
+}
+
+fn lpp_glass(k : Int) -> Option[paint::Glass] {
+  if k == 0 {
+    None
+  } else if k == 1 {
+    Some(paint::Glass::liquid(adaptive=true))
+  } else {
+    Some(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF55L, solid=0xEEEEEEFFL))
+  }
+}
+
+///|
+/// The properties, one after another. (Their order is what a tree of last_paint_random_test.pion is made by: more go last.)
+fn lpp_props() -> Array[LppProp] {
+  [
+    lpp("width", fn(v, k) { v.width(fn() { Some(lpp_num(k(), 90.0, 60.0, 130.0)) }) }),
+    lpp("height", fn(v, k) { v.height(fn() { Some(lpp_num(k(), 60.0, 30.0, 90.0)) }) }),
+    lpp("padding", fn(v, k) { v.padding(fn() { (lpp_num(k(), 0.0, 6.0, 3.5), 2.0, 0.0, 1.0) }) }),
+    lpp("margin", fn(v, k) { v.margin(fn() { (lpp_num(k(), 0.0, 6.0, 3.5), 2.0, 0.0, 1.0) }) }),
+    lpp("margin_auto", fn(v, k) { v.margin_auto(fn() { (k() == 1, false, k() == 2, false) }) }),
+    lpp("row", fn(v, k) { v.row(fn() { k() == 1 }) }),
+    lpp("grow", fn(v, k) { v.grow(fn() { lpp_num(k(), 0.0, 1.0, 2.0) }) }),
+    lpp("shrink", fn(v, k) { v.shrink(fn() { lpp_num(k(), 1.0, 0.0, 2.0) }) }),
+    lpp("basis", fn(v, k) { v.basis(fn() { Some(lpp_num(k(), 50.0, 20.0, 80.0)) }) }),
+    lpp("ground", fn(v, k) { v.ground(fn() { lpp_int(k(), 0x336699FFL, 0xCC2222FFL, 0L) }) }),
+    lpp("ground_over", fn(v, k) { v.ground_over(fn() { lpp_int(k(), 0L, 0xCC222288L, 0x22CC2244L) }) }),
+    lpp("alpha", fn(v, k) { v.alpha(fn() { lpp_num(k(), 1.0, 0.5, 0.0) }) }),
+    lpp("group_alpha", fn(v, k) { v.group_alpha(fn() { lpp_num(k(), 1.0, 0.5, 0.0) }) }),
+    lpp("saturation", fn(v, k) { v.saturation(fn() { lpp_num(k(), 1.0, 0.5, 0.0) }) }),
+    lpp("offset", fn(v, k) { v.offset(fn() { (lpp_num(k(), 0.0, 5.0, 2.25), lpp_num(k(), 0.0, 3.0, 7.0)) }) }),
+    lpp("offset_snapped", fn(v, k) { v.offset_snapped(fn() { (lpp_num(k(), 0.0, 5.0, 2.25), lpp_num(k(), 0.0, 3.0, 7.0)) }) }),
+    lpp("drawn_off", fn(v, k) { v.drawn_off(fn() { (lpp_num(k(), 0.0, 5.0, 2.25), lpp_num(k(), 0.0, 3.0, 7.0)) }) }),
+    lpp("shift", fn(v, k) { v.shift(fn() { (lpp_num(k(), 0.0, 5.0, 2.25), lpp_num(k(), 0.0, 3.0, 7.0)) }) }),
+    lpp("scale", fn(v, k) { v.scale(fn() { lpp_num(k(), 1.0, 0.7, 1.4) }) }),
+    lpp("scale about", fn(v, k) { v.scale(fn() { lpp_num(k(), 1.0, 0.7, 1.4) }, about=view::Pivot::At(0.0, 1.0)) }),
+    lpp("turn", fn(v, k) { v.turn(fn() { lpp_num(k(), 0.0, 0.3, -0.2) }) }),
+    lpp("over", fn(v, k) { v.over(fn() { k() == 1 }) }),
+    lpp("over_at", fn(v, k) { v.over_at(fn() { (Some(lpp_num(k(), 0.0, 10.0, 20.0)), None, Some(5.0), None) }) }),
+    lpp("over_all", fn(v, k) { v.over_all(fn() { k() == 1 }) }),
+    lpp("stacked", fn(v, k) { v.stacked(fn() { if k() == 0 { -1 } else { k() } }) }),
+    lpp("over_scrim", fn(v, k) { v.over_scrim(fn() { k() == 1 }) }),
+    lpp("modal", fn(v, k) { v.modal(fn() { k() == 1 }) }),
+    lpp("shapes", fn(v, k) {
+      v.shapes(fn() { [paint::shape_of([([1.0, 1.0, 19.0, 10.0, 1.0, 19.0], true)], fill=lpp_int(k(), 0xCC2266FFL, 0x11AA22FFL, 0x0000FFFFL))] })
+    }),
+    lpp("shapes geometry", fn(v, k) {
+      v.shapes(fn() { [paint::shape_of([([1.0, 1.0, lpp_num(k(), 19.0, 30.0, 8.0), 10.0, 1.0, 19.0], true)], stroke=0xCC2266FFL, width=1.5)] })
+    }),
+    lpp("tint", fn(v, k) { v.tint(fn() { lpp_int(k(), 0L, 0xCC2222FFL, 0x2222CCFFL) }) }),
+    lpp("ink", fn(v, k) { v.ink(fn() { lpp_int(k(), 0x000000FFL, 0xCC2222FFL, 0x2222CC88L) }) }),
+    lpp("radius", fn(v, k) { v.radius(fn() { lpp_num(k(), 0.0, 8.0, 3.0) }) }),
+    lpp("corners", fn(v, k) { v.corners(fn() { if k() == 0 { None } else { Some((lpp_num(k(), 0.0, 8.0, 3.0), 0.0, 4.0, 2.0)) } }) }),
+    lpp("capsule", fn(v, k) { v.capsule(fn() { k() == 1 }) }),
+    lpp("circular", fn(v, _) { v.radius(8.0).circular_corners(true) }),
+    lpp("glass", fn(v, k) { v.glass(fn() { lpp_glass(k()) }) }),
+    lpp("blur", fn(v, k) { v.blur(fn() { lpp_num(k(), 0.0, 4.0, 9.0) }) }),
+    lpp("adaptive_ink", fn(v, k) { v.adaptive_ink(fn() { k() == 1 }) }),
+    lpp("hides", fn(v, k) { v.hides(fn() { k() == 1 }) }),
+    lpp("focusable", fn(v, k) { v.focusable(fn() { k() == 1 }) }),
+    lpp("cursor", fn(v, k) { v.presses(fn() { k() == 1 }) }),
+    lpp("shadow", fn(v, k) { v.shadow(fn() { (lpp_num(k(), 0.0, 8.0, 3.0), 2.0, 0x00000088L) }) }),
+    lpp("shadow colour", fn(v, k) { v.shadow(fn() { (6.0, 2.0, lpp_int(k(), 0L, 0x00000088L, 0xFF000088L)) }) }),
+    lpp("shadow_outside", fn(v, k) { v.shadow((6.0, 2.0, 0x00000088L)).shadow_outside(fn() { k() == 1 }) }),
+    lpp("max_width", fn(v, k) { v.max_width(fn() { Some(lpp_num(k(), 200.0, 40.0, 60.0)) }) }),
+    lpp("max_height", fn(v, k) { v.max_height(fn() { Some(lpp_num(k(), 200.0, 20.0, 30.0)) }) }),
+    lpp("min_width", fn(v, k) { v.min_width(fn() { Some(lpp_num(k(), 0.0, 140.0, 160.0)) }) }),
+    lpp("min_height", fn(v, k) { v.min_height(fn() { Some(lpp_num(k(), 0.0, 100.0, 120.0)) }) }),
+    lpp("aspect", fn(v, k) { v.aspect(fn() { lpp_num(k(), 0.0, 2.0, 1.0) }) }),
+    lpp("allow_ellipsis", fn(v, k) { v.allow_ellipsis(fn() { k() == 1 }) }),
+    lpp("ellipsis_past", fn(v, k) { v.ellipsis_past(fn() { k() == 1 }) }),
+    lpp("cut_middle", fn(v, k) { v.width(30.0).cut_middle(fn() { k() == 1 }) }),
+    lpp("shorter", fn(v, k) { v.width(20.0).shorter(fn() { if k() == 1 { ["st"] } else { [] } }) }),
+    lpp("gap", fn(v, k) { v.gap(fn() { lpp_num(k(), 0.0, 4.0, 9.5) }) }),
+    lpp("wraps", fn(v, k) { v.wraps(fn() { if k() == 0 { None } else { Some(lpp_num(k(), 0.0, 4.0, 9.5)) } }) }),
+    lpp("lines_up", fn(v, k) { v.lines_up(fn() { if k() == 0 { None } else if k() == 1 { Some(view::Along::Middle) } else { Some(view::Along::End) } }) }),
+    lpp("lined_up", fn(v, k) { v.lined_up(fn() { if k() == 0 { None } else if k() == 1 { Some(view::Along::Middle) } else { Some(view::Along::End) } }) }),
+    lpp("lies_along", fn(v, k) { v.lies_along(fn() { if k() == 0 { view::Lies::Start } else if k() == 1 { view::Lies::Middle } else { view::Lies::End } }) }),
+    lpp("clips", fn(v, k) { v.clips(fn() { k() == 1 }) }),
+    lpp("clips down", fn(v, k) { v.clips(fn() { k() == 1 }, down=true) }),
+    lpp("clips_past", fn(v, k) { v.clips(true).clips_past(fn() { lpp_num(k(), 0.0, 6.0, 12.0) }) }),
+    lpp("cuts", fn(v, k) { v.cuts(fn() { k() == 1 }) }),
+    lpp("cuts_softly", fn(v, k) { v.width(30.0).clips(true).cuts_softly(fn() { k() == 1 }) }),
+    lpp("cut_across", fn(v, k) { v.cut_across(fn() { if k() == 0 { None } else { Some((lpp_num(k(), 0.0, 5.0, 10.0), 40.0)) } }) }),
+    lpp("clip_out", fn(v, k) { v.clip_out(fn() { if k() == 0 { None } else { Some((lpp_num(k(), 0.0, 5.0, 10.0), 5.0, 20.0, 20.0, 4.0)) } }) }),
+    lpp("fades", fn(v, k) { v.fades(fn() { (0.0, lpp_num(k(), 0.0, 8.0, 16.0), 0.0, 0.0) }) }),
+    lpp("fades smooth", fn(v, k) { v.fades(fn() { (0.0, lpp_num(k(), 0.0, 8.0, 16.0), 0.0, 0.0) }, smooth=true) }),
+    lpp("stretches", fn(v, k) { v.stretches(fn() { lpp_num(k(), 0.0, 8.0, -8.0) }) }),
+    lpp("opens", fn(v, k) { v.opens(fn() { if k() == 0 { None } else { Some(lpp_num(k(), 0.0, 0.4, 0.8)) } }) }),
+    lpp("ground_drawn", fn(v, k) { v.ground_drawn(fn() { view::GroundShape::{ dx: lpp_num(k(), 0.0, 4.0, -3.0), dy: 0.0, dw: lpp_num(k(), 0.0, 10.0, -5.0), dh: 0.0, corners: None } }) }),
+    lpp("laid_nowhere", fn(v, k) { v.laid_nowhere(fn() { k() == 1 }) }),
+    lpp("edge", fn(v, k) { v.edge(fn() { (lpp_num(k(), 0.0, 1.0, 3.0), 0x000000FFL) }) }),
+    lpp("edge_dashed", fn(v, k) { v.edge((2.0, 0x000000FFL)).edge_dashed(fn() { k() == 1 }) }),
+    lpp("notch", fn(v, k) { v.edge((1.0, 0x000000FFL)).notch(fn() { (lpp_num(k(), 0.0, 10.0, 20.0), lpp_num(k(), 0.0, 14.0, 10.0), 3.0) }) }),
+    lpp("ring", fn(v, k) { v.ring(fn() { (lpp_num(k(), 0.0, 2.0, 3.0), 1.0, 0x0066FFFFL) }) }),
+    lpp("ring_gap_color", fn(v, k) { v.ring((2.0, 2.0, 0x0066FFFFL)).ring_gap_color(fn() { lpp_int(k(), 0L, 0xFFFFFFFFL, 0xFFFF00FFL) }) }),
+    lpp("ring_inset", fn(v, k) { v.ring((2.0, 2.0, 0x0066FFFFL)).ring_inset(fn() { k() == 1 }) }),
+    lpp("focus_ring", fn(v, k) { v.focusable(true).focus_ring(fn() { Some((lpp_num(k(), 1.0, 2.0, 3.0), 1.0, 0x0066FFFFL)) }) }),
+    lpp("bones", fn(v, k) { v.bones(fn() { lpp_int(k(), 0L, 0xCCCCCCFFL, 0xAAAAAAFFL) }) }),
+    lpp("bone_whole", fn(v, k) { v.bones(0xCCCCCCFFL).bone_whole(fn() { k() == 1 }) }),
+    lpp("gone_empty", fn(v, k) { v.gone_empty(fn() { k() == 1 }) }),
+    lpp("fills_across", fn(v, k) { v.fills_across(fn() { k() == 1 }) }),
+    lpp("in_use", fn(v, k) { v.in_use(fn() { k() == 1 }) }),
+    lpp("lays_anew", fn(v, k) { v.lays_anew(fn() { lpp_num(k(), 0.0, 60.0, 90.0) }) }),
+    lpp("magnifies", fn(v, k) { v.magnifies(fn() { if k() == 0 { None } else { Some((20.0, 20.0, lpp_num(k(), 1.0, 1.5, 2.0))) } }) }),
+    lpp("sticky", fn(v, k) { v.sticky(fn() { if k() == 0 { None } else { Some(lpp_num(k(), 0.0, 4.0, 9.0)) } }) }),
+    lpp("rects", fn(v, k) { v.rects(fn() { [paint::rect_of(2.0, 2.0, lpp_num(k(), 10.0, 20.0, 30.0), 5.0, color=0x00AA00FFL)] }) }),
+    lpp("lines", fn(v, k) { v.lines(fn() { [paint::Line::{ arc: None, points: [(1.0, 1.0), (20.0, 12.0)], width: 1.5, color: 0xAA00AAFFL, upto: lpp_num(k(), 1.0, 0.5, 0.2) }] }) }),
+    lpp("gradient", fn(v, k) { v.gradient(fn() { if k() == 0 { None } else { Some(paint::LinearGradient::{ angle: lpp_num(k(), 0.0, 90.0, 30.0), from: 0xFF0000FFL, to: 0x0000FFFFL }) } }) }),
+    lpp("inset_shadows", fn(v, k) { v.inset_shadows(fn() { if k() == 0 { [] } else { [paint::InsetShadow::{ dx: 0.0, dy: 1.0, blur: lpp_num(k(), 0.0, 3.0, 6.0), spread: 0.0, color: 0x00000088L }] } }) }),
+    lpp("shadows", fn(v, k) { v.shadows(fn() { if k() == 0 { [] } else { [paint::DropShadow::{ dx: 0.0, dy: 1.0, blur: lpp_num(k(), 0.0, 3.0, 6.0), spread: 1.0, color: 0x00000088L }] } }) }),
+    lpp("content_lens", fn(v, k) { v.content_lens(fn() { paint::ContentLens::{ blur: lpp_num(k(), 0.0, 3.0, 5.0), refraction: 0.0, bezel: 0.0, alpha: 1.0 } }) }),
+    lpp("order", fn(v, k) { v.order(fn() { [0, 1, -1][k()] }) }),
+    lpp("between", fn(v, k) { v.between(fn() { if k() == 0 { None } else { Some(view::between_line(0x000000FFL, width=lpp_num(k(), 0.0, 1.0, 2.0))) } }) }),
+    lpp("joined", fn(v, k) { v.joined(fn() { if k() == 0 { None } else { Some(view::joined_corners(lpp_num(k(), 0.0, 8.0, 4.0), seam=(1.0, 0x000000FFL))) } }) }),
+    lpp("joined_member", fn(v, k) { v.joined_member(fn() { k() == 1 }) }),
+    lpp("line_before_inset", fn(v, k) { v.line_before_inset(fn() { if k() == 0 { None } else { Some((lpp_num(k(), 0.0, 5.0, 9.0), 0.0)) } }) }),
+    lpp("in_hand", fn(v, k) { v.in_hand(fn() { k() == 1 }) }),
+    lpp("muted_icon", fn(v, k) { v.muted_icon(fn() { k() == 1 }) }),
+    lpp("dir", fn(v, k) { v.dir(fn() { if k() == 0 { None } else if k() == 1 { Some(view::Direction::Rtl) } else { Some(view::Direction::Ltr) } }) }),
+    lpp("drops", fn(v, k) { v.drops(fn() { k() }) }),
+    lpp("one_of", fn(v, k) { v.one_of(fn() { k() == 1 }) }),
+    lpp("fits", fn(v, k) { v.fits(fn() { k() == 1 }) }),
+    lpp("fit_whole", fn(v, k) { v.fit_whole(fn() { k() == 1 }) }),
+    lpp("fit_keeps", fn(v, k) { v.fit_keeps(fn() { if k() == 0 { None } else { Some(lpp_num(k(), 0.0, 30.0, 60.0)) } }) }),
+    lpp("drawn_as", fn(v, k) { v.drawn_as(fn() { ["", "one", "two"][k()] }) }),
+    lpp("measured", fn(v, k) { v.measured(fn() { k() }, fn(k, _) { (lpp_num(k, 40.0, 60.0, 20.0), 20.0) }) }),
+    // words
+    lpp("words", fn(v, k) { v.words(fn() { ["still", "moved on", ""][k()] }) }),
+    lpp("words_look", fn(v, k) { v.words_look(fn() { view::WordsLook::of(lpp_num(k(), 14.0, 18.0, 11.0), weight=[400, 700, 400][k()]) }) }),
+    lpp("words_look tracking", fn(v, k) { v.words_look(fn() { view::WordsLook::of(14.0, tracking=view::Spacing::Ems(lpp_num(k(), 0.0, 0.1, 0.2))) }) }),
+    lpp("words_look lines", fn(v, k) { v.width(40.0).words_look(fn() { view::WordsLook::of(14.0, wrap=true, max_lines=[0, 1, 2][k()]) }) }),
+    lpp("words_face", fn(v, k) { v.words_face(fn() { [None, Some(1), Some(2)][k()] }) }),
+    lpp("words_centered", fn(v, k) { v.width(90.0).words_centered(fn() { k() == 1 }) }),
+    lpp("words_middle", fn(v, k) { v.height(40.0).words_middle(fn() { k() == 1 }) }),
+    lpp("words_breaks", fn(v, k) { v.width(30.0).words_breaks(fn() { k() == 1 }) }),
+    lpp("words_halo", fn(v, k) { v.words_halo(fn() { (lpp_num(k(), 0.0, 3.0, 6.0), 0xFFFF00FFL) }) }),
+    lpp("words_edge", fn(v, k) { v.words_edge(fn() { (lpp_num(k(), 0.0, 1.0, 2.0), 0xFFFF00FFL) }) }),
+    lpp("words_optical", fn(v, k) { v.words_optical(fn() { k() == 1 }) }),
+    lpp("words_trim", fn(v, k) { v.words_trim(fn() { k() == 1 }) }),
+    lpp("words_optical_ink", fn(v, k) { v.words_optical_ink(fn() { k() == 1 }) }),
+    lpp("words_tabular", fn(v, k) { v.words_tabular(fn() { [None, Some(true), Some(false)][k()] }) }),
+    lpp("glyphs_by", fn(v, k) { v.glyphs_by(fn() { k() }, fn(k, at) { view::GlyphLook::{ ..view::GlyphLook::still(), dy: lpp_num(k, 0.0, 2.0, 4.0) * (at.index % 2).to_double() } }) }),
+    lpp("words_runs", fn(v, k) {
+      v.words_runs(fn() { [text::plain("one "), text::Run::{ ..text::plain("two"), underline: k() == 1, bg: lpp_int(k(), 0L, 0L, 0xFFFF00FFL), link: "x" }] })
+    }),
+    lpp("runs_look", fn(v, k) { v.runs_look(fn() { view::RunsLook::{ link: lpp_int(k(), 0x0000FFFFL, 0xFF0000FFL, 0x00AA00FFL), pressed: 0x00000022L, code_ink: 0L, code_ground: 0L, code_scale: lpp_num(k(), 0.0, 0.8, 0.9), words: false, cjk: None, code_cjk: None } }) }),
+    lpp("runs_marks", fn(v, k) { v.runs_marks(fn() { if k() == 0 { [] } else { [view::RunsMark::{ from: 0, to: k() + 1, ground: 0xFFFF0088L, line: 0xFF0000FFL, line_w: 1.0, round: 2.0, starts: true, ends: true }] } }) }),
+    lpp("runs_picked", fn(v, k) { v.runs_picked(fn() { [(0, 0), (0, 3), (1, 2)][k()] }) }),
+    lpp("runs_picked_ink", fn(v, k) { v.runs_picked((0, 3)).runs_picked_ink(fn() { lpp_int(k(), 0L, 0xFF0000FFL, 0x00FF00FFL) }) }),
+    lpp("runs_pressed", fn(v, k) { v.runs_pressed(fn() { [-1, 1, 0][k()] }) }),
+    // pictures
+    lpp("image", fn(v, k) { v.image(fn() { [None, Some(("zp-a", "", 0)), Some(("zp-b", "", 0))][k()] }) }),
+    lpp("image_covers", fn(v, k) { v.image_covers(fn() { k() == 1 }) }),
+    lpp("image_contains", fn(v, k) { v.image_contains(fn() { k() == 1 }) }),
+    lpp("image_covers_at", fn(v, k) { v.image_covers(true).image_covers_at(fn() { if k() == 0 { None } else { Some((lpp_num(k(), 0.0, 0.1, 0.9), 0.2)) } }) }),
+    lpp("image_fades", fn(v, k) { v.image_fades(fn() { k() == 1 }) }),
+    lpp("image_for", fn(v, k) { v.image_for(fn() { (lpp_num(k(), 0.0, 20.0, 30.0), lpp_num(k(), 0.0, 20.0, 30.0)) }) }),
+    lpp("image_in", fn(v, k) { v.image_in(fn() { if k() == 0 { None } else { Some(((lpp_num(k(), 0.0, 2.0, 5.0), 3.0, 10.0, 10.0), 0x000000FFL)) } }) }),
+    lpp("picture", fn(v, k) {
+      v.picture(fn() {
+        Some(pixels::Vector::{ w: 20.0, h: 20.0, layers: [pixels::VectorPath::{ d: "M0 0L20 0L20 20Z", fill: lpp_int(k(), 0xFF0000FFL, 0x00FF00FFL, 0x0000FFFFL), stroke: 0L, width: 0.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }] })
+      })
+    }),
+    lpp("visual_look", fn(v, k) { v.reacts(fn() { k() }, fn(k) { if k == 0 { v.visual_look_clear() } else { v.visual_look(fn(_) { (lpp_num(k, 1.0, 0.5, 0.2), 1.0, lpp_num(k, 0.0, 3.0, 0.0), 0.0) }) |> ignore } }) }),
+    lpp("look moving", fn(v, k) { v.reacts(fn() { k() }, fn(k) { if k == 0 { v.visual_look_clear() } else { v.visual_look(fn(t) { (1.0 - (t % 600.0) / 1200.0, lpp_num(k, 0.0, 2.0, 0.0), (t % 300.0) / 60.0, -1.0) }) |> ignore }; v.look_woke() }) }),
+    lpp("look still", fn(v, k) { v.reacts(fn() { k() }, fn(k) { if k == 0 { v.visual_look_clear() } else { v.visual_look(fn(_) { (lpp_num(k, 1.0, 0.6, 1.0), 0.0, lpp_num(k, 0.0, 0.0, 4.0), 1.0e300) }) |> ignore } }) }),
+    lpp("look woke", fn(v, k) { let now = [0]; v.visual_look(fn(_) { (lpp_num(now[0], 1.0, 0.6, 1.0), 0.0, lpp_num(now[0], 0.0, 0.0, 4.0), 1.0e300) }) |> ignore; v.reacts(fn() { k() }, fn(k) { now[0] = k; v.look_woke() }) }),
+    lpp("corners linked", fn(v, k) { tree_corners_linked(v, fn() { if k() == 0 { None } else { Some([paint::CornerOf::Window, paint::CornerOf::Own(5.0), paint::CornerOf::Follow(paint::CornerOf::Own(9.0), 3.0, 1.0), paint::CornerOf::Own(0.0)]) } }) }),
+    lpp("effect", fn(v, k) { lpp_shaders_on(); let sh = el_dummy_shader(); effect_layer(v, fn() { if k() == 0 { Effect::none() } else { Effect::shader(sh, uniforms=[k().to_double()]) } }) |> ignore }),
+    lpp("glass adaptive", fn(v, k) { v.glass(fn() { if k() == 0 { None } else { Some(paint::Glass::liquid(adaptive=k() == 1)) } }) }),
+    lpp("cycle_look", fn(v, k) { v.reacts(fn() { k() }, fn(k) { if k == 0 { cycle_look_clear(v) } else { cycle_look(v, 1000.0, fn(p) { look(alpha=1.0 - p * lpp_num(k, 0.0, 0.5, 0.9)) }) } }) }),
+    lpp("cycle_turn", fn(v, k) { v.reacts(fn() { k() }, fn(k) { if k == 0 { cycle_look_clear(v) } else { cycle_turn(v, 1000.0, fn(p) { p * lpp_num(k, 0.0, 6.0, 3.0) }) } }) }),
+    lpp("perspective", fn(v, k) { perspective_3d(v, fn() { Perspective3D::of(rotate_y=lpp_num(k(), 0.0, 0.4, 0.8)) }) }),
+    lpp("spatial_reveal", fn(v, k) { v.spatial_reveal(fn() { lpp_num(k(), -1.0e6, 100.0, 1.0e9) }) }),
+  ]
+}
+
+///|
+/// The kinds of node the property is set on: 0 a box with all in it, 1 words, 2 runs, 3 a picture, 4 a shape, 5 what holds that box
+fn lpp_scene(v : view::View, kind : Int, out : Array[view::View], make : (view::View) -> Unit) -> Unit {
+  let on = fn(k : Int, w : view::View) {
+    if k == kind {
+      out.push(w)
+      make(w)
+    }
+  }
+  v.box(fn(hold) {
+    hold.over_xy(10.0, 6.0).size(150.0, 100.0)
+    hold.box(fn(first) { first.size(20.0, 5.0).ground(0x887766FFL) })
+    hold.box(fn(card) {
+      card.shrink(0.0).pad(3.0).ground(0xDDE6EEFFL).radius(5.0)
+      card.box(fn(w) {
+        w.words("still here")
+        on(1, w)
+      })
+      card.box(fn(w) {
+        w.words_runs([text::plain("run "), text::Run::{ ..text::plain("two"), underline: true, link: "x" }])
+        on(2, w)
+      })
+      card.box(fn(row) {
+        row.as_row()
+        row.box(fn(w) {
+          w.size(16.0, 16.0).radius(3.0).image(Some(("zp-a", "", 0)))
+          on(3, w)
+        })
+        row.box(fn(w) {
+          w.size(20.0, 20.0).shapes([paint::shape_of([([1.0, 1.0, 19.0, 10.0, 1.0, 19.0], true)], fill=0xCC2266FFL)])
+          on(4, w)
+        })
+        row.box(fn(w) { w.size(12.0, 12.0).ground(0x00000033L).edge((1.0, 0x000000FFL)).shadow((4.0, 1.0, 0x00000055L)) })
+      })
+      on(0, card)
+    })
+    hold.box(fn(last) { last.size(20.0, 5.0).ground(0x334455FFL) })
+    on(5, hold)
+  })
+}
+
+///|
+/// The frames of `p` set in turn on a node of `kind` (lpp_scene), drawn from the last paint or `whole`. `ctx`: 0 plain, 1 a list's row (groups off), 2 a list's row (groups on), 3 in a glass
+fn lpp_run(p : LppProp, kind : Int, ctx : Int, late : Bool, whole : Bool, looks : Bool, said : Array[String]) -> Array[(FixedArray[Float], Int)] {
+  let step = signals::signal(0)
+  let tick = signals::signal(0)
+  let ready = signals::signal(false)
+  let out : Array[view::View] = []
+  let scroll = view::Scroll::list()
+  let k = fn() { step.get() }
+  let make = fn(v : view::View) { if !late { (p.set)(v, k) } }
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(dot) {
+      dot.over_xy(180.0, 200.0).size(20.0, 20.0).ground(fn() {
+        dot.drawn_while(fn(_) { true }) |> ignore
+        if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL }
+      })
+    })
+    root.show(fn() { ready.get() }, fn(stage) {
+      stage.over(true).fill()
+      if ctx == 0 {
+        lpp_scene(stage, kind, out, make)
+      } else if ctx == 3 {
+        stage.box(fn(g) {
+          g.size(180.0, 140.0).glass(Some(paint::Glass::liquid(adaptive=true)))
+          lpp_scene(g, kind, out, make)
+        })
+      } else {
+        stage.scroll_y(fn(body) {
+          for i in 0..<6 {
+            body.box(fn(row) {
+              row.height(130.0).shrink(0.0)
+              if i == 1 {
+                lpp_scene(row, kind, out, make)
+              } else {
+                row.words("row \{i}")
+              }
+            })
+          }
+        }, scroll=scroll)
+      }
+    }, at_once=true)
+  }, w=240.0, h=230.0, scale=2.0, time=0.0, images=[("zp-a", 40, 40), ("zp-b", 60, 30)])
+  t.motion_unjudged(true)
+  t.check_looks(looks)
+  looks_every.v = 1
+  t.frames_unjudged(true)
+  t.set_layer_host(true)
+  t.corners_look(false)
+  t.set_groups(ctx == 2)
+  view_skip_enabled.v = !whole
+  view_blocks_enabled.v = true
+  let faults : Array[String] = []
+  looks_fail_catch.v = Some(faults)
+  let shots : Array[(FixedArray[Float], Int)] = []
+  let mut n = 0
+  let frame = fn() {
+    n += 1
+    tick.set(tick.untracked() + 1)
+    t.frame_at(16.0 * n.to_double())
+    let sc = t.scene()
+    let (seen, c) = looks_seen(sc.inst, sc.ninst, 240.0, 230.0)
+    let kept = FixedArray::make(c * inst_size + 1, 0.0f)
+    seen.blit_to(kept, len=c * inst_size, src_offset=0, dst_offset=0)
+    looks_norm_glass_runs(kept, c)
+    shots.push((kept, c))
+    while faults.length() > 0 {
+      let f = lpp_pop(faults)
+      if said.length() < 3 { said.push("frame \{n}: \{f}") }
+    }
+  }
+  ready.set(true)
+  for _ in 0..<2 { frame() }
+  if late {
+    if out.length() > 0 { (p.set)(out[0], k) }
+    for _ in 0..<2 { frame() }
+  }
+  for s in [1, 2, 0] {
+    step.set(s)
+    frame()
+    if ctx == 1 || ctx == 2 {
+      scroll.put((s * 13).to_double())
+      frame()
+    }
+  }
+  // (at rest a while)
+  for _ in 0..<2 { n += 18; frame() }
+  looks_fail_catch.v = None
+  view_skip_enabled.v = true
+  view_blocks_enabled.v = true
+  t.dispose()
+  shots
+}
+
+fn lpp_pop(a : Array[String]) -> String {
+  match a.pop() { Some(s) => s, None => "" }
+}
+
+///|
+/// Where the first frame of `a` that parts from `b`'s does ("" where none does).
+fn lpp_part(a : Array[(FixedArray[Float], Int)], b : Array[(FixedArray[Float], Int)]) -> String {
+  for i in 0..<a.length() {
+    let (x, n) = a[i]
+    let (y, m) = b[i]
+    let (first, slot) = drawn_parted(x, n, y, m)
+    if first >= 0 {
+      let say = fn(q : FixedArray[Float], c : Int) {
+        if first >= c { "none" } else {
+          let o = first * inst_size
+          "kind \{q[o + 5].to_double().to_string()} at \{q[o].to_double().to_string()},\{q[o + 1].to_double().to_string()} \{q[o + 2].to_double().to_string()}x\{q[o + 3].to_double().to_string()}" + (if slot >= 0 { " slot \{slot}=\{q[o + slot].to_double().to_string()}" } else { "" })
+        }
+      }
+      return "frame \{i + 1} inst \{first} (\{n} vs \{m}): \{say(x, n)} | whole \{say(y, m)}"
+    }
+  }
+  ""
+}
+
+///|
+/// Every property on each of `kinds`, `late` said only once the node is drawn: what parts is told.
+fn lpp_all(ctx : Int, late : Bool, kinds : Array[Int]) -> Unit {
+  let bad : Array[String] = []
+  for p in lpp_props() {
+    for kind in kinds {
+      if (p.name == "measured" && kind != 4) || (utf16::find(p.name, "words") == Some(0) && kind != 1 && kind != 2) || (utf16::find(p.name, "runs") == Some(0) && kind != 2) {
+        continue
+      }
+      let said : Array[String] = []
+      let a = lpp_run(p, kind, ctx, late, false, true, said)
+      let b = lpp_run(p, kind, ctx, late, true, false, [])
+      let part = lpp_part(a, b)
+      if part != "" || said.length() > 0 {
+        bad.push("## \{p.name} kind \{kind} ctx \{ctx} late \{late}: \{part}" + (if said.length() > 0 { "\n   LOOKS \{said[0]}" } else { "" }))
+      }
+    }
+  }
+  if bad.length() > 0 {
+    halt::saying("\{bad.length()} part\n" + bad.join("\n"), loc="last_paint_props_test")
+  }
+}
+
+///|
+/// A host that draws layers and shaders.
+fn lpp_shaders_on() -> Unit {
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+  hostapi::set_shader_hooks(fn(_i, _m, _g, _h) { true }, fn(_i) { () }, fn(_p, _o, _pw, _ph, _u, _nu, _t, _nt, _f) { true })
+}
+
+test "ui: a property set on a node drawn in a list's row is drawn as in a frame painted whole" {
+  lpp_all(2, false, [0, 1, 2, 3, 4, 5])
+}
+
+test "ui: a property said late of a node drawn in a list's row is drawn as in a frame painted whole" {
+  lpp_all(2, true, [0, 1, 2, 3, 4, 5])
+}

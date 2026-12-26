@@ -65,13 +65,13 @@ test "sparse maps skip holes in raised blocks, margins, face cleanup and parked 
   for v in cells {
     t.list_raised.set(v.at, [v.id()])
     items.set(v.id(), MarginItem::{ group: root.id(), gap: 0.0, clear: None, anchor: fn() { None } })
-    v.words_face(Some(1))
-    v.words_face_memo()
+    v.words_face(Some(4))
+    v.words_face_now()
   }
   let hole = cells[1]
   t.list_raised.remove(hole.at)
   items.remove(hole.id())
-  t.drop_words_face_at(hole.at)
+  t.words_face_reads.remove(hole.at)
   let found : Array[NodeId] = []
   t.collect_scroll_dependents(root.at, found)
   let raised = t.raised_blocks()
@@ -92,7 +92,7 @@ test "sparse maps skip holes in raised blocks, margins, face cleanup and parked 
   e.let_go_all(drop)
   debug_assert(dropped == [1, 0, 2, 3] && e.put_by.is_empty(), "drop live rows in order")
   t.dispose()
-  debug_assert(t.words_faces.is_empty() && t.words_face_memos.is_empty(), "clear face maps")
+  debug_assert(t.words_face_reads.is_empty() && t.words_faces_said() == 0, "clear the faces read and said")
 }
 
 test "scroll diagnostics retain node order after removing and reinserting a lower index" {

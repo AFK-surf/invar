@@ -1059,6 +1059,9 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("svg_parse_raster") {
     out.push(bench_svg_parse_raster())
   }
+  if want("small_shapes_moving_64") {
+    out.push(bench_small_shapes_moving_64())
+  }
   if want("motion_springs_50x120f") {
     out.push(bench_motion_springs_50x120f().result)
   }

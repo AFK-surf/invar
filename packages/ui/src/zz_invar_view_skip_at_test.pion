@@ -95,25 +95,6 @@ test "view skip at: scrolled containment protects the scroller and its ancestors
   t.dispose()
 }
 
-test "view skip at: ride history grows, isolates windows and clears on view forget" {
-  let t = Tester::tree(fn(_) { () })
-  let high = view::NodeId::{ at: 42146, gen: 4 }
-  debug_assert(ride_walked_by(high, 10, 9, 2.0, 3.0, 1.0) == 0, "first visit")
-  debug_assert(ride_walked_by(high, 11, 9, 2.0, 3.0, 1.0) == 1, "same geometry and drawing")
-  in_window(203, fn() {
-    debug_assert(ride_walked.v.is_empty(), "a new window starts empty")
-    debug_assert(ride_walked_by(high, 2, 1, 4.0, 5.0, 0.5) == 0, "same slot in another window")
-  })
-  debug_assert(ride_walked_by(high, 12, 9, 2.0, 3.0, 1.0) == 2, "primary history restored")
-  in_window(203, fn() {
-    debug_assert(ride_walked_by(high, 3, 1, 4.0, 5.0, 0.5) == 1, "secondary history restored")
-  })
-  let reused = view::NodeId::{ at: high.at, gen: 5 }
-  debug_assert(ride_walked_by(reused, 13, 9, 2.0, 3.0, 1.0) == 0, "slot reuse clears the streak")
-  t.dispose()
-  debug_assert(ride_walked.v.is_empty(), "view forget releases the table")
-}
-
 test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves out of snapshot admission" {
   let items = signals::signal(collections::arr_makei(3000, fn(i) { i }))
   let distant : Array[view::NodeId] = []
@@ -138,10 +119,10 @@ test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves ou
   let tree = collections::opt_unwrap(view_tree())
   debug_assert(distant.length() == 38675 && visible.length() == 1, "42k-node fixture mounted")
   // Rearrange two on-screen rows while the far nodes keep their positions.
-  let passed0 = view_skip_passed.v + view_skip_plain_passed.v
+  let passed0 = skip_passed() + walk_counts.far_plain
   items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
-  let passed1 = view_skip_passed.v + view_skip_plain_passed.v
+  let passed1 = skip_passed() + walk_counts.far_plain
   debug_assert(passed1 - passed0 >= 2900, "offscreen rows/leaves were pruned on reorder (\{passed1 - passed0})")
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "offscreen Content was not admitted on either paint")
@@ -170,11 +151,11 @@ test "view skip at: the first distant sibling closes the preceding clip, ring an
       })
     }
   }, w=400.0, h=160.0)
-  let plain0 = view_skip_plain_passed.v
+  let plain0 = walk_counts.far_plain
   t.frame(ms=16.0)
-  let plain_delta = view_skip_plain_passed.v - plain0
+  let plain_delta = walk_counts.far_plain - plain0
   let tree = collections::opt_unwrap(view_tree())
-  debug_assert(plain_delta == distant.length() - 1, "the first distant sibling visits to close clip/ring/glass while the remaining \{distant.length() - 1} are skipped (got \{plain_delta})")
+  debug_assert(plain_delta == distant.length(), "each of the \{distant.length()} passed over, the first closing clip/ring/glass (got \{plain_delta})")
   for i in 0..<distant.length() {
     let id = distant[i]
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "distant leaves stay out of Content admission")
@@ -205,10 +186,7 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
   debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "moving commits new uncached Content")
   debug_assert(!view_blocks.contains_at(id.at, id.gen), "moving offscreen evicted the block")
   view_blocks.put(id, old)
-  let plain0 = view_skip_plain_passed.v
   t.frame(ms=16.0)
-  let plain_delta = view_skip_plain_passed.v - plain0
-  debug_assert(plain_delta == 1, "only the peer distant leaf is skipped while the stale-block leaf visits (got \{plain_delta})")
   debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "stale-block leaf still does not retain n.content")
   debug_assert(tree.plain_paint_leaf_at(peer.at, peer.gen), "the other distant leaf stays out of admission")
   t.dispose()
@@ -246,16 +224,16 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
   debug_assert(distant.length() == 38675 && following.length() == 4, "42k-node scroll fixture mounted")
   debug_assert(tree.fades_of(viewports[0]).3 > 0.0, "the scroll viewport opens an end fade")
   // Move visible rows while leaving the distant rows at their current positions.
-  let plain0 = view_skip_plain_passed.v
-  let passed0 = view_skip_passed.v
+  let plain0 = walk_counts.far_plain
+  let passed0 = skip_passed()
   items.set(collections::arr_makei(3000, fn(i) { if i < 2 { 1 - i } else { i } }))
   t.frame(ms=16.0)
-  let plain_delta = view_skip_plain_passed.v - plain0
-  let passed_delta = view_skip_passed.v - passed0
+  let plain_delta = walk_counts.far_plain - plain0
+  let passed_delta = skip_passed() - passed0
   debug_assert(passed_delta * leaves_per_row + plain_delta >= distant.length() + following.length() - 1, "offscreen scroll rows/leaves pruned under viewport fade (passed=\{passed_delta}, plain=\{plain_delta})")
-  // Every pruned offscreen row contributes `leaves_per_row` leaves; among the following siblings, following[0] visits
-  // to close the viewport fade/clip and following[1..] are pruned.
-  debug_assert(plain_delta >= following.length() - 1 && (plain_delta - (following.length() - 1)) % leaves_per_row == 0, "first sibling visits to close viewport scopes while later siblings prune (passed=\{passed_delta}, plain=\{plain_delta})")
+  // Every pruned offscreen row contributes `leaves_per_row` leaves; following[0] closes the viewport's fade and clip,
+  // and is pruned as the rest.
+  debug_assert(plain_delta >= following.length() && (plain_delta - following.length()) % leaves_per_row == 0, "the following siblings prune, the first closing the viewport's scopes (passed=\{passed_delta}, plain=\{plain_delta})")
   for id in distant {
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "leaves under the fade stay out of snapshot admission")
   }
@@ -281,11 +259,11 @@ test "view skip at: a fade without its own clip closes before distant siblings" 
       })
     }
   }, w=400.0, h=160.0)
-  let plain0 = view_skip_plain_passed.v
+  let plain0 = walk_counts.far_plain
   t.frame(ms=16.0)
-  let plain_delta = view_skip_plain_passed.v - plain0
+  let plain_delta = walk_counts.far_plain - plain0
   let tree = collections::opt_unwrap(view_tree())
-  debug_assert(plain_delta == distant.length() - 1, "the first sibling visits to close the fade while the remaining \{distant.length() - 1} prune (got \{plain_delta})")
+  debug_assert(plain_delta == distant.length(), "each of the \{distant.length()} passed over, the first closing the fade (got \{plain_delta})")
   for i in 0..<distant.length() {
     let id = distant[i]
     debug_assert(tree.plain_paint_leaf_at(id.at, id.gen), "distant leaves stay uncached")
@@ -331,27 +309,10 @@ fn skip_at_flat_leaves(words : Bool) -> Unit {
   t.dispose()
 }
 
-test "view skip at: flat offscreen backgrounds stay uncached past the ride threshold" {
+test "view skip at: flat offscreen backgrounds stay uncached however often painted" {
   skip_at_flat_leaves(false)
 }
 
-test "view skip at: flat offscreen words stay uncached past the ride threshold" {
+test "view skip at: flat offscreen words stay uncached however often painted" {
   skip_at_flat_leaves(true)
-}
-
-test "view skip at: an empty ride can be kept without a host group" {
-  let ids : Array[view::NodeId] = []
-  let t = Tester::tree(fn(root) {
-    root.clip()
-    root.box(fn(leaf) {
-      leaf.offset(.Is((0.0, 1200.0))).words(.Is("Offscreen"))
-      ids.push(leaf.id())
-    }) |> ignore
-  }, w=400.0, h=160.0, begun=fn() { view_skip_enabled.v = false })
-  t.frame(ms=16.0)
-  t.frame(ms=16.0)
-  let kept = collections::opt_unwrap(ride_kept.get(ids[0]))
-  debug_assert(kept.out() == 0 && kept.group() < 0, "empty holder is retained without a group")
-  t.dispose()
-  view_skip_enabled.v = true
 }

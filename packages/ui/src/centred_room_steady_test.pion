@@ -666,6 +666,8 @@ test "centred room: one set aside is counted once, to its own run's lines, howev
 }
 
 test "centred room: its room asked again as a layout or another tree is, not in between" {
+  // (what the judge of sizes keeps, from the first frame on: a run at a rate judges none of these)
+  if test_at_a_rate() { return }
   let make = fn(pad : signals::Signal[Double]) {
     Tester::tree(fn(root : view::View) {
       root.size(400.0, 400.0)

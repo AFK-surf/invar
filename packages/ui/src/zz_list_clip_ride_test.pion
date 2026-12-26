@@ -194,7 +194,7 @@ test "list clip ride: ride_scan_range caches match ride_moves_fast across clip t
   put_clip(8, 8.0f, 100.0f, 343.0f, 180.0f)
   inst[8 * inst_size + 40] = 4.0f
   put_clip(9, 8.0f, 100.0f, 343.0f, 180.0f)
-  let (_, _, has_outer, mu, _) = ride_scan_range(inst, moves, 0, n, e, empty_ride_ints, empty_ride_ints, false, 0, true)
+  let (has_outer, mu, _) = ride_scan_range(inst, moves, 0, n, e, false, 0, true)
   let mut ref_mu = 0
   for i in 0..<n {
     let want = ride_moves_fast(inst, i * inst_size, e)

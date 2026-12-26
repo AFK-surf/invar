@@ -1,5 +1,5 @@
 // Perf-89 parity tests for `packages/ui`:
-// - `ride_scan_range` matches `ride_moves_fast` + `has_outer_clip` + `groupable` + `band_ats`/`glass_ats`
+// - `ride_scan_range` matches `ride_moves_fast` + `has_outer_clip` + `groupable`
 //   across all 13 move bits, `e_none` true/false, special kinds (`5, 6, 9, 11`), stream/negative textures, and sub-ranges.
 // - `list_ride_same` matching-clip fast path vs differing-clip fallback, header `kind == 13.0` move checks, NaN clip,
 //   and `list_pictures_gathered` empty sentinel fast path.
@@ -37,7 +37,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   inst[17] = e1f
   inst[18] = e2f
   inst[19] = e3f
-  // Instance 1: band (kind 11), all clip/turn/fade bits set, outer clip differs from eo.
+  // Instance 1: a shape (kind 11), all clip/turn/fade bits set, outer clip differs from eo.
   let b1 = 1 * inst_size
   inst[b1 + 5] = 11.0
   inst[b1 + 16] = 12.0
@@ -53,7 +53,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   inst[b1 + 55] = 4.0
   inst[b1 + 57] = 4.0
   inst[b1 + 59] = 4.0
-  // Instance 2: frosted glass (kind 5) with negative texture tag -> non-groupable + glass_ats.
+  // Instance 2: frosted glass (kind 5) with negative texture tag -> non-groupable.
   let b2 = 2 * inst_size
   inst[b2 + 5] = 5.0
   inst[b2 + 16] = e0f
@@ -61,7 +61,7 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   inst[b2 + 18] = e2f
   inst[b2 + 19] = e3f
   inst[b2 + 20] = -3.0
-  // Instance 3: liquid glass (kind 6) with non-negative texture -> not in glass_ats.
+  // Instance 3: liquid glass (kind 6) with non-negative texture.
   let b3 = 3 * inst_size
   inst[b3 + 5] = 6.0
   inst[b3 + 16] = e0f
@@ -105,14 +105,12 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
     e[j] = 1.0
   }
   let moves = FixedArray::make(n, 0)
-  let (bands, glass, has_outer, union, groupable) = ride_scan_range(
+  let (has_outer, union, groupable) = ride_scan_range(
     inst,
     moves,
     0,
     n,
     e,
-    empty_ride_ints,
-    empty_ride_ints,
     false,
     0,
     true,
@@ -126,19 +124,15 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   u89_check(union == exp_union, "moves_union mismatch")
   u89_check(has_outer, "has_outer must be true")
   u89_check(!groupable, "groupable must be false")
-  u89_check(bands.is_empty(), "bands must stay empty (kind 11 is atlas-sampled, no seg_by shift)")
-  u89_check(glass.length() == 1 && glass[0] == 2, "glass mismatch")
 
   // Sub-range `[5, 6)` alone: `mv == 0`, `has_outer_clip == true`, `groupable == true`, sentinels untouched.
   let moves2 = FixedArray::make(n, 0)
-  let (b_sub, g_sub, outer_sub, union_sub, grp_sub) = ride_scan_range(
+  let (outer_sub, union_sub, grp_sub) = ride_scan_range(
     inst,
     moves2,
     5,
     6,
     e,
-    empty_ride_ints,
-    empty_ride_ints,
     false,
     0,
     true,
@@ -147,8 +141,6 @@ test "perf89: ride_scan_range matches ride_moves_fast and metadata across sub-ra
   u89_check(union_sub == 0, "sub-range union must be 0")
   u89_check(outer_sub, "non-zero outer clip equal to eo must still set has_outer_clip")
   u89_check(grp_sub, "sub-range must be groupable")
-  u89_check(physical_equal(b_sub, empty_ride_ints), "empty bands must stay sentinel")
-  u89_check(physical_equal(g_sub, empty_ride_ints), "empty glass must stay sentinel")
 }
 
 test "perf89: list_ride_same fast path matches clip-change fallback and header move invariants" {
@@ -217,8 +209,8 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
     y1: 10.0,
     nodes: 0,
     kept: empty_ride_kept,
+    told: true,
     island: false,
-    holder: true,
     cut: empty_ride_doubles,
   }
   ride_push_kept(r, KeptGlyphs::new())

@@ -1278,8 +1278,8 @@ fn persp_layer_at(open : Array[PerspectiveAt], x : Double, y : Double) -> (Doubl
   (x, y)
 }
 
-/// Shift a local-origin capture back to screen coordinates on fallback, skipping kind 12 continuation rows. What was
-/// set on the layer's pixels stays on the window's: its corner put on one of them where nothing moves.
+/// Shift a local-origin capture back to screen coordinates on fallback. What was set on the layer's pixels stays on
+/// the window's: its corner put on one of them where nothing moves.
 fn restore_local_origin_range(buf : FixedArray[Float], at : PerspectiveAt, end : Int) -> Unit {
   if !at.local_origin {
     return
@@ -1290,16 +1290,14 @@ fn restore_local_origin_range(buf : FixedArray[Float], at : PerspectiveAt, end :
   let oy = if still { snap_px(at.y, sc) } else { at.y }
   for i in at.k0..<end {
     let b = i * inst_size
-    if (buf[b + 5] + 0.5f).to_int() != 12 {
-      shift_layer_inst(buf, b, ox, oy)
-      // (its fades, never set on pixels either)
-      let ey = (at.y - oy).to_float()
-      let ex = (at.x - ox).to_float()
-      if buf[b + 53] != 0.0f { buf[b + 52] = buf[b + 52] + ey }
-      if buf[b + 55] != 0.0f { buf[b + 54] = buf[b + 54] + ey }
-      if buf[b + 57] != 0.0f { buf[b + 56] = buf[b + 56] + ex }
-      if buf[b + 59] != 0.0f { buf[b + 58] = buf[b + 58] + ex }
-    }
+    shift_layer_inst(buf, b, ox, oy)
+    // (its fades, never set on pixels either)
+    let ey = (at.y - oy).to_float()
+    let ex = (at.x - ox).to_float()
+    if buf[b + 53] != 0.0f { buf[b + 52] = buf[b + 52] + ey }
+    if buf[b + 55] != 0.0f { buf[b + 54] = buf[b + 54] + ey }
+    if buf[b + 57] != 0.0f { buf[b + 56] = buf[b + 56] + ex }
+    if buf[b + 59] != 0.0f { buf[b + 58] = buf[b + 58] + ex }
   }
 }
 
@@ -1389,13 +1387,14 @@ fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
 /// Close a `perspectiving` subtree frame: render `[k0 .. end)` into a retained GPU layer (`MB_LAYER_TEX`),
 /// rewind the main scene buffer, and replace it with either a 1:1 `kind == 4` effect quad (`ui::effect_layer`)
 /// or a hardware perspective-correct `kind == 17` quad (`ui::perspective_3d`).
-fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~ : Array[(Int, Double)] = []) -> Unit {
+fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~ : Array[(Int, Double)] = [], tree? : view::Tree) -> Unit {
   pop_clip()
   let sub_n = end - at.k0
   if at.is_effect && shooting.v {
     if at.state.effect_active && at.state.out_layer_id > 0 {
       self.ninst = at.k0
       self.trim_shape_tile_spans()
+      self.spans_cut()
       trim_inst_owners_to(at.k0)
       let _ = self.emit_effect_shot_quad(
         at.id,
@@ -1431,6 +1430,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     if !q.valid || (!spec.backface_visible && !q.front_facing) {
       self.ninst = at.k0
       self.trim_shape_tile_spans()
+      self.spans_cut()
       trim_inst_owners_to(at.k0)
       return
     }
@@ -1526,6 +1526,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       shift_layer_inst(buf, dst_b, dx, dy)
     }
     prune_layer_noop_fades(buf, dst_b, max_w, max_h)
+  }
+  // (the looks of what it holds, which the frame writes into its own instances alone)
+  if tree is Some(t) && !node_looks.is_empty() {
+    self.node_looks_into(t, buf, at.k0)
   }
   for entry in outer_sats {
     let (sk0, osat) = entry
@@ -1676,12 +1680,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       at.state.effect_rh = at.lh
       self.ninst = at.k0
       self.trim_shape_tile_spans()
+      self.spans_cut()
       trim_inst_owners_to(at.k0)
-      glass_paint.frost_run = 0
-      glass_paint.frost_first = -1
-      glass_paint.liquid_run = 0
-      glass_paint.liquid_first = -1
-      glass_run_break()
+      glass_shares_none()
       if !eff.is_hidden {
         let idx = self.ninst
         if (idx + 1) * inst_size > self.inst.length() {
@@ -1772,12 +1773,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     at.state.effect_rh = at.lh
     self.ninst = at.k0
     self.trim_shape_tile_spans()
+    self.spans_cut()
     trim_inst_owners_to(at.k0)
-    glass_paint.frost_run = 0
-    glass_paint.frost_first = -1
-    glass_paint.liquid_run = 0
-    glass_paint.liquid_first = -1
-    glass_run_break()
+    glass_shares_none()
     if !eff.is_hidden {
       let idx = self.ninst
       if (idx + 1) * inst_size > self.inst.length() {
@@ -1801,6 +1799,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   }
   self.ninst = at.k0
   self.trim_shape_tile_spans()
+  self.spans_cut()
   trim_inst_owners_to(at.k0)
   let rad = if spec.radius >= 0.0 { spec.radius } else { at.node_radius }
   let r4 = match spec.radii {

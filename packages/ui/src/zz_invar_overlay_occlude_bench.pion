@@ -43,8 +43,7 @@ fn occlude_bench_tree(caption : signals::Signal[Int]) -> (view::View) -> Unit {
 ///|
 fn occlude_bench_setup(on : Bool, caption : signals::Signal[Int], grid~ : Bool = false) -> Tester {
   set_view_cull_enabled(true)
-  occlude_enabled.v = on
-  let t = Tester::tree(if grid { occlude_bench_grid(caption) } else { occlude_bench_tree(caption) }, w=390.0, h=844.0, scale=3.0)
+  let t = Tester::tree(if grid { occlude_bench_grid(caption) } else { occlude_bench_tree(caption) }, w=390.0, h=844.0, scale=3.0, begun=fn() { occlude_enabled.v = on })
   // (each frame as a host has it: not painted again whole to be compared)
   t.check_looks(false)
   t.frames(3, ms=16.0)

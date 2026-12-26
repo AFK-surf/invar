@@ -263,7 +263,7 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool, tag? : () -> Stri
   }
   reveal_drop(reveal)
   self.flat_from(0)
-  // (the last frame's instances and their shapes' pieces, as it was painted: this frame is not painted yet)
+  // (the last frame's instances, as it was painted: this frame is not painted yet)
   reveal.floats = n * inst_size
   reveal.insts = FixedArray::make(reveal.floats, 0.0f)
   self.inst.blit_to(reveal.insts, len=reveal.floats)

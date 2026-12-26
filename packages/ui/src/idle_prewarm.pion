@@ -321,7 +321,7 @@ fn idle_prewarm_damage_grouped() -> damage::Damage {
   let _ = d_exp.next(f_plain, 1 + gn2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   let _ = d_exp.next(f_grp, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
-  // Part C: shifted span with a differing leading card (span_gram_votes, span_gram_key).
+  // Part C: shifted span with a differing leading card (damage: moved_most).
   let d_gram = damage::Damage::new()
   let (g_a, n_a) = idle_prewarm_span_frame(0.0)
   let (g_b, n_b) = idle_prewarm_span_frame(-16.0)
@@ -432,9 +432,12 @@ fn idle_prewarm_ride_put() -> Unit {
     rev_group: 0L,
     held: rk_held_none,
     bits: rk_clips_match_e,
+    paint: -1L,
+    whole: true,
+    told: true,
   }
   let out = FixedArray::make(inst_size, 0.0f)
-  ride_put(k, 0, 1, out, 0, 0.0, -16.0, 0.0, 0.0, 60.0, 400.0, 600.0)
+  ride_put(k, 0, 1, out, 0, 0.0, -16.0, 0.0, 60.0, 400.0, 600.0)
 }
 
 fn idle_prewarm_scroll_math() -> Unit {
@@ -527,7 +530,7 @@ fn idle_prewarm_scratch_field(
 /// Prewarms field painting, clipping, image lookup, and list-field checks in a scratch context with `text_cache.defer_glyphs = true`.
 /// Intentionally warms the shared `text_cache` font/metric/shape caches and advances `clip_stack_ver` (plus `view`'s monotonic
 /// node/phys counters as in Step 3), with zero synchronous glyph rasterization, zero `glyphs_laid`/`text_cache.fresh` pollution,
-/// and no leaked app tree/image/field state (`tree_said_next`, `tree_fields`, `tree_said_of`, `frame_failed_images`, `picture_last`,
+/// and no leaked app tree/image/field state (`tree_said_next`, `tree_fields`, `tree_said_of`, `paint_faults`, `picture_last`,
 /// `images_said`, and `tree_moment_waits_kept` are saved and restored).
 fn idle_prewarm_field_image_paths() -> Unit {
   signals::untracked(fn() {
@@ -689,6 +692,7 @@ fn idle_prewarm_field_image_paths() -> Unit {
           slide_deferred: false,
           nodes: 0,
           kept: [],
+          told: true,
           pictures: [],
           cull: list_cull_none,
         }

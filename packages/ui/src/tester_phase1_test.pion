@@ -607,11 +607,11 @@ test "phase1 reset_globals: syncs hand.pointing and clears hand signals before m
       let p_now = hand.pointing.untracked()
       let ptr = hand.pointer.untracked()
       desktop_pre_ok.v = p_now == Pointing::Mouse &&
-        hand.focus_id.untracked() == 0 &&
-        ptr.0 == -1.0 && ptr.1 == -1.0 &&
-        !hand.down.untracked() &&
-        !hand.beyond.untracked() &&
-        !hand.asked.peek(123)
+      hand.focus_id.untracked() == 0 &&
+      ptr.0 == -1.0 && ptr.1 == -1.0 &&
+      !hand.down.untracked() &&
+      !hand.beyond.untracked() &&
+      !hand.asked.peek(123)
       let label = signals::computed(fn(_) {
         desktop_evals.v = desktop_evals.v + 1
         match pointing() {
@@ -1099,7 +1099,7 @@ test "phase1 check_looks: segs 1e-5 f32 tolerance and NaN rejection" {
   debug_assert(drawn_same(nan, nan), "NaN vs NaN equal")
 }
 
-test "phase1 check_looks: two nodes sharing one async image key replay per-node readiness" {
+test "two nodes sharing one async image key each ask the host for it, till it is there" {
   let t = Tester::tree(fn(_ : view::View) { () }, w=400.0, h=300.0)
   let h = hostapi::host()
   let prev_load = h.image_load

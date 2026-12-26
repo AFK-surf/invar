@@ -122,9 +122,8 @@ struct VpcRun {
 }
 
 fn vpc_run(cull : Bool, slide : Double) -> VpcRun {
-  set_view_cull_enabled(cull)
   let s = signals::signal(slide)
-  let t = Tester::tree(fn(root : view::View) { vpc_build(root, s) }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+  let t = Tester::tree(fn(root : view::View) { vpc_build(root, s) }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { set_view_cull_enabled(cull) })
   t.frame_at(16.0)
   t.frame_at(32.0)
   let slots = vpc_slots()
@@ -246,9 +245,8 @@ fn vpc_edges(root : view::View, scroll : view::Scroll) -> Unit {
 test "viewport cull: turned, shadowed, glass edges and a list's rows reaching into the window drawn as ever" {
   let runs : Array[(Array[Array[Float]], Int, Int)] = []
   for cull in [false, true] {
-    set_view_cull_enabled(cull)
     let scroll = view::Scroll::list()
-    let t = Tester::tree(fn(root : view::View) { vpc_edges(root, scroll) }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+    let t = Tester::tree(fn(root : view::View) { vpc_edges(root, scroll) }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { set_view_cull_enabled(cull) })
     t.set_groups(true)
     t.frame_at(16.0)
     t.frame_at(32.0)
@@ -409,21 +407,18 @@ test "viewport cull: glyphs wholly past a clip across left out, each one shown a
 // What `build` draws in the 692×763 window, its clip 311..875 reaching past its right edge, with the window cut to
 // (`cut`) or not: each instance's slots (glyphs' atlas places left out), the host's native views told, the glass drawn.
 fn vpc_scene(build : (view::View) -> Unit, cut : Bool, frames~ : Int = 2, clip_w~ : Double = 564.0) -> (Array[Array[Float]], Array[String], Int) {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = cut
   let t = Tester::tree(fn(root : view::View) {
     root.fill().ground(0xFFFFFFFFL)
     root.box(fn(probe : view::View) {
       vpc_at(probe, 311.0, 0.0, clip_w, vpc_h).clips(true)
       build(probe)
     })
-  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
   for i in 0..<frames {
     t.frame_at(16.0 * (i + 1).to_double())
   }
   let out = (vpc_slots(), t.views().copy(), t.drawn_glass().length())
   t.dispose()
-  view_window_cut_enabled.v = was
   out
 }
 
@@ -567,8 +562,6 @@ test "viewport cull: a glyph whose ink reaches into the clip from a cell wholly 
 }
 
 test "viewport cull: words slid into the window from past its edge drawn whole with the window cut to" {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = true
   let s = signals::signal(300.0)
   let t = Tester::tree(fn(root : view::View) { vpc_build(root, s) }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
   t.frame_at(16.0)
@@ -578,7 +571,6 @@ test "viewport cull: words slid into the window from past its edge drawn whole w
   let back = vpc_slots()
   t.dispose()
   let fresh = vpc_run(true, 0.0)
-  view_window_cut_enabled.v = was
   vpc_check(back.length() == fresh.slots.length(), "as drawn there from the first: \{back.length()} vs \{fresh.slots.length()}")
   for i in 0..<back.length() {
     vpc_check(vpc_same(back[i], fresh.slots[i]), "instance \{i} as drawn there from the first")
@@ -792,6 +784,17 @@ test "viewport cull: glass sharing a capture sees what is drawn before it as eve
     }
   }
   vpc_check(off == 0, "the block off the window left out once the frame is drawn: \{off}")
+  // (the same with a block in the window drawn right after the first glass: the second may share its capture still, for
+  // all that is drawn since, and sees the block off the window under it)
+  vpc_same_scene("liquid, a block, a block off the window, liquid sharing", fn(probe) {
+    probe.box(fn(g : view::View) { vpc_at(g, 299.0, 200.0, 20.0, 20.0).radius(10.0).glass(paint::Glass::liquid(merge=0.0)) })
+    probe.box(fn(b : view::View) { vpc_at(b, 20.0, 300.0, 40.0, 20.0).ground(0x34C759FFL) })
+    probe.box(fn(b : view::View) { vpc_at(b, 394.0, 200.0, 10.0, 20.0).ground(0x0A84FFFFL) })
+    probe.box(fn(g : view::View) {
+      vpc_at(g, 359.0, 200.0, 60.0, 20.0).radius(10.0).glass(paint::Glass::liquid(merge=0.0).sharing())
+    })
+  }, off_ok=true)
+  |> ignore
 }
 
 test "viewport cull: a box off the window drawing rects of its own back in it drawn" {
@@ -877,7 +880,7 @@ test "viewport cull: words running past the window's edge from rows kept and dra
 
 test "viewport cull: words running past the window's edge from boxes kept as drawn, drawn alike warm and cold" {
   // (rows in a probe reaching past the window's edge, each a box within the window whose words run on past it, held
-  // by what is drawn again and again unchanged (kept as drawn, ride_holder) while a dot beside them changes)
+  // by what is copied unchanged from the last paint while a dot beside them changes)
   let tick = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) {
     root.fill().ground(0xFFFFFFFFL)
@@ -936,8 +939,6 @@ test "viewport cull: words standing above a box off the window, in its middle, d
   // (a box at 764, 8 high, below the window's foot at 763, in a clip from 700 to 900; its two lines of 32 point words
   // set in its middle: the first stands in the window, the second below it, off it)
   let run = fn(cut : Bool) -> Array[Array[Float]] {
-    let was = view_window_cut_enabled.v
-    view_window_cut_enabled.v = cut
     let t = Tester::tree(fn(root : view::View) {
       root.fill().ground(0xFFFFFFFFL)
       root.box(fn(lower : view::View) {
@@ -946,12 +947,11 @@ test "viewport cull: words standing above a box off the window, in its middle, d
           vpc_at(b, 20.0, 64.0, 160.0, 8.0).words_middle(true).words("H\nH", look=view::WordsLook::of(32.0))
         })
       })
-    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+    }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
     t.frame_at(16.0)
     t.frame_at(32.0)
     let out = vpc_slots()
     t.dispose()
-    view_window_cut_enabled.v = was
     out
   }
   let all = run(false)
@@ -1047,14 +1047,13 @@ fn vpc_lifted_field(f : Field, lift : signals::Signal[(Double, Double)], held : 
 // (when each frame asks for the next (Tester::wanted_after), and what the looks check found, as a focused field is
 // lifted off the window and blinks)
 fn vpc_lifted_run(cull : Bool, lift_to : (Double, Double)) -> (Array[Double], Array[String], Bool) {
-  let was = view_cull_enabled.v
-  view_cull_enabled.v = cull
   let f = Field::new()
   let lift = signals::signal((0.0, 0.0))
   let held : Array[view::View] = []
   let caught : Array[String] = []
   looks_fail_catch.v = Some(caught)
   let t = vpc_lifted_field(f, lift, held)
+  view_cull_enabled.v = cull
   t.draw()
   f.focus()
   t.type_text("hi")
@@ -1073,7 +1072,6 @@ fn vpc_lifted_run(cull : Bool, lift_to : (Double, Double)) -> (Array[Double], Ar
   }
   looks_fail_catch.v = Option::None
   t.dispose()
-  view_cull_enabled.v = was
   (wakes, caught, kept)
 }
 
@@ -1272,8 +1270,6 @@ test "viewport cull: what a clip within the window cuts away wholly left out, it
 // (a 351 by 805 page scrolling its whole height under a glass bar, as a page shell's, a long block of words scrolled up
 // across its top edge)
 fn vpc_chat_run(cut : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
-  let was = view_window_cut_enabled.v
-  view_window_cut_enabled.v = cut
   let scroll = view::Scroll::new()
   let t = Tester::tree(fn(root : view::View) {
     root.fill().ground(0xFFFFFFFFL)
@@ -1295,7 +1291,7 @@ fn vpc_chat_run(cut : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
       }
     })
     root.box(fn(bar : view::View) { vpc_at(bar, 16.0, 12.0, 120.0, 36.0).radius(18.0).glass(vpc_glass()) })
-  }, w=351.0, h=805.0, scale=3.0, time=0.0)
+  }, w=351.0, h=805.0, scale=3.0, time=0.0, begun=fn() { view_window_cut_enabled.v = cut })
   t.frame_at(16.0)
   scroll.put(500.0)
   let dropped0 = view_insts_dropped.v
@@ -1311,7 +1307,6 @@ fn vpc_chat_run(cut : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
   }
   let glyphs = t.drawn_glyphs().length()
   t.dispose()
-  view_window_cut_enabled.v = was
   (dropped, above, glyphs, slots)
 }
 
@@ -1496,4 +1491,29 @@ test "viewport cull: a kept row moved so its own rect leaves its clip drawn as o
   for i in 0..<cold.length() {
     vpc_check(vpc_same(warm[i], cold[i]), "instance \{i} (kind \{cold[i][5]}) as drawn there anew")
   }
+}
+
+test "viewport cull: a shadow of no opacity is none: nothing is drawn for it, on a ground as on glass" {
+  let ink = signals::signal(0x00000000L)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) { vpc_at(v, 20.0, 20.0, 40.0, 20.0).ground(0x3366CCFFL).shadow(fn() { (16.0, 4.0, ink.get()) }) |> ignore })
+    root.box(fn(v) { vpc_at(v, 20.0, 80.0, 40.0, 20.0).glass(paint::Glass::frosted(blur=24.0, tint=0xFFFFFF66L, solid=0xEEEEEEFFL)).shadow(fn() { (16.0, 4.0, ink.get()) }) |> ignore })
+  }, w=200.0, h=200.0)
+  let cast = fn() -> Int {
+    let c = g()
+    let mut n = 0
+    for i in 0..<c.ninst {
+      if c.inst[i * inst_size + 5] == 2.0f { n += 1 }
+    }
+    n
+  }
+  t.frame()
+  let none = cast()
+  ink.set(0x00000040L)
+  t.frame(ms=16.0)
+  let some = cast()
+  ink.set(0x00000000L)
+  t.frame(ms=16.0)
+  vpc_check(none == 0 && some == 2 && cast() == 0, "shadows drawn: \{none} at first, \{some} seen, \{cast()} gone again")
+  t.dispose()
 }

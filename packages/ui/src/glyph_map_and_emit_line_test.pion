@@ -26,19 +26,14 @@ test "GlyphMap keeps signed keys and phases through collisions, churn and clear"
     etf_check(map.find_slot(k) == -1, "new key")
     map.set(k, map_sample(k, -1, false, 1.0))
   }
-  let mut rebuilt = false
+  let states = map.states
   for k in 100..<4100 {
-    let used = map.used
     map.set(k, map_sample(k, -1, false, 1.0))
-    if map.used < used {
-      rebuilt = true
-    }
-    let slot = map.find_slot(k)
     map.remove(k)
     map.remove(k)
-    etf_check(!map.contains(k) && map.get(k) is None && physical_equal(map.val_at(slot), no_glyph), "deleted slot")
+    etf_check(!map.contains(k) && map.get(k) is None, "deleted key")
   }
-  etf_check(rebuilt && map.states.length() == 64, "recycle tombstones without growth")
+  etf_check(physical_equal(map.states, states), "nothing is built again as glyphs come and go")
   map.set(-1, map_sample(42, -1, false, 1.0))
   let mut visited = 0
   map.each(fn(k, value) {
@@ -49,7 +44,7 @@ test "GlyphMap keeps signed keys and phases through collisions, churn and clear"
   })
   etf_check(visited == keys.length() && visited == map.length(), "each live key once")
   map.clear()
-  etf_check(map.states.length() == 64 && map.used == 0 && map.length() == 0, "reuse small storage")
+  etf_check(map.states.length() == 64 && map.length() == 0, "reuse small storage")
   for k in keys {
     etf_check(!map.contains(k), "small clear")
   }
@@ -60,7 +55,33 @@ test "GlyphMap keeps signed keys and phases through collisions, churn and clear"
     etf_check(map.val_at(map.find_slot(k)).u == k.to_double(), "rehash")
   }
   map.clear()
-  etf_check(map.states.length() == 0 && map.used == 0 && map.length() == 0 && !map.contains(0), "release large storage")
+  etf_check(map.states.length() == 0 && map.length() == 0 && !map.contains(0), "release large storage")
+}
+
+test "GlyphMap has what was put and not taken out, in any order" {
+  let map = GlyphMap::new()
+  let want : Map[Int, Int] = Map::new()
+  let mut seed = 7U
+  for step in 0..<6000 {
+    seed = seed * 1664525U + 1013904223U
+    // (as many keys as fill a table of 64 to where it would grow, so they stand in long runs, round its end too)
+    let k = ((seed >> 9) % 60U).reinterpret_as_int() - 9
+    if want.length() == 43 || (seed >> 28) < 7U {
+      map.remove(k)
+      want.remove(k)
+    } else {
+      map.set(k, map_sample(step, -1, false, 1.0))
+      want.set(k, step)
+    }
+    etf_check(map.length() == want.length() && map.states.length() <= 64, "as many, in one table")
+    for k in -9..<51 {
+      match (map.get(k), want.get(k)) {
+        (Some(g), Some(u)) => etf_check(g.u == u.to_double(), "its own glyph")
+        (None, None) => ()
+        _ => panic("step \{step}: key \{k}")
+      }
+    }
+  }
 }
 
 // Start each path from the same two monochrome shelves and one colour shelf.

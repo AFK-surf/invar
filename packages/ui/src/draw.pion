@@ -1764,6 +1764,7 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
   }
   let from = ranges[0].0
   self.flat_from(from)
+  last_paint_moved(from)
   // For each `ListHead` with span `[h.at, hend)`:
   // - Disjoint prefix (`hend <= from`): untouched.
   // - Overlapping any raised range: flattened above and broken apart; drop from `list_heads`
