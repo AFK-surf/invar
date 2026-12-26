@@ -1,5 +1,5 @@
-// Regression tests ensuring window-size broadcast signals (`Tree.room` and `tree_window_size_sig`)
-// never trip `[FAN_OUT]` when 64+ reactive nodes read window size across repeated resizes.
+// Regression tests ensuring window-size broadcast signals (`Tree.room`, its width and height alone, what the bars
+// cover, and `tree_window_size_sig`) never trip `[FAN_OUT]` when 64+ reactive nodes read them across repeated resizes.
 
 import "signals"
 import "view"
@@ -84,4 +84,48 @@ test "window size broadcast: 70 readers of window_size_now and room_signal trigg
     "resize with 70 window-size readers must trigger 0 FAN_OUT faults, got \{faults.length()}: " +
     (if faults.length() > 0 { faults[0] } else { "" }),
   )
+}
+
+///|
+test "window size broadcast: 70 readers of window_w, of window_h and of clear trigger 0 FAN_OUT as the phone turns" {
+  let n = 70
+  let seen : Array[(Double, Double, Double)] = []
+  for _ in 0..<n { seen.push((0.0, 0.0, 0.0)) }
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<n {
+      let idx = i
+      root.box(fn(c : view::View) {
+        c.width(fn() {
+          seen[idx] = (c.window_w(), seen[idx].1, seen[idx].2)
+          Some(seen[idx].0 / 2.0)
+        })
+      })
+      root.box(fn(c : view::View) {
+        c.height(fn() {
+          seen[idx] = (seen[idx].0, c.window_h(), seen[idx].2)
+          Some(seen[idx].1 / 200.0)
+        })
+      })
+      root.box(fn(c : view::View) {
+        c.height(fn() {
+          seen[idx] = (seen[idx].0, seen[idx].1, c.clear().0)
+          Some(seen[idx].2)
+        })
+      })
+    }
+  }, w=390.0, h=844.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":47,\"bottom\":34,\"left\":0,\"right\":0}}")
+  t.frame()
+  for i in 0..<n {
+    debug_assert(seen[i] == (390.0, 844.0, 47.0), "upright, reader \{i} read \{seen[i].0} by \{seen[i].1}, bars \{seen[i].2}")
+  }
+  t.resize(844.0, 390.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":59,\"right\":59}}")
+  t.frame()
+  for i in 0..<n {
+    debug_assert(seen[i] == (844.0, 390.0, 0.0), "turned, reader \{i} read \{seen[i].0} by \{seen[i].1}, bars \{seen[i].2}")
+  }
+  let faults = t.fanout_faults()
+  t.dispose()
+  debug_assert(faults.is_empty(), faults.join(" | "))
 }

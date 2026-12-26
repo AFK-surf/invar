@@ -1784,13 +1784,16 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   // View::rests) lets go of it, so the tree is not moving for a way nothing draws, and reads it anew as it wakes,
   // where the clock has it then: @signals.rest)
   t.clock.on_unwatched(fn() { })
-  // (the tree's frame clock, its beat, its resident moment, and its room size: one written, read by every way that goes
-  // in it, each let go of at rest (View::drawn_while, resident_readers): broadcasts, never a fan-out fault of their own;
-  // other signals' readers checked as ever)
+  // (the tree's frame clock, its beat, its resident moment, its room size, whole and each way, and what its bars cover:
+  // one written, read by every way that goes in it, each let go of at rest (View::drawn_while, resident_readers):
+  // broadcasts, never a fan-out fault of their own; other signals' readers checked as ever)
   t.clock.set_broadcast(true)
   t.beat.set_broadcast(true)
   t.resident.set_broadcast(true)
   t.room.set_broadcast(true)
+  t.room_w.set_broadcast(true)
+  t.room_h.set_broadcast(true)
+  t.clear.set_broadcast(true)
   t.words_redone.set_broadcast(true)
   for i in 0..<t.face_redone.length() {
     t.face_redone[i].set_broadcast(true)
