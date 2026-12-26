@@ -2447,12 +2447,17 @@ jobs:
           $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
           $env:BACKDROP_PROBE_MODE = "exclude"
           $env:BACKDROP_PROBE_EXPECT = "live"
+          # (what each window presented, second by second: a window that is not seen in the capture says why)
+          $env:INVAR_FLIGHT_TRACE = "1"
+          $env:INVAR_FG_TRACE = "1"
           try {
             $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
             $exclFinished = $procExcl.WaitForExit(40000)
           } finally {
             Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
             Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+            Remove-Item -Path "Env:INVAR_FLIGHT_TRACE" -ErrorAction SilentlyContinue
+            Remove-Item -Path "Env:INVAR_FG_TRACE" -ErrorAction SilentlyContinue
           }
           if (-not $exclFinished) {
             $exclTimedOut = $true

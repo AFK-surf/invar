@@ -1259,8 +1259,9 @@ static void flight_trace_say(void) {
   at = now;
   int presented = 0, refused = 0, released = 0, in_flight = 0;
   mb_render_flight_counts(&presented, &refused, &released, &in_flight);
-  fprintf(stderr, "win: flight built=%d held=%d presented=%d refused=%d released=%d in_flight=%d\n", flight_built,
-          flight_held, presented, refused, released, in_flight);
+  double vblank;
+  fprintf(stderr, "win: flight built=%d held=%d presented=%d refused=%d released=%d in_flight=%d beat_ms=%.2f\n", flight_built,
+          flight_held, presented, refused, released, in_flight, mb_render_beat_ms(&vblank));
   // (and by window: which of them built, was held, presented, and how long its fences took to read)
   for (int k = 0; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k])) continue;
@@ -1268,8 +1269,12 @@ static void flight_trace_say(void) {
     double lo = 0.0, hi = 0.0;
     mb_render_flight_counts_win(k, &p, &r, &n, &reads, &lo, &hi, &held_ad);
     // (held: its frames not built, and its adaptive steps not taken, held to what is in flight)
-    fprintf(stderr, "win: flight wid=%d built=%d held=%d presented=%d refused=%d in_flight=%d reads=%d read_ms=%.0f..%.0f\n", k,
-            flight_built_w[k], flight_held_w[k] + held_ad, p, r, n, reads, lo, hi);
+    // (cloaked: 1 till its first frame is presented, 2 till the compositor has it; backed_off, paced: held back for)
+    fprintf(stderr,
+            "win: flight wid=%d built=%d held=%d presented=%d refused=%d in_flight=%d reads=%d read_ms=%.0f..%.0f "
+            "cloaked=%d backed_off=%d paced=%d\n",
+            k, flight_built_w[k], flight_held_w[k] + held_ad, p, r, n, reads, lo, hi, win_slots[k].held,
+            win_slots[k].present_backoff_until > 0.0, mb_render_pace_holds(k));
     flight_built_w[k] = flight_held_w[k] = 0;
   }
   fflush(stderr);
