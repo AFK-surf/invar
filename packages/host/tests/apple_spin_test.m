@@ -511,6 +511,172 @@ static void frames_after_a_move(SpinMetalLayer *host, const float *inst) {
   tx_rest_s = rest;
 }
 
+// What the command buffers are told of when a drawable is shown: `presented_from` the time (s), 0 as soon as it is drawn.
+// It goes at once here, whatever the time: no window shows it.
+static int presented;
+static double presented_from;
+static void (*present_drawable)(id self, SEL _cmd, id<MTLDrawable> drawable);
+static void test_present(id self, SEL _cmd, id<MTLDrawable> drawable) {
+  presented++, presented_from = 0;
+  present_drawable(self, _cmd, drawable);
+}
+static void test_present_at(id self, SEL _cmd, id<MTLDrawable> drawable, CFTimeInterval at) {
+  (void)_cmd;
+  presented++, presented_from = at;
+  present_drawable(self, @selector(presentDrawable:), drawable);
+}
+
+// A window is held for whole refreshes after the time it is to be, the fewest by which a busy Mac has drawn its frame, a
+// refresh as long as its display's or a sixtieth of a second; and never less than it is already.
+static void how_long_held(void) {
+  const double hz[] = {60, 120, 90, 75, 144, 24, 0};
+  CHECK(!mb_render_hold(-1, 1e9) && !mb_render_hold(MB_WINS, 1e9) && !mb_render_hold(1, 1e9));  // (no such window)
+  CHECK(!mb_render_held_till(-1) && !mb_render_held_till(MB_WINS) && !mb_render_held_till(0));
+  for (int i = 0; i < (int)(sizeof hz / sizeof hz[0]); i++) {
+    const double refresh = 1 / (hz[i] > 0 ? hz[i] : 60);
+    rw->ps_top_hz = hz[i];
+    for (double in = -0.01; in < 0.06; in += 0.003) {
+      rw->held_till = 0;
+      const double before = CACurrentMediaTime(), at = before + in, till = mb_render_hold(0, at), after = CACurrentMediaTime();
+      const double n = (till - at) / refresh;
+      CHECK(n > -1e-4 && fabs(n - round(n)) < 1e-4);
+      CHECK(till > before + FRAME_READY_S - 1e-6 && (n < 0.5 || till - refresh < after + FRAME_READY_S + 1e-6));
+      CHECK(mb_render_held_till(0) == till || CACurrentMediaTime() >= till);
+    }
+  }
+  const double far = CACurrentMediaTime() + 3600;
+  CHECK(mb_render_hold(0, far) == far && mb_render_hold(0, far - 1) == far && mb_render_held_till(0) == far);
+  rw->held_till = CACurrentMediaTime();
+  CHECK(!mb_render_held_till(0));
+}
+
+// Of a window that is held (mb_render_hold) no frame is shown with the transaction, a view put elsewhere for it or not: the
+// first the layer has a drawable for is presented for the time it is held till, and those after it as they are drawn. Then
+// they are shown with the transaction for a while. A window is not held while it is being sized; a frame whose canvas a
+// layer is put over with the transaction (SPUN), or that shows no view any more or one again (GROUND), is shown with it all
+// the same, and is not the one for that time. Each row is a frame, of window 0 or the one BESIDE it, that comes after what
+// becomes of window 0: held till a time (HELD), or that time is OVER.
+static void frames_while_held(SpinMetalLayer *host, const float *inst) {
+  enum { NONE, HELD, OVER };
+  enum {
+    MOVED = 1, SIZED = 2, SPUN = 4, GROUND = 8, BESIDE = 16, SETTLES = 32, RESTED = 64,  // (how it is made)
+    LOST = 128,    // (no drawable for it)
+    WAITS = 256,   // (not drawn yet as the next comes, which takes its place)
+    TX = 512, TIMED = 1024,  // (shown with the transaction, for that time; else as it is drawn)
+  };
+  const struct {
+    int told, how;
+  } rows[] = {
+      {NONE, RESTED}, {NONE, BESIDE | TX}, {NONE, MOVED | TX}, {NONE, TX},
+      // the first of three, in which views are put elsewhere, that beside it, one drawn again, and those after them
+      {HELD, MOVED | TIMED}, {NONE, MOVED}, {NONE, 0}, {NONE, BESIDE}, {NONE, BESIDE | MOVED | TX}, {NONE, SETTLES},
+      {OVER, TX}, {NONE, TX}, {NONE, RESTED},
+      // held twice before the first time is over
+      {HELD, TIMED}, {HELD, TIMED}, {NONE, 0}, {OVER, SETTLES}, {NONE, TX}, {NONE, RESTED},
+      // one that is not shown leaves the time to the next
+      {HELD, LOST}, {NONE, TIMED}, {NONE, 0}, {HELD, MOVED | WAITS}, {NONE, TIMED}, {NONE, 0}, {OVER, TX}, {NONE, RESTED},
+      {HELD, SPUN | TX}, {NONE, TIMED}, {NONE, SPUN | TX}, {NONE, 0}, {HELD, GROUND | TX}, {NONE, TX}, {NONE, TIMED}, {OVER, TX},
+      {HELD, SIZED | TX}, {NONE, TX}, {NONE, RESTED}, {HELD, TIMED}, {NONE, SIZED | TX}, {NONE, 0}, {OVER, TX}, {NONE, RESTED},
+  };
+  Class buffers = object_getClass([queue commandBuffer]);
+  Method plain = class_getInstanceMethod(buffers, @selector(presentDrawable:)), timed = class_getInstanceMethod(buffers, @selector(presentDrawable:atTime:));
+  present_drawable = (void (*)(id, SEL, id<MTLDrawable>))method_getImplementation(plain);
+  IMP present_at = method_getImplementation(timed);
+  class_replaceMethod(buffers, @selector(presentDrawable:), (IMP)test_present, method_getTypeEncoding(plain));
+  class_replaceMethod(buffers, @selector(presentDrawable:atTime:), (IMP)test_present_at, method_getTypeEncoding(timed));
+  how_long_held();
+  SpinMetalLayer *beside = [SpinMetalLayer layer];
+  mb_render_use(1);
+  mb_render_init(beside);
+  beside.allowsNextDrawableTimeout = NO;
+  mb_render_set_size(100, 100, 2);
+  mb_render_use(0);
+  // (no clock is waited for: each time is an hour away and over when its row says so, and so does a window rest)
+  const double rest = tx_rest_s, start = CACurrentMediaTime();
+  tx_rest_s = 3600;
+  const int clear = rw->clear;
+  const BOOL opaque = host.opaque;
+  rw->clear = 1;
+  host.opaque = NO;
+  float f[2 * MB_INST];
+  memcpy(f, inst, MB_INST * sizeof *f);
+  memcpy(f + MB_INST, inst, MB_INST * sizeof *f);
+  f[5] = 9;
+  f[18] = 1e9f;
+  f[20] = MB_VIEW_TEX + 1;
+  test_views[0] = 1;
+  double till = 0;
+  int with_tx = 0, by_queue = 0, tracked = 0;
+  for (int i = 0; i < (int)(sizeof rows / sizeof rows[0]); i++) {
+    @autoreleasepool {
+      const int how = rows[i].how, wid = (how & BESIDE) != 0;
+      SpinMetalLayer *l = wid ? beside : host;
+      mb_render_use(wid);
+      [CATransaction begin];
+      l.presentsWithTransaction = (how & SIZED) != 0;
+      if (how & RESTED) rw->with_tx_at = -1e9;
+      if (rows[i].told == HELD) {
+        const double at = start + 3600 + i, got = mb_render_hold(0, at);
+        CHECK(got == (how & SIZED ? 0 : at));
+        till = got;
+      } else if (rows[i].told == OVER) {
+        // (an hour gone by for all it goes by, and a millisecond: the next look may find the clock where this one does)
+        const double gone = till - CACurrentMediaTime() + 0.001;
+        rw->held_till -= gone;
+        rw->with_tx_at -= gone;
+        till = 0;
+      }
+      CHECK(mb_render_held_till(0) == (how & SIZED ? 0 : till) && mb_render_held_till(1) == 0);
+      test_views_moved[wid] = (how & MOVED) != 0;
+      rw->clear = !(how & GROUND);
+      f[MB_INST + 1] = (float)(i % 4 + 1);
+      const BOOL took_place = i > 0 && (rows[i - 1].how & WAITS);
+      if (!took_place) with_tx = l.transactionDraws, by_queue = presented, tracked = atomic_load(&ps_test_submitted);
+      if (how & WAITS) dispatch_suspend(present_q);
+      if (how & LOST) atomic_store(&mb_test_no_drawable, 1);
+      if (how & SETTLES) {
+        os_unfair_lock_lock(&present_mu);
+        rw->ad_settle_dirty = (MBDirty){.told = 1, .whole = 1};
+        os_unfair_lock_unlock(&present_mu);
+        atomic_store(&rw->ad_settling, 1);
+        CHECK(mb_render_adaptive_step(0) == 1);
+      } else {
+        // (as on a display of 120 Hz, where it is kept when each is shown; a picture alone where no view is seen through it)
+        rw->ps_top_hz = 120;
+        const int alone = (how & (GROUND | BESIDE)) != 0;
+        CHECK(mb_render_present_frame(f + alone * MB_INST, 2 - alone, 0, 0, 0, 0, (how & SPUN) != 0) == 1);
+      }
+      if (took_place) dispatch_resume(present_q);
+      if (!(how & WAITS)) {
+        present_drain();
+        atomic_store(&rw->ad_settling, 0);
+        const int tx = (how & TX) != 0, shown = !(how & LOST);
+        const int txs = l.transactionDraws - with_tx, queued = presented - by_queue, kept = atomic_load(&ps_test_submitted) - tracked;
+        const double from = how & TIMED ? till : 0;
+        if (txs != tx || queued != (!tx && shown) || (queued && presented_from != from) || (!(how & SETTLES) && kept != (!tx && shown && (wid || till == 0)))) {
+          fprintf(stderr, "frame %d: %d shown with the transaction, %d by the queue from %.3f on, %d kept\n", i, txs, queued, queued && presented_from > 0 ? presented_from - start : 0, kept);
+          failed++;
+        }
+      }
+      l.presentsWithTransaction = NO;
+      [CATransaction commit];
+      [CATransaction flush];
+    }
+  }
+  // (the one that was given no drawable asks for another frame)
+  for (const double end = CACurrentMediaTime() + 5; gpu_retry_state[0].due_us && CACurrentMediaTime() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  mb_render_forget(1);
+  mb_render_use(0);
+  test_views[0] = 0;
+  rw->clear = clear;
+  rw->ps_top_hz = 0;
+  host.opaque = opaque;
+  tx_rest_s = rest;
+  class_replaceMethod(buffers, @selector(presentDrawable:), (IMP)present_drawable, method_getTypeEncoding(plain));
+  class_replaceMethod(buffers, @selector(presentDrawable:atTime:), present_at, method_getTypeEncoding(timed));
+}
+
 // Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
 static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
   double geo[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 800, 2};
@@ -687,6 +853,7 @@ int main(void) {
     handoff(layer, inst);
     sync_no_drawable_retry(layer, inst);
     frames_after_a_move(layer, inst);
+    frames_while_held(layer, inst);
     layer_order(inst);
     scroll_fallback(layer, inst);
     uint8_t bgra[40 * 40 * 4];

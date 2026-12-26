@@ -3,9 +3,26 @@
 // reporting `wait_us == 0`, clean fallback when `mb_stream_route_acks_wait(NULL)` clears
 // the wait hook, and no-op safety when neither hook is registered; plus `mb_apple_hvcc_parse`'s hvcC checks (the
 // same as Linux's hvcc_valid and Windows' hvcc_read) and `configure_hevc` letting its format go on one that is not; and
-// `avc.h`'s avcC parsing, parameter sets and AVCC-to-Annex B conversion (shared with android_host.c).
+// `avc.h`'s avcC parsing, parameter sets and AVCC-to-Annex B conversion (shared with android_host.c). And an app's own
+// pictures on a stream: `apple_stream_video_test.h`.
 #include <stdio.h>
 #include <stdint.h>
+#import <QuartzCore/QuartzCore.h>
+#import <VideoToolbox/VideoToolbox.h>
+
+// The host's clock, or the test's own while that says a time (s).
+static double test_clock;
+static double test_media_time(void) { return test_clock > 0 ? test_clock : CACurrentMediaTime(); }
+#define CACurrentMediaTime test_media_time
+// The system's video decoder: here it keeps what it is given until the test has it decoded (comes_out).
+static NSMutableArray<NSValue *> *in_decoder;
+static OSStatus test_decode(VTDecompressionSessionRef session, CMSampleBufferRef sample, VTDecodeFrameFlags how, void *frame,
+                            VTDecodeInfoFlags *info) {
+  (void)session, (void)sample, (void)how, (void)info;
+  [in_decoder addObject:[NSValue valueWithPointer:frame]];
+  return noErr;
+}
+#define VTDecompressionSessionDecodeFrame test_decode
 #import "../native/apple_stream.m"
 
 static id<MTLDevice> test_device;
@@ -33,6 +50,8 @@ static int failed;
       failed = 1;                                                     \
     }                                                                 \
   } while (0)
+
+#include "apple_stream_video_test.h"
 
 // A 1x1-ish H.265 Main hvcC (VPS at 28, 24 bytes; SPS at 57, 40 bytes; PPS at 102, 7 bytes), as linux_stream_test's.
 static const uint8_t TEST_HVCC[109] = {
@@ -374,6 +393,7 @@ static int on_ack_wait(double route, double ts, uint32_t wait_us) {
 }
 
 int main(void) {
+  test_app_pictures();
   test_hvcc_parse();
   test_avc_parse_and_annexb();
 

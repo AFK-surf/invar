@@ -189,6 +189,15 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.groups_here = native.groups_here
   cur.group_set = native.group_set
   cur.group_drop = native.group_drop
+  // Streams numbered by the native host and there with it, so that an app's own pictures (`Stream::show_pixel_buffer`)
+  // are in the shot; what else a stream is handed stays the Tester's.
+  let st_close = cur.st_close
+  cur.st_open = native.st_open
+  cur.st_close = fn(id : Int) {
+    st_close(id)
+    (native.st_close)(id)
+  }
+  cur.st_pixels = native.st_pixels
   hostapi::set_host(cur)
   // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host.
   // Offscreen captures settle all newly requested images of a frame together under one shared monotonic

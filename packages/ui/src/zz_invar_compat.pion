@@ -1789,6 +1789,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     stream_feeds: false,
     stream_layers: false,
     stream_layers_srgb: false,
+    stream_pixels: None,
     stream_ids: 0,
     streams_fed: collections::ordered_map_new(),
     stream_said: collections::ordered_map_new(),

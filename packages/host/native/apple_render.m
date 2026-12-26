@@ -1,4 +1,5 @@
 #import "apple.h"
+#import "apple_stream_view.h"
 #include "invar_env.h"
 #if TARGET_OS_IOS
 // (iOS draws a slide's frames alone, the app asleep: its drive kept here, below; ios_app.m's mb_host_ways_here)
@@ -232,6 +233,8 @@ enum { MB_TEXS_NEEDED, MB_TEXS_DRAWN, MB_TEXS_GONE };
   // followed a frame that asked for the next (a motion going on), was paced on purpose, came from a timer standing in
   // for the display's link, came after frames let go as showing nothing new, and its window's continuity)
   double handed_at, period_s, top_hz;
+  // till when none of its window's was to be seen as it was made, s; 0: it is as soon as it is drawn (mb_render_hold)
+  double held_till;
   MBFrameLink link;
   int requested, following, paced, fallback, after_quiet, replaced;
   int64_t ps_gen;
@@ -266,6 +269,7 @@ enum { MB_TEXS_NEEDED, MB_TEXS_DRAWN, MB_TEXS_GONE };
 void mb_render_use(int wid) {
   if (wid >= 0 && wid < MB_WINS) rw = &render_wins[wid];
 }
+int mb_render_wid(void) { return (int)(rw - render_wins); }
 
 // A layer's pixels changed: no window's next frame is the one it shows, whatever its numbers. Windows share the layers,
 // and the one that wrote need not be the only one showing it.
@@ -284,6 +288,24 @@ void mb_render_set_clear(int wid, int on) {
       render_wins[wid].said.whole = 1;
     }
   }
+}
+int mb_render_clear_of(int wid) { return wid >= 0 && wid < MB_WINS && render_wins[wid].clear; }
+
+// How long after a frame is begun its canvas is on time on a busy Mac too, s. Of those that were to be seen 25 ms after it
+// most came a refresh late there, of those 40 ms after it none.
+#define FRAME_READY_S 0.035
+
+double mb_render_hold(int wid, double at) {
+  MBRenderWin *w = wid >= 0 && wid < MB_WINS ? &render_wins[wid] : NULL;
+  if (!w || !w->layer || w->layer.presentsWithTransaction) return 0;
+  double refresh = 1 / (w->ps_top_hz > 0 ? w->ps_top_hz : 60), late = CACurrentMediaTime() + FRAME_READY_S - at;
+  if (late > 0) at += ceil(late / refresh) * refresh;
+  return w->held_till = fmax(w->held_till, at);
+}
+
+double mb_render_held_till(int wid) {
+  MBRenderWin *w = wid >= 0 && wid < MB_WINS ? &render_wins[wid] : NULL;
+  return w && w->held_till > CACurrentMediaTime() && !w->layer.presentsWithTransaction ? w->held_till : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -2501,7 +2523,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (now_us < backoff_until) return drop_frame(w, 0, 0, DROP_BUSY);
   }
   double p0 = CACurrentMediaTime();
-  int track = MB_PS_SHOWN && !tx && fr->top_hz > 60.0;
+  int track = MB_PS_SHOWN && !tx && fr->held_till <= 0 && fr->top_hz > 60.0;
   int64_t cpu0 = track ? ps_cpu_ns() : -1;
   int ps_wid = (int)(w - render_wins);
   // Poll earlier frames on the presenting queue even if this frame won't be tracked.
@@ -2848,7 +2870,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     [pcb waitUntilScheduled];
     [drawable present];
   } else {
-    if (drawable) [pcb presentDrawable:drawable];
+    // (the first of those held till one time is presented for it, and the next wait behind it: of two for one time the
+    // second might never be seen)
+    BOOL timed = drawable && fr->held_till > w->presented_for;
+    if (timed) w->presented_for = fr->held_till;
+    if (timed) [pcb presentDrawable:drawable atTime:fr->held_till];
+    else if (drawable) [pcb presentDrawable:drawable];
     [pcb commit];
   }
   if (texs_held) {
@@ -3029,8 +3056,13 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   // being sized (a progress bar moved over a film's layer) it came a refresh or two off them, the canvas of one size
   // stretched over a window and a view of another. A window that rests has its frames drawn by the queue, as ever, and
   // so has one that shows no native view, whatever other windows show.
-  double now = CACurrentMediaTime();
-  if (tx_now || moved) rw->with_tx_at = now;
+  //
+  // None made while the window is held (mb_render_hold) is shown with it for that: a transaction knows no time, and what
+  // it puts elsewhere under the canvas looks till then as it did. The next ones are, which lets go of those that still
+  // wait then: the layer shows one a refresh, so that they and all after them would be seen a refresh late.
+  double now = CACurrentMediaTime(), held_till = mb_render_held_till((int)(rw - render_wins));
+  if (held_till > 0) moved = 0, rw->with_tx_at = held_till;
+  else if (tx_now || moved) rw->with_tx_at = now;
   else if (has_hole && now - rw->with_tx_at < tx_rest_s) moved = 1;
   int with_views = (moved || opaque_changed || spin_changed) && !tx_now;
   // (the last frame handed over had no drawable: not the one shown)
@@ -3072,6 +3104,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
     rw->ps_gen++;
   }
   fr->handed_at = CACurrentMediaTime();
+  fr->held_till = held_till;
   fr->period_s = rw->ps_next_period_s;
   fr->link = rw->ps_next_link;
   fr->top_hz = rw->ps_top_hz;
@@ -3719,7 +3752,7 @@ static int snapshot_of_gamut(uint8_t *px, int w, int h, const char *path, int ga
       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
   CGImageRef img = CGBitmapContextCreateImage(ctx);
   if (mb_views_count() > 0) {
-    // the native views' content under the canvas, seen through its holes
+    // the window's native views' content under the canvas, seen through its holes
     CGContextRef under = CGBitmapContextCreate(NULL, w, h, 8, bpr, cs,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     double view_scale = mlayer && mlayer.contentsScale > 0 ? mlayer.contentsScale : vscale;

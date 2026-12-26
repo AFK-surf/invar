@@ -1,0 +1,61 @@
+// A stream opened while a picture is taken (a page opens its film as it is built) is the native host's that draws the
+// picture, and closes there: as the picture ends, or whenever its owner closes it, the app's own host long back in place.
+
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+/// Whether the native host still has stream `id`: one that is open answers a frame that is no JPEG, one that is closed
+/// says nothing. (The answer comes from a thread of the stream's: another stream asked after it, open for sure, tells
+/// how long one takes.)
+fn native_stream_open(id : Int) -> Bool {
+  let native = host::native_host()
+  let other = (native.st_open)()
+  for asked in [id, other] {
+    (native.st_jpeg)(asked, "no JPEG".to_bytes(), 7.0)
+  }
+  let began = now_ms()
+  let mut answered = -1.0
+  let mut open = false
+  while !open && now_ms() - began < 5000.0 && (answered < 0.0 || now_ms() - answered < 100.0) {
+    open = (native.st_next)(id) != ""
+    if answered < 0.0 && (native.st_next)(other) != "" {
+      answered = now_ms()
+    }
+    host::pump_main_loop(5.0)
+  }
+  (native.st_close)(other)
+  film_check(open || answered >= 0.0, "the native host's streams must answer")
+  open
+}
+
+test "film: a stream opened in a picture closes on the native host, with the picture or whenever its owner closes it" {
+  if !is_supported() {
+    return
+  }
+  // what the app's own host, back in place after the picture, is told to close: a stream of its own of that number
+  let app = hostapi::host()
+  let app_close = app.st_close
+  let told : Array[Int] = []
+  app.st_close = fn(id : Int) { told.push(id) }
+  for closes in [true, false] {
+    let s = ui::Stream::new(shown=fn(_) { () }, broken=fn() { () })
+    let mut id = 0
+    let mut open_in_it = false
+    let path = film_test_tmp("invar_film_stream_close.png")
+    let drawn = picture(fn(root : view::View) {
+      s.jpeg("no JPEG".to_bytes(), 1.0)
+      id = s.id()
+      open_in_it = native_stream_open(id)
+      ui::stream(root, s, closes=closes).width(64.0).height(48.0) |> ignore
+    }, path~, w=64.0, h=48.0, perf_sidecar=false)
+    let _ = remove_file(path)
+    film_check(drawn && id != 0 && open_in_it, "closes=\{closes}: the picture must be drawn, its stream the native host's")
+    film_check(native_stream_open(id) != closes, "closes=\{closes}: after the picture its stream must be open only if its owner keeps it")
+    s.close()
+    film_check(!native_stream_open(id), "closes=\{closes}: closed, it must be gone from the native host")
+    film_check(told.length() == 0, "closes=\{closes}: the app's own host must be told of no stream of the picture's")
+  }
+  app.st_close = app_close
+}

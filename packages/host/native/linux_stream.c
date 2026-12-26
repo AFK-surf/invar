@@ -830,6 +830,11 @@ void mb_host_stream_pointer(int32_t id, moonbit_bytes_t png, double w, double h,
   (void)id; (void)png; (void)w; (void)h; (void)hx; (void)hy;
 }
 void mb_host_stream_pointer_at(int32_t id, double x, double y, int32_t shown) { (void)id; (void)x; (void)y; (void)shown; }
+// (no CVPixelBuffer here: a dmabuf's picture gets a function of its own beside this one, @hostapi.stream_pixels)
+int64_t mb_host_stream_pixels(int32_t id, int64_t px, double ts, int32_t turn, int32_t mirrored, double at) {
+  (void)id; (void)px; (void)ts; (void)turn; (void)mirrored; (void)at;
+  return 0;
+}
 // (no engine routes a stream's frames past the app here: @hostapi.stream_direct)
 void mb_host_stream_direct(int32_t id, double route, double after, int32_t what) { (void)id; (void)route; (void)after; (void)what; }
 
