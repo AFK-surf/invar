@@ -83,6 +83,10 @@ fn draw_icon(name : String, scale : Double, ink : Int64, width : Double) -> Arra
 }
 
 /// Render a named symbol in a square of logical points. Unknown names return an empty array.
+/// Symbols sit inside a padded 24×24 viewBox (most icons span ~67%–81% of `size` along their longer edge,
+/// with a median of 78%; compact marks such as chevrons, `close`, `plus`, and `stop` span ~56%–67%), and
+/// stroke width scales linearly as `max(1.0, width * size / 24.0)` (`Thin=1.35`, `Regular=1.75`, `Medium=2.0`,
+/// `Semibold=2.25`).
 pub fn icon_shapes(
   name : String,
   size : Double,
@@ -103,6 +107,9 @@ pub fn icon_shapes(
 }
 
 /// A decorative, pointer-transparent view. Ink follows the tree theme by default.
+/// Note that `size` is the padded 24×24 box size (`16pt` yields ~11–13pt of visible ink for typical icons,
+/// or ~9pt for compact marks like chevrons/`plus`/`close`); pass a larger `size` (e.g. `20–24pt`) and/or
+/// `IconWeight::Medium`/`Semibold` on touch chrome.
 pub fn icon_node(
   parent : view::View,
   name : String,

@@ -377,6 +377,44 @@ test "lg_vector_icons_all_32_and_back_button_hit_area" {
   t.dispose()
 }
 
+test "lg_back_button_icon_scales_with_height_and_icon_weight_forwards" {
+  debug_assert(bar_icon_size(bar_h_compact) == 17.0, "compact 36pt bar keeps 17pt icon")
+  debug_assert(bar_icon_size(bar_h_touch) == 21.0, "touch 44pt bar scales icon to 21pt")
+  debug_assert(bar_icon_size(12.0) == 12.0, "small bars clamp icon size to 12pt")
+  debug_assert(bar_icon_size(96.0) == 28.0, "oversized bars clamp icon size to 28pt")
+  let reg = icon_shapes(IconKind::Plus, 20.0, 0x1C1C1EFFL)[0]
+  let semi = icon_shapes(IconKind::Plus, 20.0, 0x1C1C1EFFL, weight=icons::IconWeight::Semibold)[0]
+  debug_assert(semi.width > reg.width, "Semibold icon_shapes must emit a wider stroke than Regular")
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      ui::set_tree_theme(ui_theme)
+      root.ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      let _ = liquid_back_button_node(root, fn() -> Unit { () }, height=bar_h_touch)
+      let _ = icon_node(root, IconKind::Plus, size=20.0, weight=icons::IconWeight::Semibold)
+      let _ = Icon(root, kind=IconKind::Plus, size=20.0, weight=icons::IconWeight::Regular)
+    },
+    w=240.0,
+    h=160.0,
+    scale=2.0,
+    theme=ui_theme,
+  )
+  t.frame()
+  let mut found_chevron = false
+  let mut plus_widths : Array[Double] = []
+  for d in t.drawn() {
+    if d.shapes.length() > 0 && d.w == 21.0 && d.h == 21.0 {
+      found_chevron = true
+    }
+    if d.shapes.length() > 0 && d.w == 20.0 && d.h == 20.0 {
+      plus_widths.push(d.shapes[0].width)
+    }
+  }
+  debug_assert(found_chevron, "44pt BackButton must render a 21pt chevron")
+  debug_assert(plus_widths.length() == 2, "expected both icon_node and JSX Icon plus glyphs")
+  debug_assert(plus_widths[0] > plus_widths[1], "icon_node Semibold must forward a wider stroke than JSX Icon Regular")
+  t.dispose()
+}
+
 test "lg_toggle_and_slider_36pt_hit_area_zero_room_faults" {
   let on = signals::signal(true)
   let level = signals::signal(42.0)
