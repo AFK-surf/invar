@@ -70,6 +70,8 @@ pub fn Tester::close_window_beside(self : Tester, wid : Int) -> Unit {
     self.fake.window_states.remove(wid)
     self.fake.window_state_owed = true
   }
+  let closed_gen = FakeHost::backdrop_rect_gen(wid)
+  self.fake.backdrop_rect_clear_gen(wid, closed_gen)
   on_outside(outside_window, wid, -1)
   self.fake.wants = true
 }

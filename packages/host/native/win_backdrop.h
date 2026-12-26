@@ -90,6 +90,16 @@ static inline uint32_t mb_win_toplevel_ex_style_rounded(int panel, int borderles
   return ex;
 }
 
+// Whether a top-level HWND created with `no_redir` (WS_EX_NOREDIRECTIONBITMAP) should opt into
+// DWMWA_USE_HOSTBACKDROPBRUSH before DirectComposition target creation so clipped lower-target
+// HostBackdropBrush backdrops (rounded panels or clear top-level windows using set_window_backdrop_rect)
+// can attach without requiring an outer window cornerRadius.
+static inline int mb_win_wants_host_brush(int panel, int borderless, int clear, int no_redir,
+                                          int backdrop_supported, double corner_radius) {
+  if (!backdrop_supported || !no_redir) return 0;
+  return clear || mb_win_rounded_frameless(panel, borderless, corner_radius);
+}
+
 // 0: none, 1: the existing window-wide DWM material, 2: a clipped host backdrop on the lower target.
 static inline int mb_win_backdrop_mode(int clear, int frameless, double corner_radius, int composed,
                                        int dwm_backdrop_supported) {
@@ -144,6 +154,16 @@ static inline int mb_win_backdrop_rect_action(int rect_on, int allowed, int visi
                                               int client_w, int client_h) {
   if (!rect_on || !allowed) return -1;
   if (!visible || iconic || suspended || client_w <= 0 || client_h <= 0) return 0;
+  return 1;
+}
+
+// Whether hiding, minimizing, or suspending a window with an active clipped backdrop rect should release
+// its lower HostBackdropBrush target. keepWarm panels retain their lower target across ordinary hides
+// while not iconic or suspended so hotkey reopens stay instant; minimize and suspend still release it.
+static inline int mb_win_backdrop_rect_should_release_on_hide(int rect_on, int backdrop_host, int backdrop,
+                                                              int keep_warm, int iconic, int suspended) {
+  if (!rect_on || !backdrop_host || backdrop) return 0;
+  if (keep_warm && !iconic && !suspended) return 0;
   return 1;
 }
 

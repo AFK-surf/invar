@@ -3949,10 +3949,12 @@ fn FakeHost::window_act(self : FakeHost, what : Int) -> Unit {
     Option::None => self.window_acts_by.set(wid, [what])
   }
   if what == 3 && wid > 0 {
+    let closed_gen = FakeHost::backdrop_rect_gen(wid)
     after_frame(fn() {
       if !self.window_ids_closed.contains(wid) {
         self.window_ids_closed.push(wid)
       }
+      self.backdrop_rect_clear_gen(wid, closed_gen)
       on_outside(outside_window, wid, -1)
       self.wants = true
     })
@@ -4154,6 +4156,7 @@ fn FakeHost::window_close_id(self : FakeHost, wid : Int) -> Unit {
     self.window_states.remove(wid)
     self.window_state_owed = true
   }
+  self.backdrop_rect_clear_gen(wid, FakeHost::backdrop_rect_gen(wid))
 }
 
 ///|
@@ -4398,6 +4401,59 @@ fn FakeHost::set_window_backdrop(self : FakeHost, kind : Int) -> Bool {
   } else {
     false
   }
+}
+
+fn FakeHost::backdrop_rect_gen(wid : Int) -> Int {
+  if wid == 0 { 0 } else { window_live_gen.get(wid).unwrap_or(0) }
+}
+
+fn FakeHost::backdrop_rect_of(self : FakeHost, wid : Int) -> Option[(Double, Double, Double, Double, Double)] {
+  match self.backdrop_rects.get(wid) {
+    Some((gen, rect)) if gen == FakeHost::backdrop_rect_gen(wid) => Some(rect)
+    _ => Option::None
+  }
+}
+
+fn FakeHost::backdrop_rect_clear_gen(self : FakeHost, wid : Int, closed_gen : Int) -> Unit {
+  match self.backdrop_rects.get(wid) {
+    Some((gen, _)) if gen == closed_gen || gen != FakeHost::backdrop_rect_gen(wid) => {
+      self.backdrop_rects.remove(wid)
+    }
+    _ => ()
+  }
+}
+
+fn FakeHost::set_window_backdrop_rect(
+  self : FakeHost,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  radius : Double,
+) -> Bool {
+  if x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0 {
+    return false
+  }
+  let wid = self.window_at
+  let gen = FakeHost::backdrop_rect_gen(wid)
+  let prev = self.backdrop_rect_of(wid)
+  if !(w > 0.0 && h > 0.0) {
+    self.backdrop_rects.remove(wid)
+    if prev.is_some() {
+      self.wants = true
+    }
+    return true
+  }
+  if !self.backdrop_supported {
+    return false
+  }
+  let r = if radius > 0.0 && radius - radius == 0.0 { radius } else { 0.0 }
+  let next = (x, y, w, h, r)
+  if prev != Some(next) {
+    self.backdrop_rects.set(wid, (gen, next))
+    self.wants = true
+  }
+  true
 }
 
 fn FakeHost::set_color_gamut(self : FakeHost, code : Int) -> Bool {
@@ -5952,6 +6008,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.window_corner_at = Some(fn(a0) { self.window_corner_at(a0) })
   h.display_corner_at = Some(fn(a0) { self.display_corner_at(a0) })
   h.set_window_backdrop = Some(fn(a0) { self.set_window_backdrop(a0) })
+  h.set_window_backdrop_rect = Some(fn(a0, a1, a2, a3, a4) { self.set_window_backdrop_rect(a0, a1, a2, a3, a4) })
   h.window_backdrop_supported = Some(fn() { self.window_backdrop_supported() })
   h.system_glass_supported = Some(fn() { self.glass_here })
   h.set_color_gamut = Some(fn(a0) { self.set_color_gamut(a0) })

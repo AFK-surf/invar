@@ -3176,14 +3176,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!wp) {
         ws->occluded = 0;
         ws->backdrop_rect_visible = 0;
-        if (ws->backdrop_rect_on && ws->backdrop_host && !ws->backdrop) {
+        HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
+        int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
+        if (mb_win_backdrop_rect_should_release_on_hide(ws->backdrop_rect_on, ws->backdrop_host, ws->backdrop,
+                                                        ws->keep_warm, root_iconic, win_render_suspended())) {
           mb_win_panel_backdrop_release(h);
           ws->backdrop_host = 0;
+        } else if (ws->backdrop_rect_on && ws->backdrop_host) {
+          ws->backdrop_rect_dirty = 1;
         }
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
-        HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
-        int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
         // (kept warm: an ordinary hide trims nothing of it, its frame back presented at once with no hold; the
         // renderer passes it by in any other window's trim too, mb_render_trim_all alone takes it)
         if (mb_win_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended(), ws->keep_warm)) {
@@ -3218,9 +3221,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // while away drawn now, as a showing does)
       if (((const WINDOWPOS *)lp)->flags & SWP_HIDEWINDOW) {
         ws->backdrop_rect_visible = 0;
-        if (ws->backdrop_rect_on && ws->backdrop_host && !ws->backdrop) {
+        HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
+        int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
+        if (mb_win_backdrop_rect_should_release_on_hide(ws->backdrop_rect_on, ws->backdrop_host, ws->backdrop,
+                                                        ws->keep_warm, root_iconic, win_render_suspended())) {
           mb_win_panel_backdrop_release(h);
           ws->backdrop_host = 0;
+        } else if (ws->backdrop_rect_on && ws->backdrop_host) {
+          ws->backdrop_rect_dirty = 1;
         }
       }
       if ((((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) && !win_slot_away(ws)) {
@@ -6284,7 +6292,7 @@ static int win_open(moonbit_string_t what) {
   w->corner_radius = panel || borderless ? corner_radius : 0.0;
   // Opt in before creating either composition target. The attribute belongs to the HWND,
   // so disposing the lower target must leave it set for the next backdrop on this window.
-  if (backdrop_supported && w->no_redir && mb_win_rounded_frameless(panel, borderless, corner_radius)) {
+  if (mb_win_wants_host_brush(panel, borderless, clear, w->no_redir, backdrop_supported, corner_radius)) {
     BOOL enable = TRUE;
     w->host_brush_enabled = SUCCEEDED(DwmSetWindowAttribute(h, MB_DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof enable));
   }
@@ -8156,12 +8164,39 @@ static int win_apply_backdrop(int wid, int kind) {
   return 1;
 }
 
+static void embed_ensure_sys_listener(void);
+static int win_ensure_host_brush(WinSlot *w);
+
 static int win_backdrop_available(int wid) {
+  WinSlot *w = &win_slots[wid];
   int mode = win_backdrop_mode_for_slot(wid);
-  return mode == 2 ? mb_win_panel_backdrop_supported() : mode != 0;
+  if (mode == 2) return mb_win_panel_backdrop_supported();
+  if (mode != 0) return 1;
+  if (w->is_embedded_texture || !w->clear || !mb_render_composed(wid)) return 0;
+  if (!w->is_embedded_child && !w->host_brush_enabled) return 0;
+  if (w->is_embedded_child) {
+    embed_ensure_sys_listener();
+    if (!embed_sys_hwnd) mb_win_panel_backdrop_invalidate_support();
+  }
+  if (!mb_win_panel_backdrop_supported()) return 0;
+  HWND prev_root = w->backdrop_root_hwnd;
+  int prev_brush = w->host_brush_enabled;
+  int brush_ok = win_ensure_host_brush(w);
+  int has_root = w->is_embedded_child ? (w->backdrop_root_hwnd != NULL) : 1;
+  if (!mb_win_backdrop_rect_allowed(w->is_embedded_child, w->is_embedded_texture, w->clear, 1, 1,
+                                    brush_ok, has_root)) {
+    return 0;
+  }
+  if (w->is_embedded_child && w->backdrop_rect_on && !w->backdrop_host &&
+      (w->backdrop_root_hwnd != prev_root || w->host_brush_enabled != prev_brush)) {
+    win_panel_changed(wid);
+  }
+  return 1;
 }
 
 int32_t mb_host_window_backdrop_supported(void) {
+  if (render_ready && win_active >= 0 && win_active < MB_WINS && win_slots[win_active].is_embedded_texture)
+    return 0;
   if (!render_ready || win_active < 0 || win_active >= MB_WINS || !win_slots[win_active].h)
     return win_supports_backdrop();
   return win_backdrop_available(win_active);
@@ -8212,10 +8247,13 @@ static void embed_ensure_sys_listener(void) {
 static int win_ensure_host_brush(WinSlot *w) {
   if (!w->h) return 0;
   if (!w->is_embedded_child) return w->host_brush_enabled;
+  HWND prev_root = w->backdrop_root_hwnd;
+  int prev_brush = w->host_brush_enabled;
   HWND root = GetAncestor(w->h, GA_ROOT);
   if (!root || root == w->h || !IsWindow(root)) {
     w->host_brush_enabled = 0;
     w->backdrop_root_hwnd = NULL;
+    if (w->backdrop_rect_on && (prev_root != NULL || prev_brush != 0)) w->backdrop_rect_dirty = 1;
     return 0;
   }
   if (root != w->backdrop_root_hwnd || !w->host_brush_enabled) {
@@ -8223,6 +8261,10 @@ static int win_ensure_host_brush(WinSlot *w) {
     w->host_brush_enabled =
         SUCCEEDED(DwmSetWindowAttribute(root, MB_DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof enable)) ? 1 : 0;
     w->backdrop_root_hwnd = w->host_brush_enabled ? root : NULL;
+    if (w->backdrop_rect_on &&
+        (w->backdrop_root_hwnd != prev_root || w->host_brush_enabled != prev_brush)) {
+      w->backdrop_rect_dirty = 1;
+    }
   }
   return w->host_brush_enabled;
 }
@@ -8269,7 +8311,8 @@ static int win_apply_backdrop_rect(int wid) {
   if (act == 0) {
     w->backdrop_rect_visible = 0;
     w->backdrop_rect_dirty = 1;
-    if (w->backdrop_host && !w->backdrop) {
+    if (mb_win_backdrop_rect_should_release_on_hide(w->backdrop_rect_on, w->backdrop_host, w->backdrop, w->keep_warm,
+                                                    iconic, win_render_suspended())) {
       mb_win_panel_backdrop_release(w->h);
       w->backdrop_host = 0;
     }
@@ -8309,7 +8352,8 @@ static void win_reconcile_backdrop_rect_slot(int wid, WinSlot *w) {
   int became_visible = now_vis && !w->backdrop_rect_visible;
   w->backdrop_rect_visible = now_vis;
   if (!now_vis) {
-    if (w->backdrop_host && !w->backdrop) {
+    if (mb_win_backdrop_rect_should_release_on_hide(w->backdrop_rect_on, w->backdrop_host, w->backdrop, w->keep_warm,
+                                                    iconic, win_render_suspended())) {
       mb_win_panel_backdrop_release(w->h);
       w->backdrop_host = 0;
       w->want_frame = 1;

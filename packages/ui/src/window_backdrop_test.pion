@@ -17,3 +17,155 @@ test "Tester window backdrop defaults unsupported and round-trips when enabled" 
   debug_assert(t.window_backdrop() == hostapi::WindowBackdrop::None, "Tester records None")
   t.dispose()
 }
+
+test "Tester window backdrop rect tracks clipped rects, rejects non-finite, and clears cleanly" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let t = Tester::new(fn(_c : Ctx) { () }, w=320.0, h=240.0)
+  debug_assert(t.window_backdrop_rect() is Option::None, "default backdrop rect is None")
+  debug_assert(!hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "rejected when unsupported")
+  debug_assert(t.window_backdrop_rect() is Option::None, "stays None when rejected")
+  debug_assert(hostapi::set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "empty clear accepted when unsupported")
+
+  t.set_window_backdrop_supported(true)
+  debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "clipped rect accepted")
+  debug_assert(t.window_backdrop_rect() == Some((50.0, 38.0, 750.0, 475.0, 12.0)), "Tester records clipped rect")
+  debug_assert(!hostapi::set_window_backdrop_rect(nan, 38.0, 750.0, 475.0, 12.0), "NaN x rejected")
+  debug_assert(!hostapi::set_window_backdrop_rect(50.0, 38.0, inf, 475.0, 12.0), "Inf width rejected")
+  debug_assert(t.window_backdrop_rect() == Some((50.0, 38.0, 750.0, 475.0, 12.0)), "invalid geometry keeps active rect")
+  debug_assert(hostapi::set_window_backdrop_rect(10.0, 20.0, 100.0, 60.0, -4.0), "negative radius normalized to 0")
+  debug_assert(t.window_backdrop_rect() == Some((10.0, 20.0, 100.0, 60.0, 0.0)), "Tester records normalized radius")
+  debug_assert(hostapi::set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "empty rect clears")
+  debug_assert(t.window_backdrop_rect() is Option::None, "Tester records cleared rect")
+  t.dispose()
+}
+
+test "Tester window backdrop rect no-op calls preserve at_rest and default unnamed_press audit" {
+  for repeat_active in [false, true] {
+    let label = signals::signal("Save")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(80.0).height(32.0).on_press(fn() { () }) |> ignore
+        b.box(fn(w : view::View) { w.words(fn() { label.get() }) |> ignore }) |> ignore
+      }) |> ignore
+    }, w=320.0, h=240.0, unnamed_press_held=false)
+    if repeat_active {
+      t.set_window_backdrop_supported(true)
+      debug_assert(hostapi::set_window_backdrop_rect(10.0, 12.0, 200.0, 120.0, 8.0), "initial rect accepted")
+    }
+    let hook = on_before_frame(fn() {
+      if repeat_active {
+        debug_assert(hostapi::set_window_backdrop_rect(10.0, 12.0, 200.0, 120.0, 8.0), "repeat rect succeeds")
+      } else {
+        debug_assert(hostapi::set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "empty clear succeeds")
+      }
+    })
+    t.frame(ms=16.0)
+    debug_assert(t.at_rest(), "initial frame reaches rest despite no-op backdrop rect call")
+    label.set("")
+    for _ in 0..<5 {
+      t.frame(ms=16.0)
+    }
+    debug_assert(t.at_rest(), "repeated no-op backdrop rect calls keep Tester at rest")
+    unnamed_press_hold.v = true
+    let said = t.hold_unnamed_press_said()
+    unnamed_press_hold.v = false
+    debug_assert(said is Some(_), "default unnamed_press audit still fires")
+    remove_before_frame(hook)
+    t.dispose()
+  }
+}
+
+test "Tester window backdrop rect isolates secondary windows and clears on close" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=320.0, h=240.0, windows_beside=true)
+  t.set_window_backdrop_supported(true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let rect0 = (10.0, 12.0, 200.0, 120.0, 8.0)
+  let rect1 = (50.0, 38.0, 750.0, 475.0, 12.0)
+  debug_assert(hostapi::set_window_backdrop_rect(10.0, 12.0, 200.0, 120.0, 8.0), "window 0 sets rect")
+  let wid = window_open_here("{\"w\":850,\"h\":575,\"clear\":true,\"what\":\"panel\"}")
+  debug_assert(wid > 0, "secondary window opened")
+  debug_assert(t.window_backdrop_rect(wid=wid) is Option::None, "new secondary window starts with no rect")
+  t.in_window(wid, fn() {
+    debug_assert(t.window_backdrop_rect() is Option::None, "in_window reads secondary window")
+    debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "secondary window sets rect")
+    debug_assert(t.window_backdrop_rect() == Some(rect1), "in_window sees secondary rect")
+  })
+  debug_assert(t.window_backdrop_rect() == Some(rect0), "window 0 rect unaffected by secondary window")
+  debug_assert(t.window_backdrop_rect(wid=wid) == Some(rect1), "explicit wid reads secondary rect")
+  t.in_window(wid, fn() {
+    debug_assert(hostapi::set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "secondary window clears rect")
+    debug_assert(t.window_backdrop_rect() is Option::None, "secondary window cleared")
+    debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "secondary window restores rect")
+  })
+  debug_assert(t.window_backdrop_rect() == Some(rect0), "window 0 rect unaffected by secondary clear")
+  t.close_window_beside(wid)
+  debug_assert(t.window_backdrop_rect(wid=wid) is Option::None, "closing secondary window removes its rect")
+  debug_assert(t.window_backdrop_rect() == Some(rect0), "closing secondary window preserves window 0 rect")
+  t.dispose()
+}
+
+test "Tester window backdrop rect clears on window_act(3) self-close and reused embedded wid" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=320.0, h=240.0, windows_beside=true)
+  t.set_window_backdrop_supported(true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let rect0 = (10.0, 12.0, 200.0, 120.0, 8.0)
+  let rect1 = (50.0, 38.0, 750.0, 475.0, 12.0)
+  debug_assert(hostapi::set_window_backdrop_rect(10.0, 12.0, 200.0, 120.0, 8.0), "window 0 sets rect")
+
+  // Self-close via window_act(3) disposes with notify_host=false.
+  let wid = window_open_here("{\"w\":850,\"h\":575,\"clear\":true,\"what\":\"panel\"}")
+  t.in_window(wid, fn() {
+    debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "secondary sets rect")
+    hostapi::window_act(3)
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(t.window_backdrop_rect(wid=wid) is Option::None, "window_act(3) clears secondary rect")
+  debug_assert(t.window_backdrop_rect() == Some(rect0), "window_act(3) preserves window 0 rect")
+
+  // Embedded detach and re-attach reusing the same wid (41) never inherits stale rect.
+  let host = hostapi::host()
+  let prev_attach = host.embed_attach
+  let prev_detach = host.embed_detach
+  host.embed_attach = Some(fn(_parent : hostapi::NativeHandle, _flags : Int) { 41 })
+  host.embed_detach = Some(fn(_w : Int) { () })
+  let e1 = embed_attach(hostapi::NativeHandle::none(), "embed-panel", clear_bg=true)
+  debug_assert(e1 == 41, "first embedded attach returns wid 41")
+  t.in_window(41, fn() {
+    debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "first embed sets rect")
+    debug_assert(t.window_backdrop_rect() == Some(rect1), "first embed reads its rect")
+  })
+  embed_detach(41)
+  debug_assert(t.window_backdrop_rect(wid=41) is Option::None, "embed_detach clears wid 41 rect")
+  let e2 = embed_attach(hostapi::NativeHandle::none(), "embed-panel", clear_bg=true)
+  debug_assert(e2 == 41, "second embedded attach reuses wid 41")
+  debug_assert(t.window_backdrop_rect(wid=41) is Option::None, "reused wid 41 starts with no rect")
+  t.in_window(41, fn() {
+    debug_assert(t.window_backdrop_rect() is Option::None, "in_window on reused wid 41 sees None")
+    debug_assert(hostapi::set_window_backdrop_rect(50.0, 38.0, 750.0, 475.0, 12.0), "reused wid 41 sets rect cleanly")
+    debug_assert(t.window_backdrop_rect() == Some(rect1), "reused wid 41 records new rect")
+  })
+  embed_detach(41)
+  debug_assert(t.window_backdrop_rect(wid=41) is Option::None, "second detach clears wid 41")
+  // Distinct embedded IDs detached via notify_host=false must be evicted rather than accumulating.
+  let next_id = signals::ref_new(41)
+  host.embed_attach = Some(fn(_parent : hostapi::NativeHandle, _flags : Int) {
+    let id = next_id.v
+    next_id.v = id + 1
+    id
+  })
+  for _ in 0..<100 {
+    let id = embed_attach(hostapi::NativeHandle::none(), "embed-loop", clear_bg=true)
+    t.in_window(id, fn() {
+      debug_assert(hostapi::set_window_backdrop_rect(8.0, 8.0, 120.0, 80.0, 6.0), "loop embed sets rect")
+    })
+    embed_detach(id)
+    debug_assert(t.window_backdrop_rect(wid=id) is Option::None, "loop detach clears rect")
+  }
+  debug_assert(t.fake.backdrop_rects.length() == 1, "only window 0 rect remains after 100 embedded detaches")
+  host.embed_attach = prev_attach
+  host.embed_detach = prev_detach
+  debug_assert(t.window_backdrop_rect() == Some(rect0), "embed lifecycle preserves window 0 rect")
+  t.dispose()
+}

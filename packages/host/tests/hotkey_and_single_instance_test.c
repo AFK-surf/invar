@@ -549,6 +549,22 @@ int main(void) {
     CHECK(mb_win_backdrop_rect_allowed(1, 0, 1, 1, 0, 1, 1) == 0);  // transparency off / software GPU / RDP
     CHECK(mb_win_backdrop_rect_allowed(1, 0, 1, 1, 1, 0, 1) == 0);  // root rejected DWMWA_USE_HOSTBACKDROPBRUSH
     CHECK(mb_win_backdrop_rect_allowed(0, 0, 1, 1, 1, 1, 0) == 1);  // standalone clear window opted into host brush
+    // Standalone clear top-level windows opt into DWMWA_USE_HOSTBACKDROPBRUSH even without an outer cornerRadius.
+    CHECK(mb_win_wants_host_brush(1, 0, 1, 1, 1, 0.0) == 1);
+    CHECK(mb_win_wants_host_brush(0, 1, 1, 1, 1, 0.0) == 1);
+    CHECK(mb_win_wants_host_brush(0, 0, 1, 1, 1, 0.0) == 1);
+    CHECK(mb_win_wants_host_brush(1, 0, 0, 1, 1, 12.0) == 1);
+    CHECK(mb_win_wants_host_brush(0, 0, 0, 1, 1, 0.0) == 0);
+    CHECK(mb_win_wants_host_brush(1, 0, 0, 1, 1, 0.0) == 0);
+    CHECK(mb_win_wants_host_brush(1, 0, 1, 0, 1, 0.0) == 0);
+    CHECK(mb_win_wants_host_brush(1, 0, 1, 1, 0, 0.0) == 0);
+    // keepWarm panels retain clipped lower-target backdrop across ordinary hides, releasing on minimize or suspend.
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(1, 1, 0, 0, 0, 0) == 1);
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(1, 1, 0, 1, 0, 0) == 0);
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(1, 1, 0, 1, 1, 0) == 1);
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(1, 1, 0, 1, 0, 1) == 1);
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(1, 1, 2, 0, 0, 0) == 0);
+    CHECK(mb_win_backdrop_rect_should_release_on_hide(0, 1, 0, 0, 0, 0) == 0);
     // Effective visibility, minimize, suspend, and empty-client gating keep the request while releasing the target.
     CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 0, 240, 180) == 1);   // visible and ready: attach/update
     CHECK(mb_win_backdrop_rect_action(1, 1, 0, 0, 0, 240, 180) == 0);   // hidden or ancestor-hidden: release, keep req
