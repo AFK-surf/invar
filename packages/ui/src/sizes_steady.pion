@@ -2112,14 +2112,24 @@ fn Ctx::sizes_faults_from_buf(
           crest_ty[i] = Option::None
         }
       } else if t_scroll_held[i] || (has_legacy && (t_kind[p] == kind_list || t_kind[p] == kind_scroll || t_is_scroller[p])) {
-        row_at[i] = if has_legacy { ya[i] * (t_y[i] + t_tree_corrected[p]) + yb[i] } else { t_y[i] + t_tree_corrected[p] }
-        col_at[i] = if has_legacy { t_x[i] + xb[i] } else { t_x[i] }
+        // Subtract only the scroll offset relative to scroller `p` (plus list correction),
+        // keeping `p`'s own container translation in the child's measured position.
+        row_at[i] = if has_legacy {
+          row_at[p] + (ya[i] * (t_y[i] + t_tree_corrected[p]) + yb[i]) - (ya[p] * t_y[p] + yb[p])
+        } else {
+          row_at[p] + (t_y[i] - t_y[p]) + t_tree_corrected[p]
+        }
+        col_at[i] = if has_legacy {
+          col_at[p] + (t_x[i] + xb[i]) - (t_x[p] + xb[p])
+        } else {
+          col_at[p] + (t_x[i] - t_x[p])
+        }
         in_row[i] = true
         set_out[i] = t_list_set_out[p]
-        // (measured from where its scroller holds it, as a row's)
+        // (scroller `p`'s own translation stays in the child's measure, so keep `p`'s turns while dropping `i`'s)
         if has_way_rev_measure {
-          crest_tx[i] = Option::None
-          crest_ty[i] = Option::None
+          crest_tx[i] = crest_tx[p]
+          crest_ty[i] = crest_ty[p]
         }
       } else {
         row_at[i] = row_at[p]
