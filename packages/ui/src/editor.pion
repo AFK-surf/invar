@@ -2513,13 +2513,15 @@ fn field_spacing(tracking : Double) -> Double {
 }
 
 ///|
-/// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
-/// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
+/// An editor's words `shown` laid out `w` wide inside it (font_size, weight, wrap, line, trim as its node's): its measure
+/// as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
 fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, spacing~ : Double, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
   let tl = layout_field_words(shown, font_size, weight, w, wrap, line~, trim~, spacing~, style~, set~, inl~, rtl=false)
+  // (where their first line is drawn, for what lines the field up by it: view_baseline.pion)
+  view_words_first_told_at(field_first_ascent(tl, font_size, weight, style, line, trim, wrap), tl.line_h)
   (tl.w, tl.h)
 }
 
@@ -3074,13 +3076,19 @@ fn field_is_single_line(fb : FieldBox, tl : TextLayout) -> Bool {
 }
 
 ///|
+/// How far under the top of a field's words laid out as `tl` the baseline of their first line is drawn: a single
+/// un-wrapped line's on its script-independent line metrics.
+fn field_first_ascent(tl : TextLayout, font_size : Double, weight : Int, style : Int, line : Double, trim : Bool, wrap : Bool) -> Double {
+  if wrap || tl.line_count() != 1 {
+    return tl.ascent
+  }
+  text_line_set(font_size, weight, style, Option::None, line, trim, false).ascent
+}
+
+///|
 /// Vertical shift keeping a single-line field's baseline on its script-independent line metrics.
 fn field_single_line_dy(fb : FieldBox, tl : TextLayout, style : Int) -> Double {
-  if !field_is_single_line(fb, tl) {
-    return 0.0
-  }
-  let base = text_line_set(fb.font_size, fb.weight, style, Option::None, fb.line_h, fb.trim, false)
-  base.ascent - tl.ascent
+  field_first_ascent(tl, fb.font_size, fb.weight, style, fb.line_h, fb.trim, fb.wrap) - tl.ascent
 }
 
 ///|
