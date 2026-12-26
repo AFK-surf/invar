@@ -64,9 +64,21 @@ static BOOL removedWithActions;
 static id<MTLTexture> test_images[8];
 id<MTLTexture> mb_image_texture(int iid) { return iid > 0 && iid < 8 ? test_images[iid] : nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
-int mb_views_take_moved(void) { return 0; }
+// Each window's native views: how many it has, and whether a frame put one elsewhere (taken by the window's frame that
+// shows it).
+static int test_views[MB_WINS], test_views_moved[MB_WINS];
+int mb_views_take_moved(void) {
+  int *moved = &test_views_moved[rw - render_wins], was = *moved;
+  *moved = 0;
+  return was;
+}
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
-int mb_views_count(void) { return 0; }
+// (those of every window)
+int mb_views_count(void) {
+  int n = 0;
+  for (int i = 0; i < MB_WINS; i++) n += test_views[i];
+  return n;
+}
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
@@ -348,11 +360,14 @@ static void layer_order(const float *inst) {
 // the still-open transaction that changed the layers, even with identical pixels.
 @interface SpinMetalLayer : CAMetalLayer
 @property(nonatomic) int synchronizedDraws;
+@property(nonatomic) int transactionDraws;  // drawn on the main thread, shown with its transaction
 @end
 @implementation SpinMetalLayer
 - (id<CAMetalDrawable>)nextDrawable {
-  if (self.presentsWithTransaction && [NSThread isMainThread] && [CATransaction disableActions] &&
-      transactions == 1 && commits == 0) self.synchronizedDraws++;
+  if (self.presentsWithTransaction && [NSThread isMainThread]) {
+    self.transactionDraws++;
+    if ([CATransaction disableActions] && transactions == 1 && commits == 0) self.synchronizedDraws++;
+  }
   return [super nextDrawable];
 }
 @end
@@ -419,6 +434,81 @@ static void sync_no_drawable_retry(SpinMetalLayer *host, const float *inst) {
   while (gpu_retry_state[0].due_us != 0 && CACurrentMediaTime() < end)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
   CHECK(gpu_retry_state[0].due_us == 0);
+}
+
+// The frame that puts a native view elsewhere is shown with the main thread's transaction, and so are the next ones for
+// a while, nothing moved in them (a window sized step by step: what is drawn between two steps keeps its place among
+// them). Once that while is over a frame is the queue's, and so is one that shows no native view: the window's is
+// behind the edge of what holds it (OUT_OF_SIGHT), or it has none (NO_VIEW). So are those of the window beside it
+// (BESIDE), which has none, whatever the first one shows: only the frame of its own new size is shown with the
+// transaction.
+static void frames_after_a_move(SpinMetalLayer *host, const float *inst) {
+  enum { MOVED = 1, SIZED = 2, RESTED = 4, NO_VIEW = 8, OUT_OF_SIGHT = 16, BESIDE = 32 };
+  const struct {
+    int how, tx;
+  } steps[] = {
+      {RESTED, 0}, {0, 0}, {MOVED, 1}, {0, 1}, {0, 1}, {RESTED, 0}, {0, 0}, {MOVED, 1}, {OUT_OF_SIGHT, 0}, {0, 1},
+      {RESTED, 0}, {SIZED, 1}, {0, 1}, {RESTED, 0},
+      {BESIDE | RESTED, 0}, {BESIDE | SIZED, 1}, {BESIDE, 0}, {0, 0}, {MOVED, 1}, {BESIDE, 0}, {0, 1}, {RESTED, 0},
+      {SIZED | NO_VIEW, 1}, {NO_VIEW, 0}, {NO_VIEW, 0},
+  };
+  SpinMetalLayer *beside = [SpinMetalLayer layer];
+  mb_render_use(1);
+  mb_render_init(beside);
+  beside.allowsNextDrawableTimeout = NO;
+  mb_render_set_size(100, 100, 2);
+  mb_render_use(0);
+  // (no clock waited for: the while is an hour, and over when the test says so)
+  const double rest = tx_rest_s;
+  tx_rest_s = 3600;
+  // (the canvas clear all along: a view that comes into sight or goes makes no layer opaque or clear, which is shown
+  // with the transaction for its own sake)
+  const int clear = rw->clear;
+  const BOOL opaque = host.opaque;
+  rw->clear = 1;
+  host.opaque = NO;
+  // what is drawn, and before it the hole through which the window's view is seen
+  float f[2 * MB_INST];
+  memcpy(f, inst, MB_INST * sizeof *f);
+  memcpy(f + MB_INST, inst, MB_INST * sizeof *f);
+  f[5] = 9;
+  f[20] = MB_VIEW_TEX + 1;
+  for (int i = 0; i < (int)(sizeof steps / sizeof steps[0]); i++) {
+    @autoreleasepool {
+      const int how = steps[i].how, bare = (how & (NO_VIEW | BESIDE)) != 0;
+      SpinMetalLayer *l = how & BESIDE ? beside : host;
+      mb_render_use(how & BESIDE ? 1 : 0);
+      test_views[0] = !(how & NO_VIEW);
+      test_views_moved[0] = (how & MOVED) != 0;
+      f[18] = how & OUT_OF_SIGHT ? 0 : 1e9f;
+      if (how & RESTED) rw->with_tx_at = -1e9;
+      f[MB_INST + 1] = (float)(i % 4 + 1);
+      int before = l.transactionDraws;
+      [CATransaction begin];
+      if (how & SIZED) {
+        // (as mac_app.m has it while it draws a window of a new size)
+        l.presentsWithTransaction = YES;
+        mb_render_set_size(100 + i, 100, 2);
+      }
+      CHECK(mb_render_present_frame(f + bare * MB_INST, 2 - bare, 0, 0, 0, 0, 0) == 1);
+      present_drain();
+      if (l.transactionDraws != before + steps[i].tx) {
+        fprintf(stderr, "frame %d: %d shown with the transaction\n", i, l.transactionDraws - before);
+        failed++;
+      }
+      CHECK(l.presentsWithTransaction == ((how & SIZED) != 0));
+      l.presentsWithTransaction = NO;
+      [CATransaction commit];
+      [CATransaction flush];
+    }
+  }
+  mb_render_use(0);
+  mb_render_forget(1);
+  mb_render_set_size(100, 100, 2);
+  test_views[0] = 0;
+  rw->clear = clear;
+  host.opaque = opaque;
+  tx_rest_s = rest;
 }
 
 // Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
@@ -596,6 +686,7 @@ int main(void) {
     mb_spin_now_fn = test_spin_now;
     handoff(layer, inst);
     sync_no_drawable_retry(layer, inst);
+    frames_after_a_move(layer, inst);
     layer_order(inst);
     scroll_fallback(layer, inst);
     uint8_t bgra[40 * 40 * 4];

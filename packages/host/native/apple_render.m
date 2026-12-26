@@ -23,6 +23,7 @@ static int inflight_wait_drain_ms = 500;
 static int inflight_wait_atlas_ms = 1500;
 static int gpu_backoff_base_ms = 50;
 static int gpu_backoff_max_ms = 1000;
+static double tx_rest_s = 0.1;
 static atomic_int mb_test_fail_alloc;
 // (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
 static atomic_int mb_test_cb_fail;
@@ -79,6 +80,8 @@ static const int inflight_wait_drain_ms = 500;
 static const int inflight_wait_atlas_ms = 1500;
 static const int gpu_backoff_base_ms = 50;
 static const int gpu_backoff_max_ms = 1000;
+// (for how long after a frame of the main thread's transaction the next go with it too: mb_render_present_frame)
+static const double tx_rest_s = 0.1;
 #endif
 
 // Each occupied slot owns one retain (or NULL for a texture not decoded yet). Moving slots
@@ -3008,7 +3011,17 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   }
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
-  int with_views = (mb_views_take_moved() || opaque_changed || spin_changed) && !tx_now;
+  int moved = mb_views_take_moved();
+  // Shortly after a frame shown with the main thread's transaction (the window sized, a native view of its moved) the
+  // next ones are shown with it too, where a native view is seen through them. A frame presented by itself is shown
+  // when the GPU has drawn it, not in order with the transactions before and after it: between two steps of a window
+  // being sized (a progress bar moved over a film's layer) it came a refresh or two off them, the canvas of one size
+  // stretched over a window and a view of another. A window that rests has its frames drawn by the queue, as ever, and
+  // so has one that shows no native view, whatever other windows show.
+  double now = CACurrentMediaTime();
+  if (tx_now || moved) rw->with_tx_at = now;
+  else if (has_hole && now - rw->with_tx_at < tx_rest_s) moved = 1;
+  int with_views = (moved || opaque_changed || spin_changed) && !tx_now;
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;

@@ -149,9 +149,40 @@ static void test_ax_say(id e, NSAccessibilityNotificationName what) {
   [test_ax_said addObject:[NSString stringWithFormat:@"%@ %@", what, who]];
 }
 #define NSAccessibilityPostNotification test_ax_say
+// Whether the display is on (0: not yet, the Mac just awake).
+static BOOL test_display_on = YES;
+#ifndef MB_HOST_DISPLAY_ACTIVE
+#define MB_HOST_DISPLAY_ACTIVE(w) ((void)(w), test_display_on)
+#endif
+// What was done with each embedded canvas's timer (embed_fallback_sync, embed_fallback_come): "<timer> set", "stopped",
+// "put off" (16 ms on, for what was under way as it came), "come".
+static NSCountedSet<NSString *> *test_timers;
 // Drive the registered one-shot and pressure handlers without waiting or loading the machine.
-static void test_source_handler(dispatch_source_t source, dispatch_block_t handler);
-#define dispatch_source_set_event_handler test_source_handler
+static void test_source_handler(dispatch_source_t source, dispatch_block_t handler) __attribute__((unused));
+#ifndef dispatch_source_set_timer
+static void test_timer_said(dispatch_source_t s, const char *what) {
+  if (!test_timers) test_timers = [NSCountedSet new];
+  [test_timers addObject:[NSString stringWithFormat:@"%p %s", s, what]];
+}
+static void test_set_timer(const char *by, dispatch_source_t s, dispatch_time_t at, uint64_t every, uint64_t leeway) {
+  if (!strcmp(by, "embed_fallback_sync")) test_timer_said(s, at == DISPATCH_TIME_FOREVER ? "stopped" : "set");
+  if (!strcmp(by, "embed_fallback_come")) test_timer_said(s, "put off");
+  dispatch_source_set_timer(s, at, every, leeway);
+}
+static void test_set_handler(const char *by, dispatch_source_t s, dispatch_block_t come) {
+  if (strcmp(by, "embed_fallback_sync")) {
+    test_source_handler(s, come);
+    return;
+  }
+  __weak dispatch_source_t weak = s;
+  dispatch_source_set_event_handler(s, ^{
+    test_timer_said(weak, "come");
+    come();
+  });
+}
+#define dispatch_source_set_timer(...) test_set_timer(__func__, __VA_ARGS__)
+#define dispatch_source_set_event_handler(...) test_set_handler(__func__, __VA_ARGS__)
+#endif
 #import "../native/mac_app.m"
 #undef dispatch_source_set_event_handler
 #undef AXIsProcessTrusted
@@ -10866,10 +10897,12 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   mw.mockCovered = YES;
   [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification object:mw];
   CHECK(ms.cachedOccVisible == 0);
-  CHECK(mw.occStateCalls == 2);
+  // (once by the observer above; once more for the window's own word, in a program that embeds: window_looked_at)
+  const int occ_told = [window_words objectForKey:mw] ? 3 : 2;
+  CHECK(mw.occStateCalls == occ_told);
   CHECK(view_window_shown(mv) == NO);
   CHECK(active_window_hidden() == 1);
-  CHECK(mw.occStateCalls == 2);
+  CHECK(mw.occStateCalls == occ_told);
 
   // slot_revealed / cachedOccVisible = -1 invalidates cache and refreshes on next query.
   mw.mockCovered = NO;
@@ -10877,7 +10910,7 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   CHECK(ms.cachedOccVisible == -1);
   CHECK(view_window_shown(mv) == YES);
   CHECK(ms.cachedOccVisible == 1);
-  CHECK(mw.occStateCalls == 3);
+  CHECK(mw.occStateCalls == occ_told + 1);
   [[NSNotificationCenter defaultCenter] removeObserver:occObs];
   ms.hasOccObserver = NO;
   ms.cachedOccVisible = -1;
@@ -11018,12 +11051,14 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
 // sentinel with no view, so between frames no view is in place (the_view nil) and one surface makes win_slots two.
 static int pw_frames[MB_WINS];
 static double pw_hz[MB_WINS], pw_time[MB_WINS];
+static NSSize pw_size[MB_WINS];
 static MBView *pw_nested;
 static void pw_frame(int32_t wid, double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+  (void)scale;
   if (wid < 0 || wid >= MB_WINS) return;
   pw_frames[wid]++;
   pw_time[wid] = t;
+  pw_size[wid] = NSMakeSize(w, h);
   if (pw_nested) {
     MBView *other = pw_nested;
     pw_nested = nil;
@@ -11666,6 +11701,719 @@ static void test_mac_embed_paced_real_link(void) {
   the_view = saved_view;
   embed_mode = saved_embed;
   mb_cb = saved_mb;
+}
+
+// An embedder's own delegate of its window (mb_embed_attach leaves it there): how often it heard of full screen.
+@interface HostDelegate : NSObject <NSWindowDelegate>
+@property(nonatomic) int heard;
+@end
+@implementation HostDelegate
+- (void)windowWillEnterFullScreen:(NSNotification *)n { self.heard++; }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { self.heard++; }
+- (void)windowWillExitFullScreen:(NSNotification *)n { self.heard++; }
+- (void)windowDidExitFullScreen:(NSNotification *)n { self.heard++; }
+@end
+static void full_screen_said(NSWindow *w, BOOL out, BOOL there) {
+  NSNotificationName in = there ? NSWindowDidEnterFullScreenNotification : NSWindowWillEnterFullScreenNotification;
+  NSNotificationName off = there ? NSWindowDidExitFullScreenNotification : NSWindowWillExitFullScreenNotification;
+  [NSNotificationCenter.defaultCenter postNotificationName:out ? off : in object:w];
+}
+static MockStateWindow *hosts_window(id<NSWindowDelegate> delegate) {
+  NSRect r = NSMakeRect(0, 0, 480, 180);
+  MockStateWindow *w = [[MockStateWindow alloc] initWithContentRect:r
+                                                          styleMask:NSWindowStyleMaskBorderless
+                                                            backing:NSBackingStoreBuffered
+                                                              defer:NO];
+  w.releasedWhenClosed = NO;
+  w.mockVisible = YES;
+  w.contentView = [[NSView alloc] initWithFrame:r];
+  w.delegate = delegate;
+  return w;
+}
+// (a canvas as an embedder puts it into its window, in a view of its own that it gives a size, drawn once)
+static MBView *hosts_canvas(NSWindow *w) {
+  NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 160)];
+  [w.contentView addSubview:parent];
+  int32_t wid = mb_embed_attach((__bridge void *)parent, 0);
+  MBView *v = (__bridge MBView *)mb_embed_view(wid);
+  CHECK(wid > 0 && v.window == w);
+  [v drawFrame];
+  return v;
+}
+static NSView *hosts_parent(MBView *v) { return embed_mode ? v.superview.superview : v; }
+// Whether canvas `v`, given the size `w` x `h`, has one frame of it at once, or none, only asked for.
+static BOOL sized_drawn(MBView *v, double w, double h) {
+  int before = pw_frames[v.wid];
+  [hosts_parent(v) setFrameSize:NSMakeSize(w, h)];
+  return pw_frames[v.wid] == before + 1 && !v.wantFrame && NSEqualSizes(pw_size[v.wid], NSMakeSize(w, h));
+}
+static BOOL sized_asked(MBView *v, double w, double h) {
+  int before = pw_frames[v.wid];
+  [hosts_parent(v) setFrameSize:NSMakeSize(w, h)];
+  return pw_frames[v.wid] == before && v.wantFrame && !v.link.paused && NSEqualSizes(v.frame.size, NSMakeSize(w, h));
+}
+// Canvas `v`'s link, silent but for the ticks a test gives it.
+static MockQuietLink *quiet_link(MBView *v) {
+  [v.link invalidate];
+  MockQuietLink *l = [MockQuietLink new];
+  v.link = l;
+  return l;
+}
+// Window `w` out of sight or back in it, as the system says each: covered whole (`how` 0), minimized (1), ordered out
+// (2); the displays asleep (3) or the Mac (4), which is every window's.
+static void unseen_said(MockStateWindow *w, int how, BOOL unseen) {
+  NSNotificationCenter *told = NSNotificationCenter.defaultCenter;
+  NSNotificationCenter *mac = NSWorkspace.sharedWorkspace.notificationCenter;
+  if (how == 0) {
+    w.mockCovered = unseen;
+    [told postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
+  } else if (how == 1) {
+    w.mockMini = unseen;
+    [told postNotificationName:unseen ? NSWindowDidMiniaturizeNotification : NSWindowDidDeminiaturizeNotification
+                        object:w];
+  } else if (how == 2) {
+    [w willChangeValueForKey:@"visible"];
+    w.mockVisible = !unseen;
+    [w didChangeValueForKey:@"visible"];
+  } else if (how == 3) {
+    [mac postNotificationName:unseen ? NSWorkspaceScreensDidSleepNotification : NSWorkspaceScreensDidWakeNotification
+                       object:nil];
+  } else {
+    [mac postNotificationName:unseen ? NSWorkspaceWillSleepNotification : NSWorkspaceDidWakeNotification object:nil];
+  }
+}
+static int timer_did(MBView *v, const char *what) {
+  return (int)[test_timers countForObject:[NSString stringWithFormat:@"%p %s", v.embedFallback, what]];
+}
+// (a frame as an app has it: another asked for in it, a loop of its own run in it, presented, and its receipt's ticket)
+static int unseen_presents[MB_WINS], unseen_asking;
+static uint64_t unseen_ticket[MB_WINS];
+static BOOL (^unseen_loop)(void);
+static void unseen_frame(int32_t wid, double w, double h, double scale, double t) {
+  pw_frame(wid, w, h, scale, t);
+  if (unseen_asking == wid) {
+    unseen_asking = 0;
+    [win_slot_of(wid).view requestFrame];
+  }
+  BOOL (^loop)(void) = unseen_loop;
+  unseen_loop = nil;
+  if (loop) pump_until(loop, 5.0);
+  const int before = render_present_calls;
+  mb_host_present(NULL, 0, 0, 0, 0);
+  unseen_presents[wid] += render_present_calls - before;
+  if (render_present_calls > before) unseen_ticket[wid] = render_last_receipt;
+}
+// An embedded canvas nobody sees is not drawn by itself, whatever hides it: the frame it waits for is kept, its timer
+// stopped at once, never set nor put off meanwhile, and drawn once as it is seen again, though nothing asks for one
+// anew. mb_embed_start alone hears of the displays' sleep.
+static void test_mac_embed_unseen(id<NSWindowDelegate> host) {
+  mb_cb.frame = unseen_frame;
+  void (*const no_state)(int32_t) = state_cb;
+  const int was_told = told_state;
+  const uint64_t was_windows = told_windows;
+  enum { N = 5, WAITING = 3, PRESENTED = 4 };
+  // The windows of canvases 0 to 2 hidden, each in its way, two others beside them seen; then all of them by the
+  // displays' sleep; then by the Mac's, the displays awake a moment after it.
+  for (int round = 0; round < 3; round++) {
+    const int hid = round ? N : WAITING;
+    MockStateWindow *w[N];
+    MBView *v[N];
+    int drawn[N], shown[N];
+    int *const drew = drawn, *const showed = shown;
+    MBView *__strong *const each = v;
+    void (^count)(void) = ^{
+      for (int i = 0; i < N; i++) drew[i] = pw_frames[each[i].wid], showed[i] = unseen_presents[each[i].wid];
+    };
+    for (int i = 0; i < N; i++) v[i] = hosts_canvas(w[i] = hosts_window(host));
+    drain_main_queue();
+    for (int i = 0; i < N; i++) {
+      [v[i] drawFrame];
+      quiet_link(v[i]);
+      [v[i] requestFrame];
+      // (a tick of its link that draws none: the frame before still waits for its drawable)
+      render_present_busy[v[i].wid] = 1;
+      [v[i] tick:v[i].link];
+      render_present_busy[v[i].wid] = 0;
+      CHECK(v[i].wantFrame && v[i].embedFallbackSet);
+    }
+    count();
+    [test_timers removeAllObjects];
+    state_cb_calls = 0;
+    told_state = -1;
+    state_cb = round ? count_state : no_state;
+    (void)drain_system_posts();
+    if (round == 2) unseen_said(nil, 4, YES);
+    if (round) unseen_said(nil, 3, YES);
+    else for (int i = 0; i < hid; i++) unseen_said(w[i], i, YES);
+    for (int i = 0; i < hid; i++)
+      CHECK(v[i].wantFrame && !v[i].embedFallbackSet && timer_did(v[i], "stopped") == 1);
+    CHECK(!round || (state_cb_calls == 1 && state_cb_last == 0));
+
+    // Asked for again and again, a tick come for it all the same, a key held down, a loop run inside another canvas's
+    // present for longer than the timer of the one that waits beside it.
+    for (int i = 0; i < 6; i++) mb_host_request_frame();
+    for (int i = 0; i < hid; i++) [v[i] tick:v[i].link];
+    if (round) {
+      cur_key_down_active = YES;
+      CHECK(mb_embed_present_now(v[PRESENTED].wid) == 0);
+      pump_until(^BOOL { return NO; }, 0.12);
+      cur_key_down_active = NO;
+    } else {
+      unseen_loop = ^BOOL { return timer_did(each[WAITING], "put off") > 1; };
+      CHECK(mb_embed_present_now(v[PRESENTED].wid) == 1);
+      CHECK(timer_did(v[WAITING], "put off") > 1 && pw_frames[v[WAITING].wid] == drawn[WAITING]);
+      pump_until(^BOOL { return !each[WAITING].wantFrame; }, 5.0);
+      for (int i = hid; i < N; i++)
+        CHECK(pw_frames[v[i].wid] == drawn[i] + 1 && unseen_presents[v[i].wid] == shown[i] + 1);
+    }
+    for (int i = 0; i < hid; i++) {
+      CHECK(v[i].wantFrame && pw_frames[v[i].wid] == drawn[i] && unseen_presents[v[i].wid] == shown[i]);
+      CHECK(!timer_did(v[i], "set") && !timer_did(v[i], "put off") && !timer_did(v[i], "come"));
+    }
+
+    // What its host has drawn there and then is, covered or ordered out, a frame asked for in it left waiting; what
+    // comes from outside is built, nothing presented.
+    for (int i = 0; i < hid && !round; i++) {
+      const int32_t wid = unseen_asking = v[i].wid;
+      const int can = i != 1;
+      CHECK(mb_embed_present_now(wid) == can && unseen_presents[wid] == shown[i] + can && v[i].wantFrame);
+      unseen_asking = 0;
+      mb_host_outside_frame_in(wid);
+      pump_until(^BOOL { return pw_frames[wid] > drew[i] + can; }, 5.0);
+      CHECK(pw_frames[wid] == drawn[i] + can + 1 && unseen_presents[wid] == shown[i] + can);
+      [v[i] requestFrame];
+      CHECK(!v[i].embedFallbackSet && !timer_did(v[i], "set"));
+    }
+    for (int i = hid; i < N; i++) [v[i] drawFrame];
+
+    // Seen again: one frame each, asked of its link as well, the app told once, each window's drawing given back once.
+    for (int i = 0; i < N; i++) quiet_link(v[i]).paused = i < hid;
+    count();
+    if (round == 2) {
+      test_display_on = NO;
+      unseen_said(nil, 4, NO);
+      test_display_on = YES;
+      CHECK(displays_off() && state_cb_calls == 1);
+      for (int i = 0; i < N; i++) CHECK(v[i].wantFrame && !v[i].embedFallbackSet && pw_frames[v[i].wid] == drawn[i]);
+    }
+    const unsigned trims = trims_by_window[v[0].wid];
+    if (round == 2) watch_displays();
+    if (round) unseen_said(nil, 3, NO);
+    else for (int i = 0; i < hid; i++) unseen_said(w[i], i, NO);
+    CHECK(trims_by_window[v[0].wid] == trims + (round > 0) && !displays_off());
+    CHECK(!round || (state_cb_calls == 2 && (state_cb_last & 1)));
+    // (nor told how long it was away: its host's to say)
+    for (NSDictionary *post in drain_system_posts()) CHECK(!post[@"shown"]);
+    for (int i = 0; i < hid; i++) CHECK(v[i].embedFallbackSet);
+    pump_until(^BOOL {
+      for (int i = 0; i < hid; i++)
+        if (each[i].wantFrame) return NO;
+      return YES;
+    }, 5.0);
+    pump_until(^BOOL { return NO; }, 0.12);
+    for (int i = 0; i < N; i++) {
+      CHECK(pw_frames[v[i].wid] == drawn[i] + (i < hid) && unseen_presents[v[i].wid] == shown[i] + (i < hid));
+      CHECK(!v[i].wantFrame && !v[i].embedFallbackSet && (round || !v[i].link.paused));
+    }
+    state_cb = no_state;
+
+    // Each step that may hide a canvas or show it goes by what is so then, whatever was said of it before: what the app
+    // is told, the links stopped and made again, its host moving it into another window. The displays' waking never
+    // said, they are awake as a canvas is looked at again, if the system has them so.
+    if (round == 1) {
+      MBView *a = v[0];
+      [a requestFrame];
+      w[0].mockMini = YES;
+      tell_state();
+      CHECK(a.wantFrame && !a.embedFallbackSet);
+      w[0].mockMini = NO;
+      tell_state();
+      CHECK(a.embedFallbackSet);
+      screens_asleep = 1;
+      pause_all_links();
+      CHECK(a.wantFrame && !a.embedFallbackSet);
+      screens_asleep = 0;
+      rebind_all_links();
+      CHECK(a.embedFallbackSet);
+      NSView *const put = hosts_parent(a);
+      for (int by = 0; by < 12; by++) {
+        // (looked at: its window covered and seen again (0), what was said of it forgotten between (1); ordered in and
+        // said seen (2); the canvas pressed (3); put into its window again just before that is said seen (4), or into
+        // another, none left in the one it is said of (5))
+        const int way = by / 2;
+        test_display_on = !(by & 1);
+        unseen_said(nil, 3, YES);
+        unseen_said(w[0], 0, NO);  // (as it was: nothing new)
+        if (way == 2) unseen_said(w[0], 2, YES), w[0].mockCovered = YES, unseen_said(w[0], 2, NO);
+        else if (way != 3) unseen_said(w[0], 0, YES);
+        if (way == 1) mac_invalidate_all_occ_caches();
+        if (way > 3) {
+          w[0].mockCovered = NO;
+          [put removeFromSuperview];
+          [w[way - 4].contentView addSubview:put];
+        }
+        CHECK(a.wantFrame && !a.embedFallbackSet && displays_off());
+        if (way == 3) clear_stale_sleep_if_active(w[0]);
+        else unseen_said(w[0], 0, NO);
+        CHECK(a.wantFrame && a.embedFallbackSet == test_display_on && displays_off() != test_display_on);
+        if (way == 5) [w[0].contentView addSubview:put];
+      }
+      test_display_on = YES;
+      unseen_said(nil, 3, NO);
+      w[1].mockMini = YES;
+      [w[1].contentView addSubview:put];
+      CHECK(a.wantFrame && !a.embedFallbackSet);
+      [w[2].contentView addSubview:put];
+      CHECK(a.wantFrame && a.embedFallbackSet);
+    }
+    for (int i = 0; i < N; i++) {
+      mb_embed_detach(v[i].wid);
+      [w[i] close];
+    }
+  }
+
+  // Of a window just ordered in nothing is said yet, which reads as covered: the canvas in it is seen till it is said
+  // (0), a second at most (1). One whose view alone is hidden in its window, or its host's view with it, is drawn as
+  // ever (2).
+  MockStateWindow *w[3];
+  MBView *v[3];
+  int drawn[3];
+  for (int i = 0; i < 3; i++) {
+    v[i] = hosts_canvas(w[i] = hosts_window(host));
+    if (i < 2) {
+      unseen_said(w[i], 2, YES);
+      w[i].mockCovered = YES;
+      unseen_said(w[i], 2, NO);
+      [window_words objectForKey:w[i]].occWordBy += 0.001;  // (the second by the test's clock alone)
+    } else {
+      hosts_parent(v[i]).hidden = YES;
+    }
+    drain_main_queue();
+    [v[i] drawFrame];
+    quiet_link(v[i]);
+    [v[i] requestFrame];
+    CHECK(v[i].embedFallbackSet);
+    drawn[i] = pw_frames[v[i].wid];
+  }
+  [v[0] tick:v[0].link];
+  CHECK(!v[0].wantFrame && pw_frames[v[0].wid] == drawn[0] + 1);
+  [v[0] requestFrame];
+  CHECK(v[0].embedFallbackSet);
+  unseen_said(w[0], 0, YES);
+  CHECK(v[0].wantFrame && !v[0].embedFallbackSet);
+  drain_main_queue();  // (what is told of that window over with: nothing but its own timer goes by the next one)
+  // (the second over while its timer runs, a key held down, its link overdue: neither its timer nor the link's recovery
+  // waits for the key to be let go)
+  MBView *late = v[1], *hidden = v[2];
+  cur_key_down_active = YES;
+  late.linkAskedAt = test_media_held - 0.3;
+  [late requestFrame];
+  test_media_held += 1.01;
+  pump_until(^BOOL { return !late.embedFallbackSet; }, 5.0);
+  CHECK(late.wantFrame && !late.embedFallbackSet);
+  cur_key_down_active = NO;
+  pump_until(^BOOL { return !hidden.wantFrame; }, 5.0);
+  pump_until(^BOOL { return NO; }, 0.05);
+  CHECK(pw_frames[late.wid] == drawn[1]);
+  CHECK(!hidden.wantFrame && pw_frames[hidden.wid] == drawn[2] + 1 && pw_frames[v[0].wid] == drawn[0] + 1);
+  for (int i = 0; i < 3; i++) {
+    mb_embed_detach(v[i].wid);
+    [w[i] close];
+  }
+  told_state = was_told;
+  told_windows = was_windows;
+  mb_cb.frame = pw_frame;
+}
+
+// (a canvas put into a window, nothing of it drawn by the test, in a view of the host's own)
+static MBView *hosts_new_canvas(NSWindow *w) {
+  NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 160)];
+  [w.contentView addSubview:parent];
+  return (__bridge MBView *)mb_embed_view(mb_embed_attach((__bridge void *)parent, 0));
+}
+static BOOL told_seen(MBView *v) { return (told_windows >> (2 * v.wid) & 1) != 0; }
+// What the window server says of a window holds for every canvas in it, whenever each was put there. In a window that
+// is covered, as it said (`how` 0), as it said nothing for a second (1), or as it said while no canvas was in it (2), a
+// canvas taken out and put in again, once and over and over, and one attached then are out of sight with the one that
+// stayed: none is drawn or presented, no receipt told, the app told nothing, and what drawing holds given back in its
+// time. Seen again, each has its one frame.
+static void test_mac_embed_window_word(id<NSWindowDelegate> host) {
+  mb_cb.frame = unseen_frame;
+  void (*const no_state)(int32_t) = state_cb;
+  const int was_told = told_state;
+  const uint64_t was_windows = told_windows;
+  enum { STAYS, MOVED, ADDED, N };
+  state_cb = count_state;
+  for (int how = 0; how < 3; how++) {
+    MockStateWindow *w = hosts_window(host);
+    MBView *v[N] = {hosts_canvas(w), hosts_canvas(w)};
+    MBView *__strong *const each = v;
+    NSView *const parent[2] = {hosts_parent(v[STAYS]), hosts_parent(v[MOVED])};
+    drain_main_queue();
+    CHECK(told_seen(v[STAYS]) && told_seen(v[MOVED]));
+    for (int i = 0; i < ADDED; i++) quiet_link(v[i]);
+    if (how == 0) {
+      unseen_said(w, 0, YES);
+    } else {
+      unseen_said(w, 2, YES);
+      w.mockCovered = YES;
+      unseen_said(w, 2, NO);
+      for (int i = 0; i < ADDED; i++) CHECK(view_window_shown(v[i]));
+    }
+    if (how == 1) {
+      // (over by itself, for both, though nothing else is said or asked, a key held down so that both still wait)
+      cur_key_down_active = YES;
+      for (int i = 0; i < ADDED; i++) [v[i] requestFrame];
+      CHECK(v[STAYS].embedFallbackSet && v[MOVED].embedFallbackSet);
+      pump_until(^BOOL { return !each[STAYS].embedFallbackSet && !each[MOVED].embedFallbackSet; }, 5.0);
+      cur_key_down_active = NO;
+    } else if (how == 2) {
+      for (int i = 0; i < ADDED; i++) [parent[i] removeFromSuperview];
+      unseen_said(w, 0, YES);
+      for (int i = 0; i < ADDED; i++) [w.contentView addSubview:parent[i]];
+    }
+    uint64_t ticket[N];
+    int drawn[N], shown[N];
+    int *const showed = shown;
+    for (int i = 0; i < ADDED; i++) {
+      ticket[i] = mb_embed_request_presented(v[i].wid);
+      drawn[i] = pw_frames[v[i].wid];
+      shown[i] = unseen_presents[v[i].wid];
+    }
+    drain_main_queue();
+    CHECK(state_cb_last == 0 && !told_windows && hidden_trim_timer);
+    dispatch_source_t given_back = hidden_trim_timer;
+    state_cb_calls = 0;
+
+    for (int n = 0; n < 7; n++) {
+      if (n < 6) {
+        [parent[MOVED] removeFromSuperview];
+        [w.contentView addSubview:parent[MOVED]];
+      } else {
+        v[ADDED] = hosts_new_canvas(w);
+        ticket[ADDED] = mb_embed_request_presented(v[ADDED].wid);
+        drawn[ADDED] = pw_frames[v[ADDED].wid];
+        shown[ADDED] = unseen_presents[v[ADDED].wid];
+      }
+      for (int i = 0; i < (n < 6 ? ADDED : N); i++) {
+        CHECK(!view_window_shown(v[i]) && v[i].wantFrame && !v[i].embedFallbackSet);
+        [v[i] tick:v[i].link];  // (one come all the same)
+      }
+      if (n != 1) drain_main_queue();
+    }
+    pump_until(^BOOL { return NO; }, 0.15);
+    for (int i = 0; i < N; i++) {
+      // (of the one attached the first frame is built, as of any that is out of sight then, and not presented)
+      CHECK(pw_frames[v[i].wid] == drawn[i] + (i == ADDED) && unseen_presents[v[i].wid] == shown[i]);
+      CHECK(!view_window_shown(v[i]) && !v[i].embedFallbackSet && !told_seen(v[i]));
+    }
+    CHECK(!state_cb_calls && hidden_trim_timer == given_back);
+
+    for (int i = 0; i < N; i++) quiet_link(v[i]).paused = YES;
+    unseen_said(w, 0, NO);
+    for (int i = 0; i < N; i++) CHECK(view_window_shown(v[i]));
+    pump_until(^BOOL {
+      for (int i = 0; i < N; i++)
+        if (unseen_presents[each[i].wid] == showed[i]) return NO;
+      return YES;
+    }, 5.0);
+    pump_until(^BOOL { return NO; }, 0.12);
+    for (int i = 0; i < N; i++) {
+      CHECK(pw_frames[v[i].wid] == drawn[i] + 1 + (i == ADDED) && unseen_presents[v[i].wid] == shown[i] + 1);
+      CHECK(ticket[i] && unseen_ticket[v[i].wid] == ticket[i] && told_seen(v[i]));
+    }
+    CHECK(state_cb_calls == 1 && (state_cb_last & 1) && !hidden_trim_timer);
+    for (int i = 0; i < N; i++) mb_embed_detach(v[i].wid);
+    [w close];
+  }
+
+  // A window that comes to the screen again is waited for anew: one second for every canvas in it, not more for one put
+  // in later, and nothing for one in the covered window beside it.
+  MockStateWindow *w = hosts_window(host), *beside = hosts_window(host);
+  MBView *a = hosts_canvas(w), *b = hosts_canvas(w), *c = hosts_canvas(beside);
+  unseen_said(beside, 0, YES);
+  unseen_said(w, 0, YES);
+  CHECK(!view_window_shown(a) && !view_window_shown(b) && !view_window_shown(c));
+  unseen_said(w, 2, YES);
+  test_media_held += 5;
+  const double from = test_media_held;
+  unseen_said(w, 2, NO);
+  CHECK(view_window_shown(a) && view_window_shown(b) && !view_window_shown(c));
+  test_media_held = from + 0.6;
+  [beside.contentView addSubview:hosts_parent(b)];
+  CHECK(view_window_shown(a) && !view_window_shown(b));
+  [w.contentView addSubview:hosts_parent(b)];
+  MBView *d = hosts_new_canvas(w);
+  test_media_held = from + 0.99;
+  CHECK(view_window_shown(a) && view_window_shown(b) && view_window_shown(d) && !view_window_shown(c));
+  test_media_held = from + 1.01;
+  CHECK(!view_window_shown(a) && !view_window_shown(b) && !view_window_shown(d));
+  for (MBView *v in @[ a, b, c, d ]) mb_embed_detach(v.wid);
+  [w close];
+  [beside close];
+
+  // So is one that was hidden while no canvas was in it, as the window server says (0), or closed (1).
+  for (int closed = 0; closed < 2; closed++) {
+    MockStateWindow *again = hosts_window(host);
+    MBView *v = hosts_canvas(again);
+    NSView *parent = hosts_parent(v);
+    unseen_said(again, 0, YES);
+    unseen_said(again, 0, NO);
+    [parent removeFromSuperview];
+    if (closed) {
+      [again close];
+    } else {
+      again.mockVisible = NO;
+      unseen_said(again, 0, YES);
+    }
+    again.mockVisible = again.mockCovered = YES;
+    [again.contentView addSubview:parent];
+    CHECK(view_window_shown(v));
+    unseen_said(again, 0, YES);
+    CHECK(!view_window_shown(v));
+    mb_embed_detach(v.wid);
+    [again close];
+  }
+  drain_main_queue();
+  state_cb = no_state;
+  told_state = was_told;
+  told_windows = was_windows;
+  mb_cb.frame = pw_frame;
+}
+
+// Into full screen and out of it, each window as its own notifications say, whoever its delegate is and however many
+// canvases are in it: what is in the window changes its size first, the window itself still as large as it was. A frame
+// is asked for, none drawn, nor where the one asked for as the window set out has waited over 0.25 s for a tick
+// (`late`: the main thread held up meanwhile, or the link's display gone), the links then made again; the window's own
+// change, in the same transaction, is drawn at once: one frame a canvas.
+static void test_mac_half_way_to_full_screen(void) {
+  TestClock saved_clock = save_clock();
+  mb_callbacks saved_mb = mb_cb, saved_app = app_cb;
+  int saved_active = win_active;
+  MBView *saved_view = the_view;
+  BOOL saved_embed = embed_mode;
+  double saved_zoom = window_content_zoom;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  id saved_keys = mac_key_up_monitor;
+  int saved_seen = window_seen;
+  void (*saved_state)(int32_t) = state_cb;
+  NSMutableDictionary<NSNumber *, MBWinSlot *> *saved_slots = win_slots;
+  state_cb = NULL;
+  win_slots = nil;
+  win_slots_reset_mirror();
+  the_view = nil;
+  asleep_at = 0;
+  screens_asleep = 0;
+  test_media_held = 100;
+  memset(pw_hz, 0, sizeof pw_hz);
+  wake_met();
+  mb_embed_start(pw_frame, NULL, NULL, NULL, NULL);
+
+  HostDelegate *host = [HostDelegate new];
+  MBAppDelegate *app = [MBAppDelegate new];
+  // An embedder's window with one canvas, with two; the same with the app's delegate; a window of the app's own.
+  for (int kind = 0; kind < 4; kind++) {
+    const BOOL theirs = kind < 2, own = kind == 3;
+    const int n = kind == 1 || kind == 2 ? 2 : 1;
+    MockStateWindow *w = nil;
+    MBView *v[2] = {nil, nil};
+    if (own) {
+      MBWinSlot *slot = nil;
+      MockQuietLink *link = nil;
+      v[0] = pw_surface(5, &w, &slot, &link);
+      w.releasedWhenClosed = NO;
+      w.delegate = app;
+      embed_mode = slot.embedded = NO;
+    } else {
+      w = hosts_window(theirs ? host : app);
+      for (int k = 0; k < n; k++) v[k] = hosts_canvas(w);
+    }
+    CHECK(w.delegate == (theirs ? (id)host : (id)app));
+
+    for (int i = 0; i < 4; i++) {
+      const BOOL out = i & 1, late = i >> 1;
+      const NSSize from = w.frame.size, to = NSMakeSize(out ? 480 : 600, out ? 180 : 270);
+      const int heard = host.heard;
+      const double asked = test_media_held += 1;
+      for (int k = 0; k < n; k++) [v[k] requestFrame];
+      full_screen_said(w, out, NO);
+      test_media_held += late ? 0.251 : 0.249;
+      id<MBDisplayLink> link[2] = {v[0].link, v[1].link};
+      for (int k = 0; k < n; k++) CHECK(v[k].wantFrame && v[k].linkAskedAt == asked);
+      v[0].standaloneWatchdogArmed = NO;
+      for (int k = 0; k < n; k++) {
+        CHECK(sized_asked(v[k], from.width / n, from.height + 28));
+        CHECK((v[k].link != link[k]) == late && v[k].linkAskedAt == (late ? test_media_held : asked));
+      }
+      CHECK(!own || v[0].standaloneWatchdogArmed);
+      [w setFrame:NSMakeRect(0, 0, to.width, to.height) display:NO];
+      for (int k = 0; k < n; k++) CHECK(sized_drawn(v[k], to.width / n, to.height));
+      full_screen_said(w, out, YES);
+      CHECK(host.heard == heard + (theirs ? 2 : 0));
+    }
+
+    // Its move over, the window as large as it set out: a size is drawn at once again. It is there (as large as the
+    // screen before it went); or it did not go, which its delegate alone hears: an embedder's window is taken to stay
+    // as it was after three seconds, the frames asked for till then its link's; or it has closed.
+    for (int i = 0; i < 5; i++) {
+      const BOOL out = i & 1;
+      const int end = i >> 1;
+      const double from = test_media_held += 1;
+      full_screen_said(w, out, NO);
+      for (int k = 0; k < n; k++) CHECK(sized_asked(v[k], 100, 100 + i));
+      if (end == 0) {
+        full_screen_said(w, out, YES);
+      } else if (end == 2) {
+        [w close];
+        w.mockVisible = YES;
+      } else if (theirs) {
+        test_media_held = from + 2.9;
+        for (int k = 0; k < n; k++) CHECK(sized_asked(v[k], 100, 110 + i));
+        [v[0] tick:v[0].link];
+        CHECK(!v[0].wantFrame && pw_size[v[0].wid].height == 110 + i);
+        test_media_held = from + 3.1;
+      } else {
+        if (out) [app windowDidFailToExitFullScreen:w];
+        else [app windowDidFailToEnterFullScreen:w];
+        CHECK(v[0].wantFrame);
+        // (the frame asked for, its link not come for over 0.25 s, drawn as the next is asked for)
+        test_media_held += 0.251;
+        [v[0] requestFrame];
+        CHECK(!v[0].wantFrame);
+      }
+      for (int k = 0; k < n; k++) CHECK(sized_drawn(v[k], 120, 120 + i));
+    }
+
+    embed_mode = YES;
+    for (int k = 0; k < n; k++) mb_embed_detach(v[k].wid);
+    [w close];
+  }
+
+  // A window that does not go after all, its links made again on the way for canvas `a` and none of them come since:
+  // each canvas in it has its frame all the same, once, as large as it is. Canvas `b` waited for one of its own as they
+  // were made again, or for none, its link running for the run's wake alone (`woken`).
+  for (int i = 0; i < 8; i++) {
+    const BOOL out = i & 1, second = (i >> 1) & 1, woken = i >> 2;
+    MockStateWindow *w = hosts_window(host);
+    MBView *x = hosts_canvas(w), *y = hosts_canvas(w), *a = second ? y : x, *b = second ? x : y;
+    test_media_held += 1;
+    [a requestFrame];
+    if (woken) mb_host_wake_after(60000);
+    else [b requestFrame];
+    full_screen_said(w, out, NO);
+    test_media_held += 0.251;
+    id<MBDisplayLink> was[2] = {a.link, b.link};
+    CHECK(sized_asked(a, 230, 170 + i) && sized_asked(b, 231, 170 + i));
+    CHECK(a.link != was[0] && b.link != was[1]);
+    quiet_link(a);
+    quiet_link(b);
+    const int before[2] = {pw_frames[a.wid], pw_frames[b.wid]};
+    pump_until(^BOOL { return !a.wantFrame && !b.wantFrame; }, 5.0);
+    pump_until(^BOOL { return NO; }, 0.15);
+    CHECK(pw_frames[a.wid] == before[0] + 1 && NSEqualSizes(pw_size[a.wid], NSMakeSize(230, 170 + i)));
+    CHECK(pw_frames[b.wid] == before[1] + 1 && NSEqualSizes(pw_size[b.wid], NSMakeSize(231, 170 + i)));
+    wake_met();
+    mb_embed_detach(a.wid);
+    mb_embed_detach(b.wid);
+    [w close];
+  }
+
+  // A canvas whose link comes while it waits for a frame and draws none: this refresh's was drawn already, with the
+  // window (`why` 0); the one before still waits for its drawable (1), so it does for the run's wake (2); a present is
+  // under way (3). Its frame is drawn all the same, once, by the timer set as it began to wait: the link comes no more,
+  // or comes again and again like that and never puts it off. Where the link drew it (4) the timer draws none.
+  for (int why = 0; why < 5; why++) {
+    NSMutableArray<MockStateWindow *> *w = [NSMutableArray new];
+    NSMutableArray<MBView *> *v = [NSMutableArray new];
+    int before[4];
+    void (^tick)(MBView *) = ^(MBView *c) {
+      render_present_busy[c.wid] = why == 1 || why == 2;
+      present_now_depth += why == 3;
+      [c tick:c.link];
+      present_now_depth -= why == 3;
+      render_present_busy[c.wid] = 0;
+    };
+    test_media_held += 1;
+    for (int i = 0; i < 4; i++) {
+      [w addObject:hosts_window(host)];
+      [v addObject:hosts_canvas(w[i])];
+    }
+    for (int i = 0; i < 4; i++) {
+      MockQuietLink *l = quiet_link(v[i]);
+      l.timestamp = test_media_held;
+      l.targetTimestamp = test_media_held + 1 / 60.0;
+      CHECK(sized_drawn(v[i], 230, 150 + i) && v[i].drawnWithWindowTarget == l.targetTimestamp);
+      before[i] = pw_frames[v[i].wid];
+      full_screen_said(w[i], i & 1, NO);
+      if (why != 2) CHECK(sized_asked(v[i], 231, 150 + i));
+      if (why) l.timestamp += 1 / 60.0, l.targetTimestamp += 1 / 60.0;
+    }
+    if (why == 2) mb_host_wake_after(1);
+    for (int i = 0; i < 4; i++) {
+      tick(v[i]);
+      CHECK(pw_frames[v[i].wid] == before[i] + (why == 4) && v[i].wantFrame == (why != 4));
+    }
+    pump_until(^BOOL {
+      for (int i = 2; i < 4; i++)
+        if (v[i].wantFrame) tick(v[i]);
+      return !v[0].wantFrame && !v[1].wantFrame && !v[2].wantFrame && !v[3].wantFrame;
+    }, 5.0);
+    for (MBView *c in v) CHECK(!c.wantFrame);
+    pump_until(^BOOL { return NO; }, 0.15);
+    for (int i = 0; i < 4; i++) {
+      CHECK(pw_frames[v[i].wid] == before[i] + 1 && NSEqualSizes(pw_size[v[i].wid], v[i].frame.size));
+      mb_embed_detach(v[i].wid);
+      [w[i] close];
+    }
+  }
+
+  test_mac_embed_unseen(host);
+  test_mac_embed_window_word(host);
+
+  // A canvas goes by the window it is in: one taken out of a window half way there, one brought into it, one made in
+  // it, and one made elsewhere under the number of one let go half way.
+  MockStateWindow *going = hosts_window(host), *still = hosts_window(host);
+  MBView *a = hosts_canvas(going), *b = hosts_canvas(still);
+  test_media_held += 1;
+  full_screen_said(going, NO, NO);
+  CHECK(sized_asked(a, 200, 100) && sized_drawn(b, 200, 100));
+  [still.contentView addSubview:hosts_parent(a)];
+  [going.contentView addSubview:hosts_parent(b)];
+  MBView *c = hosts_canvas(going);
+  CHECK(sized_drawn(a, 210, 100) && sized_asked(b, 210, 100) && sized_asked(c, 210, 100));
+  const int32_t number = b.wid;
+  CHECK(b.embedFallbackSet);
+  mb_embed_detach(number);
+  CHECK(!b.wantFrame && !b.embedFallbackSet);
+  b = hosts_canvas(still);
+  CHECK(b.wid == number && sized_drawn(b, 220, 100) && sized_asked(c, 220, 100));
+  full_screen_said(going, NO, YES);
+  CHECK(sized_drawn(c, 230, 100));
+  mb_embed_detach(a.wid);
+  mb_embed_detach(b.wid);
+  mb_embed_detach(c.wid);
+  [going close];
+  [still close];
+
+  wake_met();
+  if (!saved_keys) {
+    [NSEvent removeMonitor:mac_key_up_monitor];
+    mac_key_up_monitor = nil;
+  }
+  win_slots = saved_slots;
+  win_slots_reset_mirror();
+  win_active = saved_active;
+  the_view = saved_view;
+  embed_mode = saved_embed;
+  window_content_zoom = saved_zoom;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  mb_cb = saved_mb;
+  app_cb = saved_app;
+  window_seen = saved_seen;
+  state_cb = saved_state;
+  restore_clock(saved_clock);
 }
 
 // Wave 8: the run's one wake timer, moved as a wake is put off frame after frame and come once, for the last; stopped
@@ -14912,6 +15660,7 @@ int main(int argc, char **argv) {
       CHECK(v0.drawnFor == 60000);
       v0.drawnFor = live_drawn;
       restore_clock(live);
+      test_mac_half_way_to_full_screen();
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();
       test_first_press_by_window();

@@ -115,6 +115,9 @@ typedef struct {
   // (the presenting queue waiting on nextDrawable for the window's frame: draw_frame off the main thread alone; read
   // by mb_render_present_busy_of)
   atomic_int waiting_drawable;
+  // when a frame of its was last shown with the main thread's transaction for its own sake, s (apple_render.m
+  // tx_rest_s)
+  double with_tx_at;
   atomic_int missed;
   atomic_int gpu_failed;
   atomic_int gpu_fail_streak;

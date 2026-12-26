@@ -122,7 +122,11 @@ static int go_back(int wid);
 @property(nonatomic) NSInteger cachedRawScreenMaxHz;
 @property(nonatomic) int cachedLowPower;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
-@property(nonatomic) BOOL wantFrame;
+@property(nonatomic) BOOL wantFrame;  // a frame of it waited for: asked for and not drawn yet (setWantFrame:)
+// the timer that draws the frame an embedded canvas waits for where its link does not (embed_fallback_sync), made as it
+// is first needed, and whether it is set
+@property(nonatomic, strong) dispatch_source_t embedFallback;
+@property(nonatomic) BOOL embedFallbackSet;
 @property(nonatomic) CFTimeInterval drawnWithWindowTarget;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
 @property(nonatomic) double lastTick;  // when this view's previous continuous frame began (-1: none)
@@ -154,6 +158,7 @@ static int go_back(int wid);
 @property(nonatomic) BOOL imeOwed;
 @property(nonatomic) BOOL standaloneWatchdogArmed;
 - (void)drawFrame;
+- (void)embedSeenSoon;
 @end
 
 // The view of the window drawn or handing input now (win_use: the first's between them), and its box below.
@@ -277,10 +282,6 @@ static NSView *the_box;
 // (brought out (shown, to the front) by the app or the run till then, MB_HOST_MEDIA_TIME's: before the window server
 // says it is uncovered, the window is not taken for hidden and what it draws is not given back (tell_state); 0 none)
 @property(nonatomic) CFTimeInterval revealUntil;
-// an embedded surface's window just put on the screen, or the surface just put in it: till when the window server's
-// first word of it (occlusion) is waited for, the surface taken as seen meanwhile (window_uncovered); 0: said, or
-// waited for long enough
-@property(nonatomic) CFTimeInterval occWordBy;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
 // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0 for
@@ -967,6 +968,7 @@ static BOOL displays_off(void) { return asleep_at != 0 || screens_asleep != 0; }
 static BOOL sleep_holds_links(void) { return displays_off() && !looked_at_run(); }
 static BOOL view_window_shown(MBView *v);
 static inline BOOL view_window_shown_slot(MBView *v, MBWinSlot *slot);
+static BOOL window_is_seen(NSWindow *w);
 static const char *script;
 
 #ifndef MB_HOST_MEDIA_TIME
@@ -1559,22 +1561,29 @@ static void mac_embed_hit_button_up(int32_t wid, NSEvent *e) {
 }
 @end
 
-static void defer_embed_link_recovery(MBView *v, CFTimeInterval asked, BOOL rebind_link, BOOL retry_delayed) {
+// Whether embedded canvas `v` is to be drawn now, by itself: a frame of it is waited for (wantFrame) and the canvas is
+// seen (window_is_seen). The one rule for each frame drawn later than it was asked for: the timer below, as it is set,
+// as it comes and as it is put off, and a link's recovery put off to after a key; a tick of the link asks the same of
+// the window (view_window_shown). What the host has drawn there and then (mb_embed_present_now) does not go by it, nor
+// does what is built with nothing presented (embed_away_frame). A canvas hidden in its window is drawn as ever.
+static BOOL embed_may_draw(MBView *v) {
+  MBWinSlot *slot = embed_mode && v.wid > 0 ? win_slot_of(v.wid) : nil;
+  return v.wantFrame && slot.view == v && v.window && (window_is_seen(v.window) || looked_at_run());
+}
+
+static void defer_embed_link_recovery(MBView *v, CFTimeInterval asked, BOOL retry_delayed) {
   if (!v || !embed_mode || v.wid <= 0) return;
   __weak MBView *wv = v;
   void (^run)(void) = ^{
     MBView *sv = wv;
-    if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window || win_slot_of(sv.wid).view != sv) return;
-    if (rebind_link && (!view_window_shown(sv) || sleep_holds_links())) return;
+    if (!sv || sv.linkAskedAt != asked || !embed_may_draw(sv)) return;
     if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
-      defer_embed_link_recovery(sv, asked, rebind_link, YES);
+      defer_embed_link_recovery(sv, asked, YES);
       return;
     }
-    if (rebind_link) {
-      rebind_all_links_for(sv);
-      frame_late = 0;
-      sv.lastTick = -1.0;
-    }
+    rebind_all_links_for(sv);
+    frame_late = 0;
+    sv.lastTick = -1.0;
     [sv drawFrame];
   };
   if (retry_delayed) {
@@ -1583,6 +1592,42 @@ static void defer_embed_link_recovery(MBView *v, CFTimeInterval asked, BOOL rebi
   } else {
     dispatch_async(dispatch_get_main_queue(), run);
   }
+}
+
+// A frame an embedded canvas has waited for 100 ms is drawn without its link. Its timer is set as the canvas is to be
+// drawn (embed_may_draw) and stopped as it no longer is, by whatever changes that: a frame asked for or drawn
+// (setWantFrame:), its window or the views over it (embedSeenSoon), the displays' sleep (pause_all_links,
+// rebind_all_links_for). Where nothing changed nothing is done: a link that comes and draws nothing (this refresh's
+// frame drawn already with the window, the one before still without its drawable) or is made anew neither stops the
+// timer nor puts it off. A canvas nobody sees has none: its frame is waited for still, drawn once as it is seen again.
+static void embed_fallback_come(MBView *v) {
+  if (!v.embedFallbackSet) return;
+  if (!embed_may_draw(v)) {  // (not seen any more, its window's word of that yet to come)
+    v.embedFallbackSet = NO;
+    return;
+  }
+  if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {  // (never inside these: once they are over)
+    dispatch_source_set_timer(v.embedFallback, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
+                              DISPATCH_TIME_FOREVER, 0);
+    return;
+  }
+  v.embedFallbackSet = NO;
+  [v drawFrame];
+}
+
+static void embed_fallback_sync(MBView *v) {
+  BOOL set = embed_may_draw(v);
+  if (set == v.embedFallbackSet) return;
+  if (!v.embedFallback) {
+    __weak MBView *weak = v;
+    v.embedFallback = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(v.embedFallback, ^{ embed_fallback_come(weak); });
+    dispatch_activate(v.embedFallback);
+  }
+  v.embedFallbackSet = set;
+  dispatch_source_set_timer(v.embedFallback,
+                            set ? dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC) : DISPATCH_TIME_FOREVER,
+                            DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
 }
 
 static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
@@ -1621,6 +1666,134 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
                  });
 }
 
+// Going into full screen and out of it AppKit changes the size of what is in a window twice in one transaction: the
+// title bar's room given or taken back, the window as large as it was, and then with the window's own size. A frame
+// drawn and presented for each let the first be seen for a refresh or two, stretched to the size of the second.
+//
+// Each window on its way and its size as it set out, as its own notifications say: whoever its delegate is (a host's
+// own, of a window that canvases are embedded in) and however many canvases are in it. One that did not get there says
+// so to its delegate alone: of a host's it is taken to be over after MB_FULL_SCREEN_MOVE_S.
+#define MB_FULL_SCREEN_MOVE_S 3.0
+@interface MBFullScreenMove : NSObject
+@property(nonatomic) NSSize from;
+@property(nonatomic) double at;
+@end
+@implementation MBFullScreenMove
+@end
+static NSMapTable<NSWindow *, MBFullScreenMove *> *full_screen_moves;  // (no window kept by it)
+
+// Window `w` sets out for full screen or back from it (`on`), or its move is over.
+static void full_screen_move(NSWindow *w, BOOL on) {
+  if (!on) {
+    [full_screen_moves removeObjectForKey:w];
+    return;
+  }
+  MBFullScreenMove *m = [MBFullScreenMove new];
+  m.from = w.frame.size;
+  m.at = MB_HOST_MEDIA_TIME();
+  [full_screen_moves setObject:m forKey:w];
+}
+
+static void watch_full_screen_moves(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    full_screen_moves = [NSMapTable weakToStrongObjectsMapTable];
+    NSDictionary<NSNotificationName, NSNumber *> *said = @{
+      NSWindowWillEnterFullScreenNotification : @YES,
+      NSWindowWillExitFullScreenNotification : @YES,
+      NSWindowDidEnterFullScreenNotification : @NO,
+      NSWindowDidExitFullScreenNotification : @NO,
+      NSWindowWillCloseNotification : @NO,
+    };
+    for (NSNotificationName name in said) {
+      BOOL on = said[name].boolValue;
+      [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+        if ([n.object isKindOfClass:NSWindow.class]) full_screen_move(n.object, on);
+      }];
+    }
+  });
+}
+
+static BOOL half_way_to_full_screen(NSWindow *w) {
+  MBFullScreenMove *m = w ? [full_screen_moves objectForKey:w] : nil;
+  return m && NSEqualSizes(w.frame.size, m.from) && MB_HOST_MEDIA_TIME() - m.at < MB_FULL_SCREEN_MOVE_S;
+}
+
+// Of a window just put on the screen the window server has said nothing yet, which reads as covered (occlusionState);
+// of one that opens behind another, or on a locked screen, it never says anything. So for a window that embedded
+// surfaces are in its first word is waited for, MB_EMBED_OCC_WORD, and the window is seen meanwhile (window_is_seen):
+// else the app was told it is hidden as each surface began and shown again a moment later, a frame of every surface
+// drawn for each.
+//
+// The wait is the window's, the same for every surface in it and whenever each was put there. It begins as the window
+// comes to the screen (isVisible, as last looked at) and is over with the server's word or its time, never begun again
+// while the window stays there. A surface moved out of a window that is covered and into it again, or attached to it
+// then, is covered with those beside it.
+//
+// How long (s): the word takes 30 ms on an idle machine, over half a second on one with every core busy.
+#define MB_EMBED_OCC_WORD 1.0
+@interface MBWindowWord : NSObject
+@property(nonatomic) BOOL shown;                // on the screen, as last looked at
+@property(nonatomic) CFTimeInterval occWordBy;  // till when the word is waited for (0: said, or waited for long enough)
+@property(nonatomic) BOOL seen;                 // there and not covered whole, as last said (till then as first looked at)
+@end
+@implementation MBWindowWord
+@end
+static NSMapTable<NSWindow *, MBWindowWord *> *window_words;  // (no window kept by it)
+
+// Window `w` looked at: a surface put in it, the window shown or hidden, or the window server's word of it (`said`).
+static void window_looked_at(NSWindow *w, BOOL said) {
+  if (!w) return;
+  const BOOL shown = w.isVisible, seen = shown && (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+  MBWindowWord *word = [window_words objectForKey:w];
+  if (!word) {
+    if (!window_words) window_words = [NSMapTable weakToStrongObjectsMapTable];
+    word = [MBWindowWord new];
+    word.seen = seen && !said;
+    [window_words setObject:word forKey:w];
+  }
+  const BOOL came = shown && !word.shown, again = said && seen && !word.seen;
+  word.shown = shown;
+  if (said || !shown) word.seen = seen;
+  if (said || !shown || seen) {
+    word.occWordBy = 0;
+    // (seen again: the displays, though their waking was never said, are awake where the system has them so)
+    if (again) clear_stale_sleep_if_active(w);
+    return;
+  }
+  if (!came) return;
+  const CFTimeInterval by = MB_HOST_MEDIA_TIME() + MB_EMBED_OCC_WORD;
+  word.occWordBy = by;
+  // (none come: what the app is told looked at again, for each surface in the window)
+  __weak NSWindow *weak = w;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MB_EMBED_OCC_WORD + 0.02) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   NSWindow *of = weak;
+                   MBWindowWord *now = of ? [window_words objectForKey:of] : nil;
+                   if (!now || now.occWordBy != by) return;
+                   now.occWordBy = 0;
+                   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+                     (void)k;
+                     if (slot.embedded && slot.view.window == of) [slot.view embedSeenSoon];
+                   });
+                 });
+}
+
+// (every window's word, one said while no surface is in it too; a closed one, should it be shown again, begins anew)
+static void watch_window_words(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSNotificationCenter *told = NSNotificationCenter.defaultCenter;
+    [told addObserverForName:NSWindowDidChangeOcclusionStateNotification object:nil queue:nil
+                  usingBlock:^(NSNotification *n) {
+      if ([n.object isKindOfClass:NSWindow.class]) window_looked_at(n.object, YES);
+    }];
+    [told addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+      if ([n.object isKindOfClass:NSWindow.class]) [window_words removeObjectForKey:n.object];
+    }];
+  });
+}
+
 @implementation MBView
 
 - (instancetype)initWithFrame:(NSRect)f {
@@ -1642,6 +1815,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   self.drawnFor = -1;
   self.wantsLayer = YES;
   self.mirror = @"";
+  watch_full_screen_moves();
   [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypeString ]];
   // (what the system's Services are handed: the words selected, validRequestorForSendType:returnType:)
   static dispatch_once_t services_once;
@@ -1817,9 +1991,6 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 // host only with the frame the first input asked for, that input lost to it. The window's `visible` is watched while
 // the surface is in it, and a frame asked for as the window is shown (as a window of ours is, uncovered).
 static void *const window_visible_watched = (void *)&window_visible_watched;
-// How long the window server's first word of a window just shown is waited for (s): 30 ms on an idle machine, over
-// half a second on one with every core busy.
-#define MB_EMBED_OCC_WORD 1.0
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   if (!w) {
@@ -1847,8 +2018,9 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 // What an embedded surface's window or the views over it in the host do (minimized, covered, shown, hidden) changes
 // whether the surface is seen: its web views and the app told what it is now, once, just after the host's own step (it
-// may be moving its views about, and what is told runs the app).
+// may be moving its views about, and what is told runs the app). The timer of its frame goes by it at once.
 - (void)embedSeenSoon {
+  embed_fallback_sync(self);
   if (self.embedSeenDue || !embed_mode || self.wid <= 0) return;
   self.embedSeenDue = YES;
   __weak MBView *weak = self;
@@ -1871,31 +2043,9 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   });
 }
 
-// The surface's window is on the screen and the window server has not said yet whether it is seen: its word waited
-// for (window_uncovered), and what the app is told looked at again should none come (a screen locked, a window that
-// opens behind another: nothing is told of it).
-- (void)embedAwaitOcclusion {
-  MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
-  NSWindow *w = self.window;
-  if (!slot || !slot.embedded || slot.view != self) return;
-  slot.occWordBy = 0;
-  if (!w.isVisible || (w.occlusionState & NSWindowOcclusionStateVisible)) return;
-  CFTimeInterval by = MB_HOST_MEDIA_TIME() + MB_EMBED_OCC_WORD;
-  slot.occWordBy = by;
-  __weak MBView *weak = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MB_EMBED_OCC_WORD + 0.02) * NSEC_PER_SEC)),
-                 dispatch_get_main_queue(), ^{
-                   MBView *v = weak;
-                   MBWinSlot *now = v ? win_slot_of(v.wid) : nil;
-                   if (!now || now.view != v || now.occWordBy != by) return;
-                   now.occWordBy = 0;
-                   [v embedSeenSoon];
-                 });
-}
-
 - (void)hostWindowTold:(NSNotification *)n {
   if (n.object != self.window) return;
-  if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]) win_slot_of(self.wid).occWordBy = 0;
+  window_looked_at(self.window, [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]);
   if (self.window.occlusionState & NSWindowOcclusionStateVisible) self.embedSeenFrame = YES;
   [self embedSeenSoon];
 }
@@ -1906,7 +2056,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     return;
   }
   if (o != self.window) return;
-  [self embedAwaitOcclusion];
+  window_looked_at(self.window, NO);
   if (self.window.visible) self.embedSeenFrame = YES;
   [self embedSeenSoon];
 }
@@ -1940,7 +2090,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (embed_mode && self.wid > 0) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (slot) slot.win = self.window;
-    [self embedAwaitOcclusion];
+    if (slot.embedded) window_looked_at(self.window, NO);
     [self embedSeenSoon];
   }
   if (!self.window) {
@@ -1974,6 +2124,15 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   self.drawnWithWindowAt = 0;
   _link = link;
   _linkIsFallback = [(id)link isKindOfClass:MBFallbackDisplayLink.class];
+}
+
+- (void)setWantFrame:(BOOL)want {
+  _wantFrame = want;
+  embed_fallback_sync(self);
+}
+
+- (void)dealloc {
+  if (_embedFallback) dispatch_source_cancel(_embedFallback);
 }
 
 - (void)requestFrame {
@@ -2025,46 +2184,30 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
   // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn; never
   // synchronously inside keyDown: defer recovery until the key event unwinds so AppKit IME/key callbacks cannot
-  // trigger an unrequested frame.)
+  // trigger an unrequested frame; nor half way to full screen (half_way_to_full_screen), where the window's own size
+  // comes next and is drawn at once: this one is only asked for, of the new link.)
   if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0) {
     if (!cur_key_down_active) {
       rebind_all_links_for(self);
       frame_late = 0;
       self.lastTick = -1.0;
-      [self drawFrame];
-      return;
-    }
-    if (embed_mode && self.wid > 0) {
-      defer_embed_link_recovery(self, self.linkAskedAt, YES, NO);
+      if (!half_way_to_full_screen(self.window)) {
+        [self drawFrame];
+        return;
+      }
+      self.linkAskedAt = 0;
+    } else if (embed_mode && self.wid > 0) {
+      defer_embed_link_recovery(self, self.linkAskedAt, NO);
     }
   }
-  BOOL newlyAsked = (self.linkAskedAt <= 0);
   if (shown) {
-    if (newlyAsked) self.linkAskedAt = now;
+    if (self.linkAskedAt <= 0) self.linkAskedAt = now;
   } else {
     self.linkAskedAt = 0;
   }
   apply_link_rate(self);
   self.link.paused = NO;
-  if (shown && embed_mode && self.wid > 0 && newlyAsked) {
-    CFTimeInterval asked = self.linkAskedAt;
-    __weak MBView *wv = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)),
-                   dispatch_get_main_queue(), ^{
-                     MBView *sv = wv;
-                     if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window ||
-                         win_slot_of(sv.wid).view != sv) {
-                       return;
-                     }
-                     if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
-                       defer_embed_link_recovery(sv, asked, NO, NO);
-                       return;
-                     }
-                     [sv drawFrame];
-                   });
-  } else if (shown && !embed_mode) {
-    arm_standalone_link_watchdog(self, 0);
-  }
+  if (shown && !embed_mode) arm_standalone_link_watchdog(self, 0);
 }
 
 - (void)setFrameSize:(NSSize)s {
@@ -2272,10 +2415,11 @@ static BOOL valid_link_target(CFTimeInterval target, CFTimeInterval ts, CFTimeIn
 // the window shows what the window has as it changes: drawn later, it showed the last frame (the full screen layout
 // on the way out of it, stretched) and the window's own layout came once it was back, a jump after the move. Not in a
 // settled or recorded run (their frames are their clock's), nor in the app's own frame (a size it set), nor before the
-// window is shown: a frame asked for, as before.
+// window is shown, nor half way to full screen (half_way_to_full_screen): a frame asked for, as before.
 - (void)drawWithWindow {
   MB_VIEW_IN();
-  if (settle || record_dir || in_app_frame || present_now_depth > 0 || !self.window.visible) {
+  if (settle || record_dir || in_app_frame || present_now_depth > 0 || !self.window.visible ||
+      half_way_to_full_screen(self.window)) {
     [self requestFrame];
     return;
   }
@@ -7492,7 +7636,8 @@ static void held_shown(MBView *v) {
 // Whether `v`'s window should render/present right now: excludes hidden, miniaturized, occluded, or asleep windows
 // even when another window in the process is visible (so an occluded window never blocks the shared Metal `present_q`
 // on `[CAMetalLayer nextDrawable]` or trips the 250 ms wedged-link rebind watchdog). Preserves scripted/offscreen runs
-// (`looked_at_run`) and first-frame reveal draws (`v.held`, or window 0 prior to `window_shown_now`).
+// (`looked_at_run`) and first-frame reveal draws (`v.held`, or window 0 prior to `window_shown_now`). An embedded
+// surface goes by what its app is told of its window (window_is_seen), but inside its own synchronous present.
 // (`slot`: v's window's slot, win_slot_of(v.wid), where the caller has it already)
 static inline BOOL view_window_shown_slot(MBView *v, MBWinSlot *slot) {
   if (looked_at_run()) return YES;
@@ -7503,15 +7648,17 @@ static inline BOOL view_window_shown_slot(MBView *v, MBWinSlot *slot) {
   if (displays_off()) return NO;
   NSWindow *w = v.window;
   if (w && !w.isMiniaturized && slot && slot.presentNow) return YES;
+  if (slot && slot.embedded) return window_is_seen(w);
   if (!w || !w.isVisible || w.isMiniaturized) return NO;
-  if (slot && (slot.revealing || slot.embedded)) return YES;
+  if (slot && slot.revealing) return YES;
   if (v.wid == 0 && !window_seen) return NO;
   return mac_window_occ_visible(w, slot);
 }
 static BOOL view_window_shown(MBView *v) { return view_window_shown_slot(v, v ? win_slot_of(v.wid) : nil); }
 
 // Whether the active window's current frame is hidden for journal/telemetry accounting (window op 7: frame_hidden).
-// Excludes render-only exemptions (`v.held`, `slot.revealing`, `slot.embedded`) handled by `view_window_shown()`.
+// Excludes render-only exemptions (`v.held`, `slot.revealing`, a window's first word waited for) handled by
+// `view_window_shown()`.
 static int active_window_hidden(void) {
   if (looked_at_run()) return 0;
   if (displays_off()) return 1;
@@ -7522,30 +7669,27 @@ static int active_window_hidden(void) {
   return (!w.isVisible || w.isMiniaturized || !mac_window_occ_visible(w, slot)) ? 1 : 0;
 }
 
-// Whether window `w`, on the screen, is seen as the window server has it (occlusion). Of a window just shown it has said
-// nothing yet, which reads as covered: an embedded surface (`slot`) is seen till it says so, as its frames are drawn
-// (view_window_shown_slot). Else the app was told it is hidden as each surface began and shown again a moment later,
-// a frame of every surface drawn for each.
-static BOOL window_uncovered(NSWindow *w, MBWinSlot *slot) {
+// Whether window `w` is seen: on the screen, not minimized, the displays awake, and not covered whole, as the window
+// server has it (occlusion), or its first word of it still waited for (window_looked_at).
+static BOOL window_is_seen(NSWindow *w) {
+  if (!w || displays_off() || !w.isVisible || w.isMiniaturized) return NO;
   if (w.occlusionState & NSWindowOcclusionStateVisible) return YES;
-  return slot && slot.embedded && slot.win == w && slot.occWordBy > MB_HOST_MEDIA_TIME();
+  return [window_words objectForKey:w].occWordBy > MB_HOST_MEDIA_TIME();
 }
 
 // What the app is told of window `w` (op 8, tell_state): 1 while it is shown (not hidden, minimized or covered, the
 // displays awake), | 2 while it is also the key window of the app in front.
-static int window_state_bits_of(NSWindow *w, MBWinSlot *of) {
-  if (!w || displays_off()) return 0;
-  if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, of)) return 0;
+static int window_state_bits(NSWindow *w) {
+  if (!window_is_seen(w)) return 0;
   MBWinSlot *slot = slot_of_window(w);
   BOOL focused = (slot && slot.panel) ? w.isKeyWindow : (MB_APP_IS_ACTIVE() && w.isKeyWindow);
   return 1 | (focused ? 2 : 0);
 }
-static int window_state_bits(NSWindow *w) { return window_state_bits_of(w, nil); }
 // The same of slot `slot`'s: an embedded surface the host has hidden in its window (itself or a view it is in) is not
 // shown.
 static int slot_state_bits(MBWinSlot *slot) {
   if (slot.embedded && slot.view.isHiddenOrHasHiddenAncestor) return 0;
-  return window_state_bits_of(slot.win, slot);
+  return window_state_bits(slot.win);
 }
 
 static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
@@ -7794,6 +7938,7 @@ static void pause_all_links(void) {
     v.link.paused = YES;
     v.linkAskedAt = 0;
     v.lastTick = -1.0;
+    embed_fallback_sync(v);
   }
 }
 
@@ -7860,10 +8005,12 @@ static void rebind_all_links_for(MBView *skip_watchdog) {
     if (!embed_mode && !hold && v.wantFrame && shown && v != skip_watchdog) {
       arm_standalone_link_watchdog(v, 0);
     }
+    embed_fallback_sync(v);
   }
 }
 
 static void say_shown(uint64_t since) {
+  if (embed_mode) return;  // (its host's to say, whose run it is)
   double away = (MB_HOST_MONO_NS() - since) / 1e6;
   say_system(@{@"shown" : @{@"away" : @(away)}});
 }
@@ -8090,6 +8237,7 @@ static void full_screen_did_exit(NSWindow *w) {
 
 static void full_screen_did_fail_enter(NSWindow *w) {
   MBWinSlot *slot = slot_of_window(w);
+  full_screen_move(w, NO);
   slot.fullScreenEntering = NO;
   slot.fullScreenExiting = NO;
   full_screen_going(w, false);
@@ -8100,6 +8248,7 @@ static void full_screen_did_fail_enter(NSWindow *w) {
 
 static void full_screen_did_fail_exit(NSWindow *w) {
   MBWinSlot *slot = slot_of_window(w);
+  full_screen_move(w, NO);
   BOOL was_pending_hide = slot && slot.hideAfterFullScreenExit;
   slot.fullScreenEntering = NO;
   slot.fullScreenExiting = NO;
@@ -8583,9 +8732,13 @@ static void network_start(void) {
   nw_path_monitor_start(network_monitor);
 }
 
-// The Mac asleep and awake again: how long, to the app (a sleep whose start was not seen is taken as a minute's, as
-// the desktop app's followSleep), and the window's shown state and frame with it
-static void watch_sleep(void) {
+// The Mac or its displays asleep and awake again: how long, to the app (a sleep whose start was not seen is taken as a
+// minute's, as the desktop app's followSleep), and the window's shown state and frame with it. In an embedder's run too
+// (mb_embed_start), where no canvas is drawn meanwhile: watched once.
+static void watch_displays(void) {
+  static BOOL watched;
+  if (watched) return;
+  watched = YES;
   NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
   [ws addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
@@ -8604,6 +8757,7 @@ static void watch_sleep(void) {
                 asleep_at = 0;
                 woke_said_at = 0;
                 NSWindow *w = win_slot_of(0).win ?: the_view.window;
+                for (int k = 1; !w && k < MB_WINS; k++) w = win_slot_of(k).win;  // (an embedder's: a canvas's)
                 if (screens_asleep && (!w || MB_HOST_DISPLAY_ACTIVE(w))) screens_asleep = 0;
                 trim_all_renders(YES);
                 if (!already_said) say_shown(since);
@@ -8619,13 +8773,6 @@ static void watch_sleep(void) {
                 pause_all_links();
                 tell_state();
               }];
-  [ws addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-              usingBlock:^(NSNotification *n) {
-                (void)n;
-                mac_pinch_cancel_all();
-                mac_pointer_lock_release();
-                tell_state();
-              }];
   [ws addObserverForName:NSWorkspaceScreensDidWakeNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
                 uint64_t since = asleep_at;
@@ -8639,6 +8786,19 @@ static void watch_sleep(void) {
                 rebind_all_links();
                 tell_state_with_rebind(YES);
                 mb_host_request_frame();
+              }];
+}
+
+// What an app's own run hears of the Mac besides: its Space changed, its session about to end.
+static void watch_sleep(void) {
+  watch_displays();
+  NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
+  [ws addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                mac_pinch_cancel_all();
+                mac_pointer_lock_release();
+                tell_state();
               }];
   [ws addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
@@ -10038,6 +10198,9 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
   mb_render_set_presented_hook(embed_presented);
   mb_render_set_retry_hook(retry_window);
   mac_install_key_up_monitor();
+  watch_full_screen_moves();  // (an embedder's window may be on its way before any canvas is in it)
+  watch_window_words();
+  watch_displays();
   if (!win_slots) {
     win_slots = [NSMutableDictionary new];
     win_slots_reset_mirror();
@@ -11943,8 +12106,9 @@ static void trim_hidden(void) {
   trim_pion_runtime();
 }
 // Whether a window not yet said to be seen is being brought out (held out of sight for its first frame, revealing,
-// embedded, the first about to be shown, or brought out within MB_REVEAL_GRACE): the window server says so a little
-// later (occlusion), and what it draws is not given back meanwhile. Looked at again once the grace is over.
+// the first about to be shown, or brought out within MB_REVEAL_GRACE): the window server says so a little later
+// (occlusion), and what it draws is not given back meanwhile. Looked at again once the grace is over. One that embedded
+// surfaces are in is seen till then (window_is_seen).
 static BOOL tell_state_again_owed;
 static BOOL any_revealing(void) {
   if (displays_off()) return NO;
@@ -11953,8 +12117,8 @@ static BOOL any_revealing(void) {
   for (NSNumber *k in win_slots) {
     MBWinSlot *slot = win_slots[k];
     NSWindow *w = slot.win;
-    if (!w || !w.isVisible || w.isMiniaturized) continue;
-    if (slot.embedded || slot.view.held || (slot.wid == 0 && window_to_show && !window_shown)) return YES;
+    if (slot.embedded || !w || !w.isVisible || w.isMiniaturized) continue;
+    if (slot.view.held || (slot.wid == 0 && window_to_show && !window_shown)) return YES;
     // (revealing till its first frame: looked at again too, as its grace ends, though nothing tells of it after)
     if (slot.revealing || slot.revealUntil > now) {
       any = YES;
@@ -11974,16 +12138,13 @@ static BOOL any_revealing(void) {
 // Read the windows again when the grace ends: the order can change before its notification arrives.
 static BOOL any_window_shown(int *key) {
   BOOL shown = NO;
-  if (!displays_off())
-    for (NSNumber *k in win_slots) {
-      MBWinSlot *slot = win_slots[k];
-      if (slot.overlay) continue;
-      NSWindow *w = slot.win;
-      if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, slot)) continue;
-      if (!key) return YES;
-      shown = YES;
-      if (w.isKeyWindow) *key = 1;
-    }
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *slot = win_slots[k];
+    if (slot.overlay || !window_is_seen(slot.win)) continue;
+    if (!key) return YES;
+    shown = YES;
+    if (slot.win.isKeyWindow) *key = 1;
+  }
   return shown;
 }
 
@@ -12066,6 +12227,7 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   for (NSNumber *k in win_slots) {
     MBView *v = win_slots[k].view;
     if (v && !view_window_shown(v)) v.linkAskedAt = 0;
+    embed_fallback_sync(v);
   }
   int front = shown && MB_APP_IS_ACTIVE() && key;
   if (shown && !was_shown && !already_rebound) rebind_all_links();

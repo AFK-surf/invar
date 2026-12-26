@@ -83,6 +83,17 @@ static BOOL ax_tree_contains(id root, NSString *needle) {
 @implementation HostAppDelegate
 @end
 
+// A window of the host's. On a screen that shows none (locked) the window server has every window covered, and nothing
+// is drawn in a covered one: it stands for one that is seen then.
+static BOOL none_shown;
+@interface HostWindow : NSWindow
+@end
+@implementation HostWindow
+- (NSWindowOcclusionState)occlusionState {
+  return none_shown ? NSWindowOcclusionStateVisible : super.occlusionState;
+}
+@end
+
 static void pump_runloop_ms(double ms) {
   NSDate *until = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
   while ([until timeIntervalSinceNow] > 0) {
@@ -194,7 +205,17 @@ int main(int argc, const char **argv) {
     }
 
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
-    NSWindow *winA = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 300, 500)
+    NSWindow *asked = [[HostWindow alloc] initWithContentRect:NSMakeRect(100, 100, 300, 500)
+                                                    styleMask:style
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    asked.releasedWhenClosed = NO;
+    [asked orderFront:nil];
+    none_shown = !pump_until(3000.0, ^BOOL { return (asked.occlusionState & NSWindowOcclusionStateVisible) != 0; });
+    [asked close];
+    if (none_shown) printf("no window is seen on this screen: the host's stand for ones that are\n");
+
+    NSWindow *winA = [[HostWindow alloc] initWithContentRect:NSMakeRect(100, 100, 300, 500)
                                                  styleMask:style
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
@@ -202,7 +223,7 @@ int main(int argc, const char **argv) {
     winA.title = @"Host Window A";
     [winA orderFront:nil];
 
-    NSWindow *winB = [[NSWindow alloc] initWithContentRect:NSMakeRect(440, 100, 300, 500)
+    NSWindow *winB = [[HostWindow alloc] initWithContentRect:NSMakeRect(440, 100, 300, 500)
                                                  styleMask:style
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
@@ -495,7 +516,7 @@ int main(int argc, const char **argv) {
     // The frame asked for while the window was out of sight MUST be drawn once it is shown, with no input to wake it,
     // and every key typed then MUST reach the field (the first was lost: the host had not been told of the field).
     {
-      NSWindow *winC = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
+      NSWindow *winC = [[HostWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -538,7 +559,7 @@ int main(int argc, const char **argv) {
     // has not been drawn when they come. Each MUST still reach the field (the frame owed is drawn before the key is
     // handled): once with the window shown after the focus was given, once with the window already shown.
     {
-      NSWindow *winD = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
+      NSWindow *winD = [[HostWindow alloc] initWithContentRect:NSMakeRect(780, 100, 300, 500)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -710,7 +731,7 @@ int main(int argc, const char **argv) {
       }
       // (6)
       RC_STEP("(6)");
-      NSWindow *winE = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 260, 300)
+      NSWindow *winE = [[HostWindow alloc] initWithContentRect:NSMakeRect(780, 100, 260, 300)
                                                    styleMask:style
                                                      backing:NSBackingStoreBuffered
                                                        defer:NO];
@@ -820,7 +841,7 @@ int main(int argc, const char **argv) {
       [winA orderOut:nil];
       winB.styleMask |= NSWindowStyleMaskMiniaturizable;
       [winB makeKeyAndOrderFront:nil];
-      // (a screen locked or with no window shown on it says each window covered: only what hides it is asked then)
+      // (covered by another program's window: only what hides it is asked then)
       for (int i = 0; i < 100 && !(winB.occlusionState & NSWindowOcclusionStateVisible); i++) pump_runloop_ms(20);
       int seen = (winB.occlusionState & NSWindowOcclusionStateVisible) != 0;
       NSView *viewB = (__bridge NSView *)guest_view(widB);
@@ -866,7 +887,7 @@ int main(int argc, const char **argv) {
         fprintf(stderr, "FAIL: Gate 4h — missing guest_embed_page_* symbols\n");
         return 1;
       }
-      NSWindow *winH = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 320, 400) styleMask:style
+      NSWindow *winH = [[HostWindow alloc] initWithContentRect:NSMakeRect(780, 100, 320, 400) styleMask:style
                                                      backing:NSBackingStoreBuffered defer:NO];
       winH.releasedWhenClosed = NO;
       NSView *none = [[NSView alloc] initWithFrame:NSZeroRect];
