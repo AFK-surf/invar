@@ -53,7 +53,11 @@ let side_max : Double = 1.0e9
 
 let supersample_shift : Int = 2
 
-let cover_each : UInt64 = 0x0101010101010101UL
+let cover_each : UInt64 = 0x0001000100010001UL
+
+let cover_shift : Int = 8 - supersample_shift
+
+let cover_line : Int = 1 << cover_shift
 
 let degenerate_threshold : Float = 1.0 / 32768.0
 

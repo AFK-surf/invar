@@ -2,7 +2,7 @@ import "halt"
 
 // tiny-skia's scan conversion (src/blitter.rs, src/alpha_runs.rs, src/scan/mod.rs, path.rs, path_aa.rs; after
 // Skia's SkScan_Path.cpp, SkScan_AntiPath.cpp, SkAlphaRuns.cpp): a path's edges walked down the scanlines, spans
-// handed to a blitter; anti-aliased by 4x4 supersampling, a row of pixels at a time.
+// handed to a blitter; anti-aliased by 4 scanlines a pixel, each as far across it as it goes, a row of pixels at a time.
 
 ///|
 /// What takes the spans of a walk, scanline after scanline: `n` numbers of `cuts`, where each span of scanline `y`
@@ -107,7 +107,7 @@ fn fill_path_nonaa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blit
   let clip = clip.to_int_rect()
   guard conservative_round_to_int(path.bounds) is Some(ir) else { return }
   guard ir.intersect(clip) is Some(sect) else { return }
-  fill_path_impl(path, fill_rule, clip, sect, sect == ir, 0, blitter)
+  fill_path_impl(path, fill_rule, clip, sect, sect == ir, 0, 0, blitter)
 }
 
 ///|
@@ -130,10 +130,10 @@ fn round_up_to_int(x : Float) -> Int {
 
 ///|
 /// Hands to `spans` what `path` covers of `sect`, the pixels it reaches of `clip` (`whole`: it reaches none past them).
-/// Scanlines and places are `shift` binary places finer than pixels.
-fn fill_path_impl[S : Spans](path : Path, fill_rule : FillRule, clip : IntRect, sect : IntRect, whole : Bool, shift : Int, spans : S) -> Unit {
+/// Scanlines are `shift` binary places finer than pixels, and the places across them that it is told `fine` more.
+fn fill_path_impl[S : Spans](path : Path, fill_rule : FillRule, clip : IntRect, sect : IntRect, whole : Bool, shift : Int, fine : Int, spans : S) -> Unit {
   guard build_edges(path, if whole { None } else { Some(clip.to_rect()) }, shift) is Some(edges) else { return }
-  walk_edges(edges, fill_rule, sect.y << shift, sect.bottom() << shift, clip.right() << shift, spans)
+  walk_edges(edges, fill_rule, sect.y << shift, sect.bottom() << shift, clip.right() << (shift + fine), fine, spans)
 }
 
 ///|
@@ -171,9 +171,10 @@ unsafe fn entry_set(entries : Ptr, at : Int64, entry : Int64) -> Unit {
 }
 
 ///|
-/// Walks the edges down the scanlines from `start_y` to `stop_y` and hands on the spans they wind round (walk_edges).
+/// Walks the edges down the scanlines from `start_y` to `stop_y` and hands on the spans they wind round (walk_edges), their
+/// ends `fine` binary places finer than scanlines, as `right_clip` is.
 /// `active` holds those the scanline crosses, by x: one that comes to stand left of others goes back past them.
-fn walk_edges[S : Spans](edges : EdgeBuilder, fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, spans : S) -> Unit {
+fn walk_edges[S : Spans](edges : EdgeBuilder, fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, fine : Int, spans : S) -> Unit {
   let d = unsafe { fixed_array_data_ptr(edges.d) }
   let firsts = unsafe { edges_by_start(d, edges.edges, start_y, stop_y - start_y) }
   let room = edges.edges / edge_len
@@ -186,6 +187,7 @@ fn walk_edges[S : Spans](edges : EdgeBuilder, fill_rule : FillRule, start_y : In
   let a = unsafe { ptr_offset(fixed_array_data_ptr(active), 8L) }
   let c = unsafe { fixed_array_data_ptr(cuts) }
   let winding_mask = if fill_rule == FillRule::EvenOdd { 1 } else { -1 }
+  let half = 0x8000 >> fine
   let mut live = 0L
   for y in start_y..<stop_y {
     let first = firsts[y - start_y]
@@ -198,7 +200,7 @@ fn walk_edges[S : Spans](edges : EdgeBuilder, fill_rule : FillRule, start_y : In
     for i in 0L..<live {
       unsafe {
         let entry = entry_get(a, i)
-        let at = fdot16_round_to_i32((entry >> 32).to_int())
+        let at = ((entry >> 32).to_int() + half) >> (16 - fine)
         if (w & winding_mask) == 0 {
           left = at
         }
@@ -366,7 +368,7 @@ fn fill_path_aa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter
     return
   }
   let row = CoverRow::new(sect, blitter)
-  fill_path_impl(path, fill_rule, clip.to_int_rect(), sect, sect == ir, supersample_shift, row)
+  fill_path_impl(path, fill_rule, clip.to_int_rect(), sect, sect == ir, supersample_shift, cover_shift - supersample_shift, row)
   row.flush()
 }
 
@@ -385,12 +387,11 @@ fn overflows_short_shift(value : Int, shift : Int) -> Int {
 }
 
 ///|
-/// A row of pixels as its 4 subscanlines cover it, drawn once they are through. A span steps the coverage up where it
-/// begins and down where it ends, so it costs the same however long it is; a pixel's coverage is the sum of the steps up
-/// to it. It counts by 2 for each of the pixel's 16 samples, and by 1 more where the last subscanline runs on over the
-/// whole pixel, which is worth 63 there and not 64. `steps` has a byte for each pixel's steps up, 8 to a number, and
-/// after `room` of those as many for its steps down. None passes 129: a pixel has at most 32 of a subscanline, whose
-/// spans stand apart, and 1 more of the last. `alpha` and `runs` are the row as a pixmap takes it (blit_anti_h).
+/// A row of pixels as its 4 scanlines cover it, drawn once they are through. A span steps the coverage up where it begins
+/// and down where it ends, so it costs the same however long it is; a pixel's coverage is the sum of the steps up to it,
+/// 64 a scanline and 256 for all of it. `steps` has 16 bits for each pixel's steps up, 4 to a number, and after `room` of
+/// those as many for its steps down. No two spans of a scanline lie over each other, so no more than 64 of them step in one pixel,
+/// by 64 each at most: 4 scanlines of them, and of the pixel before, stay below 1 << 16.
 struct CoverRow {
   blitter : RasterPipelineBlitter
   left : Int
@@ -404,8 +405,8 @@ struct CoverRow {
 
 ///|
 fn CoverRow::new(sect : IntRect, blitter : RasterPipelineBlitter) -> CoverRow {
-  // A span that ends at the right side steps down on the pixel past it, and row_step writes 4 from there.
-  let room = (sect.width + 11) >> 3
+  // A span that ends at the right side steps down on the pixel past it, and row_step writes 2 from there.
+  let room = (sect.width + 5) >> 2
   let runs = if blitter.is_mask { 0 } else { sect.width + 1 }
   CoverRow::{
     blitter,
@@ -422,14 +423,14 @@ fn CoverRow::new(sect : IntRect, blitter : RasterPipelineBlitter) -> CoverRow {
 ///|
 impl Spans for CoverRow {
   fn blit_spans(self : CoverRow, y : Int, cuts : FixedArray[Int], n : Int) -> Unit {
-    if (y >> 2) != self.row {
+    if (y >> supersample_shift) != self.row {
       self.flush()
-      self.row = y >> 2
+      self.row = y >> supersample_shift
     }
     let up = unsafe { fixed_array_data_ptr(self.steps) }
     let down = unsafe { ptr_offset(up, self.room.to_int64() * 8L) }
-    let side = self.left << 2
-    let end = self.width << 2
+    let side = self.left << cover_shift
+    let end = self.width << cover_shift
     for i in 0..<(n >> 1) {
       let from = (cuts[2 * i] - side).max(0).min(end)
       let to = (cuts[2 * i + 1] - side).max(0).min(end)
@@ -440,38 +441,15 @@ impl Spans for CoverRow {
         }
       }
     }
-    if (y & 3) == 3 {
-      self.blit_whole(cuts, n)
-    }
   }
 }
 
 ///|
-/// Steps a row from its sample `at` on: the pixel there has 1 to 4 more covered, and the one after 4.
+/// Steps a row from `at` on: the pixel there has what is right of it more covered, and the one after all of the scanline.
 unsafe fn row_step(steps : Ptr, at : Int) -> Unit {
-  unsafe { row_add(steps, at >> 2, 8 + 510 * (at & 3)) }
-}
-
-///|
-unsafe fn row_add(steps : Ptr, pixel : Int, by : Int) -> Unit {
-  unsafe { ptr_write_i32(steps, pixel.to_int64(), ptr_read_i32(steps, pixel.to_int64()) + by) }
-}
-
-///|
-/// Counts the pixels that the last subscanline's spans run on over whole.
-fn CoverRow::blit_whole(self : CoverRow, cuts : FixedArray[Int], n : Int) -> Unit {
-  let up = unsafe { fixed_array_data_ptr(self.steps) }
-  let down = unsafe { ptr_offset(up, self.room.to_int64() * 8L) }
-  for i in 0..<(n >> 1) {
-    let from = ((cuts[2 * i] + 3) >> 2).max(self.left) - self.left
-    let to = (cuts[2 * i + 1] >> 2).min(self.left + self.width) - self.left
-    if from < to {
-      unsafe {
-        row_add(up, from, 1)
-        row_add(down, to, 1)
-      }
-    }
-  }
+  let pixel = (at >> cover_shift).to_int64() * 2L
+  let past = at & (cover_line - 1)
+  unsafe { ptr_write_i32(steps, pixel, ptr_read_i32(steps, pixel) + (cover_line - past) + (past << 16)) }
 }
 
 ///|
@@ -481,8 +459,23 @@ fn CoverRow::flush(self : CoverRow) -> Unit {
 }
 
 ///|
-/// How far the 8 pixels from `i` on are covered, a byte each, as their steps count it; `sum` is the pixel before them. The
-/// product has in each byte the sum of the bytes up to it, and none passes 33. The steps are taken out.
+/// Where from `i` on the first 4 pixels are that a step is in, or `end`.
+unsafe fn cover_next(up : Ptr, down : Ptr, i : Int64, end : Int64) -> Int64 {
+  let mut i = i
+  unsafe {
+    while i + 24L < end &&
+          (ptr_read_i64(up, i) | ptr_read_i64(up, i + 8L) | ptr_read_i64(up, i + 16L) | ptr_read_i64(up, i + 24L) |
+           ptr_read_i64(down, i) | ptr_read_i64(down, i + 8L) | ptr_read_i64(down, i + 16L) | ptr_read_i64(down, i + 24L)) == 0L {
+      i += 32L
+    }
+    while i < end && (ptr_read_i64(up, i) | ptr_read_i64(down, i)) == 0L { i += 8L }
+  }
+  i
+}
+
+///|
+/// How far the 4 pixels whose steps are at `i` are covered, 16 bits each; `sum` is the pixel before them. The product has
+/// in each the sum of those up to it, and none passes 256. The steps are taken out.
 unsafe fn cover_take(up : Ptr, down : Ptr, i : Int64, sum : UInt64) -> UInt64 {
   unsafe {
     let steps = ptr_read_i64(up, i) - ptr_read_i64(down, i)
@@ -493,50 +486,48 @@ unsafe fn cover_take(up : Ptr, down : Ptr, i : Int64, sum : UInt64) -> UInt64 {
 }
 
 ///|
-/// What `coverage` is of 255, a byte each: 16 a sample, less 1 for the last subscanline or for all 16.
+/// What `coverage` is of 255, a byte each in the lower half: 256 is 255.
 fn cover_alpha(coverage : UInt64) -> UInt64 {
-  let samples = (coverage >> 1) & (cover_each * 31UL)
-  (samples << 4) - ((coverage | (samples >> 4)) & cover_each)
+  let alpha = coverage - ((coverage >> 8) & cover_each)
+  let pairs = (alpha | (alpha >> 8)) & 0x0000FFFF0000FFFFUL
+  (pairs | (pairs >> 16)) & 0xFFFFFFFFUL
 }
 
 ///|
-/// A mask takes the row 8 pixels at a time, and what is covered whole with no step in it as one run.
+/// A mask takes the row 4 pixels at a time, and what is covered whole with no step in it as one run.
 fn CoverRow::flush_mask(self : CoverRow) -> Unit {
   let data = self.blitter.pixmap.data
   let bytes = unsafe { fixed_array_data_ptr(data) }
   let up = unsafe { fixed_array_data_ptr(self.steps) }
   let end = self.room.to_int64() * 8L
   let down = unsafe { ptr_offset(up, end) }
-  let mut at = self.blitter.pixmap.offset_at(self.left, self.row)
+  let start = self.blitter.pixmap.offset_at(self.left, self.row)
   let mut sum = 0UL
   let mut i = 0L
-  while i < end {
-    if sum != 0UL || unsafe { ptr_read_i64(up, i) | ptr_read_i64(down, i) } != 0L {
-      let coverage = unsafe { cover_take(up, down, i, sum) }
-      let alpha = cover_alpha(coverage)
-      sum = coverage >> 56
-      // The pixels past the right side are covered by none, so what is there may be written as it is.
-      if at >= 0 && at <= data.length() - 8 && unsafe { ptr_read_i64(bytes, at.to_int64()) } == 0L {
-        unsafe { ptr_write_i64(bytes, at.to_int64(), alpha.reinterpret_as_int64()) }
-      } else {
-        mask_lay(data, at, (self.width - i.to_int()).min(8), alpha)
-      }
-      // (all 16 samples of the last: up to the next step whole white, whatever is there. What is covered steps down in the
-      // row or just past it, so the run ends inside)
-      if sum >= 32UL {
-        let from = i + 8L
-        let mut to = from
-        while to < end && unsafe { ptr_read_i64(up, to) | ptr_read_i64(down, to) } == 0L { to += 8L }
-        if to > from {
-          let n = (to - from).to_int()
-          simd_fill_rgba8(data, at + 8, n >> 2, 0xFFFFFFFFU)
-          at += n
-          i += n.to_int64()
-        }
+  while true {
+    if sum == 0UL { i = unsafe { cover_next(up, down, i, end) } }
+    if i >= end { break }
+    let coverage = unsafe { cover_take(up, down, i, sum) }
+    let alpha = cover_alpha(coverage)
+    sum = coverage >> 48
+    let x = (i >> 1).to_int()
+    let at = start + x
+    // The pixels past the right side are covered by none, so what is there may be written as it is.
+    if at >= 0 && at <= data.length() - 4 && unsafe { ptr_read_i32(bytes, at.to_int64()) } == 0 {
+      unsafe { ptr_write_i32(bytes, at.to_int64(), alpha.to_int()) }
+    } else {
+      mask_lay(data, at, (self.width - x).min(4), alpha)
+    }
+    i += 8L
+    // (all of the last: up to the next step whole white, whatever is there. What is covered steps down in the row or just
+    // past it, so the run ends inside)
+    if sum >= 256UL {
+      let to = unsafe { cover_next(up, down, i, end) }
+      if to > i {
+        simd_fill_rgba8(data, at + 4, ((to - i) >> 3).to_int(), 0xFFFFFFFFU)
+        i = to
       }
     }
-    at += 8
-    i += 8L
   }
 }
 
@@ -553,17 +544,17 @@ fn CoverRow::flush_runs(self : CoverRow) -> Unit {
   let mut was = 0UL
   let mut i = 0L
   while true {
-    while i < end && unsafe { ptr_read_i64(up, i) | ptr_read_i64(down, i) } == 0L { i += 8L }
+    i = unsafe { cover_next(up, down, i, end) }
     if i >= end { break }
     let coverage = unsafe { cover_take(up, down, i, sum) }
     let taken = cover_alpha(coverage)
-    sum = coverage >> 56
+    sum = coverage >> 48
     // (a byte for each pixel covered unlike the one before it; the last may be the one past the right side)
-    let mut unlike = taken ^ ((taken << 8) | was)
-    was = taken >> 56
+    let mut unlike = taken ^ (((taken << 8) | was) & 0xFFFFFFFFUL)
+    was = taken >> 24
     while unlike != 0UL {
       let bit = unlike.trailing_zeros() & 56
-      let x = i.to_int() + (bit >> 3)
+      let x = (i >> 1).to_int() + (bit >> 3)
       runs[run] = x - run
       alpha[x] = ((taken >> bit) & 255UL).to_int()
       run = x

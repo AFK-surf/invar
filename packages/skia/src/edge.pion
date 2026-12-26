@@ -83,11 +83,6 @@ fn fdot16_ceil_to_i32(x : Int) -> Int {
 }
 
 ///|
-fn fdot16_round_to_i32(x : Int) -> Int {
-  (x + fdot16_half) >> 16
-}
-
-///|
 fn fdot16_mul(a : Int, b : Int) -> Int {
   ((a.to_int64() * b.to_int64()) >> 16).to_int()
 }
