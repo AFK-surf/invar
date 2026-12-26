@@ -2241,6 +2241,7 @@ static void gpu_record_frame(int wid, unsigned fep, int cb_failed) {
   }
   os_unfair_lock_unlock(&present_mu);
   if (!alive || !cb_failed) return;
+  MB_TEST_WHY("  window %d: its commands failed on the GPU\n", wid);
   gpu_mark_unhealthy();
   gpu_schedule_retry_for(win, delay_ms, backoff_us, fep);
 }
