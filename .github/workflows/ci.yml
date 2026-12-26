@@ -2039,7 +2039,7 @@ jobs:
       - name: Compute native host cache key
         id: native-env
         env:
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'packages/host_gpu3d/pion.toml', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/layer_op_queue.h', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*', '!packages/host/tests/layer_op_queue_test.c', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'packages/host_gpu3d/pion.toml', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/frame_pace.h', '!packages/host/native/layer_op_queue.h', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*', '!packages/host/tests/frame_pace_test.c', '!packages/host/tests/layer_op_queue_test.c', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp') }}
         run: |
           cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
           PID_CC_FP=$!
@@ -2179,7 +2179,7 @@ jobs:
             else
               unset INVAR_GPU_WAIT_FILE
             fi
-            INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 150 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            INVAR_STEP_START_EPOCH="$STEP_START" INVAR_GPU_TEST_DEADLINE_EPOCH="$(( JOB_START_EPOCH + 168 ))" INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
               BUILD_T0=$SECONDS
               if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
