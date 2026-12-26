@@ -383,6 +383,52 @@ test "keyboard_back_shortcuts_and_navigation_region_semantics" {
   t.dispose()
 }
 
+test "the system's back goes back a page, and is the host's at the first; what takes back in the page on top is before it" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let searching = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        let _ = page.box(fn(w : view::View) { let _ = w.words(view::Live::Is(entry.route), look=view::words_plain) })
+        if entry.key == "list" {
+          page.each(
+            fn() -> Array[Int] { if searching.get() { [0] } else { [] } },
+            fn(i : Int) -> Int { i },
+            fn(row : view::View, _i) { let _ = row.takes_back(fn() { searching.set(false) }) },
+          )
+        }
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t.frame()
+  debug_assert(!t.takes_back(), "at the first page back is the host's: it leaves the app")
+
+  ctrl.push("list", "List")
+  t.frame()
+  debug_assert(t.takes_back(), "taken from the push's first frame, its pages still sliding")
+  t.frames(30, ms=16.0) |> ignore
+  ctrl.push("detail", "Detail")
+  t.frames(30, ms=16.0) |> ignore
+  debug_assert(t.takes_back(), "and with two to go back to")
+  t.back()
+  t.frames(30, ms=16.0) |> ignore
+  debug_assert(ctrl.depth() == 2 && has_word(t, "List"), "back: the list, got \{ctrl.depth()}")
+
+  searching.set(true)
+  t.frame()
+  t.back()
+  t.frame()
+  debug_assert(!searching.get() && ctrl.depth() == 2, "back ends the search on the page, the page stays")
+  t.back()
+  t.frames(30, ms=16.0) |> ignore
+  debug_assert(ctrl.depth() == 1 && has_word(t, "Home"), "then back: the first page")
+  debug_assert(!t.takes_back(), "back the host's again")
+  t.dispose()
+}
+
 test "offstage: the page under the top at rest is laid out a whole width off the window, found by no press, read out by nothing" {
   ui::set_reduced_motion(Some(false))
   let ctrl = NavController::new("home", "Home")

@@ -83,6 +83,16 @@ fn nav_stack_core(
     })
     core.attach(stack_v)
     stack_v.owns(fn() { core.detach() })
+    // The system's back (Android's, a mouse's back button) goes back a page, said only while there is one to go back to:
+    // where nothing takes back the host leaves the app. Under the pages, so what takes back in the page on top (a sheet,
+    // a search) is asked before it.
+    stack_v.each(
+      fn() -> Array[Int] { if core.can_pop() { [0] } else { [] } },
+      fn(i : Int) -> Int { i },
+      fn(back_v : view::View, _i : signals::Signal[Int]) { back_v.over(true, loc=loc).takes_back(pop_key) |> ignore },
+      at_once=true,
+      loc=loc,
+    )
 
     if edge_swipe_back {
       let edge_w = core.transition.edge_width
