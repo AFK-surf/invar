@@ -521,7 +521,7 @@ fn leaked_state() -> Array[String] {
   check("signals' change begun and never ended (batch)", signals::batch_depth())
   check("signals' reader left reading", if signals::active_sub() is Some(_) { 1 } else { 0 })
   check("desk.menus", desk.menus.length() + desk.mutable_menus.length())
-  check("desk.keys", desk.keys.length() + desk.mutable_keys.length())
+  check("desk.keys", desk.keys.length() + desk.mutable_keys.length() + desk.key_repeats.length() + desk.mutable_key_repeats.length())
   check("desk.sels", desk.sels.length() + desk.next_sels.length())
   check("picked", (if picked.from.base != .NoSel { 1 } else { 0 }) + picked.spans.length())
   check("image_cache", image_cache.length())

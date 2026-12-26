@@ -2102,28 +2102,29 @@ fn tree_fields_pasting(now : Double) -> Unit {
 ///|
 /// What the focused field of the window's tree gave up of its words in the input just taken (Enter, where it gives them
 /// up), told what it holds it is told so, once: as that input is taken (on_key, on_text), not as a frame is drawn.
-fn tree_field_said() -> Unit {
+fn tree_field_said(repeat~ : Bool = false) -> Unit {
   let c = g()
   guard tree_said_ids.get(c.focus) is Some(id) else { return }
   guard tree_fields.get(id) is Some(tf) else { return }
-  tree_field_told(tf)
+  tree_field_told(tf, repeat=repeat)
 }
 
 ///|
 /// What field `tf` gave up of its words told what holds it is told so, each once, taken from it as it is told: its
 /// words (Enter, where it gives them up: `submitted`), a paste of its limit's length or more, not put in (`pasted`).
-fn tree_field_told(tf : TreeField) -> Unit {
+fn tree_field_told(tf : TreeField, repeat~ : Bool = false) -> Unit {
   match tf.st.submitted {
     Some(words) => {
       tf.st.submitted = Option::None
       match tf.submitted {
         Some(f) => f(words)
         // (none takes them: the Enter that gave them up the default's of its layer, as AppKit's field's Return is)
-        // (none takes them: the Enter that gave them up the default's of its layer, as AppKit's field's Return is)
         Option::None =>
-        match view_app.v {
-          Some(tree) => view_default_pressed(tree, Some(tf.view.id())) |> ignore
-          Option::None => ()
+        if !repeat {
+          match view_app.v {
+            Some(tree) => view_default_pressed(tree, Some(tf.view.id())) |> ignore
+            Option::None => ()
+          }
         }
       }
     }

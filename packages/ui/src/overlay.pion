@@ -499,7 +499,7 @@ fn Ctx::layer_keys(self : Ctx) -> Unit {
   // the window), one the focus is in — not the page's under it, as a modal layer takes its presses. One over it that
   // has none (a toast, a tip) leaves them to it; one the focus stayed outside of (a field's suggestions, a menubar's
   // menu opened by the pointer: the field, the bar, move in it) leaves them where the focus is.
-  self.keys_layer = self.layer_escape(desk.keys)
+  self.keys_layer = self.layer_escape(desk.keys, repeats=desk.key_repeats)
   match self.press_down {
     Some((x, y)) => {
       // (what took the press as it went down: the window's tree's, none of the old frame's)
@@ -1255,7 +1255,7 @@ fn Ctx::layer_keys_now(self : Ctx) -> Unit {
   }
   // (an Escape come since the frame began: in the keys the next frame takes, desk_frame_start; taken here, it is gone
   // for everything else as it is there)
-  self.layer_escape(desk.mutable_keys)
+  self.layer_escape(desk.mutable_keys, repeats=desk.mutable_key_repeats)
   self.layer_keys()
   let mut gone : Option[Array[(Int, Dismiss)]] = None
   if !self.dismissals.is_empty() {
@@ -1323,7 +1323,7 @@ fn Ctx::back_layer_spent(self : Ctx) -> Unit {
 /// where the focus is); and an Escape in `keys` not taken yet dismissing the topmost layer it dismisses, down to there
 /// (one that is not dismissed by it and has no keys leaves it to those under it; one that has the keys and is not, a
 /// file over the window, to what it holds, its own Escape), taken and gone for everything else.
-fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
+fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)], repeats? : Array[Bool]) -> Int {
   if self.last_layers.is_empty() { return 0 }
   let keys_layer = self.keys_layer()
   if keys.is_empty() { return keys_layer }
@@ -1358,11 +1358,19 @@ fn Ctx::layer_escape(self : Ctx, keys : Array[(Int, Int, Bool)]) -> Int {
         let mut out = 0
         for j in 0..<keys.length() {
           if keys[j].0 != key_escape {
-            if out != j { keys[out] = keys[j] }
+            if out != j {
+              keys[out] = keys[j]
+              if repeats is Some(reps) && j < reps.length() && out < reps.length() {
+                reps[out] = reps[j]
+              }
+            }
             out = out + 1
           }
         }
         keys.truncate(out)
+        if repeats is Some(reps) && reps.length() > out {
+          reps.truncate(out)
+        }
       }
     }
     if l.id == keys_layer {

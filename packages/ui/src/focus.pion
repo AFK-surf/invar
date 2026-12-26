@@ -243,6 +243,7 @@ fn Ctx::focus_frame_start(self : Ctx) -> Unit {
   }
   for k in 0..<desk.keys.length() {
     let (code, mods, taken) = desk.keys[k]
+    let is_repeat = if k < desk.key_repeats.length() { desk.key_repeats[k] } else { false }
     if taken || (mods == 0 && left is Some(keys) && keys.contains(code)) {
       continue
     }
@@ -262,7 +263,12 @@ fn Ctx::focus_frame_start(self : Ctx) -> Unit {
     ) {
       self.rove(code)
     } else if mods == 0 && (code == key_enter || code == key_space) {
-      self.press_focused(if code == key_enter { press_enter } else { press_space })
+      let press_key = if code == key_enter { press_enter } else { press_space }
+      if is_repeat {
+        self.focused_pressable(press_key)
+      } else {
+        self.press_focused(press_key)
+      }
     } else {
       false
     }
@@ -521,6 +527,20 @@ fn Ctx::roved_to(self : Ctx, code : Int) -> Option[Int] {
     imax(0, imin(n - 1, at + step))
   }
   Some(items[next].id)
+}
+
+///|
+/// Whether Enter or Space (`key`: press_enter, press_space) would press what has the focus.
+fn Ctx::focused_pressable(self : Ctx, key : Int) -> Bool {
+  if self.focus == 0 {
+    return false
+  }
+  for f in self.last_focusables {
+    if f.id == self.focus && (f.keys & key) != 0 && !self.layer_inert(f.layer) && island_keys(f.island) {
+      return true
+    }
+  }
+  false
 }
 
 ///|

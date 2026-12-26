@@ -582,6 +582,8 @@ let desk : Desk = Desk::{
   menus: [],
   mutable_keys: [],
   keys: [],
+  mutable_key_repeats: [],
+  key_repeats: [],
   shown: 0,
   old_shape: 0,
   pasting: Option::None,

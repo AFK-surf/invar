@@ -1,0 +1,552 @@
+import "signals"
+import "view"
+
+test "focused tree button and toggle ignore repeated Space and Enter and consume them" {
+  let btn_presses = signals::ref_new(0)
+  let sw_presses = signals::ref_new(0)
+  let outer_keys = signals::ref_new(0)
+  let left_keys = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sw_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0).on_key(fn(k : view::Key) {
+      if k.mods == 0 && (k.code == key_space || k.code == key_enter) {
+        outer_keys.v = outer_keys.v + 1
+      }
+      true
+    })
+    let btn = root.box(fn(b : view::View) {
+      let _ = b
+      .width(120.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_enter | view::focus_space)
+      .says(Some(view::said(view::Role::Button, label="Action")))
+      .on_press(fn() { btn_presses.v = btn_presses.v + 1 })
+    })
+    btn_ref.v = Some(btn)
+    let sw = root.box(fn(b : view::View) {
+      let _ = b
+      .width(80.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_space)
+      .says(Some(view::said(view::Role::Switch, label="Toggle")))
+      .on_press(fn() { sw_presses.v = sw_presses.v + 1 })
+    })
+    sw_ref.v = Some(sw)
+  }, w=320.0, h=240.0, platform=0)
+  set_window_key_handler(fn(_, _) { false })
+  set_window_key_left_handler(fn(code, mods) {
+    if mods == 0 && (code == key_space || code == key_enter) {
+      left_keys.v = left_keys.v + 1
+    }
+    true
+  })
+  t.frame()
+
+  guard btn_ref.v is Some(btn) else { halt::saying("missing button") }
+  debug_assert(btn.ask_focus(visible=true), "focus button")
+  t.frame()
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(btn_presses.v == 1, "button Space repeat pressed \{btn_presses.v} times")
+  debug_assert(outer_keys.v == 0 && left_keys.v == 0, "button Space repeat leaked: outer=\{outer_keys.v} left=\{left_keys.v}")
+
+  t.key(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  debug_assert(btn_presses.v == 2, "button Enter repeat pressed \{btn_presses.v} times")
+  debug_assert(outer_keys.v == 0 && left_keys.v == 0, "button Enter repeat leaked: outer=\{outer_keys.v} left=\{left_keys.v}")
+
+  guard sw_ref.v is Some(sw) else { halt::saying("missing switch") }
+  debug_assert(sw.ask_focus(visible=true), "focus switch")
+  t.frame()
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(sw_presses.v == 1, "switch Space repeat pressed \{sw_presses.v} times")
+  debug_assert(outer_keys.v == 0 && left_keys.v == 0, "switch Space repeat leaked: outer=\{outer_keys.v} left=\{left_keys.v}")
+
+  window_zoom_reset()
+  t.dispose()
+}
+
+test "modal default_press ignores repeated Enter and consumes it without leaking" {
+  let dlg_open = signals::signal(true)
+  let default_presses = signals::ref_new(0)
+  let outer_enter = signals::ref_new(0)
+  let left_enter = signals::ref_new(0)
+  let dlg_fld = Field::new(text="hi")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0).on_key(fn(k : view::Key) {
+      if k.mods == 0 && k.code == key_enter {
+        outer_enter.v = outer_enter.v + 1
+        return true
+      }
+      false
+    })
+    let _ = root.show(
+      fn() { dlg_open.get() },
+      fn(dlg : view::View) {
+        let _ = dlg.modal(true).width(240.0).height(140.0)
+        field(dlg, dlg_fld, label="Name", max_lines=1)
+        let _ = dlg.box(fn(btn : view::View) {
+          let _ = btn
+          .width(96.0)
+          .height(36.0)
+          .default_press(true)
+          .says(Some(view::said(view::Role::Button, label="Confirm")))
+          .on_press(fn() { default_presses.v = default_presses.v + 1 })
+        })
+      },
+      at_once=true,
+    )
+  }, w=320.0, h=240.0, platform=0)
+  set_window_key_handler(fn(_, _) { false })
+  set_window_key_left_handler(fn(code, mods) {
+    if mods == 0 && code == key_enter {
+      left_enter.v = left_enter.v + 1
+    }
+    true
+  })
+  t.frame()
+
+  // No focus inside modal dialog: Enter triggers default_press once; repeats are consumed.
+  t.key(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  debug_assert(default_presses.v == 1, "modal default_press fired \{default_presses.v} times")
+  debug_assert(outer_enter.v == 0 && left_enter.v == 0, "modal Enter repeat leaked: outer=\{outer_enter.v} left=\{left_enter.v}")
+
+  // Single-line TreeField without on_submitted inside modal dialog: Enter triggers default_press once; repeats ignored.
+  dlg_fld.focus()
+  t.frame()
+  t.key(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  debug_assert(default_presses.v == 2, "field modal default_press fired \{default_presses.v} times")
+  debug_assert(outer_enter.v == 0 && left_enter.v == 0, "field Enter repeat leaked: outer=\{outer_enter.v} left=\{left_enter.v}")
+
+  // Without an active modal/default_press, repeated Enter is not consumed.
+  dlg_open.set(false)
+  t.frame()
+  t.key(key_enter, repeat=true)
+  debug_assert(default_presses.v == 2 && outer_enter.v == 1, "non-modal repeat Enter should reach outer on_key")
+
+  window_zoom_reset()
+  t.dispose()
+}
+
+test "legacy Ctx focus keys ignore repeated Space and Enter and align repeats across layer_escape" {
+  let clicked_count = signals::ref_new(0)
+  let saw_unconsumed_space = signals::ref_new(0)
+  let saw_unconsumed_enter = signals::ref_new(0)
+  let btn_id = signals::ref_new(0)
+  let t = Tester::new(fn(c : Ctx) {
+    let id = c.id("legacy-btn")
+    btn_id.v = id
+    if c.clicked.contains(id) {
+      clicked_count.v = clicked_count.v + 1
+    }
+    if c.key_pressed(key_space) {
+      saw_unconsumed_space.v = saw_unconsumed_space.v + 1
+    }
+    if c.key_pressed(key_enter) {
+      saw_unconsumed_enter.v = saw_unconsumed_enter.v + 1
+    }
+    c.box(w=Px(120.0), h=Px(36.0), id=id, fn() {
+      c.focusable(id, keys=press_enter | press_space, on_press=true)
+    })
+  }, w=320.0, h=240.0)
+  t.frame()
+  let c = g()
+  c.focus_moved(btn_id.v, visible=true)
+  t.frame()
+
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(clicked_count.v == 1, "legacy Space repeat clicked \{clicked_count.v} times")
+  debug_assert(saw_unconsumed_space.v == 0, "legacy Space repeat left unconsumed: \{saw_unconsumed_space.v}")
+
+  t.key(key_enter)
+  t.key(key_enter, repeat=true)
+  t.key(key_enter, repeat=true)
+  t.key_release(key_enter)
+  debug_assert(clicked_count.v == 2, "legacy Enter repeat clicked \{clicked_count.v} times")
+  debug_assert(saw_unconsumed_enter.v == 0, "legacy Enter repeat left unconsumed: \{saw_unconsumed_enter.v}")
+
+  // Without a pressable focus, repeated Space and Enter stay unconsumed for key_pressed.
+  c.focus_moved(0)
+  t.frame()
+  t.key(key_space, repeat=true)
+  t.key(key_enter, repeat=true)
+  debug_assert(saw_unconsumed_space.v == 1 && saw_unconsumed_enter.v == 1, "unfocused repeat keys must not be consumed")
+
+  // layer_escape keeps parallel key_repeats aligned when removing Escape entries.
+  let layer = Layer::{
+    id: 501, node: 0, parent: 0, modal: true, trap: true,
+    escape: true, on_escape: None, stays: None, outside: false, inert: false,
+    anchor: 0, anchor_node: None, initial: 0,
+  }
+  c.last_layers = [layer]
+  desk_key(key_escape, 0, false, repeat=false)
+  desk_key(key_space, 0, false, repeat=true)
+  let _ = c.layer_escape(desk.mutable_keys, repeats=desk.mutable_key_repeats)
+  debug_assert(desk.mutable_keys.length() == 1 && desk.mutable_keys[0].0 == key_space, "escape removed only")
+  debug_assert(desk.mutable_key_repeats.length() == 1 && desk.mutable_key_repeats[0], "repeat bit stayed aligned")
+  desk.mutable_keys.clear()
+  desk.mutable_key_repeats.clear()
+  c.dismissals.clear()
+  c.last_layers = []
+  t.dispose()
+}
+
+test "text editing, roving arrows, Tab, and custom on_key keep auto-repeat" {
+  // 1. Multiline TreeField: Enter newline, Backspace, and arrow navigation still repeat.
+  let fld = Field::new(text="abcd")
+  let t1 = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    field(root, fld, label="Notes", max_lines=4, enter_sends=false)
+  }, w=320.0, h=240.0, platform=0)
+  fld.focus()
+  t1.frame()
+  t1.key(key_code_left, repeat=true)
+  t1.key(key_code_left, repeat=true)
+  debug_assert(fld.st.caret == 2, "arrow repeat caret=\{fld.st.caret}")
+  t1.key(key_code_backspace, repeat=true)
+  t1.key(key_code_backspace, repeat=true)
+  debug_assert(fld.text() == "cd", "backspace repeat text=\{fld.text()}")
+  t1.key(key_enter, repeat=true)
+  t1.key(key_enter, repeat=true)
+  debug_assert(fld.text() == "\n\ncd", "multiline Enter repeat text=\{fld.text()}")
+  // Space in a focused field stays handled by the field (not swallowed by focus-press logic).
+  t1.key(key_space, repeat=true)
+  t1.type_text(" ")
+  t1.key(key_space, repeat=true)
+  t1.type_text(" ")
+  debug_assert(fld.text() == "\n\n  cd", "Space repeat inside field text=\{fld.text()}")
+  t1.dispose()
+
+  // 2. Legacy roving group arrows and Tab still repeat.
+  let ids : Array[Int] = [0, 0, 0]
+  let t2 = Tester::new(fn(c : Ctx) {
+    c.roving("grp", orientation=Orientation::Horizontal, wrap=true, fn() {
+      for i in 0..<3 {
+        let id = c.id("item-\{i}")
+        ids[i] = id
+        c.box(w=Px(60.0), h=Px(32.0), id=id, fn() {
+          c.focusable(id, keys=press_enter | press_space, on_press=true)
+        })
+      }
+    })
+  }, w=320.0, h=240.0)
+  t2.frame()
+  let c = g()
+  c.focus_moved(ids[0], visible=true)
+  t2.frame()
+  t2.key(key_right, repeat=true)
+  debug_assert(c.focus == ids[1], "roving repeat 1")
+  t2.key(key_right, repeat=true)
+  debug_assert(c.focus == ids[2], "roving repeat 2")
+  t2.dispose()
+
+  // 3. Tree Tab and custom View::on_key still repeat.
+  let custom_hits = signals::ref_new(0)
+  let nodes : Array[Option[view::View]] = [Option::None, Option::None]
+  let t3 = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    let a = root.box(fn(b : view::View) {
+      let _ = b.width(80.0).height(32.0).focusable(true).on_key(fn(k : view::Key) {
+        if k.code == key_of_char('j') && k.mods == 0 {
+          custom_hits.v = custom_hits.v + 1
+          return true
+        }
+        false
+      })
+    })
+    let b = root.box(fn(x : view::View) {
+      let _ = x.width(80.0).height(32.0).focusable(true)
+    })
+    nodes[0] = Some(a)
+    nodes[1] = Some(b)
+  }, w=320.0, h=240.0, platform=0)
+  t3.frame()
+  guard nodes[0] is Some(na) && nodes[1] is Some(nb) else { halt::saying("missing nodes") }
+  debug_assert(na.ask_focus(visible=true), "focus a")
+  t3.frame()
+  t3.key(key_of_char('j'))
+  t3.key(key_of_char('j'), repeat=true)
+  t3.key(key_of_char('j'), repeat=true)
+  debug_assert(custom_hits.v == 3, "custom on_key repeat hits=\{custom_hits.v}")
+  t3.key(key_tab, repeat=true)
+  debug_assert(g().focus == tree_said_id(nb.id()), "Tab repeat should move to b")
+  t3.key(key_tab, repeat=true)
+  debug_assert(g().focus == tree_said_id(na.id()), "Tab repeat should wrap to a")
+  t3.dispose()
+}
+
+test "focused button preserves key_up pairing across repeated Space and focus move" {
+  let btn_a_press = signals::ref_new(0)
+  let btn_b_press = signals::ref_new(0)
+  let up_log : Array[String] = []
+  let ref_a : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ref_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    let a = root.box(fn(b : view::View) {
+      let _ = b
+      .width(100.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_space)
+      .says(Some(view::said(view::Role::Button, label="First")))
+      .on_press(fn() { btn_a_press.v = btn_a_press.v + 1 })
+      let _ = on_key_up(b, fn(k : view::Key) {
+        if k.code == key_space && k.mods == 0 {
+          up_log.push("a")
+          return true
+        }
+        false
+      })
+    })
+    let b = root.box(fn(x : view::View) {
+      let _ = x
+      .width(100.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_space)
+      .says(Some(view::said(view::Role::Button, label="Second")))
+      .on_press(fn() { btn_b_press.v = btn_b_press.v + 1 })
+      let _ = on_key_up(x, fn(k : view::Key) {
+        if k.code == key_space && k.mods == 0 {
+          up_log.push("b")
+          return true
+        }
+        false
+      })
+    })
+    ref_a.v = Some(a)
+    ref_b.v = Some(b)
+  }, w=320.0, h=240.0, platform=0)
+  t.frame()
+
+  guard ref_a.v is Some(btn_a) && ref_b.v is Some(btn_b) else { halt::saying("missing buttons") }
+  // 1. Focus stays on A across repeat and release.
+  debug_assert(btn_a.ask_focus(visible=true), "focus a")
+  t.frame()
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(btn_a_press.v == 1 && up_log == ["a"], "stay-focused key_up: press=\{btn_a_press.v} up=\{up_log.join(",")}")
+
+  // 2. Focus moves to B while Space is held: repeats neither press B nor clear A's down pairing.
+  up_log.clear()
+  t.key(key_space)
+  debug_assert(btn_b.ask_focus(visible=true), "move focus to b while held")
+  t.frame()
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(btn_a_press.v == 2 && btn_b_press.v == 0 && up_log == ["a"], "moved-focus key_up: a=\{btn_a_press.v} b=\{btn_b_press.v} up=\{up_log.join(",")}")
+
+  t.dispose()
+}
+
+test "new press taken by window_key_handler clears stale key_up pairing" {
+  let btn_a_press = signals::ref_new(0)
+  let btn_b_press = signals::ref_new(0)
+  let up_log : Array[String] = []
+  let ref_a : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ref_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    let a = root.box(fn(b : view::View) {
+      let _ = b
+      .width(100.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_space)
+      .says(Some(view::said(view::Role::Button, label="First")))
+      .on_press(fn() { btn_a_press.v = btn_a_press.v + 1 })
+      let _ = on_key_up(b, fn(k : view::Key) {
+        if k.code == key_space && k.mods == 0 {
+          up_log.push("a")
+          return true
+        }
+        false
+      })
+    })
+    let b = root.box(fn(x : view::View) {
+      let _ = x
+      .width(100.0)
+      .height(36.0)
+      .focusable(true, keys=view::focus_space)
+      .says(Some(view::said(view::Role::Button, label="Second")))
+      .on_press(fn() { btn_b_press.v = btn_b_press.v + 1 })
+      let _ = on_key_up(x, fn(k : view::Key) {
+        if k.code == key_space && k.mods == 0 {
+          up_log.push("b")
+          return true
+        }
+        false
+      })
+    })
+    ref_a.v = Some(a)
+    ref_b.v = Some(b)
+  }, w=320.0, h=240.0, platform=0)
+  t.frame()
+
+  guard ref_a.v is Some(btn_a) && ref_b.v is Some(btn_b) else { halt::saying("missing buttons") }
+  debug_assert(btn_a.ask_focus(visible=true), "focus a")
+  t.frame()
+  // Press Space on A and intentionally drop its release.
+  t.key(key_space)
+  debug_assert(btn_b.ask_focus(visible=true), "focus b")
+  t.frame()
+  // Intercept only the new non-repeat Space press so view_key_given is bypassed on key-down.
+  set_window_key_handler(fn(code, _) { code == key_space && !window_key_is_repeat() })
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  debug_assert(btn_a_press.v == 1 && btn_b_press.v == 0 && up_log == ["b"], "stale key_up pairing survived window_key_handler: a=\{btn_a_press.v} b=\{btn_b_press.v} up=\{up_log.join(",")}")
+
+  window_zoom_reset()
+  t.dispose()
+}
+
+test "repeated Enter default_press pulls modal stack changes within the same event" {
+  // 1. No false swallow: top modal has a default button, but on_key raises a modal without one.
+  let b1_stack = signals::signal(5)
+  let a1_presses = signals::ref_new(0)
+  let left1 = signals::ref_new(0)
+  let t1 = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    let _ = root.box(fn(m_a : view::View) {
+      let _ = m_a.stacked(view::Live::Is(10)).modal(view::Live::Is(true)).width(200.0).height(100.0).on_key(fn(k : view::Key) {
+        if k.code == key_enter && k.mods == 0 {
+          b1_stack.set(20)
+        }
+        false
+      })
+      let _ = m_a.box(fn(btn : view::View) {
+        let _ = btn
+        .width(80.0)
+        .height(32.0)
+        .default_press(true)
+        .says(Some(view::said(view::Role::Button, label="OK")))
+        .on_press(fn() { a1_presses.v = a1_presses.v + 1 })
+      })
+    })
+    let _ = root.box(fn(m_b : view::View) {
+      let _ = m_b.stacked(view::Live::By(fn() { b1_stack.get() })).modal(view::Live::Is(true)).width(200.0).height(100.0)
+    })
+  }, w=320.0, h=240.0, platform=0)
+  set_window_key_handler(fn(_, _) { false })
+  set_window_key_left_handler(fn(code, mods) {
+    if code == key_enter && mods == 0 {
+      left1.v = left1.v + 1
+    }
+    true
+  })
+  t1.frame()
+  t1.key(key_enter, repeat=true)
+  debug_assert(a1_presses.v == 0 && left1.v == 1, "raised modal without default must not swallow repeat Enter: a=\{a1_presses.v} left=\{left1.v}")
+  window_zoom_reset()
+  t1.dispose()
+
+  // 2. No missed swallow: top modal has no default button, but on_key raises a modal with one.
+  let b2_stack = signals::signal(5)
+  let b2_presses = signals::ref_new(0)
+  let left2 = signals::ref_new(0)
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.width(320.0).height(240.0)
+    let _ = root.box(fn(m_a : view::View) {
+      let _ = m_a.stacked(view::Live::Is(10)).modal(view::Live::Is(true)).width(200.0).height(100.0).on_key(fn(k : view::Key) {
+        if k.code == key_enter && k.mods == 0 {
+          b2_stack.set(20)
+        }
+        false
+      })
+    })
+    let _ = root.box(fn(m_b : view::View) {
+      let _ = m_b.stacked(view::Live::By(fn() { b2_stack.get() })).modal(view::Live::Is(true)).width(200.0).height(100.0)
+      let _ = m_b.box(fn(btn : view::View) {
+        let _ = btn
+        .width(80.0)
+        .height(32.0)
+        .default_press(true)
+        .says(Some(view::said(view::Role::Button, label="Save")))
+        .on_press(fn() { b2_presses.v = b2_presses.v + 1 })
+      })
+    })
+  }, w=320.0, h=240.0, platform=0)
+  set_window_key_handler(fn(_, _) { false })
+  set_window_key_left_handler(fn(code, mods) {
+    if code == key_enter && mods == 0 {
+      left2.v = left2.v + 1
+    }
+    true
+  })
+  t2.frame()
+  t2.key(key_enter, repeat=true)
+  debug_assert(b2_presses.v == 0 && left2.v == 0, "raised modal with default must swallow repeat Enter: b=\{b2_presses.v} left=\{left2.v}")
+  window_zoom_reset()
+  t2.dispose()
+}
+
+test "taped key auto-repeat replays repeat bit without re-activating focused button" {
+  let make_rec = fn(run_tape : Option[String]) -> (Tester, signals::Ref[Option[view::View]], signals::Ref[Int]) {
+    let presses = signals::ref_new(0)
+    let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = root.width(320.0).height(240.0)
+        let btn = root.box(fn(b : view::View) {
+          let _ = b
+          .width(120.0)
+          .height(36.0)
+          .focusable(true, keys=view::focus_space)
+          .says(Some(view::said(view::Role::Button, label="Run")))
+          .on_press(fn() { presses.v = presses.v + 1 })
+        })
+        btn_ref.v = Some(btn)
+      },
+      w=320.0,
+      h=240.0,
+      platform=0,
+      run?=run_tape,
+    )
+    (t, btn_ref, presses)
+  }
+
+  let (t, live_btn_ref, live_presses) = make_rec(Option::None)
+  t.frame()
+  guard live_btn_ref.v is Some(live_btn) else { halt::saying("missing live button") }
+  debug_assert(live_btn.ask_focus(visible=true), "focus live button")
+  t.frame()
+  t.start_tape()
+  t.frame()
+  t.key(key_space)
+  t.key(key_space, repeat=true)
+  t.key(key_space, repeat=true)
+  t.key_release(key_space)
+  t.frame()
+  debug_assert(live_presses.v == 1, "live presses=\{live_presses.v}")
+  let tape = t.tape()
+  debug_assert(tape.contains(key_repeat.to_string()), "tape must record key_repeat bit")
+  t.dispose()
+
+  let (r, rep_btn_ref, rep_presses) = make_rec(Some(tape))
+  r.frame()
+  guard rep_btn_ref.v is Some(rep_btn) else { halt::saying("missing replay button") }
+  debug_assert(rep_btn.ask_focus(visible=true), "focus replay button")
+  let rows = r.replay_frames(tape)
+  r.dispose()
+  debug_assert(rows.length() >= 2, "replay frames=\{rows.length()}")
+  debug_assert(rep_presses.v == 1, "replay presses=\{rep_presses.v}")
+}
