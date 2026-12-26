@@ -1273,18 +1273,28 @@ def _emit_test_build(args, results, start):
     return 1 if errors else 0
 
 
-def _print_isolated_reruns(data, stream=None):
-    """Say on stderr which tests failed in their shared process and passed alone: pionc counts them as passed."""
-    if not isinstance(data, dict):
-        return
-    rerun = [t for t in (data.get("tests") or []) if isinstance(t, dict) and t.get("isolated_rerun")]
-    if not rerun:
-        return
-    out = stream or sys.stderr
-    print(f"warning: {len(rerun)} test(s) failed in a shared process and passed when run again alone:", file=out)
-    for t in rerun:
-        why = str(t.get("batch_error") or t.get("batch_fail") or "").strip()
-        print(f"  {t.get('pkg', '')}: {t.get('name', '<unnamed>')}" + (f" ({why})" if why else ""), file=out)
+def _isolated_reruns(data):
+    """The tests that failed in the process their batch shares and passed only when run again alone: pionc counts them as
+    passed."""
+    tests = data.get("tests") if isinstance(data, dict) else None
+    return [t for t in tests or [] if isinstance(t, dict) and t.get("isolated_rerun")]
+
+
+def _fail_isolated_reruns(result, reruns):
+    """One package's `result`, failed if it has `reruns`: such a test is racy, or breaks on what a test before it left
+    behind, and its pass alone would hide that."""
+    if not reruns:
+        return result
+    lines = [f"{len(reruns)} test(s) failed in a shared process and passed only when run again alone:"]
+    for t in reruns:
+        why = str(t.get("batch_error") or t.get("batch_fail") or "failed").strip()
+        lines.append(f"  {t.get('name', '<unnamed>')} (after {t.get('batch_prior_tests', 0)} other test(s)): {why}")
+    return {
+        **result,
+        "ok": False,
+        "isolated_reruns": [{k: t[k] for k in ("name", "batch_fail", "batch_error", "batch_prior") if k in t} for t in reruns],
+        "error": "\n".join(filter(None, [result["error"], *lines])),
+    }
 
 
 def cmd_test(args):
@@ -1371,12 +1381,12 @@ def cmd_test(args):
 
         rc, out, err, _ws_ms = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
         data = _parse_json_tail(out)
-        _print_isolated_reruns(data)
         if no_run:
             result = _test_build_result(rc, data, out, err, spec_to_name.values())
             return _emit_test_build(args, [result], t_all)
 
         if isinstance(data, dict) and isinstance(data.get("tests"), list):
+            reruns = _isolated_reruns(data)
             by_name = {}
             for t in data["tests"]:
                 if not isinstance(t, dict):
@@ -1421,14 +1431,14 @@ def cmd_test(args):
                     total_failed += failed
                     if not pkg_ok:
                         all_ok = False
-                    results.append({
+                    results.append(_fail_isolated_reruns({
                         "pkg": spec,
                         "ok": pkg_ok,
                         "passed": passed,
                         "failed": failed,
                         "elapsed_ms": 0,
                         "error": err_msg,
-                    })
+                    }, [t for t in reruns if t.get("pkg", "") == pname]))
                 # Defensively account for any workspace test package not in discovered `pkgs`
                 for pname, rec in by_name.items():
                     if pname in seen_names:
@@ -1450,14 +1460,14 @@ def cmd_test(args):
                             fail_names=rec["fail_names"],
                         )
                         err_msg = _format_pkg_test_error(rec["fail_names"], rec["fail_outputs"], pkg_stderr)
-                    results.append({
+                    results.append(_fail_isolated_reruns({
                         "pkg": pname,
                         "ok": pkg_ok,
                         "passed": passed,
                         "failed": failed,
                         "elapsed_ms": 0,
                         "error": err_msg,
-                    })
+                    }, [t for t in reruns if t.get("pkg", "") == pname]))
                 if not ws_ok:
                     all_ok = False
                     if args.json and err:
@@ -1520,7 +1530,6 @@ def cmd_test(args):
             rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
             ms = int((time.monotonic() - t0) * 1000)
             data = _parse_json_tail(out)
-            _print_isolated_reruns(data)
             if no_run:
                 return _test_build_result(rc, data, out, err, [_read_pkg_manifest_name(pdir)])
             if isinstance(data, dict) and "passed" in data and "failed" in data:
@@ -1548,14 +1557,14 @@ def cmd_test(args):
                 pkg_ok = (rc == 0 and failed == 0)
                 err_msg = "" if pkg_ok else combined.strip()[-1200:]
 
-            return {
+            return _fail_isolated_reruns({
                 "pkg": spec,
                 "ok": pkg_ok,
                 "passed": passed,
                 "failed": failed,
                 "elapsed_ms": ms,
                 "error": err_msg,
-            }
+            }, _isolated_reruns(data))
 
         if no_run:
             with ThreadPoolExecutor(max_workers=outer_workers) as ex:
@@ -1598,20 +1607,26 @@ def cmd_test(args):
         results = by_idx
 
     total_ms = int((time.monotonic() - t_all) * 1000)
+    rerun_pkgs = [r for r in results if r.get("isolated_reruns")]
+    total_reruns = sum(len(r["isolated_reruns"]) for r in rerun_pkgs)
+    all_ok = all_ok and not rerun_pkgs
     res = {
         "ok": all_ok,
         "elapsed_ms": total_ms,
         "total_passed": total_passed,
         "total_failed": total_failed,
+        "total_isolated_reruns": total_reruns,
         "packages": results,
         "skipped": skipped,
     }
     if args.json:
+        for r in rerun_pkgs:
+            print(f"{r['pkg']}: {r['error']}", file=sys.stderr)
         emit_json(res)
     else:
         for sk in skipped:
             print(f"[SKIP] {sk['pkg']} ({sk['reason']})")
-        print(f"invar test: {'OK' if all_ok else 'FAILED'} ({total_passed} passed, {total_failed} failed, {len(skipped)} skipped, {total_ms} ms)")
+        print(f"invar test: {'OK' if all_ok else 'FAILED'} ({total_passed} passed, {total_failed} failed, {total_reruns} isolated rerun(s), {len(skipped)} skipped, {total_ms} ms)")
     return 0 if all_ok else 1
 
 
@@ -10887,7 +10902,7 @@ def build_parser():
     sp.set_defaults(func=cmd_check)
 
     # test
-    sp = sub.add_parser("test", help="Run pionc test across packages")
+    sp = sub.add_parser("test", help="Run pionc test across packages; a test that fails beside others and passes only when run again alone fails the run")
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.add_argument("--pkg", action="append", default=[], help="Package name or path (repeatable)")
     sp.add_argument("--filter", default="", help="Forward --filter <substr> to pionc test")
