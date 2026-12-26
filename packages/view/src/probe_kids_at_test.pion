@@ -1,0 +1,254 @@
+// Read-only counterfactual layout probe tests for `Tree::probe_kids_at`.
+
+import "signals"
+import "flex"
+
+fn vpk_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("view probe_kids_at_test: " + msg)
+  }
+}
+
+fn vpk_near(a : Double, b : Double, msg : String) -> Unit {
+  vpk_check((a - b).abs() < 1.0e-6, msg + " (got \{a}, expected \{b})")
+}
+
+test "Tree::probe_kids_at matches frame layout across flow, slot, display contents, absolute, and order" {
+  let show_mid = signals::signal(true)
+  let box_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    let holder = root.box(fn(v) {
+      v.row(true).pad(8.0).size(300.0, 120.0) |> ignore
+      let abs_lead = v.box(fn(c) {
+        c.over(true).over_at((Some(4.0), Some(5.0), None, None)).size(20.0, 14.0) |> ignore
+      })
+      ids.push(abs_lead.id())
+      let a = v.box(fn(c) {
+        c.size(50.0, 24.0) |> ignore
+      })
+      ids.push(a.id())
+      v.show(fn() { show_mid.get() }, fn(sv) {
+        sv.size(40.0, 20.0) |> ignore
+        ids.push(sv.id())
+      })
+      v.contents(fn(w) {
+        let inner = w.box(fn(c) {
+          c.size(35.0, 18.0) |> ignore
+        })
+        ids.push(inner.id())
+      }) |> ignore
+    })
+    box_id.v = holder.id()
+  })
+  t.nodes[ids[1].at].flex.style_mut().set_order(2)
+  t.nodes[ids[2].at].flex.style_mut().set_order(1)
+  t.frame(320.0, 160.0, now=0.0)
+
+  // Probe at counterfactual size 240 x 90.
+  let probed = t.probe_kids_at(box_id.v, 240.0, 90.0)
+  vpk_check(probed.length() == 4, "expected 4 kids (abs + order 0/1/2), got \{probed.length()}")
+  // Verify exact order matches flex flow (order 0: abs_lead, inner; order 1: mid; order 2: a).
+  vpk_check(probed[0].view.id() == ids[0], "first is abs_lead")
+  vpk_check(probed[1].view.id() == ids[3], "second is contents-lifted inner (order 0)")
+  vpk_check(probed[2].view.id() == ids[2], "third is slot mid (order 1)")
+  vpk_check(probed[3].view.id() == ids[1], "fourth is a (order 2)")
+  vpk_check(probed[1].x < probed[2].x && probed[2].x < probed[3].x, "visual x respects CSS order")
+
+  // Verify live tree layout did not move.
+  vpk_near(t.nodes[box_id.v.at].flex.width, 300.0, "live holder width untouched")
+
+  // Compare against a real frame at 240 x 90.
+  t.nodes[box_id.v.at].flex.style_mut().set_width(flex::Dim::Pt(240.0))
+  t.nodes[box_id.v.at].flex.style_mut().set_height(flex::Dim::Pt(90.0))
+  t.nodes[box_id.v.at].flex.set_dirty(true)
+  t.frame(320.0, 160.0, now=16.0)
+  for pk in probed {
+    let f = t.nodes[pk.view.at].flex
+    vpk_near(pk.x, f.left, "x matches frame")
+    vpk_near(pk.y, f.top, "y matches frame")
+    vpk_near(pk.w, f.width, "w matches frame")
+    vpk_near(pk.h, f.height, "h matches frame")
+  }
+  t.dispose()
+}
+
+test "Tree::probe_kids_at handles dead, expired, slot, and display none ids" {
+  let alive = signals::signal(true)
+  let child_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root) {
+    root.show(fn() { alive.get() }, fn(v) {
+      let c = v.box(fn(inner) {
+        inner.size(40.0, 20.0) |> ignore
+        inner.box(fn(k) { k.size(10.0, 10.0) |> ignore }) |> ignore
+      })
+      child_id.v = c.id()
+    }, at_once=true)
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  vpk_check(t.probe_kids_at(child_id.v, 40.0, 20.0).length() == 1, "live child probed")
+
+  // Negative / out-of-range id.
+  vpk_check(t.probe_kids_at(NodeId::{ at: -1, gen: 0 }, 40.0, 20.0).is_empty(), "negative id returns empty")
+  vpk_check(t.probe_kids_at(NodeId::{ at: 9999, gen: 0 }, 40.0, 20.0).is_empty(), "oob id returns empty")
+
+  // Wrong generation (expired handle).
+  let stale = NodeId::{ at: child_id.v.at, gen: child_id.v.gen + 1 }
+  vpk_check(t.probe_kids_at(stale, 40.0, 20.0).is_empty(), "wrong gen returns empty")
+
+  // Unmount node -> dead id returns empty.
+  alive.set(false)
+  t.frame(200.0, 100.0, now=16.0)
+  vpk_check(t.probe_kids_at(child_id.v, 40.0, 20.0).is_empty(), "dead id returns empty")
+  t.dispose()
+}
+
+test "Tree::probe_kids_at runs untracked and ignores unrelated flex pixel grids" {
+  // Leave global flex::compute on grid=2.0 from an unrelated flex tree.
+  let ext = flex::Node::new()
+  ext.style.set_direction(flex::FlexDirection::Row)
+  let ek = flex::Node::new()
+  ek.style.set_width(flex::Dim::Pt(10.3))
+  ek.style.set_height(flex::Dim::Pt(10.0))
+  ext.add(ek)
+  flex::compute(ext, width=100.0, height=50.0, round=false, reuse=true, grid=2.0)
+
+  let scale_sig = signals::signal(1)
+  let words_view : Array[View] = []
+  let holder_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(
+    fn(root) {
+      let h = root.box(fn(v) {
+        v.row(true) |> ignore
+        v.box(fn(c) { c.size(10.3, 16.0) |> ignore }) |> ignore
+        words_view.push(v.box(fn(c) { c.words("hello").shrink(0.0) |> ignore }))
+      })
+      holder_id.v = h.id()
+    },
+    measure=fn(s, _, _, sc) { (s.length().to_double() * 8.0, 16.0 * sc) },
+  )
+  t.drawn_by(words_scale=fn() { scale_sig.get().to_double() })
+  t.frame(200.0, 100.0, now=0.0)
+
+  // Calling probe_kids_at inside a reactive effect must not subscribe the effect to `scale_sig`.
+  let runs = signals::ref_new(0)
+  let got_x = signals::ref_new(-1.0)
+  let stop = signals::effect(fn() {
+    runs.v += 1
+    let res = t.probe_kids_at(holder_id.v, 200.0, 100.0)
+    if res.length() >= 2 { got_x.v = res[1].x }
+  })
+  vpk_near(got_x.v, 10.3, "grid=0.0 matches Tree (no 10.5 snap from unrelated grid=2.0)")
+  vpk_check(runs.v == 1, "effect ran once")
+  vpk_check(!scale_sig.watched(), "scale_sig not subscribed by probe_kids_at")
+
+  scale_sig.set(2)
+  vpk_check(runs.v == 1, "effect did not re-run after scale_sig changed")
+  stop()
+
+  // Live words mutation before next frame is reflected in probe_kids_at without mutating live layout.
+  let old_w = words_view[0].rect().2
+  words_view[0].words("a much longer title") |> ignore
+  let res2 = t.probe_kids_at(holder_id.v, 200.0, 100.0)
+  vpk_check(res2.length() == 2, "2 kids after label update")
+  vpk_near(res2[1].w, "a much longer title".length().to_double() * 8.0, "live updated words measured")
+  vpk_near(words_view[0].rect().2, old_w, "live layout untouched by probe")
+  t.dispose()
+}
+
+test "Tree::probe_kids_at does not trigger by_room rebuild" {
+  let room_builds = signals::ref_new(0)
+  let room_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root) {
+    let h = root.box(fn(v) {
+      v.size(200.0, 100.0) |> ignore
+      v.by_room(fn(b, room) {
+        b.height(fn() {
+          room_builds.v += 1
+          Some(if room.width() > 150.0 { 80.0 } else { 40.0 })
+        }) |> ignore
+      }) |> ignore
+    })
+    room_id.v = h.id()
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  let builds_before = room_builds.v
+  let res = t.probe_kids_at(room_id.v, 100.0, 100.0)
+  vpk_check(room_builds.v == builds_before, "by_room must not rebuild during probe_kids_at")
+  vpk_check(res.length() == 1, "frozen child from prior frame measured")
+  t.dispose()
+}
+
+test "Tree::probe_kids_at maps 1024 children with leading absolute and mixed order accurately" {
+  let holder_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let ordered_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    let h = root.box(fn(v) {
+      v.size(200.0, 5000.0) |> ignore
+      let abs_lead = v.box(fn(c) {
+        c.over(true).over_at((Some(3.0), Some(7.0), None, None)).size(24.0, 12.0) |> ignore
+      })
+      let _ = abs_lead
+      for i in 0..<1023 {
+        let k = v.box(fn(c) { c.size(40.0, 4.0) |> ignore })
+        if i % 7 == 0 {
+          ordered_ids.push(k.id())
+        }
+      }
+    })
+    holder_id.v = h.id()
+  })
+  for id in ordered_ids {
+    t.nodes[id.at].flex.style_mut().set_order(1)
+  }
+  t.frame(200.0, 5000.0, now=0.0)
+  let probed = t.probe_kids_at(holder_id.v, 200.0, 5000.0)
+  vpk_check(probed.length() == 1024, "expected 1024 mapped children, got \{probed.length()}")
+  for pk in probed {
+    let f = t.nodes[pk.view.at].flex
+    vpk_near(pk.x, f.left, "1024 x")
+    vpk_near(pk.y, f.top, "1024 y")
+    vpk_near(pk.w, f.width, "1024 w")
+    vpk_near(pk.h, f.height, "1024 h")
+  }
+  t.dispose()
+}
+
+test "Tree::probe_kids_at preserves nested scroll offsets and measures updated absolute text" {
+  let scroll = Scroll::new()
+  let holder_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let abs_holder_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let abs_text : Array[View] = []
+  let t = Tree::new(
+    fn(root) {
+      let h = root.box(fn(v) {
+        v.size(200.0, 100.0) |> ignore
+        v.scrolls(scroll, fn(content) {
+          content.size(200.0, 400.0) |> ignore
+          content.box(fn(k) { k.size(180.0, 60.0) |> ignore }) |> ignore
+        }) |> ignore
+      })
+      holder_id.v = h.id()
+      let ah = root.box(fn(v) {
+        v.size(200.0, 100.0) |> ignore
+        abs_text.push(v.box(fn(c) {
+          c.over(true).over_at((Some(10.0), None, None, Some(12.0))).words("hi") |> ignore
+        }))
+      })
+      abs_holder_id.v = ah.id()
+    },
+    measure=fn(s, _, _, _) { (s.length().to_double() * 7.0, 14.0) },
+  )
+  t.frame(200.0, 220.0, now=0.0)
+  scroll.put(55.0)
+  t.frame(200.0, 220.0, now=16.0)
+  let off_before = scroll.at(t)
+  let _ = t.probe_kids_at(holder_id.v, 140.0, 80.0)
+  vpk_near(scroll.at(t), off_before, "scroll offset unchanged after probe")
+
+  abs_text[0].words("longer overlay") |> ignore
+  let ap = t.probe_kids_at(abs_holder_id.v, 200.0, 100.0)
+  vpk_check(ap.length() == 1, "abs overlay returned")
+  vpk_near(ap[0].w, "longer overlay".length().to_double() * 7.0, "abs overlay measured with updated text")
+  t.dispose()
+}
