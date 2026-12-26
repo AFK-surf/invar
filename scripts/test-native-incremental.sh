@@ -444,6 +444,169 @@ SPROBE
   echo "OK: wait_for_gate_files, timeout warning, and --build-only semantics"
 )
 
+# Verify critical-path trio (apple_views_test, apple_webview_test, mac_page_keys_test) scheduling:
+#   1) All three start before every non-critical job, and every non-critical job waits for all three
+#      *-built.done gates before its first build_one (including ios_archive, apple_webview_syms, mac_syntax).
+#   2) Under a simulated BUILD_ONLY=1 run with the real wait_for_gate_files helper, the trio completes
+#      compiling before any non-critical target begins compiling, with zero deadlock.
+#   3) The real PID_APPLE_WEBVIEW_SYMS block runs independently and fails closed on a symbol collision
+#      or missing _iv_web_create export.
+(
+  set -euo pipefail
+  python3 - "$ROOT/scripts/check-ios-host.sh" <<'PY'
+import re, sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+lines = text.splitlines()
+
+def line_of(needle):
+    for i, line in enumerate(lines, 1):
+        if needle in line:
+            return i
+    raise AssertionError(f"missing: {needle}")
+
+# Critical trio must be launched first, right after PID_VIEWS.
+p_views = line_of("  PID_VIEWS=$!")
+p_wv = line_of("  PID_APPLE_WEBVIEW=$!")
+p_pk = line_of("  PID_MAC_PAGE_KEYS=$!")
+assert p_views < p_wv < p_pk, f"critical trio order wrong: views={p_views}, webview={p_wv}, page_keys={p_pk}"
+
+non_crit_pids = []
+for i, line in enumerate(lines, 1):
+    m = re.match(r"^  (PID_[A-Z0-9_]+)=\$!$", line)
+    if m and m.group(1) not in ("PID_VIEWS", "PID_APPLE_WEBVIEW", "PID_MAC_PAGE_KEYS"):
+        non_crit_pids.append((m.group(1), i))
+assert len(non_crit_pids) >= 30, f"expected >= 30 non-critical jobs, got {len(non_crit_pids)}"
+for name, ln in non_crit_pids:
+    assert ln > p_pk, f"non-critical job {name} (L{ln}) started before PID_MAC_PAGE_KEYS (L{p_pk})"
+
+# PID_APPLE_WEBVIEW must not build apple_webview.o / apple_views_mac.o and must touch apple-webview-built.done.
+wv_block = "\n".join(lines[p_views:p_wv])
+assert "apple-webview-built.done" in wv_block, "PID_APPLE_WEBVIEW missing apple-webview-built.done"
+assert "build_one apple_webview.o" not in wv_block, "PID_APPLE_WEBVIEW still builds apple_webview.o"
+assert "build_one apple_views_mac.o" not in wv_block, "PID_APPLE_WEBVIEW still builds apple_views_mac.o"
+
+# PID_MAC_PAGE_KEYS must touch mac-page-keys-built.done in trap and after build_one.
+pk_block = "\n".join(lines[p_wv:p_pk])
+assert pk_block.count("mac-page-keys-built.done") >= 2, "PID_MAC_PAGE_KEYS missing mac-page-keys-built.done trap/touch"
+
+# PID_APPLE_WEBVIEW_SYMS must be awaited and logged.
+assert 'wait "$PID_APPLE_WEBVIEW_SYMS" || AN_FAIL=1' in text, "PID_APPLE_WEBVIEW_SYMS not awaited"
+assert '"$TEST_LOG_DIR/apple-webview-syms.log"' in text, "apple-webview-syms.log missing from aggregate output"
+
+# Every non-critical block (between previous PID assignment and its own) must wait for all 3 *-built.done gates.
+# Check both inline build_one blocks and ios_archive / mac_syntax.
+prev_ln = p_pk
+for name, ln in non_crit_pids:
+    block = "\n".join(lines[prev_ln:ln])
+    for gate in ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done"):
+        assert gate in block, f"{name} (L{ln}) missing gate {gate}"
+    prev_ln = ln
+
+# Check mac_syntax (nested inside if [ "$REUSE_ARCHIVE" != "1" ]) separately too.
+syn_start = line_of('  if [ "$REUSE_ARCHIVE" != "1" ]; then')
+syn_end = line_of("    PID_MAC_SYNTAX=$!")
+syn_block = "\n".join(lines[syn_start:syn_end])
+for gate in ("apple-views-built.done", "apple-webview-built.done", "mac-page-keys-built.done"):
+    assert gate in syn_block, f"PID_MAC_SYNTAX missing gate {gate}"
+
+# All wait_for_gate_files calls referencing *-built.done must precede their first build_one.
+assert text.count("apple-webview-built.done") >= len(non_crit_pids) + 2
+assert text.count("mac-page-keys-built.done") >= len(non_crit_pids) + 2
+PY
+
+  sub="$WORK/crit-sched"
+  mkdir -p "$sub/slots"
+  eval "$(awk '/^wait_for_gate_files\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  events="$sub/events"
+  : > "$events"
+  SLOT_DIR="$sub/slots"
+  BUILD_ONLY=1
+  INVAR_GPU_WAIT_TIMEOUT=5
+
+  # Launch trio with staggered compile times, and non-critical jobs waiting on all three *-built.done.
+  crit_pids=()
+  for spec in "apple_views_test:apple-views-built.done:0.20" "apple_webview_test:apple-webview-built.done:0.15" "mac_page_keys_test:mac-page-keys-built.done:0.10"; do
+    IFS=: read -r cname cgate cdelay <<< "$spec"
+    (
+      set -euo pipefail
+      trap 'touch "$SLOT_DIR/$cgate"' EXIT
+      sleep "$cdelay"
+      echo "built:$cname" >> "$events"
+      touch "$SLOT_DIR/$cgate"
+      run_t "/nonexistent/$cname" >/dev/null
+    ) &
+    crit_pids+=($!)
+  done
+  nc_pids=()
+  for ncname in apple_render_batch_test ios_archive apple_webview_syms apple_text_test mac_syntax; do
+    (
+      set -euo pipefail
+      wait_for_gate_files "$ncname" \
+        "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-webview-built.done" "$SLOT_DIR/mac-page-keys-built.done"
+      echo "built:$ncname" >> "$events"
+      run_t "/nonexistent/$ncname" >/dev/null
+    ) &
+    nc_pids+=($!)
+  done
+  for p in "${crit_pids[@]}" "${nc_pids[@]}"; do wait "$p"; done
+  # The first 3 lines must all be critical-path trio builds, and all 8 targets must be built.
+  first3="$(head -n 3 "$events" | sort | tr '\n' ' ')"
+  [ "$first3" = "built:apple_views_test built:apple_webview_test built:mac_page_keys_test " ] \
+    || { echo "FAIL: critical trio did not finish compiling before non-critical targets: $(cat "$events")" >&2; exit 1; }
+  [ "$(wc -l < "$events" | tr -d ' ')" = "8" ] \
+    || { echo "FAIL: expected 8 targets built under BUILD_ONLY=1, got: $(cat "$events")" >&2; exit 1; }
+
+  # Exercise the real PID_APPLE_WEBVIEW_SYMS check block on macOS (nm -gUm is Mach-O specific).
+  if [ "$(uname -s)" = "Darwin" ]; then
+    syms_sub="$WORK/webview-syms"
+    mkdir -p "$syms_sub/out" "$syms_sub/slots"
+    syms_block="$syms_sub/check.sh"
+    awk '
+      /PID_APPLE_WEBVIEW_SYMS/ { next }
+      /wait_for_gate_files apple_webview_syms/ { flag=1 }
+      flag && /\) > "\$TEST_LOG_DIR\/apple-webview-syms.log"/ { flag=0; next }
+      flag { print }
+    ' "$ROOT/scripts/check-ios-host.sh" > "$syms_block"
+    [ -s "$syms_block" ] || { echo "FAIL: could not extract apple_webview_syms block" >&2; exit 1; }
+    touch "$syms_sub/slots/apple-views-built.done" "$syms_sub/slots/apple-webview-built.done" "$syms_sub/slots/mac-page-keys-built.done"
+
+    run_syms_case() {
+      local wv_src="$1" vw_src="$2"
+      printf '%s\n' "$wv_src" > "$syms_sub/wv.c"
+      printf '%s\n' "$vw_src" > "$syms_sub/vw.c"
+      "$CC" -c "$syms_sub/wv.c" -o "$syms_sub/out/apple_webview.o"
+      "$CC" -c "$syms_sub/vw.c" -o "$syms_sub/out/apple_views_mac.o"
+      (
+        set -euo pipefail
+        OUT_DIR="$syms_sub/out"
+        SLOT_DIR="$syms_sub/slots"
+        build_one() { return 0; }
+        source "$syms_block"
+      )
+    }
+
+    # Clean: _iv_web_create exported, disjoint symbols -> 0
+    run_syms_case 'void iv_web_create(void) {}' 'void iv_views_only(void) {}'
+    # Collision: both define dup_sym -> non-zero + ERROR message
+    coll_out=""
+    coll_rc=0
+    coll_out="$(run_syms_case 'void iv_web_create(void) {} void dup_sym(void) {}' 'void dup_sym(void) {}' 2>&1)" || coll_rc=$?
+    [ "$coll_rc" -ne 0 ] || { echo "FAIL: apple_webview_syms passed despite symbol collision" >&2; exit 1; }
+    case "$coll_out" in
+      *"ERROR: names in both apple_webview.m and apple_views.m"*"_dup_sym"*) ;;
+      *) echo "FAIL: unexpected collision error output: $coll_out" >&2; exit 1 ;;
+    esac
+    # Missing _iv_web_create -> non-zero
+    miss_rc=0
+    run_syms_case 'void other_sym(void) {}' 'void iv_views_only(void) {}' >/dev/null 2>&1 || miss_rc=$?
+    [ "$miss_rc" -ne 0 ] || { echo "FAIL: apple_webview_syms passed despite missing _iv_web_create" >&2; exit 1; }
+  fi
+  echo "OK: critical-path trio gating, BUILD_ONLY=1 completion, and apple_webview_syms fail-closed check"
+)
+
 # Syntax check all scripts/*.sh under the active bash.
 for script in "$ROOT"/scripts/*.sh; do
   "$BASH" -n "$script"
