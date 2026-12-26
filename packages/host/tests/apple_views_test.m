@@ -2870,6 +2870,7 @@ static void run_camera(void) {
   IMP was = method_setImplementation(permit, (IMP)cam_permit);
   double info[10];
   const uint8_t *d = NULL;
+  CHECK([MB_MEDIA_VIDEO isEqualToString:AVMediaTypeVideo]);  // (apple.h)
   CHECK(mb_host_view_open(6, u16(@"sideways")) == 0 && mb_host_view_open(6, u16(@"")) == 0);
 
   int32_t id = mb_host_view_open(6, u16(@"front"));

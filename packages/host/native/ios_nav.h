@@ -910,7 +910,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   NSArray<NSDictionary *> *items = self.lastBarItems;
   if (!slot || !nav || !items) return;
   UIColor *ink = self.actsInk ?: self.barInk ?: UIColor.labelColor;
-  UIColor *accent = self.actsAccent ?: self.barAccent ?: UIColor.tintColor;
+  __attribute__((unused)) UIColor *accent = self.actsAccent ?: self.barAccent ?: UIColor.tintColor;
   BOOL bare = self.lastBare;
   NSString *title = self.lastBarTitle ?: @"";
   NSMutableDictionary *keptItems = [NSMutableDictionary dictionary];
@@ -920,7 +920,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   NSMutableArray<UIBarButtonItem *> *lead = [NSMutableArray array];
   // (`act/` the toolbar's: down the side, at the column's foot over the tabs, persistent app action by them)
   NSMutableArray<UIBarButtonItem *> *foot = [NSMutableArray array];
-  NSString *lastIdent = @"";
+  __attribute__((unused)) NSString *lastIdent = @"";
   // UIKit keeps an existing item's shared glass when its prominence changes; rebuild the bare viewer's group.
   BOOL regroup = NO;
   if (bare) {
@@ -975,7 +975,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
                                       : nav_letter(d[@"title"], 24);
       // (a view's "…" uses the system's own ellipsis glyph, matching the "…" it folds into)
       if ([ident hasSuffix:@"chat/more"]) icon = [UIImage systemImageNamed:@"ellipsis"] ?: icon;
-      BOOL prominent = [d[@"prominent"] boolValue];
+      __attribute__((unused)) BOOL prominent = [d[@"prominent"] boolValue];
       // (said with where the item is in the app's view, for what opens from it: a popover at it)
       __block __weak UIBarButtonItem *weak = nil;
       UIAction *action = [UIAction actionWithTitle:d[@"title"]
@@ -1059,7 +1059,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     else if ([ident hasPrefix:@"act/"]) [foot addObject:b];
     else {
       // (who's in a page apart from what it does: a glass each, a space between)
-      BOOL who = [ident hasPrefix:@"page/who/"];
+      __attribute__((unused)) BOOL who = [ident hasPrefix:@"page/who/"];
 #ifdef __IPHONE_26_0
       if (@available(iOS 26.0, *))
         if (!who && made.count && [lastIdent hasPrefix:@"page/who/"]) b.sharesBackground = NO;
@@ -1392,8 +1392,8 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   if (!want || (self.action.length && [want.identifier isEqualToString:self.action]))
     want = self.tabs.firstObject;
   if (want) [self ensureSlotBarItemsForIdent:want.identifier animate:NO];
-  BOOL wasOverflow = self.wasOverflowSelected;
-  NSDictionary *prevOverflow = self.lastOverflowPlace;
+  __attribute__((unused)) BOOL wasOverflow = self.wasOverflowSelected;
+  __attribute__((unused)) NSDictionary *prevOverflow = self.lastOverflowPlace;
   if (want && self.selectedTab != want) {
     self.choosing = YES;
     self.selectedTab = want;

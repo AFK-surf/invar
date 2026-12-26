@@ -3271,7 +3271,8 @@ pub fn SystemPermission::to_int(self : SystemPermission) -> Int {
 
 /// Result of querying a `SystemPermission`.
 /// - `Unsupported`: OS does not enforce/expose a queryable runtime gate for this permission (or
-///   an `Automation` target application is not currently running on macOS).
+///   an `Automation` target application is not currently running on macOS, or an iOS app is built
+///   without the microphone or the camera asked about: docs/upgrade/ios-privacy.md).
 /// - `NotDetermined`: user has not yet been prompted.
 /// - `Denied`: user denied access or process is not trusted.
 /// - `Restricted`: restricted by OS policy / parental controls / MDM.

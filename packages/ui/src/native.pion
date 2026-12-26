@@ -530,7 +530,8 @@ pub enum CameraState {
   Denied
   /// No camera to be had: none there, held by another app, none facing as asked, a page that may not ask for one.
   Unavailable
-  /// No camera view on this host (only the browser has one now; a Tester, until `Tester::cameras_here`).
+  /// No camera view on this host (a desktop; an iOS app built without INVAR_IOS_CAMERA: docs/upgrade/ios-privacy.md;
+  /// a Tester, until `Tester::cameras_here`).
   Unsupported
 }
 

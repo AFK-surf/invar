@@ -25,7 +25,7 @@ void mb_host_set_site_name(moonbit_string_t name) {
   if (n.length) kSiteScheme = [n stringByAppendingString:@"-preview"];
 }
 
-static BOOL wk_supports_set_page_muted(void) {
+__attribute__((unused)) static BOOL wk_supports_set_page_muted(void) {
 #if TARGET_OS_OSX
   // Matches set_page_muted()'s selector check; iOS does not touch private WebKit selectors.
   return [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_setPageMuted:")];
@@ -34,7 +34,7 @@ static BOOL wk_supports_set_page_muted(void) {
 #endif
 }
 
-static BOOL wk_supports_is_playing_audio(void) {
+__attribute__((unused)) static BOOL wk_supports_is_playing_audio(void) {
 #if TARGET_OS_OSX
   // Matches set_page_muted()'s private selector style (_isPlayingAudio KVO); iOS reports unsupported without private APIs.
   return [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")];
@@ -43,7 +43,7 @@ static BOOL wk_supports_is_playing_audio(void) {
 #endif
 }
 
-static BOOL wk_is_playing_audio(WKWebView *wv) {
+__attribute__((unused)) static BOOL wk_is_playing_audio(WKWebView *wv) {
 #if TARGET_OS_OSX
   if (!wv) return NO;
   SEL sel = NSSelectorFromString(@"_isPlayingAudio");

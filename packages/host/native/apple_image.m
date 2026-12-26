@@ -9,7 +9,6 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
-#import <Photos/Photos.h>
 #import <UIKit/UIKit.h>
 #endif
 
@@ -232,7 +231,7 @@ static void decode(int iid, CGImageSourceRef src, int max_px) {
   finish_rgba(iid, px, w, h, ow, oh, want_p3);
 }
 
-#if TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE && INVAR_IOS_PHOTOS
 // A photo of the library by its local identifier, at most max_px on its longer side, upright: drawn into the bitmap
 // as UIKit draws it (its orientation applied); its size the photo's own.
 static void photo_thumb(int iid, NSString *lid, int max_px) {
@@ -303,10 +302,14 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   }
 #if TARGET_OS_IPHONE
   // a photo of the gallery (ios_app.m's gallery_read): the library's picture of it, as big as asked for (as Android's
-  // content:// thumbnail)
+  // content:// thumbnail); without the library a file that is not there
   if ([src hasPrefix:@"ph://"]) {
+#if INVAR_IOS_PHOTOS
     NSString *lid = [src substringFromIndex:5];
     return start(^(int iid) { photo_thumb(iid, lid, max_px); });
+#else
+    mb_not_built_in(@"INVAR_IOS_PHOTOS");
+#endif
   }
 #endif
   NSURL *url = [src hasPrefix:@"file://"] ? [NSURL URLWithString:src] : [NSURL fileURLWithPath:src];

@@ -26,7 +26,6 @@ __asm__(".linker_option \"-framework\", \"Network\"");
 typedef NSView PView;
 typedef NSImage PImage;
 #else
-#import <Photos/Photos.h>
 #import <UIKit/UIKit.h>
 typedef UIView PView;
 typedef UIImage PImage;

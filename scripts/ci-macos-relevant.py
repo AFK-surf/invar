@@ -111,7 +111,8 @@ OTHER_PLATFORM = (
     "scripts/ci-win-*",
 )
 # The inputs of apple-native (scripts/check-ios-host.sh): ci.yml's macOS NATIVE_HASH (the native host cache key) plus
-# the film files the script compiles and reads outside it, the scripts that drive it and the CI that decides the skip.
+# the host's pion.toml and the film files the script reads and compiles outside it, the scripts that drive it and the CI
+# that decides the skip.
 # PRs touching neither set skip macos-native entirely. A web-only PR also runs apple-native if the probe
 # misses main's native host cache for its exact NATIVE_HASH, compiler and SDKs.
 APPLE_HASH_INPUTS = (
@@ -125,6 +126,7 @@ APPLE_HASH_INPUTS = (
     "scripts/native-build-one.sh",
 )
 APPLE_NATIVE = APPLE_HASH_INPUTS + (
+    "packages/host/pion.toml",
     "packages/film/native/**",
     "packages/film/pion.toml",
     "packages/film/src/film_native.pion",
@@ -445,6 +447,7 @@ SCOPE_SELF_TEST = {
     "packages/host/tests/win_idle_test.c": (False, False),
     "packages/host/compat/pion_mb_compat.c": (True, False),
     "packages/hostapi/native/wake_bridge.c": (True, False),
+    "packages/host/pion.toml": (True, False),
     "packages/film/native/film_bridge.c": (True, False),
     "packages/film/src/film_native.pion": (True, False),
     "packages/film/src/film.pion": (False, False),

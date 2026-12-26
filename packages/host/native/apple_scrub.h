@@ -123,7 +123,7 @@ static MBScrubFrames *scrub_decode(AVAsset *asset, AVAssetTrack *track, double f
   }
   AVAssetTrack *track = nil;
   for (AVPlayerItemTrack *t in self.item.tracks)
-    if ([t.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) track = t.assetTrack;
+    if ([t.assetTrack.mediaType isEqualToString:MB_MEDIA_VIDEO]) track = t.assetTrack;
   CGSize shown = self.item.presentationSize;
   if (!track || shown.width <= 0 || shown.height <= 0 || self.w <= 0 || self.h <= 0) return;
 #pragma clang diagnostic push

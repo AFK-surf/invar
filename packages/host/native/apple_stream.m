@@ -1984,6 +1984,18 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg) {
   return 1;
 }
 
+#if INVAR_IOS_MIC
 #include "apple_mic.h"
+#else
+// No microphone built in (apple.h): none to start, so a MicStream is Unavailable.
+int32_t mb_host_mic_start(int32_t bands) {
+  (void)bands;
+  mb_not_built_in(@"INVAR_IOS_MIC");
+  return 0;
+}
+void mb_host_mic_stop(void) {}
+int32_t mb_host_mic_poll(double *out, int32_t max_len) { (void)out; (void)max_len; return 0; }
+int32_t mb_host_mic_read_pcm(uint8_t *out, int32_t max_len) { (void)out; (void)max_len; return 0; }
+#endif
 #include "apple_tilt.h"
 #include "apple_midi.h"

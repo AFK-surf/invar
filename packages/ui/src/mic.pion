@@ -3,7 +3,8 @@
 //
 // Backed by the 6-platform `hostapi::mic_start` / `mic_stop` / `mic_poll` hooks and the unified
 // `outside_mic` (20) event channel (macOS/iOS AVAudioEngine, Windows WASAPI, Linux dlopen
-// libpulse-simple, Android AudioRecord, Web getUserMedia + Web Audio AnalyserNode).
+// libpulse-simple, Android AudioRecord, Web getUserMedia + Web Audio AnalyserNode). An iOS app built
+// without INVAR_IOS_MIC (docs/upgrade/ios-privacy.md) has none: `MicState::Unavailable`.
 // Zero `view` ABI drift; multiple widgets safely share one hardware capture session via refcounting.
 
 import "hostapi"

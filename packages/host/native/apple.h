@@ -13,6 +13,33 @@
 #endif
 #include "moonbit.h"
 
+// What an app must say why it wants, in its Info.plist, as soon as its code so much as names it (the App Store's
+// ITMS-90683): the microphone, the camera, the photo library. On iOS each is built in only for an app that asks for it
+// in its own pion.toml, [link.dep.host.ios] cc_flags = ["-DINVAR_IOS_MIC=1"] (docs/upgrade/ios-privacy.md); without it
+// what needs it answers as a device that has none does, and the log says why. macOS has them always.
+#ifndef INVAR_IOS_MIC
+#define INVAR_IOS_MIC TARGET_OS_OSX
+#endif
+#ifndef INVAR_IOS_CAMERA
+#define INVAR_IOS_CAMERA TARGET_OS_OSX
+#endif
+#ifndef INVAR_IOS_PHOTOS
+#define INVAR_IOS_PHOTOS TARGET_OS_OSX
+#endif
+#if TARGET_OS_IPHONE && INVAR_IOS_PHOTOS
+#import <Photos/Photos.h>
+// (linked from here, not by pion.toml, which would link it into every app)
+__asm__(".linker_option \"-framework\", \"Photos\"");
+#endif
+#if TARGET_OS_IPHONE
+// Something asked for one of the three that is not built in: said in the log the first time, whatever asks for it
+// again (ios_app.m; any thread).
+void mb_not_built_in(NSString *flag);
+#endif
+// AVMediaTypeVideo's value, which the players and the film writer say in its place: an app without the camera then names
+// nothing of the camera's (scripts/check-ios-host.sh looks)
+#define MB_MEDIA_VIDEO @"vide"
+
 #if TARGET_OS_OSX
 static id mb_mac_glass_hit_test(id self, SEL _cmd, CGPoint point) {
   (void)self;

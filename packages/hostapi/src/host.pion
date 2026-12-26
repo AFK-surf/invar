@@ -3672,8 +3672,9 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// picture is mirrored, -1 where not, as the camera it got faces, which may not be the one asked for; 0 unknown: as
 /// asked), `view_camera_denied` refused, `view_camera_unavailable` none to be had; `view_control` 30 turns it to the
 /// other camera (`view_op_camera_front`), asking again from 0, 31 asks for a frame of its brightness
-/// (`view_op_camera_luma`, `view_luma`). The browser alone has one now: every other host opens
-/// none (0). 8 a system glass piece (`view_kind_glass`, macOS 26+ `NSGlassEffectView`), `arg` "regular" or "clear"
+/// (`view_op_camera_luma`, `view_luma`). The browser, Android and iOS (an app built with INVAR_IOS_CAMERA:
+/// docs/upgrade/ios-privacy.md) have one: every other host opens none (0).
+/// 8 a system glass piece (`view_kind_glass`, macOS 26+ `NSGlassEffectView`), `arg` "regular" or "clear"
 /// (`view_glass_arg`; anything else refused: 0), placed under the canvas and over the window's system backdrop,
 /// taking no input; controlled by `view_op_glass_alpha` (50), `view_op_glass_appearance` (51) and `view_op_glass_tint`
 /// (52). Hidden until placed. 0 when this host has no such view.

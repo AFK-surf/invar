@@ -65,13 +65,18 @@ static BOOL mb_as_apply(void) {
   if (r.target != MB_AS_NONE) {
     NSString *cat = AVAudioSessionCategoryPlayback;
     AVAudioSessionCategoryOptions opts = 0;
-    if (r.target == MB_AS_PLAYREC) {
-      cat = AVAudioSessionCategoryPlayAndRecord;
-      opts = AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetooth;
-    } else if (r.target == MB_AS_PLAYBACK_MIX) {
+    if (r.target == MB_AS_PLAYBACK_MIX) {
       opts = AVAudioSessionCategoryOptionMixWithOthers;
     } else if (r.target == MB_AS_AMBIENT) {
       cat = AVAudioSessionCategoryAmbient;
+#if INVAR_IOS_MIC
+    } else if (r.target == MB_AS_PLAYREC) {
+      cat = AVAudioSessionCategoryPlayAndRecord;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"  // (AllowBluetoothHFP's older name)
+      opts = AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetooth;
+#pragma clang diagnostic pop
+#endif
     }
     if (r.set_cat || ![session.category isEqualToString:cat] || session.categoryOptions != opts) {
       set_tried = YES;
@@ -116,6 +121,7 @@ static BOOL mb_as_run(BOOL take) {
 // ended its activation): whether it went through
 static BOOL mb_audio_session_apply(void) { return mb_as_run(YES); }
 
+#if INVAR_IOS_MIC
 static BOOL mb_audio_session_mic(BOOL on) {
   os_unfair_lock_lock(&g_as_lock);
   g_as_claims.mic = on ? 1 : 0;
@@ -123,6 +129,7 @@ static BOOL mb_audio_session_mic(BOOL on) {
   os_unfair_lock_unlock(&g_as_lock);
   return mb_as_run(on);
 }
+#endif
 
 static BOOL mb_audio_session_stream(BOOL on) {
   os_unfair_lock_lock(&g_as_lock);

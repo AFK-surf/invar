@@ -8,7 +8,6 @@
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <GameController/GameController.h>
 #import <Network/Network.h>
-#import <Photos/Photos.h>
 #import <PhotosUI/PhotosUI.h>
 #import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -4507,21 +4506,65 @@ int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
 }
 void mb_host_set_dock_visible(int32_t visible) { (void)visible; }
 void mb_host_set_hide_to_tray(int32_t enabled) { (void)enabled; }
+void mb_not_built_in(NSString *flag) {
+  static NSMutableSet<NSString *> *said;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ said = [NSMutableSet new]; });
+  @synchronized(said) {
+    if ([said containsObject:flag]) return;
+    [said addObject:flag];
+  }
+  NSLog(@"invar: built without %@ (docs/upgrade/ios-privacy.md)", flag);
+}
+// Leave to use the microphone (kind 0) and the camera (1), each only where it is built in (apple.h): else unsupported,
+// 0. The microphone's is the audio session's, as apple_mic.h asks it: asked of AVCaptureDevice, it would name the
+// camera's class in an app that has the microphone alone.
+static BOOL permission_here(int32_t kind) {
+  if (kind == 0 && !INVAR_IOS_MIC) mb_not_built_in(@"INVAR_IOS_MIC");
+  if (kind == 1 && !INVAR_IOS_CAMERA) mb_not_built_in(@"INVAR_IOS_CAMERA");
+  return (kind == 0 && INVAR_IOS_MIC) || (kind == 1 && INVAR_IOS_CAMERA);
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"  // (AVAudioApplication's from iOS 17 on)
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)target;
-  if (kind != 0 && kind != 1) return 0;
+  if (!permission_here(kind)) return 0;
   if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
-  AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
-  switch ([AVCaptureDevice authorizationStatusForMediaType:media]) {
-    case AVAuthorizationStatusNotDetermined: return 1;
-    case AVAuthorizationStatusDenied: return 2;
-    case AVAuthorizationStatusRestricted: return 3;
-    case AVAuthorizationStatusAuthorized: return 4;
-    default: return 0;
+#if INVAR_IOS_MIC
+  if (kind == 0) {
+    switch (AVAudioSession.sharedInstance.recordPermission) {
+      case AVAudioSessionRecordPermissionUndetermined: return 1;
+      case AVAudioSessionRecordPermissionDenied: return 2;
+      case AVAudioSessionRecordPermissionGranted: return 4;
+      default: return 0;
+    }
   }
+#endif
+#if INVAR_IOS_CAMERA
+  if (kind == 1) {
+    switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]) {
+      case AVAuthorizationStatusNotDetermined: return 1;
+      case AVAuthorizationStatusDenied: return 2;
+      case AVAuthorizationStatusRestricted: return 3;
+      case AVAuthorizationStatusAuthorized: return 4;
+      default: return 0;
+    }
+  }
+#endif
+  return 0;
 }
+// (the system's own alert; `answered` on any thread)
+static void permission_ask(int32_t kind, void (^answered)(BOOL)) {
+#if INVAR_IOS_MIC
+  if (kind == 0) [AVAudioSession.sharedInstance requestRecordPermission:answered];
+#endif
+#if INVAR_IOS_CAMERA
+  if (kind == 1) [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:answered];
+#endif
+}
+#pragma clang diagnostic pop
 int32_t mb_host_permission_open_settings(int32_t kind) {
-  if (kind != 0 && kind != 1) return 0;
+  if (!permission_here(kind)) return 0;
   if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   NSURL *url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
   if (!url) return 0;
@@ -4529,26 +4572,23 @@ int32_t mb_host_permission_open_settings(int32_t kind) {
   return 1;
 }
 int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
-  (void)target;
-  if (kind != 0 && kind != 1) return 0;
+  if (!permission_here(kind)) return 0;
   if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
-  AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
-  AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:media];
-  if (st == AVAuthorizationStatusAuthorized) return 1;
+  int32_t st = mb_host_permission_status(kind, target);
+  if (st == 4) return 1;
   NSString *usageKey = (kind == 0) ? @"NSMicrophoneUsageDescription" : @"NSCameraUsageDescription";
   id descVal = [NSBundle.mainBundle objectForInfoDictionaryKey:usageKey];
   BOOL hasUsage = [descVal isKindOfClass:NSString.class] && ((NSString *)descVal).length > 0;
-  if (st == AVAuthorizationStatusNotDetermined && hasUsage) {
-    [AVCaptureDevice requestAccessForMediaType:media
-                             completionHandler:^(BOOL granted) {
-                               (void)granted;
-                               dispatch_async(dispatch_get_main_queue(), ^{
-                                 char buf[64];
-                                 int n = snprintf(buf, sizeof buf, "{\"permission_changed\":%d}", kind);
-                                 if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
-                                 mb_host_request_frame();
-                               });
-                             }];
+  if (st == 1 && hasUsage) {
+    permission_ask(kind, ^(BOOL granted) {
+      (void)granted;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        char buf[64];
+        int n = snprintf(buf, sizeof buf, "{\"permission_changed\":%d}", kind);
+        if (n > 0 && (size_t)n < sizeof buf) mb_post("system", buf, (size_t)n, NULL, 0);
+        mb_host_request_frame();
+      });
+    });
     return 1;
   }
   return mb_host_permission_open_settings(kind);
@@ -4663,9 +4703,10 @@ int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
 // ---- files picked (pick.pion) ----
 // Pictures (kind 1) from the system's photo picker (PHPickerViewController: no leave to ask for), any file (kind 2) from
 // its document picker (UIDocumentPickerViewController, copies of them), a photo taken now (kind 3: the camera's,
-// UIImagePickerController, as Android's TakePicturePreview; none on a device without one, the simulator's). Photos as
-// the other apps read them (JPEG where the library keeps HEIC, as Android's are). The files are read off the main
-// thread; a pick ends with them, or with none (cancelled, unreadable: state -1).
+// UIImagePickerController, as Android's TakePicturePreview; none on a device without one, the simulator's, nor where
+// the camera is not built in, apple.h). Photos as the other apps read them (JPEG where the library keeps HEIC, as
+// Android's are). The files are read off the main thread; a pick ends with them, or with none (cancelled, unreadable:
+// state -1).
 // INVAR_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no picker (scripted runs; the
 // simulator's app reads the Mac's paths).
 
@@ -4816,8 +4857,7 @@ void mb_host_picked_release(int32_t file) {
   }
 }
 
-@interface MBPicker : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate,
-                                UINavigationControllerDelegate>
+@interface MBPicker : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property(nonatomic) int32_t pid;
 @property(nonatomic) BOOL hold;
 @property(nonatomic) BOOL holdAll;
@@ -4961,6 +5001,12 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL hol
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)c {
   pick_done(self.pid, @[], @[], @[], @[]);
 }
+@end
+
+#if INVAR_IOS_CAMERA
+@interface MBPicker (Camera) <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
+@end
+@implementation MBPicker (Camera)
 - (void)imagePickerController:(UIImagePickerController *)c didFinishPickingMediaWithInfo:(NSDictionary *)info {
   [c dismissViewControllerAnimated:YES completion:nil];
   UIImage *im = info[UIImagePickerControllerOriginalImage];
@@ -4984,14 +5030,22 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL hol
   pick_done(self.pid, @[], @[], @[], @[]);
 }
 @end
+#endif
 
 int32_t mb_host_pick_start(int32_t kind) {
   BOOL hold = (kind & 16) != 0;
   BOOL holdAll = hold && ((kind & 32) != 0);
   kind &= 15;
   if (kind < 1 || kind > 3) return 0;
+#if INVAR_IOS_CAMERA
   // (no camera: the simulator's, an iPod's)
   if (kind == 3 && !invar_getenv("INVAR_PICK_FILES") && ![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) return 0;
+#else
+  if (kind == 3) {
+    mb_not_built_in(@"INVAR_IOS_CAMERA");
+    return 0;
+  }
+#endif
   if (!picks) picks = [NSMutableDictionary new];
   if (!pickers) pickers = [NSMutableDictionary new];
   int32_t pid = next_pick++;
@@ -5011,12 +5065,15 @@ int32_t mb_host_pick_start(int32_t kind) {
   pickers[@(pid)] = d;
   dispatch_async(dispatch_get_main_queue(), ^{
     UIViewController *vc;
+#if INVAR_IOS_CAMERA
     if (kind == 3) {
       UIImagePickerController *p = [UIImagePickerController new];
       p.sourceType = UIImagePickerControllerSourceTypeCamera;
       p.delegate = d;
       vc = p;
-    } else if (kind == 1) {
+    } else
+#endif
+    if (kind == 1) {
       PHPickerConfiguration *cfg = [PHPickerConfiguration new];
       // (photos and films, as Android's picker offers both)
       cfg.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[ PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter ]];
@@ -5078,7 +5135,8 @@ void mb_host_pick_end(int32_t pid) {
 // READ_MEDIA_VISUAL_USER_SELECTED's), asking for it (the system's alert; with some chosen, its picker of more; turned
 // down, the app's page of the system's settings), its photos with their times read off the main thread (the view
 // ranks them). A photo's source is ph://<its local identifier>: drawn as the library's thumbnail at the size it is
-// shown (apple_image.m), read whole by pick_photo.
+// shown (apple_image.m), read whole by pick_photo. Only where the photo library is built in (apple.h).
+#if INVAR_IOS_PHOTOS
 static int gallery_answers_n;
 
 int32_t mb_host_gallery_access(void) {
@@ -5348,3 +5406,23 @@ int32_t mb_host_pick_photo(moonbit_string_t s) {
   }];
   return pid;
 }
+#else
+int32_t mb_host_gallery_access(void) {
+  mb_not_built_in(@"INVAR_IOS_PHOTOS");
+  return -1;
+}
+void mb_host_gallery_ask(void) { mb_not_built_in(@"INVAR_IOS_PHOTOS"); }
+int32_t mb_host_gallery_answers(void) { return 0; }
+int32_t mb_host_gallery_read(void) {
+  mb_not_built_in(@"INVAR_IOS_PHOTOS");
+  return 0;
+}
+int32_t mb_host_gallery_read_state(int32_t id) { (void)id; return -1; }
+moonbit_string_t mb_host_gallery_read_rows(int32_t id) { (void)id; return moonbit_make_string_raw(0); }
+void mb_host_gallery_read_end(int32_t id) { (void)id; }
+int32_t mb_host_pick_photo(moonbit_string_t src) {
+  (void)src;
+  mb_not_built_in(@"INVAR_IOS_PHOTOS");
+  return 0;
+}
+#endif
