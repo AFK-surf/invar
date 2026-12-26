@@ -1,0 +1,24 @@
+import "signals"
+import "view"
+
+/// "Row 3" of a page and, floating over it, "Send" as big: what a press on "Send" does.
+fn off_over_row(off : () -> Bool, pressed : Array[String]) -> view::Tree {
+  let tree = view::Tree::new(fn(parent) {
+    button(parent, fn() { "Row 3" }, fn(_) { pressed.push("Row 3") }, fn(v, _) { v.fixed(200.0, 40.0) |> ignore }) |> ignore
+    button(parent, fn() { "Send" }, fn(_) { pressed.push("Send") }, fn(v, _) { v.over(true).fixed(200.0, 40.0) |> ignore },
+      disabled=off) |> ignore
+  })
+  tree.frame(400.0, 200.0, now=0.0)
+  tree
+}
+
+test "a press on a control that is off ends on it: nothing under it is pressed" {
+  let off = signals::signal(true)
+  let pressed : Array[String] = []
+  let tree = off_over_row(fn() { off.get() }, pressed)
+  assert(tree.target_at(100.0, 20.0) is .Nothing, "off: \"Row 3\" is not under the finger")
+  off.set(false)
+  tree.frame(400.0, 200.0, now=1.0)
+  assert(tree.target_at(100.0, 20.0) is .Pressed(_), "on again")
+  tree.dispose()
+}

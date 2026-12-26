@@ -10066,7 +10066,9 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
 
 ///|
 /// Whether it, and what it holds, take presses (false: drawn only, as a page going back or one covered as another comes
-/// in): what the tree finds at a point passes over it, as of the moment of the press.
+/// in): what the tree finds at a point passes over it, as of the moment of the press. One read out
+/// (View::says) as a control (a button, a checkbox, an option) is a control that is off: a press, a hold, a menu asked and
+/// the pointer on it are nobody's under it, only what holds it takes them; what scrolls under it still scrolls.
 /// With `keeps`, disabling a group leaves focus on a child that opted in with `focusable(keeps=true)`.
 /// The whole group still rejects input.
 pub fn View::presses(self : View, into on : Live[Bool], keeps~ : Bool = false) -> View {
@@ -12414,7 +12416,7 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
     self.laid_now(via=8)
     let found : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
     let now = self.logic_said()
-    self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, _, s, _, _) {
+    self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
       let n0 = self.nodes[node_at]
       let cid = n0.drawn_id(self, node_at)
       let cw = n0.drawn_w(self, node_at)
@@ -12424,6 +12426,8 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
         if takes(cid.at) || n.interact.input.extra.on_drag is Some(_) || n.interact.input.has_on_press() || n.interact.input.bit(input_top_row) || n.hosted() {
           found.v = Some(cid)
         }
+      } else if found.v is Some(prev) && self.off_covers(cid, a, cw, ch, cx, cy, s, x, y, now) && self.covers_over(prev, cid) {
+        found.v = Some(cid)
       }
       false
     })
@@ -25734,6 +25738,61 @@ fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Doubl
 }
 
 ///|
+/// What was found so far (`sc`) with node `cid`, at `order` in the walk, drawn over it and covering it: no more of what
+/// it lies in a layer over (Tree::covers_over).
+fn Tree::found_covered(self : Tree, sc : TargetScratch, cid : NodeId, order : Int) -> Unit {
+  sc.covered = order
+  let mut w = 0
+  for i in 0..<sc.found.length() {
+    let keep = match sc.found[i] {
+      Target::Pressed(id) | Target::Dragged(id) | Target::TopRow(id) => !self.covers_over(id, cid)
+      Target::Hosted(_) => true
+      Target::Nothing => false
+    }
+    if keep {
+      sc.found[w] = sc.found[i]
+      sc.orders[w] = sc.orders[i]
+      sc.box_x0[w] = sc.box_x0[i]
+      sc.box_y0[w] = sc.box_y0[i]
+      sc.box_x1[w] = sc.box_x1[i]
+      sc.box_y1[w] = sc.box_y1[i]
+      w = w + 1
+    }
+  }
+  sc.found.truncate(w)
+  sc.orders.truncate(w)
+  sc.box_x0.truncate(w)
+  sc.box_y0.truncate(w)
+  sc.box_x1.truncate(w)
+  sc.box_y1.truncate(w)
+  if !sc.near.is_empty() {
+    self.trim_near(sc.near, cid)
+  }
+}
+
+///|
+/// Whether a finger at (x, y) is on content `id`, drawn at opacity `a`, as on a control that is off: seen and read out
+/// as a control (role_is_interactive, or one written or chosen in) or as disabled, and said to take no press by itself (View::presses; not as what
+/// holds it takes none, or lies under a modal layer). It covers what it lies over as a ground there does
+/// (Tree::covers_at, Tree::covers_over), painted or not.
+fn Tree::off_covers(self : Tree, id : NodeId, a : Double, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool = false) -> Bool {
+  let n = self.nodes[id.at]
+  if !n.inert() || a <= unseen_alpha || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
+    return false
+  }
+  let control = match n.interact.input.said {
+    Some(said) =>
+    (role_is_interactive(said.role) || said.role is Combobox || said.role is TextField || said.disabled is Some(true)) &&
+    !n.interact.input.bit(input_as_ground)
+    Option::None => false
+  }
+  if !control || !self.said_now(id.at) || n.out() || !self.allows_at(id.at) || self.pressless_own_at(n.parent()) {
+    return false
+  }
+  self.point_in_input_bounds(id, x, y) && self.takes_here_mode(n, (x - cx) / s, (y - cy) / s, cw, ch, at, tracked=tracked)
+}
+
+///|
 /// Core zero-allocation hit test behind `Tree::target_at` and `Tree::target_in`. Reuses `PerfAux::target_scratch`
 /// when not nested (falling back to fresh scratch buffers if re-entered from `View::takes` / `on_target`), records
 /// `target_last_from_near = (res != top)` before returning `res`, and clears scratch arrays before release.
@@ -25839,33 +25898,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
         TopRow(cid)
       } else {
         if covers == 1 || (covers == 0 && self.covers_at(cid, a, x, y)) {
-          sc.covered = o
-          let mut w = 0
-          for i in 0..<found.length() {
-            let keep = match found[i] {
-              Target::Pressed(id) | Target::Dragged(id) | Target::TopRow(id) => !self.covers_over(id, cid)
-              Target::Hosted(_) => true
-              Target::Nothing => false
-            }
-            if keep {
-              found[w] = found[i]
-              orders[w] = orders[i]
-              bx0[w] = bx0[i]
-              by0[w] = by0[i]
-              bx1[w] = bx1[i]
-              by1[w] = by1[i]
-              w = w + 1
-            }
-          }
-          found.truncate(w)
-          orders.truncate(w)
-          bx0.truncate(w)
-          by0.truncate(w)
-          bx1.truncate(w)
-          by1.truncate(w)
-          if !near.is_empty() {
-            self.trim_near(near, cid)
-          }
+          self.found_covered(sc, cid, o)
         }
         return false
       }
@@ -25876,6 +25909,12 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
       bx1.push(cx + cw * s)
       by1.push(cy + ch * s)
     } else {
+      if self.off_covers(cid, a, cw, ch, cx, cy, s, x, y, at, tracked=tracked) {
+        self.found_covered(sc, cid, o)
+        if with_points && self.points_walk is Some(prev) && self.covers_over(prev, cid) {
+          self.points_walk = Option::None
+        }
+      }
       self.near_said_at(n, cid, cw, ch, cx, cy, s, x, y, least, o, near)
     }
     false
@@ -26003,6 +26042,8 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
           _ => ()
         }
       }
+    } else if found.v is Some(prev) && self.off_covers(cid, a, cw, ch, cx, cy, s, x, y, at, tracked=true) && self.covers_over(prev, cid) {
+      found.v = Option::None
     }
     false
   }, x, y)

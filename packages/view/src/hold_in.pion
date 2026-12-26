@@ -52,6 +52,14 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
   let taker_box = signals::ref_new((0.0, 0.0, 0.0, 0.0))
   let hold : signals::Ref[Option[(Int, NodeId, Double, Double)]] = signals::ref_new(Option::None)
   let near : Array[(Int, NodeId, (Double, Double, Double, Double), Double, Double)] = []
+  // (what node `cid`, drawn over them, covers of those)
+  let covered = fn(cid : NodeId) {
+    match hold.v {
+      Some((_, hid, _, _)) if self.covers_over(hid, cid) => hold.v = Option::None
+      _ => ()
+    }
+    collections::arr_retain(near, fn(k) { !self.covers_over(k.1, cid) })
+  }
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, a, s, _, _) {
     let o = order.v
     order.v = o + 1
@@ -71,13 +79,11 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
           taker.v = o
           taker_box.v = (cx, cy, cx + cw * s, cy + ch * s)
         } else if !n.points_only() && self.covers_at(cid, a, x, y) {
-          match hold.v {
-            Some((_, hid, _, _)) if self.covers_over(hid, cid) => hold.v = Option::None
-            _ => ()
-          }
-          collections::arr_retain(near, fn(k) { !self.covers_over(k.1, cid) })
+          covered(cid)
         }
       }
+    } else if self.off_covers(cid, a, cw, ch, cx, cy, s, x, y, now) {
+      covered(cid)
     } else if n.interact.input.extra.hold_only is Some((ms, slop)) {
       let (x0, y0, x1, y1) = (cx, cy, cx + cw * s, cy + ch * s)
       if x >= x0 - least &&
