@@ -71,7 +71,15 @@ if ($App) {
       return $false
     }
     # (a program renamed while it runs is said by its new name, in the backup: under $dir all the same)
-    function Get-Apps { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$dir\") -and $_.Id -ne $upd.Id -and (Split-Path -Leaf $_.Path) -notmatch 'updater' }) }
+    function Get-Apps {
+      $updId = if ($upd) { $upd.Id } else { -1 }
+      @(Get-Process | Where-Object {
+        try {
+          $p = $_.Path
+          $p -and $p.StartsWith("$dir\") -and $_.Id -ne $updId -and (Split-Path -Leaf $p) -notmatch 'updater'
+        } catch { $false }
+      })
+    }
     function Get-AppLog { (Get-ChildItem "$data\logs\log-*.log" -ErrorAction SilentlyContinue | ForEach-Object { try { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite,Delete'); $r = [IO.StreamReader]::new($s); $r.ReadToEnd(); $r.Dispose() } catch {} }) -join "`n" }
     try {
       if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
@@ -133,7 +141,8 @@ if ($App) {
       elseif ($a[0].MainWindowHandle -eq 0) { $bad.Add('the app has no window') }
       elseif ($a[0].Path -ne "$install\app.exe") { $bad.Add("the app runs from $($a[0].Path)") }
       if (-not $c.Kill -and $log -notmatch "build $($c.End) told .*$link") { $bad.Add("build $($c.End) was not told the link") }
-      if ($log -match 'update app: build (\d+)' -and ([regex]::Matches($log, 'update app: build (\d+) started')[-1].Groups[1].Value -ne "$($c.End)")) { $bad.Add('another build ran last') }
+      $ms = [regex]::Matches($log, 'update app: build (\d+) started')
+      if ($ms.Count -gt 0 -and $ms[$ms.Count - 1].Groups[1].Value -ne "$($c.End)") { $bad.Add('another build ran last') }
       $j = Get-Content -Raw "$state\state.json"
       if ($j -notmatch "`"currentBuild`"\s*:\s*$($c.End)\b") { $bad.Add("not at build $($c.End)") }
       $quarantined = $j -match "`"badBuilds`"\s*:\s*\[[^\]]*$($c.Build)"
@@ -142,7 +151,10 @@ if ($App) {
         if (-not (Test-Path "$install\$f")) { $bad.Add("$f is gone") }
         elseif ((Get-FileHash "$install\$f").Hash -ne (Get-FileHash "$apps\build$($c.End)\$f").Hash) { $bad.Add("$f is not build $($c.End)'s") }
       }
-    } catch { $bad.Add("$_") } finally {
+    } catch {
+      $pos = ($_.InvocationInfo.PositionMessage -replace '\s+', ' ').Trim()
+      if ($pos) { $bad.Add("$_ [$pos]") } else { $bad.Add("$_") }
+    } finally {
       if ($held) { $held.Dispose() }
       if ($reader) { $reader.Dispose() }
       if ($bad.Count) {
