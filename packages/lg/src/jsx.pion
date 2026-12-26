@@ -434,7 +434,8 @@ pub fn Slider(
 
 /// 14. Segmented pill switcher with concentric thumb. `flat=true` swaps the glass track for a solid recessed
 /// track and never mounts the drag loupe, for rows inside glass overlays (`Sheet`, `Drawer`, `Dialog`,
-/// `Popover`) or solid cards with zero nested glass.
+/// `Popover`) or solid cards with zero nested glass. The thumb follows `selected`. If `on_select` leaves the
+/// selection unchanged, the thumb returns to it. A later update moves the thumb to the new selection.
 pub fn Segmented(
   parent : view::View,
   into labels~ : view::Live[Array[String]] = .Is([]),
