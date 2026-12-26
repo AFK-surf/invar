@@ -1,9 +1,11 @@
 // What ios_nav_drive's app reads of the host it runs on and does to it as a person or the system would: the frames
 // the host drew alone (apple_render.m's mb_render_drive_seen: each one's moment and instances before they are drawn
-// out), a finger on the view (as UIKit hands one: a made UITouch), the app sent away and back, the view laid out again
-// (as rotating or a size class does), a frame asked for as the system would. Each after `ms`, on the main thread.
+// out), a finger on the view (as UIKit hands one: a made UITouch), the system's back from beside the app
+// (ios_system_back.h), the app sent away and back, the view laid out again (as rotating or a size class does), a frame
+// asked for as the system would. Each after `ms`, on the main thread.
 #import <UIKit/UIKit.h>
 #include <string.h>
+#include "../../ios_system_back.h"
 #include "apple.h"
 
 #define PROBE_MOST 2000
@@ -77,8 +79,10 @@ static void after(double ms, dispatch_block_t b) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms * 1e6)), dispatch_get_main_queue(), b);
 }
 
-// A finger down at (x, y) after `ms`, moved to (x2, y) over a few steps and lifted.
-void probe_drag_after(double ms, double x, double y, double x2) {
+// A finger down at (x, y) after `ms`, moved to (x2, y) over a few steps and lifted, or `held` there till the system's
+// back has been asked for (probe_back_after) and a little longer.
+static dispatch_block_t held_up;
+void probe_drag_after(double ms, double x, double y, double x2, int32_t held) {
   after(ms, ^{
     UIView *v = probe_view();
     if (!v) return;
@@ -95,11 +99,34 @@ void probe_drag_after(double ms, double x, double y, double x2) {
       t.fakePhase = UITouchPhaseMoved;
       [v touchesMoved:e.touches withEvent:e];
     }
-    t.fakePhase = UITouchPhaseEnded;
-    t.stamp = CACurrentMediaTime();
-    [v touchesEnded:e.touches withEvent:e];
+    dispatch_block_t lift = ^{
+      t.fakePhase = UITouchPhaseEnded;
+      t.stamp = CACurrentMediaTime();
+      [v touchesEnded:e.touches withEvent:e];
+    };
+    if (held) held_up = lift;
+    else lift();
   });
 }
+
+void mb_host_request_frame(void);
+// The system's back asked for from beside the app after `ms`, `times` in a row as a finger taps for it. How many of
+// them were taken is known (-1 till then) once what they did has had time to end, a frame asked for there: none before.
+static int32_t back_taken = -1;
+void probe_back_after(double ms, int32_t times) {
+  back_taken = -1;
+  after(ms, ^{
+    sb_run(@[ @"--system-back", @(times).stringValue ], ^(NSDictionary *said) {
+      if (held_up) after(100, held_up);
+      held_up = nil;
+      after(1500, ^{
+        back_taken = said[@"error"] ? -2 : [said[@"went"] intValue];
+        mb_host_request_frame();
+      });
+    });
+  });
+}
+int32_t probe_back_taken(void) { return back_taken; }
 
 // The app sent to the background after `ms` and brought back `back` ms later, as the system tells it.
 void probe_away_after(double ms, double back) {
@@ -124,7 +151,6 @@ void probe_resize_after(double ms, double dh) {
   });
 }
 
-void mb_host_request_frame(void);
 // A frame asked for after `ms`, as anything outside the app's frames asks one.
 void probe_frame_after(double ms) {
   after(ms, ^{ mb_host_request_frame(); });
