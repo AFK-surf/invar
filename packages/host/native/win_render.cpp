@@ -5373,8 +5373,8 @@ double mb_render_pace_due_ms(void) {
 //
 // A late frame (its beats over as its work is done) lets the next begin at once. The first after the frames stopped is
 // never late: it waits for the next beat, so no two are presented in one beat, the second shown a beat behind from
-// then on. A held or newly shown window's (must_flush), and the first after a refused Present (pace_relock), wait for
-// the compositor itself.
+// then on. A held or newly shown window's (must_flush), the first after a refused Present (pace_relock), and one three
+// frames late or more (mb_frame_pace_late_beat_ms) wait for the compositor itself.
 static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   if (allow_skip_when_late && !pace_must_flush && dcomp && pace_each_its_own()) return;
   int owed = pace_owed_take();
