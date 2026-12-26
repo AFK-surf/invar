@@ -112,6 +112,14 @@ pub fn Tester::window_title(self : Tester, wid? : Int) -> String {
 }
 
 ///|
+/// Whether something in window `wid` of the run is not saved, as the host was last told (@hostapi.window_set_unsaved):
+/// where a browser asks the person before the page is closed or loaded again, and a Mac's window has its dot.
+pub fn Tester::window_unsaved(self : Tester, wid? : Int) -> Bool {
+  ignore(self)
+  fake_window_unsaved.get(wid.unwrap_or(0)).unwrap_or(false)
+}
+
+///|
 /// The role window `wid` beside the first was opened as (@ui.WindowSpec's `role`; "": none).
 pub fn Tester::window_role(self : Tester, wid : Int) -> String {
   ignore(self)

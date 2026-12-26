@@ -716,6 +716,10 @@ pub fn web_host() -> hostapi::Host {
   h.window_set_title = fn(wid : Int, title : String) -> Unit {
     unsafe { mb_web_window_set_title(wid, str_data_ptr(title), title.length().to_int64()) }
   }
+  h.window_set_unsaved = fn(wid : Int, on : Bool) -> Unit {
+    let what = if on { "1" } else { "" }
+    let _ = unsafe { mb_web_windows(20, wid, str_data_ptr(what), what.length().to_int64()) }
+  }
   h.window_inset = fn() -> Bool { unsafe { mb_web_window_inset() } != 0 }
   h.set_color_gamut = Some(fn(code : Int) -> Bool { unsafe { mb_web_set_color_gamut(code) } != 0 })
   h.surface_gamut = Some(fn() -> Int { unsafe { mb_web_surface_gamut() } })

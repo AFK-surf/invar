@@ -400,6 +400,7 @@ pub struct Host {
   pub mut ncall_end : (Int) -> Unit
   pub mut words_spaced : Option[() -> Int]
   pub mut window_set_title : (Int, String) -> Unit
+  pub mut window_set_unsaved : (Int, Bool) -> Unit
   pub mut auto_launch : () -> Bool
   pub mut set_auto_launch : (Bool) -> Bool
   pub mut hotkey_set : (String, String) -> Bool
@@ -849,6 +850,7 @@ pub fn Host::noop() -> Host {
     ncall_end: local_unit_int,
     words_spaced: Option::None,
     window_set_title: local_unit_int_string,
+    window_set_unsaved: fn(_, _) { () },
     auto_launch: local_false,
     set_auto_launch: local_false_bool,
     hotkey_set: fn(_, _) { false },
@@ -1827,6 +1829,17 @@ pub fn window_state_id(wid : Int) -> Int {
 /// list), from now on. Nothing where the host has no title of a window.
 pub fn window_set_title(wid : Int, title : String) -> Unit {
   (current.v.window_set_title)(wid, title)
+}
+
+///|
+/// Whether something in window `wid` of this run (0 the first) is not saved, from now on: what its document's "edited"
+/// is, false again as it is saved. Said, not asked: the system does with it what its people know. A browser asks the
+/// person before the page or the popup is closed, loaded again or gone from, in words of its own (never before they have
+/// touched the page; an iPhone's does not ask); macOS shows the dot in the window's close button. Windows, Linux, iOS and
+/// Android have no such mark of the system's: nothing there. An app that asks the person itself as a desktop's window
+/// closes says set_window_close, too. (`root.reacts(fn() { dirty.get() }, fn(on) { hostapi::window_set_unsaved(0, on) })`.)
+pub fn window_set_unsaved(wid : Int, on : Bool) -> Unit {
+  (current.v.window_set_unsaved)(wid, on)
 }
 
 ///|

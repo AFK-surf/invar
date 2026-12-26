@@ -25484,6 +25484,8 @@ void main() {
     if (s.closed) return;
     if (winActive === s.wid) winUse(0);
     s.closed = true;
+    // (closed by the app, or gone with the page: nothing of it is asked for)
+    try { s.win.removeEventListener('beforeunload', keepUnsaved); } catch (e) { /* gone already */ }
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
     winsOpen--;
     try {
@@ -25783,6 +25785,12 @@ void main() {
     }
     return out;
   };
+  // The browser asks the person, in its own words, before the page or popup is closed, loaded again or gone from.
+  const keepUnsaved = (e) => {
+    if (stopped) return;
+    e.preventDefault();
+    e.returnValue = true;
+  };
   H.windows = (op, wid, what) => {
     if (op === 0) return windowsHere() ? 1 : 0;
     if (op === 1) return windowOpen(String(what || ''));
@@ -25820,6 +25828,15 @@ void main() {
       if (wid === 0) return 8 | docBits(document);
       const s = liveSlot(wid);
       return s ? 8 | docBits(s.doc) : 0;
+    }
+    // (something in window `wid` not saved, `what` said, or no more: @hostapi.window_set_unsaved. Listened for only
+    // meanwhile: a browser may keep no page that listens as one is gone back to)
+    if (op === 20) {
+      const s = wid === 0 ? { win: window } : liveSlot(wid);
+      if (!s) return 0;
+      if (what) s.win.addEventListener('beforeunload', keepUnsaved);
+      else s.win.removeEventListener('beforeunload', keepUnsaved);
+      return 1;
     }
     return 0;
   };

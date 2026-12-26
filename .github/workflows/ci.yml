@@ -5577,6 +5577,7 @@ jobs:
                 scripts/test-pick-web.mjs \
                 scripts/test-host-drop.mjs \
                 scripts/test-host-video-grab.mjs \
+                scripts/test-host-unsaved.mjs \
                 scripts/test-web-rt-sync.mjs \
                 | xargs -P 2 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
               echo "web-js:queue ${SECONDS}s rc=$WJ_FAIL" >> "$RUNNER_TEMP/timings.txt" || true

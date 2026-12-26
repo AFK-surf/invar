@@ -5990,6 +5990,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.windows_in_process = fn() { self.windows_in_process() }
   h.window_open_id = fn(a0) { self.window_open_id(a0) }
   h.window_set_title = fn(a0, a1) { self.window_set_title(a0, a1) }
+  h.window_set_unsaved = fn(wid, on) { fake_window_unsaved.set(wid, on) }
   h.window_front_id = fn(a0) { self.window_front_id(a0) }
   h.window_close_id = fn(a0) { self.window_close_id(a0) }
   h.window_current = fn() { self.window_current() }
