@@ -162,6 +162,8 @@ pub struct Scroll {
   priv seen : signals::Signal[Option[(Double, Double)]]
   priv mut fill : (Option[Double], Option[(Option[Double], Double)], Bool) -> Unit
   priv mut fill_put : () -> Unit
+  // (what eased it in, a glide its page asked for or a wheel's notch, come to its end, at rest there: told to its list)
+  priv mut glide_ended : () -> Unit
   // (a page's list's: how tall what it holds comes to, and how much of that is the room kept under it for what was
   // pressed in it, press_stays.pion)
   priv mut whole : Option[(() -> Double, () -> Double)]
@@ -223,6 +225,9 @@ pub struct Scroll {
   // (how many times its caller put it somewhere (Scroll::put), shared with those beside it: a page's list on any of them
   // reads where it is then as it is in its column as counted then, not by its anchor)
   priv put_rev : signals::Signal[Int]
+  // (the number (scroll_rev_next) it was last put or moved by the hand at (Scroll::moved_now), shared with those beside
+  // it: what a page's list on any of them was asked before that and has not done yet, it does no more, PlaceAt::waiting)
+  priv moved_rev : signals::Ref[Int]
   priv mut wheel_at : Double
   priv mut keys_at : Double
   priv mut scroll_input : () -> Unit
@@ -233,6 +238,18 @@ pub struct Scroll {
 /// Columns' scrolls made: each one's own number (Scroll's `serial`).
 // kept across runs: it goes on counting
 // moved to 00_init_order.pion: scrolls_made
+
+///|
+/// The scrolls' moves on purpose (Scroll::moved_now) and what their lists are asked (PlaceAt::asks), each numbered as it
+/// comes: of the two, the one with the greater number came later, whatever was laid out or drawn between.
+// kept across runs: only counted on, its numbers compared
+// moved to 00_init_order.pion: scroll_revs
+
+///|
+fn scroll_rev_next() -> Int {
+  scroll_revs.v = scroll_revs.v + 1
+  scroll_revs.v
+}
 
 ///|
 // kept across runs: each scroll's entry while it scrolls in a node (View::scrolls's owns removes it)
@@ -338,6 +355,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     settle_owner: self.settle_owner,
     settle_to: self.settle_to,
     put_rev: self.put_rev,
+    moved_rev: self.moved_rev,
     past: self.past,
     // (scrolled by the hand in any of them: the bar of each told, wherever it is)
     peers_scrolled: self.peers_scrolled,
@@ -365,6 +383,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     seen: signals::signal_by(Option::None, same=view_eq_same),
     fill: fn(_, _, _) { },
     fill_put: fn() { },
+    glide_ended: fn() { },
     whole: Option::None,
     settle_off: signals::ref_new(fn() { }),
     settle_owner: signals::ref_new(Option::None),
@@ -422,6 +441,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     foot_at: -1,
     put_at: -1.0e9,
     put_rev: signals::signal_by(0, same=view_eq_same),
+    moved_rev: signals::ref_new(0),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
     scroll_input: fn() { },
@@ -986,14 +1006,38 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
 ///|
 /// Put at `to` (down the column) at the logic's moment of the tree it scrolls in, read as far as it can go as it is
 /// laid out (a list's first place, past what is tucked over its rows; its top again): what it was on by itself stopped
-/// there, no scroll of the hand's (nothing told as scrolled: its bar). Not scrolling in a node yet, there as it comes to.
+/// there, no scroll of the hand's (nothing told as scrolled: its bar). Not scrolling in a node yet, there as it comes to;
+/// one beside it that does (Scroll::beside) stopped there all the same.
 ///
 /// Where it is put is where it is in what it holds as that is counted now: a page's list (View::scrolls_window) reads
 /// it there, not as moved by as much from where its anchor was, so blocks counted otherwise since they were measured
-/// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was).
+/// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was). What was asked of that
+/// list (ListPlace) before it was put and is not done yet (a block not among its keys) is done no more; what is asked
+/// after it, in the same callback too, is.
 pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
+  self.moved_now()
+  // (scrolled in nothing itself: by one beside it that is, whose moment is the one what they are on is stopped at)
+  if self.shared && !(self.host is Some(v) && v.alive()) && signals::untracked(fn() { self.live_peer() }) is Some((_, peer)) {
+    peer.put_counted(to)
+  } else {
+    self.put_counted(to)
+  }
+}
+
+///|
+/// Scroll::put's, by what goes on from a move already said (a spring under motion reduced, there at once): no move of
+/// its own.
+fn Scroll::put_counted(self : Scroll, to : Double) -> Unit {
   self.put_rev.set(self.put_rev.untracked() + 1, loc="view/src/scroll.pion:put_rev")
   self.put_quiet(to)
+}
+
+///|
+/// Moved on purpose now, by its caller (Scroll::put, spring_to) or the hand (a finger, the wheel, a key, the bar's
+/// thumb, a selection dragged past its edge), wherever that has it, where it was too: never said of what its list puts
+/// right itself, nor of what goes on from a move before (a fling, a trackpad's momentum, a notch easing in).
+fn Scroll::moved_now(self : Scroll) -> Unit {
+  self.moved_rev.v = scroll_rev_next()
 }
 
 ///|
@@ -1252,8 +1296,9 @@ fn Scroll::held_dy(self : Scroll, tree : Tree, at : Int, t : Double) -> Double {
 }
 
 ///|
-/// Moved by `d` (down the column) at `t`, as far as it can go: whether it moved.
-fn Scroll::moved(self : Scroll, t : Double, d : Double) -> Bool {
+/// Moved by `d` (down the column) at `t` by the hand, as far as it can go: whether it moved. `goes_on`: by what the hand
+/// set going before (a trackpad's momentum), no move anew (Scroll::moved_now).
+fn Scroll::moved(self : Scroll, t : Double, d : Double, goes_on~ : Bool = false) -> Bool {
   let at_foot = self.at_foot()
   let was = self.stopped(t)
   let to = dclamp(was + d, signals::untracked(fn() { self.top_now() }), self.most())
@@ -1261,6 +1306,10 @@ fn Scroll::moved(self : Scroll, t : Double, d : Double) -> Bool {
   if at_foot && to == was {
     self.x.set(Double::from_bits(0x7ff0000000000000L))
     return false
+  }
+  // (before what reads where it is hears of it)
+  if to != was && !goes_on {
+    self.moved_now()
   }
   self.x.set(to)
   self.tuck_met(to)
@@ -1284,6 +1333,9 @@ fn Scroll::sent(self : Scroll, t : Double, to : Double, by_user~ : Bool = false)
   if at_foot && to == was {
     self.x.set(Double::from_bits(0x7ff0000000000000L))
     return false
+  }
+  if to != was && by_user {
+    self.moved_now()
   }
   self.x.set(to)
   if to != was {
@@ -1559,6 +1611,9 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
     }
   }
   guard active is Some((v, s)) else { return }
+  if !s.hand_on.untracked() {
+    s.moved_now()
+  }
   s.spring_here(v, to, 0.0)
 }
 
@@ -1600,7 +1655,7 @@ fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double, to_
     if v.is_motion_reduced() {
       if x0 != want || was_moving {
         if want >= 0.0 {
-          s.put(want)
+          s.put_counted(want)
         } else {
           s.put_at = t
           s.x.set(want)
@@ -1653,6 +1708,7 @@ pub fn Scroll::edge_toward(self : Scroll, speed : Double) -> Unit {
     if speed == 0.0 {
       return
     }
+    s.moved_now()
     // (from where it is, as far as it can go that way now: worked out, its end said, by edge_due)
     let bound = if speed > 0.0 { s.most() } else { s.top_now() }
     s.edge.set(Some(ScrollEdge::{ x0: x0, v: speed, t0: t, bound: bound, end_t: t, parked: false }))
@@ -2497,6 +2553,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.set_notch_landed(false)
     s.fill = fn(_, _, _) { }
     s.fill_put = fn() { }
+    s.glide_ended = fn() { }
     s.whole = Option::None
     s.seen.set(Option::None)
     s.tall = fn() { 0.0 }
@@ -2525,12 +2582,14 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   .on_wheel_moves(fn(w) {
     // (a pinch zooms, never scrolls: an old view's list takes none of it either)
     guard (w.mods & wheel_pinch) == 0 else { return false }
+    // (a trackpad's momentum, its fingers lifted: what they set going before going on)
+    let coasts = (w.mods & wheel_momentum) != 0
     // (across: the wheel across more than up or down, as an old view's box scrolled sideways takes it, as far as it
     // goes that way: sideways_wheel_moves)
     if across {
       guard w.dx != 0.0 && w.dx.abs() >= w.dy.abs() else { return false }
       // (the way the wheel goes on the screen: right to left, toward its end is toward the left)
-      let ok = s.moved(w.at, across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * w.dx)
+      let ok = s.moved(w.at, across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * w.dx, goes_on=coasts)
       if ok {
         s.caught_v = 0.0
         s.caught_at = -1.0e9
@@ -2570,7 +2629,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         return ok
       }
     }
-    let ok = s.moved(w.at, w.dy)
+    let ok = s.moved(w.at, w.dy, goes_on=coasts)
     if ok {
       s.caught_v = 0.0
       s.caught_at = -1.0e9

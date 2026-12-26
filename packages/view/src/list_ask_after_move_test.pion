@@ -1,0 +1,507 @@
+import "signals"
+
+// What a page's list is asked by its place (ListPlace) waits where it cannot be done yet: its key not among its keys, or
+// what shows there not made in this frame. The scroll put (Scroll::put) or moved by the hand after it was asked, the
+// later of the two stands: the list stays where it was put as the key comes. Asked after that, in the same callback too,
+// it is done. What the list moves itself (what is over what shows measured anew, a key come over it), and what the hand
+// set going before (a fling, a trackpad's momentum), takes nothing asked away. Its list let go of before it is done, it
+// is the next's given the place, unless the scroll it was asked on was moved since; asked before any list is made, it is
+// of the slice of its key it names where that list has its keys in slices.
+
+///|
+let lam_late : Int = 500
+
+///|
+/// A list of 60 rows 44 tall in 400: row 500 comes 30 down (LamList::comes).
+struct LamList {
+  tree : Tree
+  sc : Scroll
+  beside : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  mut now : Double
+}
+
+///|
+fn lam_list(before? : (Scroll, ListPlace[Int]) -> Unit) -> LamList {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let ks : Array[Int] = []
+  for i in 0..<60 {
+    ks.push(i)
+  }
+  match before {
+    Some(f) => f(sc, place)
+    Option::None => ()
+  }
+  lam_made(sc, place, signals::signal(ks))
+}
+
+///|
+/// The next list given its place, of its keys as they are now, on `sc`: a scroll of its own where none is said.
+fn LamList::next(self : LamList, sc? : Scroll) -> LamList {
+  lam_made(sc.unwrap_or(Scroll::list()), self.place, self.keys)
+}
+
+///|
+fn lam_made(sc : Scroll, place : ListPlace[Int], keys : signals::Signal[Array[Int]]) -> LamList {
+  let beside = sc.beside()
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.scrolls_window(
+      sc,
+      fn() { keys.get() },
+      fn(row : View, _) { row.height(44.0) },
+      est_by=fn() { 44.0 },
+      place=place,
+      at_once=true,
+    )
+  })
+  let l = LamList::{ tree, sc, beside, place, keys, now: 0.0 }
+  l.frames(2)
+  l
+}
+
+///|
+fn LamList::frames(self : LamList, n : Int) -> Unit {
+  for _ in 0..<n {
+    self.tree.frame(300.0, 400.0, now=self.now)
+    self.now = self.now + 16.0
+  }
+}
+
+///|
+/// What moves it done: a spring, a wheel's notch, a fling.
+fn LamList::settles(self : LamList) -> Unit {
+  for _ in 0..<12 {
+    self.now = self.now + 100.0
+    self.tree.frame(300.0, 400.0, now=self.now)
+  }
+}
+
+///|
+fn LamList::at(self : LamList) -> Double {
+  self.sc.at(self.tree)
+}
+
+///|
+/// Row 500 come among its keys, 30 down: its top at 1320.
+fn LamList::comes(self : LamList) -> Unit {
+  let ks : Array[Int] = []
+  for i, k in self.keys.untracked() {
+    if i == 30 {
+      ks.push(lam_late)
+    }
+    ks.push(k)
+  }
+  self.keys.set(ks)
+}
+
+///|
+fn LamList::wheels(self : LamList, dy : Double, mods : Int) -> Unit {
+  self.now = self.now + 16.0
+  self.tree.wheel_at(150.0, 200.0, 0.0, dy, mods, self.now) |> ignore
+}
+
+///|
+fn LamList::host(self : LamList) -> View {
+  guard self.sc.host is Some(v) else { panic("scrolls in nothing") }
+  v
+}
+
+///|
+/// The ways a row is asked of it, and where row 500 is put by each.
+fn lam_asks() -> Array[(String, (LamList, Int) -> Unit, Double)] {
+  [
+    ("bring", fn(l, k) { l.place.bring(k) }, 1320.0),
+    ("bring gliding", fn(l, k) { l.place.bring(k, glide=true) }, 1320.0),
+    ("bring_sought", fn(l, k) { l.place.bring_sought(k) }, 1320.0),
+    ("centre", fn(l, k) { l.place.centre(k) }, 1320.0 + 22.0 - 200.0),
+    ("bring_in_view", fn(l, k) { l.place.bring_in_view(k) }, 1320.0 + 44.0 - 400.0),
+    ("bring_in_view gliding", fn(l, k) { l.place.bring_in_view(k, glide=true) }, 1320.0 + 44.0 - 400.0),
+  ]
+}
+
+///|
+/// The ways its caller and its reader move it on purpose.
+fn lam_moves() -> Array[(String, (LamList) -> Unit)] {
+  [
+    ("put", fn(l) { l.sc.put(250.0) }),
+    ("put where it is", fn(l) { l.sc.put(l.at()) }),
+    ("put by one beside it", fn(l) { l.beside.put(250.0) }),
+    ("sprung", fn(l) { l.sc.spring_to(250.0) }),
+    ("the wheel", fn(l) { l.wheels(120.0, 0) }),
+    ("a wheel's notch", fn(l) { l.wheels(120.0, wheel_notch) }),
+    ("a finger", fn(l) {
+      let id = l.host().id()
+      l.tree.drag_at(id, Down, 150.0, 300.0, l.now)
+      l.tree.drag_at(id, Moved, 150.0, 200.0, l.now + 100.0)
+      l.tree.drag_at(id, Up, 150.0, 200.0, l.now + 300.0)
+      l.now = l.now + 300.0
+    }),
+    ("page down", fn(l) { l.sc.keyed(l.host(), l.now, scroll_page_down) |> ignore }),
+    ("line up", fn(l) { l.sc.keyed(l.host(), l.now, scroll_line_up) |> ignore }),
+    ("to its top by its key", fn(l) { l.sc.keyed(l.host(), l.now, scroll_top) |> ignore }),
+    ("a selection dragged past its edge", fn(l) {
+      l.sc.edge_toward(0.5)
+      l.frames(4)
+      l.sc.edge_toward(0.0)
+    }),
+  ]
+}
+
+///|
+test "list ask: one waiting for its key is gone once the scroll is put or moved by hand after it" {
+  let bad : Array[String] = []
+  for ask in lam_asks() {
+    for how in lam_moves() {
+      let l = lam_list()
+      l.sc.put(200.0)
+      l.frames(2)
+      (ask.1)(l, lam_late)
+      l.frames(2)
+      debug_assert(l.place.asking() && (l.at() - 200.0).abs() < 0.001, "\{ask.0}: not waiting for its key, at \{l.at()}")
+      (how.1)(l)
+      let asking = l.place.asking()
+      l.settles()
+      let was = l.at()
+      l.comes()
+      l.frames(6)
+      if (l.at() - was).abs() > 0.001 {
+        bad.push("\{ask.0}, then \{how.0} to \{was}: taken to \{l.at()} as its key came")
+      } else if asking {
+        bad.push("\{ask.0}, then \{how.0}: still asking")
+      }
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: one asked after the scroll is put or moved in the same callback is done, its key there or yet to come" {
+  let bad : Array[String] = []
+  for ask in lam_asks() {
+    for how in lam_moves() {
+      for late in [false, true] {
+        let l = lam_list()
+        if !late {
+          l.comes()
+        }
+        l.sc.put(200.0)
+        l.frames(2)
+        l.tree.event(l.now, fn() {
+          (how.1)(l)
+          (ask.1)(l, lam_late)
+        })
+        l.settles()
+        if late {
+          debug_assert(l.place.asking(), "\{how.0}, then \{ask.0}: not waiting for its key")
+          l.comes()
+          l.settles()
+        }
+        if (l.at() - ask.2).abs() > 0.5 || l.place.asking() {
+          bad.push("late=\{late}: \{how.0}, then \{ask.0}: at \{l.at()}, not \{ask.2}")
+        }
+        l.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: a list told to its foot and put elsewhere after it in the same callback is where it was put" {
+  let l = lam_list()
+  l.tree.event(l.now, fn() {
+    l.place.to_end(glide=false)
+    l.sc.put(250.0)
+  })
+  l.frames(4)
+  debug_assert((l.at() - 250.0).abs() < 0.001, "to_end, then put: at \{l.at()}")
+  l.tree.event(l.now, fn() {
+    l.sc.put(100.0)
+    l.place.to_end(glide=false)
+  })
+  l.frames(4)
+  debug_assert((l.at() - (60.0 * 44.0 - 400.0)).abs() < 0.5, "put, then to_end: at \{l.at()}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: before its list is made too, the later of the ask and the put stands" {
+  let put_last = lam_list(before=fn(sc, place) {
+    place.bring(20)
+    sc.put(100.0)
+  })
+  debug_assert((put_last.at() - 100.0).abs() < 0.001, "asked, then put: at \{put_last.at()}")
+  put_last.tree.dispose()
+  let asked_last = lam_list(before=fn(sc, place) {
+    sc.put(100.0)
+    place.bring(20)
+  })
+  debug_assert((asked_last.at() - 880.0).abs() < 0.001, "put, then asked: at \{asked_last.at()}")
+  asked_last.tree.dispose()
+}
+
+///|
+test "list ask: what the list moves itself, or the hand set going before, takes none away" {
+  let bad : Array[String] = []
+  let own : Array[(String, (LamList) -> Unit, (LamList) -> Unit)] = [
+    ("a row come over what shows", fn(_) { }, fn(l) {
+      let ks = l.keys.untracked().copy()
+      ks.insert(0, 900)
+      l.keys.set(ks)
+    }),
+    ("its room shorter", fn(_) { }, fn(l) { l.tree.frame(300.0, 300.0, now=l.now) }),
+    ("a wheel's notch still easing in", fn(l) { l.wheels(120.0, wheel_notch) }, fn(l) { l.settles() }),
+    ("a trackpad's momentum", fn(l) { l.wheels(40.0, 0) }, fn(l) {
+      l.wheels(30.0, wheel_momentum)
+      l.wheels(10.0, wheel_momentum)
+    }),
+    ("a fling still going", fn(l) {
+      let id = l.host().id()
+      l.tree.drag_at(id, Down, 150.0, 300.0, l.now)
+      l.tree.drag_at(id, Moved, 150.0, 280.0, l.now + 16.0)
+      l.tree.drag_at(id, Moved, 150.0, 260.0, l.now + 32.0)
+      l.tree.drag_at(id, Up, 150.0, 240.0, l.now + 48.0)
+      l.now = l.now + 48.0
+    }, fn(l) { l.settles() }),
+  ]
+  for w in own {
+    let l = lam_list()
+    l.sc.put(200.0)
+    l.frames(2)
+    (w.1)(l)
+    l.place.bring(lam_late)
+    l.frames(1)
+    (w.2)(l)
+    l.frames(2)
+    if !l.place.asking() {
+      bad.push("\{w.0}: nothing asked any more")
+    }
+    l.comes()
+    l.frames(6)
+    if (l.at() - 1320.0).abs() > 0.5 {
+      bad.push("\{w.0}: at \{l.at()}, not at row 500's top")
+    }
+    l.tree.dispose()
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: what the list has in sight is told again once the reader moved it off an ask that waits" {
+  let l = lam_list()
+  let told : Array[Int] = []
+  l.place.on_sight(fn(s) { told.push(s.first) })
+  l.sc.put(220.0)
+  l.frames(4)
+  l.place.bring(lam_late)
+  l.frames(4)
+  let waiting = told.length()
+  l.wheels(220.0, 0)
+  l.frames(4)
+  debug_assert(told.length() > waiting, "told \{told.length()} times, \{waiting} of them before it was moved")
+  debug_assert(told[told.length() - 1] == 10, "in sight from row \{told[told.length() - 1]}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: one its scroll was moved after is gone for the next list given the place too, read by nothing before" {
+  let bad : Array[String] = []
+  for ask in lam_asks() {
+    for how in lam_moves() {
+      let l = lam_list()
+      l.sc.put(200.0)
+      l.frames(2)
+      (ask.1)(l, lam_late)
+      l.frames(2)
+      (how.1)(l)
+      l.tree.dispose()
+      l.comes()
+      let next = l.next()
+      next.frames(4)
+      if next.at().abs() > 0.001 || next.place.asking() {
+        bad.push("\{ask.0}, then \{how.0}: the next list at \{next.at()}")
+      }
+      next.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: one asked with no list there is the next list's, wherever the scroll of the one before is put since" {
+  let bad : Array[String] = []
+  for ask in lam_asks() {
+    let l = lam_list()
+    l.tree.dispose()
+    (ask.1)(l, lam_late)
+    l.sc.put(120.0)
+    if !l.place.asking() {
+      bad.push("\{ask.0}: gone as the scroll of the list before is put")
+    }
+    l.comes()
+    let next = l.next()
+    next.settles()
+    if (next.at() - ask.2).abs() > 0.5 || next.place.asking() {
+      bad.push("\{ask.0}: the next list at \{next.at()}, not \{ask.2}")
+    }
+    next.tree.dispose()
+    // On the same scroll, the later of the two.
+    for put_last in [true, false] {
+      let l = lam_list()
+      l.tree.dispose()
+      if put_last {
+        (ask.1)(l, lam_late)
+      }
+      l.sc.put(120.0)
+      if !put_last {
+        (ask.1)(l, lam_late)
+      }
+      l.comes()
+      let next = l.next(sc=l.sc)
+      next.settles()
+      let want = if put_last { 120.0 } else { ask.2 }
+      if (next.at() - want).abs() > 0.5 || next.place.asking() {
+        bad.push("\{ask.0}, put last \{put_last}: the next list on that scroll at \{next.at()}, not \{want}")
+      }
+      next.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: the place given to the next list while the one before is there is the next's as that one goes" {
+  let l = lam_list()
+  l.place.bring(lam_late)
+  l.sc.put(120.0)
+  l.comes()
+  let next = l.next()
+  next.frames(2)
+  debug_assert(next.at().abs() < 0.001, "asked before the scroll of the list before was put, done by the next: at \{next.at()}")
+  l.tree.dispose()
+  let told : Array[Int] = []
+  next.place.on_sight(fn(s) { told.push(s.first) })
+  next.place.bring(20)
+  l.sc.put(300.0)
+  next.frames(2)
+  debug_assert((next.at() - 880.0).abs() < 0.001, "asked once the list before is gone: at \{next.at()}")
+  debug_assert(told.length() > 0 && told[told.length() - 1] == 20, "in sight then told \{told.length()} times")
+  debug_assert(next.place.span_between(20, 22) == Some(88.0), "how far row 22 is under row 20 is not known")
+  next.place.bring(900)
+  next.sc.put(100.0)
+  debug_assert(!next.place.asking(), "asked still, its own scroll put since")
+  let mut heads = 0
+  next.place.set_sections(fn(k) { k % 10 == 0 }, chrome=fn(_, _) { heads = heads + 1 })
+  debug_assert(heads == 1, "what draws its heads made \{heads} times, said once the list before is gone")
+  next.tree.dispose()
+  // The room kept at its foot as five of 20 rows leave there let go of: that list's.
+  let l = liv_list(20, fn(_) { 44.0 }, keeps_room=true)
+  let next = liv_list(20, fn(_) { 44.0 }, keeps_room=true, after=l)
+  l.tree.dispose()
+  next.put(480.0)
+  next.does(fn() { next.keys.set(liv_keys(15)) })
+  liv_near(next.at(), 480.0, "five gone, their room kept")
+  next.place.release_foot_room(at_once=true)
+  next.frames(2)
+  liv_near(next.at(), 260.0, "that room let go of")
+  next.tree.dispose()
+}
+
+///|
+/// A list of 60 rows of three slices each, 44 tall in 400, made once its place was asked `ask`; row 20 come `late`, once it
+/// is laid out: where it stands.
+fn lam_sliced(ask : (ListPlace[Int]) -> Unit, late~ : Bool, follows~ : Bool) -> Double {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let ks : Array[Int] = []
+  let short : Array[Int] = []
+  for i in 0..<60 {
+    ks.push(i)
+    if i != 20 {
+      short.push(i)
+    }
+  }
+  let keys = signals::signal(if late { short } else { ks })
+  ask(place)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.scrolls_window(
+      sc,
+      fn() { keys.get() },
+      fn(row : View, _) { row.height(44.0) },
+      slices=fn(_) { 3 },
+      make_slice=fn(row : View, _, _) { row.height(44.0) },
+      est_by=fn() { 44.0 },
+      place=place,
+      follows=fn() { follows },
+      at_once=true,
+    )
+  })
+  let mut now = 0.0
+  for i in 0..<12 {
+    if i == 4 {
+      keys.set(ks)
+    }
+    tree.frame(300.0, 400.0, now=now)
+    now = now + 16.0
+  }
+  let at = sc.at(tree)
+  debug_assert(!place.asking(), "asked still, at \{at}")
+  tree.dispose()
+  at
+}
+
+///|
+test "list ask: before a list whose keys come in slices is made, of the slice it names, the key's first where none" {
+  let bad : Array[String] = []
+  let asks : Array[(String, (ListPlace[Int]) -> Unit, Double)] = [
+    ("bring", fn(p) { p.bring(20) }, 60.0 * 44.0),
+    ("bring slice 2", fn(p) { p.bring(20, slice=2) }, 62.0 * 44.0),
+    ("bring_sought slice 1", fn(p) { p.bring_sought(20, slice=1) }, 61.0 * 44.0),
+    ("centre", fn(p) { p.centre(20) }, 60.0 * 44.0 + 22.0 - 200.0),
+    ("bring_in_view", fn(p) { p.bring_in_view(20) }, 61.0 * 44.0 - 400.0),
+    ("bring_in_view slice 2", fn(p) { p.bring_in_view(20, slice=2) }, 63.0 * 44.0 - 400.0),
+    ("bring slice 2, then centre", fn(p) {
+      p.bring(7, slice=2)
+      p.centre(20)
+    }, 60.0 * 44.0 + 22.0 - 200.0),
+  ]
+  for ask in asks {
+    for late in [false, true] {
+      let at = lam_sliced(ask.1, late~, follows=false)
+      if (at - ask.2).abs() > 0.001 {
+        bad.push("\{ask.0}, its row late \{late}: at \{at}, not \{ask.2}")
+      }
+    }
+  }
+  let at = lam_sliced(fn(p) { p.follow_from(Some(20)) }, late=false, follows=true)
+  if (at - 60.0 * 44.0).abs() > 0.001 {
+    bad.push("follow_from: at \{at}, not row 20's top")
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list ask: a glide is stopped where its scroll is put, by one beside it that nothing scrolls in too" {
+  let glides : Array[(String, (LamList) -> Unit)] = [
+    ("bring", fn(l) { l.place.bring(14, glide=true) }),
+    ("bring_in_view", fn(l) { l.place.bring_in_view(20, glide=true) }),
+  ]
+  for ask in glides {
+    for beside in [false, true] {
+      let l = lam_list()
+      (ask.1)(l)
+      l.frames(3)
+      debug_assert(l.sc.glides_till() is Some(_), "\{ask.0}: not gliding")
+      (if beside { l.beside } else { l.sc }).put(125.0)
+      debug_assert(l.sc.glides_till() is Option::None, "\{ask.0}, put by one beside it \{beside}: gliding still")
+      l.settles()
+      debug_assert((l.at() - 125.0).abs() < 0.001, "\{ask.0}, put by one beside it \{beside}: at \{l.at()}")
+      l.tree.dispose()
+    }
+  }
+}

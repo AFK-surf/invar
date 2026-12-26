@@ -82,6 +82,9 @@ struct LastMove {
 pub struct Moves {
   priv owner : view::View
   priv shapes : Array[Shape]
+  // (told as a shape is said of it or let go of: what asks for one by its node, Moves::shape_drawn, worked out before
+  // that shape was said)
+  priv shapes_said : signals::Signal[Int]
   priv parts : Array[Part]
   priv mut move_seq : Int
   priv mut last_move : Option[LastMove]
@@ -97,7 +100,7 @@ pub struct Moves {
 pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of? : (T, T) -> Spec, carry_of? : (T, T) -> Bool) -> Moves {
   let spec = match spec { Some(v) => v, None => moved() }
 
-  let m = Moves::{ owner: owner, shapes: [], parts: [], move_seq: 0, last_move: Option::None }
+  let m = Moves::{ owner: owner, shapes: [], shapes_said: signals::broadcast_signal(0), parts: [], move_seq: 0, last_move: Option::None }
   // (where each stands as a change comes laid out and placed then, whatever changed it before, frame or none; under
   // View::transitions_only, settled lazily on frame or @view.transition entry)
   owner.laid_before_moves()
@@ -169,6 +172,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
         break
       }
     }
+    self.shapes_said.update(fn(n) { n + 1 })
   })
   |> ignore
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
@@ -188,6 +192,8 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
     m
   })
   |> ignore
+  // (last: what is told may let `v` go at once, and what lets it go takes the shape with it only as said above)
+  self.shapes_said.update(fn(n) { n + 1 })
 }
 
 ///|
@@ -290,6 +296,23 @@ pub fn Moves::ground_over(self : Moves) -> Double {
   } else {
     ground_over_drawn(s.to.1, s.ways[1].shown(s.v), s.carried_y, s.round.shown(s.v))
   }
+}
+
+///|
+/// Where the ground of its shape `v` (Moves::reshapes) is drawn now on its way, `(x, y, w, h)` in the window: the shape
+/// its ways have it in at the moment `v` is drawn at, `v` where the change laid it out (what holds it scrolled or moved
+/// since is not in it). None at rest, where `v` is drawn as it is laid out, and for a node that is no shape of it. What
+/// is drawn by that shape and is not in it reads it (a sibling cut by it, View::clip_out; a light at its edge), which
+/// lays nothing out: told as the shape sets off, at each frame while it goes and at its end, nothing watched at rest
+/// (as Moves::ground_over), and as `v` is said to be a shape of it or is let go.
+pub fn Moves::shape_drawn(self : Moves, v : view::View) -> Option[(Double, Double, Double, Double)] {
+  self.shapes_said.get() |> ignore
+  for s in self.shapes {
+    if s.v.same(v) {
+      return if s.goes() { Some(s.shown()) } else { Option::None }
+    }
+  }
+  Option::None
 }
 
 ///|

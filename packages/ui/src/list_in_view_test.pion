@@ -1,0 +1,64 @@
+import "signals"
+import "view"
+
+///|
+/// A list of 60 rows 44 tall over a box that grows from 60 to 200 of 400 at once, a row of the list asked in sight in
+/// the same change (ListPlace::bring_in_view): there in the frame that shows it, all of it laid out once, and what the
+/// Tester holds of every frame (no size, no row stepping: sizes_steady.pion, rows_steady.pion) held through it.
+test "list in view: a row shows over what grew into the list's room, laid out once for both" {
+  // (the row, where the list is, whether back at its top where it shows there, where it is put)
+  for asked in [(6, 0.0, true, 308.0 - 192.0), (3, 120.0, true, 0.0), (5, 120.0, true, 120.0), (3, 120.0, false, 120.0), (1, 120.0, false, 36.0)] {
+    let (k, from, top, want) = asked
+    let what = "row \{k} from \{from}"
+    let tall = signals::signal(60.0)
+    let scroll = view::Scroll::list()
+    let place : view::ListPlace[Int] = view::ListPlace::new()
+    let keys : Array[Int] = []
+    for i in 0..<60 {
+      keys.push(i)
+    }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(list : view::View) {
+        list.fill().min_height(0.0)
+        list.scrolls_window(
+          scroll,
+          fn() { keys },
+          fn(row : view::View, i : Int) {
+            row.height(44.0).rigid()
+            row.box(fn(line : view::View) { line.height(20.0).words("row \{i}") })
+          },
+          est_by=fn() { 44.0 },
+          place=place,
+          at_once=true,
+        )
+      })
+      root.box(fn(v : view::View) { v.height(fn() { Some(tall.get()) }).rigid().ground(0x20242CFFL) })
+    }, w=300.0, h=400.0)
+    t.frames(4) |> ignore
+    guard view_tree() is Some(tree) else { panic("no tree") }
+    t.by_hand(fn() { scroll.put(from) })
+    t.frames(4) |> ignore
+    let found = sizes_steady.found.length() + rows_steady.found.length()
+    let laid = tree.layouts_run()
+    t.by_hand(fn() {
+      tall.set(200.0)
+      place.bring_in_view(k, prefer_top=top, margin=8.0)
+    })
+    t.frame()
+    debug_assert((scroll.at(tree) - want).abs() < 0.001, "\{what}: at \{scroll.at(tree)}, not \{want}")
+    let once = tree.layouts_run() - laid
+    match t.drawn_of("row \{k}") {
+      Some((_, y)) => debug_assert(y >= 0.0 && y <= 180.0, "\{what}: drawn at \{y}")
+      Option::None => panic("\{what}: not drawn")
+    }
+    for i in 0..<6 {
+      t.frame()
+      debug_assert(t.frame_perf().tree_laid == 0, "\{what}: laid out again in frame \{i} after it")
+    }
+    debug_assert((scroll.at(tree) - want).abs() < 0.001 && !place.asking(), "\{what}: at \{scroll.at(tree)} after it")
+    debug_assert(once == 1, "\{what}: laid out \{once} times")
+    let (checked, _, _) = t.sizes_steady_stats()
+    debug_assert(checked > 0 && sizes_steady.found.length() + rows_steady.found.length() == found, "\{what}: stepped")
+    t.dispose()
+  }
+}
