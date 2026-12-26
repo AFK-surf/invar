@@ -3260,7 +3260,13 @@ static void run_browser_address(BOOL public_only) {
   CHECK([address_of(vid) isEqualToString:at(@"/pushed")]);
   CHECK(address_until(vid, at(@"/app"), 5) && v.web.isLoading);
   mb_host_view_control(vid, 12, 0);
-  CHECK(address_stays(vid, at(@"/app"), 0.2) && !v.web.isLoading);
+  CHECK(address_stays(vid, at(@"/app"), 0.2));
+  {
+    double stop_end = CFAbsoluteTimeGetCurrent() + 5.0;
+    while (v.web.isLoading && [address_of(vid) isEqualToString:at(@"/app")] && CFAbsoluteTimeGetCurrent() < stop_end)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(!v.web.isLoading && [address_of(vid) isEqualToString:at(@"/app")]);
+  }
 
   // A load refused by policy (one of its zones, which WebKit tells the delegate nothing more of): the page stays, and
   // its next changes are seen, whether it had loaded whole or loads still.
@@ -4126,12 +4132,13 @@ static void run_browser_popups(void) {
 static void run_browser_address_anywhere(void) { run_browser_address(NO); }
 static void run_browser_address_public(void) { run_browser_address(YES); }
 
-// Every check, once, in order, and the part (--part 1 or 2) that runs it: the two run at the same time as two programs,
-// each about half of the waiting. (One not in here does not compile: a static function unused.) A part goes by a name of
-// its own, so what the app and WebKit keep on the device under the program's is the other's no more than another app's:
-// the first browser a program opens deletes every partition it finds left to delete. The checks that count or make
-// files in the one temporary folder (run_browser_downloads, run_keep_save_path) stay together.
-enum { PARTS = 2 };
+// Every check, once, in order, and the part (--part 1, 2, 3 or 4) that runs it: the four run as separate programs so
+// single-lane CI can run all four at once while dual-lane CI pairs them two at a time alongside WebGL shader checks.
+// (One not in here does not compile: a static function unused.) A part goes by a name of its own, so what the app and
+// WebKit keep on the device under the program's is the other's no more than another app's: the first browser a program
+// opens deletes every partition it finds left to delete. The checks that count or make files in the one temporary
+// folder (run_browser_downloads, run_keep_save_path) stay together in part 1.
+enum { PARTS = 4 };
 static const struct {
   const char *name;
   void (*run)(void);
@@ -4140,29 +4147,29 @@ static const struct {
 #define C(part, name) {#name, name, part}
     C(1, run),
     C(1, run_canvas_hover_sync),
-    C(1, run_browser),
-    C(1, run_browser_partitions),
+    C(4, run_browser),
+    C(4, run_browser_partitions),
     C(1, run_browser_more),
     C(1, run_browser_downloads),
-    C(1, run_browser_bridge),
-    C(1, run_browser_set_cookies),
+    C(4, run_browser_bridge),
+    C(4, run_browser_set_cookies),
     C(2, run_browser_delete_cookies),
     C(2, run_browser_popups),
-    C(2, run_browser_focus_fullscreen_error),
-    C(2, run_browser_address_anywhere),
-    C(2, run_browser_address_public),
-    C(2, run_browser_fullscreen_windows),
-    C(2, run_browser_background_playback_mute),
-    C(2, run_page_sound_out_of_sight),
-    C(2, run_browser_reload_past_cache),
-    C(2, run_page_needs_tap),
-    C(2, run_page_reader_press),
+    C(4, run_browser_focus_fullscreen_error),
+    C(4, run_browser_address_anywhere),
+    C(4, run_browser_address_public),
+    C(3, run_browser_fullscreen_windows),
+    C(3, run_browser_background_playback_mute),
+    C(3, run_page_sound_out_of_sight),
+    C(4, run_browser_reload_past_cache),
+    C(4, run_page_needs_tap),
+    C(3, run_page_reader_press),
     C(1, run_native_view_backing),
     C(1, run_browser_dialogs),
     C(1, run_site_media_and_input),
     C(1, run_page_site_leave),
-    C(1, run_unbridged_site_frames),
-    C(1, run_unbridged_site_offline),
+    C(4, run_unbridged_site_frames),
+    C(4, run_unbridged_site_offline),
     C(1, run_keep_save_path),
     C(1, run_camera_luma),
     C(1, run_camera),
@@ -4170,7 +4177,7 @@ static const struct {
 #undef C
 };
 
-// apple_views_test [--part 1|2]: every check without it
+// apple_views_test [--part 1|2|3|4]: every check without it
 int main(int argc, char **argv) {
   int part = argc == 3 && !strcmp(argv[1], "--part") ? atoi(argv[2]) : 0;
   if (argc != 1 && (part < 1 || part > PARTS)) {

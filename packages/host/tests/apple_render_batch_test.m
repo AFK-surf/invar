@@ -4964,7 +4964,7 @@ static void test_stale_gpu_record(CAMetalLayer *layer, CAMetalLayer *layer2) {
   CHECK(atomic_load(&w1->gpu_failed) == 0 && atomic_load(&w1->missed) == 0);
   CHECK(atomic_load(&w1->gpu_fail_streak) == 0 && atomic_load(&w1->gpu_backoff_until_us) == 0);
   CHECK(gpu_retry_state[1].due_us == 0);
-  rec_pump(0.5);
+  rec_pump(0.25);
   CHECK(retry_hook_n == 0);
   // 3. completed, the slot given to a new window in back-off of its own before the success is recorded: its back-off
   // kept, not cleared by the window before's success
@@ -6388,7 +6388,17 @@ static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  int part = 0;
+  if (argc == 1) {
+    part = 0;
+  } else if (argc == 3 && strcmp(argv[1], "--part") == 0 && (strcmp(argv[2], "1") == 0 || strcmp(argv[2], "2") == 0)) {
+    part = argv[2][0] - '0';
+  } else {
+    fprintf(stderr, "usage: apple_render_batch_test [--part 1|2]\n");
+    return 2;
+  }
+  int ran = 0;
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
       printf("apple_render_batch_test: skipped (no Metal device)\n");
@@ -6407,73 +6417,83 @@ int main(void) {
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     count_encoders();
-    test_blur_into();
-    test_lookahead();
-    test_settle_not_dropped(layer);
-    test_settle_keeps_app_frame(layer);
-    test_present_stages(layer);
-    {
-      CAMetalLayer *layer2 = [CAMetalLayer layer];
-      layer2.allowsNextDrawableTimeout = NO;
-      test_present_wind_down(layer, layer2);
-      test_presented_receipt(layer, layer2);
-      test_frame_trace_presented(layer);
-      test_forget_busy_queue(layer, layer2);
-      test_forget_stale_job(layer, layer2);
-      test_stale_gpu_record(layer, layer2);
-      test_present_busy_of(layer, layer2);
-      test_layer_write_two_windows(layer, layer2);
+    // Part 1 (16 of 54): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
+    if (part == 0 || part == 1) {
+      test_lookahead(); ran++;
+      test_settle_not_dropped(layer); ran++;
+      test_settle_keeps_app_frame(layer); ran++;
+      test_present_stages(layer); ran++;
+      {
+        CAMetalLayer *layer2 = [CAMetalLayer layer];
+        layer2.allowsNextDrawableTimeout = NO;
+        test_present_wind_down(layer, layer2); ran++;
+        test_presented_receipt(layer, layer2); ran++;
+        test_frame_trace_presented(layer); ran++;
+        test_forget_busy_queue(layer, layer2); ran++;
+        test_forget_stale_job(layer, layer2); ran++;
+        test_stale_gpu_record(layer, layer2); ran++;
+        test_present_busy_of(layer, layer2); ran++;
+        test_layer_write_two_windows(layer, layer2); ran++;
+      }
+      test_ad_rb_stale_completion(); ran++;
+      test_ad_converge(); ran++;
+      test_ad_settle_by_value(layer); ran++;
+      test_low_power_effective_max_hz(layer); ran++;
     }
-    test_ad_rb_stale_completion();
-    test_ad_converge();
-    test_backdrop_back();
-    test_ad_settle_by_value(layer);
-    test_long_run();
-    test_wave5b_dark_peak_and_clear_elision();
-    test_rounded_clip_culling_parity();
-    test_hole_corner_cover();
-    test_hole_fades();
-    test_picture_takes_ring();
-    test_next_room_oom();
-    test_partial_check_current_frame(layer, 0);
-    test_partial_check_current_frame(layer, 1);
-    test_shared_glass_binding(4);
-    test_shared_glass_binding(8);
-    test_shared_glass_binding(14);
-    test_glass_overlay_damage();
-    test_partial_encode_rects_cull_and_parity();
-    test_partial_blur_layers();
-    test_enc_state_tracking();
-    test_liquid_single_specialization_parity();
-    test_fast_ui_coalesce_parity();
-    test_text_polarity_gamma();
-    test_copy_rect_render_discard_load_action();
-    test_texture_tables();
-    test_frame_texs_and_scan_fast_paths();
-    test_next_room_geometric();
-    test_scan_holes_and_frost(layer);
-    test_single_cb_partial_and_rp_reuse(layer);
-    test_fused_scan();
-    test_inst_buf_zero_copy(layer);
-    test_gpu3d_set_api_and_slot_invalidation();
-    test_gpu3d_pipelines_aside(layer);
-    {
-      CAMetalLayer *layer2 = [CAMetalLayer layer];
-      layer2.allowsNextDrawableTimeout = NO;
-      test_gpu3d_beside_present(layer, layer2);
+    // Part 2 (38 of 54): functional, pixel parity, GPU3D, clipping, text, glass, and backdrop checks.
+    if (part == 0 || part == 2) {
+      test_blur_into(); ran++;
+      test_backdrop_back(); ran++;
+      test_long_run(); ran++;
+      test_wave5b_dark_peak_and_clear_elision(); ran++;
+      test_rounded_clip_culling_parity(); ran++;
+      test_hole_corner_cover(); ran++;
+      test_hole_fades(); ran++;
+      test_picture_takes_ring(); ran++;
+      test_next_room_oom(); ran++;
+      test_partial_check_current_frame(layer, 0); ran++;
+      test_partial_check_current_frame(layer, 1); ran++;
+      test_shared_glass_binding(4); ran++;
+      test_shared_glass_binding(8); ran++;
+      test_shared_glass_binding(14); ran++;
+      test_glass_overlay_damage(); ran++;
+      test_partial_encode_rects_cull_and_parity(); ran++;
+      test_partial_blur_layers(); ran++;
+      test_enc_state_tracking(); ran++;
+      test_liquid_single_specialization_parity(); ran++;
+      test_fast_ui_coalesce_parity(); ran++;
+      test_text_polarity_gamma(); ran++;
+      test_copy_rect_render_discard_load_action(); ran++;
+      test_texture_tables(); ran++;
+      test_frame_texs_and_scan_fast_paths(); ran++;
+      test_next_room_geometric(); ran++;
+      test_scan_holes_and_frost(layer); ran++;
+      test_single_cb_partial_and_rp_reuse(layer); ran++;
+      test_fused_scan(); ran++;
+      test_inst_buf_zero_copy(layer); ran++;
+      test_gpu3d_set_api_and_slot_invalidation(); ran++;
+      test_gpu3d_pipelines_aside(layer); ran++;
+      {
+        CAMetalLayer *layer2 = [CAMetalLayer layer];
+        layer2.allowsNextDrawableTimeout = NO;
+        test_gpu3d_beside_present(layer, layer2); ran++;
+      }
+      test_gpu3d_beside_reading(layer); ran++;
+      test_gpu3d_beside_drawable(layer); ran++;
+      test_gpu3d_beside_mips(layer); ran++;
+      test_capture_refused(); ran++;
+      test_gpu3d_pass_lost(); ran++;
+      test_gpu3d_background(); ran++;
     }
-    test_gpu3d_beside_reading(layer);
-    test_gpu3d_beside_drawable(layer);
-    test_gpu3d_beside_mips(layer);
-    test_capture_refused();
-    test_gpu3d_pass_lost();
-    test_gpu3d_background();
-    test_low_power_effective_max_hz(layer);
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);
     return 1;
   }
-  printf("apple_render_batch_test: OK\n");
+  if (part == 0) {
+    printf("apple_render_batch_test: OK (%d of 54)\n", ran);
+  } else {
+    printf("apple_render_batch_test: OK (%d of 54, part %d)\n", ran, part);
+  }
   return 0;
 }

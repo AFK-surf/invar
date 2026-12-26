@@ -75,9 +75,9 @@ CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
-# Run lightweight Metal tests 2-way in parallel by default while heavy exclusive Metal tests
-# (apple_render_batch_test, apple_render_retry_test) hold all GPU_JOBS tokens via fd 6 and wait
-# for WebKit tests to finish, avoiding WebKit/Metal GPU contention without serializing all Metal tests.
+# Run the five post-WebKit Metal tests at GPU_JOBS=2 (packed as batch --part 1 -> retry
+# alongside batch --part 2 -> sleep -> veil) to avoid WebKit/Metal contention while keeping the tail short.
+# run_gpu_exclusive_t is retained because scripts/test-native-incremental.sh exercises it.
 GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
 if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
 if [ "$GPU_JOBS" -gt "$RUN_JOBS" ]; then GPU_JOBS="$RUN_JOBS"; fi
@@ -446,37 +446,20 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS, gpu -j$GPU_JOBS) Apple native tests in parallel"
 
-  # apple_render_batch_test reads nothing the iOS archive makes: it compiles early, waits without holding
-  # slots until all WebKit tests finish, and then runs exclusively (~27s) with all GPU_JOBS tokens held
-  # via fd 6 to avoid WebKit/Metal GPU contention. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so
-  # RUN_JOBS slots never stall on a late tail.
+  # apple_views_test waits (web pages, sound, cameras) for longer than any other runs, on a tenth of a core: built first
+  # so a source change takes a compile slot immediately, its four balanced parts run in no slot (each check in one of
+  # them: its table, `checks`). With INVAR_GPU_WAIT_FILE set (dual-lane CI alongside web-shaders-metal), cap it at 2
+  # concurrent WebKit processes (1->3 || 2->4); otherwise run all 4 parts at once. They take the focus from no other
+  # test: a program with no activation policy of its own is never the active one.
   (
     set -euo pipefail
-    build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
-      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
-      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-      -o "$OUT_DIR/apple_render_batch_test"
-    # Wait for all WebKit-using tests while holding zero slots to prevent GPU contention without risking deadlock.
-    if [ "$BUILD_ONLY" != "1" ]; then
-      wait_for_gate_files apple_render_batch_test \
-        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
-    fi
-    run_gpu_exclusive_t "$OUT_DIR/apple_render_batch_test"
-  ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
-  PID_BATCH=$!
-
-  # apple_views_test waits (web pages, sound, cameras) for longer than any other runs, on a tenth of a core: built among the
-  # first, its two halves run at the same time (each check in one of them: its table, `checks`) and in no slot, where they
-  # stood behind the cached tests that need the cores. They take the focus from no other test: a program with no activation
-  # policy of its own is never the active one.
-  (
-    set -euo pipefail
-    trap 'touch "$SLOT_DIR/apple-views-1.done" "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+    trap 'touch "$SLOT_DIR/apple-views-built.done" "$SLOT_DIR/apple-views-1.done" "$SLOT_DIR/apple-views-2.done" "$SLOT_DIR/apple-views-3.done" "$SLOT_DIR/apple-views-4.done" "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-' EXIT
     build_one apple_views_test "$OUT_DIR/apple_views_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
       -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
       -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
       -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
+    touch "$SLOT_DIR/apple-views-built.done" 6<&- 7<&- 8<&- 9<&-
     if [ "$BUILD_ONLY" != "1" ]; then
       if [ -n "${INVAR_STEP_START_EPOCH:-}" ]; then
         echo "  [+$(( $(date +%s) - INVAR_STEP_START_EPOCH ))s] start apple_views_test" >&2
@@ -484,16 +467,93 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         echo "  [+${SECONDS}s] start apple_views_test" >&2
       fi
     fi
-    run_waiting "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
-    rc=0
-    run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
-    touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&-
-    wait "$!" || rc=1
-    touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-
-    cat "$SLOT_DIR/apple-views-2.log"
-    exit "$rc"
+    if [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
+      (
+        rc_b=0
+        run_waiting "$OUT_DIR/apple_views_test" --part 2 || rc_b=1
+        touch "$SLOT_DIR/apple-views-2.done" 6<&- 7<&- 8<&- 9<&-
+        run_waiting "$OUT_DIR/apple_views_test" --part 4 || rc_b=1
+        touch "$SLOT_DIR/apple-views-4.done" 6<&- 7<&- 8<&- 9<&-
+        exit "$rc_b"
+      ) > "$SLOT_DIR/apple-views-lane-b.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_vb=$!
+      rc=0
+      run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
+      touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&-
+      run_waiting "$OUT_DIR/apple_views_test" --part 3 || rc=1
+      touch "$SLOT_DIR/apple-views-3.done" 6<&- 7<&- 8<&- 9<&-
+      wait "$pid_vb" || rc=1
+      touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-
+      cat "$SLOT_DIR/apple-views-lane-b.log"
+      exit "$rc"
+    else
+      (
+        rc_p=0
+        run_waiting "$OUT_DIR/apple_views_test" --part 2 || rc_p=1
+        touch "$SLOT_DIR/apple-views-2.done" 6<&- 7<&- 8<&- 9<&-
+        exit "$rc_p"
+      ) > "$SLOT_DIR/apple-views-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_v2=$!
+      (
+        rc_p=0
+        run_waiting "$OUT_DIR/apple_views_test" --part 3 || rc_p=1
+        touch "$SLOT_DIR/apple-views-3.done" 6<&- 7<&- 8<&- 9<&-
+        exit "$rc_p"
+      ) > "$SLOT_DIR/apple-views-3.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_v3=$!
+      (
+        rc_p=0
+        run_waiting "$OUT_DIR/apple_views_test" --part 4 || rc_p=1
+        touch "$SLOT_DIR/apple-views-4.done" 6<&- 7<&- 8<&- 9<&-
+        exit "$rc_p"
+      ) > "$SLOT_DIR/apple-views-4.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_v4=$!
+      rc=0
+      run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
+      touch "$SLOT_DIR/apple-views-1.done" 6<&- 7<&- 8<&- 9<&-
+      wait "$pid_v2" || rc=1
+      wait "$pid_v3" || rc=1
+      wait "$pid_v4" || rc=1
+      touch "$SLOT_DIR/apple-views.done" 6<&- 7<&- 8<&- 9<&-
+      cat "$SLOT_DIR/apple-views-2.log" "$SLOT_DIR/apple-views-3.log" "$SLOT_DIR/apple-views-4.log"
+      exit "$rc"
+    fi
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
   PID_VIEWS=$!
+
+  # apple_render_batch_test reads nothing the iOS archive makes: it defers compiling until apple_views_test finishes
+  # building so views starts immediately, waits without holding slots until all WebKit tests finish, and then runs its
+  # two balanced parts concurrently with GPU_JOBS=2 (slot A: batch --part 1 -> retry, slot B: batch --part 2 -> sleep -> veil).
+  # Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so RUN_JOBS slots never stall on a late tail.
+  (
+    set -euo pipefail
+    trap 'touch "$SLOT_DIR/apple-batch-1.done" "$SLOT_DIR/apple-batch-2.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+    wait_for_gate_files apple_render_batch_test "$SLOT_DIR/apple-views-built.done"
+    build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+      -o "$OUT_DIR/apple_render_batch_test"
+    # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
+    if [ "$BUILD_ONLY" != "1" ]; then
+      wait_for_gate_files apple_render_batch_test \
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+    fi
+    (
+      trap 'touch "$SLOT_DIR/apple-batch-2.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+      rc_b=0
+      run_gpu_t "$OUT_DIR/apple_render_batch_test" --part 2 || rc_b=1
+      touch "$SLOT_DIR/apple-batch-2.done" 6<&- 7<&- 8<&- 9<&-
+      exit "$rc_b"
+    ) > "$SLOT_DIR/apple-batch-2.log" 2>&1 &
+    pid_b2=$!
+    rc=0
+    run_gpu_t "$OUT_DIR/apple_render_batch_test" --part 1 || rc=1
+    touch "$SLOT_DIR/apple-batch-1.done" 6<&- 7<&- 8<&- 9<&-
+    wait "$pid_b2" || rc=1
+    cat "$SLOT_DIR/apple-batch-2.log" 6<&- 7<&- 8<&- 9<&-
+    exit "$rc"
+  ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
+  PID_BATCH=$!
 
   ( set -euo pipefail; ios_archive ) > "$IOS_ARCHIVE_LOG" 2>&1 &
   PID_IOS_ARCHIVE=$!
@@ -556,16 +616,20 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    trap 'touch "$SLOT_DIR/apple-sleep.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+    wait_for_gate_files apple_render_sleep_test "$SLOT_DIR/apple-views-built.done"
     build_one apple_render_sleep_test "$OUT_DIR/apple_render_sleep_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_sleep_test"
-    # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
+    # Wait for all WebKit-using tests and batch part 2 while holding zero slots (slot B: batch --part 2 -> sleep -> veil).
     if [ "$BUILD_ONLY" != "1" ]; then
       wait_for_gate_files apple_render_sleep_test \
-        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
+        "$SLOT_DIR/apple-batch-2.done"
     fi
     run_gpu_t "$OUT_DIR/apple_render_sleep_test"
+    touch "$SLOT_DIR/apple-sleep.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
 
@@ -581,31 +645,39 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    trap 'touch "$SLOT_DIR/apple-veil.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+    wait_for_gate_files apple_render_veil_test "$SLOT_DIR/apple-views-built.done"
     build_one apple_render_veil_test "$OUT_DIR/apple_render_veil_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
       -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_veil_test"
-    # Wait for all WebKit-using tests while holding zero slots to avoid Metal/WebKit GPU contention.
+    # Wait for all WebKit-using tests, batch part 2, and sleep while holding zero slots (slot B: batch --part 2 -> sleep -> veil).
     if [ "$BUILD_ONLY" != "1" ]; then
       wait_for_gate_files apple_render_veil_test \
-        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
+        "$SLOT_DIR/apple-batch-2.done" "$SLOT_DIR/apple-sleep.done"
     fi
     run_gpu_t "$OUT_DIR/apple_render_veil_test"
+    touch "$SLOT_DIR/apple-veil.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!
 
   (
     set -euo pipefail
+    trap 'touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-' EXIT
+    wait_for_gate_files apple_render_retry_test "$SLOT_DIR/apple-views-built.done"
     build_one apple_render_retry_test "$OUT_DIR/apple_render_retry_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
-    # Wait for all WebKit-using tests while holding zero slots to prevent GPU contention without risking deadlock.
+    # Wait for all WebKit-using tests and batch part 1 while holding zero slots (slot A: batch --part 1 -> retry).
     if [ "$BUILD_ONLY" != "1" ]; then
       wait_for_gate_files apple_render_retry_test \
-        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done"
+        "$SLOT_DIR/apple-views.done" "$SLOT_DIR/apple-webview.done" "$SLOT_DIR/mac-page-keys.done" \
+        "$SLOT_DIR/apple-batch-1.done"
     fi
-    run_gpu_exclusive_t "$OUT_DIR/apple_render_retry_test"
+    run_gpu_t "$OUT_DIR/apple_render_retry_test"
+    touch "$SLOT_DIR/apple-retry.done" 6<&- 7<&- 8<&- 9<&-
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
 
@@ -726,17 +798,50 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
-    # (its parts wait for pages: run sequentially, in no slot, to bound peak WebKit memory;
-    # stagger after apple_views_test --part 1 only so it finishes before exclusive Metal tests
-    # start while avoiding early compile/part-1 memory peaks)
-    if [ "$BUILD_ONLY" != "1" ]; then
-      wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-1.done"
-    fi
+    # (its parts wait for pages: in dual-lane CI wait for web-shaders-metal to finish before starting WebKit lanes,
+    # then overlap Lane 1 with part 3 after part 1 finishes and Lane 2 with part 4 after part 2 finishes (<= 2 WebKit
+    # processes while Chrome runs, <= 4 afterwards); in single-lane CI overlap them with the tail of apple_views_test
+    # once parts 1 and 4 finish, keeping WebKit concurrency <= 4 before Metal tests start)
     webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
-    rc=0
-    webview_parts 2 1 6 5 4 3 || rc=$?
-    touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&-
-    exit "$rc"
+    if [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
+      (
+        rc_w=0
+        if [ "$BUILD_ONLY" != "1" ]; then
+          wait_for_gate_files apple_webview_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-2.done"
+        fi
+        webview_parts 5 4 3 || rc_w=1
+        exit "$rc_w"
+      ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_wv2=$!
+      rc=0
+      if [ "$BUILD_ONLY" != "1" ]; then
+        wait_for_gate_files apple_webview_test "$INVAR_GPU_WAIT_FILE" "$SLOT_DIR/apple-views-1.done"
+      fi
+      webview_parts 2 1 6 || rc=1
+      wait "$pid_wv2" || rc=1
+      touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&-
+      cat "$SLOT_DIR/apple-webview-2.log"
+      exit "$rc"
+    else
+      (
+        rc_w=0
+        if [ "$BUILD_ONLY" != "1" ]; then
+          wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-4.done"
+        fi
+        webview_parts 5 4 3 || rc_w=1
+        exit "$rc_w"
+      ) > "$SLOT_DIR/apple-webview-2.log" 2>&1 6<&- 7<&- 8<&- 9<&- &
+      pid_wv2=$!
+      rc=0
+      if [ "$BUILD_ONLY" != "1" ]; then
+        wait_for_gate_files apple_webview_test "$SLOT_DIR/apple-views-1.done"
+      fi
+      webview_parts 2 1 6 || rc=1
+      wait "$pid_wv2" || rc=1
+      touch "$SLOT_DIR/apple-webview.done" 6<&- 7<&- 8<&- 9<&-
+      cat "$SLOT_DIR/apple-webview-2.log"
+      exit "$rc"
+    fi
   ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
   PID_APPLE_WEBVIEW=$!
 
