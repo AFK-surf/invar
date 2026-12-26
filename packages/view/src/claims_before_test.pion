@@ -1,0 +1,50 @@
+// Of what may take over a hold (View::claims), one that says it comes `before` what it holds is asked first, where it
+// says it may (`from`).
+
+///|
+test "claims before: a holder's edge is asked ahead of what it holds, of two edges the inner one's; elsewhere the innermost" {
+  let ids : Array[NodeId] = []
+  let outer_before = signals::ref_new(false)
+  let across = fn(dx : Double, dy : Double) -> Bool { dx > 6.0 && dx > dy.abs() }
+  let make = fn() -> Tree {
+    ids.clear()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(outer : View) {
+        ids.push(outer.id())
+        outer.width(400.0).height(300.0).claims(across, from=fn(x, _) { x <= 28.0 }, before=outer_before.v)
+        outer.box(fn(page : View) {
+          ids.push(page.id())
+          page.width(400.0).height(300.0).claims(across, from=fn(x, _) { x <= 50.0 }, before=true)
+          page.box(fn(row : View) {
+            ids.push(row.id())
+            row.width(400.0).height(100.0).claims(across)
+            row.box(fn(b : View) { b.width(400.0).height(100.0).on_press(fn() { }) })
+          })
+        })
+      })
+    }, time=fn() { 0.0 })
+    t.frame(400.0, 300.0, now=0.0)
+    t
+  }
+  // (which of the three takes it, as it was asked first: a move of 12 at once is past every one's way)
+  let takes = fn(t : Tree, x : Double) -> Int {
+    match t.claimer_of(t.claimers_at(x, 50.0), 12.0, 0.0) {
+      Some(id) => if id == ids[0] { 0 } else if id == ids[1] { 1 } else { 2 }
+      Option::None => -1
+    }
+  }
+  let t = make()
+  debug_assert(takes(t, 10.0) == 1, "in both edges, the page's alone said before: \{takes(t, 10.0)}")
+  debug_assert(takes(t, 40.0) == 1, "in the page's: \{takes(t, 40.0)}")
+  debug_assert(takes(t, 200.0) == 2, "from neither's: the row's, \{takes(t, 200.0)}")
+  t.dispose()
+  outer_before.v = true
+  let t = make()
+  debug_assert(takes(t, 10.0) == 1, "both said before, one in the other: the inner, \{takes(t, 10.0)}")
+  let asked : Array[NodeId] = []
+  for e in t.claimers_at(10.0, 50.0) { asked.push(e.0) }
+  debug_assert(asked == [ids[1], ids[0], ids[2]], "then the outer, then what they hold")
+  debug_assert(takes(t, 40.0) == 1, "past its edge, the page's: \{takes(t, 40.0)}")
+  debug_assert(t.claimer_of(t.claimers_at(10.0, 50.0), 0.0, 12.0) is Option::None, "down: none of theirs")
+  t.dispose()
+}

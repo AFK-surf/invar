@@ -2280,6 +2280,7 @@ let motion_scroll_across : Int = 16
 // When held, the end that delays leaving is moved_ends itself.
 let motion_holds_leaving : Int = 32
 let motion_bar_overlay : Int = 64
+let motion_group_alpha_animating : Int = 128
 let motion_one_bits : Int64 = (1.0).to_bits()
 let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
 // (no compute it was moved off at, its on_drag never said: NodeMotion's unwalked_drag as made)
@@ -2301,6 +2302,10 @@ fn NodeMotion::set_flag(self : NodeMotion, f : Int, v : Bool) -> Unit {
 
 fn NodeMotion::alpha_animating(self : NodeMotion) -> Bool {
   self.flag(motion_alpha_animating)
+}
+
+fn NodeMotion::group_alpha_animating(self : NodeMotion) -> Bool {
+  self.flag(motion_group_alpha_animating)
 }
 
 fn NodeMotion::min_w_within(self : NodeMotion) -> Bool {
@@ -3778,6 +3783,11 @@ fn Node::set_claims_scroll(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_claims_before(self : Node, v : Bool) -> Unit {
+  self.set_input_bit(input_claims_before, v)
+}
+
+///|
 fn Node::set_claims_for(self : Node, v : Option[NodeId]) -> Unit {
   if self.interact.input.extra_owned() {
     self.interact.input.extra.claims_for = v
@@ -3836,6 +3846,15 @@ fn Node::set_alpha_animating(self : Node, v : Bool) -> Unit {
     self.interact.motion.set_flag(motion_alpha_animating, v)
   } else if v != false {
     self.motion_mut().set_flag(motion_alpha_animating, v)
+  }
+}
+
+///|
+fn Node::set_group_alpha_animating(self : Node, v : Bool) -> Unit {
+  if self.interact.motion.is_owned() {
+    self.interact.motion.set_flag(motion_group_alpha_animating, v)
+  } else if v {
+    self.motion_mut().set_flag(motion_group_alpha_animating, v)
   }
 }
 
@@ -4285,6 +4304,7 @@ fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Un
     self.preserve_content(t, at)
     let was = self.look.extra_part.group_alpha
     self.look_mut().extra_mut().group_alpha = v
+    if v <= unseen_alpha { t.perf_aux().group_hidden = true }
     if (was <= 0.0) != (v <= 0.0) {
       t.group_seen_turned()
       if t.said_tracking { t.said_marked(at, state=true, kids=true) }
@@ -4989,6 +5009,7 @@ let input_keeps_focus : Int64 = 1L << 52
 // (it is one that takes the focus, now or as what is followed says so (View::focusable): what it is, not what it does at
 // the moment, so that a row lays it out one way whichever it is: Tree::soft_min_applied)
 let input_focus_said : Int64 = 1L << 53
+let input_claims_before : Int64 = 1L << 54
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)

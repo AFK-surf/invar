@@ -168,6 +168,9 @@ struct PerfAux {
   // Tree::drawn_clear_of answers at once for a `by` none is drawn clear of (a column's bar drawn clear of its column
   // leaves every other asked of none)
   drawn_clear_bys : Array[Int]
+  // whether a group of the tree's was ever faded out whole (View::group_alpha): none was, and no node the point is on is
+  // asked what holds it (Tree::group_hides)
+  mut group_hidden : Bool
   // Tree::projected's chain, a stack each call pushes onto and cuts back to where it found it (nested calls
   // from what a column's offset or a flight reads keep theirs above it)
   projected_buf : Array[Int]
@@ -288,6 +291,7 @@ fn perf_aux_new() -> PerfAux {
     pressless_marks: 0,
     drawn_clears: 0,
     drawn_clear_bys: [],
+    group_hidden: false,
     projected_buf: [],
     wheel_nodes: [],
     wheel_marks: [],
@@ -383,6 +387,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.pressless_marks = 0
   self.drawn_clears = 0
   self.drawn_clear_bys.clear()
+  self.group_hidden = false
   self.projected_buf.clear()
   self.wheel_nodes.clear()
   self.wheel_marks.clear()

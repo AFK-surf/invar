@@ -1,0 +1,112 @@
+import "signals"
+
+// What is faded out whole as a group (View::group_alpha at none) is unseen as what is faded out by its own opacity is
+// (View::alpha): a press and the pointer pass through it to what it lies over, and nothing under it is hidden by it.
+
+///|
+/// A button 80 by 80 (the first of `ids`), over it an opaque card as big (the second) in a holder: a button where
+/// `card_takes`, else with one of its own in its corner. `how` fades the card or its holder by `a`.
+fn gup_tree(ids : Array[NodeId], a : signals::Signal[Double], how : String, card_takes~ : Bool = true) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(b : View) {
+        ids.push(b.id())
+        b.over_at((Some(0.0), Some(0.0), Option::None, Option::None)).width(80.0).height(80.0).on_press(fn() { })
+      })
+      root.box(fn(h : View) {
+        h.over_at((Some(0.0), Some(0.0), Option::None, Option::None)).width(80.0).height(80.0)
+        if how == "holder alpha" { h.alpha(a) }
+        if how == "holder group_alpha" { h.group_alpha(a) }
+        h.box(fn(c : View) {
+          ids.push(c.id())
+          c.width(80.0).height(80.0).ground(0xFFFFFFFFL)
+          if card_takes {
+            c.on_press(fn() { })
+          } else {
+            c.box(fn(k : View) { k.width(10.0).height(10.0).on_press(fn() { }) })
+          }
+          if how == "alpha" { c.alpha(a) }
+          if how == "group_alpha" { c.group_alpha(a) }
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(200.0, 200.0, now=0.0)
+  t
+}
+
+///|
+/// Which of `ids` a press at the card's middle is on: -1 none.
+fn gup_at(t : Tree, ids : Array[NodeId]) -> Int {
+  match t.target_at(40.0, 40.0) {
+    Target::Pressed(id) => ids.index_of(id).unwrap_or(-2)
+    _ => -1
+  }
+}
+
+///|
+test "group_alpha: what is faded out whole lets presses through to what it lies over, as by alpha" {
+  for how in ["alpha", "holder alpha", "group_alpha", "holder group_alpha"] {
+    for card_takes in [true, false] {
+      let ids : Array[NodeId] = []
+      let a = signals::signal(1.0)
+      let t = gup_tree(ids, a, how, card_takes~)
+      let over = if card_takes { 1 } else { -1 }
+      debug_assert(gup_at(t, ids) == over, "\{how} \{card_takes}: seen, the card has the press: \{gup_at(t, ids)}")
+      a.set(0.0)
+      t.frame(200.0, 200.0, now=16.0)
+      debug_assert(gup_at(t, ids) == 0, "\{how}, the card \{if card_takes { "a button" } else { "plain" }}: unseen, the press is on \{gup_at(t, ids)}")
+      a.set(1.0)
+      t.frame(200.0, 200.0, now=32.0)
+      debug_assert(gup_at(t, ids) == over, "\{how}: seen again, the card's again: \{gup_at(t, ids)}")
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "group_alpha: a group on its way in is pressed from its first moment; one said to take presses unseen keeps them" {
+  let ids : Array[NodeId] = []
+  let keeps = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    // (fading in from none over 200 ms, on the clock)
+    root.box(fn(g : View) {
+      let on_way = g.memo(fn() -> Double {
+        let now = g.drawn_while(fn(at) { at < 200.0 })
+        if now == dmath::inf() { 1.0 } else { now / 200.0 }
+      })
+      g.over_at((Some(0.0), Some(0.0), Option::None, Option::None)).width(80.0).height(80.0).group_alpha(on_way)
+      g.box(fn(b : View) {
+        ids.push(b.id())
+        b.width(80.0).height(80.0).on_press(fn() { })
+      })
+    })
+    // (at rest at none: a button said to take presses unseen while `keeps` holds, and a small one, reached from round it)
+    root.box(fn(g : View) {
+      g.over_at((Some(100.0), Some(0.0), Option::None, Option::None)).width(80.0).height(80.0).group_alpha(0.0)
+      g.box(fn(b : View) {
+        ids.push(b.id())
+        b.width(80.0).height(40.0).takes_unseen(keeps).points(true).on_press(fn() { })
+      })
+      g.box(fn(b : View) {
+        b.width(10.0).height(10.0).margin((0.0, 20.0, 0.0, 0.0)).on_press(fn() { })
+      })
+    })
+  })
+  t.press_least(fn() { 36.0 })
+  t.at(0.0)
+  t.frame(300.0, 200.0, now=0.0)
+  debug_assert(t.target_at(40.0, 40.0) == Target::Pressed(ids[0]), "pressed as it starts to come, none of it seen yet")
+  t.frame(300.0, 200.0, now=250.0)
+  t.at(250.0)
+  t.frame(300.0, 200.0, now=250.0)
+  debug_assert(t.target_at(40.0, 40.0) == Target::Pressed(ids[0]), "and come")
+  debug_assert(t.target_at(140.0, 20.0) == Target::Nothing, "unseen: nothing there")
+  debug_assert(t.points_over(140.0, 20.0) is Option::None, "nor pointed at")
+  debug_assert(t.target_at(115.0, 65.0) == Target::Nothing, "nor a small one reached from round it")
+  keeps.set(true)
+  t.frame(300.0, 200.0, now=266.0)
+  debug_assert(t.target_at(140.0, 20.0) == Target::Pressed(ids[1]), "said to take presses unseen, it does")
+  t.dispose()
+}

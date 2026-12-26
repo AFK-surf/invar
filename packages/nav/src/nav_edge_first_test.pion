@@ -1,0 +1,54 @@
+// A swipe back from the page's left edge comes before what scrolls across in the page (View::claims' `before`), as
+// UIKit's does; from further in, what is there scrolls.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "nav edge first: a swipe from the edge over a row scrolled on goes back; from further in the row scrolls" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let sc = view::Scroll::across()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+      page.ground(0xFFFFFFFFL)
+      page.box(fn(head : view::View) { head.height(24.0).words(entry.route) })
+      if entry.route == "Detail" {
+        page.box(fn(b : view::View) {
+          b.height(200.0)
+          ui::scroll_row(b, fn(row : view::View) {
+            row.row(true)
+            for i in 0..<12 {
+              row.box(fn(card : view::View) { card.width(140.0).height(180.0).shrink(0.0).words("Card \{i}") })
+            }
+          }, scroll=sc)
+        })
+      }
+    })
+  }, w=390.0, h=600.0, platform=1, pointing=ui::Pointing::Finger)
+  ctrl.push("detail", "Detail")
+  t.run_shown(1200.0)
+  // (the row scrolled on by a finger, from the middle)
+  t.drag(300.0, 100.0, 100.0, 100.0, steps=8)
+  t.run_shown(1500.0)
+  let on = sc.drawn_now()
+  debug_assert(on > 100.0 && ctrl.depth() == 2, "the row scrolled on to \{on}")
+  // (from further in, back by the row)
+  t.drag(100.0, 100.0, 160.0, 100.0, steps=8)
+  t.run_shown(1500.0)
+  let back = sc.drawn_now()
+  debug_assert(back < on && back > 0.0 && ctrl.depth() == 2, "back to \{back}, the page kept")
+  // (from the edge: the page's)
+  t.press_at(10.0, 100.0)
+  for i in 1..<9 {
+    t.frame(ms=16.0)
+    t.move_to(10.0 + i.to_double() * 30.0, 100.0)
+  }
+  debug_assert(ctrl.mode() == NavMode::Dragging && sc.drawn_now() == back, "in the hand, the row still at \{sc.drawn_now()}")
+  t.frame(ms=80.0)
+  t.release(250.0, 100.0)
+  t.run_shown(1200.0)
+  debug_assert(ctrl.depth() == 1, "gone back")
+  t.dispose()
+}

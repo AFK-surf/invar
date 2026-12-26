@@ -1,0 +1,181 @@
+// A control that is off (read out as one, said to take no press) is still in the way: what the hand does on it ends there
+// or goes to what holds it, never to what lies under it; what else takes no press (a page going back, a ground let go of)
+// is passed over.
+
+import "signals"
+import "view"
+
+fn off_covers_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("off covers: " + msg)
+  }
+}
+
+/// A row 300 by 60 that is pressed, held and asked for its menu, "Send" drawn over its left half and beside it (`kept`:
+/// in the row), `take` saying how it takes no press. What was done of the row and of "Send" in `did`, the row in `under`.
+fn off_covers_scene(kept : Bool, did : Array[String], under : signals::Ref[Option[view::View]], take : (view::View) -> Unit) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    let send = fn(p : view::View) {
+      p.box(fn(v) {
+        v.over(true).width(150.0).height(60.0).on_press(fn() { did.push("Send") })
+        take(v)
+        v.words("Send", look=view::words_plain)
+      })
+    }
+    root.box(fn(row) {
+      under.v = Some(row)
+      row.says(view::said(.Button, label="Row")).width(300.0).height(60.0).on_press(fn() { did.push("row") }).on_menu(fn(_) { did.push("menu") })
+      row.box(fn(h) {
+        h.over(true).width(300.0).height(60.0).gesture(8.0, hold=(400.0, fn(_) { did.push("held") }))
+        if kept { send(h) |> ignore }
+      })
+    })
+    if !kept { send(root) |> ignore }
+  })
+}
+
+fn off_covers_all(t : Tester, did : Array[String], x : Double) -> String {
+  did.clear()
+  t.tap(x, 30.0)
+  t.right_click(x, 30.0)
+  t.press_at(x, 30.0)
+  t.frames(40)
+  t.release(x, 30.0)
+  did.join(" ")
+}
+
+test "off covers: a press, a menu asked and a hold on a control that is off reach nothing under it" {
+  let did : Array[String] = []
+  let under = signals::ref_new(Option::None)
+  let on = signals::signal(false)
+  let t = off_covers_scene(false, did, under, fn(v) { v.presses(.By(fn() { on.get() })).says(.By(fn() { Some(view::said(.Button, label="Send")) })) |> ignore })
+  let here = off_covers_all(t, did, 60.0)
+  off_covers_assert(here == "", "on it: \{here}")
+  let beside = off_covers_all(t, did, 200.0)
+  off_covers_assert(beside == "row menu held", "beside it: \{beside}")
+  guard under.v is Some(row) else { panic("no row") }
+  t.move_to(200.0, 30.0)
+  off_covers_assert(row.pointed_in(), "the pointer beside it is over the row")
+  t.move_to(60.0, 30.0)
+  off_covers_assert(!row.pointed_in(), "the pointer on it is not over the row")
+  // (turned on while the finger is down on it: not a press of its)
+  did.clear()
+  t.press_at(60.0, 30.0)
+  on.set(true)
+  t.frame()
+  t.release(60.0, 30.0)
+  off_covers_assert(did.is_empty(), "turned on under the finger: \{did.join(" ")}")
+  t.tap(60.0, 30.0)
+  off_covers_assert(did.join(" ") == "Send", "on again: \{did.join(" ")}")
+  t.dispose()
+}
+
+test "off covers: whatever control it is, a select's and a field's too" {
+  for role in [view::Role::Button, .Link, .Checkbox, .Switch, .Slider, .Tab, .Option, .Combobox, .TextField] {
+    let did : Array[String] = []
+    let t = off_covers_scene(false, did, signals::ref_new(Option::None), fn(v) { v.presses(false).says(view::said(role, label="Send")) |> ignore })
+    let here = off_covers_all(t, did, 60.0)
+    off_covers_assert(here == "", "\{role.to_string()}: \{here}")
+    t.dispose()
+  }
+}
+
+test "off covers: on a control that is off in a row, the row takes what is done" {
+  let did : Array[String] = []
+  let t = off_covers_scene(true, did, signals::ref_new(Option::None), fn(v) { v.presses(false).says(view::said(.Button, label="Send")) |> ignore })
+  let here = off_covers_all(t, did, 60.0)
+  off_covers_assert(here == "row menu held", "on it: \{here}")
+  t.dispose()
+}
+
+test "off covers: what is said to take no press alone, or held by what takes none, is passed over" {
+  let did : Array[String] = []
+  let alone = off_covers_scene(false, did, signals::ref_new(Option::None), fn(v) { v.presses(false) |> ignore })
+  let here = off_covers_all(alone, did, 60.0)
+  off_covers_assert(here == "row menu held", "taking none alone: \{here}")
+  alone.dispose()
+  let ground = off_covers_scene(false, did, signals::ref_new(Option::None), fn(v) { v.presses(false).says(view::said(.Group, label="Ground")) |> ignore })
+  let here = off_covers_all(ground, did, 60.0)
+  off_covers_assert(here == "row menu held", "a ground, no control: \{here}")
+  ground.dispose()
+  let hidden = off_covers_scene(false, did, signals::ref_new(Option::None), fn(v) { v.presses(false).says(view::said(.Button, label="Send")).hides(true) |> ignore })
+  let here = off_covers_all(hidden, did, 60.0)
+  off_covers_assert(here == "row menu held", "kept from what is read out too: \{here}")
+  hidden.dispose()
+  let row = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(b) {
+      b.says(view::said(.Button, label="Row")).width(300.0).height(60.0).on_press(fn() { row.v += 1 }) |> ignore
+    })
+    root.box(fn(page) {
+      page.over(true).width(300.0).height(60.0).presses(false)
+      page.box(fn(v) {
+        v.says(view::said(.Button, label="Send")).width(150.0).height(60.0).presses(false).on_press(fn() { () })
+        |> ignore
+      })
+    })
+  })
+  t.tap(60.0, 30.0)
+  off_covers_assert(row.v == 1, "on a page going back: \{row.v}")
+  t.dispose()
+}
+
+test "off covers: a scroll begun on a control that is off still scrolls" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(200.0)
+    root.box(fn(c) {
+      c.width(300.0).height(200.0).scrolls(sc, fn(held) {
+        held.box(fn(v) {
+          v.says(view::said(.Button, label="Send")).width(300.0).height(60.0).presses(false).on_press(fn() { () })
+          |> ignore
+        })
+        held.box(fn(v) { v.height(900.0) |> ignore })
+      })
+    })
+  }, w=300.0, h=200.0, platform=2)
+  t.frames(2)
+  t.drag(100.0, 50.0, 100.0, 10.0)
+  off_covers_assert(sc.drawn_now() > 20.0, "scrolled \{sc.drawn_now()}")
+  t.dispose()
+}
+
+test "off covers: in a card faded out whole, by its own opacity or as a group, it is passed over" {
+  let fades : Array[(view::View, signals::Signal[Double]) -> Unit] = [
+    fn(c, a) { c.alpha(a) |> ignore },
+    fn(c, a) { c.group_alpha(a) |> ignore },
+  ]
+  for i, fade in fades {
+    let did : Array[String] = []
+    let under = signals::ref_new(Option::None)
+    let a = signals::signal(1.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(300.0)
+      root.box(fn(row) {
+        under.v = Some(row)
+        row.says(view::said(.Button, label="Row")).width(300.0).height(60.0).on_press(fn() { did.push("row") }).on_menu(fn(_) { did.push("menu") })
+        row.box(fn(h) { h.over(true).width(300.0).height(60.0).gesture(8.0, hold=(400.0, fn(_) { did.push("held") })) |> ignore })
+      })
+      root.box(fn(card) {
+        card.over(true).width(300.0).height(60.0)
+        fade(card, a)
+        card.box(fn(v) {
+          v.width(150.0).height(60.0).says(view::said(.Button, label="Send")).presses(false).on_press(fn() { did.push("Send") })
+          |> ignore
+        })
+      })
+    })
+    guard under.v is Some(row) else { panic("no row") }
+    for seen in [true, false, true] {
+      a.set(if seen { 1.0 } else { 0.0 })
+      t.frame()
+      let here = off_covers_all(t, did, 60.0)
+      off_covers_assert(here == if seen { "" } else { "row menu held" }, "\{i}, seen \{seen}: \{here}")
+      t.move_to(60.0, 30.0)
+      off_covers_assert(row.pointed_in() == !seen, "\{i}, seen \{seen}: the pointer over the row \{row.pointed_in()}")
+    }
+    t.dispose()
+  }
+}

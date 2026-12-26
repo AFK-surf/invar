@@ -29,7 +29,7 @@ test "runtime filters preserve survivor order for empty, full, removed and mixed
       let once = Once::{ at: 1.0, f: fn() { }, live: if keep { signals::ref_new(true) } else { cancel }, later: false, by: "", after: -1.0, asked: 1.0 }
       t.timeline.push(Due::Once(once, i))
       t.departures.push(Departure::{ id: "", node: v.id(), from: rect, from_s: 1.0, look: look, held: if keep { v.id() } else { root.id() }, leaving: false, within: None, chain: [], hang: rect })
-      near.push(Near::{ order: i, target: if keep { Target::Pressed(root.id()) } else { Target::Nothing }, box: rect })
+      near.push(Near::{ order: i, target: if keep { Target::Pressed(root.id()) } else { Target::Nothing }, box: rect, off: false })
     }
     t.release_finger(-1)
     t.swapped(root, true)
