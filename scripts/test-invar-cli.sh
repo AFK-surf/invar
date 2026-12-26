@@ -1759,6 +1759,27 @@ assert open(sym_target, "r", encoding="utf-8").read() == "DO_NOT_TOUCH\n"
 os.unlink(os.path.join(boot_out, "my_web_app.wasm.gz"))
 print("OK: web boot customization & --precompress (--title escaping, XSS guard, Tier 1/2, .gz/.br sidecars + reconciliation + traversal/symlink guard)")
 
+# A checkout whose files are read-only (0444, as Pion's package cache keeps an app's Invar): what is built from it is its
+# owner's to write, so the next build writes over it; a dist an earlier build left read-only too.
+ro_root = os.path.join(tmp, "ro_checkout")
+shutil.copytree(os.path.join(invar_root, "web"), os.path.join(ro_root, "web"))
+shutil.copytree(os.path.join(invar_root, "LICENSES"), os.path.join(ro_root, "LICENSES"))
+for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+    shutil.copy2(os.path.join(invar_root, name), ro_root)
+for at, _, names in os.walk(ro_root):
+    for name in names:
+        os.chmod(os.path.join(at, name), 0o444)
+ro_out = os.path.join(tmp, "ro_checkout_out")
+os.makedirs(ro_out)
+shutil.copy2(os.path.join(ro_root, "web", "host.js"), ro_out)
+with patch.dict(main.__globals__, {"INVAR_ROOT": ro_root}):
+    for turn in (1, 2):
+        rc, _, err = run_inproc(["web", "build", "--pkg", web_dir, "--out", ro_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"], discard_stdout=True)
+        assert rc == 0, f"FAIL: build {turn} from a read-only checkout: {err}"
+        kept = [os.path.join(at, name) for at, _, names in os.walk(ro_out) for name in names if not os.stat(os.path.join(at, name)).st_mode & 0o200]
+        assert not kept, f"FAIL: build {turn} from a read-only checkout left files the next cannot write over: {kept}"
+print("OK: web build twice from a checkout with read-only files")
+
 # 3/3: Parallel invar web build processes targeting distinct output dirs must never clobber each
 # other's dist-state records (regression guard for per-dir state files).
 conc_base = os.path.join(tmp, "concurrent-dist-out")

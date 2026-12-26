@@ -6871,6 +6871,7 @@ def _stage_minified_js_files(esbuild_bin, src_dst_pairs, out_dir):
             if rc != 0:
                 return False, f"esbuild failed on {os.path.basename(src_path)}: {(out + err).strip()}"
             shutil.copymode(src_path, tmp_out)
+            _owner_may_write(tmp_out)
         for tmp_out, dst_path in staged:
             os.replace(tmp_out, dst_path)
         staged = []
@@ -6896,6 +6897,21 @@ def _reject_symlink_dst(path, label="output file"):
     if os.path.islink(path):
         return False, f"Refusing to write {label} to existing symlink: {path}"
     return True, ""
+
+
+def _owner_may_write(path):
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+
+
+def _web_dist_copy(src, dst):
+    """Copy `src` over `dst` in a web dist dir, times and mode kept but for one thing: its owner may write it. A
+    checkout's files may be read-only (Pion's package cache keeps an app's Invar so, 0444), and a copy as read-only as
+    they are cannot be written over by the next build."""
+    if os.path.exists(dst) and not os.access(dst, os.W_OK):
+        # (left read-only by an earlier build)
+        _owner_may_write(dst)
+    shutil.copy2(src, dst)
+    _owner_may_write(dst)
 
 
 def _web_report_discarded():
@@ -7018,7 +7034,7 @@ def _web_build_impl(
             except OSError:
                 same_target = False
         if not same_target:
-            shutil.copy2(prebuilt_abs, wasm_file)
+            _web_dist_copy(prebuilt_abs, wasm_file)
         build_ms = 0
     else:
         pionc = resolve_pionc()
@@ -7102,7 +7118,7 @@ def _web_build_impl(
         if esbuild_bin and wf in js_runtime_set:
             js_min_pairs.append((src, dst))
         else:
-            shutil.copy2(src, dst)
+            _web_dist_copy(src, dst)
         managed.add(wf)
     if js_min_pairs:
         ok_min, err_min = _stage_minified_js_files(esbuild_bin, js_min_pairs, out_dir)
@@ -7124,7 +7140,7 @@ def _web_build_impl(
                 ok_sym, err_sym = _reject_symlink_dst(cf_dst, cf)
                 if not ok_sym:
                     return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
-                shutil.copy2(custom_src, cf_dst)
+                _web_dist_copy(custom_src, cf_dst)
                 managed.add(cf)
     vt_src = os.path.join(INVAR_ROOT, "web", "ghostty-vt.wasm")
     if os.path.isfile(vt_src):
@@ -7132,7 +7148,7 @@ def _web_build_impl(
         ok_sym, err_sym = _reject_symlink_dst(vt_dst, "ghostty-vt.wasm")
         if not ok_sym:
             return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
-        shutil.copy2(vt_src, vt_dst)
+        _web_dist_copy(vt_src, vt_dst)
         managed.add("ghostty-vt.wasm")
     # Bundle root license and third-party notice files alongside inter.woff2 and JS runtimes (OFL-1.1 / Apache-2.0 / MIT)
     for lf in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
@@ -7142,7 +7158,7 @@ def _web_build_impl(
             ok_sym, err_sym = _reject_symlink_dst(ldst, lf)
             if not ok_sym:
                 return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
-            shutil.copy2(lsrc, ldst)
+            _web_dist_copy(lsrc, ldst)
             managed.add(lf)
     lic_dir_src = os.path.join(INVAR_ROOT, "LICENSES")
     if os.path.isdir(lic_dir_src):
@@ -7158,7 +7174,7 @@ def _web_build_impl(
                 ok_sym, err_sym = _reject_symlink_dst(fdst, f"LICENSES/{fn}")
                 if not ok_sym:
                     return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
-                shutil.copy2(fsrc, fdst)
+                _web_dist_copy(fsrc, fdst)
 
     # Write clean index.html tailored to wasm_name & boot config (default or external custom template)
     if boot_cfg is None:
@@ -7177,7 +7193,7 @@ def _web_build_impl(
         if not ok_sym:
             return {"ok": False, "error": err_sym, "wasm_opt_ran": wasm_opt_ran, "wasm_opt_by": wasm_opt_by, "js_minify_ran": js_minify_ran}
         if os.path.realpath(boot_cfg["icon_src"]) != os.path.realpath(icon_dst):
-            shutil.copy2(boot_cfg["icon_src"], icon_dst)
+            _web_dist_copy(boot_cfg["icon_src"], icon_dst)
         managed.add(boot_cfg["icon_rel"])
     index_dst = os.path.join(out_dir, "index.html")
     ok_sym, err_sym = _reject_symlink_dst(index_dst, "index.html")
