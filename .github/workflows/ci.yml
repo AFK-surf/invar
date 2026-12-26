@@ -5570,6 +5570,7 @@ jobs:
                 scripts/test-host-backend-boundary.mjs \
                 scripts/test-host-pdf.mjs \
                 scripts/test-http-bridge.mjs \
+                scripts/test-store-bridge.mjs \
                 scripts/test-clipboard-bridge.mjs \
                 scripts/test-share-bridge.mjs \
                 scripts/test-host-open-url.mjs \

@@ -1063,6 +1063,26 @@ fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
 }
 
 ///|
+/// What the app stores (@hostapi.store_write): where the system played is a browser (Tester::new's `platform` 4), false
+/// elsewhere, as the hosts answer.
+fn FakeHost::store_write(self : FakeHost, name : String, data : Option[Bytes]) -> Bool {
+  if self.platform != 4 {
+    return false
+  }
+  match data {
+    Some(b) => self.stored.set(name, b)
+    Option::None => {
+      for k in self.stored.keys() {
+        if k == name || (name.ends_with("/") && k.starts_with(name)) {
+          self.stored.remove(k)
+        }
+      }
+    }
+  }
+  true
+}
+
+///|
 /// A save-path ask (`pick_save_path`, way 4) on `FakeHost`. Regular `keep_begin`/`Keep::*` (ways 1-3)
 /// route through the `Send`-clean synchronized per-`Tester` test keep store in `hostapi`.
 fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) -> Int {
@@ -5849,6 +5869,8 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pk_bytes = fn(a0, a1) { self.pk_bytes(a0, a1) }
   h.pk_info = fn(a0, a1) { self.pk_info(a0, a1) }
   h.pk_end = fn(a0) { self.pk_end(a0) }
+  h.store_read = fn(name) { self.stored.get(name) }
+  h.store_write = fn(name, data) { self.store_write(name, data) }
   h.kp_begin = fn(a0, a1, a2) { self.kp_begin(a0, a1, a2) }
   h.kp_state = fn(a0) { self.kp_state(a0) }
   h.kp_where = fn(a0) { self.kp_where(a0) }

@@ -1,4 +1,5 @@
-// Cross-platform sandboxed path utilities and hostapi-backed virtual storage (all 6 targets including wasm32).
+// Cross-platform sandboxed path utilities and a virtual file store (all 6 targets including wasm32): in memory, gone as
+// the app ends, or, given a name (`SandboxStore::new(stored=...)`), the browser's own store, there at the next visit.
 
 import "hostapi"
 
@@ -175,30 +176,49 @@ pub fn is_safe_rel_path(path : String) -> Bool {
   true
 }
 
-/// Sandboxed in-memory virtual file store with strict relative-path confinement and `hostapi::save_file` export.
+/// Sandboxed virtual file store with strict relative-path confinement and `hostapi::save_file` export: in memory, or the
+/// host's own (`SandboxStore::new`).
 pub struct SandboxStore {
+  // (those in memory: none of a store of the host's)
   files : Map[String, Bytes]
+  // (the host's store: what the names of its files begin with there, "" where `stored` is no name; None in memory)
+  priv stored : Option[String]
 }
 
-pub fn SandboxStore::new() -> SandboxStore {
-  SandboxStore::{ files: Map::new() }
+/// In memory, gone as the app ends. With `stored`, a name for it (one part: "dev.example.notes"), the files are there at
+/// the next visit in a browser: `hostapi::store_write`, which says how much, when it is refused (a write answers false,
+/// what was there stays), and what not to put there (a password). Two tabs share it: each reads what was written last.
+/// Elsewhere every write answers false: a native app writes its files in `hostapi::data_root()`, on its `ui::Worker`.
+pub fn SandboxStore::new(stored? : String) -> SandboxStore {
+  let stored = match stored {
+    Some(name) => Some(if is_safe_rel_path(name) && basename(name) == name { name + "/" } else { "" })
+    None => None
+  }
+  SandboxStore::{ files: Map::new(), stored }
+}
+
+/// What the file at `rel_path` is kept under, in the host's store its name before it: None where either is refused.
+fn SandboxStore::key(self : SandboxStore, rel_path : String) -> Option[String] {
+  match self.stored {
+    _ if !is_safe_rel_path(rel_path) => None
+    Some("") => None
+    Some(at) => Some(at + normalize_path(rel_path))
+    None => Some(normalize_path(rel_path))
+  }
 }
 
 pub fn SandboxStore::write_bytes(self : SandboxStore, rel_path : String, data : Bytes) -> Bool {
-  if !is_safe_rel_path(rel_path) {
-    return false
+  guard self.key(rel_path) is Some(key) else { return false }
+  if self.stored is Some(_) {
+    return hostapi::store_write(key, Some(data))
   }
-  let key = normalize_path(rel_path)
   self.files[key] = data
   true
 }
 
 pub fn SandboxStore::read_bytes(self : SandboxStore, rel_path : String) -> Option[Bytes] {
-  if !is_safe_rel_path(rel_path) {
-    return None
-  }
-  let key = normalize_path(rel_path)
-  self.files.get(key)
+  guard self.key(rel_path) is Some(key) else { return None }
+  if self.stored is Some(_) { hostapi::store_read(key) } else { self.files.get(key) }
 }
 
 pub fn SandboxStore::write_text(self : SandboxStore, rel_path : String, text : String) -> Bool {
@@ -213,25 +233,22 @@ pub fn SandboxStore::read_text(self : SandboxStore, rel_path : String) -> Option
 }
 
 pub fn SandboxStore::exists(self : SandboxStore, rel_path : String) -> Bool {
-  if !is_safe_rel_path(rel_path) {
-    return false
-  }
-  self.files.contains(normalize_path(rel_path))
+  self.read_bytes(rel_path) is Some(_)
 }
 
 pub fn SandboxStore::remove(self : SandboxStore, rel_path : String) -> Bool {
-  if !is_safe_rel_path(rel_path) {
-    return false
-  }
-  let key = normalize_path(rel_path)
-  if !self.files.contains(key) {
-    return false
+  guard self.exists(rel_path) && self.key(rel_path) is Some(key) else { return false }
+  if self.stored is Some(_) {
+    return hostapi::store_write(key, None)
   }
   let _ = self.files.remove(key)
   true
 }
 
 pub fn SandboxStore::clear(self : SandboxStore) -> Unit {
+  if self.stored is Some(at) && at != "" {
+    hostapi::store_write(at, None)
+  }
   self.files.clear()
 }
 

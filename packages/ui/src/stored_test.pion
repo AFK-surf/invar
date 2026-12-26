@@ -1,0 +1,29 @@
+import "hostapi"
+import "view"
+
+// What an app stores for the next visit (hostapi::store_read, store_write; runfs::SandboxStore over them), played by a
+// Tester: a browser's store, empty as the test begins, where it plays a browser; none on the systems with files.
+
+fn sto_app(root : view::View) -> Unit {
+  let dark = hostapi::store_read("notes/theme") == Some("dark".to_bytes())
+  root.box(fn(w : view::View) { w.words(if dark { "Dark" } else { "Light" }) |> ignore }) |> ignore
+}
+
+test "a browser's store: what an earlier visit left is there in the first frame, and a Tester begins with none" {
+  let t = Tester::tree(sto_app, platform=4, begun=fn() {
+    debug_assert(hostapi::store_write("notes/theme", Some("dark".to_bytes())))
+  })
+  debug_assert(t.drawn_by_name("Dark").is_some(), "drawn in what was chosen")
+  debug_assert(hostapi::store_write("notes/", None) && hostapi::store_read("notes/theme") is None, "forgotten")
+  t.dispose()
+  let again = Tester::tree(sto_app, platform=4)
+  debug_assert(again.drawn_by_name("Light").is_some(), "nothing of the test before")
+  again.dispose()
+}
+
+test "a system with files stores nothing here, and says so" {
+  let t = Tester::tree(sto_app)
+  debug_assert(!hostapi::store_write("notes/theme", Some("dark".to_bytes())), "false")
+  debug_assert(hostapi::store_read("notes/theme") is None, "None")
+  t.dispose()
+}
