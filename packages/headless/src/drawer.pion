@@ -180,9 +180,19 @@ fn drawer_step_higher(snaps : Array[Double], cur_val : Double) -> Option[Int] {
 /// Respects `can_drag()` on press down so an inner scrollable list not yet at its scroll edge is not hijacked.
 /// `extent_by`: optional dynamic reference extent (points), taking precedence over static `extent`; defaults to `d.h`
 /// (Top/Bottom) or `d.w` (Left/Right). `slop`: when `> 0.0`, uses `View::gesture(slop, ...)` so taps on inner buttons
-/// are not swallowed.
-pub fn Drawer::handle(self : Drawer, v : view::View, extent? : Double, extent_by? : () -> Double, slop? : Double) -> Unit {
+/// are not swallowed. `from_presses`: when `true` (and `slop > 0.0`), also installs `View::claims(...)` along the
+/// drawer's primary axis so drags starting on child buttons inside `v` (such as a sheet grabber button) can transition
+/// into a drawer drag; defaults to `false` so callers wrapping interactive body controls keep existing behavior.
+pub fn Drawer::handle(
+  self : Drawer,
+  v : view::View,
+  extent? : Double,
+  extent_by? : () -> Double,
+  slop? : Double,
+  from_presses? : Bool,
+) -> Unit {
   let slop = slop.unwrap_or(0.0)
+  let from_presses = from_presses.unwrap_or(false)
 
   let start_wx = signals::ref_new(0.0)
   let start_wy = signals::ref_new(0.0)
@@ -326,6 +336,19 @@ pub fn Drawer::handle(self : Drawer, v : view::View, extent? : Double, extent_by
   }
   v.presses(.By(self.now)) |> ignore
   if slop > 0.0 {
+    if from_presses {
+      let edge = self.edge_
+      v.claims(fn(dx : Double, dy : Double) -> Bool {
+        if !signals::untracked(self.now) || !signals::untracked(self.can_drag_) {
+          return false
+        }
+        match edge {
+          DrawerEdge::Bottom | DrawerEdge::Top => dy.abs() > slop && dy.abs() > dx.abs()
+          DrawerEdge::Left | DrawerEdge::Right => dx.abs() > slop && dx.abs() > dy.abs()
+        }
+      })
+      |> ignore
+    }
     v
     .gesture(slop, press=fn(d) {
       start_wx.v = d.wx

@@ -2306,3 +2306,358 @@ test "lg_audit_glass rejects overlapping droplets even with different roles and 
   debug_assert(faults.length() == 1 && faults[0].contains("overlapping/nested Glass::liquid"), "only overlap must fail")
   t.dispose()
 }
+
+test "lg_sheet_detent_handle_takes_points_and_header_buttons_clickable" {
+  let sizes = [(390.0, 720.0, "compact"), (900.0, 700.0, "wide")]
+  for spec in sizes {
+    let (w, h, kind) = spec
+    ui::set_glass_solid(None)
+    let open = signals::signal(true)
+    let exp = signals::signal(false)
+    let back_hits = signals::signal(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open.get() },
+          fn() -> Unit { open.set(false) },
+          fn() { "Detent Handle" },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w_box : view::View) -> Unit {
+              let _ = w_box.words(view::Live::Is("Handle body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          on_back=fn() -> Unit { back_hits.set(back_hits.get() + 1) },
+          can_back=fn() -> Bool { true },
+          detents=true,
+          expanded=fn() { exp.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp.set(v) },
+        )
+      },
+      w=w,
+      h=h,
+    )
+    t.run_shown(springs_out)
+    assert_apple_ui(t, label="sheet-handle-points-\{kind}-med", allow_large_overlay=true)
+
+    let r_med = require_drawn(t, "Detent Handle", view::Role::Dialog)
+    let exp_btn = require_drawn(t, "Expand Sheet", view::Role::Button)
+    let exp_x = exp_btn.x + exp_btn.w * 0.5
+    let exp_y = exp_btn.y + exp_btn.h * 0.5
+    match ui::view_tree() {
+      Some(tree) =>
+      match tree.target_at(exp_x, exp_y) {
+        view::Target::Pressed(id) =>
+        debug_assert(tree.takes_points(id), "\{kind}: Expand Sheet must satisfy Tree::takes_points(id) so grab_wrap does not suppress pointer hits")
+        _ => debug_assert(false, "\{kind}: Expand Sheet center must hit Pressed target")
+      }
+      None => debug_assert(false, "\{kind}: view_tree missing")
+    }
+    t.tap(exp_x, exp_y)
+    t.run_shown(springs_out)
+    debug_assert(exp.get(), "\{kind}: tapping Expand Sheet must expand sheet")
+    let r_large = require_drawn(t, "Detent Handle", view::Role::Dialog)
+    debug_assert(r_large.h > r_med.h + 120.0, "\{kind}: expanded sheet must grow taller")
+    assert_apple_ui(t, label="sheet-handle-points-\{kind}-large", allow_large_overlay=true)
+
+    let col_btn = require_drawn(t, "Collapse Sheet", view::Role::Button)
+    let col_x = col_btn.x + col_btn.w * 0.5
+    let col_y = col_btn.y + col_btn.h * 0.5
+    match ui::view_tree() {
+      Some(tree) =>
+      match tree.target_at(col_x, col_y) {
+        view::Target::Pressed(id) =>
+        debug_assert(tree.takes_points(id), "\{kind}: Collapse Sheet must satisfy Tree::takes_points(id)")
+        _ => debug_assert(false, "\{kind}: Collapse Sheet center must hit Pressed target")
+      }
+      None => debug_assert(false, "\{kind}: view_tree missing")
+    }
+    t.tap(col_x, col_y)
+    t.run_shown(springs_out)
+    debug_assert(!exp.get(), "\{kind}: tapping Collapse Sheet must collapse sheet")
+
+    let back_btn = require_drawn(t, "Back", view::Role::Button)
+    let back_x = back_btn.x + back_btn.w * 0.5
+    let back_y = back_btn.y + back_btn.h * 0.5
+    match ui::view_tree() {
+      Some(tree) =>
+      match tree.target_at(back_x, back_y) {
+        view::Target::Pressed(id) =>
+        debug_assert(tree.takes_points(id), "\{kind}: Back button must remain reachable under grab_wrap")
+        _ => debug_assert(false, "\{kind}: Back button center must hit Pressed target")
+      }
+      None => debug_assert(false, "\{kind}: view_tree missing")
+    }
+    t.tap(back_x, back_y)
+    t.run_shown(springs_out)
+    debug_assert(back_hits.get() == 1 && open.get(), "\{kind}: tapping Back must invoke on_back without closing")
+
+    let close_btn = require_drawn(t, "Close", view::Role::Button)
+    let close_x = close_btn.x + close_btn.w * 0.5
+    let close_y = close_btn.y + close_btn.h * 0.5
+    match ui::view_tree() {
+      Some(tree) =>
+      match tree.target_at(close_x, close_y) {
+        view::Target::Pressed(id) =>
+        debug_assert(tree.takes_points(id), "\{kind}: Close button must remain reachable under grab_wrap")
+        _ => debug_assert(false, "\{kind}: Close button center must hit Pressed target")
+      }
+      None => debug_assert(false, "\{kind}: view_tree missing")
+    }
+    t.tap(close_x, close_y)
+    t.run_shown(springs_out)
+    debug_assert(!open.get(), "\{kind}: tapping Close must dismiss sheet")
+    t.dispose()
+  }
+}
+
+test "lg_sheet_drag_from_detent_handle_button_center_expands_and_dismisses" {
+  let sizes = [(390.0, 720.0, "compact"), (900.0, 700.0, "wide")]
+  for spec in sizes {
+    let (w, h, kind) = spec
+    // A. Press on Expand Sheet button center and drag downward > 130pt -> dismisses without toggling expand
+    ui::set_glass_solid(None)
+    let open_down = signals::signal(true)
+    let exp_down = signals::signal(false)
+    let td = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open_down.get() },
+          fn() -> Unit { open_down.set(false) },
+          fn() { "Drag Down Handle" },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w_box : view::View) -> Unit {
+              let _ = w_box.words(view::Live::Is("Body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          detents=true,
+          expanded=fn() { exp_down.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp_down.set(v) },
+        )
+      },
+      w=w,
+      h=h,
+    )
+    td.run_shown(springs_out)
+    let eb_down = require_drawn(td, "Expand Sheet", view::Role::Button)
+    let ex_down = eb_down.x + eb_down.w * 0.5
+    let ey_down = eb_down.y + eb_down.h * 0.5
+    td.drag(ex_down, ey_down, ex_down, ey_down + 150.0, steps=6)
+    td.run_shown(springs_out)
+    debug_assert(!open_down.get(), "\{kind}: dragging downward from Expand Sheet center must dismiss sheet")
+    debug_assert(!exp_down.get(), "\{kind}: dragging downward from Expand Sheet center must not trigger toggle_detent")
+    td.dispose()
+
+    // B. Press on Expand Sheet button center and drag upward -> expands sheet
+    ui::set_glass_solid(None)
+    let open_up = signals::signal(true)
+    let exp_up = signals::signal(false)
+    let tu = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open_up.get() },
+          fn() -> Unit { open_up.set(false) },
+          fn() { "Drag Up Handle" },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w_box : view::View) -> Unit {
+              let _ = w_box.words(view::Live::Is("Body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          detents=true,
+          expanded=fn() { exp_up.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp_up.set(v) },
+        )
+      },
+      w=w,
+      h=h,
+    )
+    tu.run_shown(springs_out)
+    let r_med = require_drawn(tu, "Drag Up Handle", view::Role::Dialog)
+    let eb_up = require_drawn(tu, "Expand Sheet", view::Role::Button)
+    let ex_up = eb_up.x + eb_up.w * 0.5
+    let ey_up = eb_up.y + eb_up.h * 0.5
+    tu.drag(ex_up, ey_up, ex_up, ey_up - 220.0, steps=6)
+    tu.run_shown(springs_out)
+    debug_assert(exp_up.get(), "\{kind}: dragging upward from Expand Sheet center must expand sheet")
+    debug_assert(open_up.get(), "\{kind}: dragging upward from Expand Sheet center must keep sheet open")
+    let r_large = require_drawn(tu, "Drag Up Handle", view::Role::Dialog)
+    debug_assert(r_large.h > r_med.h + 120.0, "\{kind}: expanded sheet after upward drag must grow taller")
+    assert_apple_ui(tu, label="sheet-drag-up-\{kind}-large", allow_large_overlay=true)
+    tu.dispose()
+  }
+}
+
+test "lg_drawer_inner_toggle_and_segmented_horizontal_drag_do_not_dismiss" {
+  let sides = [(DrawerSide::Leading, "lead", -1.0), (DrawerSide::Trailing, "trail", 1.0)]
+  for s in sides {
+    let (side, name, out) = s
+    for finger in [false, true] {
+      let tag = "\{name} finger=\{finger}"
+      // Toggle: dragging horizontally left across an ON switch flips it OFF without dismissing drawer
+      ui::set_glass_solid(None)
+      let open_t = signals::signal(true)
+      let tog = signals::signal(true)
+      let tt = lg_case(
+        fn(page : view::View) -> Unit {
+          let _ = liquid_drawer_node(
+            page,
+            fn() { open_t.get() },
+            fn() { open_t.set(false) },
+            fn() { "Control Drawer" },
+            fn(b : view::View) -> Unit {
+              let _ = liquid_toggle_node(b, fn() { tog.get() }, fn(v : Bool) -> Unit { tog.set(v) }, fn() { "Wi-Fi" })
+            },
+            side=side,
+            width=320.0,
+          )
+        },
+        w=900.0,
+        h=700.0,
+        finger=finger,
+      )
+      tt.run_shown(springs_out)
+      let tr = require_drawn(tt, "Wi-Fi", view::Role::Switch)
+      let (tx, ty) = (tr.x + tr.w * 0.5, tr.y + tr.h * 0.5)
+      tt.drag(tx + 10.0, ty, tx - 30.0, ty, steps=5)
+      tt.run_shown(springs_out)
+      debug_assert(!tog.get(), "\{tag}: horizontal drag on Toggle must flip it off")
+      debug_assert(open_t.get(), "\{tag}: horizontal drag on Toggle must not dismiss drawer")
+      tt.dispose()
+
+      // Segmented: dragging horizontally outward from middle segment changes selection without dismissing drawer
+      ui::set_glass_solid(None)
+      let open_s = signals::signal(true)
+      let seg = signals::signal(1)
+      let ts = lg_case(
+        fn(page : view::View) -> Unit {
+          let _ = liquid_drawer_node(
+            page,
+            fn() { open_s.get() },
+            fn() { open_s.set(false) },
+            fn() { "Segmented Drawer" },
+            fn(b : view::View) -> Unit {
+              let _ = liquid_segmented_node(
+                b,
+                fn() { ["Day", "Week", "Month"] },
+                fn() { seg.get() },
+                fn(i : Int) -> Unit { seg.set(i) },
+                width=280.0,
+              )
+            },
+            side=side,
+            width=320.0,
+          )
+        },
+        w=900.0,
+        h=700.0,
+        finger=finger,
+      )
+      ts.run_shown(springs_out)
+      let sr = require_drawn(ts, "Week", view::Role::Tab)
+      let (sx, sy) = (sr.x + sr.w * 0.5, sr.y + sr.h * 0.5)
+      let expected_seg = if out < 0.0 { 0 } else { 2 }
+      ts.drag(sx, sy, sx + out * 93.0, sy, steps=20)
+      ts.run_shown(springs_out)
+      debug_assert(seg.get() == expected_seg, "\{tag}: horizontal drag on Segmented must move to \{expected_seg}, got \{seg.get()}")
+      debug_assert(open_s.get(), "\{tag}: horizontal drag on Segmented must not dismiss drawer")
+      ts.dispose()
+    }
+  }
+}
+
+fn hl_drawer_handle_case(
+  on_self : Bool,
+  from_presses : Bool,
+  open : signals::Signal[Bool],
+  dragging_seen : signals::Ref[Bool],
+  btn_hits : signals::Ref[Int],
+) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = headless::drawer(
+      root,
+      fn() { "HL" },
+      fn() { open.get() },
+      fn() { open.set(false) },
+      fn(v : view::View, dr : headless::Drawer) -> Unit {
+        let _ = v
+        .over_at(view::Live::Is((Some(0.0), Some(200.0), None, None)))
+        .width(view::Live::Is(Some(400.0)))
+        .height(view::Live::Is(Some(400.0)))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        if on_self {
+          dr.handle(v, extent_by=fn() -> Double { 300.0 }, slop=ui::touch_slop(), from_presses=from_presses)
+        } else {
+          let _ = v.box(fn(hv : view::View) -> Unit {
+            let _ = hv
+            .width(view::Live::Is(Some(400.0)))
+            .height(view::Live::Is(Some(60.0)))
+            .ground(view::Live::Is(0xDDDDDDFFL))
+            dr.handle(hv, extent_by=fn() -> Double { 300.0 }, slop=ui::touch_slop(), from_presses=from_presses)
+            let _ = headless::button(hv, fn() { "Grab" }, fn(_e) -> Unit { btn_hits.v = btn_hits.v + 1 }, fn(bv : view::View, _b : headless::Button) -> Unit {
+              let _ = bv.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
+            })
+          })
+        }
+        v.reacts(at_start=false, fn() { dr.dragging() }, fn(on : Bool) -> Unit {
+          if on {
+            dragging_seen.v = true
+          }
+        })
+      },
+      edge=headless::DrawerEdge::Bottom,
+    )
+  }, w=400.0, h=600.0)
+}
+
+test "headless_drawer_handle_child_and_self_default_from_presses_false_no_regression" {
+  // Child handle with default from_presses=false: tap stays open, blank-area drag dismisses
+  let open_c = signals::signal(true)
+  let drag_c = signals::ref_new(false)
+  let btn_c = signals::ref_new(0)
+  let tc = hl_drawer_handle_case(false, false, open_c, drag_c, btn_c)
+  tc.run_for(300.0)
+  tc.tap(200.0, 230.0)
+  tc.run_for(300.0)
+  debug_assert(open_c.get(), "tapping blank area of child handle must not dismiss drawer")
+  debug_assert(!drag_c.v, "tapping blank area of child handle must not start drag")
+  tc.drag(200.0, 230.0, 200.0, 430.0, steps=8)
+  tc.run_for(600.0)
+  debug_assert(drag_c.v, "dragging blank area of child handle must activate dragging")
+  debug_assert(!open_c.get(), "dragging blank area of child handle past threshold must dismiss drawer")
+  tc.dispose()
+
+  // Direct panel handle with default from_presses=false: tap stays open, blank-area drag dismisses
+  let open_s = signals::signal(true)
+  let drag_s = signals::ref_new(false)
+  let btn_s = signals::ref_new(0)
+  let ts = hl_drawer_handle_case(true, false, open_s, drag_s, btn_s)
+  ts.run_for(300.0)
+  ts.tap(200.0, 230.0)
+  ts.run_for(300.0)
+  debug_assert(open_s.get(), "tapping blank area of panel handle must not dismiss drawer")
+  debug_assert(!drag_s.v, "tapping blank area of panel handle must not start drag")
+  ts.drag(200.0, 230.0, 200.0, 430.0, steps=8)
+  ts.run_for(600.0)
+  debug_assert(drag_s.v, "dragging blank area of panel handle must activate dragging")
+  debug_assert(!open_s.get(), "dragging blank area of panel handle past threshold must dismiss drawer")
+  ts.dispose()
+
+  // Child handle with from_presses=true: tap fires button, vertical drag from button claims & dismisses
+  let open_p = signals::signal(true)
+  let drag_p = signals::ref_new(false)
+  let btn_p = signals::ref_new(0)
+  let tp = hl_drawer_handle_case(false, true, open_p, drag_p, btn_p)
+  tp.run_for(300.0)
+  tp.tap(40.0, 216.0)
+  tp.run_for(300.0)
+  debug_assert(btn_p.v == 1, "tapping child button must fire on_press once")
+  debug_assert(open_p.get(), "tapping child button must keep drawer open")
+  tp.drag(40.0, 216.0, 40.0, 416.0, steps=8)
+  tp.run_for(600.0)
+  debug_assert(drag_p.v, "dragging from child button with from_presses=true must start drag")
+  debug_assert(btn_p.v == 1, "dragging from child button must not fire on_press")
+  debug_assert(!open_p.get(), "dragging from child button past threshold must dismiss drawer")
+  tp.dispose()
+}
