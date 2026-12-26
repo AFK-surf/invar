@@ -1358,9 +1358,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      * {@link GlSyncCoordinator#COMPLETED} (1) if completed, or {@link GlSyncCoordinator#ABORTED_OR_TIMED_OUT} (2) if
      * aborted or timed out after enqueue (caller cancels and drops its ref; GL task frees on completion).
      */
-    static int glSyncJob(final long job) {
+    static int glSyncJob(final long job, final int kind) {
         final MBView v = Host.view;
         if (v == null) return GlSyncCoordinator.NOT_ENQUEUED;
+        final boolean windowRead = (kind == 1);
         // Hand unpublished glyphs through FrameMail's ordered glyph queue so they stay strictly
         // after any pending frame's glyphs (page-count ops and reused slots) and survive timeouts.
         if (!MBText.placed.isEmpty()) {
@@ -1387,7 +1388,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     if (!glCurrent()) {
                         return false;
                     }
-                    FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
+                    FrameMail.Taken<MBText.Placed> t = windowRead ? mail.takeForSync() : mail.takeForNonWindowSync();
                     if (t.took) {
                         Latency.frameEnds(t.lat);
                     }
