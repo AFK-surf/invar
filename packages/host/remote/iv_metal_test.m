@@ -18,7 +18,7 @@ id<MTLTexture> mb_stream_texture(int sid) { return nil; }
 int mb_views_take_moved(void) { return 0; }
 int mb_views_frost(int n, const double *frosts) { return 0; }
 int mb_views_count(void) { return 0; }
-void mb_views_draw_under(CGContextRef ctx, double scale) {}
+void mb_views_draw_under(CGContextRef ctx, double scale, int wid) {}
 void mb_text_set_scale(double scale) {}
 void mb_text_flush_ahead(void) {}
 

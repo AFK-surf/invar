@@ -120,6 +120,8 @@ void mb_render_init(CAMetalLayer *layer);
 void mb_render_use(int wid);
 void mb_render_forget(int wid);
 void mb_render_set_clear(int wid, int on);
+// whether window `wid` is drawn on transparent ground (mb_render_set_clear)
+int mb_render_clear_of(int wid);
 int mb_render_set_window_screen_p3(int wid, int screen_p3);
 void mb_render_set_offscreen_gamut(int32_t mode);
 int32_t mb_render_color_gamut_requested(void);
@@ -308,8 +310,12 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude);
 // the layer stream sid's frames are put on as they are shown as well (their IOSurfaces, the contents of a native view's
 // of kind 4, apple_views.m), nil none: what it shows now on it at once
 void mb_stream_attach_layer(int sid, CALayer *layer);
-// that layer placed anew (its view's rect: apple_views.m): what is over it on it (its pointer) put where it goes
+// that layer placed anew (its view's rect: apple_views.m): what is over it on it (its pointer, the video layer of an
+// app's own pictures) put where it goes
 void mb_stream_layout(int sid, double w, double h);
+// the frame stream sid shows, as it is seen, in sRGB's colours (an HDR one's brought down), the caller's to release;
+// NULL none
+CGImageRef mb_stream_copy_image(int sid);
 // a stream's records from another thread, an app's engine's (its shell reads a remote screen itself): record `kind` of
 // route `route` (2 a video frame, `key`, `ts`, its access unit; 6 a sound packet; 1 and 5 their configs, which stop the
 // route's frames or sound being taken until the app has taken them), the `seq`th of all said; 1 when it was taken (fed
@@ -439,12 +445,13 @@ void mb_views_set_app_hidden(int hidden);
 // who takes a finger (or the wheel) at (x, y) over a page under the canvas: "all", "through", "pinch" or "vertical"
 // (ui's NativeView::touch), its slop in points; NULL where there is no page
 const char *mb_views_touch_at(double x, double y, double *slop);
-// how many views are open; their current content drawn into ctx (a bitmap of
-// the canvas's size in pixels, scale pixels per point), for snapshots
+// how many views are open, in whatever window
 int mb_views_count(void);
 // what the views in window `wid` said that the app has not taken: more than one frame takes, a frame more (mac_app.m)
 int mb_views_said_count(int32_t wid);
-void mb_views_draw_under(CGContextRef ctx, double scale);
+// the current content of the views that are seen in window `wid`, and of no other window's, drawn into ctx (a bitmap of
+// the canvas's size in pixels, scale pixels per point), for a snapshot of that window
+void mb_views_draw_under(CGContextRef ctx, double scale, int wid);
 // whether a view was put elsewhere on the screen of the window in place (mb_views_use; moved, shown, hidden, closed,
 // gone to or from it) since this was last asked for that window: the frame presented now shows its hole there, so it
 // is presented in the same Core Animation transaction (apple_render.m)

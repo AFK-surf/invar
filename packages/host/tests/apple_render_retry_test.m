@@ -6,6 +6,7 @@
 //   3. A blur whose commands failed is never shown by another window drawing the same; one window alone keeps its blurs
 //      from frame to frame as it did, as many textures held.
 //   4. The atlas started over: what another window shows stays, no frame of it asked; its next is drawn whole.
+//   5. A picture of one window: that window's native views under its canvas, whichever window is being drawn.
 //   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
 //     packages/host/tests/apple_render_retry_test.m \
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
@@ -22,8 +23,14 @@ id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
-int mb_views_count(void) { return 0; }
-void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
+// (the native views under a window's canvas, while there are some: red all over in the first window, green in the second)
+static int views_open;
+int mb_views_count(void) { return views_open; }
+void mb_views_draw_under(CGContextRef ctx, double scale, int wid) {
+  (void)scale;
+  CGContextSetRGBFillColor(ctx, wid == 0, wid == 1, 0, 1);
+  CGContextFillRect(ctx, CGRectMake(0, 0, CGBitmapContextGetWidth(ctx), CGBitmapContextGetHeight(ctx)));
+}
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
 
@@ -654,6 +661,52 @@ static void test_ad_rb_buffer_no_sync_readback(void) {
   if (failed == f0) printf("apple_render_retry_test: ad_rb_buffer_no_sync_readback ok\n");
 }
 
+// The colour in the middle of the picture at `path`: 'r' red, 'g' green, 'w' white, '?' any other or no picture.
+static char middle_of(NSString *path) {
+  CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+  CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+  uint8_t c[4] = {0};
+  if (img) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(c, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(ctx, CGRectMake(-W, -H, W * 2, H * 2), img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    CGImageRelease(img);
+  }
+  if (src) CFRelease(src);
+  int r = c[0] > 200, g = c[1] > 200, b = c[2] > 200, all = c[0] + c[1] + c[2];
+  return r && g && b ? 'w' : r && all < 300 ? 'r' : g && all < 300 ? 'g' : '?';
+}
+
+// What a window's picture has in the middle, where its canvas has a hole for a native view or is plain.
+static void test_picture_of_one_window(void) {
+  int f0 = failed;
+  open_windows();
+  Scene hole = {.n = 0}, plain = {.n = 0};
+  add(&hole, 0, 0, W, H, 0, 1, 1, 1);
+  add(&hole, 100, 100, 200, 100, 9, 0, 0, 0);
+  add(&plain, 0, 0, W, H, 0, 1, 1, 1);
+  NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".png"]];
+  views_open = 1;
+  present_whole(0, &hole);
+  present_whole(1, &hole);
+  for (int drawn = 0; drawn < 2; drawn++) {
+    mb_render_use(drawn);
+    CHECK(mb_render_snapshot(path.fileSystemRepresentation) == 1 && middle_of(path) == "rg"[drawn]);
+    for (int wid = 0; wid < 2; wid++)
+      CHECK(mb_render_snap_win(wid, path.fileSystemRepresentation) == 1 && middle_of(path) == "rg"[wid]);
+    CHECK(rw == &render_wins[drawn]);
+  }
+  // no hole, nothing of what lies under it
+  present_whole(1, &plain);
+  CHECK(mb_render_snap_win(1, path.fileSystemRepresentation) == 1 && middle_of(path) == 'w');
+  CHECK(mb_render_snap_win(0, path.fileSystemRepresentation) == 1 && middle_of(path) == 'r');
+  views_open = 0;
+  [NSFileManager.defaultManager removeItemAtPath:path error:NULL];
+  if (failed == f0) printf("apple_render_retry_test: picture_of_one_window ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -671,6 +724,7 @@ int main(void) {
     test_easing_glass_ends();
     test_failed_blur_not_shared();
     test_atlas_started_over();
+    test_picture_of_one_window();
     test_ccb_pcb_completion_order();
     test_ad_rb_buffer_no_sync_readback();
   }

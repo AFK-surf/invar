@@ -278,6 +278,7 @@ void mb_render_set_clear(int wid, int on) {
     }
   }
 }
+int mb_render_clear_of(int wid) { return wid >= 0 && wid < MB_WINS && render_wins[wid].clear; }
 
 // ---------------------------------------------------------------------------
 // Presenting off the main thread. Waiting for a buffer of the ring (the GPU three frames behind), for a drawable (the
@@ -3654,11 +3655,11 @@ static int snapshot_of_gamut(uint8_t *px, int w, int h, const char *path, int ga
       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
   CGImageRef img = CGBitmapContextCreateImage(ctx);
   if (mb_views_count() > 0) {
-    // the native views' content under the canvas, seen through its holes
+    // the window's native views' content under the canvas, seen through its holes
     CGContextRef under = CGBitmapContextCreate(NULL, w, h, 8, bpr, cs,
         kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     double view_scale = mlayer && mlayer.contentsScale > 0 ? mlayer.contentsScale : vscale;
-    mb_views_draw_under(under, view_scale);
+    mb_views_draw_under(under, view_scale, (int)(rw - render_wins));
     CGContextDrawImage(under, CGRectMake(0, 0, w, h), img);
     CGImageRelease(img);
     img = CGBitmapContextCreateImage(under);

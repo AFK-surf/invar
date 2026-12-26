@@ -66,6 +66,18 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 }
 void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid, (void)layer; }
 void mb_stream_layout(int sid, double w, double h) { (void)sid, (void)w, (void)h; }
+// (what a stream shows: stream 1 red all over, stream 2 green)
+CGImageRef mb_stream_copy_image(int sid) {
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef c = CGBitmapContextCreate(NULL, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  *(uint32_t *)CGBitmapContextGetData(c) = sid == 1 ? 0xFFFF0000 : sid == 2 ? 0xFF00FF00 : 0xFF0000FF;
+  CGImageRef img = CGBitmapContextCreateImage(c);
+  CGContextRelease(c);
+  CGColorSpaceRelease(cs);
+  return img;
+}
+static int clear_wid = -1;  // the window drawn on transparent ground, if one is
+int mb_render_clear_of(int wid) { return wid == clear_wid; }
 static int outside_count, outside_last_kind, outside_last_id, outside_last_state;
 static int stood_lost;  // how often a view was said to be lost (MB_OUTSIDE_STOOD, -1)
 static int request_frame_count;
@@ -143,11 +155,12 @@ static int failed;
     }                                                                 \
   } while (0)
 
-// A stream's picture (kind 4: no player, no page), opened in the window in place.
-static int32_t open_stream(void) {
-  static uint16_t one[] = {'1', 0};
-  return mb_host_view_open(4, one);
+// Stream `sid`'s picture (kind 4: no player, no page), opened in the window in place.
+static int32_t open_stream_of(int sid) {
+  uint16_t s[] = {(uint16_t)('0' + sid), 0};
+  return mb_host_view_open(4, s);
 }
+static int32_t open_stream(void) { return open_stream_of(1); }
 
 static PView *box_of(int32_t vid) { return views[@(vid)].box; }
 
@@ -1896,6 +1909,126 @@ static void run_browser_set_cookies(void) {
     CHECK(sawHostOk && sawHostOkHo && sawSecOk);
     mb_host_browser_drop_partition(u16(pfx_part));
   }
+}
+
+// A stream the canvas draws from now on: its view stays where it was a little longer, under every other, and goes then.
+// Placed again meanwhile it is as it was, and stays.
+static void run_stream_leaves(void) {
+  mb_views_forget(7);
+  CHECK(mb_views_root_of(7, NSMakeRect(0, 0, 800, 600)) != nil);
+  mb_views_use(7);
+  int32_t a = open_stream(), b = open_stream();
+  place(a, 10, 10);
+  place(b, 300, 10);
+  PView *va = box_of(a), *vb = box_of(b);
+  CHECK(!va.hidden && !vb.hidden);
+  NSRect at = vb.frame;
+  moved(7);
+  mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  // (said to its window: the frame without its hole goes with this transaction)
+  CHECK(moved(7) == 1);
+  CHECK(!views[@(b)].shown && !vb.hidden && NSEqualRects(vb.frame, at) && vb.layer.zPosition < va.layer.zPosition);
+  place(b, 320, 10);
+  CHECK(!vb.hidden && vb.frame.origin.x == 320 && vb.layer.zPosition == va.layer.zPosition);
+  double until = CFAbsoluteTimeGetCurrent() + 3 * STREAM_LEAVES_S;
+  while (CFAbsoluteTimeGetCurrent() < until) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(!vb.hidden);
+  mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  CHECK(!vb.hidden);
+  for (int i = 0; i < 200 && !vb.hidden; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK(vb.hidden && !va.hidden);
+  // its corners round, then gone, then back square: square, whatever it was told on its way out
+  for (int round = 1; round >= 0; round--) {
+    mb_host_view_place(b, 0, 0, 200, 100, 0, 0, 200, 100, 10 * round, 10 * round, 10 * round, 10 * round, 1);
+    CHECK((views[@(b)].content.layer.mask != nil) == (round != 0));
+    mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  }
+  // in a window that is seen through it leaves with its frame, as the others do: nothing there hides it
+  place(b, 320, 10);
+  clear_wid = 7;
+  mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  CHECK(vb.hidden && !va.hidden);
+  place(b, 320, 10);
+  CHECK(!vb.hidden && vb.layer.zPosition == va.layer.zPosition);
+  clear_wid = 0;
+  mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  CHECK(!vb.hidden);
+  clear_wid = -1;
+  mb_host_view_close(a);
+  mb_host_view_close(b);
+  mb_views_forget(7);
+  mb_views_use(0);
+}
+
+// The colour (ARGB) in the middle of what lies under window `wid`'s canvas in its picture, 0 where nothing does.
+static uint32_t under_canvas(int wid) {
+  enum { W = 200, H = 100 };
+  static uint32_t px[W * H];
+  memset(px, 0, sizeof px);
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef c = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  mb_views_draw_under(c, 1, wid);
+  CGContextRelease(c);
+  CGColorSpaceRelease(cs);
+  return px[H / 2 * W + W / 2];
+}
+
+// Two windows, a stream's view in each at the same place: the picture of each has its own view and never the other's,
+// whether that window is shown, hidden or gone, its view seen or not.
+static void run_picture_of_one_window(void) {
+  enum { RED = 0xFFFF0000, GREEN = 0xFF00FF00 };
+  mb_views_forget(7);
+  NSWindow *w[2];
+  for (int i = 0; i < 2; i++) {
+    w[i] = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                       styleMask:NSWindowStyleMaskTitled
+                                         backing:NSBackingStoreBuffered
+                                           defer:NO];
+    w[i].releasedWhenClosed = NO;
+  }
+  PView *first = mb_views_root(CGRectMake(0, 0, 200, 100)), *second = mb_views_root_of(7, CGRectMake(0, 0, 200, 100));
+  CHECK(!first.superview);
+  [w[0].contentView addSubview:first];
+  [w[1].contentView addSubview:second];
+  mb_views_use(0);
+  int32_t a = open_stream_of(1);
+  place(a, 0, 0);
+  CHECK(under_canvas(0) == RED && under_canvas(7) == 0);
+  mb_views_use(7);
+  int32_t b = open_stream_of(2);
+  place(b, 0, 0);
+  CHECK(box_of(a).window == w[0] && box_of(b).window == w[1]);
+  CHECK(under_canvas(0) == RED && under_canvas(7) == GREEN);
+  // (a window that is not there)
+  CHECK(under_canvas(3) == 0 && under_canvas(-1) == 0 && under_canvas(MB_WINS) == 0);
+  mb_views_set_window_visible(7, 0);
+  CHECK(under_canvas(0) == RED && under_canvas(7) == GREEN);
+  mb_views_set_window_visible(7, 1);
+  // out of sight, its box still there for the moment (run_stream_leaves), and put back
+  mb_views_use(0);
+  mb_host_view_place(a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  CHECK(!box_of(a).hidden && under_canvas(0) == 0 && under_canvas(7) == GREEN);
+  place(a, 0, 0);
+  CHECK(under_canvas(0) == RED);
+  // handed to the other window: gone from its own, and under the view there, which was opened after it
+  mb_views_use(7);
+  place(a, 0, 0);
+  CHECK(under_canvas(0) == 0 && under_canvas(7) == GREEN);
+  mb_host_view_place(b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  CHECK(under_canvas(0) == 0 && under_canvas(7) == RED);
+  place(b, 0, 0);
+  mb_views_use(0);
+  place(a, 0, 0);
+  CHECK(under_canvas(0) == RED && under_canvas(7) == GREEN);
+  // the other window gone, its view not closed yet
+  mb_views_forget(7);
+  CHECK(views[@(b)] && under_canvas(0) == RED && under_canvas(7) == 0);
+  mb_host_view_close(a);
+  CHECK(under_canvas(0) == 0);
+  mb_host_view_close(b);
+  mb_views_use(0);
+  [first removeFromSuperview];
+  for (int i = 0; i < 2; i++) [w[i] close];
 }
 
 static void run_canvas_hover_sync(void) {
@@ -4161,6 +4294,8 @@ static const struct {
 } checks[] = {
 #define C(part, name) {#name, name, part}
     C(1, run),
+    C(1, run_stream_leaves),
+    C(1, run_picture_of_one_window),
     C(1, run_canvas_hover_sync),
     C(4, run_browser),
     C(4, run_browser_partitions),

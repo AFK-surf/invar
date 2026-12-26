@@ -1,0 +1,476 @@
+import "collections"
+import "signals"
+import "view"
+
+// An app's own pictures on a stream (Stream::show_pixel_buffer), by the Tester's host: what they point to is nothing here,
+// the host taking each for one of the size the test says (Tester::set_stream_pixels). What a real host shows of them is
+// apple_stream_video_test.m's.
+
+/// Hands stream `s` a picture that is somewhere.
+fn hand_picture(s : Stream, ts : Double, turn? : Int, mirrored? : Bool) -> Bool {
+  unsafe {
+    let px = ptr_alloc(8L)
+    let taken = s.show_pixel_buffer(px, ts, turn=turn.unwrap_or(0), mirrored=mirrored.unwrap_or(false))
+    ptr_free(px)
+    taken
+  }
+}
+
+struct PixelsPage {
+  t : Tester
+  s : Stream
+  radius : signals::Signal[Double]
+  opacity : signals::Signal[Double]
+}
+
+/// A stream with a layer of its own in a window, stretched to 320 × 180. `shown`: Stream::new's (none: no frame of it is to
+/// be said shown). `h264`: its host decodes video.
+fn pixels_page(fit~ : Fit, shown? : (Double) -> Unit, h264? : Bool) -> PixelsPage {
+  let shown = shown.unwrap_or(fn(_) { debug_assert(false, "none of the app's own is said shown") })
+  let s = Stream::new(shown=shown, broken=fn() { () }, layer=true)
+  let radius = signals::signal(0.0)
+  let opacity = signals::signal(1.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      stream(root, s, fit=fit, closes=false, layer=fn() { true })
+      .width(320.0)
+      .height(180.0)
+      .radius(radius)
+      .alpha(opacity) |> ignore
+    },
+    w=400.0,
+    h=240.0,
+    h264=h264.unwrap_or(false),
+  )
+  t.set_stream_layers(true)
+  PixelsPage::{ t: t, s: s, radius: radius, opacity: opacity }
+}
+
+/// Whether the host was asked for a frame since the last one; that frame drawn.
+fn PixelsPage::framed(self : PixelsPage) -> Bool {
+  let asked = self.t.fake.wants
+  self.t.frame()
+  self.t.fake.wants = false
+  asked
+}
+
+/// Its host says `e` of the stream between two frames, as a real one does (streams_said): nothing but the app itself then
+/// asks for a frame. (Tester::stream_shows asks for one whatever the app does.)
+fn PixelsPage::host_says(self : PixelsPage, e : String) -> Unit {
+  let id = self.s.id()
+  self.t.fake.stream_said.set(id, [e])
+  self.t.fake.wants = false
+  streams_said(id)
+}
+
+/// What is drawn of it: the picture by the canvas, the hole its layer shows through.
+fn PixelsPage::drawn(self : PixelsPage) -> (Int, Int) {
+  count_stream_drawn_kinds(self.t)
+}
+
+fn PixelsPage::close(self : PixelsPage) -> Unit {
+  self.s.close()
+  self.t.dispose()
+}
+
+test "an app's own picture is refused with nothing changed" {
+  let p = pixels_page(fit=Fit::FitFill)
+  let s = p.s
+  p.framed() |> ignore
+  // (a stream refused its first picture has none of its host's, nor a layer)
+  let as_new = fn(what : String) {
+    debug_assert(s.id() == 0 && !s.opened && s.view is None && p.t.stream_ids().is_empty(), "\{what}: the host has a stream after all")
+    debug_assert(!s.shown_any() && s.size() is None && !s.external, "\{what}: it shows something")
+  }
+  // no host but Apple's takes any
+  debug_assert(!hand_picture(s, 1.0), "a host that takes none refuses it")
+  as_new("no host for it")
+  p.t.set_stream_pixels(Some((640, 360)))
+  debug_assert(!unsafe { s.show_pixel_buffer(ptr_null(), 1.0) }, "a null picture is refused")
+  as_new("a null picture")
+  for turn in [45, -1, 135] {
+    debug_assert(!hand_picture(s, 1.0, turn=turn), "a turn of \{turn} is none")
+    as_new("a turn of \{turn}")
+  }
+  debug_assert(!p.framed(), "a refused picture asks for no frame")
+  debug_assert(p.drawn() == (0, 0), "nothing is drawn of it")
+  debug_assert(hand_picture(s, 1.0), "it is taken where the host has it")
+  debug_assert(p.t.stream_fed(s.id()) == ["pixels ts=1 turn=0"], "the host has the one it took, once")
+  p.framed() |> ignore
+  // a later one: the one before it stays
+  debug_assert(!unsafe { s.show_pixel_buffer(ptr_null(), 2.0) }, "a null picture is refused then too")
+  debug_assert(s.shown_at() == Some(1.0) && s.size() == Some((640, 360)) && s.on_layer(), "the one before it shows")
+  debug_assert(!p.framed() && p.drawn() == (0, 1), "nothing is drawn anew for it")
+  s.close()
+  debug_assert(!hand_picture(s, 2.0), "a closed stream takes none")
+  p.close()
+}
+
+test "an app's own pictures on the layer draw nothing of the app between two of one size" {
+  let p = pixels_page(fit=Fit::FitFill)
+  let s = p.s
+  p.t.set_stream_pixels(Some((640, 360)))
+  p.framed() |> ignore
+  debug_assert(hand_picture(s, 1.0), "the first is taken")
+  debug_assert(!s.on_layer(), "it is on no layer before a frame puts it there")
+  debug_assert(p.framed(), "the first picture asks for the frame that puts its layer there")
+  debug_assert(s.on_layer() && s.size() == Some((640, 360)), "it is on its layer")
+  debug_assert(p.drawn() == (0, 1), "the canvas has its hole")
+  p.framed() |> ignore
+  for i in 2..<20 {
+    debug_assert(hand_picture(s, i.to_double()), "picture \{i} is taken")
+    debug_assert(!p.t.fake.wants, "picture \{i} of the same size asks for no frame")
+  }
+  debug_assert(s.shown_at() == Some(19.0), "the last one shows")
+  // one of another size changes what the app may draw round it
+  debug_assert(hand_picture(s, 20.0, turn=90), "one turned is taken")
+  debug_assert(s.size() == Some((360, 640)), "its size is the one it is seen at")
+  debug_assert(p.framed(), "another size asks for a frame")
+  debug_assert(!p.framed(), "and for one alone")
+  p.close()
+}
+
+test "an app's own pictures go to the canvas and back by themselves" {
+  let p = pixels_page(fit=Fit::FitFill)
+  let s = p.s
+  p.t.set_stream_pixels(Some((640, 360)))
+  debug_assert(hand_picture(s, 1.0), "the first is taken")
+  p.framed() |> ignore
+  let canvas = (1, 0)
+  let layer = (0, 1)
+  debug_assert(p.drawn() == layer, "square, whole and stretched it is on the layer")
+  let on_canvas = fn(what : String, ts : Double) {
+    p.framed() |> ignore
+    debug_assert(p.drawn() == canvas && !s.on_layer(), "\{what} it is drawn by the canvas alone")
+    p.framed() |> ignore
+    debug_assert(hand_picture(s, ts) && p.framed(), "\{what} each picture asks for a frame")
+    debug_assert(!p.framed(), "\{what} one frame for each")
+  }
+  p.radius.set(12.0)
+  on_canvas("round", 2.0)
+  p.radius.set(0.0)
+  p.framed() |> ignore
+  debug_assert(p.drawn() == layer && s.on_layer(), "square again it is back on the layer")
+  p.opacity.set(0.5)
+  on_canvas("faded", 3.0)
+  p.opacity.set(1.0)
+  p.framed() |> ignore
+  debug_assert(p.drawn() == layer && s.on_layer(), "whole again it is back on the layer")
+  p.framed() |> ignore
+  debug_assert(hand_picture(s, 4.0) && !p.t.fake.wants, "and asks for no frame again")
+  // a shot has the picture itself, whatever shows it
+  let was = shooting.v
+  shooting.v = true
+  p.s.changed()
+  p.t.frame()
+  shooting.v = was
+  debug_assert(p.drawn() == canvas, "a shot draws the picture")
+  p.close()
+  let p = pixels_page(fit=Fit::FitContain)
+  p.t.set_stream_pixels(Some((640, 360)))
+  debug_assert(hand_picture(p.s, 1.0), "a fitted one is taken")
+  p.framed() |> ignore
+  debug_assert(p.drawn() == canvas, "fitted it is drawn by the canvas")
+  p.close()
+}
+
+test "a JPEG after an app's own picture is drawn by the canvas, in a frame asked for as it comes" {
+  let told : Array[Double] = []
+  let p = pixels_page(fit=Fit::FitFill, shown=fn(ts) { told.push(ts) })
+  let s = p.s
+  p.t.set_stream_pixels(Some((64, 48)))
+  debug_assert(hand_picture(s, 1.0), "the picture is taken")
+  p.framed() |> ignore
+  debug_assert(p.drawn() == (0, 1) && s.on_layer(), "it is on its layer")
+  p.framed() |> ignore
+  // of the same size, which on the layer would change nothing the app draws: the layer has no JPEG
+  s.jpeg("a JPEG".to_bytes(), 2.0)
+  debug_assert(!unsafe { s.show_pixel_buffer(ptr_null(), 3.0) }, "a picture refused meanwhile changes nothing of it")
+  p.host_says("f 2 64 48")
+  debug_assert(p.framed(), "the JPEG asks for the frame that draws it")
+  debug_assert(p.drawn() == (1, 0) && !s.on_layer(), "the canvas draws it, no hole left")
+  debug_assert(s.shown_at() == Some(2.0) && told == [2.0], "it shows, and is said shown")
+  debug_assert(!p.framed(), "one frame for it")
+  debug_assert(hand_picture(s, 3.0) && p.framed(), "a picture after it asks for the frame that puts the layer back")
+  debug_assert(p.drawn() == (0, 1) && s.on_layer(), "it is on its layer again")
+  p.framed() |> ignore
+  debug_assert(hand_picture(s, 4.0) && !p.t.fake.wants, "and asks for no frame again")
+  debug_assert(told == [2.0], "none of the app's own is said shown")
+  p.close()
+}
+
+test "a frame handed over before an app's own picture and decoded after it is let go" {
+  let late = fn(what : String, radius : Double, said_first : Bool) {
+    let told : Array[Double] = []
+    let p = pixels_page(fit=Fit::FitFill, shown=fn(ts) { told.push(ts) })
+    let s = p.s
+    p.radius.set(radius)
+    p.t.set_stream_pixels(Some((64, 48)))
+    debug_assert(hand_picture(s, 1.0), "\{what}: the picture is taken")
+    p.framed() |> ignore
+    p.framed() |> ignore
+    let drawn = p.drawn()
+    s.jpeg("a JPEG".to_bytes(), 2.0)
+    if said_first {
+      p.host_says("f 2 64 48")
+    }
+    debug_assert(hand_picture(s, 3.0), "\{what}: the next picture is taken")
+    if !said_first {
+      p.host_says("f 2 64 48")
+      debug_assert(radius > 0.0 || !p.t.fake.wants, "\{what}: on the layer no frame is asked for it")
+    }
+    p.framed() |> ignore
+    debug_assert(s.shown_at() == Some(3.0) && p.drawn() == drawn, "\{what}: the picture that came last shows, where it did")
+    debug_assert(!p.t.stream_fed(s.id()).contains("show ts=2"), "\{what}: the host is not asked to show it")
+    debug_assert(told == [2.0], "\{what}: its sender hears that it is done with")
+    debug_assert(!p.framed(), "\{what}: nothing is left of it")
+    p.close()
+  }
+  late("on the layer", 0.0, false)
+  late("on the canvas", 12.0, false)
+  late("on the layer, decoded before it and not drawn yet", 0.0, true)
+  late("on the canvas, decoded before it and not drawn yet", 12.0, true)
+}
+
+/// What a stream is handed, one after the other ("frame", "unseen", "jpeg", a "picture" of the app's own), what its host
+/// says of it ("f" decoded, "d" let go), each with its time, and after "=" the picture that shows then. Played on the
+/// layer and on the canvas.
+fn play_stream(script : String) -> Unit {
+  for radius in [0.0, 12.0] {
+    let what = "\{script} (" + (if radius > 0.0 { "on the canvas" } else { "on the layer" }) + ")"
+    let told : Array[Double] = []
+    let said : Array[Double] = []
+    let p = pixels_page(fit=Fit::FitFill, shown=fn(ts) { told.push(ts) }, h264=true)
+    let s = p.s
+    p.radius.set(radius)
+    p.t.set_stream_pixels(Some((64, 48)))
+    debug_assert(hand_picture(s, 1.0), "\{what}: the first picture is taken")
+    p.framed() |> ignore
+    p.framed() |> ignore
+    for step in script.split(", ") {
+      let w = step.split(" ")
+      let ts = stream_num(w[1]).unwrap_or(-1.0)
+      match w[0] {
+        "frame" | "unseen" => {
+          if !s.h264 {
+            s.h264(stream_test_avcc(), 64, 48)
+          }
+          s.frame(stream_test_nal(0x65), true, ts, show=w[0] == "frame")
+        }
+        "jpeg" => s.jpeg("a JPEG".to_bytes(), ts)
+        "picture" => debug_assert(hand_picture(s, ts), "\{what}: \{step} is taken")
+        "f" => {
+          said.push(ts)
+          p.host_says("\{step} 64 48")
+        }
+        "d" => {
+          said.push(ts)
+          p.host_says(step)
+        }
+        _ => {
+          p.framed() |> ignore
+          debug_assert(s.shown_at() == Some(ts), "\{what}: at \"\{step}\" it shows that of \{s.shown_at().unwrap_or(-1.0)}")
+          let asked = collections::arr_filter(p.t.stream_fed(s.id()), fn(l) { l.starts_with("show ") || l.starts_with("pixels ") })
+          let last = asked[asked.length() - 1]
+          debug_assert(last.split(" ")[1] == "ts=\{w[1]}", "\{what}: at \"\{step}\" its host was last asked for \"\{last}\"")
+        }
+      }
+    }
+    p.framed() |> ignore
+    debug_assert(told == said, "\{what}: its sender hears of each what its host said, once")
+    debug_assert(!fake_streams_owe(p.t.fake), "\{what}: something is still waited for")
+    p.close()
+  }
+}
+
+test "nothing handed over before an app's own picture shows after it, in whatever order it is decoded" {
+  // the two decoders at once, neither waits for the other
+  play_stream("frame 10, jpeg 20, picture 30, f 20, = 30, f 10, = 30")
+  play_stream("frame 10, picture 11, jpeg 12, f 12, = 12, f 10, = 12")
+  play_stream("frame 10, jpeg 20, f 20, = 20, picture 30, f 10, = 30")
+  play_stream("frame 10, jpeg 20, picture 30, d 10, f 20, = 30, f 10, = 30")
+  // times that do not rise, and one that comes again
+  play_stream("jpeg 20, jpeg 10, picture 30, f 20, = 30, f 10, = 30")
+  play_stream("frame 10, frame 14, frame 12, frame 11, picture 20, f 10, f 11, f 12, f 14, = 20")
+  play_stream("jpeg 10, picture 20, jpeg 10, picture 30, f 10, = 30, f 10, = 30")
+  play_stream("jpeg 10, picture 20, jpeg 10, f 10, = 20, f 10, = 10")
+  // said let go, and decoded after all
+  play_stream("frame 10, picture 20, d 10, = 20, f 10, = 20")
+  play_stream("frame 10, d 10, picture 20, f 10, = 20")
+  // decoded before it and drawn by no frame yet: a JPEG, and one that came by a route, not from the app
+  play_stream("jpeg 10, f 10, picture 20, = 20")
+  play_stream("f 10, picture 20, = 20")
+}
+
+test "what is handed over after an app's own picture shows, whatever became of what came before it" {
+  play_stream("frame 10, picture 20, frame 30, f 10, = 20, f 30, = 30")
+  // of several let go the host names the last alone
+  play_stream("frame 10, frame 11, picture 20, d 11, frame 10, f 10, = 10")
+  play_stream("frame 10, frame 14, frame 12, picture 20, d 14, frame 12, f 12, = 12")
+  play_stream("frame 10, frame 11, picture 20, frame 12, f 12, = 12, frame 10, f 10, = 10")
+}
+
+test "a frame that is not to be seen never shows, though its host says it let go and then decoded" {
+  play_stream("unseen 10, d 10, f 10, = 1")
+  play_stream("unseen 10, unseen 11, d 11, f 10, = 1, f 11, = 1")
+  play_stream("unseen 10, unseen 11, d 11, frame 10, f 10, = 10")
+}
+
+test "of the frames let go a stream remembers the last 1024, and none once a later one is decoded" {
+  let p = pixels_page(fit=Fit::FitFill, shown=fn(_) { () }, h264=true)
+  let s = p.s
+  p.t.set_stream_pixels(Some((64, 48)))
+  debug_assert(hand_picture(s, 0.0), "the picture is taken")
+  p.framed() |> ignore
+  s.h264(stream_test_avcc(), 64, 48)
+  for i in 1..<1101 {
+    s.frame(stream_test_nal(0x65), true, i.to_double(), show=false)
+    p.host_says("d \{i}")
+  }
+  debug_assert(s.given.length() == 1024 && s.given[0].ts == 77.0, "it remembers \{s.given.length()}")
+  s.frame(stream_test_nal(0x65), true, 1101.0)
+  p.host_says("f 1101 64 48")
+  debug_assert(s.given.is_empty() && s.shown_at() == Some(1101.0), "it remembers \{s.given.length()} after a later one")
+  // (nor more where a decoder rounds their times, and never names any of them)
+  for i in 1102..<2202 {
+    s.frame(stream_test_nal(0x65), true, i.to_double() + 0.4)
+    p.host_says("f \{i} 64 48")
+  }
+  debug_assert(s.given.length() <= 1024, "it remembers \{s.given.length()} of those whose times are rounded")
+  p.close()
+}
+
+test "an app's own picture ends the route its stream's frames came by, and its decoder's config" {
+  let key = stream_test_nal(0x65)
+  let codecs : Array[(String, (Stream) -> Unit)] = [
+    ("h264", fn(s) { s.h264(stream_test_avcc(), 64, 48) }),
+    ("hevc", fn(s) { s.hevc(stream_test_avcc(), 64, 48) }),
+    ("av1", fn(s) { s.av1(stream_test_avcc(), 64, 48) }),
+  ]
+  for codec in codecs {
+    let (name, config) = codec
+    let p = pixels_page(fit=Fit::FitFill, shown=fn(_) { () }, h264=true)
+    let s = p.s
+    p.t.set_h265(true)
+    p.t.set_av1(true)
+    p.t.set_stream_pixels(Some((64, 48)))
+    let last_fed = fn() {
+      let fed = p.t.stream_fed(s.id())
+      fed[fed.length() - 1]
+    }
+    // live, its frames taken by the host as they come
+    let live = fn(ts : Double) {
+      config(s)
+      s.frame(key, true, ts)
+      p.host_says("f \{ts} 64 48")
+      p.framed() |> ignore
+      p.framed() |> ignore
+      debug_assert(s.shown_at() == Some(ts) && s.on_layer(), "\{name}: frame \{ts} is on the layer")
+      s.route(7, ts, video=true, audio=true)
+      debug_assert(last_fed() == "route 7 after=\{ts} video=true audio=true", "\{name}: its route is \"\{last_fed()}\"")
+    }
+    live(1.0)
+    p.t.fake.wants = false
+    debug_assert(hand_picture(s, 2.0), "\{name}: the picture is taken")
+    // (at once, no frame of the app's being drawn for it)
+    debug_assert(last_fed() == "route 7 after=-1 video=false audio=true", "\{name}: with the picture its route is \"\{last_fed()}\"")
+    debug_assert(!p.t.fake.wants, "\{name}: a picture of the same size asks for no frame")
+    // what the host showed of the route before it is counted, and is not what shows
+    p.host_says("D 1.5 3 900")
+    debug_assert(s.direct_count() == (3, 900) && s.shown_at() == Some(2.0), "\{name}: a frame of the route shows after the picture")
+    // nothing goes to the host's decoder without a config
+    s.route(7, 3.0, video=true, audio=true)
+    debug_assert(last_fed() == "route 7 after=3 video=false audio=true", "\{name}: its route goes on: \"\{last_fed()}\"")
+    s.flush()
+    s.frame(key, true, 3.0)
+    debug_assert(last_fed().starts_with("route "), "\{name}: the decoder is given \"\{last_fed()}\"")
+    p.framed() |> ignore
+    debug_assert(s.shown_at() == Some(2.0) && s.on_layer(), "\{name}: the picture shows on")
+    live(4.0)
+    p.close()
+  }
+}
+
+test "a stream is closed on the host that opened it, whichever is in place by then" {
+  let made = fn() { Stream::new(shown=fn(_) { () }, broken=fn() { () }) }
+  let on = fn(s : Stream) { Tester::tree(fn(root : view::View) { stream(root, s, closes=false) |> ignore }, w=64.0, h=48.0) }
+  let s = made()
+  let first = on(s)
+  s.jpeg("a JPEG".to_bytes(), 1.0)
+  let id = s.id()
+  first.dispose()
+  let other = made()
+  let second = on(other)
+  other.jpeg("a JPEG".to_bytes(), 1.0)
+  debug_assert(id != 0 && other.id() == id, "each host numbers its own from the start")
+  let had = first.stream_fed(id)
+  s.close()
+  s.close()
+  debug_assert(first.stream_fed(id).length() == had.length() + 1 && first.stream_fed(id).contains("close"), "its own host closes it, once")
+  debug_assert(!second.stream_fed(id).contains("close"), "the other host's of that number stays open")
+  other.close()
+  debug_assert(second.stream_fed(id).contains("close"), "till it is closed itself")
+  second.dispose()
+}
+
+test "an app's own picture is handed on turned clockwise from 0 to 270 and mirrored" {
+  let p = pixels_page(fit=Fit::FitFill)
+  p.t.set_stream_pixels(Some((64, 48)))
+  let turns = [0, 90, 180, 270, 360, -90, 450]
+  let handed_on = [0, 90, 180, 270, 0, 270, 90]
+  for i in 0..<turns.length() {
+    debug_assert(hand_picture(p.s, i.to_double(), turn=turns[i]), "a turn of \{turns[i]} is taken")
+  }
+  debug_assert(hand_picture(p.s, 7.0, turn=180, mirrored=true), "a mirrored one is taken")
+  let fed = p.t.stream_fed(p.s.id())
+  for i in 0..<turns.length() {
+    let want = "pixels ts=\{i.to_double().to_string()} turn=\{handed_on[i]}"
+    debug_assert(fed[i] == want, "handed on as \{fed[i]}, not \{want}")
+  }
+  debug_assert(fed[turns.length()].ends_with("turn=180 mirrored"), "handed on as \{fed[turns.length()]}")
+  p.close()
+}
+
+test "an app's own picture handed over in a frame is for the refresh after it, on the layer alone" {
+  let p = pixels_page(fit=Fit::FitFill)
+  let s = p.s
+  p.t.set_stream_pixels(Some((64, 48)))
+  debug_assert(hand_picture(s, 1.0), "the first is taken")
+  p.framed() |> ignore
+  debug_assert(s.on_layer(), "it is on its layer")
+  // one handed over as each frame begins, as a film's are
+  let mut due = 0.0
+  let hook = on_before_frame(fn() {
+    due = s.picture_target_ms()
+    hand_picture(s, 2.0) |> ignore
+  })
+  // when a frame says that its picture is seen, and when its host is told to show it, both counted from the refresh the
+  // frame is for
+  let check = fn(what : String, hz : Double, after : Double, from : Option[Double]) {
+    p.t.set_window_hz(0, hz)
+    let now = p.t.time()
+    let target = now + 20.0
+    p.t.frame_shown_at(now + 1.0, target)
+    debug_assert((due - (target + after)).abs() < 0.001, "\{what}: its picture is said to be seen at \{due - target}, not \{after}")
+    let fed = p.t.stream_fed(s.id())
+    let want = "pixels ts=2 turn=0" + match from { Some(ms) => " at=\{(target + ms).to_string()}", None => "" }
+    debug_assert(fed[fed.length() - 1] == want, "\{what}: handed on as \{fed[fed.length() - 1]}, not \{want}")
+  }
+  check("on the layer of a display of 100 Hz", 100.0, 10.0, Some(5.0))
+  check("on the layer of a display of 50 Hz", 50.0, 20.0, Some(10.0))
+  check("on the layer of a display that says no rate", 0.0, 0.0, None)
+  p.radius.set(12.0)
+  p.framed() |> ignore
+  debug_assert(!s.on_layer(), "round it is drawn by the canvas")
+  check("on the canvas", 100.0, 0.0, None)
+  p.radius.set(0.0)
+  p.framed() |> ignore
+  check("back on the layer", 100.0, 10.0, Some(5.0))
+  remove_before_frame(hook)
+  // between frames there is none to go with
+  debug_assert(s.on_layer() && s.picture_target_ms() == frame_target_ms(), "between frames it is seen as soon as it can be")
+  debug_assert(hand_picture(s, 3.0), "it is taken between frames")
+  let fed = p.t.stream_fed(s.id())
+  debug_assert(fed[fed.length() - 1] == "pixels ts=3 turn=0", "handed on as \{fed[fed.length() - 1]}")
+  p.close()
+}

@@ -306,6 +306,7 @@ pub struct FakeHost {
   priv mut stream_feeds : Bool
   priv mut stream_layers : Bool
   priv mut stream_layers_srgb : Bool
+  priv mut stream_pixels : Option[(Int, Int)]
   priv mut stream_ids : Int
   priv streams_fed : collections::OrderedMap[Int, Array[String]]
   priv stream_said : collections::OrderedMap[Int, Array[String]]

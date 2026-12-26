@@ -39,6 +39,8 @@ void mb_host_outside_frame_in(int32_t wid) { (void)wid; }
 void mb_app_sync_canvas_hover(int wid) { (void)wid; }
 void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid; (void)layer; }
 void mb_stream_layout(int sid, double w, double h) { (void)sid; (void)w; (void)h; }
+CGImageRef mb_stream_copy_image(int sid) { (void)sid; return NULL; }
+int mb_render_clear_of(int wid) { (void)wid; return 0; }
 double mb_now_ms(void) { return 0.0; }
 CTFontRef mb_platform_font(double size, int weight, int mono) {
   (void)weight; (void)mono;

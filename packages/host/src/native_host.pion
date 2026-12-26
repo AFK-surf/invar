@@ -366,6 +366,7 @@ pub fn native_host() -> hostapi::Host {
   h.st_layers = fn() -> Int { said_once(layers_said, st_layers) }
   h.st_pointer = st_pointer
   h.st_pointer_at = st_pointer_at
+  h.st_pixels = st_pixels
   h.st_direct = st_direct
   h.st_h265_here = fn() -> Int { said_once(h265_said, st_h265_here) }
   h.st_hevc = st_hevc
