@@ -1577,7 +1577,24 @@ fn a11y_took(json : String) -> Unit {
         } else if aid > 0 && !tree_said_ids.contains(aid) && tree_said_ids.contains(-aid) {
           aid = -aid
         }
-        g().ask_action(aid, a)
+        let asked = aid
+        let c = g()
+        let ask = fn() { c.ask_action(asked, a) }
+        // (iOS's Back asks what is read out to go first, its dialog, and where that takes none the app itself (on_back):
+        // one tap, whichever it asked; before a tree is installed, ordinary batch(ask) nests into any outer batch and
+        // defers flush until Ctx::asked finishes input_came)
+        if a is .Dismiss && h_platform() == 1 {
+          c.back_tapped(fn() {
+            if view_app.v is Some(_) {
+              ask()
+            } else {
+              signals::batch(ask)
+            }
+          }) |> ignore
+          c.back_tapping = false
+        } else {
+          ask()
+        }
       }
       Option::None => ()
     }

@@ -835,7 +835,7 @@ fn View::layer_focus(self : View, target : Option[NodeId], active? : () -> Bool,
     Some(r) => {
       // The first declaration chooses the policy. A later press can still be
       // the opener while this opening is waiting for the host.
-      if r.open && !r.told && signals::current_cause() != 0 { tree.acted_open(layer) }
+      if r.open && !r.told && tree.acted_now_entry() is Some(_) { tree.acted_open(layer) }
       if active is None { return self }
       r
     }
