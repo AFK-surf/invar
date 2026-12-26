@@ -16711,7 +16711,11 @@ fn focus_told_tree(c : Ctx, layer_first~ : Bool = false) -> Unit {
     Some(nid) => {
       let within : Option[() -> Option[(Double, Double)]] = match tree_doc_surfaces.get(nid) {
         Some(ds) => Some(fn() { doc_surface_hook_focus_within(ds) })
-        Option::None => Option::None
+        Option::None =>
+        match tree_fields.get(nid) {
+          Some(tf) => Some(fn() { tree_field_in_sight(nid, tf) })
+          Option::None => Option::None
+        }
       }
       if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within, show_in_sight=show_in_sight, layer_first~, returned=c.focus_returned) {
         c.focus = 0

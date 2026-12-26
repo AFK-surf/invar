@@ -1,0 +1,115 @@
+// A field of several lines in a page that scrolls: the line its caret is on is kept in the page's sight as it is
+// written in, as a key moves its caret and as the keyboard comes up; a press in one taller than the page shows moves
+// nothing; one scrolled wholly out of sight stays there.
+
+struct CaretInSight {
+  t : Tester
+  f : Field
+  scroll : view::Scroll
+}
+
+/// A page `h` tall: 160 of something, a field of `lines` lines 20 tall, 400 of something.
+fn CaretInSight::new(lines : Int, h : Double, max_lines : Int) -> CaretInSight {
+  let mut words = ""
+  for i in 1..<lines {
+    words = words + "\{i}\n"
+  }
+  let f = Field::new(text=words)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(w=300.0, h=h, fn(root : view::View) {
+    root.fill() |> ignore
+    scroll_box(root, scroll=scroll, fn(col : view::View) {
+      col.box(fn(r) { r.height(Some(160.0)).shrink(0.0) |> ignore }) |> ignore
+      field(col, f, label="Notes", font_size=15.0, line=20.0, min_lines=2, max_lines=max_lines, enter_sends=false).shrink(0.0) |> ignore
+      col.box(fn(r) { r.height(Some(400.0)).shrink(0.0) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  t.frames(2)
+  CaretInSight::{ t, f, scroll }
+}
+
+/// Where the caret's line is in the window, and how far the page is scrolled.
+fn CaretInSight::now(self : CaretInSight) -> (Int, Int, Int) {
+  let tf = collections::opt_unwrap(tree_fields.get(collections::opt_unwrap(self.f.st.tree_node)))
+  let (_, y, _, _) = tf.view.rect()
+  let top = y + self.f.caret_line().to_double() * 20.0 - self.f.st.scroll
+  (top.round().to_int(), top.round().to_int() + 20, self.scroll.drawn_now().round().to_int())
+}
+
+test "field_caret_in_sight: the line written on stays in the page's sight as its field grows, and as keys go back up" {
+  for max_lines in [60, 4] {
+    let p = CaretInSight::new(1, 300.0, max_lines)
+    // (its foot at the page's foot: the next line would be under it)
+    p.scroll.put(0.0)
+    p.f.focus()
+    p.t.frame()
+    for i in 0..<12 {
+      p.t.type_text("a")
+      p.t.enter()
+      p.t.frame()
+      let (top, foot, _) = p.now()
+      debug_assert(top >= 0 && foot <= 300, "\{max_lines} lines at most, after line \{i}: the caret's line is at \{top}..\{foot} of 300")
+    }
+    for i in 0..<12 {
+      p.t.key(key_up)
+      p.t.frame()
+      let (top, foot, _) = p.now()
+      debug_assert(top >= 0 && foot <= 300, "\{max_lines} lines at most, \{i + 1} up: the caret's line is at \{top}..\{foot} of 300")
+    }
+    p.t.dispose()
+  }
+}
+
+test "field_caret_in_sight: a press in a field taller than the page leaves it as it is, the caret where it was pressed" {
+  let p = CaretInSight::new(40, 300.0, 60)
+  p.scroll.put(400.0)
+  p.t.frame()
+  p.t.press_at(100.0, 210.0)
+  p.t.release(100.0, 210.0)
+  p.t.frames(30)
+  let (top, foot, scrolled) = p.now()
+  debug_assert(scrolled == 400 && top <= 210 && foot >= 210, "pressed at 210: the caret's line at \{top}..\{foot}, the page scrolled \{scrolled}, 400 before")
+  p.t.dispose()
+}
+
+test "field_caret_in_sight: the focus given to a field taller than the page shows its caret's line, one that fits whole" {
+  let tall = CaretInSight::new(40, 300.0, 60)
+  tall.f.focus()
+  tall.t.frame()
+  let (top, foot, _) = tall.now()
+  debug_assert(top >= 0 && foot <= 300, "the caret's line at \{top}..\{foot} of 300")
+  tall.t.dispose()
+  let fits = CaretInSight::new(10, 300.0, 60)
+  fits.f.pick(0, 0)
+  fits.f.focus()
+  fits.t.frame()
+  let (top, _, scrolled) = fits.now()
+  debug_assert(scrolled == 60 && top == 100, "200 tall at 160 of 300: scrolled \{scrolled}, its first line at \{top}")
+  fits.t.dispose()
+}
+
+test "field_caret_in_sight: the keyboard come up over the line pressed in a tall field, that line is brought over it" {
+  let p = CaretInSight::new(60, 844.0, 80)
+  p.t.press_at(100.0, 700.0)
+  p.t.release(100.0, 700.0)
+  p.t.frame()
+  // (as the hosts say it: the window ends at the keyboard's top)
+  p.t.resize(300.0, 508.0)
+  p.t.set_ime_inset(336.0)
+  p.t.frames(30)
+  let (top, foot, _) = p.now()
+  debug_assert(p.f.caret_line() == 27 && top >= 0 && foot <= 508, "line \{p.f.caret_line()} at \{top}..\{foot}, the keyboard's top at 508")
+  p.t.dispose()
+}
+
+test "field_caret_in_sight: one the person scrolled wholly out of sight stays there as it is written in" {
+  let p = CaretInSight::new(2, 300.0, 60)
+  p.f.focus()
+  p.t.frame()
+  p.scroll.put(220.0)
+  p.t.frame()
+  p.t.type_text("a")
+  p.t.frames(10)
+  debug_assert(p.now().2 == 220 && p.f.text() == "1\na", "scrolled \{p.now().2}")
+  p.t.dispose()
+}

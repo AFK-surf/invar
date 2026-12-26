@@ -1120,6 +1120,10 @@ fn EditorState::typed_told(
     }
   })
   signals::end_batch()
+  // (the pointer's is where the person looks: nothing moves under it)
+  if !(by is Pointed) {
+    tree_field_caret_shown(self)
+  }
 }
 
 ///|

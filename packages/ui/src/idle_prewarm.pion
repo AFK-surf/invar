@@ -520,6 +520,7 @@ fn idle_prewarm_scratch_field(
     measured_line: 20.0,
     measured_tracking: 0.0,
     measured_max_lines: max_lines,
+    measured_sets: empty_words_set,
   }
 }
 
