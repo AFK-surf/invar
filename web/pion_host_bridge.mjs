@@ -3373,6 +3373,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return H && H.streamOpen ? (H.streamOpen() | 0) : 0;
     },
+    mb_web_st_bind_video(id, namePtr, nameLen) {
+      const el = globalThis.document?.getElementById(rt.readUtf8(namePtr, nameLen));
+      return el && host()?.streamBindVideo?.(id | 0, el) ? 1 : 0;
+    },
+    mb_web_st_unbind_video(id) {
+      host()?.streamUnbindVideo?.(id | 0);
+    },
     mb_web_st_h264(id, avccPtr, avccLen, w, h) {
       const H = host();
       if (H && H.streamH264) H.streamH264(id | 0, u8Slice(avccPtr, avccLen), w | 0, h | 0);

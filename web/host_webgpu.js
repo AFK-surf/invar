@@ -5333,10 +5333,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     if (!st || st.lost || !s) return false;
     const src = video || s.shown;
     if (!src) return false;
+    // A video element's width/height attributes describe its box, never its frame.
+    if ((video || s.videoBinding) && (src.readyState < 2 || !src.videoWidth || !src.videoHeight || src.error)) return false;
     const w = (src.videoWidth || src.displayWidth || src.codedWidth || src.width || 0) | 0;
     const h = (src.videoHeight || src.displayHeight || src.codedHeight || src.height || 0) | 0;
     if (!(w > 0 && h > 0)) return;
-    if (video && Math.max(w, h) > st.device.limits.maxTextureDimension2D) return false;
+    if ((video || s.videoBinding) && Math.max(w, h) > st.device.limits.maxTextureDimension2D) return false;
     if (!s.wgpuTex || s.wgpuW !== w || s.wgpuH !== h) {
       if (s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} }
       s.wgpuTex = st.device.createTexture({

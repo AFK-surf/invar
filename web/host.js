@@ -704,7 +704,12 @@
         v.wgpuCtx = null;
       }
     }
-    for (const s of streams.values()) revokePointerUrl(s);
+    layerVideos.clear();
+    for (const s of streams.values()) {
+      detachVideo(s);
+      revokePointerUrl(s);
+    }
+    for (const changed of videoDamage) changed.clear();
     // (a camera let go as the app ends: none held after it, an ask still out answered into nothing)
     for (const v of views.values()) if (v.kind === 6) { v.camGen++; camStop(v); }
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
@@ -7399,6 +7404,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   });
   window.addEventListener('pagehide', (e) => {
     pageAway = true;
+    if (!e.persisted) for (const s of streams.values()) detachVideo(s);
     markShaderWaitHidden();
     pauseColdDraws();
     if (coldDraws && !e.persisted) inWin(0, () => dropPendingFences(pendingFences));
@@ -9701,6 +9707,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (tid > STREAM_TEX) {
       const s = streams.get(tid - STREAM_TEX);
       if (s && s.shown && s.uploadedGen !== s.shownGen) uploadStream(s);
+      // A seek can stall an upload after a frame callback. Keep the last good texture.
+      if (s?.videoBinding && (!s.shown || !s.uploadedGen)) return null;
       return s;
     }
     return tid ? images.get(tid) : null;
@@ -9738,6 +9746,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // The layers are of a context gone.
   function layersForget() {
     layers.clear();
+    layerVideos.clear();
     layerJobs.clear();
     layersGone.clear();
     layerChecks = [];
@@ -9788,6 +9797,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function layerGone(id, L, tell) {
     layerFree(L);
     layers.delete(id);
+    layerVideos.delete(id);
     for (const j of layerJobs) {
       const J = layers.get(j);
       if (J?.job?.tids.has(LAYER_TEX + id)) layerGone(j, J, true);
@@ -9881,6 +9891,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
       if (L) layerFree(L);
       layers.delete(id);
+      layerVideos.delete(id);
       L = layerMake(id, physW, physH);
       if (!L) return refused();
       layers.set(id, L);
@@ -10065,7 +10076,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.layerRender = (id, physW, physH, scale, f64, count) => {
     if (expandGroups(f64, count)) { f64 = expanded; count = written; }
     const callerAngle = glassLightAngle;
-    return inWin(0, () => {
+    const rendered = inWin(0, () => {
       const prevAngle = glassLightAngle;
       const angleChanged = callerAngle !== prevAngle;
       if (angleChanged) {
@@ -10086,6 +10097,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     }) || 0;
+    // A retained layer must be rendered again by the app when its source changes.
+    // Remember only accepted submissions, including expanded groups on both hosts.
+    if (rendered && (boundVideos || layerVideos.size)) {
+      let ids;
+      for (let i = 0; i < count; i++) {
+        const tid = f64[i * INST + 20];
+        if (tid > STREAM_TEX && tid < VIEW_TEX && streams.get(tid - STREAM_TEX)?.videoBinding) {
+          (ids ??= new Set()).add(tid - STREAM_TEX);
+        }
+      }
+      if (ids) layerVideos.set(id, ids);
+      else layerVideos.delete(id);
+    }
+    return rendered;
   };
   // Whether layer `id` may be shown with nothing waited for; where not, OUTSIDE_LAYER_READY says when (or
   // OUTSIDE_LAYER_LOST that it never will).
@@ -10096,6 +10121,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return L && !L.job ? 1 : 0;
   };
   H.layerDestroy = (id) => {
+    layerVideos.delete(id);
     inWin(0, () => {
       const L = texTake(layers, LAYER_TEX, id);
       if (!L) return;
@@ -15886,6 +15912,7 @@ void main() {
     if (v.videoRect && !stopped && !v.doc.hidden) inWin(v.wid, () => scheduleAdRaf(v.wid));
   }
   function videoPending() {
+    if (videoDamage[winActive].size) return true;
     for (const v of views.values()) {
       if (v.wid === winActive && v.videoRect && v.videoDirty && !v.doc.hidden) return true;
     }
@@ -15924,6 +15951,7 @@ void main() {
     return true;
   }
   function withVideoPictures(n, draw) {
+    damageVideoPictures(n);
     if (!views.size) return draw();
     curW = canvas.width; curH = canvas.height; curScale = dpr;
     const ix = frameIndex(n), promoted = [], arr = f32;
@@ -16362,7 +16390,7 @@ void main() {
       const sid = Number(arg);
       if (!Number.isInteger(sid) || sid <= 0) return 0;
       streamForLayer = streams.get(sid);
-      if (!streamForLayer || streamForLayer.closed || streamForLayer.layerView) return 0;
+      if (!streamForLayer || streamForLayer.closed || streamForLayer.videoBinding || streamForLayer.layerView) return 0;
     }
     // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or
     // false, read whole or refused as every host reads them; none asked of the app here: its frame, another origin's,
@@ -18138,12 +18166,194 @@ void main() {
       drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
       configKey: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, shownEpoch: 0, uploadedGen: 0, layerView: null, closed: false,
       pointerUrl: null, pointerW: 0, pointerH: 0, pointerHx: 0, pointerHy: 0, pointerX: 0, pointerY: 0, pointerShown: false,
-      jpegs: Promise.resolve() });
+      jpegs: null });
     return id;
+  };
+  // Retained pictures use the same cached present as a playing video behind glass.
+  // Coalesce all changed texture ids for each window, including a picture just detached.
+  const videoDamage = Array.from({ length: MB_WINS }, () => new Set());
+  function streamVideoChanged(s) {
+    streamShows++;
+    if (stopped || pageAway) return;
+    for (let w = 0; w < (winsOpen ? MB_WINS : 1); w++) {
+      if (w && !liveSlot(w)) continue;
+      inWin(w, () => {
+        videoDamage[w].add(STREAM_TEX + s.id);
+        // Releasing idle glass surfaces also drops the retained instance buffer.
+        if (lastKept && lastN) scheduleAdRaf(w);
+        else H.requestFrame();
+      });
+    }
+  }
+  function damageVideoPictures(n) {
+    const changed = videoDamage[winActive];
+    if (!changed.size) return;
+    if (dirtyTold && !dirtyWhole) {
+      // Damage the enclosing captures once each. A blur ends at its pop, a lens
+      // after its declared children. Both can change pixels outside the picture.
+      const scopes = [];
+      const damage = (i, extra = 0) => {
+        reachBox(i, i, reachOne, 0);
+        const [x, y, r, b] = reachOne;
+        if (r > x && b > y) dirty.push([x - extra, y - extra, r - x + 2 * extra, b - y + 2 * extra]);
+      };
+      for (let i = 0; i < n; i++) {
+        const o = i * INST, kind = Math.round(f32[o + 5]);
+        while (scopes.length && scopes[scopes.length - 1].end < i) scopes.pop();
+        if (kind === 14) scopes.push({ i, end: Infinity, extra: 0 });
+        else if (kind === 15) {
+          while (scopes.length) if (scopes.pop().end === Infinity) break;
+        } else if (kind === 8) {
+          const extra = 3 * Math.max(f32[o + 7], 0) + Math.max(f32[o + 14], 0) + 4;
+          scopes.push({ i, end: i + lensChildren(i, n), extra });
+        }
+        if (!changed.has(f32[o + 20])) continue;
+        damage(i);
+        for (const scope of scopes) {
+          if (scope.damaged) continue;
+          damage(scope.i, scope.extra);
+          scope.damaged = true;
+        }
+      }
+    }
+    changed.clear();
+  }
+
+  let boundVideos = 0;
+  const layerVideos = new Map();
+  function videoInLayer(id) {
+    if (!layerVideos.size) return false;
+    for (const ids of layerVideos.values()) if (ids.has(id)) return true;
+    return false;
+  }
+  // A slow reader only needs the newest external picture. Keep this notification
+  // distinct from decoder events so an unconsumed clear cannot block a rebind.
+  function videoNotice(s, event) {
+    s.events.length = s.eventsHead = 0;
+    s.brokenPending = false;
+    s.videoNotice = event;
+    if (event) say(s, event);
+  }
+  function clearVideoFrame(s) {
+    if (!s.shown && !s.tex && !s.wgpuTex) return;
+    const { width, height } = s.videoBinding;
+    s.shown = null;
+    slotsForget(STREAM_TEX + s.id);
+    freeStreamTexture(s);
+    const repaint = !stopped && !pageAway && videoInLayer(s.id);
+    videoNotice(s, repaint ? 'f ' + ++s.shownGen + ' ' + width + ' ' + height : null);
+    streamVideoChanged(s);
+  }
+  function detachVideo(s) {
+    const binding = s.videoBinding;
+    if (!binding) return;
+    binding.dispose();
+    boundVideos--;
+    clearVideoFrame(s);
+    s.videoBinding = null;
+  }
+
+  // Borrow the caller's element, or make a muted player for its MediaStream.
+  // Neither unbinding nor closing the stream takes ownership of the caller's tracks.
+  H.streamBindVideo = (id, source, generation) => {
+    const s = streams.get(id);
+    if (stopped || !s || s.layerView || s.config || s.jpegs || s.decoded.length ||
+        (!s.videoBinding && (s.shown || (s.events.length && !s.videoNotice)))) return false;
+    const gen = generation ?? (s.videoGeneration ?? 0) + 1;
+    if (!Number.isSafeInteger(gen) || gen < (s.videoGeneration ?? 0)) return false;
+    const owned = typeof MediaStream !== 'undefined' && source instanceof MediaStream;
+    const Video = source?.ownerDocument?.defaultView?.HTMLVideoElement ?? globalThis.HTMLVideoElement;
+    if (!owned && (!Video || !(source instanceof Video))) return false;
+    if (s.videoBinding?.source === source) {
+      s.videoGeneration = gen;
+      return true;
+    }
+    const el = owned ? document.createElement('video') : source;
+    if (owned) {
+      el.muted = el.playsInline = true;
+      el.srcObject = source;
+    }
+    if (s.videoNotice === 'b') H.streamNext(id);
+    detachVideo(s);
+    s.videoGeneration = gen;
+    boundVideos++;
+    const binding = s.videoBinding = { source, width: 0, height: 0, framesUploaded: 0, dispose };
+    const live = () => !stopped && s.videoBinding === binding && !binding.disposed;
+    const rvfc = typeof el.requestVideoFrameCallback === 'function';
+    let request = null, time = null;
+    function update(frame) {
+      if (!live()) return;
+      const w = el.videoWidth, h = el.videoHeight;
+      if (!el.readyState || !w || !h || el.error) {
+        clearVideoFrame(s);
+        return;
+      }
+      if (el.readyState < 2) return;
+      const resized = !s.shown || binding.width !== w || binding.height !== h;
+      if (!resized && !frame) return;
+      time = el.currentTime;
+      s.shown = el;
+      s.shownGen++;
+      s.shownEpoch = streamGpuEpoch;
+      binding.width = w;
+      binding.height = h;
+      if (resized || videoInLayer(id)) videoNotice(s, 'f ' + s.shownGen + ' ' + w + ' ' + h);
+      streamVideoChanged(s);
+    }
+    function next() {
+      if (!live() || request !== null) return;
+      if (rvfc) request = el.requestVideoFrameCallback(frame);
+      else if (!el.paused && !el.ended) request = requestAnimationFrame(frame);
+    }
+    function frame() {
+      request = null;
+      update(rvfc || time !== el.currentTime);
+      next();
+    }
+    function changed(event) {
+      update(event?.type === 'seeked');
+      next();
+    }
+    const events = ['loadeddata', 'resize', 'playing', 'seeked', 'emptied', 'error'];
+    function dispose() {
+      if (binding.disposed) return;
+      binding.disposed = true;
+      for (const name of events) el.removeEventListener(name, changed);
+      if (request !== null) {
+        if (rvfc) el.cancelVideoFrameCallback(request);
+        else cancelAnimationFrame(request);
+      }
+      if (owned) {
+        el.pause();
+        el.srcObject = null;
+      }
+    }
+    for (const name of events) el.addEventListener(name, changed);
+    changed();
+    if (owned) el.play().catch(() => {
+      if (!live()) return;
+      detachVideo(s);
+      videoNotice(s, 'b');
+    });
+    return true;
+  };
+  H.streamUnbindVideo = (id, generation) => {
+    const s = streams.get(id);
+    if (!s) return;
+    const gen = generation ?? s.videoGeneration ?? 0;
+    if (!Number.isSafeInteger(gen) || gen < (s.videoGeneration ?? 0)) return;
+    s.videoGeneration = gen;
+    if (s.videoNotice === 'b') H.streamNext(id);
+    detachVideo(s);
+  };
+  H.streamVideoStats = (id) => {
+    const s = streams.get(id), v = s?.videoBinding;
+    return { width: s?.shown && v ? v.width : 0, height: s?.shown && v ? v.height : 0,
+      framesUploaded: v?.framesUploaded ?? 0, ready: !!(v && s.shown && s.uploadedGen === s.shownGen) };
   };
   H.streamH264 = (id, avcc, w, h) => {
     const s = streams.get(id);
-    if (!s) return;
+    if (!s || s.videoBinding) return;
     const a = new Uint8Array(avcc);
     const hex = (b) => b.toString(16).padStart(2, '0');
     let avccHex = '';
@@ -18167,7 +18377,7 @@ void main() {
   };
   H.streamFrame = (id, data, key, ts) => {
     const s = streams.get(id);
-    if (!s) return;
+    if (!s || s.videoBinding) return;
     if (s.decoder && s.decoder.state === 'closed') {
       decoderFailed(s);
     }
@@ -18213,10 +18423,10 @@ void main() {
   };
   H.streamJpeg = (id, data, ts) => {
     const s = streams.get(id);
-    if (!s) return;
+    if (!s || s.videoBinding) return;
     const blob = new Blob([new Uint8Array(data)], { type: 'image/jpeg' });
     // (in the order they came, each decoded off the page's thread)
-    s.jpegs = s.jpegs.then(() => {
+    s.jpegs = (s.jpegs || Promise.resolve()).then(() => {
       const epoch = streamGpuEpoch;
       return createImageBitmap(blob).then((bmp) => {
         if (s.closed) return bmp.close();
@@ -18229,6 +18439,7 @@ void main() {
     const s = streams.get(id);
     if (!s || s.eventsHead >= s.events.length) return '';
     const e = s.events[s.eventsHead++];
+    s.videoNotice = null;
     if (s.eventsHead === s.events.length) {
       s.events.length = 0;
       s.eventsHead = 0;
@@ -18635,18 +18846,22 @@ void main() {
   const STREAM_RECOVER_OOM_MAX = 3;
   function uploadStream(s, recovering = false) {
     if (!s.shown) return;
+    const video = s.videoBinding;
+    if (video && (s.shown.readyState < 2 || !s.shown.videoWidth || !s.shown.videoHeight || s.shown.error)) return;
     if (activeBackendKind === 'webgpu') {
       if (isWgpuActive() && wgpuUploadStream(s)) {
         s.shownEpoch = streamGpuEpoch;
         s.recoverOomRetries = 0;
         s.recoverOomExhaustedGen = 0;
         s.uploadedGen = s.shownGen;
+        if (video) video.framesUploaded++;
       }
       return;
     }
     if (!recovering && s.recoverOomExhaustedGen && s.recoverOomExhaustedGen === s.shownGen) return;
     const gl = mainGl();
     if (!gl || gl.isContextLost()) return;
+    if (video && Math.max(s.shown.videoWidth, s.shown.videoHeight) > maxTex2d) return;
     const checkRecovery = !!(recovering || s.shownEpoch !== streamGpuEpoch);
     if (checkRecovery) glDrainError(gl);
     gl.activeTexture(gl.TEXTURE1);
@@ -18700,7 +18915,7 @@ void main() {
           } else {
             // Source frame itself failed (e.g. GPU-backed ImageBitmap/VideoFrame invalidated by a GPU crash):
             // close and drop it so subsequent draws do not keep retrying a permanently dead frame.
-            if (s.shown) {
+            if (s.shown && !video) {
               if (typeof s.shown.close === 'function') {
                 try { s.shown.close(); } catch {}
               }
@@ -18718,6 +18933,7 @@ void main() {
     s.recoverOomRetries = 0;
     s.recoverOomExhaustedGen = 0;
     s.uploadedGen = s.shownGen;
+    if (video) video.framesUploaded++;
   }
   function revokePointerUrl(s) {
     if (!s || !s.pointerUrl) return;
@@ -18802,7 +19018,7 @@ void main() {
   H.streamPicture = (id, ts, picture) => {
     const s = streams.get(id);
     const closePic = () => { if (picture && typeof picture.close === 'function') try { picture.close(); } catch {} };
-    if (!s || s.closed || !picture) {
+    if (!s || s.closed || s.videoBinding || !picture) {
       closePic();
       return false;
     }
@@ -18851,6 +19067,10 @@ void main() {
   H.streamClose = (id) => {
     const s = texTake(streams, STREAM_TEX, id);
     if (!s) return;
+    for (const [layer, ids] of layerVideos) {
+      if (ids.delete(id) && !ids.size) layerVideos.delete(layer);
+    }
+    detachVideo(s);
     stopDecoder(s);
     dirtyStreamLayers.delete(s);
     s.closed = true;
@@ -18874,6 +19094,10 @@ void main() {
     s.decoded = [];
     if (s.shown && typeof s.shown.close === 'function') s.shown.close();
     s.shown = null;
+    freeStreamTexture(s);
+    streamShows++;
+  };
+  function freeStreamTexture(s) {
     s.uploadedGen = 0;
     s.slBg = null;
     s.slBgView = null;
@@ -18882,9 +19106,9 @@ void main() {
     if (s.tex) {
       const g = mainGl();
       if (g) g.deleteTexture(s.tex);
+      s.tex = null;
     }
-    streamShows++;
-  };
+  }
 
   // ---- text ----
   const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -24472,7 +24696,7 @@ void main() {
     return wgpuMod ? wgpuMod.wgpuUploadBitmapTexture(bmp) : null;
   }
   function wgpuUploadStream(s, video = null) {
-    return wgpuMod ? wgpuMod.wgpuUploadStream(s, video) : false;
+    return wgpuMod ? wgpuMod.wgpuUploadStream(s, video, !!s.videoBinding) : false;
   }
   function wgpuPutGlyph(x, y, img) {
     return wgpuMod ? wgpuMod.wgpuPutGlyph(x, y, img) : false;
@@ -25314,6 +25538,7 @@ void main() {
     let e = s.texs.get(tid);
     if (tid > STREAM_TEX && tid <= LAYER_TEX) {
       if (!im.shown) return null;
+      if (im.videoBinding && im.shown.readyState < 2) return e?.tex ?? null;
       const gen = im.shownGen || 0;
       if (e && e.gen === gen) return e.tex;
       if (gl.isContextLost && gl.isContextLost()) return null;
@@ -25490,6 +25715,7 @@ void main() {
     // (closed by the app, or gone with the page: nothing of it is asked for)
     unsavedSaid(s, false);
     for (const [id, g] of groups) if (g.owner === s.wid) groups.delete(id);
+    videoDamage[s.wid].clear();
     winsOpen--;
     try {
       const w = s.win.innerWidth, h = s.win.innerHeight;
