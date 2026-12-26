@@ -84,6 +84,8 @@ pub struct NativeView {
   // whether that frame is its main frame, as its host's web view gives them; a page's and a site's told "" and false)
   priv said : Option[(String, String, Bool) -> Unit]
   priv bridged : Bool
+  priv isolated_said : Option[(String, String, Bool) -> Unit]
+  priv isolated_bridged : Bool
   priv no_answer : String
   priv too_slow : String
   priv mut touch : Touch
@@ -292,7 +294,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, page_settings? : Option[String], window_open? : Option[(WindowRequest) -> WindowAnswer], popup? : (Int, PopupOf)) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, isolated_bridged? : Bool, isolated_said? : (String, String, Bool) -> Unit, page_settings? : Option[String], window_open? : Option[(WindowRequest) -> WindowAnswer], popup? : (Int, PopupOf)) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -356,6 +358,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     kind: kind,
     said: said,
     bridged: bridged,
+    isolated_bridged: isolated_bridged.unwrap_or(false),
+    isolated_said: isolated_said,
     no_answer: no_answer,
     too_slow: too_slow,
     touch: Touch::All,
@@ -408,7 +412,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.state.set(-1)
     // (a browser's address allowed here, but no view of the host's: none on this host, or the host refused it)
     if kind == 5 && v.refused == "" {
-      v.refused = "no browser view on this host"
+      v.refused = if v.isolated_bridged { "could not open browser with isolated script world" } else { "no browser view on this host" }
     }
     v.loading = false
   } else {
@@ -1058,7 +1062,11 @@ fn site_start_ok(start : String) -> Bool {
 /// window's gesture is known by a private word of the system's, looked up before it is used: on a system without it, and on iOS, only
 /// the windows a person's gesture set off are asked of the app, the others not opened. Where the host has no popups
 /// (`browser_popup_supported`), only http(s) addresses are asked of it.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
+/// isolated_preload and isolated_said opt into a separate main-frame world (invar-app). Its globals and
+/// prototypes are private, the DOM is shared. Only isolated_said installs invarHost.post in that world,
+/// before isolated_preload. It receives (text, origin, true). Neither option installs anything in the page
+/// or passes to a popup. An unavailable world or failed installation is reported through page_error.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, isolated_preload? : String, isolated_said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -1069,6 +1077,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   let background = match background { Some(c) if c >= 0L && (c <= 0xFFFFFFFFL || color::is_p3(c)) => c, _ => -1L }
   let user_agent_app = match user_agent_app { Some(v) => v, None => "" }
   let preload = preload.unwrap_or("")
+  let isolated_preload = isolated_preload.unwrap_or("")
+  let isolated_bridged = isolated_said is Some(_) || isolated_preload != ""
   // (a bridge asked for explicitly alone: `said` or a preload script)
   let bridged = said is Some(_) || preload != ""
   let refused = if !browser_url_allowed(url) {
@@ -1077,8 +1087,10 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     "blocked: a partition with a control character in it"
   } else if !browser_user_agent_app_ok(user_agent_app) {
     "blocked: a user agent application name with an invalid character"
-  } else if !browser_preload_ok(preload) {
+  } else if !browser_preload_ok(preload) || !browser_preload_ok(isolated_preload) {
     browser_preload_refused
+  } else if isolated_bridged && !browser_isolated_world_supported() {
+    browser_isolation_refused
   } else {
     ""
   }
@@ -1088,9 +1100,9 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   }
   // (a host with no popups is asked to tell of new windows, as for `open_tab`: `window_open` is asked of those)
   let popups = window_open is Some(_) && hostapi::browser_popup_supported()
-  let opts = BrowserOpts::{ window_open: popups, persistent: persistent && partition != "", open_tab: open_tab is Some(_) || (window_open is Some(_) && !popups), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged, window_open=window_open)
-  if refused != "" {
+  let opts = BrowserOpts::{ window_open: popups, persistent: persistent && partition != "", open_tab: open_tab is Some(_) || (window_open is Some(_) && !popups), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload, isolated_bridge: isolated_said is Some(_), isolated_preload: isolated_preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged, isolated_bridged=isolated_bridged, isolated_said?=isolated_said, window_open=window_open)
+  if refused != "" || (v.isolated_bridged && v.id == 0) {
     v.refused_url = url
   }
   for z in leave_zones {
@@ -1119,10 +1131,14 @@ struct BrowserOpts {
   user_agent_app : String
   bridge : Bool
   preload : String
+  isolated_bridge : Bool
+  isolated_preload : String
   window_open : Bool
 }
 
 // moved to 00_init_order.pion: browser_preload_max
+
+let browser_isolation_refused : String = "blocked: this host has no isolated script world"
 
 let browser_preload_refused : String = "blocked: a preload script with a NUL in it or over 256 KiB"
 
@@ -1250,7 +1266,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", window_open: false } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", isolated_bridge: false, isolated_preload: "", window_open: false } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -1258,7 +1274,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != "" || opts.window_open
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != "" || opts.isolated_bridge || opts.isolated_preload != "" || opts.window_open
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -1317,7 +1333,19 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   if opts.preload != "" {
     fields.push(("preload_b64", codec::Json::string(codec::base64(opts.preload.to_bytes()))))
   }
+  browser_isolated_settings(fields, opts.isolated_bridge, opts.isolated_preload)
   "\n" + codec::Json::object(collections::ordered_map_from_array(fields)).stringify()
+}
+
+///|
+/// The same two settings for a browser and for the popup being asked about (view_tell 16).
+fn browser_isolated_settings(fields : Array[(String, codec::Json)], bridge : Bool, preload : String) -> Unit {
+  if bridge {
+    fields.push(("isolated_bridge", codec::Json::boolean(true)))
+  }
+  if preload != "" {
+    fields.push(("isolated_preload_b64", codec::Json::string(codec::base64(preload.to_bytes()))))
+  }
 }
 
 ///|
@@ -1701,6 +1729,12 @@ pub fn browser_audio_playing_supported() -> Bool {
 }
 
 ///|
+/// Whether a browser can run scripts in its main frame apart from the page's JavaScript world.
+pub fn browser_isolated_world_supported() -> Bool {
+  hostapi::browser_isolated_world_supported()
+}
+
+///|
 /// Injects HTTP cookies into the native browser (`NativeView::browser`) partition store for
 /// `(partition, persistent)`, applying both to open browsers of that partition and browsers opened
 /// afterwards. Must be called on the main/render thread. Returns `false` if `partition` or any cookie
@@ -2044,6 +2078,19 @@ pub fn NativeView::script(self : NativeView, js : String) -> Unit {
       tape_line("VIEWSCRIPT \{self.id} \{utf16::len(js)} \{script_hash(js)}")
     }
     h_view_tell(self.id, 1, js)
+  }
+}
+
+///|
+/// Runs in the same main-frame world as isolated_preload, only on a browser that opted in. During
+/// navigation scripts wait in order for that world's first message or the main frame's load to finish.
+/// A message from the page cannot release them. Nothing is ever evaluated in the page as a fallback.
+pub fn NativeView::isolated_script(self : NativeView, js : String) -> Unit {
+  if self.isolated_bridged && self.id != 0 && !self.closed {
+    if taping() {
+      tape_line("VIEWISOSCRIPT \{self.id} \{utf16::len(js)} \{script_hash(js)}")
+    }
+    h_view_tell(self.id, 15, js)
   }
 }
 
@@ -3562,6 +3609,25 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       }
     }
     match e {
+      // A popup hears only its own isolated messages. Never let a page or a subframe choose that callback.
+      .Object(m) if m.contains("isolated_said") => {
+        guard v.isolated_bridged && !m.contains("said") && m.get("main_frame") is Some(.True) else { continue }
+        guard m.get("isolated_said") is Some(.String(words)) else { continue }
+        let own = match v.popup { Some(of) => of.spec.isolated_said, None => None }
+        if own is None && v.isolated_said is None {
+          continue
+        }
+        heard = true
+        v.last_said_input_age_ms = input_age_of(m)
+        v.last_said_origin = browser_said_origin(m.get("origin"))
+        v.last_said_main_frame = true
+        match (own, v.isolated_said) {
+          (Some(f), _) => f(v, words)
+          (None, Some(f)) => f(words, v.last_said_origin, true)
+          _ => ()
+        }
+        continue
+      }
       // (a browser's page not bridged, or an unbridged site's, says nothing to the app: none of it heard)
       .Object(m) if !v.bridged && m.contains("said") => continue
       .Object(m) if m.get("said") is Option::Some(String(words)) => {

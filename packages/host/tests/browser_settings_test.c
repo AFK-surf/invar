@@ -686,35 +686,49 @@ int main(void) {
     mb_browser_opts o;
     char *pp = NULL, **zz = NULL, *pre = NULL;
     size_t nn = 0, pl = 0;
-    CHECK(mb_browser_settings_ex("{}", &pp, &zz, &nn, &o, &pre, &pl) && !o.bridge && !o.preload && !pre && pl == 0);
+    CHECK(mb_browser_settings_ex("{}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && !o.bridge && !o.preload && !pre && pl == 0);
     mb_browser_settings_free(pp, zz, nn);
-    CHECK(mb_browser_settings_ex("{\"partition\":\"a\"}", &pp, &zz, &nn, &o, &pre, &pl) && !o.bridge && !o.preload && !pre);
+    CHECK(mb_browser_settings_ex("{\"partition\":\"a\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && !o.bridge && !o.preload && !pre);
     mb_browser_settings_free(pp, zz, nn);
-    CHECK(mb_browser_settings_ex("{\"bridge\":true}", &pp, &zz, &nn, &o, &pre, &pl) && o.bridge == 1 && !o.preload && !pre);
+    CHECK(mb_browser_settings_ex("{\"bridge\":true}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && o.bridge == 1 && !o.preload && !pre);
     mb_browser_settings_free(pp, zz, nn);
-    CHECK(mb_browser_settings_ex("{\"bridge\":false}", &pp, &zz, &nn, &o, &pre, &pl) && o.bridge == 0);
+    CHECK(mb_browser_settings_ex("{\"bridge\":false}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && o.bridge == 0);
     mb_browser_settings_free(pp, zz, nn);
-    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"YWxlcnQoMSk=\"}", &pp, &zz, &nn, &o, &pre, &pl) && o.preload == 1 &&
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"YWxlcnQoMSk=\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && o.preload == 1 &&
           !o.bridge && pre && pl == 8 && !strcmp(pre, "alert(1)"));
     mb_browser_settings_free(pp, zz, nn);
     free(pre), pre = NULL;
     // (line breaks, tabs, quotes and backslashes of the script ride as base64: no control character in the settings)
-    CHECK(mb_browser_settings_ex("{\"bridge\":true,\"preload_b64\":\"YQoJYiJjXGQNCg==\"}", &pp, &zz, &nn, &o, &pre, &pl) &&
+    CHECK(mb_browser_settings_ex("{\"bridge\":true,\"preload_b64\":\"YQoJYiJjXGQNCg==\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) &&
           o.bridge && o.preload && pl == 10 && !memcmp(pre, "a\n\tb\"c\\d\r\n", 11));
     mb_browser_settings_free(pp, zz, nn);
     free(pre), pre = NULL;
     // (any character, written as UTF-8)
-    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"w6nigJTwnYSe\"}", &pp, &zz, &nn, &o, &pre, &pl) && pl == 9 &&
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"w6nigJTwnYSe\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && pl == 9 &&
           !strcmp(pre, "\xc3\xa9\xe2\x80\x94\xf0\x9d\x84\x9e"));
     mb_browser_settings_free(pp, zz, nn);
     free(pre), pre = NULL;
     // (`\/` in JSON is a `/`)
-    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"Lz8\\/\"}", &pp, &zz, &nn, &o, &pre, &pl) && !strcmp(pre, "/??"));
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"Lz8\\/\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && !strcmp(pre, "/??"));
     mb_browser_settings_free(pp, zz, nn);
     free(pre), pre = NULL;
     // (an empty preload is none)
-    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"\"}", &pp, &zz, &nn, &o, &pre, &pl) && !o.preload && !pre && pl == 0);
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"\"}", &pp, &zz, &nn, &o, &pre, &pl, NULL) && !o.preload && !pre && pl == 0);
     mb_browser_settings_free(pp, zz, nn);
+    char *iso = NULL;
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"YQ==\",\"isolated_bridge\":true,\"isolated_preload_b64\":\"Yg==\"}",
+                                 &pp, &zz, &nn, &o, &pre, &pl, &iso) &&
+          !o.bridge && o.preload && o.isolated_bridge && o.isolated_preload && pre && iso &&
+          !strcmp(pre, "a") && !strcmp(iso, "b"));
+    mb_browser_settings_free(pp, zz, nn);
+    free(pre), free(iso);
+    CHECK(mb_browser_settings_ex("{\"bridge\":true,\"isolated_preload_b64\":\"\"}", &pp, &zz, &nn, &o, &pre, &pl, &iso) &&
+          o.bridge && !o.isolated_bridge && !o.isolated_preload && !iso && !pre);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(!mb_browser_settings_ex("{\"preload_b64\":\"YQ==\",\"isolated_preload_b64\":\"AA==\"}",
+                                  &pp, &zz, &nn, &o, &pre, &pl, &iso) && !pre && !iso && !pp && !zz && !o.preload);
+    CHECK(!reads("{\"isolated_bridge\":1}") && !reads("{\"isolated_preload_b64\":false}") &&
+          !reads("{\"isolated_preload_b64\":\"/w==\"}"));
     // (checked all the same where it is not wanted: mb_browser_settings_opts and mb_browser_settings)
     CHECK(mb_browser_settings_opts("{\"preload_b64\":\"YWxlcnQoMSk=\"}", &pp, &zz, &nn, &o) && o.preload == 1);
     mb_browser_settings_free(pp, zz, nn);
@@ -738,7 +752,7 @@ int main(void) {
         "{\"preload_b64\":\"w6\\/igA==\"}", "{\"preload_b64\":\"4oA=\"}", NULL};
     for (int i = 0; bad_bridge[i]; i++) {
       pre = (char *)"x";
-      int ok = mb_browser_settings_ex(bad_bridge[i], &pp, &zz, &nn, &o, &pre, &pl);
+      int ok = mb_browser_settings_ex(bad_bridge[i], &pp, &zz, &nn, &o, &pre, &pl, NULL);
       if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_bridge[i]), mb_browser_settings_free(pp, zz, nn);
       CHECK(!ok && !pp && !zz && nn == 0 && !pre && pl == 0 && !o.bridge && !o.preload);
     }
@@ -750,12 +764,12 @@ int main(void) {
       size_t w = strlen(big);
       for (size_t i = 0; i < groups; i++) memcpy(big + w, "YWFh", 4), w += 4;
       strcpy(big + w, "YQ==\"}");
-      CHECK(mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl) && o.preload && pl == MB_BROWSER_PRELOAD_MAX &&
+      CHECK(mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl, NULL) && o.preload && pl == MB_BROWSER_PRELOAD_MAX &&
             strlen(pre) == MB_BROWSER_PRELOAD_MAX);
       mb_browser_settings_free(pp, zz, nn);
       free(pre), pre = NULL;
       strcpy(big + w, "YWE=\"}");
-      CHECK(!mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl) && !pre && !o.preload);
+      CHECK(!mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl, NULL) && !pre && !o.preload);
       free(big);
     }
     // decoded directly

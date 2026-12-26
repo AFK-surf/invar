@@ -4093,6 +4093,15 @@ static void pt_own_preload(int32_t vid, const char *js) {
     mb_host_view_tell(vid, 14, u16(@(js)));
   }
 }
+static void pt_load(int32_t vid, const char *url) { mb_host_view_site_load(vid, u16(@(url))); }
+static void pt_control(int32_t vid, int32_t op, double val) { mb_host_view_control(vid, op, val); }
+static void pt_iso(int32_t vid, int op, const char *text) {
+  @autoreleasepool {
+    mb_host_view_tell(vid, op, u16(@(text)));
+  }
+}
+static int pt_pending(int32_t vid) { return (int)views[@(vid)].isoScripts.count; }
+static int pt_enabled(int32_t vid) { return views[@(vid)].isoScripts != nil; }
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(u16(@(partition))); }
 #include "browser_popup_test.h"
 
@@ -4114,7 +4123,49 @@ static void *pt_serve(void *arg) {
   return NULL;
 }
 
-static void run_browser_popups(void) {
+// Keep two real windows alive together. Their world names match but each document has its own
+// JavaScript global, queue and callback. Closing the first leaves the second's bridge usable.
+static void isolated_windows(int port) {
+  NSWindow *other = [[NSWindow alloc] initWithContentRect:NSMakeRect(400, 0, 400, 300)
+                                                styleMask:NSWindowStyleMaskTitled
+                                                  backing:NSBackingStoreBuffered defer:NO];
+  other.releasedWhenClosed = NO;
+  mb_views_forget(10);
+  [other.contentView addSubview:mb_views_root_of(10, NSMakeRect(0, 0, 400, 300))];
+  [other orderFront:nil];
+  char arg[1024];
+  snprintf(arg, sizeof arg, "%s\n{" PT_ISOLATED "}", pt_url(port, "127.0.0.1", "/private"));
+  int32_t a = pt_open(arg);
+  mb_views_use(10);
+  int32_t b = pt_open(arg);
+  MBNative *va = views[@(a)], *vb = views[@(b)];
+  CHECK(a && b && va.wid == 9 && vb.wid == 10 && va.box.window != vb.box.window && vb.box.window == other);
+  pt_iso(a, 15, "window.number=17;invarHost.post('first '+number)");
+  pt_iso(b, 15, "window.number=29;invarHost.post('second '+number)");
+  PT_WAIT(pt_said(a, PT_APP_WORD "first 17") && pt_said(b, PT_APP_WORD "second 29"));
+  CHECK(!pt_said(a, "second 29") && !pt_said(b, "first 17"));
+  NSArray<WKUserScript *> *scripts = va.web.configuration.userContentController.userScripts;
+  CHECK(scripts.count == 2 && scripts[0].forMainFrameOnly && scripts[1].forMainFrameOnly &&
+        scripts[0].injectionTime == WKUserScriptInjectionTimeAtDocumentStart &&
+        scripts[1].injectionTime == WKUserScriptInjectionTimeAtDocumentStart);
+  NSString *origin = [NSString stringWithFormat:@"http://127.0.0.1:%d", port];
+  BOOL seen = NO;
+  for (NSDictionary *e in said_wait(va, 1, 2)) {
+    if (![e[@"isolated_said"] isEqualToString:@"first 17"]) continue;
+    seen = YES;
+    CHECK(!e[@"said"] && [e[@"main_frame"] isEqual:@YES] && [e[@"origin"] isEqualToString:origin] && e[@"input_age_ms"]);
+  }
+  CHECK(seen);
+  pt_close(a);
+  pt_iso(b, 15, "invarHost.post('still '+window.number)");
+  PT_WAIT(pt_said(b, PT_APP_WORD "still 29"));
+  pt_close(b);
+  mb_views_use(9);
+  [other close];
+  mb_views_forget(10);
+}
+
+static void run_popup_server(BOOL isolated) {
   CHECK(mb_host_browser_caps() & 32);
   CHECK(mb_host_view_open(5, u16(@"https://example.invalid/\n{\"window_open\":1}")) == 0);
   int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -4136,12 +4187,31 @@ static void run_browser_popups(void) {
   mb_views_use(9);
   [w orderFront:nil];
   mb_host_set_browser_popup(pt_app);
-  pt_run(ntohs(a.sin_port));
+  if (isolated) {
+    pt_isolated_run(ntohs(a.sin_port));
+    isolated_windows(ntohs(a.sin_port));
+  } else {
+    pt_run(ntohs(a.sin_port));
+  }
   // (nobody to ask: none opened)
   mb_host_set_browser_popup(NULL);
   [w close];
   mb_views_forget(9);
   mb_views_use(0);
+}
+
+static void run_browser_popups(void) { run_popup_server(NO); }
+static void run_browser_isolated(void) {
+  if (@available(macOS 11.0, *)) {
+    CHECK(mb_host_browser_caps() & 64);
+    WKUserContentController *uc = [WKUserContentController new];
+    MBNative *v = [MBNative new];
+    CHECK(browser_isolated_scripts(v, uc, YES, nil));
+    CHECK(!browser_isolated_scripts(v, uc, YES, nil));  // duplicate handler, installation refused
+    CHECK(!mb_host_view_open(5, u16(@"https://example.invalid/\n{\"isolated_preload_b64\":\"AA==\"}")));
+    CHECK(!mb_host_view_open(5, u16(@"https://example.invalid/\n{\"isolated_bridge\":1}")));
+    run_popup_server(YES);
+  }
 }
 
 static void run_browser_address_anywhere(void) { run_browser_address(NO); }
@@ -4170,6 +4240,7 @@ static const struct {
     C(4, run_browser_set_cookies),
     C(2, run_browser_delete_cookies),
     C(2, run_browser_popups),
+    C(2, run_browser_isolated),
     C(4, run_browser_focus_fullscreen_error),
     C(4, run_browser_address_anywhere),
     C(4, run_browser_address_public),

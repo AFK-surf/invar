@@ -146,6 +146,8 @@ static void vlog(NSString *fmt, ...) {
 // a browser's: the preload script of the popup its page is being asked of, where the app gave it one of its own
 // (view_tell 14, within the asking); nil: the browser's
 @property(nonatomic, copy) NSString *popupPreload;
+// Only the current popup ask can supply these settings. No isolated configuration comes from the opener.
+@property(nonatomic, copy) NSString *popupIsolated;
 // a browser's: cancelled download intents told to the app (`download`), and site media capture
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;
@@ -165,6 +167,13 @@ static void vlog(NSString *fmt, ...) {
 // handler (`browserBridge`), and scripts of the app's run in it (`browserBridged`: either asked); neither by default
 @property(nonatomic) BOOL browserBridge;
 @property(nonatomic) BOOL browserBridged;
+// Non-nil only for a browser with an isolated preload or callback. A page message cannot release this queue.
+@property(nonatomic, strong) NSMutableArray<NSString *> *isoScripts;
+@property(nonatomic) BOOL isoThere, isoBridge, isoHasDoc, isoPendingNav, isoCommittedWaiting;
+@property(nonatomic, copy) NSString *isoDocTok, *isoLeavingTok, *isoCommittedOrigin;
+@property(nonatomic, strong) NSMutableArray<NSString *> *isoRetiredTokens;
+@property(nonatomic, weak) WKNavigation *isoProvisionalNav;
+@property(nonatomic) uint64_t isoNavSeq;
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key

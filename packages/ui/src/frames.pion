@@ -373,6 +373,13 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
       fed = true
       continue
     }
+    match utf16::find(line, "VIEWISOSCRIPT ") {
+      Some(i) => {
+        scripts.push("iso " + utf16::exact_view(line, start=i + 14))
+        continue
+      }
+      None => ()
+    }
     match utf16::find(line, "VIEWSCRIPT ") {
       Some(i) => {
         scripts.push(utf16::exact_view(line, start=i + 11))

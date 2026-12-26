@@ -16,6 +16,9 @@
 //   void pt_mute(int32_t vid)            it muted, as the app does
 //   void pt_press(int32_t vid)           a person's button pressed on it, it alone placed or the last placed
 //   void pt_own_preload(int32_t vid, const char *js)   as it is asked of a window: its popup's own preload
+//   void pt_iso(int32_t vid, int op, const char *text)   send an isolated script (15) or popup settings (16)
+//   int pt_pending(int32_t vid)         how many isolated scripts are waiting
+//   int pt_enabled(int32_t vid)         whether an isolated world was requested
 //   void pt_drop(const char *partition)  a partition's data dropped
 //
 // and serves each connection on its loopback socket with pt_reply, the app's answers asked of pt_app.
@@ -23,6 +26,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include "host_bridge_page.h"
+
+#ifdef _WIN32
+static std::atomic<bool> pt_release{false};
+// The Windows runner streams matching lines from stdout while the test runs.
+#define PT_REPORT(...) printf("win_views_cookie_test: test_browser_popups " __VA_ARGS__)
+#else
+#include <stdatomic.h>
+static atomic_bool pt_release;
+#define PT_REPORT(...) fprintf(stderr, __VA_ARGS__)
+#endif
 
 // ---- the pages ----
 // Every page says where it is as it is read; what is asked of it after, its script told by the test (pt_tell).
@@ -33,6 +46,14 @@ static const char pt_page[] =
     "say('at '+location.host.replace(/:.*/,'')+location.pathname+location.search+' opener='+!!window.opener+"
     "' name='+window.name+' pre='+window.__pre+' cookie='+document.cookie+' sent=%s;');"
     "%s</script>";
+
+static void pt_delay(unsigned ms) {
+#ifdef _WIN32
+  Sleep(ms);
+#else
+  usleep(ms * 1000);
+#endif
+}
 
 static void pt_reply(pt_socket c) {
   char req[4096], out[4096], sent[512] = "";
@@ -58,11 +79,44 @@ static void pt_reply(pt_socket c) {
   sent[k] = 0;
   // (a sign-in's last page: its word said to who opened it, and its window closed by itself)
   const char *then = strncmp(req, "GET /done", 9) ? "" : "opener.postMessage('code=1','*');setTimeout(()=>window.close(),50);";
+  // A slow main resource (an opener has the window before document start), or a slow
+  // subresource (page messages arrive before the main frame finishes).
+  if (!strncmp(req, "GET /sly?slow ", 14)) pt_delay(750);
+  if (!strncmp(req, "GET /slow-cross", 15)) pt_delay(250);
+  if (!strncmp(req, "GET /pause ", 11) || !strncmp(req, "GET /slow-never", 15))
+    for (int i = 0; i < 2500 && !pt_release; i++) pt_delay(10);
+  if (!strncmp(req, "GET /empty204", 13)) {
+    const char *r204 = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    (void)send(c, r204, (int)strlen(r204), 0);
+    return;
+  }
+  if (!strncmp(req, "GET /dl", 7)) {
+    const char *rdl = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                      "Content-Disposition: attachment; filename=\"f.txt\"\r\n"
+                      "Content-Length: 4\r\nConnection: close\r\n\r\ndata";
+    (void)send(c, rdl, (int)strlen(rdl), 0);
+    return;
+  }
   char body[2048];
   snprintf(body, sizeof body, pt_page, sent, then);
+  if (!strncmp(req, "GET /stay", 9))
+    snprintf(body, sizeof body,
+             "<!doctype html><body><a id='slowlink' href='/slow-never'>slow</a>"
+             "<a id='dllink' href='/dl' download='f.txt'>dl</a>"
+             "<a id='zonelink' href='http://blocked.zone.example/out'>zone</a>"
+             "<script>if(window.invarHost)invarHost.post('page stay');</script>");
+  if (!strncmp(req, "GET /slow-cross", 15) || !strncmp(req, "GET /hide-origin", 16))
+    snprintf(body, sizeof body, "<!doctype html><body>cross</body>");
+  if (!strncmp(req, "GET /private ", 13))
+    snprintf(body, sizeof body, "<!doctype html><body>" HB_ISOLATED_PAGE "<iframe srcdoc='child'></iframe>");
+  if (!strncmp(req, "GET /waiting ", 13) || !strncmp(req, "GET /waiting?next ", 18))
+    snprintf(body, sizeof body, "<!doctype html><body><img src='/pause'><script>invarHost.post('page first')</script>");
+  if (!strncmp(req, "GET /remember ", 14) || !strncmp(req, "GET /away ", 10))
+    snprintf(body, sizeof body, "<!doctype html><body>" HB_ISOLATED_PAGE);
   int m = snprintf(out, sizeof out,
-                   "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: %d\r\n"
-                   "Connection: close\r\n\r\n%s", (int)strlen(body), body);
+                   "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: %s\r\nContent-Length: %d\r\n"
+                   "Connection: close\r\n\r\n%s", !strncmp(req, "GET /remember ", 14) ? "private, max-age=60" : "no-store",
+                   (int)strlen(body), body);
   (void)send(c, out, m, 0);
 }
 
@@ -74,6 +128,7 @@ typedef struct {
 } PtAsk;
 static PtAsk pt_asks[PT_MAX];
 static int pt_asked, pt_answer = 1, pt_closes_as_asked;
+static const char *pt_isolated;
 static const char *pt_preload;  // the next popups' own, NULL their opener's
 
 static int pt_app(int32_t opener, int32_t child, const char *q) {
@@ -87,6 +142,7 @@ static int pt_app(int32_t opener, int32_t child, const char *q) {
     a->q[n] = 0;
   }
   if (pt_preload) pt_own_preload(opener, pt_preload);
+  if (pt_isolated) pt_iso(opener, 16, pt_isolated);
   if (pt_closes_as_asked) pt_close(opener);
   return pt_answer;
 }
@@ -98,7 +154,7 @@ static int pt_waited;
     double pt_t0 = pt_now();                                            \
     while (!(cond) && pt_now() - pt_t0 < 25) pt_turn();                 \
     pt_waited = (cond) ? 1 : 0;                                         \
-    if (pt_now() - pt_t0 > 3) fprintf(stderr, "browser popup: %.1f s for %s\n", pt_now() - pt_t0, #cond); \
+    if (pt_now() - pt_t0 > 3) PT_REPORT("browser popup: %.1f s for %s\n", pt_now() - pt_t0, #cond); \
     PT_CHECK(cond);                                                     \
   } while (0)
 static void pt_rest(double secs) {
@@ -109,6 +165,29 @@ static char pt_url_buf[512];
 static const char *pt_url(int port, const char *host, const char *path) {
   snprintf(pt_url_buf, sizeof pt_url_buf, "http://%s:%d%s", host, port, path);
   return pt_url_buf;
+}
+
+static int pt_closed_port(void) {
+  pt_socket fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
+  int al = (int)sizeof a;
+  if (fd == INVALID_SOCKET) return 0;
+#else
+  socklen_t al = sizeof a;
+  if (fd < 0) return 0;
+#endif
+  int port = 0;
+  if (!bind(fd, (struct sockaddr *)&a, al) && !getsockname(fd, (struct sockaddr *)&a, &al)) port = ntohs(a.sin_port);
+#ifdef _WIN32
+  closesocket(fd);
+#else
+  close(fd);
+#endif
+  return port;
 }
 
 // A browser that asks of its windows, its page read (0: never).
@@ -124,7 +203,7 @@ static int32_t pt_app_page(int port, const char *more) {
 
 // Window `js` asked for by `v`'s page; the ask (its q empty: none came).
 static PtAsk pt_ask(int32_t v, const char *js) {
-  static const PtAsk none;
+  static const PtAsk none = {0, 0, {0}};
   int before = pt_asked;
   pt_tell(v, js);
   PT_WAIT(pt_asked > before);
@@ -151,10 +230,10 @@ static int pt_seq(PtAsk a) {
 static char pt_sly_buf[3072];
 static const char *pt_sly(const char *first, const char *then) {
   snprintf(pt_sly_buf, sizeof pt_sly_buf,
-           "{const H=[],F={post:t=>H.push(t),postMessage:t=>H.push(t),text:String},w=window.w=window.open('/sly');%s;"
+           "{const H=[],F={post:t=>H.push(t),postMessage:t=>H.push(t),text:String},w=window.w=window.open('/sly%s');%s;"
            "const t=setInterval(()=>{if(w.location.pathname!=='/sly'||w.document.readyState!=='complete')return;clearInterval(t);%s;"
            "setTimeout(()=>say('sly pre='+w.__pre+' heard='+H.some(x=>/s3cret/.test(x))),300)},50)}",
-           first, then);
+           pt_isolated ? "?slow" : "", first, then);
   return pt_sly_buf;
 }
 #define PT_SLY_STRINGIFY "{const J=w.JSON.stringify;w.JSON.stringify=function(){const s=J.apply(this,arguments);H.push(s);return s}}"
@@ -457,4 +536,298 @@ static void pt_run(int port) {
   pt_close(v);
   pt_rest(0.2);
   PT_STEP("over");
+}
+
+#define PT_ISOLATED "\"isolated_bridge\":true,\"isolated_preload_b64\":\"" HB_ISOLATED_B64 "\""
+#define PT_APP_WORD "\"isolated_said\":\""
+#define PT_PAGE_WORD "\"said\":\""
+
+// Two independent views, including one with no page-world APIs. Loading a subresource keeps
+// the first page waiting after its page script has already posted.
+static void pt_isolated_run(int port) {
+  PT_CHECK(mb_host_browser_caps() & 64);
+  PT_REPORT("isolated: waiting for the main frame on two navigations\n");
+  char arg[1536];
+  pt_release = 0;
+  snprintf(arg, sizeof arg, "%s\n{\"bridge\":true," PT_ISOLATED "}", pt_url(port, "127.0.0.1", "/waiting"));
+  int32_t v = pt_open(arg);
+  PT_CHECK(v > 0);
+  if (v <= 0) return;
+  pt_iso(v, 15, "invarHost.post('queued '+window.__app+' '+document.readyState)");
+  PT_WAIT(pt_said(v, PT_PAGE_WORD "page first"));
+  PT_CHECK(pt_pending(v) == 1 && !pt_said(v, PT_APP_WORD "queued"));
+  pt_release = 1;
+  PT_WAIT(pt_said(v, PT_APP_WORD "queued s3cret complete"));
+  PT_CHECK(!pt_said(v, PT_PAGE_WORD "queued") && !pt_said(v, PT_APP_WORD "page first"));
+  // The previous world is still alive in the turn that asks for a second document.
+  pt_release = 0;
+  pt_load(v, pt_url(port, "127.0.0.1", "/waiting?next"));
+  pt_iso(v, 15, "invarHost.post('next '+location.search+' '+document.readyState)");
+  PT_CHECK(pt_pending(v) == 1);
+  PT_WAIT(pt_said(v, PT_PAGE_WORD "page first") == 2);
+  PT_CHECK(pt_pending(v) == 1 && !pt_said(v, PT_APP_WORD "next "));
+  pt_release = 1;
+  PT_WAIT(pt_said(v, PT_APP_WORD "next ?next complete"));
+  PT_REPORT("isolated: opening the second view\n");
+  snprintf(arg, sizeof arg, "%s\n{" PT_ISOLATED "}", pt_url(port, "127.0.0.1", "/private"));
+#ifdef _WIN32
+  int32_t p = pt_open_other_window(arg);
+#else
+  int32_t p = pt_open(arg);
+#endif
+  PT_WAIT(pt_said(p, PT_APP_WORD "show /private false"));
+  PT_CHECK(pt_said(p, PT_APP_WORD "start ") == 1 && !pt_said(p, PT_PAGE_WORD));
+  snprintf(arg, sizeof arg, "\"origin\":\"http://127.0.0.1:%d\"", port);
+  PT_CHECK(pt_said(p, arg) >= 2 && pt_said(p, "\"main_frame\":true") >= 2);
+  pt_tell(p, "document.body.dataset.seen='unexpected'");
+  pt_iso(p, 15, "invarHost.post('private '+document.body.dataset.seen+' '+window.__app+' '+typeof ({}).isoValue)");
+  PT_WAIT(pt_said(p, PT_APP_WORD "private undefined|undefined|undefined|undefined s3cret undefined"));
+  PT_CHECK(!pt_said(v, "private undefined") && !pt_said(p, "queued s3cret"));
+  pt_close(v);
+  PT_REPORT("isolated: last view standing, sending 256 KiB\n");
+  pt_iso(p, 15, "invarHost.post('a'.repeat(262144)+'-end')");
+  PT_WAIT(pt_said(p, "-end\""));
+  char *big = (char *)malloc(262144 + 64);
+  if (big) {
+    strcpy(big, PT_APP_WORD);
+    size_t off = strlen(big);
+    memset(big + off, 'a', 262144);
+    strcpy(big + off + 262144, "-end\"");
+    PT_CHECK(pt_said(p, big) == 1);
+    free(big);
+  } else {
+    PT_CHECK(0);
+  }
+  pt_close(p);
+
+  // No popup relationships on the history pair. Check the restored world by both directions of
+  // the bridge (a runtime which evicts the page will install a fresh world on the return trip).
+  // window.pageRuns=(window.pageRuns||0)+1;window.pagePost=invarHost.post;
+  PT_REPORT("isolated: cross-site navigation and history\n");
+  snprintf(arg, sizeof arg, "%s\n{\"bridge\":true,\"preload_b64\":\""
+                            "d2luZG93LnBhZ2VSdW5zPSh3aW5kb3cucGFnZVJ1bnN8fDApKzE7d2luZG93LnBhZ2VQb3N0PWludmFySG9zdC5wb3N0Ow==\","
+                            PT_ISOLATED "}", pt_url(port, "127.0.0.1", "/remember"));
+  v = pt_open(arg);
+  PT_WAIT(pt_said(v, PT_APP_WORD "show /remember false"));
+  pt_iso(v, 15, "window.saved=37;invarHost.post('marked')");
+  PT_WAIT(pt_said(v, PT_APP_WORD "marked"));
+  snprintf(arg, sizeof arg, "location.href='%s'", pt_url(port, "localhost", "/away"));
+  pt_tell(v, arg);
+  PT_WAIT(pt_said(v, PT_APP_WORD "show /away false"));
+  pt_iso(v, 15, "invarHost.post('away '+location.hostname+' '+typeof window.saved)");
+  PT_WAIT(pt_said(v, PT_APP_WORD "away localhost undefined"));
+  snprintf(arg, sizeof arg, "\"origin\":\"http://localhost:%d\"", port);
+  PT_CHECK(pt_said(v, arg) >= 2);
+  pt_tell(v, "history.back()");
+  PT_WAIT(pt_said(v, PT_APP_WORD "show /remember ") == 2);
+  int restored = pt_said(v, PT_APP_WORD "show /remember true");
+  pt_iso(v, 15, "invarHost.post('back '+location.hostname+' '+window.saved+' '+window.__app)");
+  PT_WAIT(pt_said(v, restored ? PT_APP_WORD "back 127.0.0.1 37 s3cret" : PT_APP_WORD "back 127.0.0.1 undefined s3cret"));
+  int starts = pt_said(v, PT_APP_WORD "start ");
+  pt_tell(v, "document.open();document.write('<body>again');document.close();invarHost.post('written '+pageRuns)");
+  PT_WAIT(pt_said(v, PT_PAGE_WORD "written 1") || pt_said(v, PT_PAGE_WORD "written 2"));
+  pt_iso(v, 15, "invarHost.post('rewrite '+document.body.textContent+' '+window.__app)");
+  PT_WAIT(pt_said(v, PT_APP_WORD "rewrite again s3cret"));
+  PT_REPORT("isolated history: pageshow.persisted=%d, document.open extra preload runs: page=%d isolated=%d\n",
+            restored, pt_said(v, PT_PAGE_WORD "written 2"), pt_said(v, PT_APP_WORD "start ") - starts);
+  // The two global names are independent. A page's own replacement leaves its saved function intact.
+  pt_tell(v, "{let calls=0;Object.defineProperty(globalThis,'invarHost',{value:{post(){calls++}}});"
+             "invarHost.post('via global');pagePost('saved page post '+calls)}");
+  PT_WAIT(pt_said(v, PT_PAGE_WORD "saved page post 1"));
+  pt_iso(v, 15, "invarHost.post('own global '+window.__app)");
+  PT_WAIT(pt_said(v, PT_APP_WORD "own global s3cret"));
+  PT_CHECK(!pt_said(v, "via global") && !pt_said(v, PT_PAGE_WORD "own global"));
+  PT_REPORT("page global replaced=%d, saved page post=%d, isolated post=%d\n",
+            !pt_said(v, "via global"), pt_said(v, PT_PAGE_WORD "saved page post 1"), pt_said(v, PT_APP_WORD "own global s3cret"));
+  pt_close(v);
+
+  // The opener changes the new window immediately. Each of the three changes is confined to
+  // its page world. Exercise the preload and a later app script in the very same window.
+  v = pt_app_page(port, "," PT_ISOLATED);
+  if (!v) return;
+  const char *changes[] = {
+      PT_SLY_STRINGIFY,
+      "Object.defineProperty(w,'invarHost',{value:F});w.__invarIsoPost=F.post",
+      "Object.defineProperty(w,'__app',{value:'page'});w.Object.prototype.isoValue='page'"};
+  for (int i = 0; i < 3; i++) {
+    PT_REPORT("isolated: slow popup %d of 3\n", i + 1);
+    pt_preload = "window.__pre=JSON.stringify(2);window.__first=location.pathname+' '+document.readyState+' body='+!!document.body";
+    // Prefix the same isolated preload with a report from the document in which it actually ran:
+    // invarHost.post('phase '+location.pathname+' '+document.readyState+' body='+!!document.body);
+    pt_isolated = "{\"isolated_bridge\":true,\"isolated_preload_b64\":\""
+                  "aW52YXJIb3N0LnBvc3QoJ3BoYXNlICcrbG9jYXRpb24ucGF0aG5hbWUrJyAnK2RvY3VtZW50LnJlYWR5U3RhdGUrJyBib2R5PScr"
+                  "ISFkb2N1bWVudC5ib2R5KTsg" HB_ISOLATED_B64 "\"}";
+    p = pt_ask(v, pt_sly(changes[i], "say('page start '+w.__first+' json='+H.includes('2')+' bridge='+(w.invarHost===F)"
+                                     "+' marker='+(w.__app==='page'))")).child;
+    pt_isolated = NULL;
+    pt_preload = NULL;
+    // A popup may keep its initial empty window. Wait for the opener to observe the final document.
+    PT_WAIT(pt_said(v, "sly pre=") == i + 1);
+    PT_CHECK(pt_said(p, PT_APP_WORD "start {\\\"v\\\":\\\"s3cret\\\"}") && !pt_said(p, PT_PAGE_WORD "start "));
+    PT_REPORT("popup %d: preload messages=%d, about:blank=%d, /sly=%d, /sly before body=%d\n", i + 1,
+              pt_said(p, PT_APP_WORD "start "), pt_said(p, PT_APP_WORD "phase blank "),
+              pt_said(p, PT_APP_WORD "phase /sly "), pt_said(p, PT_APP_WORD "phase /sly loading body=false"));
+    pt_iso(p, 15, "invarHost.post('later '+JSON.stringify(window.__app)+' '+typeof ({}).isoValue)");
+    PT_WAIT(pt_said(p, PT_APP_WORD "later \\\"s3cret\\\" undefined"));
+    PT_CHECK(!pt_said(v, "heard=true") && !pt_said(v, PT_APP_WORD "later "));
+    PT_REPORT("popup %d: page change observed=%d, isolated reply=%d, opener heard marker=%d\n", i + 1,
+              pt_said(v, i == 0 ? "json=true" : i == 1 ? "bridge=true" : "marker=true"),
+              pt_said(p, PT_APP_WORD "later "), pt_said(v, "heard=true"));
+    if (i == 0) {
+      PT_CHECK(pt_said(v, "page start ") == 1 && pt_said(v, "sly pre=2") == 1);
+      PT_REPORT("slow popup: page started on /sly=%d, page JSON changed=%d, isolated marker seen=%d, isolated reply=%d\n",
+                pt_said(v, "page start /sly"), pt_said(v, "json=true"), pt_said(v, "heard=true"), pt_said(p, PT_APP_WORD "later "));
+      PT_REPORT("page preload: about:blank=%d, /sly before body=%d\n",
+                pt_said(v, "page start blank "), pt_said(v, "page start /sly loading body=false"));
+      pt_tell(p, "say('page sees '+typeof window.__app+' '+typeof window.__invarIsoPost)");
+      PT_WAIT(pt_said(p, PT_PAGE_WORD "page sees undefined undefined"));
+      int32_t nested = pt_ask(p, "window.open('/nested')").child;
+      PT_WAIT(pt_said(nested, "at 127.0.0.1/nested"));
+      PT_CHECK(!pt_enabled(nested) && !pt_said(nested, PT_APP_WORD));
+      pt_close(nested);
+    }
+    pt_close(p);
+  }
+  p = pt_ask(v, "window.open('/plain')").child;
+  PT_WAIT(pt_said(p, "at 127.0.0.1/plain"));
+  PT_CHECK(!pt_enabled(p) && !pt_said(p, PT_APP_WORD));
+  pt_close(p);
+  pt_close(v);
+
+  // Non-document-changing navigations must not lock out the isolated script queue on the staying page.
+  PT_REPORT("isolated: non-document-changing navigations release queue on staying page\n");
+  int closed_port = pt_closed_port();
+  PT_CHECK(closed_port > 0);
+  snprintf(arg, sizeof arg, "%s\n{\"bridge\":true,\"leave_zones\":[\"zone.example\"]," PT_ISOLATED "}",
+           pt_url(port, "127.0.0.1", "/stay"));
+  v = pt_open(arg);
+  PT_CHECK(v > 0);
+  if (v > 0) {
+    PT_WAIT(pt_said(v, PT_APP_WORD "show /stay false"));
+    // 1a. Link click followed by stop_loading()
+    pt_release = 0;
+    pt_tell(v, "document.getElementById('slowlink').click()");
+    pt_rest(0.15);
+    pt_control(v, 12, 0);
+    pt_iso(v, 15, "invarHost.post('after-click-stop '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-click-stop /stay"));
+    pt_release = 1;
+    // 1b. load() followed by stop_loading()
+    pt_release = 0;
+    pt_load(v, pt_url(port, "127.0.0.1", "/slow-never"));
+    pt_iso(v, 15, "invarHost.post('after-load-stop '+location.pathname)");
+    pt_rest(0.15);
+    pt_control(v, 12, 0);
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-load-stop /stay"));
+    pt_release = 1;
+    // 2a. <a download> click
+    pt_tell(v, "document.getElementById('dllink').click()");
+    pt_rest(0.15);
+    pt_iso(v, 15, "invarHost.post('after-dl-link '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-dl-link /stay"));
+    // 2b. load() to Content-Disposition: attachment
+    pt_load(v, pt_url(port, "127.0.0.1", "/dl"));
+    pt_iso(v, 15, "invarHost.post('after-dl-load '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-dl-load /stay"));
+    // 3. HTTP 204 No Content
+    pt_load(v, pt_url(port, "127.0.0.1", "/empty204"));
+    pt_iso(v, 15, "invarHost.post('after-204 '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-204 /stay"));
+    // 4. Connection refused / provisional load failure
+    pt_load(v, pt_url(closed_port, "127.0.0.1", "/down"));
+#ifndef _WIN32
+    pt_iso(v, 15, "invarHost.post('after-refused '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-refused /stay"));
+#else
+    // WebView2 commits its own error page on connection refused; recovering to /stay must work cleanly.
+    pt_rest(1.5);
+    pt_load(v, pt_url(port, "127.0.0.1", "/stay"));
+    pt_iso(v, 15, "invarHost.post('after-refused '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-refused /stay"));
+#endif
+    // 5. Same-document fragment navigation load("...#part")
+    pt_load(v, pt_url(port, "127.0.0.1", "/stay#part"));
+    pt_iso(v, 15, "invarHost.post('after-hash '+location.pathname+location.hash)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-hash /stay#part"));
+    // 6. SPA history.pushState + go_back() / go_forward()
+    pt_iso(v, 15, "history.pushState({},'','/stay-spa');invarHost.post('spa-pushed '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "spa-pushed /stay-spa"));
+    pt_control(v, 5, 0);
+    pt_iso(v, 15, "invarHost.post('after-spa-back '+location.pathname+location.hash)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-spa-back /stay#part"));
+    pt_control(v, 6, 0);
+    pt_iso(v, 15, "invarHost.post('after-spa-fwd '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-spa-fwd /stay-spa"));
+    // 7a. load() blocked by leave_zones
+    pt_load(v, "http://blocked.zone.example/out");
+    pt_iso(v, 15, "invarHost.post('after-zone-load '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-zone-load /stay-spa"));
+    PT_CHECK(pt_said(v, "\"leave\":\"http://blocked.zone.example/out\"") >= 1);
+    // 7b. Link click blocked by leave_zones
+    pt_tell(v, "document.getElementById('zonelink').click()");
+    pt_iso(v, 15, "invarHost.post('after-zone-click '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-zone-click /stay-spa"));
+    // 8. reload() still gates and runs on the reloaded document
+    pt_control(v, 7, 0);
+    pt_iso(v, 15, "invarHost.post('after-reload '+location.pathname)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "after-reload /stay-spa"));
+    pt_close(v);
+  }
+
+  // Preload-only (isolated_bridge=false) also recovers after same-doc fragment & stop_loading.
+  PT_REPORT("isolated: preload-only without isolated_bridge\n");
+  snprintf(arg, sizeof arg, "%s\n{\"bridge\":true,\"isolated_preload_b64\":\"" HB_ISOLATED_ONLY_B64 "\"}",
+           pt_url(port, "127.0.0.1", "/stay"));
+  v = pt_open(arg);
+  PT_CHECK(v > 0);
+  if (v > 0) {
+    PT_WAIT(pt_said(v, PT_PAGE_WORD "page stay"));
+    pt_load(v, pt_url(port, "127.0.0.1", "/stay#p2"));
+    pt_iso(v, 15, "document.body.dataset.isoOnly=window.__isoOnly+':'+location.hash");
+    pt_tell(v, "setTimeout(()=>invarHost.post('only '+document.body.dataset.isoOnly),200)");
+    PT_WAIT(pt_said(v, PT_PAGE_WORD "only ok:#p2"));
+    pt_close(v);
+  }
+
+  // Same-site and cross-site slow navigation: outgoing document's pagehide post must never flush
+  // the new navigation's queued isolated script onto the old page, while still delivering pagehide.
+  PT_REPORT("isolated: slow navigation pagehide does not flush onto old doc\n");
+  snprintf(arg, sizeof arg, "%s\n{\"isolated_bridge\":true,\"isolated_preload_b64\":\"" HB_ISOLATED_PAGEHIDE_B64 "\"}",
+           pt_url(port, "127.0.0.1", "/hide-origin?i=0"));
+  v = pt_open(arg);
+  PT_CHECK(v > 0);
+  if (v > 0) {
+    PT_WAIT(pt_said(v, PT_APP_WORD "show 127.0.0.1/hide-origin false"));
+    // Same-site slow navigation: pagehide runs in the same renderer before commit on every engine.
+    pt_load(v, pt_url(port, "127.0.0.1", "/slow-cross?same=0"));
+    pt_iso(v, 15, "invarHost.post('same-landed '+location.pathname+location.search)");
+    PT_WAIT(pt_said(v, PT_APP_WORD "same-landed /slow-cross?same=0\""));
+    PT_CHECK(pt_said(v, PT_APP_WORD "same-landed /hide-origin") == 0 &&
+             pt_said(v, PT_APP_WORD "same-landed /slow-cross?same=0\"") == 1);
+    PT_WAIT(pt_said(v, PT_APP_WORD "bye 127.0.0.1/hide-origin\"") >= 1);
+    // Cross-site slow navigation (10 rounds): never flush onto the outgoing origin.
+    for (int i = 0; i < 10; i++) {
+      const char *from_host = (i % 2 == 0) ? "127.0.0.1" : "localhost";
+      const char *to_host = (i % 2 == 0) ? "localhost" : "127.0.0.1";
+      char target[256], script[256], ok_word[128], bad_word[128], bye_word[128];
+      snprintf(target, sizeof target, "/slow-cross?i=%d", i);
+      snprintf(script, sizeof script, "invarHost.post('landed %d '+location.hostname)", i);
+      snprintf(ok_word, sizeof ok_word, PT_APP_WORD "landed %d %s\"", i, to_host);
+      snprintf(bad_word, sizeof bad_word, PT_APP_WORD "landed %d %s\"", i, from_host);
+      snprintf(bye_word, sizeof bye_word, PT_APP_WORD "bye %s/", from_host);
+      int bye_before = pt_said(v, bye_word);
+      pt_load(v, pt_url(port, to_host, target));
+      pt_iso(v, 15, script);
+      PT_WAIT(pt_said(v, ok_word));
+      PT_CHECK(pt_said(v, bad_word) == 0 && pt_said(v, ok_word) == 1);
+#ifndef _WIN32
+      // WebView2's single-target page CDP session detaches the swapped-out RenderFrameHost before
+      // cross-process Unload() runs pagehide; same-site pagehide delivery is verified above.
+      PT_WAIT(pt_said(v, bye_word) > bye_before);
+#else
+      (void)bye_before;
+#endif
+    }
+    pt_close(v);
+  }
 }

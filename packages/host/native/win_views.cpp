@@ -806,18 +806,18 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   }
   // (a browser's address, and its settings past a line break: ui's browser_settings, `partition` and `leave_zones`)
   std::wstring first = kind == 5 ? wstr(arg) : std::wstring();
-  std::string partition, preload;
+  std::string partition, preload, iso_preload;
   std::vector<std::string> zones;
   mb_browser_opts bopts = {};
   size_t nl = first.find(L'\n');
   if (nl != std::wstring::npos) {
     std::string json = utf8(first.c_str() + nl + 1, (int)(first.size() - nl - 1));
     first.resize(nl);
-    char *part = NULL, **zs = NULL, *pre = NULL;
+    char *part = NULL, **zs = NULL, *pre = NULL, *iso = NULL;
     size_t nz = 0, pre_len = 0;
     // (read whole or refused: browser_settings.h; a NUL in it, which would end the C string short, refused too)
     if (json.find('\0') != std::string::npos ||
-        !mb_browser_settings_ex(json.c_str(), &part, &zs, &nz, &bopts, &pre, &pre_len)) {
+        !mb_browser_settings_ex(json.c_str(), &part, &zs, &nz, &bopts, &pre, &pre_len, &iso)) {
       vlog("view: browser refused its settings");
       return 0;
     }
@@ -826,6 +826,8 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     mb_browser_settings_free(part, zs, nz);
     if (pre) preload.assign(pre, pre_len);
     free(pre);
+    if (iso) iso_preload = iso;
+    free(iso);
   }
   if (kind == 5 && !browser_addr_ok(first)) {
     vlog("view: browser refused its first address");
@@ -856,6 +858,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->opts = bopts;
     v->user_muted = (bopts.muted != 0);
     v->preload = preload;
+    v->iso_preload = std::move(iso_preload);
     // (a partition being deleted from the device: the run's InPrivate profile of it, never the folder being deleted)
     if (v->opts.persistent && kept_being_deleted(partition)) {
       v->opts.persistent = 0;
@@ -984,6 +987,9 @@ extern "C" void mb_host_view_close(int32_t vid) {
   }
   v->audio_playing = false;
   if (v->web) v->muted = true;
+  v->iso_receivers.clear();
+  v->iso_scripts.clear();
+  forget_isolated(v);
   deny_pending_media(v, false);
   if (v->ctl) v->ctl->Close();
   destroy_hidden_parent(v);
@@ -1064,23 +1070,52 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   if ((v->kind != 3 && v->kind != 5) || !v->web) return;
   BOOL can = FALSE;
   switch (op) {
-    case 5: resume_view(v); if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
-    case 6: resume_view(v); if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
+    case 5:
+      resume_view(v);
+      if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) {
+        if (wants_isolated(v)) {
+          v->iso_load_asked = true;
+          iso_begin_nav(v, 0);
+        }
+        if (FAILED(v->web->GoBack()) && wants_isolated(v)) iso_restore_staying_doc(v);
+      }
+      break;
+    case 6:
+      resume_view(v);
+      if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) {
+        if (wants_isolated(v)) {
+          v->iso_load_asked = true;
+          iso_begin_nav(v, 0);
+        }
+        if (FAILED(v->web->GoForward()) && wants_isolated(v)) iso_restore_staying_doc(v);
+      }
+      break;
     case 7:
       resume_view(v);
+      if (wants_isolated(v)) {
+        v->iso_load_asked = true;
+        iso_begin_nav(v, 0);
+      }
       // (past the cache: only its DevTools protocol has it; a browser that refuses it reloads all the same)
       if (value == 0.0 ||
           FAILED(v->web->CallDevToolsProtocolMethod(L"Page.reload", L"{\"ignoreCache\":true}",
                                                     Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
                                                         [vid](HRESULT r, LPCWSTR) -> HRESULT {
                                                           View *v = find(vid);
-                                                          if (FAILED(r) && v && !v->closed && v->web) v->web->Reload();
+                                                          if (FAILED(r) && v && !v->closed && v->web &&
+                                                              FAILED(v->web->Reload()) && wants_isolated(v))
+                                                            iso_restore_staying_doc(v);
                                                           return S_OK;
                                                         })
-                                                        .Get())))
-        v->web->Reload();
+                                                        .Get()))) {
+        if (FAILED(v->web->Reload()) && wants_isolated(v)) iso_restore_staying_doc(v);
+      }
       break;
-    case 12: v->web->Stop(); break;  // (its load stopped: what came of it stays)
+    case 12:
+      v->web->Stop();  // (its load stopped: what came of it stays)
+      if (wants_isolated(v) && !v->loading && (v->iso_wait_for_commit || v->iso_load_asked))
+        iso_restore_staying_doc(v);
+      break;
   }
 }
 
@@ -1190,6 +1225,17 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
   // the preload script of the popup being asked of, its own ("" none) instead of this browser's (popup_asked)
   if (what == 14) {
     if (v->kind == 5) v->popup_preload_own = true, v->popup_preload = utf8(t.c_str());
+    return;
+  }
+  if (what == 15) {
+    if (wants_isolated(v) && !v->closed && !v->failed) {
+      v->iso_scripts.push_back(std::move(t));
+      run_scripts(v);
+    }
+    return;
+  }
+  if (what == 16) {
+    if (v->kind == 5) v->popup_isolated = utf8(t.c_str(), (int)t.size());
     return;
   }
   if (what == 12) {

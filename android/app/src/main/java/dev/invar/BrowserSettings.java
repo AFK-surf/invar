@@ -246,7 +246,7 @@ final class BrowserSettings {
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
         for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask", "dialog_ask",
-                "background_playback", "muted", "bridge"})
+                "background_playback", "muted", "bridge", "isolated_bridge"})
             if (o.containsKey(f) && !(o.get(f) instanceof Boolean)) return null;
         long bg = 0;
         boolean hasBg = o.containsKey("bg");
@@ -258,6 +258,9 @@ final class BrowserSettings {
         if (o.containsKey("user_agent_app") && !(uao instanceof String)) return null;
         String userAgentApp = uao == null ? "" : (String) uao;
         if (!uaAppOk(userAgentApp)) return null;
+        // No isolated script world here. Refuse the view before creating any page scripts.
+        if (Boolean.TRUE.equals(o.get("isolated_bridge"))
+                || (o.containsKey("isolated_preload_b64") && !"".equals(o.get("isolated_preload_b64")))) return null;
         String preload = "";
         if (o.containsKey("preload_b64")) {
             Object pb = o.get("preload_b64");

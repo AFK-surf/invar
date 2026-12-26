@@ -123,14 +123,20 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     }
     set_browser_error(v, L"", 0);
     // (none made yet, or its first page held for its document-start scripts: asked for as its first)
-    if (!v->web || !v->gate.fired) {
+    if (!v->web || !v->gate.fired || v->iso_attaching) {
       v->start = u;
       // (its browser still waits for what the last one left, past its limit: said as before)
       if (kept_late(v)) kept_say_late(v);
       return;
     }
     resume_view(v);
-    v->web->Navigate(u.c_str());
+    // A script given immediately after load belongs to the next document, even before
+    // NavigationStarting arrives. The old world's last message cannot let it run.
+    if (wants_isolated(v)) {
+      v->iso_load_asked = true;
+      iso_begin_nav(v, 0);
+    }
+    if (FAILED(v->web->Navigate(u.c_str())) && wants_isolated(v)) iso_restore_staying_doc(v);
     return;
   }
   // (a site that failed (its web view let go of, or none made) loads nothing)

@@ -1357,6 +1357,54 @@ static void test_page_key_close_view_no_uaf(void) {
   }
 }
 
+static void *fake_iso_script_fn(const char *s, int a, int b, const char *w, const char *const *al, const char *const *bl) {
+  (void)s, (void)a, (void)b, (void)w, (void)al, (void)bl;
+  return NULL;
+}
+static gboolean fake_iso_reg_fn(void *ucm, const char *n, const char *w) {
+  (void)ucm, (void)n, (void)w;
+  return FALSE;
+}
+static void fake_iso_eval_fn(void *web, const char *js, gssize n, const char *w, const char *u, GCancellable *c,
+                             GAsyncReadyCallback cb, gpointer d) {
+  (void)web, (void)js, (void)n, (void)w, (void)u, (void)c, (void)cb, (void)d;
+}
+static GBytes *fake_iso_bytes_fn(void *val) {
+  (void)val;
+  return NULL;
+}
+
+static void test_isolated_caps_probe(void) {
+  int saved_state = wk_state;
+  void *(*saved_script)(const char *, int, int, const char *, const char *const *, const char *const *) =
+      wk.webkit_user_script_new_for_world;
+  gboolean (*saved_reg)(void *, const char *, const char *) =
+      wk.webkit_user_content_manager_register_script_message_handler;
+  void (*saved_eval)(void *, const char *, gssize, const char *, const char *, GCancellable *, GAsyncReadyCallback,
+                     gpointer) = wk.webkit_web_view_evaluate_javascript;
+  GBytes *(*saved_bytes)(void *) = wk_jsc_to_bytes;
+
+  // When WebKitGTK failed to load (wk_state < 0), isolated world bit 64 must be cleared.
+  wk_state = -1;
+  assert((mb_host_browser_caps() & 64) == 0);
+
+  // When WebKitGTK loaded (wk_state > 0), bit 64 requires all four isolated-world symbols including jsc_value_to_string_as_bytes.
+  wk_state = 1;
+  wk.webkit_user_script_new_for_world = fake_iso_script_fn;
+  wk.webkit_user_content_manager_register_script_message_handler = fake_iso_reg_fn;
+  wk.webkit_web_view_evaluate_javascript = fake_iso_eval_fn;
+  wk_jsc_to_bytes = NULL;
+  assert((mb_host_browser_caps() & 64) == 0);
+  wk_jsc_to_bytes = fake_iso_bytes_fn;
+  assert((mb_host_browser_caps() & 64) == 64);
+
+  wk_state = saved_state;
+  wk.webkit_user_script_new_for_world = saved_script;
+  wk.webkit_user_content_manager_register_script_message_handler = saved_reg;
+  wk.webkit_web_view_evaluate_javascript = saved_eval;
+  wk_jsc_to_bytes = saved_bytes;
+}
+
 int main(void) {
   // (first, in a child of its own: a real WebKitGTK 6.0 where there is one and a display, else one line saying why not)
   if (live_unbridged_webkit_probe()) return 1;
@@ -1369,6 +1417,7 @@ int main(void) {
   test_linux_async_cookies();
   test_defer_first_frame();
   test_page_key_close_view_no_uaf();
+  test_isolated_caps_probe();
   printf("linux_grab_page_test: ok\n");
   return 0;
 }

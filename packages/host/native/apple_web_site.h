@@ -345,6 +345,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
 void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   MBNative *v = views[@(vid)];
   if (v && v.kind == 5) {
+    if (!v.web) return;  // installation failed, keep the error and never navigate
     // (an http(s) address only, as the app checked: refused here too)
     NSString *s = mb_ns_from_string(path);
     NSURL *u = [NSURL URLWithString:s];

@@ -11,6 +11,10 @@ static void *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus, *kBrowserAud
 @interface MBNative (Web)
 - (void)say:(NSDictionary *)event;
 - (void)runScripts;
+- (void)runIsoScripts;
+- (void)isoBeginNav;
+- (void)isoRetireLeaving;
+- (void)isoRestoreStayingDoc;
 - (void (^)(WKNavigationActionPolicy))heedsLoad:(WKNavigationAction *)a answer:(void (^)(WKNavigationActionPolicy))decide;
 - (void)grabPage;
 - (void)refreshSnap;
@@ -80,7 +84,7 @@ static NSString *browser_error_kind_str(NSInteger kind) {
 static void set_page_muted(WKWebView *wv, BOOL muted);
 static void sync_page_media(MBNative *v);
 static NSString *mb_browser_rule(NSURL *u);
-static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload);
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload, NSString *isolated);
 
 // Whether `u` is a page another made itself (`blob:` of an http(s) origin).
 static BOOL mb_popup_blob(NSURL *u) {
@@ -192,6 +196,11 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
         }
         return YES;
       }
+      if ([path isEqualToString:@"loading"]) {
+        if (!self.web.isLoading && !self.isoProvisionalNav && (self.isoPendingNav || self.loadAsked)) {
+          [self isoRestoreStayingDoc];
+        }
+      }
       // (`URL` changed says nothing of a commit: it is a navigation's as it is asked for, before it is told started.
       // The document's own is read as the app asks: settleAddress)
     }
@@ -208,10 +217,15 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
 - (void (^)(WKNavigationActionPolicy))heedsLoad:(WKNavigationAction *)a answer:(void (^)(WKNavigationActionPolicy))decide {
   [self settleAddress];
   // (the load the app asked for, if this is it: not let go anywhere, WebKit tells its delegate nothing more of it)
-  if (!self.loadAsked || ![a.request.URL isEqual:self.web.URL]) return decide;
+  BOOL matched = self.loadAsked && [a.request.URL isEqual:self.web.URL];
+  if (!matched && !self.isoScripts) return decide;
   return ^(WKNavigationActionPolicy p) {
-    if (p != WKNavigationActionPolicyAllow) self.loadAsked = NO;
     decide(p);
+    if (p != WKNavigationActionPolicyAllow) {
+      if (matched || !self.web.isLoading) self.loadAsked = NO;
+      if (self.isoScripts && (self.isoPendingNav || self.loadAsked) && !self.web.isLoading)
+        [self isoRestoreStayingDoc];
+    }
   };
 }
 
@@ -326,15 +340,16 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     NSString *cd = [(NSHTTPURLResponse *)r.response valueForHTTPHeaderField:@"Content-Disposition"];
     attachment = mb_download_is_attachment(cd.UTF8String) != 0;
   }
-  if (r.canShowMIMEType && !attachment) {
-    decide(WKNavigationResponsePolicyAllow);
-    return;
-  }
-  // (a 204 with no attachment: no content at all, nothing a person would download: cancelled, never told, as Linux's)
+  // (a 204 with no attachment: no content at all, nothing a person would download: cancelled, never told, as Linux's;
+  // checked before canShowMIMEType because CFNetwork defaults an empty 204 response to text/plain)
   if (!attachment && [r.response isKindOfClass:NSHTTPURLResponse.class] &&
       ((NSHTTPURLResponse *)r.response).statusCode == 204) {
     vlog(@"view %d: an empty answer (204) cancelled", self.vid);
     decide(WKNavigationResponsePolicyCancel);
+    return;
+  }
+  if (r.canShowMIMEType && !attachment) {
+    decide(WKNavigationResponsePolicyAllow);
     return;
   }
 #if TARGET_OS_OSX
@@ -570,7 +585,10 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (f.y && isfinite(f.y.doubleValue)) q[@"y"] = f.y;
   if (![(a.request.HTTPMethod.uppercaseString ?: @"GET") isEqualToString:@"GET"]) q[@"form"] = @YES;
   int32_t child = popup_vid();
+  self.popupIsolated = nil;
   int32_t answer = popup_ask(self.vid, child, q);
+  NSString *isolated = self.popupIsolated;
+  self.popupIsolated = nil;
   NSString *preload = self.popupPreload ?: self.preload;
   self.popupPreload = nil;
   // (closed by the app as it was asked: nothing is opened from it)
@@ -586,9 +604,13 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     vlog(@"view %d: browser new window %@", self.vid, answer < 0 ? @"not opened: the app could not be asked" : @"not opened");
     return YES;
   }
-  MBNative *v = popup_browser(self, c, blob ? u : @"", preload);
+  MBNative *v = popup_browser(self, c, blob ? u : @"", preload, isolated);
   *out = v.web;
   popup_made(v, child);
+  if (!v.web) {
+    [v say:@{@"popup_failed" : v.pageError}];
+    return YES;
+  }
   // (heard as a frame begins, its page's window given by then)
   [v say:@{@"popup_made" : @YES}];
   vlog(@"view %d: browser popup of view %d", child, self.vid);
@@ -682,6 +704,41 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (self.kind != 5) return;
   [self settleAddress];
   self.loadAsked = YES;
+  [self isoBeginNav];
+}
+
+- (void)isoBeginNav {
+  if (!self.isoScripts) return;
+  self.isoNavSeq++;
+  if (!self.isoLeavingTok.length && self.isoDocTok.length) self.isoLeavingTok = self.isoDocTok;
+  self.isoPendingNav = YES;
+  self.isoThere = NO;
+}
+
+- (void)isoRetireToken:(NSString *)tok {
+  if (!tok.length) return;
+  if (!self.isoRetiredTokens) self.isoRetiredTokens = [NSMutableArray new];
+  if (![self.isoRetiredTokens containsObject:tok]) {
+    if (self.isoRetiredTokens.count >= 32) [self.isoRetiredTokens removeObjectAtIndex:0];
+    [self.isoRetiredTokens addObject:tok];
+  }
+}
+
+- (void)isoRetireLeaving {
+  if (!self.isoLeavingTok.length) return;
+  [self isoRetireToken:self.isoLeavingTok];
+  if ([self.isoDocTok isEqualToString:self.isoLeavingTok]) self.isoDocTok = nil;
+  self.isoLeavingTok = nil;
+}
+
+- (void)isoRestoreStayingDoc {
+  if (!self.isoScripts || self.closed || !self.isoHasDoc || self.isoCommittedWaiting) return;
+  self.loadAsked = NO;
+  self.isoPendingNav = NO;
+  self.isoLeavingTok = nil;
+  self.documentOwnsURL = YES;
+  self.isoThere = YES;
+  [self runIsoScripts];
 }
 
 - (BOOL)browserIsVisibleNow {
@@ -777,6 +834,15 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
 #endif
   self.pageIcon = @"";
   self.iconGen++;
+  [self isoRetireToken:self.isoDocTok];
+  self.isoDocTok = nil;
+  self.isoLeavingTok = nil;
+  self.isoCommittedOrigin = nil;
+  self.isoProvisionalNav = nil;
+  self.isoThere = NO;
+  self.isoHasDoc = NO;
+  self.isoPendingNav = NO;
+  self.isoCommittedWaiting = NO;
   [self setBrowserError:@"the page's process ended" kind:3];
   vlog(@"view %d: browser page's process ended", self.vid);
   mb_host_request_frame();
@@ -794,6 +860,8 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (self.kind == 5) {
     self.documentOwnsURL = NO;
     self.loadAsked = NO;
+    self.isoProvisionalNav = n;
+    [self isoBeginNav];
     self.goingURL = wv.URL.absoluteString ?: @"";
     [self setBrowserError:@"" kind:0];
   }
@@ -817,8 +885,16 @@ static NSString *const kBrowserIconJS =
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
   if (self.kind == 5 && !self.closed) {
+    if (self.isoProvisionalNav == n) self.isoProvisionalNav = nil;
+    [self isoRetireLeaving];
+    self.isoPendingNav = NO;
+    self.isoHasDoc = YES;
+    self.isoCommittedWaiting = YES;
     self.documentOwnsURL = YES;
     [self settleAddress];
+    char orig[300];
+    const char *cu = self.committedURL.UTF8String;
+    self.isoCommittedOrigin = cu && *cu ? @(mb_browser_origin(cu, orig, sizeof orig)) : nil;
     self.pageIcon = @"";
     self.iconGen++;
     [self dismissDialogs:YES];
@@ -851,6 +927,23 @@ static NSString *const kBrowserIconJS =
                    mb_host_request_frame();
                  }
                }];
+  }
+}
+
+- (void)runIsoScripts {
+  if (!self.isoThere || !self.isoScripts.count || !self.web || self.closed) return;
+  if (@available(macOS 11.0, iOS 14.0, *)) {
+    WKContentWorld *world = [WKContentWorld worldWithName:@"invar-app"];
+    int32_t vid = self.vid;
+    for (NSString *js in self.isoScripts)
+      [self.web evaluateJavaScript:js
+                           inFrame:nil
+                    inContentWorld:world
+                 completionHandler:^(id res, NSError *err) {
+                   (void)res;
+                   if (err) vlog(@"view %d: isolated script failed: %@ %ld", vid, err.domain ?: @"none", (long)err.code);
+                 }];
+    [self.isoScripts removeAllObjects];
   }
 }
 
@@ -915,11 +1008,19 @@ static NSString *new_audio_token(void) {
 }
 
 - (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n {
+  if (self.isoProvisionalNav == n) self.isoProvisionalNav = nil;
   self.there = YES;
   if (self.mediaSuspended && !self.closed) {
     eval_page_audio(self, @"suspend");
   }
   [self runScripts];
+  if (self.isoScripts && !self.loadAsked && !self.isoPendingNav && self.documentOwnsURL) {
+    self.isoCommittedWaiting = NO;
+    self.isoHasDoc = YES;
+    self.isoLeavingTok = nil;
+    self.isoThere = YES;
+    [self runIsoScripts];
+  }
   if (self.kind == 3 || self.kind == 5) {
     if (self.kind == 5) {
       [self setBrowserError:@"" kind:0];
@@ -990,9 +1091,32 @@ static NSString *new_audio_token(void) {
   mb_host_request_frame();
 }
 - (void)webView:(WKWebView *)wv didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
+  if (self.kind == 5 && !self.closed && self.isoScripts && self.isoCommittedWaiting && !wv.isLoading &&
+      !self.isoPendingNav && !self.loadAsked && self.documentOwnsURL) {
+    self.isoCommittedWaiting = NO;
+    self.isoHasDoc = YES;
+    self.isoLeavingTok = nil;
+    self.isoThere = YES;
+    [self runIsoScripts];
+  }
   [self pageFailed:e];
 }
 - (void)webView:(WKWebView *)wv didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+  if (self.kind == 5 && !self.closed) {
+    BOOL latest = !self.isoProvisionalNav || self.isoProvisionalNav == n;
+    if (self.isoProvisionalNav == n) self.isoProvisionalNav = nil;
+    if (latest && !self.loadAsked) {
+      if (self.isoScripts && !self.isoCommittedWaiting) {
+        uint64_t seq = self.isoNavSeq;
+        __weak MBNative *me = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          MBNative *v = me;
+          if (!v || v.closed || v.isoNavSeq != seq || v.isoProvisionalNav || v.isoCommittedWaiting) return;
+          if (!v.web.isLoading && (v.isoPendingNav || v.loadAsked)) [v isoRestoreStayingDoc];
+        });
+      }
+    }
+  }
   [self pageFailed:e];
 }
 
@@ -1044,6 +1168,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 // (a bridged browser's with the frame's origin and whether it is the main frame), and the page there for the scripts
 // that wait. (A handler the controller keeps, the view by a weak reference.)
 @interface MBPageSays : NSObject <WKScriptMessageHandler>
+@property(nonatomic) BOOL isolated;
 @property(nonatomic, weak) MBNative *view;
 @end
 @implementation MBPageSays
@@ -1051,6 +1176,40 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
   MBNative *v = self.view;
   if (!v || v.closed || ![m.body isKindOfClass:NSString.class]) return;
   double age = input_age(v);
+  if (self.isolated) {
+    if (!v.isoBridge || v.web != m.webView || !m.frameInfo.isMainFrame) return;
+    NSString *raw = (NSString *)m.body;
+    if (raw.length < 4) return;
+    unichar kind = [raw characterAtIndex:0];
+    if (kind != 'H' && kind != 'A' && kind != 'P') return;
+    NSRange c1 = [raw rangeOfString:@":" options:0 range:NSMakeRange(1, raw.length - 1)];
+    if (c1.location == NSNotFound || c1.location + 1 >= raw.length) return;
+    NSRange c2 = [raw rangeOfString:@":" options:0 range:NSMakeRange(c1.location + 1, raw.length - c1.location - 1)];
+    if (c2.location == NSNotFound) return;
+    NSString *docTok = [raw substringWithRange:NSMakeRange(1, c2.location - 1)];
+    NSString *payload = [raw substringFromIndex:c2.location + 1];
+    BOOL retired = [v.isoRetiredTokens containsObject:docTok] ||
+                   (v.isoLeavingTok.length && [v.isoLeavingTok isEqualToString:docTok]);
+    if (kind == 'H') {
+      if (!retired) v.isoDocTok = docTok;
+      return;
+    }
+    NSString *orig = frame_origin(m.frameInfo.securityOrigin);
+    [v say:@{@"isolated_said" : payload, @"origin" : orig, @"main_frame" : @YES, @"input_age_ms" : @(age)}];
+    // Only an active ('A') post from the currently committed document's non-retired token may
+    // release queued isolated scripts. Outgoing-document ('P'/leaving/retired) posts are still
+    // delivered above but never flush a pending navigation's queue.
+    BOOL originOk = !v.isoCommittedOrigin.length || [v.isoCommittedOrigin isEqualToString:@"null"] ||
+                    [orig isEqualToString:v.isoCommittedOrigin];
+    if (kind == 'A' && !retired && !v.isoPendingNav && !v.loadAsked && v.documentOwnsURL &&
+        v.isoDocTok.length && [docTok isEqualToString:v.isoDocTok] && originOk) {
+      v.isoCommittedWaiting = NO;
+      v.isoHasDoc = YES;
+      v.isoThere = YES;
+      [v runIsoScripts];
+    }
+    return;
+  }
   if (v.kind == 5) {
     // (a bridged browser's: the frame that posted it as its web view has it, never as its page says it: its security
     // origin (an opaque one, or one not http(s): "null"; ui reads it again) and whether it is the main frame)
@@ -1284,17 +1443,39 @@ static BOOL browser_ua_app_ok(NSString *s) {
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
   BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, backgroundPlayback, muted, hasBg, hasBgP3,
-      bridge, windowOpen;
+      bridge, isolatedBridge, windowOpen;
   uint32_t bg;
   double bgP3[4];
   char userAgentApp[257];
 } MBBrowserOpts;
 
+static BOOL browser_preload(id pb, NSString **script) {
+  *script = nil;
+  if (!pb) return YES;
+  if (![pb isKindOfClass:NSString.class]) return NO;
+  char *bytes = NULL;
+  size_t len = 0;
+  const char *b64 = [(NSString *)pb UTF8String];
+  if (!b64 || strlen(b64) != [(NSString *)pb lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
+      !mb_browser_preload_decode(b64, &bytes, &len))
+    return NO;
+  if (len) *script = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+  free(bytes);
+  return !len || *script != nil;
+}
+
+static BOOL browser_isolated_settings(NSDictionary *o, MBBrowserOpts *opts, NSString **preload) {
+  if (![o isKindOfClass:NSDictionary.class] || !browser_flag_ok(o[@"isolated_bridge"])) return NO;
+  opts->isolatedBridge = [o[@"isolated_bridge"] boolValue];
+  return browser_preload(o[@"isolated_preload_b64"], preload);
+}
+
 static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones, MBBrowserOpts *opts,
-                             NSString **preload) {
+                             NSString **preload, NSString **isolated) {
   *partition = @"";
   *zones = @[];
   *preload = nil;
+  *isolated = nil;
   memset(opts, 0, sizeof *opts);
   NSRange nl = [arg rangeOfString:@"\n"];
   if (nl.location == NSNotFound) return arg;
@@ -1316,21 +1497,9 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
       !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"]) || !browser_flag_ok(o[@"window_open"])) return nil;
   // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
   // of UTF-8 with no NUL in it, an empty one none)
-  id br = o[@"bridge"], pb = o[@"preload_b64"];
-  if (!browser_flag_ok(br)) return nil;
-  NSString *pre = nil;
-  if (pb) {
-    if (![pb isKindOfClass:NSString.class]) return nil;
-    char *bytes = NULL;
-    size_t len = 0;
-    const char *b64 = [(NSString *)pb UTF8String];
-    if (!b64 || strlen(b64) != [(NSString *)pb lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
-        !mb_browser_preload_decode(b64, &bytes, &len))
-      return nil;
-    pre = len ? [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] : nil;
-    free(bytes);
-    if (len && !pre) return nil;
-  }
+  id br = o[@"bridge"];
+  if (!browser_flag_ok(br) || !browser_preload(o[@"preload_b64"], preload) ||
+      !browser_isolated_settings(o, opts, isolated)) return nil;
   if (ua && (![ua isKindOfClass:NSString.class] || !browser_ua_app_ok(ua))) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
@@ -1378,7 +1547,6 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->mediaAsk = [ma boolValue];
   opts->bridge = [br boolValue];
   opts->windowOpen = [o[@"window_open"] boolValue];
-  *preload = pre;
   return [arg substringToIndex:nl.location];
 }
 
@@ -1393,6 +1561,7 @@ int32_t mb_host_browser_caps(void) {
   // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS); popups
   // (`window_open`)
   int32_t caps = 4 | 32;
+  if (@available(macOS 11.0, iOS 14.0, *)) caps |= 64;
 #if TARGET_OS_OSX
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
   if (wk_supports_set_page_muted()) caps |= 8;
@@ -1453,6 +1622,9 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   v.goingURL = @"";
   v.committedURL = @"";
   v.loadAsked = YES;
+  v.isoPendingNav = v.isoScripts != nil;
+  v.isoHasDoc = NO;
+  v.isoCommittedWaiting = NO;
   v.pageIcon = @"";
   v.partition = partition;
   v.zones = zones;
@@ -1513,10 +1685,51 @@ static void browser_scripts(MBNative *v, WKUserContentController *uc, BOOL bridg
   v.preload = preload ?: @"";
 }
 
+// Registration is synchronous. An exception (for example a duplicate handler name) must leave no
+// navigable web view. WebKit runs these scripts in order, including on a document.open() rewrite.
+static BOOL browser_isolated_scripts(MBNative *v, WKUserContentController *uc, BOOL bridge, NSString *preload) {
+  if (!bridge && !preload.length) return YES;
+  if (@available(macOS 11.0, iOS 14.0, *)) {
+    @try {
+      WKContentWorld *world = [WKContentWorld worldWithName:@"invar-app"];
+      if (!world || !uc) return NO;
+      v.isoScripts = [NSMutableArray new];
+      v.isoBridge = bridge;
+      if (bridge) {
+        MBPageSays *h = [MBPageSays new];
+        h.view = v;
+        h.isolated = YES;
+        [uc addScriptMessageHandler:h contentWorld:world name:@"invarIso"];
+        NSString *js = [NSString stringWithFormat:@MB_HOST_BRIDGE_ISO_JS(MB_HOST_BRIDGE_WEBKIT_ISO, "%@", ""), new_audio_token()];
+        [uc addUserScript:[[WKUserScript alloc] initWithSource:js
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                              forMainFrameOnly:YES inContentWorld:world]];
+      }
+      if (preload.length) {
+        [uc addUserScript:[[WKUserScript alloc] initWithSource:preload
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                              forMainFrameOnly:YES inContentWorld:world]];
+      }
+      return YES;
+    } @catch (NSException *exception) {
+      return NO;
+    }
+  }
+  return NO;
+}
+
+static MBNative *isolated_install_error(NSString *url) {
+  MBNative *v = [MBNative new];
+  v.content = [[PView alloc] initWithFrame:CGRectZero];
+  v.said = [NSMutableArray new];
+  [v setBrowserError:@"could not install isolated browser scripts" kind:1 url:url];
+  return v;
+}
+
 // A popup of `opener`'s page, its web view made with the configuration WebKit gives (another would cut its
 // `window.opener`): what the app gave its opener its own too, but for the opener's own state (hover, mute). Its first
 // address WebKit's to load; `blob` where that is one its opener made; `preload` its opener's, or one of its own.
-static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload) {
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload, NSString *isolated) {
   MBNative *v = [MBNative new];
   MBBrowserOpts opts;
   memset(&opts, 0, sizeof opts);
@@ -1539,12 +1752,21 @@ static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSSt
   opts.bgP3[3] = opener.bgP3A;
   // (WebKit's configuration has the opener's own controller in it: the popup's words would be heard as the opener's)
   c.userContentController = [WKUserContentController new];
+  if (isolated) {
+    NSData *data = [isolated dataUsingEncoding:NSUTF8StringEncoding];
+    id o = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *script = nil;
+    if (!browser_isolated_settings(o, &opts, &script) ||
+        !browser_isolated_scripts(v, c.userContentController, opts.isolatedBridge, script))
+      return isolated_install_error(blob);
+  }
   browser_scripts(v, c.userContentController, opts.bridge, preload);
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wire_browser(v, wv, opts, opts.bridge || preload.length > 0, opener.partition, opener.zones, opener.persistent);
   v.isPopup = YES;
   v.popupBlob = blob;
   v.loadAsked = NO;  // (nothing the app asked for)
+  v.isoPendingNav = NO;
   return v;
 }
 
@@ -1553,8 +1775,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   NSString *partition = nil;
   NSArray<NSString *> *zones = nil;
   MBBrowserOpts opts;
-  NSString *preload = nil;
-  NSString *url = browser_arg(arg, &partition, &zones, &opts, &preload);
+  NSString *preload = nil, *isolated = nil;
+  NSString *url = browser_arg(arg, &partition, &zones, &opts, &preload, &isolated);
   if (!url) {
     vlog(@"view %d: browser refused its settings", vid);
     return nil;
@@ -1569,6 +1791,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   // audio hook; a bridge only where the app asked for one, and no audio hook even then)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
   browser_scripts(v, c.userContentController, opts.bridge, preload);
+  if (!browser_isolated_scripts(v, c.userContentController, opts.isolatedBridge, isolated))
+    return isolated_install_error(url);
   // (a partition being deleted from the device: the run's store of it, never the one being deleted)
   BOOL keep = opts.persistent && partition.length && !browser_being_deleted(partition);
   if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
@@ -1693,6 +1917,12 @@ static void close_web(MBNative *v) {
   if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
   v.web.navigationDelegate = nil;
   [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invar"];
+  if (@available(macOS 11.0, iOS 14.0, *)) {
+    if (v.isoBridge) [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invarIso"
+                                                                                    contentWorld:[WKContentWorld worldWithName:@"invar-app"]];
+  }
+  [v.isoScripts removeAllObjects];
+  v.isoProvisionalNav = nil;
 #if TARGET_OS_OSX
   // Avoid queueing a fresh blank-page navigation IPC right before tearing down the WKWebView on macOS.
   SEL closeSel = NSSelectorFromString(@"_close");

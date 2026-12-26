@@ -9224,6 +9224,15 @@ static int32_t pt_open(const char *arg) {
   if (!v->web && !v->creating) make_web(v);
   return vid;
 }
+static int32_t pt_open_other_window(const char *arg) {
+  int old = g_stub_wid;
+  g_stub_wid = 1;
+  int32_t vid = pt_open(arg);
+  g_stub_wid = old;
+  View *v = find(vid);
+  CHECK(v && v->wid == 1 && mb_app_hwnd_of(v->wid) != mb_app_hwnd_of(old));
+  return vid;
+}
 static void pt_close(int32_t vid) { mb_host_view_close(vid); }
 static void pt_tell(int32_t vid, const char *js) { mb_host_view_tell(vid, 1, U16Arg(std::string(js)).ptr()); }
 static int pt_said(int32_t vid, const char *what) {
@@ -9254,8 +9263,61 @@ static void pt_press(int32_t vid) {
   mb_views_input(WM_LBUTTONUP, 0, at);
 }
 static void pt_own_preload(int32_t vid, const char *js) { mb_host_view_tell(vid, 14, U16Arg(std::string(js)).ptr()); }
+static void pt_load(int32_t vid, const char *url) { mb_host_view_site_load(vid, U16Arg(std::string(url)).ptr()); }
+static void pt_control(int32_t vid, int32_t op, double val) { mb_host_view_control(vid, op, val); }
+static void pt_iso(int32_t vid, int op, const char *text) {
+  View *v = find(vid);
+  if (op == 15 && v && v->is_popup)
+    printf("win_views_cookie_test: test_browser_popups view %d before evaluation: context=%d ready=%d waiting=%d failed=%d\n",
+           vid, v->iso_context, v->iso_there, v->iso_wait_for_commit, v->failed);
+  mb_host_view_tell(vid, op, U16Arg(std::string(text)).ptr());
+}
+static int pt_pending(int32_t vid) {
+  View *v = find(vid);
+  return v ? (int)v->iso_scripts.size() : 0;
+}
+static int pt_enabled(int32_t vid) {
+  View *v = find(vid);
+  return v && (v->opts.isolated_bridge || v->opts.isolated_preload);
+}
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(U16Arg(std::string(partition)).ptr()); }
 #include "browser_popup_test.h"
+
+// A new window replaces the controller's initial contents. Report the order in which
+// WebView2 supplies the frame and world, without logging script or message contents.
+static void pt_watch_popup(int vid) {
+  View *v = find(vid);
+  if (!v || !v->is_popup || !wants_isolated(v)) return;
+  for (auto &receiver : v->iso_receivers) {
+    EventRegistrationToken token = {};
+    CHECK(SUCCEEDED(receiver->add_DevToolsProtocolEventReceived(
+        Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+            [vid](ICoreWebView2 *, ICoreWebView2DevToolsProtocolEventReceivedEventArgs *a) -> HRESULT {
+              View *v = find(vid);
+              LPWSTR data = NULL;
+              if (v && SUCCEEDED(a->get_ParameterObjectAsJson(&data)) && data) {
+                std::string json = utf8(data);
+                const char *p = json.c_str();
+                jv o;
+                if (jparse(&p, &o, 0)) {
+                  const jv *ctx = jget(&o, "context"), *frame = jget(&o, "frame");
+                  if (ctx && !strcmp(jtext(ctx, "name"), "invar-app"))
+                    PT_REPORT("view %d world %d, known main frame=%d\n", vid, (int)jnum(ctx, "id", 0),
+                              v->iso_frame == jtext(jget(ctx, "auxData"), "frameId"));
+                  else if (frame && !jget(frame, "parentId"))
+                    PT_REPORT("view %d main frame committed, context=%d\n", vid, v->iso_context);
+                  else if (jget(&o, "payload"))
+                    PT_REPORT("view %d message from %d, context=%d\n", vid, (int)jnum(&o, "executionContextId", 0), v->iso_context);
+                  else if (!ctx && !frame)
+                    PT_REPORT("view %d contexts cleared or destroyed, context=%d\n", vid, v->iso_context);
+                }
+                jv_free(&o);
+              }
+              CoTaskMemFree(data);
+              return S_OK;
+            }).Get(), &token)));
+  }
+}
 
 // A popup of a kept partition made in a browser process that may not have its cookies (kept_made): told of as failed, its
 // opener's page given no window, and not opened as a page of its own once they are let go of. Its opener's browser process
@@ -9460,6 +9522,35 @@ static void test_browser_popups(void) {
     });
     g_popup_app = pt_app;
     pt_run(ntohs(addr.sin_port));
+    // Fail the installation of just one view, before its first navigation.
+    CHECK(mb_host_browser_caps() & 64);
+    int saved_major = runtime_major;
+    runtime_major = 0;
+    CHECK(!(mb_host_browser_caps() & 64));
+    std::string arg = std::string(pt_url(ntohs(addr.sin_port), "127.0.0.1", "/no")) + "\n{\"isolated_bridge\":true}";
+    int32_t refused = pt_open(arg.c_str());
+    PT_WAIT(find(refused) && find(refused)->failed);
+    View *bad = find(refused);
+    CHECK(bad && bad->gate.failed && !bad->loading && !bad->there && !bad->error.empty());
+    if (bad) pt_close(refused);
+    runtime_major = saved_major;
+    HWND old1 = g_stub_hwnds[1], other = win_cookie_create_hidden_hwnd();
+    CHECK(other && other != hw);
+    if (other) {
+      FakeVisual side;
+      IDCompositionVisual *old_side = g_side_under;
+      g_side_under = &side;
+      g_stub_hwnds[1] = other;
+      ShowWindow(other, SW_SHOWNA);
+      mb_views_window_visible(1, 1);
+      win_test_on_made = pt_watch_popup;
+      pt_isolated_run(ntohs(addr.sin_port));
+      win_test_on_made = NULL;
+      mb_views_window_visible(1, 0);
+      g_stub_hwnds[1] = old1;
+      g_side_under = old_side;
+      DestroyWindow(other);
+    }
     popup_astray(ntohs(addr.sin_port));
     g_popup_app = NULL;
     closesocket(ls);
