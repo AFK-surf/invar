@@ -3604,7 +3604,8 @@ test "doc_surface_non_positive_scale_and_empty_clip_are_safe" {
     let t2 = Tester::tree(
       fn(root : view::View) -> Unit {
         root.box(fn(vp : view::View) -> Unit {
-          vp.width(0.0).height(0.0).clips(true)
+          // (nothing of it is seen, so nothing of it takes a press)
+          vp.width(0.0).height(0.0).clips(true).presses(false)
           vp.box(fn(scaled : view::View) -> Unit {
             scaled.width(200.0).scale(s_val, about=.At(0.0, 0.0))
             scaled.box(fn(doc : view::View) -> Unit {
