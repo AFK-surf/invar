@@ -1,0 +1,300 @@
+import "signals"
+import "view"
+
+///|
+/// Regression and guard tests for `sizes_steady` when a scroller container's
+/// layout top shifts while its `scroll_held` content node moves with it.
+
+///|
+fn scroll_held_shift_run(
+  start_pad : Double,
+  shift : Double,
+  child_moves_with : Bool,
+) -> (Array[String], String) {
+  let pad_top = signals::signal(start_pad)
+  let scroller_dy = signals::signal(0.0)
+  let child_off_y = signals::signal(0.0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().padding(
+      .By(fn() { (0.0, pad_top.get(), 0.0, 0.0) }),
+    ).box(fn(outer : view::View) {
+      outer.size(280.0, 180.0).ground(0x1E222AFFL).ground_drawn(
+        .By(fn() { view::GroundShape::{ dx: 0.0, dy: scroller_dy.get(), dw: 0.0, dh: 0.0, corners: Option::None } }),
+      ).scrolls(sc, fn(held : view::View) {
+        held.gap(4.0).box(fn(child : view::View) {
+          child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+          if child_moves_with {
+            child.drawn_off(
+              .By(fn() { (0.0, child_off_y.get()) }),
+              exact=true,
+            ) |> ignore
+          }
+        }).box(fn(spacer : view::View) {
+          spacer.size(200.0, 600.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=400.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(sizes_steady.found.length() == 0, "expected steady baseline before shift")
+  // Shift the outer box's padding-top (e.g. 12 -> 8 when shift = -4.0).
+  // The scroller reshapes smoothly via ground_drawn; when child_moves_with is true,
+  // the child glides smoothly in window coordinates via drawn_off.
+  pad_top.set(start_pad + shift)
+  let start_dy = -shift
+  scroller_dy.set(start_dy)
+  if child_moves_with {
+    child_off_y.set(start_dy)
+  }
+  t.frame(ms=16.0)
+  let steps = 16
+  for j in 0..<steps {
+    let i = j + 1
+    let u = i.to_double() / steps.to_double()
+    let remain = 1.0 - (1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u))
+    let cur = start_dy * remain
+    scroller_dy.set(cur)
+    if child_moves_with {
+      child_off_y.set(cur)
+    }
+    t.frame(ms=16.0)
+  }
+  let faults : Array[String] = []
+  sizes_steady.found.each(fn(f) {
+    faults.push(f)
+  })
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  (faults, diags)
+}
+
+///|
+test "sizes_steady: scroll_held child moving smoothly across container padding-top shift does not false-alarm" {
+  let (faults, diags) = scroll_held_shift_run(12.0, -4.0, true)
+  let joined = faults.join("; ")
+  debug_assert(faults.length() == 0, "unexpected sizes_steady faults: \{joined} diags: \{diags}")
+}
+
+///|
+test "sizes_steady: scroll_held child gliding smoothly across large container shift does not false-alarm" {
+  let (faults, diags) = scroll_held_shift_run(150.0, -143.73, true)
+  let joined = faults.join("; ")
+  debug_assert(faults.length() == 0, "unexpected sizes_steady faults: \{joined} diags: \{diags}")
+}
+
+///|
+test "sizes_steady: scroll_held child jumping without moves_with across container padding-top shift is caught" {
+  let (faults, diags) = scroll_held_shift_run(12.0, -4.0, false)
+  debug_assert(faults.length() > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch uncompensated 4pt row jump, got: \{diags}")
+}
+
+///|
+test "sizes_steady: row child jumping 4pt during normal scroll is caught" {
+  let child_jump = signals::signal(0.0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().box(fn(outer : view::View) {
+      outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+        held.gap(4.0).box(fn(child : view::View) {
+          child.size(200.0, 40.0).ground(0x3A86FFFFL).drawn_off(
+            .By(fn() { (0.0, child_jump.get()) }),
+            exact=true,
+          ) |> ignore
+        }).box(fn(spacer : view::View) {
+          spacer.size(200.0, 600.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=300.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  debug_assert(sizes_steady.found.length() == 0, "expected steady baseline")
+  for j in 0..<10 {
+    let i = j + 1
+    sc.put(i.to_double() * 8.0)
+    if i == 5 {
+      child_jump.set(4.0)
+    }
+    t.frame(ms=16.0)
+  }
+  let faults = sizes_steady.found.length()
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  debug_assert(faults > 0 && diags.contains("its place in its row"), "expected sizes_steady to catch 4pt row jump during scrolling, got: \{diags}")
+}
+
+///|
+test "sizes_steady: normal continuous scroll stays steady" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().box(fn(outer : view::View) {
+      outer.fill().ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+        held.gap(4.0).box(fn(child : view::View) {
+          child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+        }).box(fn(spacer : view::View) {
+          spacer.size(200.0, 600.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=300.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  for j in 0..<10 {
+    let i = j + 1
+    sc.put(i.to_double() * 8.0)
+    t.frame(ms=16.0)
+  }
+  let faults : Array[String] = []
+  sizes_steady.found.each(fn(f) {
+    faults.push(f)
+  })
+  t.dispose()
+  let joined = faults.join("; ")
+  debug_assert(faults.length() == 0, "unexpected sizes_steady faults during normal scroll: \{joined}")
+}
+
+///|
+test "sizes_steady: has_legacy scroll_held baseline does not drift with non-unit sy and non-zero parent y" {
+  sizes_steady_begin("legacy_scroll_held", false)
+  let c = Ctx::new()
+  c.width = 300.0
+  c.height = 400.0
+  c.count = 3
+  let prev_dr_any = dr.any
+  let prev_dr_framing = dr.framing
+  dr.any = true
+  dr.framing = true
+  // Populate minimal legacy nodes and drawn entries for [scroller, scroll_held, grandchild].
+  let held_look = Look::{
+    alpha: 1.0, dx: 0.0, dy: 0.0, sx: 1.0, sy: 0.5, ox: 0.0, oy: 0.0, rot: 0.0, circle: 0.0, words: 0.0,
+  }
+  let plain_look = Look::{
+    alpha: 1.0, dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0, ox: 0.0, oy: 0.0, rot: 0.0, circle: 0.0, words: 0.0,
+  }
+  let mk_drawn = fn(node : Int, look : Look, ground : Option[(Double, Double, Double, Double, (Double, Double, Double, Double))]) {
+    Drawn::{
+      node, look, z: 0, only: false, keep: Option::None, keep_rel: 0,
+      bottom: 400.0, top: 0.0, right: 300.0, left: 0.0, fade_of: -1,
+      fades: (0.0, 0.0, 0.0, 0.0), fades_by: Option::None, cut_soft: 0.0,
+      ground, ground_bg: Option::None, cycle: Option::None,
+      look_by: Option::None, bg_by: Option::None, glyphs_by: Option::None,
+      ink_by: Option::None, notch_by: Option::None, cut_by: Option::None,
+    }
+  }
+  for idx in 0..<3 {
+    let n = Node::{
+      ..Node::new(),
+      kind: if idx == 0 { kind_scroll } else { kind_box },
+      parent: idx - 1,
+      id: idx + 1,
+      x: 0.0,
+      y: 100.0,
+      fw: 200.0,
+      fh: if idx == 2 { 40.0 } else { 200.0 },
+      bg: if idx == 2 { 0x3A86FFFFL } else { 0L },
+    }
+    n.drawn = match idx {
+      1 => Some(mk_drawn(1, held_look, Option::None))
+      2 => Some(mk_drawn(2, plain_look, Some((0.0, 100.0, 200.0, 40.0, (0.0, 0.0, 0.0, 0.0)))))
+      _ => Some(mk_drawn(0, plain_look, Option::None))
+    }
+    c.nodes.push(n)
+  }
+  let tb = SizesTreeBuf::new()
+  tb.ensure(3)
+  sizes_steady.scratch.prepare(3)
+  let period = 1000.0 / 60.0
+  let mut faults : Array[(Bool, String)] = []
+  for f in 0..<6 {
+    let py = if f < 4 { 100.0 } else { 108.0 }
+    tb.len = 3
+    for i in 0..<3 {
+      tb.parent[i] = i - 1
+      tb.kind[i] = if i == 0 { kind_scroll } else { kind_box }
+      tb.ident[i] = i + 1
+      tb.x[i] = 0.0
+      tb.y[i] = py
+      tb.fw[i] = 200.0
+      tb.fh[i] = if i == 2 { 40.0 } else { 200.0 }
+      tb.bg[i] = if i == 2 { 0x3A86FFFFL } else { 0L }
+      tb.opacity[i] = 1.0
+      tb.clip[i] = false
+      tb.draws_own[i] = i == 2
+      tb.tree_corrected[i] = 0.0
+      tb.tree_rows[i] = false
+      tb.scroll_held[i] = i == 1
+      tb.group_alpha[i] = 1.0
+      tb.scroll_by[i] = -1
+      tb.has_gd[i] = false
+      tb.fid_at[i] = -1
+      tb.fid_gen[i] = 0
+      tb.scale[i] = 1.0
+      tb.text[i] = ""
+      tb.is_scroller[i] = i == 0
+      tb.list_set_out[i] = -1.0
+      tb.orig_idx[i] = i
+    }
+    let out : Array[(Bool, String)] = []
+    let flags = FixedArray::make(4, false)
+    c.sizes_faults_from_buf(tb, true, true, 0, Option::None, 1000.0 + f.to_double() * period, period, 0, f + 1, false, false, flags, out)
+    for item in out {
+      faults.push(item)
+    }
+  }
+  dr.any = prev_dr_any
+  dr.framing = prev_dr_framing
+  sizes_steady_over()
+  let msg = if faults.length() > 0 { faults[0].1 } else { "" }
+  debug_assert(faults.length() == 0, "unexpected legacy scroll_held fault with sy=0.5: \{msg}")
+}
+
+///|
+test "sizes_steady: scroll_held preserves parent scroller C1 WayTurn for descendants" {
+  let period = 1000.0 / 60.0
+  let turn = crest_turn(1133.3333333333333)
+  let scroller_y = signals::signal(eval_way_turn(turn, 1100.0))
+  let sc = view::Scroll::new()
+  let scroller_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+    root.fill().box(fn(outer : view::View) {
+      scroller_view.v = Some(outer)
+      outer.size(280.0, 180.0).ground(0x1E222AFFL).drawn_off(
+        .By(fn() { (0.0, scroller_y.get()) }),
+        exact=true,
+      ).scrolls(sc, fn(held : view::View) {
+        held.gap(4.0).box(fn(child : view::View) {
+          child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+        }).box(fn(spacer : view::View) {
+          spacer.size(200.0, 600.0) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=600.0)
+  t.motion = MotionJudged::Count
+  t.fake.time = 1100.0 - period
+  t.frame(ms=period)
+  if scroller_view.v is Some(v) {
+    v.note_way_turn(turn, view::WayAxis::TranslateY)
+  }
+  for j in 1..<5 {
+    let now = 1100.0 + period * j.to_double()
+    scroller_y.set(eval_way_turn(turn, now))
+    t.frame(ms=period)
+  }
+  let faults : Array[String] = []
+  sizes_steady.found.each(fn(f) {
+    faults.push(f)
+  })
+  let diags = tester_diag_buf.v.join(" | ")
+  t.dispose()
+  let joined = faults.join("; ")
+  debug_assert(faults.length() == 0, "expected parent scroller C1 WayTurn to be preserved across scroll_held: \{joined} diags: \{diags}")
+}
