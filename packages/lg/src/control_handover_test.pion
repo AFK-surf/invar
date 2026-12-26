@@ -1,0 +1,157 @@
+// A control sharing a drag can be built before or after the last one disappears.
+import "signals"
+import "ui"
+import "view"
+
+fn handover_thumb(t : ui::Tester) -> (Double, Double) {
+  let tree = match ui::view_tree() { Some(tr) => tr; None => panic("missing switch tree") }
+  let mut thumb = None
+  for d in t.drawn() {
+    if d.ground == white {
+      let shape = tree.ground_drawn_of(d.id)
+      let width = d.w + shape.dw
+      thumb = Some((d.x + shape.dx + width / 2.0, width))
+    }
+  }
+  match thumb { Some(pair) => pair; None => panic("no switch thumb") }
+}
+
+fn handover_pair(
+  shown : signals::Signal[Int],
+  on : signals::Signal[Bool],
+  drag : DampedDrag,
+  lens : Bool,
+  leave : Double,
+  swap_on_change~ : Bool = true,
+) -> ui::Tester {
+  lg_case(finger=true, fn(p : view::View) -> Unit {
+    p.box(fn(row : view::View) -> Unit {
+      row.height(40.0).width(200.0)
+      for index in 0..<2 {
+        let build = fn(b : view::View) -> Unit {
+          b.over(true)
+          Toggle(b, on=on, label="Music\{index}", lens=lens, drag=drag, on_change=fn(v) {
+            view::transition(fn() {
+              on.set(v)
+              if swap_on_change { shown.set(1 - index) }
+            })
+          }) |> ignore
+        }
+        if leave > 0.0 {
+          row.show(fn() { shown.get() == index }, leave=leave, build)
+        } else {
+          row.show(fn() { shown.get() == index }, at_once=true, build)
+        }
+      }
+    })
+  })
+}
+
+fn handover_rest(t : ui::Tester, dd : DampedDrag) -> Unit {
+  t.run_shown(springs_out)
+  let (_, w) = handover_thumb(t)
+  debug_assert(dd.at().alive() && dd.value(dd.at()) == 1.0 && (w - thumb_w).abs() < 0.01, "the new switch rests on, width \{w}")
+  debug_assert(!dd.pressing() && dd.letting_go.v is None && t.drawn_glass().length() == 0, "the lens came down")
+  assert_apple_ui(t, label="switch sharing a drag")
+  t.assert_idle()
+  t.dispose()
+}
+
+fn handover_tap(first : Int, lens : Bool, leave : Double) -> Unit {
+  let on = signals::signal(false)
+  let shown = signals::signal(first)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = handover_pair(shown, on, dd, lens, leave)
+  let r = require_drawn(t, "Music\{first}", view::Role::Switch)
+  let x = r.x + r.w / 2.0
+  let y = r.y + r.h / 2.0
+  t.press_at(x, y)
+  t.run_for(100.0)
+  let (start, width) = handover_thumb(t)
+  t.release(x, y)
+  let mut last_x = start
+  let mut last_w = width
+  // A single switch moves at most 6.1 points per frame on this path.
+  for i in 0..<40 {
+    t.run_for(16.0)
+    let (cx, w) = handover_thumb(t)
+    let step = dmax((cx - last_x).abs(), (w - last_w).abs())
+    debug_assert(step < 8.0, "frame \{i + 1}, leave \{leave}: centre \{last_x} to \{cx}, width \{last_w} to \{w}")
+    last_x = cx
+    last_w = w
+  }
+  debug_assert(last_x > start + 16.0 && shown.untracked() == 1 - first, "the other switch shows the change")
+  handover_rest(t, dd)
+}
+
+test "lg_handover_toggle_immediate_forward" { handover_tap(0, false, 0.0) }
+test "lg_handover_toggle_immediate_backward" { handover_tap(1, false, 0.0) }
+test "lg_handover_toggle_lens_forward" { handover_tap(0, true, 0.0) }
+test "lg_handover_toggle_lens_backward" { handover_tap(1, true, 0.0) }
+test "lg_handover_toggle_fade_60" { handover_tap(0, true, 60.0) }
+test "lg_handover_toggle_fade_100" { handover_tap(0, true, 100.0) }
+test "lg_handover_toggle_fade_140" { handover_tap(0, true, 140.0) }
+test "lg_handover_toggle_fade_180" { handover_tap(0, true, 180.0) }
+test "lg_handover_toggle_fade_200" { handover_tap(0, true, 200.0) }
+test "lg_handover_toggle_fade_220" { handover_tap(0, true, 220.0) }
+test "lg_handover_toggle_fade_300" { handover_tap(0, true, 300.0) }
+
+test "lg_handover_toggle_fade_reversed" {
+  for back in [40.0, 120.0] {
+    let on = signals::signal(false)
+    let shown = signals::signal(0)
+    let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+    let t = handover_pair(shown, on, dd, true, 220.0, swap_on_change=false)
+    view::transition(fn() { shown.set(1) })
+    t.run_for(back)
+    view::transition(fn() { shown.set(0) })
+    t.run_shown(springs_out)
+    let r = require_drawn(t, "Music0", view::Role::Switch)
+    t.press_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    t.run_for(100.0)
+    t.release(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    debug_assert(on.untracked(), "the first switch still works after turning back at \{back} ms")
+    handover_rest(t, dd)
+  }
+}
+
+test "lg_handover_toggle_follows_the_app_before_a_drag_starts" {
+  let on = signals::signal(false)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+    Toggle(p, on=on, label="Music", drag=dd, on_change=fn(_v) { panic("no change on cancel") })
+  })
+  let r = require_drawn(t, "Music", view::Role::Switch)
+  let x = r.x + r.w / 2.0
+  let y = r.y + r.h / 2.0
+  t.touch(0, x, y)
+  t.run_for(80.0)
+  let before = handover_thumb(t).0
+  on.set(true)
+  t.run_for(48.0)
+  let during = handover_thumb(t).0
+  debug_assert(dd.target() == 1.0 && during > before && during < before + 22.0, "the knob is moving under the stationary finger")
+  t.touch(3, x, y)
+  handover_rest(t, dd)
+}
+
+test "lg_handover_application_releases_after_unmount" {
+  for delay in [0.0, 16.0, 48.0, 96.0, 400.0] {
+    let visible = signals::signal(true)
+    let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      p.show(fn() { visible.get() }, at_once=true, fn(b : view::View) -> Unit {
+        Toggle(b, on=true, label="Music", drag=dd, on_change=fn(_v) { () })
+      })
+    })
+    dd.press()
+    dd.slide_to(1.0)
+    visible.set(false)
+    t.run_for(delay)
+    debug_assert(!dd.at().alive() && dd.pressing(), "the app still owns the press")
+    dd.release()
+    debug_assert(!dd.pressing() && dd.letting_go.v is None, "no release scheduled on a dead clock after \{delay} ms")
+    visible.set(true)
+    handover_rest(t, dd)
+  }
+}

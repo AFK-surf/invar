@@ -1,0 +1,155 @@
+import "signals"
+import "ui"
+import "view"
+
+test "lg_controlled_toggle_put_back_in_the_same_turn" {
+  for first in [false, true] {
+    for lens in [false, true] {
+      for initial in [false, true] {
+        let on = signals::signal(initial)
+        let allowed = ui::ref_new(initial)
+        let asked : Array[Bool] = []
+        let old = if initial { 1.0 } else { 0.0 }
+        let dd = DampedDrag::new(old, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+        let t = lg_case(finger=!first, fn(p : view::View) -> Unit {
+          let restore = fn() -> Unit {
+            p.reacts(at_start=false, fn() { on.get() }, fn(v : Bool) -> Unit {
+              if v != allowed.v { on.set(allowed.v) }
+            })
+          }
+          if first { restore() }
+          Toggle(p, on=on, label="Music", lens=lens, drag=dd, on_change=fn(v) {
+            asked.push(v)
+            on.set(v)
+          }) |> ignore
+          if !first { restore() }
+        })
+        let node = match dd.node.v { Some(n) => n; None => panic("no toggle") }
+        let r = require_drawn(t, "Music", view::Role::Switch)
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        let sign = if initial { -1.0 } else { 1.0 }
+        for drag in [false, true] {
+          if drag { t.drag(x - 12.0 * sign, y, x + 12.0 * sign, y, steps=8) } else { t.tap(x, y) }
+          t.run_shown(springs_out)
+          debug_assert(on.untracked() == initial && dd.value(node) == old && !dd.pressing(), "first=\{first}, drag=\{drag}, on=\{initial}, thumb=\{dd.value(node)}")
+          assert_apple_ui(t, label="toggle restored by its owner")
+          t.assert_idle()
+        }
+        allowed.v = !initial
+        t.tap(x, y)
+        t.run_shown(springs_out)
+        debug_assert(asked == [!initial, !initial, !initial] && dd.value(node) == 1.0 - old, "accepted after a rollback")
+        t.assert_idle()
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "lg_controlled_toggle_replacement_keeps_only_an_application_press" {
+  for lens in [true, false] {
+    for take in 0..<4 {
+      let shown = signals::signal(true)
+      let on = signals::signal(false)
+      let asks : Array[Bool] = []
+      let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        p.show(fn() { shown.get() }, fn(b : view::View) -> Unit {
+          Toggle(b, on=on, label="Music", lens=lens, drag=dd, on_change=fn(v) {
+            asks.push(v)
+            if take >= 2 { dd.press() }
+            if take == 3 { dd.release() }
+            signals::isolate_turn(fn() { shown.set(false) })
+          }) |> ignore
+        }) |> ignore
+      })
+      if take == 1 { dd.press() }
+      let r = require_drawn(t, "Music", view::Role::Switch)
+      let x = r.x + r.w / 2.0
+      let y = r.y + r.h / 2.0
+      t.drag(x - 12.0, y, x + 12.0, y, steps=8)
+      t.run_for(250.0)
+      shown.set(true)
+      t.run_shown(springs_out)
+      let n = match dd.node.v { Some(n) => n; None => panic("missing replacement") }
+      let held = take == 1 || take == 2
+      debug_assert(asks == [true] && dd.value(n) == 0.0, "the replacement shows the refused value")
+      debug_assert(dd.pressing() == held && dd.pressed(n) == (if held { 1.0 } else { 0.0 }), "lens=\{lens}, take=\{take}, press=\{dd.pressed(n)}")
+      if held { dd.release() }
+      t.run_shown(springs_out)
+      debug_assert(!dd.pressing() && dd.letting_go.v is None, "no release left on the old node")
+      assert_apple_ui(t, label="reused toggle drag")
+      t.assert_idle()
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_toggle_external_update_during_a_drag" {
+  let on = signals::signal(false)
+  let asks : Array[Bool] = []
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+  let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+    Toggle(p, on=on, label="Music", drag=dd, on_change=fn(v) { asks.push(v) }) |> ignore
+  })
+  let r = require_drawn(t, "Music", view::Role::Switch)
+  let x = r.x + r.w / 2.0
+  let y = r.y + r.h / 2.0
+  t.touch(0, x - 12.0, y)
+  t.run_for(60.0)
+  t.touch(1, x + 12.0, y)
+  t.run_for(120.0)
+  on.set(true)
+  on.set(false)
+  t.run_for(200.0)
+  debug_assert(dd.target() == 1.0, "the drag stays under the finger")
+  t.touch(3, x + 12.0, y)
+  t.run_shown(springs_out)
+  debug_assert(asks.length() == 0 && dd.target() == 0.0 && !dd.pressing(), "cancel returns to the latest value without asking")
+  assert_apple_ui(t, label="toggle cancelled after an external update")
+  t.assert_idle()
+  t.dispose()
+}
+
+test "lg_controlled_toggle_replaced_after_the_app_schedules_a_release" {
+  for first in [0, 1] {
+    for again in [false, true] {
+      let shown = signals::signal(first)
+      let requests : Array[Bool] = []
+      let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
+      let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+        for index in 0..<2 {
+          p.show(fn() { shown.get() == index }, fn(b : view::View) -> Unit {
+            Toggle(b, on=false, label="Music", drag=dd, on_change=fn(v) {
+              requests.push(v)
+              dd.press()
+              dd.release()
+              debug_assert(dd.letting_go.v.is_some(), "release scheduled on the original switch")
+              if again { dd.press() }
+              signals::isolate_turn(fn() { shown.set(1 - index) })
+            }) |> ignore
+          }) |> ignore
+        }
+      })
+      let r = require_drawn(t, "Music", view::Role::Switch)
+      let x = r.x + r.w / 2.0
+      let y = r.y + r.h / 2.0
+      t.press_at(x - 12.0, y)
+      t.run_for(60.0)
+      t.move_to(x + 12.0, y)
+      t.run_for(80.0)
+      t.release(x + 12.0, y)
+      t.run_shown(springs_out)
+      let n = match dd.node.v { Some(n) => n; None => panic("missing replacement") }
+      debug_assert(requests == [true] && dd.value(n) == 0.0, "refused without a second request")
+      debug_assert(dd.letting_go.v is None && dd.pressing() == again, "only the new press can outlive the switch")
+      debug_assert(dd.pressed(n) == (if again { 1.0 } else { 0.0 }), "the drawn lens agrees")
+      if again { dd.release() }
+      t.run_shown(springs_out)
+      assert_apple_ui(t, label="switch replaced while its release was pending")
+      t.assert_idle()
+      t.dispose()
+    }
+  }
+}

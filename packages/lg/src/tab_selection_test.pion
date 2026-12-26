@@ -1,0 +1,268 @@
+// The drawn pill and the drag supplied by the caller must settle on the same tab as the selection.
+import "signals"
+import "ui"
+import "view"
+
+let choice_tabs : Array[String] = ["Home", "Browse", "Radio"]
+
+fn choice_bar(
+  p : view::View,
+  collapsible : Bool,
+  chosen : () -> Int,
+  choose : (Int) -> Unit,
+  drag : DampedDrag,
+  reselect~ : (Int) -> Unit = fn(_i) { () },
+  minimized~ : () -> Bool = lg_false,
+) -> Unit {
+  if collapsible {
+    liquid_collapsible_tabs_node(p, choice_tabs, chosen, choose, minimized, fn() { () }, fn() { () }, reselect=reselect, label="Tabs") |> ignore
+  } else {
+    p.box(fn(b : view::View) -> Unit {
+      b.width(300.0)
+      liquid_bottom_tabs_node(b, choice_tabs, chosen, choose, drag=drag, reselect=reselect, label="Tabs") |> ignore
+    }) |> ignore
+  }
+}
+
+fn choice_tab(t : ui::Tester, idx : Int) -> (Double, Double) {
+  let r = require_drawn(t, choice_tabs[idx], view::Role::Tab)
+  (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn choice_pill(t : ui::Tester) -> Double {
+  let tree = match ui::view_tree() { Some(tr) => tr; None => panic("no tabs") }
+  for d in t.drawn() {
+    if d.ground == tab_bar_selection_fill(is_dark()) {
+      let shape = tree.ground_drawn_of(d.id)
+      return d.x + shape.dx + (d.w + shape.dw) / 2.0
+    }
+  }
+  panic("missing tab selection")
+}
+
+fn choice_rests(t : ui::Tester, idx : Int, drag : DampedDrag, saying : String) -> Unit {
+  t.run_shown(springs_out)
+  let x = choice_tab(t, idx).0
+  let pill = choice_pill(t)
+  debug_assert((x - pill).abs() < 0.5, "\{saying}: \{choice_tabs[idx]} is at \{x}, the pill at \{pill}")
+  if drag.node.v is Some(n) {
+    debug_assert(drag.value(n) == idx.to_double() && !drag.pressing() && drag.pressed(n) == 0.0, "\{saying}: drag at \{drag.value(n)}, pressed \{drag.pressed(n)}")
+  }
+  assert_apple_ui(t, label=saying)
+  t.assert_idle()
+}
+
+fn choice_try(collapsible : Bool, rollback : Bool) -> Unit {
+  for finger in [false, true] {
+    for early in [true, false] {
+      let chosen = signals::signal(0)
+      let requests : Array[Int] = []
+      let again : Array[Int] = []
+      let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+      let t = lg_case(finger=finger, dark=!early, fn(p : view::View) -> Unit {
+        let restore = fn() -> Unit {
+          if rollback {
+            p.reacts(at_start=false, fn() { chosen.get() }, fn(i : Int) -> Unit {
+              if i == 2 { chosen.set(0) }
+            })
+          }
+        }
+        if early { restore() }
+        choice_bar(p, collapsible, fn() { chosen.get() }, fn(i) {
+          requests.push(i)
+          if rollback || i == 1 { chosen.set(i) }
+        }, dd, reselect=fn(i) { again.push(i) })
+        if !early { restore() }
+      })
+      let (home, y) = choice_tab(t, 0)
+      let (radio, _) = choice_tab(t, 2)
+      let saying = "collapsible=\{collapsible}, rollback=\{rollback}, early=\{early}, finger=\{finger}"
+      choice_rests(t, 0, dd, "initial \{saying}")
+      t.tap(radio, y)
+      choice_rests(t, 0, dd, "tap \{saying}")
+      t.press_at(home, y)
+      t.run_for(60.0)
+      t.move_to(radio, y)
+      t.run_for(400.0)
+      t.release(radio, y)
+      choice_rests(t, 0, dd, "drag \{saying}")
+      t.press_at(radio, y)
+      t.run_for(400.0)
+      t.release(radio, y)
+      choice_rests(t, 0, dd, "hold \{saying}")
+      t.tap(home, y)
+      choice_rests(t, 0, dd, "reselect \{saying}")
+      t.tap(choice_tab(t, 1).0, y)
+      choice_rests(t, 1, dd, "accepted \{saying}")
+      debug_assert(requests == [2, 2, 2, 1] && again == [0], "\{saying}: \{requests.length()} requests, \{again.length()} reselections")
+      chosen.set(0)
+      choice_rests(t, 0, dd, "later \{saying}")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_bottom_tabs_refused" { choice_try(false, false) }
+test "lg_controlled_collapsible_tabs_refused" { choice_try(true, false) }
+test "lg_controlled_bottom_tabs_put_back_in_the_same_turn" { choice_try(false, true) }
+test "lg_controlled_collapsible_tabs_put_back_in_the_same_turn" { choice_try(true, true) }
+
+test "lg_controlled_tabs_redirect_and_cancel" {
+  for collapsible in [true, false] {
+    let chosen = signals::signal(0)
+    let requests : Array[Int] = []
+    let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+    let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+      choice_bar(p, collapsible, fn() { chosen.get() }, fn(i) {
+        requests.push(i)
+        chosen.set(1)
+      }, dd)
+    })
+    let (radio, y) = choice_tab(t, 2)
+    t.tap(radio, y)
+    choice_rests(t, 1, dd, "redirected to Browse")
+    t.touch(0, choice_tab(t, 1).0, y)
+    t.run_for(60.0)
+    t.touch(1, radio, y)
+    t.run_for(200.0)
+    chosen.set(0)
+    t.run_for(200.0)
+    if !collapsible { debug_assert(dd.target() > 1.9, "the held tab stays with the finger") }
+    t.touch(3, radio, y)
+    choice_rests(t, 0, dd, "cancelled after an external selection")
+    debug_assert(requests == [2], "no request on cancellation")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_tabs_collapse_during_drag" {
+  let minimized = signals::signal(false)
+  let selected = signals::signal(0)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+  let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+    choice_bar(p, true, fn() { selected.get() }, fn(_i) { () }, dd, minimized=fn() { minimized.get() })
+  })
+  let (home, y) = choice_tab(t, 0)
+  let (radio, _) = choice_tab(t, 2)
+  t.touch(0, home, y)
+  t.run_for(60.0)
+  t.touch(1, radio, y)
+  t.run_for(200.0)
+  selected.set(1)
+  minimized.set(true)
+  t.run_shown(springs_out)
+  t.touch(3, radio, y)
+  minimized.set(false)
+  choice_rests(t, 1, dd, "expanded after an interrupted drag")
+  t.dispose()
+}
+
+test "lg_controlled_bottom_tabs_share_the_drag_with_the_replacement" {
+  for taken in [false, true] {
+    let mounted = signals::signal(true)
+    let selected = signals::signal(0)
+    let asked : Array[Int] = []
+    let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+    let t = lg_case(fn(p : view::View) -> Unit {
+      p.show(fn() { mounted.get() }, fn(b : view::View) -> Unit {
+        choice_bar(b, false, fn() { selected.get() }, fn(i) {
+          asked.push(i)
+          if taken { dd.press() }
+          signals::isolate_turn(fn() { mounted.set(false) })
+        }, dd)
+      }) |> ignore
+    })
+    let (home, y) = choice_tab(t, 0)
+    let (radio, _) = choice_tab(t, 2)
+    t.drag(home, y, radio, y, steps=16)
+    t.run_for(100.0)
+    mounted.set(true)
+    t.run_shown(springs_out)
+    debug_assert(asked == [2] && dd.pressing() == taken, "only the application's press may survive the replacement")
+    if taken { dd.release() }
+    choice_rests(t, 0, dd, "refused drag and synchronous replacement")
+    t.dispose()
+  }
+}
+
+test "lg_controlled_bottom_tabs_replaced_while_the_drag_is_in_flight" {
+  for first in [0, 1] {
+    for pending in [false, true] {
+      let shown = signals::signal(first)
+      let asked : Array[Int] = []
+      let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+      let t = lg_case(fn(p : view::View) -> Unit {
+        for index in 0..<2 {
+          p.show(fn() { shown.get() == index }, fn(b : view::View) -> Unit {
+            choice_bar(b, false, fn() { 0 }, fn(i) {
+              asked.push(i)
+              if pending {
+                dd.press()
+                dd.release()
+                debug_assert(dd.letting_go.v.is_some(), "the outgoing bar has a release scheduled")
+              }
+              signals::isolate_turn(fn() { shown.set(1 - index) })
+            }, dd)
+          }) |> ignore
+        }
+      })
+      let (home, y) = choice_tab(t, 0)
+      let (radio, _) = choice_tab(t, 2)
+      t.press_at(home, y)
+      t.run_for(60.0)
+      t.move_to(radio, y)
+      t.run_for(80.0)
+      t.release(radio, y)
+      choice_rests(t, 0, dd, "the replacement shows Home and shares its drag position")
+      debug_assert(asked == [2] && dd.target() == 0.0 && dd.letting_go.v is None, "no stale target or release")
+      t.dispose()
+    }
+  }
+}
+
+test "lg_controlled_tabs_fold_under_a_finger_without_jumping" {
+  let minimized = signals::signal(false)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+  let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+    choice_bar(p, true, fn() { 0 }, fn(_i) { () }, dd, minimized=fn() { minimized.get() })
+  })
+  let (x, y) = choice_tab(t, 2)
+  t.touch(0, x, y)
+  t.run_for(500.0)
+  let mut last = choice_pill(t)
+  minimized.set(true)
+  for i in 0..<12 {
+    t.run_for(8.0)
+    for d in t.drawn() {
+      if d.ground == tab_bar_selection_fill(is_dark()) && d.alpha > 0.05 {
+        let now = choice_pill(t)
+        debug_assert((now - last).abs() < 20.0, "after \{(i + 1) * 8} ms the visible pill went from \{last} to \{now}")
+        last = now
+      }
+    }
+  }
+  t.run_shown(springs_out)
+  t.touch(3, x, y)
+  minimized.set(false)
+  choice_rests(t, 0, dd, "expanded after folding under a finger")
+  t.dispose()
+}
+
+test "lg_controlled_tabs_restore_before_the_first_layout" {
+  for shared in [false, true] {
+    let chosen = signals::signal(0)
+    let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=tab_lens_held_scale)
+    let t = lg_case(finger=true, fn(p : view::View) -> Unit {
+      p.box(fn(b : view::View) -> Unit {
+        b.width(300.0)
+        liquid_bottom_tabs_node(b, choice_tabs, fn() { chosen.get() }, fn(i) { chosen.set(i) },
+          drag?=if shared { Some(dd) } else { None }, label="Tabs")
+      })
+      p.reacts(at_start=true, fn() { 2 }, fn(saved : Int) -> Unit { chosen.set(saved) })
+    })
+    choice_rests(t, 2, dd, "restored before the bar has its width")
+    chosen.set(0)
+    choice_rests(t, 0, dd, "back on the first tab")
+    t.dispose()
+  }
+}
