@@ -458,7 +458,13 @@ fn fake_view_said(f : FakeHost, line : String) -> Bool {
         })
         // (a page that starts loading is not there for scripts until it is: loaded, or said something)
         match st {
-          .Object(o) if o.get("loading") is Option::Some(.True) => f.page_there.set(id, false)
+          .Object(o) if o.get("loading") is Option::Some(.True) => {
+            f.page_there.set(id, false)
+            match f.browsers.get(id) {
+              Some(b) => b.isolated_there = false
+              None => ()
+            }
+          }
           _ => ()
         }
         f.wants = true

@@ -88,7 +88,7 @@ static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
 static void pt_press(int32_t vid) {
   @autoreleasepool {
     for (UIGestureRecognizer *g in views[@(vid)].box.gestureRecognizers)
-      if ([g isKindOfClass:MBInputNote.class]) [g touchesBegan:[NSSet set] withEvent:nil];
+      if ([g isKindOfClass:MBInputNote.class]) [g touchesBegan:[NSSet set] withEvent:[UIEvent new]];
   }
 }
 static void pt_own_preload(int32_t vid, const char *js) {
@@ -96,6 +96,15 @@ static void pt_own_preload(int32_t vid, const char *js) {
     mb_host_view_tell(vid, 14, mstr(js));
   }
 }
+static void pt_load(int32_t vid, const char *url) { mb_host_view_site_load(vid, mstr(url)); }
+static void pt_control(int32_t vid, int32_t op, double val) { mb_host_view_control(vid, op, val); }
+static void pt_iso(int32_t vid, int op, const char *text) {
+  @autoreleasepool {
+    mb_host_view_tell(vid, op, mstr(text));
+  }
+}
+static int pt_pending(int32_t vid) { return (int)views[@(vid)].isoScripts.count; }
+static int pt_enabled(int32_t vid) { return views[@(vid)].isoScripts != nil; }
 static void pt_drop(const char *partition) { mb_host_browser_drop_partition(mstr(partition)); }
 #include "browser_popup_test.h"
 
@@ -131,6 +140,7 @@ static void run(void) {
     pthread_detach(t);
     mb_host_set_browser_popup(pt_app);
     pt_run(ntohs(a.sin_port));
+    if (@available(iOS 14.0, *)) pt_isolated_run(ntohs(a.sin_port));
     mb_host_set_browser_popup(NULL);
   }
   fprintf(stderr, failed ? "POPUP FAILED\n" : "POPUP PASS\n");

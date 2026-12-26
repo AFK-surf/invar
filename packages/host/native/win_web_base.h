@@ -265,6 +265,15 @@ struct WebView {
   // within the asking)
   bool popup_preload_own = false;
   std::string popup_preload;
+  // The app's own world. A popup gets only what this particular request was given (view_tell 16).
+  std::string iso_preload, popup_isolated;
+  std::vector<std::wstring> iso_scripts;
+  bool iso_there = false, iso_has_doc = false, iso_wait_for_commit = false, iso_load_asked = false, iso_attaching = false;
+  UINT64 iso_nav = 0;
+  std::string iso_frame, iso_unique, iso_leaving_unique;
+  int iso_context = 0, iso_leaving_context = 0;
+  std::wstring iso_origin, iso_leaving_origin;
+  std::vector<ComPtr<ICoreWebView2DevToolsProtocolEventReceiver>> iso_receivers;
   mb_bridge_gate gate = {};
   // a browser's popup: the view whose page opened it (0: none, no popup; its id kept once that has closed), the `blob:`
   // address it opens at (empty: none, no other is let in), and what is owed that page till this web view is given it

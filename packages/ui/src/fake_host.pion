@@ -2776,6 +2776,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
 fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> FakeBrowser {
   FakeBrowser::{
     hist: [arg],
+    hist_same_doc: [false],
     at: 0,
     title: "",
     icon: "",
@@ -2814,6 +2815,16 @@ fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> Fak
     user_agent_app: set.user_agent_app,
     bridge: set.bridge,
     preload: set.preload,
+    isolated_bridge: set.isolated_bridge,
+    isolated_preload: set.isolated_preload,
+    isolated_there: false,
+    isolated_has_doc: false,
+    isolated_pending_nav: false,
+    isolated_prev_hist: None,
+    isolated_leaving_events: [],
+    isolated_waiting: [],
+    isolated_run: [],
+    popup_isolated: None,
     popup_preload: Option::None,
     input_seq: 0L,
     window_open: set.window_open,
@@ -2830,6 +2841,7 @@ struct FakeBrowser {
   // (its new windows asked of the app: `window_open`)
   window_open : Bool
   hist : Array[String]
+  hist_same_doc : Array[Bool]
   mut at : Int
   mut title : String
   mut icon : String
@@ -2870,8 +2882,18 @@ struct FakeBrowser {
   // host was told them; either: scripts of the app's run in it)
   bridge : Bool
   preload : String
+  isolated_bridge : Bool
+  isolated_preload : String
   // (its popup's own, told within the asking: view_tell 14)
   mut popup_preload : Option[String]
+  mut popup_isolated : Option[(Bool, String)]
+  mut isolated_there : Bool
+  mut isolated_has_doc : Bool
+  mut isolated_pending_nav : Bool
+  mut isolated_prev_hist : Option[(Array[String], Array[Bool], Int)]
+  isolated_leaving_events : Array[String]
+  isolated_waiting : Array[String]
+  isolated_run : Array[String]
   // (the last of a person's inputs the test said reached it)
   mut input_seq : Int64
   mut progress : Double
@@ -2961,12 +2983,14 @@ struct FakeBrowserSettings {
   user_agent_app : String
   bridge : Bool
   preload : String
+  isolated_bridge : Bool
+  isolated_preload : String
   window_open : Bool
 }
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", window_open: false }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", isolated_bridge: false, isolated_preload: "", window_open: false }
 }
 
 ///|
@@ -3101,16 +3125,16 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     _ => return None
   }
   guard (flag("bridge"), flag("window_open")) is (Some(bridge), Some(window_open)) else { return None }
-  let preload = match m.get("preload_b64") {
-    Option::None => ""
-    Option::Some(codec::Json::String(b)) =>
-    match fake_preload_decode(b) {
-      Some(t) => t
-      None => return None
+  let script = fn(k : String) -> Option[String] {
+    match m.get(k) {
+      None => Some("")
+      Some(.String(b)) => fake_preload_decode(b)
+      _ => None
     }
-    _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload, window_open: window_open })
+  guard flag("isolated_bridge") is Some(isolated_bridge) else { return None }
+  guard script("preload_b64") is Some(preload) && script("isolated_preload_b64") is Some(isolated_preload) else { return None }
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload, isolated_bridge: isolated_bridge, isolated_preload: isolated_preload, window_open: window_open })
 }
 
 ///|
@@ -3215,18 +3239,74 @@ fn fake_browser_delete(f : FakeHost, partition : String) -> Unit {
 }
 
 ///|
+fn fake_url_before_hash(url : String) -> String {
+  let n = utf16::len(url)
+  for i in 0..<n {
+    if utf16::code_unit_at(url, i).to_int() == 0x23 {
+      return utf16::substr(url, start=0, end=i)
+    }
+  }
+  url
+}
+
+///|
+fn fake_same_doc_url(cur : String, next : String) -> Bool {
+  next.contains("#") && fake_url_before_hash(cur) == fake_url_before_hash(next)
+}
+
+///|
 /// A fake browser's page gone to `url`: what was ahead of it in its history let go, `url` the page now.
 fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   while self.hist.length() > self.at + 1 {
     self.hist.pop()
+    self.hist_same_doc.pop()
   }
   self.hist.push(url)
+  self.hist_same_doc.push(false)
   self.at = self.hist.length() - 1
   self.title = ""
   self.icon = ""
   self.error = ""
   self.error_kind = "none"
   self.error_url = ""
+}
+
+///|
+fn FakeBrowser::save_prev_hist(self : FakeBrowser) -> Unit {
+  if self.isolated_has_doc && self.isolated_prev_hist is None {
+    self.isolated_prev_hist = Some((self.hist.copy(), self.hist_same_doc.copy(), self.at))
+  }
+}
+
+///|
+fn FakeBrowser::restore_prev_hist(self : FakeBrowser) -> Unit {
+  match self.isolated_prev_hist {
+    Some((h, sd, at)) => {
+      self.hist.clear()
+      for u in h {
+        self.hist.push(u)
+      }
+      self.hist_same_doc.clear()
+      for s in sd {
+        self.hist_same_doc.push(s)
+      }
+      self.at = at
+      self.isolated_prev_hist = None
+    }
+    None => ()
+  }
+}
+
+///|
+/// Same-document history entry (`#fragment` or `history.pushState`): stays on the current document.
+fn FakeBrowser::go_same_doc(self : FakeBrowser, url : String) -> Unit {
+  while self.hist.length() > self.at + 1 {
+    self.hist.pop()
+    self.hist_same_doc.pop()
+  }
+  self.hist.push(url)
+  self.hist_same_doc.push(true)
+  self.at = self.hist.length() - 1
 }
 
 ///|
@@ -3364,19 +3444,33 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
   match self.browsers.get(id) {
     Some(b) =>
     if op == 5 && b.at > 0 {
-      fake_dialog_gone(self, id, 0)
+      let same_doc = b.hist_same_doc[b.at]
       b.at -= 1
-      b.icon = ""
-      b.error = ""
-      b.error_kind = "none"
-      b.error_url = ""
+      if !same_doc {
+        fake_dialog_gone(self, id, 0)
+        b.icon = ""
+        b.error = ""
+        b.error_kind = "none"
+        b.error_url = ""
+        if b.isolated_bridge || b.isolated_preload != "" {
+          b.isolated_pending_nav = true
+          b.isolated_there = false
+        }
+      }
     } else if op == 6 && b.at + 1 < b.hist.length() {
-      fake_dialog_gone(self, id, 0)
       b.at += 1
-      b.icon = ""
-      b.error = ""
-      b.error_kind = "none"
-      b.error_url = ""
+      let same_doc = b.hist_same_doc[b.at]
+      if !same_doc {
+        fake_dialog_gone(self, id, 0)
+        b.icon = ""
+        b.error = ""
+        b.error_kind = "none"
+        b.error_url = ""
+        if b.isolated_bridge || b.isolated_preload != "" {
+          b.isolated_pending_nav = true
+          b.isolated_there = false
+        }
+      }
     } else if op == 7 {
       fake_dialog_gone(self, id, 0)
       b.reloads += 1
@@ -3384,9 +3478,21 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
       b.error = ""
       b.error_kind = "none"
       b.error_url = ""
+      if b.isolated_bridge || b.isolated_preload != "" {
+        b.isolated_pending_nav = true
+        b.isolated_there = false
+      }
     } else if op == 12 {
       b.stops += 1
       b.loading = false
+      if b.isolated_pending_nav {
+        b.isolated_pending_nav = false
+        if b.isolated_has_doc {
+          b.restore_prev_hist()
+          b.isolated_there = true
+          fake_scripts_flush(self, id)
+        }
+      }
     } else if op == hostapi::view_op_browser_focus && value != 0.0 {
       b.pending_focus = false
     } else if op == hostapi::view_op_browser_focus {
@@ -3502,6 +3608,21 @@ fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
   if e.starts_with("{\"said\"") {
     self.page_there.set(id, true)
     fake_scripts_flush(self, id)
+  } else if e.starts_with("{\"isolated_said\"") {
+    match (self.browsers.get(id), codec::parse_json(e)) {
+      (Some(b), Ok(.Object(m))) if b.isolated_bridge && !m.contains("said") && m.get("main_frame") is Some(.True) && m.get("isolated_said") is Some(.String(_)) => {
+        if b.isolated_leaving_events.length() > 0 && b.isolated_leaving_events[0] == e {
+          let _ = collections::arr_remove(b.isolated_leaving_events, 0)
+        } else {
+          b.isolated_pending_nav = false
+          b.isolated_prev_hist = None
+          b.isolated_has_doc = true
+          b.isolated_there = true
+          fake_scripts_flush(self, id)
+        }
+      }
+      _ => ()
+    }
   }
   e
 }
@@ -3528,6 +3649,23 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
         _ => ()
       }
       self.views.push("background \{id} \{text}")
+      return
+    }
+    Some(b) if what == 16 => {
+      b.popup_isolated = match fake_browser_settings(text) {
+        Some(set) => Some((set.isolated_bridge, set.isolated_preload))
+        None => None
+      }
+      return
+    }
+    Some(b) if what == 15 => {
+      if !b.isolated_bridge && b.isolated_preload == "" {
+        self.views.push("refused isolated script \{id}")
+        return
+      }
+      self.scripts_sent.push("iso \{id} \{utf16::len(text)} \{script_hash(text)}")
+      b.isolated_waiting.push(text)
+      fake_scripts_flush(self, id)
       return
     }
     Some(b) if what == 14 => {
@@ -3632,9 +3770,11 @@ fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> 
 ///|
 /// Whether a fake page is there for scripts: said something since it started, or ready and not loading.
 fn fake_page_there(f : FakeHost, id : Int) -> Bool {
-  if f.page_there.get(id) is Some(true) {
-    return true
-  }
+  f.page_there.get(id) is Some(true) || fake_document_loaded(f, id)
+}
+
+///|
+fn fake_document_loaded(f : FakeHost, id : Int) -> Bool {
   let ready = match f.view_infos.get(id) {
     Some((state, _)) => state == 1
     Option::None => f.auto_finish || f.view_ready.get(id).unwrap_or(0) == 1
@@ -3653,6 +3793,19 @@ fn fake_page_there(f : FakeHost, id : Int) -> Bool {
 ///|
 /// A fake page's scripts that wait run, in the order sent, once it is there.
 fn fake_scripts_flush(f : FakeHost, id : Int) -> Unit {
+  match f.browsers.get(id) {
+    Some(b) if b.isolated_waiting.length() > 0 && !b.isolated_pending_nav && (b.isolated_there || (b.error == "" && !b.loading && fake_document_loaded(f, id))) => {
+      if !b.isolated_there && !b.loading && fake_document_loaded(f, id) {
+        b.isolated_has_doc = true
+      }
+      for js in b.isolated_waiting {
+        b.isolated_run.push(js)
+        f.views.push("isolated script \{id} \{utf16::len(js)} \{script_hash(js)}")
+      }
+      b.isolated_waiting.clear()
+    }
+    _ => ()
+  }
   match f.scripts_waiting.get(id) {
     Some(q) if q.length() > 0 && fake_page_there(f, id) => {
       let run = match f.scripts_run.get(id) {
@@ -3739,12 +3892,22 @@ fn FakeHost::view_still(self : FakeHost, id : Int) -> Bytes {
 fn FakeHost::view_site_load(self : FakeHost, id : Int, path : String) -> Unit {
   match self.browsers.get(id) {
     Some(b) =>
-    if browser_url_allowed(path) {
-      fake_dialog_gone(self, id, 0)
-      b.go(path)
-    } else {
+    if !browser_url_allowed(path) {
       self.views.push("refused load \{id} \{path}")
       return
+    } else if browser_in_zones(path, b.zones) {
+      fake_site_push(self, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(path)), ("gesture", codec::Json::boolean(false))])).stringify())
+      return
+    } else if fake_same_doc_url(b.hist[b.at], path) && !b.isolated_pending_nav {
+      b.go_same_doc(path)
+    } else {
+      fake_dialog_gone(self, id, 0)
+      if b.isolated_bridge || b.isolated_preload != "" {
+        b.save_prev_hist()
+        b.isolated_pending_nav = true
+        b.isolated_there = false
+      }
+      b.go(path)
     }
     Option::None => ()
   }

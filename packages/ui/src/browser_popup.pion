@@ -97,6 +97,8 @@ pub struct PopupSpec {
   closed : Option[(PopupClosed) -> Unit]
   said : Option[(NativeView, String) -> Unit]
   preload : Option[String]
+  isolated_preload : String
+  isolated_said : Option[(NativeView, String) -> Unit]
 }
 
 ///|
@@ -120,8 +122,10 @@ pub struct PopupSpec {
 /// says another. One the host would refuse (`browser_preload_ok`) opens nothing and is told `Failed`.
 /// On Windows it should say nothing as it starts: of a page of its opener's own site it runs in the empty document before
 /// that page, and a word said there may be the last the app hears of the window (WebView2's own fault).
-pub fn PopupSpec::new(title? : String, w? : Double, h? : Double, window? : Bool, opened? : (NativeView) -> Unit, closed? : (PopupClosed) -> Unit, said? : (NativeView, String) -> Unit, preload? : String) -> PopupSpec {
-  PopupSpec::{ said: said, preload: preload, title: title.unwrap_or(""), w: w.unwrap_or(0.0), h: h.unwrap_or(0.0), window: window.unwrap_or(true), opened: opened, closed: closed }
+/// Each popup, including one opened by another popup, starts with no isolated scripts or bridge.
+/// Only this spec's isolated_preload or isolated_said enables its own main-frame world.
+pub fn PopupSpec::new(title? : String, w? : Double, h? : Double, window? : Bool, opened? : (NativeView) -> Unit, closed? : (PopupClosed) -> Unit, said? : (NativeView, String) -> Unit, preload? : String, isolated_preload? : String, isolated_said? : (NativeView, String) -> Unit) -> PopupSpec {
+  PopupSpec::{ said: said, preload: preload, isolated_preload: isolated_preload.unwrap_or(""), isolated_said: isolated_said, title: title.unwrap_or(""), w: w.unwrap_or(0.0), h: h.unwrap_or(0.0), window: window.unwrap_or(true), opened: opened, closed: closed }
 }
 
 ///|
@@ -231,14 +235,27 @@ fn popup_answered(v : NativeView, child : Int, asked : WindowRequest, form~ : Bo
         popup_tell(told)
         return popup_none
       }
+      let isolated = spec.isolated_said is Some(_) || spec.isolated_preload != ""
+      let refused = if !browser_preload_ok(spec.preload.unwrap_or("")) || !browser_preload_ok(spec.isolated_preload) {
+        browser_preload_refused
+      } else if isolated && !browser_isolated_world_supported() {
+        browser_isolation_refused
+      } else {
+        ""
+      }
+      if refused != "" {
+        let told : Array[() -> Unit] = []
+        popup_told(spec, PopupClosed::Failed(refused), told)
+        popup_tell(told)
+        return popup_none
+      }
+      // Kept for this ask alone, independently of the opener's and the page's settings.
+      if isolated {
+        let fields : Array[(String, codec::Json)] = []
+        browser_isolated_settings(fields, spec.isolated_said is Some(_), spec.isolated_preload)
+        h_view_tell(v.id, 16, codec::Json::object(collections::ordered_map_from_array(fields)).stringify())
+      }
       match spec.preload {
-        Some(js) if !browser_preload_ok(js) => {
-          let told : Array[() -> Unit] = []
-          popup_told(spec, PopupClosed::Failed(browser_preload_refused), told)
-          popup_tell(told)
-          return popup_none
-        }
-        // (kept by its host for the view it makes)
         Some(js) => h_view_tell(v.id, 14, js)
         None => ()
       }
@@ -288,7 +305,7 @@ fn popup_view(opener : NativeView, child : Int, spec : PopupSpec, asked : Window
   }
   let bridge = match opener.popup { Some(of) => of.bridge, None => opener.said is Some(_) }
   let bridged = match spec.preload { Some(js) => bridge || js != "", None => opener.bridged }
-  let v = NativeView::make(5, "", None, leave=opener.leave, said=opener.said, path="", open_tab=opener.open_tab, download=opener.download, download_ask=opener.download_ask, download_event=opener.download_event, media_ask=opener.media_ask, dialog_ask=opener.dialog_ask, dialog_gone=opener.dialog_gone, media_gone=opener.media_gone, background=opener.told_background, bridged=bridged, window_open=opener.window_open, popup=(child, PopupOf::{ opener: Some(opener), spec: spec, said: popup_said, bridge: bridge, asked: Some(asked), window: 0, told: collections::ordered_map_new(), asks: collections::ordered_map_new() }))
+  let v = NativeView::make(5, "", None, leave=opener.leave, said=opener.said, path="", open_tab=opener.open_tab, download=opener.download, download_ask=opener.download_ask, download_event=opener.download_event, media_ask=opener.media_ask, dialog_ask=opener.dialog_ask, dialog_gone=opener.dialog_gone, media_gone=opener.media_gone, background=opener.told_background, bridged=bridged, isolated_bridged=spec.isolated_said is Some(_) || spec.isolated_preload != "", window_open=opener.window_open, popup=(child, PopupOf::{ opener: Some(opener), spec: spec, said: popup_said, bridge: bridge, asked: Some(asked), window: 0, told: collections::ordered_map_new(), asks: collections::ordered_map_new() }))
   v.wid = opener.wid
   for z in opener.zones {
     v.zones.push(z)

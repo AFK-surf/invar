@@ -75,8 +75,17 @@ pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window
   if rule == "tab" {
     fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture)), ("input_age_ms", codec::Json::number(input_age_ms.unwrap_or(-1.0))), ("input_seq", codec::Json::number(b.input_told(input_age_ms, input_seq).to_double()))])).stringify())
   } else if rule == "go" {
-    self.browser_dialog_gone(id)
-    b.go(url)
+    if fake_same_doc_url(b.hist[b.at], url) && !b.isolated_pending_nav {
+      b.go_same_doc(url)
+    } else {
+      self.browser_dialog_gone(id)
+      if b.isolated_bridge || b.isolated_preload != "" {
+        b.save_prev_hist()
+        b.isolated_pending_nav = true
+        b.isolated_there = false
+      }
+      b.go(url)
+    }
   } else if rule == "leave" {
     fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
   }
@@ -129,7 +138,22 @@ pub fn Tester::browser_page(self : Tester, id : Int, title? : String, loading? :
     Option::None => ()
   }
   match loading {
-    Some(l) => b.loading = l
+    Some(l) => {
+      if l {
+        if !b.loading {
+          b.isolated_there = false
+          b.isolated_pending_nav = true
+        }
+        b.loading = true
+      } else {
+        b.loading = false
+        b.isolated_pending_nav = false
+        b.isolated_prev_hist = None
+        b.isolated_has_doc = true
+        b.isolated_there = true
+        fake_scripts_flush(f, id)
+      }
+    }
     Option::None => ()
   }
   match icon {
@@ -163,6 +187,21 @@ pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : ho
     Option::None => if error == "" { "none" } else { "load_failed" }
   }
   b.error_url = if error == "" { "" } else { url.unwrap_or(b.hist[b.at]) }
+  let fatal = match kind {
+    Some(hostapi::BrowserErrorKind::RendererExited) | Some(hostapi::BrowserErrorKind::BrowserExited) => true
+    _ => false
+  }
+  if error != "" && !fatal && b.isolated_pending_nav && b.isolated_has_doc {
+    b.restore_prev_hist()
+    b.isolated_pending_nav = false
+    b.isolated_there = true
+    fake_scripts_flush(f, id)
+  } else if error != "" {
+    b.isolated_pending_nav = false
+    b.isolated_prev_hist = None
+    b.isolated_there = false
+    b.isolated_has_doc = false
+  }
   f.wants = true
   g().wants_frame = true
 }
@@ -298,6 +337,9 @@ pub fn Tester::browser_progress(self : Tester, id : Int, p : Double) -> Unit {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
   b.progress = p
+  if !b.loading {
+    b.isolated_there = false
+  }
   b.loading = true
   f.wants = true
   g().wants_frame = true
@@ -386,6 +428,15 @@ pub fn Tester::browser_downloads(self : Tester, id : Int, url : String, name? : 
   let name = name.unwrap_or("")
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
+  if b.isolated_pending_nav {
+    b.loading = false
+    b.isolated_pending_nav = false
+    if b.isolated_has_doc {
+      b.restore_prev_hist()
+      b.isolated_there = true
+      fake_scripts_flush(f, id)
+    }
+  }
   if b.download_ask {
     let scheme = if url.starts_with("blob:") { "blob" } else if url.starts_with("data:") {
       "data"
@@ -791,9 +842,59 @@ pub fn Tester::browser_bridged(self : Tester, id : Int) -> Bool {
 /// last reached the view (`input_age_ms`, ms; negative: none yet). Only a browser opened with `said` (its host told
 /// `bridge`) has a way to say anything: any other says nothing (noted "browser ID said refused", nothing told).
 pub fn Tester::browser_page_says(self : Tester, id : Int, text : String, origin? : String, main_frame? : Bool, input_age_ms? : Double) -> Unit {
+  fake_browser_says(self.fake, id, false, text, origin, main_frame.unwrap_or(true), input_age_ms, false)
+}
+
+///|
+/// Posts from the browser's isolated main-frame bridge, if installed.
+/// When `leaving` is true (e.g. a `pagehide` callback during a pending cross-document navigation),
+/// the message is still delivered without marking the next document ready.
+pub fn Tester::browser_isolated_says(self : Tester, id : Int, text : String, origin? : String, input_age_ms? : Double, leaving? : Bool) -> Unit {
+  fake_browser_says(self.fake, id, true, text, origin, true, input_age_ms, leaving.unwrap_or(false))
+}
+
+///|
+/// Simulates a same-document `history.pushState` transition on browser view `id`.
+pub fn Tester::browser_push_state(self : Tester, id : Int, url : String) -> Unit {
   let f = self.fake
-  guard f.browsers.get(id) is Some(b) && b.bridge else {
-    f.views.push("browser \{id} said refused")
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.go_same_doc(url)
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// A browser's isolated main-frame preload, if any.
+pub fn Tester::browser_isolated_preload(self : Tester, id : Int) -> Option[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) if b.isolated_preload != "" => Some(b.isolated_preload)
+    _ => None
+  }
+}
+
+///|
+/// Whether the host installed an isolated main-frame bridge.
+pub fn Tester::browser_isolated_bridged(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.isolated_bridge
+    None => false
+  }
+}
+
+///|
+/// Scripts run by the browser's isolated world, in order, excluding its preload.
+pub fn Tester::view_isolated_scripts(self : Tester, id : Int) -> Array[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.isolated_run.copy()
+    None => []
+  }
+}
+
+///|
+fn fake_browser_says(f : FakeHost, id : Int, isolated : Bool, text : String, origin : Option[String], main_frame : Bool, input_age_ms : Option[Double], leaving : Bool) -> Unit {
+  let key = if isolated { "isolated_said" } else { "said" }
+  guard f.browsers.get(id) is Some(b) && (if isolated { b.isolated_bridge } else { b.bridge }) else {
+    f.views.push("browser \{id} \{key} refused")
     return
   }
   let origin = match origin {
@@ -804,7 +905,11 @@ pub fn Tester::browser_page_says(self : Tester, id : Int, text : String, origin?
     }
   }
   let age = match input_age_ms { Some(a) if a >= 0.0 => a, _ => -1.0 }
-  fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("said", codec::Json::string(text)), ("origin", codec::Json::string(origin)), ("main_frame", codec::Json::boolean(main_frame.unwrap_or(true))), ("input_age_ms", codec::Json::number(age))])).stringify())
+  let event = codec::Json::object(collections::ordered_map_from_array([(key, codec::Json::string(text)), ("origin", codec::Json::string(origin)), ("main_frame", codec::Json::boolean(main_frame)), ("input_age_ms", codec::Json::number(age))])).stringify()
+  if isolated && leaving {
+    b.isolated_leaving_events.push(event)
+  }
+  fake_site_push(f, id, event)
   g().wants_frame = true
 }
 
@@ -842,6 +947,7 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   let child = f.view_ids
   let input_seq = b.input_told(input_age_ms, input_seq)
   b.popup_preload = None
+  b.popup_isolated = None
   let asked : Array[(String, codec::Json)] = [("url", codec::Json::string(url)), ("gesture", codec::Json::boolean(gesture)), ("input_age_ms", codec::Json::number(input_age_ms.unwrap_or(-1.0))), ("input_seq", codec::Json::number(input_seq.to_double()))]
   match name {
     Some(n) => asked.push(("name", codec::Json::string(n)))
@@ -857,6 +963,8 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   let answer = hostapi::browser_popup_ask(id, child, codec::Json::object(collections::ordered_map_from_array(asked)).stringify())
   f.wants = true
   g().wants_frame = true
+  let (isolated_bridge, isolated_preload) = b.popup_isolated.unwrap_or((false, ""))
+  b.popup_isolated = None
   if answer == 2 {
     self.browser_follows(id, at, new_window=true, user_gesture=gesture, input_age_ms?=input_age_ms, input_seq=input_seq)
     return None
@@ -868,7 +976,7 @@ pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gestu
   f.views.push("browser \{id} window \{child} \{at}")
   f.view_kinds.set(child, 5)
   // (the same store and what its opener's page was given; what is the opener's own state not)
-  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.popup_preload.unwrap_or(b.preload), window_open: true }
+  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.popup_preload.unwrap_or(b.preload), isolated_preload: isolated_preload, isolated_bridge: isolated_bridge, window_open: true }
   f.browsers.set(child, fake_browser_new(at, set, b.persistent))
   fake_site_push(f, child, "{\"popup_made\":true}")
   Some(child)
@@ -905,5 +1013,14 @@ pub fn Tester::browser_popups(self : Tester, id : Int) -> Array[Int] {
 /// now on.
 pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
   let _ = self
-  hostapi::set_browser_caps_hook(fn() { if on { 63 } else { 31 } })
+  let caps = if browser_isolated_world_supported() { 95 } else { 31 }
+  hostapi::set_browser_caps_hook(fn() { if on { caps + 32 } else { caps } })
+}
+
+///|
+/// Whether subsequently opened browsers support the isolated world. Enabled by default.
+pub fn Tester::set_browser_isolated_world_supported(self : Tester, on : Bool) -> Unit {
+  let _ = self
+  let caps = if hostapi::browser_popup_supported() { 63 } else { 31 }
+  hostapi::set_browser_caps_hook(fn() { if on { caps + 64 } else { caps } })
 }

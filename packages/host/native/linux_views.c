@@ -183,6 +183,7 @@ static const char *(*wk_settings_get_ua)(void *);
 static void (*wk_settings_set_ua)(void *, const char *);
 static void *(*wk_eval_finish)(void *, GAsyncResult *, GError **);
 static gboolean (*wk_jsc_is_string)(void *);
+static GBytes *(*wk_jsc_to_bytes)(void *);
 enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
 // (an unbridged site's network session's proxy, 2.40: unbridged_site_session)
@@ -290,6 +291,7 @@ static int wk_here(void) {
   *(void **)&wk_settings_set_ua = dlsym(h, "webkit_settings_set_user_agent");
   *(void **)&wk_eval_finish = dlsym(h, "webkit_web_view_evaluate_javascript_finish");
   *(void **)&wk_jsc_is_string = dlsym(h, "jsc_value_is_string");
+  *(void **)&wk_jsc_to_bytes = dlsym(h, "jsc_value_to_string_as_bytes");
   *(void **)&wk_proxy_settings_new = dlsym(h, "webkit_network_proxy_settings_new");
   *(void **)&wk_proxy_settings_free = dlsym(h, "webkit_network_proxy_settings_free");
   *(void **)&wk_session_set_proxy_settings = dlsym(h, "webkit_network_session_set_proxy_settings");
@@ -566,6 +568,21 @@ typedef struct View {
   // of its iframes have it, so that none of their words is told as its main frame's)
   char *preload;
   char bridge_tok[40];
+  // Independent of page scripts and their readiness. The token goes only to the main frame in this world.
+  GPtrArray *iso_scripts;
+  char *iso_preload;
+  char iso_tok[40];
+  int iso_there;
+  int iso_has_doc;
+  int iso_pending_nav;
+  int iso_committed_waiting;
+  int iso_in_load_call;
+  int iso_history_nav;
+  guint iso_uri_idle;
+  char iso_doc_tok[48];
+  char iso_leaving_tok[48];
+  char iso_retired_toks[32][48];
+  int iso_retired_head;
   char touch[16];
   GArray *covers;
   // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed; op 23 cancels by bumping grab_gen)
@@ -624,9 +641,9 @@ static void say(View *v, GString *e) {
 }
 
 // a JSON string's text, quoted
-static void jquote(GString *o, const char *s) {
+static void jquote_n(GString *o, const char *s, size_t len) {
   g_string_append_c(o, '"');
-  for (; s && *s; s++) {
+  for (size_t i = 0; i < len; i++, s++) {
     unsigned char c = (unsigned char)*s;
     if (c == '"' || c == '\\') g_string_append_c(o, '\\'), g_string_append_c(o, (char)c);
     else if (c < 0x20) g_string_append_printf(o, "\\u%04x", c);
@@ -634,6 +651,8 @@ static void jquote(GString *o, const char *s) {
   }
   g_string_append_c(o, '"');
 }
+
+static void jquote(GString *o, const char *s) { jquote_n(o, s, s ? strlen(s) : 0); }
 
 static char *utf8(moonbit_string_t s) {
   return g_utf16_to_utf8((const gunichar2 *)s, Moonbit_array_length(s), NULL, NULL, NULL);
@@ -905,6 +924,66 @@ static void run_scripts(View *v) {
   g_ptr_array_set_size(v->scripts, 0);
 }
 
+static void run_iso_scripts(View *v) {
+  if (!v->iso_there || !v->iso_scripts || !v->web) return;
+  for (guint i = 0; i < v->iso_scripts->len; i++)
+    wk.webkit_web_view_evaluate_javascript(v->web, g_ptr_array_index(v->iso_scripts, i), -1, "invar-app", NULL, NULL, NULL, NULL);
+  g_ptr_array_set_size(v->iso_scripts, 0);
+}
+
+static int iso_token_retired(const View *v, const char *tok) {
+  if (!tok || !*tok) return 0;
+  for (int i = 0; i < 32; i++)
+    if (v->iso_retired_toks[i][0] && !strcmp(v->iso_retired_toks[i], tok)) return 1;
+  return 0;
+}
+
+static void iso_retire_token(View *v, const char *tok) {
+  if (!tok || !*tok || iso_token_retired(v, tok)) return;
+  g_strlcpy(v->iso_retired_toks[v->iso_retired_head], tok, sizeof v->iso_retired_toks[0]);
+  v->iso_retired_head = (v->iso_retired_head + 1) % 32;
+}
+
+static void iso_begin_nav(View *v) {
+  if (!v || v->kind != 5 || !v->iso_scripts) return;
+  if (v->iso_doc_tok[0] && !v->iso_leaving_tok[0])
+    g_strlcpy(v->iso_leaving_tok, v->iso_doc_tok, sizeof v->iso_leaving_tok);
+  v->iso_pending_nav = 1;
+  v->iso_there = 0;
+}
+
+static void iso_retire_leaving(View *v) {
+  if (!v || !v->iso_leaving_tok[0]) return;
+  iso_retire_token(v, v->iso_leaving_tok);
+  v->iso_leaving_tok[0] = 0;
+}
+
+static void iso_restore_staying_doc(View *v) {
+  if (!v || v->kind != 5 || !v->iso_scripts) return;
+  v->load_asked = 0;
+  v->iso_history_nav = 0;
+  if (v->iso_uri_idle) {
+    g_source_remove(v->iso_uri_idle);
+    v->iso_uri_idle = 0;
+  }
+  if (!v->iso_pending_nav || v->iso_committed_waiting) return;
+  v->iso_pending_nav = 0;
+  v->iso_leaving_tok[0] = 0;
+  if (v->iso_has_doc) {
+    v->owns_address = 1;
+    v->iso_there = 1;
+    run_iso_scripts(v);
+  }
+}
+
+static int iso_same_doc_hash(const View *v, const char *u) {
+  if (!v || !u || !strchr(u, '#')) return 0;
+  const char *cur = v->committed && *v->committed ? v->committed : (v->web ? wk.webkit_web_view_get_uri(v->web) : NULL);
+  if (!cur || !*cur) return 0;
+  size_t cu = strcspn(cur, "#"), nu = strcspn(u, "#");
+  return cu == nu && !memcmp(cur, u, cu);
+}
+
 // How long ago a person's own input last reached `v`, ms (last_input_ms): none of a script's counted; -1 none yet.
 static double input_age(const View *v) {
   return v->has_input ? fmax(0, (double)g_get_monotonic_time() / 1000.0 - v->last_input_ms) : -1;
@@ -917,24 +996,56 @@ static double input_age(const View *v) {
 // address (webkit_web_view_get_uri) is already the next page's from WEBKIT_LOAD_STARTED on (and a cross-site process
 // swap with it) while the old document may still post: no origin can be told without a guess, so none is (fail-closed,
 // as an opaque origin). Anything else (an iframe's, a script's of its own straight to the handler) dropped.
-static void on_said(void *ucm, void *value, gpointer data) {
-  (void)ucm;
-  View *v = find(GPOINTER_TO_INT(data));
-  if (!v) return;
-  char *text = wk.jsc_value_to_string(value);
+static void post_word(View *v, const char *text, size_t n, int isolated) {
   if (v->kind == 5) {
-    size_t tn = strlen(v->bridge_tok);
-    if (!v->opts.bridge || !tn || !text || strncmp(text, v->bridge_tok, tn) != 0) {
-      g_free(text);
+    const char *token = isolated ? v->iso_tok : v->bridge_tok;
+    size_t tn = strlen(token);
+    if (!(isolated ? v->opts.isolated_bridge : v->opts.bridge) || !tn || n < tn || memcmp(text, token, tn)) return;
+    text += tn;
+    n -= tn;
+  }
+  if (isolated) {
+    if (n < 4) return;
+    char kind = text[0];
+    if (kind != 'H' && kind != 'A' && kind != 'P') return;
+    const char *body = text + 1;
+    size_t rem = n - 1;
+    const char *c1 = memchr(body, ':', rem);
+    if (!c1 || c1 == body) return;
+    size_t after1 = rem - (size_t)(c1 + 1 - body);
+    const char *c2 = memchr(c1 + 1, ':', after1);
+    if (!c2 || c2 == c1 + 1) return;
+    size_t tok_len = (size_t)(c2 - body);
+    if (tok_len == 0 || tok_len >= sizeof v->iso_doc_tok) return;
+    char doc_tok[48];
+    memcpy(doc_tok, body, tok_len);
+    doc_tok[tok_len] = 0;
+    const char *payload = c2 + 1;
+    size_t payload_len = n - (size_t)(payload - text);
+    int retired = iso_token_retired(v, doc_tok) ||
+                  (v->iso_leaving_tok[0] && strcmp(doc_tok, v->iso_leaving_tok) == 0);
+    if (kind == 'H') {
+      if (!retired) g_strlcpy(v->iso_doc_tok, doc_tok, sizeof v->iso_doc_tok);
       return;
     }
-    memmove(text, text + tn, strlen(text + tn) + 1);
+    GString *e = g_string_new("{\"isolated_said\":");
+    jquote_n(e, payload, payload_len);
+    g_string_append(e, ",\"origin\":\"null\",\"main_frame\":true");
+    g_string_append_printf(e, ",\"input_age_ms\":%.0f}", input_age(v));
+    say(v, e);
+    if (kind == 'A' && !retired && v->owns_address && !v->load_asked && !v->iso_pending_nav &&
+        v->iso_doc_tok[0] && strcmp(doc_tok, v->iso_doc_tok) == 0) {
+      v->iso_has_doc = 1;
+      v->iso_committed_waiting = 0;
+      v->iso_there = 1;
+      run_iso_scripts(v);
+    }
+    return;
   }
   GString *e = g_string_new("{\"said\":");
-  jquote(e, text);
+  jquote_n(e, text, n);
   if (v->kind == 5) g_string_append(e, ",\"origin\":\"null\",\"main_frame\":true");
   g_string_append_printf(e, ",\"input_age_ms\":%.0f}", input_age(v));
-  g_free(text);
   say(v, e);
   int first = !v->there;
   v->there = 1;
@@ -942,6 +1053,27 @@ static void on_said(void *ucm, void *value, gpointer data) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
+}
+
+static void on_said(void *ucm, void *value, gpointer data) {
+  (void)ucm;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v) return;
+  char *text = wk.jsc_value_to_string(value);
+  post_word(v, text, text ? strlen(text) : 0, 0);
+  g_free(text);
+}
+
+static void on_iso_said(void *ucm, void *value, gpointer data) {
+  (void)ucm;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v || v->kind != 5 || !v->opts.isolated_bridge || !wk_jsc_to_bytes) return;
+  GBytes *bytes = wk_jsc_to_bytes(value);
+  if (!bytes) return;
+  gsize n = 0;
+  const char *text = g_bytes_get_data(bytes, &n);
+  post_word(v, text, n, 1);
+  g_bytes_unref(bytes);
 }
 
 // a browser's link left by (not followed), said to the app with whether a person's gesture set it off; its address
@@ -1059,6 +1191,7 @@ static void asks_load(View *v) {
   if (v->kind != 5) return;
   settle_address(v);
   v->load_asked = 1;
+  iso_begin_nav(v);
 }
 
 // whether a site's page may be at `u`: its own scheme's, or about:
@@ -1173,6 +1306,7 @@ static gboolean on_response(View *v, void *decision) {
   if (v && v->kind == 5 && v->opts.download_ask && resp &&
       wk.webkit_uri_response_get_status_code(resp) != 204 && mb_dl_scheme(wk.webkit_uri_response_get_uri(resp))) {
     wk.webkit_policy_decision_download(decision);
+    if (v->web && !wk.webkit_web_view_is_loading(v->web)) iso_restore_staying_doc(v);
     return TRUE;
   }
   wk.webkit_policy_decision_ignore(decision);
@@ -1180,9 +1314,11 @@ static gboolean on_response(View *v, void *decision) {
   // ignores it, never told)
   if (resp && wk.webkit_uri_response_get_status_code(resp) == 204 && !response_is_attachment(resp)) {
     vlog("view %d: an empty answer (204) ignored", v ? v->vid : 0);
+    if (v && v->kind == 5 && v->web && !wk.webkit_web_view_is_loading(v->web)) iso_restore_staying_doc(v);
     return TRUE;
   }
   if (resp) tell_download(v, wk.webkit_uri_response_get_uri(resp), wk.webkit_uri_response_get_suggested_filename(resp));
+  if (v && v->kind == 5 && v->web && !wk.webkit_web_view_is_loading(v->web)) iso_restore_staying_doc(v);
   return TRUE;
 }
 
@@ -1487,6 +1623,9 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   mb_host_request_frame();
   if (event == WK_LOAD_STARTED) {
     v->owns_address = v->load_asked = 0;
+    v->iso_committed_waiting = 0;
+    v->iso_history_nav = 0;
+    iso_begin_nav(v);
     // (a site's page going elsewhere, not set off by the person: stopped, said; the page it was stays. An unbridged
     // site's: anywhere but its own pages, about:blank, about:srcdoc and blob: stopped quietly, as on_policy)
     const char *u = wk.webkit_web_view_get_uri(v->web);
@@ -1533,6 +1672,17 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     if (v->kind == 5) {
       v->owns_address = 1;
       settle_address(v);
+      iso_retire_leaving(v);
+      v->iso_doc_tok[0] = 0;
+      v->iso_has_doc = 1;
+      v->iso_pending_nav = 0;
+      v->iso_history_nav = 0;
+      if (v->iso_uri_idle) {
+        g_source_remove(v->iso_uri_idle);
+        v->iso_uri_idle = 0;
+      }
+      v->iso_committed_waiting = 1;
+      v->iso_there = 0;
       v->icon_gen++;
       set_icon(v, NULL);
     }
@@ -1543,17 +1693,38 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   if (event != WK_LOAD_FINISHED) return;
   v->loading = 0;
   // (one that failed said so: load-failed, before this)
-  if (v->load_broke) return;
+  if (v->load_broke) {
+    if (v->kind == 5 && !v->load_asked) {
+      if (v->iso_committed_waiting) {
+        v->iso_committed_waiting = 0;
+        v->iso_there = 1;
+        run_iso_scripts(v);
+      } else {
+        iso_restore_staying_doc(v);
+      }
+    }
+    return;
+  }
   // (a browser's page that loaded: whatever failed before is past)
   if (v->kind == 5) {
     set_error(v, NULL, NULL);
     fetch_page_icon(v);
+    v->iso_committed_waiting = 0;
   }
   v->there = 1;
   if (v->held && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
+  if (v->kind == 5 && v->iso_scripts) {
+    if (v->iso_pending_nav) {
+      if (!v->load_asked) iso_restore_staying_doc(v);
+    } else if (v->owns_address && !v->load_asked) {
+      v->iso_has_doc = 1;
+      v->iso_there = 1;
+      run_iso_scripts(v);
+    }
+  }
   scroll_band(v);
   if (v->kind == 3 || v->kind == 5) tell(v, 1);
   if (v->loaded) return;
@@ -1581,6 +1752,7 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
     v->icon_gen++;
     set_icon(v, NULL);
     set_error(v, e->message && *e->message ? e->message : "the page could not be loaded", uri);
+    if (!v->load_asked && !v->iso_committed_waiting) iso_restore_staying_doc(v);
     tell(v, 1);
     return TRUE;
   }
@@ -1602,6 +1774,17 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
     v->icon_gen++;
     set_icon(v, NULL);
     settle_address(v);
+    v->iso_there = 0;
+    v->iso_has_doc = 0;
+    v->iso_pending_nav = 0;
+    v->iso_committed_waiting = 0;
+    v->iso_history_nav = 0;
+    if (v->iso_uri_idle) {
+      g_source_remove(v->iso_uri_idle);
+      v->iso_uri_idle = 0;
+    }
+    v->iso_doc_tok[0] = 0;
+    v->iso_leaving_tok[0] = 0;
     set_error_of(v, "the page's process ended", "renderer_exited", NULL);
     dismiss_dialogs(v, 1);
   }
@@ -1650,6 +1833,40 @@ static gboolean on_permission(GtkWidget *web, void *req, gpointer data) {
 
 static void on_changed(GObject *o, GParamSpec *p, gpointer data) {
   (void)o, (void)p, (void)data;
+  mb_host_request_frame();
+}
+
+static void on_loading_changed(GObject *o, GParamSpec *p, gpointer data) {
+  (void)o, (void)p;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (v && v->kind == 5 && v->web && !wk.webkit_web_view_is_loading(v->web) &&
+      (!v->load_asked || v->iso_history_nav) && !v->iso_in_load_call &&
+      v->iso_pending_nav && !v->iso_committed_waiting) {
+    settle_address(v);
+    iso_restore_staying_doc(v);
+  }
+  mb_host_request_frame();
+}
+
+static gboolean on_iso_history_same_doc(gpointer data) {
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v) return G_SOURCE_REMOVE;
+  v->iso_uri_idle = 0;
+  if (v->kind == 5 && v->web && v->iso_history_nav && v->iso_pending_nav && !v->iso_committed_waiting &&
+      !wk.webkit_web_view_is_loading(v->web)) {
+    settle_address(v);
+    iso_restore_staying_doc(v);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void on_uri_changed(GObject *o, GParamSpec *p, gpointer data) {
+  (void)o, (void)p;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (v && v->kind == 5 && v->web && v->iso_history_nav && !wk.webkit_web_view_is_loading(v->web) &&
+      !v->iso_in_load_call && v->iso_pending_nav && !v->iso_committed_waiting && !v->iso_uri_idle) {
+    v->iso_uri_idle = g_idle_add_full(G_PRIORITY_HIGH, on_iso_history_same_doc, GINT_TO_POINTER(v->vid), NULL);
+  }
   mb_host_request_frame();
 }
 
@@ -2784,7 +3001,38 @@ static void linux_cookie_enqueue(LinuxCookieOp *op) {
   }
 }
 
-int32_t mb_host_browser_caps(void) { return 8; }  // (`muted`, set_muted: in every WebKitGTK 6.0)
+static int wk_isolated_probe(void) {
+  if (wk_state < 0) return 0;
+  if (wk_state > 0) {
+    return wk.webkit_user_script_new_for_world &&
+           wk.webkit_user_content_manager_register_script_message_handler &&
+           wk.webkit_web_view_evaluate_javascript && wk_jsc_to_bytes;
+  }
+  static gsize iso_once;  // 1 not available, 2 available
+  if (g_once_init_enter(&iso_once)) {
+    gsize found = 1;
+    if (mb_host_web_view_available()) {
+      void *h = dlopen("libwebkitgtk-6.0.so.4", RTLD_NOW | RTLD_LOCAL);
+      if (h) {
+        if (dlsym(h, "webkit_user_script_new_for_world") &&
+            dlsym(h, "webkit_user_content_manager_register_script_message_handler") &&
+            dlsym(h, "webkit_web_view_evaluate_javascript") &&
+            dlsym(h, "jsc_value_to_string_as_bytes"))
+          found = 2;
+        dlclose(h);
+      }
+    }
+    g_once_init_leave(&iso_once, found);
+  }
+  return iso_once == 2;
+}
+
+int32_t mb_host_browser_caps(void) {
+  int32_t caps = 8;  // muted, set_muted
+  // Probes the isolated-world symbols separately from WK_FNS without creating a web context.
+  if (wk_isolated_probe()) caps |= 64;
+  return caps;
+}
 void mb_host_set_browser_popup(mb_browser_popup_fn f) { (void)f; }  // (no popups here)
 
 int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
@@ -3040,7 +3288,7 @@ static char *browser_arg(View *v, char *arg) {
   char *nl = arg ? strchr(arg, '\n') : NULL;
   if (!nl) return arg;
   *nl = 0;
-  if (mb_browser_settings_ex(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts, &v->preload, NULL)) return arg;
+  if (mb_browser_settings_ex(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts, &v->preload, NULL, &v->iso_preload)) return arg;
   g_free(arg);
   return NULL;
 }
@@ -3071,6 +3319,34 @@ static void *unbridged_site_session(void) {
 // is none), any other the views' shared one.
 static void *view_session(View *v) { return v->kind == 3 && v->unbridged ? unbridged_site_session() : session; }
 
+static int add_iso_script(void *ucm, const char *js) {
+  void *script = wk.webkit_user_script_new_for_world(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, "invar-app", NULL, NULL);
+  if (!script) return 0;
+  wk.webkit_user_content_manager_add_script(ucm, script);
+  wk.webkit_user_script_unref(script);
+  return 1;
+}
+
+// The manager is not attached to a web view until both registrations have succeeded.
+static int install_isolated(View *v, void *ucm) {
+  if (!ucm || !wk.webkit_user_script_new_for_world || !wk.webkit_user_content_manager_register_script_message_handler ||
+      !wk.webkit_web_view_evaluate_javascript || !wk_jsc_to_bytes) return 0;
+  if (v->opts.isolated_bridge) {
+    if (!g_signal_connect(ucm, "script-message-received::invarIso", G_CALLBACK(on_iso_said), GINT_TO_POINTER(v->vid)) ||
+        !wk.webkit_user_content_manager_register_script_message_handler(ucm, "invarIso", "invar-app"))
+      return 0;
+    char *token = g_uuid_string_random(), *key = g_uuid_string_random();
+    g_strlcpy(v->iso_tok, token, sizeof v->iso_tok);
+    char *js = g_strdup_printf(MB_HOST_BRIDGE_ISO_JS(MB_HOST_BRIDGE_WEBKIT_ISO, "%s", "%s"), key, token);
+    int ok = add_iso_script(ucm, js);
+    g_free(js);
+    g_free(key);
+    g_free(token);
+    if (!ok) return 0;
+  }
+  return !v->opts.isolated_preload || (v->iso_preload && add_iso_script(ucm, v->iso_preload));
+}
+
 static void make_web(View *v) {
   // (an unbridged site's network: its own offline session alone, none at all where there is none: the view failed)
   void *net = v->kind == 5 ? NULL : view_session(v);
@@ -3079,6 +3355,13 @@ static void make_web(View *v) {
     return;
   }
   void *ucm = wk.webkit_user_content_manager_new();
+  if (v->iso_scripts && !install_isolated(v, ucm)) {
+    if (ucm) g_object_unref(ucm);
+    v->loading = 0;
+    set_error(v, "could not install isolated browser scripts", NULL);
+    tell(v, 1);
+    return;
+  }
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
   if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
     char *key = g_uuid_string_random();
@@ -3160,13 +3443,14 @@ static void make_web(View *v) {
   g_signal_connect(v->web, "load-changed", G_CALLBACK(on_load), id);
   g_signal_connect(v->web, "load-failed", G_CALLBACK(on_load_failed), id);
   g_signal_connect(v->web, "notify::title", G_CALLBACK(on_changed), id);
-  g_signal_connect(v->web, "notify::uri", G_CALLBACK(on_changed), id);
+  g_signal_connect(v->web, "notify::uri", G_CALLBACK(v->kind == 5 ? on_uri_changed : on_changed), id);
   if (v->kind == 3) {
     // (a site's media capture requests: denied unless it asked for them, `media_ask`; withdrawn as its process goes)
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
     g_signal_connect(v->web, "permission-request", G_CALLBACK(on_permission), id);
   }
   if (v->kind == 5) {
+    g_signal_connect(v->web, "notify::is-loading", G_CALLBACK(on_loading_changed), id);
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
     g_signal_connect(v->web, "permission-request", G_CALLBACK(on_permission), id);
@@ -3264,6 +3548,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     g_free(first);
     mb_browser_settings_free(v->partition, v->zones, v->n_zones);
     free(v->preload);
+    free(v->iso_preload);
     g_free(v);
     return 0;
   }
@@ -3282,6 +3567,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {
     v->start = first;
+    if (v->opts.isolated_bridge || v->opts.isolated_preload) v->iso_scripts = g_ptr_array_new_with_free_func(g_free);
     v->user_muted = v->opts.muted;
     if (!later) vlog("view %d: open browser", v->vid);
   } else {
@@ -3360,6 +3646,10 @@ void mb_host_view_close(int32_t vid) {
   // (its pending media capture requests denied, none left waiting on a view gone)
   dismiss_dialogs(v, 0);
   deny_pending_media(v, 0);
+  if (v->iso_uri_idle) {
+    g_source_remove(v->iso_uri_idle);
+    v->iso_uri_idle = 0;
+  }
   if (v->web) {
     if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
     eval_page_audio(v, "close");
@@ -3372,6 +3662,8 @@ void mb_host_view_close(int32_t vid) {
   else if (v->box) g_object_unref(v->box);
   g_queue_clear_full(&v->said, g_free);
   g_ptr_array_unref(v->scripts);
+  if (v->iso_scripts) g_ptr_array_unref(v->iso_scripts);
+  free(v->iso_preload);
   g_array_unref(v->covers);
   g_clear_pointer(&v->still, g_bytes_unref);
   g_free(v->html);
@@ -3438,13 +3730,52 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   // (a browser asked to go somewhere: what failed before is past)
   if (v->kind == 5 && op >= 5 && op <= 7) set_error(v, NULL, NULL);
   switch (op) {
-    case 5: if (wk.webkit_web_view_can_go_back(v->web)) asks_load(v), wk.webkit_web_view_go_back(v->web); break;
-    case 6: if (wk.webkit_web_view_can_go_forward(v->web)) asks_load(v), wk.webkit_web_view_go_forward(v->web); break;
+    case 5:
+      if (wk.webkit_web_view_can_go_back(v->web)) {
+        char *prev_uri = g_strdup(wk.webkit_web_view_get_uri(v->web));
+        int was_loading = v->loading || wk.webkit_web_view_is_loading(v->web);
+        asks_load(v);
+        v->iso_history_nav = !was_loading;
+        v->iso_in_load_call = 1;
+        wk.webkit_web_view_go_back(v->web);
+        v->iso_in_load_call = 0;
+        if (v->kind == 5 && !wk.webkit_web_view_is_loading(v->web) && v->iso_pending_nav &&
+            !v->iso_committed_waiting && g_strcmp0(wk.webkit_web_view_get_uri(v->web), prev_uri) != 0) {
+          settle_address(v);
+          iso_restore_staying_doc(v);
+        }
+        g_free(prev_uri);
+      }
+      break;
+    case 6:
+      if (wk.webkit_web_view_can_go_forward(v->web)) {
+        char *prev_uri = g_strdup(wk.webkit_web_view_get_uri(v->web));
+        int was_loading = v->loading || wk.webkit_web_view_is_loading(v->web);
+        asks_load(v);
+        v->iso_history_nav = !was_loading;
+        v->iso_in_load_call = 1;
+        wk.webkit_web_view_go_forward(v->web);
+        v->iso_in_load_call = 0;
+        if (v->kind == 5 && !wk.webkit_web_view_is_loading(v->web) && v->iso_pending_nav &&
+            !v->iso_committed_waiting && g_strcmp0(wk.webkit_web_view_get_uri(v->web), prev_uri) != 0) {
+          settle_address(v);
+          iso_restore_staying_doc(v);
+        }
+        g_free(prev_uri);
+      }
+      break;
     case 7:
       asks_load(v);
+      v->iso_history_nav = 0;
+      v->iso_in_load_call = 1;
       value != 0 ? wk.webkit_web_view_reload_bypass_cache(v->web) : wk.webkit_web_view_reload(v->web);
+      v->iso_in_load_call = 0;
       break;
-    case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
+    case 12:
+      wk.webkit_web_view_stop_loading(v->web);  // (its load stopped: what came of it stays)
+      if (v->kind == 5 && !wk.webkit_web_view_is_loading(v->web) && (v->iso_pending_nav || v->load_asked))
+        iso_restore_staying_doc(v);
+      break;
     // laid out at its rect over the scale, drawn at the scale
     case 8:
       if (value > 0) v->zoom = value, wk.webkit_web_view_set_zoom_level(v->web, value), scroll_band(v);
@@ -3641,6 +3972,15 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     g_free(t);
     return;
   }
+  if (what == 15) {
+    if (v->iso_scripts && (v->web || v->make_after_frame)) {
+      g_ptr_array_add(v->iso_scripts, t);
+      run_iso_scripts(v);
+    } else {
+      g_free(t);
+    }
+    return;
+  }
   if (what == 1) {
     g_ptr_array_add(v->scripts, t);
     run_scripts(v);
@@ -3829,8 +4169,20 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   if (v && v->kind == 5 && v->web) {
     // (an http(s) address only, as the app checked: refused here too)
     char *u = utf8(path);
-    if (browser_addr_ok(u)) set_error(v, NULL, NULL), asks_load(v), wk.webkit_web_view_load_uri(v->web, u);
-    else vlog("view %d: browser refused a load", vid);
+    if (browser_addr_ok(u)) {
+      set_error(v, NULL, NULL);
+      if (v->iso_has_doc && v->owns_address && !v->iso_pending_nav && iso_same_doc_hash(v, u)) {
+        wk.webkit_web_view_load_uri(v->web, u);
+      } else {
+        asks_load(v);
+        v->iso_history_nav = 0;
+        v->iso_in_load_call = 1;
+        wk.webkit_web_view_load_uri(v->web, u);
+        v->iso_in_load_call = 0;
+      }
+    } else {
+      vlog("view %d: browser refused a load", vid);
+    }
     g_free(u);
     return;
   }
@@ -3875,6 +4227,7 @@ void mb_views_after_first_frame(void) {
     v->make_after_frame = 0;
     vlog("view %d: opened before the first frame finished (kind %d), made after its first frame", v->vid, v->kind);
     if (!wk_here()) {
+      if (v->iso_scripts) set_error(v, "no WebKitGTK for isolated browser scripts", NULL);
       fail(v, "no WebKitGTK 6.0: web views cannot be shown here");
       continue;
     }

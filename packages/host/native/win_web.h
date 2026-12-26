@@ -94,6 +94,14 @@ static View *find(int vid) {
 #include "win_browser_download.h"
 
 static void run_scripts(View *v);
+static void run_isolated(View *v);
+static void forget_isolated(View *v);
+static void iso_begin_nav(View *v, UINT64 nav);
+static void iso_restore_staying_doc(View *v);
+static bool isolated_supported(void);
+static bool wants_isolated(const View *v) {
+  return v && v->kind == 5 && (v->opts.isolated_bridge || v->opts.isolated_preload);
+}
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
 static HRESULT popup_settle(View *v, bool give);
@@ -583,7 +591,7 @@ static bool can_suspend(const View *v) {
   // (one only out of sight with its window is not: between two songs it plays nothing, and the next must start)
   if (!page_held(v)) return false;
   if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
-  if (!v->scripts.empty() || !v->reqs.empty()) return false;
+  if (!v->scripts.empty() || !v->iso_scripts.empty() || !v->reqs.empty()) return false;
   // (a popup and the page that opened it talk to each other: one suspended would hear nothing till it is shown again)
   if (v->popup_of) return false;
   for (auto &kv : views)
@@ -828,9 +836,14 @@ static void finish(View *v, Req *q, const std::wstring &error) {
 
 // What waits for the page runs, once it is there.
 static void run_scripts(View *v) {
-  if (!v->there || !v->web || v->closed || v->unbridged || v->scripts.empty()) return;
+  if (!v->web || v->closed || v->unbridged) return;
+  bool page = v->there && !v->scripts.empty();
+  bool isolated = v->iso_there && !v->iso_wait_for_commit && v->iso_context && !v->iso_scripts.empty();
+  if (!page && !isolated) return;
   if (v->suspended) resume_view(v);
   if (v->suspended || v->suspending) return;
+  if (isolated) run_isolated(v);
+  if (!page) return;
   std::vector<std::wstring> pending;
   pending.swap(v->scripts);
   for (auto &js : pending) v->web->ExecuteScript(js.c_str(), NULL);
@@ -908,6 +921,13 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
     if (have_nav) v->nav_urls[nav] = u;
     if (!ok && have_nav) v->nav_gestures.erase(nav), v->nav_urls.erase(nav);
+    if (ok && wants_isolated(v)) {
+      v->iso_load_asked = false;
+      iso_begin_nav(v, nav);
+    } else if (!ok && wants_isolated(v)) {
+      v->iso_load_asked = false;
+      iso_restore_staying_doc(v);
+    }
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     else set_browser_error(v, L"", 0);
   } else if (v->kind == 3) {
@@ -1028,6 +1048,12 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (v->closed) return;
   if (ok || code > 0) {
     v->there = true;
+    if (wants_isolated(v) && (nav == v->iso_nav || v->iso_nav == 0) && !v->iso_load_asked) {
+      v->iso_wait_for_commit = false;
+      v->iso_leaving_unique.clear();
+      v->iso_has_doc = true;
+      v->iso_there = true;
+    }
     if (v->audio_held && v->web && !v->suspended) {
       eval_page_audio(v, L"suspend");
     }
@@ -1059,9 +1085,25 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
     return;
   }
   // one it went from (a link cancelled, a new one begun) is not a failure
-  if (st == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return;
+  if (st == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
+    if (wants_isolated(v) && nav == v->iso_nav && !v->iso_load_asked && !v->content_error) iso_restore_staying_doc(v);
+    return;
+  }
   // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
   if (v->kind == 5) {
+    if (wants_isolated(v)) {
+      if (!v->content_error && nav == v->iso_nav && !v->iso_load_asked) {
+        iso_restore_staying_doc(v);
+      } else if (v->content_error) {
+        v->iso_has_doc = false;
+        v->iso_wait_for_commit = false;
+        v->iso_load_asked = false;
+        v->iso_leaving_unique.clear();
+        v->iso_leaving_context = 0;
+        v->iso_leaving_origin.clear();
+        forget_isolated(v);
+      }
+    }
     v->icon.clear();
     set_browser_error(v, web_error_words(st), 1, going);
     vlog("view %d: browser page failed: %s (web error status %d, navigation %llu)", v->vid, utf8(v->error.c_str()).c_str(),
@@ -1330,6 +1372,8 @@ static void drop_web(View *v, const char *why, HRESULT hr) {
   fail(v, why, hr);
 }
 
+#include "win_web_isolated.h"
+
 static void configure_webview_core(View *v) {
   bool want_bridge = view_wants_bridge(v);
   ComPtr<ICoreWebView2Settings> s;
@@ -1443,6 +1487,7 @@ static void configure_webview_core(View *v) {
   // preload once invarHost's is in: it runs after invarHost is made, before any of its page's own, its own first
   // statement its own, a "use strict" kept), in every document; no audio hook. Its first navigation waits till both
   // are in its web view and its handler is added (gate_script, mb_bridge_gate), none where any is refused.)
+  if (wants_isolated(v)) install_isolated(v);
   if (v->kind == 5 && (v->opts.bridge || v->opts.preload)) {
     if (v->opts.bridge) mb_bridge_gate_add(&v->gate);
     if (v->opts.preload) mb_bridge_gate_add(&v->gate);
@@ -1764,7 +1809,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 }
               } else if (rule == 'g') {
                 resume_view(v);
-                v->web->Navigate(uri);
+                if (wants_isolated(v)) {
+                  v->iso_load_asked = true;
+                  iso_begin_nav(v, 0);
+                }
+                if (FAILED(v->web->Navigate(uri)) && wants_isolated(v)) iso_restore_staying_doc(v);
               } else if (rule == 'l') {
                 leave_by(v, uri, user != FALSE);
               }
@@ -1853,7 +1902,13 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   if (!v || v->closed) return S_OK;
                   BOOL is_new = TRUE;
                   if (args) args->get_IsNewDocument(&is_new);
-                  if (!is_new) browser_settle_url(v);
+                  if (!is_new) {
+                    browser_settle_url(v);
+                    // A fragment or history.pushState navigation can finish without a new document or NavigationStarting.
+                    if (wants_isolated(v) && (v->iso_wait_for_commit || v->iso_load_asked) && !v->loading) {
+                      iso_restore_staying_doc(v);
+                    }
+                  }
                   browser_clear_unresponsive(v);
                   mb_host_request_frame();
                   return S_OK;
@@ -2013,6 +2068,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
                 bv->icon.clear();
                 if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                  if (wants_isolated(bv)) {
+                    bv->iso_has_doc = false;
+                    bv->iso_wait_for_commit = false;
+                    bv->iso_load_asked = false;
+                    bv->iso_leaving_unique.clear();
+                    bv->iso_leaving_context = 0;
+                    bv->iso_leaving_origin.clear();
+                    forget_isolated(bv);
+                  }
                   browser_page_gone(bv, false);
                   set_browser_error(bv, L"the page's process ended", 3);
                 } else {
@@ -2022,6 +2086,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 bv->browser_ended = true;
+                if (wants_isolated(bv)) {
+                  bv->iso_has_doc = false;
+                  bv->iso_wait_for_commit = false;
+                  bv->iso_load_asked = false;
+                  bv->iso_leaving_unique.clear();
+                  bv->iso_leaving_context = 0;
+                  bv->iso_leaving_origin.clear();
+                  forget_isolated(bv);
+                }
                 if (bv->opts.persistent) kept_proc_ended(kept_hex(bv->partition), bv->browser_pid);
                 bv->icon.clear();
                 browser_page_gone(bv, true);
@@ -2073,7 +2146,13 @@ static void first_navigate(View *v) {
   std::wstring url = v->kind == 5   ? v->start
                     : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                                    : std::wstring(kPage) + L"/";
-  if (v->kind == 5) flush_pending_cookies(v);
+  if (v->kind == 5) {
+    flush_pending_cookies(v);
+    if (wants_isolated(v)) {
+      v->iso_load_asked = true;
+      iso_begin_nav(v, 0);
+    }
+  }
   vlog("view %d: first page asked for", v->vid);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
@@ -2162,6 +2241,13 @@ static void popup_given(View *v) {
     return;
   }
   vlog("view %d: popup given to view %d's page", vid, v->popup_of);
+  if (wants_isolated(v)) {
+    // NewWindow replaces the controller's contents. Ask the adopted target for its main
+    // frame and bind its world before navigating to an address supplied by the app.
+    v->iso_attaching = true;
+    isolated_step(v, IsoPage);
+    return;
+  }
   // (an address the app gave it meanwhile)
   if (!v->start.empty()) v->web->Navigate(v->start.c_str());
 }
@@ -2248,6 +2334,8 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   v = find(opener);
   if (!v || v->closed) return true;  // (closed by the app as it was asked)
   std::string preload = v->popup_preload_own ? v->popup_preload : v->preload;
+  std::string isolated;
+  isolated.swap(v->popup_isolated);
   v->popup_preload_own = false;
   v->popup_preload.clear();
   if (answer == 2) return false;
@@ -2272,6 +2360,24 @@ static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, co
   c->opts.muted = 0;
   c->preload = preload;
   c->opts.preload = !preload.empty();
+  c->opts.isolated_bridge = c->opts.isolated_preload = 0;
+  if (!isolated.empty()) {
+    mb_browser_opts own = {};
+    char *part = NULL, **zs = NULL, *iso = NULL;
+    size_t nz = 0;
+    if (isolated.find('\0') != std::string::npos ||
+        !mb_browser_settings_ex(isolated.c_str(), &part, &zs, &nz, &own, NULL, NULL, &iso)) {
+      views[child] = c;
+      c->popup_args = a;
+      fail(c, "invalid isolated popup scripts", E_INVALIDARG);
+      return true;
+    }
+    mb_browser_settings_free(part, zs, nz);
+    c->opts.isolated_bridge = own.isolated_bridge;
+    c->opts.isolated_preload = own.isolated_preload;
+    if (iso) c->iso_preload = iso;
+    free(iso);
+  }
   c->gen = v->gen;
   c->profile = v->profile;
   views[child] = c;
@@ -2576,6 +2682,7 @@ static void make_env(void) {
 // (the views' on the UI thread, @hostapi.web_view_available's from any): the others wait for that answer.
 static INIT_ONCE runtime_once = INIT_ONCE_STATIC_INIT;
 static int runtime_found;  // 1 installed, -1 not: written once, in runtime_find
+static int runtime_major;
 static BOOL CALLBACK runtime_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   (void)once;
   (void)arg;
@@ -2583,6 +2690,7 @@ static BOOL CALLBACK runtime_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   LPWSTR ver = NULL;
   HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
   runtime_found = SUCCEEDED(hr) && ver && *ver ? 1 : -1;
+  if (runtime_found > 0) runtime_major = _wtoi(ver);
   if (runtime_found > 0) vlog("view: WebView2 runtime %s", utf8(ver).c_str());
   else vlog("view: no WebView2 runtime (0x%08lx): web views cannot be shown", (unsigned long)hr);
   CoTaskMemFree(ver);
@@ -2645,8 +2753,14 @@ static void grab_page(View *v) {
   }
 }
 
+// Require named bindings and execution contexts addressed by a process-independent unique id.
+// An older runtime can ignore an unknown CDP option, so do not try a less specific call.
+static bool isolated_supported(void) {
+  return runtime_here() && runtime_major >= 120;
+}
+
 extern "C" int32_t mb_host_browser_caps(void) {
-  return 63;  // bits: 1 focus, 2 fullscreen, 4 background_playback, 8 mute, 16 audio_playing, 32 popups
+  return 63 | (isolated_supported() ? 64 : 0);  // 1 focus, 2 fullscreen, 4 playback, 8 mute, 16 audio, 32 popups
 }
 
 #include "win_web_cookies.h"

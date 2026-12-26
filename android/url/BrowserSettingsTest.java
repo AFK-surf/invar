@@ -123,6 +123,10 @@ public final class BrowserSettingsTest {
         expect("preload escaped slash", o != null && "/??".equals(o.preload), true);
         o = BrowserSettings.parse("{\"preload_b64\":\"\"}");
         expect("preload empty is none", o != null && o.preload.isEmpty(), true);
+        expect("no isolated world requested", BrowserSettings.parse("{\"isolated_bridge\":false,\"isolated_preload_b64\":\"\"}") != null, true);
+        for (String bad : new String[] {"{\"isolated_bridge\":true}", "{\"isolated_bridge\":1}",
+                "{\"isolated_preload_b64\":null}", "{\"bridge\":true,\"isolated_preload_b64\":\"YQ==\"}"})
+            expect("isolated scripts unsupported", BrowserSettings.parse(bad), null);
         for (String bad : new String[] {"{\"bridge\":1}", "{\"bridge\":\"true\"}", "{\"bridge\":null}", "{\"bridge\":[]}",
                 "{\"preload_b64\":1}", "{\"preload_b64\":null}", "{\"preload_b64\":true}", "{\"preload_b64\":[\"YQ==\"]}",
                 "{\"preload_b64\":\"YQ\"}", "{\"preload_b64\":\"YWx\"}", "{\"preload_b64\":\"YW-x\"}",

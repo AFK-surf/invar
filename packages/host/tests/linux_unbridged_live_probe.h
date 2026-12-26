@@ -559,7 +559,7 @@ static int live_reload_past_cache(void) {
 // A server of any page; /slow drawn while a picture of it (/held) never comes, /held and /held-page never answered,
 // /redir sent on to /two.
 typedef struct {
-  int fd;
+  int fd, release;
 } LiveAddressServer;
 static gpointer live_address_serve(gpointer data) {
   LiveAddressServer *s = data;
@@ -575,7 +575,37 @@ static gpointer live_address_serve(gpointer data) {
       held[n_held++] = c;
       continue;
     }
-    const char *said = g_str_has_prefix(req, "GET /redir ")
+    if (g_str_has_prefix(req, "GET /pause ") || g_str_has_prefix(req, "GET /slow-never")) {
+      for (int i = 0; i < 3000 && !g_atomic_int_get(&s->release); i++) g_usleep(5000);
+      if (g_str_has_prefix(req, "GET /slow-never")) {
+        close(c);
+        continue;
+      }
+    }
+    if (g_str_has_prefix(req, "GET /slow-cross")) g_usleep(250000);
+    const char *said = g_str_has_prefix(req, "GET /empty204")
+                           ? "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                       : g_str_has_prefix(req, "GET /dl")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                             "Content-Disposition: attachment; filename=\"f.txt\"\r\n"
+                             "Content-Length: 4\r\nConnection: close\r\n\r\ndata"
+                       : g_str_has_prefix(req, "GET /stay")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 243\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><body><a id='slowlink' href='/slow-never'>slow</a>"
+                             "<a id='dllink' href='/dl' download='f.txt'>dl</a>"
+                             "<a id='zonelink' href='http://blocked.zone.example/out'>zone</a>"
+                             "<script>if(window.invarHost)invarHost.post('page stay');</script>"
+                       : g_str_has_prefix(req, "GET /slow-cross") || g_str_has_prefix(req, "GET /hide-origin")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n"
+                             "Content-Length: 33\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><body>cross</body>"
+                       : g_str_has_prefix(req, "GET /waiting ")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><body><img src='/pause'><script>invarHost.post('page first')</script>"
+                       : g_str_has_prefix(req, "GET /private ")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><body>" HB_ISOLATED_PAGE "<iframe srcdoc='child'></iframe>"
+                       : g_str_has_prefix(req, "GET /redir ")
                            ? "HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                        : g_str_has_prefix(req, "GET /slow ")
                            ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
@@ -719,6 +749,295 @@ static gboolean live_tick(gpointer data) {
   (void)data;
   return G_SOURCE_CONTINUE;
 }
+static View *live_iso_open(int port, const char *path, int page) {
+  char *arg = g_strdup_printf("http://127.0.0.1:%d%s\n{\"bridge\":%s,\"isolated_bridge\":true,"
+                              "\"isolated_preload_b64\":\"" HB_ISOLATED_B64 "\"}", port, path, page ? "true" : "false");
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(5, make_u16_str(arg, &raw));
+  g_free(raw);
+  g_free(arg);
+  if (vid > 0) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  return find(vid);
+}
+
+static void live_script(View *v, int op, const char *js) {
+  void *raw = NULL;
+  mb_host_view_tell(v->vid, op, make_u16_str(js, &raw));
+  g_free(raw);
+}
+
+static int live_wait_word(View *v, const char *word, int count) {
+  gint64 end = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+  while (!v->error && live_said(v, word) < count && g_get_monotonic_time() < end) g_main_context_iteration(NULL, TRUE);
+  if (live_said(v, word) == count) return 1;
+  printf("isolated: missing %s (%s)\n", word, v->error ? v->error : "no load error");
+  for (GList *l = v->said.head; l; l = l->next) printf("  %.160s\n", (char *)l->data);
+  return 0;
+}
+
+static int live_wait_word_any(View *v, const char *word, int min_count) {
+  gint64 end = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
+  while (live_said(v, word) < min_count && g_get_monotonic_time() < end) g_main_context_iteration(NULL, TRUE);
+  if (live_said(v, word) >= min_count) return 1;
+  printf("isolated: missing %s (have %d, err=%s)\n", word, live_said(v, word), v->error ? v->error : "none");
+  for (GList *l = v->said.head; l; l = l->next) printf("  %.160s\n", (char *)l->data);
+  return 0;
+}
+
+static void live_pump_ms(int ms) {
+  gint64 end = g_get_monotonic_time() + (gint64)ms * 1000;
+  while (g_get_monotonic_time() < end) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    g_usleep(5000);
+  }
+}
+
+static void live_load_url(View *v, const char *url) {
+  void *raw = NULL;
+  mb_host_view_site_load(v->vid, make_u16_str(url, &raw));
+  g_free(raw);
+}
+
+static gboolean live_refuse_handler(void *manager, const char *name, const char *world) {
+  (void)manager;
+  assert(!strcmp(name, "invarIso") && !strcmp(world, "invar-app"));
+  return FALSE;
+}
+
+// Two real windows. Only the first has a page bridge. The second keeps its own main-frame world
+// through the first window closing, a history round trip, and a rewrite of the document.
+static int live_isolated(LiveAddressServer *server, int port) {
+#define APP_WORD "\"isolated_said\":\""
+#define PAGE_WORD "\"said\":\""
+  int ok = 1;
+  GtkWidget *first = live_under, *win = gtk_window_new(), *fixed = gtk_fixed_new();
+  gtk_window_set_default_size(GTK_WINDOW(win), 480, 360);
+  gtk_window_set_child(GTK_WINDOW(win), fixed);
+  gtk_window_present(GTK_WINDOW(win));
+  gboolean (*reg)(void *, const char *, const char *) = wk.webkit_user_content_manager_register_script_message_handler;
+  wk.webkit_user_content_manager_register_script_message_handler = live_refuse_handler;
+  View *failed = live_iso_open(port, "/private", 0);
+  wk.webkit_user_content_manager_register_script_message_handler = reg;
+  if (!failed || failed->web || failed->loading || !failed->error || !(mb_host_browser_caps() & 64)) ok = 0;
+  if (failed) {
+    char *error = live_state_of(failed->vid, "error");
+    if (!strstr(error, "isolated")) ok = 0;
+    g_free(error);
+    mb_host_view_close(failed->vid);
+  }
+
+  View *v = live_iso_open(port, "/waiting", 1);
+  if (v) {
+    live_script(v, 15, "invarHost.post('queued '+window.__app+' '+document.readyState)");
+    if (!live_wait_word(v, PAGE_WORD "page first", 1) || !v->iso_scripts || v->iso_scripts->len != 1 ||
+        v->iso_there || live_said(v, APP_WORD "page first")) ok = 0;
+    post_word(v, v->bridge_tok, strlen(v->bridge_tok), 1);
+    if (v->iso_there || live_said(v, APP_WORD)) ok = 0;
+  } else ok = 0;
+  g_atomic_int_set(&server->release, 1);
+  if (v && (!live_wait_word(v, APP_WORD "queued s3cret complete", 1) || live_said(v, PAGE_WORD "queued"))) ok = 0;
+
+  live_under = fixed;
+  View *p = live_iso_open(port, "/private", 0);
+  if (p) {
+    if (!live_wait_word(p, APP_WORD "show /private false", 1) || live_said(p, APP_WORD "start ") != 1) ok = 0;
+    live_script(p, 1, "document.body.dataset.seen='wrong'");
+    live_script(p, 15, "window.saved=37;invarHost.post('private '+document.body.dataset.seen+' '+window.__app"
+                       "+' '+typeof ({}).isoValue)");
+    if (!live_wait_word(p, APP_WORD "private undefined|undefined|undefined|undefined s3cret undefined", 1) ||
+        live_said(v, "private undefined") || live_said(p, "queued") || live_said(p, PAGE_WORD)) ok = 0;
+  } else ok = 0;
+  live_under = first;
+  if (v) mb_host_view_close(v->vid);
+  live_under = fixed;
+  if (p && ok) {
+    live_script(p, 15, "invarHost.post('a'.repeat(262144)+'-end')");
+    char *big = g_strnfill(262144, 'a'), *word = g_strconcat(APP_WORD, big, "-end\"", NULL);
+    if (!live_wait_word(p, "-end\"", 1) || live_said(p, word) != 1) ok = 0;
+    g_free(big);
+    g_free(word);
+    live_script(p, 15, "location.href='/away'");
+    if (!live_wait_word(p, APP_WORD "show /away false", 1)) ok = 0;
+    mb_host_view_control(p->vid, 5, 0);
+    if (!live_wait_word(p, APP_WORD "show /private ", 2)) ok = 0;
+    int restored = live_said(p, APP_WORD "show /private true");
+    live_script(p, 15, "invarHost.post('back '+window.saved+' '+window.__app)");
+    if (!live_wait_word(p, restored ? APP_WORD "back 37 s3cret" : APP_WORD "back undefined s3cret", 1)) ok = 0;
+    int before = live_said(p, APP_WORD "start ");
+    wk.webkit_web_view_evaluate_javascript(p->web, "document.open();document.write('<body>again');document.close()",
+                                            -1, NULL, NULL, NULL, NULL, NULL);
+    if (!live_wait_word(p, APP_WORD "start ", before + 1)) ok = 0;
+    live_script(p, 15, "invarHost.post('rewrite '+document.body.textContent+' '+window.__app)");
+    if (!live_wait_word(p, APP_WORD "rewrite again s3cret", 1) || live_said(p, PAGE_WORD)) ok = 0;
+    printf("isolated history: pageshow.persisted=%d, document.open preload runs=%d\n", restored,
+           live_said(p, APP_WORD "start ") - before);
+  }
+  if (p) mb_host_view_close(p->vid);
+  live_under = first;
+
+  // Non-document-changing navigations must release the isolated script queue on the staying page.
+  {
+    int shut = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in ba = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t bal = sizeof ba;
+    int closed_port = (shut >= 0 && !bind(shut, (struct sockaddr *)&ba, sizeof ba) &&
+                       !getsockname(shut, (struct sockaddr *)&ba, &bal))
+                          ? ntohs(ba.sin_port)
+                          : 0;
+    if (shut >= 0) close(shut);
+    char *sarg = g_strdup_printf(
+        "http://127.0.0.1:%d/stay\n{\"bridge\":true,\"leave_zones\":[\"zone.example\"],"
+        "\"isolated_bridge\":true,\"isolated_preload_b64\":\"" HB_ISOLATED_B64 "\"}",
+        port);
+    void *sraw = NULL;
+    int32_t svid = mb_host_view_open(5, make_u16_str(sarg, &sraw));
+    g_free(sraw);
+    g_free(sarg);
+    View *sv = svid > 0 ? find(svid) : NULL;
+    if (sv) mb_host_view_place(svid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    if (!sv || !closed_port || !live_wait_word(sv, APP_WORD "show /stay false", 1)) {
+      printf("isolated stay: FAIL (open /stay)\n");
+      ok = 0;
+    } else {
+      char url[256];
+      // 1a. Link click + stop_loading
+      g_atomic_int_set(&server->release, 0);
+      live_script(sv, 1, "document.getElementById('slowlink').click()");
+      live_pump_ms(150);
+      mb_host_view_control(sv->vid, 12, 0);
+      live_script(sv, 15, "invarHost.post('after-click-stop '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-click-stop /stay", 1)) ok = 0;
+      g_atomic_int_set(&server->release, 1);
+      live_pump_ms(25);
+      // 1b. load() + stop_loading
+      g_atomic_int_set(&server->release, 0);
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/slow-never", port);
+      live_load_url(sv, url);
+      live_script(sv, 15, "invarHost.post('after-load-stop '+location.pathname)");
+      live_pump_ms(150);
+      mb_host_view_control(sv->vid, 12, 0);
+      if (!live_wait_word_any(sv, APP_WORD "after-load-stop /stay", 1)) ok = 0;
+      g_atomic_int_set(&server->release, 1);
+      live_pump_ms(25);
+      // 2a. <a download> click
+      live_script(sv, 1, "document.getElementById('dllink').click()");
+      live_pump_ms(150);
+      live_script(sv, 15, "invarHost.post('after-dl-link '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-dl-link /stay", 1)) ok = 0;
+      // 2b. load() Content-Disposition: attachment
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/dl", port);
+      live_load_url(sv, url);
+      live_script(sv, 15, "invarHost.post('after-dl-load '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-dl-load /stay", 1)) ok = 0;
+      // 3. HTTP 204
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/empty204", port);
+      live_load_url(sv, url);
+      live_script(sv, 15, "invarHost.post('after-204 '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-204 /stay", 1)) ok = 0;
+      // 4. Connection refused
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/down", closed_port);
+      live_load_url(sv, url);
+      live_script(sv, 15, "invarHost.post('after-refused '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-refused /stay", 1)) ok = 0;
+      // 5. Same-document fragment load("...#part")
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/stay#part", port);
+      live_load_url(sv, url);
+      live_script(sv, 15, "invarHost.post('after-hash '+location.pathname+location.hash)");
+      if (!live_wait_word_any(sv, APP_WORD "after-hash /stay#part", 1)) ok = 0;
+      // 6. SPA pushState + go_back / go_forward
+      live_script(sv, 15, "history.pushState({},'','/stay-spa');invarHost.post('spa-pushed '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "spa-pushed /stay-spa", 1)) ok = 0;
+      mb_host_view_control(sv->vid, 5, 0);
+      live_script(sv, 15, "invarHost.post('after-spa-back '+location.pathname+location.hash)");
+      if (!live_wait_word_any(sv, APP_WORD "after-spa-back /stay#part", 1)) ok = 0;
+      mb_host_view_control(sv->vid, 6, 0);
+      live_script(sv, 15, "invarHost.post('after-spa-fwd '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-spa-fwd /stay-spa", 1)) ok = 0;
+      // 7a. load() blocked by leave_zones
+      live_load_url(sv, "http://blocked.zone.example/out");
+      live_script(sv, 15, "invarHost.post('after-zone-load '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-zone-load /stay-spa", 1) ||
+          live_said(sv, "\"leave\":\"http://blocked.zone.example/out\"") < 1) ok = 0;
+      // 7b. link click blocked by leave_zones
+      live_script(sv, 1, "document.getElementById('zonelink').click()");
+      live_script(sv, 15, "invarHost.post('after-zone-click '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-zone-click /stay-spa", 1)) ok = 0;
+      // 8. reload()
+      mb_host_view_control(sv->vid, 7, 0);
+      live_script(sv, 15, "invarHost.post('after-reload '+location.pathname)");
+      if (!live_wait_word_any(sv, APP_WORD "after-reload /stay-spa", 1)) ok = 0;
+    }
+    if (sv) mb_host_view_close(sv->vid);
+  }
+
+  // Preload-only without isolated_bridge
+  {
+    char *oarg = g_strdup_printf(
+        "http://127.0.0.1:%d/stay\n{\"bridge\":true,\"isolated_preload_b64\":\"" HB_ISOLATED_ONLY_B64 "\"}", port);
+    void *oraw = NULL;
+    int32_t ovid = mb_host_view_open(5, make_u16_str(oarg, &oraw));
+    g_free(oraw);
+    g_free(oarg);
+    View *ov = ovid > 0 ? find(ovid) : NULL;
+    if (ov) mb_host_view_place(ovid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    if (!ov || !live_wait_word_any(ov, PAGE_WORD "page stay", 1)) {
+      ok = 0;
+    } else {
+      char url[256];
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/stay#p2", port);
+      live_load_url(ov, url);
+      live_script(ov, 15, "document.body.dataset.isoOnly=window.__isoOnly+':'+location.hash");
+      live_script(ov, 1, "setTimeout(()=>invarHost.post('only '+document.body.dataset.isoOnly),200)");
+      if (!live_wait_word_any(ov, PAGE_WORD "only ok:#p2", 1)) ok = 0;
+    }
+    if (ov) mb_host_view_close(ov->vid);
+  }
+
+  // Cross-site slow navigation: outgoing document's pagehide post must never flush onto old page.
+  {
+    char *harg = g_strdup_printf(
+        "http://127.0.0.1:%d/hide-origin?i=0\n{\"isolated_bridge\":true,\"isolated_preload_b64\":\""
+        HB_ISOLATED_PAGEHIDE_B64 "\"}",
+        port);
+    void *hraw = NULL;
+    int32_t hvid = mb_host_view_open(5, make_u16_str(harg, &hraw));
+    g_free(hraw);
+    g_free(harg);
+    View *hv = hvid > 0 ? find(hvid) : NULL;
+    if (hv) mb_host_view_place(hvid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    if (!hv || !live_wait_word_any(hv, APP_WORD "show 127.0.0.1/hide-origin false", 1)) {
+      printf("isolated pagehide: FAIL (open /hide-origin)\n");
+      ok = 0;
+    } else {
+      for (int i = 0; i < 10 && ok; i++) {
+        const char *from_host = (i % 2 == 0) ? "127.0.0.1" : "localhost";
+        const char *to_host = (i % 2 == 0) ? "localhost" : "127.0.0.1";
+        char url[256], js[256], ok_word[128], bad_word[128], bye_word[128];
+        snprintf(url, sizeof url, "http://%s:%d/slow-cross?i=%d", to_host, port, i);
+        snprintf(js, sizeof js, "invarHost.post('landed %d '+location.hostname)", i);
+        snprintf(ok_word, sizeof ok_word, APP_WORD "landed %d %s\"", i, to_host);
+        snprintf(bad_word, sizeof bad_word, APP_WORD "landed %d %s\"", i, from_host);
+        snprintf(bye_word, sizeof bye_word, APP_WORD "bye %s/", from_host);
+        live_load_url(hv, url);
+        live_script(hv, 15, js);
+        if (!live_wait_word_any(hv, ok_word, 1) || live_said(hv, bad_word) != 0 ||
+            live_said(hv, ok_word) != 1 || live_said(hv, bye_word) < 1) {
+          printf("isolated pagehide: FAIL at iter %d (ok=%d bad=%d bye=%d)\n", i, live_said(hv, ok_word),
+                 live_said(hv, bad_word), live_said(hv, bye_word));
+          ok = 0;
+        }
+      }
+    }
+    if (hv) mb_host_view_close(hv->vid);
+  }
+  gtk_window_destroy(GTK_WINDOW(win));
+  printf("live isolated browser: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+#undef PAGE_WORD
+#undef APP_WORD
+}
+
 static int live_host_bridge(void) {
   LiveAddressServer s = {.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
   struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -753,8 +1072,9 @@ static int live_host_bridge(void) {
     g_main_context_iteration(NULL, TRUE);
   int ok = v && live_said(v, "kept one") == 1 && live_said(v, "kept two") == 1 && live_said(v, "kept unheard") == 1;
   for (GList *l = !ok && v ? v->said.head : NULL; l; l = l->next) printf("live host bridge: %s\n", (char *)l->data);
-  g_source_remove(tick);
   if (v) mb_host_view_close(vid);
+  if (!live_isolated(&s, ntohs(a.sin_port))) ok = 0;
+  g_source_remove(tick);
   shutdown(s.fd, SHUT_RDWR);
   g_thread_join(thread);
   close(s.fd);

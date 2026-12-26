@@ -2119,7 +2119,11 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       case 5: if (v.web.canGoBack) [v asksLoad], [v.web goBack]; break;
       case 6: if (v.web.canGoForward) [v asksLoad], [v.web goForward]; break;
       case 7: [v asksLoad], value != 0 ? [v.web reloadFromOrigin] : [v.web reload]; break;
-      case 12: [v.web stopLoading]; break;  // (its load stopped: what came of it stays)
+      case 12:
+        [v.web stopLoading];
+        if (v.kind == 5 && !v.web.isLoading && !v.isoProvisionalNav && (v.isoPendingNav || v.loadAsked))
+          [v isoRestoreStayingDoc];
+        break;  // (its load stopped: what came of it stays)
       case 40:
         if (v.kind == 5 && !v.closed) {
           // (the app's own focus moved to something it draws: a request still queued is let go of)
@@ -2507,6 +2511,17 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   // the preload script of the popup being asked of, its own ("" none) instead of this browser's (popup:configuration:…)
   if (what == 14) {
     if (v.kind == 5) v.popupPreload = t;
+    return;
+  }
+  if (what == 16) {
+    if (v.kind == 5) v.popupIsolated = t;
+    return;
+  }
+  if (what == 15) {
+    if (v.isoScripts && !v.closed) {
+      [v.isoScripts addObject:t];
+      [v runIsoScripts];
+    }
     return;
   }
   // Optional Display P3 background channels ("r10,g10,b10,a8" integers in 0..1023 / 0..255,

@@ -3593,6 +3593,8 @@ pub fn drawn_pixels_of(inst : FixedArray[Float], count : Int, r : Double, g : Do
 /// request with no head after `head_wait_ms` (view_tell 3; it waits on); `{"slow":n}` an answer more of which waits
 /// than `backlog` (the host takes no more of it, and fails its body once what waits is read: the app ends it). Of a page's or a site's, `{"said":text}`: what
 /// its page's scripts said to the app (`invarHost.post(text)`), in the order said.
+/// A browser's isolated world sends a separate object with isolated_said (text), origin, main_frame (true)
+/// and input_age_ms. Messages of at least 256 KiB are delivered whole.
 pub fn view_site_next(id : Int) -> String {
   (current.v.view_site_next)(id)
 }
@@ -3646,6 +3648,9 @@ pub fn view_site_load(id : Int, path : String) -> Unit {
 /// (`view_read_next`): what the app's reader of it gave it (for example: a core call; Android's NativeViews.Direct).
 /// 14 (a browser), within `browser_popup_ask` alone, before it answers `1`: the preload script of the popup it opens (""
 /// none), in place of the opener's.
+/// 15 runs text in the browser's main-frame isolated world once loaded or heard from there. A page message
+/// cannot release it. 16, within the popup ask as for 14, supplies that popup's isolated_bridge and
+/// isolated_preload_b64 as a settings JSON object. Neither is inherited, even from another popup.
 pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
   (current.v.view_tell)(id, what, text)
 }
