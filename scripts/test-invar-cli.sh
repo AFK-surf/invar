@@ -1401,7 +1401,7 @@ PID_8B_SITE_PARITY=$!
   # Isolated unit test for one-shot legacy migration (no resurrection after delete+recreate),
   # deleted-dir/stale-tmp pruning, and _filter_stderr_for_pkg preserving panics behind GL noise.
   assert_py "
-import hashlib, importlib.machinery, importlib.util, json, os, shutil, sys, tempfile, time
+import hashlib, importlib.machinery, importlib.util, json, os, runpy, shutil, sys, tempfile, time
 invar_path = sys.argv[1]
 loader = importlib.machinery.SourceFileLoader('invar_cli_mod', invar_path)
 spec = importlib.util.spec_from_loader('invar_cli_mod', loader)
@@ -1451,6 +1451,21 @@ with tempfile.TemporaryDirectory() as td:
     mod._web_dist_reconcile(d2, ['app.wasm'])
     assert not os.path.exists(stale_tmp), 'stale >1h temp file must be pruned'
     assert os.path.isfile(fresh_tmp), 'fresh in-flight temp file must not be pruned'
+    # Nowhere to keep the record: the build stands
+    mod.WEB_DIST_STATE_DIR = os.path.join(keep_f, 'state')
+    assert mod._web_dist_reconcile(d2, ['app.wasm']) == []
+    # Invar taken as a package (a checkout with no .git) is not written in: its records are kept in the person's cache,
+    # and what is built with no --out goes to the app's own target/; a clone keeps both
+    pkg_root, app_dir = os.path.join(td, 'invar-pkg'), os.path.join(td, 'app')
+    os.makedirs(os.path.join(pkg_root, 'scripts')); os.makedirs(app_dir)
+    shutil.copy(invar_path, os.path.join(pkg_root, 'scripts', 'invar'))
+    for clone in (False, True):
+        if clone: os.makedirs(os.path.join(pkg_root, '.git'))
+        got = runpy.run_path(os.path.join(pkg_root, 'scripts', 'invar'))
+        in_checkout = os.path.realpath(got['WEB_DIST_STATE_DIR']).startswith(os.path.realpath(pkg_root) + os.sep)
+        assert in_checkout == clone, got['WEB_DIST_STATE_DIR']
+        out = got['_default_out_dir'](app_dir, 'web-dist')
+        assert os.path.realpath(out) == os.path.join(os.path.realpath(pkg_root if clone else app_dir), 'target', 'web-dist'), out
     # _filter_stderr_for_pkg preserves an early panic buried behind >4 KB of GL shader noise & ui warnings
     noise = '\n'.join([f'invar: program ui_{i} made on the GL thread in 12.3 ms' for i in range(120)])
     warn = 'warning: test ui::foo failed in shared batch after 4 prior test(s) but passed in isolation (+6ms)'

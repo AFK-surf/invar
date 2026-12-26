@@ -6165,8 +6165,35 @@ def _pkg_name_from_toml(pkg_dir):
     return os.path.basename(pkg_dir)
 
 
+def _own_checkout():
+    """Whether this checkout is somebody's clone, its `target/` theirs to write in. An app that takes Invar as a package
+    runs this file from Pion's package cache: one checkout for every project, which may not be written in."""
+    return os.path.exists(os.path.join(INVAR_ROOT, ".git"))
+
+
+def _default_out_dir(pkg_dir, name):
+    """Where `target/<name>` is with no --out said: this checkout's, or the app's own where this one is a package."""
+    pkg_real = os.path.realpath(pkg_dir)
+    ours = _own_checkout() or pkg_real.startswith(os.path.realpath(INVAR_ROOT) + os.sep)
+    return os.path.join(INVAR_ROOT if ours else pkg_real, "target", name)
+
+
+def _user_cache_dir():
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    elif sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library", "Caches")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "invar")
+
+
 WEB_DIST_STATE = os.path.join(INVAR_ROOT, "target", ".invar-web-dist-state.json")
-WEB_DIST_STATE_DIR = os.path.join(INVAR_ROOT, "target", ".invar-web-dist-state")
+WEB_DIST_STATE_DIR = (
+    os.path.join(INVAR_ROOT, "target", ".invar-web-dist-state")
+    if _own_checkout()
+    else os.path.join(_user_cache_dir(), "web-dist-state")
+)
 
 
 def _web_dist_state_path(norm_key):
@@ -6282,7 +6309,7 @@ def _file_sha256(path):
 def _web_dist_reconcile(out_dir, managed):
     """Remove from `out_dir` only the files an earlier build here wrote and this one did not, then
     record what this build wrote, with each file's SHA-256. Each output dir has its own state file
-    under target/.invar-web-dist-state/ (never inside `out_dir`), so concurrent builds to different
+    under WEB_DIST_STATE_DIR (never inside `out_dir`), so concurrent builds to different
     output dirs cannot overwrite each other's records. A file is removed only while its bytes are
     still the ones that build wrote: files the caller keeps there (their own .wasm, headers, ...
     even under a name an earlier build used, as in a directory made again) are never touched."""
@@ -6315,10 +6342,14 @@ def _web_dist_reconcile(out_dir, managed):
                 written[name] = _file_sha256(path)
         except OSError:
             pass
-    os.makedirs(WEB_DIST_STATE_DIR, exist_ok=True)
     entry_path = _web_dist_state_path(norm_key)
     entry_name = os.path.basename(entry_path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{entry_name}.", dir=WEB_DIST_STATE_DIR)
+    try:
+        os.makedirs(WEB_DIST_STATE_DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{entry_name}.", dir=WEB_DIST_STATE_DIR)
+    except OSError:
+        # (nowhere to keep it: this build stands, and the next one here takes this one's files for the caller's)
+        return sorted(removed)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"dir": key, "files": written}, f, indent=2, sort_keys=True)
@@ -7405,7 +7436,7 @@ def cmd_web(args):
     opt_no_size_report = bool(getattr(args, "no_size_report", False))
 
     if args.web_action == "build":
-        out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dist")
+        out_dir = os.path.abspath(args.out) if args.out else _default_out_dir(pkg_dir, "web-dist")
         forbidden = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels, precompress=opt_precompress)
         if out_wasm:
             exp_ok, exp_err = _validate_export_dst(out_wasm, forbidden_paths=forbidden)
@@ -7505,7 +7536,7 @@ def cmd_web(args):
         err = {"ok": False, "error": "--prebuilt-wasm, --out-wasm, --precompress, and --no-size-report are not supported with `invar web dev`"}
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
         return 1
-    out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dev")
+    out_dir = os.path.abspath(args.out) if args.out else _default_out_dir(pkg_dir, "web-dev")
     res = _web_build_impl(
         pkg_dir,
         out_dir,
@@ -8329,7 +8360,7 @@ def cmd_shot(args):
     ]
     explicit_preview = bool(preview_flags_set)
     pkg_dir = resolve_pkg_dir(args.pkg) if args.pkg else os.path.join(INVAR_ROOT, "packages", "lg_shots")
-    out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "shots")
+    out_dir = os.path.abspath(args.out) if args.out else _default_out_dir(pkg_dir, "shots")
     early_backend = _detect_shot_backend(os.environ)
 
     if getattr(args, "sheet", False) and getattr(args, "no_sheet", False):
