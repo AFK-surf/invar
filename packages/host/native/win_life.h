@@ -2566,7 +2566,7 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       }
       return 0;
     case WM_CLOSE:
-      if (window_close_cb && !window_close_cb()) {
+      if (window_close_cb && !window_close_cb(0)) {
         *r = 0;
         return 1;
       }

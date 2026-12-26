@@ -98,8 +98,10 @@ libs = ["z"]
 
 [link.linux]
 # Linux EGL/GLES3 + GTK4 + Pango/Cairo + GdkPixbuf native host.
-# System packages on Debian/Ubuntu: libgtk-4-dev libepoxy-dev
+# System packages on Debian/Ubuntu: libgtk-4-dev libepoxy-dev; Fedora: gtk4-devel libepoxy-devel; Arch: gtk4 libepoxy
 # (libsoup-3.0, WebKitGTK, GStreamer and Poppler are loaded dynamically via dlopen when present at runtime).
+# (glib's and graphene's per-machine headers lie under the machine's name on Debian, under lib64 on Fedora, under lib on
+# Arch: each named in cc_flags, one that is not there passed over by the compiler)
 c_sources = [
   "compat/pion_mb_compat.c",
   "native/linux_render.c",
@@ -121,6 +123,8 @@ cc_flags = [
   "-I/usr/include/glib-2.0",
   "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
   "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include",
+  "-I/usr/lib64/glib-2.0/include",
+  "-I/usr/lib/glib-2.0/include",
   "-I/usr/include/harfbuzz",
   "-I/usr/include/freetype2",
   "-I/usr/include/libpng16",
@@ -131,6 +135,8 @@ cc_flags = [
   "-I/usr/include/graphene-1.0",
   "-I/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
   "-I/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
+  "-I/usr/lib64/graphene-1.0/include",
+  "-I/usr/lib/graphene-1.0/include",
   "-pthread",
 ]
 libs = [

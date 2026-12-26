@@ -71,7 +71,7 @@ static JavaVM *vm;
 static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls;
 static jmethodID m_tell;
 static jmethodID m_bbox, m_bbox_detached;
-static jmethodID m_reduce_motion;
+static jmethodID m_reduce_motion, m_increase_contrast;
 static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
@@ -179,6 +179,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_log = (*env)->GetStaticMethodID(env, host_cls, "log", "(Ljava/lang/String;)V");
   m_bench = (*env)->GetStaticMethodID(env, host_cls, "benchMode", "()I");
   m_reduce_motion = (*env)->GetStaticMethodID(env, host_cls, "reduceMotion", "()I");
+  m_increase_contrast = (*env)->GetStaticMethodID(env, host_cls, "increaseContrast", "()I");
   m_exit = (*env)->GetStaticMethodID(env, host_cls, "exit", "(I)V");
   m_back_enabled = (*env)->GetStaticMethodID(env, host_cls, "backEnabled", "(Z)V");
   m_drive = (*env)->GetStaticMethodID(env, host_cls, "drive", "(ILjava/lang/String;)I");
@@ -3656,8 +3657,12 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 // Android has no setting asking for less transparency (INVAR_GLASS=solid stands in for it); the GPU's time is not
 // measured here.
 int32_t mb_host_reduce_transparency(void) { return 0; }
-// Android has no setting asking an app for more contrast (high contrast text is the system's own, not told apps).
-int32_t mb_host_increase_contrast(void) { return 0; }
+// The system's colour contrast at medium or high (Host.increaseContrast, from Android 14 on; high contrast text is the
+// system's own, not told apps).
+int32_t mb_host_increase_contrast(void) {
+  JNIEnv *env = env_();
+  return (*env)->CallStaticIntMethod(env, host_cls, m_increase_contrast);
+}
 
 // The performance record (@hostapi.perf_state): none kept here (iOS keeps one, ios_app.m).
 int32_t mb_host_perf_state(void) { return -1; }
@@ -5932,7 +5937,7 @@ void mb_host_wake_now(void) {
   if (attached) (*vm)->DetachCurrentThread(vm);
 }
 
-void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
+void mb_host_set_window_close(int32_t (*f)(int32_t)) { (void)f; }
 void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 void mb_host_window_center(void) {}
 void mb_host_window_hide(void) {}

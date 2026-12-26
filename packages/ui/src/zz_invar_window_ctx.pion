@@ -1281,6 +1281,7 @@ fn clear_wid_scoped_resources_tables(wid : Int) -> Unit {
   clipboard_cancel_image_writes_for_window(wid)
   idle_window_closed(wid)
   window_clear_ids.remove(wid)
+  window_close_asks.remove(wid)
   hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
   nav_page_layer_clear_window(wid)

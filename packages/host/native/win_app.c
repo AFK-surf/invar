@@ -1284,7 +1284,7 @@ static void flight_trace_say(void) {
 }
 // window center, hide, and close-interception hooks
 static int window_center_pending = 0;
-typedef int32_t (*mb_window_close_fn)(void);
+typedef int32_t (*mb_window_close_fn)(int32_t wid);
 static mb_window_close_fn window_close_cb = NULL;
 typedef int32_t (*mb_before_quit_fn)(void);
 static mb_before_quit_fn before_quit_cb = NULL;
@@ -2937,6 +2937,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // the first window is one; taken for the run all the same, the first brought back: win_handover.h)
       case WM_COPYDATA:
         return life_handed((const COPYDATASTRUCT *)lp);
+      // (its person's: asked of the app, not the one posted as the app itself closes it, op 3)
+      case WM_CLOSE:
+        if (!ws->closing && window_close_cb && !window_close_cb(win_active)) return 0;
+        break;
       case WM_ACTIVATEAPP:
         win_sync_resign_levels(wp != 0);
         post_app(WM_MB_STATE, 0, 0);

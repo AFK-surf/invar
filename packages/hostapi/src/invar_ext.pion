@@ -16,6 +16,7 @@ pub struct HostExt {
   pub mut layer_ready : (Int) -> Bool
   pub mut layer_destroy : (Int) -> Unit
   pub mut set_window_close : (() -> Bool) -> Unit
+  pub mut set_window_close_beside : ((Int) -> Bool) -> Unit
   pub mut set_before_quit : (() -> Bool) -> Unit
   pub mut window_center : () -> Unit
   pub mut window_hide : () -> Unit
@@ -83,6 +84,7 @@ pub fn HostExt::noop() -> HostExt {
     layer_ready: fn(_) { true },
     layer_destroy: local_unit_int,
     set_window_close: fn(_f : () -> Bool) -> Unit { () },
+    set_window_close_beside: fn(_f : (Int) -> Bool) -> Unit { () },
     set_before_quit: fn(_f : () -> Bool) -> Unit { () },
     window_center: local_unit,
     window_hide: local_unit,
@@ -2983,6 +2985,14 @@ pub fn midi_poll(out : FixedArray[Double], max_len : Int) -> Int {
 
 pub fn set_window_close(f : () -> Bool) -> Unit {
   (current_host_ext.ext.set_window_close)(f)
+}
+
+/// Asks `f` as a window beside the first is about to close by its person (its close button, ⌘W, the taskbar's Close, its
+/// own `window_act(3)`), told its id: `false` keeps it. Not asked as the app closes one (`window_close_id`). macOS,
+/// Windows and Linux; the others have no window beside the first. `ui` takes this one: an app says
+/// `ui::set_window_close_of`, for each window apart.
+pub fn set_window_close_beside(f : (Int) -> Bool) -> Unit {
+  (current_host_ext.ext.set_window_close_beside)(f)
 }
 
 /// Registers a callback invoked when the OS or host initiates application quit (e.g. macOS Cmd+Q /

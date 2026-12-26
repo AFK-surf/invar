@@ -1657,6 +1657,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_ids_closed: [],
     window_states: collections::ordered_map_new(),
     window_close_hook: Option::None,
+    window_close_beside_hook: Option::None,
     window_state_owed: false,
     opened: [],
     tabs_closed: 0,

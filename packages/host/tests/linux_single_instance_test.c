@@ -59,7 +59,7 @@ typedef struct {
 } WinSlot;
 static WinSlot win_slots[MB_WINS];
 static int win_active = 0;
-static int (*window_close_cb)(void) = NULL;
+static int (*window_close_cb)(int) = NULL;
 static void win_use(int k) { win_active = k; }
 static void win_put_back(int k) { win_active = k; }
 static void schedule(void) {}

@@ -4221,7 +4221,7 @@ static BOOL looked_at_env_ready = NO;
 static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_cache;
 static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_ts;
 static NSMutableSet<NSString *> *mac_auto_perm_inflight;
-typedef int32_t (*mb_window_close_fn)(void);
+typedef int32_t (*mb_window_close_fn)(int32_t wid);
 static mb_window_close_fn window_close_cb = NULL;
 typedef int32_t (*mb_before_quit_fn)(void);
 static mb_before_quit_fn before_quit_cb = NULL;
@@ -8214,10 +8214,15 @@ static void mac_finish_deferred_quit(void) {
   bring_back();
 }
 - (BOOL)windowShouldClose:(NSWindow *)w {
-  // (a window of the run beside the first: closed, the run going on: win_closed)
-  if (win_of(w) > 0) return YES;
+  // (a window of the run beside the first: closed where the app lets it, the run going on: win_closed)
+  int wid = win_of(w);
+  if (wid > 0) {
+    BOOL closes = YES;
+    IN_EXPLICIT_WINDOW(wid, closes = !window_close_cb || window_close_cb(wid_));
+    return closes;
+  }
   if (win_slot_of(0).hideAfterFullScreenExit) return NO;
-  if (window_close_cb && !window_close_cb()) return NO;
+  if (window_close_cb && !window_close_cb(0)) return NO;
   // (the first, the windows beside it left as they are: a window of the app's own ends with it; an app's bundle's is
   // put away; a bare run's hidden while another is open, else it ends)
   if (window_run()) return YES;

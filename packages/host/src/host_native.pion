@@ -9,6 +9,7 @@ struct CallbackSlots {
   mut key_physical : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit
   mut pinch : (Int, Int, Double, Double, Double, Int) -> Bool
   mut window_close : () -> Bool
+  mut window_close_beside : (Int) -> Bool
   mut before_quit : () -> Bool
   mut frame : (Int, Double, Double, Double, Double) -> Unit
   mut pointer : (Int, Int, Double, Double, Int) -> Unit
@@ -26,6 +27,7 @@ let cb_slots : CallbackSlots = CallbackSlots::{
   key_physical: fn(_, _, _, _, _, _, _, _) { () },
   pinch: fn(_wid : Int, _ph : Int, _wx : Double, _wy : Double, _mag : Double, _m : Int) -> Bool { false },
   window_close: fn() -> Bool { true },
+  window_close_beside: fn(_wid : Int) -> Bool { true },
   before_quit: fn() -> Bool { true },
   frame: fn(_wid : Int, _w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
   pointer: fn(_wid : Int, _k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
@@ -55,8 +57,10 @@ extern "C" fn pion_cb_pinch(wid : Int, ph : Int, wx : Double, wy : Double, mag :
   if (cb_slots.pinch)(wid, ph, wx, wy, mag, m) { 1 } else { 0 }
 }
 
-extern "C" fn pion_cb_window_close() -> Int = "pion_host_cb_window_close" {
-  if (cb_slots.window_close)() { 1 } else { 0 }
+// (the first window by its own hook, one beside it by the other: neither is asked of the other's)
+extern "C" fn pion_cb_window_close(wid : Int) -> Int = "pion_host_cb_window_close" {
+  let closes = if wid == 0 { (cb_slots.window_close)() } else { (cb_slots.window_close_beside)(wid) }
+  if closes { 1 } else { 0 }
 }
 
 extern "C" fn pion_cb_before_quit() -> Int = "pion_host_cb_before_quit" {
@@ -749,6 +753,11 @@ fn set_pinch(f : (Int, Int, Double, Double, Double, Int) -> Bool) -> Unit {
 
 fn set_window_close(f : () -> Bool) -> Unit {
   cb_slots.window_close = f
+  unsafe { c_set_window_close(c_fn_ptr(pion_cb_window_close)) }
+}
+
+fn set_window_close_beside(f : (Int) -> Bool) -> Unit {
+  cb_slots.window_close_beside = f
   unsafe { c_set_window_close(c_fn_ptr(pion_cb_window_close)) }
 }
 

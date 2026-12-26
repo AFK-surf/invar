@@ -268,7 +268,7 @@ static void quit(void) {
 
 static gboolean on_close(GtkWindow *w, gpointer data) {
   (void)w, (void)data;
-  if (window_close_cb && !window_close_cb()) return TRUE;
+  if (window_close_cb && !window_close_cb(0)) return TRUE;
   if (!put_away()) quit();
   return TRUE;
 }

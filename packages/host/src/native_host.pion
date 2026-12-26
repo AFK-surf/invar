@@ -427,6 +427,7 @@ pub fn native_host_ext() -> hostapi::HostExt {
   ext.layer_render = layer_render
   ext.layer_destroy = layer_destroy
   ext.set_window_close = set_window_close
+  ext.set_window_close_beside = set_window_close_beside
   ext.set_before_quit = set_before_quit
   ext.window_center = window_center
   ext.window_hide = window_hide

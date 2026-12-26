@@ -171,8 +171,9 @@ pub fn screen_reader_on() -> Bool {
 // moved to 00_init_order.pion: contrast_said
 
 ///|
-/// Whether the system asks for more contrast now (macOS's and iOS's Increase Contrast, Windows' high contrast),
-/// followed: what reads it (an app's theme) is made again as it changes.
+/// Whether the system asks for more contrast now (macOS's and iOS's Increase Contrast, Windows' high contrast,
+/// Android's colour contrast, Linux's higher contrast), followed: what reads it (an app's theme) is made again as it
+/// changes.
 pub fn more_contrast() -> Bool {
   contrast_said.now()
 }
