@@ -132,6 +132,9 @@ static void compare(void) {
       assert(iv_gpu_encode(gpu, &pass, bytes, length, &g) == IV_OK);
       [cb commit];
       [cb waitUntilCompleted];
+      if (cb.status != MTLCommandBufferStatusCompleted)
+        fprintf(stderr, "target step=%d surface=%d command buffer status %lu: %s\n", step, i + 1,
+                (unsigned long)cb.status, cb.error ? cb.error.description.UTF8String : "(none)");
       assert(cb.status == MTLCommandBufferStatusCompleted);
       [targets[i] getBytes:i ? (void *)crop : (void *)full bytesPerRow:f.width * 4
                  fromRegion:MTLRegionMake2D(0, 0, f.width, f.height) mipmapLevel:0];

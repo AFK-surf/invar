@@ -4198,6 +4198,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: apple_views_test [--part 1..%d]\n", PARTS);
     return 2;
   }
+  pages_keep_no_shaders(argv);
   if (part) NSProcessInfo.processInfo.processName = [NSString stringWithFormat:@"apple_views_test_%d", part];
   int ran = 0;
   @autoreleasepool {

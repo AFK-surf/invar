@@ -13,9 +13,12 @@
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "iv_webview.h"
+#include "mac_page_silent.h"
+#include "mac_pasteboard_lock.h"
 
 static int failed, inside, in_callback;
 static const char *step = "";
@@ -36,6 +39,29 @@ static iv_web_result last_result;
 
 static int server_port;
 static _Atomic int hits_file, hits_hold, release_hold;
+// For the log of a page that never came, what the server has had in the check that runs (check_gen, one more for each):
+// its connections, and "+/path" a request read, "-/path" its connection closed. One of a check before that is still
+// open tells nothing here. (All under served_lock: else one could be found of this check, and told in the next.)
+static pthread_mutex_t served_lock = PTHREAD_MUTEX_INITIALIZER;
+static int check_gen, connections;
+static char served[4096];
+static void serve_anew(void) {
+  pthread_mutex_lock(&served_lock);
+  check_gen++, connections = 0, served[0] = 0;
+  pthread_mutex_unlock(&served_lock);
+}
+static int serve_came(void) {  // (a connection: the check it is of)
+  pthread_mutex_lock(&served_lock);
+  int gen = check_gen;
+  connections++;
+  pthread_mutex_unlock(&served_lock);
+  return gen;
+}
+static void serve_told(int gen, const char *mark, const char *path) {
+  pthread_mutex_lock(&served_lock);
+  if (gen == check_gen) strlcat(served, mark, sizeof served), strlcat(served, path, sizeof served);
+  pthread_mutex_unlock(&served_lock);
+}
 static void answer(int fd, const char *head, const char *body) {
   char h[1024];
   int n = snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Length: %lu\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
@@ -44,7 +70,7 @@ static void answer(int fd, const char *head, const char *body) {
   write(fd, body, strlen(body));
 }
 static void *serve_one(void *arg) {
-  int fd = (int)(intptr_t)arg;
+  int fd = (int)(intptr_t)arg, gen = (int)((intptr_t)arg >> 32);
   char q[8192] = {0};
   size_t n = 0;
   while (n < sizeof q - 1 && !strstr(q, "\r\n\r\n")) {
@@ -54,6 +80,7 @@ static void *serve_one(void *arg) {
   }
   char path[256] = {0}, cookie[1024] = "none", agent[512] = "", body[4096];
   sscanf(q, "%*s %255s", path);
+  serve_told(gen, " +", path);
   char *c = strcasestr(q, "\r\ncookie: "), *a = strcasestr(q, "\r\nuser-agent: ");
   if (c) sscanf(c + 10, "%1023[^\r]", cookie);
   if (a) sscanf(a + 14, "%511[^\r]", agent);
@@ -79,13 +106,16 @@ static void *serve_one(void *arg) {
     answer(fd, "200 OK\r\nContent-Type: text/html", body);
   }
   close(fd);
+  serve_told(gen, " -", path);
   return NULL;
 }
 static void *serve(void *arg) {
   for (;;) {
     int fd = accept((int)(intptr_t)arg, NULL, NULL);
     pthread_t t;
-    if (fd >= 0 && !pthread_create(&t, NULL, serve_one, (void *)(intptr_t)fd)) pthread_detach(t);
+    if (fd < 0) continue;
+    intptr_t one = (intptr_t)serve_came() << 32 | fd;
+    if (!pthread_create(&t, NULL, serve_one, (void *)one)) pthread_detach(t);
   }
 }
 static void server_start(void) {
@@ -178,7 +208,7 @@ static void rest(double seconds) {
 // What a view told.
 typedef struct Rec {
   iv_web_view view;
-  int opened, states, news, asks, gone, leaves, closes, navigates, after_destroy, destroy_in, nest;
+  int opened, states, news, asks, gone, leaves, closes, navigates, after_destroy, destroy_in, nest, stuck;
   int32_t opened_error, leave_way;
   iv_web_state s;
   char url[512], title[256], icon[512], error_text[256], why[256], new_url[512], nav[2048], keys[512], last_key[32];
@@ -389,13 +419,22 @@ static void mock_capture(Rec *r) {
     if ([p respondsToSelector:s]) ((void (*)(id, SEL, BOOL))objc_msgSend)(p, s, YES);
   }
 }
+static void page_stuck(Rec *r, const char *what);
 static id eval(Rec *r, NSString *js) {
+  // (a page found stuck is asked once more, for 5 s, and then no more: at 60 s a script the job's time is up, and this
+  // run's log with it)
+  if (r->stuck > 1) return nil;
   __block id out = nil;
   __block BOOL done = NO;
   [web_of(r) evaluateJavaScript:js completionHandler:^(id x, NSError *e) { out = x ?: e.localizedDescription, done = YES; }];
   // (WebKit may hold a popup's making up for tens of seconds: it lets its page read the user's fonts one by one)
-  CHECK(UNTIL(done, 60));
-  if (!done) printf("  (no answer to: %s)\n", js.UTF8String);
+  CHECK(UNTIL(done, r->stuck ? 5 : 60));
+  if (done) {
+    r->stuck = 0;
+  } else {
+    printf("  (no answer to: %s)\n", js.UTF8String);
+    page_stuck(r, "a script");
+  }
   return out;
 }
 static void destroy(Rec *r) {
@@ -404,7 +443,12 @@ static void destroy(Rec *r) {
   r->after_destroy = 1;
   CHECK(IN(iv_web_destroy(r->view)) == IV_WEB_GONE);
 }
-#define LOADED(r, name) UNTIL(!strcmp((r)->title, name) && !(r)->s.loading, 20)
+#define LOADED(r, name)                                                       \
+  ({                                                                          \
+    int ok_ = UNTIL(!strcmp((r)->title, name) && !(r)->s.loading, 20);        \
+    if (!ok_) page_stuck(r, name ", 20 s");                                   \
+    ok_;                                                                      \
+  })
 
 // ---- requests ----
 
@@ -465,7 +509,7 @@ static void answer_for_self(char **argv) {
   abort();
 }
 extern pid_t responsibility_get_pid_responsible_for_pid(pid_t);
-static int engines(void) {
+static int engines_as(int role) {  // (how many; and with a role, each is given it)
   static pid_t pids[8192];
   int n = proc_listallpids(pids, sizeof pids), found = 0, cap = (int)(sizeof pids / sizeof *pids);
   if (n > cap) n = cap;
@@ -473,11 +517,14 @@ static int engines(void) {
     char name[256] = "";
     if (pids[i] <= 0 || responsibility_get_pid_responsible_for_pid(pids[i]) != getpid()) continue;
     proc_name(pids[i], name, sizeof name);
-    if (strstr(name, "com.apple.WebKit") && !strstr(name, ".GPU")) found++;
+    if (!strstr(name, "com.apple.WebKit") || strstr(name, ".GPU")) continue;
+    if (role) setpriority(6 /* PRIO_DARWIN_ROLE */, (id_t)pids[i], role);
+    found++;
   }
   return found;
 }
-static void dump_engines(void) {
+static int engines(void) { return engines_as(0); }
+static void dump_engines(const char *as, int pages_at) {  // (pages_at: and what each page's process is at)
   static pid_t pids[8192];
   int n = proc_listallpids(pids, sizeof pids), cap = (int)(sizeof pids / sizeof *pids), shown = 0;
   pid_t me = getpid();
@@ -489,19 +536,56 @@ static void dump_engines(void) {
     proc_name(pids[i], name, sizeof name);
     proc_pidpath(pids[i], path, sizeof path);
     int counted = strstr(name, "com.apple.WebKit") && !strstr(name, ".GPU");
-    printf("  leftover child pid=%d name=%s path=%s%s\n", (int)pids[i], name, path,
+    printf("  %s child pid=%d role=%d name=%s path=%s%s\n", as, (int)pids[i], getpriority(6, (id_t)pids[i]), name, path,
            counted ? "" : " (not counted by engines())");
+    char ps[64];
+    snprintf(ps, sizeof ps, "ps -o pri,stat,%%cpu,time,etime -p %d", (int)pids[i]);
+    if (pages_at && strstr(name, "WebContent")) pages_at = process_look(pids[i]);  // (one took all its time: the last)
+    else if (counted) look(ps);
     shown++;
   }
-  if (!shown) printf("  leftover child processes: none\n");
+  if (!shown) printf("  %s child processes: none\n", as);
   fflush(stdout);
 }
+// None left within s seconds. (The system moves one let go of to the background, where it gets no time to end in while
+// others keep every core busy; WebKit kills it 30 s later. So each is given the role of one in use. One that is still
+// held ends in neither.)
 #define ENGINES_ZERO(s)                                                                  \
   ({                                                                                     \
-    int ok_ = UNTIL(engines() == 0, (s));                                                \
-    if (!ok_) dump_engines();                                                            \
+    int ok_ = UNTIL(engines_as(2 /* PRIO_DARWIN_ROLE_UI */) == 0, (s));                  \
+    if (!ok_) dump_engines("leftover", 0);                                               \
     ok_;                                                                                 \
   })
+
+// Logs a page that did not come in time, or that answers no script: what its view was told, how far WebKit has it and
+// what of it reached the server. And once a run: what its process is at (while WebKit knows of none, as before one says
+// it is up: what every page process here is at), which of the engine's services launchd runs, and what WebKit logged.
+static void page_stuck(Rec *r, const char *what) {
+  WKWebView *w = web_of(r);
+  int pid = [[w valueForKey:@"_webProcessIdentifier"] intValue];
+  r->stuck++;
+  printf("  stuck: %s: told %d times: url '%s', title '%s', loading %d at %.2f, error %d '%s'; asked %d: %s; "
+         "opened %d, error %d '%s'\n",
+         what, r->states, r->url, r->title, r->s.loading, r->s.progress, r->s.error, r->error_text, r->navigates,
+         r->nav, r->opened, r->opened_error, r->why);
+  printf("  WebKit: url '%s', loading %d at %.2f, page process %d\n", w.URL.absoluteString.UTF8String ?: "(nil)",
+         w.loading, w.estimatedProgress, pid);
+  pthread_mutex_lock(&served_lock);
+  printf("  server: %d connections:%s\n", connections, served);
+  pthread_mutex_unlock(&served_lock);
+  page_silent(w, what);
+  static int looked;
+  if (looked++) return;
+  if (pid <= 0) dump_engines("engine", 1);
+  char c[640];
+  snprintf(c, sizeof c,
+           "d=pid/%d; launchctl print $d | awk '/com.apple.WebKit.*-/ { print $1, $3 }' | while read p s; do"
+           " echo $p $s $(launchctl print $d/$s | grep -E '^.(state|runs|last exit code) ='); done;"
+           " log show --last 2m --style compact --predicate 'processIdentifier == %d AND"
+           " subsystem == \"com.apple.WebKit\" AND category == \"Process\"' | cut -c12-220 | tail -200",
+           getpid(), getpid());
+  look(c);
+}
 
 // ================ the checks ================
 
@@ -1096,7 +1180,9 @@ static void check_asks(void) {
   int before = t.asks;
   CHECK(UNTIL(t.asks == before + 1, 10));
   uint64_t id = t.ask.id;
-  kill([[web valueForKey:@"_webProcessIdentifier"] intValue], SIGKILL);
+  pid_t pid = [[web valueForKey:@"_webProcessIdentifier"] intValue];
+  CHECK(pid > 1);
+  if (pid > 1) kill(pid, SIGKILL);  // (0 is what it says of none: this test's whole group)
   CHECK(UNTIL(t.gone == 1, 10) && t.gone_id == id && IN(iv_web_answer(t.view, id, &no)) == IV_WEB_GONE);
   OK(iv_web_reload(t.view, 0));
   CHECK(UNTIL(!t.s.error && !t.s.loading, 25));
@@ -1169,17 +1255,22 @@ static void check_keys(void) {
   CHECK(k40 && !strstr(k40 + 1, "A40/"));
   // cut, copy, paste, undo and select all with no menu for them
   eval(&r, @"i.value='word';i.focus();0");
-  [NSPasteboard.generalPasteboard clearContents];
   press(&r, 0, @"a", cmd);
   CHECK(UNTIL([eval(&r, @"i.selectionEnd-i.selectionStart") intValue] == 4, 5));
-  press(&r, 8, @"c", cmd);
-  CHECK(UNTIL([[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] isEqual:@"word"], 5));
-  press(&r, 7, @"x", cmd);
-  CHECK(UNTIL([eval(&r, @"i.value") isEqual:@""], 5));
-  press(&r, 9, @"v", cmd);
-  CHECK(UNTIL([eval(&r, @"i.value") isEqual:@"word"], 5));
-  press(&r, 6, @"z", cmd);
-  CHECK(UNTIL([eval(&r, @"i.value") isEqual:@""], 5));
+  int clip = pasteboard_lock();  // (mac_tray_panel_test clears it too, at the same time)
+  CHECK(clip >= 0);
+  if (clip >= 0) {
+    [NSPasteboard.generalPasteboard clearContents];
+    press(&r, 8, @"c", cmd);
+    CHECK(UNTIL([[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] isEqual:@"word"], 5));
+    press(&r, 7, @"x", cmd);
+    CHECK(UNTIL([eval(&r, @"i.value") isEqual:@""], 5));
+    press(&r, 9, @"v", cmd);
+    CHECK(UNTIL([eval(&r, @"i.value") isEqual:@"word"], 5));
+    pasteboard_unlock(clip);
+    press(&r, 6, @"z", cmd);
+    CHECK(UNTIL([eval(&r, @"i.value") isEqual:@""], 5));
+  }
   // Tab past the last field and before the first
   eval(&r, @"j.focus();0");
   press(&r, 48, @"\t", 0);
@@ -1383,6 +1474,7 @@ static const struct { const char *name; void (*run)(void); int part; } checks[] 
 };
 
 int main(int argc, char **argv) {
+  pages_keep_no_shaders(argv);
   answer_for_self(argv);
   @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -1400,6 +1492,7 @@ int main(int argc, char **argv) {
       NSDate *t = NSDate.date;
       int before = failed;
       all_log[0] = 0;
+      serve_anew();
       @autoreleasepool { checks[i].run(); }
       // (its stores and views let go of: nothing of the engine's kept by any of what it did)
       CHECK(ENGINES_ZERO(20));

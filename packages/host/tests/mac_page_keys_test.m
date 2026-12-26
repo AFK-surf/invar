@@ -852,7 +852,9 @@ static void window_key_up_pairs(NSWindow *w, MBView *canvas, WKWebView *page, NS
   mb_host_set_outside(NULL);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  (void)argc;
+  pages_keep_no_shaders(argv);
   @autoreleasepool {
     said = [NSMutableArray new];
     [KeysApp sharedApplication];
