@@ -670,9 +670,19 @@
   let idleGlyphCacheOnly = false;
   H.stop = () => {
     stopped = true;
+    contextLoser = null;
+    if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
+    if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (!s) continue;
+      if (s.canvasAbort) { try { s.canvasAbort.abort(); } catch {} s.canvasAbort = null; }
+      if (s.sizeObserver) { try { s.sizeObserver.disconnect(); } catch {} s.sizeObserver = null; }
+    }
     stopIdlePrewarm();
     clearGlyphAhead();
     glyphWorkerEnd();
+    disposeTextCanvases();
     blPyCache = null;
     for (const s of wins) if (s) s.blPyCache = null;
     groups.clear();
@@ -17117,6 +17127,19 @@ void main() {
     const e = g.getError();
     return typeof e === 'number' && e !== noErr;
   }
+  function glReadErrors(g) {
+    if (!g || typeof g.getError !== 'function') return { any: false, oomOnly: false };
+    const noErr = typeof g.NO_ERROR === 'number' ? g.NO_ERROR : 0;
+    const oomCode = typeof g.OUT_OF_MEMORY === 'number' ? g.OUT_OF_MEMORY : 0x0505;
+    let any = false, oomOnly = true;
+    for (let i = 0; i < 8; i++) {
+      const e = g.getError();
+      if (typeof e !== 'number' || e === noErr) break;
+      any = true;
+      if (e !== oomCode) oomOnly = false;
+    }
+    return { any, oomOnly: any && oomOnly };
+  }
   const SVG_SNIFF = [/^<svg[\s>]/i, /^<\?xml[\s\S]*?<svg[\s>]/i, /^<!DOCTYPE\s+svg[\s>]/i];
   // an SVG by its type, else by its first bytes (raw bytes from imageLoadBytes have no type; a server may leave it out)
   async function looksLikeSvg(blob) {
@@ -17778,7 +17801,7 @@ void main() {
   const OVERRUN_DUE = 10;
   const OVERRUN_STAY_MS = 180;
   const streams = new Map();
-  let nextStream = 0, streamShows = 0;
+  let nextStream = 0, streamShows = 0, streamGpuEpoch = 0;
   // (a VideoDecoder that takes no H.264, as Chromium's own build has: asked once as the page loads, the app's first
   // frame held until it is answered, so that h264_here is the same from the app's start). Asked of what a station
   // sends: High (its helper's VideoToolbox and Windows' Media Foundation ask for it first, AutoLevel: ScreenView.swift,
@@ -17925,7 +17948,7 @@ void main() {
     if (phase === 'catchUp') s.lastCatchUp = now;
   }
   function emitFrame(s, item, now) {
-    s.decoded.push({ ts: item.ts, frame: item.frame, w: item.w, h: item.h });
+    s.decoded.push({ ts: item.ts, frame: item.frame, w: item.w, h: item.h, gpuEpoch: item.gpuEpoch });
     s.drawnThisFrame = true;
     const waitUs = waitUsOf(item, now);
     say(s, waitUs > 0 ? `f ${num(item.ts)} ${item.w} ${item.h} ${waitUs}` : `f ${num(item.ts)} ${item.w} ${item.h}`);
@@ -17990,6 +18013,7 @@ void main() {
     stopDecoder(s);
     if (!s.config || s.closed || !hasVideoDecoder || s.configBad) return false;
     const gen = ++s.gen;
+    const decoderEpoch = streamGpuEpoch;
     let d = null;
     try {
       d = new VideoDecoder({
@@ -18000,8 +18024,9 @@ void main() {
           s.configBad = false;
           const ts = frame.timestamp;
           while (s.inside.length && s.inside[0] <= ts) s.inside.shift();
-          const meta = s.arrivals.get(ts);
-          if (meta) s.arrivals.delete(ts);
+          const q = s.arrivals.get(ts);
+          const meta = q && q.length ? q.shift() : null;
+          if (q && q.length === 0) s.arrivals.delete(ts);
           for (const k of s.arrivals.keys()) {
             if (k < ts) s.arrivals.delete(k);
             else break;
@@ -18015,6 +18040,7 @@ void main() {
             arrived: meta ? meta.arrived : now,
             base: meta ? meta.base : now - ts / 1000,
             immediate: meta ? meta.immediate : false,
+            gpuEpoch: meta ? meta.gpuEpoch : decoderEpoch,
           });
         },
         error: (e) => {
@@ -18060,7 +18086,7 @@ void main() {
     streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, streamedPending: false, decoded: [], inside: [], paced: [],
       arrivals: new Map(), samples: [], lows: [], holdMs: 0, lastArrivalMs: -Infinity, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
       drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
-      configKey: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, uploadedGen: 0, layerView: null, closed: false,
+      configKey: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, shownEpoch: 0, uploadedGen: 0, layerView: null, closed: false,
       pointerUrl: null, pointerW: 0, pointerH: 0, pointerHx: 0, pointerHy: 0, pointerX: 0, pointerY: 0, pointerShown: false,
       jpegs: Promise.resolve() });
     return id;
@@ -18102,14 +18128,23 @@ void main() {
     s.needKey = false;
     const arrived = performance.now();
     const obs = observeArrival(s, ts, arrived);
-    s.arrivals.set(ts, { arrived, base: obs.base, immediate: obs.immediate });
+    const arrivalEntry = { arrived, base: obs.base, immediate: obs.immediate, gpuEpoch: streamGpuEpoch };
+    const arrivalQ = s.arrivals.get(ts);
+    if (arrivalQ) arrivalQ.push(arrivalEntry);
+    else s.arrivals.set(ts, [arrivalEntry]);
     try {
       s.inside.push(ts);
       s.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: new Uint8Array(data) }));
     } catch (e) {
       // not a frame it takes: the next key frame asked for
-      s.inside = s.inside.filter((t) => t !== ts);
-      s.arrivals.delete(ts);
+      const idx = s.inside.lastIndexOf(ts);
+      if (idx >= 0) s.inside.splice(idx, 1);
+      const q = s.arrivals.get(ts);
+      if (q) {
+        const ei = q.lastIndexOf(arrivalEntry);
+        if (ei >= 0) q.splice(ei, 1);
+        if (q.length === 0) s.arrivals.delete(ts);
+      }
       say(s, 'd ' + num(ts));
       decoderFailed(s);
       return;
@@ -18131,11 +18166,14 @@ void main() {
     if (!s) return;
     const blob = new Blob([new Uint8Array(data)], { type: 'image/jpeg' });
     // (in the order they came, each decoded off the page's thread)
-    s.jpegs = s.jpegs.then(() => createImageBitmap(blob).then((bmp) => {
-      if (s.closed) return bmp.close();
-      s.decoded.push({ ts, frame: bmp, w: bmp.width, h: bmp.height });
-      say(s, `f ${num(ts)} ${bmp.width} ${bmp.height}`);
-    }, () => say(s, 'd ' + num(ts))));
+    s.jpegs = s.jpegs.then(() => {
+      const epoch = streamGpuEpoch;
+      return createImageBitmap(blob).then((bmp) => {
+        if (s.closed) return bmp.close();
+        s.decoded.push({ ts, frame: bmp, w: bmp.width, h: bmp.height, gpuEpoch: epoch });
+        say(s, `f ${num(ts)} ${bmp.width} ${bmp.height}`);
+      }, () => say(s, 'd ' + num(ts)));
+    });
   };
   H.streamNext = (id) => {
     const s = streams.get(id);
@@ -18190,17 +18228,42 @@ void main() {
   }
   // The last shown frame stays until replaced or closed, so a lost GL texture can be made again even if the sender
   // has stopped sending frames. This is one ImageBitmap or VideoFrame per open stream.
-  function uploadStream(s) {
+  const STREAM_RECOVER_OOM_MAX = 3;
+  function uploadStream(s, recovering = false) {
     if (!s.shown) return;
     if (activeBackendKind === 'webgpu') {
-      if (isWgpuActive() && wgpuUploadStream(s)) s.uploadedGen = s.shownGen;
+      if (isWgpuActive() && wgpuUploadStream(s)) {
+        s.shownEpoch = streamGpuEpoch;
+        s.recoverOomRetries = 0;
+        s.recoverOomExhaustedGen = 0;
+        s.uploadedGen = s.shownGen;
+      }
       return;
     }
+    if (!recovering && s.recoverOomExhaustedGen && s.recoverOomExhaustedGen === s.shownGen) return;
     const gl = mainGl();
     if (!gl || gl.isContextLost()) return;
+    const checkRecovery = !!(recovering || s.shownEpoch !== streamGpuEpoch);
+    if (checkRecovery) glDrainError(gl);
     gl.activeTexture(gl.TEXTURE1);
+    let created = false;
     if (!s.tex) {
       s.tex = gl.createTexture();
+      if (!s.tex) {
+        if (checkRecovery) {
+          const lost = !!(gl.isContextLost && gl.isContextLost());
+          if (!lost) {
+            glReadErrors(gl);
+            s.recoverOomRetries = (s.recoverOomRetries || 0) + 1;
+            if (s.recoverOomRetries >= STREAM_RECOVER_OOM_MAX) {
+              s.recoverOomExhaustedGen = s.shownGen;
+            }
+          }
+          s.uploadedGen = 0;
+        }
+        return;
+      }
+      created = true;
       gl.bindTexture(gl.TEXTURE_2D, s.tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -18208,8 +18271,48 @@ void main() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     }
     gl.bindTexture(gl.TEXTURE_2D, s.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.shown);
+    let threw = false;
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.shown);
+    } catch {
+      threw = true;
+    }
+    if (checkRecovery || threw) {
+      const lost = !!(gl.isContextLost && gl.isContextLost());
+      const errs = lost ? { any: false, oomOnly: false } : glReadErrors(gl);
+      if (lost || threw || errs.any) {
+        if (created && s.tex) {
+          try { gl.deleteTexture(s.tex); } catch {}
+          s.tex = null;
+        }
+        s.uploadedGen = 0;
+        if (!lost) {
+          if (!threw && errs.oomOnly) {
+            // Transient GL_OUT_OF_MEMORY: keep s.shown alive for bounded retries without closing a valid frame.
+            s.recoverOomRetries = (s.recoverOomRetries || 0) + 1;
+            if (s.recoverOomRetries >= STREAM_RECOVER_OOM_MAX) {
+              s.recoverOomExhaustedGen = s.shownGen;
+            }
+          } else {
+            // Source frame itself failed (e.g. GPU-backed ImageBitmap/VideoFrame invalidated by a GPU crash):
+            // close and drop it so subsequent draws do not keep retrying a permanently dead frame.
+            if (s.shown) {
+              if (typeof s.shown.close === 'function') {
+                try { s.shown.close(); } catch {}
+              }
+              s.shown = null;
+            }
+            s.recoverOomRetries = 0;
+            s.recoverOomExhaustedGen = 0;
+          }
+        }
+        return;
+      }
+    }
     s.gamutP3 = (gl.unpackColorSpace === 'display-p3') ? 1 : 0;
+    s.shownEpoch = streamGpuEpoch;
+    s.recoverOomRetries = 0;
+    s.recoverOomExhaustedGen = 0;
     s.uploadedGen = s.shownGen;
   }
   function revokePointerUrl(s) {
@@ -18305,14 +18408,17 @@ void main() {
       closePic();
       return false;
     }
-    s.decoded.push({ ts, frame: picture, w, h });
+    s.decoded.push({ ts, frame: picture, w, h, gpuEpoch: streamGpuEpoch });
     say(s, `f ${num(ts)} ${w} ${h}`);
     return true;
   };
   H.streamShow = (id, ts) => {
     const s = streams.get(id);
     if (!s) return;
-    const at = s.decoded.findIndex((f) => f.ts === ts);
+    let at = -1;
+    for (let i = s.decoded.length - 1; i >= 0; i--) {
+      if (s.decoded[i].ts === ts) { at = i; break; }
+    }
     if (at < 0) return;
     const f = s.decoded[at];
     // it, and those decoded before it passed over
@@ -18323,8 +18429,11 @@ void main() {
     });
     if (s.shown && typeof s.shown.close === 'function') s.shown.close();
     s.shown = f.frame;
+    s.shownEpoch = f.gpuEpoch ?? 0;
     // (what a window beside the page holds of it uploaded again as it next draws it: slotTex)
     s.shownGen = (s.shownGen || 0) + 1;
+    s.recoverOomRetries = 0;
+    s.recoverOomExhaustedGen = 0;
     const lv = s.layerView && !s.layerView.closed ? s.layerView : null;
     if (lv) {
       drawStreamLayer(s, lv);
@@ -18370,7 +18479,8 @@ void main() {
 
   // ---- text ----
   const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const mctx = document.createElement('canvas').getContext('2d');
+  const ctx2dLost = (ctx) => !ctx || (typeof ctx.isContextLost === 'function' && ctx.isContextLost());
+  let mc = null, mctx = null, mcLostFn = null, mcRestoredFn = null;
   // widths the canvas measured, at most ADV_MOST across fontStates: bounded so long-lived pages never leak
   const ADV_MOST = 16384;
   const FONT_STATES_MOST = 512;
@@ -18411,12 +18521,90 @@ void main() {
   // corner and only that much of it cleared and read. Sizing it to each glyph (as till 2026-11-17) gave the canvas a
   // new backing store per glyph: on a phone's CPU an issue's page of Han opened in one 300 ms frame, two thirds of it
   // that (clearRect 138 ms, getImageData 36 ms of a 4x slowed Chrome).
-  const rc = document.createElement('canvas');
-  const rctx = rc.getContext('2d', { willReadFrequently: true });
-  rc.width = rc.height = 0;
+  let rc = null, rctx = null, rcLostFn = null, rcRestoredFn = null;
+  let rctxLostFlag = false;
+  const rctxLost = () => rctxLostFlag || ctx2dLost(rctx);
   // a canvas's font set only as it changes: the setter parses the CSS font each time, set or not (mctxFont, rctxFont:
   // what each was last set to; forgotten as a face comes or goes, so the new one is found)
   let mctxFont = '', rctxFont = '';
+  function disposeTextCanvas(el, lostFn, restoredFn) {
+    if (!el) return;
+    if (lostFn && typeof el.removeEventListener === 'function') el.removeEventListener('contextlost', lostFn);
+    if (restoredFn && typeof el.removeEventListener === 'function') el.removeEventListener('contextrestored', restoredFn);
+    el.width = 0;
+    el.height = 0;
+  }
+  function disposeTextCanvases() {
+    disposeTextCanvas(mc, mcLostFn, mcRestoredFn);
+    mc = mctx = mcLostFn = mcRestoredFn = null;
+    disposeTextCanvas(rc, rcLostFn, rcRestoredFn);
+    rc = rctx = rcLostFn = rcRestoredFn = null;
+    rctxLostFlag = false;
+    mctxFont = rctxFont = '';
+  }
+  function makeMeasureCanvas() {
+    disposeTextCanvas(mc, mcLostFn, mcRestoredFn);
+    const el = document.createElement('canvas');
+    const ctx = el.getContext('2d');
+    const onLost = () => {
+      if (el !== mc) return;
+      // HTML 2D canvas auto-restores by default; calling preventDefault() suppresses restoration (opposite of WebGL).
+      mctxFont = '';
+    };
+    const onRestored = () => {
+      if (el !== mc || stopped) return;
+      mctxFont = '';
+      if (activeBackendKind === 'webgl2' && (!gl || gl.isContextLost())) return;
+      textChanged();
+      H.requestFrame();
+    };
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('contextlost', onLost);
+      el.addEventListener('contextrestored', onRestored);
+    }
+    mc = el; mctx = ctx; mcLostFn = onLost; mcRestoredFn = onRestored;
+    mctxFont = '';
+  }
+  function makeRasterCanvas() {
+    disposeTextCanvas(rc, rcLostFn, rcRestoredFn);
+    const el = document.createElement('canvas');
+    const ctx = el.getContext('2d', { willReadFrequently: true });
+    el.width = el.height = 0;
+    const onLost = () => {
+      if (el !== rc) return;
+      // HTML 2D canvas auto-restores by default; calling preventDefault() suppresses restoration (opposite of WebGL).
+      rctxLostFlag = true;
+      rctxFont = '';
+      clearGlyphAhead();
+      held = null;
+    };
+    const onRestored = () => {
+      if (el !== rc || stopped) return;
+      rctxLostFlag = false;
+      rctxFont = '';
+      if (ctx) {
+        ctx.fillStyle = '#000';
+        ctx.textBaseline = 'alphabetic';
+      }
+      if (activeBackendKind === 'webgl2' && (!gl || gl.isContextLost())) return;
+      textChanged();
+      H.requestFrame();
+    };
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('contextlost', onLost);
+      el.addEventListener('contextrestored', onRestored);
+    }
+    rc = el; rctx = ctx; rcLostFn = onLost; rcRestoredFn = onRestored;
+    rctxLostFlag = ctx2dLost(ctx);
+    rctxFont = '';
+  }
+  function resetTextCanvases() {
+    glyphWorkerReset();
+    makeMeasureCanvas();
+    makeRasterCanvas();
+  }
+  makeMeasureCanvas();
+  makeRasterCanvas();
   const setMFont = (f) => { if (f !== mctxFont) { mctx.font = f; mctxFont = f; } };
   // the faces given (faceAdd, hostapi's style.pion), loaded: each a family of its own ahead of the place's own
   const faces = new Set();
@@ -19892,7 +20080,7 @@ void main() {
       }
     }
     if (r === null) {
-      if (idleGlyphCacheOnly) {
+      if (idleGlyphCacheOnly || rctxLost()) {
         held = null;
         out[0] = -1;
         for (let i = 1; i < 8; i++) out[i] = 0;
@@ -19902,6 +20090,12 @@ void main() {
       if (aheadSent.size !== 0) aheadSent.delete(key);
       if (idlePrewarmWaitAhead && aheadQueue.size === 0 && aheadSent.size === 0) resumeIdlePrewarmAfterAhead();
       r = rasterizeGlyph(e, key);
+      if (r.empty && rctxLost()) {
+        held = null;
+        out[0] = -1;
+        for (let i = 1; i < 8; i++) out[i] = 0;
+        return;
+      }
     }
     applyGlyph(e, r);
     out[0] = 0; out[1] = 0; out[2] = e.w || 0; out[3] = e.h || 0;
@@ -19981,7 +20175,7 @@ void main() {
   // (idle time asked for with no timeout: one given while the page scrolls would be taken from its frames; a wait
   // first where the page is busy, glyphAheadBusy)
   function scheduleGlyphAhead(delay) {
-    if (stopped || aheadIdle || aheadTimer || aheadVisible || aheadQueue.size === 0) return;
+    if (stopped || rctxLost() || aheadIdle || aheadTimer || aheadVisible || aheadQueue.size === 0) return;
     if (typeof requestIdleCallback !== 'function') return;
     if (delay > 0) {
       aheadTimer = setTimeout(() => {
@@ -20025,15 +20219,23 @@ void main() {
   // drawn here, as before. What a system font may have one of and not the next (glyphWhole) is always drawn here.
   // What the worker runs, whole in itself but for what it is given.
   function glyphWorkerMain(glyphPicture, glyphTrim, scanColour) {
-    const mctx = new OffscreenCanvas(1, 1).getContext('2d');
+    const mc = new OffscreenCanvas(1, 1), mctx = mc.getContext('2d');
     const rc = new OffscreenCanvas(1, 1), rctx = rc.getContext('2d', { willReadFrequently: true });
-    rctx.fillStyle = '#000';
-    rctx.textBaseline = 'alphabetic';
+    const ctxLost = () => !mctx || !rctx
+      || (typeof mctx.isContextLost === 'function' && mctx.isContextLost())
+      || (typeof rctx.isContextLost === 'function' && rctx.isContextLost());
+    if (typeof rc.addEventListener === 'function') {
+      rc.addEventListener('contextlost', () => self.postMessage({ failed: true }));
+    }
+    if (rctx) {
+      rctx.fillStyle = '#000';
+      rctx.textBaseline = 'alphabetic';
+    }
     let mfont = '', rfont = '', ready = Promise.resolve();
     const made = new Map();
     const setFaces = ({ faces, use, lang }) => {
       for (const [id, family, src, desc] of faces) made.set(id, new FontFace(family, src, desc));
-      if (lang && 'lang' in rctx) mctx.lang = rctx.lang = lang;
+      if (lang && rctx && 'lang' in rctx) mctx.lang = rctx.lang = lang;
       return Promise.all(use.map((id) => made.get(id).load())).then(() => {
         self.fonts.clear();
         for (const id of use) self.fonts.add(made.get(id));
@@ -20055,10 +20257,12 @@ void main() {
       return [[t.img.width, t.img.height, p.x0 + t.dx, p.y0 + t.dy, scanned, ...bounds], t.img.data];
     };
     const drawAll = ({ id, sc, glyphs }) => {
+      if (ctxLost()) { self.postMessage({ failed: true }); return; }
       const meta = [], px = [];
       let len = 0;
       for (const one of glyphs) {
         const [m, d] = drawOne(one, sc);
+        if (ctxLost()) { self.postMessage({ failed: true }); return; }
         meta.push(...m);
         if (d) { px.push(d); len += d.length; }
       }
@@ -20146,6 +20350,19 @@ void main() {
     glyphBatchOut.clear();
     glyphBatchRoom = 0;
   }
+  function glyphWorkerReset() {
+    if (glyphWorker) {
+      glyphWorker.terminate();
+      glyphWorker = null;
+    }
+    glyphWorkerGen = -1;
+    glyphFaces = [];
+    glyphFacesHeld = false;
+    glyphKindSame.clear();
+    glyphWorkerForget(false);
+    glyphBatchOut.clear();
+    glyphBatchRoom = 0;
+  }
   // What was with the worker drawn here after all.
   function glyphWorkerFailed() {
     if (!glyphWorker) return;
@@ -20197,7 +20414,7 @@ void main() {
   // where the worker's are not the same). As the page's own window is in place alone: another's scale is not the one
   // glyphs are drawn ahead at.
   function glyphWorkerAsk() {
-    if (aheadQueue.size === 0 || stopped || winActive !== 0 || !glyphWorkerReady()) return;
+    if (aheadQueue.size === 0 || stopped || winActive !== 0 || rctxLost() || !glyphWorkerReady()) return;
     let list = [], glyphs = [], room = 0;
     const send = () => {
       if (list.length === 0) return;
@@ -20253,7 +20470,7 @@ void main() {
       resumeIdlePrewarmAfterAhead();
       return;
     }
-    if (batch.gen === boundsGen && batch.sc === dpr && batch.under === generation && glyphFacesNow()) {
+    if (!rctxLost() && batch.gen === boundsGen && batch.sc === dpr && batch.under === generation && glyphFacesNow()) {
       let at = 0;
       batch.list.forEach(({ key, e, kind, probe }, i) => {
         const [w, h, ox, oy, scanned, ...bounds] = meta.slice(i * 9, i * 9 + 9), bytes = w * h * 4, sc = batch.sc;
@@ -20289,11 +20506,14 @@ void main() {
   };
   // One waiting drawn ahead, the first asked for; whether it was drawn, not there already.
   function glyphAheadOne() {
+    if (rctxLost()) return false;
     const key = aheadQueue.values().next().value;
     aheadQueue.delete(key);
     const e = entries[key & 0x03FFFFFF];
     if (!e || aheadCache.has(key) || fontVariantPending(e)) return false;
-    keepGlyphAhead(key, e, rasterizeGlyph(e, key, true));
+    const r = rasterizeGlyph(e, key, true);
+    if (r.empty && rctxLost()) return false;
+    keepGlyphAhead(key, e, r);
     return true;
   }
   // A light frame just drawn (begun at `began`) leaves time: what a list scrolling asked ahead for the rows about to
@@ -20301,14 +20521,14 @@ void main() {
   // time, and glyphs left to the frame that shows them came by the dozen in one, which then missed its turn.
   function glyphAheadAfterFrame(began) {
     if (aheadQueue.size === 0 || stopped || winActive !== 0 || winsOpen || shaderWaitRaf || shaderDeferred
-      || (prewarmInFlight && !hasParallelExt())) return;
+      || rctxLost() || (prewarmInFlight && !hasParallelExt())) return;
     const until = began + framePeriod * GLYPH_AHEAD_FRAME_SHARE;
-    while (aheadQueue.size !== 0 && performance.now() < until) glyphAheadOne();
+    while (aheadQueue.size !== 0 && !rctxLost() && performance.now() < until) glyphAheadOne();
     resumeIdlePrewarmAfterAhead();
   }
   function glyphAheadSlice(deadline) {
     aheadIdle = 0;
-    if (stopped) return;
+    if (stopped || rctxLost()) return;
     if (typeof document !== 'undefined' && document.hidden) {
       glyphAheadWhenVisible();
       return;
@@ -21637,6 +21857,7 @@ void main() {
     }
     const Observer = win.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined);
     const bindCanvas = (el) => {
+      if (stopped) return;
       if (canvasAbort) { try { canvasAbort.abort(); } catch {} }
       canvasAbort = typeof AbortController === 'function' ? new AbortController() : null;
       const sig = canvasAbort ? canvasAbort.signal : undefined;
@@ -21648,17 +21869,22 @@ void main() {
         drawn.addEventListener('webglcontextrestored', () => inWin(0, contextRestored), withSignal(undefined, sig));
       } else {
         el.addEventListener('webglcontextlost', (e) => {
+          if (stopped) return;
           e.preventDefault();
           inWin(wid, resetPendingState);
         }, withSignal(undefined, sig));
-        el.addEventListener('webglcontextrestored', () => inWin(wid, () => {
-          setupGL();
-          glassLost();
-          uploadedFor = -1;
-          if (wins[wid] && wins[wid].texs) wins[wid].texs.clear();
-          slotAtlas();
-          H.requestFrame();
-        }), withSignal(undefined, sig));
+        el.addEventListener('webglcontextrestored', () => {
+          if (stopped) return;
+          inWin(wid, () => {
+            if (stopped) return;
+            setupGL();
+            glassLost();
+            uploadedFor = -1;
+            if (wins[wid] && wins[wid].texs) wins[wid].texs.clear();
+            slotAtlas();
+            H.requestFrame();
+          });
+        }, withSignal(undefined, sig));
       }
       if (Observer) {
         sizeObserver = new Observer(sizeChanged);
@@ -22307,15 +22533,18 @@ void main() {
   // moves on, each picture decoded again and told again as it is uploaded (what draws it drawn again then).
   let contextLoser = null, contextAnew = false;
   const contextLost = (e) => {
+    if (stopped) return;
     e.preventDefault();
     clearLayerReadReqs(true);
+    if (stopped) return;
     glGpu3dResetStateOnly();
     glFlipLayers.clear();
     inWin(0, resetPendingState);
     // (one lost by H.drive gives itself back; not within this event: allowed only once preventDefault has been seen)
-    if (contextLoser) requestAnimationFrame(() => contextLoser.restoreContext());
+    if (contextLoser) requestAnimationFrame(() => { if (!stopped && contextLoser) contextLoser.restoreContext(); });
   };
   const contextRestored = () => {
+    if (stopped) return;
     // (the page's atlas made anew, one page, as every window's: what was in them is drawn again, textChanged)
     atlasPagesN = 1;
     atlasUsed = [[0, 0]];
@@ -22344,11 +22573,15 @@ void main() {
     meshLoc = null;
     // (no segsTex)
     uploadedFor = -1;
+    resetTextCanvases();
     textChanged();
+    streamGpuEpoch++;
     for (const s of streams.values()) {
       s.tex = null;
       s.uploadedGen = 0;
-      if (!streamHasVisibleLayer(s)) uploadStream(s);
+      s.recoverOomRetries = 0;
+      s.recoverOomExhaustedGen = 0;
+      if (!streamHasVisibleLayer(s)) uploadStream(s, true);
     }
     for (const [id, im] of images) {
       if (im.state !== 1 && !im.lostRecoverable && !(im.state === 0 && (im.bytes || im.blob || im.pdf))) continue;
@@ -22364,7 +22597,10 @@ void main() {
     }
     contextLoser = null;
     contextAnew = true;
-    if (outside) outside(OUTSIDE_GPU_RESET, 0, 0);
+    if (outside) {
+      outside(OUTSIDE_GPU_RESET, 0, 0);
+      if (stopped) return;
+    }
     H.requestFrame();
   };
   // (@hostapi.drive: 10 the context lost as a browser loses it, and given back; 11 whether it has been)
@@ -23877,13 +24113,15 @@ void main() {
     fallbackLocked = true;
     deviceGen++;
     cancelWgpuPreprobe();
-    clearLayerReadReqs(true, shouldDeferOutside);
     freezeAllWindowAsync();
+    clearLayerReadReqs(true, shouldDeferOutside);
+    if (stopped) return false;
     destroyWgpuDevice();
 
     const oldCanvas = canvas;
     if (replaceCanvas && oldCanvas) {
       cancelWindowPointers(oldCanvas, doc, shouldDeferOutside, 0);
+      if (stopped) return false;
       if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
       if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
       canvas = replaceCanvasNode(oldCanvas, doc);
@@ -23925,6 +24163,7 @@ void main() {
       rebindCanvasEl(canvas);
     }
 
+    streamGpuEpoch++;
     if (wasRuntimeActive) {
       glassLost();
       glGpu3dResetStateOnly();
@@ -23939,13 +24178,16 @@ void main() {
       meshIbo = null;
       meshLoc = null;
       uploadedFor = -1;
+      resetTextCanvases();
       textChanged();
       for (const s of streams.values()) {
         s.tex = null;
         s.wgpuTex = null;
         s.wgpuView = null;
         s.uploadedGen = 0;
-        if (!streamHasVisibleLayer(s)) uploadStream(s);
+        s.recoverOomRetries = 0;
+        s.recoverOomExhaustedGen = 0;
+        if (!streamHasVisibleLayer(s)) uploadStream(s, true);
       }
       const devMax = glMaxTex(gl);
       for (const [id, im] of images) {
@@ -23977,12 +24219,14 @@ void main() {
       }
       // Rebuild all open popups onto WebGL2 with fresh canvases.
       for (let i = 1; i < MB_WINS; i++) {
+        if (stopped) return false;
         const s = wins[i];
         if (!s || s.closed || s.closing) continue;
         let rebuilt = false;
         inWin(i, () => {
           try {
             cancelWindowPointers(canvas, doc, shouldDeferOutside, i);
+            if (stopped) return;
             if (canvasAbort) { try { canvasAbort.abort(); } catch {} canvasAbort = null; }
             if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
             canvas = replaceCanvasNode(canvas, doc);
@@ -23998,6 +24242,7 @@ void main() {
             H.log('invar popup fallback rebuild failed (' + i + '): ' + err);
           }
         });
+        if (stopped) return false;
         if (!rebuilt) {
           slotGone(s, true);
           try { s.win.close(); } catch {}
@@ -24009,12 +24254,14 @@ void main() {
           queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_GPU_RESET, 1, 0); });
         } else {
           outside(OUTSIDE_GPU_RESET, 0, 0);
+          if (stopped) return false;
         }
       }
     } else {
+      if (rctxLost() || ctx2dLost(mctx)) resetTextCanvases();
       // Flush any streams that decoded while pending.
       for (const s of streams.values()) {
-        if (s.shown && !s.tex && !streamHasVisibleLayer(s)) uploadStream(s);
+        if (s.shown && !s.tex && !streamHasVisibleLayer(s)) uploadStream(s, true);
       }
     }
 
@@ -24821,13 +25068,14 @@ void main() {
     }
     // (the app's state told again, without it: what is shown or in front may have gone with it)
     resumeDeferredIdlePrewarm();
-    if (!tellApp) {
+    if (!tellApp || stopped) {
       if (wins[s.wid] === s) wins[s.wid] = null;
-      if (H.tellState) H.tellState();
+      if (!stopped && H.tellState) H.tellState();
       return;
     }
     queueMicrotask(() => {
       if (wins[s.wid] === s) wins[s.wid] = null;
+      if (stopped) return;
       if (outside) outside(OUTSIDE_WINDOW, s.wid, -1);
       if (H.tellState) H.tellState();
       H.requestFrame();
@@ -25002,7 +25250,7 @@ void main() {
     // (what the frames in it say goes to it, their parent)
     win.addEventListener('message', pageSaid);
     win.addEventListener('message', siteSaid);
-    const gone = () => { if (!s.closed) slotGone(s, true); };
+    const gone = () => { if (!s.closed) slotGone(s, !stopped); };
     win.addEventListener('pagehide', gone);
     win.addEventListener('unload', gone);
   }
