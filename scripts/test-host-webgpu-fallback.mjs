@@ -251,6 +251,8 @@ function createEnv({
   wgpuConfigureRejectP3 = false,
   glColorSpaceMode = 'none',
   rich2d = false,
+  on2dContext = null,
+  onWebgl2Context = null,
 } = {}) {
   const scanCounts = { prescan: 0, scanRun: 0 };
   let activeWgpuSource = probeScan
@@ -404,9 +406,14 @@ function createEnv({
             },
           });
         }
+        if (onWebgl2Context) onWebgl2Context(g, c);
         return g;
       }
       if (kind === '2d') {
+        if (on2dContext) {
+          const custom = on2dContext(c);
+          if (custom) return custom;
+        }
         if (rich2d) {
           return {
             font: '', fillStyle: '', textBaseline: '',
@@ -11147,5 +11154,1207 @@ test('WebGPU quiet fast-path is blocked while sizeDirty is pending after orienta
   screenOri.dispatch('change');
   env.H.renderDirty(0, 0, 0, 0);
   assert.notEqual(env.H.present(buf, 1, 1, 1, 1), 'quiet', 'pending resize blocks WebGPU quiet fast-path');
+  env.H.stop();
+});
+
+test('WebGPU device.lost recreates 2D text canvases, recovers glyphs immediately, and drops dead streams without hot-path getError', async () => {
+  const mkImageDataWindow = () => ({
+    ImageData: class {
+      constructor(a, b, c) {
+        if (typeof a === 'number') {
+          this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
+        } else {
+          this.data = a; this.width = b; this.height = c;
+        }
+      }
+    },
+  });
+  let gpuCrashed = false;
+  const canvases2d = [];
+  let glGetErrorCalls = 0;
+  let glTexImage2DCalls = 0;
+  let glDeletedTextures = 0;
+  let glPendingErr = 0;
+  const mockGpu = makeMockGpu();
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu,
+    windowExtra: mkImageDataWindow(),
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); H._debugStreamTexBase = () => STREAM_TEX; globalThis.__mbhost = H;'
+    ),
+    on2dContext: (canvasEl) => {
+      const createdBeforeCrash = !gpuCrashed;
+      const ctx = {
+        font: '10px sans-serif',
+        fillStyle: '#000',
+        textBaseline: 'alphabetic',
+        isContextLost: () => false,
+        measureText: () => ({
+          width: 10,
+          actualBoundingBoxLeft: 1,
+          actualBoundingBoxRight: 9,
+          actualBoundingBoxAscent: 11,
+          actualBoundingBoxDescent: 3,
+        }),
+        clearRect() {},
+        fillText() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          // Reproduces Chromium GPU-crash race: pre-crash 2D backing already returns all-zero
+          // pixels before contextlost fires (while isContextLost() is still false).
+          if (!(gpuCrashed && createdBeforeCrash)) {
+            const cx = Math.min(2, w - 1), cy = Math.min(2, h - 1);
+            data[(cy * w + cx) * 4 + 3] = 255;
+          }
+          return { data, width: w, height: h };
+        },
+      };
+      canvases2d.push({ el: canvasEl, ctx, createdBeforeCrash });
+      return ctx;
+    },
+    onWebgl2Context: (g) => {
+      g.NO_ERROR = 0;
+      g.INVALID_VALUE = 1281;
+      const origErr = g.getError.bind(g);
+      g.getError = () => {
+        glGetErrorCalls++;
+        if (glPendingErr) {
+          const e = glPendingErr;
+          glPendingErr = 0;
+          return e;
+        }
+        return origErr();
+      };
+      const origTexImage2D = g.texImage2D.bind(g);
+      g.texImage2D = (...args) => {
+        glTexImage2DCalls++;
+        const src = args[args.length - 1];
+        if (src && src._deadAfterCrash && gpuCrashed) {
+          glPendingErr = 1281;
+          return;
+        }
+        return origTexImage2D(...args);
+      };
+      const origDel = g.deleteTexture.bind(g);
+      g.deleteTexture = (t) => {
+        if (t) glDeletedTextures++;
+        return origDel(t);
+      };
+    },
+  });
+
+  env.H.run('wgpu-gpu-lost-text-stream', () => {}, () => {}, () => {}, () => {}, () => {});
+  const ready = await env.H.ready;
+  assert.equal(ready.backend, 'webgpu');
+  assert.ok(canvases2d.length >= 2, 'initial measure and raster 2D canvases created');
+  const initial2d = canvases2d.slice();
+
+  // Shape + rasterize a glyph before GPU crash
+  const shBuf = new Float64Array(64);
+  const nBefore = env.H.shape('A', 16, 400, 0, shBuf);
+  assert.equal(nBefore, 1);
+  const gOut = new Float64Array(8);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0);
+  assert.ok(gOut[2] > 0 && gOut[3] > 0, 'glyph rasterizes before crash');
+
+  // Open two streams: one whose GPU-backed ImageBitmap dies on crash, one that stays valid
+  const deadId = env.H.streamOpen();
+  const liveId = env.H.streamOpen();
+  const deadPic = { width: 640, height: 360, _deadAfterCrash: true, closed: false, close() { this.closed = true; } };
+  const livePic = { width: 200, height: 136, _deadAfterCrash: false, closed: false, close() { this.closed = true; } };
+  assert.equal(env.H.streamPicture(deadId, 1, deadPic), true);
+  assert.equal(env.H.streamPicture(liveId, 1, livePic), true);
+  env.H.streamShow(deadId, 1);
+  env.H.streamShow(liveId, 1);
+
+  // Crash GPU process: WebGPU device.lost fires BEFORE 2D contextlost
+  gpuCrashed = true;
+  mockGpu.triggerLost('unknown');
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgl2');
+
+  // 1. Old 2D canvases disposed (width/height zeroed, listeners removed) and fresh canvases created
+  assert.ok(canvases2d.length >= initial2d.length + 2, 'fresh measure and raster 2D canvases created on fallback');
+  for (const old of initial2d) {
+    assert.equal(old.el.width, 0, 'disposed 2D canvas width zeroed');
+    assert.equal(old.el.height, 0, 'disposed 2D canvas height zeroed');
+    assert.equal((old.el.listeners.get('contextlost') || []).length, 0, 'old contextlost listener removed');
+    assert.equal((old.el.listeners.get('contextrestored') || []).length, 0, 'old contextrestored listener removed');
+  }
+
+  // 2. Immediate glyph rasterization after fallback succeeds (never returns empty/0)
+  const nAfter = env.H.shape('A', 16, 400, 0, shBuf);
+  assert.equal(nAfter, 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0, 'glyph available immediately on fresh 2D canvas');
+  assert.ok(gOut[2] > 0 && gOut[3] > 0, 'glyph has non-zero ink immediately after GPU crash');
+
+  // 3. Dead stream dropped cleanly during recovery; live stream recovered; GL error drained
+  const sDead = env.H._debugStream(deadId);
+  const sLive = env.H._debugStream(liveId);
+  assert.equal(glPendingErr, 0, 'GL error drained after dead stream upload failure');
+  assert.equal(sDead.uploadedGen, 0, 'dead stream must not advance uploadedGen');
+  assert.equal(sDead.tex, null, 'dead stream empty texture deleted');
+  assert.equal(sDead.shown, null, 'dead stream shown ImageBitmap dropped to avoid per-frame retries');
+  assert.equal(deadPic.closed, true, 'dead ImageBitmap closed');
+  assert.ok(glDeletedTextures >= 1, 'failed stream texture deleted');
+  assert.equal(sLive.uploadedGen, sLive.shownGen, 'live stream still uploads and recovers');
+  assert.equal(livePic.closed, false, 'live stream picture kept');
+
+  // 4. Subsequent draw referencing dead stream does NOT re-invoke texImage2D
+  const texCallsBeforeDraw = glTexImage2DCalls;
+  const drawBuf = new Float64Array(64);
+  drawBuf[2] = 64; drawBuf[3] = 64; drawBuf[5] = 4; drawBuf[11] = 1;
+  drawBuf[20] = env.H._debugStreamTexBase() + deadId;
+  env.H.renderDirty(0, 0, -1, -1);
+  env.H.present(drawBuf, 1, 1, 1, 1);
+  assert.equal(glTexImage2DCalls, texCallsBeforeDraw, 'dead stream does not keep retrying texImage2D per frame');
+
+  // 5. Normal hot-path streamShow makes ZERO synchronous gl.getError() calls
+  const getErrBeforeHot = glGetErrorCalls;
+  const freshPic = { width: 640, height: 360, _deadAfterCrash: false, closed: false, close() { this.closed = true; } };
+  assert.equal(env.H.streamPicture(deadId, 2, freshPic), true);
+  env.H.streamShow(deadId, 2);
+  assert.equal(sDead.uploadedGen, sDead.shownGen, 'new frame after recovery uploads normally');
+  assert.equal(glGetErrorCalls, getErrBeforeHot, 'hot-path uploadStream makes zero gl.getError() calls');
+
+  env.H.stop();
+});
+
+test('WebGL2 contextRestored reverse-order race: 2D context stays lost past webglcontextrestored, returns unavailable without RAF spin, then redraws once on 2D contextrestored', async () => {
+  const mkImageDataWindow = () => ({
+    ImageData: class {
+      constructor(a, b, c) {
+        if (typeof a === 'number') {
+          this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
+        } else {
+          this.data = a; this.width = b; this.height = c;
+        }
+      }
+    },
+  });
+  let r2dLost = false;
+  let glLost = false;
+  const canvases2d = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    windowExtra: mkImageDataWindow(),
+    onWebgl2Context: (g) => {
+      const origIsLost = g.isContextLost.bind(g);
+      g.isContextLost = () => glLost || origIsLost();
+    },
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif',
+        fillStyle: '#000',
+        textBaseline: 'alphabetic',
+        isContextLost: () => r2dLost,
+        measureText: () => ({
+          width: 10,
+          actualBoundingBoxLeft: 1,
+          actualBoundingBoxRight: 9,
+          actualBoundingBoxAscent: 11,
+          actualBoundingBoxDescent: 3,
+        }),
+        clearRect() {},
+        fillText() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          if (!r2dLost) {
+            const cx = Math.min(2, w - 1), cy = Math.min(2, h - 1);
+            data[(cy * w + cx) * 4 + 3] = 255;
+          }
+          return { data, width: w, height: h };
+        },
+      };
+      canvases2d.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  env.H.run('webgl2-reverse-order-2d', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Baseline glyph works
+  const shBuf = new Float64Array(64);
+  const gOut = new Float64Array(8);
+  assert.equal(env.H.shape('B', 16, 400, 0, shBuf), 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0);
+  assert.ok(gOut[2] > 0);
+
+  // Normal-order check first: if 2D restores while WebGL2 context is still lost, it resets 2D state
+  // without scheduling a doomed frame or triggering a putRefused/atlasGeneration storm.
+  const genBeforeLost = env.H.atlasGeneration();
+  const initialRc = canvases2d[canvases2d.length - 1];
+  glLost = true;
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  r2dLost = true;
+  initialRc.el.dispatch('contextlost', {});
+  r2dLost = false;
+  initialRc.el.dispatch('contextrestored', {});
+  assert.equal(env.H.atlasGeneration(), genBeforeLost, '2D restore while WebGL2 is lost must not bump atlasGeneration');
+  assert.equal(env.rafs.length, 0, '2D restore while WebGL2 is lost must not schedule a doomed frame');
+
+  // Reverse-order race: webglcontextrestored arrives while 2D is STILL lost
+  glLost = false;
+  r2dLost = true;
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  assert.equal(env.rafs.length, 1, 'webglcontextrestored schedules one recovery frame');
+  // Drain the recovery frame
+  env.rafs.shift()(32);
+  assert.equal(env.rafs.length, 0);
+
+  const genBefore2dRestore = env.H.atlasGeneration();
+  assert.equal(env.H.shape('B', 16, 400, 0, shBuf), 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], -1, 'H.glyph must report unavailable (-1) while 2D context is lost so text cache never caches empty');
+  assert.equal(env.rafs.length, 0, 'H.glyph must NOT spin requestFrame while waiting for 2D restore');
+
+  // Now 2D contextrestored arrives later on the current raster canvas (resetting its font/style like Chromium)
+  const curRc = canvases2d[canvases2d.length - 1];
+  r2dLost = false;
+  curRc.ctx.font = '10px sans-serif';
+  curRc.ctx.fillStyle = '#ffffff';
+  curRc.ctx.textBaseline = 'top';
+  curRc.el.dispatch('contextrestored', {});
+
+  assert.ok(env.H.atlasGeneration() > genBefore2dRestore, '2D contextrestored bumps atlasGeneration');
+  assert.equal(env.rafs.length, 1, '2D contextrestored schedules exactly one redraw');
+  assert.equal(curRc.ctx.fillStyle, '#000', '2D contextrestored resets fillStyle to black');
+  assert.equal(curRc.ctx.textBaseline, 'alphabetic', '2D contextrestored resets textBaseline');
+
+  assert.equal(env.H.shape('B', 16, 400, 0, shBuf), 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0, 'H.glyph succeeds after 2D contextrestored');
+  assert.ok(gOut[2] > 0 && gOut[3] > 0, 'glyph ink recovered after reverse-order 2D restore');
+  assert.notEqual(curRc.ctx.font, '10px sans-serif', 'rctxFont cache invalidated so font is re-applied');
+  env.H.stop();
+});
+
+test('Standalone 2D contextlost/contextrestored returns unavailable without RAF spin and recovers font state', async () => {
+  const mkImageDataWindow = () => ({
+    ImageData: class {
+      constructor(a, b, c) {
+        if (typeof a === 'number') {
+          this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
+        } else {
+          this.data = a; this.width = b; this.height = c;
+        }
+      }
+    },
+  });
+  let r2dLost = false;
+  let glLost = false;
+  const canvases2d = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    windowExtra: mkImageDataWindow(),
+    onWebgl2Context: (g) => {
+      const origIsLost = g.isContextLost.bind(g);
+      g.isContextLost = () => glLost || origIsLost();
+    },
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif',
+        fillStyle: '#000',
+        textBaseline: 'alphabetic',
+        isContextLost: () => r2dLost,
+        measureText: () => ({
+          width: 10,
+          actualBoundingBoxLeft: 1,
+          actualBoundingBoxRight: 9,
+          actualBoundingBoxAscent: 11,
+          actualBoundingBoxDescent: 3,
+        }),
+        clearRect() {},
+        fillText() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => {
+          const data = new Uint8ClampedArray(w * h * 4);
+          if (!r2dLost) {
+            const cx = Math.min(2, w - 1), cy = Math.min(2, h - 1);
+            data[(cy * w + cx) * 4 + 3] = 255;
+          }
+          return { data, width: w, height: h };
+        },
+      };
+      canvases2d.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  env.H.run('standalone-2d-loss', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const shBuf = new Float64Array(64);
+  const gOut = new Float64Array(8);
+  assert.equal(env.H.shape('C', 16, 400, 0, shBuf), 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0);
+  assert.ok(gOut[2] > 0);
+
+  const curRc = canvases2d[canvases2d.length - 1];
+  let prevented = false;
+  r2dLost = true;
+  curRc.el.dispatch('contextlost', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, false, '2D contextlost must NOT call preventDefault (HTML 2D canvas auto-restores only when not canceled)');
+
+  const genBefore = env.H.atlasGeneration();
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], -1, 'H.glyph returns -1 during standalone 2D context loss');
+  assert.equal(env.rafs.length, 0, 'no RAF spin during standalone 2D context loss');
+
+  // Mirror Chromium/HTML 2D Canvas spec: browser only fires contextrestored if contextlost was NOT prevented.
+  if (!prevented) {
+    r2dLost = false;
+    curRc.ctx.font = '10px sans-serif';
+    curRc.el.dispatch('contextrestored', {});
+  }
+  assert.ok(env.H.atlasGeneration() > genBefore, 'standalone 2D contextrestored bumps atlasGeneration');
+  assert.equal(env.rafs.length, 1, 'standalone 2D contextrestored requests one frame');
+
+  assert.equal(env.H.shape('C', 16, 400, 0, shBuf), 1);
+  env.H.glyph(shBuf[3] | 0, gOut);
+  assert.equal(gOut[0], 0);
+  assert.ok(gOut[2] > 0 && gOut[3] > 0);
+  assert.notEqual(curRc.ctx.font, '10px sans-serif', 'font re-applied after standalone 2D restore');
+  env.H.stop();
+});
+
+test('Repeated GPU resets dispose old 2D canvases and remove listeners without leaking', async () => {
+  const canvases2d = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif',
+        fillStyle: '#000',
+        textBaseline: 'alphabetic',
+        isContextLost: () => false,
+        measureText: () => ({
+          width: 10,
+          actualBoundingBoxLeft: 1,
+          actualBoundingBoxRight: 9,
+          actualBoundingBoxAscent: 11,
+          actualBoundingBoxDescent: 3,
+        }),
+        clearRect() {},
+        fillText() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      };
+      canvases2d.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  env.H.run('repeat-gpu-reset-no-leak', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  for (let i = 0; i < 3; i++) {
+    env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+    env.initialCanvas.dispatch('webglcontextrestored', {});
+    while (env.rafs.length > 0) env.rafs.shift()(16 * (i + 2));
+  }
+
+  // Last 2 canvases are the active mc/rc; all earlier ones must be zeroed and listener-free
+  assert.equal(canvases2d.length, 8, 'initial 2 + 3 resets * 2 = 8 2D canvases total');
+  const genStable = env.H.atlasGeneration();
+  for (let i = 0; i < canvases2d.length - 2; i++) {
+    const old = canvases2d[i];
+    assert.equal(old.el.width, 0, `old canvas ${i} width zeroed`);
+    assert.equal(old.el.height, 0, `old canvas ${i} height zeroed`);
+    assert.equal((old.el.listeners.get('contextlost') || []).length, 0, `old canvas ${i} contextlost removed`);
+    assert.equal((old.el.listeners.get('contextrestored') || []).length, 0, `old canvas ${i} contextrestored removed`);
+    old.el.dispatch('contextrestored', {});
+  }
+  assert.equal(env.H.atlasGeneration(), genStable, 'stale disposed canvas events are no-ops');
+  assert.equal(env.rafs.length, 0, 'stale disposed canvas events schedule no RAF');
+  env.H.stop();
+  for (const c of canvases2d) {
+    assert.equal((c.el.listeners.get('contextlost') || []).length, 0, 'H.stop removes remaining contextlost listeners');
+    assert.equal((c.el.listeners.get('contextrestored') || []).length, 0, 'H.stop removes remaining contextrestored listeners');
+    assert.equal(c.el.width, 0);
+    assert.equal(c.el.height, 0);
+  }
+});
+
+test('Late webglcontextrestored after H.stop() does not recreate 2D canvases, add listeners, or invoke outside callback', async () => {
+  const canvases2d = [];
+  const outsideEvents = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif',
+        fillStyle: '#000',
+        textBaseline: 'alphabetic',
+        isContextLost: () => false,
+        measureText: () => ({
+          width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9,
+          actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3,
+        }),
+        clearRect() {},
+        fillText() {},
+        drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      };
+      canvases2d.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  env.H.setOutside((kind, a, b) => { outsideEvents.push([kind, a, b]); });
+  env.H.run('stop-after-lost', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Positive control: live context loss + restore invokes OUTSIDE_GPU_RESET (22) once
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+  const liveGpuResets = outsideEvents.filter(([k]) => k === 22);
+  assert.equal(liveGpuResets.length, 1, 'live webglcontextrestored invokes OUTSIDE_GPU_RESET once');
+
+  // Context lost, then host stops before restored arrives
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.H.stop();
+  const canvasesAfterStop = canvases2d.length;
+  const outsideAfterStop = outsideEvents.length;
+  const rafsAfterStop = env.rafs.length;
+
+  // Late webglcontextrestored after stop (both via dispatch and any remaining raw listener)
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  for (const entry of (env.initialCanvas.listeners.get('webglcontextrestored') || [])) {
+    entry.fn({});
+  }
+
+  assert.equal(canvases2d.length, canvasesAfterStop, 'no 2D canvases recreated after H.stop()');
+  assert.equal(outsideEvents.length, outsideAfterStop, 'outside callback not invoked after H.stop()');
+  assert.equal(env.rafs.length, rafsAfterStop, 'no RAF scheduled after H.stop()');
+  for (const c of canvases2d) {
+    assert.equal((c.el.listeners.get('contextlost') || []).length, 0);
+    assert.equal((c.el.listeners.get('contextrestored') || []).length, 0);
+  }
+});
+
+test('Visible-layer kind-4 stream defers recovery check until non-layer texture draw, and fresh frames stay zero-getError', async () => {
+  let glErr = 0;
+  let glGetErrorCalls = 0;
+  const deletedTexs = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); H._debugTexSourceOf = (tid) => texSourceOf(tid); H._debugStreamTexBase = () => STREAM_TEX; globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      gl.getError = () => {
+        glGetErrorCalls++;
+        const e = glErr;
+        glErr = 0;
+        return e;
+      };
+      const origTexImage2D = gl.texImage2D.bind(gl);
+      gl.texImage2D = (...args) => {
+        const src = args[args.length - 1];
+        if (src && src._deadAfterCrash) {
+          glErr = 0x0501; // GL_INVALID_VALUE
+          return;
+        }
+        return origTexImage2D(...args);
+      };
+      const origDel = gl.deleteTexture.bind(gl);
+      gl.deleteTexture = (t) => { deletedTexs.push(t); return origDel(t); };
+    },
+  });
+
+  env.H.run('layered-stream-deferred-recovery', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Two streams with visible underlay layers at GPU reset time
+  const staleId = env.H.streamOpen();
+  const refreshedId = env.H.streamOpen();
+  const sStale = env.H._debugStream(staleId);
+  const sRefreshed = env.H._debugStream(refreshedId);
+  sStale.layerView = { closed: false, clip: { style: { display: 'block' } }, canvas: null };
+  sRefreshed.layerView = { closed: false, clip: { style: { display: 'block' } }, canvas: null };
+
+  let staleClosed = 0;
+  const deadFrame = { width: 640, height: 360, _deadAfterCrash: false, close() { staleClosed++; } };
+  const oldFrame2 = { width: 640, height: 360, _deadAfterCrash: false, close() {} };
+  assert.equal(env.H.streamPicture(staleId, 1, deadFrame), true);
+  assert.equal(env.H.streamPicture(refreshedId, 1, oldFrame2), true);
+  env.H.streamShow(staleId, 1);
+  env.H.streamShow(refreshedId, 1);
+
+  // GPU reset occurs while both streams have visible underlay layers
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  deadFrame._deadAfterCrash = true;
+  oldFrame2._deadAfterCrash = true;
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  // Neither stream eagerly uploaded while underlay layer was visible, and both retain pre-reset shownEpoch
+  assert.equal(sStale.tex, null);
+  assert.equal(sStale.shownEpoch, 0);
+  assert.equal(sRefreshed.shownEpoch, 0);
+
+  // Path A: staleId switches back to non-layer texture draw with the dead pre-crash frame
+  sStale.layerView.clip.style.display = 'none';
+  const base = env.H._debugStreamTexBase();
+  env.H._debugTexSourceOf(base + staleId);
+  assert.equal(sStale.shown, null, 'deferred recovery check drops dead frame when layered stream switches back to texture');
+  assert.equal(staleClosed, 1, 'dead frame closed once');
+  assert.equal(sStale.tex, null, 'empty texture deleted after deferred recovery error');
+  assert.equal(sStale.uploadedGen, 0, 'uploadedGen not advanced on deferred recovery error');
+  assert.equal(glErr, 0, 'GL error queue drained clean');
+  assert.ok(deletedTexs.length >= 1, 'empty texture deleted');
+
+  // Path B: refreshedId receives a brand-new post-crash frame while layered, then switches back to texture draw
+  const freshFrame = { width: 640, height: 360, _deadAfterCrash: false, close() {} };
+  assert.equal(env.H.streamPicture(refreshedId, 2, freshFrame), true);
+  env.H.streamShow(refreshedId, 2);
+  assert.equal(sRefreshed.shownEpoch, 1, 'new post-crash frame carries current GPU epoch');
+  sRefreshed.layerView.clip.style.display = 'none';
+  const getErrBefore = glGetErrorCalls;
+  env.H._debugTexSourceOf(base + refreshedId);
+  assert.equal(sRefreshed.uploadedGen, sRefreshed.shownGen, 'fresh frame uploads cleanly on non-layer switch');
+  assert.equal(glGetErrorCalls, getErrBefore, 'fresh post-crash frame takes zero-getError hot path');
+
+  env.H.stop();
+});
+
+test('Recovery GL_OUT_OF_MEMORY preserves valid s.shown for bounded retry instead of closing it', async () => {
+  let oomLeft = 1;
+  let texUploads = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); H._debugTexSourceOf = (tid) => texSourceOf(tid); H._debugStreamTexBase = () => STREAM_TEX; globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      let pendingErr = 0;
+      gl.getError = () => {
+        const e = pendingErr;
+        pendingErr = 0;
+        return e;
+      };
+      const origTexImage2D = gl.texImage2D.bind(gl);
+      gl.texImage2D = (...args) => {
+        const src = args[args.length - 1];
+        if (src && src._oomAware) {
+          texUploads++;
+          if (oomLeft > 0) {
+            oomLeft--;
+            pendingErr = 0x0505; // GL_OUT_OF_MEMORY
+            return;
+          }
+        }
+        return origTexImage2D(...args);
+      };
+    },
+  });
+
+  env.H.run('recovery-oom-retry', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const base = env.H._debugStreamTexBase();
+  const id = env.H.streamOpen();
+  let closed = 0;
+  const validFrame = { width: 640, height: 360, _oomAware: true, close() { closed++; } };
+  assert.equal(env.H.streamPicture(id, 1, validFrame), true);
+  oomLeft = 0;
+  env.H.streamShow(id, 1);
+  const s = env.H._debugStream(id);
+
+  // Subcase A: transient OOM (1 failure then succeeds on next retry)
+  oomLeft = 1;
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  assert.equal(s.shown, validFrame, 'transient GL_OUT_OF_MEMORY must NOT discard valid s.shown');
+  assert.equal(closed, 0, 'transient GL_OUT_OF_MEMORY must NOT close valid s.shown');
+  assert.equal(s.tex, null, 'empty texture deleted on OOM');
+  assert.equal(s.uploadedGen, 0, 'uploadedGen not advanced on OOM');
+  assert.equal(s.shownEpoch, 0, 'stale shownEpoch preserved for retry');
+
+  // Next draw retries once OOM clears -> succeeds and uploads the preserved valid frame
+  env.H._debugTexSourceOf(base + id);
+  assert.equal(s.uploadedGen, s.shownGen, 'retry after transient OOM succeeds');
+  assert.ok(s.tex !== null, 'texture allocated on successful retry');
+  assert.equal(s.shownEpoch, 1, 'successful upload advances shownEpoch to current GPU epoch');
+  assert.equal(closed, 0);
+
+  // Subcase B: persistent OOM bounds retries at STREAM_RECOVER_OOM_MAX (3) without closing s.shown
+  oomLeft = 99;
+  texUploads = 0;
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(48);
+  // Attempt 1 ran in contextRestored; trigger 5 more draws
+  for (let i = 0; i < 5; i++) env.H._debugTexSourceOf(base + id);
+  assert.equal(texUploads, 3, 'persistent OOM retries are bounded at 3 attempts');
+  assert.equal(s.shown, validFrame, 's.shown remains preserved even after OOM retry budget exhausted');
+  assert.equal(closed, 0, 's.shown never closed due to OOM');
+  assert.equal(s.uploadedGen, 0);
+
+  env.H.stop();
+});
+
+test('Pre-reset queued stream frame latched via streamShow after GPU reset is recovery-checked and dropped if invalid', async () => {
+  let glErr = 0;
+  let glGetErrorCalls = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      gl.getError = () => {
+        const e = glErr;
+        glErr = 0;
+        return e;
+      };
+      const origTexImage2D = gl.texImage2D.bind(gl);
+      gl.texImage2D = (...args) => {
+        const src = args[args.length - 1];
+        if (src && src._deadAfterCrash) {
+          glErr = 0x0501; // GL_INVALID_VALUE
+          return;
+        }
+        return origTexImage2D(...args);
+      };
+    },
+  });
+
+  env.H.run('queued-pre-reset-frame', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const id = env.H.streamOpen();
+  const s = env.H._debugStream(id);
+  let deadClosed = 0;
+  const queuedDead = { width: 64, height: 64, _deadAfterCrash: false, close() { deadClosed++; } };
+  // Enqueued BEFORE GPU reset, but NOT yet latched with streamShow
+  assert.equal(env.H.streamPicture(id, 1, queuedDead), true);
+
+  // GPU resets while frame sits in s.decoded
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  queuedDead._deadAfterCrash = true;
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  // App consumes streamNext and latches the pre-reset frame AFTER recovery
+  assert.equal(env.H.streamNext(id), 'f 1 64 64');
+  env.H.streamShow(id, 1);
+
+  assert.equal(s.shown, null, 'invalid pre-reset queued frame is dropped on post-reset streamShow');
+  assert.equal(deadClosed, 1, 'invalid pre-reset queued frame is closed once');
+  assert.equal(s.tex, null, 'empty texture is deleted');
+  assert.equal(s.uploadedGen, 0, 'uploadedGen stays 0');
+  assert.equal(glErr, 0, 'GL_INVALID_VALUE error is drained');
+
+  // Fresh post-reset frame takes zero-getError hot path
+  const fresh = { width: 64, height: 64, _deadAfterCrash: false, close() {} };
+  assert.equal(env.H.streamPicture(id, 2, fresh), true);
+  const errCallsBefore = glGetErrorCalls;
+  env.H.streamShow(id, 2);
+  assert.equal(s.uploadedGen, s.shownGen, 'fresh post-reset frame uploads cleanly');
+  assert.equal(glGetErrorCalls, errCallsBefore, 'fresh post-reset frame uses zero-getError hot path');
+
+  env.H.stop();
+});
+
+test('Recovery gl.createTexture() returning null obeys OOM retry budget, drains 1285, and ignores context-lost', async () => {
+  let glErr = 0;
+  let createCalls = 0;
+  let forceNullCreate = false;
+  let glContextLost = false;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); H._debugTexSourceOf = (tid) => texSourceOf(tid); H._debugStreamTexBase = () => STREAM_TEX; globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      gl.isContextLost = () => glContextLost;
+      gl.getError = () => {
+        const e = glErr;
+        glErr = 0;
+        return e;
+      };
+      const origCreate = gl.createTexture.bind(gl);
+      gl.createTexture = () => {
+        createCalls++;
+        if (forceNullCreate) {
+          if (!glContextLost) glErr = 0x0505;
+          return null;
+        }
+        return origCreate();
+      };
+    },
+  });
+
+  env.H.run('create-tex-null-oom', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const base = env.H._debugStreamTexBase();
+  const id = env.H.streamOpen();
+  let closed = 0;
+  const frame = { width: 32, height: 32, close() { closed++; } };
+  assert.equal(env.H.streamPicture(id, 1, frame), true);
+  env.H.streamShow(id, 1);
+  const s = env.H._debugStream(id);
+
+  // Trigger GPU reset with gl.createTexture() failing with OOM (null + 0x0505)
+  createCalls = 0;
+  forceNullCreate = true;
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  // Trigger 8 more draws: total createTexture attempts on this stream must cap at 3
+  const callsAfterRestore = createCalls;
+  for (let i = 0; i < 8; i++) env.H._debugTexSourceOf(base + id);
+  assert.equal(createCalls - callsAfterRestore, 2, 'only 2 additional attempts after restore (3 total cap)');
+  assert.equal(glErr, 0, 'GL_OUT_OF_MEMORY error drained clean');
+  assert.equal(closed, 0, 'valid frame preserved on allocation OOM');
+  assert.equal(s.shown, frame);
+  assert.equal(s.recoverOomRetries, 3);
+  assert.equal(s.recoverOomExhaustedGen, s.shownGen);
+
+  // Next reset clears OOM budget; if context is lost during createTexture(), budget is not burned
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  glContextLost = true;
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  assert.equal(s.recoverOomRetries, 0, 'context-lost does not consume OOM retry budget');
+  assert.equal(closed, 0);
+
+  glContextLost = false;
+  forceNullCreate = false;
+  env.H._debugTexSourceOf(base + id);
+  assert.equal(s.uploadedGen, s.shownGen, 'recovery succeeds once allocation recovers');
+
+  env.H.stop();
+});
+
+test('Re-entrant H.stop() during fallbackToWebGL2 callbacks aborts teardown cleanly with zero leaks or OUTSIDE_GPU_RESET', async () => {
+  // Subcase A: H.stop() called synchronously inside active touch pointer-cancel callback (kind 13)
+  const canvases2dA = [];
+  const outsideEventsA = [];
+  const mockGpuA = makeMockGpu();
+  const envA = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mockGpuA,
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif', fillStyle: '#000', textBaseline: 'alphabetic',
+        isContextLost: () => false,
+        measureText: () => ({ width: 8, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 2 }),
+        clearRect() {}, fillText() {}, drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      };
+      canvases2dA.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  envA.H.setOutside((kind, a, b) => { outsideEventsA.push([kind, a, b]); });
+  envA.H.run('reentrant-stop-pointer', () => drawOneRect(envA.H), (kind) => {
+    if (kind === 13) envA.H.stop();
+  }, () => {}, () => {}, () => {});
+  await envA.H.ready;
+  await flushMicrotasks(12);
+  while (envA.rafs.length > 0) envA.rafs.shift()(16);
+  assert.equal(envA.H.backendKind(), 'webgpu');
+
+  // Start an active touch pointer so fallbackToWebGL2 synchronously dispatches cancel (kind 13)
+  envA.currentCanvas().dispatch('pointerdown', {
+    pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1,
+    clientX: 10, clientY: 10, preventDefault() {},
+  });
+  const canvasesBeforeA = canvases2dA.length;
+  mockGpuA.triggerLost('unknown');
+  await flushMicrotasks(12);
+
+  assert.equal(envA.H.stopped(), true);
+  assert.equal(canvases2dA.length, canvasesBeforeA, 'no 2D canvases created after re-entrant H.stop() in pointer cancel');
+  assert.equal(outsideEventsA.filter(([k]) => k === 22).length, 0, 'no OUTSIDE_GPU_RESET after re-entrant H.stop()');
+  for (const c of canvases2dA) {
+    assert.equal((c.el.listeners.get('contextlost') || []).length, 0);
+    assert.equal((c.el.listeners.get('contextrestored') || []).length, 0);
+  }
+  for (const obs of envA.resizeObservers) assert.equal(obs.disconnected, true, 'all ResizeObservers disconnected');
+
+  // Subcase B: H.stop() called synchronously inside layerReadStart cancellation (outside kind 26)
+  const canvases2dB = [];
+  const outsideEventsB = [];
+  const mockGpuB = makeMockGpu();
+  const envB = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mockGpuB,
+    on2dContext: (canvasEl) => {
+      const ctx = {
+        font: '10px sans-serif', fillStyle: '#000', textBaseline: 'alphabetic',
+        isContextLost: () => false,
+        measureText: () => ({ width: 8, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 2 }),
+        clearRect() {}, fillText() {}, drawImage() {},
+        getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      };
+      canvases2dB.push({ el: canvasEl, ctx });
+      return ctx;
+    },
+  });
+
+  envB.H.setOutside((kind, a, b) => {
+    outsideEventsB.push([kind, a, b]);
+    if (kind === 26) envB.H.stop();
+  });
+  envB.H.run('reentrant-stop-layer-read', () => drawOneRect(envB.H), () => {}, () => {}, () => {}, () => {});
+  await envB.H.ready;
+  await flushMicrotasks(12);
+  while (envB.rafs.length > 0) envB.rafs.shift()(16);
+  const inst = new Float64Array(32);
+  inst[0] = 0; inst[1] = 0; inst[2] = 4; inst[3] = 4; inst[8] = 1; inst[9] = 0; inst[10] = 0; inst[11] = 1;
+  assert.equal(envB.H.layerRender(31, 4, 4, 1, inst, 1), 1);
+  const req = envB.H.layerReadStart(31);
+  assert.ok(req > 0);
+  const canvasesBeforeB = canvases2dB.length;
+  mockGpuB.triggerLost('unknown');
+  await flushMicrotasks(12);
+
+  assert.equal(envB.H.stopped(), true);
+  assert.equal(outsideEventsB.filter(([k]) => k === 26).length, 1, 'layer read cancel delivered once');
+  assert.equal(outsideEventsB.filter(([k]) => k === 22).length, 0, 'no OUTSIDE_GPU_RESET after re-entrant H.stop() in layer read cancel');
+  assert.equal(canvases2dB.length, canvasesBeforeB, 'no 2D canvases created after re-entrant H.stop()');
+  for (const c of canvases2dB) {
+    assert.equal((c.el.listeners.get('contextlost') || []).length, 0);
+    assert.equal((c.el.listeners.get('contextrestored') || []).length, 0);
+  }
+  for (const obs of envB.resizeObservers) assert.equal(obs.disconnected, true, 'all ResizeObservers disconnected');
+});
+
+test('H.stop() disconnects ResizeObservers across all open windows and suppresses late popup pagehide outside notifications', async () => {
+  const outsideEvents = [];
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgl2' });
+  const popupListeners = new Map();
+  env.win.open = () => {
+    const pBody = {
+      tagName: 'BODY', children: [], style: { cssText: '' },
+      appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      insertBefore(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); },
+      replaceChild(next, old) { const i = this.children.indexOf(old); if (i >= 0) this.children[i] = next; return old; },
+    };
+    const pDoc = {
+      title: '', body: pBody, head: { appendChild() {}, style: {} }, documentElement: { style: {} },
+      createElement: (tag) => env.document.createElement(tag),
+      getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+      addEventListener() {},
+    };
+    return {
+      document: pDoc, closed: false, devicePixelRatio: 1, innerWidth: 320, innerHeight: 240,
+      ResizeObserver: env.win.ResizeObserver,
+      addEventListener(type, fn) {
+        if (!popupListeners.has(type)) popupListeners.set(type, []);
+        popupListeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+      cancelAnimationFrame() {}, focus() {}, close() { this.closed = true; },
+    };
+  };
+
+  env.H.setOutside((kind, a, b) => { outsideEvents.push([kind, a, b]); });
+  env.H.run('multi-win-stop', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const wid = env.H.windows(1, 0, JSON.stringify({ title: 'pop', w: 320, h: 240 }));
+  assert.ok(wid > 0, 'popup window opened');
+  assert.ok(env.resizeObservers.length >= 2, 'ResizeObservers created for both main and popup windows');
+
+  env.H.stop();
+  for (const obs of env.resizeObservers) {
+    assert.equal(obs.disconnected, true, 'every window ResizeObserver disconnected by H.stop()');
+  }
+
+  // Late popup pagehide after H.stop() must NOT emit OUTSIDE_WINDOW (17)
+  for (const fn of [...(popupListeners.get('pagehide') || [])]) fn({});
+  await flushMicrotasks();
+  assert.equal(outsideEvents.filter(([k]) => k === 17).length, 0, 'no OUTSIDE_WINDOW emitted after H.stop()');
+});
+
+test('VideoDecoder frame submitted before GPU reset and output after recovery is recovery-checked while post-reset frames stay zero-getError', async () => {
+  let glErr = 0;
+  let glGetErrorCalls = 0;
+  const decoders = [];
+  class MockVideoDecoder {
+    static async isConfigSupported() { return { supported: true }; }
+    constructor(init) {
+      this.init = init;
+      this.state = 'unconfigured';
+      this.chunks = [];
+      decoders.push(this);
+    }
+    configure() { this.state = 'configured'; }
+    decode(chunk) { this.chunks.push(chunk); }
+    close() { this.state = 'closed'; }
+  }
+  class MockEncodedVideoChunk {
+    constructor(init) { Object.assign(this, init); }
+  }
+
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    windowExtra: { VideoDecoder: MockVideoDecoder, EncodedVideoChunk: MockEncodedVideoChunk },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      gl.getError = () => {
+        glGetErrorCalls++;
+        const e = glErr;
+        glErr = 0;
+        return e;
+      };
+      const origTexImage2D = gl.texImage2D.bind(gl);
+      gl.texImage2D = (...args) => {
+        const src = args[args.length - 1];
+        if (src && src._deadAfterCrash) {
+          glErr = 0x0501; // GL_INVALID_VALUE
+          return;
+        }
+        return origTexImage2D(...args);
+      };
+    },
+  });
+
+  env.H.run('videodecoder-inflight-cross-reset', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(8);
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  const id = env.H.streamOpen();
+  const s = env.H._debugStream(id);
+  env.H.streamH264(id, new Uint8Array([1, 0x42, 0x00, 0x1e]), 24, 24);
+  assert.equal(decoders.length, 1);
+  const dec = decoders[0];
+
+  // 1. Submit keyframe BEFORE GPU reset; keep it in-flight inside VideoDecoder (not yet output)
+  env.H.streamFrame(id, new Uint8Array([0, 0, 0, 1, 0x65]), true, 1000);
+  assert.equal(s.decoded.length, 0);
+  assert.equal(s.paced.length, 0);
+
+  // 2. GPU resets while chunk ts=1000 is still in-flight
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  // 3. VideoDecoder emits the pre-reset frame AFTER GPU recovery
+  let deadClosed = 0;
+  const deadFrame = {
+    timestamp: 1000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: true,
+    close() { deadClosed++; },
+  };
+  dec.init.output(deadFrame);
+  assert.equal(env.H.streamNext(id), 'f 1000 24 24');
+  env.H.streamShow(id, 1000);
+
+  assert.equal(s.shown, null, 'pre-reset in-flight VideoDecoder frame dropped on post-reset upload error');
+  assert.equal(deadClosed, 1, 'invalid pre-reset in-flight frame closed once');
+  assert.equal(s.tex, null, 'empty texture deleted');
+  assert.equal(s.uploadedGen, 0, 'uploadedGen not advanced');
+  assert.equal(glErr, 0, 'GL_INVALID_VALUE drained');
+
+  // 4. Missing-metadata output on a pre-reset decoder also conservatively runs recovery check
+  while (env.rafs.length > 0) env.rafs.shift()(48);
+  let missClosed = 0;
+  const missFrame = {
+    timestamp: 1500, displayWidth: 24, displayHeight: 24, _deadAfterCrash: true,
+    close() { missClosed++; },
+  };
+  dec.init.output(missFrame);
+  while (env.rafs.length > 0) env.rafs.shift()(64);
+  assert.equal(env.H.streamNext(id), 'f 1500 24 24');
+  env.H.streamShow(id, 1500);
+  assert.equal(s.shown, null, 'missing-meta output after cross-epoch reset conservatively checked and dropped');
+  assert.equal(missClosed, 1);
+  assert.equal(glErr, 0);
+
+  // 5. Post-reset submitted frame uploads cleanly with ZERO synchronous gl.getError() calls
+  while (env.rafs.length > 0) env.rafs.shift()(80);
+  env.H.streamFrame(id, new Uint8Array([0, 0, 0, 1, 0x65]), true, 2000);
+  const freshFrame = {
+    timestamp: 2000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: false,
+    close() {},
+  };
+  dec.init.output(freshFrame);
+  while (env.rafs.length > 0) env.rafs.shift()(96);
+  assert.equal(env.H.streamNext(id), 'f 2000 24 24');
+  const getErrBefore = glGetErrorCalls;
+  env.H.streamShow(id, 2000);
+  assert.equal(s.shown, freshFrame, 'post-reset VideoDecoder frame uploads normally');
+  assert.equal(s.uploadedGen, s.shownGen);
+  assert.equal(glGetErrorCalls, getErrBefore, 'post-reset VideoDecoder frame takes zero-getError hot path');
+
+  env.H.stop();
+});
+
+test('Same-timestamp VideoDecoder re-submission across GPU reset keeps FIFO epochs and streamShow picks newest frame', async () => {
+  let glErr = 0;
+  let glGetErrorCalls = 0;
+  const decoders = [];
+  let failNextDecode = false;
+  class MockVideoDecoder {
+    static async isConfigSupported() { return { supported: true }; }
+    constructor(init) {
+      this.init = init;
+      this.state = 'unconfigured';
+      decoders.push(this);
+    }
+    configure() { this.state = 'configured'; }
+    decode() {
+      if (failNextDecode) {
+        failNextDecode = false;
+        throw new Error('decode-rejected');
+      }
+    }
+    close() { this.state = 'closed'; }
+  }
+  class MockEncodedVideoChunk {
+    constructor(init) { Object.assign(this, init); }
+  }
+
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    windowExtra: { VideoDecoder: MockVideoDecoder, EncodedVideoChunk: MockEncodedVideoChunk },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugStream = (id) => streams.get(id); globalThis.__mbhost = H;'
+    ),
+    onWebgl2Context: (gl) => {
+      gl.NO_ERROR = 0;
+      gl.OUT_OF_MEMORY = 0x0505;
+      gl.getError = () => {
+        glGetErrorCalls++;
+        const e = glErr;
+        glErr = 0;
+        return e;
+      };
+      const origTexImage2D = gl.texImage2D.bind(gl);
+      gl.texImage2D = (...args) => {
+        const src = args[args.length - 1];
+        if (src && src._deadAfterCrash) {
+          glErr = 0x0501; // GL_INVALID_VALUE
+          return;
+        }
+        return origTexImage2D(...args);
+      };
+    },
+  });
+
+  env.H.run('same-ts-cross-reset', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(8);
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Subcase A: old bad ts=1000 submitted before reset, new good ts=1000 submitted after reset,
+  // old bad outputs first and is shown immediately, then new good outputs and is shown on hot path.
+  const idA = env.H.streamOpen();
+  const sA = env.H._debugStream(idA);
+  env.H.streamH264(idA, new Uint8Array([1, 0x42, 0x00, 0x1e]), 24, 24);
+  const decA = decoders[0];
+
+  env.H.streamFrame(idA, new Uint8Array([0, 0, 0, 1, 0x65]), true, 1000);
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+
+  // Re-submit same ts=1000 after GPU recovery before old output arrives
+  env.H.streamFrame(idA, new Uint8Array([0, 0, 0, 1, 0x65]), true, 1000);
+
+  let oldClosedA = 0;
+  const oldBadA = { timestamp: 1000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: true, close() { oldClosedA++; } };
+  decA.init.output(oldBadA);
+  while (env.H.streamNext(idA).startsWith('d ')) {}
+  env.H.streamShow(idA, 1000);
+
+  assert.equal(sA.shown, null, 'old bad same-ts frame inherits pre-reset epoch and is dropped');
+  assert.equal(oldClosedA, 1, 'old bad same-ts frame closed once');
+  assert.equal(sA.tex, null, 'empty texture deleted');
+  assert.equal(sA.uploadedGen, 0);
+  assert.equal(glErr, 0, 'GL_INVALID_VALUE drained');
+
+  while (env.rafs.length > 0) env.rafs.shift()(48);
+  const newGoodA = { timestamp: 1000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: false, close() {} };
+  decA.init.output(newGoodA);
+  while (env.rafs.length > 0) env.rafs.shift()(64);
+  assert.equal(env.H.streamNext(idA), 'f 1000 24 24');
+  const getErrBeforeA = glGetErrorCalls;
+  env.H.streamShow(idA, 1000);
+  assert.equal(sA.shown, newGoodA, 'new good same-ts frame uploads cleanly');
+  assert.equal(sA.uploadedGen, sA.shownGen);
+  assert.equal(glGetErrorCalls, getErrBeforeA, 'new good same-ts frame uses zero-getError hot path');
+
+  // Subcase B: both old bad ts=1000 and new good ts=1000 arrive in s.decoded before streamShow(1000) ->
+  // streamShow picks the newest frame (newGoodB) and closes oldBadB without uploading oldBadB.
+  const idB = env.H.streamOpen();
+  const sB = env.H._debugStream(idB);
+  env.H.streamH264(idB, new Uint8Array([1, 0x42, 0x00, 0x1e]), 24, 24);
+  const decB = decoders[1];
+
+  env.H.streamFrame(idB, new Uint8Array([0, 0, 0, 1, 0x65]), true, 1000);
+  env.initialCanvas.dispatch('webglcontextlost', { preventDefault() {} });
+  env.initialCanvas.dispatch('webglcontextrestored', {});
+  while (env.rafs.length > 0) env.rafs.shift()(80);
+
+  env.H.streamFrame(idB, new Uint8Array([0, 0, 0, 1, 0x65]), true, 1000);
+
+  let oldClosedB = 0;
+  let newClosedB = 0;
+  const oldBadB = { timestamp: 1000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: true, close() { oldClosedB++; } };
+  const newGoodB = { timestamp: 1000, displayWidth: 24, displayHeight: 24, _deadAfterCrash: false, close() { newClosedB++; } };
+  decB.init.output(oldBadB);
+  while (env.rafs.length > 0) env.rafs.shift()(96);
+  decB.init.output(newGoodB);
+  while (env.rafs.length > 0) env.rafs.shift()(112);
+
+  const getErrBeforeB = glGetErrorCalls;
+  env.H.streamShow(idB, 1000);
+  assert.equal(sB.shown, newGoodB, 'streamShow picks newest matching same-ts frame');
+  assert.equal(oldClosedB, 1, 'older same-ts frame is closed');
+  assert.equal(newClosedB, 0, 'newest same-ts frame stays open');
+  assert.equal(sB.uploadedGen, sB.shownGen);
+  assert.equal(glErr, 0);
+  assert.equal(glGetErrorCalls, getErrBeforeB, 'newest post-reset same-ts frame uses zero-getError hot path');
+
   env.H.stop();
 });
