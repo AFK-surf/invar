@@ -1708,18 +1708,19 @@ pub fn Ctx::text(self : Ctx, s : String, style? : TextStyle, size? : Double, wei
     }
   }
   // (sizes as the original's sp: the system's size of words applied, fontscale.pion)
-  n.font_size = self.sp(match size {
+  let size_said = match size {
     Some(v) => v
     Option::None => s_size.unwrap_or(15.0)
-  })
+  }
+  n.font_size = self.sp(size_said)
   n.line_h = match line_em {
     Some(em) => n.font_size * em
     Option::None =>
     match line {
-      Some(l) => self.sp(l)
+      Some(l) => self.sp_line(size_said, l)
       Option::None =>
       match s_line {
-        Some(l) => self.sp(l)
+        Some(l) => self.sp_line(size_said, l)
         Option::None => self.theme.text_line * n.font_size
       }
     }

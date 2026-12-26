@@ -83,8 +83,8 @@ test "content box: a node's own words are drawn in it, as a box of them in it" {
 
 test "content box: words_middle stands its words in the middle of its content box's height" {
   let pad = (8.0, 4.0, 8.0, 10.0)
-  let own = fn(r : view::View) { padded_words(r, true, "Middle", pad, w=120.0, h=44.0, middle=true) }
-  let boxed = fn(r : view::View) { padded_words(r, false, "Middle", pad, w=120.0, h=44.0, middle=true) }
+  let own = fn(r : view::View) { padded_words(r, true, "Middle", pad, w=120.0, h=52.0, middle=true) }
+  let boxed = fn(r : view::View) { padded_words(r, false, "Middle", pad, w=120.0, h=52.0, middle=true) }
   same_glyphs("in the middle", content_box_glyphs(own), content_box_glyphs(boxed))
   // (at a larger size of words the host says: the middle of their lines as they are drawn then)
   same_glyphs("in the middle at 1.5", content_box_glyphs(own, font=1.5), content_box_glyphs(boxed, font=1.5))

@@ -18026,8 +18026,8 @@ fn tree_layer_focused(c : Ctx, t : view::Tree, layer : view::NodeId) -> Bool {
 // moved to 00_init_order.pion: back_progress
 
 ///|
-/// What a node's words (or a line, a letter spacing said with them) of size `v` are drawn at, at the size of words
-/// `scale` its node's are at (View::words_scale's, Tree::words_scale_of): as Ctx::sp has an old view's at the system's.
+/// What a node's words (or a letter spacing said with them; their line, view_line) of size `v` are drawn at, at the size
+/// of words `scale` its node's are at (View::words_scale's, Tree::words_scale_of): as Ctx::sp has an old view's at the system's.
 fn view_sp(scale : Double, v : Double) -> Double {
   if scale == 1.0 {
     v
@@ -18037,13 +18037,16 @@ fn view_sp(scale : Double, v : Double) -> Double {
 }
 
 ///|
-/// The height of a line of a node's words as they are drawn (WordsLook's `line`: its points at its size of words,
-/// `scale`; 0 the font's own; a share of their size as it is drawn), as Ctx::text sets an old view's.
+/// The height of a line of a node's words as they are drawn (WordsLook's `line`: its points, the share they are of the
+/// words' size kept at their size of words, `scale`; 0 the font's own; a share of their size as it is drawn), as
+/// Ctx::text sets an old view's.
 fn view_line(scale : Double, look : view::WordsLook) -> Double {
   if look.line < 0.0 {
     -look.line * view_sp(scale, look.size)
+  } else if scale == 1.0 {
+    look.line
   } else {
-    view_sp(scale, look.line)
+    sp_line_at(scale, look.size, look.line)
   }
 }
 

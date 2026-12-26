@@ -1008,9 +1008,9 @@ fn doc_block_font_metrics(c : Ctx, blk : DocBlock) -> (Double, Double, Int, Int)
   let fs = c.sp(base_fs)
   let raw_line = (blk.line)()
   let lh = if raw_line > 0.0 {
-    c.sp(raw_line)
+    c.sp_line(base_fs, raw_line)
   } else if blk.look.line > 0.0 {
-    c.sp(blk.look.line)
+    c.sp_line(base_fs, blk.look.line)
   } else if blk.look.line < 0.0 {
     fs * (-blk.look.line)
   } else {
@@ -1316,7 +1316,7 @@ pub fn doc_block(
       let (shown, shown_sets, shown_runs, fs, lh, wt, _, tline) = k
       let c = g()
       let s_fs = c.sp(fs)
-      let s_lh = if lh > 0.0 { c.sp(lh) } else { tline * s_fs }
+      let s_lh = if lh > 0.0 { c.sp_line(fs, lh) } else { tline * s_fs }
       let w_use = match avail_w {
         Some(w) if w > 0.0 => w
         _ => 1.0e9

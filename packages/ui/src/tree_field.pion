@@ -2342,11 +2342,12 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   st.field_at_rest(wrap) &&
   st.inlines_fn is Option::None &&
   tf.measured_rev > 0
-  let font_size = self.sp((tf.font_size)())
+  let size_said = (tf.font_size)()
+  let font_size = self.sp(size_said)
   let weight = (tf.weight)()
   let spacing = (tf.tracking)()
   let raw_line = (tf.line)()
-  let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
+  let line_h = if raw_line > 0.0 { self.sp_line(size_said, raw_line) } else { tree_theme().text_line * font_size }
   let is_empty = st.text == ""
   let ph_shown = if is_empty { st.ph_shown() } else { 0L }
   let ux_origin = ux - glyphs_carried[0]
