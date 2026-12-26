@@ -38,16 +38,11 @@ one() {
 }
 export -f one
 
-# the kinds of install at once, half the cores each: a step waits about as long as it computes
-JOBS=$((($(nproc) + 1) / 2))
-sweep() {
-  local what="$1" from=1 killed old gone
-  while [ ! -f "$WORK/$what.through" ] && [ ! -f "$WORK/failed" ]; do
-    [ "$from" -lt 1000 ] || { echo "no end of steps ($what)" >&2; return 1; }
-    seq "$from" $((from + 4 * JOBS - 1)) | xargs -P "$JOBS" -I{} bash -c 'one {} '"$what"
-    from=$((from + 4 * JOBS))
-  done
-  [ ! -f "$WORK/failed" ] || return 1
+# Single worker pool capped at nproc so the three sweeps never oversubscribe the machine.
+JOBS="$(nproc)"
+[ "$JOBS" -ge 1 ] || JOBS=1
+report() {
+  local what="$1" killed old gone
   killed="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened' || true)"
   old="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened 2042' || true)"
   # (an app with no slots, killed between its folder moved away and the new one moved in, is not there: only then)
@@ -58,12 +53,29 @@ sweep() {
 }
 
 SECONDS=0
-PIDS=()
-for what in new same flat; do
-  sweep "$what" &
-  PIDS+=($!)
+from=1
+batch=$((JOBS * 2))
+while [ ! -f "$WORK/failed" ]; do
+  todo=""
+  for what in new same flat; do
+    if [ ! -f "$WORK/$what.through" ]; then
+      [ "$from" -lt 1000 ] || { echo "no end of steps ($what)" >&2; exit 1; }
+      for step in $(seq "$from" $((from + batch - 1))); do
+        todo+="$step $what"$'\n'
+      done
+    fi
+  done
+  [ -n "$todo" ] || break
+  printf '%s' "$todo" | xargs -P "$JOBS" -n 2 bash -c '
+    [ ! -f "$WORK/failed" ] || exit 0
+    one "$1" "$2"
+  ' _
+  from=$((from + batch))
 done
+[ ! -f "$WORK/failed" ] || exit 1
 FAIL=0
-for pid in "${PIDS[@]}"; do wait "$pid" || FAIL=1; done
+for what in new same flat; do
+  report "$what" || FAIL=1
+done
 [ "$FAIL" -eq 0 ] || exit 1
 echo "check-linux-update-kill: ok (${SECONDS}s)"

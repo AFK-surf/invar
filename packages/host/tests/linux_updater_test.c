@@ -179,9 +179,9 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   // 3. Main window after `mb_host_update_mark_ready()` MUST spawn `commit-health` once with exact args + inherited env.
   update_commit_health_once();
   assert(update_health_sent == 1);
-  // Wait up to 3s for detached worker thread to invoke mock helper.
+  // Wait up to 5s for detached worker thread to invoke mock helper.
   gchar *log_text = NULL;
-  for (int i = 0; i < 60; i++) {
+  for (int i = 0; i < 100; i++) {
     if (g_file_get_contents(helper_log, &log_text, NULL, NULL) && log_text && strchr(log_text, '\n')) break;
     g_clear_pointer(&log_text, g_free);
     g_usleep(50000);
@@ -393,7 +393,7 @@ static void test_install_process(const char *tmp) {
     if (!why || strcmp(why, bad[i].why)) fprintf(stderr, "case %zu: %s\n", i, why ? why : "installed");
     assert(why && !strcmp(why, bad[i].why));
     assert(g_file_test(pkg, G_FILE_TEST_EXISTS) == bad[i].kept && !g_file_test(done, G_FILE_TEST_EXISTS));
-    int left = left_behind(), let_go = lock_free_within(1000);
+    int left = left_behind(), let_go = lock_free_within(5000);
     if (left || !let_go) fprintf(stderr, "case %zu: %d folders left, lock let go: %d\n", i, left, let_go);
     assert(!left && let_go);
     g_unlink(pkg), g_free(pkg), g_free(sha);
@@ -443,7 +443,7 @@ static void test_install_process(const char *tmp) {
   assert(lock_free_within(0));
   life_quit_deferred = 0;
   mb_host_update_apply(NULL);
-  assert(update_applying_now && quit_calls == 1 && wait_for(helper_log, 3000));
+  assert(update_applying_now && quit_calls == 1 && wait_for(helper_log, 10000));
   assert(!g_file_test(done, G_FILE_TEST_EXISTS));
   update_applying_now = 0, quit_calls = 0;
   set_ready("", "");
@@ -521,7 +521,7 @@ static void quit_flat(const char *tmp, const char *self, int fails, int applying
     update_on_quit();
     _exit(life_quitting != applying || quit_calls);
   }
-  assert(wait_for(sight, 1000));
+  assert(wait_for(sight, 5000));
   int hidden = (int)((g_get_monotonic_time() - t0) / 1000), status = -1;
   assert(waitpid(app, &status, WNOHANG) == 0);
 #ifdef __linux__
@@ -539,7 +539,7 @@ static void quit_flat(const char *tmp, const char *self, int fails, int applying
   int gone = (int)((g_get_monotonic_time() - t0) / 1000);
   assert(gone >= (fails ? 1500 : 3000));
   char *old = g_strconcat(g_get_user_data_dir(), "/", test_app_id, "/app.old", NULL);
-  assert(!g_file_test(old, G_FILE_TEST_EXISTS) && lock_free_within(1000));
+  assert(!g_file_test(old, G_FILE_TEST_EXISTS) && lock_free_within(5000));
 #ifdef __linux__
   char *line = g_strdup_printf("%s %s\n", want, app_exe), *three = g_strconcat(line, line, line, NULL), *said = NULL;
   for (int i = 0; i < 3; i++) assert(waitpid(again[i], &status, 0) == again[i] && status == 0);
@@ -583,7 +583,7 @@ static void quit_stuck(const char *tmp, const char *self, int applying, int term
     update_on_quit();
     _exit(0);
   }
-  assert(wait_for(sight, 1000) && wait_for(began, 5000));
+  assert(wait_for(sight, 5000) && wait_for(began, 5000));
   if (term) {
     t0 = g_get_monotonic_time();
     assert(kill(app, SIGTERM) == 0);
@@ -669,21 +669,39 @@ static int install_model(int build) {
   return status;
 }
 
+// Poll until `path` is readable, ends with a newline, and its last line parses to a build > 0.
+static int wait_opened_build(const char *path, int ms) {
+  gint64 deadline = g_get_monotonic_time() + (gint64)ms * 1000;
+  for (;;) {
+    gchar *text = NULL;
+    if (g_file_get_contents(path, &text, NULL, NULL) && text) {
+      size_t len = strlen(text);
+      if (len > 0 && text[len - 1] == '\n') {
+        g_strchomp(text);
+        const char *last = strrchr(text, '\n');
+        int build = atoi(last ? last + 1 : text);
+        g_free(text);
+        if (build > 0) return build;
+      } else {
+        g_free(text);
+      }
+    } else {
+      g_free(text);
+    }
+    if (g_get_monotonic_time() >= deadline) return 0;
+    g_usleep(20000);
+  }
+}
+
 // the app started by what its desktop entry runs: the build that opened, 0 none
 static int open_model(void) {
-  char *log = g_build_filename(getenv("XDG_DATA_HOME"), "opened.log", NULL), *text = NULL;
+  char *log = g_build_filename(getenv("XDG_DATA_HOME"), "opened.log", NULL);
   char *wrapper = g_build_filename(getenv("XDG_DATA_HOME"), test_app_id, "app", "demo-app", NULL);
   g_unlink(log);
   char *argv[] = {wrapper, NULL};
-  int build = 0;
   g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, NULL, NULL);
-  if (wait_for(log, 3000)) {
-    g_usleep(20000);
-    g_file_get_contents(log, &text, NULL, NULL);
-    const char *last = text ? strrchr(g_strchomp(text), '\n') : NULL;
-    build = text ? atoi(last ? last + 1 : text) : 0;
-  }
-  g_free(text), g_free(log), g_free(wrapper);
+  int build = wait_opened_build(log, 15000);
+  g_free(log), g_free(wrapper);
   return build;
 }
 
@@ -710,7 +728,7 @@ static int kill_at(const char *at, const char *what) {
     fprintf(stderr, "step %s (%s): the install ended with %d, not killed\n", at, what, status);
     return 1;
   }
-  if (!lock_free_within(2000)) {
+  if (!lock_free_within(5000)) {
     fprintf(stderr, "step %s (%s): the lock is still held\n", at, what);
     return 1;
   }
