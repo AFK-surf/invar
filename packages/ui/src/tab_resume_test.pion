@@ -110,3 +110,84 @@ test "resume focus: disabled tree stop with open old-frame overlay" {
   debug_assert(rows[2].focused(), "Tab after disabling rows[1] must land on rows[2], got rows[0]=" + rows[0].focused().to_string())
   t.dispose()
 }
+
+/// Five things in a column, 40 tall each: buttons "0", "1", words, buttons "3", "4"; which has the focus after `act` and
+/// then Tab (Shift+Tab).
+fn resume_after(back : Bool, act : (Tester, view::View) -> Unit) -> String {
+  let on = signals::signal(true)
+  let second : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    for i in 0..<5 {
+      root.show(fn() { i != 3 || on.get() }, fn(slot) {
+        slot.box(fn(v) {
+          v.height(40.0).width(200.0)
+          if i == 2 {
+            v.words("Between")
+          } else {
+            v.focusable(true).says(Some(view::said(.Button, label=i.to_string()))).on_press(fn() { if i == 3 { on.set(false) } })
+          }
+          if i == 1 { second.push(v) }
+        })
+      }, at_once=true)
+    }
+  })
+  t.frame()
+  t.tab()
+  act(t, second[0])
+  debug_assert(t.focused() is None, "none has the focus")
+  t.tab(back=back)
+  let at = match t.focused() { Some(s) => s.label, None => "none" }
+  t.dispose()
+  at
+}
+
+test "resume focus: Tab after a press goes on from what was pressed" {
+  let press = fn(y : Double) -> (Tester, view::View) -> Unit { fn(t, _) { t.tap(20.0, y) } }
+  let after = fn(y : Double) -> (String, String) { (resume_after(false, press(y)), resume_after(true, press(y))) }
+  debug_assert(after(60.0) == ("3", "0"), "a press on 1")
+  debug_assert(after(100.0) == ("3", "1"), "a press on the words after 1")
+  debug_assert(after(140.0) == ("4", "1"), "a press on 3, which goes with it")
+  debug_assert(after(180.0) == ("0", "3"), "a press on 4, the last")
+}
+
+test "resume focus: Tab after a row given the focus back goes in the same change" {
+  let on = signals::signal(true)
+  let row : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    for i in 0..<5 {
+      root.show(fn() { i != 2 || on.get() }, fn(slot) {
+        slot.box(fn(v) {
+          v.height(40.0).width(200.0).focusable(true).says(Some(view::said(.Button, label=i.to_string())))
+          if i == 2 {
+            row.push(v)
+            // (its action: the focus back to the row, which goes)
+            v.box(fn(act) {
+              act.height(40.0).width(60.0).focusable(true).says(Some(view::said(.Button, label="Delete"))).on_press(fn() {
+                v.tree.focus_to(Some(v.id())) |> ignore
+                on.set(false)
+              })
+            })
+          }
+        })
+      }, at_once=true)
+    }
+  })
+  t.frame()
+  for _ in 0..<4 { t.tab() }
+  t.key(key_enter)
+  t.frame()
+  debug_assert(t.focused() is None && !row[0].alive(), "the row with the focus gone")
+  t.tab()
+  debug_assert(t.get(.Button, label="3").focused, "Tab goes on after the row, not from the window's top")
+  t.dispose()
+}
+
+test "resume focus: Tab after the focus was let go" {
+  let let_go = fn(t : Tester, v : view::View) -> Unit {
+    v.ask_focus() |> ignore
+    t.frame()
+    v.focus_let_go()
+    t.frame()
+  }
+  debug_assert(resume_after(false, let_go) == "3" && resume_after(true, let_go) == "0", "let go from 1")
+}

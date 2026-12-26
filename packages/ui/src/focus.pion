@@ -336,8 +336,10 @@ fn Ctx::group_items(self : Ctx, gid : Int) -> Array[Focusable] {
 }
 
 ///|
-/// Keep the gap left by a disappearing stop. Earlier stops can leave in the
-/// same change, so resolve the last surviving predecessor only at the next Tab.
+/// Keep where Tab goes on from while nothing has the focus: the stop that
+/// let go of it or was pressed, or the gap left by a disappearing one. Earlier
+/// stops can leave in the same change, so resolve the last surviving
+/// predecessor only at the next Tab.
 fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
   let stops = self.tab_stops()
   let mut end = stops.length()
@@ -345,8 +347,10 @@ fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
     if f.id == id { end = i; break }
   }
   // A disabled stop is already absent. Find its insertion point in tree order
-  // without comparing a full path for every item in a long list.
-  if end == stops.length() && view_app.v is Some(t) && focus_node_of(id) is Some(node) {
+  // without comparing a full path for every item in a long list. One already
+  // gone from the tree has none: what was kept as it went stays.
+  if end == stops.length() {
+    guard view_app.v is Some(t) && focus_node_of(id) is Some(node) && t.holds(t.root().id(), node) else { return }
     let stack = t.stack_of(node)
     let mut lo = 0
     while lo < end {
@@ -365,12 +369,15 @@ fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
       }
     }
   }
-  let before : Array[Int] = Array::with_capacity(end)
+  let before : Array[Int] = Array::with_capacity(end + 1)
   for i in 0..<end { before.push(stops[i].id) }
+  before.push(id)
   tab_before.v = before
 }
 
 ///|
+/// The last of `tab_before` still among `stops` (-1: none). The last of them all
+/// is where Tab goes on from itself, not what comes before a gap.
 fn tab_predecessor(stops : Array[Focusable]) -> Int {
   let before = tab_before.v
   if before.is_empty() { return -1 }
@@ -413,7 +420,10 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
   let n = stops.length()
   if at < 0 && self.focus == 0 {
     let preceding = tab_predecessor(stops)
-    if preceding >= 0 { at = if back { preceding + 1 } else { preceding } }
+    if preceding >= 0 {
+      let there = collections::arr_last(tab_before.v) == Some(stops[preceding].id)
+      at = if back && !there { preceding + 1 } else { preceding }
+    }
   }
   let next = if at < 0 {
     if back {
@@ -589,6 +599,7 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
   !self.dev.catchers.contains(self.focus) {
     self.focus_moved(0)
   }
+  if self.focus == 0 && target != 0 { self.remember_tab(target) }
 }
 
 ///|
@@ -600,7 +611,6 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
 ///|
 /// As the frame ends: what can take the focus now is what Tab goes among next frame.
 fn Ctx::focus_frame_end(self : Ctx) -> Unit {
-  let was = self.focus
   // A one-time code is entered only while its boxes are shown. Its state can outlive those boxes on the same page,
   // but it must not keep the keyboard once they are gone.
   if code_fields.contains(self.focus) && focusable_by_id(self.focusables, self.focus) is None {
@@ -645,9 +655,6 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
         }
       }
     }
-  }
-  if was != 0 && self.focus == 0 {
-    self.remember_tab(was)
   }
   // what has it now is what the next frame's keys and presses move it from (Ctx::focus_gained)
   self.focus_before = self.focus
@@ -757,7 +764,9 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, lay
   let returned = returned.unwrap_or(false)
 
   let was = self.focus
-  if id != 0 {
+  if id == 0 {
+    if was != 0 { self.remember_tab(was) }
+  } else {
     if !tab_before.v.is_empty() { tab_before.v = [] }
     // (come to something: what was asked for before it waits no more)
     match view_app.v {

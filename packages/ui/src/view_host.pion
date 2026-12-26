@@ -13314,11 +13314,13 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         // (held by a node of the tree's: the finger its, each event at its moment)
         // (held by a node of the tree's: the finger its, each event at its moment)
         .Dragged(id) if button != 2 => {
+          view_press_unfocused(g())
           if tree.is_thumb(id) {
             reset_press_clicks(g())
             tree.host_press_clicks(0)
+          } else {
+            view_tab_from(tree, g(), x, y, on=id)
           }
-          view_press_unfocused(g())
           view_held.v = Some(Dragging(id))
           view_fingers[0] = 0
           view_fingers[1] = -1
@@ -13337,6 +13339,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         .Pressed(id) => {
           if button != 2 {
             view_press_unfocused(g())
+            view_tab_from(tree, g(), x, y, on=id)
           }
           view_held.v = (Some(if button == 2 { Nowhere } else { ViewHeld::Node(id) }))
           // (the hold its, called off as any is: the window behind, the node taking no press, a second finger)
@@ -13440,6 +13443,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         .Nothing => {
           if button != 2 {
             view_press_nothing(tree, g(), x, y)
+            view_tab_from(tree, g(), x, y)
           }
           view_held.v = Some(Nowhere)
           view_nothing_down.v = (if button != 2 { Some((x, y)) } else { None })
@@ -17477,7 +17481,9 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
       hand_focus_said(c)
       h_frame_owed()
     }
-    _ => ()
+    // (come to by the tree alone, Tree::focus_to, and gone before the frame that has Ctx's follow it)
+    Option::Some(k) => c.remember_tab(k)
+    Option::None => ()
   }
 }
 
@@ -17510,6 +17516,22 @@ fn view_press_unfocused(c : Ctx) -> Unit {
   } else {
     c.focus_moved(c.focus, visible=false, returned=c.focus_returned)
   }
+}
+
+///|
+/// A press of the primary button going down at (x, y) having left nothing with the focus, Tab goes on from there: from
+/// `on`, what takes the press, where that is a stop itself, else from what is drawn there (words between two controls).
+fn view_tab_from(tree : view::Tree, c : Ctx, x : Double, y : Double, on? : view::NodeId) -> Unit {
+  guard c.focus == 0 else { return }
+  let at = match on {
+    Some(n) if tree.can_focus(n) => on
+    _ =>
+    match tree.drop_at(x, y) {
+      Some(view::DropOn::OnNode(n)) => Some(n)
+      _ => Option::None
+    }
+  }
+  if at is Some(n) { c.remember_tab(tree_said_id(n)) }
 }
 
 ///|

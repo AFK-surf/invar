@@ -104,7 +104,7 @@ test "kit_headless_tooltip_hover_opens_after_delay_neighbour_opens_at_once_press
   t.move_to(300.0, 250.0)
   t.run_for(1000.0)
   // keyboard
-  t.tab()
+  sm_tab_to(t, "Tool 1")
   sm_assert(shown.get() == Some(1), "Tab onto Tool 1 opens its tip at once")
   t.key(ui::key_escape)
   sm_assert(shown.get() is None, "Escape closes")
