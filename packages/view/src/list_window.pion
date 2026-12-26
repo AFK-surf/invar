@@ -5227,13 +5227,23 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let base_dy = if sn.draw_flag(draw_has_off) { sn.look.extra_part.xform.drawn_off.1 } else { 0.0 }
     let mut min_dy = base_dy
     let mut max_dy = base_dy
+    let stack : Array[(Int, Double)] = []
     for cat in self.tree.kids_of(sv.at) {
+      stack.push((cat, base_dy))
+    }
+    while !stack.is_empty() {
+      guard stack.pop() is Some((cat, parent_dy)) else { break }
       if cat >= 0 && cat < self.tree.nodes.length() {
         let cn = self.tree.nodes[cat]
-        if cn.is_live() && !cn.out() && !cn.draw_flag(node_spare_hidden) && cn.draw_flag(draw_has_off) {
-          let cy = base_dy + cn.look.extra_part.xform.drawn_off.1
-          min_dy = dmin(min_dy, cy)
-          max_dy = dmax(max_dy, cy)
+        if cn.is_live() && !cn.out() && !cn.draw_flag(node_spare_hidden) {
+          let cy = parent_dy + (if cn.draw_flag(draw_has_off) { cn.look.extra_part.xform.drawn_off.1 } else { 0.0 })
+          if cn.draw_flag(draw_has_off) {
+            min_dy = dmin(min_dy, cy)
+            max_dy = dmax(max_dy, cy)
+          }
+          for gcat in self.tree.kids_of(cat) {
+            stack.push((gcat, cy))
+          }
         }
       }
     }

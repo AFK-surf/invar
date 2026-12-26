@@ -1,0 +1,448 @@
+import "signals"
+import "ui"
+import "view"
+
+fn b124_ok(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+test "B1: scrolls_reused recycled spare row inherits sibling entry offset instead of flying backwards with words_over" {
+  ui::set_reduced_motion(Some(false))
+  let compact = signals::signal(false)
+  let h_ver = signals::signal(0)
+  let sc = view::Scroll::new()
+  let lp : view::ListPlace[String] = view::ListPlace::new()
+  let keys : Array[String] = []
+  let reused : signals::Ref[Int] = signals::ref_new(0)
+  for i in 0..<80 {
+    let n = if i < 10 { "0\{i}" } else { "\{i}" }
+    keys.push("Row Item \{n}")
+  }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { compact.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let seen_key = signals::ref_new(signals::untracked(key_by))
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != seen_key.v {
+              reused.v = reused.v + 1
+              seen_key.v = next_k
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row
+          .height(view::Live::By(fn() { Some(if compact.get() { 36.0 } else { 40.0 }) }))
+          .row(view::Live::Is(true))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let lbl = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+          m.moves_with(lbl)
+        },
+        reuses=fn(_) { true },
+        est_by=fn() { if compact.get() { 36.0 } else { 40.0 } },
+        heights_version=fn() { h_ver.get() },
+        slop=0.0,
+        at_once=true,
+        place=lp,
+      )
+    })
+  }, w=250.0, h=400.0)
+  t.run_for(300.0)
+  t.by_hand(fn() { sc.put(700.0) })
+  t.run_for(300.0)
+  b124_ok(reused.v > 0, "B1: expected spare slot key reuse after scroll (reused=\{reused.v})")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      compact.set(true)
+      h_ver.set(h_ver.untracked() + 1)
+      lp.bring("Row Item 20", offset=100.0, glide=false)
+    })
+  })
+  for f in 0..<20 {
+    t.run_for(1000.0 / 60.0)
+    let overs = t.words_over_now()
+    let sep = "; "
+    b124_ok(overs.is_empty(), "B1 frame \{f} words_over: \{overs.join(sep)}")
+    // Verify visible rows stay strictly ordered by Y and check Row Item 20 frame-0 sibling spacing
+    let mut prev_y = -1.0e9
+    let mut prev_i = -1
+    let mut row_list = ""
+    let mut y19 : Option[Double] = None
+    let mut y20 : Option[Double] = None
+    let mut y21 : Option[Double] = None
+    for i in 0..<80 {
+      let n = if i < 10 { "0\{i}" } else { "\{i}" }
+      match t.drawn_of("Row Item \{n}") {
+        Some((_, y)) => {
+          row_list = row_list + " \{i}@\{y}"
+          if i == 19 { y19 = Some(y) }
+          if i == 20 { y20 = Some(y) }
+          if i == 21 { y21 = Some(y) }
+          if prev_i >= 0 {
+            b124_ok(y > prev_y, "B1 frame \{f} row order inverted: Row Item \{prev_i} y=\{prev_y} >= Row Item \{i} y=\{y} all=[\{row_list}]")
+          }
+          prev_y = y
+          prev_i = i
+        }
+        None => ()
+      }
+    }
+    if f == 0 {
+      match (y19, y20, y21) {
+        (Some(a), Some(b), Some(c)) => {
+          let gap_up = b - a
+          let gap_dn = c - b
+          b124_ok(gap_up > 10.0 && gap_up < 80.0, "B1 frame 0 Row Item 20 gap above out of bounds: \{gap_up} (19@\{a}, 20@\{b})")
+          b124_ok(gap_dn > 10.0 && gap_dn < 80.0, "B1 frame 0 Row Item 20 gap below out of bounds: \{gap_dn} (20@\{b}, 21@\{c})")
+        }
+        _ => ()
+      }
+    }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "B1: recycled spare slot with stale y animation clears offset when adjacent sibling is stationary" {
+  ui::set_reduced_motion(Some(false))
+  let trig = signals::signal(0)
+  let vp_h = signals::signal(200.0)
+  let sc = view::Scroll::new()
+  let keys = ["SpareRow 00", "SpareRow 01", "SpareRow 02", "SpareRow 03", "SpareRow 04", "SpareRow 05"]
+  let moves_ref : signals::Ref[Option[Moves]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { trig.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    moves_ref.v = Some(m)
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(view::Live::Is(Some(250.0))).height(view::Live::By(fn() { Some(vp_h.get()) })).min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row.height(view::Live::Is(Some(40.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let lbl = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+          m.moves_with(lbl)
+        },
+        reuses=fn(_) { true },
+        est=40.0,
+        slop=0.0,
+        at_once=true,
+      )
+    })
+  }, w=250.0, h=240.0)
+  t.run_for(300.0)
+  // Shrink viewport 200 -> 120 so rows 3..4 park as spare_hidden while rows 0..2 stay stationary at y=0,40,80.
+  t.by_hand(fn() { vp_h.set(120.0) })
+  t.run_for(300.0)
+  guard moves_ref.v is Some(m_ref) else { halt::saying("B1 stale missing moves") }
+  // Case 1: same-frame reuse with stationary adjacent siblings (0 offset, 0 velocity).
+  let at1 = m_ref.owner.cause_at()
+  let mut stale_part : Option[Part] = Option::None
+  for p in m_ref.parts {
+    if p.v.is_spare_hidden() {
+      p.y.put_at(p.v, 60.0, 0.0, tween(400.0, ease=ui::Ease::Out), at1, velocity=0.0)
+      stale_part = Some(p)
+      break
+    }
+  }
+  guard stale_part is Some(sp) else { halt::saying("B1 stale setup: expected at least one spare_hidden slot") }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      trig.set(trig.untracked() + 1)
+      vp_h.set(160.0)
+    })
+  })
+  t.frame()
+  let overs = t.words_over_now()
+  let sep = "; "
+  b124_ok(overs.is_empty(), "B1 stale clear words_over: \{overs.join(sep)}")
+  let at2 = m_ref.owner.cause_at()
+  b124_ok(!sp.v.is_spare_hidden(), "B1 stale clear: expected parked slot to be reused and visible")
+  b124_ok(sp.y.value_at(at2).abs() <= 0.5, "B1 stale clear: recycled spare node \{sp.v.id().at} retained stale p.y=\{sp.y.value_at(at2)}")
+  // Case 2: deferred reveal (stays spare_hidden during stationary transition, revealed on a later frame).
+  t.by_hand(fn() { vp_h.set(120.0) })
+  t.run_for(300.0)
+  let at3 = m_ref.owner.cause_at()
+  let mut deferred_part : Option[Part] = Option::None
+  for p in m_ref.parts {
+    if p.v.is_spare_hidden() {
+      p.y.put_at(p.v, 60.0, 0.0, tween(400.0, ease=ui::Ease::Out), at3, velocity=0.0)
+      deferred_part = Some(p)
+      break
+    }
+  }
+  guard deferred_part is Some(dp) else { halt::saying("B1 deferred stale setup: missing spare_hidden slot") }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      trig.set(trig.untracked() + 1)
+    })
+  })
+  t.frame()
+  let at4 = m_ref.owner.cause_at()
+  b124_ok(dp.y.value_at(at4).abs() <= 0.5, "B1 deferred stale clear: spare_hidden node \{dp.v.id().at} kept stale p.y=\{dp.y.value_at(at4)}")
+  t.by_hand(fn() { vp_h.set(160.0) })
+  t.frame()
+  let at5 = m_ref.owner.cause_at()
+  b124_ok(!dp.v.is_spare_hidden(), "B1 deferred stale clear: expected parked slot to be visible after reveal")
+  b124_ok(dp.y.value_at(at5).abs() <= 0.5, "B1 deferred stale clear after reveal: node \{dp.v.id().at} kept stale p.y=\{dp.y.value_at(at5)}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "B2a: Moves::reshapes width 218->20 140ms Bezier reversed after 2 frames to spring(0.22, 0.0) passes sizes_steady" {
+  ui::set_reduced_motion(Some(false))
+  let narrow = signals::signal(false)
+  let rev = signals::signal(false)
+  let pill_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { narrow.get() }, spec_of=fn(_a, _b) {
+      if rev.untracked() {
+        motion_spring(0.22, bounce=0.0)
+      } else {
+        tween(140.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.box(fn(pill : view::View) -> Unit {
+      let _ = pill
+      .width(view::Live::By(fn() { Some(if narrow.get() { 20.0 } else { 218.0 }) }))
+      .height(view::Live::Is(Some(36.0)))
+      .corners(view::Live::Is(Some((18.0, 18.0, 18.0, 18.0))))
+      .ground(view::Live::Is(0x4080FFFFL))
+      m.reshapes(pill)
+      pill_ref.v = Some(pill)
+    })
+  }, w=300.0, h=120.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(200.0)
+  t.frame()
+  t.frame()
+  t.by_hand(fn() { view::transition(fn() { narrow.set(true) }) })
+  t.frame()
+  t.frame()
+  rev.set(true)
+  t.by_hand(fn() {
+    view::transition(fn() { narrow.set(false) })
+    guard (pill_ref.v, ui::view_tree()) is (Some(p), Some(tree)) else { halt::saying("B2a missing pill/tree") }
+    let w_turn = tree.way_turn_own_at(p.id().at, 2)
+    b124_ok(w_turn is Some(_), "B2a: reshapes OwnWidth WayTurn was not recorded on mid-flight spring reversal")
+  })
+  for _k in 0..<40 {
+    t.frame()
+  }
+  let (checked_a, _, _) = t.sizes_steady_stats()
+  b124_ok(checked_a > 0, "B2a sizes_steady did not check any frames!")
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      found.push(l)
+    }
+  }
+  let sep = "; "
+  b124_ok(found.is_empty(), "B2a sizes_steady faults: \{found.join(sep)}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "B2b: Moves::moves_with padding 57.5->17.5 140ms Bezier reversed after 2 frames to spring(0.22, 0.0) passes sizes_steady" {
+  ui::set_reduced_motion(Some(false))
+  let compact = signals::signal(false)
+  let rev = signals::signal(false)
+  let chip_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { compact.get() }, spec_of=fn(_a, _b) {
+      if rev.untracked() {
+        motion_spring(0.22, bounce=0.0)
+      } else {
+        tween(140.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.padding(view::Live::By(fn() {
+      let l = if compact.get() { 17.5 } else { 57.5 }
+      (l, 10.0, 10.0, 10.0)
+    }))
+    let _ = root.box(fn(chip : view::View) -> Unit {
+      let _ = chip.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::Is(0x4080FFFFL))
+      let _ = <ui::Text in={chip} size={13.0} text="Chip" />
+      m.moves_with(chip)
+      chip_ref.v = Some(chip)
+    })
+  }, w=300.0, h=120.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(200.0)
+  t.frame()
+  t.frame()
+  t.by_hand(fn() { view::transition(fn() { compact.set(true) }) })
+  t.frame()
+  t.frame()
+  rev.set(true)
+  t.by_hand(fn() {
+    view::transition(fn() { compact.set(false) })
+    guard (chip_ref.v, ui::view_tree()) is (Some(c), Some(tree)) else { halt::saying("B2b missing chip/tree") }
+    match tree.way_turn_translate_at(c.id().at, 0) {
+      Some(turn) => {
+        let prev_end = ui::head_path_at(turn.prev, turn.at_ms)
+        let gap = (prev_end - turn.next.from).abs()
+        b124_ok(gap <= 1.0e-6, "B2b: origin-shifted WayTurn discontinuity at turn.at_ms: prev_end=\{prev_end} next_from=\{turn.next.from}")
+      }
+      Option::None => halt::saying("B2b: moves_with TranslateX WayTurn was not recorded on origin-shifted spring reversal")
+    }
+  })
+  for _k in 0..<40 {
+    t.frame()
+  }
+  let (checked_b, _, _) = t.sizes_steady_stats()
+  b124_ok(checked_b > 0, "B2b sizes_steady did not check any frames!")
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      found.push(l)
+    }
+  }
+  let sep = "; "
+  b124_ok(found.is_empty(), "B2b sizes_steady faults: \{found.join(sep)}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "B2 negative: foot != 0.0 cancelled by dy == -foot (from == cur) does not record fake continuous WayTurn" {
+  ui::set_reduced_motion(Some(false))
+  let spacer_open = signals::signal(false)
+  let panel_tall = signals::signal(false)
+  let rev = signals::signal(false)
+  let box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let part_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let moves_ref : signals::Ref[Option[Moves]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { (spacer_open.get(), panel_tall.get()) }, spec_of=fn(_a, _b) {
+      if rev.untracked() {
+        motion_spring(0.22, bounce=0.0)
+      } else {
+        tween(140.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    moves_ref.v = Some(m)
+    let _ = root.box(fn(panel : view::View) -> Unit {
+      let _ = panel
+      .width(view::Live::Is(Some(200.0)))
+      .height(view::Live::By(fn() { Some(if panel_tall.get() { 80.0 } else { 40.0 }) }))
+      .ground(view::Live::Is(0x4080FFFFL))
+      m.reshapes(panel, foot=true)
+      box_ref.v = Some(panel)
+    })
+    let _ = root.box(fn(spacer : view::View) -> Unit {
+      // Variable-height spacer between foot=true panel and moving part.
+      let _ = spacer.height(view::Live::By(fn() { Some(if spacer_open.get() { 100.0 } else { 0.0 }) })).width(view::Live::Is(Some(100.0)))
+    })
+    let _ = root.box(fn(p : view::View) -> Unit {
+      let _ = p.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(30.0))).ground(view::Live::Is(0x8040FFFFL))
+      m.moves_with(p)
+      part_ref.v = Some(p)
+    })
+  }, w=300.0, h=400.0, corners_held=false, transitions_only=false)
+  // Start spacer open so collapsing 100->0 gives positive oy and negative vy.
+  t.by_hand(fn() { view::transition(fn() { spacer_open.set(true) }) })
+  t.run_for(300.0)
+  // Step 1: spacer 100 -> 0 tween (part.y goes +100 -> 0, v < 0).
+  t.by_hand(fn() { view::transition(fn() { spacer_open.set(false) }) })
+  t.frame()
+  t.frame()
+  // Step 2: reverse spacer 0 -> 100 with spring so part.y enters braking reversal (oy < 0, vy < 0).
+  rev.set(true)
+  t.by_hand(fn() { view::transition(fn() { spacer_open.set(true) }) })
+  t.frame()
+  guard (moves_ref.v, part_ref.v) is (Some(m_ref), Some(pt_mid)) else { halt::saying("B2 negative missing moves/part") }
+  let at_mid = m_ref.owner.cause_at()
+  let mut part_going = false
+  let mut mid_off_y = 0.0
+  let mut mid_vel_y = 0.0
+  for p in m_ref.parts {
+    if p.v.same(pt_mid) {
+      part_going = p.y.goes_at(at_mid)
+      mid_off_y = p.y.value_at(at_mid)
+      mid_vel_y = p.y.velocity_at(at_mid)
+    }
+  }
+  b124_ok(part_going && mid_off_y.abs() > 0.5 && (0.0 - mid_off_y) * mid_vel_y < 0.0, "B2 negative setup: part.y must be in braking reversal before foot jump (going=\{part_going} oy=\{mid_off_y} vy=\{mid_vel_y})")
+  // Step 3: only grow panel 40 -> 80 (+40 foot). On part, dy = -40 cancels foot = +40 exactly, so fy == oy == cur.
+  t.by_hand(fn() {
+    view::transition(fn() { panel_tall.set(true) })
+    guard (box_ref.v, part_ref.v, ui::view_tree()) is (Some(bx), Some(pt), Some(tree)) else {
+      halt::saying("B2 negative missing nodes/tree")
+    }
+    b124_ok(tree.way_turn_own_at(bx.id().at, 1) is Option::None, "B2 negative: nonzero foot must not record OwnTop WayTurn")
+    b124_ok(tree.way_turn_translate_at(pt.id().at, 1) is Option::None, "B2 negative: nonzero foot cancelled by dy=-foot (from==cur) must not record TranslateY WayTurn")
+  })
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "B4: keep_alive row with depth-2 moves_with leaf stays visible from frame 0 while sliding out of viewport" {
+  ui::set_reduced_motion(Some(false))
+  let shifted = signals::signal(false)
+  let h_ver = signals::signal(0)
+  let sc = view::Scroll::new()
+  let k4_row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let keys : Array[String] = []
+  for i in 0..<20 {
+    keys.push("k\{i}")
+  }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { shifted.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(vp : view::View) -> Unit {
+      let _ = vp.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = vp.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          if signals::untracked(key_by) == "k4" {
+            k4_row.v = Some(row)
+          }
+          let _ = row.height(view::Live::Is(Some(40.0))).row(view::Live::Is(true))
+          let _ = row.box(fn(btn_wrap : view::View) -> Unit {
+            let _ = btn_wrap.height(view::Live::Is(Some(40.0))).row(view::Live::Is(true))
+            let leaf = <ui::Text in={btn_wrap} size={13.0} text_by=>{"Item " + key_by()} />
+            m.moves_with(leaf)
+          })
+          ()
+        },
+        est=40.0,
+        heights_version=fn() { h_ver.get() },
+        slop=0.0,
+        at_once=true,
+        head=fn(hd : view::View) -> Unit {
+          let _ = hd.height(view::Live::By(fn() { Some(if shifted.get() { 200.0 } else { 0.0 }) }))
+        },
+        keep_alive=fn() { ["k4"] },
+      )
+    })
+  }, w=250.0, h=200.0)
+  t.run_for(300.0)
+  // k4 starts at y=160..200 (bottom of 200pt viewport). Expanding head 0->200 lays k4 at y=360..400 (offscreen),
+  // while its depth-2 leaf moves_with glides from y=160 to y=360 and MUST remain visible on frame 0!
+  b124_ok(t.drawn_of("Item k4") is Some(_), "B4 setup: Item k4 must be visible before shift")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      shifted.set(true)
+      h_ver.set(h_ver.untracked() + 1)
+    })
+  })
+  t.run_for(1000.0 / 60.0)
+  match t.drawn_of("Item k4") {
+    Some((_, y)) => b124_ok(y < 200.0, "B4 frame 0: Item k4 should still be gliding out inside viewport, got y=\{y}")
+    None => halt::saying("B4 frame 0: Item k4 hidden prematurely despite depth-2 moves_with offset")
+  }
+  for _k in 1..<25 {
+    t.run_for(1000.0 / 60.0)
+  }
+  match k4_row.v {
+    Some(rv) => b124_ok(rv.is_spare_hidden(), "B4 settled: k4 row should return to spare_hidden once slide ends")
+    None => halt::saying("B4 settled: k4_row ref missing")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}

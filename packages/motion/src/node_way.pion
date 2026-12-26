@@ -219,6 +219,17 @@ fn is_c1_spring(velocity : Option[Double], spec : Spec, n : view::View) -> Bool 
 }
 
 ///|
+/// Shift a `HeadPath`'s reference frame by `shift` so window-coordinate `WayTurn` evaluation stays continuous across
+/// layout-origin shifts (`Moves::set_off`).
+fn head_path_shifted(p : view::HeadPath, shift : Double) -> view::HeadPath {
+  if shift == 0.0 {
+    p
+  } else {
+    view::HeadPath::{ ..p, from: p.from + shift, to: p.to + shift }
+  }
+}
+
+///|
 /// Emit reversal, brake, and turn notifications after starting a new way from a previously moving one.
 fn NodeWay::note_mid_flight(
   self : NodeWay,
@@ -230,6 +241,7 @@ fn NodeWay::note_mid_flight(
   reversed : Bool,
   turns : Bool,
   before : Option[view::HeadPath],
+  shift~ : Double = 0.0,
 ) -> Unit {
   if reversed {
     n.note_way_reversed(at)
@@ -247,9 +259,17 @@ fn NodeWay::note_mid_flight(
       self.turns_cleared()
     }
   } else {
-    match (before, self.way.head_path()) {
+    let prev_s = match before {
+      Some(p) => Some(head_path_shifted(p, shift))
+      Option::None => Option::None
+    }
+    let prev0_s = match self.prev_path {
+      Some(p0) => Some(head_path_shifted(p0, shift))
+      Option::None => Option::None
+    }
+    match (prev_s, self.way.head_path()) {
       (Some(prev), Some(next)) if reversed => {
-        let turn = view::WayTurn::{ way_id: self.way.id, at_ms: at, prev0: self.prev_path, prev, next }
+        let turn = view::WayTurn::{ way_id: self.way.id, at_ms: at, prev0: prev0_s, prev, next }
         match self.targets {
           Some(ts) => {
             for e in ts {
@@ -265,7 +285,7 @@ fn NodeWay::note_mid_flight(
         self.clear_target_turns()
       }
     }
-    self.prev_path = before
+    self.prev_path = prev_s
   }
 }
 
@@ -327,7 +347,7 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 /// Pass zero to start at rest. An omitted or nonfinite velocity keeps the previous way's speed at `at` and emits
 /// mid-flight reversal/brake/turn notifications when redirecting a running way.
 
-pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, loc~ : String = "") -> Unit {
+pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, origin_shifted~ : Bool = false, discontinuous~ : Bool = false, loc~ : String = "") -> Unit {
   let vel_said = speed_said(velocity)
   let was_going = vel_said is Option::None && self.way.goes_at(at)
   let (cur, vel) = if was_going { self.way.at(at) } else { (0.0, 0.0) }
@@ -337,8 +357,9 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
   }
   let spring_c1 = was_going && is_c1_spring(vel_said, spec, n)
   let reversed = spring_c1 && (to - from) * v < 0.0
-  let continuous = was_going && from == cur
-  let goes_on = continuous && self.places && spring_c1
+  let shifted = !discontinuous && origin_shifted && from != cur
+  let continuous = !discontinuous && was_going && (from == cur || origin_shifted)
+  let goes_on = !discontinuous && was_going && from == cur && self.places && spring_c1
   let turns = continuous && spring_c1 && self.targets is Some(_)
   let before = if turns { self.way.head_path() } else { Option::None }
   self.stop()
@@ -349,7 +370,7 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
   } else {
     self.path_cut()
   }
-  self.note_mid_flight(n, at, to, spec, was_going, reversed, turns, before)
+  self.note_mid_flight(n, at, to, spec, was_going, reversed, turns, before, shift=if shifted { from - cur } else { 0.0 })
   self.arm(n)
 }
 
