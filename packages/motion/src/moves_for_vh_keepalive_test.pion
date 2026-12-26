@@ -1,0 +1,2086 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+fn vhk_ok(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+fn vhk_row_key(i : Int) -> String {
+  let n = if i < 10 { "0\{i}" } else { "\{i}" }
+  "Item \{n}"
+}
+
+fn vhk_active_rows(rows : collections::OrderedMap[String, view::View]) -> Int {
+  let mut active = 0
+  for entry in rows.to_array() {
+    let (_, v) = entry
+    if v.alive() && !v.is_spare_hidden() && !v.shown_nowhere() {
+      active = active + 1
+    }
+  }
+  active
+}
+
+fn vhk_row_visible(rows : collections::OrderedMap[String, view::View], k : String) -> Bool {
+  match collections::ordered_map_get_mapkey(rows, k) {
+    Some(v) => v.alive() && !v.is_spare_hidden() && !v.shown_nowhere()
+    Option::None => false
+  }
+}
+
+fn vhk_assert_sizes_steady(t : ui::Tester, label : String) -> Unit {
+  let (checked, _, _) = t.sizes_steady_stats()
+  vhk_ok(checked > 0, "\{label}: sizes_steady did not check any frames")
+  let faults : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      faults.push(l)
+    }
+  }
+  let sep = "; "
+  vhk_ok(faults.is_empty(), "\{label}: sizes_steady faults: \{faults.join(sep)}")
+}
+
+test "moves_for vh shrink keeps scrolls_reused bottom rows mounted and drawn until settle" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<7 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      let _ = fav.show(fn() { expanded.get() }, fn(panel : view::View) -> Unit {
+        let _ = panel.gap(view::Live::Is(4.0))
+        for j in 0..<6 {
+          let _ = panel.box(fn(tile : view::View) -> Unit {
+            let _ = tile.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(48.0))).ground(view::Live::Is(0x303642FFL))
+            let _ = <ui::Text in={tile} size={13.0} text_by=>{"Fav \{j}"} />
+          })
+        }
+      })
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  for i in 0..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "initial: \{k} should be mounted and visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "initial: \{k} should be drawn")
+  }
+  let creates_before = creates.v
+  // Shrink list viewport from 640pt to 400pt while outer wrapper reshapes over 240ms.
+  // Rows 05 (450..540) and 06 (540..630) fall completely outside final vh=400.
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  // Check frame 0 and throughout the active transition (13 frames at 60Hz ~= 217ms < 240ms).
+  for f in 0..<13 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "frame \{f}: \{k} unmounted or hidden prematurely during vh shrink")
+      vhk_ok(t.drawn_of(k) is Some(_), "frame \{f}: \{k} stopped drawing prematurely during vh shrink")
+    }
+    let overs = t.words_over_now()
+    let sep = "; "
+    vhk_ok(overs.is_empty(), "frame \{f} words_over: \{overs.join(sep)}")
+  }
+  vhk_ok(creates.v == creates_before, "shrink transition recreated rows: \{creates_before} -> \{creates.v}")
+  // After the 240ms transition settles, rows outside final vh=400 must be recycled cleanly.
+  t.run_for(200.0)
+  for i in 0..<5 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "settled: \{k} should remain visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "settled: \{k} should remain drawn")
+  }
+  for i in 5..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "settled: \{k} outside final vh=400 should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "settled: \{k} outside final vh=400 should not be drawn")
+  }
+  vhk_assert_sizes_steady(t, "vh shrink")
+  // Expand back to 640pt and confirm all 7 rows are visible again.
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(false)
+    })
+  })
+  t.run_for(320.0)
+  for i in 0..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "restored: \{k} should be visible again")
+    vhk_ok(t.drawn_of(k) is Some(_), "restored: \{k} should be drawn again")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink reversed after 2 frames avoids unmount and rebuild churn" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<7 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let reuses = signals::ref_new(0)
+  let rev = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec_of=fn(_a, _b) {
+      if rev.untracked() {
+        motion_spring(0.24, bounce=0.0)
+      } else {
+        tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses.v = reuses.v + 1
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  let creates_before = creates.v
+  let reuses_before = reuses.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<2 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "pre-reverse frame \{f}: \{k} must stay alive")
+      vhk_ok(t.drawn_of(k) is Some(_), "pre-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  rev.set(true)
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(false)
+    })
+  })
+  for f in 0..<30 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "post-reverse frame \{f}: \{k} must stay mounted without churn")
+      vhk_ok(t.drawn_of(k) is Some(_), "post-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  vhk_ok(creates.v == creates_before, "reversal caused row rebuild: \{creates_before} -> \{creates.v}")
+  vhk_ok(reuses.v == reuses_before, "reversal caused slot key reuse churn: \{reuses_before} -> \{reuses.v}")
+  vhk_assert_sizes_steady(t, "vh shrink reversal")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "scrolls_reused normal scroll and mid-transition scroll stay bounded and recycle on settle" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<60 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  // Part A: normal long-list scrolling without transition stays O(1 viewport) (640 / 50 = 12.8 -> 13 rows).
+  t.run_for(200.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("missing view tree") }
+  vhk_ok((sc.most() - 2360.0).abs() < 1.0, "idle most expected 2360.0, got \{sc.most()}")
+  let idle_top = vhk_active_rows(row_views)
+  vhk_ok(idle_top > 0 && idle_top <= 15, "idle top active rows out of bound: \{idle_top}")
+  t.by_hand(fn() { sc.put(1200.0) })
+  t.run_for(200.0)
+  let idle_mid = vhk_active_rows(row_views)
+  vhk_ok(idle_mid == 13, "idle mid active rows expected 13, got \{idle_mid}")
+  for i in 24..<37 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "idle mid: \{k} should be visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "idle mid: \{k} should be drawn")
+  }
+  t.by_hand(fn() { sc.put(0.0) })
+  t.run_for(200.0)
+  // Part B: shrink 640 -> 400 and scroll mid-transition. Scroll reach must follow real vh=400
+  // (max_x = 3000 - 400 = 2600), while active rows cover the full 640pt keepalive window (rows 24..36).
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  t.frame()
+  t.frame()
+  t.by_hand(fn() { sc.put(1200.0) })
+  t.frame()
+  let trans_mid = vhk_active_rows(row_views)
+  vhk_ok(trans_mid >= 13 && trans_mid <= 16, "mid-transition active rows expected in 13..16, got \{trans_mid}")
+  // Verify rows 24..36 (especially rows 32..36, the 9th-13th rows past real vh=400) stay visible and drawn.
+  for i in 24..<37 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "mid-transition mid scroll: \{k} should stay visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "mid-transition mid scroll: \{k} should stay drawn")
+  }
+  t.by_hand(fn() { sc.put(2600.0) })
+  t.frame()
+  let trans_end = vhk_active_rows(row_views)
+  vhk_ok(trans_end > 0 && trans_end <= 16, "mid-transition bottom active rows exceeded O(1 viewport): \{trans_end}")
+  vhk_ok((sc.most() - 2600.0).abs() < 1.0, "scroll most() should follow real vh=400 during shrink, got \{sc.most()}")
+  vhk_ok((sc.at(tree) - 2600.0).abs() < 1.0, "scroll max_x should follow real vh=400 during shrink, got \{sc.at(tree)}")
+  vhk_ok(sc.at_foot_now(), "scroll should report at_foot_now() after scrolling to real max_x=2600")
+  for i in 52..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "mid-transition bottom: \{k} should be visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "mid-transition bottom: \{k} should be drawn")
+  }
+  // After transition settles, mounted active rows recycle down to the final 400pt viewport (400 / 50 = 8).
+  t.run_for(320.0)
+  let settled_bottom = vhk_active_rows(row_views)
+  vhk_ok(settled_bottom == 8, "settled bottom active rows expected 8 for vh=400, got \{settled_bottom}")
+  for i in 47..<52 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "settled bottom: \{k} should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "settled bottom: \{k} should not be drawn")
+  }
+  for i in 52..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "settled bottom: \{k} should stay visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "settled bottom: \{k} should stay drawn")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with follows=true keeps upper rows 47..51 alive and avoids churn on reversal" {
+  ui::set_reduced_motion(Some(false))
+  // Case A: shrink 640 -> 400 while pinned at foot (no Scroll::put called), settle, verify rows 47..51 recycle.
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<60 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("missing view tree") }
+  vhk_ok((sc.most() - 2360.0).abs() < 1.0, "follows initial most expected 2360.0, got \{sc.most()}")
+  vhk_ok((sc.at(tree) - 2360.0).abs() < 1.0, "follows initial at expected 2360.0, got \{sc.at(tree)}")
+  for i in 47..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "follows initial: \{k} should be visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "follows initial: \{k} should be drawn")
+  }
+  let creates_before = creates.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    vhk_ok((sc.most() - 2600.0).abs() < 1.0, "follows frame \{f}: most expected 2600.0, got \{sc.most()}")
+    vhk_ok((sc.at(tree) - 2600.0).abs() < 1.0, "follows frame \{f}: at expected 2600.0, got \{sc.at(tree)}")
+    vhk_ok(sc.at_foot_now(), "follows frame \{f}: should remain at_foot_now()")
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "follows frame \{f}: \{k} hidden/unmounted prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "follows frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  vhk_ok(creates.v == creates_before, "follows shrink recreated rows: \{creates_before} -> \{creates.v}")
+  t.run_for(200.0)
+  for i in 47..<52 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "follows settled: \{k} should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "follows settled: \{k} should not be drawn")
+  }
+  for i in 52..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "follows settled: \{k} should stay visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "follows settled: \{k} should stay drawn")
+  }
+  vhk_ok(vhk_active_rows(row_views) == 8, "follows settled active rows expected 8, got \{vhk_active_rows(row_views)}")
+  vhk_assert_sizes_steady(t, "follows vh shrink")
+  t.dispose()
+
+  // Case B: reverse back to 640 after 2 frames with zero rebuild/reuse churn.
+  let expanded2 = signals::signal(false)
+  let rev2 = signals::signal(false)
+  let sc2 = view::Scroll::new()
+  let rows2 : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates2 = signals::ref_new(0)
+  let reuses2 = signals::ref_new(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded2.get() }, spec_of=fn(_a, _b) {
+      if rev2.untracked() {
+        motion_spring(0.24, bounce=0.0)
+      } else {
+        tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded2.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc2,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates2.v = creates2.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows2.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses2.v = reuses2.v + 1
+              rows2.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows2.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t2.motion = ui::MotionJudged::Count
+  t2.run_for(300.0)
+  let c2_before = creates2.v
+  let r2_before = reuses2.v
+  t2.by_hand(fn() {
+    view::transition(fn() {
+      expanded2.set(true)
+    })
+  })
+  for f in 0..<2 {
+    t2.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows2, k), "follows pre-reverse frame \{f}: \{k} must stay alive")
+      vhk_ok(t2.drawn_of(k) is Some(_), "follows pre-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  rev2.set(true)
+  t2.by_hand(fn() {
+    view::transition(fn() {
+      expanded2.set(false)
+    })
+  })
+  for f in 0..<30 {
+    t2.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows2, k), "follows post-reverse frame \{f}: \{k} must stay mounted without churn")
+      vhk_ok(t2.drawn_of(k) is Some(_), "follows post-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  vhk_ok(creates2.v == c2_before, "follows reversal caused rebuild: \{c2_before} -> \{creates2.v}")
+  vhk_ok(reuses2.v == r2_before, "follows reversal caused slot reuse churn: \{r2_before} -> \{reuses2.v}")
+  vhk_assert_sizes_steady(t2, "follows vh shrink reversal")
+  t2.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn vhk_check_same_node_order(reshapes_first : Bool) -> Unit {
+  let label = if reshapes_first { "reshapes+moves_with" } else { "moves_with+reshapes" }
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<7 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    // Place `wrap` at top y=0 so its Part displacement stays 0 while its Shape height shrinks 640 -> 400.
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+      )
+      if reshapes_first {
+        m.reshapes(wrap)
+        m.moves_with(wrap)
+      } else {
+        m.moves_with(wrap)
+        m.reshapes(wrap)
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  let creates_before = creates.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "\{label} frame \{f}: \{k} hidden/unmounted prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "\{label} frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  vhk_ok(creates.v == creates_before, "\{label}: recreated rows \{creates_before} -> \{creates.v}")
+  t.run_for(200.0)
+  for i in 0..<5 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "\{label} settled: \{k} should remain visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "\{label} settled: \{k} should remain drawn")
+  }
+  for i in 5..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "\{label} settled: \{k} should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "\{label} settled: \{k} should not be drawn")
+  }
+  vhk_assert_sizes_steady(t, label)
+  t.dispose()
+}
+
+test "moves_for same-node reshapes and moves_with keep scrolls_reused alive in both orders" {
+  ui::set_reduced_motion(Some(false))
+  vhk_check_same_node_order(true)
+  vhk_check_same_node_order(false)
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink preserves keepalive rows across budget yield and same-frame refill" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[Int] = []
+  for i in 0..<20 {
+    keys.push(i)
+  }
+  let row6_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tree = view::Tree::new(fn(root : view::View) {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) }))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let k0 = signals::untracked(key_by)
+          if k0 == 6 {
+            row6_ref.v = Some(row)
+          }
+          row.reacts(key_by, fn(nk) {
+            if nk == 6 {
+              row6_ref.v = Some(row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0)))
+          let _ = row.words(view::Live::Is("Row \{k0}"))
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+        keep_alive=fn() { [6] },
+      )
+      m.reshapes(wrap)
+    })
+  })
+  tree.frame(320.0, 760.0, now=0.0)
+  // Scroll down so keep_alive row 6 (540..630) is spare-hidden and row 1 (90..180) is unmounted.
+  sc.put(700.0)
+  tree.frame(320.0, 760.0, now=16.0)
+  guard row6_ref.v is Some(row6) else { halt::saying("budget yield: missing keep_alive row 6") }
+  let id6 = row6.id()
+  vhk_ok(tree.drawn_one(id6) is Option::None, "budget yield setup: row 6 should be hidden at scroll=700")
+  // Shrink vh 640 -> 400 and scroll to 100 in the same frame while hydration is deferred.
+  // Real viewport [100, 500) excludes row 6 (540..630), while keepalive [100, 740) includes row 6
+  // and unmounted row 1 (90..180), triggering budget yield plus same-frame fill().
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  view::transition(fn() {
+    expanded.set(true)
+    sc.put(100.0)
+  })
+  tree.frame(320.0, 760.0, now=32.0)
+  vhk_ok(tree.has_deferred_fills(), "budget yield: expected deferred fill on shrink + scroll")
+  vhk_ok(tree.drawn_one(id6) is Some(_), "budget yield: keep_alive row 6 must stay revealed during same-frame fill")
+  tree.end_frame_budget()
+  // Restored budget while still within the 240ms transition keeps row 6 revealed.
+  tree.begin_frame_budget(10.0, fn() { 2.0 })
+  tree.frame(320.0, 760.0, now=48.0)
+  tree.end_frame_budget()
+  vhk_ok(tree.drawn_one(id6) is Some(_), "budget restore mid-transition: keep_alive row 6 must remain revealed")
+  // Once the 240ms transition settles at scroll=100 (real vh=400 ends at 500), row 6 hides cleanly.
+  tree.frame(320.0, 760.0, now=350.0)
+  vhk_ok(tree.drawn_one(id6) is Option::None, "budget settled: keep_alive row 6 outside real vh=400 should re-hide")
+  vhk_ok(row6.alive(), "budget settled: keep_alive row 6 must remain mounted")
+  tree.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with follows=true and row_holds keeps upper rows 47..51 alive" {
+  ui::set_reduced_motion(Some(false))
+  // Case A: focus row 56 without calling Scroll::put or holds_here, stabilize one frame, then shrink 640 -> 400.
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<60 {
+    keys.push(vhk_row_key(i))
+  }
+  let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let reuses = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses.v = reuses.v + 1
+              rows.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).focusable(view::Live::Is(true)).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("row_holds: missing view tree") }
+  let k56 = vhk_row_key(56)
+  guard collections::ordered_map_get_mapkey(rows, k56) is Some(row56) else { halt::saying("row_holds: missing row 56") }
+  vhk_ok(tree.focus_to(Some(row56.id())), "row_holds: failed to focus row 56")
+  vhk_ok(row56.focused(), "row_holds: row 56 must be focused")
+  t.frame()
+  vhk_ok(sc.at_foot_now(), "row_holds initial: expected foot-anchored")
+  vhk_ok((sc.at(tree) - 2360.0).abs() < 0.5, "row_holds initial: expected top=2360, got \{sc.at(tree)}")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows, k), "row_holds frame \{f}: \{k} unmounted or hidden prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "row_holds frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  t.run_for(200.0)
+  vhk_ok(sc.at_foot_now(), "row_holds settled: expected foot-anchored")
+  vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "row_holds settled: expected top=2600, got \{sc.at(tree)}")
+  for i in 47..<52 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(rows, k), "row_holds settled: \{k} outside final vh=400 should be recycled")
+  }
+  for i in 52..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "row_holds settled: \{k} should remain visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "row_holds settled: \{k} should remain drawn")
+  }
+  vhk_assert_sizes_steady(t, "row_holds vh shrink")
+  t.dispose()
+
+  // Case B: 2-frame reversal while row 56 holds focus at the foot has zero create/reuse churn.
+  let expanded2 = signals::signal(false)
+  let rev2 = signals::signal(false)
+  let sc2 = view::Scroll::new()
+  let rows2 : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates2 = signals::ref_new(0)
+  let reuses2 = signals::ref_new(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded2.get() }, spec_of=fn(_, _) {
+      if rev2.get() {
+        motion_spring(0.24, bounce=0.0)
+      } else {
+        tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded2.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc2,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates2.v = creates2.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows2.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses2.v = reuses2.v + 1
+              rows2.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows2.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).focusable(view::Live::Is(true)).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t2.motion = ui::MotionJudged::Count
+  t2.run_for(300.0)
+  guard ui::view_tree() is Some(tree2) else { halt::saying("row_holds rev: missing view tree") }
+  guard collections::ordered_map_get_mapkey(rows2, k56) is Some(row56_2) else { halt::saying("row_holds rev: missing row 56") }
+  vhk_ok(tree2.focus_to(Some(row56_2.id())), "row_holds rev: failed to focus row 56")
+  t2.frame()
+  let c2_before = creates2.v
+  let r2_before = reuses2.v
+  t2.by_hand(fn() {
+    view::transition(fn() {
+      expanded2.set(true)
+    })
+  })
+  for f in 0..<2 {
+    t2.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows2, k), "row_holds pre-reverse frame \{f}: \{k} must stay alive")
+      vhk_ok(t2.drawn_of(k) is Some(_), "row_holds pre-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  rev2.set(true)
+  t2.by_hand(fn() {
+    view::transition(fn() {
+      expanded2.set(false)
+    })
+  })
+  for f in 0..<30 {
+    t2.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows2, k), "row_holds post-reverse frame \{f}: \{k} must stay mounted without churn")
+      vhk_ok(t2.drawn_of(k) is Some(_), "row_holds post-reverse frame \{f}: \{k} must stay drawn")
+    }
+  }
+  vhk_ok(creates2.v == c2_before, "row_holds reversal caused rebuild: \{c2_before} -> \{creates2.v}")
+  vhk_ok(reuses2.v == r2_before, "row_holds reversal caused slot reuse churn: \{r2_before} -> \{reuses2.v}")
+  vhk_assert_sizes_steady(t2, "row_holds vh shrink reversal")
+  t2.dispose()
+  ui::set_reduced_motion(None)
+}
+
+fn vhk_check_cross_group_order(reshapes_first : Bool) -> Unit {
+  let label = if reshapes_first { "cross-group m.reshapes+m2.moves_with" } else { "cross-group m2.moves_with+m.reshapes" }
+  let expanded = signals::signal(false)
+  let other = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<7 {
+    keys.push(vhk_row_key(i))
+  }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let m2 = moves_for(root, fn() { other.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+      )
+      if reshapes_first {
+        m.reshapes(wrap)
+        m2.moves_with(wrap)
+      } else {
+        m2.moves_with(wrap)
+        m.reshapes(wrap)
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  let creates_before = creates.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "\{label} frame \{f}: \{k} hidden/unmounted prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "\{label} frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  vhk_ok(creates.v == creates_before, "\{label}: recreated rows \{creates_before} -> \{creates.v}")
+  t.run_for(200.0)
+  for i in 0..<5 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "\{label} settled: \{k} should remain visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "\{label} settled: \{k} should remain drawn")
+  }
+  for i in 5..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "\{label} settled: \{k} should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "\{label} settled: \{k} should not be drawn")
+  }
+  vhk_assert_sizes_steady(t, label)
+  t.dispose()
+}
+
+test "moves_for cross-group reshapes and moves_with keep scrolls_reused alive in both orders" {
+  ui::set_reduced_motion(Some(false))
+  vhk_check_cross_group_order(true)
+  vhk_check_cross_group_order(false)
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for stale View handle reusing slot does not clobber live Shape carry" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let stage = signals::signal(0)
+  let sc = view::Scroll::new()
+  let keys : Array[String] = []
+  for i in 0..<7 {
+    keys.push(vhk_row_key(i))
+  }
+  let v0_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let v1_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let m_ref : signals::Ref[Option[Moves]] = signals::ref_new(Option::None)
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    m_ref.v = Some(m)
+    // Leaf placeholder `v0` is unmounted at stage=1 so its slot is recycled directly for `v1` at stage=2.
+    let _ = root.show(fn() { stage.get() == 0 }, fn(slot : view::View) -> Unit {
+      v0_ref.v = Some(slot)
+      let _ = slot.height(view::Live::Is(Some(1.0)))
+    })
+    let _ = root.show(fn() { stage.get() == 2 }, fn(v1 : view::View) -> Unit {
+      v1_ref.v = Some(v1)
+      let _ = v1.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = v1.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          row_views.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              row_views.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              row_views.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(90.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=true,
+      )
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.frame()
+  guard v0_ref.v is Some(v0) else { halt::saying("stale slot: missing v0") }
+  let id0 = v0.id()
+  stage.set(1)
+  t.frame()
+  vhk_ok(!v0.alive(), "stale slot: v0 must be dead after stage=1")
+  stage.set(2)
+  t.frame()
+  guard (v1_ref.v, m_ref.v) is (Some(v1), Some(m)) else { halt::saying("stale slot: missing v1 or m") }
+  let id1 = v1.id()
+  vhk_ok(id1.at == id0.at && id1.gen != id0.gen, "stale slot: expected v1 to reuse v0 slot (id0=\{id0.at}/\{id0.gen}, id1=\{id1.at}/\{id1.gen})")
+  m.reshapes(v1)
+  m.moves_with(v0)
+  m.moves_with(v1)
+  t.run_for(300.0)
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(row_views, k), "stale slot frame \{f}: \{k} hidden/unmounted prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "stale slot frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  t.run_for(200.0)
+  for i in 5..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(row_views, k), "stale slot settled: \{k} should be recycled")
+  }
+  vhk_assert_sizes_steady(t, "stale slot reuse")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with active ways and budget yield reveals foot-anchored keep_alive row" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let init_keys : Array[Int] = []
+  for i in 0..<20 {
+    init_keys.push(i)
+  }
+  let keys_sig = signals::signal(init_keys)
+  let sc = view::Scroll::new()
+  let row11_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tree = view::Tree::new(fn(root : view::View) {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) }))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys_sig.get() },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let k0 = signals::untracked(key_by)
+          let h_sig = view::Live::By(fn() { Some(if key_by() == 19 { 270.0 } else { 90.0 }) })
+          if k0 == 11 {
+            row11_ref.v = Some(row)
+          }
+          row.reacts(key_by, fn(nk) {
+            if nk == 11 {
+              row11_ref.v = Some(row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(h_sig)
+          let _ = row.words(view::Live::By(fn() { "Row \{key_by()}" }))
+        },
+        reuses=fn(_) { true },
+        est=90.0,
+        slop=0.0,
+        at_once=false,
+        follows=fn() { true },
+        goes=fn(k) { k == 19 },
+        goes_way=fn(k) {
+          if k == 19 {
+            Some((240.0, fn(p) { p }))
+          } else {
+            Option::None
+          }
+        },
+        keep_alive=fn() { [11] },
+      )
+      m.reshapes(wrap)
+    })
+  })
+  // Initial layout at foot (total=1980, vh=640, top=1340). Briefly scroll up to mount keep_alive row 11 (990..1080),
+  // then return to the foot so row 11 is spare-hidden and row 12 (1080..1170) is unmounted.
+  tree.frame(320.0, 760.0, now=0.0)
+  sc.put(900.0)
+  tree.frame(320.0, 760.0, now=16.0)
+  guard row11_ref.v is Some(row11) else { halt::saying("ways budget yield: missing keep_alive row 11") }
+  let id11 = row11.id()
+  sc.put(1340.0)
+  tree.frame(320.0, 760.0, now=32.0)
+  vhk_ok(sc.at_foot_now(), "ways budget yield setup: expected foot-anchored")
+  vhk_ok(tree.drawn_one(id11) is Option::None, "ways budget yield setup: row 11 should be hidden at foot=1340")
+  // Remove row 19 (height 270 -> ways non-empty, end whole=1710) while shrinking vh 640 -> 400 under deferred hydration.
+  // Current keepalive [1340, 1980) excludes row 11 (990..1080); final foot keepalive [1070, 1710) includes row 11
+  // (and unmounted row 12, triggering budget yield). A non-foot end_top (1580) or missing eff_vh ([1310, 1710)) would miss row 11.
+  let next_keys : Array[Int] = []
+  for i in 0..<19 {
+    next_keys.push(i)
+  }
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  view::transition(fn() {
+    keys_sig.set(next_keys)
+    expanded.set(true)
+  })
+  tree.frame(320.0, 760.0, now=48.0)
+  vhk_ok(tree.has_deferred_fills(), "ways budget yield: expected deferred fill on shrink + leaving row 19")
+  vhk_ok(tree.drawn_one(id11) is Some(_), "ways budget yield: row 11 must stay revealed via foot-anchored final keepalive span")
+  tree.end_frame_budget()
+  tree.frame(320.0, 760.0, now=350.0)
+  vhk_ok(tree.drawn_one(id11) is Option::None, "ways budget settled: row 11 outside final real vh=400 ([1310, 1710)) should re-hide")
+  vhk_ok(row11.alive(), "ways budget settled: keep_alive row 11 must remain mounted")
+  tree.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with row_holds keeps upper rows 47..51 alive when rows append mid-transition" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let init_keys : Array[String] = []
+  for i in 0..<60 {
+    init_keys.push(vhk_row_key(i))
+  }
+  let keys_sig = signals::signal(init_keys)
+  let sc = view::Scroll::new()
+  let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let reuses = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys_sig.get() },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses.v = reuses.v + 1
+              rows.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).focusable(view::Live::Is(true)).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("row_holds append: missing view tree") }
+  let k56 = vhk_row_key(56)
+  guard collections::ordered_map_get_mapkey(rows, k56) is Some(row56) else { halt::saying("row_holds append: missing row 56") }
+  vhk_ok(tree.focus_to(Some(row56.id())), "row_holds append: failed to focus row 56")
+  vhk_ok(row56.focused(), "row_holds append: row 56 must be focused")
+  t.frame()
+  vhk_ok(sc.at_foot_now(), "row_holds append initial: expected foot-anchored")
+  vhk_ok((sc.at(tree) - 2360.0).abs() < 0.5, "row_holds append initial: expected top=2360, got \{sc.at(tree)}")
+  let creates_before = creates.v
+  let reuses_before = reuses.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  // Frame 0: shrink 640 -> 400 with row 56 focused; top jumps to 2600, keepalive holds [2360, 3000).
+  t.frame()
+  vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "row_holds append f0: expected top=2600, got \{sc.at(tree)}")
+  vhk_ok(row56.focused(), "row_holds append f0: row 56 must stay focused")
+  for i in 47..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "row_holds append f0: \{k} must stay visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "row_holds append f0: \{k} must stay drawn")
+  }
+  // Frames 1 and 2: append rows 60 and 61 mid-transition without touching scroll;
+  // s.put_quiet(2600) makes s.at_foot() false, yet trans_at_foot must keep rows 47..51 alive.
+  for extra in 60..<62 {
+    let next_keys = keys_sig.get().copy()
+    next_keys.push(vhk_row_key(extra))
+    keys_sig.set(next_keys)
+    t.frame()
+    vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "row_holds append +\{extra}: expected top=2600, got \{sc.at(tree)}")
+    vhk_ok(!sc.at_foot_now(), "row_holds append +\{extra}: expected off-foot after appending below focus")
+    vhk_ok(row56.focused(), "row_holds append +\{extra}: row 56 must stay focused")
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows, k), "row_holds append +\{extra}: \{k} unmounted or hidden prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "row_holds append +\{extra}: \{k} stopped drawing prematurely")
+    }
+    vhk_ok(creates.v == creates_before, "row_holds append +\{extra}: unexpected row rebuild \{creates_before} -> \{creates.v}")
+    vhk_ok(reuses.v == reuses_before, "row_holds append +\{extra}: unexpected slot reuse \{reuses_before} -> \{reuses.v}")
+  }
+  for f in 3..<13 {
+    t.frame()
+    vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "row_holds append f\{f}: expected top=2600, got \{sc.at(tree)}")
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows, k), "row_holds append f\{f}: \{k} unmounted or hidden prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "row_holds append f\{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  // Once the 240ms transition settles at top=2600 (real vh=400), rows 47..51 recycle cleanly.
+  t.run_for(200.0)
+  vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "row_holds append settled: expected top=2600, got \{sc.at(tree)}")
+  vhk_ok(row56.focused(), "row_holds append settled: row 56 must stay focused")
+  for i in 47..<52 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(rows, k), "row_holds append settled: \{k} outside final vh=400 should be recycled")
+  }
+  for i in 52..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "row_holds append settled: \{k} should remain visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "row_holds append settled: \{k} should remain drawn")
+  }
+  vhk_assert_sizes_steady(t, "row_holds vh shrink with mid-transition append")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for reshapes and moves_with ignore already-disposed View handles" {
+  ui::set_reduced_motion(Some(false))
+  let mounted = signals::signal(true)
+  let expanded = signals::signal(false)
+  let dead_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let m_ref : signals::Ref[Option[Moves]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    m_ref.v = Some(m)
+    let _ = root.show(fn() { mounted.get() }, fn(v : view::View) -> Unit {
+      dead_ref.v = Some(v)
+      let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+    })
+  }, w=320.0, h=240.0)
+  t.frame()
+  guard (dead_ref.v, m_ref.v) is (Some(dead), Some(m)) else { halt::saying("dead view: missing view or moves") }
+  mounted.set(false)
+  t.frame()
+  vhk_ok(!dead.alive(), "dead view: expected handle to be disposed")
+  let shapes_before = m.shapes.length()
+  let parts_before = m.parts.length()
+  m.reshapes(dead)
+  m.moves_with(dead)
+  vhk_ok(m.shapes.length() == shapes_before, "dead view: reshapes must not register zombie Shape")
+  vhk_ok(m.parts.length() == parts_before, "dead view: moves_with must not register zombie Part")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  t.frame()
+  t.run_for(280.0)
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with row_holds flips keepalive off-foot on small explicit put" {
+  ui::set_reduced_motion(Some(false))
+  let expanded = signals::signal(false)
+  let init_keys : Array[String] = []
+  for i in 0..<60 {
+    init_keys.push(vhk_row_key(i))
+  }
+  let keys_sig = signals::signal(init_keys)
+  let sc = view::Scroll::new()
+  let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys_sig.get() },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              rows.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).focusable(view::Live::Is(true)).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("small put: missing view tree") }
+  let k56 = vhk_row_key(56)
+  guard collections::ordered_map_get_mapkey(rows, k56) is Some(row56) else { halt::saying("small put: missing row 56") }
+  vhk_ok(tree.focus_to(Some(row56.id())), "small put: failed to focus row 56")
+  t.frame()
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  t.frame()
+  for extra in 60..<62 {
+    let next_keys = keys_sig.get().copy()
+    next_keys.push(vhk_row_key(extra))
+    keys_sig.set(next_keys)
+    t.frame()
+  }
+  vhk_ok((sc.at(tree) - 2600.0).abs() < 0.5, "small put setup: expected top=2600, got \{sc.at(tree)}")
+  vhk_ok(!sc.at_foot_now(), "small put setup: expected off-foot after appending rows 60..61")
+  for i in 47..<52 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "small put setup: \{k} should remain visible before explicit put")
+  }
+  // Small explicit Scroll::put stays inside old [2350, 3000) bounds if trans_at_foot fails to flip;
+  // once flipped off-foot, keepalive becomes [2595, 3235) so newly appended rows 60..61 must mount and draw.
+  t.by_hand(fn() {
+    sc.put(2595.0)
+  })
+  for f in 0..<2 {
+    t.frame()
+    vhk_ok((sc.at(tree) - 2595.0).abs() < 0.5, "small put f\{f}: expected top=2595, got \{sc.at(tree)}")
+    vhk_ok(!sc.at_foot_now(), "small put f\{f}: expected off-foot")
+    for i in 60..<62 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows, k), "small put f\{f}: \{k} must be mounted and visible after explicit put")
+      vhk_ok(t.drawn_of(k) is Some(_), "small put f\{f}: \{k} must be drawn after explicit put")
+    }
+  }
+  t.run_for(250.0)
+  vhk_ok((sc.at(tree) - 2595.0).abs() < 0.5, "small put settled: expected top=2595, got \{sc.at(tree)}")
+  for i in 60..<62 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(rows, k), "small put settled: \{k} outside final real vh=400 should recycle")
+  }
+  for i in 51..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "small put settled: \{k} should remain visible")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink to zero keeps follows=true rows alive until settle and avoids churn on reversal" {
+  ui::set_reduced_motion(Some(false))
+  let keys : Array[String] = []
+  for i in 0..<60 {
+    keys.push(vhk_row_key(i))
+  }
+  // Case A: header expands to the full window height (760), shrinking list vh 640 -> 0.
+  let expanded = signals::signal(false)
+  let sc = view::Scroll::new()
+  let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 760.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates.v = creates.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              rows.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  for i in 47..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(rows, k), "zero vh initial: \{k} should be visible")
+    vhk_ok(t.drawn_of(k) is Some(_), "zero vh initial: \{k} should be drawn")
+  }
+  let creates_before = creates.v
+  t.by_hand(fn() {
+    view::transition(fn() {
+      expanded.set(true)
+    })
+  })
+  for f in 0..<13 {
+    t.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows, k), "zero vh frame \{f}: \{k} hidden/unmounted prematurely")
+      vhk_ok(t.drawn_of(k) is Some(_), "zero vh frame \{f}: \{k} stopped drawing prematurely")
+    }
+  }
+  vhk_ok(creates.v == creates_before, "zero vh shrink recreated rows: \{creates_before} -> \{creates.v}")
+  t.run_for(200.0)
+  vhk_ok(vhk_active_rows(rows) == 0, "zero vh settled: expected 0 active rows, got \{vhk_active_rows(rows)}")
+  for i in 47..<60 {
+    let k = vhk_row_key(i)
+    vhk_ok(!vhk_row_visible(rows, k), "zero vh settled: \{k} should be recycled")
+    vhk_ok(t.drawn_of(k) is Option::None, "zero vh settled: \{k} should not be drawn")
+  }
+  t.dispose()
+
+  // Case B: reverse back to 640 after 2 frames with zero recreate/reuse churn.
+  let expanded2 = signals::signal(false)
+  let rev2 = signals::signal(false)
+  let sc2 = view::Scroll::new()
+  let rows2 : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let creates2 = signals::ref_new(0)
+  let reuses2 = signals::ref_new(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded2.get() }, spec_of=fn(_a, _b) {
+      if rev2.untracked() {
+        motion_spring(0.24, bounce=0.0)
+      } else {
+        tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      }
+    })
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded2.get() { 760.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc2,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          creates2.v = creates2.v + 1
+          let cur_k = signals::ref_new(signals::untracked(key_by))
+          rows2.set(cur_k.v, row)
+          row.reacts(key_by, fn(next_k : String) {
+            if next_k != cur_k.v {
+              reuses2.v = reuses2.v + 1
+              rows2.remove(cur_k.v) |> ignore
+              cur_k.v = next_k
+              rows2.set(next_k, row)
+            }
+          }, at_start=false)
+          |> ignore
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t2.motion = ui::MotionJudged::Count
+  t2.run_for(300.0)
+  let creates2_before = creates2.v
+  let reuses2_before = reuses2.v
+  t2.by_hand(fn() {
+    view::transition(fn() {
+      expanded2.set(true)
+    })
+  })
+  t2.frame()
+  t2.frame()
+  t2.by_hand(fn() {
+    rev2.set(true)
+    view::transition(fn() {
+      expanded2.set(false)
+    })
+  })
+  for f in 0..<20 {
+    t2.frame()
+    for i in 47..<60 {
+      let k = vhk_row_key(i)
+      vhk_ok(vhk_row_visible(rows2, k), "zero vh reversal frame \{f}: \{k} hidden/unmounted")
+      vhk_ok(t2.drawn_of(k) is Some(_), "zero vh reversal frame \{f}: \{k} stopped drawing")
+    }
+  }
+  vhk_ok(creates2.v == creates2_before, "zero vh reversal recreated rows: \{creates2_before} -> \{creates2.v}")
+  vhk_ok(reuses2.v == reuses2_before, "zero vh reversal reused rows: \{reuses2_before} -> \{reuses2.v}")
+  t2.run_for(250.0)
+  vhk_ok(vhk_active_rows(rows2) == 13, "zero vh reversal settled active rows expected 13, got \{vhk_active_rows(rows2)}")
+  t2.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with row_holds, active ways, and budget yield matches full fill end window" {
+  ui::set_reduced_motion(Some(false))
+  // Run both deferred-budgeted (set_deferred_reveal_geom) and unbudgeted (full fill) variants.
+  for budgeted in [true, false] {
+    let expanded = signals::signal(false)
+    let init_keys : Array[Int] = []
+    for i in 0..<21 {
+      init_keys.push(i)
+    }
+    init_keys.push(23)
+    let keys_sig = signals::signal(init_keys)
+    let sc = view::Scroll::new()
+    let row20_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let row23_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tree = view::Tree::new(fn(root : view::View) {
+      let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.box(fn(fav : view::View) -> Unit {
+        let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) }))
+        m.reshapes(fav)
+      })
+      let _ = root.box(fn(wrap : view::View) -> Unit {
+        let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+        let _ = wrap.scrolls_reused(
+          sc,
+          fn() { keys_sig.get() },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            let k0 = signals::untracked(key_by)
+            let h_sig = view::Live::By(fn() { Some(if key_by() == 19 { 270.0 } else { 90.0 }) })
+            if k0 == 20 {
+              row20_ref.v = Some(row)
+            } else if k0 == 23 {
+              row23_ref.v = Some(row)
+            }
+            row.reacts(key_by, fn(nk) {
+              if nk == 20 {
+                row20_ref.v = Some(row)
+              } else if nk == 23 {
+                row23_ref.v = Some(row)
+              }
+            }, at_start=false)
+            |> ignore
+            let _ = row.height(h_sig).focusable(view::Live::Is(true))
+            let _ = row.words(view::Live::By(fn() { "Row \{key_by()}" }))
+          },
+          reuses=fn(_) { true },
+          est=90.0,
+          slop=0.0,
+          at_once=false,
+          follows=fn() { true },
+          comes=fn(_) { false },
+          goes=fn(k) { k == 19 },
+          goes_way=fn(k) {
+            if k == 19 {
+              Some((240.0, fn(p) { p }))
+            } else {
+              Option::None
+            }
+          },
+          keep_alive=fn() { [23] },
+        )
+        m.reshapes(wrap)
+      })
+    })
+    // Initial layout at foot: 0..18 (90 each = 1710), 19 (270 -> 1980), 20 (90 -> 2070), 23 (90 -> 2160); vh=640, top=1520.
+    tree.frame(320.0, 760.0, now=0.0)
+    tree.frame(320.0, 760.0, now=16.0)
+    guard (row20_ref.v, row23_ref.v) is (Some(row20), Some(row23)) else {
+      halt::saying("ways true-foot (budgeted=\{budgeted}): missing row 20 or 23")
+    }
+    let id23 = row23.id()
+    vhk_ok(tree.focus_to(Some(row20.id())), "ways true-foot (budgeted=\{budgeted}): failed to focus row 20")
+    tree.frame(320.0, 760.0, now=32.0)
+    vhk_ok(sc.at_foot_now(), "ways true-foot (budgeted=\{budgeted}): expected foot-anchored before shrink, top=\{sc.at(tree)} most=\{sc.most()}")
+    vhk_ok(tree.drawn_one(id23) is Some(_), "ways true-foot (budgeted=\{budgeted}): row 23 should be drawn initially")
+    // Shrink vh 640 -> 400 while focused on row 20 (1980..2070): top becomes 1760, trans_vh=640, trans_at_foot=true.
+    view::transition(fn() {
+      expanded.set(true)
+    })
+    tree.frame(320.0, 760.0, now=48.0)
+    vhk_ok(sc.at_foot_now(), "ways true-foot (budgeted=\{budgeted}): expected foot-anchored after shrink, top=\{sc.at(tree)} most=\{sc.most()}")
+    vhk_ok((sc.at(tree) - 1760.0).abs() < 0.5, "ways true-foot (budgeted=\{budgeted}): expected top=1760, got \{sc.at(tree)}")
+    // Insert 5 rows (21,22,24,25,26 = 450px) between row 20 and row 23 while row 20 is focused:
+    // top stays 1760 (off-foot), trans_at_foot stays true, and keep_alive row 23 (2520..2610) becomes mounted & hidden.
+    let mid_keys : Array[Int] = []
+    for i in 0..<21 {
+      mid_keys.push(i)
+    }
+    mid_keys.push(21)
+    mid_keys.push(22)
+    mid_keys.push(24)
+    mid_keys.push(25)
+    mid_keys.push(26)
+    mid_keys.push(23)
+    keys_sig.set(mid_keys)
+    tree.frame(320.0, 760.0, now=52.0)
+    vhk_ok(!sc.at_foot_now(), "ways true-foot (budgeted=\{budgeted}): expected off-foot after inserting below focus")
+    vhk_ok((sc.at(tree) - 1760.0).abs() < 0.5, "ways true-foot (budgeted=\{budgeted}): expected top=1760 after insert, got \{sc.at(tree)}")
+    vhk_ok(row23.alive() && tree.drawn_one(id23) is Option::None, "ways true-foot (budgeted=\{budgeted}): row 23 should be mounted and hidden before ways frame")
+    // Now remove leaving row 19 (270px) and insert unmounted row 27 (90px) right after row 20 (inside [1520, 2160) to trigger budget yield):
+    // - all: whole=2700, most=2300, top=1760 -> off-foot (end_at_foot=false), trans_at_foot stays true.
+    // - end: whole=2430, most_end=2030, true end_top <= 1760 -> end span excludes row 23 at 2340..2430.
+    //   Forcing end_top=most_end (2030) via keep_at_foot would give [1790, 2430) and wrongly reveal row 23.
+    let next_keys : Array[Int] = []
+    for i in 0..<19 {
+      next_keys.push(i)
+    }
+    next_keys.push(20)
+    next_keys.push(27)
+    next_keys.push(21)
+    next_keys.push(22)
+    next_keys.push(24)
+    next_keys.push(25)
+    next_keys.push(26)
+    next_keys.push(23)
+    if budgeted {
+      tree.begin_frame_budget(1.0, fn() { 2.0 })
+      tree.set_frame_defer_hydration(true)
+    }
+    keys_sig.set(next_keys)
+    tree.frame(320.0, 760.0, now=64.0)
+    if budgeted {
+      vhk_ok(tree.has_deferred_fills(), "ways true-foot (budgeted=true): expected deferred fill")
+    }
+    vhk_ok(!sc.at_foot_now(), "ways true-foot (budgeted=\{budgeted}): expected off-foot during ways frame")
+    vhk_ok(row23.alive(), "ways true-foot (budgeted=\{budgeted}): keep_alive row 23 must stay mounted")
+    vhk_ok(tree.drawn_one(id23) is Option::None, "ways true-foot (budgeted=\{budgeted}): row 23 outside true end window must stay hidden")
+    if budgeted {
+      tree.end_frame_budget()
+    }
+    tree.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink at foot keeps rows alive on put(most) and put(most+1) while off-foot put flips" {
+  ui::set_reduced_motion(Some(false))
+  let keys : Array[String] = []
+  for i in 0..<60 {
+    keys.push(vhk_row_key(i))
+  }
+  for delta in [0.0, 1.0] {
+    let expanded = signals::signal(false)
+    let sc = view::Scroll::new()
+    let rows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+    let creates = signals::ref_new(0)
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.box(fn(fav : view::View) -> Unit {
+        let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+        m.reshapes(fav)
+      })
+      let _ = root.box(fn(wrap : view::View) -> Unit {
+        let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+        let _ = wrap.scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : view::View, key_by : () -> String) -> Unit {
+            creates.v = creates.v + 1
+            let cur_k = signals::ref_new(signals::untracked(key_by))
+            rows.set(cur_k.v, row)
+            row.reacts(key_by, fn(next_k : String) {
+              if next_k != cur_k.v {
+                rows.remove(cur_k.v) |> ignore
+                cur_k.v = next_k
+                rows.set(next_k, row)
+              }
+            }, at_start=false)
+            |> ignore
+            let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+          },
+          reuses=fn(_) { true },
+          est=50.0,
+          slop=0.0,
+          at_once=true,
+          follows=fn() { true },
+        )
+        m.reshapes(wrap)
+      })
+    }, w=320.0, h=760.0)
+    t.motion = ui::MotionJudged::Count
+    t.run_for(300.0)
+    guard ui::view_tree() is Some(tree) else { halt::saying("put at most (delta=\{delta}): missing view tree") }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        expanded.set(true)
+      })
+    })
+    t.frame()
+    let creates_before = creates.v
+    t.by_hand(fn() {
+      sc.put(sc.most() + delta)
+    })
+    t.frame()
+    let initial = vhk_active_rows(rows)
+    t.frame()
+    let after = vhk_active_rows(rows)
+    vhk_ok(sc.at_foot_now(), "put at most (delta=\{delta}): expected at_foot_now(), top=\{sc.at(tree)} most=\{sc.most()}")
+    vhk_ok(initial >= 13 && after >= 13, "put at most (delta=\{delta}): expected >=13 active rows, got \{initial}->\{after}")
+    vhk_ok(t.drawn_of(vhk_row_key(47)) is Some(_), "put at most (delta=\{delta}): row 47 must remain drawn")
+    t.by_hand(fn() {
+      view::transition(fn() {
+        expanded.set(false)
+      })
+    })
+    t.frame()
+    t.frame()
+    vhk_ok(creates.v == creates_before, "put at most (delta=\{delta}): reversal recreated rows \{creates_before} -> \{creates.v}")
+    t.dispose()
+  }
+  // Control: explicit off-foot put(2595) while most=2700 still flips direction off-foot.
+  let expanded_off = signals::signal(false)
+  let sc_off = view::Scroll::new()
+  let t_off = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { expanded_off.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.box(fn(fav : view::View) -> Unit {
+      let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded_off.get() { 360.0 } else { 120.0 }) })).ground(view::Live::Is(0x20242CFFL))
+      m.reshapes(fav)
+    })
+    let _ = root.box(fn(wrap : view::View) -> Unit {
+      let _ = wrap.fill().min_height(view::Live::Is(Some(0.0))).ground(view::Live::Is(0x181A20FFL))
+      let _ = wrap.scrolls_reused(
+        sc_off,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> String) -> Unit {
+          let _ = row.height(view::Live::Is(Some(50.0))).row(view::Live::Is(true))
+          let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+        },
+        reuses=fn(_) { true },
+        est=50.0,
+        slop=0.0,
+        at_once=true,
+        follows=fn() { true },
+      )
+      m.reshapes(wrap)
+    })
+  }, w=320.0, h=760.0)
+  t_off.run_for(300.0)
+  t_off.by_hand(fn() {
+    view::transition(fn() {
+      expanded_off.set(true)
+    })
+  })
+  t_off.frame()
+  t_off.by_hand(fn() {
+    sc_off.put(2595.0)
+  })
+  t_off.frame()
+  vhk_ok(!sc_off.at_foot_now(), "put off-foot control: expected off-foot after put(2595)")
+  t_off.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink keeps drawn_off keep_alive row visible until settle for 640->400 and 640->0" {
+  ui::set_reduced_motion(Some(false))
+  for hh in [360.0, 760.0] {
+    let expanded = signals::signal(false)
+    let sc = view::Scroll::new()
+    let keys : Array[Int] = []
+    for i in 0..<20 {
+      keys.push(i)
+    }
+    let row8_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let control : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tree = view::Tree::new(fn(root : view::View) {
+      let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.box(fn(fav : view::View) -> Unit {
+        let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { hh } else { 120.0 }) }))
+        m.reshapes(fav)
+      })
+      let _ = root.box(fn(wrap : view::View) -> Unit {
+        let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+        let _ = wrap.scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            let k0 = signals::untracked(key_by)
+            if k0 == 8 {
+              row8_ref.v = Some(row)
+            }
+            if k0 == 6 {
+              control.v = Some(row)
+            }
+            row.reacts(key_by, fn(nk) {
+              if nk == 8 {
+                row8_ref.v = Some(row)
+              }
+              if nk == 6 {
+                control.v = Some(row)
+              }
+            }, at_start=false)
+            |> ignore
+            let _ = row.drawn_off(view::Live::By(fn() { if key_by() == 8 { (120.0, -180.0) } else { (0.0, 0.0) } }))
+            let _ = row.height(view::Live::Is(Some(90.0)))
+            let _ = row.words(view::Live::Is("Row \{k0}"))
+          },
+          reuses=fn(_) { true },
+          est=90.0,
+          slop=0.0,
+          at_once=true,
+          keep_alive=fn() { [6, 8] },
+        )
+        m.reshapes(wrap)
+        m.moves_with(wrap)
+      })
+    })
+    tree.frame(320.0, 760.0, now=0.0)
+    sc.put(400.0)
+    tree.frame(320.0, 760.0, now=16.0)
+    sc.put(0.0)
+    tree.frame(320.0, 760.0, now=32.0)
+    guard (row8_ref.v, control.v) is (Some(row8), Some(c)) else { halt::saying("drawn_off (hh=\{hh}): missing row 8 or control row 6") }
+    let id8 = row8.id()
+    vhk_ok(tree.drawn_one(id8) is Some(_), "drawn_off (hh=\{hh}): row 8 should be visible before shrink")
+    guard (tree.drawn_one(c.id()), tree.drawn_one(id8)) is (Some(d6), Some(d8)) else { halt::saying("drawn_off (hh=\{hh}): missing drawn rects") }
+    vhk_ok((d8.2 - d6.2).abs() < 0.1, "drawn_off (hh=\{hh}): row 6 and 8 should align before shrink")
+    view::transition(fn() {
+      expanded.set(true)
+    })
+    tree.frame(320.0, 760.0, now=48.0)
+    let first = tree.drawn_one(id8) is Some(_)
+    let hid = row8.is_spare_hidden()
+    tree.frame(320.0, 760.0, now=64.0)
+    let next = tree.drawn_one(id8) is Some(_)
+    tree.frame(320.0, 760.0, now=420.0)
+    let last = tree.drawn_one(id8) is Some(_)
+    vhk_ok(first && !hid && next && !last, "drawn_off (hh=\{hh}): expected first=true hid=false next=true last=false, got first=\{first} hid=\{hid} next=\{next} last=\{last}")
+    vhk_ok(row8.alive(), "drawn_off (hh=\{hh}): keep_alive row 8 must remain mounted after settle")
+    tree.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink with pre-insert, mid-insert, leaving ways, and budget yield matches full fill" {
+  ui::set_reduced_motion(Some(false))
+  let results : Array[Bool] = []
+  let yield_seen = signals::ref_new(false)
+  for budgeted in [true, false] {
+    let expanded = signals::signal(false)
+    let init_keys : Array[Int] = []
+    for i in 0..<21 {
+      init_keys.push(i)
+    }
+    init_keys.push(23)
+    let keys_sig = signals::signal(init_keys)
+    let sc = view::Scroll::new()
+    let row20_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let row23_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tree = view::Tree::new(fn(root : view::View) {
+      let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.box(fn(fav : view::View) -> Unit {
+        let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) }))
+        m.reshapes(fav)
+      })
+      let _ = root.box(fn(wrap : view::View) -> Unit {
+        let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+        let _ = wrap.scrolls_reused(
+          sc,
+          fn() { keys_sig.get() },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            let k0 = signals::untracked(key_by)
+            let h_sig = view::Live::By(fn() { Some(if key_by() == 19 { 270.0 } else { 90.0 }) })
+            if k0 == 20 {
+              row20_ref.v = Some(row)
+            } else if k0 == 23 {
+              row23_ref.v = Some(row)
+            }
+            row.reacts(key_by, fn(nk) {
+              if nk == 20 {
+                row20_ref.v = Some(row)
+              } else if nk == 23 {
+                row23_ref.v = Some(row)
+              }
+            }, at_start=false)
+            |> ignore
+            let _ = row.height(h_sig).focusable(view::Live::Is(true))
+            let _ = row.words(view::Live::By(fn() { "Row \{key_by()}" }))
+          },
+          reuses=fn(_) { true },
+          est=90.0,
+          slop=0.0,
+          at_once=false,
+          follows=fn() { true },
+          comes=fn(_) { false },
+          goes=fn(k) { k == 19 },
+          goes_way=fn(k) {
+            if k == 19 {
+              Some((240.0, fn(p) { p }))
+            } else {
+              Option::None
+            }
+          },
+          keep_alive=fn() { [23] },
+        )
+        m.reshapes(wrap)
+        m.moves_with(wrap)
+      })
+    })
+    tree.frame(320.0, 760.0, now=0.0)
+    tree.frame(320.0, 760.0, now=16.0)
+    guard (row20_ref.v, row23_ref.v) is (Some(row20), Some(row23)) else { halt::saying("ssot end (budgeted=\{budgeted}): missing row 20 or 23") }
+    let id23 = row23.id()
+    vhk_ok(tree.focus_to(Some(row20.id())), "ssot end (budgeted=\{budgeted}): failed to focus row 20")
+    tree.frame(320.0, 760.0, now=32.0)
+    view::transition(fn() {
+      expanded.set(true)
+    })
+    tree.frame(320.0, 760.0, now=48.0)
+    let mid_keys : Array[Int] = []
+    for i in 0..<21 {
+      mid_keys.push(i)
+    }
+    mid_keys.push(30)
+    mid_keys.push(31)
+    mid_keys.push(23)
+    keys_sig.set(mid_keys)
+    tree.frame(320.0, 760.0, now=52.0)
+    let next_keys : Array[Int] = [90, 91]
+    for i in 0..<19 {
+      next_keys.push(i)
+    }
+    next_keys.push(20)
+    next_keys.push(27)
+    next_keys.push(30)
+    next_keys.push(31)
+    next_keys.push(23)
+    if budgeted {
+      tree.begin_frame_budget(1.0, fn() { 2.0 })
+      tree.set_frame_defer_hydration(true)
+    }
+    keys_sig.set(next_keys)
+    tree.frame(320.0, 760.0, now=64.0)
+    if budgeted {
+      yield_seen.v = tree.has_deferred_fills()
+    }
+    let vis_64 = tree.drawn_one(id23) is Some(_)
+    results.push(vis_64)
+    if budgeted {
+      tree.end_frame_budget()
+    }
+    for ts in [65.0, 80.0, 320.0] {
+      tree.frame(320.0, 760.0, now=ts)
+      results.push(tree.drawn_one(id23) is Some(_))
+    }
+    tree.dispose()
+  }
+  vhk_ok(yield_seen.v, "ssot end: expected deferred fill on budgeted frame")
+  vhk_ok(results[0] == results[4], "ssot end t=64 mismatch: budgeted=\{results[0]} full=\{results[4]}")
+  vhk_ok(results[1] == results[5], "ssot end t=65 mismatch: budgeted=\{results[1]} full=\{results[5]}")
+  vhk_ok(results[2] == results[6], "ssot end t=80 mismatch: budgeted=\{results[2]} full=\{results[6]}")
+  vhk_ok(results[3] == results[7], "ssot end t=320 mismatch: budgeted=\{results[3]} full=\{results[7]}")
+  ui::set_reduced_motion(None)
+}
+
+test "moves_for vh shrink settled small scroll reveals drawn_off keep_alive row" {
+  ui::set_reduced_motion(Some(false))
+  for scroll_to in [4.0, 8.0, 45.0, 55.0] {
+    let expanded = signals::signal(false)
+    let sc = view::Scroll::new()
+    let keys : Array[Int] = []
+    for i in 0..<20 {
+      keys.push(i)
+    }
+    let row8_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tree = view::Tree::new(fn(root : view::View) {
+      let m = moves_for(root, fn() { expanded.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.box(fn(fav : view::View) -> Unit {
+        let _ = fav.width(view::Live::Is(Some(320.0))).height(view::Live::By(fn() { Some(if expanded.get() { 360.0 } else { 120.0 }) }))
+        m.reshapes(fav)
+      })
+      let _ = root.box(fn(wrap : view::View) -> Unit {
+        let _ = wrap.fill().min_height(view::Live::Is(Some(0.0)))
+        let _ = wrap.scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            let k0 = signals::untracked(key_by)
+            if k0 == 8 {
+              row8_ref.v = Some(row)
+            }
+            row.reacts(key_by, fn(nk) {
+              if nk == 8 {
+                row8_ref.v = Some(row)
+              }
+            }, at_start=false)
+            |> ignore
+            let _ = row.drawn_off(view::Live::By(fn() { if key_by() == 8 { (120.0, -316.0) } else { (0.0, 0.0) } }))
+            let _ = row.height(view::Live::Is(Some(90.0)))
+            let _ = row.words(view::Live::Is("Row \{k0}"))
+          },
+          reuses=fn(_) { true },
+          est=90.0,
+          slop=0.0,
+          at_once=true,
+          keep_alive=fn() { [6, 8] },
+        )
+        m.reshapes(wrap)
+        m.moves_with(wrap)
+      })
+    })
+    tree.frame(320.0, 760.0, now=0.0)
+    sc.put(400.0)
+    tree.frame(320.0, 760.0, now=16.0)
+    sc.put(0.0)
+    tree.frame(320.0, 760.0, now=32.0)
+    guard row8_ref.v is Some(row8) else { halt::saying("post settle (x=\{scroll_to}): row 8 missing") }
+    let id = row8.id()
+    vhk_ok(tree.drawn_one(id) is Some(_), "post settle (x=\{scroll_to}): row 8 must be visible before shrink")
+    view::transition(fn() {
+      expanded.set(true)
+    })
+    tree.frame(320.0, 760.0, now=48.0)
+    tree.frame(320.0, 760.0, now=64.0)
+    tree.frame(320.0, 760.0, now=420.0)
+    vhk_ok(row8.alive() && tree.drawn_one(id) is Option::None, "post settle (x=\{scroll_to}): expected hidden after settle")
+    sc.put(scroll_to)
+    tree.frame(320.0, 760.0, now=436.0)
+    let off = sc.at(tree)
+    let vis1 = tree.drawn_one(id) is Some(_)
+    let hid1 = row8.is_spare_hidden()
+    tree.frame(320.0, 760.0, now=460.0)
+    let vis2 = tree.drawn_one(id) is Some(_)
+    let should = 404.0 - off < 400.0
+    vhk_ok(vis1 == should && vis2 == should && hid1 != should, "post settle (x=\{scroll_to}): off=\{off} should=\{should} vis1=\{vis1} vis2=\{vis2} hid1=\{hid1}")
+    tree.dispose()
+  }
+  ui::set_reduced_motion(None)
+}

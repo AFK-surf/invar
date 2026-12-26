@@ -19,9 +19,8 @@ fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
     Some(ends) if ends(n.flex.width, n.flex.height) > t => return true
     _ => ()
   }
-  match self.carried_ends(q) {
-    Some(ends) if signals::untracked(ends) > t => return true
-    _ => ()
+  if self.carried_active_at(q, t) {
+    return true
   }
   if n.interact.motion.lift is Some(_) {
     for f in self.flights {
@@ -97,6 +96,60 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
 }
 
 ///|
+/// Latest finite active transition end (> `t`) along node `at` and its ancestor chain, or `0.0` if none.
+/// Scans only own/ancestor ways (never siblings) so virtualized lists can keep rows mounted while an ancestor moves.
+fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> Double {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let mut best = 0.0
+  let mut q = at
+  let mut steps = 0
+  while q >= 0 && q < self.nodes.length() && steps < 256 {
+    steps = steps + 1
+    let n = self.nodes[q]
+    let come_e = n.flex.style.come_ends()
+    if come_e == come_e && come_e < inf && come_e > t && come_e > best {
+      best = come_e
+    }
+    match n.interact.motion.moved_ends {
+      Some(ends) => {
+        let e = ends(n.flex.width, n.flex.height)
+        if e == e && e < inf && e > t && e > best {
+          best = e
+        }
+      }
+      Option::None => ()
+    }
+    match collections::ordered_map_get_mapkey(self.carried, q) {
+      Some((g, es)) if q < self.nodes.length() && self.nodes[q].gen() == g => {
+        for entry in es {
+          let e = signals::untracked(entry.ends)
+          if e == e && e < inf && e > t && e > best {
+            best = e
+          }
+        }
+      }
+      _ => ()
+    }
+    if n.interact.motion.lift is Some(_) {
+      for f in self.flights {
+        if f.node.at == q {
+          let e = f.start + f.dur
+          if e == e && e < inf && e > t && e > best {
+            best = e
+          }
+        }
+      }
+    }
+    q = if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
+      self.over_holder(q, -1)
+    } else {
+      n.parent()
+    }
+  }
+  best
+}
+
+///|
 // memoized comes_end_flow helper backed by PerfAux epoch cache
 fn Tree::comes_end_flow_cached(self : Tree, aux : PerfAux, ep : Int, at : Int) -> Double {
   if at < aux.comes_flow_seen.length() && aux.comes_flow_seen[at] == ep {
@@ -137,22 +190,37 @@ fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
 }
 
 ///|
-/// Node `self` carried, with what it holds, by a way over at `ends` (-1 at rest): what was said of it before put by
-/// this, let go of with the node.
+/// One registered carry motion on a node (View::carried_by).
+struct CarryEntry {
+  ends : () -> Double
+}
+
+///|
+/// Node `self` carried, with what it holds, by a way over at `ends` (-1 at rest): multiple carries registered on the
+/// same live making of the node aggregate by latest end, each removed when its owning view is let go.
 fn View::carried_by(self : View, ends : () -> Double) -> Unit {
   guard self.live() is Some(n) else { return }
   let m = self.tree.carried
   let gen = n.gen()
-  let said = match collections::ordered_map_get_mapkey(m, self.at) {
-    Some((g, _)) => g == gen
-    Option::None => false
-  }
-  m.set(self.at, (gen, ends))
-  guard !said else { return }
   let at = self.at
+  let entry = CarryEntry::{ ends }
+  match collections::ordered_map_get_mapkey(m, at) {
+    Some((g, es)) if g == gen => es.push(entry)
+    _ => m.set(at, (gen, [entry]))
+  }
   self.owns(fn() {
     match collections::ordered_map_get_mapkey(m, at) {
-      Some((g, _)) if g == gen => m.remove(at)
+      Some((g, es)) if g == gen => {
+        for i in 0..<es.length() {
+          if physical_equal(es[i], entry) {
+            collections::arr_remove(es, i)
+            break
+          }
+        }
+        if es.is_empty() {
+          m.remove(at)
+        }
+      }
       _ => ()
     }
   })
@@ -160,10 +228,17 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
 }
 
 ///|
-/// When the way carrying node `at` as it is now is over (Tree::on_way_at): none where none was said of this making of it.
-fn Tree::carried_ends(self : Tree, at : Int) -> Option[() -> Double] {
+/// Whether any carry motion registered on this making of node `at` ends after `t` (Tree::on_way_at).
+fn Tree::carried_active_at(self : Tree, at : Int, t : Double) -> Bool {
   match collections::ordered_map_get_mapkey(self.carried, at) {
-    Some((g, ends)) if at < self.nodes.length() && self.nodes[at].gen() == g => Some(ends)
-    _ => Option::None
+    Some((g, es)) if at >= 0 && at < self.nodes.length() && self.nodes[at].gen() == g => {
+      for entry in es {
+        if signals::untracked(entry.ends) > t {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
   }
 }

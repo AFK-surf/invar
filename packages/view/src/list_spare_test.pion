@@ -1371,3 +1371,61 @@ test "list_window keep_alive: sibling children use drawn_off envelope and pure h
   let _ = check.step("sibling settled hidden")
   tree.dispose()
 }
+
+test "keep_alive drawn_off row reveals and hits on in-buffer scroll without relayout" {
+  let keys : Array[Int] = collections::arr_makei(26, fn(i) { i })
+  for late_off in [false, true] {
+    let s = Scroll::list()
+    let row17_off : signals::Signal[(Double, Double)] = signals::signal((0.0, 0.0))
+    let row17_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.width(240.0).height(676.0)
+      root.scrolls_reused(
+        s,
+        fn() { keys },
+        fn(row : View, k : () -> Int) {
+          let idx = k()
+          let h = if idx == 0 { 52.0 } else { 40.0 }
+          row.height(h).says(Live::Is(Some(said(Role::Button, label="Row \{idx}")))).on_press(fn() { }).words("Row \{idx}")
+          if idx == 17 {
+            row17_ref.v = Some(row)
+            row.drawn_off(row17_off)
+          }
+        },
+        est=40.0,
+        at_once=true,
+        keep_alive=fn() { [17, 20] },
+      )
+      |> ignore
+    })
+    tree.frame(240.0, 676.0, now=0.0)
+    let r17 = collections::opt_unwrap(row17_ref.v)
+    let id17 = r17.id()
+    let slot17_at = tree.nodes[id17.at].parent()
+    row17_off.set(if late_off { (0.0, 0.0) } else { (0.0, -12.0) })
+    tree.frame(240.0, 676.0, now=16.0)
+    if tree.drawn_one(id17).is_some() {
+      abort("late_off=\{late_off}: row 17 should start hidden before scroll")
+    }
+    let laids_before = tree.laids
+    s.put(8.0)
+    tree.frame(240.0, 676.0, now=32.0)
+    if late_off {
+      row17_off.set((0.0, -12.0))
+      tree.frame(240.0, 676.0, now=48.0)
+    }
+    let drawn = tree.drawn_one(id17).is_some()
+    let hidden = tree.nodes[slot17_at].draw_flag(node_spare_hidden)
+    let hit = tree.target_at(20.0, 675.0) == Target::Pressed(id17)
+    if !drawn || hidden || !hit || tree.laids != laids_before {
+      abort("late_off=\{late_off}: expected drawn=true hidden=false hit=true laids=\{laids_before}, got drawn=\{drawn} hidden=\{hidden} hit=\{hit} laids=\{tree.laids}")
+    }
+    // Scrolling back up to 0 hides row 17 again without relayout.
+    s.put(0.0)
+    tree.frame(240.0, 676.0, now=64.0)
+    if tree.drawn_one(id17).is_some() || !tree.nodes[slot17_at].draw_flag(node_spare_hidden) || tree.target_at(20.0, 675.0) == Target::Pressed(id17) {
+      abort("late_off=\{late_off}: expected row 17 hidden again at x=0")
+    }
+    tree.dispose()
+  }
+}
