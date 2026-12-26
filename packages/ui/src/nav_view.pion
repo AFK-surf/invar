@@ -452,7 +452,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
           nav_veils.remove(pv_id)
           nav_veil_looks.remove(pv_id)
           nav_clips.remove(pv_id)
-          let here = nav.has_active_serial(k) ||
+          let here = nav.has_active_serial_now(k) ||
           (nav.leaving is Some(e) && e.serial == k) ||
           (nav.swap_out is Some(e) && e.serial == k)
           if !here {
@@ -547,7 +547,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         }
         kept
       },
-      keeps_holds=fn(k) { nav.has_active_serial(k) },
+      keeps_holds=fn(k) { nav.has_active_serial_now(k) },
       loc="src/ui/nav_view.pion:253:5@ui",
     )
   })
@@ -676,6 +676,8 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
       Some(h) if physical_equal(h, hosted) => nav.hosted = Option::None
       _ => ()
     }
+    // (its shelf and its kept left went with this node just before, nav_view's: told once it is all so)
+    nav.told()
   })
   |> ignore
 }
@@ -687,7 +689,7 @@ fn Nav::held_by[P](self : Nav[P], s : view::View, room : () -> (Double, Double),
 /// push_over) sliding in once `ready` says it has what it shows, `most` ms after it was pushed at the latest, a page put
 /// in place not waited for here (what shows in place, the view's owner's: Nav::flat_keep).
 pub fn Nav::held_over[P](self : Nav[P], s : view::View, ready : (P) -> Bool, most : Double) -> Unit {
-  self.held_by(s, fn() { (self.room_w, self.room_h) }, Some(fn(p) { !self.top_over() || ready(p) }), most)
+  self.held_by(s, fn() { (self.room_w, self.room_h) }, Some(fn(p) { !self.top_over_now() || ready(p) }), most)
 }
 
 ///|

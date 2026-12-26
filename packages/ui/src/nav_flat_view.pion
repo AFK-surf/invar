@@ -176,7 +176,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
     // (the entries a node of it holds now: what left the stack with none, let go of as it stands, Nav::flat_gone)
     let held : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
     // (what is pushed over the page in place slides as a phone's, its wait and its slide at their causes)
-    nav.held_by(s, nav_view_laid_size_fn(s), Some(fn(p) { !nav.top_over() || over_ready(p) }), most)
+    nav.held_by(s, nav_view_laid_size_fn(s), Some(fn(p) { !nav.top_over_now() || over_ready(p) }), most)
     // (where it stands as a change left it, as a whole: told once each change is told whole, while it is held)
     // (what kind of page made once each of `keys` is, as what it is and what `made` reads to say so are now)
     let kinds_of = fn(keys : Array[Int]) {
@@ -315,7 +315,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
       fn() { seen.get().keys },
       nav_key_id,
       keeps=fn() { seen.get().kept },
-      keeps_holds=fn(k) { nav.has_active_serial(k) && !nav.waiting_taken_back(k) },
+      keeps_holds=fn(k) { nav.has_active_serial_now(k) && !nav.waiting_taken_back(k) },
       fn(pv, serial) {
         let k = serial.untracked()
         let drawn_at = fn() { pv.drawn_at() }
@@ -373,7 +373,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           nav_veils.remove(pv_id)
           nav_clips.remove(pv_id)
           held.remove(k)
-          let here = nav.has_active_serial(k) ||
+          let here = nav.has_active_serial_now(k) ||
           (nav.leaving is Some(e) && e.serial == k) ||
           (nav.flat_kept_entry() is Some(e) && e.serial == k)
           if !here {

@@ -472,6 +472,11 @@ pub fn Nav::set_shelf_serial_guard[P](self : Nav[P], guard_fn : Option[(Int) -> 
 /// Evict root-shelf entries whose serial satisfies `should_evict(serial)`, and cancel shelving for any in-flight
 /// `swap_out` root whose serial satisfies `should_evict(serial)` (without disturbing unrelated shelf entries).
 pub fn Nav::evict_shelf[P](self : Nav[P], should_evict : (Int) -> Bool) -> Unit {
+  told_once(fn() { self.evict_shelf_now(should_evict) })
+}
+
+///|
+fn Nav::evict_shelf_now[P](self : Nav[P], should_evict : (Int) -> Bool) -> Unit {
   let mut removed = false
   let kept : Array[NavPage[P]] = []
   for e in self.shelf {
@@ -508,6 +513,7 @@ pub fn Nav::evict_shelf[P](self : Nav[P], should_evict : (Int) -> Bool) -> Unit 
 ///|
 /// Serial of the outgoing root page currently in an in-flight `replace_tab` cross-transition, if any.
 pub fn Nav::swapping_out_serial[P](self : Nav[P]) -> Option[Int] {
+  self.swap_said.get()
   match self.swap_out { Some(e) => Some(e.serial); Option::None => Option::None }
 }
 
@@ -515,6 +521,13 @@ pub fn Nav::swapping_out_serial[P](self : Nav[P]) -> Option[Int] {
 /// Whether `serial` is currently on the active navigation stack (`self.pages` only; never `leaving`, `swap_out`,
 /// `shelf`, or `kept_left`).
 pub fn Nav::has_active_serial[P](self : Nav[P], serial : Int) -> Bool {
+  self.said.get()
+  self.has_active_serial_now(serial)
+}
+
+///|
+/// Parking or releasing an entry must not subscribe the caller to the stack it is changing.
+fn Nav::has_active_serial_now[P](self : Nav[P], serial : Int) -> Bool {
   for e in self.pages {
     if e.serial == serial { return true }
   }
@@ -570,7 +583,7 @@ fn Nav::parks_soon[P](self : Nav[P], serial : Int) -> Option[NavPage[P]] {
 /// what the entry holds may be kept for it; on_leave), as it would be were it let go, and its keyboard's focus given up. Whether it was kept; else it is the caller's to let go.
 fn Nav::try_park_left[P](self : Nav[P], e : NavPage[P]) -> Bool {
   // (one let go for good from the kept left, its leaving told, is never put by again)
-  if !e.shown_once || e.ended || e.told_left || self.has_active_serial(e.serial) {
+  if !e.shown_once || e.ended || e.told_left || self.has_active_serial_now(e.serial) {
     return false
   }
   guard self.keeps_left is Some(keeps) && keeps(e.page) is Some((key, kind)) else { return false }
@@ -745,12 +758,14 @@ pub fn Nav::under[P](self : Nav[P]) -> Option[P] {
 ///|
 /// Whether a page is moving (pushed, popped, followed by a finger).
 pub fn Nav::moving[P](self : Nav[P]) -> Bool {
+  self.shown.get()
   self.mode != 0
 }
 
 ///|
 /// How far the top page is off to the side now, in its widths.
 pub fn Nav::offset[P](self : Nav[P]) -> Double {
+  self.shown.get()
   if self.mode == 3 {
     self.finger.get() |> ignore
   }
@@ -967,7 +982,7 @@ fn Nav::settle[P](self : Nav[P]) -> Unit {
 fn Nav::stacked[P](self : Nav[P]) -> Bool {
   match self.leaving {
     Some(e) => e.over
-    Option::None => self.top_over()
+    Option::None => self.top_over_now()
   }
 }
 
@@ -1264,6 +1279,12 @@ pub fn Nav::top_waits[P](self : Nav[P]) -> Bool {
 ///|
 /// Whether the page on top was pushed over the one under it (Nav::push_over).
 pub fn Nav::top_over[P](self : Nav[P]) -> Bool {
+  self.said.get()
+  self.top_over_now()
+}
+
+///|
+fn Nav::top_over_now[P](self : Nav[P]) -> Bool {
   self.pages[self.pages.length() - 1].over
 }
 
@@ -1301,6 +1322,7 @@ pub fn Nav::become[P](self : Nav[P], page : P) -> Unit {
 ///|
 /// Whether the top page rose from the bottom (Nav::rise) and has not become another.
 pub fn Nav::risen[P](self : Nav[P]) -> Bool {
+  self.said.get()
   self.pages[self.pages.length() - 1].rise
 }
 
@@ -1469,6 +1491,9 @@ fn Nav::replace_kept_now[P : Eq](self : Nav[P], page : P) -> Unit {
 /// The serial of the entry on the shelf whose page is `page` (Nav::replace_kept), if one is: what putting it at the
 /// root takes back.
 pub fn Nav::shelved[P : Eq](self : Nav[P], page : P) -> Option[Int] {
+  self.said.get()
+  // A tab can land on the shelf at swap end without another stack change.
+  self.swap_said.get()
   for e in self.shelf {
     if e.page == page { return Some(e.serial) }
   }
@@ -1558,6 +1583,11 @@ fn Nav::replace_tab_now[P : Eq](self : Nav[P], page : P, way : Int, dur : Double
 /// The shelf emptied (Nav::replace_kept): each entry on it left for good, as one let go of is (what holds the stack
 /// lets go of its page: forgotten, Nav's `on_leave` told). As the workspace in view changes.
 pub fn Nav::shelf_empty[P](self : Nav[P]) -> Unit {
+  told_once(fn() { self.shelf_empty_now() })
+}
+
+///|
+fn Nav::shelf_empty_now[P](self : Nav[P]) -> Unit {
   let had_swap = match self.swap_out {
     Some(was) => {
       self.swap_out = Option::None

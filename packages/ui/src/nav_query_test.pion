@@ -1,0 +1,250 @@
+import "signals"
+import "view"
+
+///|
+fn nav_query_check(ok : Bool, message : String) -> Unit {
+  if !ok { halt::saying(message) }
+}
+
+///|
+fn nav_query_case(run : (Nav[String], Tester) -> Unit) -> Unit {
+  let saved = reduced_motion_override()
+  set_motion_chosen(Some(false))
+  let nav = Nav::new("root")
+  let t = Tester::tree(fn(root : view::View) {
+    nav_tree_view(root, nav, fn(_) { "page" }, fn(_, _, _, _, _) { }, keeps_left=fn(p) {
+      if p == "detail" { Some(p) } else { None }
+    })
+  }, w=320.0, h=480.0)
+  t.draw()
+  run(nav, t)
+  t.dispose()
+  set_motion_chosen(saved)
+}
+
+///|
+// Capture the serial outside the effect. The first read skips is_kept_left.
+fn nav_query_watch_top(nav : Nav[String], seen : Array[Bool]) -> () -> Unit {
+  let serial = nav.top_stay().0
+  signals::effect(fn() { seen.push(nav.has_active_serial(serial) || nav.is_kept_left(serial)) })
+}
+
+test "nav query: an active page leaves, parks after the pop and is evicted" {
+  nav_query_case(fn(nav, t) {
+    nav.push("detail")
+    t.run_for(move_most_ms)
+    let seen : Array[Bool] = []
+    let stop = nav_query_watch_top(nav, seen)
+    nav.pop()
+    nav_query_check(seen == [true, false], "the leaving page is off the stack")
+    t.run_for(move_most_ms)
+    nav_query_check(seen == [true, false, true], "the page parked at slide end")
+    nav.evict_kept_left(fn(key, _) { key == "detail" })
+    nav_query_check(seen == [true, false, true, false], "the parked page was evicted")
+    stop()
+  })
+}
+
+test "nav query: each root replacement invalidates a short-circuited active read" {
+  nav_query_case(fn(nav, _) {
+    let seen : Array[Bool] = []
+    let stop = nav_query_watch_top(nav, seen)
+    nav.replace("second")
+    stop()
+    nav_query_check(seen == [true, false], "replaced")
+    seen.clear()
+    let stop_kept = nav_query_watch_top(nav, seen)
+    nav.replace_kept("third")
+    nav.replace_kept("second")
+    stop_kept()
+    nav_query_check(seen == [true, false, true], "shelved and restored")
+    seen.clear()
+    let stop_tab = nav_query_watch_top(nav, seen)
+    nav.replace_tab("third")
+    stop_tab()
+    nav_query_check(seen == [true, false], "outgoing tab is no longer active")
+  })
+}
+
+test "nav query: swapping_out_serial follows the tab transition alone" {
+  nav_query_case(fn(nav, t) {
+    let serial = nav.top_stay().0
+    let seen : Array[Option[Int]] = []
+    let stop = signals::effect(fn() { seen.push(nav.swapping_out_serial()) })
+    nav.become("first")
+    nav.replace_tab("second", dur=200.0)
+    nav_query_check(seen == [None, Some(serial)], "only the tab switch starts a swap")
+    t.run_for(200.0)
+    nav_query_check(seen == [None, Some(serial), None], "the outgoing root left at swap end")
+    stop()
+  })
+}
+
+test "nav query: top_over follows push_over and pop" {
+  nav_query_case(fn(nav, _) {
+    let seen : Array[Bool] = []
+    let stop = signals::effect(fn() { seen.push(nav.top_over()) })
+    nav.push_over("sheet")
+    nav.pop()
+    nav_query_check(seen == [false, true, false], "the underlying page is on top as soon as the sheet pops")
+    stop()
+  })
+}
+
+test "nav query: risen follows rise, become and pop" {
+  nav_query_case(fn(nav, _) {
+    let seen : Array[Bool] = []
+    let stop = signals::effect(fn() { seen.push(nav.risen()) })
+    nav.rise("draft")
+    nav.become("saved")
+    nav.rise("another")
+    nav.pop()
+    nav_query_check(seen == [false, true, false, true, false], "becoming and popping each clear the rise")
+    stop()
+  })
+}
+
+test "nav query: shelved follows replacement, eviction and the end of a tab swap" {
+  nav_query_case(fn(nav, t) {
+    let serial = nav.top_stay().0
+    let seen : Array[Option[Int]] = []
+    let stop = signals::effect(fn() { seen.push(nav.shelved("root")) })
+    nav.replace_kept("second")
+    nav.evict_shelf(fn(s) { s == serial })
+    nav_query_check(seen == [None, Some(serial), None], "shelved and evicted")
+    nav.replace("root")
+    let next = nav.top_stay().0
+    seen.clear()
+    nav.replace_tab("third", dur=200.0)
+    nav_query_check(seen == [None], "the outgoing root is still moving")
+    t.run_for(200.0)
+    nav_query_check(seen == [None, Some(next)], "the swap put the root on the shelf")
+    stop()
+  })
+}
+
+test "nav query: moving follows the start and end of a slide" {
+  nav_query_case(fn(nav, t) {
+    let seen : Array[Bool] = []
+    let stop = signals::effect(fn() { seen.push(nav.moving()) })
+    nav.push("second")
+    nav_query_check(seen == [false, true], "the push started a slide")
+    t.run_for(move_most_ms)
+    nav_query_check(seen == [false, true, false], "the slide settled without a stack change")
+    stop()
+  })
+}
+
+test "nav query: is_root_place includes shelved and outgoing roots until released" {
+  nav_query_case(fn(nav, t) {
+    let serial = nav.top_stay().0
+    let seen : Array[Bool] = []
+    let stop = signals::effect(fn() { seen.push(nav.is_root_place("root")) })
+    nav.replace_kept("second")
+    nav.evict_shelf(fn(s) { s == serial })
+    nav_query_check(seen == [true, true, false], "a shelved root stays until evicted")
+    seen.clear()
+    nav.replace("root")
+    nav.replace_tab("third", dur=200.0, kept=false)
+    nav_query_check(seen == [true, true], "the outgoing root still counts")
+    t.run_for(200.0)
+    nav_query_check(seen == [true, true, false], "the outgoing root was released")
+    stop()
+  })
+}
+
+test "nav query: parking a shown entry does not subscribe the caller to the stack" {
+  let nav = Nav::new("root")
+  nav.keeps_left = Some(fn(p) { Some((p, "page")) })
+  let entry = nav_page("detail", Some("root"))
+  entry.shown_once = true
+  let parked : Array[Bool] = []
+  let stop = signals::effect(fn() { parked.push(nav.try_park_left(entry)) })
+  nav.evict_kept_left(fn(_, _) { true })
+  nav_query_check(parked == [true] && nav.kept_left.is_empty(), "eviction must not run the parking effect again")
+  stop()
+}
+
+test "nav query: removing the host releases shelved and parked pages together" {
+  let saved = reduced_motion_override()
+  set_motion_chosen(Some(false))
+  for host in ["nav_view", "nav_tree_view", "nav_flat_view"] {
+    for dispose in [false, true] {
+      let nav = Nav::new("root")
+      let on = signals::signal(true)
+      let made = fn(_p : String) {
+        Some(("page", fn(_v : view::View, _page : () -> String, _under : Option[String], _stint : () -> Int, _serial : Int) { }))
+      }
+      let keeps = fn(p : String) { if p == "detail" { Some((p, "page")) } else { None } }
+      let t = Tester::tree(fn(root : view::View) {
+        root.show(at_once=true, fn() { on.get() }, fn(v) {
+          if host == "nav_flat_view" {
+            nav_flat_view(v, nav, fn(_, _) { }, fn(_) { true }, 0.0, made=made, keeps_made=true, keeps_left=keeps)
+          } else if host == "nav_tree_view" {
+            nav_tree_view(v, nav, fn(_) { "page" }, fn(_, _, _, _, _) { }, keeps_left=fn(p) {
+              if p == "detail" { Some(p) } else { None }
+            })
+          } else {
+            nav_view(v, nav, fn(_, _) { }, made=made, keeps_made=true, keeps_left=keeps)
+          }
+          |> ignore
+        })
+      }, w=320.0, h=480.0)
+      t.draw()
+      nav.replace_kept("second")
+      nav.push("detail")
+      t.run_for(move_most_ms)
+      let detail : Array[Bool] = []
+      let stop_detail = nav_query_watch_top(nav, detail)
+      nav.pop()
+      t.run_for(move_most_ms)
+      let root : Array[(Bool, Bool)] = []
+      let stop_root = signals::effect(fn() { root.push((nav.shelved("root") is Some(_), nav.is_root_place("root"))) })
+      nav_query_check(detail[detail.length() - 1] && root == [(true, true)], "both pages are put by")
+      detail.clear()
+      if dispose { t.dispose() } else { on.set(false) }
+      nav_query_check(detail == [false], "the parked page went with the node")
+      nav_query_check(root == [(true, true), (false, false)], "the shelved root went with the node")
+      stop_detail()
+      stop_root()
+      if !dispose { t.dispose() }
+    }
+  }
+  set_motion_chosen(saved)
+}
+
+test "nav query: offset follows a finger that takes the page after it was read" {
+  nav_query_case(fn(nav, t) {
+    nav.push("second")
+    t.run_for(move_most_ms)
+    let seen : Array[Double] = []
+    let stop = signals::effect(fn() { seen.push(nav.offset()) })
+    nav.gesture(0, 0.0, 320.0, 0.0)
+    nav.gesture(1, 160.0, 320.0, 16.0)
+    nav_query_check(seen[seen.length() - 1] == 0.5, "the page is half way off")
+    nav.gesture(3, 160.0, 320.0, 32.0)
+    t.run_for(move_most_ms)
+    nav_query_check(seen[seen.length() - 1] == 0.0, "called off, the page is back in its place")
+    stop()
+  })
+}
+
+test "nav query: clearing the shelf and an outgoing tab tells effects once" {
+  for empty in [true, false] {
+    nav_query_case(fn(nav, _) {
+      nav.replace_kept("second")
+      nav.replace_tab("third")
+      let seen : Array[(Bool, Bool)] = []
+      let stop = signals::effect(fn() {
+        seen.push((nav.shelved("root") is Some(_), nav.is_root_place("second")))
+      })
+      if empty {
+        nav.shelf_empty()
+      } else {
+        nav.evict_shelf(fn(_) { true })
+      }
+      stop()
+      nav_query_check(seen == [(true, true), (false, false)], "the shelf and outgoing tab disappear in one step")
+    })
+  }
+}
