@@ -119,11 +119,16 @@ pub fn Choreography::arm(self : Choreography, n : view::View) -> Unit {
       Option::None => ()
     }
   }
+  // (gone from where it is once the last of its tracks is)
+  let mut from = -1.0
+  for w in self.ways {
+    from = dmax(from, w.goes_from())
+  }
   let stop_moment = n.at_moment(end, fn() {
     drop_unkeep()
     remove_entry()
     self.ended.set(self.ended.untracked() + 1)
-  })
+  }, goes_from=from)
   unkeep.v = Some(n.owns_while(fn() {
     unkeep.v = Option::None
     stop_moment()

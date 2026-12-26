@@ -2084,3 +2084,1107 @@ test "moves_for vh shrink settled small scroll reveals drawn_off keep_alive row"
   }
   ui::set_reduced_motion(None)
 }
+
+fn vhk_reused_rows(list : view::View, sc : view::Scroll, keys : Array[String], row_views : collections::OrderedMap[String, view::View], at_foot? : Bool) -> Unit {
+  let follows = at_foot.unwrap_or(false)
+  list.scrolls_reused(
+    sc,
+    fn() { keys },
+    fn(row : view::View, key_by : () -> String) -> Unit {
+      let cur_k = signals::ref_new(signals::untracked(key_by))
+      row_views.set(cur_k.v, row)
+      row.reacts(key_by, fn(next_k : String) {
+        if next_k != cur_k.v {
+          row_views.remove(cur_k.v) |> ignore
+          cur_k.v = next_k
+          row_views.set(next_k, row)
+        }
+      }, at_start=false)
+      |> ignore
+      row.height(90.0).row(true).lines_up(view::Along::Middle)
+      let _ = <ui::Text in={row} size={13.0} text_by=>{key_by()} />
+    },
+    reuses=fn(_) { true },
+    est=90.0,
+    slop=0.0,
+    follows=fn() { follows },
+    at_once=true,
+  )
+}
+
+fn vhk_keys(n : Int) -> Array[String] {
+  let keys : Array[String] = []
+  for i in 0..<n {
+    keys.push(vhk_row_key(i))
+  }
+  keys
+}
+
+/// A list made shorter some 100 ms into a way that has 140 ms left to go: laid out on one frame, and only its first
+/// `rows` rows kept from then on. How many passes that layout took.
+fn vhk_let_go_at_once(t : ui::Tester, name : String, list : view::View, row_views : collections::OrderedMap[String, view::View], rows : Int, shorten : () -> Unit) -> Int {
+  guard ui::view_tree() is Some(tree) else { halt::saying("missing view tree") }
+  shorten()
+  let mut laid = 0
+  let mut passes = 0
+  let mut going_as_laid = false
+  let mut going_after = 0
+  let wrong : Array[String] = []
+  for f in 0..<40 {
+    let drew = t.frame_as_host()
+    let going = tree.on_way_at(list.id().at, list.logic_at())
+    if drew && t.frame_perf().tree_laid > 0 {
+      laid = laid + 1
+      passes = passes + t.frame_perf().tree_laid
+      going_as_laid = going
+    } else if going {
+      going_after = going_after + 1
+    }
+    for i in 0..<7 {
+      let k = vhk_row_key(i)
+      if vhk_row_visible(row_views, k) != (i < rows) {
+        wrong.push("\{k} at frame \{f}")
+      }
+    }
+  }
+  let sep = ", "
+  vhk_ok(laid == 1, "\{name}: laid out on \{laid} frames, expected 1 (rows kept past it or gone: \{wrong.join(sep)})")
+  vhk_ok(going_as_laid && going_after > 2, "\{name}: the way should outlast the change: going_as_laid=\{going_as_laid} going_after=\{going_after}")
+  vhk_ok(!tree.on_way_at(list.id().at, list.logic_at()), "\{name}: the way should be over by now")
+  vhk_ok(wrong.is_empty(), "\{name}: rows kept past the change or gone: \{wrong.join(sep)}")
+  passes
+}
+
+test "scrolls_reused made shorter by something else while an earlier ancestor way goes on is laid out once and lets its rows go" {
+  ui::set_reduced_motion(Some(false))
+  let shifted = signals::signal(false)
+  let tall = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys = vhk_keys(7)
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let col_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let wrap_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    // For `shifted`, `m` moves the list sideways and brings up the foot of the column it is in, the list as tall as it
+    // was; `tall`, which `m` does not move for, makes the list shorter.
+    let m = moves_for(root, fn() { shifted.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    root.box(fn(col : view::View) -> Unit {
+      col_ref.v = Some(col)
+      col.fill().min_height(0.0).clips(true).ground(0x101216FFL)
+      col.box(fn(fav : view::View) -> Unit {
+        fav.width(320.0).height(fn() { Some(if tall.get() { 300.0 } else { 120.0 }) }).shrink(0.0).ground(0x20242CFFL)
+      })
+      col.box(fn(wrap : view::View) -> Unit {
+        wrap_ref.v = Some(wrap)
+        wrap.fill().min_height(0.0).margin(fn() { if shifted.get() { (40.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 60.0) } }).ground(0x181A20FFL)
+        vhk_reused_rows(wrap, sc, keys, row_views)
+        m.reshapes(wrap)
+        m.moves_with(wrap)
+      })
+      m.reshapes(col)
+    })
+    root.box(fn(under : view::View) -> Unit {
+      under.height(fn() { Some(if shifted.get() { 60.0 } else { 0.0 }) }).shrink(0.0)
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard (ui::view_tree(), col_ref.v, wrap_ref.v) is (Some(tree), Some(col), Some(wrap)) else { halt::saying("missing view tree, column or wrap") }
+  t.by_hand(fn() { view::transition(fn() { shifted.set(true) }) })
+  for _f in 0..<6 {
+    t.frame()
+  }
+  for i in 0..<7 {
+    let k = vhk_row_key(i)
+    vhk_ok(vhk_row_visible(row_views, k), "sideways: \{k} should stay visible")
+  }
+  // Shorter (580 -> 400) while the column is still drawn past its foot.
+  let past = tree.ground_drawn_of(col.id()).dh
+  vhk_ok(wrap.rect().3 == 580.0 && past > 5.0, "the column should be drawn past its foot, the list as tall as it was: past=\{past} list=\{wrap.rect().3}")
+  vhk_let_go_at_once(t, "in the column", wrap, row_views, 5, fn() { tall.set(true) }) |> ignore
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+/// Each way there is to draw a box off where it is laid out.
+enum VhkOff {
+  Offset
+  Shift
+  MovedBy
+  Slides
+  MorphOverlay
+  DrawnOff
+}
+
+fn vhk_offs() -> Array[VhkOff] {
+  [VhkOff::Offset, VhkOff::Shift, VhkOff::MovedBy, VhkOff::Slides, VhkOff::MorphOverlay, VhkOff::DrawnOff]
+}
+
+fn VhkOff::name(self : VhkOff) -> String {
+  match self {
+    VhkOff::Offset => "offset"
+    VhkOff::Shift => "shift"
+    VhkOff::MovedBy => "moved_by"
+    VhkOff::Slides => "slides"
+    VhkOff::MorphOverlay => "morph_overlay"
+    VhkOff::DrawnOff => "drawn_off"
+  }
+}
+
+/// `v`, 320 wide and `tall` (400) as it comes to be, drawn off so on `way`: `x` across and `y` down for each point it has
+/// left to go.
+fn VhkOff::goes(self : VhkOff, v : view::View, way : NodeWay, x : Double, y : Double, tall? : Double) -> Unit {
+  let tall = tall.unwrap_or(400.0)
+  let ends = fn() { way.ends_at() }
+  let by = fn() { (x * way.shown(v), y * way.shown(v)) }
+  match self {
+    VhkOff::Offset => v.offset(by)
+    VhkOff::Shift => v.shift(fn() { (x * way.shown(v) / 320.0, y * way.shown(v) / tall) })
+    VhkOff::MovedBy => v.moved_by(fn(_, _, _) { by() }, fn(_, _) { ends() })
+    VhkOff::Slides => {
+      // (one way at a time: across by its offset where it goes down too)
+      if x != 0.0 && y != 0.0 {
+        v.offset(fn() { (x * way.shown(v), 0.0) })
+      }
+      let down = y != 0.0
+      v.slides(fn(at : Double) { (if down { y } else { x }) * way.value_at(at) }, ends, across=!down)
+    }
+    VhkOff::MorphOverlay => {
+      v.morph_overlay(offset=by)
+      v
+    }
+    VhkOff::DrawnOff => v.drawn_off(by)
+  }
+  |> ignore
+  v.carries_until(ends)
+}
+
+/// What an older way moves, the list in it: the box round a column scrolled that stands still, cuts the list and stays
+/// taller than it: drawn off across or down (or across on an Eased, sent on its way by go_by or by go_from, or on a
+/// Choreography), its foot coming up or its side in, cutting what it holds or not. Or the list alone, across, cutting its
+/// own rows or not, standing `down` from where it is laid out all the while.
+enum VhkOlder {
+  BoxAcross(VhkOff)
+  BoxDown(VhkOff)
+  BoxEased(Bool)
+  BoxTracks
+  BoxFoot(Bool)
+  BoxSide(Bool)
+  ListAcross(Bool, Double)
+}
+
+fn VhkOlder::name(self : VhkOlder) -> String {
+  match self {
+    VhkOlder::BoxAcross(by) => "the box round it across by \{by.name()}"
+    VhkOlder::BoxDown(by) => "the box round it down by \{by.name()}"
+    VhkOlder::BoxEased(from) => "the box round it across on an Eased, \{if from { "go_from" } else { "go_by" }}"
+    VhkOlder::BoxTracks => "the box round it across on a Choreography"
+    VhkOlder::BoxFoot(cuts) => "the foot of the box round it, cutting: \{cuts}"
+    VhkOlder::BoxSide(cuts) => "the side of the box round it, cutting: \{cuts}"
+    VhkOlder::ListAcross(cuts, down) => "the list across, \{down} down, cutting: \{cuts}"
+  }
+}
+
+/// The list, 640 tall, made `to` tall (400) on that way. `beside`: a way of something else, said of nothing the list is in,
+/// sets off as that is done, to end after the older one.
+fn vhk_older_way(older : VhkOlder, to? : Double, beside? : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let to = to.unwrap_or(400.0)
+  let beside = beside.unwrap_or(false)
+  let beside_name = if beside { ", a way beside it setting off" } else { "" }
+  let name = "\{older.name()}, made \{to} tall\{beside_name}"
+  let shifted = signals::signal(false)
+  let short = signals::signal(false)
+  let still_tall = signals::signal(540.0)
+  let spec = tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+  let way = NodeWay::new(0.0)
+  let eased = Eased::new(0.0)
+  let tracks = Choreography::new([TrackSpec::{ name: "across", forward: spec, backward: spec }])
+  let sc = view::Scroll::new()
+  let column = view::Scroll::new()
+  let keys = vhk_keys(7)
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let list_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.clips(true)
+    let m = moves_for(root, fn() { shifted.get() }, spec=spec)
+    let build = fn(list : view::View) -> Unit {
+      list_ref.v = Some(list)
+      list.height(fn() { Some(if short.get() { to } else { 640.0 }) }).shrink(0.0)
+      vhk_reused_rows(list, sc, keys, row_views)
+      list.clips(false)
+    }
+    if older is VhkOlder::ListAcross(cuts, down) {
+      root.box(fn(over : view::View) -> Unit { over.height(fn() { Some(if short.get() { 760.0 - to } else { 120.0 }) }).shrink(0.0) })
+      root.box(fn(list : view::View) -> Unit {
+        build(list)
+        list.clips(cuts).offset((0.0, down)).margin(fn() { (if shifted.get() { 40.0 } else { 0.0 }, 0.0, 0.0, 0.0) })
+        m.moves_with(list)
+      })
+    } else {
+      root.box(fn(box : view::View) -> Unit {
+        box.width(320.0).ground(0x101216FFL)
+        box.box(fn(still : view::View) -> Unit {
+          still.height(fn() { Some(still_tall.get()) }).shrink(0.0).scrolls(column, fn(col : view::View) -> Unit {
+            col.box(fn(over : view::View) -> Unit { over.height(120.0).shrink(0.0) })
+            col.box(build)
+            col.box(fn(under : view::View) -> Unit { under.height(400.0).shrink(0.0) })
+          })
+        })
+        match older {
+          VhkOlder::BoxAcross(by) => by.goes(box, way, 1.0, 0.0)
+          VhkOlder::BoxDown(by) => by.goes(box, way, 0.0, 1.0)
+          VhkOlder::BoxEased(_) => box.offset(fn() { (eased.shown(box), 0.0) }).carries_until(fn() { eased.end() })
+          VhkOlder::BoxTracks => box.offset(fn() { (40.0 * (1.0 - tracks.progress(box, "across")), 0.0) }).carries_until(fn() { tracks.ends_at() })
+          VhkOlder::BoxFoot(cuts) => {
+            box.height(fn() { Some(if shifted.get() { 600.0 } else { 740.0 }) }).shrink(0.0).clips(cuts)
+            m.reshapes(box)
+          }
+          VhkOlder::BoxSide(cuts) => {
+            box.width(fn() { Some(if shifted.get() { 280.0 } else { 320.0 }) }).clips(cuts)
+            m.reshapes(box)
+          }
+          _ => ()
+        }
+      })
+    }
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  column.put(120.0)
+  t.run_for(300.0)
+  guard list_ref.v is Some(list) else { halt::saying("missing list") }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      match older {
+        VhkOlder::BoxEased(true) => eased.go_from(list, 40.0, 0.0, spec)
+        VhkOlder::BoxEased(false) => {
+          eased.put(40.0)
+          eased.go_by(list, 0.0, spec)
+        }
+        VhkOlder::BoxTracks => {
+          tracks.start(list.cause_at())
+          tracks.arm(list)
+        }
+        _ => {
+          way.put(40.0)
+          way.go(list, 0.0, spec)
+        }
+      }
+      shifted.set(true)
+    })
+  })
+  for _f in 0..<6 {
+    t.frame()
+  }
+  vhk_ok(list.rect().3 == 640.0 && vhk_row_visible(row_views, vhk_row_key(5)), "\{name}: \{vhk_active_rows(row_views)} rows in \{list.rect().3} on the older way")
+  let rows = (to / 90.0).ceil().to_int()
+  let other = NodeWay::new(0.0)
+  let passes = vhk_let_go_at_once(t, name, list, row_views, rows, fn() {
+    if beside {
+      other.put(40.0)
+      other.go(list, 0.0, tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    }
+    short.set(true)
+  })
+  if older is VhkOlder::ListAcross(true, _) || rows == 7 {
+    // One that cuts its rows itself is known to show none before what holds it is laid out, and one that no row leaves
+    // has none to let go of: no pass more than at rest.
+    short.set(false)
+    t.run_for(300.0)
+    short.set(true)
+    t.frame_as_host() |> ignore
+    let at_rest = t.frame_perf().tree_laid
+    vhk_ok(passes == at_rest, "\{name}: laid out in \{passes} passes, \{at_rest} at rest")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "scrolls_reused made shorter in a taller box that stands still, an older way further out: laid out once, its rows gone" {
+  for by in vhk_offs() {
+    vhk_older_way(VhkOlder::BoxAcross(by))
+    vhk_older_way(VhkOlder::BoxDown(by))
+  }
+  for cuts in [true, false] {
+    vhk_older_way(VhkOlder::BoxFoot(cuts))
+    vhk_older_way(VhkOlder::BoxSide(cuts))
+  }
+  vhk_older_way(VhkOlder::BoxAcross(VhkOff::Offset), beside=true)
+  for older in [VhkOlder::BoxEased(false), VhkOlder::BoxEased(true), VhkOlder::BoxTracks] {
+    vhk_older_way(older)
+  }
+}
+
+test "scrolls_reused made a little shorter while an older way goes on, no row left out: laid out once, no pass more than at rest" {
+  vhk_older_way(VhkOlder::BoxAcross(VhkOff::Offset), to=560.0)
+  vhk_older_way(VhkOlder::ListAcross(false, 0.0), to=560.0)
+}
+
+test "scrolls_reused made shorter on its own older way across, standing off where it is laid out: laid out once, its rows gone" {
+  for cuts in [true, false] {
+    for down in [0.0, 10.0, 48.0, 0.0 - 48.0] {
+      vhk_older_way(VhkOlder::ListAcross(cuts, down))
+    }
+  }
+}
+
+/// How a list made shorter in one step is seen going there: by its own drawn ground (its foot coming up, or its top
+/// coming down, the list at its foot, or its foot over room it keeps under its rows), or that of the box round it (which
+/// cuts its rows, or nothing does); by how far past its foot that box cuts, or as it is laid out shorter frame by frame;
+/// drawn off, or smaller, in that box. Or that box stays as tall, and what cuts the rows comes in over it: its own cut
+/// (`GroundIn`, `ClipsIn`), or the list's, that goes as far as the box's foot (`FadesIn`, View::fades_past), or the list
+/// goes down out of it (`OffIn`); or the box and the room under the list in it are laid out shorter frame by frame, the
+/// box cutting the rows (`HolderLaid`) or the list, as far as the box's foot (`FadesLaid`).
+enum VhkSeen {
+  OwnGround
+  OwnTop
+  OwnPadded
+  HolderGround
+  UncutGround
+  ClipsPast
+  Resizes
+  Off(VhkOff)
+  Scale
+  GroundIn
+  ClipsIn
+  FadesIn
+  OffIn
+  HolderLaid
+  FadesLaid
+}
+
+fn VhkSeen::name(self : VhkSeen) -> String {
+  match self {
+    VhkSeen::OwnGround => "own ground"
+    VhkSeen::OwnTop => "own ground's top"
+    VhkSeen::OwnPadded => "own ground, padded"
+    VhkSeen::HolderGround => "holder's ground"
+    VhkSeen::UncutGround => "holder's ground, nothing cut"
+    VhkSeen::ClipsPast => "clips_past"
+    VhkSeen::Resizes => "resizes"
+    VhkSeen::Off(by) => by.name()
+    VhkSeen::Scale => "scale"
+    VhkSeen::GroundIn => "holder's ground coming in"
+    VhkSeen::ClipsIn => "clips_past coming in"
+    VhkSeen::FadesIn => "fades_past coming in"
+    VhkSeen::OffIn => "offset going out"
+    VhkSeen::HolderLaid => "holder laid out on its way"
+    VhkSeen::FadesLaid => "fades_past, holder laid out on its way"
+  }
+}
+
+/// What else may cut the list: nothing; a box of its own in the one round it, taller, standing still; or the window, its
+/// foot at that of the box round it, which cuts nothing then. Or nothing else, that box 60 points taller than the list
+/// was, what comes in still further out than the rows it lost.
+enum VhkCut {
+  Alone
+  Still
+  Window
+  Taller
+}
+
+/// When that way sets off, and what it is said of: at once, of what goes, which goes across as well; or 100 ms later, of
+/// what goes, which stands off across, or of the root; or that later too, what it is said of off across by something
+/// that changes from the first. Or it set off before the list is made shorter: a frame before, what goes standing off
+/// across (`Before`) or going across as well (`BeforeAcross`), or no frame shown since, the tree brought again to the one
+/// before (`Unshown`), or three, to go 100 ms after that, off across meanwhile (`HeldBack`); or at once, while an older way
+/// that ends later takes what goes across (`WithOlder`).
+enum VhkSaid {
+  AtOnce
+  Later
+  LaterOfRoot
+  LaterAcross
+  LaterOfRootAcross
+  Before
+  BeforeAcross
+  Unshown
+  HeldBack
+  WithOlder
+}
+
+/// A list made 640 -> 400 tall in one step, what is seen of it 240 ms on its way there, linear: the end of that
+/// way is known as the change is made. On each frame every row in sight is drawn, and it is laid out as the change comes
+/// and as the way ends, no more (but for a way that is laid out).
+fn vhk_known_end(seen : VhkSeen, cut? : VhkCut, said? : VhkSaid) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let cut = cut.unwrap_or(VhkCut::Alone)
+  let said = said.unwrap_or(VhkSaid::AtOnce)
+  let in_ = match cut {
+    VhkCut::Alone => ""
+    VhkCut::Still => ", in a still box"
+    VhkCut::Window => ", cut by the window"
+    VhkCut::Taller => ", in a taller box"
+  }
+  let when = match said {
+    VhkSaid::AtOnce => ""
+    VhkSaid::Later => ", later"
+    VhkSaid::LaterOfRoot => ", later, said of the root"
+    VhkSaid::LaterAcross => ", later, off across"
+    VhkSaid::LaterOfRootAcross => ", later, said of the root, off across"
+    VhkSaid::Before => ", set off a frame before"
+    VhkSaid::BeforeAcross => ", set off a frame before, across too"
+    VhkSaid::Unshown => ", set off before, not shown yet"
+    VhkSaid::HeldBack => ", set off before to go later"
+    VhkSaid::WithOlder => ", an older way across over it"
+  }
+  let name = "\{seen.name()}\{in_}\{when}"
+  let short = signals::signal(false)
+  // (`Resizes`: its holder made shorter as the way sets off, by which it is laid out)
+  let sooner = signals::signal(false)
+  let way = NodeWay::new(0.0)
+  let older = NodeWay::new(0.0)
+  let sc = view::Scroll::new()
+  let at_foot = seen is VhkSeen::OwnTop
+  let padded = seen is VhkSeen::OwnPadded
+  let own = at_foot || padded || seen is VhkSeen::OwnGround
+  let keys = vhk_keys(if at_foot { 20 } else { 7 })
+  // (how many it shows, before and at rest)
+  let (before, at_rest) = if at_foot { (8, 5) } else if padded { (4, 2) } else { (7, 5) }
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let list_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let holder_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  // (drawn off: its holder stays as tall, what comes over the list in it makes it shorter)
+  let off = seen is VhkSeen::Off(_)
+  // (what cuts it comes in: its holder stays as tall, what is under the list in it makes it shorter)
+  let inward = seen is VhkSeen::GroundIn || seen is VhkSeen::ClipsIn || seen is VhkSeen::FadesIn || seen is VhkSeen::OffIn
+  // (laid out on its way: its holder, and the room under the list in it, each as tall as they have come to be)
+  let laid_on = seen is VhkSeen::HolderLaid || seen is VhkSeen::FadesLaid
+  let from = if cut is VhkCut::Window { 120.0 } else { 0.0 }
+  let taller = if cut is VhkCut::Taller { 60.0 } else { 0.0 }
+  let ends = fn() {
+    let (e, o) = (way.ends_at(), older.ends_at())
+    if o > e { o } else { e }
+  }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    if said is VhkSaid::LaterOfRoot || said is VhkSaid::LaterOfRootAcross {
+      root.carries_until(ends)
+    }
+    if said is VhkSaid::LaterOfRootAcross {
+      root.offset(fn() { (0.25 * way.shown(root), 0.0) })
+    }
+    root.box(fn(holder : view::View) -> Unit {
+      holder_ref.v = Some(holder)
+      holder.width(320.0).height(fn() { Some(if (short.get() || sooner.get()) && !off && !inward { 400.0 + (if laid_on { way.shown(holder) } else { 0.0 }) } else { 640.0 + taller }) }).clips(!(seen is VhkSeen::UncutGround || cut is VhkCut::Window)).ground(0x181A20FFL)
+      holder.margin(fn() { (0.0, from + (if short.get() && at_foot { 240.0 } else { 0.0 }), 0.0, 0.0) })
+      let still = cut is VhkCut::Still
+      let in_box = fn(box : view::View) -> Unit {
+        box.box(fn(over : view::View) -> Unit { over.height(fn() { Some(if short.get() && off { 240.0 } else { 0.0 }) }).shrink(0.0) })
+        box.box(fn(list : view::View) -> Unit {
+          list_ref.v = Some(list)
+          // (as tall as it comes to be at once, whatever its holder is on its way)
+          if seen is VhkSeen::Resizes {
+            list.height(fn() { Some(if short.get() { 400.0 } else { 640.0 }) }).shrink(0.0)
+          } else {
+            list.fill().min_height(0.0)
+          }
+          vhk_reused_rows(list, sc, keys, row_views)
+          list.clips(seen is VhkSeen::FadesIn || seen is VhkSeen::FadesLaid)
+        })
+        // (room under the list: what a still box is taller by, and what makes the list shorter in one that stays as tall)
+        let under = if still { 240.0 } else { taller }
+        box.padding(fn() { (0.0, 0.0, 0.0, under + (if short.get() && !off && (still || inward) { 240.0 } else if short.get() && laid_on { way.shown(box) } else { 0.0 })) })
+      }
+      if own {
+        list_ref.v = Some(holder)
+        vhk_reused_rows(holder, sc, keys, row_views, at_foot=at_foot)
+        if padded {
+          holder.padding((0.0, 0.0, 0.0, 300.0))
+        }
+      } else if still {
+        holder.box(fn(box : view::View) -> Unit {
+          box.height(880.0).shrink(0.0).clips(true)
+          in_box(box)
+        })
+      } else {
+        in_box(holder)
+      }
+      guard list_ref.v is Some(list) else { halt::saying("missing list") }
+      let come_in = fn(v : view::View) -> Double { if short.get() { way.shown(v) - 240.0 } else { 0.0 } }
+      let goes = match seen {
+        VhkSeen::Off(by) => {
+          by.goes(list, way, if said is VhkSaid::AtOnce { 0.25 } else { 0.0 }, 0.0 - 1.0)
+          list
+        }
+        VhkSeen::Scale => list.scale(fn() { 400.0 / (400.0 + way.shown(list)) }, about=view::Pivot::At(0.0, 0.0))
+        VhkSeen::FadesIn => list.fades_past(holder).clips_past(fn() { come_in(list) })
+        VhkSeen::FadesLaid => {
+          list.fades_past(holder)
+          holder
+        }
+        VhkSeen::GroundIn => holder.ground_drawn(fn() { view::GroundShape::{ ..view::ground_as_laid, dh: come_in(holder) } })
+        VhkSeen::ClipsIn => holder.clips_past(fn() { come_in(holder) })
+        VhkSeen::OffIn => list.offset(fn() { (if said is VhkSaid::AtOnce || said is VhkSaid::Later || said is VhkSaid::Before { 0.0 } else { 0.25 * (if said is VhkSaid::WithOlder { older.shown(list) } else { way.shown(list) }) }, 0.0 - come_in(list)) })
+        VhkSeen::ClipsPast => holder.clips_past(fn() { way.shown(holder) })
+        VhkSeen::Resizes | VhkSeen::HolderLaid => holder
+        VhkSeen::OwnTop => holder.ground_drawn(fn() { view::GroundShape::{ ..view::ground_as_laid, dy: 0.0 - way.shown(holder), dh: way.shown(holder) } })
+        _ => holder.ground_drawn(fn() { view::GroundShape::{ ..view::ground_as_laid, dh: way.shown(holder) } })
+      }
+      let of_root = said is VhkSaid::LaterOfRoot || said is VhkSaid::LaterOfRootAcross
+      match said {
+        // (drawn off by that itself)
+        _ if off || of_root || seen is VhkSeen::OffIn => goes
+        VhkSaid::Later | VhkSaid::Before => goes.offset((4.0, 0.0))
+        VhkSaid::WithOlder => goes.offset(fn() { (0.25 * older.shown(goes), 0.0) })
+        _ => goes.offset(fn() { (0.25 * way.shown(goes), 0.0) })
+      }
+      |> ignore
+      if !of_root {
+        goes.carries_until(ends)
+      }
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard (ui::view_tree(), list_ref.v, holder_ref.v) is (Some(tree), Some(list), Some(holder)) else { halt::saying("missing view tree, list or holder") }
+  vhk_ok(list.rect().3 == 640.0 && vhk_active_rows(row_views) == before, "\{name}: \{vhk_active_rows(row_views)} rows in \{list.rect().3} to begin with")
+  let sets_off = fn(w : NodeWay, ms : Double, delay : Double) {
+    w.put(240.0)
+    w.go(list, 0.0, tween(ms, ease=ui::Ease::Bezier(0.0, 0.0, 1.0, 1.0), delay=delay))
+    if seen is VhkSeen::Resizes {
+      sooner.set(true)
+      holder.resizes(spec=(ms, fn(x : Double) { x }))
+    }
+  }
+  // (how many frames are shown from its setting off, or the older way's, to the change; -1: it sets off with it)
+  let ahead = match said {
+    VhkSaid::Unshown => 0
+    VhkSaid::Before | VhkSaid::BeforeAcross => 1
+    VhkSaid::HeldBack | VhkSaid::WithOlder => 3
+    _ => 0 - 1
+  }
+  if ahead >= 0 {
+    t.by_hand(fn() {
+      view::transition(fn() {
+        match said {
+          VhkSaid::HeldBack => sets_off(way, 240.0, 100.0)
+          VhkSaid::WithOlder => sets_off(older, 320.0, 0.0)
+          _ => sets_off(way, 240.0, 0.0)
+        }
+      })
+    })
+    if ahead == 0 {
+      tree.frame(320.0, 760.0) |> ignore
+    }
+    for _f in 0..<ahead {
+      t.frame_as_host() |> ignore
+    }
+  }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      match said {
+        VhkSaid::AtOnce | VhkSaid::WithOlder => sets_off(way, 240.0, 0.0)
+        _ if ahead >= 0 => ()
+        _ => sets_off(way, 240.0, 100.0)
+      }
+      short.set(true)
+    })
+  })
+  let mut laid = 0
+  let wrong : Array[String] = []
+  for f in 0..<30 {
+    let drew = t.frame_as_host()
+    if drew && t.frame_perf().tree_laid > 0 {
+      laid = laid + 1
+    }
+    let left = way.value_at(list.logic_at())
+    vhk_ok(f > 0 || left > 200.0, "\{name}: the way should have just set off, \{left} left")
+    // Where the list's first row is drawn, and how big: each row is 90 tall, its words 30 to 60 down it.
+    let top = from + (if off || seen is VhkSeen::OffIn { 240.0 - left } else if at_foot { 640.0 - 1800.0 } else { 0.0 })
+    let big = if seen is VhkSeen::Scale { 400.0 / (400.0 + left) } else { 1.0 }
+    for i in 0..<keys.length() {
+      let y = 90.0 * i.to_double()
+      let in_sight = if at_foot { top + y + 30.0 > 240.0 - left } else if padded { i < (if left > 0.0 { before } else { at_rest }) } else { y + 60.0 < 400.0 + taller + left }
+      let mut line = false
+      for g in t.glyphs_seen() {
+        if g.1 > top + big * y && g.1 < top + big * (y + 90.0) {
+          line = true
+        }
+      }
+      if in_sight && !line {
+        wrong.push("\{vhk_row_key(i)} at frame \{f}, \{left} left")
+      }
+    }
+  }
+  let sep = ", "
+  vhk_ok(wrong.is_empty(), "\{name}: in sight and not drawn: \{wrong.join(sep)}")
+  vhk_ok(laid == 2 || seen is VhkSeen::Resizes || laid_on, "\{name}: laid out on \{laid} frames, expected 2")
+  vhk_ok(vhk_active_rows(row_views) == at_rest, "\{name}: \{vhk_active_rows(row_views)} rows kept at rest, expected \{at_rest}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+/// The same as the way sets off with the change, and a frame before it: then what is drawn alone tells that the rows are
+/// to be kept.
+fn vhk_known_end_by_both(seen : VhkSeen, cut? : VhkCut) -> Unit {
+  vhk_known_end(seen, cut?=cut)
+  vhk_known_end(seen, cut?=cut, said=VhkSaid::Before)
+}
+
+test "known end vh shrink keeps the rows a list shows by its own drawn ground" {
+  for seen in [VhkSeen::OwnGround, VhkSeen::OwnTop, VhkSeen::OwnPadded] {
+    vhk_known_end_by_both(seen)
+  }
+}
+
+test "known end vh shrink keeps the rows a list shows as the foot of the box round it comes up" {
+  for seen in [VhkSeen::HolderGround, VhkSeen::UncutGround, VhkSeen::ClipsPast] {
+    vhk_known_end_by_both(seen)
+  }
+  vhk_known_end(VhkSeen::Resizes)
+  vhk_known_end(VhkSeen::Resizes, said=VhkSaid::BeforeAcross)
+}
+
+test "known end vh shrink keeps the rows a list shows drawn off or smaller in the box round it" {
+  for by in vhk_offs() {
+    vhk_known_end_by_both(VhkSeen::Off(by))
+  }
+  vhk_known_end_by_both(VhkSeen::Scale)
+  vhk_known_end(VhkSeen::Scale, said=VhkSaid::BeforeAcross)
+}
+
+test "known end vh shrink keeps the rows a list shows as what cuts them comes in over a box that stays as tall" {
+  for seen in [VhkSeen::GroundIn, VhkSeen::ClipsIn, VhkSeen::FadesIn, VhkSeen::OffIn] {
+    for said in [VhkSaid::AtOnce, VhkSaid::Later, VhkSaid::LaterOfRoot, VhkSaid::LaterAcross, VhkSaid::LaterOfRootAcross] {
+      vhk_known_end(seen, said=said)
+    }
+  }
+}
+
+test "known end vh shrink keeps the rows a list shows as what cuts them comes in from further out than they reach" {
+  for seen in [VhkSeen::GroundIn, VhkSeen::ClipsIn, VhkSeen::FadesIn, VhkSeen::OffIn] {
+    vhk_known_end_by_both(seen, cut=VhkCut::Taller)
+  }
+}
+
+test "known end vh shrink keeps the rows a list shows on a way that set off before it, or over an older one" {
+  for seen in [VhkSeen::GroundIn, VhkSeen::ClipsIn, VhkSeen::FadesIn, VhkSeen::OffIn, VhkSeen::FadesLaid] {
+    for said in [VhkSaid::Before, VhkSaid::BeforeAcross, VhkSaid::Unshown, VhkSaid::HeldBack, VhkSaid::WithOlder] {
+      vhk_known_end(seen, said=said)
+    }
+  }
+  for said in [VhkSaid::Before, VhkSaid::Unshown, VhkSaid::HeldBack, VhkSaid::WithOlder] {
+    vhk_known_end(VhkSeen::HolderLaid, said=said)
+  }
+}
+
+/// What goes on from the first on a way held back: the box off across, by its offset or by what says its end as well
+/// (View::moved_by), or its drawn ground, wider, its corners round.
+enum VhkMeanwhile {
+  Aside
+  AsideTillThen
+  Wider
+}
+
+/// A list made 640 -> 400 tall in a box that stays 640 tall and cuts it, `before` frames after `go` sent that box on a way
+/// `across`, its cut 240 points further in once `down` (240 -> 0) is there, that held back 100 ms: every row in sight is
+/// drawn till then. `ends`: when that is over.
+fn vhk_held_back(name : String, before : Int, go : (view::View) -> Unit, across : (view::View) -> Double, down : (view::View) -> Double, ends : () -> Double, by? : VhkMeanwhile) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let by = by.unwrap_or(VhkMeanwhile::Aside)
+  let wider = by is VhkMeanwhile::Wider
+  let short = signals::signal(false)
+  let sc = view::Scroll::new()
+  let keys = vhk_keys(7)
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(box : view::View) -> Unit {
+      box_ref.v = Some(box)
+      box.width(320.0).height(640.0).clips(true)
+      box.ground_drawn(fn() {
+        let round = if wider { Some((4.0, 4.0, 4.0, 4.0)) } else { None }
+        view::GroundShape::{ ..view::ground_as_laid, dw: if wider { across(box) } else { 0.0 }, dh: if short.get() { down(box) - 240.0 } else { 0.0 }, corners: round }
+      })
+      match by {
+        VhkMeanwhile::Aside => box.offset(fn() { (across(box), 0.0) }).carries_until(ends)
+        VhkMeanwhile::AsideTillThen => box.moved_by(fn(_, _, _) { (across(box), 0.0) }, fn(_, _) { ends() })
+        VhkMeanwhile::Wider => box.carries_until(ends)
+      }
+      |> ignore
+      box.box(fn(list : view::View) -> Unit {
+        list.height(fn() { Some(if short.get() { 400.0 } else { 640.0 }) }).shrink(0.0)
+        vhk_reused_rows(list, sc, keys, row_views)
+        list.clips(false)
+      })
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard (ui::view_tree(), box_ref.v) is (Some(tree), Some(box)) else { halt::saying("missing view tree or box") }
+  if before > 0 {
+    t.by_hand(fn() { view::transition(fn() { go(box) }) })
+    for _f in 0..<before {
+      t.frame_as_host() |> ignore
+    }
+  }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      if before == 0 {
+        go(box)
+      }
+      short.set(true)
+    })
+  })
+  let mut held = 0
+  let wrong : Array[String] = []
+  for f in 0..<30 {
+    t.frame_as_host() |> ignore
+    let foot = 640.0 + tree.ground_drawn_of(box.id()).dh
+    if foot == 640.0 {
+      held = held + 1
+    }
+    for i in 0..<7 {
+      let y = 90.0 * i.to_double()
+      let mut line = false
+      for g in t.glyphs_seen() {
+        if g.1 > y && g.1 < y + 90.0 {
+          line = true
+        }
+      }
+      if y + 60.0 < foot && !line {
+        wrong.push("\{vhk_row_key(i)} at frame \{f}, cut at \{foot}")
+      }
+    }
+  }
+  let sep = ", "
+  vhk_ok(held > 1, "\{name}: the way should be held back as the list is made shorter: \{held} frames")
+  vhk_ok(wrong.is_empty(), "\{name}: in sight and not drawn: \{wrong.join(sep)}")
+  vhk_ok(vhk_active_rows(row_views) == 5, "\{name}: \{vhk_active_rows(row_views)} rows kept at rest, expected 5")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "known end vh shrink keeps the rows a list shows on a way held back by its delay, whatever says it" {
+  let ease = ui::Ease::Bezier(0.0, 0.0, 1.0, 1.0)
+  let late = tween(240.0, ease=ease, delay=100.0)
+  for before in [0, 3] {
+    for by in [VhkMeanwhile::Aside, VhkMeanwhile::AsideTillThen, VhkMeanwhile::Wider] {
+      let way = NodeWay::new(240.0)
+      let name = match by {
+        VhkMeanwhile::Aside => "aside"
+        VhkMeanwhile::AsideTillThen => "aside till then"
+        VhkMeanwhile::Wider => "wider"
+      }
+      vhk_held_back("a NodeWay \{before} frames before, \{name}", before, fn(v) { way.go(v, 0.0, late) }, fn(v) { 0.25 * way.shown(v) }, fn(v) { way.shown(v) }, fn() { way.ends_at() }, by=by)
+    }
+  }
+  let eased = Eased::new(240.0)
+  vhk_held_back("an Eased", 3, fn(v) { eased.go_by(v, 0.0, late) }, fn(v) { 0.25 * eased.shown(v) }, fn(v) { eased.shown(v) }, fn() { eased.end() })
+  // (one that tells the tree nothing as it sets off: by itself, with something else due just as it ends, or beside one
+  // that tells it and is over sooner)
+  let alone = Way::new(240.0)
+  let sooner = NodeWay::new(0.0)
+  let untold = fn(name : String, before : Int, beside : (view::View) -> Unit) {
+    alone.put(240.0)
+    vhk_held_back(name, before, fn(v) {
+      alone.go(0.0, late, at=v.cause_at())
+      beside(v)
+    }, fn(v) { 0.25 * alone.shown_on(v) }, fn(v) { alone.shown_on(v) }, fn() { alone.ends_at() })
+  }
+  untold("a Way", 0, fn(_) { })
+  untold("a Way, something else due as it ends", 3, fn(v) { v.at_moment(alone.ends_at(), fn() { }) |> ignore })
+  untold("a Way, a NodeWay beside it over sooner", 3, fn(v) { sooner.go(v, 1.0, tween(200.0, ease=ease)) })
+  let track = fn(name : String, forward : Spec) { TrackSpec::{ name: name, forward: forward, backward: forward } }
+  let tracks = Choreography::new([track("across", tween(340.0, ease=ease)), track("down", late)])
+  vhk_held_back("a Choreography", 3, fn(v) {
+    tracks.start(v.cause_at())
+    tracks.arm(v)
+  }, fn(v) { 60.0 * (1.0 - tracks.progress(v, "across")) }, fn(v) { 240.0 * (1.0 - tracks.progress(v, "down")) }, fn() { tracks.ends_at() })
+}
+
+test "known end vh shrink keeps the rows a list shows in a box laid out shorter frame by frame" {
+  for seen in [VhkSeen::HolderLaid, VhkSeen::FadesLaid] {
+    for said in [VhkSaid::AtOnce, VhkSaid::Later, VhkSaid::LaterOfRoot, VhkSaid::LaterAcross, VhkSaid::LaterOfRootAcross] {
+      vhk_known_end(seen, said=said)
+    }
+  }
+}
+
+test "known end vh shrink keeps the rows a list shows that a still box or the window cuts too" {
+  for seen in [VhkSeen::HolderGround, VhkSeen::ClipsPast, VhkSeen::GroundIn, VhkSeen::ClipsIn, VhkSeen::Off(VhkOff::Offset)] {
+    vhk_known_end_by_both(seen, cut=VhkCut::Still)
+  }
+  vhk_known_end_by_both(VhkSeen::Off(VhkOff::Offset), cut=VhkCut::Window)
+}
+
+/// How a card that cuts the list in it goes to where what is round it cuts off the rows that list lost: down past its
+/// foot, or up over its top, the list at its foot, each way there is to draw it off; as big as it comes to be, from 0.625
+/// of that; or away from where it is laid out, down past that foot or up over that top so.
+enum VhkCard {
+  Down(VhkOff)
+  Up(VhkOff)
+  Grows
+  LeavesDown
+  LeavesUp
+}
+
+/// How the box round that card stands all the while: as it is laid out; 240 points off that, the way the card goes; or
+/// twice as big, about its foot.
+enum VhkRound {
+  AsLaid
+  Off
+  Big
+}
+
+/// A list made 640 -> 400 tall in such a card, 640 tall, `before` frames after that set off, or (`held`) what holds it
+/// alone and cuts nothing; round it a box that cuts it, or the window. The card goes on showing all the list lost, what is
+/// round it less and less of that, from the first or (`far`: the card further away then) after a while: on each frame of
+/// the way every row in sight is drawn, and it is laid out as the change comes and as the way ends, no more.
+fn vhk_card(goes : VhkCard, window : Bool, held : Bool, before : Int, round? : VhkRound, far? : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let how = match goes {
+    VhkCard::Down(by) => "going down by \{by.name()}"
+    VhkCard::Up(by) => "going up by \{by.name()}, the list at its foot"
+    VhkCard::Grows => "growing"
+    VhkCard::LeavesDown => "leaving down"
+    VhkCard::LeavesUp => "leaving up, the list at its foot"
+  }
+  let far = far.unwrap_or(false)
+  let what = if held { "a card in what goes, that" } else { "a card" }
+  let stands = round.unwrap_or(VhkRound::AsLaid)
+  let where_ = match stands {
+    VhkRound::AsLaid => ""
+    VhkRound::Off => ", in a box standing off"
+    VhkRound::Big => ", in a box twice as big"
+  }
+  let name = "in \{what} \{how}\{if far { " from further away" } else { "" }}\{where_}, cut by \{if window { "the window" } else { "a box" }}, \{before} frames before"
+  let up = goes is VhkCard::Up(_) || goes is VhkCard::LeavesUp
+  // (how far away it is as it sets off, or once it is there)
+  let away = if far { 360.0 } else { 240.0 }
+  // (where the card is laid out in what is round it, and how tall that is; how big and where in the window; and between
+  // where it cuts)
+  let (at, tall) = match goes {
+    VhkCard::Down(_) => (240.0, 640.0)
+    VhkCard::Up(_) => (0.0 - 240.0, 400.0)
+    VhkCard::Grows => (0.0, 400.0)
+    VhkCard::LeavesDown | VhkCard::LeavesUp => (0.0, 640.0)
+  }
+  let zoom = if stands is VhkRound::Big { 2.0 } else { 1.0 }
+  let from = if !window { 0.0 } else if !up { 760.0 - zoom * tall } else if goes is VhkCard::Up(_) && zoom > 1.0 { 240.0 } else { 0.0 }
+  let (ceiling, foot) = if window { (0.0, 760.0) } else { (from, from + tall) }
+  let stood = if !(stands is VhkRound::Off) { 0.0 } else if up { 0.0 - 240.0 } else { 240.0 }
+  let short = signals::signal(false)
+  let way = NodeWay::new(0.0)
+  let sc = view::Scroll::new()
+  let keys = vhk_keys(if up { 20 } else { 7 })
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let list_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(round : view::View) -> Unit {
+      round.height(fn() { Some(if short.get() { tall } else { 640.0 }) }).shrink(0.0).margin((0.0, from + (zoom - 1.0) * tall - stood, 0.0, 0.0)).clips(!window)
+      match stands {
+        VhkRound::AsLaid => ()
+        VhkRound::Off => round.offset((0.0, stood)) |> ignore
+        VhkRound::Big => round.scale(zoom, about=view::Pivot::At(0.0, 1.0)) |> ignore
+      }
+      let card = fn(card : view::View) -> Unit {
+        card.width(320.0).height(640.0).shrink(0.0).clips(true).ground(0x181A20FFL)
+        card.box(fn(list : view::View) -> Unit {
+          list_ref.v = Some(list)
+          list.height(fn() { Some(if short.get() { 400.0 } else { 640.0 }) }).shrink(0.0).margin(fn() { (0.0, if short.get() && up { 240.0 } else { 0.0 }, 0.0, 0.0) })
+          vhk_reused_rows(list, sc, keys, row_views, at_foot=up)
+          list.clips(false)
+        })
+      }
+      round.box(fn(v : view::View) -> Unit {
+        v.shrink(0.0).margin(fn() { (0.0, if short.get() { at } else { 0.0 }, 0.0, 0.0) })
+        if held { v.box(card) |> ignore } else { card(v) }
+        match goes {
+          VhkCard::Down(by) => by.goes(v, way, 0.0, 0.0 - 1.0, tall=640.0)
+          VhkCard::Up(by) => by.goes(v, way, 0.0, 1.0, tall=640.0)
+          VhkCard::Grows => v.scale(fn() { 400.0 / (400.0 + way.shown(v)) }, about=view::Pivot::At(0.0, 0.0)).carries_until(fn() { way.ends_at() })
+          VhkCard::LeavesDown => VhkOff::Offset.goes(v, way, 0.0, 1.0)
+          VhkCard::LeavesUp => VhkOff::Offset.goes(v, way, 0.0, 0.0 - 1.0)
+        }
+      })
+    })
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard list_ref.v is Some(list) else { halt::saying("missing list") }
+  let rows = if up { 8 } else { 7 }
+  vhk_ok(list.laid_size().1 == 640.0 && vhk_active_rows(row_views) == rows, "\{name}: \{vhk_active_rows(row_views)} rows in \{list.laid_size().1} to begin with")
+  t.by_hand(fn() {
+    view::transition(fn() {
+      let (from, to) = if goes is VhkCard::LeavesDown || goes is VhkCard::LeavesUp { (0.0, away) } else { (away, 0.0) }
+      way.put(from)
+      way.go(list, to, tween(240.0, ease=ui::Ease::Bezier(0.0, 0.0, 1.0, 1.0)))
+    })
+  })
+  for _f in 0..<before {
+    t.frame_as_host() |> ignore
+  }
+  t.by_hand(fn() { view::transition(fn() { short.set(true) }) })
+  let mut laid = 0
+  let mut past = 0
+  let wrong : Array[String] = []
+  for f in 0..<30 {
+    let drew = t.frame_as_host()
+    if drew && t.frame_perf().tree_laid > 0 {
+      laid = laid + 1
+    }
+    let now = list.logic_at()
+    let (off, going) = (way.value_at(now), way.ends_at() > now)
+    // Where the list's first row is drawn, and how big: each row is 90 tall, its words 30 to 60 down it.
+    let top = match goes {
+      VhkCard::Down(_) => 240.0 - off
+      VhkCard::Up(_) => 400.0 + off - 1800.0
+      VhkCard::Grows => 0.0
+      VhkCard::LeavesDown => off
+      VhkCard::LeavesUp => 640.0 - off - 1800.0
+    }
+    let big = if goes is VhkCard::Grows { zoom * 400.0 / (400.0 + off) } else { zoom }
+    for i in 0..<keys.length() {
+      let y = from + zoom * top + big * 90.0 * i.to_double()
+      // (the list at its foot reached up to the card's top)
+      let cut = if up { from + zoom * (top + 1800.0 - 640.0) } else { ceiling }
+      let in_sight = y + big * 30.0 > ceiling && y + big * 30.0 > cut && y + big * 60.0 < foot
+      let lost = if up { i < 15 } else { i > 4 }
+      let mut line = false
+      for g in t.glyphs_seen() {
+        if g.1 > y && g.1 < y + big * 90.0 {
+          line = true
+        }
+      }
+      if in_sight && lost && going {
+        past = past + 1
+      }
+      if in_sight && !line && (going || !lost) {
+        wrong.push("\{vhk_row_key(i)} at frame \{f}, \{off} off")
+      }
+    }
+  }
+  let sep = ", "
+  vhk_ok(past > 2, "\{name}: rows it lost should be in sight on the way: \{past}")
+  vhk_ok(wrong.is_empty(), "\{name}: in sight and not drawn: \{wrong.join(sep)}")
+  vhk_ok(laid == 2, "\{name}: laid out on \{laid} frames, expected 2")
+  vhk_ok(vhk_active_rows(row_views) == 5, "\{name}: \{vhk_active_rows(row_views)} rows kept at rest, expected 5")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "known end vh shrink keeps the rows a list shows in a card that cuts it and goes where what is round it cuts them" {
+  for before in [1, 3] {
+    for window in [false, true] {
+      for held in [false, true] {
+        for by in vhk_offs() {
+          vhk_card(VhkCard::Down(by), window, held, before)
+          vhk_card(VhkCard::Up(by), window, held, before)
+        }
+        for goes in [VhkCard::Grows, VhkCard::LeavesDown, VhkCard::LeavesUp] {
+          vhk_card(goes, window, held, before)
+        }
+      }
+    }
+  }
+}
+
+test "known end vh shrink keeps the rows a list shows in a card that goes in a box standing off where it is laid out, or bigger" {
+  for before in [1, 3] {
+    for round in [VhkRound::Off, VhkRound::Big] {
+      for goes in [VhkCard::Down(VhkOff::Offset), VhkCard::Up(VhkOff::Offset), VhkCard::Grows] {
+        vhk_card(goes, true, false, before, round=round)
+        vhk_card(goes, true, false, before, round=round, far=true)
+      }
+      for goes in [VhkCard::LeavesDown, VhkCard::LeavesUp] {
+        vhk_card(goes, true, false, before, round=round)
+      }
+    }
+  }
+}
+
+/// A list on a flight: in the card that flies, which cuts what it holds itself or not, or as that card.
+enum VhkFlies {
+  InCard
+  InCutCard
+  AsCard
+  CutInCard
+}
+
+/// A card with a list that flies in from one 740 tall, drawn aside as well, made shorter on the way, 380 -> 120: the rows
+/// it shows are kept, and none where the list cuts its own in the card.
+fn vhk_flight(list_is : VhkFlies) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let name = match list_is {
+    VhkFlies::InCard => "in the card"
+    VhkFlies::InCutCard => "in a card that cuts it"
+    VhkFlies::AsCard => "the card itself"
+    VhkFlies::CutInCard => "cutting its rows in the card"
+  }
+  let cuts = list_is is VhkFlies::CutInCard
+  let open = signals::signal(false)
+  let short = signals::signal(false)
+  let aside = signals::signal(8.0)
+  let sc = view::Scroll::new()
+  let keys = vhk_keys(7)
+  let row_views : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let flight = view::Flight::{ way: fn(_) { (240.0, fn(at : Double) { at / 240.0 }) } }
+  let card = fn(v : view::View, tall : () -> Double) {
+    v.width(320.0).height(fn() { Some(tall()) }).ground(0x181A20FFL).shared("card", flight, container=true).clips(list_is is VhkFlies::InCutCard)
+  }
+  let tall = fn() { if short.get() { 120.0 } else { 380.0 } }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.show(fn() { !open.get() }, fn(v : view::View) { card(v, fn() { 740.0 }) |> ignore }) |> ignore
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      card(v, tall).offset(fn() { (aside.get(), 0.0) })
+      if list_is is VhkFlies::AsCard {
+        vhk_reused_rows(v, sc, keys, row_views)
+      } else {
+        let list = v.box(fn(list : view::View) -> Unit { list.fill().min_height(0.0) })
+        vhk_reused_rows(list, sc, keys, row_views)
+        list.clips(cuts) |> ignore
+      }
+    })
+    |> ignore
+  }, w=320.0, h=760.0)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("missing view tree") }
+  // It is made shorter on the way: rows 2 and 3 are laid outside then.
+  t.by_hand(fn() { open.set(true) })
+  for _f in 0..<4 {
+    t.frame()
+  }
+  vhk_ok(tree.flight_drawn("card") is Some(_), "\{name}: the card should be on its way")
+  short.set(true)
+  let mut laid = 0
+  let mut past = 0
+  let wrong : Array[String] = []
+  for f in 0..<20 {
+    let drew = t.frame_as_host()
+    if drew && t.frame_perf().tree_laid > 0 {
+      laid = laid + 1
+    }
+    // (what the card holds is drawn from the half of its way on)
+    if tree.flight_drawn("card") is Some(((_, _, _, tall), _)) && t.glyphs_seen().length() > 0 {
+      for i in 2..<4 {
+        let foot = 90.0 * (i + 1).to_double()
+        let mut line = false
+        for g in t.glyphs_seen() {
+          if g.1 > foot - 90.0 && g.1 < foot {
+            line = true
+          }
+        }
+        if foot - 30.0 < tall {
+          past = past + 1
+          if !line && !cuts {
+            wrong.push("\{vhk_row_key(i)} at frame \{f}, the card \{tall} tall")
+          }
+        }
+      }
+    }
+  }
+  let sep = ", "
+  vhk_ok(past >= 2, "\{name}: the card should be drawn past the list's foot on its way: \{past}")
+  vhk_ok(wrong.is_empty(), "\{name}: in sight and not drawn: \{wrong.join(sep)}")
+  vhk_ok(laid == (if cuts { 1 } else { 2 }), "\{name}: laid out on \{laid} frames")
+  vhk_ok(vhk_active_rows(row_views) == 2, "\{name}: \{vhk_active_rows(row_views)} rows kept at rest, expected 2")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "known end vh shrink on a flight keeps the rows a list shows in its card or as it, none where it cuts them in it" {
+  for list_is in [VhkFlies::InCard, VhkFlies::InCutCard, VhkFlies::AsCard, VhkFlies::CutInCard] {
+    vhk_flight(list_is)
+  }
+}

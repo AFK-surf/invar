@@ -170,6 +170,12 @@ pub fn Way::starts_at(self : Way) -> Double {
 }
 
 ///|
+/// When it goes from where it set out, its delay over.
+fn Way::goes_from(self : Way) -> Double {
+  self.start + self.spec.delay()
+}
+
+///|
 /// When it is there, as it was told; -1 for one put there at once.
 pub fn Way::ends_at(self : Way) -> Double {
   if self.dur > 0.0 {

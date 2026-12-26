@@ -96,11 +96,14 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
 }
 
 ///|
-/// Latest finite active transition end (> `t`) along node `at` and its ancestor chain, or `0.0` if none.
+/// Latest finite active transition end (> `t`) along node `at` and its ancestor chain (`0.0` if none), and whether a
+/// carry there is setting off now: told to go, its end not known yet (View::carried_by's `ends` at infinity), while
+/// what it moves is laid out where it goes.
 /// Scans only own/ancestor ways (never siblings) so virtualized lists can keep rows mounted while an ancestor moves.
-fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> Double {
+fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> (Double, Bool) {
   let inf = Double::from_bits(0x7ff0000000000000L)
   let mut best = 0.0
+  let mut sets_off = false
   let mut q = at
   let mut steps = 0
   while q >= 0 && q < self.nodes.length() && steps < 256 {
@@ -123,7 +126,9 @@ fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> Double {
       Some((g, es)) if q < self.nodes.length() && self.nodes[q].gen() == g => {
         for entry in es {
           let e = signals::untracked(entry.ends)
-          if e == e && e < inf && e > t && e > best {
+          if e == inf {
+            sets_off = true
+          } else if e == e && e > t && e > best {
             best = e
           }
         }
@@ -146,7 +151,165 @@ fn Tree::on_way_end_at(self : Tree, at : Int, t : Double) -> Double {
       n.parent()
     }
   }
-  best
+  (best, sets_off)
+}
+
+///|
+/// Whether a way may show any of the rows list `at` loses as it is told it is shorter: at its foot, or over its top
+/// where it stands at its `foot`. Asked as it is laid out, what holds it not laid out yet: a list that cuts them itself
+/// shows none past its new box unless its own cut goes past it; of any other it is known once all of it is laid out
+/// (Tree::way_shows_lost).
+fn Tree::way_may_show_lost(self : Tree, at : Int, foot : Bool) -> Bool {
+  let n = self.nodes[at]
+  let rare = n.look.extra_part.rare
+  guard n.look.clips() && self.node_clips_way(at, n) < 2 && n.interact.motion.lift is None && rare.fades_past_in is None else {
+    return true
+  }
+  let g = signals::untracked(fn() { self.ground_drawn_unsettled(at, n) })
+  if foot { g.dy < -0.5 } else { dmax(0.0, g.dy + g.dh) + dmax(0.0, rare.clips_past) > 0.5 }
+}
+
+///|
+/// Whether a way shows any of the rows list `at` lost as it got shorter by `lost`, and hides them by its end.
+/// They are seen as far past the list as everything that cuts them lets them, as painted (`seen`: up to half a point
+/// shows nothing of a row). A cut that is drawn off against the list, by its own way or by that of anything between the
+/// two, hides them at the end where it is laid out nearer than that (`rest`). A taller box that stands still round the
+/// list hides none, as empty past it at rest as now. In doubt they are kept (a row kept for nothing costs a layout at
+/// the way's end, one let go of in sight leaves a hole): where that cut is drawn nearer than it is laid out, going
+/// further in or back out (one further out than a cut that goes with the list in it only where it is the nearest now:
+/// else that one hides what this would), where a way is said and nothing of what it is said of is drawn elsewhere, and
+/// where no frame may have shown one going yet (Tree::way_unseen).
+fn Tree::way_shows_lost(self : Tree, at : Int, lost : Double, foot : Bool, now : Double) -> Bool {
+  let h = self.nodes[at].flex.height
+  let (_, y, s) = self.placed(at, drawn=true)
+  guard s > 0.0 else { return false }
+  let mut seen = lost
+  let mut rest = lost
+  let mut doubt = false
+  // (the list's top in `q` and how big it is there, nothing going; whether anything up to there cuts it; whether the list
+  // is drawn off in the first that does, and whether that one is, the list with it, in what holds it)
+  let mut top = 0.0
+  let mut size = 1.0
+  let mut cut = false
+  let mut off = false
+  let mut taken = false
+  let mut q = at
+  while true {
+    let (own, held, across, rests, big) = if q < 0 { (false, false, false, 0.0, 1.0) } else { self.drawn_elsewhere(q) }
+    match self.cuts_down(q) {
+      Some((cut_top, cut_foot, tall)) => {
+        let (drawn, laid) = if foot { ((y - cut_top) / s, top / size) } else { ((cut_foot - y) / s - h, (tall - top) / size - h) }
+        if own || off || taken {
+          rest = dmin(rest, laid)
+          doubt = doubt || (drawn <= laid + 1.0e-6 && (own || off || drawn <= seen + 1.0e-6))
+        }
+        seen = dmin(seen, drawn)
+        cut = true
+      }
+      None => doubt = doubt || (own && !cut)
+    }
+    if q < 0 {
+      break
+    }
+    doubt = doubt || (!own && !held && !across && self.on_own_way(q, now)) || self.way_unseen(q, now)
+    if cut { taken = taken || held } else { off = off || held }
+    let n = self.nodes[q]
+    if !n.slot() {
+      top = rests + big * top
+      size = big * size
+    }
+    // (on a flight: cut by nothing that holds it)
+    q = if n.interact.motion.lift is Some(_) { -1 } else { n.parent() }
+  }
+  seen > 0.5 && (doubt || rest < seen - 0.5)
+}
+
+///|
+/// Whether a way node `q` is said to be on past `now` (View::carried_by, View::moved_by) may be one no frame has shown
+/// going yet, so that nothing drawn tells what it is to hide: one that told the tree its end since the frame before this
+/// one began (as a way sets off, View::at_moment), or never did, or is held back by its delay still. The end said may be
+/// the last of several ways': any of them over by then may be it.
+fn Tree::way_unseen(self : Tree, q : Int, now : Double) -> Bool {
+  let unseen = fn(end : Double) -> Bool {
+    guard end > now else { return false }
+    let mut told = false
+    for d in self.timeline {
+      match d {
+        .Once(o, k) if o.goes_from >= 0.0 && o.asked <= end => {
+          if o.goes_from >= now || k >= self.told_shown {
+            return true
+          }
+          told = told || o.asked == end
+        }
+        _ => ()
+      }
+    }
+    !told
+  }
+  let n = self.nodes[q]
+  match n.interact.motion.moved_ends {
+    Some(ends) if unseen(ends(n.flex.width, n.flex.height)) => return true
+    _ => ()
+  }
+  match collections::ordered_map_get_mapkey(self.carried, q) {
+    Some((g, es)) if n.gen() == g => {
+      for entry in es {
+        if unseen(signals::untracked(entry.ends)) {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+///|
+/// Where node `q` cuts what it holds down, if it does: its top and its foot in the window as painted (Tree::clip_at),
+/// and how tall that is as laid out. The window's own edges past the root (`q` -1). None of one on a flight, which cuts
+/// what it holds to the shape it flies as (Tree::lift_cut).
+fn Tree::cuts_down(self : Tree, q : Int) -> Option[(Double, Double, Double)] {
+  if q < 0 {
+    return Some((0.0, self.last_h, self.last_h))
+  }
+  let n = self.nodes[q]
+  guard n.look.clips() && n.interact.motion.lift is None && self.node_clips_way(q, n) != 2 else { return None }
+  let (_, cut_top, _, cut_foot) = self.clip_at(q, (-1.0e9, -1.0e9, 1.0e9, 1.0e9), true)
+  Some((cut_top, cut_foot, n.flex.height))
+}
+
+///|
+/// How node `q` is drawn elsewhere than it is laid out, as it is placed now: what it draws of its own box, and cuts
+/// what it holds by, down (View::ground_drawn, View::clips_past, View::fades_past, on a flight, or laid out on its way:
+/// View::comes, View::resizes); it with what it holds, down or another size (View::offset, View::shift, View::moved_by,
+/// View::slides, View::morph_overlay, View::drawn_off, View::scale); or any of that across. A column scrolled is at
+/// rest there, and so is what is said once, or worked out from nothing that changes. And where it stands in what holds
+/// it without all that goes, down and how big.
+fn Tree::drawn_elsewhere(self : Tree, q : Int) -> (Bool, Bool, Bool, Double, Double) {
+  let n = self.nodes[q]
+  let m = n.interact.motion
+  let xf = n.look.extra_part.xform
+  let goes = fn(p : Prop, v : Double) -> Double { if n.prop_is_live_bound(p.ord()) { v } else { 0.0 } }
+  let g = signals::untracked(fn() { self.ground_drawn_unsettled(q, n) })
+  let (ox, oy) = match m.scroll_off {
+    Some(o) => o.at(self.clock.untracked())
+    None => (0.0, 0.0)
+  }
+  let (sx, sy) = if m.scroll_off is Some(o) && o.till is Some(_) { (ox, oy) } else { (0.0, 0.0) }
+  let dx = goes(Prop::Offset, n.look.dx()) + goes(Prop::Shift, xf.sx * n.flex.width) + m.moved.0 + sx + m.flip_across.0 + m.overlay_dx + xf.drawn_off.0
+  // (what of it is in where it is placed; how it slides and is drawn off is not)
+  let off = goes(Prop::Offset, n.look.dy()) + goes(Prop::Shift, xf.sy * n.flex.height) + m.moved.1 + m.flip_in.0 + m.overlay_dy
+  let dy = off + sy + xf.drawn_off.1
+  let (goes_big, big) = if n.prop_is_live_bound(Prop::Scale.ord()) { (xf.scale, 1.0) } else { (1.0, xf.scale) }
+  let size = goes_big * m.overlay_scale * m.flip_in.2
+  let past = goes(Prop::ClipsPast, n.look.extra_part.rare.clips_past)
+  (
+    m.lift is Some(_) || n.coming() || past != 0.0 || self.fades_past_now(q) != 0.0 || g.dy != 0.0 || g.dh != 0.0,
+    dy != 0.0 || size != 1.0,
+    dx != 0.0 || g.dx != 0.0 || g.dw != 0.0,
+    n.ly - off + oy - sy + (1.0 - big) * n.lpy(),
+    big,
+  )
 }
 
 ///|

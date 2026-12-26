@@ -574,11 +574,12 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     seen_vis.set(p.v.id().at, vis)
     parts_placed.push(if vis { Some(p.v.placed_window_now()) } else { None })
   }
-  // Advertise a provisional end while measuring the new layout so virtualized descendants can keep exiting
-  // viewport rows alive before `set_off` writes the final curve durations below.
+  // Say each is setting off (at infinity: its end not known yet) while measuring the new layout, so a virtualized
+  // descendant this change makes shorter keeps its exiting rows alive before `set_off` writes the final curve
+  // durations below; one made shorter by something else while a way goes on keeps none.
   let mark_pending = !self.owner.is_motion_reduced() && !signals::untracked(ui::reduced_motion)
   if mark_pending {
-    let pend = at + 1.0
+    let pend = Double::from_bits(0x7ff0000000000000L)
     for s in shapes {
       s.pending_end = pend
     }

@@ -45,7 +45,7 @@ pub fn Eased::go_by(self : Eased, n : view::View, to : Double, spec : Spec, velo
   (self.due)()
   self.way.go(to, spec, at=n.cause_at(), velocity?=velocity)
   self.due = if self.way.ends_at() >= 0.0 {
-    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, loc=loc)
+    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, goes_from=self.way.goes_from(), loc=loc)
   } else {
     fn() { }
   }
@@ -60,7 +60,7 @@ pub fn Eased::go_from(self : Eased, n : view::View, from : Double, to : Double, 
   self.way.put(from)
   self.way.go(to, spec, at=n.cause_at())
   self.due = if self.way.ends_at() >= 0.0 {
-    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, loc=loc)
+    n.at_moment(self.way.end(), fn() { self.ended.set(self.ended.untracked() + 1) }, goes_from=self.way.goes_from(), loc=loc)
   } else {
     fn() { }
   }

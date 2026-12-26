@@ -446,6 +446,10 @@ pub struct Tree {
   mut hits_place_due : Bool
   timeline : Array[Due]
   mut told : Int
+  // (`told` as the frame shown before this one began, and as this one did: a way told its end from the first on, no
+  // frame may have shown going yet, Tree::way_unseen)
+  priv mut told_shown : Int
+  priv mut told_framed : Int
   mut clock_came_at : Double
   leave_holders : Array[NodeId]
   priv swaps : Array[Swap]
@@ -1361,6 +1365,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     turn_fast_n: 0,
     turns_only_said: 0,
     told: 0,
+    told_shown: 0,
+    told_framed: 0,
     clock_came_at: -1.0e9,
     advancing: false,
     once_at: -1.0,
@@ -8787,7 +8793,8 @@ pub fn View::shift(self : View, into d : Live[(Double, Double)], ends? : () -> D
 
 ///|
 /// Declare when a motion of this node carrying what it holds (an entrance offset or scale, a place switch) ends (-1 at
-/// rest), so Tree::on_way_at treats a layout jump inside it while it goes as a mid-motion jolt.
+/// rest, infinity as it sets off, its end not known yet), so Tree::on_way_at treats a layout jump inside it while it
+/// goes as a mid-motion jolt.
 pub fn View::carries_until(self : View, ends : () -> Double) -> View {
   self.carried_by(ends)
   self
@@ -19370,6 +19377,8 @@ struct Once {
   mut after : Double
   // (the moment it was asked for, wherever it was moved to: how late its run is is counted from it, Tree::once_at_late)
   asked : Double
+  // (the end of a way: the moment that goes from where it is, its delay over (-1: no way's end). Tree::way_unseen)
+  goes_from : Double
 }
 
 ///|
@@ -19926,6 +19935,9 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
   let shown = self.clock.untracked()
   if shown > self.shown_ms {
     self.shown_ms = shown
+    // (once a frame shown, however many times the tree is brought to it)
+    self.told_shown = self.told_framed
+    self.told_framed = self.told
   }
   self.changed = clear_or_trim_ids(self.changed)
   self.composed = clear_or_trim_ids(self.composed)
@@ -27198,13 +27210,16 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
 /// its own (`when` not based again on `cause_at`) runs once an advance while it is so behind. `every`: as asked, every
 /// run taken however late: for what is counted by its runs and bounded by what a person does (a held button's repeats,
 /// ended as it is let go), never for what is drawn. What must count every step whatever the frames do is `View::steps`.
+/// `goes_from`: `when` is the end of a way, and this the moment it goes from where it is, its delay over: a list made
+/// shorter under one no frame has shown going yet keeps the rows still in sight till it ends (Tree::way_shows_lost). A
+/// way whose end is told without it counts as one no frame has shown.
 ///
 /// When `while_active=true`, resting removes this entry from `Tree::timeline` immediately and invalidates any queued
 /// tick; waking reschedules at `max(when, now)` at most once (never bursting catch-up ticks).
 /// `while_covered` defaults to `true` here (unlike `View::when_active`'s `false`) because timers should stop waking the
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
-pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, loc~ : String = "") -> () -> Unit {
+pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, every? : Bool, goes_from? : Double, loc~ : String = "") -> () -> Unit {
   let later = later.unwrap_or(false)
   let every = every.unwrap_or(false)
 
@@ -27242,7 +27257,7 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
   let at = dmax(when, tree.cause_now())
   let (at2, after) = if every { (at, -1.0) } else { tree.once_at_late(when, at) }
   tree.timeline_owner_set(live, self.id())
-  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when }, tree.told))
+  tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: loc.to_string(), after: after, asked: when, goes_from: goes_from.unwrap_or(-1.0) }, tree.told))
   tree.told = tree.told + 1
   tree.marked()
   stop
@@ -27329,7 +27344,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)
     tree.timeline_owner_set(live, owner)
-    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when }, tree.told))
+    tree.timeline.push(.Once(Once::{ at: at2, f: done, live: live, later: later, by: by, after: after, asked: when, goes_from: -1.0 }, tree.told))
     tree.told = tree.told + 1
     tree.marked()
   }
@@ -28899,6 +28914,7 @@ fn Tree::hand_end_slot_acquire(self : Tree, at : Double) -> HandEndSlot {
     by: "",
     after: -1.0,
     asked: at,
+    goes_from: -1.0,
   }, self.told))
   self.told = self.told + 1
   self.marked()
