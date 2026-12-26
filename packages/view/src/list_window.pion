@@ -5220,10 +5220,33 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (keys temporarily revealed while a budgeted fill yielded: empty at steady state)
   let deferred_revealed : Array[Int] = []
+  let kept_drawn_places_rev = signals::ref_new(-1)
+  let kept_drawn_active = signals::ref_new(false)
+  let kept_slot_drawn_off_y = fn(sv : View) -> (Double, Double, Bool) {
+    guard sv.live() is Some(sn) else { return (0.0, 0.0, false) }
+    let base_dy = if sn.draw_flag(draw_has_off) { sn.look.extra_part.xform.drawn_off.1 } else { 0.0 }
+    let mut min_dy = base_dy
+    let mut max_dy = base_dy
+    for cat in self.tree.kids_of(sv.at) {
+      if cat >= 0 && cat < self.tree.nodes.length() {
+        let cn = self.tree.nodes[cat]
+        if cn.is_live() && !cn.out() && !cn.draw_flag(node_spare_hidden) && cn.draw_flag(draw_has_off) {
+          let cy = base_dy + cn.look.extra_part.xform.drawn_off.1
+          min_dy = dmin(min_dy, cy)
+          max_dy = dmax(max_dy, cy)
+        }
+      }
+    }
+    (min_dy, max_dy, min_dy != 0.0 || max_dy != 0.0)
+  }
   let sync_kept_hidden = fn() {
     guard kept_slot_views is Some(slots) && !slots.is_empty() else { return }
     let kept = pinned_kept.untracked()
-    guard !kept.is_empty() else { return }
+    guard !kept.is_empty() else {
+      kept_drawn_active.v = false
+      kept_drawn_places_rev.v = self.tree.places_rev
+      return
+    }
     let shown_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(shown_now)
     let pf_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(prefetch_keys)
     let sec_set : collections::OrderedSet[Int] = collections::ordered_set_from_array(pinned_sections.untracked())
@@ -5234,21 +5257,78 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let pk = pinned_key.untracked()
     let mut changed = false
+    let mut has_any_off = false
+    let mut drawn_geom : Option[(Places[Int], Double, Double, Option[Places[Int]], Double)] = Option::None
+    let vh_opt = match s.seen.untracked() {
+      Some((_, vh)) if vh > 0.0 => Some(vh)
+      _ => Option::None
+    }
     for k in kept {
       if collections::ordered_map_get_mapkey(slots, k) is Some(sv) {
         let in_def = match def_set {
           Some(ds) => ds.contains(k)
           None => false
         }
-        let hide = !shown_set.contains(k) && !pf_set.contains(k) && !in_def && pk != Some(k) && !sec_set.contains(k)
+        let mut hide = !shown_set.contains(k) && !pf_set.contains(k) && !in_def && pk != Some(k) && !sec_set.contains(k)
+        if hide {
+          let (min_dy, max_dy, has_y) = kept_slot_drawn_off_y(sv)
+          if has_y {
+            has_any_off = true
+            if vh_opt is Some(vh) && laid_at.get(k) is Some(idx) {
+              let (all, top, vh, ep_opt, top_end) = match drawn_geom {
+                Some(g) => g
+                Option::None => {
+                  let g = signals::untracked(fn() {
+                    let a = places(laid.untracked())
+                    let cur_x = signals::untracked(at)
+                    let t = if s.at_foot() { foot_top(a, vh) } else { dclamp(top_now(a, cur_x), 0.0, foot_top(a, vh)) }
+                    let has_ways = !ways.is_empty()
+                    let ep = if has_ways { Some(counted(a.col)) } else { Option::None }
+                    let te = if has_ways { top_now(counted(a.col), cur_x) } else { 0.0 }
+                    (a, t, vh, ep, te)
+                  })
+                  drawn_geom = Some(g)
+                  g
+                }
+              }
+              if idx >= 0 && idx < all.length() {
+                let drawn_top = all.top(idx) + min_dy
+                let drawn_bot = all.top(idx) + dmax(0.0, all.h(idx)) + max_dy
+                let mut hit = drawn_bot > top && drawn_top < top + vh
+                if !hit && ep_opt is Some(ep) && idx < ep.length() {
+                  let ep_top = ep.top(idx) + min_dy
+                  let ep_bot = ep.top(idx) + dmax(0.0, ep.h(idx)) + max_dy
+                  hit = ep_bot > top_end && ep_top < top_end + vh
+                }
+                if hit {
+                  hide = false
+                }
+              }
+            }
+          }
+        }
         if sv.set_spare_hidden(hide) {
           changed = true
         }
       }
     }
+    kept_drawn_active.v = has_any_off
+    kept_drawn_places_rev.v = self.tree.places_rev
     if changed {
       self.tree.marked()
     }
+  }
+  if kept_slot_views is Some(_) {
+    let list_at = self.at
+    let list_gen = self.gen
+    self.tree.perf.kept_drawn_syncs.push((list_at, list_gen, fn() {
+      guard kept_slot_views is Some(slots) && !slots.is_empty() else { return }
+      guard !pinned_kept.untracked().is_empty() else { return }
+      if self.tree.places_rev == kept_drawn_places_rev.v && !kept_drawn_active.v {
+        return
+      }
+      sync_kept_hidden()
+    }))
   }
   let set_deferred_reveal = fn(ks : Array[Int]) {
     guard kept_slot_views is Some(_) else { return }
@@ -11508,7 +11588,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         !prefetch_keys.contains(k) &&
         !deferred_revealed.contains(k) &&
         pinned_key.untracked() != Some(k) &&
-        !pinned_sections.untracked().contains(k)
+        !pinned_sections.untracked().contains(k) &&
+        !kept_slot_drawn_off_y(slot).2
         if hide_init {
           slot.set_spare_hidden(true) |> ignore
         }
@@ -12216,6 +12297,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     parked_blocks.clear()
     slot_oob_bind.clear()
     oob_cells.clear()
+    if kept_slot_views is Some(_) {
+      let hooks = self.tree.perf.kept_drawn_syncs
+      let mut hi = 0
+      while hi < hooks.length() {
+        let (hat, hgen, _) = hooks[hi]
+        if hat == self.at && hgen == self.gen {
+          hooks.remove(hi) |> ignore
+          break
+        }
+        hi = hi + 1
+      }
+    }
     clear_pins()
     sec_off_cache_clear()
   })
