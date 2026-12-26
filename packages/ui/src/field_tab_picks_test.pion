@@ -1,0 +1,96 @@
+import "signals"
+import "view"
+
+// A field of one line come to by Tab, or first in a layer that opens, has its words picked: what is typed takes their
+// place. One of several lines, one pressed, one the app gives the focus or a layer gives it back to has them as they were.
+
+struct TabPicks {
+  t : Tester
+  size : Field
+  notes : Field
+  open : signals::Signal[Bool]
+}
+
+/// A button, a field of one line holding "42", one of several holding "one", and a layer opened by `open` with a field of
+/// one line in it holding "Rename me", `made` run on that as it is made.
+fn TabPicks::new(platform~ : Int = 0, first~ : Bool = false, made~ : (Field) -> Unit = fn(_) { () }) -> TabPicks {
+  let size = Field::new(text="42")
+  let notes = Field::new(text="one")
+  let open = signals::signal(false)
+  let t = Tester::tree(platform~, w=400.0, h=300.0, fn(root : view::View) {
+    root.box(fn(b) { b.width(40.0).height(20.0).focusable(true).says(Some(view::said(.Button, label="Before"))) })
+    field(root, size, max_lines=1, label="Size") |> ignore
+    field(root, notes, max_lines=4, enter_sends=false, label="Notes") |> ignore
+    root.show(fn() { open.get() }, fn(slot) {
+      slot.box(fn(v) {
+        v.over(true).modal(true).width(300.0).height(200.0)
+        let name = Field::new(text="Rename me")
+        made(name)
+        let f = field(v, name, max_lines=1, label="Name")
+        if first { v.focus_opens_first() } else { v.focus_opens(f) }
+      })
+    }, at_once=true)
+  })
+  t.frame()
+  TabPicks::{ t, size, notes, open }
+}
+
+test "field_tab_picks: one of one line come to by Tab, either way; one of several lines not" {
+  let p = TabPicks::new()
+  p.t.tab()
+  p.t.tab()
+  debug_assert(p.size.focused() && p.size.selection() == (0, 2), "come to by Tab")
+  p.t.type_text("7")
+  debug_assert(p.size.text() == "7", "typed in place of 42, got \{p.size.text()}")
+  p.t.tab()
+  let end = p.notes.selection()
+  debug_assert(p.notes.focused() && end.0 == end.1, "one of several lines: only a caret")
+  p.t.tab(back=true)
+  debug_assert(p.size.focused() && p.size.selection() == (0, 1), "come back to by Shift+Tab")
+  p.t.dispose()
+}
+
+test "field_tab_picks: pressed, or given the focus by the app or as a layer goes: the caret where it was put" {
+  let p = TabPicks::new()
+  p.size.pick(1, 1)
+  p.size.focus()
+  p.t.frame()
+  debug_assert(p.size.selection() == (1, 1), "Field::focus")
+  p.open.set(true)
+  p.t.frame()
+  p.open.set(false)
+  p.t.frame()
+  debug_assert(p.size.focused() && p.size.selection() == (1, 1), "given back as the layer went")
+  p.t.click(view::Role::TextField, label="Size")
+  let at = p.size.selection()
+  debug_assert(at.0 == at.1, "pressed")
+  p.t.dispose()
+}
+
+test "field_tab_picks: the first of a layer that opens, but where its app picked some of it" {
+  for first in [false, true] {
+    let all = signals::ref_new(Option::None)
+    let p = TabPicks::new(first~, made=fn(f) { all.v = Some(f) })
+    p.open.set(true)
+    p.t.frame()
+    let f = collections::opt_unwrap(all.v)
+    debug_assert(f.focused() && f.selection() == (0, 9), "the layer's field, the first it holds \{first}")
+    p.t.dispose()
+    let part = TabPicks::new(first~, made=fn(f) { all.v = Some(f); f.pick(0, 6) })
+    part.open.set(true)
+    part.t.frame()
+    let f = collections::opt_unwrap(all.v)
+    debug_assert(f.focused() && f.selection() == (0, 6), "what the app picked stays, the first it holds \{first}")
+    part.t.dispose()
+  }
+}
+
+test "field_tab_picks: on iOS and Android the caret stays where it is" {
+  for platform in [1, 2] {
+    let p = TabPicks::new(platform~)
+    p.t.tab()
+    p.t.tab()
+    debug_assert(p.size.focused() && p.size.selection() == (2, 2), "platform \{platform}")
+    p.t.dispose()
+  }
+}

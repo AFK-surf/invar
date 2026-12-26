@@ -988,6 +988,17 @@ fn tree_fields_asked_told() -> Unit {
 }
 
 ///|
+/// All the words of field `id` (what Ctx's focus names) picked, where it is one of one line of the window's tree, come to
+/// by Tab or as the layer it is in opens (`first`: but not where its app picked some already): what is typed takes their
+/// place, as a desktop's fields and a browser's have it. iOS's and Android's leave the caret where it is.
+fn tree_field_picked_whole(id : Int, first~ : Bool = false) -> Unit {
+  guard h_feel() != 1 && h_feel() != 2 && tree_said_ids.get(id) is Some(n) && tree_fields.get(n) is Some(tf) else { return }
+  if signals::untracked(tf.max_lines) <= 1 && !(first && tf.st.anchor != tf.st.caret) {
+    Field::{ st: tf.st }.pick(0, utf16::len(tf.st.text))
+  }
+}
+
+///|
 /// The focus come to what `c` says has it (Ctx::focus_moved, whoever moved it: the app's Field::focus, a layer opening
 /// with it, Tab, a press, a screen reader): where that is a field of the window's tree, its caret blinking from the
 /// moment of what moved it (the event's, as a press puts the caret: place_caret; in a frame, the frame's), shown at

@@ -17434,7 +17434,10 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       if stop != 0 { top = stop }
     }
   }
-  if top != 0 { layer_give(t, top, false) }
+  if top != 0 {
+    layer_give(t, top, false)
+    tree_field_picked_whole(top, first=true)
+  }
   // (the topmost opened a modal layer giving the focus nothing: what under it has the focus gives it up to it, as an
   // old modal layer's ground takes it, Ctx::focus_taken_under: the one rule)
   match collections::arr_last(opened) {
@@ -17995,6 +17998,7 @@ fn view_layers_first(c : Ctx) -> Unit {
       l.pending = None
       collections::arr_remove(layer_first_waiting, idx)
       c.focus_moved(first, layer_first=true)
+      tree_field_picked_whole(first, first=true)
       c.read_changed("the focus, into the first a layer of the tree's holds")
     }
   }
