@@ -25773,8 +25773,8 @@ fn Tree::found_covered(self : Tree, sc : TargetScratch, cid : NodeId, order : In
 ///|
 /// Whether a finger at (x, y) is on content `id`, drawn at opacity `a`, as on a control that is off: seen and read out
 /// as a control (role_is_interactive, or one written or chosen in) or as disabled, and said to take no press by itself (View::presses; not as what
-/// holds it takes none, or lies under a modal layer). It covers what it lies over as a ground there does
-/// (Tree::covers_at, Tree::covers_over), painted or not.
+/// holds it takes none, or lies under a modal layer), in no group faded out whole (Tree::group_hides: `a` does not hold
+/// that). It covers what it lies over as a ground there does (Tree::covers_at, Tree::covers_over), painted or not.
 fn Tree::off_covers(self : Tree, id : NodeId, a : Double, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool = false) -> Bool {
   let n = self.nodes[id.at]
   if !n.inert() || a <= unseen_alpha || x < cx || y < cy || x >= cx + cw * s || y >= cy + ch * s {
@@ -25786,7 +25786,7 @@ fn Tree::off_covers(self : Tree, id : NodeId, a : Double, cw : Double, ch : Doub
     !n.interact.input.bit(input_as_ground)
     Option::None => false
   }
-  if !control || !self.said_now(id.at) || n.out() || !self.allows_at(id.at) || self.pressless_own_at(n.parent()) {
+  if !control || !self.said_now(id.at) || n.out() || !self.allows_at(id.at) || self.pressless_own_at(n.parent()) || self.group_hides(n, id.at) {
     return false
   }
   self.point_in_input_bounds(id, x, y) && self.takes_here_mode(n, (x - cx) / s, (y - cy) / s, cw, ch, at, tracked=tracked)

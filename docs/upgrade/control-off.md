@@ -5,8 +5,9 @@ and for a screen reader, which reads it out as disabled. Nothing to change for a
 
 What is meant is a node that says it is a control (a button, a link, a checkbox, a select, a field, an option, a day) or
 that it is disabled, is not kept from what is read out by `hides`, and says `presses(false)` itself. What is passed over
-stays so: a node that says nothing or is a group, what lies in a page that takes no presses, what is leaving. A wheel or
-a drag over a control that is off still scrolls the page.
+stays so: a node that says nothing or is a group, what lies in a page that takes no presses, what is leaving, what is
+faded out whole (`alpha` or `group_alpha` at none, its own or that of what holds it). A wheel or a drag over a control
+that is off still scrolls the page.
 
 Something that is out of use for the moment, and is not to be in the way, says nothing meanwhile:
 

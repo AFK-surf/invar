@@ -141,3 +141,41 @@ test "off covers: a scroll begun on a control that is off still scrolls" {
   off_covers_assert(sc.drawn_now() > 20.0, "scrolled \{sc.drawn_now()}")
   t.dispose()
 }
+
+test "off covers: in a card faded out whole, by its own opacity or as a group, it is passed over" {
+  let fades : Array[(view::View, signals::Signal[Double]) -> Unit] = [
+    fn(c, a) { c.alpha(a) |> ignore },
+    fn(c, a) { c.group_alpha(a) |> ignore },
+  ]
+  for i, fade in fades {
+    let did : Array[String] = []
+    let under = signals::ref_new(Option::None)
+    let a = signals::signal(1.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(300.0)
+      root.box(fn(row) {
+        under.v = Some(row)
+        row.says(view::said(.Button, label="Row")).width(300.0).height(60.0).on_press(fn() { did.push("row") }).on_menu(fn(_) { did.push("menu") })
+        row.box(fn(h) { h.over(true).width(300.0).height(60.0).gesture(8.0, hold=(400.0, fn(_) { did.push("held") })) |> ignore })
+      })
+      root.box(fn(card) {
+        card.over(true).width(300.0).height(60.0)
+        fade(card, a)
+        card.box(fn(v) {
+          v.width(150.0).height(60.0).says(view::said(.Button, label="Send")).presses(false).on_press(fn() { did.push("Send") })
+          |> ignore
+        })
+      })
+    })
+    guard under.v is Some(row) else { panic("no row") }
+    for seen in [true, false, true] {
+      a.set(if seen { 1.0 } else { 0.0 })
+      t.frame()
+      let here = off_covers_all(t, did, 60.0)
+      off_covers_assert(here == if seen { "" } else { "row menu held" }, "\{i}, seen \{seen}: \{here}")
+      t.move_to(60.0, 30.0)
+      off_covers_assert(row.pointed_in() == !seen, "\{i}, seen \{seen}: the pointer over the row \{row.pointed_in()}")
+    }
+    t.dispose()
+  }
+}
