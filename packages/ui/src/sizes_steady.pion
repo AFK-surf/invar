@@ -78,6 +78,7 @@ struct SizesScratch {
   mut crest_ty : FixedArray[Option[view::WayTurn]]
   mut crest_own : FixedArray[Option[view::WayTurn]]
   mut crest_on : Bool
+  mut scroll_on : Bool
   mut in_row : FixedArray[Bool]
   mut by_scroll : FixedArray[Bool]
   mut put_now : FixedArray[Bool]
@@ -133,6 +134,7 @@ fn SizesScratch::new() -> SizesScratch {
     crest_ty: FixedArray::make(0, Option::None),
     crest_own: FixedArray::make(0, Option::None),
     crest_on: false,
+    scroll_on: false,
     in_row: FixedArray::make(0, false),
     by_scroll: FixedArray::make(0, false),
     put_now: FixedArray::make(0, false),
@@ -283,8 +285,6 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
     let c_right = self.c_right
     let row_at = self.row_at
     let col_at = self.col_at
-    let scroll_x_at = self.scroll_x_at
-    let scroll_y_at = self.scroll_y_at
     let set_out = self.set_out
     let rev_at = self.rev_at
     let clamp_at = self.clamp_at
@@ -316,10 +316,6 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
       c_right[i] = 1.0e9
       row_at[i] = 0.0
       col_at[i] = 0.0
-      scroll_x_at[i] = 0.0
-      scroll_y_at[i] = 0.0
-      self.held_x_at[i] = 0.0
-      self.held_y_at[i] = 0.0
       set_out[i] = -1.0
       rev_at[i] = -1.0
       clamp_at[i] = -1.0
@@ -355,8 +351,6 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
   let c_right = self.c_right
   let row_at = self.row_at
   let col_at = self.col_at
-  let scroll_x_at = self.scroll_x_at
-  let scroll_y_at = self.scroll_y_at
   let set_out = self.set_out
   let clamp_at = self.clamp_at
   let clamp_across = self.clamp_across
@@ -371,10 +365,6 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
     c_right[i] = 1.0e9
     row_at[i] = 0.0
     col_at[i] = 0.0
-    scroll_x_at[i] = 0.0
-    scroll_y_at[i] = 0.0
-    self.held_x_at[i] = 0.0
-    self.held_y_at[i] = 0.0
     set_out[i] = -1.0
     clamp_at[i] = -1.0
     clamp_across[i] = false
@@ -492,6 +482,10 @@ let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 /// them (a frame laid out again in half a period the same frame, `scale_at` when that frame began, `scale_end` when it was
 /// last seen): what holds it grown or shrunk about a point since carries what is in it by as much more as it is further
 /// from that holder's edge (Ctx::sizes_faults' carried).
+// invar-process-global: shared empty array for non-scrolling SizesSeen entries
+let empty_scroll_vals : FixedArray[Double] = FixedArray::make(0, 0.0)
+
+///|
 struct SizesSeen {
   key_kind : Int
   key_bg : Int64
@@ -499,8 +493,8 @@ struct SizesSeen {
   seen_t0 : FixedArray[Double]
   seen_t1 : FixedArray[Double]
   seen_val : FixedArray[Double]
-  seen_scroll : FixedArray[Double]
-  seen_held : FixedArray[Double]
+  mut seen_scroll : FixedArray[Double]
+  mut seen_held : FixedArray[Double]
   seen_len : FixedArray[Int]
   seen_seq : FixedArray[Int]
   // A bit per measure, valid only for its current window, on the same display grid.
@@ -535,8 +529,8 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     seen_t0: FixedArray::make(30, 0.0),
     seen_t1: FixedArray::make(30, 0.0),
     seen_val: FixedArray::make(30, 0.0),
-    seen_scroll: FixedArray::make(30, 0.0),
-    seen_held: FixedArray::make(30, 0.0),
+    seen_scroll: empty_scroll_vals,
+    seen_held: empty_scroll_vals,
     seen_len: FixedArray::make(6, 0),
     seen_seq: FixedArray::make(30, 0),
     accepted: 0,
@@ -1256,21 +1250,36 @@ fn sizes_check_measure(
   }
   // A tap can replace the carrier's path after this sample was judged. Do not
   // judge the identical window again with evidence from the next movement.
-  let scroll_val = if m_kind == MEASURE_TOP {
-    scratch.scroll_y_at[i]
-  } else if m_kind == MEASURE_LEFT {
-    scratch.scroll_x_at[i]
-  } else {
-    0.0
+  let scroll_on = scratch.scroll_on
+  let scroll_kept = ns.seen_scroll.length() > 0
+  let scroll_live = scroll_on || scroll_kept
+  let mut scroll_val = 0.0
+  let mut held_val = 0.0
+  if scroll_on {
+    if m_kind == MEASURE_TOP {
+      scroll_val = scratch.scroll_y_at[i]
+      held_val = scratch.held_y_at[i]
+    } else if m_kind == MEASURE_LEFT {
+      scroll_val = scratch.scroll_x_at[i]
+      held_val = scratch.held_x_at[i]
+    }
   }
-  let held_val = if m_kind == MEASURE_TOP { scratch.held_y_at[i] } else if m_kind == MEASURE_LEFT { scratch.held_x_at[i] } else { 0.0 }
   if ns.accepted != 0 {
     let bit = 1 << slot
     if (ns.accepted & bit) != 0 {
       let last = base + slen - 1
-      if slen >= 3 && now == ns.seen_t1[last] && m_val == ns.seen_val[last] && scroll_val == ns.seen_scroll[last] && held_val == ns.seen_held[last] &&
+      if slen >= 3 && now == ns.seen_t1[last] && m_val == ns.seen_val[last] &&
       period == ns.accepted_period && px_val == ns.accepted_px {
-        return
+        if !scroll_live {
+          return
+        }
+        if !scroll_kept {
+          if scroll_val == 0.0 && held_val == 0.0 {
+            return
+          }
+        } else if scroll_val == ns.seen_scroll[last] && held_val == ns.seen_held[last] {
+          return
+        }
       }
       ns.accepted = ns.accepted ^ bit
     }
@@ -1289,8 +1298,17 @@ fn sizes_check_measure(
       ns.seen_seq[base + slen - 1] = cur_action_seq
     }
     ns.seen_val[base + slen - 1] = m_val
-    ns.seen_scroll[base + slen - 1] = scroll_val
-    ns.seen_held[base + slen - 1] = held_val
+    if scroll_live {
+      if scroll_kept {
+        ns.seen_scroll[base + slen - 1] = scroll_val
+        ns.seen_held[base + slen - 1] = held_val
+      } else if scroll_val != 0.0 || held_val != 0.0 {
+        ns.seen_scroll = FixedArray::make(30, 0.0)
+        ns.seen_held = FixedArray::make(30, 0.0)
+        ns.seen_scroll[base + slen - 1] = scroll_val
+        ns.seen_held[base + slen - 1] = held_val
+      }
+    }
   } else {
     next = aside
     if slen == 1 && (ns.ever & (1 << slot)) == 0 {
@@ -1302,23 +1320,43 @@ fn sizes_check_measure(
         ns.seen_t0[base + j] = ns.seen_t0[base + j + 1]
         ns.seen_t1[base + j] = ns.seen_t1[base + j + 1]
         ns.seen_val[base + j] = ns.seen_val[base + j + 1]
-        ns.seen_scroll[base + j] = ns.seen_scroll[base + j + 1]
-        ns.seen_held[base + j] = ns.seen_held[base + j + 1]
         ns.seen_seq[base + j] = ns.seen_seq[base + j + 1]
       }
       ns.seen_t0[base + 4] = now
       ns.seen_t1[base + 4] = now
       ns.seen_val[base + 4] = m_val
-      ns.seen_scroll[base + 4] = scroll_val
-      ns.seen_held[base + 4] = held_val
       ns.seen_seq[base + 4] = cur_action_seq
+      if scroll_live {
+        if scroll_kept {
+          for j in 0..<4 {
+            ns.seen_scroll[base + j] = ns.seen_scroll[base + j + 1]
+            ns.seen_held[base + j] = ns.seen_held[base + j + 1]
+          }
+          ns.seen_scroll[base + 4] = scroll_val
+          ns.seen_held[base + 4] = held_val
+        } else if scroll_val != 0.0 || held_val != 0.0 {
+          ns.seen_scroll = FixedArray::make(30, 0.0)
+          ns.seen_held = FixedArray::make(30, 0.0)
+          ns.seen_scroll[base + 4] = scroll_val
+          ns.seen_held[base + 4] = held_val
+        }
+      }
     } else {
       ns.seen_t0[base + slen] = now
       ns.seen_t1[base + slen] = now
       ns.seen_val[base + slen] = m_val
-      ns.seen_scroll[base + slen] = scroll_val
-      ns.seen_held[base + slen] = held_val
       ns.seen_seq[base + slen] = cur_action_seq
+      if scroll_live {
+        if scroll_kept {
+          ns.seen_scroll[base + slen] = scroll_val
+          ns.seen_held[base + slen] = held_val
+        } else if scroll_val != 0.0 || held_val != 0.0 {
+          ns.seen_scroll = FixedArray::make(30, 0.0)
+          ns.seen_held = FixedArray::make(30, 0.0)
+          ns.seen_scroll[base + slen] = scroll_val
+          ns.seen_held[base + slen] = held_val
+        }
+      }
       flen = slen + 1
       ns.seen_len[slot] = flen
     }
@@ -1371,7 +1409,7 @@ fn sizes_check_measure(
       // Keep raw.1 so a scroll turn is never recorded as the node's own turn in `ns.turned`.
       let raw = judge(seen_arr)
       let mut scroll_checked = raw
-      if raw.0 is Some(_) && (m_kind == MEASURE_TOP || m_kind == MEASURE_LEFT) {
+      if raw.0 is Some(_) && (m_kind == MEASURE_TOP || m_kind == MEASURE_LEFT) && ns.seen_scroll.length() > 0 {
         let s0 = ns.seen_scroll[base]
         let mut scroll_moved = false
         for j in 1..<flen {
@@ -1947,6 +1985,8 @@ fn Ctx::sizes_faults_from_buf(
   let crest_own = scratch.crest_own
   // (filled below only where a way's turn is kept; read only then: sizes_check_measure)
   scratch.crest_on = has_way_rev_measure
+  let mut scroll_on = false
+  scratch.scroll_on = false
   let has_sticks = match tree {
     Some(tr) => tr.sticks_any()
     Option::None => false
@@ -2186,10 +2226,12 @@ fn Ctx::sizes_faults_from_buf(
       if t_tree_rows[p] {
         row_at[i] = if has_legacy { ya[i] * t_y[i] + yb[i] } else { t_y[i] }
         col_at[i] = if has_legacy { t_x[i] + xb[i] } else { t_x[i] }
-        scroll_x_at[i] = 0.0
-        scroll_y_at[i] = 0.0
-        held_x_at[i] = 0.0
-        held_y_at[i] = 0.0
+        if scroll_on {
+          scroll_x_at[i] = 0.0
+          scroll_y_at[i] = 0.0
+          held_x_at[i] = 0.0
+          held_y_at[i] = 0.0
+        }
         in_row[i] = true
         set_out[i] = -1.0
         // (measured from where it is itself, its holders' moves and its own taken out: none of their turns its)
@@ -2200,6 +2242,15 @@ fn Ctx::sizes_faults_from_buf(
       } else if t_scroll_held[i] && has_fid && tree is Some(tr) && tr.has_scroll_off_at(fat, fgen) {
         // List-style vertical scroller (`scroll_off`): subtract only `scroll_off` (scaled by scroller `p`'s scale,
         // plus list correction), keeping `p`'s transform as well as `i`'s own `drawn_off` and layout offset.
+        if !scroll_on {
+          scroll_on = true
+          for z in 0..<k {
+            scroll_x_at[z] = 0.0
+            scroll_y_at[z] = 0.0
+            held_x_at[z] = 0.0
+            held_y_at[z] = 0.0
+          }
+        }
         let (sx, sy) = tr.scroll_off_now_at(fat, fgen)
         let sy_off = if has_legacy { ya[p] * sy_at[p] * sy } else { sy_at[p] * sy }
         row_at[i] = row_at[p] + sy_off + (if has_legacy { ya[p] * t_tree_corrected[p] } else { t_tree_corrected[p] })
@@ -2223,10 +2274,12 @@ fn Ctx::sizes_faults_from_buf(
         } else {
           col_at[p] + (t_x[i] - t_x[p])
         }
-        scroll_x_at[i] = scroll_x_at[p]
-        scroll_y_at[i] = scroll_y_at[p]
-        held_x_at[i] = held_x_at[p]
-        held_y_at[i] = held_y_at[p]
+        if scroll_on {
+          scroll_x_at[i] = scroll_x_at[p]
+          scroll_y_at[i] = scroll_y_at[p]
+          held_x_at[i] = held_x_at[p]
+          held_y_at[i] = held_y_at[p]
+        }
         in_row[i] = true
         set_out[i] = t_list_set_out[p]
         // (scroller `p`'s own translation stays in the child's measure, so keep `p`'s turns while dropping `i`'s)
@@ -2237,10 +2290,12 @@ fn Ctx::sizes_faults_from_buf(
       } else {
         row_at[i] = row_at[p]
         col_at[i] = col_at[p]
-        scroll_x_at[i] = scroll_x_at[p]
-        scroll_y_at[i] = scroll_y_at[p]
-        held_x_at[i] = held_x_at[p]
-        held_y_at[i] = held_y_at[p]
+        if scroll_on {
+          scroll_x_at[i] = scroll_x_at[p]
+          scroll_y_at[i] = scroll_y_at[p]
+          held_x_at[i] = held_x_at[p]
+          held_y_at[i] = held_y_at[p]
+        }
         in_row[i] = in_row[p]
         set_out[i] = set_out[p]
         stuck[i] = stuck[i] || stuck[p]
@@ -2253,10 +2308,12 @@ fn Ctx::sizes_faults_from_buf(
           Some(tr) if tr.lifted_at(fat) => {
             row_at[i] = 0.0
             col_at[i] = 0.0
-            scroll_x_at[i] = 0.0
-            scroll_y_at[i] = 0.0
-            held_x_at[i] = 0.0
-            held_y_at[i] = 0.0
+            if scroll_on {
+              scroll_x_at[i] = 0.0
+              scroll_y_at[i] = 0.0
+              held_x_at[i] = 0.0
+              held_y_at[i] = 0.0
+            }
             in_row[i] = false
             set_out[i] = -1.0
             rev_at[i] = own_rev
@@ -2274,6 +2331,7 @@ fn Ctx::sizes_faults_from_buf(
       placed_see(tr, fat, t_x[i] - col_at[i], ya[i] * t_y[i] + yb[i] - row_at[i], now)
     }
   }
+  scratch.scroll_on = scroll_on
   if !puts_now.is_empty() {
     for si in 0..<puts_now.slot_len() {
       guard puts_now.slot_live(si) else { continue }

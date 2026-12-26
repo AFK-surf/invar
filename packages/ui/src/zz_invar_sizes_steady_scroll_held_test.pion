@@ -820,4 +820,47 @@ test "sizes_steady: scroll_held catches real jumps during steady 20/40 pt/frame 
     debug_assert((scrolled - 310.0).abs() < 1.0, "expected scroll at 310.0, got \{scrolled}")
     debug_assert(n > 0, "expected sizes_steady to catch single-card counter-move J=\{jump} on 60pt scroll step, got: \{diags}")
   }
+  // (3) Steady 0/20/40 pt/frame scrolling: all that the scroller holds jumping 8 or 16 pt in one frame must be caught. The
+  // scroll itself never steps here, so nothing may clear the fault.
+  for v in [0.0, 20.0, 40.0] {
+    for jump in [8.0, 16.0] {
+      let held_y = signals::signal(0.0)
+      let sc = view::Scroll::new()
+      sc.put(250.0)
+      let t = Tester::tree(transitions_only=false, fn(root : view::View) {
+        root.fill().box(fn(outer : view::View) {
+          outer.size(300.0, 600.0).ground(0x1E222AFFL).scrolls(sc, fn(held : view::View) {
+            held.gap(4.0).drawn_off(.By(fn() { (0.0, held_y.get()) }), exact=true) |> ignore
+            held.box(fn(top : view::View) {
+              top.size(200.0, 800.0) |> ignore
+            }) |> ignore
+            held.box(fn(child : view::View) {
+              child.size(200.0, 40.0).ground(0x3A86FFFFL) |> ignore
+            }) |> ignore
+            held.box(fn(foot : view::View) {
+              foot.size(200.0, 3000.0) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, w=500.0, h=900.0)
+      t.motion = MotionJudged::Count
+      for _ in 0..<6 {
+        t.frame(ms=16.0)
+      }
+      let before = sizes_steady.found.length()
+      for j in 0..<12 {
+        sc.put(250.0 + v * (j + 1).to_double())
+        if j >= 7 {
+          held_y.set(jump)
+        }
+        t.frame(ms=16.0)
+      }
+      let scrolled = sc.drawn_now()
+      let n = sizes_steady.found.length() - before
+      let diags = tester_diag_buf.v.join(" | ")
+      t.dispose()
+      debug_assert((scrolled - (250.0 + v * 12.0)).abs() < 1.0, "expected scroll at \{250.0 + v * 12.0}, got \{scrolled}")
+      debug_assert(n > 0, "expected sizes_steady to catch all held jumping \{jump} during steady V=\{v} scroll, got: \{diags}")
+    }
+  }
 }
