@@ -126,6 +126,17 @@ static void compare_buffers(const char *label, const uint8_t *a, const uint8_t *
   }
 }
 
+// A layer's pixels into `out`: 1; else the run has failed, told with what the read gave, and 0: `out` holds no picture
+// to compare.
+static int read_layer(int32_t layer_id, uint8_t *out, int nbytes) {
+  int32_t got = mb_host_layer_read_rgba(layer_id, out, nbytes);
+  if (got == nbytes) return 1;
+  fprintf(stderr, "apple_offscreen_layer_pipelines_test: layer %d: read %d bytes, expected %d\n", layer_id, got,
+          nbytes);
+  failed++;
+  return 0;
+}
+
 int main(void) {
   @autoreleasepool {
     const double w = 160.0;
@@ -170,11 +181,11 @@ int main(void) {
     CHECK(buf1 != NULL && buf2 != NULL);
 
     CHECK(mb_host_layer_render(1, pw, ph, scale, inst, 1) == 1);
-    CHECK(mb_host_layer_read_rgba(1, buf1, nbytes) == nbytes);
+    int read1 = read_layer(1, buf1, nbytes);
     dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
     CHECK(mb_host_layer_render(1, pw, ph, scale, inst, 1) == 1);
-    CHECK(mb_host_layer_read_rgba(1, buf2, nbytes) == nbytes);
-    compare_buffers("layer_render", buf1, buf2, nbytes);
+    int read2 = read_layer(1, buf2, nbytes);
+    if (read1 && read2) compare_buffers("layer_render", buf1, buf2, nbytes);
 
     mb_host_layer_destroy(1);
     free(buf1);

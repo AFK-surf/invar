@@ -28,6 +28,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "mac_pasteboard_lock.h"
 extern char **environ;
 
 static volatile sig_atomic_t crash_stage;
@@ -4250,7 +4251,9 @@ static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
   // Cmd down -> performKeyEquivalent:(Cmd+V) -> V up -> Cmd up.
   // Even when paste_from emits no key/text callback and non_mod_keys_held() returns to 0 before Cmd up,
   // non_mod_key_down_seq() advances by exactly +1 (not +2) so modifier-tap detection rejects the chord.
-  {
+  int clip = pasteboard_lock();  // (apple_webview_test copies and pastes too, at the same time)
+  CHECK(clip >= 0);
+  if (clip >= 0) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     NSString *saved_pb_str = [pb stringForType:NSPasteboardTypeString];
     [pb clearContents];
@@ -4344,6 +4347,7 @@ static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
       [pb clearContents];
       [pb setString:saved_pb_str forType:NSPasteboardTypeString];
     }
+    pasteboard_unlock(clip);
   }
 
   // Focus loss (window_modifiers active=NO) clears stuck physical held keys without resetting down_seq.

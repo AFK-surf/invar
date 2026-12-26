@@ -4155,6 +4155,9 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
         if (cb.status == MTLCommandBufferStatusCompleted) {
           memcpy(bgra, out.contents, bpr * (size_t)ph);
           ok = 1;
+        } else {
+          NSLog(@"invar gpu: spinner picture %d x %d not read back: command buffer status %lu: %@", pw, ph,
+                (unsigned long)cb.status, cb.error);
         }
       }
     }
@@ -4362,7 +4365,11 @@ int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len)
     [bl endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
-    if (cb.status == MTLCommandBufferStatusError) return 0;
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+      NSLog(@"invar gpu: layer %d not read back: command buffer status %lu: %@", layer_id, (unsigned long)cb.status,
+            cb.error);
+      return 0;
+    }
 
     if (is_f16) {
       size_t bpr = (size_t)w * 8u;
