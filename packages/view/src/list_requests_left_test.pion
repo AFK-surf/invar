@@ -1,0 +1,407 @@
+import "signals"
+
+///|
+struct RowLayoutList {
+  tree : Tree
+  sc : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  within : signals::Signal[Double]
+  width : signals::Signal[Double]
+  composer : signals::Signal[Double]
+  head : signals::Signal[Double]
+  boxed : signals::Signal[Double]
+  act : signals::Ref[() -> Unit]
+  clock : signals::Ref[Double]
+  grow : signals::Signal[Int]
+  mut now : Double
+}
+
+///|
+/// Each row costs five milliseconds on the test clock. Widening a box inside one row
+/// runs its callback in the box's own layout pass. The list has a header and a sibling
+/// sharing its available height, so a callback can also change either of them.
+fn row_layout_list(boxed : Int, follows : Bool, reuse~ : Bool = false, reads~ : Bool = false, height? : (Int) -> Double, at_end~ : Bool = false) -> RowLayoutList {
+  let tall = height.unwrap_or(lil_uneven)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let ks : Array[Int] = []
+  for i in 0..<60 { ks.push(i) }
+  let keys = signals::signal(ks)
+  let within = signals::signal(400.0)
+  let width = signals::signal(300.0)
+  let composer = signals::signal(60.0)
+  let head = signals::signal(0.0)
+  let clock = signals::ref_new(0.0)
+  let box_wide = signals::signal(100.0)
+  let act : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let grow = signals::signal(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.width(fn() { Some(width.get()) })
+    root.box(fn(list : View) {
+      list.height(fn() { Some(within.get() + 60.0 - composer.get()) })
+      let make = fn(row : View, key : () -> Int) {
+        let k = key()
+        clock.v = clock.v + 5.0
+        if reads {
+          row.height(fn() { Some(if grow.get() == key() { 100.0 } else { tall(key()) }) })
+          row.box(fn(x : View) { x.height(8.0) })
+          row.box(fn(x : View) { x.height(10.0).read_from() })
+        } else if reuse {
+          row.height(fn() { Some(tall(key())) })
+        } else {
+          row.height(tall(k))
+        }
+        row.words(fn() { "row-\{key()}" })
+        if k == boxed {
+          row.box(fn(h : View) {
+            h.height(30.0).width(fn() { Some(box_wide.get()) })
+            h.box(fn(x : View) {
+              x.by_room(fn(v, room) {
+                v.pick(fn() { room.width() > 120.0 }, fn(b, more) {
+                  b.height(10.0)
+                  if more { (act.v)() }
+                })
+              }) |> ignore
+            })
+          })
+        }
+      }
+      let kind : Option[(Int) -> Option[Int]] = if reuse {
+        Some(fn(k) { Some(if k == boxed { 1 } else { 0 }) })
+      } else { None }
+      list.scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        make(row, fn() { k })
+      }, reused?=kind, make_reused?=if reuse { Some(make) } else { None }, est_by=fn() { 44.0 }, place=place, at_once=true, follows=fn() { follows }, head=fn(h : View) { h.height(fn() { Some(head.get()) }) })
+    })
+    root.box(fn(b : View) { b.height(fn() { Some(composer.get()) }) })
+  })
+  let l = RowLayoutList::{ tree, sc, place, keys, within, width, composer, head, boxed: box_wide, act, clock, grow, now: 0.0 }
+  l.frames(3)
+  if at_end { l.place.to_end(glide=false) } else { l.place.centre(boxed) }
+  l.frames(5)
+  l
+}
+
+///|
+fn RowLayoutList::frames(self : RowLayoutList, n : Int) -> Unit {
+  for _ in 0..<n {
+    self.tree.frame(300.0, 600.0, now=self.now)
+    self.now = self.now + 16.0
+  }
+}
+
+///|
+/// Run the same change in the event itself or as a row is laid out. Rebuilding
+/// that row later in the test must not repeat the change.
+fn RowLayoutList::change(self : RowLayoutList, by_box : Bool, f : () -> Unit) -> Unit {
+  self.tree.event(self.now - 8.0, fn() {
+    if by_box {
+      self.act.v = fn() {
+        self.act.v = fn() { }
+        f()
+      }
+      self.boxed.set(150.0)
+    } else {
+      f()
+    }
+  })
+}
+
+///|
+/// A number must survive the change exactly. None requests the newly measured end.
+fn RowLayoutList::check_put(self : RowLayoutList, by_box : Bool, to : Option[Double], f : () -> Unit) -> Unit {
+  self.change(by_box, f)
+  for frame in [1, 5] {
+    self.frames(if frame == 1 { 1 } else { 4 })
+    let want = to.unwrap_or(self.sc.most())
+    let at = self.sc.at(self.tree)
+    debug_assert(at == want && !self.place.asking(), "by box \{by_box}, on frame \{frame} at \{at}, wanted \{want}")
+  }
+}
+
+///|
+test "list put: past the old end, shrinking the viewport applies the offset once" {
+  for reads in [false, true] {
+    for by in [1.0, 20.0, 42.0, 60.0] {
+      let l = lil_list(LilKind::{ ..lil_kind(), reads })
+      l.place.to_end(glide=false)
+      l.settles()
+      let end = l.at()
+      l.does(fn() {
+        l.within.set(120.0)
+        l.sc.put(end + by)
+      })
+      l.frames(1)
+      debug_assert((l.at() - end - by).abs() < 0.001, "marks \{reads}: put at \{end + by}, at \{l.at()}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+fn box_alone_row(tree : Tree, k : Int) -> Double {
+  let mut at = -9999.0
+  tree.each_drawn(fn(c : Content, _, y : Double, _) { if c.words == "row-\{k}" { at = y } })
+  at
+}
+
+///|
+test "list ask: centred by a box laid out alone as the header grows" {
+  let l = row_layout_list(20, false, height=fn(_) { 44.0 })
+  l.change(true, fn() {
+    l.head.set(130.0)
+    l.place.centre(4)
+  })
+  for _ in 0..<3 {
+    l.frames(1)
+    let y = box_alone_row(l.tree, 4)
+    debug_assert((y - 178.0).abs() < 0.001, "row 4 at \{y}, expected 178")
+  }
+  l.tree.dispose()
+}
+
+///|
+test "list put: by a box laid out alone, the offset survives measuring the target rows" {
+  let l = row_layout_list(20, false, height=fn(k) { if k < 14 { 58.0 } else { 44.0 } })
+  l.change(true, fn() { l.sc.put(500.0) })
+  for _ in 0..<3 {
+    l.frames(1)
+    let at = l.sc.at(l.tree)
+    debug_assert((at - 500.0).abs() < 0.001, "put at 500, at \{at}")
+  }
+  l.tree.dispose()
+}
+
+///|
+test "list put: the last offset wins each time a row box is laid out alone" {
+  let calls = signals::ref_new(0)
+  let l = row_layout_list(20, false, height=fn(_) { 44.0 })
+  l.act.v = fn() {
+    calls.v = calls.v + 1
+    l.sc.put(500.0)
+    l.sc.put(if calls.v == 1 { 728.0 } else { 776.0 })
+  }
+  // Row 20 stays on screen through both resizes. Each new request must supersede the previous one.
+  for i, width in [150.0, 100.0, 150.0] {
+    l.tree.event(l.now - 8.0, fn() { l.boxed.set(width) })
+    let want = if i < 2 { 728.0 } else { 776.0 }
+    for j in 0..<3 {
+      l.frames(1)
+      let y = box_alone_row(l.tree, 20)
+      debug_assert(l.sc.at(l.tree) == want && y == 880.0 - want, "resize \{i}, frame \{j}: at \{l.sc.at(l.tree)}, row 20 at \{y}")
+    }
+  }
+  debug_assert(calls.v == 2, "expected two sets of requests, got \{calls.v}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: reading marks respect the last request as the viewport shrinks" {
+  for put_last in [false, true] {
+    let l = lil_list(LilKind::{ ..lil_kind(), reads: true })
+    l.place.to_end(glide=false)
+    l.settles()
+    let put = l.at() + 42.0
+    l.does(fn() {
+      l.within.set(120.0)
+      if !put_last { l.sc.put(put) }
+      l.place.bring_in_view(58, margin=8.0)
+      if put_last { l.sc.put(put) }
+    })
+    // Row 58 ends at 2596. Its foot must clear the bottom of the new viewport by 8.
+    let want = if put_last { put } else { 2596.0 + 8.0 - 120.0 }
+    for rest in [false, true] {
+      if rest { l.settles() } else { l.frames(1) }
+      debug_assert(l.at() == want && !l.place.asking(), "put last \{put_last}, at rest \{rest}: at \{l.at()}, expected \{want}")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll layout: a shorter list reaches its new end, including with reused rows" {
+  for by_box in [false, true] {
+    for reuse in [false, true] {
+      for bring in [false, true] {
+        let l = row_layout_list(20, false, reuse~)
+        let old = l.sc.most()
+        l.check_put(by_box, None, fn() {
+          l.within.set(120.0)
+          if bring { l.place.bring_in_view(56) }
+          l.sc.put(9999.0)
+        })
+        debug_assert(l.sc.most() > old, "the list should scroll further")
+        l.tree.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "scroll layout: a taller sibling leaves less room for the list" {
+  for by_box in [false, true] {
+    let l = row_layout_list(20, false)
+    let old = l.sc.most()
+    l.check_put(by_box, None, fn() {
+      l.composer.set(100.0)
+      l.sc.put(9999.0)
+    })
+    debug_assert(l.sc.most() > old, "the end should move down")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll layout: a finite offset beyond the old end need not reach the new end" {
+  for by_box in [false, true] {
+    for follows in [false, true] {
+      for to in [2500.0, 9999.0] {
+        let l = row_layout_list(20, follows)
+        l.check_put(by_box, if to == 9999.0 { None } else { Some(to) }, fn() {
+          l.within.set(120.0)
+          l.sc.put(to)
+        })
+        if !follows {
+          l.tree.dispose()
+          continue
+        }
+        let end = l.sc.most()
+        let keys = l.keys.untracked().copy()
+        keys.push(60)
+        l.tree.event(l.now - 8.0, fn() { l.keys.set(keys) })
+        l.frames(5)
+        debug_assert(l.sc.most() > end && l.sc.at(l.tree) == dmin(to, l.sc.most()), "only the list at its new end should follow the append")
+        l.tree.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "scroll layout: a change of width preserves a fractional offset" {
+  for by_box in [false, true] {
+    for follows in [false, true] {
+      let l = row_layout_list(20, follows)
+      l.check_put(by_box, Some(1600.5), fn() {
+        l.width.set(310.0)
+        l.sc.put(1600.5)
+      })
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll layout: inserting rows above the target keeps the offset in the new list" {
+  for by_box in [false, true] {
+    for centre in [false, true] {
+      let l = row_layout_list(57, false, at_end=true)
+      let to = l.sc.at(l.tree) - 26.0
+      l.check_put(by_box, Some(to), fn() {
+        let keys = [700, 701, 702]
+        for k in l.keys.untracked() { keys.push(k) }
+        l.keys.set(keys)
+        if centre { l.place.centre(50) }
+        l.sc.put(to)
+      })
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll layout: a header can grow while the list makes only a few rows per frame" {
+  for by_box in [false, true] {
+    for order in ["put", "centre then put", "put then centre"] {
+      let l = row_layout_list(20, false)
+      l.change(by_box, fn() {
+        l.head.set(130.0)
+        if order == "centre then put" { l.place.centre(4) }
+        l.sc.put(1600.5)
+        if order == "put then centre" { l.place.centre(4) }
+      })
+      for _ in 0..<20 {
+        l.tree.begin_frame_budget(l.clock.v + 16.0, fn() { l.clock.v })
+        l.frames(1)
+        l.tree.end_frame_budget()
+      }
+      if order == "put then centre" {
+        let y = box_alone_row(l.tree, 4)
+        debug_assert(y == (400.0 - lil_uneven(4)) * 0.5, "row 4 at \{y}")
+      } else {
+        debug_assert(l.sc.at(l.tree) == 1730.5, "\{order} at \{l.sc.at(l.tree)}")
+      }
+      l.sc.put(0.0)
+      l.frames(4)
+      debug_assert(box_alone_row(l.tree, 0) == 130.0, "\{order} lost the header")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll layout: a smaller viewport with fewer rows can still show the target" {
+  for by_box in [false, true] {
+    let l = row_layout_list(54, false, at_end=true)
+    let to = l.sc.at(l.tree) - 60.0
+    l.check_put(by_box, Some(to), fn() {
+      l.within.set(120.0)
+      let keys : Array[Int] = []
+      for k in l.keys.untracked() { if k < 56 { keys.push(k) } }
+      l.keys.set(keys)
+      l.sc.put(to)
+    })
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll layout: show a row from the offset just requested after an append" {
+  for by_box in [false, true] {
+    let l = row_layout_list(57, false, at_end=true)
+    l.change(by_box, fn() {
+      let keys = l.keys.untracked().copy()
+      for k in 700..<705 { keys.push(k) }
+      l.keys.set(keys)
+      l.sc.put(9999.0)
+      l.place.bring_in_view(56, margin=8.0)
+    })
+    for n in [1, 4] {
+      l.frames(n)
+      debug_assert(box_alone_row(l.tree, 56) == 8.0, "row 56 should meet the top margin")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "scroll layout: a reading mark that moves above an unreachable offset cannot shift it" {
+  for by_box in [false, true] {
+    for follows in [false, true] {
+      let l = row_layout_list(57, follows, reads=true, at_end=true)
+      let to = l.sc.most() + (if follows { 200.0 } else { 300.0 })
+      l.check_put(by_box, Some(to), fn() {
+        l.within.set(60.0)
+        l.grow.set(57)
+        l.sc.put(to)
+      })
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll layout: a put during a yielded fill waits for the next frame" {
+  let l = lil_list(lil_kind())
+  l.once.v = Some(("made", 24, fn() { l.sc.put(700.0) }))
+  l.does(fn() { l.place.centre(24) })
+  for _ in 0..<20 {
+    l.tree.begin_frame_budget(l.now_ms.v + 1.0, fn() { l.now_ms.v })
+    l.frames(1)
+    l.tree.end_frame_budget()
+    debug_assert(l.tree.laid_passes < laid_passes_most, "retiring a put exhausted the layout budget")
+  }
+  debug_assert(l.once.v is None && l.at() == 700.0, "the new fill should take the offset")
+  l.tree.dispose()
+}

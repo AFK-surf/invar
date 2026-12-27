@@ -1588,6 +1588,27 @@ fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
 }
 
 ///|
+/// A row's layout can change its list, including the rows that define its anchor.
+/// Keep just one callback for the latest put. A fill can take it before that callback runs.
+fn View::after_list_put(self : View, s : Scroll, seen : signals::Ref[Int], pending : signals::Ref[Bool], fill_due : signals::Ref[Bool], finish : (Int) -> Unit) -> Unit {
+  let tree = self.tree
+  tree.once_laid_out(fn() {
+    guard self.alive() else { return }
+    let rev = s.put_rev.untracked()
+    // fill_after already owns the next layout when a fill is due. Waiting on it here
+    // would spend the rest of the pass budget if the list yielded until the next frame.
+    let needs_anchor = seen.v != rev && !fill_due.v
+    if needs_anchor && tree.laid_passes < laid_passes_most && (!tree.room_spill.is_empty() || !tree.scroll_spill.is_empty()) {
+      // Layout drains a snapshot of its listeners, then applies marks outside the room.
+      self.after_list_put(s, seen, pending, fill_due, finish)
+      return
+    }
+    pending.v = false
+    if needs_anchor { finish(rev) }
+  })
+}
+
+///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
 fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (Int) -> Option[Double], gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, keeps_foot_room~ : Bool = false, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, clips_past_of~ : (Int) -> Double, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, placed~ : PlacedList, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), slice_is_first? : (Int) -> Bool, keep_alive? : () -> Array[Int]) -> View {
@@ -3734,7 +3755,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     fill_due.v = true
     self.tree.once_laid_out(fn() { if fill_due.v && self.alive() { laid_again() } })
   }
-  let asked_again = fn() { if self.tree.rooming_in(self.at) { fill_after() } else { laid_again() } }
+  // A row can have a layout pass of its own. In that case the list still needs to be marked.
+  let asked_again = fn() { if self.tree.rooming == self.at { fill_after() } else { laid_again() } }
   // (how many fills in a row were overtaken: PlacedList::overtaken)
   let overtakes = signals::ref_new(0)
   // (what is made, as its fill left it: the top of the first, where it ends, the top of the last and where it ends; the
@@ -4432,6 +4454,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let in_view_done : signals::Ref[Option[(Int, Int, InView[Int])]] = signals::ref_new(Option::None)
   self.reacts(fn() { at_most.get() }, fn(foot) {
     if foot && signals::untracked(follows) && !s.at_foot() && !ask_cuts() {
+      // A finite put can reach the old end while the new one is still being laid out.
+      // The fill can follow the foot once it knows where that end is.
+      if put_seen.v != s.put_rev.untracked() {
+        asked_again()
+        return
+      }
       // (brought here by its glide back to its foot: still on it, or gone because it ran out, the moment at or past
       // where it ends (its notch kept as it was last said or gone on); gone before then, stopped: the hand's, the wheel's)
       let glided = match (end_glide.v, s.notch.untracked()) {
@@ -7117,14 +7145,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let all = laid.get()
     let all_p = places(all)
     let top = signals::untracked(fn() { window_top(all_p, x, vh) })
-    let top_x = if put_seen.v != put_rev_now { x } else { top }
-    let foot_now = at_foot_effective(all_p, top_x, vh)
-    let keep_at_foot = if trans_vh.v > 0.0 && explicit_off_foot_scroll(x, foot_now, put_rev_now) {
-      foot_now
+    // Only a shrinking viewport needs to choose which edge to extend for coverage.
+    // In the usual case the visible interval is already the whole interval to check.
+    let (keep_top, keep_vh) = if eff_vh > vh {
+      let foot_now = at_foot_effective(all_p, if put_seen.v != put_rev_now { x } else { top }, vh)
+      let keep_at_foot = if explicit_off_foot_scroll(x, foot_now, put_rev_now) { foot_now } else { keep_foot_now(foot_now) }
+      trans_keep_span(top, vh, eff_vh, keep_at_foot)
     } else {
-      keep_foot_now(foot_now)
+      (top, vh)
     }
-    let (keep_top, keep_vh) = trans_keep_span(top, vh, eff_vh, keep_at_foot)
     // A scroll within the mounted rows normally needs no layout. While it
     // consumes leading space the column and the scroll offset must move together.
     if (room_key.v is Some(_) && x > head_tall.untracked()) || past_made_at(keep_top, keep_vh, bounds) { Some(top) } else { None }
@@ -7206,6 +7235,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // A reach measurement can tell a new offset in its final round, a box of a row the room it is given
     // (View::by_room) another: none is let go of while it is laid out. Settle it after leaving the room.
     if self.tree.rooming_in(self.at) {
+      // A row laid out on its own can put the scroll beyond the measured rows. Keep that put
+      // for the fill that measures them, even if the list itself needed no layout.
+      if out is Some(_) && put_seen.v != s.put_rev.untracked() { asked_again() }
       if !yielded_this_frame() && (trans_foot_flipped || out is Some(_) || made_rev.v != laid_rev.v) {
         check_coverage()
       }
@@ -7388,12 +7420,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     put_told.v = rev
     guard put_seen.v != rev && !put_retire_due.v else { return }
     put_retire_due.v = true
-    self.tree.once_laid_out(fn() {
-      put_retire_due.v = false
-      guard self.alive() else { return }
-      let cur_rev = s.put_rev.untracked()
-      // (put as it was laid out: the fill due for it takes it, as any put)
-      guard put_seen.v != cur_rev && !fill_due.v else { return }
+    self.after_list_put(s, put_seen, put_retire_due, fill_due, fn(cur_rev) {
       guard s.seen.untracked() is Some((_, vh_now)) && (vh_now > 0.0 || trans_vh.v > 0.0) else { return }
       let cur_x = signals::untracked(at)
       let at_foot_now = s.at_foot()
@@ -7836,13 +7863,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       self.tree.room_bindings_run()
       return
     }
+    // A fill takes an offset the moment it reads its revision. A mark for this same
+    // list guarantees a fill with the new size, so leave that offset for it. A row
+    // request can still need this measurement to find the row or the space at its foot.
+    let put_was = s.put_rev.untracked()
+    if !self.tree.room_spill.is_empty() && put_seen.v != put_was && self.tree.room_spill.contains(self.id()) {
+      self.tree.room_bindings_run()
+      return
+    }
     // (what it is asked and where its scroll was put or moved as it begins: what comes later than that, as its blocks
     // are made or let go of, is the next fill's, and this one then puts the list nowhere: PlacedList::overtaken)
     fill_due.v = false
     placed.doing = Option::None
     let asked_was = placed.asked_rev
     let moved_was = s.moved_rev.v
-    let put_was = s.put_rev.untracked()
     let (slots_was, found_was) = (slot_keys.untracked(), slots_found.v)
     let first_fill = anchor_x.v is Option::None
     let x = signals::untracked(at)
@@ -7901,9 +7935,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut put_far = false
     if !held && !follows_foot {
       if put_by_caller || first_fill {
-        put_to = signals::untracked(fn() { Some(if s.rest_now() is Some(_) { x } else { dmax(s.x.get(), s.top_now()) }) })
+        let to = signals::untracked(fn() { if s.rest_now() is Some(_) { x } else { dmax(s.x.get(), s.top_now()) } })
+        put_to = Some(to)
         by_put = true
-        put_far = !physical_equal(anchor_keys.v, column.keys)
+        // A position beyond the old reach has never been shown there, even if its rows
+        // have reading marks. Hold the number until those rows have their new sizes.
+        put_far = to > x || !physical_equal(anchor_keys.v, column.keys)
       } else if put_due.v is Some((rev, due, unmade)) && rev == moved_was && signals::untracked(fn() { s.rest_now() }) is Option::None {
         match due {
           // (that number the scroll's still, or cut to the end it had till what shows there was made)
