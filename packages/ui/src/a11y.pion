@@ -36,7 +36,8 @@ import "view"
 // node what a column scrolls is held in, told so that what it holds is placed in it and moves with it as it scrolls;
 // never shown as an element: what it holds is its holder's), i invalid, r required, o only to be read, b busy, n several
 // of what it holds may be selected, x it lies across, y it stands, l and a number its level, k and two numbers split by
-// a slash which one of how many it is (`k3/5000`; 0 not known); a host passes over a letter it does not read; where it
+// a slash which one of how many it is (`k3/5000`; 0 not known), w a part of the words of what holds it (a link in running
+// words: what is named by them says it already); a host passes over a letter it does not read; where it
 // is (points) from where its holder is, its size; its range (a slider's, a progress bar's)
 // or three empty fields; `actions` letters: a activate, i increment, d decrement, e expand, c collapse, x dismiss, f
 // focus, t words put in it (set text: `{"action": "set_text", "text": words}` asked); `widget` the id its actions are
@@ -719,7 +720,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
             sd.role_description,
             a11y_current(sd.current),
             a11y_haspopup(sd.haspopup),
-            a11y_said_flags(sd),
+            a11y_said_flags(sd, vtree.said_is_part(nid)),
           )
         }
         Option::None => (0, 0, "", "", "", "")
@@ -798,9 +799,9 @@ fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : O
 
 ///|
 /// What else a node says of itself as flags (the file's head): "" where it says none of it, as most do.
-fn a11y_said_flags(s : view::Said) -> String {
+fn a11y_said_flags(s : view::Said, part : Bool) -> String {
   let (at, of) = s.place.unwrap_or((0, 0))
-  if !(s.invalid || s.required || s.read_only || s.busy || s.multiple || s.vertical is Some(_) || s.level > 0 || at > 0) {
+  if !(part || s.invalid || s.required || s.read_only || s.busy || s.multiple || s.vertical is Some(_) || s.level > 0 || at > 0) {
     return ""
   }
   let sb = StringBuilder()
@@ -816,6 +817,7 @@ fn a11y_said_flags(s : view::Said) -> String {
   }
   if s.level > 0 { sb.write_string("l\{s.level}") }
   if at > 0 { sb.write_string("k\{at}/\{if of >= at { of } else { 0 }}") }
+  if part { sb.write_string("w") }
   sb.to_string()
 }
 
@@ -1406,7 +1408,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         A11yNode::{
           id: n,
           role: (s.role).to_string(),
-          flags: a11y_flags(s.check, s.expanded, s.selected, s.pressed, e.disabled, false) + a11y_said_flags(s),
+          flags: a11y_flags(s.check, s.expanded, s.selected, s.pressed, e.disabled, false) + a11y_said_flags(s, tree.said_is_part(e.id)),
           x: a11y_at(x - holder_at.0),
           y: a11y_at(y - holder_at.1),
           w: a11y_at(w),

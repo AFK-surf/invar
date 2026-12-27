@@ -288,6 +288,50 @@ test "a link of several runs has one ring on its line, in the theme's colour as 
   t.dispose()
 }
 
+test "a link's ring is in the colour it is given, as that changes, with a pointer's presses or with none of them" {
+  let runs = [text::plain("Read "), text::link("the terms", "https://example.com/a"), text::plain(" first.")]
+  for alone in [false, true] {
+    let color = signals::signal(0xFF1A73E8L)
+    let went : Array[String] = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start)
+      root.box(fn(v) {
+        v.width(300.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=24.0))
+        let tap = fn(href : String) { went.push(href) }
+        if alone {
+          runs_links_reached(v, tap, focus_color=fn() { color.get() })
+        } else {
+          runs_links(v, fn() { runs }, tap, focus_color=fn() { color.get() }) |> ignore
+        }
+      })
+    }, w=400.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frames(3)
+    let ring = fn() -> Array[Int64] {
+      let out = []
+      for d in t.drawn() {
+        for s in d.shapes { out.push(s.stroke) }
+      }
+      out
+    }
+    debug_assert(ring().is_empty(), "alone \{alone}: a ring with no focus")
+    t.tab()
+    t.frames(2)
+    debug_assert(t.focused() is Some(s) && s.role is view::Role::Link && s.label == "the terms", "alone \{alone}: Tab stops on the link")
+    debug_assert(ring() == [0xFF1A73E8L], "alone \{alone}: the ring in its colour")
+    color.set(0xFFC5221FL)
+    t.frames(2)
+    debug_assert(ring() == [0xFFC5221FL], "alone \{alone}: the ring in the colour it turned to")
+    t.key(key_enter)
+    debug_assert(went == ["https://example.com/a"], "alone \{alone}: Enter followed \{went.length()}")
+    // (alone, no finger is taken: that is what finds its presses another way)
+    guard t.focused() is Some(s) else { abort("focused") }
+    t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
+    debug_assert(went.length() == (if alone { 1 } else { 2 }), "alone \{alone}: a press on it followed \{went.length() - 1}")
+    t.dispose()
+  }
+}
+
 test "a link's words are said once in the name of what holds it, in a script with no spaces too" {
   let runs = [text::plain("请阅读"), text::link("条款", "https://example.com/terms"), text::plain("并继续")]
   let t = Tester::tree(fn(root : view::View) {

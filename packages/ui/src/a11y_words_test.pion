@@ -1,4 +1,5 @@
 import "signals"
+import "text"
 import "view"
 
 ///| Check what the host retained, in reading order. Tester also compares
@@ -490,5 +491,32 @@ test "a11y as_ground: stale Activate after becoming ground is rejected while phy
   debug_assert(hits.v == 0, "activate_at must not fire on_press after as_ground")
   t.tap(60.0, 30.0)
   debug_assert(hits.v == 1, "physical tap must still fire on_press on as_ground backdrop")
+  t.dispose()
+}
+
+test "a11y words: a link in a cell's own words is told as a part of them, one that stands in a cell for itself is not" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      c.says(Some(view::said(.Cell, label="Read the terms first")))
+      c.box(fn(v : view::View) {
+        let runs = [text::plain("Read "), text::link("the terms", "https://example.com/a"), text::plain(" first")]
+        v.words_runs(runs).words_look(view::WordsLook::of(15.0, line=24.0))
+        runs_links_reached(v, fn(_) { })
+      })
+    })
+    root.box(fn(c : view::View) {
+      c.says(Some(view::said(.Cell)))
+      c.box(fn(v : view::View) { v.says(Some(view::said(.Link, label="Alice"))).words("Alice").on_press(fn() { }) |> ignore })
+    })
+  })
+  t.set_a11y(true)
+  t.frames(3)
+  let told : Array[String] = []
+  for line in t.a11y_said().split("\n") {
+    if line == "" { continue }
+    let parts = line.split("\u{1f}")
+    told.push("\{parts[3]}[\{parts[9]}]\{parts[4]}")
+  }
+  debug_assert(told == ["Cell[Read the terms first]", "Link[the terms]w", "Cell[Alice]", "Link[Alice]"], told.join(" "))
   t.dispose()
 }

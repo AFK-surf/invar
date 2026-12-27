@@ -24,9 +24,8 @@ pub struct RunsLinks {
 /// on it (in the window: x, y, 0, h: at the hand across, the piece of line's top and height) as it is held a long
 /// press's time or right clicked; `shown` each link's way,
 /// its words and its first run as they change (what shows over one while it is pointed at: RunsLinks' `pointed`).
-/// Each link is a node of its own over its pieces besides: Tab stops on it and Enter follows it (the theme's focus ring
-/// round it), and a reader is told it as a link in `v`'s words. A press is `v`'s, as before: that node takes none.
-pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) -> Unit, hold? : (String, (Double, Double, Double, Double)) -> Unit, shown? : (Array[(String, String, Int)]) -> Unit) -> RunsLinks {
+/// Each link is reached without a pointer besides (runs_links_reached, its ring in `focus_color`).
+pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) -> Unit, hold? : (String, (Double, Double, Double, Double)) -> Unit, shown? : (Array[(String, String, Int)]) -> Unit, focus_color? : () -> Int64) -> RunsLinks {
   let pointed = signals::signal(-1)
   let held = signals::signal(-1)
   v.runs_pressed(.By(fn() { held.get() }))
@@ -173,7 +172,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
     Some(f) => v.reacts(fn() { runs_links_in(runs()) }, f)
     Option::None => ()
   }
-  runs_links_reached(v, tap)
+  runs_links_reached(v, tap, focus_color?=focus_color)
   RunsLinks::{ pointed: pointed, }
 }
 
@@ -255,13 +254,20 @@ struct LinkReached {
 }
 
 ///|
-/// A node over each of node `v`'s links, for who has no pointer on them: the keyboard's focus, and what a reader is
-/// told. Each lies over the box round its pieces and its ring, all put there at once as `v` is laid out another size, its
+/// A node over each of node `v`'s links (its words in pieces: View::words_runs), for who has no pointer on them: Tab
+/// stops on it and Enter follows it (`tap` told where it leads), its ring in `focus_color` (followed; the theme's where
+/// none is said), and a reader is told it as a link in `v`'s words. A press is `v`'s: these nodes take none. runs_links
+/// makes them too; asked alone, once for a node, it is for words whose presses are found another way.
+/// Each lies over the box round its pieces and its ring, all put there at once as `v` is laid out another size, its
 /// words are said or measured anew or read the other way, or what holds it cuts it elsewhere: its pieces laid out once for
 /// all of them. A link cut off with the end of the words (more lines than they are drawn on, one line wider than its box),
 /// by what holds `v` (its round corners with it), or out of the window, where nothing scrolls it into sight, is reached
 /// by neither till some of it shows.
-fn runs_links_reached(v : view::View, tap : (String) -> Unit) -> Unit {
+pub fn runs_links_reached(v : view::View, tap : (String) -> Unit, focus_color? : () -> Int64) -> Unit {
+  let ring_color = match focus_color {
+    Some(f) => f
+    Option::None => fn() { tree_theme().focus }
+  }
   // (nothing of all this while its words hold no link: a page of plain paragraphs, any of which could hold one, pays
   // neither a node nor a watch for it)
   v.while_linked(fn(held) {
@@ -316,7 +322,7 @@ fn runs_links_reached(v : view::View, tap : (String) -> Unit) -> Unit {
       .laid_nowhere(true)
       .takes(fn(_, _, _) { [] })
       .focusable(true, keys=view::focus_enter)
-      .shapes(fn() { if b.focus_shown() { link_ring(lines.get()) } else { [] } })
+      .shapes(fn() { if b.focus_shown() { link_ring(lines.get(), ring_color()) } else { [] } })
       .says(fn() { Some(view::said(.Link, label=link.get().1)) })
       .says_part()
       .on_press(fn() { tap(link.untracked().0) })
@@ -373,17 +379,17 @@ fn link_lines(pieces : Array[(Int, Double, Double, Double, Double)], first : Int
 }
 
 ///|
-/// The focus's ring of a link in running words, in the theme's colour and as thick as its rings are: round each of
+/// The focus's ring of a link in running words, in `color` and as thick as the theme's rings are: round each of
 /// `lines` (link_lines), never round the box of them all, which holds words that are
 /// not its own. It goes down the middle of the space between words, and along the lines' edges, where the rings of two
 /// lines, one under the other, are one stroke.
-fn link_ring(lines : Array[(Double, Double, Double, Double)]) -> Array[paint::Shape] {
+fn link_ring(lines : Array[(Double, Double, Double, Double)], color : Int64) -> Array[paint::Shape] {
   let t = tree_theme()
   let pen = paint::Pen::new()
   for l in lines {
     pen.round_rect(l.0 - t.focus_w, l.1, l.2 + 2.0 * t.focus_w, l.3, 2.0 * t.focus_w)
   }
-  pen.stroke(t.focus, width=t.focus_w)
+  pen.stroke(color, width=t.focus_w)
   pen.shapes()
 }
 

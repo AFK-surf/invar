@@ -3506,9 +3506,9 @@ int32_t mb_host_keyboard(void) {
 // what changed, kept by its number; one whose node is gone is no element), held by the view (UIAccessibilityContainer:
 // its accessibilityElements) or by the element of what holds it (those of no use of their own, flags v, none: what they
 // hold their holder's). One that holds others and is a group (a dialog, a menu, a list, a region...) is a container of
-// them and no element itself, as UIKit's own are; separate text under a leaf follows that element in the same container. Its traits by
-// its role and state, its label, value, hint and frame on the screen. What is asked of it (activate, a step up or down,
-// escape) goes to the app on @hostapi.a11y_channel. The app tells its widgets while VoiceOver or Switch Control runs; as
+// them and no element itself, as UIKit's own are; separate text and links under a leaf follow that element in the same
+// container. Its traits by its role and state, its label, value, hint and frame on the screen. What is asked of it
+// (activate, a step up or down, escape) goes to the app on @hostapi.a11y_channel. The app tells its widgets while VoiceOver or Switch Control runs; as
 // either comes on, a frame is asked for. As they change, VoiceOver is told the layout changed (and the screen, as a
 // modal one comes); a view made again that is told a part asks for all of it again. INVAR_A11Y_SELFCHECK=1: told as
 // though one read them, walked and pressed through as VoiceOver would (a11y_selfcheck).
@@ -3579,11 +3579,15 @@ static BOOL a11y_groups(MBA11yNode *n) {
     ]];
   if (![groups containsObject:n.role] || !n.kids.count) return NO;
   NSArray<NSNumber *> *kids = a11y_shown_kids(n.nid);
-  // A named row, cell or item used to be a stop. Adding plain text alone
-  // must not turn it into an unselectable UIAccessibilityContainer.
+  // A named row, cell or item used to be a stop. Adding plain text alone,
+  // or a link in its own words (flags w), must not turn it into an unselectable
+  // UIAccessibilityContainer: the rest of its name would be read by nothing.
   if (n.label.length || n.value.length || n.actions.length) {
-    for (NSNumber *k in kids)
-      if (![a11y_nodes[k].role isEqualToString:@"Text"]) return YES;
+    for (NSNumber *k in kids) {
+      MBA11yNode *kid = a11y_nodes[k];
+      BOOL link_in_words = [kid.role isEqualToString:@"Link"] && a11y_has(kid.flags, 'w');
+      if (![kid.role isEqualToString:@"Text"] && !link_in_words) return YES;
+    }
     return NO;
   }
   return kids.count > 0;
@@ -3603,6 +3607,11 @@ static MBA11yElement *a11y_element_in(int nid, id container) {
   return e;
 }
 
+// whether node `n`, held by a leaf, is an element beside it: words, and a link in them
+static BOOL a11y_beside(MBA11yNode *n) {
+  return [n.role isEqualToString:@"Text"] || [n.role isEqualToString:@"Link"];
+}
+
 static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids, id container) {
   NSMutableArray *out = [NSMutableArray arrayWithCapacity:ids.count];
   for (NSNumber *k in ids) {
@@ -3611,10 +3620,11 @@ static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids, id container) {
     [out addObject:e];
     MBA11yNode *n = a11y_nodes[k];
     if (!n.kids.count || a11y_groups(n)) continue;
-    // VoiceOver does not descend into a leaf. Expose independent words
-    // alongside it, leaving table relationships and screen bounds intact.
+    // VoiceOver does not descend into a leaf. Expose independent words, and
+    // links (a heading's, a cell's), alongside it, leaving table
+    // relationships and screen bounds intact.
     for (NSNumber *child in a11y_shown_kids(n.nid))
-      if ([a11y_nodes[child].role isEqualToString:@"Text"] || [n.role isEqualToString:@"Text"])
+      if (a11y_beside(a11y_nodes[child]) || [n.role isEqualToString:@"Text"])
         [out addObjectsFromArray:a11y_elements_of(@[child], container)];
   }
   return out;
@@ -3624,7 +3634,7 @@ static MBA11yElement *a11y_element(int nid) {
   MBA11yNode *n = a11y_nodes[@(nid)];
   if (!n || !nid || !the_view) return nil;
   int holder = a11y_shown_holder(n);
-  if ([n.role isEqualToString:@"Text"] || [a11y_nodes[@(holder)].role isEqualToString:@"Text"]) {
+  if (a11y_beside(n) || [a11y_nodes[@(holder)].role isEqualToString:@"Text"]) {
     while (holder && !a11y_groups(a11y_nodes[@(holder)]))
       holder = a11y_shown_holder(a11y_nodes[@(holder)]);
   }
