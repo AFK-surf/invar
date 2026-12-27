@@ -1286,6 +1286,9 @@ fn tree_finger_down(tree : view::Tree, x : Double, y : Double, at : Double) -> U
       if downs_made.v != down {
         return
       }
+      if tree.hold_guard_breaks(x, y, touch_slop()) {
+        return
+      }
       let words = tree_sel_at(x, y, finger=true)
       if tree_finger_menu(tree, x, y, words) {
         return

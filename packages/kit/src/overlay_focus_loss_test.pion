@@ -1,0 +1,356 @@
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn overlay_focus_loss_case(route : Int, way : Int, right : Bool, lose : Bool) -> Bool {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill()
+    let _ = headless::overlay(
+      root,
+      fn(_) { open.set(false) },
+      fn(v, _) { v.width(120.0).height(80.0) |> ignore },
+      inert=fn() { !open.get() },
+      modal=true,
+      dismiss_on_outside=true,
+    )
+  }, w=400.0, h=300.0, platform=4, pointing=ui::Pointing::Finger)
+  t.draw()
+  let send = fn(k : Int, x : Double) {
+    if route == 1 {
+      if k == 4 {
+        t.touch_raw(0, 32, x, 240.0, t.time())
+      } else if k == 6 {
+        t.touch_raw(2, 32, x, 240.0, t.time())
+      } else {
+        t.touch_raw(k, 31, x, 240.0, t.time())
+      }
+    } else if route == 0 {
+      t.touch_at(k, x, 240.0, t.time())
+    } else {
+      ui::view_pointer(k, x, 240.0, 0) |> ignore
+    }
+  }
+  send(0, 330.0)
+  if way == 1 {
+    send(1, 200.0)
+    send(1, 330.0)
+  } else if way == 2 {
+    send(4, 248.0)
+    send(6, 248.0)
+  }
+  if lose {
+    t.app_state(true, false)
+    t.app_state(true, true)
+  }
+  if right {
+    t.button_up(330.0, 240.0, 2)
+  } else {
+    send(2, 330.0)
+  }
+  t.draw()
+  let still_open = open.get()
+  t.dispose()
+  still_open
+}
+
+test "overlay focus loss: late release after outside swipe or multi-touch never dismisses" {
+  // Normal outside tap without focus loss still dismisses
+  if overlay_focus_loss_case(0, 0, false, false) {
+    panic("expected normal outside touch tap to dismiss overlay")
+  }
+  // Outside swipe out-and-back + focus loss + late secondary up keeps overlay open
+  if !overlay_focus_loss_case(0, 1, true, true) {
+    panic("expected overlay to stay open after outside swipe, focus loss, and late right up")
+  }
+  // Multi-touch join + focus loss + late primary up keeps overlay open
+  if !overlay_focus_loss_case(2, 2, false, true) {
+    panic("expected overlay to stay open after second finger join, focus loss, and late primary up")
+  }
+  // Raw touch route also preserves open state on focus loss
+  if !overlay_focus_loss_case(1, 1, false, true) {
+    panic("expected overlay to stay open on raw touch route after outside swipe and focus loss")
+  }
+}
+
+fn cross_window_foreign_release_case(mode : Int) -> Unit {
+  let a = signals::signal(true)
+  let b = signals::signal(true)
+  let av : Array[view::View] = []
+  let bv : Array[view::View] = []
+  let show = fn(root : view::View, open : signals::Signal[Bool], vs : Array[view::View]) {
+    vs.push(root)
+    root.fill()
+    headless::overlay(
+      root,
+      fn(_) { open.set(false) },
+      fn(v, _) { v.width(120.0).height(80.0) |> ignore },
+      inert=fn() { !open.get() },
+      modal=true,
+      dismiss_on_outside=true,
+    )
+    |> ignore
+  }
+  let t = ui::Tester::tree(
+    fn(root) {
+      if mode == 3 {
+        av.push(root)
+        root.fill().on_buttons(fn(_) { () }) |> ignore
+      } else if mode == 1 {
+        av.push(root)
+        root.fill().gesture(10.0, press=fn(_) { () }) |> ignore
+      } else {
+        show(root, a, av)
+      }
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+    pointing=ui::Pointing::Finger,
+    native=ui::Pointing::Finger,
+  )
+  ui::set_window_tree(fn(_, _) { fn(root) { show(root, b, bv) } })
+  let wid = ui::window_open_here("second")
+  t.draw()
+  t.set_window_state(0, true, true)
+  let x = 330.0
+  let y = 240.0
+  if mode == 3 {
+    t.button_down(x, y, 2)
+  } else if mode == 0 {
+    t.touch_raw(0, 31, x, y, t.time())
+  } else if mode == 1 {
+    t.host_says_finger(Some(false))
+    t.touch(0, x, y)
+  } else {
+    ui::view_pointer(0, x, y, 2) |> ignore
+  }
+  t.set_window_state(wid, true, true)
+  let old_held = av[0].window_held()
+  t.in_window(wid, fn() {
+    if mode == 0 || mode == 1 || mode == 3 {
+      t.touch_raw(0, 47, x, y, t.time())
+    } else {
+      ui::view_pointer(0, x, y, 0) |> ignore
+    }
+  })
+  let new_held = bv[0].window_held()
+  let open_before = b.get()
+  match mode {
+    0 => t.in_window(wid, fn() { t.touch_raw(2, 31, x, y, t.time()) })
+    1 => t.in_window(wid, fn() { t.host_says_finger(Some(false)); t.touch(2, x, y) })
+    _ => t.in_window(wid, fn() { t.button_up(x, y, 2) })
+  }
+  let held_after_foreign = bv[0].window_held()
+  let open_after_foreign = b.get()
+  t.in_window(wid, fn() {
+    if mode == 0 || mode == 1 || mode == 3 {
+      t.touch_raw(2, 47, x, y, t.time())
+    } else {
+      ui::view_pointer(2, x, y, 0) |> ignore
+    }
+  })
+  let open_after_real = b.get()
+  let main_open = a.get()
+  ui::window_close_here(wid)
+  t.dispose()
+  if old_held || !new_held || !open_before || !held_after_foreign || !open_after_foreign || open_after_real || !main_open {
+    panic(
+      "mode=\{mode} oldHeld=\{old_held} newHeld=\{new_held} openBefore=\{open_before} afterForeignHeld=\{held_after_foreign} afterForeignOpen=\{open_after_foreign} afterRealOpen=\{open_after_real} mainOpen=\{main_open}",
+    )
+  }
+}
+
+test "overlay focus loss: foreign release from another window or button leaves new window touch modal open" {
+  for mode in [0, 1, 2, 3] {
+    cross_window_foreign_release_case(mode)
+  }
+}
+
+fn right_click_interrupt_touch_drag_overlay(mode : Int) -> Unit {
+  let open = signals::signal(true)
+  let roots : Array[view::View] = []
+  let log : Array[String] = []
+  let t = ui::Tester::tree(
+    fn(r) {
+      roots.push(r.fill())
+      r.box(fn(c) {
+        c
+        .over_xy(200.0, 160.0)
+        .width(170.0)
+        .height(120.0)
+        .says(view::said(.Button, label="Drag"))
+        .on_drag(fn(d) { log.push(d.kind.to_string()) })
+        |> ignore
+      })
+      |> ignore
+      headless::overlay(
+        r,
+        fn(_) { open.set(false) },
+        fn(v, _) { v.width(110.0).height(70.0) |> ignore },
+        inert=fn() { !open.get() },
+        modal=false,
+        dismiss_on_outside=true,
+      )
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    platform=4,
+  )
+  t.draw()
+  t.touch_raw(0, 31, 315.0, 240.0, t.time())
+  if mode != 1 {
+    t.touch_raw(1, 31, 240.0, 190.0, t.time() + 14.0)
+  }
+  t.advance(40.0)
+  let started = open.get()
+  t.host_says_finger(Some(false))
+  if mode < 3 {
+    t.button_down(240.0, 190.0, 2)
+  }
+  let pressed = open.get()
+  if mode == 2 {
+    t.touch_raw(2, 31, 240.0, 190.0, t.time())
+  }
+  if mode < 3 {
+    t.button_up(240.0, 190.0, 2)
+  }
+  let released = open.get()
+  if mode != 2 {
+    t.touch_raw(2, 31, 240.0, 190.0, t.time())
+  }
+  let done = open.get()
+  let held = roots[0].window_held()
+  let events = log.join(",")
+  t.dispose()
+  if held || !started || !pressed || !released || !done || (mode < 3 && !events.contains("Off")) || (mode == 3 && !events.contains("Up")) {
+    panic("right=\{mode} open=\{started}/\{pressed}/\{released}/\{done} held=\{held} events=\{events}")
+  }
+}
+
+///|
+test "overlay focus loss: right-click interrupting touch drag keeps non-modal overlay open (right up first)" {
+  right_click_interrupt_touch_drag_overlay(0)
+}
+
+///|
+test "overlay focus loss: right-click interrupting unmoved touch press keeps non-modal overlay open" {
+  right_click_interrupt_touch_drag_overlay(1)
+}
+
+///|
+test "overlay focus loss: right-click interrupting touch drag keeps non-modal overlay open (touch up first)" {
+  right_click_interrupt_touch_drag_overlay(2)
+}
+
+///|
+test "overlay focus loss: uninterrupted outside touch drag keeps non-modal overlay open" {
+  right_click_interrupt_touch_drag_overlay(3)
+}
+
+fn window_switch_foreign_input_overlay(mode : Int) -> Unit {
+  let open = signals::signal(true)
+  let first : Array[view::View] = []
+  let second : Array[view::View] = []
+  let t = ui::Tester::tree(fn(r) { first.push(r.fill().on_buttons(fn(_) { () })) }, w=400.0, h=300.0, windows_beside=true)
+  ui::set_window_tree(fn(_, _) {
+    fn(r) {
+      second.push(r.fill())
+      headless::overlay(
+        r,
+        fn(_) { open.set(false) },
+        fn(v, _) { v.width(110.0).height(70.0) |> ignore },
+        inert=fn() { !open.get() },
+        modal=true,
+        dismiss_on_outside=true,
+      )
+      |> ignore
+    }
+  })
+  let w = ui::window_open_here("B")
+  t.draw()
+  t.set_window_state(0, true, true)
+  let x = 330.0
+  let y = 240.0
+  t.host_says_finger(Some(false))
+  if mode == 0 {
+    t.button_down(x, y, 2)
+  } else if mode == 1 || mode == 2 || mode == 6 {
+    t.touch(0, x, y)
+  } else {
+    t.touch_raw(0, 31, x, y, t.time())
+  }
+  t.set_window_state(w, true, true)
+  let a = first[0].window_held()
+  if mode == 2 {
+    ui::set_pointing(Some(ui::Pointing::Finger))
+  }
+  t.in_window(w, fn() { t.touch_raw(0, 47, x, y, t.time()) })
+  let before = second[0].window_held()
+  t.in_window(w, fn() {
+    match mode {
+      0 => t.button_up(x, y, 2)
+      1 | 2 => t.touch(2, x, y)
+      3 => t.touch_raw(2, 31, x, y, t.time())
+      4 => t.touch_raw(3, 31, x, y, t.time())
+      5 => t.touch_raw(1, 31, x - 90.0, y, t.time())
+      6 => t.touch(3, x, y)
+      _ => ()
+    }
+  })
+  let during = second[0].window_held()
+  let stayed = open.get()
+  t.in_window(w, fn() { t.touch_raw(2, 47, x, y, t.time()) })
+  let after = second[0].window_held()
+  let closed = !open.get()
+  if mode == 2 {
+    ui::set_pointing(None)
+  }
+  ui::window_close_here(w)
+  t.dispose()
+  if a || !before || !during || !stayed || after || !closed {
+    panic("mode=\{mode} Aheld=\{a} Bheld=\{before}/\{during}/\{after} stayed=\{stayed} realClosed=\{closed}")
+  }
+}
+
+///|
+test "overlay focus loss: window switch ignores late right up from prior window" {
+  window_switch_foreign_input_overlay(0)
+}
+
+///|
+test "overlay focus loss: window switch ignores late left up from prior window" {
+  window_switch_foreign_input_overlay(1)
+}
+
+///|
+test "overlay focus loss: window switch ignores late mouse up despite set_pointing(Finger)" {
+  window_switch_foreign_input_overlay(2)
+}
+
+///|
+test "overlay focus loss: window switch ignores unknown raw touch up" {
+  window_switch_foreign_input_overlay(3)
+}
+
+///|
+test "overlay focus loss: window switch ignores unknown raw touch cancel" {
+  window_switch_foreign_input_overlay(4)
+}
+
+///|
+test "overlay focus loss: window switch ignores unknown raw touch move" {
+  window_switch_foreign_input_overlay(5)
+}
+
+///|
+test "overlay focus loss: window switch ignores foreign mouse cancel during raw touch" {
+  window_switch_foreign_input_overlay(6)
+}
+
+///|
+test "overlay focus loss: window switch raw touch outside tap closes modal cleanly" {
+  window_switch_foreign_input_overlay(7)
+}

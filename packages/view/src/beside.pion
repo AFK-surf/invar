@@ -881,6 +881,12 @@ pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool, moved? : Bool
 }
 
 ///|
+/// Whether a finger or a button is currently held anywhere in the window (untracked).
+pub fn Tree::is_held_anywhere(self : Tree) -> Bool {
+  self.held_anywhere.untracked()
+}
+
+///|
 /// Whether the most recent window press (`Tree::went_down`) came from a touch finger. Not followed.
 pub fn View::window_down_is_finger(self : View) -> Bool {
   self.tree.down_is_finger
