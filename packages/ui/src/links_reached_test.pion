@@ -1359,3 +1359,170 @@ test "a cut across is straight, whatever its box's corners: a link is pressed, t
   }
   t.dispose()
 }
+
+test "inline links on adjacent lines and wrapped links sharing a line report no room faults while real controls still do" {
+  let rects_overlap = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> (Double, Double) {
+    let gx = dmax(b.0 - (a.0 + a.2), a.0 - (b.0 + b.2))
+    let gy = dmax(b.1 - (a.1 + a.3), a.1 - (b.1 + b.3))
+    (-gx, -gy)
+  }
+  let link_sems = fn(t : Tester) -> Array[SemNode] {
+    let out : Array[SemNode] = []
+    for s in t.semantics() {
+      if s.role is view::Role::Link { out.push(s) }
+    }
+    out
+  }
+  let has_apart = fn(faults : Array[String]) -> Bool {
+    collections::arr_iter(faults).any(fn(f) { f.contains("apart:") })
+  }
+  // 1. Adjacent wrapped lines: two links whose focus-ring padding (0.5 * focus_w) overlaps vertically by 2pt.
+  // 2. Multi-line wrapped link whose AABB overlaps a single-line link sharing its first line (both link orders).
+  let cases = [
+    (
+      "adjacent-lines-focus-ring-overlap",
+      [
+        text::link("alpha beta gamma", "https://example.com/a"),
+        text::plain(" "),
+        text::link("delta epsilon zeta", "https://example.com/b"),
+      ],
+      150.0,
+    ),
+    (
+      "same-line-then-wrapped-link",
+      [
+        text::plain("See "),
+        text::link("short", "https://example.com/a"),
+        text::plain(" and "),
+        text::link("a longer wrapped link across two lines", "https://example.com/b"),
+        text::plain(" end."),
+      ],
+      210.0,
+    ),
+    (
+      "wrapped-link-then-same-line",
+      [
+        text::plain("Start "),
+        text::link("a wrapped link spanning lines", "https://example.com/a"),
+        text::plain(" and "),
+        text::link("tail", "https://example.com/b"),
+      ],
+      210.0,
+    ),
+  ]
+  for case in cases {
+    let (name, runs, wide) = case
+    for alone in [false, true] {
+      for pointing in [Pointing::Mouse, Pointing::Finger] {
+        let went : Array[String] = []
+        let words : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let t = Tester::tree(fn(root : view::View) {
+          root.dir(Some(view::Direction::Ltr)).lines_up(view::Along::Start).pad(12.0)
+          root.box(fn(v) {
+            v.width(wide).words_runs(runs).words_look(view::WordsLook::of(15.0, line=22.0))
+            words.v = Some(v)
+            let tap = fn(href : String) { went.push(href) }
+            if alone {
+              runs_links_reached(v, tap)
+            } else {
+              runs_links(v, fn() { runs }, tap) |> ignore
+            }
+          }) |> ignore
+        }, w=320.0, h=200.0, platform=0, pointing=pointing)
+        t.set_a11y(true)
+        t.frames(3)
+        guard words.v is Some(v) else { abort("missing paragraph") }
+        let links = link_sems(t)
+        debug_assert(links.length() == 2, "\{name}: expected 2 links, got \{links.length()}")
+        let (ox, oy) = rects_overlap(links[0].rect, links[1].rect)
+        debug_assert(ox > 0.5 && oy > 0.5, "\{name}: precondition failed, link boxes do not overlap: ox=\{ox}, oy=\{oy}")
+        if name == "adjacent-lines-focus-ring-overlap" {
+          debug_assert(links[0].rect.3 <= 26.0 && links[1].rect.3 <= 26.0 && oy <= 4.0, "\{name}: expected single-line links overlapping only via focus padding, got h0=\{links[0].rect.3} h1=\{links[1].rect.3} oy=\{oy}")
+        } else {
+          debug_assert(links[0].rect.3 > 30.0 || links[1].rect.3 > 30.0, "\{name}: expected a wrapped multi-line link, got h0=\{links[0].rect.3} h1=\{links[1].rect.3}")
+        }
+        let faults = t.tree_room_faults()
+        let mode = if pointing is Pointing::Finger { "finger" } else { "mouse" }
+        debug_assert(faults.is_empty(), "\{name} alone=\{alone} \{mode}: expected 0 room faults, got: " + faults.join(" | "))
+        // Verify keyboard Tab/Enter, visible focus ring, screen reader Link role + Activate + w flag, and pointer taps.
+        t.tab()
+        t.frames(2)
+        debug_assert(t.focused() is Some(s) && s.role is view::Role::Link && s.label == links[0].label, "\{name}: Tab reaches first link")
+        debug_assert(v.tree.focus_blind().is_empty(), "\{name}: focus ring must stay visible and checked")
+        t.key(key_enter)
+        t.tab()
+        t.frames(2)
+        debug_assert(t.focused() is Some(s) && s.role is view::Role::Link && s.label == links[1].label, "\{name}: Tab reaches second link")
+        t.key(key_enter)
+        debug_assert(went == ["https://example.com/a", "https://example.com/b"], "\{name}: Enter followed " + went.join(","))
+        went.clear()
+        for l in links { t.act_on(l, .Activate) }
+        debug_assert(went == ["https://example.com/a", "https://example.com/b"], "\{name}: a11y Activate followed " + went.join(","))
+        let mut saw_part_act = 0
+        for line in t.a11y_said().split("\n") {
+          if line == "" { continue }
+          let parts = line.split("\u{1f}")
+          if parts[3] == "Link" && parts[4].contains("w") && parts[15].contains("a") { saw_part_act += 1 }
+        }
+        debug_assert(saw_part_act == 2, "\{name}: expected 2 Link nodes with w and a flags, got \{saw_part_act}")
+        if !alone {
+          went.clear()
+          let (_, _, w, h) = v.placed_now()
+          let (vx, vy, _, _) = v.placed_window_now()
+          let pieces = runs_link_pieces(v, w, h)
+          for l in runs_links_in(runs) {
+            for p in pieces {
+              if p.0 == l.2 {
+                t.tap(vx + (p.1 + p.3) * 0.5, vy + (p.2 + p.4) * 0.5)
+                break
+              }
+            }
+          }
+          debug_assert(went == ["https://example.com/a", "https://example.com/b"], "\{name}: pointer tap followed " + went.join(","))
+        }
+        t.dispose()
+      }
+    }
+  }
+  // 3. Real overlapping controls in the same layer (with no `takes`, or with non-empty `takes`) still emit `apart:`.
+  for with_takes in [false, true] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(layer) {
+        layer.size(240.0, 160.0)
+        for i, at in [(20.0, 20.0), (40.0, 30.0)] {
+          layer.box(fn(b) {
+            b.over_at((Some(at.0), Some(at.1), None, None)).size(80.0, 44.0).says(view::said(.Button, label="btn-\{i}")).on_press(fn() { })
+            if with_takes { b.takes(fn(w, h, _) { [(0.0, 0.0, w, h)] }) |> ignore }
+          }) |> ignore
+        }
+      }) |> ignore
+    }, w=240.0, h=160.0, platform=0, pointing=Pointing::Mouse)
+    t.frames(2)
+    debug_assert(has_apart(t.tree_room_faults()), "real overlapping controls with_takes=\{with_takes} must still report apart:")
+    t.dispose()
+  }
+  // 4. `Tree::press_boxes_for_rooms` skips `takes` returning empty/out-of-bounds/degenerate/NaN rects, keeps partially intersecting ones, and does not invoke `takes` on `as_ground`, while `Tree::press_boxes` retains all non-ground controls.
+  let ground_called = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).size(80.0, 44.0).says(view::said(.Button, label="empty")).on_press(fn() { }).takes(fn(_, _, _) { [] }) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      let nan = 0.0 / 0.0
+      b.over_at((Some(20.0), Some(20.0), None, None)).size(80.0, 44.0).says(view::said(.Button, label="bad")).on_press(fn() { }).takes(fn(_, _, _) { [(-10.0, -10.0, -2.0, -2.0), (5.0, 5.0, 5.0, 20.0), (nan, 0.0, 10.0, 10.0)] }) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).size(80.0, 44.0).as_ground().says(view::said(.Button, label="ground")).on_press(fn() { }).takes(fn(_, _, _) { ground_called.v += 1; [(0.0, 0.0, 80.0, 44.0)] }) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).size(80.0, 44.0).says(view::said(.Button, label="edge")).on_press(fn() { }).takes(fn(_, _, _) { [(-5.0, 10.0, 5.0, 20.0)] }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Mouse)
+  t.frames(2)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  debug_assert(tree.press_boxes_for_rooms().length() == 1, "expected only partially intersecting takes node in press_boxes_for_rooms, got \{tree.press_boxes_for_rooms().length()}")
+  debug_assert(tree.press_boxes().length() == 3, "expected unfiltered non-ground controls in press_boxes, got \{tree.press_boxes().length()}")
+  debug_assert(ground_called.v == 0, "as_ground node must not evaluate takes in press_boxes_for_rooms")
+  debug_assert(t.tree_room_faults().is_empty(), "takes([])/out-of-bounds/degenerate/ground must report no room faults")
+  t.dispose()
+}

@@ -217,17 +217,36 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
 }
 
 ///|
-/// What takes presses where it is drawn now, for a check of the room each has to be pressed in (ui's rooms.pion): each
-/// node drawn that does something pressed or held (View::on_press, View::on_drag; not one hosting an old view, whose
-/// own boxes are its; nor a ground (View::as_ground: a message's words a hold picks in, the links in them, ui's
-/// runs_links), no control: no room of its own, none it cuts) and takes
-/// it now (Tree::pressless_at: not leaving, nor said to take none, nor under a modal layer
-/// it is not in), seen, whole within the window and what bounds its input (View::bounds_input: a list's rows scrolled
-/// partly out are not). Each with its box in the window (x0, y0, x1, y1), the nearest such that holds it (its index
-/// here, -1 none) and the node of the root's it is in (its layer: two in different ones never meet).
+/// What takes presses where it is drawn now, for audits of interactive nodes (ui's unnamed_press_faults,
+/// hover_layout_shift_faults, window_keys_faults): each node drawn that does something pressed or held
+/// (View::on_press, View::on_drag; not one hosting an old view, whose own boxes are its; nor a ground (View::as_ground:
+/// a message's words a hold picks in, the links in them, ui's runs_links), no control: no room of its own, none it
+/// cuts) and takes it now (Tree::pressless_at: not leaving, nor said to take none, nor under a modal layer it is not
+/// in), seen, whole within the window and what bounds its input (View::bounds_input: a list's rows scrolled partly out
+/// are not). Each with its box in the window (x0, y0, x1, y1), the nearest such that holds it (its index here, -1 none)
+/// and the node of the root's it is in (its layer: two in different ones never meet). Nodes whose View::takes gives no
+/// area now remain here because keyboard, timed, and hover-activated controls still exist; see
+/// Tree::press_boxes_for_rooms for pointer room checks.
 pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double, Double), Int, Int)] {
+  self.press_boxes_walk(false)
+}
+
+///|
+/// As Tree::press_boxes, for pointer room checks (ui's rooms.pion): also skips nodes whose Takes::Areas returns no
+/// non-empty rectangle intersecting `(0, 0, cw, ch)` at the current logic time (such as inline link focus/a11y stops
+/// that take no pointer presses), while keeping small hold-only controls (`press_small` against `Tree::least_now`)
+/// that long-press proximity still reaches (Tree::hold_found) and `.claims(...)` ancestors unconditionally (without
+/// sampling `claims_from` or descendants). User `Takes::Areas` callbacks run once, untracked, with `pointer_probing`
+/// set so room checks cannot trigger speculative layout.
+pub fn Tree::press_boxes_for_rooms(self : Tree) -> Array[(NodeId, (Double, Double, Double, Double), Int, Int)] {
+  self.press_boxes_walk(true)
+}
+
+fn Tree::press_boxes_walk(self : Tree, pointer_rooms : Bool) -> Array[(NodeId, (Double, Double, Double, Double), Int, Int)] {
   let found : Array[(NodeId, (Double, Double, Double, Double))] = []
   let (ww, wh) = self.room_untracked()
+  let at = if pointer_rooms { self.logic_said() } else { 0.0 }
+  let least = if pointer_rooms { self.least_now() } else { 0.0 }
   let nodes = self.nodes
   self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
     let n = nodes[node_at]
@@ -253,6 +272,24 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     b.2 > dmin(ww, bx1) + slack ||
     b.3 > dmin(wh, by1) + slack {
       return false
+    }
+    if pointer_rooms &&
+    n.interact.input.extra.takes is Some(Takes::Areas(f)) &&
+    n.interact.input.extra.claims is Option::None &&
+    !(n.interact.input.extra.hold_only is Some(_) && press_small(b.0, b.1, b.2, b.3, least)) {
+      self.pointer_probing += 1
+      let rs = signals::untracked(fn() { f(cw, ch, at) })
+      self.pointer_probing -= 1
+      let mut any = false
+      for r in rs {
+        if r.2 > r.0 && r.3 > r.1 && r.2 > 0.0 && r.3 > 0.0 && r.0 < cw && r.1 < ch {
+          any = true
+          break
+        }
+      }
+      if !any {
+        return false
+      }
     }
     found.push((id, b))
     false

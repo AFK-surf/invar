@@ -16,9 +16,9 @@ import "view"
 //   nearer it, as the hit test gives it. A ground is no control (Ctx::cursor's Arrow: a stage a click shows the bars
 //   on, the room round a list's rows, a message's words a hold picks in): no room of its own, none it cuts. A node's
 //   words with links in them (runs_links) are as an old view's paragraph's: pressed on the words, a ground, no room of
-//   their own (Tree::press_boxes: a node of the window's tree said a ground, View::as_ground; its pointer's shape
-//   says only how it looks). The window's tree's rooms are not worked out so but asked of its hit test
-//   (Tester::tree_room_faults).
+//   their own (Tree::press_boxes_for_rooms: a node of the window's tree said a ground, View::as_ground; its pointer's shape
+//   says only how it looks). Tester::tree_room_faults estimates each kept target's room with view::press_room over
+//   Tree::press_boxes_for_rooms.
 // apart: two such in one layer, neither holding the other, are never drawn over each other: a press there would be
 //   either's. Where one is under a cover the other is drawn in (a bar's glass, or a ground of its own, over what
 //   scrolls under it: @view.Tree::covered_under), the press there is the cover's, as the hit test has it: not said.
@@ -266,25 +266,20 @@ fn rooms_parted(boxes : Array[(Double, Double, Double, Double)], cuts : Array[(D
 
 ///|
 /// Where the window's tree breaks the rules of a press's room as the old view's boxes are held to them (see the file's
-/// head; what takes presses there: Tree::press_boxes), one line for each fault, `room:` or `apart:` first, each naming
+/// head; what takes presses there: Tree::press_boxes_for_rooms), one line for each fault, `room:` or `apart:` first, each naming
 /// the node by the words drawn in it and where it was made (tester_sources.pion). Apart from Tester::room_faults, whose
 /// counts the app's tests keep to their bars.
-/// Each one's room is what the tree's hit test gives (Tree::press_room_found: Tree::target_at asked across its middle
-/// and down it), not worked out again beside it: what is checked is what a press on a device does. So one drawn over
-/// another and within it is pressed there first and as far round it as
-/// its room reaches, no neighbour the two parting the room between them, nor drawn over each other; where two rooms
-/// meet the nearer has it; what a press lands in cuts what reaches past it, whatever holds what in the tree (a check
-/// measures what a device does). A column's edge and a scrollbar thumb already include their grab
-/// padding and need no extra room (Tree::pressed_as_drawn). One that answers a
-/// hold alone is measured by what a finger held there holds (Tree::hold_at). What a layer presented over all else
-/// covers (a hover card open under its trigger, a tip: View::over_all) is that layer's, no room what is under it lacks,
-/// as what a modal layer covers is not checked; what is in that layer is held to it as anything.
+/// Each one's room is computed from its box, `Tree::input_bounds`, and any smaller enclosing target using
+/// `view::press_room`, matching the hit test's proximity rules: a column's edge and a scrollbar thumb already include
+/// their grab padding and are skipped (`Tree::pressed_as_drawn`). Small `hold_only` controls keep proximity expansion
+/// matching `Tree::hold_found`.
+/// Targets in different root layers (`over_all`, modal, or separate root children) do not conflict.
 pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   self.reads_own()
   ignore(self)
   let c = g()
   guard view_tree() is Some(tree) else { return [] }
-  let targets = tree.press_boxes()
+  let targets = tree.press_boxes_for_rooms()
   let word_boxes : Array[(String, Double, Double, Double, Double)] = []
   tree.each_drawn_scaled(fn(content, x, y, _a, s) {
     if content.words != "" {
