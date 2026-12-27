@@ -1789,6 +1789,7 @@ pub fn Tester::contrast_faults(self : Tester, marks? : Double) -> Array[String] 
   let c = g()
   inst_owners.on = true
   inst_owners_clear()
+  frame_watch_of().touch()
   self.frame_again()
   inst_owners.on = false
   let faults = c.contrast_faults_drawn(marks)

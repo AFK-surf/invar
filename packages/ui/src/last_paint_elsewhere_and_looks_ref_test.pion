@@ -1,0 +1,832 @@
+// Regression tests for:
+// 1. `last_paint.pion`: `elsewhere` subtrees (rows/lists kept in RideKept) switching back to normal paint
+//    after earlier sibling instance counts shrink.
+// 2. `tester_looks.pion` + `app.pion` + `view_ride.pion`: `looks_looked` reference pass preserving `c.inst`/`c.ninst`,
+//    `looks_base`, `ride_kept`/`ride_groups`, and looks index tables (`list_heads`/`node_looks`/`node_turns`/`cycle_frame`/etc.)
+//    so `t.scene()`, frame kinds, and subsequent `looks_frame` frames match host execution identically.
+
+import "halt"
+import "signals"
+import "view"
+
+///|
+fn lpel_scene_has_color(sc : Scene, rgba : Int64) -> Bool {
+  let tr = ((rgba >> 24) & 0xFFL).to_double() / 255.0
+  let tg = ((rgba >> 16) & 0xFFL).to_double() / 255.0
+  let tb = ((rgba >> 8) & 0xFFL).to_double() / 255.0
+  let ta = (rgba & 0xFFL).to_double() / 255.0
+  let a = sc.inst
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    let k = a[b + 5]
+    if k == 0.0f || k == 16.0f {
+      if (a[b + 8].to_double() - tr).abs() < 0.02 &&
+      (a[b + 9].to_double() - tg).abs() < 0.02 &&
+      (a[b + 10].to_double() - tb).abs() < 0.02 &&
+      (a[b + 11].to_double() - ta).abs() < 0.02 {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+// Regression 1: a kept row/list (`elsewhere`) returns to normal paint after earlier siblings emit fewer instances.
+// Before the fix, `last_paint_enter` computed `f.then = over.then + e.at` into stale/unwritten `last.inst` slots.
+test "last_paint: elsewhere row returning to normal paint after prefix shrinks matches full paint" {
+  let prefix_count = signals::signal(8)
+  let scroll = view::Scroll::list()
+  let tick = signals::signal(0)
+  let row_bump = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    // Dynamic prefix whose instance count shrinks before the list switches back to normal paint
+    root.box(fn(pre) {
+      pre.as_row().height(20.0).shrink(0.0)
+      pre.show(fn() { prefix_count.get() > 0 }, fn(holder) {
+        holder.as_row().gap(2.0)
+        for i in 0..<8 {
+          holder.box(fn(chip) {
+            chip.size(16.0, 16.0).ground(0x224488FFL + (i * 0x101000).to_int64())
+          })
+        }
+      })
+      pre.box(fn(pulse) {
+        pulse.size(12.0, 12.0).ground(fn() { if tick.get() % 2 == 0 { 0x118833FFL } else { 0x883311FFL } })
+      })
+    })
+    root.box(fn(list) {
+      list.width(240.0).height(200.0).shrink(0.0).scrolls(scroll, fn(held) {
+        held.as_col()
+        for i in 0..<8 {
+          held.box(fn(row) {
+            row.as_row().height(32.0).shrink(0.0).gap(4.0).ground(0xF0F0F4FFL)
+            row.box(fn(badge) {
+              badge.size(20.0, 20.0).ground(0x336699FFL)
+              badge.box(fn(inner) {
+                inner.size(10.0, 10.0).ground(0xCC5522FFL)
+              })
+            })
+            row.box(fn(lbl) {
+              lbl.size(120.0, 20.0).words("row \{i}")
+            })
+            if i == 1 {
+              row.box(fn(dyn_box) {
+                dyn_box.size(16.0, 16.0).ground(fn() {
+                  if row_bump.get() % 2 == 0 { 0x44AA44FFL } else { 0xAA4444FFL }
+                })
+              })
+            }
+          })
+        }
+      })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  // Step 1: paint normally first (`set_groups(false)`) so the list and its rows record normal `e.walked`/`e.within`.
+  t.set_groups(false)
+  tick.set(1)
+  t.frame_at(16.0)
+  // Step 2: enable groups so the list becomes kept as a whole group (`last_paint_shut` -> `last_paint_kept_again`
+  // -> `f.elsewhere = true`), preserving `e.walked`/`e.within` while skipping `last.inst` writes.
+  t.set_groups(true)
+  for step in 2..<6 {
+    tick.set(step)
+    t.frame_at(16.0 * step.to_double())
+  }
+  // Step 3: shrink prefix while the list stays `elsewhere` so `list`'s `e.at` moves to an earlier offset
+  // while `last.elsewhere(...)` skips writing `last.inst` at that new offset.
+  prefix_count.set(0)
+  tick.set(6)
+  t.frame_at(16.0 * 6.0)
+  // Step 4: switch the list back to normal paint (`set_groups(false)`).
+  // Before the fix, `last_paint_enter` computes `f.then = over.then + e.at` into unwritten/stale `last.inst` slots,
+  // causing unchanged children inside the list to copy stale prefix slots.
+  t.set_groups(false)
+  tick.set(7)
+  t.frame_at(16.0 * 7.0)
+  // Step 5: mutate a row and scroll across the window edge as well.
+  scroll.put(16.0)
+  row_bump.set(1)
+  tick.set(8)
+  t.frame_at(16.0 * 8.0)
+  t.dispose()
+}
+
+///|
+// Regression 2: full-screen opaque overlay hides underlying content; after a `last_paint.v.drew_on`
+// (`kind == 0`) frame with `check_looks(true)`, `t.scene()` must still reflect the occluded output.
+test "looks_looked: occluded scene stays occluded in t.scene() after kind==0 reference pass" {
+  let under_color : Int64 = 0x1A7F37FFL
+  let show_cover = signals::signal(false)
+  let badge_text = signals::signal("v1")
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    // Underlying page with distinctive color that must be occluded when the full-screen cover is open.
+    root.box(fn(page) {
+      page.fill().gap(6.0)
+      for i in 0..<6 {
+        page.box(fn(card) {
+          card.size(180.0, 22.0).shrink(0.0).ground(under_color)
+          card.box(fn(lbl) { lbl.words("under \{i}") })
+        })
+      }
+    })
+    root.show(fn() { show_cover.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0x101014FFL)
+      cover.box(fn(bar) {
+        bar.size(120.0, 28.0).ground(0x282830FFL)
+        bar.box(fn(lbl) { lbl.words(badge_text) })
+      })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  // Frame 1: cover off, underlying color is visible.
+  if !lpel_scene_has_color(t.scene(), under_color) {
+    halt::saying("expected underlying color before cover opens", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  // Frame 2: open full-screen opaque cover.
+  show_cover.set(true)
+  t.frame_at(16.0)
+  // Frame 3: mutate label inside cover -> triggers `kind == 0` with `last_paint.v.drew_on` and `looks_looked` ref pass.
+  badge_text.set("v2")
+  t.frame_at(32.0)
+  if lpel_scene_has_color(t.scene(), under_color) {
+    halt::saying("underlying occluded color leaked into t.scene() after looks_looked reference pass", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  t.dispose()
+}
+
+///|
+// Regression 4: immediately after an occluded `kind == 0` frame, `of its looks alone` (`looks_frame`)
+// must stay consistent for both `looks_base.looks == false` (`node_turns`/`node_looks`) and
+// `looks_base.looks == true` (`cycle_look` / `cycle_turn`).
+test "looks_looked: looks_frame after occluded kind==0 frame stays consistent (looks_base.looks false and true)" {
+  for use_cycle in [false, true] {
+    let show_cover = signals::signal(true)
+    let label_ver = signals::signal(0)
+    let angle = signals::signal(0.1)
+    let fade = signals::signal(0.8)
+    let t = Tester::tree(fn(root) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(under) {
+        under.fill().gap(4.0)
+        for i in 0..<8 {
+          under.box(fn(c) { c.size(160.0, 18.0).shrink(0.0).ground(0xCC3344FFL) })
+        }
+      })
+      root.show(fn() { show_cover.get() }, fn(cover) {
+        cover.over_all(true).over(true).fill().ground(0x141418FFL)
+        cover.box(fn(hdr) {
+          hdr.size(140.0, 24.0).ground(0x2A2A34FFL)
+          hdr.box(fn(lbl) { lbl.words(fn() { "ver \{label_ver.get()}" }) })
+        })
+        if use_cycle {
+          cover.box(fn(spin) {
+            spin.size(28.0, 28.0).ground(0x4488FFFFL)
+            cycle_turn(spin, 800.0, fn(p) { p * 6.283185307179586 })
+          })
+        } else {
+          cover.box(fn(turned) {
+            turned.size(28.0, 28.0).ground(0x4488FFFFL).turn(fn() { angle.get() })
+          })
+          cover.box(fn(faded) {
+            faded.size(28.0, 28.0).ground(0x44CC88FFL).alpha(fn() { fade.get() })
+          })
+        }
+      })
+    }, w=240.0, h=180.0, scale=2.0, time=0.0)
+    // Frame 1: trigger `kind == 0` with `last_paint.v.drew_on` under full-screen cover.
+    label_ver.set(1)
+    t.frame_at(16.0)
+    // Frames 2..6: animate looks-only (`looks_frame`) immediately after!
+    for step in 2..<7 {
+      if !use_cycle {
+        angle.set(0.1 + 0.15 * step.to_double())
+        fade.set(0.4 + 0.1 * (step % 4).to_double())
+      }
+      t.frame_at(16.0 * step.to_double())
+      if lpel_scene_has_color(t.scene(), 0xCC3344FFL) {
+        halt::saying("occluded underlying color leaked during looks_frame step \{step} (use_cycle=\{use_cycle})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+      }
+    }
+    t.dispose()
+  }
+}
+
+///|
+// Adversarial 1: nested `elsewhere` rows inside an `elsewhere` list while earlier siblings shrink and grow.
+test "last_paint: adversarial nested elsewhere rows and list across prefix shrink/grow" {
+  let prefix_n = signals::signal(6)
+  let scroll = view::Scroll::list()
+  let row_tick = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(pre) {
+      pre.as_row().height(16.0).shrink(0.0)
+      pre.show(fn() { prefix_n.get() > 0 }, fn(g) {
+        g.as_row().gap(2.0)
+        for i in 0..<6 {
+          g.box(fn(b) { b.size(12.0, 12.0).ground(0x553388FFL + (i * 0x080800).to_int64()) })
+        }
+      })
+    })
+    root.box(fn(list) {
+      list.fill().scrolls(scroll, fn(outer) {
+        outer.as_col()
+        for r in 0..<6 {
+          outer.box(fn(row) {
+            row.as_row().height(36.0).shrink(0.0).gap(4.0).ground(0xF4F4F8FFL)
+            row.box(fn(sub) {
+              sub.as_row().size(80.0, 28.0).ground(0xDDEEFFL)
+              sub.box(fn(a) { a.size(20.0, 20.0).ground(0x2255AAFFL) })
+              sub.box(fn(b) { b.size(40.0, 20.0).words("r\{r}") })
+            })
+            if r == 2 {
+              row.box(fn(c) {
+                c.size(16.0, 16.0).ground(fn() { if row_tick.get() % 2 == 0 { 0x22AA55FFL } else { 0xAA2255FFL } })
+              })
+            }
+          })
+        }
+      })
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  for step in 1..<7 {
+    t.frame_at(16.0 * step.to_double())
+  }
+  // Shrink prefix while list/rows remain `elsewhere`, then scroll + mutate middle row
+  prefix_n.set(0)
+  t.frame_at(16.0 * 7.0)
+  scroll.put(18.0)
+  row_tick.set(1)
+  t.frame_at(16.0 * 8.0)
+  // Re-stabilize into elsewhere, then grow prefix back while `elsewhere`, then mutate again
+  for step in 9..<14 {
+    t.frame_at(16.0 * step.to_double())
+  }
+  prefix_n.set(6)
+  t.frame_at(16.0 * 14.0)
+  scroll.put(42.0)
+  row_tick.set(2)
+  t.frame_at(16.0 * 15.0)
+  t.dispose()
+}
+
+///|
+// Adversarial 2: occlusion overlay + `node_turns` rotation + list scroll alternating `looks_frame` and `kind == 0`.
+test "looks_looked: adversarial occlusion + turn + list scroll alternating looks_frame and kind==0" {
+  let cover_open = signals::signal(false)
+  let scroll = view::Scroll::list()
+  let rot = signals::signal(0.0)
+  let tag = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(list) {
+      list.fill().scrolls(scroll, fn(held) {
+        held.as_col()
+        for i in 0..<10 {
+          held.box(fn(row) {
+            row.size(200.0, 28.0).shrink(0.0).ground(0xE0E6F0FFL)
+            row.box(fn(lbl) { lbl.words("list row \{i}") })
+          })
+        }
+      })
+    })
+    root.show(fn() { cover_open.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0x181820FFL)
+      cover.box(fn(hdr) {
+        hdr.size(160.0, 24.0).ground(0x30303CFFL)
+        hdr.box(fn(lbl) { lbl.words(fn() { "tag \{tag.get()}" }) })
+      })
+      cover.box(fn(spinner) {
+        spinner.size(30.0, 30.0).ground(0x55AAFFFFL).turn(fn() { rot.get() })
+      })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  // Scroll list to stabilize `list_heads`
+  for step in 1..<5 {
+    scroll.put(10.0 * step.to_double())
+    t.frame_at(16.0 * step.to_double())
+  }
+  // Open cover, alternate kind==0 label changes and looks-only turn changes
+  cover_open.set(true)
+  t.frame_at(16.0 * 5.0)
+  for step in 6..<12 {
+    if step % 2 == 0 {
+      tag.set(step)
+    } else {
+      rot.set(0.2 * step.to_double())
+    }
+    t.frame_at(16.0 * step.to_double())
+  }
+  // Close cover and continue scrolling list
+  cover_open.set(false)
+  scroll.put(60.0)
+  t.frame_at(16.0 * 12.0)
+  scroll.put(75.0)
+  t.frame_at(16.0 * 13.0)
+  t.dispose()
+}
+
+///|
+// Half-step ULP boundary: `shape_quantize_phase` must round values differing by 1 ULP around a
+// half-phase boundary to the same `(pixel, phase)` on both positive and negative coordinates, while
+// staying within the 1/8 px quantization bound for coordinates clearly outside ULP noise (1e-7 px).
+test "shape_quantize_phase: half-phase ULP boundary rounds consistently on positive and negative coords" {
+  let pos_exact = shape_quantize_phase(418.875)
+  let pos_ulp = shape_quantize_phase(418.87499999999994)
+  if pos_exact != (419, 0) || pos_ulp != (419, 0) {
+    halt::saying("positive half-phase ULP mismatch: exact=(\{pos_exact.0}, \{pos_exact.1}), ulp=(\{pos_ulp.0}, \{pos_ulp.1})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let neg_exact = shape_quantize_phase(-418.875)
+  let neg_ulp = shape_quantize_phase(-418.87500000000006)
+  if neg_exact != (-419, 1) || neg_ulp != (-419, 1) {
+    halt::saying("negative half-phase ULP mismatch: exact=(\{neg_exact.0}, \{neg_exact.1}), ulp=(\{neg_ulp.0}, \{neg_ulp.1})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let near_pos = shape_quantize_phase(0.8749999)
+  if near_pos != (0, 3) {
+    halt::saying("0.8749999 must stay at 0.75 (0, 3), got (\{near_pos.0}, \{near_pos.1})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let near_neg = shape_quantize_phase(-0.8750001)
+  if near_neg != (-1, 0) {
+    halt::saying("-0.8750001 must stay at -1.0 (-1, 0), got (\{near_neg.0}, \{near_neg.1})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  // Public API verification via `drawn_shapes()` and `shape_cover()` on a concave kind-11 L-shape
+  // placed at `bx0 = ox + 1.0` with `scale = 1.0` (`gx = (0 + ox + 1.0) * 1.0 - 1.0 = ox`).
+  let probe = fn(ox : Double, sample_x : Double) -> (Double, Double) {
+    let l_shape : Array[paint::Shape] = [
+      paint::shape_of([([ox + 1.0, 2.0, ox + 11.0, 2.0, ox + 11.0, 6.0, ox + 5.0, 6.0, ox + 5.0, 12.0, ox + 1.0, 12.0], true)], fill=0x000000FFL),
+    ]
+    let t = Tester::new(fn(c) { c.shapes(l_shape, w=Px(20.0), h=Px(20.0)) |> ignore }, w=40.0, h=24.0, scale=1.0)
+    t.draw()
+    let ds = t.drawn_shapes()
+    let cov = t.shape_cover(sample_x, 7.0)
+    t.dispose()
+    if ds.length() != 1 {
+      halt::saying("expected 1 drawn shape at ox=\{ox}, got \{ds.length()}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+    }
+    (ds[0].0, cov)
+  }
+  let (x_pos_exact, c_pos_exact) = probe(0.875, 1.5)
+  let (x_pos_ulp, c_pos_ulp) = probe(0.8749999999999998, 1.5)
+  let (x_pos_below, c_pos_below) = probe(0.8749999, 1.5)
+  if x_pos_exact != 1.0 || x_pos_ulp != 1.0 || c_pos_exact != c_pos_ulp {
+    halt::saying("public positive ULP mismatch: exact=(\{x_pos_exact}, \{c_pos_exact}), ulp=(\{x_pos_ulp}, \{c_pos_ulp})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  if x_pos_below != 0.0 || (c_pos_below - c_pos_exact).abs() < 0.05 {
+    halt::saying("0.8749999 must quantize to 0.75 (tile x=0.0) distinct from 0.875: below=(\{x_pos_below}, \{c_pos_below}), exact=(\{x_pos_exact}, \{c_pos_exact})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let (x_neg_exact, c_neg_exact) = probe(-0.875, 0.5)
+  let (x_neg_ulp, c_neg_ulp) = probe(-0.8750000000000002, 0.5)
+  let (x_neg_below, c_neg_below) = probe(-0.8750001, 0.5)
+  if x_neg_exact != -1.0 || x_neg_ulp != -1.0 || c_neg_exact != c_neg_ulp {
+    halt::saying("public negative ULP mismatch: exact=(\{x_neg_exact}, \{c_neg_exact}), ulp=(\{x_neg_ulp}, \{c_neg_ulp})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  if x_neg_below != -1.0 || (c_neg_below - c_neg_exact).abs() < 0.05 {
+    halt::saying("-0.8750001 must quantize to -1.0 distinct from -0.875: below=(\{x_neg_below}, \{c_neg_below}), exact=(\{x_neg_exact}, \{c_neg_exact})", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+}
+
+///|
+// `looks_looked` must preserve `inst_owners` aligned with the occluded scene so
+// `Tester::contrast_faults()` and `Tester::words_over_now()` report only the visible cover's faults
+// (e.g. "too faint") and never misattribute occluded underlying instances.
+test "looks_looked: inst_owners stays aligned with occluded scene for contrast_faults and words_over" {
+  let show = signals::signal(false)
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(page) {
+      page.fill().gap(4.0)
+      for i in 0..<6 {
+        page.box(fn(card) {
+          card.size(180.0, 20.0).shrink(0.0).ground(0x1A7F37FFL)
+          card.box(fn(l) { l.words("under \{i}").ink(0xFFFFFFFFL) |> ignore })
+        })
+      }
+    })
+    root.show(fn() { show.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0xFFFFFFFFL)
+      cover.box(fn(l) { l.words(fn() { "plain \{tick.get()}" }).ink(0x000000FFL) |> ignore })
+      cover.box(fn(l) { l.words("too faint").ink(0xE8E8E8FFL) |> ignore })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  show.set(true)
+  t.frame_at(16.0)
+  tick.set(1)
+  t.frame_at(32.0)
+  tick.set(2)
+  t.frame_at(48.0)
+  let faults = t.contrast_faults()
+  if faults.length() != 1 || !str_contains(faults[0], "too faint") {
+    halt::saying("expected exactly 1 contrast fault for 'too faint', got \{faults.length()}: \{faults.join(" | ")}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let over = t.words_over_now()
+  if !over.is_empty() {
+    halt::saying("unexpected words_over faults under opaque cover: \{over.join(" | ")}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  t.dispose()
+}
+
+///|
+// `looks_looked` must preserve `text_runs.runs` when `text_runs.on` is enabled, so occluded
+// underlying text painted into `text_runs.runs` during the reference pass does not leak out.
+test "looks_looked: text_runs.runs excludes occluded underlying text after kind==0 reference pass" {
+  let prev_runs_on = text_runs.on
+  text_runs.on = true
+  let show_cover = signals::signal(false)
+  let tick = signals::signal(0)
+  let fld = Field::new()
+  fld.set("hidden underlying field")
+  let t = Tester::tree(fn(root) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(page) {
+      page.fill().gap(4.0)
+      page.box(fn(f) {
+        f.size(180.0, 28.0).shrink(0.0).ground(0xF0F0F4FFL)
+        field(f, fld) |> ignore
+      })
+    })
+    root.show(fn() { show_cover.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0xFFFFFFFFL)
+      cover.box(fn(l) { l.words(fn() { "cover \{tick.get()}" }).ink(0x000000FFL) |> ignore })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  show_cover.set(true)
+  t.frame_at(16.0)
+  tick.set(1)
+  t.frame_at(32.0)
+  let mut leaked = false
+  for r in text_runs.runs {
+    if str_contains(r.text, "hidden underlying") {
+      leaked = true
+      break
+    }
+  }
+  text_runs.on = prev_runs_on
+  t.dispose()
+  if leaked {
+    halt::saying("occluded underlying field text leaked into text_runs.runs after looks_looked reference pass", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+}
+
+///|
+/// Which of the frames of a fling were of their looks alone, the Tester comparing them (`check`) or not.
+fn lpel_ref_pass_flung(check : Bool) -> Array[Bool] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(view::Scroll::list(), fn(held : view::View) {
+      for i in 0..<60 {
+        held.box(fn(row : view::View) { row.width(Some(300.0)).height(40.0).shrink(0.0).ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xE0E6EEFFL }) })
+      }
+    }, slop=touch_slop())
+  }, w=300.0, h=400.0, platform=2, scale=2.0, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(check)
+  t.frame(ms=16.0)
+  t.drag(150.0, 300.0, 150.0, 220.0, steps=4)
+  let out : Array[Bool] = []
+  for _ in 0..<60 {
+    let was = t.looks_alone()
+    if t.frame_as_host() { out.push(t.looks_alone() > was) }
+  }
+  t.dispose()
+  out
+}
+
+///|
+test "looks ref pass: a fling's frames are drawn as a host draws them, compared or not" {
+  let compared = lpel_ref_pass_flung(true)
+  let host = lpel_ref_pass_flung(false)
+  let said = fn(a : Array[Bool]) {
+    let mut n = 0
+    let mut not_looks = ""
+    for i in 0..<a.length() { if a[i] { n += 1 } else { not_looks += " \{i}" } }
+    "\{n} of \{a.length()} of their looks alone, painted:\{not_looks}"
+  }
+  debug_assert(compared == host, "compared \{said(compared)}; as a host \{said(host)}")
+}
+
+///|
+/// Snapshot every state table restored by `looks_looked` after an occluded `kind == 0` frame,
+/// comparing with and without the Tester's reference pass.
+fn lpel_ref_pass_state_snap(check : Bool) -> String {
+  let prev_runs_on = text_runs.on
+  let prev_owners_on = inst_owners.on
+  let show_cover = signals::signal(false)
+  let tick = signals::signal(0)
+  let angle = signals::signal(0.25)
+  let fade = signals::signal(0.85)
+  let off_x = signals::signal(4.0)
+  let scroll = view::Scroll::list()
+  let fld = Field::new()
+  fld.set("underneath field")
+  let l_shape : Array[paint::Shape] = [
+    paint::shape_of([([2.0, 2.0, 12.0, 2.0, 12.0, 6.0, 6.0, 6.0, 6.0, 12.0, 2.0, 12.0], true)], fill=0x224488FFL),
+  ]
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(under) {
+      under.fill().gap(4.0)
+      under.box(fn(list) {
+        list.width(220.0).height(80.0).shrink(0.0).scrolls(scroll, fn(held) {
+          held.as_col()
+          for i in 0..<8 {
+            held.box(fn(row) {
+              row.width(200.0).height(24.0).shrink(0.0).ground(0xE8EEF6FFL)
+              row.box(fn(l) { l.words("under row \{i}") })
+            })
+          }
+        })
+      })
+      under.box(fn(f) {
+        f.size(180.0, 24.0).shrink(0.0).ground(0xF0F0F4FFL)
+        field(f, fld) |> ignore
+      })
+      under.box(fn(sh) {
+        sh.size(20.0, 20.0).shapes(l_shape)
+      })
+      under.box(fn(t0) { t0.size(20.0, 20.0).ground(0xAA3344FFL).turn(fn() { angle.get() }) })
+      under.box(fn(a0) { a0.size(20.0, 20.0).ground(0x33AA44FFL).alpha(fn() { fade.get() }) })
+      under.box(fn(o0) { o0.size(20.0, 20.0).ground(0x3344AAFFL).offset(fn() { (off_x.get(), 0.0) }) })
+      under.box(fn(cy) {
+        cy.size(20.0, 20.0).ground(0x8855CCFFL)
+        cycle_turn(cy, 800.0, fn(p) { p * 6.283185307179586 })
+      })
+    })
+    root.show(fn() { show_cover.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0x181820FFL)
+      cover.box(fn(hdr) {
+        hdr.size(160.0, 24.0).ground(0x2A2A34FFL)
+        hdr.box(fn(l) { l.words(fn() { "cover \{tick.get()}" }).ink(0xFFFFFFFFL) |> ignore })
+      })
+      cover.box(fn(top_turn) {
+        top_turn.size(24.0, 24.0).ground(0x4488FFFFL).turn(fn() { angle.get() })
+      })
+      cover.box(fn(top_alpha) {
+        top_alpha.size(24.0, 24.0).ground(0x44CC88FFL).alpha(fn() { fade.get() })
+      })
+      cover.box(fn(top_off) {
+        top_off.size(24.0, 24.0).ground(0xCC8844FFL).offset(fn() { (off_x.get(), 1.0) })
+      })
+      cover.box(fn(top_cy) {
+        top_cy.size(24.0, 24.0).ground(0xCC4488FFL)
+        cycle_turn(top_cy, 800.0, fn(p) { p * 6.283185307179586 })
+      })
+      cover.box(fn(top_sh) {
+        top_sh.size(20.0, 20.0).shapes(l_shape)
+      })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  text_runs.on = true
+  inst_owners.on = true
+  t.set_groups(true)
+  t.check_looks(check)
+  scroll.put(12.0)
+  t.frame_at(16.0)
+  show_cover.set(true)
+  t.frame_at(32.0)
+  // Trigger `kind == 0` with `last_paint.v.drew_on` under the full-screen opaque cover.
+  let copied0 = view_paint_work.copied
+  let walked0 = walk_counts.walked
+  let drop_looked0 = view_drop_looked.v
+  let insts_dropped0 = view_insts_dropped.v
+  let cycle_gone0 = cycle_looks_gone.v
+  tick.set(1)
+  t.frame_at(48.0)
+  let sc = t.scene()
+  let snap = "ninst=\{sc.ninst} " +
+  "ride_spans=\{ride_spans.length()} " +
+  "shape_tile_spans=\{the_ctx.v.shape_tile_spans.length()} " +
+  "list_heads=\{list_heads.length()} " +
+  "node_looks=\{node_looks.length()} " +
+  "node_turns=\{node_turns.length()} " +
+  "offsets_flat=\{offsets_flat.length()} " +
+  "tops=\{dr.tops.length()} " +
+  "raised_tops=\{dr.raised_tops.length()} " +
+  "cycle_pass=\{cycle_pass.v.last} " +
+  "cycle_frame=\{cycle_frame.length()} " +
+  "cycle_tag_sat=\{cycle_tag_sat.length()} " +
+  "spin_begun=\{spin_frame.begun} " +
+  "spin_keys=\{spin_frame.keys.length()} " +
+  "hd_ways=\{head_drive.ways.length()} " +
+  "hd_until=\{head_drive.until} " +
+  "hd_pathless=\{head_drive.pathless} " +
+  "hd_others=\{head_drive.others} " +
+  "paint_wake=\{paint_base.wake} " +
+  "paint_clock=\{paint_clock_at.v} " +
+  "looks_ok=\{looks_base.ok} " +
+  "looks_wake=\{looks_base.wake} " +
+  "looks_wake_by=\{looks_base.wake_by} " +
+  "looks_settled=\{looks_base.settled} " +
+  "looks_n=\{looks_base.n} " +
+  "looks_looks=\{looks_base.looks} " +
+  "own_wake=\{looks_own.wake} " +
+  "own_cycling=\{looks_own.cycling} " +
+  "own_pace=\{looks_own.node_pace_hz} " +
+  "own_full=\{looks_own.node_full} " +
+  "own_cpaced=\{looks_own.cycle_paced} " +
+  "cull_bands=\{list_cull_bands.length()} " +
+  "owners=\{inst_owners.owner.length()} " +
+  "own_colours=\{inst_owners.own_colours.length()} " +
+  "bones=\{bone_insts.length()} " +
+  "text_runs=\{text_runs.runs.length()} " +
+  "work_copied=\{view_paint_work.copied - copied0} " +
+  "walk_walked=\{walk_counts.walked - walked0} " +
+  "drop_looked=\{view_drop_looked.v - drop_looked0} " +
+  "insts_dropped=\{view_insts_dropped.v - insts_dropped0} " +
+  "cycle_gone=\{cycle_looks_gone.v - cycle_gone0}"
+  text_runs.on = prev_runs_on
+  inst_owners.on = prev_owners_on
+  t.dispose()
+  snap
+}
+
+///|
+test "looks_looked: toggling reference pass preserves tester_looks state item by item" {
+  let with_ref = lpel_ref_pass_state_snap(true)
+  let without_ref = lpel_ref_pass_state_snap(false)
+  debug_assert(with_ref == without_ref, "state mismatch after reference pass:\n  with_ref:    \{with_ref}\n  without_ref: \{without_ref}")
+}
+
+///|
+// Regression: when `ride_set_aside` sets aside row R1 and its holding list K, while sibling row R2
+// (not in `aside`) has its group replaced during the reference pass, `ride_put_back` must NOT restore
+// stale list K into `ride_kept` (which would cause `ride_put_out: group let go` on subsequent frames).
+test "looks_looked: ride_put_back drops stale list whose sibling row group was replaced outside aside" {
+  let scroll = view::Scroll::list()
+  let r2_tint = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(list) {
+      list.width(240.0).height(180.0).shrink(0.0).scrolls(scroll, fn(held) {
+        held.as_col()
+        for i in 0..<10 {
+          held.box(fn(row) {
+            row.width(240.0).height(32.0).shrink(0.0)
+            if i == 2 {
+              row.ground(fn() { if r2_tint.get() % 2 == 0 { 0xF4F4F8FFL } else { 0xE8EEF6FFL } }) |> ignore
+            } else {
+              row.ground(0xF4F4F8FFL) |> ignore
+            }
+            row.box(fn(lbl) { lbl.words("row \{i}").ink(0x000000FFL) |> ignore })
+          })
+        }
+      })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  for step in 1..<8 {
+    if step == 4 {
+      scroll.put(12.0)
+    }
+    t.frame_at(16.0 * step.to_double())
+  }
+  let mut list_id : Option[view::NodeId] = None
+  let mut list_kept : Option[RideKept] = None
+  ride_kept.each(fn(id, k) {
+    if list_id is None && k.heads() {
+      list_id = Some(id)
+      list_kept = Some(k)
+    }
+  })
+  guard list_id is Some(lid) && list_kept is Some(lk) else {
+    t.dispose()
+    halt::saying("expected a kept list with k.heads() == true in ride_kept", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let child_rows : Array[view::NodeId] = []
+  ride_kept.each(fn(id, k) {
+    if id != lid && !k.heads() && k.group() >= 0 && ride_heads_name(lk, k.group()) {
+      child_rows.push(id)
+    }
+  })
+  if child_rows.length() < 2 {
+    t.dispose()
+    halt::saying("expected at least 2 child rows named by kept list, got \{child_rows.length()}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let r1 = child_rows[0]
+  let r2 = child_rows[1]
+  // Set aside R1 (which cascades to list K via held_by), leaving sibling row R2 in ride_kept.
+  let aside : Array[(view::NodeId, RideKept, Option[ListFlatNote])] = []
+  ride_set_aside(r1, aside)
+  if ride_kept.get(lid) is Some(_) {
+    t.dispose()
+    halt::saying("expected list K to be set aside alongside child row R1", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  if ride_kept.get(r2) is None {
+    t.dispose()
+    halt::saying("expected sibling row R2 to remain in ride_kept outside aside", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  // Simulate reference pass replacing R2's group (as `ride_keep` -> `ride_let_go` does).
+  ride_let_go(r2)
+  // Put back `aside`: R1 goes back, stale list K must NOT go back.
+  ride_put_back(aside)
+  if ride_kept.get(lid) is Some(_) {
+    t.dispose()
+    halt::saying("stale list K must not be restored into ride_kept after sibling row R2 group was freed", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  if ride_kept.get(r1) is None {
+    t.dispose()
+    halt::saying("expected healthy row R1 to be restored into ride_kept", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let mut dead_found = false
+  ride_kept.each(fn(_id, k) {
+    if !ride_heads_live(k) {
+      dead_found = true
+    }
+  })
+  if dead_found {
+    t.dispose()
+    halt::saying("found ride_kept entry violating ride_heads_live after ride_put_back", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  // Subsequent frames, frame_again, and contrast_faults must all succeed without `ride_put_out: group let go`.
+  scroll.put(24.0)
+  t.frame_at(16.0 * 8.0)
+  r2_tint.set(1)
+  t.frame_at(16.0 * 9.0)
+  t.frame_again()
+  let faults = t.contrast_faults()
+  if !faults.is_empty() {
+    t.dispose()
+    halt::saying("unexpected contrast faults after ride_put_back recovery: \{faults.join(" | ")}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+  let mut dead_after = false
+  ride_kept.each(fn(_id, k) {
+    if !ride_heads_live(k) {
+      dead_after = true
+    }
+  })
+  t.dispose()
+  if dead_after {
+    halt::saying("found ride_kept entry violating ride_heads_live after subsequent frames", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+  }
+}
+
+///|
+// Regression: a kept list (`f.elsewhere`, `e.at = -1`) covered by a full-screen overlay and then
+// uncovered (or switching back to normal paint while its parent still has `over.then >= 0`) must
+// be rejected by `last_paint_again` (`e.at < 0`) so it repaints in full instead of copying stale
+// slots at `over.then + (-1)` and dropping instances.
+fn lpel_elsewhere_again_after_cover(check : Bool) -> (Int, Int) {
+  let show_cover = signals::signal(false)
+  let tick = signals::signal(0)
+  let scroll = view::Scroll::list()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(bar) {
+      bar.height(20.0).shrink(0.0).ground(fn() { if tick.get() % 2 == 0 { 0x224488FFL } else { 0x884422FFL } })
+    })
+    root.box(fn(list) {
+      list.width(240.0).height(160.0).shrink(0.0).scrolls(scroll, fn(held) {
+        held.as_col()
+        for i in 0..<8 {
+          held.box(fn(row) {
+            row.as_row().height(28.0).shrink(0.0).gap(4.0).ground(0xF0F2F6FFL)
+            row.box(fn(badge) { badge.size(16.0, 16.0).ground(0x336699FFL) })
+            row.box(fn(lbl) { lbl.size(140.0, 20.0).words("chat row \{i}").ink(0x000000FFL) |> ignore })
+          })
+        }
+      })
+    })
+    root.show(fn() { show_cover.get() }, fn(cover) {
+      cover.over_all(true).over(true).fill().ground(0x101014FFL)
+      cover.box(fn(l) { l.words("full screen viewer").ink(0xFFFFFFFFL) |> ignore })
+    })
+  }, w=240.0, h=180.0, scale=2.0, time=0.0)
+  t.check_looks(check)
+  // Step 1: paint normally first to capture reference full-paint instance count.
+  t.set_groups(false)
+  t.frame_at(16.0)
+  let expected_ninst = t.scene().ninst
+  // Step 2: enable groups so the list enters `f.elsewhere` (`e.at = -1`).
+  t.set_groups(true)
+  for step in 2..<6 {
+    tick.set(step)
+    t.frame_at(16.0 * step.to_double())
+  }
+  // Step 3: open full-screen opaque cover, then close it and switch back to normal paint so the
+  // unchanged list hits `last_paint_again` with `over.then >= 0` and `e.at == -1`.
+  show_cover.set(true)
+  t.frame_at(16.0 * 6.0)
+  show_cover.set(false)
+  t.set_groups(false)
+  tick.set(7)
+  t.frame_at(16.0 * 7.0)
+  let got_ninst = t.scene().ninst
+  t.dispose()
+  (got_ninst, expected_ninst)
+}
+
+///|
+test "last_paint: last_paint_again rejects elsewhere node (e.at == -1) after cover closes" {
+  for check in [true, false] {
+    let (got, expected) = lpel_elsewhere_again_after_cover(check)
+    if got != expected {
+      halt::saying("expected \{expected} instances after cover closes (check=\{check}), got \{got}", loc="last_paint_elsewhere_and_looks_ref_test.pion")
+    }
+  }
+}

@@ -896,6 +896,97 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 }
 
 ///|
+/// What row or list `id` kept taken aside into `out`, its group and the list holding it by a header with it, as
+/// ride_let_go lets them go, but nothing told gone: ride_put_back puts it back.
+fn ride_set_aside(id : view::NodeId, out : Array[(view::NodeId, RideKept, Option[ListFlatNote])]) -> Unit {
+  guard ride_kept.get(id) is Some(k) else { return }
+  let note = list_flat_notes.get(id.at)
+  list_flat_notes.remove(id.at)
+  ride_kept.remove(id)
+  out.push((id, k, note))
+  let group = k.group()
+  guard group >= 0 else { return }
+  sight_groups_go()
+  ride_groups.remove(group)
+  let held = k.held
+  if held != rk_held_none {
+    let lid = view::NodeId::{ at: (held & rk_lo32).to_int(), gen: (held >> 32).to_int() }
+    if lid != id {
+      match ride_kept.get(lid) {
+        Option::Some(l) if ride_heads_name(l, group) => ride_set_aside(lid, out)
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
+/// What ride_set_aside took put back, what was kept in its place meanwhile let go.
+/// Rows (`!k.heads()`) go back first; lists (`k.heads()`) go back in fixed-point order only when every
+/// header they name is still live in `ride_groups` (re-linking `held_by` via `ride_heads_held`). Any list
+/// whose child group was replaced outside `aside` is dropped and its own group recorded in `ride_groups_gone`.
+fn ride_put_back(aside : Array[(view::NodeId, RideKept, Option[ListFlatNote])]) -> Unit {
+  if aside.is_empty() {
+    return
+  }
+  for p in aside {
+    ride_let_go(p.0)
+  }
+  let mut pending : Array[(view::NodeId, RideKept, Option[ListFlatNote])] = []
+  for p in aside {
+    let (id, k, note) = p
+    if k.heads() {
+      pending.push(p)
+    } else {
+      ride_kept.put(id, k)
+      if k.group() >= 0 {
+        sight_groups_go()
+        ride_groups.set(k.group(), k)
+      }
+      match note {
+        Some(n) => list_flat_notes.set(id.at, n)
+        None => ()
+      }
+    }
+  }
+  let mut progressed = true
+  while progressed && !pending.is_empty() {
+    progressed = false
+    let next : Array[(view::NodeId, RideKept, Option[ListFlatNote])] = []
+    for p in pending {
+      let (id, k, note) = p
+      if ride_heads_live(k) {
+        ride_kept.put(id, k)
+        if k.group() >= 0 {
+          sight_groups_go()
+          ride_groups.set(k.group(), k)
+        }
+        match note {
+          Some(n) => list_flat_notes.set(id.at, n)
+          None => ()
+        }
+        ride_heads_held(k, id)
+        progressed = true
+      } else {
+        next.push(p)
+      }
+    }
+    pending = next
+  }
+  if !pending.is_empty() {
+    for p in pending {
+      let g = p.1.group()
+      if g >= 0 {
+        sight_groups_go()
+        ride_groups_gone.push(g)
+      }
+    }
+    head_drive_keep_live()
+    looks_base.settled = false
+  }
+}
+
+///|
 /// Whether list kept `k` holds a header naming group `g` among its instances (Ctx::list_ride_end's `heads`).
 fn ride_heads_name(k : RideKept, g : Int) -> Bool {
   guard k.heads() else { return false }
