@@ -3326,7 +3326,8 @@ static void main_queue_run(void) {
   __block int back = 0;
   dispatch_async(dispatch_get_main_queue(), ^{ back = 1; });
   double end = CACurrentMediaTime() + 10.0;
-  while (!back && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  // Recheck the barrier after each source instead of waiting out the timer.
+  while (!back && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
   CHECK(back);
 }
 

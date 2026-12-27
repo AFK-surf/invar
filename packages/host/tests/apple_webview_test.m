@@ -188,9 +188,12 @@ static NSWindow *window_new(void) {
 
 static void turn(double seconds) {
   @autoreleasepool {
-    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]
+    // Dispatch a queued AppKit event or return as soon as a source
+    // delivers a callback. The caller owns the observation deadline.
+    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
                                        inMode:NSDefaultRunLoopMode dequeue:YES];
     if (e) [NSApp sendEvent:e];
+    else CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true);
   }
 }
 static void rest(double seconds) {

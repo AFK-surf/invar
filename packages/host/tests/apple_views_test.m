@@ -97,6 +97,18 @@ void mb_post(const char *channel, const char *json, size_t len, const uint8_t *b
   if ([obj isKindOfClass:NSDictionary.class]) [posted_system_events addObject:(NSDictionary *)obj];
 }
 
+// Recheck the response after handling each source. Waiting out every
+// 20 ms turn costs much more than the request itself, especially under load.
+static NSDictionary *system_event_until(NSString *kind, int32_t request, double end) {
+  while (CACurrentMediaTime() < end) {
+    for (NSDictionary *ev in posted_system_events) {
+      if ([ev[kind][@"id"] intValue] == request) return ev[kind];
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+  }
+  return nil;
+}
+
 @interface MBFakeSnapshotWeb : NSObject
 @property(nonatomic, strong) NSMutableArray<void (^)(PImage *, NSError *)> *handlers;
 @end
@@ -1501,13 +1513,7 @@ static void run_browser_set_cookies(void) {
     [posted_system_events removeAllObjects];
     int32_t get0 = mb_host_browser_get_cookies(u16(noexist), 1);
     CHECK(get0 > 0);
-    NSDictionary *get0_ev = nil;
-    for (int i = 0; i < 250 && !get0_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get0) get0_ev = ev[@"browser_cookies_get"];
-      }
-      if (!get0_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *get0_ev = system_event_until(@"browser_cookies_get", get0, CACurrentMediaTime() + 5);
     CHECK(get0_ev != nil && [get0_ev[@"ok"] boolValue] && ((NSArray *)get0_ev[@"cookies"]).count == 0);
     __block BOOL fetched_ids = NO;
     __block BOOL created_noexist = NO;
@@ -1535,26 +1541,14 @@ static void run_browser_set_cookies(void) {
         @"\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"}]";
     int32_t set1 = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(seed_json));
     CHECK(set1 > 0);
-    NSDictionary *set1_ev = nil;
-    for (int i = 0; i < 250 && !set1_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set1) set1_ev = ev[@"browser_cookies_set"];
-      }
-      if (!set1_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *set1_ev = system_event_until(@"browser_cookies_set", set1, CACurrentMediaTime() + 5);
     CHECK(set1_ev != nil && [set1_ev[@"ok"] boolValue] && [set1_ev[@"written"] intValue] == 1 &&
           [set1_ev[@"skipped"] intValue] == 0 && [set1_ev[@"failed"] intValue] == 0);
 
     // Query with 0 open views: returns metadata (no value) with hostOnly=true.
     int32_t get1 = mb_host_browser_get_cookies(u16(apart), 1);
     CHECK(get1 > 0);
-    NSDictionary *get1_ev = nil;
-    for (int i = 0; i < 250 && !get1_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get1) get1_ev = ev[@"browser_cookies_get"];
-      }
-      if (!get1_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *get1_ev = system_event_until(@"browser_cookies_get", get1, CACurrentMediaTime() + 5);
     CHECK(get1_ev != nil && [get1_ev[@"ok"] boolValue]);
     NSArray *got_list = get1_ev[@"cookies"];
     CHECK(got_list.count == 1);
@@ -1578,13 +1572,7 @@ static void run_browser_set_cookies(void) {
         @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
     int32_t set2 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(mix_json));
     CHECK(set2 > 0);
-    NSDictionary *set2_ev = nil;
-    for (int i = 0; i < 250 && !set2_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set2) set2_ev = ev[@"browser_cookies_set"];
-      }
-      if (!set2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *set2_ev = system_event_until(@"browser_cookies_set", set2, CACurrentMediaTime() + 5);
     CHECK(set2_ev != nil && [set2_ev[@"ok"] boolValue] && [set2_ev[@"written"] intValue] == 2 &&
           [set2_ev[@"skipped"] intValue] == 1 && [set2_ev[@"failed"] intValue] == 1);
     NSArray *its = set2_ev[@"items"];
@@ -1608,13 +1596,7 @@ static void run_browser_set_cookies(void) {
 
     // Query again: hostOnly=false for ".example.invalid", hostOnly=true for "example.invalid".
     int32_t get2 = mb_host_browser_get_cookies(u16(apart), 1);
-    NSDictionary *get2_ev = nil;
-    for (int i = 0; i < 250 && !get2_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_get"][@"id"] intValue] == get2) get2_ev = ev[@"browser_cookies_get"];
-      }
-      if (!get2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *get2_ev = system_event_until(@"browser_cookies_get", get2, CACurrentMediaTime() + 5);
     CHECK(get2_ev != nil && [get2_ev[@"ok"] boolValue]);
     BOOL sawHostOnly = NO, sawDomain = NO;
     for (NSDictionary *m in (NSArray *)get2_ev[@"cookies"]) {
@@ -1636,14 +1618,9 @@ static void run_browser_set_cookies(void) {
     int32_t race1 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
     int32_t race2 = mb_host_browser_set_cookies_async(u16(apart), 1, 1, u16(race_json));
     CHECK(race1 > 0 && race2 > 0 && race1 != race2);
-    NSDictionary *race1_ev = nil, *race2_ev = nil;
-    for (int i = 0; i < 300 && (!race1_ev || !race2_ev); i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race1) race1_ev = ev[@"browser_cookies_set"];
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == race2) race2_ev = ev[@"browser_cookies_set"];
-      }
-      if (!race1_ev || !race2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    double race_end = CACurrentMediaTime() + 6;
+    NSDictionary *race1_ev = system_event_until(@"browser_cookies_set", race1, race_end);
+    NSDictionary *race2_ev = system_event_until(@"browser_cookies_set", race2, race_end);
     CHECK(race1_ev != nil && [race1_ev[@"ok"] boolValue] && [race1_ev[@"written"] intValue] == 1 &&
           [race1_ev[@"skipped"] intValue] == 0);
     CHECK(race2_ev != nil && [race2_ev[@"ok"] boolValue] && [race2_ev[@"written"] intValue] == 0 &&
@@ -1657,13 +1634,7 @@ static void run_browser_set_cookies(void) {
         @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
     int32_t dup_req = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(dup_json));
     CHECK(dup_req > 0);
-    NSDictionary *dup_ev = nil;
-    for (int i = 0; i < 250 && !dup_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == dup_req) dup_ev = ev[@"browser_cookies_set"];
-      }
-      if (!dup_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *dup_ev = system_event_until(@"browser_cookies_set", dup_req, CACurrentMediaTime() + 5);
     CHECK(dup_ev != nil && [dup_ev[@"ok"] boolValue] && [dup_ev[@"written"] intValue] == 2 &&
           [dup_ev[@"failed"] intValue] == 0);
     BOOL sawDarkTheme = NO;
@@ -1676,13 +1647,7 @@ static void run_browser_set_cookies(void) {
     mb_host_browser_drop_partition(u16(apart));
     int32_t set3 = mb_host_browser_set_cookies_async(u16(apart), 1, 0, u16(seed_json));
     CHECK(set3 > 0);
-    NSDictionary *set3_ev = nil;
-    for (int i = 0; i < 250 && !set3_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == set3) set3_ev = ev[@"browser_cookies_set"];
-      }
-      if (!set3_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *set3_ev = system_event_until(@"browser_cookies_set", set3, CACurrentMediaTime() + 5);
     CHECK(set3_ev != nil && ![set3_ev[@"ok"] boolValue]);
 
     // 7e. mb_host_browser_get_cookies_for_url: RFC 6265 matching, value + HttpOnly + Secure + SameSite
@@ -1708,27 +1673,16 @@ static void run_browser_set_cookies(void) {
         exp30d];
     int32_t uset = mb_host_browser_set_cookies_async(u16(upart), 1, 0, u16(useed));
     CHECK(uset > 0);
-    NSDictionary *uset_ev = nil;
-    for (int i = 0; i < 250 && !uset_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == uset) uset_ev = ev[@"browser_cookies_set"];
-      }
-      if (!uset_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *uset_ev = system_event_until(@"browser_cookies_set", uset, CACurrentMediaTime() + 5);
     CHECK(uset_ev != nil && [uset_ev[@"ok"] boolValue] && [uset_ev[@"written"] intValue] == 4 &&
           [uset_ev[@"failed"] intValue] == 1);
 
     int32_t uget1 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"https://example.invalid/app/item?q=1"));
     int32_t uget2 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"http://sub.example.invalid/apple"));
     CHECK(uget1 > 0 && uget2 > 0);
-    NSDictionary *uget1_ev = nil, *uget2_ev = nil;
-    for (int i = 0; i < 250 && (!uget1_ev || !uget2_ev); i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget1) uget1_ev = ev[@"browser_cookies_for_url"];
-        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget2) uget2_ev = ev[@"browser_cookies_for_url"];
-      }
-      if (!uget1_ev || !uget2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    double uget_end = CACurrentMediaTime() + 5;
+    NSDictionary *uget1_ev = system_event_until(@"browser_cookies_for_url", uget1, uget_end);
+    NSDictionary *uget2_ev = system_event_until(@"browser_cookies_for_url", uget2, uget_end);
     CHECK(uget1_ev != nil && [uget1_ev[@"ok"] boolValue]);
     BOOL sawH = NO, sawD = NO;
     for (NSDictionary *m in (NSArray *)uget1_ev[@"cookies"]) {
@@ -1808,13 +1762,7 @@ static void run_browser_set_cookies(void) {
             @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"unspecified\"}]"));
     int32_t dget = mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"https://example.invalid/"));
     CHECK(dset > 0 && dget > 0);
-    NSDictionary *dget_ev = nil;
-    for (int i = 0; i < 250 && !dget_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == dget) dget_ev = ev[@"browser_cookies_for_url"];
-      }
-      if (!dget_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *dget_ev = system_event_until(@"browser_cookies_for_url", dget, CACurrentMediaTime() + 5);
     CHECK(dget_ev != nil && [dget_ev[@"ok"] boolValue]);
     NSArray *dlist = dget_ev[@"cookies"];
     CHECK(dlist.count == 1 && [dlist[0][@"name"] isEqualToString:@"def"] &&
@@ -1849,13 +1797,7 @@ static void run_browser_set_cookies(void) {
         @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
     int32_t pset = mb_host_browser_set_cookies_async(u16(pfx_part), 0, 0, u16(pfx_json));
     CHECK(pset > 0);
-    NSDictionary *pset_ev = nil;
-    for (int i = 0; i < 250 && !pset_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_set"][@"id"] intValue] == pset) pset_ev = ev[@"browser_cookies_set"];
-      }
-      if (!pset_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *pset_ev = system_event_until(@"browser_cookies_set", pset, CACurrentMediaTime() + 5);
     CHECK(pset_ev != nil && [pset_ev[@"ok"] boolValue]);
     CHECK([pset_ev[@"written"] intValue] == 3 && [pset_ev[@"skipped"] intValue] == 0 &&
           [pset_ev[@"failed"] intValue] == 7);
@@ -1870,13 +1812,7 @@ static void run_browser_set_cookies(void) {
     }
     int32_t pget = mb_host_browser_get_cookies(u16(pfx_part), 0);
     CHECK(pget > 0);
-    NSDictionary *pget_ev = nil;
-    for (int i = 0; i < 250 && !pget_ev; i++) {
-      for (NSDictionary *ev in posted_system_events) {
-        if ([ev[@"browser_cookies_get"][@"id"] intValue] == pget) pget_ev = ev[@"browser_cookies_get"];
-      }
-      if (!pget_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    }
+    NSDictionary *pget_ev = system_event_until(@"browser_cookies_get", pget, CACurrentMediaTime() + 5);
     CHECK(pget_ev != nil && [pget_ev[@"ok"] boolValue]);
     NSArray *plist = pget_ev[@"cookies"];
     CHECK(plist.count == 3);
@@ -3360,13 +3296,7 @@ static void run_browser_fullscreen_windows(void) {
 
 // What the system says of request `id` under `kind`, waited for.
 static NSDictionary *system_said(NSString *kind, int32_t id) {
-  for (int i = 0; i < 400; i++) {
-    for (NSDictionary *ev in posted_system_events) {
-      if ([ev[kind][@"id"] intValue] == id) return ev[kind];
-    }
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-  }
-  return nil;
+  return system_event_until(kind, id, CACurrentMediaTime() + 8);
 }
 
 // Cookies deleted by name, domain, path and partition key, and no other: read back, each as it became.
