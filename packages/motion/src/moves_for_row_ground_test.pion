@@ -1,0 +1,543 @@
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// Each full-width row paints a distinct colour so the tester can match the drawn ground to its label.
+struct GroundRows {
+  t : ui::Tester
+  tree : view::Tree
+  sc : view::Scroll
+  tall : signals::Signal[Double]
+  ver : signals::Signal[Int]
+  shift : signals::Signal[Double]
+  kept : signals::Signal[Array[Int]]
+  sizes : Bool
+  labels : Bool
+}
+
+///|
+fn ground_of(i : Int) -> Int64 {
+  (0x203040L + i.to_int64() * 0x10000L) * 256L + 0xFFL
+}
+
+///|
+/// With variable heights, consecutive keys are 40, 60 and 80 points tall.
+fn ground_rows(
+  kept : Array[Int],
+  sizes~ : Bool = false,
+  labels~ : Bool = true,
+  centered~ : Bool = false,
+  slide~ : Bool = false,
+  widths? : (Double, Double),
+  spec~ : Spec = tween(240.0, ease=ui::Ease::Out),
+) -> GroundRows {
+  ui::set_reduced_motion(Some(false))
+  let sc = view::Scroll::list()
+  let kept = signals::signal(kept)
+  let tall = signals::signal(40.0)
+  let ver = signals::signal(0)
+  let shift = signals::signal(0.0)
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let tall_of = fn(k : Int) { tall.get() + if sizes { (k % 3).to_double() * 20.0 } else { 0.0 } }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { shift.get() }, spec~)
+    // Slide the list without changing its width, independently of the padding inside each row.
+    if slide { root.padding(fn() { (shift.get(), 0.0, 24.0 - shift.get(), 0.0) }) }
+    root.box(fn(list : view::View) {
+      list.fill()
+      if widths is Some(pair) {
+        list.width(fn() { Some(if shift.get() == 0.0 { pair.0 } else { pair.1 }) })
+      }
+      list.scrolls_reused(sc, fn() { keys }, fn(row : view::View, key : () -> Int) {
+        row.height(fn() { Some(tall_of(key())) }).row(true).lines_up(view::Along::Middle)
+        row.ground(fn() { ground_of(key()) })
+        if widths is Some(_) {
+          row.center()
+        } else {
+          row.padding(fn() { (shift.get(), 0.0, 0.0, 0.0) })
+        }
+        if labels {
+          if slide {
+            // The mark tracks its left edge. Its offset already includes the list's horizontal motion.
+            let mark = row.box(fn(b : view::View) { b.width(10.0).height(20.0).ground(0x334455FFL) })
+            m.moves_with(mark)
+          }
+          let label = <ui::Text in={row} size={14.0} text_by=>{"Item \{key() + 100}"} />
+          if widths is Some(_) { label.width(100.0) }
+          m.moves_with(label, centered~)
+        } else {
+          row.radius(fn() { tall.get() / 4.0 })
+        }
+        m.reshapes(row)
+      }, est_of=fn(k) { Some(tall_of(k)) }, heights_version=fn() { ver.get() }, keep_alive=fn() { kept.get() })
+    })
+  }, w=if widths is Some(_) { 320.0 } else { 280.0 }, h=200.0)
+  t.run_for(200.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+  let r = GroundRows::{ t, tree, sc, tall, ver, shift, kept, sizes, labels }
+  // Put some rows in the pool and take them out again.
+  for y in [800.0, 400.0] {
+    t.by_hand(fn() { sc.put(y) })
+    t.run_for(300.0)
+  }
+  r
+}
+
+///|
+/// Switching the scroll origin during a spring changes the measured offset inside a row.
+/// These mid-spring jumps check the actual window positions on both sides of that switch.
+fn GroundRows::redirect(self : GroundRows, by : Int, tall~ : Double = 40.0) -> Unit {
+  self.t.motion = ui::MotionJudged::Count
+  self.jump(by, tall~)
+}
+
+///|
+/// Scroll and change the padding in one transition, optionally measuring before the padding changes.
+fn GroundRows::jump(self : GroundRows, by : Int, tall~ : Double = 40.0, measured~ : Bool = true, scroll_first~ : Bool = false) -> Unit {
+  let to = (self.sc.at(self.tree) / self.tall.untracked() + by.to_double()) * tall
+  self.jump_to(to, tall~, measured~, scroll_first~)
+}
+
+///|
+fn GroundRows::jump_to(self : GroundRows, to : Double, tall~ : Double = 40.0, measured~ : Bool = true, scroll_first~ : Bool = false) -> Unit {
+  let moves = fn() { self.shift.set(24.0 - self.shift.untracked()) }
+  self.t.by_hand(fn() {
+    view::transition(fn() {
+      if !measured && !scroll_first { moves() }
+      if tall != self.tall.untracked() {
+        self.tall.set(tall)
+        self.ver.update(fn(v) { v + 1 })
+      }
+      self.sc.put(to)
+      if measured {
+        signals::after_flush(fn() {
+          self.tree.root().laid_size()
+          moves()
+        })
+      } else if scroll_first {
+        moves()
+      }
+    })
+  })
+}
+
+///|
+/// The key, top, height and label's y in the last frame before a second jump.
+fn GroundRows::painted(self : GroundRows) -> Array[(Int, Double, Double, Double)] {
+  let rows : Array[(Int, Double, Double, Double)] = []
+  let rects = self.t.drawn_rects()
+  for i in 0..<60 {
+    for q in rects {
+      if q.4 == ground_of(i) && self.t.drawn_of("Item \{i + 100}") is Some((_, y)) {
+        rows.push((i, q.1, q.3, y))
+      }
+    }
+  }
+  vhk_ok(!rows.is_empty(), "no labelled rows before the jump")
+  rows
+}
+
+///|
+/// Check both edges of adjacent painted rows and the label on each one. A second scroll changes
+/// the origin of the row in layout, so follow each surviving key in window coordinates.
+fn GroundRows::whole(
+  self : GroundRows,
+  said : String,
+  ms~ : Double = 260.0,
+  before? : Array[(Int, Double, Double, Double)],
+  follow~ : Int = -1,
+) -> Unit {
+  let start = self.t.time()
+  for let mut at = 0.0; at <= ms; at = at + 10.0 {
+    self.t.frame_at(start + at)
+    let rects = self.t.drawn_rects()
+    vhk_ok(self.t.words_over_now().is_empty(), "\{said}, \{at}ms: overlapping labels")
+    let mut foot : Option[Double] = None
+    let mut seen = 0
+    let mut followed = false
+    for i in 0..<60 {
+      for q in rects {
+        if q.4 != ground_of(i) { continue }
+        seen += 1
+        if foot is Some(f) {
+          vhk_ok((q.1 - f).abs() <= 1.0, "\{said}, \{at}ms: row \{i}'s ground from \{q.1}, the one over it to \{f}")
+        }
+        foot = Some(q.1 + q.3)
+        if self.sizes {
+          let h = 40.0 + (i % 3).to_double() * 20.0
+          vhk_ok((q.3 - h).abs() <= 1.0, "\{said}, \{at}ms: row \{i} is \{q.3} high, expected \{h}")
+        }
+        if !self.labels { continue }
+        // All labels have three digits so a prefix cannot match another row.
+        if self.t.drawn_of("Item \{i + 100}") is Some((_, y)) {
+          vhk_ok((y + 10.0 - (q.1 + q.3 / 2.0)).abs() <= 3.0, "\{said}, \{at}ms: row \{i}'s label at \{y}, its ground from \{q.1} to \{q.1 + q.3}")
+          if before is Some(rows) {
+            for old in rows {
+              if old.0 != i { continue }
+              if i == follow { followed = true }
+              let h = self.tall.untracked()
+              let top = i.to_double() * h - self.sc.at(self.tree)
+              let u = ui::Ease::Out.at(at / 240.0)
+              let expect = fn(a : Double, b : Double) { a + (b - a) * u }
+              let ey = expect(old.1, top)
+              let eh = expect(old.2, h)
+              let text_y = expect(old.3, top + h / 2.0 - 10.0)
+              vhk_ok((q.1 - ey).abs() <= 1.0 && (q.3 - eh).abs() <= 1.0, "\{said}, \{at}ms: row \{i} at \{q.1}/\{q.3}, expected \{ey}/\{eh}")
+              vhk_ok((y - text_y).abs() <= 1.0, "\{said}, \{at}ms: row \{i}'s label at \{y}, expected \{text_y}")
+            }
+          }
+        } else if q.1 >= 0.0 && q.1 + q.3 <= 200.0 {
+          halt::saying("\{said}, \{at}ms: missing label for row \{i}")
+        }
+      }
+    }
+    vhk_ok(seen > 0, "\{said}, \{at}ms: no row drawn")
+    vhk_ok(follow < 0 || followed, "\{said}, \{at}ms: lost row \{follow} across the jump")
+  }
+  if before is None { vhk_assert_sizes_steady(self.t, said) }
+}
+
+///|
+fn GroundRows::done(self : GroundRows) -> Unit {
+  self.t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: row grounds stay together on short and long jumps in both directions" {
+  for by in [1, 3, 5, 8, 12, 24, -1, -3, -6, -9] {
+    for tall in [40.0, 36.0] {
+      let r = ground_rows([])
+      r.jump(by, tall~)
+      r.whole("by \{by}, \{tall} high")
+      r.done()
+    }
+  }
+}
+
+///|
+test "moves_for: a recycled ground takes the height of its new key" {
+  for by in [1, 3, 8, 12, -2, -6] {
+    let r = ground_rows([], sizes=true)
+    r.jump(by)
+    r.whole("by \{by}")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: grounds mounted during layout move with the existing rows" {
+  for by in [1, 5, 12, -3] {
+    let r = ground_rows([])
+    r.jump(by, measured=false)
+    r.whole("by \{by}")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a row kept out of sight returns with its neighbours" {
+  for measured in [true, false] {
+    let r = ground_rows([3])
+    r.jump(-7, measured~)
+    r.whole("measured \{measured}")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: recycling during a move discards the previous key's trajectory" {
+  for by in [(2, 2), (2, 12), (12, 2), (2, -12), (0, 2)] {
+    let r = ground_rows([])
+    r.jump(by.0)
+    r.whole("by \{by.0}", ms=80.0)
+    let before = r.painted()
+    r.redirect(by.1)
+    r.whole("by \{by.0}, then by \{by.1}", before~, follow=if by == (2, 2) { 14 } else { -1 })
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a kept row can change keys while the list is still moving" {
+  let r = ground_rows([])
+  r.t.by_hand(fn() { r.kept.set([3, 17]) })
+  r.whole("keep", ms=0.0)
+  r.jump(-7, measured=false, scroll_first=true)
+  r.whole("back to a kept row", ms=0.0)
+  r.jump(-3)
+  r.whole("back to the start", ms=0.0)
+  r.t.frame(ms=16.0)
+  // A scroll without another padding change can replace even the last row present when the move began.
+  r.t.by_hand(fn() { r.sc.put(560.0) })
+  r.whole("a new window on the same move")
+  r.done()
+}
+
+///|
+/// Check the returning row against its neighbour from the first draw through the end of the spring.
+fn GroundRows::adjoining(self : GroundRows, key : Int, said : String) -> Unit {
+  let start = self.t.time()
+  for let mut ms = 0.0; ms <= 480.0; ms = ms + 16.0 {
+    self.t.frame_at(start + ms)
+    let mut foot : Option[Double] = None
+    let mut found = false
+    for row in self.painted() {
+      let (i, y, h, label) = row
+      if i == key - 1 { foot = Some(y + h) }
+      if i == key {
+        guard foot is Some(edge) else { halt::saying("\{said}, \{ms}ms: no row above \{key}") }
+        vhk_ok((y - edge).abs() <= 1.0, "\{said}, \{ms}ms: row \{key} starts at \{y}, expected \{edge}")
+        found = true
+      }
+      if i == key || i == key - 1 {
+        vhk_ok((label + 10.0 - (y + h / 2.0)).abs() <= 3.0, "\{said}, \{ms}ms: label off row \{i}")
+      }
+    }
+    vhk_ok(found, "\{said}, \{ms}ms: missing row \{key}")
+    vhk_ok(self.t.words_over_now().is_empty(), "\{said}, \{ms}ms: overlapping labels")
+  }
+}
+
+///|
+test "moves_for: a sleeping row wakes into a second jump on the same key" {
+  for wait in [0.0, 80.0, 325.0, 480.0] {
+    let r = ground_rows([], sizes=true, spec=spring())
+    r.t.by_hand(fn() { r.kept.set([3]) })
+    let start = r.t.time()
+    for ms in [0.0, 16.0, 32.0, 48.0] { r.t.frame_at(start + ms) }
+    // Row 7 sleeps in its slot. On waking it still has a placement but missed the first spring.
+    r.jump_to(180.0)
+    let at = r.t.time()
+    r.t.frame_at(at)
+    if wait > 0.0 { r.t.frame_at(at + wait) }
+    r.jump_to(220.0)
+    r.adjoining(7, "second jump after \{wait}ms")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a sleeping row wakes on a plain scroll during a spring" {
+  let r = ground_rows([], spec=spring())
+  r.jump(25)
+  r.t.frame(ms=320.0)
+  r.t.by_hand(fn() { r.kept.set([12, 40]) })
+  r.t.frame(ms=160.0)
+  r.jump(2)
+  r.t.frame(ms=80.0)
+  r.jump(1, measured=false, scroll_first=true)
+  r.t.frame_at(r.t.time())
+  r.t.by_hand(fn() { r.sc.put(1360.0) })
+  r.adjoining(35, "scroll back")
+  r.done()
+}
+
+///|
+test "moves_for: a recycled row fits between two moving edges when a jump reverses" {
+  for ms in [260.0, 50.0, 80.0, 0.0] {
+    let r = ground_rows([])
+    r.jump(2, tall=36.0)
+    r.whole("first", ms~)
+    let before = r.painted()
+    r.redirect(-1, tall=44.0)
+    r.whole("back after \{ms}ms", before~, follow=12)
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a ground can still join after the corners settle" {
+  // No label to keep the move alive. The corner spring finishes before the vertical one.
+  let r = ground_rows([], labels=false, spec=spring(threshold=0.05))
+  r.jump(2, tall=36.0)
+  for _ in 0..<8 { r.t.frame(ms=16.0) }
+  r.t.by_hand(fn() { r.sc.put(r.sc.at(r.tree) + 36.0) })
+  r.whole("scroll while the edges are moving")
+  r.done()
+}
+
+///|
+test "moves_for: a new row enters on its neighbour's clock" {
+  let r = ground_rows([])
+  r.jump(1)
+  let start = r.t.time()
+  for ms in [0.0, 80.0, 160.0, 240.0] {
+    r.t.frame_at(start + ms)
+    let mut seen = false
+    for rect in r.t.drawn_rects() {
+      if rect.4 == ground_of(15) {
+        let expected = 200.0 - 40.0 * ui::Ease::Out.at(ms / 240.0)
+        vhk_ok((rect.1 - expected).abs() <= 0.5, "at \{ms}ms: row 15 at \{rect.1}, expected \{expected}")
+        seen = true
+      }
+    }
+    vhk_ok(seen, "at \{ms}ms: no ground for row 15")
+  }
+  vhk_assert_sizes_steady(r.t, "new row")
+  r.done()
+}
+
+///|
+test "moves_for: a centered label enters with its neighbours as the padding changes" {
+  for slide in [false, true] {
+    let r = ground_rows([], centered=true, slide~)
+    r.jump(2)
+    let start = r.t.time()
+    for let mut ms = 0.0; ms <= 260.0; ms = ms + 10.0 {
+      r.t.frame_at(start + ms)
+      let u = ui::Ease::Out.at(ms / 240.0)
+      let left = if slide { 10.0 + 48.0 * u } else { 24.0 * u }
+      // Item 114 was already present. Item 115 took a recycled slot.
+      for i in [14, 15] {
+        guard r.t.drawn_of("Item \{i + 100}") is Some((x, y)) else { halt::saying("missing row \{i} at \{ms}ms") }
+        let top = (i - 10).to_double() * 40.0 + 10.0 - 80.0 * u
+        vhk_ok((x - left).abs() <= 0.5 && (y - top).abs() <= 0.5, "slide \{slide}, \{ms}ms: row \{i} at \{x}/\{y}, expected \{left}/\{top}")
+      }
+    }
+    vhk_assert_sizes_steady(r.t, "centered label")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a centered label joins the spring at its neighbour's speed" {
+  for slide in [false, true] {
+    let r = ground_rows([], centered=true, slide~, spec=spring(threshold=0.05))
+    r.jump(2)
+    r.whole("first", ms=40.0)
+    guard r.t.drawn_of("Item 114") is Some((left, top)) else { halt::saying("missing label before the second jump") }
+    r.redirect(1)
+    let start = r.t.time()
+    for let mut ms = 0.0; ms <= 300.0; ms = ms + 10.0 {
+      r.t.frame_at(start + ms)
+      guard r.t.drawn_of("Item 114") is Some((x, y)) && r.t.drawn_of("Item 117") is Some((a, b)) else { halt::saying("missing label at \{ms}ms") }
+      if ms == 0.0 {
+        vhk_ok((x - left).abs() <= 0.5 && (y - top).abs() <= 0.5, "row 14 jumped from \{left}/\{top} to \{x}/\{y}")
+      }
+      vhk_ok((a - x).abs() <= 0.5 && (b - y - 120.0).abs() <= 0.5, "at \{ms}ms: row 14 at \{x}/\{y}, row 17 at \{a}/\{b}")
+    }
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a recycled row and its centered label follow a widening or narrowing list" {
+  for widths in [(180.0, 300.0), (300.0, 180.0)] {
+    let r = ground_rows([], centered=true, widths~)
+    r.jump(2)
+    let start = r.t.time()
+    for let mut ms = 0.0; ms <= 260.0; ms = ms + 10.0 {
+      r.t.frame_at(start + ms)
+      let u = ui::Ease::Out.at(ms / 240.0)
+      let w = widths.0 + (widths.1 - widths.0) * u
+      let rects = r.t.drawn_rects()
+      // Check an old and a new row against the same curve, including the first frame.
+      for i in [14, 15] {
+        let mut seen = false
+        for q in rects {
+          if q.4 != ground_of(i) { continue }
+          seen = true
+          guard r.t.drawn_of("Item \{i + 100}") is Some((x, y)) else { halt::saying("missing label \{i}") }
+          vhk_ok((q.2 - w).abs() <= 0.5, "row \{i} at \{ms}ms: width \{q.2}, expected \{w}")
+          vhk_ok((x + 50.0 - w / 2.0).abs() <= 0.5 && (y - q.1 - 10.0).abs() <= 0.5,
+            "row \{i} at \{ms}ms: label at \{x}/\{y}, ground \{q.1}/\{q.2}")
+        }
+        vhk_ok(seen, "missing row \{i} at \{ms}ms")
+      }
+    }
+    vhk_assert_sizes_steady(r.t, "list width")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a scroll during a height spring cannot stretch rows in a distant window" {
+  let r = ground_rows([], spec=spring(threshold=0.05))
+  r.jump(2, tall=30.0)
+  for _ in 0..<3 { r.t.frame(ms=16.0) }
+  r.t.by_hand(fn() { r.sc.put(720.0) })
+  let start = r.t.time()
+  for let mut ms = 0.0; ms <= 480.0; ms = ms + 16.0 {
+    r.t.frame_at(start + ms)
+    let rects = r.t.drawn_rects()
+    let mut foot : Option[Double] = None
+    for i in 24..<31 {
+      let mut seen = false
+      for q in rects {
+        if q.4 != ground_of(i) { continue }
+        seen = true
+        vhk_ok((q.3 - 30.0).abs() <= 0.01, "row \{i} at \{ms}ms: height \{q.3}")
+        if foot is Some(f) {
+          vhk_ok((q.1 - f).abs() <= 0.01, "row \{i} at \{ms}ms: gap \{q.1 - f}")
+        }
+        foot = Some(q.1 + q.3)
+      }
+      vhk_ok(seen, "missing row \{i} at \{ms}ms")
+    }
+  }
+  r.done()
+}
+
+///|
+/// Scroll beyond all moving rows. When row 13 comes back, 14 and 15 enter but 16 stays in view.
+fn beyond_moving_rows() -> GroundRows {
+  let r = ground_rows([], spec=tween(240.0, ease=ui::Ease::Linear))
+  r.t.by_hand(fn() { r.kept.set([14]) })
+  r.t.frame(ms=16.0)
+  r.t.by_hand(fn() { r.kept.set([12, 13]) })
+  r.t.frame(ms=160.0)
+  r.jump(1, measured=false, scroll_first=true)
+  r.whole("before scrolling away", ms=0.0)
+  r.t.by_hand(fn() { r.sc.put(640.0) })
+  r.whole("away", ms=0.0)
+  r
+}
+
+///|
+fn GroundRows::check_sixteen(self : GroundRows, y : Double, said : String) -> Unit {
+  for q in self.t.drawn_rects() {
+    if q.4 != ground_of(16) { continue }
+    vhk_ok((q.1-y).abs() <= 1.0, "\{said}: expected row 16 at \{y}, drew it at \{q.1}")
+    guard self.t.drawn_of("Item 116") is Some((_, top)) else { halt::saying("missing label") }
+    vhk_ok((top-y-10.0).abs() <= 1.0, "\{said}: label at \{top} on row at \{y}")
+    return
+  }
+  halt::saying("missing row 16")
+}
+
+///|
+test "moves_for: a second scroll brings back the only row still on its way" {
+  for delay in [0.0, 120.0, 240.0, 320.0] {
+    let r = beyond_moving_rows()
+    if delay > 0.0 { r.t.frame_at(r.t.time() + delay) }
+    r.check_sixteen(0.0, "without a neighbour")
+    r.t.by_hand(fn() { r.sc.put(560.0) })
+    r.whole("back after \{delay}", ms=0.0)
+    let left = if delay < 240.0 { 40.0 * (1.0 - delay / 240.0) } else { 0.0 }
+    r.check_sixteen(80.0 + left, "back after \{delay}")
+    r.whole("to rest")
+    r.check_sixteen(80.0, "at rest")
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a new cause replaces a wait for a moving neighbour" {
+  for by in [0, -1] {
+    let r = beyond_moving_rows()
+    r.t.frame_at(r.t.time() + 120.0)
+    r.jump(by, measured=false, scroll_first=true)
+    let start = r.t.time()
+    r.t.frame_at(start)
+    r.check_sixteen(0.0, "new cause")
+    r.t.by_hand(fn() { r.sc.put(560.0) })
+    for ms in [0.0, 60.0, 120.0, 240.0] {
+      r.t.frame_at(start + ms)
+      r.check_sixteen(80.0 + by.to_double()*40.0*(1.0-ms/240.0), "after \{by}, \{ms}ms")
+    }
+    r.done()
+  }
+}

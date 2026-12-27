@@ -1,0 +1,268 @@
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+///|
+enum InsertParts {
+  Rows
+  Bubbles
+  NewBubbles
+  Alternating
+}
+
+///|
+/// Insert a run between rows 3 and 4. Their tops start 40 points apart and end
+/// (count + 1) * 40 apart. Each new top divides that span in the same ratio at every sample.
+fn inserted_rows(count : Int, laid_first : Bool, reused : Bool, parts : InsertParts, turn~ : Bool = false) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let first : Array[Int] = []
+  let before : Array[Int] = []
+  for i in 0..<30 {
+    first.push(i)
+    before.push(i)
+    if turn && i == 3 {
+      before.push(98)
+      before.push(99)
+      first.push(99)
+    }
+  }
+  let keys = signals::signal(before)
+  let cause = signals::signal(0)
+  let sc = view::Scroll::list()
+  let kind = fn(k : Int) {
+    match parts {
+      Rows => 0
+      Bubbles => 1
+      NewBubbles => if k >= 100 { 1 } else { 0 }
+      Alternating => k % 2
+    }
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { cause.get() }, spec_of=fn(_, n) {
+      if turn && n == 2 { spring(ratio=1.0, stiffness=160.0) } else { tween(240.0, ease=ui::Ease::Linear) }
+    })
+    let make = fn(row : view::View, key : () -> Int, inside : Bool) {
+      row.height(40.0)
+      if inside {
+        m.reshapes(row.box(fn(b : view::View) {
+          b.height(40.0).ground(fn() { part_color(key(), 0) })
+        }))
+      } else {
+        row.ground(fn() { part_color(key(), 0) })
+        m.moves_with(row)
+      }
+    }
+    root.box(fn(list : view::View) {
+      list.fill()
+      if reused {
+        list.scrolls_reused(sc, fn() { keys.get() }, fn(row : view::View, key : () -> Int) {
+          make(row, key, row.reused_kind() == Some(1))
+        }, shape=kind, est=40.0, at_once=true)
+      } else {
+        list.scrolls_window(sc, fn() { keys.get() }, fn(row : view::View, k : Int) {
+          make(row, fn() { k }, kind(k) == 1)
+        }, est=40.0, at_once=true)
+      }
+    })
+  }, w=280.0, h=400.0)
+  t.run_for(200.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+  if turn {
+    // Remove a row first. Row 99 will still be moving up at 40 / 0.24
+    // points per second when the spring turns it back down.
+    t.by_hand(fn() {
+      view::transition(fn() {
+        keys.set(first)
+        signals::after_flush(fn() { tree.root().laid_size(); cause.set(1) })
+      })
+    })
+    let at = t.time()
+    t.frame_at(at)
+    t.frame_at(at + 60.0)
+  }
+  let next : Array[Int] = []
+  for k in first {
+    next.push(k)
+    if k == 3 { for j in 0..<count { next.push(100 + j) } }
+  }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      keys.set(next)
+      if laid_first {
+        signals::after_flush(fn() { tree.root().laid_size(); cause.set(2) })
+      } else {
+        cause.set(2)
+      }
+    })
+  })
+  let start = t.time()
+  for ms in [0.0, 60.0, 120.0, 180.0, 240.0] {
+    t.frame_at(start + ms)
+    let rects = t.drawn_rects()
+    let span = if turn {
+      guard painted_part(rects, 99, 0) is Some(end) else { halt::saying("missing row 99") }
+      if ms == 0.0 && (end.1 - 190.0).abs() > 0.5 { halt::saying("turn at \{end.1}, wanted 190") }
+      end.1 - 120.0
+    } else { 40.0 + ms / 240.0 * 40.0 * count.to_double() }
+    let stride = span / (count + 1).to_double()
+    for i in 0..<(count + 2) {
+      let key = next[3 + i]
+      guard painted_part(rects, key, 0) is Some(p) else { halt::saying("missing row \{key} at \{ms} ms") }
+      let want = 120.0 + i.to_double() * stride
+      if (p.1 - want).abs() > 0.5 {
+        halt::saying("\{count} inserted, laid first \{laid_first}, reused \{reused}, kind \{kind(key)}, \{ms} ms: row \{key} at \{p.1}, wanted \{want}")
+      }
+    }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: rows inserted together stay in order before and after layout" {
+  for count in [1, 2, 3, 4] {
+    for laid in [true, false] {
+      for reused in [false, true] {
+        inserted_rows(count, laid, reused, InsertParts::Rows)
+        inserted_rows(count, laid, reused, InsertParts::Bubbles)
+      }
+    }
+  }
+}
+
+///|
+test "moves_for: only the inserted rows move by their inner boxes" {
+  for reused in [true, false] {
+    inserted_rows(4, true, reused, InsertParts::NewBubbles)
+  }
+}
+
+///|
+test "moves_for: inserted rows follow their immediate neighbours even across different parts" {
+  for count in [2, 4] {
+    for laid in [true, false] {
+      for reused in [true, false] {
+        inserted_rows(count, laid, reused, InsertParts::Alternating)
+      }
+    }
+  }
+}
+
+///|
+test "moves_for: a spring shares a turning row's speed across the inserted keys" {
+  for reused in [true, false] {
+    inserted_rows(4, true, reused, InsertParts::Alternating, turn=true)
+  }
+}
+
+///|
+/// The odd rows can register a different part from the even ones.
+enum RowDetail {
+  Same
+  Deeper
+  Centered
+  Bubble
+}
+
+///|
+/// Scroll in either direction with alternating rows, or make every arriving
+/// part different from every part already there.
+fn scroll_details(detail : RowDetail, reused : Bool, new_only~ : Bool = false) -> Unit {
+  let kind = fn(k : Int) {
+    if new_only { if k < 10 || k > 15 { 1 } else { 0 } } else { k % 2 }
+  }
+  for by in [1, 2, 3, -1, -2, -3] {
+    ui::set_reduced_motion(Some(false))
+    let keys : Array[Int] = []
+    for i in 0..<80 { keys.push(i) }
+    let cause = signals::signal(0)
+    // Alternating parts move in opposite directions. A closer, different
+    // part would lend the right vertical displacement but the wrong padding.
+    let right = fn(odd : Bool) {
+      match detail {
+        Same => true
+        _ => new_only || !odd
+      }
+    }
+    let sc = view::Scroll::list()
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let m = moves_for(root, fn() { cause.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+      let filled = fn(p : view::View, key : () -> Int) {
+        p.box(fn(b : view::View) { b.grow(1.0).height(40.0).row(true).ground(fn() { part_color(key(), 0) }) })
+      }
+      let make = fn(row : view::View, key : () -> Int, odd : Bool) {
+        row.row(true).height(40.0).padding(fn() {
+          let x = if right(odd) == (cause.get() == 1) { 40.0 } else { 0.0 }
+          (x, 0.0, 40.0 - x, 0.0)
+        })
+        match detail {
+          Deeper if odd => row.box(fn(b : view::View) { b.grow(1.0).row(true); m.moves_with(filled(b, key)) }) |> ignore
+          Centered if odd => m.moves_with(filled(row, key), centered=true)
+          Bubble if odd => m.reshapes(filled(row, key))
+          _ => m.moves_with(filled(row, key))
+        }
+      }
+      root.box(fn(list : view::View) {
+        list.fill()
+        if reused {
+          list.scrolls_reused(sc, fn() { keys }, fn(row : view::View, key : () -> Int) {
+            make(row, key, row.reused_kind() == Some(1))
+          }, shape=kind, est=40.0, at_once=true)
+        } else {
+          list.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) { make(row, fn() { k }, kind(k) == 1) }, est=40.0, at_once=true)
+        }
+      })
+    }, w=280.0, h=240.0)
+    t.run_for(200.0)
+    guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+    for top in [800.0, 400.0] {
+      t.by_hand(fn() { sc.put(top) })
+      t.run_for(300.0)
+    }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        sc.put(400.0 + by.to_double() * 40.0)
+        signals::after_flush(fn() { tree.root().laid_size(); cause.set(1) })
+      })
+    })
+    let start = t.time()
+    for ms in [0.0, 60.0, 120.0, 180.0, 240.0] {
+      t.frame_at(start + ms)
+      let rects = t.drawn_rects()
+      let way = by.to_double() * 40.0 * (1.0 - ms / 240.0)
+      for i in 0..<6 {
+        let key = 10 + by + i
+        guard painted_part(rects, key, 0) is Some(p) else { halt::saying("missing row \{key} by \{by} at \{ms} ms") }
+        let want = i.to_double() * 40.0 + way
+        let x = if right(kind(key) == 1) { 40.0 * ms / 240.0 } else { 40.0 * (1.0 - ms / 240.0) }
+        if (p.0 - x).abs() > 0.5 {
+          halt::saying("reused \{reused}, by \{by}, \{ms} ms: row \{key} at x=\{p.0}, wanted \{x}")
+        }
+        if (p.1 - want).abs() > 0.5 || (p.3 - 40.0).abs() > 0.5 {
+          halt::saying("reused \{reused}, by \{by}, \{ms} ms: row \{key} at \{p.1} height \{p.3}, wanted \{want} height 40")
+        }
+      }
+    }
+    t.dispose()
+    ui::set_reduced_motion(None)
+  }
+}
+
+///|
+test "moves_for: alternating rows move together across wrappers, centering and reshapes" {
+  for reused in [true, false] {
+    for detail in [RowDetail::Same, RowDetail::Deeper, RowDetail::Centered, RowDetail::Bubble] {
+      scroll_details(detail, reused)
+    }
+  }
+}
+
+///|
+test "moves_for: the first box of its kind in sight travels with the list" {
+  for reused in [true, false] {
+    for detail in [RowDetail::Deeper, RowDetail::Centered, RowDetail::Bubble] {
+      scroll_details(detail, reused, new_only=true)
+    }
+  }
+}

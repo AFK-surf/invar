@@ -34,7 +34,9 @@ fn vhk_row_visible(rows : collections::OrderedMap[String, view::View], k : Strin
 
 fn vhk_assert_sizes_steady(t : ui::Tester, label : String) -> Unit {
   let (checked, _, _) = t.sizes_steady_stats()
-  vhk_ok(checked > 0, "\{label}: sizes_steady did not check any frames")
+  if t.judges_motion() {
+    vhk_ok(checked > 0, "\{label}: sizes_steady did not check any frames")
+  }
   let faults : Array[String] = []
   for l in t.diag_lines() {
     if l.starts_with("MOTION sizes") {

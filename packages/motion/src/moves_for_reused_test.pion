@@ -1,0 +1,94 @@
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "moves_for: recycled rows enter at their own places after a list jumps" {
+  ui::set_reduced_motion(Some(false))
+  let compact = signals::signal(false)
+  let ver = signals::signal(0)
+  let shift = signals::signal(false)
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let sc = view::Scroll::list()
+  let new_slots = signals::ref_new(0)
+  let placed_slot = signals::ref_new(false)
+  let h = fn() { if compact.get() { 36.0 } else { 40.0 } }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { shift.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+    root.box(fn(list : view::View) {
+      list.fill()
+      list.scrolls_reused(sc, fn() { keys }, fn(row : view::View, key : () -> Int) {
+        row.height(fn() { Some(h()) }).row(true).lines_up(view::Along::Middle)
+        row.padding(fn() { (if shift.get() { 48.0 } else { 0.0 }, 0.0, 0.0, 0.0) })
+        row.ground(fn() { ground_of(key()) })
+        let label = <ui::Text in={row} size={14.0} text_by=>{"Item \{key()}"} />
+        m.moves_with(label)
+        m.reshapes(row)
+        row.on_reused(fn() {
+          guard row.box_holder() is Some(slot) else { halt::saying("no slot") }
+          if slot.was_placed() {
+            placed_slot.v = true
+            vhk_ok(!row.was_placed() && !label.was_placed(), "a new key kept the old key's position")
+          } else {
+            new_slots.v += 1
+          }
+        })
+      }, est_by=h, heights_version=fn() { ver.get() }, flips=true, place~)
+    })
+  }, w=280.0, h=288.0)
+  t.run_for(300.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+  t.by_hand(fn() {
+    view::transition(fn() {
+      compact.set(true)
+      ver.set(1)
+      place.bring_in_view(38, prefer_top=true, glide=false)
+      // Measure the shorter rows and bind the new keys before the move takes its starting positions.
+      signals::after_flush(fn() {
+        tree.root().laid_size()
+        shift.set(true)
+      })
+    })
+  })
+  vhk_ok(new_slots.v >= 2, "expected rows in new, unplaced slots, got \{new_slots.v}")
+  let start = t.time()
+  for f in 0..<16 {
+    t.frame_at(start + f.to_double() * 1000.0 / 60.0)
+    let overs = t.words_over_now()
+    let sep = "; "
+    vhk_ok(overs.is_empty(), "frame \{f} words_over: \{overs.join(sep)}")
+    let rects = t.drawn_rects()
+    let mut last = -36.0
+    for i in 31..<39 {
+      guard t.drawn_of("Item \{i}") is Some((_, y)) else { halt::saying("frame \{f}: missing item \{i}") }
+      vhk_ok(y - last >= 35.5, "frame \{f}: item \{i} at \{y} after \{last}")
+      let mut painted = false
+      for q in rects {
+        if q.4 == ground_of(i) {
+          painted = true
+          vhk_ok((q.1 - (i - 31).to_double() * 36.0).abs() <= 0.5 && (q.3 - 36.0).abs() <= 0.5, "frame \{f}: misplaced ground of item \{i}")
+        }
+      }
+      vhk_ok(painted, "frame \{f}: missing ground of item \{i}")
+      last = y
+    }
+  }
+  // Once placed, the same rows should still move smoothly with the padding.
+  t.by_hand(fn() { view::transition(fn() { shift.set(false) }) })
+  let again = t.time()
+  for ms in [0.0, 100.0, 250.0] {
+    t.frame_at(again + ms)
+    guard t.drawn_of("Item 38") is Some((x, _)) else { halt::saying("missing item 38 at \{ms}") }
+    let ok = if ms == 0.0 { x == 48.0 } else if ms == 250.0 { x == 0.0 } else { x > 0.0 && x < 48.0 }
+    vhk_ok(ok, "item 38 at x=\{x} after \{ms}ms")
+  }
+  // Scroll one more row into a slot already placed in the margin. Its new key has no old position either.
+  let next = sc.at(tree) + 36.0
+  t.by_hand(fn() { sc.put(next) })
+  t.run_for(120.0)
+  vhk_ok(placed_slot.v, "expected a recycled row in a placed slot")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
