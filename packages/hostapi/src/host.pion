@@ -3469,11 +3469,16 @@ pub fn web_view_available() -> Bool {
 ///|
 /// Keeps window `wid` out of what is captured of the screen (other apps' screen sharing, recording and screenshots, and
 /// `display_capture_*`), or lets it be captured again: `"excludeFromCapture"` of `window_open_id`, at any time. macOS
-/// (`NSWindowSharingNone`, back to `NSWindowSharingReadOnly`) and Windows 10 2004 and later
-/// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`). The first window's (`wid` 0), said before it is
-/// made, is kept and put before it is shown. Whether it was done: false for a window that is not there or one embedded
-/// in another app's, a system that refused it, a Windows click-through retry that could not put the click-through style
-/// back (the host does not undo the capture state the system accepted), and where it cannot be done (iOS, Linux, Android, the Web).
+/// (`NSWindowSharingNone`, back to `NSWindowSharingReadOnly`), Windows 10 2004 and later
+/// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`), and Android (primary window `wid == 0` via
+/// `WindowManager.LayoutParams.FLAG_SECURE`). The first window's (`wid` 0), said before it is
+/// made, is kept and put before it is shown on desktop hosts. On Android, calls on the UI thread apply `FLAG_SECURE`
+/// synchronously; calls off the UI thread return `true` once a live primary `Activity` window accepts the request and
+/// queues a coalesced main-Looper update (applied asynchronously and skipped if the window is destroyed before the
+/// Looper runs, so a non-UI `true` return does not guarantee `FLAG_SECURE` is already active before sensitive content
+/// renders). Whether it was done or accepted: false for a window that is not there or one embedded in another app's, a
+/// system that refused it, a Windows click-through retry that could not put the click-through style back (the host does
+/// not undo the capture state the system accepted), and where it cannot be done (iOS, Linux, the Web).
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.

@@ -393,6 +393,56 @@ public final class Host {
     /** Orientation overrides kept across pre-Activity calls and fold/config changes (main thread writes). */
     static final OrientationState orientation = new OrientationState();
 
+    /** Primary-window capture exclusion state ({@code FLAG_SECURE}), preserved across Activity recreation. */
+    static final WindowCaptureState captureState = new WindowCaptureState();
+
+    private static final WindowCaptureState.UiDispatcher CAPTURE_UI = new WindowCaptureState.UiDispatcher() {
+        @Override
+        public boolean isUiThread() {
+            return Looper.myLooper() == Looper.getMainLooper();
+        }
+
+        @Override
+        public boolean post(Runnable action) {
+            return main.post(action);
+        }
+    };
+
+    private static WindowCaptureState.WindowTarget captureTarget(MainActivity a) {
+        if (a == null) return null;
+        return new WindowCaptureState.WindowTarget() {
+            @Override
+            public boolean isAlive() {
+                return !a.isFinishing() && !a.isDestroyed() && a.getWindow() != null;
+            }
+
+            @Override
+            public void setSecure(boolean exclude) {
+                android.view.Window win = a.getWindow();
+                if (win == null || a.isFinishing() || a.isDestroyed()) return;
+                if (exclude) {
+                    win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            }
+        };
+    }
+
+    /**
+     * Toggles {@link android.view.WindowManager.LayoutParams#FLAG_SECURE} on the primary Activity window
+     * ({@code wid == 0}). Returns {@code false} for non-zero {@code wid} or when no live Activity window exists.
+     */
+    static boolean windowSetExcludeFromCapture(int wid, boolean exclude) {
+        return captureState.setExcludeFromCapture(
+                wid, exclude, captureTarget(activity), CAPTURE_UI, () -> captureTarget(activity));
+    }
+
+    /** Synchronizes the current {@code FLAG_SECURE} state onto {@code a} on the UI thread (no-op if never set). */
+    static void applyExcludeFromCapture(MainActivity a) {
+        captureState.syncToTarget(captureTarget(a));
+    }
+
     /** Apply transient immersive system-bar visibility for {@link #setSideways}. */
     static void applySidewaysBars(android.app.Activity a, boolean on) {
         android.view.WindowInsetsController c = a.getWindow().getInsetsController();

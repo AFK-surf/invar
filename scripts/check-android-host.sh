@@ -89,6 +89,8 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/text/HighTextContrastTest.java \
     android/app/src/main/java/dev/invar/OrientationState.java \
     android/host/OrientationStateTest.java \
+    android/app/src/main/java/dev/invar/WindowCaptureState.java \
+    android/host/WindowCaptureStateTest.java \
     android/app/src/main/java/dev/invar/KeepStage.java \
     android/keeps/KeepStageTest.java \
     android/app/src/main/java/dev/invar/UrlParts.java \
@@ -104,6 +106,7 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HostInputCacheTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HighTextContrastTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.OrientationStateTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCaptureStateTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.SitePolicyTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.PageErrorTest
