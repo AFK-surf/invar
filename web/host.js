@@ -19263,9 +19263,25 @@ void main() {
     const fb = faceFallback.get(f) || 0;
     return fb > 0 && fb !== f && faces.has(fb) ? `"mbface${fb}", ` : '';
   };
-  const font = (size, weight, style) => {
+  // the weight words asked in `weight` of face `f` are set in: its own file's nearest, the first given of two as near (a
+  // variable file's is `weight` itself), of those in place by now; `weight` where it has none of its own (its CJK
+  // companions alone). Never one it has no file for: from 600 up a browser thickens a lighter file by itself (a canvas
+  // has no font-synthesis to say no with), where Core Text draws the nearest as it is (apple_text.m's nearest_weight),
+  // what the face lacks at the same weight as the letters beside it.
+  const faceWeight = (f, weight) => {
+    let best = weight, off = Infinity;
+    for (const e of faceFiles.get(f) || []) {
+      if (!e.reg) continue;
+      if (!e.weight) return weight;
+      const d = Math.abs(e.weight - weight);
+      if (d < off) { off = d; best = e.weight; }
+    }
+    return best;
+  };
+  const font = (size, asked, style) => {
     const own = style & 2 ? MONO : style & 4 ? SERIF : FAMILY;
     const f = faceOf(style);
+    const weight = f ? faceWeight(f, asked) : asked;
     const tab = f && style & 32 ? tabCopy(style) : null;
     const tnum = tab && tabFace(f, tab) ? `"mbface${f}${tab.suffix}", ` : '';
     const narrow = f && style & 64 && narrowFace(f) ? `"mbface${f}n", ` : '';

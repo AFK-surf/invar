@@ -862,3 +862,62 @@ test('faceSetFeatures: defaults on slots 1/2, empty disables defaults, noLig and
   assert.match(featsOf('mbface1'), /"cv11" 1/, 'faceClear restores undeclared default cv11');
   assert.doesNotMatch(featsOf('mbface1'), /"zero"/, 'faceClear drops declared zero');
 });
+
+test('words are set in their face\'s nearest file, never in a weight it has none of: a browser would thicken one itself', async () => {
+  const fontLog = [];
+  let hold = null;
+  const { H, fills } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10, actualBoundingBoxRight: 8,
+    actualBoundingBoxAscent: 10 }), fontLog, (f) => (hold && f.src.includes('medium') ? hold.then(() => f) : Promise.resolve(f)));
+  // (the weight and first family words of `face` asked in `weight` are measured in)
+  const set = (weight, face, style = 0) => {
+    H.fontMetrics(16, weight, face << 8 | style, new Float64Array(6));
+    const [, w, family] = /^(?:italic )?(\d+) 16px "?([^",]+)/.exec(fontLog.at(-1));
+    return `${w} ${family}`;
+  };
+  // two files: each weight in the nearer one; as near to both, the first given
+  let release;
+  hold = new Promise((r) => { release = r; });
+  H.faceAdd(7, 'https://example.com/regular.woff2', 400);
+  H.faceAdd(7, 'https://example.com/medium.woff2', 500);
+  await settle();
+  assert.equal(set(600, 7), '400 mbface7', 'the medium still on its way: the regular as it is');
+  release();
+  await settle();
+  assert.deepEqual([100, 400, 450, 451, 500, 600, 700, 900].map((w) => set(w, 7)),
+    ['400', '400', '400', '500', '500', '500', '500', '500'].map((w) => `${w} mbface7`));
+  set(600, 7, 32);
+  await settle();
+  assert.equal(set(600, 7, 32), '500 mbface7t', 'its tabular copy too');
+  // drawn as measured
+  const out = new Float64Array(6);
+  H.glyph(H.textKey('S', 16, 600, 7 << 8), out);
+  assert.match(fills.at(-1).font, /^500 /, `drawn: ${fills.at(-1).font}`);
+  // what falls back is drawn at the weight of the letters beside it
+  await H.faceAddAsync(8, 'https://example.com/variable.woff2', 0);
+  H.faceSetFallback(7, 8);
+  set(600, 7);
+  assert.match(fontLog.at(-1), /^500 16px "mbface7", "mbface8"/);
+  // a variable file: the weight itself, beside a file of one weight too; so a face given none, and one with its CJK alone
+  assert.equal(set(600, 8), '600 mbface8');
+  await H.faceAddAsync(9, 'https://example.com/regular.woff2', 400);
+  await H.faceAddAsync(9, 'https://example.com/variable.woff2', 0);
+  assert.equal(set(600, 9), '600 mbface9');
+  assert.doesNotMatch(set(600, 0), /mbface/);
+  assert.match(fontLog.at(-1), /^600 /);
+  H.setCjkFace(10, 100, ['Noto Sans CJK SC']);
+  await settle();
+  assert.equal(set(600, 10), '600 mbface10');
+  // let go of and given again: by its new files alone
+  H.faceClear(7);
+  await H.faceAddAsync(7, 'https://example.com/bold.woff2', 700);
+  assert.equal(set(400, 7), '700 mbface7');
+});
+
+test('a file that will not load is no weight of its face', async () => {
+  const fontLog = [];
+  const { H } = makeHost(null, fontLog, (f) => (f.src.includes('bold') ? Promise.reject(new Error('404')) : Promise.resolve(f)));
+  assert.equal(await H.faceAddAsync(7, 'https://example.com/regular.woff2', 400), true);
+  assert.equal(await H.faceAddAsync(7, 'https://example.com/bold.woff2', 700), false);
+  H.fontMetrics(16, 700, 7 << 8, new Float64Array(6));
+  assert.match(fontLog.at(-1), /^400 16px "mbface7"/);
+});
