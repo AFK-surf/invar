@@ -109,10 +109,56 @@ fn Tree::rests_said(self : Tree) -> Bool {
 }
 
 ///|
+/// Whether node `at`'s laid-out height is provably independent of its own content by style alone (never inferred from
+/// cached `p_kh()`): either an explicit point height that cannot shrink by auto min-height, or a zero-basis / percent
+/// height with a definite min-height inside a chain of non-wrapping, non-scrolling columns up to root 0.
+fn Tree::node_height_indep(self : Tree, at : Int) -> Bool {
+  let mut cur = at
+  while cur > 0 {
+    let n = self.nodes[cur]
+    let st = n.flex.style
+    if n.slot() || st.display() is flex::Display::Contents {
+      cur = n.parent()
+      continue
+    }
+    if st.aspect() > 0.0 {
+      return false
+    }
+    let hk = st.height_kind()
+    if hk == flex::LEN_PT && (st.shrink <= 0.0 || st.min_height_kind() == flex::LEN_PT) {
+      return true
+    }
+    if st.position() is flex::PositionType::Absolute {
+      return false
+    }
+    let mut p = n.parent()
+    while p >= 0 && (self.nodes[p].slot() || self.nodes[p].flex.style.display() is flex::Display::Contents) {
+      p = self.nodes[p].parent()
+    }
+    if p < 0 {
+      return false
+    }
+    let ps = self.nodes[p].flex.style
+    let pd = ps.direction()
+    let p_row = pd is flex::FlexDirection::Row || pd is flex::FlexDirection::RowReverse
+    if p_row || !(ps.wrap() is flex::FlexWrap::NoWrap) || ps.overflow() is flex::Overflow::Scroll {
+      return false
+    }
+    let min_h_def = st.min_height_kind() == flex::LEN_PT || st.min_height_kind() == flex::LEN_PCT
+    let zero_basis = st.basis_kind() == flex::LEN_PT && st.basis_value() == 0.0
+    if !(min_h_def && (hk == flex::LEN_PT || hk == flex::LEN_PCT || zero_basis)) {
+      return false
+    }
+    cur = p
+  }
+  cur == 0
+}
+
+///|
 /// Whether a `View::by_room` content change at `rx` can affect the vertical rest height or descendant scrollers of an
 /// animating node `way_at` (both live and reachable from root 0). Only skips when their lowest common flex container is
-/// a non-wrapping row whose height is definitely fixed (`p_kh() >= 0`) and `rx`'s branch in that row has a
-/// content-independent width (`fill()` or explicit width with a non-auto min-width).
+/// a non-wrapping row whose height is provably content-independent by style (`node_height_indep`) and `rx`'s branch in
+/// that row has a content-independent width (`fill()` or explicit width with a definite min-width).
 fn Tree::room_affects_way(self : Tree, rx : Int, way_at : Int) -> Bool {
   if rx == way_at {
     return true
@@ -176,31 +222,46 @@ fn Tree::room_affects_way(self : Tree, rx : Int, way_at : Int) -> Bool {
   }
   let q_st = self.nodes[chain[child_idx]].flex.style
   let q_min_w_def = q_st.min_width_kind() == flex::LEN_PT || q_st.min_width_kind() == flex::LEN_PCT
-  let q_w_fixed = q_min_w_def &&
+  let q_w_fixed = !(q_st.position() is flex::PositionType::Absolute) &&
+  !(q_st.aspect() > 0.0) &&
+  q_min_w_def &&
   (q_st.width_kind() == flex::LEN_PT ||
     q_st.width_kind() == flex::LEN_PCT ||
     (q_st.grow > 0.0 && q_st.basis_kind() == flex::LEN_PT && q_st.basis_value() == 0.0))
-  let fc_h_fixed = self.nodes[fc].flex.p_kh() >= 0.0
+  let fc_h_fixed = self.node_height_indep(fc)
   !(q_w_fixed && fc_h_fixed)
 }
 
 ///|
-/// After a root layout: if a relevant `View::by_room` updated its content while something is on its way, recompute rest
-/// heights (or clear stale ones) once against the updated room content and re-layout so the same frame sees the new
-/// height and scroll reach.
+/// After a root layout: if a relevant `View::by_room` updated its content while a node holding a vertical scroller (or
+/// carrying a stale `come_rest`) is on its way, recompute rest heights and re-layout in a bounded convergence loop
+/// (up to 4 passes, matching `rooms_after_layout`) so cascading `by_room` updates settle on the same frame and no
+/// `room_changed` entries remain past `before`.
 fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) -> Unit {
-  if self.room_changed.length() <= before {
-    return
-  }
-  let mut affects = false
-  if !self.on_ways.is_empty() && self.nodes[0].is_live() {
+  for _ in 0..<4 {
+    if self.room_changed.length() <= before || !self.nodes[0].is_live() {
+      break
+    }
+    self.refresh_on_ways()
+    if self.on_ways.is_empty() {
+      break
+    }
+    self.mark_due_ways() |> ignore
+    let mut affects = false
     for idx in before..<self.room_changed.length() {
       let rx = self.room_changed[idx]
       if rx < 0 || rx >= self.nodes.length() || !self.nodes[rx].is_live() || !self.held_from_root(rx) {
         continue
       }
       for way in self.on_ways {
-        if self.alive_id(way.id) && self.held_from_root(way.id.at) && self.room_affects_way(rx, way.id.at) {
+        if way.goes || !self.held_from_root(way.id.at) {
+          continue
+        }
+        let r = self.nodes[way.id.at].flex.style.come_style().come_rest
+        if !way.due && r != r {
+          continue
+        }
+        if self.room_affects_way(rx, way.id.at) {
           affects = true
           break
         }
@@ -209,18 +270,23 @@ fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) ->
         break
       }
     }
-  }
-  self.room_changed.truncate(before)
-  if !affects {
-    return
-  }
-  if self.rests_said() {
+    self.room_changed.truncate(before)
+    if !affects {
+      break
+    }
+    if !self.rests_said() {
+      break
+    }
+    if !self.nodes[0].is_live() {
+      break
+    }
     self.work.computes = self.work.computes + 1
     self.laids = self.laids + 1
     self.room_depth += 1
     flex::compute(self.nodes[0].flex, width=w, height=h, round=false, reuse=true)
     self.rooms_after_layout(0, -1)
   }
+  self.room_changed.truncate(before)
 }
 
 ///|
@@ -238,40 +304,46 @@ fn last_due(ways : Array[OnWay]) -> Option[OnWay] {
 }
 
 ///|
-/// Whether column `at` has any direct non-absolute flow child (through `slot` / `Display::Contents`) with `shrink > 0`.
-fn Tree::column_has_shrink_kid(self : Tree, at : Int) -> Bool {
+/// Whether column `at` has any direct non-absolute flow child (through `slot` / `Display::Contents`) with `shrink > 0`,
+/// memoised per `ways_now` pass in `cache` so sibling panels scan each column at most once.
+fn Tree::column_has_shrink_kid(self : Tree, at : Int, cache : Map[Int, Bool]) -> Bool {
+  match cache.get(at) {
+    Some(v) => return v
+    None => ()
+  }
+  let mut found = false
   let kid0 = self.kid0(at)
   if kid0 >= 0 {
-    return self.column_kid_shrinks(kid0)
-  }
-  let kids = self.nodes[at].kids_arr()
-  for i in 0..<kids.length() {
-    if self.column_kid_shrinks(kids[i]) {
-      return true
+    found = self.column_kid_shrinks(kid0, cache)
+  } else {
+    let kids = self.nodes[at].kids_arr()
+    for i in 0..<kids.length() {
+      if self.column_kid_shrinks(kids[i], cache) {
+        found = true
+        break
+      }
     }
   }
-  false
+  cache.set(at, found)
+  found
 }
 
 ///|
-fn Tree::column_kid_shrinks(self : Tree, k : Int) -> Bool {
+fn Tree::column_kid_shrinks(self : Tree, k : Int, cache : Map[Int, Bool]) -> Bool {
   let nk = self.nodes[k]
   if !nk.is_live() {
     return false
   }
   let st = nk.flex.style
   if nk.slot() || st.display() is flex::Display::Contents {
-    return self.column_has_shrink_kid(k)
+    return self.column_has_shrink_kid(k, cache)
   }
   st.display() is flex::Display::Flex && !(st.position() is flex::PositionType::Absolute) && st.shrink > 0.0
 }
 
 ///|
-/// What is on its way in what is laid out from the root, each as it is now, `due` on those that come round something that
-/// scrolls down and can actually give way (matching flex's `holds_down`, while keeping the fast path for a fixed-height
-/// scroller with no shrinkable sibling competition). Also returns whether any reachable node had a stale `come_rest`
-/// cleared and needs a layout pass.
-fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
+/// Prune dead or finished `on_ways` entries and refresh `goes` / reset `due` in place.
+fn Tree::refresh_on_ways(self : Tree) -> Unit {
   let mut kept = 0
   for i in 0..<self.on_ways.length() {
     let w = self.on_ways[i]
@@ -288,11 +360,45 @@ fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
     kept += 1
   }
   self.on_ways.truncate(kept)
+}
+
+///|
+/// Walk vertical scrollers upward to mark `due` on live non-closing `on_ways` nodes that can actually give way
+/// (matching flex's `holds_down`, while keeping the fast path for a fixed-height scroller with no shrinkable sibling
+/// competition). Multi-child merge nodes and column shrink checks are memoised per call so many sibling panels stay O(N).
+fn Tree::mark_due_ways(self : Tree) -> Bool {
+  let mut has_coming = false
+  for w in self.on_ways {
+    w.due = false
+    if !w.goes {
+      has_coming = true
+    }
+  }
+  if !has_coming {
+    return false
+  }
   let mut due = false
+  let shrink_cache : Map[Int, Bool] = Map::new()
+  let seen_free : Map[Int, Bool] = Map::new()
+  let seen_fixed : Map[Int, Bool] = Map::new()
   self.scrolls_at.each(fn(at, s) {
     let mut i = if s.across { -1 } else { at }
     let mut fixed = false
     while i >= 0 {
+      let multi = self.kid0(i) < 0
+      if multi {
+        if !fixed {
+          if seen_free.contains(i) {
+            break
+          }
+          seen_free.set(i, true)
+        } else {
+          if seen_free.contains(i) || seen_fixed.contains(i) {
+            break
+          }
+          seen_fixed.set(i, true)
+        }
+      }
       let n = self.nodes[i]
       let st = n.flex.style
       let is_pass = n.slot() || st.display() is flex::Display::Contents
@@ -303,8 +409,11 @@ fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
         if !in_row && !(st.wrap() is flex::FlexWrap::NoWrap) {
           break
         }
-        if fixed && !in_row && self.column_has_shrink_kid(i) {
+        if fixed && !in_row && self.column_has_shrink_kid(i, shrink_cache) {
           fixed = false
+          if multi {
+            seen_free.set(i, true)
+          }
         }
         if !fixed && hk != flex::LEN_PT && hk != flex::LEN_WITHIN && ((n.coming() && !st.come_across()) || st.content_share() < 1.0) {
           for w in self.on_ways {
@@ -335,6 +444,16 @@ fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
       i = n.parent()
     }
   })
+  due
+}
+
+///|
+/// What is on its way in what is laid out from the root, each as it is now, `due` on those that come round something that
+/// scrolls down and can actually give way. Also returns whether any reachable node had a stale `come_rest` cleared and
+/// needs a layout pass.
+fn Tree::ways_now(self : Tree) -> (Array[OnWay], Bool) {
+  self.refresh_on_ways()
+  let due = self.mark_due_ways()
   // (a coming/opening node reachable from root that no longer holds a vertical scroller must not keep a stale come_rest)
   let mut cleared = false
   for w in self.on_ways {

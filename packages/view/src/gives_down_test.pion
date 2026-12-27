@@ -2111,3 +2111,171 @@ test "gives_down: by_room removing last list re-lays out same frame and unrelate
   }
   tree.dispose()
 }
+
+///|
+test "gives_down: auto-height row with shrinkable sibling recomputes when right by_room changes height" {
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.fill()
+      seen.set("row", p.box(fn(r : View) {
+        r.row(true).shrink(1.0).min_height(0.0) |> ignore
+        r.box(fn(left : View) {
+          left.width(140.0)
+          gvd_block(left, 100.0)
+          seen.set("anim", left.box(fn(b : View) {
+            b.opens(0.8) |> ignore
+            gvd_list(b, seen, "list", 5)
+          }))
+        }) |> ignore
+        r.box(fn(q : View) {
+          q.fill() |> ignore
+          q.by_room(fn(v : View, rm : Room) {
+            v.box(fn(x : View) {
+              x.height(fn() { Some(if rm.width() > 250.0 { 520.0 } else { 150.0 }) }).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }))
+      p.box(fn(s : View) { s.height(300.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  // Wide (420): row shrinks to 600*520/820=380.49, anim=(380.49-100)*0.8=224.39.
+  // Narrow (360): row shrinks to 600*400/700=342.86, anim=(342.86-100)*0.8=194.29, zero scroll_faults.
+  let widths = [420.0, 360.0, 360.0, 420.0]
+  let wants = [224.3902, 194.2857, 194.2857, 224.3902]
+  for i in 0..<widths.length() {
+    tree.frame(widths[i], 600.0, now=i.to_double() * 16.0)
+    gvd_check(gvd_near(seen.tall("anim"), wants[i]) && tree.scroll_faults().is_empty(),
+      "step \{i} w=\{widths[i]}: anim=\{seen.tall("anim")} want=\{wants[i]} faults=\{tree.scroll_faults().length()}")
+  }
+  tree.dispose()
+}
+
+///|
+test "gives_down: cascading by_room footer converges same frame without stale intermediate height" {
+  for swap in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.fill()
+        p.by_room(fn(v : View, r : Room) {
+          v.box(fn(x : View) { x.height(fn() { Some(if r.width() >= 350.0 { 100.0 } else { 300.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+        }) |> ignore
+        seen.set("first", p.box(fn(b : View) {
+          b.opens(0.5).clips(true) |> ignore
+          gvd_list(b, seen, "one", 20)
+        }))
+        seen.set("second", p.by_room(fn(q : View, r : Room) {
+          q.box(fn(panel : View) {
+            panel.height(120.0).rigid().clips(true) |> ignore
+            seen.set("head", panel.box(fn(x : View) {
+              x.height(fn() { Some(if r.height().unwrap_or(0.0) >= 120.0 { 60.0 } else { 20.0 }) }).rigid().ground(gvd_ink) |> ignore
+            }))
+            let make = fn(v : View) {
+              seen.set("open", v.box(fn(b : View) {
+                b.opens(0.9).clips(true) |> ignore
+                gvd_list(b, seen, "two", 20)
+              }))
+            }
+            if swap {
+              panel.pick(fn() { r.height().unwrap_or(0.0) >= 120.0 }, fn(x : View, _ : Bool) { make(x) }, contents=true, at_once=true)
+            } else {
+              make(panel)
+            }
+          }) |> ignore
+        }).fill())
+      }) |> ignore
+    })
+    for i in 0..<5 {
+      let w = if i < 2 { 400.0 } else { 300.0 }
+      let want_first = if i < 2 { 250.0 } else { 150.0 }
+      tree.frame(w, 600.0, now=1000.0 + i.to_double() * 16.0)
+      gvd_check(
+        gvd_near(seen.tall("open"), 54.0) &&
+        gvd_near(seen.tall("first"), want_first) &&
+        gvd_near(seen.tall("head"), 60.0) &&
+        tree.scroll_faults().is_empty() &&
+        !tree.nodes[0].flex.dirty() &&
+        !tree.layout_due &&
+        tree.room_changed.is_empty(),
+        "swap=\{swap} i=\{i}: open=\{seen.tall("open")} first=\{seen.tall("first")} head=\{seen.tall("head")} faults=\{tree.scroll_faults().length()} queued=\{tree.room_changed.length()}",
+      )
+    }
+    tree.dispose()
+  }
+}
+
+///|
+test "gives_down: room_changed stays empty after outside reads or extra layouts and ignores unrelated non-list ways" {
+  // Outside reads (rest_height_now / grows_now / measured_height_of) never accumulate room_changed entries
+  let on = signals::signal(false)
+  let clock = signals::ref_new(0.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    gvd_under_head(root, fn(p) {
+      seen.set("room", p.by_room(fn(held : View, r : Room) {
+        held.box(fn(x : View) { x.height(fn() { Some(r.height().unwrap_or(0.0) / 2.0 + r.width() / 100.0) }).ground(gvd_ink) |> ignore }) |> ignore
+      }).fill())
+      p.show(fn() { on.get() }, fn(v : View) {
+        seen.set("open", v)
+        gvd_list(v, seen, "list", 20)
+      })
+    })
+  }, time=fn() { clock.v })
+  tree.frame(400.0, 600.0, now=0.0)
+  clock.v = 1000.0
+  tree.frame(400.0, 600.0, now=clock.v)
+  tree.event(clock.v, fn() { transition(fn() { on.set(true) }) })
+  tree.frame(400.0, 600.0, now=clock.v)
+  clock.v = 1032.0
+  tree.frame(400.0, 600.0, now=clock.v)
+  guard seen.view("room") is Some(room) && seen.view("open") is Some(v) else { panic("views") }
+  for i in 0..<16 {
+    v.rest_height_now() |> ignore
+    v.grows_now() |> ignore
+    tree.measured_height_of(tree.nodes[room.at].flex, 200.0 + i.to_double()) |> ignore
+  }
+  gvd_check(tree.room_changed.is_empty() && !tree.room_watching, "outside reads queued=\{tree.room_changed.length()}")
+  tree.dispose()
+  // Independent right column with unrelated half-open badge (no list) stays at <= 2 layouts/frame
+  let share = signals::signal(0.0)
+  let seen2 = GvdSeen::new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.fill().row(true)
+      r.box(fn(p : View) {
+        p.width(140.0).rigid()
+        gvd_block(p, 100.0)
+        seen2.set("box", p.box(fn(b : View) {
+          b.opens(fn() { Some(share.get()) })
+          gvd_list(b, seen2, "list", 20)
+        }))
+      }) |> ignore
+      r.box(fn(q : View) {
+        q.fill()
+        q.by_room(fn(held : View, room : Room) {
+          held.box(fn(x : View) { x.height(fn() { Some(room.width() / 3.0) }).ground(gvd_ink) |> ignore }) |> ignore
+        }) |> ignore
+        q.box(fn(b : View) {
+          b.opens(0.5) |> ignore
+          gvd_block(b, 40.0)
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(400.0, 600.0, now=0.0)
+  for i in 1..<11 {
+    let t = 1000.0 + i.to_double() * 16.0
+    let before = tree2.laids
+    let k = i.to_double() * 0.05
+    tree2.event(t, fn() { share.set(k) })
+    tree2.frame(400.0 + i.to_double(), 600.0, now=t)
+    gvd_check(
+      tree2.laids - before <= 2 && gvd_near(seen2.tall("box"), k * 500.0) && tree2.room_changed.is_empty(),
+      "badge frame \{i}: laids=\{tree2.laids - before}, h=\{seen2.tall("box")}, queued=\{tree2.room_changed.length()}",
+    )
+  }
+  tree2.dispose()
+}

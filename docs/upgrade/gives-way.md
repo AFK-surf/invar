@@ -49,9 +49,9 @@ column that wraps.
 What comes in or goes out (`show`, `pick`, `each`, `View::resizes`, `View::opens`) goes straight to or from the height it
 rests at. To know that height while something with a list is on its way in, each frame lays the tree out as it will be
 then as well: one layout more for all that set out and arrive together (two, where something else set out to go after
-them; plus one same-frame recomputation if a `View::by_room` in a competing branch changes content during layout, while
-unrelated bounded columns do not trigger it), so these add up and never multiply, however one is in another. With
-nothing with a list on its way in, there is no such layout.
+them; plus bounded same-frame recomputation if a `View::by_room` in a competing branch changes content during layout,
+while provably independent side-by-side columns do not trigger it), so these add up and never multiply, however one is
+in another. With nothing with a list on its way in, there is no such layout.
 
 Limits:
 
@@ -68,3 +68,6 @@ Limits:
 - In `flex` directly, an absolutely positioned overlay with neither top nor bottom inset inside a containing block or
   parent with percentage `padding`/`border` resolves those percentage edges as 0 during static-position room calculation
   (point `padding`/`border` and percentage overlay `margin` work as expected).
+- A statically half-open `View::opens(share)` box (e.g. `0.85..0.99`) inside a column or row that itself shrinks
+  against a competing shrinkable sibling can still clip its list's tail slightly while held at that partial share,
+  because its partial height is computed against its open rest height while the parent shrinks by its partial content.
