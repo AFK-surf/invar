@@ -1,0 +1,565 @@
+// Regression tests for TOCTOU races between `Tester`'s `unasked-frame` check and
+// background `Worker` / `EventQueue` / `hostapi::wake_now()` activity, plus strict
+// negative controls ensuring render-thread hooks, `Worker::inline`, and `request_frame()`
+// self-pumping are never weakened.
+
+import "causal"
+import "hostapi"
+import "signals"
+import "view"
+
+fn tuw_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tester_unasked_worker_test: " + msg, loc="tester_unasked_worker_test.pion")
+  }
+}
+
+fn tuw_catch_looks(f : () -> Unit) -> Array[String] {
+  let caught : Array[String] = []
+  looks_fail_catch.v = Some(caught)
+  f()
+  looks_fail_catch.v = Option::None
+  caught
+}
+
+test "unasked-frame TOCTOU 1: wake_now + emit between unasked_before and on_frame is not a false positive" {
+  let count = signals::signal(0)
+  let q : EventQueue[Int] = EventQueue::new()
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      let _ = q.drain(fn(n : Int) -> Unit {
+        count.set(count.get() + n)
+      })
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "count=\{count.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  // Establish an at-rest baseline so `unasked_before` returns `Some(seen)`.
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let at = t.fake.time + 16.0
+  let unasked = t.unasked_before(at)
+  tuw_check(unasked is Some(_), "baseline frame must be at rest")
+
+  // Interleave strictly between `unasked_before(at)` and `on_frame(...)`.
+  q.emit(7)
+  let caught = tuw_catch_looks(fn() -> Unit {
+    t.fake.time = at
+    hostapi::render_wake_enter()
+    on_frame(t.w, t.h, t.fake.scale, at)
+    hostapi::render_wake_leave()
+    t.unasked_after(unasked, at)
+  })
+  tuw_check(count.get() == 7, "emitted event drained and applied (got \{count.get()})")
+  tuw_check(t.find("count=7").is_some(), "UI updated with drained event")
+  tuw_check(caught.is_empty(), "expected no unasked-frame false positive, got: \{caught.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame TOCTOU 2: queued event drained before wake_now runs (drain and take_chunk)" {
+  // Subcase A: `EventQueue::drain` consumes a queued event whose `wake_now()` has not fired yet.
+  let count_a = signals::signal(0)
+  let q_a : EventQueue[Int] = EventQueue::new()
+  let ta = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      let _ = q_a.drain(fn(n : Int) -> Unit {
+        count_a.set(count_a.get() + n)
+      })
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "drain=\{count_a.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  ta.frame(ms=16.0)
+  ta.frame(ms=16.0)
+  let at_a = ta.fake.time + 16.0
+  let unasked_a = ta.unasked_before(at_a)
+  tuw_check(unasked_a is Some(_), "drain subcase baseline must be at rest")
+  let wakes_a = hostapi::wake_count()
+  // Simulate `emit_with_cause` preempted after `q.push` + `wake_pending.store(1)` and before `wake_now()`.
+  q_a.buf.with_lock(fn(buf : Array[(causal::CauseId, Int)]) -> Unit {
+    buf.push((causal::CauseId::none(), 5))
+    q_a.wake_pending.store(1)
+  })
+  let caught_a = tuw_catch_looks(fn() -> Unit {
+    ta.fake.time = at_a
+    hostapi::render_wake_enter()
+    on_frame(ta.w, ta.h, ta.fake.scale, at_a)
+    hostapi::render_wake_leave()
+    ta.unasked_after(unasked_a, at_a)
+  })
+  tuw_check(hostapi::wake_count() == wakes_a, "drain subcase simulated pre-wake preemption")
+  tuw_check(count_a.get() == 5 && ta.find("drain=5").is_some(), "drain subcase applied event")
+  tuw_check(caught_a.is_empty(), "drain subcase false positive: \{caught_a.join(" | ")}")
+  ta.dispose()
+
+  // Subcase B: direct `EventQueue::take_chunk()` inside `on_before_frame` before `wake_now()`.
+  let count_b = signals::signal(0)
+  let q_b : EventQueue[Int] = EventQueue::new()
+  let tb = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      let items = q_b.take_chunk()
+      if !items.is_empty() {
+        let mut total = 0
+        for item in items {
+          total = total + item.1
+        }
+        signals::batch(fn() -> Unit {
+          count_b.set(count_b.get() + total)
+        })
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "chunk=\{count_b.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  tb.frame(ms=16.0)
+  tb.frame(ms=16.0)
+  let at_b = tb.fake.time + 16.0
+  let unasked_b = tb.unasked_before(at_b)
+  tuw_check(unasked_b is Some(_), "take_chunk subcase baseline must be at rest")
+  let wakes_b = hostapi::wake_count()
+  q_b.buf.with_lock(fn(buf : Array[(causal::CauseId, Int)]) -> Unit {
+    buf.push((causal::CauseId::none(), 11))
+    q_b.wake_pending.store(1)
+  })
+  let caught_b = tuw_catch_looks(fn() -> Unit {
+    tb.fake.time = at_b
+    hostapi::render_wake_enter()
+    on_frame(tb.w, tb.h, tb.fake.scale, at_b)
+    hostapi::render_wake_leave()
+    tb.unasked_after(unasked_b, at_b)
+  })
+  tuw_check(hostapi::wake_count() == wakes_b, "take_chunk subcase simulated pre-wake preemption")
+  tuw_check(count_b.get() == 11 && tb.find("chunk=11").is_some(), "take_chunk subcase applied event")
+  tuw_check(caught_b.is_empty(), "take_chunk subcase false positive: \{caught_b.join(" | ")}")
+  tb.dispose()
+}
+
+test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces zero false positives" (world : World) {
+  let latest = signals::signal(0)
+  let (worker, ctx) : (Worker[Int, Int], WorkerCtx[Int, Int]) = Worker::pair()
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    worker.bind(fn(ev : Int) -> Unit {
+      latest.set(ev)
+    })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "latest=\{latest.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  let caught = tuw_catch_looks(fn() -> Unit {
+    scope(world, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        ctx.run_loop(fn(cmd : Int, emit : (Int) -> Unit) -> Unit {
+          emit(cmd)
+        })
+      })
+      for i in 1..<81 {
+        let _ = worker.send(i)
+        if i % 3 == 0 {
+          t.frame(ms=16.0)
+        } else if i % 5 == 0 {
+          t.run_for(16.0)
+        }
+      }
+      worker.close()
+    })
+  })
+  // Drain any final events emitted just before the worker thread exited.
+  t.frame(ms=16.0)
+  tuw_check(caught.is_empty(), "multithreaded Worker::pair false positive: \{caught.join(" | ")}")
+  tuw_check(latest.get() > 0, "worker delivered events (latest=\{latest.get()})")
+  t.dispose()
+}
+
+test "unasked-frame TOCTOU 4: negative control still catches buggy on_before_frame without wake or drain" {
+  let sneaky = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let q : EventQueue[Int] = EventQueue::new()
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      // Draining an empty queue must NOT mask a real unasked-frame bug.
+      let _ = q.drain(fn(_n : Int) -> Unit { () })
+      let _ = q.take_chunk()
+      if armed.v {
+        armed.v = false
+        sneaky.set(sneaky.get() + 1)
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "sneaky=\{sneaky.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tuw_check(t.unasked_before(t.fake.time + 16.0) is Some(_), "negative control baseline must be at rest")
+  armed.v = true
+  let caught = tuw_catch_looks(fn() -> Unit {
+    t.frame(ms=16.0)
+  })
+  tuw_check(sneaky.get() == 1, "buggy hook mutated signal")
+  tuw_check(!caught.is_empty(), "negative control MUST still catch unasked-frame bug")
+  let mut saw_unasked = false
+  for msg in caught {
+    if msg.contains("unasked-frame:") {
+      saw_unasked = true
+    }
+  }
+  tuw_check(saw_unasked, "expected unasked-frame diagnostic, got: \{caught.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame TOCTOU 5: custom external ui::wake_now() without EventQueue is not a false positive" {
+  // Verifies the `ext_wake_seq` guard independently of `worker_drained_seq`.
+  let shared = signals::ref_new(0)
+  let shown_val = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      let v = shared.v
+      if v != shown_val.get() {
+        shown_val.set(v)
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "ext=\{shown_val.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let at = t.fake.time + 16.0
+  let unasked = t.unasked_before(at)
+  tuw_check(unasked is Some(_), "custom wake baseline must be at rest")
+
+  let drain_before = worker_drained_seq.load()
+  // Simulate a custom background thread updating non-EventQueue shared state and calling `ui::wake_now()`.
+  shared.v = 42
+  wake_now()
+  let caught = tuw_catch_looks(fn() -> Unit {
+    t.fake.time = at
+    hostapi::render_wake_enter()
+    on_frame(t.w, t.h, t.fake.scale, at)
+    hostapi::render_wake_leave()
+    t.unasked_after(unasked, at)
+  })
+  tuw_check(worker_drained_seq.load() == drain_before, "custom wake did not touch EventQueue drain counter")
+  tuw_check(shown_val.get() == 42 && t.find("ext=42").is_some(), "custom wake updated UI")
+  tuw_check(caught.is_empty(), "custom external ui::wake_now() false positive: \{caught.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame neg A: on_before_frame calling hostapi::wake_now() still faults" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      hostapi::wake_now()
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words("a", look=view::words_plain)
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  // Clear prior frame's wake request so `unasked_faults()` probes `frame_again()`.
+  t.fake.set_wanted(false)
+  t.fake.clock_frame_wanted = false
+  let faults = t.unasked_faults()
+  tuw_check(faults.length() == 1, "neg A must report 1 fault, got \{faults.length()}: \{faults.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame neg B: on_before_frame setting signal and calling hostapi::wake_now() still faults" {
+  let sig = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      if armed.v {
+        armed.v = false
+        sig.set(1)
+        hostapi::wake_now()
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "b=\{sig.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  armed.v = true
+  let faults = t.unasked_faults()
+  tuw_check(sig.get() == 1, "neg B mutated signal")
+  tuw_check(faults.length() == 1, "neg B must report 1 fault, got \{faults.length()}: \{faults.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame neg C: on_before_frame sending and draining Worker::inline still faults" {
+  let cv = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let w : Worker[Int, Int] = Worker::inline(fn(cmd : Int, emit : (Int) -> Unit) -> Unit {
+    emit(cmd)
+  })
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      if armed.v {
+        armed.v = false
+        let _ = w.send(9)
+      }
+      let _ = w.drain(fn(ev : Int) -> Unit {
+        cv.set(ev)
+      })
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "c=\{cv.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  armed.v = true
+  let faults = t.unasked_faults()
+  tuw_check(cv.get() == 9, "neg C drained inline worker event")
+  tuw_check(faults.length() == 1, "neg C must report 1 fault, got \{faults.length()}: \{faults.join(" | ")}")
+  w.close()
+  t.dispose()
+}
+
+test "unasked-frame neg D: on_before_frame calling request_frame() with concurrent EventQueue drain still reports idle_lines" {
+  let dv = signals::signal(0)
+  let q : EventQueue[Int] = EventQueue::new()
+  let armed = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      hostapi::request_frame()
+      let _ = q.drain(fn(ev : Int) -> Unit {
+        dv.set(ev)
+      })
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "d=\{dv.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  // Wait for baseline to settle: queue an event without waking right before unasked_faults.
+  // Clear prior frame's requested state so unasked_faults enters frame_again() cleanly.
+  t.fake.set_wanted(false)
+  t.fake.clock_frame_wanted = false
+  armed.v = true
+  q.buf.with_lock(fn(buf : Array[(causal::CauseId, Int)]) -> Unit {
+    buf.push((causal::CauseId::none(), 13))
+    q.wake_pending.store(1)
+  })
+  let faults = t.unasked_faults()
+  tuw_check(armed.v && dv.get() == 13, "neg D drained event during unasked_faults")
+  tuw_check(!faults.is_empty(), "neg D MUST still report idle_lines fault even when EventQueue drained")
+  let mut saw_rf = false
+  for msg in faults {
+    if msg.contains("request_frame") || msg.contains("idle") || msg.contains("unasked-frame") {
+      saw_rf = true
+    }
+  }
+  tuw_check(saw_rf, "neg D expected request_frame/idle diagnostic, got: \{faults.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame R3 P1-1: unasked_faults() stress against background ui::wake_now() has zero false positives" (world : World) {
+  let stop = AtomicInt::new(0)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words("steady-stress", look=view::words_plain)
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let mut false_pos : Array[String] = []
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while stop.load() == 0 {
+        wake_now()
+      }
+    })
+    for _ in 0..<250 {
+      t.fake.set_wanted(false)
+      t.fake.clock_frame_wanted = false
+      let faults = t.unasked_faults()
+      if !faults.is_empty() {
+        false_pos = faults
+      }
+    }
+    stop.store(1)
+  })
+  tuw_check(false_pos.is_empty(), "P1-1 stress false positive: \{false_pos.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame R3 P1-2: render-thread q.emit + q.drain in same frame still faults on frame() and unasked_faults()" {
+  let sig = signals::signal(0)
+  let q : EventQueue[Int] = EventQueue::new()
+  let armed = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      if armed.v {
+        armed.v = false
+        q.emit(5)
+      }
+      let _ = q.drain(fn(n : Int) -> Unit {
+        sig.set(n)
+      })
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "p12=\{sig.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  // Ordinary `t.frame()` path (guards `render_wake_enter/leave` around `on_frame` + `render_emits`).
+  armed.v = true
+  let caught = tuw_catch_looks(fn() -> Unit {
+    t.frame(ms=16.0)
+  })
+  tuw_check(sig.get() == 5, "P1-2 frame() drained self-emitted event")
+  tuw_check(caught.length() == 1, "P1-2 frame() must report 1 fault, got \{caught.length()}: \{caught.join(" | ")}")
+
+  // `t.unasked_faults()` path.
+  sig.set(0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  armed.v = true
+  let faults = t.unasked_faults()
+  tuw_check(sig.get() == 5, "P1-2 unasked_faults() drained self-emitted event")
+  tuw_check(faults.length() == 1, "P1-2 unasked_faults() must report 1 fault, got \{faults.length()}: \{faults.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame R3 neg B frame(): render_wake_enter/leave around on_frame still catches sig.set + wake_now" {
+  let sig = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      if armed.v {
+        armed.v = false
+        sig.set(1)
+        hostapi::wake_now()
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "bf=\{sig.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  armed.v = true
+  let caught = tuw_catch_looks(fn() -> Unit {
+    t.frame(ms=16.0)
+  })
+  tuw_check(sig.get() == 1, "neg B frame() mutated signal")
+  tuw_check(caught.length() == 1, "neg B frame() must report 1 fault, got \{caught.length()}: \{caught.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame R3 retry continue: second pass catches real unasked fault after first pass external drain" {
+  let drained_once = signals::ref_new(false)
+  let mutated = signals::ref_new(false)
+  let sig = signals::signal(0)
+  let q : EventQueue[Int] = EventQueue::new()
+  let d0 = worker_drained_seq.load()
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let hid = on_before_frame(fn() -> Unit {
+      let n = q.drain(fn(_n : Int) -> Unit { () })
+      if n > 0 {
+        drained_once.v = true
+      } else if drained_once.v && !mutated.v && worker_drained_seq.load() > d0 {
+        // On attempt 2 (after attempt 1's external drain triggered `continue`), mutate without wake/drain.
+        mutated.v = true
+        sig.set(77)
+      }
+    })
+    let _ = root.owns(fn() -> Unit { remove_before_frame(hid) })
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words(
+        view::Live::By(fn() { "rt=\{sig.get()}" }),
+        look=view::words_plain,
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let d_before = worker_drained_seq.load()
+  // Enqueue one external (non-render-thread) event so attempt 1 drains it and triggers retry (`continue`).
+  q.buf.with_lock(fn(buf : Array[(causal::CauseId, Int)]) -> Unit {
+    buf.push((causal::CauseId::none(), 1))
+    q.wake_pending.store(1)
+  })
+  let faults = t.unasked_faults()
+  tuw_check(drained_once.v && worker_drained_seq.load() > d_before, "attempt 1 drained external event")
+  tuw_check(mutated.v && sig.get() == 77, "attempt 2 mutated signal")
+  tuw_check(faults.length() == 1, "retry loop must catch attempt 2 fault, got \{faults.length()}: \{faults.join(" | ")}")
+  t.dispose()
+}
+
+test "unasked-frame R3 seen_ext_wake_seq snapshot window guard catches wake between sync_wakes and copy" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let _ = b.words("snap", look=view::words_plain)
+    })
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let at = t.fake.time + 16.0
+  // Simulate `unasked_at(at)` having synced `seen_ext_wake_seq` before an external wake arrives during snapshot copy.
+  let synced = t.fake.seen_ext_wake_seq
+  wake_now()
+  let after_wake = hostapi::external_wake_count()
+  tuw_check(after_wake == synced + 1, "external wake incremented counter past synced value")
+  let seen_with_synced = unasked_seen(g(), ext_wake_seq=synced, drain_seq=worker_drained_seq.load())
+  tuw_check(seen_with_synced.ext_wake_seq == synced, "UnaskedSeen must preserve synced seen_ext_wake_seq")
+  tuw_check(seen_with_synced.ext_wake_seq != hostapi::external_wake_count(), "stale wake after sync_wakes must be detected")
+  t.dispose()
+}

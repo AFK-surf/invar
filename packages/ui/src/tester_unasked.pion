@@ -19,6 +19,9 @@ struct UnaskedSeen {
   shown : FixedArray[Float]
   shown_n : Int
   passed : Bool
+  /// External wake count synced before snapshot and non-empty `EventQueue` drain count.
+  ext_wake_seq : Int
+  drain_seq : Int
 }
 
 ///|
@@ -45,11 +48,28 @@ fn unasked_shown(c : Ctx, all : FixedArray[Float], n : Int) -> (FixedArray[Float
 
 ///|
 /// The screen of `c` as it stands now (its groups drawn out as a host draws them: Ctx::flat_from).
-fn unasked_seen(c : Ctx) -> UnaskedSeen {
+fn unasked_seen(c : Ctx, ext_wake_seq? : Int, drain_seq? : Int) -> UnaskedSeen {
   c.flat_from(0)
   let (inst, n) = looks_seen(c.inst, c.ninst, c.window_w, c.window_h)
   let (shown, shown_n) = unasked_shown(c, inst, n)
-  UnaskedSeen::{ inst: inst, n: n, nodes: looks_nodes_of(c), shown: shown, shown_n: shown_n, passed: occlude_hid_now() }
+  let ws = match ext_wake_seq {
+    Some(v) => v
+    Option::None => hostapi::external_wake_count()
+  }
+  let ds = match drain_seq {
+    Some(v) => v
+    Option::None => worker_drained_seq.load()
+  }
+  UnaskedSeen::{
+    inst: inst,
+    n: n,
+    nodes: looks_nodes_of(c),
+    shown: shown,
+    shown_n: shown_n,
+    passed: occlude_hid_now(),
+    ext_wake_seq: ws,
+    drain_seq: ds,
+  }
 }
 
 ///|
@@ -130,76 +150,95 @@ fn Tester::pb_hook_pump_at(self : Tester, at : Double) -> Bool {
 /// frame's, at the same moment.
 pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
   self.reads_own()
-  let next_at = self.at_due(self.tick_after(self.fake.time))
-  if wall_read.v || !self.unasked_at(next_at) {
-    return []
-  }
-  let seen = unasked_seen(g())
-  let frames = self.frames
-  let quiet = self.quiet_frames
-  let motion = motion_unjudged.v
-  let pb_st = pb_state
-  let saved_pb = perf_budget_counts()
-  let saved_gpu_px = pb_st.gpu_px
-  let saved_probe = perf_budget_host_rf_probe.v
-  let saved_guard = pb_st.in_idle_probe
-  let saved_hook_rf = pb_st.hook_rf_last_frame
-  let rf_host_before = self.fake.perf_rf_calls
-  reset_perf_budget_counts()
-  pb_st.in_idle_probe = true
-  perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
-  motion_unjudged.v = true
-  self.frame_again()
-  let rf_host_delta = self.fake.perf_rf_calls - rf_host_before
-  let mut idle_pb = perf_budget_counts()
-  if rf_host_delta > idle_pb.request_frame_calls {
-    perf_budget_record_request_frame(
-      owner=pb_non_empty(idle_pb.request_frame_owner, "<unattributed>"),
-      loc=idle_pb.request_frame_loc,
-      count=rf_host_delta - idle_pb.request_frame_calls,
-    )
-    idle_pb = perf_budget_counts()
-  }
-  idle_pb = PerfCounts::{ ..idle_pb, measured_mask: idle_pb.measured_mask | pb_m_frames | pb_m_request_frame }
-  // Default unasked_faults checks frame-request self-pumping only; mesh/shader caps belong to explicit perf_budget_report.
-  let idle_lines = evaluate_perf_budget(
-    idle_pb,
-    PerfBudget::{
-      ..PerfBudget::default(),
-      max_idle_shader_runs: -1,
-      max_idle_mesh_batches: -1,
-      max_whole_damage_events: -1,
-      max_whole_damage_share: -1.0,
-      max_shader_runs_per_frame: -1,
-      max_mesh_batches_per_frame: -1,
-      max_blur_passes_per_frame: -1,
-      max_gpu_mpx_per_frame: -1.0,
-      max_idle_tree_work: -1,
-    },
-    idle_mode=true,
-  ).lines()
-  perf_budget_host_rf_probe.v = saved_probe
-  pb_st.in_idle_probe = saved_guard
-  pb_st.hook_rf_last_frame = saved_hook_rf
-  pb_restore_counts(saved_pb, saved_gpu_px)
-  motion_unjudged.v = motion
-  self.frames = frames
-  self.quiet_frames = quiet
-  if wall_read.v {
-    return []
-  }
-  let at = self.fake.time
-  match self.unasked_said(seen, at, "a frame drawn again at its moment") {
-    Some(s) => [s]
-    Option::None =>
-    if self.unasked_at(self.at_due(self.tick_after(at))) && idle_lines.is_empty() {
-      []
-    } else if !idle_lines.is_empty() {
-      idle_lines
-    } else {
-      ["unasked-frame: the screen at rest at \{at.to_int()} ms drawn again at its moment asks for another frame: built whole because \{built_why.v}; what is said to move: \{g().motions_left().join("; ")}"]
+  let mut attempt = 0
+  while attempt < 4 {
+    attempt = attempt + 1
+    let next_at = self.at_due(self.tick_after(self.fake.time))
+    if wall_read.v || !self.unasked_at(next_at) {
+      return []
+    }
+    let seen = unasked_seen(g(), ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load())
+    let frames = self.frames
+    let quiet = self.quiet_frames
+    let motion = motion_unjudged.v
+    let pb_st = pb_state
+    let saved_pb = perf_budget_counts()
+    let saved_gpu_px = pb_st.gpu_px
+    let saved_probe = perf_budget_host_rf_probe.v
+    let saved_guard = pb_st.in_idle_probe
+    let saved_hook_rf = pb_st.hook_rf_last_frame
+    let rf_host_before = self.fake.perf_rf_calls
+    reset_perf_budget_counts()
+    pb_st.in_idle_probe = true
+    perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
+    motion_unjudged.v = true
+    hostapi::render_wake_enter()
+    self.frame_again()
+    hostapi::render_wake_leave()
+    let rf_host_delta = self.fake.perf_rf_calls - rf_host_before
+    let mut idle_pb = perf_budget_counts()
+    if rf_host_delta > idle_pb.request_frame_calls {
+      perf_budget_record_request_frame(
+        owner=pb_non_empty(idle_pb.request_frame_owner, "<unattributed>"),
+        loc=idle_pb.request_frame_loc,
+        count=rf_host_delta - idle_pb.request_frame_calls,
+      )
+      idle_pb = perf_budget_counts()
+    }
+    idle_pb = PerfCounts::{ ..idle_pb, measured_mask: idle_pb.measured_mask | pb_m_frames | pb_m_request_frame }
+    // Default unasked_faults checks frame-request self-pumping only; mesh/shader caps belong to explicit perf_budget_report.
+    let idle_lines = evaluate_perf_budget(
+      idle_pb,
+      PerfBudget::{
+        ..PerfBudget::default(),
+        max_idle_shader_runs: -1,
+        max_idle_mesh_batches: -1,
+        max_whole_damage_events: -1,
+        max_whole_damage_share: -1.0,
+        max_shader_runs_per_frame: -1,
+        max_mesh_batches_per_frame: -1,
+        max_blur_passes_per_frame: -1,
+        max_gpu_mpx_per_frame: -1.0,
+        max_idle_tree_work: -1,
+      },
+      idle_mode=true,
+    ).lines()
+    perf_budget_host_rf_probe.v = saved_probe
+    pb_st.in_idle_probe = saved_guard
+    pb_st.hook_rf_last_frame = saved_hook_rf
+    pb_restore_counts(saved_pb, saved_gpu_px)
+    motion_unjudged.v = motion
+    self.frames = frames
+    self.quiet_frames = quiet
+    if wall_read.v {
+      return []
+    }
+    // Check frame-request self-pumping before bailing out on concurrent wakes/drains so a drained event never swallows it.
+    if !idle_lines.is_empty() {
+      return idle_lines
+    }
+    let at = self.fake.time
+    let said = self.unasked_said(seen, at, "a frame drawn again at its moment")
+    let still_unasked = match said {
+      Some(_) => true
+      Option::None => self.unasked_at(self.at_due(self.tick_after(at)))
+    }
+    // Check external wake/drain races after both `unasked_said` and the final `unasked_at` so a wake arriving
+    // between them never triggers a false positive.
+    if hostapi::external_wake_count() != seen.ext_wake_seq || worker_drained_seq.load() != seen.drain_seq {
+      continue
+    }
+    return match said {
+      Some(s) => [s]
+      Option::None =>
+      if still_unasked {
+        []
+      } else {
+        ["unasked-frame: the screen at rest at \{at.to_int()} ms drawn again at its moment asks for another frame: built whole because \{built_why.v}; what is said to move: \{g().motions_left().join("; ")}"]
+      }
     }
   }
+  []
 }
 
 ///|
@@ -228,7 +267,7 @@ fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
   looks_base.told_same &&
   !nodes_run.told &&
   hand_over_same(c) {
-    Some(unasked_seen(c))
+    Some(unasked_seen(c, ext_wake_seq=self.fake.seen_ext_wake_seq, drain_seq=worker_drained_seq.load()))
   } else {
     Option::None
   }
@@ -239,7 +278,9 @@ fn Tester::unasked_before(self : Tester, now : Double) -> Option[UnaskedSeen] {
 /// Tester::unasked_before), the test fails (looks_fail), saying what parts and where it was made.
 fn Tester::unasked_after(self : Tester, seen : Option[UnaskedSeen], at : Double) -> Unit {
   guard seen is Some(seen) else { return }
-  if wall_read.v {
+  if wall_read.v ||
+  hostapi::external_wake_count() != seen.ext_wake_seq ||
+  worker_drained_seq.load() != seen.drain_seq {
     return
   }
   match self.unasked_said(seen, at, "the frame nothing asked for after it") {
