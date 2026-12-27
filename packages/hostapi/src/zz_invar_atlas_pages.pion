@@ -178,13 +178,33 @@ pub fn PagedAtlas::holds(self : PagedAtlas, w : Int, h : Int) -> Bool {
 ///|
 /// The next frame begins (Atlas::next_frame).
 pub fn PagedAtlas::next_frame(self : PagedAtlas) -> Unit {
+  let old = self.atlas.frame
   self.atlas.next_frame()
+  if self.atlas.frame < old || old < 0 {
+    if self.painted == old {
+      self.painted = 1
+    } else if self.painted >= 0 {
+      self.painted = 0
+    }
+    if self.checked_in == old {
+      self.checked_in = 1
+    } else if self.checked_in >= 0 {
+      self.checked_in = 0
+    }
+    self.grew_in = -1
+  }
 }
 
 ///|
 /// Shelf `shelf` drawn from in this frame (Atlas::drawn).
 pub fn PagedAtlas::drawn(self : PagedAtlas, shelf : Int) -> Unit {
   self.atlas.drawn(shelf)
+}
+
+///|
+/// Shelf `shelf` soft-pinned for this frame (Atlas::drawn_soft).
+pub fn PagedAtlas::drawn_soft(self : PagedAtlas, shelf : Int) -> Unit {
+  self.atlas.drawn_soft(shelf)
 }
 
 ///|
@@ -238,6 +258,8 @@ fn PagedAtlas::drop_page(self : PagedAtlas, gone : (Int) -> Unit) -> Unit {
       s.keys.clear()
       s.x = 0
       s.plot = -1
+      s.drawn = -1
+      s.soft = -1
       a.spare.push(i)
     }
     p.shelves.clear()
@@ -448,11 +470,22 @@ fn PagedAtlas::room(self : PagedAtlas, h : Int, gone : (Int) -> Unit) -> Option[
       }
       _ => ()
     }
-    match self.room_shelf(pg, h, gone) {
+    match self.room_shelf(pg, h, gone, false) {
       Some(s) => return Some(s)
       Option::None => ()
     }
-    match self.room_plot(pg, h, gone) {
+    match self.room_plot(pg, h, gone, false) {
+      Some(s) => return Some(s)
+      Option::None => ()
+    }
+  }
+  // No dead shelf or plot left on any existing page: reclaim soft-pinned tiles in place before growing.
+  for pg in 0..<self.pages {
+    match self.room_shelf(pg, h, gone, true) {
+      Some(s) => return Some(s)
+      Option::None => ()
+    }
+    match self.room_plot(pg, h, gone, true) {
       Some(s) => return Some(s)
       Option::None => ()
     }
@@ -491,17 +524,25 @@ fn PagedAtlas::room_free(self : PagedAtlas, pg : Int, last_plot : Int, h : Int) 
 ///|
 /// A shelf of page `pg` none of this frame's glyphs are on, emptied: of those not much taller than the glyph the one
 /// drawn from longest ago, else of any tall enough.
-fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> Unit) -> Option[Int] {
+fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> Unit, allow_soft : Bool) -> Option[Int] {
   let a = self.atlas
   let mut best = -1
+  let mut best_used = -1
   let mut fit = false
   for i, s in a.shelves {
-    if s.h < h || s.drawn >= a.frame || s.plot < 0 || self.page_of(s.plot) != pg {
+    if s.h < h || s.plot < 0 || self.page_of(s.plot) != pg {
       continue
     }
+    if s.drawn == a.frame || (!allow_soft && s.soft == a.frame) {
+      continue
+    }
+    let used = if s.drawn >= s.soft { s.drawn } else { s.soft }
     let close = s.h <= h * 2 + 8
-    if best < 0 || (close && !fit) || (close == fit && s.drawn < a.shelves[best].drawn) {
+    if best < 0 ||
+    (close && !fit) ||
+    (close == fit && (used < best_used || (used == best_used && s.drawn < a.shelves[best].drawn))) {
       best = i
+      best_used = used
       fit = close
     }
   }
@@ -523,6 +564,7 @@ fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> 
   }
   s.keys.clear()
   s.x = 0
+  s.soft = -1
   let pi = s.plot
   let p = a.plots[pi]
   if p.free_y == s.y + s.h + 1 {
@@ -530,6 +572,7 @@ fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> 
     p.shelves.pop() |> ignore
     a.spare.push(best)
     s.plot = -1
+    s.drawn = -1
     let n = a.shelf(pi, p.free_y, h)
     p.shelves.push(n)
     p.free_y = p.free_y + h + 1
@@ -540,24 +583,38 @@ fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> 
 
 ///|
 /// A plot of page `pg` none of whose shelves this frame draws from, emptied whole: the one drawn from longest ago.
-fn PagedAtlas::room_plot(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> Unit) -> Option[Int] {
+fn PagedAtlas::room_plot(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> Unit, allow_soft : Bool) -> Option[Int] {
   let a = self.atlas
   let base = pg * self.per_page
   let mut at = -1
-  let mut at_last = a.frame
+  let mut has_at = false
+  let mut at_last = -1
   for pi in base..<(base + self.per_page) {
+    let mut busy = false
     let mut last = -1
     for i in a.plots[pi].shelves {
-      if a.shelves[i].drawn > last {
-        last = a.shelves[i].drawn
+      let s = a.shelves[i]
+      let hard = s.drawn == a.frame
+      let soft = s.soft == a.frame
+      if hard || (!allow_soft && soft) {
+        busy = true
+        break
+      }
+      let used = if s.drawn >= s.soft { s.drawn } else { s.soft }
+      if used > last {
+        last = used
       }
     }
-    if last < at_last {
+    if busy {
+      continue
+    }
+    if !has_at || last < at_last {
       at = pi
+      has_at = true
       at_last = last
     }
   }
-  guard at >= 0 else { return Option::None }
+  guard has_at else { return Option::None }
   let p = a.plots[at]
   let mut write = 0
   for read in 0..<a.opens.length() {
@@ -577,6 +634,8 @@ fn PagedAtlas::room_plot(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> U
     }
     s.keys.clear()
     s.plot = -1
+    s.drawn = -1
+    s.soft = -1
     a.spare.push(i)
   }
   p.shelves.clear()

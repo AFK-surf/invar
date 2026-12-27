@@ -966,4 +966,5 @@ fn glyphs_moved_since() -> Unit {
     paint_said.v = "another window's frame moved a glyph it drew"
   }
   glyphs_held_sc.v = 0.0
+  glyphs_held_shape_sc.v = 0.0
 }

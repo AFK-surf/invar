@@ -1389,17 +1389,18 @@ struct KeptGlyphs {
   mut uv : FixedArray[Double]
   mut len : Int
   mut gen : Int
+  mut shape_base_sc : Double
 }
 
 fn KeptGlyphs::new() -> KeptGlyphs {
-  KeptGlyphs::{ key: empty_kept_glyphs.key, uv: empty_kept_glyphs.uv, len: 0, gen: text_cache.forget_gen }
+  KeptGlyphs::{ key: empty_kept_glyphs.key, uv: empty_kept_glyphs.uv, len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0 }
 }
 
 fn KeptGlyphs::with_capacity(n : Int) -> KeptGlyphs {
   if n <= 0 {
     return KeptGlyphs::new()
   }
-  KeptGlyphs::{ key: FixedArray::make(n, 0), uv: FixedArray::make(n * 2, 0.0), len: 0, gen: text_cache.forget_gen }
+  KeptGlyphs::{ key: FixedArray::make(n, 0), uv: FixedArray::make(n * 2, 0.0), len: 0, gen: text_cache.forget_gen, shape_base_sc: 0.0 }
 }
 
 fn KeptGlyphs::length(self : KeptGlyphs) -> Int {
@@ -1433,6 +1434,10 @@ fn KeptGlyphs::push(self : KeptGlyphs, key : Int, u : Double, v : Double) -> Uni
   }
   if i == 0 {
     self.gen = text_cache.forget_gen
+    self.shape_base_sc = 0.0
+  }
+  if key <= shape_glyph_key_base && glyphs_held_shape_sc.v > 0.0 {
+    self.shape_base_sc = glyphs_held_shape_sc.v
   }
   self.key[i] = key
   let p = i * 2
@@ -1447,6 +1452,7 @@ fn KeptGlyphs::clear(self : KeptGlyphs) -> Unit {
   }
   self.len = 0
   self.gen = text_cache.forget_gen
+  self.shape_base_sc = 0.0
 }
 
 fn KeptGlyphs::set_at(self : KeptGlyphs, i : Int, key : Int, u : Double, v : Double) -> Unit {
@@ -1463,6 +1469,7 @@ fn KeptGlyphs::copy(self : KeptGlyphs) -> KeptGlyphs {
   let out = KeptGlyphs::with_capacity(self.len)
   out.extend(self)
   out.gen = self.gen
+  out.shape_base_sc = self.shape_base_sc
   out
 }
 
@@ -1475,8 +1482,14 @@ fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
   }
   if self.is_empty() {
     self.gen = other.gen
-  } else if other.gen != self.gen {
-    self.gen = -1
+    self.shape_base_sc = other.shape_base_sc
+  } else {
+    if other.gen != self.gen {
+      self.gen = -1
+    }
+    if self.shape_base_sc == 0.0 {
+      self.shape_base_sc = other.shape_base_sc
+    }
   }
   let at = self.len
   let n = other.len
@@ -1490,7 +1503,7 @@ fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
 
 // kept across runs: shared immutable empty sentinel for non-text blocks
 // invar-process-global: immutable shared empty sentinel
-let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0 }
+let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: FixedArray::make(0, 0), uv: FixedArray::make(0, 0.0), len: 0, gen: 0, shape_base_sc: 0.0 }
 
 ///|
 /// Glyph `key` drawn from where `g` is, told to what is made to be kept (glyphs_kept).
@@ -1505,28 +1518,42 @@ fn glyph_kept(key : Int, g : Glyph) -> Unit {
 /// Whether the glyphs `kept` (glyphs_kept's) are each where they were in the atlas still, at `sc` pixels a point, as
 /// glyphs_still asks, none said drawn from in this frame (what is not drawn now: Atlas::drawn keeps a shelf through the
 /// frame, and one drawn from by nothing on the screen may be emptied).
-fn glyphs_there(kept : KeptGlyphs, sc : Double) -> Bool {
-  check_kept_glyphs(kept, sc, false, false)
+fn glyphs_there(kept : KeptGlyphs, sc : Double, shape_sc~ : Double = 0.0) -> Bool {
+  let eff_shape_sc = if shape_sc > 0.0 { shape_sc } else { sc }
+  check_kept_glyphs(kept, sc, eff_shape_sc, false, false)
 }
 
 ///|
 /// Whether the glyphs `kept` (glyphs_kept's) are each where they were in the atlas still, each kept there through this
 /// frame as what draws from it is (Atlas::drawn); else (one moved or gone, or one there was no room for as it was made,
 /// told at -1, -1: never one in the atlas) what draws them is to be made again.
-fn glyphs_still(kept : KeptGlyphs, sc : Double) -> Bool {
-  check_kept_glyphs(kept, sc, true, false)
+fn glyphs_still(kept : KeptGlyphs, sc : Double, shape_sc~ : Double = 0.0) -> Bool {
+  let eff_shape_sc = if shape_sc > 0.0 { shape_sc } else { sc }
+  check_kept_glyphs(kept, sc, eff_shape_sc, true, false)
 }
 
 ///|
 /// Marks every glyph in `kept` that is still at its recorded atlas slot and scale as drawn in this frame (Atlas::drawn),
 /// without stopping on an earlier missing glyph (used by glyphs_held_drawn so one already-missing glyph never leaves
-/// later live glyphs in the same block unprotected from eviction).
-fn glyphs_mark_drawn(kept : KeptGlyphs, sc : Double) -> Unit {
-  check_kept_glyphs(kept, sc, true, true) |> ignore
+/// later live glyphs in the same block unprotected from eviction). When `shape_sc > 0.0`, shape tiles (key <=
+/// `shape_glyph_key_base`, rasterized at `self.scale` rather than `self.scale / words_zoom.v`) are checked against
+/// `shape_sc` while word glyphs are checked against `sc`, so live shape tiles survive eviction when `words_zoom.v != 1.0`
+/// without pinning stale-DPI tiles.
+fn glyphs_mark_drawn(kept : KeptGlyphs, sc : Double, shape_sc~ : Double = 0.0) -> Unit {
+  let eff_shape_sc = if shape_sc > 0.0 { shape_sc } else { sc }
+  check_kept_glyphs(kept, sc, eff_shape_sc, true, true) |> ignore
 }
 
 ///|
-fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, draw : Bool, scan_all : Bool) -> Bool {
+/// Soft-pins every glyph in `kept` that is still at its recorded atlas slot and scale (Atlas::drawn_soft),
+/// so dirty nodes keep their prior masks alive ahead of dead slots while yielding in place when no dead slot remains.
+fn glyphs_mark_drawn_soft(kept : KeptGlyphs, sc : Double, shape_sc~ : Double = 0.0) -> Unit {
+  let eff_shape_sc = if shape_sc > 0.0 { shape_sc } else { sc }
+  check_kept_glyphs(kept, sc, eff_shape_sc, true, true, soft=true) |> ignore
+}
+
+///|
+fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, shape_sc : Double, draw : Bool, scan_all : Bool, soft~ : Bool = false) -> Bool {
   if kept.is_empty() {
     return true
   }
@@ -1543,15 +1570,24 @@ fn check_kept_glyphs(kept : KeptGlyphs, sc : Double, draw : Bool, scan_all : Boo
     if slot >= 0 {
       let g = glyphs.val_at(slot)
       let p = i * 2
-      if g.u == uv[p] && g.v == uv[p + 1] && !glyph_other_scale(g, sc) {
+      let scale_ok = if keys[i] <= shape_glyph_key_base {
+        if kept.shape_base_sc > 0.0 {
+          (kept.shape_base_sc - shape_sc).abs() <= 0.001
+        } else {
+          !glyph_other_scale(g, shape_sc)
+        }
+      } else {
+        !glyph_other_scale(g, sc)
+      }
+      if g.u == uv[p] && g.v == uv[p + 1] && scale_ok {
         if g.plot == -2 && shot_guard.v {
           atlas_ran_short(keys[i], 0, 0)
         }
         if draw && g.plot >= 0 {
           if g.in_colour {
-            atlas_of(true).drawn(g.plot)
+            if soft { atlas_of(true).drawn_soft(g.plot) } else { atlas_of(true).drawn(g.plot) }
           } else if g.plot != last_mono_plot {
-            atlas_of(false).drawn(g.plot)
+            if soft { atlas_of(false).drawn_soft(g.plot) } else { atlas_of(false).drawn(g.plot) }
             last_mono_plot = g.plot
           }
         }

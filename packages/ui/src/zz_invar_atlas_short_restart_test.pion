@@ -854,7 +854,7 @@ test "view_glyphs_held bumps ride_glyphs_gone when only ride_kept rows lose glyp
   text_cache.glyphs.remove(evicted_key)
   glyphs_lost.v = true
   let gone_before = ride_glyphs_gone.v
-  view_glyphs_held(view::Tree::new(fn(_ : view::View) {}), 2.0)
+  view_glyphs_held(view::Tree::new(fn(_ : view::View) {}), 2.0, 2.0)
   debug_assert(
     ride_kept.get(rid) is Option::None,
     "stale ride_kept row must be removed by view_glyphs_held",

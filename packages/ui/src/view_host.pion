@@ -2673,9 +2673,22 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
 /// finds things), what it changed is the paint's to take: whether it changed anything.
 fn view_changes_taken(tree : view::Tree) -> Bool {
   let changed = tree.take_changed()
+  let lp_tiled = last_paint.v.tiles_held != 0
   for id in changed {
     if !view_block_poison.v {
       view_blocks.remove_at(id.at, id.gen)
+    }
+    if lp_tiled {
+      match last_paint.v.nodes.get_at(id.at, id.gen) {
+        Option::Some(e) if !e.tiles.is_empty() =>
+        if tree.drawn_rev_at(id.at, id.gen) < 0 || !view_draws_at(tree.paint_content_at(id.at).draws_any, id.at, id.gen) {
+          e.tiles = empty_kept_glyphs
+          last_paint.v.tiles_held = last_paint.v.tiles_held - 1
+        } else {
+          e.rev = -2
+        }
+        _ => ()
+      }
     }
   }
   // (what is held again is drawn where it is now as what is made there is: its edges not kept as far from where they are
@@ -2683,7 +2696,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   for id in tree.take_held_again() {
     edge_sets.remove_at(id.at, id.gen)
     line_sets.remove_at(id.at, id.gen)
-    last_paint.v.nodes.remove_at(id.at, id.gen)
+    last_paint_remove_at(id.at, id.gen)
     if view_blocks.contains_at(id.at, id.gen) {
       edges_anew.put(id, true)
     }
@@ -2702,7 +2715,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     view_shape_motion.remove_at(at, gen)
     view_big_fills.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
-    last_paint.v.nodes.remove_at(at, gen)
+    last_paint_remove_at(at, gen)
     if !inst_owners.tree_words.is_empty() {
       inst_owners.tree_words.remove(id)
     }
@@ -4341,8 +4354,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   dr.targets_said = true
   // (what is composed of content made before kept in the atlas, before anything this frame places a glyph)
-  let glyphs_stale_before = glyphs_lost.v || (self.scale / words_zoom.v) != glyphs_held_sc.v
-  view_glyphs_held(tree, self.scale / words_zoom.v)
+  let words_sc = self.scale / words_zoom.v
+  let glyphs_stale_before = glyphs_lost.v || words_sc != glyphs_held_sc.v || self.scale != glyphs_held_shape_sc.v
+  view_glyphs_held(tree, words_sc, self.scale)
   // (what changes how the tree is drawn from here on counted past what its rows are kept as now: Ctx::ride_kept_for)
   let paint_rev = tree.drawn_rev_taken()
   let n0 = self.ninst
@@ -6136,6 +6150,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_blocks.count != 0 {
         view_blocks.remove_at(cat, cgen)
       }
+      if last_paint.v.tiles_held != 0 {
+        last_paint_clear_tiles_at(cat, cgen)
+      }
       if view_pictures.count != 0 {
         view_pictures.remove_at(cat, cgen)
       }
@@ -7355,6 +7372,9 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   // what it holds drawn as ever)
   if !view_draws_at(draws_any, cat, cgen) {
     view_blocks.remove_at(cat, cgen)
+    if last_paint.v.tiles_held != 0 {
+      last_paint_clear_tiles_at(cat, cgen)
+    }
     view_pictures.remove_at(cat, cgen)
     view_shape_motion.remove_at(cat, cgen)
     view_big_fills.remove_at(cat, cgen)
@@ -8786,16 +8806,17 @@ fn Ctx::view_ring_fold(self : Ctx, ring : FixedArray[Float], ro : Int, from : In
 /// through, what draws one no longer where it was (or one there was no room for as it was made) made again as it is
 /// composed, never composed out of what the atlas now holds there instead; else nothing looked at. What the frame draws
 /// from is kept in the atlas through it as a shelf is to be emptied (glyphs_held_drawn), not said each frame.
-fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
-  if !glyphs_lost.v && sc == glyphs_held_sc.v {
+fn view_glyphs_held(_tree : view::Tree, sc : Double, shape_sc : Double) -> Unit {
+  if !glyphs_lost.v && sc == glyphs_held_sc.v && shape_sc == glyphs_held_shape_sc.v {
     return
   }
   glyphs_lost.v = false
   glyphs_held_sc.v = sc
+  glyphs_held_shape_sc.v = shape_sc
   let stale : Array[view::NodeId] = []
   for id in view_blocks.keys() {
     match view_blocks.get(id) {
-      Option::Some(b) if !glyphs_there(b.kept, sc) => stale.push(id)
+      Option::Some(b) if !glyphs_there(b.kept, sc, shape_sc=shape_sc) => stale.push(id)
       _ => ()
     }
   }
@@ -8813,7 +8834,7 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
     match ride_kept.get(id) {
       Option::Some(k) => {
         for g in k.kept {
-          if !glyphs_there(g, sc) {
+          if !glyphs_there(g, sc, shape_sc=shape_sc) {
             rows.push(id)
             break
           }
@@ -8838,9 +8859,9 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
 }
 
 ///|
-/// The words' pixels a point what is kept to be composed was last looked through at (view_glyphs_held).
+/// The words' and shapes' pixels a point what is kept to be composed was last looked through at (view_glyphs_held).
 // kept across runs: worked out again as a run begins (glyphs_lost)
-// moved to 00_init_order.pion: glyphs_held_sc
+// moved to 00_init_order.pion: glyphs_held_sc, glyphs_held_shape_sc
 
 ///|
 /// What the window's tree draws now from the atlas said drawn from in this frame (Atlas::drawn), before a shelf is
@@ -8850,6 +8871,9 @@ fn view_glyphs_held(_tree : view::Tree, sc : Double) -> Unit {
 fn glyphs_held_drawn() -> Unit {
   guard view_app.v is Some(tree) else { return }
   let sc = glyphs_held_sc.v
+  let shape_sc = if glyphs_held_shape_sc.v > 0.0 { glyphs_held_shape_sc.v } else { sc }
+  let lp = last_paint.v
+  let lp_tiled = lp.tiles_held != 0
   tree.each_drawn_id_hosted(fn(id, a, hosted) {
     if id.at == 0 || a <= 0.002 {
       return false
@@ -8857,7 +8881,7 @@ fn glyphs_held_drawn() -> Unit {
     match ride_kept.get(id) {
       Option::Some(k) if k.told && !k.anew() && tree.drawn_rev(id) <= k.rev() => {
         for g in k.kept {
-          glyphs_mark_drawn(g, sc)
+          glyphs_mark_drawn(g, sc, shape_sc=shape_sc)
         }
         return true
       }
@@ -8867,17 +8891,27 @@ fn glyphs_held_drawn() -> Unit {
       return false
     }
     match view_blocks.get(id) {
-      Option::Some(b) => glyphs_mark_drawn(b.kept, sc)
+      Option::Some(b) => glyphs_mark_drawn(b.kept, sc, shape_sc=shape_sc)
       Option::None => ()
     }
-    match last_paint.v.nodes.get(id) {
-      Option::Some(e) => glyphs_mark_drawn(e.tiles, sc)
-      Option::None => ()
+    if lp_tiled {
+      match lp.nodes.get(id) {
+        Option::Some(e) if !e.tiles.is_empty() =>
+        if e.rev >= 0 {
+          let dr = tree.drawn_rev(id)
+          if dr >= 0 && dr <= e.rev {
+            glyphs_mark_drawn(e.tiles, sc, shape_sc=shape_sc)
+          }
+        } else if e.rev == -2 {
+          glyphs_mark_drawn_soft(e.tiles, sc, shape_sc=shape_sc)
+        }
+        _ => ()
+      }
     }
     match tree_fields.get(id) {
       Option::Some(tf) =>
       match tf.paint_cache {
-        Option::Some(c) => glyphs_mark_drawn(c.kept, sc)
+        Option::Some(c) => glyphs_mark_drawn(c.kept, sc, shape_sc=shape_sc)
         Option::None => ()
       }
       Option::None => ()
@@ -8885,13 +8919,34 @@ fn glyphs_held_drawn() -> Unit {
     match tree_doc_blocks.get(id) {
       Option::Some(blk) =>
       match blk.paint_cache {
-        Option::Some(c) => glyphs_mark_drawn(c.kept, sc)
+        Option::Some(c) => glyphs_mark_drawn(c.kept, sc, shape_sc=shape_sc)
         Option::None => ()
       }
       Option::None => ()
     }
     false
-  }, draws_at=fn(at, gen, _) { view_blocks.contains_at(at, gen) || ride_kept.contains_at(at, gen) || tree_fields.contains_at(at, gen) || tree_doc_blocks.contains_at(at, gen) || tree_doc_atoms.contains_at(at, gen) })
+  }, draws_at=fn(at, gen, _) {
+    view_blocks.contains_at(at, gen) ||
+    ride_kept.contains_at(at, gen) ||
+    (lp_tiled && match lp.nodes.get_at(at, gen) {
+      Option::Some(e) => {
+        if !e.tiles.is_empty() {
+          if e.rev >= 0 {
+            let dr = tree.drawn_rev_at(at, gen)
+            dr >= 0 && dr <= e.rev
+          } else {
+            e.rev == -2
+          }
+        } else {
+          false
+        }
+      }
+      Option::None => false
+    }) ||
+    tree_fields.contains_at(at, gen) ||
+    tree_doc_blocks.contains_at(at, gen) ||
+    tree_doc_atoms.contains_at(at, gen)
+  })
 }
 
 ///|

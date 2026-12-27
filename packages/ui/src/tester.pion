@@ -370,6 +370,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   view_logic_at.v = 0.0
   web_lines.v = false
   view_web_lines_seen.v = -1
+  glyphs_held_shape_sc.v = 0.0
   faces_reset(keep_faces=keep_app_fonts)
   text_table.v = None
   inputs_since.v = false

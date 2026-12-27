@@ -1,0 +1,1854 @@
+import "hostapi"
+import "paint"
+import "signals"
+import "text"
+import "view"
+
+///|
+/// Helper: fill the single-page monochrome atlas past capacity to trigger `before_full` -> `glyphs_held_drawn()`.
+fn lp_parity_evict_mono() -> Int {
+  let a = atlas_of(false)
+  a.next_frame()
+  let n_plots = (a.side() / hostapi::atlas_plot) * (a.side() / hostapi::atlas_plot)
+  let mut placed = 0
+  for i in 0..<(n_plots + 2) {
+    match a.place(910000 + i, hostapi::atlas_plot, hostapi::atlas_plot, glyph_gone) {
+      Some(_) => placed += 1
+      Option::None => ()
+    }
+  }
+  placed
+}
+
+///|
+/// Regression A: mutating a sibling inside a scrolled list row whose child was painted at a large offset
+/// (`y = 600.0`) must not shift already-quantized Float32 coordinates via `ride_copy` in `last_paint_again`
+/// across a list anchor change (`-1024.0`), which previously drifted `kind 11` `slot 1` by 2^-15 (1/32768).
+test "last_paint_again scrolled list row preserves Float32 parity for fractional-y wide shape" {
+  let tick = signals::signal(0)
+  let chart_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 600.0).scrolls(view::Scroll::list(), fn(s) {
+      s.box(fn(sp) { sp.size(400.0, 600.0) })
+      s.box(fn(row) {
+        row.size(380.0, 40.0)
+        row.box(fn(chart) {
+          chart.over_xy(118.75, 3.03).size(256.0, 12.5).shapes([
+            paint::shape_of(
+              [([0.0, 0.0, 256.0, 0.0, 256.0, 12.5, 0.0, 12.5], true)],
+              fill=0x228844FFL,
+            ),
+          ])
+          chart_id.v = Some(chart.id())
+        })
+        row.box(fn(sib) {
+          sib.over_xy(0.0, 20.0).size(20.0, 12.0).ground(fn() {
+            if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL }
+          })
+        })
+      })
+      s.box(fn(tail) { tail.size(400.0, 1200.0) })
+    })
+  }, w=400.0, h=600.0, scale=2.0)
+  t.set_groups(true)
+  // Frame 1: caches row at y=600 (chart instance y quantized in Float32 near 603.03).
+  t.frame()
+  // Frame 2: scroll so list_anchor crosses into -1024.0 while row stays at the same walk offset delta.
+  t.wheel(200.0, 300.0, 600.0)
+  t.frame()
+  // Frame 3: mutate sibling in the scrolled row so last_paint_row runs and checks chart via last_paint_again.
+  // With check_looks(true), any divergence between painted-alone and built-whole fails the test.
+  tick.set(1)
+  t.frame()
+  let _ = chart_id.v
+  t.dispose()
+}
+
+///|
+/// Regression A (3x pixel-snapped coordinate): the same Float32 shift divergence occurs even for a
+/// 3x pixel-snapped child (`600 + 1/3` -> `1/3` differs from `f32(1/3)` by > 2e-5).
+test "last_paint_again scrolled list row preserves Float32 parity at 3x pixel-snapped y" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 600.0).scrolls(view::Scroll::list(), fn(s) {
+      s.box(fn(sp) { sp.size(400.0, 600.0) })
+      s.box(fn(row) {
+        row.size(380.0, 40.0)
+        row.box(fn(bar) {
+          bar.over_xy(10.0, 1.0 / 3.0).size(40.0, 12.0).ground(0x336699FFL)
+        })
+        row.box(fn(sib) {
+          sib.over_xy(0.0, 20.0).size(20.0, 12.0).ground(fn() {
+            if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL }
+          })
+        })
+      })
+      s.box(fn(tail) { tail.size(400.0, 1200.0) })
+    })
+  }, w=400.0, h=600.0, scale=3.0)
+  t.set_groups(true)
+  t.frame()
+  t.wheel(200.0, 300.0, 600.0)
+  t.frame()
+  tick.set(1)
+  t.frame()
+  t.dispose()
+}
+
+///|
+/// Control for Regression A: when a mutated row has NOT moved (`over.moved == 0`), unchanged
+/// children must still be copied bit-for-bit via `last_paint_again`.
+test "last_paint_again still copies unchanged sibling in stationary mutated row" {
+  let tick = signals::signal(0)
+  let kept_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 600.0).scrolls(view::Scroll::list(), fn(s) {
+      s.box(fn(row) {
+        row.size(380.0, 40.0)
+        row.box(fn(still) {
+          still.over_xy(10.0, 4.0).size(24.0, 24.0).ground(0x336699FFL)
+          kept_id.v = Some(still.id())
+        })
+        row.box(fn(sib) {
+          sib.over_xy(50.0, 4.0).size(20.0, 20.0).ground(fn() {
+            if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL }
+          })
+        })
+      })
+    })
+  }, w=400.0, h=600.0, scale=2.0)
+  t.set_groups(true)
+  t.frame()
+  tick.set(1)
+  t.frame()
+  let kid = match kept_id.v {
+    Some(v) => v
+    Option::None => panic("missing kept_id")
+  }
+  debug_assert(!last_paint_went(kid), "stationary unchanged child in mutated row must still be copied")
+  t.dispose()
+}
+
+///|
+/// `glyphs_held_drawn()` visits nodes holding reusable `last_paint.v.nodes` shape tiles (`e.tiles`,
+/// `e.rev >= 0 && drawn_rev <= e.rev`), so its `draws_at` fast-skip predicate must include them. Without it,
+/// a wrapped shape node whose `view_blocks` entry is absent is pruned by `each_drawn_walk_fast`, allowing
+/// `before_full` to evict its live tile.
+test "glyphs_held_drawn protects last_paint shape tiles when view_blocks is absent" {
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(wrap) {
+      wrap.size(40.0, 40.0).box(fn(icon) {
+        icon.size(20.0, 18.0).shapes([
+          paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+        ])
+        icon_id.v = Some(icon.id())
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let iid = match icon_id.v {
+    Some(v) => v
+    Option::None => panic("missing icon_id")
+  }
+  let e = match last_paint.v.nodes.get(iid) {
+    Some(v) => v
+    Option::None => panic("missing last_paint node")
+  }
+  debug_assert(!e.tiles.is_empty(), "expected shape tile recorded in last_paint node")
+  let tile_key = e.tiles.key[0]
+  let g0 = match text_cache.glyphs.get(tile_key) {
+    Some(v) => v
+    Option::None => panic("missing shape tile glyph")
+  }
+  let u0 = g0.u
+  let v0 = g0.v
+  // Drop view_blocks so last_paint.v.nodes is the sole holder of the live tile.
+  view_blocks.remove(iid)
+  let placed = lp_parity_evict_mono()
+  let alive = match text_cache.glyphs.get(tile_key) {
+    Some(g) => g.u == u0 && g.v == v0
+    Option::None => false
+  }
+  debug_assert(alive, "shape tile in last_paint.v.nodes must survive eviction (placed=\{placed} u0=\{u0} v0=\{v0})")
+  t.dispose()
+}
+
+///|
+/// Negative control: once neither `view_blocks` nor `last_paint.v.nodes` holds the
+/// shape tile, eviction is free to reclaim its slot.
+test "glyphs_held_drawn does not pin shape tile after both view_blocks and last_paint release it" {
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(wrap) {
+      wrap.size(40.0, 40.0).box(fn(icon) {
+        icon.size(20.0, 18.0).shapes([
+          paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+        ])
+        icon_id.v = Some(icon.id())
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let iid = match icon_id.v {
+    Some(v) => v
+    Option::None => panic("missing icon_id")
+  }
+  let e = match last_paint.v.nodes.get(iid) {
+    Some(v) => v
+    Option::None => panic("missing last_paint node")
+  }
+  let tile_key = e.tiles.key[0]
+  let g0 = match text_cache.glyphs.get(tile_key) {
+    Some(v) => v
+    Option::None => panic("missing shape tile glyph")
+  }
+  let u0 = g0.u
+  let v0 = g0.v
+  view_blocks.remove(iid)
+  last_paint_remove_at(iid.at, iid.gen)
+  let _ = lp_parity_evict_mono()
+  let alive = match text_cache.glyphs.get(tile_key) {
+    Some(g) => g.u == u0 && g.v == v0
+    Option::None => false
+  }
+  debug_assert(!alive, "unreferenced shape tile should be eligible for eviction")
+  t.dispose()
+}
+
+///|
+/// Shape tiles in `last_paint.v.nodes` are rasterized at `self.scale`, while word glyphs
+/// are rasterized at `self.scale / words_zoom.v`. When `words_zoom.v != 1.0`, `glyphs_held_drawn()` must
+/// still pin live shape tiles at `shape_sc = glyphs_held_shape_sc.v`.
+test "glyphs_held_drawn protects last_paint shape tiles when words_zoom differs from 1" {
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let saved_zoom = words_zoom.v
+  words_zoom.v = 1.5
+  let t = Tester::tree(fn(root) {
+    root.box(fn(wrap) {
+      wrap.size(40.0, 40.0).box(fn(icon) {
+        icon.size(20.0, 18.0).shapes([
+          paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+        ])
+        icon_id.v = Some(icon.id())
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let held_sc = glyphs_held_sc.v
+  let mut alive = false
+  let mut gsc = 0.0
+  let mut setup_err = ""
+  match icon_id.v {
+    Option::None => setup_err = "missing icon_id"
+    Some(iid) =>
+    match last_paint.v.nodes.get(iid) {
+      Option::None => setup_err = "missing last_paint node"
+      Some(e) =>
+      if e.tiles.is_empty() {
+        setup_err = "empty last_paint tiles"
+      } else {
+        let tile_key = e.tiles.key[0]
+        match text_cache.glyphs.get(tile_key) {
+          Option::None => setup_err = "missing shape tile glyph"
+          Some(g0) => {
+            gsc = g0.sc
+            let u0 = g0.u
+            let v0 = g0.v
+            let _ = lp_parity_evict_mono()
+            alive = match text_cache.glyphs.get(tile_key) {
+              Some(g) => g.u == u0 && g.v == v0
+              Option::None => false
+            }
+          }
+        }
+      }
+    }
+  }
+  words_zoom.v = saved_zoom
+  t.dispose()
+  debug_assert(setup_err == "", setup_err)
+  debug_assert(alive, "shape tile must survive eviction with words_zoom=1.5 (g0.sc=\{gsc} held_sc=\{held_sc})")
+}
+
+///|
+/// The `ride_kept` early-return branch of `glyphs_held_drawn()` must also
+/// pass `shape_sc` so shape tiles in cached rows survive eviction when `words_zoom.v != 1.0`.
+test "glyphs_held_drawn protects ride_kept shape tiles when words_zoom differs from 1" {
+  let row_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let saved_zoom = words_zoom.v
+  words_zoom.v = 1.5
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 400.0).scrolls(view::Scroll::list(), fn(s) {
+      let r = s.box(fn(row) {
+        row.size(300.0, 40.0).box(fn(icon) {
+          icon.size(20.0, 18.0).shapes([
+            paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+          ])
+          icon_id.v = Some(icon.id())
+        })
+      })
+      row_id.v = Some(r.id())
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.set_groups(true)
+  t.atlas_pages_most(1)
+  t.frame()
+  let held_sc = glyphs_held_sc.v
+  let mut alive = false
+  let mut gsc = 0.0
+  let mut setup_err = ""
+  match (row_id.v, icon_id.v) {
+    (Some(rid), Some(iid)) =>
+    match ride_kept.get(rid) {
+      Option::None => setup_err = "missing ride_kept"
+      Some(rk) =>
+      if !(rk.told && !rk.kept.is_empty() && !rk.kept[0].is_empty()) {
+        setup_err = "expected ride_kept row with told=true and kept shape tiles"
+      } else {
+        let tile_key = rk.kept[0].key[0]
+        match text_cache.glyphs.get(tile_key) {
+          Option::None => setup_err = "missing shape tile glyph"
+          Some(g0) => {
+            gsc = g0.sc
+            let u0 = g0.u
+            let v0 = g0.v
+            // Clear child holders so only the ride_kept early-return branch protects the tile.
+            view_blocks.remove(iid)
+            last_paint_remove_at(iid.at, iid.gen)
+            let _ = lp_parity_evict_mono()
+            alive = match text_cache.glyphs.get(tile_key) {
+              Some(g) => g.u == u0 && g.v == v0
+              Option::None => false
+            }
+          }
+        }
+      }
+    }
+    _ => setup_err = "missing row_id or icon_id"
+  }
+  words_zoom.v = saved_zoom
+  t.dispose()
+  debug_assert(setup_err == "", setup_err)
+  debug_assert(alive, "ride_kept shape tile must survive eviction with words_zoom=1.5 (g0.sc=\{gsc} held_sc=\{held_sc})")
+}
+
+///|
+/// Negative control: stale-DPI shape tiles (`g.sc = 2.0`) must NOT be pinned when
+/// `scale = 3.0` and `words_zoom.v = 1.0`.
+test "glyphs_held_drawn does not pin stale-DPI shape tiles when scale changed" {
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(wrap) {
+      wrap.size(40.0, 40.0).box(fn(icon) {
+        icon.size(20.0, 18.0).shapes([
+          paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+        ])
+        icon_id.v = Some(icon.id())
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let iid = match icon_id.v {
+    Some(v) => v
+    Option::None => panic("missing icon_id")
+  }
+  let e = match last_paint.v.nodes.get(iid) {
+    Some(v) => v
+    Option::None => panic("missing last_paint node")
+  }
+  let tile_key = e.tiles.key[0]
+  let g0 = match text_cache.glyphs.get(tile_key) {
+    Some(v) => v
+    Option::None => panic("missing shape tile glyph")
+  }
+  let u0 = g0.u
+  let v0 = g0.v
+  // Simulate window moving from 2.0x to 3.0x with words_zoom=1.0 while the old 2.0x tile remains.
+  let saved_zoom = words_zoom.v
+  let saved_held = glyphs_held_sc.v
+  let saved_shape = glyphs_held_shape_sc.v
+  words_zoom.v = 1.0
+  glyphs_held_sc.v = 3.0
+  glyphs_held_shape_sc.v = 3.0
+  let _ = lp_parity_evict_mono()
+  let alive = match text_cache.glyphs.get(tile_key) {
+    Some(g) => g.u == u0 && g.v == v0
+    Option::None => false
+  }
+  words_zoom.v = saved_zoom
+  glyphs_held_sc.v = saved_held
+  glyphs_held_shape_sc.v = saved_shape
+  t.dispose()
+  debug_assert(!alive, "stale 2.0x shape tile must not be pinned when held_sc=3.0 and words_zoom=1.0")
+}
+
+///|
+/// Helper: clear a live wrapped shape node to `[]` and verify a subsequent burst of new shapes fits on the
+/// first frame without stale `last_paint.v.nodes` tiles pinning atlas room.
+fn lp_parity_shapes_after_empty(
+  visible : Bool,
+  pages : Int,
+  w : Double,
+  h : Double,
+  cols : Int,
+  size : Double,
+  multi : Int,
+  cover_x : Double,
+  cover_y : Double,
+  cover_min : Int,
+) -> Unit {
+  let old = signals::signal(true)
+  let new = signals::broadcast_signal(false)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(wrap) {
+      wrap.over_xy(0.0, 0.0).size(252.0, 252.0).box(fn(icon) {
+        icon.size(250.0, 250.0).shapes(fn() {
+          if !old.get() || !visible {
+            []
+          } else {
+            [paint::shape_of([([0.0, 0.0, 250.0, 0.0, 196.0, 250.0], true)], fill=0x228844FFL)]
+          }
+        })
+      })
+    })
+    for i in 0..<multi {
+      root.box(fn(icon) {
+        let x = (i % cols).to_double() * 130.0
+        let y = (i / cols).to_double() * 130.0 + 30.0
+        icon.over_xy(x, y).size(127.0, 127.0).shapes(fn() {
+          if !new.get() {
+            []
+          } else {
+            [paint::shape_of([([0.0, 0.0, size, (i / cols).to_double(), 30.0 + 2.0 * (i % cols).to_double(), size], true)], fill=0x116677FFL)]
+          }
+        })
+      })
+    }
+  }, w=w, h=h, scale=2.0)
+  if pages > 0 {
+    t.atlas_pages_most(pages)
+  }
+  let count_shapes = fn() {
+    let mut n = 0
+    for d in t.drawn_instances() {
+      if d[5] == 11.0 && d[11] > 0.0 && d[14] > 0.0 && d[15] > 0.0 {
+        n += 1
+      }
+    }
+    n
+  }
+  t.frame()
+  let first = count_shapes()
+  old.set(false)
+  t.frame()
+  let between = count_shapes()
+  new.set(true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let now = count_shapes()
+  let cover1 = t.shape_cover(cover_x, cover_y)
+  let short = paint_faults.v.short
+  t.run_as_host(16.0, skip_unasked=true)
+  let next = count_shapes()
+  let cover2 = t.shape_cover(cover_x, cover_y)
+  let why = built_why.v
+  t.dispose()
+  debug_assert(
+    between == 0 && now == multi && next == multi && !short && (multi < cover_min || (cover1 > 0.99 && cover2 > 0.99)),
+    "hadOld=\{visible} first=\{first} empty=\{between} new=\{now}/\{multi} short=\{short} next=\{next} cover=\{cover1}->\{cover2} why=\{why}",
+  )
+}
+
+///|
+/// Regression: clearing a live `.shapes` node to `[]` must release its `last_paint.v.nodes` tile so
+/// 512 new shapes fit on the first frame under the default 8-page atlas (without needing an atlas restart).
+test "last_paint releases emptied shape tile before 512 new shapes on default atlas" {
+  lp_parity_shapes_after_empty(true, 0, 4180.0, 2130.0, 32, 126.0, 512, 4100.0, 2040.0, 512)
+  lp_parity_shapes_after_empty(false, 0, 4180.0, 2130.0, 32, 126.0, 512, 4100.0, 2040.0, 512)
+  lp_parity_shapes_after_empty(true, 0, 4180.0, 2130.0, 32, 126.0, 508, 4100.0, 2040.0, 512)
+}
+
+///|
+/// Regression: clearing a live `.shapes` node to `[]` must release its single-page atlas room immediately.
+test "last_paint releases emptied shape tile before new shapes on single-page atlas" {
+  lp_parity_shapes_after_empty(true, 1, 1100.0, 1100.0, 8, 126.0, 64, 580.0, 970.0, 61)
+  lp_parity_shapes_after_empty(false, 1, 1100.0, 1100.0, 8, 126.0, 64, 580.0, 970.0, 61)
+  lp_parity_shapes_after_empty(true, 1, 1100.0, 1100.0, 8, 126.0, 61, 580.0, 970.0, 61)
+  lp_parity_shapes_after_empty(true, 1, 1100.0, 1100.0, 8, 126.0, 60, 580.0, 970.0, 61)
+}
+
+///|
+/// Regression: emptied shapes (across immediate, next-frame, and settled timings) must drop their atlas
+/// tiles so newly mounted text fits on the first frame, while an alpha-0 shape keeping `.shapes` does not draw.
+test "last_paint emptied shape releases tile before new words fill single-page atlas" {
+  for variant in 0..=3 {
+    let ids : Array[view::NodeId] = []
+    let visible = signals::signal(true)
+    let words = signals::signal("")
+    let t = Tester::tree(fn(root) {
+      root.box(fn(wrap) {
+        wrap.size(40.0, 40.0).box(fn(icon) {
+          icon.size(20.0, 18.0).shapes(fn() {
+            if !visible.get() && variant != 1 {
+              []
+            } else {
+              [paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL)]
+            }
+          })
+          if variant == 1 {
+            icon.alpha(fn() { if visible.get() { 1.0 } else { 0.0 } })
+          }
+          ids.push(icon.id())
+        })
+      })
+      root.box(fn(label) { label.width(1600.0).words(words, look=view::words_plain) })
+    }, w=1800.0, h=1800.0, scale=2.0)
+    t.atlas_pages_most(1)
+    t.glyph_box(250.0, 250.0)
+    t.frame()
+    let key = match last_paint.v.nodes.get(ids[0]) {
+      Some(e) => e.tiles.key[0]
+      Option::None => panic("missing initial painted shape")
+    }
+    visible.set(false)
+    if variant != 2 {
+      t.frame()
+    }
+    if variant == 3 {
+      for _ in 0..<5 {
+        t.frame()
+      }
+    }
+    words.set(atlas_run(0x4E00, 16))
+    t.run_as_host(16.0, skip_unasked=true)
+    let n = count_glyph_quads(t)
+    let mut shape = false
+    for d in t.drawn_instances() {
+      if d[5] == 11.0 {
+        shape = true
+      }
+    }
+    let live = text_cache.glyphs.contains(key)
+    let short = paint_faults.v.short
+    t.run_as_host(16.0, skip_unasked=true)
+    let next = count_glyph_quads(t)
+    let why = built_why.v
+    t.dispose()
+    debug_assert(
+      !shape && n == 16 && !short && !live,
+      "variant=\{variant} shapeDrawn=\{shape} keyLive=\{live} short=\{short} words=\{n}/16 next=\{next}/16 why=\{why}",
+    )
+  }
+}
+
+///|
+/// Regression: only a visible live shape keeps its atlas tile pinned; alpha-0, removed, off-clip, and
+/// cleared-`.shapes` nodes release their tiles under eviction.
+test "glyphs_held_drawn releases shape tile when alpha-0, removed, off-clip, or emptied" {
+  for mode in 0..=4 {
+    let hide = signals::signal(false)
+    let ids : Array[view::NodeId] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(wrap) {
+        wrap.size(40.0, 40.0).clips(true).alpha(fn() { if mode == 1 && hide.get() { 0.0 } else { 1.0 } })
+        wrap.show(fn() { !(mode == 2 && hide.get()) }, fn(stage) {
+          stage.size(40.0, 40.0).box(fn(icon) {
+            icon.shift(fn() { if mode == 3 && hide.get() { (0.0, 1500.0) } else { (0.0, 0.0) } })
+            icon.size(20.0, 18.0).shapes(fn() {
+              if mode == 4 && hide.get() {
+                []
+              } else {
+                [paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL)]
+              }
+            })
+            ids.push(icon.id())
+          })
+        })
+      })
+    }, w=400.0, h=400.0, scale=2.0)
+    t.atlas_pages_most(1)
+    t.frame()
+    let id = ids[0]
+    let e0 = match last_paint.v.nodes.get(id) {
+      Some(e) if !e.tiles.is_empty() => e
+      _ => panic("missing initial shape tiles")
+    }
+    let key = e0.tiles.key[0]
+    let g0 = match text_cache.glyphs.get(key) {
+      Some(g) => g
+      Option::None => panic("missing initial shape glyph")
+    }
+    let u0 = g0.u
+    let v0 = g0.v
+    hide.set(true)
+    t.frame()
+    let full = lp_parity_evict_mono()
+    let live = match text_cache.glyphs.get(key) {
+      Some(g) => g.u == u0 && g.v == v0
+      Option::None => false
+    }
+    t.dispose()
+    debug_assert(live == (mode == 0), "mode=\{mode} live=\{live} full=\{full}")
+  }
+}
+
+///|
+/// Regression: `ride_kept` rows containing both shape tiles (rasterized at `self.scale`) and word glyphs
+/// (rasterized at `self.scale / words_zoom.v`) survive eviction without unnecessary rewalks when
+/// `words_zoom.v != 1.0`, and re-key cleanly when `words_zoom.v` flips back to `1.0`.
+test "glyphs_still and glyphs_there match shape_sc across words_zoom pressure" {
+  let cases = [(1.0, false, false), (1.0, true, false), (1.5, false, false), (1.5, true, false), (1.5, false, true), (1.5, true, true)]
+  for c in cases {
+    let (zoom, pressure, flip) = c
+    let prev = words_zoom.v
+    words_zoom.v = zoom
+    let tick = signals::signal(0)
+    let rows : Array[view::NodeId] = []
+    let icons : Array[view::NodeId] = []
+    let t = Tester::tree(fn(root) {
+      root.size(400.0, 400.0).scrolls(view::Scroll::list(), fn(s) {
+        s.box(fn(row) {
+          rows.push(row.id())
+          row.size(300.0, 40.0).box(fn(icon) {
+            icon.size(20.0, 18.0).shapes([
+              paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+            ])
+            icons.push(icon.id())
+          })
+          row.box(fn(label) { label.over_xy(40.0, 2.0).size(200.0, 28.0).words("Invar") })
+        })
+        s.box(fn(other) {
+          other.size(80.0, 18.0).ground(fn() {
+            if tick.get() % 2 == 0 { 0x0000FFFFL } else { 0xFF0000FFL }
+          })
+        })
+      })
+    }, w=400.0, h=400.0, scale=2.0)
+    t.set_groups(true)
+    t.atlas_pages_most(1)
+    t.frame()
+    let mut setup_err = ""
+    let mut key = 0
+    let mut word = 0
+    let mut u_t = -1.0
+    let mut v_t = -1.0
+    let mut u_w = -1.0
+    let mut v_w = -1.0
+    match ride_kept.get(rows[0]) {
+      Option::None => setup_err = "missing first ride"
+      Some(rk) => {
+        for v in rk.kept {
+          for i in 0..<v.len {
+            if v.key[i] <= shape_glyph_key_base {
+              key = v.key[i]
+            } else {
+              word = v.key[i]
+            }
+          }
+        }
+        match (text_cache.glyphs.get(key), text_cache.glyphs.get(word)) {
+          (Some(gt), Some(gw)) => {
+            u_t = gt.u
+            v_t = gt.v
+            u_w = gw.u
+            v_w = gw.v
+          }
+          _ => setup_err = "missing initial shape or word glyph"
+        }
+      }
+    }
+    let start = ride_glyphs_gone.v
+    let mut full = 0
+    let mut alive = 0
+    let mut rewalk = 0
+    let mut reused = 0
+    if setup_err == "" {
+      if pressure {
+        atlas_of(false).place(899999, hostapi::atlas_plot, hostapi::atlas_plot, glyph_gone) |> ignore
+      }
+      for i in 1..=4 {
+        if flip && i == 2 {
+          words_zoom.v = 1.0
+        }
+        if pressure {
+          full += lp_parity_evict_mono()
+        }
+        if text_cache.glyphs.get(key) is Some(g) && g.u == u_t && g.v == v_t &&
+        text_cache.glyphs.get(word) is Some(h) && h.u == u_w && h.v == v_w {
+          alive += 1
+        }
+        let before = ride_drawn.v
+        tick.set(i)
+        t.frame()
+        if last_paint_went(icons[0]) {
+          rewalk += 1
+        }
+        if ride_drawn.v > before {
+          reused += 1
+        }
+      }
+    }
+    let gone = ride_glyphs_gone.v - start
+    let end_zoom = match ride_kept.get(rows[0]) {
+      Some(r) => r.zoom()
+      Option::None => -1.0
+    }
+    let at_end = glyphs_held_sc.v
+    let short = paint_faults.v.short
+    words_zoom.v = prev
+    t.dispose()
+    debug_assert(setup_err == "", setup_err)
+    debug_assert(
+      !short && (if flip { end_zoom == 1.0 && at_end == 2.0 } else { alive == 4 && gone == 0 && rewalk == 0 && reused == 4 }),
+      "zoom=\{zoom} pressure=\{pressure} flip=\{flip} full=\{full} alive=\{alive} gone=\{gone} rewalk=\{rewalk} reused=\{reused} end_zoom=\{end_zoom} at_end=\{at_end} short=\{short}",
+    )
+  }
+}
+
+///|
+/// Regression: shape tiles are checked strictly against `shape_sc = glyphs_held_shape_sc.v`,
+/// never against the word scale or transient `words_zoom.v` even when `new / zoom == old`.
+test "glyphs_held_drawn checks shape scale strictly even when word scale aliases old DPI" {
+  let cases = [(2.0, 3.0, 1.0), (2.0, 3.0, 1.5), (2.0, 3.0, 1.25), (3.0, 3.0, 1.5), (1.0, 2.0, 2.0)]
+  for c in cases {
+    let (old_sc, new_sc, zoom) = c
+    let ids : Array[view::NodeId] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(wrap) {
+        wrap.size(40.0, 40.0).box(fn(icon) {
+          icon.size(20.0, 18.0).shapes([
+            paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 16.0], true)], fill=0x228844FFL),
+          ])
+          ids.push(icon.id())
+        })
+      })
+    }, w=400.0, h=400.0, scale=old_sc)
+    t.atlas_pages_most(1)
+    t.frame()
+    let mut setup_err = ""
+    let mut held = false
+    let mut full = 0
+    let save_z = words_zoom.v
+    let save_s = glyphs_held_sc.v
+    let save_sh = glyphs_held_shape_sc.v
+    match last_paint.v.nodes.get(ids[0]) {
+      Some(e) if !e.tiles.is_empty() => {
+        let key = e.tiles.key[0]
+        match text_cache.glyphs.get(key) {
+          Some(g0) => {
+            words_zoom.v = zoom
+            glyphs_held_sc.v = new_sc / zoom
+            glyphs_held_shape_sc.v = new_sc
+            full = lp_parity_evict_mono()
+            held = match text_cache.glyphs.get(key) {
+              Some(v) => v.u == g0.u && v.v == g0.v
+              Option::None => false
+            }
+          }
+          Option::None => setup_err = "missing shape glyph"
+        }
+      }
+      _ => setup_err = "missing last_paint tiles"
+    }
+    words_zoom.v = save_z
+    glyphs_held_sc.v = save_s
+    glyphs_held_shape_sc.v = save_sh
+    t.dispose()
+    debug_assert(setup_err == "", setup_err)
+    debug_assert(held == (old_sc == new_sc), "old=\{old_sc} new=\{new_sc} zoom=\{zoom} held=\{held} full=\{full}")
+  }
+}
+
+///|
+/// Regression: painting a scaled text node temporarily overrides global `words_zoom.v`.
+/// If allocating that glyph triggers `before_full` -> `glyphs_held_drawn()`, unrelated live shape
+/// tiles must still be pinned at the frame's shape scale (`glyphs_held_shape_sc.v`), never `sc * words_zoom.v`.
+test "glyphs_held_drawn preserves sibling row shape across scaled text eviction on one-plot page" {
+  hostapi::set_atlas_page_use(hostapi::atlas_plot)
+  let text = signals::signal("")
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 400.0).scrolls(view::Scroll::list(), fn(s) {
+      s.box(fn(top) {
+        top.size(300.0, 60.0).scale(1.5, about=view::Pivot::At(0.0, 0.0)).words(text, look=view::words_plain)
+      })
+      s.box(fn(row) {
+        row.size(300.0, 40.0).box(fn(icon) {
+          icon.size(20.0, 18.0).shapes([
+            paint::shape_of([([2.0, 2.0, 18.0, 2.0, 18.0, 16.0, 2.0, 16.0], true)], fill=0x228844FFL),
+          ])
+        })
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.set_groups(true)
+  t.atlas_pages_most(1)
+  t.glyph_box(250.0, 250.0)
+  t.frame()
+  let before = t.shape_cover(10.0, 69.0)
+  text.set("字")
+  t.run_as_host(16.0, skip_unasked=true)
+  let after = t.shape_cover(10.0, 69.0)
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(
+    before > 0.99 && after > 0.99,
+    "scaled text eviction must keep sibling row shape covered (before=\{before} after=\{after})",
+  )
+}
+
+///|
+/// Control on a normal 2048x2048 atlas page: after prefilling evictable old data so a scaled text
+/// glyph triggers shelf eviction, an unrelated row's shape tile must keep its original `(u, v)` without
+/// eviction or re-rasterization.
+test "glyphs_held_drawn keeps sibling row shape tile un-evicted on 2048 atlas page" {
+  let text = signals::signal("")
+  let icon_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 400.0).scrolls(view::Scroll::list(), fn(s) {
+      s.box(fn(top) {
+        top.size(300.0, 60.0).scale(1.5, about=view::Pivot::At(0.0, 0.0)).words(text, look=view::words_plain)
+      })
+      s.box(fn(row) {
+        row.size(300.0, 40.0).box(fn(icon) {
+          icon.size(20.0, 18.0).shapes([
+            paint::shape_of([([2.0, 2.0, 18.0, 2.0, 18.0, 16.0, 2.0, 16.0], true)], fill=0x228844FFL),
+          ])
+          icon_id.v = Some(icon.id())
+        })
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.set_groups(true)
+  t.atlas_pages_most(1)
+  t.glyph_box(250.0, 250.0)
+  t.frame()
+  let mut setup_err = ""
+  let mut key = 0
+  let mut u0 = -1.0
+  let mut v0 = -1.0
+  let before = t.shape_cover(10.0, 69.0)
+  let puts0 = shapes_cache.put_count
+  let a = atlas_of(false)
+  let side = a.side()
+  match icon_id.v {
+    Option::None => setup_err = "missing icon_id"
+    Some(iid) =>
+    match last_paint.v.nodes.get(iid) {
+      Some(e) if !e.tiles.is_empty() => {
+        key = e.tiles.key[0]
+        match text_cache.glyphs.get(key) {
+          Some(g0) => {
+            u0 = g0.u
+            v0 = g0.v
+            a.next_frame()
+            // Fill plot 0's remaining room first (< 255px left, max shelf 300px), then fill the other
+            // 15 plots of the 2048x2048 page with 512x255 shelves (two per plot) so no shelf is >= 500px
+            // tall and no plot has free room for the 500x500 scaled glyph. Placing the glyph must invoke
+            // `before_full` and evict a whole plot.
+            let r1 = a.place(930000, hostapi::atlas_plot, 300, glyph_gone)
+            let r2 = a.place(930001, 300, 20, glyph_gone)
+            let n_plots = (side / hostapi::atlas_plot) * (side / hostapi::atlas_plot)
+            let mut placed = 0
+            for i in 0..<((n_plots - 1) * 2) {
+              if a.place(920000 + i, hostapi::atlas_plot, 255, glyph_gone) is Some(_) {
+                placed += 1
+              }
+            }
+            if side != 2048 || placed != (n_plots - 1) * 2 || r1 is Option::None || r2 is Option::None {
+              setup_err = "prefill mismatch side=\{side} placed=\{placed}/\{(n_plots - 1) * 2} r1=\{!(r1 is Option::None)} r2=\{!(r2 is Option::None)}"
+            }
+          }
+          Option::None => setup_err = "missing initial shape glyph"
+        }
+      }
+      _ => setup_err = "missing initial last_paint tiles"
+    }
+  }
+  text.set("字")
+  t.run_as_host(16.0, skip_unasked=true)
+  let after = t.shape_cover(10.0, 69.0)
+  let puts1 = shapes_cache.put_count
+  let same_tile = match text_cache.glyphs.get(key) {
+    Some(g) => g.u == u0 && g.v == v0
+    Option::None => false
+  }
+  let quads = count_glyph_quads(t)
+  let short = paint_faults.v.short
+  let pgs = t.atlas_pages().0
+  t.dispose()
+  debug_assert(setup_err == "", setup_err)
+  debug_assert(
+    before > 0.99 && after > 0.99 && same_tile && puts1 == puts0 && quads == 1 && !short && pgs == 1,
+    "2048 control failed: before=\{before} after=\{after} same_tile=\{same_tile} puts=\{puts0}->\{puts1} quads=\{quads} short=\{short} pgs=\{pgs}",
+  )
+}
+
+///|
+fn lp_parity_count_shape_quads(t : Tester) -> Int {
+  let mut count = 0
+  for d in t.drawn_instances() {
+    if d[5] == 11.0 && d[11] > 0.0 && d[14] > 0.0 && d[15] > 0.0 {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+fn lp_parity_fill_evictable_shelves(a : hostapi::PagedAtlas) -> Int {
+  let p = hostapi::atlas_plot
+  a.next_frame()
+  let mut n = 0
+  if a.place(920001, p, 300, glyph_gone) is Some(_) { n += 1 }
+  if a.place(920002, 300, 20, glyph_gone) is Some(_) { n += 1 }
+  for j in 0..<30 {
+    if a.place(930000 + j, p, 255, glyph_gone) is Some(_) { n += 1 }
+  }
+  n
+}
+
+///|
+/// Regression: changing only `.ground` on a node whose shapes stay unchanged must keep its old
+/// shape tiles pinned until repaint finishes, on both single-page and default 8-page atlases.
+test "last_paint preserves live shape tiles across ground-only update on 1-page and 8-page atlases" {
+  let cases = [
+    (false, 1.0, true),
+    (false, 1.5, false),
+    (true, 1.0, true),
+    (true, 1.5, false),
+  ]
+  for c in cases {
+    let (many, zoom, drop) = c
+    let n = if many { 128 } else { 16 }
+    let msg = signals::signal("")
+    let prev = signals::signal("")
+    let tick = signals::broadcast_signal(false)
+    let ids : Array[view::NodeId] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(top) {
+        top.over_xy(0.0, 0.0).size(300.0, 60.0).scale(zoom, about=view::Pivot::At(0.0, 0.0)).words(msg, look=view::words_plain)
+      })
+      for i in 0..<n {
+        root.box(fn(icon) {
+          ids.push(icon.id())
+          let x = (i % 16).to_double() * 140.0
+          let y = (i / 16).to_double() * 136.0 + 80.0
+          icon.over_xy(x, y).size(132.0, 132.0)
+          if i == 0 {
+            icon.ground(fn() { if tick.get() { 0x112233FFL } else { 0x557799FFL } })
+          }
+          icon.shapes([paint::shape_of([([0.0, 0.0, 128.0, 0.0, 128.0, 127.0, 1.0 + i.to_double() * 0.125, 127.0], true)], fill=0x008844FFL)])
+        })
+      }
+      root.box(fn(rest) { rest.over_xy(0.0, 1230.0).size(2350.0, 300.0).words(prev, look=view::words_plain) })
+    }, w=2400.0, h=1600.0, scale=2.0)
+    if !many { t.atlas_pages_most(1) }
+    t.glyph_box(246.0, 90.0)
+    t.frame()
+    prev.set(atlas_run(0x4E00, n))
+    t.frame()
+    let key = match last_paint.v.nodes.get(ids[0]) {
+      Some(e) if !e.tiles.is_empty() => e.tiles.key[0]
+      _ => 0
+    }
+    let pages = t.atlas_pages().0
+    let c0 = t.shape_cover(100.0, 160.0)
+    let p0 = shapes_cache.put_count
+    let first_short = paint_faults.v.short
+    if drop { prev.set("") } else { prev.set(atlas_run(0x4E01, n - 1)) }
+    tick.set(true)
+    msg.set("字")
+    t.run_as_host(16.0, skip_unasked=true)
+    let s1 = lp_parity_count_shape_quads(t)
+    let w1 = count_glyph_quads(t)
+    let c1 = t.shape_cover(100.0, 160.0)
+    let same = text_cache.glyphs.contains(key)
+    let made = shapes_cache.put_count - p0
+    let short = paint_faults.v.short
+    t.dispose()
+    let want_words = if drop { 1 } else { n }
+    debug_assert(pages == (if many { 8 } else { 1 }) && c0 > 0.99 && !first_short && key <= shape_glyph_key_base, "setup failed many=\{many} pages=\{pages} c0=\{c0} short=\{first_short} key=\{key}")
+    debug_assert(
+      s1 == n && w1 == want_words && c1 > 0.99 && same && made == 0 && !short,
+      "ground-only update lost shape tile: many=\{many} zoom=\{zoom} drop=\{drop} shapes=\{s1}/\{n} words=\{w1}/\{want_words} cover=\{c1} same=\{same} added=\{made} short=\{short}",
+    )
+  }
+}
+
+///|
+/// Regression: large filled shapes must keep their live atlas tiles pinned on a `.ground`-only
+/// update so incremental paint matches whole-frame rebuild instead of triggering room-zero fallback.
+test "last_paint preserves large fill shelf parity across ground-only update" {
+  let cases = [(1.0, true, 90.0), (1.0, false, 80.0), (1.5, true, 80.0), (1.5, false, 90.0)]
+  for c in cases {
+    let (zoom, drop, short_h) = c
+    let msg = signals::signal("")
+    let prev = signals::signal("")
+    let tick = signals::broadcast_signal(false)
+    let ids : Array[view::NodeId] = []
+    let t = Tester::tree(fn(root) {
+      root.box(fn(top) {
+        top.over_xy(0.0, 0.0).size(300.0, 60.0).scale(zoom, about=view::Pivot::At(0.0, 0.0)).words(msg, look=view::words_plain)
+      })
+      for i in 0..<16 {
+        root.box(fn(icon) {
+          ids.push(icon.id())
+          let x = (i % 4).to_double() * 260.0
+          let y = (i / 4).to_double() * 170.0 + 80.0
+          icon.over_xy(x, y).size(250.0, 160.0)
+          if i == 0 {
+            icon.ground(fn() { if tick.get() { 0x112233FFL } else { 0x557799FFL } })
+          }
+          icon.shapes([paint::shape_of([([0.0, 0.0, 246.0, 0.0, 246.0, 155.0, 1.0 + i.to_double(), 155.0], true)], fill=0x008844FFL)])
+        })
+      }
+      root.box(fn(rest) { rest.over_xy(0.0, 800.0).size(1400.0, 300.0).words(prev, look=view::words_plain) })
+    }, w=1600.0, h=1200.0, scale=2.0)
+    t.atlas_pages_most(1)
+    t.glyph_box(246.0, short_h)
+    t.frame()
+    prev.set(atlas_run(0x4E00, 16))
+    t.frame()
+    let key = match last_paint.v.nodes.get(ids[0]) {
+      Some(e) if !e.tiles.is_empty() => e.tiles.key[0]
+      _ => 0
+    }
+    let c0 = t.shape_cover(100.0, 160.0)
+    let p0 = shapes_cache.put_count
+    if drop { prev.set("") } else { prev.set(atlas_run(0x4E01, 15)) }
+    tick.set(true)
+    msg.set("字")
+    t.run_as_host(16.0, skip_unasked=true)
+    let s1 = lp_parity_count_shape_quads(t)
+    let w1 = count_glyph_quads(t)
+    let c1 = t.shape_cover(100.0, 160.0)
+    let same = text_cache.glyphs.contains(key)
+    let made = shapes_cache.put_count - p0
+    let short = paint_faults.v.short
+    t.dispose()
+    let want_words = if drop { 1 } else { 16 }
+    debug_assert(c0 > 0.99 && key <= shape_glyph_key_base, "setup failed c0=\{c0} key=\{key}")
+    debug_assert(
+      s1 == 16 && w1 == want_words && c1 > 0.99 && same && made == 0 && !short,
+      "large fill parity failed: zoom=\{zoom} drop=\{drop} h=\{short_h} shapes=\{s1} words=\{w1}/\{want_words} cover=\{c1} same=\{same} added=\{made} short=\{short}",
+    )
+  }
+}
+
+///|
+/// On a single 512x512 plot where a new oversized word (`glyph_box(250, 250)` at 2x) and an old
+/// shape tile cannot physically coexist, the repainting node's old shape yields so the word renders
+/// without stalling, and clearing `.shapes` releases tile bookkeeping cleanly.
+test "last_paint lets oversized same-node word reclaim shape tile and releases when cleared" {
+  hostapi::set_atlas_page_use(hostapi::atlas_plot)
+  let tick = signals::broadcast_signal(false)
+  let show_shape = signals::signal(true)
+  let msg = signals::signal("")
+  let card_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 400.0).box(fn(card) {
+      card_id.v = Some(card.id())
+      card.over_xy(0.0, 0.0).size(300.0, 120.0)
+      card.ground(fn() { if tick.get() { 0x112233FFL } else { 0x557799FFL } })
+      card.scale(1.5, about=view::Pivot::At(0.0, 0.0)).words(msg, look=view::words_plain)
+      card.shapes(fn() {
+        if show_shape.get() {
+          [paint::shape_of([([2.0, 2.0, 18.0, 2.0, 18.0, 16.0, 2.0, 16.0], true)], fill=0x228844FFL)]
+        } else {
+          []
+        }
+      })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.glyph_box(250.0, 250.0)
+  t.frame()
+  let mut key = 0
+  let mut held0 = 0
+  match card_id.v {
+    Some(id) =>
+    match last_paint.v.nodes.get(id) {
+      Some(e) if !e.tiles.is_empty() => {
+        key = e.tiles.key[0]
+        held0 = last_paint.v.tiles_held
+      }
+      _ => ()
+    }
+    Option::None => ()
+  }
+  let c0 = t.shape_cover(15.0, 13.5)
+  tick.set(true)
+  msg.set("字")
+  t.run_as_host(16.0, skip_unasked=true)
+  let d1 = t.presented_instances()
+  let mut words1 = 0
+  for k in 0..<(d1.length() / inst_size) {
+    let b = k * inst_size
+    if d1[b + 5] == 1.0f && d1[b + 11] > 0.0f && d1[b + 14] > 0.0f { words1 += 1 }
+  }
+  let same1 = text_cache.glyphs.contains(key)
+  show_shape.set(false)
+  tick.set(false)
+  t.run_as_host(16.0, skip_unasked=true)
+  let d = t.presented_instances()
+  let mut words_now = 0
+  for k in 0..<(d.length() / inst_size) {
+    let b = k * inst_size
+    if d[b + 5] == 1.0f && d[b + 11] > 0.0f && d[b + 14] > 0.0f { words_now += 1 }
+  }
+  let cleared = match card_id.v {
+    Some(id) =>
+    match last_paint.v.nodes.get(id) {
+      Some(e) => e.tiles.is_empty()
+      Option::None => true
+    }
+    Option::None => false
+  }
+  let held2 = last_paint.v.tiles_held
+  let still_after_clear = text_cache.glyphs.contains(key)
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(key <= shape_glyph_key_base && held0 == 1 && c0 > 0.99, "setup failed key=\{key} held0=\{held0} c0=\{c0}")
+  debug_assert(words1 == 1 && !same1, "oversized word should reclaim old shape tile and draw: words1=\{words1} same1=\{same1}")
+  debug_assert(cleared && held2 == 0 && words_now == 1 && !still_after_clear, "cleared shapes blocked word or leaked tile: cleared=\{cleared} held2=\{held2} words_now=\{words_now} still=\{still_after_clear}")
+}
+
+///|
+/// Coexisting-size control: when dead word glyphs can be evicted in Pass 1, a dirty node's
+/// soft-pinned shape tile survives an earlier sibling's allocation and both draw cleanly.
+test "last_paint soft-pins dirty node shape tile ahead of dead word glyphs" {
+  let msg = signals::signal("")
+  let prev = signals::signal("")
+  let tick = signals::broadcast_signal(false)
+  let card_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root) {
+    root.size(600.0, 600.0)
+    root.box(fn(top) {
+      top.over_xy(0.0, 0.0).size(300.0, 120.0).words(msg, look=view::words_plain)
+    })
+    root.box(fn(card) {
+      card_id.v = Some(card.id())
+      card.over_xy(0.0, 140.0).size(140.0, 140.0)
+      card.ground(fn() { if tick.get() { 0x112233FFL } else { 0x557799FFL } })
+      card.shapes([paint::shape_of([([0.0, 0.0, 128.0, 0.0, 128.0, 127.0, 1.0, 127.0], true)], fill=0x228844FFL)])
+    })
+    root.box(fn(rest) {
+      rest.over_xy(0.0, 300.0).size(500.0, 200.0).words(prev, look=view::words_plain)
+    })
+  }, w=600.0, h=600.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.glyph_box(246.0, 90.0)
+  t.frame()
+  prev.set(atlas_run(0x4E00, 8))
+  t.frame()
+  let key = match card_id.v {
+    Some(id) =>
+    match last_paint.v.nodes.get(id) {
+      Some(e) if !e.tiles.is_empty() => e.tiles.key[0]
+      _ => 0
+    }
+    Option::None => 0
+  }
+  let p0 = shapes_cache.put_count
+  prev.set("")
+  tick.set(true)
+  msg.set("字")
+  t.run_as_host(16.0, skip_unasked=true)
+  let c1 = t.shape_cover(64.0, 204.0)
+  let w1 = count_glyph_quads(t)
+  let same = text_cache.glyphs.contains(key)
+  let made = shapes_cache.put_count - p0
+  let short = paint_faults.v.short
+  t.dispose()
+  debug_assert(key <= shape_glyph_key_base, "setup failed key=\{key}")
+  debug_assert(c1 > 0.99 && w1 == 1 && same && made == 0 && !short, "soft-pinned shape lost to dead word eviction: c1=\{c1} w1=\{w1} same=\{same} made=\{made} short=\{short}")
+}
+
+///|
+/// Regression: `InlineDrawing` tiles rasterized at `self.scale * local_bucket` must stay pinned
+/// during eviction under normal scaling, nested parent+child scaling, and `words_zoom` aliasing.
+test "glyphs_held_drawn pins scaled and nested inline drawings across eviction and words_zoom aliasing" {
+  let cases = [
+    (false, false, 1.5, false, false),
+    (true, false, 1.5, false, false),
+    (true, false, 2.0, false, false),
+    (true, false, 1.5, false, true),
+    (true, false, 2.0, false, true),
+    (false, true, 1.5, true, false),
+    (false, true, 1.5, false, false),
+    (true, true, 1.5, true, false),
+    (true, true, 1.5, false, false),
+  ]
+  for c in cases {
+    let (alias, nested, zoom, small, many) = c
+    let saved_zoom = words_zoom.v
+    let bucket = glyph_zoom_bucket(zoom)
+    let z = if alias { 1.0 / bucket } else { 1.0 }
+    words_zoom.v = z
+    if small { hostapi::set_atlas_page_use(hostapi::atlas_plot) }
+    let msg = signals::signal("")
+    let prev = signals::signal("")
+    let ids : Array[view::NodeId] = []
+    let n = if many { 128 } else if nested { 1 } else { 16 }
+    let t = Tester::tree(fn(root) {
+      root.size(2400.0, 1600.0).box(fn(top) {
+        top.over_xy(0.0, 0.0).size(300.0, 60.0).scale(1.5, about=view::Pivot::At(0.0, 0.0)).words(msg, look=view::words_plain)
+      })
+      if nested {
+        root.box(fn(parent) {
+          parent.over_xy(0.0, 80.0).size(180.0, 80.0).scale(1.25, about=view::Pivot::At(0.0, 0.0)).box(fn(icon) {
+            ids.push(icon.id())
+            let mark = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9], true)]], words: [] }
+            icon.size(100.0, 40.0).scale(zoom, about=view::Pivot::At(0.0, 0.0)).words_runs([text::span("+", drawing=Some(mark), color=0x008844FFL)], look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 24.0 })
+          })
+        })
+      } else {
+        for i in 0..<n {
+          root.box(fn(icon) {
+            ids.push(icon.id())
+            let x = (i % 16).to_double() * 140.0
+            let y = (i / 16).to_double() * 136.0 + 80.0
+            icon.over_xy(x, y).size(132.0, 132.0)
+            if i == 0 {
+              let side = 127.4 / bucket
+              let mark = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.04, 1.0], true)]], words: [] }
+              icon.scale(zoom, about=view::Pivot::At(0.0, 0.0)).words_runs([text::span("+", drawing=Some(mark), color=0x008844FFL)], look=view::WordsLook::{ ..view::words_plain, size: side, line: side })
+            } else {
+              icon.shapes([paint::shape_of([([0.0, 0.0, 128.0, 0.0, 128.0, 127.0, 1.0 + i.to_double() * 0.125, 127.0], true)], fill=0x008844FFL)])
+            }
+          })
+        }
+        root.box(fn(rest) { rest.over_xy(0.0, 1230.0).size(2350.0, 300.0).words(prev, look=view::words_plain) })
+      }
+    }, w=2400.0, h=1600.0, scale=2.0)
+    if !many { t.atlas_pages_most(1) }
+    let box_scale = if nested { 250.0 * z } else { 246.0 * z }
+    let box_h = if nested { 250.0 * z } else { 90.0 * z }
+    t.glyph_box(box_scale, box_h)
+    t.frame()
+    if !nested {
+      prev.set(atlas_run(0x4E00, n))
+      t.frame()
+    }
+    let key = match last_paint.v.nodes.get(ids[0]) {
+      Some(e) if !e.tiles.is_empty() => e.tiles.key[0]
+      _ => 0
+    }
+    let (u0, v0) = match text_cache.glyphs.get(key) {
+      Some(g) => (g.u, g.v)
+      Option::None => (-1.0, -1.0)
+    }
+    let mut x = 0.0
+    let mut y = 0.0
+    for d in t.drawn_instances() {
+      if d[5] == 11.0 && d[11] > 0.0 && d[14] > 0.0 && d[15] > 0.0 {
+        x = d[0] + d[2] * 0.5
+        y = d[1] + d[3] * 0.5
+        break
+      }
+    }
+    let c0 = t.shape_cover(x, y)
+    let p0 = shapes_cache.put_count
+    let placed = if nested && !small { lp_parity_fill_evictable_shelves(atlas_of(false)) } else { 0 }
+    if !nested { prev.set("") }
+    msg.set("字")
+    t.run_as_host(16.0, skip_unasked=true)
+    let s1 = lp_parity_count_shape_quads(t)
+    let c1 = t.shape_cover(x, y)
+    let same_uv = match text_cache.glyphs.get(key) {
+      Some(g) => g.u == u0 && g.v == v0
+      Option::None => false
+    }
+    let made = shapes_cache.put_count - p0
+    let w1 = count_glyph_quads(t)
+    let short = paint_faults.v.short
+    words_zoom.v = saved_zoom
+    t.dispose()
+    if small { hostapi::set_atlas_page_use(0) }
+    debug_assert(c0 > 0.99 && key <= shape_glyph_key_base && (!(nested && !small) || placed == 32), "setup failed alias=\{alias} nested=\{nested} zoom=\{zoom} small=\{small} many=\{many} c0=\{c0} key=\{key} placed=\{placed}")
+    debug_assert(
+      s1 == n && c1 > 0.99 && same_uv && made == 0 && (small || (w1 == 1 && !short)),
+      "inline drawing lost tile: alias=\{alias} nested=\{nested} zoom=\{zoom} small=\{small} many=\{many} shapes=\{s1}/\{n} cover=\{c1} same_uv=\{same_uv} added=\{made} words=\{w1} short=\{short}",
+    )
+  }
+}
+
+///|
+/// Regression: `KeptGlyphs::shape_base_sc` tracks the frame window scale across copy/extend/clear
+/// and rejects scaled `InlineDrawing` tiles when window DPI changes (even if `words_sc` aliases).
+test "KeptGlyphs shape_base_sc tracks copy, extend, clear, and rejects stale window DPI for inline drawings" {
+  let save_sh = glyphs_held_shape_sc.v
+  let save_s = glyphs_held_sc.v
+  let save_z = words_zoom.v
+  debug_assert(empty_kept_glyphs.shape_base_sc == 0.0, "empty sentinel shape_base_sc")
+  let a = KeptGlyphs::new()
+  debug_assert(a.shape_base_sc == 0.0, "new shape_base_sc")
+  let b = KeptGlyphs::with_capacity(2)
+  glyphs_held_shape_sc.v = 2.0
+  b.push(shape_glyph_key_base - 1, 1.0, 2.0)
+  glyphs_held_shape_sc.v = save_sh
+  debug_assert(b.shape_base_sc == 2.0, "shape push records frame base scale")
+  let c = b.copy()
+  debug_assert(c.shape_base_sc == 2.0, "copy preserves shape_base_sc")
+  let d = KeptGlyphs::new()
+  d.push(42, 3.0, 4.0)
+  debug_assert(d.shape_base_sc == 0.0, "word glyph leaves shape_base_sc at 0")
+  d.extend(b)
+  debug_assert(d.shape_base_sc == 2.0, "extend adopts shape_base_sc when zero")
+  b.clear()
+  debug_assert(b.shape_base_sc == 0.0, "clear resets shape_base_sc")
+
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.size(200.0, 120.0).box(fn(icon) {
+      ids.push(icon.id())
+      let mark = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9], true)]], words: [] }
+      icon.size(100.0, 40.0).scale(1.5, about=view::Pivot::At(0.0, 0.0)).words_runs([text::span("+", drawing=Some(mark), color=0x008844FFL)], look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 24.0 })
+    })
+  }, w=200.0, h=120.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let mut setup_ok = false
+  let mut recorded_base = 0.0
+  let mut held_same = false
+  let mut held_stale = false
+  match last_paint.v.nodes.get(ids[0]) {
+    Some(e) if !e.tiles.is_empty() => {
+      let key = e.tiles.key[0]
+      recorded_base = e.tiles.shape_base_sc
+      if text_cache.glyphs.get(key) is Some(g0) {
+        setup_ok = true
+        held_same = glyphs_there(e.tiles, 2.0, shape_sc=2.0)
+        words_zoom.v = 1.5
+        glyphs_held_sc.v = 2.0
+        glyphs_held_shape_sc.v = 3.0
+        let full = lp_parity_evict_mono()
+        held_stale = match text_cache.glyphs.get(key) {
+          Some(g1) => full > 0 && g1.u == g0.u && g1.v == g0.v
+          Option::None => false
+        }
+      }
+    }
+    _ => ()
+  }
+  glyphs_held_shape_sc.v = save_sh
+  glyphs_held_sc.v = save_s
+  words_zoom.v = save_z
+  t.dispose()
+  debug_assert(setup_ok && recorded_base == 2.0 && held_same && !held_stale, "inline stale DPI check failed: ok=\{setup_ok} base=\{recorded_base} same=\{held_same} stale=\{held_stale}")
+}
+
+///|
+/// Counts visible shape tiles presented in the current frame (atlas tile `kind 11` with non-zero rect, or big fill `kind 18`).
+fn lp_parity_visible_tiles(t : Tester) -> Int {
+  let d = t.presented_instances()
+  let mut n = 0
+  for k in 0..<(d.length() / inst_size) {
+    let b = k * inst_size
+    if d[b + 11] > 0.0f && (d[b + 5] == 18.0f || (d[b + 5] == 11.0f && d[b + 14] > 0.0f && d[b + 15] > 0.0f)) { n += 1 }
+  }
+  n
+}
+
+///|
+/// Summarizes shape instances drawn at the trailing nested box region for diagnostics.
+fn lp_parity_old_region(t : Tester) -> String {
+  let d = t.presented_instances()
+  let out : Array[String] = []
+  for k in 0..<(d.length() / inst_size) {
+    let b = k * inst_size
+    if (d[b + 5] == 11.0f || d[b + 5] == 18.0f) && d[b] > 200.0f && d[b + 1] > 200.0f && d[b + 2] > 10.0f {
+      out.push("kind \{d[b + 5].to_int()} alpha \{d[b + 11]}")
+    }
+  }
+  if out.is_empty() { "nothing" } else { out.join(", ") }
+}
+
+///|
+/// Regression: replacing `.shapes` across many panels in one frame on a tight atlas must release old tiles before eviction and repaint.
+fn lp_parity_chart_grid_compact(cols : Int, rows : Int, pages : Int, use_side : Int, scale : Double, series : Int) -> Unit {
+  hostapi::set_atlas_page_use(use_side)
+  // Stage 0 keeps Tester::tree's initial frame empty so `atlas_pages_most(pages)` takes effect before allocation.
+  let step = signals::broadcast_signal(0)
+  let cell = 24.0
+  let w = cols.to_double() * cell + 8.0
+  let h = rows.to_double() * cell + 8.0
+  let t = Tester::tree(fn(root) {
+    root.size(w, h).box(fn(page) {
+      page.over_xy(0.0, 0.0).size(w, h).ground(0xF7F8FAFFL)
+      for i in 0..<(cols * rows) {
+        page.box(fn(panel) {
+          panel.over_xy((i % cols).to_double() * cell, (i / cols).to_double() * cell).size(cell - 2.0, cell - 2.0).ground(0xFFFFFFFFL)
+          panel.box(fn(chart) {
+            let cw = 12.0
+            let ch = 12.0
+            chart.over_xy(4.0, 4.0).size(cw, ch).shapes(fn() {
+              let at = step.get()
+              if at == 0 {
+                return []
+              }
+              let out : Array[paint::Shape] = []
+              for s in 0..<series {
+                let pts : Array[Double] = []
+                for j in 0..=16 {
+                  let u = (j + at * 4).to_double() * 0.25 * (1.0 + 0.13 * ((i * 5 + s * 3) % 7).to_double())
+                  pts.push(j.to_double() * cw / 16.0)
+                  pts.push(ch * (0.5 + 0.30 * (u + i.to_double() + s.to_double() * 1.7).sin() + 0.18 * (u * 3.1).sin()))
+                }
+                out.push(paint::shape_of([(pts, false)], stroke=0x2F6FEDFFL, width=1.25))
+              }
+              out
+            })
+          })
+        })
+      }
+    })
+  }, w=w, h=h, scale=scale)
+  t.atlas_pages_most(pages)
+  t.frame()
+  step.set(1)
+  t.run_as_host(16.0, skip_unasked=true)
+  let want = lp_parity_visible_tiles(t)
+  let short0 = paint_faults.v.short
+  let r0 = journal_atlas_resets_short.v
+  step.set(2)
+  t.run_as_host(16.0, skip_unasked=true)
+  let now = lp_parity_visible_tiles(t)
+  let short = paint_faults.v.short
+  t.run_as_host(16.0, skip_unasked=true)
+  let next = lp_parity_visible_tiles(t)
+  let restarts = journal_atlas_resets_short.v - r0
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(!short0 && want == cols * rows * series, "setup: want=\{want} expect=\{cols * rows * series} short=\{short0}")
+  debug_assert(
+    now == want && !short && restarts == 0,
+    "\{cols * rows} panels of \{series} lines (\{pages}p@\{use_side}): frame showed \{now}/\{want} tiles, short=\{short}, next=\{next}/\{want}, restarts=\{restarts}",
+  )
+}
+
+///|
+test "last_paint releases replaced chart shapes before repaint: 12 panels of 1 line on 1-page compact atlas" {
+  lp_parity_chart_grid_compact(4, 3, 1, 128, 2.0, 1)
+}
+
+///|
+test "last_paint releases replaced chart shapes before repaint: 12 panels of 2 lines on 2-page compact atlas" {
+  lp_parity_chart_grid_compact(4, 3, 2, 128, 2.0, 2)
+}
+
+///|
+fn lp_parity_nested_shape_compact(how : String) -> Unit {
+  hostapi::set_atlas_page_use(128)
+  let go = signals::broadcast_signal(false)
+  // On a 128x128 page at 2x, the initial 54pt nested shape (~110px) occupies its own shelf/plot
+  // so none of the next frame's 14pt icons (~30px, 4x4=16 slots) share its shelf (matching a
+  // full-plot nested shape on the default atlas). With `old` unpinned before eviction, all 16 fit
+  // on the same frame with zero restarts.
+  let many = if how == "replaced" { 15 } else { 16 }
+  let t = Tester::tree(fn(root) {
+    root.size(280.0, 280.0)
+    for i in 0..<many {
+      root.box(fn(icon) {
+        icon.over_xy((i % 4).to_double() * 24.0, (i / 4).to_double() * 24.0).size(15.0, 15.0).shapes(fn() {
+          if !go.get() {
+            []
+          } else {
+            [paint::shape_of([([0.0, 0.0, 14.0, (i / 4).to_double() * 0.5, 3.0 + (i % 4).to_double() * 0.5, 14.0], true)], fill=0x116677FFL)]
+          }
+        })
+      })
+    }
+    root.box(fn(wrap) {
+      wrap.over_xy(210.0, 210.0).size(58.0, 58.0).box(fn(icon) {
+        icon.size(56.0, 56.0).ground(0xFFFFFFFFL).shapes(fn() {
+          if !go.get() {
+            [paint::shape_of([([0.0, 0.0, 54.0, 0.0, 42.0, 54.0], true)], fill=0x228844FFL)]
+          } else if how == "replaced" {
+            [paint::shape_of([([0.0, 0.0, 14.0, 0.0, 4.0, 14.0], true)], fill=0x228844FFL)]
+          } else {
+            []
+          }
+        })
+      })
+    })
+  }, w=280.0, h=280.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  t.run_as_host(16.0, skip_unasked=true)
+  let first = lp_parity_visible_tiles(t)
+  let r0 = journal_atlas_resets_short.v
+  let parted : Array[String] = []
+  looks_fail_catch.v = Some(parted)
+  go.set(true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let now = lp_parity_visible_tiles(t)
+  let was = lp_parity_old_region(t)
+  let short = paint_faults.v.short
+  t.run_as_host(16.0, skip_unasked=true)
+  let next = lp_parity_visible_tiles(t)
+  let then = lp_parity_old_region(t)
+  let restarts = journal_atlas_resets_short.v - r0
+  looks_fail_catch.v = None
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  let want = if how == "replaced" { many + 1 } else { many }
+  debug_assert(first == 1, "setup: first=\{first}")
+  debug_assert(
+    now == want && !short && restarts == 0 && parted.is_empty(),
+    "nested shape \{how} with \{many} new shapes: frame showed \{now}/\{want} (old region: \{was}), short=\{short}, next=\{next}/\{want} (\{then}), restarts=\{restarts}, parted=\{parted.join("; ")}",
+  )
+}
+
+///|
+test "last_paint releases nested shape replaced beside new shapes on compact 1-page atlas" {
+  lp_parity_nested_shape_compact("replaced")
+}
+
+///|
+test "last_paint releases nested shape emptied with ground kept beside new shapes on compact 1-page atlas" {
+  lp_parity_nested_shape_compact("emptied")
+}
+
+///|
+/// Regression: clearing `.shapes` on a node with `.ground` kept must release the old shape tile before its sibling
+/// word allocates on the same frame, without stalling until a later unrelated ground update.
+test "last_paint releases emptied shape beside word on one-plot atlas so word renders immediately" {
+  hostapi::set_atlas_page_use(hostapi::atlas_plot)
+  let tick = signals::broadcast_signal(false)
+  let show_shape = signals::signal(true)
+  let msg = signals::signal("")
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 400.0).box(fn(card) {
+      card.over_xy(0.0, 0.0).size(300.0, 120.0)
+      card.ground(fn() { if tick.get() { 0x112233FFL } else { 0x557799FFL } })
+      card.scale(1.5, about=view::Pivot::At(0.0, 0.0)).words(msg, look=view::words_plain)
+      card.shapes(fn() { if show_shape.get() { [paint::shape_of([([2.0, 2.0, 18.0, 2.0, 18.0, 16.0, 2.0, 16.0], true)], fill=0x228844FFL)] } else { [] } })
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.glyph_box(250.0, 250.0)
+  let words = fn() {
+    let d = t.presented_instances()
+    let mut n = 0
+    for k in 0..<(d.length() / inst_size) {
+      let b = k * inst_size
+      if d[b + 5] == 1.0f && d[b + 11] > 0.0f && d[b + 14] > 0.0f { n += 1 }
+    }
+    n
+  }
+  t.frame()
+  tick.set(true)
+  msg.set("字")
+  t.run_as_host(16.0, skip_unasked=true)
+  show_shape.set(false)
+  tick.set(false)
+  t.run_as_host(16.0, skip_unasked=true)
+  let now = words()
+  for _ in 0..<20 { t.run_as_host(16.0, skip_unasked=true) }
+  let later = words()
+  tick.set(true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let after = words()
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(now == 1 && later == 1, "word after shape cleared: now=\{now}, later=\{later}, after=\{after}")
+}
+
+///|
+/// Regression: bulk-emptying `.shapes` on grounded cards from an overflowing compact atlas must immediately free room
+/// so the new icon and all remaining unchanged pictures render without locking into `too_much`.
+test "last_paint releases bulk emptied card shapes on overflowing compact atlas so remaining tiles render" {
+  hostapi::set_atlas_page_use(128)
+  // Stage 0 keeps Tester::tree's initial frame empty so `atlas_pages_most(1)` takes effect before allocation.
+  let step = signals::broadcast_signal(0)
+  let tri = fn(i : Int, size : Double) -> paint::Shape {
+    paint::shape_of([([0.0, 0.0, size, (i / 4).to_double() * 0.5, size * 0.25 + (i % 4).to_double() * 0.5, size], true)], fill=0x116677FFL)
+  }
+  let t = Tester::tree(fn(root) {
+    root.size(260.0, 260.0).box(fn(page) {
+      page.over_xy(0.0, 0.0).size(260.0, 260.0)
+      page.box(fn(chip) { chip.over_xy(210.0, 4.0).size(10.0, 10.0).shapes(fn() { if step.get() == 2 { [tri(3, 9.0)] } else { [] } }) })
+      for i in 0..<18 {
+        page.box(fn(card) {
+          card.over_xy((i % 5).to_double() * 24.0, (i / 5).to_double() * 24.0 + 30.0).size(15.0, 15.0).ground(0xEEEEEEFFL).shapes(fn() { if step.get() == 1 { [tri(i, 14.0)] } else { [] } })
+        })
+      }
+      for m in 0..<2 {
+        page.box(fn(mark) { mark.over_xy(4.0 + m.to_double() * 14.0, 4.0).size(10.0, 10.0).shapes(fn() { if step.get() >= 1 { [tri(40 + m, 9.0)] } else { [] } }) })
+      }
+      for j in 0..<4 {
+        page.box(fn(pic) { pic.over_xy(j.to_double() * 24.0, 210.0).size(15.0, 15.0).shapes(fn() { if step.get() >= 1 { [tri(j + 80, 14.0)] } else { [] } }) })
+      }
+    })
+  }, w=260.0, h=260.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  step.set(1)
+  for _ in 0..<8 { t.run_as_host(16.0, skip_unasked=true) }
+  let before = lp_parity_visible_tiles(t)
+  step.set(2)
+  t.run_as_host(16.0, skip_unasked=true)
+  let now = lp_parity_visible_tiles(t)
+  for _ in 0..<60 { t.run_as_host(1000.0, skip_unasked=true) }
+  let later = lp_parity_visible_tiles(t)
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(before > 7 && before < 24, "setup: before=\{before}")
+  debug_assert(now == 7 && later == 7, "after cards cleared: now=\{now}/7, later=\{later}/7")
+}
+
+// Content drawn from masks of the glyph atlas other than by `View::shapes`, or masks made again without `.shapes`
+// being written, must yield in place once no dead slot remains.
+
+///|
+fn changed_masks_masks(t : Tester) -> Int {
+  let d = t.presented_instances()
+  let mut n = 0
+  for k in 0..<(d.length() / inst_size) {
+    let b = k * inst_size
+    if d[b + 5] == 11.0f && d[b + 11] > 0.0f && d[b + 14] > 0.0f && d[b + 15] > 0.0f { n += 1 }
+  }
+  n
+}
+
+///|
+fn changed_masks_all(seen : Array[Int], want : Int) -> Bool {
+  for n in seen { if n != want { return false } }
+  true
+}
+
+///|
+fn changed_masks_said(seen : Array[Int]) -> String {
+  let out : Array[String] = []
+  for n in seen { out.push("\{n}") }
+  out.join(", ")
+}
+
+///|
+fn changed_masks_noise(a : Int, b : Int, c : Int, d : Int) -> Double {
+  let z = (a * 7919 + b * 104729 + c * 1299709 + d * 15485863) % 1000003
+  ((z * 48271) % 1000003).to_double() / 1000003.0
+}
+
+///|
+fn changed_masks_board(series : Int, clear_first : Bool) -> (Int, Array[Int], Int, Int) {
+  let data = signals::broadcast_signal(1)
+  let (w, h, gap) = (1920.0, 1080.0, 16.0)
+  let pw = (w - gap * 5.0) / 4.0
+  let ph = (h - gap * 4.0) / 3.0
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root) {
+    root.size(w, h).ground(0xF7F8FAFFL)
+    for i in 0..<12 {
+      root.box(fn(panel) {
+        panel.over_xy(gap + (i % 4).to_double() * (pw + gap), gap + (i / 4).to_double() * (ph + gap)).size(pw, ph).ground(0xFFFFFFFFL)
+        panel.box(fn(title) { title.over_xy(12.0, 8.0).size(pw - 24.0, 18.0).words("panel \{i}", look=view::words_plain) })
+        panel.box(fn(chart) {
+          let (cw, ch) = (pw - 24.0, ph - 44.0)
+          ids.push(chart.id())
+          chart.over_xy(12.0, 32.0).size(cw, ch).lines(fn() {
+            let k = data.get()
+            let out : Array[paint::Line] = []
+            for s in 0..<series {
+              let pts : Array[(Double, Double)] = []
+              for j in 0..<300 {
+                let wave = 0.28 * ((j + 7 * k).to_double() * 0.05 + s.to_double() + i.to_double() * 0.3).sin()
+                pts.push((j.to_double() * cw / 299.0, ch * (0.5 + wave + 0.12 * (changed_masks_noise(i, s, j, k) - 0.5))))
+              }
+              out.push(paint::line(pts, width=2.0, color=0x2F6FEDB0L))
+            }
+            out
+          })
+        })
+      })
+    }
+  }, w=w, h=h, scale=2.0)
+  t.frame()
+  t.run_as_host(16.0, skip_unasked=true)
+  let rest = changed_masks_masks(t)
+  let r0 = journal_atlas_resets_short.v
+  let seen : Array[Int] = []
+  for k in 0..<4 {
+    data.set(k + 2)
+    if clear_first {
+      for id in ids {
+        last_paint_clear_tiles_at(id.at, id.gen)
+      }
+    }
+    t.run_as_host(16.0, skip_unasked=true)
+    seen.push(changed_masks_masks(t))
+    t.run_as_host(984.0, skip_unasked=true)
+  }
+  let restarts = journal_atlas_resets_short.v - r0
+  let pages = t.atlas_pages().0
+  t.dispose()
+  (rest, seen, restarts, pages)
+}
+
+///|
+test "last_paint releases replaced mask tiles: 12 panels of 3 translucent lines on default atlas" {
+  let (rest, seen, restarts, pages) = changed_masks_board(3, false)
+  debug_assert(rest == 72, "setup: \{rest} pieces at rest")
+  debug_assert(
+    changed_masks_all(seen, rest) && restarts == 0,
+    "of \{rest} pieces the frames of new data showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times, \{pages} pages",
+  )
+}
+
+///|
+test "last_paint releases replaced mask tiles: 12 panels of 2 translucent lines stay within 4 pages" {
+  let (rest, seen, restarts, pages) = changed_masks_board(2, false)
+  debug_assert(
+    rest == 48 && changed_masks_all(seen, rest) && restarts == 0 && pages <= 4,
+    "of \{rest} pieces the frames of new data showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times, \{pages} pages",
+  )
+}
+
+///|
+test "last_paint releases replaced mask tiles control: 12 panels of 3 lines with old masks cleared" {
+  let (rest, seen, restarts, pages) = changed_masks_board(3, true)
+  debug_assert(
+    rest == 72 && changed_masks_all(seen, rest) && restarts == 0,
+    "of \{rest} pieces the frames of new data showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times, \{pages} pages",
+  )
+}
+
+///|
+fn changed_masks_small(how : String, n : Int) -> (Array[Int], Int) {
+  hostapi::set_atlas_page_use(128)
+  let step = signals::broadcast_signal(0)
+  let t = Tester::tree(fn(root) {
+    root.size(200.0, 200.0).box(fn(page) {
+      page.over_xy(0.0, 0.0).size(200.0, 200.0)
+      for i in 0..<n {
+        page.box(fn(icon) {
+          icon.over_xy((i % 4).to_double() * 24.0 + 4.0, (i / 4).to_double() * 24.0 + 4.0).size(18.0, 18.0)
+          if how == "drawings" {
+            icon.words_runs(fn() {
+              let k = step.get()
+              if k == 0 { return [] }
+              let mark = text::InlineDrawing::{ width: 0.86 + 0.01 * k.to_double(), height: 0.9, baseline: 0.8, paths: [[([0.02, 0.02, 0.84, 0.02 + 0.01 * i.to_double(), 0.84, 0.86, 0.02, 0.84 + 0.01 * k.to_double()], true)]], words: [] }
+              [text::span("+", drawing=Some(mark), color=0x008844FFL)]
+            }, look=view::WordsLook::{ ..view::words_plain, size: 16.0, line: 18.0 })
+          } else {
+            icon.ground(fn() { 0xF0F0F0FFL + (step.get() * 256).to_int64() })
+            icon.offset(fn() { (step.get().to_double() * 0.13, 0.0) })
+            icon.shapes(fn() {
+              if step.get() == 0 { return [] }
+              [paint::shape_of([([0.0, 0.0, 13.8, 0.05 * i.to_double(), 3.0 + 0.05 * i.to_double(), 14.0], true)], fill=0x116677FFL)]
+            })
+          }
+        })
+      }
+    })
+  }, w=200.0, h=200.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let r0 = journal_atlas_resets_short.v
+  let seen : Array[Int] = []
+  for k in 0..<6 {
+    step.set(k + 1)
+    t.run_as_host(16.0, skip_unasked=true)
+    seen.push(changed_masks_masks(t))
+  }
+  let restarts = journal_atlas_resets_short.v - r0
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  (seen, restarts)
+}
+
+///|
+test "last_paint releases replaced mask tiles: 8 inline drawings made anew on one small page" {
+  let (seen, restarts) = changed_masks_small("drawings", 8)
+  debug_assert(
+    changed_masks_all(seen, 8) && restarts == 0,
+    "of 8 drawings each frame showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times",
+  )
+}
+
+///|
+test "last_paint releases replaced mask tiles: 12 icons ground change with subpixel move on one small page" {
+  let (seen, restarts) = changed_masks_small("moved", 12)
+  debug_assert(
+    changed_masks_all(seen, 12) && restarts == 0,
+    "of 12 icons each frame showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times",
+  )
+}
+
+///|
+test "last_paint releases replaced mask tiles: one node of 10 shapes subpixel move on one small page" {
+  hostapi::set_atlas_page_use(128)
+  let step = signals::broadcast_signal(0)
+  let t = Tester::tree(fn(root) {
+    root.size(200.0, 200.0).box(fn(chart) {
+      chart.over_xy(20.0, 20.0).size(100.0, 100.0).offset(fn() { (step.get().to_double() * 0.13, 0.0) })
+      let marks : Array[paint::Shape] = []
+      for i in 0..<10 {
+        let x = (i % 4).to_double() * 18.0
+        let y = (i / 4).to_double() * 18.0
+        marks.push(paint::shape_of([([x, y, x + 14.0, y + (i / 4).to_double() * 0.5, x + 3.0 + (i % 4).to_double() * 0.5, y + 14.0], true)], fill=0x116677FFL))
+      }
+      chart.shapes(marks)
+    })
+  }, w=200.0, h=200.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let r0 = journal_atlas_resets_short.v
+  let seen : Array[Int] = []
+  for k in 0..<6 {
+    step.set(k + 1)
+    t.run_as_host(16.0, skip_unasked=true)
+    seen.push(changed_masks_masks(t))
+  }
+  let restarts = journal_atlas_resets_short.v - r0
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(
+    changed_masks_all(seen, 10) && restarts == 0,
+    "of 10 shapes each frame showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times",
+  )
+}
+
+///|
+test "last_paint releases replaced mask tiles: 6 chips wrapped over two lines on one small page" {
+  hostapi::set_atlas_page_use(128)
+  let step = signals::broadcast_signal(0)
+  let t = Tester::tree(fn(root) {
+    root.size(400.0, 100.0).box(fn(page) {
+      page.over_xy(0.0, 0.0).size(400.0, 100.0)
+      for i in 0..<6 {
+        page.box(fn(chip) {
+          chip.over_xy(i.to_double() * 44.0 + 4.0, 4.0).size(26.0, 40.0)
+          chip.words_runs(fn() {
+            let k = step.get()
+            if k == 0 { return [] }
+            let g = text::ground(room=0.2, height=1.2, corner=0.2 + 0.01 * k.to_double() + 0.003 * i.to_double(), breaks=text::GroundBreak::Torn, wrap=true)
+            [text::span("abcd efgh", bg=0x33AA5560L, ground=Some(g))]
+          }, look=view::WordsLook::{ ..view::words_plain, size: 8.0, line: 12.0 })
+        })
+      }
+    })
+  }, w=400.0, h=100.0, scale=2.0)
+  t.atlas_pages_most(1)
+  t.frame()
+  let r0 = journal_atlas_resets_short.v
+  let seen : Array[Int] = []
+  for k in 0..<6 {
+    step.set(k + 1)
+    t.run_as_host(16.0, skip_unasked=true)
+    seen.push(changed_masks_masks(t))
+  }
+  let restarts = journal_atlas_resets_short.v - r0
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+  debug_assert(
+    changed_masks_all(seen, 12) && restarts == 0,
+    "of 12 pieces of ground each frame showed [\{changed_masks_said(seen)}], the atlas started over \{restarts} times",
+  )
+}
