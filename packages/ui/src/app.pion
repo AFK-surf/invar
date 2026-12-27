@@ -2010,6 +2010,31 @@ fn frame_at_press() -> Unit {
 }
 
 ///|
+fn pointer_touch_slots_update(kind : Int, button : Int) -> Unit {
+  if kind == 0 {
+    pointer_touch_slots.v = pointer_touch_slots.v | 1
+  } else if kind == 2 || kind == 19 {
+    pointer_touch_slots.v = pointer_touch_slots.v & (0x7fffffff ^ 1)
+  } else if kind == 4 {
+    pointer_touch_slots.v = pointer_touch_slots.v | 2
+  } else if kind == 6 || kind == 8 {
+    pointer_touch_slots.v = pointer_touch_slots.v & (0x7fffffff ^ 2)
+  } else if kind == 15 {
+    if !pointer_extra_down.contains(button) {
+      pointer_extra_down.push(button)
+    }
+  } else if kind == 17 {
+    pointer_extra_down_remove(button)
+  } else if kind == 18 {
+    pointer_extra_down_remove(button)
+    pointer_touch_slots.v = 0
+  } else if kind == 3 {
+    pointer_touch_slots.v = 0
+    pointer_extra_down.clear()
+  }
+}
+
+///|
 /// A pointer's event, with the keys held as it went down (0 for an event other than a press), and what it came from
 /// where the host says (`by`: 1 a finger, 0 a mouse or a pen; the hand of the moment from it on: pointing). `more`: a
 /// move (1, 5) with more samples of the same batch after it (touches.pion), taken at its moment but not laid out.
@@ -2024,38 +2049,48 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   let moved = kind == 1 || kind == 5 || kind == 16
   let may_release = kind == 2 || kind == 3 || kind == 6 || kind == 8 || kind == 17 || kind == 18 || kind == 19
   let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
-  if by == 1 {
-    if kind == 0 {
-      pointer_touch_slots.v = pointer_touch_slots.v | 1
-    } else if kind == 2 || kind == 19 {
-      pointer_touch_slots.v = pointer_touch_slots.v & (0x7fffffff ^ 1)
-    } else if kind == 4 {
-      pointer_touch_slots.v = pointer_touch_slots.v | 2
-    } else if kind == 6 || kind == 8 {
-      pointer_touch_slots.v = pointer_touch_slots.v & (0x7fffffff ^ 2)
-    } else if kind == 15 {
-      if !pointer_extra_down.contains(button) {
-        pointer_extra_down.push(button)
-      }
-    } else if kind == 17 {
-      pointer_extra_down_remove(button)
-    } else if kind == 18 {
-      pointer_extra_down_remove(button)
-      pointer_touch_slots.v = 0
-    } else if kind == 3 {
-      pointer_touch_slots.v = 0
-      pointer_extra_down.clear()
+  if by == 1 && view_window_held_source.v >= 0 && (kind != 0 || pointer_touch_slots.v != 0 || !pointer_extra_down.is_empty()) {
+    pointer_touch_slots_update(kind, button)
+    if taping() && !view_losing_focus.v {
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
     }
+    if may_release {
+      idle_resume_after_hand(was_down)
+    }
+    return
+  }
+  if by == 1 {
+    pointer_touch_slots_update(kind, button)
   } else {
     if kind == 0 {
       let b = if button >= 0 && button < 30 { button } else { 0 }
       pointer_buttons_down.v = pointer_buttons_down.v | (1 << b)
     } else if kind == 2 {
-      let b = if button >= 0 && button < 30 { button } else { 0 }
-      pointer_buttons_down.v = pointer_buttons_down.v & (0x7fffffff ^ (1 << b))
+      if platform() == 4 {
+        pointer_buttons_down.v = 0
+      } else {
+        let b = if button >= 0 && button < 30 { button } else { 0 }
+        pointer_buttons_down.v = pointer_buttons_down.v & (0x7fffffff ^ (1 << b))
+      }
     } else if kind == 3 {
       pointer_buttons_down.v = 0
     }
+  }
+  if pointer_is_foreign_to_active_hold(kind, button, by) {
+    if by != 1 && (kind == 1 || kind == 2 || kind == 3) {
+      match view_app.v {
+        Some(tree) if tree.buttons_holding() =>
+        view_event(fn() { view_buttons_took(kind, x, y, button, by=by) |> ignore }, what="pointer", input=kind != 1, more=more)
+        _ => ()
+      }
+    }
+    if taping() && !view_losing_focus.v {
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+    }
+    if may_release {
+      idle_resume_after_hand(was_down)
+    }
+    return
   }
   if kind == 0 {
     frame_at_press()
@@ -2077,15 +2112,17 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
     (Some(tree), Some(.Dragging(id))) => tree.claims_scroll(id)
     _ => false
   })
-  view_event_said(fn() { pointing_said_by_host(by) }, fn() {
-    pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched)
-    if moved && (by == 1 || (by < 0 && pointing() is Pointing::Finger)) {
-      match (view_app.v, view_held.v) {
-        (Some(tree), Some(.Dragging(id))) if tree.claims_scroll(id) => tree.defer_event_settle()
-        _ => ()
+  view_with_hold_guard(pointer_hold_guard_mode(kind, button), x, y, fn() {
+    view_event_said(fn() { pointing_said_by_host(by) }, fn() {
+      pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched)
+      if moved && (by == 1 || (by < 0 && pointing() is Pointing::Finger)) {
+        match (view_app.v, view_held.v) {
+          (Some(tree), Some(.Dragging(id))) if tree.claims_scroll(id) => tree.defer_event_settle()
+          _ => ()
+        }
       }
-    }
-  }, what="pointer", input=!batched && !defer_scroll_drag, more=more)
+    }, what="pointer", input=!batched && !defer_scroll_drag, more=more)
+  })
   if may_release {
     idle_resume_after_hand(was_down)
   }
@@ -2100,6 +2137,7 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
   let by = by.unwrap_or(-1)
   let more = more.unwrap_or(false)
   let batched = batched.unwrap_or(false)
+  view_ensure_last_win_state()
 
   // (where the pointer, a mouse's or a finger's, last was: where a column's keys go, as an old view's list's did by
   // Ctx's px and py, @view's scroll_keys.pion)
@@ -2181,7 +2219,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
 
   // (the secondary or middle button on what takes them whole, down to up (View::on_buttons): its alone, no menu's nor
   // a press's; a middle button nothing takes, nothing; a move told it too, while one is held on it, and on as ever)
-  if view_buttons_took(kind, x, y, button) {
+  if view_buttons_took(kind, x, y, button, by=by) {
     if kind == 0 {
       menu_taken()
     }
@@ -2198,7 +2236,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   view_point_said(kind, x, y)
   // (what the tree made once routes elsewhere than to the old view (a press on a node of its own, one outside the old
   // view's island) is no input of the old view's: taped alone, view_host.pion)
-  if (kind <= 3 || view_holds()) && view_pointer(kind, x, y, button, mods=mods, brings=!batched, more=more) {
+  if (kind <= 3 || view_holds()) && view_pointer_by(kind, x, y, button, mods=mods, brings=!batched, more=more, by=by) {
     if !more {
       view_pointed(bring=moved)
     }
@@ -2388,11 +2426,13 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     c.bar_pointer(-1.0, -1.0)
     return
   }
-  if button == 2 {
-    if kind == 0 {
+  if button == 2 || button == 3 {
+    if kind == 0 && button == 2 {
       c.secondary_press(x, y)
     }
-    return
+    if !(kind == 2 && platform() == 4 && c.down) {
+      return
+    }
   }
   c.px = x
   c.py = y
@@ -2819,7 +2859,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       }
     }
     // a tap wherever it lands (Ctx::tapped_anywhere), not a drag, not a press the app took
-    if !c.dragging && c.taken_at != c.press_at {
+    if c.down && !c.dragging && c.taken_at != c.press_at {
       c.tapped = Some((x, y))
       // (the window's tree told it too: what of it a tap anywhere lets go of)
       view_tapped_old()
@@ -2992,6 +3032,7 @@ fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit
   c.down = false
   c.dragging = false
   c.active = 0
+  c.taken_at = c.press_at
   second_ptr[2] = 0.0
 }
 
@@ -3332,6 +3373,7 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
 /// Staged pinch event routed into the window's tree (`phase`: 1 Began, 2 Changed, 3 Ended, 4 Cancelled).
 /// Returns true when claimed by a `View::on_pinch` handler; false falls back to the legacy wheel pinch path.
 fn on_pinch(phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> Bool {
+  view_ensure_last_win_state()
   let p = match phase {
     1 => view::PinchIs::Began
     2 => view::PinchIs::Changed
@@ -3410,6 +3452,7 @@ fn on_pinch(phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> 
 /// Whether a node of the window's tree's took it (an old view's or a back gesture's: no). `unlaid`: a sample going on
 /// with a wheel burst (on_wheel's), the tree taken where the last frame laid it (view_wheel).
 fn on_wheel_now(x : Double, y : Double, dx : Double, dy : Double, phase : Int, unlaid~ : Bool = false) -> Bool {
+  view_ensure_last_win_state()
   // (a trackpad's two fingers swept right where nothing scrolls that way: back, wheel_back.pion; a wheel handler under
   // it has first refusal and receives both deltas, just as with any other wheel)
   if wheel_back_take(x, y, dx, dy, phase, unlaid~) {
@@ -3654,6 +3697,7 @@ fn on_key(code : Int, said : Int) -> Unit {
 
 ///|
 fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
+  view_ensure_last_win_state()
   sync_ctx_focus_from_tree()
   // Code 0 is the host's modifier change, not a key for a field or shortcut. Ordinary keys also carry their
   // modifiers, so a key received after focus returns corrects the state before it is acted on.
@@ -4243,12 +4287,17 @@ fn app_state_is(s : Int) -> Unit {
 
 ///|
 fn on_app_state(s : Int) -> Unit {
+  let ignored = match driver.v {
+    Some(d) => !d.takes_state
+    Option::None => false
+  }
+  let guard_mode = if !ignored && window_loses_focus(window_now.now, s, app_state.v) { 2 } else { 0 }
   // (one event, at its own moment: view_host.pion)
-  view_event(fn() {
-    // Mobile hosts report window focus through app state.
-    if (s & 2) == 0 { g().space_held.set(false) }
-    on_app_state_now(s)
-  }, what="app-state")
+  view_with_hold_guard(guard_mode, 0.0, 0.0, fn() {
+    view_event(fn() {
+      on_app_state_now(s)
+    }, what="app-state")
+  })
 }
 
 ///|
@@ -4280,31 +4329,26 @@ fn app_state_taken(s : Int) -> Unit {
   // (each window's own first: the host tells the app's state again as only which window is shown or in front changes,
   // the app's the same, window_state.pion)
   window_states_refresh()
-  // (a sweep of the wheel in a window no longer in front called off, the app's state the same or not)
-  view_sweeps_lost(s)
-  if s == app_state.v {
-    return
-  }
-  let was_shown = (app_state.v & 1) != 0
+  let prev_app = app_state.v
+  let changed = s != prev_app
+  let was_shown = (prev_app & 1) != 0
   let now_shown = (s & 1) != 0
-  let was_awake = (app_state.v & 5) != 0
+  let was_awake = (prev_app & 5) != 0
   let now_awake = (s & 5) != 0
-  journal_away.v = !now_shown
-  // (true falling edge to not shown: the window thread's interval closed as the event that said so ends, journal.pion)
-  if was_shown && !now_shown {
-    journal_hidden.v = true
-    g().trim_images_pressure()
+  if changed {
+    journal_away.v = !now_shown
+    // (true falling edge to not shown: the window thread's interval closed as the event that said so ends, journal.pion)
+    if was_shown && !now_shown {
+      journal_hidden.v = true
+      g().trim_images_pressure()
+    }
+    app_state_is(s)
   }
-  app_state_is(s)
-  // (no longer in front: the fingers down called off, all of it (touches.pion); a finger held on the window's tree let
-  // go of now)
-  if (s & 2) == 0 {
-    touches_off()
-    view_hold_lost()
-    // (and what the old views hold of their own that is no finger: a back gesture, a press of the pointer's)
-    view_captures_off(view_moment(), fn(_) { true })
-    // (and a secondary or middle button held on a node of a window's tree: its up goes to whatever is in front now)
-    view_buttons_lost()
+  // (every window losing front, key, or visibility releases its active holds, contacts, Space modifier, captures,
+  // buttons, sweeps, and pinches; front windows and unrelated shown non-front panels keep their own)
+  view_sweeps_lost(s, prev_app)
+  if !changed {
+    return
   }
   match app_change.v {
     Some(f) => f((s & 1) != 0, (s & 2) != 0)

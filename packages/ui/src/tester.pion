@@ -298,6 +298,9 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   notices_reset()
   hand_reset()
   view_press_cancelled.v = false
+  view_window_held_source.v = -1
+  view_losing_focus.v = false
+  view_last_win_state.v = -1
   frame_end_sets.v = -1
   frame_quiet.v = false
   corners_hold.v = true

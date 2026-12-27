@@ -185,6 +185,10 @@ fn touches_off() -> Unit {
   // A frame after the app returns is not an answer to a touch from before it left the foreground.
   perf_touch_at.v = -1.0
   if touch_down[0] || touch_down[1] || !touch_extra.is_empty() {
+    if view_window_held_source.v >= 0 {
+      touches_forget()
+      return
+    }
     let id = if touch_down[0] {
       touch_slots[0]
     } else if touch_down[1] {
@@ -210,6 +214,20 @@ fn touches_off() -> Unit {
 /// first, then what it comes to worked out and taken as the app's pointer's, in the same event (what was due never
 /// sees a finger not down yet, nor misses one that is). `phase` 4: moved, more of its batch after it.
 fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
+  let more = phase == 4
+  let phase = if more { 1 } else { phase }
+  let first = touch_down[0] && touch_slots[0] == id
+  let second = touch_down[1] && touch_slots[1] == id
+  let extra = collections::arr_iter(touch_extra).any(fn(e) { e.0 == id })
+  let known = first || second || extra
+  if phase != 0 && !known && (more || !moves_batched.v) {
+    if phase == 1 && event_depth.v == 0 && !frame_running.v {
+      let start = work_now()
+      let c0 = work_thread_cpu()
+      journal_event("touch-move", start, c0=c0)
+    }
+    return
+  }
   let may_release = phase == 2 || phase == 3
   let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
   let saved_woke = if may_release && outside_event_woke.v < 0 {
@@ -217,12 +235,27 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
   } else {
     Option::None
   }
-  let more = phase == 4
-  let phase = if more { 1 } else { phase }
-  if phase == 2 &&
-  ((touch_down[0] && touch_slots[0] == id) ||
-    (touch_down[1] && touch_slots[1] == id) ||
-    collections::arr_iter(touch_extra).any(fn(e) { e.0 == id })) {
+  let any_touch_down = touch_down[0] || touch_down[1] || !touch_extra.is_empty()
+  // (a foreign touch while a non-finger hold is active in this window must only maintain local touch slots;
+  // it must never enter view_with_hold_guard, tree.bring_to, view_event_said, or pointing_said_by_host(1))
+  if view_window_held_source.v >= 0 && (phase != 0 || any_touch_down) {
+    let (kind, extra_slot) = touch_kind_in(phase, id, view_wants_extra_fingers())
+    if kind >= 0 {
+      pointer_touch_slots_update(kind, extra_slot)
+      if taping() && !view_losing_focus.v {
+        input_taped("pointer", h_event_time(), pointer_args(kind, x, y, extra_slot, if kind == 0 { mods_held() } else { 0 }, 1, more))
+      }
+    }
+    if may_release {
+      idle_resume_after_hand(was_down)
+    }
+    match saved_woke {
+      Some(saved) => outside_woke_end(saved)
+      Option::None => ()
+    }
+    return
+  }
+  if phase == 2 && known {
     perf_touch_started()
   }
   // (a finger's, so as of its moment: pointer_in's)
@@ -232,27 +265,40 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
     2 => "touch-up"
     _ => "touch-off"
   }
-  view_event_said(fn() { pointing_said_by_host(1) }, fn() {
-    let (kind, extra_slot) = touch_kind_in(phase, id, view_wants_extra_fingers())
-    if kind >= 0 && kind <= 3 {
-      last_touch_x.v = x
-      last_touch_y.v = y
-    }
-    if kind >= 0 {
-      // (in this event: at its moment)
-      pointer_in(kind, x, y, extra_slot, if kind == 0 { mods_held() } else { 0 }, by=1, more=more)
-    } else if !more && moves_batched.v {
-      moves_batched.v = false
-      flush_deferred_sel_moves()
-      view_pointed(bring=true)
-      if taping() {
-        input_taped("pointer-flush", h_event_time(), [])
+  let guard_mode = match phase {
+    0 if touch_down[0] && !first => 2
+    1 if first => 1
+    2 if first && !touch_down[1] && touch_extra.is_empty() => 1
+    3 if known => 2
+    _ => 0
+  }
+  view_with_hold_guard(guard_mode, x, y, fn() {
+    view_event_said(fn() {
+      if phase == 0 || known {
+        pointing_said_by_host(1)
       }
-    }
-    if may_release {
-      idle_resume_after_hand(was_down)
-    }
-  }, what=what, more=more)
+    }, fn() {
+      let (kind, extra_slot) = touch_kind_in(phase, id, view_wants_extra_fingers())
+      if kind >= 0 && kind <= 3 {
+        last_touch_x.v = x
+        last_touch_y.v = y
+      }
+      if kind >= 0 {
+        // (in this event: at its moment)
+        pointer_in(kind, x, y, extra_slot, if kind == 0 { mods_held() } else { 0 }, by=1, more=more)
+      } else if !more && moves_batched.v {
+        moves_batched.v = false
+        flush_deferred_sel_moves()
+        view_pointed(bring=true)
+        if taping() {
+          input_taped("pointer-flush", h_event_time(), [])
+        }
+      }
+      if may_release {
+        idle_resume_after_hand(was_down)
+      }
+    }, what=what, more=more)
+  })
   match saved_woke {
     Some(saved) => outside_woke_end(saved)
     Option::None => ()

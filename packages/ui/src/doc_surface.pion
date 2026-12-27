@@ -3113,6 +3113,9 @@ fn doc_surface_held(sid : view::NodeId) -> Unit {
     return
   }
   guard !ds.touch_strayed && !ds.dragging && ds.touch_down is Some((x, y)) else { return }
+  if sv.tree.hold_guard_breaks(x, y, touch_slop()) {
+    return
+  }
   if utf16::len(ds.marked) > 0 {
     let m = ds.marked
     ds.marked = ""
@@ -3269,6 +3272,20 @@ fn doc_surface_tapped(ds : DocSurface) -> Unit {
   ds.redraw()
   if !building.v {
     c.sync_ime()
+  }
+}
+
+///|
+fn doc_surface_check_stray(pressed_id : view::NodeId, x : Double, y : Double) -> Unit {
+  guard doc_surface_hooks.v is Some(_) else { return }
+  guard doc_surface_of_node(pressed_id) is Some(ds) && !ds.dragging && !ds.touch_strayed else { return }
+  match ds.touch_down {
+    Some((x0, y0)) if (x - x0).abs() > touch_slop() || (y - y0).abs() > touch_slop() => {
+      ds.touch_strayed = true
+      (ds.touch_hold_off)()
+      ds.touch_hold_off = fn() { }
+    }
+    _ => ()
   }
 }
 

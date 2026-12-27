@@ -3689,6 +3689,9 @@ let view_touch_joined : signals::Ref[Bool] = signals::ref_new(false)
 let view_press_origin : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
 let view_press_moved : signals::Ref[Bool] = signals::ref_new(false)
 let view_press_cancelled : signals::Ref[Bool] = signals::ref_new(false)
+let view_window_held_source : signals::Ref[Int] = signals::ref_new(-1)
+let view_losing_focus : signals::Ref[Bool] = signals::ref_new(false)
+let view_last_win_state : signals::Ref[Int] = signals::ref_new(-1)
 
 let view_down_extra : collections::OrderedMap[Int, (Double, Double, Array[(Double, Double, Double)])] = collections::ordered_map_new()
 

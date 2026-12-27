@@ -1,0 +1,62 @@
+fn gesture_reentry_drop_case(mode : Int) -> Unit {
+  let hits : Array[String] = []
+  let nodes : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    nodes.push(root.box(fn(v) {
+      let remove = fn() {
+        if mode == 0 || mode == 2 {
+          root.drop(v)
+        } else {
+          v.on_drag(fn(_) { () }) |> ignore
+        }
+      }
+      v.width(200.0).height(100.0).gesture(
+        6.0,
+        held_first=fn(_) {
+          if mode < 2 {
+            remove()
+          }
+          false
+        },
+        press=fn(_) {
+          hits.push("press")
+          if mode >= 2 {
+            remove()
+          }
+        },
+        hold=(200.0, fn(_) { hits.push("hold") }),
+        tap=fn(_) { hits.push("tap") },
+      )
+      |> ignore
+    }))
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let id = nodes[0].id()
+  tree.drag_at(id, .Down, 35.0, 40.0, 10.0) |> ignore
+  tree.frame(300.0, 200.0, now=250.0)
+  tree.dispose()
+  let out = hits.join(",")
+  if out != (if mode < 2 { "" } else { "press" }) {
+    panic("drop=\{mode} callbacks=\{out}")
+  }
+}
+
+///|
+test "gesture lifetime: held_first dropping node cancels press and hold" {
+  gesture_reentry_drop_case(0)
+}
+
+///|
+test "gesture lifetime: held_first replacing drag cancels press and hold" {
+  gesture_reentry_drop_case(1)
+}
+
+///|
+test "gesture lifetime: press dropping node cancels hold" {
+  gesture_reentry_drop_case(2)
+}
+
+///|
+test "gesture lifetime: press replacing drag cancels hold" {
+  gesture_reentry_drop_case(3)
+}

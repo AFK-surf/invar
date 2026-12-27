@@ -1,0 +1,1192 @@
+import "text"
+import "view"
+
+fn stall_words_scroll(route : Int) -> (Int, Bool) {
+  let s = view::Scroll::new()
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = scroll_box(r, scroll=s, fn(col) {
+      col.box(fn(b) {
+        b.over(true).width(360.0).height(170.0)
+        words_picked(b)
+        b.box(fn(lead : view::View) {
+          lead
+          .width(320.0)
+          .height(60.0)
+          .words_runs([text::plain("Interfaces, redrawn. Pure Pion components.")], look=view::WordsLook::of(18.0, line=26.0))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      col.box(fn(spacer) { spacer.width(330.0).height(1800.0) }) |> ignore
+    })
+  }, w=390.0, h=630.0, platform=4, pointing=Pointing::Finger)
+  t.draw()
+  guard t.rect_of("Interfaces, redrawn.") is Some((wx, wy, _, _)) else {
+    t.dispose()
+    return (0, true)
+  }
+  let a = t.time()
+  let x = wx + 24.0
+  let y = wy + 12.0
+  let send = fn(k : Int, dy : Double, ms : Double) {
+    if route == 0 {
+      t.touch_at(k, x, y + dy, a + ms)
+    } else if route == 3 && k > 0 {
+      view_host_at(a + ms, fn() { view_pointer(k, x, y + dy, 0) |> ignore })
+    } else if route == 3 {
+      t.touch_at(k, x, y + dy, a + ms)
+    } else {
+      t.touch_raw(if k == 1 && route == 2 { 4 } else { k }, 30, x, y + dy, a + ms)
+    }
+  }
+  send(0, 0.0, 0.0)
+  // Stall >400ms long-press threshold, then swipe upward past touch_slop()
+  send(1, -25.0, 500.0)
+  send(1, -120.0, 520.0)
+  send(2, -120.0, 540.0)
+  t.frame_at(a + 580.0)
+  let scrolled = s.drawn_now().to_int()
+  let picked_word = t.picking() is Some(p) && p.finger
+  t.dispose()
+  (scrolled, picked_word)
+}
+
+test "touch scroll stall: swipe past slop after >400ms stall scrolls instead of selecting words" {
+  for route in [0, 1, 2, 3] {
+    let (scrolled, picked_word) = stall_words_scroll(route)
+    if scrolled <= 0 || picked_word {
+      panic("route=\{route}: expected scroll without word pick, got scrolled=\{scrolled} picked=\{picked_word}")
+    }
+  }
+}
+
+fn through_outcome(child : Bool, stage : Int, lower_delay : Double, lower_slop : Double, dx : Double) -> String {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().box(fn(u) {
+      u
+      .width(350.0)
+      .height(190.0)
+      .gesture(
+        lower_slop,
+        press=fn(d) { log.push("Udown@\{d.wx.to_int()}") },
+        tap=fn(_) { log.push("Utap") },
+        hold=(lower_delay, fn(d) { log.push("Uheld@\{d.wx.to_int()}") }),
+        drag=fn(d) { log.push("U\{d.kind.to_string()}") },
+      )
+      u.box(fn(c) {
+        c
+        .over(true)
+        .width(320.0)
+        .height(170.0)
+        .gesture(
+          8.0,
+          press=fn(_) { log.push("Cdown") },
+          tap=fn(_) { log.push("Ctap") },
+          drag=fn(d) { log.push("C\{d.kind.to_string()}") },
+          through=300.0,
+        )
+        if child {
+          c.box(fn(h) { h.over(true).width(300.0).height(160.0).gesture(8.0, hold=(850.0, fn(_) { log.push("Hheld") })) })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 41, 100.0, 80.0, a)
+  t.touch_raw(1, 41, 103.0, 80.0, a + 60.0)
+  if stage == 1 { t.frame_at(a + 330.0) }
+  if stage == 2 { t.frame_at(a + 480.0) }
+  if dx > 0.0 { t.touch_raw(1, 41, 100.0 + dx, 80.0, a + 520.0) }
+  t.touch_raw(2, 41, 100.0 + dx, 80.0, a + 530.0)
+  t.frame_at(a + 1000.0)
+  let out = log.join(",")
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: through handoff matches with or without intermediate frames" {
+  // Earlier through=300 is not suppressed by later upper hold_in=850
+  let f1 = through_outcome(true, 2, 900.0, 8.0, 0.0)
+  let n1 = through_outcome(true, 0, 900.0, 8.0, 0.0)
+  if f1 != "Cdown,COff,Udown@103,Utap" || f1 != n1 {
+    panic("through before upper hold mismatch: frame=\{f1}, no_frame=\{n1}")
+  }
+  // Stationary up after transfer agrees with or without intermediate frame
+  let f2 = through_outcome(false, 1, 420.0, 8.0, 0.0)
+  let n2 = through_outcome(false, 0, 420.0, 8.0, 0.0)
+  if f2 != n2 {
+    panic("stationary up after transfer mismatch: frame=\{f2}, no_frame=\{n2}")
+  }
+  // Move within cover slop but exceeding receiver slop cancels receiver hold in both cases
+  let f3 = through_outcome(false, 1, 420.0, 3.0, 8.0)
+  let n3 = through_outcome(false, 0, 420.0, 3.0, 8.0)
+  if f3 != n3 || f3.contains("Uheld") {
+    panic("move past receiver slop mismatch: frame=\{f3}, no_frame=\{n3}")
+  }
+  // Move exceeding cover slop (8pt) but within receiver slop (40pt) still hands through and holds receiver
+  let f4 = through_outcome(false, 1, 420.0, 40.0, 24.0)
+  let n4 = through_outcome(false, 0, 420.0, 40.0, 24.0)
+  if f4 != n4 || !f4.contains("Uheld") {
+    panic("asymmetric cover/receiver slop mismatch: frame=\{f4}, no_frame=\{n4}")
+  }
+}
+
+fn through_words_stationary(frames : Bool) -> String {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r.fill().box(fn(b) {
+      b.over(true).width(360.0).height(170.0)
+      words_picked(b)
+      b.box(fn(lead : view::View) {
+        lead
+        .width(320.0)
+        .height(60.0)
+        .words_runs([text::plain("Interfaces, redrawn. Pure Pion components.")], look=view::WordsLook::of(18.0, line=26.0))
+        |> ignore
+      })
+      |> ignore
+      b.box(fn(cv) {
+        cv
+        .over(true)
+        .width(360.0)
+        .height(160.0)
+        .gesture(
+          touch_slop(),
+          press=fn(_) { log.push("P") },
+          tap=fn(_) { log.push("T") },
+          drag=fn(d) { log.push(d.kind.to_string()) },
+          through=long_press_ms,
+        )
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=390.0, h=300.0, platform=4, pointing=Pointing::Finger)
+  t.draw()
+  guard t.rect_of("Interfaces, redrawn.") is Some((wx, wy, _, _)) else {
+    t.dispose()
+    return "no words"
+  }
+  let a = t.time()
+  let x = wx + 24.0
+  let y = wy + 12.0
+  t.touch_raw(0, 30, x, y, a)
+  if frames { t.run_for(460.0) }
+  t.touch_raw(2, 30, x, y, a + 520.0)
+  t.frame_at(a + 580.0)
+  if t.picking() is Some(p) && p.finger { log.push("pick=\{p.text}") }
+  let out = log.join(",")
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: stationary release through cover over words_picked matches with or without frames" {
+  let f = through_words_stationary(true)
+  let n = through_words_stationary(false)
+  if f != "P,Off,pick=Interfaces" || f != n {
+    panic("frame=\{f}, no_frame=\{n}")
+  }
+}
+
+fn through_scroll_swipe(over_slop : Double, wiggle : Bool, frame : Bool) -> (Bool, Int) {
+  let s = view::Scroll::new()
+  let hit = ref_new(false)
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = scroll_box(r, scroll=s, fn(col) {
+      col.box(fn(u) {
+        u
+        .width(340.0)
+        .height(160.0)
+        .gesture(8.0, press=fn(_) { () }, hold=(450.0, fn(_) { hit.v = true }), drag=fn(_) { () })
+        u.box(fn(c) {
+          c.over(true).width(320.0).height(150.0).gesture(over_slop, through=200.0, drag=fn(_) { () })
+        })
+        |> ignore
+      })
+      |> ignore
+      col.box(fn(b) { b.width(330.0).height(1800.0) }) |> ignore
+    })
+  }, w=390.0, h=630.0, platform=4, pointing=Pointing::Finger)
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 71, 100.0, 110.0, a)
+  if wiggle { t.touch_raw(1, 71, 100.0, 113.0, a + 50.0) }
+  if frame { t.frame_at(a + 250.0) }
+  t.touch_raw(1, 71, 100.0, if wiggle { 102.0 } else { 94.0 }, a + 500.0)
+  t.touch_raw(1, 71, 100.0, 22.0, a + 515.0)
+  t.touch_raw(2, 71, 100.0, 22.0, a + 530.0)
+  t.frame_at(a + 560.0)
+  let res = (hit.v, s.drawn_now().to_int())
+  t.dispose()
+  res
+}
+
+test "touch scroll stall: scroll succeeds across through handoff when first move exceeds receiver slop" {
+  let n1 = through_scroll_swipe(24.0, false, false)
+  let f1 = through_scroll_swipe(24.0, false, true)
+  if n1.0 || f1.0 || n1.1 == 0 || f1.1 == 0 {
+    panic("unequal slop: no_frame=(\{n1.0}, \{n1.1}) frame=(\{f1.0}, \{f1.1})")
+  }
+  let n2 = through_scroll_swipe(8.0, true, false)
+  let f2 = through_scroll_swipe(8.0, true, true)
+  if n2.0 || f2.0 || n2.1 == 0 || f2.1 == 0 {
+    panic("equal slop with wiggle: no_frame=(\{n2.0}, \{n2.1}) frame=(\{f2.0}, \{f2.1})")
+  }
+}
+
+fn gesture_reenter_count(cancel : Bool) -> Int {
+  let once = ref_new(true)
+  let count = ref_new(0)
+  let t = Tester::tree(fn(r : view::View) {
+    r
+    .fill()
+    .gesture(
+      8.0,
+      press=fn(_) {
+        if once.v {
+          once.v = false
+          view_pointer(0, 200.0, 40.0, 0) |> ignore
+        }
+      },
+      hold=(400.0, fn(_) { count.v += 1 }),
+    )
+    |> ignore
+  }, w=380.0, h=250.0, pointing=Pointing::Mouse)
+  t.draw()
+  let a = t.time()
+  view_host_at(a, fn() { view_pointer(0, 50.0, 40.0, 0) |> ignore })
+  if cancel {
+    view_host_at(a + 510.0, fn() { view_pointer(3, 200.0, 40.0, 0) |> ignore })
+  } else {
+    t.frame_at(a + 510.0)
+  }
+  let out = count.v
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: same-node reentrant gesture press schedules one hold timer" {
+  let active = gesture_reenter_count(false)
+  let off = gesture_reenter_count(true)
+  if active != 1 || off != 0 {
+    panic("expected active=1 off=0, got active=\{active} off=\{off}")
+  }
+}
+
+fn window_focus_switch_trace(mode : Int, elapsed : Double, right : Bool) -> String {
+  let log : Array[String] = []
+  let mk = fn(r : view::View) {
+    r.fill().box(fn(b) {
+      b.width(300.0).height(100.0)
+      if mode == 0 {
+        b.on_drag(fn(d) { log.push(d.kind.to_string()) }) |> ignore
+      } else {
+        b
+        .gesture(
+          8.0,
+          press=fn(_) { log.push("P") },
+          tap=fn(_) { log.push("T") },
+          hold=(400.0, fn(_) { log.push("H") }),
+          drag=fn(d) { log.push(d.kind.to_string()) },
+        )
+        |> ignore
+      }
+    })
+    |> ignore
+  }
+  let t = Tester::tree(mk, w=400.0, h=220.0, pointing=Pointing::Mouse, windows_beside=true)
+  set_window_tree(fn(_w : Int, _what : String) { fn(_r : view::View) { () } })
+  let w = window_open_here("other")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.press_at(50.0, 40.0)
+  if elapsed > 0.0 { t.advance(elapsed) }
+  t.set_window_state(w, true, true)
+  t.set_window_state(0, true, true)
+  if right { t.button_up(50.0, 40.0, 2) }
+  t.move_to(100.0, 40.0)
+  t.move_to(125.0, 40.0)
+  t.release(125.0, 40.0)
+  let out = log.join(",")
+  window_close_here(w)
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: intra-app window focus transfer cancels drag, stale hold, and Space" {
+  let drag = window_focus_switch_trace(0, 0.0, true)
+  if drag.contains("Moved") || !drag.contains("Off") {
+    panic("expected cancelled drag without ghost moves, got \{drag}")
+  }
+  let held = window_focus_switch_trace(1, 510.0, false)
+  if held.contains("H") || !held.contains("Off") {
+    panic("expected no stale hold on focus transfer, got \{held}")
+  }
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+  let wid = window_open_here("preview")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.space_down()
+  t.set_window_state(wid, true, true)
+  t.set_window_state(0, true, true)
+  t.key(key_of_char('a'))
+  let stale_space = space_held()
+  t.space_up()
+  window_close_here(wid)
+  t.dispose()
+  if stale_space {
+    panic("expected Space released after intra-app window focus transfer")
+  }
+}
+
+test "touch scroll stall: hold_in within-slop move after stall preserves pre-deadline coordinates" {
+  let hit_x = ref_new(-1)
+  let t = Tester::tree(fn(r : view::View) {
+    r.fill().box(fn(b) {
+      b.width(300.0).height(120.0).says(view::said(.Button, label="Open")).on_press(fn() { () })
+      b.box(fn(h) {
+        h.over(true).width(300.0).height(120.0).gesture(8.0, hold=(400.0, fn(d) { hit_x.v = d.wx.to_int() }))
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=200.0, platform=4, pointing=Pointing::Finger)
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 11, 100.0, 50.0, a)
+  t.touch_raw(1, 11, 103.0, 50.0, a + 60.0)
+  // Within-slop move at a+500 must settle the due hold at pre-move coordinates (103), not 107
+  t.touch_raw(1, 11, 107.0, 50.0, a + 500.0)
+  t.touch_raw(2, 11, 107.0, 50.0, a + 520.0)
+  t.frame_at(a + 600.0)
+  let got = hit_x.v
+  t.dispose()
+  if got != 103 {
+    panic("expected hold_in to fire at pre-deadline x=103, got \{got}")
+  }
+}
+
+fn field_overdue_interrupt(action : Int, late : Bool) -> (Bool, Bool, Bool) {
+  let f = Field::new(text="alpha beta gamma delta\nnext line")
+  f.set_selection(0, 0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    root.box(fn(p) {
+      p.over_xy(30.0, 40.0).width(250.0)
+      field(p, f, max_lines=2, line=20.0).width(240.0) |> ignore
+    })
+    |> ignore
+  }, w=390.0, h=350.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.draw()
+  let a = t.time()
+  let x = f.st.room_x + 15.0
+  let y = f.st.room_y + 10.0
+  t.touch_raw(0, 31, x, y, a)
+  let dt = if late { long_press_ms + 24.0 } else { long_press_ms - 24.0 }
+  match action {
+    0 => t.touch_raw(1, 31, x + 90.0, y + 50.0, a + dt)
+    1 => t.touch_raw(3, 31, x, y, a + dt)
+    2 => t.touch_raw(0, 32, x + 90.0, y + 50.0, a + dt)
+    _ => {
+      t.advance(dt)
+      t.app_state(true, false)
+    }
+  }
+  let sel = f.selection()
+  let res = (f.focused(), sel.0 != sel.1, finger_reads() is Some(_))
+  t.dispose()
+  res
+}
+
+test "touch scroll stall: overdue touch move, cancel, join, and blur on Field never trigger stale long press" {
+  for action in [0, 1, 2, 3] {
+    let early = field_overdue_interrupt(action, false)
+    let late = field_overdue_interrupt(action, true)
+    if early != late || late.1 {
+      panic("action=\{action}: early=(\{early.0}, \{early.1}, \{early.2}) late=(\{late.0}, \{late.1}, \{late.2})")
+    }
+  }
+}
+
+fn doc_surface_overdue_scroll(late : Bool) -> (Bool, Bool, Int) {
+  let pairs : Array[(String, String)] = []
+  for i in 0..<30 {
+    pairs.push(("k\{i}", "Paragraph number \{i} alpha beta"))
+  }
+  let h = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(h.make_model())
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      on_field_menu(root, fn(_id, _x, _y, _can) { () })
+      root.scrolls(sc, fn(inner : view::View) -> Unit {
+        inner.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+          for p in pairs {
+            let k = p.0
+            doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, k, fn() { h.text_of(k) }) |> ignore }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=300.0,
+    pointing=Pointing::Finger,
+  )
+  t.draw()
+  let bounds = collections::opt_unwrap(ds.block_rect("k3"))
+  let x = bounds.0 + 40.0
+  let y = bounds.1 + bounds.3 / 2.0
+  let a = t.time()
+  t.touch_raw(0, 19, x, y, a)
+  let dt = if late { long_press_ms + 24.0 } else { long_press_ms - 24.0 }
+  t.touch_raw(1, 19, x, y - 50.0, a + dt)
+  t.touch_raw(1, 19, x, y - 90.0, a + dt + 16.0)
+  t.touch_raw(2, 19, x, y - 90.0, a + dt + 32.0)
+  t.frame_at(a + dt + 60.0)
+  let out = (ds.focused(), !collections::opt_unwrap(h.sel.untracked()).is_collapsed(), sc.drawn_now().to_int())
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: overdue touch swipe on DocSurface scrolls instead of selecting word" {
+  let e = doc_surface_overdue_scroll(false)
+  let l = doc_surface_overdue_scroll(true)
+  if e.0 || e.1 || e.2 <= 0 || l.0 || l.1 || l.2 <= 0 {
+    panic("early=(\{e.0}, \{e.1}, \{e.2}) late=(\{l.0}, \{l.1}, \{l.2})")
+  }
+}
+
+test "touch scroll stall: focus loss clears pointer hover highlight on inactive window" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    vs.push(root.fill().says(view::said(.Button, label="Hover")).on_press(fn() { () }))
+  }, w=300.0, h=200.0, pointing=Pointing::Mouse)
+  t.draw()
+  t.move_to(60.0, 50.0)
+  t.draw()
+  let before = vs[0].pointed()
+  t.app_state(true, false)
+  t.draw()
+  let after = vs[0].pointed()
+  t.dispose()
+  if !before || after {
+    panic("expected hover cleared on blur: before=\{before} after=\{after}")
+  }
+}
+
+fn held_first_reentry_case(second : Bool) -> (Int, Int, Int) {
+  let inner = ref_new(false)
+  let hits = ref_new(0)
+  let origins : Array[Int] = []
+  let t = Tester::tree(fn(r : view::View) {
+    r
+    .fill()
+    .gesture(
+      8.0,
+      press=fn(d) { origins.push(d.wx.to_int()) },
+      held_first=fn(_) {
+        if !inner.v {
+          inner.v = true
+          view_pointer(0, 120.0, 50.0, 0) |> ignore
+          true
+        } else {
+          false
+        }
+      },
+      hold=(300.0, fn(_) { hits.v += 1 }),
+      drag=fn(_) { () },
+    )
+    |> ignore
+  }, w=300.0, h=200.0, pointing=Pointing::Mouse)
+  t.draw()
+  let a = t.time()
+  view_host_at(a, fn() { view_pointer(0, 40.0, 50.0, 0) |> ignore })
+  if second {
+    view_host_at(a + 10.0, fn() { view_pointer(3, 120.0, 50.0, 0) |> ignore })
+    t.frame_at(a + 20.0)
+    view_host_at(a + 40.0, fn() { view_pointer(0, 220.0, 50.0, 0) |> ignore })
+  }
+  t.frame_at(a + 400.0)
+  let out = (hits.v, origins[origins.length() - 1], origins.length())
+  t.dispose()
+  out
+}
+
+test "touch scroll stall: synchronous held_first reentrant press supersedes outer Down" {
+  let r1 = held_first_reentry_case(false)
+  if r1.0 != 1 || r1.1 != 120 || r1.2 != 1 {
+    panic("expected single authoritative inner press at 120, got hold=\{r1.0} last=\{r1.1} count=\{r1.2}")
+  }
+  let r2 = held_first_reentry_case(true)
+  if r2.0 != 1 || r2.1 != 220 || r2.2 != 2 {
+    panic("expected authoritative press at 220 after cancel, got hold=\{r2.0} last=\{r2.1} count=\{r2.2}")
+  }
+}
+
+fn editor_stall_matrix_case(doc : Bool, action : Int, early : Bool) -> (Bool, Bool, Bool, Int) {
+  let pairs : Array[(String, String)] = []
+  for i in 0..<32 {
+    pairs.push(("p\{i}", "alphabet soup coffee \{i}"))
+  }
+  let model = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(model.make_model())
+  let f = Field::new(text="alphabet soup coffee\nhello")
+  f.set_selection(0, 0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(r : view::View) {
+      on_field_menu(r, fn(_, _, _, _) { () })
+      if doc {
+        r.scrolls(sc, fn(body : view::View) {
+          body.box(fn(v : view::View) {
+            doc_surface(v, ds) |> ignore
+            v.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+            for pair in pairs {
+              let k = pair.0
+              v.box(fn(row : view::View) { doc_block(row, ds, k, fn() { model.text_of(k) }) |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      } else {
+        r.fill().box(fn(v) {
+          v.over_xy(30.0, 90.0).width(260.0)
+          field(v, f, max_lines=2, line=20.0).width(240.0) |> ignore
+        })
+        |> ignore
+      }
+    },
+    w=390.0,
+    h=350.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+  let wid = window_open_here("preview")
+  t.draw()
+  t.set_window_state(0, true, true)
+  let (x, y) = if doc {
+    let b = collections::opt_unwrap(ds.block_rect("p4"))
+    (b.0 + 23.0, b.1 + b.3 / 2.0)
+  } else {
+    (f.st.room_x + 16.0, f.st.room_y + 10.0)
+  }
+  let a = t.time()
+  let dt = if early { long_press_ms - 25.0 } else { long_press_ms + 125.0 }
+  let z = a + dt
+  t.touch_raw(0, 15, x, y, a)
+  t.touch_raw(1, 15, x + 1.0, y, a + 65.0)
+  match action {
+    0 | 8 => {
+      t.touch_raw(if action == 0 { 1 } else { 4 }, 15, x, y - 40.0, z)
+      t.touch_raw(1, 15, x, y - 100.0, z + 11.0)
+    }
+    1 => t.touch_raw(3, 15, x, y, z)
+    2 => t.touch_raw(0, 16, x + 20.0, y, z)
+    3 => {
+      t.advance(dt)
+      t.app_state(true, false)
+    }
+    4 => t.frame_at(z)
+    5 => t.touch_raw(2, 15, x + 35.0, y, z)
+    6 => {
+      t.advance(dt)
+      t.set_window_state(wid, true, true)
+    }
+    7 => t.touch_raw(1, 15, x + 2.0, y, z)
+    _ => t.touch_raw(3, 99, x + 60.0, y, z)
+  }
+  t.frame_at(z + 15.0)
+  let focused = if doc { ds.focused() } else { f.focused() }
+  let picked = if doc {
+    !collections::opt_unwrap(model.sel.untracked()).is_collapsed()
+  } else {
+    let s = f.selection()
+    s.0 != s.1
+  }
+  let lens = finger_reads() is Some(_)
+  let pos = sc.drawn_now().to_int()
+  t.touch_raw(3, 15, x, y, z + 30.0)
+  window_close_here(wid)
+  t.dispose()
+  (focused, picked, lens, pos)
+}
+
+fn editor_stall_matrix_check(doc : Bool, action : Int) -> Unit {
+  let normal = action == 4 || action == 7 || action == 9
+  let e = editor_stall_matrix_case(doc, action, true)
+  let z = editor_stall_matrix_case(doc, action, false)
+  let scroll = doc && (action == 0 || action == 8)
+  let ok = if normal { z.0 && z.1 && z.2 && !e.1 } else { !z.0 && !z.1 && !z.2 && (!scroll || z.3 > 0) }
+  if !ok {
+    panic("doc=\{doc} action=\{action} early=\{e.0}/\{e.1}/\{e.2}/\{e.3} late=\{z.0}/\{z.1}/\{z.2}/\{z.3}")
+  }
+}
+
+///|
+test "touch scroll stall: editor matrix Field swipe up" {
+  editor_stall_matrix_check(false, 0)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface swipe up" {
+  editor_stall_matrix_check(true, 0)
+}
+
+///|
+test "touch scroll stall: editor matrix Field cancel" {
+  editor_stall_matrix_check(false, 1)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface cancel" {
+  editor_stall_matrix_check(true, 1)
+}
+
+///|
+test "touch scroll stall: editor matrix Field second finger" {
+  editor_stall_matrix_check(false, 2)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface second finger" {
+  editor_stall_matrix_check(true, 2)
+}
+
+///|
+test "touch scroll stall: editor matrix Field blur" {
+  editor_stall_matrix_check(false, 3)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface blur" {
+  editor_stall_matrix_check(true, 3)
+}
+
+///|
+test "touch scroll stall: editor matrix Field stationary hold" {
+  editor_stall_matrix_check(false, 4)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface stationary hold" {
+  editor_stall_matrix_check(true, 4)
+}
+
+///|
+test "touch scroll stall: editor matrix Field final up stray without intermediate move" {
+  editor_stall_matrix_check(false, 5)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface final up stray without intermediate move" {
+  editor_stall_matrix_check(true, 5)
+}
+
+///|
+test "touch scroll stall: editor matrix Field window switch" {
+  editor_stall_matrix_check(false, 6)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface window switch" {
+  editor_stall_matrix_check(true, 6)
+}
+
+///|
+test "touch scroll stall: editor matrix Field small move within slop" {
+  editor_stall_matrix_check(false, 7)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface small move within slop" {
+  editor_stall_matrix_check(true, 7)
+}
+
+///|
+test "touch scroll stall: editor matrix Field batched swipe up" {
+  editor_stall_matrix_check(false, 8)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface batched swipe up" {
+  editor_stall_matrix_check(true, 8)
+}
+
+///|
+test "touch scroll stall: editor matrix Field unknown raw cancel" {
+  editor_stall_matrix_check(false, 9)
+}
+
+///|
+test "touch scroll stall: editor matrix DocSurface unknown raw cancel" {
+  editor_stall_matrix_check(true, 9)
+}
+
+fn foreign_editor_up_case(doc : Bool, action : Int, early : Bool) -> (Bool, Bool, Bool, Int) {
+  let pairs : Array[(String, String)] = []
+  for i in 0..<32 {
+    pairs.push(("p\{i}", "alphabet soup coffee \{i}"))
+  }
+  let model = TestDocHarness::new(pairs)
+  let ds = DocSurface::new(model.make_model())
+  let f = Field::new(text="alphabet soup coffee\nhello")
+  f.set_selection(0, 0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(
+    fn(r : view::View) {
+      on_field_menu(r, fn(_, _, _, _) { () })
+      if doc {
+        r.scrolls(sc, fn(body : view::View) {
+          body.box(fn(v : view::View) {
+            doc_surface(v, ds) |> ignore
+            v.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+            for pair in pairs {
+              let k = pair.0
+              v.box(fn(row : view::View) { doc_block(row, ds, k, fn() { model.text_of(k) }) |> ignore }) |> ignore
+            }
+          })
+          |> ignore
+        })
+        |> ignore
+      } else {
+        r.fill().box(fn(v) {
+          v.over_xy(30.0, 90.0).width(260.0)
+          field(v, f, max_lines=2, line=20.0).width(240.0) |> ignore
+        })
+        |> ignore
+      }
+    },
+    w=390.0,
+    h=350.0,
+    platform=4,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+  let wid = window_open_here("preview")
+  t.draw()
+  t.set_window_state(0, true, true)
+  let (x, y) = if doc {
+    let b = collections::opt_unwrap(ds.block_rect("p4"))
+    (b.0 + 23.0, b.1 + b.3 / 2.0)
+  } else {
+    (f.st.room_x + 16.0, f.st.room_y + 10.0)
+  }
+  let a = t.time()
+  let dt = long_press_ms + 120.0
+  let z = a + dt
+  t.touch_raw(0, 15, x, y, a)
+  t.touch_raw(1, 15, x + 1.0, y, a + 65.0)
+  if early {
+    t.frame_at(a + long_press_ms + 35.0)
+  }
+  if action == 0 || action == 1 {
+    t.host_says_finger(Some(false))
+    t.touch_at(2, if action == 0 { x + 150.0 } else { x }, y, z)
+  }
+  if action == 3 {
+    t.touch_raw(2, 85, x + 150.0, y, z)
+  }
+  t.frame_at(z + 15.0)
+  let focused = if doc { ds.focused() } else { f.focused() }
+  let picked = if doc {
+    !collections::opt_unwrap(model.sel.untracked()).is_collapsed()
+  } else {
+    let s = f.selection()
+    s.0 != s.1
+  }
+  let lens = finger_reads() is Some(_)
+  let pos = sc.drawn_now().to_int()
+  t.touch_raw(3, 15, x, y, z + 30.0)
+  window_close_here(wid)
+  t.dispose()
+  (focused, picked, lens, pos)
+}
+
+fn foreign_editor_up_check(doc : Bool, action : Int) -> Unit {
+  let f = foreign_editor_up_case(doc, action, true)
+  let n = foreign_editor_up_case(doc, action, false)
+  if !f.0 || !n.0 || !f.1 || !n.1 {
+    panic("doc=\{doc} mode=\{action} frame=\{f.0}/\{f.1}/\{f.2} stall=\{n.0}/\{n.1}/\{n.2}")
+  }
+}
+
+///|
+test "touch scroll stall: foreign mouse up far preserves DocSurface long-press" {
+  foreign_editor_up_check(true, 0)
+}
+
+///|
+test "touch scroll stall: foreign mouse up far preserves Field long-press" {
+  foreign_editor_up_check(false, 0)
+}
+
+///|
+test "touch scroll stall: foreign mouse up same pos preserves DocSurface long-press" {
+  foreign_editor_up_check(true, 1)
+}
+
+///|
+test "touch scroll stall: foreign mouse up same pos preserves Field long-press" {
+  foreign_editor_up_check(false, 1)
+}
+
+///|
+test "touch scroll stall: DocSurface long-press control" {
+  foreign_editor_up_check(true, 2)
+}
+
+///|
+test "touch scroll stall: Field long-press control" {
+  foreign_editor_up_check(false, 2)
+}
+
+///|
+test "touch scroll stall: unknown raw up preserves DocSurface long-press" {
+  foreign_editor_up_check(true, 3)
+}
+
+///|
+test "touch scroll stall: unknown raw up preserves Field long-press" {
+  foreign_editor_up_check(false, 3)
+}
+
+fn foreign_input_during_hold_case(frame : Bool, mode : Int, through : Bool) -> String {
+  let log : Array[String] = []
+  let t = Tester::tree(
+    fn(r) {
+      r.fill().box(fn(b) {
+        b
+        .width(350.0)
+        .height(150.0)
+        .gesture(
+          10.0,
+          press=fn(_) { log.push("D") },
+          tap=fn(_) { log.push("T") },
+          hold=(380.0, fn(_) { log.push("H") }),
+          drag=fn(d) { log.push(d.kind.to_string()) },
+        )
+        if through {
+          b.box(fn(c) {
+            c
+            .over(true)
+            .width(330.0)
+            .height(120.0)
+            .gesture(4.0, through=160.0, press=fn(_) { log.push("C") }, drag=fn(d) { log.push("C" + d.kind.to_string()) })
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=220.0,
+    platform=4,
+  )
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 77, 50.0, 60.0, a)
+  if frame {
+    t.frame_at(a + 410.0)
+  }
+  t.host_says_finger(Some(false))
+  match mode {
+    0 => t.touch_at(2, 300.0, 60.0, a + 460.0)
+    1 => t.touch_at(2, 50.0, 60.0, a + 460.0)
+    2 => t.touch_raw(2, 92, 300.0, 60.0, a + 460.0)
+    3 => t.touch_at(3, 300.0, 60.0, a + 460.0)
+    4 => t.touch_at(1, 300.0, 60.0, a + 460.0)
+    _ => ()
+  }
+  t.touch_raw(2, 77, 50.0, 60.0, a + 500.0)
+  t.frame_at(a + 530.0)
+  let out = log.join(",")
+  t.dispose()
+  out
+}
+
+fn foreign_input_during_hold_check(mode : Int, through : Bool) -> Unit {
+  let a = foreign_input_during_hold_case(true, mode, through)
+  let b = foreign_input_during_hold_case(false, mode, through)
+  let expected = if through { "C,COff,D,H,Up" } else { "D,H,Up" }
+  if a != b || a != expected {
+    panic("mode=\{mode} through=\{through} frame=\{a}, stall=\{b}")
+  }
+}
+
+///|
+test "touch scroll stall: foreign mouse up far preserves stationary hold" {
+  foreign_input_during_hold_check(0, false)
+}
+
+///|
+test "touch scroll stall: foreign mouse up far preserves through hold" {
+  foreign_input_during_hold_check(0, true)
+}
+
+///|
+test "touch scroll stall: foreign mouse up same pos preserves stationary hold" {
+  foreign_input_during_hold_check(1, false)
+}
+
+///|
+test "touch scroll stall: foreign mouse up same pos preserves through hold" {
+  foreign_input_during_hold_check(1, true)
+}
+
+///|
+test "touch scroll stall: unknown raw up preserves stationary hold" {
+  foreign_input_during_hold_check(2, false)
+}
+
+///|
+test "touch scroll stall: unknown raw up preserves through hold" {
+  foreign_input_during_hold_check(2, true)
+}
+
+///|
+test "touch scroll stall: foreign mouse cancel preserves stationary hold" {
+  foreign_input_during_hold_check(3, false)
+}
+
+///|
+test "touch scroll stall: foreign mouse cancel preserves through hold" {
+  foreign_input_during_hold_check(3, true)
+}
+
+///|
+test "touch scroll stall: foreign mouse move preserves stationary hold" {
+  foreign_input_during_hold_check(4, false)
+}
+
+///|
+test "touch scroll stall: foreign mouse move preserves through hold" {
+  foreign_input_during_hold_check(4, true)
+}
+
+///|
+test "touch scroll stall: stationary hold control without foreign input" {
+  foreign_input_during_hold_check(5, false)
+}
+
+///|
+test "touch scroll stall: through hold control without foreign input" {
+  foreign_input_during_hold_check(5, true)
+}
+
+fn through_handoff_matrix_case(stage : Int, action : Int, delay : Double, slop : Double, child : Bool) -> String {
+  let log : Array[String] = []
+  let t = Tester::tree(
+    fn(root) {
+      root.fill().box(fn(base) {
+        base
+        .width(370.0)
+        .height(200.0)
+        .gesture(
+          slop,
+          press=fn(d) { log.push("B\{d.wx.to_int()}") },
+          tap=fn(_) { log.push("tap") },
+          hold=(delay, fn(d) { log.push("H\{d.wx.to_int()}") }),
+          drag=fn(d) { log.push("B" + d.kind.to_string()) },
+        )
+        base.box(fn(top) {
+          top
+          .over(true)
+          .width(350.0)
+          .height(170.0)
+          .gesture(6.0, press=fn(_) { log.push("A") }, tap=fn(_) { log.push("wrong") }, drag=fn(d) { log.push("A" + d.kind.to_string()) }, through=185.0)
+          if child {
+            top.box(fn(c) { c.over(true).width(315.0).height(115.0).gesture(12.0, hold=(640.0, fn(_) { log.push("child") })) }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=250.0,
+    platform=4,
+  )
+  t.draw()
+  let a = t.time()
+  t.touch_raw(0, 52, 90.0, 60.0, a)
+  t.touch_raw(1, 52, 95.0, 57.0, a + 70.0)
+  if stage == 1 {
+    t.frame_at(a + 210.0)
+  }
+  if stage == 2 {
+    t.frame_at(a + 430.0)
+  }
+  let z = a + 530.0
+  match action {
+    0 => t.touch_raw(1, 52, 123.0, 80.0, z)
+    1 => t.touch_raw(2, 52, 123.0, 80.0, z)
+    2 => t.touch_raw(3, 52, 95.0, 57.0, z)
+    3 => t.touch_raw(0, 81, 180.0, 96.0, z)
+    4 => {
+      t.advance(530.0)
+      t.app_state(true, false)
+    }
+    5 => t.touch_raw(4, 52, 123.0, 80.0, z)
+    _ => t.touch_raw(1, 52, 120.0, 58.0, z)
+  }
+  if action != 1 && action != 4 {
+    t.touch_raw(2, 52, 123.0, 80.0, z + 15.0)
+  }
+  if action == 3 {
+    t.touch_raw(2, 81, 180.0, 96.0, z + 30.0)
+  }
+  t.frame_at(z + 200.0)
+  let out = log.join(",")
+  t.dispose()
+  out
+}
+
+fn through_handoff_matrix_check(action : Int, slop : Double, delay : Double) -> Unit {
+  for child in [false, true] {
+    let stalled = through_handoff_matrix_case(0, action, delay, slop, child)
+    let middle = through_handoff_matrix_case(1, action, delay, slop, child)
+    let interrupted = action >= 2 && action <= 4
+    let want = slop >= 28.0 && !interrupted && delay <= 530.0
+    let check = fn(s : String) {
+      if s.contains("H") != want || s.contains("wrong") || s.contains("child") || (!interrupted && !s.contains("B95")) {
+        panic("action=\{action} slop=\{slop} delay=\{delay} child=\{child} stalled=\{stalled} middle=\{middle}")
+      }
+    }
+    check(stalled)
+    check(middle)
+    if !interrupted && stalled != middle {
+      panic("stalled=\{stalled} middle=\{middle}")
+    }
+    if want && delay < 430.0 {
+      let later = through_handoff_matrix_case(2, action, delay, slop, child)
+      if later != stalled {
+        panic("stalled=\{stalled} later=\{later}")
+      }
+    }
+  }
+}
+
+fn double_reentry_case(from_press : Bool) -> Unit {
+  let log : Array[String] = []
+  let t = Tester::tree(
+    fn(root) {
+      let once_more = fn(x : Double) {
+        if x < 160.0 {
+          view_pointer(0, x + 70.0, 52.0, 0) |> ignore
+        }
+      }
+      root
+      .fill()
+      .gesture(
+        5.0,
+        held_first=fn(d) {
+          if !from_press {
+            once_more(d.wx)
+          }
+          d.wx < 160.0
+        },
+        press=fn(d) {
+          log.push("D\{d.wx.to_int()}")
+          if from_press {
+            once_more(d.wx)
+          }
+        },
+        hold=(275.0, fn(d) { log.push("H\{d.wx.to_int()}") }),
+        tap=fn(_) { log.push("T") },
+      )
+      |> ignore
+    },
+    w=360.0,
+    h=170.0,
+  )
+  t.draw()
+  let a = t.time()
+  view_host_at(a, fn() { view_pointer(0, 40.0, 52.0, 0) |> ignore })
+  t.frame_at(a + 350.0)
+  view_host_at(a + 375.0, fn() { view_pointer(2, 180.0, 52.0, 0) |> ignore })
+  let out = log.join(",")
+  t.dispose()
+  if out != (if from_press { "D40,D110,D180,H180" } else { "D180,H180" }) {
+    panic("from_press=\{from_press} out=\{out}")
+  }
+}
+
+///|
+test "touch scroll stall: held_first double synchronous reentry keeps innermost hold" {
+  double_reentry_case(false)
+}
+
+///|
+test "touch scroll stall: press double synchronous reentry keeps innermost hold" {
+  double_reentry_case(true)
+}
+
+///|
+test "touch scroll stall: through handoff move at exact receiver slop (28, 310ms)" {
+  through_handoff_matrix_check(0, 28.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff move within receiver slop (29, 135ms)" {
+  through_handoff_matrix_check(0, 29.0, 135.0)
+}
+
+///|
+test "touch scroll stall: through handoff move past receiver slop (27, 310ms)" {
+  through_handoff_matrix_check(0, 27.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff up at exact receiver slop (28, 310ms)" {
+  through_handoff_matrix_check(1, 28.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff up past receiver slop (27, 310ms)" {
+  through_handoff_matrix_check(1, 27.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff up before receiver hold deadline (35, 620ms)" {
+  through_handoff_matrix_check(1, 35.0, 620.0)
+}
+
+///|
+test "touch scroll stall: through handoff cancel aborts receiver hold" {
+  through_handoff_matrix_check(2, 35.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff second finger aborts receiver hold" {
+  through_handoff_matrix_check(3, 35.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff blur aborts receiver hold" {
+  through_handoff_matrix_check(4, 35.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff batched move at exact receiver slop (28, 310ms)" {
+  through_handoff_matrix_check(5, 28.0, 310.0)
+}
+
+///|
+test "touch scroll stall: through handoff batched move past receiver slop (27, 310ms)" {
+  through_handoff_matrix_check(5, 27.0, 310.0)
+}

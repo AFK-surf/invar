@@ -1,0 +1,1632 @@
+import "text"
+import "view"
+
+fn cross_window_late_up_case(mode : Int, frame : Bool) -> String {
+  let roots : Array[view::View] = []
+  let log : Array[String] = []
+  let t = Tester::tree(
+    fn(r) { r.fill().says(view::said(.Button, label="First")).on_press(fn() { log.push("A") }) |> ignore },
+    w=400.0,
+    h=230.0,
+    windows_beside=true,
+    platform=4,
+  )
+  set_window_tree(fn(_, _) {
+    fn(r) {
+      roots.push(
+        r
+        .fill()
+        .says(view::said(.Button, label="Next"))
+        .gesture(
+          13.0,
+          press=fn(_) { log.push("D") },
+          hold=(280.0, fn(_) { log.push("H") }),
+          tap=fn(_) { log.push("T") },
+          drag=fn(d) { log.push(d.kind.to_string()) },
+        ),
+      )
+    }
+  })
+  let w = window_open_here("second")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.host_says_finger(Some(false))
+  if mode == 1 {
+    t.button_down(250.0, 60.0, 2)
+  } else {
+    t.touch(0, 250.0, 60.0)
+  }
+  t.set_window_state(w, true, true)
+  let a = t.time()
+  t.in_window(w, fn() {
+    if mode == 3 {
+      t.host_says_finger(Some(true))
+      t.touch_at(0, 40.0, 60.0, a)
+    } else {
+      t.touch_raw(0, 73, 40.0, 60.0, a)
+    }
+  })
+  if frame {
+    t.frame_at(a + 315.0)
+  }
+  t.host_says_finger(Some(false))
+  if mode == 1 {
+    t.advance(375.0 - (t.time() - a))
+    t.in_window(w, fn() { t.button_up(250.0, 60.0, 2) })
+  } else if mode != 2 {
+    t.in_window(w, fn() { t.touch_at(2, if mode == 4 { 40.0 } else { 250.0 }, 60.0, a + 375.0) })
+  }
+  log.push(if roots[0].window_held() { "live" } else { "lost" })
+  t.in_window(w, fn() {
+    if mode == 3 {
+      t.host_says_finger(Some(true))
+      t.touch_at(2, 40.0, 60.0, a + 430.0)
+    } else {
+      t.touch_raw(2, 73, 40.0, 60.0, a + 430.0)
+    }
+  })
+  if roots[0].window_held() {
+    log.push("stuck")
+  }
+  window_close_here(w)
+  t.dispose()
+  log.join(",")
+}
+
+fn verify_cross_window_late_up(mode : Int) -> Unit {
+  let f = cross_window_late_up_case(mode, true)
+  let s = cross_window_late_up_case(mode, false)
+  if f != "D,H,live,Up" || (s != "D,H,live,Up" && s != "D,live,H,Up") {
+    panic("cross=\{mode} frame=\{f} stalled=\{s}")
+  }
+}
+
+fn physical_source_override_case(mode : Int) -> Unit {
+  let roots : Array[view::View] = []
+  let log : Array[String] = []
+  let t = Tester::tree(
+    fn(r) {
+      roots.push(r.fill().gesture(10.0, press=fn(_) { log.push("D") }, tap=fn(_) { log.push("T") }, drag=fn(d) { log.push(d.kind.to_string()) }))
+    },
+    w=300.0,
+    h=180.0,
+    platform=4,
+  )
+  t.draw()
+  t.host_says_finger(Some(false))
+  if mode == 5 {
+    t.host_says_finger(None)
+  }
+  t.touch(0, 80.0, 50.0)
+  if mode == 0 {
+    set_pointing(Some(Pointing::Finger))
+  }
+  if mode == 1 || mode == 2 || mode == 3 || mode == 5 {
+    t.touch_raw(if mode == 5 { 2 } else { mode }, 781, 250.0, 80.0, t.time())
+    t.host_says_finger(None)
+  }
+  if mode == 4 {
+    t.touch_raw(2, 781, 250.0, 80.0, t.time())
+  }
+  t.touch(2, 80.0, 50.0)
+  let held = roots[0].window_held()
+  let out = log.join(",")
+  if mode == 0 {
+    set_pointing(None)
+  }
+  t.dispose()
+  if held || out != "D,T" {
+    panic("override=\{mode} held=\{held} out=\{out}")
+  }
+}
+
+fn two_window_hover_isolation_case(mode : Int) -> Unit {
+  let v : Array[view::View] = []
+  let t = Tester::tree(
+    fn(r) { v.push(r.fill().says(view::said(.Button, label="First")).on_press(fn() { () })) },
+    w=380.0,
+    h=210.0,
+    windows_beside=true,
+    platform=4,
+  )
+  set_window_tree(fn(_, _) { fn(r) { v.push(r.fill().says(view::said(.Button, label="Next")).on_press(fn() { () })) } })
+  let w = window_open_here("other")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.host_says_finger(Some(false))
+  t.move_to(60.0, 50.0)
+  if mode > 0 {
+    t.touch(0, 60.0, 50.0)
+  }
+  let before = v[0].pointed()
+  t.set_window_state(w, true, true)
+  let first = !v[0].pointed() && view_point.v is Option::None && !view_over_words.v && v[0].tree.points_now() is Option::None
+  t.in_window(w, fn() { t.touch(1, 70.0, 70.0) })
+  if mode == 1 {
+    t.touch(2, 60.0, 50.0)
+  }
+  t.draw()
+  let behind = !v[0].pointed() && view_point.v is Option::None && !view_over_words.v && v[0].tree.points_now() is Option::None
+  let next = v[1].pointed()
+  t.set_window_state(0, true, true)
+  let back = v[1].pointed()
+  window_close_here(w)
+  t.dispose()
+  let p = v.length()
+  if !before || !first || !behind || !next || back {
+    panic("views=\{p} hover=\{mode} before=\{before} first=\{first} behind=\{behind} next=\{next} back=\{back}")
+  }
+}
+
+fn inactive_window_delivery_case(mode : Int) -> Unit {
+  let v : Array[view::View] = []
+  let t = Tester::tree(
+    fn(r) { v.push(r.fill().says(view::said(.Button, label="First")).on_press(fn() { () })) },
+    w=380.0,
+    h=210.0,
+    windows_beside=true,
+    platform=4,
+  )
+  set_window_tree(fn(_, _) { fn(r) { v.push(r.fill().says(view::said(.Button, label="Next")).on_press(fn() { () })) } })
+  let w = window_open_here("other")
+  t.draw()
+  t.set_window_state(0, true, true)
+  t.host_says_finger(Some(false))
+  t.move_to(60.0, 50.0)
+  if mode > 0 {
+    t.touch(0, 60.0, 50.0)
+  }
+  let before = v[0].pointed()
+  t.set_window_state(w, true, true)
+  let first = !v[0].pointed() && view_point.v is Option::None && !view_over_words.v && v[0].tree.points_now() is Option::None
+  t.in_window(w, fn() { t.touch(1, 70.0, 70.0) })
+  if mode == 1 {
+    t.touch(2, 60.0, 50.0)
+  }
+  if mode == 3 {
+    t.button_up(60.0, 50.0, 2)
+  }
+  if mode == 4 {
+    t.touch_raw(2, 104, 60.0, 50.0, t.time())
+  }
+  t.draw()
+  let behind = !v[0].pointed() && view_point.v is Option::None && !view_over_words.v && v[0].tree.points_now() is Option::None
+  let lit = v[0].pointed()
+  let coord = view_point.v is Some(_)
+  let target = v[0].tree.points_now() is Some(_)
+  let words = view_over_words.v
+  let next = v[1].pointed()
+  t.set_window_state(0, true, true)
+  let back = v[1].pointed()
+  window_close_here(w)
+  t.dispose()
+  let p = v.length()
+  if !before || !first || !behind || !next || back {
+    panic("lit=\{lit} coord=\{coord} target=\{target} words=\{words} views=\{p} hover=\{mode} before=\{before} first=\{first} behind=\{behind} next=\{next} back=\{back}")
+  }
+}
+
+fn blur_off_reentry_case(off : Bool) -> Unit {
+  let log : Array[String] = []
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(
+    fn(r) {
+      nodes.push(
+        r
+        .fill()
+        .gesture(
+          8.0,
+          press=fn(d) { log.push("D\{d.wx.to_int()}") },
+          hold=(215.0, fn(d) { log.push("H\{d.wx.to_int()}") }),
+          drag=fn(d) {
+            log.push(d.kind.to_string())
+            if off && d.kind is view::DragIs::Off && log.length() == 2 {
+              view_pointer(0, 190.0, 50.0, 0) |> ignore
+            }
+          },
+        ),
+      )
+    },
+    w=320.0,
+    h=190.0,
+    platform=4,
+  )
+  t.draw()
+  let a = t.time()
+  t.host_says_finger(Some(false))
+  t.touch(0, 30.0, 50.0)
+  t.advance(100.0)
+  t.app_state(true, false)
+  let held = nodes[0].window_held()
+  t.frame_at(a + 600.0)
+  let out = log.join(",")
+  t.dispose()
+  if held || out.contains("H") {
+    panic("blur reentry=\{off} held=\{held} out=\{out}")
+  }
+}
+
+///|
+test "window input isolation: cross-window late mouse up preserves raw touch hold (far)" {
+  verify_cross_window_late_up(0)
+}
+
+///|
+test "window input isolation: cross-window late right up preserves raw touch hold" {
+  verify_cross_window_late_up(1)
+}
+
+///|
+test "window input isolation: cross-window raw touch hold control" {
+  verify_cross_window_late_up(2)
+}
+
+///|
+test "window input isolation: cross-window late mouse up preserves explicit finger hold" {
+  verify_cross_window_late_up(3)
+}
+
+///|
+test "window input isolation: cross-window late mouse up preserves raw touch hold (same pos)" {
+  verify_cross_window_late_up(4)
+}
+
+///|
+test "window input isolation: physical source survives set_pointing override" {
+  physical_source_override_case(0)
+}
+
+///|
+test "window input isolation: physical source survives unknown raw move" {
+  physical_source_override_case(1)
+}
+
+///|
+test "window input isolation: physical source survives unknown raw up" {
+  physical_source_override_case(2)
+}
+
+///|
+test "window input isolation: physical source survives unknown raw cancel" {
+  physical_source_override_case(3)
+}
+
+///|
+test "window input isolation: physical source explicit mouse control after unknown raw up" {
+  physical_source_override_case(4)
+}
+
+///|
+test "window input isolation: physical source undeclared mouse survives unknown raw up" {
+  physical_source_override_case(5)
+}
+
+///|
+test "window input isolation: two-window hover clears on switch (idle)" {
+  two_window_hover_isolation_case(0)
+}
+
+///|
+test "window input isolation: two-window hover stays clear after late left up" {
+  two_window_hover_isolation_case(1)
+}
+
+///|
+test "window input isolation: two-window hover clears on switch after press" {
+  two_window_hover_isolation_case(2)
+}
+
+///|
+test "window input isolation: inactive window late delivery control" {
+  inactive_window_delivery_case(0)
+}
+
+///|
+test "window input isolation: inactive window late left up keeps hover clear" {
+  inactive_window_delivery_case(1)
+}
+
+///|
+test "window input isolation: inactive window post-press switch keeps hover clear" {
+  inactive_window_delivery_case(2)
+}
+
+///|
+test "window input isolation: inactive window late right up keeps hover clear" {
+  inactive_window_delivery_case(3)
+}
+
+///|
+test "window input isolation: inactive window unknown raw up preserves front hover" {
+  inactive_window_delivery_case(4)
+}
+
+///|
+test "window input isolation: synchronous press inside blur Off does not leave held state" {
+  blur_off_reentry_case(true)
+}
+
+///|
+test "window input isolation: normal blur clears held state and cancels hold" {
+  blur_off_reentry_case(false)
+}
+
+fn interleaved_old_press(act : (Tester) -> Unit) -> (String, String) {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    old(root, fn(c) {
+      let id = c.id("target")
+      c.box(id=id, w=.Px(300.0), h=.Px(200.0), taps=true, fn() { })
+      c.follow_press(id, fn(step) {
+        match step {
+          .Down(_, _, _) => log.push("down")
+          .Moving(x, _) => log.push("moved to \{x.to_int()}")
+          .Up(_, _) => log.push("up")
+          .Off => log.push("off")
+        }
+      })
+    })
+    .grow(.Is(1.0))
+    |> ignore
+  }, w=390.0, h=300.0, platform=3, pointing=Pointing::Mouse)
+  t.draw()
+  act(t)
+  let told = log.join(", ")
+  log.clear()
+  t.host_says_finger(Some(false))
+  t.move_to(90.0, 60.0)
+  t.move_to(120.0, 60.0)
+  let after = log.join(", ")
+  let stuck = g().down || view_held.v is Some(_) || view_window_held_source.v != -1 || pointer_buttons_down.v != 0 || pointer_touch_slots.v != 0
+  t.dispose()
+  if stuck {
+    panic("interleaved old press left stuck state: told=[\{told}] after=[\{after}]")
+  }
+  (told, after)
+}
+
+fn interleaved_press_ended(told : String) -> Bool {
+  told.starts_with("down") && (told.ends_with("up") || told.ends_with("off"))
+}
+
+fn selectable_words_tester(platform : Int) -> Tester {
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(b) {
+      b.over(true).width(360.0).height(170.0)
+      words_picked(b)
+      b.box(fn(lead : view::View) {
+        lead
+        .width(320.0)
+        .height(60.0)
+        .words_runs([text::plain("Interfaces, redrawn. Pure Pion components.")], look=view::WordsLook::of(18.0, line=26.0))
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=390.0, h=300.0, platform=platform, pointing=Pointing::Mouse)
+  t.draw()
+  t.host_says_finger(Some(false))
+  t
+}
+
+fn current_picked_text(t : Tester) -> String {
+  match t.picking() {
+    Some(p) => p.text
+    Option::None => ""
+  }
+}
+
+fn host_reports_window_states(t : Tester, states : Array[(Int, Int)], s : Int) -> Unit {
+  for e in states { t.fake.window_states.set(e.0, e.1) }
+  t.fake.window_state_owed = false
+  on_app_state(s)
+  t.draw()
+}
+
+fn non_front_panel_hover_and_drag(platform : Int) -> (Bool, Bool, String, Bool, String) {
+  let vs : Array[view::View] = []
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r : view::View) { r.fill() |> ignore }, w=400.0, h=300.0, platform=platform, pointing=Pointing::Mouse, windows_beside=true)
+  set_window_tree(fn(_, what) {
+    fn(r : view::View) {
+      r.fill()
+      if what == "it" {
+        r.box(fn(b) { vs.push(b.over_xy(20.0, 20.0).width(100.0).height(40.0).says(view::said(.Button, label="Go")).on_press(fn() { })) }) |> ignore
+        r.box(fn(b) {
+          b.over_xy(20.0, 100.0).width(300.0).height(60.0).on_drag(fn(d) {
+            log.push(match d.kind { .Down => "down", .Moved => "moved to \{d.wx.to_int()}", .Up => "up", .Off => "called off" })
+          })
+        })
+        |> ignore
+      }
+    }
+  })
+  let w = window_open_here("it")
+  let other = window_open_here("other")
+  t.draw()
+  let (bits, s) = match platform { 0 => (3, 1), 3 => (1, 5), _ => (1, 1) }
+  host_reports_window_states(t, [(0, 1), (w, bits), (other, 1)], s)
+  t.host_says_finger(if platform == 0 { Option::None } else { Some(false) })
+  t.in_window(w, fn() { t.touch(1, 60.0, 40.0) })
+  t.draw()
+  let before = vs[0].pointed()
+  t.in_window(w, fn() { t.touch(0, 60.0, 40.0); t.touch(2, 60.0, 40.0) })
+  t.draw()
+  let after = vs[0].pointed()
+  t.in_window(w, fn() { t.touch(0, 60.0, 120.0); t.touch(1, 90.0, 120.0) })
+  host_reports_window_states(t, [(other, 0)], s)
+  t.in_window(w, fn() { t.touch(1, 130.0, 120.0); t.touch(2, 130.0, 120.0) })
+  let drag = log.join(", ")
+  // When the panel itself hides (or loses key on macOS), its active drag and hover must clear.
+  log.clear()
+  t.in_window(w, fn() { t.touch(1, 60.0, 40.0); t.touch(0, 60.0, 120.0); t.touch(1, 90.0, 120.0) })
+  let next_bits = if platform == 0 { 1 } else { 0 }
+  host_reports_window_states(t, [(w, next_bits)], s)
+  let hover_after_loss = vs[0].pointed()
+  let loss_log = log.join(", ")
+  window_close_here(w)
+  window_close_here(other)
+  t.dispose()
+  (before, after, drag, hover_after_loss, loss_log)
+}
+
+///|
+test "window input isolation: old view interleaved mouse left/right ends press cleanly" {
+  for by in [Some(false), Option::None] {
+    let (told, after) = interleaved_old_press(fn(t) {
+      t.host_says_finger(by)
+      t.press_at(40.0, 60.0)
+      t.button_down(42.0, 60.0, 2)
+      t.release(42.0, 60.0)
+      t.button_up(42.0, 60.0, 2)
+    })
+    if !interleaved_press_ended(told) || after != "" {
+      panic("left+right interleaved: told=[\{told}] after=[\{after}]")
+    }
+  }
+}
+
+///|
+test "window input isolation: old view finger with right click released first ends cleanly" {
+  let (told, after) = interleaved_old_press(fn(t) {
+    t.touch_raw(0, 7, 40.0, 60.0, t.time())
+    t.host_says_finger(Some(false))
+    t.button_down(42.0, 90.0, 2)
+    t.button_up(42.0, 90.0, 2)
+    t.touch_raw(1, 7, 44.0, 62.0, t.time())
+    t.touch_raw(2, 7, 44.0, 62.0, t.time())
+    t.draw()
+  })
+  if !interleaved_press_ended(told) || after != "" {
+    panic("finger+right control: told=[\{told}] after=[\{after}]")
+  }
+}
+
+///|
+test "window input isolation: old view finger lifted before right button up ends cleanly" {
+  let (told, after) = interleaved_old_press(fn(t) {
+    t.touch_raw(0, 7, 40.0, 60.0, t.time())
+    t.host_says_finger(Some(false))
+    t.button_down(42.0, 90.0, 2)
+    t.touch_raw(2, 7, 40.0, 60.0, t.time())
+    t.button_up(42.0, 90.0, 2)
+    t.draw()
+  })
+  if !interleaved_press_ended(told) || after != "" {
+    panic("finger+right interleaved: told=[\{told}] after=[\{after}]")
+  }
+}
+
+///|
+test "window input isolation: web mouse word selection ends on single pointerup with secondary button" {
+  let t = selectable_words_tester(4)
+  guard t.rect_of("Interfaces, redrawn.") is Some((wx, wy, _, _)) else { panic("no words") }
+  let (x, y) = (wx + 2.0, wy + 12.0)
+  t.press_at(x, y)
+  t.move_to(x + 60.0, y)
+  t.move_to(x + 60.0, y)
+  t.move_to(x + 60.0, y)
+  t.button_up(x + 60.0, y, 2)
+  let let_go = current_picked_text(t)
+  let down_after = g().down
+  let btns_after = pointer_buttons_down.v
+  t.move_to(x + 130.0, y)
+  t.move_to(x + 200.0, y)
+  let later = current_picked_text(t)
+  t.dispose()
+  if let_go != later || down_after || btns_after != 0 {
+    panic("web word pick stuck: let_go='\{let_go}' later='\{later}' down=\{down_after} btns=\{btns_after}")
+  }
+}
+
+///|
+test "window input isolation: mouse word selection interrupted by finger releases cleanly" {
+  let t = selectable_words_tester(3)
+  guard t.rect_of("Interfaces, redrawn.") is Some((wx, wy, _, _)) else { panic("no words") }
+  let (x, y) = (wx + 24.0, wy + 12.0)
+  t.press_at(x, y)
+  t.touch_raw(0, 7, x + 8.0, y, t.time())
+  t.release(x, y)
+  t.touch_raw(2, 7, x + 8.0, y, t.time())
+  t.draw()
+  let down = g().down
+  let held = view_held.v is Some(_)
+  t.dispose()
+  if down || held {
+    panic("mouse+finger word selection stuck: down=\{down} held=\{held}")
+  }
+}
+
+///|
+test "window input isolation: web empty ground releases window_held on secondary pointerup" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(r : view::View) { roots.push(r.fill()) }, w=390.0, h=300.0, platform=4, pointing=Pointing::Mouse)
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.press_at(200.0, 200.0)
+  t.move_to(200.0, 200.0)
+  t.move_to(200.0, 200.0)
+  t.button_up(200.0, 200.0, 2)
+  t.draw()
+  let held = roots[0].window_held()
+  let btns = pointer_buttons_down.v
+  t.dispose()
+  if held || btns != 0 {
+    panic("web empty ground stuck: held=\{held} btns=\{btns}")
+  }
+}
+
+///|
+test "window input isolation: macOS key panel under inactive app keeps hover and drag across unrelated hide" {
+  let (before, after, drag, hover_after_loss, loss_log) = non_front_panel_hover_and_drag(0)
+  if !before || !after || drag != "down, moved to 90, moved to 130, up" || hover_after_loss || !loss_log.contains("called off") {
+    panic("mac panel: before=\{before} after=\{after} drag=[\{drag}] hover_after_loss=\{hover_after_loss} loss_log=[\{loss_log}]")
+  }
+}
+
+///|
+test "window input isolation: Windows embedded child keeps hover and drag across unrelated hide" {
+  let (before, after, drag, hover_after_loss, loss_log) = non_front_panel_hover_and_drag(3)
+  if !before || !after || drag != "down, moved to 90, moved to 130, up" || hover_after_loss || !loss_log.contains("called off") {
+    panic("windows child: before=\{before} after=\{after} drag=[\{drag}] hover_after_loss=\{hover_after_loss} loss_log=[\{loss_log}]")
+  }
+}
+
+///|
+test "window input isolation: Linux noActivate panel keeps hover and drag across unrelated hide" {
+  let (before, after, drag, hover_after_loss, loss_log) = non_front_panel_hover_and_drag(5)
+  if !before || !after || drag != "down, moved to 90, moved to 130, up" || hover_after_loss || !loss_log.contains("called off") {
+    panic("linux noActivate panel: before=\{before} after=\{after} drag=[\{drag}] hover_after_loss=\{hover_after_loss} loss_log=[\{loss_log}]")
+  }
+}
+
+///|
+test "window input isolation: non-front panel opened while app is active keeps drag across unrelated hide" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r : view::View) { r.fill() |> ignore }, w=400.0, h=300.0, platform=5, pointing=Pointing::Mouse, windows_beside=true)
+  set_window_tree(fn(_, what) {
+    fn(r : view::View) {
+      r.fill()
+      if what == "panel" {
+        r.box(fn(b) {
+          b.over_xy(20.0, 100.0).width(300.0).height(60.0).on_drag(fn(d) {
+            log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "O" })
+          })
+        })
+        |> ignore
+      }
+    }
+  })
+  let w = window_open_here("panel")
+  let other = window_open_here("other")
+  t.draw()
+  // Panel already has host state shown+non-front (1) while app is active (3) before any notice arrives.
+  t.fake.window_states.set(0, 3)
+  t.fake.window_states.set(w, 1)
+  t.fake.window_states.set(other, 1)
+  t.host_says_finger(Some(false))
+  t.in_window(w, fn() { t.touch(0, 60.0, 120.0); t.touch(1, 90.0, 120.0) })
+  host_reports_window_states(t, [(other, 0)], 3)
+  t.in_window(w, fn() { t.touch(1, 130.0, 120.0); t.touch(2, 130.0, 120.0) })
+  let out = log.join(",")
+  window_close_here(w)
+  window_close_here(other)
+  t.dispose()
+  if out != "D,M,M,U" {
+    panic("panel opened while app active lost drag: [\{out}]")
+  }
+}
+
+///|
+test "window input isolation: foreign mouse cancel and button release clear buttons_holding without breaking finger drag" {
+  for mode in [0, 1, 2, 3] {
+    let btn_log : Array[String] = []
+    let drag_log : Array[String] = []
+    let roots : Array[view::View] = []
+    let t = Tester::tree(fn(r : view::View) {
+      roots.push(r.fill())
+      r.box(fn(b) { b.over_xy(20.0, 20.0).width(100.0).height(60.0).on_buttons(fn(k) { btn_log.push("\{k.held}") }) }) |> ignore
+      r.box(fn(b) {
+        b.over_xy(20.0, 120.0).width(300.0).height(60.0).on_drag(fn(d) {
+          drag_log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "O" })
+        })
+      })
+      |> ignore
+    }, w=390.0, h=300.0, platform=4, pointing=Pointing::Mouse)
+    t.draw()
+    t.host_says_finger(if mode == 3 { Option::None } else { Some(false) })
+    t.button_down(60.0, 40.0, 3)
+    t.touch_raw(0, 7, 60.0, 150.0, t.time())
+    if mode == 0 {
+      t.touch(3, -1.0, -1.0)
+    } else if mode == 1 {
+      t.button_up(60.0, 40.0, 3)
+    } else if mode == 2 {
+      t.release(60.0, 40.0)
+    } else {
+      // Undeclared device (by=-1) middle button up while host_pointing is Finger from touch_raw.
+      t.button_up(60.0, 40.0, 3)
+    }
+    let holding_after_mouse = roots[0].tree.buttons_holding()
+    let finger_still_held = roots[0].window_held()
+    t.touch_raw(1, 7, 90.0, 150.0, t.time())
+    t.touch_raw(2, 7, 90.0, 150.0, t.time())
+    t.draw()
+    let holding_end = roots[0].tree.buttons_holding()
+    let held_end = roots[0].window_held()
+    t.dispose()
+    if holding_after_mouse || !finger_still_held || holding_end || held_end || drag_log.join(",") != "D,M,U" {
+      panic("foreign buttons mode=\{mode}: holding_after=\{holding_after_mouse} finger_held=\{finger_still_held} holding_end=\{holding_end} held_end=\{held_end} drag=[\{drag_log.join(",")}] btn=[\{btn_log.join(",")}]")
+    }
+  }
+}
+
+///|
+test "window input isolation: exhaustive multi-button and finger/mouse interleaving leaves zero stuck holds" {
+  // Target kinds: 0=Dragging, 1=Node(on_press), 2=Old(follow_press), 3=Nowhere, 4=on_buttons+Dragging
+  // Platforms: 3=Desktop (per-button down/up), 4=Web (single pointerup with last-released button)
+  for platform in [3, 4] {
+    for target in [0, 1, 2, 3, 4] {
+      for seq in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+        let roots : Array[view::View] = []
+        let t = Tester::tree(fn(r : view::View) {
+          roots.push(r.fill())
+          if target == 0 {
+            r.box(fn(b) { b.over_xy(10.0, 10.0).width(260.0).height(160.0).on_drag(fn(_) { () }) }) |> ignore
+          } else if target == 1 {
+            r.box(fn(b) { b.over_xy(10.0, 10.0).width(260.0).height(160.0).says(view::said(.Button, label="Target")).on_press(fn() { () }) }) |> ignore
+          } else if target == 2 {
+            old(r, fn(c) {
+              let id = c.id("t")
+              c.box(id=id, w=.Px(260.0), h=.Px(160.0), taps=true, fn() { })
+              c.follow_press(id, fn(_) { () })
+            })
+            .grow(.Is(1.0))
+            |> ignore
+          } else if target == 4 {
+            r.box(fn(b) { b.over_xy(10.0, 10.0).width(120.0).height(80.0).on_buttons(fn(_) { () }) }) |> ignore
+            r.box(fn(b) { b.over_xy(10.0, 100.0).width(260.0).height(80.0).on_drag(fn(_) { () }) }) |> ignore
+          }
+        }, w=320.0, h=220.0, platform=platform, pointing=Pointing::Mouse)
+        t.draw()
+        t.host_says_finger(Some(false))
+        let (x, y) = if target == 4 { (60.0, 130.0) } else { (60.0, 60.0) }
+        let (bx, by) = if target == 4 { (60.0, 40.0) } else { (70.0, 60.0) }
+        if platform == 4 {
+          // Web Pointer Events: single pointerup carrying last-released mouse button, plus finger/mouse mixes.
+          if seq == 0 {
+            // Left down -> right down (move) -> left up (move) -> right up (pointerup button=2)
+            t.press_at(x, y)
+            t.move_to(x + 5.0, y)
+            t.move_to(x + 5.0, y)
+            t.button_up(x + 5.0, y, 2)
+          } else if seq == 1 {
+            // Left down -> middle down (move) -> left up (move) -> middle up (pointerup button=3)
+            t.press_at(x, y)
+            t.move_to(x + 5.0, y)
+            t.move_to(x + 5.0, y)
+            t.button_up(x + 5.0, y, 3)
+          } else if seq == 2 {
+            // Right down -> left down (move) -> right up (move) -> left up (pointerup button=0)
+            t.button_down(bx, by, 2)
+            t.move_to(bx + 5.0, by)
+            t.move_to(bx + 5.0, by)
+            t.release(bx + 5.0, by)
+          } else if seq == 3 {
+            // Middle down -> left down (move) -> middle up (move) -> left up (pointerup button=0)
+            t.button_down(bx, by, 3)
+            t.move_to(bx + 5.0, by)
+            t.move_to(bx + 5.0, by)
+            t.release(bx + 5.0, by)
+          } else if seq == 4 {
+            // Finger down -> mouse right down -> finger up -> mouse right up
+            t.touch_raw(0, 7, x, y, t.time())
+            t.button_down(bx, by, 2)
+            t.touch_raw(2, 7, x, y, t.time())
+            t.button_up(bx, by, 2)
+          } else if seq == 5 {
+            // Finger down -> mouse right down -> mouse right up -> finger up
+            t.touch_raw(0, 7, x, y, t.time())
+            t.button_down(bx, by, 2)
+            t.button_up(bx, by, 2)
+            t.touch_raw(2, 7, x, y, t.time())
+          } else if seq == 6 {
+            // Mouse left down -> finger down -> mouse left up -> finger up
+            t.press_at(x, y)
+            t.touch_raw(0, 7, x + 4.0, y, t.time())
+            t.release(x, y)
+            t.touch_raw(2, 7, x + 4.0, y, t.time())
+          } else if seq == 7 {
+            // Mouse left down -> finger down -> finger up -> mouse left up
+            t.press_at(x, y)
+            t.touch_raw(0, 7, x + 4.0, y, t.time())
+            t.touch_raw(2, 7, x + 4.0, y, t.time())
+            t.release(x, y)
+          } else if seq == 8 {
+            // Finger down -> mouse left down -> finger up -> mouse left up
+            t.touch_raw(0, 7, x, y, t.time())
+            t.press_at(x + 4.0, y)
+            t.touch_raw(2, 7, x, y, t.time())
+            t.release(x + 4.0, y)
+          } else {
+            // Mouse middle down -> finger down -> mouse cancel -> finger up
+            t.button_down(bx, by, 3)
+            t.touch_raw(0, 7, x, y, t.time())
+            t.touch(3, -1.0, -1.0)
+            t.touch_raw(2, 7, x, y, t.time())
+          }
+        } else {
+          // Desktop: per-button down/up interleavings and finger/mouse mixes.
+          if seq == 0 {
+            t.press_at(x, y); t.button_down(bx, by, 2); t.release(x, y); t.button_up(bx, by, 2)
+          } else if seq == 1 {
+            t.press_at(x, y); t.button_down(bx, by, 2); t.button_up(bx, by, 2); t.release(x, y)
+          } else if seq == 2 {
+            t.button_down(bx, by, 2); t.press_at(x, y); t.button_up(bx, by, 2); t.release(x, y)
+          } else if seq == 3 {
+            t.button_down(bx, by, 2); t.press_at(x, y); t.release(x, y); t.button_up(bx, by, 2)
+          } else if seq == 4 {
+            t.press_at(x, y); t.button_down(bx, by, 3); t.release(x, y); t.button_up(bx, by, 3)
+          } else if seq == 5 {
+            t.press_at(x, y); t.button_down(bx, by, 3); t.button_up(bx, by, 3); t.release(x, y)
+          } else if seq == 6 {
+            t.touch_raw(0, 7, x, y, t.time()); t.button_down(bx, by, 2); t.touch_raw(2, 7, x, y, t.time()); t.button_up(bx, by, 2)
+          } else if seq == 7 {
+            t.touch_raw(0, 7, x, y, t.time()); t.button_down(bx, by, 2); t.button_up(bx, by, 2); t.touch_raw(2, 7, x, y, t.time())
+          } else if seq == 8 {
+            t.press_at(x, y); t.touch_raw(0, 7, x + 4.0, y, t.time()); t.release(x, y); t.touch_raw(2, 7, x + 4.0, y, t.time())
+          } else {
+            t.touch_raw(0, 7, x, y, t.time()); t.press_at(x + 4.0, y); t.touch_raw(2, 7, x, y, t.time()); t.release(x + 4.0, y)
+          }
+        }
+        t.draw()
+        let stuck_win = roots[0].window_held()
+        let stuck_vh = view_held.v is Some(_)
+        let stuck_down = g().down
+        let stuck_src = view_window_held_source.v != -1
+        let stuck_btns = roots[0].tree.buttons_holding()
+        let stuck_mask = pointer_buttons_down.v != 0 || pointer_touch_slots.v != 0
+        t.dispose()
+        if stuck_win || stuck_vh || stuck_down || stuck_src || stuck_btns || stuck_mask {
+          panic("interleave stuck: platform=\{platform} target=\{target} seq=\{seq} win=\{stuck_win} vh=\{stuck_vh} down=\{stuck_down} src=\{stuck_src} btns=\{stuck_btns} mask=\{stuck_mask}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: foreign touch move, up, cancel, or second finger does not turn overdue mouse hold into tap" {
+  for phase in [0, 1, 2, 3, 4] {
+    let log : Array[String] = []
+    let roots : Array[view::View] = []
+    let t = Tester::tree(fn(v) {
+      roots.push(v.fill())
+      v.box(fn(b) {
+        b.over_xy(10.0, 10.0).width(150.0).height(100.0).gesture(8.0,
+          press=fn(_) { log.push("D") },
+          hold=(250.0, fn(_) { log.push("H") }),
+          tap=fn(_) { log.push("T") })
+      }) |> ignore
+    }, w=360.0, h=140.0, platform=4)
+    t.draw()
+    let a = t.time()
+    t.host_says_finger(Some(false))
+    t.touch_raw(0, 17, 300.0, 55.0, a)
+    t.touch_at(0, 40.0, 50.0, a + 12.0)
+    if phase == 4 {
+      t.touch_raw(0, 18, 315.0, 55.0, a + 405.0)
+    } else if phase != 0 {
+      t.touch_raw(phase, 17, 295.0, 55.0, a + 405.0)
+    }
+    t.touch_at(2, 40.0, 50.0, a + 455.0)
+    if phase == 4 {
+      t.touch_raw(2, 18, 315.0, 55.0, a + 458.0)
+      t.touch_raw(2, 17, 295.0, 55.0, a + 460.0)
+    } else if phase <= 1 {
+      t.touch_raw(2, 17, 295.0, 55.0, a + 460.0)
+    }
+    t.frame_at(a + 540.0)
+    let held = roots[0].window_held()
+    let slots = pointer_touch_slots.v
+    let trace = log.join("")
+    t.dispose()
+    if held || slots != 0 || trace != "DH" {
+      panic("phase=\{phase} trace=\{trace} held=\{held} slots=\{slots}")
+    }
+  }
+}
+
+///|
+test "window input isolation: non-front panel hover and on_buttons survive unrelated sibling hide before first app state notice" {
+  for mode in [0, 1] {
+    let nodes : Array[view::View] = []
+    let t = Tester::tree(fn(r) { r.fill() |> ignore }, w=320.0, h=180.0, platform=5, windows_beside=true)
+    set_window_tree(fn(_, name) {
+      fn(v) {
+        if name == "child" {
+          if mode == 0 {
+            nodes.push(v.fill().says(view::said(.Button, label="Item")).on_press(fn() { }))
+          } else {
+            nodes.push(v.fill().on_buttons(fn(_) { }))
+          }
+        }
+      }
+    })
+    let w = window_open_here("child")
+    let other = window_open_here("sibling")
+    t.draw()
+    t.fake.window_states.set(0, 3)
+    t.fake.window_states.set(w, 1)
+    t.fake.window_states.set(other, 1)
+    t.host_says_finger(Some(false))
+    if mode == 0 {
+      t.in_window(w, fn() { t.touch(1, 50.0, 50.0) })
+    } else {
+      t.in_window(w, fn() { on_pointer(0, 50.0, 50.0, 3) })
+    }
+    t.draw()
+    let before = if mode == 0 { nodes[0].pointed() } else { nodes[0].tree.buttons_holding() }
+    t.fake.window_states.set(other, 0)
+    t.fake.window_state_owed = false
+    on_app_state(3)
+    t.draw()
+    let after = if mode == 0 { nodes[0].pointed() } else { nodes[0].tree.buttons_holding() }
+    window_close_here(other)
+    window_close_here(w)
+    t.dispose()
+    if !before || !after {
+      panic("mode=\{mode} before=\{before} after=\{after}")
+    }
+  }
+}
+
+///|
+test "window input isolation: raw touch in beside window does not block undeclared mouse release in main window" {
+  let nodes : Array[view::View] = []
+  let trail : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    nodes.push(r.fill().on_drag(fn(d) {
+      trail.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+    }))
+  }, w=340.0, h=170.0, platform=4, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(v) { v.fill().on_drag(fn(_) { }) |> ignore } })
+  let w = window_open_here("child")
+  t.draw()
+  t.host_says_finger(None)
+  t.touch(0, 55.0, 55.0)
+  t.in_window(w, fn() {
+    t.touch_raw(0, 31, 40.0, 40.0, t.time())
+    t.touch_raw(2, 31, 40.0, 40.0, t.time())
+  })
+  t.touch(2, 55.0, 55.0)
+  t.touch(1, 150.0, 55.0)
+  let held = nodes[0].window_held()
+  let captured = view_held.v is Some(_)
+  let mask = pointer_buttons_down.v
+  window_close_here(w)
+  t.dispose()
+  if held || captured || mask != 0 || trail.join("") != "DU" {
+    panic("window held=\{held} captured=\{captured} mask=\{mask} drag=\{trail.join("")}")
+  }
+}
+
+///|
+test "window input isolation: foreign mouse move, up, and cancel release on_buttons without disturbing active raw touch drag" {
+  for by in [0, -1] {
+    for button in [0, 2, 3] {
+      for with_move in [true, false] {
+        let ends = if with_move { [2, 3] } else { [3] }
+        for end in ends {
+          let trail : Array[String] = []
+          let buttons : Array[String] = []
+          let roots : Array[view::View] = []
+          let t = Tester::tree(fn(r) {
+            roots.push(r.fill())
+            r.box(fn(v) {
+              v.over_xy(0.0, 0.0).width(110.0).height(90.0).on_buttons(fn(b) { buttons.push("\{b.held}") })
+            }) |> ignore
+            r.box(fn(v) {
+              v.over_xy(140.0, 0.0).width(150.0).height(90.0).on_drag(fn(d) {
+                trail.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+              })
+            }) |> ignore
+          }, w=320.0, h=135.0, platform=4)
+          t.draw()
+          t.host_says_finger(if by == 0 { Some(false) } else { None })
+          t.button_down(45.0, 35.0, 3)
+          t.touch_raw(0, 22, 166.0, 40.0, t.time())
+          if with_move {
+            on_pointer(1, 62.0, 35.0, button)
+          }
+          on_pointer(end, 72.0, 35.0, button)
+          let mouse = roots[0].tree.buttons_holding()
+          let finger = roots[0].window_held()
+          let slots = pointer_touch_slots.v
+          let mask = pointer_buttons_down.v
+          t.touch_raw(1, 22, 210.0, 40.0, t.time())
+          t.touch_raw(2, 22, 220.0, 40.0, t.time())
+          let stale = roots[0].window_held() || roots[0].tree.buttons_holding() || view_held.v is Some(_)
+          t.dispose()
+          let want_btns = if with_move { "440" } else { "40" }
+          if mouse || !finger || slots != 1 || mask != 0 || stale || trail.join("") != "DMU" || buttons.join("") != want_btns {
+            panic("by=\{by} button=\{button} move=\{with_move} end=\{end} mouse=\{mouse} finger=\{finger} slots=\{slots} mask=\{mask} stale=\{stale} drag=\{trail.join("")} buttons=\{buttons.join("")}")
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: interrupted old-view tap never leaves down or tapped state across release orders" {
+  for second in [true, false] {
+    let trace : Array[String] = []
+    let t = Tester::tree(fn(v) {
+      old(v, fn(c) {
+        let key = c.id("rect")
+        c.box(id=key, w=.Px(280.0), h=.Px(130.0), taps=true, fn() { })
+        c.follow_press(key, fn(d) {
+          trace.push(match d { .Down(_, _, _) => "D", .Off => "X", .Up(_, _) => "U", .Moving(_, _) => "M" })
+        })
+      }).grow(.Is(1.0)) |> ignore
+    }, w=320.0, h=180.0, platform=3)
+    t.draw()
+    t.host_says_finger(Some(false))
+    on_pointer(0, 62.0, 50.0, 0)
+    on_pointer(0, 62.0, 50.0, 2)
+    on_pointer(2, 62.0, 50.0, if second { 2 } else { 0 })
+    on_pointer(2, 62.0, 50.0, if second { 0 } else { 2 })
+    let tapped = g().tapped is Some(_)
+    let consumed = g().taken_at == g().press_at
+    let down = g().down
+    let log = trace.join("")
+    t.dispose()
+    if log != "DX" || tapped || !consumed || down {
+      panic("secondary first=\{second}, trace=\{log}, tapped=\{tapped}, consumed=\{consumed}, down=\{down}")
+    }
+  }
+}
+
+///|
+test "window input isolation: non-front panel focus, hide, and app blur transitions across platforms" {
+  let cases = [
+    (0, 3, 1, 1, 1),
+    (3, 1, 5, 0, 5),
+    (5, 1, 1, 0, 1),
+    (0, 3, 3, 1, 3),
+    (3, 1, 3, 1, 1),
+  ]
+  for tc in cases {
+    let (p, bits, app, after, next_app) = tc
+    let nodes : Array[view::View] = []
+    let log : Array[String] = []
+    let t = Tester::tree(fn(r) { r.fill() |> ignore }, w=370.0, h=220.0, platform=p, windows_beside=true)
+    set_window_tree(fn(_, name) {
+      fn(v) {
+        if name == "panel" {
+          nodes.push(v.fill().on_drag(fn(d) {
+            log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+          }))
+        }
+      }
+    })
+    let w = window_open_here("panel")
+    let o = window_open_here("other")
+    t.draw()
+    t.fake.window_states.set(0, if app == 3 && bits == 1 { 3 } else { 1 })
+    t.fake.window_states.set(w, bits)
+    t.fake.window_states.set(o, 1)
+    on_app_state(app)
+    t.host_says_finger(Some(false))
+    t.in_window(w, fn() {
+      t.touch(1, 45.0, 45.0)
+      t.touch(0, 45.0, 45.0)
+    })
+    t.draw()
+    let lit = nodes[0].pointed()
+    t.fake.window_states.set(o, 0)
+    on_app_state(app)
+    t.in_window(w, fn() { t.touch(1, 100.0, 50.0) })
+    t.draw()
+    let kept = nodes[0].pointed() && nodes[0].window_held()
+    t.fake.window_states.set(w, after)
+    on_app_state(next_app)
+    t.in_window(w, fn() { t.touch(2, 115.0, 55.0) })
+    t.draw()
+    let left = nodes[0].pointed() || nodes[0].window_held()
+    window_close_here(o)
+    window_close_here(w)
+    t.dispose()
+    if !lit || !kept || left || log.join("") != "DMX" {
+      panic("platform=\{p} before=\{lit} kept=\{kept} left=\{left} log=\{log.join("")}")
+    }
+  }
+}
+
+///|
+test "window input isolation: caught scroll takeover preserves active mouse release against foreign finger up" {
+  let s = view::Scroll::plain().settle_to(fn(_, _) { 0.0 })
+  let t = settle_off_tester(s, view::Scroll::across(), signals::ref_new(0))
+  guard view_tree() is Some(tree) else { panic("no tree") }
+  let _ = settle_start_snap_back(t, s, tree)
+  t.host_says_finger(Some(true))
+  t.touch(0, 150.0, 200.0)
+  let caught = view_held.v is Some(Caught(_, _))
+  t.host_says_finger(Some(false))
+  t.touch(0, 135.0, 180.0)
+  t.host_says_finger(Some(true))
+  t.touch(2, 150.0, 200.0)
+  let live = tree.root().window_held()
+  t.host_says_finger(Some(false))
+  t.touch(2, 135.0, 180.0)
+  for _ in 0..<65 { t.frame_as_host() |> ignore }
+  let off = s.drawn(tree)
+  let stuck = tree.root().window_held() || g().down || view_held.v is Some(_)
+  t.dispose()
+  if !caught || !live || stuck || off.abs() > 0.5 {
+    panic("caught=\{caught} live=\{live} stuck=\{stuck} offset=\{off}")
+  }
+}
+
+///|
+test "window input isolation: web word selection drag ends cleanly on any final mouse button up" {
+  for last in [0, 2, 3] {
+    let t = Tester::tree(fn(v) {
+      v.fill()
+      words_picked(v)
+      v.box(fn(b) {
+        b.width(340.0).height(60.0).words_runs([text::plain("A sequence of fairly long words")], look=view::WordsLook::of(17.0, line=25.0)) |> ignore
+      }) |> ignore
+    }, w=360.0, h=160.0, platform=4)
+    t.draw()
+    t.host_says_finger(Some(false))
+    t.touch(0, 8.0, 12.0)
+    t.touch(1, 107.0, 12.0)
+    let started = picked.dragging
+    on_pointer(2, 119.0, 12.0, last)
+    let stale = picked.dragging || g().down || press_following.v is Some(_) || view_held.v is Some(_) || pointer_buttons_down.v != 0
+    t.dispose()
+    if !started || stale {
+      panic("last=\{last} started=\{started} stale=\{stale}")
+    }
+  }
+}
+
+///|
+test "window input isolation: desktop and web multi-button chords release cleanly across all buttons and targets" {
+  for p in [3, 4] {
+    for target in [0, 1, 2, 3] {
+      let errors : Array[String] = []
+      for b in [0, 2, 3, 4, 5] {
+        for first in [true, false] {
+          let roots : Array[view::View] = []
+          let log : Array[String] = []
+          let t = Tester::tree(fn(v) {
+            roots.push(v.fill())
+            if target == 0 {
+              old(v, fn(c) {
+                let k = c.id("box")
+                c.box(id=k, w=.Px(200.0), h=.Px(120.0), taps=true, fn() { })
+                c.follow_press(k, fn(d) {
+                  log.push(match d { .Down(_, _, _) => "D", .Moving(_, _) => "M", .Off => "X", .Up(_, _) => "U" })
+                })
+              }).grow(.Is(1.0)) |> ignore
+            } else if target == 1 {
+              v.says(view::said(.Button, label="First")).on_press(fn() { log.push("T") }) |> ignore
+            } else if target == 2 {
+              v.on_drag(fn(d) { log.push(d.kind.to_string()) }) |> ignore
+            }
+          }, w=260.0, h=160.0, platform=p)
+          t.draw()
+          t.host_says_finger(Some(false))
+          t.touch(0, 42.0, 44.0)
+          if p == 4 {
+            t.touch(1, 43.0, 44.0)
+            on_pointer(2, 43.0, 44.0, b)
+          } else {
+            on_pointer(0, 47.0, 44.0, b)
+            on_pointer(2, 47.0, 44.0, if first { b } else { 0 })
+            on_pointer(2, 48.0, 44.0, if first { 0 } else { b })
+          }
+          let stuck = g().down || press_following.v is Some(_) || picked.dragging || roots[0].window_held() || roots[0].tree.buttons_holding() || view_held.v is Some(_) || pointer_buttons_down.v != 0
+          let before = log.length()
+          t.touch(1, 121.0, 44.0)
+          if stuck || log.length() != before || (p == 4 && target == 1 && log.join("") != "T") {
+            errors.push("\{b}/\{first} \{log.join("")}")
+          }
+          t.dispose()
+        }
+      }
+      if !errors.is_empty() {
+        panic("platform=\{p} target=\{target} cases=\{errors.join(",")}")
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: window focus state resets cleanly on id reuse and reset_globals" {
+  let t = Tester::tree(fn(r) { r.fill() |> ignore }, w=300.0, h=200.0, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(r) { r.fill() |> ignore } })
+  let w = window_open_here("one")
+  t.draw()
+  t.fake.window_states.set(0, 1)
+  t.fake.window_states.set(w, 3)
+  on_app_state(3)
+  t.in_window(w, fn() {
+    if view_last_win_state.v != 7 {
+      panic("key not recorded")
+    }
+  })
+  if view_last_win_state.v != 1 {
+    panic("main state")
+  }
+  window_close_here(w)
+  t.fake.window_ids = w - 1
+  t.fake.window_ids_closed.clear()
+  t.fake.window_state_owed = false
+  let next = window_open_here("two")
+  t.draw()
+  if next != w {
+    panic("id not reused")
+  }
+  t.in_window(next, fn() {
+    if view_last_win_state.v != -1 || view_window_held_source.v != -1 || view_losing_focus.v {
+      panic("stale generation \{view_last_win_state.v}")
+    }
+  })
+  window_close_here(next)
+  t.dispose()
+  reset_globals()
+  if view_last_win_state.v != -1 || view_window_held_source.v != -1 || view_losing_focus.v {
+    panic("stale after reset")
+  }
+}
+
+///|
+test "window input isolation: undeclared primary press after raw touch keeps hold timer and releases cleanly" {
+  for phase in [1, 2, 3, 4] {
+    let log : Array[String] = []
+    let roots : Array[view::View] = []
+    let t = Tester::tree(fn(v) {
+      roots.push(v.fill())
+      v.box(fn(b) {
+        b.over_xy(10.0, 10.0).width(150.0).height(100.0).gesture(8.0,
+          press=fn(_) { log.push("D") },
+          hold=(250.0, fn(_) { log.push("H") }),
+          tap=fn(_) { log.push("T") })
+      }) |> ignore
+    }, w=360.0, h=140.0, platform=4)
+    t.draw()
+    let a = t.time()
+    t.host_says_finger(None)
+    t.touch_raw(0, 17, 300.0, 55.0, a)
+    t.touch_at(0, 40.0, 50.0, a + 12.0)
+    if phase == 4 {
+      t.touch_raw(0, 18, 315.0, 55.0, a + 405.0)
+    } else {
+      t.touch_raw(phase, 17, 295.0, 55.0, a + 405.0)
+    }
+    t.touch_at(2, 40.0, 50.0, a + 455.0)
+    if phase == 4 {
+      t.touch_raw(2, 18, 315.0, 55.0, a + 458.0)
+      t.touch_raw(2, 17, 295.0, 55.0, a + 460.0)
+    } else if phase <= 1 {
+      t.touch_raw(2, 17, 295.0, 55.0, a + 460.0)
+    }
+    t.frame_at(a + 540.0)
+    let held = roots[0].window_held()
+    let trace = log.join("")
+    t.dispose()
+    if held || trace != "DH" {
+      panic("phase=\{phase} trace=\{trace} held=\{held}")
+    }
+  }
+  let log : Array[String] = []
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(r) {
+    roots.push(r.fill())
+    r.box(fn(v) {
+      v.over_xy(10.0, 10.0).width(150.0).height(100.0).on_drag(fn(d) {
+        log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+      })
+    }) |> ignore
+  }, w=360.0, h=140.0, platform=4)
+  t.draw()
+  t.host_says_finger(None)
+  t.touch_raw(0, 17, 300.0, 55.0, t.time())
+  t.touch(0, 40.0, 50.0)
+  t.touch(2, 45.0, 50.0)
+  let held = roots[0].window_held()
+  let early = log.join("")
+  t.touch_raw(2, 17, 300.0, 55.0, t.time())
+  let trace = log.join("")
+  t.dispose()
+  if held || early != "DU" || trace != "DU" {
+    panic("before raw up=\{early} trace=\{trace} held=\{held}")
+  }
+}
+
+///|
+test "window input isolation: web final button up releases cleanly after prior raw touch" {
+  for named in [false, true] {
+    for last in [0, 2, 3] {
+      let log : Array[String] = []
+      let roots : Array[view::View] = []
+      let t = Tester::tree(fn(r) {
+        roots.push(r.fill().on_drag(fn(d) {
+          log.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+        }))
+      }, w=250.0, h=110.0, platform=4)
+      t.draw()
+      t.touch_raw(0, 17, 130.0, 55.0, t.time())
+      t.touch_raw(2, 17, 130.0, 55.0, t.time())
+      log.clear()
+      t.host_says_finger(if named { Some(false) } else { None })
+      t.touch(0, 40.0, 50.0)
+      t.button_up(45.0, 50.0, last)
+      let held = roots[0].window_held()
+      t.touch(1, 90.0, 50.0)
+      let trace = log.join("")
+      t.dispose()
+      if held || trace != "DU" {
+        panic("last=\{last} named=\{named} trace=\{trace} held=\{held}")
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: raw touch move, up, and cancel never disturb active on_buttons hold" {
+  for named in [true, false] {
+    for btn in [3, 2] {
+      let expect_down = if btn == 3 { "4" } else { "2" }
+      let expect_after = if btn == 3 { "40" } else { "20" }
+      for phase in [1, 2, 3] {
+        let trail : Array[String] = []
+        let buttons : Array[String] = []
+        let roots : Array[view::View] = []
+        let t = Tester::tree(fn(r) {
+          roots.push(r.fill())
+          r.box(fn(v) {
+            v.over_xy(0.0, 0.0).width(110.0).height(90.0).on_buttons(fn(b) { buttons.push("\{b.held}") })
+          }) |> ignore
+          r.box(fn(v) {
+            v.over_xy(140.0, 0.0).width(150.0).height(90.0).on_drag(fn(d) {
+              trail.push(match d.kind { .Down => "D", .Moved => "M", .Up => "U", .Off => "X" })
+            })
+          }) |> ignore
+        }, w=320.0, h=135.0, platform=4)
+        t.draw()
+        t.host_says_finger(if named { Some(false) } else { None })
+        t.button_down(45.0, 35.0, btn)
+        t.touch_raw(0, 22, 166.0, 40.0, t.time())
+        t.touch_raw(phase, 22, 210.0, 40.0, t.time())
+        let before = buttons.join("")
+        t.button_up(47.0, 35.0, btn)
+        if phase == 1 {
+          t.touch_raw(2, 22, 220.0, 40.0, t.time())
+        }
+        let after = buttons.join("")
+        t.dispose()
+        if before != expect_down || after != expect_after {
+          panic("named=\{named} btn=\{btn} phase=\{phase} before=\{before} after=\{after} drag=\{trail.join("")}")
+        }
+      }
+    }
+  }
+}
+
+///|
+test "window input isolation: reentrant raw touch during blur off clears contacts before refocus" {
+  let log : Array[String] = []
+  let holders : Array[Tester] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().on_drag(fn(d) {
+      log.push(d.kind.to_string())
+      if d.kind is view::DragIs::Off && log.length() == 2 {
+        let host = holders[0]
+        host.touch_raw(0, 91, 85.0, 55.0, host.time())
+      }
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=4)
+  holders.push(t)
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.touch(0, 45.0, 55.0)
+  t.app_state(true, false)
+  t.app_state(true, true)
+  let before = log.length()
+  t.touch_raw(0, 92, 120.0, 55.0, t.time())
+  t.touch_raw(2, 92, 120.0, 55.0, t.time())
+  let count = signals::ref_new(0)
+  let _ = when_idle(fn(_) { count.v += 1; true })
+  for _ in 0..<12 { t.frame(ms=16.0) }
+  let n = log.length()
+  let trace = log.join(",")
+  t.dispose()
+  if n < before + 2 || log[n - 2] != "Down" || log[n - 1] != "Up" || count.v != 1 {
+    panic("trace=\{trace} idle=\{count.v}")
+  }
+}
+
+///|
+test "window input isolation: reentrant pointer down during blur off leaves no held contact or idle stall" {
+  let count = signals::ref_new(0)
+  let log : Array[String] = []
+  let holders : Array[Tester] = []
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    roots.push(root.fill().on_drag(fn(d) {
+      log.push(d.kind.to_string())
+      if d.kind is view::DragIs::Off && log.length() == 2 {
+        holders[0].touch(0, 85.0, 55.0)
+      }
+    }))
+  }, w=300.0, h=200.0, platform=4)
+  holders.push(t)
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.touch(0, 45.0, 55.0)
+  t.app_state(true, false)
+  t.app_state(true, true)
+  let _ = when_idle(fn(_) { count.v += 1; true })
+  for _ in 0..<12 { t.frame(ms=16.0) }
+  let jobs = count.v
+  let held = roots[0].window_held()
+  let trace = log.join(",")
+  t.dispose()
+  if held || jobs != 1 {
+    panic("trace=\{trace} idle=\{jobs} held=\{held}")
+  }
+}
+
+///|
+test "window input isolation: filtered mouse button release during raw touch replays cleanly" {
+  let make = fn(run : Option[String], out : Array[Int]) {
+    Tester::tree(fn(root : view::View) {
+      root.fill().on_buttons(fn(b) { out.push(b.held) }) |> ignore
+    }, w=300.0, h=200.0, platform=4, run?=run)
+  }
+  let live : Array[Int] = []
+  let t = make(None, live)
+  t.start_tape()
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.button_down(45.0, 55.0, 3)
+  t.touch_raw(0, 11, 150.0, 100.0, t.time())
+  t.button_up(45.0, 55.0, 3)
+  t.touch_raw(2, 11, 150.0, 100.0, t.time())
+  t.frame(ms=16.0)
+  let tape = t.tape()
+  t.dispose()
+  let replay : Array[Int] = []
+  let r = make(Some(tape), replay)
+  ignore(r.replay_frames(tape))
+  let count = signals::ref_new(0)
+  let _ = when_idle(fn(_) { count.v += 1; true })
+  for _ in 0..<8 { r.frame(ms=16.0) }
+  let jobs = count.v
+  r.dispose()
+  let a = live.length()
+  let b = replay.length()
+  if a != 2 || b != a || replay[1] != 0 || jobs != 1 {
+    panic("live=\{a} replay=\{b} idle=\{jobs}")
+  }
+}
+
+///|
+test "window input isolation: filtered raw touch release during mouse drag leaves no replay contact" {
+  let make = fn(run : Option[String]) {
+    Tester::tree(fn(v : view::View) {
+      v.fill().on_drag(fn(_) { }) |> ignore
+    }, w=300.0, h=200.0, platform=5, run?=run)
+  }
+  let t = make(None)
+  t.start_tape()
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.touch_raw(0, 17, 160.0, 55.0, t.time())
+  t.touch(0, 35.0, 55.0)
+  t.touch_raw(2, 17, 160.0, 55.0, t.time())
+  t.touch(2, 35.0, 55.0)
+  let live = signals::ref_new(0)
+  let _ = when_idle(fn(_) { live.v += 1; true })
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  let tape = t.tape()
+  t.dispose()
+  let r = make(Some(tape))
+  ignore(r.replay_frames(tape))
+  let replay = signals::ref_new(0)
+  let _ = when_idle(fn(_) { replay.v += 1; true })
+  for _ in 0..<8 { r.frame(ms=16.0) }
+  r.dispose()
+  if live.v != 1 || replay.v != 1 {
+    panic("idle live=\{live.v} replay=\{replay.v}")
+  }
+}
+
+///|
+test "window input isolation: tape replay frame hashes match live draw after filtered button release" {
+  let make = fn(tape : Option[String]) {
+    let label = signals::signal("released")
+    Tester::tree(fn(v : view::View) {
+      v.fill().on_buttons(fn(b) { label.set(if b.held == 0 { "released" } else { "held" }) }) |> ignore
+      v.box(fn(c) { c.width(210.0).height(60.0).words(label) |> ignore }) |> ignore
+    }, w=300.0, h=200.0, platform=4, run?=tape, stable=true)
+  }
+  let t = make(None)
+  t.start_tape()
+  t.draw()
+  t.host_says_finger(Some(false))
+  t.button_down(45.0, 75.0, 3)
+  t.touch_raw(0, 11, 150.0, 100.0, t.time())
+  t.button_up(45.0, 75.0, 3)
+  t.touch_raw(2, 11, 150.0, 100.0, t.time())
+  t.frame(ms=16.0)
+  let tape = t.tape()
+  t.dispose()
+  let r = make(Some(tape))
+  let rows = r.replay_frames(tape)
+  r.dispose()
+  let bad : Array[String] = []
+  for row in rows {
+    if row.1 != row.2 { bad.push("frame=\{row.0} live=\{row.1} replay=\{row.2}") }
+  }
+  if rows.length() < 3 || !bad.is_empty() {
+    panic(bad.join(" "))
+  }
+}
+
+///|
+test "window input isolation: unknown raw touch phases never advance hold timer or diverge tape replay" {
+  let run_case = fn(after_blur : Bool, phase : Int, platform : Int, far : Bool) -> String {
+    let make = fn(tape : Option[String], out : Array[String]) {
+      let label = signals::signal("ready")
+      Tester::tree(fn(v : view::View) {
+        v.fill().gesture(8.0,
+          press=fn(_) { out.push("D") },
+          hold=(250.0, fn(_) { label.set("held"); out.push("H") }),
+          drag=fn(d) { out.push(d.kind.to_string()) }) |> ignore
+        v.box(fn(c) { c.width(210.0).height(60.0).words(label) |> ignore }) |> ignore
+      }, w=300.0, h=200.0, platform=platform, run?=tape, stable=true)
+    }
+    let live : Array[String] = []
+    let t = make(None, live)
+    t.start_tape()
+    t.draw()
+    if after_blur {
+      t.touch_raw(0, 90, 190.0, 80.0, t.time())
+      t.app_state(true, false)
+      t.app_state(true, true)
+    }
+    let a = t.time()
+    t.touch_raw(0, 11, 45.0, 75.0, a)
+    if phase > 0 {
+      t.touch_raw(phase, 90, 190.0, 80.0, a + 350.0)
+    }
+    t.touch_raw(2, 11, if far { 130.0 } else { 45.0 }, 75.0, a + 400.0)
+    t.frame_at(a + 480.0)
+    let tape = t.tape()
+    t.dispose()
+    let replay : Array[String] = []
+    let r = make(Some(tape), replay)
+    let rows = r.replay_frames(tape)
+    r.dispose()
+    let bad : Array[Int] = []
+    for row in rows {
+      if row.1 != row.2 { bad.push(row.0) }
+    }
+    let x = live.join("")
+    let y = replay.join("")
+    let n = bad.length()
+    if x != y || n != 0 || rows.length() < 2 {
+      panic("blur=\{after_blur} p=\{platform} phase=\{phase} far=\{far} live=\{x} replay=\{y} mismatches=\{n}")
+    }
+    "\{phase}:\{x}/\{y}/\{n}"
+  }
+  for p in [4, 5] {
+    for late in [false, true] {
+      for far in [false, true] {
+        let got = run_case(true, if late { 2 } else { 0 }, p, far)
+        if far && got != "\{if late { 2 } else { 0 }}:DOffDUp/DOffDUp/0" {
+          panic("blur far p=\{p} late=\{late} got=\{got}")
+        }
+      }
+    }
+  }
+  for phase in [0, 1, 2, 3, 4] {
+    let got = run_case(false, phase, 4, true)
+    if got != "\{phase}:DUp/DUp/0" {
+      panic("unknown phase=\{phase} got=\{got}")
+    }
+  }
+}
+
+///|
+test "window input isolation: blur and live foreign touch releases preserve mouse pointing parity on replay" {
+  let make = fn(tape : Option[String], p : Int) {
+    Tester::tree(fn(v : view::View) {
+      v.fill().on_drag(fn(_) { }) |> ignore
+      v.box(fn(c) {
+        c.width(240.0).height(60.0).words(fn() {
+          if pointing() is Pointing::Mouse { "mouse" } else { "finger" }
+        }) |> ignore
+      }) |> ignore
+    }, w=300.0, h=200.0, platform=p, run?=tape, stable=true)
+  }
+  for p in [4, 5] {
+    // Blur while mouse holds over passive background raw touch: blur must not tape a post-app pointer cancel.
+    let t = make(None, p)
+    t.start_tape()
+    t.draw()
+    t.host_says_finger(Some(false))
+    t.touch_raw(0, 17, 160.0, 80.0, t.time())
+    t.touch(0, 35.0, 75.0)
+    t.app_state(true, false)
+    t.app_state(true, true)
+    t.frame(ms=16.0)
+    let live_blur = pointing() is Pointing::Mouse
+    let tape_blur = t.tape()
+    t.dispose()
+    let r = make(Some(tape_blur), p)
+    let rows_blur = r.replay_frames(tape_blur)
+    let replay_blur = pointing() is Pointing::Mouse
+    r.dispose()
+    let bad_blur : Array[Int] = []
+    for row in rows_blur {
+      if row.1 != row.2 { bad_blur.push(row.0) }
+    }
+    if !live_blur || live_blur != replay_blur || !bad_blur.is_empty() {
+      panic("blur p=\{p} live=\{live_blur} replay=\{replay_blur} mismatches=\{bad_blur.length()}")
+    }
+
+    // No-blur raw Down -> mouse Down -> raw Up: replay must stay Mouse with zero frame hash mismatch.
+    let t2 = make(None, p)
+    t2.start_tape()
+    t2.draw()
+    t2.host_says_finger(Some(false))
+    t2.touch_raw(0, 17, 160.0, 80.0, t2.time())
+    t2.touch(0, 35.0, 75.0)
+    t2.touch_raw(2, 17, 160.0, 80.0, t2.time())
+    t2.frame(ms=16.0)
+    t2.touch(2, 35.0, 75.0)
+    t2.frame(ms=16.0)
+    let live_noblur = pointing() is Pointing::Mouse
+    let tape_noblur = t2.tape()
+    t2.dispose()
+    let r2 = make(Some(tape_noblur), p)
+    let rows_noblur = r2.replay_frames(tape_noblur)
+    let replay_noblur = pointing() is Pointing::Mouse
+    r2.dispose()
+    let bad_noblur : Array[Int] = []
+    for row in rows_noblur {
+      if row.1 != row.2 { bad_noblur.push(row.0) }
+    }
+    if !live_noblur || live_noblur != replay_noblur || !bad_noblur.is_empty() {
+      panic("noblur p=\{p} live=\{live_noblur} replay=\{replay_noblur} mismatches=\{bad_noblur.length()}")
+    }
+  }
+}

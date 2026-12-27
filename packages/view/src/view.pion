@@ -523,6 +523,10 @@ pub struct Tree {
   priv mut turn_fast_n : Int
   priv mut turns_only_said : Int
   mut advancing : Bool
+  // Scoped incoming pointer/touch hold guard checked by pending hold timers during advance_loop.
+  priv mut advance_hold_guard_mode : Int
+  priv mut advance_hold_guard_x : Double
+  priv mut advance_hold_guard_y : Double
   // (the moment of the `Once` being done now (-1: none), the moment it was asked for, and the moment the advance doing it
   // goes to: Tree::once_at_late)
   mut once_at : Double
@@ -1417,6 +1421,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     told_framed: 0,
     clock_came_at: -1.0e9,
     advancing: false,
+    advance_hold_guard_mode: 0,
+    advance_hold_guard_x: 0.0,
+    advance_hold_guard_y: 0.0,
     once_at: -1.0,
     once_asked: -1.0,
     once_upto: -1.0,
@@ -13451,8 +13458,10 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
   let first = signals::ref_new(false)
   let passed = signals::ref_new(false)
   let dead = signals::ref_new(false)
+  let press_gen = signals::ref_new(0)
   let cancel_hold : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let over = fn() {
+    press_gen.v += 1
     (cancel_hold.v)()
     cancel_hold.v = fn() { }
     down.v = Option::None
@@ -13468,15 +13477,21 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
     match d.kind {
       DragIs::Down => {
         over()
+        let gen = press_gen.v
         down.v = Some(d)
         last.v = (d.wx, d.wy)
         moved.v = false
         held.v = false
         passed.v = false
-        first.v = match held_first {
+        first.v = false
+        let is_first = match held_first {
           Some(f) => hold_ms is Some(_) && f(d)
           Option::None => false
         }
+        if dead.v || press_gen.v != gen {
+          return
+        }
+        first.v = is_first
         // (waiting on a tap, a hold or its own slop: the hold what holds it may take over as it moves, as a press's:
         // Tree::yields; its own once it is a drag or a hold)
         match self.live() {
@@ -13487,8 +13502,10 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           Some(f) => word(f, d, d)
           Option::None => ()
         }
-        // (what pressing it did may have ended it: its node let go, said to take no press)
+        // (what pressing it did may have ended it: its node let go, said to take no press, or re-entrantly started a
+        // newer press on this same gesture)
         let still = !dead.v &&
+        press_gen.v == gen &&
         (match self.tree.held {
           Some(h) => h == id
           Option::None => false
@@ -13516,6 +13533,14 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
               if !dead.v && holding && down.v is Some(o) && !moved.v {
                 match hold {
                   Some((_, f)) => {
+                    let is_hold_only = match self.live() {
+                      Some(n) => n.interact.input.extra.hold_only is Some(_)
+                      Option::None => false
+                    }
+                    if (is_hold_only && self.tree.hold_guard_cancelled()) ||
+                    (!is_hold_only && self.tree.hold_guard_breaks(o.wx, o.wy, slop)) {
+                      return
+                    }
                     held.v = true
                     if !hold_yields {
                       match self.live() {
@@ -13529,9 +13554,15 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
                   }
                   // (handed through: its own hold ended by it, Off, the finger what lies under it's; nothing there to take
                   // it then, a hold still, no tap)
-                  // (handed through: its own hold ended by it, Off, the finger what lies under it's; nothing there to take
-                  // it then, a hold still, no tap)
-                  Option::None => if !self.tree.hand_through(id, last.v.0, last.v.1) { held.v = true }
+                  Option::None => {
+                    if self.tree.hold_guard_cancelled() {
+                      return
+                    }
+                    if !self.tree.hand_through(id, last.v.0, last.v.1) &&
+                    !self.tree.hold_guard_breaks(o.wx, o.wy, slop) {
+                      held.v = true
+                    }
+                  }
                 }
               }
             })
@@ -19860,6 +19891,45 @@ fn Tree::due_leaving(self : Tree, id : NodeId) -> Unit {
 pub fn Tree::advance(self : Tree, upto : Double) -> Unit {
   self.advance_logic(upto)
   self.advance_clock(upto)
+}
+
+///|
+/// Scope an incoming pointer/touch hold guard around `f` (`mode`: 0 = none, 1 = move/release at `(x, y)`,
+/// 2 = cancel/multi-touch/focus-loss). Checked by pending hold timers right before firing during `advance_loop`,
+/// including timers newly scheduled mid-advance by `through=` handoffs.
+pub fn Tree::with_hold_guard(self : Tree, mode : Int, x : Double, y : Double, f : () -> Unit) -> Unit {
+  if mode == 0 && self.advance_hold_guard_mode == 0 {
+    f()
+    return
+  }
+  let prev_mode = self.advance_hold_guard_mode
+  let prev_x = self.advance_hold_guard_x
+  let prev_y = self.advance_hold_guard_y
+  self.advance_hold_guard_mode = mode
+  self.advance_hold_guard_x = x
+  self.advance_hold_guard_y = y
+  f()
+  self.advance_hold_guard_mode = prev_mode
+  self.advance_hold_guard_x = prev_x
+  self.advance_hold_guard_y = prev_y
+}
+
+///|
+/// Whether the currently scoped incoming event invalidates a pending hold timer anchored at `(x0, y0)` with
+/// tolerance `slop`.
+pub fn Tree::hold_guard_breaks(self : Tree, x0 : Double, y0 : Double, slop : Double) -> Bool {
+  if self.advance_hold_guard_mode == 0 {
+    return false
+  }
+  if self.advance_hold_guard_mode == 2 {
+    return true
+  }
+  (self.advance_hold_guard_x - x0).abs() > slop || (self.advance_hold_guard_y - y0).abs() > slop
+}
+
+///|
+fn Tree::hold_guard_cancelled(self : Tree) -> Bool {
+  self.advance_hold_guard_mode == 2
 }
 
 ///|
