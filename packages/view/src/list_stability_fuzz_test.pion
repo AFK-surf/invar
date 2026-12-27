@@ -1289,18 +1289,18 @@ test "list stability: anchor update resets scrolled_from_anchor so later quiet e
   tree.wheel_at(100.0, 100.0, 0.0, 120.0, 0, clock.v)
   clock.v = 32.0
   tree.frame(390.0, 300.0, now=clock.v)
-  // Now set a `follow_from` limit on `place` (stores `place.at.from = Some(...)`).
+  // Now set a `follow_from` limit on `place` (stores `place.at.list.from = Some(...)`).
   place.follow_from(Some(18))
   // Trigger a quiet offscreen edit with NO wheel (`x == anchor_x`): `s.fill` runs.
-  // If `scrolled_from_anchor` was reset to false, `place.at.from` is preserved; under M7 (missing reset),
-  // `s.fill` misclassifies this quiet edit as a hand scroll and clears `place.at.from` to None.
+  // If `scrolled_from_anchor` was reset to false, `place.at.list.from` is preserved; under M7 (missing reset),
+  // `s.fill` misclassifies this quiet edit as a hand scroll and clears `place.at.list.from` to None.
   let next_ks = lsf_insert(keys.untracked(), 2, 100)
   tree.event(clock.v, fn() { keys.set(next_ks) })
   clock.v = 48.0
   tree.frame(390.0, 300.0, now=clock.v)
   debug_assert(
-    place.at.from is Some(_),
-    "quiet offscreen edit after wheel-triggered anchor_put must not clear place.at.from",
+    place.at.list.from is Some(_),
+    "quiet offscreen edit after wheel-triggered anchor_put must not clear place.at.list.from",
   )
   tree.dispose()
 }

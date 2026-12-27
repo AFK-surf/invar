@@ -11,7 +11,7 @@ fn index_host(keys : signals::Signal[Array[Int]], head : (Int) -> Bool, tail : (
   })
   let col : Column[Int] = Column::new()
   let host = SectionWindowHost::{
-    list: list, scroll: Scroll::list(), place_at: place, from_end: false,
+    list: list, scroll: Scroll::list(), place_at: place, slices: list_unsliced, from_end: false,
     keys: fn() { keys.get() }, laid_get: fn() { col }, laid_untracked: fn() { col },
     laid_at: LaidIndex::new(), places_of: signals::ref_new(fn(c) { Places::counted(c) }),
     sec_under_of: signals::ref_new(fn() { 0.0 }), laid_rev: signals::ref_new(0),

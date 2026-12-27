@@ -61,7 +61,7 @@ test "list sight: one let go of by another told before it is told nothing of tha
   t.frame(300.0, 120.0, now=16.0)
   let tell = fn(y : Double) {
     let s = Sight::{ first: 0, slice: 0, into: y, tall: 40.0, last: 2, last_slice: 0, whole: None, whole_slice: 0, from_top: y, from_foot: 0.0, shows: 120.0, at_foot: false, foot_whole: false }
-    place.at.sight_of = fn() { Some(s) }
+    place.at.list.sight_of = fn() { Some(s) }
     place.at.sight_tell()
   }
   // (keys the list has numbered: Sight::keyed names them)
@@ -104,8 +104,8 @@ test "list sight: once the last that listened is gone nothing of it is worked ou
   step()
   if told != 1 { panic("told \{told} times as it is laid out") }
   let mut asked = 0
-  let of = place.at.sight_of
-  place.at.sight_of = fn() { asked = asked + 1; of() }
+  let of = place.at.list.sight_of
+  place.at.list.sight_of = fn() { asked = asked + 1; of() }
   t.event(now, fn() { sc.put(40.0) })
   step()
   if told != 2 || asked == 0 { panic("told \{told} times, worked out \{asked}") }
@@ -182,7 +182,7 @@ test "list sight: one with an owner that comes as another is told is told from t
   for k in 0..<3 { let _ = place.ids.id(k) }
   for i in 0..<2 {
     let s = Sight::{ first: 0, slice: 0, into: i.to_double(), tall: 40.0, last: 2, last_slice: 0, whole: None, whole_slice: 0, from_top: 0.0, from_foot: 0.0, shows: 120.0, at_foot: false, foot_whole: false }
-    place.at.sight_of = fn() { Some(s) }
+    place.at.list.sight_of = fn() { Some(s) }
     place.at.sight_tell()
     if from_first != i || from_owned != i { panic("told \{from_first} and \{from_owned} times after \{i + 1}") }
   }

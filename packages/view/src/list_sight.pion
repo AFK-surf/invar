@@ -62,22 +62,21 @@ pub struct Sight[K] {
 /// are told after those without.
 pub fn ListPlace::on_sight[K](self : ListPlace[K], f : (Sight[K]) -> Unit, owner? : View) -> Unit {
   let ids = self.ids
-  let sl = self.slices
   match owner {
     Some(v) => {
       guard v.alive() else { return }
       let at = self.at
-      let own = SightOwned::{ f: fn(s) { f(s.keyed(ids, sl)) }, there: true }
+      let own = SightOwned::{ f: fn(s) { f(s.keyed(ids)) }, there: true }
       at.sight_owned.push(own)
       let _ = v.owns(fn() {
         own.there = false
         at.sight_owned_let_go()
       })
     }
-    None => self.at.sight_fns.push(fn(s) { f(s.keyed(ids, sl)) })
+    None => self.at.sight_fns.push(fn(s) { f(s.keyed(ids)) })
   }
   // (its list told it from now: none listening, nothing of it is worked out or owed)
-  (self.at.sight_listened)()
+  (self.at.list.sight_listened)()
 }
 
 ///|
@@ -85,7 +84,7 @@ pub fn ListPlace::on_sight[K](self : ListPlace[K], f : (Sight[K]) -> Unit, owner
 /// told what is in sight) let go of what that read: for what reads the list one last time as its page is left, so it
 /// holds nothing of it after (as its page is put by at rest, View::on_rest does it).
 pub fn ListPlace::rest_unwatched[K](self : ListPlace[K]) -> Unit {
-  (self.at.rest_unwatched)()
+  (self.at.list.rest_unwatched)()
 }
 
 ///|
@@ -93,21 +92,21 @@ pub fn ListPlace::rest_unwatched[K](self : ListPlace[K]) -> Unit {
 /// told once more where that is owed, what still goes stopped where it is, then told nothing while it rests and what it
 /// worked out let go of (ListPlace::rest_unwatched). A list nothing puts so is as it ever was.
 pub fn ListPlace::rest[K](self : ListPlace[K]) -> Unit {
-  (self.at.rest_at)()
+  (self.at.list.rest_at)()
 }
 
 ///|
 /// Its list woken from rest (ListPlace::rest): told what it has in sight again.
 pub fn ListPlace::wake[K](self : ListPlace[K]) -> Unit {
-  (self.at.wake_at)()
+  (self.at.list.wake_at)()
 }
 
 ///|
 /// What was last told of what the list has in sight (ListPlace::on_sight), for a handler to read; where none is told
 /// it, what it has in sight as it is counted now; none before its first layout.
 pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
-  let now = if !self.at.sight_heard() { (self.at.sight_of)() } else { self.at.sight }
-  match now { Some(s) => Some(s.keyed(self.ids, self.slices)), None => None }
+  let now = if !self.at.sight_heard() { self.at.list.in_sight() } else { self.at.sight }
+  match now { Some(s) => Some(s.keyed(self.ids)), None => None }
 }
 
 ///|
@@ -115,7 +114,7 @@ pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
 /// (`on_sight` and `sight_now` tell where that leaves it, at its end): for what records where the reader left the list
 /// as they leave it mid-glide, never for what is made or bound. None before its first layout or once it is let go.
 pub fn ListPlace::sight_live[K](self : ListPlace[K]) -> Option[Sight[K]] {
-  match (self.at.sight_of)() { Some(s) => Some(s.keyed(self.ids, self.slices)), None => None }
+  match self.at.list.in_sight() { Some(s) => Some(s.keyed(self.ids)), None => None }
 }
 
 ///|
@@ -131,23 +130,51 @@ pub fn ListPlace::span_between[K : collections::Hash + Eq + collections::MapKey]
 
   // (looked up, not numbered: a key never among them gets no number for it)
   match (self.ids.ids.get(from), self.ids.ids.get(to)) {
-    (Some(a), Some(b)) => (self.at.span_of)(self.slices.sid(a, from_slice), self.slices.sid(b, to_slice), measured)
+    (Some(a), Some(b)) => {
+      let list = self.at.list
+      (list.span_of)(list.slices.sid(a, from_slice), list.slices.sid(b, to_slice), measured)
+    }
     _ => Option::None
   }
 }
 
 ///|
-/// What is in sight of the blocks by their numbers, as of the keys (ListKeys; their slices by SliceIds).
-fn Sight::keyed[K](self : Sight[Int], ids : ListKeys[K], sl : SliceIds) -> Sight[K] {
+/// What the list has in sight now, as it is counted: of its keys by their numbers and which slice of each (its
+/// `sight_of` of its blocks), so what two lists the place is given have in sight compares.
+fn PlacedList::in_sight(self : PlacedList) -> Option[Sight[Int]] {
+  let sl = self.slices
+  match (self.sight_of)() {
+    Some(s) if sl.on => Some(Sight::{
+      first: sl.kid_of(s.first),
+      slice: sl.slice_of(s.first),
+      into: s.into,
+      tall: s.tall,
+      last: sl.kid_of(s.last),
+      last_slice: sl.slice_of(s.last),
+      whole: collections::opt_map(s.whole, fn(i) { sl.kid_of(i) }),
+      whole_slice: match s.whole { Some(i) => sl.slice_of(i), None => 0 },
+      from_top: s.from_top,
+      from_foot: s.from_foot,
+      shows: s.shows,
+      at_foot: s.at_foot,
+      foot_whole: s.foot_whole,
+    })
+    s => s
+  }
+}
+
+///|
+/// What is in sight of the keys by their numbers, as of the keys (ListKeys).
+fn Sight::keyed[K](self : Sight[Int], ids : ListKeys[K]) -> Sight[K] {
   Sight::{
-    first: ids.key(sl.kid_of(self.first)),
-    slice: sl.slice_of(self.first),
+    first: ids.key(self.first),
+    slice: self.slice,
     into: self.into,
     tall: self.tall,
-    last: ids.key(sl.kid_of(self.last)),
-    last_slice: sl.slice_of(self.last),
-    whole: match self.whole { Some(i) => Some(ids.key(sl.kid_of(i))), None => None },
-    whole_slice: match self.whole { Some(i) => sl.slice_of(i), None => 0 },
+    last: ids.key(self.last),
+    last_slice: self.last_slice,
+    whole: match self.whole { Some(i) => Some(ids.key(i)), None => None },
+    whole_slice: self.whole_slice,
     from_top: self.from_top,
     from_foot: self.from_foot,
     shows: self.shows,
@@ -160,7 +187,7 @@ fn Sight::keyed[K](self : Sight[Int], ids : ListKeys[K], sl : SliceIds) -> Sight
 /// What the list has in sight now told to what is told it, where it differs from what was told last (one key one
 /// number: the same in sight is the same numbers).
 fn PlaceAt::sight_tell(self : PlaceAt) -> Unit {
-  guard (self.sight_of)() is Some(now) else { return }
+  guard self.list.in_sight() is Some(now) else { return }
   if self.sight == Some(now) {
     return
   }
@@ -195,7 +222,7 @@ fn PlaceAt::sight_heard(self : PlaceAt) -> Bool {
 
 ///|
 /// Those told whose owner is gone taken off, once none is being told; the last of all gone, its list works nothing of it
-/// out till something listens again.
+/// out till something listens again, and what was told last is forgotten, so the next is told anew.
 fn PlaceAt::sight_owned_let_go(self : PlaceAt) -> Unit {
   if self.sight_owned_telling > 0 {
     return
@@ -213,7 +240,8 @@ fn PlaceAt::sight_owned_let_go(self : PlaceAt) -> Unit {
   }
   while self.sight_owned.length() > n { let _ = self.sight_owned.pop() }
   if !self.sight_heard() {
-    (self.sight_unheard)()
+    self.sight = Option::None
+    (self.list.sight_unheard)()
   }
 }
 

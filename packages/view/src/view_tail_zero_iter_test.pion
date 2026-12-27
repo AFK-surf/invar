@@ -112,11 +112,12 @@ test "hosted action predicates can rebuild the list without invalidating the cur
 test "sight maps first, last and optional whole slice to the original keys" {
   let place : ListPlace[String] = ListPlace::new()
   debug_assert(place.sight_live() is None && place.sight_now() is None, "no layout yet")
-  place.slices.on = true
-  let first = place.slices.sid(place.ids.id("a"), 1)
-  let last = place.slices.sid(place.ids.id("b"), 2)
+  let slices = SliceIds::new(on=true)
+  let first = slices.sid(place.ids.id("a"), 1)
+  let last = slices.sid(place.ids.id("b"), 2)
   let whole : signals::Ref[Option[Int]] = signals::ref_new(Some(last))
-  place.at.sight_of = fn() {
+  place.at.list = PlacedList::new(slices~)
+  place.at.list.sight_of = fn() {
     Some(Sight::{ first: first, slice: 0, into: 0.0, tall: 20.0, last: last, last_slice: 0, whole: whole.v, whole_slice: 0, from_top: 0.0, from_foot: 0.0, shows: 40.0, at_foot: true, foot_whole: true })
   }
   guard place.sight_now() is Some(s) else { panic("missing sight") }

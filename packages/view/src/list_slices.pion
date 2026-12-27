@@ -13,7 +13,9 @@ import "signals"
 /// A page's list's blocks by their numbers where its keys are drawn in slices (View::scrolls_window's `slices`): the
 /// number of each slice of a key's (by the key's number and which slice), the key and slice of each number; how many
 /// slices each key had as its keys were last worked out; the blocks that show each key's slices now (what is lent to
-/// each). Off (`on` false: no key said in slices) each block is its key's number, and nothing is kept.
+/// each). Each list's its own, as its `slices` are: what is said of more lists than one (a ListPlace's) is said of keys.
+/// Off (`on` false: no key said in slices) each block is its key's number, and nothing is kept: one for every list so
+/// (list_unsliced).
 struct SliceIds {
   mut on : Bool
   sids : collections::OrderedMap[(Int, Int), Int]
@@ -28,8 +30,8 @@ struct SliceIds {
 }
 
 ///|
-fn SliceIds::new() -> SliceIds {
-  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), first_sid: [], kid: [], slice: [], counts: [], last: [], chunks: [], shown: collections::ordered_map_new() }
+fn SliceIds::new(on~ : Bool = false) -> SliceIds {
+  SliceIds::{ on: on, sids: collections::ordered_map_new_pair(), first_sid: [], kid: [], slice: [], counts: [], last: [], chunks: [], shown: collections::ordered_map_new() }
 }
 
 ///|
@@ -196,12 +198,13 @@ fn SliceIds::shown_of(self : SliceIds, kid : Int) -> signals::Signal[Array[View]
 }
 
 ///|
-/// Block `v` of a page's list in slices (`at`: its list's place, what counts its blocks), showing block `sid` as it is
-/// now (`taken`: one put by and taken for another key's, that one's from then): where its key is in more than one slice
-/// as it is made, lent what its key's blocks are as one (ListItemLent), among those of its key's from now (of another's
-/// as it is taken for that one's), none as it is let go. A key in one slice lends nothing (View::list_item_pointed is
-/// then the block's own), so the many blocks of keys drawn whole bind nothing more. The block.
-fn SliceIds::lent_to(self : SliceIds, v : View, at : PlaceAt, sid : () -> Int, taken? : Bool) -> View {
+/// Block `v` of a page's list in slices (`at`: what its list lends its place, what counts its blocks), showing block
+/// `sid` as it is now (`taken`: one put by and taken for another key's, that one's from then): where its key is in more
+/// than one slice as it is made, lent what its key's blocks are as one (ListItemLent), among those of its key's from
+/// now (of another's as it is taken for that one's), none as it is let go. A key in one slice lends nothing
+/// (View::list_item_pointed is then the block's own), so the many blocks of keys drawn whole bind nothing more. The
+/// block.
+fn SliceIds::lent_to(self : SliceIds, v : View, at : PlacedList, sid : () -> Int, taken? : Bool) -> View {
   let taken = taken.unwrap_or(false)
 
   guard self.count_of(self.kid_of(signals::untracked(sid))) > 1 else { return v }
