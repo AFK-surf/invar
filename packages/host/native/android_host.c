@@ -96,6 +96,7 @@ static void device_init(JNIEnv *env);  // android_device.h
 static jmethodID m_mk_start, m_mk_state, m_mk_png;
 // what the app is and where it keeps its data (Host.java: dataRoot, preferredLanguages, webViewAvailable, versionName)
 static jmethodID m_info_data_root, m_info_languages, m_locale_compare, m_info_web_view, m_info_version_name;
+static jmethodID m_window_set_exclude_from_capture;
 static jclass autofills_cls;
 static jmethodID m_af_able, m_af_ask, m_af_take, m_af_end;
 static jclass passkeys_cls;
@@ -209,6 +210,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_set_dark = (*env)->GetStaticMethodID(env, host_cls, "setDark", "(Z)V");
   m_set_sideways = (*env)->GetStaticMethodID(env, host_cls, "setSideways", "(Z)V");
   m_set_turnable = (*env)->GetStaticMethodID(env, host_cls, "setTurnable", "(Z)Z");
+  m_window_set_exclude_from_capture =
+      (*env)->GetStaticMethodID(env, host_cls, "windowSetExcludeFromCapture", "(IZ)Z");
+  if (!m_window_set_exclude_from_capture && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   m_word_at = (*env)->GetStaticMethodID(env, host_cls, "wordAt", "(Ljava/lang/String;I)D");
   m_open_url = (*env)->GetStaticMethodID(env, host_cls, "openUrl", "(Ljava/lang/String;)Z");
   m_over_done = (*env)->GetStaticMethodID(env, host_cls, "overDone", "(Z)V");
@@ -6052,11 +6056,18 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
-// (no capture a window can be kept out of here: FLAG_SECURE blanks the whole app's, not one window's; done, never)
+// Excludes the primary Activity window (wid == 0) from screen capture and screenshots via FLAG_SECURE.
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
-  (void)wid;
-  (void)exclude;
-  return 0;
+  if (wid != 0) return 0;
+  JNIEnv *env = vm && host_cls && m_window_set_exclude_from_capture ? post_env() : NULL;
+  if (!env) return 0;
+  jboolean ok = (*env)->CallStaticBooleanMethod(
+      env, host_cls, m_window_set_exclude_from_capture, (jint)wid, exclude ? JNI_TRUE : JNI_FALSE);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return 0;
+  }
+  return ok ? 1 : 0;
 }
 
 // What the app is and where it keeps its data (@hostapi.data_root, preferred_languages, web_view_available,

@@ -314,6 +314,7 @@ public class MainActivity extends Activity {
             c.setSystemBarsAppearance(dark ? 0 : bars, bars);
         }
         if (Host.orientation.hidesSidewaysBars(over())) Host.applySidewaysBars(this, true);
+        Host.applyExcludeFromCapture(this);
         Host.attachView(this, view);
         Host.systemDark = night(getResources().getConfiguration());
         Host.fontScale = getResources().getConfiguration().fontScale;
@@ -1006,6 +1007,7 @@ public class MainActivity extends Activity {
         folds.laidOut();
         // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
         Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
+        Host.applyExcludeFromCapture(this);
         NativeViews.moveTo(layer);
         // (the streams' layers under this activity's surface, where it has one)
         StreamLayer.parentFrom(mbView);
