@@ -1,0 +1,98 @@
+// A before-frame hook handles what came from outside at its frame's moment (run_before_frame_hooks): what was due by then
+// is over before the hook looks, and what the hook sets going counts from then, not from the frame before, which may be
+// long past where nothing asked for one.
+
+import "signals"
+import "view"
+
+fn bfm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("before_frame_moment_test failed: " + msg)
+  }
+}
+
+// A page that says "Copied" for 400 ms after each reply of `worker`, on a display of 100 frames a second that draws only
+// the frames something asks for.
+fn bfm_copied(worker : Worker[Int, Int]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    let (copied, on) = root.holds_for(400.0)
+    worker.bind(fn(_n : Int) { copied() })
+    root.show(on, fn(v : view::View) { v.words("Copied", look=view::words_plain) }, at_once=true)
+  }, w=320.0, h=240.0)
+  t.set_frame_period(10.0)
+  t.frame()
+  t
+}
+
+fn bfm_echo() -> Worker[Int, Int] {
+  Worker::inline(fn(n : Int, emit : (Int) -> Unit) { emit(n) })
+}
+
+test "before_frame_moment: what a reply sets going lasts its whole time, though no frame was drawn for ten seconds" {
+  let worker = bfm_echo()
+  let t = bfm_copied(worker)
+  t.run_for(10000.0)
+  bfm_check(t.find("Copied") is None, "nothing is said before the reply")
+  let sent = worker.send(1)
+  bfm_check(sent, "the reply is queued")
+  let from = t.time()
+  let mut last = -1.0
+  while t.time() < from + 1000.0 {
+    t.frame_as_host() |> ignore
+    if t.find("Copied") is Some(_) {
+      last = t.time()
+    }
+  }
+  bfm_check(last >= from + 390.0 && last <= from + 420.0, "said for 400 ms from its reply, last seen after \{last - from} ms")
+  worker.close()
+  t.dispose()
+}
+
+test "before_frame_moment: a reply in the very frame an earlier one's time ends is said for its whole time too" {
+  let worker = bfm_echo()
+  let t = bfm_copied(worker)
+  let _ = worker.send(1)
+  t.frame_as_host() |> ignore
+  let first = t.time()
+  bfm_check(t.find("Copied") is Some(_), "the first reply is said")
+  // (nothing is due before its end: the frame at that moment is the next)
+  while t.time() < first + 390.0 {
+    t.frame_as_host() |> ignore
+  }
+  bfm_check(t.find("Copied") is Some(_), "still said just before its end")
+  let _ = worker.send(2)
+  t.frame_as_host() |> ignore
+  let second = t.time()
+  bfm_check(second == first + 400.0, "the second reply is heard in the frame the first one ends in, at \{second - first} ms")
+  bfm_check(t.find("Copied") is Some(_), "the second reply is said")
+  let mut last = second
+  while t.time() < second + 1000.0 {
+    t.frame_as_host() |> ignore
+    if t.find("Copied") is Some(_) {
+      last = t.time()
+    }
+  }
+  bfm_check(last >= second + 390.0 && last <= second + 420.0, "said for 400 ms from its own reply, last seen after \{last - second} ms")
+  worker.close()
+  t.dispose()
+}
+
+test "before_frame_moment: a hook finds done what was due by its frame's moment" {
+  let done = signals::ref_new(false)
+  let seen : Array[(Double, Bool)] = []
+  let start = signals::ref_new(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    start.v = root.cause_at()
+    let _ = root.at_moment(start.v + 100.0, fn() { done.v = true })
+  }, w=320.0, h=240.0)
+  let hook = on_before_frame(fn() { seen.push((t.time(), done.v)) })
+  t.run_for(100.0)
+  remove_before_frame(hook)
+  bfm_check(!seen.is_empty(), "a frame was drawn")
+  for frame in seen {
+    let (at, was) = frame
+    bfm_check(was == (at >= start.v + 100.0), "at \{at - start.v} ms the hook found it done: \{was}")
+  }
+  bfm_check(done.v, "it came")
+  t.dispose()
+}
