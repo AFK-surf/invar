@@ -45,6 +45,15 @@ final class A11y extends AccessibilityNodeProvider {
         // aria-haspopup ("" none): said as one that opens a popup (setCanOpenPopup; Android does not say which)
         String haspopup = "";
         final List<Integer> kids = new ArrayList<>();
+
+        // Like TextView, expose the hint as text only until the first character is entered.
+        boolean showingHint() {
+            return value.isEmpty() && !label.isEmpty();
+        }
+
+        String fieldText() {
+            return showingHint() ? label : value;
+        }
     }
 
     /**
@@ -471,8 +480,11 @@ final class A11y extends AccessibilityNodeProvider {
                 || n.role.equals("Status") || n.role.equals("Alert") || n.role.equals("Timer");
         boolean editable = n.role.equals("TextField") || has(n.actions, 't');
         if (editable) {
-            info.setText(n.value);
-            info.setHintText(n.label);
+            info.setText(n.fieldText());
+            if (Build.VERSION.SDK_INT >= 26) {
+                info.setHintText(n.label);
+                info.setShowingHintText(n.showingHint());
+            }
             info.setEditable(true);
             info.setFocusable(true);
         } else if (words) {

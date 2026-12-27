@@ -60,7 +60,23 @@ public final class A11yDispatchTest {
         }
     }
 
+    private static void checkFieldText() {
+        A11y.Node field = new A11y.Node();
+        field.role = "TextField";
+        check(field.fieldText().isEmpty() && !field.showingHint(), "no hint for an unnamed empty field");
+        field.label = "Search";
+        check(field.fieldText().equals("Search") && field.showingHint(), "empty field shows its hint");
+        check(field.value.isEmpty(), "the hint is never an edit");
+        for (String value : new String[] { "apple", " ", "Search" }) {
+            field.value = value;
+            check(field.fieldText().equals(value) && !field.showingHint(), "entered text takes precedence");
+        }
+        field.value = "";
+        check(field.fieldText().equals("Search") && field.showingHint(), "clearing brings the hint back");
+    }
+
     public static void main(String[] args) {
+        checkFieldText();
         Harness h = new Harness();
 
         // 1. INVAR_A11Y=1 with null AccessibilityManager: tree stays readable, dispatch is suppressed.
