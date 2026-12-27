@@ -1,0 +1,298 @@
+import "signals"
+
+test "press_boxes_for_rooms rectangle cross product agrees with real finger hits" {
+  let na = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let xs = [-inf, -2.0, 0.0, 0.125, 30.0, 79.875, 80.0, 82.0, inf, na]
+  let ys = [-inf, -2.0, 0.0, 0.125, 20.0, 43.875, 44.0, 46.0, inf, na]
+  let xw = [0.0, 0.125, 30.0, 79.875]
+  let yw = [0.0, 0.125, 20.0, 43.875]
+  let holder : Array[View] = []
+  let rs : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let t = parts_tree(fn(root) {
+    root.box(fn(b) {
+      holder.push(b)
+      b.over_at((Some(40.0), Some(40.0), None, None)).size(80.0, 44.0)
+      .on_press(fn() { }).takes(fn(_, _, _) { rs.v }) |> ignore
+    }) |> ignore
+  })
+  let id = holder[0].id()
+  debug_assert(t.press_boxes_for_rooms().is_empty(), "empty by default")
+  debug_assert(t.press_boxes().length() == 1, "unfiltered press_boxes retains node")
+  let mut tested = 0
+  let mut included = 0
+  for xl in xs {
+    for xr in xs {
+      for yt in ys {
+        for yb in ys {
+          tested += 1
+          rs.v = [(xl, yt, xr, yb)]
+          let mut hit = false
+          let mut raw = false
+          for x in xw {
+            for y in yw {
+              let expected = x >= xl && x < xr && y >= yt && y < yb
+              let took = t.finger_on_at(id, 80.0, 44.0, 40.0, 40.0, 1.0, x + 40.0, y + 40.0, 0.0, tracked=false)
+              if took { hit = true }
+              if expected { raw = true }
+              if took != expected {
+                abort("finger and point membership differed for case \{tested}")
+              }
+            }
+          }
+          let boxes = t.press_boxes_for_rooms()
+          let seen = !boxes.is_empty()
+          if seen != hit || raw != hit {
+            abort("rect \{xl}, \{yt}, \{xr}, \{yb} finger=\{hit} boxes=\{boxes.length()}")
+          }
+          if seen {
+            included += 1
+            debug_assert(boxes.length() == 1 && boxes[0].0 == id && boxes[0].1 == (40.0, 40.0, 120.0, 84.0), "keeps full projected box")
+          }
+        }
+      }
+    }
+  }
+  debug_assert(tested == 10000 && included == 900, "count=\{tested} included=\{included}")
+  rs.v = [(0.0, 0.0, 0.0, 0.0), (-inf, 0.0, 0.0, inf), (na, 0.0, inf, inf), (79.875, 43.875, inf, inf)]
+  debug_assert(t.press_boxes_for_rooms().length() == 1 && t.target_at(119.875, 83.875) == Target::Pressed(id), "last positive sliver after three invalid rectangles")
+  debug_assert(t.target_at(120.0, 83.875) != Target::Pressed(id) && t.target_at(119.875, 84.0) != Target::Pressed(id), "outer edge excluded")
+  rs.v = [(0.0, 0.0, 0.0, 0.0), (-inf, 0.0, 0.0, inf), (na, 0.0, inf, inf), (80.0, 44.0, inf, inf)]
+  debug_assert(t.press_boxes_for_rooms().is_empty(), "all invalid")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms restores untracked state, handles reentry, and reads live dispatch clock" {
+  let gate = signals::signal(true)
+  let calls : Array[(Double, Double, Double, Bool)] = []
+  let held : Array[Tree] = []
+  let active = signals::ref_new(false)
+  let t = parts_tree(fn(root) {
+    root.box(fn(b) {
+      b.size(80.0, 44.0).on_press(fn() { })
+      .takes(fn(w, h, at) {
+        calls.push((w, h, at, signals::has_active_sub()))
+        if !held.is_empty() && !active.v {
+          active.v = true
+          let inner = held[0].press_boxes_for_rooms()
+          debug_assert(inner.length() == (if gate.get() { 2 } else { 1 }), "independent nested walk")
+          active.v = false
+        }
+        if gate.get() { [(0.0, 0.0, w, h)] } else { [] }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(b) { b.size(80.0, 44.0).on_press(fn() { }) |> ignore }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=32.0)
+  held.push(t)
+  calls.clear()
+  let told = signals::ref_new(0)
+  let watch = signals::watch(fn() { told.v += 1 })
+  let depth = signals::untracked_depth()
+  let n = watch.read(fn() {
+    let m = t.press_boxes_for_rooms().length()
+    debug_assert(signals::has_active_sub() && signals::untracked_depth() == depth, "watch restored")
+    m
+  })
+  debug_assert(n == 2 && calls.length() == 2 && calls[0] == (80.0, 44.0, 32.0, false) && calls[1] == calls[0], "invoked once per pass, same local size and time")
+  gate.set(false)
+  debug_assert(told.v == 0 && t.press_boxes_for_rooms().length() == 1, "untracked read does not subscribe, fresh call reflects gate")
+  calls.clear()
+  t.event_said(48.0, fn() { }, fn() {
+    calls.clear()
+    let m = t.press_boxes_for_rooms().length()
+    debug_assert(m == 1 && calls.length() == 2 && calls[0] == (80.0, 44.0, 48.0, false), "event's moment")
+  })
+  debug_assert(!signals::has_active_sub() && signals::untracked_depth() == depth, "top level restored")
+  watch.stop()
+  held.clear()
+  t.dispose()
+}
+
+test "press_boxes_for_rooms unprojects projected position and scale into local coordinates" {
+  let sizes : Array[(Double, Double)] = []
+  let vs : Array[View] = []
+  let t = parts_tree(fn(root) {
+    root.box(fn(b) {
+      vs.push(b)
+      b.over_at((Some(40.0), Some(60.0), None, None)).size(80.0, 44.0).drawn_off((10.0, 5.0))
+      .scale(1.5, about=Pivot::At(0.0, 0.0)).on_press(fn() { })
+      .takes(fn(w, h, _) { sizes.push((w, h)); [(w - 1.0, h - 1.0, w + 1.0, h + 1.0)] }) |> ignore
+    }) |> ignore
+  })
+  let id = vs[0].id()
+  guard t.drawn_bounds(id, drawn=true) is Some((x, y, w, h)) else { abort("no drawn bounds") }
+  sizes.clear()
+  let boxes = t.press_boxes_for_rooms()
+  debug_assert(w == 120.0 && h == 66.0 && boxes.length() == 1 && boxes[0].1 == (x, y, x + w, y + h), "projected full bounds")
+  debug_assert(sizes.length() == 1 && sizes[0] == (80.0, 44.0), "takes sees unscaled dimensions")
+  debug_assert(t.target_at(x + w - 0.75, y + h - 0.75) == Target::Pressed(id) && t.target_at(x + w - 2.0, y + h - 0.75) != Target::Pressed(id), "hit in local bottom right square")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms skips ground, clipped, and degenerate boxes before callback" {
+  let called : Array[Int] = []
+  let t = parts_tree(fn(root) {
+    root.box(fn(clip) {
+      clip.size(160.0, 120.0).clips(true).bounds_input(true)
+      for i, sz in [(70.0, 44.0), (0.0, 44.0), (80.0, 0.0), (80.0, 44.0), (80.0, 44.0), (80.0, 44.0)] {
+        clip.box(fn(b) {
+          let x = if i == 3 { 90.0 } else if i == 4 { 180.0 } else { 0.0 }
+          b.over_at((Some(x), Some(0.0), None, None)).size(sz.0, sz.1)
+          .on_press(fn() { }).takes(fn(w, h, _) { called.push(i); [(-10.0, -10.0, w, h)] }) |> ignore
+          if i == 0 { b.as_ground() |> ignore }
+        }) |> ignore
+      }
+    }) |> ignore
+  })
+  called.clear()
+  let n = t.press_boxes_for_rooms().length()
+  debug_assert(n == 1 && called == [5], "only one visible control, boxes=\{n}, queried=\{called.length()}")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms agrees with pointer hits when scrolled into view" {
+  let sc = Scroll::made(true)
+  let vs : Array[View] = []
+  let t = parts_tree(fn(root) {
+    root.box(fn(col) {
+      col.size(200.0, 200.0).scrolls(sc, fn(body) {
+        body.box(fn(f) { f.height(240.0).shrink(0.0) |> ignore }) |> ignore
+        body.box(fn(b) {
+          vs.push(b)
+          b.size(80.0, 44.0).shrink(0.0).on_press(fn() { })
+          .takes(fn(w, h, _) { [(-1.0, 0.0, w, h)] }) |> ignore
+        }) |> ignore
+        body.box(fn(f) { f.height(440.0).shrink(0.0) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let id = vs[0].id()
+  let found = fn() -> Bool {
+    for e in t.press_boxes_for_rooms() {
+      if e.0 == id { return true }
+    }
+    false
+  }
+  debug_assert(!found(), "outside column")
+  sc.put(200.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(found() && t.target_at(20.0, 60.0) == Target::Pressed(id), "inside scrolled view")
+  sc.put(260.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(!found() && t.target_at(20.0, 10.0) == Target::Pressed(id), "partial row omitted by existing rule, inside remains pressable")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms keeps slack-retained half-point area inside local bounds" {
+  let views : Array[View] = []
+  let r = signals::ref_new(0.5)
+  let t = parts_tree(fn(root) {
+    root.box(fn(clip) {
+      clip.over_at((Some(50.0), Some(50.0), None, None)).size(140.0, 100.0).bounds_input(true).clips(true)
+      clip.box(fn(b) {
+        views.push(b)
+        b.size(80.0, 44.0).drawn_off((-0.75, 0.0), exact=true).on_press(fn() { })
+        .takes(fn(_, h, _) { [(0.0, 0.0, r.v, h)] }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let id = views[0].id()
+  let clip = t.input_bounds(id)
+  guard t.drawn_bounds(id, drawn=true) is Some((x, y, w, h)) else { abort("no bounds") }
+  debug_assert(clip.0 == 50.0 && x == 49.25, "clip=\{clip.0}, x=\{x}")
+  debug_assert(x + r.v < clip.0 && t.press_boxes_for_rooms().length() == 1, "slack retains control despite its custom area entirely outside")
+  debug_assert(!t.finger_on_at(id, w, h, x, y, 1.0, x + 0.25, y + 5.0, 0.0, tracked=false), "custom area clipped at ancestor")
+  debug_assert(!t.finger_on_at(id, w, h, x, y, 1.0, clip.0, y + 5.0, 0.0, tracked=false), "the rest of box does not take pointer")
+  r.v = 1.0
+  debug_assert(t.finger_on_at(id, w, h, x, y, 1.0, clip.0, y + 5.0, 0.0, tracked=false), "control is live as area crosses the clip")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms keeps small hold-only controls with empty takes and skips large ones" {
+  let called = signals::ref_new(0)
+  let t = parts_tree(fn(root) {
+    root.box(fn(b) {
+      b.size(24.0, 24.0).gesture(5.0, hold=(100.0, fn(_) { })).takes(fn(_, _, _) { called.v += 1; [] }) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_at((Some(60.0), Some(0.0), None, None)).size(80.0, 44.0).gesture(5.0, hold=(100.0, fn(_) { })).takes(fn(_, _, _) { [] }) |> ignore
+    }) |> ignore
+  })
+  t.press_least(fn() { 44.0 })
+  t.frame(240.0, 160.0, now=16.0)
+  called.v = 0
+  debug_assert(t.press_boxes_for_rooms().length() == 1 && called.v == 0, "small hold_only kept without evaluating empty takes")
+  debug_assert(t.press_boxes().length() == 2, "unfiltered press_boxes retains both")
+  t.dispose()
+}
+
+test "press_boxes_for_rooms keeps claims ancestors with empty takes without sampling" {
+  let edge_ok = signals::signal(true)
+  let calls = signals::ref_new(0)
+  let from_calls = signals::ref_new(0)
+  let t = parts_tree(fn(root) {
+    root.box(fn(p) {
+      p.over_at((Some(0.0), Some(0.0), None, None)).size(100.0, 44.0)
+      .on_drag(fn(_) { }).claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(lx, _) { from_calls.v += 1; edge_ok.get() && lx < 20.0 })
+      .takes(fn(_, _, _) { calls.v += 1; [] })
+      p.box(fn(c) { c.size(100.0, 44.0).as_ground().on_press(fn() { }) |> ignore }) |> ignore
+    }) |> ignore
+    root.box(fn(p) {
+      p.over_at((Some(120.0), Some(0.0), None, None)).size(80.0, 44.0)
+      .on_drag(fn(_) { }).claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(lx, _) { from_calls.v += 1; lx >= 50.0 })
+      .takes(fn(_, _, _) { calls.v += 1; [] })
+      p.box(fn(c) { c.size(20.0, 44.0).as_ground().on_press(fn() { }) |> ignore }) |> ignore
+    }) |> ignore
+    root.box(fn(p) {
+      p.over_at((Some(220.0), Some(0.0), None, None)).size(60.0, 44.0)
+      .on_drag(fn(_) { }).claims(fn(dx, _) { dx.abs() > 4.0 })
+      .takes(fn(_, _, _) { calls.v += 1; [] })
+      p.box(fn(c) { c.size(60.0, 44.0).on_press(fn() { }).takes(fn(_, _, _) { [] }) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 200.0, now=16.0)
+  calls.v = 0
+  from_calls.v = 0
+  debug_assert(t.press_boxes_for_rooms().length() == 3, "all .claims ancestors kept unconditionally")
+  debug_assert(calls.v == 0 && from_calls.v == 0, "neither ancestor takes nor claims_from probed")
+  edge_ok.set(false)
+  debug_assert(t.press_boxes_for_rooms().length() == 3 && calls.v == 0 && from_calls.v == 0, "still kept with zero sampling when claims_from is false")
+  t.dispose()
+}
+
+test "hosted control under empty-takes claims ancestor remains in press_boxes_for_rooms" {
+  let vs : Array[View] = []
+  let t = parts_tree(fn(root) {
+    root.box(fn(p) {
+      vs.push(p)
+      p.size(180.0, 64.0).on_drag(fn(_) { }).claims(fn(dx, _) { dx.abs() > 4.0 }).takes(fn(_, _, _) { [] })
+      p.hosted(make=fn(b) {
+        b.size(180.0, 64.0).hosted_takes(fn(x, _, _) { x >= 12.0 && x < 56.0 }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let chain = t.claimers_at(28.0, 20.0)
+  let boxes = t.press_boxes_for_rooms()
+  let found = boxes.length() == 1 && boxes[0].0 == vs[0].id()
+  let alive = chain.length() == 1 && chain[0].0 == vs[0].id()
+  t.dispose()
+  debug_assert(alive && found, "hosted claim alive=\{alive} boxes=\{boxes.length()}")
+}
+
+test "custom active child under empty-takes claims ancestor is probed once per walk" {
+  let calls = signals::ref_new(0)
+  let t = parts_tree(fn(root) {
+    root.box(fn(p) {
+      p.size(180.0, 64.0).on_drag(fn(_) { }).claims(fn(dx, _) { dx.abs() > 4.0 }).takes(fn(_, _, _) { [] })
+      p.box(fn(b) {
+        b.size(100.0, 52.0).on_press(fn() { }).takes(fn(w, h, _) { calls.v += 1; [(0.0, 0.0, w, h)] }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  calls.v = 0
+  let boxes = t.press_boxes_for_rooms()
+  let n = calls.v
+  t.dispose()
+  debug_assert(boxes.length() == 2 && n == 1, "child boxes=\{boxes.length()} calls=\{n}")
+}

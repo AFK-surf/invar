@@ -1,0 +1,479 @@
+import "view"
+import "signals"
+import "text"
+
+test "small hold-only overlap with empty takes still reports apart when hold fires" {
+  let held : Array[Int] = []
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.size(240.0, 160.0)
+      for i, x in [20.0, 32.0] {
+        layer.box(fn(b) {
+          ids.push(b.id())
+          b.over_at((Some(x), Some(20.0), None, None)).size(24.0, 24.0)
+          .says(view::said(.Button, label="hold-\{i}"))
+          .gesture(5.0, hold=(100.0, fn(_) { held.push(i) }))
+          .takes(fn(_, _, _) { [] }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Finger)
+  t.frames(3)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  let boxes = tree.press_boxes_for_rooms().length()
+  let faults = t.tree_room_faults().join("|")
+  debug_assert(tree.hold_at(25.0, 25.0) == Some(ids[0]) && tree.hold_at(51.0, 25.0) == Some(ids[1]), "each padded hold must be reachable")
+  debug_assert(tree.hold_at(37.0, 25.0) == Some(ids[0]), "shared spot must reach a hold")
+  for x in [25.0, 51.0, 37.0] {
+    t.press_at(x, 25.0)
+    t.run_for(150.0)
+    t.release(x, 25.0)
+  }
+  t.dispose()
+  debug_assert(held == [0, 1, 0], "both actions and shared point fire in sequence, count=\{held.length()}")
+  debug_assert(boxes == 2 && faults.contains("apart:"), "real hold overlap must be reported: boxes=\{boxes} faults=\{faults}")
+}
+
+test "small hold-only control with empty takes constrained by input bounds keeps room fault" {
+  let held = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clip) {
+      clip.size(24.0, 24.0).bounds_input(true).clips(true)
+      clip.box(fn(b) {
+        b.size(24.0, 24.0).says(view::said(.Button, label="hold"))
+        .gesture(5.0, hold=(100.0, fn(_) { held.v += 1 }))
+        .takes(fn(_, _, _) { [] }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Finger)
+  t.frames(2)
+  let f = t.tree_room_faults().join("|")
+  t.press_at(12.0, 12.0)
+  t.run_for(150.0)
+  t.release(12.0, 12.0)
+  t.dispose()
+  debug_assert(held.v == 1, "hold activates")
+  debug_assert(f.contains("room:"), "missing room warning in 24x24 clip: faults=\{f}")
+}
+
+test "visible unnamed keyboard action with empty takes remains an UNNAMED_PRESS candidate" {
+  let fired = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.size(64.0, 36.0).ground(0x2468CCFFL).focusable(true, keys=view::focus_enter).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+      .on_press(fn() { fired.v += 1 }).takes(fn(_, _, _) { [] }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=200.0, platform=0, pointing=Pointing::Mouse, unnamed_press_held=false)
+  t.frames(4)
+  let fs = t.unnamed_press_faults().join("|")
+  let rested = unnamed_once_asked(t).is_some()
+  t.tab()
+  t.frames(2)
+  t.key(key_enter)
+  t.dispose()
+  debug_assert(fired.v == 1, "Tab and Enter must actually fire, count=\{fired.v}")
+  debug_assert(fs.contains("[UNNAMED_PRESS]") && rested, "keyboard action fires=\{fired.v} automatic guard=\{rested} unnamed faults=\{fs}")
+}
+
+test "window keys alignment still covers keyboard-only control with empty takes and no role" {
+  let fired = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.over_at((Some(28.0), Some(2.0), None, None)).size(64.0, 32.0).words("Edit").ground(0x2468CCFFL)
+      .focusable(true, keys=view::focus_enter).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+      .on_press(fn() { fired.v += 1 }).takes(fn(_, _, _) { [] }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  tree.keeps_away(Some((290.0, 9.0, 104.0, 36.0)))
+  t.frames(3)
+  let fs = t.window_keys_faults().join("|")
+  t.tab()
+  t.frames(2)
+  t.key(key_enter)
+  t.dispose()
+  debug_assert(fired.v == 1, "Tab and Enter fire")
+  debug_assert(fs.contains("[WINDOW_KEYS_K2]"), "missing K2 for visible keyboard-only control, fired=\{fired.v} faults=\{fs}")
+}
+
+test "empty explicit Link with empty takes is still checked for label and window overlap" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.over_at((Some(300.0), Some(9.0), None, None)).size(64.0, 36.0).says(view::said(.Link, label=""))
+      .focusable(true).on_press(fn() { }).takes(fn(_, _, _) { [] }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=200.0, platform=0, pointing=Pointing::Mouse, unnamed_press_held=false)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  tree.keeps_away(Some((290.0, 9.0, 104.0, 36.0)))
+  t.frames(3)
+  let w = t.window_keys_faults().join("|")
+  let u = t.unnamed_press_faults().join("|")
+  t.dispose()
+  debug_assert(w.contains("[WINDOW_KEYS_K1]") && u.contains("[UNNAMED_PRESS]"), "expected a11y and window key coverage for .Link, w=\{w}, u=\{u}")
+}
+
+test "hover layout shift audit still checks control whose takes depends on pointer_within" {
+  let vs : Array[view::View] = []
+  let fired = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.row(true).gap(8.0).pad(12.0)
+    root.box(fn(b) {
+      vs.push(b)
+      b.width(fn() { if b.pointer_within() { Some(140.0) } else { Some(100.0) } })
+      .height(40.0).ground(0x2468CCFFL).says(view::said(.Button, label="Grow"))
+      .on_press(fn() { fired.v += 1 })
+      .takes(fn(w, h, _) { if b.pointer_within() { [(0.0, 0.0, w, h)] } else { [] } }) |> ignore
+    }) |> ignore
+    root.box(fn(sib) {
+      sib.size(80.0, 40.0).says(view::said(.Group, label="Sibling")).ground(0xAA9944FFL) |> ignore
+    }) |> ignore
+  }, w=400.0, h=200.0, platform=0, pointing=Pointing::Mouse)
+  t.frames(2)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  let fs = t.hover_layout_shift_faults().join("|")
+  let b = vs[0]
+  let w0 = b.placed_now().2
+  t.move_to(62.0, 32.0)
+  t.frames(2)
+  let w1 = b.placed_now().2
+  let hit = tree.target_at(62.0, 32.0) == view::Target::Pressed(b.id())
+  t.tap(62.0, 32.0)
+  t.dispose()
+  debug_assert(w0 == 100.0 && w1 == 140.0 && hit && fired.v == 1, "live hover control width=\{w0} -> \{w1}, hit=\{hit}, fired=\{fired.v}")
+  debug_assert(fs.contains("hover_layout_shift:") && fs.contains("Sibling"), "missing hover shift width=\{w0} -> \{w1}, hit=\{hit}, fired=\{fired.v}, faults=\{fs}")
+}
+
+test "ordinary nonempty custom Link overlap still emits apart" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.size(240.0, 160.0)
+      for i, x in [20.0, 40.0] {
+        layer.box(fn(b) {
+          b.over_at((Some(x), Some(20.0), None, None)).size(80.0, 44.0).says(view::said(.Link, label="Link\{i}"))
+          .on_press(fn() { }).takes(fn(w, h, _) { [(0.0, 0.0, 0.0, 0.0), (-1.0, 0.0, w - 1.0, h)] }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Mouse)
+  t.frames(2)
+  let fs = t.tree_room_faults().join("|")
+  t.dispose()
+  debug_assert(fs.contains("apart:"), "real nonempty .Link overlap lost")
+}
+
+test "delayed pointer action enabled at next frame still triggers at-rest UNNAMED_PRESS" {
+  let fired = signals::ref_new(0)
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      vs.push(b)
+      b.size(80.0, 44.0).ground(0x2468CCFFL).on_press(fn() { fired.v += 1 })
+      .takes(fn(w, h, at) { if at >= 1200.0 { [(0.0, 0.0, w, h)] } else { [] } }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, time=1000.0, platform=0, pointing=Pointing::Mouse, unnamed_press_held=false)
+  t.frames(5, ms=16.0)
+  guard view_tree() is Some(tr) else { abort("no tree") }
+  let before = unnamed_once_asked(t).is_some()
+  let old = tr.hits_said()
+  debug_assert(t.time() < 1200.0 && tr.target_at(20.0, 22.0) != view::Target::Pressed(vs[0].id()), "initially inert")
+  t.frame_at(1216.0)
+  let quiet = t.quiet_frames
+  let now = tr.hits_said()
+  let ready = t.at_rest()
+  let again = unnamed_once_asked(t).is_some()
+  let f = t.unnamed_press_faults().join("|")
+  let hit = tr.target_at(20.0, 22.0) == view::Target::Pressed(vs[0].id())
+  t.tap(20.0, 22.0)
+  t.dispose()
+  debug_assert(ready && hit && fired.v == 1 && f.contains("[UNNAMED_PRESS]"), "at rest=\{ready}, hit=\{hit} action=\{fired.v}, explicit=\{f}")
+  debug_assert(again, "stale check after change before=\{before}, quiet=\{quiet}, hits=\{old}->\{now}, hit=\{hit}, fired=\{fired.v}, explicit=\{f}")
+}
+
+test "signal-enabled pointer-only unnamed action still triggers at-rest UNNAMED_PRESS" {
+  let on = signals::signal(false)
+  let fired = signals::ref_new(0)
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      vs.push(b)
+      b.size(80.0, 44.0).ground(0x2468CCFFL).on_press(fn() { fired.v += 1 })
+      .takes(fn(w, h, _) { if on.get() { [(0.0, 0.0, w, h)] } else { [] } }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0, pointing=Pointing::Mouse, unnamed_press_held=false)
+  t.frames(5)
+  guard view_tree() is Some(tr) else { abort("no tree") }
+  let before = unnamed_once_asked(t).is_some()
+  let old = tr.hits_said()
+  on.set(true)
+  t.frame(ms=16.0)
+  let quiet = t.quiet_frames
+  let now = tr.hits_said()
+  let ready = t.at_rest()
+  let again = unnamed_once_asked(t).is_some()
+  let f = t.unnamed_press_faults().join("|")
+  let hit = tr.target_at(20.0, 22.0) == view::Target::Pressed(vs[0].id())
+  t.tap(20.0, 22.0)
+  t.dispose()
+  debug_assert(ready && hit && fired.v == 1 && f.contains("[UNNAMED_PRESS]"), "at rest=\{ready}, hit=\{hit} action=\{fired.v}, explicit=\{f}")
+  debug_assert(again, "stale check after change before=\{before}, quiet=\{quiet}, hits=\{old}->\{now}, hit=\{hit}, fired=\{fired.v}, explicit=\{f}")
+}
+
+test "claims parent with empty takes keeps room fault when descendant surface handles drag takeover" {
+  let moved = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clip) {
+      clip.size(24.0, 24.0).bounds_input(true).clips(true)
+      clip.box(fn(drag) {
+        drag.size(24.0, 24.0).says(view::said(.Button, label="Slide"))
+        .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved.v += 1 } })
+        .claims(fn(dx, _) { dx.abs() > 4.0 })
+        .takes(fn(_, _, _) { [] })
+        drag.box(fn(surface) { surface.size(24.0, 24.0).as_ground().on_press(fn() { }) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Finger)
+  t.frames(3)
+  let fs = t.tree_room_faults().join("|")
+  t.drag(10.0, 12.0, 61.0, 12.0, steps=8)
+  t.dispose()
+  debug_assert(moved.v > 0, "drag takeover did not fire")
+  debug_assert(fs.contains("room:"), "reachable 24pt claim takeover missed, moved=\{moved.v} faults=\{fs}")
+}
+
+test "overlapping claims parents with empty takes keep apart fault when descendants handle drags" {
+  let moved = [0, 0]
+  let taps = [0, 0]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.size(240.0, 140.0)
+      for i in 0..<2 {
+        layer.box(fn(drag) {
+          drag.over_xy(20.0 + 50.0 * i.to_double(), 20.0).size(80.0, 48.0)
+          .says(view::said(.Button, label="Drag \{i}"))
+          .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved[i] += 1 } })
+          .claims(fn(dx, _) { dx.abs() > 4.0 })
+          .takes(fn(_, _, _) { [] })
+          drag.box(fn(surface) {
+            surface.size(80.0, 48.0).as_ground().on_press(fn() { taps[i] += 1 }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Finger)
+  t.frames(3)
+  let fs = t.tree_room_faults().join("|")
+  t.tap(30.0, 40.0)
+  t.tap(82.0, 40.0)
+  t.drag(30.0, 40.0, 81.0, 40.0, steps=8)
+  t.drag(82.0, 40.0, 133.0, 40.0, steps=8)
+  t.dispose()
+  debug_assert(taps[0] == 1 && taps[1] == 1 && moved[0] > 0 && moved[1] > 0, "both takeovers must fire")
+  debug_assert(fs.contains("apart:"), "reachable claim overlap missed, moved=\{moved[0]},\{moved[1]} faults=\{fs}")
+}
+
+fn check_link_claim_takeover(active : Bool, custom : Bool) -> Unit {
+  let moved = signals::ref_new(0)
+  let went : Array[String] = []
+  let runs = [text::link("Details", "https://example.com/details")]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(clip) {
+      clip.size(132.0, 26.0).bounds_input(true).clips(true)
+      clip.box(fn(drag) {
+        drag.size(132.0, 26.0).says(view::said(.Button, label="Slide"))
+        if active {
+          drag.on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved.v += 1 } })
+          .claims(fn(dx, _) { dx.abs() > 4.0 }, before=true) |> ignore
+        }
+        if custom { drag.takes(fn(_, _, _) { [] }) |> ignore }
+        drag.box(fn(label) {
+          label.over_xy(8.0, 2.0).size(116.0, 22.0).words_runs(runs).words_look(view::WordsLook::of(15.0, line=22.0))
+          runs_links(label, fn() { runs }, fn(url) { went.push(url) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, pointing=Pointing::Finger, platform=0)
+  t.frames(3)
+  let fs = t.tree_room_faults().join("|")
+  t.tap(22.0, 12.0)
+  t.drag(22.0, 12.0, 90.0, 12.0, steps=8)
+  t.dispose()
+  let why = "active=\{active} custom=\{custom} followed=\{went.length()} moved=\{moved.v} faults=\{fs}"
+  debug_assert(went.length() == 1 && (moved.v > 0) == active, why)
+  if active { debug_assert(fs.contains("132×26"), why) }
+}
+
+test "claims parent with empty takes wrapping runs_links keeps room fault" {
+  check_link_claim_takeover(true, true)
+  check_link_claim_takeover(true, false)
+  check_link_claim_takeover(false, true)
+}
+
+fn check_claim_from_and_child(from_ok : Bool, has_child : Bool) -> Unit {
+  let moved = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c) {
+      c.size(24.0, 24.0).bounds_input(true).clips(true)
+      c.box(fn(v) {
+        v.size(24.0, 24.0).says(view::said(.Button, label="Swipe"))
+        .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved.v += 1 } })
+        .claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(_, _) { from_ok })
+        .takes(fn(_, _, _) { [] })
+        if has_child {
+          v.box(fn(b) { b.size(24.0, 24.0).as_ground().on_press(fn() { }) |> ignore }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=2, pointing=Pointing::Finger)
+  t.frames(3)
+  let fs = t.tree_room_faults().join("|")
+  t.drag(10.0, 12.0, 61.0, 12.0, steps=8)
+  t.dispose()
+  let active = from_ok && has_child
+  let why = "from_ok=\{from_ok} has_child=\{has_child} moved=\{moved.v} fs=\{fs}"
+  debug_assert((moved.v > 0) == active, why)
+  debug_assert(fs.contains("room:"), why)
+}
+
+test "claims parent with empty takes is kept without sampling claims_from or descendants" {
+  check_claim_from_and_child(true, true)
+  check_claim_from_and_child(false, true)
+  check_claim_from_and_child(true, false)
+}
+
+test "claims inner band reachable with empty takes keeps room fault" {
+  let moved = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c) {
+      c.size(120.0, 24.0).bounds_input(true).clips(true)
+      c.box(fn(v) {
+        v.size(120.0, 24.0).says(view::said(.Button, label="Swipe"))
+        .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved.v += 1 } })
+        .claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(x, _) { x >= 8.0 && x < 44.0 })
+        .takes(fn(_, _, _) { [] })
+        v.box(fn(b) { b.size(120.0, 24.0).as_ground().on_press(fn() { }) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=2, pointing=Pointing::Finger)
+  t.frames(3)
+  guard view_tree() is Some(tr) else { abort("no tree") }
+  let claims = tr.claimers_at(25.0, 12.0).length()
+  let fs = t.tree_room_faults().join("|")
+  t.drag(25.0, 12.0, 85.0, 12.0, steps=8)
+  t.dispose()
+  debug_assert(claims == 1 && moved.v > 0, "band prereq claims=\{claims} moved=\{moved.v}")
+  debug_assert(fs.contains("room:"), "band room lost claims=\{claims} moved=\{moved.v} fs=[\{fs}]")
+}
+
+test "overlapping sibling claims drag bands with empty takes keep apart fault" {
+  let moved = [0, 0]
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(layer) {
+      layer.size(280.0, 140.0)
+      for i in 0..<2 {
+        layer.box(fn(drag) {
+          drag.over_xy(20.0 + 80.0 * i.to_double(), 20.0).size(120.0, 48.0)
+          .says(view::said(.Button, label="Drag \{i}"))
+          .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved[i] += 1 } })
+          .claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(x, _) { if i == 0 { x >= 68.0 && x < 116.0 } else { x >= 4.0 && x < 52.0 } })
+          .takes(fn(_, _, _) { [] })
+          drag.box(fn(surface) {
+            surface.size(120.0, 48.0).as_ground().on_press(fn() { }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }, w=280.0, h=160.0, platform=0, pointing=Pointing::Finger)
+  t.frames(3)
+  let fs = t.tree_room_faults().join("|")
+  t.drag(94.0, 40.0, 161.0, 40.0, steps=8)
+  t.drag(112.0, 40.0, 181.0, 40.0, steps=8)
+  t.dispose()
+  debug_assert(moved[0] > 0 && moved[1] > 0, "band precondition moved=\{moved[0]},\{moved[1]}")
+  debug_assert(fs.contains("apart:"), "band apart lost moved=\{moved[0]},\{moved[1]} fs=[\{fs}]")
+}
+
+test "edge swipe claims starting in small child proximity room keeps room fault" {
+  let moved = signals::ref_new(0)
+  let taps = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c) {
+      c.size(120.0, 24.0).bounds_input(true).clips(true)
+      c.box(fn(v) {
+        v.size(120.0, 24.0).says(view::said(.Button, label="Swipe"))
+        .on_drag(fn(d) { if d.kind is view::DragIs::Moved { moved.v += 1 } })
+        .claims(fn(dx, _) { dx.abs() > 4.0 }, from=fn(x, _) { x < 20.0 })
+        .takes(fn(_, _, _) { [] })
+        v.box(fn(b) { b.over_xy(24.0, 0.0).size(24.0, 24.0).as_ground().on_press(fn() { taps.v += 1 }) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.frames(3)
+  guard view_tree() is Some(tr) else { abort("no tree") }
+  let claims = tr.claimers_at(17.0, 12.0).length()
+  let fs = t.tree_room_faults().join("|")
+  t.tap(17.0, 12.0)
+  t.drag(17.0, 12.0, 85.0, 12.0, steps=8)
+  t.dispose()
+  debug_assert(claims == 1 && moved.v > 0 && taps.v == 1, "edge prereq claims=\{claims} moved=\{moved.v} taps=\{taps.v}")
+  debug_assert(fs.contains("room:"), "edge room lost claims=\{claims} moved=\{moved.v} taps=\{taps.v} fs=[\{fs}]")
+}
+
+fn check_takes_probe_no_speculative_layout(kind : Int, dirty : Bool) -> Unit {
+  let gate = signals::signal(true)
+  let width = signals::signal(80.0)
+  let seen : Array[(Double, Double, Bool)] = []
+  let set : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      set.push(b)
+      b.over_xy(24.0, 30.0).width(fn() { Some(width.get()) }).height(44.0)
+      .says(view::said(.Button, label="Apply")).on_press(fn() { })
+      .takes(fn(w, h, _) {
+        let read = if kind == 0 { b.placed_now().2 } else if kind == 1 { b.laid_place_now().2 } else { b.laid_window_now().2 }
+        seen.push((w, read, signals::has_active_sub()))
+        if gate.get() { [(0.0, 0.0, read, h)] } else { [] }
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0, platform=0, pointing=Pointing::Mouse)
+  t.frames(4)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  seen.clear()
+  if dirty { width.set(120.0) }
+  let start = tree.work()
+  debug_assert(tree.press_boxes().length() == 1 && t.unnamed_press_faults().is_empty() && t.window_keys_faults().is_empty(), "generic audits ok")
+  let g = tree.work()
+  debug_assert(seen.is_empty() && g.computes == start.computes && g.bindings_run == start.bindings_run, "generic audits skip takes")
+  let before_placed = t.placed_faults().join("|")
+  let notifications = signals::ref_new(0)
+  let w = signals::watch(fn() { notifications.v += 1 })
+  let dep = signals::untracked_depth()
+  let fs = w.read(fn() {
+    let out = t.tree_room_faults()
+    debug_assert(signals::has_active_sub() && signals::untracked_depth() == dep, "outer watch restored")
+    out
+  })
+  let after = tree.work()
+  let after_placed = t.placed_faults().join("|")
+  let placed = set[0].placed_now().2
+  let count = seen.length()
+  let entry = if count > 0 { seen[0] } else { (0.0, 0.0, false) }
+  gate.set(false)
+  let alerts = notifications.v
+  w.stop()
+  t.frame(ms=16.0)
+  let final_w = set[0].placed_now().2
+  let next_placed = t.placed_faults().join("|")
+  t.dispose()
+  let why = "dirty=\{dirty} kind=\{kind} calls=\{count} w=\{entry.0}/read=\{entry.1} sub=\{entry.2} alerts=\{alerts} computes=\{after.computes - g.computes} bindings=\{after.bindings_run - g.bindings_run} before=\{before_placed} after=\{after_placed} next=\{next_placed}"
+  debug_assert(alerts == 0 && !entry.2 && fs.is_empty() && placed == 80.0 && final_w == (if dirty { 120.0 } else { 80.0 }), why)
+  debug_assert(after.computes == g.computes && after.bindings_run == g.bindings_run && before_placed == "" && after_placed == "" && next_placed == "", why)
+}
+
+test "tree_room_faults guards takes callbacks with pointer_probing so laid queries do not run layout" {
+  check_takes_probe_no_speculative_layout(0, true)
+  check_takes_probe_no_speculative_layout(1, true)
+  check_takes_probe_no_speculative_layout(2, true)
+  check_takes_probe_no_speculative_layout(1, false)
+  check_takes_probe_no_speculative_layout(2, false)
+}
