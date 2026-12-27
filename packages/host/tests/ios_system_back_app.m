@@ -129,6 +129,10 @@ static void sheet(void) {
   tell(@[ widget(0, @"Window", @"", @"", @"", @"1"), widget(1, @"Dialog", @"m", @"sheet", @"x", @"2"),
           widget(2, @"Button", @"", @"in the sheet", @"a", @"") ]);
 }
+static void sheet_no_widget(void) {
+  NSArray *dlg = @[ @"N", @(1), @"Dialog", @"m", @"10", @"100", @"200", @"60", @"sheet", @"", @"", @"", @"", @"", @"x", @(0), @"2" ];
+  tell(@[ widget(0, @"Window", @"", @"", @"", @"1"), dlg, widget(2, @"Button", @"", @"in the sheet", @"a", @"") ]);
+}
 static void words(void) { tell(@[ widget(0, @"Window", @"", @"", @"", @"3"), widget(3, @"Text", @"", @"words", @"", @"") ]); }
 static void nothing(void) { tell(@[ widget(0, @"Window", @"", @"", @"", @"") ]); }
 static NSArray *told(void) { return view_of(@"MBView").accessibilityElements; }
@@ -534,6 +538,16 @@ static void run(void) {
       set_back(on_back);
       NSArray *asked = asked_of_widgets();
       CHECK([asked isEqual:@[ @"dismiss 1" ]], "the sheet told to go, once (id 1): %s", [asked componentsJoinedByString:@", "].UTF8String);
+    });
+    // (a legacy dismissable dialog with widget id 0: consumed without delivering kind 4 or a message, and without
+    // falling through to page back)
+    look([reader stringByAppendingString:@": a sheet with widget 0"], ^{
+      turn(YES);
+      sheet_no_widget();
+    }, 300, @"system", ^(NSDictionary *said) {
+      CHECK([said[@"asked"][@"label"] isEqual:@"in the sheet"], "the sheet asked: %s", [said[@"asked"] description].UTF8String);
+      CHECK(!asked_of_widgets().count, "no dismiss message for widget 0");
+      sheet();
     });
     look([reader stringByAppendingString:@": words alone"], ^{
       turn(YES);

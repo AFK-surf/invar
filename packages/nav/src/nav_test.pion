@@ -4,6 +4,7 @@
 // - Interactive left-edge swipe-back commit (> 42%), cancel bounce (< 42% slow), and high-velocity flick (>= 500 pt/s)
 // - pop_to_root, replace, rapid push/pop stress, reduced_motion instant cut, and JSX <NavStack> shell.
 
+import "halt"
 import "signals"
 import "ui"
 import "view"
@@ -1004,4 +1005,109 @@ test "iOS: nav_stack popped by a synchronous effect or reacts of a queued reader
     }
   }
   ui::set_reduced_motion(None)
+}
+
+///|
+test "a finger on a nav_stack page whose child swaps or pushes a page on gesture Off does not swipe the new page" {
+  let bad : Array[String] = []
+  for reduced in [false, true] {
+    ui::set_reduced_motion(Some(reduced))
+    for platform in [1, 4] {
+      for when in ["stay", "down", "cancel", "before"] {
+        let calls : Array[String] = []
+        let n = NavController::new("a", "a")
+        n.push("b", "b")
+        n.push("c", "c")
+        let change = fn() {
+          if reduced {
+            n.push("d", "d")
+          } else {
+            n.replace("d", "d")
+          }
+        }
+        let t = ui::Tester::tree(
+          fn(root : view::View) {
+            nav_stack(root, n, fn(m, p) {
+              m.box(fn(w) {
+                w
+                .fill()
+                .gesture(
+                  10.0,
+                  press=fn(_) {
+                    calls.push("pressed")
+                    if when == "down" {
+                      change()
+                    }
+                  },
+                  drag=fn(d) {
+                    if d.kind is view::DragIs::Off {
+                      calls.push("cancelled")
+                      if when == "cancel" && calls.length() == 2 {
+                        change()
+                      }
+                    }
+                  },
+                )
+                |> ignore
+                w.words(p.route)
+              })
+            })
+            |> ignore
+          },
+          w=390.0,
+          h=844.0,
+          platform=platform,
+        )
+        let pages = fn() {
+          let out : Array[String] = []
+          for e in n.entries() {
+            out.push(e.key)
+          }
+          out.join("")
+        }
+        t.run_for(1200.0)
+        t.touch(0, 5.0, 400.0)
+        let down = calls.length()
+        if when == "before" {
+          change()
+        }
+        t.advance(16.0)
+        t.touch(1, 40.0, 400.0)
+        let first = "calls=\{calls.join(",")} pages=\{pages()} moving=\{n.is_transitioning()}"
+        t.draw()
+        for x in [90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1200.0)
+        let got = pages()
+        let expected = if when == "stay" { "ab" } else if reduced { "abcd" } else { "abd" }
+        let first_calls = calls.length()
+        if when == "cancel" && got == expected {
+          t.touch(0, 5.0, 400.0)
+          for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+            t.advance(16.0)
+            t.touch(1, x, 400.0)
+            t.draw()
+          }
+          t.touch(2, 270.0, 400.0)
+          t.run_for(1200.0)
+          let retry_want = if reduced { "abc" } else { "ab" }
+          if pages() != retry_want {
+            bad.push("reduced=\{reduced} os=\{platform} retry got \{pages()} want \{retry_want}")
+          }
+        }
+        if got != expected || down < 1 || ((when == "cancel" || when == "stay") && first_calls != 2) {
+          bad.push("reduced=\{reduced} os=\{platform} \{when} down=\{down} \{first} after=\{got} want=\{expected} final=\{calls.join(",")}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if bad.length() > 0 {
+    halt::saying(bad.join(" / "))
+  }
 }

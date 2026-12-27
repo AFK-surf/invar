@@ -42,10 +42,13 @@ Nothing is to be changed in an app. What may be noticed:
   `ui::Nav` is swiped back by the system's own gesture.)
 - XCUITest finds one more element in the app's window while VoiceOver and Switch Control are off: a point with no name
   in its corner, which AssistiveTouch looks for to have something to ask.
-- What stands between a host and `ui` as `hostapi::set_back`'s callback may be told a fifth kind on iOS, 4: a back asked
-  of a dialog that VoiceOver or Switch Control reads (`edge` its number in `hostapi::a11y_tree`). It is handed on as the
-  others are. Before, it came as a `dismiss` on `hostapi::a11y_channel`, where it still comes for an app that calls no
-  `set_back`.
+- What stands between a host and `ui` as `hostapi::set_back`'s callback `back(wid, kind, x, progress, edge)` may be told
+  a fifth kind on iOS, 4: a back asked of a dialog that VoiceOver or Switch Control reads, where `edge` is its signed
+  non-zero widget id (field 15, 0-based, of an `N` line in `hostapi::a11y_tree`, distinct from field 1's node id). It is
+  delivered even when `back_enabled(false)` and is handed on as the others are. When no `set_back` callback is
+  registered, it still comes as a `dismiss` on `hostapi::a11y_channel`. A legacy `Ctx::semantics` dialog must pass a
+  non-zero `id` to receive `Dismiss`; one with `id=0` is consumed on iOS without triggering page back or delivering a
+  callback or message.
 
 `pop` and the like are as they were: each goes back as often as it is called, and says whether it did.
 

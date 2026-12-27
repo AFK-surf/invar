@@ -3947,12 +3947,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (BOOL)accessibilityPerformEscape {
   MBA11yNode *n = self.node;
-  if (!n || !n.widget || !a11y_has(n.actions, 'x')) return NO;
+  if (!n || !a11y_has(n.actions, 'x')) return NO;
   if (back_taken()) return YES;
-  if (back_cb) {
+  if (back_cb && n.widget) {
     back_cb(0, 4, 0, 1, n.widget);
   } else {
-    // (an app that takes no back is asked as for the widget's other actions, once for two taps)
+    // (an app that takes no back, or a dismissable node with widget 0: asked as for the widget's other actions, where
+    // a11y_ask drops widget 0, once for two taps without falling through to page back)
     a11y_ask(n, @"dismiss");
     back_taken_at = mb_now_ms();
   }

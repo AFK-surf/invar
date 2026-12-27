@@ -2905,12 +2905,15 @@ pub fn mem_bytes() -> Double {
 /// Where the system's back goes (Android's back gesture, predictive or not,
 /// and its back button; iOS's AssistiveTouch's Back, VoiceOver's two-finger
 /// scrub, Full Keyboard Access's Escape; a mouse's back button; a browser's
-/// own Back): `back(kind, x, progress,
-/// edge)`, kind 0 a back gesture started at x (logical pixels), 1 it moved
-/// (to x, `progress` 0-1 as the system has it), 2 let go to go back (or a
-/// back with no gesture), 3 called off; edge 0 the left, 1 the right.
+/// own Back): `back(wid, kind, x, progress, edge)`, kind 0 a back gesture
+/// started at x (logical pixels), 1 it moved (to x, `progress` 0-1 as the
+/// system has it), 2 let go to go back (or a back with no gesture), 3 called
+/// off; edge 0 the left, 1 the right.
 /// 4 (iOS's alone): one with no gesture, asked of a widget read out that can
-/// be told to go (a dialog), `edge` which: its number in `a11y_tree`.
+/// be told to go (a dialog), `edge` its signed non-zero widget id (field 15,
+/// 0-based, of an `N` line in `a11y_tree`, distinct from field 1's node id).
+/// Delivered even when `back_enabled(false)`. When no `set_back` callback is
+/// registered, that dismiss falls back to `a11y_channel`.
 /// Called before `run`.
 pub fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
   (current.v.set_back)(back)
@@ -3084,15 +3087,16 @@ pub fn screen_reader_on() -> Bool {
 ///|
 /// What of the app's widgets changed, for the system's accessibility: an update of what the host keeps of them (@ui's
 /// a11y.pion's head says it: the nodes that changed, each whole, and the focus). What is asked of one comes back on the
-/// channel `a11y_channel`.
+/// channel `a11y_channel`, except iOS's dismiss of a non-zero widget when `set_back` is registered (kind 4 there).
 pub fn a11y_tree(tree : String) -> Unit {
   (current.v.a11y_tree)(tree)
 }
 
 ///|
 /// The channel what the system's accessibility asks of a widget is posted on (`{"id": widget, "action": name}`; a host
-/// that lost what it kept, `{"action": "resend"}`): the framework's own (@ui takes it). iOS's asking one to go is its
-/// back, and goes where that does (`set_back`, kind 4), where that was called.
+/// that lost what it kept, `{"action": "resend"}`): the framework's own (@ui takes it). On iOS, dismissing a widget
+/// with a signed non-zero widget id (field 15 of an `N` line in `a11y_tree`) goes through `set_back` (kind 4, even when
+/// `back_enabled(false)`); when no `set_back` callback is registered, it falls back to `a11y_channel`.
 // moved to 00_init_order.pion: a11y_channel
 
 ///|

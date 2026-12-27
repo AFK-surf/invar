@@ -231,3 +231,283 @@ test "nav: a finger resting on the edge of a page whose back is another's moves 
     t.dispose()
   }
 }
+
+///|
+test "nav: a child replacing the page on gesture Off does not drag the replacement page" {
+  let bad : Array[String] = []
+  set_reduced_motion(Some(false))
+  for platform in [1, 4] {
+    for start_x in [14.0, 40.0, 180.0, 270.0] {
+      let calls : Array[String] = []
+      let n = Nav::new("a")
+      n.push("b")
+      n.push("c")
+      let t = Tester::tree(
+        fn(root : view::View) {
+          nav_view(root, n, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+            Some((
+              "page",
+              fn(m, _, _, _, _) {
+                m.box(fn(w) {
+                  w
+                  .fill()
+                  .gesture(
+                    10.0,
+                    press=fn(_) { calls.push("pressed") },
+                    drag=fn(d) {
+                      if d.kind is view::DragIs::Off {
+                        calls.push("cancelled")
+                        if calls.length() == 2 {
+                          n.replace("d")
+                        }
+                      }
+                    },
+                  )
+                  |> ignore
+                  w.words(p)
+                })
+              },
+            ))
+          })
+          |> ignore
+        },
+        w=390.0,
+        h=844.0,
+        platform=platform,
+      )
+      t.run_for(1200.0)
+      t.touch(0, 5.0, 400.0)
+      let down = calls.length()
+      t.advance(16.0)
+      t.touch(1, start_x, 400.0)
+      let first = "calls=\{calls.join(",")} pages=\{n.pages().join("")} mode=\{n.mode} offset=\{n.offset()}"
+      t.draw()
+      let intact = n.mode == 0 && n.offset().abs() < 0.001
+      t.touch(2, start_x, 400.0)
+      t.run_for(1200.0)
+      let got = n.pages().join("")
+      let first_calls = calls.length()
+      if got == "abd" {
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1200.0)
+        if n.pages().join("") != "ab" {
+          bad.push("os=\{platform} start=\{start_x} retry failed")
+        }
+      }
+      if !intact || got != "abd" || down < 1 || first_calls != 2 {
+        bad.push("os=\{platform} start=\{start_x} down=\{down} \{first} after=\{got} mode=\{n.mode} offset=\{n.offset()} calls=\{calls.join(",")}")
+      }
+      t.dispose()
+    }
+  }
+  set_reduced_motion(None)
+  bo_check(bad.is_empty(), bad.join(" / "))
+}
+
+///|
+test "nav: a child installing a new back taker on gesture Off does not receive the old swipe" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for change in ["none", "early", "before", "cancel"] {
+      let n = Nav::new("a")
+      let a = signals::ref_new(0)
+      let b = signals::ref_new(0)
+      let offs = signals::ref_new(0)
+      let one : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let two : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let install = fn() {
+        match two.v {
+          Some(w) => w.takes_back(fn() { b.v += 1 }) |> ignore
+          Option::None => bo_check(false, "missing view")
+        }
+      }
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.box(fn(v) {
+            one.v = Some(v)
+            v.over(true).takes_back(fn() { a.v += 1 }) |> ignore
+          })
+          |> ignore
+          root.box(fn(v) {
+            two.v = Some(v)
+            v.over(true) |> ignore
+          })
+          |> ignore
+          nav_view(root, n, fn(_, _) { () }, bg=fn() { 0xFFFFFFFFL }, made=fn(_) {
+            Some((
+              "page",
+              fn(m, _, _, _, _) {
+                m.box(fn(c) {
+                  c
+                  .fill()
+                  .gesture(
+                    10.0,
+                    press=fn(_) { () },
+                    drag=fn(d) {
+                      if d.kind is view::DragIs::Off {
+                        offs.v += 1
+                        if change == "cancel" && offs.v == 1 {
+                          install()
+                        }
+                      }
+                    },
+                  )
+                  |> ignore
+                  c.words("page")
+                })
+              },
+            ))
+          })
+          |> ignore
+        },
+        w=390.0,
+        h=844.0,
+        platform=platform,
+      )
+      t.run_for(1000.0)
+      if change == "early" {
+        install()
+        t.frame()
+      }
+      t.touch(0, 5.0, 400.0)
+      if change == "before" {
+        install()
+        t.frame()
+      }
+      t.advance(16.0)
+      t.touch(1, 40.0, 400.0)
+      t.draw()
+      for x in [90.0, 150.0, 220.0, 270.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+      }
+      t.touch(2, 270.0, 400.0)
+      t.run_for(1000.0)
+      let exp_a = if change == "none" { 1 } else { 0 }
+      let exp_b = if change == "early" { 1 } else { 0 }
+      if a.v != exp_a || b.v != exp_b || (change == "cancel" && offs.v != 1) {
+        bad.push("os=\{platform} \{change} A=\{a.v}/\{exp_a} B=\{b.v}/\{exp_b} Off=\{offs.v}")
+      }
+      if change == "cancel" {
+        let second = b.v
+        t.touch(0, 5.0, 400.0)
+        for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1000.0)
+        if b.v != second + 1 {
+          bad.push("os=\{platform} retry did not trigger B")
+        }
+      }
+      one.v = None
+      two.v = None
+      t.dispose()
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: an old view's follow_press Down replacing or pushing a page does not grant the new page the old edge swipe" {
+  let bad : Array[String] = []
+  for island in [false, true] {
+    for platform in [1, 4] {
+      for change in ["same", "down", "later", "moving", "other"] {
+        for advance in [0.0, 700.0] {
+          for push in [false, true] {
+            if push && (advance == 0.0 || change == "same" || change == "other") {
+              continue
+            }
+            let n = Nav::new("a")
+            n.push("b")
+            n.push("c")
+            let hidden = Nav::new("hidden")
+            let called = signals::ref_new(0)
+            let changed = signals::ref_new(0)
+            let swap = fn() {
+              if changed.v == 0 {
+                changed.v += 1
+                if push {
+                  n.push("d")
+                } else {
+                  n.replace("d")
+                }
+              }
+            }
+            let build = fn(c : Ctx) {
+              c.nav(n, fn(p) {
+                let k = c.id("target")
+                c.box(id=k, w=.Px(390.0), h=.Px(844.0), taps=true, fn() { c.text(p) |> ignore }) |> ignore
+                c.follow_press(k, fn(s) {
+                  match s {
+                    .Down(_, _, _) => {
+                      called.v += 1
+                      if change == "down" {
+                        swap()
+                      }
+                      if change == "other" {
+                        hidden.push("away")
+                      }
+                    }
+                    .Moving(_, _) => if change == "moving" { swap() }
+                    _ => ()
+                  }
+                })
+              })
+              |> ignore
+            }
+            let t = if island {
+              Tester::tree(fn(root : view::View) { old(root, build).fill() |> ignore }, platform=platform, w=390.0, h=844.0)
+            } else {
+              Tester::new(build, platform=platform, w=390.0, h=844.0)
+            }
+            t.run_for(1200.0)
+            t.touch(0, 5.0, 400.0)
+            if change == "later" {
+              swap()
+            }
+            if advance > 0.0 {
+              t.run_for(advance)
+            }
+            let across = fn() {
+              for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+                t.advance(16.0)
+                t.touch(1, x, 400.0)
+                t.draw()
+              }
+              t.touch(2, 270.0, 400.0)
+              t.run_for(1200.0)
+            }
+            across()
+            let want = if change == "same" || change == "other" { "ab" } else if push { "abcd" } else { "abd" }
+            let got = n.pages().join("")
+            let msg = "island=\{island} os=\{platform} mode=\{change} push=\{push} wait=\{advance} calls=\{called.v} after=\{got} want=\{want}"
+            if got != want || called.v != 1 || (want != "ab" && changed.v != 1) {
+              bad.push(msg)
+            }
+            if want != "ab" && got == want {
+              t.touch(0, 5.0, 400.0)
+              across()
+              let next = if push { "abc" } else { "ab" }
+              if n.pages().join("") != next {
+                bad.push("\{msg} retry got \{n.pages().join("")} want \{next}")
+              }
+            }
+            t.dispose()
+          }
+        }
+      }
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}

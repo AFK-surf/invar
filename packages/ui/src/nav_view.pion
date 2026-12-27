@@ -957,18 +957,23 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       let w = d.w
       match d.kind {
         view::DragIs::Down => {
-          other.v = match elsewhere() {
-            Some(id) => Some((id, match m.tree.drawn_of(id) { Some(o) => o.x; Option::None => 0.0 }))
-            Option::None => None
-          }
-          match other.v {
-            Some((id, left)) => {
+          // (re-verify after the losing widget's Off callback ran: if what takes back changed meanwhile, abandon this
+          // swipe and reuse the verified target without calling elsewhere() a second time)
+          match (whose.v, elsewhere()) {
+            (Some(id), Some(now)) if id == now => {
+              let left = match m.tree.drawn_of(id) { Some(o) => o.x; Option::None => 0.0 }
+              other.v = Some((id, left))
               to_other(id, view::BackStep::Began(down_wx.v - left, d.at), d.at)
               to_other(id, view::BackStep::Moved(d.wx - left, d.at), d.at)
             }
-            Option::None => {
+            (Option::None, Option::None) if backs(false) => {
+              other.v = None
               on_gesture(0, down_x.v, w, d.at, -1.0)
               on_gesture(1, from_down(d), w, d.at, -1.0)
+            }
+            _ => {
+              swiped.v = false
+              other.v = None
             }
           }
         }

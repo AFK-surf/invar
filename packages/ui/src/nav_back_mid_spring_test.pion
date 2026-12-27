@@ -4,6 +4,7 @@
 // All assertions use `halt::saying` so they run in both debug and `--release`.
 
 import "signals"
+import "view"
 
 ///|
 /// The page on top followed back to `x` and let go there, held still first: by a finger, or by Android's own gesture.
@@ -104,4 +105,68 @@ test "nav: a page still coming in and gone back from goes from where it is, whoe
       t.dispose()
     }
   }
+}
+
+///|
+test "nav: a page let go with nonzero velocity before its first spring frame keeps that velocity on pop_to and pop_onto" {
+  set_reduced_motion(Some(false))
+  for legacy in [true, false] {
+    for op in ["to1", "to2", "onto"] {
+      for gap in [0.0, 8.0, 36.0] {
+        let left : Array[String] = []
+        let n = Nav::new("a", on_leave=fn(s) { left.push(s) })
+        n.push("b")
+        n.push("c")
+        let t = if legacy {
+          Tester::new(fn(c) { c.nav(n, fn(p) { c.text(p) |> ignore }) |> ignore }, w=390.0, h=844.0, platform=1)
+        } else {
+          Tester::tree(
+            fn(root : view::View) {
+              nav_view(root, n, fn(c, p) { c.text(p) |> ignore }, bg=fn() { 0xFFFFFFFFL }, made=fn(p) {
+                Some(("page", fn(m, _, _, _, _) { m.box(fn(w) { w.words(p) }) }))
+              })
+              |> ignore
+            },
+            w=390.0,
+            h=844.0,
+            platform=1,
+          )
+        }
+        t.run_for(move_most_ms)
+        bo_swipe(t, 120.0)
+        for x in [118.0, 114.0, 110.0, 106.0, 102.0, 98.0, 94.0, 90.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.advance(12.0)
+        t.touch(2, 87.0, 400.0)
+        let desc = "old=\{legacy} op=\{op} gap=\{gap} p=\{n.p} v=\{n.v0} t0=\{n.t0}"
+        bo_check(n.mode == 4 && n.v0 < 0.0 && (n.t0 < 0.0) == legacy, "\{desc}: expected nonzero release velocity in mode 4")
+        if gap > 0.0 {
+          t.draw()
+          t.run_for_exact(gap)
+        }
+        let (pos, vel) = nb_motion(t, n)
+        let before = n.gesture_said.untracked()
+        if op == "onto" {
+          n.pop_onto("d")
+        } else {
+          bo_check(n.pop_to(if op == "to1" { 1 } else { 2 }), "\{desc}: pop_to not taken")
+        }
+        bo_check(
+          n.mode == 2 && !n.in_gesture() && n.gesture_said.untracked() == before + 1 && n.swap_out is None && (pos - n.p0).abs() < 1.0e-9 && (vel - n.v0).abs() < 1.0e-9,
+          "\{desc}: want (\{pos}, \{vel}), got (\{n.p0}, \{n.v0}), gesture \{before} -> \{n.gesture_said.untracked()}",
+        )
+        let wanted = if op == "to1" { "b" } else { "" }
+        t.draw()
+        bo_check(left.join("") == wanted, "\{desc}: leaves \{left.join("")}")
+        t.run_for(move_most_ms)
+        let pages = if op == "to1" { "a" } else if op == "to2" { "ab" } else { "abd" }
+        bo_check(n.mode == 0 && n.pages().join("") == pages && left.join("") == "\{wanted}c", "\{desc}: result \{n.pages().join("")} left \{left.join("")}")
+        t.dispose()
+      }
+    }
+  }
+  set_reduced_motion(None)
 }

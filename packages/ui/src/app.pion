@@ -2457,6 +2457,10 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       // through gestures and long-press selection handed to the old view.
       advance_press_clicks(c, x, y, t)
     }
+    // (capture edge and owner before Down callbacks run so a synchronous push/replace in follow_press cannot grant the
+    // new page this press's edge swipe)
+    let edge_down = c.on_edge(x, y)
+    let edge_whose_down = if edge_down { c.edge_whose_now() } else { Option::None }
     press_follow_down(target, x, y)
     // a scroll bar's thumb (a mouse's, scroll_bar.pion): held from here, the press nothing else's (no tap, no words
     // picked, the focus where it is)
@@ -2590,10 +2594,8 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       }
       _ => ()
     }
-    c.edge = if c.on_edge(x, y) { 1 } else { 0 }
-    if c.edge == 1 {
-      c.edge_whose = c.edge_whose_now()
-    }
+    c.edge = if edge_down && c.on_edge(x, y) && c.edge_whose_now() == edge_whose_down { 1 } else { 0 }
+    c.edge_whose = if c.edge == 1 { edge_whose_down } else { Option::None }
     // a drag area under it (a sheet's top, the bottom bar, a row or a card swiped across): no edge swipe under it
     for id in c.press_chain {
       if drag_down(id, x, y) {

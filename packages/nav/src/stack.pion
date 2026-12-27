@@ -461,7 +461,7 @@ fn NavCore::begin_swipe(
   width : Double,
   at : Double,
 ) -> Unit {
-  if !self.can_swipe_back() {
+  if !self.can_swipe_back() || self.drag_on != self.foreground() {
     return
   }
   self.cancel_settle()
