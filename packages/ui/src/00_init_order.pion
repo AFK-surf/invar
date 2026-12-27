@@ -2748,6 +2748,10 @@ let edges_lists : signals::Ref[Option[(view::Tree, Array[view::NodeId], Array[vi
 // frame was painted (view_slide_moving's part the frames come of themselves for)
 let view_slide_clock : signals::Ref[Bool] = signals::ref_new(false)
 
+// invar-process-global: per-paint scratch: something drawn on its way in this paint waits for the frame the clock brings
+// next (view_slide_wake_clock): looked at as the paint ends (paint_come_to_rest)
+let view_slide_clock_owed : signals::Ref[Bool] = signals::ref_new(false)
+
 // a window's (window_kept.pion, beside view_held): blocks drawn at their last phase as only the hand moved on, owed a
 // frame as it lets go (view_slide_hand_settle); put back as each paint of the tree begins
 let view_slide_hand_owed : signals::Ref[Bool] = signals::ref_new(false)

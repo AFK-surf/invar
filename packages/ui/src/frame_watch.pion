@@ -1401,6 +1401,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   dues_wake(c)
   text_frame()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
+  paint_come_to_rest(c)
   probe_msgs_ms.v = 0.0
   probe_fx_ms.v = 0.0
   c.t_build = 0.0
@@ -1410,6 +1411,28 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   painted_alone.v = true
   paints_alone.v = paints_alone.v + 1
   t0
+}
+
+///|
+/// The frame's paint over, what it drew on its way for the clock alone set where it rests, still in this frame, where
+/// nothing follows the clock any more. What only a paint reads the clock for (a look worked out as it is painted, by
+/// View::drawn_while: a field's placeholder fading) ends by not reading it again, which is known once the paint is over:
+/// as it began the clock was followed still, by what the paint before had read. What had moved a moment ago was drawn on
+/// its way by that (view_slide_moving), owed the frame the clock brings next (view_slide_wake_clock), and none comes.
+/// Painted once more at the same moment, nothing built or laid out: what waited alone gone through, the rest as just
+/// drawn (last_paint.pion).
+fn paint_come_to_rest(c : Ctx) -> Unit {
+  let owed = view_slide_clock_owed.v
+  view_slide_clock_owed.v = false
+  guard owed && view_app.v is Some(tree) else { return }
+  if tree.clock_read() {
+    return
+  }
+  let t0 = work_now()
+  text_frame()
+  paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
+  view_slide_clock_owed.v = false
+  c.t_paint = c.t_paint + (work_now() - t0)
 }
 
 ///|
@@ -1617,6 +1640,7 @@ fn frame_draw_pass(
     typed_frame_last.v = (if nodes_run.typed_alone && !typed_on { nodes_run.evented_only } else { -1 })
     nodes_run.whole = bench_whole.v && bench_measuring.v
     let t0 = watch.read(fn() { frame_body_drawn(c, t) })
+    paint_come_to_rest(c)
     frame_looked(c, w, h, scale, t, 0, false)
     native_view_hook_sites_after_frame()
     return t0

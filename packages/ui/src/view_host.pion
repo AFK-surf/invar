@@ -4327,6 +4327,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (a paint drawn again to count what it would draw (dry_run_glyphs) or check looks (looks_ref_pass) leaves what the frame's own owed)
   if !dry_run_glyphs.v && !looks_ref_pass.v {
     view_slide_hand_owed.v = false
+    view_slide_clock_owed.v = false
     view_slide_glide_cols.clear()
   }
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
@@ -11441,6 +11442,10 @@ fn view_slide_wake_clock(now : Double) -> Unit {
       _ => now
     }
     _ => now
+  }
+  // (none comes of itself where what followed the clock is over as this paint ends: paint_come_to_rest)
+  if wake <= now && !dry_run_glyphs.v && !looks_ref_pass.v {
+    view_slide_clock_owed.v = true
   }
   if paint_base.wake < 0.0 || wake < paint_base.wake {
     paint_base.wake = wake
