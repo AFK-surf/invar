@@ -1,0 +1,228 @@
+// `modal=true` on the glass popovers, menus and select: the press that closes one by landing outside it neither presses
+// nor drags what is under it, which takes the next one at once. Every press here is routed as a host routes it.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+let layer_kinds : Array[String] = [
+  "popover", "popover anchor", "popover button", "flat popover button",
+  "menu", "menu button", "flat menu button", "choice button", "select",
+]
+
+/// A page with one glass layer of `kind` opened from its top left, and at its bottom right a button and a slider.
+struct LayerPage {
+  t : ui::Tester
+  opener : view::View
+  /// What was asked of its owner, in order (the select keeps its own: none).
+  told : Array[Bool]
+  show : () -> Unit
+  archived : signals::Ref[Int]
+  level : signals::Signal[Double]
+}
+
+fn layer_page(kind : String, modal~ : Bool, finger~ : Bool = false) -> LayerPage {
+  let open = signals::signal(false)
+  let told : Array[Bool] = []
+  let archived = signals::ref_new(0)
+  let level = signals::signal(20.0)
+  let openers : Array[view::View] = []
+  let is_open = fn() { open.get() }
+  let set_open = fn(on : Bool) {
+    told.push(on)
+    open.set(on)
+  }
+  let face = fn(v : view::View, d : headless::Disclosure) {
+    v.fixed(96.0, 44.0).center()
+    v.box(fn(w) { w.words("Options", look=words_at(14.0)).ink(fn() { surface().ink }) })
+    lg_focus_ring(v, fn() { d.focus_shown() })
+  }
+  let anchor = fn(v : view::View) { v.fixed(96.0, 44.0) |> ignore }
+  let label = fn() { "Options" }
+  let body = fn(v : view::View) { liquid_button_node(v, fn() { "Done" }, fn() { set_open(false) }) |> ignore }
+  let entries = fn() {
+    [
+      LiquidMenuEntry::item(label="Rename", on_select=fn() { () }),
+      LiquidMenuEntry::submenu(label="Move to", entries=fn() { [LiquidMenuEntry::item(label="Projects", on_select=fn() { archived.v += 10 })] }),
+    ]
+  }
+  let flat = kind.starts_with("flat")
+  let choice = kind == "choice button"
+  let sorts = fn() { [LiquidSelectOption::new(label="Name"), LiquidSelectOption::new(label="Date")] }
+  let sorted = fn() { 0 }
+  let sort = fn(_ : Int) { () }
+  let t = lg_case(fn(page) {
+    // (not modal, nothing is said of it: the default)
+    openers.push(match (kind, modal) {
+      ("popover", true) => liquid_popover_node(page, page, is_open, set_open, label, face, label, body, modal=true)
+      ("popover", _) => liquid_popover_node(page, page, is_open, set_open, label, face, label, body)
+      ("popover anchor", true) => liquid_popover_anchor_node(page, page, is_open, set_open, anchor, label, body, modal=true)
+      ("popover anchor", _) => liquid_popover_anchor_node(page, page, is_open, set_open, anchor, label, body)
+      ("popover button", true) | ("flat popover button", true) => liquid_popover_button_node(page, page, is_open, set_open, label, body, flat=flat, modal=true)
+      ("popover button", _) | ("flat popover button", _) => liquid_popover_button_node(page, page, is_open, set_open, label, body, flat=flat)
+      ("menu", true) => liquid_menu_node(page, page, is_open, set_open, label, face, entries, modal=true)
+      ("menu", _) => liquid_menu_node(page, page, is_open, set_open, label, face, entries)
+      ("select", true) => liquid_select_node(page, page, sorts, sorted, sort, label=label, modal=true)
+      ("select", _) => liquid_select_node(page, page, sorts, sorted, sort, label=label)
+      (_, true) => liquid_menu_button_node(page, page, is_open, set_open, label, entries, flat=flat, chevron=choice, modal=true)
+      _ => liquid_menu_button_node(page, page, is_open, set_open, label, entries, flat=flat, chevron=choice)
+    })
+    liquid_button_node(page, fn() { "Archive" }, fn() { archived.v += 1 }).over_xy(480.0, 440.0)
+    page.box(fn(b) {
+      b.over_xy(480.0, 500.0).width(200.0)
+      liquid_slider_node(b, fn() { level.get() }, fn(v) { level.set(v) }, fn() { "Volume" })
+    })
+  }, finger=finger)
+  let opener = openers[0]
+  let show = fn() {
+    if kind == "popover anchor" { open.set(true) } else { tap_node(t, opener) }
+    t.run_for(springs_out)
+    debug_assert(layers_shown(t) == 1, "\{kind}: open")
+  }
+  LayerPage::{ t, opener, told, show, archived, level }
+}
+
+fn layers_shown(t : ui::Tester) -> Int {
+  t.all(.Dialog).length()
+}
+
+fn tap_node(t : ui::Tester, node : view::View) -> Unit {
+  let (x, y, w, h) = node.placed_window_now()
+  t.tap(x + w / 2.0, y + h / 2.0)
+}
+
+fn tap_archive(t : ui::Tester) -> Unit {
+  let d = require_drawn(t, "Archive", .Button)
+  t.tap(d.x + d.w / 2.0, d.y + d.h / 2.0)
+}
+
+fn drag_level(t : ui::Tester) -> Unit {
+  let d = require_drawn(t, "Volume", .Slider)
+  t.drag(d.x + d.w * 0.2, d.y + d.h / 2.0, d.x + d.w * 0.8, d.y + d.h / 2.0)
+}
+
+test "glass layers: a press outside a modal one closes it and reaches nothing under it" {
+  for finger in [false, true] {
+    for kind in layer_kinds {
+      let said = "\{kind}, finger=\{finger}"
+      let p = layer_page(kind, modal=true, finger=finger)
+      let t = p.t
+      assert_apple_ui(t, label="\{said}: closed")
+      (p.show)()
+      assert_apple_ui(t, label="\{said}: open")
+      let told = p.told.length()
+      tap_archive(t)
+      debug_assert(layers_shown(t) == 0 && p.archived.v == 0, "\{said}: closed, the button under it not pressed")
+      // (at once, the glass still on its way back to its opener)
+      tap_archive(t)
+      debug_assert(layers_shown(t) == 0 && p.archived.v == 1, "\{said}: the next press is the button's")
+      debug_assert(kind == "select" || (p.told.length() == told + 1 && !p.told[told]), "\{said}: its owner told once")
+      t.run_for(springs_out)
+      (p.show)()
+      debug_assert(t.query(.Button, label="Archive") is None, "\{said}: what is under it is not read out")
+      drag_level(t)
+      debug_assert(p.level.get() == 20.0, "\{said}: the slider under it not dragged")
+      // (a finger's drag closes nothing it began outside of, as ever; its tap does)
+      debug_assert(layers_shown(t) == (if finger { 1 } else { 0 }), "\{said}: the drag's press")
+      if finger { tap_archive(t) }
+      debug_assert(layers_shown(t) == 0 && p.archived.v == 1, "\{said}: closed again")
+      drag_level(t)
+      debug_assert(p.level.get() > 60.0, "\{said}: the next drag is the slider's")
+      t.run_for(springs_out)
+      assert_apple_ui(t, label="\{said}: closed again")
+      t.dispose()
+      set_dark(None)
+    }
+  }
+}
+
+test "glass layers: a press on a modal one's own trigger closes it and does not open it again" {
+  for finger in [false, true] {
+    for kind in layer_kinds {
+      // (an anchor takes no press, and a choice button's menu unfolds over its trigger)
+      if kind == "popover anchor" || kind == "choice button" { continue }
+      let said = "\{kind}, finger=\{finger}"
+      let p = layer_page(kind, modal=true, finger=finger)
+      (p.show)()
+      tap_node(p.t, p.opener)
+      debug_assert(layers_shown(p.t) == 0, "\{said}: closed")
+      p.t.run_for(springs_out)
+      debug_assert(layers_shown(p.t) == 0 && (kind == "select" || p.told == [true, false]), "\{said}: and stays closed")
+      (p.show)()
+      p.t.dispose()
+      set_dark(None)
+    }
+  }
+}
+
+test "glass layers: a press outside one that is not modal closes it and does what it lands on" {
+  for finger in [false, true] {
+    for kind in layer_kinds {
+      let p = layer_page(kind, modal=false, finger=finger)
+      (p.show)()
+      debug_assert(p.t.query(.Button, label="Archive") is Some(_), "\{kind}, finger=\{finger}: what is under it is read out")
+      tap_archive(p.t)
+      debug_assert(layers_shown(p.t) == 0 && p.archived.v == 1, "\{kind}, finger=\{finger}: closed, the button pressed")
+      p.t.dispose()
+      set_dark(None)
+    }
+  }
+}
+
+test "glass menus: a modal one's submenu opens and acts as ever" {
+  for kind in ["menu", "menu button", "choice button"] {
+    let p = layer_page(kind, modal=true)
+    let t = p.t
+    (p.show)()
+    t.click(.MenuItem, label="Move to")
+    t.run_for(springs_out)
+    t.click(.MenuItem, label="Projects")
+    debug_assert(p.archived.v == 10 && layers_shown(t) == 0, "\{kind}: the submenu's item acts and closes the menu")
+    t.run_for(springs_out)
+    (p.show)()
+    t.click(.MenuItem, label="Move to")
+    t.run_for(springs_out)
+    tap_archive(t)
+    debug_assert(p.archived.v == 10 && layers_shown(t) == 0, "\{kind}: a press outside both closes them alone")
+    t.dispose()
+    set_dark(None)
+  }
+}
+
+test "glass layers: a menu made in a modal popover is pressed as ever, a press outside both closes it alone" {
+  for finger in [false, true] {
+    let open = signals::signal(true)
+    let menu_open = signals::signal(false)
+    let renamed = signals::ref_new(0)
+    let archived = signals::ref_new(0)
+    let t = lg_case(fn(page) {
+      liquid_popover_anchor_node(page, page, fn() { open.get() }, fn(on) { open.set(on) },
+        fn(v) { v.fixed(96.0, 44.0) |> ignore },
+        fn() { "Options" },
+        fn(v) {
+          liquid_menu_button_node(v, v, fn() { menu_open.get() }, fn(on) { menu_open.set(on) }, fn() { "More" }, fn() {
+            [LiquidMenuEntry::item(label="Rename", on_select=fn() { renamed.v += 1 })]
+          }, flat=true) |> ignore
+        }, modal=true)
+      liquid_button_node(page, fn() { "Archive" }, fn() { archived.v += 1 }).over_xy(480.0, 440.0)
+    }, finger=finger)
+    t.run_for(springs_out)
+    t.click(.Button, label="More")
+    t.run_for(springs_out)
+    t.click(.MenuItem, label="Rename")
+    debug_assert(renamed.v == 1 && !menu_open.get() && open.get(), "finger=\{finger}: its item acts, the popover stays")
+    t.run_for(springs_out)
+    t.click(.Button, label="More")
+    t.run_for(springs_out)
+    tap_archive(t)
+    debug_assert(!menu_open.get() && open.get() && archived.v == 0, "finger=\{finger}: the first press outside closes the menu alone")
+    t.run_for(springs_out)
+    tap_archive(t)
+    debug_assert(!open.get() && archived.v == 0, "finger=\{finger}: the next one the popover")
+    tap_archive(t)
+    debug_assert(archived.v == 1, "finger=\{finger}: and then the button is pressed")
+    t.dispose()
+    set_dark(None)
+  }
+}

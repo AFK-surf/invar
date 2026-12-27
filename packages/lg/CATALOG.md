@@ -197,6 +197,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ### 14–16. 悬浮弹层与模态容器（单层液态玻璃）
 - `lg::liquid_popover_node` 自带触发按钮，`disabled=fn() { ... }` 只禁用按钮，弹层仍由 `open` 控制。标准按钮用 `lg::liquid_popover_button_node`。
 - 按钮和弹层锚点分开时，用 `lg::liquid_popover_anchor_node`。用 `anchor_look` 摆放定位盒，在按钮里更新 `open`，通过 `set_open` 接收关闭请求。定位盒不会响应点击、进入 Tab 顺序或被读成按钮。
+- 点弹层外面默认会收起弹层，也会点到下面的控件。只想收起时传 `modal=true`（`liquid_popover_node`、`liquid_popover_anchor_node`、`liquid_popover_button_node`、`liquid_menu_node`、`liquid_menu_button_node`、`liquid_select_node`）：弹层打开时外面收不到点击、拖动、滚轮和 Tab，开始收起就恢复。弹层里再打开菜单或弹层时，`host` 传弹层的内容节点；传页面根节点时里层也要 `modal=true`，否则收不到输入。严禁再铺一层全屏透明节点拦截点击。
 - `lg::liquid_tooltip_node`
 - `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12`，胶囊按钮默认高 32pt，字号放大时按需增高，圆角半径始终为按钮高度的一半）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`

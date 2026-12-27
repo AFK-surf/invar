@@ -1506,6 +1506,8 @@ fn ovl_draw_static_menu_entries(
   }
 }
 
+/// A menu of `entries` opened by a trigger drawn by `trigger_look`. `modal` keeps input from everything
+/// outside the open menu and its submenus: a press there closes it without reaching what is under it.
 pub fn liquid_menu_node(
   parent : view::View,
   host : view::View,
@@ -1522,13 +1524,14 @@ pub fn liquid_menu_node(
   trigger_face? : (view::View) -> Unit,
   disabled~ : () -> Bool = lg_false,
   state? : LiquidMenuState,
+  modal~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   // (a disabled menu shows no layer, whatever `open` says, and is told to close)
   let effective_open = fn() -> Bool { open() && !disabled() }
   let shown_open = motion::shown_in_transition(parent, effective_open, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { set_open(v) }) }
-  let pop = headless::Popover::new(shown_open, set_open_tx)
+  let pop = headless::Popover::new(shown_open, set_open_tx, modal=modal)
   let (side, along) = ovl_beside_of(placement)
   let trigger = pop.trigger(parent, trigger_label, trigger_look, disabled=disabled, loc=loc)
   trigger.reacts(at_start=true, fn() { disabled() && open() }, fn(should_close : Bool) -> Unit {
@@ -2189,6 +2192,7 @@ let choice_face_lent : view::Lent[Bool] = view::Lent::new()
 
 /// A button that opens a `liquid_menu_node`; `chevron` puts a small chevron after its words (a menu of choices, as a
 /// select's). A standalone text choice with a chevron unfolds in place when opening above or below.
+/// `modal` as in `liquid_menu_node`.
 pub fn liquid_menu_button_node(
   parent : view::View,
   host : view::View,
@@ -2210,6 +2214,7 @@ pub fn liquid_menu_button_node(
   chevron~ : Bool = false,
   disabled~ : () -> Bool = lg_false,
   state? : LiquidMenuState,
+  modal~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   let r = height / 2.0
@@ -2403,6 +2408,7 @@ pub fn liquid_menu_button_node(
       anchor_size=(if show_label { 96.0 } else { height }, height),
       disabled=disabled,
       state?=state,
+      modal=modal,
       loc=loc,
     )
     trigger.scale(
@@ -2433,6 +2439,7 @@ pub fn liquid_menu_button_node(
       trigger_face?=if morph_choice { None } else { Some(draw_face) },
       disabled=disabled,
       state?=state,
+      modal=modal,
       loc=loc,
     )
   }
@@ -2452,6 +2459,7 @@ pub fn LiquidSelectOption::new(
   LiquidSelectOption::{ label, detail, disabled }
 }
 
+/// A field that shows the selected option and opens a list to choose another. `modal` as in `liquid_menu_node`.
 pub fn liquid_select_node(
   parent : view::View,
   host : view::View,
@@ -2463,6 +2471,7 @@ pub fn liquid_select_node(
   width~ : Double = 220.0,
   disabled~ : () -> Bool = lg_false,
   flat? : Bool,
+  modal~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
@@ -2470,7 +2479,7 @@ pub fn liquid_select_node(
   // (a disabled select shows no list and is told to close)
   let open_fn = motion::shown_in_transition(parent, fn() { open.get() && !disabled() }, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { open.set(v) }) }
-  let pop = headless::Popover::new(open_fn, set_open_tx)
+  let pop = headless::Popover::new(open_fn, set_open_tx, modal=modal)
   let current_text = fn() -> String {
     let opts = options()
     let i = selected()
