@@ -4008,15 +4008,12 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   if tree_field_disabled_said(c.focus) {
     return
   }
-  // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words)
+  // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words, where it
+  // does as a field is left: Ctx::ime_session_leaving)
   if kind == text_keyboard_gone {
     if doc_surface_hook_is_said(c.focus) {
       doc_surface_hook_text(c, c.focus, kind, s, a, b) |> ignore
       return
-    }
-    match c.editors.get(c.focus) {
-      Some(st) if utf16::len(st.marked) > 0 && !tree_field_read_only_st(st) => st.text_input(2, "", 0, 0, h_now())
-      _ => ()
     }
     if c.editors.contains(c.focus) || c.dev.catchers.contains(c.focus) {
       catcher_commit_composing(c)

@@ -1,0 +1,607 @@
+// A field left while the input method composes in it (Ctx::ime_session_leaving): what it composed is put in as words, as a
+// field of the system's or of a browser keeps what was typed as it is left, and as a document does. Read only, disabled or
+// a secret's: let go of.
+
+import "hostapi"
+import "signals"
+import "utf16"
+import "view"
+
+///|
+/// Two fields: `a` as `made` makes it, `b` a plain one under it (`乙`), all that `a`'s callbacks were told, and what an
+/// app keeps of it as it is told (`kept`); over them a button that does `act`.
+struct FlcRig {
+  t : Tester
+  a : Field
+  b : Field
+  act : signals::Ref[() -> Unit]
+  changes : Array[String]
+  edits : Array[FieldEdit]
+  kept : signals::Signal[String]
+}
+
+///|
+fn flc_rig(a : Field, made : (view::View, Field, (String) -> Unit, (FieldEdit) -> Unit) -> Unit, platform~ : Int = 0) -> FlcRig {
+  let b = Field::new(text="乙")
+  let changes : Array[String] = []
+  let edits : Array[FieldEdit] = []
+  let kept = signals::signal("")
+  let act : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let t = Tester::tree(
+    fn(r : view::View) {
+      r.box(fn(col : view::View) {
+        col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        col.box(fn(v : view::View) {
+          v.width(80.0).height(30.0).says(view::said(.Button, label="Do")).on_press(fn() { (act.v)() }) |> ignore
+        })
+        |> ignore
+        made(col, a, fn(s) {
+          changes.push(s)
+          kept.set(s)
+        }, fn(e) { edits.push(e) })
+        field(col, b, label="B", max_lines=1) |> ignore
+      })
+      |> ignore
+    },
+    platform=platform,
+  )
+  t.frame()
+  FlcRig::{ t, a, b, act, changes, edits, kept }
+}
+
+///|
+/// The button over the fields pressed, `act` what it does.
+fn FlcRig::press(self : FlcRig, act : () -> Unit) -> Unit {
+  self.act.v = act
+  self.t.tap(40.0, 15.0)
+}
+
+///|
+fn flc_plain(a : Field, platform~ : Int = 0) -> FlcRig {
+  flc_rig(a, fn(col, f, changed, edit) { field(col, f, label="A", max_lines=1, edited=changed, edit=edit) |> ignore }, platform=platform)
+}
+
+///|
+/// What a field has: its words, what is picked, its spans, what it composes.
+fn flc_has(f : Field) -> String {
+  let (a, b) = f.selection()
+  let spans : Array[String] = []
+  for s in f.spans() {
+    spans.push("\{s.id}:\{s.start}-\{s.end}")
+  }
+  "\{f.text()} \{a},\{b} [\{spans.join(" ")}] \{f.st.marked}"
+}
+
+///|
+fn flc_strs(xs : Array[String]) -> String {
+  "[" + xs.join(" | ") + "]"
+}
+
+test "field left composing: what it composed is put in as words, one edit told once, and its host no more than the next session" {
+  let r = flc_plain(Field::new(text="甲"))
+  r.a.focus()
+  r.t.compose("yc")
+  debug_assert(r.a.st.marked == "yc" && r.a.text() == "甲", "A composes yc")
+  let seen : Array[String] = []
+  let stop = signals::effect(fn() { seen.push("\{r.a.text()} \{r.a.composing()} \{r.a.focused()} \{r.kept.get()}") })
+  r.changes.clear()
+  r.edits.clear()
+  let gos = r.t.ime_let_go()
+  let was = r.t.ime_field_session()
+  let said = r.t.ime_event_order().length()
+  let writes = r.a.st.written.untracked()
+  r.b.focus()
+  debug_assert(flc_has(r.a) == "甲yc 3,3 [] ", "A keeps what was typed: \{flc_has(r.a)}")
+  debug_assert(!r.a.composing(), "and composes nothing")
+  debug_assert(r.changes == ["甲yc"], "its on_change once: \{flc_strs(r.changes)}")
+  debug_assert(
+    r.edits == [
+      FieldEdit::{
+        was: "甲", was_selection: (1, 1), now: "甲yc", selection: (3, 3), by: FieldEditBy::Typed, removed_spans: [],
+      },
+    ],
+    "one edit, typed: \{r.edits.length()}",
+  )
+  debug_assert(seen == ["甲 true true ", "甲yc false false 甲yc"], "all of it one change to who reads it: \{flc_strs(seen)}")
+  debug_assert(r.a.st.written.untracked() == writes + 1, "one write, for a part of the window that is kept")
+  debug_assert(r.t.ime_field_session() > was && r.t.ime_let_go() == gos, "the next session, and no letting go besides")
+  let order = r.t.ime_event_order()
+  let mut sessions = 0
+  for i in said..<order.length() {
+    if order[i].starts_with("session:") {
+      sessions += 1
+    }
+  }
+  debug_assert(sessions == 1, "one session told: \{flc_strs(order)}")
+  r.t.frame()
+  debug_assert(iet_drawn(r.t).contains("甲yc"), "drawn: \{iet_drawn(r.t)}")
+  // what comes from the input method now is B's
+  r.t.compose("hao")
+  r.t.type_text("好")
+  debug_assert(flc_has(r.b) == "乙好 2,2 [] " && r.a.text() == "甲yc", "the next words B's alone: \{flc_has(r.b)}")
+  // one step back takes it, one forward brings it
+  r.a.focus()
+  r.t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(r.a.text() == "甲", "undone: \{r.a.text()}")
+  r.t.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  debug_assert(r.a.text() == "甲yc", "done again: \{r.a.text()}")
+  stop()
+  r.t.dispose()
+}
+
+///|
+/// The field as it is with what it composes put in by `how`, then with more put in that the app has it compose, and after
+/// three steps back and one forward.
+fn flc_after(
+  start : () -> Field,
+  lines : Int,
+  most : Int,
+  types : (Tester) -> Unit,
+  how : (FlcRig) -> Unit,
+) -> Array[String] {
+  let r = flc_rig(start(), fn(col, f, changed, edit) {
+    field(col, f, label="A", max_lines=lines, max_length=most, edited=changed, edit=edit) |> ignore
+  })
+  r.a.focus()
+  r.t.frame()
+  types(r.t)
+  debug_assert(r.a.composing(), "it composes")
+  r.changes.clear()
+  r.edits.clear()
+  how(r)
+  r.t.frame()
+  let out = [flc_has(r.a), flc_strs(r.changes)]
+  for e in r.edits {
+    out.push("\{e.was} > \{e.now} \{e.selection.0},\{e.selection.1} typed \{e.by == FieldEditBy::Typed} \{e.removed_spans.length()} gone")
+  }
+  r.a.focus()
+  r.a.compose("再")
+  r.a.commit_composing() |> ignore
+  out.push(flc_has(r.a))
+  for mods in [mod_cmd, mod_cmd, mod_cmd, mod_cmd | mod_shift] {
+    r.t.key(key_of_char('z'), mods=mods)
+    out.push(flc_has(r.a))
+  }
+  r.t.dispose()
+  out
+}
+
+test "field left composing: its words, its selection, its spans and what is kept to undo are as Field::commit_composing leaves them" {
+  let types = fn(s : String) { fn(t : Tester) { t.compose(s) } }
+  let cases : Array[(String, () -> Field, Int, Int, (Tester) -> Unit, String)] = [
+    ("behind its words", fn() { Field::new(text="hello") }, 1, 0, types("ni"), "helloni 7,7 [] "),
+    ("among its words", fn() {
+      let f = Field::new()
+      f.set("hello", caret=2)
+      f
+    }, 1, 0, types("ni"), "henillo 4,4 [] "),
+    ("in place of what was picked", fn() {
+      let f = Field::new(text="one two")
+      f.pick(4, 7)
+      f
+    }, 1, 0, types("ni"), "one ni 6,6 [] "),
+    ("in place of a picked span", fn() {
+      let f = Field::new()
+      f.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+      f.pick(0, 6)
+      f
+    }, 1, 0, types("ni"), "ni 2,2 [] "),
+    ("in place of a span picked as it composes", fn() {
+      let f = Field::new()
+      f.set("@Alice", spans=[AtomicSpan::new(0, 6, 42)])
+      f
+    }, 1, 0, fn(t : Tester) {
+      t.compose("ni")
+      on_text(3, "", 0, 6)
+    }, "ni 2,2 [] "),
+    ("before a span", fn() {
+      let f = Field::new()
+      f.set("a@Bo", caret=1, spans=[AtomicSpan::new(1, 4, 7)])
+      f
+    }, 1, 0, types("ni"), "ani@Bo 3,3 [7:3-6] "),
+    ("more than there is room for", fn() { Field::new(text="hello") }, 1, 6, types("ni"), "hellon 6,6 [] "),
+    ("no room left at all", fn() { Field::new(text="hello") }, 1, 5, types("ni"), "hello 5,5 [] "),
+    ("a line's end in one of one line", fn() { Field::new(text="hello") }, 1, 0, types("n\ni"), "hellon i 8,8 [] "),
+    ("a line's end in one of more", fn() { Field::new(text="hello") }, 3, 0, types("n\ni"), "hellon\ni 8,8 [] "),
+    ("after words typed just before", fn() { Field::new() }, 1, 0, fn(t : Tester) {
+      t.type_text("hey ")
+      t.compose("ni")
+    }, "hey ni 6,6 [] "),
+    ("one candidate after another", fn() { Field::new(text="hello") }, 1, 0, fn(t : Tester) {
+      t.compose("n")
+      t.compose("ni")
+      t.compose("你")
+    }, "hello你 6,6 [] "),
+  ]
+  for c in cases {
+    let left = flc_after(c.1, c.2, c.3, c.4, fn(r) { r.b.focus() })
+    let said = flc_after(c.1, c.2, c.3, c.4, fn(r) { r.a.commit_composing() |> ignore })
+    debug_assert(left[0] == c.5, "\{c.0}: \{left[0]}")
+    debug_assert(left == said, "\{c.0}: left \{flc_strs(left)}, commit_composing \{flc_strs(said)}")
+  }
+}
+
+///|
+/// The ways a field is off as `off` says so: what each is called, and it made so (flc_rig's `made`).
+fn flc_offs(off : () -> Bool) -> Array[(String, (view::View, Field, (String) -> Unit, (FieldEdit) -> Unit) -> Unit)] {
+  let on = fn() { !off() }
+  let made = fn(v : view::View, f : Field, changed : (String) -> Unit, edit : (FieldEdit) -> Unit) -> view::View {
+    field(v, f, label="A", max_lines=1, edited=changed, edit=edit)
+  }
+  [
+    ("disabled", fn(v, f, changed, edit) {
+      field(v, f, label="A", max_lines=1, disabled=off, edited=changed, edit=edit) |> ignore
+    }),
+    ("read only", fn(v, f, changed, edit) {
+      field(v, f, label="A", max_lines=1, read_only_by=off, edited=changed, edit=edit) |> ignore
+    }),
+    ("disabled by the component it is the field of", fn(v, f, changed, edit) {
+      made(v, f, changed, edit).presses(view::Live::By(on)).focusable(view::Live::By(on), keys=0) |> ignore
+    }),
+    ("in a group that is disabled", fn(v, f, changed, edit) {
+      v.box(fn(g : view::View) {
+        g.presses(view::Live::By(on), keeps=true)
+        g.box(fn(row : view::View) { made(row, f, changed, edit) |> ignore }) |> ignore
+      })
+      |> ignore
+    }),
+    ("a row of a group that is disabled", fn(v, f, changed, edit) {
+      v.box(fn(g : view::View) {
+        g.presses(view::Live::By(on), keeps=true)
+        g.show(on, fn(row : view::View) { made(row, f, changed, edit) |> ignore }, at_once=true)
+      })
+      |> ignore
+    }),
+  ]
+}
+
+///|
+/// A composing `yc`, then `how` done: it is to let go of that at once, with nothing told as typed. What it did where not.
+fn flc_kept(made : (view::View, Field, (String) -> Unit, (FieldEdit) -> Unit) -> Unit, how : (FlcRig) -> Unit) -> Option[String] {
+  let r = flc_rig(Field::new(text="甲"), made)
+  r.a.focus()
+  r.t.compose("yc")
+  debug_assert(r.a.composing(), "it composes yc")
+  r.changes.clear()
+  r.edits.clear()
+  how(r)
+  let at_once = "\{flc_has(r.a)}\{r.a.composing()}"
+  r.t.run_for(250.0)
+  let later = "\{flc_has(r.a)}\{r.a.composing()}"
+  let told = r.changes.length() + r.edits.length()
+  r.t.dispose()
+  if at_once == "甲 1,1 [] false" && later == at_once && told == 0 { return Option::None }
+  Some("\{at_once}, later \{later}, told \{told} times")
+}
+
+test "field left composing: one read only or disabled lets go of it, however it is off and whatever it is left by, in one change with that too" {
+  let on = signals::signal(false)
+  let goes = signals::signal(false)
+  // (whether its page goes over a while, or at once)
+  let slow : signals::Ref[Bool] = signals::ref_new(false)
+  let turns = fn() { if slow.v { view::transition(fn() { on.set(true) }) } else { on.set(true) } }
+  let hows : Array[(String, (FlcRig) -> Unit)] = [
+    ("off by then", fn(r) {
+      on.set(true)
+      r.b.focus()
+    }),
+    ("the focus still its", fn(r) {
+      on.set(true)
+      r.t.frame()
+    }),
+    ("off and left in one change", fn(r) {
+      signals::start_batch()
+      on.set(true)
+      r.b.focus()
+      signals::end_batch()
+    }),
+    ("off and left by one press", fn(r) {
+      r.press(fn() {
+        on.set(true)
+        r.b.focus()
+      })
+    }),
+    ("off and the focus let go by one press", fn(r) {
+      r.press(fn() {
+        on.set(true)
+        r.a.let_go()
+      })
+    }),
+    ("off, the keyboard put away in one change with it", fn(r) {
+      signals::start_batch()
+      on.set(true)
+      on_text(text_keyboard_gone, "", 0, 0)
+      signals::end_batch()
+      r.t.frame()
+    }),
+    ("gone by what makes it off", fn(r) {
+      goes.set(true)
+      turns()
+      r.t.frame()
+    }),
+    ("off and gone by one press", fn(r) {
+      goes.set(true)
+      r.press(turns)
+    }),
+  ]
+  let wrong : Array[String] = []
+  for way in flc_offs(fn() { on.get() }) {
+    for how in hows {
+      for over in [false, true] {
+        on.set(false)
+        goes.set(false)
+        slow.v = over
+        let kept = flc_kept(fn(col, f, changed, edit) {
+          let page = fn(v : view::View) { (way.1)(v, f, changed, edit) }
+          if over {
+            col.show(fn() { !(goes.get() && on.get()) }, page, leave=200.0)
+          } else {
+            col.show(fn() { !(goes.get() && on.get()) }, page, at_once=true)
+          }
+        }, how.1)
+        if kept is Some(it) { wrong.push("\n\{way.0}, \{how.0}\{if over { ", its page going over a while" } else { "" }}: \{it}") }
+      }
+    }
+  }
+  debug_assert(wrong.is_empty(), wrong.join(""))
+}
+
+test "field left composing: a secret's, one that has become so, or one whose app gives it up first lets go of it, told as an edit in none" {
+  let plain = fn(col : view::View, f : Field, changed : (String) -> Unit, edit : (FieldEdit) -> Unit) {
+    field(col, f, label="A", max_lines=1, edited=changed, edit=edit) |> ignore
+  }
+  let secret = fn(col : view::View, f : Field, changed : (String) -> Unit, edit : (FieldEdit) -> Unit) {
+    field(col, f, label="A", max_lines=1, secret=true, edited=changed, edit=edit) |> ignore
+  }
+  let keys_secret = fn(col : view::View, f : Field, changed : (String) -> Unit, edit : (FieldEdit) -> Unit) {
+    field(col, f, label="A", max_lines=1, ime_action=hostapi::ime_action_secret, edited=changed, edit=edit) |> ignore
+  }
+  let cases : Array[(String, (view::View, Field, (String) -> Unit, (FieldEdit) -> Unit) -> Unit, (FlcRig) -> Unit)] = [
+    ("given up by the app first", plain, fn(r) {
+      r.a.compose("")
+      r.a.let_go()
+    }),
+    ("a secret's", secret, fn(r) { r.b.focus() }),
+    ("a secret's by its keyboard", keys_secret, fn(r) { r.b.focus() }),
+    ("a secret's, the focus let go", secret, fn(r) { r.a.let_go() }),
+    ("a secret's, the keyboard put away", secret, fn(r) { on_text(text_keyboard_gone, "", 0, 0) }),
+    ("a secret's by its keyboard, that put away", keys_secret, fn(r) { on_text(text_keyboard_gone, "", 0, 0) }),
+    ("a secret's shown as it is left", secret, fn(r) {
+      r.a.st.secret = false
+      r.b.focus()
+    }),
+    ("become a secret's as it is left", plain, fn(r) {
+      r.a.st.secret = true
+      r.b.focus()
+    }),
+    ("its keyboard become a secret's as it is left", plain, fn(r) {
+      r.a.st.ime_action = hostapi::ime_action_secret
+      r.b.focus()
+    }),
+    ("become a secret's, the focus still its", plain, fn(r) {
+      r.a.st.secret = true
+      g().sync_ime()
+    }),
+    ("its keyboard a secret's now, the focus still its", plain, fn(r) {
+      r.a.st.ime_action = hostapi::ime_action_secret
+      g().sync_ime()
+    }),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    if flc_kept(c.1, c.2) is Some(it) { wrong.push("\n\{c.0}: \{it}") }
+  }
+  debug_assert(wrong.is_empty(), wrong.join(""))
+}
+
+test "field left composing: as the person puts the keyboard away it is put in, all one change, and its on_change may give the focus on" {
+  let r = flc_plain(Field::new(text="甲"))
+  r.a.focus()
+  r.t.compose("yc")
+  let seen : Array[String] = []
+  let stop = signals::effect(fn() { seen.push("\{r.a.text()} \{r.a.composing()} \{r.a.focused()} \{r.kept.get()}") })
+  r.changes.clear()
+  r.t.keyboard_gone()
+  debug_assert(flc_has(r.a) == "甲yc 3,3 [] " && r.changes == ["甲yc"], "put in, told once: \{flc_has(r.a)} \{flc_strs(r.changes)}")
+  debug_assert(seen == ["甲 true true ", "甲yc false false 甲yc"], "all of it one change to who reads it: \{flc_strs(seen)}")
+  debug_assert(r.t.ime_field_session() == 0 && !r.t.fake.ime_active, "no keyboard")
+  stop()
+  r.t.dispose()
+  // (given on to another by what is told of it: not let go of after that)
+  let c = Field::new(text="丙")
+  let on = flc_rig(Field::new(text="甲"), fn(col, f, _, _) {
+    field(col, f, label="A", max_lines=1, edited=fn(_) { c.focus() }) |> ignore
+    field(col, c, label="C", max_lines=1) |> ignore
+  })
+  on.a.focus()
+  on.t.compose("yc")
+  on.t.keyboard_gone()
+  debug_assert(on.a.text() == "甲yc" && c.focused() && on.t.fake.ime_active, "C has the focus: \{flc_has(on.a)} \{c.focused()}")
+  on.t.type_text("丁")
+  debug_assert(c.text() == "丙丁", "and what is typed: \{c.text()}")
+  on.t.dispose()
+  // (an editor of an old view's)
+  let old = Field::new(text="甲")
+  let t = Tester::new(fn(c) { c.editor("old", field=old, max_lines=1) |> ignore }, w=300.0, h=100.0)
+  t.frame()
+  old.focus()
+  t.frame()
+  t.compose("yc")
+  debug_assert(old.composing(), "an old view's composes")
+  t.keyboard_gone()
+  debug_assert(flc_has(old) == "甲yc 3,3 [] " && !old.focused(), "an old view's: \{flc_has(old)}")
+  t.dispose()
+}
+
+test "field left composing: what Android's keyboard had begun to say of it as it was left is no part of what is said next" {
+  let secret = fn(col : view::View, f : Field, changed : (String) -> Unit, edit : (FieldEdit) -> Unit) {
+    field(col, f, label="A", max_lines=1, secret=true, edited=changed, edit=edit) |> ignore
+  }
+  let cases : Array[(String, () -> FlcRig, Bool, String)] = [
+    ("nothing composed", fn() { flc_plain(Field::new(text="hello"), platform=2) }, false, "hello"),
+    ("a letter composed", fn() { flc_plain(Field::new(text="hello"), platform=2) }, true, "hellon"),
+    ("a letter composed in a secret's", fn() { flc_rig(Field::new(text="hello"), secret, platform=2) }, true, "hello"),
+  ]
+  for c in cases {
+    let r = (c.1)()
+    r.a.focus()
+    r.t.frame()
+    if c.2 { r.t.ime_state("hellon", 6, 6, ca=5, cb=6) }
+    on_text(text_edit_op, "!", 5, 5)
+    on_text(text_composing, "", 0, 5)
+    r.b.focus()
+    debug_assert(flc_has(r.a) == "\{c.3} \{c.3.length()},\{c.3.length()} [] ", "\{c.0}: as it was left: \{flc_has(r.a)}")
+    r.a.focus()
+    r.t.frame()
+    on_text(text_state, c.3, c.3.length(), c.3.length())
+    debug_assert(flc_has(r.a) == "\{c.3} \{c.3.length()},\{c.3.length()} [] ", "\{c.0}: its words, nothing composed: \{flc_has(r.a)}")
+    r.t.dispose()
+  }
+}
+
+test "field left composing: what its host has put in itself is not put in again" {
+  // (its input method done with it as the browser's field is left, before the app's focus moves)
+  let r = flc_plain(Field::new(text="甲"))
+  r.a.focus()
+  r.t.compose("yc")
+  r.changes.clear()
+  on_text(1, "", 0, 0)
+  on_text(0, "yc", 0, 0)
+  r.b.focus()
+  r.t.frame()
+  debug_assert(flc_has(r.a) == "甲yc 3,3 [] ", "once: \{flc_has(r.a)}")
+  debug_assert(r.changes == ["甲yc"], "told once: \{flc_strs(r.changes)}")
+  // (and what one that composed nothing any more is left with)
+  r.t.compose("hao")
+  r.t.compose("")
+  r.a.focus()
+  debug_assert(r.b.text() == "乙", "nothing composed, nothing put in: \{r.b.text()}")
+  r.t.dispose()
+}
+
+test "field left composing: its on_change may move the focus on, and give the field left other words" {
+  let a = Field::new(text="甲")
+  let c = Field::new(text="丙")
+  let told : Array[String] = []
+  let t_ref : signals::Ref[Option[Tester]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, a, label="A", max_lines=1, edited=fn(s) {
+        guard t_ref.v is Some(t) else { return }
+        // (its host was told of the next session by then, whatever this does)
+        told.push("\{s} \{t.ime_field_session()} \{a.composing()}")
+        a.set("")
+        c.focus()
+      })
+      |> ignore
+      field(col, c, label="C", max_lines=1) |> ignore
+      col.box(fn(b : view::View) { b.presses(true).focusable(true).width(80.0).height(30.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame()
+  a.focus()
+  t.compose("yc")
+  let was = t.ime_field_session()
+  t_ref.v = Some(t)
+  a.let_go()
+  debug_assert(told == ["甲yc 0 false"], "told once, after the session (\{was}) had ended: \{flc_strs(told)}")
+  debug_assert(c.focused() && t.ime_field_session() > was && t.fake.ime_active, "C types: \{t.ime_field_session()}")
+  debug_assert(a.text() == "" && a.st.marked == "", "A has what it was given: \{flc_has(a)}")
+  t.type_text("丁")
+  debug_assert(c.text() == "丙丁", "what is typed next is C's: \{c.text()}")
+  t.dispose()
+}
+
+test "field left composing: whichever way it is left: its focus let go, its node gone, its page or itself covered, a key catcher" {
+  let ways : Array[(String, (Field, signals::Signal[String]) -> Unit)] = [
+    ("the focus let go", fn(f, _) { f.let_go() }),
+    ("its node gone", fn(_, now) { now.set("gone") }),
+    ("its page gone over a while", fn(_, now) { view::transition(fn() { now.set("goes") }) }),
+    ("its page covered by another", fn(_, now) { now.set("covered") }),
+    ("a modal layer over it", fn(_, now) { now.set("modal") }),
+    ("a key catcher", fn(_, _) { g().catch_keys("term", true) }),
+  ]
+  for w in ways {
+    let f = Field::new(text="甲")
+    let changes : Array[String] = []
+    let kept = signals::signal("")
+    let now = signals::signal("")
+    let t = Tester::tree(fn(root : view::View) {
+      root.show(fn() { now.get() != "goes" }, fn(page : view::View) {
+        page.show(fn() { now.get() != "gone" }, fn(b : view::View) {
+          b.presses(view::Live::By(fn() { now.get() != "covered" }))
+          field(b, f, label="A", max_lines=1, edited=fn(s) {
+            changes.push(s)
+            kept.set(s)
+          })
+          |> ignore
+        }, at_once=true)
+      }, leave=200.0)
+      root.show(fn() { now.get() == "modal" }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      }, at_once=true)
+    })
+    t.frame()
+    f.focus()
+    t.compose("yc")
+    t.run_for(400.0)
+    changes.clear()
+    let seen : Array[String] = []
+    let stop = signals::effect(fn() { seen.push("\{f.text()} \{f.composing()} \{kept.get()}") })
+    (w.1)(f, now)
+    t.run_as_host(400.0, skip_unasked=true)
+    debug_assert(flc_has(f) == "甲yc 3,3 [] " && !f.composing(), "\{w.0}: \{flc_has(f)}")
+    if w.0 == "its node gone" {
+      debug_assert(changes.is_empty() && seen == ["甲 true ", "甲yc false "], "\{w.0}: \{flc_strs(changes)} \{flc_strs(seen)}")
+    } else {
+      debug_assert(changes == ["甲yc"] && seen == ["甲 true ", "甲yc false 甲yc"], "\{w.0}: \{flc_strs(changes)} \{flc_strs(seen)}")
+      debug_assert(iet_drawn(t).contains("甲yc") == (w.0 != "its page gone over a while"), "\{w.0}: drawn by the frames asked for: \{iet_drawn(t)}")
+    }
+    stop()
+    t.dispose()
+  }
+}
+
+test "field left composing: a word that Android's keyboard composes over is there still, and told as it stands" {
+  // (it composes over the word that the caret comes to; the field says its words without it till it is done)
+  let r = flc_plain(Field::new(text="hello world"), platform=2)
+  r.a.focus()
+  r.t.frame()
+  r.t.ime_state("hello world", 11, 11, ca=6, cb=11)
+  debug_assert(r.a.composing() && r.a.text() == "hello ", "it composes over world: \{flc_has(r.a)}")
+  r.b.focus()
+  debug_assert(flc_has(r.a) == "hello world 11,11 [] ", "left with nothing typed: \{flc_has(r.a)}")
+  debug_assert(r.changes[r.changes.length() - 1] == "hello world", "the last it said is what it has: \{flc_strs(r.changes)}")
+  r.a.focus()
+  r.t.frame()
+  r.t.ime_state("hello world", 11, 11, ca=6, cb=11)
+  r.t.ime_state_op("hello worlds", 12, 12, 11, 11, "s", ca=6, cb=12)
+  r.b.focus()
+  debug_assert(flc_has(r.a) == "hello worlds 12,12 [] ", "left with a letter more: \{flc_has(r.a)}")
+  debug_assert(r.changes[r.changes.length() - 1] == "hello worlds", "and that said: \{flc_strs(r.changes)}")
+  // (left between what the keyboard does and the words it says after it: nothing of that is done to it later)
+  r.a.focus()
+  r.t.frame()
+  r.t.ime_state("hello worlds", 12, 12, ca=6, cb=12)
+  on_text(text_edit_op, "!", 12, 12)
+  r.b.focus()
+  debug_assert(flc_has(r.a) == "hello worlds 12,12 [] " && r.a.st.pending_edit_ops.is_empty(), "nothing owed: \{flc_has(r.a)}")
+  r.t.dispose()
+}
+
+test "field left composing: a word that Android's keyboard composes over is there still as the field becomes read only" {
+  let on = signals::signal(false)
+  let r = flc_rig(Field::new(text="hello world"), fn(col, f, changed, edit) {
+    field(col, f, label="A", max_lines=1, read_only_by=fn() { on.get() }, edited=changed, edit=edit) |> ignore
+  }, platform=2)
+  r.a.focus()
+  r.t.frame()
+  r.t.ime_state("hello world", 11, 11, ca=6, cb=11)
+  debug_assert(r.a.composing() && r.a.text() == "hello ", "it composes over world: \{flc_has(r.a)}")
+  on.set(true)
+  r.t.frame()
+  debug_assert(flc_has(r.a) == "hello world 11,11 [] ", "the word is there: \{flc_has(r.a)}")
+  r.t.dispose()
+}

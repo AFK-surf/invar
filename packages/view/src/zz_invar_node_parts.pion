@@ -5000,6 +5000,8 @@ let input_leaves_typing : Int64 = 1L << 37
 let input_over_all : Int64 = 1L << 38
 let input_over_scrim : Int64 = 1L << 39
 let input_scrim : Int64 = 1L << 40
+// (as it takes no press what it holds is off with it: View::presses, Tree::is_off)
+let input_off_group : Int64 = 1L << 41
 // (it draws between what it lays out or joins it: View::between, View::joined; told anew as it is laid out anew)
 let input_holder : Int64 = 1L << 31
 // (whether it is a node's own: the sign bit, NodeInput::is_owned; never one of the marks above)
@@ -5030,6 +5032,8 @@ let input_focus_said : Int64 = 1L << 53
 let input_claims_before : Int64 = 1L << 54
 // (its label is a part of the words of what holds it: View::says_part)
 let input_said_part : Int64 = 1L << 55
+// (what is typed goes in it or in what it holds: View::typed_in)
+let input_typed_in : Int64 = 1L << 56
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)

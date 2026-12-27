@@ -118,6 +118,7 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 @property(nonatomic) BOOL menuShown;
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 // the field's text as the input method sees it, composition included
@@ -2619,6 +2620,7 @@ void mb_host_spin_layers_end(void) {
 static void ime_resign_if_idle(void) { mb_ime_resign_if_idle(the_view); }
 
 void mb_host_ime_let_go(void) { mb_ime_let_go(the_view); }
+void mb_host_ime_field_session(int32_t session) { mb_ime_field_session(the_view, session); }
 
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
                      int32_t a, int32_t b) {

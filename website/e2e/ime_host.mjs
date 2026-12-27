@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Browser E2E of what an input method composes staying with the field it was typed in: where the app moves the focus, or
 // empties the field, or a press moves the caret, the browser's composition ends with it (web/host.js H.imeLetGo), and
-// what is typed next starts anew. And of what is typed over a picked letter. It composes in scripts/web_menu_probe
-// through the DevTools protocol of a headless Chromium (Input.imeSetComposition: the page's own events and textarea, no
-// input method of the system's).
+// what is typed next starts anew. A field that is left keeps what was half typed as its words, once. And of what is typed
+// over a picked letter. It composes in scripts/web_menu_probe through the DevTools protocol of a headless Chromium
+// (Input.imeSetComposition: the page's own events and textarea, no input method of the system's).
 //   node website/e2e/ime_host.mjs <dist dir of `invar web build --pkg scripts/web_menu_probe`>
 import fs from 'node:fs';
 import path from 'node:path';
@@ -64,17 +64,20 @@ const halfTyped = async (phase, had = '') => {
 
 await halfTyped('another-field');
 await click(note);
-expect('the focus in another field', 'fields ||');
+expect('the focus in another field, the half typed word kept in the first', 'fields nihao||');
 expect('the composition ended as the focus moved', 1, await ended());
 await anew('the composition ended as the focus moved: in a new field');
 await compose('ma');
-expect('the next key in another field', 'fields |ma|');
+expect('the next key in another field', 'fields nihao|ma|');
 await choose('吗');
-expect('a candidate chosen there', 'fields |吗|');
+expect('a candidate chosen there', 'fields nihao|吗|');
+await click(name);
+await choose('吗');
+expect('back in the first, typed on behind it', 'fields nihao吗|吗|');
 
 await halfTyped('another-kind');
 await click(count);
-expect('the half typed word not put in a field of another kind', 'fields ||');
+expect('the half typed word not put in a field of another kind', 'fields nihao||');
 await anew('the half typed word not put in a field of another kind: in a new field');
 
 await halfTyped('key-catcher');
@@ -84,6 +87,7 @@ await anew('the composition ended as a key catcher took the focus: in a new fiel
 await compose('ma');
 await choose('吗');
 expect('what the key catcher was given', 'keys 吗', logs.filter((l) => l.startsWith('keys ')).join());
+expect('the half typed word kept as a key catcher took the focus', 'fields nihao||');
 
 await halfTyped('emptied');
 await click(clear);
