@@ -1073,27 +1073,233 @@ test "gives down: nested finite-width room mutation invalidates enclosing parent
 }
 
 ///|
-test "gives down: undef_memo isolates layout modes across reusing and measure_cap_w" {
+test "gives down: undef_memo isolates all 512 layout modes and placing grids" {
   let n = Node::new()
   n.set_room(true)
   let rs = enter_room_scope(ls)
-  let m0 = undef_memo_mode(ls)
-  undef_memo_store(ls, n, m0, 120.0, undef, 120.0, undef, 120.0, undef, 120.0, 42.0)
-  assert(undef_memo_find(ls.undef_memo, n, m0, 120.0, undef, 120.0, undef, 120.0, undef) >= 0, "same mode misses")
-  let was_cap = ls.measure_cap_w
-  ls.measure_cap_w = !was_cap
-  let m_cap = undef_memo_mode(ls)
-  ls.measure_cap_w = was_cap
-  let was_reuse = ls.reusing
-  ls.reusing = !was_reuse
-  let m_reuse = undef_memo_mode(ls)
-  ls.reusing = was_reuse
-  assert(
-    m_cap != m0 && m_reuse != m0 &&
-    undef_memo_find(ls.undef_memo, n, m_cap, 120.0, undef, 120.0, undef, 120.0, undef) == -1 &&
-    undef_memo_find(ls.undef_memo, n, m_reuse, 120.0, undef, 120.0, undef, 120.0, undef) == -1,
-    "mode isolation failed: m0=\{m0} cap=\{m_cap} reuse=\{m_reuse}",
-  )
+  let saved_mode = undef_memo_mode(ls)
+  let saved_fw = ls.first_wanted
+  let saved_fa = ls.first_asked
+  let saved_grid = ls.placing_grid
+  for i in 0..<512 {
+    ls.performing_now = (i & 1) != 0
+    ls.measure_cap_w = (i & 2) != 0
+    ls.probe_active = (i & 4) != 0
+    ls.reusing = (i & 8) != 0
+    ls.abs_auto_w = (i & 16) != 0
+    ls.abs_auto_h = (i & 32) != 0
+    ls.first_wanted = if (i & 64) != 0 { 1 } else { 0 }
+    ls.first_asked = if (i & 128) != 0 { 1 } else { 0 }
+    ls.measuring_outside = (i & 256) != 0
+    let m = undef_memo_mode(ls)
+    assert(m == i, "mode mask mismatch: \{i} -> \{m}")
+    assert(undef_memo_find(ls.undef_memo, n, m, 1.0, 120.0, undef, 120.0, undef, 120.0, undef) == -1, "unexpected collision \{i}")
+    undef_memo_store(ls, n, m, 1.0, 120.0, undef, 120.0, undef, 120.0, undef, 120.0, i.to_double())
+  }
+  for i in 0..<512 {
+    let idx = undef_memo_find(ls.undef_memo, n, i, 1.0, 120.0, undef, 120.0, undef, 120.0, undef)
+    assert(idx >= 0 && ls.undef_memo.entries[idx].h == i.to_double(), "mode lookup mismatch \{i}")
+    assert(undef_memo_find(ls.undef_memo, n, i, 2.0, 120.0, undef, 120.0, undef, 120.0, undef) == -1, "grid isolation failed \{i}")
+  }
+  ls.performing_now = (saved_mode & 1) != 0
+  ls.measure_cap_w = (saved_mode & 2) != 0
+  ls.probe_active = (saved_mode & 4) != 0
+  ls.reusing = (saved_mode & 8) != 0
+  ls.abs_auto_w = (saved_mode & 16) != 0
+  ls.abs_auto_h = (saved_mode & 32) != 0
+  ls.first_wanted = saved_fw
+  ls.first_asked = saved_fa
+  ls.measuring_outside = (saved_mode & 256) != 0
+  ls.placing_grid = saved_grid
   leave_room_scope(ls, rs)
   assert(ls.undef_memo.is_empty(), "scope exit did not clear undef_memo")
+}
+
+///|
+test "gives down: set_dirty invalidates active undef_memo before room callback returns" {
+  for path in [0, 1] {
+    for out in [false, true] {
+      for what in [1, 2] {
+        let room = Node::new()
+        room.set_room(true)
+        let item = Node::new()
+        item.style.set_height_pt(10.0)
+        let held = Node::new()
+        held.add(room)
+        held.add(item)
+        room.set_measure(fn(_, _, _, _) {
+          if path == 1 { note_room_ephemeral() }
+          (0.0, 0.0)
+        })
+        let w = if path == 0 { undef } else { 160.0 }
+        let mut before = 0.0
+        let mut after = 0.0
+        let parent = Node::new()
+        parent.set_room(true)
+        parent.set_measure(fn(_, _, _, _) {
+          before = measured_height(held, w, outside=out)
+          if what == 1 {
+            item.set_style_height_pt(30.0)
+          } else {
+            let extra = Node::new()
+            extra.style.set_height_pt(20.0)
+            held.add(extra)
+          }
+          for n in [item, held, parent] {
+            n.set_dirty(true)
+            n.set_cache_gen(-1)
+            n.set_m_out_gen(-1)
+            n.set_pre_gen(-1)
+          }
+          after = measured_height(held, w, outside=out)
+          (1.0, 0.0)
+        })
+        measured_height(parent, 160.0, outside=false) |> ignore
+        let fresh = measured_height(held, w, outside=out)
+        assert(
+          before == 10.0 && after == 30.0 && fresh == 30.0 && ls.undef_memo.is_empty(),
+          "dirty invalidation path=\{path} out=\{out} what=\{what}: before=\{before} after=\{after} fresh=\{fresh}",
+        )
+      }
+    }
+  }
+}
+
+///|
+test "gives down: nested compute isolates undef_memo across reuse, mutations and placing grids" {
+  for reuse in [false, true] {
+    for unbounded in [false, true] {
+      for mutate in [false, true] {
+        let p = Node::new()
+        let r = Node::new()
+        let x = Node::new()
+        let footer = Node::new()
+        footer.style.set_height_pt(10.0)
+        x.style.set_height_pt(10.0)
+        r.set_room(true)
+        r.set_measure(fn(_, _, _, _) {
+          if !unbounded { note_room_ephemeral() }
+          (0.0, 0.0)
+        })
+        r.add(x)
+        p.add(r)
+        p.add(footer)
+        let eval_one = fn() {
+          compute(p, width=if unbounded { undef } else { 160.0 }, height=200.0, reuse=reuse, round=false)
+          footer.top
+        }
+        let mut first = 0.0
+        let mut second = 0.0
+        let outer = Node::new()
+        outer.set_measure(fn(_, _, _, _) {
+          first = eval_one()
+          if mutate {
+            x.set_style_height_pt(30.0)
+            for n in [x, r, p] {
+              n.set_dirty(true)
+            }
+          }
+          second = eval_one()
+          (10.0, 10.0)
+        })
+        measured_height(outer, 100.0) |> ignore
+        let third = eval_one()
+        let want = if mutate { 30.0 } else { 10.0 }
+        assert(
+          first == 10.0 && second == want && third == want && ls.undef_memo.is_empty(),
+          "nested compute reuse=\{reuse} undef=\{unbounded} mut=\{mutate}: \{first}/\{second}/\{third} want=\{want}",
+        )
+      }
+    }
+  }
+  // Different placing grids in nested computes must not share undef_memo across baseline rounding
+  for natural in [false, true] {
+    let run = fn(nested : Bool) {
+      let row = Node::new()
+      row.style.set_direction(.Row)
+      row.style.set_align_items(.Baseline)
+      row.set_room(true)
+      row.set_measure(fn(_, _, _, _) {
+        if !natural { note_room_ephemeral() }
+        (0.0, 0.0)
+      })
+      let wrap = Node::new()
+      wrap.style.set_padding_top(.Pt(0.4))
+      let l = Node::new()
+      l.set_measure(fn(_, _, _, _) { first_line_told(8.0, 5.0); (20.0, 10.0) })
+      wrap.add(l)
+      row.add(wrap)
+      let title = Node::new()
+      title.set_measure(fn(_, _, _, _) { first_line_told(19.0, 18.0); (30.0, 20.0) })
+      row.add(title)
+      let vals : Array[Double] = []
+      let do_grid = fn(g : Double) {
+        let host = Node::new()
+        host.set_measure(fn(_, _, _, _) {
+          let h = measured_height(row, if natural { undef } else { 180.0 })
+          vals.push(h)
+          (180.0, h)
+        })
+        compute(host, width=180.0, grid=g, round=false, reuse=false)
+      }
+      if nested {
+        let carrier = Node::new()
+        carrier.set_measure(fn(_, _, _, _) {
+          do_grid(1.0)
+          do_grid(2.0)
+          (30.0, 20.0)
+        })
+        measured_height(carrier, 180.0) |> ignore
+      } else {
+        do_grid(1.0)
+        do_grid(2.0)
+      }
+      (vals[0], vals[1])
+    }
+    let (a1, a2) = run(false)
+    let (b1, b2) = run(true)
+    assert(a1 == b1 && a2 == b2 && a1 != a2, "grid parity natural=\{natural}: top=\{a1}/\{a2} nested=\{b1}/\{b2}")
+  }
+}
+
+///|
+test "gives down: undef_memo isolates measuring_outside side effects for come_rest and p_content_sized" {
+  for via in [0, 1] {
+    let run = fn(nested : Bool) {
+      let scroll = gd_scrolls(400.0)
+      let panel = gd_box(None, [scroll])
+      let head = gd_box(Some(80.0), [])
+      let p = gd_box(Some(200.0), [head, panel])
+      p.set_room(true)
+      p.set_measure(fn(_, _, _, _) {
+        if via != 1 { note_room_ephemeral() }
+        (0.0, 0.0)
+      })
+      let ask = fn(outside : Bool) {
+        if via == 1 { measured_width(p, 200.0, outside=outside) } else { measured_height(p, 100.0, outside=outside) }
+      }
+      let mut a = 0.0
+      let mut b = 0.0
+      if nested {
+        let outer = Node::new()
+        outer.set_measure(fn(_, _, _, _) {
+          a = ask(true)
+          b = ask(false)
+          (10.0, 10.0)
+        })
+        measured_height(outer, 180.0, outside=false) |> ignore
+      } else {
+        a = ask(true)
+        b = ask(false)
+      }
+      let rest = panel.style.come_style().come_rest
+      (a, b, if known(rest) { rest } else { -1.0 }, panel.p_content_sized(), scroll.p_content_sized())
+    }
+    let direct = run(false)
+    let nested = run(true)
+    assert(
+      direct == nested && nested.2 == 120.0 && nested.3,
+      "outside side effects via=\{via}: direct=\{direct.0}/\{direct.1}/\{direct.2}/\{direct.3}/\{direct.4} nested=\{nested.0}/\{nested.1}/\{nested.2}/\{nested.3}/\{nested.4}",
+    )
+  }
 }

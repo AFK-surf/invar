@@ -545,6 +545,7 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
       n.flex.set_m_out_gen(-1)
       i = n.parent()
     }
+    flex::invalidate_undef_memo()
     self.ox_invalidate()
     self.room_marks = self.room_marks + 1
     return

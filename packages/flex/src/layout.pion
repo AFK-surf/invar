@@ -526,11 +526,23 @@ fn touch_outside_st(st : LayoutState, node : Node) -> Unit {
 // moved to 00_init_order.pion: spill_gen
 
 ///|
+/// Discard the active call-local `undef_memo` and advance `undef_memo_epoch` so no subsequent
+/// measurement in the current layout/query reuses pre-mutation ephemeral sizes.
+pub fn invalidate_undef_memo() -> Unit {
+  let st = ls
+  if (st.room_scope_depth | st.box_depth) != 0 || !st.undef_memo.entries.is_empty() {
+    st.undef_memo = empty_undef_memo
+    st.undef_memo_epoch = st.undef_memo_epoch + 1
+  }
+}
+
+///|
 /// Record an external mutation (such as `room_spill`) occurring during layout so outer containers
 /// reject caching or reusing stale `pre` item layouts across it.
 pub fn note_room_spill() -> Unit {
   let st = ls
   st.spill_gen = st.spill_gen + 1
+  invalidate_undef_memo()
 }
 
 ///|
@@ -714,9 +726,6 @@ fn leave_room_scope(st : LayoutState, saved : RoomScope) -> Unit {
 
 ///|
 /// Semantic mode mask isolating `undef_memo` entries across differing measurement contracts.
-/// `measuring_outside` is intentionally excluded: every read site only gates persistent cache/pre-slab
-/// invalidation and never changes a non-persistent `(w, h)` result, so nested `outside=false` queries
-/// inside an `outside=true` evaluation can safely share ephemeral entries.
 fn undef_memo_mode(st : LayoutState) -> Int {
   (if st.performing_now { 1 } else { 0 }) |
   (if st.measure_cap_w { 2 } else { 0 }) |
@@ -725,7 +734,14 @@ fn undef_memo_mode(st : LayoutState) -> Int {
   (if st.abs_auto_w { 16 } else { 0 }) |
   (if st.abs_auto_h { 32 } else { 0 }) |
   (if st.first_wanted > 0 { 64 } else { 0 }) |
-  (if st.first_asked > 0 { 128 } else { 0 })
+  (if st.first_asked > 0 { 128 } else { 0 }) |
+  (if st.measuring_outside { 256 } else { 0 })
+}
+
+///|
+fn undef_memo_grid(st : LayoutState) -> Double {
+  let g = st.placing_grid
+  if g > 0.0 { g } else { 0.0 }
 }
 
 ///|
@@ -739,7 +755,7 @@ fn undef_memo_node_hash(node : Node) -> Int {
 }
 
 ///|
-fn undef_memo_find(memo : UndefMemo, node : Node, mode : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Int {
+fn undef_memo_find(memo : UndefMemo, node : Node, mode : Int, grid : Double, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Int {
   let entries = memo.entries
   if entries.is_empty() {
     return -1
@@ -754,7 +770,7 @@ fn undef_memo_find(memo : UndefMemo, node : Node, mode : Int, kw : Double, kh : 
   let leaf = (node.cache_meta & (CACHE_HAS_KIDS | CACHE_ROOM)) == 0L
   while i >= 0 {
     let e = entries[i]
-    if e.mode == mode && physical_equal(e.node, node) {
+    if e.mode == mode && same(e.grid, grid) && physical_equal(e.node, node) {
       let same_w = same(e.cb_w, cb_w)
       let same_h = same(e.cb_h, cb_h)
       if (
@@ -795,7 +811,7 @@ fn undef_memo_rehash(memo : UndefMemo, new_cap : Int) -> Unit {
 }
 
 ///|
-fn undef_memo_store(st : LayoutState, node : Node, mode : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
+fn undef_memo_store(st : LayoutState, node : Node, mode : Int, grid : Double, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
   let mut memo = st.undef_memo
   if physical_equal(memo, empty_undef_memo) {
     memo = UndefMemo::{ entries: [], buckets: FixedArray::make(16, -1), mask: 15 }
@@ -806,7 +822,7 @@ fn undef_memo_store(st : LayoutState, node : Node, mode : Int, kw : Double, kh :
   let nh = undef_memo_node_hash(node)
   let b = nh & memo.mask
   let idx = memo.entries.length()
-  memo.entries.push(UndefMemoEntry::{ node, hash: nh, mode, prev: memo.buckets[b], kw, kh, aw, ah, cb_w, cb_h, w, h })
+  memo.entries.push(UndefMemoEntry::{ node, hash: nh, mode, grid, prev: memo.buckets[b], kw, kh, aw, ah, cb_w, cb_h, w, h })
   memo.buckets[b] = idx
 }
 
@@ -828,6 +844,7 @@ struct LayoutFrame {
   cap_w : Bool
   capped_hit : Bool
   room_scope : RoomScope
+  undef_memo : UndefMemo
   measuring_outside : Bool
   probe_active : Bool
   probe_cur : Option[Node]
@@ -928,6 +945,7 @@ fn start_layout() -> Option[LayoutFrame] {
   let outer = if st.box_depth == 0 && !st.measuring_outside && !st.probe_active && st.room_scope_depth == 0 {
     None
   } else {
+    let saved_memo = st.undef_memo
     let frame = LayoutFrame::{
       generation: st.generation,
       reuse: st.reusing,
@@ -943,6 +961,7 @@ fn start_layout() -> Option[LayoutFrame] {
       cap_w: st.measure_cap_w,
       capped_hit: st.measure_capped_hit,
       room_scope: enter_room_scope(st),
+      undef_memo: saved_memo,
       measuring_outside: st.measuring_outside,
       probe_active: st.probe_active,
       probe_cur: st.probe_cur,
@@ -954,6 +973,7 @@ fn start_layout() -> Option[LayoutFrame] {
       probe_next_cbw: st.probe_next_cbw,
       probe_next_cbh: st.probe_next_cbh,
     }
+    st.undef_memo = empty_undef_memo
     st.abs_auto_w = false
     st.abs_auto_h = false
     st.first_asked = 0
@@ -1012,7 +1032,11 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     st.first_told_mid = frame.told_mid
     st.measure_cap_w = frame.cap_w
     st.measure_capped_hit = frame.capped_hit
+    let unchanged = st.undef_memo_epoch == frame.room_scope.epoch
     leave_room_scope(st, frame.room_scope)
+    if st.room_scope_depth > 0 || st.box_depth > 0 {
+      st.undef_memo = if unchanged { frame.undef_memo } else { empty_undef_memo }
+    }
     st.measuring_outside = frame.measuring_outside
     st.probe_active = frame.probe_active
     st.probe_cur = frame.probe_cur
@@ -2023,7 +2047,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
         }
       }
       if !st.undef_memo.is_empty() {
-        let idx = undef_memo_find(st.undef_memo, node, undef_memo_mode(st), kw, kh, aw, ah, cb_w, cb_h)
+        let idx = undef_memo_find(st.undef_memo, node, undef_memo_mode(st), undef_memo_grid(st), kw, kh, aw, ah, cb_w, cb_h)
         if idx >= 0 {
           let e = st.undef_memo.entries[idx]
           st.room_undef_seen = true
@@ -2072,7 +2096,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
       }
     }
     if !st.undef_memo.is_empty() {
-      let idx = undef_memo_find(st.undef_memo, node, undef_memo_mode(st), kw, kh, aw, ah, cb_w, cb_h)
+      let idx = undef_memo_find(st.undef_memo, node, undef_memo_mode(st), undef_memo_grid(st), kw, kh, aw, ah, cb_w, cb_h)
       if idx >= 0 {
         let e = st.undef_memo.entries[idx]
         st.room_undef_seen = true
@@ -2083,6 +2107,8 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     }
   }
   counters[0] = counters[0] + 1
+  let entry_mode = if !perform { undef_memo_mode(st) } else { 0 }
+  let entry_grid = if !perform { undef_memo_grid(st) } else { 0.0 }
   let prev_room_undef = st.room_undef_seen
   let prev_room_changed = st.room_changed_hit
   let prev_own_epoch = st.own_measure_epoch
@@ -2157,7 +2183,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
   let store_kh = if (unread & UNREAD_H) != 0 { undef_unread } else { kh }
   if room_undef {
     if !perform && !room_changed && !post_measure_changed && st.undef_memo_epoch == entry_epoch {
-      undef_memo_store(st, node, undef_memo_mode(st), store_kw, store_kh, aw, ah, cb_w, cb_h, w, h)
+      undef_memo_store(st, node, entry_mode, entry_grid, store_kw, store_kh, aw, ah, cb_w, cb_h, w, h)
     }
     st.out_h = h
     return w
@@ -3615,8 +3641,8 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
       node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
       node.set_p_ok(false)
+      st.own_measure_epoch = st.nested_change_epoch
     }
-    st.own_measure_epoch = st.nested_change_epoch
   }
   // flex items, from the pool of this depth
   let d = st.depth

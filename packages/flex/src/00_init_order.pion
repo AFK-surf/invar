@@ -21,6 +21,7 @@ struct UndefMemoEntry {
   node : Node
   hash : Int
   mode : Int
+  grid : Double
   mut prev : Int
   kw : Double
   kh : Double

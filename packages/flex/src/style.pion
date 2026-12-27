@@ -2263,8 +2263,11 @@ pub fn Node::dirty(self : Node) -> Bool {
 
 ///|
 pub fn Node::set_dirty(self : Node, v : Bool) -> Unit {
-  if v && (self.cache_meta >> 32) < -1L {
-    self.release_pre_slot()
+  if v {
+    if (self.cache_meta >> 32) < -1L {
+      self.release_pre_slot()
+    }
+    invalidate_undef_memo()
   }
   self.cache_meta = if v { self.cache_meta | CACHE_DIRTY } else { self.cache_meta & CACHE_DIRTY.lnot() }
 }

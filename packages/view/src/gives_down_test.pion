@@ -3233,3 +3233,58 @@ test "gives_down: nested scroll_box over active opens list without focus stays l
     }
   }
 }
+
+///|
+test "gives_down: scroll reach growth after blocked by_room read reaches full bottom and right" {
+  for horiz in [false, true] {
+    for protect in [2, 3] {
+      let sc = if horiz { Scroll::across() } else { Scroll::new() }
+      let heads : Array[View] = []
+      let bodies : Array[View] = []
+      let tree = Tree::new(fn(root : View) {
+        root.fill()
+        root.box(fn(v : View) {
+          v.fill().scrolls(sc, fn(body : View) {
+            if horiz { body.row(true) |> ignore }
+            bodies.push(body)
+            body.by_room(fn(p : View, _) {
+              heads.push(p.box(fn(h : View) {
+                h.width(if horiz { 20.0 } else { 50.0 }).height(20.0).rigid().ground(gvd_ink).focusable(true).on_drag(fn(_) { () }) |> ignore
+              }))
+            }).rigid() |> ignore
+            body.box(fn(c : View) {
+              c.rigid()
+              let sz = fn() { Some(if sc.reach() > 0.0 { 260.0 } else { 150.0 }) }
+              if horiz { c.width(sz).height(20.0) |> ignore } else { c.height(sz) |> ignore }
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      })
+      let along = fn(v : View) { if horiz { v.rect().2 } else { v.rect().3 } }
+      tree.frame(360.0, 300.0, now=0.0)
+      assert(along(bodies[0]) == 170.0 && sc.reach() == 0.0, "initial horiz=\{horiz} prot=\{protect}")
+      if protect == 2 {
+        tree.focus_to(Some(heads[0].id()))
+        assert(tree.focused == Some(heads[0].id()), "focus")
+      } else {
+        tree.drag_at(heads[0].id(), Down, 4.0, 2.0, 5.0)
+        assert(tree.held == Some(heads[0].id()), "drag")
+      }
+      let fw = if horiz { 100.0 } else { 180.0 }
+      let fh = if horiz { 300.0 } else { 100.0 }
+      tree.frame(fw, fh, now=16.0)
+      let first = sc.reach()
+      tree.event(18.0, fn() { sc.put(1000.0) })
+      tree.frame(fw, fh, now=32.0)
+      tree.frame(fw, fh, now=48.0)
+      let whole = along(bodies[0])
+      let pos = sc.at(tree)
+      let last = sc.reach()
+      tree.dispose()
+      assert(
+        whole == 280.0 && pos == 180.0 && first == 180.0 && last == 180.0,
+        "horiz=\{horiz} prot=\{protect}: body=\{whole} reach=\{first}->\{last} pos=\{pos}",
+      )
+    }
+  }
+}
