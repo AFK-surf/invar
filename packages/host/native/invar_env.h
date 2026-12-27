@@ -10,7 +10,7 @@
 #define INVAR_ENV_PREFIX_LEN 6
 #define INVAR_PROP_PREFIX "debug.invar."
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
 // The app's identity on Linux under the name it had before, where the new one is not set at all: a build from before
 // the rename (2026-12-16) that updates itself starts the new build with its own environment (update_again), which its
 // launcher gave only these; the new build's installer rewrites the launcher, but that first run of it would otherwise

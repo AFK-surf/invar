@@ -1,8 +1,8 @@
 # Invar
 
-Invar 是一个纯 Pion 编写的「细粒度 Signals + 保留模式纯节点树」跨端 GPU UI 框架：**纯 Pion 原生运行时、零 DOM 控件**，直接驱动六端原生/Web GPU 宿主渲染与排版。
+Invar 是一个纯 Pion 编写的「细粒度 Signals + 保留模式纯节点树」跨端 GPU UI 框架：**纯 Pion 原生运行时、零 DOM 控件**，直接驱动七端原生/Web GPU 宿主渲染与排版。
 
-Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**native Pion runtime, zero DOM widgets**), targeting six native and web GPU hosts.
+Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-platform GPU UI framework (**native Pion runtime, zero DOM widgets**), targeting seven native and web GPU hosts.
 
 ## For AI Agents
 
@@ -32,7 +32,7 @@ scope(world, fn(s : Scope) -> Unit {
 
 ---
 
-## 六端宿主现状 / 6-Platform Host Matrix
+## 七端宿主现状 / 7-Platform Host Matrix
 
 五端 GPU 渲染器（Metal / GLES3 / D3D11 / WebGPU / WebGL2 回退）保持完全同步，包含 15 点 2-trimmed mean 抗乒乓时域自适应液态玻璃与 9-tap 小 sigma 渐进模糊。桌面 Web 默认优先 WebGPU，移动端、Safari/WebKit（冷启管线拆分前）及无支持/故障环境自动无损回退 WebGL2（显式 `?INVAR_WEB_BACKEND=webgpu|webgl2` 覆盖；WebGPU 读回使用 `await H.renderPixelsAsync()`）。
 
@@ -42,6 +42,7 @@ scope(world, fn(s : Scope) -> Unit {
 | **iOS** | Apple Metal | CoreText / UIKit | `packages/host/native/apple_*.m`, `ios_app.m`, `ios_share.m` | `bash scripts/check-ios-host.sh` |
 | **Android** | EGL / GLES3 | NDK / JNI / FramePacer / Android Text | `packages/host/native/gles_render.h`, `android_host.c`, `android/` | `bash scripts/check-android-host.sh` |
 | **Linux** | EGL / GLES3 | GTK4 / Pango / Cairo (`libsoup-3.0` / WebKit via `dlopen`) | `packages/host/native/gles_render.h`, `linux_*.c` | `bash scripts/check-linux-host.sh` |
+| **HarmonyOS**（API 18 起） | EGL / GLES3 | ArkTS 壳（`ohos/`）/ OH_Drawing 排版 / 系统输入法、剪贴板与文字菜单；已在 OpenHarmony 模拟器上跑通；网页、视频、通知未接 | `packages/host/native/gles_render.h`, `linux_render.c`, `ohos_*.c` | `OHOS_NDK_HOME=… bash scripts/check-ohos-host.sh` |
 | **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 五端着色器同步门禁 |
 | **Web** | WebGPU（桌面默认主后端）/ WebGL2（移动端、Safari/WebKit 与异常回退；`?INVAR_WEB_BACKEND=webgpu\|webgl2`） | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`、`H.renderPixelsAsync()`） | `packages/host_web`, `web/host_webgpu.js`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 
@@ -59,7 +60,7 @@ iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](ht
 | **Layer 1A（布局与绘制基础）** | `flex`、`pixels`、`paint`、`damage`、`layer1a_check` | 5 | Flexbox 布局、图像解码（PNG/JPEG/WebP）、矢量/圆角/液态玻璃绘制指令、脏区与遮挡裁剪及联合检查 |
 | **Layer 1B（图形与效果引擎）** | `shape`、`svg`、`ui_svg`、`font`、`skia`、`ui_effect`、`layer1b_check` | 7 | 文本塑形、SVG 解析与渲染、字体管理、2D 路径光栅化、后处理效果及联合检查 |
 | **Layer 2（节点树、动效、导航与交互框架）** | `view`、`ui_context`、`headless`、`ui`、`motion`、`editor`、`nav` | 7 | 保留模式纯节点树与 `ViewBlock` 快路径（`view`）、跨 Portal 响应式树作用域上下文（`ui_context`）、无头交互与无障碍原语（`headless`）、主题/输入法/只读选区与超链接/`ui::Worker`/6 道自动 UI 门禁/`InputTape` 回放/桌面缩放拖拽文件手柄/离屏 `Tester`（`ui`）、闭式弹簧与液态物理动效（`motion`，依赖 `view`/`ui`）、多行编辑器与光学放大镜（`editor`）、原生栈与手势导航（`nav`） |
-| **Layer 3（宿主桥接、出片与基础套件）** | `hostapi`、`host`、`host_web`、`film`、`kit`、`icons` | 6 | 统一宿主 ABI、六端原生宿主、Web 宿主、确定性离屏出图/录片引擎（`film`）、基础 UI 套件（`kit`）、纯矢量图标集（`icons`） |
+| **Layer 3（宿主桥接、出片与基础套件）** | `hostapi`、`host`、`host_web`、`film`、`kit`、`icons` | 6 | 统一宿主 ABI、七端原生宿主、Web 宿主、确定性离屏出图/录片引擎（`film`）、基础 UI 套件（`kit`）、纯矢量图标集（`icons`） |
 | **领域组件与系统扩展** | `code_field`、`terminal`、`player`、`media`、`figure`、`webpage`、`updater`、`textdiff`、`runfs` | 9 | 语法高亮代码编辑器、VT100/ANSI 终端、媒体播放状态机、媒体容器与转码、图表/插图组件、网页容器与桥接、SHA-512 + Ed25519 自更新验签、Myers 文本差分、沙箱文件系统 |
 | **Liquid Glass 组件与展台** | `glass`、`lg`、`lg_pages`、`lg_shots`、`lg_web` | 5 | Liquid Glass 原语层（`glass`）与高层 iOS 27 液态玻璃组件库（`lg`，含单层液态玻璃编辑条 `edit_bar` 与 `audit_glass` 门禁）构成两层架构，以及展厅页面、Metal 离屏出图器、WebAssembly 展台 |
 | **站点与性能基准** | `site`、`bench`、`bench_gpu` | 3 | 官方展示站点、Layer-1 CPU 基准套件、Layer-2 同步 GPU 帧时基准套件 |

@@ -429,6 +429,9 @@ test "doc_surface_editing_ime_clipboard_menu_and_on_key_once" {
   // 3. IME compose -> suppresses on_key -> commit -> on_insert
   t.compose("nihao")
   debug_assert(ds.is_composing() && ds.marked_text() == "nihao", "IME marked text active")
+  on_text(text_ime_ask, "", 0, 0)
+  let told = t.fake.ime_trace[t.fake.ime_trace.length() - 1]
+  debug_assert(told == "told:5 0 0 5 nihao" && ds.is_composing(), "a host that asks hears its block, got \{told}")
   on_text(2, "", 0, 0)
   t.draw()
   debug_assert(!ds.is_composing() && ds.marked_text() == "", "IME composition committed")
@@ -2769,6 +2772,10 @@ struct StatefulDoc {
   select_log : Array[DocSelection]
   insert_log : Array[String]
   delete_log : Array[DocDelete]
+  // (what the app does once a character beside the caret is deleted)
+  on_deleted : signals::Ref[Option[() -> Unit]]
+  // (what it does as a block not mounted is to be shown)
+  on_shown : signals::Ref[Option[() -> Unit]]
   rewrite_dash_list : signals::Ref[Bool]
   rewritten_blocks : Array[String]
 }
@@ -2787,6 +2794,8 @@ fn StatefulDoc::new(initial : Array[(String, String)]) -> StatefulDoc {
     select_log: [],
     insert_log: [],
     delete_log: [],
+    on_deleted: signals::ref_new(None),
+    on_shown: signals::ref_new(None),
     rewrite_dash_list: signals::ref_new(false),
     rewritten_blocks: [],
   }
@@ -2929,6 +2938,16 @@ fn StatefulDoc::make_model(self : StatefulDoc) -> DocModel {
         }
         _ => ()
       }
+      match self.on_deleted.v {
+        Some(f) => f()
+        Option::None => ()
+      }
+    },
+    on_reveal=fn(_) {
+      match self.on_shown.v {
+        Some(f) => f()
+        Option::None => ()
+      }
     },
     on_split=fn() { },
     on_paste=fn(plain, _, _) { self.replace_selection(plain) },
@@ -3067,6 +3086,132 @@ test "doc_surface_android_cross_block_model_rewrite_boundary_merge_and_kind3_sel
   debug_assert(doc.keys.untracked() == ["b0"] && doc.text_of("b0") == "FiXondThird", "boundary delete merged b2 into b0: got \{doc.text_of("b0")}")
   debug_assert(t.fake.dev.ime_field_session > sess_before_merge, "IME epoch advanced after boundary merge")
   debug_assert(t.fake.ime_text == "FiXondThird" && t.fake.ime_sel == (6, 6), "IME resynced after merge: \{t.fake.ime_text}")
+
+  // 2b. The input method's own deleting by characters keeps its session and what it composes, but where blocks join.
+  doc.set_text("b0", "abc")
+  doc.sel.set(Some(DocSelection::caret("b0", 0)))
+  ds.model_changed()
+  t.draw()
+  let sess_own = t.fake.dev.ime_field_session
+  on_text(1, "XY", 2, 0)
+  on_text(text_ime_delete, "", 0, 1)
+  debug_assert(doc.text_of("b0") == "bc" && ds.marked_text() == "XY", "got \{doc.text_of("b0")}, \{ds.marked_text()}")
+  on_text(text_ime_delete, "", 2, 0)
+  debug_assert(doc.text_of("b0") == "bc" && ds.marked_text() == "", "those composed first")
+  on_text(3, "", 2, 2)
+  on_text(text_ime_delete, "", 2, 0)
+  on_text(0, "q", 0, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "q", "both, and what is typed next, got \{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session == sess_own, "its session goes on")
+  // (words composed in place of a range, as a host puts them there: what was picked goes first, so that a range of what
+  // the document then shows is found where it is)
+  doc.set_text("b0", "pqrs")
+  ds.model_changed()
+  t.draw()
+  let sess_in = t.fake.dev.ime_field_session
+  on_text(3, "", 1, 3)
+  on_text(0, "", 0, 0)
+  on_text(1, "abc", 3, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  let told_in = t.fake.ime_trace[t.fake.ime_trace.length() - 1]
+  debug_assert(told_in == "told:2 1 1 3 abc", "pabcs shown, got \{told_in}")
+  on_text(0, "a", 0, 0)
+  on_text(3, "", 2, 2)
+  on_text(1, "Xc", 1, 0)
+  on_text(2, "", 0, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "paXcs", "X for its b, got \{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session == sess_in, "all of it one session")
+  doc.set_text("b0", "q")
+  doc.keys.set(["b0", "b9"])
+  doc.set_text("b9", "end")
+  doc.sel.set(Some(DocSelection::caret("b9", 0)))
+  ds.model_changed()
+  t.draw()
+  let sess_join = t.fake.dev.ime_field_session
+  on_text(1, "W", 1, 0)
+  on_text(text_ime_delete, "", 3, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "qend" && t.fake.dev.ime_field_session > sess_join, "joined, a session anew: \{doc.text_of("b0")}")
+  let stands = fn(keys : Array[String], sel : DocSelection) {
+    doc.keys.set(keys)
+    doc.set_text("b0", "First")
+    doc.set_text("b9", "Second")
+    doc.sel.set(Some(sel))
+    ds.model_changed()
+    t.draw()
+    doc.insert_log.clear()
+  }
+  // (nothing to take out at the document's ends: what is composed stays, and what is typed next is the same session's)
+  stands(["b0"], DocSelection::caret("b0", 5))
+  let sess_end = t.fake.dev.ime_field_session
+  on_text(1, "XY", 2, 0)
+  on_text(text_ime_delete, "", 0, 1)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(ds.marked_text() == "XY" && doc.insert_log.is_empty(), "nothing after the last block")
+  on_text(1, "", 0, 0)
+  on_text(3, "", 0, 0)
+  on_text(text_ime_delete, "", 1, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "First" && t.fake.dev.ime_field_session == sess_end, "nor before the first")
+  // (the next block joined to this one, which stays)
+  stands(["b0", "b9"], DocSelection::caret("b0", 5))
+  let sess_on = t.fake.dev.ime_field_session
+  on_text(1, "XY", 2, 0)
+  on_text(text_ime_delete, "", 0, 3)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "FirstXYSecond" && ds.marked_text() == "", "got \{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session > sess_on, "joined to the next: a session anew")
+  // (what is picked across two)
+  stands(["b0", "b9"], DocSelection::range(DocPos::new("b0", 2), DocPos::new("b9", 3)))
+  let sess_across = t.fake.dev.ime_field_session
+  on_text(text_ime_delete, "", 2, 0)
+  on_text(text_ime_ask, "", 0, 0)
+  debug_assert(doc.text_of("b0") == "Fiond" && doc.keys.untracked() == ["b0"], "got \{doc.text_of("b0")}")
+  debug_assert(t.fake.dev.ime_field_session > sess_across, "picked across two: a session anew")
+  // (the app changing the document as it hears of the deleting: nothing composed is put in where it went)
+  stands(["b0", "b9"], DocSelection::caret("b0", 5))
+  doc.on_deleted.v = Some(fn() {
+    doc.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 3))))
+    ds.model_changed()
+  })
+  on_text(1, "XY", 2, 0)
+  on_text(text_ime_delete, "", 0, 2)
+  debug_assert(ds.marked_text() == "", "what was composed is gone with the session, got \{ds.marked_text()}")
+  on_text(text_keyboard_gone, "", 0, 0)
+  debug_assert(doc.insert_log.is_empty() && doc.text_of("b0") == "FirstSecond", "got \{doc.text_of("b0")}")
+  ds.focus()
+  // (and letting go of the document in it)
+  stands(["b0", "b9"], DocSelection::caret("b0", 5))
+  doc.on_deleted.v = Some(fn() {
+    doc.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 3))))
+    ds.model_changed()
+    g().blur()
+  })
+  on_text(1, "XY", 2, 0)
+  on_text(text_ime_delete, "", 0, 2)
+  doc.on_deleted.v = None
+  debug_assert(ds.marked_text() == "" && doc.insert_log.is_empty(), "nothing put in as it is let go of")
+  debug_assert(doc.text_of("b0") == "FirstSecond", "got \{doc.text_of("b0")}")
+  ds.focus()
+  // (the app changing the document as it brings the block into view: nothing deleted nor put in)
+  doc.on_shown.v = Some(fn() {
+    doc.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 3))))
+    ds.model_changed()
+  })
+  stands(["b0"], DocSelection::caret("b0", 5))
+  on_text(1, "XY", 2, 0)
+  doc.sel.set(Some(DocSelection::caret("b7", 0)))
+  doc.delete_log.clear()
+  on_text(text_ime_delete, "", 0, 3)
+  doc.on_shown.v = None
+  debug_assert(doc.delete_log.is_empty() && doc.insert_log.is_empty() && ds.marked_text() == "", "the app's by then")
+  doc.keys.set(["b0"])
+  doc.set_text("b0", "FiXondThird")
+  doc.sel.set(Some(DocSelection::caret("b0", 6)))
+  ds.model_changed()
+  t.draw()
 
   // 3. Model rewrite (e.g. Markdown "- " -> empty list block) triggers app_edit_rev bump & IME resync.
   doc.rewrite_dash_list.v = true

@@ -1108,6 +1108,40 @@ fn EditorState::erase(self : EditorState, r : Reach, by : CaretBy, removed : Arr
 }
 
 ///|
+/// `before` more characters taken off before the caret and `after` after it (a span one), as many as there are, after a
+/// Backspace or a Delete of the same deleting (ime_deletes): one edit, undone with that key's.
+fn EditorState::erase_more(self : EditorState, before : Int, after : Int, now : Double) -> Unit {
+  if tree_field_read_only_st(self) {
+    return
+  }
+  let (text, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
+  let removed : Array[AtomicSpan] = []
+  let n = utf16::len(text)
+  let mut a = caret
+  let mut b = caret
+  for i = 0; i < before && a > 0; i = i + 1 {
+    a = self.reach(a, .Grapheme(-1), Next).0
+  }
+  for i = 0; i < after && b < n; i = i + 1 {
+    b = self.reach(b, .Grapheme(1), Next).0
+  }
+  self.blink0 = now
+  self.pref_x = -1.0
+  if a < b {
+    let (to, _, gone) = self.apply_span_replace(a, b, "", [], expand_atomic=true)
+    for s in gone {
+      removed.push(s)
+    }
+    self.caret = to
+    self.anchor = to
+    self.stand_by(if b > caret { Next } else { Before })
+  }
+  self.edited(text, anchor, caret, before_spans, true, now, same_step=true)
+  self.words_told()
+  self.typed_told(text, anchor, caret, before_spans, removed, FieldEditBy::Typed)
+}
+
+///|
 fn EditorState::key(self : EditorState, code : Int, mods : Int, now : Double) -> Unit {
   let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
   let removed : Array[AtomicSpan] = []
@@ -3848,6 +3882,126 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
     self.menu_sig = ""
   }
   self.sync_text_menu()
+}
+
+///|
+/// What the field that takes what is typed holds now, told a host that asks (text_ime_ask) and changed by nothing: how
+/// many its words are without those composed, what is picked of them (where the composed ones stand, where any are), and
+/// the composed words with the caret in them, as @hostapi.drive's 15. Its session is told first, where it
+/// is another by now. A host that keeps what it told the field for itself is wrong as soon as a press, the app or the
+/// field's most length changed it, and hears of that no sooner than a frame ends.
+/// (The tree's focus moved by the app since the last frame is followed first, as what is typed follows it.)
+fn Ctx::ime_told(self : Ctx) -> Unit {
+  sync_ctx_focus_from_tree()
+  self.sync_ime()
+  let typing = self.typing_allowed()
+  let typing = if tree_field_disabled_said(typing) || tree_field_read_only_said(typing) { 0 } else { typing }
+  let (n, a, b, at, marked) = match self.editors.get(typing) {
+    Some(st) => {
+      let (a, b) = if st.marked == "" { st.sel() } else { (st.caret, st.caret) }
+      (utf16::len(st.text), a, b, st.marked_caret, st.marked)
+    }
+    Option::None =>
+    match self.dev.catchers.get(typing) {
+      Some(st) => (0, 0, 0, st.composing_caret, st.composing)
+      Option::None => doc_surface_hook_ime_told(typing)
+    }
+  }
+  h_drive(15, "\{n} \{a} \{b} \{at} \{marked}") |> ignore
+}
+
+///|
+/// `marked`, the caret in it at `at`, with `before` characters (an emoji one) taken off before it and `after` after it:
+/// what is left, the caret in that, and how many of each there were not.
+fn marked_cut(marked : String, at : Int, before : Int, after : Int) -> (String, Int, Int, Int) {
+  let n = utf16::len(marked)
+  let mut a = imax(0, imin(at, n))
+  let mut b = a
+  let mut before = before
+  let mut after = after
+  while before > 0 && a > 0 {
+    a = prev_boundary(marked, a)
+    before -= 1
+  }
+  while after > 0 && b < n {
+    b = next_boundary(marked, b)
+    after -= 1
+  }
+  (sub(marked, 0, a) + sub(marked, b, n), a, before, after)
+}
+
+///|
+/// The input method's deleting counted in characters (text_ime_delete), `before` the caret and `after` it: first of what
+/// is composed, then a field's Backspace or Delete, the first whatever is there (an app takes a chip out by it) and a
+/// selection alone; where the field took that itself, the others with it as one edit (EditorState::erase_more), however
+/// many, else each a key too, while there are words that way. What is left composed is put away meanwhile
+/// and shown again. None for the next field, where the app goes to one by it. A key catcher, which says nothing of its
+/// words, hears of each. False for a document's block: doc_surface_text's, which hears of it as of one edit.
+fn ime_deletes(before : Int, after : Int) -> Bool {
+  sync_ctx_focus_from_tree()
+  let c = g()
+  let focus = c.typing_allowed()
+  if doc_surface_hook_is_said(focus) {
+    return false
+  }
+  let caught = c.dev.catchers.get(focus)
+  let (marked, at) = match (c.editors.get(focus), caught) {
+    (Some(st), _) => (st.marked, st.marked_caret)
+    (_, Some(st)) => (st.composing, st.composing_caret)
+    _ => return true
+  }
+  c.sync_ime()
+  let session = c.ime_session_told
+  let (kept, at, before, after) = marked_cut(marked, at, before, after)
+  let mut before = before
+  let mut after = after
+  let more = before + after > 0
+  if marked != "" {
+    on_text(1, if more { "" } else { kept }, if more { 0 } else { at }, 0)
+  }
+  if !more {
+    return true
+  }
+  let still = fn() -> Bool {
+    sync_ctx_focus_from_tree()
+    c.sync_ime()
+    c.ime_session_told == session
+  }
+  if caught is Some(_) {
+    if still() {
+      on_text(text_delete_around, "", before, after)
+    }
+  } else {
+    let mut first = true
+    while before + after > 0 && still() {
+      guard c.editors.get(focus) is Some(st) else { break }
+      let (a, b) = st.sel()
+      if a != b {
+        before = 1
+        after = 0
+      }
+      let back = before > 0
+      if first || (if back { a > 0 } else { b < utf16::len(st.text) }) {
+        if back { before -= 1 } else { after -= 1 }
+        let was = utf16::len(st.text)
+        on_key(if back { key_backspace } else { key_delete }, 0)
+        if before + after > 0 && still() && utf16::len(st.text) < was && c.typing_allowed() == focus {
+          on_text_part(text_ime_delete, "", before, after)
+          before = 0
+          after = 0
+        }
+      } else if back {
+        before = 0
+      } else {
+        after = 0
+      }
+      first = false
+    }
+  }
+  if kept != "" && still() {
+    on_text(1, kept, at, 0)
+  }
+  true
 }
 
 ///|

@@ -647,6 +647,10 @@ let text_float_end : Int = 11
 
 let text_ime_resync : Int = 12
 let text_static_menu_action : Int = 13
+// (the host asks what the field holds now, before what its input method says of it: Ctx::ime_told)
+let text_ime_ask : Int = 16
+// (the input method takes out `a` characters before the caret and `b` after it, those composed first: ime_deletes)
+let text_ime_delete : Int = 17
 let text_edit_op : Int = hostapi::text_edit_op
 let text_menu_select : Int = hostapi::text_menu_select
 

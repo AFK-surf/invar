@@ -75,6 +75,29 @@ test "key_catcher_node defers Key(false) to real keyup, supports repeat, and pai
   debug_assert(events[0] == KeyIn::Key(true, "Backspace", "Backspace", 0), "synthetic Backspace down")
   debug_assert(events[1] == KeyIn::Key(false, "Backspace", "Backspace", 0), "synthetic Backspace up")
 
+  events.clear()
+  on_text(text_ime_delete, "", 3, 1)
+  debug_assert(events.length() == 8, "each character deleted a key down and up, got \{events.length()}")
+  debug_assert(events[7] == KeyIn::Key(false, "Delete", "Delete", 0), "the last one Delete's up")
+  on_text(1, "abc", 3, 0)
+  events.clear()
+  on_text(text_ime_delete, "", 1, 0)
+  debug_assert(!events.contains(KeyIn::Key(true, "Backspace", "Backspace", 0)), "of what is composed first")
+  on_text(text_ime_ask, "", 0, 0)
+  let told = t.fake.ime_trace[t.fake.ime_trace.length() - 1]
+  debug_assert(told == "told:0 0 0 2 ab", "what is left composed, got \{told}")
+  // (the caret inside what is composed)
+  let left = fn(before : Int, after : Int) -> String {
+    on_text(1, "Xbc", 1, 0)
+    on_text(text_ime_delete, "", before, after)
+    on_text(text_ime_ask, "", 0, 0)
+    t.fake.ime_trace[t.fake.ime_trace.length() - 1]
+  }
+  debug_assert(left(0, 0) == "told:0 0 0 1 Xbc", "the caret in it told")
+  debug_assert(left(1, 0) == "told:0 0 0 0 bc", "Backspace takes what is before it")
+  debug_assert(left(0, 1) == "told:0 0 0 1 Xc", "Delete what is after it")
+  on_text(1, "", 0, 0)
+
   t.dispose()
 }
 

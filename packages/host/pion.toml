@@ -223,3 +223,34 @@ libs = [
   "z",
   "m",
 ]
+
+[link.ohos]
+# HarmonyOS / OpenHarmony (API 18 and later) EGL/GLES3 host: one library an ArkTS shell loads (ohos/), its text the
+# system's typography, its pictures the system's decoder; checked by scripts/check-ohos-host.sh with the public SDK.
+c_sources = [
+  "compat/pion_mb_compat.c",
+  "native/linux_render.c",
+  "native/ohos_text.c",
+  "native/ohos_image.c",
+  "native/ohos_app.c",
+  "native/ohos_absent.c",
+  "native/film_none.c",
+]
+cc_flags = ["-O2", "-fPIC", "-Icompat", "-Inative"]
+libs = [
+  "EGL",
+  "GLESv3",
+  "ace_napi.z",
+  "ace_ndk.z",
+  "hilog_ndk.z",
+  "image_source",
+  "pixelmap",
+  "native_drawing",
+  "native_vsync",
+  "native_window",
+  "ohinputmethod",
+  "pasteboard",
+  "udmf",
+  "z",
+  "m",
+]

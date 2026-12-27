@@ -1,0 +1,7 @@
+node_modules/
+oh_modules/
+.hvigor/
+build/
+entry/libs/
+local.properties
+oh-package-lock.json5

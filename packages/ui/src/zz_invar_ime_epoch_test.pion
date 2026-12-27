@@ -1022,3 +1022,65 @@ fn iet_drawn(t : Tester) -> String {
   }
   lines.join("\n")
 }
+
+/// What the field answers a host that asks what it holds (text_ime_ask).
+fn ime_answer(t : Tester) -> String {
+  on_text(text_ime_ask, "", 0, 0)
+  let trace = t.fake.ime_trace
+  trace[trace.length() - 1]
+}
+
+test "ime asked: the field answers as it is after a press, before any frame, and nothing of it changes" {
+  let f = Field::new(text="z")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Asked", max_lines=1, max_length=3)
+    })
+  })
+  t.frame()
+  debug_assert(ime_answer(t) == "told:0 0 0 0 ", "no field takes what is typed, got \{ime_answer(t)}")
+  f.focus()
+  f.st.anchor = 1
+  f.st.caret = 1
+  t.frame()
+  debug_assert(ime_answer(t) == "told:1 1 1 0 ", "the caret after z, got \{ime_answer(t)}")
+  let (x, y, _, h) = t.ime_rect()
+  finger(0, x - 6.0, y + h / 2.0)
+  finger(2, x - 6.0, y + h / 2.0)
+  debug_assert(ime_answer(t) == "told:1 0 0 0 ", "a press moved the caret, no frame since, got \{ime_answer(t)}")
+
+  on_text(1, "ab", 1, 0)
+  debug_assert(ime_answer(t) == "told:1 0 0 1 ab", "composed words with the caret in them, got \{ime_answer(t)}")
+  debug_assert(ime_answer(t) == "told:1 0 0 1 ab", "asked again: still composed")
+  debug_assert(f.st.marked == "ab" && f.st.text == "z", "asking puts nothing in")
+  t.frame()
+  finger(0, x + 100.0, y + h / 2.0)
+  finger(2, x + 100.0, y + h / 2.0)
+  debug_assert(ime_answer(t) == "told:3 3 3 0 ", "a press put them in, got \{ime_answer(t)}")
+
+  // (no room for more: what is composed goes as it is put in)
+  on_text(1, "cd", 2, 0)
+  on_text(2, "", 0, 0)
+  debug_assert(ime_answer(t) == "told:3 3 3 0 ", "none composed where there was no room, got \{ime_answer(t)}")
+  t.dispose()
+}
+
+test "ime asked: a field come to focus tells its session before it answers" {
+  let a = Field::new(text="one")
+  let b = Field::new(text="fours")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, a, label="A", max_lines=1)
+      let _ = field(col, b, label="B", max_lines=1)
+    })
+  })
+  t.frame()
+  a.focus()
+  let was = t.ime_field_session()
+  b.focus()
+  debug_assert(ime_answer(t).starts_with("told:5 "), "the next field's own words, got \{ime_answer(t)}")
+  debug_assert(t.ime_field_session() > was, "its session told")
+  t.dispose()
+}

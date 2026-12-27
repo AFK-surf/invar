@@ -868,6 +868,10 @@ fn FakeHost::drive(self : FakeHost, kind : Int, text : String) -> Bool {
   if kind == 14 {
     return self.find_notice(text) is Option::None
   }
+  if kind == 15 {
+    self.ime_trace.push("told:\{text}")
+    return true
+  }
   if kind == 6 || kind == 7 {
     guard self.find_notice(text) is Some(index) else { return false }
     if kind == 6 {

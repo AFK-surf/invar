@@ -28,3 +28,6 @@ c_sources = ["native/wake_bridge.c"]
 
 [link.android]
 c_sources = ["native/wake_bridge.c"]
+
+[link.ohos]
+c_sources = ["native/wake_bridge.c"]

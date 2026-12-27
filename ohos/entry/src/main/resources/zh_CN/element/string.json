@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "cut", "value": "剪切" },
+    { "name": "copy", "value": "复制" },
+    { "name": "select_all", "value": "全选" }
+  ]
+}
