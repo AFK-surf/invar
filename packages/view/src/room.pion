@@ -147,8 +147,8 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         }
         room.measure(w)
       })
-      if changed {
-        tree.room_changes += 1
+      if changed && !tree.resting && !tree.on_ways.is_empty() {
+        tree.room_changed.push(x.at)
       }
       (if changed { 1.0 } else { 0.0 }, 0.0)
     })

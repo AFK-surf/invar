@@ -28,8 +28,9 @@ children give way as usual. The `shrink` of a box that says nothing is 0 as well
 - A list that was cut off ends where its column does, and scrolls to its last row. What stood under it, pushed out past
   the end, shows.
 - **Several such boxes share the room evenly**, none taller than what it holds. To give them unequal heights, set an
-  explicit height (or give *all* competing siblings `fill()` / `grow(...)` proportions; putting `fill()` on only one sets
-  its flex basis to 0 and lets the auto sibling take the room).
+  explicit height (or give *all* competing siblings `.fill().grow(...)` proportions, e.g. `a.fill().grow(2.0)` and
+  `b.fill().grow(1.0)`; bare `.grow(...)` keeps each auto basis so they still split evenly, and putting `.fill()` on
+  only one sets its basis to 0 and lets the auto sibling take the room).
 - **A box that is to keep its height whatever is beside it** (a code block shown whole, a panel cut by what holds it)
   needs `rigid()` or a height of its own: that it says nothing did it before.
 - A room half open by a share of what it holds (`View::opens`) is such a column too: a box with a list in it is as tall
@@ -48,10 +49,11 @@ column that wraps.
 What comes in or goes out (`show`, `pick`, `each`, `View::resizes`, `View::opens`) goes straight to or from the height it
 rests at. To know that height while something with a list is on its way in, each frame lays the tree out as it will be
 then as well: one layout more for all that set out and arrive together (two, where something else set out to go after
-them), so these add up and never multiply, however one is in another. With nothing with a list on its way in, there is
-no such layout.
+them; plus one same-frame recomputation if a `View::by_room` in a competing branch changes content during layout, while
+unrelated bounded columns do not trigger it), so these add up and never multiply, however one is in another. With
+nothing with a list on its way in, there is no such layout.
 
-Limits, all of a list that is on its way together with something else:
+Limits:
 
 - Something with a list set out in the same column while the first is on its way turns that way without a step, but what is
   in the first is laid out for where it goes now at once: its list, and what stands under it, moves at that moment.
@@ -60,3 +62,9 @@ Limits, all of a list that is on its way together with something else:
   back half way are over at different times, and a list in or beside them steps as the first is; one that is in a `show`
   that was leaving is where it should be at once as that comes back. Ways that Invar knows (`show`, `pick`, `each`,
   `View::resizes`) have none of this between them.
+- When a competing sibling `View::by_room` changes height on the same frame the window also changes height while a list
+  is animating in, the same-frame recomputation corrects the frame's geometry, but the intermediate layout pass can
+  still publish a temporary `Scroll::reach` that clamps an existing scroll offset near the end.
+- In `flex` directly, an absolutely positioned overlay with neither top nor bottom inset inside a containing block or
+  parent with percentage `padding`/`border` resolves those percentage edges as 0 during static-position room calculation
+  (point `padding`/`border` and percentage overlay `margin` work as expected).

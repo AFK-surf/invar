@@ -1843,17 +1843,28 @@ test "gives_down: rigid blocks outside requests while bounded interior still yie
   // bounds its own list to 400 (= 470 - 70); when inner also wraps, its children wrap across two columns (400, 400).
   gvd_is("rigid / cuts / shrink / normal / wrap / wrap_both. inner and list",
     vals, [300.0, 230.0, 300.0, 230.0, 300.0, 230.0, 300.0, 230.0, 470.0, 400.0, 400.0, 400.0])
-  // Competing siblings: explicit grow proportions with basis(0) share unequally as documented.
-  let seen = GvdSeen::new()
-  let tree = Tree::new(fn(root : View) {
-    gvd_under_head(root, fn(p) {
-      p.box(fn(b : View) { b.fill().grow(2.0); gvd_list(b, seen, "a", 20) }) |> ignore
-      p.box(fn(b : View) { b.fill().grow(1.0); gvd_list(b, seen, "b", 20) }) |> ignore
+  // Competing siblings: bare grow(...) keeps auto basis (228/228), while fill().grow(...) shares unequally (304/152).
+  for use_fill in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        p.box(fn(b : View) {
+          if use_fill { b.fill() |> ignore }
+          b.grow(2.0)
+          gvd_list(b, seen, "a", 20)
+        }) |> ignore
+        p.box(fn(b : View) {
+          if use_fill { b.fill() |> ignore }
+          b.grow(1.0)
+          gvd_list(b, seen, "b", 20)
+        }) |> ignore
+      })
     })
-  })
-  tree.frame(400.0, 600.0, now=0.0)
-  gvd_is("2:1 fill/grow split", seen.talls(["a", "b"]), [304.0, 152.0])
-  tree.dispose()
+    tree.frame(400.0, 600.0, now=0.0)
+    let want = if use_fill { [304.0, 152.0] } else { [228.0, 228.0] }
+    gvd_is("2:1 grow (fill=\{use_fill})", seen.talls(["a", "b"]), want)
+    tree.dispose()
+  }
 }
 
 ///|
@@ -1864,4 +1875,239 @@ test "gives_down: flex_style_has_defaults catches rigid and come_rest" {
   let st_rest = flex::Style::new()
   st_rest.come_mut().come_rest = 80.0
   gvd_check(!flex_style_has_defaults(st_rest), "come_rest style reported as pristine")
+}
+
+///|
+test "gives_down: kept page losing list while parking does not panic and clears on return" {
+  for same_event in [true, false] {
+    let part = signals::signal(0.0)
+    let page = signals::signal(true)
+    let list = signals::signal(true)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        p.pick(fn() { page.get() }, fn(q : View, k : Bool) {
+          if k {
+            seen.set("box", q.box(fn(b : View) {
+              b.opens(fn() { Some(part.get()) })
+              b.box(fn(x : View) { x.height(550.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+              b.show(fn() { list.get() }, fn(v : View) { gvd_list(v, seen, "l", 20) }, at_once=true)
+            }))
+          } else {
+            gvd_block(q, 80.0)
+          }
+        }, keeps=true, at_once=true)
+      })
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    tree.event(20.0, fn() { part.set(0.5) })
+    tree.frame(400.0, 600.0, now=1000.0)
+    gvd_check(gvd_near(seen.tall("box"), 228.0), "opened to 228")
+    if same_event {
+      tree.event(1016.0, fn() {
+        list.set(false)
+        page.set(false)
+      })
+    } else {
+      tree.event(1001.0, fn() { list.set(false) })
+      tree.event(1002.0, fn() { page.set(false) })
+    }
+    tree.frame(400.0, 600.0, now=1016.0)
+    tree.event(1032.0, fn() { page.set(true) })
+    tree.frame(400.0, 600.0, now=1032.0)
+    gvd_check(gvd_near(seen.tall("box"), 275.0), "same_event=\{same_event} returned at \{seen.tall("box")}")
+    tree.dispose()
+  }
+}
+
+///|
+test "gives_down: fixed-height list with shrinkable sibling keeps rest across resizes, opens and show" {
+  // resizes: fixed wrapper, auto wrapper, and direct fixed scroll_box
+  for source in ["fixed", "auto", "direct"] {
+    let h = signals::signal(100.0)
+    let seen = GvdSeen::new()
+    let clock = signals::ref_new(0.0)
+    let tree = Tree::new(fn(root : View) {
+      root.transitions_only()
+      gvd_under_head(root, fn(p) {
+        seen.set("box", p.box(fn(b : View) {
+          b.box(fn(x : View) { x.height(fn() { Some(h.get()) }).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+          if source == "direct" {
+            gvd_list(b, seen, "list", 20, fill=false)
+            if seen.view("list") is Some(l) { l.height(400.0) |> ignore }
+          } else {
+            b.box(fn(x : View) {
+              if source == "fixed" { x.height(400.0) |> ignore }
+              gvd_list(x, seen, "list", 20)
+            }) |> ignore
+          }
+        }))
+      })
+    }, time=fn() { clock.v })
+    tree.frame(400.0, 600.0, now=0.0)
+    clock.v = 1000.0
+    tree.frame(400.0, 600.0, now=1000.0)
+    tree.event(clock.v, fn() {
+      transition(fn() {
+        if seen.view("box") is Some(b) { b.resizes(spec=(320.0, fn(k) { k })) |> ignore }
+        h.set(180.0)
+      })
+    })
+    for i in 0..<24 {
+      clock.v = 1000.0 + i.to_double() * 16.0
+      tree.frame(400.0, 600.0, now=clock.v)
+      gvd_check(gvd_near(seen.tall("box"), 456.0) && tree.scroll_faults().is_empty(), "\{source} frame \{i}: \{seen.tall("box")}")
+    }
+    tree.dispose()
+  }
+  // opens closing -> opening reversal with fixed-400 wrapper
+  let share = signals::signal(1.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    gvd_under_head(root, fn(p) {
+      seen.set("box", p.box(fn(b : View) {
+        b.opens(fn() { Some(share.get()) })
+        b.box(fn(x : View) { x.height(180.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+        b.box(fn(x : View) { x.height(400.0); gvd_list(x, seen, "list", 20) }) |> ignore
+      }))
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i, k in [1.0, 0.88, 0.8, 0.81, 0.9, 0.98, 1.0] {
+    let t = 1000.0 + i.to_double() * 16.0
+    tree.event(t, fn() { share.set(k) })
+    tree.frame(400.0, 600.0, now=t)
+    gvd_check(gvd_near(seen.tall("box"), 456.0 * k), "opens k=\{k}: \{seen.tall("box")}")
+  }
+  tree.dispose()
+  // show opening with fixed-400 wrapper and shrinkable header must not drop at the end
+  let on = signals::signal(false)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.show(fn() { on.get() }, fn(b : View) {
+        seen.set("branch", b)
+        b.box(fn(x : View) { x.height(180.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+        b.box(fn(x : View) { x.height(400.0); gvd_list(x, seen, "list", 20) }) |> ignore
+      })
+    })
+  }, fn() { on.set(true) }, ["branch"])
+  gvd_goes("show with fixed list and shrinkable header", gvd_of(way, 0), 0.0, 456.0)
+}
+
+///|
+test "gives_down: opens updated before first layout or from closed 0 does not invert" {
+  for mode in ["twice", "event", "signal", "shorter"] {
+    let share = signals::signal(1.0)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        seen.set("box", p.box(fn(b : View) {
+          b.clips(true)
+          match mode {
+            "twice" => b.opens(1.0).opens(0.9) |> ignore
+            "shorter" => b.opens(0.95).opens(0.9) |> ignore
+            _ => b.opens(fn() { Some(share.get()) }) |> ignore
+          }
+          gvd_list(b, seen, "list", 20)
+        }))
+      })
+    })
+    if mode == "event" { tree.event(0.0, fn() { share.set(0.9) }) }
+    if mode == "signal" { share.set(0.9) }
+    tree.frame(400.0, 600.0, now=0.0)
+    gvd_check(gvd_near(seen.tall("box"), 410.4) && tree.scroll_faults().is_empty(), "\{mode}: \{seen.tall("box")}")
+    if mode == "event" {
+      tree.event(1016.0, fn() { share.set(0.91) })
+      tree.frame(400.0, 600.0, now=1016.0)
+      gvd_check(gvd_near(seen.tall("box"), 414.96), "rising after event: \{seen.tall("box")}")
+    }
+    tree.dispose()
+  }
+  // closed at 0 -> transient 1.0 -> 0.9 before next frame must open to 410.4, not close at 540
+  let part = signals::signal(0.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    gvd_under_head(root, fn(p) {
+      seen.set("box", p.box(fn(b : View) {
+        b.clips(true).opens(fn() { Some(part.get()) })
+        gvd_list(b, seen, "list", 20)
+      }))
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.event(1001.0, fn() { part.set(1.0) })
+  tree.event(1002.0, fn() { part.set(0.9) })
+  tree.frame(400.0, 600.0, now=1016.0)
+  gvd_check(gvd_near(seen.tall("box"), 410.4) && tree.scroll_faults().is_empty(), "transient 0->1->0.9: \{seen.tall("box")}")
+  tree.dispose()
+}
+
+///|
+test "gives_down: by_room removing last list re-lays out same frame and unrelated column stays at 2 layouts" {
+  // Removing last list via by_room updates immediately (both frame() and laid_place_now()) with clean root
+  for read_now in [false, true] {
+    let width = signals::signal(400.0)
+    let part = signals::signal(0.0)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        if read_now { p.width(fn() { Some(width.get()) }) |> ignore }
+        seen.set("box", p.box(fn(b : View) {
+          b.opens(fn() { Some(part.get()) })
+          b.box(fn(x : View) { x.height(550.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore
+          b.by_room(fn(q : View, r : Room) {
+            q.show(fn() { r.width() > 350.0 }, fn(x : View) { gvd_list(x, seen, "list", 20) }, at_once=true)
+          }) |> ignore
+        }))
+      })
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    tree.event(1000.0, fn() { part.set(0.5) })
+    tree.frame(400.0, 600.0, now=1000.0)
+    gvd_check(gvd_near(seen.tall("box"), 228.0), "initial 228")
+    if read_now {
+      tree.event(1016.0, fn() { width.set(300.0) })
+      let h_now = match seen.view("box") { Some(b) => b.laid_place_now().3; None => -1.0 }
+      gvd_check(gvd_near(h_now, 275.0), "laid_place_now after by_room removal: \{h_now}")
+      tree.frame(400.0, 600.0, now=1016.0)
+    } else {
+      tree.frame(300.0, 600.0, now=1016.0)
+    }
+    gvd_check(gvd_near(seen.tall("box"), 275.0) && !tree.nodes[0].flex.dirty() && !tree.layout_due,
+      "read_now=\{read_now} h=\{seen.tall("box")} dirty=\{tree.nodes[0].flex.dirty()}")
+    tree.dispose()
+  }
+  // Unrelated second column by_room changing every frame must not add extra layouts beyond 2/frame
+  let share = signals::signal(0.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.fill().row(true)
+      r.box(fn(p : View) {
+        p.width(140.0)
+        gvd_block(p, 100.0)
+        seen.set("box", p.box(fn(b : View) {
+          b.opens(fn() { Some(share.get()) })
+          gvd_list(b, seen, "list", 20)
+        }))
+      }) |> ignore
+      r.box(fn(q : View) {
+        q.fill()
+        q.by_room(fn(held : View, room : Room) {
+          held.box(fn(x : View) { x.height(fn() { Some(room.width() / 3.0) }).ground(gvd_ink) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i in 1..<11 {
+    let t = 1000.0 + i.to_double() * 16.0
+    let before = tree.laids
+    let k = i.to_double() * 0.05
+    tree.event(t, fn() { share.set(k) })
+    tree.frame(400.0 + i.to_double(), 600.0, now=t)
+    gvd_check(tree.laids - before <= 2 && gvd_near(seen.tall("box"), k * 500.0),
+      "frame \{i}: laids=\{tree.laids - before}, h=\{seen.tall("box")}")
+  }
+  tree.dispose()
 }

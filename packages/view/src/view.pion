@@ -930,8 +930,8 @@ pub struct Tree {
   mut measuring : Bool
   // (all of it laid out as something that comes has come, for how tall that rests: Tree::rests_said)
   mut resting : Bool
-  // (bumped when View::by_room changes its content during layout, so rests_after_rooms can recompute in the same frame)
-  mut room_changes : Int
+  // (View::by_room nodes whose content changed during layout while on_ways is non-empty, for rests_after_rooms)
+  room_changed : Array[Int]
   // (what comes or goes, or opens by a share of what it holds (View::opens), each from when it set out: those that are there
   // let go of as they are read, Tree::ways_now)
   on_ways : Array[OnWay]
@@ -1694,7 +1694,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     walk_from: -1,
     measuring: false,
     resting: false,
-    room_changes: 0,
+    room_changed: [],
     on_ways: [],
     binding_reading: -1,
     alone_due: [],
@@ -3294,7 +3294,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.retired_slots = 0
   self.scrolls_at.clear()
   self.on_ways.clear()
-  self.room_changes = 0
+  self.room_changed.clear()
   self.slides_at.clear()
   self.slides_placed.clear()
   self.reused_slots.clear()
@@ -9989,9 +9989,10 @@ fn Tree::measured_now(self : Tree) -> Unit {
       current_tree_room_ref.v = self.room_some()
       let g = flex::computes() + 1
       self.rests_said() |> ignore
-      let room_before = self.room_changes
+      let room_before = self.room_changed.length()
       self.alone_laid_out()
       if !self.nodes[0].is_live() {
+        self.room_changed.truncate(room_before)
         current_tree_room_ref.v = prev_room
         self.measuring = false
         return
@@ -10004,8 +10005,8 @@ fn Tree::measured_now(self : Tree) -> Unit {
         self.room_depth += 1
         flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
         self.rooms_after_layout(0, -1)
-        self.rests_after_rooms(room_before, self.last_w, self.last_h)
       }
+      self.rests_after_rooms(room_before, self.last_w, self.last_h)
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
       self.besides_widened_now()
       current_tree_room_ref.v = prev_room
@@ -20792,9 +20793,12 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     } else {
       let g = flex::computes() + 1
       self.rests_said() |> ignore
-      let room_before = self.room_changes
+      let room_before = self.room_changed.length()
       self.alone_laid_out()
-      guard self.nodes[0].is_live() else { return }
+      guard self.nodes[0].is_live() else {
+        self.room_changed.truncate(room_before)
+        return
+      }
       let root = self.nodes[0].flex
       if root.dirty() || !root.p_ok() || root.p_kw() != w || root.p_kh() != h {
         self.work.computes = self.work.computes + 1
@@ -20803,8 +20807,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         self.room_depth += 1
         flex::compute(root, width=w, height=h, round=false, reuse=true)
         self.rooms_after_layout(0, -1)
-        self.rests_after_rooms(room_before, w, h)
       }
+      self.rests_after_rooms(room_before, w, h)
       if self.walk_from >= 0 && self.walk_from < g {
         self.walk_from
       } else {
