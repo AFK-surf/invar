@@ -342,7 +342,7 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                     errors.append("ci.yml:macos-arm64 exact-CAS branch must not run a warmup")
                 test_slices = (
                     ("stage1", '"${STAGE1_ARGS[@]}"', "1 --run-jobs 2"),
-                    ("film", "--pkg film", 2),
+                    ("film", "--pkg film", "2 --run-jobs 1"),
                     ("rest", '"${REST_ARGS[@]}"', "1 --run-jobs 2"),
                 )
                 exact_launches = []
@@ -949,10 +949,12 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             cases.append(("macOS updater_cli awaited before the other slices", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('            wait "$UPDATER_PID" || RC=$?\n', "", 1)
             cases.append(("macOS updater_cli result dropped", {**workflows, "ci.yml": broken}))
-            film = "timed_test film python3 scripts/invar test --jobs 2 --pkg film"
+            film = "timed_test film python3 scripts/invar test --jobs 2 --run-jobs 1 --pkg film"
             for branch, pos in (("exact", ci_text.find(film, start)), ("cold", ci_text.rfind(film, start))):
                 broken = ci_text[:pos] + ci_text[pos:].replace(film, film.replace("--jobs 2", "--jobs 1"), 1)
                 cases.append((f"macOS {branch}-CAS film serialized", {**workflows, "ci.yml": broken}))
+                broken = ci_text[:pos] + ci_text[pos:].replace(" --run-jobs 1", "", 1)
+                cases.append((f"macOS {branch}-CAS film tests in two processes", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
             cases.append(("macos-arm64 exact-CAS branch --no-run reintroduced", {**workflows, "ci.yml": broken}))
             for part in ("stage1", "rest"):

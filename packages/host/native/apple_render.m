@@ -8,7 +8,11 @@
 #include "frame_snap_ids.h"
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <time.h>
+#include <unistd.h>
 #include <zlib.h>
 #include "present_settle.h"
 #include "gpu3d_exec.h"
@@ -4264,6 +4268,45 @@ void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
   layer_destroy_hook = fn;
 }
 
+static void mb_gpu_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void mb_gpu_log(NSString *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+  va_end(ap);
+  NSLog(@"%@", msg);
+  const char *path = invar_getenv("INVAR_GPU_LOG_FILE");
+  if (!path || !path[0]) return;
+  const char *utf8 = msg.UTF8String;
+  if (!utf8) return;
+  int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  if (fd < 0) return;
+  size_t len = strlen(utf8);
+  char buf[1024];
+  if (len < sizeof(buf)) {
+    memcpy(buf, utf8, len);
+    buf[len] = '\n';
+    size_t off = 0;
+    while (off < len + 1) {
+      ssize_t n = write(fd, buf + off, (len + 1) - off);
+      if (n > 0) off += (size_t)n;
+      else if (n < 0 && errno == EINTR) continue;
+      else break;
+    }
+  } else {
+    size_t off = 0;
+    while (off < len) {
+      ssize_t n = write(fd, utf8 + off, len - off);
+      if (n > 0) off += (size_t)n;
+      else if (n < 0 && errno == EINTR) continue;
+      else break;
+    }
+    char nl = '\n';
+    while (write(fd, &nl, 1) < 0 && errno == EINTR) {}
+  }
+  close(fd);
+}
+
 // Copies `phys_w` x `phys_h` top-down 8-bit pixels (`row_bytes` apart) into layer `layer_id` as BGRA8, swapping
 // channels 0 and 2 when `swap_rb` (RGBA in); alpha is copied as given. A float16 layer is refused when `keep_f16_out`.
 // An 8-bit layer of the same size with a mip chain keeps it, made again from the pixels (`keep_mips`).
@@ -4296,7 +4339,10 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
       tex = mb_new_tex(td);
       made = YES;
     }
-    if (!tex) return 0;
+    if (!tex) {
+      mb_gpu_log(@"invar gpu: layer %d upload failed: texture %d x %d nil", layer_id, phys_w, phys_h);
+      return 0;
+    }
     size_t dst_bpr = (size_t)phys_w * 4u;
     size_t total_bytes = dst_bpr * (size_t)phys_h;
     id<MTLBuffer> staging = nil;
@@ -4322,10 +4368,20 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
         }
       }
     }
+    if (!staging) {
+      mb_gpu_log(@"invar gpu: layer %d upload failed: staging buffer %zu bytes nil", layer_id, total_bytes);
+      return 0;
+    }
     id<MTLCommandBuffer> cb = [queue commandBuffer];
-    if (!staging || !cb) return 0;
+    if (!cb) {
+      mb_gpu_log(@"invar gpu: layer %d upload failed: command buffer nil", layer_id);
+      return 0;
+    }
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-    if (!bl) return 0;
+    if (!bl) {
+      mb_gpu_log(@"invar gpu: layer %d upload failed: blitCommandEncoder nil", layer_id);
+      return 0;
+    }
     if (made) {
       layer_table_used = 1;
       if (!tex_set(&layer_texs, layer_id, tex)) {
@@ -4346,6 +4402,12 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
     [bl endEncoding];
     tex.label = label;
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      if (done.status != MTLCommandBufferStatusCompleted) {
+        mb_gpu_log(@"invar gpu: layer %d upload failed: command buffer status %lu: %@", layer_id,
+                   (unsigned long)done.status, done.error);
+      }
+    }];
     [cb commit];
     slots_invalidate_layer(layer_id);
     shown_forget_all();
@@ -4415,11 +4477,22 @@ int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len)
     td.storageMode = MTLStorageModeShared;
 #endif
     id<MTLTexture> staging = mb_new_tex(td);
-    if (!staging) return 0;
+    if (!staging) {
+      mb_gpu_log(@"invar gpu: layer %d not read back: staging texture %d x %d format %lu nil", layer_id, w, h,
+                 (unsigned long)fmt);
+      return 0;
+    }
 
     id<MTLCommandBuffer> cb = [queue commandBuffer];
-    if (!cb) return 0;
+    if (!cb) {
+      mb_gpu_log(@"invar gpu: layer %d not read back: command buffer nil", layer_id);
+      return 0;
+    }
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    if (!bl) {
+      mb_gpu_log(@"invar gpu: layer %d not read back: blitCommandEncoder nil", layer_id);
+      return 0;
+    }
     [bl copyFromTexture:src
               sourceSlice:0
               sourceLevel:0
@@ -4438,8 +4511,8 @@ int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len)
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status != MTLCommandBufferStatusCompleted) {
-      NSLog(@"invar gpu: layer %d not read back: command buffer status %lu: %@", layer_id, (unsigned long)cb.status,
-            cb.error);
+      mb_gpu_log(@"invar gpu: layer %d not read back: command buffer status %lu: %@", layer_id, (unsigned long)cb.status,
+                 cb.error);
       return 0;
     }
 
