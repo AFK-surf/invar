@@ -255,6 +255,56 @@ test "asked again: laid out again, something in it changed or its room another, 
 }
 
 ///|
+/// Much of `n`'s tree scrolling down, every die thrown from `seed`.
+fn again_scrolls(n : Node, seed : Array[Int]) -> Unit {
+  seed[0] = (seed[0] * 1103 + 12289) % 1000003
+  let die = seed[0] / 7
+  if n.kid_count() > 0 && die % 3 == 0 {
+    n.set_style_direction(FlexDirection::Column)
+    n.set_style_overflow(Overflow::Scroll)
+    n.set_room(true)
+  }
+  if die % 5 == 1 { n.set_style_height(Dim::Auto) }
+  for i in 0..<n.kid_count() {
+    again_scrolls(n.kid_at(i), seed)
+  }
+}
+
+///|
+/// Whether something in `n`'s tree gave way as it was laid out last, for what scrolls in it.
+fn again_gave(n : Node) -> Bool {
+  let mut gave = known(n.style.come_style().come_rest)
+  for i in 0..<n.kid_count() {
+    if again_gave(n.kid_at(i)) { gave = true }
+  }
+  gave
+}
+
+///|
+test "asked again: with much that scrolls down, some of it giving way, asked again and laid out again are as from nothing" {
+  let seen : Array[Int] = [0, 0, 0]
+  let rooms : Array[Double] = [undef, 30.0, 80.0, 140.0, 300.0]
+  let mut gave = 0
+  for k in 4000..<5000 {
+    let cb = (rooms[(k / 25) % 5], rooms[(k / 125) % 5])
+    let make = fn() -> Node {
+      let n = again_tree([k * 97 + 11], 3)
+      again_scrolls(n, [k * 131 + 7])
+      n
+    }
+    let (w, h) = ([200.0, 30.0, 80.0, 140.0, 300.0][k % 5], rooms[(k / 5) % 5])
+    let wrong = again_wrong(make, rooms[k % 5], h, cb, seen)
+    again_check(wrong == "", "\{k}: " + wrong)
+    let wrong = again_wrong_later(make, w, h)
+    again_check(wrong == "", "\{k}: " + wrong)
+    let n = make()
+    compute(n, width=w, height=h, round=false)
+    if again_gave(n) { gave += 1 }
+  }
+  again_check(gave > 50 && seen[2] > 50, "something gave way in \{gave}, kept as big in \{seen[2]}")
+}
+
+///|
 test "asked again: what reads the width or the height it was not given is worked out again at it" {
   let seen : Array[Int] = [0, 0, 0]
   // words on their way along a row: of no width yet, and of none as tall as each on a line of its own

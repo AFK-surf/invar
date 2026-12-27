@@ -1,0 +1,291 @@
+import "signals"
+import "utf16"
+
+// Trees made at random of blocks, lists that scroll down, boxes, rows and shows, their shows told on and off, some while
+// others are on their way, looked at a millisecond at a time: nothing that is seen steps, and once every way is over each is
+// laid out as in the same tree made so.
+
+/// Something of a random tree: a block `size` tall, a list of `size` rows, a box or a row of `kids`, or a show of them
+/// while its toggle holds.
+struct GvrNode {
+  id : Int
+  kind : Int
+  size : Int
+  toggle : Int
+  kids : Array[GvrNode]
+  /// What more is said of it, "" nothing (GvrDice::says).
+  says : String
+}
+
+let gvr_block : Int = 0
+let gvr_list : Int = 1
+let gvr_box : Int = 2
+let gvr_row : Int = 3
+let gvr_show : Int = 4
+
+struct GvrDice {
+  seed : Int
+  more : Bool
+  mut s : Int64
+  mut ids : Int
+  mut toggles : Int
+}
+
+fn GvrDice::roll(self : GvrDice, n : Int) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  ((self.s >> 33) & 0x3FFFFFFFL).to_int() % n
+}
+
+fn GvrDice::node(self : GvrDice, kind : Int, size : Int, toggle : Int, kids : Array[GvrNode]) -> GvrNode {
+  self.ids = self.ids + 1
+  GvrNode::{ id: self.ids - 1, kind, size, toggle, kids, says: self.says(kind, toggle, self.ids - 1) }
+}
+
+/// What more is said of node `id`: a list or a box to give way in nothing, a list to grow by nothing or to have a least
+/// height, a box to open by a share that follows toggle N, a show to be told by toggle N, not its own.
+fn GvrDice::says(self : GvrDice, kind : Int, toggle : Int, id : Int) -> String {
+  if !self.more { return "" }
+  let mut x = self.seed.to_int64() * 1000003L + id.to_int64() * 7919L + 12345L
+  x = (x ^ (x >> 13)) * 2654435761L
+  x = (x ^ (x >> 17)) * 6364136223846793005L
+  let salt = 1 + ((x >> 33) & 0xFFFFFL).to_int()
+  match (kind, salt % 7) {
+    (1, 1) | (2, 1) | (2, 2) => "rigid"
+    (1, 2) => "least"
+    (1, 3) | (1, 4) => "plain"
+    (2, 3) | (2, 4) => "opens \{salt / 7}"
+    (4, _) if salt % 4 == 1 && toggle > 0 => "as \{toggle - 1}"
+    _ => ""
+  }
+}
+
+fn GvrDice::kids(self : GvrDice, deep : Int) -> Array[GvrNode] {
+  let out : Array[GvrNode] = []
+  for _ in 0..<1 + self.roll(3) { out.push(self.any(deep)) }
+  out
+}
+
+fn GvrDice::any(self : GvrDice, deep : Int) -> GvrNode {
+  let r = self.roll(100)
+  if r < 30 || deep <= 0 {
+    if self.roll(3) == 0 { self.node(gvr_list, 1 + self.roll(20), -1, []) } else { self.node(gvr_block, 40 + 10 * self.roll(12), -1, []) }
+  } else if r < 45 {
+    self.node(gvr_list, 1 + self.roll(20), -1, [])
+  } else if r < 60 {
+    self.node(gvr_box, 0, -1, self.kids(deep - 1))
+  } else if r < 68 {
+    self.node(gvr_row, 0, -1, self.kids(deep - 1))
+  } else {
+    let t = self.toggles
+    self.toggles = self.toggles + 1
+    self.node(gvr_show, 0, t, self.kids(deep - 1))
+  }
+}
+
+fn GvrNode::said(self : GvrNode) -> String {
+  let kids : Array[String] = []
+  for k in self.kids { kids.push(k.said()) }
+  let held = kids.join(" ")
+  let says = if self.says == "" { "" } else { "(\{self.says})" }
+  match self.kind {
+    0 => "\{self.id}:block\{self.size}"
+    1 => "\{self.id}:list\{self.size}\{says}"
+    2 => "\{self.id}:box\{says}[\{held}]"
+    3 => "\{self.id}:row[\{held}]"
+    _ => "\{self.id}:show\{self.toggle}\{says}[\{held}]"
+  }
+}
+
+/// The number at the end of what it says.
+fn GvrNode::which(self : GvrNode) -> Int {
+  let mut n = 0
+  for c in utf16::scalars(self.says) { if c >= '0' && c <= '9' { n = n * 10 + c.to_int() - 48 } }
+  n
+}
+
+fn GvrNode::make(self : GvrNode, v : View, on : Array[signals::Signal[Bool]], shares : Array[signals::Signal[Option[Double]]], seen : Array[Option[View]]) -> Unit {
+  let inside = fn(b : View) { for k in self.kids { k.make(b, on, shares, seen) } }
+  match self.kind {
+    0 => { seen[self.id] = Some(v.box(fn(b : View) { b.height(self.size.to_double()).rigid().ground(0x336699FFL) |> ignore })) }
+    1 => {
+      let list = v.scroll_box(fn(body : View) {
+        body.box(fn(b : View) { b.height(self.size.to_double() * 60.0).rigid().ground(0x336699FFL) |> ignore }) |> ignore
+      }, fill=self.says != "rigid" && self.says != "plain")
+      if self.says == "rigid" { list.rigid() |> ignore }
+      if self.says == "least" { list.min_height(100.0) |> ignore }
+      seen[self.id] = Some(list)
+    }
+    2 => {
+      seen[self.id] = Some(v.box(fn(b : View) {
+        if self.says == "rigid" { b.rigid() |> ignore } else if self.says != "" { b.clips(true).opens(shares[self.which() % shares.length()]) |> ignore }
+        inside(b)
+      }))
+    }
+    3 => {
+      seen[self.id] = Some(v.box(fn(r : View) {
+        r.row(true)
+        for k in self.kids {
+          r.box(fn(c : View) {
+            c.width(80.0).rigid()
+            k.make(c, on, shares, seen)
+          }) |> ignore
+        }
+      }))
+    }
+    _ => {
+      let told_by = if self.says == "" { self.toggle } else { self.which() }
+      v.show(fn() { on[told_by].get() }, fn(b : View) {
+        seen[self.id] = Some(b)
+        inside(b)
+      })
+    }
+  }
+}
+
+/// Where the top and the foot of `v` are seen in the window, cut by what cuts it on its way up (its foot no lower than its
+/// top: none of it seen), and how tall it is laid out, less than nothing where it is not there.
+fn gvr_seen(tree : Tree, v : Option[View]) -> (Double, Double, Double) {
+  guard v is Some(v) && v.live() is Some(n) else { return (0.0, 0.0, -1.0) }
+  let mut top = 0.0
+  let mut foot = n.flex.height
+  let mut i = v.at
+  while i >= 0 {
+    let m = tree.nodes[i]
+    if !m.slot() {
+      if m.look.clips() || i == 0 {
+        if top < 0.0 { top = 0.0 }
+        if foot > m.flex.height { foot = m.flex.height }
+      }
+      top = top + m.flex.top
+      foot = foot + m.flex.top
+    }
+    i = m.parent()
+  }
+  (top, foot, n.flex.height)
+}
+
+fn gvr_look(tree : Tree, seen : Array[Option[View]]) -> Array[(Double, Double, Double)] {
+  let out : Array[(Double, Double, Double)] = []
+  for v in seen { out.push(gvr_seen(tree, v)) }
+  out
+}
+
+fn gvr_far(a : (Double, Double, Double), b : (Double, Double, Double)) -> Double {
+  let top = (a.0 - b.0).abs()
+  let foot = (a.1 - b.1).abs()
+  if top > foot { top } else { foot }
+}
+
+/// The tree of `seed`, `more` said of what is in it: what is wrong with it as its shows are told on and off; empty where
+/// nothing is.
+fn gvr_run(seed : Int, more : Bool) -> String {
+  let dice = GvrDice::{ seed, more, s: seed.to_int64() * 7919L + 17L, ids: 0, toggles: 0 }
+  for _ in 0..<5 { dice.roll(2) |> ignore }
+  let kids : Array[GvrNode] = []
+  for _ in 0..<2 + dice.roll(3) { kids.push(dice.any(3)) }
+  if dice.toggles == 0 || dice.toggles > 7 { return "" }
+  let panel = dice.roll(4) == 0
+  let on : Array[signals::Signal[Bool]] = []
+  for _ in 0..<dice.toggles { on.push(signals::signal(dice.roll(2) == 0)) }
+  let first = dice.roll(dice.toggles)
+  let next = dice.roll(dice.toggles)
+  let later = 20 + dice.roll(300)
+  let again = dice.roll(3) != 0
+  // (how much of what it holds a box that opens by toggle N shows: all or none at first)
+  let shares : Array[signals::Signal[Option[Double]]] = []
+  for x in on { shares.push(signals::signal(if x.untracked() { Option::None } else { Some(0.0) })) }
+  let build = fn(seen : Array[Option[View]]) {
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        if panel { p.over(true, edges=(Some(0.0), Some(0.0), None, None)).max_height(500.0).clips(true) |> ignore } else { p.fill().clips(true) |> ignore }
+        for k in kids { k.make(p, on, shares, seen) }
+      }) |> ignore
+    }
+  }
+  let blank = fn() {
+    let out : Array[Option[View]] = []
+    for _ in 0..<dice.ids { out.push(Option::None) }
+    out
+  }
+  let clock = signals::ref_new(0.0)
+  let seen = blank()
+  let tree = Tree::new(build(seen), time=fn() { clock.v })
+  tree.frame(400.0, 600.0, now=clock.v)
+  clock.v = 1000.0
+  tree.frame(400.0, 600.0, now=clock.v)
+  let flip = fn(i : Int) { tree.event(clock.v, fn() { transition(fn() { on[i].set(!on[i].untracked()) }) }) }
+  let mut was = gvr_look(tree, seen)
+  let mut said = ""
+  for i in 0..<later + 900 {
+    if i == 0 { flip(first) }
+    if i == later && again { flip(next) }
+    if more {
+      tree.event(clock.v, fn() {
+        for j in 0..<shares.length() {
+          let was = shares[j].untracked()
+          let share = was.unwrap_or(1.0) + (if on[j].untracked() { 0.004 } else { -0.004 })
+          let next = if share >= 1.0 { Option::None } else if share <= 0.0 { Some(0.0) } else { Some(share) }
+          if next != was { shares[j].set(next) }
+        }
+      })
+    }
+    tree.frame(400.0, 600.0, now=clock.v)
+    clock.v = clock.v + 1.0
+    let now = gvr_look(tree, seen)
+    if said == "" {
+      for id in 0..<now.length() {
+        // (what is not seen before or after: as much of it as is seen the other time)
+        let s0 = was[id].2 >= 0.0 && was[id].1 > was[id].0
+        let s1 = now[id].2 >= 0.0 && now[id].1 > now[id].0
+        let step = if s0 && s1 { gvr_far(was[id], now[id]) } else if s1 { now[id].1 - now[id].0 } else if s0 { was[id].1 - was[id].0 } else { 0.0 }
+        if step > 16.0 {
+          said = "\{id} steps \{step} at \{i}: seen \{was[id].0}..\{was[id].1}, then \{now[id].0}..\{now[id].1}"
+          break
+        }
+      }
+    }
+    was = now
+  }
+  // (as the same tree made with its shows as they are now)
+  let anew = blank()
+  let still = Tree::new(build(anew))
+  still.frame(400.0, 600.0, now=0.0)
+  still.frame(400.0, 600.0, now=2000.0)
+  let rests = gvr_look(still, anew)
+  for id in 0..<rests.length() {
+    if said == "" && rests[id].2 >= 0.0 && (gvr_far(was[id], rests[id]) > 0.01 || (was[id].2 - rests[id].2).abs() > 0.01) {
+      said = "\{id} comes to rest \{was[id].0}..\{was[id].1}, made so \{rests[id].0}..\{rests[id].1}"
+    }
+  }
+  tree.dispose()
+  still.dispose()
+  if said == "" { return "" }
+  let whole : Array[String] = []
+  for k in kids { whole.push(k.said()) }
+  let ons : Array[String] = []
+  for i in 0..<on.length() { ons.push("\{i}=\{if on[i].untracked() { "on" } else { "off" }}") }
+  "seed \{seed}: \{said}\n    \{if panel { "panel " } else { "" }}\{whole.join(" ")}\n    toggle \{first} at 0\{if again { ", toggle \{next} at \{later}" } else { "" }}; at the end \{ons.join(" ")}"
+}
+
+fn gvr_right(seeds : Array[Int], more : Bool) -> Unit {
+  let wrong : Array[String] = []
+  for seed in seeds {
+    let said = gvr_run(seed, more)
+    if said != "" { wrong.push(said) }
+  }
+  if !wrong.is_empty() { panic("\{wrong.length()} of \{seeds.length()} wrong:\n" + wrong.join("\n")) }
+}
+
+test "gives_down: trees made at random, nothing that is seen steps, and all of it rests as made so" {
+  let seeds : Array[Int] = []
+  for seed in 0..<60 { seeds.push(seed) }
+  // (and those with something let go while what came before it is on its way: beside it, in another cell of a row, round it)
+  for seed in [291, 335, 400, 459, 490, 642] { seeds.push(seed) }
+  gvr_right(seeds, false)
+}
+
+// (each of them goes wrong without one of the rules of what gives way)
+test "gives_down: such trees with boxes that give way in nothing or open by a share, and more kinds of lists" {
+  gvr_right([167, 196, 223, 335, 368, 400, 459, 485, 490, 497, 595, 626, 642, 688, 778, 1237, 1297, 1351, 1421], true)
+}

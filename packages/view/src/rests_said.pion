@@ -1,0 +1,247 @@
+import "flex"
+
+// How tall what comes down rests, told it before it is laid out on its way. What holds something that scrolls down is as
+// tall as its room lets it be (flex's last_resort_down), and while things come and go the room beside them is not the one
+// it rests in: gone by that, it would set out for one height and jump to another on its way. Found by the layout itself, no
+// rule of its own beside it: all of it laid out as it will be when that has come, before it is laid out as it is.
+
+///|
+/// Something on its way down a column (View::comes) or open by a share of what it holds (View::opens): when it set out, when
+/// it is there (no number: not known) and whether it goes to nothing; `due`: it comes, and something in it scrolls down. The
+/// rest is where it is, kept while it is put elsewhere for a layout (flex's come_*, and its share), and how tall it rests.
+struct OnWay {
+  id : NodeId
+  mut at : Double
+  mut goes : Bool
+  mut ends : Double
+  mut due : Bool
+  mut from : Double
+  mut now : Double
+  mut share : Double
+  mut rest : Double
+}
+
+///|
+fn OnWay::new(id : NodeId, at : Double, goes~ : Bool = false) -> OnWay {
+  let none = 0.0 / 0.0
+  OnWay::{ id, at, goes, ends: none, due: false, from: none, now: none, share: none, rest: none }
+}
+
+///|
+/// Node `at` to be open by `share` of what it holds (View::opens): on its way while that is neither none nor all of it;
+/// closing as it comes to less, and then open no taller than its room let it be as it set out.
+fn Tree::opens_on_way(self : Tree, at : Int, share : Double) -> Unit {
+  let n = self.nodes[at]
+  let was = n.flex.style.content_share()
+  guard share != was else { return }
+  let goes = !(share > was)
+  let id = NodeId::{ at, gen: n.gen() }
+  for w in self.on_ways {
+    if w.id == id {
+      w.goes = goes
+      return
+    }
+  }
+  self.on_ways.push(OnWay::new(id, self.cause_now(), goes=goes))
+  if goes { n.flex.style_mut().come_mut().come_rest = if self.gave_way(at) { n.flex.height } else { 0.0 / 0.0 } }
+}
+
+///|
+/// Whether node `at` is less tall than what it holds for want of room, as it was laid out last: it, or a box round it, gave
+/// way (flex's last_resort_down says how tall on it).
+fn Tree::gave_way(self : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i >= 0 {
+    let n = self.nodes[i]
+    // (no number, nearer to nothing: not told one)
+    if (n.flex.style.come_style().come_rest - n.flex.height).abs() < 0.01 {
+      return true
+    }
+    i = n.parent()
+  }
+  false
+}
+
+///|
+/// Before a layout: each box that comes round something that scrolls down told how tall it rests (flex's come_rest), where
+/// its room lets it be no taller. That is how tall it comes out with all that set out no later than it as that will be once
+/// this one is there, and all that set out later as it is now: so its way goes to one height whatever else is under way,
+/// with no step in it as something more sets out, nor as it is there and laid out beside what is still coming. The last
+/// to set out first, then the last to be there: what is laid out as on its way in the others' has been told by then.
+/// Nothing while no such box is on its way, all but always.
+fn Tree::rests_said(self : Tree) -> Unit {
+  if self.on_ways.is_empty() {
+    return
+  }
+  let ways = self.ways_now()
+  let mut told = false
+  for _ in ways {
+    guard last_due(ways) is Some(last) else { break }
+    let (at, ends) = (last.at, last.ends)
+    self.laid_as_come(ways, at, ends)
+    // (one layout for all that set out together and are there together)
+    for w in ways {
+      if w.due && w.at == at && !(w.ends < ends || w.ends > ends) {
+        w.due = false
+        w.rest = if self.gave_way(w.id.at) { self.nodes[w.id.at].flex.height } else { 0.0 / 0.0 }
+      }
+    }
+    told = true
+  }
+  if told {
+    for w in ways { self.way_as_now(w) }
+  }
+}
+
+///|
+/// Of those due, the one that set out last, of several the one there last (one whose end is not known joins any of them).
+fn last_due(ways : Array[OnWay]) -> Option[OnWay] {
+  let mut last : Option[OnWay] = Option::None
+  for w in ways {
+    guard w.due else { continue }
+    if last is Some(l) && (w.at < l.at || (w.at == l.at && !(w.ends > l.ends || l.ends != l.ends))) {
+      continue
+    }
+    last = Some(w)
+  }
+  last
+}
+
+///|
+/// What is on its way in what is laid out from the root, each as it is now, `due` on those that come round something that
+/// scrolls down, each box between the two as tall as what it holds. Where none is due, none; what no longer is on its way
+/// is let go of.
+fn Tree::ways_now(self : Tree) -> Array[OnWay] {
+  let mut kept = 0
+  for i in 0..<self.on_ways.length() {
+    let w = self.on_ways[i]
+    guard self.alive_id(w.id) else { continue }
+    let n = self.nodes[w.id.at]
+    let st = n.flex.style
+    if n.coming() {
+      w.goes = st.come_style().come_to <= 0.0
+    } else if !(st.content_share() > 0.0 && st.content_share() < 1.0) {
+      continue
+    }
+    w.due = false
+    self.on_ways[kept] = w
+    kept += 1
+  }
+  self.on_ways.truncate(kept)
+  let mut due = false
+  self.scrolls_at.each(fn(at, s) {
+    let mut i = if s.across { -1 } else { at }
+    while i >= 0 {
+      let n = self.nodes[i]
+      let st = n.flex.style
+      if st.height_kind() != flex::LEN_AUTO {
+        break
+      }
+      if (n.coming() && !st.come_across()) || st.content_share() < 1.0 {
+        for w in self.on_ways {
+          if w.id.at == i && !w.goes {
+            w.due = true
+            due = true
+          }
+        }
+      }
+      if st.position() is flex::PositionType::Absolute {
+        break
+      }
+      i = n.parent()
+    }
+  })
+  let ways : Array[OnWay] = []
+  guard due else { return ways }
+  for w in self.on_ways {
+    guard self.held_from_root(w.id.at) else { continue }
+    let n = self.nodes[w.id.at]
+    let come = n.flex.style.come_style()
+    if n.coming() {
+      w.at = come.come_at
+      w.ends = come.come_ends
+    }
+    w.from = come.come_from
+    w.now = come.come_now
+    w.share = n.flex.style.content_share()
+    w.rest = come.come_rest
+    ways.push(w)
+  }
+  ways
+}
+
+///|
+/// `w` as it is now, told how tall it rests, to be laid out again from the root down to it.
+fn Tree::way_as_now(self : Tree, w : OnWay) -> Unit {
+  guard self.alive_id(w.id) else { return }
+  let st = self.nodes[w.id.at].flex.style_mut()
+  let come = st.come_mut()
+  come.come_from = w.from
+  come.come_now = w.now
+  come.come_rest = w.rest
+  st.set_content_share(w.share)
+  self.room_retry_path(w.id.at, 0)
+}
+
+///|
+/// All of it laid out as it will be when something that set out at `at` is there, at `ends` (rests_said).
+fn Tree::laid_as_come(self : Tree, ways : Array[OnWay], at : Double, ends : Double) -> Unit {
+  let mut going = false
+  for w in ways {
+    self.way_as_now(w)
+    let st = self.nodes[w.id.at].flex.style_mut()
+    let come = st.come_mut()
+    if w.at > at && !w.goes {
+      // (on its way, as it is now)
+      continue
+    }
+    if w.at <= at && w.ends > ends {
+      // (on its way still)
+      come.come_now = ends
+    } else if w.at <= at && w.goes {
+      // (gone)
+      if self.nodes[w.id.at].coming() { come.come_now = 1.0 / 0.0 } else { st.set_content_share(0.0) }
+    } else {
+      // (there, or not going yet)
+      come.come_now = 0.0 / 0.0
+      st.set_content_share(0.0 / 0.0)
+      if w.goes { going = true }
+    }
+  }
+  self.laid_resting()
+  if !going {
+    return
+  }
+  // (what goes, set out later: as much of how tall it would be there as is left of it now. As tall as it is now, it was
+  // laid out beside what had not come yet, and what comes would rest lower at once as it sets out)
+  for w in ways {
+    guard w.goes && w.at > at else { continue }
+    let tall = self.nodes[w.id.at].flex.height
+    let gave = self.gave_way(w.id.at)
+    // (gone before what came in it was there: that is no taller, once there, than its room would have let it be)
+    if gave && w.rest != w.rest { w.rest = if w.from > tall { w.from } else { tall } }
+    self.way_as_now(w)
+    let come = self.nodes[w.id.at].flex.style_mut().come_mut()
+    if come.come_from > 0.0 { come.come_from = tall }
+    come.come_rest = if gave { tall } else { 0.0 / 0.0 }
+  }
+  self.laid_resting()
+}
+
+///|
+/// Laid out only to be read (rests_said): nothing in it told the room it has.
+fn Tree::laid_resting(self : Tree) -> Unit {
+  self.resting = true
+  self.work.computes = self.work.computes + 1
+  self.laids = self.laids + 1
+  self.boxes_snapshot_prev()
+  self.room_depth += 1
+  flex::compute(self.nodes[0].flex, width=self.last_w, height=self.last_h, round=false, reuse=true)
+  self.resting = false
+  // (what was told nothing of its room in this one, to be told the one it has)
+  if self.rooms_reconcile() is Some(again) {
+    for id in again {
+      if self.alive_id(id) { self.room_retry_path(id.at, 0) }
+    }
+  }
+}

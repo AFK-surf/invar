@@ -1,0 +1,306 @@
+// A column too short for all it holds gives what scrolls down in one of its items less (last_resort_down): packages/view's
+// gives_down_test.pion has the rest of it.
+
+///|
+/// A box `tall` (none said: as tall as what it holds), holding those one under another.
+fn gd_box(tall : Option[Double], holds : Array[Node]) -> Node {
+  let n = Node::new()
+  if tall is Some(h) { n.style.set_height(Dim::Pt(h)) }
+  for k in holds { n.add(k) }
+  n
+}
+
+///|
+/// What scrolls down in `tall`, as View::scrolls makes it: it says nothing of how tall it is itself.
+fn gd_scrolls(tall : Double) -> Node {
+  let n = gd_box(None, [gd_box(Some(tall), [])])
+  n.style.set_overflow(Overflow::Scroll)
+  n.set_room(true)
+  n
+}
+
+///|
+/// One that shrinks to its room (View::scroll_box).
+fn gd_list(tall : Double) -> Node {
+  let n = gd_scrolls(tall)
+  n.style.shrink = 1.0
+  n.style.set_min_height(Dim::Pt(0.0))
+  n
+}
+
+///|
+/// A head of 30 over `list` in a box that says nothing.
+fn gd_panel(list : Node) -> Node {
+  gd_box(None, [gd_box(Some(30.0), []), gd_box(None, [list])])
+}
+
+///|
+/// `n`, said to give way in nothing.
+fn gd_rigid(n : Node) -> Node {
+  n.set_style_shrink(0.0, rigid=true)
+  n
+}
+
+///|
+/// Laid out in a column 200 tall, a head of 150 over it: 50 for `under`.
+fn gd_lay(under : Node) -> Unit {
+  compute(gd_box(None, [gd_box(Some(150.0), []), under]), width=100.0, height=200.0, round=false)
+}
+
+///|
+test "gives down: a column that scrolls itself gives its items all they come to" {
+  // (200 tall: a head of 150, and a box that holds 120 which scrolls)
+  for scrolls in [false, true] {
+    let list = gd_list(120.0)
+    let root = gd_box(None, [gd_box(Some(150.0), []), gd_box(None, [list])])
+    if scrolls { root.style.set_overflow(Overflow::Scroll) }
+    compute(root, width=100.0, height=200.0, round=false)
+    debug_assert(list.height == (if scrolls { 120.0 } else { 50.0 }), "it scrolls: \{scrolls}; its list is \{list.height} tall")
+  }
+}
+
+///|
+test "gives down: a box said to give way in nothing, and all in it, is asked nothing, whatever holds it" {
+  // in a plain box, with nothing else there that gives way: neither the list in it nor one that is said so itself
+  let a = gd_list(120.0)
+  gd_lay(gd_box(None, [gd_rigid(gd_box(None, [a]))]))
+  debug_assert(a.height == 120.0, "a list in a rigid box: \{a.height}")
+  let b = gd_rigid(gd_list(120.0))
+  gd_lay(gd_box(None, [b]))
+  debug_assert(b.height == 120.0, "a rigid list: \{b.height}")
+  // beside another list, which gives way alone
+  let c = gd_rigid(gd_list(120.0))
+  let d = gd_list(120.0)
+  gd_lay(gd_box(None, [c, d]))
+  debug_assert(c.height == 120.0 && d.height == 0.0, "a rigid list beside another: \{c.height}, \{d.height}")
+  let e = gd_list(20.0)
+  let f = gd_list(120.0)
+  gd_lay(gd_box(None, [gd_rigid(gd_box(None, [gd_box(Some(10.0), []), e])), f]))
+  debug_assert(e.height == 20.0 && f.height == 20.0, "a list under a head in a rigid box, beside another: \{e.height}, \{f.height}")
+}
+
+///|
+test "gives down: a box in whose flow nothing scrolls down that may be asked is asked nothing" {
+  // (a block of 60 that gives way by its shrink beside `it`: asked, it would be the one to give. The box they are in under
+  // a head, or a cell beside a list that is asked)
+  let beside = fn(what : String, it : Node, cell : Bool) {
+    let block = gd_box(Some(60.0), [])
+    block.style.shrink = 1.0
+    block.style.set_min_height(Dim::Pt(0.0))
+    let mut under = gd_box(None, [block, it])
+    if cell {
+      under = gd_box(None, [under, gd_list(120.0)])
+      under.style.set_direction(FlexDirection::Row)
+    }
+    gd_lay(under)
+    debug_assert(block.height == 60.0, "beside \{what}: \{block.height}")
+  }
+  beside("a block, in a row's cell", gd_box(Some(120.0), []), true)
+  beside("a list in a rigid box", gd_rigid(gd_box(None, [gd_list(120.0)])), false)
+  let over = gd_list(120.0)
+  over.style.set_position(PositionType::Absolute)
+  beside("a list laid over it", over, false)
+  let nowhere = gd_list(120.0)
+  nowhere.style.set_display(Display::DisplayNone)
+  beside("a list shown nowhere", nowhere, false)
+  // (as View::holds_whole makes it: cut to its room, it shows no more of what it holds however it is scrolled)
+  let whole = gd_box(None, [gd_box(Some(120.0), [])])
+  whole.style.set_overflow(Overflow::Scroll)
+  beside("what only lays out whole what it holds", whole, false)
+  debug_assert(whole.height == 120.0, "what lays out whole what it holds: \{whole.height}")
+}
+
+///|
+test "gives down: what scrolls down gives way itself, no lower than its least" {
+  let alone = gd_scrolls(300.0)
+  gd_lay(alone)
+  debug_assert(alone.height == 50.0, "under the head: \{alone.height}")
+  let held = gd_scrolls(300.0)
+  gd_lay(gd_box(None, [gd_box(Some(10.0), []), held]))
+  debug_assert(held.height == 40.0, "in a box under it, under a head of 10: \{held.height}")
+  let (cell, other) = (gd_scrolls(300.0), gd_scrolls(300.0))
+  let row = gd_box(None, [cell, other])
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::FlexStart)
+  gd_lay(row)
+  debug_assert(cell.height == 50.0 && other.height == 50.0, "a row's cells: \{cell.height}, \{other.height}")
+  // (what is under it, where it ends)
+  let (least, foot) = (gd_scrolls(300.0), gd_box(Some(10.0), []))
+  least.style.set_min_height(Dim::Pt(80.0))
+  compute(gd_box(None, [gd_box(Some(150.0), []), least, foot]), width=100.0, height=200.0, round=false)
+  debug_assert(least.height == 80.0 && foot.top == 230.0, "at least 80: \{least.height}, what is under it at \{foot.top}")
+}
+
+///|
+test "gives down: a row's cells and a box laid over come down to the height they have" {
+  for over in [false, true] {
+    for rigid in [false, true] {
+      let list = gd_list(300.0)
+      let cell = gd_panel(list)
+      if rigid { gd_rigid(cell) |> ignore }
+      let root = gd_box(Some(100.0), [cell])
+      if over {
+        cell.style.set_position(PositionType::Absolute)
+      } else {
+        root.style.set_direction(FlexDirection::Row)
+        root.style.set_align_items(Align::FlexStart)
+      }
+      compute(root, width=100.0, height=100.0, round=false)
+      // (a row's cell is said rigid of its width: how tall it is is the row's to say. Asked nothing, the list takes all of
+      // the room, as though the head were not there)
+      let want = if over && rigid { 100.0 } else { 70.0 }
+      debug_assert(list.height == want, "laid over: \{over}, rigid: \{rigid}: \{list.height}")
+    }
+  }
+}
+
+///|
+test "gives down: a row's cell with a margin, one held by its least, and one in a box that is none" {
+  // (in a row 100 tall)
+  let row = fn(said : (Style) -> Unit) -> (Double, Double) {
+    let list = gd_list(300.0)
+    let cell = gd_panel(list)
+    said(cell.style)
+    let root = gd_box(Some(100.0), [cell])
+    root.style.set_direction(FlexDirection::Row)
+    root.style.set_align_items(Align::FlexStart)
+    compute(root, width=100.0, height=100.0, round=false)
+    (cell.height, list.height)
+  }
+  let margin = row(fn(s) { s.set_margin_top(Dim::Pt(20.0)) })
+  debug_assert(margin == (80.0, 50.0), "a margin of 20: \{margin.0}, its list \{margin.1}")
+  // (no lower than its least: its list fills that)
+  let least = row(fn(s) { s.set_min_height(Dim::Pt(120.0)) })
+  debug_assert(least == (120.0, 90.0), "at least 120: \{least.0}, its list \{least.1}")
+  // (in a box of Display's Contents, which is none: a cell of the row still, said rigid of its width)
+  let list = gd_list(300.0)
+  let lifted = gd_box(None, [gd_rigid(gd_panel(list))])
+  lifted.style.set_display(Display::Contents)
+  let cells = gd_box(None, [lifted])
+  cells.style.set_direction(FlexDirection::Row)
+  gd_lay(cells)
+  debug_assert(list.height == 20.0, "in a box that is none: \{list.height}")
+}
+
+///|
+test "gives down: what is laid over comes down to the room it has there, what is hung past the end as tall as it is" {
+  // (over what is 100 tall, so far in from its top and its foot, with a margin over and under it: how tall it is. What
+  // holds a list is offered 100 at first)
+  for at in [(Some(-20.0), Some(-20.0), 0.0, 140.0), (Some(0.0), None, 0.0, 100.0), (Some(40.0), None, 0.0, 60.0), (None, Some(10.0), 0.0, 90.0), (Some(0.0), None, 15.0, 70.0), (Some(100.0), None, 0.0, 130.0)] {
+    let (top, foot, margin, want) = at
+    let list = gd_list(300.0)
+    let over = gd_panel(list)
+    over.style.set_position(PositionType::Absolute)
+    over.style.set_margin_top(Dim::Pt(margin))
+    over.style.set_margin_bottom(Dim::Pt(margin))
+    if top is Some(t) { over.style.set_inset_top(Dim::Pt(t)) }
+    if foot is Some(f) { over.style.set_inset_bottom(Dim::Pt(f)) }
+    compute(gd_box(Some(100.0), [over]), width=100.0, height=100.0, round=false)
+    debug_assert(over.height == want && list.height == want - 30.0, "to be \{want}: \{over.height}, its list \{list.height}")
+  }
+  // (one that says how tall it is, is asked nothing)
+  let said = gd_box(Some(150.0), [gd_list(300.0)])
+  said.style.set_position(PositionType::Absolute)
+  compute(gd_box(Some(100.0), [said]), width=100.0, height=100.0, round=false)
+  debug_assert(said.height == 150.0 && said.style.come_style().come_rest.is_nan(), "150 of its own: \{said.height}, asked to \{said.style.come_style().come_rest}")
+}
+
+///|
+test "gives down: asked to come down, words are broken in the width they have" {
+  // (words 160 wide, a line of them 20 tall, in a box 20 short of the column at each side: three lines)
+  let words = Node::new()
+  words.set_measure(fn(w, mode, _, _) {
+    if mode is MeasureMode::Undefined { (160.0, 20.0) } else { (w, 20.0 * (160.0 / w).ceil()) }
+  })
+  let box = gd_box(None, [words, gd_list(300.0)])
+  box.style.set_margin_left(Dim::Pt(20.0))
+  box.style.set_margin_right(Dim::Pt(20.0))
+  let root = gd_box(None, [gd_box(Some(180.0), []), box])
+  root.style.set_align_items(Align::FlexStart)
+  compute(root, width=100.0, height=200.0, round=false)
+  debug_assert(words.height == 60.0 && box.height == 60.0, "\{words.height} of words in \{box.height}")
+}
+
+///|
+test "gives down: what gave way is as wide as what holds it at that height makes it" {
+  // (a row under a head of 100, 200 tall in a column of 300: a list 50 wide, and a square as tall as the row is)
+  let list = gd_list(400.0)
+  list.style.set_width(Dim::Pt(50.0))
+  let square = gd_box(None, [])
+  square.style.set_aspect(1.0)
+  let row = gd_box(None, [list, square])
+  row.style.set_direction(FlexDirection::Row)
+  let root = gd_box(None, [gd_box(Some(100.0), []), row])
+  root.style.set_align_items(Align::FlexStart)
+  compute(root, width=500.0, height=300.0, round=false)
+  debug_assert(row.height == 200.0 && row.width == 250.0 && square.width == 200.0, "\{row.width} x \{row.height}, the square in it \{square.width}")
+}
+
+///|
+test "gives down: a row asked to come down stays as wide as it is" {
+  // (laid over what is 100 tall: two cells of 300 that shrink, each a list)
+  for scrolls in [false, true] {
+    let (one, other) = (gd_list(300.0), gd_list(300.0))
+    one.style.set_width(Dim::Pt(300.0))
+    other.style.set_width(Dim::Pt(300.0))
+    let row = gd_box(None, [one, other])
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_position(PositionType::Absolute)
+    if scrolls { row.style.set_overflow(Overflow::Scroll) }
+    compute(gd_box(Some(100.0), [row]), width=1000.0, height=100.0, round=false)
+    debug_assert(row.width == 600.0 && row.height == 100.0 && one.width == 300.0 && one.height == 100.0, "it scrolls: \{scrolls}: \{row.width} x \{row.height}, a cell \{one.width} x \{one.height}")
+  }
+}
+
+///|
+test "gives down: what its own shrink made less tall is no taller for being asked" {
+  // (in 300: a box at least 200 that holds 300 which does not scroll, squeezed to 200, and a list)
+  let squeezed = gd_box(None, [gd_box(Some(300.0), []), gd_list(100.0)])
+  squeezed.style.shrink = 1.0
+  squeezed.style.set_min_height(Dim::Pt(200.0))
+  let list = gd_list(1000.0)
+  compute(gd_box(None, [squeezed, gd_box(None, [list])]), width=100.0, height=300.0, round=false)
+  debug_assert(squeezed.height == 200.0 && list.height == 100.0, "\{squeezed.height}, and the list \{list.height}")
+}
+
+///|
+test "gives down: what is said rigid in a box asked to come down comes to what it came to before" {
+  // (in a box 20 short of the column at its top: 180, all of the room there was in it, which the other list then has none of)
+  let (rigid, list) = (gd_rigid(gd_box(None, [gd_list(300.0)])), gd_list(300.0))
+  let box = gd_box(None, [rigid, gd_box(None, [list])])
+  box.style.set_margin_top(Dim::Pt(20.0))
+  gd_lay(box)
+  debug_assert(box.height == 180.0 && rigid.height == 180.0 && list.height == 0.0, "\{box.height}: \{rigid.height} and \{list.height}")
+}
+
+///|
+test "gives down: what is on its way comes to how tall it is told it rests, though the room it is offered is less" {
+  // (told it rests at 300, in a column 250 tall now: its list 200 under a head of 100, not what 250 leave it)
+  for foot in [false, true] {
+    let list = gd_list(400.0)
+    let way = gd_box(None, [gd_box(Some(100.0), []), gd_box(None, [list])])
+    let come = way.style.come_mut()
+    come.come_foot = foot
+    come.come_now = 50.0
+    come.come_at = 0.0
+    come.come_from = 0.0
+    come.come_to = 1.0
+    come.come_rest = 300.0
+    compute(gd_box(None, [way]), width=100.0, height=250.0, round=false)
+    debug_assert(come.come_whole == 300.0 && list.height == 200.0, "kept to its foot: \{foot}: it comes to \{come.come_whole}, its list to \{list.height}")
+  }
+}
+
+///|
+test "gives down: a box laid over, open by a share of what it holds, comes to how tall it is told it rests" {
+  let list = gd_list(300.0)
+  let over = gd_panel(list)
+  over.style.set_position(PositionType::Absolute)
+  let root = gd_box(Some(100.0), [over])
+  compute(root, width=100.0, height=100.0, round=false)
+  let rest = over.style.come_style().come_rest
+  debug_assert(over.height == 100.0 && rest == 100.0, "open whole: \{over.height}, told \{rest}")
+  over.set_style_content_share(0.5)
+  compute(root, width=100.0, height=100.0, round=false)
+  debug_assert(over.height == 50.0, "half open: \{over.height}")
+}

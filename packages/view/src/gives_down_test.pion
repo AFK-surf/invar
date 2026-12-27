@@ -1,0 +1,1549 @@
+import "signals"
+
+// A column too short for all it holds: a box in it as tall as what it holds, some of which scrolls down, gives way to the
+// rest (flex's last_resort_down), at rest and on its way in or out (Tree::rests_said), so the end of what scrolls is in
+// reach.
+
+let gvd_ink : Int64 = 0x336699FFL
+
+fn gvd_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("gives_down: " + what) }
+}
+
+fn gvd_near(a : Double, b : Double) -> Bool { (a - b).abs() < 0.001 }
+
+/// The views a test looks at, each by its name, as it was made last; and its lists, each with how tall its rows are.
+struct GvdSeen {
+  names : Array[String]
+  views : Array[View]
+  lists : Array[(View, Scroll, Double)]
+}
+
+fn GvdSeen::new() -> GvdSeen { GvdSeen::{ names: [], views: [], lists: [] } }
+
+fn GvdSeen::set(self : GvdSeen, name : String, v : View) -> Unit {
+  self.names.push(name)
+  self.views.push(v)
+}
+
+/// The last one named so.
+fn GvdSeen::view(self : GvdSeen, name : String) -> Option[View] {
+  for i in 0..<self.names.length() {
+    let j = self.names.length() - 1 - i
+    if self.names[j] == name { return Some(self.views[j]) }
+  }
+  Option::None
+}
+
+/// How tall it is laid out, 0 where there is none.
+fn GvdSeen::tall(self : GvdSeen, name : String) -> Double {
+  if self.view(name) is Some(v) && v.live() is Some(n) { n.flex.height } else { 0.0 }
+}
+
+/// Every list there is scrolls to its end: as far as its rows are taller than it.
+fn GvdSeen::ends_in_reach(self : GvdSeen) -> Unit {
+  for l in self.lists {
+    let (v, s, rows) = l
+    guard v.live() is Some(n) else { continue }
+    let past = rows - n.flex.height
+    gvd_check(gvd_near(s.most(), if past > 0.0 { past } else { 0.0 }), "a list \{n.flex.height} tall of \{rows} can go \{s.most()}")
+  }
+}
+
+fn GvdSeen::talls(self : GvdSeen, names : Array[String]) -> Array[Double] {
+  let out : Array[Double] = []
+  for n in names { out.push(self.tall(n)) }
+  out
+}
+
+fn gvd_said(xs : Array[Double]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push("\{(x * 100.0).round() / 100.0}") }
+  "[" + out.join(", ") + "]"
+}
+
+/// A block of `h` that is seen.
+fn gvd_block(body : View, h : Double) -> Unit {
+  body.box(fn(b : View) { b.height(h).rigid().ground(gvd_ink) |> ignore }) |> ignore
+}
+
+/// `n` rows of 60 that scroll in `v`, named `name`.
+fn gvd_list(v : View, seen : GvdSeen, name : String, n : Int, fill~ : Bool = true) -> Unit {
+  let s = Scroll::new()
+  let list = v.scroll_box(fn(body : View) { for _ in 0..<n { gvd_block(body, 60.0) } }, scroll=s, fill~)
+  seen.set(name, list)
+  seen.lists.push((list, s, n.to_double() * 60.0))
+}
+
+/// What `build` makes in a window of 400 by `tall`, at rest: how tall each of `names` is. Nothing in it is out of reach
+/// but where `past` says so.
+fn gvd_rest(build : (View, GvdSeen) -> Unit, names : Array[String], tall~ : Double = 600.0, past~ : Bool = false) -> Array[Double] {
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) { build(root, seen) })
+  tree.frame(400.0, tall, now=0.0)
+  tree.frame(400.0, tall, now=2000.0)
+  let out = seen.talls(names)
+  let faults = tree.scroll_faults()
+  gvd_check(faults.is_empty() != past, "what is out of reach: \{faults.join("; ")}")
+  seen.ends_in_reach()
+  tree.dispose()
+  out
+}
+
+fn gvd_is(what : String, got : Array[Double], want : Array[Double]) -> Unit {
+  let mut same = got.length() == want.length()
+  if same { for i in 0..<got.length() { if !gvd_near(got[i], want[i]) { same = false } } }
+  gvd_check(same, "\{what}: \{gvd_said(got)}, not \{gvd_said(want)}")
+}
+
+/// `build` in a window of 400 by 600 at rest, then as `change` is told in a transition: how tall each of `names` is at
+/// rest before, then at each of `frames` frames, `every` ms apart, the first at the change itself. `again`: told at the
+/// frame it says. `window`: how tall the window is at each frame.
+fn gvd_way(build : (View, GvdSeen) -> Unit, change : () -> Unit, names : Array[String], frames~ : Int = 60, every~ : Double = 16.0, again? : (Int, () -> Unit), window~ : (Int) -> Double = fn(_) { 600.0 }) -> Array[Array[Double]] {
+  let clock = signals::ref_new(0.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    build(root, seen)
+  }, time=fn() { clock.v })
+  tree.frame(400.0, 600.0, now=clock.v)
+  clock.v = 1000.0
+  tree.frame(400.0, 600.0, now=clock.v)
+  let out = [seen.talls(names)]
+  tree.event(clock.v, fn() { transition(change) })
+  for i in 0..<frames {
+    if again is Some((at, then)) && i == at { tree.event(clock.v, fn() { transition(then) }) }
+    tree.frame(400.0, window(i), now=clock.v)
+    out.push(seen.talls(names))
+    clock.v = clock.v + every
+  }
+  let faults = tree.scroll_faults()
+  gvd_check(faults.is_empty(), "out of reach once there: \{faults.join("; ")}")
+  seen.ends_in_reach()
+  tree.dispose()
+  out
+}
+
+/// Column `i` of `way`.
+fn gvd_of(way : Array[Array[Double]], i : Int) -> Array[Double] {
+  let out : Array[Double] = []
+  for at in way { out.push(at[i]) }
+  out
+}
+
+/// It goes from `from` to `to`, all the way one way, never by more than a fifth of it from one frame to the next.
+fn gvd_goes(what : String, way : Array[Double], from : Double, to : Double) -> Unit {
+  let said = "\{what} from \{from} to \{to}: \{gvd_said(way)}"
+  gvd_check(gvd_near(way[0], from) && gvd_near(way[way.length() - 1], to), said)
+  let most = (to - from).abs() / 5.0 + 0.001
+  for i in 1..<way.length() {
+    let d = if to > from { way[i] - way[i - 1] } else { way[i - 1] - way[i] }
+    gvd_check(d > -0.001 && d < most, "frame \{i}, \{said}")
+  }
+}
+
+/// It is `at` tall in every frame from `from` on.
+fn gvd_stays(what : String, way : Array[Double], at : Double, from~ : Int = 1) -> Unit {
+  for i in from..<way.length() { gvd_check(gvd_near(way[i], at), "\{what} stays \{at}, frame \{i}: \{gvd_said(way)}") }
+}
+
+test "gives_down: a box that holds a list leaves what is beside it its height, whatever box it is and however deep" {
+  // (of 600: a head of 100, a foot of 44)
+  for way in ["box", "show", "pick", "each", "two boxes", "a row", "a rigid cell", "a row of lists", "the list itself", "the list, that does not fill"] {
+    let got = gvd_rest(fn(root, seen) {
+      root.box(fn(p : View) {
+        p.fill()
+        gvd_block(p, 100.0)
+        let holds = fn(v : View) { gvd_list(v, seen, "list", 20) }
+        match way {
+          "box" => p.box(holds) |> ignore
+          "show" => p.show(fn() { true }, holds)
+          "pick" => p.pick(fn() { 1 }, fn(v, _) { holds(v) })
+          "each" => p.each(fn() { [1] }, fn(k) { k }, fn(v, _) { holds(v) })
+          "two boxes" =>
+          p.box(fn(q : View) {
+            q.pad(4.0)
+            q.box(holds) |> ignore
+          }) |> ignore
+          "a row" =>
+          p.box(fn(r : View) {
+            r.row(true)
+            r.box(fn(c : View) {
+              c.width(150.0)
+              gvd_list(c, seen, "beside", 4)
+            }) |> ignore
+            r.box(holds) |> ignore
+          }) |> ignore
+          // (of its width, along its row)
+          "a rigid cell" =>
+          p.box(fn(r : View) {
+            r.row(true)
+            r.box(fn(c : View) {
+              c.width(150.0).rigid()
+              holds(c)
+            }) |> ignore
+          }) |> ignore
+          "a row of lists" =>
+          p.box(fn(r : View) {
+            r.row(true)
+            gvd_list(r, seen, "beside", 12)
+            holds(r)
+          }) |> ignore
+          "the list, that does not fill" => gvd_list(p, seen, "list", 20, fill=false)
+          _ => holds(p)
+        }
+        gvd_block(p, 44.0)
+      }) |> ignore
+    }, ["list"])
+    let room = if way == "two boxes" { 448.0 } else { 456.0 }
+    gvd_is(way, got, [room])
+  }
+}
+
+test "gives_down: several share the room, none more than it needs, none less than what in it does not scroll" {
+  let share = fn(rows : Array[Int], feet : Array[Double]) {
+    let names : Array[String] = []
+    for i in 0..<rows.length() { names.push("list \{i}") }
+    gvd_rest(fn(root, seen) {
+      root.box(fn(p : View) {
+        p.fill()
+        gvd_block(p, 100.0)
+        for i in 0..<rows.length() {
+          p.box(fn(b : View) {
+            gvd_list(b, seen, "list \{i}", rows[i])
+            if feet[i] > 0.0 { gvd_block(b, feet[i]) }
+          }) |> ignore
+        }
+      }) |> ignore
+    }, names)
+  }
+  gvd_is("two long ones", share([20, 20], [0.0, 0.0]), [250.0, 250.0])
+  gvd_is("a short one and a long one", share([2, 20], [0.0, 0.0]), [120.0, 380.0])
+  gvd_is("one short, two long", share([20, 1, 20], [0.0, 0.0, 0.0]), [220.0, 60.0, 220.0])
+  // (a quarter of the room is 125: the first leaves the others 147, the second, of 130, then the last two 155)
+  gvd_is("one that needs less than its share once another is counted", share([1, 1, 20, 20], [0.0, 70.0, 0.0, 0.0]), [60.0, 60.0, 155.0, 155.0])
+  // (300 of the first cannot give way: its list none, the other what is left)
+  gvd_is("a foot taller than its share", share([20, 20], [300.0, 0.0]), [0.0, 200.0])
+  // (and one of the others then with a foot taller than what that leaves it)
+  gvd_is("a foot taller than what is left", share([20, 20, 20], [300.0, 120.0, 0.0]), [0.0, 0.0, 80.0])
+  gvd_is("all of them fit", share([2, 3], [0.0, 44.0]), [120.0, 180.0])
+}
+
+test "gives_down: what gives way by its shrink does first, and least heights are kept" {
+  let beside = fn(rows : Int, other : (View, GvdSeen) -> Unit, box : (View) -> Unit) {
+    gvd_rest(fn(root, seen) {
+      root.box(fn(p : View) {
+        p.fill()
+        gvd_block(p, 100.0)
+        other(p, seen)
+        p.box(fn(b : View) {
+          box(b)
+          gvd_list(b, seen, "list", rows)
+        }) |> ignore
+      }) |> ignore
+    }, ["list", "other"])
+  }
+  let none = fn(_ : View) { () }
+  let shrinks = fn(p : View, seen : GvdSeen) { seen.set("other", p.box(fn(b : View) { b.height(300.0).shrink(1.0).ground(gvd_ink) |> ignore })) }
+  gvd_is("the other's shrink is enough", beside(4, shrinks, none), [240.0, 260.0])
+  gvd_is("the other's shrink is not enough", beside(20, shrinks, none), [500.0, 0.0])
+  let least = fn(p : View, seen : GvdSeen) { seen.set("other", p.box(fn(b : View) { b.height(300.0).shrink(1.0).min_height(120.0).ground(gvd_ink) |> ignore })) }
+  gvd_is("the other keeps its least height", beside(20, least, none), [380.0, 120.0])
+  let fills = fn(p : View, seen : GvdSeen) { seen.set("other", p.box(fn(b : View) { b.fill().ground(gvd_ink) |> ignore })) }
+  gvd_is("one that fills has what is left", beside(4, fills, none), [240.0, 260.0])
+  gvd_is("one that fills has none left", beside(20, fills, none), [500.0, 0.0])
+  let stiff = fn(p : View, seen : GvdSeen) { seen.set("other", p.box(fn(b : View) { b.height(300.0).rigid().ground(gvd_ink) |> ignore })) }
+  gvd_is("a height of its own", beside(20, stiff, none), [200.0, 300.0])
+  gvd_is("a most of its own", beside(20, stiff, fn(b) { b.max_height(150.0) |> ignore }), [150.0, 300.0])
+}
+
+test "gives_down: one that says how tall it is, however it says it, is that tall beside one that says nothing" {
+  let says : Array[(String, (View) -> Unit, Double)] = [
+    ("a height", fn(b) { b.height(300.0) |> ignore }, 300.0),
+    ("a basis", fn(b) { b.basis(300.0) |> ignore }, 300.0),
+    ("a share of the column", fn(b) { b.height_share(0.625) |> ignore }, 285.0),
+    ("a least and a most", fn(b) { b.min_height(300.0).max_height(300.0) |> ignore }, 300.0),
+  ]
+  for say in says {
+    let (what, says, tall) = say
+    let got = gvd_rest(fn(root, seen) {
+      gvd_under_head(root, fn(mid) {
+        mid.box(fn(p : View) {
+          p.fill()
+          p.box(fn(b : View) {
+            says(b)
+            gvd_list(b, seen, "says", 20)
+          }) |> ignore
+          p.box(fn(b : View) { gvd_list(b, seen, "list", 20) }) |> ignore
+        }) |> ignore
+      })
+    }, ["says", "list"])
+    gvd_is(what, got, [tall, 456.0 - tall])
+  }
+}
+
+test "gives_down: one said to give way in nothing is as tall as what it holds, as long as it says so" {
+  // (a head of 100, the box, a foot of 44, of 600. What scrolls in one that gives way in nothing has all of the column's
+  // height, as though nothing were beside it, and runs past its end by the rest. Nor does a box round it give way for that)
+  let says : Array[(String, (View) -> Unit, Double)] = [
+    ("nothing", fn(_) { () }, 456.0),
+    ("rigid", fn(b) { b.rigid() |> ignore }, 600.0),
+    ("a shrink of 0", fn(b) { b.shrink(0.0) |> ignore }, 600.0),
+    ("not to be cut short", fn(b) { b.cuts(false) |> ignore }, 600.0),
+    ("to be cut short, which was rigid", fn(b) { b.rigid().cut() |> ignore }, 456.0),
+    ("that it grows, then that it does not", fn(b) { b.grow(1.0).grow(0.0) |> ignore }, 456.0),
+  ]
+  for say in says {
+    let (what, says, tall) = say
+    for deep in [false, true] {
+      let got = gvd_rest(fn(root, seen) {
+        gvd_under_head(root, fn(p) {
+          p.box(fn(b : View) {
+            if deep {
+              b.box(fn(c : View) {
+                says(c)
+                gvd_list(c, seen, "list", 20)
+              }) |> ignore
+            } else {
+              says(b)
+              gvd_list(b, seen, "list", 20)
+            }
+          }) |> ignore
+        })
+      }, ["list"], past=tall > 456.0)
+      gvd_is("it says \{what}\{if deep { ", in one that says nothing" } else { "" }}", got, [tall])
+    }
+  }
+  // (beside another list in one box that says nothing: that box gives way for the other list alone)
+  let beside = gvd_rest(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      seen.set("round both", p.box(fn(b : View) {
+        seen.set("rigid", b.box(fn(c : View) {
+          c.rigid()
+          gvd_list(c, seen, "its list", 20)
+        }))
+        b.box(fn(c : View) { gvd_list(c, seen, "list", 20) }) |> ignore
+      }))
+    })
+  }, ["round both", "rigid", "list"], past=true)
+  gvd_is("a rigid one beside another list", beside, [600.0, 600.0, 0.0])
+  // as it says otherwise: a page shown gives way, one shown no more, over the next, stays as tall as it was
+  let shows = signals::signal(true)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(pages : View) {
+      pages.max_height(fn() { Some(if shows.get() { 500.0 } else { 400.0 }) })
+      pages.box(fn(page : View) {
+        page.shrink(1.0).min_height(0.0).over(fn() { !shows.get() }, from_top=true)
+        page.max_height(500.0)
+        gvd_block(page, 100.0)
+        page.box(fn(b : View) {
+          b.shrink(fn() { if shows.get() { 1.0 } else { 0.0 } }).min_height(0.0)
+          gvd_list(b, seen, "list", 6)
+        }) |> ignore
+        seen.set("foot", page.box(fn(f : View) { f.height(44.0).rigid().ground(gvd_ink) |> ignore }))
+      }) |> ignore
+      pages.show(fn() { !shows.get() }, fn(next : View) { gvd_block(next, 400.0) })
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  gvd_is("the page that shows", seen.talls(["list"]), [356.0])
+  tree.event(1000.0, fn() { shows.set(false) })
+  tree.frame(400.0, 600.0, now=1000.0)
+  gvd_is("the page that shows no more", seen.talls(["list"]), [360.0])
+  tree.dispose()
+}
+
+test "gives_down: what gives way is asked at the width it has" {
+  // (between a head of 100 and a foot of 44: a box that holds one as tall as it is wide, or five of 150 by 90 in a row that
+  // goes on in as many lines as its width makes of them, and a list; and one that holds a list alone, which has what is left)
+  let by_itself = fn(p : View) { p.lines_up(Some(Along::Start)) |> ignore }
+  let none = fn(_ : View) { () }
+  let set_in = fn(b : View) { b.margin((60.0, 0.0, 60.0, 0.0)) |> ignore }
+  let says : Array[(String, (View) -> Unit, (View) -> Unit, Bool, Double)] = [
+    ("as wide as the column", none, none, true, 400.0),
+    ("less by its margins", none, set_in, true, 280.0),
+    ("a width of its own", none, fn(b) { b.width(300.0) |> ignore }, true, 300.0),
+    ("as wide as what it holds", by_itself, none, false, 270.0),
+    ("as wide as what it holds, up to what its margins leave", by_itself, set_in, false, 450.0),
+  ]
+  for say in says {
+    let (what, column, box, square, tall) = say
+    let got = gvd_rest(fn(root, seen) {
+      gvd_under_head(root, fn(p) {
+        column(p)
+        seen.set("box", p.box(fn(b : View) {
+          box(b)
+          if square {
+            b.box(fn(c : View) { c.aspect(1.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          } else {
+            b.box(fn(r : View) {
+              r.row(true).wraps(Some(0.0))
+              for _ in 0..<5 { r.box(fn(c : View) { c.width(150.0).height(90.0).rigid().ground(gvd_ink) |> ignore }) |> ignore }
+            }) |> ignore
+          }
+          gvd_list(b, seen, "its list", 20)
+        }))
+        p.box(fn(b : View) { gvd_list(b, seen, "list", 20) }) |> ignore
+      })
+    }, ["box", "its list", "list"])
+    gvd_is(what, got, [tall, 0.0, 456.0 - tall])
+  }
+}
+
+test "gives_down: a list in what gets wider along a row is as tall as its room all the way" {
+  let wide = signals::signal(false)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    gvd_under_head(root, fn(p) {
+      p.box(fn(r : View) {
+        r.row(true)
+        let cell = r.box(fn(b : View) {
+          b.box(fn(c : View) { c.width(fn() { Some(if wide.get() { 200.0 } else { 100.0 }) }).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          gvd_list(b, seen, "list", 20)
+        })
+        seen.set("cell", cell)
+        r.box(fn(c : View) { c.width(50.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+        r.reacts(fn() { wide.get() }, fn(_) { cell.resizes(across=true) |> ignore })
+      }) |> ignore
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.event(1000.0, fn() { transition(fn() { wide.set(true) }) })
+  let mut between = 0
+  for i in 0..<40 {
+    tree.frame(400.0, 600.0, now=1000.0 + i.to_double() * 16.0)
+    gvd_is("frame \{i}: the cell, its list", seen.talls(["cell", "list"]), [456.0, 436.0])
+    if seen.view("cell") is Some(cell) && cell.live() is Some(n) && n.flex.width > 101.0 && n.flex.width < 199.0 { between += 1 }
+  }
+  gvd_check(between > 5, "on its way \{between} frames")
+  tree.dispose()
+}
+
+test "gives_down: gaps, padding and margins stay, and a box below its least runs past" {
+  let got = gvd_rest(fn(root, seen) {
+    root.box(fn(p : View) {
+      p.fill().pad(10.0).gap(6.0)
+      gvd_block(p, 100.0)
+      p.box(fn(b : View) {
+        b.margin((5.0, 5.0, 5.0, 5.0)).pad(3.0)
+        gvd_list(b, seen, "list", 20)
+      }) |> ignore
+      gvd_block(p, 44.0)
+    }) |> ignore
+  }, ["list"])
+  // (600, of which 20 padding, 12 gaps, 144 blocks, 10 margins, 6 padding of the box)
+  gvd_is("the room left", got, [408.0])
+  let least = gvd_rest(fn(root, seen) {
+    root.box(fn(p : View) {
+      p.fill().clips(true)
+      gvd_block(p, 300.0)
+      p.box(fn(b : View) {
+        b.min_height(400.0)
+        gvd_list(b, seen, "list", 20)
+      }) |> ignore
+    }) |> ignore
+  }, ["list"], past=true)
+  gvd_is("its least height", least, [400.0])
+}
+
+test "gives_down: what fits, and what has no such room, is laid out as ever" {
+  let list = fn(rows : Int, past : Bool, holds : (View, (View) -> Unit) -> Unit) {
+    gvd_rest(fn(root, seen) { holds(root, fn(v) { gvd_list(v, seen, "list", rows) }) }, ["list"], past=past)
+  }
+  let beside = fn(p : View, put : (View) -> Unit) {
+    gvd_block(p, 100.0)
+    p.box(put) |> ignore
+  }
+  gvd_is("it fits", list(3, false, fn(root, put) {
+    root.box(fn(p : View) {
+      p.fill()
+      beside(p, put)
+    }) |> ignore
+  }), [180.0])
+  // (what scrolls down has no end to run past)
+  gvd_is("in what scrolls", list(20, true, fn(root, put) { root.scroll_box(fn(p : View) { beside(p, put) }) |> ignore }), [1200.0])
+  // (what scrolls across is as tall as what it holds, whatever room there is)
+  let across = gvd_rest(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      seen.set("row", p.box(fn(b : View) {
+        b.scroll_box(fn(r : View) { r.row(true); for _ in 0..<5 { r.box(fn(c : View) { c.width(150.0).height(300.0).rigid().ground(gvd_ink) |> ignore }) |> ignore } }, scroll=Scroll::across(), fill=false) |> ignore
+      }))
+      p.box(fn(b : View) { gvd_list(b, seen, "list", 20) }) |> ignore
+    })
+  }, ["row", "list"])
+  gvd_is("beside what scrolls across", across, [300.0, 156.0])
+  // (what only lays out whole what it holds shows no more of it however it is scrolled: cut no shorter)
+  let whole = gvd_rest(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.box(fn(b : View) { seen.set("whole", b.box(fn(w : View) { gvd_block(w.holds_whole().clips(true), 700.0) })) }) |> ignore
+    })
+  }, ["whole"])
+  gvd_is("what lays out whole what it holds", whole, [700.0])
+  gvd_is("in a height of its own", list(20, true, fn(root, put) {
+    root.box(fn(p : View) {
+      p.fill()
+      gvd_block(p, 500.0)
+      p.box(fn(b : View) {
+        b.height(300.0)
+        put(b)
+      }) |> ignore
+    }) |> ignore
+  }), [300.0])
+}
+
+test "gives_down: in a panel as tall as what it holds, up to a most, a list has what the rest of it leaves" {
+  // a panel over a page, with a head of 44, no taller than 400: said of it, or as the page is no taller
+  for most in ["its own", "the page's"] {
+    for way in ["box", "show"] {
+      for rows in [3, 20] {
+        let got = gvd_rest(fn(root, seen) {
+          root.box(fn(page : View) {
+            page.height(if most == "its own" { 600.0 } else { 400.0 }).rigid()
+            page.box(fn(p : View) {
+              if most == "its own" { p.max_height(400.0) |> ignore }
+              seen.set("panel", p.over(true, edges=(Some(0.0), Some(0.0), None, None)).width(300.0))
+              gvd_block(p, 44.0)
+              let holds = fn(v : View) { gvd_list(v, seen, "list", rows) }
+              if way == "box" { p.box(holds) |> ignore } else { p.show(fn() { true }, holds) }
+            }) |> ignore
+          }) |> ignore
+        }, ["panel", "list"])
+        gvd_is("a panel up to \{most} most, a \{way}, \{rows} rows", got, if rows == 3 { [224.0, 180.0] } else { [400.0, 356.0] })
+      }
+    }
+  }
+}
+
+/// A column of 600 with a head of 100 and a foot of 44, `mid` between them; `panel`: one over the page, as tall as what
+/// it holds up to 600.
+fn gvd_under_head(root : View, mid : (View) -> Unit, gap~ : Double = 0.0, panel~ : Bool = false) -> Unit {
+  root.box(fn(p : View) {
+    if panel { p.over(true, edges=(Some(0.0), Some(0.0), None, None)).max_height(600.0) |> ignore } else { p.fill() |> ignore }
+    p.gap(gap)
+    gvd_block(p, 100.0)
+    mid(p)
+    gvd_block(p, 44.0)
+  }) |> ignore
+}
+
+test "gives_down: a box that opens and closes goes straight to and from the height it rests at, what it holds whole" {
+  for where_ in ["the column", "a column with gaps", "a box in it", "a row in it", "a panel", "a box in a panel", "a row in a panel"] {
+    let gap = if where_ == "a column with gaps" { 10.0 } else { 0.0 }
+    let rest = 456.0 - gap * 2.0
+    let run = fn(opening : Bool, holds : (View, GvdSeen) -> Unit) {
+      let on = signals::signal(!opening)
+      gvd_way(fn(root, seen) {
+        gvd_under_head(root, fn(p) {
+          let put = fn(v : View) {
+            v.show(fn() { on.get() }, fn(b : View) {
+              seen.set("branch", b)
+              holds(b, seen)
+            })
+          }
+          match where_ {
+            "a box in it" | "a box in a panel" => p.box(put) |> ignore
+            "a row in it" | "a row in a panel" =>
+            p.box(fn(r : View) {
+              r.row(true)
+              r.box(put) |> ignore
+            }) |> ignore
+            _ => put(p)
+          }
+        }, gap=gap, panel=where_.contains("panel"))
+      }, fn() { on.set(opening) }, ["branch", "list"])
+    }
+    for opening in [true, false] {
+      let way = run(opening, fn(b, seen) { gvd_list(b, seen, "list", 20) })
+      let what = "\{where_}, \{if opening { "opening" } else { "closing" }}"
+      gvd_goes(what, gvd_of(way, 0), if opening { 0.0 } else { rest }, if opening { rest } else { 0.0 })
+      // (frame by frame as a block as tall as it rests at)
+      gvd_is("\{what}, as a block does", gvd_of(way, 0), gvd_of(run(opening, fn(b, _) { gvd_block(b, rest) }), 0))
+      // (the list as tall as it rests from the first frame of its way: nothing in it moves as it opens)
+      if opening { gvd_stays("\{what}, its list", gvd_of(way, 1), rest) }
+    }
+  }
+}
+
+test "gives_down: what comes beside a list in one box goes to the height of what it holds" {
+  // (three of 60 in a column that would go on in another where it has not the room for them)
+  let on = signals::signal(false)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.box(fn(b : View) {
+        b.show(fn() { on.get() }, fn(c : View) {
+          seen.set("branch", c)
+          c.box(fn(d : View) {
+            d.wraps(Some(0.0))
+            for _ in 0..<3 { d.box(fn(e : View) { e.width(60.0).height(60.0).rigid().ground(gvd_ink) |> ignore }) |> ignore }
+          }) |> ignore
+        })
+        gvd_list(b, seen, "list", 20)
+      }) |> ignore
+    })
+  }, fn() { on.set(true) }, ["branch", "list"])
+  gvd_goes("three of 60", gvd_of(way, 0), 0.0, 180.0)
+  gvd_stays("they and the list", gvd_both(way, 0, 1), 456.0)
+}
+
+/// Columns `a` and `b` of `way`, added up.
+fn gvd_both(way : Array[Array[Double]], a : Int, b : Int) -> Array[Double] {
+  let out : Array[Double] = []
+  for at in way { out.push(at[a] + at[b]) }
+  out
+}
+
+test "gives_down: what comes or goes beside a box that holds a list has its height from it, frame by frame" {
+  // `other` opens and closes over a box whose list stays: how tall it comes to, how tall that box is then
+  for case in ["a line", "a list", "a short list"] {
+    let (tall, left) = match case { "a line" => (60.0, 396.0) "a list" => (228.0, 228.0) _ => (120.0, 336.0) }
+    for opening in [true, false] {
+      let on = signals::signal(!opening)
+      let way = gvd_way(fn(root, seen) {
+        gvd_under_head(root, fn(p) {
+          p.show(fn() { on.get() }, fn(b : View) {
+            seen.set("other", b)
+            match case { "a line" => gvd_block(b, 60.0) "a list" => gvd_list(b, seen, "its list", 20) _ => gvd_list(b, seen, "its list", 2) }
+          })
+          p.box(fn(b : View) {
+            seen.set("box", b)
+            gvd_list(b, seen, "list", 20)
+          }) |> ignore
+        })
+      }, fn() { on.set(opening) }, ["other", "box"])
+      let what = "\{case} \{if opening { "opening" } else { "closing" }} over a list"
+      gvd_goes(what, gvd_of(way, 0), if opening { 0.0 } else { tall }, if opening { tall } else { 0.0 })
+      gvd_goes("\{what}: the box of the list", gvd_of(way, 1), if opening { 456.0 } else { left }, if opening { left } else { 456.0 })
+      gvd_stays("\{what}: both", gvd_both(way, 0, 1), 456.0)
+    }
+  }
+}
+
+test "gives_down: one closing as another opens, and a pick's next case, take each other's room and no more" {
+  let first = signals::signal(true)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      for name in ["a", "b"] {
+        gvd_block(p, 40.0)
+        p.show(fn() { first.get() == (name == "a") }, fn(b : View) {
+          seen.set(name, b)
+          gvd_list(b, seen, "list \{name}", 20)
+        })
+      }
+    })
+  }, fn() { first.set(false) }, ["a", "b"])
+  gvd_goes("the one closing", gvd_of(way, 0), 376.0, 0.0)
+  gvd_goes("the one opening", gvd_of(way, 1), 0.0, 376.0)
+  gvd_stays("both", gvd_both(way, 0, 1), 376.0)
+  // a pick from one of these to another: a block of 80, a list of 300 (5 rows), one of 1200
+  let rows = [0, 5, 20]
+  let talls = [80.0, 300.0, 456.0]
+  for from in 0..<3 {
+    for to in 0..<3 {
+      if from == to { continue }
+      let which = signals::signal(from)
+      let way = gvd_way(fn(root, seen) {
+        gvd_under_head(root, fn(p) {
+          p.pick(fn() { which.get() }, fn(b, k) {
+            seen.set("case", b)
+            if rows[k] == 0 { gvd_block(b, 80.0) } else { gvd_list(b, seen, "list \{k}", rows[k]) }
+          })
+        })
+      }, fn() { which.set(to) }, ["case"])
+      gvd_goes("a pick from \{rows[from]} rows to \{rows[to]}", gvd_of(way, 0), talls[from], talls[to])
+    }
+  }
+}
+
+test "gives_down: one turned back on its way goes back from where it is" {
+  for opening in [true, false] {
+    let on = signals::signal(!opening)
+    let way = gvd_way(fn(root, seen) {
+      gvd_under_head(root, fn(p) {
+        p.show(fn() { on.get() }, fn(b : View) {
+          seen.set("branch", b)
+          gvd_list(b, seen, "list", 20)
+        })
+      })
+    }, fn() { on.set(opening) }, ["branch"], frames=80, again=(8, fn() { on.set(!opening) }))
+    let tall = gvd_of(way, 0)
+    let rest = if opening { 0.0 } else { 456.0 }
+    gvd_check(gvd_near(tall[0], rest) && gvd_near(tall[tall.length() - 1], rest), "back where it was: \{gvd_said(tall)}")
+    let mut furthest = 0.0
+    for i in 1..<tall.length() {
+      gvd_check((tall[i] - tall[i - 1]).abs() < 92.0, "no jump at frame \{i}: \{gvd_said(tall)}")
+      if (tall[i] - rest).abs() > furthest { furthest = (tall[i] - rest).abs() }
+    }
+    gvd_check(furthest > 100.0 && furthest < 456.0, "it was on its way: \{gvd_said(tall)}")
+  }
+}
+
+/// It never goes further in one frame of 4 ms than `most`, and ends `to` tall.
+fn gvd_no_step(what : String, way : Array[Double], to : Double, most~ : Double = 26.0) -> Unit {
+  gvd_check(gvd_near(way[way.length() - 1], to), "\{what} ends \{to}: \{gvd_said(way)}")
+  for i in 1..<way.length() {
+    gvd_check((way[i] - way[i - 1]).abs() < most, "\{what} steps at frame \{i}: \{gvd_said(way)}")
+  }
+}
+
+test "gives_down: the room changed on its way, it goes on from where it is to where it rests then" {
+  // a list opening, and at a frame of its way: a block of 200 set out beside it, no step in its way as that sets out nor as
+  // it is there before the block is; or the head 200 taller at once, and it at the same share of its way to what is left
+  for then in ["a block sets out", "the head is taller"] {
+    for at in [3, 12, 24, 45, 60, 75] {
+      let on = signals::signal(false)
+      let more = signals::signal(false)
+      let way = gvd_way(fn(root, seen) {
+        root.box(fn(p : View) {
+          p.fill()
+          p.box(fn(b : View) { b.height(fn() { Some(if then == "the head is taller" && more.get() { 300.0 } else { 100.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          p.show(fn() { on.get() }, fn(b : View) {
+            seen.set("branch", b)
+            gvd_list(b, seen, "list", 20)
+          })
+          p.show(fn() { then == "a block sets out" && more.get() }, fn(b : View) {
+            seen.set("block", b)
+            gvd_block(b, 200.0)
+          })
+        }) |> ignore
+      }, fn() { on.set(true) }, ["branch", "block"], frames=240, every=4.0, again=(at, fn() { more.set(true) }))
+      let what = "\{then} at frame \{at}"
+      let tall = gvd_of(way, 0)
+      if then == "a block sets out" {
+        gvd_no_step(what, tall, 300.0)
+      } else {
+        gvd_check(gvd_near(tall[tall.length() - 1], 300.0), "\{what} ends 300: \{gvd_said(tall)}")
+        gvd_check((tall[at + 1] / 300.0 - tall[at] / 500.0).abs() < 0.06, "\{what}, the same share of its way: \{gvd_said(tall)}")
+      }
+      // (both in the room there is, all the way)
+      for tall in gvd_both(way, 0, 1) { gvd_check(tall < 500.001, "\{what}: both \{gvd_said(gvd_both(way, 0, 1))}") }
+    }
+  }
+}
+
+test "gives_down: one opening in another, and one open by a share of it, go to the height they rest at" {
+  let on = signals::signal(false)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.show(fn() { on.get() }, fn(b : View) {
+        seen.set("outer", b)
+        gvd_block(b, 40.0)
+        b.show(fn() { on.get() }, fn(c : View) {
+          seen.set("inner", c)
+          gvd_list(c, seen, "list", 20)
+        })
+      })
+    })
+  }, fn() { on.set(true) }, ["outer", "inner", "list"])
+  gvd_goes("the outer", gvd_of(way, 0), 0.0, 456.0)
+  gvd_check(gvd_near(way[way.length() - 1][1], 416.0), "the inner: \{gvd_said(gvd_of(way, 1))}")
+  // a share of 0 to all of it, then whole
+  let share = signals::signal(Some(0.0))
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    gvd_under_head(root, fn(p) {
+      seen.set("box", p.box(fn(b : View) {
+        b.opens(fn() { share.get() })
+        gvd_list(b, seen, "list", 20)
+      }))
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i in 1..<41 {
+    let part = i.to_double() / 40.0
+    tree.event(i.to_double() * 16.0, fn() { share.set(if i == 40 { Option::None } else { Some(part) }) })
+    tree.frame(400.0, 600.0, now=i.to_double() * 16.0)
+    let tall = seen.tall("box")
+    gvd_check(gvd_near(tall, 456.0 * part), "\{part} of it open: \{tall}, not \{456.0 * part}")
+  }
+  seen.ends_in_reach()
+  gvd_check(tree.on_ways.is_empty(), "there, it is on its way no more")
+  // (half shut, as it was when it set out; all of it a share of it as well, as tall as the room is then)
+  let mut now = 1000.0
+  for part in [0.5, 1.0] {
+    for room in [600.0, 700.0, 500.0] {
+      now = now + 16.0
+      tree.event(now, fn() { share.set(Some(part)) })
+      tree.frame(400.0, room, now=now)
+      gvd_is("\{part} of it open in a window of \{room}", [seen.tall("box")], [if part < 1.0 { 228.0 } else { room - 144.0 }])
+    }
+  }
+  tree.dispose()
+}
+
+test "gives_down: a box laid over, opened by a share of what it holds, goes to the height it rests at" {
+  // (as tall as the window at most: a list under a head of 100)
+  let share = signals::signal(Some(0.0))
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      seen.set("box", b.over(true, edges=(Some(0.0), Some(0.0), None, None)).width(300.0).opens(fn() { share.get() }))
+      gvd_block(b, 100.0)
+      b.box(fn(c : View) { gvd_list(c, seen, "list", 20) }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i in 1..<41 {
+    let part = i.to_double() / 40.0
+    tree.event(i.to_double() * 16.0, fn() { share.set(if i == 40 { Option::None } else { Some(part) }) })
+    tree.frame(400.0, 600.0, now=i.to_double() * 16.0)
+    gvd_is("\{part} of it open", [seen.tall("box")], [600.0 * part])
+  }
+  seen.ends_in_reach()
+  tree.dispose()
+}
+
+test "gives_down: boxes open by shares of what they hold, one closing as another opens, share the room all the way" {
+  // (sections: the first shuts as the second opens; turned back half way at `back`)
+  for back in [false, true] {
+    let part = signals::signal(0.0)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        let section = fn(name : String, share : () -> Double) {
+          seen.set(name, p.box(fn(b : View) {
+            b.clips(true).opens(fn() { if share() >= 1.0 { Option::None } else { Some(share()) } })
+            gvd_list(b, seen, "list \{name}", 20)
+          }))
+        }
+        section("a", fn() { 1.0 - part.get() })
+        section("b", fn() { part.get() })
+      })
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    for i in 1..<41 {
+      let now = i.to_double() * 16.0
+      let x = (if back && i > 20 { 40 - i } else { i }).to_double() / 40.0
+      tree.event(now, fn() { part.set(x) })
+      tree.frame(400.0, 600.0, now=now)
+      gvd_is("\{x} of the way\{if back { ", turned back half way" } else { "" }}", seen.talls(["a", "b"]), [456.0 * (1.0 - x), 456.0 * x])
+    }
+    seen.ends_in_reach()
+    tree.dispose()
+  }
+}
+
+test "gives_down: a second opening by a share half way of the first: the first goes to what that leaves it now, the second to its half" {
+  let parts = [signals::signal(0.0), signals::signal(0.0)]
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    gvd_under_head(root, fn(p) {
+      for i in 0..<2 {
+        seen.set("box \{i}", p.box(fn(b : View) {
+          b.clips(true).opens(fn() { Some(parts[i].get()) })
+          gvd_list(b, seen, "list \{i}", 20)
+        }))
+      }
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i in 1..<61 {
+    let now = i.to_double() * 16.0
+    let a = if i < 40 { i.to_double() / 40.0 } else { 1.0 }
+    let b = if i > 20 { (i - 20).to_double() / 40.0 } else { 0.0 }
+    tree.event(now, fn() {
+      parts[0].set(a)
+      parts[1].set(b)
+    })
+    tree.frame(400.0, 600.0, now=now)
+    gvd_is("frame \{i}: \{a} and \{b} of them open", seen.talls(["box 0", "box 1"]), [a * (456.0 - b * 228.0), b * 228.0])
+    // (said anew, as far open as it is: no turn of its way)
+    if i == 10 && seen.view("box 0") is Some(box) {
+      tree.event(now + 8.0, fn() { box.opens(fn() { Some(parts[0].get()) }) |> ignore })
+      for room in [600.0, 700.0] {
+        tree.frame(400.0, room, now=now + 8.0)
+        gvd_is("said anew, in a window of \{room}", seen.talls(["box 0", "box 1"]), [a * (room - 144.0), 0.0])
+      }
+    }
+  }
+  seen.ends_in_reach()
+  tree.dispose()
+}
+
+test "gives_down: one opening by a share as another comes: that goes to the room it has as it is there" {
+  // at one moment: a list opens by a share of it in a third of the time that one in a box of its own comes in, and what is
+  // under both goes from 40 to 300 in four times that. Told in one change, or the share in one before the others'
+  for first in ["both at once", "by a share"] {
+    let on = signals::signal(false)
+    let share = signals::signal(0.0)
+    let slow : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.fill()
+        gvd_block(p, 100.0)
+        p.box(fn(b : View) {
+          b.clips(true).opens(fn() { if share.get() >= 1.0 { Option::None } else { Some(share.get()) } })
+          gvd_list(b, seen, "its list", 20)
+        }) |> ignore
+        p.box(fn(q : View) {
+          q.show(fn() { on.get() }, fn(b : View) {
+            seen.set("branch", b)
+            gvd_list(b, seen, "list", 20)
+          })
+        }) |> ignore
+        slow.v = Some(p.box(fn(b : View) { b.box(fn(c : View) { c.height(fn() { Some(if on.get() { 300.0 } else { 40.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore }))
+      }) |> ignore
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    if first == "by a share" {
+      tree.event(1000.0, fn() { share.set(0.04) })
+      tree.frame(400.0, 600.0, now=1000.0)
+    }
+    let tall : Array[Double] = []
+    for i in 0..<400 {
+      let now = 1000.0 + i.to_double() * 4.0
+      tree.event(now, fn() {
+        if i == 0 {
+          transition(fn() {
+            on.set(true)
+            share.set(0.04)
+          })
+          if slow.v is Some(under) { under.resizes(spec=(1200.0, fn(x) { x })) |> ignore }
+        } else if i < 25 {
+          share.set((i + 1).to_double() / 25.0)
+        }
+      })
+      tree.frame(400.0, 600.0, now=now)
+      tall.push(seen.tall("branch"))
+    }
+    gvd_no_step("told first \{first}: what comes", tall, 100.0, most=16.0)
+    seen.ends_in_reach()
+    tree.dispose()
+  }
+}
+
+test "gives_down: of two that set out together, the first there is told how tall it rests beside the other as that is told now" {
+  // a list comes in a box of its own, and one in the box under that four times as slowly; the window 150 less tall from a
+  // frame on
+  let on = signals::signal(false)
+  let slow : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.box(fn(q : View) { q.show(fn() { on.get() }, fn(b : View) { gvd_list(b, seen, "its list", 20) }) }) |> ignore
+      slow.v = Some(p.box(fn(b : View) {
+        gvd_block(b, 40.0)
+        b.show(fn() { on.get() }, fn(c : View) { gvd_list(c, seen, "slower", 20) }, at_once=true)
+      }))
+    })
+  }, fn() {
+    on.set(true)
+    if slow.v is Some(under) { under.resizes(spec=(1200.0, fn(x) { x })) |> ignore }
+  }, ["its list", "slower"], frames=400, every=4.0, window=fn(i) { if i < 10 { 600.0 } else { 450.0 } })
+  let lists = gvd_of(way, 0)
+  // (as they set out, none of either seen yet, how long each takes is not known: from the frame after)
+  gvd_check(lists[2] > 300.0 && lists[11] > 200.0 && lists[11] < 300.0, "it rests beside what the other has got to by then: \{gvd_said(lists)}")
+  for i in [3, 5, 10] { gvd_is("its list at frame \{i}", [lists[i]], [lists[2]]) }
+  for i in [12, 15, 20] { gvd_is("its list at frame \{i}, the window less tall", [lists[i]], [lists[11]]) }
+  gvd_is("at rest", way[way.length() - 1], [153.0, 113.0])
+}
+
+test "gives_down: what goes as another comes keeps what it holds as tall as it was" {
+  // a list of 240 and a line of 40 under it, all of them there. A list opens beside them, and they are told off a few
+  // frames later, before it has taken any of their room
+  let stays = signals::signal(true)
+  let on = signals::signal(false)
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.show(fn() { stays.get() }, fn(b : View) {
+        seen.set("goes", b)
+        gvd_list(b, seen, "its list", 4)
+        gvd_block(b, 40.0)
+      })
+      p.show(fn() { on.get() }, fn(b : View) {
+        seen.set("comes", b)
+        gvd_list(b, seen, "list", 20)
+      })
+    })
+  }, fn() { on.set(true) }, ["goes", "its list", "comes"], frames=120, every=4.0, again=(5, fn() { stays.set(false) }))
+  let goes = gvd_of(way, 0)
+  gvd_check(gvd_near(goes[5], 280.0) && goes[30] > 0.0 && goes[30] < 280.0, "on its way out: \{gvd_said(goes)}")
+  for i in 0..<way.length() {
+    if goes[i] > 0.0 { gvd_is("its list at frame \{i}", [way[i][1]], [240.0]) }
+  }
+  gvd_no_step("what goes", goes, 0.0)
+  gvd_no_step("what comes", gvd_of(way, 2), 456.0)
+}
+
+test "gives_down: one closing by a share as another comes leaves that as much more room as it is less open" {
+  // two lists of 1200, a column of 456 for both: the first there, it closes from the tenth frame of the other's way on
+  let on = signals::signal(false)
+  let part = signals::signal(1.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    gvd_under_head(root, fn(p) {
+      seen.set("closes", p.box(fn(b : View) {
+        b.clips(true).opens(fn() { if part.get() >= 1.0 { Option::None } else { Some(part.get()) } })
+        gvd_list(b, seen, "its list", 20)
+      }))
+      p.show(fn() { on.get() }, fn(b : View) {
+        seen.set("comes", b)
+        gvd_list(b, seen, "list", 20)
+      })
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.event(1000.0, fn() { transition(fn() { on.set(true) }) })
+  let comes : Array[Double] = []
+  for i in 0..<120 {
+    let now = 1000.0 + i.to_double() * 4.0
+    let open = if i < 10 { 1.0 } else if i < 50 { (50 - i).to_double() / 40.0 } else { 0.0 }
+    tree.event(now, fn() { part.set(open) })
+    tree.frame(400.0, 600.0, now=now)
+    comes.push(seen.tall("comes"))
+    if i < 50 { gvd_is("frame \{i}, \{open} of the first open: the other's list", [seen.tall("list")], [456.0 - 228.0 * open]) }
+  }
+  gvd_no_step("what comes", comes, 456.0)
+  seen.ends_in_reach()
+  tree.dispose()
+}
+
+test "gives_down: what is under way in another on its way keeps the height it was let have" {
+  // `outer` holds `inner`, which holds a list, and a line of 40 over it or nothing else. Told off on its way, `inner` keeps
+  // its list as tall as it rests at in `outer`, on its way in itself; and `outer` told off before `inner` is there keeps it
+  // as tall as it was to be
+  for case in ["inner goes as outer comes", "outer goes as inner comes", "inner goes as outer, which holds nothing else, comes"] {
+    let inner = signals::signal(case != "outer goes as inner comes")
+    let outer = signals::signal(case == "outer goes as inner comes")
+    let line = if case.contains("nothing else") { 0.0 } else { 40.0 }
+    let way = gvd_way(fn(root, seen) {
+      gvd_under_head(root, fn(p) {
+        p.show(fn() { outer.get() }, fn(b : View) {
+          seen.set("outer", b)
+          if line > 0.0 { gvd_block(b, line) }
+          b.show(fn() { inner.get() }, fn(c : View) {
+            seen.set("inner", c)
+            gvd_list(c, seen, "list", 20)
+          })
+        })
+      })
+    }, fn() { if case == "outer goes as inner comes" { inner.set(true) } else { outer.set(true) } }, ["outer", "inner", "list"], frames=120, every=4.0, again=(20, fn() { if case == "outer goes as inner comes" { outer.set(false) } else { inner.set(false) } }))
+    // (as long as it is there)
+    let lists = gvd_of(way, 2)
+    let mut there = 0
+    for i in 1..<lists.length() { if lists[i] > 0.0 { there = i } }
+    gvd_check(there > 40 && there < 119, "\{case}: gone at \{there}")
+    for i in 1..<there { gvd_check(gvd_near(lists[i], 456.0 - line), "\{case}, its list at frame \{i}: \{gvd_said(lists)}") }
+    for i in 1..<way.length() - 1 {
+      gvd_check((way[i + 1][0] - way[i][0]).abs() < 26.0, "\{case}, no step of the outer at frame \{i}: \{gvd_said(gvd_of(way, 0))}")
+    }
+  }
+}
+
+test "gives_down: what is there first goes to the room it has then, what is still on its way beside it" {
+  // told in one change: a list opens in a box of its own, and what is under that box goes from 40 to 300, a third of that
+  // way in the time the list takes
+  let on = signals::signal(false)
+  let slow : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let way = gvd_way(fn(root, seen) {
+    root.box(fn(p : View) {
+      p.fill()
+      gvd_block(p, 100.0)
+      p.box(fn(q : View) {
+        q.show(fn() { on.get() }, fn(b : View) {
+          seen.set("branch", b)
+          gvd_list(b, seen, "list", 20)
+        })
+      }) |> ignore
+      let under = p.box(fn(b : View) { b.box(fn(c : View) { c.height(fn() { Some(if on.get() { 300.0 } else { 40.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore })
+      seen.set("slow", under)
+      slow.v = Some(under)
+    }) |> ignore
+  }, fn() {
+    on.set(true)
+    if slow.v is Some(under) { under.resizes(spec=(1200.0, fn(x) { x })) |> ignore }
+  }, ["branch", "slow"], frames=400, every=4.0)
+  let tall = gvd_of(way, 0)
+  gvd_no_step("the list's box", tall, 200.0, most=16.0)
+  // (once there it has all that is left it)
+  let both = gvd_both(way, 0, 1)
+  let mut there = 0
+  while there < both.length() && both[there] < 499.99 { there += 1 }
+  gvd_check(there > 20 && there < 200, "there at frame \{there}: \{gvd_said(both)}")
+  gvd_stays("both, once it is there", both, 500.0, from=there)
+}
+
+test "gives_down: what comes, grows and goes in a list's foot goes all of its way, the foot as tall as it was told last" {
+  // a line of 50 at a list's foot, and over it a room for quotes of 90, which opens as they come and scrolls where they are
+  // more than 200 tall. The list tells its foot how tall that is as it is filled, a layout after what is in it comes
+  let tall = fn(quotes : Int) { if quotes > 2 { 200.0 } else { quotes.to_double() * 90.0 } }
+  for step in [(0, 1), (1, 2), (0, 4), (2, 3), (3, 1), (2, 0)] {
+    let (from, to) = step
+    let quotes = signals::signal(from)
+    let opens : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    let way = gvd_way(fn(root, seen) {
+      root.box(fn(page : View) {
+        page.fill().scrolls_window(Scroll::list(), fn() { [0, 1, 2] }, fn(row : View, _ : Int) { gvd_block(row, 60.0) }, foot=fn(f : View) {
+          seen.set("room", f.box(fn(room : View) {
+            opens.v = fn() { room.resizes(open_top=true) |> ignore }
+            room.box(fn(cut : View) {
+              cut.max_height(200.0)
+              cut.scrolls(Scroll::new(), fn(held : View) {
+                held.each(fn() {
+                  let out : Array[Int] = []
+                  for i in 0..<quotes.get() { out.push(i) }
+                  out
+                }, fn(q) { q }, fn(row : View, _) { gvd_block(row, 90.0) }, leave=200.0, pop_leave=true)
+              }) |> ignore
+            }) |> ignore
+          }))
+          gvd_block(f, 50.0)
+        }) |> ignore
+      }) |> ignore
+    }, fn() {
+      quotes.set(to)
+      (opens.v)()
+    }, ["room"], frames=120, every=4.0)
+    gvd_goes("\{from} quotes, then \{to}: their room", gvd_of(way, 0), tall(from), tall(to))
+  }
+}
+
+test "gives_down: what grows beside a list, in a box that gave way for it, goes to all it comes to" {
+  // (it told as it does, what it holds one that gives way by its shrink: held to as tall as it was, it would be cut there)
+  let tall = signals::signal(40.0)
+  let grows : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      p.box(fn(round : View) {
+        round.box(fn(b : View) { gvd_list(b, seen, "list", 20) }) |> ignore
+        let box = round.box(fn(b : View) { b.box(fn(c : View) { c.height(fn() { Some(tall.get()) }).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }) |> ignore })
+        seen.set("box", box)
+        grows.v = fn() { box.resizes() |> ignore }
+      }) |> ignore
+    })
+  }, fn() {
+    (grows.v)()
+    tall.set(140.0)
+  }, ["box", "list"])
+  gvd_goes("the box", gvd_of(way, 0), 40.0, 140.0)
+  gvd_goes("the list", gvd_of(way, 1), 416.0, 316.0)
+}
+
+test "gives_down: what comes in what lays out alone goes to the height it rests at" {
+  let run = fn(holds : (View, GvdSeen) -> Unit) {
+    let on = signals::signal(false)
+    gvd_way(fn(root, seen) {
+      root.box(fn(a : View) {
+        a.width(400.0).height(600.0).rigid().lays_out_alone()
+        gvd_under_head(a, fn(p) {
+          p.show(fn() { on.get() }, fn(b : View) {
+            seen.set("branch", b)
+            holds(b, seen)
+          })
+        })
+      }) |> ignore
+    }, fn() { on.set(true) }, ["branch"])
+  }
+  let way = gvd_of(run(fn(b, seen) { gvd_list(b, seen, "list", 20) }), 0)
+  gvd_goes("in what lays out alone", way, 0.0, 456.0)
+  gvd_is("as a block does", way, gvd_of(run(fn(b, _) { gvd_block(b, 456.0) }), 0))
+}
+
+test "gives_down: rows more or a window less tall on its way, it goes on to where it rests then" {
+  // a list opening under a head of 100: of 5 rows, 15 more at a frame of its way; or of 20, the window 150 less tall from
+  // then on (a keyboard). At the same share of its way to what it comes to now, the frame after
+  for case in ["rows more", "a window less tall"] {
+    let (from, to) = if case == "rows more" { (300.0, 500.0) } else { (500.0, 350.0) }
+    for at in [3, 12, 24, 45] {
+      let on = signals::signal(false)
+      let more = signals::signal(false)
+      let way = gvd_way(fn(root, seen) {
+        root.box(fn(p : View) {
+          p.fill()
+          gvd_block(p, 100.0)
+          p.show(fn() { on.get() }, fn(b : View) {
+            seen.set("branch", b)
+            b.scroll_box(fn(body : View) { body.box(fn(r : View) { r.height(fn() { Some(if case == "rows more" && !more.get() { 300.0 } else { 1200.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore }) |> ignore
+          })
+        }) |> ignore
+      }, fn() { on.set(true) }, ["branch"], frames=160, every=4.0, again=(at, fn() { more.set(true) }), window=fn(i) { if case == "a window less tall" && i >= at { 450.0 } else { 600.0 } })
+      let tall = gvd_of(way, 0)
+      let what = "\{case} at frame \{at}"
+      gvd_check(gvd_near(tall[tall.length() - 1], to), "\{what} ends \{to}: \{gvd_said(tall)}")
+      gvd_check((tall[at + 1] / to - tall[at] / from).abs() < 0.06, "\{what}, the same share of its way: \{gvd_said(tall)}")
+      for i in at + 1..<tall.length() { gvd_check(tall[i] < to + 0.001, "\{what}, no taller than it rests: \{gvd_said(tall)}") }
+    }
+  }
+}
+
+test "gives_down: one kept to its foot as it is resized goes to the height it rests at, its list as tall as that all the way" {
+  // (`foot`: how tall what is under it is before and after; `shown`: something of 200 beside it that goes meanwhile)
+  let resized = fn(foot : (Double, Double), shown : Bool) {
+    let told = signals::signal(false)
+    let resizes : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    gvd_way(fn(root, seen) {
+      root.box(fn(p : View) {
+        p.fill().clips(true)
+        gvd_block(p, 100.0)
+        let box = p.box(fn(b : View) { gvd_list(b, seen, "list", 20) })
+        seen.set("box", box)
+        resizes.v = fn() { box.resizes(spec=(1200.0, fn(x) { x }), foot=true) |> ignore }
+        if shown { p.show(fn() { !told.get() }, fn(b : View) { gvd_block(b, 200.0) }) }
+        p.box(fn(b : View) { b.height(fn() { Some(if told.get() { foot.1 } else { foot.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+      }) |> ignore
+    }, fn() {
+      (resizes.v)()
+      told.set(true)
+    }, ["box", "list"], frames=100)
+  }
+  let less = resized((44.0, 144.0), false)
+  gvd_goes("less room", gvd_of(less, 0), 456.0, 356.0)
+  gvd_stays("its list", gvd_of(less, 1), 356.0)
+  let more = resized((44.0, 44.0), true)
+  gvd_goes("more room", gvd_of(more, 0), 256.0, 456.0)
+  gvd_stays("its list", gvd_of(more, 1), 456.0)
+}
+
+test "gives_down: what has the room it needs goes as ever, whatever more it holds meanwhile, though it gave way before" {
+  // a box of a line of 60 and a list of 240, at rest 300 tall, closes; half way the line is 200. In a window of 300 at first,
+  // in which it gave way, or beside a longer list, which gives way alone. (Shown no more it is laid out whole as it goes;
+  // open by a share, in what is open)
+  for case in ["", "gave way before", "beside a longer list"] {
+    let before = case == "gave way before"
+    let room = if case == "beside a longer list" { 800.0 } else { 600.0 }
+    for way in ["shown no more", "by a share"] {
+      let share : signals::Signal[Option[Double]] = signals::signal(Option::None)
+      let on = signals::signal(true)
+      let line = signals::signal(60.0)
+      let seen = GvdSeen::new()
+      let tree = Tree::new(fn(root : View) {
+        root.transitions_only()
+        gvd_under_head(root, fn(p) {
+          let holds = fn(b : View) {
+            seen.set("box", b)
+            b.box(fn(c : View) { c.height(fn() { Some(line.get()) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+            b.box(fn(c : View) { gvd_list(c, seen, "list", 4) }) |> ignore
+          }
+          if way == "by a share" {
+            p.box(fn(b : View) {
+              b.opens(fn() { share.get() })
+              holds(b)
+            }) |> ignore
+          } else {
+            p.show(fn() { on.get() }, holds)
+          }
+          if case == "beside a longer list" { p.box(fn(b : View) { gvd_list(b, seen, "longer", 20) }) |> ignore }
+        })
+      })
+      tree.frame(400.0, if before { 300.0 } else { room }, now=0.0)
+      let what = "\{way}, \{case}"
+      gvd_is("\{what}: at first", seen.talls(["box", "list"]), if before { [156.0, 96.0] } else { [300.0, 240.0] })
+      tree.frame(400.0, room, now=1000.0)
+      gvd_is("\{what}: at rest", seen.talls(["box", "list"]), [300.0, 240.0])
+      if way != "by a share" { tree.event(1000.0, fn() { transition(fn() { on.set(false) }) }) }
+      for i in 1..<9 {
+        let now = 1000.0 + i.to_double() * 16.0
+        let part = 1.0 - i.to_double() / 10.0
+        tree.event(now, fn() {
+          if way == "by a share" { share.set(Some(part)) }
+          if i == 5 { line.set(200.0) }
+        })
+        tree.frame(400.0, room, now=now)
+        let over = if i < 5 { 60.0 } else { 200.0 }
+        if way == "by a share" {
+          let open = (over + 240.0) * part
+          gvd_is("\{what}, frame \{i}", seen.talls(["box", "list"]), [open, dmax(open - over, 0.0)])
+        } else {
+          gvd_is("\{what}, frame \{i}: its list", [seen.tall("list")], [240.0])
+        }
+      }
+      tree.dispose()
+    }
+  }
+}
+
+test "gives_down: where what a column holds would be (Tree::probe_kids_at) is asked by the same rule, at rest and on its way, and changes nothing" {
+  // (of 600: a head of 100, a box with a list and a foot of 70 under it, a foot of 44)
+  for opens in [true, false] {
+    let run = fn(asked : Bool) -> Array[Array[Double]] {
+      let open = signals::signal(!opens)
+      let panel : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+      let talls = fn(room : Double) -> Array[Double] {
+        let out : Array[Double] = []
+        if panel.v is Some(p) { for k in p.tree.probe_kids_at(p.id(), 400.0, room) { out.push(k.h) } }
+        out
+      }
+      let as_laid = fn(when : String) {
+        guard panel.v is Some(p) else { return }
+        for k in p.tree.probe_kids_at(p.id(), 400.0, 600.0) {
+          gvd_check(gvd_near(k.h, k.now_h) && gvd_near(k.y, k.now_y), "\{when}: \{k.h} tall at \{k.y}, laid out \{k.now_h} at \{k.now_y}")
+        }
+      }
+      let way = gvd_way(
+        fn(root, seen) {
+          panel.v = Some(root.box(fn(p : View) {
+            p.fill()
+            gvd_block(p, 100.0)
+            p.show(fn() { open.get() }, fn(v) {
+              gvd_list(v, seen, "list", 20)
+              gvd_block(v, 70.0)
+            })
+            gvd_block(p, 44.0)
+          }))
+        },
+        fn() {
+          if asked && !opens {
+            gvd_is("in a room of 300", talls(300.0), [100.0, 156.0, 44.0])
+            gvd_is("in a room of 2000", talls(2000.0), [100.0, 1270.0, 44.0])
+          }
+          open.toggle()
+        },
+        ["list"],
+        window=fn(i) {
+          if asked {
+            as_laid("opens \{opens}, before frame \{i}")
+            talls(300.0) |> ignore
+          }
+          600.0
+        },
+      )
+      if asked { as_laid("opens \{opens}, at the end") }
+      way
+    }
+    let (as_ever, asked) = (run(false), run(true))
+    for i in 0..<as_ever.length() { gvd_is("opens \{opens}, asked in each frame, frame \{i}", asked[i], as_ever[i]) }
+  }
+}
+
+test "gives_down: how all was laid out before a frame is kept as that was, not as laid out only to be read" {
+  let on = signals::signal(false)
+  let line = signals::signal(false)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.tree.keep_boxes_changed(true)
+    root.transitions_only()
+    gvd_under_head(root, fn(p) {
+      seen.set("stays", p.box(fn(b : View) { gvd_list(b, seen, "list", 20) }))
+      p.show(fn() { on.get() }, fn(b : View) { gvd_list(b, seen, "opens", 20) })
+      p.show(fn() { line.get() }, fn(b : View) { gvd_block(b, 40.0) }, at_once=true)
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.event(1000.0, fn() { transition(fn() { on.set(true) }) })
+  tree.frame(400.0, 600.0, now=1000.0)
+  tree.frame(400.0, 600.0, now=1048.0)
+  let was = seen.tall("stays")
+  tree.event(1064.0, fn() { line.set(true) })
+  tree.frame(400.0, 600.0, now=1064.0)
+  let kept = tree.boxes_prev_h[seen.views[0].at]
+  gvd_check(was > 300.0 && seen.tall("stays") < was - 40.0 && gvd_near(kept, was), "it was \{was} tall, kept as \{kept}, and is \{seen.tall("stays")}")
+  tree.dispose()
+}
+
+test "gives_down: nothing is laid out for what is put by on its way" {
+  let on = signals::signal(false)
+  let tall = signals::signal(60.0)
+  let held : signals::Ref[Option[(View, View)]] = signals::ref_new(Option::None)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.fill()
+      p.box(fn(b : View) { b.height(fn() { Some(tall.get()) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+      let page = p.box(fn(q : View) { q.show(fn() { on.get() }, fn(b : View) { gvd_list(b, seen, "list", 20) }) })
+      held.v = Some((p, page))
+    }) |> ignore
+  })
+  let laid = fn(now : Double, told : () -> Unit) {
+    let was = tree.laids
+    tree.event(now, told)
+    tree.frame(400.0, 600.0, now=now)
+    tree.laids - was
+  }
+  tree.frame(400.0, 600.0, now=0.0)
+  gvd_check(laid(1000.0, fn() { transition(fn() { on.set(true) }) }) >= 2 && laid(1048.0, fn() { tall.set(70.0) }) == 2, "on its way: laid out for how tall it rests, and as it is")
+  guard held.v is Some((p, page)) else { return }
+  p.park(page) |> ignore
+  gvd_check(laid(1064.0, fn() { tall.set(80.0) }) == 1, "put by: as it is, once")
+  gvd_check(tree.on_ways.length() == 1, "put by, it is on its way still")
+  page.let_go()
+  tree.event(1080.0, fn() { tall.set(90.0) })
+  tree.frame(400.0, 600.0, now=1080.0)
+  gvd_check(tree.on_ways.is_empty(), "let go of, it is not")
+  tree.dispose()
+}
+
+/// How many times all of what `build` makes is laid out in each frame of 16 ms, each of the shows it makes turned on or off
+/// at its frame of `at`, those that are on at first in `first`; and whether anything in it was told how tall it rests.
+fn gvd_laids(build : (View, GvdSeen, Array[signals::Signal[Bool]]) -> Unit, at : Array[Int], first : Array[Bool]) -> (Array[Int], Bool) {
+  let on : Array[signals::Signal[Bool]] = []
+  for x in first { on.push(signals::signal(x)) }
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    gvd_under_head(root, fn(p) { build(p, seen, on) })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.frame(400.0, 600.0, now=1000.0)
+  let laids : Array[Int] = []
+  let mut told = false
+  for i in 0..<60 {
+    let now = 1000.0 + i.to_double() * 16.0
+    for j in 0..<at.length() { if at[j] == i { tree.event(now, fn() { transition(fn() { on[j].set(!on[j].untracked()) }) }) } }
+    let was = tree.laids
+    tree.frame(400.0, 600.0, now=now)
+    laids.push(tree.laids - was)
+    gvd_check(tree.room_depth == 0, "each layout is over as the frame is")
+    for n in tree.nodes {
+      let rest = n.flex.style.come_style().come_rest
+      if n.is_live() && rest == rest { told = true }
+    }
+  }
+  tree.dispose()
+  (laids, told)
+}
+
+test "gives_down: laid out once more a frame for each moment something with a list sets out and is there at, only on its way" {
+  let list = fn(rows : Int) { fn(b : View, seen : GvdSeen) { gvd_list(b, seen, "list", rows) } }
+  let show = fn(p : View, seen : GvdSeen, on : signals::Signal[Bool], holds : (View, GvdSeen) -> Unit) { p.show(fn() { on.get() }, fn(b : View) { holds(b, seen) }) }
+  let nested = fn(p : View, seen : GvdSeen, on : Array[signals::Signal[Bool]]) {
+    show(p, seen, on[0], fn(b, seen) {
+      gvd_block(b, 20.0)
+      show(b, seen, on[1], fn(c, seen) {
+        gvd_block(c, 20.0)
+        show(c, seen, on[2], list(20))
+      })
+    })
+  }
+  // (the frame looked at, 6: each is on its way since the one it was told at. In the last, none is)
+  let counts = fn(what : String, got : (Array[Int], Bool), want : Int, told : Bool) {
+    let (laids, was) = got
+    let said : Array[Double] = []
+    for n in laids { said.push(n.to_double()) }
+    gvd_check(laids[6] == want && laids[59] == 0 && was == told, "\{what}: laid out \{gvd_said(said)} times, told \{was}")
+  }
+  counts("a block, beside a list that stays", gvd_laids(fn(p, seen, on) {
+    show(p, seen, on[0], fn(b, _) { gvd_block(b, 60.0) })
+    p.box(fn(b : View) { gvd_list(b, seen, "stays", 2) }) |> ignore
+  }, [0], [false]), 1, false)
+  counts("one that scrolls across", gvd_laids(fn(p, seen, on) {
+    show(p, seen, on[0], fn(b, _) { b.scroll_box(fn(r : View) { gvd_block(r, 60.0) }, scroll=Scroll::across(), fill=false) |> ignore })
+  }, [0], [false]), 1, false)
+  counts("a list in a height of its own", gvd_laids(fn(p, seen, on) {
+    show(p, seen, on[0], fn(b, seen) {
+      b.box(fn(c : View) {
+        c.height(100.0)
+        gvd_list(c, seen, "list", 20)
+      }) |> ignore
+    })
+  }, [0], [false]), 1, false)
+  counts("a list laid over what it is in", gvd_laids(fn(p, seen, on) {
+    show(p, seen, on[0], fn(b, seen) {
+      gvd_block(b, 60.0)
+      b.box(fn(c : View) {
+        c.over(true, from_top=true)
+        gvd_list(c, seen, "list", 2)
+      }) |> ignore
+    })
+  }, [0], [false]), 1, false)
+  counts("a list in what comes out wider along a row", gvd_laids(fn(p, seen, on) {
+    p.box(fn(r : View) {
+      r.row(true)
+      let wider = r.box(fn(b : View) {
+        b.box(fn(c : View) { c.width(fn() { Some(if on[0].get() { 200.0 } else { 100.0 }) }).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+        gvd_list(b, seen, "list", 2)
+      })
+      r.box(fn(c : View) { c.width(50.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+      r.reacts(fn() { on[0].get() }, fn(_) { wider.resizes(across=true) |> ignore })
+    }) |> ignore
+  }, [0], [false]), 1, false)
+  counts("a list that has the room it needs", gvd_laids(fn(p, seen, on) { show(p, seen, on[0], list(2)) }, [0], [false]), 2, false)
+  counts("a list that has not", gvd_laids(fn(p, seen, on) { show(p, seen, on[0], list(20)) }, [0], [false]), 2, true)
+  counts("a list that goes", gvd_laids(fn(p, seen, on) { show(p, seen, on[0], list(20)) }, [0], [true]), 1, true)
+  // (of three told at once, the tallest is there later than the two in it)
+  counts("one in another in a third, told at once", gvd_laids(nested, [0, 0, 0], [false, false, false]), 3, true)
+  counts("one in another in a third, told one by one", gvd_laids(nested, [0, 2, 4], [false, false, false]), 4, true)
+  let beside = fn(p : View, seen : GvdSeen, on : Array[signals::Signal[Bool]]) {
+    for s in on {
+      show(p, seen, s, list(20))
+    }
+  }
+  // (in one column they are one group, all of it setting out again with each: once for all)
+  counts("three beside each other, told one by one", gvd_laids(beside, [0, 2, 4], [false, false, false]), 2, true)
+  // (what goes, set out later: once more, for how tall it would be there)
+  counts("a list, and a block that goes later", gvd_laids(fn(p, seen, on) {
+    p.box(fn(b : View) { show(b, seen, on[0], list(20)) }) |> ignore
+    show(p, seen, on[1], fn(b, _) { gvd_block(b, 100.0) })
+  }, [0, 2], [false, true]), 3, true)
+}
+
+test "gives_down: what stays is told the room it has at each step, never the one it is to have" {
+  let on = signals::signal(false)
+  let told : Array[Double] = []
+  let rooms : Array[Double] = []
+  let opening = fn(root : View, seen : GvdSeen, stays : (View) -> Unit) {
+    gvd_under_head(root, fn(p) {
+      stays(p)
+      p.show(fn() { on.get() }, fn(b : View) {
+        seen.set("branch", b)
+        gvd_list(b, seen, "list", 20)
+      })
+    })
+  }
+  // (how far a list can go)
+  let reach = gvd_way(fn(root, seen) {
+    opening(root, seen, fn(p) {
+      let s = Scroll::new()
+      p.box(fn(b : View) { b.scroll_box(fn(body : View) { for _ in 0..<20 { gvd_block(body, 60.0) } }, scroll=s) |> ignore }) |> ignore
+      p.reacts(fn() { s.reach() }, fn(x) { told.push(x) })
+    })
+  }, fn() { on.set(true) }, ["branch"])
+  gvd_goes("the one opening", gvd_of(reach, 0), 0.0, 228.0)
+  gvd_check(told.length() > 10 && gvd_near(told[told.length() - 1], 972.0), "how far it can go: \{gvd_said(told)}")
+  for i in 2..<told.length() { gvd_check(told[i] >= told[i - 1], "it only ever goes further: \{gvd_said(told)}") }
+  // (what is made by its room)
+  on.set(false)
+  let made = gvd_way(fn(root, seen) {
+    opening(root, seen, fn(p) {
+      p.box(fn(b : View) {
+        b.fill()
+        b.by_room(fn(held : View, room : Room) { held.reacts(fn() { room.height().unwrap_or(-1.0) }, fn(x) { rooms.push(x) }) }).fill() |> ignore
+      }) |> ignore
+    })
+  }, fn() { on.set(true) }, ["branch"])
+  gvd_goes("the one opening", gvd_of(made, 0), 0.0, 456.0)
+  gvd_check(rooms.length() > 10 && gvd_near(rooms[rooms.length() - 1], 0.0), "the room of what is made by it: \{gvd_said(rooms)}")
+  for i in 2..<rooms.length() { gvd_check(rooms[i] <= rooms[i - 1], "it only ever gets less: \{gvd_said(rooms)}") }
+  // (in a column of their own beside the one it opens in, a line of 40 shown over them at once meanwhile)
+  let line = signals::signal(false)
+  let s = Scroll::new()
+  on.set(false)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(r : View) {
+      r.fill().row(true)
+      r.box(fn(c : View) {
+        c.width(100.0)
+        opening(c, seen, fn(_) { () })
+      }) |> ignore
+      for holds in ["by its room", "a list"] {
+        r.box(fn(c : View) {
+          c.width(100.0)
+          c.show(fn() { line.get() }, fn(b : View) { gvd_block(b, 40.0) }, at_once=true)
+          if holds == "a list" {
+            c.scroll_box(fn(body : View) { for _ in 0..<20 { gvd_block(body, 60.0) } }, scroll=s) |> ignore
+          } else {
+            c.box(fn(b : View) {
+              b.fill()
+              b.by_room(fn(held : View, room : Room) { held.reacts(fn() { room.height().unwrap_or(-1.0) }, fn(x) { rooms.push(x) }) }).fill() |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  tree.event(1000.0, fn() { transition(fn() { on.set(true) }) })
+  tree.frame(400.0, 600.0, now=1000.0)
+  gvd_is("before the line", [rooms[rooms.length() - 1], s.most()], [600.0, 600.0])
+  tree.event(1048.0, fn() { line.set(true) })
+  tree.frame(400.0, 600.0, now=1048.0)
+  gvd_check(tree.on_ways.length() == 1, "what opens is on its way still")
+  gvd_is("the frame it is shown in", [rooms[rooms.length() - 1], s.most()], [560.0, 640.0])
+  tree.dispose()
+}

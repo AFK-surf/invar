@@ -5,22 +5,21 @@ sight however far it is scrolled. `Tester::scroll_faults`, `Tester::audit`, `ass
 `lg::assert_apple_ui` and `film`'s `scrolls_held` report it too. The fault says how far the scroller ends past what
 clips it, and how much of what it holds is lost there: less, where that ends with room.
 
-The usual cause is a list in a `show`, `pick` or `each` branch with something beside it. The branch is a box of its own,
-as tall as all of what holds it, not as what its siblings leave:
+A list in a box as tall as what it holds, a `show`, `pick` or `each` branch among them, was the usual cause where
+something is beside that box. Such a box gives way now ([`gives-way.md`](gives-way.md)). What is left is a list in a box
+that does not:
 
 ```pion
 // before: the list ends past the foot of the panel, by the height of the head
 panel.box(head)
-panel.show(open, fn(v : view::View) { ui::scroll_box(v, rows) |> ignore })
+panel.box(fn(v : view::View) { ui::scroll_box(v.height(400.0).rigid(), rows) |> ignore })
 
-// after: the branch has no box, and the list takes what the head leaves
+// after: the box takes what the head leaves
 panel.box(head)
-panel.show(open, fn(v : view::View) { ui::scroll_box(v, rows) |> ignore }, contents=true)
-
-// or, for a branch with a way in or out (it needs its box): the box takes what the head leaves
-panel.box(head)
-panel.show(open, fn(v : view::View) { ui::scroll_box(v.fill(), rows) |> ignore }, leave=200.0)
+panel.box(fn(v : view::View) { ui::scroll_box(v.fill(), rows) |> ignore })
 ```
+
+A `min_height` taller than that room is the same.
 
 ## What is judged
 

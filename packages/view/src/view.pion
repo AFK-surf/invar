@@ -928,6 +928,11 @@ pub struct Tree {
   mut measured_gen : Int
   mut walk_from : Int
   mut measuring : Bool
+  // (all of it laid out as something that comes has come, for how tall that rests: Tree::rests_said)
+  mut resting : Bool
+  // (what comes or goes, or opens by a share of what it holds (View::opens), each from when it set out: those that are there
+  // let go of as they are read, Tree::ways_now)
+  on_ways : Array[OnWay]
   mut binding_reading : Int
   alone_due : Array[Int]
   priv mut alone_at : Int
@@ -1686,6 +1691,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     measured_gen: -1,
     walk_from: -1,
     measuring: false,
+    resting: false,
+    on_ways: [],
     binding_reading: -1,
     alone_due: [],
     alone_at: 0,
@@ -3283,6 +3290,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.free = []
   self.retired_slots = 0
   self.scrolls_at.clear()
+  self.on_ways.clear()
   self.slides_at.clear()
   self.slides_placed.clear()
   self.reused_slots.clear()
@@ -9339,6 +9347,7 @@ pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : 
     let f = tree.nodes[at].flex
     match k {
       Some(k) => {
+        tree.opens_on_way(at, k)
         f.set_style_content_share(k)
         f.set_style_justify(if from_foot { .FlexEnd } else { .Center })
       }
@@ -9975,6 +9984,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
       let prev_room = current_tree_room_ref.v
       current_tree_room_ref.v = self.room_some()
       let g = flex::computes() + 1
+      self.rests_said()
       self.alone_laid_out()
       if !self.nodes[0].is_live() {
         current_tree_room_ref.v = prev_room
@@ -17512,6 +17522,11 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       }
       come.come_spec = spec
       come.come_foot = foot
+      // (going, no taller than its room let it be: what it holds stays laid out as it was, whatever room it is left. One
+      // that comes is told how tall it rests before it is laid out (Tree::rests_said), and turned back goes by that)
+      if to <= 0.0 && !n.coming() {
+        come.come_rest = if tree.gave_way(v.at) { from } else { 0.0 / 0.0 }
+      }
       come.come_from = from
       come.come_v = speed
       come.come_to = to
@@ -17542,6 +17557,9 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   come.come_grid = match collections::ordered_map_get_mapkey(tree.list_inner, list) {
     Some((true, _)) if !come.come_across && list != own => tree.rows_grid
     _ => 0.0
+  }
+  if !n.coming() {
+    tree.on_ways.push(OnWay::new(v.id(), at))
   }
   n.set_coming(true)
   if n.draw_flag(node_structure_box) {
@@ -20762,6 +20780,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       if self.walk_from >= 0 { self.walk_from } else { self.measured_gen }
     } else {
       let g = flex::computes() + 1
+      self.rests_said()
       self.alone_laid_out()
       guard self.nodes[0].is_live() else { return }
       let root = self.nodes[0].flex
@@ -21723,12 +21742,15 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
   if !n.interact.input.bit(input_cut) {
-    let s = match n.shrink_said() {
+    let said = n.shrink_said()
+    let s = match said {
       Some(s) => s
       Option::None => if n.flex.style.grow > 0.0 || self.shorter_along(at) { 1.0 } else { 0.0 }
     }
-    if n.flex.style.shrink != s {
-      n.flex.set_style_shrink(s)
+    // (said to give way in nothing, it does not for what scrolls in it either: a box that says nothing does)
+    let rigid = said is Some(_) && s <= 0.0
+    if n.flex.style.shrink != s || n.flex.style.rigid() != rigid {
+      n.flex.set_style_shrink(s, rigid=rigid)
       self.layout_marked_at(at)
     }
   }

@@ -207,8 +207,27 @@ test "style_intern: every Node::set_style_<name> sets what Style::set_<name> doe
   both(fn(n) { n.set_style_drop(-3) }, "drop")
   both(fn(n) { n.set_style_grow(2.5) }, "grow")
   both(fn(n) { n.set_style_shrink(0.5) }, "shrink")
+  both(fn(n) { n.set_style_shrink(0.0, rigid=true) }, "shrink, said to give way in nothing")
+  both(fn(n) { n.set_style_shrink(0.0) }, "shrink, no more said so")
   both(fn(n) { n.style_soft_min_to(-1.0) |> ignore }, "soft_min")
   debug_assert(physical_equal(style_scratch.extra_dims, no_extra_dims), "style_scratch made no ExtraDims")
+  debug_assert(shared_styles_intact(), "intact")
+}
+
+test "style_intern: a shrink of 0 said to give way in nothing, and one that is not, shared apart" {
+  let nodes : Array[Node] = []
+  for _ in 0..<4 {
+    let n = Node::new_shared()
+    n.set_style_shrink(1.0)
+    nodes.push(n)
+  }
+  // (one right after the other, each from the style they all share)
+  for i in 0..<4 { nodes[i].set_style_shrink(0.0, rigid=i % 2 == 0) }
+  let (a, b, c, d) = (nodes[0], nodes[1], nodes[2], nodes[3])
+  debug_assert(a.style.rigid() && !b.style.rigid(), "each as it was said")
+  debug_assert(physical_equal(a.style, c.style) && physical_equal(b.style, d.style) && !physical_equal(a.style, b.style), "alike shared, unlike apart")
+  a.set_style_shrink(0.0)
+  debug_assert(!a.style.rigid() && c.style.rigid() && physical_equal(a.style, b.style), "said otherwise, the same shrink")
   debug_assert(shared_styles_intact(), "intact")
 }
 

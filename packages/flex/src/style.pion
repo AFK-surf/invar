@@ -379,6 +379,7 @@ pub struct ComeStyle {
   pub mut come_spec : Option[(Double, (Double) -> Double)]
   pub mut come_foot : Bool
   pub mut come_grid : Double
+  pub mut come_rest : Double
 }
 
 ///|
@@ -401,6 +402,7 @@ fn ComeStyle::new() -> ComeStyle {
     come_spec: Option::None,
     come_foot: false,
     come_grid: 0.0,
+    come_rest: 0.0 / 0.0,
   }
 }
 
@@ -966,6 +968,18 @@ pub fn Style::structural(self : Style) -> Bool {
 ///|
 pub fn Style::set_structural(self : Style, on : Bool) -> Unit {
   self.set_flag(STYLE_STRUCTURAL, on)
+}
+
+///|
+/// Whether it is said to give way in nothing: neither it nor what is in it is asked to come down where its column is short of
+/// room, though something in it scrolls (last_resort_down). A shrink of 0 nobody said, every new style's, is no such word.
+pub fn Style::rigid(self : Style) -> Bool {
+  self.flag(STYLE_RIGID)
+}
+
+///|
+pub fn Style::set_rigid(self : Style, on : Bool) -> Unit {
+  self.set_flag(STYLE_RIGID, on)
 }
 
 ///|
@@ -4090,17 +4104,19 @@ pub fn Node::set_style_grow(self : Node, v : Double) -> Unit {
 }
 
 ///|
-pub fn Node::set_style_shrink(self : Node, v : Double) -> Unit {
+/// `rigid`: said to give way in nothing (Style::rigid).
+pub fn Node::set_style_shrink(self : Node, v : Double, rigid~ : Bool = false) -> Unit {
   let s = self.style
   if s.is_owned() {
     s.shrink = v
+    s.set_rigid(rigid)
     return
   }
-  if s.shrink.to_bits() == v.to_bits() {
+  if s.shrink.to_bits() == v.to_bits() && s.rigid() == rigid {
     return
   }
   let ka = v.to_bits()
-  let kb = 0L
+  let kb = if rigid { 1L } else { 0L }
   let kc = 0L
   let kd = 0L
   let m = step_shrink
@@ -4111,6 +4127,7 @@ pub fn Node::set_style_shrink(self : Node, v : Double) -> Unit {
   }
   let sc = scratch_of(s)
   sc.shrink = v
+  sc.set_rigid(rigid)
   self.restyle(s, sc)
   m.learn(s, ka, kb, kc, kd, self.style)
 }

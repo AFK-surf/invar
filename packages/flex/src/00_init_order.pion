@@ -445,6 +445,8 @@ let STYLE_BOX_SIZING : Int64 = 1L << 55
 let STYLE_NO_GAP : Int64 = 1L << 56
 let STYLE_NO_GAP_BEFORE : Int64 = 1L << 57
 let STYLE_GAP_FLAGS : Int64 = STYLE_NO_GAP | STYLE_NO_GAP_BEFORE
+// Whether it is said to give way in nothing (Style::rigid).
+let STYLE_RIGID : Int64 = 1L << 60
 // Whether a Style is its node's own to write (Style::new, Node::style_mut): clear on the shared default_style and
 // on every style_intern keeps, never written. Not a length or a layout flag: no mask the layout reads holds it.
 let STYLE_OWNED : Int64 = 1L << 58

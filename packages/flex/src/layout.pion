@@ -1734,7 +1734,8 @@ fn same(a : Double, b : Double) -> Bool {
 fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double, holds? : Bool) -> Bool {
   if known(k) {
     if known(old_k) {
-      return old_k == k || (old_k - k).abs() < 1.0e-9 || (result - k).abs() < 0.0001
+      // (asked to come down (asked_down), what it holds was told no height of it: as good as one it was not given)
+      return old_k == k || (old_k - k).abs() < 1.0e-9 || ((result - k).abs() < 0.0001 && old_k >= 0.0)
     }
     return if holds.unwrap_or(false) { left_unread(old_k) && same(result, k) } else { (result - k).abs() < 0.0001 }
   }
@@ -2519,8 +2520,8 @@ fn size_uncached_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw 
   // out: laid out whole at the height it comes to, measured so, and moved so its bottom is the node's bottom (its top
   // cut there as it grows, the room over it empty as it closes)
   if s.extra_dims.come_style.come_foot && known(kh) && (perform || is_probe_root(st, node)) {
-    size_uncached_raw_st(st, node, s, kw, undef, aw, ah, cb_w, cb_h, false) |> ignore
-    let natural = st.out_h
+    // (`ah` the height it has got: measured in how tall it rests)
+    let natural = rests_st(st, node, s, kw, aw, fmax(s.extra_dims.come_style.come_rest, ah), cb_w, cb_h)
     let w = size_uncached_raw_st(st, node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
     if perform {
       come_place_children(node, kh - natural)
@@ -2553,8 +2554,7 @@ fn size_uncached_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw 
     // an item coming or going: as tall as its way has got of what it comes to (as its style says, or what it holds comes
     // to), what it holds laid out whole from its top in that (Style's come_*); not where what lays it out gives it its
     // height
-    size_uncached_raw_st(st, node, s, kw, kh, aw, ah, cb_w, cb_h, false) |> ignore
-    let natural = st.out_h
+    let natural = rests_st(st, node, s, kw, aw, ah, cb_w, cb_h)
     let tall = come_height_for(st, node, natural)
     if known(tall) {
       // (what it holds laid out whole, in as much room as it comes to, not in the part of it its way has got: what
@@ -2623,6 +2623,41 @@ fn size_uncached_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw 
 }
 
 ///|
+/// How tall something asked to come down to `h` (last_resort_down) is said to be as it is measured: below nothing, for that
+/// is not how tall it is, which it says. (The room it is offered stays the one it was measured in before it was asked, so
+/// all in it but what is asked in its turn comes to what it came to then.)
+fn asked_down(h : Double) -> Double {
+  if h > 1.0e-9 { -h } else { -1.0e-9 }
+}
+
+///|
+/// What that said (`kh` below nothing).
+fn asked_of(kh : Double) -> Double {
+  if kh < -1.0e-9 { -kh } else { 0.0 }
+}
+
+///|
+/// `n`, `tall` as it was measured and holding what scrolls down (holds_down), measured anew asked to come down to `h`: how
+/// wide it is, how tall in out_h, which is said on it (Style's come_rest).
+fn ask_down(st : LayoutState, n : Node, h : Double, tall : Double, kw : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Double {
+  let w = size_node_st(st, n, kw, asked_down(h), aw, ah, cb_w, cb_h, false)
+  // (one squeezed by its own shrink, no taller again)
+  st.out_h = fmin(st.out_h, tall)
+  // (a probe writes nothing on what is there)
+  if st.probe_ctx is Option::None { n.style_mut().come_mut().come_rest = st.out_h }
+  w
+}
+
+///|
+/// How tall what is on its way (come_now) comes to: asked to come down to how tall it rests, where its room lets it be no
+/// taller (Style's come_rest).
+fn rests_st(st : LayoutState, node : Node, s : Style, kw : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Double {
+  let rest = s.extra_dims.come_style.come_rest
+  size_uncached_raw_st(st, node, s, kw, if known(rest) { asked_down(rest) } else { undef }, aw, ah, cb_w, cb_h, false) |> ignore
+  st.out_h
+}
+
+///|
 /// Core uncached sizing without re-entering `node`'s own `come_*` wrappers.
 fn size_uncached_raw_st(st : LayoutState, node : Node, s : Style, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
   // The box remains live across layout_flex and measure callbacks.
@@ -2660,7 +2695,8 @@ fn size_uncached_raw_st(st : LayoutState, node : Node, s : Style, kw : Double, k
 ///|
 fn size_with_box_st(st : LayoutState, node : Node, s : Style, b : Box, kw : Double, kh : Double, aw : Double, ah : Double, perform : Bool) -> Double {
   let mut w = if known(kw) { kw } else { b.w }
-  let mut h = if known(kh) { kh } else { b.h }
+  // (asked to come down (asked_down), it is given no height)
+  let mut h = if kh >= 0.0 { kh } else { b.h }
   // a min equal to the max is a size (Chrome resolves percentages of it)
   if !known(w) && known(b.min_w) && b.min_w == b.max_w {
     w = b.min_w
@@ -2721,7 +2757,8 @@ fn size_with_box_st(st : LayoutState, node : Node, s : Style, b : Box, kw : Doub
     // (where its first line is, asked of the layout it comes to: first_line_at)
     let asked = st.first_asked
     st.first_asked = 0
-    let fw = layout_flex_st(st, node, b, w, h, aw, ah, false)
+    let rest = if s.content_share() < 1.0 { s.extra_dims.come_style.come_rest } else { undef }
+    let fw = layout_flex_st(st, node, b, w, if known(rest) { asked_down(rest) } else { kh }, aw, ah, false)
     st.first_asked = asked
     let natural = st.out_h
     let share = fmax(fmin(s.content_share(), 1.0), 0.0)
@@ -2737,7 +2774,7 @@ fn size_with_box_st(st : LayoutState, node : Node, s : Style, b : Box, kw : Doub
     st.out_h = fmax(h - pbh, 0.0) + pbh
     return fmax(w - pbw, 0.0) + pbw
   }
-  let fw = layout_flex_st(st, node, b, w, h, aw, ah, perform)
+  let fw = layout_flex_st(st, node, b, w, if known(h) { h } else { kh }, aw, ah, perform)
   st.out_unread = st.out_unread | own
   fw
 }
@@ -3247,7 +3284,12 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
   let gone_kids = ((node.cache_meta & CACHE_HOLDS_GONE) != 0L)
   // the content box, when known
   let inner_w = if known(w0) { fmax(w0 - pbw, 0.0) } else { undef }
-  let inner_h = if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
+  // (asked to come down (asked_down): no height given it, but one for what gives way in it to come down to, `down_h`; as
+  // tall as it is where it is given that)
+  let asks = h0 < 0.0
+  let down_h = if asks { fmax(fmax(b.min_h, asked_of(h0)) - pbh, 0.0) } else if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
+  let h0 = if asks { undef } else { h0 }
+  let inner_h = if asks { undef } else { down_h }
   // the space children can use when the size isn't known
   // (none said along it: the most it may itself be, as where more is said; so down it, below)
   let room_w = if known(aw) { aw } else { b.max_w }
@@ -4030,8 +4072,10 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         let lo = if row { b.min_w - pbw } else { b.min_h - pbh }
         // (its most no less than its least; down it that is in `avail_main` already)
         let hi = if !row { undef } else if b.min_w > b.max_w { lo } else { b.max_w - pbw }
-        if known(avail_main) && sum_hyp > avail_main {
-          space = avail_main
+        // (asked to come down: to that, not to the room it is offered)
+        let most = if asks && !row { down_h } else { avail_main }
+        if known(most) && sum_hyp > most {
+          space = most
         } else if known(hi) && sum_hyp > hi {
           space = hi
         } else if known(lo) && sum_hyp < lo {
@@ -4076,6 +4120,8 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         resolve_flexible(pool, ln.start, ln.end, items_hyp, space - gaps)
         if row && (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
           used = last_resort_line_st(st, pool, flow, ln.start, ln.end, gaps, space - gaps, cb_w, cb_h)
+        } else if !row && sum_hyp > down_h + 0.01 && (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
+          used = last_resort_down(st, pool, flow, ln.start, ln.end, down_h, avail_main, gaps, inner_cross, avail_cross, cb_w, cb_h)
         }
       } else {
         for k in ln.start..<ln.end {
@@ -4115,7 +4161,9 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
       let pb = if row { pbw } else { pbh }
       let lo = if row { b.min_w } else { b.min_h }
       let hi = if row { b.max_w } else { b.max_h }
-      clamp_size(max_line_main + pb, lo, hi) - pb
+      let main_size = clamp_size(max_line_main + pb, lo, hi) - pb
+      // (asked to come down, what scrolls down does itself)
+      if asks && !row && main_size > down_h && (s.layout_flags & LFM_OVERFLOW) == OVERFLOW_SCROLL { down_h } else { main_size }
     }
     // hypothetical cross sizes
     for k in 0..<count {
@@ -4148,7 +4196,14 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         let main = unsafe { item_get(fp, ix, MAIN) }
         let item_prev = want_first_item_st(st, row, fl)
         let cw = if row {
-          size_node_st(st, flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
+          let width = size_node_st(st, flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
+          // (taller than its row is, or is asked to be: asked to come down to that)
+          let down = down_h - unsafe { item_get(fp, ix, MARGIN_CROSS) }
+          if st.out_h > down + 0.01 && holds_down(flow[at[k]]) {
+            ask_down(st, flow[at[k]], down, st.out_h, main, main, ac, cb_w, cb_h)
+          } else {
+            width
+          }
         } else {
           if cap_cross { st.measure_cap_w = true }
           let width = size_node_st(st, flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
@@ -4370,6 +4425,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
     // what it was not given that nothing in it read: given what it came to, it comes to the same, its items where they
     // are now
     let steady = !perform &&
+    !asks &&
     flow.length() == init_flow_len &&
     ls.spill_gen == init_spill_gen &&
     (s.layout_flags & LFM_WRAP) == 0L &&
@@ -4713,6 +4769,18 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
 }
 
 ///|
+/// How wide item `k` is asked across, as its layout_flex asks it: at its own, or stretched to a line of a known size
+/// (`line`), or at none.
+fn asked_across(pool : Pool, k : Int, line : Double) -> Double {
+  let own = pool.f[k * ITEM + CROSS_STYLE]
+  if !known(own) && (pool.flags[k] & STRETCH) != 0 && known(line) {
+    fmax(line - pool.f[k * ITEM + MARGIN_CROSS], 0.0)
+  } else {
+    own
+  }
+}
+
+///|
 /// Whether a container just measured, its width not given, comes to the same given the one it came to: its items, in
 /// `pool` as its layout_flex leaves them, would be asked nothing it has not kept their answer to (kept_at), and no more
 /// of their boxes is a share of that width than a most that holds them. `inner` the width of its content box, `tall` the
@@ -4741,12 +4809,7 @@ fn width_unread_st(st : LayoutState, flow : Array[Node], pool : Pool, row : Bool
     let along = if scrolls { undef } else if row { inner } else { room }
     let margin_main = f[i + MARGIN_MAIN]
     let margin_cross = f[i + MARGIN_CROSS]
-    // (across, as its layout_flex asks it: at its own, or stretched to a line of a known size, or at none)
-    let across = if !known(f[i + CROSS_STYLE]) && (pool.flags[k] & STRETCH) != 0 && known(line) {
-      fmax(line - margin_cross, 0.0)
-    } else {
-      f[i + CROSS_STYLE]
-    }
+    let across = asked_across(pool, k, line)
     let room_across = (if row { room } else { inner }) - margin_cross
     if asked {
       let at = if row {
@@ -6188,6 +6251,126 @@ fn last_resort_line_st(st : LayoutState, pool : Pool, flow : Array[Node], a : In
 }
 
 ///|
+/// Whether `n` scrolls down, or something in its flow does: asked to come down, it comes out less tall. (What only lays out
+/// whole what it holds (Style's overflow), told no room, cannot be scrolled to its end: not that.) Not what is on its way
+/// down a column, nor open by a share of what it holds: as tall as that has got, whatever it is asked.
+fn holds_down(n : Node) -> Bool {
+  let s = n.style
+  let come = s.extra_dims.come_style
+  if (known(come.come_now) && !come.come_across) || s.extra_dims.content_share < 1.0 {
+    return false
+  }
+  let in_row = (s.layout_flags & LF_DIR_ROW) != 0L
+  if (s.layout_flags & LFM_OVERFLOW) == OVERFLOW_SCROLL && !in_row {
+    return n.room()
+  }
+  flow_holds_down(n, in_row)
+}
+
+///|
+/// Whether an item of `n` does that may be asked: not one said to give way in nothing (Style::rigid; in a row that is of its
+/// width).
+fn flow_holds_down(n : Node, in_row : Bool) -> Bool {
+  for i in 0..<n.kid_count() {
+    let kid = n.kid_at(i)
+    let flags = kid.style.layout_flags
+    let shown = flags & LFM_DISPLAY
+    if shown == DISPLAY_CONTENTS && flow_holds_down(kid, in_row) {
+      return true
+    }
+    if shown == DISPLAY_FLEX && (flags & LFM_POSITION) != POS_ABSOLUTE && (in_row || !kid.style.rigid()) && holds_down(kid) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The height that things needing `needs` come down to so as to take `room` together, each that needs less as tall as it
+/// needs; less than none where there is no room.
+fn level_of(needs : Array[Double], room : Double) -> Double {
+  let mut level = room / needs.length().to_double()
+  // (what needs less than its share leaves the others more: one more of them known each time round)
+  for _ in needs {
+    let mut left = room
+    let mut over = 0
+    for x in needs {
+      if x <= level { left = left - x } else { over = over + 1 }
+    }
+    if over > 0 {
+      level = left / over.to_double()
+    }
+  }
+  level
+}
+
+///|
+/// Not CSS's: a column's items `a` until `b` still taller than `space` once resolve_flexible has given them their sizes.
+/// An item sized by what it holds was measured in all of the column's room, as though nothing were beside it, and so is
+/// what scrolls down in it: its end would lie past the column's by as much as the rest is tall. Such an item gives way,
+/// unless it is said to give way in nothing (Style::rigid): measured anew, asked to come down to what the rest leaves
+/// (asked_down), so what scrolls in it scrolls to its end there, and how tall that is said on it (Style's come_rest).
+/// Several share what is left, each no more than it needs. What does not scroll in one stays as tall as it is, and runs
+/// past where it must: only what is asked gives way in it, so nothing in a rigid box does. What the items come to with the
+/// column's `gaps`, where none is asked (added up as last_resort_line_st does), else NaN.
+fn last_resort_down(st : LayoutState, pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double, room : Double, gaps : Double, inner_cross : Double, avail_cross : Double, cb_w : Double, cb_h : Double) -> Double {
+  let f = pool.f
+  let mut used = gaps
+  for k in a..<b {
+    let i = k * ITEM
+    used = used + f[i + MAIN] + f[i + MARGIN_MAIN]
+  }
+  // (what gives way by its shrink gave enough)
+  if used <= space + 0.01 {
+    return used
+  }
+  let mut left = space - used
+  let giving : Array[Int] = []
+  let needs : Array[Double] = []
+  for k in a..<b {
+    let n = flow[pool.at[k]]
+    if (pool.flags[k] & ASKED) != 0 && !n.style.rigid() && holds_down(n) {
+      let tall = f[k * ITEM + MAIN]
+      giving.push(k)
+      needs.push(tall)
+      left = left + tall
+    }
+  }
+  if giving.length() == 0 {
+    return used
+  }
+  while giving.length() > 0 {
+    let level = level_of(needs, left)
+    let mut kept = 0
+    for j in 0..<giving.length() {
+      let k = giving[j]
+      let i = k * ITEM
+      let mut tall = needs[j]
+      if tall > level {
+        // (as layout_flex asked it, but to come down to that)
+        ask_down(st, flow[pool.at[k]], level, tall, asked_across(pool, k, inner_cross), avail_cross - f[i + MARGIN_CROSS], room - f[i + MARGIN_MAIN], cb_w, cb_h) |> ignore
+        tall = st.out_h
+      }
+      { f[i + MAIN] = tall }
+      if tall > level + 0.01 {
+        // (it comes no lower: the others share what that leaves, asked again)
+        left = left - tall
+      } else {
+        giving[kept] = k
+        needs[kept] = needs[j]
+        kept = kept + 1
+      }
+    }
+    if kept == giving.length() {
+      break
+    }
+    giving.truncate(kept)
+    needs.truncate(kept)
+  }
+  undef
+}
+
+///|
 /// Absolutely positioned boxes, once everything else is placed: each one
 /// against the padding box of its nearest positioned ancestor `cb` (static
 /// boxes in between pass their absolute children up), and at its static
@@ -6309,7 +6492,12 @@ fn place_absolute_calc(
   // Measure under the containing block's constraints, independent of any outer pass.
   st.abs_auto_w = false
   st.abs_auto_h = false
-  let fw = size_node_st(st, c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
+  let mut fw = size_node_st(st, c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
+  // (taller than its room over that: asked to come down to it. Hung past its end, it has none there)
+  let room = ch - or_else(t, 0.0) - or_else(bt, 0.0) - b.mar_t - b.mar_b
+  if !known(h) && room > 0.0 && st.out_h > room + 0.01 && !cs.rigid() && holds_down(c) {
+    fw = ask_down(st, c, room, st.out_h, w, if known(w) { w } else { cw }, ch, cw, ch)
+  }
   let fh = st.out_h
   st.abs_auto_w = !known(w)
   st.abs_auto_h = !known(h)

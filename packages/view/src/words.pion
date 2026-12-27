@@ -1805,7 +1805,8 @@ fn apply_shrink(tree : Tree, at : Int, s : Double) -> Unit {
 /// be): one that does gives way down to as wide as it is at least (View::min_width: its own, else as wide as what it
 /// holds needs; Some(0) to give way down to nothing), what it shows cut to what is left (words on one line ending in an
 /// ellipsis: WordsLook's `wrap` false), the others kept whole. Its share alone: how wide it is at least is min_width's
-/// (one binding to a field). Layout's.
+/// (one binding to a field). Down a column, a box as tall as what it holds that says nothing of it gives way to the rest
+/// for what scrolls down in it; one that says 0, here or by View::rigid, does not (docs/upgrade/gives-way.md). Layout's.
 
 pub fn View::shrink(self : View, into s : Live[Double], loc~ : String = "") -> View {
   // (said so, not cut short by what holds it: its one say of how it gives way, View::cuts let go of)
@@ -1874,7 +1875,7 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   let p = self.box_holder(at)
   let along = p >= 0 && self.lays_in_row(p)
   let s = if along { 1.0 } else { 0.0 }
-  if n.flex.style.shrink != s {
+  if n.flex.style.shrink != s || n.flex.style.rigid() {
     n.flex.set_style_shrink(s)
     self.layout_marked_at(at)
   }

@@ -2291,6 +2291,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       }
       n.flex.set_measure(fn(w, wm, h, hm) {
         guard inner.v is Some(held) && held.alive() else { return (0.0, 0.0) }
+        // (laid out only to say how tall what comes rests (Tree::rests_said): what it holds as it stands, told nothing of
+        // the room it is to have, where it is scrolled to put by none of it, and laid out again after in the one it has)
+        if tree.resting {
+          tree.room_probes.push((self.id(), fn() { true }))
+          return (0.0, 0.0)
+        }
         let performing = flex::performing()
         let marked = tree.in_room(me, fn() {
           // (the room it is laid out in, or one it is given exactly as it is measured first: not one it is only measured

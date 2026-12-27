@@ -1,5 +1,6 @@
-// Tree::scroll_faults' check of a scroller whose end never shows (scroll_end_hidden.pion): a list in a `show`'s own box
-// under fixed siblings, and what is laid out past what cuts it but ends with room, or can still be brought into sight.
+// Tree::scroll_faults' check of a scroller whose end never shows (scroll_end_hidden.pion): a list in a box with a height
+// of its own under fixed siblings, and what is laid out past what cuts it but ends with room, or can still be brought
+// into sight.
 
 let seh_ink : Int64 = 0x336699FFL
 
@@ -90,14 +91,15 @@ fn seh_chips(body : View) -> Unit {
   for _ in 0..<20 { body.box(fn(chip : View) { chip.width(60.0).height(36.0).rigid().ground(seh_ink) |> ignore }) |> ignore }
 }
 
-test "scroll_faults: a scroller in a show's own box under a fixed sibling ends past what clips it by the sibling" {
-  for way in ["its own box", "no box", "its own box, filling"] {
+test "scroll_faults: a scroller in a box with a height of its own under a fixed sibling ends past what clips it by the sibling" {
+  for way in ["a height of its own", "its own box", "no box", "its own box, filling"] {
     let list = Scroll::new()
     let tree = Tree::new(fn(root : View) {
       root.box(fn(panel : View) {
         panel.fill().clips(true)
         panel.box(fn(head : View) { head.height(94.0).rigid() |> ignore })
         panel.show(fn() { true }, fn(branch : View) {
+          if way == "a height of its own" { branch.height(300.0).rigid() |> ignore }
           if way == "its own box, filling" { branch.fill() |> ignore }
           branch.scroll_box(seh_rows, scroll=list) |> ignore
         }, contents=way == "no box")
@@ -105,7 +107,7 @@ test "scroll_faults: a scroller in a show's own box under a fixed sibling ends p
     })
     tree.frame(400.0, 300.0, now=0.0)
     let faults = tree.scroll_faults()
-    if way == "its own box" {
+    if way == "a height of its own" {
       seh_check(faults.length() == 1, "one fault: \{seh_said(faults)}")
       seh_check(faults[0].contains("vertical scroller") && faults[0].contains("ends 94 past the foot of node") && faults[0].contains("the last 94 of") && faults[0].contains("contents=true"), "says how far and what to do: \{faults[0]}")
       seh_check(list.most() == 1200.0 - 300.0, "it scrolls, 94 short of its end: \{list.most()}")
@@ -427,7 +429,7 @@ test "scroll_faults: in another scroller, a scroller is cut by what that one can
 
 test "scroll_faults: nothing round what something moves cuts it for good" {
   // a strip of pages at its first, the next peeking in with a row of its own; and a panel under a head, taller than the
-  // window leaves it, its list in a show's own box under a title in it
+  // window leaves it, its list as tall as the panel, under a title in it
   let at = signals::signal(0.0)
   let strip = fn(moves : (View) -> Unit) {
     seh_faults(fn(root) {
@@ -450,7 +452,7 @@ test "scroll_faults: nothing round what something moves cuts it for good" {
         p.height(300.0).rigid().clips(true)
         moves(p)
         if titled { p.box(fn(title : View) { title.height(60.0).rigid() |> ignore }) |> ignore }
-        p.show(fn() { true }, fn(branch : View) { branch.scroll_box(seh_rows) |> ignore }, at_once=true)
+        p.box(fn(room : View) { room.height(300.0).rigid().scroll_box(seh_rows) |> ignore }) |> ignore
       }) |> ignore
     })
   }
@@ -475,7 +477,7 @@ test "scroll_faults: nothing round what something moves cuts it for good" {
     seh_one("a panel moved by \{what}, its list cut by the panel itself", panel(move_, true), "ends 60 past the foot of node")
   }
   // what a move holds, `tall`, moved `by` till `ends`, in a sheet of 200 that clips it and has a move of its own: a title
-  // and a list in a show's own box under it (a sheet's body, which gives way to its foot)
+  // and a list as tall as all of that under it (a sheet's body, which gives way to its foot)
   let body = fn(tall : Double, title : Double, by : Double, ends : Double) {
     seh_faults(fn(root) {
       root.box(fn(p : View) {
@@ -485,7 +487,7 @@ test "scroll_faults: nothing round what something moves cuts it for good" {
           o.box(fn(b : View) {
             b.height(tall).rigid().moved_by(fn(_, _, _) { (0.0, by) }, fn(_, _) { ends })
             b.box(fn(t : View) { t.height(title).rigid() |> ignore })
-            b.show(fn() { true }, fn(branch : View) { branch.scroll_box(seh_rows) |> ignore }, at_once=true)
+            b.box(fn(room : View) { room.height(tall).rigid().scroll_box(seh_rows) |> ignore }) |> ignore
           }) |> ignore
         }) |> ignore
       }) |> ignore
@@ -659,7 +661,7 @@ test "scroll_faults: neither what leaves nor what comes in its place is a fault 
         if list_leaves { panel.show(fn() { !some.get() }, head, at_once=true) } else { panel.show(fn() { !some.get() }, head, leave=200.0) }
         let list = fn(branch : View) {
           made.push(branch)
-          branch.scroll_box(seh_rows) |> ignore
+          branch.height(300.0).rigid().scroll_box(seh_rows) |> ignore
         }
         if list_leaves { panel.show(fn() { some.get() }, list, leave=200.0) } else { panel.show(fn() { some.get() }, list, at_once=true) }
       }) |> ignore

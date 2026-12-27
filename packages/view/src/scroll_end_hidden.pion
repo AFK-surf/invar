@@ -252,5 +252,5 @@ fn Tree::scroll_end_said(self : Tree, at : Int, h : EndHidden) -> String {
   let side = self.scroll_side(at)
   let end_ = if side == 0 { "foot" } else if side == 1 { "right end" } else { "left end" }
   let what = if h.by < 0 { "the window" } else { "\{named(h.by)}, which clips it" }
-  "\{if side == 0 { "vertical" } else { "horizontal" }} scroller at \{named(at)} ends \{points(h.past)} past the \{end_} of \{what}: the last \{points(h.lost)} of what it holds never shows, however far it is scrolled; bound it to the room its siblings leave: .fill() on each box between them, a show/pick/each branch's own among them (or contents=true there: no box)"
+  "\{if side == 0 { "vertical" } else { "horizontal" }} scroller at \{named(at)} ends \{points(h.past)} past the \{end_} of \{what}: the last \{points(h.lost)} of what it holds never shows, however far it is scrolled; bound it to the room its siblings leave: .fill() on each box between them, a show/pick/each branch's own among them (or contents=true there: no box), and no .rigid() or size of its own on any"
 }
