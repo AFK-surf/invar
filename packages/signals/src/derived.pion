@@ -317,7 +317,31 @@ pub fn Keyed::peek[K : Eq](self : Keyed[K], k : K) -> Bool {
   self.members.contains(k)
 }
 
+/// Whether the members are `ks` already, a few and each said once: what a set
+/// said again and again (a frame's) mostly finds, and nothing is made or told.
+/// Longer or repeating ones are worked out in full by `set`.
+fn Keyed::holds_just[K : Eq](self : Keyed[K], ks : Array[K]) -> Bool {
+  let n = ks.length()
+  if n > 8 || self.members.length() != n {
+    return false
+  }
+  for i in 0..<n {
+    if !self.members.contains(ks[i]) {
+      return false
+    }
+    for j in 0..<i {
+      if ks[j] == ks[i] {
+        return false
+      }
+    }
+  }
+  true
+}
+
 pub fn Keyed::set[K : Eq](self : Keyed[K], ks : Array[K]) -> Unit {
+  if self.holds_just(ks) {
+    return
+  }
   let now : Map[K, Bool] = Map::new()
   for k in ks {
     now.set(k, true)

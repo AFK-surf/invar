@@ -5392,7 +5392,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (what is drawn grown or shrunk is none by itself: kept with what holds it; one in another, in that alone)
       if no_rides &&
       s == 1.0 &&
-      ((ride_may_wh(cw, ch, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides_at(cid, hosted, bones)) {
+      (((pflags & view::PAINT_RIDES_SCROLL) != 0 && ride_may_wh(cw, ch, x, y)) || island_rides_at(cid, hosted, bones)) {
         match self.ride_kept_for_at(tree, cid, hosted, x, y, a, s, ux, uy) {
           Some(k) => {
             // (a row kept lying wholly outside its list's cut where it would be drawn again, and not near enough to what

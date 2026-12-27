@@ -371,6 +371,8 @@ fn action_turn_samples(n : Int, skip : Bool) -> (String, Int) {
   sizes_steady.seen.each(fn(k, head) {
     let mut cur : Option[SizesSeen] = Some(head)
     while cur is Some(ns) {
+      // (one at rest is told of the frames it stood through as it is judged again: as this one would be)
+      ns.tell_rest(sizes_steady.frames)
       for s in 0..<6 {
         for j in 0..<ns.seen_len[s] {
           out.push("\{k}/\{s}/\{j}:\{ns.seen_t1[s * 5 + j]}@\{ns.seen_seq[s * 5 + j]}")

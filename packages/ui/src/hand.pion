@@ -42,12 +42,14 @@ struct Hand {
 /// it changed since the frame before tells what read it.
 fn hand_arrive(c : Ctx) -> Unit {
   signals::start_batch()
-  let over = c.hover_in.copy()
-  if c.hover != 0 {
-    over.push(c.hover)
+  if !hand_over_same(c) {
+    let over = c.hover_in.copy()
+    if c.hover != 0 {
+      over.push(c.hover)
+    }
+    hand.over.set(over)
+    hand.over_now = over
   }
-  hand.over.set(over)
-  hand.over_now = over
   hand.pressed.set(if c.down && c.active != 0 { [c.active] } else { [] })
   hand.press_on.set(c.press_on)
   hand.clicked.set(c.clicked)

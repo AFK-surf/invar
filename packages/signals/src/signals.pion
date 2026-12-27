@@ -2120,11 +2120,18 @@ fn has_live_active_sub() -> Bool {
 }
 
 fn has_live_active_sub_in(st : GraphState) -> Bool {
-  let ndata = st.node_data
-  if st.active_sub < 0 {
-    return st.active_sub == probe_sub_id
+  let sub = st.active_sub
+  if sub < 0 {
+    return sub == probe_sub_id
   }
-  nd_alive(ndata, st.active_sub) && (nd_flags(ndata, st.active_sub) & flag_dispose_after_update) == 0
+  sub_live_in(st, sub)
+}
+
+/// Whether node `sub`, the reader now, is one a read is linked to: alive, not to be let go as its update ends.
+fn sub_live_in(st : GraphState, sub : Int) -> Bool {
+  // (its node read once)
+  let m = nd_meta(st.node_data, sub)
+  meta_is_alive(m) && (meta_flags(m) & flag_dispose_after_update) == 0
 }
 
 /// Non-generic `flag_pending` resolution for `Computed::get[T]`.
@@ -2417,16 +2424,26 @@ fn signal_propagate_subs_in(st : GraphState, node_id : Int) -> Unit {
 
 pub fn Signal::get[T](self : Signal[T]) -> T {
   let st = g
-  let has_sub = has_live_active_sub_in(st)
+  let sub = st.active_sub
+  let live = sub >= 0 && sub_live_in(st, sub)
   // (`self.meta.to_int()`: its node id, the low 32 bits of `meta`)
   let own = self.meta.to_int()
-  if !has_sub && own < 0 {
+  let node_id = if live || sub == probe_sub_id {
+    ensure_signal_slot(self)
+  } else if own < 0 {
     signal_report_untracked_unallocated_in(st)
     return self.current
+  } else {
+    own
   }
-  let node_id = if has_sub { ensure_signal_slot(self) } else { own }
-  if (nd_flags(st.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, self) {
-    signal_propagate_subs_in(st, node_id)
+  if (nd_flags(st.node_data, node_id) & flag_dirty) != 0 {
+    if update_signal(node_id, self) {
+      signal_propagate_subs_in(st, node_id)
+    }
+  } else if live {
+    // (up to date, nothing run since its reader was found live: linked at once)
+    track_into_in(st, sub, node_id)
+    return self.current
   }
   track_in(st, node_id)
   self.current
@@ -2972,6 +2989,11 @@ pub fn end_untracked(prev : Int) -> Unit {
 }
 
 pub fn Signal::untracked[T](self : Signal[T]) -> T {
+  // (with no node, or one up to date, a read nothing follows is what it holds: no untracked scope entered for it)
+  let own = self.meta.to_int()
+  if own < 0 || (nd_flags(g.node_data, own) & flag_dirty) == 0 {
+    return self.current
+  }
   let prev = start_untracked()
   let v = self.get()
   end_untracked(prev)

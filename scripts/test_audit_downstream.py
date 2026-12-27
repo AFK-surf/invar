@@ -36,7 +36,7 @@ E019, E020, E021, E022, E023, W007 = CODES
 
 
 def _load_cli():
-    loader = importlib.machinery.SourceFileLoader("invar_cli_under_test", INVAR_CLI)
+    loader = importlib.machinery.SourceFileLoader("invar_cli_under_test", INVAR_RUN)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)

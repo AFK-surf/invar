@@ -24,7 +24,7 @@ INVAR_RUN = os.environ.get("INVAR_RUN") or INVAR_CLI
 
 
 def _load_invar_module():
-    loader = importlib.machinery.SourceFileLoader("invar_cli_mod", INVAR_CLI)
+    loader = importlib.machinery.SourceFileLoader("invar_cli_mod", INVAR_RUN)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
@@ -298,7 +298,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                     "import os, sys\n"
                     f"sys.path.insert(0, {SCRIPT_DIR!r})\n"
                     "import importlib.machinery, importlib.util\n"
-                    f"loader = importlib.machinery.SourceFileLoader('inv', {INVAR_CLI!r})\n"
+                    f"loader = importlib.machinery.SourceFileLoader('inv', {INVAR_RUN!r})\n"
                     "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
                     "mod = importlib.util.module_from_spec(spec)\n"
                     "loader.exec_module(mod)\n"
@@ -409,7 +409,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
                 "import json, os, sys\n"
                 f"sys.path.insert(0, {SCRIPT_DIR!r})\n"
                 "import importlib.machinery, importlib.util\n"
-                f"loader = importlib.machinery.SourceFileLoader('inv', {INVAR_CLI!r})\n"
+                f"loader = importlib.machinery.SourceFileLoader('inv', {INVAR_RUN!r})\n"
                 "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
                 "mod = importlib.util.module_from_spec(spec)\n"
                 "loader.exec_module(mod)\n"

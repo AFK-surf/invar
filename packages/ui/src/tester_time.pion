@@ -173,24 +173,23 @@ pub fn Tester::rest_of(self : Tester, name : String) -> Double {
 fn tester_rests_seen() -> Unit {
   guard tester_checks.v else { return }
   let c = g()
-  let now : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let now : Option[collections::OrderedSet[String]] = if c.movers.is_empty() { None } else { Some(collections::ordered_set_new()) }
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
-    now.set(e.what, true)
+    if now is Some(names) { names.insert(e.what) }
     if r >= 0.0 && r < Double::from_bits(0x7ff0000000000000L) {
       tester_rested.set(e.what, r)
     }
   }
+  let clock = c.clock
   // (one said to be at rest later that moves no more, cut short (put at its end, motion reduced): at rest by this
   // frame, not at the end it said)
-  let cut = []
-  { let iter_1 = collections::ordered_map_iter_lazy(tester_rested); while true { match (iter_1.next)() { Some((what, r)) => {
-    if r > c.clock && !now.contains(what) {
-      cut.push(what)
+  for i in 0..<tester_rested.slot_len() {
+    if tester_rested.slot_live(i) && tester_rested.slot_val(i) > clock {
+      let what = tester_rested.slot_key(i)
+      if now is Some(names) && names.contains(what) { continue }
+      tester_rested.set(what, clock)
     }
-  }, None => break } } }
-  for what in cut {
-    tester_rested.set(what, c.clock)
   }
   // (the tree's ways: their end as they say it, or cut short to this frame where none goes on)
   match view_tree() {
@@ -198,8 +197,8 @@ fn tester_rests_seen() -> Unit {
       let w = t.ways_end()
       if w >= 0.0 && w < Double::from_bits(0x7ff0000000000000L) {
         tester_ways_rested.v = w
-      } else if tester_ways_rested.v > c.clock {
-        tester_ways_rested.v = c.clock
+      } else if tester_ways_rested.v > clock {
+        tester_ways_rested.v = clock
       }
     }
     Option::None => ()

@@ -460,6 +460,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         laids: collections::ordered_map_new(),
         tree_gens: collections::ordered_map_new(),
         anchors: collections::ordered_map_new(),
+        looks: 0,
       })
       rows_steady.held = held
       rows_steady.file = file
@@ -505,9 +506,10 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         sw_bindings_run: -1,
         sw_passes: -1,
         sw_computes: -1,
-        skip_ts: FixedArray::make(5, 0.0),
-        skip_count: 0,
-        skip_head: 0,
+        frames: 0,
+        frames_t: FixedArray::make(8, 0.0),
+        frames_seq: FixedArray::make(8, 0),
+        entries: 0,
         ran: 0,
         steady_skipped: 0,
         unheld_skipped: 0,
@@ -846,6 +848,7 @@ fn RowsSteady::window_put(self : RowsSteady, o : RowsSteady) -> Unit {
   self.laids = o.laids
   self.tree_gens = o.tree_gens
   self.anchors = o.anchors
+  self.looks = o.looks
 }
 
 ///|
@@ -887,9 +890,10 @@ fn SizesSteady::window_put(self : SizesSteady, o : SizesSteady) -> Unit {
   self.sw_bindings_run = o.sw_bindings_run
   self.sw_passes = o.sw_passes
   self.sw_computes = o.sw_computes
-  self.skip_ts = o.skip_ts
-  self.skip_count = o.skip_count
-  self.skip_head = o.skip_head
+  self.frames = o.frames
+  self.frames_t = o.frames_t
+  self.frames_seq = o.frames_seq
+  self.entries = o.entries
   self.ran = o.ran
   self.steady_skipped = o.steady_skipped
   self.unheld_skipped = o.unheld_skipped

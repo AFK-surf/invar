@@ -3285,6 +3285,10 @@ fn dead_flex_untouched() -> Bool {
 ///|
 /// Compare the public Flex style state to a fresh style, including NaN-valued unset fields.
 fn flex_style_has_defaults(style : flex::Style) -> Bool {
+  // (each word a new one's: each value below is too, but for what the shared animation state itself holds)
+  if style.as_made() {
+    return style.come_group() is None && style.come_spec() is None
+  }
   let fresh = pristine_flex_style
   style.display() == fresh.display() &&
   style.position() == fresh.position() &&

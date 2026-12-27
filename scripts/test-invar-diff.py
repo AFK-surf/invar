@@ -16,11 +16,12 @@ import zlib
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-INVAR_SCRIPT = os.path.join(ROOT, "scripts", "invar")
+# How the tests start it: test-invar-cli.sh hands them a wrapper that runs it from bytecode it keeps.
+INVAR_RUN = os.environ.get("INVAR_RUN") or os.path.join(ROOT, "scripts", "invar")
 
 
 def load_invar_module():
-    loader = importlib.machinery.SourceFileLoader("invar_cli_mod", INVAR_SCRIPT)
+    loader = importlib.machinery.SourceFileLoader("invar_cli_mod", INVAR_RUN)
     spec = importlib.util.spec_from_loader("invar_cli_mod", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
@@ -29,7 +30,7 @@ def load_invar_module():
 
 def run_diff_subproc(*args):
     proc = subprocess.run(
-        [sys.executable, os.environ.get("INVAR_RUN") or INVAR_SCRIPT, "diff", *args],
+        [sys.executable, INVAR_RUN, "diff", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

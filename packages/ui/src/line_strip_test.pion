@@ -15,11 +15,59 @@ fn strip_far(run : Array[Double], x : Double, y : Double) -> Double {
   best
 }
 
-/// How many of `quads` have (`x`, `y`) further than `slack` within them.
-fn strip_over(quads : Array[Double], x : Double, y : Double, slack : Double) -> Int {
-  let mut n = 0
+/// A quad a row of points crosses: its first number, and from where to where across a point may be within it.
+struct StripCrossed {
+  q : Int
+  x0 : Double
+  x1 : Double
+}
+
+/// On a row each side's test accepts a prefix or a suffix of the sample points. Intersect them at the most
+/// permissive slack, using the very same cross products as strip_over. Even at a sharp tip the slack can let in
+/// a point well beyond the quad's bounding box.
+fn strip_crossed(quads : Array[Double], xs : Array[Double], y : Double, slack : Double) -> Array[StripCrossed] {
+  let row : Array[StripCrossed] = []
   for i in 0..<(quads.length() / strip_quad) {
     let q = i * strip_quad
+    let mut first = 0
+    let mut end = xs.length()
+    for k in 0..<4 {
+      if first == end { break }
+      let j = (k + 1) % 4
+      let px = quads[q + 2 * k]
+      let py = quads[q + 2 * k + 1]
+      let ex = quads[q + 2 * j] - px
+      let ey = quads[q + 2 * j + 1] - py
+      let len = (ex * ex + ey * ey).sqrt()
+      if !(len > 1.0e-9 && len.is_finite()) { continue }
+      // For ey > 0 the cross product decreases to the right. Find the first point outside.
+      // Otherwise find the first point inside, including the case of a horizontal side.
+      let mut lo = first
+      let mut hi = end
+      while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let outside = ex * (y - py) - ey * (xs[mid] - px) < slack * len
+        if outside == (ey > 0.0) {
+          hi = mid
+        } else {
+          lo = mid + 1
+        }
+      }
+      if ey > 0.0 { end = lo } else { first = lo }
+    }
+    if first < end {
+      row.push(StripCrossed::{ q, x0: xs[first], x1: xs[end - 1] })
+    }
+  }
+  row
+}
+
+/// How many of `row`, quads of `quads`, have (`x`, `y`) further than `slack` within them.
+fn strip_over(quads : Array[Double], row : Array[StripCrossed], x : Double, y : Double, slack : Double) -> Int {
+  let mut n = 0
+  for at in row {
+    if x < at.x0 || x > at.x1 { continue }
+    let q = at.q
     let mut inside = true
     for k in 0..<4 {
       let j = (k + 1) % 4
@@ -52,16 +100,22 @@ fn strip_faults(run : Array[Double], hw : Double, sc : Double, quads : Array[Dou
     y1 = dmax(y1, run[2 * i + 1])
   }
   let step = 0.3371 / sc
+  let xs : Array[Double] = []
+  let mut x = x0 - hw - 1.0
+  while x < x1 + hw + 1.0 {
+    xs.push(x)
+    x += step
+  }
+  let outer = -0.001
   let mut y = y0 - hw - 1.0
   while y < y1 + hw + 1.0 {
-    let mut x = x0 - hw - 1.0
-    while x < x1 + hw + 1.0 {
+    let row = strip_crossed(quads, xs, y, outer)
+    for x in xs {
       let far = (strip_far(run, x, y) - hw) * sc
-      if strip_over(quads, x, y, 0.03 / sc) > 1 { return "(\{x}, \{y}) is covered twice" }
+      if strip_over(quads, row, x, y, 0.03 / sc) > 1 { return "(\{x}, \{y}) is covered twice" }
       // (a corner left square is past round by less than this)
-      if far > 0.75 && strip_over(quads, x, y, 0.0) > 0 { return "(\{x}, \{y}), \{far} px outside, is covered" }
-      if far < -0.15 && strip_over(quads, x, y, -0.001) == 0 { return "(\{x}, \{y}), \{-far} px within, is not covered" }
-      x += step
+      if far > 0.75 && strip_over(quads, row, x, y, 0.0) > 0 { return "(\{x}, \{y}), \{far} px outside, is covered" }
+      if far < -0.15 && strip_over(quads, row, x, y, outer) == 0 { return "(\{x}, \{y}), \{-far} px within, is not covered" }
     }
     y += step
   }

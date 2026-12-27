@@ -76,7 +76,8 @@ fn Ctx::corners_put_back(self : Ctx, taken : CornersTaken) -> Unit {
 /// difference stops the test, saying the node, what of it and both. Worked out as a device does alone where the Tester's
 /// checks are off (tester_checks).
 fn corners_looked(c : Ctx) -> Unit {
-  if !tester_checks.v {
+  // (nothing of the frame's for the pass to write, kept or anew: the two the same, Ctx::corners_of_none)
+  if !tester_checks.v || c.corners_of_none() {
     c.corners_worked_out(fresh=false)
     return
   }

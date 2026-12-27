@@ -3119,6 +3119,26 @@ fn default_words_intact(d : Style, lf : Int64) -> Bool {
 }
 
 ///|
+/// Whether its own words are as Style::new makes them, to the bit, owned or not, on no_extra_dims: what it says of
+/// itself is then what a new one says. (False says nothing: another word may say the same, a length's of a kind that
+/// reads none.) A few words read, for a check each layout.
+pub fn Style::as_made(self : Style) -> Bool {
+  (self.dim_kinds & STYLE_OWNED.lnot()) == DIM_KINDS_DEFAULT &&
+  self.layout_flags == LAYOUT_FLAGS_DEFAULT &&
+  physical_equal(self.extra_dims, no_extra_dims) &&
+  self.grow.to_bits() == 0L &&
+  self.shrink.to_bits() == 0L &&
+  self.width_v.to_bits() == 0L &&
+  self.height_v.to_bits() == 0L &&
+  self.padding_left_v.to_bits() == 0L &&
+  self.padding_top_v.to_bits() == 0L &&
+  self.padding_right_v.to_bits() == 0L &&
+  self.padding_bottom_v.to_bits() == 0L &&
+  self.gap_row_v.to_bits() == 0L &&
+  self.gap_col_v.to_bits() == 0L
+}
+
+///|
 /// Whether every style shared so far is as it was made: default_style (default_style_intact) and no_extra_dims, each
 /// kept in style_intern_cache not owned on a shared ExtraDims in the set its values hash to, each kept in
 /// extra_dims_intern_cache holding what its intern_hash says in the set that hash is of, and style_scratch back on
