@@ -237,3 +237,84 @@ test "gaps_steady: what a structure shows called back as it goes, or sent off as
     }
   }
 }
+
+///|
+/// A pair first judged on the last frame before a spring reversal (fading in), or the first frame after it
+/// (another copy of the top label leaves). The same turn without a hand must still count.
+fn gsr_labels(fade~ : Bool, hand~ : Bool, hidden~ : Bool = false) -> Array[String] {
+  ui::set_reduced_motion(Some(false))
+  let active = signals::signal(false)
+  let phase = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let out = tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+    let back = motion_spring(0.22, bounce=0.0, threshold=0.002)
+    let m = moves_for(root, fn() { phase.get() }, spec_of=fn(_, on) { if on { out } else { back } })
+    let vis = NodeWay::new(0.0)
+    root.width(250.0).height(760.0).box(fn(holder : view::View) {
+      holder.width(250.0).height(760.0)
+      let line = fn(words : String, from : Double, to : Double) {
+        holder.box(fn(row : view::View) {
+          m.moves_with(row)
+          row.over(true).over_at(fn() { (Some(10.0), Some(if active.get() { to } else { from }), None, None) })
+          .width(200.0).height(18.0).words(words, ink=0x111111FFL, look=view::words_plain)
+          if fade {
+            row.alpha(fn() {
+              let p = vis.shown(row)
+              if p <= 0.1 || (hidden && p < 0.2) { 0.0 } else if p >= 0.7 { 1.0 } else { (p - 0.1) / 0.6 }
+            })
+          }
+        })
+      }
+      if fade {
+        line("Top", 555.0, 513.0)
+        line("Bottom", 591.0, 513.0)
+      } else {
+        line("Top", 202.0, 60.0)
+        line("Bottom", 250.0, 170.0)
+        holder.show(fn() { active.get() }, fn(copy : view::View) {
+          copy.over(true).over_at((Some(10.0), Some(680.0), None, None)).width(200.0).height(18.0)
+          .words("Top", ink=0x111111FFL, look=view::words_plain)
+        })
+      }
+    })
+    root.reacts(fn() { active.get() }, fn(on) {
+      if fade { vis.go(root, if on { 1.0 } else { 0.0 }, if on { out } else { back }) }
+      phase.set(on)
+    }, at_start=false)
+  }, w=250.0, h=760.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  let step = 1000.0 / 60.0
+  t.run_for(300.0)
+  active.set(true)
+  let frames = if fade { 3 } else { 5 }
+  for _ in 0..<frames { t.run_for(step) }
+  if hand { t.by_hand(fn() { active.set(false) }) } else { active.set(false) }
+  for _ in 0..<8 { t.run_for(step) }
+  let (gaps, _) = gsr_found(t)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  gaps
+}
+
+test "gaps_steady: fading labels turn back one frame after becoming visible" {
+  if ui::test_at_a_rate() { return }
+  let gaps = gsr_labels(fade=true, hand=true)
+  gsr_check(gaps.is_empty(), gaps.join("\n"))
+}
+
+test "gaps_steady: duplicate labels become unique as the hand turns them back" {
+  if ui::test_at_a_rate() { return }
+  let gaps = gsr_labels(fade=false, hand=true)
+  gsr_check(gaps.is_empty(), gaps.join("\n"))
+}
+
+test "gaps_steady: newly visible labels still need a hand and a drawn way before the turn" {
+  if ui::test_at_a_rate() { return }
+  for fade in [true, false] {
+    let gaps = gsr_labels(fade~, hand=false)
+    let turn = if fade { "closed, then opened" } else { "opened, then closed" }
+    gsr_check(gaps.length() == 1 && gaps[0].contains("Top | Bottom") && gaps[0].contains(turn), "missed \{turn}: \{gaps.join("\n")}")
+  }
+  let dark = gsr_labels(fade=true, hand=true, hidden=true)
+  gsr_check(dark.length() == 1 && dark[0].contains("closed, then opened"), "fully transparent labels gave a direction")
+}

@@ -174,22 +174,25 @@ fn GapsSteady::seen(self : GapsSteady, lines : Array[(String, Double, Double, Do
 }
 
 ///|
-/// The room between the lines nodes `top` and `under` draw, where both were there.
+/// The room between the lines nodes `top` and `under` draw. A fully transparent line (including a field's
+/// hidden placeholder) gives no direction. Each node contributes at most one line, even when the words repeat.
 fn GapLines::room(self : GapLines, top : view::NodeId, under : view::NodeId) -> Option[Double] {
   let mut foot : Option[Double] = None
   let mut head : Option[Double] = None
   for l in self.lines {
-    guard l.6 is Some(id) else { continue }
+    guard l.6 is Some(id) && l.5 > 0.0 else { continue }
     if id == top {
       foot = Some(l.2 + l.4)
     } else if id == under {
       head = Some(l.2)
+    } else {
+      continue
+    }
+    if foot is Some(f) && head is Some(h) {
+      return Some(h - f)
     }
   }
-  match (foot, head) {
-    (Some(f), Some(h)) => Some(h - f)
-    _ => None
-  }
+  None
 }
 
 ///|
@@ -329,12 +332,14 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     gaps_steady.unseen()
     return out
   }
-  // (each line drawn once, seen, in the window)
   let drawn = self.gaps_words()
   if drawn.is_empty() {
     gaps_steady.unseen()
     return out
   }
+  // Keep positions by node before choosing pairs by words. A line can already be moving while faint or
+  // while another node shows the same words, even when there is no pair to judge yet.
+  gaps_steady.seen(drawn, now)
   let fading = self.gaps_fading(drawn)
   let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for w in drawn {
@@ -349,10 +354,9 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     }
   }
   if lines.length() < 2 {
-    gaps_steady.unseen()
+    gaps_steady.ways.clear()
     return out
   }
-  gaps_steady.seen(lines, now)
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
   // nearest-below (minimum y, earliest original index on tie) without O(L^2) same_scroll_foot_split scans.
