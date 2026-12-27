@@ -17873,6 +17873,7 @@ void main() {
   // view's level, 4.2 (a viewer's maxWidth, Android's ScreenSession).
   const H264_PROBE_TIMEOUT_MS = 1500;
   let hasVideoDecoder = false;
+  let hasHevcDecoder = false;
   const h264Asked = (() => {
     if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') {
       return Promise.resolve();
@@ -17915,7 +17916,35 @@ void main() {
       }
     });
   })();
+  // Non-blocking background HEVC hardware-decode probe: never holds the app's first frame if a
+  // browser's HEVC probe is slow or stalls; updates hasHevcDecoder once resolved.
+  (() => {
+    if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') return;
+    let probe;
+    try {
+      probe = VideoDecoder.isConfigSupported({
+        codec: 'hvc1.1.6.L123.90',
+        codedWidth: 1920,
+        codedHeight: 1080,
+        hardwareAcceleration: 'prefer-hardware',
+        optimizeForLatency: true,
+      });
+    } catch (_) {
+      return;
+    }
+    if (!probe || typeof probe.then !== 'function') {
+      hasHevcDecoder = !!(probe && probe.supported);
+      return;
+    }
+    try {
+      probe.then(
+        (r) => { hasHevcDecoder = !!(r && r.supported); },
+        () => {},
+      );
+    } catch (_) {}
+  })();
   H.h264Here = () => (hasVideoDecoder ? 1 : 0);
+  H.h265Here = () => (hasHevcDecoder ? 1 : 0);
   // 2: sRGB underlay <canvas> layer (st_layers() != 0 enables layered streams; == 2 keeps stream_layers_tagged() false).
   H.streamLayers = () => 2;
   const num = (v) => String(v);
@@ -18076,13 +18105,19 @@ void main() {
   // idle-decoder reclamation cannot re-enter error() in a tight unbounded loop.
   function decoderFailed(s) {
     const decodedAny = s.decodedSinceStart > 0;
+    const isHevc = s.configCodec === 'hevc';
+    const codecName = isHevc ? 'HEVC' : 'H.264';
     stopDecoder(s);
     s.failStreak = decodedAny ? 0 : s.failStreak + 1;
     if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
-      if (!s.configBad) {
-        console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
+      const firstTrip = !s.configBad;
+      if (firstTrip) {
+        console.warn('stream ' + s.id + ': pausing ' + codecName + ' decoder after repeated failures until config changes');
       }
       s.configBad = true;
+      // For HEVC, emit one final broken signal when tripping the breaker so the caller can observe
+      // terminal failure (3 broken signals with 0 decoded frames) and downgrade to H.264.
+      if (isHevc && firstTrip) say(s, 'b');
       return;
     }
     say(s, 'b');
@@ -18090,7 +18125,9 @@ void main() {
   // the decoder for the config there is (none without one): whether there is one now
   function startDecoder(s) {
     stopDecoder(s);
-    if (!s.config || s.closed || !hasVideoDecoder || s.configBad) return false;
+    const codecHere = s.configCodec === 'hevc' ? hasHevcDecoder : hasVideoDecoder;
+    if (!s.config || s.closed || !codecHere || s.configBad) return false;
+    const codecName = s.configCodec === 'hevc' ? 'HEVC' : 'H.264';
     const gen = ++s.gen;
     const decoderEpoch = streamGpuEpoch;
     let d = null;
@@ -18124,7 +18161,7 @@ void main() {
         },
         error: (e) => {
           if (gen !== s.gen || s.closed) return;
-          console.warn('stream ' + s.id + ': the H.264 decoder failed', e);
+          console.warn('stream ' + s.id + ': the ' + codecName + ' decoder failed', e);
           decoderFailed(s);
         },
       });
@@ -18134,14 +18171,8 @@ void main() {
       return true;
     } catch (e) {
       if (d) { try { d.close(); } catch (_) {} }
-      console.warn('stream ' + s.id + ': no H.264 decoder', e);
-      s.failStreak++;
-      if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
-        if (!s.configBad) {
-          console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
-        }
-        s.configBad = true;
-      }
+      console.warn('stream ' + s.id + ': no ' + codecName + ' decoder', e);
+      decoderFailed(s);
       return false;
     }
   }
@@ -18165,7 +18196,7 @@ void main() {
     streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, streamedPending: false, decoded: [], inside: [], paced: [],
       arrivals: new Map(), samples: [], lows: [], holdMs: 0, lastArrivalMs: -Infinity, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
       drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
-      configKey: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, shownEpoch: 0, uploadedGen: 0, layerView: null, closed: false,
+      configKey: null, configCodec: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, shownEpoch: 0, uploadedGen: 0, layerView: null, closed: false,
       pointerUrl: null, pointerW: 0, pointerH: 0, pointerHx: 0, pointerHy: 0, pointerX: 0, pointerY: 0, pointerShown: false,
       jpegs: null });
     return id;
@@ -18352,6 +18383,58 @@ void main() {
     return { width: s?.shown && v ? v.width : 0, height: s?.shown && v ? v.height : 0,
       framesUploaded: v?.framesUploaded ?? 0, ready: !!(v && s.shown && s.uploadedGen === s.shownGen) };
   };
+  // Validate an ISO/IEC 14496-15 8.3.3 HEVCDecoderConfigurationRecord (hvcC) and format its
+  // Annex E.3 RFC 6381 codec string (hvc1.<profile>.<compat>.<tier><level>[.<constraints>]).
+  // Matches the native hosts' checks: version 1, lengthSizeMinusOne != 2, reserved bit 6 clear,
+  // each NAL whole (>= 3 bytes, forbidden_zero_bit == 0, nuh_temporal_id_plus1 != 0, matching
+  // array type), exact length with no trailing bytes, and VPS (32) + SPS (33) + PPS (34) present.
+  function parseHvccCodec(a) {
+    if (!a || a.length < 23 || a[0] !== 1) return null;
+    const lengthSize = (a[21] & 3) + 1;
+    if (lengthSize === 3) return null;
+    const arrays = a[22];
+    let at = 23;
+    let haveVps = false, haveSps = false, havePps = false;
+    for (let i = 0; i < arrays; i++) {
+      if (at + 3 > a.length || (a[at] & 0x40) !== 0) return null;
+      const type = a[at] & 0x3f;
+      const units = (a[at + 1] << 8) | a[at + 2];
+      at += 3;
+      for (let u = 0; u < units; u++) {
+        if (at + 2 > a.length) return null;
+        const len = (a[at] << 8) | a[at + 1];
+        at += 2;
+        if (len < 3 || at + len > a.length) return null;
+        if ((a[at] & 0x80) !== 0) return null;
+        if ((a[at + 1] & 7) === 0) return null;
+        if (((a[at] >> 1) & 0x3f) !== type) return null;
+        if (type === 32) haveVps = true;
+        else if (type === 33) haveSps = true;
+        else if (type === 34) havePps = true;
+        at += len;
+      }
+    }
+    if (at !== a.length || !haveVps || !haveSps || !havePps) return null;
+    const profileSpace = ['', 'A', 'B', 'C'][(a[1] >> 6) & 3];
+    const tierFlag = (a[1] & 0x20) ? 'H' : 'L';
+    const profileIdc = a[1] & 0x1f;
+    let compat = 0;
+    for (let i = 0; i < 4; i++) {
+      const b = a[2 + i];
+      for (let bit = 0; bit < 8; bit++) {
+        if (b & (0x80 >> bit)) compat |= (1 << (i * 8 + bit));
+      }
+    }
+    const compatHex = (compat >>> 0).toString(16).toUpperCase();
+    const levelIdc = a[12];
+    let lastConstraint = 5;
+    while (lastConstraint >= 0 && a[6 + lastConstraint] === 0) lastConstraint--;
+    let constraints = '';
+    for (let i = 0; i <= lastConstraint; i++) {
+      constraints += '.' + a[6 + i].toString(16).toUpperCase().padStart(2, '0');
+    }
+    return `hvc1.${profileSpace}${profileIdc}.${compatHex}.${tierFlag}${levelIdc}${constraints}`;
+  }
   H.streamH264 = (id, avcc, w, h) => {
     const s = streams.get(id);
     if (!s || s.videoBinding) return;
@@ -18359,9 +18442,10 @@ void main() {
     const hex = (b) => b.toString(16).padStart(2, '0');
     let avccHex = '';
     for (let i = 0; i < a.length; i++) avccHex += hex(a[i]);
-    const nextKey = a.length >= 4 && a[0] === 1 ? `${w}x${h}:${avccHex}` : null;
+    const nextKey = a.length >= 4 && a[0] === 1 ? `h264:${w}x${h}:${avccHex}` : null;
     const changed = nextKey !== s.configKey;
     s.configKey = nextKey;
+    s.configCodec = nextKey ? 'h264' : null;
     s.config = nextKey
       ? { codec: 'avc1.' + hex(a[1]) + hex(a[2]) + hex(a[3]), description: a.slice(), codedWidth: w, codedHeight: h,
           optimizeForLatency: true }
@@ -18375,6 +18459,36 @@ void main() {
     // the sender's next frame after a config is a key frame
     if (!s.config || s.configBad) stopDecoder(s);
     else startDecoder(s);
+  };
+  H.streamHevc = (id, hvcc, w, h) => {
+    const s = streams.get(id);
+    if (!s || s.videoBinding) return;
+    const a = new Uint8Array(hvcc);
+    const codec = (w > 0 && h > 0) ? parseHvccCodec(a) : null;
+    let hvccHex = '';
+    if (codec) {
+      for (let i = 0; i < a.length; i++) hvccHex += a[i].toString(16).padStart(2, '0');
+    }
+    const nextKey = codec ? `hevc:${w}x${h}:${hvccHex}` : null;
+    const changed = nextKey !== s.configKey;
+    s.configKey = nextKey;
+    s.configCodec = nextKey ? 'hevc' : null;
+    s.config = nextKey
+      ? { codec, description: a.slice(), codedWidth: w, codedHeight: h,
+          hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true }
+      : null;
+    if (changed) {
+      s.failStreak = 0;
+      s.configBad = false;
+    }
+    if (!s.config || s.configBad) {
+      stopDecoder(s);
+      // Invalid hvcC (or non-positive dimensions) cannot decode: notify the caller once so it can
+      // request a fresh config or fall back to H.264 instead of stalling on dropped frames.
+      if (!s.config) say(s, 'b');
+    } else {
+      startDecoder(s);
+    }
   };
   H.streamFrame = (id, data, key, ts) => {
     const s = streams.get(id);

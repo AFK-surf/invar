@@ -9,13 +9,27 @@ import { createPionRuntime } from '../web/pion_wasm_rt_web.mjs';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const AVCC = [1, 0x64, 0x00, 0x2a];
+// Deterministic 64x64 zero-latency HEVC hvcC + IDR access unit (matching packages/host/tests/linux_stream_test.c).
+const HVCC = Uint8Array.from([
+  0x01, 0x01, 0x60, 0x00, 0x00, 0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1e, 0xf0, 0x00, 0xfc,
+  0xfd, 0xf8, 0xf8, 0x00, 0x00, 0x0f, 0x03, 0xa0, 0x00, 0x01, 0x00, 0x18, 0x40, 0x01, 0x0c, 0x01,
+  0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00,
+  0x1e, 0xba, 0x02, 0x40, 0xa1, 0x00, 0x01, 0x00, 0x28, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00,
+  0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x1e, 0xa0, 0x20, 0x81, 0x05, 0x96,
+  0xea, 0x49, 0x32, 0xbc, 0x05, 0xa0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03,
+  0x21, 0xa2, 0x00, 0x01, 0x00, 0x07, 0x44, 0x01, 0xc1, 0x72, 0xb4, 0x22, 0x40,
+]);
+const HEVC_AU = Uint8Array.from([
+  0x00, 0x00, 0x00, 0x14, 0x28, 0x01, 0xaf, 0x78, 0xeb, 0x02, 0x01, 0xff,
+  0xf6, 0x01, 0x1a, 0x0f, 0x49, 0x96, 0x3f, 0x7a, 0xcd, 0x45, 0x47, 0x9c,
+]);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const mkFrame = (w = 16, h = 16) => ({
   width: w, height: h, displayWidth: w, displayHeight: h, closed: 0,
   close() { this.closed++; },
 });
 
-function errorBrowser({ onConfigure, onDecode } = {}) {
+function errorBrowser({ onConfigure, onDecode, isConfigSupported } = {}) {
   const element = () => ({
     style: {}, listeners: new Map(),
     setAttribute() {},
@@ -38,7 +52,10 @@ function errorBrowser({ onConfigure, onDecode } = {}) {
   const document = { body: element(), createElement: () => ({ ...element(), getContext: () => ({}) }),
     getElementById: id => id === 'c' ? canvas : ime, addEventListener() {} };
   class VideoDecoder {
-    static isConfigSupported() { return Promise.resolve({ supported: true }); }
+    static isConfigSupported(cfg) {
+      if (isConfigSupported) return isConfigSupported(cfg);
+      return Promise.resolve({ supported: true });
+    }
     constructor({ output, error }) {
       this.output = output;
       this.error = error;
@@ -361,7 +378,7 @@ test('resending identical H.264 config on keyframe still trips 3-strike breaker,
   b.host.streamClose(id);
 });
 
-test('synchronous configure() throw closes the constructed VideoDecoder before returning', async () => {
+test('synchronous configure() throw closes the constructed VideoDecoder and unifies retry/breaker signaling', async () => {
   const b = errorBrowser({
     onConfigure() {
       throw new Error('NotSupportedError: sync configure failure');
@@ -372,6 +389,22 @@ test('synchronous configure() throw closes the constructed VideoDecoder before r
   b.host.streamH264(id, AVCC, 16, 16);
   assert.equal(b.decoders.length, 1);
   assert.equal(b.decoders[0].closed, 1, 'decoder must be closed when configure() throws synchronously');
+  assert.deepEqual(b.drainEvents(id), ['b'], 'sync configure failure emits broken so sender sends a recovery keyframe');
+
+  // 2nd sync throw on keyframe emits 'b'; 3rd trips breaker cleanly without further decoder creation.
+  b.host.streamFrame(id, [1], true, 100);
+  assert.equal(b.decoders.length, 2);
+  assert.equal(b.decoders[1].closed, 1);
+  assert.deepEqual(b.drainEvents(id), ['b', 'd 100']);
+
+  b.host.streamFrame(id, [1], true, 200);
+  assert.equal(b.decoders.length, 3);
+  assert.equal(b.decoders[2].closed, 1);
+  assert.deepEqual(b.drainEvents(id), ['d 200']);
+
+  b.host.streamFrame(id, [1], true, 300);
+  assert.equal(b.decoders.length, 3, 'tripped breaker suppresses further sync configure attempts');
+  assert.deepEqual(b.drainEvents(id), ['d 300']);
   b.host.streamClose(id);
 });
 
@@ -439,4 +472,197 @@ test('streamFlush(id, 0) resets the 3-strike breaker so reopen with the same con
   assert.equal(b.decoders.length, 8);
   assert.deepEqual(b.drainEvents(id), ['f 700 16 16']);
   b.host.streamClose(id);
+});
+
+test('HEVC streamHevc parses hvcC to RFC 6381 hvc1 codec string and decodes length-prefixed HVCC frames', async () => {
+  const configs = [];
+  const chunks = [];
+  const b = errorBrowser({
+    onConfigure(_dec, cfg) { configs.push(cfg); },
+    onDecode(dec, chunk) {
+      chunks.push(chunk);
+      const f = mkFrame(64, 64);
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  assert.equal(b.host.h265Here(), 1);
+  const id = b.host.streamOpen();
+  b.host.streamHevc(id, HVCC, 64, 64);
+  assert.equal(b.decoders.length, 1);
+  assert.equal(configs.length, 1);
+  assert.equal(configs[0].codec, 'hvc1.1.6.L30.90');
+  assert.equal(configs[0].codedWidth, 64);
+  assert.equal(configs[0].codedHeight, 64);
+  assert.equal(configs[0].hardwareAcceleration, 'prefer-hardware');
+  assert.equal(configs[0].optimizeForLatency, true);
+  assert.deepEqual([...configs[0].description], [...HVCC]);
+
+  b.host.streamFrame(id, HEVC_AU, true, 1000);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].type, 'key');
+  assert.deepEqual([...chunks[0].data], [...HEVC_AU]);
+  assert.deepEqual(b.drainEvents(id), ['f 1000 64 64']);
+
+  // Profile space A, High tier, profile 2, compat bit 2 & bit 31, multi-byte constraints with trailing zeros stripped, Level 5.1.
+  const variant = HVCC.slice();
+  variant[1] = (1 << 6) | (1 << 5) | 2; // profile_space=1 ('A'), tier=1 ('H'), profile_idc=2
+  variant[2] = 0x20; variant[3] = 0x00; variant[4] = 0x00; variant[5] = 0x01; // bit-reversed -> 0x80000004
+  variant[6] = 0xb0; variant[7] = 0x00; variant[8] = 0x01; variant[9] = 0x00; variant[10] = 0x00; variant[11] = 0x00;
+  variant[12] = 153;
+  b.host.streamHevc(id, variant, 1920, 1080);
+  assert.equal(configs[1].codec, 'hvc1.A2.80000004.H153.B0.00.01');
+
+  // All-zero compat flags and all-zero constraint bytes omit trailing constraint dots.
+  const zeroConstraints = HVCC.slice();
+  zeroConstraints.fill(0, 2, 12);
+  zeroConstraints[12] = 120;
+  b.host.streamHevc(id, zeroConstraints, 1280, 720);
+  assert.equal(configs[2].codec, 'hvc1.1.0.L120');
+
+  b.host.streamClose(id);
+});
+
+test('HEVC streamHevc rejects malformed hvcC records without starting a decoder', async () => {
+  const b = errorBrowser();
+  await tick();
+  const id = b.host.streamOpen();
+  const cases = [
+    HVCC.slice(0, 22), // too short
+    (() => { const x = HVCC.slice(); x[0] = 2; return x; })(), // bad configurationVersion
+    (() => { const x = HVCC.slice(); x[21] = (x[21] & ~3) | 2; return x; })(), // lengthSizeMinusOne == 2 (3-byte length)
+    (() => { const x = HVCC.slice(); x[23] |= 0x40; return x; })(), // reserved bit 6 set
+    HVCC.slice(0, HVCC.length - 1), // truncated NAL
+    Uint8Array.from([...HVCC, 0x00]), // trailing byte
+    (() => { const x = HVCC.slice(); x[28] |= 0x80; return x; })(), // forbidden_zero_bit set in VPS
+    (() => { const x = HVCC.slice(); x[29] &= ~0x07; return x; })(), // nuh_temporal_id_plus1 == 0
+    (() => { const x = HVCC.slice(); x[28] = (33 << 1); return x; })(), // NALU type mismatch vs array type
+    (() => { const x = HVCC.slice(0, 97); x[22] = 2; return x; })(), // missing PPS (only VPS + SPS)
+  ];
+  for (const bad of cases) {
+    b.host.streamHevc(id, bad, 64, 64);
+  }
+  b.host.streamHevc(id, HVCC, 0, 64);
+  b.host.streamHevc(id, HVCC, 64, 0);
+  assert.equal(b.decoders.length, 0, 'malformed hvcC or non-positive dimensions must not construct a VideoDecoder');
+  b.host.streamFrame(id, HEVC_AU, true, 100);
+  assert.deepEqual(b.drainEvents(id), ['b', 'd 100'], 'invalid hvcC emits coalesced broken signal so caller can downgrade');
+  b.host.streamClose(id);
+});
+
+test('HEVC failure breaker emits terminal broken signal on 3rd failure, switches cleanly to H.264, and isolates h265Here', async () => {
+  let failHevc = true;
+  const b = errorBrowser({
+    onConfigure(dec, cfg) {
+      dec.isHevc = cfg.codec.startsWith('hvc1.');
+      if (failHevc && dec.isHevc) {
+        setImmediate(() => {
+          if (dec.state !== 'closed') {
+            dec.state = 'closed';
+            dec.error(new Error('EncodingError: HEVC unsupported at runtime'));
+          }
+        });
+      }
+    },
+    onDecode(dec, chunk) {
+      if (failHevc && dec.isHevc) return;
+      const f = mkFrame(64, 64);
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  const id = b.host.streamOpen();
+  b.host.streamHevc(id, HVCC, 64, 64);
+  await tick();
+  assert.deepEqual(b.drainEvents(id), ['b'], '1st HEVC failure emits broken');
+  b.host.streamFrame(id, HEVC_AU, true, 100);
+  await tick();
+  assert.deepEqual(b.drainEvents(id), ['d 100', 'b'], '2nd HEVC failure emits broken');
+  b.host.streamFrame(id, HEVC_AU, true, 200);
+  await tick();
+  assert.equal(b.decoders.length, 3);
+  assert.deepEqual(b.drainEvents(id), ['d 200', 'b'], '3rd HEVC failure emits one final terminal broken signal');
+
+  // Further identical HEVC configs or keyframes while tripped stay quiet (no loop, no extra broken).
+  b.host.streamHevc(id, HVCC, 64, 64);
+  b.host.streamFrame(id, HEVC_AU, true, 250);
+  await tick();
+  assert.equal(b.decoders.length, 3);
+  assert.deepEqual(b.drainEvents(id), ['d 250']);
+  assert.equal(b.host.h265Here(), 1, 'per-stream HEVC failure must not clear global h265Here()');
+
+  // Tripped on HEVC: switching the same stream to H.264 resets the breaker and decodes immediately.
+  b.host.streamH264(id, AVCC, 64, 64);
+  assert.equal(b.decoders.length, 4);
+  b.host.streamFrame(id, [1], true, 300);
+  assert.deepEqual(b.drainEvents(id), ['f 300 64 64']);
+  b.host.streamClose(id);
+
+  // Synchronous HEVC configure() throws also reach 3 broken signals and trip cleanly.
+  const syncFail = errorBrowser({
+    onConfigure(_dec, cfg) {
+      if (cfg.codec.startsWith('hvc1.')) throw new Error('NotSupportedError: sync HEVC failure');
+    },
+  });
+  await tick();
+  const idSync = syncFail.host.streamOpen();
+  syncFail.host.streamHevc(idSync, HVCC, 64, 64);
+  assert.deepEqual(syncFail.drainEvents(idSync), ['b']);
+  syncFail.host.streamFrame(idSync, HEVC_AU, true, 10);
+  assert.deepEqual(syncFail.drainEvents(idSync), ['b', 'd 10']);
+  syncFail.host.streamFrame(idSync, HEVC_AU, true, 20);
+  assert.deepEqual(syncFail.drainEvents(idSync), ['b', 'd 20']);
+  syncFail.host.streamFrame(idSync, HEVC_AU, true, 30);
+  assert.equal(syncFail.decoders.length, 3);
+  assert.deepEqual(syncFail.drainEvents(idSync), ['d 30']);
+  syncFail.host.streamClose(idSync);
+
+  // Browser supporting H.264 but not HEVC: h265Here() === 0, streamHevc does not create a decoder, streamH264 works.
+  const h264Only = errorBrowser({
+    isConfigSupported: (cfg) => Promise.resolve({ supported: String(cfg.codec).startsWith('avc1.') }),
+    onDecode(dec, chunk) {
+      const f = mkFrame(16, 16);
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  assert.equal(h264Only.host.h264Here(), 1);
+  assert.equal(h264Only.host.h265Here(), 0);
+  const id2 = h264Only.host.streamOpen();
+  h264Only.host.streamHevc(id2, HVCC, 64, 64);
+  assert.equal(h264Only.decoders.length, 0);
+  h264Only.host.streamH264(id2, AVCC, 16, 16);
+  assert.equal(h264Only.decoders.length, 1);
+  h264Only.host.streamFrame(id2, [1], true, 400);
+  assert.deepEqual(h264Only.drainEvents(id2), ['f 400 16 16']);
+  h264Only.host.streamClose(id2);
+});
+
+test('pion_host_bridge forwards mb_web_st_h265_here and mb_web_st_hevc to host.js', async () => {
+  const configs = [];
+  const b = errorBrowser({
+    onConfigure(_dec, cfg) { configs.push(cfg); },
+  });
+  await tick();
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const rt = createPionRuntime({ memory });
+  const { bridge } = attachHostBridge(rt);
+  const previous = globalThis.__mbhost;
+  globalThis.__mbhost = b.host;
+  try {
+    assert.equal(bridge.mb_web_st_h265_here(), 1);
+    const id = bridge.mb_web_st_open();
+    const ptr = Number(rt.imports.pion_rt.pion_ptr_alloc(BigInt(HVCC.length)));
+    new Uint8Array(memory.buffer, ptr, HVCC.length).set(HVCC);
+    bridge.mb_web_st_hevc(id, BigInt(ptr), BigInt(HVCC.length), 64, 64);
+    assert.equal(configs.length, 1);
+    assert.equal(configs[0].codec, 'hvc1.1.6.L30.90');
+    bridge.mb_web_st_close(id);
+  } finally {
+    if (previous === undefined) delete globalThis.__mbhost;
+    else globalThis.__mbhost = previous;
+  }
 });
