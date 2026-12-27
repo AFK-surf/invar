@@ -1,0 +1,51 @@
+import "collections"
+import "halt"
+import "signals"
+import "view"
+
+// A stack is drawn in one window of a run and put on from any: a press in another window opens a page here. Each page
+// is numbered apart from every other, whichever window is in place as it is put on: the stack draws its pages, and
+// keeps what each holds, by their numbers, and draws the first of two that share one.
+
+///|
+/// A stack drawn in the first window of a run of two: it, its Tester and the second window's id.
+fn nav_windows_case(f : (Nav[String], Tester, Int) -> Unit) -> Unit {
+  let nav = Nav::new("home")
+  let t = Tester::tree(fn(root : view::View) {
+    nav_tree_view(root, nav, fn(_) { "page" }, fn(v, page, _, _, _) { v.words(fn() { page() }) })
+  }, w=320.0, h=480.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let beside = window_open_here("beside")
+  window_frame(beside, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+  f(nav, t, beside)
+  t.dispose()
+}
+
+test "nav windows: a page put on a stack with another window in place has a number and a time of its own, and is the page drawn" {
+  nav_windows_case(fn(nav, t, beside) {
+    let mut before = nav.top_stay()
+    for page in ["first", "second", "third"] {
+      as_window(beside, fn() { nav.push(page) })
+      t.run_for(move_most_ms)
+      let now = nav.top_stay()
+      if now.0 <= before.0 || now.1 <= before.1 {
+        halt::saying("\{page}: number \{now.0} after \{before.0}, time \{now.1} after \{before.1}")
+      }
+      let shown = collections::arr_map(t.words(), fn(w) { w.0 })
+      if shown != [page] { halt::saying("\{page} put on, shown: \{shown.join(", ")}") }
+      before = now
+    }
+  })
+}
+
+test "nav windows: a stack made with another window in place numbers its pages after the first window's" {
+  nav_windows_case(fn(nav, _, beside) {
+    let said = signals::ref_new((0, 0))
+    as_window(beside, fn() { said.v = Nav::new("other").top_stay() })
+    let (first, other) = (nav.top_stay(), said.v)
+    if other.0 <= first.0 || other.1 <= first.1 {
+      halt::saying("number \{other.0} after \{first.0}, time \{other.1} after \{first.1}")
+    }
+  })
+}

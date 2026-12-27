@@ -45,7 +45,8 @@ struct NavPage[P] {
 
 ///|
 /// Pages' serials, unique across every Nav: a page's scope and its state's
-/// owner.
+/// owner. One count for all the windows of a run (window_kept.pion): a stack drawn in one is put on from another (a
+/// press there that opens a page here), and two pages of one number would be drawn as the first of them.
 // kept across runs: it goes on counting: a Nav made before its Tester holds pages numbered already
 // moved to 00_init_order.pion: nav_serial
 

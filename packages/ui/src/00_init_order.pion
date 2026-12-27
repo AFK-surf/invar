@@ -2347,8 +2347,10 @@ let second_ptr : FixedArray[Double] = FixedArray::make(3, 0.0)
 
 pub let native_unsupported : String = "unsupported"
 
+// invar-process-global: unique across every Nav of the run, whichever window is in place as a page is put on
 let nav_serial : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: as nav_serial
 let nav_stint : signals::Ref[Int] = signals::ref_new(0)
 
 let nav_kept_left_most : Int = 3
