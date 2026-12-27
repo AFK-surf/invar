@@ -19,6 +19,14 @@
 #include <limits.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#if defined(__ANDROID__)
+#include <EGL/eglext.h>
+#include <GLES2/gl2ext.h>
+typedef struct AHardwareBuffer AHardwareBuffer;
+#define MB_HAVE_AHB_IMPORT 1
+#else
+#define MB_HAVE_AHB_IMPORT 0
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -4539,6 +4547,151 @@ JNIEXPORT void JNICALL Java_dev_invar_NativeViews_part(JNIEnv *env, jclass c, ji
   views_hold(id);
   view_parts[id * 2] = top;
   view_parts[id * 2 + 1] = height;
+}
+
+#if MB_HAVE_AHB_IMPORT
+typedef AHardwareBuffer *(*mb_ahb_from_hardware_buffer_fn)(JNIEnv *env, jobject hardwareBufferObj);
+typedef EGLClientBuffer (*mb_egl_get_native_client_buffer_fn)(const AHardwareBuffer *buffer);
+typedef EGLImageKHR (*mb_egl_create_image_khr_fn)(EGLDisplay dpy, EGLContext ctx, EGLenum target,
+                                                  EGLClientBuffer buffer, const EGLint *attrib_list);
+typedef EGLBoolean (*mb_egl_destroy_image_khr_fn)(EGLDisplay dpy, EGLImageKHR image);
+typedef void (*mb_gl_egl_image_target_tex_2d_oes_fn)(GLenum target, GLeglImageOES image);
+
+static pthread_mutex_t ahb_egl_mu = PTHREAD_MUTEX_INITIALIZER;
+static int ahb_egl_loaded;
+static mb_ahb_from_hardware_buffer_fn ahb_from_hb;
+static mb_egl_get_native_client_buffer_fn ahb_get_client_buf;
+static mb_egl_create_image_khr_fn ahb_create_image;
+static mb_egl_destroy_image_khr_fn ahb_destroy_image;
+static mb_gl_egl_image_target_tex_2d_oes_fn ahb_target_tex2d;
+static EGLDisplay ahb_checked_dpy = EGL_NO_DISPLAY;
+static EGLContext ahb_checked_ctx = EGL_NO_CONTEXT;
+static int ahb_checked_gen = -1;
+static int ahb_dpy_supported;
+
+static int ahb_gl_has_ext(const char *name) {
+  if (!name || !name[0]) return 0;
+  GLint n = 0;
+  glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+  if (n > 0) {
+    for (GLint i = 0; i < n; i++) {
+      const char *ext = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+      if (ext && strcmp(ext, name) == 0) return 1;
+    }
+    return 0;
+  }
+  const char *exts = (const char *)glGetString(GL_EXTENSIONS);
+  return mb_egl_has_ext(exts, name);
+}
+
+static int ahb_egl_ready(EGLDisplay dpy, EGLContext ctx) {
+  if (dpy == EGL_NO_DISPLAY || ctx == EGL_NO_CONTEXT) return 0;
+  pthread_mutex_lock(&ahb_egl_mu);
+  if (!ahb_egl_loaded) {
+    ahb_egl_loaded = 1;
+    void *sym = dlsym(RTLD_DEFAULT, "AHardwareBuffer_fromHardwareBuffer");
+    if (!sym) {
+      void *libandroid = dlopen("libandroid.so", RTLD_LAZY | RTLD_NOLOAD);
+      if (libandroid) {
+        sym = dlsym(libandroid, "AHardwareBuffer_fromHardwareBuffer");
+        if (!sym) dlclose(libandroid);
+      }
+    }
+    *(void **)&ahb_from_hb = sym;
+    void *egl = dlopen("libEGL.so", RTLD_NOW);
+    if (egl) {
+      void *(*proc)(const char *) = (void *(*)(const char *))dlsym(egl, "eglGetProcAddress");
+      if (proc) {
+        *(void **)&ahb_get_client_buf = proc("eglGetNativeClientBufferANDROID");
+        *(void **)&ahb_create_image = proc("eglCreateImageKHR");
+        *(void **)&ahb_destroy_image = proc("eglDestroyImageKHR");
+        *(void **)&ahb_target_tex2d = proc("glEGLImageTargetTexture2DOES");
+      }
+    }
+  }
+  int gen = img_context;
+  if (dpy != ahb_checked_dpy || ctx != ahb_checked_ctx || gen != ahb_checked_gen) {
+    ahb_checked_dpy = dpy;
+    ahb_checked_ctx = ctx;
+    ahb_checked_gen = gen;
+    const char *ext = eglQueryString(dpy, EGL_EXTENSIONS);
+    ahb_dpy_supported = ahb_from_hb && ahb_get_client_buf && ahb_create_image && ahb_destroy_image &&
+                        ahb_target_tex2d &&
+                        mb_egl_has_ext(ext, "EGL_ANDROID_get_native_client_buffer") &&
+                        mb_egl_has_ext(ext, "EGL_ANDROID_image_native_buffer") &&
+                        (mb_egl_has_ext(ext, "EGL_KHR_image_base") || mb_egl_has_ext(ext, "EGL_KHR_image")) &&
+                        ahb_gl_has_ext("GL_OES_EGL_image_external") &&
+                        ahb_gl_has_ext("GL_OES_EGL_image_external_essl3");
+  }
+  int ok = ahb_dpy_supported;
+  pthread_mutex_unlock(&ahb_egl_mu);
+  return ok;
+}
+#endif
+
+// Binds an ImageReader frame's HardwareBuffer to external texture `ext` via EGLImage without touching
+// ConsumerBase::mMutex / GLConsumer::updateTexImage (avoids ANGLE-on-Vulkan AB-BA deadlock).
+// Returns a non-zero handle other than -1 (may be negative on 64-bit systems with tagged pointers) to pass to
+// destroyEglImage after blitting, 0 on per-buffer failure (including GL target binding errors), or -1 when
+// EGL/GL/AHardwareBuffer import is unsupported on this build, display, or context (caller falls back to CPU planes).
+JNIEXPORT jlong JNICALL Java_dev_invar_NativeViews_importHardwareBuffer(JNIEnv *env, jclass c, jobject hb, jint ext) {
+  (void)c;
+#if MB_HAVE_AHB_IMPORT
+  if (!hb || ext <= 0) return 0;
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  EGLContext ctx = eglGetCurrentContext();
+  if (!ahb_egl_ready(dpy, ctx)) return -1;
+  pthread_mutex_lock(&ahb_egl_mu);
+  mb_ahb_from_hardware_buffer_fn from_hb = ahb_from_hb;
+  mb_egl_get_native_client_buffer_fn get_client_buf = ahb_get_client_buf;
+  mb_egl_create_image_khr_fn create_image = ahb_create_image;
+  mb_egl_destroy_image_khr_fn destroy_image = ahb_destroy_image;
+  mb_gl_egl_image_target_tex_2d_oes_fn target_tex2d = ahb_target_tex2d;
+  pthread_mutex_unlock(&ahb_egl_mu);
+  if (!from_hb || !get_client_buf || !create_image || !destroy_image || !target_tex2d) return -1;
+  AHardwareBuffer *ahb = from_hb(env, hb);
+  if (!ahb) return 0;
+  EGLClientBuffer client_buf = get_client_buf(ahb);
+  if (!client_buf) return 0;
+  const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+  EGLImageKHR img = create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client_buf, attrs);
+  if (img == EGL_NO_IMAGE_KHR) return 0;
+  // Drain up to 16 stale GL errors so unrelated earlier errors do not cause a false fallback.
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+  glActiveTexture(GL_TEXTURE3);
+  glBindTexture(GL_TEXTURE_EXTERNAL_OES, (GLuint)ext);
+  target_tex2d(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)img);
+  GLenum err = glGetError();
+  glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+  glActiveTexture(GL_TEXTURE0);
+  if (err != GL_NO_ERROR) {
+    destroy_image(dpy, img);
+    return 0;
+  }
+  return (jlong)(uintptr_t)img;
+#else
+  (void)env;
+  (void)hb;
+  (void)ext;
+  return -1;
+#endif
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_NativeViews_destroyEglImage(JNIEnv *env, jclass c, jlong image) {
+  (void)env;
+  (void)c;
+#if MB_HAVE_AHB_IMPORT
+  if (!image) return;
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  if (dpy == EGL_NO_DISPLAY) return;
+  pthread_mutex_lock(&ahb_egl_mu);
+  mb_egl_destroy_image_khr_fn destroy = ahb_destroy_image;
+  pthread_mutex_unlock(&ahb_egl_mu);
+  if (!destroy) return;
+  destroy(dpy, (EGLImageKHR)(uintptr_t)(uint64_t)image);
+#else
+  (void)image;
+#endif
 }
 
 static jbyteArray jbytes(JNIEnv *env, moonbit_bytes_t data) {

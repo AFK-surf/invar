@@ -9,8 +9,13 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.hardware.HardwareBuffer;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaDataSource;
@@ -18,7 +23,9 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.opengl.GLES11Ext;
 import android.opengl.GLES30;
+import android.os.Build;
 import android.provider.MediaStore;
 import android.view.Choreographer;
 import android.view.Surface;
@@ -337,6 +344,7 @@ public final class NativeViews {
          */
         void drawnWhenBoth() {
             if (!placedOnce || !doneOnce || drawnSaid || clip == null || closed || picture == null) return;
+            if (this instanceof Browser && ((Browser) this).refused != null) return;
             drawnSaid = true;
             picture.sayPart = partsShown;
             if (kind == 1 || kind == CameraView.KIND) {
@@ -749,14 +757,20 @@ public final class NativeViews {
         @Override
         public void draw(Canvas canvas) {
             NView v = owner;
+            if (Picture.shouldSkipTouchDraw(v)) return;
             Picture p = v.picture;
-            // Camera2 and the video player own their surfaces.
-            if (v.kind == 1 || v.kind == CameraView.KIND || v.closed || p == null) return;
-            SurfaceTexture st = p.st;
-            Surface s = p.surface;
             int w = getWidth(), h = getHeight();
-            if (st == null || s == null || !s.isValid() || w <= 0 || h <= 0) return;
-            if (w != p.w || h != p.h) st.setDefaultBufferSize(w, h);
+            if (w <= 0 || h <= 0) return;
+            Surface s;
+            if (p.imageReader) {
+                s = p.ensureReader(w, h);
+                if (s == null || !s.isValid()) return;
+            } else {
+                SurfaceTexture st = p.st;
+                s = p.surface;
+                if (st == null || s == null || !s.isValid()) return;
+                if (w != p.w || h != p.h) st.setDefaultBufferSize(w, h);
+            }
             // (the part of its content this picture is, as its page is scrolled now: Page.partOf)
             float[] part = v.drawnPart(h);
             Canvas c;
@@ -772,12 +786,13 @@ public final class NativeViews {
             } finally {
                 p.w = w;
                 p.h = h;
-                p.drawn(System.nanoTime(), part);
+                long at = System.nanoTime();
+                p.drawn(at, part);
                 // (this frame's time, which its buffer's is not before: a frame from then on said, Picture.latch; a tall
                 // page's once it shows the part asked)
-                if (sayNext && v.partDrawn()) {
+                if (!Picture.shouldSkipTouchDraw(v) && sayNext && v.partDrawn()) {
                     sayNext = false;
-                    p.sayAfter = System.nanoTime();
+                    p.armSayAfter(at);
                 }
                 s.unlockCanvasAndPost(c);
             }
@@ -1004,9 +1019,12 @@ public final class NativeViews {
             v.mediaAsk = (siteFlags & 1) != 0;
             v.unbridged = (siteFlags & 2) != 0;
         }
-        // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
-        v.picture = new Picture(id, v instanceof CameraView ? (CameraView) v : null);
-        if (kind != CameraView.KIND) v.picture.make();
+        // TouchFrame-backed WebViews (Page, Site, Browser) use ImageReader + HardwareBuffer EGLImage import
+        // to avoid the SurfaceTexture updateTexImage <-> ANGLE global EGL mutex AB-BA deadlock on API 36.
+        // Video and CameraView keep SurfaceTexture.
+        boolean usesImageReader = Picture.usesImageReader(kind, Build.VERSION.SDK_INT);
+        v.picture = new Picture(id, v instanceof CameraView ? (CameraView) v : null, usesImageReader);
+        if (kind != CameraView.KIND && !usesImageReader) v.picture.make();
         views.put(id, v);
         // (of a video its address's scheme and host, of a site how long its path is: they may be the person's)
         Host.log("view " + id + ": open " + (kind == 1 ? "video " + Host.said(arg)
@@ -1288,6 +1306,18 @@ public final class NativeViews {
      */
     static native void part(int id, float top, float height);
 
+    /**
+     * Binds an {@link ImageReader} frame's {@link HardwareBuffer} to external texture {@code ext} via
+     * {@code eglGetNativeClientBufferANDROID} -> {@code eglCreateImageKHR} -> {@code glEGLImageTargetTexture2DOES}.
+     * Returns a non-zero {@code EGLImageKHR} handle other than {@code -1} (may be negative on 64-bit systems with
+     * tagged pointers) to destroy with {@link #destroyEglImage}, {@code 0} on per-buffer or GL target failure,
+     * or {@code -1} when unsupported on this build, display, or context. GL thread only.
+     */
+    static native long importHardwareBuffer(HardwareBuffer hb, int ext);
+
+    /** Destroys an {@code EGLImageKHR} returned by {@link #importHardwareBuffer}. GL thread only. */
+    static native void destroyEglImage(long image);
+
     /** All of a view's content. */
     static final float[] WHOLE = {0f, 1f};
 
@@ -1325,18 +1355,81 @@ public final class NativeViews {
 
     private static final ConcurrentLinkedQueue<RetiredSurface> doneWith = new ConcurrentLinkedQueue<>();
 
+    /** ImageReaders retired on resize or close, closed on the GL thread after any fenced blit completes. */
+    private static final class RetiredReader {
+        final Picture.ReaderSlot slot;
+        final Picture picture;
+        final boolean discard;
+
+        RetiredReader(Picture.ReaderSlot slot, Picture picture) {
+            this(slot, picture, false);
+        }
+
+        RetiredReader(Picture.ReaderSlot slot, Picture picture, boolean discard) {
+            this.slot = slot;
+            this.picture = picture;
+            this.discard = discard;
+        }
+    }
+
+    private static final ConcurrentLinkedQueue<RetiredReader> doneReaders = new ConcurrentLinkedQueue<>();
+    private static int latchGen; // GL thread only
+
+    /** Schedules a GL redraw to run latch() again without waking an app frame that FrameMail may drop as quiet. */
+    static void latchAgain() {
+        MBView m = Host.view;
+        if (m != null) m.pictureFrame();
+    }
+
     /**
      * As a frame begins (MBView's drawing, GL thread): each view's new picture, if any, latched and drawn into its
-     * texture, for the frame to draw it where it shows; the SurfaceTextures done with let go.
+     * texture, for the frame to draw it where it shows; retired SurfaceTextures and ImageReaders closed.
      */
     static boolean latch() {
         boolean changed = false;
+        int gen = ++latchGen;
         for (RetiredSurface old; (old = doneWith.poll()) != null; ) {
             changed = true;
             if (old.picture != null && old.picture.attached == old.texture) old.picture.detached();
             if (old.surface != null) old.surface.release();
             old.texture.release();
         }
+        java.util.ArrayList<RetiredReader> keepReaders = null;
+        for (RetiredReader old; (old = doneReaders.poll()) != null; ) {
+            Picture pic = old.picture;
+            boolean keepForFrame = !old.discard
+                    && pic != null
+                    && !pic.suppressed
+                    && !pic.dropped
+                    && views.containsKey(pic.id)
+                    && old.slot.seq >= pic.shownSeq
+                    && old.slot.arrived.get() != old.slot.latched;
+            if (keepForFrame) {
+                Picture.ReaderSlot replaced = pic.offerRetiredReady(old.slot);
+                if (replaced != null) {
+                    replaced.reader.setOnImageAvailableListener(null, null);
+                    if (pic.pendingSlot == replaced && !pic.releasePending(true, true, gen)) {
+                        if (keepReaders == null) keepReaders = new java.util.ArrayList<>();
+                        keepReaders.add(new RetiredReader(replaced, pic, true));
+                        continue;
+                    }
+                    changed = true;
+                    replaced.reader.close();
+                }
+                continue;
+            }
+            old.slot.reader.setOnImageAvailableListener(null, null);
+            if (pic != null && pic.pendingSlot == old.slot) {
+                if (!pic.releasePending(true, true, gen)) {
+                    if (keepReaders == null) keepReaders = new java.util.ArrayList<>();
+                    keepReaders.add(new RetiredReader(old.slot, pic, true));
+                    continue;
+                }
+            }
+            changed = true;
+            old.slot.reader.close();
+        }
+        if (keepReaders != null) doneReaders.addAll(keepReaders);
         for (NView v : views.values()) {
             Picture p = v.picture;
             if (p != null) changed |= p.latch();
@@ -1351,6 +1444,7 @@ public final class NativeViews {
     static void lost() {
         // (the copy into a picture's texture made anew too: Streams' own, there may be no stream to say so)
         Streams.blitLost();
+        Picture.readerBlitLost();
         for (NView v : views.values()) {
             Picture p = v.picture;
             if (p == null || v.closed) continue;
@@ -1360,6 +1454,15 @@ public final class NativeViews {
                 p.contextLost();
                 p.invalidCameraSurface = old;
                 Host.main.post(() -> camera.previewContextLost(old));
+                continue;
+            }
+            if (p.imageReader) {
+                // ImageReader is independent of the GL context: drop GL handles and redraw into the existing surface.
+                p.contextLost();
+                Host.main.post(() -> {
+                    if (!v.closed) v.pictureAnew();
+                    Host.requestFrame();
+                });
                 continue;
             }
             SurfaceTexture oldSt = p.st;
@@ -1378,14 +1481,317 @@ public final class NativeViews {
 
     /**
      * What a view shows, drawn by the canvas where the app paints the view (its instance of kind 9, whose image is
-     * MB_VIEW_TEX + its id), in the frame with what is around it. Its producer (a page's or a site's frame,
-     * TouchFrame.draw; a video's player) draws on `surface`, a SurfaceTexture of the app's GL context; the frames it
-     * sends are latched as the canvas's next frame begins (latch), the last drawn into a plain texture of its size, as
-     * a stream's frame is (Streams.blitFrame). The canvas is asked only to draw its last frame again with it
-     * (MBView.pictureFrame), not the app for a frame of its own: the view's place is the same.
+     * MB_VIEW_TEX + its id), in the frame with what is around it. TouchFrame-backed views (Page, Site, Browser) draw
+     * onto an {@link ImageReader} surface whose {@link HardwareBuffer} is imported via EGLImage and blitted into a
+     * plain texture preserving premultiplied RGBA alpha (falling back to {@link Image.Plane} upload when unavailable).
+     * Video and CameraView draw on a {@link SurfaceTexture} of the app's GL context and blit via
+     * {@code Streams.blitFrame}. The canvas is asked only to draw its last frame again with the new picture
+     * ({@link MBView#pictureFrame}), not the app for a frame of its own.
      */
     static final class Picture {
+        static final int IMAGE_READER_MAX_IMAGES = 3;
+        static final long IMAGE_READER_GPU_USAGE =
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT;
+        static final long IMAGE_READER_CPU_USAGE =
+                HardwareBuffer.USAGE_CPU_READ_OFTEN | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+                        | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE;
+        static final int IMPORT_BLIT_EGL = 0;
+        static final int IMPORT_TRY_PLANES = 1;
+        static final int IMPORT_TRY_PLANES_SWITCH_CPU = 2;
+        static final int FENCE_RELEASED = 0;
+        static final int FENCE_PENDING = 1;
+        static final int FENCE_FINISH_RELEASE = 2;
+        // Mirrors GLES30 sync wait status values so pure-JVM unit tests do not touch android.jar stubs.
+        static final int GL_ALREADY_SIGNALED_VAL = 0x911a;
+        static final int GL_TIMEOUT_EXPIRED_VAL = 0x911b;
+        static final int GL_CONDITION_SATISFIED_VAL = 0x911c;
+        static final int GL_WAIT_FAILED_VAL = 0x911d;
+        // Preserves premultiplied RGBA alpha so EGLImage and CPU Image.Plane paths share one alpha contract.
+        static final String READER_BLIT_FS = "#version 300 es\n"
+                + "#extension GL_OES_EGL_image_external_essl3 : require\n"
+                + "precision mediump float;\n"
+                + "precision highp int;\n"
+                + "uniform samplerExternalOES u_t;\n"
+                + "in vec2 v_uv;\n"
+                + "out vec4 o;\n"
+                + "void main() { o = texture(u_t, v_uv); }\n";
+
+        static boolean usesImageReader(int kind) {
+            return kind == 2 || kind == 3 || kind == 5;
+        }
+
+        static boolean usesImageReader(int kind, int sdkInt) {
+            return sdkInt >= 29 && usesImageReader(kind);
+        }
+
+        static boolean shouldUseCpuReader(int sdkInt, boolean cpuFallback) {
+            return sdkInt < 29 || cpuFallback;
+        }
+
+        static boolean canUseHardwareBuffer(int sdkInt, boolean cpuFallback, boolean slotCpu) {
+            return sdkInt >= 28 && !cpuFallback && !slotCpu;
+        }
+
+        static final int GPU_IMPORT_FAIL_LIMIT = 3;
+
+        static boolean shouldRebuildForCpu(boolean uploaded, boolean slotCpu, boolean cpuFallback) {
+            return !uploaded && !slotCpu && !cpuFallback;
+        }
+
+        static boolean shouldRebuildForCpu(boolean uploaded, boolean slotCpu, boolean cpuFallback,
+                                             boolean transientZero, int failCount) {
+            if (uploaded || slotCpu || cpuFallback) return false;
+            return !transientZero || failCount >= GPU_IMPORT_FAIL_LIMIT;
+        }
+
+        static int classifyFenceStatus(int status) {
+            if (status == GL_ALREADY_SIGNALED_VAL || status == GL_CONDITION_SATISFIED_VAL) return FENCE_RELEASED;
+            if (status == GL_TIMEOUT_EXPIRED_VAL) return FENCE_PENDING;
+            return FENCE_FINISH_RELEASE;
+        }
+
+        static boolean canOperateGlHandle(int recordedCtx, int currentCtx) {
+            return recordedCtx >= 0 && recordedCtx == currentCtx;
+        }
+
+        static boolean canPublishFrame(boolean dropped, boolean suppressed, boolean sameSlot) {
+            return !dropped && !suppressed && sameSlot;
+        }
+
+        static boolean canEmitViewDrawn(boolean dropped, boolean suppressed, boolean viewClosed, boolean browserRefused) {
+            return !dropped && !suppressed && !viewClosed && !browserRefused;
+        }
+
+        static boolean isFramebufferComplete(int status, int complete) {
+            return status == complete;
+        }
+
+        static boolean shouldSkipTouchDraw(NView v) {
+            if (v == null || v.kind == 1 || v.kind == CameraView.KIND || v.closed || v.picture == null) {
+                return true;
+            }
+            if (v instanceof Browser) {
+                Browser b = (Browser) v;
+                return b.web == null || b.refused != null;
+            }
+            return false;
+        }
+
+        static int resolveImportAction(boolean cpuFallback, boolean hasHb, long eglImage) {
+            if (cpuFallback) return IMPORT_TRY_PLANES;
+            if (!hasHb) return IMPORT_TRY_PLANES;
+            if (eglImage == -1L) return IMPORT_TRY_PLANES_SWITCH_CPU;
+            if (eglImage == 0L) return IMPORT_TRY_PLANES;
+            return IMPORT_BLIT_EGL;
+        }
+
+        /** Clamps a crop rectangle into [0, bufW] x [0, bufH], falling back to the full buffer when empty. */
+        static void clampCrop(int[] out, int bufW, int bufH, int l, int t, int r, int b) {
+            int cl = Math.max(0, Math.min(bufW, l));
+            int ct = Math.max(0, Math.min(bufH, t));
+            int cr = Math.max(0, Math.min(bufW, r));
+            int cb = Math.max(0, Math.min(bufH, b));
+            if (cr <= cl || cb <= ct) {
+                cl = 0;
+                ct = 0;
+                cr = Math.max(0, bufW);
+                cb = Math.max(0, bufH);
+            }
+            out[0] = cl;
+            out[1] = ct;
+            out[2] = cr;
+            out[3] = cb;
+        }
+
+        /**
+         * Fills column-major 4x4 matrix matching SurfaceTexture's GLConsumer flip-V convention for top-down
+         * AHardwareBuffers: in the blit vertex shader (p.y = -1 writes texture row 0 / top, input t = 1.0),
+         * maps input t = 1.0 to cropT / bufH (top row) and t = 0.0 to cropB / bufH (bottom row).
+         */
+        static void computeTransform(float[] m, int bufW, int bufH, int cropL, int cropT, int cropR, int cropB) {
+            float sx = bufW > 0 ? (float) (cropR - cropL) / bufW : 1f;
+            float ox = bufW > 0 ? (float) cropL / bufW : 0f;
+            float sy = bufH > 0 ? (float) (cropT - cropB) / bufH : -1f;
+            float oy = bufH > 0 ? (float) cropB / bufH : 1f;
+            m[0] = sx;  m[4] = 0f; m[8] = 0f;  m[12] = ox;
+            m[1] = 0f;  m[5] = sy; m[9] = 0f;  m[13] = oy;
+            m[2] = 0f;  m[6] = 0f; m[10] = 1f; m[14] = 0f;
+            m[3] = 0f;  m[7] = 0f; m[11] = 0f; m[15] = 1f;
+        }
+
+        /** Packs strided RGBA_8888 Image.Plane rows for crop [cropL, cropT, cropL+cw, cropT+ch) into a tight direct staging buffer. */
+        static java.nio.ByteBuffer packPlaneRgba(java.nio.ByteBuffer src, int rowStride, int pixelStride,
+                                                 int cropL, int cropT, int cw, int ch) {
+            return packPlaneRgba(src, rowStride, pixelStride, cropL, cropT, cw, ch, null);
+        }
+
+        static java.nio.ByteBuffer packPlaneRgba(java.nio.ByteBuffer src, int rowStride, int pixelStride,
+                                                 int cropL, int cropT, int cw, int ch, java.nio.ByteBuffer reuse) {
+            if (src == null || rowStride <= 0 || pixelStride <= 0 || cw <= 0 || ch <= 0) return null;
+            long needLong = (long) cw * ch * 4L;
+            if (needLong <= 0 || needLong > Integer.MAX_VALUE) return null;
+            long start = (long) cropT * rowStride + (long) cropL * pixelStride;
+            long last = start + (long) (ch - 1) * rowStride + (long) (cw - 1) * pixelStride + 4L;
+            if (start < 0 || last > src.capacity()) return null;
+            int need = (int) needLong;
+            java.nio.ByteBuffer dst = (reuse != null && reuse.isDirect() && reuse.capacity() >= need)
+                    ? reuse : java.nio.ByteBuffer.allocateDirect(need);
+            dst.clear();
+            java.nio.ByteBuffer in = src.duplicate();
+            in.clear();
+            if (pixelStride == 4) {
+                if (rowStride == cw * 4) {
+                    in.limit((int) (start + needLong));
+                    in.position((int) start);
+                    dst.put(in);
+                } else {
+                    byte[] row = new byte[cw * 4];
+                    for (int y = 0; y < ch; y++) {
+                        in.limit((int) (start + (long) y * rowStride + cw * 4L));
+                        in.position((int) (start + (long) y * rowStride));
+                        in.get(row, 0, cw * 4);
+                        dst.put(row, 0, cw * 4);
+                    }
+                }
+            } else {
+                for (int y = 0; y < ch; y++) {
+                    int rowOff = (int) (start + (long) y * rowStride);
+                    for (int x = 0; x < cw; x++) {
+                        int p = rowOff + x * pixelStride;
+                        dst.put(in.get(p));
+                        dst.put(in.get(p + 1));
+                        dst.put(in.get(p + 2));
+                        dst.put(in.get(p + 3));
+                    }
+                }
+            }
+            dst.flip();
+            return dst;
+        }
+
+        static final class ReaderSlot {
+            final ImageReader reader;
+            final Surface surface;
+            final int w, h;
+            final boolean cpu;
+            volatile long seq;
+            final AtomicInteger arrived = new AtomicInteger();
+            int latched; // GL thread only
+
+            ReaderSlot(ImageReader reader, int w, int h, boolean cpu) {
+                this.reader = reader;
+                this.surface = reader.getSurface();
+                this.w = w;
+                this.h = h;
+                this.cpu = cpu;
+            }
+        }
+
+        private static int readerBlitProg, readerBlitMatrix, readerBlitFb;
+        private static int readerBlitCtx = -1;
+
+        static void readerBlitLost() {
+            readerBlitProg = 0;
+            readerBlitFb = 0;
+            readerBlitCtx = -1;
+        }
+
+        private static int compileReaderShader(int type, String src) {
+            int s = GLES30.glCreateShader(type);
+            if (s == 0) return 0;
+            GLES30.glShaderSource(s, src);
+            GLES30.glCompileShader(s);
+            int[] ok = {0};
+            GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0);
+            if (ok[0] == 0) {
+                Host.log("view: reader shader: " + GLES30.glGetShaderInfoLog(s));
+                GLES30.glDeleteShader(s);
+                return 0;
+            }
+            return s;
+        }
+
+        private static boolean ensureReaderBlitProgram(int curCtx) {
+            if (readerBlitProg != 0 && canOperateGlHandle(readerBlitCtx, curCtx)) return true;
+            readerBlitProg = 0;
+            readerBlitFb = 0;
+            readerBlitCtx = -1;
+            String vs = "#version 300 es\n"
+                    + "uniform mat4 u_m;\n"
+                    + "out vec2 v_uv;\n"
+                    + "void main() {\n"
+                    + "  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
+                    + "  v_uv = (u_m * vec4(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5, 0.0, 1.0)).xy;\n"
+                    + "  gl_Position = vec4(p, 0.0, 1.0);\n"
+                    + "}\n";
+            int vsh = compileReaderShader(GLES30.GL_VERTEX_SHADER, vs);
+            int fsh = compileReaderShader(GLES30.GL_FRAGMENT_SHADER, READER_BLIT_FS);
+            if (vsh == 0 || fsh == 0) {
+                if (vsh != 0) GLES30.glDeleteShader(vsh);
+                if (fsh != 0) GLES30.glDeleteShader(fsh);
+                return false;
+            }
+            int p = GLES30.glCreateProgram();
+            GLES30.glAttachShader(p, vsh);
+            GLES30.glAttachShader(p, fsh);
+            GLES30.glLinkProgram(p);
+            GLES30.glDeleteShader(vsh);
+            GLES30.glDeleteShader(fsh);
+            int[] ok = {0};
+            GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0);
+            if (ok[0] == 0) {
+                Host.log("view: reader blit program: " + GLES30.glGetProgramInfoLog(p));
+                GLES30.glDeleteProgram(p);
+                return false;
+            }
+            int[] fb = {0};
+            GLES30.glGenFramebuffers(1, fb, 0);
+            if (fb[0] == 0) {
+                GLES30.glDeleteProgram(p);
+                return false;
+            }
+            readerBlitProg = p;
+            readerBlitMatrix = GLES30.glGetUniformLocation(p, "u_m");
+            readerBlitFb = fb[0];
+            readerBlitCtx = curCtx;
+            GLES30.glUseProgram(p);
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(p, "u_t"), 3);
+            return true;
+        }
+
+        private static boolean blitExternal(int id, int ext, int tex, int w, int h, float[] m, int curCtx) {
+            if (!ensureReaderBlitProgram(curCtx)) return false;
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, readerBlitFb);
+            try {
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                        GLES30.GL_TEXTURE_2D, tex, 0);
+                int fbStatus = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
+                if (!isFramebufferComplete(fbStatus, GLES30.GL_FRAMEBUFFER_COMPLETE)) {
+                    Host.log("view " + id + ": reader blit framebuffer incomplete: 0x" + Integer.toHexString(fbStatus));
+                    return false;
+                }
+                GLES30.glViewport(0, 0, w, h);
+                GLES30.glDisable(GLES30.GL_BLEND);
+                GLES30.glDisable(GLES30.GL_SCISSOR_TEST);
+                GLES30.glUseProgram(readerBlitProg);
+                GLES30.glUniformMatrix4fv(readerBlitMatrix, 1, false, m, 0);
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE3);
+                GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ext);
+                GLES30.glBindVertexArray(0);
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+                return true;
+            } finally {
+                GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                        GLES30.GL_TEXTURE_2D, 0, 0);
+                GLES30.glEnable(GLES30.GL_BLEND);
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            }
+        }
+
         final int id;
+        final boolean imageReader;
         private final CameraView camera;
         private CameraPreview drawnPreview; // GL thread, the preview actually blitted into tex
         private CameraSurface invalidCameraSurface; // GL thread, output from the lost context
@@ -1401,10 +1807,28 @@ public final class NativeViews {
          */
         volatile SurfaceTexture st;
         volatile Surface surface;
+        volatile ReaderSlot readerSlot;
+        volatile boolean cpuFallback;
+        volatile boolean suppressed;
         // (GL thread) the SurfaceTexture attached to the context and the external texture it is attached to; the plain
         // texture drawn, and its size
+        private final Object publishLock = new Object();
         private SurfaceTexture attached;
         private int ext, tex, texW, texH;
+        private int extCtx = -1, texCtx = -1, pendingCtx = -1;
+        private boolean boundTex;
+        private Image pendingImage;
+        private HardwareBuffer pendingHb;
+        private ReaderSlot pendingSlot;
+        private ReaderSlot retiredReady; // GL thread only: newest retired slot with an unlatched frame
+        private long slotSeq; // guarded by publishLock
+        private long shownSeq; // GL thread only: seq of the newest slot that supplied an image
+        private int fenceTimedOutGen = -1; // GL thread only: avoids duplicate blocking waits in one latch()
+        private long pendingFence;
+        private java.nio.ByteBuffer planeScratch; // GL thread only: staging copy so GL never reads a locked Image.Plane buffer
+        private int gpuImportFails; // GL thread only: consecutive transient importHardwareBuffer==0 failures with unreadable planes
+        private final float[] transform = new float[16];
+        private final int[] cropTmp = new int[4];
         /**
          * The frames its SurfaceTexture has said have come, and those of them latched (GL thread). A frame sent before
          * the one before it was latched takes its place unsaid (BufferQueue's onFrameReplaced): latched, the newest.
@@ -1438,9 +1862,531 @@ public final class NativeViews {
             }
         }
 
-        Picture(int id, CameraView camera) {
+        Picture(int id, CameraView camera, boolean imageReader) {
             this.id = id;
             this.camera = camera;
+            this.imageReader = imageReader;
+        }
+
+        ReaderSlot offerRetiredReady(ReaderSlot next) {
+            ReaderSlot prev = retiredReady;
+            if (prev == next) return null;
+            if (prev != null && next.seq < prev.seq) return next;
+            retiredReady = next;
+            return prev;
+        }
+
+        /** Main thread: ensures an ImageReader matching (reqW, reqH) and fallback mode, retiring any previous one. */
+        Surface ensureReader(int reqW, int reqH) {
+            if (reqW <= 0 || reqH <= 0) return null;
+            synchronized (publishLock) {
+                if (suppressed || dropped) return null;
+            }
+            if (Build.VERSION.SDK_INT < 29) cpuFallback = true;
+            boolean needCpu = shouldUseCpuReader(Build.VERSION.SDK_INT, cpuFallback);
+            ReaderSlot cur = readerSlot;
+            if (cur != null && cur.w == reqW && cur.h == reqH && cur.cpu == needCpu
+                    && cur.surface != null && cur.surface.isValid()) {
+                return cur.surface;
+            }
+            ImageReader made;
+            long usage = needCpu ? IMAGE_READER_CPU_USAGE : IMAGE_READER_GPU_USAGE;
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    made = ImageReader.newInstance(reqW, reqH, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES, usage);
+                } else {
+                    made = ImageReader.newInstance(reqW, reqH, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES);
+                    needCpu = true;
+                    cpuFallback = true;
+                }
+            } catch (RuntimeException e) {
+                Host.log("view " + id + ": ImageReader usage unsupported, using default: " + e);
+                needCpu = true;
+                cpuFallback = true;
+                try {
+                    made = ImageReader.newInstance(reqW, reqH, PixelFormat.RGBA_8888, IMAGE_READER_MAX_IMAGES);
+                } catch (RuntimeException e2) {
+                    Host.log("view " + id + ": ImageReader creation failed: " + e2);
+                    return null;
+                }
+            }
+            final ReaderSlot next = new ReaderSlot(made, reqW, reqH, needCpu);
+            made.setOnImageAvailableListener(r -> {
+                if (suppressed || dropped) return;
+                next.arrived.incrementAndGet();
+                latchAgain();
+            }, Host.main);
+            ReaderSlot old;
+            synchronized (publishLock) {
+                if (suppressed || dropped) {
+                    made.setOnImageAvailableListener(null, null);
+                    made.close();
+                    return null;
+                }
+                old = readerSlot;
+                next.seq = ++slotSeq;
+                readerSlot = next;
+                surface = next.surface;
+            }
+            if (old != null) retireReaderOnMain(old);
+            return next.surface;
+        }
+
+        /** Main thread: releases producer Surface before handing ReaderSlot to GL for buffer drain and close. */
+        private void retireReaderOnMain(ReaderSlot old) {
+            if (old != null) {
+                if (old.surface != null) old.surface.release();
+                doneReaders.add(new RetiredReader(old, this));
+            }
+            latchAgain();
+        }
+
+        void armSayAfter(long at) {
+            synchronized (publishLock) {
+                if (!suppressed && !dropped) sayAfter = at;
+            }
+        }
+
+        /** Permanent refusal suppression: detach reader slot, never bind a texture, and never emit VIEWDRAWN. */
+        void suppress() {
+            ReaderSlot old;
+            synchronized (publishLock) {
+                suppressed = true;
+                sayAfter = Long.MAX_VALUE;
+                old = readerSlot;
+                readerSlot = null;
+                if (imageReader) surface = null;
+            }
+            retireReaderOnMain(old);
+        }
+
+        /**
+         * GL thread: releases the previously blitted HardwareBuffer-backed Image only once its fence signals
+         * (or finishes on wait failure). Returns false when the GPU is still busy and the pending Image,
+         * HardwareBuffer, sync handle, and owning ReaderSlot must be retained.
+         */
+        private boolean releasePending(boolean wait, boolean deleteSync) {
+            return releasePending(wait, deleteSync, -1);
+        }
+
+        private boolean releasePending(boolean wait, boolean deleteSync, int gen) {
+            if (pendingImage == null && pendingHb == null && pendingFence == 0) {
+                pendingSlot = null;
+                pendingCtx = -1;
+                return true;
+            }
+            if (wait && gen >= 0 && fenceTimedOutGen == gen) {
+                return false;
+            }
+            int curCtx = Native.imagesContext();
+            boolean sameCtx = canOperateGlHandle(pendingCtx, curCtx);
+            long fence = pendingFence;
+            if (deleteSync && sameCtx && fence != 0) {
+                int status = GLES30.glClientWaitSync(
+                        fence, wait ? GLES30.GL_SYNC_FLUSH_COMMANDS_BIT : 0, wait ? 50_000_000L : 0L);
+                int action = classifyFenceStatus(status);
+                if (action == FENCE_PENDING) {
+                    if (wait && gen >= 0) fenceTimedOutGen = gen;
+                    latchAgain();
+                    return false;
+                }
+                if (action == FENCE_FINISH_RELEASE) {
+                    Host.log("view " + id + ": image fence wait failed (0x" + Integer.toHexString(status) + "), finishing");
+                    GLES30.glFinish();
+                }
+                GLES30.glDeleteSync(fence);
+            }
+            pendingFence = 0;
+            if (pendingHb != null) {
+                pendingHb.close();
+                pendingHb = null;
+            }
+            if (pendingImage != null) {
+                try {
+                    pendingImage.close();
+                } catch (RuntimeException ignored) {
+                }
+                pendingImage = null;
+            }
+            pendingSlot = null;
+            pendingCtx = -1;
+            return true;
+        }
+
+        private void pollPending() {
+            if (pendingImage == null) return;
+            releasePending(false, true, -1);
+        }
+
+        private int uploadPlanes(Image img, int cropL, int cropT, int cw, int ch, int targetTex) {
+            Image.Plane[] planes;
+            try {
+                planes = img.getPlanes();
+            } catch (RuntimeException e) {
+                Host.log("view " + id + ": Image planes unavailable: " + e);
+                return 0;
+            }
+            if (planes == null || planes.length == 0) return 0;
+            Image.Plane plane = planes[0];
+            java.nio.ByteBuffer buf;
+            int rowStride, pixelStride;
+            try {
+                buf = plane.getBuffer();
+                rowStride = plane.getRowStride();
+                pixelStride = plane.getPixelStride();
+            } catch (RuntimeException e) {
+                Host.log("view " + id + ": Image plane read failed: " + e);
+                return 0;
+            }
+            if (buf == null || rowStride <= 0 || pixelStride <= 0) return 0;
+            // Always stage into a reusable direct buffer: uploading directly from a locked gralloc
+            // Image.Plane ByteBuffer hangs eglSwapBuffers on Android 16 software GLES drivers.
+            planeScratch = packPlaneRgba(buf, rowStride, pixelStride, cropL, cropT, cw, ch, planeScratch);
+            if (planeScratch == null) return 0;
+            boolean created = false;
+            try {
+                if (targetTex == 0) {
+                    targetTex = Streams.plain(0, cw, ch);
+                    created = true;
+                }
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, targetTex);
+                GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, cw, ch,
+                        GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, planeScratch);
+                return targetTex;
+            } catch (RuntimeException e) {
+                if (created && targetTex != 0) GLES30.glDeleteTextures(1, new int[] {targetTex}, 0);
+                Host.log("view " + id + ": image upload: " + e);
+                return 0;
+            } finally {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            }
+        }
+
+        private void requestCpuReaderRebuild() {
+            if (cpuFallback) return;
+            cpuFallback = true;
+            Host.main.post(() -> {
+                NView v = views.get(id);
+                if (v != null && !v.closed) v.pictureAnew();
+            });
+        }
+
+        private boolean cleanupSuppressed(int curCtx) {
+            boolean changed = false;
+            if (!canOperateGlHandle(texCtx, curCtx)) {
+                tex = 0;
+                texW = texH = 0;
+                texCtx = -1;
+                boundTex = false;
+            }
+            if (!canOperateGlHandle(extCtx, curCtx)) {
+                ext = 0;
+                extCtx = -1;
+            }
+            if (boundTex && canOperateGlHandle(texCtx, curCtx)) {
+                texture(id, 0);
+                boundTex = false;
+                changed = true;
+            }
+            if (pendingImage != null && !releasePending(true, true, latchGen)) {
+                return changed;
+            }
+            if (retiredReady != null) {
+                ReaderSlot rr = retiredReady;
+                retiredReady = null;
+                rr.reader.setOnImageAvailableListener(null, null);
+                rr.reader.close();
+                changed = true;
+            }
+            if (tex != 0 && canOperateGlHandle(texCtx, curCtx)) {
+                GLES30.glDeleteTextures(1, new int[] {tex}, 0);
+                changed = true;
+            }
+            tex = 0;
+            texW = texH = 0;
+            texCtx = -1;
+            if (ext != 0 && canOperateGlHandle(extCtx, curCtx)) {
+                GLES30.glDeleteTextures(1, new int[] {ext}, 0);
+                changed = true;
+            }
+            ext = 0;
+            extCtx = -1;
+            planeScratch = null;
+            return changed;
+        }
+
+        private boolean latchImageReader() {
+            boolean changed = false;
+            int curCtx = Native.imagesContext();
+            if (tex != 0 && !canOperateGlHandle(texCtx, curCtx)) {
+                tex = 0;
+                texW = texH = 0;
+                texCtx = -1;
+                boundTex = false;
+            }
+            if (ext != 0 && !canOperateGlHandle(extCtx, curCtx)) {
+                ext = 0;
+                extCtx = -1;
+            }
+            ReaderSlot slot = readerSlot;
+            boolean inactive;
+            synchronized (publishLock) {
+                // Only permanent refusal clears immediately; close() keeps the previous frame until drop()'s retire runs.
+                inactive = suppressed;
+                if (suppressed) sayAfter = Long.MAX_VALUE;
+            }
+            if (inactive) {
+                changed |= cleanupSuppressed(curCtx);
+                if (slot != null) {
+                    int arrivedNow = slot.arrived.get();
+                    if (arrivedNow != slot.latched) {
+                        slot.latched = arrivedNow;
+                        try {
+                            Image discarded = slot.reader.acquireLatestImage();
+                            if (discarded != null) discarded.close();
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                }
+                return changed;
+            }
+            if (fenceTimedOutGen != latchGen) pollPending();
+            ReaderSlot retSlot = retiredReady;
+            boolean fromRetired = false;
+            ReaderSlot activeSlot = null;
+            if (slot != null && slot.arrived.get() != slot.latched) {
+                activeSlot = slot;
+                if (retSlot != null) {
+                    retiredReady = null;
+                    doneReaders.add(new RetiredReader(retSlot, this, true));
+                    retSlot = null;
+                }
+            } else if (retSlot != null && retSlot.seq >= shownSeq && retSlot.arrived.get() != retSlot.latched) {
+                activeSlot = retSlot;
+                fromRetired = true;
+            } else if (retSlot != null) {
+                retiredReady = null;
+                doneReaders.add(new RetiredReader(retSlot, this, true));
+                retSlot = null;
+            }
+            if (activeSlot != null) {
+                int arrivedNow = activeSlot.arrived.get();
+                if (pendingImage != null && !releasePending(true, true, latchGen)) {
+                    return changed;
+                }
+                boolean postWaitSuppressed;
+                boolean stillValidSlot;
+                synchronized (publishLock) {
+                    postWaitSuppressed = suppressed;
+                    if (postWaitSuppressed) sayAfter = Long.MAX_VALUE;
+                    stillValidSlot = fromRetired || readerSlot == activeSlot;
+                }
+                if (postWaitSuppressed) {
+                    changed |= cleanupSuppressed(curCtx);
+                    return changed;
+                }
+                if (!stillValidSlot) {
+                    return changed;
+                }
+                Image img = null;
+                try {
+                    img = activeSlot.reader.acquireLatestImage();
+                } catch (RuntimeException e) {
+                    Host.log("view " + id + ": acquireLatestImage: " + e);
+                }
+                activeSlot.latched = arrivedNow;
+                if (fromRetired) {
+                    retiredReady = null;
+                    doneReaders.add(new RetiredReader(activeSlot, this, true));
+                }
+                if (img != null) {
+                    if (activeSlot.seq > shownSeq) shownSeq = activeSlot.seq;
+                    HardwareBuffer hb = null;
+                    boolean uploaded = false;
+                    boolean blittedEgl = false;
+                    int oldTex = tex;
+                    int oldTexCtx = texCtx;
+                    boolean reuseTex = false;
+                    int targetTex = 0;
+                    boolean createdTarget = false;
+                    try {
+                        int bufW = img.getWidth();
+                        int bufH = img.getHeight();
+                        Rect crop = img.getCropRect();
+                        clampCrop(cropTmp, bufW, bufH, crop.left, crop.top, crop.right, crop.bottom);
+                        int cropL = cropTmp[0], cropT = cropTmp[1];
+                        int cw = cropTmp[2] - cropL, ch = cropTmp[3] - cropT;
+                        if (cw > 0 && ch > 0) {
+                            boolean preInactive;
+                            boolean preValid;
+                            synchronized (publishLock) {
+                                preInactive = suppressed;
+                                preValid = canPublishFrame(false, suppressed, fromRetired || readerSlot == activeSlot);
+                            }
+                            if (!preValid) {
+                                if (preInactive) changed |= cleanupSuppressed(curCtx);
+                            } else {
+                                long imgStamp = img.getTimestamp();
+                                reuseTex = oldTex != 0 && texW == cw && texH == ch && canOperateGlHandle(oldTexCtx, curCtx);
+                                targetTex = reuseTex ? oldTex : 0;
+                                boolean tryHb = canUseHardwareBuffer(Build.VERSION.SDK_INT, cpuFallback, activeSlot.cpu);
+                                if (tryHb) {
+                                    try {
+                                        hb = img.getHardwareBuffer();
+                                    } catch (RuntimeException e) {
+                                        Host.log("view " + id + ": getHardwareBuffer: " + e);
+                                    }
+                                }
+                                long eglImg = 0L;
+                                if (tryHb && hb != null) {
+                                    if (ext == 0 || !canOperateGlHandle(extCtx, curCtx)) {
+                                        ext = Streams.external();
+                                        extCtx = curCtx;
+                                    }
+                                    eglImg = importHardwareBuffer(hb, ext);
+                                }
+                                int action = resolveImportAction(!tryHb, hb != null, eglImg);
+                                if (action == IMPORT_BLIT_EGL) {
+                                    try {
+                                        if (targetTex == 0) {
+                                            targetTex = Streams.plain(0, cw, ch);
+                                            createdTarget = true;
+                                        }
+                                        computeTransform(transform, bufW, bufH, cropL, cropT, cropTmp[2], cropTmp[3]);
+                                        uploaded = blitExternal(id, ext, targetTex, cw, ch, transform, curCtx);
+                                        blittedEgl = uploaded;
+                                    } finally {
+                                        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                                        destroyEglImage(eglImg);
+                                    }
+                                    if (blittedEgl) {
+                                        gpuImportFails = 0;
+                                        long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                                        GLES30.glFlush();
+                                        if (fence != 0) {
+                                            pendingImage = img;
+                                            pendingHb = hb;
+                                            pendingSlot = activeSlot;
+                                            pendingFence = fence;
+                                            pendingCtx = curCtx;
+                                            img = null;
+                                            hb = null;
+                                        } else {
+                                            GLES30.glFinish();
+                                        }
+                                    }
+                                }
+                                if (!uploaded) {
+                                    boolean transientZero = action == IMPORT_TRY_PLANES && eglImg == 0L && tryHb && hb != null;
+                                    if (action == IMPORT_TRY_PLANES_SWITCH_CPU) {
+                                        if (!activeSlot.cpu) requestCpuReaderRebuild();
+                                        else cpuFallback = true;
+                                    }
+                                    int planeTex = uploadPlanes(img, cropL, cropT, cw, ch, targetTex);
+                                    if (planeTex != 0) {
+                                        if (planeTex != targetTex) createdTarget = true;
+                                        targetTex = planeTex;
+                                        uploaded = true;
+                                        if (transientZero) gpuImportFails = 0;
+                                    }
+                                    if (!uploaded && transientZero) gpuImportFails++;
+                                    if (shouldRebuildForCpu(uploaded, activeSlot.cpu, cpuFallback,
+                                            transientZero, gpuImportFails)) {
+                                        requestCpuReaderRebuild();
+                                    }
+                                }
+                                if (uploaded) {
+                                    boolean postInactive;
+                                    boolean published = false;
+                                    boolean sameSizeMutated = reuseTex && !createdTarget && targetTex == oldTex;
+                                    synchronized (publishLock) {
+                                        postInactive = suppressed;
+                                        if (canPublishFrame(false, suppressed,
+                                                fromRetired || readerSlot == activeSlot || sameSizeMutated)) {
+                                            tex = targetTex;
+                                            texCtx = curCtx;
+                                            texW = cw;
+                                            texH = ch;
+                                            stamp = imgStamp;
+                                            texture(id, tex);
+                                            boundTex = true;
+                                            float[] part = partAt(stamp);
+                                            part(id, part[0], part[1]);
+                                            changed = true;
+                                            published = true;
+                                        }
+                                    }
+                                    if (published && createdTarget && oldTex != 0 && oldTex != targetTex
+                                            && canOperateGlHandle(oldTexCtx, curCtx)) {
+                                        GLES30.glDeleteTextures(1, new int[] {oldTex}, 0);
+                                    }
+                                    if (!published && createdTarget && targetTex != 0) {
+                                        GLES30.glDeleteTextures(1, new int[] {targetTex}, 0);
+                                    }
+                                    if (postInactive) changed |= cleanupSuppressed(curCtx);
+                                } else if (createdTarget && targetTex != 0) {
+                                    GLES30.glDeleteTextures(1, new int[] {targetTex}, 0);
+                                }
+                            }
+                        }
+                    } catch (RuntimeException e) {
+                        if (createdTarget && targetTex != 0) {
+                            GLES30.glDeleteTextures(1, new int[] {targetTex}, 0);
+                        }
+                        Host.log("view " + id + ": image latch: " + e);
+                    } finally {
+                        if (hb != null) hb.close();
+                        if (img != null) {
+                            try {
+                                img.close();
+                            } catch (RuntimeException ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            maybeSayDrawn();
+            return changed;
+        }
+
+        private boolean canEmitDrawn() {
+            boolean inactive;
+            synchronized (publishLock) {
+                inactive = suppressed || dropped;
+            }
+            if (inactive) return false;
+            NView v = views.get(id);
+            boolean viewClosed = v != null && v.picture == this && v.closed;
+            boolean browserRefused = v != null && v.picture == this && v instanceof Browser && ((Browser) v).refused != null;
+            return canEmitViewDrawn(false, false, viewClosed, browserRefused);
+        }
+
+        private void maybeSayDrawn() {
+            if (!canEmitDrawn()) return;
+            long say;
+            int n;
+            synchronized (publishLock) {
+                say = sayAfter;
+                if (suppressed || dropped || say == Long.MAX_VALUE || tex == 0
+                        || (camera != null && drawnPreview == null) || stamp < say) {
+                    return;
+                }
+                sayAfter = Long.MAX_VALUE;
+                n = sayPart;
+            }
+            String said = "VIEWDRAWN " + id + (n > 0 ? " part " + n : "");
+            // drawn as this frame, swapped as it ends, taken by the compositor at the next vsync, shown by the one
+            // after (MBView's SHOT)
+            Host.main.post(() -> {
+                if (!canEmitDrawn()) return;
+                Choreographer.getInstance().postFrameCallback(f -> {
+                    if (!canEmitDrawn()) return;
+                    Choreographer.getInstance().postFrameCallback(g -> {
+                        if (canEmitDrawn()) Host.log(said);
+                    });
+                });
+            });
         }
 
         /** A frame sent now (`at`), the part `part` of its content (main thread, as it is drawn). */
@@ -1472,7 +2418,7 @@ public final class NativeViews {
             latched = 0;
             // (said on the main thread; one from a SurfaceTexture let go is not this one's)
             t.setOnFrameAvailableListener(x -> {
-                if (st != t) return;
+                if (st != t || suppressed || dropped) return;
                 arrived.incrementAndGet();
                 MBView m = Host.view;
                 if (m != null) m.pictureFrame();
@@ -1501,12 +2447,18 @@ public final class NativeViews {
 
         /** A new GL context (GL thread): its textures, and its SurfaceTexture's attachment, gone with the old. */
         void contextLost() {
-            if (tex != 0) texture(id, 0);
+            if (imageReader) releasePending(false, false);
+            if (tex != 0 || boundTex) texture(id, 0);
             tex = 0;
             texW = texH = 0;
+            texCtx = -1;
+            boundTex = false;
             drawnPreview = null;
             attached = null;
             ext = 0;
+            extCtx = -1;
+            planeScratch = null;
+            gpuImportFails = 0;
         }
 
         /** The SurfaceTexture attached let go (GL thread): its external texture with it. */
@@ -1520,7 +2472,22 @@ public final class NativeViews {
 
         /** Its frames come since the last latched, the last of them drawn into its texture (GL thread). */
         boolean latch() {
+            if (imageReader) return latchImageReader();
             boolean changed = false;
+            if (suppressed) {
+                if (boundTex || tex != 0) {
+                    texture(id, 0);
+                    boundTex = false;
+                    changed = true;
+                }
+                if (tex != 0) {
+                    GLES30.glDeleteTextures(1, new int[] {tex}, 0);
+                    tex = 0;
+                    texW = texH = 0;
+                }
+                if (attached != null) detached();
+                return changed;
+            }
             CameraSurface output = camera == null ? null : camera.previewSurface();
             if (output != null && output != invalidCameraSurface) invalidCameraSurface = null;
             CameraPreview preview = output != null && output != invalidCameraSurface ? camera.preview : null;
@@ -1571,25 +2538,18 @@ public final class NativeViews {
                     if (camera == null || (camera.previewSurface() == output && camera.preview == preview && !dropped)) {
                         drawnPreview = preview;
                         texture(id, tex);
+                        boundTex = true;
                     } else {
                         drawnPreview = null;
                         texture(id, 0);
+                        boundTex = false;
                     }
                     float[] part = partAt(stamp);
                     part(id, part[0], part[1]);
                     changed = true;
                 }
             }
-            long say = sayAfter;
-            if (say != Long.MAX_VALUE && tex != 0 && (camera == null || drawnPreview != null) && stamp >= say) {
-                sayAfter = Long.MAX_VALUE;
-                int n = sayPart;
-                String said = "VIEWDRAWN " + id + (n > 0 ? " part " + n : "");
-                // drawn as this frame, swapped as it ends, taken by the compositor at the next vsync, shown by the one
-                // after (MBView's SHOT)
-                Host.main.post(() -> Choreographer.getInstance().postFrameCallback(f ->
-                        Choreographer.getInstance().postFrameCallback(g -> Host.log(said))));
-            }
+            maybeSayDrawn();
             return changed;
         }
 
@@ -1602,18 +2562,68 @@ public final class NativeViews {
          * texture let go of there.
          */
         void drop() {
-            dropped = true;
-            MBView.toRetire(() -> {
+            synchronized (publishLock) {
+                dropped = true;
+            }
+            final Runnable[] holder = new Runnable[1];
+            holder[0] = () -> {
+                if (imageReader) {
+                    int curCtx = Native.imagesContext();
+                    if (boundTex && canOperateGlHandle(texCtx, curCtx)) {
+                        texture(id, 0);
+                        boundTex = false;
+                    }
+                    if (pendingImage != null && !releasePending(true, true)) {
+                        MBView.toRetire(holder[0]);
+                        Host.requestFrame();
+                        return;
+                    }
+                    if (retiredReady != null) {
+                        ReaderSlot rr = retiredReady;
+                        retiredReady = null;
+                        rr.reader.setOnImageAvailableListener(null, null);
+                        rr.reader.close();
+                    }
+                    if (canOperateGlHandle(texCtx, curCtx)) {
+                        texture(id, 0);
+                        if (tex != 0) GLES30.glDeleteTextures(1, new int[] {tex}, 0);
+                    }
+                    boundTex = false;
+                    tex = 0;
+                    texW = texH = 0;
+                    texCtx = -1;
+                    part(id, 0, 1);
+                    if (ext != 0 && canOperateGlHandle(extCtx, curCtx)) {
+                        GLES30.glDeleteTextures(1, new int[] {ext}, 0);
+                    }
+                    ext = 0;
+                    extCtx = -1;
+                    planeScratch = null;
+                    drawnPreview = null;
+                    return;
+                }
                 texture(id, 0);
+                boundTex = false;
                 part(id, 0, 1);
                 if (tex != 0) GLES30.glDeleteTextures(1, new int[] {tex}, 0);
                 tex = 0;
                 drawnPreview = null;
-            });
+            };
+            MBView.toRetire(holder[0]);
         }
 
-        /** Its producer stopped (main thread): its surface let go of, its SurfaceTexture (and what it is attached to) on the GL thread. */
+        /** Its producer stopped (main thread): its surface let go of, its SurfaceTexture or ImageReader on the GL thread. */
         void letGo() {
+            if (imageReader) {
+                ReaderSlot old;
+                synchronized (publishLock) {
+                    old = readerSlot;
+                    readerSlot = null;
+                    surface = null;
+                }
+                retireReaderOnMain(old);
+                return;
+            }
             Surface s = surface;
             SurfaceTexture t = st;
             st = null;
@@ -4045,6 +5055,8 @@ public final class NativeViews {
 
         void refuse(PageError e) {
             refused = e;
+            if (clip != null) clip.sayNext = false;
+            if (picture != null) picture.suppress();
             failed(e);
         }
 
