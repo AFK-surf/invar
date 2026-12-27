@@ -57,7 +57,8 @@ audit_binary() {
   grep -q 'AppKit.framework' "$dir/links"
   grep -q '__text' "$dir/sections"
   grep -q 'hitTest:' "$dir/objc"
-  if [[ $binary == *.dylib ]]; then grep -q '_iv_host_encode' "$dir/names"; fi
+  # The encoder is in an app that draws; in the package built alone nothing calls it, and the linker drops it.
+  if [[ $name == guest.dylib ]]; then grep -q '_iv_host_encode' "$dir/names"; fi
   if grep -q 'set_layer_cooldown' "$dir/names"; then exit 1; fi
   if grep -E 'MTL[A-Z]|CAMetalLayer|Metal(Kit)?\.framework|newCommandQueue|newTextureWith|commandBuffer|renderCommandEncoder|blitCommandEncoder|computeCommandEncoder|newBufferWithLength:options:|presentDrawable:|(^|[^[:alnum:]_])commit$|_mb_(image|stream|render_(init|clear|snapshot|draw|present|offscreen))|_iv_gpu_' \
       "$dir"/{names,links,sections,objc,strings}; then

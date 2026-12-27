@@ -6,6 +6,7 @@ import io
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -134,6 +135,36 @@ class TrimTests(unittest.TestCase):
         lock.write_text(f'[[package]]\nrev = "{rev}"\nsubdir = "packages/app"\n')
         self.invoke(ok=False)
         self.assertEqual({path.name for path in (checkout / "packages").iterdir()}, everything)
+
+    def test_unused_sparse_packages(self):
+        lock = self.root / "pion.lock"
+        self.env["PION_CAS_TRIM_LOCKS"] = str(lock)
+
+        def kept(rev, locked, *others):
+            checkout = self.cas / "git/sparse" / rev
+            shutil.rmtree(checkout, ignore_errors=True)
+            for name in (*(f"packages/{name}/pion.toml" for name in {*locked, "fetched"}), "common.h",
+                         *(f"packages/{name}/native/a.h" for name in (*others, "unused"))):
+                (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+                (checkout / name).write_text("")
+            (checkout / "packages/common.h").symlink_to("unused/native/a.h")
+            lock.write_text("".join(f'[[package]]\nrev = "{rev}"\nsubdir = "packages/{name}"\n' for name in locked))
+            self.invoke()
+            self.assertTrue((checkout / "common.h").is_file())
+            left = {path.name for path in (checkout / "packages").iterdir() if path.is_dir()}
+            self.assertEqual("unused" in left, (checkout / "packages/common.h").is_file())
+            return left
+
+        known = trim.__globals__["SPARSE_PACKAGES"]
+        self.assertTrue(known)
+        for rev, (locked, others) in known.items():
+            self.assertRegex(rev, r"^[0-9a-f]{40}$")
+            everything = {*locked, *others, "fetched", "unused"}
+            self.assertEqual(kept(rev, locked, *others), everything - {"unused"})
+            # Another revision, or another set of subdirs than the one that was built: everything stays.
+            self.assertEqual(kept("c" * 40, locked, *others), everything)
+            self.assertEqual(kept(rev, {*locked, "new"}, *others), everything | {"new"})
+            self.assertEqual(kept(rev, {*locked, "../tools"}, *others), everything)
 
     def test_web_and_windows(self):
         self.assertEqual(self.invoke()[4:], ["--used-since", "1800000000"])
