@@ -1,4 +1,5 @@
 import "collections"
+import "flex"
 import "signals"
 
 // Motion-judge diagnostic hook (consumed by ui's `sizes_steady.pion` during Tester verification).
@@ -144,14 +145,147 @@ fn WayAxis::key(self : WayAxis, at : Int) -> (Bool, Int) {
 }
 
 ///|
-/// Diagnostic hook (for `sizes_steady`): the way of `turn` turned back, moving this node's `axis` by it. Kept (the latest
-/// turn, or this way's again) till the node is let go or the way says it went otherwise (View::clear_way_turn).
-pub fn View::note_way_turn(self : View, turn : WayTurn, axis : WayAxis) -> Unit {
-  guard self.live() is Some(_) else { return }
+fn Node::set_tree_drawn_off(self : Node, t : Tree, v : (Double, Double)) -> Unit {
+  if !t.boxes_kept {
+    self.set_look_drawn_off(v)
+    return
+  }
+  let was = self.draw_flag(draw_has_off)
+  let now = v.0 != 0.0 || v.1 != 0.0
+  self.set_look_drawn_off(v)
+  if was != now {
+    t.drawn_off_count = t.drawn_off_count + (if now { 1 } else { -1 })
+  }
+}
+
+///|
+fn Tree::recount_drawn_off(self : Tree) -> Unit {
+  let mut count = 0
+  for n in self.nodes {
+    if n.is_live() && (n.draw_flags & draw_has_off) != 0L {
+      count = count + 1
+    }
+  }
+  self.drawn_off_count = count
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether node `(at, gen)` participates in flex flow (excluding `over`,
+/// `over_at`, `laid_nowhere`, and slots).
+pub fn Tree::in_flow_at(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  n.is_live() &&
+  n.gen() == gen &&
+  !n.slot() &&
+  n.flex.style.position() != flex::PositionType::Absolute &&
+  n.flex.style.display() != flex::Display::DisplayNone
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): trailing padding (`padding_right` for `axis == 0`, `padding_bottom`
+/// for `axis == 1`) of node `at` in layout points.
+pub fn Tree::node_pad_end_diag(self : Tree, at : Int, axis : Int) -> Double {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return 0.0 }
+  let n = self.nodes[at]
+  let s = n.flex.style
+  let (kind, value) = if axis == 0 {
+    (s.padding_right_kind(), s.padding_right_value())
+  } else {
+    (s.padding_bottom_kind(), s.padding_bottom_value())
+  }
+  if kind == flex::LEN_PT {
+    value
+  } else if kind == flex::LEN_PCT {
+    let p = n.parent()
+    let cb_w = if p >= 0 && p < self.nodes.length() && self.nodes[p].is_live() { self.nodes[p].flex.width } else { 0.0 }
+    cb_w * value * 0.01
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether node `(at, gen)` specifies an explicit main-axis size
+/// (`width` for `axis == 0`, `height` for `axis == 1`; ignores `min_*`, `max_*`, and `basis`).
+pub fn Tree::node_explicit_main_diag(self : Tree, at : Int, gen : Int, axis : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen else { return false }
+  let s = n.flex.style
+  if axis == 0 { s.width_kind() != flex::LEN_AUTO } else { s.height_kind() != flex::LEN_AUTO }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether node `(at, gen)` is a `View::show` / layout slot node.
+pub fn Tree::is_slot_diag(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  n.is_live() && n.gen() == gen && n.slot()
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether node `(at, gen)` is a reused list row slot.
+pub fn Tree::is_reused_slot_diag(self : Tree, at : Int, gen : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  n.is_live() && n.gen() == gen && collections::ordered_map_get_mapkey(self.reused_slots, at) is Some(_)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): vertical offset contributed by `View::sticky` / `View::sticky_section`
+/// to node `(at, gen)`'s drawn position.
+pub fn Tree::sticky_dy_diag(self : Tree, at : Int, gen : Int) -> Double {
+  guard at >= 0 && at < self.nodes.length() else { return 0.0 }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen && (!self.stickies.is_empty() || !self.section_stickies.is_empty()) else {
+    return 0.0
+  }
+  let (_, y_with, _, _) = self.projected(at, drawn=true)
+  let (_, y_without, _, _) = self.projected(at, drawn=true, allow_sticky=false)
+  y_with - y_without
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether node `(at, gen)` paints visible text ink, run background, or
+/// inline drawing, delegating glyph visibility checks to `has_ink`.
+pub fn Tree::node_text_paint_diag(self : Tree, at : Int, gen : Int, has_ink : (String) -> Bool) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen else { return false }
+  let plain_ext = physical_equal(n.look.extra_part, default_look_extra)
+  if !plain_ext && !n.look.extra_part.runs.is_empty() {
+    let rl = n.look.extra_part.rare.runs_look
+    for r in n.look.extra_part.runs {
+      if r.drawing is Some(_) || (r.text != "" && (r.bg & 0xFFL) != 0L) {
+        return true
+      }
+      if has_ink(r.text) {
+        let ink = if r.color != 0L {
+          r.color
+        } else if r.link != "" {
+          rl.link
+        } else if r.code && rl.code_ink != 0L {
+          rl.code_ink
+        } else {
+          n.look.ink
+        }
+        if (ink & 0xFFL) != 0L {
+          return true
+        }
+      }
+    }
+    return false
+  }
+  has_ink(n.words) && (n.look.ink & 0xFFL) != 0L
+}
+
+///|
+fn View::ensure_way_diag_owned(self : View) -> Unit {
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  // (its letting go said once for this making of it, however often its turns come and are forgotten)
+  // (its letting go said once for this making of it, however often its turns, shifts, or offsets come and are forgotten)
   if !(collections::ordered_map_get_mapkey(tree.way_turns_owned, at) is Some(g) && g == gen) {
     tree.way_turns_owned.set(at, gen)
     self.owns(fn() {
@@ -159,7 +293,32 @@ pub fn View::note_way_turn(self : View, turn : WayTurn, axis : WayAxis) -> Unit 
         tree.way_turns_own.remove((at << 2) | m)
       }
       for a in 0..<2 {
-        tree.way_turns_translate.remove((at << 1) | a)
+        let key = (at << 1) | a
+        tree.way_turns_translate.remove(key)
+        if tree.way_shifts is Some(ws) {
+          ws.remove(key)
+          if ws.is_empty() {
+            tree.way_shifts = Option::None
+          }
+        }
+        if tree.way_shift_src is Some(src_map) {
+          src_map.remove(key)
+          if src_map.is_empty() {
+            tree.way_shift_src = Option::None
+          }
+        }
+        if tree.offset_deltas is Some(od) {
+          od.remove(key)
+          if od.is_empty() {
+            tree.offset_deltas = Option::None
+          }
+        }
+      }
+      if tree.way_driven is Some(wd) {
+        wd.remove(at)
+        if wd.is_empty() {
+          tree.way_driven = Option::None
+        }
       }
       match collections::ordered_map_get_mapkey(tree.way_turns_owned, at) {
         Some(g) if g == gen => tree.way_turns_owned.remove(at)
@@ -167,6 +326,16 @@ pub fn View::note_way_turn(self : View, turn : WayTurn, axis : WayAxis) -> Unit 
       }
     })
   }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): the way of `turn` turned back, moving this node's `axis` by it. Kept (the latest
+/// turn, or this way's again) till the node is let go or the way says it went otherwise (View::clear_way_turn).
+pub fn View::note_way_turn(self : View, turn : WayTurn, axis : WayAxis) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let at = self.at
+  self.ensure_way_diag_owned()
   let (own, key) = axis.key(at)
   let m = if own { tree.way_turns_own } else { tree.way_turns_translate }
   match collections::ordered_map_get_mapkey(m, key) {
@@ -218,6 +387,492 @@ pub fn Tree::way_turn_translate_at(self : Tree, at : Int, axis : Int) -> Option[
     return Option::None
   }
   collections::ordered_map_get_mapkey(self.way_turns_translate, (at << 1) | axis)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): set the last judged frame number so translate origin shifts recorded before
+/// the next frame are attributed to that exact frame, regardless of clock ties (e.g. `by_hand` after a frame).
+pub fn Tree::set_way_shift_frame(self : Tree, frame : Int) -> Unit {
+  if frame != self.way_shift_frame && self.way_shift_src is Some(_) {
+    self.way_shift_src = Option::None
+  }
+  self.way_shift_frame = frame
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): record that a translate way drives this node on `axis` so its position relative
+/// to descendants can be checked if it later emits an origin shift.
+pub fn View::note_way_driven(self : View, axis : WayAxis) -> Unit {
+  guard self.tree.boxes_kept && self.live() is Some(_) else { return }
+  let bit = match axis {
+    TranslateX => 1
+    TranslateY => 2
+    _ => return
+  }
+  self.ensure_way_diag_owned()
+  let tree = self.tree
+  let wd = match tree.way_driven {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+      tree.way_driven = Some(m)
+      m
+    }
+  }
+  let prev = match collections::ordered_map_get_mapkey(wd, self.at) {
+    Some(v) if (v >> 2) == self.gen => v & 3
+    _ => 0
+  }
+  wd.set(self.at, (self.gen << 2) | (prev | bit))
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node is registered as driven by a translate way.
+pub fn Tree::has_way_driven(self : Tree) -> Bool {
+  match self.way_driven {
+    Some(wd) => !wd.is_empty()
+    Option::None => false
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): bitmask (1 = across, 2 = down) of translate axes driven on `(at, gen)`.
+pub fn Tree::way_driven_axes(self : Tree, at : Int, gen : Int) -> Int {
+  guard self.way_driven is Some(wd) else { return 0 }
+  match collections::ordered_map_get_mapkey(wd, at) {
+    Some(v) if (v >> 2) == gen => v & 3
+    _ => 0
+  }
+}
+
+///|
+fn Tree::note_offset_delta_at(self : Tree, at : Int, dx : Double, dy : Double) -> Unit {
+  guard self.boxes_kept && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return }
+  let n = self.nodes[at]
+  let view = View::{ tree: self, at: at, gen: n.gen() }
+  view.ensure_way_diag_owned()
+  let after_frame = self.way_shift_frame
+  for ax in 0..<2 {
+    let delta = if ax == 0 { dx } else { dy }
+    if delta == 0.0 || !delta.is_finite() {
+      continue
+    }
+    let key = (at << 1) | ax
+    let od = match self.offset_deltas {
+      Some(m) => m
+      Option::None => {
+        let m : collections::OrderedMap[Int, Array[(Int, Double)]] = collections::ordered_map_new()
+        self.offset_deltas = Some(m)
+        m
+      }
+    }
+    match collections::ordered_map_get_mapkey(od, key) {
+      Some(list) => {
+        let len = list.length()
+        if len > 0 && list[len - 1].0 == after_frame {
+          let sum = list[len - 1].1 + delta
+          if sum == 0.0 {
+            list.pop() |> ignore
+            if list.is_empty() {
+              od.remove(key)
+              if od.is_empty() {
+                self.offset_deltas = Option::None
+              }
+            }
+          } else {
+            list[len - 1] = (after_frame, sum)
+          }
+        } else {
+          if len >= 8 {
+            list.remove(0) |> ignore
+          }
+          list.push((after_frame, delta))
+        }
+      }
+      Option::None => od.set(key, [(after_frame, delta)])
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node recorded a `View::offset` delta.
+pub fn Tree::has_offset_deltas(self : Tree) -> Bool {
+  match self.offset_deltas {
+    Some(od) => !od.is_empty()
+    Option::None => false
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): recorded `(after_frame, delta)` `View::offset` deltas on node `at` for
+/// `axis` (0 = across, 1 = down).
+pub fn Tree::offset_deltas_at(self : Tree, at : Int, axis : Int) -> Option[Array[(Int, Double)]] {
+  guard self.offset_deltas is Some(od) && !od.is_empty() else { return Option::None }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && axis >= 0 && axis < 2 else {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(od, (at << 1) | axis)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): record an origin-shift offset adjustment `delta` applied to a translate way
+/// on this node (stamped with `tree.way_shift_frame`, the last judged frame before it) so screen-continuous scroll
+/// compensation can be distinguished from an uncompensated jump. Kept (at most 8 frame totals) only when
+/// `tree.boxes_kept` is enabled; coalesced within the same frame interval. Per-source breakdown (`way_shift_src`) is
+/// retained solely for the current `tree.way_shift_frame` interval so a same-frame stop/undo retracts only that
+/// source's shift (`View::clear_way_shift`) while preserving anonymous (`source == 0`) and other named contributions.
+pub fn View::note_way_shift(self : View, delta : Double, axis : WayAxis, source~ : Int = 0) -> Unit {
+  guard self.tree.boxes_kept && self.live() is Some(_) && delta != 0.0 && delta.is_finite() else { return }
+  let ax = match axis {
+    TranslateX => 0
+    TranslateY => 1
+    _ => return
+  }
+  let tree = self.tree
+  let at = self.at
+  self.ensure_way_diag_owned()
+  let after_frame = tree.way_shift_frame
+  let key = (at << 1) | ax
+  if tree.way_shift_src is Some(src_map) {
+    if collections::ordered_map_get_mapkey(src_map, key) is Some(slist) {
+      if slist.is_empty() || slist[0].0 != after_frame {
+        src_map.remove(key)
+        if src_map.is_empty() {
+          tree.way_shift_src = Option::None
+        }
+      }
+    }
+  }
+  let ws = match tree.way_shifts {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[Int, Array[(Int, Double)]] = collections::ordered_map_new()
+      tree.way_shifts = Some(m)
+      m
+    }
+  }
+  let mut prev_ws_sum = 0.0
+  match collections::ordered_map_get_mapkey(ws, key) {
+    Some(list) => {
+      let n = list.length()
+      if n > 0 && list[n - 1].0 == after_frame {
+        prev_ws_sum = list[n - 1].1
+        let sum = prev_ws_sum + delta
+        if sum == 0.0 {
+          list.pop() |> ignore
+          if list.is_empty() {
+            ws.remove(key)
+            if ws.is_empty() {
+              tree.way_shifts = Option::None
+            }
+          }
+        } else {
+          list[n - 1] = (after_frame, sum)
+        }
+      } else {
+        if n >= 8 {
+          list.remove(0) |> ignore
+        }
+        list.push((after_frame, delta))
+      }
+    }
+    Option::None => ws.set(key, [(after_frame, delta)])
+  }
+  if source != 0 {
+    let src_map = match tree.way_shift_src {
+      Some(m) => m
+      Option::None => {
+        let m : collections::OrderedMap[Int, Array[(Int, Int, Double)]] = collections::ordered_map_new()
+        tree.way_shift_src = Some(m)
+        m
+      }
+    }
+    match collections::ordered_map_get_mapkey(src_map, key) {
+      Some(slist) => {
+        let mut merged = false
+        for j in 0..<slist.length() {
+          if slist[j].1 == source {
+            let sum = slist[j].2 + delta
+            if sum == 0.0 {
+              slist.remove(j) |> ignore
+            } else {
+              slist[j] = (after_frame, source, sum)
+            }
+            merged = true
+            break
+          }
+        }
+        if !merged {
+          slist.push((after_frame, source, delta))
+        }
+        if slist.is_empty() {
+          src_map.remove(key)
+          if src_map.is_empty() {
+            tree.way_shift_src = Option::None
+          }
+        }
+      }
+      Option::None => {
+        let created : Array[(Int, Int, Double)] = []
+        if prev_ws_sum != 0.0 {
+          created.push((after_frame, 0, prev_ws_sum))
+        }
+        created.push((after_frame, source, delta))
+        src_map.set(key, created)
+      }
+    }
+  } else if tree.way_shift_src is Some(src_map) {
+    if collections::ordered_map_get_mapkey(src_map, key) is Some(slist) {
+      let mut merged = false
+      for j in 0..<slist.length() {
+        if slist[j].1 == 0 {
+          let sum = slist[j].2 + delta
+          if sum == 0.0 {
+            slist.remove(j) |> ignore
+          } else {
+            slist[j] = (after_frame, 0, sum)
+          }
+          merged = true
+          break
+        }
+      }
+      if !merged {
+        slist.push((after_frame, 0, delta))
+      }
+      if slist.is_empty() {
+        src_map.remove(key)
+        if src_map.is_empty() {
+          tree.way_shift_src = Option::None
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): retract any origin shift recorded by `source` on this node and `axis`
+/// within the current `tree.way_shift_frame` interval (e.g. when a way stops or is undone before the next frame),
+/// leaving anonymous (`source == 0`) and other named shifts intact.
+pub fn View::clear_way_shift(self : View, axis : WayAxis, source : Int) -> Unit {
+  guard self.tree.boxes_kept && source != 0 else { return }
+  guard self.tree.way_shift_src is Some(src_map) else { return }
+  guard self.live() is Some(_) else { return }
+  let ax = match axis {
+    TranslateX => 0
+    TranslateY => 1
+    _ => return
+  }
+  let tree = self.tree
+  let after_frame = tree.way_shift_frame
+  let key = (self.at << 1) | ax
+  guard collections::ordered_map_get_mapkey(src_map, key) is Some(slist) else { return }
+  if slist.is_empty() || slist[0].0 != after_frame {
+    src_map.remove(key)
+    if src_map.is_empty() {
+      tree.way_shift_src = Option::None
+    }
+    return
+  }
+  let mut removed = 0.0
+  let mut remaining_frame = false
+  let mut remaining_sum = 0.0
+  let mut w = 0
+  for r in 0..<slist.length() {
+    let e = slist[r]
+    if e.1 == source {
+      removed = removed + e.2
+    } else {
+      remaining_frame = true
+      remaining_sum = remaining_sum + e.2
+      slist[w] = e
+      w = w + 1
+    }
+  }
+  guard removed != 0.0 else { return }
+  while slist.length() > w {
+    slist.pop() |> ignore
+  }
+  if slist.is_empty() {
+    src_map.remove(key)
+    if src_map.is_empty() {
+      tree.way_shift_src = Option::None
+    }
+  }
+  let target_sum = if remaining_frame { remaining_sum } else { 0.0 }
+  match tree.way_shifts {
+    Some(ws) =>
+    match collections::ordered_map_get_mapkey(ws, key) {
+      Some(list) => {
+        let mut found_ws = false
+        for j in 0..<list.length() {
+          if list[j].0 == after_frame {
+            found_ws = true
+            if target_sum == 0.0 || (!remaining_frame && target_sum.abs() < 1.0e-12) {
+              list.remove(j) |> ignore
+            } else {
+              list[j] = (after_frame, target_sum)
+            }
+            break
+          }
+        }
+        if !found_ws && target_sum != 0.0 {
+          let mut ins = list.length()
+          while ins > 0 && list[ins - 1].0 > after_frame {
+            ins = ins - 1
+          }
+          list.insert(ins, (after_frame, target_sum))
+        }
+        if list.is_empty() {
+          ws.remove(key)
+          if ws.is_empty() {
+            tree.way_shifts = Option::None
+          }
+        }
+      }
+      Option::None =>
+      if target_sum != 0.0 {
+        ws.set(key, [(after_frame, target_sum)])
+      }
+    }
+    Option::None =>
+    if target_sum != 0.0 {
+      let created : collections::OrderedMap[Int, Array[(Int, Double)]] = collections::ordered_map_new()
+      created.set(key, [(after_frame, target_sum)])
+      tree.way_shifts = Some(created)
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): drop recorded `way_shifts`, `way_shift_src`, and `offset_deltas` entries with
+/// `after_frame < min_frame`, releasing any map that becomes empty.
+pub fn Tree::prune_way_shifts_before(self : Tree, min_frame : Int) -> Unit {
+  if self.way_shifts is Some(ws) {
+    let mut gone : Array[Int] = []
+    for si in 0..<ws.slot_len() {
+      guard ws.slot_live(si) else { continue }
+      let list = ws.slot_val(si)
+      let len = list.length()
+      let mut drop = 0
+      while drop < len && list[drop].0 < min_frame {
+        drop = drop + 1
+      }
+      if drop == len {
+        gone.push(ws.slot_key(si))
+      } else if drop > 0 {
+        let keep = len - drop
+        for j in 0..<keep {
+          list[j] = list[j + drop]
+        }
+        while list.length() > keep {
+          list.pop() |> ignore
+        }
+      }
+    }
+    for k in gone {
+      ws.remove(k)
+    }
+    if ws.is_empty() {
+      self.way_shifts = Option::None
+    }
+  }
+  if self.way_shift_src is Some(src_map) {
+    let mut gone : Array[Int] = []
+    for si in 0..<src_map.slot_len() {
+      guard src_map.slot_live(si) else { continue }
+      let slist = src_map.slot_val(si)
+      if slist.is_empty() || slist[0].0 < min_frame {
+        gone.push(src_map.slot_key(si))
+      }
+    }
+    for k in gone {
+      src_map.remove(k)
+    }
+    if src_map.is_empty() {
+      self.way_shift_src = Option::None
+    }
+  }
+  if self.offset_deltas is Some(od) {
+    let mut gone : Array[Int] = []
+    for si in 0..<od.slot_len() {
+      guard od.slot_live(si) else { continue }
+      let list = od.slot_val(si)
+      let len = list.length()
+      let mut drop = 0
+      while drop < len && list[drop].0 < min_frame {
+        drop = drop + 1
+      }
+      if drop == len {
+        gone.push(od.slot_key(si))
+      } else if drop > 0 {
+        let keep = len - drop
+        for j in 0..<keep {
+          list[j] = list[j + drop]
+        }
+        while list.length() > keep {
+          list.pop() |> ignore
+        }
+      }
+    }
+    for k in gone {
+      od.remove(k)
+    }
+    if od.is_empty() {
+      self.offset_deltas = Option::None
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node recorded a translate origin shift.
+pub fn Tree::has_way_shifts(self : Tree) -> Bool {
+  match self.way_shifts {
+    Some(ws) => !ws.is_empty()
+    Option::None => false
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any per-source shift map entries are retained.
+pub fn Tree::has_way_shift_src(self : Tree) -> Bool {
+  match self.way_shift_src {
+    Some(m) => !m.is_empty()
+    Option::None => false
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node has a non-zero `drawn_off` or recorded a translate origin shift.
+pub fn Tree::has_drawn_off_or_shifts(self : Tree) -> Bool {
+  self.drawn_off_count > 0 || self.has_way_shifts()
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): recorded `(after_frame, delta)` translate origin shifts on node `at` for
+/// `axis` (0 = across, 1 = down).
+pub fn Tree::way_shifts_at(self : Tree, at : Int, axis : Int) -> Option[Array[(Int, Double)]] {
+  guard self.way_shifts is Some(ws) && !ws.is_empty() else { return Option::None }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && axis >= 0 && axis < 2 else {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(ws, (at << 1) | axis)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): node `(at, gen)`'s own `drawn_off` on `axis` (0 = across, 1 = down),
+/// rounded to `self.pixel_grid` when `!drawn_exact`, matching `each_drawn_in_order`.
+pub fn Tree::drawn_off_at(self : Tree, at : Int, gen : Int, axis : Int) -> Double {
+  guard at >= 0 && at < self.nodes.length() else { return 0.0 }
+  let n = self.nodes[at]
+  guard n.is_live() && n.gen() == gen else { return 0.0 }
+  let xform = n.look.extra_part.xform
+  let v = if axis == 0 { xform.drawn_off.0 } else { xform.drawn_off.1 }
+  let g = self.pixel_grid
+  if g > 0.0 && !xform.drawn_exact && v != 0.0 {
+    (v * g).round() / g
+  } else {
+    v
+  }
 }
 
 ///|

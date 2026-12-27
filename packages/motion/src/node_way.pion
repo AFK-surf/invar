@@ -116,13 +116,17 @@ pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis, pla
       ts
     }
   }
+  n.note_way_driven(axis)
   for e in ts {
     if e.1.same(n) && e.2 == axis {
       return
     }
   }
-  node_way_drives_next.v = node_way_drives_next.v + 1
-  let reg = node_way_drives_next.v
+  let mut reg = node_way_drives_next.v + 1
+  if reg == 0 {
+    reg = 1
+  }
+  node_way_drives_next.v = reg
   ts.push((reg, n, axis))
   n.owns(fn() {
     match self.targets {
@@ -340,6 +344,13 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
     if goes_on { self.path_on() } else { self.path_cut() }
   }
   self.note_mid_flight(n, at, to, spec, mid_way, reversed, turns, before, marked=marks_turn)
+  if self.targets is Some(ts) && !self.way.goes_at(at) {
+    for e in ts {
+      if e.1.tree.keeps_boxes_changed() {
+        e.1.clear_way_shift(e.2, e.0)
+      }
+    }
+  }
   self.arm(n)
 }
 
@@ -369,6 +380,25 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
   let spring_c1 = was_going && is_c1_spring(vel_said, spec, n)
   let reversed = spring_c1 && (to - from) * v < 0.0
   let shifted = !discontinuous && origin_shifted && from != cur
+  let mut any_kept = false
+  if self.targets is Some(ts) && (n.tree.keeps_boxes_changed() || discontinuous || origin_shifted) {
+    for e in ts {
+      if e.1.tree.keeps_boxes_changed() {
+        any_kept = true
+        break
+      }
+    }
+  }
+  let cur_val = if any_kept {
+    if was_going { cur } else { self.way.value_at(at) }
+  } else {
+    0.0
+  }
+  let shift_val = if any_kept && !discontinuous && origin_shifted && !n.is_motion_reduced() && !signals::untracked(ui::reduced_motion) {
+    if from != cur_val { from - cur_val } else { 0.0 }
+  } else {
+    0.0
+  }
   let continuous = !discontinuous && was_going && (from == cur || origin_shifted)
   let goes_on = !discontinuous && was_going && from == cur && self.places && spring_c1
   let turns = continuous && spring_c1 && self.targets is Some(_)
@@ -382,6 +412,29 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
     self.path_cut()
   }
   self.note_mid_flight(n, at, to, spec, was_going, reversed, turns, before, shift=if shifted { from - cur } else { 0.0 })
+  if any_kept {
+    if self.targets is Some(ts) {
+      let still_going = self.way.goes_at(at)
+      if !discontinuous && origin_shifted && still_going {
+        if shift_val != 0.0 {
+          for e in ts {
+            if e.1.tree.keeps_boxes_changed() {
+              e.1.note_way_shift(shift_val, e.2, source=e.0)
+            }
+          }
+        }
+      } else if !discontinuous && !origin_shifted && from == cur_val && still_going {
+        // Same-origin continuous retarget preserves any active same-frame origin shift.
+        ()
+      } else {
+        for e in ts {
+          if e.1.tree.keeps_boxes_changed() {
+            e.1.clear_way_shift(e.2, e.0)
+          }
+        }
+      }
+    }
+  }
   self.arm(n)
 }
 
@@ -401,6 +454,13 @@ pub fn NodeWay::put(self : NodeWay, v : Double, loc~ : String = "") -> Unit {
   self.path_cut()
   if self.prev_path is Some(_) || self.targets is Some(_) {
     self.turns_cleared()
+  }
+  if self.targets is Some(ts) {
+    for e in ts {
+      if e.1.tree.keeps_boxes_changed() {
+        e.1.clear_way_shift(e.2, e.0)
+      }
+    }
   }
   self.way.put(v, loc=loc)
 }

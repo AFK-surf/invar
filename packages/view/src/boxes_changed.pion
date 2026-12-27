@@ -25,10 +25,18 @@ struct BoxChange {
 /// Whether the tree keeps box changes and answered property writes for a motion judge (ui's sizes_steady.pion,
 /// rows_steady.pion): off by default so production hosts pay one flag check; turned on by a Tester (or its tests).
 pub fn Tree::keep_boxes_changed(self : Tree, on : Bool) -> Unit {
+  let was = self.boxes_kept
   self.boxes_kept = on
   if !on {
     self.over_flips.clear()
     self.over_turned_read.clear()
+    self.drawn_off_count = 0
+    self.way_shifts = Option::None
+    self.way_shift_src = Option::None
+    self.offset_deltas = Option::None
+    self.way_driven = Option::None
+  } else if !was {
+    self.recount_drawn_off()
   }
 }
 

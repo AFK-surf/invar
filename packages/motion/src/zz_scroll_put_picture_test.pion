@@ -1,0 +1,1297 @@
+// Regression tests ensuring `sizes_steady` judges the rendered picture rather than wrapper nesting,
+// creation order, `View::order`, `View::wraps(reverse=true)`, or `Scroll::new()` vs `Scroll::list()`.
+import "signals"
+import "ui"
+import "view"
+
+fn spp_page(
+  fps : Double,
+  fill : (view::View, Moves, () -> Bool) -> Unit,
+  before~ : (view::Scroll, ui::Tester) -> Unit = fn(_, _) { () },
+  put~ : (view::Scroll) -> Unit = fn(sc) { sc.put(120.0) },
+) -> (Array[String], String) {
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(held : view::View) -> Unit { fill(held, m, fn() { on.get() }) })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / fps)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  before(sc, t)
+  let drawn : Array[String] = []
+  let look = fn() {
+    for s in ["Head", "Card"] {
+      match t.drawn_of(s) {
+        Some((_, y)) => drawn.push(s + " " + ((y * 10.0).round() / 10.0).to_string())
+        None => drawn.push(s + " -")
+      }
+    }
+  }
+  look()
+  t.by_hand(fn() { view::transition(fn() { on.set(true); put(sc) }) })
+  for i in 0..<24 {
+    t.frame()
+    if i < 6 { look() }
+  }
+  let said : Array[String] = []
+  for l in t.diag_lines() {
+    if l.contains("MOTION sizes_steady") { said.push(l) }
+  }
+  t.dispose()
+  (said, drawn.join(", "))
+}
+
+fn spp_head(b : view::View, tall : () -> Double, looks~ : (view::View) -> Unit = fn(_) { () }) -> Unit {
+  let _ = b.box(fn(v : view::View) -> Unit {
+    let _ = v.width(300.0).height(fn() { Some(tall()) }).shrink(0.0)
+    let _ = <ui::Text in={v} size={13.0} text_by=>{ "Head" } />
+    looks(v)
+  })
+}
+
+fn spp_card(b : view::View, m : Moves, looks~ : (view::View) -> Unit = fn(_) { () }) -> Unit {
+  let _ = b.box(fn(v : view::View) -> Unit {
+    let _ = v.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+    let _ = <ui::Text in={v} size={13.0} text_by=>{ "Card" } />
+    looks(v)
+    m.moves_with(v)
+  })
+}
+
+fn spp_foot(b : view::View) -> Unit {
+  let _ = b.box(fn(v : view::View) -> Unit { let _ = v.size(200.0, 1300.0).shrink(0.0) })
+}
+
+fn spp_gap(fps : Double, delta : Double, by : Int) -> (Array[String], String) {
+  spp_page(fps, fn(h, m, on) {
+    let jump = fn() { (0.0, if on() { delta } else { 0.0 }, 0.0, 0.0) }
+    if by >= 5 {
+      let _ = h.row(true).wraps(Some(0.0), reverse=by == 6)
+      let foot = fn() { let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(300.0, 1300.0).shrink(0.0) }) }
+      let head = fn() { spp_head(h, fn() { 240.0 }, looks=fn(v) { let _ = v.margin(fn() { (0.0, 0.0, 0.0, if on() { delta } else { 0.0 }) }) }) }
+      if by == 6 {
+        foot()
+        spp_card(h, m)
+        head()
+      } else {
+        head()
+        let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(120.0, 40.0).shrink(0.0) })
+        spp_card(h, m)
+        foot()
+      }
+      return
+    }
+    spp_head(h, fn() { 240.0 })
+    if by == 0 { spp_card(h, m, looks=fn(v) { let _ = v.margin(jump) }) }
+    if by == 4 {
+      let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(200.0, 1300.0).shrink(0.0).order(2) })
+      spp_card(h, m, looks=fn(v) { let _ = v.margin(jump).order(1) })
+      return
+    }
+    if by == 1 {
+      let _ = h.box(fn(s : view::View) -> Unit { let _ = s.shrink(0.0).margin(jump); spp_card(s, m) })
+    }
+    if by == 2 {
+      let _ = h.box(fn(s : view::View) -> Unit {
+        let _ = s.shrink(0.0).padding(jump)
+        let _ = s.box(fn(r : view::View) -> Unit { let _ = r.shrink(0.0); spp_card(r, m) })
+      })
+    }
+    if by == 3 {
+      let _ = h.box(fn(s : view::View) -> Unit {
+        let _ = s.shrink(0.0).box(fn(sp : view::View) -> Unit { let _ = sp.width(10.0).height(fn() { Some(if on() { delta } else { 0.0 }) }).shrink(0.0) })
+        let _ = s.box(fn(r : view::View) -> Unit { let _ = r.shrink(0.0); spp_card(r, m) })
+      })
+    }
+    spp_foot(h)
+  })
+}
+
+test "sizes_steady catches a gap opened at once whichever wrapper or order opens it" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for delta in [119.0, 100.0] {
+      let (said0, drawn0) = spp_gap(fps, delta, 0)
+      if said0.is_empty() { out.push("fps=\{fps} delta=\{delta}: the card's own margin not said") }
+      for by in 1..<7 {
+        let (said, drawn) = spp_gap(fps, delta, by)
+        if drawn != drawn0 { out.push("fps=\{fps} delta=\{delta} by=\{by}: another picture: \{drawn} for \{drawn0}") }
+        if said.is_empty() { out.push("fps=\{fps} delta=\{delta} by=\{by}: nothing said for \{drawn}") }
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady catches trailing padding or spacer inside or round a text header" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for mode in 0..<5 {
+      let (said, _) = spp_page(fps, fn(h, m, on) {
+        let pad_b = fn() { (0.0, 0.0, 0.0, if on() { 119.0 } else { 0.0 }) }
+        if mode == 0 {
+          // padding_bottom on text-only header itself
+          spp_head(h, fn() { 240.0 }, looks=fn(v) { let _ = v.padding(pad_b) })
+        } else if mode == 1 {
+          // padding_bottom on wrapper box round header
+          let _ = h.box(fn(w : view::View) -> Unit {
+            let _ = w.shrink(0.0).padding(pad_b)
+            spp_head(w, fn() { 240.0 })
+          })
+        } else if mode == 2 {
+          // height jump on wrapper box round header
+          let _ = h.box(fn(w : view::View) -> Unit {
+            let _ = w.width(300.0).height(fn() { Some(if on() { 359.0 } else { 240.0 }) }).shrink(0.0)
+            spp_head(w, fn() { 240.0 })
+          })
+        } else if mode == 3 {
+          // empty spacer sibling of header inside wrapper box
+          let _ = h.box(fn(w : view::View) -> Unit {
+            let _ = w.shrink(0.0)
+            spp_head(w, fn() { 240.0 })
+            let _ = w.box(fn(sp : view::View) -> Unit {
+              let _ = sp.width(10.0).height(fn() { Some(if on() { 119.0 } else { 0.0 }) }).shrink(0.0)
+            })
+          })
+        } else {
+          // empty spacer sibling of Text inside header box
+          let _ = h.box(fn(v : view::View) -> Unit {
+            let _ = v.width(300.0).shrink(0.0)
+            let _ = <ui::Text in={v} size={13.0} text_by=>{ "Head" } />
+            let _ = v.box(fn(sp : view::View) -> Unit {
+              let _ = sp.width(10.0).height(fn() { Some(if on() { 119.0 } else { 0.0 }) }).shrink(0.0)
+            })
+          })
+        }
+        spp_card(h, m)
+        spp_foot(h)
+      })
+      if said.is_empty() { out.push("fps=\{fps} mode=\{mode}: header gap jump missed") }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+fn spp_own_page(fps : Double, on_row : Bool) -> (Array[String], String) {
+  spp_page(fps, fn(held, m, on) {
+    let jump = fn() { (0.0, if on() { 120.0 } else { 0.0 }, 0.0, 0.0) }
+    let _ = held.box(fn(head : view::View) -> Unit {
+      let _ = head.width(300.0).height(fn() { Some(if on() { 200.0 } else { 240.0 }) }).shrink(0.0)
+      let _ = <ui::Text in={head} size={13.0} text_by=>{ "Head" } />
+    })
+    let _ = held.box(fn(row : view::View) -> Unit {
+      let _ = row.size(250.0, 250.0).shrink(0.0)
+      if on_row { let _ = row.margin(jump) }
+      spp_card(row, m, looks=fn(v) { if !on_row { let _ = v.margin(jump) } })
+    })
+    let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1300.0).shrink(0.0) })
+  })
+}
+
+test "sizes_steady catches margin jump on ancestor row instead of card" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let (said0, drawn0) = spp_own_page(fps, false)
+    let (said, drawn) = spp_own_page(fps, true)
+    if said0.is_empty() { out.push("fps=\{fps}: the card's own margin not said") }
+    if drawn != drawn0 { out.push("fps=\{fps}: another picture: \{drawn} for \{drawn0}") }
+    if said.is_empty() { out.push("fps=\{fps}: the row's margin not said for \{drawn}") }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets shrinking header and put pass inside column or View::show" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let tall = fn(on : () -> Bool) { fn() { if on() { 200.0 } else { 240.0 } } }
+    let (said0, drawn0) = spp_page(fps, fn(h, m, on) { spp_head(h, tall(on)); spp_card(h, m); spp_foot(h) })
+    if !said0.is_empty() { out.push("fps=\{fps}: straight in what scrolls: \{said0[0]}") }
+    let (said, drawn) = spp_page(fps, fn(h, m, on) {
+      let _ = h.box(fn(c : view::View) -> Unit { let _ = c.shrink(0.0); spp_head(c, tall(on)); spp_card(c, m) })
+      spp_foot(h)
+    })
+    if drawn != drawn0 { out.push("fps=\{fps}: another picture: \{drawn} for \{drawn0}") }
+    if !said.is_empty() { out.push("fps=\{fps}: in one more column: \{said[0]}") }
+    let (shown_said, shown_drawn) = spp_page(fps, fn(h, m, on) {
+      h.show(fn() { true }, fn(c : view::View) -> Unit { spp_head(c, tall(on)); spp_card(c, m); spp_foot(c) }, at_once=true)
+    })
+    if shown_drawn != drawn0 { out.push("fps=\{fps}: in a View::show, another picture: \{shown_drawn} for \{drawn0}") }
+    if !shown_said.is_empty() { out.push("fps=\{fps}: in a View::show: \{shown_said[0]}") }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets banner come or go right before card pass like header resize" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for comes in [true, false] {
+      for how in 0..<2 {
+        let on = signals::signal(false)
+        let phase = signals::signal(false)
+        let sc = view::Scroll::new()
+        let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+          let m = moves_for(root, fn() { phase.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+          let _ = root.size(380.0, 700.0).box(fn(vp : view::View) -> Unit {
+            let _ = vp.width(380.0).fill().min_height(0.0).scrolls(sc, fn(h : view::View) -> Unit {
+              spp_head(h, fn() { if how == 0 && on.get() == comes { 280.0 } else { 240.0 } })
+              if how == 1 {
+                h.show(fn() { on.get() == comes }, fn(b : view::View) -> Unit {
+                  let _ = b.box(fn(v : view::View) -> Unit {
+                    let _ = v.size(300.0, 40.0).shrink(0.0).ground(0xFFCC66FFL)
+                    let _ = <ui::Text in={v} size={13.0} text_by=>{ "Banner" } />
+                  })
+                }, at_once=true)
+              }
+              spp_card(h, m)
+              spp_foot(h)
+            })
+            vp.reacts(fn() { on.get() }, fn(v) { phase.set(v) }, at_start=false) |> ignore
+          })
+        }, w=380.0, h=700.0)
+        t.set_frame_period(1000.0 / fps)
+        t.motion = ui::MotionJudged::Count
+        for _ in 0..<6 { t.frame() }
+        t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+        for _ in 0..<24 { t.frame() }
+        for l in t.diag_lines() {
+          if l.contains("MOTION sizes_steady") && l.contains("\"Card\"") { out.push("fps=\{fps} comes=\{comes} how=\{how}: \{l}") }
+        }
+        t.dispose()
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets sticky head before card and put pass" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for sticky in [false, true] {
+      let (said, _) = spp_page(fps, fn(h, m, _) {
+        let _ = h.box(fn(v : view::View) -> Unit {
+          let _ = v.size(300.0, 48.0).shrink(0.0)
+          if sticky { let _ = v.sticky(Some(0.0)) }
+          let _ = <ui::Text in={v} size={13.0} text_by=>{ "Head" } />
+        })
+        spp_card(h, m)
+        spp_foot(h)
+      })
+      if !said.is_empty() { out.push("fps=\{fps} sticky=\{sticky}: \{said[0]}") }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady catches auto-clamp even with same-frame no-op, opposite, partial, or overwritten put" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let mut plain = ""
+    // 0: no put; 1: put(120) no-op; 2: put(200) opposite; 3: put(80) partial; 4: put(0);put(120) overwritten; 5: put(0) full
+    for how in 0..<6 {
+      let (said, drawn) = spp_page(fps, fn(h, m, on) {
+        spp_head(h, fn() { if on() { 200.0 } else { 240.0 } })
+        spp_card(h, m)
+        let _ = h.box(fn(v : view::View) -> Unit {
+          let _ = v.width(200.0).height(fn() { Some(if on() { 470.0 } else { 620.0 }) }).shrink(0.0)
+        })
+      }, before=fn(sc, t) { sc.put(120.0); for _ in 0..<8 { t.frame() } }, put=fn(sc) {
+        if how == 1 { sc.put(120.0) }
+        if how == 2 { sc.put(200.0) }
+        if how == 3 { sc.put(80.0) }
+        if how == 4 { sc.put(0.0); sc.put(120.0) }
+        if how == 5 { sc.put(0.0) }
+      })
+      if how == 0 {
+        plain = drawn
+      } else if how < 5 && drawn != plain {
+        out.push("fps=\{fps} how=\{how}: another picture: \{drawn} for \{plain}")
+      }
+      if how < 5 && said.is_empty() {
+        out.push("fps=\{fps} how=\{how}: auto-clamp missed (\{drawn})")
+      }
+      if how == 5 && !said.is_empty() {
+        out.push("fps=\{fps} how=5: full explicit put(0) faulted: \{said[0]}")
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+fn spp_list(fps : Double, list : Int, by : Int) -> (Array[String], String) {
+  let on = signals::signal(false)
+  let sc = if list == 0 { view::Scroll::new() } else { view::Scroll::list() }
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(380.0).fill().min_height(0.0)
+      let fill = fn(row : view::View, key : () -> Int) -> Unit {
+        let jump = fn(me : Int) { (0.0, if by == me && key() == 4 && on.get() { 60.0 } else { 0.0 }, 0.0, 0.0) }
+        let _ = row.width(300.0).height(110.0).box(fn(b : view::View) -> Unit {
+          let _ = b.shrink(0.0)
+          if by == 2 { let _ = b.margin(fn() { jump(2) }) }
+          let _ = b.box(fn(v : view::View) -> Unit {
+            let _ = v.size(120.0, 24.0).shrink(0.0).ground(0x6688CCFFL)
+            if by == 1 { let _ = v.margin(fn() { jump(1) }) }
+            let _ = <ui::Text in={v} size={13.0} text_by=>{ "Badge" + key().to_string() + "." } />
+            m.moves_with(v)
+          })
+        })
+      }
+      if list < 2 {
+        let _ = vp.scrolls_reused(sc, fn() { keys }, fill, reuses=fn(_) { true }, est=110.0, at_once=true)
+      } else {
+        let _ = vp.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) -> Unit { fill(row, fn() { k }) }, est=110.0, at_once=true)
+      }
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / fps)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<8 { t.frame() }
+  let drawn : Array[String] = []
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(50.0) }) })
+  for i in 0..<24 {
+    t.frame()
+    if i < 6 {
+      for s in ["Badge3.", "Badge4."] {
+        match t.drawn_of(s) {
+          Some((_, y)) => drawn.push(((y * 10.0).round() / 10.0).to_string())
+          None => drawn.push("-")
+        }
+      }
+    }
+  }
+  let said : Array[String] = []
+  for l in t.diag_lines() {
+    if l.contains("MOTION sizes_steady") { said.push(l) }
+  }
+  t.dispose()
+  (said, drawn.join(" "))
+}
+
+test "sizes_steady catches list row gap jump whichever box opens it" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for list in 0..<3 {
+      let (said1, drawn1) = spp_list(fps, list, 1)
+      let (said2, drawn2) = spp_list(fps, list, 2)
+      if drawn2 != drawn1 { out.push("fps=\{fps} list=\{list}: another picture: \{drawn2} for \{drawn1}") }
+      if said1.is_empty() { out.push("fps=\{fps} list=\{list}: the badge's own margin not said") }
+      if said2.is_empty() { out.push("fps=\{fps} list=\{list}: wrapper margin not said for \{drawn2}") }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets list put with Moves pass on Scroll::new and Scroll::list" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let (_, drawn0) = spp_list(fps, 0, 0)
+    for list in 0..<3 {
+      let (said, drawn) = spp_list(fps, list, 0)
+      if drawn != drawn0 { out.push("fps=\{fps} list=\{list}: another picture: \{drawn} for \{drawn0}") }
+      if !said.is_empty() { out.push("fps=\{fps} list=\{list}: said of \{said.length()} badges: \{said[0]}") }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets Scroll::list head shrink and put pass with Moves" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for is_window in [false, true] {
+      let on = signals::signal(false)
+      let sc = view::Scroll::list()
+      let keys : Array[Int] = []
+      for i in 0..<30 { keys.push(i) }
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+        let _ = root.size(380.0, 700.0).box(fn(vp : view::View) -> Unit {
+          let _ = vp.width(380.0).fill().min_height(0.0)
+          let head = fn(h : view::View) -> Unit {
+            spp_head(h, fn() { if on.get() { 200.0 } else { 240.0 } })
+          }
+          let fill = fn(row : view::View, key : () -> Int) -> Unit {
+            let _ = row.width(300.0).height(110.0).box(fn(v : view::View) -> Unit {
+              let _ = v.size(120.0, 24.0).shrink(0.0).ground(0x6688CCFFL)
+              let _ = <ui::Text in={v} size={13.0} text_by=>{ "Row" + key().to_string() + "." } />
+              m.moves_with(v)
+            })
+          }
+          if is_window {
+            let _ = vp.scrolls_window(sc, fn() { keys }, fn(row : view::View, k : Int) -> Unit { fill(row, fn() { k }) }, est=110.0, head=head, at_once=true)
+          } else {
+            let _ = vp.scrolls_reused(sc, fn() { keys }, fill, reuses=fn(_) { true }, est=110.0, head=head, at_once=true)
+          }
+        })
+      }, w=380.0, h=700.0)
+      t.set_frame_period(1000.0 / fps)
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<8 { t.frame() }
+      t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+      for _ in 0..<24 { t.frame() }
+      for l in t.diag_lines() {
+        if l.contains("MOTION sizes_steady") { out.push("fps=\{fps} window=\{is_window}: \{l}") }
+      }
+      t.dispose()
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+struct SpqRng { mut s : Int }
+
+fn SpqRng::below(self : SpqRng, n : Int) -> Int {
+  self.s = (self.s * 4093 + 5881) % 65536
+  (self.s / 8) % n
+}
+
+struct SpqPage {
+  h0 : Double
+  dh : Double
+  jump : Double
+  from : Double
+  put : Double
+  fps : Double
+}
+
+fn spq_page(seed : Int) -> SpqPage {
+  let r = SpqRng::{ s: (seed % 8191) * 7 + 17 }
+  for _ in 0..<5 { r.below(7) |> ignore }
+  let h0 = 160.0 + (r.below(8) * 20).to_double()
+  let dh = [0.0, 0.0, -20.0, -40.0, -80.0, 20.0, 40.0, 80.0][r.below(8)]
+  let jump = [0.0, 0.0, 0.0, 40.0, 80.0, 100.0, 119.0, 160.0][r.below(8)]
+  let from = [0.0, 0.0, 60.0][r.below(3)]
+  let put = [20.0, 40.0, 80.0, 100.0, 120.0, 160.0, 200.0][r.below(7)]
+  let fps = if r.below(2) == 0 { 60.0 } else { 120.0 }
+  SpqPage::{ h0, dh, jump, from, put, fps }
+}
+
+let spq_made : Array[String] = [
+  "head, card and foot straight in what scrolls",
+  "a box round the card",
+  "the head and the card in a column",
+  "all of it in one more box",
+  "the margin on a box round the card",
+  "a box round the head",
+  "the foot made before the card, laid out after it (View::order)",
+]
+
+fn spq_run(p : SpqPage, how : Int) -> (Bool, String) {
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let head = fn(b : view::View) -> Unit {
+        let _ = b.box(fn(v : view::View) -> Unit {
+          let _ = v.width(300.0).height(fn() { Some(if on.get() { p.h0 + p.dh } else { p.h0 }) }).shrink(0.0)
+          let _ = <ui::Text in={v} size={13.0} text_by=>{ "Head" } />
+        })
+      }
+      let jumps = fn(v : view::View) -> Unit {
+        if p.jump != 0.0 {
+          let _ = v.margin(fn() { (0.0, if on.get() { p.jump } else { 0.0 }, 0.0, 0.0) })
+        }
+      }
+      let card = fn(b : view::View, own : Bool, order : Int) -> Unit {
+        let _ = b.box(fn(v : view::View) -> Unit {
+          let _ = v.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+          let _ = <ui::Text in={v} size={13.0} text_by=>{ "Card" } />
+          if own { jumps(v) }
+          if order != 0 { let _ = v.order(order) }
+          m.moves_with(v)
+        })
+      }
+      let foot = fn(b : view::View, order : Int) -> Unit {
+        let _ = b.box(fn(v : view::View) -> Unit {
+          let _ = v.size(200.0, 1500.0).shrink(0.0)
+          if order != 0 { let _ = v.order(order) }
+        })
+      }
+      let boxed = fn(b : view::View, f : (view::View) -> Unit) -> Unit {
+        let _ = b.box(fn(c : view::View) -> Unit { let _ = c.shrink(0.0); f(c) })
+      }
+      if how == 0 { head(h); card(h, true, 0); foot(h, 0) }
+      if how == 1 { head(h); boxed(h, fn(c) { card(c, true, 0) }); foot(h, 0) }
+      if how == 2 { boxed(h, fn(c) { head(c); card(c, true, 0) }); foot(h, 0) }
+      if how == 3 { boxed(h, fn(c) { head(c); card(c, true, 0); foot(c, 0) }) }
+      if how == 4 { head(h); boxed(h, fn(c) { jumps(c); card(c, false, 0) }); foot(h, 0) }
+      if how == 5 { boxed(h, fn(c) { head(c) }); card(h, true, 0); foot(h, 0) }
+      if how == 6 { head(h); foot(h, 2); card(h, true, 1) }
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / p.fps)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  if p.from != 0.0 {
+    sc.put(p.from)
+    for _ in 0..<8 { t.frame() }
+  }
+  let drawn : Array[String] = []
+  let look = fn() {
+    for s in ["Head", "Card"] {
+      match t.drawn_of(s) {
+        Some((_, y)) => drawn.push(((y * 10.0).round() / 10.0).to_string())
+        None => drawn.push("-")
+      }
+    }
+  }
+  look()
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(p.put) }) })
+  for _ in 0..<30 { t.frame(); look() }
+  let mut said = false
+  for l in t.diag_lines() {
+    if l.contains("MOTION sizes_steady") && l.contains("\"Card\"") { said = true }
+  }
+  t.dispose()
+  (said, drawn.join(","))
+}
+
+test "sizes_steady judges identical pictures the same across nesting and order" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let hushed = [0, 0, 0, 0, 0, 0, 0]
+  let raised = [0, 0, 0, 0, 0, 0, 0]
+  let first = ["", "", "", "", "", "", ""]
+  let pages = 120
+  for seed in 0..<pages {
+    let p = spq_page(seed)
+    let (said0, drawn0) = spq_run(p, 0)
+    for how in 1..<7 {
+      let (said, drawn) = spq_run(p, how)
+      debug_assert(drawn == drawn0, "seed=\{seed} how=\{how}: another picture")
+      if said != said0 {
+        if said { raised[how] = raised[how] + 1 } else { hushed[how] = hushed[how] + 1 }
+        if first[how] == "" {
+          first[how] = "first seed \{seed}: head \{p.h0}+\{p.dh}, margin \{p.jump}, from \{p.from}, put \{p.put}, \{p.fps}fps"
+        }
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  let out : Array[String] = []
+  for how in 1..<7 {
+    if hushed[how] + raised[how] > 0 {
+      out.push("\{spq_made[how]}: of \{pages} pages \{hushed[how]} no longer said, \{raised[how]} said now (\{first[how]})")
+    }
+  }
+  if !out.is_empty() { panic("\nagainst \{spq_made[0]}:\n" + out.join("\n")) }
+}
+
+fn spp_two_col_or_spacer(mode : Int) -> Int {
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let col = fn(c : view::View) -> Unit {
+        spp_head(c, fn() { 240.0 })
+        if mode == 6 {
+          let _ = c.box(fn(s : view::View) -> Unit {
+            let _ = s.size(10.0, 0.0).shrink(0.0).ground(0x9988DDFFL)
+          })
+          spp_card(c, m, looks=fn(v) {
+            let _ = v.margin(fn() { (0.0, if on.get() { 119.0 } else { 0.0 }, 0.0, 0.0) })
+          })
+        } else {
+          let _ = c.box(fn(s : view::View) -> Unit {
+            if mode == 5 {
+              let _ = s.width(0.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0).ground(0x9988DDFFL)
+            } else {
+              let _ = s.width(10.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+              if mode == 2 {
+                let _ = s.box(fn(k : view::View) -> Unit { let _ = k.alpha(0.0).words("X") })
+              } else if mode == 3 {
+                let _ = s.box(fn(k : view::View) -> Unit { let _ = k.group_alpha(0.0).words("X") })
+              } else if mode == 4 {
+                let _ = s.box(fn(k : view::View) -> Unit { let _ = k.words("X", ink=0xFFFFFF00L) })
+              } else if mode == 7 {
+                let _ = s.ground(0x9988DDFFL).alpha(0.0)
+              }
+            }
+          })
+          spp_card(c, m)
+        }
+      }
+      if mode < 2 {
+        let _ = h.box(fn(row : view::View) -> Unit {
+          let _ = row.row(true).width(380.0).shrink(0.0)
+          let _ = row.box(fn(b : view::View) -> Unit { let _ = b.width(300.0); col(b) })
+          let _ = row.box(fn(s : view::View) -> Unit {
+            let _ = s.size(60.0, 359.0).shrink(0.0)
+            if mode == 1 { let _ = s.ground(0x9988DDFFL) }
+          })
+        })
+      } else {
+        col(h)
+      }
+      spp_foot(h)
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<30 { t.frame() }
+  let mut n = 0
+  for line in t.diag_lines() {
+    if line.contains("MOTION sizes_steady") && line.contains("\"Card\"") { n += 1 }
+  }
+  t.dispose()
+  n
+}
+
+test "sizes_steady ignores unrelated cross-axis columns, zero-area painted spacers, and invisible text" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for mode in 0..<8 {
+    let n = spp_two_col_or_spacer(mode)
+    if n == 0 { out.push("mode=\{mode}: expected Card fault, got 0") }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+fn spp_wrapped_head(mode : Int) -> Int {
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let title = fn(b : view::View) -> Unit { let _ = <ui::Text in={b} size={13.0} text_by=>{ "Head" } /> }
+      let pad_b = fn() { (0.0, 0.0, 0.0, if on.get() { 119.0 } else { 0.0 }) }
+      let mar_b = fn() { (0.0, 0.0, 0.0, if on.get() { 119.0 } else { 0.0 }) }
+      let _ = h.box(fn(v : view::View) -> Unit {
+        if mode < 4 {
+          let _ = v.width(300.0).height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) }).shrink(0.0)
+        } else {
+          let _ = v.width(300.0).shrink(0.0)
+        }
+        if mode == 0 {
+          title(v)
+        } else if mode == 1 {
+          let _ = v.box(title)
+        } else if mode == 2 {
+          let _ = v.box(fn(b1 : view::View) -> Unit { let _ = b1.box(title) })
+        } else if mode == 3 {
+          v.show(fn() { true }, fn(s : view::View) -> Unit { let _ = s.box(title) }, at_once=true)
+        } else if mode == 4 {
+          let _ = v.box(fn(b1 : view::View) -> Unit { let _ = b1.padding(pad_b); title(b1) })
+        } else if mode == 5 {
+          let _ = v.box(fn(b1 : view::View) -> Unit {
+            let _ = b1.box(fn(b2 : view::View) -> Unit { let _ = b2.padding(pad_b); title(b2) })
+          })
+        } else if mode == 6 {
+          let _ = v.box(fn(b1 : view::View) -> Unit { let _ = b1.margin(mar_b); title(b1) })
+        } else if mode == 7 {
+          let _ = v.box(title)
+          let _ = v.box(fn(sp : view::View) -> Unit {
+            let _ = sp.width(10.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+          })
+        } else {
+          title(v)
+          let _ = v.box(fn(sp : view::View) -> Unit {
+            let _ = sp.width(10.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+            let _ = sp.box(fn(k : view::View) -> Unit { let _ = k.alpha(0.0).words("X") })
+          })
+        }
+      })
+      spp_card(h, m)
+      spp_foot(h)
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<30 { t.frame() }
+  let mut n = 0
+  for line in t.diag_lines() {
+    if line.contains("MOTION sizes_steady") && line.contains("\"Card\"") { n += 1 }
+  }
+  t.dispose()
+  n
+}
+
+test "sizes_steady accepts shrinking text headers wrapped in transparent boxes and catches hidden padding or spacers" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for mode in 0..<9 {
+    let n = spp_wrapped_head(mode)
+    if mode < 4 && n != 0 {
+      out.push("mode=\{mode}: expected 0 faults for wrapped shrinking header, got \{n}")
+    } else if mode >= 4 && n == 0 {
+      out.push("mode=\{mode}: expected fault for hidden padding/margin/spacer inside transparent shell, got 0")
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+fn spp_text_header_case(fps : Double, d : Double, mode : Int) -> (Int, String) {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let _ = h.box(fn(s : view::View) -> Unit { let _ = s.size(300.0, 180.0).shrink(0.0) })
+      let pad = fn() { (0.0, 0.0, 0.0, if on.get() { d } else { 0.0 }) }
+      let _ = h.box(fn(v : view::View) -> Unit {
+        let _ = v.width(300.0).shrink(0.0)
+        if mode == 0 { let _ = v.padding(pad) }
+        if mode >= 5 && mode != 10 {
+          let _ = v.height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) })
+        }
+        let title = fn(k : view::View) -> Unit {
+          let _ = k.words("Head").width(300.0).shrink(0.0)
+          if mode == 1 { let _ = k.padding(pad) }
+        }
+        if mode == 8 {
+          let _ = v.box(fn(w : view::View) -> Unit { let _ = w.size(300.0, 22.0).box(title) })
+        } else if mode == 9 {
+          // 40 nested auto-sized wrappers must not hit any depth limit.
+          let mut cur = v
+          for _ in 0..<40 {
+            let next : Array[view::View] = []
+            let _ = cur.box(fn(w : view::View) -> Unit { next.push(w) })
+            cur = next[0]
+          }
+          title(cur)
+        } else {
+          let _ = v.box(title)
+        }
+        if mode == 6 {
+          let _ = v.box(fn(z : view::View) -> Unit { let _ = z.size(10.0, 10.0).alpha(0.0).ground(0x9988DDFFL) })
+        }
+        if mode == 7 {
+          let _ = v.box(fn(z : view::View) -> Unit { let _ = z.size(10.0, 0.0) })
+        }
+        if mode == 10 {
+          // Growing alpha(0) spacer inside an auto-sized text wrapper must not hide the jump.
+          let _ = v.box(fn(z : view::View) -> Unit {
+            let _ = z.width(100.0).height(fn() { Some(if on.get() { d } else { 0.0 }) }).shrink(0.0).alpha(0.0).ground(0x9988DDFFL)
+          })
+        }
+      })
+      if mode == 2 || mode == 3 || mode == 4 {
+        let _ = h.box(fn(s : view::View) -> Unit {
+          let _ = s.width(100.0).height(fn() { Some(if on.get() { d } else { 0.0 }) }).shrink(0.0)
+          if mode == 3 { let _ = s.words(" ") }
+          if mode == 4 { let _ = s.words("\u{00A0}\u{200B}\t\n\u{3000}") }
+        })
+      }
+      let _ = h.box(fn(card : view::View) -> Unit {
+        let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+        let _ = <ui::Text in={card} size={13.0} text_by=>{ "Card" } />
+        m.moves_with(card)
+      })
+      let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(200.0, 1300.0).shrink(0.0) })
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / fps)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  let trace : Array[String] = []
+  let capture = fn() {
+    for word in ["Head", "Card"] {
+      match t.drawn_of(word) {
+        Some((x, y)) => trace.push("\{x}/\{y}")
+        None => panic("missing " + word)
+      }
+    }
+  }
+  capture()
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<55 { t.frame(); capture() }
+  let mut n = 0
+  for line in t.diag_lines() {
+    if line.contains("MOTION sizes_steady") && line.contains("\"Card\"") { n += 1 }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+  (n, trace.join(" "))
+}
+
+test "sizes_steady catches blank space opened via wrapper padding, text padding, empty spacer, or whitespace text" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for d in [100.0, 119.0] {
+      let (a, ta) = spp_text_header_case(fps, d, 0)
+      let (b, tb) = spp_text_header_case(fps, d, 1)
+      let (c, tc) = spp_text_header_case(fps, d, 2)
+      let (e, te) = spp_text_header_case(fps, d, 3)
+      let (f, tf) = spp_text_header_case(fps, d, 4)
+      let (g, tg) = spp_text_header_case(fps, d, 10)
+      debug_assert(ta == tb && ta == tc && ta == te && ta == tf && ta == tg, "different screen positions")
+      if a * b * c * e * f * g == 0 {
+        errors.push("fps=\{fps} d=\{d} wrapper=\{a} text=\{b} spacer=\{c} space=\{e} zwspace=\{f} auto_alpha0=\{g}")
+      }
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+fn spp_separated_column(fps : Double, overlap : Double, variant : Int) -> (Int, String) {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let column = fn(c : view::View) -> Unit {
+        let _ = c.box(fn(v : view::View) -> Unit {
+          let _ = v.size(300.0, 240.0).shrink(0.0)
+          let _ = <ui::Text in={v} size={13.0} text_by=>{ "Head" } />
+        })
+        let _ = c.box(fn(s : view::View) -> Unit {
+          let _ = s.width(10.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+        })
+        let _ = c.box(fn(card : view::View) -> Unit {
+          let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+          let _ = <ui::Text in={card} size={13.0} text_by=>{ "Card" } />
+          m.moves_with(card)
+        })
+      }
+      let _ = h.box(fn(row : view::View) -> Unit {
+        let _ = row.row(true).width(380.0).shrink(0.0)
+        let _ = row.box(fn(b : view::View) -> Unit { let _ = b.width(300.0); column(b) })
+        let _ = row.box(fn(s : view::View) -> Unit {
+          let _ = s.size(60.0, 359.0).shrink(0.0)
+          let x = 180.0 + overlap
+          if variant == 0 {
+            let _ = s.margin((-x, 0.0, 0.0, 0.0)).ground(0x9988DDFFL)
+          } else if variant == 1 {
+            let _ = s.margin((-x, 0.0, 0.0, 0.0)).offset((x, 0.0)).ground(0x9988DDFFL)
+          } else {
+            let _ = s.clips(true).box(fn(z : view::View) -> Unit {
+              let _ = z.size(60.0 + x, 359.0).margin((-x, 0.0, 0.0, 0.0)).shrink(0.0).ground(0x9988DDFFL)
+            })
+          }
+        })
+      })
+      let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(200.0, 1300.0).shrink(0.0) })
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / fps)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  let mut xx = ""
+  for d in t.drawn_cut() {
+    if d.4 == 359.0 { xx = "\{d.1}/\{d.5.0}" }
+  }
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<30 { t.frame() }
+  let mut n = 0
+  for line in t.diag_lines() {
+    if line.contains("MOTION sizes_steady") && line.contains("\"Card\"") { n += 1 }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+  (n, xx)
+}
+
+test "sizes_steady catches gap jump next to column separated by clipping, offset, or sub-pixel overlap" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for v in 0..<3 {
+      let (a, x) = spp_separated_column(fps, 0.01, v)
+      let (b, y) = spp_separated_column(fps, if v == 0 { 0.011 } else { 1.0 }, v)
+      if a == 0 || b == 0 { errors.push("\{fps} variant=\{v} n@x/clip=\{a}@\{x} -> \{b}@\{y}") }
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady catches opposite-sign auto-scrolls cancelling across nested scrollers" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let out : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for mode in 1..<3 {
+      let on = signals::signal(false)
+      let a = view::Scroll::new()
+      let b = view::Scroll::new()
+      let c = view::Scroll::new()
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+        let _ = root.size(360.0, 500.0).scrolls(a, fn(h : view::View) -> Unit {
+          let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(300.0, 140.0).shrink(0.0) })
+          let _ = h.box(fn(v : view::View) -> Unit {
+            let _ = v.size(320.0, 320.0).shrink(0.0).ground(0x997744FFL).scrolls(b, fn(i : view::View) -> Unit {
+              let _ = i.box(fn(s : view::View) -> Unit {
+                let _ = s.size(300.0, 300.0).shrink(0.0).scrolls(c, fn(j : view::View) -> Unit {
+                  let _ = j.box(fn(top : view::View) -> Unit { let _ = top.size(200.0, 240.0).shrink(0.0) })
+                  let _ = j.box(fn(card : view::View) -> Unit {
+                    let _ = card.size(80.0, 40.0).ground(0x6688CCFFL).shrink(0.0)
+                    let _ = <ui::Text in={card} size={13.0} text_by=>{ "Card" } />
+                    m.moves_with(card)
+                  })
+                  let _ = j.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 500.0).shrink(0.0) })
+                })
+              })
+              let _ = i.box(fn(f : view::View) -> Unit {
+                let _ = f.width(200.0).height(fn() { Some(if on.get() && mode >= 2 { 130.0 } else { 20.0 }) }).shrink(0.0)
+              })
+            })
+          })
+          let _ = h.box(fn(e : view::View) -> Unit {
+            let _ = e.width(200.0).height(fn() { Some(if on.get() { 50.0 } else { 160.0 }) }).shrink(0.0)
+          })
+        })
+      }, w=360.0, h=500.0)
+      t.set_frame_period(1000.0 / fps)
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<6 { t.frame() }
+      a.put(120.0)
+      b.put(110.0)
+      for _ in 0..<10 { t.frame() }
+      let snap = fn() {
+        let mut edge = -1.0
+        for r in t.drawn_rects() {
+          let (_, y, w, h, color) = r
+          if w == 320.0 && h == 320.0 && color == 0x997744FFL { edge = y }
+        }
+        let y = match t.drawn_of("Card") { Some((_, yy)) => yy, None => -1.0 }
+        "\{a.drawn_now()}/\{b.drawn_now()}/\{c.drawn_now()} y=\{y} edge=\{edge}"
+      }
+      let pre = snap()
+      t.by_hand(fn() { view::transition(fn() { on.set(true); c.put(60.0) }) })
+      t.frame()
+      let post = snap()
+      for _ in 0..<60 { t.frame() }
+      let mut n = 0
+      for l in t.diag_lines() {
+        if l.contains("MOTION sizes_steady") { n += 1 }
+      }
+      debug_assert(pre.contains("edge=20") && post.contains("edge=130"), pre + " -> " + post)
+      if n == 0 { out.push("\{fps} mode=\{mode} \{pre} -> \{post} n=\{n}") }
+      t.dispose()
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !out.is_empty() { panic("\n" + out.join("\n")) }
+}
+
+test "sizes_steady lets explicit shrinking header pass with invisible sibling, zero-area sibling, tight inner wrapper, or 40 nested auto wrappers" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let (a, x) = spp_text_header_case(fps, 0.0, 5)
+    let (b, y) = spp_text_header_case(fps, 0.0, 6)
+    let (c, z) = spp_text_header_case(fps, 0.0, 7)
+    let (d, w) = spp_text_header_case(fps, 0.0, 8)
+    let (e, u) = spp_text_header_case(fps, 0.0, 9)
+    debug_assert(x == y && x == z && x == w && x == u, "different screen positions")
+    if a + b + c + d + e > 0 {
+      errors.push("\{fps} plain=\{a} invisible=\{b} empty=\{c} fixed=\{d} nested40=\{e}")
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+///|
+fn spp_painted_sample(fps : Double, gap : Double, kind : Int, text~ : String = "") -> (Int, String) {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let sc = view::Scroll::new()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+      let card = fn(p : view::View) -> Unit {
+        let _ = p.box(fn(v : view::View) -> Unit {
+          let _ = v.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+          let _ = <ui::Text in={v} size={13.0} text_by=>{ "Card" } />
+          m.moves_with(v)
+        })
+      }
+      let space = fn(p : view::View) -> Unit {
+        let _ = p.box(fn(s : view::View) -> Unit {
+          let _ = s.width(100.0).height(fn() { Some(if on.get() { gap } else { 0.0 }) }).shrink(0.0)
+          if text != "" { let _ = s.words(text) }
+        })
+      }
+      if kind < 6 {
+        let _ = h.box(fn(z : view::View) -> Unit { let _ = z.size(300.0, 180.0).shrink(0.0) })
+        let _ = h.box(fn(v : view::View) -> Unit {
+          let _ = v.width(300.0).shrink(0.0)
+          if kind == 1 { let _ = v.min_height(0.0) }
+          if kind >= 3 { let _ = v.height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) }) }
+          let _ = v.box(fn(k : view::View) -> Unit { let _ = k.width(300.0).words("Head").shrink(0.0) })
+          if kind < 2 { space(v) }
+          if kind == 4 || kind == 5 {
+            let _ = v.box(fn(z : view::View) -> Unit {
+              let _ = z.grow(1.0)
+              if kind == 4 { let _ = z.width(30.0).group_alpha(0.0).ground(0x9988DDFFL) }
+              if kind == 5 { let _ = z.width(0.0) }
+            })
+          }
+        })
+        if kind == 2 { space(h) }
+        card(h)
+      } else {
+        let _ = h.box(fn(row : view::View) -> Unit {
+          let _ = row.row(true).width(380.0).shrink(0.0)
+          let _ = row.box(fn(p : view::View) -> Unit {
+            let _ = p.width(300.0)
+            let _ = p.box(fn(head : view::View) -> Unit {
+              let _ = head.size(300.0, 240.0).shrink(0.0)
+              let _ = <ui::Text in={head} size={13.0} text_by=>{ "Head" } />
+            })
+            space(p)
+            card(p)
+          })
+          let _ = row.box(fn(s : view::View) -> Unit {
+            let _ = s.size(60.0, 359.0).shrink(0.0)
+            if kind == 6 || kind == 7 {
+              if kind == 6 {
+                let _ = s.margin((-172.0, 0.0, 0.0, 0.0)).scale(0.4, about=view::Pivot::At(0.0, 0.5))
+              } else {
+                let _ = s.margin((-190.0, 0.0, 0.0, 0.0)).scale(0.4)
+              }
+              let _ = s.clips(true).box(fn(z : view::View) -> Unit {
+                let _ = z.size(60.0, 359.0).clips(true).box(fn(k : view::View) -> Unit {
+                  let _ = k.size(60.0, 359.0).ground(0x9988DDFFL)
+                })
+              })
+            } else {
+              let dx = if kind == 8 { 0.0 } else { 190.0 }
+              let _ = s.margin((-dx, 0.0, 0.0, 0.0)).box(fn(z : view::View) -> Unit {
+                let _ = z.size(60.0, 359.0).offset((dx, 0.0)).words("Aside")
+              })
+            }
+          })
+        })
+      }
+      let _ = h.box(fn(z : view::View) -> Unit { let _ = z.size(200.0, 1300.0).shrink(0.0) })
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / fps)
+  t.motion = ui::MotionJudged::Count
+  t.frames(6)
+  let trace : Array[String] = []
+  let capture = fn() {
+    for word in ["Head", "Card", "Aside"] {
+      match t.drawn_of(word) {
+        Some((x, y)) => trace.push("\{word}=\{x}/\{y}")
+        None => if word != "Aside" || kind >= 8 { panic("missing " + word) }
+      }
+    }
+    for rect in t.drawn_rects() {
+      let (x, y, w, h, color) = rect
+      if color == 0x9988DDFFL || color == 0x6688CCFFL { trace.push("\{color}=\{x}/\{y}/\{w}/\{h}") }
+      if color == 0x9988DDFFL && kind >= 6 { debug_assert(x >= 128.0 && w == 24.0, "expected separate columns") }
+    }
+  }
+  capture()
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<55 { t.frame(); capture() }
+  let mut n = 0
+  for l in t.diag_lines() { if l.contains("MOTION sizes_steady") { n += 1 } }
+  t.dispose()
+  ui::set_reduced_motion(None)
+  (n, trace.join(" "))
+}
+
+test "sizes_steady catches a gap opened under automatic height or zero min_height" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for d in [100.0, 119.0] {
+      let (a, x) = spp_painted_sample(fps, d, 0)
+      let (b, y) = spp_painted_sample(fps, d, 1)
+      debug_assert(x == y, "title and card moved differently")
+      if a == 0 || b == 0 { errors.push("\{fps} gap=\{d} auto=\{a} min0=\{b}") }
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady ignores blank Unicode spacers across whitespace and default-ignorable codepoints" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  let blanks = [" ", "\u{2003}", "\u{2009}", "\u{202F}", "\u{2060}", "\u{2800}", "\u{3164}", "\u{00AD}", "\u{FEFF}"]
+  for fps in [60.0, 120.0] {
+    for d in [100.0, 119.0] {
+      let (base_n, base_tr) = spp_painted_sample(fps, d, 2, text=" ")
+      if base_n == 0 { errors.push("\{fps} gap=\{d} space=0") }
+      for ch in blanks {
+        let (n, tr) = spp_painted_sample(fps, d, 2, text=ch)
+        debug_assert(tr == base_tr, "different positions for blank spacer")
+        if n == 0 { errors.push("\{fps} gap=\{d} blank=0") }
+      }
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady catches gap jump next to column separated by pivoted scale or nested offset" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for i in [6, 8] {
+      let (a, x) = spp_painted_sample(fps, 119.0, i)
+      let (b, y) = spp_painted_sample(fps, 119.0, i + 1)
+      debug_assert(x == y, "different projections " + i.to_string())
+      if a * b == 0 { errors.push("\{fps} kind=\{i} control=\{a} shifted=\{b}") }
+    }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady lets explicit shrinking title pass with transparent or zero-width filler" {
+  if ui::test_at_a_rate() { return }
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    let (a, x) = spp_painted_sample(fps, 0.0, 3)
+    let (b, y) = spp_painted_sample(fps, 0.0, 4)
+    let (c, z) = spp_painted_sample(fps, 0.0, 5)
+    debug_assert(x == y && y == z, "different projections")
+    if a + b + c != 0 { errors.push("\{fps} plain=\{a} transparent=\{b} zeroWidth=\{c}") }
+  }
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady lets expanding Scroll::list row with flips pass and still catches uncompensated jump inside row" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for flipped in [false, true] {
+      for bad_jump in [false, true] {
+        let on = signals::signal(false)
+        let sc = view::Scroll::list()
+        let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+          let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+          let _ = root.size(380.0, 580.0).box(fn(vp : view::View) -> Unit {
+            let _ = vp.width(380.0).fill().min_height(0.0).scrolls_window(sc, fn() { [0, 1, 2, 3, 4, 5, 6, 7] }, fn(row : view::View, k : Int) -> Unit {
+              let _ = row.width(300.0).min_height(110.0).box(fn(b : view::View) -> Unit {
+                let _ = b.shrink(0.0)
+                b.show(fn() { k == 2 && on.get() }, fn(z : view::View) -> Unit {
+                  let _ = z.size(240.0, 120.0).shrink(0.0).ground(0x55FF88FFL)
+                })
+                if bad_jump && k == 4 {
+                  let _ = b.box(fn(sp : view::View) -> Unit {
+                    let _ = sp.width(120.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+                  })
+                }
+                let _ = b.box(fn(v : view::View) -> Unit {
+                  let _ = v.size(120.0, 24.0).shrink(0.0).ground(0x6688CCFFL)
+                  let _ = <ui::Text in={v} size={13.0} text_by=>{ "Badge" + k.to_string() + "." } />
+                  m.moves_with(v)
+                })
+              })
+            }, est=110.0, at_once=false, flips=flipped)
+          })
+        }, w=380.0, h=580.0)
+        t.set_frame_period(1000.0 / fps)
+        t.motion = ui::MotionJudged::Count
+        for _ in 0..<8 { t.frame() }
+        t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(50.0) }) })
+        for _ in 0..<60 { t.frame() }
+        let mut badge4_faults = 0
+        for l in t.diag_lines() {
+          if l.contains("MOTION sizes_steady") && l.contains("Badge4.") { badge4_faults += 1 }
+        }
+        if bad_jump && badge4_faults == 0 {
+          errors.push("missed jump fps=\{fps} flips=\{flipped}")
+        }
+        if !bad_jump && badge4_faults > 0 {
+          errors.push("false positive fps=\{fps} flips=\{flipped} count=\{badge4_faults}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}
+
+test "sizes_steady tracks sibling origin shift without hiding a spacer jump between shifted siblings" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let errors : Array[String] = []
+  for fps in [60.0, 120.0] {
+    for bad_jump in [false, true] {
+      let on = signals::signal(false)
+      let sc = view::Scroll::new()
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+        let _ = root.size(360.0, 620.0).scrolls(sc, fn(h : view::View) -> Unit {
+          let _ = h.box(fn(head : view::View) -> Unit {
+            let _ = head.size(200.0, 120.0).shrink(0.0).ground(0x334455FFL)
+            let _ = <ui::Text in={head} size={13.0} text_by=>{ "Head" } />
+            m.moves_with(head)
+          })
+          if bad_jump {
+            let _ = h.box(fn(sp : view::View) -> Unit {
+              let _ = sp.width(120.0).height(fn() { Some(if on.get() { 119.0 } else { 0.0 }) }).shrink(0.0)
+            })
+          }
+          let _ = h.box(fn(card : view::View) -> Unit {
+            let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+            let _ = <ui::Text in={card} size={13.0} text_by=>{ "Card" } />
+            m.moves_with(card)
+          })
+          let _ = h.box(fn(tail : view::View) -> Unit { let _ = tail.size(200.0, 1200.0).shrink(0.0) })
+        })
+      }, w=360.0, h=620.0)
+      t.set_frame_period(1000.0 / fps)
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<8 { t.frame() }
+      t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(50.0) }) })
+      for _ in 0..<60 { t.frame() }
+      let mut card_faults = 0
+      for l in t.diag_lines() {
+        if l.contains("MOTION sizes_steady") && l.contains("Card") { card_faults += 1 }
+      }
+      if bad_jump && card_faults == 0 {
+        errors.push("missed jump fps=\{fps}")
+      }
+      if !bad_jump && card_faults > 0 {
+        errors.push("false positive fps=\{fps} count=\{card_faults}")
+      }
+      t.dispose()
+    }
+  }
+  ui::set_reduced_motion(None)
+  if !errors.is_empty() { panic("\n" + errors.join("\n")) }
+}

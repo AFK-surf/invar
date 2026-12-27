@@ -153,6 +153,33 @@ struct ScrollEdge {
 }
 
 ///|
+struct ScrollPutStamp {
+  mut tree_id : Int
+  mut frame : Int
+  mut mask : Int64
+  mut req_from : FixedArray[Double]
+  mut req_to : FixedArray[Double]
+}
+
+///|
+fn ScrollPutStamp::reset(self : ScrollPutStamp) -> Unit {
+  self.tree_id = 0
+  self.frame = -1
+  self.mask = 0L
+}
+
+///|
+fn ScrollPutStamp::new() -> ScrollPutStamp {
+  ScrollPutStamp::{
+    tree_id: 0,
+    frame: -1,
+    mask: 0L,
+    req_from: FixedArray::make(0, 0.0),
+    req_to: FixedArray::make(0, 0.0),
+  }
+}
+
+///|
 /// How far a column that scrolls (View::scrolls) is scrolled: where it is at rest (or where a fling set out from), the
 /// fling under way, how far it can go as last laid out, and the hand on it.
 pub struct Scroll {
@@ -224,6 +251,7 @@ pub struct Scroll {
   priv mut top_cover : () -> Double
   mut foot_at : Int
   priv mut put_at : Double
+  priv explicit_put : ScrollPutStamp
   // (how many times its caller put it somewhere (Scroll::put), shared with those beside it: a page's list on any of them
   // reads where it is then as it is in its column as counted then, not by its anchor)
   priv put_rev : signals::Signal[Int]
@@ -443,6 +471,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     top_cover: fn() { 0.0 },
     foot_at: -1,
     put_at: -1.0e9,
+    explicit_put: ScrollPutStamp::new(),
     put_rev: signals::signal_by(0, same=view_eq_same),
     moved_rev: signals::ref_new(0),
     wheel_at: -1.0e9,
@@ -1024,9 +1053,65 @@ pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
   self.moved_now()
   // (scrolled in nothing itself: by one beside it that is, whose moment is the one what they are on is stopped at)
   if self.shared && !(self.host is Some(v) && v.alive()) && signals::untracked(fn() { self.live_peer() }) is Some((_, peer)) {
+    peer.note_explicit_put(to)
     peer.put_counted(to)
   } else {
+    self.note_explicit_put(to)
     self.put_counted(to)
+  }
+}
+
+///|
+fn Scroll::stamp_explicit_put(self : Scroll, to : Double) -> Unit {
+  guard self.host is Some(v) && v.alive() && v.tree.boxes_kept && to.is_finite() else { return }
+  let tid = v.tree.phys_id()
+  let ep = self.explicit_put
+  if ep.tree_id != tid {
+    ep.tree_id = tid
+    ep.frame = -1
+    ep.mask = 0L
+  }
+  if ep.req_from.length() < 64 {
+    ep.req_from = FixedArray::make(64, 0.0)
+    ep.req_to = FixedArray::make(64, 0.0)
+  }
+  let from = self.at(v.tree)
+  let target = dmax(to, 0.0)
+  let f = v.tree.way_shift_frame
+  let slot = f & 63
+  if ep.frame < 0 || f > ep.frame {
+    let shift = if ep.frame < 0 { 64 } else { f - ep.frame }
+    ep.mask = if shift >= 64 { 1L } else { (ep.mask << shift) | 1L }
+    ep.frame = f
+    ep.req_from[slot] = from
+    ep.req_to[slot] = target
+  } else {
+    let d = ep.frame - f
+    if d < 64 {
+      let bit = 1L << d
+      let was = (ep.mask & bit) != 0L
+      ep.mask = ep.mask | bit
+      if !was {
+        ep.req_from[slot] = from
+      }
+      ep.req_to[slot] = target
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): stamp the current `way_shift_frame` and requested `(from, to)` on explicit
+/// caller `Scroll::put`. For `Scroll::beside`, fan out to each mounted peer's own stamp so peers across different
+/// trees never overwrite each other's `tree_id` or frame range.
+fn Scroll::note_explicit_put(self : Scroll, to : Double) -> Unit {
+  self.stamp_explicit_put(to)
+  if self.shared {
+    self.peers_hosts.each(fn(_, pair) {
+      let peer = pair.1
+      if !physical_equal(peer, self) {
+        peer.stamp_explicit_put(to)
+      }
+    })
   }
 }
 
@@ -1922,6 +2007,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let peer_key = scrolls_made.v
   s.host = Some(self)
   s.host_peer_key = peer_key
+  let bind_tid = self.tree.phys_id()
+  if s.explicit_put.tree_id != bind_tid {
+    s.explicit_put.reset()
+    s.explicit_put.tree_id = bind_tid
+  }
   if s.hold.v is Some(h) && h.owner == 0 { s.watch_top(self) }
   s.peers_hosts.set(peer_key, (self, s))
   // (at its foot, told only as that changes: a page's list says it by its blocks (View::scrolls_window); else by how
@@ -2542,6 +2632,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // may outlive it, held by what made it)
     peers_scrolled_remove(s.peers_scrolled, peer_key)
     collections::ordered_map_let_go(s.peers_hosts, peer_key)
+    if s.explicit_put.tree_id == self.tree.phys_id() {
+      s.explicit_put.reset()
+    }
     s.release_host(self, self.tree.logic_said())
     guard s.host is Some(h) && h.same(self) else { return }
     // (no finger on it after it)
@@ -3244,6 +3337,62 @@ pub fn Tree::scroll_put_at(self : Tree, at : Int) -> Double {
     Some(s) => s.put_at
     Option::None => -1.0e9
   }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether the scroller at node `at` recorded an explicit caller `Scroll::put`
+/// stamped in `[first_frame, last_frame)`.
+pub fn Tree::scroll_explicit_put_between(self : Tree, at : Int, first_frame : Int, last_frame : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return false }
+  guard collections::ordered_map_get_mapkey(self.scrolls_at, at) is Some(s) else { return false }
+  let ep = s.explicit_put
+  guard ep.tree_id == self.phys_id() else { return false }
+  let top = ep.frame
+  guard top >= 0 && first_frame <= top else { return false }
+  let hi = if last_frame - 1 < top { last_frame - 1 } else { top }
+  let lo = if first_frame > top - 63 { first_frame } else { top - 63 }
+  let mut f = lo
+  while f <= hi {
+    let d = top - f
+    if (ep.mask & (1L << d)) != 0L {
+      return true
+    }
+    f = f + 1
+  }
+  false
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): signed `(min_dx, max_dx)` scroll delta (in `Scroll::x` units, positive =
+/// scrolling down toward `most`) explicitly requested by caller `Scroll::put` stamped in `[first_frame, last_frame)`.
+/// Only movement in the direction of and bounded by `to - from` is attributed to explicit `put`; same-frame automatic
+/// clamps stay outside the returned interval.
+pub fn Tree::scroll_explicit_put_delta_between(self : Tree, at : Int, first_frame : Int, last_frame : Int) -> (Double, Double) {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return (0.0, 0.0) }
+  guard collections::ordered_map_get_mapkey(self.scrolls_at, at) is Some(s) else { return (0.0, 0.0) }
+  let ep = s.explicit_put
+  guard ep.tree_id == self.phys_id() && ep.req_from.length() >= 64 else { return (0.0, 0.0) }
+  let top = ep.frame
+  guard top >= 0 && first_frame <= top else { return (0.0, 0.0) }
+  let hi = if last_frame - 1 < top { last_frame - 1 } else { top }
+  let lo = if first_frame > top - 63 { first_frame } else { top - 63 }
+  let mut min_dx = 0.0
+  let mut max_dx = 0.0
+  let mut f = lo
+  while f <= hi {
+    let d = top - f
+    if (ep.mask & (1L << d)) != 0L {
+      let slot = f & 63
+      let req = ep.req_to[slot] - ep.req_from[slot]
+      if req < 0.0 {
+        min_dx = min_dx + req
+      } else if req > 0.0 {
+        max_dx = max_dx + req
+      }
+    }
+    f = f + 1
+  }
+  (min_dx, max_dx)
 }
 
 ///|

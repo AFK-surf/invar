@@ -791,6 +791,12 @@ pub struct Tree {
   way_turns_own : collections::OrderedMap[Int, WayTurn]
   way_turns_translate : collections::OrderedMap[Int, WayTurn]
   way_turns_owned : collections::OrderedMap[Int, Int]
+  mut way_shifts : Option[collections::OrderedMap[Int, Array[(Int, Double)]]]
+  mut way_shift_src : Option[collections::OrderedMap[Int, Array[(Int, Int, Double)]]]
+  mut way_shift_frame : Int
+  mut offset_deltas : Option[collections::OrderedMap[Int, Array[(Int, Double)]]]
+  mut way_driven : Option[collections::OrderedMap[Int, Int]]
+  mut drawn_off_count : Int
   mut reading_scale : Option[ScaleRead]
   scale_turns : collections::OrderedMap[Int, ScaleRead]
   // (what ways said they put, by node: way_placed.pion)
@@ -1595,6 +1601,12 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     way_turns_own: collections::ordered_map_new(),
     way_turns_translate: collections::ordered_map_new(),
     way_turns_owned: collections::ordered_map_new(),
+    way_shifts: Option::None,
+    way_shift_src: Option::None,
+    way_shift_frame: 0,
+    offset_deltas: Option::None,
+    way_driven: Option::None,
+    drawn_off_count: 0,
     reading_scale: None,
     scale_turns: collections::ordered_map_new(),
     ways_placed: collections::ordered_map_new(),
@@ -7724,9 +7736,15 @@ fn Tree::point_in_input_bounds(self : Tree, id : NodeId, px : Double, py : Doubl
 ///|
 /// Where in the window what node `id` draws is clipped by its clipping ancestors (`View::clips`, `View::clips_past`,
 /// `View::cut_across`, matching `view_host.pion` paint clipping): `(x0, y0, x1, y1)`, unbounded where no ancestor
-/// clips (or `id` is gone). Unlike `Tree::input_bounds`, this tracks paint clipping rather than `bounds_input`.
-pub fn Tree::draw_clip_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, Double) {
-  self.bounds_with_ancestors(id, true)
+/// clips (or `id` is gone). When `within` is given, stops before clipping by `within` or its ancestors (keeping
+/// coordinates relative to what `within` holds). Unlike `Tree::input_bounds`, this tracks paint clipping rather
+/// than `bounds_input`.
+pub fn Tree::draw_clip_bounds(self : Tree, id : NodeId, within? : NodeId) -> (Double, Double, Double, Double) {
+  let stop_at = match within {
+    Some(w) if self.alive_id(w) => w.at
+    _ => -1
+  }
+  self.bounds_with_ancestors(id, true, stop_at=stop_at)
 }
 
 ///|
@@ -8537,8 +8555,18 @@ pub fn View::offset(self : View, into d : Live[(Double, Double)], loc~ : String 
   }
   self.bind(loc=loc, .Offset, d, .Place, fn(tree, at, d) {
     let n = tree.nodes[at]
-    n.set_look_dx(d.0)
-    n.set_look_dy(d.1)
+    if tree.boxes_kept {
+      let pdx = n.look.dx()
+      let pdy = n.look.dy()
+      n.set_look_dx(d.0)
+      n.set_look_dy(d.1)
+      if d.0 != pdx || d.1 != pdy {
+        tree.note_offset_delta_at(at, d.0 - pdx, d.1 - pdy)
+      }
+    } else {
+      n.set_look_dx(d.0)
+      n.set_look_dy(d.1)
+    }
   })
   self
 }
@@ -8555,8 +8583,18 @@ pub fn View::offset_snapped(self : View, into d : Live[(Double, Double)], loc~ :
   }
   self.bind(loc=loc, .Offset, d, .Place, fn(tree, at, d) {
     let n = tree.nodes[at]
-    n.set_look_dx(d.0)
-    n.set_look_dy(d.1)
+    if tree.boxes_kept {
+      let pdx = n.look.dx()
+      let pdy = n.look.dy()
+      n.set_look_dx(d.0)
+      n.set_look_dy(d.1)
+      if d.0 != pdx || d.1 != pdy {
+        tree.note_offset_delta_at(at, d.0 - pdx, d.1 - pdy)
+      }
+    } else {
+      n.set_look_dx(d.0)
+      n.set_look_dy(d.1)
+    }
   })
   self
 }
@@ -9448,7 +9486,7 @@ pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bo
     if n.look.extra_part.xform.drawn_exact != exact {
       n.set_look_drawn_exact(exact)
     }
-    n.set_look_drawn_off(d)
+    n.set_tree_drawn_off(tree, d)
     tree.places_rev = tree.places_rev + 1
     tree.hand_moved = true
   })
@@ -14605,6 +14643,9 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
   if (self.draw_flags & content_flags) != 0L { self.clear_content(t, at) }
   // (its interact part let go whole below: its input, its motion and its count of inputs held with it, that count's mark
   // too, wiped with the rest here)
+  if t.boxes_kept && (self.draw_flags & draw_has_off) != 0L && t.drawn_off_count > 0 {
+    t.drawn_off_count = t.drawn_off_count - 1
+  }
   self.draw_flags = self.draw_flags & (node_held_flags | node_has_inputs_in).lnot()
   self.words = ""
   if !physical_equal(self.look, default_look) { self.look = default_look }
@@ -25684,7 +25725,7 @@ pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double,
 /// For scroll reveals, settled replaces each moved_by translation and each way of View::slides with its endpoint and
 /// ignores shared flights. `into`: where each that holds it is told too, from the window in, it last: across, down, how
 /// big (a slot, which adds nothing of its own, none).
-fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false, into? : Array[Double]) -> (Double, Double, Double, Double) {
+fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false, allow_sticky~ : Bool = true, into? : Array[Double]) -> (Double, Double, Double, Double) {
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends
@@ -25694,11 +25735,11 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
   // (held at a top as what scrolls it moves, as the walk of the drawn has it (View::sticky, Tree::sticky_dy): the top
   // of the room the nearest column that scrolls shows in, how big that is, what holds each and how far past its foot
   // what holds one lets it go; none said, none of it looked at)
-  let sticks = !self.stickies.is_empty() || !self.section_stickies.is_empty()
+  let sticks = allow_sticky && (!self.stickies.is_empty() || !self.section_stickies.is_empty())
   // in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
   // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
   // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
-  let memo = aux.proj_memo_on && drawn && !for_beside && !settled && into is Option::None && !sticks && self.flights.length() == 0
+  let memo = allow_sticky && aux.proj_memo_on && drawn && !for_beside && !settled && into is Option::None && !sticks && self.flights.length() == 0
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -30474,13 +30515,13 @@ fn Tree::across_at(self : Tree, i : Int, n : Node, x : Double, sc : Double) -> O
   }
 }
 
-fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Double, Double, Double, Double) {
+fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool, stop_at~ : Int = -1) -> (Double, Double, Double, Double) {
   let mut b = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
   guard self.alive_id(id) else { return b }
   let m = self.nodes[id.at]
   // (tucked out of sight over the top of what scrolls it, it or what holds it: found below what covers that alone,
   // Scroll::tucks)
-  if m.interact.input.extra.tucked_under is Some(t) {
+  if stop_at < 0 && m.interact.input.extra.tucked_under is Some(t) {
     b = self.tucked_bound(t, b)
   }
   if !self.section_slots.is_empty() {
@@ -30492,9 +30533,9 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
   // (on a flight's way, it or what holds it: bound by nothing that holds that, shared.pion)
   let mut i = if m.interact.motion.lift is Some(_) { -1 } else { m.parent() }
   let mut came = id.at
-  while i >= 0 {
+  while i >= 0 && i != stop_at {
     let n = self.nodes[i]
-    if n.interact.input.extra.tucked_under is Some(t) {
+    if stop_at < 0 && n.interact.input.extra.tucked_under is Some(t) {
       b = self.tucked_bound(t, b)
     }
     if drawing && n.look.clips() && n.links_slot() != came {

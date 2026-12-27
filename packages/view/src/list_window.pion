@@ -12783,7 +12783,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
               _ => (0.0, 0.0)
             }
-            self.tree.nodes[slot.at].set_look_drawn_off(d)
+            self.tree.nodes[slot.at].set_tree_drawn_off(self.tree, d)
           }
         })
         slot.owns(fn() { aux.flip_rows.remove(slot_at) })

@@ -1,0 +1,1231 @@
+import "signals"
+import "ui"
+import "view"
+
+fn spms_expect_fault(label : String, want : String, run : () -> Array[String]) -> Unit {
+  let lines = run()
+  let mut hit = false
+  for line in lines {
+    if line.contains("MOTION sizes_steady") && line.contains(want) {
+      hit = true
+      break
+    }
+  }
+  if !hit {
+    let joined = lines.join(" | ")
+    panic("\{label}: expected sizes_steady fault containing '\{want}', got: \{joined}")
+  }
+}
+
+test "scrolls_reused with Moves and Scroll::put mid-flight reversal stays steady" {
+  ui::set_reduced_motion(Some(false))
+  let pinned = signals::signal(true)
+  let phase_go = signals::signal(true)
+  let h_ver = signals::signal(0)
+  let sc = view::Scroll::new()
+  let lp : view::ListPlace[Int] = view::ListPlace::new()
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { phase_go.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(250.0, 760.0).box(fn(vp : view::View) -> Unit {
+      let _ = vp.width(250.0).fill().min_height(0.0).scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(row : view::View, key_by : () -> Int) -> Unit {
+          let _ = row.width(200.0).height(view::Live::By(fn() {
+            Some(if key_by() == 0 { if pinned.get() { 100.0 } else { 240.0 } } else { 40.0 })
+          })).box(fn(badge : view::View) -> Unit {
+            let _ = badge.size(32.0, 32.0).ground(0x3A86FFFFL)
+            let _ = <ui::Text in={badge} size={13.0} text_by=>{ "S" } />
+            m.moves_with(badge)
+          })
+        },
+        reuses=fn(_) { true },
+        est_by=fn() { 40.0 },
+        heights_version=fn() { h_ver.get() },
+        at_once=true,
+        place=lp,
+      )
+      m.reshapes(vp)
+      vp.reacts(fn() { pinned.get() }, fn(v) { phase_go.set(v) }, at_start=false) |> ignore
+    })
+  }, w=250.0, h=760.0)
+  t.run_for(300.0)
+  sc.put(260.0)
+  t.run_for(300.0)
+  t.by_hand(fn() { view::transition(fn() { pinned.set(false); h_ver.set(h_ver.untracked() + 1); lp.bring_in_view(1, prefer_top=true, glide=false) }) })
+  for _ in 0..<3 { t.frame(ms=1000.0 / 60.0) }
+  t.by_hand(fn() { view::transition(fn() { pinned.set(true); h_ver.set(h_ver.untracked() + 1); sc.put(260.0) }) })
+  for _ in 0..<30 { t.frame(ms=1000.0 / 60.0) }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "scrolls_reused with Moves and Scroll::put stays steady on first transition, top-clipped row, ancestor row move, and spring" {
+  ui::set_reduced_motion(Some(false))
+  for use_spring in [false, true] {
+    for move_row in [false, true] {
+      let pinned = signals::signal(false)
+      let phase_go = signals::signal(false)
+      let h_ver = signals::signal(0)
+      let sc = view::Scroll::new()
+      let keys : Array[Int] = []
+      for i in 0..<40 { keys.push(i) }
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(
+          root,
+          fn() { phase_go.get() },
+          spec=if use_spring {
+            motion_spring(0.24, bounce=0.0)
+          } else {
+            tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+          },
+        )
+        let _ = root.size(250.0, 400.0).box(fn(vp : view::View) -> Unit {
+          let _ = vp.width(250.0).fill().min_height(0.0).scrolls_reused(
+            sc,
+            fn() { keys },
+            fn(row : view::View, key_by : () -> Int) -> Unit {
+              let _ = row.width(200.0).height(view::Live::By(fn() {
+                Some(if key_by() == 0 { if pinned.get() { 100.0 } else { 240.0 } } else { 40.0 })
+              })).box(fn(badge : view::View) -> Unit {
+                let _ = badge.size(32.0, 32.0).ground(0x3A86FFFFL)
+                let _ = <ui::Text in={badge} size={13.0} text_by=>{ "B" } />
+                if !move_row {
+                  m.moves_with(badge)
+                }
+              })
+              if move_row {
+                m.moves_with(row)
+              }
+            },
+            reuses=fn(_) { true },
+            est_by=fn() { 40.0 },
+            heights_version=fn() { h_ver.get() },
+            at_once=true,
+          )
+          m.reshapes(vp)
+          vp.reacts(fn() { pinned.get() }, fn(v) { phase_go.set(v) }, at_start=false) |> ignore
+        })
+      }, w=250.0, h=400.0)
+      t.motion = ui::MotionJudged::Count
+      let dt = 1000.0 / 60.0
+      t.run_for(300.0)
+      // First transition from rest: shrink row 0 (240 -> 100) while jumping scroll to 220 (clips row 1 at top edge)
+      t.by_hand(fn() { view::transition(fn() { pinned.set(true); h_ver.set(h_ver.untracked() + 1); sc.put(220.0) }) })
+      if use_spring {
+        for _ in 0..<3 { t.frame(ms=dt) }
+        // Mid-flight reversal: grow row 0 (100 -> 240) while jumping scroll back to 0
+        t.by_hand(fn() { view::transition(fn() { pinned.set(false); h_ver.set(h_ver.untracked() + 1); sc.put(0.0) }) })
+        for _ in 0..<3 { t.frame(ms=dt) }
+        // Second reversal: shrink row 0 again while jumping scroll to 260
+        t.by_hand(fn() { view::transition(fn() { pinned.set(true); h_ver.set(h_ver.untracked() + 1); sc.put(260.0) }) })
+      }
+      for _ in 0..<30 { t.frame(ms=dt) }
+      let lines = t.diag_lines()
+      t.dispose()
+      let mut steady_bad : Array[String] = []
+      for line in lines {
+        if line.contains("MOTION sizes_steady") {
+          steady_bad.push(line)
+        }
+      }
+      if !steady_bad.is_empty() {
+        panic("use_spring=\{use_spring} move_row=\{move_row}: \{steady_bad.join(" | ")}")
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "scroll_held with Moves and Scroll::put stays steady with zero correction and opposite-sign resize" {
+  ui::set_reduced_motion(Some(false))
+  // Case A: plain scrolls (corr == 0), row 0 shrinks -140 while sc.put(120) -> Moves shifts +260.
+  // Case B: plain scrolls (corr == 0), row 0 grows +140 while sc.put(60) -> Moves shifts -80 (opposite sign).
+  for delta in [-140.0, 140.0] {
+    let toggled = signals::signal(false)
+    let sc = view::Scroll::new()
+    let sc_put = if delta < 0.0 { 120.0 } else { 60.0 }
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { toggled.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.size(250.0, 500.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(200.0).height(view::Live::By(fn() {
+            Some(if toggled.get() { 240.0 + delta } else { 240.0 })
+          }))
+        })
+        let _ = held.box(fn(card : view::View) -> Unit {
+          let _ = card.size(200.0, 40.0).ground(0x3A86FFFFL)
+          m.moves_with(card)
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit {
+          let _ = foot.size(200.0, 1200.0)
+        })
+      })
+    }, w=250.0, h=500.0)
+    let dt = 1000.0 / 60.0
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() { view::transition(fn() { toggled.set(true); sc.put(sc_put) }) })
+    for _ in 0..<25 { t.frame(ms=dt) }
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "sizes_steady still catches uncompensated counter-jump, extra raw offset, stale shift, and real screen jump" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let dt = 1000.0 / 60.0
+
+  // 1. Rogue sibling uses raw drawn_off (+60) to cancel sc.put(60) while Moves runs on vp and other cards.
+  spms_expect_fault("rogue raw sibling counter-jump with active Moves", "its place in its row", fn() {
+    let phase = signals::signal(false)
+    let rogue_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { phase.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+      let _ = root.size(250.0, 500.0).box(fn(vp : view::View) -> Unit {
+        let _ = vp.width(250.0).fill().min_height(0.0).scrolls(sc, fn(held : view::View) -> Unit {
+          let _ = held.box(fn(top : view::View) -> Unit { let _ = top.size(200.0, 300.0) })
+          let _ = held.box(fn(moved : view::View) -> Unit {
+            let _ = moved.size(200.0, 40.0).ground(0x22CC88FFL)
+            m.moves_with(moved)
+          })
+          let _ = held.box(fn(rogue : view::View) -> Unit {
+            let _ = rogue.size(200.0, 40.0).ground(0xFF4444FFL).drawn_off(.By(fn() { (0.0, rogue_y.get()) }), exact=true)
+          })
+          let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(200.0, 1200.0) })
+        })
+        m.reshapes(vp)
+      })
+    }, w=250.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    sc.put(200.0)
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        phase.set(true)
+        sc.put(260.0)
+        rogue_y.set(60.0)
+      })
+    })
+    for _ in 0..<6 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 2. Moves shifts child by +140 for header shrink (-140) while parent row's raw drawn_off jumps +60 to cancel sc.put(60).
+  spms_expect_fault("raw parent drawn_off jump added on top of Moves shift", "its place in its row", fn() {
+    let toggled = signals::signal(false)
+    let raw_row_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { toggled.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+      let _ = root.size(250.0, 500.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(200.0).height(view::Live::By(fn() {
+            Some(if toggled.get() { 100.0 } else { 240.0 })
+          }))
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.width(200.0).height(40.0).drawn_off(.By(fn() { (0.0, raw_row_y.get()) }), exact=true).box(fn(badge : view::View) -> Unit {
+            let _ = badge.size(40.0, 40.0).ground(0x3A86FFFFL)
+            m.moves_with(badge)
+          })
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(200.0, 1200.0) })
+      })
+    }, w=250.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        toggled.set(true)
+        sc.put(60.0)
+        raw_row_y.set(60.0)
+      })
+    })
+    for _ in 0..<6 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 3. Stale Moves shift from an earlier frame must not excuse a later sc.put(60) + raw drawn_off(+60) counter-jump.
+  spms_expect_fault("stale Moves shift before later raw counter-jump", "its place in its row", fn() {
+    let toggled = signals::signal(false)
+    let raw_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { toggled.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+      let _ = root.size(250.0, 500.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(200.0).height(view::Live::By(fn() {
+            Some(if toggled.get() { 100.0 } else { 140.0 })
+          }))
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.width(200.0).height(40.0).drawn_off(.By(fn() { (0.0, raw_y.get()) }), exact=true).box(fn(badge : view::View) -> Unit {
+            let _ = badge.size(40.0, 40.0).ground(0x3A86FFFFL)
+            m.moves_with(badge)
+          })
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(200.0, 1200.0) })
+      })
+    }, w=250.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() { view::transition(fn() { toggled.set(true) }) })
+    for _ in 0..<2 { t.frame(ms=dt) }
+    t.by_hand(fn() {
+      sc.put(60.0)
+      raw_y.set(60.0)
+    })
+    for _ in 0..<6 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 4. Real on-screen jump (+20pt) during Moves + sc.put(260) is still caught by screened check.
+  spms_expect_fault("real screen jump during Moves + sc.put", "its place in its row", fn() {
+    let toggled = signals::signal(false)
+    let raw_y = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { toggled.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+      let _ = root.size(250.0, 500.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(200.0).height(view::Live::By(fn() {
+            Some(if toggled.get() { 100.0 } else { 240.0 })
+          }))
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.width(200.0).height(40.0).drawn_off(.By(fn() { (0.0, raw_y.get()) }), exact=true).box(fn(badge : view::View) -> Unit {
+            let _ = badge.size(40.0, 40.0).ground(0x3A86FFFFL)
+            m.moves_with(badge)
+          })
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(200.0, 1200.0) })
+      })
+    }, w=250.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        toggled.set(true)
+        sc.put(260.0)
+        raw_y.set(20.0)
+      })
+    })
+    for _ in 0..<6 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 5. In scrolls_reused with corr != 0, Moves compensates row 5 while badge 5 adds an extra raw drawn_off (+60).
+  spms_expect_fault("extra raw drawn_off on Moves row in scrolls_reused with corr != 0", "its place in its row", fn() {
+    let pinned = signals::signal(false)
+    let phase_go = signals::signal(false)
+    let raw_y = signals::signal(0.0)
+    let h_ver = signals::signal(0)
+    let sc = view::Scroll::new()
+    let keys : Array[Int] = []
+    for i in 0..<40 { keys.push(i) }
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { phase_go.get() }, spec=tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.size(250.0, 760.0).box(fn(vp : view::View) -> Unit {
+        let _ = vp.width(250.0).fill().min_height(0.0).scrolls_reused(
+          sc,
+          fn() { keys },
+          fn(row : view::View, key_by : () -> Int) -> Unit {
+            let _ = row.width(200.0).height(view::Live::By(fn() {
+              Some(if key_by() == 0 { if pinned.get() { 100.0 } else { 240.0 } } else { 40.0 })
+            })).box(fn(badge : view::View) -> Unit {
+              let _ = badge.size(32.0, 32.0).ground(0x3A86FFFFL)
+              badge.drawn_off(.By(fn() { (0.0, if key_by() == 5 { raw_y.get() } else { 0.0 }) }), exact=true) |> ignore
+            })
+            m.moves_with(row)
+          },
+          reuses=fn(_) { true },
+          est_by=fn() { 40.0 },
+          heights_version=fn() { h_ver.get() },
+          at_once=true,
+        )
+        m.reshapes(vp)
+        vp.reacts(fn() { pinned.get() }, fn(v) { phase_go.set(v) }, at_start=false) |> ignore
+      })
+    }, w=250.0, h=760.0)
+    t.motion = ui::MotionJudged::Count
+    t.run_for(300.0)
+    for _ in 0..<6 { t.frame(ms=dt) }
+    t.by_hand(fn() {
+      view::transition(fn() {
+        pinned.set(true)
+        h_ver.set(h_ver.untracked() + 1)
+        sc.put(260.0)
+        raw_y.set(60.0)
+      })
+    })
+    for _ in 0..<6 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  ui::set_reduced_motion(None)
+}
+
+test "same-frame undo of origin shift clears shift and still catches bare counter-jump" {
+  ui::set_reduced_motion(Some(false))
+  for use_moves in [false, true] {
+    let phase = signals::signal(false)
+    let raw = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let w = NodeWay::new(0.0)
+    let saved : Array[view::View] = []
+    let spec = motion_spring(0.28, bounce=0.0)
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { phase.get() }, spec=spec)
+      let _ = root.size(380.0, 620.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(340.0).height(fn() { Some(if phase.get() { 180.0 } else { 240.0 }) })
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.size(220.0, 48.0).drawn_off(.By(fn() { (0.0, raw.get()) }), exact=true).box(fn(card : view::View) -> Unit {
+            let _ = card.size(60.0, 48.0).ground(0xA83833FFL)
+            saved.push(card)
+            if use_moves {
+              m.moves_with(card)
+            } else {
+              w.drives(card, view::WayAxis::TranslateY)
+              let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+            }
+          })
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(360.0, 1200.0) })
+      })
+    }, w=380.0, h=620.0)
+    t.motion = ui::MotionJudged::Count
+    let dt = 1000.0 / 60.0
+    for _ in 0..<20 { t.frame(ms=dt) }
+    let card = saved[0]
+    t.by_hand(fn() {
+      if use_moves {
+        view::transition(fn() { phase.set(true) })
+        view::transition(fn() { phase.set(false) })
+      }
+      view::transition(fn() {
+        if !use_moves {
+          let at = card.cause_at()
+          w.put_at(card, 60.0, 0.0, spec, at, origin_shifted=true)
+          w.put_at(card, 0.0, 0.0, spec, at, origin_shifted=true)
+        }
+        sc.put(60.0)
+        raw.set(60.0)
+      })
+    })
+    for _ in 0..<7 { t.frame(ms=dt) }
+    let shifted = card.tree.way_shifts_at(card.id().at, 1)
+    let lines = t.diag_lines()
+    t.dispose()
+    if shifted is Some(ls) && !ls.is_empty() {
+      panic("use_moves=\{use_moves}: expected undone shift cleared, got shifts")
+    }
+    if !ui::test_at_a_rate() {
+      let mut hit = false
+      for line in lines {
+        if line.contains("MOTION sizes_steady") && line.contains("its place in its row") {
+          hit = true
+          break
+        }
+      }
+      if !hit {
+        panic("use_moves=\{use_moves}: expected bare counter-jump fault after same-frame undo, got: \{lines.join(" | ")}")
+      }
+    }
+  }
+  // Undoing one source on a node leaves another source's same-frame shift intact (even when their sum was temporarily zero).
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.size(200.0, 200.0).box(fn(card : view::View) -> Unit {
+      let _ = card.size(40.0, 40.0).ground(0x2266CCFFL)
+      let w1 = NodeWay::new(0.0)
+      let w2 = NodeWay::new(0.0)
+      w1.drives(card, view::WayAxis::TranslateY)
+      w2.drives(card, view::WayAxis::TranslateY)
+      let spec = motion_spring(0.28, bounce=0.0)
+      let at = card.cause_at()
+      w1.put_at(card, 60.0, 0.0, spec, at, origin_shifted=true)
+      w2.put_at(card, -60.0, 0.0, spec, at, origin_shifted=true)
+      // Sum is now 0; undoing w1 must restore w2's -60 shift.
+      w1.put_at(card, 0.0, 0.0, spec, at, origin_shifted=true)
+      match card.tree.way_shifts_at(card.id().at, 1) {
+        Some(ls) if ls.length() == 1 && ls[0].1 == -60.0 => ()
+        _ => panic("expected second source -60 shift restored after first source undo")
+      }
+      w2.put(0.0)
+      if card.tree.way_shifts_at(card.id().at, 1) is Some(ls) && !ls.is_empty() {
+        panic("expected empty shifts after second source put")
+      }
+    })
+  }, w=200.0, h=200.0)
+  t2.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "unrelated tree growth and legacy island preserve OffHist for smooth Bezier and counter-jump detection" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let dt = 1000.0 / 60.0
+  // (use_moves, raw_start, raw_end, grow, delay, legacy)
+  let cases = [
+    (true, 0.0, 0.0, true, 1, false),
+    (true, 48.0, 48.0, true, 0, false),
+    (true, 0.0, 0.0, false, 1, true),
+    (true, -60.0, 0.0, true, 0, false),
+    (false, -60.0, 0.0, true, 0, false),
+  ]
+  for c in cases {
+    let use_moves = c.0
+    let raw_start = c.1
+    let raw_end = c.2
+    let grow = c.3
+    let delay = c.4
+    let legacy = c.5
+    let outer = view::Scroll::new()
+    let phase = signals::signal(false)
+    let more = signals::signal(false)
+    let raw = signals::signal(raw_start)
+    let w = NodeWay::new(0.0)
+    let saved : Array[view::View] = []
+    let spec = tween(240.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { phase.get() }, spec=spec)
+      let _ = root.size(380.0, 620.0).scrolls(outer, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(top : view::View) -> Unit {
+          let _ = top.width(340.0).height(view::Live::By(fn() { Some(if phase.get() { 180.0 } else { 240.0 }) }))
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.size(220.0, 48.0).drawn_off(.By(fn() { (0.0, raw.get()) }), exact=true).box(fn(card : view::View) -> Unit {
+            let _ = card.size(60.0, 48.0).ground(0xA83833FFL)
+            saved.push(card)
+            if use_moves {
+              m.moves_with(card)
+            } else {
+              w.drives(card, view::WayAxis::TranslateY)
+              let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+            }
+          })
+        })
+        let _ = held.box(fn(end : view::View) -> Unit {
+          let _ = end.size(360.0, 1200.0)
+          if legacy { let _ = ui::old(end, fn(_) { () }).size(8.0, 4.0) }
+          end.switch_by(fn() { more.get() }, fn(sub : view::View, wide : Bool) -> Unit {
+            if wide {
+              for _ in 0..<48 {
+                let _ = sub.box(fn(b : view::View) -> Unit { let _ = b.size(12.0, 2.0).ground(0x205A66FFL) })
+              }
+            }
+          })
+        })
+      })
+    }, w=380.0, h=620.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<20 { t.frame(ms=dt) }
+    let card = saved[0]
+    t.by_hand(fn() {
+      view::transition(fn() {
+        phase.set(true)
+        if !use_moves {
+          w.put_at(card, 60.0, 0.0, spec, card.cause_at(), origin_shifted=true)
+        }
+        outer.put(60.0)
+        raw.set(raw_end)
+        if grow && delay == 0 { more.set(true) }
+      })
+    })
+    for i in 0..<7 {
+      if i == delay && delay > 0 && grow { more.set(true) }
+      t.frame(ms=dt)
+    }
+    let lines = t.diag_lines()
+    t.dispose()
+    let mut hit = false
+    for line in lines {
+      if line.contains("MOTION sizes_steady") && line.contains("its place in its row") {
+        hit = true
+        break
+      }
+    }
+    let want_fault = raw_start != raw_end
+    if hit != want_fault {
+      panic("use_moves=\{use_moves} raw=\{raw_start}->\{raw_end} grow=\{grow} delay=\{delay} legacy=\{legacy}: want_fault=\{want_fault}, got: \{lines.join(" | ")}")
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "parent offset jump and child spacer jump are still caught alongside origin shift" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let dt = 1000.0 / 60.0
+  let spec = tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+
+  // Parent .offset(+160) canceling sc.put(160) must still fault even when card shifts origin.
+  for use_moves in [false, true] {
+    for d in [100.0, -100.0, 0.25, 0.0] {
+      let phase = signals::signal(false)
+      let y = signals::signal(0.0)
+      let sc = view::Scroll::new()
+      let w = NodeWay::new(0.0)
+      let saved : Array[view::View] = []
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(root, fn() { phase.get() }, spec=spec)
+        let _ = root.size(380.0, 620.0).scrolls(sc, fn(held : view::View) -> Unit {
+          let _ = held.box(fn(head : view::View) -> Unit {
+            let _ = head.width(340.0).height(fn() { Some(if phase.get() { 240.0 - d } else { 240.0 }) })
+          })
+          let _ = held.box(fn(row : view::View) -> Unit {
+            let _ = row.offset(.By(fn() { (0.0, y.get()) })).size(220.0, 48.0).box(fn(card : view::View) -> Unit {
+              saved.push(card)
+              let _ = card.size(60.0, 48.0).ground(0xA83833FFL)
+              if use_moves {
+                m.moves_with(card)
+              } else {
+                w.drives(card, view::WayAxis::TranslateY)
+                let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+              }
+            })
+          })
+          let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(360.0, 1200.0) })
+        })
+      }, w=380.0, h=620.0)
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<20 { t.frame(ms=dt) }
+      let card = saved[0]
+      t.by_hand(fn() {
+        view::transition(fn() {
+          phase.set(true)
+          sc.put(160.0)
+          y.set(160.0)
+          if !use_moves { w.put_at(card, d, 0.0, spec, card.cause_at(), origin_shifted=true) }
+        })
+      })
+      for _ in 0..<32 { t.frame(ms=dt) }
+      let lines = t.diag_lines()
+      t.dispose()
+      let mut hit = false
+      for line in lines {
+        if line.contains("MOTION sizes_steady") { hit = true; break }
+      }
+      if !hit {
+        panic("parent offset counter-jump missed: use_moves=\{use_moves} d=\{d}")
+      }
+    }
+  }
+
+  // Descendant layout counter-jump inside a shifted ancestor row must still fault.
+  for d in [100.0, -100.0, 0.25, 0.0] {
+    let phase = signals::signal(false)
+    let gap = signals::signal(0.0)
+    let sc = view::Scroll::new()
+    let w = NodeWay::new(0.0)
+    let saved : Array[view::View] = []
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let _ = root.size(380.0, 620.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(head : view::View) -> Unit {
+          let _ = head.width(340.0).height(fn() { Some(if phase.get() { 240.0 - d } else { 240.0 }) })
+        })
+        let _ = held.box(fn(row : view::View) -> Unit {
+          let _ = row.size(220.0, 260.0).shrink(0.0)
+          saved.push(row)
+          w.drives(row, view::WayAxis::TranslateY)
+          let _ = row.drawn_off(.By(fn() { (0.0, w.shown(row)) }), exact=true)
+          let _ = row.box(fn(spacer : view::View) -> Unit {
+            let _ = spacer.width(150.0).height(fn() { Some(10.0 + gap.get()) })
+          })
+          let _ = row.box(fn(badge : view::View) -> Unit {
+            let _ = badge.size(60.0, 48.0).ground(0xA83833FFL)
+          })
+        })
+        let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(360.0, 1200.0) })
+      })
+    }, w=380.0, h=620.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<24 { t.frame(ms=dt) }
+    let row = saved[0]
+    t.by_hand(fn() {
+      view::transition(fn() {
+        phase.set(true)
+        sc.put(120.0)
+        gap.set(120.0)
+        w.put_at(row, d, 0.0, spec, row.cause_at(), origin_shifted=true)
+      })
+    })
+    for _ in 0..<32 { t.frame(ms=dt) }
+    let lines = t.diag_lines()
+    t.dispose()
+    let mut hit = false
+    for line in lines {
+      if line.contains("MOTION sizes_steady") { hit = true; break }
+    }
+    if !hit {
+      panic("descendant spacer counter-jump missed: d=\{d}")
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "same-frame retarget preserves shift, cross-tree discontinuous put clears shift, and drive id wrap skips zero" {
+  ui::set_reduced_motion(Some(false))
+  let read_shift = fn(v : view::View) {
+    match v.tree.way_shifts_at(v.id().at, 1) {
+      Some(ls) => if ls.is_empty() { 0.0 } else { ls[ls.length() - 1].1 }
+      _ => 0.0
+    }
+  }
+  let spec = tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+
+  // Continuous same-frame retargets keep shift; put/go_from clear it.
+  if !ui::test_at_a_rate() {
+    let dt = 1000.0 / 60.0
+    let mut expected = ""
+    for op in 0..<8 {
+      let sc = view::Scroll::new()
+      let saved : Array[view::View] = []
+      let w = NodeWay::new(0.0)
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let _ = root.size(380.0, 620.0).scrolls(sc, fn(held : view::View) -> Unit {
+          let _ = held.box(fn(h : view::View) -> Unit { let _ = h.size(340.0, 240.0) })
+          let _ = held.box(fn(card : view::View) -> Unit {
+            saved.push(card)
+            let _ = card.size(60.0, 48.0).ground(0xA83833FFL)
+            w.drives(card, view::WayAxis::TranslateY)
+            let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+          })
+          let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(360.0, 1200.0) })
+        })
+      }, w=380.0, h=620.0)
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<24 { t.frame(ms=dt) }
+      let card = saved[0]
+      let samples : Array[String] = []
+      if card.tree.drawn_one(card.id()) is Some(d) { samples.push(d.2.to_string()) }
+      t.by_hand(fn() {
+        view::transition(fn() {
+          sc.put(100.0)
+          let at = card.cause_at()
+          w.put_at(card, 100.0, if op == 1 || op == 3 { -20.0 } else { 0.0 }, spec, at, origin_shifted=true)
+          if op == 1 { w.go(card, 0.0, spec) }
+          if op == 2 { w.go(card, 0.0, spec, velocity=0.0) }
+          if op == 3 { w.put_at(card, 100.0, 0.0, spec, at) }
+          if op == 4 { w.stop() }
+          if op == 5 { w.go(card, 0.0, spec) }
+          if op == 6 { w.put(0.0) }
+          if op == 7 { w.go_from(card, 0.0, 10.0, spec) }
+        })
+      })
+      let q = read_shift(card)
+      for _ in 0..<29 {
+        t.frame(ms=dt)
+        if card.tree.drawn_one(card.id()) is Some(d) { samples.push(d.2.to_string()) }
+      }
+      let lines = t.diag_lines()
+      t.dispose()
+      let traj = samples.join(",")
+      if op == 0 { expected = traj }
+      if op < 6 && traj != expected { panic("retarget trajectory diverged for op=\{op}") }
+      let mut hits = 0
+      for line in lines {
+        if line.contains("MOTION sizes_steady") && line.contains("its place in its row") { hits = hits + 1 }
+      }
+      if (op < 6 && (q != 100.0 || hits > 0)) || (op >= 6 && q != 0.0) {
+        panic("retarget check failed op=\{op} q=\{q} hits=\{hits}")
+      }
+    }
+  }
+
+  // Discontinuous put from an untracked tree clears pending shift on a tracked target.
+  let both : Array[view::View] = []
+  let t1 = view::Tree::new(fn(v : view::View) { v.tree.keep_boxes_changed(true); both.push(v) })
+  let t2 = view::Tree::new(fn(v : view::View) { both.push(v) })
+  let shared = NodeWay::new(0.0)
+  let a = both[0]
+  let b = both[1]
+  shared.drives(a, view::WayAxis::TranslateY)
+  shared.drives(b, view::WayAxis::TranslateY)
+  let at = a.cause_at()
+  shared.put_at(a, 80.0, 0.0, spec, at, origin_shifted=true)
+  let before = read_shift(a)
+  shared.put_at(b, 0.0, 0.0, spec, at, velocity=0.0, discontinuous=true)
+  let after = read_shift(a)
+  t1.dispose()
+  t2.dispose()
+  if before != 80.0 || after != 0.0 {
+    panic("cross-tree discontinuous put failed: before=\{before} after=\{after}")
+  }
+
+  // Registration ID wraparound skips reserved sentinel 0.
+  let saved_id = node_way_drives_next.v
+  node_way_drives_next.v = -1
+  let wrap_w = NodeWay::new(0.0)
+  let wrap_v : Array[view::View] = []
+  let t3 = view::Tree::new(fn(v : view::View) {
+    v.tree.keep_boxes_changed(true)
+    wrap_w.drives(v, view::WayAxis::TranslateY)
+    wrap_v.push(v)
+  })
+  let assigned = node_way_drives_next.v
+  node_way_drives_next.v = saved_id
+  let wv = wrap_v[0]
+  wrap_w.put_at(wv, 80.0, 0.0, tween(400.0, ease=ui::Ease::Out), wv.cause_at(), origin_shifted=true)
+  wrap_w.put(0.0)
+  let wrap_after = read_shift(wv)
+  t3.dispose()
+  if assigned == 0 || wrap_after != 0.0 {
+    panic("drive id wrap failed: assigned=\{assigned} after=\{wrap_after}")
+  }
+  ui::set_reduced_motion(None)
+}
+
+fn spms_nested_chain(r : view::View, count : Int) -> Unit {
+  if count > 0 {
+    let _ = r.box(fn(v : view::View) -> Unit {
+      let _ = v.size(100.0, 40.0).ground(0xBB335577L)
+      spms_nested_chain(v, count - 1)
+    })
+  }
+}
+
+test "sizes_steady catches tiny origin shifts paired with layout counter-jumps and excuses pure compensation" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  // Fixed header: any internal counter-jump (margin, padding, spacer, offset, offset_snapped) must still fault
+  // even when a tiny 1..20pt origin shift is emitted alongside sc.put(120).
+  for fps in [60, 120] {
+    for delta in [120.0, 119.0, 100.0] {
+      for mode in 0..<5 {
+        let sc = view::Scroll::new()
+        let on = signals::signal(false)
+        let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+          let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+          let _ = root.size(380.0, 700.0).scrolls(sc, fn(held : view::View) -> Unit {
+            let _ = held.box(fn(head : view::View) -> Unit { let _ = head.size(300.0, 240.0) })
+            let _ = held.box(fn(row : view::View) -> Unit {
+              let _ = row.size(250.0, 250.0).shrink(0.0).ground(0x111111FFL)
+              if mode == 2 { let _ = row.padding(fn() { (0.0, if on.get() { delta } else { 0.0 }, 0.0, 0.0) }) }
+              if mode == 3 { let _ = row.box(fn(sp : view::View) -> Unit { let _ = sp.width(150.0).height(fn() { Some(if on.get() { delta } else { 0.0 }) }) }) }
+              let _ = row.box(fn(card : view::View) -> Unit {
+                let _ = card.size(80.0, 40.0).ground(0x6688CCFFL)
+                if mode == 0 { let _ = card.offset(fn() { (0.0, if on.get() { delta } else { 0.0 }) }) }
+                if mode == 1 { let _ = card.margin(fn() { (0.0, if on.get() { delta } else { 0.0 }, 0.0, 0.0) }) }
+                if mode == 4 { let _ = card.offset_snapped(fn() { (0.0, if on.get() { delta } else { 0.0 }) }) }
+                m.moves_with(card)
+              })
+            })
+            let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1300.0) })
+          })
+        }, w=380.0, h=700.0)
+        t.set_frame_period(1000.0 / fps.to_double())
+        t.motion = ui::MotionJudged::Count
+        for _ in 0..<6 { t.frame() }
+        t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+        for _ in 0..<12 { t.frame() }
+        let mut hits = 0
+        for line in t.diag_lines() {
+          if line.contains("MOTION sizes_steady") { hits = hits + 1 }
+        }
+        t.dispose()
+        if hits == 0 {
+          panic("fixed-header counter-jump missed: fps=\{fps} delta=\{delta} mode=\{mode}")
+        }
+      }
+    }
+    // Shrinking header (-40) + sc.put(120): modes 0..6 add internal counter-jumps (must fault); mode 7 is pure (must pass).
+    for mode in 0..<8 {
+      let sc = view::Scroll::new()
+      let on = signals::signal(false)
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+        let _ = root.size(380.0, 700.0).scrolls(sc, fn(held : view::View) -> Unit {
+          let _ = held.box(fn(head : view::View) -> Unit {
+            let _ = head.width(300.0).height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) })
+          })
+          let _ = held.box(fn(row : view::View) -> Unit {
+            let _ = row.size(250.0, 250.0).shrink(0.0)
+            if mode == 2 { let _ = row.padding(fn() { (0.0, if on.get() { 120.0 } else { 0.0 }, 0.0, 0.0) }) }
+            if mode == 3 { let _ = row.box(fn(sp : view::View) -> Unit { let _ = sp.width(150.0).height(fn() { Some(if on.get() { 120.0 } else { 0.0 }) }) }) }
+            if mode == 5 { let _ = row.ground(0x111111FFL) }
+            if mode == 6 { let _ = row.scale(fn() { if on.get() { 0.95 } else { 1.0 } }, about=.At(0.0, 0.0)) }
+            let _ = row.box(fn(card : view::View) -> Unit {
+              let _ = card.size(80.0, 40.0).ground(0x6688CCFFL)
+              if mode == 0 { let _ = card.offset(fn() { (0.0, if on.get() { 120.0 } else { 0.0 }) }) }
+              if mode == 1 || mode == 5 || mode == 6 { let _ = card.margin(fn() { (0.0, if on.get() { 120.0 } else { 0.0 }, 0.0, 0.0) }) }
+              if mode == 4 { let _ = card.offset_snapped(fn() { (0.0, if on.get() { 120.0 } else { 0.0 }) }) }
+              m.moves_with(card)
+            })
+          })
+          let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1300.0) })
+        })
+      }, w=380.0, h=700.0)
+      t.set_frame_period(1000.0 / fps.to_double())
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<6 { t.frame() }
+      t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+      for _ in 0..<18 { t.frame() }
+      let mut hits = 0
+      for line in t.diag_lines() {
+        if line.contains("MOTION sizes_steady") { hits = hits + 1 }
+      }
+      t.dispose()
+      if mode < 7 && hits == 0 {
+        panic("shrinking-header counter-jump missed: fps=\{fps} mode=\{mode}")
+      }
+      if mode == 7 && hits != 0 {
+        panic("pure shrinking-header compensation faulted: fps=\{fps} hits=\{hits}")
+      }
+    }
+    // Manual 0.25pt origin shift on card or ancestor row must still catch a 120pt internal layout jump.
+    for ancestor in [false, true] {
+      let sc = view::Scroll::new()
+      let on = signals::signal(false)
+      let targets : Array[view::View] = []
+      let w = NodeWay::new(0.0)
+      let spec = tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+        let _ = root.size(360.0, 660.0).scrolls(sc, fn(held : view::View) -> Unit {
+          let _ = held.box(fn(h : view::View) -> Unit { let _ = h.size(300.0, 240.0) })
+          let _ = held.box(fn(row : view::View) -> Unit {
+            let _ = row.size(260.0, 240.0).shrink(0.0)
+            let _ = row.box(fn(sp : view::View) -> Unit {
+              let _ = sp.width(160.0).height(fn() { Some(if on.get() { 130.0 } else { 10.0 }) })
+            })
+            if ancestor {
+              targets.push(row)
+              w.drives(row, view::WayAxis::TranslateY)
+              let _ = row.drawn_off(.By(fn() { (0.0, w.shown(row)) }), exact=true)
+            }
+            let _ = row.box(fn(card : view::View) -> Unit {
+              let _ = card.size(80.0, 45.0).ground(0x6789ABFFL)
+              if !ancestor {
+                targets.push(card)
+                w.drives(card, view::WayAxis::TranslateY)
+                let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+              }
+            })
+          })
+          let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(250.0, 1100.0) })
+        })
+      }, w=360.0, h=660.0)
+      t.set_frame_period(1000.0 / fps.to_double())
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<6 { t.frame() }
+      let target = targets[0]
+      t.by_hand(fn() {
+        view::transition(fn() {
+          on.set(true)
+          sc.put(120.0)
+          w.put_at(target, 0.25, 0.0, spec, target.cause_at(), origin_shifted=true)
+        })
+      })
+      for _ in 0..<12 { t.frame() }
+      let mut hits = 0
+      for line in t.diag_lines() {
+        if line.contains("MOTION sizes_steady") { hits = hits + 1 }
+      }
+      t.dispose()
+      if hits == 0 {
+        panic("sub-point shift masked counter-jump: fps=\{fps} ancestor=\{ancestor}")
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "sizes_steady catches automatic scroll clamp without same-frame explicit Scroll::put" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  for fps in [60, 120] {
+    for mode in 0..<4 {
+      let sc = view::Scroll::new()
+      let on = signals::signal(false)
+      let saved : Array[view::View] = []
+      let w = NodeWay::new(0.0)
+      let spec = tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0))
+      let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+        let m = moves_for(r, fn() { on.get() }, spec=spec)
+        let _ = r.size(380.0, 740.0).box(fn(root : view::View) -> Unit {
+          let _ = root.width(360.0).height(fn() { Some(if on.get() && mode == 2 { 700.0 } else { 520.0 }) }).shrink(0.0).scrolls(sc, fn(held : view::View) -> Unit {
+            let _ = held.box(fn(h : view::View) -> Unit {
+              let _ = h.width(300.0).height(fn() { Some(if on.get() && mode != 0 { 200.0 } else { 240.0 }) })
+            })
+            let _ = held.box(fn(row : view::View) -> Unit {
+              let _ = row.size(250.0, 240.0).shrink(0.0)
+              let _ = row.box(fn(card : view::View) -> Unit {
+                saved.push(card)
+                let _ = card.size(80.0, 40.0).ground(0x6688CCFFL)
+                if mode == 3 {
+                  let _ = card.offset(fn() { (0.0, if on.get() { 0.0 } else { 120.0 }) })
+                } else {
+                  let _ = card.margin(fn() { (0.0, if on.get() { 0.0 } else { 120.0 }, 0.0, 0.0) })
+                }
+                if mode == 0 {
+                  w.drives(card, view::WayAxis::TranslateY)
+                  let _ = card.drawn_off(.By(fn() { (0.0, w.shown(card)) }), exact=true)
+                } else {
+                  m.moves_with(card)
+                }
+              })
+            })
+            let _ = held.box(fn(f : view::View) -> Unit {
+              let _ = f.width(200.0).height(fn() { Some(if on.get() && mode != 2 { 30.0 } else { 200.0 }) })
+            })
+          })
+        })
+      }, w=380.0, h=740.0)
+      t.set_frame_period(1000.0 / fps.to_double())
+      t.motion = ui::MotionJudged::Count
+      for _ in 0..<6 { t.frame() }
+      sc.put(120.0)
+      for _ in 0..<8 { t.frame() }
+      t.by_hand(fn() {
+        view::transition(fn() {
+          on.set(true)
+          if mode == 0 { w.put_at(saved[0], 0.25, 0.0, spec, saved[0].cause_at(), origin_shifted=true) }
+        })
+      })
+      for _ in 0..<14 { t.frame() }
+      let mut hits = 0
+      for line in t.diag_lines() {
+        if line.contains("MOTION sizes_steady") { hits = hits + 1 }
+      }
+      t.dispose()
+      if hits == 0 {
+        panic("automatic clamp without same-frame Scroll::put was excused: fps=\{fps} mode=\{mode}")
+      }
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "sizes_steady stays steady across deep nested chain under a single shifted ancestor" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+  let sc = view::Scroll::new()
+  let on = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let m = moves_for(root, fn() { on.get() }, spec=tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+    let _ = root.size(380.0, 700.0).scrolls(sc, fn(held : view::View) -> Unit {
+      let _ = held.box(fn(head : view::View) -> Unit {
+        let _ = head.width(300.0).height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) })
+      })
+      let _ = held.box(fn(row : view::View) -> Unit {
+        let _ = row.size(250.0, 250.0).shrink(0.0).ground(0x11116677L)
+        spms_nested_chain(row, 96)
+        m.moves_with(row)
+      })
+      let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1300.0) })
+    })
+  }, w=380.0, h=700.0)
+  t.set_frame_period(1000.0 / 60.0)
+  t.motion = ui::MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(120.0) }) })
+  for _ in 0..<18 { t.frame() }
+  let mut hits = 0
+  for line in t.diag_lines() {
+    if line.contains("MOTION sizes_steady") { hits = hits + 1 }
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+  if hits != 0 {
+    panic("deep nested chain under shifted ancestor faulted: hits=\{hits}")
+  }
+}
+
+test "sizes_steady skips out-of-flow siblings, isolates nested puts, resets reused scrolls, and shares beside puts" {
+  if ui::test_at_a_rate() { return }
+  ui::set_reduced_motion(Some(false))
+
+  // 1a. Growing out-of-flow sibling must not hide a 119.75pt margin counter-jump.
+  spms_expect_fault("out-of-flow sibling hides margin jump", "MOTION sizes_steady", fn() {
+    let on = signals::signal(false)
+    let sc = view::Scroll::new()
+    let way = NodeWay::new(0.0)
+    let refs : Array[view::View] = []
+    let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+      let _ = r.size(380.0, 700.0).scrolls(sc, fn(h : view::View) -> Unit {
+        let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(250.0, 200.0) })
+        let _ = h.box(fn(v : view::View) -> Unit {
+          let _ = v.over(true, edges=(Some(0.0), Some(0.0), None, None)).width(1.0).height(fn() { Some(if on.get() { 120.75 } else { 1.0 }) })
+        })
+        let _ = h.box(fn(v : view::View) -> Unit {
+          refs.push(v)
+          let _ = v.size(180.0, 60.0).ground(0x753A64FFL).margin(fn() { (0.0, if on.get() { 119.75 } else { 0.0 }, 0.0, 0.0) })
+          way.drives(v, view::WayAxis::TranslateY)
+          let _ = v.drawn_off(.By(fn() { (0.0, way.shown(v)) }), exact=true)
+        })
+        let _ = h.box(fn(v : view::View) -> Unit { let _ = v.size(120.0, 1200.0) })
+      })
+    }, w=380.0, h=700.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() {
+      on.set(true)
+      sc.put(120.0)
+      way.put_at(refs[0], 0.25, 0.0, tween(400.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)), refs[0].cause_at(), origin_shifted=true)
+    }) })
+    for _ in 0..<12 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 1b. Static out-of-flow sibling must not break valid header-shrink + Moves compensation.
+  {
+    let on = signals::signal(false)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      let m = moves_for(root, fn() { on.get() }, spec=tween(300.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = root.size(260.0, 500.0).scrolls(sc, fn(held : view::View) -> Unit {
+        let _ = held.box(fn(h : view::View) -> Unit { let _ = h.width(160.0).height(fn() { Some(if on.get() { 180.0 } else { 250.0 }) }) })
+        let _ = held.box(fn(deco : view::View) -> Unit { let _ = deco.size(1.0, 1.0).over(true, edges=(Some(0.0), Some(0.0), None, None)) })
+        let _ = held.box(fn(card : view::View) -> Unit { let _ = card.size(150.0, 40.0).ground(0x753A64FFL); m.moves_with(card) })
+        let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(120.0, 1200.0) })
+      })
+    }, w=260.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() { on.set(true); sc.put(100.0) }) })
+    for _ in 0..<18 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    for l in lines { if l.contains("MOTION sizes_steady") { panic("static out-of-flow sibling broke compensation: \{l}") } }
+  }
+
+  // 2a. Inner no-op put(0) must not authorize outer automatic clamp 120 -> 10.
+  spms_expect_fault("inner put(0) authorizes outer auto-clamp", "MOTION sizes_steady", fn() {
+    let on = signals::signal(false)
+    let outer = view::Scroll::new()
+    let inner = view::Scroll::new()
+    let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+      let m = moves_for(r, fn() { on.get() }, spec=tween(300.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = r.size(360.0, 500.0).scrolls(outer, fn(oh : view::View) -> Unit {
+        let _ = oh.box(fn(head : view::View) -> Unit { let _ = head.width(280.0).height(fn() { Some(if on.get() { 100.0 } else { 140.0 }) }).shrink(0.0) })
+        let _ = oh.box(fn(v : view::View) -> Unit {
+          let _ = v.size(320.0, 320.0).shrink(0.0).scrolls(inner, fn(ih : view::View) -> Unit {
+            let _ = ih.box(fn(head : view::View) -> Unit { let _ = head.size(200.0, 100.0) })
+            let _ = ih.box(fn(card : view::View) -> Unit { let _ = card.size(120.0, 50.0).ground(0x753A64FFL); m.moves_with(card) })
+            let _ = ih.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1000.0) })
+          })
+        })
+        let _ = oh.box(fn(f : view::View) -> Unit { let _ = f.width(220.0).height(fn() { Some(if on.get() { 90.0 } else { 160.0 }) }).shrink(0.0) })
+      })
+    }, w=360.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    outer.put(120.0)
+    for _ in 0..<8 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() { on.set(true); inner.put(0.0) }) })
+    for _ in 0..<18 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 2b. Outer explicit put(70) with stationary inner must stay steady.
+  {
+    let on = signals::signal(false)
+    let outer = view::Scroll::new()
+    let inner = view::Scroll::new()
+    let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+      let m = moves_for(r, fn() { on.get() }, spec=tween(300.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = r.size(360.0, 500.0).scrolls(outer, fn(oh : view::View) -> Unit {
+        let _ = oh.box(fn(head : view::View) -> Unit { let _ = head.width(280.0).height(fn() { Some(if on.get() { 100.0 } else { 140.0 }) }).shrink(0.0) })
+        let _ = oh.box(fn(v : view::View) -> Unit {
+          let _ = v.size(320.0, 320.0).shrink(0.0).scrolls(inner, fn(ih : view::View) -> Unit {
+            let _ = ih.box(fn(head : view::View) -> Unit { let _ = head.size(200.0, 100.0) })
+            let _ = ih.box(fn(card : view::View) -> Unit { let _ = card.size(120.0, 50.0).ground(0x753A64FFL); m.moves_with(card) })
+            let _ = ih.box(fn(f : view::View) -> Unit { let _ = f.size(200.0, 1000.0) })
+          })
+        })
+        let _ = oh.box(fn(f : view::View) -> Unit { let _ = f.size(220.0, 1200.0) })
+      })
+    }, w=360.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() { on.set(true); outer.put(70.0) }) })
+    for _ in 0..<18 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    for l in lines { if l.contains("MOTION sizes_steady") { panic("outer put with stationary inner faulted: \{l}") } }
+  }
+
+  // 3. Reused Scroll after disposed Tester must not inherit old frame stamps.
+  spms_expect_fault("disposed tree stamps authorize new auto-clamp", "MOTION sizes_steady", fn() {
+    let sc = view::Scroll::new()
+    {
+      let t0 = ui::Tester::tree(fn(r : view::View) -> Unit {
+        let _ = r.size(300.0, 500.0).scrolls(sc, fn(h : view::View) -> Unit {
+          let _ = h.box(fn(f : view::View) -> Unit { let _ = f.size(180.0, 900.0) })
+        })
+      }, w=300.0, h=500.0)
+      for j in 0..<65 {
+        t0.frame()
+        if j >= 24 { sc.put(0.0) }
+      }
+      t0.dispose()
+    }
+    let on = signals::signal(false)
+    let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+      let m = moves_for(r, fn() { on.get() }, spec=tween(300.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = r.size(300.0, 500.0).scrolls(sc, fn(h : view::View) -> Unit {
+        let _ = h.box(fn(head : view::View) -> Unit { let _ = head.width(250.0).height(fn() { Some(if on.get() { 200.0 } else { 240.0 }) }).shrink(0.0) })
+        let _ = h.box(fn(card : view::View) -> Unit { let _ = card.size(200.0, 240.0).shrink(0.0).ground(0x753A64FFL); m.moves_with(card) })
+        let _ = h.box(fn(foot : view::View) -> Unit { let _ = foot.width(200.0).height(fn() { Some(if on.get() { 70.0 } else { 220.0 }) }).shrink(0.0) })
+      })
+    }, w=300.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    sc.put(120.0)
+    for _ in 0..<8 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() { on.set(true) }) })
+    for _ in 0..<18 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    lines
+  })
+
+  // 4. Single Scroll::put on unmounted group drives both mounted beside() peers cleanly.
+  {
+    let on = signals::signal(false)
+    let group = view::Scroll::new()
+    let a = group.beside()
+    let b = group.beside()
+    let t = ui::Tester::tree(fn(r : view::View) -> Unit {
+      let m = moves_for(r, fn() { on.get() }, spec=tween(300.0, ease=ui::Ease::Bezier(0.25, 0.1, 0.25, 1.0)))
+      let _ = r.size(560.0, 500.0).row(true)
+      for sc in [a, b] {
+        let _ = r.box(fn(v : view::View) -> Unit {
+          let _ = v.size(260.0, 500.0).scrolls(sc, fn(h : view::View) -> Unit {
+            let _ = h.box(fn(k : view::View) -> Unit { let _ = k.width(160.0).height(fn() { Some(if on.get() { 180.0 } else { 250.0 }) }) })
+            let _ = h.box(fn(k : view::View) -> Unit { let _ = k.size(150.0, 40.0).ground(0x753A64FFL); m.moves_with(k) })
+            let _ = h.box(fn(k : view::View) -> Unit { let _ = k.size(120.0, 1200.0) })
+          })
+        })
+      }
+    }, w=560.0, h=500.0)
+    t.motion = ui::MotionJudged::Count
+    for _ in 0..<6 { t.frame() }
+    t.by_hand(fn() { view::transition(fn() { on.set(true); group.put(100.0) }) })
+    for _ in 0..<18 { t.frame() }
+    let lines = t.diag_lines()
+    t.dispose()
+    for l in lines { if l.contains("MOTION sizes_steady") { panic("shared beside put faulted: \{l}") } }
+  }
+
+  ui::set_reduced_motion(None)
+}

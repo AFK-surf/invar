@@ -1,4 +1,5 @@
 import "signals"
+import "text"
 
 ///|
 fn wrs_turn(id : Int, at : Double) -> WayTurn {
@@ -91,4 +92,315 @@ test "way_reversed: a way's turn is kept on the very measure said, of its own no
   // (a node let go told nothing)
   a.note_way_turn(wrs_turn(4, 40.0), WayAxis::OwnLeft)
   gd_check(!tree_a.has_way_turns(), "a turn told a node let go is not kept")
+}
+
+///|
+fn wrs_shift_sum(v : View) -> Double {
+  match v.tree.way_shifts_at(v.at, 1) {
+    Some(ls) => if ls.is_empty() { 0.0 } else { ls[ls.length() - 1].1 }
+    _ => 0.0
+  }
+}
+
+///|
+fn wrs_shift_src_count(v : View) -> Int {
+  match v.tree.way_shift_src {
+    Some(m) =>
+    match collections::ordered_map_get_mapkey(m, (v.at << 1) | 1) {
+      Some(ls) => ls.length()
+      _ => 0
+    }
+    _ => 0
+  }
+}
+
+///|
+test "way_shifts: anonymous component survives named undo and source map stays bounded to current frame" {
+  // Anonymous + named same-frame cancellation preserves anonymous shift.
+  let t1 = Tree::new(fn(v : View) {
+    let tr = v.tree
+    tr.keep_boxes_changed(true)
+    tr.set_way_shift_frame(3)
+    v.note_way_shift(30.0, WayAxis::TranslateY)
+    v.note_way_shift(20.0, WayAxis::TranslateY, source=5)
+    gd_check(wrs_shift_sum(v) == 50.0, "anon + named sum")
+    v.clear_way_shift(WayAxis::TranslateY, 5)
+    gd_check(wrs_shift_sum(v) == 30.0, "anonymous shift survives named undo")
+    // Temporary zero sum across anonymous + two named sources restores remaining sum on undo.
+    v.note_way_shift(20.0, WayAxis::TranslateY, source=5)
+    v.note_way_shift(-50.0, WayAxis::TranslateY, source=6)
+    gd_check(wrs_shift_sum(v) == 0.0, "temp zero sum")
+    v.clear_way_shift(WayAxis::TranslateY, 5)
+    gd_check(wrs_shift_sum(v) == -20.0, "temp zero undo keeps anon + other named")
+  })
+  t1.dispose()
+
+  // Equal and opposite sources across 128 frames keep only the current frame's entries.
+  let t2 = Tree::new(fn(v : View) {
+    let tr = v.tree
+    tr.keep_boxes_changed(true)
+    for i in 0..<128 {
+      tr.set_way_shift_frame(i)
+      v.note_way_shift(30.0, WayAxis::TranslateY, source=5)
+      v.note_way_shift(-30.0, WayAxis::TranslateY, source=6)
+    }
+    gd_check(wrs_shift_src_count(v) <= 2, "source breakdown bounded to current frame")
+    gd_check(!tr.has_way_shifts(), "zero net sums leave no total entries")
+    v.clear_way_shift(WayAxis::TranslateY, 6)
+    gd_check(wrs_shift_sum(v) == 30.0, "clearing one source restores the other")
+  })
+  t2.dispose()
+
+  // Anonymous updates on a new frame clear stale per-source breakdown while totals keep 8 frames.
+  let t3 = Tree::new(fn(v : View) {
+    let tr = v.tree
+    tr.keep_boxes_changed(true)
+    for i in 0..<8 {
+      tr.set_way_shift_frame(i)
+      v.note_way_shift(1.0, WayAxis::TranslateY, source=55)
+    }
+    for i in 8..<24 {
+      tr.set_way_shift_frame(i)
+      v.note_way_shift(2.0, WayAxis::TranslateY)
+    }
+    gd_check(wrs_shift_src_count(v) == 0, "anonymous frame advance clears stale source entries")
+    match tr.way_shifts_at(v.at, 1) {
+      Some(ls) => gd_check(ls.length() == 8 && ls[0].0 == 16, "totals rolling window keeps latest 8 frames")
+      _ => panic("expected 8 shift totals")
+    }
+  })
+  t3.dispose()
+}
+
+///|
+test "scroll explicit put stamp tracks 64 slots, resets on rebind, shares across beside, and stays idle when off" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let nodes : Array[View] = []
+  let tr = Tree::new(fn(root : View) {
+    nodes.push(root)
+    root.size(250.0, 300.0).scrolls(outer, fn(held : View) {
+      held.box(fn(v : View) {
+        nodes.push(v)
+        v.size(200.0, 180.0).scrolls(inner, fn(k : View) {
+          k.box(fn(c : View) { c.size(100.0, 1400.0) |> ignore })
+        })
+      })
+      held.box(fn(f : View) { f.size(200.0, 1200.0) |> ignore })
+    })
+  })
+  tr.frame(250.0, 300.0, now=0.0)
+  let a = nodes[0].at
+  let b = nodes[1].at
+  for f in 0..<80 {
+    tr.set_way_shift_frame(f)
+    inner.put(7.0)
+  }
+  gd_check(inner.explicit_put.frame == -1 && inner.explicit_put.mask == 0L, "disabled tree writes no stamp")
+  tr.keep_boxes_changed(true)
+  for f in 80..<170 {
+    tr.set_way_shift_frame(f)
+    if f % 3 == 0 {
+      inner.put(15.0)
+      inner.put(12.0)
+    } else {
+      inner.put_quiet(12.0)
+    }
+    if f % 5 == 0 {
+      outer.put(30.0)
+    } else {
+      outer.put_quiet(24.0)
+    }
+    for j in 79..<(f + 1) {
+      let inner_top = f - f % 3
+      let outer_top = f - f % 5
+      let want_in = j >= 80 && j % 3 == 0 && inner_top - j < 64
+      let want_out = j >= 80 && j % 5 == 0 && outer_top - j < 64
+      gd_check(tr.scroll_explicit_put_between(b, j, j + 1) == want_in, "inner stamp \{f},\{j}")
+      gd_check(tr.scroll_explicit_put_between(a, j, j + 1) == want_out, "outer stamp \{f},\{j}")
+      gd_check(!tr.scroll_explicit_put_between(a, j, j), "empty interval")
+    }
+  }
+  tr.set_way_shift_frame(500)
+  inner.put(40.0)
+  gd_check(inner.explicit_put.mask == 1L && !tr.scroll_explicit_put_between(b, 0, 500), "large gap clears old bits")
+  let prev = inner.explicit_put.frame
+  tr.keep_boxes_changed(false)
+  tr.set_way_shift_frame(502)
+  inner.put(70.0)
+  gd_check(inner.explicit_put.frame == prev, "disabled tree mutates old stamp")
+  tr.dispose()
+
+  // Rebinding across trees resets stamp state; unbinding the last peer clears it.
+  let sc = Scroll::new()
+  let make = fn() {
+    Tree::new(fn(r : View) {
+      r.tree.keep_boxes_changed(true)
+      r.size(240.0, 400.0).scrolls(sc, fn(h : View) {
+        h.box(fn(c : View) { c.size(120.0, 1600.0) |> ignore })
+      })
+    })
+  }
+  let old = make()
+  old.frame(240.0, 400.0, now=0.0)
+  old.set_way_shift_frame(190)
+  sc.put(0.0)
+  old.dispose()
+  gd_check(sc.explicit_put.tree_id == 0 && sc.explicit_put.frame == -1 && sc.explicit_put.mask == 0L, "dispose resets stamp")
+  let fresh = make()
+  fresh.frame(240.0, 400.0, now=0.0)
+  fresh.set_way_shift_frame(12)
+  sc.put(100.0)
+  let at = match sc.host { Some(v) => v.at; None => -1 }
+  gd_check(fresh.scroll_explicit_put_between(at, 12, 13), "fresh tree stamp recorded")
+  gd_check(!fresh.scroll_explicit_put_between(at, 190, 191), "disposed tree stamp leaked")
+  fresh.dispose()
+
+  // Unmounted Scroll::beside owner stamps both mounted peers, not unrelated scrolls.
+  let g = Scroll::new()
+  let sa = g.beside()
+  let sb = g.beside()
+  let sc_other = Scroll::new()
+  let mut node_a = -1
+  let mut node_b = -1
+  let mut node_c = -1
+  let show_a = signals::signal(true)
+  let t_beside = Tree::new(fn(r : View) {
+    r.tree.keep_boxes_changed(true)
+    r.show(fn() { show_a.get() }, at_once=true, fn(slot : View) {
+      slot.box(fn(v : View) {
+        node_a = v.at
+        v.size(200.0, 180.0).scrolls(sa, fn(h : View) { h.box(fn(i : View) { i.size(100.0, 700.0) |> ignore }) })
+      })
+    })
+    r.box(fn(v : View) {
+      node_b = v.at
+      v.size(200.0, 180.0).scrolls(sb, fn(h : View) { h.box(fn(i : View) { i.size(100.0, 700.0) |> ignore }) })
+    })
+    r.box(fn(v : View) {
+      node_c = v.at
+      v.size(200.0, 180.0).scrolls(sc_other, fn(h : View) { h.box(fn(i : View) { i.size(100.0, 700.0) |> ignore }) })
+    })
+  })
+  t_beside.frame(340.0, 600.0, now=0.0)
+  t_beside.set_way_shift_frame(94)
+  g.put(100.0)
+  gd_check(t_beside.scroll_explicit_put_between(node_a, 94, 95), "beside peer a stamped")
+  gd_check(t_beside.scroll_explicit_put_between(node_b, 94, 95), "beside peer b stamped")
+  gd_check(!t_beside.scroll_explicit_put_between(node_c, 94, 95), "unrelated scroll untouched")
+  // Removing one peer keeps stamp alive for the remaining peer in the same tree.
+  show_a.set(false)
+  t_beside.frame(340.0, 600.0, now=16.0)
+  gd_check(t_beside.scroll_explicit_put_between(node_b, 94, 95), "remaining peer keeps stamp")
+  t_beside.dispose()
+  gd_check(g.explicit_put.tree_id == 0 && g.explicit_put.frame == -1, "last beside dispose resets stamp")
+
+  // Scroll::beside mounted across two different trees isolates explicit_put stamps per tree.
+  let g2 = Scroll::new()
+  let p1 = g2.beside()
+  let p2 = g2.beside()
+  let mut n1 = -1
+  let mut n2 = -1
+  let t1 = Tree::new(fn(r : View) {
+    r.tree.keep_boxes_changed(true)
+    r.box(fn(v : View) {
+      n1 = v.at
+      v.size(200.0, 180.0).scrolls(p1, fn(h : View) { h.box(fn(i : View) { i.size(100.0, 900.0) |> ignore }) })
+    })
+  })
+  let t2 = Tree::new(fn(r : View) {
+    r.tree.keep_boxes_changed(true)
+    r.box(fn(v : View) {
+      n2 = v.at
+      v.size(200.0, 180.0).scrolls(p2, fn(h : View) { h.box(fn(i : View) { i.size(100.0, 900.0) |> ignore }) })
+    })
+  })
+  t1.frame(240.0, 200.0, now=0.0)
+  t2.frame(240.0, 200.0, now=0.0)
+  t1.set_way_shift_frame(11)
+  t2.set_way_shift_frame(27)
+  p1.put(120.0)
+  gd_check(t1.scroll_explicit_put_between(n1, 11, 12), "cross-tree beside peer 1 stamped in t1")
+  gd_check(t2.scroll_explicit_put_between(n2, 27, 28), "cross-tree beside peer 2 stamped in t2")
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 11, 12) == (0.0, 120.0), "peer 1 delta recorded")
+  gd_check(t2.scroll_explicit_put_delta_between(n2, 27, 28) == (0.0, 120.0), "peer 2 delta recorded")
+  // Same-frame no-op, opposite, partial, overwritten, and full put ranges.
+  t1.set_way_shift_frame(12)
+  t2.set_way_shift_frame(28)
+  p1.put(120.0)
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 12, 13) == (0.0, 0.0), "no-op put grants zero delta")
+  t1.set_way_shift_frame(13)
+  t2.set_way_shift_frame(29)
+  p1.put(200.0)
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 13, 14) == (0.0, 80.0), "forward put from 120 to 200 grants +80")
+  t1.set_way_shift_frame(14)
+  t2.set_way_shift_frame(30)
+  p1.put(120.0)
+  t1.set_way_shift_frame(15)
+  t2.set_way_shift_frame(31)
+  p1.put(80.0)
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 15, 16) == (-40.0, 0.0), "partial put from 120 to 80 grants -40")
+  t1.set_way_shift_frame(16)
+  t2.set_way_shift_frame(32)
+  p1.put(120.0)
+  t1.set_way_shift_frame(17)
+  t2.set_way_shift_frame(33)
+  p1.put(0.0)
+  p1.put(120.0)
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 17, 18) == (0.0, 0.0), "overwritten put keeps final net delta")
+  t1.set_way_shift_frame(18)
+  t2.set_way_shift_frame(34)
+  p1.put(0.0)
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 18, 19) == (-120.0, 0.0), "full put from 120 to 0 grants -120")
+  // Unmounting peer 2 leaves peer 1's stamp intact.
+  t2.dispose()
+  gd_check(p2.explicit_put.tree_id == 0 && p2.explicit_put.frame == -1, "disposed peer 2 reset")
+  gd_check(t1.scroll_explicit_put_delta_between(n1, 18, 19) == (-120.0, 0.0), "peer 1 stamp survived peer 2 dispose")
+  t1.dispose()
+
+  // Production mode (!boxes_kept) keeps cold diagnostic state and drawn_off_count untouched.
+  let p_nodes : Array[View] = []
+  let t_prod = Tree::new(fn(r : View) {
+    r.box(fn(v : View) { p_nodes.push(v); v.size(20.0, 20.0) |> ignore })
+  })
+  let pv = p_nodes[0]
+  pv.note_way_driven(WayAxis::TranslateY)
+  pv.note_way_shift(1.0, WayAxis::TranslateY)
+  pv.offset((3.0, 7.0))
+  pv.drawn_off((1.0, 2.0))
+  gd_check(
+    !t_prod.keeps_boxes_changed() &&
+    !t_prod.has_way_driven() &&
+    !t_prod.has_way_shifts() &&
+    !t_prod.has_way_shift_src() &&
+    !t_prod.has_offset_deltas(),
+    "production mode leaves cold diagnostic maps empty",
+  )
+  gd_check(t_prod.drawn_off_count == 0, "production mode keeps drawn_off_count at 0")
+  t_prod.keep_boxes_changed(true)
+  gd_check(t_prod.drawn_off_count == 1, "enabling keep_boxes_changed recounts drawn_off_count")
+  pv.note_way_driven(WayAxis::TranslateY)
+  pv.note_way_shift(2.0, WayAxis::TranslateY, source=7)
+  pv.offset((4.0, 8.0))
+  gd_check(
+    t_prod.has_way_driven() &&
+    t_prod.has_way_shifts() &&
+    t_prod.has_way_shift_src() &&
+    t_prod.has_offset_deltas(),
+    "enabling keep_boxes_changed records cold diagnostic maps",
+  )
+  pv.drawn_off((0.0, 0.0))
+  gd_check(t_prod.drawn_off_count == 0, "clearing drawn_off decrements recounted total")
+  pv.drawn_off((2.0, 0.0))
+  gd_check(t_prod.drawn_off_count == 1, "setting drawn_off increments while kept")
+  t_prod.keep_boxes_changed(false)
+  gd_check(
+    t_prod.drawn_off_count == 0 &&
+    !t_prod.has_way_driven() &&
+    !t_prod.has_way_shifts() &&
+    !t_prod.has_way_shift_src() &&
+    !t_prod.has_offset_deltas(),
+    "disabling keep_boxes_changed clears drawn_off_count and cold diagnostic maps",
+  )
+  t_prod.dispose()
 }

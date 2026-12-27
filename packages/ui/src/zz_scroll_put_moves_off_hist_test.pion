@@ -1,0 +1,524 @@
+import "signals"
+import "view"
+
+fn count_off_hist_entries() -> Int {
+  let mut kept = 0
+  if sizes_steady.scratch.off_hist is Some(m) {
+    for at in 0..<m.slot_len() {
+      if m.slot_live(at) {
+        let mut item = Some(m.slot_val(at))
+        while item is Some(e) {
+          kept = kept + 1
+          item = e.next
+        }
+      }
+    }
+  }
+  kept
+}
+
+test "off_hist tracks live identities on churn and color change and way_shifts stay per generation" {
+  let s = signals::signal(0)
+  let sc = view::Scroll::new()
+  let views : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.size(300.0, 400.0).scrolls(sc, fn(held : view::View) -> Unit {
+      let _ = held.box(fn(p : view::View) -> Unit {
+        let _ = p.size(280.0, 100.0)
+        p.switch_by(fn() { s.get() }, fn(v : view::View, _ : Int) -> Unit {
+          let _ = v.size(80.0, 45.0).ground(0x445566FFL).drawn_off((0.0, 1.0))
+          views.push(v)
+        }, keeps=false)
+      })
+      let _ = held.box(fn(end : view::View) -> Unit { let _ = end.size(280.0, 1000.0) })
+    })
+  }, w=300.0, h=400.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<10 { t.frame() }
+  let mut reused = 0
+  let mut wrong = 0
+  for i in 1..<61 {
+    let old = views[views.length() - 1]
+    old.note_way_shift(10.0, view::WayAxis::TranslateY)
+    if !(old.tree.way_shifts_at(old.id().at, 1) is Some(_)) { panic("no old shift") }
+    t.by_hand(fn() { s.set(i) })
+    t.frame()
+    let next = views[views.length() - 1]
+    if next.tree.way_shifts_at(next.id().at, 1) is Some(_) { wrong = wrong + 1 }
+    for j in 0..<(views.length() - 1) {
+      if views[j].id().at == next.id().at && views[j].id().gen != next.id().gen {
+        reused = reused + 1
+        break
+      }
+    }
+  }
+  for _ in 0..<6 { t.frame() }
+  let after = count_off_hist_entries()
+  let alive = sizes_steady.entries
+  t.dispose()
+  if reused == 0 || wrong != 0 || (!test_at_a_rate() && (after > alive + 3 || after == 0)) {
+    panic("churn: alive=\{alive} off_hist=\{after} reused=\{reused} crossgen=\{wrong}")
+  }
+
+  let c = signals::signal(0)
+  let sc2 = view::Scroll::new()
+  let t2 = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.size(300.0, 400.0).scrolls(sc2, fn(held : view::View) -> Unit {
+      let _ = held.box(fn(card : view::View) -> Unit {
+        let _ = card.size(80.0, 45.0).ground(.By(fn() { 0x445500FFL + c.get().to_int64() * 256L })).drawn_off((0.0, 1.0))
+      })
+      let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(280.0, 1000.0) })
+    })
+  }, w=300.0, h=400.0)
+  t2.motion = MotionJudged::Count
+  for _ in 0..<10 { t2.frame() }
+  for i in 1..<61 {
+    c.set(i)
+    t2.frame()
+  }
+  for _ in 0..<6 { t2.frame() }
+  let after2 = count_off_hist_entries()
+  let alive2 = sizes_steady.entries
+  t2.dispose()
+  if !test_at_a_rate() && (after2 > alive2 + 3 || after2 == 0) {
+    panic("color change: alive=\{alive2} off_hist=\{after2}")
+  }
+}
+
+test "additive nested scroll correction matches drawn position in pure and legacy modes" {
+  if test_at_a_rate() { return }
+  for legacy in [false, true] {
+    let a = view::Scroll::new()
+    let b = view::Scroll::new()
+    let vv : Array[view::View] = []
+    let t = Tester::tree(fn(root : view::View) -> Unit {
+      vv.push(root)
+      let _ = root.size(460.0, 600.0).scrolls(a, fn(outer : view::View) -> Unit {
+        let _ = outer.box(fn(h : view::View) -> Unit { let _ = h.size(180.0, 160.0) })
+        let _ = outer.box(fn(inner : view::View) -> Unit {
+          vv.push(inner)
+          let _ = inner.size(380.0, 300.0).shrink(0.0).scrolls(b, fn(held : view::View) -> Unit {
+            let _ = held.box(fn(h : view::View) -> Unit { let _ = h.size(180.0, 140.0) })
+            let _ = held.box(fn(card : view::View) -> Unit {
+              vv.push(card)
+              let _ = card.size(120.0, 40.0).ground(0xAA6633FFL)
+            })
+            let _ = held.box(fn(tail : view::View) -> Unit { let _ = tail.size(340.0, 1200.0) })
+          })
+        })
+        let _ = outer.box(fn(foot : view::View) -> Unit {
+          let _ = foot.size(360.0, 1100.0)
+          if legacy { let _ = old(foot, fn(_) { () }).size(8.0, 4.0) }
+        })
+      })
+    }, w=460.0, h=600.0)
+    t.motion = MotionJudged::Count
+    for _ in 0..<10 { t.frame() }
+    let v = vv[2]
+    let tr = v.tree
+    let check = fn(want : Double) -> Unit {
+      let s = sizes_steady.scratch
+      let tb = sizes_tree_buf
+      guard tr.drawn_one(v.id()) is Some(d) else { panic("no drawn node") }
+      let mut found = false
+      for j in 0..<tb.len {
+        if tb.fid_at[j] == v.id().at {
+          found = true
+          if s.alone == legacy || s.row_at[j] != want || s.scroll_y_at[j] != want || (tb.y[j] - s.row_at[j] + s.scroll_y_at[j] - d.2).abs() > 0.01 {
+            panic("legacy=\{legacy} want=\{want} row=\{s.row_at[j]} scroll=\{s.scroll_y_at[j]} drawn=\{d.2}")
+          }
+        }
+      }
+      if !found { panic("card missing") }
+    }
+    t.by_hand(fn() { a.grew_above(12.0); b.grew_above(8.0) })
+    t.frame()
+    check(0.0)
+    t.by_hand(fn() { a.put(55.0); b.put(25.0) })
+    for _ in 0..<4 { t.frame() }
+    check(-60.0)
+    t.dispose()
+  }
+}
+
+test "off_hist deactivates after drawn_off returns to zero" {
+  if test_at_a_rate() { return }
+  let pos = signals::signal(1.0)
+  let sc = view::Scroll::new()
+  let trees : Array[view::Tree] = []
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    trees.push(root.tree)
+    let _ = root.size(300.0, 400.0).scrolls(sc, fn(held : view::View) -> Unit {
+      let _ = held.box(fn(card : view::View) -> Unit {
+        let _ = card.size(80.0, 45.0).ground(0x445566FFL).drawn_off(.By(fn() { (0.0, pos.get()) }))
+      })
+      let _ = held.box(fn(foot : view::View) -> Unit { let _ = foot.size(280.0, 1000.0) })
+    })
+  }, w=300.0, h=400.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<12 { t.frame() }
+  if !trees[0].has_drawn_off_or_shifts() || !sizes_steady.scratch.track_off {
+    panic("expected tracking active while drawn_off is non-zero")
+  }
+  pos.set(0.0)
+  for _ in 0..<12 { t.frame() }
+  let active_after = trees[0].has_drawn_off_or_shifts()
+  let track_after = sizes_steady.scratch.track_off
+  let has_map = sizes_steady.scratch.off_hist is Some(_)
+  t.dispose()
+  if active_after || track_after || has_map {
+    panic("expected off_hist released after zero return: active=\{active_after} track=\{track_after} has_map=\{has_map}")
+  }
+}
+
+test "completed way shift expires and releases off_hist after settling back to zero" {
+  if test_at_a_rate() { return }
+  let sc = view::Scroll::new()
+  let vs : Array[view::View] = []
+  let pos = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.size(390.0, 680.0).scrolls(sc, fn(held : view::View) -> Unit {
+      for j in 0..<48 {
+        let _ = held.box(fn(row : view::View) -> Unit {
+          vs.push(row)
+          let _ = row.size(250.0, 12.0).ground(0xAB5678FFL)
+          row.note_way_driven(view::WayAxis::TranslateY)
+          if j == 12 { let _ = row.drawn_off(.By(fn() { (0.0, pos.get()) }), exact=true) }
+        })
+      }
+      let _ = held.box(fn(f : view::View) -> Unit { let _ = f.size(300.0, 1000.0) })
+    })
+  }, w=390.0, h=680.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<12 { t.frame() }
+  let v = vs[12]
+  v.note_way_shift(40.0, view::WayAxis::TranslateY, source=18)
+  pos.set(40.0)
+  sc.put(40.0)
+  t.frame()
+  for j in 1..<11 {
+    pos.set(40.0 - 4.0 * j.to_double())
+    t.frame()
+  }
+  for j in 0..<30 {
+    sc.put(40.0 + j.to_double())
+    t.frame()
+  }
+  for _ in 0..<128 { t.frame() }
+  let tr = v.tree
+  let shifts_active = tr.has_way_shifts()
+  let tracked = sizes_steady.scratch.track_off
+  let oh_entries = count_off_hist_entries()
+  let all_zero = match sizes_steady.scratch.off_hist {
+    Some(m) => off_map_all_zero(m)
+    Option::None => true
+  }
+  t.dispose()
+  if shifts_active || tracked || oh_entries != 0 || !all_zero {
+    panic("completed shift lingered: shifts=\{shifts_active} tracked=\{tracked} oh=\{oh_entries} all_zero=\{all_zero}")
+  }
+}
+
+test "cancelled net-zero named shift sources clear on next frame" {
+  if test_at_a_rate() { return }
+  let views : Array[view::View] = []
+  let size = signals::signal(77.0)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.size(320.0, 480.0)
+    for _ in 0..<32 {
+      let _ = root.box(fn(v : view::View) -> Unit {
+        views.push(v)
+        let _ = v.width(fn() { Some(size.get()) }).height(4.0).ground(0x455468FFL)
+      })
+    }
+  }, w=320.0, h=480.0)
+  t.motion = MotionJudged::Count
+  for _ in 0..<6 { t.frame() }
+  let tr = views[0].tree
+  for v in views {
+    v.note_way_shift(30.0, view::WayAxis::TranslateY, source=1)
+    v.note_way_shift(-30.0, view::WayAxis::TranslateY, source=2)
+  }
+  if tr.has_way_shifts() {
+    panic("expected net-zero total shift")
+  }
+  size.set(78.0)
+  t.frame()
+  let leaked = tr.has_way_shift_src()
+  t.dispose()
+  if leaked {
+    panic("expected cancelled named sources cleared on next frame")
+  }
+}
+
+///|
+fn sizes_prev_boundary_for_test(held : view::View, card : view::View, ax : Int) -> Double {
+  let tb = sizes_tree_buf
+  let mut h_idx = -1
+  let mut q_idx = -1
+  for j in 0..<tb.len {
+    if tb.fid_at[j] == held.id().at && tb.fid_gen[j] == held.id().gen {
+      h_idx = j
+    }
+    if tb.fid_at[j] == card.id().at && tb.fid_gen[j] == card.id().gen {
+      q_idx = j
+    }
+  }
+  if h_idx < 0 || q_idx < 0 {
+    panic("missing node in sizes_tree_buf: h=\{h_idx} q=\{q_idx}")
+  }
+  let s = sizes_steady.scratch
+  sizes_prev_boundary_in_held(tb, held.tree, s, q_idx, h_idx, ax, !s.alone)
+}
+
+test "sizes_prev_boundary_in_held enforces 2D cross-axis overlap, positive area, alpha, and transparent runs" {
+  if test_at_a_rate() { return }
+  // Horizontal (axis=0) double-row: unrelated lower row (disjoint or touching edge) must not hide upper-row gap.
+  for touching in [false, true] {
+    for painted in [false, true] {
+      let held_ref : Array[view::View] = []
+      let card_ref : Array[view::View] = []
+      let t = Tester::tree(fn(root : view::View) {
+        let _ = root.size(600.0, 200.0).box(fn(h : view::View) {
+          held_ref.push(h)
+          let _ = h.size(600.0, 200.0)
+          let _ = h.box(fn(top_row : view::View) {
+            let _ = top_row.row(true).size(600.0, 40.0).shrink(0.0)
+            let _ = top_row.box(fn(head : view::View) {
+              let _ = head.size(240.0, 40.0).shrink(0.0).ground(0x334455FFL)
+            })
+            let _ = top_row.box(fn(sp_zero_h : view::View) {
+              let _ = sp_zero_h.size(119.0, 0.0).shrink(0.0).ground(0x9988DDFFL)
+            })
+            let _ = top_row.box(fn(sp_zero_w : view::View) {
+              let _ = sp_zero_w.size(0.0, 40.0).shrink(0.0).ground(0x9988DDFFL)
+            })
+            let _ = top_row.box(fn(sp_tr_runs : view::View) {
+              let _ = sp_tr_runs.size(119.0, 40.0).shrink(0.0).words_runs(
+                [text::span("X", color=0xFFFFFF00L)],
+                ink=-1L,
+              )
+            })
+            let _ = top_row.box(fn(card : view::View) {
+              card_ref.push(card)
+              let _ = card.size(80.0, 40.0).shrink(0.0).ground(0x6688CCFFL)
+            })
+          })
+          if !touching {
+            let _ = h.box(fn(gap : view::View) { let _ = gap.size(10.0, 20.0).shrink(0.0) })
+          }
+          let _ = h.box(fn(bot_row : view::View) {
+            let _ = bot_row.size(359.0, 60.0).shrink(0.0)
+            if painted { let _ = bot_row.ground(0x9988DDFFL) }
+          })
+        })
+      }, w=600.0, h=200.0)
+      t.motion = MotionJudged::Count
+      t.frame()
+      let far = sizes_prev_boundary_for_test(held_ref[0], card_ref[0], 0)
+      if (far - 240.0).abs() >= 0.01 {
+        panic("axis=0 touching=\{touching} painted=\{painted}: expected 240.0, got \{far}")
+      }
+      t.dispose()
+    }
+  }
+
+  // Pass 2 fallback with direct in-flow empty siblings under held: picks overlapping left sibling (240.0).
+  let held_ref2 : Array[view::View] = []
+  let card_ref2 : Array[view::View] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.size(400.0, 600.0).box(fn(h : view::View) {
+      held_ref2.push(h)
+      let _ = h.size(400.0, 600.0).row(true).wraps(Some(0.0))
+      let _ = h.box(fn(left : view::View) { let _ = left.size(120.0, 240.0).shrink(0.0) })
+      let _ = h.box(fn(right : view::View) { let _ = right.size(120.0, 359.0).shrink(0.0) })
+      let _ = h.box(fn(hidden_blk : view::View) { let _ = hidden_blk.size(120.0, 359.0).shrink(0.0).group_alpha(0.0) })
+      let _ = h.box(fn(card : view::View) { card_ref2.push(card); let _ = card.size(120.0, 40.0).shrink(0.0) })
+    })
+  }, w=400.0, h=600.0)
+  t2.motion = MotionJudged::Count
+  t2.frame()
+  let far2 = sizes_prev_boundary_for_test(held_ref2[0], card_ref2[0], 1)
+  if (far2 - 240.0).abs() >= 0.01 {
+    panic("pass2 direct wrap: expected 240.0, got \{far2}")
+  }
+  t2.dispose()
+
+  // Painted box under group_alpha(0.0) ancestor is ignored in Pass 1 even when overlapping in cross-axis.
+  let held_ref3 : Array[view::View] = []
+  let card_ref3 : Array[view::View] = []
+  let t3 = Tester::tree(fn(root : view::View) {
+    let _ = root.size(300.0, 600.0).box(fn(h : view::View) {
+      held_ref3.push(h)
+      let _ = h.size(300.0, 600.0)
+      let _ = h.box(fn(head : view::View) { let _ = head.size(200.0, 240.0).shrink(0.0).ground(0x334455FFL) })
+      let _ = h.box(fn(g : view::View) {
+        let _ = g.size(200.0, 119.0).shrink(0.0).group_alpha(0.0)
+        let _ = g.box(fn(p : view::View) { let _ = p.size(200.0, 119.0).shrink(0.0).ground(0x9988DDFFL) })
+      })
+      let _ = h.box(fn(card : view::View) { card_ref3.push(card); let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+    })
+  }, w=300.0, h=600.0)
+  t3.motion = MotionJudged::Count
+  t3.frame()
+  let far3 = sizes_prev_boundary_for_test(held_ref3[0], card_ref3[0], 1)
+  if (far3 - 240.0).abs() >= 0.01 {
+    panic("group_alpha=0 ancestor around painted spacer: expected 240.0, got \{far3}")
+  }
+  t3.dispose()
+}
+
+test "sizes_prev_boundary_in_held handles whitespace runs, leaf padding, cross-axis clips/offsets, and thin rules" {
+  if test_at_a_rate() { return }
+  // Single-space and zero-width rich runs are ignored; single-space rich run with visible bg counts.
+  for with_bg in [false, true] {
+    let held_ref : Array[view::View] = []
+    let card_ref : Array[view::View] = []
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = root.size(300.0, 600.0).box(fn(h : view::View) {
+        held_ref.push(h)
+        let _ = h.size(300.0, 600.0)
+        let _ = h.box(fn(head : view::View) { let _ = head.size(200.0, 240.0).shrink(0.0).ground(0x334455FFL) })
+        let _ = h.box(fn(sp : view::View) {
+          let _ = sp.size(200.0, 119.0).shrink(0.0).words_runs(
+            [text::span(if with_bg { " " } else { " \u{00A0}\u{200B}" }, color=0xFFFFFFFFL, bg=if with_bg { 0x112233FFL } else { 0L })],
+            ink=-1L,
+          )
+        })
+        let _ = h.box(fn(card : view::View) { card_ref.push(card); let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+      })
+    }, w=300.0, h=600.0)
+    t.motion = MotionJudged::Count
+    t.frame()
+    let far = sizes_prev_boundary_for_test(held_ref[0], card_ref[0], 1)
+    let want = if with_bg { 359.0 } else { 240.0 }
+    if (far - want).abs() >= 0.01 {
+      panic("rich run with_bg=\{with_bg}: expected \{want}, got \{far}")
+    }
+    t.dispose()
+  }
+
+  // Vertical-only clip(down=true) does not hide cross-axis overlap from a negative-margin child.
+  let held_ref4 : Array[view::View] = []
+  let card_ref4 : Array[view::View] = []
+  let t4 = Tester::tree(fn(root : view::View) {
+    let _ = root.size(380.0, 600.0).box(fn(h : view::View) {
+      held_ref4.push(h)
+      let _ = h.size(380.0, 600.0)
+      let _ = h.box(fn(row : view::View) {
+        let _ = row.row(true).size(380.0, 400.0).shrink(0.0)
+        let _ = row.box(fn(left : view::View) {
+          let _ = left.size(300.0, 400.0).shrink(0.0)
+          let _ = left.box(fn(head : view::View) { let _ = head.size(200.0, 240.0).shrink(0.0).words("Head").padding((0.0, 0.0, 0.0, 119.0)) })
+          let _ = left.box(fn(sp : view::View) { let _ = sp.size(10.0, 119.0).shrink(0.0) })
+          let _ = left.box(fn(card : view::View) { card_ref4.push(card); let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+        })
+        let _ = row.box(fn(right : view::View) {
+          let _ = right.size(60.0, 359.0).shrink(0.0).clips(true, down=true)
+          let _ = right.box(fn(leak : view::View) {
+            let _ = leak.size(250.0, 359.0).margin((-190.0, 0.0, 0.0, 0.0)).shrink(0.0).ground(0x9988DDFFL)
+          })
+        })
+      })
+    })
+  }, w=380.0, h=600.0)
+  t4.motion = MotionJudged::Count
+  t4.frame()
+  let far4 = sizes_prev_boundary_for_test(held_ref4[0], card_ref4[0], 1)
+  if (far4 - 359.0).abs() >= 0.01 {
+    panic("clips(down=true) leaves X unclipped: expected 359.0, got \{far4}")
+  }
+  t4.dispose()
+
+  // Thin rule checks: 0.4pt inside Card overlaps (359.0), 0.5pt at Card edge [119.99, 120.49] does not (240.0).
+  for inside in [false, true] {
+    let held_ref5 : Array[view::View] = []
+    let card_ref5 : Array[view::View] = []
+    let t5 = Tester::tree(fn(root : view::View) {
+      let _ = root.size(380.0, 600.0).box(fn(h : view::View) {
+        held_ref5.push(h)
+        let _ = h.size(380.0, 600.0)
+        let _ = h.box(fn(row : view::View) {
+          let _ = row.row(true).size(380.0, 400.0).shrink(0.0)
+          let _ = row.box(fn(left : view::View) {
+            let _ = left.size(300.0, 400.0).shrink(0.0)
+            let _ = left.box(fn(head : view::View) { let _ = head.size(200.0, 240.0).shrink(0.0).ground(0x334455FFL) })
+            let _ = left.box(fn(sp : view::View) { let _ = sp.size(10.0, 119.0).shrink(0.0) })
+            let _ = left.box(fn(card : view::View) { card_ref5.push(card); let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+          })
+          let _ = row.box(fn(rule : view::View) {
+            let mx = if inside { -240.0 } else { -180.01 }
+            let rw = if inside { 0.4 } else { 0.5 }
+            let _ = rule.size(rw, 359.0).margin((mx, 0.0, 0.0, 0.0)).shrink(0.0).ground(0x9988DDFFL)
+          })
+        })
+      })
+    }, w=380.0, h=600.0)
+    t5.motion = MotionJudged::Count
+    t5.frame()
+    let far5 = sizes_prev_boundary_for_test(held_ref5[0], card_ref5[0], 1)
+    let want5 = if inside { 359.0 } else { 240.0 }
+    if (far5 - want5).abs() >= 0.01 {
+      panic("thin rule inside=\{inside}: expected \{want5}, got \{far5}")
+    }
+    t5.dispose()
+  }
+
+  // Direct pure-text leaf hit subtracts trailing padding.
+  let held_ref6 : Array[view::View] = []
+  let card_ref6 : Array[view::View] = []
+  let t6 = Tester::tree(fn(root : view::View) {
+    let _ = root.size(300.0, 600.0).box(fn(h : view::View) {
+      held_ref6.push(h)
+      let _ = h.size(300.0, 600.0)
+      let _ = h.box(fn(head : view::View) {
+        let _ = head.size(200.0, 240.0).shrink(0.0).words("Head").padding((0.0, 0.0, 0.0, 119.0))
+      })
+      let _ = h.box(fn(card : view::View) { card_ref6.push(card); let _ = card.size(120.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+    })
+  }, w=300.0, h=600.0)
+  t6.motion = MotionJudged::Count
+  t6.frame()
+  let far6 = sizes_prev_boundary_for_test(held_ref6[0], card_ref6[0], 1)
+  if (far6 - 121.0).abs() >= 0.01 {
+    panic("pure-text leaf pad_end trim: expected 121.0, got \{far6}")
+  }
+  t6.dispose()
+
+  // Horizontal (axis=0) cross-axis separation via 0.4pt overlap, offset, and clips(true).
+  for v in 0..<3 {
+    let held_ref7 : Array[view::View] = []
+    let card_ref7 : Array[view::View] = []
+    let t7 = Tester::tree(fn(root : view::View) {
+      let _ = root.size(600.0, 200.0).box(fn(h : view::View) {
+        held_ref7.push(h)
+        let _ = h.size(600.0, 200.0)
+        let _ = h.box(fn(top_row : view::View) {
+          let _ = top_row.row(true).size(600.0, 40.0).shrink(0.0)
+          let _ = top_row.box(fn(head : view::View) { let _ = head.size(240.0, 40.0).shrink(0.0).ground(0x334455FFL) })
+          let _ = top_row.box(fn(sp : view::View) { let _ = sp.size(119.0, 40.0).shrink(0.0) })
+          let _ = top_row.box(fn(card : view::View) { card_ref7.push(card); let _ = card.size(80.0, 40.0).shrink(0.0).ground(0x6688CCFFL) })
+        })
+        let _ = h.box(fn(bot : view::View) {
+          let _ = bot.size(359.0, 60.0).shrink(0.0)
+          if v == 0 {
+            let _ = bot.margin((0.0, -0.4, 0.0, 0.0)).ground(0x9988DDFFL)
+          } else if v == 1 {
+            let _ = bot.margin((0.0, -10.0, 0.0, 0.0)).offset((0.0, 10.0)).ground(0x9988DDFFL)
+          } else {
+            let _ = bot.clips(true).box(fn(z : view::View) {
+              let _ = z.size(359.0, 70.0).margin((0.0, -10.0, 0.0, 0.0)).shrink(0.0).ground(0x9988DDFFL)
+            })
+          }
+        })
+      })
+    }, w=600.0, h=200.0)
+    t7.motion = MotionJudged::Count
+    t7.frame()
+    let far7 = sizes_prev_boundary_for_test(held_ref7[0], card_ref7[0], 0)
+    if (far7 - 240.0).abs() >= 0.01 {
+      panic("axis=0 v=\{v}: expected 240.0, got \{far7}")
+    }
+    t7.dispose()
+  }
+}
