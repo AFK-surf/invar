@@ -26,8 +26,7 @@ struct RoomPlacement {
   mut width : Double
   mut height : Option[Double]
   mut probed : Bool
-  mut probed_changed : Bool
-  placed_talls : Array[Double]
+  mut dirty_placed : Bool
 }
 
 ///|
@@ -53,7 +52,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       high: signals::signal_by(Option::None, same=view_eq_same),
       measured: [],
     }
-    let placed = RoomPlacement::{ made: false, width: -1.0, height: None, probed: false, probed_changed: false, placed_talls: [] }
+    let placed = RoomPlacement::{ made: false, width: -1.0, height: None, probed: false, dirty_placed: false }
     let ctx_enter : signals::Ref[Option[() -> (() -> Unit)]] = signals::ref_new(
       signals::capture_reactive_context(),
     )
@@ -62,20 +61,19 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
     // Queue it once, and only after it has a real placement to return to.
     let restore = fn() -> Bool {
       placed.probed = false
-      let had_probe_change = placed.probed_changed
-      placed.probed_changed = false
+      placed.dirty_placed = false
       if !held.alive() {
         return false
       }
       if room.wide.untracked() == placed.width && room.high.untracked() == placed.height {
-        return had_probe_change
+        return false
       }
       tree.in_room(x.at, fn() {
         room.high.set(placed.height)
         room.wide.set(placed.width)
         tree.room_bindings_run()
         room.measure(placed.width)
-      }) || had_probe_change
+      })
     }
     n.flex.set_room(true)
     if !tree.flow_held_whole {
@@ -93,22 +91,17 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         return (0.0, 0.0)
       }
       // Even an Exactly width (or height) can be speculative. Keep the placed branch while
-      // it owns pointer capture, focus, or an active give-way animation: restoring the room
+      // it owns pointer capture, focus, or a computed non-NaN `come_rest`: restoring the room
       // cannot restore a discarded input target or a newly computed `come_rest` on a recreated
       // `keeps=false` branch. Only placement can commit the new room here.
       if !performing && placed.width >= 0.0 && (w != placed.width || (hm is .Exactly && placed.height != Some(h))) {
         if tree.held is Some(id) && tree.alive_id(id) && tree.under_node(id.at, x.at) {
           return (0.0, 0.0)
         }
-        if tree.is_focus_within(x.at) || tree.has_way_within(x.at) {
+        if tree.is_focus_within(x.at) || tree.has_rest_within(x.at) {
           return (0.0, 0.0)
         }
       }
-      let first_make = !placed.made
-      let prev_w = placed.width
-      let prev_h = placed.height
-      let next_h = if hm is .Exactly { Some(h) } else { prev_h }
-      let same_room = !first_make && prev_w == w && prev_h == next_h
       if performing {
         placed.width = w
         if hm is .Exactly {
@@ -161,36 +154,13 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         room.measure(w)
       })
       if performing {
-        let mut tall_changed = placed.placed_talls.length() != room.measured.length()
-        if !tall_changed {
-          for i, m in room.measured {
-            if m.1.untracked() != placed.placed_talls[i] {
-              tall_changed = true
-              break
-            }
-          }
-        }
-        if tall_changed {
-          placed.placed_talls.clear()
-          for m in room.measured {
-            placed.placed_talls.push(m.1.untracked())
-          }
-        }
-        let had_probe = placed.probed_changed
-        placed.probed_changed = false
-        let committed_change = if !same_room {
-          changed || had_probe
-        } else {
-          (changed && !had_probe) || tall_changed
-        }
-        if committed_change || first_make || prev_w < 0.0 {
-          tree.clear_ancestors_measure_cache(x.at)
-        }
-        if committed_change && tree.room_watching && !tree.resting && !tree.on_ways.is_empty() {
-          tree.room_changed.push(x.at)
+        let did_change = changed || placed.dirty_placed
+        placed.dirty_placed = false
+        if did_change && tree.room_watching && !tree.resting && !tree.on_ways.is_empty() {
+          tree.room_changed.push((x.at, placed.width, placed.height))
         }
       } else if changed {
-        placed.probed_changed = true
+        placed.dirty_placed = true
       }
       (if changed { 1.0 } else { 0.0 }, 0.0)
     })
@@ -465,30 +435,22 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
 }
 
 ///|
-/// Whether any live, mounted node in `on_ways` sits under `top` (`View::by_room`).
-fn Tree::has_way_within(self : Tree, top : Int) -> Bool {
+/// Whether any live, mounted node in `on_ways` under `top` (`View::by_room`) currently carries a computed non-NaN
+/// `come_rest` (so a speculative probe must not replace its branch and drop `come_rest`, whereas a plain `View::opens`
+/// badge without a vertical scroller does not freeze `!performing` probes).
+fn Tree::has_rest_within(self : Tree, top : Int) -> Bool {
   if self.on_ways.is_empty() {
     return false
   }
   for w in self.on_ways {
     if self.alive_id(w.id) && self.under_node(w.id.at, top) {
-      return true
+      let r = self.nodes[w.id.at].flex.style.come_style().come_rest
+      if r == r {
+        return true
+      }
     }
   }
   false
-}
-
-///|
-/// Clear cached unbounded-width (`aw = undef`) non-placement measurements on ancestors above `at` when a
-/// `View::by_room` builds or updates its placed content, so an ancestor that cached an intrinsic measurement
-/// (e.g. `keeps_held(true)` measuring `0×0` before `by_room` was built) never reuses that stale entry while
-/// bounded-width probe caches stay intact.
-fn Tree::clear_ancestors_measure_cache(self : Tree, at : Int) -> Unit {
-  let mut i = self.nodes[at].parent()
-  while i >= 0 {
-    self.nodes[i].flex.clear_undef_measure_cache()
-    i = self.nodes[i].parent()
-  }
 }
 
 ///|

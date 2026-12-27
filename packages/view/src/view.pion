@@ -933,7 +933,7 @@ pub struct Tree {
   // (whether View::by_room changes should be recorded for rests_after_rooms: only inside main layout windows)
   mut room_watching : Bool
   // (View::by_room nodes whose content changed during layout while on_ways is non-empty, for rests_after_rooms)
-  room_changed : Array[Int]
+  room_changed : Array[(Int, Double, Option[Double])]
   // (what comes or goes, or opens by a share of what it holds (View::opens), each from when it set out: those that are there
   // let go of as they are read, Tree::ways_now)
   on_ways : Array[OnWay]

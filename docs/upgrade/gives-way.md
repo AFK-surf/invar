@@ -49,10 +49,9 @@ column that wraps.
 What comes in or goes out (`show`, `pick`, `each`, `View::resizes`, `View::opens`) goes straight to or from the height it
 rests at. To know that height while something with a list is on its way in, each frame lays the tree out as it will be
 then as well: one layout more for all that set out and arrive together (two, where something else set out to go after
-them; plus bounded same-frame convergence—up to 8 passes per frame, stopping on repeated states—if a committed
-`View::by_room` placement in a competing branch changes content during layout, while provably independent side-by-side
-columns do not trigger it), so these add up and never multiply, however one is in another. With nothing with a list on
-its way in, there is no such layout.
+them; plus bounded same-frame convergence—up to 8 passes per frame, stopping immediately on repeated room/rest states
+without rescheduling extra frames—if a committed `View::by_room` placement changes content during layout), so these add
+up and never multiply, however one is in another. With nothing with a list on its way in, there is no such layout.
 
 Limits:
 
@@ -63,6 +62,11 @@ Limits:
   back half way are over at different times, and a list in or beside them steps as the first is; one that is in a `show`
   that was leaving is where it should be at once as that comes back. Ways that Invar knows (`show`, `pick`, `each`,
   `View::resizes`) have none of this between them.
+- Same-frame `View::by_room` convergence during a list animation is capped at 8 passes per frame without scheduling
+  follow-up frames. On the rare frame where an unrelated `View::by_room` also changes content concurrently with an
+  animating list, that frame runs up to 4 layouts (instead of 2); if a `grow(1)` column's speculative width probe crosses
+  a sibling `View::by_room` width breakpoint without switching branches, state-cycle detection bounds that frame to 4–6
+  layouts.
 - When a competing sibling `View::by_room` changes height on the same frame the window also changes height while a list
   is animating in, the same-frame recomputation corrects the frame's geometry, but the intermediate layout pass can
   still publish a temporary `Scroll::reach` that clamps an existing scroll offset near the end.
