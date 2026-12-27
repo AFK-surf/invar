@@ -1,0 +1,61 @@
+test "web auth: one session, one result, one cold callback" {
+  let saved = host()
+  let h = Host::noop()
+  set_host(h)
+  debug_assert(web_auth_start("https://example.org") is None, "unsupported")
+  let cold = ["example://auth/cold"]
+  let result = ["", ""]
+  h.app_scheme = fn() { "example" }
+  h.web_auth_pending = fn() {
+    let value = cold[0]
+    cold[0] = ""
+    value
+  }
+  h.web_auth_start = fn(_, scheme) { if scheme == "example" { 1 } else { 0 } }
+  h.web_auth_take = fn(i) {
+    let value = result[i]
+    result[i] = ""
+    value
+  }
+  debug_assert(web_auth_take_pending() is Some("example://auth/cold"), "cold")
+  debug_assert(web_auth_take_pending() is None, "cold consumed")
+  guard web_auth_start("https://example.org") is Some(a) else { panic("start") }
+  debug_assert(a.back() is None, "waiting")
+  guard web_auth_start("https://example.org", scheme="example") is Some(b) else { panic("replace") }
+  result[0] = "example://auth/back?code=test"
+  guard a.back() is Some(old) else { panic("missing cancellation") }
+  debug_assert(old.error == "cancelled" && a.back() is None, "superseded")
+  guard b.back() is Some(done) else { panic("missing result") }
+  debug_assert(done.url == "example://auth/back?code=test" && done.error == "" && b.back() is None, "success")
+  guard web_auth_start("https://example.org") is Some(c) else { panic("restart") }
+  result[1] = "cancelled"
+  guard c.back() is Some(cancel) else { panic("missing dismissal") }
+  debug_assert(cancel.error == "cancelled" && cancel.url == "", "dismissed")
+  set_host(saved)
+}
+
+test "web auth: failed starts preserve the current handle and replaced hosts are never polled" {
+  let saved = host()
+  let previous = polled.v
+  let polls = [0]
+  set_polled(fn() { polls[0] += 1 })
+  let h = Host::noop()
+  h.app_scheme = fn() { "example" }
+  h.web_auth_start = fn(_, scheme) { if scheme == "example" { 1 } else { 0 } }
+  set_host(h)
+  guard web_auth_start("https://example.org") is Some(a) else { panic("start") }
+  debug_assert(web_auth_start("https://example.org", scheme="other") is None, "rejected")
+  debug_assert(a.back() is None && polls[0] == 1, "still waiting")
+  h.web_auth_take = fn(_) { "example://auth/back" }
+  guard a.back() is Some(result) else { panic("missing reply") }
+  debug_assert(result.url == "example://auth/back" && polls[0] == 2, "still active")
+  debug_assert(a.back() is None && polls[0] == 2, "no polling after consumption")
+  guard web_auth_start("https://example.org") is Some(b) else { panic("restart") }
+  let next = Host::noop()
+  next.web_auth_take = fn(_) { panic("old handle read new host") }
+  set_host(next)
+  guard b.back() is Some(old) else { panic("missing cancellation") }
+  debug_assert(old.error == "cancelled" && b.back() is None && polls[0] == 2, "host changed")
+  set_polled(previous)
+  set_host(saved)
+}

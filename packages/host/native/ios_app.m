@@ -3,6 +3,7 @@
 // methods through UITextInput. Built by scripts/ios.sh, not by moon. Under
 // it, as big, the native views' view (apple_views.m).
 #import <UIKit/UIKit.h>
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <objc/runtime.h>
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -23,6 +24,7 @@
 #include "ios_window_state.h"
 #include "ios_open_tab_state.h"
 #import "ios_push_hook.h"  // mb_core_pushed_info: the full remote notification to the app core
+#include "web_auth.h"
 #include <fcntl.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -5460,3 +5462,92 @@ int32_t mb_host_pick_photo(moonbit_string_t src) {
   return 0;
 }
 #endif
+
+// The system keeps the presentation provider weakly. Keep the entire request
+// alive until its own completion, ignoring late callbacks after replacement.
+@interface MBWebAuth : NSObject <ASWebAuthenticationPresentationContextProviding>
+@property(nonatomic, strong) ASWebAuthenticationSession *session;
+@property(nonatomic, strong) UIWindow *anchor;
+@property(nonatomic) mb_web_auth_done done;
+@property(nonatomic) void *context;
+@end
+
+static MBWebAuth *activeAuth;
+
+@implementation MBWebAuth
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session {
+  return self.anchor;
+}
+- (void)finish:(NSURL *)url error:(const char *)error {
+  if (activeAuth != self) return;
+  mb_web_auth_done done = self.done;
+  void *context = self.context;
+  activeAuth = nil;
+  if (done) done(url.absoluteString.UTF8String, error, context);
+  mb_host_outside_frame();
+}
+@end
+
+static NSString *webAuthScheme(NSBundle *bundle) {
+  id types = [bundle objectForInfoDictionaryKey:@"CFBundleURLTypes"];
+  if ([types isKindOfClass:NSArray.class]) {
+    for (id type in types) {
+      if (![type isKindOfClass:NSDictionary.class]) continue;
+      id schemes = type[@"CFBundleURLSchemes"];
+      if (![schemes isKindOfClass:NSArray.class]) continue;
+      for (id scheme in schemes) {
+        if ([scheme isKindOfClass:NSString.class] && [scheme length]) return scheme;
+      }
+    }
+  }
+  return bundle.bundleIdentifier ?: @"";
+}
+
+const char *mb_host_app_scheme(void) {
+  static char *kept;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    @autoreleasepool {
+      kept = strdup(webAuthScheme(NSBundle.mainBundle).UTF8String ?: "");
+    }
+  });
+  return kept ?: "";
+}
+
+// AuthenticationServices delivers to the session, never a launch intent.
+char *mb_host_web_auth_take_pending(void) { return NULL; }
+
+void mb_host_web_auth(const char *url, const char *scheme, mb_web_auth_done done, void *ctx) {
+  NSString *page = url ? [NSString stringWithUTF8String:url] : nil;
+  NSString *callback = [NSString stringWithUTF8String:scheme && *scheme ? scheme : mb_host_app_scheme()];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBWebAuth *previous = activeAuth;
+    [previous finish:nil error:"cancelled"];
+    [previous.session cancel];
+
+    MBWebAuth *request = [MBWebAuth new];
+    activeAuth = request;
+    request.done = done;
+    request.context = ctx;
+    request.anchor = the_view.window.windowScene.keyWindow ?: the_view.window;
+    NSURL *target = page.length ? [NSURL URLWithString:page] : nil;
+    NSString *protocol = target.scheme.lowercaseString;
+    if (!request.anchor || !callback.length || !target.host.length ||
+        !([protocol isEqualToString:@"https"] || [protocol isEqualToString:@"http"])) {
+      [request finish:nil error:"unavailable"];
+      return;
+    }
+    __weak MBWebAuth *weakRequest = request;
+    request.session = [[ASWebAuthenticationSession alloc]
+        initWithURL:target callbackURLScheme:callback completionHandler:^(NSURL *back, NSError *error) {
+          BOOL cancelled = [error.domain isEqualToString:ASWebAuthenticationSessionErrorDomain] &&
+                           error.code == ASWebAuthenticationSessionErrorCodeCanceledLogin;
+          dispatch_async(dispatch_get_main_queue(), ^{
+            [weakRequest finish:back error:back ? NULL : (cancelled ? "cancelled" : "failed")];
+          });
+        }];
+    request.session.presentationContextProvider = request;
+    request.session.prefersEphemeralWebBrowserSession = NO;
+    if (![request.session start]) [request finish:nil error:"unavailable"];
+  });
+}

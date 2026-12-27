@@ -587,6 +587,10 @@ extern "C" fn c_drawn_pixels_of(
 ) -> Int = "pion_host_drawn_pixels_of"
 
 // Browser login, Passwords, Autofill, Passkeys, Pick, Keep, Gallery, Charset, Marks, Notices, Nav
+extern "C" fn c_app_scheme() -> Ptr = "pion_host_app_scheme"
+extern "C" fn c_web_auth_pending() -> Ptr = "mb_host_web_auth_take_pending"
+extern "C" fn c_web_auth_start(url : Ptr, len : Int64, scheme : Ptr, n : Int64) -> Int = "pion_host_web_auth_start"
+extern "C" fn c_web_auth_take(error : Int) -> Ptr = "pion_host_web_auth_take"
 extern "C" fn c_bl_start(path : Ptr, path_len : Int64, done : Ptr, done_len : Int64) -> Int = "pion_host_bl_start"
 extern "C" fn c_bl_port(id : Int) -> Int = "mb_host_browser_login_port"
 extern "C" fn c_bl_open(id : Int, url : Ptr, url_len : Int64) -> Int = "pion_host_bl_open"
@@ -2014,6 +2018,13 @@ fn drawn_pixels_of(
   }
   unsafe { c_drawn_pixels_of(array_data_ptr(inst), count, r, g, b, scale, w, h, array_data_ptr(out), out.length()) } == 1
 }
+
+fn app_scheme() -> String { unsafe { take_c_str(c_app_scheme()) } }
+fn web_auth_pending() -> String { unsafe { take_c_str(c_web_auth_pending()) } }
+fn web_auth_start(url : String, scheme : String) -> Int {
+  unsafe { c_web_auth_start(str_data_ptr(url), url.length().to_int64(), str_data_ptr(scheme), scheme.length().to_int64()) }
+}
+fn web_auth_take(error : Int) -> String { unsafe { take_c_str(c_web_auth_take(error)) } }
 
 fn bl_start(path : String, done : String) -> Int {
   unsafe { c_bl_start(str_data_ptr(path), path.length().to_int64(), str_data_ptr(done), done.length().to_int64()) }

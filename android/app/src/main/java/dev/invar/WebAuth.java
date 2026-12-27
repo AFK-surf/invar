@@ -3,6 +3,7 @@ package dev.invar;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The system's browser session on Android (an app's engine's web_auth, an app's core; iOS's
@@ -17,12 +18,13 @@ import android.net.Uri;
 final class WebAuth {
     /** A session's page is out, its end not told yet. */
     private static volatile boolean waiting;
-    /** Monotonic generation of {@link #open(String)} to ignore stale async launches and failures. */
+    /** Monotonic generation of {@link #open(String, long)} to ignore stale async launches and failures. */
     private static volatile int gen;
     /** The app has left the front since (the tab came over it): its coming back without the way back is giving up. */
     private static boolean left;
     /** Cold-start OAuth callback URL buffered once (never logged or sent to system channel/tape) until taken. */
-    private static volatile String pendingCallback;
+    private static final AtomicReference<String> pendingCallback = new AtomicReference<>();
+    private static long activeSeq;
 
     private WebAuth() {}
 
@@ -38,18 +40,22 @@ final class WebAuth {
     }
 
     /** Opens `url` in a Custom Tab (the system's browser where none takes one): false when nothing took it. */
-    static boolean open(String url) {
-        Host.main.post(() -> {
+    static boolean open(String url, long seq) {
+        if (UrlParts.httpHost(url) == null) return false;
+        return Host.main.post(() -> {
+            // A replacement (including one started by a cancellation callback) may post first.
+            if (seq <= activeSeq) return;
+            activeSeq = seq;
             // (one under way was given up for this one by the host: android_host.c mb_host_web_auth)
             int myGen = ++gen;
             waiting = true;
             left = false;
-            pendingCallback = null;
+            pendingCallback.set(null);
             java.util.function.BooleanSupplier stillWanted = () -> waiting && gen == myGen;
             Runnable failed = () -> {
                 if (!waiting || gen != myGen) return;
                 waiting = false;
-                Native.webAuthBack(null, "no browser here to open the page");
+                Native.webAuthBack(seq, null, "no browser here to open the page");
                 Host.requestFrame();
             };
             if (!BrowserLogin.openTab(url, failed, stillWanted)) {
@@ -58,11 +64,10 @@ final class WebAuth {
                 String msg = Host.activity == null
                         ? "no browser here to open the page"
                         : "could not open browser right now";
-                Native.webAuthBack(null, msg);
+                Native.webAuthBack(seq, null, msg);
                 Host.requestFrame();
             }
         });
-        return true;
     }
 
     /** MainActivity paused: the tab over it, or the person elsewhere. */
@@ -86,7 +91,7 @@ final class WebAuth {
             // The process was killed while the user was in the browser and cold-started on the callback intent:
             // stash the callback URL in memory (never log its code/query or broadcast via system channel/tape)
             // so the engine can consume it once via mb_host_web_auth_take_pending().
-            pendingCallback = url;
+            pendingCallback.set(url);
             Host.log("web auth: buffered cold-start callback");
             Host.requestFrame();
             return true;
@@ -94,16 +99,14 @@ final class WebAuth {
         waiting = false;
         gen++;
         Host.log("web auth: back from the browser");
-        Native.webAuthBack(url, null);
+        Native.webAuthBack(activeSeq, url, null);
         Host.requestFrame();
         return true;
     }
 
     /** Consumes and returns a buffered cold-start OAuth callback URL once (null when none). */
-    static synchronized String takePending() {
-        String url = pendingCallback;
-        pendingCallback = null;
-        return url;
+    static String takePending() {
+        return pendingCallback.getAndSet(null);
     }
 
     /** MainActivity resumed: back in the app without the browser having come back is the session given up. */
@@ -112,7 +115,7 @@ final class WebAuth {
         waiting = false;
         gen++;
         Host.log("web auth: back in the app without signing in");
-        Native.webAuthBack(null, "cancelled");
+        Native.webAuthBack(activeSeq, null, "cancelled");
         Host.requestFrame();
     }
 }

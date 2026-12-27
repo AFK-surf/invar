@@ -288,6 +288,11 @@ pub struct Host {
   pub mut ref_text : (String, Double, Int, Int, Double, Double, Int, FixedArray[Double]) -> Unit
   pub mut ref_end : (String) -> Bool
   pub mut ref_frame : (String) -> Bool
+  pub mut app_scheme : () -> String
+  pub mut web_auth_pending : () -> String
+  pub mut web_auth_start : (String, String) -> Int
+  // Take the current URL (0) or error (1), empty while absent.
+  pub mut web_auth_take : (Int) -> String
   pub mut bl_start : (String, String) -> Int
   pub mut bl_port : (Int) -> Int
   pub mut bl_open : (Int, String) -> Int
@@ -741,6 +746,10 @@ pub fn Host::noop() -> Host {
     ref_text: fn(_, _, _, _, _, _, _, _) { () },
     ref_end: local_false_string,
     ref_frame: local_false_string,
+    app_scheme: local_empty,
+    web_auth_pending: local_empty,
+    web_auth_start: local_zero_string_string,
+    web_auth_take: local_empty_int,
     bl_start: local_zero_string_string,
     bl_port: local_zero_int,
     bl_open: local_zero_int_string,
