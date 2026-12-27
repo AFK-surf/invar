@@ -65,35 +65,64 @@ fn TdPic::new(s : Int) -> TdPic {
   TdPic::{ s, w: td_w * s, h: td_h * s, px: FixedArray::make(n, 0L), all: FixedArray::make(n, true), groups: Map::new(), drawn: Map::new(), taken: Map::new(), times: Map::new(), bound: 0, with: FixedArray::make(0, 0L), under: [], through: false }
 }
 
-/// What the rounded cut of radii at `r`, smoothness at `sm`, box at `b` of `a` leaves of the pixel whose middle is at
-/// `x`, `y` (sixteenths), the edges of its box `bits` says moved by `mx` `my`: 0 all of it, 1 none, else what of a corner
-/// it is.
-fn td_round(a : FixedArray[Float], r : Int, sm : Int, b : Int, x : Int, y : Int, bits : Int, mx : Int, my : Int) -> Int64 {
+/// The rounded cut of radii at `r`, smoothness at `sm`, box at `b` of `a`, the edges of its box `bits` says moved by `mx`
+/// `my`, read once for all the pixels it is asked of: none where it cuts nothing.
+struct TdRound {
+  /// Whether it leaves what is inside it, or what is out of it.
+  holds : Bool
+  x0 : Int
+  y0 : Int
+  x1 : Int
+  y1 : Int
+  /// How far each corner reaches (from the top left on, the way round), and its radius and smoothness.
+  reach : FixedArray[Int]
+  rad : FixedArray[Int64]
+  smooth : FixedArray[Int64]
+}
+
+fn TdRound::of(a : FixedArray[Float], r : Int, sm : Int, b : Int, bits : Int, mx : Int, my : Int) -> Option[TdRound] {
   let most = dmax(dmax(a[r].to_double(), a[r + 1].to_double()), dmax(a[r + 2].to_double(), a[r + 3].to_double()))
   let least = dmin(dmin(a[r].to_double(), a[r + 1].to_double()), dmin(a[r + 2].to_double(), a[r + 3].to_double()))
   if most <= 0.0 && least >= 0.0 {
-    return 0L
+    return None
   }
-  let x0 = td_16(a[b]) + (if (bits & 1) != 0 { mx } else { 0 })
-  let y0 = td_16(a[b + 1]) + (if (bits & 2) != 0 { my } else { 0 })
-  let x1 = td_16(a[b + 2]) + (if (bits & 4) != 0 { mx } else { 0 })
-  let y1 = td_16(a[b + 3]) + (if (bits & 8) != 0 { my } else { 0 })
-  let inside = x >= x0 && x < x1 && y >= y0 && y < y1
-  if most > 0.0 && !inside {
+  let reach = FixedArray::make(4, 0)
+  let rad = FixedArray::make(4, 0L)
+  let smooth = FixedArray::make(4, 0L)
+  for c in 0..<4 {
+    let s = a[sm + c].to_double()
+    reach[c] = (a[r + c].to_double().abs() * 16.0 * (if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 })).to_int()
+    rad[c] = a[r + c].reinterpret_as_int().to_int64()
+    smooth[c] = a[sm + c].reinterpret_as_int().to_int64()
+  }
+  Some(TdRound::{
+    holds: most > 0.0,
+    x0: td_16(a[b]) + (if (bits & 1) != 0 { mx } else { 0 }),
+    y0: td_16(a[b + 1]) + (if (bits & 2) != 0 { my } else { 0 }),
+    x1: td_16(a[b + 2]) + (if (bits & 4) != 0 { mx } else { 0 }),
+    y1: td_16(a[b + 3]) + (if (bits & 8) != 0 { my } else { 0 }),
+    reach,
+    rad,
+    smooth,
+  })
+}
+
+/// What it leaves of the pixel whose middle is at `x`, `y` (sixteenths): 0 all of it, 1 none, else what of a corner it is.
+fn TdRound::at(self : TdRound, x : Int, y : Int) -> Int64 {
+  let inside = x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+  if self.holds && !inside {
     return 1L
   }
-  // (from the top left on, the way round)
-  for c in 0..<4 {
-    let rad = a[r + c].to_double().abs()
-    let smooth = a[sm + c].to_double()
-    let reach = (rad * 16.0 * (if smooth < 0.0 { 1.0 } else if smooth >= 1.0 { 1.25 } else { 1.75 })).to_int()
-    let dx = if c == 0 || c == 3 { x - x0 } else { x1 - x }
-    let dy = if c < 2 { y - y0 } else { y1 - y }
-    if inside && dx < reach && dy < reach {
-      return td_mix(td_mix(dx.to_int64() * 65536L + dy.to_int64(), a[r + c].reinterpret_as_int().to_int64()), a[sm + c].reinterpret_as_int().to_int64()) | 2L
+  if inside {
+    for c in 0..<4 {
+      let dx = if c == 0 || c == 3 { x - self.x0 } else { self.x1 - x }
+      let dy = if c < 2 { y - self.y0 } else { self.y1 - y }
+      if dx < self.reach[c] && dy < self.reach[c] {
+        return td_mix(td_mix(dx.to_int64() * 65536L + dy.to_int64(), self.rad[c]), self.smooth[c]) | 2L
+      }
     }
   }
-  if most > 0.0 || !inside { 0L } else { 1L }
+  if self.holds || !inside { 0L } else { 1L }
 }
 
 /// Where a unit is drawn: moved by `mx`, `my` (sixteenths), cut also to `x0` to `y1`, and faded out by `faded` with all of
@@ -270,8 +299,25 @@ fn TdPic::unit(self : TdPic, a : FixedArray[Float], k : Int, bits : Int, at : Td
   let over = flat && a[o + 11] == f1 && at.faded <= f0
   let taken = self.with
   let fades = a[o + 53] != f0 || a[o + 55] != f0 || a[o + 57] != f0 || a[o + 59] != f0
-  let far = self.far(a, o)
+  let first = TdRound::of(a, o + 24, o + 28, o + 60, bits >> 14, at.mx, at.my)
+  let outer = TdRound::of(a, o + 44, o + 48, o + 40, bits >> 4, at.mx, at.my)
   let step = 16 / self.s
+  let px = self.px
+  if !glass && !fades && first is None && outer is None {
+    // (cut by nothing but its box: every pixel of it is on it whole)
+    for py in py0..<py1 {
+      let line = py * self.w
+      let down = (py * step + step / 2 - y).to_int64()
+      for i in (line + px0)..<(line + px1) {
+        if mask[i] {
+          let h = if flat { look } else { td_mix(look, ((i - line) * step + step / 2 - x).to_int64() * 65536L + down) }
+          px[i] = if over { h } else { td_mix(px[i], h) }
+        }
+      }
+    }
+    return
+  }
+  let far = self.far(a, o)
   for py in py0..<py1 {
     for qx in px0..<px1 {
       let i = py * self.w + qx
@@ -282,8 +328,8 @@ fn TdPic::unit(self : TdPic, a : FixedArray[Float], k : Int, bits : Int, at : Td
       let cy = py * step + step / 2
       let mut h = if flat { look } else { td_mix(look, (cx - x).to_int64() * 65536L + (cy - y).to_int64()) }
       let mut part = false
-      let first = td_round(a, o + 24, o + 28, o + 60, cx, cy, bits >> 14, at.mx, at.my)
-      let outer = td_round(a, o + 44, o + 48, o + 40, cx, cy, bits >> 4, at.mx, at.my)
+      let first = match first { Some(cut) => cut.at(cx, cy), None => 0L }
+      let outer = match outer { Some(cut) => cut.at(cx, cy), None => 0L }
       if first == 1L || outer == 1L {
         continue
       }
@@ -307,12 +353,12 @@ fn TdPic::unit(self : TdPic, a : FixedArray[Float], k : Int, bits : Int, at : Td
         }
         if gone { continue }
       }
-      let mut under = self.px[i]
+      let mut under = px[i]
       if glass {
         under = 0L
         for e in 0..<5 { under = td_mix(under, self.beside(taken, qx, py, e, far)) }
       }
-      self.px[i] = if over && !part { h } else { td_mix(under, h) }
+      px[i] = if over && !part { h } else { td_mix(under, h) }
     }
   }
 }

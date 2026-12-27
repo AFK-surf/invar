@@ -184,7 +184,7 @@ class RetiredAppKeys(unittest.TestCase):
 
     def run_cli_audit(self, target):
         r = subprocess.run(
-            [sys.executable, os.path.join(HERE, "invar"), "audit", "--no-reactive", "--json", target],
+            [sys.executable, os.environ.get("INVAR_RUN") or os.path.join(HERE, "invar"), "audit", "--no-reactive", "--json", target],
             capture_output=True,
             text=True,
         )

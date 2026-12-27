@@ -22,6 +22,8 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INVAR_CLI = os.path.join(HERE, "invar")
+# How the tests start it: test-invar-cli.sh hands them a wrapper that runs it from bytecode it keeps.
+INVAR_RUN = os.environ.get("INVAR_RUN") or INVAR_CLI
 CODES = (
     "INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL",
     "INVAR_E020_BYPASSED_NATIVE_GLUE",
@@ -635,7 +637,7 @@ class GlassGate(unittest.TestCase):
             raw = {}
             desk_done = False
             desk_proc = subprocess.Popen(
-                [sys.executable, INVAR_CLI, "audit", "--json", desk.root],
+                [sys.executable, INVAR_RUN, "audit", "--json", desk.root],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:
@@ -737,7 +739,7 @@ class Cli(unittest.TestCase):
                 f.write('[package]\nname = "invar_copy"\nversion = "0.1.0"\n')
             with open(os.path.join(copy, "packages", "host", "native", "net.m"), "w") as f:
                 f.write("NSURLSession *s; void mb_post(void);\n")
-            base = [sys.executable, INVAR_CLI, "audit", "--no-reactive", "--json"]
+            base = [sys.executable, INVAR_RUN, "audit", "--no-reactive", "--json"]
             precomputed_audit = os.environ.get("INVAR_CLI_TEST_AUDIT_JSON", "")
             use_precomputed = bool(precomputed_audit and os.path.isfile(precomputed_audit))
             cli_targets = [("app", [app.root]), ("copy", [copy])]
