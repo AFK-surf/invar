@@ -318,6 +318,32 @@ int main(void) {
     CHECK(mb_ime_over_pt(0, 874.0, 34.0, 546.0, -1.0) == 294.0);
     CHECK(mb_ime_over_pt(0, 874.0, 34.0, 850.0, -1.0) == 0.0);
     CHECK(mb_ime_over_pt(0, 874.0, 34.0, 840.0, -1.0) == 0.0);
+
+    // 18. The keyboard's top followed through its motion (`mb_ime_top_pt`). The screen turned upright with the keyboard
+    // up, as iOS 27.0 moves the mark: at rest on the side, sent away with the screen, then up to the keyboard's new
+    // height while it is still shown moving by the first two. No higher than it was on the side.
+    double highest = 0.0;
+    CHECK(mb_ime_top_pt(178.0, 178.0, NO, &highest) == 178.0);
+    CHECK(mb_ime_top_pt(184.7, 874.0, YES, &highest) == 184.7);
+    CHECK(mb_ime_top_pt(-99.1, 580.0, YES, &highest) == 178.0);
+    CHECK(mb_ime_top_pt(165.4, 580.0, YES, &highest) == 178.0);
+    CHECK(mb_ime_top_pt(231.5, 580.0, YES, &highest) == 231.5);
+    CHECK(mb_ime_top_pt(580.0, 580.0, NO, &highest) == 580.0);
+    // Where it was before it last rested no longer counts.
+    CHECK(mb_ime_top_pt(400.0, 874.0, YES, &highest) == 580.0);
+    CHECK(mb_ime_top_pt(874.0, 874.0, NO, &highest) == 874.0);
+    // Up, turned back on the way, and down: where the system draws it.
+    CHECK(mb_ime_top_pt(874.0, 546.0, YES, &highest) == 874.0);
+    CHECK(mb_ime_top_pt(700.0, 546.0, YES, &highest) == 700.0);
+    CHECK(mb_ime_top_pt(650.0, 874.0, YES, &highest) == 650.0);
+    CHECK(mb_ime_top_pt(800.0, 874.0, YES, &highest) == 800.0);
+    // Higher while it is up (a taller keyboard).
+    CHECK(mb_ime_top_pt(546.0, 546.0, NO, &highest) == 546.0);
+    CHECK(mb_ime_top_pt(520.0, 500.0, YES, &highest) == 520.0);
+    CHECK(mb_ime_top_pt(500.0, 500.0, YES, &highest) == 500.0);
+    // Made lower or higher at once, not animated: there, though still shown where it was.
+    CHECK(mb_ime_top_pt(500.0, 834.0, NO, &highest) == 834.0);
+    CHECK(mb_ime_top_pt(834.0, 562.0, NO, &highest) == 562.0);
   }
   if (!failed) printf("ios_ime: ok\n");
   return failed;

@@ -157,6 +157,17 @@ static inline BOOL mb_ime_should_blur_on_keyboard_hide(id<MBImeView> v, BOOL isL
   return CGRectGetMinY(endInRoot) >= CGRectGetMaxY(rootBounds) - 1.0;
 }
 
+// The soft keyboard's top in this frame of its motion, in points, by the mark held at it: `shown` where the system
+// draws the mark, `sent` where it is going. Once not `moving` it is where it was sent, though put there not animated it
+// may still be shown where it was. On its way it is never above where it last rested and everywhere it was sent since,
+// the highest of which `*highest` keeps: the screen turned upright, the system moves the mark with the screen and away,
+// both animated, and then up again to the keyboard's new height, not animated. What these come to went above the screen
+// on the way (seen on iOS 27.0), and for 0.1 s the app had next to no room.
+static inline double mb_ime_top_pt(double shown, double sent, BOOL moving, double *highest) {
+  if (!moving || sent < *highest) *highest = sent;
+  return moving && shown > *highest ? shown : *highest;
+}
+
 // Soft-keyboard overlap over the host view's bottom edge, in points, the keyboard's top at `topY`.
 // - In edge-to-edge mode (`edge != 0`), the view extends all the way to the window bottom
 //   (`rootHeight`), so overlap is measured directly from `rootHeight` without subtracting
