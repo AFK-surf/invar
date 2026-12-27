@@ -17624,6 +17624,10 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
           _ => ()
         }
       }
+      // (a field in which nothing is to be typed any more lets go of what it composes here: what says so may go with it)
+      if tree_fields.get(n) is Some(tf) && tf.st.marked != "" && tree_field_shut_st(tf.st) {
+        c.ime_orphans_owed.push(tf.st.drop_orphan_composing())
+      }
       c.remember_tab(k)
       doc_surface_hook_focus_went(k)
       c.focus = 0

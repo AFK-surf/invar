@@ -1,5 +1,5 @@
-// packages/host/native/ios_ime.h tests: iOS IME responder gating, marked-text teardown on blur and on the field's let go, and idle
-// resign guards.
+// packages/host/native/ios_ime.h tests: iOS IME responder gating, marked-text teardown on blur, on the field's let go and on
+// another field's session, and idle resign guards.
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m -framework Foundation \
 //     -framework CoreGraphics -o target/ios_ime_test && target/ios_ime_test
 #import <Foundation/Foundation.h>
@@ -26,6 +26,7 @@
 
 @interface FakeImeView : NSObject <MBImeView>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
@@ -123,6 +124,31 @@ int main(void) {
                                                   @"selectionDidChange" ]]));
       [s.delegate.events removeAllObjects];
       mb_ime_let_go(s);  // nothing marked: nothing told
+      CHECK(s.delegate.events.count == 0);
+    }
+
+    // 0c. The keys another field's while a word is composed (another session: ime_field_session): the view stays active
+    // from the one to the other, so set_ime alone keeps the composition and the keyboard goes on with it in the next
+    // field. The session told first, what was composed is let go of and the next field's words come.
+    {
+      FakeImeView *s = [FakeImeView new];
+      mb_ime_field_session(s, 1);
+      mb_ime_set(s, YES, CGRectZero, @"hello ", 6, 6);
+      s.doc = @"hello ni";
+      s.marked = NSMakeRange(6, 2);
+      s.sel = NSMakeRange(8, 0);
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 1);  // told again as it is: kept
+      CHECK(NSEqualRanges(s.marked, NSMakeRange(6, 2)) && s.delegate.events.count == 0);
+      mb_ime_field_session(s, 2);
+      CHECK(s.marked.location == NSNotFound);
+      mb_ime_set(s, YES, CGRectZero, @"two", 3, 3);
+      CHECK([s.doc isEqualToString:@"two"] && NSEqualRanges(s.sel, NSMakeRange(3, 0)));
+      CHECK(s.marked.location == NSNotFound && s.isFirstResponder && s.becomeCalls == 1);
+      CHECK(([s.delegate.events isEqualToArray:@[ @"textWillChange", @"textDidChange", @"textWillChange",
+                                                  @"textDidChange" ]]));
+      [s.delegate.events removeAllObjects];
+      mb_ime_field_session(s, 3);  // nothing composed: nothing told
       CHECK(s.delegate.events.count == 0);
     }
 

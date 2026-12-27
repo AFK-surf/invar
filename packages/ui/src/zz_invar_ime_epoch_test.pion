@@ -892,7 +892,7 @@ test "ime causal epoch: a composing Field moved onto a new tree node keeps its s
   t.dispose()
 }
 
-test "ime causal epoch: a session ended or begun anew lets go of what the field left still shows as composed" {
+test "ime causal epoch: a session ended or begun anew leaves nothing composed in the field left: put in as words, a secret's let go of" {
   let a = Field::new(text="甲")
   let b = Field::new(text="乙")
   let t = Tester::tree(fn(r : view::View) {
@@ -913,23 +913,23 @@ test "ime causal epoch: a session ended or begun anew lets go of what the field 
   let stop = signals::effect(fn() { composing_seen.push(a.composing()) })
   b.focus()
   debug_assert(t.ime_field_session() > e1, "B's session another")
-  debug_assert(a.st.marked == "" && !a.composing() && a.text() == "甲", "A left composing nothing: \{a.st.marked}")
+  debug_assert(a.st.marked == "" && !a.composing() && a.text() == "甲yc", "A left composing nothing, yc its words: \{a.text()}")
   debug_assert(composing_seen.length() == 2 && !composing_seen[1], "A's readers told it no longer composes")
   stop()
   t.frame()
-  debug_assert(!iet_drawn(t).contains("yc"), "yc no longer drawn: \{iet_drawn(t)}")
+  debug_assert(iet_drawn(t).contains("甲yc"), "yc drawn among them: \{iet_drawn(t)}")
   // 2. the focus let go
   t.compose("zz")
   debug_assert(b.st.marked == "zz", "B composes zz")
   b.let_go()
   debug_assert(t.ime_field_session() == 0, "session ended")
-  debug_assert(b.st.marked == "" && b.text() == "乙", "B left composing nothing: \{b.st.marked}")
+  debug_assert(b.st.marked == "" && b.text() == "乙zz", "B left composing nothing, zz its words: \{b.text()}")
   // 3. to a key catcher
   a.focus()
   t.compose("kc")
   g().catch_keys("term", true)
   debug_assert(t.ime_field_session() < 0, "the catcher's session")
-  debug_assert(a.st.marked == "" && a.text() == "甲", "A left for the catcher composing nothing")
+  debug_assert(a.st.marked == "" && a.text() == "甲yckc", "A left for the catcher composing nothing, kc its words: \{a.text()}")
   g().catch_keys("term", false)
   // 4. its secret changed
   a.focus()
@@ -938,7 +938,7 @@ test "ime causal epoch: a session ended or begun anew lets go of what the field 
   a.st.secret = true
   g().sync_ime()
   debug_assert(t.ime_field_session() > e4, "secret begins another session")
-  debug_assert(a.st.marked == "" && a.text() == "甲", "nothing composed kept over the secret's session")
+  debug_assert(a.st.marked == "" && a.text() == "甲yckc", "nothing composed kept over the secret's session, nor put in")
   a.st.secret = false
   g().sync_ime()
   // 5. the app's own composing on the same field kept through the session its edit begins
@@ -982,7 +982,7 @@ test "ime causal epoch: a reader of the field left composing that moves the focu
   // C the focus as it is told A composes nothing)
   k.set(1)
   t.frame()
-  debug_assert(a.st.marked == "" && !a.composing(), "A left composing nothing")
+  debug_assert(a.st.marked == "" && !a.composing() && a.text() == "甲yc", "A left composing nothing, yc its words: \{a.text()}")
   debug_assert(c.focused(), "C has the focus")
   debug_assert(t.ime_field_session() > 0, "C's session kept, got \{t.ime_field_session()}")
   debug_assert(t.fake.ime_active, "the input method active for C")

@@ -937,6 +937,9 @@ pub struct Tree {
   rows_named : collections::OrderedMap[Int, (NodeId, () -> Int, () -> Int)]
   in_hand_nodes : collections::OrderedSet[Int]
   muted_icons : collections::OrderedSet[Int]
+  // (what says whether a node takes presses, by its index, where what it holds is off with it (Tree::is_off): let go of as
+  // its binding stops, so before the index is another node's)
+  presses_by : collections::OrderedMap[Int, () -> Bool]
   rows_order_by_number : collections::OrderedMap[Int, (Int, (Int) -> Option[Int])]
   carried : collections::OrderedMap[Int, (Int, Array[CarryEntry])]
   words_edges : collections::OrderedMap[Int, (Int, (Double, Int64))]
@@ -1695,6 +1698,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rows_named: collections::ordered_map_new(),
     in_hand_nodes: collections::ordered_set_new(),
     muted_icons: collections::ordered_set_new(),
+    presses_by: collections::ordered_map_new(),
     rows_order_by_number: collections::ordered_map_new(),
     carried: collections::ordered_map_new(),
     words_edges: collections::ordered_map_new(),
@@ -3311,6 +3315,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.rows_named.clear()
   self.in_hand_nodes.clear()
   self.muted_icons.clear()
+  self.presses_by.clear()
   self.rows_order_by_number.clear()
   self.carried.clear()
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
@@ -10190,7 +10195,7 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
 /// (View::says) as a control (a button, a checkbox, an option) is a control that is off: a press, a hold, a menu asked and
 /// the pointer on it are nobody's under it, only what holds it takes them; what scrolls under it still scrolls.
 /// With `keeps`, disabling a group leaves focus on a child that opted in with `focusable(keeps=true)`.
-/// The whole group still rejects input.
+/// The whole group still rejects input, and what it holds is off (Tree::is_off).
 pub fn View::presses(self : View, into on : Live[Bool], keeps~ : Bool = false) -> View {
   // (whether it takes input is the logic's: said at the moment it changes, as a structure's change is, a finger held on
   // it or in it let go of then; said anew, what was said before let go of, as any property's binding is)
@@ -10200,6 +10205,9 @@ pub fn View::presses(self : View, into on : Live[Bool], keeps~ : Bool = false) -
     return self
   }
   n.prop_stop(self.tree, Prop::Presses.ord())
+  // (whether what it holds is off with it: Tree::is_off)
+  let whole = keeps || n.interact.input.bit(input_typed_in)
+  if n.interact.input.bit(input_off_group) != whole { n.set_input_bit(input_off_group, whole) }
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     if n.inert() == !on {
@@ -10229,10 +10237,32 @@ pub fn View::presses(self : View, into on : Live[Bool], keeps~ : Bool = false) -
     Live::Is(v) => set(v)
     Live::By(f) =>
     self.owning(fn() {
+      if whole { self.tree.presses_by.set(self.at, f) }
       let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) })
-      n.prop_set(Prop::Presses.ord(), stop)
+      n.prop_set(Prop::Presses.ord(), if whole {
+        fn() {
+          self.tree.presses_by.remove(self.at)
+          stop()
+        }
+      } else {
+        stop
+      })
     })
   }
+  self
+}
+
+///|
+/// What is typed goes in it (a field of words) or in one it holds that it is the control of: where it takes no press
+/// (View::presses, said after this) it is off, and what it holds with it (Tree::is_off), not only out of reach as what a
+/// covered page holds is.
+pub fn View::typed_in(self : View) -> View {
+  guard self.live() is Some(n) else { return self }
+  if !self.mark_structure_own(n) {
+    self.slot_said("View::typed_in", "")
+    return self
+  }
+  n.set_input_bit(input_typed_in, true)
   self
 }
 
@@ -18753,6 +18783,29 @@ fn Tree::pressless_own_at(self : Tree, at : Int, wait_layout~ : Bool = false) ->
       return true
     }
     i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
+/// Whether node `id` is off: a control said to take no press (View::presses), or one in a group that is disabled (its
+/// `keeps`) or in the control it is typed in by (View::typed_in). Not one that only takes none by what holds it being
+/// covered, closing or leaving, or by a modal layer over it: Tree::takes_presses says those too. For a group, a field and
+/// its control as what says so is now, in the batch that changes it too.
+pub fn Tree::is_off(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let mut i = id.at
+  while i >= 0 {
+    let n = self.nodes[i]
+    let off = match self.presses_by.get(i) {
+      // (in the tree's room, as its binding reads it: Tree::structured_by)
+      Some(on) => !with_tree_room(self.room, fn() { signals::untracked(on) })
+      Option::None => n.inert() && (i == id.at || n.interact.input.bit(input_off_group))
+    }
+    if off {
+      return true
+    }
+    i = n.parent()
   }
   false
 }

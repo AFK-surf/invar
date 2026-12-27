@@ -103,3 +103,130 @@ test "revoking retention on the group or the stop releases focus even if input s
     t.dispose()
   }
 }
+
+test "off is a control said to take no press and all of a group that is disabled, not what is covered, leaving or under a modal layer" {
+  let group_on = signals::signal(true)
+  let part_on = signals::signal(true)
+  let page_on = signals::signal(true)
+  let modal = signals::signal(false)
+  let shown = signals::signal(true)
+  let nodes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.show(fn() { shown.get() }, fn(page) {
+      page.presses(page_on)
+      page.box(fn(group) {
+        group.presses(group_on, keeps=true)
+        nodes.push(group)
+        group.box(fn(row) { nodes.push(row.box(fn(part) { part.presses(part_on) |> ignore })) }) |> ignore
+      })
+      |> ignore
+    })
+    root.show(fn() { modal.get() }, fn(m) { m.over(true).modal(true) |> ignore })
+  })
+  let (group, part) = (nodes[0], nodes[1])
+  let has = fn(now : (Bool, Bool, Bool), what : String) {
+    let have = (t.is_off(group.id()), t.is_off(part.id()), t.takes_presses(part.id()))
+    debug_assert(have == now, "\{what}: group off \{have.0}, part off \{have.1}, part pressed \{have.2}")
+  }
+  t.frame(200.0, 100.0, now=0.0)
+  has((false, false, true), "all in use")
+  part_on.set(false)
+  has((false, true, false), "a control that is off")
+  part_on.set(true)
+  group_on.set(false)
+  has((true, true, false), "a group that is disabled")
+  group.presses(false)
+  has((true, false, false), "a part of the page that takes no press, no more a group that is disabled")
+  group.presses(false, keeps=true)
+  has((true, true, false), "and again disabled")
+  group.presses(false)
+  has((true, false, false), "and again no more")
+  group.presses(true, keeps=true)
+  has((false, false, true), "in use again")
+  page_on.set(false)
+  has((false, false, false), "its page covered")
+  page_on.set(true)
+  modal.set(true)
+  t.frame(200.0, 100.0, now=1.0)
+  has((false, false, false), "under a modal layer")
+  modal.set(false)
+  t.frame(200.0, 100.0, now=2.0)
+  shown.set(false)
+  has((false, false, false), "gone")
+  t.dispose()
+}
+
+test "off is as what says so is now: a group, a control what is typed goes in and a field, in the batch that changes it too, and once it is said anew" {
+  let group_on = signals::signal(true)
+  let around_on = signals::signal(true)
+  let part_on = signals::signal(true)
+  let shown = signals::signal(true)
+  let nodes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(group) {
+      group.presses(fn() { group_on.get() }, keeps=true)
+      nodes.push(group)
+      group.show(fn() { shown.get() }, fn(around) {
+        nodes.push(around)
+        around.typed_in().presses(fn() { around_on.get() })
+        around.box(fn(part) {
+          nodes.push(part)
+          part.typed_in().presses(fn() { part_on.get() }) |> ignore
+        })
+        |> ignore
+      })
+    })
+    |> ignore
+  })
+  let (group, around, part) = (nodes[0], nodes[1], nodes[2])
+  let has = fn(now : (Bool, Bool, Bool), what : String) {
+    let have = (t.is_off(group.id()), t.is_off(around.id()), t.is_off(part.id()))
+    debug_assert(have == now, "\{what}: group off \{have.0}, control off \{have.1}, field off \{have.2}")
+  }
+  let turned = [(group_on, (true, true, true)), (around_on, (false, true, true)), (part_on, (false, false, true))]
+  for i, one in turned {
+    signals::start_batch()
+    has((false, false, false), "\{i}: in use")
+    one.0.set(false)
+    has(one.1, "\{i}: said off in a batch not done")
+    one.0.set(true)
+    has((false, false, false), "\{i}: and in use again in it")
+    one.0.set(false)
+    signals::end_batch()
+    has(one.1, "\{i}: off once it is done")
+    signals::start_batch()
+    one.0.set(true)
+    has((false, false, false), "\{i}: in use in the next")
+    signals::end_batch()
+    has((false, false, false), "\{i}: and once that is done")
+  }
+  around.presses(false)
+  has((false, true, true), "the control said off for good")
+  around.presses(true)
+  has((false, false, false), "and in use")
+  around_on.set(false)
+  has((false, false, false), "what it was said by before is not asked any more")
+  // (what is let go of leaves nothing of it to be asked of the node made in its place)
+  shown.set(false)
+  has((false, false, false), "gone")
+  around_on.set(true)
+  part_on.set(false)
+  shown.set(true)
+  debug_assert(nodes.length() == 5 && t.is_off(nodes[4].id()) && !t.is_off(nodes[3].id()), "made anew: the field off alone")
+  t.dispose()
+}
+
+test "off is asked in the room of its tree, as what says so is followed there" {
+  let nodes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(v) {
+      nodes.push(v)
+      v.typed_in().presses(fn() { current_tree_room() is Some(_) }) |> ignore
+    })
+    |> ignore
+  })
+  debug_assert(current_tree_room() is None, "no tree's room here")
+  debug_assert(!t.is_off(nodes[0].id()), "in use")
+  debug_assert(current_tree_room() is None, "nor after it was asked")
+  t.dispose()
+}

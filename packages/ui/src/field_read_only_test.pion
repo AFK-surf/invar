@@ -956,6 +956,7 @@ test "field_read_only: read_only_by dynamic switch clears mid-IME composing, can
   // Mounting a pre-composing Field directly into read_only=true clears marked without modifying text.
   let pre = Field::new(text="base")
   pre.st.marked = "draft"
+  pre.st.marked_ins_ranges = [(0, 5)]
   let pt = Tester::tree(fn(root : view::View) {
     field(root, pre, label="PreRO", read_only=true).width(200.0).height(36.0) |> ignore
   })

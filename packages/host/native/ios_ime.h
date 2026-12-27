@@ -12,6 +12,7 @@
 
 @protocol MBImeView <NSObject>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
@@ -45,6 +46,15 @@ static inline void mb_ime_let_go(id<MBImeView> v) {
   if (!v || v.marked.location == NSNotFound) return;
   NSString *doc = v.doc ?: @"";
   mb_ime_clear_marked(v, doc, mb_ime_clamp_sel(doc, (NSInteger)v.sel.location, (NSInteger)(v.sel.location + v.sel.length)));
+}
+
+// Another field than before takes what is typed (or a document, a key catcher, none; or the same one begun anew by the
+// app: ime_field_session), told before its words come (mb_ime_set). What was composed in the last one ends there, as on
+// the other hosts: the view stays active from the one to the other, and the keyboard went on composing it into the next.
+static inline void mb_ime_field_session(id<MBImeView> v, int32_t session) {
+  if (!v || v.imeFieldSession == session) return;
+  v.imeFieldSession = session;
+  mb_ime_let_go(v);
 }
 
 static inline BOOL mb_ime_can_become_first_responder(id<MBImeView> v) {

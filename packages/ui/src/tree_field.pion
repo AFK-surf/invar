@@ -146,6 +146,14 @@ fn tree_field_disabled_st(st : EditorState) -> Bool {
   }
 }
 
+///|
+/// Whether nothing is to be typed in the field of `st` as it is now: it is read only or off, by its own `disabled` or as
+/// its node or what holds it says so (Tree::is_off: how a component's field and a form's are disabled).
+fn tree_field_shut_st(st : EditorState) -> Bool {
+  guard st.tree_node is Some(id) && tree_fields.get(id) is Some(tf) && physical_equal(tf.st, st) else { return false }
+  tf.is_read_only() || tf.is_disabled() || tf.view.tree.is_off(id)
+}
+
 fn TreeField::is_read_only(self : TreeField) -> Bool {
   match self.ro {
     Some(f) => signals::untracked(f)
@@ -179,17 +187,13 @@ fn tree_field_read_only_st(st : EditorState) -> Bool {
 }
 
 fn tree_field_clear_composing_for_read_only(st : EditorState) -> Unit {
-  st.pending_edit_ops.clear()
-  st.comp_a = -1
-  st.comp_b = -1
+  st.edit_forgotten()
   st.floating = Option::None
   st.handle = false
   st.handle_on = false
   if st.marked != "" {
-    st.marked = ""
-    st.marked_caret = 0
-    st.marked_ins_ranges = []
-    st.let_go = true
+    // (a word that was there and is composed over, as Android's keyboard does, is no less there)
+    st.drop_composing_keep_committed() |> ignore
     st.typed = Option::None
     st.bump_app_edit()
     st.words_told()
@@ -315,6 +319,9 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). `read_only` /
 /// `read_only_by`: keeps the field focusable, scrollable, selectable, and copyable while blocking edits, IME, paste,
 /// cut, undo/redo, Enter, and `Action::SetText` (`read_only_by` takes precedence over `read_only` when provided).
+/// `disabled`: off as it is now, followed: it takes no press and no focus asked for, and nothing is typed in it. Left or
+/// gone with a word half typed in it, `read_only_by` and `disabled` are asked once more, though what it is shown by may
+/// have changed by then: they need an answer for that too.
 /// `tracking`: letter spacing in points, as a node's words' (view::Spacing::Points: added to each letter, half before it
 /// and half after, not made bigger with the system's size of words; below 0 closer), of its words, a secret's dots, its
 /// placeholder and what is composed alike (default 0; a value that is no number is 0). `tracking_by`: its letter spacing
@@ -395,6 +402,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // (its words the editor's, at the system's size of words whatever its node says (Ctx::editor_sizing): made where
     // words are as said, a check's tree says so, View::words_follow_system)
     f.words_follow_system("a field")
+    f.typed_in()
     // (one Field, one editor: held by another node still, it is told; an old view's editor given it then, Ctx::editor.
     // Given so, a fault (the boundary round it shows it), this field taking it over meanwhile. One that node no longer
     // shows (put by till its change is committed whole as what flies from it is (Tree::departs), leaving, laid out
@@ -683,9 +691,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
             }
             tf.redraw()
           } else {
-            st.pending_edit_ops.clear()
-            st.comp_a = -1
-            st.comp_b = -1
+            st.edit_forgotten()
             if c.focus == said && !tf.is_disabled() {
               st.blink0 = view_moment()
               c.sync_ime()

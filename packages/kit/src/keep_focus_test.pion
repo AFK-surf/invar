@@ -218,6 +218,55 @@ test "disabled text field: finish editing and discard preedit on the field or it
   }
 }
 
+test "disabled text field: what is half typed in it is not put in, whatever disables it and moves the focus on in one press" {
+  let wrong : Array[String] = []
+  for kind in ["field", "fieldset", "form", "a control round it"] {
+    for goes_on in ["", "the next field", "none"] {
+      let off = signals::signal(false)
+      let fld = ui::Field::new(text="hi")
+      let next = ui::Field::new()
+      let told : Array[String] = []
+      let act = signals::ref_new(fn() { })
+      let t = ui::Tester::tree(fn(root) {
+        headless::button(root, fn() { "Send" }, fn(_) { (act.v)() }, fn(v, _) { v.fixed(100.0, 30.0) |> ignore }) |> ignore
+        headless::form(root, fn() { "Settings" }, fn(_) { () }, fn(form, _) {
+          headless::fieldset(form, fn() { "Account" }, fn(row, _) {
+            let made = fn(v : view::View) -> view::View { ui::field(v, fld, max_lines=1, label="Name", edited=fn(words) { told.push(words) }) }
+            let tf = headless::TextField::new(fn() { "Name" }, disabled=fn() { (kind == "field" || kind == "a control round it") && off.get() })
+            if kind == "a control round it" {
+              tf.control(row, fn(v, _) { v.width(200.0).height(30.0); made(v) |> ignore }) |> ignore
+            } else {
+              tf.control(made(row), fn(_, _) { () }, in_node=true) |> ignore
+            }
+          }, disabled=fn() { kind == "fieldset" && off.get() }) |> ignore
+        }, disabled=fn() { kind == "form" && off.get() }) |> ignore
+        ui::field(root, next, max_lines=1, label="Next") |> ignore
+      })
+      t.frames(2)
+      fld.focus()
+      t.compose("ni")
+      debug_assert(fld.composing(), "composing")
+      told.clear()
+      if goes_on == "" {
+        off.set(true)
+      } else {
+        act.v = fn() {
+          off.set(true)
+          if goes_on == "none" { fld.let_go() } else { next.focus() }
+        }
+        t.tap(50.0, 15.0)
+        debug_assert(off.untracked() && next.focused() == (goes_on == "the next field"), "\{kind}: the button pressed")
+      }
+      t.frames(2)
+      if fld.text() != "hi" || fld.composing() || !told.is_empty() {
+        wrong.push("\{kind}, \{if goes_on == "" { "disabled" } else { "the focus to " + goes_on }}: \{fld.text()}, told \{told.length()} times")
+      }
+      t.dispose()
+    }
+  }
+  debug_assert(wrong.is_empty(), wrong.join("; "))
+}
+
 test "disabled focus: an enabled calendar moves its only Tab stop when the date changes" {
   let first = headless_core::CalDate::new(2026, 6, 15)
   let next = headless_core::CalDate::new(2026, 6, 16)

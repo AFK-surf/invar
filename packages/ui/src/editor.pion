@@ -1219,27 +1219,75 @@ pub fn words_changed(was : String, now : String) -> (Int, Int, Int) {
 }
 
 ///|
+/// A field that composes no more, its host's session ended or another (Ctx::ime_session_leaving), what reads it not told
+/// yet (ComposingLeft::told). `was`: where what it composed was put in as words, the field before that (its words, its
+/// anchor and caret, its spans) and the spans that went for it; none where it was let go of.
+struct ComposingLeft {
+  st : EditorState
+  was : Option[(String, Int, Int, Array[AtomicSpan], Array[AtomicSpan])]
+}
+
+///|
+/// Whether what is typed in it is a secret, said so or by its keyboard (its input method's action).
+fn EditorState::is_secret(self : EditorState) -> Bool {
+  self.secret || self.ime_action == hostapi::ime_action_secret
+}
+
+///|
+/// What the host had begun to say of an edit (text_edit_op, text_composing) forgotten: the words that end it
+/// (text_state) do not come any more, and the next are another edit's.
+fn EditorState::edit_forgotten(self : EditorState) -> Unit {
+  self.pending_edit_ops.clear()
+  self.comp_a = -1
+  self.comp_b = -1
+}
+
+///|
+/// What it composes put in as words, as Field::commit_composing leaves it (its words, its selection, its spans, what is
+/// kept to undo). The host is not told to let go: whoever does this did, or its own session change does. What reads the
+/// field is told of the edit later (ComposingLeft::told).
+fn EditorState::put_in_composing(self : EditorState) -> ComposingLeft {
+  let (text, anchor, caret, spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
+  let removed : Array[AtomicSpan] = []
+  self.edit_forgotten()
+  self.put_text(2, "", 0, 0, 0.0, removed=removed)
+  self.edited(text, anchor, caret, spans, true, 0.0, composing=true)
+  // (done with: what is composed next is a step of its own to undo)
+  self.typed = Option::None
+  ComposingLeft::{ st: self, was: Some((text, anchor, caret, spans, removed)) }
+}
+
+///|
 /// What it shows as composed let go where its host's session ended or another (Ctx::ime_session_leaving): none shown,
 /// the words it had committed in it kept (drop_composing_keep_committed). The host is not told to let go again (its
-/// own session change did); what reads it is told later (EditorState::orphan_composing_told).
-fn EditorState::drop_orphan_composing(self : EditorState) -> Unit {
-  guard self.marked != "" else { return }
+/// own session change did); what reads it is told later (ComposingLeft::told).
+fn EditorState::drop_orphan_composing(self : EditorState) -> ComposingLeft {
   let owed = self.let_go
+  self.edit_forgotten()
   self.drop_composing_keep_committed() |> ignore
   self.let_go = owed
   self.typed = Option::None
+  ComposingLeft::{ st: self, was: Option::None }
 }
 
 ///|
-/// What reads it told that what it composed was let go (EditorState::drop_orphan_composing), and it drawn so.
-fn EditorState::orphan_composing_told(self : EditorState) -> Unit {
-  self.words_told()
-  tree_field_redraw_st(self)
+/// What reads the field told that it composes nothing any more, and where that was put in as words, of the edit that it
+/// is (typed: on_change, on_edit), as one change; and it drawn so.
+fn ComposingLeft::told(self : ComposingLeft) -> Unit {
+  let st = self.st
+  signals::start_batch()
+  st.words_told()
+  if self.was is Some((text, anchor, caret, spans, removed)) {
+    st.written.set(st.written.untracked() + 1)
+    st.typed_told(text, anchor, caret, spans, removed, FieldEditBy::Typed)
+  }
+  tree_field_redraw_st(st)
   field_written()
+  signals::end_batch()
 }
 
 ///|
-/// The fields and key catchers whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
+/// The fields and key catchers left while they composed as a session ended (Ctx::ime_session_leaving) told so, once all the session's
 /// state is kept and the host told: what reads them (an effect that moves the focus, Field::focus) syncs the input
 /// method anew from there, never under a sync still under way that would then tell the host what it had.
 fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
@@ -1253,8 +1301,8 @@ fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
   guard !self.ime_orphans_owed.is_empty() else { return }
   let owed = self.ime_orphans_owed
   self.ime_orphans_owed = []
-  for st in owed {
-    st.orphan_composing_told()
+  for left in owed {
+    left.told()
   }
 }
 
@@ -3614,22 +3662,9 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
   let typing = if tree_field_disabled_said(typing) || tree_field_read_only_said(typing) { 0 } else { typing }
   match self.editors.get(typing) {
     Some(st) if utf16::len(st.marked) > 0 => {
-      let old_text = st.text
-      let old_a = st.anchor
-      let old_b = st.caret
-      let old_spans = st.spans.copy()
-      let removed : Array[AtomicSpan] = []
       st.let_go = true
-      st.put_text(2, "", 0, 0, 0.0, removed=removed)
-      st.typed = Option::None
       st.bump_app_edit()
-      st.edited(old_text, old_a, old_b, old_spans, true, 0.0, composing=true)
-      st.typed = Option::None
-      signals::start_batch()
-      st.words_told()
-      st.written.set(st.written.untracked() + 1)
-      signals::end_batch()
-      st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
+      st.put_in_composing().told()
     }
     _ => {
       catcher_commit_composing(self)
@@ -3682,28 +3717,30 @@ fn Ctx::ime_session_follow(self : Ctx, focus : Int, st : EditorState, editor_cha
 ///|
 /// The input method's session about to be told the host as ended or another (h_ime_field_session: the host cancels
 /// what its input method was composing and never tells it back): what the field of the session still shows as composed
-/// let go with it (EditorState::drop_orphan_composing), unless that field goes on into the next session as it was
-/// (`next`, of `next_secret`: an edit of the app's own, Field::compose's what it composes included). Without this a
-/// field left (the focus elsewhere, gone, a key catcher's or a document's, its secret changed) kept showing words
-/// composed that no input method will finish, and a Backspace there deleted the words before them.
+/// put in as words with it (EditorState::put_in_composing), as a field of the system's or of a browser keeps
+/// what was typed when it is left, and a document does (doc_surface_focus_went); unless that field goes on into the
+/// next session as it was (`next`, of `next_secret`: an edit of the app's own, Field::compose's what it composes
+/// included). A field left (the focus elsewhere, gone, a key catcher's or a document's) otherwise kept showing words
+/// composed that no input method will finish, and a Backspace there deleted the words before them. Nothing is put in
+/// where the field is read only or disabled, nor of a secret or into what has become one (its session's, its own, the
+/// same field's next): let go of (EditorState::drop_orphan_composing).
 fn Ctx::ime_session_leaving(self : Ctx, next : Option[EditorState], next_secret : Bool) -> Unit {
   self.ime_catcher_leaving()
-  guard self.ime_session_editor is Some(prev) && prev.marked != "" else { return }
-  match next {
-    Some(st) if physical_equal(prev, st) && self.ime_session_was_secret == next_secret => return
-    _ => ()
+  guard self.ime_session_editor is Some(prev) else { return }
+  let stays = match next {
+    Some(st) => physical_equal(prev, st)
+    Option::None => false
   }
-  if tree_field_read_only_st(prev) {
-    prev.marked = ""
-    prev.marked_caret = 0
-    prev.marked_ins_ranges = []
-    prev.let_go = true
-    prev.typed = Option::None
-    self.ime_orphans_owed.push(prev)
+  if stays && self.ime_session_was_secret == next_secret {
     return
   }
-  prev.drop_orphan_composing()
-  self.ime_orphans_owed.push(prev)
+  if prev.marked == "" {
+    prev.edit_forgotten()
+    return
+  }
+  // (the same field going on, whose secret changed, was one or is one now)
+  let lets_go = self.ime_session_was_secret || prev.is_secret() || tree_field_shut_st(prev)
+  self.ime_orphans_owed.push(if lets_go { prev.drop_orphan_composing() } else { prev.put_in_composing() })
 }
 
 ///|
@@ -3844,8 +3881,8 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
       Some(tl) => {
         // its input method's action said before the field takes it (the host starts the input method anew)
         // (a secret's whatever its own: the keyboard told to learn and suggest nothing of what is typed in it)
-        let action = if st.secret { hostapi::ime_action_secret } else { st.ime_action }
-        let is_secret = action == hostapi::ime_action_secret
+        let is_secret = st.is_secret()
+        let action = if is_secret { hostapi::ime_action_secret } else { st.ime_action }
         let action_changed = action != self.ime_action_told
         if action_changed {
           self.ime_action_told = action
@@ -3889,8 +3926,8 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
         }
       }
       Option::None => {
-        let action = if st.secret { hostapi::ime_action_secret } else { st.ime_action }
-        let is_secret = action == hostapi::ime_action_secret
+        let is_secret = st.is_secret()
+        let action = if is_secret { hostapi::ime_action_secret } else { st.ime_action }
         let editor_changed = match self.ime_session_editor {
           Some(prev) => !physical_equal(prev, st)
           Option::None => true
