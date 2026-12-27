@@ -1846,11 +1846,12 @@ fn apply_cuts(tree : Tree, at : Int, c : Bool) -> Unit {
 
 ///|
 /// Cut short where what holds it has not the room across (an old view's w=Cut: ui's layout.pion, `Cut => if in_row {
-/// shrink = 1.0 }`): in a row it gives way along the row's length; in a column it keeps its own height, never squeezed
-/// down, and is no wider than the column, no width said of it (an old view's `capped`: a most said is that where the
-/// column has the room, the column's where it has less, CSS's min(100%, 560px); Tree::capped_applied). Whether its
-/// words end in an ellipsis is their own property (View::allow_ellipsis). As what holds it lays out now (View::row), as
-/// it changes.
+/// shrink = 1.0 }`): in a row it gives way along the row's length; in a column it keeps its flex shrink at 0 and is no
+/// wider than the column, no width said of it (an old view's `capped`: a most said is that where the column has the
+/// room, the column's where it has less, CSS's min(100%, 560px); Tree::capped_applied), while still giving way to
+/// siblings for a vertical scroller inside it unless `cuts(false)` / `rigid()` / `shrink(0.0)` was said instead. Whether
+/// its words end in an ellipsis is their own property (View::allow_ellipsis). As what holds it lays out now (View::row),
+/// as it changes.
 /// How much it gives way said otherwise (View::shrink) or this said again: the one said last.
 
 pub fn View::cuts(self : View, into on : Live[Bool], loc~ : String = "") -> View {

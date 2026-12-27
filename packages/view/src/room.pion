@@ -147,6 +147,9 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         }
         room.measure(w)
       })
+      if changed {
+        tree.room_changes += 1
+      }
       (if changed { 1.0 } else { 0.0 }, 0.0)
     })
     tree.soft_min_applied(x.at)

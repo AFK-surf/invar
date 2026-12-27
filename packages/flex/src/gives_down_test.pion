@@ -304,3 +304,114 @@ test "gives down: a box laid over, open by a share of what it holds, comes to ho
   compute(root, width=100.0, height=100.0, round=false)
   debug_assert(over.height == 50.0, "half open: \{over.height}")
 }
+
+///|
+fn gd_cache_relaid(old_head : Double, new_head : Double, reuse : Bool) -> Unit {
+  let make = fn(h : Double) {
+    let inner = gd_rigid(gd_box(None, [gd_list(150.0)]))
+    let body = gd_box(None, [inner, gd_scrolls(100.0)])
+    let head = gd_box(Some(h), [])
+    let root = gd_box(None, [head, body])
+    (root, head, body, inner)
+  }
+  let (root, head, body, inner) = make(old_head)
+  compute(root, width=100.0, height=200.0, round=false, reuse=true)
+  head.set_style_height(Dim::Pt(new_head))
+  head.set_dirty(true)
+  root.set_dirty(true)
+  compute(root, width=100.0, height=100.0, round=false, reuse=reuse)
+  let (fresh, _, fbody, finner) = make(new_head)
+  compute(fresh, width=100.0, height=100.0, round=false, reuse=true)
+  debug_assert(again_same_places(root, fresh), "relaid \{body.height}/\{inner.height}, fresh \{fbody.height}/\{finner.height}")
+}
+
+///|
+test "gives down: cached ask checks available height and never collides with definite zero" {
+  gd_cache_relaid(150.0, 50.0, true)
+  gd_cache_relaid(200.0, 100.0, true)
+  gd_cache_relaid(150.0, 50.0, false)
+  gd_cache_relaid(150.0, 51.0, true)
+  // definite zero height must not hit a cached -1e-9 ask (or vice versa)
+  let make = fn(row : Bool) {
+    let box = gd_box(None, [gd_box(Some(30.0), []), gd_scrolls(100.0)])
+    box.style.set_width(Dim::Pt(100.0))
+    let root = gd_box(None, [box])
+    if row { root.set_style_direction(FlexDirection::Row) }
+    (root, box)
+  }
+  let (root, box) = make(true)
+  compute(root, width=100.0, height=0.0, round=false, reuse=true)
+  root.set_style_direction(FlexDirection::Column)
+  root.set_dirty(true)
+  compute(root, width=100.0, height=0.0, round=false, reuse=true)
+  let (fresh, alt) = make(false)
+  compute(fresh, width=100.0, height=0.0, round=false, reuse=true)
+  debug_assert(again_same_places(root, fresh), "cached \{box.height}, fresh \{alt.height}")
+  // zero and small positive heights relaid with reuse
+  for h in [0.0, 0.0001, 1.0, 50.0] {
+    let list = gd_scrolls(300.0)
+    let inner = gd_box(None, [list])
+    let r = gd_box(None, [inner])
+    compute(r, width=100.0, height=0.0, round=false, reuse=true)
+    compute(r, width=100.0, height=h, round=false, reuse=true)
+    debug_assert((inner.height - h).abs() < 0.000001 && (list.height - h).abs() < 0.000001, "h=\{h} inner=\{inner.height} list=\{list.height}")
+  }
+  // equal min_height and max_height bounds the list without negative height
+  let list_mm = gd_scrolls(300.0)
+  let box_mm = gd_box(None, [list_mm])
+  box_mm.style.set_min_height(Dim::Pt(80.0))
+  box_mm.style.set_max_height(Dim::Pt(80.0))
+  gd_lay(box_mm)
+  debug_assert(box_mm.height == 80.0 && list_mm.height == 80.0, "minmax box=\{box_mm.height}, list=\{list_mm.height}")
+}
+
+///|
+test "gives down: read-only outside measurements never mutate come_rest" {
+  let box = gd_box(None, [gd_scrolls(400.0)])
+  let root = gd_box(Some(200.0), [gd_box(Some(80.0), []), box])
+  debug_assert(measured_y_path([root, box], 100.0) == Some(80.0), "unexpected y")
+  debug_assert(box.style.come_style().come_rest.is_nan(), "measured_y_path wrote come_rest")
+  probe_kids_at(root, 100.0, 200.0) |> ignore
+  debug_assert(box.style.come_style().come_rest.is_nan(), "probe_kids_at wrote come_rest")
+  let box2 = gd_box(None, [gd_scrolls(400.0)])
+  let root2 = gd_box(None, [gd_box(Some(80.0), []), box2])
+  compute(root2, width=100.0, height=200.0, round=false, reuse=true)
+  let prior = box2.style.come_style().come_rest
+  measured_width(root2, 150.0) |> ignore
+  let after = box2.style.come_style().come_rest
+  debug_assert(prior == after, "measured_width changed come_rest \{prior} -> \{after}")
+}
+
+///|
+test "gives down: a wrapping column neither presses its items nor yields to an outer column" {
+  let panel = gd_box(None, [gd_scrolls(300.0)])
+  let wrap_col = gd_box(None, [panel])
+  wrap_col.style.set_wrap(FlexWrap::Wrap)
+  compute(wrap_col, width=100.0, height=200.0, round=false)
+  debug_assert(panel.height == 300.0, "wrapped column pressed item: \{panel.height}")
+  // embedded inside an outer bounded column
+  let inner = gd_box(None, [gd_scrolls(300.0)])
+  let mid = gd_box(None, [inner])
+  mid.style.set_wrap(FlexWrap::Wrap)
+  let outer = gd_box(None, [gd_box(Some(50.0), []), mid])
+  compute(outer, width=100.0, height=200.0, round=false)
+  debug_assert(mid.height == 300.0 && inner.height == 300.0, "outer pressed wrapped column: \{mid.height}/\{inner.height}")
+}
+
+///|
+test "gives down: absolute box without vertical insets uses static alignment room" {
+  for align in [Align::FlexStart, Align::FlexEnd, Align::Center] {
+    let list = gd_scrolls(300.0)
+    let over = gd_box(None, [gd_box(Some(30.0), []), gd_box(None, [list])])
+    over.style.set_position(PositionType::Absolute)
+    over.style.set_inset_left(Dim::Pt(0.0))
+    over.style.set_inset_right(Dim::Pt(0.0))
+    let root = gd_box(Some(200.0), [over])
+    root.style.set_padding_top(Dim::Pt(20.0))
+    root.style.set_padding_bottom(Dim::Pt(10.0))
+    root.style.set_justify(align)
+    compute(root, width=100.0, height=200.0, round=false)
+    let bot = over.top + over.height
+    debug_assert(over.top >= -0.01 && bot <= 200.01, "align overflow: top=\{over.top} h=\{over.height} bot=\{bot}")
+  }
+}

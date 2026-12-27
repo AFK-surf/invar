@@ -14,29 +14,34 @@ It is the same for a `box`, a `show`, `pick` or `each` branch, a list in several
 list that does not fill (`fill=false`), a panel up to a `max_height`, and what is laid over something, in the room it has
 there. `fill()`, a height of its own and `contents=true` work as they did; none is needed for this any more.
 
-## What is said not to shrink never gives way
+## What is said not to shrink never gives way to its surroundings
 
-`rigid()`, `shrink(0.0)` and `cuts(false)` say that a box gives way in nothing: neither it nor anything in it is ever asked
-to, whatever holds it and whatever is beside it. It is as tall as it was, its list running past the column's end as before,
-and a box round it that says nothing gives way for the other lists in it alone. The `shrink` of a box that says nothing is
-0 as well, but nobody said so: that box gives way. (In a row these words are of the width: what is in a rigid cell gives
-way down the column like the rest.)
+`rigid()`, `shrink(0.0)` and `cuts(false)` block give-way requests from outside: an outer column or overlay never shrinks
+this box or passes its give-way request through it to what is inside, so its outer height stays as it was and a box round
+it that says nothing gives way only for other lists in it. If this box is itself a bounded column (for example, with an
+explicit `height(...)` or `lays_out_alone()`), its own bounded internal layout still lets vertical scrollers among its
+children give way as usual. The `shrink` of a box that says nothing is 0 as well, but nobody said so: that box gives way.
+(In a row these words are of the width: what is in a rigid cell gives way down the column like the rest.)
 
 ## What may look different
 
 - A list that was cut off ends where its column does, and scrolls to its last row. What stood under it, pushed out past
   the end, shows.
-- **Several such boxes share the room evenly**, none taller than what it holds. Give one that is to be taller than the
-  others `fill()` or a height.
+- **Several such boxes share the room evenly**, none taller than what it holds. To give them unequal heights, set an
+  explicit height (or give *all* competing siblings `fill()` / `grow(...)` proportions; putting `fill()` on only one sets
+  its flex basis to 0 and lets the auto sibling take the room).
 - **A box that is to keep its height whatever is beside it** (a code block shown whole, a panel cut by what holds it)
   needs `rigid()` or a height of its own: that it says nothing did it before.
 - A room half open by a share of what it holds (`View::opens`) is such a column too: a box with a list in it is as tall
   as what is open leaves it, where it was cut at both ends. `rigid()` keeps it whole, as `motion::reveal_node` does.
 - A check that expects the old heights, or the fault `Tree::scroll_faults` found there, sees the new ones.
 
-What does not scroll keeps its height, `View::holds_whole` with it: a box is never less tall than the heads and feet in it.
-What gives way by its own `shrink` does so first. Nothing changes in a column with room for all it holds, or with no bound
-(in another vertical scroller, a list still needs a height), nor along a row, nor in a column that wraps.
+What does not scroll keeps its height, `View::holds_whole` with it: a box is never less tall than the heads and feet in it,
+and when fixed non-scrolling content alone exceeds the column's height it still overflows. What gives way by its own `shrink`
+does so first (including an explicitly shrinkable sibling inside an auto wrapper that also holds a fixed-height box with a
+vertical scroller: add `rigid()` on the wrapper if it must not be asked to come down). Nothing changes in a column with room
+for all it holds, or with no bound (in another vertical scroller, a list still needs a height), nor along a row, nor in a
+column that wraps.
 
 ## On its way in and out
 

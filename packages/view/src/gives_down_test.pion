@@ -1,3 +1,4 @@
+import "flex"
 import "signals"
 
 // A column too short for all it holds: a box in it as tall as what it holds, some of which scrolls down, gives way to the
@@ -1546,4 +1547,321 @@ test "gives_down: what stays is told the room it has at each step, never the one
   gvd_check(tree.on_ways.length() == 1, "what opens is on its way still")
   gvd_is("the frame it is shown in", [rooms[rooms.length() - 1], s.most()], [560.0, 640.0])
   tree.dispose()
+}
+
+///|
+test "gives_down: initial partial opens fits room and expands without reversing" {
+  let vals : Array[Double] = []
+  for start in [0.5, 0.0, 1.0] {
+    let share = signals::signal(Some(start))
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        seen.set("box", p.box(fn(b : View) {
+          b.opens(fn() { share.get() })
+          gvd_list(b, seen, "list", 20)
+        }))
+      })
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    tree.event(1000.0, fn() { share.set(Some(0.5)) })
+    tree.frame(400.0, 600.0, now=1000.0)
+    tree.frame(400.0, 600.0, now=2000.0)
+    vals.push(seen.tall("box"))
+    vals.push(seen.tall("list"))
+    tree.dispose()
+  }
+  gvd_is("start half, closed, open. box/list", vals, [228.0, 228.0, 228.0, 228.0, 228.0, 228.0])
+  let rev : Array[Double] = []
+  for part in [0.5, 0.9] {
+    let k = signals::signal(part)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      gvd_under_head(root, fn(p) {
+        seen.set("b", p.box(fn(b : View) {
+          b.clips(true).opens(fn() { Some(k.get()) })
+          gvd_list(b, seen, "list", 20)
+        }))
+      })
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    tree.frame(400.0, 600.0, now=1000.0)
+    let got = seen.tall("b")
+    let lost = tree.scroll_faults().length().to_double()
+    tree.event(1016.0, fn() { k.set(part + 0.01) })
+    tree.frame(400.0, 600.0, now=1016.0)
+    rev.push(got)
+    rev.push(seen.tall("b"))
+    rev.push(lost)
+    tree.dispose()
+  }
+  gvd_is("initial opens before/after bump and fault count", rev, [228.0, 232.56, 0.0, 410.4, 414.96, 0.0])
+}
+
+///|
+test "gives_down: resizes animates smoothly when its list is replaced by plain content" {
+  let on = signals::signal(true)
+  let change : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let way = gvd_way(fn(root, seen) {
+    gvd_under_head(root, fn(p) {
+      let box = p.box(fn(b : View) {
+        b.show(fn() { on.get() }, fn(w : View) { gvd_list(w, seen, "list", 20) }, at_once=true)
+        b.show(fn() { !on.get() }, fn(w : View) { w.height(400.0).shrink(1.0).min_height(0.0).ground(gvd_ink) |> ignore }, at_once=true)
+      })
+      seen.set("box", box)
+      change.v = fn() { box.resizes() |> ignore }
+      p.show(fn() { on.get() }, fn(b : View) { gvd_list(b, seen, "other", 20) }, at_once=true)
+    })
+  }, fn() { (change.v)(); on.set(false) }, ["box"])
+  gvd_goes("resizes after list replaced", gvd_of(way, 0), 228.0, 400.0)
+}
+
+///|
+test "gives_down: percentage height inside an auto show branch computes rest without jumping" {
+  for pct in [1.0, 0.75] {
+    let on = signals::signal(false)
+    let way = gvd_way(fn(root, seen) {
+      gvd_under_head(root, fn(p) {
+        p.show(fn() { on.get() }, fn(b : View) {
+          seen.set("branch", b)
+          b.box(fn(w : View) {
+            w.height_share(pct)
+            gvd_list(w, seen, "list", 20)
+          }) |> ignore
+        })
+      })
+    }, fn() { on.set(true) }, ["branch", "list"])
+    let seq = gvd_of(way, 0)
+    let mut peak = 0.0
+    let mut drop = 0.0
+    for i in 1..<seq.length() {
+      if seq[i] > peak { peak = seq[i] }
+      if seq[i - 1] - seq[i] > drop { drop = seq[i - 1] - seq[i] }
+    }
+    gvd_is("pct=\{pct} peak/drop/final", [peak, drop, seq[60]], [456.0, 0.0, 456.0])
+    gvd_check(gvd_near(way[1][1], way[60][1]), "pct=\{pct} list height steady: \{way[1][1]} vs \{way[60][1]}")
+  }
+}
+
+///|
+test "gives_down: absolute overlay without vertical insets fits static vertical room" {
+  let vals : Array[String] = []
+  let mut lost = 0
+  for mode in ["auto", "pinned", "margin"] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.fill().pad(20.0).clips(true)
+        seen.set("over", p.box(fn(q : View) {
+          q.over(true, edges=(Some(0.0), if mode == "pinned" { Some(0.0) } else { None }, Some(0.0), None))
+          if mode == "margin" { q.margin((0.0, 5.0, 0.0, 5.0)) |> ignore }
+          gvd_block(q, 30.0)
+          q.box(fn(b : View) { gvd_list(b, seen, "list", 20) }) |> ignore
+        }))
+      }) |> ignore
+    })
+    tree.frame(400.0, 200.0, now=0.0)
+    tree.frame(400.0, 200.0, now=2000.0)
+    let faults = tree.scroll_faults()
+    lost += faults.length()
+    if seen.view("over") is Some(o) && o.live() is Some(n) {
+      vals.push("\{mode} y=\{n.flex.top} h=\{n.flex.height} list=\{seen.tall("list")} faults=\{faults.join(" | ")}")
+    }
+    tree.dispose()
+  }
+  gvd_check(lost == 0, vals.join(", "))
+}
+
+///|
+test "gives_down: outside queries never alter subsequent opens closing height" {
+  let vals : Array[String] = []
+  let mut good = true
+  for probe in ["none", "path", "width", "kids"] {
+    let share : signals::Signal[Option[Double]] = signals::signal(Option::None)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      seen.set("p", root.box(fn(p : View) {
+        if probe == "width" { p.fill() |> ignore } else { p.height(600.0) |> ignore }
+        p.box(fn(x : View) {
+          x.measured(1, fn(_ : Int, w : Option[Double]) {
+            let width = w.unwrap_or(400.0)
+            (width, if width > 350.0 { 100.0 } else { 300.0 })
+          }) |> ignore
+        }) |> ignore
+        seen.set("box", p.box(fn(b : View) {
+          b.opens(fn() { share.get() })
+          gvd_list(b, seen, "list", 20)
+        }))
+        gvd_block(p, 44.0)
+      }))
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    if seen.view("p") is Some(p) && p.live() is Some(n) && seen.view("box") is Some(b) && b.live() is Some(bb) {
+      let before = bb.flex.style.come_style().come_rest
+      if probe == "path" { tree.y_in_held(p.at, b.at, 300.0) |> ignore }
+      if probe == "width" { tree.measured_width_of(n.flex, 300.0) |> ignore }
+      if probe == "kids" { tree.measured_height_of(n.flex, 300.0) |> ignore }
+      let after = bb.flex.style.come_style().come_rest
+      tree.event(1000.0, fn() { share.set(Some(0.5)) })
+      tree.frame(400.0, 600.0, now=1000.0)
+      if before != after || !gvd_near(seen.tall("box"), 228.0) { good = false }
+      vals.push("\{probe}: \{before}/\{after}/\{seen.tall("box")}")
+    }
+    tree.dispose()
+  }
+  gvd_check(good, vals.join(", "))
+}
+
+///|
+test "gives_down: sibling by_room height change updates animating list on the same frame" {
+  // static sibling by_room
+  let on0 = signals::signal(false)
+  let way = gvd_way(fn(root, seen) {
+    root.box(fn(p : View) {
+      p.fill()
+      p.by_room(fn(held : View, _) { gvd_block(held, 150.0) }) |> ignore
+      p.show(fn() { on0.get() }, fn(b : View) {
+        seen.set("branch", b)
+        gvd_list(b, seen, "list", 20)
+      })
+    }) |> ignore
+  }, fn() { on0.set(true) }, ["branch", "list"])
+  gvd_goes("branch with static sibling by_room", gvd_of(way, 0), 0.0, 450.0)
+  gvd_stays("inner list with static by_room", gvd_of(way, 1), 450.0)
+  // dynamic width change: by_room must match measured on the very frame width changes
+  let vals : Array[String] = []
+  let mut good = true
+  let mut measured_f5 = 0.0
+  let mut room_f5 = 0.0
+  for by in [false, true] {
+    let clock = signals::ref_new(0.0)
+    let seen = GvdSeen::new()
+    let on = signals::signal(false)
+    let tree = Tree::new(fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.fill()
+        if by {
+          seen.set("room", p.by_room(fn(held : View, r : Room) {
+            held.box(fn(w : View) { w.height(fn() { Some(if r.width() > 350.0 { 100.0 } else { 300.0 }) }).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          }))
+        } else {
+          seen.set("room", p.box(fn(x : View) {
+            x.measured(1, fn(_ : Int, w : Option[Double]) {
+              let width = w.unwrap_or(400.0)
+              (width, if width > 350.0 { 100.0 } else { 300.0 })
+            }) |> ignore
+          }))
+        }
+        p.show(fn() { on.get() }, fn(b : View) {
+          seen.set("box", b)
+          gvd_list(b, seen, "list", 20)
+        })
+      }) |> ignore
+    }, time=fn() { clock.v })
+    tree.frame(400.0, 600.0, now=clock.v)
+    clock.v = 1000.0
+    tree.frame(400.0, 600.0, now=clock.v)
+    tree.event(clock.v, fn() { transition(fn() { on.set(true) }) })
+    let record : Array[String] = []
+    for i in 0..<60 {
+      let width = if i >= 5 { 300.0 } else { 400.0 }
+      tree.frame(width, 600.0, now=clock.v)
+      if i == 5 {
+        if by { room_f5 = seen.tall("box") } else { measured_f5 = seen.tall("box") }
+        if !gvd_near(seen.tall("list"), 300.0) || !gvd_near(seen.lists[0].1.most(), 900.0) { good = false }
+      }
+      if i >= 4 && i <= 6 {
+        record.push(gvd_said([seen.tall("room"), seen.tall("box"), seen.tall("list"), seen.lists[0].1.most()]))
+      }
+      clock.v = clock.v + 16.0
+    }
+    vals.push("\{by}: \{record.join(" ")}")
+    tree.dispose()
+  }
+  gvd_check(good && gvd_near(room_f5, measured_f5), "\{vals.join(" / ")} (f5 measured=\{measured_f5} by_room=\{room_f5})")
+}
+
+///|
+test "gives_down: repeated resizes on a half-open box keeps one on_ways entry" {
+  let tall = signals::signal(200.0)
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    gvd_under_head(root, fn(p) {
+      seen.set("box", p.box(fn(b : View) {
+        b.opens(0.5)
+        b.box(fn(w : View) { w.height(fn() { Some(tall.get()) }) |> ignore }) |> ignore
+      }))
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  for i in 1..<7 {
+    let time = 1000.0 * i.to_double()
+    tree.event(time, fn() {
+      transition(fn() {
+        if seen.view("box") is Some(b) { b.resizes() |> ignore }
+        tall.set(200.0 + i.to_double() * 30.0)
+      })
+    })
+    tree.frame(400.0, 600.0, now=time)
+    tree.frame(400.0, 600.0, now=time + 800.0)
+  }
+  let left = tree.on_ways.length()
+  tree.dispose()
+  gvd_check(left == 1, "expected 1 on_ways entry, got \{left}")
+}
+
+///|
+test "gives_down: rigid blocks outside requests while bounded interior still yields and wrap column is exempt" {
+  let vals : Array[Double] = []
+  for mode in ["rigid", "cuts", "shrink", "normal", "wrap", "wrap_both"] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.height(400.0)
+        if mode == "rigid" { p.rigid() |> ignore }
+        if mode == "cuts" { p.cuts(false) |> ignore }
+        if mode == "shrink" { p.shrink(0.0) |> ignore }
+        if mode == "wrap" || mode == "wrap_both" { p.wraps(0.0) |> ignore }
+        gvd_block(p, 100.0)
+        seen.set("inner", p.box(fn(b : View) {
+          if mode == "wrap_both" { b.wraps(0.0) |> ignore }
+          gvd_block(b, 70.0)
+          b.box(fn(c : View) { gvd_list(c, seen, "list", 20) }) |> ignore
+        }))
+      }) |> ignore
+    })
+    tree.frame(400.0, 600.0, now=0.0)
+    tree.frame(400.0, 600.0, now=2000.0)
+    vals.push(seen.tall("inner"))
+    vals.push(seen.tall("list"))
+    tree.dispose()
+  }
+  // Bounded fixed-400 parent lets its own children give way even when marked rigid/cuts(false)/shrink(0).
+  // A wrapping column does not press its items (inner stays 470), while a non-wrapping inner column still
+  // bounds its own list to 400 (= 470 - 70); when inner also wraps, its children wrap across two columns (400, 400).
+  gvd_is("rigid / cuts / shrink / normal / wrap / wrap_both. inner and list",
+    vals, [300.0, 230.0, 300.0, 230.0, 300.0, 230.0, 300.0, 230.0, 470.0, 400.0, 400.0, 400.0])
+  // Competing siblings: explicit grow proportions with basis(0) share unequally as documented.
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    gvd_under_head(root, fn(p) {
+      p.box(fn(b : View) { b.fill().grow(2.0); gvd_list(b, seen, "a", 20) }) |> ignore
+      p.box(fn(b : View) { b.fill().grow(1.0); gvd_list(b, seen, "b", 20) }) |> ignore
+    })
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  gvd_is("2:1 fill/grow split", seen.talls(["a", "b"]), [304.0, 152.0])
+  tree.dispose()
+}
+
+///|
+test "gives_down: flex_style_has_defaults catches rigid and come_rest" {
+  let st_rigid = flex::Style::new()
+  st_rigid.set_rigid(true)
+  gvd_check(!flex_style_has_defaults(st_rigid), "rigid style reported as pristine")
+  let st_rest = flex::Style::new()
+  st_rest.come_mut().come_rest = 80.0
+  gvd_check(!flex_style_has_defaults(st_rest), "come_rest style reported as pristine")
 }

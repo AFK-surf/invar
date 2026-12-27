@@ -34,7 +34,7 @@ fn Tree::opens_on_way(self : Tree, at : Int, share : Double) -> Unit {
   let n = self.nodes[at]
   let was = n.flex.style.content_share()
   guard share != was else { return }
-  let goes = !(share > was)
+  let goes = if was == was { share < was } else { n.placed() && share < 1.0 }
   let id = NodeId::{ at, gen: n.gen() }
   for w in self.on_ways {
     if w.id == id {
@@ -44,6 +44,20 @@ fn Tree::opens_on_way(self : Tree, at : Int, share : Double) -> Unit {
   }
   self.on_ways.push(OnWay::new(id, self.cause_now(), goes=goes))
   if goes { n.flex.style_mut().come_mut().come_rest = if self.gave_way(at) { n.flex.height } else { 0.0 / 0.0 } }
+}
+
+///|
+/// Keep one `on_ways` entry per live `NodeId` when a node starts a `View::comes` / `View::resizes` way (updating an
+/// existing entry, e.g. from `View::opens`, in place instead of accumulating duplicates).
+fn Tree::come_on_way(self : Tree, id : NodeId, at : Double, goes : Bool) -> Unit {
+  for w in self.on_ways {
+    if w.id == id {
+      w.at = at
+      w.goes = goes
+      return
+    }
+  }
+  self.on_ways.push(OnWay::new(id, at, goes=goes))
 }
 
 ///|
@@ -69,9 +83,9 @@ fn Tree::gave_way(self : Tree, at : Int) -> Bool {
 /// with no step in it as something more sets out, nor as it is there and laid out beside what is still coming. The last
 /// to set out first, then the last to be there: what is laid out as on its way in the others' has been told by then.
 /// Nothing while no such box is on its way, all but always.
-fn Tree::rests_said(self : Tree) -> Unit {
+fn Tree::rests_said(self : Tree) -> Bool {
   if self.on_ways.is_empty() {
-    return
+    return false
   }
   let ways = self.ways_now()
   let mut told = false
@@ -90,6 +104,24 @@ fn Tree::rests_said(self : Tree) -> Unit {
   }
   if told {
     for w in ways { self.way_as_now(w) }
+  }
+  told
+}
+
+///|
+/// After a root layout: if a `View::by_room` updated its content while something holding a vertical scroller is on its
+/// way in, recompute rest heights once against the updated room content and re-layout so the same frame sees the new
+/// height and scroll reach.
+fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) -> Unit {
+  if self.room_changes == before || self.on_ways.is_empty() || !self.nodes[0].is_live() {
+    return
+  }
+  if self.rests_said() {
+    self.work.computes = self.work.computes + 1
+    self.laids = self.laids + 1
+    self.room_depth += 1
+    flex::compute(self.nodes[0].flex, width=w, height=h, round=false, reuse=true)
+    self.rooms_after_layout(0, -1)
   }
 }
 
@@ -134,7 +166,8 @@ fn Tree::ways_now(self : Tree) -> Array[OnWay] {
     while i >= 0 {
       let n = self.nodes[i]
       let st = n.flex.style
-      if st.height_kind() != flex::LEN_AUTO {
+      let hk = st.height_kind()
+      if hk == flex::LEN_PT || hk == flex::LEN_WITHIN {
         break
       }
       if (n.coming() && !st.come_across()) || st.content_share() < 1.0 {
@@ -151,6 +184,17 @@ fn Tree::ways_now(self : Tree) -> Array[OnWay] {
       i = n.parent()
     }
   })
+  // (a coming/opening node that no longer holds a vertical scroller must not keep a stale come_rest from an earlier layout)
+  for w in self.on_ways {
+    if !w.goes && !w.due {
+      let n = self.nodes[w.id.at]
+      let r = n.flex.style.come_style().come_rest
+      if r == r {
+        n.flex.style_mut().come_mut().come_rest = 0.0 / 0.0
+        self.room_retry_path(w.id.at, 0)
+      }
+    }
+  }
   let ways : Array[OnWay] = []
   guard due else { return ways }
   for w in self.on_ways {

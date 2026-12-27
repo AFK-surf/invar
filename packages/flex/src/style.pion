@@ -971,8 +971,9 @@ pub fn Style::set_structural(self : Style, on : Bool) -> Unit {
 }
 
 ///|
-/// Whether it is said to give way in nothing: neither it nor what is in it is asked to come down where its column is short of
-/// room, though something in it scrolls (last_resort_down). A shrink of 0 nobody said, every new style's, is no such word.
+/// Whether it is said to give way in nothing to outside requests: an outer column or overlay does not ask it (nor pass
+/// its request through it) to come down for what scrolls inside it (last_resort_down), while an independent bounded
+/// column inside it still lays out its own children normally. A shrink of 0 nobody said, every new style's, is no such word.
 pub fn Style::rigid(self : Style) -> Bool {
   self.flag(STYLE_RIGID)
 }

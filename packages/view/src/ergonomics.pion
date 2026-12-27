@@ -38,8 +38,9 @@ pub fn View::fixed(self : View, w : Double, h : Double, loc~ : String = "") -> V
 }
 
 ///|
-/// Keep flex containers from shrinking this node below its size, and what scrolls in it from giving way to what is beside
-/// it: equivalent to `self.shrink(Is(0.0))`.
+/// Keep outer flex containers from shrinking this node below its size or asking it to give way to its siblings for a
+/// vertical scroller inside it (independent bounded columns inside it still lay out their own children normally):
+/// equivalent to `self.shrink(Is(0.0))`.
 
 pub fn View::rigid(self : View, loc~ : String = "") -> View {
   self.said_now(SaidNow::Shrink, 0.0, loc)

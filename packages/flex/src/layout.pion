@@ -1733,9 +1733,15 @@ fn same(a : Double, b : Double) -> Bool {
 /// as a ratio of their width, laid out at nothing).
 fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double, holds? : Bool) -> Bool {
   if known(k) {
+    if k < 0.0 {
+      // (asked to come down (asked_down): layout_flex reads `a` as avail_inner_h, so `old_a` must match as well)
+      return known(old_k) && old_k < 0.0 && same(old_k, k) && same(old_a, a)
+    }
     if known(old_k) {
-      // (asked to come down (asked_down), what it holds was told no height of it: as good as one it was not given)
-      return old_k == k || (old_k - k).abs() < 1.0e-9 || ((result - k).abs() < 0.0001 && old_k >= 0.0)
+      if old_k < 0.0 {
+        return false
+      }
+      return old_k == k || (old_k - k).abs() < 1.0e-9 || (result - k).abs() < 0.0001
     }
     return if holds.unwrap_or(false) { left_unread(old_k) && same(result, k) } else { (result - k).abs() < 0.0001 }
   }
@@ -1847,8 +1853,10 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     (st.reusing || (node.cache_gens & LO32).to_int() == st.generation) &&
     known(kw) &&
     known(kh) &&
+    kh >= 0.0 &&
     known(c[0]) &&
-    known(c[1]) {
+    known(c[1]) &&
+    c[1] >= 0.0 {
       let kinds = node.style.dim_kinds
       if (
         (same(c[2], cb_w) && same(c[3], cb_h)) ||
@@ -2643,8 +2651,8 @@ fn ask_down(st : LayoutState, n : Node, h : Double, tall : Double, kw : Double, 
   let w = size_node_st(st, n, kw, asked_down(h), aw, ah, cb_w, cb_h, false)
   // (one squeezed by its own shrink, no taller again)
   st.out_h = fmin(st.out_h, tall)
-  // (a probe writes nothing on what is there)
-  if st.probe_ctx is Option::None { n.style_mut().come_mut().come_rest = st.out_h }
+  // (a probe or read-only outside measurement writes nothing on what is there)
+  if st.probe_ctx is Option::None && !st.measuring_outside && !st.probe_active { n.style_mut().come_mut().come_rest = st.out_h }
   w
 }
 
@@ -4120,7 +4128,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
         resolve_flexible(pool, ln.start, ln.end, items_hyp, space - gaps)
         if row && (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
           used = last_resort_line_st(st, pool, flow, ln.start, ln.end, gaps, space - gaps, cb_w, cb_h)
-        } else if !row && sum_hyp > down_h + 0.01 && (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
+        } else if !row && !wrap && sum_hyp > down_h + 0.01 && (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL {
           used = last_resort_down(st, pool, flow, ln.start, ln.end, down_h, avail_main, gaps, inner_cross, avail_cross, cb_w, cb_h)
         }
       } else {
@@ -6261,6 +6269,9 @@ fn holds_down(n : Node) -> Bool {
     return false
   }
   let in_row = (s.layout_flags & LF_DIR_ROW) != 0L
+  if !in_row && (s.layout_flags & LFM_WRAP) != 0L {
+    return false
+  }
   if (s.layout_flags & LFM_OVERFLOW) == OVERFLOW_SCROLL && !in_row {
     return n.room()
   }
@@ -6492,9 +6503,32 @@ fn place_absolute_calc(
   // Measure under the containing block's constraints, independent of any outer pass.
   st.abs_auto_w = false
   st.abs_auto_h = false
+  let row = (ps.layout_flags & LF_DIR_ROW) != 0L
+  let inner_w = parent_width - pb.pbw()
+  let inner_h = parent_height - pb.pbh()
   let mut fw = size_node_st(st, c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
-  // (taller than its room over that: asked to come down to it. Hung past its end, it has none there)
-  let room = ch - or_else(t, 0.0) - or_else(bt, 0.0) - b.mar_t - b.mar_b
+  // (taller than its room over that: asked to come down to it. Hung past its end, it has none there; with neither top nor
+  // bottom inset, room is measured from its static vertical alignment inside the containing block's padding box)
+  let room = if known(t) || known(bt) {
+    ch - or_else(t, 0.0) - or_else(bt, 0.0) - b.mar_t - b.mar_b
+  } else {
+    let va = if row { item_align(ps, cs) } else { ps.justify() }
+    let vrev = if row { (ps.layout_flags & LFM_WRAP) == WRAP_REVERSE } else { (ps.layout_flags & LF_DIR_REVERSE) != 0L }
+    let base_f = match va {
+      Align::FlexEnd => 1.0
+      Align::Center | Align::SpaceAround | Align::SpaceEvenly => 0.5
+      _ => 0.0
+    }
+    let f = if vrev { 1.0 - base_f } else { base_f }
+    if f == 0.0 {
+      (cbb.bor_t + ch) - (oy + pb.bor_t + pb.pad_t + b.mar_t) - b.mar_b
+    } else if f == 1.0 {
+      (oy + parent_height - pb.bor_b - pb.pad_b - b.mar_b) - (cbb.bor_t + b.mar_t)
+    } else {
+      let mid = oy + pb.bor_t + pb.pad_t + inner_h / 2.0
+      2.0 * fmin(mid - cbb.bor_t, (cbb.bor_t + ch) - mid) - b.mar_t - b.mar_b
+    }
+  }
   if !known(h) && room > 0.0 && st.out_h > room + 0.01 && !cs.rigid() && holds_down(c) {
     fw = ask_down(st, c, room, st.out_h, w, if known(w) { w } else { cw }, ch, cw, ch)
   }
@@ -6506,9 +6540,6 @@ fn place_absolute_calc(
   st.abs_auto_h = was_h
   let rh = st.out_h
   // static position: where it would sit in its parent's content box
-  let row = (ps.layout_flags & LF_DIR_ROW) != 0L
-  let inner_w = parent_width - pb.pbw()
-  let inner_h = parent_height - pb.pbh()
   let free_w = inner_w - rw - b.mar_l - b.mar_r
   let free_h = inner_h - rh - b.mar_t - b.mar_b
   let static_x = pb.bor_l +

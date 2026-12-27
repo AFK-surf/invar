@@ -3318,6 +3318,7 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.structural() == fresh.structural() &&
   style.no_gap() == fresh.no_gap() &&
   style.no_gap_before() == fresh.no_gap_before() &&
+  style.rigid() == fresh.rigid() &&
   style.come_fill() == fresh.come_fill() &&
   style.come_across() == fresh.come_across() &&
   style.come_foot() == fresh.come_foot() &&
@@ -3332,6 +3333,7 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.come_v().to_bits() == fresh.come_v().to_bits() &&
   style.come_goal().to_bits() == fresh.come_goal().to_bits() &&
   style.come_whole().to_bits() == fresh.come_whole().to_bits() &&
+  style.come_style().come_rest.to_bits() == fresh.come_style().come_rest.to_bits() &&
   style.come_group() is None &&
   style.come_spec() is None
 }
