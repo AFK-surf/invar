@@ -149,10 +149,35 @@ test "unasked-frame TOCTOU 2: queued event drained before wake_now runs (drain a
   tb.dispose()
 }
 
+/// Waits until a background thread has told `n`; it tells each thing it was asked for, in order, once that is done. The
+/// limit is no timing: it only says which wait it was if the thread is stuck.
+fn tuw_wait_told(told : Channel[Int], n : Int) -> Unit {
+  let mut last = 0
+  while last < n {
+    match told.recv_timeout(60000L) {
+      Ok(Some(got)) => last = got
+      _ => tuw_check(false, "the background thread did not come to \{n} in 60 s (last told: \{last})")
+    }
+  }
+}
+
 test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces zero false positives" (world : World) {
   let latest = signals::signal(0)
   let (worker, ctx) : (Worker[Int, Int], WorkerCtx[Int, Int]) = Worker::pair()
+  // What the worker's thread has emitted so far. The frames wait on this and never on the clock, so a thread the machine
+  // starts late or stops for a while is raced all the same.
+  let emitted : Channel[Int] = Channel::new(0)
+  let in_frame = signals::ref_new(0)
   let t = Tester::tree(fn(root : view::View) -> Unit {
+    // (hooked before the worker's own hook, so what the thread emits here is drained in this same frame)
+    let hid = on_before_frame(fn() -> Unit {
+      if in_frame.v > 0 {
+        worker.send(in_frame.v)
+        tuw_wait_told(emitted, in_frame.v)
+        in_frame.v = 0
+      }
+    })
+    root.owns(fn() -> Unit { remove_before_frame(hid) })
     worker.bind(fn(ev : Int) -> Unit {
       latest.set(ev)
     })
@@ -169,23 +194,35 @@ test "unasked-frame TOCTOU 3: real multithreaded Worker::pair stress produces ze
       spawn(s, fn() -> Unit {
         ctx.run_loop(fn(cmd : Int, emit : (Int) -> Unit) -> Unit {
           emit(cmd)
+          emitted.send(cmd)
         })
       })
+      // Frames drawn while the thread emits, wherever in them that falls.
       for i in 1..<81 {
-        let _ = worker.send(i)
+        worker.send(i)
         if i % 3 == 0 {
           t.frame(ms=16.0)
         } else if i % 5 == 0 {
           t.run_for(16.0)
+        } else {
+          continue
         }
+        tuw_wait_told(emitted, i)
       }
+      // The window itself, every time: a frame that begins at rest, with the emit landing inside it, before its drain.
+      for i in 81..<101 {
+        t.frame(ms=16.0)
+        t.frame(ms=16.0)
+        tuw_check(t.unasked_before(t.fake.time + 16.0) is Some(_), "the frame event \{i} is emitted in must begin at rest")
+        in_frame.v = i
+        t.frame(ms=16.0)
+        tuw_check(latest.get() == i, "event \{i} drained in the frame it was emitted in (latest=\{latest.get()})")
+      }
+      t.frame(ms=16.0)
       worker.close()
     })
   })
-  // Drain any final events emitted just before the worker thread exited.
-  t.frame(ms=16.0)
   tuw_check(caught.is_empty(), "multithreaded Worker::pair false positive: \{caught.join(" | ")}")
-  tuw_check(latest.get() > 0, "worker delivered events (latest=\{latest.get()})")
   t.dispose()
 }
 

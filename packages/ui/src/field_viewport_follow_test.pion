@@ -1,0 +1,155 @@
+// Regression tests for multi-line Field vertical viewport follow when the viewport shrinks or rewraps.
+
+import "signals"
+import "view"
+
+fn fvf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_viewport_follow_test: " + msg)
+  }
+}
+
+fn fvf_lines_8() -> String {
+  "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+}
+
+fn fvf_caret_in_box(st : EditorState, label : String) -> Unit {
+  let tl = match st.tl {
+    Some(t) => t
+    Option::None => {
+      panic("field_viewport_follow_test: " + label + " expected layout")
+      abort("")
+    }
+  }
+  let (_, cl) = st.place_of(tl, st.display_caret())
+  let top = st.oy + cl.to_double() * tl.line_h
+  let bot = top + tl.line_h
+  fvf_check(
+    top >= st.room_y - 0.5 && bot <= st.room_y + st.room_h + 0.5,
+    label + ": caret [\{top}, \{bot}] outside room [\{st.room_y}, \{st.room_y + st.room_h}] (scroll=\{st.scroll}, line_h=\{tl.line_h}, h=\{tl.h})",
+  )
+}
+
+fn fvf_ime_in_box(t : Tester, st : EditorState, label : String) -> Unit {
+  let (_, iy, _, ih) = t.ime_rect()
+  fvf_check(ih > 0.0, label + ": expected non-zero ime_rect height, got \{ih}")
+  fvf_check(
+    iy >= st.room_y - 0.5 && iy + ih <= st.room_y + st.room_h + 0.5,
+    label + ": ime_rect [\{iy}, \{iy + ih}] outside room [\{st.room_y}, \{st.room_y + st.room_h}] (scroll=\{st.scroll})",
+  )
+}
+
+test "field_viewport_follow 01: max_lines_by 6->2 keeps caret and ime_rect inside viewport" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("field_viewport_follow_test: expected initial layout")
+      abort("")
+    }
+  }
+  let (s0, h0) = (st.scroll, st.room_h)
+  fvf_check(s0 > 0.0 && (s0 - (tl.h - h0)).abs() <= 0.5, "initial 6-line scroll should show bottom: scroll=\{s0}, tl.h=\{tl.h}, room_h=\{h0}")
+  fvf_caret_in_box(st, "initial 6 lines")
+  fvf_ime_in_box(t, st, "initial 6 lines")
+
+  // Shrink max_lines_by 6 -> 2 without changing text, selection, or focus.
+  let sel0 = f.selection()
+  lines.set(2)
+  t.frame(ms=16.0)
+  let want = dmax(0.0, tl.h - st.room_h)
+  fvf_check(f.focused(), "focus must stay on field")
+  fvf_check(f.selection() == sel0, "selection must stay unchanged")
+  fvf_check((st.scroll - want).abs() <= 0.5, "shrunk 6->2 scroll must follow caret: got \{st.scroll}, want \{want} (room_h=\{st.room_h}, tl.h=\{tl.h})")
+  fvf_caret_in_box(st, "shrunk 6->2")
+  fvf_ime_in_box(t, st, "shrunk 6->2")
+  t.dispose()
+}
+
+test "field_viewport_follow 02: active IME preedit ni + 1080x900->720x520 + 6->2 keeps caret visible and preserves state" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+      .min_width(0.0)
+      |> ignore
+    },
+    w=1080.0,
+    h=900.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  let st = f.st
+  fvf_check(f.composing() && st.marked == "ni", "expected active IME preedit 'ni', got '\{st.marked}'")
+  let sel0 = f.selection()
+  let mc0 = st.marked_caret
+  let scroll0 = st.scroll
+  fvf_caret_in_box(st, "IME before shrink")
+  fvf_ime_in_box(t, st, "IME before shrink")
+
+  // Simultaneously resize window 1080x900 -> 720x520 and shrink max_lines_by 6 -> 2.
+  t.resize(720.0, 520.0)
+  lines.set(2)
+  t.frame(ms=16.0)
+  fvf_check(f.focused(), "focus preserved across IME shrink")
+  fvf_check(f.composing() && st.marked == "ni", "IME marked text preserved: got '\{st.marked}'")
+  fvf_check(st.marked_caret == mc0, "IME marked_caret preserved: got \{st.marked_caret}, want \{mc0}")
+  fvf_check(f.selection() == sel0, "selection preserved across IME shrink")
+  fvf_check(st.scroll > scroll0, "scroll must advance when viewport shrinks: before=\{scroll0} after=\{st.scroll}")
+  fvf_caret_in_box(st, "IME after 720x520 + 6->2")
+  fvf_ime_in_box(t, st, "IME after 720x520 + 6->2")
+  t.dispose()
+}
+test "field_viewport_follow 06: narrowing width to rewrap keeps focused caret and ime_rect in viewport" {
+  let w_sig = signals::signal(420.0)
+  let draft = "one two three four\nfive six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+  let f = Field::new(text=draft)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines=3, label="Draft")
+      .width(fn() { Some(w_sig.get()) })
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  let lines0 = match st.tl {
+    Some(x) => x.line_count()
+    Option::None => 0
+  }
+  let scroll0 = st.scroll
+  fvf_caret_in_box(st, "before rewrap")
+  w_sig.set(140.0)
+  t.frame(ms=16.0)
+  let lines1 = match st.tl {
+    Some(x) => x.line_count()
+    Option::None => 0
+  }
+  fvf_check(lines1 > lines0, "expected narrowing width to wrap into more lines: \{lines0} -> \{lines1}")
+  fvf_check(st.scroll > scroll0, "expected scroll to advance on rewrap: \{scroll0} -> \{st.scroll}")
+  fvf_caret_in_box(st, "after rewrap")
+  fvf_ime_in_box(t, st, "after rewrap")
+  t.dispose()
+}

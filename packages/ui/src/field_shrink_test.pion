@@ -1,0 +1,218 @@
+import "signals"
+import "view"
+
+fn shrink_tester(f : Field, lines : signals::Signal[Int], finger~ : Bool = false, read_only~ : Bool = false) -> Tester {
+  let device = if finger { Pointing::Finger } else { Pointing::Mouse }
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+    field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, read_only=read_only, label="Draft")
+    .width(320.0)
+    |> ignore
+  }, w=800.0, h=600.0, platform=if finger { 2 } else { 0 }, pointing=device, native=device)
+  f.focus()
+  t.frame(ms=16.0)
+  fvf_check(f.st.scroll == 40.0 && f.st.room_h == 120.0, "initial six lines")
+  t
+}
+
+test "field_shrink: follow the active end of an unchanged selection" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = shrink_tester(f, lines)
+  f.pick(1, f.st.caret)
+  t.frame()
+  let sel = f.selection()
+  fvf_check(sel.0 < sel.1 && f.st.scroll == 40.0, "selection before shrink")
+  lines.set(2)
+  t.frame()
+  fvf_check(f.selection() == sel && f.st.scroll == 120.0, "keep selection and reveal its caret")
+  fvf_caret_in_box(f.st, "selected")
+  t.dispose()
+}
+
+test "field_shrink: leave a wheel scroll alone even a fraction of a pixel off the end" {
+  for dy in [-40.0, -0.25] {
+    let lines = signals::signal(6)
+    let f = Field::new(text=fvf_lines_8())
+    let t = shrink_tester(f, lines)
+    t.wheel(f.st.room_x + 45.0, f.st.room_y + 45.0, dy)
+    t.frame()
+    fvf_check(f.st.scroll == 40.0 + dy, "wheel moved the text")
+    lines.set(2)
+    t.frame()
+    fvf_check(f.st.room_h == 40.0 && f.st.scroll == 40.0 + dy, "wheel scroll lost: \{dy}")
+    t.dispose()
+  }
+}
+
+test "field_shrink: do not reveal the caret of a blurred, inactive or read-only field" {
+  for which in ["blur", "inactive", "read-only"] {
+    let lines = signals::signal(6)
+    let f = Field::new(text=fvf_lines_8())
+    let t = shrink_tester(f, lines, read_only=which == "read-only")
+    if which == "blur" { f.let_go() }
+    if which == "inactive" { t.set_window_state(0, true, false) }
+    lines.set(2)
+    t.frame()
+    fvf_check(f.st.room_h == 40.0 && f.st.scroll == 40.0, which + " field moved")
+    t.dispose()
+  }
+}
+
+test "field_shrink: pick_at uses the line at the point before a shrink" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = shrink_tester(f, lines)
+  f.pick_at(f.st.room_x + 1.0, f.st.room_y + 10.0)
+  lines.set(2)
+  t.frame()
+  fvf_check(f.st.caret == 14 && f.st.scroll == 40.0, "expected the start of line three")
+  t.dispose()
+}
+
+test "field_shrink: do not pull a mouse selection out from under a drag" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = shrink_tester(f, lines)
+  let (x, y) = (f.st.room_x + 10.0, f.st.room_y + 70.0)
+  t.press_at(x, y)
+  t.hold_move(x + 20.0, y + 40.0)
+  t.frame()
+  let sel = f.selection()
+  fvf_check(sel.0 < sel.1 && f.st.caret >= 49, "drag to the last line")
+  lines.set(2)
+  t.frame()
+  fvf_check(f.st.scroll == 40.0 && f.selection() == sel, "selection dragged")
+  t.release(x + 20.0, y + 40.0)
+  t.dispose()
+}
+
+test "field_shrink: leave the selection handle under the finger" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = shrink_tester(f, lines, finger=true)
+  let (x, y) = (f.st.room_x + 14.0, f.st.room_y + 90.0)
+  t.press_at(x, y)
+  t.run_for(long_press_ms + 20.0)
+  t.release(x, y)
+  t.draw()
+  let hx = f.st.sel_bx + handle_r
+  let hy = f.st.sel_by + handle_r + 6.0
+  t.press_at(hx, hy)
+  t.hold_move(hx + 1.0, hy)
+  t.frame()
+  fvf_check(g().handle_drag != 0 && finger_reads() is Some(_), "handle and loupe active")
+  let sel = f.selection()
+  lines.set(2)
+  t.frame()
+  fvf_check(f.st.scroll == 40.0 && f.selection() == sel, "handle dragged")
+  t.release(hx + 1.0, hy)
+  t.dispose()
+}
+
+test "field_viewport_follow 08: Android tap leaving idle handle still follows on shrink (plain and IME)" {
+  for with_ime in [false, true] {
+    let lines = signals::signal(6)
+    let f = Field::new(text=fvf_lines_8())
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+        field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+        .width(320.0)
+        |> ignore
+      },
+      w=390.0,
+      h=600.0,
+      platform=2,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    f.focus()
+    t.frame(ms=16.0)
+    let st = f.st
+    let nid = match st.tree_node {
+      Some(n) => n
+      Option::None => abort("missing node")
+    }
+    t.tap(st.room_x + 64.0, st.room_y + st.room_h - 10.0)
+    t.frame(ms=16.0)
+    fvf_check(st.handle_on && !tree_field_drag_active(nid), "expected idle teardrop handle after tap")
+    if with_ime {
+      t.compose("ni")
+      t.frame(ms=16.0)
+      fvf_check(f.composing() && st.marked == "ni", "expected active IME preedit")
+    }
+    let sel0 = f.selection()
+    lines.set(2)
+    t.frame(ms=16.0)
+    fvf_check((st.scroll - 120.0).abs() <= 0.01 && f.selection() == sel0, "idle handle must follow to 120, got \{st.scroll}")
+    if with_ime {
+      fvf_check(f.composing() && st.marked == "ni", "IME preedit must remain intact")
+    }
+    fvf_caret_in_box(st, "android idle handle")
+    fvf_ime_in_box(t, st, "android idle handle")
+    t.dispose()
+  }
+}
+
+test "field_shrink: holding the caret handle during the same shrink keeps the scroll" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = shrink_tester(f, lines, finger=true)
+  let st = f.st
+  t.tap(st.room_x + 64.0, st.room_y + st.room_h - 10.0)
+  t.frame(ms=16.0)
+  fvf_check(st.handle_on && st.scroll == 40.0, "idle handle on the last line")
+  let (x, y) = (st.handle_x, st.handle_y + handle_r)
+  t.press_at(x, y)
+  t.frame(ms=16.0)
+  fvf_check(g().handle_drag == st.laid_focused_id && g().handle_drag != 0, "grab the caret handle")
+  let sel = f.selection()
+  lines.set(2)
+  t.frame(ms=16.0)
+  fvf_check(st.room_h == 40.0 && st.scroll == 40.0 && f.selection() == sel, "held caret handle moved")
+  t.release(x, y)
+  t.dispose()
+}
+
+test "field_shrink: the last of six fractional lines stays visible during composition" {
+  // 5 * 20.4 + 20.4 can exceed 6 * 20.4. Also cap the room at five lines to start with a nonzero scroll.
+  for cap in [160.0, 102.0] {
+    let lines = signals::signal(6)
+    let f = Field::new(text="one\ntwo\nthree\nfour\nfive\nsix")
+    let t = Tester::tree(fn(root : view::View) {
+      root.as_col().fill() |> ignore
+      field(root, f, font_size=14.0, line=20.4, max_lines_by=fn() { lines.get() }, label="Draft")
+      .width(320.0)
+      .max_height(cap)
+      |> ignore
+    }, w=800.0, h=600.0)
+    f.focus()
+    t.frame()
+    t.compose("ni")
+    t.frame()
+    let st = f.st
+    guard st.tl is Some(tl) else { panic("missing six-line layout") }
+    let (sel, caret, y) = (f.selection(), st.display_caret(), st.scroll)
+    let (_, row) = st.place_of(tl, caret)
+    fvf_check(tl.line_count() == 6 && tl.line_h == 20.4 && row == 5, "caret on line six")
+    fvf_check(y == dmax(0.0, tl.h - st.room_h), "initial scroll limit")
+    if cap == 102.0 {
+      fvf_check(y > 0.0 && y < row.to_double() * tl.line_h + tl.line_h - st.room_h, "rounded last line")
+    }
+    fvf_check(f.composing() && st.marked == "ni" && st.marked_caret == 2, "initial preedit")
+    fvf_caret_in_box(st, "fractional before")
+    fvf_ime_in_box(t, st, "fractional before")
+    lines.set(2)
+    t.frame()
+    fvf_check(f.focused() && f.selection() == sel && st.display_caret() == caret, "caret or selection changed")
+    fvf_check(f.composing() && st.marked == "ni" && st.marked_caret == 2, "preedit changed")
+    guard st.tl is Some(after) else { panic("missing layout after shrink") }
+    let want = after.h - st.room_h
+    fvf_check(after.line_count() == 6 && st.place_of(after, caret).1 == 5, "left the last line")
+    fvf_check(st.scroll > y && st.scroll == want, "last line after shrink: got \{st.scroll}, want \{want} (cap=\{cap})")
+    fvf_caret_in_box(st, "fractional after")
+    fvf_ime_in_box(t, st, "fractional after")
+    t.dispose()
+  }
+}

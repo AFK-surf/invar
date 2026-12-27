@@ -1502,7 +1502,23 @@ fn EditorState::field_at_rest(self : EditorState, wrap : Bool) -> Bool {
 }
 
 ///|
-/// Pure scroll offsets (`scroll_x`, `scroll`, `most`, `was`, `followed`, `follow_changed`) that `lay_out_field`
+/// Keep a visible caret in a shrinking editor only while it takes input and the user is not placing or dragging it.
+fn Ctx::field_shrunk(self : Ctx, st : EditorState, fb : FieldBox) -> Bool {
+  guard fb.wrap && st.caret_view_h > 0.0 && st.laid_focused_id == fb.id &&
+  (fb.h - fb.pad_t - fb.pad_b < st.caret_view_h || fb.w - fb.pad_l - fb.pad_r < st.center_w) else { return false }
+  if st.pick_wait is Some(_) || st.floating is Some(_) ||
+  (self.down && (self.active == fb.id || self.editor_tap == fb.id)) || self.bar_drag == fb.id || self.word_drag == fb.id || self.handle_drag == fb.id {
+    return false
+  }
+  if st.tree_node is Some(n) && tree_fields.get(n) is Some(tf) && physical_equal(tf.st, st) && tf.down is Some(_) { return false }
+  self.editors.get(fb.id) is Some(e) && physical_equal(e, st) &&
+  !tree_field_read_only_said(fb.id) && signals::untracked(fn() {
+    self.focus_allowed() == fb.id && window_focused_of(window_now.now)
+  })
+}
+
+///|
+/// Pure scroll offsets (`scroll_x`, `scroll`, `most`, `was`, `followed`, `caret_view_h`) that `lay_out_field`
 /// computes for `st` laid out as `tl` in `fb` with optional vertical scrollbar state `sw`. Shared with `caret_read`
 /// so the loupe predicts same-frame scroll identically without mutating field state.
 fn field_scroll_for(
@@ -1511,7 +1527,8 @@ fn field_scroll_for(
   fb : FieldBox,
   sw : Option[Sideways],
   focused~ : Bool,
-) -> (Double, Double, Double, Double, (Int, Int, Int), Bool) {
+  shrunk~ : Bool = false,
+) -> (Double, Double, Double, Double, (Int, Int, Int), Double) {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let ih = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
   let caret = st.display_caret()
@@ -1538,7 +1555,7 @@ fn field_scroll_for(
   let now = (caret, st.anchor, utf16::len(st.text) + utf16::len(st.marked))
   let follow_changed = sw is Option::None || now != st.followed
   let mut sy = was
-  if follow_changed {
+  if follow_changed || (shrunk && sw is Some(s) && !s.held && s.rest < 0.0 && was == st.scroll) {
     // (a line taller than the field shown from its top: brought to its foot as well, it went from one to the other each
     // time it was laid out, its words fading out at the top and at the foot by turns, a frame asked for each: a Chinese
     // placeholder a hair taller than a field of one line, till 2026-11-13)
@@ -1549,7 +1566,9 @@ fn field_scroll_for(
     }
   }
   sy = dmax(0.0, dmin(sy, most))
-  (sx, sy, most, was, now, follow_changed)
+  // Compare with the same bounds as the clamp. Even a fractional wheel step can put the caret out of view.
+  let visible = focused && fb.wrap && iw > 0.0 && sy <= top && sy >= dmin(top + tl.line_h - ih, most)
+  (sx, sy, most, was, now, if visible { ih } else { 0.0 })
 }
 
 ///|
@@ -1559,7 +1578,6 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox, focused : Boo
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   st.centered = fb.centered
   st.rtl = fb.rtl
-  st.center_w = iw
   let sets = st.sets_shown()
   let tl = layout_field_words(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, spacing=fb.spacing, style=st.face_style(), set=sets, inl=st.inlines_shown(), rtl=fb.rtl)
   // A press refers to the text visible before the field takes focus, even on remount.
@@ -1569,17 +1587,17 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox, focused : Boo
     _ => None
   }
   let follow = focused && (pick is None || st.laid_focused_id == fb.id)
+  let shrunk = follow && self.field_shrunk(st, fb)
   st.laid_focused_id = if focused { fb.id } else { 0 }
   st.tl = Some(tl)
   field_room_said(st, fb, iw)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
-  // to (the wheel, a finger, its bar: Ctx::editor) until the caret or the words change
+  // to until the caret or the words change, or its visible caret needs to fit a smaller room
   let sw = sideways.get(fb.id)
-  let (sx, sy, most, was, now, follow_changed) = field_scroll_for(st, tl, fb, sw, focused=follow)
+  let (sx, sy, most, was, now, view_h) = field_scroll_for(st, tl, fb, sw, focused=follow, shrunk=shrunk)
   st.scroll_x = sx
-  if follow_changed {
-    st.followed = now
-  }
+  st.followed = now
+  st.caret_view_h = view_h
   st.scroll = sy
   match sw {
     Some(s) => {

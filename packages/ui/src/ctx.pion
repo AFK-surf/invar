@@ -148,6 +148,8 @@ pub struct EditorState {
   priv mut scroll : Double
   priv mut scroll_x : Double
   priv mut followed : (Int, Int, Int)
+  // Last inner height if the whole caret line was in view, zero otherwise. Its width is center_w.
+  priv mut caret_view_h : Double
   priv mut pasted : Option[String]
   priv mut retell : Bool
   priv mut let_go : Bool
