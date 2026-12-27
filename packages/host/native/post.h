@@ -49,12 +49,17 @@ static int32_t post_head_count, post_taken_count;
 // The host's: a frame asked for, from whatever thread posted.
 static void mb_post_wake(void);
 
-void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+static int32_t mb_post_try(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   size_t clen = channel ? strlen(channel) : 0;
-  if (!clen) return;
+  if (!clen) return 0;
+  if (!json) len = 0;
   if (!bytes) blen = 0;
+  if (len > SIZE_MAX - sizeof(mb_posted) || clen > SIZE_MAX - sizeof(mb_posted) - len ||
+      blen > SIZE_MAX - sizeof(mb_posted) - len - clen) {
+    return 0;
+  }
   mb_posted *m = (mb_posted *)malloc(sizeof(mb_posted) + clen + len + blen);
-  if (!m) return;
+  if (!m) return 0;
   m->next = NULL;
   m->clen = clen;
   m->len = len;
@@ -71,6 +76,11 @@ void mb_post(const char *channel, const char *json, size_t len, const uint8_t *b
   POST_UNLOCK();
   // the first since the frame took the last: one frame, which takes this one and all that come before it
   if (first) mb_post_wake();
+  return 1;
+}
+
+void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  (void)mb_post_try(channel, json, len, bytes, blen);
 }
 
 static int post_on(const mb_posted *m, const char *channel, size_t clen) {

@@ -556,6 +556,9 @@ extern moonbit_bytes_t mb_host_term_mouse(int32_t id, int32_t action, int32_t bu
 // native_native
 extern int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params);
 extern moonbit_string_t mb_host_native_result(int32_t id);
+#ifdef __APPLE__
+extern char *mb_host_native_take_result_utf8(int32_t id);
+#endif
 
 // custom GPU fragment shaders (apple_render.m, linux_render.c, android_host.c, win_render.cpp)
 extern int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
@@ -2260,7 +2263,12 @@ void *pion_host_term_mouse(int32_t id, int32_t action, int32_t button, int32_t m
 
 int32_t pion_host_native_call(const char *name, int64_t name_len, const char *params, int64_t params_len) {
   moonbit_string_t mn = pion_mb_str_from_utf8(name, name_len);
+  if (name && name_len > 0 && !mn) return 0;
   moonbit_string_t mp = pion_mb_str_from_utf8(params, params_len);
+  if (params && params_len > 0 && !mp) {
+    moonbit_decref(mn);
+    return 0;
+  }
   int32_t r = mb_host_native_call(mn, mp);
   moonbit_decref(mn);
   moonbit_decref(mp);
@@ -2268,7 +2276,11 @@ int32_t pion_host_native_call(const char *name, int64_t name_len, const char *pa
 }
 
 void *pion_host_native_result(int32_t id) {
+#ifdef __APPLE__
+  return (void *)mb_host_native_take_result_utf8(id);
+#else
   return mb_str_to_pion(mb_host_native_result(id));
+#endif
 }
 
 // Cross-platform adaptive-settling query for host_test.pion:
