@@ -15,10 +15,12 @@ let pools : Array[Pool] = []
 // Boxes held by size computations across recursion and measure callbacks.
 let size_boxes : Array[Box] = []
 
-// Call-local memo entry for non-placement sizes that depended on an unbounded-width `CACHE_ROOM` measure.
+// Call-local memo entry for non-placement sizes that depended on an unbounded-width or blocked `CACHE_ROOM` measure.
 // Never written to persistent `node.cache` or `pre_slab`; discarded on scope exit or any room content change.
 struct UndefMemoEntry {
   node : Node
+  hash : Int
+  mut prev : Int
   kw : Double
   kh : Double
   aw : Double
@@ -29,7 +31,23 @@ struct UndefMemoEntry {
   h : Double
 }
 
-let empty_undef_memo : Array[UndefMemoEntry] = []
+struct UndefMemo {
+  entries : Array[UndefMemoEntry]
+  mut buckets : FixedArray[Int]
+  mut mask : Int
+}
+
+fn UndefMemo::is_empty(self : UndefMemo) -> Bool {
+  self.entries.is_empty()
+}
+
+fn UndefMemo::length(self : UndefMemo) -> Int {
+  self.entries.length()
+}
+
+let empty_undef_buckets : FixedArray[Int] = []
+
+let empty_undef_memo : UndefMemo = UndefMemo::{ entries: [], buckets: empty_undef_buckets, mask: 0 }
 
 // Call-local scratch state for one node visited inside `probe_kids_at`. Never mutates the live `Node` or `Style`.
 struct ProbeNode {
@@ -69,7 +87,7 @@ struct LayoutState {
   mut measure_capped_hit : Bool
   mut room_undef_seen : Bool
   mut room_changed_hit : Bool
-  mut undef_memo : Array[UndefMemoEntry]
+  mut undef_memo : UndefMemo
   mut undef_memo_epoch : Int
   mut reusing : Bool
   mut pre_enabled : Bool
@@ -656,3 +674,6 @@ let no_fit_keep : Array[Bool] = []
 let no_node_extra : NodeExtra = NodeExtra::new()
 
 let children_gone : Node = Node::new()
+
+// One-slot scratch array used to hash a `Node` by its object address inside `UndefMemo` without mutating `Node`.
+let undef_memo_key_slot : FixedArray[Node] = [children_gone]

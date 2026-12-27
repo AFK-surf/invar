@@ -672,7 +672,7 @@ fn Box::pbh(self : Box) -> Double {
 struct RoomScope {
   undef_seen : Bool
   changed_hit : Bool
-  memo : Array[UndefMemoEntry]
+  memo : UndefMemo
   epoch : Int
 }
 
@@ -698,8 +698,22 @@ fn leave_room_scope(st : LayoutState, saved : RoomScope) -> Unit {
 }
 
 ///|
-fn undef_memo_find(memo : Array[UndefMemoEntry], node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Int {
-  let mut i = memo.length() - 1
+fn undef_memo_node_hash(node : Node) -> Int {
+  let slot = undef_memo_key_slot
+  slot[0] = node
+  let raw = unsafe { ptr_read_i64(fixed_array_data_ptr(slot), 0L) }
+  slot[0] = children_gone
+  let h = ((raw >> 4) ^ (raw >> 20)) * -7046029254386353131L
+  (h ^ (h >> 32)).to_int()
+}
+
+///|
+fn undef_memo_find(memo : UndefMemo, node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double) -> Int {
+  let entries = memo.entries
+  if entries.is_empty() {
+    return -1
+  }
+  let mut i = memo.buckets[undef_memo_node_hash(node) & memo.mask]
   if i < 0 {
     return -1
   }
@@ -708,7 +722,7 @@ fn undef_memo_find(memo : Array[UndefMemoEntry], node : Node, kw : Double, kh : 
   let any_h = !box_uses_cb_height(kinds)
   let leaf = (node.cache_meta & (CACHE_HAS_KIDS | CACHE_ROOM)) == 0L
   while i >= 0 {
-    let e = memo[i]
+    let e = entries[i]
     if physical_equal(e.node, node) {
       let same_w = same(e.cb_w, cb_w)
       let same_h = same(e.cb_h, cb_h)
@@ -728,17 +742,41 @@ fn undef_memo_find(memo : Array[UndefMemoEntry], node : Node, kw : Double, kh : 
         return i
       }
     }
-    i = i - 1
+    i = e.prev
   }
   -1
 }
 
 ///|
-fn undef_memo_store(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
-  if physical_equal(st.undef_memo, empty_undef_memo) {
-    st.undef_memo = []
+fn undef_memo_rehash(memo : UndefMemo, new_cap : Int) -> Unit {
+  let buckets = FixedArray::make(new_cap, -1)
+  let mask = new_cap - 1
+  let entries = memo.entries
+  let n = entries.length()
+  for i in 0..<n {
+    let e = entries[i]
+    let b = e.hash & mask
+    e.prev = buckets[b]
+    buckets[b] = i
   }
-  st.undef_memo.push(UndefMemoEntry::{ node, kw, kh, aw, ah, cb_w, cb_h, w, h })
+  memo.buckets = buckets
+  memo.mask = mask
+}
+
+///|
+fn undef_memo_store(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
+  let mut memo = st.undef_memo
+  if physical_equal(memo, empty_undef_memo) {
+    memo = UndefMemo::{ entries: [], buckets: FixedArray::make(16, -1), mask: 15 }
+    st.undef_memo = memo
+  } else if memo.entries.length() * 4 >= (memo.mask + 1) * 3 {
+    undef_memo_rehash(memo, (memo.mask + 1) * 2)
+  }
+  let nh = undef_memo_node_hash(node)
+  let b = nh & memo.mask
+  let idx = memo.entries.length()
+  memo.entries.push(UndefMemoEntry::{ node, hash: nh, prev: memo.buckets[b], kw, kh, aw, ah, cb_w, cb_h, w, h })
+  memo.buckets[b] = idx
 }
 
 ///|
@@ -777,6 +815,14 @@ fn active_measure_state() -> LayoutState {
     Some(pst) => pst
     Option::None => ls
   }
+}
+
+///|
+/// Marks the current measure as ephemeral (call-local `undef_memo` only, never persisted to
+/// `node.cache` or `pre_slab`) — called when a `CACHE_ROOM` callback blocks a speculative
+/// non-performing probe to protect a live branch.
+pub fn note_room_ephemeral() -> Unit {
+  active_measure_state().room_undef_seen = true
 }
 
 ///|
@@ -1675,9 +1721,11 @@ pub fn probe_kids_at(
 ///|
 /// Read-only constrained vertical offset of `path[len - 1]` relative to `path[0]`'s border-box top when `path[0]` is
 /// measured at `width` wide with unbounded height. Every hop walks strictly top-down with `perform = false` and
-/// `measuring_outside = true` so `dirty`, `p_content_sized`, `pre_gen`, and `cache_gen` are never mutated; returns
-/// `None` if `path` has fewer than 2 nodes or any hop is not placed in normal flow (e.g. DisplayNone / Absolute /
-/// unlinked).
+/// `measuring_outside = true` so ordinary nodes never mutate `dirty`, `p_content_sized`, `pre_gen`, or `cache_gen`;
+/// if a `CACHE_ROOM` measure callback reports a real content change (`changed > 0.0`), that room's stale cached
+/// sizes (`cache_used`, `p_ok`, and `pre_gen`/`extra_pre_gen`) are invalidated so later queries never read the
+/// pre-change content. Returns `None` if `path` has fewer than 2 nodes or any hop is not placed in normal flow (e.g.
+/// DisplayNone / Absolute / unlinked).
 pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
   let len = path.length()
   if len < 2 {
@@ -1930,7 +1978,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
       if !st.undef_memo.is_empty() {
         let idx = undef_memo_find(st.undef_memo, node, kw, kh, aw, ah, cb_w, cb_h)
         if idx >= 0 {
-          let e = st.undef_memo[idx]
+          let e = st.undef_memo.entries[idx]
           st.room_undef_seen = true
           counters[1] = counters[1] + 1
           st.out_h = e.h
@@ -1979,7 +2027,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
     if !st.undef_memo.is_empty() {
       let idx = undef_memo_find(st.undef_memo, node, kw, kh, aw, ah, cb_w, cb_h)
       if idx >= 0 {
-        let e = st.undef_memo[idx]
+        let e = st.undef_memo.entries[idx]
         st.room_undef_seen = true
         counters[1] = counters[1] + 1
         st.out_h = e.h
@@ -1990,6 +2038,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
   counters[0] = counters[0] + 1
   let prev_room_undef = st.room_undef_seen
   let prev_room_changed = st.room_changed_hit
+  let entry_epoch = st.undef_memo_epoch
   if prev_room_undef { st.room_undef_seen = false }
   if prev_room_changed { st.room_changed_hit = false }
   let w = if st.measure_cap_w {
@@ -2055,7 +2104,7 @@ fn size_node_st(st : LayoutState, node : Node, kw : Double, kh : Double, aw : Do
   let store_kw = if (unread & UNREAD_W) != 0 { undef_unread } else { kw }
   let store_kh = if (unread & UNREAD_H) != 0 { undef_unread } else { kh }
   if room_undef {
-    if !room_changed {
+    if !room_changed && st.undef_memo_epoch == entry_epoch {
       undef_memo_store(st, node, store_kw, store_kh, aw, ah, cb_w, cb_h, w, h)
     }
     st.out_h = h
@@ -3502,7 +3551,7 @@ fn layout_flex_st(st : LayoutState, node : Node, b : Box, w0 : Double, h0 : Doub
       st.room_changed_hit = true
       st.undef_memo_epoch = st.undef_memo_epoch + 1
       if !st.undef_memo.is_empty() {
-        st.undef_memo.clear()
+        st.undef_memo = empty_undef_memo
       }
       if st.measuring_outside {
         node.clear_extra_pre_gen()

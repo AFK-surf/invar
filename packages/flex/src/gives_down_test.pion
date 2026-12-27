@@ -525,7 +525,11 @@ test "gives down: measured_y_path room change invalidates undef memo across cold
             compute(row, width=500.0, height=100.0, reuse=true, round=false)
           }
           let target = if hit { p } else { Node::new() }
-          measured_y_path([row, target], 160.0) |> ignore
+          let y_res = measured_y_path([row, target], 160.0)
+          debug_assert(
+            (y_res is Some(_)) == hit && made,
+            "warm=\{warm} dirty=\{mark_dirty} hit=\{hit} mode=\{mode}: y_hit=\{y_res is Some(_)} made=\{made}",
+          )
           if mark_dirty {
             room.set_dirty(true)
             p.set_dirty(true)
@@ -571,7 +575,7 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
   let once = finite_calls
   let w = measured_width(p, undef)
   let h2 = measured_height(p, 120.0)
-  debug_assert(h1 == 20.0 && w == 55.0 && h2 == 20.0 && finite_calls == once && p.cache_used() > 0, "finite cache lost: calls=\{once}->\{finite_calls} used=\{p.cache_used()}")
+  debug_assert(once > 0 && h1 == 20.0 && w == 55.0 && h2 == 20.0 && finite_calls == once && p.cache_used() > 0, "finite cache lost: calls=\{once}->\{finite_calls} used=\{p.cache_used()}")
   // 2. Unbounded sibling does not taint unrelated finite-cached child in same layout
   let flag = Node::new()
   flag.set_room(true)
@@ -649,7 +653,7 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
             measured_height(inner, 140.0, outside=false) |> ignore
           }
           after_len = ls.undef_memo.length()
-          for e in ls.undef_memo {
+          for e in ls.undef_memo.entries {
             if physical_equal(e.node, inner_r) || physical_equal(e.node, inner_h) || physical_equal(e.node, inner) {
               carried += 1
             }
@@ -666,5 +670,139 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
         "nested phase=\{phase} mutate=\{mutate}: memo=\{start_memo}->\{after_len} carried=\{carried} slot=\{inner_undef_slot}",
       )
     }
+  }
+}
+
+///|
+test "gives down: nested room mutation during in-flight row never caches stale width in undef_memo" {
+  for path in 0..<4 {
+    for mutate in [false, true] {
+      for nested in [false, true] {
+        let a = Node::new()
+        a.set_room(true)
+        let k = Node::new()
+        k.style.set_width_pt(55.0)
+        k.style.set_height_pt(10.0)
+        a.add(k)
+        let mut made = false
+        let mut first = 0
+        a.set_measure(fn(w, wm, _, _) {
+          if wm is Undefined { first += 1 }
+          if !made && !(wm is Undefined) && w == 140.0 {
+            made = true
+            if !mutate { return (0.0, 0.0) }
+            let wide = Node::new()
+            wide.style.set_width_pt(310.0)
+            wide.style.set_height_pt(20.0)
+            a.add(wide)
+            return (1.0, 0.0)
+          }
+          (0.0, 0.0)
+        })
+        let p = Node::new()
+        p.style.set_direction(FlexDirection::Row)
+        p.add(a)
+        let b = Node::new()
+        let mut fired = false
+        let mut prior = 0
+        b.set_measure(fn(_, _, _, _) {
+          if !fired {
+            fired = true
+            prior = first
+            if path == 0 {
+              measured_height(a, 140.0) |> ignore
+            } else if path == 1 {
+              let y = measured_y_path([a, k], 140.0)
+              debug_assert(y is Some(_), "path=1 y missing")
+            } else if path == 2 {
+              measured_height(a, 140.0, outside=false) |> ignore
+            } else {
+              compute(a, width=140.0, height=100.0, reuse=true, round=false)
+            }
+          }
+          (5.0, 7.0)
+        })
+        p.add(b)
+        let top = if nested { let box = Node::new(); box.add(p); box } else { p }
+        let outer = start_layout()
+        let epoch0 = ls.undef_memo_epoch
+        let _initial = size_node(top, undef, undef, undef, undef, undef, undef, false)
+        let delta = ls.undef_memo_epoch - epoch0
+        let persisted = kept_at(top, undef, undef, undef, undef, undef, undef)
+        let second = size_node(top, undef, undef, undef, undef, undef, undef, false)
+        let independent = measured_width(top, undef, outside=false)
+        let again = size_node(top, undef, undef, undef, undef, undef, undef, false)
+        finish_layout(outer)
+        let last = measured_width(top, undef)
+        let want = if mutate { 315.0 } else { 60.0 }
+        debug_assert(
+          prior > 0 && made && fired && (delta > 0) == mutate &&
+          second == want && independent == want && again == want && last == want &&
+          persisted == -1 && ls.undef_memo.is_empty() && empty_undef_memo.is_empty(),
+          "inflight path=\{path} mutate=\{mutate} nested=\{nested}: delta=\{delta} persisted=\{persisted} w=\{second}/\{independent}/\{again}/\{last} want=\{want}",
+        )
+      }
+    }
+  }
+}
+
+///|
+test "gives down: undef_memo lookup stays O(1) across 1024 distinct sibling rooms" {
+  for layout in [false, true] {
+    let n = 1024
+    let root = Node::new()
+    root.style.set_direction(FlexDirection::Row)
+    let holder = Node::new()
+    holder.style.set_basis(Dim::Pt(0.0))
+    holder.style.grow = 1.0
+    holder.style.set_min_held(true)
+    root.add(holder)
+    let mut visits = 0
+    let mut chain_steps = 0
+    let mut max_chain = 0
+    let mut exact = 0
+    for _ in 0..<n {
+      let r = Node::new()
+      let mut first = true
+      r.set_room(true)
+      r.set_measure(fn(_, wm, _, _) {
+        if wm is Undefined {
+          if first {
+            first = false
+            visits += 1
+            if !ls.undef_memo.is_empty() {
+              let mut steps = 0
+              let mut idx = ls.undef_memo.buckets[undef_memo_node_hash(r) & ls.undef_memo.mask]
+              while idx >= 0 {
+                steps += 1
+                idx = ls.undef_memo.entries[idx].prev
+              }
+              chain_steps += steps
+              if steps > max_chain { max_chain = steps }
+            }
+          }
+        } else {
+          exact += 1
+        }
+        (0.0, 0.0)
+      })
+      let leaf = Node::new()
+      leaf.style.set_width_pt(55.0)
+      leaf.style.set_height_pt(1.0)
+      r.add(leaf)
+      holder.add(r)
+    }
+    if layout {
+      compute(root, width=360.0, height=1300.0, reuse=true, round=false)
+      debug_assert(holder.width == 360.0 && exact >= n, "layout did not commit rooms: exact=\{exact}")
+    } else {
+      let w = measured_width(holder, undef)
+      debug_assert(w == 55.0, "intrinsic width mismatch: \{w}")
+    }
+    debug_assert(
+      visits == n && chain_steps < n * 2 && max_chain <= 12 &&
+      ls.undef_memo.is_empty() && empty_undef_memo.is_empty(),
+      "layout=\{layout}: visits=\{visits} chain_steps=\{chain_steps} max_chain=\{max_chain}",
+    )
   }
 }

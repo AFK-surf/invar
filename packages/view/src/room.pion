@@ -89,22 +89,26 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       // Laid out only to say how tall what comes rests (Tree::rests_said): what was made by the room it has stands, none
       // is made nor told of the one it is to have, and it is laid out again after.
       if tree.resting {
+        flex::note_room_ephemeral()
         tree.room_probes.push((x.id(), fn() { true }))
         return (0.0, 0.0)
       }
       // Even an Exactly width (or height) can be speculative. Keep the placed branch while
       // it owns pointer capture, focus, or a computed non-NaN `come_rest`: restoring the room
       // cannot restore a discarded input target, scroll position, or newly computed `come_rest`
-      // on a recreated `keeps=false` branch. Only placement can commit the new room here; when
-      // a blocked probe is followed by a real content change during placement, queue a
+      // on a recreated `keeps=false` branch. Mark the blocked probe ephemeral so flex never
+      // persists the un-committed size to `node.cache` or `pre_slab`; only placement commits
+      // the new room here, and when placement changes content after a blocked probe, queue a
       // same-frame retry via `room_probes` regardless of `on_ways` state.
       if !performing && placed.width >= 0.0 && (w != placed.width || (hm is .Exactly && placed.height != Some(h))) {
         if tree.held is Some(id) && tree.alive_id(id) && tree.under_node(id.at, x.at) {
           placed.blocked_probe = true
+          flex::note_room_ephemeral()
           return (0.0, 0.0)
         }
         if tree.is_focus_within(x.at) || tree.has_rest_within(x.at) {
           placed.blocked_probe = true
+          flex::note_room_ephemeral()
           return (0.0, 0.0)
         }
       }

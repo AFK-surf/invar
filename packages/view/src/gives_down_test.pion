@@ -2760,12 +2760,15 @@ test "gives_down: 12-deep keeps_held column over scroll_box or by_room stays lin
     let s2 = flex::counters[0]
     let w2 = col.rect().2
     let h2 = col.rect().3
+    let lw2 = leaf.rect().2
+    let lh2 = leaf.rect().3
     gvd_check(
       s1 - s0 < 128 && s2 - s1 < 128 &&
       gvd_near(w1, 160.0) && gvd_near(h1, 100.0) &&
       gvd_near(w2, 164.0) && gvd_near(h2, 100.0) &&
-      gvd_near(lw1, 55.0) && gvd_near(lh1, 20.0),
-      "deep keeps_held use_room=\{use_room}: first=\{s1 - s0} resize=\{s2 - s1} col=\{w1}x\{h1}->\{w2}x\{h2} leaf=\{lw1}x\{lh1}",
+      gvd_near(lw1, 55.0) && gvd_near(lh1, 20.0) &&
+      gvd_near(lw2, 55.0) && gvd_near(lh2, 20.0),
+      "deep keeps_held use_room=\{use_room}: first=\{s1 - s0} resize=\{s2 - s1} col=\{w1}x\{h1}->\{w2}x\{h2} leaf=\{lw1}x\{lh1}->\{lw2}x\{lh2}",
     )
     tree.dispose()
   }
@@ -2797,7 +2800,11 @@ test "gives_down: y_in_held before first frame never poisons subsequent width_in
     guard seen.view("row") is Some(row) && seen.view("col") is Some(p) && seen.view("side") is Some(q) else {
       panic("adjacent fixture")
     }
-    tree.y_in_held(row.at, if to_side { q.at } else { p.at }, 400.0) |> ignore
+    let y_opt = tree.y_in_held(row.at, if to_side { q.at } else { p.at }, 400.0)
+    gvd_check(
+      match y_opt { Some(y) => gvd_near(y, 0.0); None => false },
+      "to_side=\{to_side}: expected y_in_held Some(0.0)",
+    )
     let est_w = tree.width_in(q.at, row.at, 400.0)
     let est_h = tree.height_in(q.at, 0, 400.0)
     tree.frame(400.0, 300.0, now=0.0)
@@ -2856,7 +2863,15 @@ test "gives_down: outside queries preserve live keeps=false list identity and sc
     s.put(320.0)
     let before = s.at(tree)
     let count0 = seen.lists.length()
-    if action == "rest" { tree.root().rest_height_now() |> ignore } else { tree.root().grows_now() |> ignore }
+    let ops0 = flex::counters[0] + flex::counters[1]
+    if action == "rest" {
+      let (rh_now, rh_rest) = tree.root().rest_height_now()
+      gvd_check(rh_now > 0.0 && rh_rest > 0.0, "action=rest: expected positive rest_height_now, got \{rh_now}/\{rh_rest}")
+    } else {
+      tree.root().grows_now() |> ignore
+    }
+    let ops_used = (flex::counters[0] + flex::counters[1]) - ops0
+    gvd_check(ops_used > 0, "action=\{action}: outside query did not enter flex layout")
     let alive_after = list.alive()
     let now_scroll = seen.lists[seen.lists.length() - 1].1.at(tree)
     clock.v = 1048.0
@@ -2893,9 +2908,11 @@ test "gives_down: outside queries preserve live keeps=false list identity and sc
     tree.frame(360.0, 600.0, now=16.0)
     guard seen.view("hdr") is Some(hdr) else { panic("hdr") }
     if use_path {
-      tree.y_in_held(hdr.at, list.at, 180.0) |> ignore
+      let y_opt = tree.y_in_held(hdr.at, list.at, 180.0)
+      gvd_check(match y_opt { Some(y) => y >= 0.0; None => false }, "use_path=true: y_in_held returned None")
     } else {
-      tree.measured_height_of(tree.nodes[hdr.at].flex, 180.0) |> ignore
+      let mh = tree.measured_height_of(tree.nodes[hdr.at].flex, 180.0)
+      gvd_check(mh > 0.0, "use_path=false: measured_height_of returned \{mh}")
     }
     let alive_after = list.alive()
     tree.frame(360.0, 600.0, now=32.0)
@@ -2912,6 +2929,8 @@ test "gives_down: rest_ancestors stays clean on unrelated branch switches and up
   // 1. Unrelated pick branch switches across 128 rooms do not repeatedly dirty rest_ancestors
   for keeps in [false, true] {
     let mut repeated = 0
+    let mut probes = 0
+    let mut clean_reads = 0
     let mut prev_dirty = false
     let tree = Tree::new(fn(root : View) {
       for _ in 0..<128 {
@@ -2921,8 +2940,14 @@ test "gives_down: rest_ancestors stays clean on unrelated branch switches and up
         root.by_room(fn(x : View, r : Room) {
           x.pick(fn() {
             let wide = r.width() >= 250.0
-            if !wide && !flex::performing() && x.tree.room_watching && !x.tree.rest_ancestors_dirty && prev_dirty {
-              repeated += 1
+            if !wide && !flex::performing() && x.tree.room_watching {
+              probes += 1
+              if !x.tree.rest_ancestors_dirty {
+                clean_reads += 1
+                if prev_dirty {
+                  repeated += 1
+                }
+              }
             }
             wide
           }, fn(b : View, wide : Bool) {
@@ -2936,7 +2961,10 @@ test "gives_down: rest_ancestors stays clean on unrelated branch switches and up
     })
     tree.frame(360.0, 3000.0, now=0.0)
     tree.frame(180.0, 3000.0, now=16.0)
-    gvd_check(repeated == 0, "unrelated pick switches dirtied rest_ancestors: keeps=\{keeps} repeated=\{repeated}")
+    gvd_check(
+      probes == 128 && clean_reads == 128 && repeated == 0,
+      "unrelated pick switches dirtied rest_ancestors: keeps=\{keeps} probes=\{probes} clean=\{clean_reads} repeated=\{repeated}",
+    )
     tree.dispose()
   }
   // 2. share_taken_out + take_in updates rest_ancestors accurately
@@ -2961,4 +2989,138 @@ test "gives_down: rest_ancestors stays clean on unrelated branch switches and up
   p.take_in(o)
   gvd_check(!tree.has_rest_within(h.at) && tree.has_rest_within(p.at), "after take_in")
   tree.dispose()
+}
+
+///|
+test "gives_down: blocked speculative width probe never poisons later narrow placement across same-side resize" {
+  for indirect in [false, true] {
+    for mid_w in [358.0, 365.0] {
+      let seen = GvdSeen::new()
+      let k = signals::signal(0.9)
+      let tree = Tree::new(fn(root : View) {
+        let make = fn(parent : View) {
+          let hdr = parent.by_room(fn(x : View, r : Room) {
+            seen.set("title", x.box(fn(t : View) {
+              t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
+            }))
+            seen.set("badge", x.box(fn(b : View) {
+              b.height(100.0).rigid().clips(true)
+              gvd_block(b, 20.0)
+              seen.set("open", b.box(fn(o : View) {
+                o.opens(fn() { Some(k.get()) }) |> ignore
+                o.clips(true)
+                gvd_list(o, seen, "list", 8)
+              }))
+            }))
+          })
+          seen.set("hdr", hdr)
+          hdr
+        }
+        if indirect {
+          root.by_room(fn(outer : View, r : Room) {
+            let hdr = make(outer)
+            seen.set("copy", outer.box(fn(b : View) {
+              b.height(fn() { Some(r.tall(hdr)) }).rigid().ground(gvd_ink) |> ignore
+            }))
+          }) |> ignore
+        } else {
+          make(root) |> ignore
+        }
+        seen.set("after", root.box(fn(v : View) { v.height(50.0).rigid().ground(gvd_ink) |> ignore }))
+      })
+      for i, w in [360.0, 360.0, mid_w, 180.0, 180.0, 180.0, 360.0] {
+        if i == 1 { tree.event(16.0, fn() { k.set(0.8) }) }
+        if i == 2 {
+          guard seen.view("hdr") is Some(t) && t.live() is Some(n) else { panic("hdr") }
+          let sample = tree.measured_height_of(n.flex, 180.0)
+          gvd_check(gvd_near(sample, 130.0), "blocked sample height=\{sample}")
+        }
+        tree.frame(w, 600.0, now=i.to_double() * 16.0)
+        let expected = if w == 180.0 { 230.0 } else { 130.0 }
+        let after_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
+        gvd_check(
+          gvd_near(seen.tall("title"), expected - 100.0) &&
+          gvd_near(seen.tall("hdr"), expected) &&
+          gvd_near(after_y, if indirect { expected * 2.0 } else { expected }) &&
+          (!indirect || gvd_near(seen.tall("copy"), expected)) &&
+          gvd_near(seen.tall("open"), if i == 0 { 72.0 } else { 64.0 }) &&
+          !tree.layout_due && tree.room_probes.is_empty() && tree.room_changed.is_empty(),
+          "warm indirect=\{indirect} mid=\{mid_w} i=\{i}: title=\{seen.tall("title")} hdr=\{seen.tall("hdr")} y=\{after_y} due=\{tree.layout_due}",
+        )
+      }
+      tree.dispose()
+    }
+  }
+}
+
+///|
+test "gives_down: public Room::tall over flexing split pane never poisons later narrow placement" {
+  for start in [0, 1, 2] {
+    let seen = GvdSeen::new()
+    let scale = signals::signal(0.9)
+    let ratio = signals::signal(0.05)
+    let watch = signals::signal(start == 0)
+    let readings : Array[Double] = []
+    let tree = Tree::new(fn(root : View) {
+      root.by_room(fn(outer : View, outer_room : Room) {
+        outer.box(fn(row : View) {
+          row.row(true)
+          row.box(fn(p : View) {
+            p.fill().min_width(0.0)
+            seen.set("hdr", p.by_room(fn(col : View, r : Room) {
+              seen.set("title", col.box(fn(t : View) {
+                t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
+              }))
+              col.box(fn(panel : View) {
+                panel.height(100.0).rigid().clips(true)
+                gvd_block(panel, 20.0)
+                seen.set("open", panel.box(fn(o : View) {
+                  o.opens(fn() { Some(scale.get()) }).clips(true)
+                  gvd_list(o, seen, "list", 8)
+                }))
+              }) |> ignore
+            }))
+            seen.set("after", p.box(fn(v : View) { v.height(30.0).rigid().ground(gvd_ink) |> ignore }))
+          }) |> ignore
+          row.box(fn(side : View) {
+            side.fill().grow(fn() { ratio.get() }).min_width(0.0).clips(true)
+            side.box(fn(text : View) { text.width(180.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          }) |> ignore
+        }) |> ignore
+        guard seen.view("hdr") is Some(h) else { panic("missing header") }
+        outer.box(fn(b : View) {
+          b.height(fn() {
+            if !watch.get() { return Some(1.0) }
+            let hh = outer_room.tall(h)
+            readings.push(hh)
+            Some(if hh > 200.0 { 2.0 } else { 1.0 })
+          }).rigid() |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+    for i in 0..<7 {
+      let now = i.to_double() * 16.0
+      tree.event(now, fn() {
+        if i == 1 { scale.set(0.8) }
+        if i == start && start > 0 { watch.set(true) }
+        if i == 2 { ratio.set(0.1) }
+        if i == 3 { ratio.set(1.0) }
+        if i == 6 { ratio.set(0.1) }
+      })
+      tree.frame(360.0, 650.0, now=now)
+      guard seen.view("hdr") is Some(h) && seen.view("after") is Some(v) else { panic("split fixture") }
+      let w = h.rect().2
+      let expected = if w < 250.0 { 230.0 } else { 130.0 }
+      let after_y = v.rect().1
+      gvd_check(
+        gvd_near(seen.tall("title"), expected - 100.0) &&
+        gvd_near(h.rect().3, expected) &&
+        gvd_near(after_y, expected) &&
+        !tree.layout_due,
+        "split start=\{start} i=\{i} w=\{w}: title=\{seen.tall("title")} hdr=\{h.rect().3} y=\{after_y} due=\{tree.layout_due}",
+      )
+    }
+    gvd_check(readings.length() > 0, "split start=\{start}: Room::tall never read")
+    tree.dispose()
+  }
 }

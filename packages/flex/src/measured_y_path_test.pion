@@ -200,3 +200,69 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
   myp_check(sib.p_content_sized() == sib_pcs, "dirty node p_content_sized mutated")
   myp_check(sib.cache_gen() == sib_cgen, "dirty node cache_gen mutated")
 }
+
+test "measured_y_path: unchanged room stays read-only while changed room invalidates stale cache and pre_gen" {
+  for mutate in [false, true] {
+    for hit in [true, false] {
+      let room = Node::new()
+      room.set_room(true)
+      let k = Node::new()
+      k.style.set_width_pt(55.0)
+      k.style.set_height_pt(10.0)
+      room.add(k)
+      let parent = Node::new()
+      parent.add(room)
+      let mut made = false
+      let mut finite_calls = 0
+      room.set_measure(fn(w, wm, _, _) {
+        if !(wm is Undefined) {
+          finite_calls += 1
+          if mutate && w == 160.0 && !made {
+            made = true
+            let big = Node::new()
+            big.style.set_width_pt(310.0)
+            big.style.set_height_pt(20.0)
+            room.add(big)
+            return (1.0, 0.0)
+          }
+        }
+        (0.0, 0.0)
+      })
+      compute(parent, width=500.0, height=100.0, reuse=true, round=false)
+      let h0 = measured_height(room, 480.0)
+      let used0 = room.cache_used()
+      let ok0 = room.p_ok()
+      let pre0 = room.pre_gen()
+      let cgen0 = room.cache_gen()
+      let pcs0 = room.p_content_sized()
+      let calls0 = finite_calls
+      let res = measured_y_path([parent, room, if hit { k } else { Node::new() }], 160.0)
+      myp_check((res is Some(_)) == hit, "mutate=\{mutate} hit=\{hit}: path result mismatch")
+      myp_check(calls0 > 0 && finite_calls > calls0 && h0 == 10.0 && ok0 && used0 > 0 && pre0 >= 0, "mutate=\{mutate} hit=\{hit}: setup")
+      if mutate {
+        myp_check(
+          made && !room.p_ok() && room.pre_gen() == -1 &&
+          kept_at(room, 480.0, undef, 480.0, undef, 480.0, undef) == -1 &&
+          kept_at(room, 500.0, undef, 500.0, undef, 500.0, undef) == -1,
+          "mutate=true hit=\{hit}: stale room cache not cleared",
+        )
+        myp_check(
+          measured_height(room, 480.0) == 30.0 && measured_width(room, undef) == 310.0,
+          "mutate=true hit=\{hit}: post-change measure wrong",
+        )
+      } else {
+        myp_check(
+          !made && room.p_ok() && room.cache_used() >= used0 &&
+          kept_at(room, 480.0, undef, 480.0, undef, 480.0, undef) >= 0 &&
+          room.pre_gen() == pre0 && room.cache_gen() == cgen0 &&
+          room.p_content_sized() == pcs0 && !room.dirty(),
+          "mutate=false hit=\{hit}: unchanged room mutated",
+        )
+        myp_check(
+          measured_height(room, 480.0) == 10.0 && measured_width(room, undef) == 55.0,
+          "mutate=false hit=\{hit}: unchanged measure wrong",
+        )
+      }
+    }
+  }
+}
