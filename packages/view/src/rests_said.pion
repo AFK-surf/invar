@@ -155,10 +155,77 @@ fn Tree::node_height_indep(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at`'s laid-out width is provably independent of its own content by style alone up to root 0
+/// (so a zero-basis growing child inside a row `at` never falls into `grows_in_unknown` content measurement).
+fn Tree::node_width_indep(self : Tree, at : Int) -> Bool {
+  let mut cur = at
+  while cur > 0 {
+    let n = self.nodes[cur]
+    let st = n.flex.style
+    if n.slot() || st.display() is flex::Display::Contents {
+      cur = n.parent()
+      continue
+    }
+    if st.aspect() > 0.0 || st.come_across() {
+      return false
+    }
+    if st.position() is flex::PositionType::Absolute {
+      return false
+    }
+    let mut p = n.parent()
+    while p >= 0 && (self.nodes[p].slot() || self.nodes[p].flex.style.display() is flex::Display::Contents) {
+      p = self.nodes[p].parent()
+    }
+    if p < 0 {
+      return false
+    }
+    let ps = self.nodes[p].flex.style
+    let pd = ps.direction()
+    let p_row = pd is flex::FlexDirection::Row || pd is flex::FlexDirection::RowReverse
+    if !(ps.wrap() is flex::FlexWrap::NoWrap) || ps.overflow() is flex::Overflow::Scroll {
+      return false
+    }
+    let wk = st.width_kind()
+    if !p_row {
+      if wk == flex::LEN_PT {
+        return true
+      }
+      let stretched = match st.align_self() {
+        flex::Align::Auto => ps.align_items() is flex::Align::Stretch
+        flex::Align::Stretch => true
+        _ => false
+      }
+      let auto_mar = st.margin_left_kind() == flex::LEN_AUTO || st.margin_right_kind() == flex::LEN_AUTO
+      if !(wk == flex::LEN_PCT || (wk == flex::LEN_AUTO && stretched && !auto_mar)) {
+        return false
+      }
+    } else {
+      if ps.fits() || ps.one_of() || st.min_held() {
+        return false
+      }
+      if st.soft_min_below_zero() && (st.min_width_kind() != flex::LEN_PT || st.min_width_value() > 0.0) {
+        return false
+      }
+      if wk == flex::LEN_PT && (st.shrink <= 0.0 || st.min_width_kind() == flex::LEN_PT) {
+        return true
+      }
+      let min_w_def = st.min_width_kind() == flex::LEN_PT || st.min_width_kind() == flex::LEN_PCT
+      let zero_basis = st.basis_kind() == flex::LEN_PT && st.basis_value() == 0.0
+      if !(min_w_def && (wk == flex::LEN_PT || wk == flex::LEN_PCT || zero_basis)) {
+        return false
+      }
+    }
+    cur = p
+  }
+  cur == 0
+}
+
+///|
 /// Whether a `View::by_room` content change at `rx` can affect the vertical rest height or descendant scrollers of an
 /// animating node `way_at` (both live and reachable from root 0). Only skips when their lowest common flex container is
-/// a non-wrapping row whose height is provably content-independent by style (`node_height_indep`) and `rx`'s branch in
-/// that row has a content-independent width (`fill()` or explicit width with a definite min-width).
+/// a non-wrapping, non-`fits`/`one_of` row whose height is provably content-independent by style (`node_height_indep`)
+/// and `rx`'s branch in that row has a provably content-independent width (no `min_held`, no positive-min `soft_min`,
+/// no baseline coupling, and definite width/basis with `node_width_indep(fc)` for zero-basis grow).
 fn Tree::room_affects_way(self : Tree, rx : Int, way_at : Int) -> Bool {
   if rx == way_at {
     return true
@@ -206,7 +273,7 @@ fn Tree::room_affects_way(self : Tree, rx : Int, way_at : Int) -> Bool {
   let fcs = self.nodes[fc].flex.style
   let dir = fcs.direction()
   let fc_row = dir is flex::FlexDirection::Row || dir is flex::FlexDirection::RowReverse
-  if !fc_row || !(fcs.wrap() is flex::FlexWrap::NoWrap) {
+  if !fc_row || !(fcs.wrap() is flex::FlexWrap::NoWrap) || fcs.fits() || fcs.one_of() {
     return true
   }
   let mut child_idx = fc_idx - 1
@@ -222,69 +289,168 @@ fn Tree::room_affects_way(self : Tree, rx : Int, way_at : Int) -> Bool {
   }
   let q_st = self.nodes[chain[child_idx]].flex.style
   let q_min_w_def = q_st.min_width_kind() == flex::LEN_PT || q_st.min_width_kind() == flex::LEN_PCT
+  let q_soft_content = q_st.soft_min_below_zero() &&
+  (q_st.min_width_kind() != flex::LEN_PT || q_st.min_width_value() > 0.0)
+  let q_align_base = fcs.align_items() is flex::Align::Baseline ||
+  fcs.align_items() is flex::Align::FirstLineCenter ||
+  q_st.align_self() is flex::Align::Baseline ||
+  q_st.align_self() is flex::Align::FirstLineCenter
   let q_w_fixed = !(q_st.position() is flex::PositionType::Absolute) &&
   !(q_st.aspect() > 0.0) &&
+  !q_st.min_held() &&
+  !q_soft_content &&
+  !q_st.come_across() &&
+  !q_align_base &&
   q_min_w_def &&
   (q_st.width_kind() == flex::LEN_PT ||
     q_st.width_kind() == flex::LEN_PCT ||
-    (q_st.grow > 0.0 && q_st.basis_kind() == flex::LEN_PT && q_st.basis_value() == 0.0))
+    (q_st.grow > 0.0 && q_st.basis_kind() == flex::LEN_PT && q_st.basis_value() == 0.0 && self.node_width_indep(fc)))
   let fc_h_fixed = self.node_height_indep(fc)
   !(q_w_fixed && fc_h_fixed)
 }
 
 ///|
-/// After a root layout: if a relevant `View::by_room` updated its content while a node holding a vertical scroller (or
-/// carrying a stale `come_rest`) is on its way, recompute rest heights and re-layout in a bounded convergence loop
-/// (up to 4 passes, matching `rooms_after_layout`) so cascading `by_room` updates settle on the same frame and no
-/// `room_changed` entries remain past `before`.
+/// Snapshot live, reachable, non-closing `on_ways` `(at, gen, come_rest_bits)` for cycle/convergence detection in
+/// `rests_after_rooms`.
+fn Tree::rests_snapshot(self : Tree) -> Array[(Int, Int, Int64)] {
+  let out : Array[(Int, Int, Int64)] = []
+  for w in self.on_ways {
+    if !w.goes && self.alive_id(w.id) && self.held_from_root(w.id.at) {
+      let r = self.nodes[w.id.at].flex.style.come_style().come_rest
+      let bits = if r == r { r.to_bits() } else { 0x7ff8000000000000L }
+      out.push((w.id.at, w.id.gen, bits))
+    }
+  }
+  out
+}
+
+///|
+fn rests_state_seen(
+  seen : Array[(Array[Int], Array[(Int, Int, Int64)])],
+  cur_rooms : Array[Int],
+  cur_rests : Array[(Int, Int, Int64)],
+) -> Bool {
+  for entry in seen {
+    let (rooms, rests) = entry
+    if rooms.length() != cur_rooms.length() || rests.length() != cur_rests.length() {
+      continue
+    }
+    let mut same = true
+    for i in 0..<cur_rooms.length() {
+      if rooms[i] != cur_rooms[i] {
+        same = false
+        break
+      }
+    }
+    if !same {
+      continue
+    }
+    for i in 0..<cur_rests.length() {
+      if rests[i].0 != cur_rests[i].0 || rests[i].1 != cur_rests[i].1 || rests[i].2 != cur_rests[i].2 {
+        same = false
+        break
+      }
+    }
+    if same {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// After a root layout: if a committed `View::by_room` placement updated its content while a node holding a vertical
+/// scroller (or carrying a stale `come_rest`) is on its way, recompute rest heights and re-layout in a bounded
+/// state-convergence loop (up to 8 passes; stops immediately on zero committed room changes or on a repeated
+/// `(changed_rooms, come_rest)` state so oscillating rooms never loop or schedule infinite frames). If a deep
+/// unidirectional cascade still has pending room changes at the per-frame cap during a real frame, mark them for
+/// the next layout (as `rooms_after_layout` does after its `retries < 2` cap) rather than silently dropping them.
 fn Tree::rests_after_rooms(self : Tree, before : Int, w : Double, h : Double) -> Unit {
-  for _ in 0..<4 {
+  if self.room_changed.length() <= before || !self.nodes[0].is_live() {
+    self.room_changed.truncate(before)
+    return
+  }
+  let seen_states : Array[(Array[Int], Array[(Int, Int, Int64)])] = []
+  let mut converged = false
+  for _ in 0..<8 {
     if self.room_changed.length() <= before || !self.nodes[0].is_live() {
+      converged = true
       break
     }
     self.refresh_on_ways()
     if self.on_ways.is_empty() {
+      converged = true
       break
     }
     self.mark_due_ways() |> ignore
+    let pass_rooms : Array[Int] = []
     let mut affects = false
     for idx in before..<self.room_changed.length() {
       let rx = self.room_changed[idx]
       if rx < 0 || rx >= self.nodes.length() || !self.nodes[rx].is_live() || !self.held_from_root(rx) {
         continue
       }
-      for way in self.on_ways {
-        if way.goes || !self.held_from_root(way.id.at) {
-          continue
-        }
-        let r = self.nodes[way.id.at].flex.style.come_style().come_rest
-        if !way.due && r != r {
-          continue
-        }
-        if self.room_affects_way(rx, way.id.at) {
-          affects = true
+      let mut dup = false
+      for prev in pass_rooms {
+        if prev == rx {
+          dup = true
           break
         }
       }
-      if affects {
-        break
+      if !dup {
+        pass_rooms.push(rx)
+      }
+      if !affects {
+        for way in self.on_ways {
+          if way.goes || !self.held_from_root(way.id.at) {
+            continue
+          }
+          let r = self.nodes[way.id.at].flex.style.come_style().come_rest
+          if !way.due && r != r {
+            continue
+          }
+          if self.room_affects_way(rx, way.id.at) {
+            affects = true
+            break
+          }
+        }
       }
     }
     self.room_changed.truncate(before)
     if !affects {
+      converged = true
       break
     }
     if !self.rests_said() {
+      converged = true
       break
     }
     if !self.nodes[0].is_live() {
+      converged = true
       break
+    }
+    let cur_rests = self.rests_snapshot()
+    let repeated = rests_state_seen(seen_states, pass_rooms, cur_rests)
+    if !repeated {
+      seen_states.push((pass_rooms, cur_rests))
     }
     self.work.computes = self.work.computes + 1
     self.laids = self.laids + 1
     self.room_depth += 1
     flex::compute(self.nodes[0].flex, width=w, height=h, round=false, reuse=true)
     self.rooms_after_layout(0, -1)
+    if repeated {
+      converged = true
+      break
+    }
+  }
+  if !converged && !self.measuring && self.room_changed.length() > before && self.nodes[0].is_live() {
+    for idx in before..<self.room_changed.length() {
+      let rx = self.room_changed[idx]
+      if rx >= 0 && rx < self.nodes.length() && self.nodes[rx].is_live() && self.held_from_root(rx) {
+        self.layout_marked_at(rx)
+      }
+    }
   }
   self.room_changed.truncate(before)
 }
@@ -381,6 +547,17 @@ fn Tree::mark_due_ways(self : Tree) -> Bool {
   let shrink_cache : Map[Int, Bool] = Map::new()
   let seen_free : Map[Int, Bool] = Map::new()
   let seen_fixed : Map[Int, Bool] = Map::new()
+  let way_by_at : Option[Map[Int, Int]] = if self.on_ways.length() > 8 {
+    let m : Map[Int, Int] = Map::new()
+    for idx, w in self.on_ways {
+      if !w.goes {
+        m.set(w.id.at, idx)
+      }
+    }
+    Some(m)
+  } else {
+    None
+  }
   self.scrolls_at.each(fn(at, s) {
     let mut i = if s.across { -1 } else { at }
     let mut fixed = false
@@ -416,10 +593,17 @@ fn Tree::mark_due_ways(self : Tree) -> Bool {
           }
         }
         if !fixed && hk != flex::LEN_PT && hk != flex::LEN_WITHIN && ((n.coming() && !st.come_across()) || st.content_share() < 1.0) {
-          for w in self.on_ways {
-            if w.id.at == i && !w.goes {
-              w.due = true
+          if way_by_at is Some(m) {
+            if m.get(i) is Some(idx) {
+              self.on_ways[idx].due = true
               due = true
+            }
+          } else {
+            for w in self.on_ways {
+              if w.id.at == i && !w.goes {
+                w.due = true
+                due = true
+              }
             }
           }
         }

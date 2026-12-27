@@ -2402,6 +2402,72 @@ fn Node::set_cache_used(self : Node, used : Int) -> Unit {
 }
 
 ///|
+/// Drop cached unbounded-width (`aw = undef`) non-placement measurements on `self` while preserving `p_*` placement
+/// results and bounded-width probe caches (used when a descendant `View::by_room` builds or updates its placed content,
+/// since `wm = Undefined` measurements bypass `by_room` and observe whatever children were previously mounted).
+pub fn Node::clear_undef_measure_cache(self : Node) -> Unit {
+  let used = self.cache_used()
+  if used <= 0 {
+    return
+  }
+  let c = self.cache
+  let end = CACHE_P_SLOTS + used
+  let mut has_undef = false
+  let mut kept = 0
+  let mut k = CACHE_P_SLOTS
+  while k < end {
+    if c[k + 2] == c[k + 2] {
+      kept = kept + 8
+    } else {
+      has_undef = true
+    }
+    k = k + 8
+  }
+  if !has_undef {
+    return
+  }
+  if kept == 0 {
+    self.set_cache_used(0)
+    return
+  }
+  if !self.cache_owned() {
+    let mine = FixedArray::make(CACHE_P_SLOTS + kept, 0.0)
+    for i in 0..<CACHE_P_SLOTS {
+      mine[i] = c[i]
+    }
+    let mut dst = CACHE_P_SLOTS
+    let mut src = CACHE_P_SLOTS
+    while src < end {
+      if c[src + 2] == c[src + 2] {
+        for j in 0..<8 {
+          mine[dst + j] = c[src + j]
+        }
+        dst = dst + 8
+      }
+      src = src + 8
+    }
+    self.cache = mine
+    self.set_cache_owned(true)
+    self.set_cache_used(kept)
+    return
+  }
+  let mut dst = CACHE_P_SLOTS
+  let mut src = CACHE_P_SLOTS
+  while src < end {
+    if c[src + 2] == c[src + 2] {
+      if dst != src {
+        for j in 0..<8 {
+          c[dst + j] = c[src + j]
+        }
+      }
+      dst = dst + 8
+    }
+    src = src + 8
+  }
+  self.set_cache_used(kept)
+}
+
+///|
 /// Whether its `cache` is its own to write in place (else no_cache or one shared, never written).
 fn Node::cache_owned(self : Node) -> Bool {
   (self.cache_meta & CACHE_OWNED) != 0L

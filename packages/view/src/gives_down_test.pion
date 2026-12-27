@@ -2279,3 +2279,257 @@ test "gives_down: room_changed stays empty after outside reads or extra layouts 
   }
   tree2.dispose()
 }
+
+///|
+test "gives_down: keeps_held side pane with by_room refreshes intrinsic min-width cache on first layout and resize" {
+  for dynamic_h in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(row : View) {
+        row.fill().row(true)
+        seen.set("left", row.box(fn(l : View) {
+          l.fill().clips(true)
+          seen.set("buttons", l.box(fn(b : View) {
+            b.row(true).wraps(Some(0.0)).rigid()
+            for _ in 0..<4 {
+              b.box(fn(a : View) { a.width(100.0).height(80.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+            }
+          }))
+          seen.set("open", l.box(fn(b : View) {
+            b.opens(0.9).clips(true)
+            gvd_list(b, seen, "list", 20)
+          }))
+        }))
+        seen.set("right", row.box(fn(q : View) {
+          q.fill().keeps_held(true)
+          q.by_room(fn(v : View, r : Room) {
+            v.box(fn(a : View) {
+              a.width(310.0).rigid().ground(gvd_ink) |> ignore
+              if dynamic_h {
+                a.height(fn() { Some(if r.height().unwrap_or(0.0) >= 580.0 { 40.0 } else { 120.0 }) }) |> ignore
+              } else {
+                a.height(40.0) |> ignore
+              }
+            }) |> ignore
+          }).fill() |> ignore
+        }))
+      }) |> ignore
+    })
+    tree.frame(660.0, 600.0, now=0.0)
+    tree.frame(660.0, 600.0, now=16.0)
+    tree.room_of(440.0, 540.0)
+    tree.rests_said() |> ignore
+    let first_left = seen.tall("buttons")
+    tree.rests_said() |> ignore
+    let second_left = seen.tall("buttons")
+    tree.frame(440.0, 540.0, now=32.0)
+    gvd_check(
+      gvd_near(first_left, 320.0) &&
+      gvd_near(second_left, 320.0) &&
+      gvd_near(seen.tall("open"), 198.0) &&
+      tree.scroll_faults().is_empty(),
+      "dynamic_h=\{dynamic_h}: pre=\{first_left}/\{second_left} open=\{seen.tall("open")} faults=\{tree.scroll_faults().length()}",
+    )
+    tree.dispose()
+  }
+}
+
+///|
+test "gives_down: speculative width probe across by_room breakpoint preserves keeps=false branch and avoids churn" {
+  // P1-2: pick(keeps=false) and switch_by inside grow(1) col beside fixed sidebar
+  for use_switch in [false, true] {
+    let made = signals::ref_new(0)
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(row : View) {
+        row.fill().row(true)
+        row.box(fn(col : View) {
+          col.grow(1.0).min_width(0.0).clips(true)
+          gvd_block(col, 40.0)
+          col.by_room(fn(v : View, r : Room) {
+            let build = fn(b : View, narrow : Bool) {
+              made.v += 1
+              if narrow {
+                gvd_block(b, 100.0)
+                seen.set("open", b.box(fn(o : View) {
+                  o.opens(0.9).clips(true)
+                  gvd_list(o, seen, "list", 20)
+                }))
+              } else {
+                gvd_block(b, 40.0)
+              }
+            }
+            if use_switch {
+              v.switch_by(fn() { r.width() < 380.0 }, fn(b : View, narrow : Bool) {
+                b.fill()
+                build(b, narrow)
+              })
+            } else {
+              v.pick(fn() { r.width() < 380.0 }, build, contents=true, at_once=true)
+            }
+          }).fill() |> ignore
+        }) |> ignore
+        row.box(fn(s : View) { s.width(40.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    let laids0 = tree.laids
+    tree.frame(400.0, 600.0, now=0.0)
+    let first_laids = tree.laids - laids0
+    let first_made = made.v
+    gvd_check(
+      gvd_near(seen.tall("open"), 414.0) &&
+      tree.scroll_faults().is_empty() &&
+      first_made <= 2 &&
+      first_laids <= 3 &&
+      tree.room_changed.is_empty(),
+      "use_switch=\{use_switch}: open=\{seen.tall("open")} faults=\{tree.scroll_faults().length()} made=\{first_made} laids=\{first_laids}",
+    )
+    tree.dispose()
+  }
+  // P2-1: speculative width probe across breakpoint without branch switch stays at <= 2 layouts per animation frame
+  let share = signals::signal(0.8)
+  let seen2 = GvdSeen::new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(row : View) {
+      row.fill().row(true)
+      row.box(fn(col : View) {
+        col.grow(1.0).min_width(0.0).clips(true)
+        col.by_room(fn(v : View, r : Room) {
+          v.box(fn(x : View) {
+            x.height(fn() { Some(if r.width() < 380.0 { 40.0 } else { 120.0 }) }).rigid().ground(gvd_ink) |> ignore
+          }) |> ignore
+        }) |> ignore
+        seen2.set("open", col.box(fn(b : View) {
+          b.opens(fn() { Some(share.get()) }).clips(true)
+          gvd_list(b, seen2, "list", 20)
+        }))
+      }) |> ignore
+      row.box(fn(s : View) { s.width(40.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(400.0, 600.0, now=0.0)
+  for i in 1..<10 {
+    let t = 1000.0 + i.to_double() * 16.0
+    let before = tree2.laids
+    let k = 0.8 + i.to_double() * 0.01
+    tree2.event(t, fn() { share.set(k) })
+    tree2.frame(400.0, 600.0, now=t)
+    gvd_check(
+      tree2.laids - before <= 2 &&
+      gvd_near(seen2.tall("open"), 560.0 * k) &&
+      tree2.room_changed.is_empty(),
+      "probe churn frame \{i}: laids=\{tree2.laids - before} h=\{seen2.tall("open")} queued=\{tree2.room_changed.length()}",
+    )
+  }
+  tree2.dispose()
+}
+
+///|
+fn gvd_nest_cascade(cur : View, step : Int, seen : GvdSeen, thresholds : Array[Double]) -> Unit {
+  if step == 5 {
+    cur.by_room(fn(v : View, r : Room) {
+      v.box(fn(panel : View) {
+        panel.height(132.0).rigid().clips(true)
+        panel.box(fn(hd : View) {
+          hd.height(fn() { Some(if r.height().unwrap_or(0.0) >= 250.0 { 60.0 } else { 20.0 }) }).rigid().ground(gvd_ink) |> ignore
+        }) |> ignore
+        seen.set("open", panel.box(fn(o : View) {
+          o.opens(0.9).clips(true)
+          gvd_list(o, seen, "list", 20)
+        }))
+      }) |> ignore
+    }).fill() |> ignore
+  } else {
+    let thr = thresholds[step]
+    cur.by_room(fn(v : View, r : Room) {
+      let tall = if step == 0 {
+        fn() { Some(if r.width() >= 350.0 { 40.0 } else { 80.0 }) }
+      } else {
+        fn() { Some(if r.height().unwrap_or(0.0) >= thr { 40.0 } else { 80.0 }) }
+      }
+      v.box(fn(x : View) { x.height(tall).rigid().ground(gvd_ink) |> ignore }) |> ignore
+      v.box(fn(inner : View) {
+        inner.fill()
+        gvd_nest_cascade(inner, step + 1, seen, thresholds)
+      }) |> ignore
+    }).fill() |> ignore
+  }
+}
+
+///|
+test "gives_down: deep 6-level by_room cascade converges same frame and oscillating room terminates cleanly" {
+  let seen = GvdSeen::new()
+  let thresholds = [0.0, 540.0, 500.0, 460.0, 420.0]
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.fill()
+      gvd_nest_cascade(p, 0, seen, thresholds)
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  gvd_check(gvd_near(seen.tall("open"), 64.8) && tree.scroll_faults().is_empty(), "wide open=\{seen.tall("open")}")
+  tree.frame(300.0, 600.0, now=16.0)
+  gvd_check(
+    gvd_near(seen.tall("open"), 100.8) &&
+    tree.scroll_faults().is_empty() &&
+    !tree.layout_due &&
+    tree.room_changed.is_empty(),
+    "6-level cascade narrow: open=\{seen.tall("open")} faults=\{tree.scroll_faults().length()} due=\{tree.layout_due} queued=\{tree.room_changed.length()}",
+  )
+  tree.frame(400.0, 600.0, now=32.0)
+  gvd_check(
+    gvd_near(seen.tall("open"), 64.8) &&
+    tree.scroll_faults().is_empty() &&
+    !tree.layout_due &&
+    tree.room_changed.is_empty(),
+    "6-level cascade back wide: open=\{seen.tall("open")} faults=\{tree.scroll_faults().length()} due=\{tree.layout_due} queued=\{tree.room_changed.length()}",
+  )
+  tree.dispose()
+  // True 2-cycle oscillating room feedback loop stops cleanly on repeated state without infinite retries
+  let seen2 = GvdSeen::new()
+  let tree2 = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.fill()
+      seen2.set("open", p.box(fn(b : View) {
+        b.opens(0.5).clips(true)
+        gvd_list(b, seen2, "list", 20)
+      }))
+      p.by_room(fn(v : View, r : Room) {
+        v.box(fn(hd : View) {
+          hd.height(fn() { Some(if r.height().unwrap_or(0.0) >= 400.0 { 50.0 } else { 350.0 }) }).rigid().ground(gvd_ink) |> ignore
+        }) |> ignore
+      }).fill() |> ignore
+    }) |> ignore
+  })
+  let before = tree2.laids
+  tree2.frame(400.0, 600.0, now=0.0)
+  tree2.frame(360.0, 600.0, now=16.0)
+  gvd_check(
+    tree2.laids - before < 30 && !tree2.layout_due && tree2.room_changed.is_empty(),
+    "oscillating room: laids=\{tree2.laids - before} due=\{tree2.layout_due} queued=\{tree2.room_changed.length()}",
+  )
+  tree2.dispose()
+}
+
+///|
+test "gives_down: many concurrent open lists share column evenly via O(1) way lookup" {
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.height(600.0)
+      for i in 0..<12 {
+        seen.set("o\{i}", p.box(fn(b : View) {
+          b.opens(0.5).clips(true)
+          gvd_list(b, seen, "l\{i}", 10)
+        }))
+      }
+    }) |> ignore
+  })
+  tree.frame(400.0, 600.0, now=0.0)
+  // 12 lists share 600pt evenly -> rest 50pt each -> opens(0.5) = 25pt each
+  for i in 0..<12 {
+    gvd_check(gvd_near(seen.tall("o\{i}"), 25.0), "open \{i}: \{seen.tall("o\{i}")}")
+  }
+  gvd_check(tree.scroll_faults().is_empty(), "12 open lists faults=\{tree.scroll_faults().length()}")
+  tree.dispose()
+}

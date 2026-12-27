@@ -49,9 +49,10 @@ column that wraps.
 What comes in or goes out (`show`, `pick`, `each`, `View::resizes`, `View::opens`) goes straight to or from the height it
 rests at. To know that height while something with a list is on its way in, each frame lays the tree out as it will be
 then as well: one layout more for all that set out and arrive together (two, where something else set out to go after
-them; plus bounded same-frame recomputation if a `View::by_room` in a competing branch changes content during layout,
-while provably independent side-by-side columns do not trigger it), so these add up and never multiply, however one is
-in another. With nothing with a list on its way in, there is no such layout.
+them; plus bounded same-frame convergence—up to 8 passes per frame, stopping on repeated states—if a committed
+`View::by_room` placement in a competing branch changes content during layout, while provably independent side-by-side
+columns do not trigger it), so these add up and never multiply, however one is in another. With nothing with a list on
+its way in, there is no such layout.
 
 Limits:
 
