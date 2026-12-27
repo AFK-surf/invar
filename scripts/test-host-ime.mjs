@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 // (the pointer events' clock across windows, run with the input method's: web/host.js evClock)
 import "./test-host-event-clock.mjs";
+// (Shift + vertical wheel horizontal normalization: web/host.js wheel listener)
+import "./test-host-wheel.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";

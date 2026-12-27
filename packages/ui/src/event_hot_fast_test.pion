@@ -1031,3 +1031,161 @@ test "on_wheel_sweep: GTK's fingers, the window behind and back: new fingers aft
   eh_check(log.join(" | ") == "began -12 | moved -12 | ended 0 false | began -16 | moved -16", "GTK: \{log.join(" | ")}")
   t.dispose()
 }
+
+///|
+fn eh_step_tag(s : view::BackStep) -> String {
+  match s {
+    view::BackStep::Began(_, _) => "began"
+    view::BackStep::Moved(_, _) => "moved"
+    view::BackStep::LetGo(_, _) => "let_go"
+    view::BackStep::CalledOff => "called_off"
+    view::BackStep::Back => "back"
+  }
+}
+
+///|
+test "wheel_back_take: modifier keys and notch wheels cancel active or deciding swipes and stay Theirs" {
+  let seen : Array[(Double, Double, Int)] = []
+  let back_log : Array[String] = []
+  let fwd_log : Array[String] = []
+  let shift_phase = wheel_mod_shift << 4
+  let t = Tester::new(fn(_c) { }, w=400.0, h=800.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(m : view::View) {
+      m
+      .width(400.0)
+      .height(800.0)
+      .follows_back(fn(s) { back_log.push(eh_step_tag(s)) })
+      .follows_forward(fn(s) { fwd_log.push(eh_step_tag(s)) })
+      .on_wheel_moves(fn(w : view::Wheel) -> Bool {
+        seen.push((w.dx, w.dy, w.mods))
+        false
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+
+  let reset_burst = fn() {
+    t.advance(300.0)
+    seen.clear()
+    back_log.clear()
+    fwd_log.clear()
+  }
+
+  // (a) Deciding -> Shift (horizontal and vertical, back and forward) cancels deciding, routes to normal scroll,
+  // and keeps the burst in Theirs even after Shift is released within 120 ms.
+  for case in [
+    (-2.0, -160.0, 0.0),
+    (-2.0, 0.0, -160.0),
+    (2.0, 160.0, 0.0),
+    (2.0, 0.0, 160.0),
+  ] {
+    reset_burst()
+    eh_lift_wheel(t, case.0, 0.0, 0)
+    eh_check(wheel_back.v.sweep == .Deciding, "deciding setup: \{eh_sweep(wheel_back.v.sweep)}")
+    seen.clear()
+    eh_lift_wheel(t, case.1, case.2, shift_phase)
+    eh_check(
+      wheel_back.v.sweep == .Theirs && wheel_back.v.sx == 0.0,
+      "deciding + shift -> Theirs: \{eh_sweep(wheel_back.v.sweep)} sx=\{wheel_back.v.sx}",
+    )
+    eh_check(back_log.is_empty() && fwd_log.is_empty(), "deciding + shift must not navigate")
+    eh_check(seen.length() == 1 && seen[0].0 == case.1 && seen[0].1 == case.2, "deciding + shift routed to normal scroll")
+    eh_lift_wheel(t, case.0 * 10.0, 0.0, 0)
+    eh_check(wheel_back.v.sweep == .Theirs && back_log.is_empty() && fwd_log.is_empty(), "releasing shift mid-burst stays Theirs")
+  }
+
+  // (b) Active Back/Forward -> Shift cancels with phase 3 (CalledOff), routes to normal scroll, and stays Theirs
+  // when Shift is released within 120 ms.
+  reset_burst()
+  eh_lift_wheel(t, -2.0, 0.0, 1)
+  eh_lift_wheel(t, -14.0, 0.0, 1)
+  eh_check(wheel_back.v.sweep == WheelSweep::Back && back_log.join(",") == "began,moved", "back active")
+  seen.clear()
+  eh_lift_wheel(t, -160.0, 0.0, shift_phase)
+  eh_check(wheel_back.v.sweep == .Theirs && wheel_back.v.sx == 0.0, "back + shift -> Theirs")
+  eh_check(back_log.join(",") == "began,moved,called_off", "back + shift cancels: \{back_log.join(",")}")
+  eh_check(seen.length() == 1 && seen[0].0 == -160.0, "back + shift routed to normal scroll")
+  eh_lift_wheel(t, -40.0, 0.0, 0)
+  eh_check(wheel_back.v.sweep == .Theirs && back_log.join(",") == "began,moved,called_off", "back does not restart")
+
+  reset_burst()
+  eh_lift_wheel(t, 2.0, 0.0, 1)
+  eh_lift_wheel(t, 14.0, 0.0, 1)
+  eh_check(wheel_back.v.sweep == .Forward && fwd_log.join(",") == "began,moved", "forward active")
+  seen.clear()
+  eh_lift_wheel(t, 160.0, 0.0, shift_phase)
+  eh_check(wheel_back.v.sweep == .Theirs && wheel_back.v.sx == 0.0, "forward + shift -> Theirs")
+  eh_check(fwd_log.join(",") == "began,moved,called_off", "forward + shift cancels: \{fwd_log.join(",")}")
+  eh_check(seen.length() == 1 && seen[0].0 == 160.0, "forward + shift routed to normal scroll")
+  eh_lift_wheel(t, 40.0, 0.0, 0)
+  eh_check(wheel_back.v.sweep == .Theirs && fwd_log.join(",") == "began,moved,called_off", "forward does not restart")
+
+  // (b) Spent -> Shift switches to Theirs and is routed instead of swallowed.
+  reset_burst()
+  eh_lift_wheel(t, -2.0, 0.0, 1)
+  eh_lift_wheel(t, -14.0, 0.0, 1)
+  eh_lift_wheel(t, 0.0, 0.0, 2)
+  eh_check(wheel_back.v.sweep == .Spent, "spent setup")
+  seen.clear()
+  eh_lift_wheel(t, -160.0, 0.0, shift_phase)
+  eh_check(wheel_back.v.sweep == .Theirs && seen.length() == 1 && seen[0].0 == -160.0, "spent + shift routes normally")
+
+  // (c) First event in burst with Shift held never enters navigation.
+  reset_burst()
+  eh_lift_wheel(t, -160.0, 0.0, shift_phase)
+  eh_check(wheel_back.v.sweep == .Theirs && back_log.is_empty() && fwd_log.is_empty(), "first shift event -> Theirs")
+  eh_check(seen.length() == 1 && seen[0].0 == -160.0, "first shift event routed normally")
+
+  // (d) Notch wheel (kind 4) during Deciding, Back, and Forward cancels and never navigates.
+  for dx in [-2.0, 2.0] {
+    reset_burst()
+    eh_lift_wheel(t, dx, 0.0, 0)
+    eh_check(wheel_back.v.sweep == .Deciding, "notch deciding setup")
+    seen.clear()
+    eh_lift_wheel(t, dx * 40.0, 0.0, 4)
+    eh_check(wheel_back.v.sweep == .Theirs && wheel_back.v.sx == 0.0, "deciding + notch -> Theirs")
+    eh_check(back_log.is_empty() && fwd_log.is_empty() && seen.length() == 1, "deciding + notch routed")
+  }
+  reset_burst()
+  eh_lift_wheel(t, -2.0, 0.0, 1)
+  eh_lift_wheel(t, -14.0, 0.0, 1)
+  seen.clear()
+  eh_lift_wheel(t, -80.0, 0.0, 4)
+  eh_check(wheel_back.v.sweep == .Theirs && back_log.join(",") == "began,moved,called_off" && seen.length() == 1, "back + notch cancels")
+  eh_lift_wheel(t, -40.0, 0.0, 0)
+  eh_check(wheel_back.v.sweep == .Theirs && back_log.join(",") == "began,moved,called_off", "back + notch stays Theirs")
+
+  reset_burst()
+  eh_lift_wheel(t, 2.0, 0.0, 1)
+  eh_lift_wheel(t, 14.0, 0.0, 1)
+  seen.clear()
+  eh_lift_wheel(t, 80.0, 0.0, 4)
+  eh_check(wheel_back.v.sweep == .Theirs && fwd_log.join(",") == "began,moved,called_off" && seen.length() == 1, "forward + notch cancels")
+  eh_lift_wheel(t, 40.0, 0.0, 0)
+  eh_check(wheel_back.v.sweep == .Theirs && fwd_log.join(",") == "began,moved,called_off", "forward + notch stays Theirs")
+
+  t.dispose()
+}
+
+///|
+test "wheel_back_take: nav depth stays unchanged when Shift or notch cancels deciding or active swipe" {
+  let (t, nav, _) = eh_lift_rig(false, [])
+  let shift_phase = wheel_mod_shift << 4
+  t.advance(300.0)
+  eh_lift_wheel(t, -2.0, 0.0, 0)
+  eh_lift_wheel(t, -160.0, 0.0, shift_phase)
+  eh_check(wheel_back.v.sweep == .Theirs && nav.mode == 0 && nav.depth() == 2, "nav deciding + shift keeps depth")
+  t.advance(300.0)
+  eh_lift_wheel(t, -2.0, 0.0, 1)
+  eh_lift_wheel(t, -14.0, 0.0, 1)
+  eh_check(wheel_back.v.sweep == WheelSweep::Back && nav.mode == 3, "nav back active")
+  eh_lift_wheel(t, -160.0, 0.0, shift_phase)
+  t.frame(ms=16.0)
+  t.advance(200.0)
+  t.frame(ms=16.0)
+  eh_check(wheel_back.v.sweep == .Theirs && nav.mode != 3 && nav.depth() == 2, "nav back + shift cancels without popping")
+  t.dispose()
+}
