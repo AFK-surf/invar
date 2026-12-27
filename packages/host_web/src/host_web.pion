@@ -212,48 +212,19 @@ extern "C" fn web_cb_clipboard_set_done(id : Int, ok : Int) -> Unit = "web_clipb
   clip_set_settle(id, ok != 0)
 }
 
-// ---- Imported browser host bridge functions (`pion_rt.mb_web_*`) ----
-
-extern "C" fn mb_web_last_bytes_len() -> Int = "mb_web_last_bytes_len"
-
-extern "C" fn mb_web_run(title : Ptr, title_len : Int64) -> Unit = "mb_web_run"
+// The clock, input, text and rendering paths stay direct. Also keep operations
+// whose unusual signatures would widen the common calls (word_at, tm_mouse).
+// Other browser imports and their typed wrappers are in control.pion.
 extern "C" fn mb_web_now() -> Double = "mb_web_now"
 extern "C" fn mb_web_wall_ms() -> Double = "mb_web_wall_ms"
-extern "C" fn mb_web_utc_offset_min(ms : Double) -> Int = "mb_web_utc_offset_min"
 extern "C" fn mb_web_event_time() -> Double = "mb_web_event_time"
 extern "C" fn mb_web_request_frame() -> Unit = "mb_web_request_frame"
-extern "C" fn mb_web_frames_paced(hz : Double) -> Unit = "mb_web_frames_paced"
-extern "C" fn mb_web_wake_after(ms : Double) -> Unit = "mb_web_wake_after"
 extern "C" fn mb_web_own_clock() -> Int = "mb_web_own_clock"
-extern "C" fn mb_web_wheel_kept(kept : Int) -> Unit = "mb_web_wheel_kept"
 extern "C" fn mb_web_menu_kept(kept : Int) -> Unit = "mb_web_menu_kept"
 extern "C" fn mb_web_mods_held() -> Int = "mb_web_mods_held"
-extern "C" fn mb_web_non_mod_keys_held() -> Int = "mb_web_non_mod_keys_held"
-extern "C" fn mb_web_non_mod_key_down_seq() -> Int = "mb_web_non_mod_key_down_seq"
-
-// App callbacks, page lifecycle, appearance & badge
-extern "C" fn mb_web_app_said(name : Ptr, name_len : Int64) -> Ptr = "mb_web_app_said"
-extern "C" fn mb_web_app_tell(name : Ptr, name_len : Int64, arg : Ptr, arg_len : Int64) -> Unit = "mb_web_app_tell"
-extern "C" fn mb_web_set_site_name(name : Ptr, name_len : Int64) -> Unit = "mb_web_set_site_name"
-extern "C" fn mb_web_set_dark(dark : Int) -> Unit = "mb_web_set_dark"
-extern "C" fn mb_web_set_badge(n : Int) -> Unit = "mb_web_set_badge"
-extern "C" fn mb_web_full_screen() -> Int = "mb_web_full_screen"
-extern "C" fn mb_web_set_full_screen(on : Int) -> Unit = "mb_web_set_full_screen"
 extern "C" fn mb_web_window_inset() -> Int = "mb_web_window_inset"
-extern "C" fn mb_web_set_color_gamut(code : Int) -> Int = "mb_web_set_color_gamut"
-extern "C" fn mb_web_surface_gamut() -> Int = "mb_web_surface_gamut"
 extern "C" fn mb_web_font_scale() -> Double = "mb_web_font_scale"
-extern "C" fn mb_web_a11y_on() -> Int = "mb_web_a11y_on"
-extern "C" fn mb_web_a11y_tree(s : Ptr, s_len : Int64) -> Unit = "mb_web_a11y_tree"
-extern "C" fn mb_web_over_done(open_app : Int) -> Unit = "mb_web_over_done"
-extern "C" fn mb_web_update_apply(said : Ptr, said_len : Int64) -> Unit = "mb_web_update_apply"
-extern "C" fn mb_web_post(ch : Ptr, ch_len : Int64, json : Ptr, json_len : Int64) -> Unit = "mb_web_post"
-extern "C" fn mb_web_drive(kind : Int) -> Int = "mb_web_drive"
 extern "C" fn mb_web_word_at(text : Ptr, text_len : Int64, off : Int) -> Double = "mb_web_word_at"
-
-// Text shaping & glyph atlas
-extern "C" fn mb_web_font_metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_web_font_metrics"
-extern "C" fn mb_web_font_cap_height(size : Double, weight : Int, style : Int) -> Double = "mb_web_font_cap_height"
 extern "C" fn mb_web_shape(
   text : Ptr,
   text_len : Int64,
@@ -263,67 +234,16 @@ extern "C" fn mb_web_shape(
   out : Ptr,
   out_len : Int,
 ) -> Int = "mb_web_shape"
-extern "C" fn mb_web_glyph_ink_bbox(
-  text : Ptr,
-  text_len : Int64,
-  size : Double,
-  weight : Int,
-  style : Int,
-  out : Ptr,
-  out_len : Int,
-) -> Int = "mb_web_glyph_ink_bbox"
-extern "C" fn mb_web_text_key(
-  text : Ptr,
-  text_len : Int64,
-  size : Double,
-  weight : Int,
-  style : Int,
-) -> Int = "mb_web_text_key"
 extern "C" fn mb_web_glyph(key : Int, out : Ptr) -> Unit = "mb_web_glyph"
 extern "C" fn mb_web_glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_web_glyph_put"
-extern "C" fn mb_web_glyphs_ahead_able() -> Int = "mb_web_glyphs_ahead_able"
-extern "C" fn mb_web_glyphs_ahead(keys : Ptr, n : Int) -> Unit = "mb_web_glyphs_ahead"
 extern "C" fn mb_web_glyph_picture(key : Int, out : Ptr, out_len : Int) -> Int = "mb_web_glyph_picture"
 extern "C" fn mb_web_atlas_put(x : Int, y : Int, w : Int, h : Int, px : Ptr, px_len : Int) -> Int = "mb_web_atlas_put"
-extern "C" fn mb_web_atlas_size(colour : Int) -> Int = "mb_web_atlas_size"
-extern "C" fn mb_web_atlas_generation() -> Int = "mb_web_atlas_generation"
-extern "C" fn mb_web_atlas_pages_most(colour : Int) -> Int = "mb_web_atlas_pages_most"
-extern "C" fn mb_web_atlas_pages_now(colour : Int) -> Int = "mb_web_atlas_pages_now"
-extern "C" fn mb_web_atlas_pages(colour : Int, n : Int) -> Int = "mb_web_atlas_pages"
-extern "C" fn mb_web_atlas_initial_size(colour : Int) -> Int = "mb_web_atlas_initial_size"
-extern "C" fn mb_web_face_add(face : Int, path : Ptr, path_len : Int64, weight : Int) -> Int = "mb_web_face_add"
-extern "C" fn mb_web_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int = "mb_web_face_add_bytes"
-extern "C" fn mb_web_face_clear(face : Int) -> Unit = "mb_web_face_clear"
-extern "C" fn mb_web_face_set_ligatures(face : Int, on : Int) -> Unit = "mb_web_face_set_ligatures"
-extern "C" fn mb_web_face_set_features(face : Int, declared : Int, spec : Ptr, spec_len : Int64) -> Unit = "mb_web_face_set_features"
-extern "C" fn mb_web_face_set_fallback(face : Int, fallback : Int) -> Unit = "mb_web_face_set_fallback"
-
-// Presentation & WebGL2 glass
-extern "C" fn mb_web_groups_here() -> Int = "mb_web_groups_here"
 extern "C" fn mb_web_group_set(id : Int, inst : Ptr, moves : Ptr, n : Int) -> Unit = "mb_web_group_set"
-extern "C" fn mb_web_group_drop(id : Int) -> Unit = "mb_web_group_drop"
 extern "C" fn mb_web_present(buf : Ptr, count : Int, r : Double, g : Double, b : Double) -> Unit = "mb_web_present"
 extern "C" fn mb_web_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_web_dirty"
-extern "C" fn mb_web_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit = "mb_web_scroll_shift"
-extern "C" fn mb_web_glass_light_angle(rad : Double) -> Unit = "mb_web_glass_light_angle"
-extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
-extern "C" fn web_layer_ready(id : Int) -> Int = "mb_web_layer_ready"
-extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
 extern "C" fn web_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba"
 extern "C" fn web_layer_upload_rgba(id : Int, pw : Int, ph : Int, rgba : Ptr, len : Int) -> Int = "mb_web_layer_upload_rgba"
-extern "C" fn web_layer_read_rgba_async(id : Int) -> Int = "mb_web_layer_read_rgba_async"
-extern "C" fn web_layer_read_rgba_take(req_id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba_take"
-extern "C" fn web_layer_read_rgba_cancel(req_id : Int) -> Unit = "mb_web_layer_read_rgba_cancel"
-extern "C" fn web_shader_create(id : Int, glsl : Ptr, glsl_len : Int64) -> Int = "mb_web_shader_create"
-extern "C" fn web_shader_create_wgsl(
-  id : Int,
-  glsl : Ptr,
-  glsl_len : Int64,
-  wgsl : Ptr,
-  wgsl_len : Int64,
-) -> Int = "mb_web_shader_create_wgsl"
-extern "C" fn web_shader_destroy(id : Int) -> Unit = "mb_web_shader_destroy"
 extern "C" fn web_shader_run(
   shader_id : Int,
   target_layer_id : Int,
@@ -347,34 +267,6 @@ extern "C" fn web_mesh_draw_batch(
   cmds : Ptr,
   n_cmds : Int,
 ) -> Int = "mb_web_mesh_draw_batch"
-extern "C" fn web_gpu3d_caps() -> Int = "mb_web_gpu3d_caps"
-extern "C" fn web_gpu3d_backend_name(out : Ptr, cap : Int) -> Int = "mb_web_gpu3d_backend_name"
-extern "C" fn web_gpu3d_texture_create(
-  id : Int,
-  w : Int,
-  h : Int,
-  fmt : Int,
-  mipmaps : Int,
-  data : Ptr,
-  len : Int,
-) -> Int = "mb_web_gpu3d_texture_create"
-extern "C" fn web_gpu3d_texture_destroy(id : Int) -> Unit = "mb_web_gpu3d_texture_destroy"
-extern "C" fn web_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_create"
-extern "C" fn web_gpu3d_buffer_update(id : Int, offset : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_update"
-extern "C" fn web_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_web_gpu3d_buffer_destroy"
-extern "C" fn web_gpu3d_sampler_create(
-  id : Int,
-  wrap_s : Int,
-  wrap_t : Int,
-  mag : Int,
-  min : Int,
-  compare : Int,
-) -> Int = "mb_web_gpu3d_sampler_create"
-extern "C" fn web_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_web_gpu3d_sampler_destroy"
-extern "C" fn web_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int) -> Int = "mb_web_gpu3d_pipeline_create"
-extern "C" fn web_gpu3d_pipelines_create(ids : Ptr, count : Int, batch : Ptr, len : Int) -> Int = "mb_web_gpu3d_pipelines_create"
-extern "C" fn web_gpu3d_batch_group_set(group_id : Int) -> Unit = "mb_web_gpu3d_batch_group_set"
-extern "C" fn web_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_web_gpu3d_pipeline_destroy"
 extern "C" fn web_gpu3d_pass_run(
   target_layer_id : Int,
   phys_w : Int,
@@ -383,187 +275,12 @@ extern "C" fn web_gpu3d_pass_run(
   pass : Ptr,
   len : Int,
 ) -> Int = "mb_web_gpu3d_pass_run"
-extern "C" fn web_gpu3d_pipeline_status(id : Int) -> Int = "mb_web_gpu3d_pipeline_status"
-extern "C" fn web_gpu3d_last_error() -> Int = "mb_web_gpu3d_last_error"
-extern "C" fn web_gpu3d_reset() -> Unit = "mb_web_gpu3d_reset"
-extern "C" fn web_gpu3d_take_failures(out_pairs : Ptr, max_pairs : Int) -> Int = "mb_web_gpu3d_take_failures"
-extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
-extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
-extern "C" fn web_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_web_mic_poll"
-extern "C" fn web_mic_read_pcm(out : Ptr, max_len : Int) -> Int = "mb_web_mic_read_pcm"
-extern "C" fn web_tilt_start() -> Int = "mb_web_tilt_start"
-extern "C" fn web_tilt_stop() -> Unit = "mb_web_tilt_stop"
-extern "C" fn web_tilt_poll(out : Ptr, max_len : Int) -> Int = "mb_web_tilt_poll"
-extern "C" fn web_midi_start() -> Int = "mb_web_midi_start"
-extern "C" fn web_midi_stop() -> Unit = "mb_web_midi_stop"
-extern "C" fn web_midi_inputs() -> Ptr = "mb_web_midi_inputs"
-extern "C" fn web_midi_open(id : Ptr, id_len : Int64) -> Int = "mb_web_midi_open"
-extern "C" fn web_midi_close(handle : Int) -> Unit = "mb_web_midi_close"
-extern "C" fn web_midi_poll(out : Ptr, max_len : Int) -> Int = "mb_web_midi_poll"
-
-// IME, text menu & clipboard
-extern "C" fn mb_web_set_ime(
-  active : Int,
-  x : Double,
-  y : Double,
-  w : Double,
-  h : Double,
-  text : Ptr,
-  text_len : Int64,
-  sel_start : Int,
-  sel_end : Int,
-) -> Unit = "mb_web_set_ime"
-extern "C" fn mb_web_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_web_text_menu"
-extern "C" fn mb_web_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "mb_web_text_menu_own"
-extern "C" fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "mb_web_clipboard_set"
-extern "C" fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_then"
-extern "C" fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit = "mb_web_clipboard_set_html_then"
-extern "C" fn mb_web_clipboard_image_then(data : Ptr, data_len : Int64, id : Int) -> Unit = "mb_web_clipboard_image_then"
-extern "C" fn mb_web_clipboard_image_begin(id : Int) -> Int = "mb_web_clipboard_image_begin"
-extern "C" fn mb_web_clipboard_image_finish(req_id : Int, data : Ptr, data_len : Int64) -> Unit = "mb_web_clipboard_image_finish"
-extern "C" fn mb_web_clipboard_image_cancel(req_id : Int) -> Unit = "mb_web_clipboard_image_cancel"
-extern "C" fn mb_web_clipboard_secret_then(s : Ptr, s_len : Int64, clear_ms : Double, id : Int) -> Unit = "mb_web_clipboard_secret_then"
-extern "C" fn mb_web_clipboard_secret_off() -> Unit = "mb_web_clipboard_secret_off"
-extern "C" fn mb_web_bench_mode() -> Int = "mb_web_bench_mode"
-extern "C" fn mb_web_exit(code : Int) -> Unit = "mb_web_exit"
-extern "C" fn mb_web_set_cursor(kind : Int) -> Unit = "mb_web_set_cursor"
-extern "C" fn mb_web_system_tip(text : Ptr, text_len : Int64) -> Unit = "mb_web_system_tip"
 extern "C" fn mb_web_env(name : Ptr, name_len : Int64) -> Ptr = "mb_web_env"
-extern "C" fn mb_web_system_dark() -> Int = "mb_web_system_dark"
 extern "C" fn mb_web_reduce_motion() -> Int = "mb_web_reduce_motion"
-extern "C" fn mb_web_reduce_transparency() -> Int = "mb_web_reduce_transparency"
 extern "C" fn mb_web_increase_contrast() -> Int = "mb_web_increase_contrast"
-extern "C" fn mb_web_keys_platform() -> Int = "mb_web_keys_platform"
 extern "C" fn mb_web_native_pointing() -> Int = "mb_web_native_pointing"
-extern "C" fn mb_web_pointer_kinds() -> Int = "mb_web_pointer_kinds"
-extern "C" fn mb_web_hover_kinds() -> Int = "mb_web_hover_kinds"
-extern "C" fn mb_web_frame_awaiting(n : Int, what : Ptr, what_len : Int64) -> Unit = "mb_web_frame_awaiting"
-extern "C" fn mb_web_set_outside() -> Int = "mb_web_set_outside"
-extern "C" fn mb_web_set_back() -> Unit = "mb_web_set_back"
-extern "C" fn mb_web_back_enabled(on : Int) -> Unit = "mb_web_back_enabled"
-extern "C" fn mb_web_back_enabled_for(wid : Int, on : Int) -> Unit = "mb_web_back_enabled_for"
-extern "C" fn mb_web_set_app_state() -> Unit = "mb_web_set_app_state"
-
-// Window management & title
-extern "C" fn mb_web_windows(op : Int, wid : Int, what : Ptr, what_len : Int64) -> Int = "mb_web_windows"
-extern "C" fn mb_web_window_set_title(wid : Int, title : Ptr, title_len : Int64) -> Unit = "mb_web_window_set_title"
-
-// Async clipboard (text, PNG bytes, file list)
-extern "C" fn mb_web_cl_read() -> Int = "mb_web_cl_read"
-extern "C" fn mb_web_cl_state(id : Int) -> Int = "mb_web_cl_state"
-extern "C" fn mb_web_cl_picture(id : Int) -> Int = "mb_web_cl_picture"
-extern "C" fn mb_web_cl_text(id : Int) -> Ptr = "mb_web_cl_text"
-extern "C" fn mb_web_cl_html(id : Int) -> Ptr = "mb_web_cl_html"
-extern "C" fn mb_web_cl_png(id : Int) -> Ptr = "mb_web_cl_png"
-extern "C" fn mb_web_cl_files(id : Int) -> Int = "mb_web_cl_files"
-extern "C" fn mb_web_cl_file_name(id : Int, i : Int) -> Ptr = "mb_web_cl_file_name"
-extern "C" fn mb_web_cl_file(id : Int, i : Int) -> Ptr = "mb_web_cl_file"
-extern "C" fn mb_web_cl_end(id : Int) -> Unit = "mb_web_cl_end"
-extern "C" fn mb_web_cl_set(
-  text : Ptr,
-  text_len : Int64,
-  png : Ptr,
-  png_len : Int64,
-  label : Ptr,
-  label_len : Int64,
-) -> Unit = "mb_web_cl_set"
-
-// File picker
-extern "C" fn mb_web_pk_start(kind : Int) -> Int = "mb_web_pk_start"
-extern "C" fn mb_web_pk_state(id : Int) -> Int = "mb_web_pk_state"
-extern "C" fn mb_web_pk_count(id : Int) -> Int = "mb_web_pk_count"
-extern "C" fn mb_web_pk_name(id : Int, i : Int) -> Ptr = "mb_web_pk_name"
-extern "C" fn mb_web_pk_bytes(id : Int, i : Int) -> Ptr = "mb_web_pk_bytes"
-extern "C" fn mb_web_pk_info(id : Int, i : Int) -> Ptr = "mb_web_pk_info"
-extern "C" fn mb_web_pk_end(id : Int) -> Unit = "mb_web_pk_end"
-extern "C" fn mb_web_set_drop_inline_limit(bytes : Int) -> Unit = "mb_web_set_drop_inline_limit"
-
-// Keep / download / save & share
-extern "C" fn mb_web_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64, way : Int) -> Int = "mb_web_kp_begin"
-extern "C" fn mb_web_kp_state(id : Int) -> Int = "mb_web_kp_state"
-extern "C" fn mb_web_kp_where(id : Int) -> Ptr = "mb_web_kp_where"
-extern "C" fn mb_web_kp_end(id : Int) -> Unit = "mb_web_kp_end"
-extern "C" fn mb_web_store_read(name : Ptr, name_len : Int64) -> Ptr = "mb_web_store_read"
-extern "C" fn mb_web_store_write(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "mb_web_store_write"
-extern "C" fn mb_web_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "mb_web_save_file"
-extern "C" fn mb_web_sh_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64) -> Int = "mb_web_sh_begin"
-extern "C" fn mb_web_sh_append(id : Int, data : Ptr, len : Int64) -> Int = "mb_web_sh_append"
-extern "C" fn mb_web_sh_finish(id : Int) -> Int = "mb_web_sh_finish"
-extern "C" fn mb_web_sh_end(id : Int) -> Unit = "mb_web_sh_end"
-extern "C" fn mb_web_share(
-  text : Ptr, text_len : Int64,
-  name : Ptr, name_len : Int64,
-  mime : Ptr, mime_len : Int64,
-  data : Ptr, data_len : Int64,
-) -> Int = "mb_web_share"
-extern "C" fn mb_web_shared_in() -> Ptr = "mb_web_shared_in"
-extern "C" fn mb_web_shared_in_file(i : Int) -> Ptr = "mb_web_shared_in_file"
-
-// Charset decoding (TextDecoder)
-extern "C" fn mb_web_cs_known(cs : Ptr, cs_len : Int64) -> Int = "mb_web_cs_known"
-extern "C" fn mb_web_cs_decode(data : Ptr, data_len : Int64, cs : Ptr, cs_len : Int64) -> Ptr = "mb_web_cs_decode"
-
-// WebAuthn / Passkeys
-extern "C" fn mb_web_wa_able() -> Int = "mb_web_wa_able"
-extern "C" fn mb_web_wa_get(ask : Ptr, ask_len : Int64) -> Int = "mb_web_wa_get"
-extern "C" fn mb_web_wa_out(id : Int) -> Ptr = "mb_web_wa_out"
-extern "C" fn mb_web_wa_end(id : Int) -> Unit = "mb_web_wa_end"
-
-// External posts (including drag-and-drop file imports)
-extern "C" fn mb_web_post_take() -> Int = "mb_web_post_take"
 extern "C" fn mb_web_post_peek_bytes() -> Int = "mb_web_post_peek_bytes"
 extern "C" fn mb_web_post_next() -> Ptr = "mb_web_post_next"
-extern "C" fn mb_web_post_json() -> Ptr = "mb_web_post_json"
-extern "C" fn mb_web_post_bytes() -> Ptr = "mb_web_post_bytes"
-extern "C" fn mb_web_post_drop(ch : Ptr, ch_len : Int64) -> Int = "mb_web_post_drop"
-
-// Streaming HTTP (fetch + AbortController + ReadableStream): zz_invar_http.pion in hostapi
-extern "C" fn mb_web_http_open(
-  id : Int,
-  method : Ptr, method_len : Int64,
-  url : Ptr, url_len : Int64,
-  headers : Ptr, headers_len : Int64,
-  body : Ptr, body_len : Int64,
-) -> Int = "mb_web_http_open"
-extern "C" fn mb_web_http_open_opts(
-  id : Int,
-  method : Ptr, method_len : Int64,
-  url : Ptr, url_len : Int64,
-  headers : Ptr, headers_len : Int64,
-  body : Ptr, body_len : Int64,
-  flags : Int,
-) -> Int = "mb_web_http_open_opts"
-extern "C" fn mb_web_http_cancel(id : Int) -> Unit = "mb_web_http_cancel"
-
-// Browser WebSocket: zz_invar_ws.pion in hostapi
-extern "C" fn mb_web_ws_open(
-  id : Int, url : Ptr, url_len : Int64, protocols : Ptr, protocols_len : Int64,
-) -> Int = "mb_web_ws_open"
-extern "C" fn mb_web_ws_send_bin(id : Int, data : Ptr, data_len : Int64) -> Int = "mb_web_ws_send_bin"
-extern "C" fn mb_web_ws_send_text(id : Int, text : Ptr, text_len : Int64) -> Int = "mb_web_ws_send_text"
-extern "C" fn mb_web_ws_close(id : Int, code : Int, reason : Ptr, reason_len : Int64) -> Unit = "mb_web_ws_close"
-
-// Device & notifications
-extern "C" fn mb_web_keep_awake(on : Int) -> Unit = "mb_web_keep_awake"
-extern "C" fn mb_web_key_catch(on : Int) -> Unit = "mb_web_key_catch"
-extern "C" fn mb_web_ime_inset() -> Double = "mb_web_ime_inset"
-extern "C" fn mb_web_ime_action(k : Int) -> Unit = "mb_web_ime_action"
-extern "C" fn mb_web_ime_let_go() -> Unit = "mb_web_ime_let_go"
-extern "C" fn mb_web_haptic(k : Int) -> Unit = "mb_web_haptic"
-extern "C" fn mb_web_nt_show(
-  ch : Ptr, ch_len : Int64,
-  tag : Ptr, tag_len : Int64,
-  title : Ptr, title_len : Int64,
-  body : Ptr, body_len : Int64,
-  opens : Ptr, opens_len : Int64,
-  silent : Int,
-) -> Unit = "mb_web_nt_show"
-extern "C" fn mb_web_nt_cancel(tag : Ptr, tag_len : Int64) -> Unit = "mb_web_nt_cancel"
-extern "C" fn mb_web_nt_state(what : Int) -> Int = "mb_web_nt_state"
-extern "C" fn mb_web_nt_text(what : Int) -> Ptr = "mb_web_nt_text"
-
-// Native views (iframe / video / canvas / site bridge)
-extern "C" fn mb_web_view_open(kind : Int, arg : Ptr, arg_len : Int64) -> Int = "mb_web_view_open"
 extern "C" fn mb_web_view_place(
   id : Int,
   x : Double, y : Double, w : Double, h : Double,
@@ -571,113 +288,12 @@ extern "C" fn mb_web_view_place(
   r0 : Double, r1 : Double, r2 : Double, r3 : Double,
   shown : Int,
 ) -> Unit = "mb_web_view_place"
-extern "C" fn mb_web_view_close(id : Int) -> Unit = "mb_web_view_close"
-extern "C" fn mb_web_view_control(id : Int, op : Int, value : Double) -> Unit = "mb_web_view_control"
-extern "C" fn mb_web_view_info(id : Int, out : Ptr) -> Int = "mb_web_view_info"
-extern "C" fn mb_web_view_read_next(id : Int, out : Ptr) -> Int = "mb_web_view_read_next"
-extern "C" fn mb_web_view_read_answer(id : Int, req : Int, data : Ptr, data_len : Int64, total : Double, more : Int) -> Unit = "mb_web_view_read_answer"
-extern "C" fn mb_web_view_site_next(id : Int) -> Ptr = "mb_web_view_site_next"
-extern "C" fn mb_web_view_site_body(id : Int, req : Int) -> Ptr = "mb_web_view_site_body"
-extern "C" fn mb_web_view_site_head(id : Int, req : Int, status : Int, headers : Ptr, headers_len : Int64) -> Unit = "mb_web_view_site_head"
-extern "C" fn mb_web_view_site_chunk(id : Int, req : Int, data : Ptr, data_len : Int64) -> Unit = "mb_web_view_site_chunk"
-extern "C" fn mb_web_view_site_end(id : Int, req : Int, err : Ptr, err_len : Int64) -> Unit = "mb_web_view_site_end"
-extern "C" fn mb_web_view_site_state(id : Int) -> Ptr = "mb_web_view_site_state"
-extern "C" fn mb_web_view_site_load(id : Int, path : Ptr, path_len : Int64) -> Unit = "mb_web_view_site_load"
-extern "C" fn mb_web_view_tell(id : Int, what : Int, text : Ptr, text_len : Int64) -> Unit = "mb_web_view_tell"
-extern "C" fn mb_web_view_text(id : Int, what : Int) -> Ptr = "mb_web_view_text"
-extern "C" fn mb_web_view_still(id : Int) -> Ptr = "mb_web_view_still"
-extern "C" fn mb_web_view_luma(id : Int, out_dims : Ptr) -> Ptr = "mb_web_view_luma"
-
-// Streaming media (WebCodecs / MediaSource / WebAudio)
-extern "C" fn mb_web_st_open() -> Int = "mb_web_st_open"
-extern "C" fn mb_web_st_bind_video(id : Int, name : Ptr, len : Int64) -> Int = "mb_web_st_bind_video"
-extern "C" fn mb_web_st_unbind_video(id : Int) -> Unit = "mb_web_st_unbind_video"
-extern "C" fn mb_web_st_h264(id : Int, avcc : Ptr, avcc_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_h264"
-extern "C" fn mb_web_st_hevc(id : Int, hvcc : Ptr, hvcc_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_hevc"
-extern "C" fn mb_web_st_av1(id : Int, av1c : Ptr, av1c_len : Int64, w : Int, h : Int) -> Unit = "mb_web_st_av1"
-extern "C" fn mb_web_st_frame(id : Int, data : Ptr, data_len : Int64, key : Int, ts : Double) -> Unit = "mb_web_st_frame"
-extern "C" fn mb_web_st_jpeg(id : Int, data : Ptr, data_len : Int64, ts : Double) -> Unit = "mb_web_st_jpeg"
-extern "C" fn mb_web_st_next(id : Int) -> Ptr = "mb_web_st_next"
-extern "C" fn mb_web_st_show(id : Int, ts : Double) -> Unit = "mb_web_st_show"
-extern "C" fn mb_web_st_close(id : Int) -> Unit = "mb_web_st_close"
-extern "C" fn mb_web_st_h264_here() -> Int = "mb_web_st_h264_here"
-extern "C" fn mb_web_st_h265_here() -> Int = "mb_web_st_h265_here"
-extern "C" fn mb_web_st_av1_here() -> Int = "mb_web_st_av1_here"
-extern "C" fn mb_web_st_feeds() -> Int = "mb_web_st_feeds"
-extern "C" fn mb_web_st_codec(id : Int, cmd : Ptr, cmd_len : Int64, data : Ptr, data_len : Int64) -> Unit = "mb_web_st_codec"
-extern "C" fn mb_web_st_audio_here() -> Int = "mb_web_st_audio_here"
-extern "C" fn mb_web_st_audio(id : Int, data : Ptr, data_len : Int64) -> Unit = "mb_web_st_audio"
-extern "C" fn mb_web_st_audio_played(id : Int) -> Double = "mb_web_st_audio_played"
-extern "C" fn mb_web_st_audio_queued(id : Int) -> Double = "mb_web_st_audio_queued"
-extern "C" fn mb_web_st_audio_wanted(id : Int) -> Double = "mb_web_st_audio_wanted"
-extern "C" fn mb_web_st_audio_volume(id : Int, vol : Double) -> Unit = "mb_web_st_audio_volume"
-extern "C" fn mb_web_st_flush(id : Int, drain : Int) -> Unit = "mb_web_st_flush"
-extern "C" fn mb_web_st_layers() -> Int = "mb_web_st_layers"
-extern "C" fn mb_web_st_pointer(id : Int, png : Ptr, png_len : Int64, w : Double, h : Double, hx : Double, hy : Double) -> Unit = "mb_web_st_pointer"
-extern "C" fn mb_web_st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit = "mb_web_st_pointer_at"
-extern "C" fn mb_web_st_direct(id : Int, route : Double, after : Double, what : Int) -> Unit = "mb_web_st_direct"
-
-// Terminal bridge (ghostty-vt.wasm via host.js)
-extern "C" fn mb_web_tm_open(cols : Int, rows : Int) -> Int = "mb_web_tm_open"
-extern "C" fn mb_web_tm_write(id : Int, data : Ptr, data_len : Int64) -> Unit = "mb_web_tm_write"
-extern "C" fn mb_web_tm_resize(id : Int, cols : Int, rows : Int, cw : Int, ch : Int) -> Unit = "mb_web_tm_resize"
-extern "C" fn mb_web_tm_frame(id : Int, flags : Int) -> Ptr = "mb_web_tm_frame"
-extern "C" fn mb_web_tm_modes(id : Int) -> Int = "mb_web_tm_modes"
-extern "C" fn mb_web_tm_scroll(id : Int, kind : Int, value : Int) -> Unit = "mb_web_tm_scroll"
-extern "C" fn mb_web_tm_select(id : Int, kind : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Int = "mb_web_tm_select"
-extern "C" fn mb_web_tm_text(id : Int, sel : Int) -> Ptr = "mb_web_tm_text"
 extern "C" fn mb_web_tm_mouse(
   id : Int, action : Int, button : Int, mods : Int,
   x : Int, y : Int, w : Int, h : Int, cw : Int, ch : Int,
 ) -> Ptr = "mb_web_tm_mouse"
-extern "C" fn mb_web_tm_close(id : Int) -> Unit = "mb_web_tm_close"
-
-// Native bridge calls
-extern "C" fn mb_web_ncall_call(name : Ptr, name_len : Int64, params : Ptr, params_len : Int64) -> Int = "mb_web_ncall_call"
-extern "C" fn mb_web_ncall_state(id : Int) -> Int = "mb_web_ncall_state"
-extern "C" fn mb_web_ncall_result(id : Int) -> Ptr = "mb_web_ncall_result"
-extern "C" fn mb_web_ncall_end(id : Int) -> Unit = "mb_web_ncall_end"
-
-// Pointer lock & gamepads
-extern "C" fn mb_web_pointer_lock(on : Int) -> Unit = "mb_web_pointer_lock"
-extern "C" fn mb_web_pointer_locked() -> Int = "mb_web_pointer_locked"
-extern "C" fn mb_web_pointer_delta(out : Ptr) -> Unit = "mb_web_pointer_delta"
-extern "C" fn mb_web_gamepads(out : Ptr, max_fields : Int) -> Int = "mb_web_gamepads"
-
-// Images, URLs, perf metrics
-extern "C" fn mb_web_image_load(src : Ptr, src_len : Int64, max_px : Int) -> Int = "mb_web_image_load"
-extern "C" fn mb_web_image_load_bytes(data : Ptr, data_len : Int64, max_px : Int) -> Int = "mb_web_image_load_bytes"
-extern "C" fn mb_web_image_info(id : Int, out : Ptr) -> Int = "mb_web_image_info"
-extern "C" fn mb_web_image_free(id : Int) -> Unit = "mb_web_image_free"
-extern "C" fn mb_web_image_pixels(id : Int, out : Ptr, out_len : Int) -> Int = "mb_web_image_pixels"
-extern "C" fn mb_web_pdf_open(data : Ptr, data_len : Int64) -> Int = "mb_web_pdf_open"
-extern "C" fn mb_web_pdf_pages(doc : Int) -> Int = "mb_web_pdf_pages"
-extern "C" fn mb_web_pdf_page_size(doc : Int, page : Int, out : Ptr) -> Unit = "mb_web_pdf_page_size"
-extern "C" fn mb_web_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int = "mb_web_pdf_page_load"
-extern "C" fn mb_web_pdf_close(doc : Int) -> Unit = "mb_web_pdf_close"
-extern "C" fn mb_web_open_url(url : Ptr, url_len : Int64) -> Int = "mb_web_open_url"
-extern "C" fn mb_web_gpu_ms() -> Double = "mb_web_gpu_ms"
-extern "C" fn mb_web_mem_bytes() -> Double = "mb_web_mem_bytes"
-extern "C" fn mb_web_frames_dropped() -> Int = "mb_web_frames_dropped"
 extern "C" fn mb_web_cpu_ms() -> Double = "mb_web_cpu_ms"
-extern "C" fn mb_web_gpu_waits(out : Ptr) -> Int = "mb_web_gpu_waits"
 extern "C" fn mb_web_perf_state() -> Int = "mb_web_perf_state"
-extern "C" fn mb_web_set_perf(on : Int) -> Unit = "mb_web_set_perf"
-extern "C" fn mb_web_perf_line(line : Ptr, line_len : Int64) -> Unit = "mb_web_perf_line"
-extern "C" fn mb_web_perf_where() -> Ptr = "mb_web_perf_where"
-extern "C" fn mb_web_perf_size() -> Double = "mb_web_perf_size"
-extern "C" fn mb_web_perf_read() -> Ptr = "mb_web_perf_read"
-extern "C" fn mb_web_perf_open(go : Int) -> Int = "mb_web_perf_open"
-// (navigator.languages, one a line; navigator.language alone where there is no list)
-extern "C" fn mb_web_preferred_languages() -> Ptr = "mb_web_preferred_languages"
-extern "C" fn mb_web_locale_compare(
-  a : Ptr,
-  a_len : Int64,
-  b : Ptr,
-  b_len : Int64,
-  locale : Ptr,
-  locale_len : Int64,
-) -> Int = "mb_web_locale_compare"
 
 unsafe fn take_c_str(p : Ptr) -> String {
   let s = cstr_to_str(p)

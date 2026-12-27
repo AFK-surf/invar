@@ -148,7 +148,7 @@ async function check(label, m) {
 await check("pion_wasm_rt_web.mjs", full);
 await check("pion_wasm_rt_web.min.mjs", min);
 
-// --- Every `extern "C"` `invar_hostapi_*` in packages/hostapi/src/invar_ext.pion links and runs through a real
+// --- Link the legacy host API, direct browser methods and new dispatchers through a real
 // wasm32 boundary with pionc's exact ABI (`Ptr`/`Int64`/`UInt64` as i64/BigInt, `Int`/`Bool` as i32, `Double` as f64).
 // Catches JS bridge stubs returning a Number (`0`) for an i64 (`Ptr`) result (`TypeError: Cannot convert 0 to a BigInt`)
 // or passing a BigInt pointer directly to a TypedArray constructor (`TypeError: Cannot convert a BigInt value to a number`).
@@ -160,40 +160,47 @@ const pionToWasm = (ty, sym) => {
   if (ty === "Float") return F32;
   assert.fail(`unmapped Pion extern type ${ty} in ${sym}`);
 };
-const hostapiSrc = fs.readFileSync(path.join(root, "packages/hostapi/src/invar_ext.pion"), "utf8");
-const hostapiDecls = [];
-for (const m of hostapiSrc.matchAll(
-  /extern\s+"C"\s+fn\s+[A-Za-z0-9_]+\s*\(([^)]*)\)\s*->\s*([A-Za-z0-9_]+)\s*=\s*"(invar_hostapi_[A-Za-z0-9_]+)"/gs,
-)) {
-  const sym = m[3];
-  const params = m[1]
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((p) => {
-      const col = p.indexOf(":");
-      assert.ok(col > 0, `expected param: Type in ${sym}: ${p}`);
-      return pionToWasm(p.slice(col + 1).trim(), sym);
-    });
-  const ret = m[2].trim() === "Unit" ? [] : [pionToWasm(m[2].trim(), sym)];
-  hostapiDecls.push({ sym, params, ret });
+const read = (file) => fs.readFileSync(path.join(root, "packages", file), "utf8");
+const fields = (s) => s.split(",").map(p => p.trim()).filter(Boolean);
+function importsOf(source) {
+  const declarations = /extern\s+"C"\s+fn\s+\w+\s*\(([^)]*)\)\s*->\s*(\w+)\s*=\s*"((?:invar_hostapi_|mb_web_)\w+)"/g;
+  return Array.from(source.matchAll(declarations), ([, args, result, sym]) => {
+    const params = fields(args).map(p => pionToWasm(p.split(/\s*:\s*/)[1], sym));
+    const ret = result === "Unit" ? [] : [pionToWasm(result, sym)];
+    return { sym, params, ret };
+  });
 }
+// Keep the stubs for older clients linkable even after moving prewarm into Wasm.
+const hostapiDecls = importsOf(read("hostapi/src/invar_ext.pion") + read("hostapi/src/bridge_native.pion"));
+const controlSrc = read("host_web/src/control.pion") + read("hostapi/src/bridge_wasm.pion");
+const webDecls = importsOf(read("host_web/src/host_web.pion") + controlSrc);
+// 34 direct browser calls and 13 dispatchers leave room for an app, its
+// runtime and GPU imports before the first eight defined functions hit 128.
+assert.ok(webDecls.length <= 47, `too many browser host imports: ${webDecls.length}`);
+for (const hot of [
+  "now", "native_pointing", "env", "event_time", "mods_held", "menu_kept", "shape", "glyph",
+  "present", "layer_render", "layer_read_rgba", "layer_upload_rgba", "gpu3d_pass_run",
+  "atlas_put", "shader_run", "mesh_draw_batch",
+]) {
+  assert.ok(webDecls.some(d => d.sym === "mb_web_" + hot), `${hot} must stay direct`);
+}
+const allDecls = [...hostapiDecls, ...webDecls];
 assert.ok(hostapiDecls.length >= 30, `expected >= 30 invar_hostapi_* externs, found ${hostapiDecls.length}`);
 
 const hTypeSec = section(
   1,
-  vec(hostapiDecls.map((d) => [0x60, ...vec(d.params.map((t) => [t])), ...vec(d.ret.map((t) => [t]))])),
+  vec(allDecls.map((d) => [0x60, ...vec(d.params.map((t) => [t])), ...vec(d.ret.map((t) => [t]))])),
 );
-const hImportSec = section(2, vec(hostapiDecls.map((d, i) => [...str("pion_rt"), ...str(d.sym), 0x00, ...leb(i)])));
-const hFuncSec = section(3, vec(hostapiDecls.map((_, i) => [...leb(i)])));
+const hImportSec = section(2, vec(allDecls.map((d, i) => [...str("pion_rt"), ...str(d.sym), 0x00, ...leb(i)])));
+const hFuncSec = section(3, vec(allDecls.map((_, i) => [...leb(i)])));
 const hExportSec = section(
   7,
-  vec(hostapiDecls.map((d, i) => [...str(d.sym), 0x00, ...leb(hostapiDecls.length + i)])),
+  vec(allDecls.map((d, i) => [...str(d.sym), 0x00, ...leb(allDecls.length + i)])),
 );
 const hCodeSec = section(
   10,
   vec(
-    hostapiDecls.map((d, i) => {
+    allDecls.map((d, i) => {
       const b = [0x00, ...d.params.flatMap((_, k) => [0x20, ...leb(k)]), 0x10, ...leb(i), 0x0b];
       return [...leb(b.length), ...b];
     }),
@@ -269,6 +276,23 @@ async function checkHostapiBridge(label, m) {
     assert.equal(woke, 1, `${label}: call_native_wake requested frame`);
     assert.deepEqual(released, [42], `${label}: call_native_pk_release forwarded id`);
 
+    // A missing keep handler must still write "handled" and return the
+    // original error code. Exercise the dispatcher with real Wasm memory.
+    const file = x.invar_hostapi_dispatch_file;
+    const flag = BigInt(scratch);
+    dv().setInt32(scratch, 0, true);
+    assert.equal(file(4, 77, flag, 0n, 0n, 0n, 0n), 3);
+    assert.equal(dv().getInt32(scratch, true), 1);
+    const name = Buffer.from("报告.txt");
+    new Uint8Array(memory.buffer, scratch + 32, name.length).set(name);
+    globalThis.__mbhost.keepBegin = (title, mime, way) => {
+      assert.deepEqual([title, mime, way], ["报告.txt", "", 2]);
+      return -7;
+    };
+    dv().setInt32(scratch, 0, true);
+    assert.equal(file(1, 2, flag, flag + 32n, BigInt(name.length), 0n, 0n), -7);
+    assert.equal(dv().getInt32(scratch, true), 1);
+
     // kp_where allocates via pion_ptr_alloc (utf-8 byte length) and free_buf releases via freePtr
     const expected = Buffer.from("report-报告.txt", "utf8");
     const kpPtr = x.invar_hostapi_call_native_kp_where(7, BigInt(scratch));
@@ -307,6 +331,61 @@ async function checkHostapiBridge(label, m) {
 
 await checkHostapiBridge("pion_wasm_rt_web.mjs", full);
 await checkHostapiBridge("pion_wasm_rt_web.min.mjs", min);
+
+// Exercise every opcode across Wasm using the arguments in the Pion wrappers.
+// Give each argument a different value (including i64s outside the JS safe
+// integer range). The old named method must see exactly its own arguments.
+{
+  const rt = full.createPionRuntime({});
+  const { bridge } = attachHostBridge(rt);
+  const { exports } = await WebAssembly.instantiate(hMod, rt.imports);
+  const controls = new Map(webDecls.filter(d => d.sym.includes("_dispatch_")).map(d => [d.sym, d]));
+  const sample = (ty, i) => ty === I64 ? -(1n << 55n) + BigInt(i) : ty === F64 ? -i - 0.25 : -100 - i;
+  const constants = new Map([["0", 0], ["0L", 0n], ["0.0", 0], ["ptr_null()", 0n]]);
+  const seen = new Set();
+  const wrappers = /unsafe\s+fn\s+((?:(?:mb_)?web_|c_call_native_)\w+)\s*\(([^)]*)\)\s*->\s*(\w+)\s*\{\s*(dispatch_\w+)\((\d+),\s*([^{}]*)\)\s*\}/g;
+  for (const [, fn, params, ret, dispatch, op, slots] of controlSrc.matchAll(wrappers)) {
+    const file = fn.startsWith("c_call_native_");
+    const name = file ? "invar_hostapi_" + fn.slice(2) : fn.startsWith("mb_") ? fn : "mb_" + fn;
+    const entry = controls.get((file ? "invar_hostapi_" : "mb_web_") + dispatch);
+    assert.ok(entry, dispatch);
+    const key = dispatch + "/" + op;
+    assert.ok(!seen.has(key), `duplicate opcode ${key}`);
+    seen.add(key);
+    const args = new Map();
+    for (const param of fields(params)) {
+      const [k, t] = param.split(/\s*:\s*/);
+      args.set(k, sample(pionToWasm(t, name), args.size));
+    }
+    const inputs = [Number(op), ...fields(slots).map(k => {
+      if (args.has(k)) return args.get(k);
+      assert.ok(constants.has(k), `${name}: unknown argument ${k}`);
+      return constants.get(k);
+    })];
+    assert.equal(inputs.length, entry.params.length, name);
+    assert.deepEqual(entry.ret, ret === "Unit" ? [] : [pionToWasm(ret, name)], name);
+    const result = ret === "Unit" ? undefined : sample(entry.ret[0], 19);
+    const original = bridge[name];
+    assert.equal(typeof original, "function", name);
+    let calls = 0;
+    bridge[name] = (...received) => {
+      assert.deepEqual(received, [...args.values()], name);
+      calls++;
+      return result;
+    };
+    assert.equal(exports[entry.sym](...inputs), result, name);
+    assert.equal(calls, 1, name);
+    const error = new Error(name);
+    bridge[name] = () => { throw error; };
+    assert.throws(() => exports[entry.sym](...inputs), e => e === error, name);
+    bridge[name] = original;
+  }
+  assert.equal(seen.size, [...controlSrc.matchAll(/unsafe\s+fn\s+(?:(?:mb_)?web_|c_call_native_)/g)].length, "unexamined control wrapper");
+  for (const {sym, params} of controls.values()) {
+    assert.throws(() => exports[sym](-1, ...params.slice(1).map(sample)), RangeError, sym);
+  }
+  console.log(`web host: ${seen.size} operations on ${controls.size} imports, ${webDecls.length - controls.size} direct`);
+}
 
 // --- mb_web_keys_platform distinguishes macOS (0), iOS/iPadOS (1), Android (2), Windows (3), Linux (5) ---
 {

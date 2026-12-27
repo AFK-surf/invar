@@ -1401,6 +1401,327 @@ export function attachHostBridge(rt, perfHooks = {}) {
   };
 
   const bridge = {
+    // Keep the original methods for callers using this bridge directly and
+    // for older Wasm. The typed calls in host_web/src/control.pion pass only
+    // scalars. Forward exactly the original arguments without packing them.
+    mb_web_dispatch_query(op, a, b) {
+      switch (op) {
+        case 0: return bridge.mb_web_last_bytes_len();
+        case 1: return bridge.mb_web_non_mod_keys_held();
+        case 2: return bridge.mb_web_non_mod_key_down_seq();
+        case 3: return bridge.mb_web_full_screen();
+        case 4: return bridge.mb_web_set_color_gamut(a);
+        case 5: return bridge.mb_web_surface_gamut();
+        case 6: return bridge.mb_web_a11y_on();
+        case 7: return bridge.mb_web_drive(a);
+        case 8: return bridge.mb_web_glyphs_ahead_able();
+        case 9: return bridge.mb_web_atlas_size(a);
+        case 10: return bridge.mb_web_atlas_generation();
+        case 11: return bridge.mb_web_atlas_pages_most(a);
+        case 12: return bridge.mb_web_atlas_pages_now(a);
+        case 13: return bridge.mb_web_atlas_pages(a, b);
+        case 14: return bridge.mb_web_atlas_initial_size(a);
+        case 15: return bridge.mb_web_groups_here();
+        case 16: return bridge.mb_web_layer_supported();
+        case 17: return bridge.mb_web_layer_ready(a);
+        case 18: return bridge.mb_web_layer_read_rgba_async(a);
+        case 19: return bridge.mb_web_gpu3d_caps();
+        case 20: return bridge.mb_web_gpu3d_pipeline_status(a);
+        case 21: return bridge.mb_web_gpu3d_last_error();
+        case 22: return bridge.mb_web_mic_start(a);
+        case 23: return bridge.mb_web_tilt_start();
+        case 24: return bridge.mb_web_midi_start();
+        case 25: return bridge.mb_web_clipboard_image_begin(a);
+        case 26: return bridge.mb_web_bench_mode();
+        case 27: return bridge.mb_web_system_dark();
+        case 28: return bridge.mb_web_reduce_transparency();
+        case 29: return bridge.mb_web_keys_platform();
+        case 30: return bridge.mb_web_pointer_kinds();
+        case 31: return bridge.mb_web_hover_kinds();
+        case 32: return bridge.mb_web_set_outside();
+        case 33: return bridge.mb_web_cl_read();
+        case 34: return bridge.mb_web_cl_state(a);
+        case 35: return bridge.mb_web_cl_picture(a);
+        case 36: return bridge.mb_web_cl_files(a);
+        case 37: return bridge.mb_web_pk_start(a);
+        case 38: return bridge.mb_web_pk_state(a);
+        case 39: return bridge.mb_web_pk_count(a);
+        case 40: return bridge.mb_web_kp_state(a);
+        case 41: return bridge.mb_web_sh_finish(a);
+        case 42: return bridge.mb_web_wa_able();
+        case 43: return bridge.mb_web_post_take();
+        case 44: return bridge.mb_web_nt_state(a);
+        case 45: return bridge.mb_web_st_open();
+        case 46: return bridge.mb_web_st_h264_here();
+        case 47: return bridge.mb_web_st_h265_here();
+        case 48: return bridge.mb_web_st_av1_here();
+        case 49: return bridge.mb_web_st_feeds();
+        case 50: return bridge.mb_web_st_audio_here();
+        case 51: return bridge.mb_web_st_layers();
+        case 52: return bridge.mb_web_tm_open(a, b);
+        case 53: return bridge.mb_web_tm_modes(a);
+        case 54: return bridge.mb_web_ncall_state(a);
+        case 55: return bridge.mb_web_pointer_locked();
+        case 56: return bridge.mb_web_pdf_pages(a);
+        case 57: return bridge.mb_web_frames_dropped();
+        case 58: return bridge.mb_web_perf_open(a);
+        default: throw new RangeError(`mb_web_dispatch_query: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_command(op, a, b) {
+      switch (op) {
+        case 0: return bridge.mb_web_wheel_kept(a);
+        case 1: return bridge.mb_web_set_dark(a);
+        case 2: return bridge.mb_web_set_badge(a);
+        case 3: return bridge.mb_web_set_full_screen(a);
+        case 4: return bridge.mb_web_over_done(a);
+        case 5: return bridge.mb_web_face_clear(a);
+        case 6: return bridge.mb_web_face_set_ligatures(a, b);
+        case 7: return bridge.mb_web_face_set_fallback(a, b);
+        case 8: return bridge.mb_web_group_drop(a);
+        case 9: return bridge.mb_web_layer_destroy(a);
+        case 10: return bridge.mb_web_layer_read_rgba_cancel(a);
+        case 11: return bridge.mb_web_shader_destroy(a);
+        case 12: return bridge.mb_web_gpu3d_texture_destroy(a);
+        case 13: return bridge.mb_web_gpu3d_buffer_destroy(a);
+        case 14: return bridge.mb_web_gpu3d_sampler_destroy(a);
+        case 15: return bridge.mb_web_gpu3d_batch_group_set(a);
+        case 16: return bridge.mb_web_gpu3d_pipeline_destroy(a);
+        case 17: return bridge.mb_web_gpu3d_reset();
+        case 18: return bridge.mb_web_mic_stop();
+        case 19: return bridge.mb_web_tilt_stop();
+        case 20: return bridge.mb_web_midi_stop();
+        case 21: return bridge.mb_web_midi_close(a);
+        case 22: return bridge.mb_web_clipboard_image_cancel(a);
+        case 23: return bridge.mb_web_clipboard_secret_off();
+        case 24: return bridge.mb_web_exit(a);
+        case 25: return bridge.mb_web_set_cursor(a);
+        case 26: return bridge.mb_web_set_back();
+        case 27: return bridge.mb_web_back_enabled(a);
+        case 28: return bridge.mb_web_back_enabled_for(a, b);
+        case 29: return bridge.mb_web_set_app_state();
+        case 30: return bridge.mb_web_cl_end(a);
+        case 31: return bridge.mb_web_pk_end(a);
+        case 32: return bridge.mb_web_set_drop_inline_limit(a);
+        case 33: return bridge.mb_web_kp_end(a);
+        case 34: return bridge.mb_web_sh_end(a);
+        case 35: return bridge.mb_web_wa_end(a);
+        case 36: return bridge.mb_web_http_cancel(a);
+        case 37: return bridge.mb_web_keep_awake(a);
+        case 38: return bridge.mb_web_key_catch(a);
+        case 39: return bridge.mb_web_ime_action(a);
+        case 40: return bridge.mb_web_ime_let_go();
+        case 41: return bridge.mb_web_haptic(a);
+        case 42: return bridge.mb_web_view_close(a);
+        case 43: return bridge.mb_web_st_unbind_video(a);
+        case 44: return bridge.mb_web_st_close(a);
+        case 45: return bridge.mb_web_st_flush(a, b);
+        case 46: return bridge.mb_web_tm_close(a);
+        case 47: return bridge.mb_web_ncall_end(a);
+        case 48: return bridge.mb_web_pointer_lock(a);
+        case 49: return bridge.mb_web_image_free(a);
+        case 50: return bridge.mb_web_pdf_close(a);
+        case 51: return bridge.mb_web_set_perf(a);
+        default: throw new RangeError(`mb_web_dispatch_command: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_result(op, a, b) {
+      switch (op) {
+        case 0: return bridge.mb_web_midi_inputs();
+        case 1: return bridge.mb_web_cl_text(a);
+        case 2: return bridge.mb_web_cl_html(a);
+        case 3: return bridge.mb_web_cl_png(a);
+        case 4: return bridge.mb_web_cl_file_name(a, b);
+        case 5: return bridge.mb_web_cl_file(a, b);
+        case 6: return bridge.mb_web_pk_name(a, b);
+        case 7: return bridge.mb_web_pk_bytes(a, b);
+        case 8: return bridge.mb_web_pk_info(a, b);
+        case 9: return bridge.mb_web_kp_where(a);
+        case 10: return bridge.mb_web_shared_in();
+        case 11: return bridge.mb_web_shared_in_file(a);
+        case 12: return bridge.mb_web_wa_out(a);
+        case 13: return bridge.mb_web_post_json();
+        case 14: return bridge.mb_web_post_bytes();
+        case 15: return bridge.mb_web_nt_text(a);
+        case 16: return bridge.mb_web_view_site_next(a);
+        case 17: return bridge.mb_web_view_site_body(a, b);
+        case 18: return bridge.mb_web_view_site_state(a);
+        case 19: return bridge.mb_web_view_text(a, b);
+        case 20: return bridge.mb_web_view_still(a);
+        case 21: return bridge.mb_web_st_next(a);
+        case 22: return bridge.mb_web_tm_frame(a, b);
+        case 23: return bridge.mb_web_tm_text(a, b);
+        case 24: return bridge.mb_web_ncall_result(a);
+        case 25: return bridge.mb_web_perf_where();
+        case 26: return bridge.mb_web_perf_read();
+        case 27: return bridge.mb_web_preferred_languages();
+        default: throw new RangeError(`mb_web_dispatch_result: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_metric(op, size, a, b) {
+      switch (op) {
+        case 0: return bridge.mb_web_font_cap_height(size, a, b);
+        case 1: return bridge.mb_web_ime_inset();
+        case 2: return bridge.mb_web_st_audio_played(a);
+        case 3: return bridge.mb_web_st_audio_queued(a);
+        case 4: return bridge.mb_web_st_audio_wanted(a);
+        case 5: return bridge.mb_web_gpu_ms();
+        case 6: return bridge.mb_web_mem_bytes();
+        case 7: return bridge.mb_web_perf_size();
+        default: throw new RangeError(`mb_web_dispatch_metric: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_buffer(op, a, b, c, d, e, data, len) {
+      switch (op) {
+        case 0: return bridge.mb_web_layer_read_rgba_take(a, data, len);
+        case 1: return bridge.mb_web_gpu3d_backend_name(data, len);
+        case 2: return bridge.mb_web_gpu3d_texture_create(a, b, c, d, e, data, len);
+        case 3: return bridge.mb_web_gpu3d_buffer_create(a, b, data, len);
+        case 4: return bridge.mb_web_gpu3d_buffer_update(a, b, data, len);
+        case 5: return bridge.mb_web_gpu3d_sampler_create(a, b, c, d, e, len);
+        case 6: return bridge.mb_web_gpu3d_pipeline_create(a, data, len);
+        case 7: return bridge.mb_web_gpu3d_take_failures(data, len);
+        case 8: return bridge.mb_web_mic_poll(data, len);
+        case 9: return bridge.mb_web_mic_read_pcm(data, len);
+        case 10: return bridge.mb_web_tilt_poll(data, len);
+        case 11: return bridge.mb_web_midi_poll(data, len);
+        case 12: return bridge.mb_web_view_info(a, data);
+        case 13: return bridge.mb_web_view_read_next(a, data);
+        case 14: return bridge.mb_web_tm_select(a, b, c, d, e, len);
+        case 15: return bridge.mb_web_gamepads(data, len);
+        case 16: return bridge.mb_web_image_info(a, data);
+        case 17: return bridge.mb_web_image_pixels(a, data, len);
+        case 18: return bridge.mb_web_pdf_page_load(a, b, c);
+        case 19: return bridge.mb_web_gpu_waits(data);
+        default: throw new RangeError(`mb_web_dispatch_buffer: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_output(op, a, b, size, out) {
+      switch (op) {
+        case 0: return bridge.mb_web_font_metrics(size, a, b, out);
+        case 1: return bridge.mb_web_glyphs_ahead(out, a);
+        case 2: return bridge.mb_web_pointer_delta(out);
+        case 3: return bridge.mb_web_pdf_page_size(a, b, out);
+        default: throw new RangeError(`mb_web_dispatch_output: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_send(op, a, data, len, b, c, x, y, w, h) {
+      switch (op) {
+        case 0: return bridge.mb_web_run(data, len);
+        case 1: return bridge.mb_web_set_site_name(data, len);
+        case 2: return bridge.mb_web_a11y_tree(data, len);
+        case 3: return bridge.mb_web_update_apply(data, len);
+        case 4: return bridge.mb_web_face_set_features(a, b, data, len);
+        case 5: return bridge.mb_web_set_ime(a, x, y, w, h, data, len, b, c);
+        case 6: return bridge.mb_web_text_menu_own(data, len);
+        case 7: return bridge.mb_web_clipboard_set(data, len);
+        case 8: return bridge.mb_web_clipboard_set_then(data, len, a);
+        case 9: return bridge.mb_web_clipboard_image_then(data, len, a);
+        case 10: return bridge.mb_web_clipboard_image_finish(a, data, len);
+        case 11: return bridge.mb_web_clipboard_secret_then(data, len, x, a);
+        case 12: return bridge.mb_web_system_tip(data, len);
+        case 13: return bridge.mb_web_frame_awaiting(a, data, len);
+        case 14: return bridge.mb_web_window_set_title(a, data, len);
+        case 15: return bridge.mb_web_ws_close(a, b, data, len);
+        case 16: return bridge.mb_web_nt_cancel(data, len);
+        case 17: return bridge.mb_web_view_read_answer(a, b, data, len, x, c);
+        case 18: return bridge.mb_web_view_site_head(a, b, c, data, len);
+        case 19: return bridge.mb_web_view_site_chunk(a, b, data, len);
+        case 20: return bridge.mb_web_view_site_end(a, b, data, len);
+        case 21: return bridge.mb_web_view_site_load(a, data, len);
+        case 22: return bridge.mb_web_view_tell(a, b, data, len);
+        case 23: return bridge.mb_web_st_h264(a, data, len, b, c);
+        case 24: return bridge.mb_web_st_hevc(a, data, len, b, c);
+        case 25: return bridge.mb_web_st_av1(a, data, len, b, c);
+        case 26: return bridge.mb_web_st_frame(a, data, len, b, x);
+        case 27: return bridge.mb_web_st_jpeg(a, data, len, x);
+        case 28: return bridge.mb_web_st_audio(a, data, len);
+        case 29: return bridge.mb_web_st_pointer(a, data, len, x, y, w, h);
+        case 30: return bridge.mb_web_tm_write(a, data, len);
+        case 31: return bridge.mb_web_perf_line(data, len);
+        default: throw new RangeError(`mb_web_dispatch_send: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_input(op, a, data, len, b, size, out, cap) {
+      switch (op) {
+        case 0: return bridge.mb_web_utc_offset_min(size);
+        case 1: return bridge.mb_web_glyph_ink_bbox(data, len, size, a, b, out, cap);
+        case 2: return bridge.mb_web_text_key(data, len, size, a, b);
+        case 3: return bridge.mb_web_face_add(a, data, len, b);
+        case 4: return bridge.mb_web_face_add_bytes(a, data, len, b);
+        case 5: return bridge.mb_web_shader_create(a, data, len);
+        case 6: return bridge.mb_web_gpu3d_pipelines_create(data, a, out, cap);
+        case 7: return bridge.mb_web_midi_open(data, len);
+        case 8: return bridge.mb_web_windows(a, b, data, len);
+        case 9: return bridge.mb_web_sh_append(a, data, len);
+        case 10: return bridge.mb_web_cs_known(data, len);
+        case 11: return bridge.mb_web_wa_get(data, len);
+        case 12: return bridge.mb_web_post_drop(data, len);
+        case 13: return bridge.mb_web_ws_send_bin(a, data, len);
+        case 14: return bridge.mb_web_ws_send_text(a, data, len);
+        case 15: return bridge.mb_web_view_open(a, data, len);
+        case 16: return bridge.mb_web_st_bind_video(a, data, len);
+        case 17: return bridge.mb_web_image_load(data, len, a);
+        case 18: return bridge.mb_web_image_load_bytes(data, len, a);
+        case 19: return bridge.mb_web_pdf_open(data, len);
+        case 20: return bridge.mb_web_open_url(data, len);
+        default: throw new RangeError(`mb_web_dispatch_input: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_text(op, id, p1, n1, p2, n2) {
+      switch (op) {
+        case 0: return bridge.mb_web_app_said(p1, n1);
+        case 1: return bridge.mb_web_store_read(p1, n1);
+        case 2: return bridge.mb_web_cs_decode(p1, n1, p2, n2);
+        case 3: return bridge.mb_web_view_luma(id, p1);
+        default: throw new RangeError(`mb_web_dispatch_text: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_request(op, id, p1, n1, p2, n2, p3, n3, p4, n4, flags) {
+      switch (op) {
+        case 0: return bridge.mb_web_shader_create_wgsl(id, p1, n1, p2, n2);
+        case 1: return bridge.mb_web_kp_begin(p1, n1, p2, n2, id);
+        case 2: return bridge.mb_web_store_write(p1, n1, p2, n2);
+        case 3: return bridge.mb_web_save_file(p1, n1, p2, n2);
+        case 4: return bridge.mb_web_sh_begin(p1, n1, p2, n2);
+        case 5: return bridge.mb_web_share(p1, n1, p2, n2, p3, n3, p4, n4);
+        case 6: return bridge.mb_web_http_open(id, p1, n1, p2, n2, p3, n3, p4, n4);
+        case 7: return bridge.mb_web_http_open_opts(id, p1, n1, p2, n2, p3, n3, p4, n4, flags);
+        case 8: return bridge.mb_web_ws_open(id, p1, n1, p2, n2);
+        case 9: return bridge.mb_web_ncall_call(p1, n1, p2, n2);
+        case 10: return bridge.mb_web_locale_compare(p1, n1, p2, n2, p3, n3);
+        default: throw new RangeError(`mb_web_dispatch_request: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_publish(op, p1, n1, p2, n2, p3, n3, p4, n4, p5, n5, id) {
+      switch (op) {
+        case 0: return bridge.mb_web_app_tell(p1, n1, p2, n2);
+        case 1: return bridge.mb_web_post(p1, n1, p2, n2);
+        case 2: return bridge.mb_web_clipboard_set_html_then(p1, n1, p2, n2, id);
+        case 3: return bridge.mb_web_cl_set(p1, n1, p2, n2, p3, n3);
+        case 4: return bridge.mb_web_nt_show(p1, n1, p2, n2, p3, n3, p4, n4, p5, n5, id);
+        case 5: return bridge.mb_web_st_codec(id, p1, n1, p2, n2);
+        default: throw new RangeError(`mb_web_dispatch_publish: unknown opcode ${op}`);
+      }
+    },
+    mb_web_dispatch_geometry(op, a, b, x, y, w, h, c, d, e) {
+      switch (op) {
+        case 0: return bridge.mb_web_frames_paced(x);
+        case 1: return bridge.mb_web_wake_after(x);
+        case 2: return bridge.mb_web_scroll_shift(x, y, w, h, a, b);
+        case 3: return bridge.mb_web_glass_light_angle(x);
+        case 4: return bridge.mb_web_text_menu(a, x, y, w, h, b);
+        case 5: return bridge.mb_web_view_control(a, b, x);
+        case 6: return bridge.mb_web_st_show(a, x);
+        case 7: return bridge.mb_web_st_audio_volume(a, x);
+        case 8: return bridge.mb_web_st_pointer_at(a, x, y, b);
+        case 9: return bridge.mb_web_st_direct(a, x, y, b);
+        case 10: return bridge.mb_web_tm_resize(a, b, c, d, e);
+        case 11: return bridge.mb_web_tm_scroll(a, b, c);
+        default: throw new RangeError(`mb_web_dispatch_geometry: unknown opcode ${op}`);
+      }
+    },
+
     mb_web_last_bytes_len() {
       return lastBytesLen | 0;
     },
@@ -1687,6 +2008,18 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     invar_hostapi_free_buf(ptr) {
       if (ptr && rt.freePtr) rt.freePtr(ptr);
+    },
+    // hostapi/src/bridge_wasm.pion. Preserve handled pointers and error codes.
+    invar_hostapi_dispatch_file(op, id, handled, data, len, mime, mimeLen) {
+      switch (op) {
+        case 0: return bridge.invar_hostapi_call_native_pk_release(id);
+        case 1: return bridge.invar_hostapi_call_native_kp_begin(data, len, mime, mimeLen, id, handled);
+        case 2: return bridge.invar_hostapi_call_native_kp_append(id, data, len, handled);
+        case 3: return bridge.invar_hostapi_call_native_kp_finish(id);
+        case 4: return bridge.invar_hostapi_call_native_kp_state(id, handled);
+        case 5: return bridge.invar_hostapi_call_native_kp_end(id);
+        default: throw new RangeError(`invar_hostapi_dispatch_file: unknown opcode ${op}`);
+      }
     },
     invar_hostapi_call_native_pk_release(file) {
       const H = host();
