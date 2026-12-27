@@ -1,0 +1,363 @@
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+///|
+struct EnteringRows {
+  t : ui::Tester
+  tree : view::Tree
+  sc : view::Scroll
+  cause : signals::Signal[Int]
+  tall : signals::Signal[Double]
+  wide : signals::Signal[Double]
+  ver : signals::Signal[Int]
+  keys : signals::Signal[Array[Int]]
+}
+
+///|
+/// The ground of part `kind` of row `key` (0 is the row itself).
+fn part_color(key : Int, kind : Int) -> Int64 {
+  ((0x20 + key).to_int64() << 24) | ((0x30 + kind * 0x30).to_int64() << 16) | 0x40FFL
+}
+
+///|
+/// A recycled list of 80 rows with its pool filled, at rest with row 10 at the top. Goes for `cause` in 240 ms.
+fn entering_rows(make : (view::View, () -> Int, Moves, () -> Int) -> Unit, tall~ : Double = 40.0, wide~ : Double = 280.0) -> EnteringRows {
+  ui::set_reduced_motion(Some(false))
+  let keys : Array[Int] = []
+  for i in 0..<80 { keys.push(i) }
+  let rows = signals::signal(keys)
+  let sc = view::Scroll::list()
+  let cause = signals::signal(0)
+  let tall_now = signals::signal(tall)
+  let wide_now = signals::signal(wide)
+  let ver = signals::signal(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { cause.get() }, spec=tween(240.0, ease=ui::Ease::Out))
+    root.box(fn(list : view::View) {
+      list.fill().width(fn() { Some(wide_now.get()) })
+      list.scrolls_reused(sc, fn() { rows.get() }, fn(row : view::View, key : () -> Int) {
+        row.height(fn() { Some(tall_now.get()) }).row(true).lines_up(view::Along::Middle)
+        row.ground(fn() { part_color(key(), 0) })
+        make(row, key, m, fn() { cause.get() })
+      }, est_by=fn() { tall_now.get() }, heights_version=fn() { ver.get() })
+    })
+  }, w=320.0, h=240.0)
+  t.run_for(200.0)
+  guard ui::view_tree() is Some(tree) else { halt::saying("no tree") }
+  for top in [20.0, 10.0] {
+    t.by_hand(fn() { sc.put(top * tall) })
+    t.run_for(300.0)
+  }
+  EnteringRows::{ t, tree, sc, cause, tall: tall_now, wide: wide_now, ver, keys: rows }
+}
+
+///|
+/// `f` and the cause in one transition, laid out in between unless `measured` is false.
+fn EnteringRows::go(self : EnteringRows, f : () -> Unit, measured~ : Bool = true) -> Unit {
+  let next = self.cause.untracked() + 1
+  self.t.by_hand(fn() {
+    view::transition(fn() {
+      f()
+      if measured {
+        signals::after_flush(fn() { self.tree.root().laid_size(); self.cause.set(next) })
+      } else {
+        self.cause.set(next)
+      }
+    })
+  })
+}
+
+///|
+/// Where part `kind` of row `key` is drawn in the last frame.
+fn painted_part(rects : Array[(Double, Double, Double, Double, Int64)], key : Int, kind : Int) -> Option[(Double, Double, Double, Double)] {
+  for q in rects {
+    if q.4 == part_color(key, kind) { return Some((q.0, q.1, q.2, q.3)) }
+  }
+  None
+}
+
+///|
+/// In every row drawn, the middle of `kind` is on the middle of `of`; `down`: only down the list.
+fn EnteringRows::middles(self : EnteringRows, kind : Int, of : Int, at : String, down~ : Bool = false) -> Unit {
+  let rects = self.t.drawn_rects()
+  let mut checked = 0
+  for i in 0..<80 {
+    guard painted_part(rects, i, kind) is Some(a) && painted_part(rects, i, of) is Some(b) else { continue }
+    checked += 1
+    let (dx, dy) = (a.0 + a.2 / 2.0 - (b.0 + b.2 / 2.0), a.1 + a.3 / 2.0 - (b.1 + b.3 / 2.0))
+    debug_assert(down || dx.abs() <= 1.0, "\{at}: part \{kind} of row \{i} is \{dx} across from the middle of \{of}")
+    debug_assert(dy.abs() <= 1.0, "\{at}: part \{kind} of row \{i} is \{dy} down from the middle of \{of}")
+  }
+  debug_assert(checked > 0, "\{at}: nothing to compare")
+}
+
+///|
+/// Every row drawn starts where the one over it ends.
+fn EnteringRows::touching(self : EnteringRows, at : String) -> Unit {
+  let rects = self.t.drawn_rects()
+  let mut checked = 0
+  for i in 1..<80 {
+    guard painted_part(rects, i - 1, 0) is Some(a) && painted_part(rects, i, 0) is Some(b) else { continue }
+    checked += 1
+    debug_assert((b.1 - (a.1 + a.3)).abs() <= 1.0, "\{at}: row \{i} starts at \{b.1}, the one over it ends at \{a.1 + a.3}")
+  }
+  debug_assert(checked > 0, "\{at}: nothing to compare")
+}
+
+///|
+fn EnteringRows::done(self : EnteringRows) -> Unit {
+  self.t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+/// A row with a name at its left and a badge at its right. The padding of the odd causes brings them nearer.
+fn name_and_badge(row : view::View, key : () -> Int, m : Moves, cause : () -> Int) -> Unit {
+  row.padding(fn() { if cause() % 2 == 1 { (60.0, 0.0, 60.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+  m.moves_with(row.box(fn(p : view::View) { p.width(60.0).height(12.0).ground(fn() { part_color(key(), 1) }) }))
+  row.box(fn(g : view::View) { g.grow(1.0) })
+  m.moves_with(row.box(fn(p : view::View) { p.width(60.0).height(12.0).ground(fn() { part_color(key(), 2) }) }))
+  m.reshapes(row)
+}
+
+///|
+/// The badges of all the rows drawn are in one column.
+fn EnteringRows::badges_in_line(self : EnteringRows, at : String) -> Unit {
+  let rects = self.t.drawn_rects()
+  let mut checked = 0
+  let mut first : Option[(Int, Double)] = None
+  for i in 0..<80 {
+    guard painted_part(rects, i, 2) is Some(b) else { continue }
+    checked += 1
+    if first is Some((j, x)) {
+      debug_assert((b.0 - x).abs() <= 1.0, "\{at}: the badge of row \{i} at \{b.0}, of row \{j} at \{x}")
+    } else {
+      first = Some((i, b.0))
+    }
+  }
+  debug_assert(checked > 1, "\{at}: nothing to compare")
+}
+
+///|
+test "moves_for: the badge of an entering row goes with the other badges" {
+  for by in [1, 2, 3, -1, -3] {
+    let r = entering_rows(name_and_badge)
+    let start = r.t.time()
+    r.go(fn() { r.sc.put((10 + by).to_double() * 40.0) })
+    for ms in [0.0, 40.0, 80.0] { r.t.frame_at(start + ms); r.badges_in_line("jump by \{by}, \{ms}ms") }
+    r.done()
+  }
+}
+
+///|
+test "moves_for: a plain scroll on the way brings badges in with the others" {
+  let r = entering_rows(name_and_badge)
+  let start = r.t.time()
+  r.go(fn() { () })
+  r.t.frame_at(start)
+  r.t.frame_at(start + 40.0)
+  r.t.by_hand(fn() { r.sc.put(480.0) })
+  for ms in [40.0, 80.0] { r.t.frame_at(start + ms); r.badges_in_line("scrolled, \{ms}ms") }
+  r.done()
+}
+
+///|
+/// A row and a label in it, both of one Moves.
+fn row_with_label(row : view::View, key : () -> Int, m : Moves, _cause : () -> Int) -> Unit {
+  m.moves_with(row.box(fn(p : view::View) { p.width(60.0).height(10.0).ground(fn() { part_color(key(), 1) }) }))
+  m.reshapes(row)
+}
+
+///|
+test "moves_for: changing the cause again before a frame keeps row edges and labels together" {
+  for top in [480.0, 320.0] {
+    let r = entering_rows(row_with_label)
+    let start = r.t.time()
+    r.go(fn() { r.sc.put(top) })
+    r.go(fn() { () })
+    for ms in [0.0, 16.0, 32.0, 48.0, 80.0] {
+      r.t.frame_at(start + ms)
+      r.touching("to \{top}, \{ms}ms")
+      r.middles(1, 0, "to \{top}, \{ms}ms", down=true)
+    }
+    r.done()
+  }
+}
+
+///|
+/// Register the pill before the row. The label is centered in the pill in either alignment.
+fn row_with_pill(middle : Bool) -> (view::View, () -> Int, Moves, () -> Int) -> Unit {
+  fn(row, key, m, _cause) {
+    if middle { row.lies_along(view::Lies::Middle) }
+    let pill = row.box(fn(p : view::View) {
+      p.width(100.0).height(24.0).row(true).lies_along(view::Lies::Middle).lines_up(view::Along::Middle)
+      p.ground(fn() { part_color(key(), 2) })
+    })
+    m.reshapes(pill)
+    m.moves_with(pill.box(fn(p : view::View) { p.width(40.0).height(12.0).ground(fn() { part_color(key(), 1) }) }), centered=true)
+    m.reshapes(row)
+  }
+}
+
+///|
+test "moves_for: a label stays centered in a pill registered before the row" {
+  let r = entering_rows(row_with_pill(false), wide=180.0)
+  let start = r.t.time()
+  r.go(fn() { r.wide.set(300.0) }, measured=false)
+  r.t.frame_at(start)
+  r.t.frame_at(start + 20.0)
+  r.t.by_hand(fn() { r.sc.put(480.0) })
+  for ms in [20.0, 70.0] { r.t.frame_at(start + ms); r.middles(1, 2, "\{ms}ms") }
+  r.done()
+}
+
+///|
+test "moves_for: a row that carries its contents keeps its label centered" {
+  let r = entering_rows(fn(row, key, m, _cause) {
+    row.lies_along(view::Lies::Middle)
+    m.reshapes(row, carry=fn() { true })
+    m.moves_with(row.box(fn(p : view::View) { p.width(30.0).height(8.0).ground(fn() { part_color(key(), 2) }) }), centered=true)
+  }, wide=180.0)
+  let start = r.t.time()
+  r.go(fn() { r.wide.set(300.0); r.sc.put(480.0) })
+  for ms in [0.0, 40.0, 80.0] { r.t.frame_at(start + ms); r.middles(2, 0, "\{ms}ms") }
+  r.done()
+}
+
+///|
+test "moves_for: a pill stays centered in its shrinking row" {
+  let r = entering_rows(row_with_pill(true), tall=80.0)
+  let start = r.t.time()
+  r.go(fn() { r.tall.set(40.0); r.ver.update(fn(v) { v + 1 }); r.sc.put(440.0) })
+  for ms in [0.0, 80.0] {
+    r.t.frame_at(start + ms)
+    r.middles(2, 0, "\{ms}ms")
+    r.middles(1, 2, "\{ms}ms")
+  }
+  r.done()
+}
+
+///|
+test "moves_for: a row scrolled back in touches the next one as the rows get taller" {
+  for q in [(56.0, 44.0), (80.0, 20.0), (80.0, 44.0)] {
+    let r = entering_rows(row_with_label)
+    let start = r.t.time()
+    r.go(fn() { r.tall.set(q.0); r.ver.update(fn(v) { v + 1 }); r.sc.put(12.0 * q.0) })
+    r.t.frame_at(start)
+    r.t.frame_at(start + 16.0)
+    r.t.by_hand(fn() { r.sc.put(12.0 * q.0 - q.1) })
+    for ms in [16.0, 40.0, 64.0] { r.t.frame_at(start + ms); r.touching("40 to \{q.0}, back by \{q.1}, \{ms}ms") }
+    r.done()
+  }
+}
+
+///|
+test "moves_for: successive jumps with no intermediate measurement start at the last drawn position" {
+  let r = entering_rows(row_with_label)
+  for top in [12.0, 14.0, 17.0, 20.0, 23.0, 21.0, 18.0] {
+    let before : Array[(Int, Double)] = []
+    let was = r.t.drawn_rects()
+    for i in 0..<80 { if painted_part(was, i, 0) is Some(a) { before.push((i, a.1)) } }
+    r.go(fn() { r.sc.put(top * 40.0) }, measured=false)
+    r.t.frame_at(r.t.time())
+    let now = r.t.drawn_rects()
+    let mut checked = 0
+    for q in before {
+      if painted_part(now, q.0, 0) is Some(a) {
+        checked += 1
+        debug_assert((a.1 - q.1).abs() <= 1.0, "to row \{top}: row \{q.0} was at \{q.1}, starts at \{a.1}")
+      }
+    }
+    debug_assert(checked > 0, "no rows in common")
+    r.t.run_for(400.0)
+  }
+  r.done()
+}
+
+///|
+test "moves_for: growth then an insertion or deletion above the window" {
+  for offset in [-2, 2] {
+    let r = entering_rows(row_with_label)
+    let start = r.t.time()
+    r.go(fn() { r.tall.set(56.0); r.ver.set(1); r.sc.put(672.0) })
+    r.t.frame_at(start)
+    r.t.frame_at(start + 16.0)
+    let keys : Array[Int] = []
+    for i in offset..<80 { keys.push(i) }
+    r.t.by_hand(fn() { r.keys.set(keys); r.sc.put((12 - offset).to_double() * 56.0 - 44.0) })
+    for ms in [16.0, 40.0, 64.0, 80.0, 240.0] {
+      r.t.frame_at(start + ms)
+      r.touching("\{offset} rows above, \{ms}")
+      r.middles(1, 0, "after change", down=true)
+    }
+    r.done()
+  }
+}
+
+///|
+test "moves_for: the first badge in the list does not borrow the name's padding" {
+  let r = entering_rows(fn(row, key, m, cause) {
+    row.padding(fn() { if cause() == 1 { (60.0, 0.0, 60.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } })
+    m.moves_with(row.box(fn(p : view::View) { p.width(60.0).height(12.0).ground(fn() { part_color(key(), 1) }) }))
+    row.box(fn(g : view::View) { g.grow(1.0) })
+    row.show(fn() { key() >= 16 }, fn(p) {
+      p.width(60.0).height(12.0).ground(fn() { part_color(key(), 2) })
+      m.moves_with(p)
+    })
+    m.reshapes(row)
+  })
+  let start = r.t.time()
+  r.go(fn() { r.sc.put(440.0) })
+  for ms in [0.0, 16.0, 40.0, 240.0] {
+    r.t.frame_at(start + ms)
+    guard painted_part(r.t.drawn_rects(), 16, 2) is Some(b) else { halt::saying("badge missing") }
+    debug_assert((b.0 - 160.0).abs() <= 1.0, "badge at \{b.0}")
+    r.middles(2, 0, "badge", down=true)
+  }
+  r.done()
+}
+
+///|
+test "moves_for: registering the row first gives the same positions after two jumps between frames" {
+  for by in [-2, 2] {
+    let r = entering_rows(fn(row, key, m, _cause) {
+      m.reshapes(row)
+      m.moves_with(row.box(fn(p : view::View) { p.width(60.0).height(10.0).ground(fn() { part_color(key(), 1) }) }))
+    })
+    let start = r.t.time()
+    r.go(fn() { r.sc.put((10 + by).to_double() * 40.0) }, measured=false)
+    r.go(fn() { r.sc.put((10 + by + 1).to_double() * 40.0) }, measured=false)
+    for ms in [0.0, 16.0, 40.0, 80.0] {
+      r.t.frame_at(start + ms)
+      r.middles(1, 0, "reverse order", down=true)
+      r.touching("before a frame")
+    }
+    r.done()
+  }
+}
+
+///|
+test "moves_for: the next scroll still has moving neighbours after all original rows go" {
+  for by in [-3, 3] {
+    let r = entering_rows(name_and_badge)
+    let start = r.t.time()
+    r.go(fn() { r.sc.put((10 + by).to_double() * 40.0) }, measured=false)
+    for turn in 0..<3 {
+      if turn > 0 { r.t.by_hand(fn() { r.sc.put((10 + by * (turn + 1)).to_double() * 40.0) }) }
+      for ms in [0.0, 16.0] {
+        let dt = turn.to_double() * 16.0 + ms
+        r.t.frame_at(start + dt)
+        r.touching("\{by} at \{dt}")
+        r.middles(2, 0, "\{by} at \{dt}", down=true)
+        r.badges_in_line("\{by} at \{dt}")
+        let id = if by > 0 { 15 + by * (turn + 1) } else { 10 + by * (turn + 1) }
+        guard painted_part(r.t.drawn_rects(), id, 2) is Some(b) else { halt::saying("no badge \{id} at \{dt}") }
+        let expect = 220.0 - 60.0 * ui::Ease::Out.at(dt / 240.0)
+        debug_assert((b.0 - expect).abs() <= 1.0, "badge \{id} \{dt} at \{b.0} expected \{expect}")
+      }
+    }
+    r.done()
+  }
+}

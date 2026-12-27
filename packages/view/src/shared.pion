@@ -190,6 +190,7 @@ struct StaysEnd {
   held_corners : (Double, Double, Double, Double)
   scroll_at : Int
   at_start : Bool
+  rebound : Bool
   clear : Option[(Double, Double)]
   mut route : Option[FlightRoute]
   mut ends : FlightEnds
@@ -359,7 +360,11 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
   match id {
     Live::Is(s) => set(s)
     Live::By(f) => {
-      let stop = tree.queued(f, set)
+      let stop = if stays {
+        tree.queued(f, set, bound=fn(b) { b.set_flag(bound_stays_id, true) })
+      } else {
+        tree.queued(f, set)
+      }
       self.owns(stop) |> ignore
     }
   }
@@ -1161,37 +1166,60 @@ fn Tree::stays_marked(self : Tree, id : String) -> Unit {
 }
 
 ///|
-/// The one that stays of id `id` a flight may come from or go to now: living, held in the window's tree, placed by a
-/// layout, and some of it seen in its layer as what holds it cuts it and as what covers what scrolls it leaves it
-/// (Tree::stays_bounds); none, none.
-fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
+/// A thumbnail can stay inside a recycled row. Find that row without building a path
+/// or crossing the boundary of a nested list.
+fn Tree::reused_row_of(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
+  guard !self.reused_slots.is_empty() else { return None }
+  let mut i = at
+  while i >= 0 {
+    if collections::ordered_map_get_mapkey(self.reused_slots, i) is Some(rs) {
+      return Some((i, rs))
+    }
+    if collections::ordered_map_contains_mapkey(self.rows_named, i) { break }
+    i = self.nodes[i].parent()
+  }
+  None
+}
+
+///|
+/// A visible, placed end of a flight (Tree::stays_bounds). On the way back a row rebound in this change
+/// may already have a measured destination. Prefer a placed end of the same id when there is one.
+fn Tree::stays_end(self : Tree, id : String, returning~ : Bool = false) -> Option[Int] {
   guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
+  let mut rebound : Option[Int] = Option::None
   for at in all {
     let n = self.nodes[at]
-    guard n.is_live() && n.placed() && self.attached(at) else { continue }
-    // (on its way back to its place (Tree::to_stays): where it rests, not where that way has it drawn now, as what is
-    // seen of it is where it rests)
-    let (x, y, w, h) = match n.interact.motion.lift {
-      Some(_) => {
-        let (rest, _, _) = self.resting_in_clip(at)
-        let (rx, ry, rs) = rest
-        (rx, ry, n.lw * rs, n.lh * rs)
-      }
-      Option::None => {
-        let (x, y, _, s) = self.projected(at, drawn=true)
-        (x, y, n.lw * s, n.lh * s)
+    guard n.is_live() && self.attached(at) else { continue }
+    let placed = self.was_placed_at(at)
+    let (x, y, w, h) = if !placed {
+      // The row loses its placement on reuse. A child may still have its old size and
+      // offset, so test the measured box that the flight will use for the new key.
+      guard returning && rebound is None && self.reused_row_of(at) is Some((row, rs)) &&
+      rs.epoch > 0 && self.nodes[row].place_due() &&
+      n.flex.laid_out_at() > 0 && !n.flex.dirty() && !n.flex.left_out() &&
+      !self.out_at(at) && !self.spare_hidden_at(at) else { continue }
+      self.resting_box(at)
+    } else {
+      // During a return flight test visibility where the target rests.
+      match n.interact.motion.lift {
+        Some(_) => self.resting_box(at)
+        Option::None => {
+          let (x, y, _, s) = self.projected(at, drawn=true)
+          (x, y, n.lw * s, n.lh * s)
+        }
       }
     }
     let (bx0, by0, bx1, by1) = self.stays_bounds(at)
     // (and within its layer, the window's part it is drawn in)
-    let (lx, ly, lw, lh) = self.placed_window(self.top_node_of(at))
+    let (lx, ly, lw, lh) = self.stays_layer(at, self.top_node_of(at))
     let (x0, y0) = (dmax(dmax(x, bx0), lx), dmax(dmax(y, by0), ly))
     let (x1, y1) = (dmin(dmin(x + w, bx1), lx + lw), dmin(dmin(y + h, by1), ly + lh))
     if x1 > x0 && y1 > y0 && w > 0.0 && h > 0.0 {
-      return Some(at)
+      if placed { return Some(at) }
+      rebound = Some(at)
     }
   }
-  Option::None
+  rebound
 }
 
 ///|
@@ -1379,6 +1407,7 @@ fn Tree::stays_of(self : Tree, at : Int, at_start : Bool) -> StaysEnd {
     held_corners: held_corners,
     scroll_at: self.stays_scroll_of(at),
     at_start: at_start,
+    rebound: !at_start && !self.was_placed_at(at),
     clear: self.stays_clear(at),
     route: Option::None,
     ends: FlightEnds::{ from: (0.0, 0.0, 0.0, 0.0), to: (0.0, 0.0, 0.0, 0.0), from_stays: at_start, clear: Option::None },
@@ -1440,10 +1469,13 @@ fn Tree::placed_window(self : Tree, at : Int) -> (Double, Double, Double, Double
 /// Where node `n`, on a flight's way as `l` says, is drawn in the window now and how big: off the place and size of the
 /// one it goes with by what is left of how far off it set out.
 fn Tree::lift_rect(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
-  let (x0, y0, w, h) = self.placed_window(l.follow)
-  let (hx, hy) = self.held_off(l.follow)
-  let x = x0 + hx
-  let y = y0 + hy
+  let (x, y, w, h) = if l.stays is Some(e) && e.rebound {
+    self.resting_box(l.follow)
+  } else {
+    let (x0, y0, w, h) = self.placed_window(l.follow)
+    let (hx, hy) = self.held_off(l.follow)
+    (x0 + hx, y0 + hy, w, h)
+  }
   let k = l.k
   let ky = l.ky
   // (one with an end that stays whose route says how it goes: where that has it, as far along its way)
@@ -1549,6 +1581,16 @@ fn corners_of(look : Look) -> (Double, Double, Double, Double) {
 }
 
 ///|
+/// The box the flight returns to, in the same window coordinates as the clip, without its own lift.
+fn Tree::resting_box(self : Tree, at : Int) -> (Double, Double, Double, Double) {
+  let n = self.nodes[at]
+  let (rest, _, _) = self.resting_in_clip(at)
+  let (x, y, s) = rest
+  let (w, h) = if self.was_placed_at(at) { (n.lw, n.lh) } else { (self.laid_width_of(at), n.flex.height) }
+  (x, y, w * s, h * s)
+}
+
+///|
 /// Where node `at` rests in the window (x, y, s, its own `lift` aside), the clip of what holds it there (x0, y0, x1, y1,
 /// as Ctx::view_paint composes View::clips), and that clip's four corners (top left, then round it, as push_box_clip
 /// composes them).
@@ -1585,6 +1627,9 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       p
     }
   }
+  // From the first unplaced holder down, every box belongs to the new layout.
+  // Structural slots were skipped above. off_now includes the scroll offset.
+  let mut measured = false
   for let mut k = chain.length() - 1; k >= 0; k = k - 1 {
     let idx = chain[k]
     let m = self.nodes[idx]
@@ -1602,11 +1647,22 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       held_s = s
       held_lh = if k < chain.length() - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
     }
-    let (sx, sy) = self.scroll_off_now(m)
     let (ox, oy) = m.look.extra_part.xform.drawn_off
-    x = x + s * (m.lx + sx + ox + (1.0 - m.ls()) * m.lpx())
-    y = y + s * (m.ly + sy + oy + (1.0 - m.ls()) * m.lpy())
-    s = s * m.ls()
+    measured = measured || !m.placed()
+    if measured {
+      let (w, h) = (self.laid_width_of(idx), m.flex.height)
+      let (px, py) = self.pivot_at_node(idx, m, w, h)
+      let scale = m.scaled_at(w, h, px, py)
+      let (dx, dy) = self.off_now(m)
+      x += s * (m.flex.left + dx + ox + (1.0 - scale) * px)
+      y += s * (m.flex.top + dy + oy + (1.0 - scale) * py)
+      s = s * scale
+    } else {
+      let (sx, sy) = self.scroll_off_now(m)
+      x += s * (m.lx + sx + ox + (1.0 - m.ls()) * m.lpx())
+      y += s * (m.ly + sy + oy + (1.0 - m.ls()) * m.lpy())
+      s = s * m.ls()
+    }
     if idx != at {
       match m.interact.motion.lift {
         Some(l) => {
@@ -1948,6 +2004,20 @@ fn Tree::pairs_after(self : Tree, at : Double) -> Unit {
 }
 
 ///|
+/// A list can change keys during measurement, after that pass has read its bindings.
+/// The old id may still be registered when the detail opens or closes. Resolve
+/// the id and the layout together before choosing the end that stays.
+fn Tree::stays_id_due(self : Tree) -> Bool {
+  for b in self.pulls_marked {
+    if b.flag(bound_stays_id) && b.live() && b.marked() && !b.watch.resting() { return true }
+  }
+  for b in self.bindings_due {
+    if b.flag(bound_stays_id) && b.live() && b.queued() && !b.watch.resting() { return true }
+  }
+  false
+}
+
+///|
 /// The change being committed, committed whole: what was let go of and made in it with the same id paired, each pair
 /// set flying from its moment; what was let go of and paired with nothing let go of now.
 fn Tree::pairs_now(self : Tree) -> Unit {
@@ -2034,24 +2104,30 @@ fn Tree::pairs_now(self : Tree) -> Unit {
       if !self.nodes[made[come].at].interact.motion.share_with_stays {
         pairs.push((deps[gone], made[come]))
       }
-    } else if come >= 0 && gone < 0 {
-      came_alone = true
-      // (one that moves made where one of its id stays: from that one, below)
-      match self.stays_end(id) {
-        Some(st) => from_stays.push((st, made[come]))
-        Option::None => ()
+    } else if come >= 0 || (gone >= 0 && living == 0) {
+      // One end made alone or the last one let go of. A single measurement
+      // reads the pending ids for all the ends of this change.
+      if !came_alone && !went_alone && (!self.pulls_marked.is_empty() || !self.bindings_due.is_empty()) &&
+      !self.measuring && self.clock_free() && self.binding_running == 0 && self.stays_id_due() {
+        self.measured_now()
       }
-    } else if gone >= 0 && come < 0 && living == 0 {
-      went_alone = true
-      // (the last that moves let go of where one of its id stays: back to that one, below)
-      match self.stays_end(id) {
-        Some(st) => to_stays.push((deps[gone], st))
-        // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
-        // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
-        Option::None =>
-        match self.shared_how_of(deps[gone].node.at) { Option::Some(payload_3) => if (payload_3.container == true) { {
-          waits.push(deps[gone])
-        } } else { () }, _ => () }
+      if come >= 0 {
+        came_alone = true
+        match self.stays_end(id) {
+          Some(st) => from_stays.push((st, made[come]))
+          Option::None => ()
+        }
+      } else {
+        went_alone = true
+        match self.stays_end(id, returning=true) {
+          Some(st) => to_stays.push((deps[gone], st))
+          // A container waits for its other end till the pass that takes its change is over.
+          Option::None => {
+            if self.shared_how_of(deps[gone].node.at) is Some(how) && how.container {
+              waits.push(deps[gone])
+            }
+          }
+        }
       }
     }
   }
@@ -2518,20 +2594,30 @@ fn Tree::stays_flights_over(self : Tree, id : String) -> Unit {
 }
 
 ///|
+/// A reused row can belong to a list that is itself a root layer. The layer cuts the row where it is drawn.
+fn Tree::stays_layer(self : Tree, at : Int, top : Int) -> (Double, Double, Double, Double) {
+  guard self.reused_row_of(at) is Some(_) else { return self.placed_window(top) }
+  let (x, y, w, h) = self.resting_box(top)
+  let (ww, wh) = self.room_untracked()
+  let (left, up) = (dmax(0.0, x), dmax(0.0, y))
+  (left, up, dmin(ww, x + w) - left, dmin(wh, y + h) - up)
+}
+
+///|
 /// Window bounds `(x0, y0, x1, y1)` for a stays flight's open clip: its layer's bounds, unioned with the staying
 /// node's own root layer when flying across root layers, falling back to the staying node's layer if `l.top` is gone.
 fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
   let st_top = self.top_node_of(l.follow)
   if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].is_live() && (l.top_gen < 0 || self.nodes[l.top].gen() == l.top_gen) {
-    let (wx, wy, ww, wh) = self.placed_window(l.top)
+    let (wx, wy, ww, wh) = if l.top == st_top { self.stays_layer(l.follow, st_top) } else { self.placed_window(l.top) }
     if l.top == st_top || st_top < 0 || st_top >= self.nodes.length() || !self.nodes[st_top].is_live() {
       (wx, wy, wx + ww, wy + wh)
     } else {
-      let (sx, sy, sw, sh) = self.placed_window(st_top)
+      let (sx, sy, sw, sh) = self.stays_layer(l.follow, st_top)
       (dmin(wx, sx), dmin(wy, sy), dmax(wx + ww, sx + sw), dmax(wy + wh, sy + sh))
     }
   } else {
-    let (sx, sy, sw, sh) = self.placed_window(st_top)
+    let (sx, sy, sw, sh) = self.stays_layer(l.follow, st_top)
     (sx, sy, sx + sw, sy + sh)
   }
 }
@@ -3023,12 +3109,15 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   }
   guard flight is Some(flight) else { return false }
   let to_v = self.handle(to.at)
-  let (tx, ty, tw, th) = to_v.laid_window_now()
-  let (hx0, hy0) = self.held_off(to.at)
-  let (dx0, dy0) = (tx + hx0, ty + hy0)
+  let laid = to_v.laid_window_now()
+  let (dx0, dy0, tw, th) = if stays is Some(e) && e.rebound {
+    self.resting_box(to.at)
+  } else {
+    let (hx, hy) = self.held_off(to.at)
+    (laid.0 + hx, laid.1 + hy, laid.2, laid.3)
+  }
   let (fx, fy, fw, fh) = from
   let dd = (fx - dx0, fy - dy0, fw - tw, fh - th)
-  let far = self.flight_far_for(to.at, from, (tx, ty, tw, th), far_of)
   // (one with an end that stays: what it sets out between told its route, as far as that says it goes; none said, as far
   // as its furthest going edge goes)
   let far = match stays {
@@ -3040,7 +3129,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
         dmax(dmax((fx - dx0).abs(), (fx + fw - dx0 - tw).abs()), dmax((fy - dy0).abs(), (fy + fh - dy0 - th).abs()))
       }
     }
-    Option::None => far
+    Option::None => self.flight_far_for(to.at, from, laid, far_of)
   }
   // (one led by another of its Flight (View::flies_in's `lead`): that one's way, how far this one goes aside)
   let (ms, along) = match way {

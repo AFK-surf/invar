@@ -1946,6 +1946,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       ensure_sticky_at(v.at)
       return
     }
+    // The old placement belongs to the old key. Invalidate just the row: was_placed checks it for
+    // every descendant, and placing it again restores the whole branch even if its layout stayed the same.
+    let row = self.tree.nodes[v.at]
+    row.set_placed(false)
+    if !row.place_due() {
+      self.tree.place_marked_at(v.at)
+    }
     // (what its parts kept of `was` kept as it left `was`, put by: nothing of it changes out of sight; kept again here it
     // would bring back a key let go of since, past those kept last)
     rs.kept_x = fn(path) { kept.x_of(k, path) }

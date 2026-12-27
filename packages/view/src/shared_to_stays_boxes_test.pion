@@ -944,3 +944,23 @@ test "each_drawn_walk_full hides later stays node mutated mid-walk while an unre
 
   tree.dispose()
 }
+
+///|
+test "shared: a return cannot choose a newly made or detached thumbnail" {
+  let tree = Tree::new(fn(_ : View) { () })
+  let slot = tree.root().slot("thumbs")
+  tree.frame(300.0, 200.0, now=0.0)
+  let thumb = slot.box(fn(v : View) {
+    v.width(80.0).height(40.0).shared("thumb", stays_boxes_linear(200.0), stays=true)
+  })
+  debug_assert(tree.stays_end("thumb", returning=true) is None, "never laid out")
+  tree.root().laid_size()
+  debug_assert(tree.stays_end("thumb", returning=true) is None, "measured but never placed")
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(tree.stays_end("thumb", returning=true) == Some(thumb.at), "visible thumbnail")
+  let wake = slot.park(thumb, rest=false)
+  debug_assert(tree.stays_end("thumb", returning=true) is None, "detached with an old position")
+  slot.take_in(thumb)
+  wake()
+  tree.dispose()
+}

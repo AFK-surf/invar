@@ -1096,6 +1096,7 @@ let bound_phase_shift : Int = 8
 let bound_affects_sel : Int = 2048
 let bound_is_turn : Int = 4096
 let bound_as_placed : Int = 8192
+let bound_stays_id : Int = 16384
 
 ///|
 /// What View::bind's property `prop` set in phase `phase` is, kept in its binding's flags (no field more, nothing more
@@ -9980,12 +9981,27 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
 }
 
 ///|
-/// Whether it was placed: where it stood before a change told now (placed_window_now) is somewhere, not nowhere (none of
-/// what is made for that change, or since the last was placed; nor what was laid out nowhere then, or what held it:
-/// View::laid_nowhere, a page under the one on top), so it is what may go from there.
+/// Whether it has a place in the window to move from. Every box that contributes to
+/// `placed_window_now` must have been placed, including a new holder of a reused row.
 pub fn View::was_placed(self : View) -> Bool {
-  guard self.live() is Some(n) else { return false }
-  n.placed() && !self.tree.out_at(self.at)
+  self.live() is Some(_) && self.tree.was_placed_at(self.at)
+}
+
+///|
+/// A child's placement also belongs to its row's key.
+fn Tree::was_placed_at(self : Tree, at : Int) -> Bool {
+  guard self.nodes[at].placed() else { return false }
+  let mut i = at
+  while i >= 0 {
+    let m = self.nodes[i]
+    // Structural slots (show, each) have no box of their own, as in placed_window_raw.
+    if m.draw_flag(node_out | node_spare_hidden) || !m.draw_flag(node_placed | node_slot) {
+      return false
+    }
+    if i == 0 { return true }
+    i = m.parent()
+  }
+  false
 }
 
 ///|

@@ -27,3 +27,21 @@ test "was_placed: what is laid out nowhere, or held by what is, stood nowhere: n
   let _ = t.frame(300.0, 200.0, now=32.0)
   debug_assert(p.was_placed() && r.was_placed(), "laid out somewhere again")
 }
+
+///|
+test "was_placed: a placed branch taken into a new box waits for that box to be placed" {
+  let t = Tree::new(fn(_ : View) { () })
+  let from = t.root().slot("from")
+  let row = from.box(fn(v : View) { v.height(40.0) })
+  let child = row.box(fn(v : View) { v.height(20.0) })
+  t.frame(300.0, 200.0, now=0.0)
+  debug_assert(child.was_placed(), "a structural slot needs no placement")
+  let to = t.root().box(fn(v : View) { v.height(80.0) })
+  let wake = from.park(row, rest=false)
+  to.take_in(row)
+  wake()
+  debug_assert(!row.was_placed() && !child.was_placed(), "the new holder has no position yet")
+  t.frame(300.0, 200.0, now=16.0)
+  debug_assert(row.was_placed() && child.was_placed(), "the whole branch has a position again")
+  t.dispose()
+}

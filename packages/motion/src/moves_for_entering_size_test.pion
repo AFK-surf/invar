@@ -1,0 +1,150 @@
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The two old rows on either side now cross. There was no open space between
+/// their edges to divide, even though there is room for whole rows at the end.
+fn insert_during_swap(count : Int) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let keys = signals::signal([0, 1, 2, 4, 3, 5, 6, 7, 8, 9])
+  let after = [0, 1, 2, 3, 100]
+  if count == 2 { after.push(101) }
+  for i in 4..<10 { after.push(i) }
+  let cause = signals::signal(0)
+  let rows : Array[(Int, view::View)] = []
+  let moves : Array[Moves] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { cause.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+    moves.push(m)
+    root.box(fn(list : view::View) {
+      list.fill()
+      list.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, fn(row : view::View, key : () -> Int) {
+        row.height(40.0).row(true).lines_up(view::Along::Middle).ground(fn() { part_color(key(), 0) })
+        let label = <ui::Text in={row} size={14.0} text_by=>{"Item \{key()}"} />
+        m.moves_with(label)
+        m.reshapes(row)
+        row.reacts(key, fn(k) { if k >= 100 { rows.push((k, row)) } })
+      }, est=40.0, at_once=true)
+    })
+  }, w=280.0, h=480.0)
+  t.run_for(200.0)
+  t.by_hand(fn() {
+    view::transition(fn() {
+      keys.set(after)
+      signals::after_flush(fn() { moves[0].owner.laid_size(); cause.set(1) })
+    })
+  })
+  let start = t.time()
+  for frame in 0..=29 {
+    let ms = dmin(240.0, frame.to_double() * (1000.0 / 120.0))
+    t.frame_at(start + ms)
+    let rects = t.drawn_rects()
+    vhk_ok(rows.length() == count, "\{rows.length()} new rows, wanted \{count}")
+    for pair in rows {
+      let (k, row) = pair
+      if moves[0].shape_drawn(row) is Some(s) {
+        vhk_ok(s.3 >= 0.0, "row \{k} at \{ms} ms has height \{s.3}")
+      }
+      guard painted_part(rects, k, 0) is Some(q) else { halt::saying("row \{k} missing at \{ms} ms") }
+      vhk_ok((q.3 - 40.0).abs() <= 0.5, "row \{k} at \{ms} ms has height \{q.3}")
+    }
+    vhk_ok(t.words_over_now().is_empty(), "overlap at \{ms} ms with \{count} rows added")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: a row inserted between two rows trading places keeps its height" {
+  insert_during_swap(1)
+}
+
+///|
+test "moves_for: two rows inserted between crossing neighbours keep their labels apart" {
+  insert_during_swap(2)
+}
+
+///|
+/// The new row or its inner box differs in size from those already on screen.
+/// It should grow by the same factor as its neighbours.
+fn check_entering_size(inner : Bool, from : Double, to : Double, own : Double, between~ : Bool = false) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let keys = signals::signal([0, 1, 2])
+  let size = signals::signal(from)
+  let cause = signals::signal(0)
+  let moves : Array[Moves] = []
+  let entering : Array[view::View] = []
+  let h = if inner { 160.0 } else { 40.0 }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let m = moves_for(root, fn() { cause.get() }, spec=tween(240.0, ease=ui::Ease::Linear))
+    moves.push(m)
+    root.box(fn(list : view::View) {
+      list.fill()
+      list.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, fn(row : view::View, key : () -> Int) {
+        row.height(h)
+        let side = fn() {
+          if key() == 100 { return Some(own) }
+          if between && key() == 2 { return Some(if size.get() == from { 90.0 } else { 120.0 }) }
+          Some(size.get())
+        }
+        let box = if inner {
+          row.box(fn(b : view::View) { b.height(side) })
+        } else { row }
+        box.width(side).ground(fn() { part_color(key(), 0) })
+        m.reshapes(box)
+        row.reacts(key, fn(k) { if k == 100 { entering.push(box) } })
+      }, est=h, at_once=true)
+    })
+  }, w=280.0, h=h * 4.0)
+  t.run_for(200.0)
+  t.by_hand(fn() {
+    view::transition(fn() {
+      size.set(to)
+      keys.set(if between { [0, 1, 100, 2] } else { [0, 1, 2, 100] })
+      signals::after_flush(fn() { moves[0].owner.laid_size(); cause.set(1) })
+    })
+  })
+  let start = t.time()
+  let ratio = if between { (from / to + 90.0 / 120.0) / 2.0 } else { from / to }
+  for frame in 0..=29 {
+    let ms = dmin(240.0, frame.to_double() * (1000.0 / 120.0))
+    t.frame_at(start + ms)
+    vhk_ok(entering.length() == 1, "missing new box")
+    let s = moves[0].shape_drawn(entering[0])
+    if s is Some(d) {
+      vhk_ok(d.2 >= 0.0 && d.3 >= 0.0, "inner \{inner}, \{ms} ms: size \{d.2} x \{d.3}")
+      if from != to && own == to && ms == 0.0 { vhk_ok(d.2 == from, "width \{d.2}, wanted \{from}") }
+    } else {
+      vhk_ok(ms == 240.0, "not moving at \{ms} ms")
+    }
+    guard painted_part(t.drawn_rects(), 100, 0) is Some(q) else { halt::saying("not drawn at \{ms} ms") }
+    let w = own * (ratio + (1.0 - ratio) * ms / 240.0)
+    let height = if inner { w } else { h }
+    vhk_ok((q.2 - w).abs() <= 0.5 && (q.3 - height).abs() <= 0.5, "inner \{inner}, \{ms} ms: \{q.2} x \{q.3}, wanted \{w} x \{height}")
+  }
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "moves_for: a narrow row joining a widening list is drawn from the first frame" {
+  check_entering_size(false, 60.0, 240.0, 80.0)
+}
+
+///|
+test "moves_for: a smaller box inside a new row grows in both dimensions with its neighbours" {
+  check_entering_size(true, 20.0, 140.0, 40.0)
+}
+
+///|
+test "moves_for: an inner box halfway between two rows shares their relative growth" {
+  check_entering_size(true, 20.0, 140.0, 40.0, between=true)
+}
+
+///|
+test "moves_for: a row of the same width starts at the exact old width in either direction" {
+  check_entering_size(false, 72.0, 280.0, 280.0)
+  check_entering_size(false, 280.0, 72.0, 72.0)
+}
