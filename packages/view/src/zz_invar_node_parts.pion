@@ -1629,6 +1629,7 @@ struct NodeInputExtra {
   mut bones : Int64
   mut on_back : Option[() -> Unit]
   mut on_back_step : Option[(BackStep) -> Unit]
+  mut back_stay : Option[() -> Option[(Int, Int)]]
   mut on_forward : Option[() -> Unit]
   mut on_forward_step : Option[(BackStep) -> Unit]
   mut forward_when : Option[() -> Bool]
@@ -1691,6 +1692,7 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     bones: 0L,
     on_back: Option::None,
     on_back_step: Option::None,
+    back_stay: Option::None,
     on_forward: Option::None,
     on_forward_step: Option::None,
     forward_when: Option::None,
@@ -3095,6 +3097,7 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.bones == 0L &&
   self.on_back is Option::None &&
   self.on_back_step is Option::None &&
+  self.back_stay is Option::None &&
   self.on_forward is Option::None &&
   self.on_forward_step is Option::None &&
   self.forward_when is Option::None &&
@@ -3563,6 +3566,15 @@ fn Node::set_key_said(self : Node, v : Int) -> Unit {
     self.interact.input.extra.key_said = v
   } else if v != 0 {
     self.input_extra_mut().key_said = v
+  }
+}
+
+///|
+fn Node::set_back_stay(self : Node, v : Option[() -> Option[(Int, Int)]]) -> Unit {
+  if self.interact.input.extra_owned() {
+    self.interact.input.extra.back_stay = v
+  } else if v is Some(_) {
+    self.input_extra_mut().back_stay = v
   }
 }
 
@@ -5131,6 +5143,7 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.bones = d.bones
   self.on_back = d.on_back
   self.on_back_step = d.on_back_step
+  self.back_stay = d.back_stay
   self.on_forward = d.on_forward
   self.on_forward_step = d.on_forward_step
   self.forward_when = d.forward_when

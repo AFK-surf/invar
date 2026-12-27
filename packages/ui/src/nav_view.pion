@@ -722,7 +722,7 @@ fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> U
       c.back_node_next = c.cur
       c.back_edge_next = edge
       c.back_island_next = c.island_said()
-      c.back_says(page=fn() { self.top_serial() })
+      c.back_says(page=fn() { self.top_stay_now() })
     }
     // (the page's own back first, then the stack's: a page going back off it takes none of its own)
     if takes && self.leaving is Option::None {
@@ -873,13 +873,31 @@ fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double
     (n > fl + 1 || nav.mode >= 3 || (fl == 0 && nav.mode != 0)) &&
     (nav.leaving is Some(_)) == leaving
   }
-  nav_backs_over_core(m, edge, build, backs, fn(kind, x, w, t, p) {
-    nav.gesture(kind, x, w, t, progress=p, floor=floor())
-  })
+  nav_backs_over_core(
+    m,
+    edge,
+    build,
+    backs,
+    stay=fn() { nav.top_stay_now() },
+    fn(kind, x, w, t, p) {
+      nav.gesture(kind, x, w, t, progress=p, floor=floor())
+    },
+  )
 }
 
 ///|
-fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
+/// Pressed-time edge swipe target in a `nav_view` page: either this page's own `(serial, stint)` stay or an outside
+/// tree back taker's identity token.
+
+#derive(Eq)
+enum EdgeTarget {
+  Own((Int, Int))
+  Other(view::BackToken)
+}
+
+///|
+fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs : (Bool) -> Bool, stay? : () -> (Int, Int), on_gesture : (Int, Double, Double, Double, Double) -> Unit) -> Unit {
+  let stay = match stay { Some(f) => f; Option::None => fn() { (0, 0) } }
   // (each step to the stack as one of the old frame's (Ctx::back_gesture's kinds), x from the page's left, as wide as it
   // is laid out)
   let size = nav_view_laid_size_fn(m)
@@ -894,16 +912,29 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       view::BackStep::Back => on_gesture(4, 0.0, w, m.cause_at(), p)
     }
   }
-  let back_node = fn(b : view::View) { b.over(true).follows_back(step) |> ignore }
-  // (back not the stack's but another's of the tree's, outside the page (a tape's panel's: what the frame takes it by,
-  // View::follows_back): the swipe from the page's edge is its, as the old frame's edge gives a page's swipe to what
-  // takes back then (Ctx::back_gesture: Tree::back_taker))
-  let elsewhere = fn() -> Option[view::NodeId] {
-    if backs(false) {
-      return None
+  let back_node_for = fn(leaving : Bool) {
+    fn(b : view::View) {
+      b
+      .over(true)
+      .follows_back(step, stay=fn() {
+        if backs(leaving) {
+          Some(stay())
+        } else {
+          Option::None
+        }
+      })
+      |> ignore
     }
-    match m.tree.back_taker() {
-      Some(id) if !m.tree.holds(m.id(), id) => Some(id)
+  }
+  // (whose edge swipe this is right now: this page's own stay where it takes back, else the topmost outside back
+  // taker's pressed-time identity token (node, registration version, and optional target stay), as the old frame's edge
+  // gives a page's swipe to what takes back then)
+  let target_now = fn() -> Option[EdgeTarget] {
+    if signals::untracked(fn() { backs(false) }) {
+      return Some(EdgeTarget::Own(stay()))
+    }
+    match m.tree.back_taker_token() {
+      Some(tok) if !m.tree.holds(m.id(), tok.id) => Some(EdgeTarget::Other(tok))
       _ => Option::None
     }
   }
@@ -919,13 +950,13 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
   let swiped = signals::ref_new(false)
   let other : signals::Ref[Option[(view::NodeId, Double)]] = signals::ref_new(None)
   let to_other = fn(id : view::NodeId, step : view::BackStep, at : Double) { m.tree.back_step(id, step, at) |> ignore }
-  // (whose the swipe was to be as it went down, another's or the page's own: once that is not what takes back it is
-  // nobody's, so that a finger resting on the edge swipes no page that came on top since)
-  let whose : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  // (whose the swipe was to be as it went down, another's or the page's own stay: once that identity changes it is
+  // nobody's, both before claiming and after the losing widget's Off callback runs)
+  let whose : signals::Ref[Option[EdgeTarget]] = signals::ref_new(None)
   let its_still = fn() {
-    match (whose.v, elsewhere()) {
-      (Some(id), Some(now)) => id == now
-      (Option::None, Option::None) => backs(false)
+    match (whose.v, target_now()) {
+      (Some(EdgeTarget::Other(a)), Some(EdgeTarget::Other(b))) => a == b
+      (Some(EdgeTarget::Own(a)), Some(EdgeTarget::Own(b))) => a == b
       _ => false
     }
   }
@@ -949,24 +980,27 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       }
     }
     down_wx.v = down_left.v + x * down_scale.v
-    whose.v = elsewhere()
-    h_platform() != 2 && desk.mouse_drags && x < edge && (backs(false) || whose.v is Some(_))
+    whose.v = target_now()
+    h_platform() != 2 && desk.mouse_drags && x < edge && whose.v is Some(_)
   }, before=true)
   .on_drag(fn(d) {
     if swiped.v {
       let w = d.w
       match d.kind {
         view::DragIs::Down => {
-          // (re-verify after the losing widget's Off callback ran: if what takes back changed meanwhile, abandon this
-          // swipe and reuse the verified target without calling elsewhere() a second time)
-          match (whose.v, elsewhere()) {
-            (Some(id), Some(now)) if id == now => {
-              let left = match m.tree.drawn_of(id) { Some(o) => o.x; Option::None => 0.0 }
-              other.v = Some((id, left))
-              to_other(id, view::BackStep::Began(down_wx.v - left, d.at), d.at)
-              to_other(id, view::BackStep::Moved(d.wx - left, d.at), d.at)
+          // (re-verify after the losing widget's Off callback ran with the same pressed-time identity token)
+          match (whose.v, target_now()) {
+            (Some(EdgeTarget::Other(tok)), Some(EdgeTarget::Other(now))) if tok == now => {
+              let left = match m.tree.drawn_of(tok.id) { Some(o) => o.x; Option::None => 0.0 }
+              if m.tree.back_step(tok.id, view::BackStep::Began(down_wx.v - left, d.at), d.at, expect=tok) {
+                other.v = Some((tok.id, left))
+                to_other(tok.id, view::BackStep::Moved(d.wx - left, d.at), d.at)
+              } else {
+                swiped.v = false
+                other.v = None
+              }
             }
-            (Option::None, Option::None) if backs(false) => {
+            (Some(EdgeTarget::Own(s0)), Some(EdgeTarget::Own(s1))) if s0 == s1 => {
               other.v = None
               on_gesture(0, down_x.v, w, d.at, -1.0)
               on_gesture(1, from_down(d), w, d.at, -1.0)
@@ -1001,7 +1035,7 @@ fn nav_backs_over_core(m : view::View, edge : Double, build : () -> Unit, backs 
       }
     }
   })
-  m.show(at_once=true, fn() { backs(false) }, back_node)
+  m.show(at_once=true, fn() { backs(false) }, back_node_for(false))
   build()
-  m.show(at_once=true, fn() { backs(true) }, back_node)
+  m.show(at_once=true, fn() { backs(true) }, back_node_for(true))
 }

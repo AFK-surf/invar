@@ -35,3 +35,42 @@ test "back: one with no gesture while a node follows a gesture ends that gesture
   back_check(steps.length() == 5 && steps[4] == "LetGo(200, 70)", "told so")
   t.dispose()
 }
+
+///|
+test "back: BackToken tracks registration version and stay, rejecting stale expect tokens on Began" {
+  let stay_state : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Some((4, 7)))
+  let calls : Array[String] = []
+  let holder : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      holder.v = Some(v)
+      v.width(100.0).height(40.0).follows_back(stay=fn() { stay_state.v }, fn(s) { calls.push("A:\{s.to_string()}") }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  guard holder.v is Some(v) else { back_check(false, "missing holder"); return }
+  guard t.back_taker_token() is Some(tok0) else { back_check(false, "expected initial token"); return }
+  back_check(tok0.id == v.id() && tok0.stay == (4, 7), "initial token matches")
+  // Changing stay invalidates tok0 without touching node id or back_said.
+  stay_state.v = Some((4, 8))
+  guard t.back_taker_token() is Some(tok1) else { back_check(false, "expected updated token"); return }
+  back_check(tok1 != tok0 && tok1.id == tok0.id && tok1.said == tok0.said && tok1.stay == (4, 8), "stay changed")
+  back_check(!t.back_step(tok0.id, BackStep::Began(5.0, 10.0), 10.0, expect=tok0), "stale stay rejected")
+  back_check(calls.is_empty(), "stale stay invoked nothing")
+  // Returning None from stay hides the node from back_taker_token and rejects expect.
+  stay_state.v = Option::None
+  back_check(t.back_taker_token() is Option::None, "None stay yields no token")
+  back_check(!t.back_step(tok1.id, BackStep::Began(5.0, 20.0), 20.0, expect=tok1), "ineligible stay rejected")
+  // Rebinding on the same live node increments back_said and clears old stay.
+  v.takes_back(fn() { calls.push("B") }) |> ignore
+  guard t.back_taker_token() is Some(tok2) else { back_check(false, "expected rebound token"); return }
+  back_check(tok2.id == tok0.id && tok2.said > tok0.said && tok2.stay == (0, 0), "rebind updated said and reset stay")
+  back_check(!t.back_step(tok2.id, BackStep::Began(5.0, 30.0), 30.0, expect=tok1), "old said rejected")
+  back_check(t.back_step(tok2.id, BackStep::Began(5.0, 40.0), 40.0, expect=tok2), "fresh token accepted")
+  back_check(t.back_step(tok2.id, BackStep::LetGo(200.0, 50.0), 50.0), "let go finishes gesture")
+  back_check(calls.length() == 1 && calls[0] == "B", "only new handler ran once")
+  holder.v = Option::None
+  t.dispose()
+}

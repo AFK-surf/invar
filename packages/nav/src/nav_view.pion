@@ -89,7 +89,18 @@ fn nav_stack_core(
     stack_v.each(
       fn() -> Array[Int] { if core.can_pop() { [0] } else { [] } },
       fn(i : Int) -> Int { i },
-      fn(back_v : view::View, _i : signals::Signal[Int]) { back_v.over(true, loc=loc).takes_back(pop_key) |> ignore },
+      fn(back_v : view::View, _i : signals::Signal[Int]) {
+        back_v
+        .over(true, loc=loc)
+        .takes_back(pop_key, stay=fn() {
+          if core.can_pop() {
+            Some((core.foreground(), core.entries_ver.untracked()))
+          } else {
+            Option::None
+          }
+        })
+        |> ignore
+      },
       at_once=true,
       loc=loc,
     )

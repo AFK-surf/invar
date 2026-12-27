@@ -1111,3 +1111,102 @@ test "a finger on a nav_stack page whose child swaps or pushes a page on gesture
     halt::saying(bad.join(" / "))
   }
 }
+
+///|
+test "nav_stack: a pending edge claimer does not claim after replace and nested forwarding ignores replaced outer page" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    // 1. Pre-claim check: once top page is replaced, the pending edge claimer must not claim a horizontal move.
+    for replace in [false, true] {
+      let n = NavController::new("a", "a")
+      n.push("b", "b")
+      n.push("c", "c")
+      let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = ui::Tester::tree(fn(root : view::View) {
+        saved.v = Some(root)
+        nav_stack(root, n, fn(m, p) {
+          m.box(fn(w) {
+            w.fill().gesture(90.0, press=fn(_) { () }, drag=fn(_) { () }) |> ignore
+            w.words(p.route)
+          })
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1000.0)
+      match saved.v {
+        Some(v) => {
+          let chain = v.tree.claimers_at(5.0, 400.0)
+          if replace {
+            n.replace("d", "d")
+          }
+          let claimed = v.tree.claimer_of(chain, 13.0, 0.0) is Some(_)
+          if claimed == replace {
+            bad.push("claim os=\{platform} replace=\{replace} claimed=\{claimed}")
+          }
+        }
+        Option::None => bad.push("missing root")
+      }
+      saved.v = None
+      t.dispose()
+    }
+    // 2. Outer nav_stack with edge_swipe_back=false: inner ui::nav_view forwarding must not pop a page replaced in Off.
+    for when in ["stay", "off"] {
+      let outer = NavController::new("a", "a")
+      outer.push("b", "b")
+      outer.push("c", "c")
+      let inner = ui::Nav::new("x")
+      let swapped = signals::ref_new(false)
+      let t = ui::Tester::tree(fn(root : view::View) {
+        nav_stack(root, outer, edge_swipe_back=false, fn(m, p) {
+          if p.route == "c" {
+            ui::nav_view(m, inner, fn(_, _) { () }, made=fn(_) {
+              Some(("inner", fn(ic, _, _, _, _) {
+                ic.box(fn(w) {
+                  w
+                  .fill()
+                  .gesture(10.0, press=fn(_) { () }, drag=fn(d) {
+                    if d.kind is view::DragIs::Off && when == "off" && !swapped.v {
+                      swapped.v = true
+                      outer.replace("d", "d")
+                    }
+                  })
+                  |> ignore
+                  w.words("c")
+                })
+              }))
+            })
+            |> ignore
+          } else {
+            m.box(fn(w) {
+              w.fill() |> ignore
+              w.words(p.route)
+            })
+          }
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1200.0)
+      t.touch(0, 5.0, 400.0)
+      for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+      }
+      t.touch(2, 270.0, 400.0)
+      t.run_for(1200.0)
+      let out : Array[String] = []
+      for e in outer.entries() {
+        out.push(e.key)
+      }
+      let got = out.join("")
+      let want = if when == "stay" { "ab" } else { "abd" }
+      if got != want {
+        bad.push("nested os=\{platform} \{when} got=\{got}/\{want}")
+      }
+      t.dispose()
+    }
+  }
+  if bad.length() > 0 {
+    halt::saying(bad.join(" / "))
+  }
+}

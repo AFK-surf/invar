@@ -16181,13 +16181,13 @@ fn Ctx::back_taker(self : Ctx, brought? : Bool) -> Option[BackHeld] {
 }
 
 ///|
-/// Whose a swipe from the left edge is, told from any other's: the page's on top of an old view's stack, by its serial
-/// (unique across every Nav), or a node's of the window's tree.
+/// Whose a swipe from the left edge is, told from any other's: the page's stay `(serial, stint)` on top of an old
+/// view's stack, or a node's pressed-time back identity token in the window's tree.
 
 #derive(Eq)
 enum EdgeWhose {
-  Page(Int)
-  Node(view::NodeId)
+  Page((Int, Int))
+  Node(view::BackToken)
 }
 
 ///|
@@ -16195,13 +16195,16 @@ enum EdgeWhose {
 /// (Ctx::take_back, a layer's close).
 fn Ctx::edge_whose_now(self : Ctx) -> Option[EdgeWhose] {
   match (self.back_taker(), self.back_chain) {
-    (Some(h), _) if h.tree => match h.owner {
-      Some(id) => Some(EdgeWhose::Node(id))
-      Option::None => Option::None
+    (Some(h), _) if h.tree => match (h.owner, view_app.v) {
+      (Some(id), Some(tree)) => match tree.back_token(id) {
+        Some(tok) => Some(EdgeWhose::Node(tok))
+        Option::None => Option::None
+      }
+      _ => Option::None
     }
     (Some(_), BackList::Said(e, _)) => match (e.page)() {
-      0 => Option::None
-      page => Some(EdgeWhose::Page(page))
+      (0, 0) => Option::None
+      stay => Some(EdgeWhose::Page(stay))
     }
     _ => Option::None
   }

@@ -2594,7 +2594,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       }
       _ => ()
     }
-    c.edge = if edge_down && c.on_edge(x, y) && c.edge_whose_now() == edge_whose_down { 1 } else { 0 }
+    c.edge = if edge_down && edge_whose_down is Some(_) && c.on_edge(x, y) && c.edge_whose_now() == edge_whose_down { 1 } else { 0 }
     c.edge_whose = if c.edge == 1 { edge_whose_down } else { Option::None }
     // a drag area under it (a sheet's top, the bottom bar, a row or a card swiped across): no edge swipe under it
     for id in c.press_chain {
@@ -3244,7 +3244,7 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
     let dx = x - self.press_x
     let dy = y - self.press_y
     if dx > 6.0 && dx.abs() > dy.abs() {
-      if self.edge_whose_now() != self.edge_whose {
+      if self.edge_whose is Option::None || self.edge_whose_now() != self.edge_whose {
         self.edge = 0
         return false
       }

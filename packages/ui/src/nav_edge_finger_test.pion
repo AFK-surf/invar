@@ -511,3 +511,440 @@ test "nav: an old view's follow_press Down replacing or pushing a page does not 
   }
   bo_check(bad.is_empty(), bad.join(" | "))
 }
+
+///|
+test "nav: a finger resting on a reused keeps_left detail page does not swipe a new visit after replace" {
+  let bad : Array[String] = []
+  set_reduced_motion(Some(false))
+  for platform in [1, 4] {
+    for same_key in [false, true] {
+      for when in ["before", "off", "stay"] {
+        let calls : Array[String] = []
+        let n = Nav::new("a")
+        n.push("b")
+        n.push("c")
+        let t = Tester::tree(fn(root : view::View) {
+          nav_view(
+            root,
+            n,
+            fn(_, _) { () },
+            keeps_left=fn(p) {
+              if p == "c" || p == "d" {
+                Some((if same_key { "detail" } else { p }, "page"))
+              } else {
+                None
+              }
+            },
+            made=fn(_) {
+              Some(("page", fn(m, page, _, _, _) {
+                m.box(fn(w) {
+                  w
+                  .fill()
+                  .gesture(10.0, press=fn(_) { calls.push("press") }, drag=fn(d) {
+                    if d.kind is view::DragIs::Off {
+                      calls.push("off")
+                      if calls.length() == 2 && when == "off" {
+                        n.replace("d")
+                      }
+                    }
+                  })
+                  |> ignore
+                  w.words(view::Live::By(fn() { page() }))
+                })
+              }))
+            },
+          )
+          |> ignore
+        }, platform=platform, w=390.0, h=844.0)
+        t.run_for(1000.0)
+        t.touch(0, 5.0, 400.0)
+        if when == "before" {
+          n.replace("d")
+          t.frame()
+        }
+        t.advance(16.0)
+        t.touch(1, 40.0, 400.0)
+        let first_mode = n.mode
+        let first_p = n.offset()
+        t.draw()
+        let draw_mode = n.mode
+        let draw_p = n.offset()
+        for x in [90.0, 150.0, 220.0, 270.0] {
+          t.advance(16.0)
+          t.touch(1, x, 400.0)
+          t.draw()
+        }
+        t.touch(2, 270.0, 400.0)
+        t.run_for(1000.0)
+        let got = n.pages().join("")
+        let want = if when == "stay" { "ab" } else { "abd" }
+        if got != want || (when != "stay" && (first_mode != 0 || draw_mode != 0 || first_p.abs() > 0.0001 || draw_p.abs() > 0.0001)) {
+          bad.push("os=\{platform} same=\{same_key} \{when} mode=\{first_mode}->\{draw_mode} p=\{first_p}->\{draw_p} got=\{got}/\{want}")
+        }
+        if when != "stay" && got == want {
+          t.touch(0, 5.0, 400.0)
+          ne_across(t)
+          if n.pages().join("") != "ab" {
+            bad.push("os=\{platform} same=\{same_key} \{when} retry got \{n.pages().join("")}")
+          }
+        }
+        t.dispose()
+      }
+    }
+  }
+  set_reduced_motion(None)
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: rebinding takes_back or follows_back on the same live node does not hand an older press to the new handler" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for when in ["none", "early", "before", "off", "after"] {
+      let n = Nav::new("a")
+      let a = signals::ref_new(0)
+      let b = signals::ref_new(0)
+      let offs = signals::ref_new(0)
+      let one : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let install = fn() {
+        match one.v {
+          Some(w) =>
+          w.follows_back(fn(step) {
+            if step is view::BackStep::LetGo(_, _) {
+              b.v += 1
+            }
+          })
+          |> ignore
+          Option::None => ()
+        }
+      }
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(v) {
+          one.v = Some(v)
+          v.over(true).takes_back(fn() { a.v += 1 }) |> ignore
+        })
+        |> ignore
+        nav_view(root, n, fn(_, _) { () }, bg=fn() { 0xFFFFFFFFL }, made=fn(_) {
+          Some(("page", fn(m, _, _, _, _) {
+            m.box(fn(c) {
+              c
+              .fill()
+              .gesture(10.0, press=fn(_) { () }, drag=fn(d) {
+                if d.kind is view::DragIs::Off {
+                  offs.v += 1
+                  if when == "off" && offs.v == 1 {
+                    install()
+                  }
+                }
+              })
+              |> ignore
+              c.words("page")
+            })
+          }))
+        })
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1000.0)
+      if when == "early" {
+        install()
+        t.frame()
+      }
+      t.touch(0, 5.0, 400.0)
+      if when == "before" {
+        install()
+        t.frame()
+      }
+      for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+        if when == "after" && x == 40.0 {
+          install()
+          t.frame()
+        }
+      }
+      t.touch(2, 270.0, 400.0)
+      t.run_for(1000.0)
+      let want_a = if when == "none" { 1 } else { 0 }
+      let want_b = if when == "early" { 1 } else { 0 }
+      if a.v != want_a || b.v != want_b {
+        bad.push("tree os=\{platform} \{when} A=\{a.v}/\{want_a} B=\{b.v}/\{want_b}")
+      }
+      if when == "before" || when == "off" || when == "after" {
+        t.touch(0, 5.0, 400.0)
+        ne_across(t)
+        if b.v != 1 {
+          bad.push("tree os=\{platform} \{when} retry B=\{b.v}")
+        }
+      }
+      one.v = None
+      t.dispose()
+    }
+    // Same live tree node rebound while an old Ctx::nav edge press is pending (down, before, moving, after).
+    for when in ["steady", "early", "down", "before", "moving", "after"] {
+      let a = signals::ref_new(0)
+      let b = signals::ref_new(0)
+      let anchor : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let installed = signals::ref_new(false)
+      let install = fn() {
+        if !installed.v {
+          installed.v = true
+          match anchor.v {
+            Some(w) => w.takes_back(fn() { b.v += 1 }) |> ignore
+            Option::None => ()
+          }
+        }
+      }
+      let n = Nav::new("a")
+      n.push("b")
+      let t = Tester::tree(fn(root : view::View) {
+        old(root, fn(c) {
+          c.nav(n, fn(p) {
+            let k = c.id("target")
+            c.box(id=k, w=.Px(390.0), h=.Px(844.0), taps=true, fn() { c.text(p) |> ignore }) |> ignore
+            c.follow_press(k, fn(s) {
+              match s {
+                .Down(_, _, _) => if when == "down" { install() }
+                .Moving(_, _) => if when == "moving" { install() }
+                _ => ()
+              }
+            })
+          })
+          |> ignore
+        }).fill()
+        |> ignore
+        root.box(fn(v) {
+          anchor.v = Some(v)
+          v.over(true).takes_back(fn() { a.v += 1 }) |> ignore
+        })
+        |> ignore
+      }, platform=platform, w=390.0, h=844.0)
+      t.run_for(1000.0)
+      if when == "early" {
+        install()
+        t.frame()
+      }
+      t.touch(0, 5.0, 400.0)
+      if when == "before" {
+        install()
+        t.frame()
+      }
+      for x in [40.0, 90.0, 150.0, 220.0, 270.0] {
+        t.advance(16.0)
+        t.touch(1, x, 400.0)
+        t.draw()
+        if when == "after" && x == 40.0 {
+          install()
+        }
+      }
+      t.touch(2, 270.0, 400.0)
+      t.run_for(1000.0)
+      let want_a = if when == "steady" { 1 } else { 0 }
+      let want_b = if when == "early" { 1 } else { 0 }
+      if a.v != want_a || b.v != want_b || n.depth() != 2 {
+        bad.push("old os=\{platform} \{when} A=\{a.v}/\{want_a} B=\{b.v}/\{want_b} depth=\{n.depth()}")
+      }
+      if installed.v {
+        let before_retry = b.v
+        t.touch(0, 5.0, 400.0)
+        ne_across(t)
+        if b.v != before_retry + 1 {
+          bad.push("old os=\{platform} \{when} retry B=\{b.v}")
+        }
+      }
+      anchor.v = None
+      t.dispose()
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: an inner nav_view forwarding an edge swipe to an outer nav_view does not drag or pop a replacement page" {
+  let bad : Array[String] = []
+  for reduced in [false, true] {
+    set_reduced_motion(Some(reduced))
+    for same_key in [false, true] {
+      for outer_edge in [0.0, 20.0] {
+        for platform in [1, 4] {
+          for when in ["stay", "before", "off"] {
+            let outer = Nav::new("a")
+            let inner = Nav::new("x")
+            let changed = signals::ref_new(false)
+            let swap = fn() {
+              if !changed.v && when != "stay" {
+                changed.v = true
+                outer.replace("d")
+              }
+            }
+            let t = Tester::tree(fn(root : view::View) {
+              nav_view(
+                root,
+                outer,
+                fn(_, _) { () },
+                edge=outer_edge,
+                bg=fn() { 0xFFFFFFFFL },
+                keeps_left=fn(p) {
+                  if same_key && (p == "c" || p == "d") {
+                    Some(("detail", "outer"))
+                  } else {
+                    None
+                  }
+                },
+                made=fn(p) {
+                  Some(("outer", fn(m, read, _, _, _) {
+                    if p == "c" || (same_key && p == "d") {
+                      nav_view(m, inner, fn(_, _) { () }, bg=fn() { 0xFFFFFFFFL }, made=fn(_) {
+                        Some(("inner", fn(ic, _, _, _, _) {
+                          ic.box(fn(w) {
+                            w
+                            .fill()
+                            .gesture(10.0, press=fn(_) { () }, drag=fn(d) {
+                              if d.kind is view::DragIs::Off && when == "off" {
+                                swap()
+                              }
+                            })
+                            |> ignore
+                            w.words(view::Live::By(fn() { read() }))
+                          })
+                        }))
+                      })
+                      |> ignore
+                    } else {
+                      m.box(fn(w) {
+                        w.fill() |> ignore
+                        w.words(p)
+                      })
+                    }
+                  }))
+                },
+              )
+              |> ignore
+            }, w=390.0, h=844.0, platform=platform)
+            t.frame()
+            outer.push("b")
+            outer.push("c")
+            t.run_for(1200.0)
+            t.touch(0, 5.0, 400.0)
+            if when == "before" {
+              swap()
+            }
+            t.advance(16.0)
+            t.touch(1, 40.0, 400.0)
+            let m0 = outer.mode
+            let p0 = outer.offset()
+            t.draw()
+            let m1 = outer.mode
+            let p1 = outer.offset()
+            for x in [90.0, 150.0, 220.0, 270.0] {
+              t.advance(16.0)
+              t.touch(1, x, 400.0)
+              t.draw()
+            }
+            t.touch(2, 270.0, 400.0)
+            t.run_for(1000.0)
+            let got = outer.pages().join("")
+            let want = if when == "stay" { "ab" } else { "abd" }
+            if got != want || (when != "stay" && (m0 != 0 || m1 != 0 || p0.abs() > 0.0001 || p1.abs() > 0.0001)) {
+              bad.push("reduced=\{reduced} same=\{same_key} edge=\{outer_edge} os=\{platform} \{when} mode=\{m0}->\{m1} p=\{p0}->\{p1} got=\{got}/\{want}")
+            }
+            t.dispose()
+          }
+        }
+      }
+    }
+  }
+  set_reduced_motion(None)
+  bo_check(bad.is_empty(), bad.join(" | "))
+}
+
+///|
+test "nav: a stale edge press does not cancel a live child gesture before claiming" {
+  let bad : Array[String] = []
+  for platform in [1, 4] {
+    for trial in ["change", "rebind", "appears", "held", "reused", "stay", "same"] {
+      let own = trial == "appears" || trial == "held" || trial == "reused" || trial == "stay"
+      let n = Nav::new("a")
+      if own {
+        n.push("b")
+        n.push("c")
+      }
+      let locked = signals::signal(false)
+      n.set_back_held(Some(fn() { locked.get() }))
+      let calls : Array[String] = []
+      let first_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let next_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = Tester::tree(fn(root : view::View) {
+        if !own || trial == "appears" {
+          root.box(fn(v) {
+            first_v.v = Some(v)
+            v.over(true).takes_back(fn() { calls.push("A") }) |> ignore
+          })
+          |> ignore
+          root.box(fn(v) {
+            next_v.v = Some(v)
+            v.over(true) |> ignore
+          })
+          |> ignore
+        }
+        nav_view(
+          root,
+          n,
+          fn(_, _) { () },
+          keeps_left=fn(p) {
+            if trial == "reused" && (p == "c" || p == "d") {
+              Some(("detail", "page"))
+            } else {
+              None
+            }
+          },
+          made=fn(_) {
+            Some(("page", fn(m, page, _, _, _) {
+              m.box(fn(w) {
+                w
+                .fill()
+                .gesture(90.0, press=fn(_) { calls.push("press") }, drag=fn(d) {
+                  if d.kind is view::DragIs::Off {
+                    calls.push("off")
+                  }
+                })
+                |> ignore
+                w.words(view::Live::By(fn() { page() }))
+              })
+            }))
+          },
+        )
+        |> ignore
+      }, w=390.0, h=844.0, platform=platform)
+      t.run_for(1000.0)
+      t.touch(0, 5.0, 400.0)
+      if (trial == "change" || trial == "appears") && next_v.v is Some(v) {
+        v.takes_back(fn() { calls.push("B") }) |> ignore
+      }
+      if trial == "rebind" && first_v.v is Some(v) {
+        v.takes_back(fn() { calls.push("B") }) |> ignore
+      }
+      if trial == "held" || trial == "appears" {
+        locked.set(true)
+      }
+      if trial == "reused" {
+        n.replace("d")
+      }
+      let before = calls.join(",")
+      t.advance(16.0)
+      t.touch(1, 18.0, 400.0)
+      let want = if trial == "stay" || trial == "same" { "press,off" } else { "press" }
+      let after = calls.join(",")
+      if before != "press" || after != want {
+        bad.push("os=\{platform} \{trial} \{before} -> \{after} want \{want}")
+      }
+      t.touch(2, 18.0, 400.0)
+      t.run_for(800.0)
+      first_v.v = None
+      next_v.v = None
+      n.clear_side_tables()
+      t.dispose()
+    }
+  }
+  bo_check(bad.is_empty(), bad.join(" | "))
+}

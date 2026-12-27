@@ -39,16 +39,30 @@ pub fn BackStep::to_string(self : BackStep) -> String {
 }
 
 ///|
+/// Pressed-time identity of a tree node that takes back: the node, its registration version (`back_said`, incremented
+/// each time `View::takes_back` or `View::follows_back` is called), and its current stay `(serial, stint)` when it
+/// reports one (`(0, 0)` for plain handlers).
+
+#derive(Eq)
+pub struct BackToken {
+  pub id : NodeId
+  pub said : Int
+  pub stay : (Int, Int)
+}
+
+///|
 /// What back does to it, while it takes input (as a key's: View::on_key): `f`, as back is done (the system's back let
 /// go there, a back with no gesture, a back button), as one change outside any tracking; the topmost that takes back
 /// takes it before any other (Tree::back_taker). Said in the place of what it followed back by (View::follows_back).
-pub fn View::takes_back(self : View, f : () -> Unit) -> View {
+/// Optional `stay`: current visit/eligibility token for pressed-time edge ownership checks (`None` while ineligible).
+pub fn View::takes_back(self : View, stay? : () -> Option[(Int, Int)], f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   if n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None {
     self.tree.backs.push(self.at)
   }
   n.input_extra_mut().on_back = Some(f)
   if n.interact.input.extra_owned() { n.interact.input.extra.on_back_step = Option::None }
+  n.set_back_stay(stay)
   n.set_back_said(n.life.extra.back_said + 1)
   // (what takes back changed: what hosts the tree told, once the change is committed whole: Tree::on_modals)
   self.tree.modals_told()
@@ -70,16 +84,71 @@ pub fn View::held_back_goes_on(self : View) -> View {
 /// gesture as it goes (Began, Moved, LetGo, CalledOff: x from the edge it came from, at its moment), held by it from its
 /// start; a back with no gesture one Back. Each step one change outside any tracking. Said in the place of what it took
 /// back by (View::takes_back); said anew, a gesture under way goes on to it no more.
-pub fn View::follows_back(self : View, f : (BackStep) -> Unit) -> View {
+/// Optional `stay`: current visit/eligibility token for pressed-time edge ownership checks (`None` while ineligible).
+pub fn View::follows_back(self : View, stay? : () -> Option[(Int, Int)], f : (BackStep) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   if n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None {
     self.tree.backs.push(self.at)
   }
   n.input_extra_mut().on_back_step = Some(f)
   if n.interact.input.extra_owned() { n.interact.input.extra.on_back = Option::None }
+  n.set_back_stay(stay)
   n.set_back_said(n.life.extra.back_said + 1)
   self.tree.modals_told()
   self
+}
+
+///|
+fn back_node_stay(n : Node) -> Option[(Int, Int)] {
+  match n.interact.input.extra.back_stay {
+    Some(stay) => signals::untracked(stay)
+    Option::None => Some((0, 0))
+  }
+}
+
+///|
+/// Pressed-time identity token for node `id` if it is live, attached, eligible to take input, and its stay (if any) is
+/// still active.
+pub fn Tree::back_token(self : Tree, id : NodeId) -> Option[BackToken] {
+  guard self.alive_id(id) else { return Option::None }
+  let n = self.nodes[id.at]
+  if (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) ||
+  self.pressless_at(id.at) ||
+  !self.held_from_root(id.at) {
+    return Option::None
+  }
+  match back_node_stay(n) {
+    Some(stay) => Some(BackToken::{ id, said: n.life.extra.back_said, stay })
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Pressed-time identity token of the topmost eligible back taker in the tree (skipping nodes whose stay callback
+/// reports `None`).
+pub fn Tree::back_taker_token(self : Tree) -> Option[BackToken] {
+  if self.backs.is_empty() || self.nodes.length() == 0 || !self.nodes[0].is_live() {
+    return Option::None
+  }
+  let mut top = -1
+  let mut top_stay : (Int, Int) = (0, 0)
+  for at in self.backs {
+    let n = self.nodes[at]
+    if !n.is_live() || (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
+      continue
+    }
+    guard back_node_stay(n) is Some(stay) else { continue }
+    if top < 0 || self.comes_after(at, top) {
+      top = at
+      top_stay = stay
+    }
+  }
+  if top < 0 {
+    Option::None
+  } else {
+    let n = self.nodes[top]
+    Some(BackToken::{ id: NodeId::{ at: top, gen: n.gen() }, said: n.life.extra.back_said, stay: top_stay })
+  }
 }
 
 ///|
@@ -116,7 +185,7 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
 /// What takes back once (View::takes_back) is told back done as the gesture is let go, or with no gesture; what follows
 /// it (View::follows_back) each step. Whether it took it. A tree let go of takes none: an event of its own for a swipe
 /// called off as it goes would bind again what nothing lets go of after.
-pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -> Bool {
+pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double, expect? : BackToken) -> Bool {
   guard !self.gone else { return false }
   let took = signals::ref_new(false)
   self.event(at, fn() {
@@ -127,6 +196,10 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -
       BackStep::Began(_, _) | BackStep::Back => {
         if self.pressless_at(id.at) || (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) {
           return
+        }
+        match expect {
+          Some(tok) => if self.back_token(id) != Some(tok) { return }
+          Option::None => ()
         }
         if step is BackStep::Began(_, _) {
           self.backing = mine

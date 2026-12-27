@@ -184,6 +184,7 @@ test "node input compact 96: defaults written back make no part; any other value
     fn(m) { m.set_key_said(0) },
     fn(m) { m.set_bones(0L) },
     fn(m) { m.set_drawn_clear(None) },
+    fn(m) { m.set_back_stay(None) },
     fn(m) { m.set_forward_when(None) },
     fn(m) { m.set_ground_read(0) },
     fn(m) { m.set_ground_over_read(0) },

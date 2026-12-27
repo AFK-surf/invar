@@ -86,6 +86,17 @@ fn Nav::top_serial[P](self : Nav[P]) -> Int {
 }
 
 ///|
+/// The page on top, by its serial and stay (untracked, for event-time edge identity checks).
+fn Nav::top_stay_now[P](self : Nav[P]) -> (Int, Int) {
+  if self.pages.is_empty() {
+    (0, 0)
+  } else {
+    let top = self.pages[self.pages.length() - 1]
+    (top.serial, top.stint)
+  }
+}
+
+///|
 /// The page now on top (the one under a page that went) put there anew.
 fn Nav::topped[P](self : Nav[P]) -> Unit {
   if self.pages.length() > 0 {
@@ -1983,7 +1994,7 @@ pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, ed
     stack: self.back_stack_said(),
     stack_in: Option::None,
     within: self.back_within,
-    page: fn() { nav.top_serial() },
+    page: fn() { nav.top_stay_now() },
   }
   if self.back_next is Some(_) && !leaving && takes_back {
     // (what the top page said first, the stack under it, what was before it under that: what takes back as each over
