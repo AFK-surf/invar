@@ -292,7 +292,8 @@
         typeof HTMLCanvasElement !== 'function' || !HTMLCanvasElement.prototype.transferControlToOffscreen) return false;
     if (said === '1') return true;
     const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
-    return /android/i.test(ua) && /chrome\/\d/i.test(ua) && !/; wv\)/.test(ua);
+    return /android/i.test(ua) && /chrome\/\d/i.test(ua) &&
+      !/; wv\)|\b(?:micromessenger|xweb|mmwebsdk|tbs|qqbrowser|mqqbrowser)\b/i.test(ua);
   })();
   // (its frames run on a little after the last one asked for: one asked for late in a frame is had at the next, not a
   // turn after; and one asked for just after a turn nobody had asked for takes that turn, late, as a display's frame
@@ -21100,7 +21101,7 @@ void main() {
       if (same === false) continue;
       if (same === undefined && !probed.has(kind)) {
         probed.add(kind);
-        one(0, { c: GLYPH_PROBES[kind.at(-1)] || e.c, size: e.size, weight: e.weight, style: e.style, bgen: -1 }, kind, true);
+        one(0, { c: GLYPH_PROBES[kind[kind.length - 1]] || e.c, size: e.size, weight: e.weight, style: e.style, bgen: -1 }, kind, true);
       }
       aheadQueue.delete(key);
       one(key, e, kind, false);
@@ -22067,6 +22068,12 @@ void main() {
         // as it should be; focused too early it would be given no key)
         if (was && was.ending && was.ending === imeEnding) imeDone(imeEnding);
       }, withSignal(undefined, signal));
+      // Prevent default on cancelable touchmove as defense-in-depth alongside CSS `touch-action: none`
+      // for embedded WebViews / in-app browser shells whose outer scroll containers do not fully honor
+      // CSS touch-action alone.
+      onInput(el, 'touchmove', (e) => {
+        if (e.cancelable) e.preventDefault();
+      }, withSignal({ passive: false }, signal));
       // On iOS WebKit, preventing pointerdown suppresses mouse compatibility events from down,
       // but an un-prevented touchend on the canvas still triggers synthetic tap activation/click
       // that blurs the textarea focused during pointerup's frameInGesture(), retracting the soft

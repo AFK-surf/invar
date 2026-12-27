@@ -17,8 +17,11 @@ const DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like
 async function makeHost({ ua = PHONE, search = '', refused = false, noHandover = false, fixedSize = false, gpu } = {}) {
   const { gl } = makeGl(source);
   const element = () => ({
-    style: {}, attributes: [], listeners: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, focus() {},
-    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
+    style: {}, attributes: [], listeners: new Map(), listenerOpts: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, focus() {},
+    addEventListener(name, f, opts) {
+      this.listeners.set(name, [...(this.listeners.get(name) || []), f]);
+      this.listenerOpts.set(name, [...(this.listenerOpts.get(name) || []), opts]);
+    },
     removeEventListener() {},
     dispatch(name, e) { for (const f of this.listeners.get(name) || []) f({ preventDefault() {}, ...e }); },
   });
@@ -604,7 +607,14 @@ for (const [name, ua] of [['Edge', PHONE + ' EdgA/155.0.0.0'], ['Opera', PHONE +
   });
 }
 
-for (const [what, opts] of [['a desktop', { ua: DESKTOP }], ['a WebView', { ua: WEBVIEW }], ['Firefox', { ua: FIREFOX }],
+for (const [what, opts] of [['a desktop', { ua: DESKTOP }], ['a WebView', { ua: WEBVIEW }],
+  ['Android MicroMessenger (no ; wv)', { ua: `${PHONE} MicroMessenger/8.0.50` }],
+  ['Android XWEB (no ; wv)', { ua: `${PHONE} XWEB/1260093` }],
+  ['Android MMWEBSDK (no ; wv)', { ua: `${PHONE} MMWEBSDK/20240501` }],
+  ['Android TBS (no ; wv)', { ua: `${PHONE} TBS/046910` }],
+  ['Android QQBrowser (no ; wv)', { ua: `${PHONE} QQBrowser/14.0` }],
+  ['Android MQQBrowser (no ; wv)', { ua: `${PHONE} MQQBrowser/14.0` }],
+  ['Firefox', { ua: FIREFOX }],
   ['INVAR_FRAME_WORKER=0', { search: '?INVAR_FRAME_WORKER=0' }], ['a browser with no handing over', { noHandover: true }]]) {
   test(`${what}: the element itself, and the page's own frames`, async () => {
     const b = await makeHost(opts);
@@ -617,6 +627,86 @@ for (const [what, opts] of [['a desktop', { ua: DESKTOP }], ['a WebView', { ua: 
     assert.equal(b.drawn.length, 1);
   });
 }
+
+test('canvas registers non-passive touchmove that prevents default only when cancelable', async () => {
+  for (const ua of [
+    PHONE,
+    WEBVIEW,
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.188 Mobile Safari/537.36 XWEB/1260093 MicroMessenger/8.0.50',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50',
+  ]) {
+    const b = await makeHost({ ua });
+    const opts = b.canvas.listenerOpts.get('touchmove') || [];
+    assert.ok(opts.some((o) => o && o.passive === false), `touchmove must be non-passive for ${ua}`);
+    let prevented = 0;
+    b.canvas.dispatch('touchmove', { cancelable: true, preventDefault() { prevented++; } });
+    assert.equal(prevented, 1, `cancelable touchmove prevented for ${ua}`);
+    b.canvas.dispatch('touchmove', { cancelable: false, preventDefault() { prevented++; } });
+    assert.equal(prevented, 1, `non-cancelable touchmove ignored for ${ua}`);
+  }
+});
+
+test('web host runtime files avoid ES2022 .at() calls and glyph worker path runs without String/Array.prototype.at', async () => {
+  for (const rel of ['../web/host.js', '../web/host_webgpu.js', '../web/pion_host_bridge.mjs', '../web/pion_wasm_rt_web.mjs']) {
+    const code = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(/\.at\(/.test(code), false, `${rel} must not use ES2022 .at()`);
+  }
+  const { gl } = makeGl(source);
+  const element = () => ({
+    style: {}, attributes: [], listeners: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, focus() {},
+    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
+    removeEventListener() {},
+  });
+  const canvas = Object.assign(element(), {
+    getContext: () => gl, setPointerCapture() {},
+    getBoundingClientRect: () => ({ width: 300, height: 600, left: 0, top: 0 }),
+  });
+  const document = {
+    ...element(), title: '', body: element(), head: element(), documentElement: element(),
+    fonts: new Set(), baseURI: 'https://example.com/',
+    createElement: () => ({ ...element(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
+    getElementById: (id) => (id === 'c' ? canvas : element()),
+  };
+  const posted = [];
+  const win = {
+    ...element(), document, navigator: { platform: 'Linux armv81', userAgent: DESKTOP, maxTouchPoints: 0 },
+    location: { search: '' }, URLSearchParams, Intl, queueMicrotask, devicePixelRatio: 2,
+    OffscreenCanvas: class {},
+    requestIdleCallback: () => 1,
+    cancelIdleCallback() {},
+    setTimeout: () => 1, clearTimeout() {},
+    performance: { now: () => 1000, timeOrigin: 5000 },
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '' }),
+    Blob: class { constructor(parts) { this.text = parts.join(''); } },
+    URL: class extends URL { static createObjectURL() { return 'blob:0'; } static revokeObjectURL() {} },
+    Worker: class {
+      postMessage(msg) { posted.push(msg); }
+      terminate() {}
+    },
+  };
+  win.window = win;
+  const ctx = vm.createContext(win);
+  vm.runInContext('delete String.prototype.at; delete Array.prototype.at;', ctx);
+  assert.equal(vm.runInContext('typeof String.prototype.at', ctx), 'undefined');
+  assert.equal(vm.runInContext('typeof Array.prototype.at', ctx), 'undefined');
+  vm.runInContext(source, ctx, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test-no-at', () => {}, () => {}, () => {}, () => {}, () => {});
+  const kHan = H.textKey('\u6C49', 16, 400, 0);
+  const kKana = H.textKey('\u3044', 16, 400, 0);
+  const kPunct = H.textKey('\u3002', 16, 400, 0);
+  const kAscii = H.textKey('A', 16, 400, 0);
+  H.glyphsAhead([kHan, kKana, kPunct, kAscii], 4);
+  const batch = posted.find((m) => m && Array.isArray(m.glyphs));
+  assert.ok(batch, 'glyph worker received a batch message without String/Array.prototype.at');
+  const chars = batch.glyphs.map((g) => g[0]);
+  assert.ok(chars.includes('\u9AA8') && chars.includes('\u6C49'), `expected Han probe \\u9AA8 and \\u6C49 in ${JSON.stringify(chars)}`);
+  assert.ok(chars.includes('\u3042') && chars.includes('\u3044'), `expected Kana probe \\u3042 and \\u3044 in ${JSON.stringify(chars)}`);
+  assert.ok(chars.includes('\uFF0C') && chars.includes('\u3002'), `expected Punct probe \\uFF0C and \\u3002 in ${JSON.stringify(chars)}`);
+  assert.ok(chars.includes('A'), `expected ASCII A in ${JSON.stringify(chars)}`);
+  H.stop();
+});
 
 test('the worker answers one frame an ask, the next of the display\'s, and rests when asked for no more', async () => {
   const b = await makeHost();
