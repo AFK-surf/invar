@@ -124,6 +124,8 @@ let places_none_h : Array[Double] = []
 
 let places_none_spans : Array[(Int, Int, Double)] = []
 
+let list_unsliced : SliceIds = SliceIds::new()
+
 let floor_tail : Int = 8
 
 let reused_kind_lent : Lent[Int] = Lent::new()
@@ -156,6 +158,8 @@ let last_press_delay : signals::Ref[Option[(Int, PressDelayState)]] = signals::r
 let reused_kept_most : Int = 256
 
 let scrolls_made : signals::Ref[Int] = signals::ref_new(0)
+
+let scroll_revs : signals::Ref[Int] = signals::ref_new(0)
 
 let scroll_notch_landed : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
@@ -362,6 +366,10 @@ let laid_passes_most : Int = 64
 // how many of a frame's passes what rooms marked outside them is laid out by before what waits on all of it laid out is
 // told whether it has come to rest or not (Tree::laid_out_inner): the rest left for what that tells
 let laid_spill_most : Int = 32
+
+// how many times in a row a list's fill, overtaken by what its blocks put or ask of it as they are made, is done over
+// in the layout it is in: past those, once in each pass the frame has after it
+let fill_overtakes_most : Int = 8
 
 let pointer_passes_check : Int = 32
 

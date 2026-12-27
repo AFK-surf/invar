@@ -44,7 +44,8 @@ pub struct SectionChrome[K] {
 
 ///|
 /// Non-generic section configuration stored on private `PlaceAt`, keeping `View::scrolls_window`, `View::scrolls_reused`,
-/// `flex::Style`, and `ListPlace[K]` ABI unchanged.
+/// `flex::Style`, and `ListPlace[K]` ABI unchanged. Of the keys by their numbers (`chrome` told by them too), whichever
+/// list the place is given; of one list's blocks, `SectionConfig::of_blocks`.
 struct SectionConfig {
   head : (Int) -> Bool
   tail : (Int) -> Bool
@@ -53,6 +54,21 @@ struct SectionConfig {
   rows : () -> (Int, Int)
   air : (Int) -> Double
   chrome : Option[(View, () -> SectionChrome[Int]) -> Unit]
+}
+
+///|
+/// The same asked of a list's blocks, by their numbers in it (`sl`): a key in slices is a heading at its first alone.
+fn SectionConfig::of_blocks(self : SectionConfig, sl : SliceIds) -> SectionConfig {
+  guard sl.on else { return self }
+  SectionConfig::{
+    head: fn(i) { sl.is_first(i) && (self.head)(sl.kid_of(i)) },
+    tail: fn(i) { (self.tail)(sl.kid_of(i)) },
+    top_edge: self.top_edge,
+    bottom_edge: self.bottom_edge,
+    rows: self.rows,
+    air: fn(i) { (self.air)(sl.kid_of(i)) },
+    chrome: self.chrome,
+  }
 }
 
 ///|
@@ -579,9 +595,7 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
   let air = match air { Some(v) => v, None => fn(_) { 0.0 } }
 
   let ids = self.ids
-  let sl = self.slices
-  let key_of = fn(i : Int) { ids.key(sl.kid_of(i)) }
-  let is_first_slice = fn(i : Int) { sl.sid(sl.kid_of(i), 0) == i }
+  let key_of = fn(i : Int) { ids.key(i) }
   let chrome_ids = match chrome {
     None => None
     Some(make_chrome) => Some(fn(v : View, read : () -> SectionChrome[Int]) {
@@ -608,7 +622,7 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
     })
   }
   self.at.sections = Some(SectionConfig::{
-    head: fn(i) { is_first_slice(i) && head(key_of(i)) },
+    head: fn(i) { head(key_of(i)) },
     tail: fn(i) { tail(key_of(i)) },
     top_edge: top_edge,
     bottom_edge: bottom_edge,
@@ -617,8 +631,12 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
     chrome: chrome_ids,
   })
   self.at.sections_rev = self.at.sections_rev + 1
-  (self.at.on_sections)()
-  (self.at.laid_again)()
+  // (each list there told, not the one the place is for alone: those before it show it still, and one has the place back
+  // once that one is gone. A copy: what is made over one may bring a list, or take one away)
+  for l in self.at.lists.copy() {
+    (l.on_sections)()
+    (l.laid_again)()
+  }
 }
 
 ///|
@@ -627,13 +645,13 @@ pub fn ListPlace::set_sections[K](self : ListPlace[K], head : (K) -> Bool, tail?
 pub fn ListPlace::bring_section[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], key : K, glide? : Bool) -> Unit {
   let glide = glide.unwrap_or(true)
 
-  (self.at.bring_section)(self.slices.sid(self.ids.id(key), 0), glide)
+  (self.at.list.bring_section)(self.block_of(key), glide)
 }
 
 ///|
 /// Handler-only query returning the current `SectionState` (`Flow`, `Active`, `Above`, `Below`) of section heading `key`.
 pub fn ListPlace::section_state[K : collections::Hash + Eq + collections::MapKey](self : ListPlace[K], key : K) -> SectionState {
-  (self.at.section_state)(self.slices.sid(self.ids.id(key), 0))
+  (self.at.list.section_state)(self.block_of(key))
 }
 
 ///|
@@ -668,6 +686,8 @@ struct SectionWindowHost {
   list : View
   scroll : Scroll
   place_at : PlaceAt
+  // (the list's blocks by their numbers: SectionConfig::of_blocks)
+  slices : SliceIds
   from_end : Bool
   keys : () -> Array[Int]
   laid_get : () -> Column[Int]
@@ -961,6 +981,7 @@ fn SectionWindowHost::indices_now(self : SectionWindowHost, all : Places[Int]) -
     _ => ()
   }
   let n = all.length()
+  let sec = sec.of_blocks(self.slices)
   let heads : Array[Int] = []
   self.sec_head_set.clear()
   let prev = signals::start_untracked()
@@ -1217,7 +1238,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
       let v = self.sections_ver.get()
       let ks = (self.keys)()
       match self.place_at.sections {
-        Some(sec) => section_read_index(sec, ks, v, previous.v)
+        Some(sec) => section_read_index(sec.of_blocks(self.slices), ks, v, previous.v)
         Option::None => SectionIndex::{ version: v, keys: ks, heads: [], head_keys: [], tail: -1, pure: false }
       }
     }, fn(next) {
@@ -1342,8 +1363,9 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
             Option::None => ()
           }
           let solved = self.solve_now(all, x, vh)
+          let key_at = fn(j : Int) { self.slices.kid_of(solved.keys[j]) }
           SectionChrome::{
-            active: if solved.active_idx >= 0 { Some(solved.keys[solved.active_idx]) } else { Option::None },
+            active: if solved.active_idx >= 0 { Some(key_at(solved.active_idx)) } else { Option::None },
             above_count: solved.above_count,
             below_count: solved.below_count,
             above_overflow: solved.above_overflow,
@@ -1352,10 +1374,10 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
             bottom_edge: solved.bottom_edge,
             top_stack_h: solved.top_stack_h,
             bot_stack_h: solved.bot_stack_h,
-            top_edge_key: if solved.top_edge_idx >= 0 { Some(solved.keys[solved.top_edge_idx]) } else { Option::None },
-            bot_edge_key: if solved.bot_edge_idx >= 0 { Some(solved.keys[solved.bot_edge_idx]) } else { Option::None },
-            top_push: if solved.top_push_idx >= 0 { Some((solved.keys[solved.top_push_idx], solved.top_push_by)) } else { Option::None },
-            bot_push: if solved.bot_push_idx >= 0 { Some((solved.keys[solved.bot_push_idx], solved.bot_push_by)) } else { Option::None },
+            top_edge_key: if solved.top_edge_idx >= 0 { Some(key_at(solved.top_edge_idx)) } else { Option::None },
+            bot_edge_key: if solved.bot_edge_idx >= 0 { Some(key_at(solved.bot_edge_idx)) } else { Option::None },
+            top_push: if solved.top_push_idx >= 0 { Some((key_at(solved.top_push_idx), solved.top_push_by)) } else { Option::None },
+            bot_push: if solved.bot_push_idx >= 0 { Some((key_at(solved.bot_push_idx), solved.bot_push_by)) } else { Option::None },
             active_bottom: solved.active_bottom,
             next_top: solved.next_top,
           }
@@ -1379,8 +1401,8 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
 }
 
 ///|
-fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : collections::OrderedMap[Int, View], slot_oob_bind : collections::OrderedMap[Int, () -> Unit], laid_again : () -> Unit, room_under : () -> Double, foot_room : signals::Signal[Double]) -> Unit {
-  self.place_at.on_sections = fn() {
+fn SectionWindowHost::attach(self : SectionWindowHost, placed : PlacedList, held : View, slot_keys : signals::Signal[Array[Int]], slot_views : collections::OrderedMap[Int, View], slot_oob_bind : collections::OrderedMap[Int, () -> Unit], laid_again : () -> Unit, room_under : () -> Double, foot_room : signals::Signal[Double]) -> Unit {
+  placed.on_sections = fn() {
     self.sections_ver.set(self.place_at.sections_rev)
     self.clear_cache()
     self.ensure_hooks(held, slot_keys, slot_views, slot_oob_bind, laid_again)
@@ -1388,7 +1410,7 @@ fn SectionWindowHost::attach(self : SectionWindowHost, held : View, slot_keys : 
   }
   self.list.owns(fn() {
     self.chrome_v.v = Option::None
-    self.place_at.on_sections = fn() { }
+    placed.on_sections = fn() { }
   })
   if self.place_at.sections is Some(_) {
     self.ensure_hooks(held, slot_keys, slot_views, slot_oob_bind, laid_again)

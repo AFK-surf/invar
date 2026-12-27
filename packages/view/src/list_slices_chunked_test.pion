@@ -248,17 +248,17 @@ test "disposing a sliced window releases every chunk" {
     ()
   })
   tree.frame(300.0, 200.0, now=0.0)
-  if calls.v < 130 || place.slices.chunks.length() != 3 {
+  if calls.v < 130 || place.at.list.slices.chunks.length() != 3 {
     panic("window did not read all chunks")
   }
   tree.dispose()
-  let remaining = place.slices.chunks.length()
+  let remaining = place.at.list.slices.chunks.length()
   calls.v = 0
   for s in values {
     s.set(3)
   }
-  if remaining != 0 || calls.v != 0 || !place.slices.chunks.is_empty() {
-    panic("disposed window retained slice readers: immediately=\{remaining} calls=\{calls.v} chunks=\{place.slices.chunks.length()}")
+  if remaining != 0 || calls.v != 0 || !place.at.list.slices.chunks.is_empty() {
+    panic("disposed window retained slice readers: immediately=\{remaining} calls=\{calls.v} chunks=\{place.at.list.slices.chunks.length()}")
   }
 }
 

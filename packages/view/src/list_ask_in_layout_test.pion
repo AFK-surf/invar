@@ -1,0 +1,1754 @@
+import "signals"
+
+// What a row does while its list is laid out (as it is made, let go of, taken for another key or told where it is) puts
+// the list elsewhere (Scroll::put) or asks something of its place (ListPlace). What the list was being laid out for may
+// be another ask, or where it was put before that: the later of them stands, as where all of it is said in one
+// callback, and is done in the same frame. Nothing is left of the one before: the list goes on from where it was, held
+// as it was.
+
+///|
+/// A list in 400 of rows as tall as `tall` says, counted at 44 till measured: keys 0 to 59, a screen of them made.
+struct LilList {
+  tree : Tree
+  sc : Scroll
+  place : ListPlace[Int]
+  keys : signals::Signal[Array[Int]]
+  // (how tall it shows)
+  within : signals::Signal[Double]
+  // (rows as tall as said since, the last said of one standing)
+  talls : signals::Signal[Array[(Int, Double)]]
+  head : signals::Signal[Double]
+  // (how far down each row what is read in it starts)
+  over : signals::Signal[Double]
+  button : signals::Ref[Option[View]]
+  pressed : signals::Ref[() -> Unit]
+  // (done once, as the row of this key comes to what is named)
+  once : signals::Ref[Option[(String, Int, () -> Unit)]]
+  // (the rows made as it is laid out, -1 where one is taken for another key; and those let go of then, and whether for
+  // what is asked, not put by it yet)
+  came : signals::Ref[Array[Int]]
+  gone : signals::Ref[Array[(Int, Bool)]]
+  // (what it was last told to have in sight, once something listens)
+  told : signals::Ref[Option[Sight[Int]]]
+  now_ms : signals::Ref[Double]
+  mut now : Double
+}
+
+///|
+/// How a list is made. `ways`: rows come and go on their ways, not at once; `by_room`: each row holds a box made by the
+/// room it is given (View::by_room), in a layout of its own within the list's, as tall as that comes to; `presses`: the
+/// key whose row has a button (none under 0); `reads`: what is read in each row marked (View::read_from); `sections`:
+/// every tenth row the heading of those after it, or by `heads`; `slices`: how many rows each key has (none said under
+/// 1), all of them numbered on (`presses`, `once`); `kept`: every row kept made, out of sight too; `from_end`: too few
+/// to fill it, its rows at its foot; `under`: how tall what stands over it is; `first`: what a row does in the list's
+/// first layout, not laid out yet then.
+struct LilKind {
+  tall : (Int) -> Double
+  follows : Bool
+  flips : Bool
+  ways : Bool
+  hugs : Bool
+  keeps_room : Bool
+  reuses : Bool
+  by_room : Bool
+  presses : Int
+  reads : Bool
+  sections : Bool
+  heads : (Int) -> Bool
+  slices : Int
+  kept : Bool
+  from_end : Bool
+  under : Double
+  first : Option[(String, Int, (LilList) -> Unit)]
+}
+
+///|
+fn lil_kind() -> LilKind {
+  LilKind::{ tall: fn(_) { 44.0 }, follows: false, flips: false, ways: false, hugs: false, keeps_room: false, reuses: false, by_room: false, presses: -1, reads: false, sections: false, heads: fn(k) { k % 10 == 0 }, slices: 0, kept: false, from_end: false, under: 0.0, first: Option::None }
+}
+
+///|
+/// Rows of eleven heights over and under the 44 they are counted at.
+fn lil_uneven(k : Int) -> Double {
+  30.0 + (k * 37 % 11).to_double() * 4.0
+}
+
+///|
+fn lil_list(kind : LilKind) -> LilList {
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let ks : Array[Int] = []
+  for i in 0..<60 {
+    ks.push(i)
+  }
+  let keys = signals::signal(ks)
+  let within = signals::signal(400.0)
+  let talls : signals::Signal[Array[(Int, Double)]] = signals::signal([])
+  let head = signals::signal(0.0)
+  let over = signals::signal(8.0)
+  let button : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let pressed : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let once : signals::Ref[Option[(String, Int, () -> Unit)]] = signals::ref_new(Option::None)
+  let came : signals::Ref[Array[Int]] = signals::ref_new([])
+  let gone : signals::Ref[Array[(Int, Bool)]] = signals::ref_new([])
+  let now_ms = signals::ref_new(0.0)
+  let comes = fn(when : String, k : Int) {
+    guard once.v is Some((w, key, f)) && w == when && key == k else { return }
+    once.v = Option::None
+    f()
+  }
+  let row = fn(row : View, key : () -> Int) {
+    let k = key()
+    now_ms.v = now_ms.v + 5.0
+    let holds = fn(v : View) {
+      v
+      .height(fn() {
+        let mut h = (kind.tall)(key())
+        for t in talls.get() {
+          if t.0 == key() { h = t.1 }
+        }
+        Some(h)
+      })
+      .words(fn() { "row-\{key()}" })
+      if k == kind.presses {
+        v.box(fn(b : View) {
+          b.height(20.0).says(said(Role::Button, label="open", expanded=false)).focusable(true).on_press(fn() { (pressed.v)() })
+          if kind.sections { b.sticky_section() }
+          button.v = Some(b)
+        })
+      }
+      if kind.reads {
+        v.box(fn(x : View) { x.height(fn() { Some(over.get()) }) })
+        v.box(fn(x : View) { x.height(10.0).read_from() })
+      }
+    }
+    if kind.by_room {
+      row.by_room(fn(v, _) {
+        holds(v)
+        comes("made by its room", k)
+      })
+      |> ignore
+    } else {
+      holds(row)
+    }
+    row.owns(fn() {
+      if row.tree.rooming >= 0 { gone.v.push((k, place.at.list.doing is Some(_))) }
+      comes("let go of", k)
+    })
+    row.on_layout(fn(_, _, _, _) { comes("told where it is", k) })
+    if row.tree.rooming >= 0 { came.v.push(k) }
+    comes("made", k)
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0)
+    if kind.flips {
+      root.transitions_only()
+    }
+    if kind.under > 0.0 {
+      root.box(fn(v : View) { v.height(kind.under) })
+    }
+    root.box(fn(list : View) {
+      if kind.hugs {
+        list.max_height(fn() { Some(within.get()) })
+      } else {
+        list.height(fn() { Some(within.get()) })
+      }
+      list.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(v : View, k : Int) { row(v, fn() { k }) },
+        est_by=fn() { 44.0 },
+        place=place,
+        at_once=!kind.flips && !kind.ways,
+        flips=kind.flips,
+        keeps_foot_room=kind.keeps_room,
+        follows=fn() { kind.follows },
+        from_end=kind.from_end,
+        reused=fn(_) { if kind.reuses { Some(0) } else { Option::None } },
+        make_reused=fn(v : View, key : () -> Int) {
+          row(v, key)
+          v.on_reused(fn() {
+            if v.tree.rooming >= 0 { came.v.push(-1) }
+            comes("taken for another", 0)
+          })
+        },
+        head=fn(h : View) { h.height(fn() { Some(head.get()) }) },
+        keep_alive?=if kind.kept { Some(fn() { keys.get() }) } else { Option::None },
+        slices?=if kind.slices > 0 { Some(fn(_ : Int) { kind.slices }) } else { Option::None },
+        make_slice=fn(v : View, k : Int, b : Int) { row(v, fn() { k * kind.slices + b }) },
+      )
+    })
+  })
+  if kind.sections {
+    place.set_sections(kind.heads, rows=fn() { (1, 0) })
+  }
+  let l = LilList::{ tree, sc, place, keys, within, talls, head, over, button, pressed, once, came, gone, told: signals::ref_new(Option::None), now_ms, now: 0.0 }
+  match kind.first {
+    Some((when, key, f)) => once.v = Some((when, key, fn() { f(l) }))
+    Option::None => l.frames(3)
+  }
+  l
+}
+
+///|
+fn LilList::frames(self : LilList, n : Int) -> Unit {
+  for _ in 0..<n {
+    self.tree.advance(self.now)
+    self.tree.frame(300.0, 800.0, now=self.now)
+    self.now = self.now + 16.0
+  }
+}
+
+///|
+/// Frames with time for `most` rows each (one or so), till all that shows is made; `first`: done in the time of the
+/// first.
+fn LilList::few_a_frame(self : LilList, most? : Int, first? : () -> Unit) -> Unit {
+  let time = most.unwrap_or(1).to_double() * 5.0 - 4.0
+  for n in 0..<60 {
+    if n == 0 || self.tree.has_deferred_fills() {
+      self.tree.begin_frame_budget(self.now_ms.v + time, fn() { self.now_ms.v })
+      match first {
+        Some(f) if n == 0 => f()
+        _ => ()
+      }
+      self.frames(1)
+      self.tree.end_frame_budget()
+    }
+  }
+}
+
+///|
+/// The button in one of its rows given the focus.
+fn LilList::focuses(self : LilList) -> Unit {
+  guard self.button.v is Some(b) else { panic("no button") }
+  let ok = self.tree.focus_to(Some(b.id()))
+  if !ok { panic("no focus") }
+}
+
+///|
+/// Whether something in it has the focus.
+fn LilList::typed_in(self : LilList) -> Bool {
+  self.tree.focused is Some(_)
+}
+
+///|
+/// The button in one of its rows pressed, `f` done by it: laid out so.
+fn LilList::presses(self : LilList, f : () -> Unit) -> Unit {
+  guard self.button.v is Some(b) else { panic("no button") }
+  self.pressed.v = f
+  self.does(fn() { b.press() })
+  self.frames(1)
+}
+
+///|
+/// Till what glides, or is on its way, is there.
+fn LilList::settles(self : LilList) -> Unit {
+  self.frames(2)
+  for _ in 0..<8 {
+    self.now = self.now + 150.0
+    self.frames(1)
+  }
+}
+
+///|
+/// `f` done as an input's handler does it, the change it makes laid out in the frame after.
+fn LilList::does(self : LilList, f : () -> Unit) -> Unit {
+  self.tree.event(self.now - 8.0, f)
+}
+
+///|
+fn LilList::at(self : LilList) -> Double {
+  self.sc.at(self.tree)
+}
+
+///|
+/// Keys `from` to `to` gone.
+fn LilList::loses(self : LilList, from : Int, to : Int) -> Unit {
+  self.keys.set(collections::arr_filter(self.keys.untracked(), fn(k) { k < from || k > to }))
+}
+
+///|
+/// Where row `k` is drawn, down the window; panics where it is not.
+fn LilList::row_at(self : LilList, k : Int) -> Double {
+  for s in self.shows() {
+    if s.0 == "row-\{k}" { return s.1 }
+  }
+  panic("row \{k} not drawn, the list at \{self.at()}")
+}
+
+///|
+/// Key `k` in the place of the `i`th, or before it.
+fn LilList::comes(self : LilList, i : Int, k : Int, for_it? : Bool) -> Unit {
+  let ks = self.keys.untracked().copy()
+  if for_it.unwrap_or(false) {
+    ks[i] = k
+  } else {
+    ks.insert(i, k)
+  }
+  self.keys.set(ks)
+}
+
+///|
+/// Keys `from` to under `to` at its foot.
+fn LilList::adds(self : LilList, from : Int, to : Int) -> Unit {
+  let ks = self.keys.untracked().copy()
+  for k in from..<to {
+    ks.push(k)
+  }
+  self.keys.set(ks)
+}
+
+///|
+/// Row `k` as tall as `h` from here.
+fn LilList::grows(self : LilList, k : Int, h : Double) -> Unit {
+  let ts = self.talls.untracked().copy()
+  ts.push((k, h))
+  self.talls.set(ts)
+}
+
+///|
+/// The rows it shows, down it, and where each is drawn.
+fn LilList::shows(self : LilList) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  let within = self.within.untracked()
+  self.tree.each_drawn(fn(c : Content, _, y : Double, _) {
+    if c.words.starts_with("row-") && y < within - 0.001 {
+      out.push((c.words, y))
+    }
+  })
+  out
+}
+
+///|
+/// What is wrong with what it shows of rows 44 tall at rest: one missing, or not at its place.
+fn LilList::amiss(self : LilList) -> String {
+  let at = self.at()
+  let shows = self.shows()
+  let ks = self.keys.untracked()
+  let mut out = ""
+  for i, k in ks {
+    let y = i.to_double() * 44.0 - at
+    if y > -44.0 + 0.5 && y < 400.0 - 0.5 {
+      let mut there = Double::from_bits(0x7ff0000000000000L)
+      for s in shows {
+        if s.0 == "row-\{k}" { there = s.1 }
+      }
+      if (there - y).abs() > 0.5 && out == "" {
+        out = "row \{k} at \{there}, not \{y}"
+      }
+    }
+  }
+  out
+}
+
+///|
+let lil_foot : Double = 2240.0
+
+///|
+/// What a list is being laid out for as one of its rows does something: how it is said, the row made for it and the one
+/// let go of, and where a glide by it ends.
+fn lil_earlier() -> Array[(String, (LilList) -> Unit, Int, Int, Double)] {
+  [
+    ("a row come for another", fn(l) { l.comes(8, 500, for_it=true) }, 500, 8, 0.0),
+    ("put", fn(l) { l.sc.put(1056.0) }, 24, 0, 0.0),
+    ("bring", fn(l) { l.place.bring(24) }, 24, 0, 0.0),
+    ("bring gliding", fn(l) { l.place.bring(18, glide=true) }, 24, 0, 792.0),
+    ("bring_sought", fn(l) { l.place.bring_sought(24) }, 24, 0, 0.0),
+    ("centre", fn(l) { l.place.centre(24) }, 24, 0, 0.0),
+    ("bring_in_view", fn(l) { l.place.bring_in_view(24) }, 24, 0, 0.0),
+    ("bring_in_view gliding", fn(l) { l.place.bring_in_view(24, glide=true) }, 24, 0, 700.0),
+    ("to_end", fn(l) { l.place.to_end(glide=false) }, 57, 0, 0.0),
+    ("to_end gliding", fn(l) { l.place.to_end() }, 57, 0, lil_foot),
+  ]
+}
+
+///|
+/// Where a list laid out for `ends` (lil_earlier) stood as one of its rows did what is asked next: where it is, or
+/// where it glides to.
+fn LilList::stood(self : LilList, ends : Double) -> Double {
+  if self.sc.glides_till() is Some(_) { ends } else { self.at() }
+}
+
+///|
+/// What that row does, and where the list is by it from where it stood.
+fn lil_later() -> Array[(String, (LilList) -> Unit, (Double) -> Double)] {
+  let in_view = fn(k : Int) {
+    let top = k.to_double() * 44.0
+    fn(from : Double) { if top < from { top } else if top + 44.0 > from + 400.0 { top + 44.0 - 400.0 } else { from } }
+  }
+  [
+    ("put", fn(l) { l.sc.put(121.0) }, fn(_) { 121.0 }),
+    ("put where it is", fn(l) { l.sc.put(l.at()) }, fn(from) { from }),
+    ("put by a scroll beside it", fn(l) { l.sc.beside().put(121.0) }, fn(_) { 121.0 }),
+    ("put past its end", fn(l) { l.sc.put(9999.0) }, fn(_) { lil_foot }),
+    ("spring_to", fn(l) { l.sc.spring_to(121.0) }, fn(_) { 121.0 }),
+    ("bring", fn(l) { l.place.bring(38) }, fn(_) { 1672.0 }),
+    ("bring gliding", fn(l) { l.place.bring(12, glide=true) }, fn(_) { 528.0 }),
+    ("bring_sought", fn(l) { l.place.bring_sought(38) }, fn(_) { 1672.0 }),
+    ("centre", fn(l) { l.place.centre(38) }, fn(_) { 1494.0 }),
+    ("to_end", fn(l) { l.place.to_end(glide=false) }, fn(_) { lil_foot }),
+    ("bring_in_view", fn(l) { l.place.bring_in_view(38) }, in_view(38)),
+    ("bring_in_view gliding", fn(l) { l.place.bring_in_view(12, glide=true) }, in_view(12)),
+    ("bring_in_view of one that shows", fn(l) { l.place.bring_in_view(5) }, in_view(5)),
+    ("put, then bring_in_view", fn(l) {
+      l.sc.put(121.0)
+      l.place.bring_in_view(38)
+    }, fn(_) { 1316.0 }),
+    ("bring_in_view, then put", fn(l) {
+      l.place.bring_in_view(38)
+      l.sc.put(121.0)
+    }, fn(_) { 121.0 }),
+    ("bring of a row not there", fn(l) { l.place.bring(700) }, fn(from) { from }),
+  ]
+}
+
+///|
+/// Whether what is done later (lil_later) is asked alone, the list moved by it as it is next laid out, not there and
+/// then: all that a box made by its room may do as it is made (the row that holds it let go of meanwhile is a fault).
+fn lil_asks_alone(later : String) -> Bool {
+  !later.contains("put") && later != "bring gliding" && later != "spring_to"
+}
+
+///|
+test "list ask in its layout: what a row puts or asks stands over what the list is laid out for, in that frame" {
+  let bad : Array[String] = []
+  for when in ["made", "let go of", "told where it is", "made by its room"] {
+    for earlier in lil_earlier() {
+      for later in lil_later() {
+        if when == "made by its room" && !lil_asks_alone(later.0) { continue }
+        let what = "\{earlier.0}, \{when}: \{later.0}"
+        let key = if when == "let go of" { earlier.3 } else { earlier.2 }
+        let l = lil_list(LilKind::{ ..lil_kind(), by_room: when == "made by its room" })
+        let from = signals::ref_new(-1.0)
+        l.once.v = Some((when, key, fn() {
+          from.v = if later.0 == "put where it is" { l.at() } else { l.stood(earlier.4) }
+          (later.1)(l)
+        }))
+        l.does(fn() { (earlier.1)(l) })
+        l.frames(1)
+        for _ in 0..<80 {
+          if from.v < 0.0 { l.frames(1) }
+        }
+        let want = (later.2)(from.v)
+        if from.v < 0.0 {
+          bad.push("\{what}: never came to it")
+        } else if l.sc.glides_till() is Option::None && ((l.at() - want).abs() > 0.5 || l.amiss() != "") {
+          bad.push("\{what}: from \{from.v} at \{l.at()} in that frame, not \{want}; \{l.amiss()}")
+        }
+        l.settles()
+        let waits = later.0 == "bring of a row not there"
+        if (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+          bad.push("\{what}: from \{from.v} at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+        }
+        if waits {
+          l.comes(30, 700)
+          l.settles()
+          if (l.at() - 1320.0).abs() > 0.5 || l.place.asking() {
+            bad.push("\{what}: at \{l.at()} as that row came, not 1320")
+          }
+        }
+        l.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: with time for a row or two in each frame" {
+  let bad : Array[String] = []
+  for when in ["made", "let go of", "told where it is", "made by its room"] {
+    for earlier in lil_earlier() {
+      for later in lil_later() {
+        if when == "made by its room" && !lil_asks_alone(later.0) { continue }
+        let what = "\{earlier.0}, \{when}: \{later.0}"
+        let key = if when == "let go of" { earlier.3 } else { earlier.2 }
+        let l = lil_list(LilKind::{ ..lil_kind(), by_room: when == "made by its room" })
+        let from = signals::ref_new(-1.0)
+        l.once.v = Some((when, key, fn() {
+          from.v = if later.0 == "put where it is" { l.at() } else { l.stood(earlier.4) }
+          (later.1)(l)
+        }))
+        l.does(fn() { (earlier.1)(l) })
+        for _ in 0..<80 {
+          if from.v < 0.0 { l.few_a_frame() }
+        }
+        l.few_a_frame()
+        let want = (later.2)(from.v)
+        l.settles()
+        let waits = later.0 == "bring of a row not there"
+        if from.v < 0.0 || (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+          bad.push("\{what}: from \{from.v} at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+        }
+        l.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: rows that each send it to the other as they are made hold up no frame, and it rests once they stop" {
+  for tall in [lil_kind().tall, lil_uneven] {
+    for puts in [false, true] {
+      let l = lil_list(LilKind::{ ..lil_kind(), tall })
+      let n = signals::ref_new(0)
+      let stops = signals::ref_new(false)
+      let to = signals::ref_new(24)
+      // (too far apart to show together)
+      let sends : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_ : Bool) { })
+      sends.v = fn(by_put : Bool) {
+        let k = to.v
+        l.once.v = Some(("made", k, fn() {
+          n.v = n.v + 1
+          debug_assert(n.v < 1000, "without end")
+          if !stops.v {
+            to.v = if k == 24 { 50 } else { 24 }
+            (sends.v)(puts)
+          }
+        }))
+        if by_put { l.sc.put(k.to_double() * 44.0) } else { l.place.bring(k) }
+      }
+      // (asked first: where one callback puts it, its rows are made there and then, in no layout)
+      l.does(fn() { (sends.v)(false) })
+      l.frames(1)
+      let what = "put \{puts}, of rows \{tall(24)} and \{tall(50)}"
+      debug_assert(n.v > 1 && n.v <= laid_passes_most + 2 * fill_overtakes_most, "\{what}: \{n.v} times in one frame")
+      l.frames(1)
+      debug_assert(n.v > laid_passes_most, "\{what}: not gone on with in the next, \{n.v} times")
+      stops.v = true
+      l.frames(1)
+      // (put, at that number, whatever the rows over it come to; brought, that row at its top)
+      let row = l.shows()[0]
+      let there = if puts { l.at() == to.v.to_double() * 44.0 } else { row.0 == "row-\{to.v}" && row.1.abs() < 0.5 }
+      debug_assert(there && !l.place.asking(), "\{what}: at \{l.at()} for \{to.v}, \{row.0} at \{row.1}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask in its layout: in that one, no other after it, however many times" {
+  // (how far it goes told otherwise each time, its head as tall as it never was, or as it was)
+  for grows in [false, true] {
+    let l = lil_list(lil_kind())
+    for time in 0..<2 * fill_overtakes_most {
+      for in_layout in [false, true] {
+        l.sc.put(0.0)
+        l.frames(2)
+        if in_layout { l.once.v = Some(("made", 24, fn() { l.place.bring(38) })) }
+        let laid = l.tree.layouts_run()
+        let head = if grows { time.to_double() * 2.0 + (if in_layout { 1.0 } else { 0.0 }) } else { 0.0 }
+        l.does(fn() {
+          l.head.set(head)
+          l.place.bring(24)
+        })
+        l.frames(1)
+        let (took, want) = (l.tree.layouts_run() - laid, head + (if in_layout { 1672.0 } else { 1056.0 }))
+        debug_assert(l.at() == want && took == 1, "head \{head}, \{time}, in its layout \{in_layout}: at \{l.at()}, not \{want}, laid out \{took} times")
+      }
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask in its layout: put after any number of asks, each said in the layout for the one before, at that number in that frame" {
+  for n in [1, fill_overtakes_most, fill_overtakes_most + 1, 3 * fill_overtakes_most] {
+    let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven })
+    l.sc.put(1400.0)
+    l.settles()
+    let asked = signals::ref_new(0)
+    let asks : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+    asks.v = fn() {
+      // (rows over what it shows, not as tall as counted: too far apart to show together)
+      let k = if asked.v % 2 == 0 { 4 } else { 18 }
+      asked.v = asked.v + 1
+      l.once.v = Some(("made", k, if asked.v < n { asks.v } else { fn() { l.sc.put(121.0) } }))
+      l.place.bring(k)
+    }
+    l.does(fn() { (asks.v)() })
+    for when in ["in that frame", "at rest"] {
+      if when == "at rest" { l.settles() } else { l.frames(1) }
+      debug_assert(asked.v == n && l.at() == 121.0 && !l.place.asking(), "\{n} asks, \{asked.v} said, \{when}: at \{l.at()}, asking \{l.place.asking()}")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask: in a handler, done as soon as that reads how anything is laid out" {
+  let l = lil_list(LilKind::{ ..lil_kind(), presses: 3 })
+  guard l.button.v is Some(b) else { panic("no button") }
+  let at = signals::ref_new(-1.0)
+  l.does(fn() {
+    l.place.bring(2)
+    b.laid_window_now() |> ignore
+    at.v = l.at()
+  })
+  l.frames(1)
+  debug_assert(at.v == 88.0 && l.at() == 88.0 && !l.place.asking(), "at \{at.v}, then \{l.at()}, asking \{l.place.asking()}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask in its layout: by what follows where the list is too, told as it is laid out" {
+  let bad : Array[String] = []
+  for earlier in lil_earlier() {
+    // (moves it nowhere)
+    if earlier.0 == "a row come for another" { continue }
+    for later in lil_later() {
+      let what = "\{earlier.0}: \{later.0}"
+      let l = lil_list(lil_kind())
+      let from = signals::ref_new(-1.0)
+      let stop = signals::effect(fn() {
+        if l.sc.drawn_now() > 0.0 && from.v < 0.0 {
+          signals::untracked(fn() {
+            from.v = if later.0 == "put where it is" { l.at() } else { l.stood(earlier.4) }
+            (later.1)(l)
+          })
+        }
+      })
+      l.does(fn() { (earlier.1)(l) })
+      l.frames(1)
+      for _ in 0..<4 {
+        if from.v < 0.0 { l.frames(1) }
+      }
+      let want = (later.2)(from.v)
+      if from.v < 0.0 {
+        bad.push("\{what}: never came to it")
+      } else if l.sc.glides_till() is Option::None && ((l.at() - want).abs() > 0.5 || l.amiss() != "") {
+        bad.push("\{what}: from \{from.v} at \{l.at()} in that frame, not \{want}; \{l.amiss()}")
+      }
+      l.settles()
+      let waits = later.0 == "bring of a row not there"
+      if (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+        bad.push("\{what}: from \{from.v} at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+      }
+      stop()
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: in the first there is, at its top or following its foot" {
+  let bad : Array[String] = []
+  for follows in [false, true] {
+    for when in ["made", "told where it is"] {
+      for later in lil_later() {
+        // (nowhere yet, nor is it known how far it goes, which a spring goes no further than)
+        if later.0 != "put where it is" && later.0 != "spring_to" {
+          let what = "following \{follows}, \{when}: \{later.0}"
+          let key = if follows { 57 } else { 3 }
+          let l = lil_list(LilKind::{ ..lil_kind(), follows, first: Some((when, key, later.1)) })
+          l.frames(1)
+          if l.once.v is Some(_) {
+            bad.push("\{what}: never came to it")
+          }
+          let want = (later.2)(if follows { lil_foot } else { 0.0 })
+          // (nowhere yet to glide from)
+          if when == "made" && later.0 == "bring_in_view gliding" && l.sc.glides_till() is Some(_) {
+            bad.push("\{what}: gliding there")
+          }
+          if l.sc.glides_till() is Option::None && ((l.at() - want).abs() > 0.5 || l.amiss() != "") {
+            bad.push("\{what}: at \{l.at()} in that frame, not \{want}; \{l.amiss()}")
+          }
+          l.settles()
+          let waits = later.0 == "bring of a row not there"
+          if (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+            bad.push("\{what}: at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+          }
+          l.tree.dispose()
+        }
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: as a row is taken for another key too" {
+  let bad : Array[String] = []
+  for earlier in lil_earlier() {
+    for later in lil_later() {
+      // (put past its end by the row that comes for another, the sliver of a row at the top of what shows then is not
+      // drawn: reuse's, whatever is asked)
+      if earlier.0 == "a row come for another" && later.0 == "put past its end" { continue }
+      let what = "\{earlier.0}: \{later.0}"
+      let l = lil_list(LilKind::{ ..lil_kind(), reuses: true })
+      let from = signals::ref_new(-1.0)
+      l.once.v = Some(("taken for another", 0, fn() {
+        from.v = if later.0 == "put where it is" { l.at() } else { l.stood(earlier.4) }
+        (later.1)(l)
+      }))
+      l.does(fn() { (earlier.1)(l) })
+      l.frames(1)
+      for _ in 0..<80 {
+        if from.v < 0.0 { l.frames(1) }
+      }
+      let want = (later.2)(from.v)
+      l.settles()
+      let waits = later.0 == "bring of a row not there"
+      if from.v < 0.0 || (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+        bad.push("\{what}: from \{from.v} at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+      }
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+/// What a list is as it is asked: how it is made, what is done to it before, the row brought first (not made yet),
+/// whether a row comes at its foot in the change that asks too, and what else is said in that.
+struct LilState {
+  name : String
+  kind : LilKind
+  before : (LilList) -> Unit
+  brings : Int
+  comes : Bool
+  says : (LilList) -> Unit
+}
+
+///|
+fn lil_states() -> Array[LilState] {
+  let follows = LilKind::{ ..lil_kind(), follows: true }
+  let uneven = LilKind::{ ..lil_kind(), tall: lil_uneven }
+  let flips = LilKind::{ ..follows, flips: true }
+  let still = fn(name : String, kind : LilKind, brings : Int, comes : Bool, before : (LilList) -> Unit) {
+    LilState::{ name, kind, brings, comes, says: fn(_) { }, before }
+  }
+  let state = fn(name : String, kind : LilKind, brings : Int, comes : Bool, before : (LilList) -> Unit) {
+    still(name, kind, brings, comes, fn(l) {
+      before(l)
+      l.settles()
+    })
+  }
+  let too = fn(state : LilState, name : String, says : (LilList) -> Unit) {
+    LilState::{ ..state, name: state.name + name, says }
+  }
+  let shorter = fn(state : LilState) { too(state, ", made shorter in that change", fn(l) { l.within.set(300.0) }) }
+  // (row 59 as tall as more than shows, its foot followed no further than that one's top)
+  let limits = fn(l : LilList) {
+    l.grows(59, 600.0)
+    l.place.follow_from(Some(59))
+  }
+  // (held where it was, by a press that has a row over it grow)
+  let presses = fn(l : LilList) {
+    l.sc.put(1400.0)
+    l.settles()
+    l.presses(fn() { l.grows(33, 60.0) })
+  }
+  let pressed = LilKind::{ ..uneven, presses: 34 }
+  // (by the row over it grown, held there a while: View::hold_position)
+  let holds = fn(l : LilList) {
+    l.sc.put(1400.0)
+    l.settles()
+    if l.button.v is Some(b) { b.hold_position(fn() { l.grows(33, 60.0) }) }
+    l.frames(1)
+  }
+  let typed = LilKind::{ ..follows, presses: 57 }
+  let down = state("rows down it", uneven, 24, true, fn(l) { l.sc.put(1400.0) })
+  let at_foot = state("at a foot it follows", follows, 24, true, fn(_) { })
+  let field = state("held at that foot by a field in a row", typed, 24, true, fn(l) { l.focuses() })
+  let reads = state("held by where what is read in a row starts", LilKind::{ ..uneven, reads: true }, 24, true, fn(l) { l.sc.put(1400.0) })
+  let room = fn(l : LilList) {
+    l.sc.put(2100.0)
+    l.frames(1)
+    l.loses(55, 59)
+  }
+  [
+    down,
+    shorter(down),
+    reads,
+    too(reads, ", that further down it in that change", fn(l) { l.over.set(20.0) }),
+    state("at its top", uneven, 24, true, fn(_) { }),
+    state("under a head", uneven, 24, true, fn(l) { l.head.set(100.0) }),
+    state("scrolled some way down that head", uneven, 24, true, fn(l) {
+      l.head.set(100.0)
+      l.settles()
+      l.sc.put(50.0)
+    }),
+    at_foot,
+    shorter(at_foot),
+    // (the one that comes in the change on its way in, not there at once)
+    state("at a foot it follows, rows coming on their ways", LilKind::{ ..follows, ways: true }, 24, true, fn(_) { }),
+    // (and one still on its way in, the list gliding there, as the change comes)
+    still("at a foot it follows, a row coming there", LilKind::{ ..follows, ways: true }, 24, true, fn(l) {
+      l.does(fn() { transition(fn() { l.adds(800, 801) }) })
+      l.frames(3)
+    }),
+    still("gliding back to that foot", follows, 24, true, fn(l) {
+      l.sc.put(1400.0)
+      l.settles()
+      l.does(fn() { l.place.to_end() })
+      l.frames(3)
+    }),
+    state("held at that foot", follows, 24, false, fn(l) { l.sc.holds_here() }),
+    field,
+    shorter(field),
+    // (that row shows still, brought there)
+    LilState::{ ..field, name: field.name + " near", brings: 49 },
+    state("held at that foot by a field in a row, its rows reused", LilKind::{ ..typed, reuses: true }, 24, true, fn(l) { l.focuses() }),
+    state("held by a limit", follows, 24, true, limits),
+    state("a limit said, not come to yet", follows, 24, true, fn(l) { l.place.follow_from(Some(59)) }),
+    LilState::{
+      ..state("held by a limit, the next said in that change", follows, 24, true, limits),
+      says: fn(l) {
+        l.grows(801, 600.0)
+        l.place.follow_from(Some(801))
+      },
+    },
+    state("off a foot it followed", follows, 24, true, fn(l) { l.sc.put(1400.0) }),
+    state("put past its end", lil_kind(), 24, true, fn(l) { l.sc.put(9999.0) }),
+    still("held by what was pressed", pressed, 10, false, presses),
+    still("held by what was pressed near", pressed, 29, false, presses),
+    // (its rows let go of put by for other keys)
+    still("held by what was pressed, its rows reused", LilKind::{ ..pressed, reuses: true }, 10, false, presses),
+    still("held as its rows grow", pressed, 10, false, holds),
+    // (between the change that asks and the frame that lays it out)
+    still("as that hold ends", pressed, 10, false, fn(l) {
+      presses(l)
+      l.now = l.now - 24.0 + flex::move_most_ms + 4.0
+    }),
+    still("held by its section's heading", LilKind::{ ..lil_kind(), presses: 30, sections: true }, 10, false, fn(l) {
+      l.sc.put(1400.0)
+      l.settles()
+      l.presses(fn() { l.loses(31, 32) })
+    }),
+    // (row 33, grown in the change, not made for the row asked first: with room at its foot what shows goes down by as
+    // much as the rows over it come out taller than counted)
+    state("room left at its foot by what was pressed", LilKind::{ ..lil_kind(), presses: 58 }, 10, false, fn(l) {
+      l.grows(59, 300.0)
+      l.sc.put(9999.0)
+      l.settles()
+      l.presses(fn() { l.grows(59, 44.0) })
+    }),
+    // (the one that comes in the change the only one not made)
+    state("room kept over its rows by a hold that is over", LilKind::{ ..lil_kind(), presses: 2, from_end: true }, 801, true, fn(l) {
+      l.keys.set([0, 1, 2])
+      l.settles()
+      if l.button.v is Some(b) { b.hold_position(fn() { l.grows(2, 300.0) }) }
+    }),
+    state("at the foot its rows went from", LilKind::{ ..follows, keeps_room: true }, 24, true, room),
+    state("room kept at its foot", LilKind::{ ..lil_kind(), keeps_room: true }, 10, true, room),
+    LilState::{
+      ..state("room kept at its foot as rows go from there in that change", LilKind::{ ..lil_kind(), keeps_room: true }, 10, false, fn(l) { l.sc.put(9999.0) }),
+      says: fn(l) { l.loses(55, 59) },
+    },
+    state("as tall as what it holds", LilKind::{ ..follows, hugs: true }, 24, true, fn(_) { }),
+    // (shorter than it may be, held down it by that room: the one that comes in the change the only one not made)
+    state("as tall as what it holds, room left at its foot by what was pressed", LilKind::{ ..lil_kind(), presses: 8, hugs: true }, 801, true, fn(l) {
+      l.keys.set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+      l.sc.put(9999.0)
+      l.settles()
+      l.presses(fn() { l.grows(9, 1.0) })
+    }),
+    // (one that comes in the change far under what shows, among the rows made as it was scrolled back)
+    LilState::{ ..down, name: "a row come far under what shows", kind: LilKind::{ ..down.kind, ways: true }, before: fn(l) {
+      l.sc.put(1550.0)
+      l.settles()
+      l.sc.put(1400.0)
+      l.settles()
+    }, says: fn(l) { l.comes(52, 803) } },
+    state("its rows going their ways", flips, 24, true, fn(l) { l.sc.put(1400.0) }),
+    // (rows that showed among those made for the one asked first, and those among what its foot needs)
+    state("its rows going their ways far", flips, 52, true, fn(l) { l.sc.put(1300.0) }),
+    // (those that go out of sight drawn till they have)
+    still("its rows on their ways as it is asked", flips, 24, false, fn(l) {
+      l.does(fn() { transition(fn() { l.adds(60, 62) }) })
+      l.frames(2)
+    }),
+  ]
+}
+
+///|
+/// What a state is asked first: the row it brings in sight, that row at its top, its foot, or nothing, the list laid out
+/// for what else is in that change.
+let lil_firsts : Array[String] = ["a row in sight", "a row at its top", "its foot", "nothing"]
+
+///|
+/// The moments of the layout for what is asked first at which something else is asked: as the row it brings is made (the
+/// first made, where nothing is asked), as one it needs no more is let go of (the first and the last there are), and as
+/// that row's room is told.
+let lil_whens : Array[String] = ["made", "the first let go of", "the last let go of", "made by its room"]
+
+///|
+/// When (lil_whens) and at which row that is, as `first` (lil_firsts) is asked; none where no row is made or let go of
+/// for it.
+fn LilState::moment(self : LilState, first : String, when : String) -> Option[(String, Int)] {
+  let lets_go = when.ends_with("let go of")
+  // (what the same list makes and lets go of, asked nothing else; the row that holds it goes once it is put)
+  let (came, gone) = if lets_go || first == "nothing" {
+    let l = self.asked(first, fn(_, _) { }, Option::None)
+    l.tree.dispose()
+    (l.came.v, l.gone.v)
+  } else {
+    ([], [])
+  }
+  let brought = match first {
+    "its foot" => 801
+    "nothing" => if came.is_empty() { return Option::None } else { came[0] }
+    _ => self.brings
+  }
+  guard lets_go else {
+    // (its rows reused: those come to show are first ones let go of, taken for them)
+    guard self.kind.reuses else { return Some((when, brought)) }
+    return if when == "made" && (first != "nothing" || came.contains(-1)) { Some(("taken for another", 0)) } else { Option::None }
+  }
+  let left = collections::arr_filter(gone, fn(g) { g.0 != self.kind.presses && g.0 != brought && (g.1 || first == "nothing") })
+  guard !left.is_empty() else { return Option::None }
+  Some(("let go of", left[if when.starts_with("the first") { 0 } else { left.length() - 1 }].0))
+}
+
+///|
+/// The list as it is by `state`, and asked `first` (lil_firsts) in one change, and then `later` as that is laid out, at
+/// that row (LilState::moment), or in that change itself (none). `later`: given a row that shows whole.
+fn LilState::asked(self : LilState, first : String, later : (LilList, Int) -> Unit, at : Option[(String, Int)]) -> LilList {
+  let l = lil_list(LilKind::{ ..self.kind, by_room: at is Some((when, _)) && when == "made by its room" })
+  (self.before)(l)
+  let shows = l.shows()
+  let second = shows[if shows.length() > 1 { 1 } else { 0 }].0
+  let mut near = -1
+  for k in l.keys.untracked() {
+    if second == "row-\{k}" { near = k }
+  }
+  l.place.on_sight(fn(s) { l.told.v = Some(s) })
+  let then = fn() { later(l, near) }
+  if at is Some((when, k)) { l.once.v = Some((when, k, then)) }
+  l.came.v.clear()
+  l.gone.v.clear()
+  l.does(fn() {
+    transition(fn() {
+      // (come or grown in the change too: a row at its foot, its head, a row over others that show)
+      if self.comes { l.comes(l.keys.untracked().length(), 801) }
+      l.head.set(l.head.untracked() + 30.0)
+      l.grows(33, 100.0)
+      (self.says)(l)
+      match first {
+        "its foot" => l.place.to_end(glide=false)
+        "a row at its top" => l.place.bring(self.brings)
+        "nothing" => ()
+        _ => l.place.bring_in_view(self.brings)
+      }
+      if at is Option::None { then() }
+    })
+  })
+  // (asked nothing then, it is told what it has in sight as that change is, before it is laid out: where one waits for
+  // its key from that layout on, it is told no more than the list that was asked it in the change)
+  let as_said = l.told.v
+  l.frames(1)
+  if l.place.asking() && l.told.v == as_said { l.told.v = Option::None }
+  l
+}
+
+///|
+/// What it was last told to have in sight; where that was elsewhere (a row come over what shows is told of before the
+/// list is moved by it, by its rows as they are counted then, those never made too), no more than so.
+fn LilList::sight(self : LilList) -> String {
+  guard self.told.v is Some(s) else { return "nothing" }
+  guard (s.from_top - self.at()).abs() < 0.5 else { return "what it had elsewhere" }
+  let whole = match s.whole {
+    Some(k) => "\{k}"
+    Option::None => "none"
+  }
+  "\{s.first} from \{s.into.round()} to \{s.last}, \{whole} whole, at its foot \{s.at_foot}, that seen \{s.foot_whole}"
+}
+
+///|
+test "list ask in its layout: what is asked in it is as if asked in the change that did the rest, the list held as it was" {
+  // (of each state and moment, how many lists differ, and the first of them, as it first does)
+  let bad : Array[(String, Int, String)] = []
+  let laters : Array[(String, (LilList, Int) -> Unit)] = [
+    ("one that shows", fn(l, near) { l.place.bring_in_view(near) }),
+    ("one further up", fn(l, _) { l.place.bring_in_view(19) }),
+    ("one not there", fn(l, _) { l.place.bring(700) }),
+    ("one not there, in sight", fn(l, _) { l.place.bring_in_view(700) }),
+    ("its foot", fn(l, _) { l.place.to_end(glide=false) }),
+    ("the one that comes", fn(l, _) { l.place.bring_in_view(801) }),
+    ("held there, one not there", fn(l, _) {
+      l.sc.holds_here()
+      l.place.bring(700)
+    }),
+    ("held there, one that shows", fn(l, near) {
+      l.sc.holds_here()
+      l.place.bring_in_view(near)
+    }),
+  ]
+  for state in lil_states() {
+    for first in lil_firsts {
+      if first == "its foot" && !state.comes { continue }
+      // (where none is let go of for it, as with too few rows to fill it, that is no moment)
+      let moments : Array[(String, (String, Int))] = []
+      for when in lil_whens {
+        if state.moment(first, when) is Some(at) { moments.push((when, at)) }
+      }
+      for later in laters {
+        if later.0 == "the one that comes" && !state.comes { continue }
+        // (at the foot its next limit has it follow only from that layout on: nothing to hold it at in the change)
+        if later.0.starts_with("held there") && state.name.starts_with("held by a limit") { continue }
+        // (put past its end and asked nothing, it goes on to where its foot is by then first: brought from there)
+        if later.0.ends_with("one that shows") && first == "nothing" && state.name == "put past its end" { continue }
+        // (the list asked in the change itself, what the others are held to)
+        let lists = [state.asked(first, later.1, Option::None)]
+        for m in moments {
+          lists.push(state.asked(first, later.1, Some(m.1)))
+        }
+        let plain = lists[0]
+        let said = collections::arr_makei(lists.length(), fn(_) { false })
+        let alike = fn(when : String) {
+          let b = plain.shows()
+          for n in 1..<lists.length() {
+            if said[n] { continue }
+            let l = lists[n]
+            let a = l.shows()
+            let mut same = a.length() == b.length() && l.place.asking() == plain.place.asking() && l.sc.follows_now() == plain.sc.follows_now()
+            // (what is typed in is there still)
+            same = same && l.typed_in() == plain.typed_in() && l.sight() == plain.sight()
+            if same {
+              for i, r in a {
+                if r.0 != b[i].0 || (r.1 - b[i].1).abs() > 0.5 { same = false }
+              }
+            }
+            if l.once.v is Some(_) || !same {
+              said[n] = true
+              let of = "\{state.name}, \{moments[n - 1].0}"
+              let mut i = 0
+              while i < bad.length() && bad[i].0 != of {
+                i = i + 1
+              }
+              if i < bad.length() {
+                bad[i] = (of, bad[i].1 + 1, bad[i].2)
+              } else {
+                bad.push((of, 1, "\{first} and then (\{moments[n - 1].1.1}) \{later.0}, \{when}: at \{l.at()}, not \{plain.at()}; asking \{l.place.asking()}, not \{plain.place.asking()}; follows \{l.sc.follows_now()}, not \{plain.sc.follows_now()}; the focus there \{l.typed_in()}, not \{plain.typed_in()}; told \{l.sight()}, not \{plain.sight()}; come to it \{l.once.v is Option::None}"))
+              }
+            }
+          }
+        }
+        alike("in that frame")
+        // (what holds the list, while it does: the first row that shows grown)
+        let top = plain.shows()[0].0
+        let steps : Array[(String, (LilList) -> Unit, Bool)] = [
+          ("a row over the rest grown since", fn(x) {
+            for k in x.keys.untracked() {
+              if top == "row-\{k}" { x.grows(k, 130.0) }
+            }
+          }, false),
+          ("at rest", fn(_) { }, true),
+          ("its last grown since", fn(x) { x.grows(59, 640.0) }, true),
+          ("a row come at its foot since", fn(x) { x.adds(802, 803) }, true),
+          ("the one waited for come since", fn(x) { x.comes(collections::int_min(20, x.keys.untracked().length()), 700) }, true),
+        ]
+        for step in steps {
+          for x in lists {
+            x.does(fn() { transition(fn() { (step.1)(x) }) })
+            if step.2 { x.settles() } else { x.frames(1) }
+          }
+          alike(step.0)
+        }
+        for x in lists { x.tree.dispose() }
+      }
+    }
+  }
+  let of = collections::arr_map(bad, fn(b) { "\{b.0}: \{b.1}, \{b.2}" })
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + of.join(" || "))
+}
+
+///|
+test "list ask in its layout: one that stands over it has what is in sight told once, all of it made" {
+  // At any row the ask brings, or that comes where the list stands, `few` made a frame or all in one (0): told in none of
+  // those frames but the last, and there only where it is not what was told before.
+  let bad : Array[String] = []
+  let asks : Array[(String, (LilList) -> Unit)] = [
+    ("in sight", fn(l) { l.place.bring_in_view(24) }),
+    ("at its top", fn(l) { l.place.bring(24) }),
+    ("in the middle", fn(l) { l.place.centre(24) }),
+    ("its foot", fn(l) { l.place.to_end(glide=false) }),
+    ("rows come", fn(l) { for k in 100..<103 { l.comes(14, k) } }),
+  ]
+  let laters : Array[(String, (LilList) -> Unit)] = [
+    ("nothing", fn(_) { }),
+    ("put near its top", fn(l) { l.sc.put(121.0) }),
+    ("put where it is", fn(l) { l.sc.put(l.at()) }),
+    ("another row", fn(l) { l.place.bring(3) }),
+  ]
+  for few in [0, 1, 2] {
+    for ask in asks {
+      let asked = fn(at : Option[(String, Int)], later : (LilList) -> Unit) {
+        let l = lil_list(lil_kind())
+        l.sc.put(440.0)
+        l.settles()
+        let told : Array[Sight[Int]] = []
+        l.place.on_sight(fn(s) { told.push(s) })
+        l.frames(1)
+        l.came.v.clear()
+        l.gone.v.clear()
+        if at is Some((when, k)) { l.once.v = Some((when, k, fn() { later(l) })) }
+        let does = fn() {
+          l.does(fn() { (ask.1)(l) })
+          // (rows come: told as that change ends too)
+          while told.length() > 1 { told.remove(0) |> ignore }
+        }
+        // (a change of its keys fills the list there and then, in the time that frame has)
+        if few > 0 && ask.0 == "rows come" {
+          l.few_a_frame(most=few, first=does)
+        } else {
+          does()
+          if few > 0 { l.few_a_frame(most=few) } else { l.frames(1) }
+        }
+        l.settles()
+        (l, told)
+      }
+      let (plain, _) = asked(Option::None, fn(_) { })
+      let moments : Array[(String, Int)] = []
+      for i, k in plain.came.v {
+        moments.push(("made", k))
+        // (as those of the last frame are told that, frames on, the ask is done: what comes then is not over it)
+        if few == 0 || i < plain.came.v.length() - few { moments.push(("told where it is", k)) }
+      }
+      for g in plain.gone.v { moments.push(("let go of", g.0)) }
+      plain.tree.dispose()
+      for later in laters {
+        for m in moments {
+          let (l, told) = asked(Some(m), later.1)
+          let sights = collections::arr_map(told, fn(s) { "\{s.first} from \{s.into.round()} to \{s.last}, \{match s.whole { Some(k) => k, None => -1 }} whole" })
+          let now = l.place.sight_live()
+          let times = if now == Some(told[0]) { 1 } else { 2 }
+          if l.once.v is Some(_) || told.length() != times || Some(told[told.length() - 1]) != now {
+            bad.push("few a frame \{few}, \{ask.0}, then \{later.0} as row \{m.1} is \{m.0}: at \{l.at()}, told \{sights.join("; ")}")
+          }
+          l.tree.dispose()
+        }
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: one that stands over it as a row is let go of leaves the list held by the field typed in" {
+  // The list at a foot it follows, a field in row 57 with the focus: rows come after it leave it where it is. Its foot
+  // asked as they come would let go of all it shows, that row among them. (Made with time for one a frame: the last of
+  // them first.)
+  for at in [("made", 60), ("made", 69), ("let go of", 50), ("let go of", 51), ("let go of", 53), ("let go of", 56), ("let go of", 58)] {
+    let l = lil_list(LilKind::{ ..lil_kind(), follows: true, presses: 57 })
+    l.focuses()
+    l.settles()
+    l.once.v = Some((at.0, at.1, fn() { l.place.bring(999) }))
+    l.does(fn() {
+      l.adds(60, 70)
+      l.place.to_end(glide=false)
+    })
+    for when in ["in that frame", "rows come after it since"] {
+      if when == "rows come after it since" {
+        l.does(fn() { l.adds(70, 75) })
+        l.settles()
+      } else if at.1 == 69 {
+        l.few_a_frame()
+      } else {
+        l.frames(1)
+      }
+      debug_assert(l.once.v is Option::None && l.at() == lil_foot && l.typed_in() && l.amiss() == "", "\{at.1} \{at.0}, \{when}: at \{l.at()}, not \{lil_foot}, the focus there \{l.typed_in()}; \{l.amiss()}")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask in its layout: at a foot it follows, one that holds it there as rows come and asks for another leaves it where it was" {
+  // Nothing asked of it till then: it was being laid out at the foot under the rows that come, 440 further down. One of
+  // them, or one that goes out of sight there, holds it where it is, and asks for one not there or one in sight there.
+  for at in [("made", 60), ("made", 69), ("let go of", 50), ("let go of", 58)] {
+    for asks in [(999, false), (999, true), (55, true), (59, true)] {
+      let (k, in_view) = asks
+      let l = lil_list(LilKind::{ ..lil_kind(), follows: true })
+      l.once.v = Some((at.0, at.1, fn() {
+        l.sc.holds_here()
+        if in_view { l.place.bring_in_view(k) } else { l.place.bring(k) }
+      }))
+      l.does(fn() { l.adds(60, 70) })
+      for when in ["in that frame", "at rest"] {
+        if when == "at rest" { l.settles() } else { l.frames(1) }
+        debug_assert(l.once.v is Option::None && l.at() == lil_foot && l.amiss() == "" && l.place.asking() == (k == 999), "\{at.1} \{at.0}, row \{k} asked, in sight \{in_view}, \{when}: at \{l.at()}, not \{lil_foot}; \{l.amiss()}")
+      }
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask in its layout: one that stands over it leaves the room kept at its foot to go as the pointer leaves, or as it is scrolled" {
+  // Rows gone from its foot with the pointer over it leave their room under it (View::scrolls_window's
+  // `keeps_foot_room`), so what is under the pointer stays, till that goes. A row asked in between takes the list from
+  // there, one asked as that is laid out leaves it.
+  for how in ["the pointer gone", "scrolled"] {
+    let l = lil_list(LilKind::{ ..lil_kind(), keeps_room: true })
+    l.sc.put(9999.0)
+    l.settles()
+    l.tree.pointer_is(100.0, 200.0)
+    l.does(fn() { l.loses(55, 59) })
+    l.frames(1)
+    l.once.v = Some(("made", 24, fn() { l.place.bring(999) }))
+    l.does(fn() { l.place.bring(24) })
+    l.frames(1)
+    debug_assert(l.once.v is Option::None && l.at() == lil_foot, "\{how}: at \{l.at()} by then, not \{lil_foot}")
+    if how == "scrolled" { l.tree.wheel_at(100.0, 200.0, 0.0, -2.0, 0, l.now) |> ignore } else { l.tree.pointer_is(100.0, 700.0) }
+    l.settles()
+    debug_assert(l.at() == lil_foot - 5.0 * 44.0, "\{how}: at \{l.at()} since, not at its rows' foot")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask in its layout: one that stands over it as a row is let go of leaves what was pressed held where it is" {
+  // Row 34 held as a row over it grows, for as long as that takes; row 10 asked in sight then would let go of all it
+  // shows, that row among them.
+  for at in [("made", 10), ("let go of", 33), ("let go of", 36), ("let go of", 40)] {
+    let l = lil_list(LilKind::{ ..lil_kind(), presses: 34 })
+    l.sc.put(1400.0)
+    l.settles()
+    guard l.button.v is Some(b) else { panic("no button") }
+    l.does(fn() { b.hold_position(fn() { l.grows(32, 104.0) }) })
+    l.frames(2)
+    l.once.v = Some((at.0, at.1, fn() { l.place.bring(999) }))
+    l.does(fn() { l.place.bring_in_view(10) })
+    for step in [("in that frame", 1460.0), ("grown again since", 1560.0), ("at rest", 1560.0)] {
+      match step.0 {
+        "in that frame" => l.frames(1)
+        "at rest" => l.settles()
+        _ => {
+          l.does(fn() { l.grows(32, 204.0) })
+          l.frames(1)
+        }
+      }
+      debug_assert(l.once.v is Option::None && (l.at() - step.1).abs() < 0.001, "\{at.1} \{at.0}, \{step.0}: at \{l.at()}, not \{step.1}")
+    }
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask in its layout: one that stands over it leaves what shows where it is as its head grows in that layout" {
+  // Its head 100 tall, 30 more as a row is made for the one asked first: what shows starting in that head, or at its
+  // very top, is there still; what starts in a row goes with that.
+  for at in [(0.0, 0.0), (50.0, 50.0), (99.0, 99.0), (100.0, 130.0), (120.0, 150.0), (1400.0, 1430.0)] {
+    for in_layout in [false, true] {
+      let l = lil_list(lil_kind())
+      l.head.set(100.0)
+      l.settles()
+      l.sc.put(at.0)
+      l.settles()
+      let later = fn() {
+        l.head.set(130.0)
+        l.place.bring(999)
+      }
+      if in_layout { l.once.v = Some(("made", 50, later)) }
+      l.does(fn() {
+        l.place.bring(50)
+        if !in_layout { later() }
+      })
+      for when in ["in that frame", "at rest"] {
+        if when == "at rest" { l.settles() } else { l.frames(1) }
+        debug_assert(l.once.v is Option::None && l.at() == at.1, "from \{at.0}, in its layout \{in_layout}, \{when}: at \{l.at()}, not \{at.1}")
+      }
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask in its layout: what the row that held the list says as it goes, the list put elsewhere by then, stands over that" {
+  // The row with the field typed in, or the one pressed, is there till the list is put by what was asked, and goes then.
+  let bad : Array[String] = []
+  let asks : Array[(String, (LilList) -> Unit)] = [
+    ("bring", fn(l) { l.place.bring(10) }),
+    ("bring_in_view", fn(l) { l.place.bring_in_view(10) }),
+    ("centre", fn(l) { l.place.centre(10) }),
+    ("put", fn(l) { l.sc.put(440.0) }),
+  ]
+  for typed in [true, false] {
+    for ask in asks {
+      for later in lil_later() {
+        let k = if typed { 57 } else { 34 }
+        let what = "\{if typed { "typed in" } else { "pressed" }}, \{ask.0}: \{later.0}"
+        let l = lil_list(LilKind::{ ..lil_kind(), follows: typed, presses: k })
+        if typed {
+          l.focuses()
+        } else {
+          l.sc.put(1400.0)
+          l.settles()
+          l.presses(fn() { })
+        }
+        let from = signals::ref_new(-1.0)
+        l.once.v = Some(("let go of", k, fn() {
+          from.v = l.at()
+          (later.1)(l)
+        }))
+        l.does(fn() { (ask.1)(l) })
+        l.frames(1)
+        let there = if ask.0 == "centre" { 262.0 } else { 440.0 }
+        if from.v != there { bad.push("\{what}: the list at \{from.v} as it goes, not \{there}") }
+        let want = (later.2)(there)
+        if l.sc.glides_till() is Option::None && ((l.at() - want).abs() > 0.5 || l.amiss() != "") {
+          bad.push("\{what}: at \{l.at()} in that frame, not \{want}; \{l.amiss()}")
+        }
+        l.settles()
+        let waits = later.0 == "bring of a row not there"
+        if (l.at() - want).abs() > 0.5 || l.place.asking() != waits || l.amiss() != "" {
+          bad.push("\{what}: at \{l.at()} at rest, not \{want}, asking \{l.place.asking()}; \{l.amiss()}")
+        }
+        l.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask: a limit said after the list is asked for a row stands, one said before goes as the list moves for it" {
+  // Row 60 come at a foot the list is off, and asked: at its foot by that, which it follows from there no further than
+  // that row's top, where a limit says so.
+  for in_view in [false, true] {
+    for when in ["said before", "said after", "said as that row is made"] {
+      let l = lil_list(LilKind::{ ..lil_kind(), follows: true })
+      l.sc.put(1400.0)
+      l.settles()
+      let limit = fn() { l.place.follow_from(Some(60)) }
+      if when == "said as that row is made" { l.once.v = Some(("made", 60, limit)) }
+      l.does(fn() {
+        l.adds(60, 61)
+        if when == "said before" { limit() }
+        if in_view { l.place.bring_in_view(60) } else { l.place.bring(60) }
+        if when == "said after" { limit() }
+      })
+      l.settles()
+      let there = l.at()
+      l.does(fn() { l.adds(61, 81) })
+      l.settles()
+      let want = if when == "said before" { lil_foot + 21.0 * 44.0 } else { 60.0 * 44.0 }
+      debug_assert(l.once.v is Option::None && there == lil_foot + 44.0 && l.at() == want, "asked in sight \{in_view}, a limit \{when}: at \{there}, then \{l.at()}, not \{want}")
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask: held no more by what was pressed in a row let go of for it, or put by for another key" {
+  // A row pressed in holds the list where that is for as long as what the press set off takes. One asked meanwhile, too
+  // far for that row to show: there from then on, however its rows come out taller since.
+  for reuses in [false, true] {
+    for k in 1..=9 {
+      let l = lil_list(LilKind::{ ..lil_kind(), reuses, presses: k })
+      l.presses(fn() { l.grows(k - 1, 60.0) })
+      l.does(fn() { l.place.bring(40) })
+      for step in ["in that frame", "a row it shows grown", "at rest"] {
+        if step == "a row it shows grown" { l.does(fn() { l.grows(42, 60.0) }) }
+        if step == "at rest" { l.settles() } else { l.frames(1) }
+        debug_assert(l.at() == 1776.0 && l.shows()[0].0 == "row-40", "reused \{reuses}, \{k} pressed, \{step}: at \{l.at()}, not 1776, \{l.shows()[0].0} at its top")
+      }
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask: the room under its rows for what was pressed goes in the frame that puts the list elsewhere" {
+  // Row 58, or the heading of its last rows, pressed and what is under it shorter by 220: held where it was by as much
+  // room under the last row, for as long as what the press set off takes. Asked for one far from there meanwhile, the
+  // list goes no further than its rows from that frame on.
+  for asks in [(false, "bring_in_view"), (true, "bring_in_view"), (true, "bring"), (true, "centre")] {
+    let (heading, ask) = asks
+    let l = lil_list(LilKind::{ ..lil_kind(), presses: if heading { 50 } else { 58 }, sections: heading })
+    if !heading { l.grows(59, 264.0) }
+    l.sc.put(9999.0)
+    l.settles()
+    let was = l.at()
+    l.presses(fn() { if heading { l.loses(55, 59) } else { l.grows(59, 44.0) } })
+    debug_assert(l.at() == was && l.sc.most() == was, "\{ask}, a heading \{heading}: at \{l.at()} of \{l.sc.most()} by then, not \{was}")
+    l.does(fn() {
+      match ask {
+        "bring" => l.place.bring(12)
+        "centre" => l.place.centre(12)
+        _ => l.place.bring_in_view(12)
+      }
+    })
+    l.frames(1)
+    debug_assert(l.sc.most() == was - 220.0, "\{ask}, a heading \{heading}: at \{l.at()} of \{l.sc.most()} since, not of \{was - 220.0}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask: put where it is asked to be, the list is held there by nothing that held it before" {
+  // What holds a list where it is, whatever changes at its foot or over what shows, goes as its scroll is put by what is
+  // asked of it: at its foot since, it follows that as one never held.
+  let follows = LilKind::{ ..lil_kind(), follows: true }
+  let ways = LilKind::{ ..follows, ways: true }
+  let ends = fn(l : LilList) { l.sc.put(9999.0) }
+  let one = fn(l : LilList) { l.place.bring(5) }
+  let seen = fn(l : LilList) { l.place.bring_in_view(5) }
+  // (as others come on their ways in the same change, let go of as they show no more: where it goes found again)
+  let seen_so = fn(l : LilList) {
+    transition(fn() { l.adds(60, 62) })
+    l.place.bring_in_view(5)
+  }
+  let nothing = fn(_ : LilList) { }
+  let holds = fn(l : LilList) { l.does(fn() { l.sc.holds_here() }) }
+  let taller = fn(l : LilList) { l.grows(59, 200.0) }
+  let limits = fn(l : LilList) {
+    l.does(fn() {
+      l.grows(59, 600.0)
+      l.place.follow_from(Some(59))
+    })
+  }
+  let much_taller = fn(l : LilList) { l.grows(59, 700.0) }
+  let pressed = LilKind::{ ..lil_kind(), presses: 58 }
+  let leaves = fn(l : LilList) {
+    l.does(fn() { l.grows(59, 300.0) })
+    ends(l)
+    l.settles()
+    l.presses(fn() { l.grows(59, 44.0) })
+  }
+  let section = LilKind::{ ..lil_kind(), presses: 50, sections: true }
+  let folds = fn(l : LilList) {
+    ends(l)
+    l.settles()
+    l.presses(fn() { l.loses(51, 58) })
+  }
+  // (what holds it; how it is made and held; what it is asked, one a frame, and what changes then; and where that
+  // leaves it, asked nothing and asked)
+  let cases : Array[(String, LilKind, (LilList) -> Unit, Array[(LilList) -> Unit], (LilList) -> Unit, Double, Double)] = [
+    ("the app's hold, its foot asked", follows, holds, [fn(l) { l.place.to_end(glide=false) }], taller, 2240.0, 2396.0),
+    ("the app's hold, a row asked", follows, holds, [one, ends], taller, 2240.0, 2396.0),
+    ("the app's hold, a row asked in sight", follows, holds, [seen], taller, 2240.0, 220.0),
+    ("the app's hold, a row asked in sight and its foot", follows, holds, [seen, ends], taller, 2240.0, 2396.0),
+    ("the app's hold, a row asked in sight as others come", ways, holds, [seen_so], nothing, 2240.0, 220.0),
+    ("a field, its foot asked", LilKind::{ ..follows, presses: 57 }, fn(l) { l.focuses() }, [fn(l) { l.place.to_end(glide=false) }], fn(l) { l.adds(60, 62) }, 2240.0, 2328.0),
+    ("a limit, a row asked in sight", follows, limits, [seen, ends], much_taller, 2596.0, 2896.0),
+    ("a limit, a row asked in sight as others come", ways, limits, [seen_so, ends], much_taller, 2596.0, 2984.0),
+    ("a section pressed in, a row asked", LilKind::{ ..section, presses: 30 }, fn(l) {
+      l.sc.put(1400.0)
+      l.settles()
+      l.presses(fn() { l.loses(31, 32) })
+    }, [fn(l) { l.place.bring(12) }], fn(l) { l.grows(13, 100.0) }, 1356.0, 528.0),
+    ("a row pressed in, a row asked in sight", pressed, leaves, [seen, ends], nothing, 2496.0, 2240.0),
+    ("a row pressed in, a row asked in sight as others come", LilKind::{ ..pressed, ways: true }, leaves, [seen_so, ends], nothing, 2496.0, 2328.0),
+    ("a section pressed in, a row and its foot", section, folds, [one, ends], nothing, 2240.0, 1888.0),
+    ("a section pressed in, a row in sight and its foot", section, folds, [seen, ends], nothing, 2240.0, 1888.0),
+    ("a section pressed in, a row in sight as others come and its foot", LilKind::{ ..section, ways: true }, folds, [seen_so, ends], nothing, 2240.0, 1976.0),
+  ]
+  let bad : Array[String] = []
+  for c in cases {
+    for asked in [false, true] {
+      let l = lil_list(c.1)
+      (c.2)(l)
+      l.frames(1)
+      if asked {
+        for ask in c.3 {
+          l.does(fn() { ask(l) })
+          l.frames(1)
+        }
+      }
+      l.does(fn() { (c.4)(l) })
+      l.settles()
+      let there = if asked { c.6 } else { c.5 }
+      if (l.at() - there).abs() > 0.5 { bad.push("\{c.0}, asked \{asked}: at \{l.at()}, not \{there}") }
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask: gliding to a row asked in sight, the list follows its foot no more" {
+  // Held short of its foot by a limit it is following that still (Scroll::follows_now); asked to show a row, it is not.
+  // (row 59 in all but 20 of what shows, one come after it made there)
+  for others in ["never", "in that change", "as one of that is made"] {
+    let l = lil_list(LilKind::{ ..lil_kind(), follows: true, ways: others == "in that change" })
+    l.does(fn() {
+      l.grows(59, 380.0)
+      l.adds(60, 61)
+      l.place.follow_from(Some(59))
+    })
+    l.settles()
+    let was = l.sc.follows_now()
+    if others == "as one of that is made" { l.once.v = Some(("made", 500, fn() { l.adds(61, 63) })) }
+    l.does(fn() {
+      if others == "in that change" { transition(fn() { l.adds(61, 63) }) }
+      if others == "as one of that is made" { l.comes(60, 500) }
+      l.place.bring_in_view(55, glide=true)
+    })
+    l.frames(1)
+    debug_assert(was && l.once.v is Option::None && !l.sc.follows_now() && l.sc.glides_till() is Some(_), "others come \{others}: followed \{was}, follows \{l.sc.follows_now()}, at \{l.at()}, gliding \{l.sc.glides_till() is Some(_)}, made \{l.once.v is Option::None}")
+    l.settles()
+    debug_assert(l.at() == 2420.0, "others come \{others}: at \{l.at()}, not 2420")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask: its foot asked as a row comes there, what shows goes on from where it was" {
+  // Rows that go their ways (View::scrolls_window's `flips`), the list off the foot it follows: from where they were
+  // drawn up to where they are at that foot, never from elsewhere or back.
+  let l = lil_list(LilKind::{ ..lil_kind(), follows: true, flips: true })
+  l.does(fn() { l.sc.put(2000.0) })
+  l.settles()
+  let mut was = l.row_at(51)
+  debug_assert(was == 244.0, "at \{was} before")
+  l.does(fn() {
+    transition(fn() {
+      l.adds(60, 61)
+      l.place.to_end(glide=false)
+    })
+  })
+  for n in 0..<12 {
+    l.frames(1)
+    let y = l.row_at(51)
+    debug_assert(y <= was + 0.001 && was - y < (if n == 0 { 10.0 } else { 44.0 }), "frame \{n}: at \{y}, from \{was}")
+    was = y
+  }
+  l.settles()
+  debug_assert(l.row_at(51) == -40.0, "at \{l.row_at(51)} at rest")
+  l.tree.dispose()
+}
+
+///|
+test "list ask: as rows come where it shows, one asked near its foot rests there, by how tall those are" {
+  // Six come on their ways where the list shows, off the foot it follows, and a row far under them is asked, 40 or 44
+  // over that foot with all six come. Let go of for it, they are as tall as they are at once: the list is not at its
+  // foot then, and stays where it was asked to be.
+  for asks in [("at its top", 2464.0, fn(l : LilList) { l.place.bring(50) }), ("in sight", 2460.0, fn(l : LilList) { l.place.bring_in_view(58) })] {
+    let (what, at, ask) = asks
+    for since in [0, 4] {
+      let l = lil_list(LilKind::{ ..lil_kind(), follows: true, ways: true })
+      l.does(fn() { l.sc.put(440.0) })
+      l.settles()
+      l.does(fn() {
+        transition(fn() { for i in 0..<6 { l.comes(12, 700 + i) } })
+        if since == 0 { ask(l) }
+      })
+      if since > 0 {
+        l.frames(since)
+        l.does(fn() { ask(l) })
+      }
+      for n in 0..<4 {
+        if n == 3 { l.settles() } else { l.frames(1) }
+        debug_assert(l.at() == at, "\{what}, \{since} frames on, frame \{n}: at \{l.at()}, not \{at}")
+      }
+      l.tree.dispose()
+    }
+  }
+  // (one kept made all the same, the focus in it, goes on with its way meanwhile, and the list back there counts on that:
+  // a row asked in sight under it has its foot at the list's from that frame, not over it by what is still to come)
+  let l = lil_list(LilKind::{ ..lil_kind(), ways: true, kept: true, presses: 700 })
+  l.does(fn() { transition(fn() { l.comes(3, 700) }) })
+  l.frames(2)
+  l.focuses()
+  l.does(fn() { l.place.bring(40) })
+  l.frames(1)
+  l.does(fn() { l.sc.put(0.0) })
+  l.frames(1)
+  let y = l.row_at(3)
+  debug_assert(y > 132.0 && y < 176.0, "the row under the one kept at \{y}")
+  l.does(fn() { l.place.bring_in_view(8) })
+  for n in 0..<3 {
+    l.frames(1)
+    let foot = l.row_at(8) + 44.0
+    debug_assert((foot - 400.0).abs() < 0.01, "frame \{n}: its foot at \{foot}, the row under the one kept at \{l.row_at(3)}")
+  }
+  l.tree.dispose()
+}
+
+///|
+test "list ask: a row brought to its top is there from that frame, though others over it are on their ways" {
+  // Row 700 come at its top a few frames before, or row 5 gone: one on its way in is let go of as it shows no more and
+  // is there, one on its way out goes on. One kept made, or that has the focus, is a row like any: what is kept goes on
+  // with its way, the row brought coming up to the top with that and never past it.
+  let row = LilKind::{ ..lil_kind(), ways: true }
+  for kind in [("come", row), ("come, the focus in it", LilKind::{ ..row, presses: 700 }), ("gone", row), ("come, kept", LilKind::{ ..row, kept: true }), ("come, a heading", LilKind::{ ..row, sections: true, heads: fn(k) { k >= 700 } })] {
+    let l = lil_list(kind.1)
+    l.does(fn() { transition(fn() { if kind.0 == "gone" { l.loses(5, 5) } else { l.comes(3, 700) } }) })
+    l.frames(4)
+    if kind.1.presses == 700 { l.focuses() }
+    l.does(fn() { l.place.bring(40) })
+    let mut was = 44.0
+    for n in 0..<10 {
+      if n == 9 { l.settles() } else { l.frames(1) }
+      let y = l.row_at(40)
+      let kept = n < 9 && (kind.1.kept || kind.1.sections)
+      debug_assert(if kept { y <= was + 0.001 && y >= -0.001 } else { y.abs() < 0.001 }, "\{kind.0}, frame \{n}: at \{y}, from \{was}")
+      was = y
+    }
+    debug_assert(l.at() == (if kind.0 == "gone" { 1716.0 } else { 1804.0 }), "\{kind.0}: at \{l.at()} at rest")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list ask: rows on their ways in are made, and kept, no longer than they show" {
+  // Twenty come at the foot it follows as row 5 is asked at its top: the ten it shows there are made, none of those that
+  // come. One come where it shows, scrolled off by the wheel: let go of in that frame.
+  let l = lil_list(LilKind::{ ..lil_kind(), follows: true, ways: true })
+  let was = l.now_ms.v
+  l.does(fn() {
+    transition(fn() { l.adds(800, 820) })
+    l.place.bring(5)
+  })
+  l.frames(1)
+  debug_assert((l.now_ms.v - was) / 5.0 == 10.0 && l.row_at(5) == 0.0, "\{(l.now_ms.v - was) / 5.0} rows made, row 5 at \{l.row_at(5)}")
+  l.tree.dispose()
+  let l = lil_list(LilKind::{ ..lil_kind(), ways: true })
+  l.does(fn() { transition(fn() { l.comes(3, 700) }) })
+  l.frames(2)
+  l.once.v = Some(("let go of", 700, fn() { }))
+  l.tree.wheel_at(100.0, 200.0, 0.0, 1500.0, 0, l.now)
+  l.frames(1)
+  debug_assert(l.once.v is Option::None && l.at() == 1500.0, "there still, the list at \{l.at()}")
+  l.tree.dispose()
+}
+
+///|
+test "list ask in its layout: made shorter on a way, one that stands over it leaves what the list loses drawn till that ends" {
+  // The list 400 tall, then 300, drawn as tall as it was till 200 ms on (View::ground_drawn): of the rows it shows at
+  // its top the last are under its new box, of those at a foot it follows the first are over it. Its other end asked,
+  // and then one not there: in one change, or as that is laid out; with the list made shorter, or a frame after. Its
+  // rows there made for that the first time, or seen before.
+  for at in [(false, false), (true, false), (false, true), (true, true)] {
+    let (foot, seen) = at
+    for when in ["said in one", "in its layout", "a frame after", "as one is made where it shows"] {
+      let l = lil_list(LilKind::{ ..lil_kind(), follows: foot, under: 200.0 })
+      if seen {
+        for to_end in [!foot, foot] {
+          if to_end { l.place.to_end(glide=false) } else { l.place.bring(0) }
+          l.settles()
+        }
+      }
+      guard l.sc.host is Some(list) else { panic("no list") }
+      let ends = signals::signal(-1.0)
+      let past = signals::signal(0.0)
+      list.carried_by(fn() { ends.get() })
+      list.ground_drawn(.By(fn() { GroundShape::{ ..ground_as_laid, dy: if foot { -past.get() } else { 0.0 }, dh: past.get() } }))
+      let later = fn() { l.place.bring(999) }
+      let asks = fn() {
+        if when == "as one is made where it shows" {
+          // (one that shows asked in sight, by a list shorter than it is: another put by there for its key)
+          l.comes(if foot { 55 } else { 3 }, 500, for_it=true)
+          l.once.v = Some(("made", 500, later))
+          l.place.bring_in_view(if foot { 51 } else { 8 })
+          return
+        }
+        if when != "said in one" { l.once.v = Some(("made", if foot { 3 } else { 57 }, later)) }
+        if foot { l.place.bring(0) } else { l.place.to_end(glide=false) }
+        if when == "said in one" { later() }
+      }
+      l.does(fn() {
+        l.within.set(300.0)
+        past.set(100.0)
+        ends.set(l.now + 200.0)
+        if when != "a frame after" { asks() }
+      })
+      l.frames(1)
+      if when == "a frame after" {
+        l.does(asks)
+        l.frames(1)
+      }
+      let drawn = fn() {
+        let out : Array[String] = []
+        l.tree.each_drawn(fn(c : Content, _, _, _) { if c.words.starts_with("row-") { out.push(c.words) } })
+        out
+      }
+      let (lost, stays) = if foot { (["row-50", "row-51", "row-52"], "row-53") } else { (["row-7", "row-8", "row-9"], "row-6") }
+      let what = "at its foot \{foot}, its other end seen \{seen}, \{when}"
+      let at = if foot { 2340.0 } else { 0.0 }
+      debug_assert(l.once.v is Option::None && l.at() == at && drawn().contains(stays), "\{what}: at \{l.at()}, not \{at}")
+      for k in lost {
+        debug_assert(drawn().contains(k), "\{what}: \{k} not drawn on the way, of " + drawn().join(" "))
+      }
+      l.now = l.now + 200.0
+      l.does(fn() { past.set(0.0) })
+      l.frames(2)
+      for k in lost {
+        debug_assert(!drawn().contains(k), "\{what}: \{k} drawn at rest, of " + drawn().join(" "))
+      }
+      l.tree.dispose()
+    }
+  }
+}
+
+///|
+test "list ask in its layout: put in it, the list is at that number as its rows are counted then, held by nothing" {
+  let bad : Array[String] = []
+  for state in lil_states() {
+    let mut some = false
+    for first in lil_firsts {
+      if first == "its foot" && !state.comes { continue }
+      for when in lil_whens {
+        // (a box made by its room puts none: LilKind's `by_room`)
+        guard when != "made by its room" && state.moment(first, when) is Some(moment) else { continue }
+        // (near its top, over the row made for what was asked first, or where it is)
+        for by in [121.0, 900.0, -1.0] {
+          // (put no elsewhere, what was pressed holds it still, or a limit: so too where one callback puts it; and made
+          // shorter, it has the field typed in in sight)
+          if by < 0.0 && (state.name.starts_with("held by") || state.name.starts_with("held as") || state.name == "as that hold ends" || state.name.starts_with("held at that foot by a field in a row, made shorter")) { continue }
+          // (nor further than one of a few rows goes)
+          if by > 0.0 && state.brings == 801 { continue }
+          let to = signals::ref_new(by)
+          let laid_out = signals::ref_new(false)
+          let puts = fn(l : LilList, _ : Int) {
+            laid_out.v = l.place.at.list.doing is Some(_) || (first == "nothing" && l.tree.rooming >= 0)
+            if by < 0.0 { to.v = l.at() }
+            l.sc.put(to.v)
+          }
+          let l = state.asked(first, puts, Some(moment))
+          // (a row come where it shows already is made in the change itself, laid out for nothing yet)
+          if !laid_out.v {
+            l.tree.dispose()
+            continue
+          }
+          some = true
+          // (held by where what is read in a row starts: moved, in that frame, by how far down its row that is, and by
+          // what the row over that one comes out taller or shorter than counted)
+          if state.kind.reads && (l.at() - to.v).abs() < 50.0 { to.v = l.at() }
+          let what = "\{state.name}, \{first} and then, \{when} (\{moment.1}), put at \{to.v}"
+          let at = fn(when : String) {
+            if (l.at() - to.v).abs() > 0.5 || l.place.asking() || l.sc.at_foot() { bad.push("\{what}, \{when}: at \{l.at()}, asking \{l.place.asking()}, at its foot \{l.sc.at_foot()}") }
+          }
+          at("in that frame")
+          l.settles()
+          at("at rest")
+          l.does(fn() { transition(fn() { l.adds(802, 803) }) })
+          l.settles()
+          at("a row come at its foot since")
+          l.tree.dispose()
+        }
+      }
+    }
+    if !some { bad.push("\{state.name}: never put as it is laid out") }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list ask in its layout: put past its end in it, the list is at its foot, as its rows come out there" {
+  // Rows taller and shorter than counted: how far the list goes by those made for what was asked first is not how far
+  // it goes by those at its foot.
+  for state in [(0.0, false), (1400.0, false), (1400.0, true)] {
+    let l = lil_list(LilKind::{ ..lil_kind(), tall: lil_uneven })
+    l.sc.put(state.0)
+    l.settles()
+    l.once.v = Some(("made", 24, fn() { l.sc.put(9999.0) }))
+    l.does(fn() {
+      if state.1 { l.head.set(30.0) }
+      l.place.bring(24)
+    })
+    for when in ["in that frame", "at rest"] {
+      if when == "at rest" { l.settles() } else { l.frames(1) }
+      let shows = l.shows()
+      let last = shows[shows.length() - 1]
+      debug_assert(last.0 == "row-59" && (last.1 + lil_uneven(59) - 400.0).abs() < 0.5, "from \{state.0}, its head grown \{state.1}, \{when}: \{last.0} at \{last.1}, the list at \{l.at()}")
+    }
+    l.tree.dispose()
+  }
+}

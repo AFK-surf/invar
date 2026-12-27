@@ -1,0 +1,1179 @@
+import "signals"
+
+// One ListPlace given to more than one list there at once: a page on its way out as the next comes in, two side by
+// side. It is for the one given it last, whichever is laid out first: what is asked of it moves that one alone, and
+// nothing the others do by themselves (their End, a limit they are held by, what they have in sight, their going)
+// reaches that one. That one gone, it is for the one given it before that is there still, with what is asked and not
+// done yet. What is asked is of a key, whatever slices each of them draws it in.
+
+///|
+/// A list of rows 44 tall in 400, numbered from where it is said, in a tree of its own: each key one row, or as many as
+/// `slices` where that is over 0 (View::scrolls_window's `slices`), its key at `lps_more` as many `more`.
+struct LpsList {
+  tree : Tree
+  sc : Scroll
+  keys : signals::Signal[Array[Int]]
+  shows : signals::Signal[Double]
+  slices : Int
+  more : signals::Signal[Int]
+  mut now : Double
+}
+
+///|
+/// Which key of a list in slices has `more` of them than the others: the eleventh there is.
+let lps_more : Int = 10
+
+///|
+fn lps_keys(from : Int, n : Int) -> Array[Int] {
+  let ks : Array[Int] = []
+  for i in 0..<n {
+    ks.push(from + i)
+  }
+  ks
+}
+
+///|
+/// `laid`: laid out as it is made, twice, unless said not to be; `ways`: rows come and go on their ways, not at once;
+/// `heads`: every fifth key's row may be a section's heading, held over the rest while its section shows.
+fn lps_list(place : ListPlace[Int], from? : Int, n? : Int, sc? : Scroll, follows? : Bool, keeps_room? : Bool, slices~ : Int = 0, ways~ : Bool = false, laid~ : Bool = true, heads~ : Bool = false) -> LpsList {
+  let sc = sc.unwrap_or(Scroll::list())
+  let follows = follows.unwrap_or(false)
+  let keeps_room = keeps_room.unwrap_or(false)
+  let keys = signals::signal(lps_keys(from.unwrap_or(0), n.unwrap_or(60)))
+  let shows = signals::signal(400.0)
+  let more = signals::signal(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    root.box(fn(list : View) {
+      list.height(fn() { Some(shows.get()) })
+      list.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(row : View, k) {
+          row.height(44.0).words("row-\{k}")
+          if heads && k % 5 == 0 { row.sticky_section() }
+        },
+        est_by=fn() { 44.0 },
+        place=place,
+        follows=fn() { follows },
+        keeps_foot_room=keeps_room,
+        at_once=!ways,
+        slices?=if slices > 0 { Some(fn(k : Int) { if k % 100 == lps_more { slices + more.get() } else { slices } }) } else { Option::None },
+        make_slice=fn(row : View, k, b) {
+          row.height(44.0).words("row-\{k}.\{b}")
+          if heads && k % 5 == 0 && b == 0 { row.sticky_section() }
+        },
+      )
+    })
+  })
+  let l = LpsList::{ tree, sc, keys, shows, slices, more, now: 0.0 }
+  if laid { lps_frames([l], 2) }
+  l
+}
+
+///|
+/// Each laid out in the order they are, `n` frames 16 ms apart.
+fn lps_frames(lists : Array[LpsList], n : Int) -> Unit {
+  for _ in 0..<n {
+    for l in lists {
+      l.tree.advance(l.now)
+      l.tree.frame(300.0, 400.0, now=l.now)
+      l.now = l.now + 16.0
+    }
+  }
+}
+
+///|
+/// So laid out till what glides is there.
+fn lps_settle(lists : Array[LpsList]) -> Unit {
+  lps_frames(lists, 2)
+  for _ in 0..<8 {
+    for l in lists {
+      l.now = l.now + 150.0
+    }
+    lps_frames(lists, 1)
+  }
+}
+
+///|
+fn LpsList::at(self : LpsList) -> Double {
+  self.sc.at(self.tree)
+}
+
+///|
+fn LpsList::host(self : LpsList) -> View {
+  guard self.sc.host is Some(v) else { panic("scrolls in nothing") }
+  v
+}
+
+///|
+/// One of its keys pressed: what it does by itself.
+fn LpsList::key(self : LpsList, action : String) -> Unit {
+  let ok = self.sc.keyed(self.host(), self.now, action)
+  if !ok { panic("\{action} is not its own") }
+}
+
+///|
+/// Row `k` come among its keys at place `i`.
+fn LpsList::comes(self : LpsList, i : Int, k : Int) -> Unit {
+  let ks = self.keys.untracked().copy()
+  ks.insert(i, k)
+  self.keys.set(ks)
+}
+
+///|
+/// How many rows a key of it has, that has no `more`.
+fn LpsList::each(self : LpsList) -> Int {
+  if self.slices > 0 { self.slices } else { 1 }
+}
+
+///|
+/// Each row of its keys, down it: the words in it.
+fn LpsList::rows(self : LpsList) -> Array[String] {
+  let out : Array[String] = []
+  for k in self.keys.untracked() {
+    if self.slices == 0 {
+      out.push("row-\{k}")
+    } else {
+      for b in 0..<self.slices + (if k % 100 == lps_more { self.more.untracked() } else { 0 }) {
+        out.push("row-\{k}.\{b}")
+      }
+    }
+  }
+  out
+}
+
+///|
+/// What is wrong with what it shows at rest: a row of its keys missing, not at its place, or another there.
+fn LpsList::amiss(self : LpsList) -> String {
+  let drawn : Array[(String, Double)] = []
+  self.tree.each_drawn(fn(c : Content, _, y : Double, _) {
+    if c.words.starts_with("row-") && y > -44.0 + 0.5 && y < 400.0 - 0.5 {
+      drawn.push((c.words, y))
+    }
+  })
+  let at = self.at()
+  let mut out = ""
+  let mut shown = 0
+  for i, words in self.rows() {
+    let y = i.to_double() * 44.0 - at
+    if y > -44.0 + 0.5 && y < 400.0 - 0.5 {
+      shown = shown + 1
+      let mut there = false
+      for d in drawn {
+        if d.0 == words && (d.1 - y).abs() < 0.5 { there = true }
+      }
+      if !there && out == "" { out = "\{words} not at \{y}" }
+    }
+  }
+  if out == "" && drawn.length() != shown { "\{drawn.length()} rows, not \{shown}" } else { out }
+}
+
+///|
+/// How many slices each key of the list given a place first has, and of the one given it next (0: none said).
+let lps_kinds : Array[(Int, Int)] = [(0, 2), (2, 0), (2, 3), (3, 2)]
+
+///|
+/// The ways a row is asked of a place, and where a list is by each with that row its `i`th.
+fn lps_asks() -> Array[(String, (ListPlace[Int], Int) -> Unit, (Int) -> Double)] {
+  let top = fn(i : Int) { i.to_double() * 44.0 }
+  let foot = fn(i : Int) { (i + 1).to_double() * 44.0 - 400.0 }
+  [
+    ("bring", fn(p, k) { p.bring(k) }, top),
+    ("bring gliding", fn(p, k) { p.bring(k, glide=true) }, top),
+    ("bring_sought", fn(p, k) { p.bring_sought(k) }, top),
+    ("centre", fn(p, k) { p.centre(k) }, fn(i) { i.to_double() * 44.0 + 22.0 - 200.0 }),
+    ("bring_in_view", fn(p, k) { p.bring_in_view(k) }, foot),
+    ("bring_in_view gliding", fn(p, k) { p.bring_in_view(k, glide=true) }, foot),
+  ]
+}
+
+///|
+/// The foot of 60 rows 44 tall in 400.
+let lps_foot : Double = 2240.0
+
+///|
+test "list place: given to two lists there at once, what is asked moves the one given it last alone" {
+  let bad : Array[String] = []
+  let asks = lps_asks()
+  asks.push(("to_end", fn(p, _) { p.to_end(glide=false) }, fn(_) { lps_foot }))
+  asks.push(("to_end gliding", fn(p, _) { p.to_end() }, fn(_) { lps_foot }))
+  for ask in asks {
+    for older_first in [true, false] {
+      for how in ["as it is", "put elsewhere", "made shorter with it"] {
+        let place : ListPlace[Int] = ListPlace::new()
+        let older = lps_list(place)
+        let newer = lps_list(place)
+        let both = if older_first { [older, newer] } else { [newer, older] }
+        if how == "put elsewhere" {
+          older.sc.put(110.0)
+        }
+        lps_frames(both, 2)
+        let was = older.at()
+        newer.tree.event(newer.now, fn() {
+          if how == "made shorter with it" {
+            older.shows.set(360.0)
+          }
+          (ask.1)(place, 25)
+        })
+        lps_settle(both)
+        if (older.at() - was).abs() > 0.001 || (newer.at() - (ask.2)(25)).abs() > 0.5 || place.asking() {
+          bad.push("\{ask.0}, the older \{how}, laid out first \{older_first}: the older at \{older.at()}, not \{was}, the newer at \{newer.at()}, not \{(ask.2)(25)}, asking still \{place.asking()}")
+        }
+        older.tree.dispose()
+        newer.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: a row only the list given it before has is waited for till the last one has it" {
+  let bad : Array[String] = []
+  for ask in lps_asks() {
+    for older_first in [true, false] {
+      for put in [0.0, 110.0] {
+        let place : ListPlace[Int] = ListPlace::new()
+        let older = lps_list(place, from=100)
+        let newer = lps_list(place)
+        let both = if older_first { [older, newer] } else { [newer, older] }
+        older.sc.put(put)
+        lps_frames(both, 2)
+        (ask.1)(place, 125)
+        lps_settle(both)
+        if !place.asking() || older.at() != put || newer.at() != 0.0 {
+          bad.push("\{ask.0}, the older at \{put} laid out first \{older_first}: asking \{place.asking()}, the older at \{older.at()}, the newer at \{newer.at()}")
+        }
+        newer.comes(40, 125)
+        lps_settle(both)
+        if place.asking() || older.at() != put || (newer.at() - (ask.2)(40)).abs() > 0.5 {
+          bad.push("\{ask.0}, the older at \{put} laid out first \{older_first}, come: asking \{place.asking()}, the older at \{older.at()}, the newer at \{newer.at()}, not \{(ask.2)(40)}")
+        }
+        older.tree.dispose()
+        newer.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: what waits as the next list is given it is that one's from there, the one before never brought to it" {
+  let bad : Array[String] = []
+  for ask in lps_asks() {
+    for laid in [false, true] {
+      let place : ListPlace[Int] = ListPlace::new()
+      let older = lps_list(place, from=100)
+      (ask.1)(place, 25)
+      if laid { lps_settle([older]) }
+      let newer = lps_list(place)
+      older.comes(40, 25)
+      lps_settle([older, newer])
+      if older.at() != 0.0 || (newer.at() - (ask.2)(25)).abs() > 0.5 || place.asking() {
+        bad.push("\{ask.0}, laid out since \{laid}: the older at \{older.at()}, the newer at \{newer.at()}, not \{(ask.2)(25)}, asking still \{place.asking()}")
+      }
+      older.tree.dispose()
+      newer.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: what a list given it before does by its own keys is its own, and leaves what is asked asked" {
+  let bad : Array[String] = []
+  let keys = [(scroll_foot, lps_foot), (scroll_page_down, 360.0), (scroll_line_down, 40.0), (scroll_top, 0.0)]
+  for key in keys {
+    for older_first in [true, false] {
+      for how in ["at rest", "asked before", "asked after", "put before", "put after"] {
+        let place : ListPlace[Int] = ListPlace::new()
+        let older = lps_list(place)
+        let newer = lps_list(place, from=100)
+        let both = if older_first { [older, newer] } else { [newer, older] }
+        if how == "asked before" { place.bring_in_view(125) }
+        if how == "put before" { newer.sc.put(176.0) }
+        older.key(key.0)
+        if how == "asked after" { place.bring_in_view(125) }
+        if how == "put after" { newer.sc.put(176.0) }
+        lps_settle(both)
+        let want = match how { "at rest" => 0.0, "asked before" | "asked after" => 744.0, _ => 176.0 }
+        if (older.at() - key.1).abs() > 0.5 || (newer.at() - want).abs() > 0.5 || place.asking() {
+          bad.push("\{key.0}, \{how}, the older laid out first \{older_first}: the older at \{older.at()}, not \{key.1}, the newer at \{newer.at()}, not \{want}, asking still \{place.asking()}")
+        }
+        older.tree.dispose()
+        newer.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: a list's own End pressed as another is given its place is that list's still, its scroll's as it is made anew" {
+  // The next list given the place before the one pressed is laid out: each where it was sent.
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place)
+  older.key(scroll_foot)
+  let newer = lps_list(place)
+  lps_settle([newer, older])
+  debug_assert(newer.at() == 0.0 && (older.at() - lps_foot).abs() < 0.5, "pressed, then the next: at \{older.at()} and \{newer.at()}")
+  older.tree.dispose()
+  newer.tree.dispose()
+  // The one pressed gone before that: its End with it, unless the next is of the same scroll.
+  for same in [false, true] {
+    let place : ListPlace[Int] = ListPlace::new()
+    let older = lps_list(place)
+    older.key(scroll_foot)
+    older.tree.dispose()
+    let next = lps_list(place, sc=if same { older.sc } else { Scroll::list() })
+    lps_settle([next])
+    let want = if same { lps_foot } else { 0.0 }
+    debug_assert((next.at() - want).abs() < 0.5 && !place.asking(), "pressed and gone, its scroll the next's \{same}: at \{next.at()}")
+    next.tree.dispose()
+  }
+  // The next of its scroll gone before it is laid out too: its scroll's still, no other's.
+  let place : ListPlace[Int] = ListPlace::new()
+  let first = lps_list(place)
+  first.key(scroll_foot)
+  first.tree.dispose()
+  let second = lps_list(place, sc=first.sc, laid=false)
+  second.tree.dispose()
+  let third = lps_list(place)
+  lps_settle([third])
+  debug_assert(third.at() == 0.0 && !place.asking(), "pressed two lists before: at \{third.at()}, asking \{place.asking()}")
+  third.tree.dispose()
+}
+
+///|
+test "list place: the last list given it gone, it is the one's before again, with what is asked and not done yet" {
+  let bad : Array[String] = []
+  for ask in lps_asks() {
+    for when in ["done before", "asked before", "asked as it goes", "asked after"] {
+      let place : ListPlace[Int] = ListPlace::new()
+      let older = lps_list(place, from=100)
+      let newer = lps_list(place)
+      match when {
+        "done before" => {
+          (ask.1)(place, 25)
+          lps_settle([newer, older])
+        }
+        "asked before" => {
+          (ask.1)(place, 125)
+          lps_settle([newer, older])
+        }
+        "asked as it goes" => (ask.1)(place, 125)
+        _ => ()
+      }
+      newer.tree.dispose()
+      if when == "asked after" { (ask.1)(place, 125) }
+      lps_settle([older])
+      let want = if when == "done before" { 0.0 } else { (ask.2)(25) }
+      if (older.at() - want).abs() > 0.5 || place.asking() {
+        bad.push("\{ask.0}, \{when}: at \{older.at()}, not \{want}, asking still \{place.asking()}")
+      }
+      older.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: what is asked is not the one's before again where that list has been put or sent elsewhere since" {
+  // Put by its caller after it was asked, of the newer: the later of the two stands for the list it comes back to too.
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, from=100)
+  let newer = lps_list(place)
+  place.bring(125)
+  older.sc.put(300.0)
+  newer.tree.dispose()
+  lps_settle([older])
+  debug_assert(older.at() == 300.0 && !place.asking(), "put since: at \{older.at()}, asking \{place.asking()}")
+  older.tree.dispose()
+  // Moved on the newer after it was asked: gone with that.
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, from=100)
+  let newer = lps_list(place)
+  place.bring(125)
+  newer.sc.put(300.0)
+  newer.tree.dispose()
+  lps_settle([older])
+  debug_assert(older.at() == 0.0 && !place.asking(), "the newer put since: at \{older.at()}, asking \{place.asking()}")
+  older.tree.dispose()
+  // Its own End pressed after it was asked, laid out by then or not: the later stands.
+  for laid in [false, true] {
+    let place : ListPlace[Int] = ListPlace::new()
+    let older = lps_list(place, from=100)
+    let newer = lps_list(place)
+    place.bring(125)
+    older.key(scroll_foot)
+    if laid { lps_settle([older, newer]) }
+    newer.tree.dispose()
+    lps_settle([older])
+    debug_assert((older.at() - lps_foot).abs() < 0.5 && !place.asking(), "its End since, laid out \{laid}: at \{older.at()}, asking \{place.asking()}")
+    older.tree.dispose()
+  }
+}
+
+///|
+test "list place: of three lists, the last given it that is there still, whichever goes first" {
+  let bad : Array[String] = []
+  let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  for order in orders {
+    let place : ListPlace[Int] = ListPlace::new()
+    let lists = [lps_list(place), lps_list(place), lps_list(place)]
+    let there = [true, true, true]
+    for step in 0..<3 {
+      let mut last = 2
+      while !there[last] {
+        last = last - 1
+      }
+      let live : Array[LpsList] = []
+      let before : Array[Double] = []
+      for i, l in lists {
+        if there[i] {
+          live.push(l)
+        }
+        before.push(if there[i] { l.at() } else { 0.0 })
+      }
+      let row = 20 + step
+      place.bring(row)
+      lps_settle(live)
+      for i, l in lists {
+        if there[i] {
+          let want = if i == last { row.to_double() * 44.0 } else { before[i] }
+          if (l.at() - want).abs() > 0.5 {
+            bad.push("gone in the order \{order[0]} \{order[1]} \{order[2]}, \{step} of them: list \{i} at \{l.at()}, not \{want}")
+          }
+        }
+      }
+      there[order[step]] = false
+      lists[order[step]].tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), bad.join(" || "))
+}
+
+///|
+test "list place: what it has in sight, how far apart rows are and the room at its foot are the last list's" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, keeps_room=true)
+  let told : Array[Int] = []
+  place.on_sight(fn(s) { told.push(s.first) })
+  lps_settle([older])
+  let newer = lps_list(place, from=100, keeps_room=true)
+  newer.tree.event(newer.now, fn() { newer.sc.put(220.0) })
+  lps_settle([older, newer])
+  debug_assert(told[told.length() - 1] == 105, "in sight from row \{told[told.length() - 1]}")
+  let n = told.length()
+  older.tree.event(older.now, fn() { older.sc.put(440.0) })
+  lps_settle([older, newer])
+  debug_assert(told.length() == n, "told of the older's rows: \{told[told.length() - 1]}")
+  debug_assert(place.sight_now() is Some(s) && s.first == 105 && place.sight_live() is Some(s) && s.first == 105, "not the newer's now")
+  debug_assert(place.span_between(100, 102) == Some(88.0) && place.span_between(0, 2) is Option::None, "spans not the newer's")
+  // The room kept as rows leave its foot let go of: the last one's, the other's kept.
+  for l in [older, newer] {
+    l.sc.put(lps_foot - 40.0)
+  }
+  lps_settle([older, newer])
+  for l in [older, newer] {
+    let ks = l.keys.untracked()
+    l.keys.set(lps_keys(ks[0], 55))
+  }
+  lps_settle([older, newer])
+  place.release_foot_room(at_once=true)
+  lps_settle([older, newer])
+  debug_assert((newer.at() - (55.0 * 44.0 - 400.0)).abs() < 0.5, "the newer's room is there still: at \{newer.at()}")
+  debug_assert((older.at() - (lps_foot - 40.0)).abs() < 0.5, "the older's room is gone: at \{older.at()}")
+  // The newer gone, told of the older's again; both gone, as the last left it.
+  newer.tree.dispose()
+  lps_settle([older])
+  debug_assert(told[told.length() - 1] == 50, "the older's not told: \{told[told.length() - 1]}")
+  debug_assert(place.span_between(0, 2) == Some(88.0) && place.span_between(100, 102) is Option::None, "spans not the older's")
+  older.tree.dispose()
+  debug_assert(place.sight_now() is Some(s) && s.first == 50 && place.span_between(0, 2) == Some(88.0), "not as the last left it")
+}
+
+///|
+test "list place: a limit said of it is the last list's, the one before held by its own till that one goes" {
+  let grown = fn(l : LpsList, k : Int, n : Int) {
+    let ks = l.keys.untracked().copy()
+    for i in 0..<n {
+      ks.push(k + i)
+    }
+    l.keys.set(ks)
+  }
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, follows=true)
+  older.sc.keyed(older.host(), older.now, scroll_foot)
+  lps_settle([older])
+  place.follow_from(Some(55))
+  let newer = lps_list(place, from=100, follows=true)
+  newer.sc.keyed(newer.host(), newer.now, scroll_foot)
+  // The limit said before goes on with the place: none of the newer's keys, let go of by none of its rows.
+  place.follow_from(Some(158))
+  grown(older, 60, 20)
+  grown(newer, 160, 20)
+  lps_settle([older, newer])
+  debug_assert((older.at() - 55.0 * 44.0).abs() < 0.5, "the older held by its own: at \{older.at()}")
+  debug_assert((newer.at() - 58.0 * 44.0).abs() < 0.5, "the newer held by the one said last: at \{newer.at()}")
+  // Said of the place meanwhile, with the newer there, then that one gone: the older's from there.
+  place.follow_from(Some(70))
+  lps_frames([older, newer], 2)
+  debug_assert((older.at() - 55.0 * 44.0).abs() < 0.5, "the older moved by what is the newer's: at \{older.at()}")
+  newer.tree.dispose()
+  lps_settle([older])
+  grown(older, 80, 20)
+  lps_settle([older])
+  debug_assert((older.at() - 70.0 * 44.0).abs() < 0.5, "the older held by the one said last: at \{older.at()}")
+  older.tree.dispose()
+  // Said before the newer was there, and that one put elsewhere, held by it no more: the older's as it was, that one
+  // gone.
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, follows=true)
+  older.sc.keyed(older.host(), older.now, scroll_foot)
+  lps_settle([older])
+  place.follow_from(Some(55))
+  let newer = lps_list(place, follows=true)
+  newer.sc.put(300.0)
+  lps_settle([older, newer])
+  newer.tree.dispose()
+  grown(older, 60, 20)
+  lps_settle([older])
+  debug_assert((older.at() - 55.0 * 44.0).abs() < 0.5, "let go of by the newer alone: the older at \{older.at()}")
+  older.tree.dispose()
+}
+
+///|
+test "list place: two lists of one tree, one over the other, the later one moved as the one over it is made shorter" {
+  // The older laid out before the newer in the one layout there is, and the other way round.
+  for newer_over in [false, true] {
+    let place : ListPlace[Int] = ListPlace::new()
+    let scs = [Scroll::list(), Scroll::list()]
+    let shows = signals::signal(400.0)
+    let there = [signals::signal(!newer_over), signals::signal(newer_over)]
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).height(800.0)
+      for i in 0..<2 {
+        root.show(fn() { there[i].get() }, fn(page : View) {
+          page.height(fn() { Some(if i == 0 { shows.get() } else { 400.0 }) })
+          page.scrolls_window(
+            scs[i],
+            fn() { lps_keys(0, 60) },
+            fn(row : View, _) { row.height(44.0) },
+            est_by=fn() { 44.0 },
+            place=place,
+            at_once=true,
+          )
+        }, at_once=true)
+      }
+    })
+    let (older, newer) = if newer_over { (1, 0) } else { (0, 1) }
+    tree.frame(300.0, 800.0, now=0.0)
+    there[newer].set(true)
+    tree.frame(300.0, 800.0, now=16.0)
+    tree.event(24.0, fn() {
+      shows.set(360.0)
+      place.bring_in_view(25)
+    })
+    tree.frame(300.0, 800.0, now=32.0)
+    let want = if newer_over { 26.0 * 44.0 - 360.0 } else { 26.0 * 44.0 - 400.0 }
+    debug_assert((scs[newer].at(tree) - want).abs() < 0.5 && scs[older].at(tree) == 0.0, "the newer over \{newer_over}: at \{scs[newer].at(tree)}, not \{want}, the older at \{scs[older].at(tree)}")
+    // The newer gone in the change that asks: the older's, in the layout of that change.
+    tree.event(40.0, fn() {
+      place.bring_in_view(30)
+      there[newer].set(false)
+    })
+    tree.frame(300.0, 800.0, now=48.0)
+    let want = if newer_over { 31.0 * 44.0 - 400.0 } else { 31.0 * 44.0 - 360.0 }
+    debug_assert((scs[older].at(tree) - want).abs() < 0.5 && !place.asking(), "the newer gone, it over \{newer_over}: the older at \{scs[older].at(tree)}, not \{want}")
+    tree.dispose()
+  }
+}
+
+///|
+/// Two lists in one tree with one place, the older's row 25 bringing the newer as it is made (`brings`), `first` done
+/// before that, and taking it away as it goes (`goes`).
+struct LpsPair {
+  tree : Tree
+  older : Scroll
+  newer : Scroll
+  there : signals::Signal[Bool]
+  brings : signals::Ref[Bool]
+  goes : signals::Ref[Bool]
+  first : signals::Ref[() -> Unit]
+  made : signals::Ref[Int]
+  mut now : Double
+}
+
+///|
+/// The older laid out first of the two or not, the newer's rows numbered from `from`, each's keys in as many `slices`
+/// (none said under 1).
+fn lps_pair(place : ListPlace[Int], older_first~ : Bool, from~ : Int, brings~ : Bool, goes~ : Bool, slices~ : (Int, Int) = (0, 0)) -> LpsPair {
+  let (older, newer) = (Scroll::list(), Scroll::list())
+  let there = signals::signal(false)
+  let (brings, goes) = (signals::ref_new(brings), signals::ref_new(goes))
+  let first : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let made = signals::ref_new(0)
+  let list = fn(v : View, sc : Scroll, from : Int, slices : Int, row : (View, Int) -> Unit) {
+    v.height(400.0)
+    v.scrolls_window(sc, fn() { lps_keys(from, 60) }, fn(r : View, k : Int) {
+      r.height(44.0)
+      row(r, k)
+    }, est_by=fn() { 44.0 }, place=place, at_once=true, slices?=if slices > 0 { Some(fn(_ : Int) { slices }) } else { Option::None }, make_slice=fn(r : View, k : Int, b : Int) {
+      r.height(44.0)
+      if b == 0 { row(r, k) }
+    })
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(800.0)
+    for i in 0..<2 {
+      if (i == 0) == older_first {
+        root.box(fn(v : View) {
+          list(v, older, 0, slices.0, fn(r, k) {
+            if k == 25 && brings.v {
+              made.v = made.v + 1
+              (first.v)()
+              there.set(true)
+              r.owns(fn() { if goes.v { there.set(false) } })
+            }
+          })
+        })
+      } else {
+        root.box(fn(page : View) {
+          page.show(fn() { there.get() }, fn(v : View) { list(v, newer, from, slices.1, fn(_, _) { }) }, at_once=true)
+        })
+      }
+    }
+  })
+  LpsPair::{ tree, older, newer, there, brings, goes, first, made, now: 0.0 }
+}
+
+///|
+fn LpsPair::frames(self : LpsPair, n : Int, ms : Double) -> Unit {
+  for _ in 0..<n {
+    self.now = self.now + ms
+    self.tree.advance(self.now)
+    self.tree.frame(300.0, 800.0, now=self.now)
+  }
+}
+
+///|
+fn LpsPair::says(self : LpsPair) -> String {
+  "the older at \{self.older.at(self.tree)}, the newer at \{self.newer.at(self.tree)}, there \{self.there.untracked()}, row 25 made \{self.made.v} times"
+}
+
+///|
+test "list place: given to a list that a row brings as the one before is laid out for what was asked, that is the later one's to do" {
+  // The older stays where it was. The later gone again with that row (let go of, the older not brought to it after all)
+  // before it has done it, the older has it to do again: once, not the two of them back and forth. The key asked is
+  // brought in each by its own rows.
+  let bad : Array[String] = []
+  let kinds = [(0, 0)]
+  kinds.extend(lps_kinds)
+  for slices in kinds {
+    let (of_older, of_newer) = (25 * collections::int_max(1, slices.0), 25 * collections::int_max(1, slices.1))
+    for ask in lps_asks() {
+      for older_first in [true, false] {
+        for from in [0, 100] {
+          for goes in [false, true] {
+            for first in [false, true] {
+              // (`first`: asked before there is a list at all, done in the older's first layout. The middle of what shows
+              // is known to a list laid out before alone)
+              if first && from == 0 && ask.0 == "centre" { continue }
+              let place : ListPlace[Int] = ListPlace::new()
+              if first { (ask.1)(place, 25) }
+              let l = lps_pair(place, older_first~, from~, brings=first, goes~, slices~)
+              l.frames(1, 16.0)
+              if !first {
+                l.brings.v = true
+                l.tree.event(l.now + 8.0, fn() { (ask.1)(place, 25) })
+                l.frames(1, 16.0)
+              }
+              l.frames(12, 150.0)
+              let (older, newer) = (l.older.at(l.tree), l.newer.at(l.tree))
+              let what = "\{ask.0}, in \{slices.0} slices and then \{slices.1}, the older laid out first \{older_first}, the newer's rows from \{from}, gone with that row \{goes}, asked first of all \{first}: \{l.says()}, asking \{place.asking()}"
+              // (near enough to glide there, it is on its way by itself as that row is made)
+              if (ask.0 == "bring_in_view gliding" && !first && slices.0 < 2) || (goes && l.there.untracked()) {
+                if (older - (ask.2)(of_older)).abs() > 0.5 || newer != 0.0 || place.asking() || l.made.v > 2 { bad.push(what) }
+              } else if goes {
+                // (done by the later first, laid out before the older is again)
+                if older_first || from != 0 || older != 0.0 || place.asking() || l.made.v != 1 { bad.push(what) }
+              } else if older != 0.0 || (newer - (if from == 0 { (ask.2)(of_newer) } else { 0.0 })).abs() > 0.5 || place.asking() != (from != 0) || l.made.v != 1 {
+                bad.push(what)
+              }
+              l.tree.dispose()
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: asked anew after it came back so, it is the later one's again" {
+  let bad : Array[String] = []
+  for ask in lps_asks() {
+    // (gliding there, it is on its way by itself)
+    if ask.0 != "bring_in_view gliding" {
+      let place : ListPlace[Int] = ListPlace::new()
+      let l = lps_pair(place, older_first=true, from=0, brings=true, goes=true)
+      l.frames(1, 16.0)
+      l.tree.event(l.now + 8.0, fn() { (ask.1)(place, 25) })
+      l.frames(12, 150.0)
+      let to = (ask.2)(25)
+      if (l.older.at(l.tree) - to).abs() > 0.5 { bad.push("\{ask.0}, come back: \{l.says()}") }
+      l.goes.v = false
+      l.tree.event(l.now + 8.0, fn() {
+        l.there.set(false)
+        l.older.put(0.0)
+      })
+      l.frames(2, 16.0)
+      l.tree.event(l.now + 8.0, fn() { (ask.1)(place, 25) })
+      l.frames(12, 150.0)
+      if l.older.at(l.tree) != 0.0 || (l.newer.at(l.tree) - to).abs() > 0.5 || place.asking() { bad.push("\{ask.0}, asked anew: \{l.says()}, asking \{place.asking()}") }
+      l.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: a list in slices given it leaves the one before the limit it is held by" {
+  // Its foot followed no further than row 15: held there as more rows come, as it is with no other list.
+  for shared in [false, true] {
+    let place : ListPlace[Int] = ListPlace::new()
+    let older = lps_list(place, n=20, follows=true)
+    older.key(scroll_foot)
+    lps_settle([older])
+    place.follow_from(Some(15))
+    lps_settle([older])
+    let newer = if shared { Some(lps_list(place, slices=2)) } else { Option::None }
+    older.keys.set(lps_keys(0, 60))
+    lps_settle([older])
+    debug_assert(older.at() == 660.0 && older.amiss() == "", "another given it \{shared}: at \{older.at()}, not 660; \{older.amiss()}")
+    if newer is Some(l) { l.tree.dispose() }
+    older.tree.dispose()
+  }
+}
+
+///|
+test "list place: a limit said of it is of its key in the next list given it, whatever slices each has" {
+  // Said before that list is there, as it is brought to its foot: followed no further than that key's first row.
+  for kind in lps_kinds {
+    let place : ListPlace[Int] = ListPlace::new()
+    let older = lps_list(place, slices=kind.0)
+    place.to_end(glide=false)
+    place.follow_from(Some(62))
+    let newer = lps_list(place, slices=kind.1, follows=true)
+    let foot = (60 * newer.each()).to_double() * 44.0 - 400.0
+    debug_assert(newer.at() == foot, "slices \{kind.0} and then \{kind.1}: at \{newer.at()}, not its foot \{foot}")
+    newer.keys.set(lps_keys(0, 80))
+    lps_settle([older, newer])
+    let want = (62 * newer.each()).to_double() * 44.0
+    debug_assert(newer.at() == want && newer.amiss() == "", "slices \{kind.0} and then \{kind.1}: at \{newer.at()}, not \{want}; \{newer.amiss()}")
+    older.tree.dispose()
+    newer.tree.dispose()
+  }
+}
+
+///|
+test "list place: a row asked of a list by where it is among its rows is of that key and slice in the next list" {
+  // The second row of key 25 (Tree::list_bring), the place given to a list of three to a key before that is done.
+  let place : ListPlace[Int] = ListPlace::new()
+  let older = lps_list(place, slices=2)
+  older.tree.list_bring(older.host().id(), 51)
+  let newer = lps_list(place, slices=3)
+  lps_settle([older, newer])
+  debug_assert(older.at() == 0.0 && newer.at() == 76.0 * 44.0 && !place.asking(), "the older at \{older.at()}, the newer at \{newer.at()}, not \{76.0 * 44.0}, asking \{place.asking()}")
+  older.tree.dispose()
+  newer.tree.dispose()
+}
+
+///|
+test "list place: a heading pressed as a key of its section over what shows goes, or comes, holds that as in one row a key" {
+  // Key 30 a heading of two rows, held at the top, with ten rows of its section and key 36 over what shows: as where
+  // each of those rows is a key's own.
+  let stood : Array[Array[(String, Double)]] = []
+  let ats : Array[Double] = []
+  for slices in [2, 0] {
+    let n = if slices > 0 { 1 } else { 2 }
+    let l = lil_list(LilKind::{ ..lil_kind(), presses: 60, sections: true, heads: fn(k) { k % (10 * n) == 0 }, slices })
+    if slices == 0 { l.adds(60, 120) }
+    l.frames(1)
+    let ks = l.keys.untracked()
+    l.sc.put(74.0 * 44.0)
+    l.settles()
+    l.presses(fn() { l.loses(36 * n, 37 * n - 1) })
+    l.settles()
+    stood.push(l.shows())
+    ats.push(l.at())
+    l.presses(fn() { l.keys.set(ks) })
+    l.settles()
+    stood.push(l.shows())
+    ats.push(l.at())
+    l.tree.dispose()
+  }
+  debug_assert(ats[2] == 72.0 * 44.0 && ats[3] > ats[2], "a row a key, at \{ats[2]} and then \{ats[3]}")
+  debug_assert(stood[0] == stood[2] && stood[1] == stood[3], "at \{ats[0]} and then \{ats[1]}, not \{ats[2]} and \{ats[3]}")
+}
+
+///|
+test "list place: what a plain list is laid out for, a row of it bringing one in slices, is of the key asked in that one" {
+  // Row 25 asked of the plain one, and made for that: the first of the two rows key 25 has in the one it brings.
+  let place : ListPlace[Int] = ListPlace::new()
+  let l = lps_pair(place, older_first=true, from=0, brings=true, goes=false, slices=(0, 2))
+  l.frames(1, 16.0)
+  l.tree.event(l.now + 8.0, fn() { place.bring(25) })
+  l.frames(2, 16.0)
+  debug_assert(l.older.at(l.tree) == 0.0 && l.newer.at(l.tree) == 2200.0 && !place.asking(), "\{l.says()}, asking \{place.asking()}")
+  l.tree.dispose()
+}
+
+///|
+test "list place: what a row has its list glide to at once is that one's alone, the list it brings then asked nothing" {
+  // Row 25 asked, and as it is made for that, another near enough to glide to there and then: what was asked before is
+  // done by neither, the next list given the place no more than the one that glides.
+  for slices in [(0, 0), (0, 2), (2, 0), (2, 3)] {
+    let place : ListPlace[Int] = ListPlace::new()
+    let l = lps_pair(place, older_first=true, from=0, brings=true, goes=false, slices~)
+    l.first.v = fn() { place.bring(12 / collections::int_max(1, slices.0), glide=true) }
+    l.frames(1, 16.0)
+    l.tree.event(l.now + 8.0, fn() { place.bring(25) })
+    l.frames(12, 150.0)
+    debug_assert(l.made.v == 1 && (l.older.at(l.tree) - 528.0).abs() < 0.5 && l.newer.at(l.tree) == 0.0 && !place.asking(), "slices \{slices.0} and then \{slices.1}: \{l.says()}, asking \{place.asking()}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "list place: each of two lists has the rows of its own keys, however many slices the other's are in" {
+  let bad : Array[String] = []
+  for kind in lps_kinds {
+    for newer_from in [0, 100] {
+      let place : ListPlace[Int] = ListPlace::new()
+      let older = lps_list(place, slices=kind.0)
+      let newer = lps_list(place, from=newer_from, slices=kind.1)
+      let said = fn(when : String) {
+        for l in [older, newer] {
+          if l.amiss() != "" { bad.push("slices \{kind.0} and then \{kind.1}, the newer's from \{newer_from}, \{when}, the one of \{l.slices} at \{l.at()}: \{l.amiss()}") }
+        }
+      }
+      lps_settle([older, newer])
+      said("at their tops")
+      for l in [older, newer] {
+        l.sc.put(1230.0)
+      }
+      lps_settle([older, newer])
+      said("further down")
+      for l in [older, newer] {
+        l.comes(12, 300 + l.slices)
+      }
+      lps_settle([older, newer])
+      said("a key come over those that show")
+      for l in [older, newer] {
+        l.key(scroll_foot)
+      }
+      lps_settle([older, newer])
+      said("at their feet")
+      older.tree.dispose()
+      newer.tree.dispose()
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: how many slices a key has is each list's to say, the other's come and gone or there still" {
+  let bad : Array[String] = []
+  let kinds = [(2, 2)]
+  kinds.extend(lps_kinds)
+  for kind in kinds {
+    let place : ListPlace[Int] = ListPlace::new()
+    let older = lps_list(place, slices=kind.0)
+    let newer = lps_list(place, slices=kind.1)
+    let lists = [older, newer]
+    let said = fn(when : String) {
+      lps_settle(lists)
+      for l in lists {
+        if l.amiss() != "" { bad.push("slices \{kind.0} and then \{kind.1}, \{when}, the one of \{l.slices} at \{l.at()}: \{l.amiss()}") }
+      }
+    }
+    for l in lists {
+      l.sc.put(if l.slices > 0 { 800.0 } else { 400.0 })
+    }
+    said("further down")
+    older.more.set(2)
+    newer.more.set(1)
+    said("more of one key's")
+    newer.tree.dispose()
+    lists.truncate(1)
+    older.more.set(1)
+    said("fewer, the next one gone")
+    place.bring(13)
+    said("a row asked of it")
+    let want = (if older.slices > 0 { 13 * older.slices + 1 } else { 13 }).to_double() * 44.0
+    if older.at() != want || place.asking() { bad.push("slices \{kind.0} and then \{kind.1}: key 13 asked, at \{older.at()}, not \{want}") }
+    older.tree.dispose()
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: what opens as one, and what stands over its sections, is by each list's own keys" {
+  let bad : Array[String] = []
+  for kind in lps_kinds {
+    let place : ListPlace[Int] = ListPlace::new()
+    place.set_curtain(fn(k) { k >= 300 })
+    place.set_sections(fn(k) { k % 10 == 0 }, chrome=fn(v : View, read : () -> SectionChrome[Int]) {
+      v.words(fn() { if (read)().active is Some(k) { "under-\{k}" } else { "under none" } })
+    })
+    let older = lps_list(place, slices=kind.0, ways=true)
+    let newer = lps_list(place, from=100, slices=kind.1, ways=true)
+    for when in ["both there", "the next one gone"] {
+      let lists = if when == "both there" { [older, newer] } else { [older] }
+      for l in lists {
+        l.tree.event(l.now, fn() { l.sc.put(31.0 * 44.0) })
+      }
+      lps_settle(lists)
+      for l in lists {
+        let what = "slices \{kind.0} and then \{kind.1}, \{when}, the one of \{l.slices}"
+        let heading = l.keys.untracked()[0] + 31 / l.each() / 10 * 10
+        let mut over = ""
+        l.tree.each_drawn(fn(c : Content, _, _, _) {
+          if c.words.starts_with("under") { over = over + c.words }
+        })
+        if over != "under-\{heading}" { bad.push("\{what}: \{over} over it, not under-\{heading}") }
+        // (one of those that open as one, and one that comes by itself, over the first key that shows)
+        l.tree.event(l.now, fn() {
+          transition(fn() {
+            l.comes(31 / l.each() + 2, 300)
+            l.comes(31 / l.each() + 4, 200)
+          })
+        })
+        l.tree.frame(300.0, 400.0, now=l.now)
+        let mut opening = 0
+        let mut coming = 0
+        for n in l.tree.nodes {
+          if n.is_live() && n.coming() {
+            if n.flex.style.come_curtain() is Some(_) { opening = opening + 1 } else { coming = coming + 1 }
+          }
+        }
+        if opening != l.each() || coming != l.each() { bad.push("\{what}: \{opening} rows open as one, \{coming} by themselves, not \{l.each()} and as many") }
+        lps_settle([l])
+        l.keys.set(lps_keys(l.keys.untracked()[0], 60))
+      }
+      lps_settle(lists)
+      if when == "both there" { newer.tree.dispose() }
+    }
+    older.tree.dispose()
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+/// Where what says `words` is drawn, down the window; none where it is not.
+fn LpsList::drawn(self : LpsList, words : String) -> Option[Double] {
+  let at : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  self.tree.each_drawn(fn(c : Content, _, y : Double, _) { if c.words == words { at.v = Some(y) } })
+  at.v
+}
+
+///|
+test "list place: what is said of its sections is said of each list there, the one before as the next is there and once that one is gone" {
+  // Said as two or three have it, none before or others, of headings every tenth or every fifth key, nothing over them,
+  // or what names the one held there, made for it once.
+  let bad : Array[String] = []
+  for kind in [(0, 0), (0, 2), (2, 0), (2, 3)] {
+    for before in [0, 10] {
+      for heads in [10, 5] {
+        for over in [false, true] {
+          for three in [false, true] {
+            let what = "slices \{kind.0} and then \{kind.1}, headings every \{heads} of \{before} before, over them \{over}, three lists \{three}"
+            let place : ListPlace[Int] = ListPlace::new()
+            let made : Array[Int] = []
+            let says = fn(every : Int, over : Bool) {
+              let chrome = fn(v : View, read : () -> SectionChrome[Int]) {
+                made.push(every)
+                v.words(fn() { "every \{every}, \{(read)().active.unwrap_or(-1)}" }) |> ignore
+              }
+              place.set_sections(fn(k) { k % every == 0 }, chrome?=if over { Some(chrome) } else { Option::None })
+            }
+            if before > 0 { says(before, true) }
+            let lists = [lps_list(place, slices=kind.0, heads=true), lps_list(place, slices=kind.1, heads=true)]
+            if three { lists.push(lps_list(place, slices=kind.0, heads=true)) }
+            for l in lists {
+              l.tree.event(l.now, fn() { l.sc.put(17.0 * 44.0) })
+            }
+            lps_settle(lists)
+            made.clear()
+            lists[0].tree.event(lists[0].now, fn() { says(heads, over) })
+            let there = lists.length()
+            for left in 0..<there {
+              lps_settle(lists)
+              for i, l in lists {
+                let heading = 17 / l.each() / heads * heads
+                let words = if l.slices > 0 { "row-\{heading}.0" } else { "row-\{heading}" }
+                let on = "\{what}, list \{i} of \{there - left} there"
+                if l.drawn(words) != Some(0.0) { bad.push("\{on}: \{words} at \{l.drawn(words).unwrap_or(-1.0)}, not held at its top") }
+                let mut shown = ""
+                l.tree.each_drawn(fn(c : Content, _, _, _) { if c.words.starts_with("every") { shown = shown + c.words } })
+                let want = if over { "every \{heads}, \{heading}" } else { "" }
+                if shown != want { bad.push("\{on}: \{shown} over it, not \{want}") }
+              }
+              if made.length() != (if over { there } else { 0 }) { bad.push("\{what}, \{there - left} there: what is over them made \{made.length()} times") }
+              if lists.pop() is Some(last) { last.tree.dispose() }
+            }
+          }
+        }
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: what is said of its sections is said of the last there though the first goes as the one between is told" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let lists = [lps_list(place, heads=true), lps_list(place, heads=true), lps_list(place, heads=true)]
+  for l in lists {
+    l.tree.event(l.now, fn() { l.sc.put(17.0 * 44.0) })
+  }
+  lps_settle(lists)
+  let made = signals::ref_new(0)
+  lists[2].tree.event(lists[2].now, fn() {
+    place.set_sections(fn(k) { k % 10 == 0 }, chrome=fn(v : View, read : () -> SectionChrome[Int]) {
+      made.v = made.v + 1
+      if made.v == 2 { lists[0].tree.dispose() }
+      v.words(fn() { "every 10, \{(read)().active.unwrap_or(-1)}" }) |> ignore
+    })
+  })
+  for l in [lists[1], lists[2]] {
+    lps_settle([l])
+    debug_assert(l.drawn("row-10") == Some(0.0) && l.drawn("every 10, 10") is Some(_), "its heading at \{l.drawn("row-10").unwrap_or(-1.0)}, what names it drawn: \{l.drawn("every 10, 10") is Some(_)}")
+  }
+  debug_assert(made.v == 3, "what is over them made \{made.v} times")
+}
+
+///|
+test "list place: what waits for its key is of the slice asked, in whichever list it is done" {
+  let bad : Array[String] = []
+  for kind in lps_kinds {
+    for slice in [0, 1] {
+      for how in ["given to the next", "asked of the next", "come back from it", "asked before there is one", "back and on again"] {
+        let place : ListPlace[Int] = ListPlace::new()
+        let ask = fn() { place.bring(125, slice=slice) }
+        if how == "asked before there is one" { ask() }
+        let older = lps_list(place, slices=kind.0)
+        if how == "given to the next" { ask() }
+        let newer = lps_list(place, slices=kind.1)
+        if how != "given to the next" && how != "asked before there is one" { ask() }
+        lps_settle([older, newer])
+        let by = match how {
+          "given to the next" | "asked of the next" | "asked before there is one" => {
+            older.tree.dispose()
+            newer
+          }
+          "come back from it" => {
+            newer.tree.dispose()
+            older
+          }
+          _ => {
+            newer.tree.dispose()
+            lps_settle([older])
+            let last = lps_list(place, slices=kind.1)
+            older.tree.dispose()
+            last
+          }
+        }
+        lps_settle([by])
+        let waited = place.asking()
+        by.comes(40, 125)
+        lps_settle([by])
+        let want = (40 * by.each() + (if by.slices > 0 { slice } else { 0 })).to_double() * 44.0
+        if !waited || place.asking() || by.at() != want || by.amiss() != "" {
+          bad.push("slices \{kind.0} and then \{kind.1}, slice \{slice}, \{how}: waited \{waited}, at \{by.at()}, not \{want}, asking \{place.asking()}; \{by.amiss()}")
+        }
+        by.tree.dispose()
+      }
+    }
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: what it tells and answers is by the keys and slices of the last list" {
+  let bad : Array[String] = []
+  for kind in lps_kinds {
+    let place : ListPlace[Int] = ListPlace::new()
+    let told : Array[Sight[Int]] = []
+    place.on_sight(fn(s) { told.push(s) })
+    place.set_sections(fn(k) { k % 10 == 0 }, air=fn(k) { if k % 100 == 20 { 10.0 } else { 0.0 } })
+    // (key 10 of either under the top of what shows, no heading's yet, 20 further down)
+    let checks = fn(l : LpsList, from : Int, when : String) {
+      let row = 31
+      let want = (from + row / l.each(), if l.slices > 0 { row % l.each() } else { 0 })
+      let is_it = fn(s : Option[Sight[Int]]) { s is Some(s) && s.first == want.0 && s.slice == want.1 && s.into == 0.0 }
+      if told.is_empty() || !is_it(Some(told[told.length() - 1])) || !is_it(place.sight_now()) || !is_it(place.sight_live()) {
+        bad.push("slices \{kind.0} and then \{kind.1}, \{when}: in sight from \{if told.is_empty() { -1 } else { told[told.length() - 1].first }}, not \{want.0}.\{want.1}")
+      }
+      let two = 2.0 * l.each().to_double() * 44.0
+      if place.span_between(from + 1, from + 3) != Some(two) || place.span_between(from + 1, from + 1, to_slice=l.each() - 1) != Some((l.each() - 1).to_double() * 44.0) {
+        bad.push("slices \{kind.0} and then \{kind.1}, \{when}: key \{from + 3} \{place.span_between(from + 1, from + 3).unwrap_or(-1.0)} under key \{from + 1}, not \{two}")
+      }
+      let heading = from + row / l.each() / 10 * 10
+      if place.section_state(heading) != SectionState::Active || place.section_state(heading + 20) != SectionState::Flow {
+        bad.push("slices \{kind.0} and then \{kind.1}, \{when}: heading \{heading} not held at its top, or \{heading + 20} is")
+      }
+      // (brought to its top, and on by the air said over it)
+      l.tree.event(l.now, fn() { place.bring_section(from + 20, glide=false) })
+      lps_settle([l])
+      let there = 20.0 * l.each().to_double() * 44.0 + 10.0
+      if l.at() != there { bad.push("slices \{kind.0} and then \{kind.1}, \{when}: heading \{from + 20} brought, at \{l.at()}, not \{there}") }
+      l.tree.event(l.now, fn() { l.sc.put(31.0 * 44.0) })
+      lps_settle([l])
+    }
+    let older = lps_list(place, slices=kind.0)
+    older.tree.event(older.now, fn() { older.sc.put(31.0 * 44.0) })
+    lps_settle([older])
+    checks(older, 0, "the first alone")
+    let newer = lps_list(place, from=100, slices=kind.1)
+    newer.tree.event(newer.now, fn() { newer.sc.put(31.0 * 44.0) })
+    lps_settle([older, newer])
+    checks(newer, 100, "the next given it")
+    newer.tree.dispose()
+    lps_settle([older])
+    checks(older, 0, "that one gone")
+    older.tree.dispose()
+  }
+  debug_assert(bad.is_empty(), "\{bad.length()}: " + bad.join(" || "))
+}
+
+///|
+test "list place: lists given it and gone leave nothing in the graph" {
+  let place : ListPlace[Int] = ListPlace::new()
+  place.on_sight(fn(_) { })
+  let first = lps_list(place)
+  first.tree.dispose()
+  let (nodes, links) = (signals::live_node_count(), signals::live_link_count())
+  for turn in 0..<3 {
+    let older = lps_list(place)
+    let newer = lps_list(place)
+    place.bring(20)
+    older.key(scroll_foot)
+    place.follow_from(Some(30))
+    lps_settle([older, newer])
+    if turn == 1 {
+      older.tree.dispose()
+      newer.tree.dispose()
+    } else {
+      newer.tree.dispose()
+      lps_settle([older])
+      older.tree.dispose()
+    }
+  }
+  // (each made two signals of its own, for its rows and how tall it shows: let go of with it)
+  debug_assert(signals::live_node_count() <= nodes && signals::live_link_count() <= links, "left behind: \{signals::live_node_count() - nodes} nodes, \{signals::live_link_count() - links} links")
+}
