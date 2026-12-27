@@ -9,6 +9,7 @@
 // the app waits (gl_sync: a read back). A run to a declared moment and
 // an offscreen render's (MBView.ONE) have both on the GL thread, as before. Built by
 // scripts/android.sh.
+#include "web_auth.h"
 #include <sys/resource.h>
 #include <dlfcn.h>
 #include <EGL/egl.h>
@@ -69,8 +70,9 @@ static struct {
 } cb;
 
 static JavaVM *vm;
-static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls,
+static jclass host_cls, text_cls, images_cls, login_cls, web_auth_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls,
     mbview_cls;
+static jmethodID m_web_auth_open, m_web_auth_scheme, m_web_auth_take_pending;
 static jmethodID m_tell;
 static jmethodID m_gl_sync_job;
 static jmethodID m_bbox, m_bbox_detached;
@@ -263,6 +265,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_img_hold = (*env)->GetStaticMethodID(env, images_cls, "hold", "()V");
   m_img_pump = (*env)->GetStaticMethodID(env, images_cls, "pump", "()V");
   m_text_scale = (*env)->GetStaticMethodID(env, text_cls, "setScale", "(F)V");
+  jclass auth = (*env)->FindClass(env, "dev/invar/WebAuth");
+  web_auth_cls = (*env)->NewGlobalRef(env, auth);
+  (*env)->DeleteLocalRef(env, auth);
+  m_web_auth_open = (*env)->GetStaticMethodID(env, web_auth_cls, "open", "(Ljava/lang/String;J)Z");
+  m_web_auth_scheme = (*env)->GetStaticMethodID(env, web_auth_cls, "scheme", "()Ljava/lang/String;");
+  m_web_auth_take_pending = (*env)->GetStaticMethodID(env, web_auth_cls, "takePending", "()Ljava/lang/String;");
   login_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/BrowserLogin"));
   m_bl_start = (*env)->GetStaticMethodID(env, login_cls, "start", "(Ljava/lang/String;Ljava/lang/String;)I");
   m_bl_port = (*env)->GetStaticMethodID(env, login_cls, "port", "(I)I");
@@ -4285,50 +4293,70 @@ void mb_host_browser_login_end(int32_t id) {
 
 // The system's browser session (an app's engine's web_auth, the the app core's core_client.h): dev.invar.WebAuth, a
 // Custom Tab the browser comes back from on the app's own scheme, its package's (mb_host_app_scheme), as an intent.
-// One at a time, as iOS's: `done` is told once, from the main thread (Native.webAuthBack).
-static void (*web_auth_done)(const char *url, const char *error, void *ctx);
+// A previous tab can reply on the UI thread before the next open reaches it.
+// Claim only the matching callback, and never enter app code under the lock.
+static pthread_mutex_t web_auth_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t web_auth_seq;
+static mb_web_auth_done web_auth_done;
 static void *web_auth_ctx;
-static jclass web_auth_cls;
 
-static jclass web_auth_class(JNIEnv *env) {
-  if (!web_auth_cls) web_auth_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/WebAuth"));
-  return web_auth_cls;
+static void web_auth_finish(uint64_t seq, const char *url, const char *error) {
+  pthread_mutex_lock(&web_auth_lock);
+  if (seq != web_auth_seq || !web_auth_done) {
+    pthread_mutex_unlock(&web_auth_lock);
+    return;
+  }
+  mb_web_auth_done done = web_auth_done;
+  void *ctx = web_auth_ctx;
+  web_auth_done = NULL;
+  web_auth_ctx = NULL;
+  pthread_mutex_unlock(&web_auth_lock);
+  done(url, error, ctx);
 }
 
-void mb_host_web_auth(const char *url, const char *scheme, void (*done)(const char *, const char *, void *), void *ctx) {
+void mb_host_web_auth(const char *url, const char *scheme, mb_web_auth_done done, void *ctx) {
   (void)scheme;  // the app's own (mb_host_app_scheme), as the core asked for its redirect
   JNIEnv *env = env_();
-  jclass c = web_auth_class(env);
-  // one under way is given up for this one, as iOS starts a new session
-  if (web_auth_done) web_auth_done(NULL, "cancelled", web_auth_ctx);
+  moonbit_string_t page = pion_mb_str_from_utf8(url, url ? strlen(url) : 0);
+  jstring u = jstr(env, page);
+  moonbit_decref(page);
+  pthread_mutex_lock(&web_auth_lock);
+  mb_web_auth_done old_done = web_auth_done;
+  void *old_ctx = web_auth_ctx;
   web_auth_done = done;
   web_auth_ctx = ctx;
-  jstring u = (*env)->NewStringUTF(env, url);
-  (*env)->CallStaticBooleanMethod(env, c, (*env)->GetStaticMethodID(env, c, "open", "(Ljava/lang/String;)Z"), u);
+  uint64_t seq = ++web_auth_seq;
+  pthread_mutex_unlock(&web_auth_lock);
+  if (old_done) old_done(NULL, "cancelled", old_ctx);
+  jboolean opened = (*env)->CallStaticBooleanMethod(env, web_auth_cls, m_web_auth_open, u, (jlong)seq);
   (*env)->DeleteLocalRef(env, u);
+  if (!opened) web_auth_finish(seq, NULL, "unavailable");
 }
 
 // The scheme the browser session comes back on: the app's package (UTF-8, kept); "" before the activity is there.
 const char *mb_host_app_scheme(void) {
   static char kept[256];
-  if (kept[0]) return kept;
+  pthread_mutex_lock(&web_auth_lock);
+  int ready = kept[0] != 0;
+  pthread_mutex_unlock(&web_auth_lock);
+  if (ready) return kept;
   JNIEnv *env = env_();
-  jclass c = web_auth_class(env);
-  jstring s = (jstring)(*env)->CallStaticObjectMethod(env, c, (*env)->GetStaticMethodID(env, c, "scheme", "()Ljava/lang/String;"));
-  if (!s) return kept;
+  jstring s = (jstring)(*env)->CallStaticObjectMethod(env, web_auth_cls, m_web_auth_scheme);
+  if (!s) return "";
   const char *u = (*env)->GetStringUTFChars(env, s, NULL);
-  snprintf(kept, sizeof kept, "%s", u);
-  (*env)->ReleaseStringUTFChars(env, s, u);
+  pthread_mutex_lock(&web_auth_lock);
+  if (!kept[0] && u && *u) snprintf(kept, sizeof kept, "%s", u);
+  ready = kept[0] != 0;
+  pthread_mutex_unlock(&web_auth_lock);
+  if (u) (*env)->ReleaseStringUTFChars(env, s, u);
   (*env)->DeleteLocalRef(env, s);
-  return kept;
+  return ready ? kept : "";
 }
 
 // Consumes a buffered cold-start OAuth callback URL once (malloc'd UTF-8 string, caller frees; NULL when none).
 char *mb_host_web_auth_take_pending(void) {
   JNIEnv *env = env_();
-  jclass c = web_auth_class(env);
-  jstring s = (jstring)(*env)->CallStaticObjectMethod(
-      env, c, (*env)->GetStaticMethodID(env, c, "takePending", "()Ljava/lang/String;"));
+  jstring s = (jstring)(*env)->CallStaticObjectMethod(env, web_auth_cls, m_web_auth_take_pending);
   if (!s) return NULL;
   const char *u = (*env)->GetStringUTFChars(env, s, NULL);
   char *out = u ? strdup(u) : NULL;
@@ -4337,15 +4365,12 @@ char *mb_host_web_auth_take_pending(void) {
   return out;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_webAuthBack(JNIEnv *env, jclass c, jstring url, jstring error) {
-  void (*done)(const char *, const char *, void *) = web_auth_done;
-  web_auth_done = NULL;
-  if (!done) return;
+JNIEXPORT void JNICALL Java_dev_invar_Native_webAuthBack(JNIEnv *env, jclass c, jlong seq, jstring url, jstring error) {
   jstring s = url ? url : error;
-  const char *text = s ? (*env)->GetStringUTFChars(env, s, NULL) : "the browser session ended";
-  if (url) done(text, NULL, web_auth_ctx);
-  else done(NULL, text, web_auth_ctx);
-  if (s) (*env)->ReleaseStringUTFChars(env, s, text);
+  const char *text = s ? (*env)->GetStringUTFChars(env, s, NULL) : NULL;
+  if (url && text) web_auth_finish((uint64_t)seq, text, NULL);
+  else web_auth_finish((uint64_t)seq, NULL, text ? text : "failed");
+  if (text) (*env)->ReleaseStringUTFChars(env, s, text);
 }
 
 // ---------------------------------------------------------------------------

@@ -301,6 +301,10 @@ pub fn native_host() -> hostapi::Host {
   h.ref_text = ref_text
   h.ref_end = ref_end
   h.ref_frame = ref_frame
+  h.app_scheme = app_scheme
+  h.web_auth_pending = web_auth_pending
+  h.web_auth_start = web_auth_start
+  h.web_auth_take = web_auth_take
   h.bl_start = bl_start
   h.bl_port = bl_port
   h.bl_open = bl_open

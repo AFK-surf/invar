@@ -72,6 +72,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${applicationId}" android:host="back" />
+                <data android:scheme="${applicationId}" android:host="auth" />
             </intent-filter>
         </activity>
 

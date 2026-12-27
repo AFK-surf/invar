@@ -205,6 +205,12 @@ fi
 echo "==> Verifying exported core symbols in $LIB"
 NM_OUT="$(nm -gU "$LIB")"
 REQUIRED_SYMS=(
+  _pion_host_app_scheme
+  _pion_host_web_auth_start
+  _pion_host_web_auth_take
+  _mb_host_app_scheme
+  _mb_host_web_auth
+  _mb_host_web_auth_take_pending
   _mb_host_run
   _mb_host_present
   _mb_host_shape

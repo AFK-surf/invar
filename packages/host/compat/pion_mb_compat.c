@@ -8,6 +8,7 @@
 #include "invar_env.h"
 #include "app_calls_api.h"
 #include "utf8_sanitize.h"
+#include "web_auth.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
@@ -1634,6 +1635,89 @@ int32_t pion_host_drawn_pixels_of(const float *inst, int32_t count, double r, do
 }
 
 // ---- Browser login, Passwords, Autofill, Passkeys, Pick, Keep, Gallery, Charset, Marks, Notices, Nav ----
+
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#include <pthread.h>
+#include "url_parts.h"
+
+// The browser replies on the main thread. Transfer ownership to the polling
+// frame under the lock, without entering the runtime from a browser callback.
+static pthread_mutex_t auth_lock = PTHREAD_MUTEX_INITIALIZER;
+static uintptr_t auth_generation;
+static char *auth_reply;
+static int auth_failed;
+
+static void auth_completed(const char *url, const char *error, void *ctx) {
+  pthread_mutex_lock(&auth_lock);
+  if ((uintptr_t)ctx == auth_generation) {
+    int ok = url && *url;
+    auth_failed = !ok;
+    free(auth_reply);
+    auth_reply = strdup(ok ? url : ((error && *error) ? error : "failed"));
+  }
+  pthread_mutex_unlock(&auth_lock);
+}
+
+int32_t pion_host_web_auth_start(const char *url, int64_t len, const char *scheme, int64_t n) {
+  if (len <= 0 || n <= 0) return 0;
+  char *u = pion_dup_cstr(url, len);
+  char *s = pion_dup_cstr(scheme, n);
+  char host[256];
+  if (!u || !s || strlen(u) != (size_t)len || strlen(s) != (size_t)n || !mb_url_host(u, host, sizeof host)
+#ifdef __ANDROID__
+      || strcmp(s, mb_host_app_scheme()) != 0
+#endif
+  ) {
+    free(u);
+    free(s);
+    return 0;
+  }
+  pthread_mutex_lock(&auth_lock);
+  uintptr_t generation = ++auth_generation;
+  free(auth_reply);
+  auth_reply = NULL;
+  pthread_mutex_unlock(&auth_lock);
+  mb_host_web_auth(u, s, auth_completed, (void *)generation);
+  free(u);
+  free(s);
+  return 1;
+}
+
+char *pion_host_web_auth_take(int32_t error) {
+  pthread_mutex_lock(&auth_lock);
+  char *reply = NULL;
+  if (auth_failed == (error != 0)) {
+    reply = auth_reply;
+    auth_reply = NULL;
+  }
+  pthread_mutex_unlock(&auth_lock);
+  return reply;
+}
+#else
+const char *mb_host_app_scheme(void) { return ""; }
+char *mb_host_web_auth_take_pending(void) { return NULL; }
+void mb_host_web_auth(const char *url, const char *scheme, mb_web_auth_done done, void *ctx) {
+  (void)url;
+  (void)scheme;
+  if (done) done(NULL, "unsupported", ctx);
+}
+int32_t pion_host_web_auth_start(const char *url, int64_t len, const char *scheme, int64_t n) {
+  (void)url;
+  (void)len;
+  (void)scheme;
+  (void)n;
+  return 0;
+}
+char *pion_host_web_auth_take(int32_t error) {
+  (void)error;
+  return NULL;
+}
+#endif
+
+char *pion_host_app_scheme(void) {
+  const char *scheme = mb_host_app_scheme();
+  return pion_dup_cstr(scheme, (int64_t)strlen(scheme));
+}
 
 int32_t pion_host_bl_start(const char *path, int64_t path_len, const char *done, int64_t done_len) {
   moonbit_string_t mp = pion_mb_str_from_utf8(path, path_len);

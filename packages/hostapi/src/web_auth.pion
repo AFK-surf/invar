@@ -1,0 +1,55 @@
+import "collections"
+
+/// The registered callback scheme, or "" where browser sessions are unavailable.
+/// Android accepts only the application package with callback host "auth".
+pub fn app_scheme() -> String {
+  (current.v.app_scheme)()
+}
+
+/// Take a callback that launched a fresh Android process, once, before starting a new session.
+/// Validate state and the full redirect target before using any returned URL. Never log it.
+pub fn web_auth_take_pending() -> Option[String] {
+  let url = (current.v.web_auth_pending)()
+  if url == "" { None } else { Some(url) }
+}
+
+let web_auth_generation : collections::Cell[Int] = collections::cell(0)
+
+pub struct WebAuth {
+  priv generation : Int
+  priv owner : Int
+  priv mut taken : Bool
+}
+
+pub struct WebAuthDone {
+  pub url : String
+  pub error : String
+}
+
+/// Open the system browser. Only one session can be active. A new start supersedes
+/// the previous handle. Desktop and Web return None. iOS also accepts an explicit scheme.
+pub fn web_auth_start(url : String, scheme? : String) -> Option[WebAuth] {
+  let callback = match scheme { Some(s) => s, None => "" }
+  let callback = if callback == "" { app_scheme() } else { callback }
+  if callback == "" || (current.v.web_auth_start)(url, callback) == 0 {
+    return Option::None
+  }
+  web_auth_generation.v += 1
+  Some(WebAuth::{ generation: web_auth_generation.v, owner: host_gen.v, taken: false })
+}
+
+/// Take the result once. None while waiting or after consumption. A dismissed or
+/// superseded session has error "cancelled". Check the URL and state in the app.
+pub fn WebAuth::back(self : WebAuth) -> Option[WebAuthDone] {
+  if self.taken { return Option::None }
+  if self.owner != host_gen.v || self.generation != web_auth_generation.v {
+    self.taken = true
+    return Some(WebAuthDone::{ url: "", error: "cancelled" })
+  }
+  call_polled()
+  let url = (current.v.web_auth_take)(0)
+  let error = if url == "" { (current.v.web_auth_take)(1) } else { "" }
+  if url == "" && error == "" { return Option::None }
+  self.taken = true
+  Some(WebAuthDone::{ url: url, error: error })
+}
