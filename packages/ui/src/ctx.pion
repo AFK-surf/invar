@@ -150,6 +150,7 @@ pub struct EditorState {
   priv mut scroll : Double
   priv mut scroll_x : Double
   priv mut followed : (Int, Int, Int)
+  priv mut caret_was_shown : Bool
   priv mut pasted : Option[String]
   priv mut retell : Bool
   priv mut let_go : Bool
@@ -193,6 +194,7 @@ pub struct EditorState {
   priv mut room_y : Double
   priv mut room_w : Double
   priv mut room_h : Double
+  priv mut prev_inner_h : Double
   priv mut centered : Bool
   // (its words read as a paragraph right to left, at the end of each line where not centred: its node's direction,
   // view::View::dir_is_rtl, followed by ui::field)
@@ -369,6 +371,7 @@ pub struct Ctx {
   mut last_t : Double
   mut vel : Double
   mut editor_drag : Bool
+  mut editor_drag_moved : Bool
   mut handle_drag : Int
   mut editor_tap : Int
   mut handle_which : Int
@@ -664,6 +667,7 @@ fn Ctx::new() -> Ctx {
     last_t: 0.0,
     vel: 0.0,
     editor_drag: false,
+    editor_drag_moved: false,
     handle_drag: 0,
     editor_tap: 0,
     handle_which: 0,

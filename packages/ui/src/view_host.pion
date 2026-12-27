@@ -14702,6 +14702,19 @@ fn window_contacts_lost() -> Unit {
   pointer_buttons_down.v = 0
   pointer_touch_slots.v = 0
   pointer_extra_down.clear()
+  let c = g()
+  if c.handle_drag != 0 && !is_tree_said_id(c.handle_drag) {
+    c.editor_drag_end(c.handle_drag)
+  }
+  if c.word_drag != 0 && !is_tree_said_id(c.word_drag) {
+    c.editor_drag_end(c.word_drag)
+  }
+  if c.editor_tap != 0 && !is_tree_said_id(c.editor_tap) {
+    c.editor_tap = 0
+  }
+  if c.editor_drag && c.active != 0 && !is_tree_said_id(c.active) {
+    c.editor_drag_end(c.active)
+  }
   match view_app.v {
     Some(tree) if tree.is_held_anywhere() =>
     tree.went_up(view_moment(), called_off=true, moved=view_press_moved.v)
@@ -14769,6 +14782,7 @@ fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
       view_losing_focus.v = true
       g().space_held.set(false)
       window_contacts_lost()
+      tree_fields_contacts_lost()
       tree_finger_off()
       view_forget_claims()
       view_nothing_down.v = None
@@ -14797,6 +14811,7 @@ fn view_sweeps_lost(s : Int, prev_app : Int) -> Unit {
         Option::None => ()
       }
       window_contacts_lost()
+      tree_fields_contacts_lost()
       tree_finger_off()
       view_forget_claims()
       view_nothing_down.v = None

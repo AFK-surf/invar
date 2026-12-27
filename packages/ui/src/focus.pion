@@ -790,6 +790,45 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, lay
   let returned = returned.unwrap_or(false)
 
   let was = self.focus
+  if id != was {
+    if was != 0 {
+      if tree_said_ids.get(was) is Some(nid) && tree_fields.get(nid) is Some(tf) {
+        let clear_handle = tf.handle != 0 || self.handle_drag == was
+        // Keep an active long-press word drag alive on blur (`id == 0`) so pointer drags continue reading
+        // until release/cancel/disable/unmount; drop it when focus actively moves to another node.
+        let clear_word = id != 0 && (tf.word_drag || self.word_drag == was)
+        if clear_handle || clear_word {
+          tree_field_let_go(nid, 0.0, 0.0, false)
+          if clear_handle && self.handle_drag == was {
+            self.handle_drag = 0
+          }
+          if clear_word && self.word_drag == was {
+            self.word_drag = 0
+          }
+          tree_finger_read.v.set(None)
+          tree_field_loupe_drop(nid, tf)
+        }
+      } else if !is_tree_said_id(was) && self.editors.contains(was) {
+        // Keep pending finger taps (`editor_tap`) and active mouse selection drags (`editor_drag`) alive across focus
+        // changes; end handle drags (even on `id == 0`, e.g. `blur()` or the first step of `Field::focus()`) and
+        // word drags (when focus moves to another node) through full exclusive teardown so no press leaks to scroll.
+        if self.handle_drag == was || (id != 0 && self.word_drag == was) {
+          self.editor_drag_end(was)
+        }
+      }
+    }
+    // `Field::focus()` clears focus to `0` before moving to the target field, so also drop any active word drag from
+    // another field once `id != 0`.
+    if id != 0 && self.word_drag != 0 && self.word_drag != id {
+      match tree_said_ids.get(self.word_drag) {
+        Some(wnid) => tree_field_drag_end(wnid)
+        Option::None => self.editor_drag_end(self.word_drag)
+      }
+    }
+    if !self.editor_drag && self.word_drag == 0 {
+      self.editor_drag_moved = false
+    }
+  }
   if id == 0 {
     if was != 0 { self.remember_tab(was) }
   } else {

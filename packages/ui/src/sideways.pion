@@ -41,6 +41,7 @@ struct Sideways {
   said : signals::Signal[Int]
   mut edge_v : Double
   mut edge_t : Double
+  mut laid : Bool
 }
 
 ///|
@@ -79,7 +80,7 @@ pub fn Ctx::sideways(self : Ctx, key : String, w? : Size, pad? : Double, padx? :
   st.bar_in = bar_in
   let px = if padx >= 0.0 { padx } else { pad }
   let py = if pady >= 0.0 { pady } else { pad }
- // (its bar over what it holds' foot, no room kept for it: the user, 2026-11-17, ,
+  // (its bar over what it holds' foot, no room kept for it: the user, 2026-11-17, ,
   // in place of 2026-10-25's room under a table's last row)
   let foot = py
   st.goes = !across && st.max > 0.5
@@ -96,7 +97,7 @@ pub fn Ctx::sideways(self : Ctx, key : String, w? : Size, pad? : Double, padx? :
   // dragged across built its message's rows again each frame, twice a frame's work of the list dragged up and down)
   self.moved_by(inner, fn(_, _) { (-self.sideways_drawn(st), 0.0) })
   // where more of it goes on past an edge, what it holds fades out towards that edge (as far as it goes on, a line's
- // worth at most), not cut off there ; as it is painted
+  // worth at most), not cut off there ; as it is painted
   self.fade_to_by(inner, b, fn() {
     let x = self.sideways_drawn(st)
     (cut_soft(x, x), 0.0, cut_soft(st.max - x, st.max - x), 0.0)
@@ -192,6 +193,7 @@ fn Ctx::scroll_state(self : Ctx, id : Int, vertical : Bool) -> Sideways {
         said: signals::signal(0),
         edge_v: 0.0,
         edge_t: 0.0,
+        laid: false,
       }
       sideways.set(id, s)
       s
@@ -229,7 +231,9 @@ fn Sideways::step(self : Sideways, clock : Double, now : Double) -> Unit {
       self.x = fling_at(self.x0, self.v0, now - self.t0)
     }
   }
-  self.x = dclamp(self.x, 0.0, dmax(self.max, 0.0))
+  if !self.field || self.laid {
+    self.x = dclamp(self.x, 0.0, dmax(self.max, 0.0))
+  }
 }
 
 ///|

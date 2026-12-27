@@ -2256,6 +2256,142 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
 }
 
 ///|
+/// End any active handle, word, or pointer selection drag owned by legacy editor `id` and clear its touch loupe.
+/// Leaves pending finger taps (`editor_tap`) untouched because a tap is not a drag.
+fn Ctx::editor_drag_end(self : Ctx, id : Int) -> Unit {
+  if id == 0 {
+    return
+  }
+  let mut cleared_loupe = false
+  let mut ended = self.editor_drag && self.active == id
+  if self.handle_drag == id {
+    self.handle_drag = 0
+    cleared_loupe = true
+    ended = true
+  }
+  if self.word_drag == id {
+    self.word_drag = 0
+    cleared_loupe = true
+    ended = true
+  }
+  if ended {
+    self.editor_drag = false
+    self.editor_drag_moved = false
+    for cid in self.press_chain {
+      drag_cancel(cid)
+    }
+    if self.drag_scroll != 0 && drags.contains(self.drag_scroll) {
+      drag_up(self.drag_scroll, self.px, self.py, 0.0, 0.0, true)
+    }
+    self.drag_scroll = 0
+    self.taken_at = self.press_at
+    self.dragging = false
+    self.active = 0
+    if self.down {
+      press_follow_up(self.px, self.py, true)
+      self.down = false
+    }
+    self.press_chain.clear()
+  }
+  if cleared_loupe {
+    tree_finger_read.v.set(None)
+  }
+}
+
+///|
+/// Clear prior press/drag/scroll ownership and resync the slot's `Sideways` scroll state when a legacy editor slot `id`
+/// switches to a different `EditorState`.
+fn Ctx::editor_rebound(self : Ctx, id : Int, prev : Option[EditorState], next : EditorState, save_old_scroll~ : Bool = true) -> Unit {
+  if prev is Some(old_st) {
+    let had_chain = self.press_chain.contains(id)
+    let was_active = self.active == id
+    let was_tap = self.editor_tap == id
+    let was_bar = self.bar_drag == id
+    let was_editor_drag = self.editor_drag && was_active
+    let was_exclusive = self.handle_drag == id || self.word_drag == id || was_editor_drag
+    let self_scrolling = self.drag_scroll == id && self.dragging
+    // Remove only `id` from `press_chain` so outer scroll/drag containers keep ownership of the gesture.
+    if had_chain {
+      let kept : Array[Int] = []
+      for cid in self.press_chain {
+        if cid != id {
+          kept.push(cid)
+        }
+      }
+      self.press_chain = kept
+    }
+    if was_tap {
+      self.editor_tap = 0
+    }
+    self.editor_drag_end(id)
+    if was_active && self.active == id {
+      self.active = 0
+    }
+    if was_bar {
+      for cid in self.press_chain {
+        drag_cancel(cid)
+      }
+      self.bar_let_go()
+      self.taken_at = self.press_at
+      self.dragging = false
+      self.active = 0
+      if self.down {
+        press_follow_up(self.px, self.py, true)
+        self.down = false
+      }
+      self.press_chain.clear()
+    } else if !was_exclusive {
+      if self_scrolling {
+        // `id` itself owns the active scroll drag: cancel it cleanly and suppress a bogus lift tap.
+        self.press_called_off(self.px, self.py, view_moment())
+        self.taken_at = self.press_at
+        self.drag_scroll = 0
+        self.held_told = self.press_at
+        self.press_chain.clear()
+      } else if self.drag_scroll == id {
+        if !self.claimed && !self.press_chain.is_empty() {
+          self.drag_scroll = self.press_chain[0]
+        } else {
+          self.drag_scroll = 0
+          if had_chain || was_active || was_tap || was_editor_drag {
+            self.press_called_off(self.px, self.py, view_moment())
+            self.taken_at = self.press_at
+            self.held_told = self.press_at
+            self.press_chain.clear()
+          }
+        }
+      } else if self.drag_scroll == 0 && self.press_chain.is_empty() && (was_active || was_tap || was_editor_drag) {
+        self.press_called_off(self.px, self.py, view_moment())
+        self.taken_at = self.press_at
+        self.held_told = self.press_at
+      }
+    }
+    if sideways.get(id) is Some(sw) {
+      if save_old_scroll && sw.laid {
+        old_st.scroll = dmax(0.0, dmin(sw.x, sw.max))
+      }
+      sw.field = true
+      sw.x = next.scroll
+      sw.max = dmax(sw.max, next.scroll)
+      sw.vel = 0.0
+      sw.rest = -1.0
+      sw.held = false
+      sw.bar.held = false
+      sw.laid = false
+    }
+  } else if sideways.get(id) is Some(sw) {
+    sw.field = true
+    sw.x = next.scroll
+    sw.max = dmax(sw.max, next.scroll)
+    sw.vel = 0.0
+    sw.rest = -1.0
+    sw.held = false
+    sw.bar.held = false
+    sw.laid = false
+  }
+}
+
+///|
 /// What Enter does in a field holding `max_lines` lines with the keyboard's action key `ime_action` (0 none), by the
 /// way the words come in (pointing): with a keyboard it gives the words up; with a finger's keyboard it starts a new
 /// line where there can be one and the keyboard has no key of its own for the field (a message's: Send is a button),
@@ -2333,18 +2469,18 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let field = if taken { None } else { field }
   let st = match (self.editors.get(id), field) {
     // given a Field another holds: one of its own, never the Field's
-    // given a Field another holds: one of its own, never the Field's
     (Some(s), None) if taken && given is Some(f) && physical_equal(f.st, s) => {
-      let s = EditorState::fresh("", self.clock)
-      self.editors.set(id, s)
+      let fresh = EditorState::fresh("", self.clock)
+      self.editors.set(id, fresh)
+      self.editor_rebound(id, Some(s), fresh, save_old_scroll=false)
       self.typed_in_put(id)
-      s
+      fresh
     }
-    // what the app keeps (Field): this editor shows it from now on
     // what the app keeps (Field): this editor shows it from now on
     (Some(s), Some(f)) if physical_equal(s, f.st) => s
     (had, Some(f)) => {
       self.editors.set(id, f.st)
+      self.editor_rebound(id, had, f.st)
       self.typed_in_put(id)
       if had is Option::None {
         self.own(id)
@@ -2355,6 +2491,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (None, None) => {
       let s = EditorState::fresh("", self.clock)
       self.editors.set(id, s)
+      self.editor_rebound(id, Option::None, s)
       self.typed_in_put(id)
       self.own(id)
       s
@@ -2504,6 +2641,10 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   if max_lines > 1 {
     let sw = self.scroll_state(id, true)
     sw.field = true
+    if !sw.laid {
+      sw.x = st.scroll
+      sw.max = dmax(sw.max, st.scroll)
+    }
     sw.theme = self.theme
     sw.built_frame = self.frame_no
     self.nodes[i].scroller = id
@@ -3171,6 +3312,7 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.room_y = b.y
   self.room_w = b.w
   self.room_h = b.h
+  self.prev_inner_h = dmax(b.h - b.pad_t - b.pad_b, 0.0)
   self.centered = b.centered
   self.rtl = b.rtl
   self.wrap = b.wrap
@@ -4044,6 +4186,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     scroll: 0.0,
     scroll_x: 0.0,
     followed: (-1, -1, -1),
+    caret_was_shown: false,
     pasted: Option::None,
     retell: false,
     let_go: false,
@@ -4084,6 +4227,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     room_y: 0.0,
     room_w: 0.0,
     room_h: 0.0,
+    prev_inner_h: 0.0,
     centered: false,
     rtl: false,
     wrap: false,
