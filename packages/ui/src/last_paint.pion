@@ -774,6 +774,9 @@ fn Ctx::last_paint_enter(self : Ctx, last : LastPaint, st : ViewPaintScratch, tr
     if over.shut {
       f.shut = true
       within = -1L
+    } else if !st.link_cuts.is_empty() && !st.clipping.is_empty() && st.clipping[st.clipping.length() - 1] == id {
+      // (come to in a clip opened for it alone, none that what else is held there is in: paint_walk_link_uncut)
+      within = -1L
     } else {
       within = last.scope_of(over, st)
     }

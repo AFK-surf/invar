@@ -321,7 +321,7 @@ pub fn multi_slider(
         .says(.By(fn() {
           let now = state.value()
           let actions : Array[view::Action] = if disabled() { [] } else { [.Increment, .Decrement] }
-          Some(view::said(.Slider, label=thumb_label(i, count()), value=text_of(now), range=(low, now, high), actions=actions))
+          Some(view::said(.Slider, label=thumb_label(i, count()), value=text_of(now), range=(low, now, high), actions=actions, vertical?=said_vertical(vertical)))
         }))
         .on_step(fn(by) { state.advance(by) })
       })

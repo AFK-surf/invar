@@ -1,3 +1,4 @@
+import "collections"
 import "flex"
 import "signals"
 import "text"
@@ -15,11 +16,18 @@ fn repaint_areas(tree : view::Tree) -> Array[view::FingerAreas] {
 // parent and all other fields, including the trailing plain text.
 fn repaint_said(t : Tester) -> Array[String] {
   let fields : Array[String] = []
+  // (a parent by which line it is, not by its number)
+  let ids : Array[String] = []
   for line in t.a11y_said().split("\n") {
     if line == "" { continue }
     let parts = line.split("\u{1f}")
+    ids.push(parts[0])
     for i, part in parts {
-      if i != 0 && i != 2 { fields.push(part) }
+      if i == 1 {
+        fields.push(collections::arr_search_by(ids, fn(id) { id == part }).unwrap_or(-1).to_string())
+      } else if i != 0 && i != 2 {
+        fields.push(part)
+      }
     }
   }
   debug_assert(fields.contains("end"), "the host received the last Text node")
@@ -290,7 +298,8 @@ test "words repaint: scaled ancestor" {
 }
 
 fn repaint_link(name : String, add : Bool, beside : Bool) -> Unit {
-  repaint_case(name, true, place=beside, fn(root, changed) {
+  // (a link that comes is a node of its own over its words, laid out as it comes: runs_links)
+  repaint_case(name, !add, place=beside, fn(root, changed) {
     words_picked(root)
     let spans = fn() { [text::span("docs", link=if changed.get() == add { "doc" } else { "" })] }
     let anchor = root.box(fn(v : view::View) {
@@ -499,11 +508,9 @@ test "fixed runs: tapping follows the new link text" {
   t.frame()
   debug_assert(opened.v == "old", "first link")
   opened.v = ""
-  let passes = labels[0].tree.work().passes
   moved.set(true)
   t.frame()
   let laid = t.frame_perf().laid
-  let placed = labels[0].tree.work().passes != passes
   let now = link_point()
   debug_assert(now.0 > old.0, "link moved")
   t.tap(old.0, old.1)
@@ -512,7 +519,8 @@ test "fixed runs: tapping follows the new link text" {
   t.tap(now.0, now.1)
   t.frame()
   debug_assert(opened.v == "new", "second link")
-  debug_assert(laid == 0 && !placed, "only paint")
+  // (the link's own node placed over its words again, nothing else)
+  debug_assert(laid == 0, "only paint")
   t.dispose()
 }
 

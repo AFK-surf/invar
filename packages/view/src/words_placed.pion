@@ -69,6 +69,7 @@ fn apply_placed(tree : Tree, at : Int, spans : Array[text::PlacedSpan]) -> Unit 
   let nd = tree.nodes[at]
   if !nd.look.extra_part.runs.is_empty() {
     nd.set_look_runs(tree, at, no_text_runs)
+    tree.runs_linked_told(at, nd)
   }
   nd.set_look_words(tree, at, text::placed_words(spans))
   tree.set_placed_at(at, nd.gen(), spans)

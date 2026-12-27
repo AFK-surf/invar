@@ -733,9 +733,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           controls?=(cb.controls)(),
           active_descendant?=(cb.active_descendant)(),
           disabled?=is_off,
+          read_only=is_ro,
         ))
       }
-      Some(view::said(.TextField, label=lbl, description=description, value=said_val, actions=acts, disabled?=is_off))
+      Some(view::said(.TextField, label=lbl, description=description, value=said_val, actions=acts, disabled?=is_off, read_only=is_ro))
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
     .on_press(fn() { tree_field_tapped(id) })

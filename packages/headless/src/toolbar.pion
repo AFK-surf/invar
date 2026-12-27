@@ -50,7 +50,7 @@ pub fn toolbar(parent : view::View, label : () -> String, look : (view::View, To
     let tb : Toolbar = Toolbar::{ node: v, off: disabled, items: items }
     look(v, tb)
     v
-    .says(.By(fn() { Some(view::said(.Toolbar, label=label())) }))
+    .says(.By(fn() { Some(view::said(.Toolbar, label=label(), vertical?=said_vertical(axis is GroupAxis::Vertical))) }))
     .on_key(fn(k) {
       if k.mods != 0 || disabled() {
         return false

@@ -1639,6 +1639,8 @@ struct NodeInputExtra {
   mut pointed_in_slot : Int64
   mut piece_cell : Option[(signals::Signal[Int], (Double, Double) -> Int)]
   mut said_cell : Option[signals::Signal[Int]]
+  // (what is made while its words hold a link: View::while_linked)
+  mut on_linked : Option[WhileLinked]
   mut input_cell : Option[signals::Signal[Bool]]
   // the system's own hover tip over it (View::system_tip)
   mut system_tip : Option[String]
@@ -1698,6 +1700,7 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     pointed_in_slot: -1L,
     piece_cell: Option::None,
     said_cell: Option::None,
+    on_linked: Option::None,
     input_cell: Option::None,
     system_tip: Option::None,
     beside: Option::None,
@@ -3101,6 +3104,7 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.pointed_in_slot == -1L &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
+  self.on_linked is Option::None &&
   self.said_overs is Option::None &&
   self.input_cell is Option::None &&
   self.beside is Option::None &&
@@ -5020,6 +5024,8 @@ let input_keeps_focus : Int64 = 1L << 52
 // the moment, so that a row lays it out one way whichever it is: Tree::soft_min_applied)
 let input_focus_said : Int64 = 1L << 53
 let input_claims_before : Int64 = 1L << 54
+// (its label is a part of the words of what holds it: View::says_part)
+let input_said_part : Int64 = 1L << 55
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)
@@ -5126,6 +5132,7 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.pointed_in_slot = d.pointed_in_slot
   self.piece_cell = d.piece_cell
   self.said_cell = d.said_cell
+  self.on_linked = d.on_linked
   self.input_cell = d.input_cell
   self.system_tip = d.system_tip
   self.beside = d.beside

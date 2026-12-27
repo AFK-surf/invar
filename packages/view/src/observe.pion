@@ -37,6 +37,17 @@ struct SightWatch {
 }
 
 ///|
+/// One following how big a node is laid out and what of it can be seen at all (View::on_shown_within): what is told, and
+/// what was told last.
+struct WithinWatch {
+  id : NodeId
+  key : Int
+  told : () -> Unit
+  mut last : Option[(Double, Double, ShownWithin)]
+  mut on : Bool
+}
+
+///|
 /// One following the pointer anywhere in the window (View::on_window_pointer), unaffected by modal layers:
 /// what is told (its local coordinates as View::pointer_here has them, or None when the pointer leaves the window).
 struct PointerWatch {
@@ -51,6 +62,7 @@ struct PointerWatch {
 struct ObserveBook {
   layouts : Array[LayoutWatch]
   sights : Array[SightWatch]
+  withins : Array[WithinWatch]
   pointers : Array[PointerWatch]
   mut after : Option[Array[AfterLayout]]
   mut running_after : Bool
@@ -68,7 +80,7 @@ struct ObserveBook {
 
 ///|
 fn ObserveBook::any(self : ObserveBook) -> Bool {
-  self.layouts.length() > 0 || self.sights.length() > 0
+  self.layouts.length() > 0 || self.sights.length() > 0 || self.withins.length() > 0
 }
 
 ///|
@@ -79,6 +91,7 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
       let b = ObserveBook::{
         layouts: [],
         sights: [],
+        withins: [],
         pointers: [],
         after: Option::None,
         running_after: false,
@@ -301,6 +314,38 @@ pub fn View::on_visibility(self : View, cb : (Bool, Option[(Double, Double, Doub
 }
 
 ///|
+/// `cb` told once it is laid out, then each time it comes out laid out another size, or what of it can be seen at all
+/// (View::shown_within_now) does: not as it is scrolled, nor as it is moved with what cuts it, but for the window. Told as View::on_layout is. What
+/// stops following, called once or more; let go of with it.
+pub fn View::on_shown_within(self : View, cb : () -> Unit) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let key = book.next
+  book.next = book.next + 1
+  let w = WithinWatch::{ id: self.id(), key: key, told: cb, last: Option::None, on: true }
+  book.withins.push(w)
+  let tree = self.tree
+  let stop = fn() {
+    guard w.on else { return }
+    w.on = false
+    match tree.observe {
+      Some(b) =>
+      match collections::arr_search_by(b.withins, fn(x) { x.key == key }) {
+        Some(i) => collections::arr_remove(b.withins, i) |> ignore
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let unown = self.owns_while(stop)
+  self.tree.observed_marked()
+  fn() {
+    unown()
+    stop()
+  }
+}
+
+///|
 /// `cb` told whenever the pointer moves anywhere in the window or leaves it, unaffected by modal layers or occlusion:
 /// passes `self.pointer_here()` (pointer position in `self`'s local coordinates, or `None` when the pointer leaves the
 /// window). Told untracked, in one batch. Returns a disposer to stop listening; also stops automatically when `self`
@@ -446,6 +491,19 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
       }
     }
     book.telling_layout = false
+  }
+  if book.withins.length() > 0 {
+    for w in book.withins.copy() {
+      guard w.on && self.alive_id(w.id) && self.nodes[w.id.at].placed() && self.held_from_root(w.id.at) && !self.out_at(w.id.at) else { continue }
+      let v = self.handle(w.id.at)
+      let (_, _, pw, ph) = v.placed_now()
+      let now = v.shown_within_now()
+      if !(w.last is Some((lw, lh, was)) && lw == pw && lh == ph && was.same(now)) {
+        w.last = Some((pw, ph, now))
+        told = true
+        (w.told)()
+      }
+    }
   }
   if book.sights.length() > 0 {
     for w in book.sights.copy() {

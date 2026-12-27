@@ -1,0 +1,57 @@
+// What a node says of itself beside its role, its words and its state (view's Said): told to whatever reads out, and
+// again as it changes. (That what is told is what is read out, every Tester holds.)
+
+import "signals"
+import "view"
+
+test "invalid, required, only to be read, several, how it lies, busy, a level and a place are told as they change" {
+  let wrong = signals::signal(true)
+  let loading = signals::signal(true)
+  let chosen = signals::signal(2)
+  let level = signals::signal(2)
+  let t = Tester::tree(fn(root : view::View) {
+    let one = fn(said : () -> view::Said) { root.box(fn(v) { v.height(20.0).says(.By(fn() { Some(said()) })) |> ignore }) |> ignore }
+    one(fn() { view::said(.TextField, label="Name", invalid=wrong.get(), required=true) })
+    one(fn() { view::said(.TextField, label="Code", read_only=true) })
+    one(fn() { view::said(.Heading, label="Part", level=level.get()) })
+    one(fn() { view::said(.Toolbar, label="Side", vertical=true) })
+    one(fn() { view::said(.Menu, label="Across", vertical=false) })
+    root.box(fn(v) {
+      v.height(40.0).says(.By(fn() { Some(view::said(.Listbox, label="Cities", multiple=true, busy=loading.get())) }))
+      for i in 2..<4 {
+        v.box(fn(o) { o.height(20.0).says(.By(fn() { Some(view::said(.Option, label="City \{i}", selected=chosen.get() == i, place=(i, if loading.get() { 0 } else { 5000 }))) })) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+    one(fn() { view::said(.Button, label="Plain") })
+  }, w=300.0, h=300.0)
+  t.set_a11y(true)
+  t.frames(2)
+  let told = t.a11y_dump()
+  debug_assert(told == ["TextField \"Name\" invalid required", "TextField \"Code\" read-only", "Heading \"Part\" level=2", "Toolbar \"Side\" vertical", "Menu \"Across\" horizontal", "Listbox \"Cities\" busy multiple", "  Option \"City 2\" selected place=2/0", "  Option \"City 3\" unselected place=3/0", "Button \"Plain\"", ""].join("\n"), told)
+  signals::batch(fn() {
+    wrong.set(false)
+    loading.set(false)
+    chosen.set(3)
+    level.set(3)
+  })
+  t.frames(2)
+  let told = t.a11y_dump()
+  debug_assert(told == ["TextField \"Name\" required", "TextField \"Code\" read-only", "Heading \"Part\" level=3", "Toolbar \"Side\" vertical", "Menu \"Across\" horizontal", "Listbox \"Cities\" multiple", "  Option \"City 2\" unselected place=2/5000", "  Option \"City 3\" selected place=3/5000", "Button \"Plain\"", ""].join("\n"), told)
+  t.dispose()
+}
+
+test "a field that is only to be read says so while it is" {
+  let locked = signals::signal(true)
+  let words = Field::new(text="Ada")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, words, label="Name", read_only_by=fn() { locked.get() }).width(200.0) |> ignore
+  }, w=300.0, h=100.0)
+  t.set_a11y(true)
+  t.frames(2)
+  debug_assert(t.a11y_dump() == "TextField \"Name\" value=\"Ada\" read-only\n", t.a11y_dump())
+  locked.set(false)
+  t.frames(2)
+  debug_assert(t.a11y_dump() == "TextField \"Name\" value=\"Ada\"\n", t.a11y_dump())
+  t.dispose()
+}

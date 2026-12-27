@@ -295,6 +295,12 @@ pub enum Action {
 /// `aria-disabled="true"`): a control that keeps its focus and is read out as one that does nothing now (a tab, a
 /// slider, an option, a button). Said not disabled (`Some(false)`) or not said, as its presses say: a node kept from
 /// presses (inert, leaving, under a modal layer) is never said to be enabled.
+/// What a form's control says beside: that what is in it cannot be taken (`invalid`; why, in its description), that it
+/// must be filled in (`required`), that it is only to be read (`read_only`). What holds a choice: that several may be
+/// chosen (`multiple`), how it lies where its role's own way is another (`vertical`: a toolbar, tabs and a slider lie
+/// across, a list box, a menu and a tree stand). That what it holds is on its way (`busy`). A heading's or a tree item's
+/// `level`, from 1 (0: not said). Its `place` in what it is one of: which one, from 1, and of how many (0: not known),
+/// for a list that makes only the rows in view; one whose items are all told needs none.
 
 #derive(Eq)
 pub struct Said {
@@ -314,19 +320,27 @@ pub struct Said {
   pub current : Option[SaidCurrent]
   pub haspopup : Option[SaidPopup]
   pub disabled : Option[Bool]
+  pub invalid : Bool
+  pub required : Bool
+  pub read_only : Bool
+  pub multiple : Bool
+  pub vertical : Option[Bool]
+  pub busy : Bool
+  pub level : Int
+  pub place : Option[(Int, Int)]
 }
 ///|
 /// A node of `role`, what else it says as given. `current` is not read out on iOS and Linux: a component saying it puts
 /// that meaning in `label` too. `haspopup`: what it opens as it is pressed (a trigger's); Web and Windows say which, macOS
 /// says which as WebKit does, Linux and Android only that it opens one, iOS not at all.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent, haspopup? : SaidPopup, disabled? : Bool) -> Said {
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent, haspopup? : SaidPopup, disabled? : Bool, invalid~ : Bool = false, required~ : Bool = false, read_only~ : Bool = false, multiple~ : Bool = false, vertical? : Bool, busy~ : Bool = false, level~ : Int = 0, place? : (Int, Int)) -> Said {
   let label = match label { Some(v) => v, None => "" }
   let description = match description { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let actions = match actions { Some(v) => v, None => [] }
   let role_description = match role_description { Some(v) => v, None => "" }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current, haspopup: haspopup, disabled: disabled }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current, haspopup: haspopup, disabled: disabled, invalid: invalid, required: required, read_only: read_only, multiple: multiple, vertical: vertical, busy: busy, level: level, place: place }
 }
 
 ///|
@@ -483,6 +497,16 @@ pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "
 }
 
 ///|
+/// Its label (View::says) is a part of the words of what holds it, which say it already (a link in running words): what
+/// is named by those words is not told it again.
+pub fn View::says_part(self : View) -> View {
+  guard self.live() is Some(n) else { return self }
+  n.input_mut().set_bit(input_said_part, true)
+  self.tree.said_marked(self.at, words=true, state=false)
+  self
+}
+
+///|
 /// Adds to what the node says: `f` takes what it says (`View::says`, before or after this, as often as it is told) and
 /// gives it back with more said, `expanded`, `controls`, `haspopup` of a trigger a control is made into. Meant to add,
 /// never to replace. Each `f` is run in the order told, on what the one before gave, and only while the node says
@@ -630,7 +654,8 @@ pub fn View::hides(self : View, into hidden : Live[Bool], loc~ : String = "") ->
 
 ///|
 /// What node `id` is called where it says no label of its own (a screen reader's name from what it holds): its own words,
-/// then what it holds's in order, each one that says a label of its own by that label alone (none of what is in it), one
+/// then what it holds's in order, each one that says a label of its own by that label alone (none of what is in it; none
+/// where that label is a part of the words of what holds it, View::says_part), one
 /// kept from what is read out (View::hides) by nothing, one hosting an old view by what `hosted` says that old view is
 /// called the same way, the rest by the same, all one line; as ui's old frame calls a box with no label of its own
 /// (Ctx::words_in). Each node's words as `set` sets them for its look (the host's: on one line where they do not wrap,
@@ -1289,7 +1314,7 @@ fn words_within_walk_fast(
       continue
     }
     match kn.interact.input.said {
-      Some(s) if s.label != "" => put(s.label)
+      Some(s) if s.label != "" => if !kn.interact.input.bit(input_said_part) { put(s.label) }
       _ =>
       if kn.hosted() {
         put(hosted(NodeId::{ at: k, gen: kn.gen() }))

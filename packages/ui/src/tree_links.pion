@@ -7,7 +7,7 @@ import "view"
 // The links a node's words in pieces lead to (View::words_runs: runs with a `link`), pressed as an old view's
 // paragraph's are (Ctx::rich): where the pieces of line their words are drawn on are (rich_link_pieces, as the node lays
 // them out and draws them: view_runs_laid), the rest of the node passing a finger on to what is under it; a link's
-// runs one after another one link (link_first). Pressed, that link's pressed ground under it alone; tapped (a finger's
+// runs one after another one link (link_starts). Pressed, that link's pressed ground under it alone; tapped (a finger's
 // tap, a mouse's click let go on it), where it leads told; held a long press's time by a finger, or right clicked, told
 // with its line where the hand is on it, and nothing tapped as it is let go. Each told at its event's moment.
 
@@ -24,6 +24,8 @@ pub struct RunsLinks {
 /// on it (in the window: x, y, 0, h: at the hand across, the piece of line's top and height) as it is held a long
 /// press's time or right clicked; `shown` each link's way,
 /// its words and its first run as they change (what shows over one while it is pointed at: RunsLinks' `pointed`).
+/// Each link is a node of its own over its pieces besides: Tab stops on it and Enter follows it (the theme's focus ring
+/// round it), and a reader is told it as a link in `v`'s words. A press is `v`'s, as before: that node takes none.
 pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) -> Unit, hold? : (String, (Double, Double, Double, Double)) -> Unit, shown? : (Array[(String, String, Int)]) -> Unit) -> RunsLinks {
   let pointed = signals::signal(-1)
   let held = signals::signal(-1)
@@ -166,34 +168,261 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
       -1
     }
   }, fn(k) { pointed.set(k) })
-  // (each link told as the runs are: its way, its words, its first run)
+  // (each link told as the runs are)
   match shown {
-    Some(f) =>
-    v.reacts(fn() {
-      let rs = runs()
-      let out = []
-      for k, r in rs {
-        if link_starts(rs, k) {
-          let words = StringBuilder()
-          let mut j = k
-          while j < rs.length() && rs[j].link == r.link {
-            words.write_string(rs[j].text)
-            j = j + 1
-          }
-          out.push((r.link, words.to_string(), k))
-        }
-      }
-      out
-    }, f)
+    Some(f) => v.reacts(fn() { runs_links_in(runs()) }, f)
     Option::None => ()
   }
+  runs_links_reached(v, tap)
   RunsLinks::{ pointed: pointed, }
+}
+
+///|
+/// The links of `rs`, one after another: where each leads, its words, its first run.
+fn runs_links_in(rs : Array[text::Run]) -> Array[(String, String, Int)] {
+  let out = []
+  for k, r in rs {
+    if link_starts(rs, k) {
+      let words = StringBuilder()
+      let mut j = k
+      while j < rs.length() && rs[j].link == r.link {
+        words.write_string(rs[j].text)
+        j = j + 1
+      }
+      out.push((r.link, words.to_string(), k))
+    }
+  }
+  out
+}
+
+///|
+/// What the links of a node's words are known by, as they come, go and change places (LinksKnown::of): each where it
+/// leads, its words, its number, given once.
+struct LinksKnown {
+  mut last : Array[(String, String, Int)]
+  mut next : Int
+}
+
+///|
+/// The links of `rs` (runs_links_in), each with the number it is known by: that of the one before that leads where it
+/// does, of the same words, else of others (its words said anew); a new one where none is left. So a link's node is never
+/// another address's: what has the focus, or was told a reader before, leads where it led or is gone.
+fn LinksKnown::of(self : LinksKnown, rs : Array[text::Run]) -> Array[(String, String, Int, Int)] {
+  let links = runs_links_in(rs)
+  let ids = collections::arr_makei(links.length(), fn(_) { -1 })
+  let kept = collections::arr_makei(self.last.length(), fn(_) { false })
+  // (those of the same words first, then those of the same address alone, each in their order)
+  for by_words in [true, false] {
+    // (how long the address is said first, so no two are one said together)
+    let name = fn(href : String, words : String) { if by_words { "\{href.length()} \{href}\{words}" } else { href } }
+    let left : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
+    for let mut k = self.last.length() - 1; k >= 0; k = k - 1 {
+      guard !kept[k] else { continue }
+      let of = name(self.last[k].0, self.last[k].1)
+      match left.get(of) {
+        Some(ks) => ks.push(k)
+        Option::None => left.set(of, [k])
+      }
+    }
+    if left.is_empty() { break }
+    for i, l in links {
+      guard ids[i] < 0 && left.get(name(l.0, l.1)) is Some(ks) && ks.pop() is Some(k) else { continue }
+      ids[i] = self.last[k].2
+      kept[k] = true
+    }
+  }
+  let out = []
+  for i, l in links {
+    if ids[i] < 0 {
+      ids[i] = self.next
+      self.next = self.next + 1
+    }
+    out.push((l.0, l.1, l.2, ids[i]))
+  }
+  self.last = collections::arr_map(out, fn(l) { (l.0, l.1, l.3) })
+  out
+}
+
+///|
+/// One of a node's links reached without a pointer: its node, the link (LinksKnown::of), its lines in the node's terms,
+/// the box the node was put at (None: nowhere), and whether it was let go of.
+struct LinkReached {
+  node : view::View
+  link : signals::Signal[(String, String, Int, Int)]
+  lines : signals::Signal[Array[(Double, Double, Double, Double)]]
+  mut at : Option[(Double, Double, Double, Double)]
+  mut gone : Bool
+}
+
+///|
+/// A node over each of node `v`'s links, for who has no pointer on them: the keyboard's focus, and what a reader is
+/// told. Each lies over the box round its pieces and its ring, all put there at once as `v` is laid out another size, its
+/// words are said or measured anew or read the other way, or what holds it cuts it elsewhere: its pieces laid out once for
+/// all of them. A link cut off with the end of the words (more lines than they are drawn on, one line wider than its box),
+/// by what holds `v` (its round corners with it), or out of the window, where nothing scrolls it into sight, is reached
+/// by neither till some of it shows.
+fn runs_links_reached(v : view::View, tap : (String) -> Unit) -> Unit {
+  // (nothing of all this while its words hold no link: a page of plain paragraphs, any of which could hold one, pays
+  // neither a node nor a watch for it)
+  v.while_linked(fn(held) {
+    let made : Array[LinkReached] = []
+    // (its pieces as they are laid out, uncut, how big it was as they were, and whether they were put uncut, all of them:
+    // laid out again as its words are said or it is another size, not as it is moved)
+    let laid : signals::Ref[Array[(Int, Double, Double, Double, Double)]] = signals::ref_new([])
+    let laid_at : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+    let whole : signals::Ref[Bool] = signals::ref_new(false)
+    let put = fn(anew : Bool) {
+      if collections::arr_iter(made).any(fn(m) { m.gone }) { collections::arr_retain(made, fn(m) { !m.gone }) }
+      guard !made.is_empty() else { return }
+      let (_, _, w, h) = v.placed_now()
+      let within = v.shown_within_now()
+      let same = !anew && laid_at.v == Some((w, h))
+      if !same {
+        laid.v = runs_link_pieces(v, w, h)
+        laid_at.v = Some((w, h))
+      }
+      // (none of them cut before, nor now, whatever else is another: as they were put)
+      let was = whole.v
+      whole.v = pieces_whole(laid.v, within)
+      if same && was && whole.v { return }
+      let pieces = pieces_cut(laid.v, within)
+      let ring_w = signals::untracked(fn() { tree_theme().focus_w })
+      // (with room for the ring, as what scrolls it into sight goes by its box)
+      let (side, over) = (1.5 * ring_w, 0.5 * ring_w)
+      for m in made {
+        let first = m.link.untracked().2
+        let at = collections::opt_map(runs_link_box(pieces, first), fn(b) { (b.0 - side, b.1 - over, b.2 + 2.0 * side, b.3 + 2.0 * over) })
+        if at is Some((x, y, _, _)) { m.lines.set(link_lines(pieces, first, x, y)) }
+        guard at != m.at else { continue }
+        m.at = at
+        match at {
+          Some((x, y, w, h)) => m.node.over_at((Some(x), Some(y), None, None)).width(Some(w)).height(Some(h)).laid_nowhere(false) |> ignore
+          Option::None => m.node.laid_nowhere(true) |> ignore
+        }
+      }
+    }
+    let known = LinksKnown::{ last: [], next: 0 }
+    // (its links read off its words as set, told as they are: no other reader of what the app says them by)
+    held.each(fn() {
+      v.words_said() |> ignore
+      known.of(v.runs_set_now().0)
+    }, fn(l) { l.3 }, fn(b, link) {
+      let lines : signals::Signal[Array[(Double, Double, Double, Double)]] = signals::signal([])
+      let m = LinkReached::{ node: b, link: link, lines: lines, at: Option::None, gone: false }
+      made.push(m)
+      // (taken out of them all at once, as they are put next)
+      signals::on_cleanup(fn() { m.gone = true })
+      b.over_at((Some(0.0), Some(0.0), None, None))
+      .laid_nowhere(true)
+      .takes(fn(_, _, _) { [] })
+      .focusable(true, keys=view::focus_enter)
+      .shapes(fn() { if b.focus_shown() { link_ring(lines.get()) } else { [] } })
+      .says(fn() { Some(view::said(.Link, label=link.get().1)) })
+      .says_part()
+      .on_press(fn() { tap(link.untracked().0) })
+      |> ignore
+    }, at_once=true)
+    held.reacts(fn() { (v.words_said(), v.words_redone(), v.words_scale(), v.dir_is_rtl(), tree_theme().focus_w) }, fn(_) { put(true) })
+    held.owns(v.on_shown_within(fn() { put(false) })) |> ignore
+  })
+}
+
+///|
+/// Where in `pieces` (runs_link_pieces: a link's one after another, the links in order) those of the link whose first run
+/// is `first` begin: each link's found and gone over alone, however many there are.
+fn link_pieces_from(pieces : Array[(Int, Double, Double, Double, Double)], first : Int) -> Int {
+  let mut from = 0
+  let mut to = pieces.length()
+  while from < to {
+    let mid = (from + to) / 2
+    if pieces[mid].0 < first { from = mid + 1 } else { to = mid }
+  }
+  from
+}
+
+///|
+/// The lines of the link whose first run is `first` among `pieces` (runs_link_pieces: one for each run on each line):
+/// on each what its runs take together, from (ox, oy): x, y, how wide, how tall. Two that stand further apart than a
+/// space (half the line's height; a piece ends before its last one) have other words between, read the other way.
+fn link_lines(pieces : Array[(Int, Double, Double, Double, Double)], first : Int, ox : Double, oy : Double) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  // (those of one line at a time, down the lines in order, from the left: read the other way, they come otherwise)
+  let mut k = link_pieces_from(pieces, first)
+  while k < pieces.length() && pieces[k].0 == first {
+    let y = pieces[k].2
+    let on : Array[(Int, Double, Double, Double, Double)] = []
+    while k < pieces.length() && pieces[k].0 == first && pieces[k].2 == y {
+      if pieces[k].3 > pieces[k].1 { on.push(pieces[k]) }
+      k = k + 1
+    }
+    collections::arr_sort_by(on, fn(a, b) { if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 } })
+    let from = out.length()
+    for p in on {
+      let (x0, x1, h) = (p.1 - ox, p.3 - ox, p.4 - p.2)
+      if out.length() > from {
+        let l = out[out.length() - 1]
+        if x0 <= l.0 + l.2 + 0.5 * h {
+          out[out.length() - 1] = (l.0, l.1, dmax(l.0 + l.2, x1) - l.0, dmax(l.3, h))
+          continue
+        }
+      }
+      out.push((x0, y - oy, x1 - x0, h))
+    }
+  }
+  out
+}
+
+///|
+/// The focus's ring of a link in running words, in the theme's colour and as thick as its rings are: round each of
+/// `lines` (link_lines), never round the box of them all, which holds words that are
+/// not its own. It goes down the middle of the space between words, and along the lines' edges, where the rings of two
+/// lines, one under the other, are one stroke.
+fn link_ring(lines : Array[(Double, Double, Double, Double)]) -> Array[paint::Shape] {
+  let t = tree_theme()
+  let pen = paint::Pen::new()
+  for l in lines {
+    pen.round_rect(l.0 - t.focus_w, l.1, l.2 + 2.0 * t.focus_w, l.3, 2.0 * t.focus_w)
+  }
+  pen.stroke(t.focus, width=t.focus_w)
+  pen.shapes()
+}
+
+///|
+/// Whether all of `pieces` (runs_link_pieces) is known to show or to be scrolled to, none of it cut.
+fn pieces_whole(pieces : Array[(Int, Double, Double, Double, Double)], within : view::ShownWithin) -> Bool {
+  collections::arr_iter(pieces).all(fn(p) { within.holds(p.1, p.2, p.3, p.4) })
+}
+
+///|
+/// What of `pieces` (runs_link_pieces) shows or can be scrolled to (View::shown_within_now): each as it is cut, those of
+/// which nothing does left out.
+fn pieces_cut(pieces : Array[(Int, Double, Double, Double, Double)], within : view::ShownWithin) -> Array[(Int, Double, Double, Double, Double)] {
+  let out = []
+  for p in pieces {
+    if within.of(p.1, p.2, p.3, p.4) is Some((x0, y0, x1, y1)) { out.push((p.0, x0, y0, x1, y1)) }
+  }
+  out
+}
+
+///|
+/// The box round those of `pieces` (runs_link_pieces) that are the link's whose first run is `first`: x, y, how wide,
+/// how tall; None where it has none.
+fn runs_link_box(pieces : Array[(Int, Double, Double, Double, Double)], first : Int) -> Option[(Double, Double, Double, Double)] {
+  let mut box : Option[(Double, Double, Double, Double)] = Option::None
+  for let mut k = link_pieces_from(pieces, first); k < pieces.length() && pieces[k].0 == first; k = k + 1 {
+    let p = pieces[k]
+    box = match box {
+      Option::None => Some((p.1, p.2, p.3, p.4))
+      Some((x0, y0, x1, y1)) => Some((dmin(x0, p.1), dmin(y0, p.2), dmax(x1, p.3), dmax(y1, p.4)))
+    }
+  }
+  collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
 }
 
 ///|
 /// Where the pieces of line node `v`'s links are drawn on as its words are set now, laid out `w` wide, in its own terms:
 /// each by its link's first run and where it is (x0, y0, x1, y1), as it lays them out and draws them (view_runs_laid,
-/// each line in its middle where its words stand so). Laid out anew each time it is asked.
+/// each line in its middle where its words stand so), the links in order, each one's pieces together. Laid out anew each time it is asked.
 fn runs_link_pieces(v : view::View, w : Double, h : Double) -> Array[(Int, Double, Double, Double, Double)] {
   let (rs, look, set) = v.runs_set_now()
   guard !rs.is_empty() else { return [] }
@@ -214,15 +443,7 @@ pub fn runs_link_piece(v : view::View, first : Int, href : String) -> (Double, D
   fn(w, h) {
     let (rs, _, _) = v.runs_set_now()
     guard first >= 0 && first < rs.length() && rs[first].link == href && link_starts(rs, first) else { return None }
-    let mut box : Option[(Double, Double, Double, Double)] = Option::None
-    for p in runs_link_pieces(v, w, h) {
-      guard p.0 == first else { continue }
-      box = match box {
-        Option::None => Some((p.1, p.2, p.3, p.4))
-        Some((x0, y0, x1, y1)) => Some((dmin(x0, p.1), dmin(y0, p.2), dmax(x1, p.3), dmax(y1, p.4)))
-      }
-    }
-    collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
+    runs_link_box(runs_link_pieces(v, w, h), first)
   }
 }
 

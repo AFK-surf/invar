@@ -702,6 +702,19 @@ fn push_unclipped() -> Unit {
 }
 
 ///|
+/// The clip at `k`, open already, pushed again as it is: what is painted till it is popped is cut as there, by none of
+/// those pushed since.
+fn push_clip_again(k : Int) -> Unit {
+  let (apart, window) = (clip_is_apart(k), clip_is_window(k))
+  for j in 0..<clip_n {
+    let v = clip_stack[k + j]
+    clip_stack.push(v)
+  }
+  clip_say_apart(apart)
+  clip_say_window(window)
+}
+
+///|
 /// Fresh square clip `(x0, y0, x1, y1)` independent of outer ancestor clips/rounded shapes/clip_out,
 /// used by `ui::effect_layer` to clip and cull its offscreen subtree to exact physical-pixel layer bounds.
 fn push_layer_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
