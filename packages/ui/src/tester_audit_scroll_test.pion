@@ -45,6 +45,54 @@ test "Tester::audit reports a scroller an unbounded flex ancestor lets grow" {
   t.dispose()
 }
 
+test "Tester::audit reports a scroller whose end a show's own box puts past the foot of its column" {
+  let scene = fn(contents : Bool) {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore })
+      root.show(fn() { true }, fn(v : view::View) {
+        scroll_box(v, fn(body : view::View) {
+          body.box(fn(tall : view::View) { tall.height(900.0).ground(0x336699FFL) |> ignore }) |> ignore
+        })
+        |> ignore
+      }, contents~)
+    }, w=400.0, h=300.0)
+    t.frame()
+    t
+  }
+  let own = scene(false)
+  let audit = own.audit()
+  audit_holds_all(audit, own.scroll_faults(), "a show's own box")
+  debug_assert(str_contains(audit.join("\n"), "ends 48 past the foot"), "a show's own box: the fault says how much is hidden, got [\{audit.join("; ")}]")
+  own.dispose()
+  let none = scene(true)
+  debug_assert(none.audit().is_empty(), "contents=true: Tester::audit clean, got [\{none.audit().join("; ")}]")
+  none.dispose()
+}
+
+test "Tester::audit reports it of a list that makes its rows as they come once it is scrolled to its end" {
+  // rows of 44, guessed to be taller; and shorter, so that its end goes on further as they come
+  for est in [60.0, 20.0] {
+    let keys : Array[Int] = []
+    for k in 0..<60 { keys.push(k) }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore })
+      root.show(fn() { true }, fn(v : view::View) {
+        v.box(fn(list : view::View) {
+          list.fill()
+          list.scrolls_window(view::Scroll::list(), fn() { keys }, fn(row, _) { row.height(44.0).rigid().ground(0x336699FFL) |> ignore }, est~, at_once=true) |> ignore
+        }) |> ignore
+      })
+    }, w=400.0, h=300.0)
+    t.frame()
+    debug_assert(t.scroll_faults().is_empty(), "guessed \{est}, at its top: not known yet, got [\{t.scroll_faults().join("; ")}]")
+    t.scroll_all_to_end() |> ignore
+    let audit = t.audit()
+    audit_holds_all(audit, t.scroll_faults(), "guessed \{est}, at its end")
+    debug_assert(str_contains(audit.join("\n"), "the last 48 of what it holds"), "guessed \{est}, at its end: the fault says how much is hidden, got [\{audit.join("; ")}]")
+    t.dispose()
+  }
+}
+
 test "Tester::audit is clean for a header above its own scroll_box" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore }) |> ignore

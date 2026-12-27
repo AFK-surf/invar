@@ -1,0 +1,809 @@
+// Tree::scroll_faults' check of a scroller whose end never shows (scroll_end_hidden.pion): a list in a `show`'s own box
+// under fixed siblings, and what is laid out past what cuts it but ends with room, or can still be brought into sight.
+
+let seh_ink : Int64 = 0x336699FFL
+
+fn seh_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("scroll_end_hidden: " + what) }
+}
+
+fn seh_said(faults : Array[String]) -> String { "[" + faults.join("; ") + "]" }
+
+/// None at any of the moments looked at.
+fn seh_none(what : String, moments : Array[Array[String]]) -> Unit {
+  for i in 0..<moments.length() { seh_check(moments[i].is_empty(), "\{what}, look \{i + 1}: \{seh_said(moments[i])}") }
+}
+
+/// One at each of them, which says `said`.
+fn seh_one(what : String, moments : Array[Array[String]], said : String) -> Unit {
+  for i in 0..<moments.length() {
+    let faults = moments[i]
+    seh_check(faults.length() == 1 && faults[0].contains(said), "\{what}, look \{i + 1}: \{seh_said(faults)}, not one that says \{said}")
+  }
+}
+
+/// Those of a window `w` by 300 of what `build` makes, at rest.
+fn seh_faults(build : (View) -> Unit, w~ : Double = 400.0, measure? : (String, WordsLook, Double, Double) -> (Double, Double)) -> Array[Array[String]] {
+  let tree = Tree::new(build, measure?=measure)
+  tree.frame(w, 300.0, now=0.0)
+  tree.frame(w, 300.0, now=2000.0)
+  let faults = tree.scroll_faults()
+  tree.dispose()
+  [faults]
+}
+
+/// Those of a list with a room of 200 and `over` in a panel that clips at 200 (`tall`): as it first shows, and scrolled
+/// to its end. `panel` and `list`: what else is said of them.
+fn seh_panel(rows : (View) -> Unit, over~ : Double = 40.0, tall~ : Double = 200.0, panel? : (View) -> Unit, list? : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), words_scale~ : Double = 1.0) -> Array[Array[String]] {
+  let s = Scroll::new()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.height(tall).rigid().clips(true)
+      if panel is Some(f) { f(p) }
+      p.box(fn(r : View) {
+        r.height(200.0 + over).rigid()
+        let v = r.scroll_box(rows, scroll=s)
+        if list is Some(f) { f(v) }
+      }) |> ignore
+    }) |> ignore
+  }, measure?=measure)
+  tree.drawn_by(words_scale=fn() { words_scale })
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=2000.0)
+  let first = tree.scroll_faults()
+  tree.event(2100.0, fn() { s.put(s.most()) })
+  tree.frame(400.0, 300.0, now=2116.0)
+  tree.frame(400.0, 300.0, now=4000.0)
+  let end_ = tree.scroll_faults()
+  tree.dispose()
+  [first, end_]
+}
+
+/// The same along a row that runs `dir`, as it first shows.
+fn seh_strip(dir : Direction, over : Double, build : (View) -> Unit, panel? : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double)) -> Array[Array[String]] {
+  seh_faults(fn(root) {
+    root.dir(Some(dir))
+    root.box(fn(p : View) {
+      p.row(true).width(200.0).height(120.0).rigid().clips(true)
+      if panel is Some(f) { f(p) }
+      p.box(fn(r : View) {
+        r.row(true).width(200.0 + over).rigid()
+        r.box(fn(v : View) { v.scrolls(Scroll::across(), build, fill=false).fill() |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, measure?=measure)
+}
+
+/// A block of `h` that is seen.
+fn seh_block(body : View, h : Double) -> Unit {
+  body.box(fn(b : View) { b.height(h).rigid().ground(seh_ink) |> ignore }) |> ignore
+}
+
+/// Twenty rows of 60: more than any window here shows.
+fn seh_rows(body : View) -> Unit {
+  for _ in 0..<20 { seh_block(body, 60.0) }
+}
+
+/// Twenty chips of 60 along a row: 1200 across.
+fn seh_chips(body : View) -> Unit {
+  body.row(true)
+  for _ in 0..<20 { body.box(fn(chip : View) { chip.width(60.0).height(36.0).rigid().ground(seh_ink) |> ignore }) |> ignore }
+}
+
+test "scroll_faults: a scroller in a show's own box under a fixed sibling ends past what clips it by the sibling" {
+  for way in ["its own box", "no box", "its own box, filling"] {
+    let list = Scroll::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(panel : View) {
+        panel.fill().clips(true)
+        panel.box(fn(head : View) { head.height(94.0).rigid() |> ignore })
+        panel.show(fn() { true }, fn(branch : View) {
+          if way == "its own box, filling" { branch.fill() |> ignore }
+          branch.scroll_box(seh_rows, scroll=list) |> ignore
+        }, contents=way == "no box")
+      }) |> ignore
+    })
+    tree.frame(400.0, 300.0, now=0.0)
+    let faults = tree.scroll_faults()
+    if way == "its own box" {
+      seh_check(faults.length() == 1, "one fault: \{seh_said(faults)}")
+      seh_check(faults[0].contains("vertical scroller") && faults[0].contains("ends 94 past the foot of node") && faults[0].contains("the last 94 of") && faults[0].contains("contents=true"), "says how far and what to do: \{faults[0]}")
+      seh_check(list.most() == 1200.0 - 300.0, "it scrolls, 94 short of its end: \{list.most()}")
+    } else {
+      seh_check(faults.is_empty(), "\{way}: the branch leaves the list the room under the sibling: \{seh_said(faults)}")
+      seh_check(list.most() == 1200.0 - 206.0, "\{way}: all of it can be scrolled to: \{list.most()}")
+    }
+    tree.dispose()
+  }
+}
+
+test "scroll_faults: the same along a row, for a scroller that goes across, from either side" {
+  // in a row of 400 of a window wider than all it scrolls: as wide as what it holds, so it scrolls nowhere
+  for contents in [false, true] {
+    for dir in [Direction::Ltr, Direction::Rtl] {
+      let faults = seh_faults(fn(root) {
+        root.dir(Some(dir))
+        root.box(fn(row : View) {
+          row.row(true).height(44.0).width(400.0).rigid().clips(true)
+          row.box(fn(b : View) { b.width(94.0).rigid() |> ignore })
+          row.show(fn() { true }, fn(branch : View) {
+            branch.box(fn(v : View) { v.scrolls(Scroll::across(), seh_chips, fill=false).fill() |> ignore }) |> ignore
+          }, at_once=true, contents=contents)
+        }) |> ignore
+      }, w=1600.0)
+      let end_ = if dir == Direction::Rtl { "left end" } else { "right end" }
+      if contents {
+        seh_none("no box, \{end_}", faults)
+      } else {
+        seh_one("its own box, \{end_}", faults, "ends 894 past the \{end_} of node")
+        seh_check(faults[0][0].contains("horizontal scroller"), "which way it goes: \{faults[0][0]}")
+      }
+    }
+  }
+}
+
+test "scroll_faults: a row that shows a part of its next card is no fault, one whose last card stays under the edge is" {
+  // cards of 150 along a page of 200: the second shows in part till the row is scrolled
+  let cards = fn(end_pad : Double) {
+    fn(body : View) {
+      body.row(true).padding((0.0, 0.0, end_pad, 0.0))
+      for _ in 0..<6 { body.box(fn(card : View) { card.width(150.0).height(120.0).rigid().ground(seh_ink) |> ignore }) |> ignore }
+    }
+  }
+  seh_none("up to the page's edge", seh_strip(Direction::Ltr, 0.0, cards(0.0)))
+  seh_none("16 past the edge, its cards ending 16 before the row does", seh_strip(Direction::Ltr, 16.0, cards(16.0)))
+  seh_one("16 past the edge, its last card with it", seh_strip(Direction::Ltr, 16.0, cards(0.0)), "ends 16 past the right end")
+}
+
+test "scroll_faults: room at the end of what a scroller holds is no loss" {
+  seh_one("none", seh_panel(seh_rows), "ends 40 past the foot of node")
+  seh_none("a padding", seh_panel(fn(b) { seh_rows(b.padding((0.0, 0.0, 0.0, 40.0))) }))
+  seh_one("a padding too short", seh_panel(fn(b) { seh_rows(b.padding((0.0, 0.0, 0.0, 10.0))) }), "the last 30 of what it holds")
+  seh_none("a padding short of it by a hair", seh_panel(fn(b) { seh_rows(b.padding((0.0, 0.0, 0.0, 39.6))) }))
+  seh_none("a margin", seh_panel(fn(b) { seh_rows(b.margin((0.0, 0.0, 0.0, 40.0))) }))
+  seh_one("a margin at its start", seh_panel(fn(b) { seh_rows(b.margin((0.0, 20.0, 0.0, 0.0))) }), "the last 40 of what it holds")
+  seh_none("a card's padding, its ground under it", seh_panel(fn(b) {
+    b.box(fn(card : View) { seh_rows(card.rigid().ground(0xDDDDDDFFL).padding((0.0, 0.0, 0.0, 40.0))) }) |> ignore
+  }))
+  seh_none("a least height, its own ground under it", seh_panel(fn(b) { b.min_height(240.0).ground(seh_ink) |> ignore }))
+  seh_none("an empty list that starts at its end", seh_faults(fn(root) {
+    root.box(fn(p : View) {
+      p.height(200.0).rigid().clips(true)
+      p.box(fn(r : View) {
+        r.height(240.0).rigid()
+        r.box(fn(v : View) {
+          v.fill()
+          v.scrolls_window(Scroll::list(), fn() -> Array[Int] { [] }, fn(row, _) { row.height(44.0) |> ignore }, est=44.0, from_end=true, at_once=true) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }))
+}
+
+test "scroll_faults: only what is seen at the end of what a scroller holds is lost there" {
+  // a box of 40 under all the rows of a list that ends 40 past what cuts it
+  let last = fn(make : (View) -> Unit) {
+    seh_panel(fn(b) {
+      seh_rows(b)
+      b.box(fn(v : View) { make(v.height(40.0).rigid()) }) |> ignore
+    })
+  }
+  let glass = paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL)
+  let photo = Some(("p.png", "", 1))
+  let seen : Array[(String, (View) -> Unit)] = [
+    ("a ground", fn(v) { v.ground(seh_ink) |> ignore }),
+    ("an edge", fn(v) { v.edge((1.0, seh_ink)) |> ignore }),
+    ("glass", fn(v) { v.glass(glass) |> ignore }),
+    ("an image", fn(v) { v.image(photo) |> ignore }),
+    ("a box in it", fn(v) { seh_block(v, 40.0) }),
+    ("what a show holds", fn(v) { v.show(fn() { true }, fn(b) { seh_block(b, 40.0) }, at_once=true) }),
+  ]
+  for case_ in seen {
+    let (what, make) = case_
+    seh_one(what, last(make), "the last 40 of what it holds")
+  }
+  let not_seen : Array[(String, (View) -> Unit)] = [
+    ("an empty box", fn(_) { () }),
+    ("a see-through box", fn(v) { v.ground(seh_ink).alpha(0.0) |> ignore }),
+    ("one see-through with all it holds", fn(v) { seh_block(v.group_alpha(0.0), 40.0) }),
+    ("a see-through ground", fn(v) { v.ground(0x33669900L) |> ignore }),
+    ("a see-through edge", fn(v) { v.edge((1.0, 0x33669900L)) |> ignore }),
+    ("an edge of no width", fn(v) { v.edge((0.0, seh_ink)) |> ignore }),
+    ("blank words", fn(v) { v.words(" \n ") |> ignore }),
+    ("an image shown whole in it", fn(v) { v.image(photo).image_contains(true) |> ignore }),
+    ("a card turned", fn(v) { v.ground(seh_ink).turn(0.2) |> ignore }),
+    ("a hairline at its foot", fn(v) { seh_block(v.padding((0.0, 39.0, 0.0, 0.0)), 1.0) }),
+    ("what is cut in it", fn(v) { v.box(fn(c : View) { seh_block(c.height(1.0).rigid().clips(true), 40.0) }) |> ignore }),
+    ("what is drawn past the end", fn(v) { v.ground(seh_ink).drawn_off((0.0, 40.0)) |> ignore }),
+    ("what lies over the rest", fn(v) { v.box(fn(o : View) { o.over(true).ground(seh_ink) |> ignore }) |> ignore }),
+    ("what is laid out nowhere", fn(v) { v.box(fn(o : View) { o.height(40.0).ground(seh_ink).laid_nowhere(true) |> ignore }) |> ignore }),
+    ("what a row has not the room for", fn(v) {
+      v.row(true).fits(true)
+      v.box(fn(a : View) { a.width(300.0).rigid() |> ignore })
+      v.box(fn(b : View) { b.width(200.0).height(40.0).rigid().ground(seh_ink).drops(1) |> ignore }) |> ignore
+    }),
+    ("a row a list keeps by for another", fn(v) { v.ground(seh_ink).set_spare_hidden(true) |> ignore }),
+  ]
+  for case_ in not_seen {
+    let (what, make) = case_
+    seh_none(what, last(make))
+  }
+}
+
+test "scroll_faults: words are lost by their letters, not by the room round them" {
+  // letters of 20, 60 across, on a line of 40: they end 15 over its foot
+  let measure = fn(_ : String, look : WordsLook, _ : Double, scale : Double) { (60.0, look.line * scale) }
+  let look = WordsLook::{ ..words_plain, size: 20.0, line: 40.0 }
+  let words = fn(v : View) { v.words("the end", look=look) |> ignore }
+  let pieces = fn(v : View) { v.words_runs([text::plain("the end")], look=look) |> ignore }
+  // a line at the top of the last 80 of a list, or 20 lower, `over` of those past what cuts it
+  let line_of = fn(say : (View) -> Unit, over : Double, lower : (View) -> Unit, words_scale : Double) {
+    seh_panel(fn(b) {
+      seh_rows(b)
+      b.box(fn(v : View) {
+        lower(v)
+        say(v.height(80.0).rigid())
+      }) |> ignore
+    }, over=over, measure=measure, words_scale=words_scale)
+  }
+  let line = fn(over : Double, lower : (View) -> Unit, words_scale : Double) { line_of(words, over, lower, words_scale) }
+  let top = fn(_ : View) { () }
+  seh_none("cut under the letters", line(54.0, top, 1.0))
+  seh_one("cut through them", line(57.0, top, 1.0), "the last 2 of what it holds")
+  let ways : Array[(String, (View) -> Unit)] = [
+    ("in the middle", fn(v) { v.words_middle(true) |> ignore }),
+    ("under a padding", fn(v) { v.padding((0.0, 20.0, 0.0, 0.0)) |> ignore }),
+  ]
+  for case_ in ways {
+    let (what, lower) = case_
+    seh_none("cut under those \{what}", line(34.0, lower, 1.0))
+    seh_one("cut through those \{what}", line(37.0, lower, 1.0), "the last 2 of what it holds")
+  }
+  seh_none("cut under letters half as big again", line(42.0, top, 1.5))
+  seh_one("cut through letters half as big again", line(45.0, top, 1.5), "the last 2.5 of what it holds")
+  seh_one("words in pieces, cut off whole", line_of(pieces, 80.0, top, 1.0), "ends 80 past the foot")
+  // along a row, in a box of 100 that starts with them or with a padding, whichever way it runs
+  let along_row = fn(dir : Direction, over : Double, pad : Double) {
+    seh_strip(dir, over, fn(body) {
+      body.row(true)
+      for _ in 0..<6 { body.box(fn(v : View) { words(v.width(100.0).height(40.0).rigid().padding((pad, 0.0, pad, 0.0))) }) |> ignore }
+    }, measure=measure)
+  }
+  for dir in [Direction::Ltr, Direction::Rtl] {
+    let end_ = if dir == Direction::Rtl { "left end" } else { "right end" }
+    for pad in [0.0, 10.0] {
+      seh_none("cut in the room after the letters, \{end_}, \{pad}", along_row(dir, 39.0 - pad, pad))
+      seh_one("cut in the letters, \{end_}, \{pad}", along_row(dir, 42.0 - pad, pad), "the last 2 of what it holds")
+    }
+  }
+}
+
+test "scroll_faults: what a scroller holds shows where it is drawn, as far as what cuts it is drawn" {
+  let ground = fn(dh : Double, dw : Double) { GroundShape::{ ..ground_as_laid, dh: dh, dw: dw } }
+  let shape = signals::signal(ground(-40.0, 0.0))
+  let laid = signals::signal(ground_as_laid)
+  seh_none("all it holds drawn 40 higher", seh_panel(fn(b) { seh_rows(b.drawn_off((0.0, -40.0))) }))
+  seh_none("a card with a ground 40 shorter", seh_panel(fn(b) {
+    seh_rows(b)
+    b.box(fn(v : View) { v.height(80.0).rigid().ground(seh_ink).ground_drawn(ground(-40.0, 0.0)) |> ignore }) |> ignore
+  }))
+  seh_none("a panel that cuts nothing", seh_panel(seh_rows, panel=fn(p) { p.clips(false) |> ignore }))
+  seh_none("a panel drawn 40 taller", seh_panel(seh_rows, panel=fn(p) { p.ground_drawn(ground(40.0, 0.0)) |> ignore }))
+  seh_one("a panel drawn 40 shorter", seh_panel(seh_rows, tall=240.0, panel=fn(p) { p.ground_drawn(ground(-40.0, 0.0)) |> ignore }), "ends 40 past the foot of node")
+  seh_one("a panel that opens, open", seh_panel(seh_rows, panel=fn(p) { p.ground_drawn(fn() { laid.get() }) |> ignore }), "ends 40 past the foot of node")
+  seh_none("a panel open so far", seh_panel(seh_rows, tall=240.0, panel=fn(p) { p.ground_drawn(fn() { shape.get() }) |> ignore }))
+  seh_none("a panel drawn shorter on a way", seh_panel(seh_rows, tall=240.0, panel=fn(p) { p.morph_overlay(ground_drawn=ground(-40.0, 0.0)) |> ignore }))
+  // along a row: the panel drawn narrower, or what it holds cut there
+  let strip = fn(panel : (View) -> Unit) { seh_strip(Direction::Ltr, 0.0, seh_chips, panel~) }
+  let cut = signals::signal(Some((0.0, 160.0)))
+  seh_one("a panel drawn 40 narrower", strip(fn(p) { p.ground_drawn(ground(0.0, -40.0)) |> ignore }), "ends 40 past the right end of node")
+  seh_one("a panel cut 40 short of its end", strip(fn(p) { p.cut_across(Some((0.0, 160.0))) |> ignore }), "ends 40 past the right end of node")
+  seh_none("a panel open so far across", strip(fn(p) { p.cut_across(fn() { cut.get() }) |> ignore }))
+}
+
+test "scroll_faults: how far is said in the scroller's own points, however big it is drawn" {
+  let small = fn(end_ : Double) {
+    seh_panel(fn(b) { seh_rows(b.margin((0.0, 20.0, 0.0, end_))) }, panel=fn(p) { p.scale(0.7) |> ignore })
+  }
+  seh_one("a panel at 0.7 of its size", small(0.0), "ends 40 past the foot of node")
+  seh_one("one with room at its end", small(10.0), "the last 30 of what it holds")
+}
+
+test "scroll_faults: a scroller is judged the same wherever it is scrolled to, on its way or pulled past its top" {
+  // one that ends 40 past what cuts it, with no room at its end and with as much
+  for kind in ["a column", "a plain column", "a row", "a row right to left"] {
+    let across = kind == "a row" || kind == "a row right to left"
+    let rtl = kind == "a row right to left"
+    for room in [0.0, 40.0] {
+      let s = if across { Scroll::across() } else if kind == "a column" { Scroll::new() } else { Scroll::plain() }
+      let boxes : Array[View] = []
+      let tree = Tree::new(fn(root : View) {
+        if rtl { root.dir(Some(Direction::Rtl)) |> ignore }
+        root.box(fn(p : View) {
+          p.row(across).rigid().clips(true)
+          if across { p.width(200.0).height(120.0) |> ignore } else { p.height(200.0) |> ignore }
+          p.box(fn(r : View) {
+            r.row(across).rigid()
+            if across { r.width(240.0) |> ignore } else { r.height(240.0) |> ignore }
+            boxes.push(r.box(fn(v : View) {
+              v.scrolls(s, fn(b : View) {
+                b.padding(if !across { (0.0, 0.0, 0.0, room) } else if rtl { (room, 0.0, 0.0, 0.0) } else { (0.0, 0.0, room, 0.0) })
+                if across { seh_chips(b) } else { seh_rows(b) }
+              }, fill=false).fill() |> ignore
+            }))
+          }) |> ignore
+        }) |> ignore
+      })
+      tree.lists_feel(fn() { (ListFeel::Ios, 3.0) })
+      let look = fn(at : String) {
+        let faults = [tree.scroll_faults()]
+        if room == 0.0 { seh_one("\{kind}, \{at}", faults, "the last 40 of what it holds") } else { seh_none("\{kind} with room, \{at}", faults) }
+      }
+      tree.frame(400.0, 300.0, now=0.0)
+      look("at its top")
+      tree.event(1000.0, fn() { s.put(500.0) })
+      look("put further on, no frame drawn yet")
+      tree.frame(400.0, 300.0, now=1016.0)
+      tree.event(1020.0, fn() { s.spring_to(s.most()) })
+      tree.frame(400.0, 300.0, now=1100.0)
+      let was = s.at(tree)
+      seh_check(was > 500.0 && was < s.most(), "\{kind}: on its way to its end: \{was}")
+      look("on its way")
+      tree.event(1110.0, fn() { look("on its way, between two frames") })
+      tree.frame(400.0, 300.0, now=4000.0)
+      look("at its end")
+      if kind == "a column" {
+        tree.event(5000.0, fn() { s.put(0.0) })
+        tree.frame(400.0, 300.0, now=5016.0)
+        tree.drag_at(boxes[0].id(), Down, 150.0, 50.0, 5016.0, finger=0)
+        for i in 1..<9 {
+          tree.drag_at(boxes[0].id(), Moved, 150.0, 50.0 + i.to_double() * 12.0, 5016.0 + i.to_double() * 16.0, finger=0)
+          tree.frame(400.0, 300.0, now=5016.0 + i.to_double() * 16.0)
+        }
+        seh_check(s.past_drawn_now() > 10.0, "pulled past its top: \{s.past_drawn_now()}")
+        look("pulled past its top")
+      }
+      tree.dispose()
+    }
+  }
+}
+
+test "scroll_faults: in another scroller, a scroller is cut by what that one cannot bring into sight" {
+  // a list with a room of 240, in a panel that clips it where `cut`, in a page `high`, drawn `big`: as the page first
+  // shows, and scrolled to its end
+  let in_page = fn(page : Scroll, body : (View) -> Unit, high : Double, big : Double, cut : Double) {
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(v : View) {
+        v.height(high).rigid().scale(big)
+        v.scrolls(page, fn(b : View) {
+          body(b)
+          b.box(fn(p : View) {
+            p.width(300.0).height(cut).rigid().clips(true)
+            p.box(fn(r : View) {
+              r.height(240.0).rigid()
+              r.scroll_box(seh_rows) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }, fill=false) |> ignore
+      }) |> ignore
+    })
+    tree.frame(400.0, 300.0, now=0.0)
+    let first = tree.scroll_faults()
+    tree.event(100.0, fn() { page.put(page.most()) })
+    tree.frame(400.0, 300.0, now=116.0)
+    let end_ = tree.scroll_faults()
+    tree.dispose()
+    [first, end_]
+  }
+  let tall = fn(h : Double) { fn(b : View) { b.height(h) |> ignore } }
+  for page in [fn() { Scroll::new() }, fn() { Scroll::plain() }] {
+    seh_none("a page that goes to its end", in_page(page(), tall(240.0), 200.0, 1.0, 240.0))
+    seh_none("a page as tall as the window", in_page(page(), fn(b) { b.padding((0.0, 100.0, 0.0, 0.0)) |> ignore }, 300.0, 1.0, 240.0))
+    seh_one("a page that goes 20 of the 40", in_page(page(), tall(220.0), 200.0, 1.0, 240.0), "ends 20 past the foot")
+    seh_one("the same at half its size", in_page(page(), tall(220.0), 200.0, 0.5, 240.0), "ends 20 past the foot")
+  }
+  seh_one("a page that goes across", in_page(Scroll::across(), fn(b) { b.height(200.0).width(500.0) |> ignore }, 200.0, 1.0, 240.0), "ends 40 past the foot")
+  // (a page that something follows: how it cuts what it holds is known at its end, how a panel in it does before)
+  let followed = fn(cut : Double) {
+    let page = Scroll::new()
+    in_page(page, fn(b) { b.height(220.0).alpha(fn() { 1.0 - page.drawn_now() / 100.0 }) |> ignore }, 200.0, 1.0, cut)
+  }
+  let cut_by_page = followed(240.0)
+  seh_none("a page that something follows, at its top", [cut_by_page[0]])
+  seh_one("a page that something follows, at its end", [cut_by_page[1]], "ends 20 past the foot")
+  seh_one("a panel in a page that something follows", followed(200.0), "ends 40 past the foot")
+  // (what it holds moved besides, for now)
+  let pulled = signals::signal(10.0)
+  let moves : Array[(String, (View) -> Unit)] = [
+    ("a shift", fn(b) { b.shift(fn() { (0.0, pulled.get() / 100.0) }) |> ignore }),
+    ("drawn off", fn(b) { b.drawn_off(fn() { (0.0, pulled.get()) }) |> ignore }),
+    ("a move", fn(b) { b.moved_by(fn(_, _, _) { (0.0, pulled.get()) }, fn(_, _) { -1.0 }) |> ignore }),
+  ]
+  for case_ in moves {
+    let (what, move_) = case_
+    seh_none("a page moved besides, \{what}", in_page(Scroll::new(), fn(b) { move_(b.height(220.0)) }, 200.0, 1.0, 240.0))
+  }
+}
+
+test "scroll_faults: nothing round what something moves cuts it for good" {
+  // a strip of pages at its first, the next peeking in with a row of its own; and a panel under a head, taller than the
+  // window leaves it, its list in a show's own box under a title in it
+  let at = signals::signal(0.0)
+  let strip = fn(moves : (View) -> Unit) {
+    seh_faults(fn(root) {
+      root.box(fn(pages : View) {
+        pages.row(true).rigid()
+        moves(pages)
+        for _ in 0..<2 {
+          pages.box(fn(page : View) {
+            page.width(360.0).rigid()
+            page.box(fn(v : View) { v.scrolls(Scroll::across(), seh_chips, fill=false) |> ignore }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    })
+  }
+  let panel = fn(moves : (View) -> Unit, titled : Bool) {
+    seh_faults(fn(root) {
+      root.box(fn(head : View) { head.height(40.0).rigid() |> ignore })
+      root.box(fn(p : View) {
+        p.height(300.0).rigid().clips(true)
+        moves(p)
+        if titled { p.box(fn(title : View) { title.height(60.0).rigid() |> ignore }) |> ignore }
+        p.show(fn() { true }, fn(branch : View) { branch.scroll_box(seh_rows) |> ignore }, at_once=true)
+      }) |> ignore
+    })
+  }
+  let stays = fn(_ : View) { () }
+  seh_one("pages that stay where they are", strip(stays), "ends 320 past the right end of the window")
+  seh_one("a panel that stays where it is", panel(stays, false), "ends 40 past the foot of the window")
+  seh_one("a panel put lower for good", panel(fn(p) { p.offset((0.0, 10.0)) |> ignore }, false), "ends 50 past the foot of the window")
+  let moves : Array[(String, (View) -> Unit)] = [
+    ("an offset", fn(v) { v.offset(fn() { (at.get(), at.get()) }) |> ignore }),
+    ("a shift", fn(v) { v.shift(fn() { (at.get(), at.get()) }) |> ignore }),
+    ("a scale", fn(v) { v.scale(fn() { 1.0 + at.get() }) |> ignore }),
+    ("drawn off", fn(v) { v.drawn_off(fn() { (at.get(), at.get()) }) |> ignore }),
+    ("drawn off so far", fn(v) { v.drawn_off((0.0, -5.0)) |> ignore }),
+    ("a move", fn(v) { v.moved_by(fn(_, _, _) { (at.get(), at.get()) }, fn(_, _) { -1.0 }) |> ignore }),
+    ("a way over it, across", fn(v) { v.morph_overlay(offset=(1.0, 0.0)) |> ignore }),
+    ("a way over it, down", fn(v) { v.morph_overlay(offset=(0.0, 1.0)) |> ignore }),
+  ]
+  for case_ in moves {
+    let (what, move_) = case_
+    seh_none("pages moved by \{what}", strip(move_))
+    seh_none("a panel moved by \{what}", panel(move_, false))
+    seh_one("a panel moved by \{what}, its list cut by the panel itself", panel(move_, true), "ends 60 past the foot of node")
+  }
+  // what a move holds, `tall`, moved `by` till `ends`, in a sheet of 200 that clips it and has a move of its own: a title
+  // and a list in a show's own box under it (a sheet's body, which gives way to its foot)
+  let body = fn(tall : Double, title : Double, by : Double, ends : Double) {
+    seh_faults(fn(root) {
+      root.box(fn(p : View) {
+        p.height(200.0).rigid().clips(true)
+        p.box(fn(o : View) {
+          o.height(200.0).rigid().moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 })
+          o.box(fn(b : View) {
+            b.height(tall).rigid().moved_by(fn(_, _, _) { (0.0, by) }, fn(_, _) { ends })
+            b.box(fn(t : View) { t.height(title).rigid() |> ignore })
+            b.show(fn() { true }, fn(branch : View) { branch.scroll_box(seh_rows) |> ignore }, at_once=true)
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+  }
+  seh_one("what a move brought to its place", body(200.0, 60.0, 0.0, 1000.0), "ends 60 past the foot of node")
+  seh_one("the same, a hair taller than what clips it", body(200.4, 60.0, 0.0, 1000.0), "ends 60.4 past the foot of node")
+  seh_none("one of which not all shows", body(210.0, 60.0, 0.0, 1000.0))
+  seh_none("one most of whose list does not show", body(200.0, 110.0, 0.0, 1000.0))
+  seh_none("one on its way", body(200.0, 60.0, 0.0, 9000.0))
+  seh_none("one that its move put lower", body(200.0, 60.0, 10.0, 1000.0))
+  seh_none("a popover beside what is low in a panel", seh_faults(fn(root) {
+    root.box(fn(p : View) {
+      p.height(200.0).rigid().clips(true)
+      p.box(fn(room : View) { room.height(150.0).rigid() |> ignore }) |> ignore
+      let anchor = p.box(fn(a : View) { a.height(20.0).rigid() |> ignore })
+      p.box(fn(v : View) {
+        v.width(200.0).height(100.0).beside(anchor.id())
+        v.scroll_box(seh_rows) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }))
+}
+
+test "scroll_faults: a scroller of which nothing shows is no fault" {
+  // two pages side by side, each as wide as the window, the second with a scroller across it
+  seh_none("a page put beside the one shown", seh_faults(fn(root) {
+    root.box(fn(pages : View) {
+      pages.row(true).fill().clips(true)
+      for _ in 0..<2 {
+        pages.box(fn(page : View) {
+          page.width(400.0).rigid()
+          page.box(fn(v : View) {
+            v.width(400.0).height(44.0).rigid()
+            v.scrolls(Scroll::across(), seh_chips, fill=false) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }))
+  seh_none("a panel seen through", seh_panel(seh_rows, panel=fn(p) { p.alpha(0.0) |> ignore }))
+  seh_none("a panel seen through with all it holds", seh_panel(seh_rows, panel=fn(p) { p.group_alpha(0.0) |> ignore }))
+  seh_none("a list seen through itself", seh_panel(seh_rows, list=fn(v) { v.alpha(0.0) |> ignore }))
+}
+
+test "scroll_faults: a scroller something follows is judged at its end, as what follows it may give it more room" {
+  // a head of 60 over a list as tall as the page is without it: it folds up as the list is scrolled, or as one it is
+  // scrolled with is; goes once the list is at its foot; only fades; or reads once how far the list is scrolled
+  for way in ["folds", "folds with another", "goes at its foot", "fades", "reads it once"] {
+    let list = Scroll::new()
+    let read = if way == "folds with another" { list.beside() } else { list }
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(page : View) {
+        page.height(300.0).rigid().clips(true)
+        page.show(fn() { way != "goes at its foot" || !list.at_foot_now() }, fn(head : View) {
+          head.rigid()
+          if way == "folds" || way == "folds with another" {
+            head.height(fn() { Some(60.0 - dmin(read.drawn_now(), 60.0)) }) |> ignore
+          } else {
+            head.height(60.0) |> ignore
+          }
+          if way == "fades" { head.alpha(fn() { 1.0 - dmin(list.drawn_now(), 60.0) / 120.0 }) |> ignore }
+        }, at_once=true)
+        page.box(fn(room : View) {
+          room.height(300.0).rigid()
+          room.scroll_box(seh_rows, scroll=list) |> ignore
+        }) |> ignore
+      }) |> ignore
+      if way == "folds with another" {
+        root.box(fn(v : View) {
+          v.over(true).width(40.0).height(300.0)
+          v.scroll_box(seh_rows, scroll=read) |> ignore
+        }) |> ignore
+      }
+    })
+    tree.frame(400.0, 300.0, now=0.0)
+    tree.event(100.0, fn() { list.drawn_now() |> ignore })
+    let first = tree.scroll_faults()
+    tree.event(1000.0, fn() { list.put(list.most()) })
+    tree.frame(400.0, 300.0, now=1016.0)
+    tree.frame(400.0, 300.0, now=1032.0)
+    let end_ = tree.scroll_faults()
+    if way == "reads it once" { seh_one("\{way}, at its top", [first], "ends 60 past the foot") } else { seh_none("\{way}, at its top", [first]) }
+    if way == "fades" || way == "reads it once" { seh_one("\{way}, at its end", [end_], "ends 60 past the foot") } else { seh_none("\{way}, at its end", [end_]) }
+    tree.dispose()
+  }
+}
+
+test "scroll_faults: a page's list, which makes its rows as they come, is judged at its end" {
+  // rows of 44 guessed to be 60; and rows guessed to be 20, the last of them 80 of room
+  for room_last in [false, true] {
+    let list = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let keys : Array[Int] = []
+    for k in 0..<60 { keys.push(k) }
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.height(200.0).rigid().clips(true)
+        p.box(fn(r : View) {
+          r.height(240.0).rigid()
+          r.box(fn(v : View) {
+            v.fill()
+            v.scrolls_window(list, fn() { keys }, fn(row, k) {
+              if room_last && k == 59 { row.height(80.0).rigid() |> ignore } else { row.height(44.0).rigid().ground(seh_ink) |> ignore }
+            }, est=if room_last { 20.0 } else { 60.0 }, place=place, at_once=true) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+    let mut now = 0.0
+    let frames = fn() { for _ in 0..<8 { tree.frame(400.0, 300.0, now~); now = now + 16.0 } }
+    frames()
+    seh_none("at its top", [tree.scroll_faults()])
+    if room_last {
+      // (down to its end, the last not made till it shows)
+      for _ in 0..<300 {
+        tree.event(now, fn() { list.put(list.at(tree) + 10.0) })
+        frames()
+        seh_none("a last row of room, at \{list.at(tree)} of \{list.most()}", [tree.scroll_faults()])
+      }
+    }
+    tree.event(now, fn() { place.to_end(glide=false) })
+    frames()
+    if room_last { seh_none("a last row of room, at its end", [tree.scroll_faults()]) } else { seh_one("at its end", [tree.scroll_faults()], "the last 40 of what it holds") }
+    tree.dispose()
+  }
+}
+
+test "scroll_faults: a panel on its way in or out is no fault while it cuts its list" {
+  let open = signals::signal(false)
+  // (the panel, and its list laid out once at all of its height while the panel opens over it and closes)
+  let boxes : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(col : View) {
+      col.show(fn() { open.get() }, fn(panel : View) {
+        panel.clips(true)
+        boxes.push(panel)
+        boxes.push(panel.box(fn(room : View) {
+          room.height(200.0).rigid()
+          room.scroll_box(seh_rows) |> ignore
+        }))
+        seh_check(col.comes(panel, 0.0, 1.0), "it makes its way in")
+      })
+    }) |> ignore
+  })
+  let cut_by = fn() { boxes[1].rect().3 - boxes[0].rect().3 }
+  tree.frame(400.0, 900.0, now=16.0)
+  tree.event(1000.0, fn() { open.set(true) })
+  tree.frame(400.0, 900.0, now=1060.0)
+  seh_check(cut_by() > 20.0, "shorter than its list on its way in: \{cut_by()}")
+  seh_none("on its way in", [tree.scroll_faults()])
+  tree.frame(400.0, 900.0, now=4000.0)
+  seh_check(cut_by() == 0.0, "open: \{cut_by()}")
+  seh_none("open", [tree.scroll_faults()])
+  tree.event(5000.0, fn() { open.set(false) })
+  tree.frame(400.0, 900.0, now=5060.0)
+  seh_check(cut_by() > 20.0, "shorter than its list on its way out: \{cut_by()}")
+  seh_none("on its way out", [tree.scroll_faults()])
+  tree.dispose()
+}
+
+test "scroll_faults: neither what leaves nor what comes in its place is a fault while both take room" {
+  // a list that leaves over a time under what is there at once in its place, and one there at once under what leaves
+  for list_leaves in [true, false] {
+    let some = signals::signal(list_leaves)
+    let made : Array[View] = []
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(panel : View) {
+        panel.height(300.0).rigid().clips(true)
+        let head = fn(v : View) { v.height(60.0).rigid() |> ignore }
+        if list_leaves { panel.show(fn() { !some.get() }, head, at_once=true) } else { panel.show(fn() { !some.get() }, head, leave=200.0) }
+        let list = fn(branch : View) {
+          made.push(branch)
+          branch.scroll_box(seh_rows) |> ignore
+        }
+        if list_leaves { panel.show(fn() { some.get() }, list, leave=200.0) } else { panel.show(fn() { some.get() }, list, at_once=true) }
+      }) |> ignore
+    })
+    tree.frame(400.0, 300.0, now=0.0)
+    tree.event(1000.0, fn() { some.set(!list_leaves) })
+    tree.frame(400.0, 300.0, now=1100.0)
+    seh_check(made[0].rect().1 == 60.0 && made[0].rect().3 == 300.0, "60 lower and as tall: \{made[0].rect().1}, \{made[0].rect().3}")
+    seh_none("while \{if list_leaves { "the list" } else { "the head" }} leaves", [tree.scroll_faults()])
+    tree.frame(400.0, 300.0, now=2000.0)
+    seh_none("after", [tree.scroll_faults()])
+    tree.dispose()
+  }
+}
+
+test "scroll_faults: what leaves beside the panel that cuts a list, or comes at the list's end, is waited for" {
+  // a banner of 60 over a panel that takes the rest, a list as tall as the panel is without it; and a list with room
+  // for all of its rows, the last of which comes to its place from further down
+  let linear = Flight::{ way: fn(_) { (200.0, fn(t : Double) { dmax(0.0, dmin(t / 200.0, 1.0)) }) } }
+  for way in ["a banner leaves", "a row moved", "a row carried", "a row flown in"] {
+    let last_row = way != "a banner leaves"
+    let shown = signals::signal(true)
+    let lower = signals::signal(40.0)
+    let rows : Array[View] = []
+    let list = Scroll::new()
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(col : View) {
+        col.height(300.0).rigid()
+        if !last_row { col.show(fn() { shown.get() }, fn(v : View) { v.height(60.0).rigid() |> ignore }, leave=200.0) }
+        col.box(fn(panel : View) {
+          panel.fill().clips(true)
+          panel.box(fn(room : View) {
+            room.height(if last_row { 340.0 } else { 300.0 }).rigid()
+            room.scroll_box(fn(body : View) {
+              if last_row { body.padding((0.0, 0.0, 0.0, 40.0)) |> ignore }
+              seh_rows(body)
+              if last_row {
+                body.show(fn() { !shown.get() }, fn(v : View) {
+                  rows.push(v)
+                  v.height(60.0).rigid().ground(seh_ink)
+                  if way == "a row moved" { v.moved_by(fn(_, _, t) { (0.0, dmax(0.0, 1200.0 - t) / 5.0) }, fn(_, _) { 1200.0 }) |> ignore }
+                  if way == "a row carried" { v.offset(fn() { (0.0, lower.get()) }).carries_until(fn() { 1200.0 }) |> ignore }
+                  if way == "a row flown in" { v.shared("row", linear) |> ignore }
+                }, at_once=true)
+              }
+            }, scroll=list) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+      if way == "a row flown in" {
+        root.show(fn() { shown.get() }, fn(v : View) { v.over(true).offset((0.0, 330.0)).width(400.0).height(60.0).ground(seh_ink).shared("row", linear) |> ignore }, at_once=true)
+      }
+    })
+    tree.frame(400.0, 400.0, now=0.0)
+    tree.event(500.0, fn() { list.put(list.most()) })
+    tree.frame(400.0, 400.0, now=516.0)
+    tree.event(1000.0, fn() { shown.set(false) })
+    tree.frame(400.0, 400.0, now=1016.0)
+    tree.event(1016.0, fn() { list.put(list.most()) })
+    for now in [1050.0, 1100.0] {
+      tree.frame(400.0, 400.0, now~)
+      if last_row {
+        let (_, y, _, _) = tree.projected(rows[0].at, drawn=true)
+        seh_check(y > 242.0 && y < 338.0, "\{way}: under its place, over the list's end, at \{now}: \{y}")
+      }
+      seh_none("\{way}, at \{now}", [tree.scroll_faults()])
+    }
+    lower.set(0.0)
+    tree.frame(400.0, 400.0, now=2000.0)
+    seh_none("\{way}, there", [tree.scroll_faults()])
+    tree.dispose()
+  }
+}
+
+test "scroll_faults: a panel on its flight is cut by nothing round it" {
+  // flown from the window's foot to its place at the top, a list in it as tall as the window
+  let linear = Flight::{ way: fn(_) { (200.0, fn(t : Double) { dmax(0.0, dmin(t / 200.0, 1.0)) }) } }
+  let open = signals::signal(false)
+  let made : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { !open.get() }, fn(v : View) { v.over(true).offset((0.0, 200.0)).width(200.0).height(100.0).ground(seh_ink).shared("card", linear, container=true) |> ignore }, at_once=true)
+    root.show(fn() { open.get() }, fn(v : View) {
+      v.over(true).width(200.0).height(300.0).shared("card", linear, container=true)
+      v.box(fn(room : View) {
+        made.push(room)
+        room.height(300.0).rigid()
+        room.scroll_box(seh_rows) |> ignore
+      }) |> ignore
+    }, at_once=true)
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.event(1000.0, fn() { open.set(true) })
+  tree.frame(400.0, 300.0, now=1000.0)
+  tree.frame(400.0, 300.0, now=1100.0)
+  let (_, y, _, _) = tree.projected(made[0].at, drawn=true)
+  seh_check(y > 20.0, "on its way up: \{y}")
+  seh_none("on its way up", [tree.scroll_faults()])
+  tree.frame(400.0, 300.0, now=2000.0)
+  seh_none("in its place", [tree.scroll_faults()])
+  tree.dispose()
+}
+
+test "scroll_faults: a move's end is not asked for it, and nothing it looks at is followed" {
+  let asked = signals::ref_new(0)
+  let shape = signals::signal(ground_as_laid)
+  let on = signals::signal(true)
+  let ends = fn(w : Double, h : Double) {
+    seh_check(w > 0.0 && h > 0.0, "a move's end asked at \{w} by \{h}")
+    asked.v = asked.v + 1
+    -1.0
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(panel : View) {
+      panel.height(200.0).rigid().clips(true).moved_by(fn(_, _, _) { (0.0, 0.0) }, ends)
+      panel.morph_overlay(ground_drawn_fn=fn(_, _, _, _) { shape.get() })
+      panel.box(fn(room : View) {
+        room.height(240.0).rigid()
+        room.scroll_box(fn(body : View) {
+          body.moved_by(fn(_, _, _) { (0.0, 0.0) }, ends)
+          seh_rows(body)
+        }) |> ignore
+      }) |> ignore
+    }, at_once=true)
+  })
+  let look = fn(at : String) {
+    let was = asked.v
+    let faults = tree.scroll_faults()
+    seh_check(asked.v == was, "asked \{asked.v - was} times \{at}")
+    faults
+  }
+  seh_none("before its first frame", [look("before its first frame")])
+  tree.frame(400.0, 300.0, now=0.0)
+  seh_one("laid out", [look("laid out")], "ends 40 past the foot")
+  tree.event(100.0, fn() { on.set(false) })
+  tree.event(200.0, fn() { on.set(true) })
+  seh_none("made again, not laid out yet", [look("made again, not laid out yet")])
+  tree.frame(400.0, 300.0, now=216.0)
+  let looks = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    looks.v = looks.v + 1
+    tree.scroll_faults() |> ignore
+  })
+  shape.set(GroundShape::{ ..ground_as_laid, dh: 10.0 })
+  seh_check(looks.v == 1, "looked again as what a ground is drawn by changed: \{looks.v}")
+  stop()
+  tree.dispose()
+}

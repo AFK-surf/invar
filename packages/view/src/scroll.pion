@@ -227,6 +227,8 @@ pub struct Scroll {
   priv mut keys_at : Double
   priv mut scroll_input : () -> Unit
   priv mut shared : Bool
+  // (followed by something of the app's: what it scrolls in may move as it goes, Tree::from_its_end)
+  priv mut followed : Bool
 }
 
 ///|
@@ -426,6 +428,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     keys_at: -1.0e9,
     scroll_input: fn() { },
     shared: false,
+    followed: false,
   }
 }
 
@@ -609,7 +612,16 @@ pub fn Scroll::at(self : Scroll, tree : Tree) -> Double {
 /// moves. Not what shows past an end (iOS's rubber band, Android's stretch: Scroll::past). Read so, it has a frame drawn
 /// at each of the display's while the scroll goes on, seen or not; what is told only at its rest reads Scroll::goes_on.
 pub fn Scroll::drawn(self : Scroll, tree : Tree) -> Double {
+  self.told_followed()
   self.where_at(if self.goes_on() { tree.drawn_said() } else { 0.0 })
+}
+
+///|
+/// Kept that something follows how far it is scrolled, where it is being followed (Scroll's `followed`).
+fn Scroll::told_followed(self : Scroll) -> Unit {
+  if !self.followed && signals::has_active_sub() {
+    self.followed = true
+  }
 }
 
 ///|
@@ -1136,6 +1148,7 @@ fn Scroll::at_foot(self : Scroll) -> Bool {
 /// never a frame after it: at its foot where it follows it there, however far that comes to be, else where the top of
 /// what shows is within half a point of where it would be at its foot. Else by how far it can go as last laid out.
 pub fn Scroll::at_foot_now(self : Scroll) -> Bool {
+  self.told_followed()
   match self.at_foot_said {
     Some(f) => f()
     // (scrolling in nothing yet: where it is put)
