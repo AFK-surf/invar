@@ -1,0 +1,3194 @@
+// Regression tests for multi-line Field vertical viewport follow when the viewport shrinks or rewraps.
+
+import "signals"
+import "view"
+
+fn fvf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_viewport_follow_test: " + msg)
+  }
+}
+
+fn fvf_lines_8() -> String {
+  "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+}
+
+fn fvf_caret_in_box(st : EditorState, label : String) -> Unit {
+  let tl = match st.tl {
+    Some(t) => t
+    Option::None => {
+      panic("field_viewport_follow_test: " + label + " expected layout")
+      abort("")
+    }
+  }
+  let (_, cl) = st.place_of(tl, st.display_caret())
+  let top = st.oy + cl.to_double() * tl.line_h
+  let bot = top + tl.line_h
+  fvf_check(
+    top >= st.room_y - 0.5 && bot <= st.room_y + st.room_h + 0.5,
+    label + ": caret [\{top}, \{bot}] outside room [\{st.room_y}, \{st.room_y + st.room_h}] (scroll=\{st.scroll}, line_h=\{tl.line_h}, h=\{tl.h})",
+  )
+}
+
+fn fvf_ime_in_box(t : Tester, st : EditorState, label : String) -> Unit {
+  let (_, iy, _, ih) = t.ime_rect()
+  fvf_check(ih > 0.0, label + ": expected non-zero ime_rect height, got \{ih}")
+  fvf_check(
+    iy >= st.room_y - 0.5 && iy + ih <= st.room_y + st.room_h + 0.5,
+    label + ": ime_rect [\{iy}, \{iy + ih}] outside room [\{st.room_y}, \{st.room_y + st.room_h}] (scroll=\{st.scroll})",
+  )
+}
+
+test "field_viewport_follow 01: max_lines_by 6->2 keeps caret and ime_rect inside viewport" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("field_viewport_follow_test: expected initial layout")
+      abort("")
+    }
+  }
+  let (s0, h0) = (st.scroll, st.room_h)
+  fvf_check(s0 > 0.0 && (s0 - (tl.h - h0)).abs() <= 0.5, "initial 6-line scroll should show bottom: scroll=\{s0}, tl.h=\{tl.h}, room_h=\{h0}")
+  fvf_caret_in_box(st, "initial 6 lines")
+  fvf_ime_in_box(t, st, "initial 6 lines")
+
+  // Shrink max_lines_by 6 -> 2 without changing text, selection, or focus.
+  let sel0 = f.selection()
+  lines.set(2)
+  t.frame(ms=16.0)
+  let want = dmax(0.0, tl.h - st.room_h)
+  fvf_check(f.focused(), "focus must stay on field")
+  fvf_check(f.selection() == sel0, "selection must stay unchanged")
+  fvf_check((st.scroll - want).abs() <= 0.5, "shrunk 6->2 scroll must follow caret: got \{st.scroll}, want \{want} (room_h=\{st.room_h}, tl.h=\{tl.h})")
+  fvf_caret_in_box(st, "shrunk 6->2")
+  fvf_ime_in_box(t, st, "shrunk 6->2")
+  t.dispose()
+}
+
+test "field_viewport_follow 02: active IME preedit ni + 1080x900->720x520 + 6->2 keeps caret visible and preserves state" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+      .min_width(0.0)
+      |> ignore
+    },
+    w=1080.0,
+    h=900.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  let st = f.st
+  fvf_check(f.composing() && st.marked == "ni", "expected active IME preedit 'ni', got '\{st.marked}'")
+  let sel0 = f.selection()
+  let mc0 = st.marked_caret
+  let scroll0 = st.scroll
+  fvf_caret_in_box(st, "IME before shrink")
+  fvf_ime_in_box(t, st, "IME before shrink")
+
+  // Set max_lines_by before resize because resize triggers draw immediately.
+  lines.set(2)
+  t.resize(720.0, 520.0)
+  t.frame(ms=16.0)
+  fvf_check(f.focused(), "focus preserved across IME shrink")
+  fvf_check(f.composing() && st.marked == "ni", "IME marked text preserved: got '\{st.marked}'")
+  fvf_check(st.marked_caret == mc0, "IME marked_caret preserved: got \{st.marked_caret}, want \{mc0}")
+  fvf_check(f.selection() == sel0, "selection preserved across IME shrink")
+  fvf_check(st.scroll > scroll0, "scroll must advance when viewport shrinks: before=\{scroll0} after=\{st.scroll}")
+  fvf_caret_in_box(st, "IME after 720x520 + 6->2")
+  fvf_ime_in_box(t, st, "IME after 720x520 + 6->2")
+  t.dispose()
+}
+
+test "field_viewport_follow 03: active user scroll up (wheel, touch, bar) is never pulled back on shrink" {
+  // (a) Wheel scroll all the way up to top.
+  let lines_a = signals::signal(6)
+  let f_a = Field::new(text=fvf_lines_8())
+  let t_a = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_a, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_a.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f_a.focus()
+  t_a.frame(ms=16.0)
+  let st_a = f_a.st
+  fvf_check(st_a.scroll > 0.0, "wheel-top setup scrolled")
+  t_a.wheel(st_a.room_x + 40.0, st_a.room_y + 40.0, -200.0)
+  t_a.frame(ms=16.0)
+  fvf_check(st_a.scroll == 0.0 && !st_a.caret_was_shown, "wheel-top moved to 0 and cleared caret_was_shown, got scroll=\{st_a.scroll} shown=\{st_a.caret_was_shown}")
+  lines_a.set(2)
+  t_a.frame(ms=16.0)
+  fvf_check(st_a.scroll == 0.0, "wheel-top must not pull back on 6->2 shrink, got \{st_a.scroll}")
+  t_a.resize(600.0, 400.0)
+  t_a.frame(ms=16.0)
+  fvf_check(st_a.scroll == 0.0, "wheel-top must not pull back on second shrink, got \{st_a.scroll}")
+  t_a.dispose()
+
+  // (b) Small wheel scroll up just enough to move the bottom line's caret out of view.
+  let lines_b = signals::signal(6)
+  let f_b = Field::new(text=fvf_lines_8())
+  let t_b = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_b, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_b.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f_b.focus()
+  t_b.frame(ms=16.0)
+  let st_b = f_b.st
+  let before_b = st_b.scroll
+  t_b.wheel(st_b.room_x + 40.0, st_b.room_y + 40.0, -12.0)
+  t_b.frame(ms=16.0)
+  let after_wheel_b = st_b.scroll
+  fvf_check(after_wheel_b < before_b - 5.0 && !st_b.caret_was_shown, "small wheel up should stay scrolled up and clear caret_was_shown: before=\{before_b} after=\{after_wheel_b} shown=\{st_b.caret_was_shown}")
+  lines_b.set(2)
+  t_b.frame(ms=16.0)
+  fvf_check((st_b.scroll - after_wheel_b).abs() <= 0.01, "small wheel up must not pull back on 6->2 shrink: got \{st_b.scroll}, want \{after_wheel_b}")
+  t_b.dispose()
+
+  // (c) Touch drag upward to read earlier lines.
+  let lines_c = signals::signal(6)
+  let f_c = Field::new(text=fvf_lines_8())
+  let t_c = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_c, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_c.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  f_c.focus()
+  t_c.frame(ms=16.0)
+  let st_c = f_c.st
+  let before_c = st_c.scroll
+  fvf_check(before_c > 0.0, "touch setup scrolled")
+  let tx = st_c.room_x + 40.0
+  let ty = st_c.room_y + 20.0
+  t_c.press_at(tx, ty)
+  t_c.move_to(tx, ty + 80.0)
+  t_c.release(tx, ty + 80.0)
+  t_c.frame(ms=16.0)
+  let after_touch_c = st_c.scroll
+  fvf_check(after_touch_c < before_c - 5.0 && !st_c.caret_was_shown, "touch scroll up should move up and clear caret_was_shown: before=\{before_c} after=\{after_touch_c} shown=\{st_c.caret_was_shown}")
+  lines_c.set(2)
+  t_c.frame(ms=16.0)
+  fvf_check((st_c.scroll - after_touch_c).abs() <= 0.01, "touch scroll up must not pull back on 6->2 shrink: got \{st_c.scroll}, want \{after_touch_c}")
+  t_c.dispose()
+
+  // (d) Scrollbar thumb drag / external sideways offset change.
+  let lines_d = signals::signal(6)
+  let f_d = Field::new(text=fvf_lines_8())
+  let t_d = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_d, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_d.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f_d.focus()
+  t_d.frame(ms=16.0)
+  let st_d = f_d.st
+  let nid = match st_d.tree_node {
+    Some(n) => n
+    Option::None => {
+      panic("field_viewport_follow_test: expected tree node")
+      abort("")
+    }
+  }
+  let fid = tree_said_id(nid)
+  match sideways.get(fid) {
+    Some(sw) => sw.x = 0.0
+    Option::None => panic("field_viewport_follow_test: expected sideways state")
+  }
+  t_d.frame(ms=16.0)
+  fvf_check(st_d.scroll == 0.0 && !st_d.caret_was_shown, "external bar scroll to 0 must not pull back and clear caret_was_shown, got scroll=\{st_d.scroll} shown=\{st_d.caret_was_shown}")
+  lines_d.set(2)
+  t_d.frame(ms=16.0)
+  fvf_check(st_d.scroll == 0.0, "bar scroll must not pull back on 6->2 shrink, got \{st_d.scroll}")
+  t_d.dispose()
+}
+
+test "field_viewport_follow 04: viewport shorter than one line stays at fixed point across frames" {
+  let h_sig = signals::signal(120.0)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines=6, label="Draft")
+      .width(320.0)
+      .height(fn() { Some(h_sig.get()) })
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  fvf_check(st.scroll > 0.0, "setup scrolled")
+
+  // Shrink viewport height below one line height (10 < 20).
+  h_sig.set(10.0)
+  t.frame(ms=16.0)
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("field_viewport_follow_test: expected layout")
+      abort("")
+    }
+  }
+  let ih = dmax(st.room_h, 0.0)
+  fvf_check(tl.line_h > ih, "expected line_h > ih: line_h=\{tl.line_h} ih=\{ih}")
+  let (_, cl) = tl.caret_side(st.display_caret(), st.caret_by())
+  let top = cl.to_double() * tl.line_h
+  let most = dmax(0.0, tl.h - ih)
+  let want = dmax(0.0, dmin(top, most))
+  let s1 = st.scroll
+  fvf_check((s1 - want).abs() <= 0.5, "short viewport frame 1 must settle at fixed point \{want}, got \{s1}")
+  for frame in 2..=6 {
+    t.frame(ms=16.0)
+    fvf_check(
+      st.scroll == s1,
+      "short viewport oscillated on frame \{frame}: got \{st.scroll}, want \{s1}",
+    )
+  }
+  t.dispose()
+}
+
+test "field_viewport_follow 05: field_scroll_for is pure and caret_read matches lay_out_field" {
+  let lines = signals::signal(6)
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  let nid = match st.tree_node {
+    Some(n) => n
+    Option::None => {
+      panic("field_viewport_follow_test: expected tree node")
+      abort("")
+    }
+  }
+  let tf = match tree_fields.get(nid) {
+    Some(x) => x
+    Option::None => {
+      panic("field_viewport_follow_test: expected tree field")
+      abort("")
+    }
+  }
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("field_viewport_follow_test: expected layout")
+      abort("")
+    }
+  }
+  let fid = tree_said_id(nid)
+  let sw = match sideways.get(fid) {
+    Some(s) => s
+    Option::None => {
+      panic("field_viewport_follow_test: expected sideways state")
+      abort("")
+    }
+  }
+  // Construct a shrunk FieldBox (2 lines tall) while st.scroll is still at the 6-line offset.
+  let fb0 = g().tree_field_box(nid, tf, st.placed_x, st.placed_y, st.room_w, st.room_h)
+  let fb_shrunk = FieldBox::{
+    id: fb0.id,
+    x: fb0.x,
+    y: fb0.y,
+    w: fb0.w,
+    h: 2.0 * tl.line_h,
+    pad_l: fb0.pad_l,
+    pad_t: fb0.pad_t,
+    pad_r: fb0.pad_r,
+    pad_b: fb0.pad_b,
+    font_size: fb0.font_size,
+    weight: fb0.weight,
+    spacing: fb0.spacing,
+    line_h: fb0.line_h,
+    wrap: fb0.wrap,
+    trim: fb0.trim,
+    mono: fb0.mono,
+    tabular: fb0.tabular,
+    centered: fb0.centered,
+    rtl: fb0.rtl,
+    halo: fb0.halo,
+    hint: fb0.hint,
+    shorter: fb0.shorter,
+  }
+  let scroll_before = st.scroll
+  let scroll_x_before = st.scroll_x
+  let followed_before = st.followed
+  let caret_was_shown_before = st.caret_was_shown
+  let sw_x_before = sw.x
+  let sw_max_before = sw.max
+  let (sx_pure, sy_pure, most_pure, _, _, _) = field_scroll_for(st, tl, fb_shrunk, Some(sw), focused=true)
+  let want = dmax(0.0, tl.h - fb_shrunk.h)
+  fvf_check((sy_pure - want).abs() <= 0.5, "pure field_scroll_for must follow shrunk viewport: got \{sy_pure}, want \{want}")
+  fvf_check(st.scroll == scroll_before && st.scroll_x == scroll_x_before && st.followed == followed_before && st.caret_was_shown == caret_was_shown_before, "field_scroll_for must not mutate EditorState")
+  fvf_check(sw.x == sw_x_before && sw.max == sw_max_before, "field_scroll_for must not mutate Sideways")
+
+  // Compare pure field_scroll_for + caret_read against lay_out_field after actual shrink.
+  lines.set(2)
+  t.frame(ms=16.0)
+  fvf_check((st.scroll - sy_pure).abs() <= 0.5 && (st.scroll_x - sx_pure).abs() <= 0.5 && (sw.max - most_pure).abs() <= 0.5, "lay_out_field must match pure field_scroll_for")
+  let (cx, cl) = st.place_of(tl, st.display_caret())
+  let want_pt = st.drawn_box(st.ox + cx, st.oy + (cl.to_double() + 0.5) * tl.line_h, 0.0, 0.0)
+  let got_pt = caret_read(Some(st), 1, st.room_x + 10.0, st.room_y + 10.0)
+  fvf_check((got_pt.0 - want_pt.0).abs() <= 0.01 && (got_pt.1 - want_pt.1).abs() <= 0.01, "caret_read (\{got_pt.0}, \{got_pt.1}) must match laid-out caret (\{want_pt.0}, \{want_pt.1})")
+  t.dispose()
+}
+
+test "field_viewport_follow 06: narrowing width to rewrap keeps focused caret and ime_rect in viewport" {
+  let w_sig = signals::signal(420.0)
+  let draft = "one two three four\nfive six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+  let f = Field::new(text=draft)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines=3, label="Draft")
+      .width(fn() { Some(w_sig.get()) })
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  f.focus()
+  t.frame(ms=16.0)
+  let st = f.st
+  let lines0 = match st.tl {
+    Some(x) => x.line_count()
+    Option::None => 0
+  }
+  let scroll0 = st.scroll
+  fvf_caret_in_box(st, "before rewrap")
+  w_sig.set(140.0)
+  t.frame(ms=16.0)
+  let lines1 = match st.tl {
+    Some(x) => x.line_count()
+    Option::None => 0
+  }
+  fvf_check(lines1 > lines0, "expected narrowing width to wrap into more lines: \{lines0} -> \{lines1}")
+  fvf_check(st.scroll > scroll0, "expected scroll to advance on rewrap: \{scroll0} -> \{st.scroll}")
+  fvf_caret_in_box(st, "after rewrap")
+  fvf_ime_in_box(t, st, "after rewrap")
+  t.dispose()
+}
+
+test "field_viewport_follow 07: active mouse drag, thumb drag, and touch scroll hold block viewport pull-back" {
+  // (a) Unreleased mouse drag selection stays at 40 on 6->2 shrink.
+  let lines_m = signals::signal(6)
+  let f_m = Field::new(text=fvf_lines_8())
+  let t_m = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_m, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_m.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  f_m.focus()
+  t_m.frame(ms=16.0)
+  let st_m = f_m.st
+  let nid_m = match st_m.tree_node {
+    Some(n) => n
+    Option::None => abort("missing node")
+  }
+  let px_m = st_m.room_x + 64.0
+  let py_m = st_m.room_y + st_m.room_h - 10.0
+  t_m.press_at(st_m.room_x + 3.0, st_m.room_y + 8.0)
+  t_m.move_to(px_m, py_m)
+  t_m.frame(ms=16.0)
+  fvf_check(tree_field_drag_active(nid_m) && st_m.anchor != st_m.caret, "mouse drag setup")
+  let sel_m = f_m.selection()
+  lines_m.set(2)
+  t_m.frame(ms=16.0)
+  fvf_check(st_m.scroll == 40.0 && f_m.selection() == sel_m, "mouse drag must not jump: got \{st_m.scroll}")
+  t_m.frame(ms=16.0)
+  fvf_check(st_m.scroll == 40.0, "mouse drag stays put on subsequent frame: got \{st_m.scroll}")
+  t_m.release(px_m, py_m)
+  t_m.frame(ms=16.0)
+  fvf_check(st_m.scroll == 40.0, "mouse drag release stays put after caret left viewport: got \{st_m.scroll}")
+  t_m.dispose()
+
+  // (b) Scrollbar thumb pressed (without moving) stays at 40 on 6->2 shrink.
+  let lines_b = signals::signal(6)
+  let f_b = Field::new(text=fvf_lines_8())
+  let t_b = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_b, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_b.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  f_b.focus()
+  t_b.frame(ms=16.0)
+  let st_b = f_b.st
+  let nid_b = match st_b.tree_node {
+    Some(n) => n
+    Option::None => abort("missing node")
+  }
+  let fid_b = tree_said_id(nid_b)
+  let sw_b = match sideways.get(fid_b) {
+    Some(s) => s
+    Option::None => abort("missing sideways")
+  }
+  t_b.wheel(st_b.room_x + 64.0, st_b.room_y + 60.0, -10.0)
+  t_b.frame(ms=16.0)
+  t_b.wheel(st_b.room_x + 64.0, st_b.room_y + 60.0, 10.0)
+  t_b.frame(ms=16.0)
+  let bar_b = match g().bar_drawn(fid_b) {
+    Some(b) => b
+    Option::None => abort("missing thumb")
+  }
+  let tx_b = bar_b.tx + bar_b.tw / 2.0
+  let ty_b = bar_b.ty + bar_b.th / 2.0
+  t_b.press_at(tx_b, ty_b)
+  t_b.frame(ms=16.0)
+  fvf_check(sw_b.bar.held && g().bar_drag == fid_b, "thumb press setup")
+  lines_b.set(2)
+  t_b.frame(ms=16.0)
+  fvf_check(st_b.scroll == 40.0, "thumb press must not jump: got \{st_b.scroll}")
+  t_b.release(tx_b, ty_b)
+  t_b.frame(ms=16.0)
+  fvf_check(st_b.scroll == 40.0, "thumb press release stays put: got \{st_b.scroll}")
+  t_b.dispose()
+
+  // (c) Scrollbar thumb dragged up and back to bottom while still held stays at 40 on 6->2 shrink.
+  let lines_c = signals::signal(6)
+  let f_c = Field::new(text=fvf_lines_8())
+  let t_c = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_c, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_c.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  f_c.focus()
+  t_c.frame(ms=16.0)
+  let st_c = f_c.st
+  let nid_c = match st_c.tree_node {
+    Some(n) => n
+    Option::None => abort("missing node")
+  }
+  let fid_c = tree_said_id(nid_c)
+  let sw_c = match sideways.get(fid_c) {
+    Some(s) => s
+    Option::None => abort("missing sideways")
+  }
+  t_c.wheel(st_c.room_x + 64.0, st_c.room_y + 60.0, -10.0)
+  t_c.frame(ms=16.0)
+  t_c.wheel(st_c.room_x + 64.0, st_c.room_y + 60.0, 10.0)
+  t_c.frame(ms=16.0)
+  let bar_c = match g().bar_drawn(fid_c) {
+    Some(b) => b
+    Option::None => abort("missing thumb")
+  }
+  let tx_c = bar_c.tx + bar_c.tw / 2.0
+  let ty_c = bar_c.ty + bar_c.th / 2.0
+  t_c.press_at(tx_c, ty_c)
+  t_c.frame(ms=16.0)
+  t_c.move_to(tx_c, ty_c - 20.0)
+  t_c.frame(ms=16.0)
+  t_c.move_to(tx_c, ty_c + 1.0)
+  t_c.frame(ms=16.0)
+  fvf_check(sw_c.bar.held && st_c.scroll == 40.0, "thumb back to end setup")
+  lines_c.set(2)
+  t_c.frame(ms=16.0)
+  fvf_check(st_c.scroll == 40.0, "thumb held at end must not jump: got \{st_c.scroll}")
+  t_c.release(tx_c, ty_c + 1.0)
+  t_c.dispose()
+}
+
+test "field_viewport_follow 08: Android tap leaving idle handle still follows on shrink (plain and IME)" {
+  for with_ime in [false, true] {
+    let lines = signals::signal(6)
+    let f = Field::new(text=fvf_lines_8())
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+        field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+        .width(320.0)
+        |> ignore
+      },
+      w=390.0,
+      h=600.0,
+      platform=2,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    f.focus()
+    t.frame(ms=16.0)
+    let st = f.st
+    let nid = match st.tree_node {
+      Some(n) => n
+      Option::None => abort("missing node")
+    }
+    t.tap(st.room_x + 64.0, st.room_y + st.room_h - 10.0)
+    t.frame(ms=16.0)
+    fvf_check(st.handle_on && !tree_field_drag_active(nid), "expected idle teardrop handle after tap")
+    if with_ime {
+      t.compose("ni")
+      t.frame(ms=16.0)
+      fvf_check(f.composing() && st.marked == "ni", "expected active IME preedit")
+    }
+    let sel0 = f.selection()
+    lines.set(2)
+    t.frame(ms=16.0)
+    fvf_check((st.scroll - 120.0).abs() <= 0.01 && f.selection() == sel0, "idle handle must follow to 120, got \{st.scroll}")
+    if with_ime {
+      fvf_check(f.composing() && st.marked == "ni", "IME preedit must remain intact")
+    }
+    fvf_caret_in_box(st, "android idle handle")
+    fvf_ime_in_box(t, st, "android idle handle")
+    t.dispose()
+  }
+}
+
+test "field_viewport_follow 09: fractional wheel offsets stay stable across repeat layouts and shrink" {
+  let deltas : Array[Double] = [0.125, 0.25, 0.5, 0.51]
+  for amount in deltas {
+    let lines = signals::signal(6)
+    let f = Field::new(text=fvf_lines_8())
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+        field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines.get() }, label="Draft")
+        .width(320.0)
+        |> ignore
+      },
+      w=390.0,
+      h=600.0,
+    )
+    f.focus()
+    t.frame(ms=16.0)
+    let st = f.st
+    let want = 40.0 - amount
+    t.wheel(st.room_x + 64.0, st.room_y + st.room_h - 10.0, -amount)
+    t.frame(ms=16.0)
+    fvf_check((st.scroll - want).abs() < 1.0e-6 && !st.caret_was_shown, "wheel -\{amount} first frame got \{st.scroll}")
+    t.frame(ms=16.0)
+    fvf_check((st.scroll - want).abs() < 1.0e-6, "wheel -\{amount} repeat frame pulled to \{st.scroll}")
+    lines.set(2)
+    t.frame(ms=16.0)
+    fvf_check((st.scroll - want).abs() < 1.0e-6, "wheel -\{amount} shrink frame pulled to \{st.scroll}")
+    t.dispose()
+  }
+  // Top edge fractional wheel down (+0.5) also stays put across repeat layouts and shrink.
+  let lines_top = signals::signal(6)
+  let f_top = Field::new(text=fvf_lines_8())
+  let t_top = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f_top, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { lines_top.get() }, label="Draft")
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  f_top.focus()
+  t_top.frame(ms=16.0)
+  f_top.set_selection(7, 7)
+  t_top.frame(ms=16.0)
+  let st_top = f_top.st
+  fvf_check(st_top.scroll == 20.0, "top setup expected 20, got \{st_top.scroll}")
+  t_top.wheel(st_top.room_x + 64.0, st_top.room_y + 20.0, 0.5)
+  t_top.frame(ms=16.0)
+  fvf_check((st_top.scroll - 20.5).abs() < 1.0e-6 && !st_top.caret_was_shown, "top +0.5 first frame got \{st_top.scroll}")
+  t_top.frame(ms=16.0)
+  fvf_check((st_top.scroll - 20.5).abs() < 1.0e-6, "top +0.5 repeat frame got \{st_top.scroll}")
+  lines_top.set(2)
+  t_top.frame(ms=16.0)
+  fvf_check((st_top.scroll - 20.5).abs() < 1.0e-6, "top +0.5 shrink frame got \{st_top.scroll}")
+  t_top.dispose()
+}
+
+test "field_viewport_follow 10: parked focus (modal/menu) and disabled field do not follow shrink" {
+  for mode in [0, 1, 2] {
+    let f = Field::new(text=fvf_lines_8())
+    let lines = signals::signal(6)
+    let open = signals::signal(false)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+        field(
+          root,
+          f,
+          font_size=14.0,
+          line=20.0,
+          min_lines=1,
+          max_lines_by=fn() { lines.get() },
+          label="Draft",
+          disabled=fn() { mode == 2 && open.get() },
+        )
+        .width(320.0)
+        |> ignore
+        root.show(fn() { mode != 2 && open.get() }, fn(layer) {
+          layer.over_xy(0.0, 260.0).width(130.0).height(42.0) |> ignore
+          if mode == 0 {
+            layer.modal(true) |> ignore
+          } else {
+            layer.focus_opens(layer.box(fn(b) { b.fill().focusable(true) |> ignore })) |> ignore
+          }
+        })
+      },
+      w=390.0,
+      h=600.0,
+    )
+    t.frame(ms=16.0)
+    f.focus()
+    t.frame(ms=16.0)
+    let st = f.st
+    fvf_check(f.focused() && st.scroll == 40.0, "parked setup mode=\{mode}")
+    open.set(true)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    if mode != 2 {
+      fvf_check(!f.focused() && f.parked(), "expected parked focus mode=\{mode}")
+    }
+    lines.set(2)
+    t.frame(ms=16.0)
+    fvf_check(st.scroll == 40.0, "mode=\{mode} must stay at 40 on shrink, got \{st.scroll}")
+    t.frame(ms=16.0)
+    fvf_check(st.scroll == 40.0, "mode=\{mode} must stay at 40 on next frame, got \{st.scroll}")
+    t.dispose()
+  }
+}
+
+fn fvf_extra_scene(
+  text~ : String = fvf_lines_8(),
+  phone~ : Bool = false,
+  compact~ : Bool = false,
+  ro~ : Bool = false,
+) -> (Tester, Field, signals::Signal[Int]) {
+  let f = Field::new(text=text)
+  let n = signals::signal(6)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(
+        root,
+        f,
+        line=20.0,
+        font_size=14.0,
+        min_lines=1,
+        read_only=ro,
+        max_lines_by=fn() { if compact && f.focused() { 2 } else { n.get() } },
+      )
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+    platform=if phone { 2 } else { 0 },
+    pointing=if phone { Pointing::Finger } else { Pointing::Mouse },
+    native=if phone { Pointing::Finger } else { Pointing::Mouse },
+  )
+  t.frame()
+  (t, f, n)
+}
+
+fn fvf_extra_visible(t : Tester, f : Field, label : String) -> Unit {
+  let (_, y, _, h) = t.ime_rect()
+  fvf_check(f.focused() && t.ime().0 && f.st.room_h == 40.0 && f.selection() == (55, 55), label + ": focus/selection changed")
+  fvf_check(h > 0.0 && y >= 20.0 && y + h <= 60.0, label + ": scroll=\{f.st.scroll}, IME \{y}..\{y + h} outside 20..60")
+}
+
+test "field_viewport_follow 11: focus and shrink on same frame follow when caret was visible" {
+  // (a) First Android tap into a focus-dependent max_lines_by field.
+  let (t1, f1, _) = fvf_extra_scene(phone=true, compact=true)
+  fvf_check(!f1.focused() && f1.selection() == (55, 55) && f1.st.scroll == 40.0 && f1.st.room_h == 120.0, "tap initial")
+  t1.tap(84.0, 130.0)
+  t1.frames(3)
+  fvf_extra_visible(t1, f1, "first android tap")
+  t1.dispose()
+
+  // (b) Focus and shrink on the same frame after blur.
+  let (t2, f2, n2) = fvf_extra_scene()
+  f2.focus()
+  t2.frame()
+  f2.let_go()
+  t2.frames(2)
+  fvf_check(!f2.focused() && f2.st.scroll == 40.0 && f2.st.caret_was_shown, "blur preserves geometric visibility")
+  f2.focus()
+  n2.set(2)
+  t2.frames(3)
+  fvf_extra_visible(t2, f2, "focus+shrink after blur")
+  t2.dispose()
+
+  // (c) Control with one focused frame before shrink.
+  let (t3, f3, n3) = fvf_extra_scene(phone=true)
+  t3.tap(84.0, 130.0)
+  t3.frame()
+  fvf_check(f3.st.handle_on, "control idle handle")
+  n3.set(2)
+  t3.frames(3)
+  fvf_extra_visible(t3, f3, "control")
+  t3.dispose()
+
+  // (d) Closing a modal that parked focus and shrinking on the same frame.
+  let f4 = Field::new(text=fvf_lines_8())
+  let n4 = signals::signal(6)
+  let open4 = signals::signal(false)
+  let t4 = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f4, line=20.0, font_size=14.0, min_lines=1, max_lines_by=fn() { n4.get() }).width(320.0) |> ignore
+      root.show(fn() { open4.get() }, fn(layer) {
+        layer.over_xy(0.0, 260.0).width(130.0).height(42.0).modal(true) |> ignore
+      })
+    },
+    w=390.0,
+    h=600.0,
+  )
+  t4.frame()
+  f4.focus()
+  t4.frame()
+  open4.set(true)
+  t4.frames(2)
+  fvf_check(!f4.focused() && f4.parked() && f4.st.scroll == 40.0 && f4.st.caret_was_shown, "modal parked visible")
+  open4.set(false)
+  n4.set(2)
+  t4.frames(3)
+  fvf_extra_visible(t4, f4, "modal close+shrink")
+  t4.dispose()
+
+  // (e) Unfocused scroll-off clears caret_was_shown so later focus+shrink does NOT pull back.
+  let (t5, f5, n5) = fvf_extra_scene()
+  t5.wheel(83.0, 93.0, -40.0)
+  t5.frame()
+  fvf_check(!f5.focused() && f5.st.scroll == 0.0 && !f5.st.caret_was_shown, "unfocused scroll-off")
+  f5.focus()
+  n5.set(2)
+  t5.frames(2)
+  fvf_check(f5.st.scroll == 0.0, "unfocused scroll-off must not pull back, got \{f5.st.scroll}")
+  t5.dispose()
+
+  // (f) Programmatic pick_at into a focus-dependent max_lines_by field (outer pick_wait pass preserves visibility).
+  let (t6, f6, _) = fvf_extra_scene(phone=true, compact=true)
+  f6.focus()
+  f6.pick_at(84.0, 130.0)
+  t6.frames(3)
+  fvf_check(f6.focused() && f6.st.room_h == 40.0, "pick_at focused+shrunk")
+  fvf_caret_in_box(f6.st, "pick_at focus-dependent")
+  fvf_ime_in_box(t6, f6.st, "pick_at focus-dependent")
+  t6.dispose()
+}
+
+test "field_viewport_follow 12: read-only field preserves reading position on shrink" {
+  let (t, f, n) = fvf_extra_scene(ro=true)
+  t.tap(84.0, 110.0)
+  t.wheel(83.0, 93.0, -12.0)
+  t.frames(2)
+  fvf_check(f.focused() && !t.ime().0 && f.st.scroll == 28.0 && f.selection() == (48, 48), "read-only start")
+  n.set(2)
+  t.frames(3)
+  fvf_check(f.st.scroll == 28.0, "read-only scroll 28 -> \{f.st.scroll}, IME=\{t.ime().0}")
+  t.dispose()
+
+  // Toggling read_only_by true -> false after shrink also stays put (caret already outside viewport).
+  let f2 = Field::new(text=fvf_lines_8())
+  let n2 = signals::signal(6)
+  let ro2 = signals::signal(true)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+      field(root, f2, line=20.0, font_size=14.0, min_lines=1, read_only_by=fn() { ro2.get() }, max_lines_by=fn() { n2.get() })
+      .width(320.0)
+      |> ignore
+    },
+    w=390.0,
+    h=600.0,
+  )
+  t2.frame()
+  t2.tap(84.0, 110.0)
+  t2.wheel(83.0, 93.0, -12.0)
+  t2.frames(2)
+  fvf_check(f2.st.scroll == 28.0, "read_only_by start")
+  n2.set(2)
+  t2.frame()
+  fvf_check(f2.st.scroll == 28.0 && !f2.st.caret_was_shown, "read_only_by shrunk stays 28")
+  ro2.set(false)
+  t2.frames(2)
+  fvf_check(f2.st.scroll == 28.0, "read_only_by toggled editable stays 28, got \{f2.st.scroll}")
+  t2.dispose()
+}
+
+test "field_viewport_follow 13: active drag keeps old viewport on same-frame shrink and preserves touch scroll" {
+  // (a) Mouse horizontal drag selection + same-frame shrink stays at 40.
+  let (tm, fm, nm) = fvf_extra_scene()
+  fm.focus()
+  tm.frame()
+  tm.press_at(28.0, 130.0)
+  let a = fm.st.caret
+  tm.touch(1, 84.0, 130.0)
+  let idm = match fm.st.tree_node {
+    Some(v) => v
+    Option::None => abort("field")
+  }
+  fvf_check(tree_field_drag_active(idm) && a >= 49 && a < 55 && fm.st.caret == 55 && fm.st.scroll == 40.0, "mouse start")
+  nm.set(2)
+  tm.frame()
+  fvf_check(tree_field_drag_active(idm) && fm.st.scroll == 40.0, "mouse scroll 40 -> \{fm.st.scroll}")
+  tm.release(84.0, 130.0)
+  tm.dispose()
+
+  // (b) Android handle horizontal drag + same-frame shrink stays at 40.
+  let (th, fh, nh) = fvf_extra_scene(phone=true)
+  fh.focus()
+  th.frame()
+  th.tap(84.0, 130.0)
+  let sth = fh.st
+  let idh = match sth.tree_node {
+    Some(v) => v
+    Option::None => abort("field")
+  }
+  fvf_check(sth.handle_on && !tree_field_drag_active(idh), "handle idle")
+  let hx = sth.handle_x
+  let hy = sth.handle_y + handle_r + 6.0
+  th.press_at(hx, hy)
+  th.touch(1, hx - 16.0, hy)
+  fvf_check(tree_field_drag_active(idh) && sth.caret >= 49 && sth.caret < 55 && sth.scroll == 40.0, "handle start")
+  nh.set(2)
+  th.frame()
+  fvf_check(tree_field_drag_active(idh) && sth.scroll == 40.0, "handle scroll 40 -> \{sth.scroll}")
+  th.release(hx - 16.0, hy)
+  th.dispose()
+
+  // (c) Dragging past the OLD viewport boundary during same-frame shrink still autoscrolls against old height.
+  let lines_10 = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10"
+  let (td, fd, nd) = fvf_extra_scene(text=lines_10)
+  fd.focus()
+  td.frame()
+  fd.set_selection(55, 55)
+  td.frame()
+  td.wheel(83.0, 93.0, -40.0)
+  td.frame()
+  let idd = match fd.st.tree_node {
+    Some(v) => v
+    Option::None => abort("field")
+  }
+  fvf_check(fd.st.scroll == 40.0 && fd.st.room_h == 120.0, "autoscroll setup scroll=\{fd.st.scroll}")
+  td.press_at(28.0, 130.0)
+  // Drag down onto line 9 (y=160..180 in content -> y=140..160 in field box with top pad 20).
+  td.touch(1, 60.0, 150.0)
+  nd.set(2)
+  td.frame()
+  fvf_check(tree_field_drag_active(idd), "autoscroll drag active")
+  fvf_check(fd.st.scroll == 60.0, "drag past old bottom must scroll to 60 (not 140), got \{fd.st.scroll}")
+  td.release(60.0, 150.0)
+  td.dispose()
+
+  // (d) Finger touch scroll up STILL HELD (unreleased) during 6->2 shrink preserves user's manual scroll position.
+  let (tf, ff, nf) = fvf_extra_scene(phone=true)
+  ff.focus()
+  tf.frame()
+  let stf = ff.st
+  let idf = match stf.tree_node {
+    Some(v) => v
+    Option::None => abort("field")
+  }
+  fvf_check(stf.scroll == 40.0, "finger held start scroll=\{stf.scroll}")
+  tf.press_at(stf.room_x + 64.0, stf.room_y + 40.0)
+  tf.touch(1, stf.room_x + 64.0, stf.room_y + 72.0)
+  tf.frame()
+  let held_scroll = stf.scroll
+  fvf_check(held_scroll < 40.0 && tree_field_drag_active(idf), "finger held scroll setup: scroll=\{held_scroll} drag=\{tree_field_drag_active(idf)}")
+  nf.set(2)
+  tf.frame()
+  fvf_check(stf.scroll == held_scroll, "finger held shrink must preserve scroll \{held_scroll}, got \{stf.scroll}")
+  tf.release(stf.room_x + 64.0, stf.room_y + 72.0)
+  tf.frame()
+  fvf_check(stf.scroll == held_scroll, "finger release stays at \{held_scroll}, got \{stf.scroll}")
+  tf.dispose()
+}
+
+fn fvf_pick_shrink_run(prior_focus : Bool, by_point : Bool) -> (Int, Double, Double, String) {
+  let (t, f, n) = fvf_extra_scene()
+  if prior_focus {
+    f.focus()
+    t.frame()
+  }
+  fvf_check(f.focused() == prior_focus && f.st.room_h == 120.0 && f.st.scroll == 40.0 && f.selection() == (55, 55), "pick shrink setup")
+  if by_point {
+    if !prior_focus {
+      f.focus()
+    }
+    f.pick_at(84.0, 30.0)
+  } else {
+    t.touch(0, 84.0, 30.0)
+    t.touch(2, 84.0, 30.0)
+  }
+  n.set(2)
+  t.frame()
+  fvf_check(f.focused() && f.st.pick_wait is None && f.st.room_h == 40.0, "pick shrink focused+shrunk")
+  let sel = f.selection().1
+  let scroll = f.st.scroll
+  let y = t.ime_rect().1
+  t.type_text("X")
+  let txt = f.text()
+  t.dispose()
+  (sel, scroll, y, txt)
+}
+
+test "field_viewport_follow 14: pick_at on visible line matches mouse press when max_lines shrinks" {
+  for had_focus in [false, true] {
+    let ref_run = fvf_pick_shrink_run(had_focus, false)
+    let got_run = fvf_pick_shrink_run(had_focus, true)
+    fvf_check(ref_run.0 == 20 && ref_run.1 == 40.0 && ref_run.2 == 20.0, "press ref \{ref_run.0}/\{ref_run.1}/\{ref_run.2}")
+    fvf_check(ref_run == got_run, "had_focus=\{had_focus} press=\{ref_run.0}/\{ref_run.1}/\{ref_run.2} pick_at=\{got_run.0}/\{got_run.1}/\{got_run.2} typed=\{got_run.3}")
+    fvf_check(got_run.3.contains("line 3X"), "expected typed line 3X, got \{got_run.3}")
+  }
+}
+
+test "field_viewport_follow 15: legacy press without motion follows and dynamic padding keeps prev inner height" {
+  // (a) Desktop framed Ctx::editor pressed on line 7 without moving is not an active drag.
+  let f = Field::new(text=fvf_lines_8())
+  let t = Tester::new(
+    fn(c : Ctx) {
+      c.editor("body", field=f, plain=false, font_size=14.0, line=20.0, min_lines=1, max_lines=if f.focused() { 2 } else { 6 })
+      |> ignore
+    },
+    w=360.0,
+    h=420.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame()
+  let s = f.st
+  fvf_check(!f.focused() && s.room_h == 138.0 && s.scroll == 40.0, "legacy press init")
+  let px = s.room_x + 84.0
+  let py = s.room_y + 99.0
+  t.press_at(px, py)
+  t.frame(ms=16.0)
+  let down_scroll = s.scroll
+  let down_h = s.room_h
+  let down_y = t.ime_rect().1
+  let moved = g().drag_active()
+  let down_sel = f.selection()
+  t.release(px, py)
+  t.frames(3)
+  let (_, iy, _, ih) = t.ime_rect()
+  fvf_check(f.focused() && down_h == 58.0 && s.room_h == 58.0 && down_sel == (48, 48) && !moved, "legacy press state")
+  fvf_check(
+    down_scroll == 100.0 && s.scroll == 100.0 && iy >= s.room_y + 9.0 && iy + ih <= s.room_y + s.room_h - 9.0 && down_y == iy,
+    "no-move press scroll=\{down_scroll}->\{s.scroll} want 100, IME=\{iy}..\{iy + ih}",
+  )
+  t.dispose()
+
+  // (b) Switching plain <-> bordered on the same frame as an active drag uses prev_inner_h, not new padding.
+  for framed in [false, true] {
+    let n = signals::signal(6)
+    let fd = Field::new(text=if framed { fvf_lines_8() + "\nline 9\nline 10" } else { fvf_lines_8() })
+    let td = Tester::new(
+      fn(c : Ctx) {
+        c.editor("body", field=fd, font_size=14.0, line=20.0, max_lines=n.get(), plain=if n.get() == 6 { !framed } else { framed })
+        |> ignore
+      },
+      w=360.0,
+      h=420.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+    fd.focus()
+    td.frame()
+    let sd = fd.st
+    if framed {
+      fd.set_selection(55, 55)
+      td.frame()
+      td.wheel(80.0, 60.0, -40.0)
+      td.frame()
+    }
+    let x = sd.room_x + (if framed { 14.0 } else { 2.0 })
+    let y = sd.room_y + (if framed { 119.0 } else { 110.0 })
+    let end_y = if framed { y + 20.0 } else { y }
+    td.press_at(x, y)
+    td.touch(1, x + 69.0, end_y)
+    n.set(2)
+    td.frame()
+    let want = if framed { 60.0 } else { 40.0 }
+    fvf_check(sd.scroll == want, "dynamic pad framed=\{framed} got scroll=\{sd.scroll}, want \{want}")
+    td.release(x + 69.0, end_y)
+    td.dispose()
+  }
+}
+
+fn fvf_pair_scene(legacy : Bool, draft~ : String = fvf_lines_8()) -> (Tester, Field, signals::Signal[Int], signals::Signal[Double]) {
+  let f = Field::new(text=draft)
+  let n = signals::signal(6)
+  let w = signals::signal(320.0)
+  let t = if legacy {
+    Tester::new(
+      fn(c : Ctx) {
+        c.editor("body", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(w.get()), min_lines=1, max_lines=n.get())
+        |> ignore
+      },
+      w=390.0,
+      h=600.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+  } else {
+    Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+        field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { n.get() }, label="body")
+        .width(fn() { Some(w.get()) })
+        |> ignore
+      },
+      w=390.0,
+      h=600.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+    )
+  }
+  t.frame()
+  f.focus()
+  t.frame()
+  (t, f, n, w)
+}
+
+test "field_viewport_follow 16: returning to exact press origin stays latched as an active drag" {
+  // Exact-origin return across 1/2/3 clicks, Shift, and 2pt cross-line travel stays latched at 40 and extends to line 3X.
+  for legacy in [false, true] {
+    for clicks in [1, 2, 3] {
+      for shift in [false, true] {
+        if clicks > 1 && shift {
+          continue
+        }
+        let (t, f, n, _) = fvf_pair_scene(legacy)
+        let st = f.st
+        let x = st.room_x + (if clicks > 1 { 11.0 } else { 64.0 })
+        let y = st.room_y + 90.0
+        if shift {
+          t.hold_mods(mod_shift_key)
+        }
+        for _ in 1..<clicks {
+          t.touch(0, x, y)
+          t.touch(2, x, y)
+          t.frame()
+        }
+        t.touch(0, x, y)
+        t.frame()
+        t.touch(1, st.room_x + 3.0, st.room_y + 30.0)
+        t.frame()
+        t.touch(1, x, y)
+        t.frame()
+        n.set(2)
+        t.frame()
+        fvf_check(st.scroll == 40.0, "exact return legacy=\{legacy} clicks=\{clicks} shift=\{shift} got \{st.scroll}")
+        t.touch(2, x, y)
+        t.hold_mods(0)
+        t.frames(2)
+        fvf_check(st.scroll == 40.0, "exact return release legacy=\{legacy} clicks=\{clicks} shift=\{shift} got \{st.scroll}")
+        t.dispose()
+      }
+    }
+    // Returning to exact origin after a 2pt move across a line boundary stays latched.
+    for same_frame in [false, true] {
+      let (t2, f2, n2, _) = fvf_pair_scene(legacy)
+      let s2 = f2.st
+      let x2 = s2.room_x + 64.0
+      let y2 = s2.room_y + 81.0
+      t2.press_at(x2, y2)
+      t2.frame()
+      t2.touch(1, x2, y2 - 2.0)
+      t2.frame()
+      t2.touch(1, x2, y2)
+      if !same_frame {
+        t2.frame()
+      }
+      n2.set(2)
+      t2.frame()
+      fvf_check(s2.scroll == 40.0, "2pt return legacy=\{legacy} same_frame=\{same_frame} got \{s2.scroll}")
+      t2.touch(3, x2, y2)
+      t2.frames(2)
+      fvf_check(s2.scroll == 40.0, "2pt return cancel legacy=\{legacy} same_frame=\{same_frame} got \{s2.scroll}")
+      t2.dispose()
+    }
+    // Extending selection after returning to exact origin updates the expected range to line 3X.
+    for shifted in [false, true] {
+      let (t3, f3, n3, _) = fvf_pair_scene(legacy)
+      let s3 = f3.st
+      let x3 = s3.room_x + 64.0
+      let y3 = s3.room_y + 90.0
+      let top3 = s3.room_y + 10.0
+      if shifted {
+        t3.hold_mods(mod_shift_key)
+      }
+      t3.touch(0, x3, y3)
+      t3.frame()
+      t3.touch(1, s3.room_x + 3.0, s3.room_y + 30.0)
+      t3.frame()
+      t3.touch(1, x3, y3)
+      t3.frame()
+      n3.set(2)
+      t3.frame()
+      let sc3 = s3.scroll
+      t3.touch(1, x3, top3)
+      t3.frame()
+      t3.touch(2, x3, top3)
+      t3.hold_mods(0)
+      t3.frames(2)
+      t3.type_text("X")
+      let want_txt = "line 1\nline 2\nline 3X" + (if shifted { "" } else { "\nline 8" })
+      fvf_check(f3.text() == want_txt && sc3 == 40.0, "extend exact legacy=\{legacy} shifted=\{shifted} sc=\{sc3} got \{f3.text()}")
+      t3.dispose()
+    }
+  }
+}
+
+test "field_viewport_follow 17: pick_at defers follow across IME commit, pending selection, shrink, and rewrap" {
+  // Both tree and legacy fields defer outer pick_wait scroll when IME commits or selection changes on the same frame.
+  for legacy in [false, true] {
+    for mode in [0, 1, 2, 3] {
+      let (t, f, n, _) = fvf_pair_scene(legacy)
+      let st = f.st
+      let x = st.room_x + 64.0
+      let y = st.room_y + 10.0
+      if mode == 1 || mode == 2 {
+        t.compose("ni")
+        t.frame()
+        if mode == 2 {
+          f.commit_composing() |> ignore
+        }
+      }
+      if mode == 3 {
+        f.set_selection(48, 48)
+      }
+      f.pick_at(x, y)
+      n.set(2)
+      t.frame()
+      fvf_check(f.selection().1 == 20 && st.scroll == 40.0, "pick_at defer legacy=\{legacy} mode=\{mode} sel=\{f.selection().1} scroll=\{st.scroll}")
+      t.type_text("X")
+      let txt = f.text()
+      fvf_check(txt.contains("line 3X") && ((mode != 1 && mode != 2) || txt.contains("line 8ni")), "pick_at text legacy=\{legacy} mode=\{mode} got \{txt}")
+      t.dispose()
+    }
+    // Width narrowing rewrap + active IME commit + pick_at resolves against reflowed layout without pre-scrolling.
+    let draft = "alpha beta gamma delta epsilon zeta\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8"
+    for shrink in [false, true] {
+      let (t2, f2, n2, w2) = fvf_pair_scene(legacy, draft=draft)
+      t2.compose("ni")
+      t2.frame()
+      let st2 = f2.st
+      let x2 = st2.room_x + 33.0
+      let y2 = st2.room_y + 10.0
+      f2.pick_at(x2, y2)
+      if shrink {
+        n2.set(2)
+      }
+      w2.set(82.0)
+      t2.frame()
+      let after = match st2.tl {
+        Some(tl) => tl
+        Option::None => abort("missing reflow layout")
+      }
+      let want_off = after.offset_on(x2 - st2.room_x, 2).0
+      fvf_check(f2.selection().1 == want_off && !f2.composing(), "pick_at rewrap legacy=\{legacy} shrink=\{shrink} got=\{f2.selection().1} want=\{want_off}")
+      fvf_caret_in_box(st2, "pick_at rewrap")
+      fvf_ime_in_box(t2, st2, "pick_at rewrap")
+      t2.dispose()
+    }
+  }
+}
+
+test "field_viewport_follow 18: Android touch loupe refreshes after same-frame width narrowing" {
+  let draft = "alpha beta gamma delta epsilon zeta\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8"
+  for word in [true, false] {
+    for shorter in [false, true] {
+      let f = Field::new(text=draft)
+      let n = signals::signal(6)
+      let w = signals::signal(320.0)
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.as_col().fill().padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+          field(root, f, line=20.0, font_size=14.0, max_lines_by=fn() { n.get() })
+          .width(fn() { Some(w.get()) })
+          |> ignore
+        },
+        w=390.0,
+        h=480.0,
+        platform=2,
+        pointing=Pointing::Finger,
+        native=Pointing::Finger,
+      )
+      t.frame()
+      f.focus()
+      t.frame()
+      let st = f.st
+      let x = st.room_x + 10.0
+      let y = st.room_y + 10.0
+      let mut mx = x
+      let mut my = y
+      if word {
+        t.press_at(x, y)
+        t.run_for(long_press_ms + 25.0)
+        t.frame()
+        my = y + 20.0
+      } else {
+        t.tap(x, y)
+        t.frame()
+        mx = st.handle_x
+        my = st.handle_y + handle_r + 4.0
+        t.press_at(mx, my)
+        t.frame()
+        my = my + 20.0
+      }
+      t.touch(1, mx, my)
+      if shorter {
+        n.set(2)
+      }
+      w.set(82.0)
+      t.frame()
+      let tl = match st.tl {
+        Some(l) => l
+        Option::None => abort("missing layout")
+      }
+      let post = match finger_reads() {
+        Some(p) => p
+        Option::None => abort("missing loupe")
+      }
+      let (cx, cl) = st.place_of(tl, st.display_caret())
+      let want = st.drawn_box(st.ox + cx, st.oy + (cl.to_double() + 0.5) * tl.line_h, 0.0, 0.0)
+      fvf_check((post.0 - want.0).abs() <= 0.01 && (post.1 - want.1).abs() <= 0.01, "loupe word=\{word} shorter=\{shorter} got=\{post.1} want=\{want.1}")
+      t.release(mx, my)
+      t.frame()
+      fvf_check(finger_reads() is None, "loupe cleared after release")
+      t.dispose()
+    }
+  }
+}
+
+fn fvf_reopen_once(legacy : Bool, pick : Bool, initial : Bool, by_text : Bool) -> (Int, Double, Double, String) {
+  let shown = signals::signal(!initial)
+  let draft = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+  let f = Field::new(text=if by_text { "old" } else { draft })
+  f.set_selection(0, 0)
+  let n = signals::signal(2)
+  let t = if legacy {
+    Tester::new(
+      fn(c) {
+        if shown.get() {
+          c.editor("body", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(320.0), min_lines=1, max_lines=n.get()) |> ignore
+        }
+      },
+      w=390.0,
+      h=600.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+      native=Pointing::Mouse,
+    )
+  } else {
+    Tester::tree(
+      fn(root : view::View) {
+        root.as_col().fill() |> ignore
+        root.show(fn() { shown.get() }, fn(p) {
+          field(p, f, line=20.0, font_size=14.0, min_lines=1, max_lines_by=fn() { n.get() }).width(fn() { Some(320.0) }) |> ignore
+        })
+      },
+      w=390.0,
+      h=600.0,
+      platform=0,
+      pointing=Pointing::Mouse,
+      native=Pointing::Mouse,
+    )
+  }
+  t.frame()
+  if !initial {
+    fvf_check(f.st.room_h > 0.0 && f.st.scroll == 0.0, "initial remount field geometry")
+    shown.set(false)
+    t.frames(2)
+    fvf_check(f.st.tree_node is None, "field must be unmounted")
+  }
+  if by_text {
+    f.set(draft, caret=55)
+  } else {
+    f.set_selection(55, 55)
+  }
+  shown.set(true)
+  f.focus()
+  if pick {
+    f.pick_at(64.0, 10.0)
+    t.frame()
+  } else {
+    t.frame()
+    fvf_check(f.st.scroll == 120.0 && f.st.room_y == 0.0 && f.st.room_h == 40.0, "remount ref scroll=\{f.st.scroll}")
+    t.press_at(64.0, 10.0)
+    t.release(64.0, 10.0)
+  }
+  fvf_check(f.st.pick_wait is None && f.focused(), "expected resolved pick and focus")
+  let k = f.selection().1
+  let sc = f.st.scroll
+  let ime = t.ime_rect().1
+  t.type_text("X")
+  let txt = f.text()
+  t.dispose()
+  (k, sc, ime, txt)
+}
+
+test "field_viewport_follow 19: remounted scrolling field scrolls immediately on pick_at" {
+  for legacy in [true, false] {
+    for initial in [true, false] {
+      for by_text in [false, true] {
+        let ref_run = fvf_reopen_once(legacy, false, initial, by_text)
+        let got = fvf_reopen_once(legacy, true, initial, by_text)
+        fvf_check(ref_run.0 == 48 && ref_run.1 == 120.0 && ref_run.3.contains("line 7X"), "bad remount reference")
+        fvf_check(ref_run == got, "remount legacy=\{legacy} initial=\{initial} by_text=\{by_text} ref=\{ref_run.0}/\{ref_run.1} got=\{got.0}/\{got.1}")
+      }
+    }
+  }
+}
+
+test "field_viewport_follow 20: repeated Field::focus during legacy drag is idempotent" {
+  for legacy in [false, true] {
+    for shrink in [false, true] {
+      for back_to_origin in [false, true] {
+        let (t, f, n, _) = fvf_pair_scene(legacy)
+        let st = f.st
+        let x = st.room_x + 64.0
+        let y = st.room_y + 90.0
+        let first = st.room_y + 10.0
+        t.press_at(x, y)
+        t.hold_move(x, y - 20.0)
+        fvf_check(f.selection() == (48, 41) && st.scroll == 40.0, "initial drag move")
+        if back_to_origin {
+          t.hold_move(x, y)
+        }
+        f.focus()
+        if shrink {
+          n.set(2)
+        }
+        t.frame()
+        let mid = st.scroll
+        let still = f.focused()
+        t.hold_move(x, first)
+        t.release(x, first)
+        let sel = f.selection()
+        t.type_text("X")
+        let txt = f.text()
+        t.dispose()
+        fvf_check(
+          mid == 40.0 && still && sel == (48, 20) && txt == "line 1\nline 2\nline 3X\nline 8",
+          "repeat focus legacy=\{legacy} shrink=\{shrink} back=\{back_to_origin} mid=\{mid} sel=(\{sel.0},\{sel.1})",
+        )
+      }
+    }
+  }
+}
+
+test "field_viewport_follow 21: pick_at returning to previous followed offset still scrolls" {
+  for legacy in [false, true] {
+    for shrink in [false, true] {
+      let want = if shrink { 120.0 } else { 40.0 }
+      for delta in [4.0, 8.0, 12.0] {
+        let (t, f, n, _) = fvf_pair_scene(legacy)
+        let st = f.st
+        let x = st.room_x + 64.0
+        let y = st.room_y + 114.0
+        t.wheel(x, st.room_y + 50.0, -delta)
+        t.frame()
+        fvf_check(st.scroll == 40.0 - delta && f.selection() == (55, 55), "wheel before pick")
+        f.set_selection(48, 48)
+        fvf_check(st.scroll == 40.0 - delta && f.selection() == (48, 48), "pending selection")
+        f.pick_at(x, y)
+        if shrink {
+          n.set(2)
+          t.resize_next(390.0, 520.0)
+        }
+        t.frame()
+        let sc = st.scroll
+        let iy = t.ime_rect().1 - st.room_y
+        let k = f.selection().1
+        let consumed = st.pick_wait is None
+        t.frame()
+        let second = st.scroll
+        t.dispose()
+        fvf_check(
+          (k, sc, iy, second, consumed) == (55, want, 140.0 - want, want, true),
+          "pick return legacy=\{legacy} shrink=\{shrink} delta=\{delta} got=(\{k},\{sc},\{iy},\{second},\{consumed})",
+        )
+      }
+    }
+  }
+}
+
+fn fvf_lens_drawn_at(t : Tester) -> (Double, Double) {
+  for r in t.drawn_rects() {
+    if r.4 == 0x1234AAFFL && r.2 > 700.0 {
+      return ((240.0 - r.0) / 2.0, (330.0 - r.1) / 2.0)
+    }
+  }
+  (-1.0, -1.0)
+}
+
+test "field_viewport_follow 22: Android touch loupe draws narrowed line in the same frame" {
+  let draft = "alpha beta gamma delta epsilon zeta\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8"
+  for which in [0, 1, 2, 3] {
+    for compact in [false, true] {
+      let f = Field::new(text=draft)
+      let w = signals::signal(320.0)
+      let n = signals::signal(6)
+      let calls = signals::ref_new(0)
+      let lens : Array[view::View] = []
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.as_col().fill().ground(0x1234AAFFL) |> ignore
+          root.box(fn(box) {
+            box.over_xy(30.0, 50.0).width(340.0) |> ignore
+            field(box, f, font_size=14.0, line=20.0, max_lines_by=fn() { n.get() }).width(fn() { Some(w.get()) }) |> ignore
+          }) |> ignore
+          root.box(fn(b) {
+            lens.push(b)
+            b.over_xy(200.0, 300.0).over_all(true).size(80.0, 60.0).presses(false).points(false).ground(0xFFFFFFFFL).magnifies(fn() {
+              calls.v = calls.v + 1
+              match finger_reads() {
+                Some(p) => Some((p.0, p.1, 2.0))
+                None => None
+              }
+            }) |> ignore
+          }) |> ignore
+        },
+        w=390.0,
+        h=480.0,
+        platform=2,
+        pointing=Pointing::Finger,
+        native=Pointing::Finger,
+      )
+      t.frame()
+      f.focus()
+      t.frame()
+      let st = f.st
+      let x = st.room_x + 10.0
+      let y = st.room_y + 30.0
+      let mut mx = x
+      let mut my = y
+      if which == 1 {
+        t.tap(x, y)
+        t.frame()
+        mx = st.handle_x
+        my = st.handle_y + handle_r + 5.0
+        t.press_at(mx, my)
+      } else {
+        t.press_at(x, y)
+        t.run_for(long_press_ms + 24.0)
+        t.frame()
+        if which > 1 {
+          t.release(x, y)
+          t.frame()
+          fvf_check(st.sel_on, "expected selection handles")
+          mx = if which == 2 { st.sel_ax - handle_r } else { st.sel_bx + handle_r }
+          my = (if which == 2 { st.sel_ay } else { st.sel_by }) + handle_r + 4.0
+          t.press_at(mx, my)
+        }
+      }
+      t.frame()
+      my = my + (if which == 2 { -20.0 } else { 20.0 })
+      t.touch(1, mx, my)
+      if compact {
+        n.set(2)
+      }
+      w.set(82.0)
+      t.frame()
+      let tl = match st.tl {
+        Some(l) => l
+        Option::None => abort("missing layout")
+      }
+      let off = if which == 2 { st.sel().0 } else if which == 3 { st.sel().1 } else { st.display_caret() }
+      let (cx, li) = st.place_of(tl, off)
+      let box = st.drawn_box(st.ox + cx, st.oy + (li.to_double() + 0.5) * tl.line_h, 0.0, 0.0)
+      let want = (box.0, box.1)
+      let cur = finger_reads().unwrap_or((-2.0, -2.0))
+      let live = lens[0].tree.magnifies_of(lens[0].id()).unwrap_or((-3.0, -3.0, -3.0))
+      let drawn = fvf_lens_drawn_at(t)
+      let at = calls.v
+      let mut frames = 0
+      for _ in 0..<12 {
+        if t.frame_as_host() {
+          frames = frames + 1
+        }
+      }
+      let drawn2 = fvf_lens_drawn_at(t)
+      let more = calls.v - at
+      if compact {
+        t.touch(3, mx, my)
+      } else if which % 2 == 0 {
+        t.release(mx, my)
+      } else {
+        t.app_state(true, false)
+      }
+      t.frame()
+      let released = finger_reads() is None && lens[0].tree.magnifies_of(lens[0].id()) is None
+      t.dispose()
+      fvf_check(
+        cur == want &&
+        live.0 == want.0 &&
+        live.1 == want.1 &&
+        (drawn.0 - want.0).abs() <= 0.01 &&
+        (drawn.1 - want.1).abs() <= 0.01 &&
+        (drawn2.1 - want.1).abs() <= 0.01 &&
+        more == 0 &&
+        frames == 0 &&
+        released,
+        "loupe same-frame which=\{which} compact=\{compact} want=\{want.1} sig=\{cur.1} bound=\{live.1} draw=\{drawn.1} later=\{drawn2.1} more=\{more} frames=\{frames} released=\{released}",
+      )
+    }
+  }
+}
+
+fn fvf_swap_legacy_once(late : Bool) -> (Int, Double, String) {
+  let draft = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
+  let first = Field::new(text="old")
+  let next = Field::new(text=draft)
+  let show = signals::signal(false)
+  let t = Tester::new(
+    fn(c) {
+      let visible = if show.get() { next } else { first }
+      c.editor("stable-key", field=visible, plain=true, font_size=14.0, line=20.0, w=Size::Px(320.0), min_lines=1, max_lines=2) |> ignore
+    },
+    w=390.0,
+    h=600.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame()
+  first.focus()
+  t.frame()
+  next.set_selection(55, 55)
+  show.set(true)
+  next.focus()
+  if !late {
+    next.pick_at(64.0, 10.0)
+  }
+  t.frame()
+  if late {
+    t.press_at(64.0, 10.0)
+    t.release(64.0, 10.0)
+  }
+  let off = next.selection().1
+  let sc = next.st.scroll
+  t.type_text("X")
+  let text = next.text()
+  t.dispose()
+  (off, sc, text)
+}
+
+test "field_viewport_follow 23: swapping legacy Field under same key resets scroll mount state" {
+  let early = fvf_swap_legacy_once(false)
+  let late = fvf_swap_legacy_once(true)
+  fvf_check(
+    early == late && early.0 == 48 && early.1 == 120.0,
+    "swap legacy early=(\{early.0},\{early.1}) late=(\{late.0},\{late.1})",
+  )
+}
+
+test "field_viewport_follow 24: Android loupe sync hooks and reads clear across every drag exit" {
+  for mode in [0, 1, 2, 3, 4, 5, 6] {
+    let f = Field::new(text="alpha beta gamma delta\nnext line")
+    let other = Field::new(text="other")
+    let ro = signals::signal(false)
+    let shown = signals::signal(true)
+    let views : Array[view::View] = []
+    let lens : Array[view::View] = []
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.ground(0x1234AAFFL).fill() |> ignore
+        root.show(fn() { shown.get() }, fn(p) {
+          views.push(field(p, f, max_lines=3, read_only_by=fn() { ro.get() }).width(230.0))
+        })
+        root.box(fn(p) {
+          p.over_xy(0.0, 160.0) |> ignore
+          field(p, other).width(230.0) |> ignore
+        }) |> ignore
+        root.box(fn(b) {
+          lens.push(b)
+          b.over_xy(200.0, 300.0).over_all(true).size(80.0, 60.0).presses(false).points(false).ground(0xFFFFFFFFL).magnifies(fn() {
+            match finger_reads() {
+              Some(p) => Some((p.0, p.1, 2.0))
+              None => None
+            }
+          }) |> ignore
+        }) |> ignore
+      },
+      w=390.0,
+      h=480.0,
+      platform=2,
+      pointing=Pointing::Finger,
+      native=Pointing::Finger,
+    )
+    t.frame()
+    f.focus()
+    t.frame()
+    t.tap(f.st.room_x + 12.0, f.st.room_y + 10.0)
+    t.frame()
+    let hx = f.st.handle_x
+    let hy = f.st.handle_y + handle_r + 5.0
+    let hooks = views[0].tree.perf.kept_drawn_syncs
+    let base = hooks.length()
+    t.press_at(hx, hy)
+    t.frame()
+    let live = finger_reads() is Some(_)
+    match mode {
+      0 => t.release(hx, hy)
+      1 => t.touch(3, hx, hy)
+      2 => f.let_go()
+      3 => other.focus()
+      4 => {
+        ro.set(true)
+        t.frame()
+        t.release(hx, hy)
+      }
+      5 => shown.set(false)
+      _ => t.app_state(true, false)
+    }
+    t.frame()
+    let after = hooks.length() - base
+    let read = finger_reads() is Some(_)
+    let bound = lens[0].tree.magnifies_of(lens[0].id()) is Some(_)
+    let mut painted = false
+    for r in t.drawn_rects() {
+      if r.4 == 0x1234AAFFL && r.2 > 700.0 {
+        painted = true
+      }
+    }
+    t.dispose()
+    fvf_check(
+      live && !read && !bound && !painted && after == 0,
+      "loupe exit mode=\{mode} live=\{live} read=\{read} bound=\{bound} painted=\{painted} after=\{after}",
+    )
+  }
+  // Dynamic read-only across four distinct fields must leave zero accumulated hooks.
+  let fs = [Field::new(text="alpha"), Field::new(text="beta"), Field::new(text="gamma"), Field::new(text="delta")]
+  let ros = [signals::signal(false), signals::signal(false), signals::signal(false), signals::signal(false)]
+  let views : Array[view::View] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      for i, f in fs {
+        root.box(fn(b) {
+          b.over_xy(25.0, i.to_double() * 90.0 + 20.0).width(240.0) |> ignore
+          views.push(field(b, f, max_lines=2, read_only_by=fn() { ros[i].get() }).width(210.0))
+        }) |> ignore
+      }
+    },
+    w=390.0,
+    h=480.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame()
+  let hooks = views[0].tree.perf.kept_drawn_syncs
+  let mut started = 0
+  for i, f in fs {
+    f.focus()
+    t.frame(ms=double_click_ms + 30.0)
+    t.tap(f.st.room_x + 16.0, f.st.room_y + 12.0)
+    t.frame()
+    let hx = f.st.handle_x
+    let hy = f.st.handle_y + handle_r + 5.0
+    t.press_at(hx, hy)
+    t.frame()
+    if finger_reads() is Some(_) {
+      started = started + 1
+    }
+    ros[i].set(true)
+    t.frame()
+    t.release(hx, hy)
+    t.frame()
+  }
+  let remaining = hooks.length()
+  t.dispose()
+  fvf_check(started == 4 && remaining == 0, "readonly accumulation started=\{started} remaining=\{remaining}")
+}
+
+fn fvf_caret_handle_lost_focus(how : String) -> Unit {
+  let words = "alpha beta gamma delta epsilon"
+  let f = Field::new(text=words)
+  let other = Field::new(text="other")
+  let ro = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      field(root, f, max_lines=3, font_size=14.0, line=20.0, read_only_by=fn() { ro.get() }).width(340.0) |> ignore
+      field(root, other).width(230.0) |> ignore
+    },
+    w=390.0,
+    h=480.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame()
+  t.tap(f.st.room_x + 60.0, f.st.room_y + 10.0)
+  t.frame()
+  let x = f.st.handle_x
+  let y = f.st.handle_y + handle_r + 5.0
+  t.touch(0, x, y)
+  t.frame()
+  t.touch(1, x + 8.0, y)
+  t.frame()
+  match how {
+    "keyboard put away" => t.keyboard_gone()
+    "other.focus()" => other.focus()
+    "read_only" => ro.set(true)
+    _ => f.let_go()
+  }
+  t.frame()
+  t.touch(1, x + 60.0, y)
+  t.frame()
+  t.touch(2, x + 60.0, y)
+  t.frame()
+  let (a, b) = f.selection()
+  if how == "read_only" {
+    ro.set(false)
+    t.frame()
+  }
+  f.focus()
+  t.frame()
+  t.type_text("X")
+  t.frame()
+  let text = f.text()
+  t.dispose()
+  fvf_check(
+    a == b && utf16::len(text) == utf16::len(words) + 1,
+    "caret handle \{how}: sel=(\{a},\{b}) text='\{text}'",
+  )
+}
+
+fn fvf_end_handle_lost_focus(start : Bool, how : String) -> Unit {
+  let f = Field::new(text="alpha beta gamma delta epsilon")
+  let other = Field::new(text="other")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      field(root, f, max_lines=3, font_size=14.0, line=20.0).width(340.0) |> ignore
+      field(root, other).width(230.0) |> ignore
+    },
+    w=390.0,
+    h=480.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame()
+  let (px, py) = (f.st.room_x + 80.0, f.st.room_y + 10.0)
+  t.touch(0, px, py)
+  t.run_for(long_press_ms + 25.0)
+  t.touch(2, px, py)
+  t.frame()
+  let (a0, b0) = f.selection()
+  let x = if start { f.st.sel_ax - handle_r } else { f.st.sel_bx + handle_r }
+  let y = (if start { f.st.sel_ay } else { f.st.sel_by }) + handle_r + 5.0
+  let way = if start { -1.0 } else { 1.0 }
+  t.touch(0, x, y)
+  t.frame()
+  t.touch(1, x + 14.0 * way, y)
+  t.frame()
+  match how {
+    "keyboard put away" => t.keyboard_gone()
+    "other.focus()" => other.focus()
+    _ => f.let_go()
+  }
+  t.frame()
+  t.touch(1, x + 50.0 * way, y)
+  t.frame()
+  t.touch(2, x + 50.0 * way, y)
+  t.frame()
+  let (a, b) = f.selection()
+  t.dispose()
+  let (lo, hi) = if a < b { (a, b) } else { (b, a) }
+  let ok = if start { hi == b0 && lo < a0 } else { lo == a0 && hi > b0 && hi <= b0 + 8 }
+  fvf_check(ok, "end handle start=\{start} \{how}: (\{a0},\{b0}) -> (\{a},\{b})")
+}
+
+test "field_viewport_follow 25: handle drags end cleanly when focus leaves" {
+  for how in ["keyboard put away", "other.focus()", "let_go()"] {
+    fvf_caret_handle_lost_focus(how)
+    fvf_end_handle_lost_focus(true, how)
+    fvf_end_handle_lost_focus(false, how)
+  }
+}
+
+test "field_viewport_follow 26: caret handle drag ends cleanly when read_only turns on" {
+  fvf_caret_handle_lost_focus("read_only")
+}
+
+fn fvf_legacy_focus_move(to : String, asked_first : Bool) -> Unit {
+  let f = Field::new(text="one two three")
+  let moved = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill() |> ignore
+      if to == "another old view" {
+        root.show(fn() { !moved.get() }, fn(p) { old(p, fn(c) { c.editor("a", field=f, max_lines=3) |> ignore }).height(80.0) |> ignore })
+        root.show(fn() { moved.get() }, fn(p) { old(p, fn(c) { c.editor("z", field=f, max_lines=3) |> ignore }).height(80.0) |> ignore })
+      } else {
+        old(root, fn(c) {
+          if to == "another key" {
+            c.editor(if moved.get() { "b" } else { "a" }, field=f, max_lines=3) |> ignore
+          } else if !moved.get() {
+            c.editor("a", field=f, max_lines=3) |> ignore
+          }
+        }).height(80.0) |> ignore
+        if to == "a tree field" {
+          root.show(fn() { moved.get() }, fn(p) { field(p, f, max_lines=3) |> ignore })
+        }
+      }
+    },
+    w=240.0,
+    h=240.0,
+  )
+  t.frame()
+  f.focus()
+  t.frame()
+  let had = f.focused() && t.ime().0
+  if asked_first {
+    f.focus()
+  }
+  moved.set(true)
+  if !asked_first {
+    f.focus()
+  }
+  t.frames(3)
+  let (has, ime) = (f.focused(), t.ime().0)
+  t.type_text("X")
+  t.frame()
+  let text = f.text()
+  t.dispose()
+  fvf_check(had && has && ime && text == "one two threeX", "move to=\{to} asked_first=\{asked_first} had=\{had} has=\{has} ime=\{ime} text='\{text}'")
+}
+
+test "field_viewport_follow 27: focused legacy Field::focus keeps focus_asked and wakes pick_at" {
+  fvf_legacy_focus_move("another key", false)
+  fvf_legacy_focus_move("another key", true)
+  fvf_legacy_focus_move("a tree field", true)
+  fvf_legacy_focus_move("another old view", true)
+  // In-place focus() + pick_at() must bump `written` so host-only frames rebuild and consume `pick_wait`.
+  let f = Field::new(text="one two three four five six")
+  let t = Tester::new(fn(c : Ctx) { c.editor("a", field=f, plain=true, max_lines=3, font_size=15.0, line=22.0) |> ignore }, w=240.0, h=240.0)
+  t.frame()
+  f.focus()
+  t.frames(2)
+  let w0 = f.st.written.untracked()
+  f.focus()
+  fvf_check(f.st.written.untracked() == w0 + 1, "idempotent legacy focus() must bump written")
+  f.pick_at(30.0, 11.0)
+  t.frames(3)
+  let (a, b) = f.selection()
+  t.type_text("X")
+  t.frame()
+  let text = f.text()
+  t.dispose()
+  fvf_check((a, b) == (4, 4) && text == "one Xtwo three four five six", "in-place pick sel=(\{a},\{b}) text='\{text}'")
+  // Swapped legacy Field under the same key followed by focus() + pick_at() on the next frame.
+  let lines = "1 one\n2 two\n3 three\n4 four\n5 five\n6 six\n7 seven\n8 eight"
+  let first = Field::new(text=lines)
+  let next = Field::new(text=lines)
+  let swapped = signals::signal(false)
+  let t2 = Tester::new(fn(c : Ctx) { c.editor("k", field=if swapped.get() { next } else { first }, plain=true, max_lines=3, font_size=15.0, line=22.0) |> ignore }, w=240.0, h=240.0)
+  t2.frame()
+  first.focus()
+  t2.frames(2)
+  swapped.set(true)
+  t2.frame()
+  let w1 = next.st.written.untracked()
+  next.focus()
+  fvf_check(next.st.written.untracked() == w1 + 1, "swapped legacy focus() must bump written")
+  next.pick_at(30.0, 33.0)
+  t2.frames(2)
+  let (na, nb) = next.selection()
+  let end = utf16::len(lines)
+  t2.dispose()
+  fvf_check(na == nb && na != end, "swapped pick sel=(\{na},\{nb}) of \{end}")
+}
+
+fn fvf_slot_swap(mode : Int, in_event : Bool) -> Unit {
+  let a = Field::new(text="aaa bbb ccc ddd eee")
+  let b = Field::new(text="one two three four five six seven")
+  let moved = signals::signal(false)
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("f", field=if moved.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, max_lines=3) |> ignore
+  }, w=340.0, h=150.0, platform=0, pointing=Pointing::Mouse)
+  t.frame()
+  a.focus()
+  t.frames(2)
+  if mode < 2 {
+    t.press_at(a.st.room_x + 18.0, a.st.room_y + 10.0)
+    if mode == 1 {
+      t.move_to(a.st.room_x + 45.0, a.st.room_y + 10.0)
+    }
+    t.frame()
+  } else {
+    a.focus()
+  }
+  let swap = fn() {
+    moved.set(true)
+  }
+  if in_event {
+    view_event(swap)
+  } else {
+    swap()
+  }
+  t.frame()
+  b.focus()
+  t.frame()
+  let before = b.selection()
+  if mode < 2 {
+    t.move_to(b.st.room_x + 87.0, b.st.room_y + 10.0)
+    t.frame()
+    t.release(b.st.room_x + 87.0, b.st.room_y + 10.0)
+  } else {
+    a.let_go()
+  }
+  t.frames(2)
+  let after = b.selection()
+  let ok = b.focused() && !a.focused() && t.ime().0
+  t.type_text("X")
+  t.frame()
+  let text = b.text()
+  t.dispose()
+  fvf_check(ok && before == after && text == "one two three four five six sevenX", "slot swap mode=\{mode} ev=\{in_event} ok=\{ok} before=\{before.0},\{before.1} after=\{after.0},\{after.1} text='\{text}'")
+}
+
+test "field_viewport_follow 28: same-key swap ends old drag and ignores stale let_go" {
+  for mode in [0, 1, 2] {
+    fvf_slot_swap(mode, false)
+    fvf_slot_swap(mode, true)
+  }
+}
+
+fn fvf_slot_roundtrip(shrink : Bool, manual : Bool) -> Unit {
+  let src = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10"
+  let a = Field::new(text=src)
+  let b = Field::new(text=src)
+  b.set_selection(0, 0)
+  let swap = signals::signal(false)
+  let n = signals::signal(4)
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("slot", field=if swap.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, max_lines=n.get()) |> ignore
+  }, w=320.0, h=230.0, platform=0, pointing=Pointing::Mouse)
+  t.frame()
+  a.focus()
+  t.frames(2)
+  if manual {
+    t.wheel(26.0, 26.0, -50.0)
+    t.frames(2)
+  }
+  let start = a.st.scroll
+  fvf_check(a.focused() && start == (if manual { 70.0 } else { 120.0 }), "roundtrip start=\{start}")
+  swap.set(true)
+  t.frame()
+  b.focus()
+  t.frames(2)
+  fvf_check(!a.focused() && b.focused() && b.st.scroll == 0.0, "roundtrip middle=\{b.st.scroll}")
+  if shrink {
+    n.set(2)
+    t.resize_next(308.0, 180.0)
+  }
+  swap.set(false)
+  t.frame()
+  a.focus()
+  t.frames(2)
+  let got = a.st.scroll
+  let yy = t.ime_rect().1 - a.st.room_y
+  let h = a.st.room_h
+  t.dispose()
+  fvf_check(
+    a.focused() && !b.focused() && (if manual { got == start } else { yy >= 0.0 && yy + 20.0 <= h + 0.1 }),
+    "roundtrip shrink=\{shrink} manual=\{manual} start=\{start} got=\{got} imeY=\{yy} h=\{h}",
+  )
+}
+
+test "field_viewport_follow 29: same-key A->B->A preserves A scroll and follows shrink" {
+  fvf_slot_roundtrip(false, true)
+  fvf_slot_roundtrip(false, false)
+  fvf_slot_roundtrip(true, true)
+  fvf_slot_roundtrip(true, false)
+}
+
+fn fvf_tree_drag_end_case(which : Int, mode : Int) -> Unit {
+  let msg = "alpha beta gamma delta epsilon zeta\nSecond line with a few words\nThird line of text"
+  let f = Field::new(text=msg)
+  let b = Field::new(text="other")
+  let ro = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(r) {
+    r.fill() |> ignore
+    nodes.push(field(r, f, font_size=14.0, line=21.0, max_lines=4, read_only_by=fn() { ro.get() }).width(330.0))
+    field(r, b, max_lines=1).width(230.0) |> ignore
+  }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+  let w = window_open_here("Other")
+  t.draw()
+  t.set_window_state(0, true, true)
+  let hooks = nodes[0].tree.perf.kept_drawn_syncs
+  let h0 = hooks.length()
+  let st = f.st
+  let (px, py) = (st.room_x + 87.0, st.room_y + 9.0)
+  if which == 1 {
+    t.tap(px, py)
+    t.frame()
+  } else {
+    t.touch(0, px, py)
+    t.run_for(long_press_ms + 45.0)
+    if which != 0 {
+      t.touch(2, px, py)
+    }
+    t.frame()
+  }
+  let (x, y) = match which {
+    1 => (st.handle_x, st.handle_y + handle_r + 4.0)
+    2 => (st.sel_ax - handle_r, st.sel_ay + handle_r + 4.0)
+    3 => (st.sel_bx + handle_r, st.sel_by + handle_r + 4.0)
+    _ => (px, py)
+  }
+  if which > 0 {
+    t.touch(0, x, y)
+    t.frame()
+    t.touch(1, if which == 2 { x - 7.0 } else { x + 7.0 }, y)
+    t.frame()
+  }
+  guard st.tree_node is Some(id) && tree_fields.get(id) is Some(tf) else { panic("not mounted") }
+  let started = finger_reads() is Some(_) && (if which == 0 { tf.word_drag } else { tf.handle == which })
+  match mode {
+    0 => t.keyboard_gone()
+    1 => f.let_go()
+    2 => ro.set(true)
+    3 => {
+      f.let_go()
+      t.frame()
+      b.focus()
+    }
+    _ => t.set_window_state(w, true, true)
+  }
+  t.frame()
+  let before = f.selection()
+  let active = tf.editing || tf.handle != 0 || tf.word_drag
+  let lens = finger_reads() is Some(_)
+  let n = hooks.length() - h0
+  if mode == 4 {
+    t.set_window_state(0, true, true)
+  }
+  let x2 = if which == 2 { st.room_x + 2.0 } else { st.room_x + 182.0 }
+  let y2 = if which == 2 { y } else { y + 22.0 }
+  t.touch(1, x2, y2)
+  t.frame()
+  let late = finger_reads() is Some(_)
+  let moved = f.selection()
+  t.touch(2, x2, y2)
+  t.frame()
+  let post = hooks.length() - h0
+  // Verify a fresh long-press word drag still works after turning read_only on.
+  let mut ro_word_ok = true
+  if mode == 2 && which == 0 {
+    t.touch(0, px, py)
+    t.run_for(long_press_ms + 45.0)
+    t.frame()
+    ro_word_ok = tf.word_drag && finger_reads() is Some(_)
+    t.touch(2, px, py)
+    t.frame()
+  }
+  window_close_here(w)
+  t.dispose()
+  fvf_check(
+    started && !active && !lens && !late && before == moved && n == 0 && post == 0 && ro_word_ok,
+    "drag_end which=\{which} mode=\{mode} started=\{started} active=\{active} lens=\{lens}/\{late} hooks=\{n}/\{post} ro_ok=\{ro_word_ok}",
+  )
+}
+
+test "field_viewport_follow 31: explicit exits and read_only end word_drag and all handles" {
+  for which in [0, 1, 2, 3] {
+    fvf_tree_drag_end_case(which, 0)
+    fvf_tree_drag_end_case(which, 1)
+    fvf_tree_drag_end_case(which, 2)
+    fvf_tree_drag_end_case(which, 3)
+  }
+}
+
+test "field_viewport_follow 32: switching window ends non-front tree_field drags and loupe hooks" {
+  for which in [0, 1, 2, 3] {
+    fvf_tree_drag_end_case(which, 4)
+  }
+}
+
+fn fvf_numbered_lines(n : Int) -> String {
+  let mut s = "line 1"
+  for i in 2..=n {
+    s = s + "\nline \{i}"
+  }
+  s
+}
+
+fn fvf_caret_off(st : EditorState) -> Double {
+  guard st.tl is Some(tl) else { panic("not laid out") }
+  let (_, cl) = st.place_of(tl, st.display_caret())
+  let top = st.oy + cl.to_double() * tl.line_h
+  let bot = top + tl.line_h
+  if top < st.room_y - 0.5 { st.room_y - top } else if bot > st.room_y + st.room_h + 0.5 { bot - (st.room_y + st.room_h) } else { 0.0 }
+}
+
+fn fvf_ime_off(t : Tester, st : EditorState) -> Double {
+  let (_, y, _, h) = t.ime_rect()
+  if y < st.room_y - 0.5 { st.room_y - y } else if y + h > st.room_y + st.room_h + 0.5 { y + h - (st.room_y + st.room_h) } else { 0.0 }
+}
+
+fn fvf_short_b_roundtrip(b_lines : Int, by_hand : Bool) -> Unit {
+  let a = Field::new(text=fvf_numbered_lines(10))
+  let b = Field::new(text=if b_lines == 0 { "" } else { fvf_numbered_lines(b_lines) })
+  let swap = signals::signal(false)
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("slot", field=if swap.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, min_lines=4, max_lines=4) |> ignore
+  }, w=320.0, h=230.0, platform=0, pointing=Pointing::Mouse)
+  t.frame()
+  a.focus()
+  t.frames(2)
+  if by_hand {
+    t.wheel(26.0, 26.0, -50.0)
+    t.frames(2)
+  }
+  let start = a.st.scroll
+  swap.set(true)
+  t.frame()
+  b.focus()
+  t.frames(2)
+  swap.set(false)
+  t.frame()
+  a.focus()
+  t.frames(3)
+  let back = a.st.scroll
+  let (co, io) = (fvf_caret_off(a.st), fvf_ime_off(t, a.st))
+  let ok = a.focused() && back == start && (by_hand || (co == 0.0 && io == 0.0))
+  t.dispose()
+  fvf_check(ok, "short B=\{b_lines} by_hand=\{by_hand}: scroll \{start}->\{back} co=\{co} io=\{io}")
+}
+
+test "field_viewport_follow 33: A->B->A with shorter B preserves A scroll and caret" {
+  for n in [10, 6, 4, 1, 0] {
+    fvf_short_b_roundtrip(n, false)
+  }
+  fvf_short_b_roundtrip(10, true)
+  fvf_short_b_roundtrip(1, true)
+}
+
+test "field_viewport_follow 34: fresh or remounted Sideways keeps caret visible without stale clamp" {
+  // Legacy 1 line -> 6 lines when focused.
+  let f1 = Field::new(text=fvf_numbered_lines(10))
+  let t1 = Tester::new(fn(c : Ctx) {
+    let n = if f1.focused() { 6 } else { 1 }
+    c.editor("k", field=f1, plain=true, font_size=14.0, line=20.0, min_lines=n, max_lines=n) |> ignore
+  }, w=390.0, h=400.0, platform=0, pointing=Pointing::Mouse)
+  t1.frame()
+  f1.focus()
+  t1.resize_next(390.0, 390.0)
+  t1.frames(4)
+  let (co1, io1) = (fvf_caret_off(f1.st), fvf_ime_off(t1, f1.st))
+  t1.dispose()
+  fvf_check(co1 == 0.0 && io1 == 0.0, "legacy 1->6 co=\{co1} io=\{io1}")
+
+  // Legacy max_lines 6 -> 1 -> 2.
+  let f2 = Field::new(text=fvf_numbered_lines(10))
+  let n2 = signals::signal(6)
+  let t2 = Tester::new(fn(c : Ctx) {
+    c.editor("k", field=f2, plain=true, font_size=14.0, line=20.0, min_lines=n2.get(), max_lines=n2.get()) |> ignore
+  }, w=390.0, h=400.0, platform=0, pointing=Pointing::Mouse)
+  t2.frame()
+  f2.focus()
+  t2.frames(2)
+  for k in [1, 2] {
+    n2.set(k)
+    t2.resize_next(390.0, 390.0 - k.to_double())
+    t2.frames(3)
+    fvf_check(fvf_caret_off(f2.st) == 0.0 && fvf_ime_off(t2, f2.st) == 0.0, "legacy 6->1->2 at k=\{k}")
+  }
+  t2.dispose()
+
+  // Tree field remounted under a new node.
+  let f3 = Field::new(text=fvf_numbered_lines(10))
+  let wide = signals::signal(true)
+  let t3 = Tester::tree(fn(r : view::View) {
+    r.fill() |> ignore
+    r.show(fn() { wide.get() }, fn(v) { field(v, f3, font_size=14.0, line=20.0, min_lines=2, max_lines=6) |> ignore })
+    r.show(fn() { !wide.get() }, fn(v) { field(v, f3, font_size=14.0, line=20.0, min_lines=2, max_lines=6) |> ignore })
+  }, w=390.0, h=400.0, pointing=Pointing::Mouse, platform=0)
+  t3.frame()
+  f3.focus()
+  t3.frames(2)
+  wide.set(false)
+  t3.frames(2)
+  f3.focus()
+  t3.frames(3)
+  let (co3, io3) = (fvf_caret_off(f3.st), fvf_ime_off(t3, f3.st))
+  t3.dispose()
+  fvf_check(co3 == 0.0 && io3 == 0.0, "tree remount co=\{co3} io=\{io3}")
+}
+
+fn fvf_swap_finger(phase : Int) -> Unit {
+  let a = Field::new(text=fvf_numbered_lines(14))
+  let b = Field::new(text=fvf_numbered_lines(14))
+  a.set_selection(0, 0)
+  b.set_selection(0, 0)
+  let swap = signals::signal(false)
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("slot", field=if swap.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, min_lines=4, max_lines=4) |> ignore
+  }, w=320.0, h=230.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.frames(2)
+  let st = a.st
+  let mut x = st.room_x + 40.0
+  let mut y = st.room_y + 50.0
+  if phase == 2 {
+    t.tap(x, y)
+    t.frame()
+    x = st.handle_x
+    y = st.handle_y + handle_r + 4.0
+  }
+  t.touch(0, x, y)
+  t.frame()
+  if phase == 2 {
+    t.touch(1, x + 7.0, y)
+    t.frame()
+  }
+  if phase == 3 {
+    for _ in 0..<2 {
+      y = y - 12.0
+      t.touch(1, x, y)
+      t.frame()
+    }
+  }
+  swap.set(true)
+  t.frames(2)
+  if phase == 1 {
+    t.run_for(700.0)
+    t.frame()
+  }
+  let (s0, p0) = (b.st.scroll, b.selection())
+  for k in [10.0, 20.0, 30.0, 40.0] {
+    t.touch(1, x + 3.0, y - k)
+    t.frame()
+  }
+  let (s1, p1) = (b.st.scroll, b.selection())
+  t.touch(2, x + 3.0, y - 42.0)
+  t.frames(60)
+  let s2 = b.st.scroll
+  t.dispose()
+  fvf_check(s0 == 0.0 && s1 == 0.0 && s2 == 0.0 && p0 == (0, 0) && p1 == (0, 0), "swap finger phase=\{phase} scroll=\{s0},\{s1},\{s2} sel=\{p0.0},\{p0.1}->\{p1.0},\{p1.1}")
+}
+
+test "field_viewport_follow 35: same-key swap clears finger press, hold, handle, and scroll drags" {
+  for phase in [0, 1, 2, 3] {
+    fvf_swap_finger(phase)
+  }
+}
+
+fn fvf_legacy_drag_exit_case(which : Int, way : Int) -> Unit {
+  let f = Field::new(text="alpha beta gamma delta epsilon zeta\nSecond line with a few words\nThird line of text")
+  let b = Field::new(text="other")
+  let t = Tester::tree(fn(r : view::View) {
+    r.fill() |> ignore
+    old(r, fn(c) { c.editor("f", field=f, plain=true, font_size=14.0, line=21.0, min_lines=4, max_lines=4) |> ignore }).height(100.0) |> ignore
+    field(r, b, max_lines=1).width(230.0) |> ignore
+  }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  t.frame()
+  let st = f.st
+  let (px, py) = (st.room_x + 87.0, st.room_y + 9.0)
+  if which == 1 {
+    t.tap(px, py)
+    t.frame()
+  } else {
+    t.touch(0, px, py)
+    t.run_for(long_press_ms + 45.0)
+    if which != 0 { t.touch(2, px, py) }
+    t.frame()
+  }
+  if which > 0 {
+    let (x, y) = if which == 1 { (st.handle_x, st.handle_y + handle_r + 4.0) } else { (st.sel_bx + handle_r, st.sel_by + handle_r + 4.0) }
+    t.touch(0, x, y)
+    t.frame()
+    t.touch(1, x + 7.0, y)
+    t.frame()
+  }
+  let started = finger_reads() is Some(_)
+  match way {
+    0 => t.keyboard_gone()
+    1 => f.let_go()
+    _ => b.focus()
+  }
+  t.frame()
+  let before = f.selection()
+  let lens = finger_reads() is Some(_)
+  t.touch(1, st.room_x + 182.0, st.room_y + 31.0)
+  t.frame()
+  let after = f.selection()
+  t.touch(2, st.room_x + 182.0, st.room_y + 31.0)
+  t.frame()
+  t.dispose()
+  fvf_check(started && !lens && before == after, "legacy exit which=\{which} way=\{way} started=\{started} lens=\{lens} sel=\{before.0},\{before.1}->\{after.0},\{after.1}")
+}
+
+fn fvf_stationary_long_press_shrink(tree : Bool) -> Unit {
+  let f = Field::new(text=fvf_numbered_lines(10))
+  let n = signals::signal(8)
+  let t = if tree {
+    Tester::tree(fn(r : view::View) {
+      r.fill() |> ignore
+      field(r, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { n.get() }).width(300.0) |> ignore
+    }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  } else {
+    Tester::new(fn(c : Ctx) {
+      c.editor("k", field=f, plain=true, font_size=14.0, line=20.0, min_lines=n.get(), max_lines=n.get()) |> ignore
+    }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  }
+  t.frame()
+  let st = f.st
+  let (x, y) = (st.room_x + 14.0, st.room_y + st.room_h - 10.0)
+  t.touch(0, x, y)
+  t.run_for(long_press_ms + 45.0)
+  t.frame()
+  let shown = fvf_caret_off(st) == 0.0 && f.focused()
+  for k in [7, 6, 5, 4, 3] {
+    n.set(k)
+    t.resize_next(390.0, 300.0 + k.to_double() * 10.0)
+    t.frame()
+  }
+  t.touch(2, x, y)
+  t.frames(5)
+  let (co, io) = (fvf_caret_off(st), fvf_ime_off(t, st))
+  t.dispose()
+  fvf_check(shown && co == 0.0 && io == 0.0, "stationary long press tree=\{tree} shown=\{shown} co=\{co} io=\{io}")
+}
+
+test "field_viewport_follow 37: legacy drag exits and stationary long-press shrink follow" {
+  for which in [0, 1, 3] {
+    for way in [0, 1, 2] {
+      fvf_legacy_drag_exit_case(which, way)
+    }
+  }
+  fvf_stationary_long_press_shrink(true)
+  fvf_stationary_long_press_shrink(false)
+}
+
+fn fvf_word_hold_jitter(tree : Bool, platform : Int, before : Double, after : Double) -> ((Int, Int), (Int, Int), Double) {
+  let f = Field::new(text=fvf_numbered_lines(30))
+  f.set_selection(0, 0)
+  let n = signals::signal(8)
+  let t = if tree {
+    Tester::tree(fn(r : view::View) {
+      r.fill() |> ignore
+      field(r, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { n.get() }).width(300.0) |> ignore
+    }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=platform)
+  } else {
+    Tester::new(fn(c : Ctx) {
+      c.editor("k", field=f, plain=true, font_size=14.0, line=20.0, min_lines=n.get(), max_lines=n.get()) |> ignore
+    }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=platform)
+  }
+  t.frame()
+  let st = f.st
+  let (x, y) = (st.room_x + 14.0, st.room_y + 150.0)
+  t.touch(0, x, y)
+  t.run_for(long_press_ms + 45.0)
+  t.frame()
+  let held = f.selection()
+  if before != 0.0 {
+    t.touch(1, x + before, y)
+    t.frame()
+  }
+  for k in [7, 6, 5, 4, 3] {
+    n.set(k)
+    t.resize_next(390.0, 300.0 + k.to_double() * 10.0)
+    t.frame()
+  }
+  if after != 0.0 {
+    t.touch(1, x + before + after, y)
+    t.frame()
+  }
+  t.touch(2, x + before + after, y)
+  t.frames(5)
+  let kept = f.selection()
+  let out = fvf_caret_off(st)
+  t.dispose()
+  (held, kept, out)
+}
+
+test "field_viewport_follow 39: long-press word hold tolerates jitter within hold_slop and widens past it" {
+  let bad : Array[String] = []
+  for platform in [1, 2] {
+    for tree in [true, false] {
+      let (held_a, kept_a, _) = fvf_word_hold_jitter(tree, platform, 0.0, 0.4)
+      if held_a != (49, 53) || kept_a != held_a {
+        bad.push("after jitter tree=\{tree} platform=\{platform} held=\{held_a.0},\{held_a.1} kept=\{kept_a.0},\{kept_a.1}")
+      }
+      let (held_b, kept_b, out_b) = fvf_word_hold_jitter(tree, platform, 0.5, 0.0)
+      if kept_b != held_b || out_b > 0.5 {
+        bad.push("before jitter tree=\{tree} platform=\{platform} held=\{held_b.0},\{held_b.1} kept=\{kept_b.0},\{kept_b.1} out=\{out_b}")
+      }
+      let (held_c, kept_c, _) = fvf_word_hold_jitter(tree, platform, 0.0, 24.0)
+      if kept_c == held_c {
+        bad.push("past slop tree=\{tree} platform=\{platform} did not widen past hold_slop")
+      }
+    }
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+fn fvf_swap_in_list(phase : Int) -> Double {
+  let notes : Array[Field] = []
+  for i in 0..<20 {
+    notes.push(Field::new(text="note \{i}\n" + fvf_numbered_lines(8)))
+  }
+  let newer = Field::new(text="new note\n" + fvf_numbered_lines(8))
+  let came = signals::signal(false)
+  let t = Tester::new(fn(c : Ctx) {
+    let extra = if came.get() { 1 } else { 0 }
+    c.list("notes", notes.length() + extra, 70.0, fn(i) {
+      c.editor("note", field=if i < extra { newer } else { notes[i - extra] }, plain=true, font_size=14.0, line=20.0, min_lines=3, max_lines=3) |> ignore
+    }) |> ignore
+  }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  t.frames(2)
+  let st = notes[2].st
+  let x = st.room_x + 40.0
+  let mut y = st.room_y + 30.0
+  t.touch(0, x, y)
+  t.frame()
+  if phase == 1 {
+    came.set(true)
+  }
+  for k in 0..<8 {
+    if phase == 2 && k == 4 {
+      came.set(true)
+    }
+    y = y - 12.0
+    t.touch(1, x, y)
+    t.frame()
+  }
+  t.touch(2, x, y)
+  t.frames(90)
+  let rests = t.list_offset()
+  t.dispose()
+  rests
+}
+
+test "field_viewport_follow 40: legacy editor swap preserves outer list scroll and releases hold drag card" {
+  let alone = fvf_swap_in_list(0)
+  for phase in [1, 2] {
+    let rests = fvf_swap_in_list(phase)
+    fvf_check(rests >= 88.0, "list swap phase=\{phase} rests=\{rests} alone=\{alone}")
+  }
+
+  let a = Field::new(text=fvf_numbered_lines(10))
+  let b = Field::new(text=fvf_numbered_lines(10))
+  let swap = signals::signal(false)
+  let ids : signals::Ref[Int] = signals::ref_new(0)
+  let t = Tester::new(fn(c : Ctx) {
+    let f = if swap.get() { b } else { a }
+    let id = c.id("card")
+    ids.v = id
+    c.drag_on(id, axis=DragAxis::Free, hold=true)
+    c.box(w=Size::Px(300.0), h=Size::Px(100.0), id=id, fn() {
+      c.editor("e", field=f, plain=true, font_size=14.0, line=20.0, min_lines=3, max_lines=3) |> ignore
+    }) |> ignore
+    c.drag_of(id) |> ignore
+  }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  t.frames(2)
+  let (x, y) = (a.st.room_x + 40.0, a.st.room_y + 30.0)
+  t.touch(0, x, y)
+  t.frame()
+  swap.set(true)
+  t.frame()
+  t.touch(2, x, y)
+  t.frames(5)
+  guard drags.get(ids.v) is Some(d) else { panic("no drag area") }
+  let left = d.down
+  t.touch(0, 100.0, 320.0)
+  t.frame()
+  t.run_for(long_press_ms + 100.0)
+  t.touch(1, 140.0, 350.0)
+  t.frame()
+  let moving = d.moving
+  t.touch(2, 140.0, 350.0)
+  t.frame()
+  t.dispose()
+  fvf_check(!left && !moving, "card left=\{left} moving=\{moving}")
+}
+
+test "field_viewport_follow 41: ended legacy handle drag blocks scroll and scrolled swap emits no tap" {
+  let f = Field::new(text=fvf_numbered_lines(20))
+  f.set_selection(0, 0)
+  let t1 = Tester::new(fn(c : Ctx) {
+    c.editor("f", field=f, plain=true, font_size=14.0, line=20.0, min_lines=5, max_lines=5) |> ignore
+  }, w=390.0, h=400.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  t1.frames(2)
+  let st = f.st
+  t1.tap(st.room_x + 14.0, st.room_y + 50.0)
+  t1.frame()
+  let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
+  t1.touch(0, hx, hy)
+  t1.frame()
+  t1.touch(1, hx + 7.0, hy)
+  t1.frame()
+  t1.keyboard_gone()
+  t1.frame()
+  let was = st.scroll
+  for k in [12.0, 24.0, 36.0, 48.0, 60.0] {
+    t1.touch(1, hx, hy - k)
+    t1.frame()
+  }
+  let moved = st.scroll
+  t1.touch(2, hx, hy - 60.0)
+  t1.frames(60)
+  let rests = st.scroll
+  t1.dispose()
+  fvf_check(moved == was && rests == was, "handle exit scrolled was=\{was} moved=\{moved} rests=\{rests}")
+
+  let a = Field::new(text=fvf_numbered_lines(20))
+  let b = Field::new(text=fvf_numbered_lines(20))
+  a.set_selection(0, 0)
+  b.set_selection(0, 0)
+  let swap = signals::signal(false)
+  let taps : signals::Ref[Int] = signals::ref_new(0)
+  let t2 = Tester::new(fn(c : Ctx) {
+    if c.tapped_anywhere() is Some(_) {
+      taps.v = taps.v + 1
+    }
+    c.editor("slot", field=if swap.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, min_lines=4, max_lines=4) |> ignore
+  }, w=320.0, h=230.0, pointing=Pointing::Finger, native=Pointing::Finger, platform=2)
+  t2.frames(2)
+  let x = a.st.room_x + 40.0
+  let mut y = a.st.room_y + 60.0
+  t2.touch(0, x, y)
+  t2.frame()
+  for _ in 0..<3 {
+    y = y - 12.0
+    t2.touch(1, x, y)
+    t2.frame()
+  }
+  let scrolled = a.st.scroll
+  swap.set(true)
+  t2.frame()
+  t2.touch(2, x, y)
+  t2.frames(3)
+  t2.dispose()
+  fvf_check(scrolled > 0.0 && taps.v == 0, "scrolled swap scrolled=\{scrolled} taps=\{taps.v}")
+}
+
+test "field_viewport_follow 42: returning to held word after blur preserves editor_drag_moved across platforms" {
+  // Dragged past hold_slop before blur: returning to the held word narrows back and replaces only that word.
+  for platform in [1, 2] {
+    let f = Field::new(text="alpha beta gamma delta epsilon zeta\nsecond line and more\nlast row")
+    let t = Tester::new(fn(c : Ctx) {
+      c.editor("entry", field=f, plain=true, font_size=14.0, line=21.0, max_lines=4) |> ignore
+    }, w=390.0, h=400.0, platform=platform, pointing=Pointing::Finger, native=Pointing::Finger)
+    t.frame()
+    t.touch(0, 87.0, 9.0)
+    t.run_for(700.0)
+    t.frame()
+    let held = f.selection()
+    t.touch(1, 208.0, 33.0)
+    t.frame()
+    let wide = f.selection()
+    t.ctx().blur()
+    t.frame()
+    let live = finger_reads() is Some(_)
+    t.touch(1, 87.0, 9.0)
+    t.frame()
+    t.touch(2, 87.0, 9.0)
+    t.frame()
+    let picked = f.selection()
+    f.focus()
+    t.frame()
+    t.type_text("X")
+    t.frame()
+    t.dispose()
+    fvf_check(
+      live && held == (11, 16) && wide.1 > held.1 && picked == held &&
+      f.text() == "alpha beta X delta epsilon zeta\nsecond line and more\nlast row",
+      "platform=\{platform} held=\{held.1} wide=\{wide.1} live=\{live} picked=\{picked.1} text=\{f.text()}",
+    )
+  }
+
+  // Control: stayed within hold_slop before blur; micro-jitter after blur still stays latched as stationary.
+  for platform in [1, 2] {
+    let f = Field::new(text="alpha beta gamma delta epsilon zeta\nsecond line and more\nlast row")
+    let t = Tester::new(fn(c : Ctx) {
+      c.editor("entry", field=f, plain=true, font_size=14.0, line=21.0, max_lines=4) |> ignore
+    }, w=390.0, h=400.0, platform=platform, pointing=Pointing::Finger, native=Pointing::Finger)
+    t.frame()
+    t.touch(0, 87.0, 9.0)
+    t.run_for(700.0)
+    t.frame()
+    let held = f.selection()
+    t.touch(1, 87.4, 9.0)
+    t.frame()
+    t.ctx().blur()
+    t.frame()
+    t.touch(1, 87.8, 9.0)
+    t.frame()
+    let jitter_sel = f.selection()
+    let stayed_quiet = !t.ctx().editor_drag_moved
+    t.touch(2, 87.8, 9.0)
+    t.frame()
+    t.dispose()
+    fvf_check(
+      held == (11, 16) && jitter_sel == held && stayed_quiet,
+      "control platform=\{platform} held=\{held.1} jitter=\{jitter_sel.1} quiet=\{stayed_quiet}",
+    )
+  }
+}
+
+test "field_viewport_follow 43: pending pick_at and same-frame shrink sync touch loupe and IME to the same line" {
+  let f = Field::new(text="alpha 1\nbravo 2")
+  let rows = signals::signal(6)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().fill()
+    field(root, f, font_size=14.0, line=20.0, max_lines_by=fn() { rows.get() }).width(300.0).height(fn() { Some(rows.get().to_double() * 20.0) }) |> ignore
+  }, w=380.0, h=350.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.frame()
+  f.focus()
+  t.frame()
+  t.touch(0, 14.0, 10.0)
+  t.run_for(700.0)
+  t.frame()
+  let held = f.selection()
+  let open = finger_reads() is Some(_)
+  f.set_selection(13, 13)
+  f.pick_at(34.0, 10.0)
+  rows.set(2)
+  t.frame()
+  let (_, y, _, h) = t.ime_rect()
+  let target = y + h * 0.5
+  let l = match finger_reads() {
+    Some((_, n)) => n
+    None => -1.0
+  }
+  let off = f.selection().1
+  t.frames(3)
+  let later = match finger_reads() {
+    Some((_, n)) => n
+    None => -1.0
+  }
+  t.touch(2, 14.0, 10.0)
+  t.frame()
+  t.dispose()
+  fvf_check(
+    open && held.1 == 5 && off == held.1 && h > 0.0 && (target - l).abs() < 0.1 && (later - l).abs() < 0.1,
+    "held=\{held.1} off=\{off} target=\{target} loupe=\{l}->\{later}",
+  )
+}
+
+fn fvf_pair_scrolled(f : Field, top : Double) -> Double {
+  match f.lines() {
+    Some(l) => ((top - l.place(0).1) * 10.0).round() / 10.0
+    Option::None => -1.0
+  }
+}
+
+fn fvf_pair_page(f : Field, other : Field, where_ : String, plat : Int, finger : Bool) -> Tester {
+  let point = if finger { Pointing::Finger } else { Pointing::Mouse }
+  let one = fn(c : Ctx) {
+    c.editor("f", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(300.0), min_lines=5, max_lines=5) |> ignore
+  }
+  if where_ == "old" {
+    Tester::new(fn(c : Ctx) {
+      one(c)
+      c.editor("o", field=other, plain=true, font_size=14.0, line=20.0, w=Size::Px(300.0), min_lines=5, max_lines=5) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=point, native=point)
+  } else {
+    Tester::tree(fn(root : view::View) {
+      root.as_col().fill() |> ignore
+      if where_ == "old+tree" {
+        old(root, one).height(100.0) |> ignore
+      } else {
+        field(root, f, font_size=14.0, line=20.0, min_lines=5, max_lines=5).width(300.0) |> ignore
+      }
+      field(root, other, font_size=14.0, line=20.0, min_lines=5, max_lines=5).width(300.0) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=point, native=point)
+  }
+}
+
+fn fvf_drag_focus_leave(kind : String, how : String, where_ : String, plat : Int) -> (Double, Double, Double) {
+  let f = Field::new(text=fvf_numbered_lines(40))
+  let other = Field::new(text="other")
+  let t = fvf_pair_page(f, other, where_, plat, kind != "mouse")
+  t.frames(2)
+  t.tap(30.0, 50.0)
+  t.frame()
+  f.set_selection(20 * 8 + 3, 20 * 8 + 3)
+  t.frames(2)
+  t.run_for(700.0)
+  let (cx, cy, _, ch) = t.ime_rect()
+  let mut x = 30.0
+  let mut y = 70.0
+  if kind == "handle" {
+    x = cx
+    y = cy + ch + 14.0
+  }
+  t.touch(0, x, y)
+  t.frame()
+  t.touch(1, x + 16.0, y)
+  t.frame()
+  match how {
+    "blur" => t.ctx().blur()
+    "let_go" => f.let_go()
+    "other" => other.focus()
+    _ => ()
+  }
+  t.frame()
+  let a = fvf_pair_scrolled(f, 0.0)
+  for k in [6.0, 12.0, 18.0, 24.0, 30.0, 36.0] {
+    t.touch(1, x + 16.0, y - k)
+    t.frame()
+  }
+  let b = fvf_pair_scrolled(f, 0.0)
+  t.touch(2, x + 16.0, y - 36.0)
+  t.frames(60)
+  let c = fvf_pair_scrolled(f, 0.0)
+  t.dispose()
+  (a, b, c)
+}
+
+test "field_viewport_follow 44: mouse selection drag scrolls no field when focus leaves" {
+  let bad : Array[String] = []
+  for where_ in ["old", "old+tree", "tree"] {
+    for how in ["nothing", "blur", "let_go", "other"] {
+      let (a, b, c) = fvf_drag_focus_leave("mouse", how, where_, 0)
+      if a != b || b != c {
+        bad.push("\{where_}, \{how}: scrolled \{a} -> \{b} -> \{c}")
+      }
+    }
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+test "field_viewport_follow 45: finger caret handle drag neither scrolls nor flings when focus leaves" {
+  let bad : Array[String] = []
+  for where_ in ["old", "old+tree", "tree"] {
+    for how in ["nothing", "blur", "let_go", "other"] {
+      let (a, b, c) = fvf_drag_focus_leave("handle", how, where_, 2)
+      if b != c || b > a {
+        bad.push("\{where_}, \{how}: scrolled \{a} -> \{b} -> \{c}")
+      }
+    }
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+fn fvf_tap_focus_leave(how : String, where_ : String, one_line : Bool, plat : Int) -> (Bool, Bool, Bool) {
+  let f = Field::new(text=if one_line { "one two three" } else { fvf_numbered_lines(40) })
+  let other = Field::new(text="other")
+  let n = if one_line { 1 } else { 5 }
+  let t = if where_ == "old" {
+    Tester::new(fn(c : Ctx) {
+      c.editor("f", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(300.0), min_lines=n, max_lines=n) |> ignore
+      c.editor("o", field=other, plain=true, font_size=14.0, line=20.0, w=Size::Px(300.0), min_lines=1, max_lines=1) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=Pointing::Finger, native=Pointing::Finger)
+  } else {
+    Tester::tree(fn(root : view::View) {
+      root.as_col().fill() |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=n, max_lines=n).width(300.0) |> ignore
+      field(root, other, font_size=14.0, line=20.0, min_lines=1, max_lines=1).width(300.0) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=Pointing::Finger, native=Pointing::Finger)
+  }
+  t.frames(2)
+  t.tap(30.0, 10.0)
+  t.frame()
+  t.run_for(700.0)
+  let had = f.focused() && t.ime().0
+  t.touch(0, 160.0, 10.0)
+  t.frame()
+  match how {
+    "keyboard_gone" => t.keyboard_gone()
+    "blur" => t.ctx().blur()
+    "let_go" => f.let_go()
+    "other" => other.focus()
+    _ => ()
+  }
+  t.frame()
+  t.touch(2, 160.0, 10.0)
+  t.frames(3)
+  let out = (had, f.focused(), t.ime().0)
+  t.dispose()
+  out
+}
+
+test "field_viewport_follow 46: pending finger tap keeps focus target and other legacy focus ends word drag" {
+  let bad : Array[String] = []
+  for plat in [1, 2] {
+    for where_ in ["old", "tree"] {
+      for one_line in [false, true] {
+        for how in ["nothing", "keyboard_gone", "blur", "let_go", "other"] {
+          let (had, has, ime) = fvf_tap_focus_leave(how, where_, one_line, plat)
+          if !(had && has && ime) {
+            bad.push("plat=\{plat} \{where_} one=\{one_line} \{how}: had=\{had} has=\{has} ime=\{ime}")
+          }
+        }
+      }
+    }
+  }
+  // Legacy word drag ends cleanly when another legacy field calls focus() (which clears focus to 0 first).
+  let f = Field::new(text="alpha beta gamma delta epsilon zeta\nsecond line and more\nlast row")
+  let other = Field::new(text="other")
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("entry", field=f, plain=true, font_size=14.0, line=21.0, max_lines=4) |> ignore
+    c.editor("other", field=other, plain=true, font_size=14.0, line=21.0, max_lines=1) |> ignore
+  }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.frame()
+  t.touch(0, 87.0, 9.0)
+  t.run_for(700.0)
+  t.frame()
+  let held = f.selection()
+  other.focus()
+  t.frame()
+  let live = finger_reads() is Some(_)
+  t.touch(1, 208.0, 33.0)
+  t.frame()
+  let after = f.selection()
+  t.touch(2, 208.0, 33.0)
+  t.frame()
+  t.dispose()
+  if live || after != held {
+    bad.push("legacy word drag on other.focus(): live=\{live} held=\{held.0},\{held.1} after=\{after.0},\{after.1}")
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+test "field_viewport_follow 47: Escape consumes and ends a stationary tree long-press word hold" {
+  let bad : Array[String] = []
+  for where_ in ["old+tree", "tree"] {
+    let f = Field::new(text=fvf_numbered_lines(10))
+    let other = Field::new(text="other")
+    let t = fvf_pair_page(f, other, where_, 2, true)
+    let told = signals::ref_new(0)
+    set_window_key_handler(fn(code, _) {
+      if code == key_escape {
+        told.v = told.v + 1
+        true
+      } else {
+        false
+      }
+    })
+    t.frames(2)
+    t.touch(0, 12.0, 30.0)
+    t.run_for(600.0)
+    let held = f.selection()
+    t.key(key_escape)
+    t.frame()
+    for k in 1..=4 {
+      t.touch(1, 12.0 + 12.0 * k.to_double(), 30.0 + 10.0 * k.to_double())
+      t.frame()
+    }
+    let after = f.selection()
+    t.touch(2, 60.0, 70.0)
+    t.frame()
+    t.dispose()
+    if told.v != 0 || held != after {
+      bad.push("\{where_}: told=\{told.v} held=\{held.0},\{held.1} after=\{after.0},\{after.1}")
+    }
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+fn fvf_flick_shrink(tree : Bool) -> Array[Double] {
+  let f = Field::new(text=fvf_numbered_lines(40))
+  let n = signals::signal(10)
+  let t = if tree {
+    Tester::tree(fn(root : view::View) {
+      root.as_col().fill() |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=1, max_lines_by=fn() { n.get() }).width(300.0) |> ignore
+    }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  } else {
+    Tester::new(fn(c : Ctx) {
+      c.editor("f", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(300.0), min_lines=1, max_lines=n.get()) |> ignore
+    }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  }
+  t.frames(2)
+  t.tap(30.0, 50.0)
+  t.frame()
+  f.set_selection(20 * 8 + 3, 20 * 8 + 3)
+  t.frames(2)
+  f.set_selection(29 * 8 + 3, 29 * 8 + 3)
+  t.frames(2)
+  t.run_for(700.0)
+  t.touch(0, 100.0, 150.0)
+  t.frame()
+  for k in 1..=4 {
+    t.touch(1, 100.0, 150.0 - 8.0 * k.to_double())
+    t.frame()
+  }
+  t.touch(2, 100.0, 118.0)
+  n.set(4)
+  let way : Array[Double] = [fvf_pair_scrolled(f, 0.0)]
+  for _ in 0..<8 {
+    t.frame()
+    way.push(fvf_pair_scrolled(f, 0.0))
+  }
+  t.dispose()
+  way
+}
+
+test "field_viewport_follow 48: inertial flick stays monotonic when field shrinks on release frame" {
+  for tree in [false, true] {
+    let way = fvf_flick_shrink(tree)
+    let mut back = false
+    for i in 1..<way.length() {
+      if way[i] < way[i - 1] {
+        back = true
+      }
+    }
+    let said : Array[String] = []
+    for v in way {
+      said.push("\{v}")
+    }
+    fvf_check(!back, "tree=\{tree}: scrolled \{said.join(" ")}")
+  }
+}
+
+fn fvf_loupe_narrow_order(plat : Int, handle : Bool, old_ : Bool, change_first : Bool) -> (Double, Double) {
+  let mut text = "line 01 and some more words that go on"
+  for i in 2..=40 {
+    text = text + "\nline \{if i < 10 { "0" } else { "" }}\{i} and some more words that go on"
+  }
+  let f = Field::new(text=text)
+  let wide = signals::signal(300.0)
+  let t = if old_ {
+    Tester::new(fn(c : Ctx) {
+      c.editor("f", field=f, plain=true, font_size=14.0, line=20.0, w=Size::Px(wide.get()), min_lines=8, max_lines=8) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=Pointing::Finger, native=Pointing::Finger)
+  } else {
+    Tester::tree(fn(root : view::View) {
+      root.as_col().fill() |> ignore
+      field(root, f, font_size=14.0, line=20.0, min_lines=8, max_lines=8).width(fn() { Some(wide.get()) }) |> ignore
+    }, w=390.0, h=400.0, platform=plat, pointing=Pointing::Finger, native=Pointing::Finger)
+  }
+  t.frames(2)
+  t.tap(75.0, 50.0)
+  t.frame()
+  f.set_selection(20 * 39 + 10, 20 * 39 + 10)
+  t.frames(2)
+  t.run_for(700.0)
+  let (cx, cy, _, ch) = t.ime_rect()
+  let mut x = cx
+  let mut y = cy + ch / 2.0
+  if handle {
+    t.tap(x, y)
+    t.frame()
+    t.run_for(700.0)
+    y = cy + ch + 14.0
+    t.touch(0, x, y)
+    t.frame()
+  } else {
+    t.touch(0, x, y)
+    t.run_for(600.0)
+  }
+  x = x + 14.0
+  t.touch(1, x, y)
+  t.frame()
+  if change_first {
+    wide.set(120.0)
+  }
+  t.touch(1, x, y - 26.0)
+  if !change_first {
+    wide.set(120.0)
+  }
+  t.frames(20)
+  let read = match finger_reads() {
+    Some(p) => p.1
+    Option::None => -1.0
+  }
+  let drawn = match f.lines() {
+    Some(l) => l.place(f.selection().1).1 + l.line_h() / 2.0
+    Option::None => -2.0
+  }
+  t.touch(2, x, y - 26.0)
+  t.frame()
+  t.dispose()
+  (read, drawn)
+}
+
+test "field_viewport_follow 49: touch loupe tracks held line whether narrowed before or after move" {
+  let bad : Array[String] = []
+  for case_ in [(1, false), (2, false), (2, true)] {
+    for old_ in [true, false] {
+      for change_first in [false, true] {
+        let (read, drawn) = fvf_loupe_narrow_order(case_.0, case_.1, old_, change_first)
+        if (read - drawn).abs() > 1.0 {
+          bad.push("plat=\{case_.0} handle=\{case_.1} old=\{old_} cf=\{change_first}: read=\{read} drawn=\{drawn}")
+        }
+      }
+    }
+  }
+  fvf_check(bad.is_empty(), bad.join("; "))
+}
+
+test "field_viewport_follow 50: sibling focus let_go or swap never cancels another field mouse drag" {
+  for mode in ["let_go", "swap"] {
+    let a = Field::new(text="alpha beta gamma delta")
+    let b = Field::new(text="second field")
+    let b2 = Field::new(text="swapped field")
+    let swapped = signals::signal(false)
+    let t = Tester::new(fn(c : Ctx) {
+      c.editor("a", field=a, plain=true, font_size=14.0, line=20.0, w=Size::Px(260.0), min_lines=2, max_lines=2) |> ignore
+      c.editor("b", field=if swapped.get() { b2 } else { b }, plain=true, font_size=14.0, line=20.0, w=Size::Px(260.0), min_lines=2, max_lines=2) |> ignore
+    }, w=320.0, h=200.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.frames(2)
+    let (ax, ay) = (a.st.room_x + 2.0, a.st.room_y + 10.0)
+    t.touch(0, ax, ay)
+    t.frame()
+    t.touch(1, a.st.room_x + 110.0, ay)
+    t.frame()
+    b.focus()
+    t.frame()
+    if mode == "let_go" {
+      b.let_go()
+    } else {
+      swapped.set(true)
+    }
+    t.frame()
+    t.touch(1, a.st.room_x + 240.0, ay)
+    t.frame()
+    t.touch(2, a.st.room_x + 240.0, ay)
+    t.frame()
+    let sel = a.selection()
+    a.focus()
+    t.frame()
+    t.type_text("X")
+    t.frame()
+    let out = a.text()
+    t.dispose()
+    fvf_check(sel == (0, 22) && out == "X", "mode=\{mode} sel=(\{sel.0},\{sel.1}) text='\{out}'")
+  }
+}
+
+test "field_viewport_follow 51: interrupted legacy mouse drag cancels outer drag_area" {
+  for mode in ["let_go", "swap", "window_lost"] {
+    let a = Field::new(text=fvf_numbered_lines(8))
+    let b = Field::new(text=fvf_numbered_lines(8))
+    let swapped = signals::signal(false)
+    let area_id : signals::Ref[Int] = signals::ref_new(0)
+    let t = Tester::new(fn(c : Ctx) {
+      let id = c.id("outer_drag")
+      area_id.v = id
+      c.drag_on(id, axis=DragAxis::Free, hold=false)
+      c.box(w=Size::Px(300.0), h=Size::Px(120.0), id=id, fn() {
+        c.editor("f", field=if swapped.get() { b } else { a }, plain=true, font_size=14.0, line=20.0, min_lines=3, max_lines=3) |> ignore
+      }) |> ignore
+      c.drag_of(id) |> ignore
+    }, w=360.0, h=240.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.frames(2)
+    let (x, y) = (a.st.room_x + 12.0, a.st.room_y + 10.0)
+    t.touch(0, x, y)
+    t.frame()
+    t.touch(1, x + 40.0, y)
+    t.frame()
+    guard drags.get(area_id.v) is Some(d) else { panic("missing outer drag") }
+    let started = d.down
+    match mode {
+      "let_go" => a.let_go()
+      "swap" => swapped.set(true)
+      _ => {
+        t.app_state(true, false)
+        t.frame()
+        t.app_state(true, true)
+      }
+    }
+    t.frame()
+    t.touch(2, x + 40.0, y)
+    t.frame()
+    let stuck = d.down
+    t.dispose()
+    fvf_check(started && !stuck, "mode=\{mode} started=\{started} stuck=\{stuck}")
+  }
+}
+
+test "field_viewport_follow 52: mouse drag on legacy A does not block focused legacy B from following shrink" {
+  for way in ["rows", "resize_type", "resize_compose"] {
+    let a = Field::new(text="alpha beta gamma delta")
+    let b = Field::new(text=fvf_numbered_lines(12))
+    let rows = signals::signal(6)
+    let t = Tester::new(fn(c : Ctx) {
+      c.editor("a", field=a, plain=true, font_size=14.0, line=20.0, w=Size::Px(260.0), min_lines=2, max_lines=2) |> ignore
+      c.editor("b", field=b, plain=true, font_size=14.0, line=20.0, w=Size::Px(260.0), min_lines=rows.get(), max_lines=rows.get()) |> ignore
+    }, w=340.0, h=300.0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+    t.frames(2)
+    let (ax, ay) = (a.st.room_x + 4.0, a.st.room_y + 10.0)
+    t.touch(0, ax, ay)
+    t.frame()
+    t.touch(1, ax + 60.0, ay)
+    t.frame()
+    b.focus()
+    t.frame()
+    b.set_selection(utf16::len(b.text()), utf16::len(b.text()))
+    t.frame()
+    if way == "rows" {
+      rows.set(2)
+    } else {
+      rows.set(2)
+      t.resize_next(340.0, 140.0)
+      if way == "resize_type" {
+        t.type_text("Z")
+      } else {
+        t.compose("ni")
+      }
+    }
+    t.frames(2)
+    let co = fvf_caret_off(b.st)
+    let io = fvf_ime_off(t, b.st)
+    t.touch(2, ax + 60.0, ay)
+    t.frame()
+    t.dispose()
+    fvf_check(co == 0.0 && io == 0.0, "way=\{way} co=\{co} io=\{io}")
+  }
+}

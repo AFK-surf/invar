@@ -2534,6 +2534,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       sideways_down(id)
     }
     c.editor_drag = false
+    c.editor_drag_moved = false
     c.handle_drag = 0
     c.word_drag = 0
     // a handle of words a finger picked with the pointer under it: that end follows the finger, nothing under it
@@ -2652,6 +2653,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
         st.pick_wait = Option::None
         c.focus_moved(target)
         c.editor_drag = true
+        c.editor_drag_moved = false
         // a press with Shift: what is picked widened to it; a double click's second the word there, a triple's the
         // paragraph, the drag on from it going by them (a Mac's fields, a browser's)
         if (mods & mod_shift_key) != 0 {
@@ -2713,8 +2715,18 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
           handle_move(c, x, y, t)
         }
       } else if c.word_drag != 0 {
-        // sliding on from a long press's word: widened by words (the menu away meanwhile)
-        if more {
+        // Sliding on from a long press's word: wait past `hold_slop` so micro-jitter keeps the picked word and
+        // viewport shrink following; past it, widen by words (the menu away meanwhile).
+        if !c.editor_drag_moved {
+          let dx = x - c.press_x
+          let dy = y - c.press_y
+          if (dx * dx + dy * dy).sqrt() > hold_slop {
+            c.editor_drag_moved = true
+          }
+        }
+        if !c.editor_drag_moved {
+          quiet = true
+        } else if more {
           sel_move_deferred.v = true
           quiet = true
         } else {
@@ -2753,6 +2765,9 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
         }
         if !sel_handled {
           if c.editor_drag {
+            if x != c.press_x || y != c.press_y {
+              c.editor_drag_moved = true
+            }
             if more {
               sel_move_deferred.v = true
               quiet = true
@@ -2951,6 +2966,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     c.dragging = false
     c.active = 0
     c.editor_drag = false
+    c.editor_drag_moved = false
     c.handle_drag = 0
     picked.dragging = false
     finger_let_go()
@@ -3004,6 +3020,8 @@ fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit
     return
   }
   c.editor_tap = 0
+  c.editor_drag = false
+  c.editor_drag_moved = false
   c.handle_drag = 0
   c.word_drag = 0
   // (a hold handed here and not taken yet: called off with the press)
@@ -3224,6 +3242,7 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
       self.dragging = true
       self.drag_scroll = 0
       self.editor_drag = false
+      self.editor_drag_moved = false
       self.back_gesture(0, self.press_x, self.last_t) |> ignore
     } else if dy.abs() > 6.0 || dx < -6.0 {
       self.edge = 0
@@ -4079,6 +4098,10 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
       return
     }
     if c.editors.contains(c.focus) || c.dev.catchers.contains(c.focus) {
+      match tree_said_ids.get(c.focus) {
+        Some(nid) => tree_field_drag_end(nid)
+        Option::None => c.editor_drag_end(c.focus)
+      }
       catcher_commit_composing(c)
       c.blur()
       h_request_frame()

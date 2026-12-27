@@ -555,6 +555,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       if !one_line {
         let sw = signals::untracked(fn() { g().scroll_state(tree_said_id(id), true) })
         sw.field = true
+        if !sw.laid {
+          sw.x = st.scroll
+          sw.max = dmax(sw.max, st.scroll)
+        }
       }
       if ro is Some(ro_fn) && signals::untracked(ro_fn) {
         signals::untracked(fn() { tree_field_clear_composing_for_read_only(st) })
@@ -673,13 +677,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           let c = g()
           let said = tree_said_id(id)
           if is_ro {
-            if tf.handle == 1 {
-              tf.handle = 0
-              if c.handle_drag == said {
-                c.handle_drag = 0
-              }
-              tree_finger_read.v.set(None)
-            }
+            tree_field_drag_end(id)
             desk_cancel_pasting_for(said)
             tree_field_clear_composing_for_read_only(st)
             if st.menu && (st.sel().0 == st.sel().1 || st.can() == 0) {
@@ -789,8 +787,15 @@ pub fn Field::focus(self : Field) -> Unit {
     _ => {
       self.st.focus_asked = true
       focus_ask_unheld(fn() {
+        let c = g()
+        if self.st.built_id != 0 &&
+        c.focus == self.st.built_id &&
+        collections::opt_map_or(c.editors.get(c.focus), false, fn(e) { physical_equal(e, self.st) }) {
+          self.st.written.set(self.st.written.untracked() + 1)
+          return
+        }
         pending()
-        g().focus_field(self)
+        c.focus_field(self)
       })
     }
   }
@@ -810,10 +815,19 @@ pub fn Field::let_go(self : Field) -> Unit {
     (Some(n), Some(tree)) =>
     focus_let_go(tree, Some(n), fn() {
       tree_field_ask_drop(n)
+      if tree_fields.get(n) is Some(tf) && physical_equal(tf.st, self.st) {
+        tree_field_drag_end(n)
+      }
       if modal_forget_editor(n) && tree_fields.get(n) is Some(tf) { tf.redraw() }
       blur(tree_said_of.get(n).unwrap_or(0))
     })
-    _ => blur(self.st.built_id)
+    _ => {
+      let id = self.st.built_id
+      if id != 0 && collections::opt_map_or(g().editors.get(id), false, fn(e) { physical_equal(e, self.st) }) {
+        g().editor_drag_end(id)
+        blur(id)
+      }
+    }
   }
 }
 
@@ -1301,6 +1315,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
   match tree_fields.get(id) {
     Some(tf) => {
       tree_fields.remove(id)
+      tree_field_loupe_drop(id, tf)
       tree_draw_detach(id)
       tree_fields_rev.v = tree_fields_rev.v + 1
       match tree_said_of.get(id) {
@@ -1310,8 +1325,13 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
             Some(st) if physical_equal(st, tf.st) => c.editors.remove(k)
             _ => ()
           }
-          if c.word_drag == k {
-            c.word_drag = 0
+          if c.word_drag == k || c.handle_drag == k || tf.handle != 0 || tf.word_drag {
+            if c.word_drag == k {
+              c.word_drag = 0
+            }
+            if c.handle_drag == k {
+              c.handle_drag = 0
+            }
             tree_finger_read.v.set(None)
           }
           sideways.remove(k)
@@ -1468,6 +1488,7 @@ fn tree_field_held(id : view::NodeId) -> Unit {
       c.word_drag = tree_said_id(id)
       if pointing() is Pointing::Finger {
         tree_finger_read.v.set(Some(caret_read(Some(st), 0, x, y)))
+        tree_field_loupe_watch(id, tf)
       }
     }
     Option::None => ()
@@ -1521,6 +1542,7 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
   c.handle_dy = dy
   if pointing() is Pointing::Finger {
     tree_finger_read.v.set(Some(caret_read(Some(st), which, x, y)))
+    tree_field_loupe_watch(id, tf)
   }
   if which != 1 {
     st.menu = false
@@ -1533,10 +1555,132 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
 }
 
 ///|
+/// Recompute `tree_finger_read` right after tree layout (before paint bindings settle) so an active touch loupe
+/// tracks same-frame width narrowing or height changes with zero frame lag and zero extra host frames.
+fn tree_field_loupe_sync(id : view::NodeId) -> Unit {
+  guard tree_fields.get(id) is Some(tf) &&
+  (tf.handle != 0 || tf.word_drag) &&
+  (tf.word_drag || g().field_focus_held(tree_said_id(id))) &&
+  pointing() is Pointing::Finger &&
+  tree_finger_read.v.untracked() is Some(_) else {
+    return
+  }
+  let st = tf.st
+  guard tf.view.tree.drawn_one(id) is Some((c, dx, dy, _, s, ux, uy, _)) && s > 0.0 else {
+    return
+  }
+  let ctx = g()
+  let fb = ctx.tree_field_box(id, tf, ux, uy, c.w, c.h)
+  let tl = field_words_laid(st, fb, st.sets_shown())
+  let which = if tf.handle != 0 { tf.handle } else { 0 }
+  let off = match which {
+    2 => st.sel().0
+    3 => st.sel().1
+    _ => st.display_caret()
+  }
+  let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
+  let (raw_cx, cl) = tl.caret_side(off, if off == st.display_caret() { st.caret_by() } else { Next })
+  let line_dx = if (!fb.centered && !fb.rtl) || iw <= 0.0 {
+    0.0
+  } else {
+    let lw = if cl >= 0 && cl < tl.line_count() { tl.line_w_of(cl) } else { 0.0 }
+    words_line_dx(words_align_in(fb.centered, fb.rtl, iw), lw)
+  }
+  let (sx, sy, _, _, _, _) = field_scroll_for(st, tl, fb, sideways.get(fb.id), focused=ctx.field_focus_held(fb.id))
+  tree_finger_read.v.set(Some((
+    dx + (fb.pad_l - sx + raw_cx + line_dx) * s,
+    dy + (fb.pad_t - sy + (cl.to_double() + 0.5) * tl.line_h) * s,
+  )))
+}
+
+///|
+fn tree_field_loupe_watch(id : view::NodeId, tf : TreeField) -> Unit {
+  let hooks = tf.view.tree.perf.kept_drawn_syncs
+  for h in hooks {
+    if h.0 == id.at && h.1 == id.gen {
+      return
+    }
+  }
+  hooks.push((id.at, id.gen, fn() { tree_field_loupe_sync(id) }))
+}
+
+///|
+fn tree_field_loupe_drop(id : view::NodeId, tf : TreeField) -> Unit {
+  let hooks = tf.view.tree.perf.kept_drawn_syncs
+  let mut i = 0
+  while i < hooks.length() {
+    if hooks[i].0 == id.at && hooks[i].1 == id.gen {
+      hooks.remove(i) |> ignore
+    } else {
+      i = i + 1
+    }
+  }
+}
+
+///|
+/// End any active handle or long-press word drag on tree field `id` and drop its loupe hook.
+fn tree_field_drag_end(id : view::NodeId) -> Unit {
+  guard tree_fields.get(id) is Some(tf) else { return }
+  let said = tree_said_id(id)
+  let c = g()
+  if tf.handle != 0 || tf.word_drag || c.handle_drag == said || c.word_drag == said {
+    tree_field_let_go(id, 0.0, 0.0, false)
+    if c.handle_drag == said {
+      c.handle_drag = 0
+    }
+    if c.word_drag == said {
+      c.word_drag = 0
+    }
+    tree_finger_read.v.set(None)
+    tree_field_loupe_drop(id, tf)
+  }
+}
+
+///|
+/// End active tree-field holds, drags, scrolling, and loupe hooks in the current window when it is no longer front.
+fn tree_fields_contacts_lost() -> Unit {
+  if tree_fields.is_empty() {
+    return
+  }
+  let active : Array[view::NodeId] = []
+  for id in tree_fields.keys() {
+    if tree_fields.get(id) is Some(tf) &&
+    (tf.handle != 0 || tf.word_drag || tf.editing || tf.down is Some(_) || tf.scrolling || tf.bar) {
+      active.push(id)
+    }
+  }
+  for id in active {
+    tree_field_let_go(id, 0.0, 0.0, false)
+    if tree_fields.get(id) is Some(tf) {
+      tree_field_loupe_drop(id, tf)
+    }
+  }
+  let c = g()
+  if c.handle_drag != 0 && is_tree_said_id(c.handle_drag) {
+    c.handle_drag = 0
+  }
+  if c.word_drag != 0 && is_tree_said_id(c.word_drag) {
+    c.word_drag = 0
+  }
+  if !active.is_empty() {
+    tree_finger_read.v.set(None)
+  }
+}
+
+///|
 fn tree_field_drag_active(id : view::NodeId) -> Bool {
   guard tree_fields.get(tree_field_pressing(id)) is Some(tf) else { return false }
-  // Handles and thumbs move immediately, without waiting for touch slop.
+  // Handles and thumbs move immediately, without waiting for touch slop; a long-press word hold is also an active drag
+  // for cancellation (e.g. Escape in `view_cancel_drag`).
   tf.scrolling || (tf.editing && (tf.strayed || tf.word_drag || tf.bar || tf.handle != 0))
+}
+
+///|
+/// Whether field `id` has an active scroll or selection drag that blocks viewport-shrink caret following
+/// (excludes a stationary long-press word hold so keyboard-triggered shrinks still bring the picked word into view).
+fn tree_field_scroll_drag_active(id : view::NodeId) -> Bool {
+  guard tree_fields.get(tree_field_pressing(id)) is Some(tf) else { return false }
+  tf.scrolling || (tf.editing && (tf.strayed || tf.bar || tf.handle != 0))
 }
 
 ///|
@@ -1547,16 +1691,36 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
   let more = more.unwrap_or(false)
   guard tree_fields.get(id) is Some(tf) else { return false }
   tf.track.add(at, y)
-  // Text selection follows the mouse from its first move. A finger waiting for a tap or hold still gets slop.
-  let slop = if tf.editing && !tf.bar && tf.handle == 0 { 0.0 } else { touch_slop() }
+  // Text selection follows the mouse from its first move; a long-press word hold uses `hold_slop`
+  // so micro-jitter does not cancel viewport shrink following or widen the picked word.
+  let slop = if tf.word_drag {
+    hold_slop
+  } else if tf.editing && !tf.bar && tf.handle == 0 {
+    0.0
+  } else {
+    touch_slop()
+  }
   match tf.down {
-    Some((x0, y0)) if (x - x0).abs() > slop || (y - y0).abs() > slop => {
-      tf.strayed = true
-      if !tf.editing {
-        (tf.hold_off)()
+    Some((x0, y0)) => {
+      let over = if tf.word_drag {
+        let dx = x - x0
+        let dy = y - y0
+        (dx * dx + dy * dy).sqrt() > slop
+      } else {
+        (x - x0).abs() > slop || (y - y0).abs() > slop
+      }
+      if over {
+        tf.strayed = true
+        if !tf.editing {
+          (tf.hold_off)()
+        }
       }
     }
-    _ => ()
+    Option::None => ()
+  }
+  if tf.word_drag && !tf.strayed {
+    tree_field_pending_move.v = Option::None
+    return true
   }
   if !tf.editing {
     return tree_field_scroll_move(id, tf, x, y, at)
@@ -1584,7 +1748,11 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
   } else if tf.handle != 0 {
     handle_move(g(), x, y, at)
     if pointing() is Pointing::Finger {
-      tree_finger_read.v.set(Some(caret_read(Some(st), tf.handle, x, y)))
+      if tf.view.tree.drawn_one(id) is Some(_) && tree_finger_read.v.untracked() is Some(_) {
+        tree_field_loupe_sync(id)
+      } else {
+        tree_finger_read.v.set(Some(caret_read(Some(st), tf.handle, x, y)))
+      }
     }
   } else if tf.word_drag {
     match st.local_point(x, y) {
@@ -1592,7 +1760,11 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
       Option::None => ()
     }
     if pointing() is Pointing::Finger {
-      tree_finger_read.v.set(Some(caret_read(Some(st), 0, x, y)))
+      if tf.view.tree.drawn_one(id) is Some(_) && tree_finger_read.v.untracked() is Some(_) {
+        tree_field_loupe_sync(id)
+      } else {
+        tree_finger_read.v.set(Some(caret_read(Some(st), 0, x, y)))
+      }
     }
     st.menu = false
   } else {
@@ -1698,6 +1870,7 @@ fn tree_field_let_go(id : view::NodeId, x : Double, y : Double, up : Bool) -> Un
   }
   if tf.handle != 0 || tf.word_drag {
     tree_finger_read.v.set(None)
+    tree_field_loupe_drop(id, tf)
   }
   if tf.bar {
     c.bar_let_go()
@@ -2420,6 +2593,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
         st.room_y = uy
         st.room_w = w
         st.room_h = h
+        st.prev_inner_h = dmax(h - c.pad_y * 2.0, 0.0)
         st.centered = centered
         st.rtl = c.rtl
         st.wrap = c.wrap
