@@ -1055,7 +1055,7 @@ function bubble(type, el, init = {}) {
     return { h, getFrames: () => frames, drainRaf, probeTimerIds, activeProbeTimers, activeTimers };
   };
 
-  // 14. VideoDecoder.isConfigSupported throws synchronously (or is missing): first frame runs and h264Here() === 0.
+  // 14. VideoDecoder.isConfigSupported throws synchronously (or is missing): first frame runs and h264Here()/h265Here() === 0.
   {
     const thrown = bootHost({
       isConfigSupported() { throw new Error("restricted context"); },
@@ -1064,6 +1064,7 @@ function bubble(type, el, init = {}) {
     thrown.drainRaf();
     assert.equal(thrown.getFrames(), 1, "sync throw in isConfigSupported still triggers first frame");
     assert.equal(thrown.h.h264Here(), 0, "sync throw in isConfigSupported leaves h264Here() === 0");
+    assert.equal(thrown.h.h265Here(), 0, "sync throw in isConfigSupported leaves h265Here() === 0");
     assert.equal(thrown.probeTimerIds.size, 0, "sync throw in isConfigSupported arms no probe timer");
 
     const missingFn = bootHost({});
@@ -1071,20 +1072,38 @@ function bubble(type, el, init = {}) {
     missingFn.drainRaf();
     assert.equal(missingFn.getFrames(), 1, "missing isConfigSupported still triggers first frame");
     assert.equal(missingFn.h.h264Here(), 0, "missing isConfigSupported leaves h264Here() === 0");
+    assert.equal(missingFn.h.h265Here(), 0, "missing isConfigSupported leaves h265Here() === 0");
     assert.equal(missingFn.probeTimerIds.size, 0, "missing isConfigSupported arms no probe timer");
   }
 
-  // 15. VideoDecoder.isConfigSupported resolves { supported: true } (and nullish): sets h264Here and clears timer.
+  // 15. VideoDecoder.isConfigSupported resolves { supported: true } (and nullish / per-codec): sets h264Here/h265Here and clears timer.
   {
+    const probedConfigs = [];
     const supported = bootHost({
-      isConfigSupported: () => Promise.resolve({ supported: true }),
+      isConfigSupported: (cfg) => {
+        probedConfigs.push(cfg);
+        return Promise.resolve({ supported: true });
+      },
     });
     assert.equal(supported.probeTimerIds.size, 1, "async VideoDecoder probe arms one bounded timer");
     await flushMicrotasks();
     supported.drainRaf();
     assert.equal(supported.getFrames(), 1, "supported VideoDecoder triggers first frame");
     assert.equal(supported.h.h264Here(), 1, "supported VideoDecoder sets h264Here() === 1");
+    assert.equal(supported.h.h265Here(), 1, "supported VideoDecoder sets h265Here() === 1");
     assert.equal(supported.activeProbeTimers().length, 0, "settled VideoDecoder probe clears its timeout timer");
+    const hevcProbe = probedConfigs.find((c) => typeof c.codec === "string" && c.codec.startsWith("hvc1."));
+    assert.ok(hevcProbe, "startup probe checks an hvc1 codec config");
+    assert.equal(hevcProbe.hardwareAcceleration, "prefer-hardware", "HEVC probe prefers hardware decoding");
+    assert.equal(hevcProbe.optimizeForLatency, true, "HEVC probe requests low latency");
+
+    const h264Only = bootHost({
+      isConfigSupported: (cfg) => Promise.resolve({ supported: String(cfg.codec).startsWith("avc1.") }),
+    });
+    await flushMicrotasks();
+    h264Only.drainRaf();
+    assert.equal(h264Only.h.h264Here(), 1, "H.264-only browser sets h264Here() === 1");
+    assert.equal(h264Only.h.h265Here(), 0, "H.264-only browser keeps h265Here() === 0");
 
     const nullish = bootHost({
       isConfigSupported: () => Promise.resolve(null),
@@ -1094,15 +1113,16 @@ function bubble(type, el, init = {}) {
     nullish.drainRaf();
     assert.equal(nullish.getFrames(), 1, "nullish isConfigSupported result triggers first frame");
     assert.equal(nullish.h.h264Here(), 0, "nullish isConfigSupported result keeps h264Here() === 0");
+    assert.equal(nullish.h.h265Here(), 0, "nullish isConfigSupported result keeps h265Here() === 0");
     assert.equal(nullish.activeProbeTimers().length, 0, "nullish isConfigSupported result clears its timeout timer");
   }
 
-  // 16. VideoDecoder.isConfigSupported never settles: timeout unblocks first frame with h264Here() === 0,
-  //     and a late resolve still updates h264Here() cleanly.
+  // 16. VideoDecoder.isConfigSupported never settles: timeout unblocks first frame with h264Here()/h265Here() === 0,
+  //     and a late resolve still updates h264Here()/h265Here() cleanly.
   {
-    let resolveLate = null;
+    const resolveLate = [];
     const stalled = bootHost({
-      isConfigSupported: () => new Promise((r) => { resolveLate = r; }),
+      isConfigSupported: () => new Promise((r) => { resolveLate.push(r); }),
     });
     await flushMicrotasks();
     stalled.drainRaf();
@@ -1119,12 +1139,33 @@ function bubble(type, el, init = {}) {
     stalled.drainRaf();
     assert.equal(stalled.getFrames(), 1, "probe timeout unblocks first frame");
     assert.equal(stalled.h.h264Here(), 0, "probe timeout keeps h264Here() === 0");
+    assert.equal(stalled.h.h265Here(), 0, "probe timeout keeps h265Here() === 0");
     assert.equal(stalled.activeProbeTimers().length, 0, "probe timeout leaves no active probe timer");
 
-    // Late resolution after timeout updates h264Here() harmlessly.
-    resolveLate({ supported: true });
+    // Late resolution after timeout updates h264Here() and h265Here() harmlessly.
+    for (const r of resolveLate) r({ supported: true });
     await flushMicrotasks();
     assert.equal(stalled.h.h264Here(), 1, "late probe resolution updates h264Here() === 1");
+    assert.equal(stalled.h.h265Here(), 1, "late probe resolution updates h265Here() === 1");
+
+    // Stalled HEVC probe alone must NOT hold the first frame when H.264 resolves immediately.
+    let resolveHevcLate = null;
+    const hevcStalled = bootHost({
+      isConfigSupported: (cfg) => {
+        if (String(cfg.codec).startsWith("avc1.")) return Promise.resolve({ supported: true });
+        return new Promise((r) => { resolveHevcLate = r; });
+      },
+    });
+    await flushMicrotasks();
+    hevcStalled.drainRaf();
+    assert.equal(hevcStalled.getFrames(), 1, "stalled HEVC probe does not hold first frame");
+    assert.equal(hevcStalled.activeProbeTimers().length, 0, "stalled HEVC probe leaves no active timeout timer");
+    assert.equal(hevcStalled.h.h264Here(), 1, "H.264 is ready while HEVC probe is still pending");
+    assert.equal(hevcStalled.h.h265Here(), 0, "h265Here() stays 0 while HEVC probe is pending");
+    assert.equal(typeof resolveHevcLate, "function", "HEVC background probe was launched");
+    resolveHevcLate({ supported: true });
+    await flushMicrotasks();
+    assert.equal(hevcStalled.h.h265Here(), 1, "late HEVC probe resolution updates h265Here() === 1");
   }
 }
 
