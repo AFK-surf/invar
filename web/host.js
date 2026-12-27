@@ -21582,8 +21582,10 @@ void main() {
     } catch {}
     return el.scrollLeft || 0;
   }
-  // what the textarea held after the last edit of it (setIme's, or one the input event below has told the app of)
-  let taHad = '';
+  // what the textarea held after the last edit of it (setIme's, or one the input event below has told the app of), and
+  // what the app's field has picked of it by then, `from` to `to` (its caret: both the same)
+  const taNone = { words: '', from: 0, to: 0 };
+  let taHad = taNone;
   // The hidden password input beside a window's textarea (`ref`), the input method's field for a secret's field
   // (H.imeAction's 4): a secret's words are never put in a textarea, which the browser and assistive technology read
   // as plain text. Styled as the textarea is, out of sight and out of the Tab order.
@@ -21647,7 +21649,7 @@ void main() {
           el.scrollLeft = el.scrollWidth;
         }
       }
-      taHad = text;
+      taHad = { words: text, from: s, to: e };
     }
     if (!active) {
       composing = false;
@@ -21657,7 +21659,7 @@ void main() {
       // (a secret is not kept once its field lets go)
       if (pw && pw.value) {
         pw.value = '';
-        if (el === pw) taHad = '';
+        if (el === pw) taHad = taNone;
       }
       if (isImeEl(doc.activeElement)) doc.activeElement.blur();
     }
@@ -21711,7 +21713,7 @@ void main() {
       imePendingPos = null;
       if (prevEl && prevEl.style) prevEl.style.width = '';
       prevEl.value = '';
-      taHad = '';
+      taHad = taNone;
     }
     if (doc.activeElement === prevEl) {
       composing = false;
@@ -21756,7 +21758,7 @@ void main() {
     composing = false;
     compHasData = false;
     imePendingPos = null;
-    taHad = '';
+    taHad = taNone;
     const wid = winActive;
     let ended = false, waits = false;
     old.addEventListener('compositionend', () => {
@@ -21786,10 +21788,14 @@ void main() {
   }
 
   // What an edit changed of the textarea's words `was`, to `now` with the caret at `caret`: [from, to, put], the words
-  // of `was` from `from` to `to` replaced by `put`. What is after the caret is what it left alone, where `was` ends so
-  // (an "a" put in before "aa" is put in there, though "aaa" could be read as it after them); the halves of a surrogate
-  // pair stay together.
-  function taEdit(was, now, caret) {
+  // of `was` from `from` to `to` replaced by `put`. What was picked (`s` to `e`) is what it is put in place of, where
+  // `now` can have come of that (an "an" typed over a picked "a" takes its place, though the words differ by an "n"
+  // alone). What is after the caret is what it left alone, where `was` ends so (an "a" put in before "aa" is put in
+  // there, though "aaa" could be read as it after them); the halves of a surrogate pair stay together.
+  function taEdit({ words: was, from: s, to: e }, now, caret) {
+    if (caret >= s && now.length - caret === was.length - e && now.startsWith(was.slice(0, s)) && now.endsWith(was.slice(e))) {
+      return [s, e, now.slice(s, caret)];
+    }
     const most = Math.min(was.length, now.length);
     let tail = now.length - caret;
     if (tail > was.length || !was.endsWith(now.slice(caret))) {
@@ -22378,12 +22384,15 @@ void main() {
     // as the app says them, setIme.)
     onIme('input', (e, field) => {
       if (e.isComposing || composing) return;
-      const was = taHad, now = field.value;
-      taHad = now;
-      const [from, to, put] = taEdit(was, now, field.selectionStart);
+      const had = taHad, now = field.value;
+      const [from, to, put] = taEdit(had, now, field.selectionStart);
+      // (the app's caret then: behind what it puts in, where the browser's may stay elsewhere, a word after it corrected)
+      const at = from + put.length;
+      taHad = { words: now, from: at, to: at };
       // (a line's end typed by a keyboard that does not send the key: as the key, ios_app.m's insertText)
       if (from === to && put === '\n') { tapKey(7, 0); return; }
-      if (to > from) cb.text(3, '', from, to);
+      // (the app puts it in place of what it has picked: picked first, where that is not what it has)
+      if (from !== had.from || to !== had.to) cb.text(3, '', from, to);
       if (to > from || put) cb.text(0, put, 0, 0);
     });
     // The keyboard put away by the person (Safari's Done over it), not by the app: the field lets go of the focus, as
@@ -22461,7 +22470,7 @@ void main() {
       } else if (field === ta) {
         field.style.left = `${imeX}px`;
       }
-      taHad = field.value;
+      taHad = { words: field.value, from: field.selectionEnd, to: field.selectionEnd };
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
     });
@@ -25922,7 +25931,7 @@ void main() {
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false, glassLightAngle: 0,
-      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: taNone,
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
       surfaceGamutP3: 0, glGamutApplied: false, wgpuGamutApplied: false,

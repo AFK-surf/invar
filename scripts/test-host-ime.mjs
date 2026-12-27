@@ -280,6 +280,98 @@ ta.selectionStart = 6;
 ta.dispatch("input", {});
 assert.deepEqual(told, [[0, "!", 0, 0]], `typed into the textarea told: ${JSON.stringify(told)}`);
 
+// 3b. The app's field comes to what the browser's field has, its words and its caret, whatever is typed, put in and taken
+//     away over what is picked in either: an "an" over a picked "a" was told as its "n" alone, which the app then put in
+//     place of the "a". Where the browser's caret stays elsewhere than behind what came, the app's is there all the same,
+//     and what comes next is told from where the app has it.
+{
+  const app = { words: "", from: 0, to: 0 };
+  const says = () => H.setIme(true, 10, 50, 100, 24, app.words, app.from, app.to);
+  // an edit as the browser makes it: `put` in place of what is from `from` to `to` in its field, picked there after it
+  // what `left` says, else its caret behind what it put in
+  const types = (put, from = ta.selectionStart, to = ta.selectionEnd, left = [from + put.length, from + put.length]) => {
+    ta.value = ta.value.slice(0, from) + put + ta.value.slice(to);
+    [ta.selectionStart, ta.selectionEnd] = left;
+    told.length = 0;
+    ta.dispatch("input", {});
+    for (const [kind, words, a, b] of told) {
+      if (kind === 3) { app.from = a; app.to = b; continue; }
+      assert.equal(kind, 0, `told as an edit: ${JSON.stringify(told)}`);
+      app.words = app.words.slice(0, app.from) + words + app.words.slice(app.to);
+      app.from = app.to = app.from + words.length;
+    }
+    return told.map(([kind, words, a, b]) => (kind === 3 ? [a, b] : words));
+  };
+  const holds = (what) => assert.deepEqual([app.words, app.from, app.to], [ta.value, ta.selectionStart, ta.selectionEnd], what);
+  const picks = (words, from, to = from) => { Object.assign(app, { words, from, to }); says(); };
+
+  // letter by letter, the app having said its field again between them, or not yet
+  for (const again of [true, false]) {
+    for (const [words, put, now] of [["a apple", "an", "an apple"], ["I going", "I'm", "I'm going"], ["\u4f60\u597d", "\u4f60\u4eec", "\u4f60\u4eec\u597d"]]) {
+      picks(words, 0, 1);
+      for (const c of put) {
+        assert.deepEqual(types(c), [c], `${c} of ${put} over what is picked of ${words}`);
+        if (again) says();
+      }
+      assert.equal(app.words, now, `${put} over ${words}`);
+      holds(`${put} over ${words}`);
+    }
+  }
+  // at once, over what is picked, and over what a keyboard picks for itself (its guess, a word it corrects); and where the
+  // browser moved its own caret (the space bar held on a phone's keyboard)
+  const all = [
+    ["a apple", 0, 1, "an", 0, 1, ["an"]],
+    ["one two", 4, 7, "two!", 4, 7, ["two!"]],
+    ["\ud83d\ude00", 0, 2, "\ud83d\ude00\ud83d\ude01", 0, 2, ["\ud83d\ude00\ud83d\ude01"]],
+    ["abc", 1, 2, "", 1, 2, [""]],
+    ["I can sea", 9, 9, "see", 6, 9, [[8, 9], "e"]],
+    ["hello world", 11, 11, ",", 5, 5, [[5, 5], ","]],
+    ["a apple", 0, 1, "", 7, 7, [[7, 7]]],
+    ["aa", 1, 1, "a", 1, 1, ["a"]],
+  ];
+  for (const [words, from, to, put, a, b, tells] of all) {
+    picks(words, from, to);
+    assert.deepEqual(types(put, a, b), tells, `"${put}" at ${a} to ${b} of "${words}"`);
+    holds(`"${put}" at ${a} to ${b} of "${words}"`);
+  }
+  // what is behind the caret changed, the caret left where it is, or what came left picked: that changed and nothing else;
+  // and typed on at once where the browser has its caret, the app having said its field again by then, or not yet
+  const behind = [
+    ["ab cd", 2, "xy", 3, 5, [2, 2], [[3, 5], "xy"], "z", 2, "abz xy"],
+    ["a\ud83d\ude00b", 1, "\ud83d\ude01", 1, 3, [1, 1], [[1, 3], "\ud83d\ude01"], "x", 1, "ax\ud83d\ude01b"],
+    ["a\ud83d\ude00b", 1, "\ud83e\ude00", 1, 3, [1, 1], [[1, 3], "\ud83e\ude00"], "x", 1, "ax\ud83e\ude00b"],
+    ["abc", 3, "xyz", 0, 3, [0, 3], [[0, 3], "xyz"], "k", 0, "kxyz"],
+  ];
+  for (const again of [true, false]) {
+    for (const [words, at, put, a, b, left, tells, then, there, now] of behind) {
+      picks(words, at);
+      assert.deepEqual(types(put, a, b, left), tells, `"${put}" at ${a} to ${b} of "${words}", ${left} left picked`);
+      if (again) says();
+      types(then, there, there);
+      assert.equal(app.words, now, `"${then}" typed on at ${there}`);
+      holds(`"${then}" typed on at ${there}`);
+    }
+  }
+
+  // and whatever else, one after the other
+  picks("", 0);
+  let seed = 7;
+  const any = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const letters = (most) => Array.from({ length: any(most + 1) }, () => "ab "[any(3)]).join("");
+  for (let i = 0; i < 4000; i++) {
+    const n = app.words.length, a = any(n + 1), b = a + any(Math.min(4, n - a + 1));
+    if (n > 24) picks(letters(6), 0);
+    else if (any(3) === 0) picks(app.words, a, b);
+    else if (any(3) === 0) says();
+    const was = JSON.stringify(app), own = app.words.length >= b && any(4) === 0;
+    const put = letters(3), [from, to] = own ? [a, b] : [ta.selectionStart, ta.selectionEnd];
+    const now = ta.value.length - (to - from) + put.length, c = any(now + 1), left = any(4) === 0 ? [c, c + any(now - c + 1)] : undefined;
+    types(put, from, to, left);
+    const what = `${i}: "${put}" at ${from} to ${to} in ${was}${left ? `, ${left} left picked` : ""}: ${JSON.stringify(told)}`;
+    if (left) assert.equal(app.words, ta.value, what); else holds(what);
+  }
+}
+
 // 4. a secret's field letting go: nothing kept, focus gone
 H.imeAction(4);
 H.setIme(true, 10, 20, 100, 24, "pw123", 5, 5);
@@ -1280,6 +1372,7 @@ function bubble(type, el, init = {}) {
     el.dispatch("compositionupdate", { data });
     mine.saying = false;
     el.value += data;
+    el.selectionStart = el.selectionEnd = el.value.length;
     el.dispatch("input", { isComposing: true, inputType: "insertCompositionText", data });
   };
   const choose = (data) => { const { el } = at; at = null; el.dispatch("compositionend", { data }); };
@@ -1757,4 +1850,4 @@ function bubble(type, el, init = {}) {
   RH.stop();
 }
 
-console.log("test-host-ime: OK (19 cases)");
+console.log("test-host-ime: OK (20 cases)");

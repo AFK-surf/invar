@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Browser E2E of what an input method composes staying with the field it was typed in: where the app moves the focus, or
 // empties the field, or a press moves the caret, the browser's composition ends with it (web/host.js H.imeLetGo), and
-// what is typed next starts anew. It composes in scripts/web_menu_probe through the DevTools protocol of a headless
-// Chromium (Input.imeSetComposition: the page's own events and textarea, no input method of the system's).
+// what is typed next starts anew. And of what is typed over a picked letter. It composes in scripts/web_menu_probe
+// through the DevTools protocol of a headless Chromium (Input.imeSetComposition: the page's own events and textarea, no
+// input method of the system's).
 //   node website/e2e/ime_host.mjs <dist dir of `invar web build --pkg scripts/web_menu_probe`>
 import fs from 'node:fs';
 import path from 'node:path';
@@ -99,4 +100,21 @@ await anew('the composition ended as the caret moved: in a new field');
 await choose('吗');
 expect('what is typed next at the caret', 'fields 吗abc nihao||');
 
-pass('what is composed stays with the field it was typed in');
+// (typed by the keys, which the browser puts in the field itself: nothing is composed)
+const press = async (key, code, windowsVirtualKeyCode, more = {}) => {
+  for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, ...more, ...(type === 'keyUp' ? { text: undefined } : {}) });
+  await settle();
+};
+progress.phase = 'picked';
+logs.length = 0;
+await waitAppSettled(`${origin}/index.html?picked`, 30000);
+await click(name);
+await choose('a apple');
+await click(nameStart);
+await press('ArrowRight', 'ArrowRight', 39, { modifiers: 8 });
+await press('a', 'KeyA', 65, { text: 'a' });
+expect('the picked letter typed over with itself', 'fields a apple||');
+await press('n', 'KeyN', 78, { text: 'n' });
+expect('the next letter after it', 'fields an apple||');
+
+pass('what is typed and composed goes in the field, and in the place, it was typed in');
