@@ -368,14 +368,47 @@ static void layer_order(const float *inst) {
     self.transactionDraws++;
     if ([CATransaction disableActions] && transactions == 1 && commits == 0) self.synchronizedDraws++;
   }
-  return [super nextDrawable];
+  // (the layer waits for one as long as it takes, see main; none all the same where the system cannot make one, as on a
+  // Mac short of memory: asked for again, 5 s in all. Frames meant to have none: mb_test_no_drawable)
+  static atomic_int more = 500;
+  id<CAMetalDrawable> drawable = [super nextDrawable];
+  if (!drawable) fprintf(stderr, "apple_spin_test: no drawable from the system, asked for again\n");
+  while (!drawable && atomic_fetch_sub(&more, 1) > 0) {
+    usleep(10000);
+    drawable = [super nextDrawable];
+  }
+  return drawable;
 }
 @end
+
+// The GPU is done with the frames so far and, where it failed one (as a virtual Mac's may), which is told, the back-off
+// after it is over: a frame the queue is given sooner is not drawn, but asked for again (gpu_record_frame). So what the
+// GPU makes of one frame decides nothing of the next one's way to the screen.
+static void frames_over(void) {
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 10000));
+  for (int i = 0; i < 2; i++)
+    while (atomic_load(&render_wins[i].gpu_backoff_until_us) > (uint64_t)(CACurrentMediaTime() * 1e6)) usleep(1000);
+  os_unfair_lock_lock(&mb_test_why_mu);
+  if (strstr(mb_test_why, "commands failed"))
+    fprintf(stderr, "apple_spin_test: the GPU failed a frame:\n%s", mb_test_why);
+  mb_test_why_n = 0;
+  mb_test_why[0] = 0;
+  os_unfair_lock_unlock(&mb_test_why_mu);
+}
+
+// Why frames were not shown since then, as the renderer says it.
+static void say_why(void) {
+  os_unfair_lock_lock(&mb_test_why_mu);
+  fprintf(stderr, "%s", mb_test_why_n ? mb_test_why : "  nothing said\n");
+  os_unfair_lock_unlock(&mb_test_why_mu);
+}
 
 static void handoff(SpinMetalLayer *host, const float *inst) {
   double geo[] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
   for (int step = 0; step < 8; step++) {
     @autoreleasepool {
+      frames_over();
       reset_counts();
       MBSpinFrame outer = mb_spin_frame_begin(9);
       MBSpinSet *set = mb_spin_set(9, host);
@@ -397,7 +430,9 @@ static void handoff(SpinMetalLayer *host, const float *inst) {
       CHECK(!mb_spin_tx_dirty(0) && !mb_spin_tx_dirty(9));
       mb_spin_frame_end(nested);
       int before = host.synchronizedDraws;
-      CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, mb_spin_tx_dirty(9)) == txChanged);
+      // (one the same as the last is drawn only where the GPU failed the last)
+      const int again = atomic_load(&rw->gpu_failed);
+      CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, mb_spin_tx_dirty(9)) == (txChanged || again));
       CHECK(host.synchronizedDraws == before + txChanged && commits == 0);
       CHECK(!host.presentsWithTransaction);
       mb_spin_frame_end(outer);
@@ -412,6 +447,7 @@ static void sync_no_drawable_retry(SpinMetalLayer *host, const float *inst) {
   // A synchronous host-layer present (last arg == 1) returns 0 when nextDrawable fails, consumes
   // mb_test_no_drawable, restores presentsWithTransaction to NO, and succeeds on the next identical
   // synchronous present.
+  frames_over();
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -610,6 +646,8 @@ static void frames_while_held(SpinMetalLayer *host, const float *inst) {
   for (int i = 0; i < (int)(sizeof rows / sizeof rows[0]); i++) {
     @autoreleasepool {
       const int how = rows[i].how, wid = (how & BESIDE) != 0;
+      const BOOL took_place = i > 0 && (rows[i - 1].how & WAITS);
+      if (!took_place) frames_over();
       SpinMetalLayer *l = wid ? beside : host;
       mb_render_use(wid);
       [CATransaction begin];
@@ -630,7 +668,6 @@ static void frames_while_held(SpinMetalLayer *host, const float *inst) {
       test_views_moved[wid] = (how & MOVED) != 0;
       rw->clear = !(how & GROUND);
       f[MB_INST + 1] = (float)(i % 4 + 1);
-      const BOOL took_place = i > 0 && (rows[i - 1].how & WAITS);
       if (!took_place) with_tx = l.transactionDraws, by_queue = presented, tracked = atomic_load(&ps_test_submitted);
       if (how & WAITS) dispatch_suspend(present_q);
       if (how & LOST) atomic_store(&mb_test_no_drawable, 1);
@@ -655,6 +692,7 @@ static void frames_while_held(SpinMetalLayer *host, const float *inst) {
         const double from = how & TIMED ? till : 0;
         if (txs != tx || queued != (!tx && shown) || (queued && presented_from != from) || (!(how & SETTLES) && kept != (!tx && shown && (wid || till == 0)))) {
           fprintf(stderr, "frame %d: %d shown with the transaction, %d by the queue from %.3f on, %d kept\n", i, txs, queued, queued && presented_from > 0 ? presented_from - start : 0, kept);
+          say_why();
           failed++;
         }
       }
