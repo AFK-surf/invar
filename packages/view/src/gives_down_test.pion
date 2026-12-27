@@ -3056,71 +3056,180 @@ test "gives_down: blocked speculative width probe never poisons later narrow pla
 ///|
 test "gives_down: public Room::tall over flexing split pane never poisons later narrow placement" {
   for start in [0, 1, 2] {
-    let seen = GvdSeen::new()
-    let scale = signals::signal(0.9)
-    let ratio = signals::signal(0.05)
-    let watch = signals::signal(start == 0)
-    let readings : Array[Double] = []
-    let tree = Tree::new(fn(root : View) {
-      root.by_room(fn(outer : View, outer_room : Room) {
-        outer.box(fn(row : View) {
-          row.row(true)
-          row.box(fn(p : View) {
-            p.fill().min_width(0.0)
-            seen.set("hdr", p.by_room(fn(col : View, r : Room) {
-              seen.set("title", col.box(fn(t : View) {
-                t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
-              }))
-              col.box(fn(panel : View) {
-                panel.height(100.0).rigid().clips(true)
-                gvd_block(panel, 20.0)
-                seen.set("open", panel.box(fn(o : View) {
-                  o.opens(fn() { Some(scale.get()) }).clips(true)
-                  gvd_list(o, seen, "list", 8)
+    for actual in [false, true] {
+      let seen = GvdSeen::new()
+      let scale = signals::signal(0.9)
+      let ratio = signals::signal(0.05)
+      let watch = signals::signal(start == 0)
+      let readings : Array[Double] = []
+      let tree = Tree::new(fn(root : View) {
+        root.by_room(fn(outer : View, outer_room : Room) {
+          outer.box(fn(row : View) {
+            row.row(true)
+            row.box(fn(p : View) {
+              p.fill().min_width(0.0)
+              seen.set("hdr", p.by_room(fn(col : View, r : Room) {
+                seen.set("title", col.box(fn(t : View) {
+                  t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
                 }))
-              }) |> ignore
-            }))
-            seen.set("after", p.box(fn(v : View) { v.height(30.0).rigid().ground(gvd_ink) |> ignore }))
+                col.box(fn(panel : View) {
+                  panel.height(100.0).rigid().clips(true)
+                  gvd_block(panel, 20.0)
+                  seen.set("open", panel.box(fn(o : View) {
+                    o.opens(fn() { Some(scale.get()) }).clips(true)
+                    gvd_list(o, seen, "list", 8)
+                  }))
+                }) |> ignore
+              }))
+              seen.set("after", p.box(fn(v : View) { v.height(30.0).rigid().ground(gvd_ink) |> ignore }))
+            }) |> ignore
+            row.box(fn(side : View) {
+              side.fill().grow(fn() { ratio.get() }).min_width(0.0).clips(true)
+              side.box(fn(text : View) { text.width(180.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+            }) |> ignore
           }) |> ignore
-          row.box(fn(side : View) {
-            side.fill().grow(fn() { ratio.get() }).min_width(0.0).clips(true)
-            side.box(fn(text : View) { text.width(180.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
-          }) |> ignore
+          guard seen.view("hdr") is Some(h) else { panic("missing header") }
+          seen.set("copy", outer.box(fn(b : View) {
+            b.height(fn() {
+              if !watch.get() { return Some(1.0) }
+              let hh = outer_room.tall(h)
+              readings.push(hh)
+              Some(if actual { hh } else if hh > 200.0 { 2.0 } else { 1.0 })
+            }).rigid() |> ignore
+          }))
         }) |> ignore
-        guard seen.view("hdr") is Some(h) else { panic("missing header") }
-        outer.box(fn(b : View) {
-          b.height(fn() {
-            if !watch.get() { return Some(1.0) }
-            let hh = outer_room.tall(h)
-            readings.push(hh)
-            Some(if hh > 200.0 { 2.0 } else { 1.0 })
-          }).rigid() |> ignore
-        }) |> ignore
-      }) |> ignore
-    })
-    for i in 0..<7 {
-      let now = i.to_double() * 16.0
-      tree.event(now, fn() {
-        if i == 1 { scale.set(0.8) }
-        if i == start && start > 0 { watch.set(true) }
-        if i == 2 { ratio.set(0.1) }
-        if i == 3 { ratio.set(1.0) }
-        if i == 6 { ratio.set(0.1) }
       })
-      tree.frame(360.0, 650.0, now=now)
-      guard seen.view("hdr") is Some(h) && seen.view("after") is Some(v) else { panic("split fixture") }
-      let w = h.rect().2
-      let expected = if w < 250.0 { 230.0 } else { 130.0 }
-      let after_y = v.rect().1
-      gvd_check(
-        gvd_near(seen.tall("title"), expected - 100.0) &&
-        gvd_near(h.rect().3, expected) &&
-        gvd_near(after_y, expected) &&
-        !tree.layout_due,
-        "split start=\{start} i=\{i} w=\{w}: title=\{seen.tall("title")} hdr=\{h.rect().3} y=\{after_y} due=\{tree.layout_due}",
-      )
+      for i in 0..<7 {
+        let now = i.to_double() * 16.0
+        tree.event(now, fn() {
+          if i == 1 { scale.set(0.8) }
+          if i == start && start > 0 { watch.set(true) }
+          if i == 2 { ratio.set(0.1) }
+          if i == 3 { ratio.set(1.0) }
+          if i == 6 { ratio.set(0.1) }
+        })
+        tree.frame(360.0, 650.0, now=now)
+        guard seen.view("hdr") is Some(h) && seen.view("after") is Some(v) else { panic("split fixture") }
+        let w = h.rect().2
+        let expected = if w < 250.0 { 230.0 } else { 130.0 }
+        let after_y = v.rect().1
+        let copy_h = seen.tall("copy")
+        let narrow_ok = !(i >= 3 && i <= 5) ||
+        (gvd_near(w, 180.0) && gvd_near(copy_h, if actual { 230.0 } else { 2.0 }))
+        assert(
+          gvd_near(seen.tall("title"), expected - 100.0) &&
+          gvd_near(h.rect().3, expected) &&
+          gvd_near(after_y, expected) &&
+          narrow_ok &&
+          !tree.layout_due,
+          "split start=\{start} actual=\{actual} i=\{i} w=\{w}: title=\{seen.tall("title")} hdr=\{h.rect().3} copy=\{copy_h} y=\{after_y} due=\{tree.layout_due}",
+        )
+      }
+      assert(readings.length() > 0, "split start=\{start} actual=\{actual}: Room::tall never read")
+      tree.dispose()
     }
-    gvd_check(readings.length() > 0, "split start=\{start}: Room::tall never read")
-    tree.dispose()
+  }
+}
+
+///|
+fn gvd_scroll_chain(p : View, depth : Int, leaf : Array[View]) -> Unit {
+  if depth == 0 {
+    p.by_room(fn(c : View, r : Room) {
+      leaf.push(c.box(fn(t : View) {
+        t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink).focusable(true) |> ignore
+      }))
+    }) |> ignore
+  } else {
+    p.scroll_box(fn(q : View) { gvd_scroll_chain(q, depth - 1, leaf) }) |> ignore
+  }
+}
+
+///|
+test "gives_down: nested scroll_box over focused by_room stays linear on resize" {
+  for focus in [false, true] {
+    for d in [0, 2, 4, 6, 8, 10, 12] {
+      let views : Array[View] = []
+      let tree = Tree::new(fn(root : View) {
+        root.box(fn(p : View) { gvd_scroll_chain(p, d, views) }) |> ignore
+        views.push(root.box(fn(q : View) { q.height(17.0).rigid() |> ignore }))
+      })
+      tree.frame(360.0, 640.0, now=0.0)
+      let bottom = views[0]
+      let leaf = views[1]
+      assert(leaf.rect().3 == 30.0 && bottom.rect().1 == 30.0, "bad initial geometry d=\{d}")
+      if focus { tree.focus_to(Some(leaf.id())) }
+      let c0 = flex::counters[0]
+      tree.frame(358.0, 640.0, now=16.0)
+      let m1 = flex::counters[0] - c0
+      assert(leaf.rect().2 == 358.0 && bottom.rect().1 == 30.0, "same side resize failed d=\{d}")
+      let c1 = flex::counters[0]
+      tree.frame(180.0, 640.0, now=32.0)
+      let m2 = flex::counters[0] - c1
+      assert(
+        leaf.rect().2 == 180.0 && leaf.rect().3 == 130.0 && bottom.rect().1 == 130.0 &&
+        (tree.focused == Some(leaf.id())) == focus &&
+        m1 <= 24 * (d + 1) && m2 <= 48 * (d + 1),
+        "scroll chain d=\{d} focus=\{focus}: misses=\{m1}/\{m2}",
+      )
+      tree.dispose()
+    }
+  }
+}
+
+///|
+test "gives_down: nested scroll_box over active opens list without focus stays linear" {
+  for kind in [0, 1, 3] {
+    for mode in [0, 1, 2] {
+      for d in [0, 2, 4, 6, 8] {
+        let seen = GvdSeen::new()
+        let sig = signals::signal(0.9)
+        let tree = Tree::new(fn(root : View) {
+          let mut p = root.box(fn(_) { () })
+          for _ in 0..<d {
+            if kind == 0 {
+              p = p.box(fn(_) { () })
+            } else {
+              let held : Array[View] = []
+              p.scroll_box(fn(b : View) { held.push(b) }, fill=kind == 3) |> ignore
+              p = held[0]
+            }
+          }
+          seen.set("room", p.by_room(fn(c : View, r : Room) {
+            seen.set("leaf", c.box(fn(t : View) {
+              t.height(fn() { Some(if r.width() < 250.0 { 130.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
+            }))
+            c.box(fn(b : View) {
+              b.height(100.0).rigid().clips(true)
+              gvd_block(b, 20.0)
+              b.box(fn(o : View) {
+                if mode > 0 { o.opens(fn() { Some(sig.get()) }) |> ignore }
+                o.clips(true)
+                gvd_list(o, seen, "list", 8)
+              }) |> ignore
+            }) |> ignore
+          }))
+          seen.set("after", root.box(fn(b : View) { b.height(17.0).rigid() |> ignore }))
+        })
+        tree.frame(360.0, 640.0, now=0.0)
+        guard seen.view("leaf") is Some(v) && seen.view("room") is Some(r) && seen.view("after") is Some(after) else {
+          panic("active opens fixture missing")
+        }
+        assert(v.rect().3 == 30.0 && after.rect().1 == 130.0, "bad initial height")
+        if mode == 2 { tree.event(1.0, fn() { sig.set(0.8) }) }
+        tree.frame(360.0, 640.0, now=1.0)
+        assert(tree.has_rest_within(r.at) == (mode > 0), "rest active mismatch")
+        let c0 = flex::counters[0]
+        tree.frame(358.0, 640.0, now=16.0)
+        let m1 = flex::counters[0] - c0
+        let c1 = flex::counters[0]
+        tree.frame(180.0, 640.0, now=32.0)
+        let m2 = flex::counters[0] - c1
+        assert(
+          v.rect().3 == 130.0 && after.rect().1 == 230.0 && m1 <= 300 * (d + 1) && m2 <= 560 * (d + 1),
+          "active opens kind=\{kind} mode=\{mode} d=\{d}: misses=\{m1}/\{m2}",
+        )
+        tree.dispose()
+      }
+    }
   }
 }

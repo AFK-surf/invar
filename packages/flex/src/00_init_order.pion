@@ -20,6 +20,7 @@ let size_boxes : Array[Box] = []
 struct UndefMemoEntry {
   node : Node
   hash : Int
+  mode : Int
   mut prev : Int
   kw : Double
   kh : Double
@@ -89,6 +90,9 @@ struct LayoutState {
   mut room_changed_hit : Bool
   mut undef_memo : UndefMemo
   mut undef_memo_epoch : Int
+  mut room_scope_depth : Int
+  mut nested_change_epoch : Int
+  mut own_measure_epoch : Int
   mut reusing : Bool
   mut pre_enabled : Bool
   mut pre_big_now : Bool
@@ -145,6 +149,9 @@ let ls : LayoutState = LayoutState::{
   room_changed_hit: false,
   undef_memo: empty_undef_memo,
   undef_memo_epoch: 0,
+  room_scope_depth: 0,
+  nested_change_epoch: 0,
+  own_measure_epoch: 0,
   reusing: false,
   pre_enabled: true,
   pre_big_now: false,

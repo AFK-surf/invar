@@ -467,13 +467,14 @@ test "gives down: deep room chain stays linear and measured_y_path never leaks r
   let fresh_h = measured_height(r2, 100.0)
   let now_w = measured_width(p2, undef)
   debug_assert(old_w == 0.0 && fresh_h == 20.0 && now_w == 55.0, "placeholder: \{old_w}/\{fresh_h}/\{now_w}")
-  // Nested measured_y_path (both hit and miss) never leaks room state into an outer unrelated leaf
+  // Nested measured_y_path (both hit and miss) propagates ephemeral room dependency to its enclosing caller
+  // and leaves zero global room state leaked for subsequent unrelated queries.
   for hit_mode in [true, false] {
+    let target = if hit_mode { top } else { Node::new() }
     let outer_leaf = Node::new()
-    let mut calls = 0
+    let mut nested_calls = 0
     outer_leaf.set_measure(fn(_, _, _, _) {
-      calls += 1
-      let target = if hit_mode { top } else { Node::new() }
+      nested_calls += 1
       measured_y_path([row, target], 160.0) |> ignore
       (44.0, 50.0)
     })
@@ -483,7 +484,33 @@ test "gives down: deep room chain stays linear and measured_y_path never leaks r
       w.add(chain)
       chain = w
     }
-    debug_assert(measured_width(chain, undef) == 44.0 && measured_width(chain, undef) == 44.0 && calls == 1, "y_path hit=\{hit_mode} calls=\{calls}")
+    assert(
+      measured_width(chain, undef) == 44.0 &&
+      measured_width(chain, undef) == 44.0 &&
+      nested_calls == 2 &&
+      !ls.room_undef_seen &&
+      ls.undef_memo.is_empty(),
+      "nested y_path hit=\{hit_mode} calls=\{nested_calls}",
+    )
+    measured_y_path([row, target], 160.0) |> ignore
+    let plain_leaf = Node::new()
+    let mut plain_calls = 0
+    plain_leaf.set_measure(fn(_, _, _, _) {
+      plain_calls += 1
+      (44.0, 50.0)
+    })
+    let mut plain_chain = plain_leaf
+    for _ in 0..<8 {
+      let w = Node::new()
+      w.add(plain_chain)
+      plain_chain = w
+    }
+    assert(
+      measured_width(plain_chain, undef) == 44.0 &&
+      measured_width(plain_chain, undef) == 44.0 &&
+      plain_calls == 1,
+      "post y_path leak hit=\{hit_mode} calls=\{plain_calls}",
+    )
   }
 }
 
@@ -596,7 +623,7 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
   size_node(n2, 120.0, undef, 120.0, undef, 120.0, undef, false) |> ignore
   finish_layout(outer)
   debug_assert(kept_at(n2, 140.0, undef, 140.0, undef, 140.0, undef) >= 0 && n2.cache_used() >= 16, "unrelated finite cache cleared: used=\{n2.cache_used()}")
-  // 3. Nested scope mutation discards outer undef_memo without leaking inner entries to outer
+  // 3. Nested scope shares outer undef_memo across an evaluation and discards it on any room mutation
   for phase in 0..<3 {
     for mutate in [false, true] {
       let prior_r = Node::new()
@@ -638,7 +665,7 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
       let frame = start_layout()
       size_node(prior, undef, undef, undef, undef, undef, undef, false) |> ignore
       let start_memo = ls.undef_memo.length()
-      let mut carried = 0
+      let mut prior_kept = 0
       let mut after_len = -1
       let mut first = true
       let host = Node::new()
@@ -654,8 +681,8 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
           }
           after_len = ls.undef_memo.length()
           for e in ls.undef_memo.entries {
-            if physical_equal(e.node, inner_r) || physical_equal(e.node, inner_h) || physical_equal(e.node, inner) {
-              carried += 1
+            if physical_equal(e.node, prior_r) || physical_equal(e.node, prior) {
+              prior_kept += 1
             }
           }
         }
@@ -664,10 +691,10 @@ test "gives down: undef_memo never pollutes persistent finite cache or nested sc
       size_node(host, undef, undef, undef, undef, undef, undef, false) |> ignore
       let inner_undef_slot = kept_at(inner_h, undef, undef, undef, undef, undef, undef)
       finish_layout(frame)
-      debug_assert(
-        !first && start_memo >= 2 && carried == 0 && prior.cache_used() == 0 && inner_undef_slot == -1 &&
-        ls.undef_memo.is_empty() && (if mutate { after_len == 0 } else { after_len == start_memo }),
-        "nested phase=\{phase} mutate=\{mutate}: memo=\{start_memo}->\{after_len} carried=\{carried} slot=\{inner_undef_slot}",
+      assert(
+        !first && start_memo >= 2 && prior.cache_used() == 0 && inner_undef_slot == -1 &&
+        ls.undef_memo.is_empty() && (if mutate { after_len == 0 && prior_kept == 0 } else { after_len >= start_memo && prior_kept >= 2 }),
+        "nested phase=\{phase} mutate=\{mutate}: memo=\{start_memo}->\{after_len} prior_kept=\{prior_kept} slot=\{inner_undef_slot}",
       )
     }
   }
@@ -805,4 +832,268 @@ test "gives down: undef_memo lookup stays O(1) across 1024 distinct sibling room
       "layout=\{layout}: visits=\{visits} chain_steps=\{chain_steps} max_chain=\{max_chain}",
     )
   }
+}
+
+///|
+test "gives down: nested diamond ephemeral queries stay linear across depths and outside modes" {
+  for blocked in [false, true] {
+    for outside in [false, true] {
+      for echo in [false, true] {
+        for depth in [0, 2, 4, 6, 8, 10, 12] {
+          let leaf_room = Node::new()
+          leaf_room.set_room(true)
+          let mut calls = 0
+          leaf_room.set_measure(fn(w, wm, _, _) {
+            assert(w == 180.0 && wm is Exactly && !performing(), "unexpected measure mode")
+            calls += 1
+            if blocked { note_room_ephemeral() }
+            (0.0, 0.0)
+          })
+          let leaf = Node::new()
+          leaf.style.set_height_pt(10.0)
+          leaf_room.add(leaf)
+          let mut cur = leaf_room
+          for _ in 0..<depth {
+            let parent = Node::new()
+            parent.set_room(true)
+            let child = cur
+            parent.add(child)
+            parent.set_measure(fn(w, wm, _, _) {
+              let h = measured_height(child, w, outside=outside)
+              assert(h == 10.0 && wm is Exactly, "bad nested height")
+              if echo && blocked { note_room_ephemeral() }
+              (0.0, 0.0)
+            })
+            cur = parent
+          }
+          let c0 = counters[0]
+          let h = measured_height(cur, 180.0)
+          let work = counters[0] - c0
+          assert(
+            h == 10.0 && ls.undef_memo.is_empty() && work <= (depth + 1) * 32 && calls <= (depth + 1) * 8,
+            "blocked=\{blocked} outside=\{outside} echo=\{echo} d=\{depth}: work=\{work} calls=\{calls}",
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+test "gives down: nested ephemeral room read propagates to enclosing parent and skips persistent cache" {
+  for outside in [false, true] {
+    for depth in [0, 1, 2] {
+      for sample in [0, 1, 2] {
+        let a = Node::new()
+        a.set_room(true)
+        a.style.set_position(.Absolute)
+        a.style.set_inset_left(Dim::Pt(0.0))
+        a.style.set_inset_right(Dim::Pt(0.0))
+        a.style.set_inset_top(Dim::Pt(0.0))
+        let k = Node::new()
+        k.style.set_height_pt(10.0)
+        a.add(k)
+        let mut made = false
+        let mut acalls = 0
+        a.set_measure(fn(_, _, _, _) {
+          acalls += 1
+          if !performing() && acalls == 1 {
+            note_room_ephemeral()
+            return (0.0, 0.0)
+          }
+          if !made {
+            made = true
+            let k2 = Node::new()
+            k2.style.set_height_pt(20.0)
+            a.add(k2)
+            return (1.0, 0.0)
+          }
+          (0.0, 0.0)
+        })
+        let copy = Node::new()
+        copy.style.set_height_pt(10.0)
+        let b = Node::new()
+        b.set_room(true)
+        b.add(a)
+        b.add(copy)
+        let mut last = 10.0
+        b.set_measure(fn(w, wm, _, _) {
+          if wm is Undefined { return (0.0, 0.0) }
+          let h = if sample == 0 {
+            measured_height(a, w, outside=false)
+          } else if sample == 1 {
+            measured_height(a, w)
+          } else {
+            measured_height(a, w, outside=false, within=true)
+          }
+          if h != last {
+            last = h
+            copy.set_style_height_pt(h)
+            copy.set_dirty(true)
+            copy.set_cache_gen(-1)
+            copy.set_m_out_gen(-1)
+            copy.set_pre_gen(-1)
+            return (1.0, 0.0)
+          }
+          (0.0, 0.0)
+        })
+        let mut p = b
+        for _ in 0..<depth {
+          let mid = Node::new()
+          mid.add(p)
+          p = mid
+        }
+        let h1 = measured_height(p, 180.0, outside=outside)
+        let ka = kept_at(a, 180.0, undef, 180.0, undef, 180.0, undef)
+        let kb = kept_at(b, 180.0, undef, 180.0, undef, 180.0, undef)
+        let kp = kept_at(p, 180.0, undef, 180.0, undef, 180.0, undef)
+        let h2 = measured_height(p, 180.0, outside=outside)
+        let h3 = measured_height(p, 181.0, outside=outside)
+        let h4 = measured_height(p, 180.0, outside=outside)
+        assert(
+          h1 == 10.0 && ka == -1 && kb == -1 && kp == -1 && h2 == 30.0 && h3 == 30.0 && h4 == 30.0 && ls.undef_memo.is_empty(),
+          "outside=\{outside} depth=\{depth} sample=\{sample}: slots=\{ka},\{kb},\{kp} h=\{h1}->\{h2}->\{h3}->\{h4}",
+        )
+      }
+    }
+  }
+  // Also cover nested leaf callback across measured_height(outside=false/true) and measured_y_path
+  for mode in [0, 1, 2] {
+    let r = Node::new()
+    r.set_room(true)
+    let k = Node::new()
+    k.style.set_height_pt(10.0)
+    r.add(k)
+    let mut held = true
+    let mut made = false
+    r.set_measure(fn(_, _, _, _) {
+      if held {
+        note_room_ephemeral()
+        return (0.0, 0.0)
+      }
+      if !made {
+        made = true
+        let k2 = Node::new()
+        k2.style.set_height_pt(20.0)
+        r.add(k2)
+        return (1.0, 0.0)
+      }
+      (0.0, 0.0)
+    })
+    let b = Node::new()
+    b.set_measure(fn(_, _, _, _) {
+      let ans = if mode == 1 { measured_height(r, 180.0) } else { measured_height(r, 180.0, outside=false) }
+      (180.0, ans)
+    })
+    let mid = Node::new()
+    mid.add(b)
+    let p = Node::new()
+    p.add(mid)
+    let s = start_layout()
+    ls.reusing = true
+    let read = fn() {
+      if mode == 2 {
+        let tail = Node::new()
+        tail.style.set_height_pt(3.0)
+        let top = Node::new()
+        top.add(p)
+        top.add(tail)
+        return measured_y_path([top, tail], 180.0).unwrap_or(-1.0)
+      }
+      measured_height(p, 180.0, outside=mode == 1)
+    }
+    let first = read()
+    let memo = ls.undef_memo.length()
+    let kr = kept_at(r, 180.0, undef, 180.0, undef, 180.0, undef)
+    let kp = kept_at(p, 180.0, undef, 180.0, undef, 180.0, undef)
+    held = false
+    let second = read()
+    finish_layout(s)
+    let third = measured_height(p, 180.0)
+    assert(
+      first == 10.0 && memo == 0 && kr == -1 && kp == -1 && second == 30.0 && third == 30.0,
+      "local mode=\{mode}: memo=\{memo} slots=\{kr},\{kp} h=\{first}->\{second}->\{third}",
+    )
+  }
+}
+
+///|
+test "gives down: nested finite-width room mutation invalidates enclosing parent cache" {
+  for path in 0..<4 {
+    for nest in [false, true] {
+      for mutate in [false, true] {
+        for outside in [false, true] {
+          let a = Node::new()
+          a.set_room(true)
+          let k = Node::new()
+          k.style.set_width_pt(55.0)
+          k.style.set_height_pt(10.0)
+          a.add(k)
+          let p = Node::new()
+          p.add(a)
+          let top = if nest { let o = Node::new(); o.add(p); o } else { p }
+          let mut made = false
+          a.set_measure(fn(w, wm, _, _) {
+            if !made && !(wm is Undefined) && w == 140.0 {
+              made = true
+              if !mutate { return (0.0, 0.0) }
+              let more = Node::new()
+              more.style.set_width_pt(100.0)
+              more.style.set_height_pt(20.0)
+              a.add(more)
+              return (1.0, 0.0)
+            }
+            (0.0, 0.0)
+          })
+          let b = Node::new()
+          let mut fired = false
+          b.set_measure(fn(_, _, _, _) {
+            if !fired {
+              fired = true
+              if path == 0 { measured_height(a, 140.0) |> ignore }
+              if path == 1 { assert(measured_y_path([a, k], 140.0) is Some(_), "y path missing") }
+              if path == 2 { measured_height(a, 140.0, outside=false) |> ignore }
+              if path == 3 { compute(a, width=140.0, height=100.0, reuse=true, round=false) }
+            }
+            (5.0, 7.0)
+          })
+          p.add(b)
+          let _ = measured_height(top, 360.0, outside=outside)
+          let again = measured_height(top, 360.0, outside=outside)
+          let final_h = measured_height(top, 360.0)
+          let want = if mutate { 37.0 } else { 17.0 }
+          assert(
+            made && fired && again == want && final_h == want,
+            "finite path=\{path} nest=\{nest} mutate=\{mutate} outside=\{outside}: again=\{again} final=\{final_h} want=\{want}",
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+test "gives down: undef_memo isolates layout modes across reusing and measure_cap_w" {
+  let n = Node::new()
+  n.set_room(true)
+  let rs = enter_room_scope(ls)
+  let m0 = undef_memo_mode(ls)
+  undef_memo_store(ls, n, m0, 120.0, undef, 120.0, undef, 120.0, undef, 120.0, 42.0)
+  assert(undef_memo_find(ls.undef_memo, n, m0, 120.0, undef, 120.0, undef, 120.0, undef) >= 0, "same mode misses")
+  let was_cap = ls.measure_cap_w
+  ls.measure_cap_w = !was_cap
+  let m_cap = undef_memo_mode(ls)
+  ls.measure_cap_w = was_cap
+  let was_reuse = ls.reusing
+  ls.reusing = !was_reuse
+  let m_reuse = undef_memo_mode(ls)
+  ls.reusing = was_reuse
+  assert(
+    m_cap != m0 && m_reuse != m0 &&
+    undef_memo_find(ls.undef_memo, n, m_cap, 120.0, undef, 120.0, undef, 120.0, undef) == -1 &&
+    undef_memo_find(ls.undef_memo, n, m_reuse, 120.0, undef, 120.0, undef, 120.0, undef) == -1,
+    "mode isolation failed: m0=\{m0} cap=\{m_cap} reuse=\{m_reuse}",
+  )
+  leave_room_scope(ls, rs)
+  assert(ls.undef_memo.is_empty(), "scope exit did not clear undef_memo")
 }
