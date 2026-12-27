@@ -243,3 +243,153 @@ test "liquid_dialog_scroll: live content, scale and repeated dismissal in a righ
   }
   t.dispose()
 }
+
+fn dialog_action_pill_ground(t : ui::Tester, label : String) -> Option[Int64] {
+  let btn = t.get(.Button, label=label).rect
+  for v in t.drawn() {
+    if v.ground != clear &&
+    (v.x - btn.0).abs() < 0.5 &&
+    (v.w - btn.2).abs() < 0.5 &&
+    (v.radius * 2.0 - v.h).abs() < 0.01 {
+      return Some(v.ground)
+    }
+  }
+  None
+}
+
+test "liquid_dialog: destructive defaults to false and renders accessible red in light and dark" {
+  for use_jsx in [false, true] {
+    for dark in [false, true] {
+      for destructive in [false, true] {
+        let open = signals::signal(true)
+        let acted = signals::ref_new(false)
+        let expected_ground = if destructive {
+          dialog_destructive_ground(dark)
+        } else {
+          dialog_action_ground(dark)
+        }
+        let tag = "jsx=\{use_jsx} dark=\{dark} destructive=\{destructive}"
+        let t = ui::Tester::tree(fn(root : view::View) {
+          root.fill()
+          provide_dark(root, Some(dark))
+          if use_jsx {
+            Dialog(
+              root,
+              open_by=fn() { open.get() },
+              on_close=fn() { open.set(false) },
+              title="Delete item?",
+              text="This cannot be undone.",
+              cancel="Cancel",
+              action="Delete",
+              destructive=destructive,
+              on_action=fn() {
+                acted.v = true
+                open.set(false)
+              },
+            ) |> ignore
+          } else {
+            liquid_dialog_node(
+              root,
+              fn() { open.get() },
+              fn() { open.set(false) },
+              fn() { "Delete item?" },
+              fn() { "This cannot be undone." },
+              cancel=fn() { "Cancel" },
+              action=fn() { "Delete" },
+              destructive=destructive,
+              on_action=fn() {
+                acted.v = true
+                open.set(false)
+              },
+            ) |> ignore
+          }
+        }, w=600.0, h=480.0, scale=3.0, theme=ui_theme)
+        t.run_shown(500.0)
+        debug_assert(
+          dialog_action_pill_ground(t, "Delete") == Some(expected_ground),
+          "action pill ground mismatch (\{tag})",
+        )
+        debug_assert(
+          ui::contrast_ratio(white, expected_ground) >= 4.5,
+          "action pill contrast must meet WCAG AA (\{tag})",
+        )
+        if destructive {
+          let want_red = if dark { 0xCC0014FFL } else { surface_light.danger }
+          debug_assert(expected_ground == want_red, "destructive uses accessible red for theme (\{tag})")
+          debug_assert(expected_ground != dialog_action_ground(dark), "destructive differs from primary blue (\{tag})")
+        }
+        assert_apple_ui(t, label="dialog \{tag}")
+        let action_rect = t.get(.Button, label="Delete").rect
+        t.tap(action_rect.0 + action_rect.2 / 2.0, action_rect.1 + action_rect.3 / 2.0)
+        t.run_shown(500.0)
+        debug_assert(acted.v && !open.get(), "on_action fires and closes dialog (\{tag})")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "liquid_dialog: omitted destructive matches default primary action styling" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill()
+    provide_dark(root, Some(false))
+    Dialog(
+      root,
+      open_by=fn() { true },
+      on_close=fn() { () },
+      title="Continue?",
+      text="Proceed with this action.",
+    ) |> ignore
+  }, w=600.0, h=480.0, scale=3.0, theme=ui_theme)
+  t.run_shown(500.0)
+  debug_assert(
+    dialog_action_pill_ground(t, "Okay") == Some(dialog_action_ground(false)),
+    "omitted destructive keeps primary blue ground",
+  )
+  assert_apple_ui(t, label="dialog default omitted destructive")
+  t.dispose()
+}
+
+test "liquid_dialog: the destructive action's words stay readable while hovered and pressed" {
+  for finger in [false, true] {
+    for dark in [false, true] {
+      let t = ui::Tester::tree(fn(root : view::View) {
+        root.fill()
+        provide_dark(root, Some(dark))
+        root.ground(if dark { 0x0B0C0EFFL } else { 0xF5F5F7FFL })
+        Dialog(
+          root,
+          open_by=fn() { true },
+          on_close=fn() { () },
+          title="Delete item?",
+          text="This cannot be undone.",
+          action="Delete",
+          destructive=true,
+        ) |> ignore
+      }, w=600.0, h=480.0, scale=3.0, theme=ui_theme, platform=if finger { 1 } else { 0 }, pointing=if finger { ui::Pointing::Finger } else { ui::Pointing::Mouse })
+      t.run_shown(500.0)
+      let r = t.get(.Button, label="Delete").rect
+      let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+      let mut ground = dialog_action_pill_ground(t, "Delete")
+      let check = fn(state : String) {
+        let faults = t.contrast_faults()
+        debug_assert(faults.length() == 0, "dark=\{dark} finger=\{finger} \{state}: " + faults.join(" | "))
+      }
+      check("rest")
+      if !finger {
+        t.move_to(x, y)
+        t.run_shown(600.0)
+        let hovered = dialog_action_pill_ground(t, "Delete")
+        debug_assert(hovered != ground, "hover shows (dark=\{dark})")
+        ground = hovered
+        check("hover")
+      }
+      t.press_at(x, y)
+      t.run_shown(300.0)
+      debug_assert(dialog_action_pill_ground(t, "Delete") != ground, "press shows (dark=\{dark} finger=\{finger})")
+      check("press")
+      t.release(2.0, 2.0)
+      t.dispose()
+    }
+  }
+}

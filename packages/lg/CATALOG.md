@@ -199,7 +199,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - 按钮和弹层锚点分开时，用 `lg::liquid_popover_anchor_node`。用 `anchor_look` 摆放定位盒，在按钮里更新 `open`，通过 `set_open` 接收关闭请求。定位盒不会响应点击、进入 Tab 顺序或被读成按钮。
 - 点弹层外面默认会收起弹层，也会点到下面的控件。只想收起时传 `modal=true`（`liquid_popover_node`、`liquid_popover_anchor_node`、`liquid_popover_button_node`、`liquid_menu_node`、`liquid_menu_button_node`、`liquid_select_node`）：弹层打开时外面收不到点击、拖动、滚轮和 Tab，开始收起就恢复。弹层里再打开菜单或弹层时，`host` 传弹层的内容节点；传页面根节点时里层也要 `modal=true`，否则收不到输入。严禁再铺一层全屏透明节点拦截点击。
 - `lg::liquid_tooltip_node`
-- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12`，胶囊按钮默认高 32pt，字号放大时按需增高，圆角半径始终为按钮高度的一半）
+- `lg::liquid_dialog_node` / `<lg::Dialog>`（70% 对称密度，`r=28, inset=12`，胶囊按钮默认高 32pt，字号放大时按需增高，圆角半径始终为按钮高度的一半；`destructive=true` 将确认动作按钮设为高对比度红色，浅/深色在静止、悬停与按下叠层下均 ≥ 4.5:1）
 - `lg::liquid_sheet_node` / `<lg::Sheet>`（80%→86% 双档 detent 响应）与 `lg::liquid_action_sheet_node`
 - `lg::liquid_nav_push_node` / `<lg::NavPush>`（iOS 导航推入/弹出栈：按容器自身宽度滑入与 `-28%` 底页视差、渐暗遮罩及可选左侧边缘右滑返回）
 - `lg::liquid_tab_search_dock_node` / `<lg::TabSearchDock>`（iOS 26/27 底部标签栏与搜索球连续液态玻璃形变：单颗左侧玻璃胶囊收拢为返回球 + 搜索胶囊 + 取消球，零交叉淡化）

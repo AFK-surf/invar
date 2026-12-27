@@ -99,6 +99,10 @@ pub let haptic_reject : Int = 4
 
 pub let haptic_keyboard_tap : Int = 5
 
+pub let haptic_soft : Int = 6
+
+pub let haptic_heavy : Int = 7
+
 let next_clip_id : collections::Cell[Int] = collections::cell(2)
 
 // the startup host (invar_ext.pion's startup_default_host: Host::noop(), its env "" before host::install()).

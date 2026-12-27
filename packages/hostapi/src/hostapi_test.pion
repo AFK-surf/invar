@@ -3685,3 +3685,16 @@ test "gpu3d_texture_constants_validation_and_backend_name" {
   restore_gpu3d_hooks()
   set_host_ext(prev)
 }
+
+test "haptic_soft and haptic_heavy codes match cross-platform host contract" {
+  ha_assert(haptic_soft == 6, "haptic_soft must be 6")
+  ha_assert(haptic_heavy == 7, "haptic_heavy must be 7")
+  let seen : Array[Int] = []
+  let h = host()
+  let prev = h.dv_haptic
+  h.dv_haptic = fn(kind : Int) { seen.push(kind) }
+  haptic(haptic_soft)
+  haptic(haptic_heavy)
+  h.dv_haptic = prev
+  ha_assert(seen.length() == 2 && seen[0] == 6 && seen[1] == 7, "haptic forwards codes 6 and 7")
+}
