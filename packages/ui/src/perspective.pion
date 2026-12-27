@@ -1604,6 +1604,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     at.state.last_tex_revs = tex_revs
     at.state.last_pic_sigs = pic_sigs
   }
+  if self.sight is Some(s) && !at.is_effect && !shooting.v && !looks_ref_pass.v {
+    s.sources.push((hostapi::layer_tex_base + layer_id, s.source(self, at.k0, buf, at.lw, at.lh)))
+  }
   if at.is_effect {
     let eff = at.state.effect
     if eff.kind == 2 {
@@ -1666,6 +1669,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
         mark_window_tex_dirty(at.state.wid, hostapi::layer_tex_base + out_id)
       }
       at.state.out_layer_id = out_id
+      if self.sight is Some(s) && !eff.is_hidden && !looks_ref_pass.v {
+        s.sources.push((hostapi::layer_tex_base + out_id, s.source(self, at.k0, buf, at.lw, at.lh)))
+      }
       at.state.effect_active = true
       at.state.effect_pw = phys_w
       at.state.effect_ph = phys_h
@@ -1761,6 +1767,9 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       at.state.last_eff_epoch = gpu_epoch
       at.state.last_eff_pw = phys_w
       at.state.last_eff_ph = phys_h
+    }
+    if self.sight is Some(s) && !eff.is_hidden && !looks_ref_pass.v {
+      s.sources.push((hostapi::layer_tex_base + out_id, s.source(self, at.k0, buf, at.lw, at.lh)))
     }
     at.state.effect_active = true
     at.state.effect_pw = phys_w

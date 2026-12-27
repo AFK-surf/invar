@@ -201,6 +201,17 @@ fn ByNode::remove[V](self : ByNode[V], id : view::NodeId) -> Unit {
 }
 
 ///|
+/// A table refilled each frame can keep its storage while letting go of all entries.
+fn ByNode::clear_reusing[V](self : ByNode[V]) -> Unit {
+  self.page_of.clear()
+  self.page_pi.clear()
+  self.page_count.clear()
+  self.gens.clear()
+  self.vals.clear()
+  self.count = 0
+}
+
+///|
 fn ByNode::clear[V](self : ByNode[V]) -> Unit {
   self.page_of = []
   self.page_pi = []

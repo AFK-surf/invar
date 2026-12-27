@@ -48,6 +48,7 @@ struct NavPageLayer {
   mut ph : Int
   mut sc : Double
   mut body : FixedArray[Float]
+  mut sight : Option[DrawnSight]
   // (the quad and the veil as the paint wrote them, before the list moved and cut them)
   mut quad : FixedArray[Float]
   mut veil : FixedArray[Float]
@@ -1174,6 +1175,10 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
     ph,
     sc,
     body,
+    sight: match self.sight {
+      Some(s) if !looks_ref_pass.v => Some(s.source(self, k0, body, pwl, phl))
+      _ => None
+    },
     quad,
     veil,
     veil_s: vh.s,
@@ -1194,6 +1199,9 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
   }
   if !hostapi::layer_ready(layer_id) {
     return false
+  }
+  if self.sight is Some(sight) && entry.sight is Some(src) {
+    sight.sources.push((hostapi::layer_tex_base + layer_id, src))
   }
   quad.blit_to(s, len=inst_size, dst_offset=k0 * inst_size)
   veil.blit_to(s, len=inst_size, dst_offset=(k0 + 1) * inst_size)
@@ -1255,6 +1263,7 @@ fn Ctx::nav_page_replay(
     return false
   }
   let e = nav_page_layers[at]
+  if self.sight is Some(_) && e.sight is None && !looks_ref_pass.v { return false }
   if !e.replay_ok || !self.nav_page_layer_admits() || !hostapi::layer_ready(e.layer_id) {
     return false
   }
@@ -1322,6 +1331,9 @@ fn Ctx::nav_page_replay(
   let k0 = self.ninst
   while (k0 + 2) * inst_size > self.inst.length() {
     self.grow()
+  }
+  if self.sight is Some(sight) && e.sight is Some(src) && !looks_ref_pass.v {
+    sight.sources.push((hostapi::layer_tex_base + e.layer_id, src))
   }
   e.quad.blit_to(self.inst, len=inst_size, dst_offset=k0 * inst_size)
   e.veil.blit_to(self.inst, len=inst_size, dst_offset=(k0 + 1) * inst_size)
