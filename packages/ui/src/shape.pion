@@ -878,7 +878,8 @@ fn shapes_bbox_center(shapes : Array[paint::Shape]) -> Option[(Double, Double)] 
 ///|
 /// Quantize device-pixel coordinate `g` into integer pixel `i` plus 1/4-px phase `q in 0..3` (max error 1/8 px).
 fn shape_quantize_phase(g : Double) -> (Int, Int) {
-  let q = (g * 4.0 + 0.5).floor().to_int()
+  // (a place halfway between two phases, as `207.5` and its sum the other way round `207.49999999999997` are, goes one way)
+  let q = (g * 4.0 + 0.5 + 1.0e-9).floor().to_int()
   let i = if q >= 0 { q / 4 } else { (q - 3) / 4 }
   let p = q - i * 4
   (i, p)

@@ -1573,7 +1573,9 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone
   // (frame_watch.pion)
   hostapi::work_part(fn() { "paint/looks" }, fn() {
-    looks_keep(c)
+    if !looks_ref_pass.v {
+      looks_keep(c)
+    }
     looks_apply(c) |> ignore
   })
   hostapi::work_part(fn() { "paint/sync" }, fn() {

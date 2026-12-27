@@ -785,7 +785,7 @@ fn Ctx::last_paint_enter(self : Ctx, last : LastPaint, st : ViewPaintScratch, tr
     } else {
       within = last.scope_of(over, st)
     }
-    if over.then >= 0 && e.seen == over.kids {
+    if over.then >= 0 && e.at >= 0 && e.seen == over.kids {
       f.then = over.then + e.at
       f.pic_then = over.pic_then + e.pic
       let in_row = last.row is Some(_)
@@ -903,6 +903,7 @@ fn Ctx::last_paint_left(self : Ctx, last : LastPaint, st : ViewPaintScratch, ord
     if f.elsewhere {
       last.row = Option::None
       last.elsewhere(f.now - last.open[0].now, self.ninst - f.now)
+      e.at = -1
     } else if !e.again && e.n > 0 {
       last.wants(f.now - last.open[0].now, e.n)
     }
@@ -1299,6 +1300,7 @@ fn Ctx::last_paint_picture_still(self : Ctx, l : LastPicture) -> Bool {
 fn Ctx::last_paint_again(self : Ctx, last : LastPaint, e : PaintedNode, st : ViewPaintScratch, tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, past : FixedArray[Bool]) -> Bool {
   let over = last.open[last.depth - 1]
   if over.then < 0 ||
+  e.at < 0 ||
   over.moved > 1 ||
   over.shut ||
   (e.set_up > 0 && last.depth - e.set_up <= over.set_anew) ||

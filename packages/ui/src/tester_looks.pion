@@ -213,6 +213,18 @@ let looks_seen_buf_b : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedA
 // invar-process-global: FakeHost / Tester harness state
 let looks_alone_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 // invar-process-global: FakeHost / Tester harness state
+let looks_ref_owner : signals::Ref[Array[Int]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
+let looks_ref_cell_x0 : signals::Ref[Array[Double]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
+let looks_ref_cell_x1 : signals::Ref[Array[Double]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
+let looks_ref_tree_at : signals::Ref[Array[Int]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
+let looks_ref_tree_gen : signals::Ref[Array[Int]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
+let looks_ref_mark : signals::Ref[Array[Int]] = signals::ref_new([])
+// invar-process-global: FakeHost / Tester harness state
 let looks_image_arrived : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: FakeHost / Tester harness state
 let looks_underlay_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
@@ -484,7 +496,7 @@ fn looks_compare(
   then : LooksNodesSnap,
   kind~ : Int,
   trim_occluded~ : Bool,
-) -> Unit {
+) -> Bool {
   let at = t.to_int()
   let kind = if kind == 0 { "built, painted from the last one," } else if kind == 1 { "painted alone" } else { "of its looks alone" }
   // Fast path: when raw instance buffers are float-for-float identical, `looks_seen_into` is deterministic and
@@ -538,6 +550,7 @@ fn looks_compare(
       "the frame at \{at} ms \{kind} has its looks ask for the next \{next(cycling, wake, node_pace_hz, node_full, cycle_paced)}, built whole \{next(looks_own.cycling, looks_own.wake, looks_own.node_pace_hz, looks_own.node_full, looks_own.cycle_paced)}",
     )
   }
+  exact
 }
 
 ///|
@@ -941,7 +954,11 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
     return
   }
   c.flat_from(0)
-  looks_unlooked_let_go()
+  let aside : Array[(view::NodeId, RideKept, Option[ListFlatNote])] = []
+  for id in looks_unlooked {
+    ride_set_aside(id, aside)
+  }
+  looks_unlooked_forget()
   let n = c.ninst
   let need = n * inst_size + 1
   let alone = if looks_alone_buf.v.length() >= need {
@@ -971,6 +988,80 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   let saved_drop_looked = view_drop_looked.v
   let saved_insts_dropped = view_insts_dropped.v
   let saved_cycle_gone = cycle_looks_gone.v
+  let saved_shape_tile_spans = if c.shape_tile_spans.is_empty() { None } else { Some(c.shape_tile_spans.copy()) }
+  let saved_list_heads = if list_heads.is_empty() { None } else { Some(list_heads_lend()) }
+  let saved_node_looks = if node_looks.is_empty() { None } else { Some(node_looks.copy()) }
+  let saved_node_turns = if node_turns.is_empty() { None } else { Some(node_turns.copy()) }
+  let saved_offsets_flat = if offsets_flat.is_empty() { None } else { Some(offsets_flat.copy()) }
+  let saved_tops = if dr.tops.is_empty() { None } else { Some(dr.tops.copy()) }
+  let saved_raised_tops = if dr.raised_tops.is_empty() { None } else { Some(dr.raised_tops.copy()) }
+  let saved_cycle_pass = cycle_pass.v.last
+  let saved_cycle_frame : Option[Array[(Int, CycleLook)]] = if cycle_frame.is_empty() {
+    None
+  } else {
+    let a : Array[(Int, CycleLook)] = []
+    cycle_frame.each(fn(k, v) { a.push((k, v)) })
+    Some(a)
+  }
+  let saved_cycle_tag_sat : Option[Array[(Int, Double)]] = if cycle_tag_sat.is_empty() {
+    None
+  } else {
+    let a : Array[(Int, Double)] = []
+    cycle_tag_sat.each(fn(k, v) { a.push((k, v)) })
+    Some(a)
+  }
+  let saved_spin_begun = spin_frame.begun
+  let saved_spin_keys = if spin_frame.keys.is_empty() { None } else { Some(spin_frame.keys.copy()) }
+  let saved_hd_ways = if head_drive.ways.is_empty() { None } else { Some(head_drive.ways.copy()) }
+  let saved_hd_until = head_drive.until
+  let saved_hd_pathless = head_drive.pathless
+  let saved_hd_others = head_drive.others
+  let saved_paint_wake = paint_base.wake
+  let saved_paint_clock_at = paint_clock_at.v
+  let saved_looks_ok = looks_base.ok
+  let saved_looks_wake = looks_base.wake
+  let saved_looks_wake_by = looks_base.wake_by
+  let saved_cull_bands : Option[Array[ListCullBand]] = if list_cull_bands.is_empty() {
+    None
+  } else {
+    let a : Array[ListCullBand] = []
+    for b in list_cull_bands { a.push(ListCullBand::{ ..b }) }
+    Some(a)
+  }
+  let keep_owners = inst_owners_kept()
+  let saved_painting = inst_owners.painting
+  let saved_tree_painting_at = inst_owners.tree_painting_at
+  let saved_tree_painting_gen = inst_owners.tree_painting_gen
+  let saved_owner = inst_owners.owner
+  let saved_cell_x0 = inst_owners.cell_x0
+  let saved_cell_x1 = inst_owners.cell_x1
+  let saved_tree_at = inst_owners.tree_at
+  let saved_tree_gen = inst_owners.tree_gen
+  let saved_mark = inst_owners.mark
+  if keep_owners {
+    looks_ref_owner.v.clear()
+    looks_ref_cell_x0.v.clear()
+    looks_ref_cell_x1.v.clear()
+    looks_ref_tree_at.v.clear()
+    looks_ref_tree_gen.v.clear()
+    looks_ref_mark.v.clear()
+    inst_owners.owner = looks_ref_owner.v
+    inst_owners.cell_x0 = looks_ref_cell_x0.v
+    inst_owners.cell_x1 = looks_ref_cell_x1.v
+    inst_owners.tree_at = looks_ref_tree_at.v
+    inst_owners.tree_gen = looks_ref_tree_gen.v
+    inst_owners.mark = looks_ref_mark.v
+  }
+  let saved_own_colours = if inst_owners.on && !inst_owners.own_colours.is_empty() {
+    let s = inst_owners.own_colours
+    inst_owners.own_colours = collections::ordered_set_new()
+    Some(s)
+  } else {
+    None
+  }
+  let saved_bones : Option[Array[Int]] = if keep_owners && !bone_insts.is_empty() { Some(bone_insts.to_array()) } else { None }
+  let keep_text_runs = text_runs.on
+  let saved_text_runs : Option[Array[TextRun]] = if keep_text_runs && !text_runs.runs.is_empty() { Some(text_runs.runs.copy()) } else { None }
   frame_hook.v = None
   in_frame_looks_hook.v = None
   paint_phase.v = 0
@@ -989,8 +1080,6 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_ref_pass.v = false
   // (built whole, what it kept drawn from what is there now)
   looks_unlooked_forget()
-  // (what it gathered anew let go of what the frame kept for the host names: never handed it, frame_watch.pion)
-  head_drive_keep_live()
   paint_faults.v.short = saved_text_short
   c.flat_from(0)
   frame_hook.v = hook
@@ -1002,8 +1091,188 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   cycle_looks_gone.v = saved_cycle_gone
   looks_drawn.v = false
   painted_alone.v = false
-  looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, kind=kind, trim_occluded=trim_occluded)
+  let exact = looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, kind=kind, trim_occluded=trim_occluded)
   looks_nodes_snap_keep(c)
+  // Restore the frame's own instances and looks index tables so `t.scene()` and subsequent `looks_frame`
+  // passes observe the production frame rather than the un-occluded reference pass.
+  // When `exact` is true, `c.inst[0..n*inst_size]` and `c.ninst` are already bit-identical to `alone` / `n`.
+  if !exact {
+    if n > 0 {
+      let len = n * inst_size
+      c.ensure_inst(len)
+      alone.blit_to(c.inst, len=len)
+    }
+    c.ninst = n
+  }
+  if !ride_spans.is_empty() {
+    ride_spans.clear()
+  }
+  match saved_shape_tile_spans {
+    Some(s) => {
+      c.shape_tile_spans.clear()
+      c.shape_tile_spans.extend(s)
+    }
+    None => if !c.shape_tile_spans.is_empty() { c.shape_tile_spans.clear() }
+  }
+  match saved_list_heads {
+    Some(s) => {
+      list_heads.clear()
+      for h in s { list_heads.push(h) }
+    }
+    None => if !list_heads.is_empty() { list_heads.clear() }
+  }
+  match saved_node_looks {
+    Some(s) => {
+      node_looks.clear()
+      for h in s { node_looks.push(h) }
+    }
+    None => if !node_looks.is_empty() { node_looks.clear() }
+  }
+  match saved_node_turns {
+    Some(s) => {
+      node_turns.clear()
+      for h in s { node_turns.push(h) }
+    }
+    None => if !node_turns.is_empty() { node_turns.clear() }
+  }
+  match view_app.v {
+    Some(tree) => {
+      tree.turn_fast_clear()
+      for h in node_turns {
+        tree.turn_fast_set(h.id, true)
+      }
+    }
+    None => ()
+  }
+  match saved_cull_bands {
+    Some(s) => {
+      list_cull_bands.clear()
+      for b in s { list_cull_bands.push(b) }
+    }
+    None => if !list_cull_bands.is_empty() { list_cull_bands.clear() }
+  }
+  if keep_owners {
+    looks_ref_owner.v = inst_owners.owner
+    looks_ref_cell_x0.v = inst_owners.cell_x0
+    looks_ref_cell_x1.v = inst_owners.cell_x1
+    looks_ref_tree_at.v = inst_owners.tree_at
+    looks_ref_tree_gen.v = inst_owners.tree_gen
+    looks_ref_mark.v = inst_owners.mark
+    inst_owners.painting = saved_painting
+    inst_owners.tree_painting_at = saved_tree_painting_at
+    inst_owners.tree_painting_gen = saved_tree_painting_gen
+    inst_owners.owner = saved_owner
+    inst_owners.cell_x0 = saved_cell_x0
+    inst_owners.cell_x1 = saved_cell_x1
+    inst_owners.tree_at = saved_tree_at
+    inst_owners.tree_gen = saved_tree_gen
+    inst_owners.mark = saved_mark
+    match saved_own_colours {
+      Some(s) => inst_owners.own_colours = s
+      None => if !inst_owners.own_colours.is_empty() { inst_owners.own_colours.clear() }
+    }
+    bone_insts.clear()
+    match saved_bones {
+      Some(s) => { for k in s { bone_insts.insert(k) } }
+      None => ()
+    }
+  }
+  if keep_text_runs {
+    text_runs.runs.clear()
+    match saved_text_runs {
+      Some(s) => { for r in s { text_runs.runs.push(r) } }
+      None => ()
+    }
+  }
+  match saved_offsets_flat {
+    Some(s) => {
+      offsets_flat.clear()
+      for ob in s { offsets_flat.push(ob) }
+    }
+    None => if !offsets_flat.is_empty() { offsets_flat.clear() }
+  }
+  match saved_tops {
+    Some(s) => {
+      dr.tops.clear()
+      for tp in s { dr.tops.push(tp) }
+    }
+    None => if !dr.tops.is_empty() { dr.tops.clear() }
+  }
+  match saved_raised_tops {
+    Some(s) => {
+      dr.raised_tops.clear()
+      for rt in s { dr.raised_tops.push(rt) }
+    }
+    None => if !dr.raised_tops.is_empty() { dr.raised_tops.clear() }
+  }
+  if cycle_pass.v.last != saved_cycle_pass {
+    cycle_pass.v = CyclePass::{ last: saved_cycle_pass }
+  }
+  match saved_cycle_frame {
+    Some(s) => {
+      cycle_frame.clear()
+      for p in s { cycle_frame.set(p.0, p.1) }
+    }
+    None => if !cycle_frame.is_empty() { cycle_frame.clear() }
+  }
+  match saved_cycle_tag_sat {
+    Some(s) => {
+      cycle_tag_sat.clear()
+      for p in s { cycle_tag_sat.set(p.0, p.1) }
+    }
+    None => if !cycle_tag_sat.is_empty() { cycle_tag_sat.clear() }
+  }
+  spin_frame.begun = saved_spin_begun
+  match saved_spin_keys {
+    Some(s) => {
+      spin_frame.keys.clear()
+      for k in s { spin_frame.keys.push(k) }
+    }
+    None => if !spin_frame.keys.is_empty() { spin_frame.keys.clear() }
+  }
+  match saved_hd_ways {
+    Some(s) => head_drive.ways = s
+    None => if !head_drive.ways.is_empty() { head_drive.ways = [] }
+  }
+  head_drive.until = saved_hd_until
+  head_drive.pathless = saved_hd_pathless
+  head_drive.others = saved_hd_others
+  ride_put_back(aside)
+  // (what the reference pass gathered anew may have let go of a group the frame kept for the host)
+  head_drive_keep_live()
+  paint_base.wake = saved_paint_wake
+  paint_clock_at.v = saved_paint_clock_at
+  looks_base.ok = saved_looks_ok
+  looks_base.wake = saved_looks_wake
+  looks_base.wake_by = saved_looks_wake_by
+  looks_own.wake = wake
+  looks_own.cycling = cycling
+  looks_own.node_pace_hz = node_pace_hz
+  looks_own.node_full = node_full
+  looks_own.cycle_paced = cycle_paced
+  // If the reference pass freed a group referenced by `list_heads` or
+  // `looks_base.spans`, force a clean paint on the next frame instead of replaying a freed group header.
+  let mut stale_group = false
+  if !list_heads.is_empty() {
+    for h in list_heads {
+      if h.loose_moves < 0 && !ride_groups.contains(h.head[12].to_double().to_int()) {
+        stale_group = true
+        break
+      }
+    }
+  }
+  if !stale_group && looks_base.looks {
+    for at in looks_base.spans {
+      let b = at * inst_size
+      if b + 12 < looks_base.inst.length() && looks_base.inst[b + 5] == 13.0f && !ride_groups.contains(looks_base.inst[b + 12].to_double().to_int()) {
+        stale_group = true
+        break
+      }
+    }
+  }
+  if stale_group {
+    looks_base.settled = false
+  }
   match was {
     Some(was) => {
       let now = scroll_said(c)
