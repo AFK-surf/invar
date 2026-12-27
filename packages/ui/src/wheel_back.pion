@@ -125,6 +125,16 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
   }
   s.last = t
   s.last_kind = kind
+  // (a mouse's notch or a wheel with a key held is never a navigation swipe: cancel one under way and stay Theirs for
+  // the rest of this burst so releasing the modifier mid-burst does not restart navigation)
+  if kind == 4 || mods != 0 {
+    if s.sweep == WheelSweep::Back || s.sweep == .Forward {
+      wheel_back_cancel()
+    }
+    s.sx = 0.0
+    s.sweep = .Theirs
+    return false
+  }
   match s.sweep {
     WheelSweep::Back => {
       (s.let_go)()
@@ -176,8 +186,8 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
       }
       if s.sweep == .Still {
         s.sx = 0.0
-        // (a mouse's notch, a key held, or momentum with no fingers before it here: never a swipe)
-        s.sweep = if kind == 4 || kind == 3 || mods != 0 { .Theirs } else { .Deciding }
+        // (momentum with no fingers before it here: never a swipe)
+        s.sweep = if kind == 3 { .Theirs } else { .Deciding }
         if s.sweep == .Theirs {
           return false
         }

@@ -22080,10 +22080,17 @@ void main() {
         // what is held with it, above the phase (ui's wheel_mod_*: a trackpad's pinch comes as ctrl and the wheel, and
         // ctrl with a mouse's wheel is the browser's zoom too: both a pinch, no list scrolls by it)
         const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 | 16 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+        let dx = e.deltaX * k;
+        let dy = e.deltaY * k;
+        // Shift turns a vertical wheel sideways where the browser has not already mapped it (Windows / Linux).
+        if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && dx === 0 && dy !== 0) {
+          dx = dy;
+          dy = 0;
+        }
         if (prewarmPlan) prewarmPlan.wheelUntil = performance.now() + PREWARM_DELAY_MS;
         glyphAheadWheelUntil = performance.now() + GLYPH_AHEAD_WHEEL_MS;
         H.wheelKept = true;
-        cb.wheel(x, y, e.deltaX * k, e.deltaY * k, (e.deltaMode === 1 ? 4 : 0) | (mods << 4));
+        cb.wheel(x, y, dx, dy, (e.deltaMode === 1 ? 4 : 0) | (mods << 4));
         // a pinch the app zoomed nothing by (@hostapi.wheel_kept: a picture, a remote screen) zooms the page
         if (!e.ctrlKey || H.wheelKept) e.preventDefault();
       }, withSignal({ passive: false }, signal));
