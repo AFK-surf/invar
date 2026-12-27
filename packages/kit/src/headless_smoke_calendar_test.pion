@@ -116,7 +116,7 @@ test "kit_headless_calendar_press_picks_arrows_pass_disabled_days_page_down_turn
   sm_assert(t.query(view::Role::GridCell, label="Today, Tuesday, March 10, 2026") is Some(_), "days by their dates, today said so in its name")
   t.set_a11y(true)
   t.draw()
-  sm_assert(t.a11y_dump().contains("GridCell \"Today, Tuesday, March 10, 2026\" current=date"), "today said current: " + t.a11y_dump())
+  sm_assert(t.a11y_dump().contains("GridCell \"Today, Tuesday, March 10, 2026\" unselected current=date"), "today said current: " + t.a11y_dump())
   sm_assert(!t.a11y_dump().contains("GridCell \"Wednesday, March 11, 2026\" current"), "only today")
   // pointer
   t.click(view::Role::GridCell, label="Tuesday, March 17, 2026")

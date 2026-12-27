@@ -1,10 +1,15 @@
 // Regression tests for zero reactive node/link leaks across Tester mount/draw/dispose
 // and dynamic subtree page switching.
 
+//
+// Each counts what it leaves itself: from what an empty Tester leaves of what was there before it. Tests run many to a
+// process, and one before it may have left a computed or a window of its own.
+
 import "signals"
 import "view"
 
 test "signals leak: empty Tester multi-round mount/draw/dispose returns to baseline" {
+  let (was_nodes, was_links) = (signals::live_node_count(), signals::live_link_count())
   // Warm up one round so any one-time module-level lazy globals are settled
   let warm = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=300.0)
   warm.draw()
@@ -12,8 +17,8 @@ test "signals leak: empty Tester multi-round mount/draw/dispose returns to basel
 
   let base_nodes = signals::live_node_count()
   let base_links = signals::live_link_count()
-  debug_assert(base_links == 0, "baseline links after empty Tester dispose: \{base_links}")
-  debug_assert(base_nodes == 0, "baseline nodes after empty Tester dispose: \{base_nodes}")
+  debug_assert(base_links <= was_links, "links left by an empty Tester: \{was_links} -> \{base_links}")
+  debug_assert(base_nodes <= was_nodes, "nodes left by an empty Tester: \{was_nodes} -> \{base_nodes}")
 
   for round in 0..<8 {
     let t = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=300.0)
@@ -22,8 +27,8 @@ test "signals leak: empty Tester multi-round mount/draw/dispose returns to basel
     let n = signals::live_node_count()
     let l = signals::live_link_count()
     debug_assert(
-      l == 0,
-      "empty Tester round \{round}: live_link_count=\{l} (expected 0)",
+      l == base_links,
+      "empty Tester round \{round}: live_link_count=\{l} != base_links=\{base_links}",
     )
     debug_assert(
       n == base_nodes,
@@ -40,7 +45,6 @@ test "signals leak: dynamic subtree page switching and full tree dispose return 
 
   let base_nodes = signals::live_node_count()
   let base_links = signals::live_link_count()
-  debug_assert(base_links == 0, "baseline links must be 0, got \{base_links}")
 
   // Part 1: Repeated dynamic page switching inside a live tree
   let page = signals::signal(0)
@@ -93,8 +97,8 @@ test "signals leak: dynamic subtree page switching and full tree dispose return 
   }
   t.dispose()
   debug_assert(
-    signals::live_link_count() == 0,
-    "after dynamic tree dispose: live_link_count=\{signals::live_link_count()}",
+    signals::live_link_count() == base_links,
+    "after dynamic tree dispose: live_link_count=\{signals::live_link_count()} != base_links=\{base_links}",
   )
   debug_assert(
     signals::live_node_count() == base_nodes,
@@ -128,8 +132,8 @@ test "signals leak: dynamic subtree page switching and full tree dispose return 
     let n = signals::live_node_count()
     let l = signals::live_link_count()
     debug_assert(
-      l == 0,
-      "full tree dispose round \{round}: live_link_count=\{l} (expected 0)",
+      l == base_links,
+      "full tree dispose round \{round}: live_link_count=\{l} != base_links=\{base_links}",
     )
     debug_assert(
       n == base_nodes,
@@ -145,8 +149,6 @@ test "signals leak: secondary window open, draw, close and reset leave zero leak
 
   let base_nodes = signals::live_node_count()
   let base_links = signals::live_link_count()
-  debug_assert(base_links == 0, "baseline links before secondary window test: \{base_links}")
-  debug_assert(base_nodes == 0, "baseline nodes before secondary window test: \{base_nodes}")
 
   let label = signals::signal("init")
   let t = Tester::tree(
@@ -201,16 +203,22 @@ test "signals leak: secondary window open, draw, close and reset leave zero leak
   let after_nodes = signals::live_node_count()
   let after_links = signals::live_link_count()
   debug_assert(
-    after_links == 0,
-    "after Tester::dispose with open secondary window: live_link_count=\{after_links} (expected 0)",
+    after_links == base_links,
+    "after Tester::dispose with open secondary window: live_link_count=\{after_links} != base_links=\{base_links}",
   )
   debug_assert(
-    after_nodes == 0,
-    "after Tester::dispose with open secondary window: live_node_count=\{after_nodes} (expected 0)",
+    after_nodes == base_nodes,
+    "after Tester::dispose with open secondary window: live_node_count=\{after_nodes} != base_nodes=\{base_nodes}",
   )
 }
 
 test "signals leak: closing a secondary window with a painted reveal snapshot leaves zero leaked watches" {
+  let warm = Tester::tree(fn(_root : view::View) { () }, w=200.0, h=120.0, windows_beside=true)
+  warm.draw()
+  warm.dispose()
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
   let dark = signals::signal(false)
   let t = Tester::tree(
     fn(root : view::View) {
@@ -243,11 +251,11 @@ test "signals leak: closing a secondary window with a painted reveal snapshot le
   window_close_here(wid)
   t.dispose()
   debug_assert(
-    signals::live_link_count() == 0,
-    "after secondary reveal close: live_link_count=\{signals::live_link_count()} (expected 0)",
+    signals::live_link_count() == base_links,
+    "after secondary reveal close: live_link_count=\{signals::live_link_count()} != base_links=\{base_links}",
   )
   debug_assert(
-    signals::live_node_count() == 0,
-    "after secondary reveal close: live_node_count=\{signals::live_node_count()} (expected 0)",
+    signals::live_node_count() == base_nodes,
+    "after secondary reveal close: live_node_count=\{signals::live_node_count()} != base_nodes=\{base_nodes}",
   )
 }

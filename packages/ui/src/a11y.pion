@@ -31,10 +31,13 @@ import "view"
 //   N  node  role  flags  x  y  w  h  label  value  description  low  at  high  actions  widget  kids
 //
 // `node` its number, its own from one update to the next (0: the view itself, holding the rest); `role` the Role's
-// name; `flags` letters: c checkable (C checked, M mixed), e expandable (E expanded), s selected, p pressable (P
-// pressed), d disabled, m modal, v one of no use of its own (it says nothing: the node what a column scrolls is held in,
-// told so that what it holds is placed in it and moves with it as it scrolls; never shown as an element: what it holds
-// is its holder's); where it is (points) from where its holder is, its size; its range (a slider's, a progress bar's)
+// name; `flags` letters: c checkable (C checked, M mixed), e expandable (E expanded), s selected, u one that can be
+// selected and is not, p pressable (P pressed), d disabled, m modal, v one of no use of its own (it says nothing: the
+// node what a column scrolls is held in, told so that what it holds is placed in it and moves with it as it scrolls;
+// never shown as an element: what it holds is its holder's), i invalid, r required, o only to be read, b busy, n several
+// of what it holds may be selected, x it lies across, y it stands, l and a number its level, k and two numbers split by
+// a slash which one of how many it is (`k3/5000`; 0 not known); a host passes over a letter it does not read; where it
+// is (points) from where its holder is, its size; its range (a slider's, a progress bar's)
 // or three empty fields; `actions` letters: a activate, i increment, d decrement, e expand, c collapse, x dismiss, f
 // focus, t words put in it (set text: `{"action": "set_text", "text": words}` asked); `widget` the id its actions are
 // asked of (0 none); `kids` the numbers of what it holds in their order, split by commas. Then, each only where it or
@@ -705,8 +708,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     }
     num[k] = n
     let (x, y, w, h) = s.rect
-    let flags = a11y_flags(s.check, s.expanded, s.selected, s.pressed, s.disabled, s.modal)
-    let (ctrl_id, act_id, role_desc, current, haspopup) = match (view_app.v, tree_said_ids.get(s.id)) {
+    let (ctrl_id, act_id, role_desc, current, haspopup, more) = match (view_app.v, tree_said_ids.get(s.id)) {
       (Some(vtree), Some(nid)) =>
       match vtree.said_of(nid) {
         Some(sd) => {
@@ -717,12 +719,14 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
             sd.role_description,
             a11y_current(sd.current),
             a11y_haspopup(sd.haspopup),
+            a11y_said_flags(sd),
           )
         }
-        Option::None => (0, 0, "", "", "")
+        Option::None => (0, 0, "", "", "", "")
       }
-      _ => (0, 0, "", "", "")
+      _ => (0, 0, "", "", "", "")
     }
+    let flags = a11y_flags(s.check, s.expanded, s.selected, s.pressed, s.disabled, s.modal) + more
     a11y_write_int(sb, n)
     sb.write_char(a11y_sep_char)
     a11y_write_int(sb, parent)
@@ -758,7 +762,7 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
 
 ///|
 fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : Option[Bool], pressed : Option[Bool], disabled : Bool, modal : Bool) -> String {
-  if check is Option::None && expanded is Option::None && selected != Some(true) && pressed is Option::None && !disabled && !modal {
+  if check is Option::None && expanded is Option::None && selected is Option::None && pressed is Option::None && !disabled && !modal {
     return ""
   }
   let sb = StringBuilder()
@@ -773,8 +777,10 @@ fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : O
     Some(false) => sb.write_string("e")
     Option::None => ()
   }
-  if selected == Some(true) {
-    sb.write_string("s")
+  match selected {
+    Some(true) => sb.write_string("s")
+    Some(false) => sb.write_string("u")
+    Option::None => ()
   }
   match pressed {
     Some(true) => sb.write_string("pP")
@@ -786,6 +792,40 @@ fn a11y_flags(check : Option[view::Check], expanded : Option[Bool], selected : O
   }
   if modal {
     sb.write_string("m")
+  }
+  sb.to_string()
+}
+
+///|
+/// What else a node says of itself as flags (the file's head): "" where it says none of it, as most do.
+fn a11y_said_flags(s : view::Said) -> String {
+  let (at, of) = s.place.unwrap_or((0, 0))
+  if !(s.invalid || s.required || s.read_only || s.busy || s.multiple || s.vertical is Some(_) || s.level > 0 || at > 0) {
+    return ""
+  }
+  let sb = StringBuilder()
+  if s.invalid { sb.write_string("i") }
+  if s.required { sb.write_string("r") }
+  if s.read_only { sb.write_string("o") }
+  if s.busy { sb.write_string("b") }
+  if s.multiple { sb.write_string("n") }
+  match s.vertical {
+    Some(true) => sb.write_string("y")
+    Some(false) => sb.write_string("x")
+    Option::None => ()
+  }
+  if s.level > 0 { sb.write_string("l\{s.level}") }
+  if at > 0 { sb.write_string("k\{at}/\{if of >= at { of } else { 0 }}") }
+  sb.to_string()
+}
+
+///|
+/// What stands after `letter` in `flags`: a level, a place (`3/5000`); "" none.
+fn a11y_flag_number(flags : String, letter : Char) -> String {
+  let sb = StringBuilder()
+  let mut on = false
+  for _, ch in utf16::scalars(flags) {
+    if on && ((ch >= '0' && ch <= '9') || ch == '/') { sb.write_char(ch) } else { on = ch == letter }
   }
   sb.to_string()
 }
@@ -1366,7 +1406,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         A11yNode::{
           id: n,
           role: (s.role).to_string(),
-          flags: a11y_flags(s.check, s.expanded, s.selected, s.pressed, e.disabled, false),
+          flags: a11y_flags(s.check, s.expanded, s.selected, s.pressed, e.disabled, false) + a11y_said_flags(s),
           x: a11y_at(x - holder_at.0),
           y: a11y_at(y - holder_at.1),
           w: a11y_at(w),
@@ -1791,6 +1831,8 @@ fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : I
     }
     if f.contains("s") {
       sb_cap_2.write_string(" selected")
+    } else if f.contains("u") {
+      sb_cap_2.write_string(" unselected")
     }
     if n.role_description != "" {
       sb_cap_2.write_string(" roledescription=\{utf16::escape(n.role_description)}")
@@ -1804,6 +1846,13 @@ fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : I
     match n.range {
       Some((lo, v, hi)) => sb_cap_2.write_string(" range=\{lo.to_string()}..\{hi.to_string()}@\{v.to_string()}")
       Option::None => ()
+    }
+    for one in [("i", " invalid"), ("r", " required"), ("o", " read-only"), ("b", " busy"), ("n", " multiple"), ("x", " horizontal"), ("y", " vertical")] {
+      if f.contains(one.0) { sb_cap_2.write_string(one.1) }
+    }
+    for one in [('l', " level="), ('k', " place=")] {
+      let n = a11y_flag_number(f, one.0)
+      if n != "" { sb_cap_2.write_string(one.1 + n) }
     }
     if f.contains("d") {
       sb_cap_2.write_string(" disabled")

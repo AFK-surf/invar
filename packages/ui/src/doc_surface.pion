@@ -1140,7 +1140,7 @@ pub fn doc_surface(
       Some(s) => (surface.model.block_text)(s.focus.block)
       Option::None => ""
     }
-    Some(view::said(.TextField, label=label(), value=cur_val, actions=[.SetText("")]))
+    Some(view::said(.TextField, label=label(), value=cur_val, actions=[.SetText("")], read_only=read_only()))
   }))
   .on_press(fn() { doc_surface_tapped(surface) })
   .on_menu(fn(m) { doc_surface_right_clicked(surface, m.wx, m.wy) })
