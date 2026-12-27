@@ -2662,10 +2662,18 @@ test "gives_down: closing or switching out last list inside by_room still correc
     })
     tree.frame(360.0, 600.0, now=0.0)
     tree.event(16.0, fn() { k.set(0.8) })
-    if seen.view("hdr") is Some(t) && t.live() is Some(n) {
-      let sample = tree.measured_height_of(n.flex, 180.0)
-      gvd_check(gvd_near(sample, 230.0), "indirect=\{indirect} outside sample=\{sample}")
+    guard seen.view("hdr") is Some(t) && t.live() is Some(n) && seen.view("open") is Some(open_v) && !seen.lists.is_empty() else {
+      panic("missing hdr/open/list fixture")
     }
+    let (list_v, _, _) = seen.lists[0]
+    let before_lists = seen.lists.length()
+    let sample = tree.measured_height_of(n.flex, 180.0)
+    // With a live animating list holding a computed `come_rest`, outside queries preserve the placed branch
+    // (keeping node identity and scroll state intact) until actual placement commits the new width.
+    gvd_check(
+      gvd_near(sample, 130.0) && open_v.alive() && list_v.alive() && seen.lists.length() == before_lists,
+      "indirect=\{indirect} outside sample=\{sample} alive=\{open_v.alive()}/\{list_v.alive()} lists=\{before_lists}->\{seen.lists.length()}",
+    )
     tree.frame(360.0, 600.0, now=16.0)
     tree.frame(180.0, 600.0, now=32.0)
     let after_y = match seen.view("after") { Some(v) => v.rect().1; None => -1.0 }
@@ -2718,13 +2726,13 @@ test "gives_down: closing or switching out last list inside by_room still correc
 }
 
 ///|
-fn gvd_build_chain(p : View, d : Int, use_room : Bool) -> Unit {
+fn gvd_build_chain(p : View, d : Int, use_room : Bool, seen : GvdSeen) -> Unit {
   if d > 1 {
-    p.box(fn(b : View) { gvd_build_chain(b, d - 1, use_room) }) |> ignore
+    p.box(fn(b : View) { gvd_build_chain(b, d - 1, use_room, seen) }) |> ignore
     return
   }
   let add = fn(x : View) {
-    x.box(fn(b : View) { b.width(55.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+    seen.set("leaf", x.box(fn(b : View) { b.width(55.0).height(20.0).rigid().ground(gvd_ink) |> ignore }))
   }
   if use_room { p.by_room(fn(v : View, _ : Room) { add(v) }) |> ignore } else { p.scroll_box(add) |> ignore }
 }
@@ -2732,22 +2740,225 @@ fn gvd_build_chain(p : View, d : Int, use_room : Bool) -> Unit {
 ///|
 test "gives_down: 12-deep keeps_held column over scroll_box or by_room stays linear in flex misses" {
   for use_room in [false, true] {
+    let seen = GvdSeen::new()
     let tree = Tree::new(fn(root : View) {
       root.row(true)
-      root.box(fn(q : View) {
+      seen.set("col", root.box(fn(q : View) {
         q.fill().keeps_held(true)
-        gvd_build_chain(q, 12, use_room)
-      }) |> ignore
+        gvd_build_chain(q, 12, use_room, seen)
+      }))
     })
     let s0 = flex::counters[0]
     tree.frame(160.0, 100.0, now=0.0)
     let s1 = flex::counters[0]
+    guard seen.view("col") is Some(col) && seen.view("leaf") is Some(leaf) else { panic("chain fixture") }
+    let w1 = col.rect().2
+    let h1 = col.rect().3
+    let lw1 = leaf.rect().2
+    let lh1 = leaf.rect().3
     tree.frame(164.0, 100.0, now=16.0)
     let s2 = flex::counters[0]
+    let w2 = col.rect().2
+    let h2 = col.rect().3
     gvd_check(
-      s1 - s0 < 128 && s2 - s1 < 128,
-      "deep keeps_held use_room=\{use_room}: first=\{s1 - s0} resize=\{s2 - s1}",
+      s1 - s0 < 128 && s2 - s1 < 128 &&
+      gvd_near(w1, 160.0) && gvd_near(h1, 100.0) &&
+      gvd_near(w2, 164.0) && gvd_near(h2, 100.0) &&
+      gvd_near(lw1, 55.0) && gvd_near(lh1, 20.0),
+      "deep keeps_held use_room=\{use_room}: first=\{s1 - s0} resize=\{s2 - s1} col=\{w1}x\{h1}->\{w2}x\{h2} leaf=\{lw1}x\{lh1}",
     )
     tree.dispose()
   }
+}
+
+///|
+test "gives_down: y_in_held before first frame never poisons subsequent width_in, height_in or placement" {
+  for to_side in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      seen.set("row", root.box(fn(row : View) {
+        row.row(true)
+        seen.set("col", row.box(fn(p : View) {
+          p.fill().keeps_held(true)
+          p.by_room(fn(x : View, _ : Room) {
+            x.box(fn(v : View) { v.width(310.0).height(20.0).rigid().ground(gvd_ink) |> ignore }) |> ignore
+          }) |> ignore
+        }))
+        seen.set("side", row.box(fn(q : View) {
+          q.fill().min_width(0.0)
+          q.by_room(fn(x : View, r : Room) {
+            seen.set("text", x.box(fn(v : View) {
+              v.height(fn() { Some(if r.width() < 200.0 { 80.0 } else { 30.0 }) }).rigid().ground(gvd_ink) |> ignore
+            }))
+          }) |> ignore
+        }))
+      }))
+    })
+    guard seen.view("row") is Some(row) && seen.view("col") is Some(p) && seen.view("side") is Some(q) else {
+      panic("adjacent fixture")
+    }
+    tree.y_in_held(row.at, if to_side { q.at } else { p.at }, 400.0) |> ignore
+    let est_w = tree.width_in(q.at, row.at, 400.0)
+    let est_h = tree.height_in(q.at, 0, 400.0)
+    tree.frame(400.0, 300.0, now=0.0)
+    let actual_w = q.rect().2
+    let actual_h = seen.tall("text")
+    let after_w = tree.width_in(q.at, row.at, 400.0)
+    let after_h = tree.height_in(q.at, 0, 400.0)
+    gvd_check(
+      gvd_near(est_w, 90.0) && gvd_near(est_h, 80.0) &&
+      gvd_near(actual_w, 90.0) && gvd_near(actual_h, 80.0) &&
+      gvd_near(after_w, 90.0) && gvd_near(after_h, 80.0) &&
+      gvd_near(p.rect().2, 310.0),
+      "to_side=\{to_side}: est=\{est_w}x\{est_h} placed=\{actual_w}x\{actual_h} after=\{after_w}x\{after_h} primary=\{p.rect().2}",
+    )
+    tree.dispose()
+  }
+}
+
+///|
+test "gives_down: outside queries preserve live keeps=false list identity and scroll offset" {
+  // 1. rest_height_now / grows_now outside tree.event on a 360pt column whose 400pt trial crosses pick(380)
+  for action in ["rest", "grows"] {
+    let seen = GvdSeen::new()
+    let clock = signals::ref_new(0.0)
+    let on = signals::signal(false)
+    let tree = Tree::new(fn(root : View) {
+      root.transitions_only()
+      root.row(true)
+      root.box(fn(col : View) {
+        col.grow(1.0)
+        col.box(fn(x : View) { x.width(120.0).height(40.0) |> ignore }) |> ignore
+        col.by_room(fn(x : View, r : Room) {
+          x.show(fn() { on.get() }, fn(v : View) { gvd_block(v, 30.0) })
+          x.pick(fn() { r.width() < 380.0 }, fn(q : View, narrow : Bool) {
+            gvd_block(q, if narrow { 30.0 } else { 230.0 })
+            if narrow {
+              q.box(fn(b : View) {
+                b.height(100.0).rigid().clips(true)
+                gvd_block(b, 20.0)
+                b.box(fn(o : View) { o.opens(0.9).clips(true); gvd_list(o, seen, "list", 20) }) |> ignore
+              }) |> ignore
+            }
+          }, keeps=false, at_once=true, contents=true)
+        }) |> ignore
+      }) |> ignore
+      root.box(fn(b : View) { b.width(40.0).height(20.0) |> ignore }) |> ignore
+    }, time=fn() { clock.v })
+    tree.frame(400.0, 600.0, now=0.0)
+    clock.v = 1000.0
+    tree.frame(400.0, 600.0, now=clock.v)
+    tree.event(clock.v, fn() { transition(fn() { on.set(true) }) })
+    tree.frame(400.0, 600.0, now=clock.v)
+    clock.v = 1032.0
+    tree.frame(400.0, 600.0, now=clock.v)
+    let (list, s, _) = seen.lists[seen.lists.length() - 1]
+    s.put(320.0)
+    let before = s.at(tree)
+    let count0 = seen.lists.length()
+    if action == "rest" { tree.root().rest_height_now() |> ignore } else { tree.root().grows_now() |> ignore }
+    let alive_after = list.alive()
+    let now_scroll = seen.lists[seen.lists.length() - 1].1.at(tree)
+    clock.v = 1048.0
+    tree.frame(400.0, 600.0, now=clock.v)
+    let next_scroll = seen.lists[seen.lists.length() - 1].1.at(tree)
+    gvd_check(
+      gvd_near(before, 320.0) && alive_after && list.alive() &&
+      seen.lists.length() == count0 && gvd_near(now_scroll, 320.0) && gvd_near(next_scroll, 320.0),
+      "action=\{action}: alive=\{alive_after}/\{list.alive()} lists=\{count0}->\{seen.lists.length()} scroll=\{before}/\{now_scroll}/\{next_scroll}",
+    )
+    tree.dispose()
+  }
+  // 2. Direct measured_height_of / y_in_held across a width breakpoint also keeps live list & scroll intact
+  for use_path in [false, true] {
+    let seen = GvdSeen::new()
+    let tree = Tree::new(fn(root : View) {
+      seen.set("hdr", root.by_room(fn(x : View, r : Room) {
+        x.pick(fn() { r.width() >= 250.0 }, fn(q : View, wide : Bool) {
+          gvd_block(q, if wide { 30.0 } else { 230.0 })
+          if wide {
+            q.box(fn(b : View) {
+              b.height(100.0).rigid().clips(true)
+              gvd_block(b, 20.0)
+              b.box(fn(o : View) { o.opens(0.9).clips(true); gvd_list(o, seen, "list", 20) }) |> ignore
+            }) |> ignore
+          }
+        }, keeps=false, at_once=true, contents=true)
+      }))
+      seen.set("after", root.box(fn(v : View) { v.height(50.0).rigid().ground(gvd_ink) |> ignore }))
+    })
+    tree.frame(360.0, 600.0, now=0.0)
+    let (list, s, _) = seen.lists[0]
+    s.put(320.0)
+    tree.frame(360.0, 600.0, now=16.0)
+    guard seen.view("hdr") is Some(hdr) else { panic("hdr") }
+    if use_path {
+      tree.y_in_held(hdr.at, list.at, 180.0) |> ignore
+    } else {
+      tree.measured_height_of(tree.nodes[hdr.at].flex, 180.0) |> ignore
+    }
+    let alive_after = list.alive()
+    tree.frame(360.0, 600.0, now=32.0)
+    gvd_check(
+      alive_after && list.alive() && seen.lists.length() == 1 && gvd_near(s.at(tree), 320.0),
+      "use_path=\{use_path}: alive=\{alive_after}/\{list.alive()} lists=\{seen.lists.length()} scroll=\{s.at(tree)}",
+    )
+    tree.dispose()
+  }
+}
+
+///|
+test "gives_down: rest_ancestors stays clean on unrelated branch switches and updates on share_taken_out" {
+  // 1. Unrelated pick branch switches across 128 rooms do not repeatedly dirty rest_ancestors
+  for keeps in [false, true] {
+    let mut repeated = 0
+    let mut prev_dirty = false
+    let tree = Tree::new(fn(root : View) {
+      for _ in 0..<128 {
+        root.box(fn(b : View) { b.opens(0.5) |> ignore }) |> ignore
+      }
+      for _ in 0..<128 {
+        root.by_room(fn(x : View, r : Room) {
+          x.pick(fn() {
+            let wide = r.width() >= 250.0
+            if !wide && !flex::performing() && x.tree.room_watching && !x.tree.rest_ancestors_dirty && prev_dirty {
+              repeated += 1
+            }
+            wide
+          }, fn(b : View, wide : Bool) {
+            if !wide && !flex::performing() && x.tree.room_watching {
+              prev_dirty = x.tree.rest_ancestors_dirty
+            }
+            gvd_block(b, if wide { 1.0 } else { 2.0 })
+          }, keeps=keeps, at_once=true, contents=true)
+        }) |> ignore
+      }
+    })
+    tree.frame(360.0, 3000.0, now=0.0)
+    tree.frame(180.0, 3000.0, now=16.0)
+    gvd_check(repeated == 0, "unrelated pick switches dirtied rest_ancestors: keeps=\{keeps} repeated=\{repeated}")
+    tree.dispose()
+  }
+  // 2. share_taken_out + take_in updates rest_ancestors accurately
+  let seen = GvdSeen::new()
+  let tree = Tree::new(fn(root : View) {
+    seen.set("hdr", root.by_room(fn(x : View, _ : Room) {
+      x.box(fn(b : View) {
+        b.height(100.0).rigid().clips(true)
+        gvd_block(b, 20.0)
+        seen.set("open", b.box(fn(o : View) { o.opens(0.9).clips(true); gvd_list(o, seen, "list", 8) }))
+      }) |> ignore
+    }))
+    seen.set("other", root.box(fn(v : View) { v.height(100.0).rigid() |> ignore }))
+  })
+  tree.frame(360.0, 600.0, now=0.0)
+  guard seen.view("hdr") is Some(h) && seen.view("open") is Some(o) && seen.view("other") is Some(p) else {
+    panic("share fixture")
+  }
+  gvd_check(tree.has_rest_within(h.at) && !tree.has_rest_within(p.at), "initial rest_ancestors")
+  tree.share_taken_out(o.at)
+  gvd_check(!tree.has_rest_within(h.at), "after share_taken_out")
+  p.take_in(o)
+  gvd_check(!tree.has_rest_within(h.at) && tree.has_rest_within(p.at), "after take_in")
+  tree.dispose()
 }

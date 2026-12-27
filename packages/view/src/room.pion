@@ -93,17 +93,17 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         return (0.0, 0.0)
       }
       // Even an Exactly width (or height) can be speculative. Keep the placed branch while
-      // it owns pointer capture, focus, or (during a watched layout) a computed non-NaN
-      // `come_rest`: restoring the room cannot restore a discarded input target or a newly
-      // computed `come_rest` on a recreated `keeps=false` branch. Only placement can commit
-      // the new room here; when a blocked probe is followed by a real content change during
-      // placement, queue a same-frame retry via `room_probes` regardless of `on_ways` state.
+      // it owns pointer capture, focus, or a computed non-NaN `come_rest`: restoring the room
+      // cannot restore a discarded input target, scroll position, or newly computed `come_rest`
+      // on a recreated `keeps=false` branch. Only placement can commit the new room here; when
+      // a blocked probe is followed by a real content change during placement, queue a
+      // same-frame retry via `room_probes` regardless of `on_ways` state.
       if !performing && placed.width >= 0.0 && (w != placed.width || (hm is .Exactly && placed.height != Some(h))) {
         if tree.held is Some(id) && tree.alive_id(id) && tree.under_node(id.at, x.at) {
           placed.blocked_probe = true
           return (0.0, 0.0)
         }
-        if tree.is_focus_within(x.at) || (tree.room_watching && tree.has_rest_within(x.at)) {
+        if tree.is_focus_within(x.at) || tree.has_rest_within(x.at) {
           placed.blocked_probe = true
           return (0.0, 0.0)
         }
@@ -451,9 +451,21 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
 
 ///|
 /// Mark the cached set of ancestors holding a live non-NaN `come_rest` target stale whenever
-/// `on_ways`, `come_rest`, or node parent links change.
+/// `on_ways` or `come_rest` changes.
 fn Tree::invalidate_rest_ancestors(self : Tree) -> Unit {
   self.rest_ancestors_dirty = true
+}
+
+///|
+/// Mark `rest_ancestors` stale when a parent link changes at `at`, only if `at` itself carries
+/// or lies above a tracked non-NaN `come_rest` target. Because `has_rest_within` walks upward to
+/// `parent() == -1` regardless of root attachment, `rest_ancestors` includes detached/parked
+/// subtrees too, so checking `contains(at)` handles both detach and re-attach in O(1) without
+/// forcing full rebuilds when unrelated `pick` branches switch.
+fn Tree::invalidate_rest_ancestors_at(self : Tree, at : Int) -> Unit {
+  if !self.rest_ancestors_dirty && self.rest_ancestors_any && self.rest_ancestors.contains(at) {
+    self.rest_ancestors_dirty = true
+  }
 }
 
 ///|

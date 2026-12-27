@@ -76,3 +76,8 @@ Limits:
 - A statically half-open `View::opens(share)` box (e.g. `0.85..0.99`) inside a column or row that itself shrinks
   against a competing shrinkable sibling can still clip its list's tail slightly while held at that partial share,
   because its partial height is computed against its open rest height while the parent shrinks by its partial content.
+- While a `View::by_room` subtree holds a live animating list with a computed `come_rest`, non-placement outside
+  queries at a hypothetical width (`Tree::measured_height_of`, `Tree::y_in_held`, `Room::tall`, `View::rest_height_now`,
+  `View::grows_now`) keep the currently placed branch rather than re-evaluating the room at the hypothetical width so
+  live node identity, scroll position, focus, and pointer capture stay intact. Actual placement frames still commit the
+  new room width and settle the outer height on the same frame.

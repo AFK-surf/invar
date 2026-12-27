@@ -15,6 +15,22 @@ let pools : Array[Pool] = []
 // Boxes held by size computations across recursion and measure callbacks.
 let size_boxes : Array[Box] = []
 
+// Call-local memo entry for non-placement sizes that depended on an unbounded-width `CACHE_ROOM` measure.
+// Never written to persistent `node.cache` or `pre_slab`; discarded on scope exit or any room content change.
+struct UndefMemoEntry {
+  node : Node
+  kw : Double
+  kh : Double
+  aw : Double
+  ah : Double
+  cb_w : Double
+  cb_h : Double
+  w : Double
+  h : Double
+}
+
+let empty_undef_memo : Array[UndefMemoEntry] = []
+
 // Call-local scratch state for one node visited inside `probe_kids_at`. Never mutates the live `Node` or `Style`.
 struct ProbeNode {
   node : Node
@@ -53,8 +69,8 @@ struct LayoutState {
   mut measure_capped_hit : Bool
   mut room_undef_seen : Bool
   mut room_changed_hit : Bool
-  mut track_room_undef : Bool
-  room_undef_nodes : Array[Node]
+  mut undef_memo : Array[UndefMemoEntry]
+  mut undef_memo_epoch : Int
   mut reusing : Bool
   mut pre_enabled : Bool
   mut pre_big_now : Bool
@@ -109,8 +125,8 @@ let ls : LayoutState = LayoutState::{
   measure_capped_hit: false,
   room_undef_seen: false,
   room_changed_hit: false,
-  track_room_undef: false,
-  room_undef_nodes: [],
+  undef_memo: empty_undef_memo,
+  undef_memo_epoch: 0,
   reusing: false,
   pre_enabled: true,
   pre_big_now: false,
