@@ -339,13 +339,13 @@ fn d94_expand_ref(
         }
       }
       if grew {
-        settle(parts)
+        d.scratch.settle(parts)
         break
       }
     }
   }
   let most_area = whole_share * w * h
-  if parts_area(parts) > most_area {
+  if d.scratch.parts_area(parts) > most_area {
     return ([(0.0, 0.0, -1.0, -1.0)], log)
   }
   let out : Array[(Double, Double, Double, Double)] = []

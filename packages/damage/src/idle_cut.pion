@@ -4,9 +4,6 @@
 // An edge of a cut that is not where it was has to lie clear of the unit in both frames; one that comes to the unit has
 // to be the same in both.
 
-/// As far as the unit asked reaches, uncut (idle_cuts, Damage::idle_head_cut).
-let idle_reach : Rect = Rect::none()
-
 /// Which of the square cut's edges (its four numbers at `at` of `a`) come to `r`: bits 0 to 3, in their order.
 fn square_cut_meets(a : FixedArray[Float], at : Int, r : Rect) -> Int {
   let mut meets = 0
@@ -116,7 +113,7 @@ unsafe fn cuts_differ(pa : Ptr, pb : Ptr) -> Int {
 /// (pair_diff), are drawn the same all the same: what differs is only the cuts they are under, and both frames' take the
 /// same of them. Of boxes, glyphs, shadows, pictures and lines, unturned (one turned is cut in its own frame). Drawn by
 /// a header that moves both by `dx`, `dy`, with the bits `m` of both.
-fn idle_cuts(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int, diff : Int, m~ : Int = 0, dx~ : Double = 0.0, dy~ : Double = 0.0) -> Bool {
+fn Scratch::idle_cuts(self : Scratch, a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int, diff : Int, m~ : Int = 0, dx~ : Double = 0.0, dy~ : Double = 0.0) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
   let kind = b[ob + 5]
@@ -129,7 +126,7 @@ fn idle_cuts(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int, d
   if differ == 0 || differ >= 8 || (differ >= 4 && (cuts_out(a, oa) || cuts_out(b, ob))) {
     return false
   }
-  let r = idle_reach
+  let r = self.idle_reach
   r.clear()
   reach(b, kb, r, cut=false)
   if r.empty() {
@@ -170,7 +167,7 @@ fn Damage::idle_head_cut(self : Damage, a : FixedArray[Float], ka : Int, b : Fix
   if diff != 16 || a[oa + 5] != f13 || b[ob + 5] != f13 || !nums_same(a, oa, b, ob, 20, inst_size) {
     return false
   }
-  let r = idle_reach
+  let r = self.scratch.idle_reach
   r.clear()
   self.reach_walk(b[ob + 12].to_int(), span_of(b, kb), b[ob].to_double(), b[ob + 1].to_double(), false, 0.0, 0.0, 0.0, 0.0, 0, r, false)
   let cut_a = head_cuts(a, oa)

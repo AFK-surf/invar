@@ -22,14 +22,14 @@ fn mt_most(a : Array[Int64], b : Array[Int64]) -> Int {
 }
 
 /// How many pairs `a` and `b` matched make: each unit of either told once, in its order, each pair of one hash, those
-/// alone in runs as long as they go.
-fn mt_pairs(a : Array[Int64], b : Array[Int64], label : String) -> Int {
+/// alone in runs as long as they go. (`s`: what the matching works in, whatever one before left there)
+fn mt_pairs(s : Scratch, a : Array[Int64], b : Array[Int64], label : String) -> Int {
   let mut i = 0
   let mut j = 0
   let mut pairs = 0
   // (told last: 0 a pair, 1 those of `a` alone, 2 those of `b`)
   let mut last = 0
-  match_runs(a, b, fn(x, y, n) {
+  s.match_runs(a, b, fn(x, y, n) {
     mt_check(x == -1 || x == i, label + ": each of the one run once, in order")
     mt_check(y == -1 || y == j, label + ": each of the other once, in order")
     mt_check(n > 0 && (x >= 0 || y >= 0), label + ": one at least")
@@ -55,6 +55,7 @@ test "match: every unit told once, in the order of both, as many paired as can b
     s = s * 6364136223846793005L + 1442695040888963407L
     ((s >> 33) & 0x7FFFFFFFL).to_int() % n
   }
+  let rooms = Scratch::new()
   for round in 0..<200 {
     // (a run, some of it gone, some moved within it, new ones put in)
     let a : Array[Int64] = []
@@ -74,20 +75,20 @@ test "match: every unit told once, in the order of both, as many paired as can b
       }
     }
     let label = "round " + round.to_string()
-    mt_check(mt_pairs(a, b, label) == mt_most(a, b), label + ": as many as can be")
+    mt_check(mt_pairs(rooms, a, b, label) == mt_most(a, b), label + ": as many as can be")
   }
-  mt_check(mt_pairs([], [], "none") == 0, "none of either")
-  mt_check(mt_pairs([1L, 2L], [], "gone") == 0, "all gone")
-  mt_check(mt_pairs([], [1L, 2L], "come") == 0, "all new")
+  mt_check(mt_pairs(rooms, [], [], "none") == 0, "none of either")
+  mt_check(mt_pairs(rooms, [1L, 2L], [], "gone") == 0, "all gone")
+  mt_check(mt_pairs(rooms, [], [1L, 2L], "come") == 0, "all new")
   // (alike in many places: the first of the one with the first of the other)
-  mt_check(mt_pairs([5L, 5L, 5L, 9L], [5L, 9L, 5L], "alike") == 2, "alike in many places")
+  mt_check(mt_pairs(rooms, [5L, 5L, 5L, 9L], [5L, 9L, 5L], "alike") == 2, "alike in many places")
 }
 
 test "match: asked no further than it is told to go" {
   let a : Array[Int64] = [1L, 2L, 3L]
   let b : Array[Int64] = [4L, 5L]
   let mut told = 0
-  match_runs(a, b, fn(_, _, _) {
+  Scratch::new().match_runs(a, b, fn(_, _, _) {
     told += 1
     false
   })

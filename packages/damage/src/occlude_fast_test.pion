@@ -558,7 +558,7 @@ test "occlude fast: frames with layers and without one after another leave nothi
   let _ = f.put(0.0, 0.0, 200.0, 200.0, 0)
   let open = (f.done(), f.count())
   let _ = ofz_occlude(d, open)
-  debug_assert(occ_walk.depth == 1, "left open by the frame")
+  debug_assert(d.scratch.occ_walk.depth == 1, "left open by the frame")
   let scene = ofz_scene_list(0.0)
   let got = ofz_occlude(d, scene)
   let fresh = Damage::new()

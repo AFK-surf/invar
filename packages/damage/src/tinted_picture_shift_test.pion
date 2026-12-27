@@ -58,7 +58,7 @@ fn tp_box(y : Double, tone : Double) -> FixedArray[Float] {
 }
 
 fn tp_info(a : FixedArray[Float]) -> GroupInfo {
-  group_info(a, 1, moves=FixedArray::make(1, 15))
+  Scratch::new().group_info(a, 1, moves=FixedArray::make(1, 15))
 }
 
 test "tinted picture shift: a template-tinted or ringed picture is no live part, a framed or streamed one is" {

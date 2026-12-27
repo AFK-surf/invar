@@ -789,7 +789,7 @@ test "scroll_shift: a capture touching only an edge strip gets its own part" {
   d.tell(true)
   d.close_captures(parts, orders, [glass], [(2, 4)], window)
   debug_assert(parts.length() == 2 && parts[1].holds(glass) && orders[1] == 2, "one separate capture")
-  debug_assert(parts_area(parts) < 0.1 * window.area(), "edge stays narrow")
+  debug_assert(d.scratch.parts_area(parts) < 0.1 * window.area(), "edge stays narrow")
   orders[1] = 5
   d.close_captures(parts, orders, [glass], [(2, 4)], window)
   debug_assert(parts.length() == 2 && orders[1] == 2, "reuse the covering part at the earliest draw")

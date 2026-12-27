@@ -14,17 +14,18 @@ struct MatchScratch {
   back : Array[Int]
 }
 
-// kept across runs: rooms of the matching, filled anew each time it is asked, which nothing it calls does again
-let match_scratch : MatchScratch = MatchScratch::{ after: FixedArray::make(0, 0), of_a: [], of_b: [], tails: [], back: [] }
+fn MatchScratch::new() -> MatchScratch {
+  MatchScratch::{ after: FixedArray::make(0, 0), of_a: [], of_b: [], tails: [], back: [] }
+}
 
 /// The units of hashes `a` and of hashes `b` matched, told to `each` in the order of both by where they are in either and
 /// how many: so many of `a` alone (their first, -1), so many of `b` alone (-1, their first), or one pair of one hash;
 /// until `each` answers false.
-fn match_runs(a : Array[Int64], b : Array[Int64], each : (Int, Int, Int) -> Bool) -> Unit {
+fn Scratch::match_runs(self : Scratch, a : Array[Int64], b : Array[Int64], each : (Int, Int, Int) -> Bool) -> Unit {
   let n_a = a.length()
   let n_b = b.length()
-  let scratch = match_scratch
-  let (keys, vals, gen, stamp, mask) = own_ht_begin(n_b)
+  let scratch = self.matching
+  let (keys, vals, gen, stamp, mask) = self.list.own_ht_begin(n_b)
   if scratch.after.length() < n_b {
     scratch.after = FixedArray::make(n_b * 2, -1)
   }

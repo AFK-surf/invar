@@ -9,25 +9,6 @@ let cover_least : Double = 0.125
 /// How far past the window's edge, in points, a glyph must lie wholly before it is left out (Damage::occlude).
 let glyph_off_pad : Double = 2.0
 
-// kept across runs: non-reentrant scratch rects cleared at entry of Damage::occlude / Damage::occlude_moved
-let occ_all : Rect = Rect::none()
-let occ_r : Rect = Rect::none()
-
-// kept across runs: non-reentrant scratch arrays overwritten by cross_into / meet_into
-let occ_box : FixedArray[Double] = FixedArray::make(8, 0.0)
-let occ_clip : FixedArray[Double] = FixedArray::make(8, 0.0)
-let occ_res : FixedArray[Double] = FixedArray::make(8, 0.0)
-let occ_cand : FixedArray[Double] = FixedArray::make(20, 0.0)
-let occ_order : FixedArray[Int] = FixedArray::make(4, 0)
-// kept across runs: non-reentrant scratch buffers for cover subtraction (at most cover_most * 4 pieces)
-let occ_sub : FixedArray[Double] = FixedArray::make(cover_most * 4 * 4, 0.0)
-let occ_sub_area : FixedArray[Double] = FixedArray::make(cover_most * 4, 0.0)
-let occ_glass : Rect = Rect::none()
-// kept across runs: non-reentrant layer walk, its fields set at entry of Damage::occlude
-let occ_walk : LayerWalk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
-// kept across runs: which glass needs the glass before it, cleared at entry of Damage::occlude
-let occ_needs : CaptureNeeds = CaptureNeeds::new()
-
 /// Minimum visible side (points) and area (sq points) for a cover fragment kept after glass subtraction.
 let cover_frag_min_side : Double = 4.0
 let cover_frag_min_area : Double = 64.0
@@ -87,9 +68,9 @@ pub fn Damage::occlude(
   // frosted donor and the liquid glass after it reaches a box grown past the window by that glass's margin. Before
   // any glass nothing reads it: what glass captures is the window's pixels)
   let mut glass_met = false
-  let needs = occ_needs
+  let needs = self.scratch.occ_needs
   needs.clear()
-  let walk = occ_walk
+  let walk = self.scratch.occ_walk
   walk.depth = 0
   walk.lens_end = 0
   walk.floor = 0
@@ -160,7 +141,7 @@ pub fn Damage::occlude(
         layered_at[at] = is_layered
         if !is_layered && glyphs_off && !glass_met && !reads && self.hideable(inst, k, 13) &&
         !self.group_has(gid, 0, group_shape | group_ink) {
-          let rr = occ_r
+          let rr = self.scratch.occ_r
           rr.clear()
           self.reach_of(inst, k, rr)
           rr.clip_window(w, h)
@@ -218,9 +199,9 @@ pub fn Damage::occlude(
   let mut inked_above = false
   // (the glass shown met last needs the glass before it: that one stays, and nothing between the two is a cover)
   let mut needed = false
-  let all = occ_all
+  let all = self.scratch.occ_all
   all.clear()
-  let r = occ_r
+  let r = self.scratch.occ_r
   r.clear()
   let mut u = last
   while u >= 0 {
@@ -265,7 +246,7 @@ pub fn Damage::occlude(
         if kind == 13 && !r.empty() && !inked_above {
           let gid = inst[o + 12].to_int()
           if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
-            let exposed = occ_glass
+            let exposed = self.scratch.occ_glass
             exposed_bounds(inst, o, self.covers, covers, w, h, exposed)
             if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 {
               hidden[u] = true
@@ -307,7 +288,7 @@ pub fn Damage::occlude(
       }
     } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 92L) }) < f0) {
       if covers > 0 {
-        let g = occ_glass
+        let g = self.scratch.occ_glass
         g.clear()
         if glass_capture_box(inst, k, g) {
           if !g.empty() && g.x0 < all.x1 && all.x0 < g.x1 && g.y0 < all.y1 && all.y0 < g.y1 {
@@ -399,7 +380,7 @@ pub fn Damage::occlude_moved(
   let mut flipped = false
   let hidden = self.hidden
   let head_said = self.head_said
-  let r = occ_r
+  let r = self.scratch.occ_r
   r.clear()
   for k in moved {
     guard k >= 0 && k < count else { return None }
@@ -432,7 +413,7 @@ pub fn Damage::occlude_moved(
             if covered_in(self.replay, n, r) {
               hide = true
             } else if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
-              let exposed = occ_glass
+              let exposed = self.scratch.occ_glass
               exposed_bounds(inst, k * inst_size, self.replay, n, w, h, exposed)
               if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 || ((exposed.x0 > r.x0 || exposed.y0 > r.y0 || exposed.x1 < r.x1 || exposed.y1 < r.y1) && span_of(inst, k) >= 8) {
                 return None
@@ -843,8 +824,8 @@ fn Damage::cover_sub(self : Damage, n : Int, g : Rect, w : Double, h : Double) -
   if !hit {
     return n
   }
-  let sub = occ_sub
-  let areas = occ_sub_area
+  let sub = self.scratch.occ_sub
+  let areas = self.scratch.occ_sub_area
   let mut m = 0
   for j in 0..<n {
     let o = j * 4
@@ -1206,7 +1187,7 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
   let ay = a[o + 1].to_double()
   let border = if a[o + 6] > f0 && a[o + 15] != f1 { a[o + 6].to_double() } else { 0.0 }
   cross_into(
-    occ_box,
+    self.scratch.occ_box,
     ax + border,
     ay + border,
     ax + aw - border,
@@ -1220,21 +1201,21 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
     h,
   )
   // (its square cut, hard; then its first rounded shape, whole, where it has one: 60-63, its corners 24-27)
-  cross_into(occ_clip, a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
-  meet_into(occ_res, occ_box, occ_clip)
+  cross_into(self.scratch.occ_clip, a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
+  self.scratch.meet_into(self.scratch.occ_res, self.scratch.occ_box, self.scratch.occ_clip)
   // A negative outer radius is an exclusion clip: the hole cannot cover anything.
   if a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0 {
     return n
   }
-  let cores = occ_res
+  let cores = self.scratch.occ_res
   for pass in 0..<2 {
     let radii = o + (if pass == 0 { 24 } else { 44 })
     if a[radii] > f0 || a[radii + 1] > f0 || a[radii + 2] > f0 || a[radii + 3] > f0 {
       let box = o + (if pass == 0 { 60 } else { 40 })
-      cross_into(occ_clip, a[box].to_double(), a[box + 1].to_double(), a[box + 2].to_double(), a[box + 3].to_double(),
+      cross_into(self.scratch.occ_clip, a[box].to_double(), a[box + 1].to_double(), a[box + 2].to_double(), a[box + 3].to_double(),
         a[radii].to_double(), a[radii + 1].to_double(), a[radii + 2].to_double(), a[radii + 3].to_double(), reach_pad, w, h)
       // meet_into finishes all intersections in occ_cand before writing the result.
-      meet_into(cores, cores, occ_clip)
+      self.scratch.meet_into(cores, cores, self.scratch.occ_clip)
     }
   }
   let mut n = n
@@ -1368,9 +1349,9 @@ fn cross_into(
 /// Where two crosses `a` and `b` (`8` doubles each) meet, written into `out[0..8]` as the largest two intersections.
 /// Replicates the exact 2-pass selection-sort swap order (`i = 0, 1`) of the original 4-element `meet` so equal-area
 /// ties select the exact same cover pair bit-for-bit.
-fn meet_into(out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Double]) -> Unit {
-  let c = occ_cand
-  let order = occ_order
+fn Scratch::meet_into(self : Scratch, out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Double]) -> Unit {
+  let c = self.occ_cand
+  let order = self.occ_order
   for p in 0..<4 {
     let ai = (p >> 1) * 4
     let bi = (p & 1) * 4

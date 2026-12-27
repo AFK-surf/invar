@@ -103,10 +103,9 @@ struct MoveTally {
   mut last : Int
 }
 
-// kept across runs: rooms of the search, filled anew each time it is asked, which nothing it calls does again
-let move_tally : MoveTally = MoveTally::{ x: [], y: [], votes: [], all: 0, last: 0 }
-let movers_was : Movers = Movers::new()
-let movers_now : Movers = Movers::new()
+fn MoveTally::new() -> MoveTally {
+  MoveTally::{ x: [], y: [], votes: [], all: 0, last: 0 }
+}
 
 fn MoveTally::begin(self : MoveTally) -> Unit {
   self.x.clear()
@@ -158,12 +157,12 @@ fn MoveTally::most(self : MoveTally) -> Int {
 
 /// How far most of the kept frame's `was` moved to be this frame's `now`, by whole pixels of the window at `scale`: None
 /// where they stay, or no one move is most of them.
-fn moved_most(was : Movers, now : Movers, scale : Double, exact : Bool) -> Option[(Int, Int)] {
+fn Scratch::moved_most(self : Scratch, was : Movers, now : Movers, scale : Double, exact : Bool) -> Option[(Int, Int)] {
   let n = was.at.length()
-  let tally = move_tally
+  let tally = self.move_tally
   tally.begin()
   // (which of `was`, twice over, and 1 for it with the two before it; -1: more than one so)
-  let (keys, vals, gen, stamp, mask) = own_ht_begin(2 * n)
+  let (keys, vals, gen, stamp, mask) = self.list.own_ht_begin(2 * n)
   for i in 0..<n {
     for three in 0..<2 {
       if three == 1 && i < 2 { continue }
@@ -231,22 +230,18 @@ fn unit_weight(a : FixedArray[Float], k : Int) -> Int {
 
 /// Those of `was` and of `now` that are one unit moved by `win_x`, `win_y` pixels, as far as the look of each says: `each`
 /// told which both are, in the order of both.
-fn moved_by(was : Movers, now : Movers, win_x : Int, win_y : Int, scale : Double, exact : Bool, each : (Int, Int) -> Unit) -> Unit {
-  let ha = moved_ha
-  let hb = moved_hb
+fn Scratch::moved_by(self : Scratch, was : Movers, now : Movers, win_x : Int, win_y : Int, scale : Double, exact : Bool, each : (Int, Int) -> Unit) -> Unit {
+  let ha = self.moved_ha
+  let hb = self.moved_hb
   was.places_into(ha, win_x, win_y, scale)
   now.places_into(hb, 0, 0, scale)
-  match_runs(ha, hb, fn(i, j, _) {
+  self.match_runs(ha, hb, fn(i, j, _) {
     if i >= 0 && j >= 0 && px_moved(was.x[i], now.x[j], scale, exact) == win_x && px_moved(was.y[i], now.y[j], scale, exact) == win_y {
       each(was.at[i], now.at[j])
     }
     true
   })
 }
-
-// kept across runs: rooms of moved_by, filled anew each time it is asked
-let moved_ha : Array[Int64] = []
-let moved_hb : Array[Int64] = []
 
 /// What units each asked with the one in its place say of how they moved (Damage::moved_in_place).
 enum InPlace {
@@ -263,8 +258,8 @@ enum InPlace {
 /// all alike apart, and hashes none.
 fn Damage::moved_in_place(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], ks : Array[Int], held : Array[Int], scale : Double, exact : Bool) -> InPlace {
   let dirty_tids = self.dirty_tids
-  let said = list_scratch.pair_key
-  let tally = move_tally
+  let said = self.scratch.list.pair_key
+  let tally = self.scratch.move_tally
   tally.begin()
   let mut asked = 0
   let mut parted = 0
@@ -319,27 +314,27 @@ fn Damage::moved_in_place(self : Damage, prev : FixedArray[Float], inst : FixedA
 }
 
 /// Units `olds` of the kept frame `prev` and `news` of `inst`, most of which moved as one: how far, by whole pixels, and
-/// which (`list_scratch`'s `run_old` and `run_new`, in the order of both), each the same but for where it is
+/// which (ListScratch's `run_old` and `run_new`, in the order of both), each the same but for where it is
 /// (span_alike). None where under a quarter moved so. `same_n`: as many units in both frames, each asked with the one in
 /// its place first; those alike elsewhere (rows come and gone as many as before) where under three quarters so moved.
 fn Damage::moved_as_one(self : Damage, prev : FixedArray[Float], olds : Array[Int], inst : FixedArray[Float], news : Array[Int], scale : Double, exact : Bool, same_n : Bool) -> Option[(Int, Int)] {
-  let held = list_scratch.pair_new
+  let held = self.scratch.list.pair_new
   let in_place = if same_n { self.moved_in_place(prev, inst, news, held, scale, exact) } else { Unsaid }
   if in_place is Parted {
     return None
   }
-  let run_old = list_scratch.run_old
-  let run_new = list_scratch.run_new
+  let run_old = self.scratch.list.run_old
+  let run_new = self.scratch.list.run_new
   let mut few = 0
   if !(in_place is Moved(_, _, true)) {
-    let was = movers_was
-    let now = movers_now
+    let was = self.scratch.movers_was
+    let now = self.scratch.movers_now
     self.span_movers(was, prev, olds, scale, exact)
     self.span_movers(now, inst, news, scale, exact)
     few = if was.at.length() < now.at.length() { was.at.length() } else { now.at.length() }
-    if moved_most(was, now, scale, exact) is Some((x, y)) {
+    if self.scratch.moved_most(was, now, scale, exact) is Some((x, y)) {
       let dirty_tids = self.dirty_tids
-      moved_by(was, now, x, y, scale, exact, fn(i, j) {
+      self.scratch.moved_by(was, now, x, y, scale, exact, fn(i, j) {
         if span_alike(prev, i, inst, j, exact, dirty_tids) {
           run_old.push(i)
           run_new.push(j)

@@ -279,7 +279,7 @@ test "perf88: group_info inlined kind 0 (plain, tail, rotated) matches reach" {
   inst[b3 + 32] = 0.7
   inst[b3 + 33] = 20.0
   inst[b3 + 34] = 95.0
-  let info = group_info(inst, 4)
+  let info = Scratch::new().group_info(inst, 4)
   let ref_rect = Rect::none()
   for k in 0..<4 {
     reach(inst, k, ref_rect, cut=false)

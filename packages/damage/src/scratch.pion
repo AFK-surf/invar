@@ -1,0 +1,139 @@
+// What a Damage works in as it compares a frame and leaves out of it what cannot be seen: rooms made once and kept, so
+// that a frame allocates none of them, each cleared or filled anew by what starts to work in it, which nothing it calls
+// does again. A Damage's own: two of them write nothing in common, and nothing of the module is written.
+
+struct Scratch {
+  /// Where a unit was and where it is, cleared before each use, and the window (Damage::moved, Damage::changed).
+  dmg_was : Rect
+  dmg_now : Rect
+  dmg_win : Rect
+  /// What Damage::changed, emptying them as it starts, has drawn again and not yet put among the parts: where the units
+  /// were and where they are (Damage::run_add).
+  run_was : PartRun
+  run_now : PartRun
+  /// No parts known (Damage::next and Damage::moved given none): read alone, never written.
+  empty_known : Array[(Double, Double, Double, Double)]
+  /// No lens (Scratch::lens_spans): read alone, never written.
+  no_lens_spans : Array[(Int, Int)]
+  /// The ids of the groups Damage::reach_walk is in, as Damage::each_group's path.
+  reach_path : FixedArray[Int]
+  /// The edges and the order Scratch::parts_area sweeps the parts in, where they are no more than `compact_at`.
+  area_edges : FixedArray[Double]
+  area_by_y : FixedArray[Int]
+  /// What a group holds none of (Scratch::group_info): shared only while empty, never written.
+  empty_group_rect : Rect
+  empty_fixed_rot : Array[FixedPivotRot]
+  empty_group_rects : Array[Rect]
+  empty_group_items : Array[GroupItem]
+  empty_group_ats : Array[GroupAt]
+  empty_group_covers : Array[GroupCover]
+  empty_group_moves : FixedArray[Int]
+  /// The ids of the groups a walk is in: Damage::group_same_walk's, Damage::walk_info's and a shift's of what it does not
+  /// carry (Damage::shift_child_repaintable).
+  same_path : FixedArray[Int]
+  walk_path : FixedArray[Int]
+  shift_path_arr : FixedArray[Int]
+  /// As far as the unit asked reaches, uncut (Scratch::idle_cuts, Damage::idle_head_cut).
+  idle_reach : Rect
+  /// No rows kept (OwnSide::of): read alone, never written.
+  own_no_kept : FixedArray[Bool]
+  /// Two reaches of a list's own, live together: only copies of them go on to what is drawn again (Scratch::own_redraw,
+  /// Scratch::own_left).
+  own_was : Rect
+  own_now : Rect
+  /// One pair's two instances as their headers draw them, and its corners and fades (Damage::own_carried).
+  own_one_was : FixedArray[Float]
+  own_one_now : FixedArray[Float]
+  own_one_keep : ShiftKeep
+  list : ListScratch
+  matching : MatchScratch
+  /// Damage::occlude's and Damage::occlude_moved's reach of all and of one, and what glass leaves of a cover.
+  occ_all : Rect
+  occ_r : Rect
+  occ_glass : Rect
+  /// The two crosses and where they meet (cross_into, Scratch::meet_into).
+  occ_box : FixedArray[Double]
+  occ_clip : FixedArray[Double]
+  occ_res : FixedArray[Double]
+  occ_cand : FixedArray[Double]
+  occ_order : FixedArray[Int]
+  /// The pieces a cover is cut into, at most four of each, and their areas.
+  occ_sub : FixedArray[Double]
+  occ_sub_area : FixedArray[Double]
+  /// The layers open and the glass that needs the glass before it, set as Damage::occlude starts.
+  occ_walk : LayerWalk
+  occ_needs : CaptureNeeds
+  /// What is drawn over a shift reaches so far (Damage::shift_reach clears it): only clipped copies go on.
+  overlay_reach : Rect
+  /// The parts the bounds of moving cuts draw again, merged to tell their area (Damage::span_find_cut).
+  span_more_parts : Array[Rect]
+  span_more_orders : Array[Int]
+  /// One unit's corners and fades, set back for each unit a span's shift asks (Damage::span_find).
+  span_unit_keep : ShiftKeep
+  /// The units that differ (Damage::changed): of the kept frame alone, and of this one or, of as many in both, of either.
+  span_olds : Array[Int]
+  span_news : Array[Int]
+  /// How far most of what differs moved, of the kept frame's and of this one's (Scratch::moved_most, Scratch::moved_by).
+  move_tally : MoveTally
+  movers_was : Movers
+  movers_now : Movers
+  moved_ha : Array[Int64]
+  moved_hb : Array[Int64]
+}
+
+fn Scratch::new() -> Scratch {
+  Scratch::{
+    dmg_was: Rect::none(),
+    dmg_now: Rect::none(),
+    dmg_win: Rect::none(),
+    run_was: PartRun::{ box: Rect::none(), area: 0.0, at: 0 },
+    run_now: PartRun::{ box: Rect::none(), area: 0.0, at: 0 },
+    empty_known: [],
+    no_lens_spans: [],
+    reach_path: FixedArray::make(group_depth, 0),
+    area_edges: FixedArray::make(2 * compact_at, 0.0),
+    area_by_y: FixedArray::make(compact_at, 0),
+    empty_group_rect: Rect::none(),
+    empty_fixed_rot: [],
+    empty_group_rects: [],
+    empty_group_items: [],
+    empty_group_ats: [],
+    empty_group_covers: [],
+    empty_group_moves: FixedArray::make(0, 0),
+    same_path: FixedArray::make(group_depth, 0),
+    walk_path: FixedArray::make(group_depth, 0),
+    shift_path_arr: FixedArray::make(group_depth, 0),
+    idle_reach: Rect::none(),
+    own_no_kept: FixedArray::make(0, false),
+    own_was: Rect::none(),
+    own_now: Rect::none(),
+    own_one_was: FixedArray::make(inst_size, f0),
+    own_one_now: FixedArray::make(inst_size, f0),
+    own_one_keep: ShiftKeep::new(),
+    list: ListScratch::new(),
+    matching: MatchScratch::new(),
+    occ_all: Rect::none(),
+    occ_r: Rect::none(),
+    occ_glass: Rect::none(),
+    occ_box: FixedArray::make(8, 0.0),
+    occ_clip: FixedArray::make(8, 0.0),
+    occ_res: FixedArray::make(8, 0.0),
+    occ_cand: FixedArray::make(20, 0.0),
+    occ_order: FixedArray::make(4, 0),
+    occ_sub: FixedArray::make(cover_most * 4 * 4, 0.0),
+    occ_sub_area: FixedArray::make(cover_most * 4, 0.0),
+    occ_walk: LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false },
+    occ_needs: CaptureNeeds::new(),
+    overlay_reach: Rect::none(),
+    span_more_parts: [],
+    span_more_orders: [],
+    span_unit_keep: ShiftKeep::new(),
+    span_olds: [],
+    span_news: [],
+    move_tally: MoveTally::new(),
+    movers_was: Movers::new(),
+    movers_now: Movers::new(),
+    moved_ha: [],
+    moved_hb: [],
+  }
+}

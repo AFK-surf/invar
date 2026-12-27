@@ -2,7 +2,9 @@
 // pixel k where `k + 0.5 < qpx(clip)` (`>` on the far side), qpx the edge in pixels quantized to a 64th (shift_q64)
 // wherever they quantize it, `clip * u_scale` elsewhere, where the division bound (shift_clip_edge_exact) still holds.
 
-let seh_scales : Array[Double] = [1.0, 2.0, 2.75, 3.0, 3.25, 3.5]
+fn seh_scales() -> Array[Double] {
+  [1.0, 2.0, 2.75, 3.0, 3.25, 3.5]
+}
 
 fn seh_check(ok : Bool, msg : String) -> Unit {
   if !ok { halt::saying(msg, loc="scroll_shift_exact_hard_test.pion") }
@@ -50,7 +52,7 @@ fn seh_kept(j : Int, c : Float, scale : Double, far~ : Bool = false) -> Int {
 }
 
 test "scroll_shift exact hard: edges within the 0.05 px band but clear of the division bound shift" {
-  for scale in seh_scales {
+  for scale in seh_scales() {
     for k in [-1201, -38, 0, 7, 423, 1999] {
       // (dyadic offsets: Float32-exact at 1x and 2x, so the header's whole-pixel move adds no drift)
       for d in [0.03125, 0.0078125, 0.0009765625, 0.0001220703125, -0.0001220703125, -0.0009765625, -0.0078125, -0.03125] {
@@ -81,7 +83,7 @@ test "scroll_shift exact hard: edges within the 0.05 px band but clear of the di
 
 test "scroll_shift exact hard: quantized edges on a middle or within 8 ulp of it shift where the 64ths move with it" {
   let mut on_middle = 0
-  for scale in seh_scales {
+  for scale in seh_scales() {
     for k in [-1677, -769, -1, 0, 11, 16, 423, 2499] {
       for p in [1.0, 3.0, 13.0, -13.0, 40.0] {
         let mid_old = seh_at(k.to_double() + 0.5, scale)
@@ -155,7 +157,7 @@ test "scroll_shift exact hard: shift_q64 quantizes as every host rounds it, or n
   seh_check(shift_q64(Float::from_double(131073.0 + 1.0 / 64.0), 1.0) == shift_q64_split, "odd 64ths at 2^23")
   seh_check(shift_q64(Float::from_double(131073.0 + 1.0 / 32.0), 1.0) == 8388674.0, "even 64ths at 2^23")
   let mut said = 0
-  for scale in seh_scales {
+  for scale in seh_scales() {
     let mut k = -50000
     while k < 50000 {
       for n in [0, 1, -1, 7, -7, 300, -300] {
@@ -179,7 +181,7 @@ test "scroll_shift exact hard: non-finite edges and products never shift" {
   let nan = Float::from_bits(0x7fc00000)
   let inf = Float::from_bits(0x7f800000)
   let big = Float::from_bits(0x7f7fffff)
-  for scale in seh_scales {
+  for scale in seh_scales() {
     let ok = seh_at(423.51, scale)
     for bad in [nan, inf, -inf] {
       seh_check(!seh_fits(bad, ok, scale, 13.0) && !seh_fits(ok, bad, scale, 13.0) && !seh_fits(bad, bad, scale, 0.0), "non-finite edge at \{scale}")
@@ -192,7 +194,7 @@ test "scroll_shift exact hard: non-finite edges and products never shift" {
 test "scroll_shift exact hard: accepted edges keep the same pixels however the hosts round their 64ths" {
   let mut accepted = 0
   let mut in_band = 0
-  for scale in seh_scales {
+  for scale in seh_scales() {
     let mut k = -2101
     while k < 4200 {
       let mid = seh_at(k.to_double() + 0.5, scale)

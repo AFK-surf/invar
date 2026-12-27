@@ -105,7 +105,7 @@ fn span_pop_fits(a : FixedArray[Float], layer : SpanBlur, clean : Rect, r : Rect
 fn span_blur_fits(
   prev : FixedArray[Float], a : SpanBlur, inst : FixedArray[Float], b : SpanBlur,
   window : Rect, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool,
-  dirty_tids : Map[Int, Bool],
+  dirty_tids : Map[Int, Bool], keep : ShiftKeep,
 ) -> Bool {
   let n = a.end - a.start
   if n <= 1 || n != b.end - b.start || a.after - a.first != n - 1 || b.after != a.after ||
@@ -150,7 +150,6 @@ fn span_blur_fits(
       reach(inst, j, s, cut=true)
       if !span_sample_fits(r, before, dx, dy, 1.0 / scale) || !span_sample_fits(s, after, dx, dy, 1.0 / scale) { return false }
     }
-    let keep = span_unit_keep
     if !span_loose_fits(prev, i, inst, j, scope_box, dx, dy, dx_px, dy_px, scale, exact, keep) ||
     !keep.clean.holds(scope_box) { return false }
     for e in 0..<4 {
@@ -190,7 +189,7 @@ fn Damage::span_blur_left(self : Damage, a : FixedArray[Float], layer : SpanBlur
     }
     self.reach_of(a, i, r, old~)
     if old {
-      glass_put(list_scratch.glass, a, i)
+      glass_put(self.scratch.list.glass, a, i)
     }
   }
   if !r.empty() { r.add(r.x0 - m, r.y0 - m, r.x1 + m, r.y1 + m) }

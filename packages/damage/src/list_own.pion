@@ -22,8 +22,6 @@ struct OwnSide {
   carried : Array[Int]
 }
 
-let own_no_kept : FixedArray[Bool] = FixedArray::make(0, false)
-
 /// The own instances of `g` as `at` draws them, rows `kept` of its rows kept, those that show in its clip within `window`
 /// (one whose edges meet shows the pixels whose middle is on them).
 fn OwnSide::of(g : GroupInfo, at : GroupAt, kept : FixedArray[Bool], window : Rect) -> OwnSide {
@@ -118,7 +116,7 @@ fn Damage::own_same(self : Damage, was : OwnSide, i : Int, now : OwnSide, j : In
     return false
   }
   let diff = same_pair_diff(was.inst, i, now.inst, j)
-  diff < 0 || idle_cuts(was.inst, i, now.inst, j, diff, m~, dx=was.at.dx, dy=was.at.dy)
+  diff < 0 || self.scratch.idle_cuts(was.inst, i, now.inst, j, diff, m~, dx=was.at.dx, dy=was.at.dy)
 }
 
 /// What differs of those that show of `was` and of `now`, their headers drawing both alike (own_still), put in the
@@ -148,7 +146,7 @@ fn Damage::own_match(self : Damage, was : OwnSide, now : OwnSide) -> Unit {
     let j = b[p]
     hb.push(hash_with(inst_hash(now.inst, j), two_ints(now.bucket(j), now.bits(j))))
   }
-  match_runs(ha, hb, fn(i, j, n) {
+  self.scratch.match_runs(ha, hb, fn(i, j, n) {
     if i < 0 || j < 0 || !self.own_same(was, a[head + i], now, b[head + j]) {
       for q in 0..<n {
         was.differ.push(if i < 0 { -1 } else { a[head + i + q] })
@@ -161,9 +159,9 @@ fn Damage::own_match(self : Damage, was : OwnSide, now : OwnSide) -> Unit {
 
 /// What Damage::own_match told of `was` and `now` drawn again, where it was and where it is, added to `more` (each at
 /// `order`).
-fn own_redraw(was : OwnSide, now : OwnSide, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
-  let r = own_was
-  let n = own_now
+fn Scratch::own_redraw(self : Scratch, was : OwnSide, now : OwnSide, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
+  let r = self.own_was
+  let n = self.own_now
   for q in 0..<was.differ.length() {
     r.clear()
     n.clear()
@@ -186,10 +184,6 @@ fn own_seen_reach(side : OwnSide, i : Int, into : Rect) -> Unit {
     own_inst_reach(side.inst, i, side.bits(i), side.at, into)
   }
 }
-
-// The two reaches are live together. Only copies escape to the damage list.
-let own_was : Rect = Rect::none()
-let own_now : Rect = Rect::none()
 
 /// `r` cut to `window` added to `more`, at `order`: joined to the last put there where the two make one part.
 fn put_own(
@@ -294,7 +288,7 @@ fn Damage::own_diff(
     let was = OwnSide::of(g_old, h_old, kept_old, window)
     let now = OwnSide::of(g_new, h_new, kept_new, window)
     self.own_match(was, now)
-    own_redraw(was, now, window, more, more_at, order)
+    self.scratch.own_redraw(was, now, window, more, more_at, order)
     return
   }
   let r = Rect::none()
@@ -341,10 +335,10 @@ fn Damage::leaf_row_diff_try(
   if g_o.heads.length() > 0 || g_n.heads.length() > 0 || !own_told(g_o, ro, 0) || !own_told(g_n, rn, 0) {
     return false
   }
-  let was = OwnSide::of(g_o, ro, own_no_kept, window)
-  let now = OwnSide::of(g_n, rn, own_no_kept, window)
+  let was = OwnSide::of(g_o, ro, self.scratch.own_no_kept, window)
+  let now = OwnSide::of(g_n, rn, self.scratch.own_no_kept, window)
   self.own_match(was, now)
-  own_redraw(was, now, window, more, more_at, order)
+  self.scratch.own_redraw(was, now, window, more, more_at, order)
   true
 }
 
@@ -388,22 +382,20 @@ fn Damage::own_carried(
   keep : ShiftKeep,
 ) -> Unit {
   let dirty_tids = self.dirty_tids
-  moved_by(movers_was, movers_now, win_x, win_y, scale, exact, fn(i, j) {
-    let (a, ka) = own_drawn(was, i, prev, k, own_one_was)
-    let (b, kb) = own_drawn(now, j, inst, k, own_one_now)
+  let one_was = self.scratch.own_one_was
+  let one_now = self.scratch.own_one_now
+  let one_keep = self.scratch.own_one_keep
+  self.scratch.moved_by(self.scratch.movers_was, self.scratch.movers_now, win_x, win_y, scale, exact, fn(i, j) {
+    let (a, ka) = own_drawn(was, i, prev, k, one_was)
+    let (b, kb) = own_drawn(now, j, inst, k, one_now)
     if span_alike(a, ka, b, kb, exact, dirty_tids) &&
-    span_loose_fits(a, ka, b, kb, clean, dx, dy, dx_px, dy_px, scale, exact, own_one_keep) {
+    span_loose_fits(a, ka, b, kb, clean, dx, dy, dx_px, dy_px, scale, exact, one_keep) {
       was.carried.push(i)
       now.carried.push(j)
-      keep.take(own_one_keep)
+      keep.take(one_keep)
     }
   })
 }
-
-// One pair's two instances as their headers draw them, and its corners and fades (span_loose_fits sets it back).
-let own_one_was : FixedArray[Float] = FixedArray::make(inst_size, f0)
-let own_one_now : FixedArray[Float] = FixedArray::make(inst_size, f0)
-let own_one_keep : ShiftKeep = ShiftKeep::new()
 
 /// Instance `i` of `side` as its header, unit `k` of `heads`, draws it, and its place in what is given: where it is, the
 /// header neither moving nor cutting it, else put in `room` (raw_inst_out).
@@ -424,9 +416,9 @@ fn own_drawn(side : OwnSide, i : Int, heads : FixedArray[Float], k : Int, room :
 /// it to and where it was outside the pixels moved (`old`, list_moved_from), or where it is (list_now_at); those of them
 /// near each other in order told as one, so a row's glyphs make one part and rows far apart (the clip's top and foot) stay
 /// apart.
-fn own_left(side : OwnSide, old : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
-  let pending = own_was
-  let r = own_now
+fn Scratch::own_left(self : Scratch, side : OwnSide, old : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
+  let pending = self.own_was
+  let r = self.own_now
   let carried = side.carried
   let mut c = 0
   pending.clear()

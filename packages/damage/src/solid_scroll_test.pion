@@ -125,9 +125,11 @@ test "solid scroll: small scale, long sheet and invalid positions" {
   b[1] = -10.0
   let _ = paper_next(d, a)
   debug_assert(rects_eq(paper_next(d, b), [(0.0, 0.0, 380.0, reach_pad)]), "retain top edge")
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: 380.0, y1: 723.0 }
+  debug_assert(paper_pair(a, b, 0, window), "two places of one sheet")
   for i in 0..<2 {
     let bad = copy_frame(a)
     bad[i] = (0.0 / 0.0).to_float()
-    debug_assert(!paper_pair(a, bad, 0) && !paper_pair(bad, a, 0), "NaN coordinate")
+    debug_assert(!paper_pair(a, bad, 0, window) && !paper_pair(bad, a, 0, window), "NaN coordinate")
   }
 }

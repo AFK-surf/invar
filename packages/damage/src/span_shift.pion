@@ -415,16 +415,16 @@ fn span_fade_clear(a : FixedArray[Float], at : Int, f : Int, clean : Rect) -> Un
 /// `order` where none).
 fn Damage::span_change(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k : Int, diff : Int, under : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, order : Int) -> Unit {
   if under && k_old >= 0 {
-    let r = dmg_was
+    let r = self.scratch.dmg_was
     r.clear()
     self.reach_of(prev, k_old, r, old=true)
     if r.meets(clean) {
       list_moved_from(r, clean, dx, dy, window, self.scratch_shift_more, self.scratch_shift_more_at, if k >= 0 { k } else { order })
     }
   }
-  list_scratch.chg_old.push(k_old)
-  list_scratch.chg_new.push(k)
-  list_scratch.chg_diff.push(diff)
+  self.scratch.list.chg_old.push(k_old)
+  self.scratch.list.chg_new.push(k)
+  self.scratch.list.chg_diff.push(diff)
 }
 
 /// Units `[from_old, to_old)` of the kept frame and `[from_new, to_new)` of this one, none carried by a span's shift:
@@ -491,7 +491,7 @@ fn Damage::span_left(
   if kind == 13 && self.row_untold(group_at(a, k), -1, old) {
     return false
   }
-  let r = overlay_reach
+  let r = self.scratch.overlay_reach
   r.clear()
   self.reach_of(a, k, r, old~)
   if old {
@@ -561,17 +561,6 @@ fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
   a[o + 19].to_double() <= cut.y1
 }
 
-// The parts the bounds of moving cuts draw again, merged to tell their area (Damage::span_find_cut).
-let span_more_parts : Array[Rect] = []
-let span_more_orders : Array[Int] = []
-
-// One unit's corners and fades, set back for each unit a span's shift asks (Damage::span_find).
-let span_unit_keep : ShiftKeep = ShiftKeep::new()
-
-// The units that differ (Damage::changed): of the kept frame alone, and of this one or, of as many in both, of either.
-let span_olds : Array[Int] = []
-let span_news : Array[Int] = []
-
 /// The units of the frame `inst` (`count` of them) and of the kept frame `prev` (`n_old`) that
 /// differ (`span_olds`, `span_news`), all from `head` on and before `end` of this frame's (the same from there to the
 /// last in both): whether most of them moved by the same whole pixels of the window (a list drawn unit by unit, its
@@ -596,24 +585,24 @@ fn Damage::span_find(
   }
   let same_n = count == n_old
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  let olds = if same_n { span_news } else { span_olds }
+  let olds = if same_n { self.scratch.span_news } else { self.scratch.span_olds }
   let covers = fn(k : Int) -> Double {
-    let r = dmg_now
+    let r = self.scratch.dmg_now
     r.clear()
     reach(inst, k, r)
     r.cut_to(window)
     r.area()
   }
-  if lone_covers(prev, olds, inst, span_news, most_area, covers) {
+  if lone_covers(prev, olds, inst, self.scratch.span_news, most_area, covers) {
     return false
   }
-  let (win_x, win_y) = match self.moved_as_one(prev, olds, inst, span_news, scale, exact, same_n) {
+  let (win_x, win_y) = match self.moved_as_one(prev, olds, inst, self.scratch.span_news, scale, exact, same_n) {
     Some(w) => w
     None => return false
   }
   // (what stays between the first and the last of them the shift would move: as few units as moved by chance, or here and
   // there down a page that stays)
-  let run_new = list_scratch.run_new
+  let run_new = self.scratch.list.run_new
   let n_run = run_new.length()
   if n_run < 2 || run_new[n_run - 1] - run_new[0] >= 4 * n_run {
     return false
@@ -640,7 +629,7 @@ fn Damage::span_movers(self : Damage, side : Movers, a : FixedArray[Float], ks :
   }
 }
 
-/// The units list_scratch's `run_old` and `run_new` hold moved `win_x`, `win_y` pixels, as Damage::span_find says them: 1
+/// The units ListScratch's `run_old` and `run_new` hold moved `win_x`, `win_y` pixels, as Damage::span_find says them: 1
 /// said, 0 not; 2 not, where the cut asked was the bounds of moving cuts (`bounds`), so that the one observed cut that
 /// holds most may be asked instead.
 fn Damage::span_find_cut(
@@ -667,16 +656,16 @@ fn Damage::span_find_cut(
   let dy_px = win_y.to_double()
   let dx = dx_px / scale
   let dy = dy_px / scale
-  let run_old = list_scratch.run_old
-  let run_new = list_scratch.run_new
-  let carried = list_scratch.pair_key
-  let cuts = list_scratch.cuts
-  let cut_n = list_scratch.cut_n
+  let run_old = self.scratch.list.run_old
+  let run_new = self.scratch.list.run_new
+  let carried = self.scratch.list.pair_key
+  let cuts = self.scratch.list.cuts
+  let cut_n = self.scratch.list.cut_n
   let n_run = run_old.length()
-  list_scratch.glass.clear()
-  list_scratch.chg_old.clear()
-  list_scratch.chg_new.clear()
-  list_scratch.chg_diff.clear()
+  self.scratch.list.glass.clear()
+  self.scratch.list.chg_old.clear()
+  self.scratch.list.chg_new.clear()
+  self.scratch.list.chg_diff.clear()
   // Group equal pairs of cuts so each candidate can count a nested cut once.
   cuts.clear()
   cut_n.clear()
@@ -841,7 +830,7 @@ fn Damage::span_find_cut(
   // where it is; one whose reach cannot be told, none said)
   let keep = self.scratch_shift_keep
   keep.reset()
-  let unit_keep = span_unit_keep
+  let unit_keep = self.scratch.span_unit_keep
   let winner_fits = span_cut_within(prev, op, cut) && span_cut_within(inst, oc, cut) &&
   span_clip_moved(prev, op, inst, oc, 16, false, clean, dx, dy, dx_px, dy_px, scale, exact)
   let old_layers : Array[SpanBlur] = []
@@ -861,7 +850,7 @@ fn Damage::span_find_cut(
     if layer.first == layer.after { continue }
     while b < new_layers.length() && new_layers[b].after <= layer.first { b += 1 }
     if b < new_layers.length() && new_layers[b].first == layer.first &&
-    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact, dirty_tids) {
+    span_blur_fits(prev, layer, inst, new_layers[b], window, clean, dx, dy, dx_px, dy_px, scale, exact, dirty_tids, unit_keep) {
       layer.carry = true
       new_layers[b].carry = true
       n_carried += layer.after - layer.first
@@ -966,7 +955,7 @@ fn Damage::span_find_cut(
         }
       }
       if i != (if old { panel_old } else { panel_new }) &&
-      !self.span_left(a, i, old, clean, dx, dy, window, list_scratch.glass, more, more_at, order) {
+      !self.span_left(a, i, old, clean, dx, dy, window, self.scratch.list.glass, more, more_at, order) {
         return miss
       }
       i += 1
@@ -979,23 +968,23 @@ fn Damage::span_find_cut(
   add_excluded_strips(clip, clean, more, more_at)
   // (said only where less is drawn again so than without, their area as the parts said have it: each change as far as
   // Damage::next_changed says it, merged as they are merged, each place counted once)
-  let chg_old = list_scratch.chg_old
-  let chg_new = list_scratch.chg_new
-  let chg_diff = list_scratch.chg_diff
+  let chg_old = self.scratch.list.chg_old
+  let chg_new = self.scratch.list.chg_new
+  let chg_diff = self.scratch.list.chg_diff
   let parts = self.scratch_parts
-  let merged = span_more_parts
+  let merged = self.scratch.span_more_parts
   merged.clear()
-  let merged_at = span_more_orders
+  let merged_at = self.scratch.span_more_orders
   merged_at.clear()
-  let limit = if self.scratch_whole { most_area } else { parts_area(parts) }
-  add_parts_batch(merged, more, merged_at, more_at, limit=most_area)
+  let limit = if self.scratch_whole { most_area } else { self.scratch.parts_area(parts) }
+  self.scratch.add_parts_batch(merged, more, merged_at, more_at, limit=most_area)
   for c in 0..<chg_old.length() {
-    if parts_area(merged) >= limit { break }
-    self.changed_reach(inst, chg_old[c], chg_new[c], dmg_was, dmg_now)
-    if !dmg_was.empty() { let _ = add_part(merged, dmg_was, orders=merged_at, limit=most_area) }
-    if !dmg_now.empty() { let _ = add_part(merged, dmg_now, orders=merged_at, limit=most_area) }
+    if self.scratch.parts_area(merged) >= limit { break }
+    self.changed_reach(inst, chg_old[c], chg_new[c], self.scratch.dmg_was, self.scratch.dmg_now)
+    if !self.scratch.dmg_was.empty() { let _ = self.scratch.add_part(merged, self.scratch.dmg_was, orders=merged_at, limit=most_area) }
+    if !self.scratch.dmg_now.empty() { let _ = self.scratch.add_part(merged, self.scratch.dmg_now, orders=merged_at, limit=most_area) }
   }
-  if parts_area(merged) >= limit {
+  if self.scratch.parts_area(merged) >= limit {
     return miss
   }
   // (said: the parts compared before set anew)
@@ -1004,7 +993,7 @@ fn Damage::span_find_cut(
   orders.clear()
   let old_changed = self.scratch_old_changed
   old_changed.clear()
-  for g in list_scratch.glass {
+  for g in self.scratch.list.glass {
     old_changed.push(g)
   }
   self.scratch_whole = false
@@ -1029,8 +1018,8 @@ fn Damage::span_find_cut(
   for j in lo_new..<hi_new {
     self.note_rebind(prev, -1, inst, j)
   }
-  add_parts_batch(parts, more, orders, more_at, limit=most_area)
-  if !self.scratch_whole && parts_area(parts) > most_area {
+  self.scratch.add_parts_batch(parts, more, orders, more_at, limit=most_area)
+  if !self.scratch_whole && self.scratch.parts_area(parts) > most_area {
     self.scratch_whole = true
     self.whole_sub = 5
   }

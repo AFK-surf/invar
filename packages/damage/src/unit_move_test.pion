@@ -29,7 +29,7 @@ test "units moved: a few moved alike at both ends of a page that stays are drawn
     let parts = sp_next(d, um_page(cols, fn(c, r) { if (r == 0 && c < 2) || (r == 59 && c >= cols - 2) { (0.0, 2.0) } else { (0.0, 0.0) } }), 2.0)
     debug_assert(d.shift() is None, "\{cols} across: no shift")
     debug_assert(!sp_whole(parts) && sp_share(parts) < 0.1, "\{cols} across: \{sp_share(parts)} drawn again")
-    debug_assert(move_tally.all == 4, "\{cols} across: \{move_tally.all} asked")
+    debug_assert(d.scratch.move_tally.all == 4, "\{cols} across: \{d.scratch.move_tally.all} asked")
   }
 }
 
@@ -64,11 +64,12 @@ test "units moved: a page moved whole, or by part of a pixel, is told by each un
     for by in [(0.0, -7.0), (12.0, 0.0), (0.0, 0.37), (-0.4, 0.0), (0.02, -1.21), (0.0, 12.7)] {
       let whole = by.0 == by.0.floor() && by.1 == by.1.floor()
       let d = Damage::new()
+      let asked = d.scratch.movers_now
       let _ = sp_next(d, um_page(4, fn(_, _) { (0.0, 0.0) }), scale)
-      movers_now.begin()
+      asked.begin()
       let _ = sp_next(d, um_page(4, fn(_, _) { (by.0 / scale, by.1 / scale) }), scale)
       debug_assert((d.shift() is Some(_)) == whole, "\{by.0}, \{by.1} pixels at \{scale}x: a shift \{d.shift() is Some(_)}")
-      debug_assert(movers_now.at.is_empty(), "\{by.0}, \{by.1} pixels at \{scale}x: \{movers_now.at.length()} hashed")
+      debug_assert(asked.at.is_empty(), "\{by.0}, \{by.1} pixels at \{scale}x: \{asked.at.length()} hashed")
     }
   }
 }
@@ -123,10 +124,11 @@ test "units moved: where a header's group is another of another size, those that
       d.group_set(id, g.done(), 1, moves=FixedArray::make(1, 15), frozen=true)
     }
     let (a, b) = (frame(false), frame(true))
-    movers_now.begin()
+    let asked = d.scratch.movers_now
+    asked.begin()
     let _ = sp_next(d, a, 2.0)
     let _ = sp_next(d, b, 2.0)
-    debug_assert(movers_now.at.length() <= 13, "\{movers_now.at.length()} of \{b.length() / inst_size} asked")
+    debug_assert(asked.at.length() <= 13, "\{asked.at.length()} of \{b.length() / inst_size} asked")
     debug_assert((d.shift() is Some(_)) == ten, "ten moved \{ten}: a shift \{d.shift() is Some(_)}")
   }
 }
@@ -160,9 +162,9 @@ test "units moved: the table a page of thousands of units is looked up in stands
   let _ = sp_next(d, page(0), 2.0)
   let _ = sp_next(d, page(1), 2.0)
   debug_assert(d.shift() is Some(_), "a page scrolled")
-  let slots = list_scratch.own_ht_keys
+  let slots = d.scratch.list.own_ht_keys
   let _ = sp_next(d, page(2), 2.0)
-  debug_assert(slots.length() > 0 && physical_equal(slots, list_scratch.own_ht_keys), "the table made anew, of \{slots.length()}")
+  debug_assert(slots.length() > 0 && physical_equal(slots, d.scratch.list.own_ht_keys), "the table made anew, of \{slots.length()}")
 }
 
 test "units moved: two places as many whole pixels apart are as many in whole pixels" {
@@ -183,10 +185,10 @@ test "units moved: where the card they all stand on has grown, no move of them i
   for grown in [false, true] {
     let d = Damage::new()
     let _ = sp_next(d, um_page(4, fn(_, _) { (0.0, 0.0) }, card=600.0), 2.0)
-    move_tally.begin()
+    d.scratch.move_tally.begin()
     let parts = sp_next(d, um_page(4, up, card=if grown { 601.0 } else { 600.0 }), 2.0)
     debug_assert((d.shift() is None) == grown && sp_whole(parts) == grown, "grown \{grown}: drawn whole \{sp_whole(parts)}")
-    debug_assert((move_tally.all == 0) == grown, "grown \{grown}: \{move_tally.all} asked how far")
+    debug_assert((d.scratch.move_tally.all == 0) == grown, "grown \{grown}: \{d.scratch.move_tally.all} asked how far")
   }
 }
 
@@ -202,10 +204,9 @@ test "moved as one: a page moved beside a side that stays, cut otherwise, is tol
   let now = frame(97.0)
   let ks = sp_units(now, 0)
   let d = Damage::new()
-  movers_was.begin()
+  let (list, asked) = (d.scratch.list, d.scratch.movers_was)
   let by = d.moved_as_one(was, ks, now, ks, 1.0, true, true)
   debug_assert(by is Some((-3, 0)), "the page's move")
-  debug_assert(list_scratch.run_new.length() == 60 && list_scratch.run_new[0] == 30, "the page's units alone, \{list_scratch.run_new.length()}")
-  debug_assert(movers_was.at.is_empty(), "looked for elsewhere, \{movers_was.at.length()} of them")
-  list_scratch.reset()
+  debug_assert(list.run_new.length() == 60 && list.run_new[0] == 30, "the page's units alone, \{list.run_new.length()}")
+  debug_assert(asked.at.is_empty(), "looked for elsewhere, \{asked.at.length()} of them")
 }

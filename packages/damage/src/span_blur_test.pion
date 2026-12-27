@@ -242,7 +242,7 @@ test "span shift: only moving clips contain oversized blur children at 3x" {
       let win = Rect::{ x0: 0.0, y0: 0.0, x1: 380.0, y1: 723.0 }
       let layer = SpanBlur::{ start: 12, end: 18, first: 12, after: 17, carry: false }
       let dy = if reverse { 22.0 } else { -22.0 }
-      debug_assert(span_blur_fits(a, layer, b, layer, win, win, 0.0, dy / 3.0, 0.0, dy, 3.0, false, Map::new()) == carry, "layer eligibility \{mode}")
+      debug_assert(span_blur_fits(a, layer, b, layer, win, win, 0.0, dy / 3.0, 0.0, dy, 3.0, false, Map::new(), ShiftKeep::new()) == carry, "layer eligibility \{mode}")
       if carry {
         guard d.shift() is Some(sh) else { panic("no shift") }
         debug_assert(sh.dy_px == (if reverse { 22 } else { -22 }) && parts.length() == 1 && parts[0].3 < 10.0, "carry the clipped spots")

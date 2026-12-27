@@ -267,7 +267,8 @@ test "leaf list: of four thousand rows scrolled only those that show are asked h
   guard ok && d.shift() is Some(sh) else { panic("no shift") }
   debug_assert(sh.dx_px == 0 && sh.dy_px == -32, "how far: \{sh.dx_px}, \{sh.dy_px}")
   // (75 rows of 8 in the clip's 600, and those its reach is grown by)
-  debug_assert(movers_was.at.length() < 80 && movers_now.at.length() < 80, "\{movers_was.at.length()} and \{movers_now.at.length()} asked")
+  let (was, now) = (d.scratch.movers_was.at.length(), d.scratch.movers_now.at.length())
+  debug_assert(was < 80 && now < 80, "\{was} and \{now} asked")
 }
 
 /// Reference loop implementation of `raw_inst_out` for bit-exact regression checks.
@@ -430,8 +431,8 @@ test "raw_inst_out: unrolled mask dispatch is bit-exact across all mask groups, 
 
 test "the move of most: colliding hashes, the table's stamp wrapped, units drawn twice, at scales that are no power of two" {
   // 1. Direct open-addressed table collision + duplicate -1 + stamp wrap checks.
-  list_scratch.reset()
-  let (keys, vals, gen, stamp, mask) = own_ht_begin(4)
+  let list = ListScratch::new()
+  let (keys, vals, gen, stamp, mask) = list.own_ht_begin(4)
   debug_assert(mask == 15, "minimum cap 16")
   let k1 = 5
   let k2 = 5 + 16
@@ -453,8 +454,8 @@ test "the move of most: colliding hashes, the table's stamp wrapped, units drawn
   // Stamp wrap at own_ht_stamp_max must clear stale gen=1 entries in both the hit slot and adjacent probe slot.
   gen[s1] = 1; keys[s1] = k1; vals[s1] = 999
   gen[s2] = 1; keys[s2] = k2; vals[s2] = 888
-  list_scratch.own_ht_stamp = own_ht_stamp_max
-  let (wk, wv, wg, ws, wm) = own_ht_begin(4)
+  list.own_ht_stamp = own_ht_stamp_max
+  let (wk, wv, wg, ws, wm) = list.own_ht_begin(4)
   debug_assert(ws == 1, "stamp wrapped to 1")
   let ws1 = own_ht_find(wk, wg, ws, wm, k1)
   let ws2 = own_ht_find(wk, wg, ws, wm, k2)

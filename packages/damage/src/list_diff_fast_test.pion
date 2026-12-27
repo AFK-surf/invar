@@ -160,7 +160,9 @@ fn ld_row(d : Damage, id : Int, x : Double, y : Double) -> GroupAt {
   }
 }
 
-let ld_ids : Array[Int] = [10, 11, 12, 13, 14, 15, 16, 50, 51, 52, 53, 54, 55, 56, 100, 999]
+fn ld_ids() -> Array[Int] {
+  [10, 11, 12, 13, 14, 15, 16, 50, 51, 52, 53, 54, 55, 56, 100, 999]
+}
 
 test "list diff fast: rows of groups holding no headers, holding some, not known or of the list itself, as each_group has them" {
   let d = ld_groups()
@@ -170,7 +172,7 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
   d.group_set(11, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
   d.group_set(16, ld_shaped(), 2, moves=lr_moves(2))
   let seen : Array[Bool] = [false, false, false, false, false, false, false, false]
-  for id in ld_ids {
+  for id in ld_ids() {
     for list in [100, id, 77] {
       for y in [0.0, 70.25] {
         let r = ld_row(d, id, 0.0, y)
@@ -206,7 +208,7 @@ test "list diff fast: a row's shift verdict and its corners and fades, as each_g
       let (dx, dy) = mv
       let dx_px = (dx * scale).round()
       let dy_px = (dy * scale).round()
-      for id in ld_ids {
+      for id in ld_ids() {
         for list in [100, id] {
           let b = ld_row(d, id, dx, 140.0 + dy)
           let keep = ShiftKeep::new()

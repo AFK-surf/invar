@@ -488,9 +488,10 @@ test "list own shift: an own is read where the group holds it only where the hea
     raw[k * 64 + 18] = 400.0
     raw[k * 64 + 19] = 600.0
   }
+  let room = FixedArray::make(64, 0.0f)
   let where_it_is = fn(hv : FixedArray[Float], i : Int) -> Bool {
     let side = OwnSide::{ inst: raw, moves: None, seg: FixedArray::make(0, 0), before: FixedArray::make(1, 0), at: group_at(hv, 1), seen: [], differ: [], carried: [] }
-    let (a, k) = own_drawn(side, i, hv, 1, own_one_was)
+    let (a, k) = own_drawn(side, i, hv, 1, room)
     if k == i && physical_equal(a, raw) { return true }
     // (else as the header draws it)
     let out = FixedArray::make(64, 0.0f)
