@@ -10,6 +10,10 @@ halt = { path = "../halt" }
 codec = { path = "../codec" }
 signals = { path = "../signals" }
 
+[targets]
+"src/bridge_native.pion" = ["native"]
+"src/bridge_wasm.pion" = ["wasm"]
+
 [link.macos]
 c_sources = ["native/wake_bridge.c"]
 

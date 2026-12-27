@@ -115,7 +115,6 @@ extern "C" fn c_get_native_pk_read() -> Ptr = "invar_hostapi_get_native_pk_read"
 extern "C" fn c_get_native_pk_release() -> Ptr = "invar_hostapi_get_native_pk_release"
 extern "C" fn c_call_native_pk_read(file : Int, start : Int64, end : Int64, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_pk_read"
 extern "C" fn c_free_buf(p : Ptr) -> Unit = "invar_hostapi_free_buf"
-extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_native_pk_release"
 extern "C" fn c_set_native_keep(
   begin_fn : Ptr,
   append_fn : Ptr,
@@ -130,19 +129,7 @@ extern "C" fn c_get_native_kp_finish() -> Ptr = "invar_hostapi_get_native_kp_fin
 extern "C" fn c_get_native_kp_state() -> Ptr = "invar_hostapi_get_native_kp_state"
 extern "C" fn c_get_native_kp_where() -> Ptr = "invar_hostapi_get_native_kp_where"
 extern "C" fn c_get_native_kp_end() -> Ptr = "invar_hostapi_get_native_kp_end"
-extern "C" fn c_call_native_kp_begin(
-  name : Ptr,
-  name_len : Int64,
-  mime : Ptr,
-  mime_len : Int64,
-  way : Int,
-  handled : Ptr,
-) -> Int = "invar_hostapi_call_native_kp_begin"
-extern "C" fn c_call_native_kp_append(id : Int, data : Ptr, len : Int64, handled : Ptr) -> Int = "invar_hostapi_call_native_kp_append"
-extern "C" fn c_call_native_kp_finish(id : Int) -> Int = "invar_hostapi_call_native_kp_finish"
-extern "C" fn c_call_native_kp_state(id : Int, handled : Ptr) -> Int = "invar_hostapi_call_native_kp_state"
 extern "C" fn c_call_native_kp_where(id : Int, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_kp_where"
-extern "C" fn c_call_native_kp_end(id : Int) -> Int = "invar_hostapi_call_native_kp_end"
 extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
 extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
 extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
@@ -178,35 +165,9 @@ extern "C" fn c_test_glyph_ink_bbox_cb_ptr() -> Ptr = "invar_hostapi_test_glyph_
 extern "C" fn c_test_shape_set_gen(g : Int) -> Unit = "invar_hostapi_test_shape_set_gen"
 extern "C" fn c_test_shape_hits() -> Int64 = "invar_hostapi_test_shape_hits"
 extern "C" fn c_test_shape_reset() -> Unit = "invar_hostapi_test_shape_reset"
-extern "C" fn c_prewarm_open() -> Int = "invar_hostapi_prewarm_open"
-extern "C" fn c_prewarm_submit(
-  h : Int,
-  seq : Int,
-  gen : Int,
-  n : Int,
-  utf8 : Ptr,
-  utf8_len : Int64,
-  meta : Ptr,
-  sizes : Ptr,
-) -> Int = "invar_hostapi_prewarm_submit"
-extern "C" fn c_prewarm_cancel(h : Int, floor : Int) -> Unit = "invar_hostapi_prewarm_cancel"
-extern "C" fn c_prewarm_close(h : Int) -> Unit = "invar_hostapi_prewarm_close"
-extern "C" fn c_prewarm_ready(h : Int) -> Int = "invar_hostapi_prewarm_ready"
-extern "C" fn c_prewarm_peek(h : Int, max_words : Int, max_doubles : Int, out : Ptr) -> Int = "invar_hostapi_prewarm_peek"
-extern "C" fn c_prewarm_take(h : Int, seq : Int, at : Int, m : Int, ns : Ptr, data : Ptr, data_cap : Int) -> Int = "invar_hostapi_prewarm_take"
-extern "C" fn c_prewarm_skip(h : Int, seq : Int) -> Int = "invar_hostapi_prewarm_skip"
-extern "C" fn c_prewarm_bytes(h : Int) -> Int64 = "invar_hostapi_prewarm_bytes"
-extern "C" fn c_prewarm_wakes() -> Int64 = "invar_hostapi_prewarm_wakes"
-extern "C" fn c_prewarm_wakes_reset() -> Unit = "invar_hostapi_prewarm_wakes_reset"
 extern "C" fn c_render_wake_enter() -> Unit = "invar_hostapi_render_wake_enter"
 extern "C" fn c_render_wake_leave() -> Unit = "invar_hostapi_render_wake_leave"
 extern "C" fn c_in_render_wake() -> Int = "invar_hostapi_in_render_wake"
-extern "C" fn c_prewarm_started() -> Int = "invar_hostapi_prewarm_started"
-extern "C" fn c_prewarm_slots() -> Int = "invar_hostapi_prewarm_slots"
-extern "C" fn c_prewarm_shaped() -> Int64 = "invar_hostapi_prewarm_shaped"
-extern "C" fn c_prewarm_wait_idle(h : Int, ms : Int64) -> Int = "invar_hostapi_prewarm_wait_idle"
-extern "C" fn c_prewarm_test_hold(on : Int) -> Unit = "invar_hostapi_prewarm_test_hold"
-extern "C" fn c_prewarm_test_wait_held(ms : Int64) -> Int = "invar_hostapi_prewarm_test_wait_held"
 extern "C" fn c_env_get(name : Ptr, name_len : Int64, out : Ptr, cap : Int64) -> Int64 = "invar_hostapi_env_get"
 
 struct SavedNativeBridges {

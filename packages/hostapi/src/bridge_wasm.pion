@@ -1,0 +1,66 @@
+// There is no native shaper thread on the Web. Keep the answers of the
+// browser bridge local so these no-ops need no Wasm imports.
+unsafe fn c_prewarm_open() -> Int { 0 }
+unsafe fn c_prewarm_submit(
+  _h : Int,
+  _seq : Int,
+  _gen : Int,
+  _n : Int,
+  _utf8 : Ptr,
+  _utf8_len : Int64,
+  _meta : Ptr,
+  _sizes : Ptr,
+) -> Int { 0 }
+unsafe fn c_prewarm_cancel(_h : Int, _floor : Int) -> Unit {}
+unsafe fn c_prewarm_close(_h : Int) -> Unit {}
+unsafe fn c_prewarm_ready(_h : Int) -> Int { 0 }
+unsafe fn c_prewarm_peek(_h : Int, _max_words : Int, _max_doubles : Int, _out : Ptr) -> Int { 0 }
+unsafe fn c_prewarm_take(_h : Int, _seq : Int, _at : Int, _m : Int, _ns : Ptr, _data : Ptr, _data_cap : Int) -> Int { -1 }
+unsafe fn c_prewarm_skip(_h : Int, _seq : Int) -> Int { 0 }
+unsafe fn c_prewarm_bytes(_h : Int) -> Int64 { 0L }
+unsafe fn c_prewarm_wakes() -> Int64 { 0L }
+unsafe fn c_prewarm_wakes_reset() -> Unit {}
+unsafe fn c_prewarm_started() -> Int { 0 }
+unsafe fn c_prewarm_slots() -> Int { 0 }
+unsafe fn c_prewarm_shaped() -> Int64 { 0L }
+unsafe fn c_prewarm_wait_idle(_h : Int, _ms : Int64) -> Int { 1 }
+unsafe fn c_prewarm_test_hold(_on : Int) -> Unit {}
+unsafe fn c_prewarm_test_wait_held(_ms : Int64) -> Int { 0 }
+
+// File operations returning Int share one import. The handled flag still
+// lives in the caller's memory. kp_where returns an owned pointer instead.
+extern "C" fn dispatch_file(
+  op : Int,
+  id : Int,
+  handled : Ptr,
+  data : Ptr,
+  len : Int64,
+  mime : Ptr,
+  mime_len : Int64,
+) -> Int = "invar_hostapi_dispatch_file"
+
+unsafe fn c_call_native_pk_release(file : Int) -> Int {
+  dispatch_file(0, file, ptr_null(), ptr_null(), 0L, ptr_null(), 0L)
+}
+unsafe fn c_call_native_kp_begin(
+  name : Ptr,
+  name_len : Int64,
+  mime : Ptr,
+  mime_len : Int64,
+  way : Int,
+  handled : Ptr,
+) -> Int {
+  dispatch_file(1, way, handled, name, name_len, mime, mime_len)
+}
+unsafe fn c_call_native_kp_append(id : Int, data : Ptr, len : Int64, handled : Ptr) -> Int {
+  dispatch_file(2, id, handled, data, len, ptr_null(), 0L)
+}
+unsafe fn c_call_native_kp_finish(id : Int) -> Int {
+  dispatch_file(3, id, ptr_null(), ptr_null(), 0L, ptr_null(), 0L)
+}
+unsafe fn c_call_native_kp_state(id : Int, handled : Ptr) -> Int {
+  dispatch_file(4, id, handled, ptr_null(), 0L, ptr_null(), 0L)
+}
+unsafe fn c_call_native_kp_end(id : Int) -> Int {
+  dispatch_file(5, id, ptr_null(), ptr_null(), 0L, ptr_null(), 0L)
+}

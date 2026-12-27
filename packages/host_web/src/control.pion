@@ -1,0 +1,622 @@
+// Wasm numbers imports before its own functions. A separate import per
+// browser operation pushes even the first runtime calls past one-byte indices.
+// Keep each operation's types here. Only the boundary shares a signature.
+// Pointers and lengths stay i64, including null and negative sentinels.
+//
+// Add an operation at the end of its group, with the matching case in
+// web/pion_host_bridge.mjs. Never renumber or reuse an opcode. The bridge
+// round-trip test in scripts/test-web-rt-sync.mjs checks each argument.
+
+extern "C" fn dispatch_query(op : Int, a : Int, b : Int) -> Int = "mb_web_dispatch_query"
+
+unsafe fn mb_web_last_bytes_len() -> Int { dispatch_query(0, 0, 0) }
+unsafe fn mb_web_non_mod_keys_held() -> Int { dispatch_query(1, 0, 0) }
+unsafe fn mb_web_non_mod_key_down_seq() -> Int { dispatch_query(2, 0, 0) }
+unsafe fn mb_web_full_screen() -> Int { dispatch_query(3, 0, 0) }
+unsafe fn mb_web_set_color_gamut(code : Int) -> Int { dispatch_query(4, code, 0) }
+unsafe fn mb_web_surface_gamut() -> Int { dispatch_query(5, 0, 0) }
+unsafe fn mb_web_a11y_on() -> Int { dispatch_query(6, 0, 0) }
+unsafe fn mb_web_drive(kind : Int) -> Int { dispatch_query(7, kind, 0) }
+unsafe fn mb_web_glyphs_ahead_able() -> Int { dispatch_query(8, 0, 0) }
+unsafe fn mb_web_atlas_size(colour : Int) -> Int { dispatch_query(9, colour, 0) }
+unsafe fn mb_web_atlas_generation() -> Int { dispatch_query(10, 0, 0) }
+unsafe fn mb_web_atlas_pages_most(colour : Int) -> Int { dispatch_query(11, colour, 0) }
+unsafe fn mb_web_atlas_pages_now(colour : Int) -> Int { dispatch_query(12, colour, 0) }
+unsafe fn mb_web_atlas_pages(colour : Int, n : Int) -> Int { dispatch_query(13, colour, n) }
+unsafe fn mb_web_atlas_initial_size(colour : Int) -> Int { dispatch_query(14, colour, 0) }
+unsafe fn mb_web_groups_here() -> Int { dispatch_query(15, 0, 0) }
+unsafe fn web_layer_supported() -> Int { dispatch_query(16, 0, 0) }
+unsafe fn web_layer_ready(id : Int) -> Int { dispatch_query(17, id, 0) }
+unsafe fn web_layer_read_rgba_async(id : Int) -> Int { dispatch_query(18, id, 0) }
+unsafe fn web_gpu3d_caps() -> Int { dispatch_query(19, 0, 0) }
+unsafe fn web_gpu3d_pipeline_status(id : Int) -> Int { dispatch_query(20, id, 0) }
+unsafe fn web_gpu3d_last_error() -> Int { dispatch_query(21, 0, 0) }
+unsafe fn web_mic_start(bands : Int) -> Int { dispatch_query(22, bands, 0) }
+unsafe fn web_tilt_start() -> Int { dispatch_query(23, 0, 0) }
+unsafe fn web_midi_start() -> Int { dispatch_query(24, 0, 0) }
+unsafe fn mb_web_clipboard_image_begin(id : Int) -> Int { dispatch_query(25, id, 0) }
+unsafe fn mb_web_bench_mode() -> Int { dispatch_query(26, 0, 0) }
+unsafe fn mb_web_system_dark() -> Int { dispatch_query(27, 0, 0) }
+unsafe fn mb_web_reduce_transparency() -> Int { dispatch_query(28, 0, 0) }
+unsafe fn mb_web_keys_platform() -> Int { dispatch_query(29, 0, 0) }
+unsafe fn mb_web_pointer_kinds() -> Int { dispatch_query(30, 0, 0) }
+unsafe fn mb_web_hover_kinds() -> Int { dispatch_query(31, 0, 0) }
+unsafe fn mb_web_set_outside() -> Int { dispatch_query(32, 0, 0) }
+unsafe fn mb_web_cl_read() -> Int { dispatch_query(33, 0, 0) }
+unsafe fn mb_web_cl_state(id : Int) -> Int { dispatch_query(34, id, 0) }
+unsafe fn mb_web_cl_picture(id : Int) -> Int { dispatch_query(35, id, 0) }
+unsafe fn mb_web_cl_files(id : Int) -> Int { dispatch_query(36, id, 0) }
+unsafe fn mb_web_pk_start(kind : Int) -> Int { dispatch_query(37, kind, 0) }
+unsafe fn mb_web_pk_state(id : Int) -> Int { dispatch_query(38, id, 0) }
+unsafe fn mb_web_pk_count(id : Int) -> Int { dispatch_query(39, id, 0) }
+unsafe fn mb_web_kp_state(id : Int) -> Int { dispatch_query(40, id, 0) }
+unsafe fn mb_web_sh_finish(id : Int) -> Int { dispatch_query(41, id, 0) }
+unsafe fn mb_web_wa_able() -> Int { dispatch_query(42, 0, 0) }
+unsafe fn mb_web_post_take() -> Int { dispatch_query(43, 0, 0) }
+unsafe fn mb_web_nt_state(what : Int) -> Int { dispatch_query(44, what, 0) }
+unsafe fn mb_web_st_open() -> Int { dispatch_query(45, 0, 0) }
+unsafe fn mb_web_st_h264_here() -> Int { dispatch_query(46, 0, 0) }
+unsafe fn mb_web_st_h265_here() -> Int { dispatch_query(47, 0, 0) }
+unsafe fn mb_web_st_av1_here() -> Int { dispatch_query(48, 0, 0) }
+unsafe fn mb_web_st_feeds() -> Int { dispatch_query(49, 0, 0) }
+unsafe fn mb_web_st_audio_here() -> Int { dispatch_query(50, 0, 0) }
+unsafe fn mb_web_st_layers() -> Int { dispatch_query(51, 0, 0) }
+unsafe fn mb_web_tm_open(cols : Int, rows : Int) -> Int { dispatch_query(52, cols, rows) }
+unsafe fn mb_web_tm_modes(id : Int) -> Int { dispatch_query(53, id, 0) }
+unsafe fn mb_web_ncall_state(id : Int) -> Int { dispatch_query(54, id, 0) }
+unsafe fn mb_web_pointer_locked() -> Int { dispatch_query(55, 0, 0) }
+unsafe fn mb_web_pdf_pages(doc : Int) -> Int { dispatch_query(56, doc, 0) }
+unsafe fn mb_web_frames_dropped() -> Int { dispatch_query(57, 0, 0) }
+unsafe fn mb_web_perf_open(go : Int) -> Int { dispatch_query(58, go, 0) }
+
+extern "C" fn dispatch_command(op : Int, a : Int, b : Int) -> Unit = "mb_web_dispatch_command"
+
+unsafe fn mb_web_wheel_kept(kept : Int) -> Unit { dispatch_command(0, kept, 0) }
+unsafe fn mb_web_set_dark(dark : Int) -> Unit { dispatch_command(1, dark, 0) }
+unsafe fn mb_web_set_badge(n : Int) -> Unit { dispatch_command(2, n, 0) }
+unsafe fn mb_web_set_full_screen(on : Int) -> Unit { dispatch_command(3, on, 0) }
+unsafe fn mb_web_over_done(open_app : Int) -> Unit { dispatch_command(4, open_app, 0) }
+unsafe fn mb_web_face_clear(face : Int) -> Unit { dispatch_command(5, face, 0) }
+unsafe fn mb_web_face_set_ligatures(face : Int, on : Int) -> Unit { dispatch_command(6, face, on) }
+unsafe fn mb_web_face_set_fallback(face : Int, fallback : Int) -> Unit { dispatch_command(7, face, fallback) }
+unsafe fn mb_web_group_drop(id : Int) -> Unit { dispatch_command(8, id, 0) }
+unsafe fn web_layer_destroy(id : Int) -> Unit { dispatch_command(9, id, 0) }
+unsafe fn web_layer_read_rgba_cancel(req_id : Int) -> Unit { dispatch_command(10, req_id, 0) }
+unsafe fn web_shader_destroy(id : Int) -> Unit { dispatch_command(11, id, 0) }
+unsafe fn web_gpu3d_texture_destroy(id : Int) -> Unit { dispatch_command(12, id, 0) }
+unsafe fn web_gpu3d_buffer_destroy(id : Int) -> Unit { dispatch_command(13, id, 0) }
+unsafe fn web_gpu3d_sampler_destroy(id : Int) -> Unit { dispatch_command(14, id, 0) }
+unsafe fn web_gpu3d_batch_group_set(group_id : Int) -> Unit { dispatch_command(15, group_id, 0) }
+unsafe fn web_gpu3d_pipeline_destroy(id : Int) -> Unit { dispatch_command(16, id, 0) }
+unsafe fn web_gpu3d_reset() -> Unit { dispatch_command(17, 0, 0) }
+unsafe fn web_mic_stop() -> Unit { dispatch_command(18, 0, 0) }
+unsafe fn web_tilt_stop() -> Unit { dispatch_command(19, 0, 0) }
+unsafe fn web_midi_stop() -> Unit { dispatch_command(20, 0, 0) }
+unsafe fn web_midi_close(handle : Int) -> Unit { dispatch_command(21, handle, 0) }
+unsafe fn mb_web_clipboard_image_cancel(req_id : Int) -> Unit { dispatch_command(22, req_id, 0) }
+unsafe fn mb_web_clipboard_secret_off() -> Unit { dispatch_command(23, 0, 0) }
+unsafe fn mb_web_exit(code : Int) -> Unit { dispatch_command(24, code, 0) }
+unsafe fn mb_web_set_cursor(kind : Int) -> Unit { dispatch_command(25, kind, 0) }
+unsafe fn mb_web_set_back() -> Unit { dispatch_command(26, 0, 0) }
+unsafe fn mb_web_back_enabled(on : Int) -> Unit { dispatch_command(27, on, 0) }
+unsafe fn mb_web_back_enabled_for(wid : Int, on : Int) -> Unit { dispatch_command(28, wid, on) }
+unsafe fn mb_web_set_app_state() -> Unit { dispatch_command(29, 0, 0) }
+unsafe fn mb_web_cl_end(id : Int) -> Unit { dispatch_command(30, id, 0) }
+unsafe fn mb_web_pk_end(id : Int) -> Unit { dispatch_command(31, id, 0) }
+unsafe fn mb_web_set_drop_inline_limit(bytes : Int) -> Unit { dispatch_command(32, bytes, 0) }
+unsafe fn mb_web_kp_end(id : Int) -> Unit { dispatch_command(33, id, 0) }
+unsafe fn mb_web_sh_end(id : Int) -> Unit { dispatch_command(34, id, 0) }
+unsafe fn mb_web_wa_end(id : Int) -> Unit { dispatch_command(35, id, 0) }
+unsafe fn mb_web_http_cancel(id : Int) -> Unit { dispatch_command(36, id, 0) }
+unsafe fn mb_web_keep_awake(on : Int) -> Unit { dispatch_command(37, on, 0) }
+unsafe fn mb_web_key_catch(on : Int) -> Unit { dispatch_command(38, on, 0) }
+unsafe fn mb_web_ime_action(k : Int) -> Unit { dispatch_command(39, k, 0) }
+unsafe fn mb_web_ime_let_go() -> Unit { dispatch_command(40, 0, 0) }
+unsafe fn mb_web_haptic(k : Int) -> Unit { dispatch_command(41, k, 0) }
+unsafe fn mb_web_view_close(id : Int) -> Unit { dispatch_command(42, id, 0) }
+unsafe fn mb_web_st_unbind_video(id : Int) -> Unit { dispatch_command(43, id, 0) }
+unsafe fn mb_web_st_close(id : Int) -> Unit { dispatch_command(44, id, 0) }
+unsafe fn mb_web_st_flush(id : Int, drain : Int) -> Unit { dispatch_command(45, id, drain) }
+unsafe fn mb_web_tm_close(id : Int) -> Unit { dispatch_command(46, id, 0) }
+unsafe fn mb_web_ncall_end(id : Int) -> Unit { dispatch_command(47, id, 0) }
+unsafe fn mb_web_pointer_lock(on : Int) -> Unit { dispatch_command(48, on, 0) }
+unsafe fn mb_web_image_free(id : Int) -> Unit { dispatch_command(49, id, 0) }
+unsafe fn mb_web_pdf_close(doc : Int) -> Unit { dispatch_command(50, doc, 0) }
+unsafe fn mb_web_set_perf(on : Int) -> Unit { dispatch_command(51, on, 0) }
+
+extern "C" fn dispatch_result(op : Int, a : Int, b : Int) -> Ptr = "mb_web_dispatch_result"
+
+unsafe fn web_midi_inputs() -> Ptr { dispatch_result(0, 0, 0) }
+unsafe fn mb_web_cl_text(id : Int) -> Ptr { dispatch_result(1, id, 0) }
+unsafe fn mb_web_cl_html(id : Int) -> Ptr { dispatch_result(2, id, 0) }
+unsafe fn mb_web_cl_png(id : Int) -> Ptr { dispatch_result(3, id, 0) }
+unsafe fn mb_web_cl_file_name(id : Int, i : Int) -> Ptr { dispatch_result(4, id, i) }
+unsafe fn mb_web_cl_file(id : Int, i : Int) -> Ptr { dispatch_result(5, id, i) }
+unsafe fn mb_web_pk_name(id : Int, i : Int) -> Ptr { dispatch_result(6, id, i) }
+unsafe fn mb_web_pk_bytes(id : Int, i : Int) -> Ptr { dispatch_result(7, id, i) }
+unsafe fn mb_web_pk_info(id : Int, i : Int) -> Ptr { dispatch_result(8, id, i) }
+unsafe fn mb_web_kp_where(id : Int) -> Ptr { dispatch_result(9, id, 0) }
+unsafe fn mb_web_shared_in() -> Ptr { dispatch_result(10, 0, 0) }
+unsafe fn mb_web_shared_in_file(i : Int) -> Ptr { dispatch_result(11, i, 0) }
+unsafe fn mb_web_wa_out(id : Int) -> Ptr { dispatch_result(12, id, 0) }
+unsafe fn mb_web_post_json() -> Ptr { dispatch_result(13, 0, 0) }
+unsafe fn mb_web_post_bytes() -> Ptr { dispatch_result(14, 0, 0) }
+unsafe fn mb_web_nt_text(what : Int) -> Ptr { dispatch_result(15, what, 0) }
+unsafe fn mb_web_view_site_next(id : Int) -> Ptr { dispatch_result(16, id, 0) }
+unsafe fn mb_web_view_site_body(id : Int, req : Int) -> Ptr { dispatch_result(17, id, req) }
+unsafe fn mb_web_view_site_state(id : Int) -> Ptr { dispatch_result(18, id, 0) }
+unsafe fn mb_web_view_text(id : Int, what : Int) -> Ptr { dispatch_result(19, id, what) }
+unsafe fn mb_web_view_still(id : Int) -> Ptr { dispatch_result(20, id, 0) }
+unsafe fn mb_web_st_next(id : Int) -> Ptr { dispatch_result(21, id, 0) }
+unsafe fn mb_web_tm_frame(id : Int, flags : Int) -> Ptr { dispatch_result(22, id, flags) }
+unsafe fn mb_web_tm_text(id : Int, sel : Int) -> Ptr { dispatch_result(23, id, sel) }
+unsafe fn mb_web_ncall_result(id : Int) -> Ptr { dispatch_result(24, id, 0) }
+unsafe fn mb_web_perf_where() -> Ptr { dispatch_result(25, 0, 0) }
+unsafe fn mb_web_perf_read() -> Ptr { dispatch_result(26, 0, 0) }
+// One navigator.languages entry per line, falling back to navigator.language.
+unsafe fn mb_web_preferred_languages() -> Ptr { dispatch_result(27, 0, 0) }
+
+extern "C" fn dispatch_metric(op : Int, size : Double, a : Int, b : Int) -> Double = "mb_web_dispatch_metric"
+
+unsafe fn mb_web_font_cap_height(size : Double, weight : Int, style : Int) -> Double {
+  dispatch_metric(0, size, weight, style)
+}
+unsafe fn mb_web_ime_inset() -> Double { dispatch_metric(1, 0.0, 0, 0) }
+unsafe fn mb_web_st_audio_played(id : Int) -> Double { dispatch_metric(2, 0.0, id, 0) }
+unsafe fn mb_web_st_audio_queued(id : Int) -> Double { dispatch_metric(3, 0.0, id, 0) }
+unsafe fn mb_web_st_audio_wanted(id : Int) -> Double { dispatch_metric(4, 0.0, id, 0) }
+unsafe fn mb_web_gpu_ms() -> Double { dispatch_metric(5, 0.0, 0, 0) }
+unsafe fn mb_web_mem_bytes() -> Double { dispatch_metric(6, 0.0, 0, 0) }
+unsafe fn mb_web_perf_size() -> Double { dispatch_metric(7, 0.0, 0, 0) }
+
+extern "C" fn dispatch_buffer(
+  op : Int,
+  a : Int,
+  b : Int,
+  c : Int,
+  d : Int,
+  e : Int,
+  data : Ptr,
+  len : Int,
+) -> Int = "mb_web_dispatch_buffer"
+
+unsafe fn web_layer_read_rgba_take(req_id : Int, out : Ptr, max_len : Int) -> Int {
+  dispatch_buffer(0, req_id, 0, 0, 0, 0, out, max_len)
+}
+unsafe fn web_gpu3d_backend_name(out : Ptr, cap : Int) -> Int { dispatch_buffer(1, 0, 0, 0, 0, 0, out, cap) }
+unsafe fn web_gpu3d_texture_create(
+  id : Int,
+  w : Int,
+  h : Int,
+  fmt : Int,
+  mipmaps : Int,
+  data : Ptr,
+  len : Int,
+) -> Int {
+  dispatch_buffer(2, id, w, h, fmt, mipmaps, data, len)
+}
+unsafe fn web_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int) -> Int {
+  dispatch_buffer(3, id, usage, 0, 0, 0, data, len)
+}
+unsafe fn web_gpu3d_buffer_update(id : Int, offset : Int, data : Ptr, len : Int) -> Int {
+  dispatch_buffer(4, id, offset, 0, 0, 0, data, len)
+}
+unsafe fn web_gpu3d_sampler_create(
+  id : Int,
+  wrap_s : Int,
+  wrap_t : Int,
+  mag : Int,
+  min : Int,
+  compare : Int,
+) -> Int {
+  dispatch_buffer(5, id, wrap_s, wrap_t, mag, min, ptr_null(), compare)
+}
+unsafe fn web_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int) -> Int { dispatch_buffer(6, id, 0, 0, 0, 0, desc, len) }
+unsafe fn web_gpu3d_take_failures(out_pairs : Ptr, max_pairs : Int) -> Int {
+  dispatch_buffer(7, 0, 0, 0, 0, 0, out_pairs, max_pairs)
+}
+unsafe fn web_mic_poll(out : Ptr, max_len : Int) -> Int { dispatch_buffer(8, 0, 0, 0, 0, 0, out, max_len) }
+unsafe fn web_mic_read_pcm(out : Ptr, max_len : Int) -> Int { dispatch_buffer(9, 0, 0, 0, 0, 0, out, max_len) }
+unsafe fn web_tilt_poll(out : Ptr, max_len : Int) -> Int { dispatch_buffer(10, 0, 0, 0, 0, 0, out, max_len) }
+unsafe fn web_midi_poll(out : Ptr, max_len : Int) -> Int { dispatch_buffer(11, 0, 0, 0, 0, 0, out, max_len) }
+unsafe fn mb_web_view_info(id : Int, out : Ptr) -> Int { dispatch_buffer(12, id, 0, 0, 0, 0, out, 0) }
+unsafe fn mb_web_view_read_next(id : Int, out : Ptr) -> Int { dispatch_buffer(13, id, 0, 0, 0, 0, out, 0) }
+unsafe fn mb_web_tm_select(id : Int, kind : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Int {
+  dispatch_buffer(14, id, kind, x0, y0, x1, ptr_null(), y1)
+}
+unsafe fn mb_web_gamepads(out : Ptr, max_fields : Int) -> Int { dispatch_buffer(15, 0, 0, 0, 0, 0, out, max_fields) }
+unsafe fn mb_web_image_info(id : Int, out : Ptr) -> Int { dispatch_buffer(16, id, 0, 0, 0, 0, out, 0) }
+unsafe fn mb_web_image_pixels(id : Int, out : Ptr, out_len : Int) -> Int {
+  dispatch_buffer(17, id, 0, 0, 0, 0, out, out_len)
+}
+unsafe fn mb_web_pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int {
+  dispatch_buffer(18, doc, page, max_px, 0, 0, ptr_null(), 0)
+}
+unsafe fn mb_web_gpu_waits(out : Ptr) -> Int { dispatch_buffer(19, 0, 0, 0, 0, 0, out, 0) }
+
+extern "C" fn dispatch_output(op : Int, a : Int, b : Int, size : Double, out : Ptr) -> Unit = "mb_web_dispatch_output"
+
+unsafe fn mb_web_font_metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit {
+  dispatch_output(0, weight, style, size, out)
+}
+unsafe fn mb_web_glyphs_ahead(keys : Ptr, n : Int) -> Unit { dispatch_output(1, n, 0, 0.0, keys) }
+unsafe fn mb_web_pointer_delta(out : Ptr) -> Unit { dispatch_output(2, 0, 0, 0.0, out) }
+unsafe fn mb_web_pdf_page_size(doc : Int, page : Int, out : Ptr) -> Unit { dispatch_output(3, doc, page, 0.0, out) }
+
+extern "C" fn dispatch_send(
+  op : Int,
+  a : Int,
+  data : Ptr,
+  len : Int64,
+  b : Int,
+  c : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+) -> Unit = "mb_web_dispatch_send"
+
+unsafe fn mb_web_run(title : Ptr, title_len : Int64) -> Unit {
+  dispatch_send(0, 0, title, title_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_set_site_name(name : Ptr, name_len : Int64) -> Unit {
+  dispatch_send(1, 0, name, name_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_a11y_tree(s : Ptr, s_len : Int64) -> Unit { dispatch_send(2, 0, s, s_len, 0, 0, 0.0, 0.0, 0.0, 0.0) }
+unsafe fn mb_web_update_apply(said : Ptr, said_len : Int64) -> Unit {
+  dispatch_send(3, 0, said, said_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_face_set_features(face : Int, declared : Int, spec : Ptr, spec_len : Int64) -> Unit {
+  dispatch_send(4, face, spec, spec_len, declared, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_set_ime(
+  active : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  text : Ptr,
+  text_len : Int64,
+  sel_start : Int,
+  sel_end : Int,
+) -> Unit {
+  dispatch_send(5, active, text, text_len, sel_start, sel_end, x, y, w, h)
+}
+unsafe fn mb_web_text_menu_own(words : Ptr, words_len : Int64) -> Unit {
+  dispatch_send(6, 0, words, words_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_clipboard_set(s : Ptr, s_len : Int64) -> Unit { dispatch_send(7, 0, s, s_len, 0, 0, 0.0, 0.0, 0.0, 0.0) }
+unsafe fn mb_web_clipboard_set_then(s : Ptr, s_len : Int64, id : Int) -> Unit {
+  dispatch_send(8, id, s, s_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_clipboard_image_then(data : Ptr, data_len : Int64, id : Int) -> Unit {
+  dispatch_send(9, id, data, data_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_clipboard_image_finish(req_id : Int, data : Ptr, data_len : Int64) -> Unit {
+  dispatch_send(10, req_id, data, data_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_clipboard_secret_then(s : Ptr, s_len : Int64, clear_ms : Double, id : Int) -> Unit {
+  dispatch_send(11, id, s, s_len, 0, 0, clear_ms, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_system_tip(text : Ptr, text_len : Int64) -> Unit {
+  dispatch_send(12, 0, text, text_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_frame_awaiting(n : Int, what : Ptr, what_len : Int64) -> Unit {
+  dispatch_send(13, n, what, what_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_window_set_title(wid : Int, title : Ptr, title_len : Int64) -> Unit {
+  dispatch_send(14, wid, title, title_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_ws_close(id : Int, code : Int, reason : Ptr, reason_len : Int64) -> Unit {
+  dispatch_send(15, id, reason, reason_len, code, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_nt_cancel(tag : Ptr, tag_len : Int64) -> Unit {
+  dispatch_send(16, 0, tag, tag_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_read_answer(id : Int, req : Int, data : Ptr, data_len : Int64, total : Double, more : Int) -> Unit {
+  dispatch_send(17, id, data, data_len, req, more, total, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_site_head(id : Int, req : Int, status : Int, headers : Ptr, headers_len : Int64) -> Unit {
+  dispatch_send(18, id, headers, headers_len, req, status, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_site_chunk(id : Int, req : Int, data : Ptr, data_len : Int64) -> Unit {
+  dispatch_send(19, id, data, data_len, req, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_site_end(id : Int, req : Int, err : Ptr, err_len : Int64) -> Unit {
+  dispatch_send(20, id, err, err_len, req, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_site_load(id : Int, path : Ptr, path_len : Int64) -> Unit {
+  dispatch_send(21, id, path, path_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_view_tell(id : Int, what : Int, text : Ptr, text_len : Int64) -> Unit {
+  dispatch_send(22, id, text, text_len, what, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_h264(id : Int, avcc : Ptr, avcc_len : Int64, w : Int, h : Int) -> Unit {
+  dispatch_send(23, id, avcc, avcc_len, w, h, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_hevc(id : Int, hvcc : Ptr, hvcc_len : Int64, w : Int, h : Int) -> Unit {
+  dispatch_send(24, id, hvcc, hvcc_len, w, h, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_av1(id : Int, av1c : Ptr, av1c_len : Int64, w : Int, h : Int) -> Unit {
+  dispatch_send(25, id, av1c, av1c_len, w, h, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_frame(id : Int, data : Ptr, data_len : Int64, key : Int, ts : Double) -> Unit {
+  dispatch_send(26, id, data, data_len, key, 0, ts, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_jpeg(id : Int, data : Ptr, data_len : Int64, ts : Double) -> Unit {
+  dispatch_send(27, id, data, data_len, 0, 0, ts, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_audio(id : Int, data : Ptr, data_len : Int64) -> Unit {
+  dispatch_send(28, id, data, data_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_st_pointer(id : Int, png : Ptr, png_len : Int64, w : Double, h : Double, hx : Double, hy : Double) -> Unit {
+  dispatch_send(29, id, png, png_len, 0, 0, w, h, hx, hy)
+}
+unsafe fn mb_web_tm_write(id : Int, data : Ptr, data_len : Int64) -> Unit {
+  dispatch_send(30, id, data, data_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+unsafe fn mb_web_perf_line(line : Ptr, line_len : Int64) -> Unit {
+  dispatch_send(31, 0, line, line_len, 0, 0, 0.0, 0.0, 0.0, 0.0)
+}
+
+extern "C" fn dispatch_input(
+  op : Int,
+  a : Int,
+  data : Ptr,
+  len : Int64,
+  b : Int,
+  size : Double,
+  out : Ptr,
+  cap : Int,
+) -> Int = "mb_web_dispatch_input"
+
+unsafe fn mb_web_utc_offset_min(ms : Double) -> Int { dispatch_input(0, 0, ptr_null(), 0L, 0, ms, ptr_null(), 0) }
+unsafe fn mb_web_glyph_ink_bbox(
+  text : Ptr,
+  text_len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : Ptr,
+  out_len : Int,
+) -> Int {
+  dispatch_input(1, weight, text, text_len, style, size, out, out_len)
+}
+unsafe fn mb_web_text_key(
+  text : Ptr,
+  text_len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+) -> Int {
+  dispatch_input(2, weight, text, text_len, style, size, ptr_null(), 0)
+}
+unsafe fn mb_web_face_add(face : Int, path : Ptr, path_len : Int64, weight : Int) -> Int {
+  dispatch_input(3, face, path, path_len, weight, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int {
+  dispatch_input(4, face, data, data_len, weight, 0.0, ptr_null(), 0)
+}
+unsafe fn web_shader_create(id : Int, glsl : Ptr, glsl_len : Int64) -> Int {
+  dispatch_input(5, id, glsl, glsl_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn web_gpu3d_pipelines_create(ids : Ptr, count : Int, batch : Ptr, len : Int) -> Int {
+  dispatch_input(6, count, ids, 0L, 0, 0.0, batch, len)
+}
+unsafe fn web_midi_open(id : Ptr, id_len : Int64) -> Int { dispatch_input(7, 0, id, id_len, 0, 0.0, ptr_null(), 0) }
+unsafe fn mb_web_windows(op : Int, wid : Int, what : Ptr, what_len : Int64) -> Int {
+  dispatch_input(8, op, what, what_len, wid, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_sh_append(id : Int, data : Ptr, len : Int64) -> Int {
+  dispatch_input(9, id, data, len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_cs_known(cs : Ptr, cs_len : Int64) -> Int { dispatch_input(10, 0, cs, cs_len, 0, 0.0, ptr_null(), 0) }
+unsafe fn mb_web_wa_get(ask : Ptr, ask_len : Int64) -> Int { dispatch_input(11, 0, ask, ask_len, 0, 0.0, ptr_null(), 0) }
+unsafe fn mb_web_post_drop(ch : Ptr, ch_len : Int64) -> Int { dispatch_input(12, 0, ch, ch_len, 0, 0.0, ptr_null(), 0) }
+unsafe fn mb_web_ws_send_bin(id : Int, data : Ptr, data_len : Int64) -> Int {
+  dispatch_input(13, id, data, data_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_ws_send_text(id : Int, text : Ptr, text_len : Int64) -> Int {
+  dispatch_input(14, id, text, text_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_view_open(kind : Int, arg : Ptr, arg_len : Int64) -> Int {
+  dispatch_input(15, kind, arg, arg_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_st_bind_video(id : Int, name : Ptr, len : Int64) -> Int {
+  dispatch_input(16, id, name, len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_image_load(src : Ptr, src_len : Int64, max_px : Int) -> Int {
+  dispatch_input(17, max_px, src, src_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_image_load_bytes(data : Ptr, data_len : Int64, max_px : Int) -> Int {
+  dispatch_input(18, max_px, data, data_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_pdf_open(data : Ptr, data_len : Int64) -> Int {
+  dispatch_input(19, 0, data, data_len, 0, 0.0, ptr_null(), 0)
+}
+unsafe fn mb_web_open_url(url : Ptr, url_len : Int64) -> Int { dispatch_input(20, 0, url, url_len, 0, 0.0, ptr_null(), 0) }
+
+extern "C" fn dispatch_text(
+  op : Int,
+  id : Int,
+  p1 : Ptr,
+  n1 : Int64,
+  p2 : Ptr,
+  n2 : Int64,
+) -> Ptr = "mb_web_dispatch_text"
+
+unsafe fn mb_web_app_said(name : Ptr, name_len : Int64) -> Ptr { dispatch_text(0, 0, name, name_len, ptr_null(), 0L) }
+unsafe fn mb_web_store_read(name : Ptr, name_len : Int64) -> Ptr { dispatch_text(1, 0, name, name_len, ptr_null(), 0L) }
+unsafe fn mb_web_cs_decode(data : Ptr, data_len : Int64, cs : Ptr, cs_len : Int64) -> Ptr {
+  dispatch_text(2, 0, data, data_len, cs, cs_len)
+}
+unsafe fn mb_web_view_luma(id : Int, out_dims : Ptr) -> Ptr { dispatch_text(3, id, out_dims, 0L, ptr_null(), 0L) }
+
+extern "C" fn dispatch_request(
+  op : Int,
+  id : Int,
+  p1 : Ptr,
+  n1 : Int64,
+  p2 : Ptr,
+  n2 : Int64,
+  p3 : Ptr,
+  n3 : Int64,
+  p4 : Ptr,
+  n4 : Int64,
+  flags : Int,
+) -> Int = "mb_web_dispatch_request"
+
+unsafe fn web_shader_create_wgsl(
+  id : Int,
+  glsl : Ptr,
+  glsl_len : Int64,
+  wgsl : Ptr,
+  wgsl_len : Int64,
+) -> Int {
+  dispatch_request(0, id, glsl, glsl_len, wgsl, wgsl_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64, way : Int) -> Int {
+  dispatch_request(1, way, name, name_len, mime, mime_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_store_write(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int {
+  dispatch_request(2, 0, name, name_len, data, data_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int {
+  dispatch_request(3, 0, name, name_len, data, data_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_sh_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64) -> Int {
+  dispatch_request(4, 0, name, name_len, mime, mime_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_share(
+  text : Ptr, text_len : Int64,
+  name : Ptr, name_len : Int64,
+  mime : Ptr, mime_len : Int64,
+  data : Ptr, data_len : Int64,
+) -> Int {
+  dispatch_request(5, 0, text, text_len, name, name_len, mime, mime_len, data, data_len, 0)
+}
+unsafe fn mb_web_http_open(
+  id : Int,
+  method : Ptr, method_len : Int64,
+  url : Ptr, url_len : Int64,
+  headers : Ptr, headers_len : Int64,
+  body : Ptr, body_len : Int64,
+) -> Int {
+  dispatch_request(6, id, method, method_len, url, url_len, headers, headers_len, body, body_len, 0)
+}
+unsafe fn mb_web_http_open_opts(
+  id : Int,
+  method : Ptr, method_len : Int64,
+  url : Ptr, url_len : Int64,
+  headers : Ptr, headers_len : Int64,
+  body : Ptr, body_len : Int64,
+  flags : Int,
+) -> Int {
+  dispatch_request(7, id, method, method_len, url, url_len, headers, headers_len, body, body_len, flags)
+}
+unsafe fn mb_web_ws_open(
+  id : Int, url : Ptr, url_len : Int64, protocols : Ptr, protocols_len : Int64,
+) -> Int {
+  dispatch_request(8, id, url, url_len, protocols, protocols_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_ncall_call(name : Ptr, name_len : Int64, params : Ptr, params_len : Int64) -> Int {
+  dispatch_request(9, 0, name, name_len, params, params_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_locale_compare(
+  a : Ptr,
+  a_len : Int64,
+  b : Ptr,
+  b_len : Int64,
+  locale : Ptr,
+  locale_len : Int64,
+) -> Int {
+  dispatch_request(10, 0, a, a_len, b, b_len, locale, locale_len, ptr_null(), 0L, 0)
+}
+
+extern "C" fn dispatch_publish(
+  op : Int,
+  p1 : Ptr,
+  n1 : Int64,
+  p2 : Ptr,
+  n2 : Int64,
+  p3 : Ptr,
+  n3 : Int64,
+  p4 : Ptr,
+  n4 : Int64,
+  p5 : Ptr,
+  n5 : Int64,
+  id : Int,
+) -> Unit = "mb_web_dispatch_publish"
+
+unsafe fn mb_web_app_tell(name : Ptr, name_len : Int64, arg : Ptr, arg_len : Int64) -> Unit {
+  dispatch_publish(0, name, name_len, arg, arg_len, ptr_null(), 0L, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_post(ch : Ptr, ch_len : Int64, json : Ptr, json_len : Int64) -> Unit {
+  dispatch_publish(1, ch, ch_len, json, json_len, ptr_null(), 0L, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_clipboard_set_html_then(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64, id : Int) -> Unit {
+  dispatch_publish(2, text, text_len, html, html_len, ptr_null(), 0L, ptr_null(), 0L, ptr_null(), 0L, id)
+}
+unsafe fn mb_web_cl_set(
+  text : Ptr,
+  text_len : Int64,
+  png : Ptr,
+  png_len : Int64,
+  label : Ptr,
+  label_len : Int64,
+) -> Unit {
+  dispatch_publish(3, text, text_len, png, png_len, label, label_len, ptr_null(), 0L, ptr_null(), 0L, 0)
+}
+unsafe fn mb_web_nt_show(
+  ch : Ptr, ch_len : Int64,
+  tag : Ptr, tag_len : Int64,
+  title : Ptr, title_len : Int64,
+  body : Ptr, body_len : Int64,
+  opens : Ptr, opens_len : Int64,
+  silent : Int,
+) -> Unit {
+  dispatch_publish(4, ch, ch_len, tag, tag_len, title, title_len, body, body_len, opens, opens_len, silent)
+}
+unsafe fn mb_web_st_codec(id : Int, cmd : Ptr, cmd_len : Int64, data : Ptr, data_len : Int64) -> Unit {
+  dispatch_publish(5, cmd, cmd_len, data, data_len, ptr_null(), 0L, ptr_null(), 0L, ptr_null(), 0L, id)
+}
+
+extern "C" fn dispatch_geometry(
+  op : Int,
+  a : Int,
+  b : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  c : Int,
+  d : Int,
+  e : Int,
+) -> Unit = "mb_web_dispatch_geometry"
+
+unsafe fn mb_web_frames_paced(hz : Double) -> Unit { dispatch_geometry(0, 0, 0, hz, 0.0, 0.0, 0.0, 0, 0, 0) }
+unsafe fn mb_web_wake_after(ms : Double) -> Unit { dispatch_geometry(1, 0, 0, ms, 0.0, 0.0, 0.0, 0, 0, 0) }
+unsafe fn mb_web_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit {
+  dispatch_geometry(2, dx_px, dy_px, cx, cy, cw, ch, 0, 0, 0)
+}
+unsafe fn mb_web_glass_light_angle(rad : Double) -> Unit { dispatch_geometry(3, 0, 0, rad, 0.0, 0.0, 0.0, 0, 0, 0) }
+unsafe fn mb_web_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit {
+  dispatch_geometry(4, shown, can, x, y, w, h, 0, 0, 0)
+}
+unsafe fn mb_web_view_control(id : Int, op : Int, value : Double) -> Unit {
+  dispatch_geometry(5, id, op, value, 0.0, 0.0, 0.0, 0, 0, 0)
+}
+unsafe fn mb_web_st_show(id : Int, ts : Double) -> Unit { dispatch_geometry(6, id, 0, ts, 0.0, 0.0, 0.0, 0, 0, 0) }
+unsafe fn mb_web_st_audio_volume(id : Int, vol : Double) -> Unit { dispatch_geometry(7, id, 0, vol, 0.0, 0.0, 0.0, 0, 0, 0) }
+unsafe fn mb_web_st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit {
+  dispatch_geometry(8, id, shown, x, y, 0.0, 0.0, 0, 0, 0)
+}
+unsafe fn mb_web_st_direct(id : Int, route : Double, after : Double, what : Int) -> Unit {
+  dispatch_geometry(9, id, what, route, after, 0.0, 0.0, 0, 0, 0)
+}
+unsafe fn mb_web_tm_resize(id : Int, cols : Int, rows : Int, cw : Int, ch : Int) -> Unit {
+  dispatch_geometry(10, id, cols, 0.0, 0.0, 0.0, 0.0, rows, cw, ch)
+}
+unsafe fn mb_web_tm_scroll(id : Int, kind : Int, value : Int) -> Unit {
+  dispatch_geometry(11, id, kind, 0.0, 0.0, 0.0, 0.0, value, 0, 0)
+}

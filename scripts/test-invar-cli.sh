@@ -1474,7 +1474,9 @@ PID_S7=$!
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'web check lg_web failed: {d}'
-assert d['imports_total'] > 100 and d['imports_missing'] == []
+assert d['imports_missing'] == [], f'missing imports: {d}'
+# Leave indices below 128 for the first eight runtime functions after the imports.
+assert 0 < d['imports_total'] <= 120, f'unexpected lg_web import count: {d}'
 print('OK: web check lg_web (%d B raw, %d imports, 0 missing)' % (d['raw_bytes'], d['imports_total']))
 " "$WEB_CHK"
 ) > "$TMP/log_step8.txt" 2>&1 &
