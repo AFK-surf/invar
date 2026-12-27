@@ -173,7 +173,7 @@ typedef struct {
 // display-synced driver (CVDisplayLink on macOS with timer fallback if headless; CADisplayLink on iOS).
 @property NSMutableArray<MBStreamPaced *> *pacedQueue;
 @property BOOL paceDrawnThisTick;
-@property int paceIdleTicks;
+@property double paceIdleSinceMs; // mb_pace_idle_done's
 #if TARGET_OS_IPHONE
 @property CADisplayLink *displayLink;
 @property MBStreamDisplayTarget *displayTarget;
@@ -360,7 +360,7 @@ static void direct_shown(MBStream *s, MBStreamFrame *f, uint64_t route, double a
   }
   double now = now_ms();
   double obsArrived = arrivedMs > 0.0 ? arrivedMs : now;
-  s.paceIdleTicks = 0;
+  s.paceIdleSinceMs = 0.0;
   mb_pace_arrival_t obs = mb_pace_observe(&s->_pace, f.ts, obsArrived);
 
   // Enforce bounded queue capacity so CVPixelBuffers never accumulate unboundedly.
@@ -1070,10 +1070,12 @@ static void pace_tick(int32_t sid) {
     }
   }
   if (drew || s.pacedQueue.count > 0) {
-    s.paceIdleTicks = 0;
-  } else if (++s.paceIdleTicks >= MB_PACE_IDLE_STOP_TICKS) {
-    s.paceIdleTicks = 0;
-    pace_stop(s);
+    s.paceIdleSinceMs = 0.0;
+  } else {
+    double since = s.paceIdleSinceMs;
+    int done = mb_pace_idle_done(&since, now);
+    s.paceIdleSinceMs = since;
+    if (done) pace_stop(s);
   }
 }
 
@@ -1201,7 +1203,7 @@ static void pace_clear(MBStream *s, BOOL ack_remaining) {
   }
   [s.pacedQueue removeAllObjects];
   s.paceDrawnThisTick = NO;
-  s.paceIdleTicks = 0;
+  s.paceIdleSinceMs = 0.0;
   mb_pace_reset(&s->_pace);
 }
 
