@@ -409,27 +409,35 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
   function applyA11yGeometry(el, node) {
     const last = node._last;
+    const hasKids = !!(node.kids && node.kids.length > 0);
     if (
       last &&
       last.appliedEl === el &&
       last.x === node.x &&
       last.y === node.y &&
       last.w === node.w &&
-      last.h === node.h
+      last.h === node.h &&
+      last.geomHasKids === hasKids
     ) {
       return;
     }
     // contain:layout style establishes a stacking context and isolates layout/style
     // without clipping overflow (avoiding contain:paint), preventing full-subtree
     // PrePaint/Paint invalidation when an ancestor moves.
+    // Leaf nodes clip their own text so narrow controls do not wrap and expand
+    // their accessibility bounding box over neighboring controls; containers
+    // keep overflow visible so out-of-bounds child mirror nodes remain unclipped.
+    const leafClip = hasKids ? "" : "overflow:hidden;white-space:nowrap;box-sizing:border-box;";
     el.style.cssText =
       `position:absolute;left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;` +
-      "margin:0;padding:0;border:0;background:transparent;pointer-events:none;contain:layout style;";
+      "margin:0;padding:0;border:0;background:transparent;pointer-events:none;contain:layout style;" +
+      leafClip;
     if (last) {
       last.x = node.x;
       last.y = node.y;
       last.w = node.w;
       last.h = node.h;
+      last.geomHasKids = hasKids;
       last.appliedEl = el;
     }
   }
@@ -598,7 +606,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     const isGenericText = node.role === "Text" || (spec.tag === "span" && spec.role === null);
     const isValueTextRole =
       node.role === "Combobox" || node.role === "TextField" || node.role === "SearchField";
-    const hasKids = node.kids && node.kids.length > 0;
+    const hasKids = !!(node.kids && node.kids.length > 0);
     const label = node.label || node.value || node.description || "";
     const textContent = isValueTextRole ? (node.value || "") : label;
     if (
@@ -751,7 +759,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       last.x !== node.x ||
       last.y !== node.y ||
       last.w !== node.w ||
-      last.h !== node.h;
+      last.h !== node.h ||
+      last.geomHasKids !== hasKids;
 
     node._last = {
       role: spec.role,
@@ -777,6 +786,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       y: last ? last.y : node.y,
       w: last ? last.w : node.w,
       h: last ? last.h : node.h,
+      geomHasKids: last ? last.geomHasKids : null,
       appliedEl: last ? last.appliedEl : null,
     };
 

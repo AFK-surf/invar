@@ -916,6 +916,172 @@ check("#a11y mirror nodes set contain:layout style; without paint/strict clippin
   }
 });
 
+const assertLeafClipStyle = (el, msg = "") => {
+  const css = el.style.cssText;
+  assert.match(css, /(?:^|;)contain:layout style(?:;|$)/, msg);
+  assert.doesNotMatch(css, /(?:^|;)contain:(?:strict|paint)(?:;|$)/, msg);
+  assert.match(css, /(?:^|;)overflow:hidden(?:;|$)/, msg);
+  assert.match(css, /(?:^|;)white-space:nowrap(?:;|$)/, msg);
+  assert.match(css, /(?:^|;)box-sizing:border-box(?:;|$)/, msg);
+};
+
+const assertContainerNoClipStyle = (el, msg = "") => {
+  const css = el.style.cssText;
+  assert.match(css, /(?:^|;)contain:layout style(?:;|$)/, msg);
+  assert.doesNotMatch(css, /(?:^|;)contain:(?:strict|paint)(?:;|$)/, msg);
+  assert.doesNotMatch(css, /(?:^|;)overflow:hidden(?:;|$)/, msg);
+  assert.doesNotMatch(css, /(?:^|;)white-space:nowrap(?:;|$)/, msg);
+  assert.doesNotMatch(css, /(?:^|;)box-sizing:border-box(?:;|$)/, msg);
+};
+
+check("leaf mirror nodes clip text overflow while containers keep overflow visible", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [1, 2, 3, 4, 5, 6] }),
+    node(1, "Button", { label: "Export document to disk", x: 0, y: 0, w: 40, h: 24, actions: "a" }),
+    node(2, "Text", { label: "Long narrow leaf label", x: 48, y: 0, w: 40, h: 24 }),
+    node(3, "Link", { label: "Open full settings", x: 96, y: 0, w: 40, h: 24, actions: "af" }),
+    node(4, "Group", { label: "panel", x: 0, y: 40, w: 40, h: 24, kids: [41] }),
+    node(41, "Checkbox", { label: "Enable", x: 50, y: 0, w: 40, h: 24, flags: "c", actions: "a" }),
+    node(5, "Button", { label: "Composite", x: 0, y: 80, w: 40, h: 24, actions: "a", kids: [51] }),
+    node(51, "Text", { label: "Inner", x: 0, y: 0, w: 40, h: 24 }),
+    node(6, "Text", { label: "Read terms", x: 0, y: 120, w: 40, h: 24, kids: [61] }),
+    node(61, "Link", { label: "terms", x: 50, y: 0, w: 40, h: 24, actions: "af" }),
+  ]));
+  for (const id of [1, 2, 3, 41, 51, 61]) {
+    assertLeafClipStyle(elOf(id), `leaf node ${id} must clip overflow`);
+  }
+  for (const id of [4, 5, 6]) {
+    assertContainerNoClipStyle(elOf(id), `container node ${id} must not clip children`);
+  }
+});
+
+check("leaf <-> container transitions at unchanged geometry update clipping on immediate and debounced paths", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    // 1) Immediate path: leaf -> container -> leaf at identical x/y/w/h
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a" }),
+    ]));
+    const btn = elOf(1);
+    assertLeafClipStyle(btn, "starts as clipped leaf");
+    resetCssWrites(btn);
+
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a" }),
+    ]));
+    assert.equal(btn.cssTextWrites, 0, "unchanged leaf skips cssText write");
+
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a", kids: [2] }),
+      node(2, "Text", { label: "Sub", x: 50, y: 0, w: 40, h: 24 }),
+    ]));
+    assert.equal(btn.cssTextWrites, 1, "leaf -> container rewrites cssText even with identical geometry");
+    assertContainerNoClipStyle(btn, "container removes leaf clipping immediately");
+    assertLeafClipStyle(elOf(2), "child leaf is clipped");
+
+    resetCssWrites(btn);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a", kids: [2] }),
+    ]));
+    assert.equal(btn.cssTextWrites, 0, "unchanged container skips cssText write");
+
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a", kids: [] }),
+    ]));
+    assert.equal(btn.cssTextWrites, 1, "container -> leaf rewrites cssText even with identical geometry");
+    assertLeafClipStyle(btn, "leaf restores clipping immediately");
+
+    // 2) Debounce path: pending move cancelled by leaf -> container at original coords,
+    //    then subsequent debounced moves preserve container and leaf styles respectively.
+    resetCssWrites(btn);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 55, y: 20, w: 40, h: 24, actions: "a" }),
+    ]));
+    assert.equal(pendingCount(), 1);
+    assert.equal(btn.cssTextWrites, 0, "pure geometry move stays debounced");
+    advanceBy(100);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 10, y: 20, w: 40, h: 24, actions: "a", kids: [3] }),
+      node(3, "Link", { label: "Help", x: 48, y: 0, w: 40, h: 24, actions: "af" }),
+    ]));
+    assert.equal(pendingCount(), 0, "switching to container flushes immediately and clears pending timer");
+    assert.equal(btn.cssTextWrites, 1);
+    assert.equal(leftPx(btn), "10");
+    assertContainerNoClipStyle(btn, "pending move interrupted by container switch drops clipping");
+    advanceBy(1000);
+    assert.equal(btn.cssTextWrites, 1, "no stale flush afterwards");
+
+    resetCssWrites(btn);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 30, y: 20, w: 40, h: 24, actions: "a", kids: [3] }),
+    ]));
+    assert.equal(pendingCount(), 1);
+    advanceBy(249);
+    assert.equal(btn.cssTextWrites, 0);
+    advanceBy(1);
+    assert.equal(pendingCount(), 0);
+    assert.equal(btn.cssTextWrites, 1);
+    assert.equal(leftPx(btn), "30");
+    assertContainerNoClipStyle(btn, "debounced flush after container switch keeps overflow visible");
+
+    resetCssWrites(btn);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 30, y: 20, w: 40, h: 24, actions: "a", kids: [] }),
+    ]));
+    assert.equal(btn.cssTextWrites, 1);
+    assertLeafClipStyle(btn, "container -> leaf at x=30 restores clipping immediately");
+    resetCssWrites(btn);
+    send(tree(false, [
+      node(1, "Button", { label: "Action", x: 60, y: 20, w: 40, h: 24, actions: "a", kids: [] }),
+    ]));
+    assert.equal(pendingCount(), 1);
+    advanceBy(249);
+    assert.equal(btn.cssTextWrites, 0);
+    advanceBy(1);
+    assert.equal(pendingCount(), 0);
+    assert.equal(btn.cssTextWrites, 1);
+    assert.equal(leftPx(btn), "60");
+    assertLeafClipStyle(btn, "debounced flush after leaf switch keeps clipping");
+
+    // 3) Role tag replacement at unchanged coords preserves leaf vs container clip
+    send(tree(true, [
+      node(0, "Region", { kids: [10, 20] }),
+      node(10, "Tab", { label: "One", x: 12, y: 24, w: 40, h: 24, actions: "a" }),
+      node(20, "Tab", { label: "Two", x: 60, y: 24, w: 40, h: 24, actions: "a", kids: [21] }),
+      node(21, "Text", { label: "Inner", x: 50, y: 0, w: 40, h: 24 }),
+    ]));
+    send(tree(false, [
+      node(10, "Button", { label: "One", x: 12, y: 24, w: 40, h: 24, actions: "a" }),
+      node(20, "Button", { label: "Two", x: 60, y: 24, w: 40, h: 24, actions: "a", kids: [21] }),
+    ]));
+    assert.equal(elOf(10).tagName, "BUTTON");
+    assert.equal(elOf(20).tagName, "BUTTON");
+    assertLeafClipStyle(elOf(10), "replaced leaf keeps clipping");
+    assertContainerNoClipStyle(elOf(20), "replaced container keeps overflow visible");
+
+    // 4) Reparented node switching leaf -> container in the same batch at unchanged local coords
+    send(tree(true, [
+      node(0, "Region", { kids: [100, 101] }),
+      node(100, "Group", { label: "A", x: 0, y: 0, w: 100, h: 100, kids: [102] }),
+      node(101, "Group", { label: "B", x: 120, y: 0, w: 100, h: 100, kids: [] }),
+      node(102, "Button", { label: "Item", x: 4, y: 8, w: 40, h: 24, actions: "a" }),
+    ]));
+    const item = elOf(102);
+    assertLeafClipStyle(item, "reparent source starts clipped");
+    resetCssWrites(item);
+    send(tree(false, [
+      node(100, "Group", { label: "A", x: 0, y: 0, w: 100, h: 100, kids: [] }),
+      node(101, "Group", { label: "B", x: 120, y: 0, w: 100, h: 100, kids: [102] }),
+      node(102, "Button", { label: "Item", x: 4, y: 8, w: 40, h: 24, actions: "a", kids: [103] }),
+      node(103, "Text", { label: "Kid", x: 50, y: 0, w: 40, h: 24 }),
+    ]));
+    assert.equal(item.parentNode, elOf(101));
+    assert.equal(item.cssTextWrites, 1);
+    assertContainerNoClipStyle(item, "reparented leaf -> container removes clipping");
+    assertLeafClipStyle(elOf(103), "new kid is clipped");
+  });
+});
+
 check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes parent once at +250ms", () => {
   withFakeClock(({ advanceBy, pendingCount }) => {
     send(tree(true, [
