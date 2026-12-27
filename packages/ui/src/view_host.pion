@@ -6629,6 +6629,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // their stacks while what it holds is painted)
         if stretching.length() >= 1024 { st.oversized = true }
         stretching.push((cid, ov, y, ch * s, c0, c1, k, clip_out_depths.length(), clip_out_top()))
+        if self.sight is Some(frame) && !looks_ref_pass.v && !shooting.v && ch * s > 0.0 {
+          frame.stretches.push((cid, ov, y, ch * s, tree.scroll_put_at(cid.at)))
+        }
         st.rare_open = st.rare_open | rm_stretching
         // (stretched otherwise than the paint before drew it: each of its instances moved where it shows, told as drawn
         // anew there, none of them compared for how far it went, as what scrolled is; stretched as it was, held still
@@ -7675,6 +7678,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   // shot could leave behind)
   if (tree_fields.count | tree_doc_blocks.count | tree_doc_atoms.count | tree_streams.count | tree_terminals.count) != 0 ||
   !tree_natives.is_empty() {
+    let start = self.ninst
     match tree_fields.get_at(cat, cgen) {
       Some(tf) if bones == 0L && physical_equal(tf.view.tree, tree) => {
         ride_spoil()
@@ -7748,6 +7752,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         tree_terminal_hook_paint(self, cid, tt, x, y, cw, ch, s, a, (ux, uy))
       }
       _ => ()
+    }
+    // Attached content paints outside the node's block. Some painters deliberately clear the current owner.
+    if self.ninst > start && self.sight is Some(_) && inst_owners.track {
+      for k in start..<self.ninst {
+        if inst_by(k) == InstBy::Nobody {
+          push_inst_owner_node(k, cid)
+        }
+      }
     }
   }
   // (what it draws itself turned where it is drawn, as a look's turn is: about its middle, or the middle of what it
