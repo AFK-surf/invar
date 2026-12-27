@@ -823,6 +823,9 @@ pub struct Tree {
   // View::joined_member, View::line_before_inset)
   priv mut holders_said : Int
   priv parked_slots : collections::OrderedMap[Int, Int]
+  // (each node put by since things were last placed that stood somewhere then: held again before they are placed again it
+  // only goes from one holder to another, any other comes from nowhere: View::take_in)
+  priv parked_from_place : collections::OrderedMap[Int, Bool]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
   // (how many of its nodes say a face for the words of what they hold, View::words_face: none, none looked for; and the
   // face as it is at each node asked for it, View::words_face_now, by node)
@@ -1623,6 +1626,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     holders_due: [],
     holders_said: 0,
     parked_slots: collections::ordered_map_new(),
+    parked_from_place: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
     faces_said: 0,
     faces_ever: false,
@@ -3218,6 +3222,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_any = false
   self.holders_due.clear()
   self.parked_slots.clear()
+  self.parked_from_place.clear()
   self.context_origins.clear()
   self.ways_placed.clear()
   self.words_face_reads.clear()
@@ -9989,7 +9994,8 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
 
 ///|
 /// Whether it has a place in the window to move from. Every box that contributes to
-/// `placed_window_now` must have been placed, including a new holder of a reused row.
+/// `placed_window_now` must have been placed, including a new holder of a reused row. None has while it is put by, held by
+/// nothing (a page switched away and kept, View::switch_kept), nor, put by over a layout, held again till it is laid out.
 pub fn View::was_placed(self : View) -> Bool {
   self.live() is Some(_) && self.tree.was_placed_at(self.at)
 }
@@ -15486,6 +15492,9 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     answering(fn() { wake() })
     return fn() { }
   }
+  if self.tree.stood_at(v.at) {
+    self.tree.parked_from_place.set(v.at, true)
+  }
   self.tree.remove_kid(self.at, v.at)
   // (what takes a point in it held by what held it no more)
   if m.inputs_in() != 0 {
@@ -16019,6 +16028,11 @@ fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent() < 0 else { return }
   // find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
   let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
+  // (put by over a layout, a page switched away and kept: where it was placed before is no place to go from, and with it
+  // nothing it holds has one, View::was_placed)
+  if !self.tree.parked_from_place.contains(v.at) {
+    self.tree.unplaced_at(v.at)
+  }
   m.set_parent(self.at)
   self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
@@ -18886,6 +18900,37 @@ fn Tree::out_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at` stood somewhere as things were last placed, for all that was put by since: placed, as all that holds
+/// it (Tree::was_placed_at), up to the root or to what was put by from its place.
+fn Tree::stood_at(self : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i > 0 {
+    let n = self.nodes[i]
+    if n.draw_flag(node_out | node_spare_hidden) || !n.draw_flag(node_placed | node_slot) {
+      return false
+    }
+    if n.parent() < 0 {
+      return self.parked_from_place.contains(i)
+    }
+    i = n.parent()
+  }
+  true
+}
+
+///|
+/// Node `at` as before it was first placed, and with it all it holds (Tree::was_placed_at); one with no box of its own
+/// (show, each): the boxes it stands for.
+fn Tree::unplaced_at(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  n.set_placed(false)
+  if n.slot() {
+    for i in 0..<self.kid_count(at) {
+      self.unplaced_at(self.kid_at(at, i))
+    }
+  }
+}
+
+///|
 /// Whether node `at` or an ancestor is parked as a hidden spare slot (`node_spare_hidden`).
 fn Tree::spare_hidden_at(self : Tree, at : Int) -> Bool {
   let mut i = at
@@ -21000,6 +21045,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.alone_laid.clear()
+  }
+  if !self.parked_from_place.is_empty() {
+    self.parked_from_place.clear()
   }
   self.part_ended("tree layout", t_laid)
   // (the words measured since this was last said, in that layout or as something asked a size: how long in all)
