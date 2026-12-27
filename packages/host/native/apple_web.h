@@ -79,6 +79,7 @@ static NSString *browser_error_kind_str(NSInteger kind) {
 }
 static void set_page_muted(WKWebView *wv, BOOL muted);
 static void sync_page_media(MBNative *v);
+static void stop_page_media(MBNative *v);
 static NSString *mb_browser_rule(NSURL *u);
 static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob, NSString *preload);
 
@@ -916,9 +917,7 @@ static NSString *new_audio_token(void) {
 
 - (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n {
   self.there = YES;
-  if (self.mediaSuspended && !self.closed) {
-    eval_page_audio(self, @"suspend");
-  }
+  if (self.mediaSuspended && !self.closed) stop_page_media(self);
   [self runScripts];
   if (self.kind == 3 || self.kind == 5) {
     if (self.kind == 5) {
@@ -1067,9 +1066,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
   }
   BOOL first = !v.there;
   v.there = YES;
-  if (first && v.mediaSuspended && v.web) {
-    eval_page_audio(v, @"suspend");
-  }
+  if (first && v.mediaSuspended && v.web) stop_page_media(v);
   [v runScripts];
 }
 @end
@@ -1644,6 +1641,39 @@ static void set_page_ignores_mouse_move(MBNative *v, BOOL ignore) {
 #endif
 }
 
+// Stops the media of a page put away, and the page's own audio (web_audio_hook.h), once WebKit has told the page it is
+// out of sight (later in the same turn of the run loop). WebKit stacks the reasons for which an <audio> or <video>
+// stands still: the first one holds, and whoever takes a reason back takes the last. A page going out of sight gives
+// one to each element that does not sound just then, so one the host had stopped before had the host's reason first and
+// the page's last: shown again, the host took back the page's, and its own held until the page was next seen. A window
+// covered or minimized by then does not show it, so the sound stayed off, though a page out of sight with its window
+// plays on.
+static void stop_page_media(MBNative *v) {
+  __weak MBNative *page = v;
+  void (^stop)(void) = ^{
+    MBNative *p = page;
+    // (shown again, or closed, meanwhile)
+    if (!p || p.closed || !p.mediaSuspended) return;
+    if (!p.mediaStopped) {
+      p.mediaStopped = YES;
+      if (@available(macOS 12.0, iOS 15.0, *)) {
+        [p.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+      }
+    }
+    if (p.there) eval_page_audio(p, @"suspend");
+  };
+#if TARGET_OS_OSX
+  // (WKWebViewPrivate; at once where the page has nothing left to be told. Not iOS: there WebKit takes a page whose
+  // view is hidden for one in sight)
+  SEL once_told = NSSelectorFromString(@"_doAfterActivityStateUpdate:");
+  if ([v.web respondsToSelector:once_told]) {
+    ((void (*)(id, SEL, void (^)(void)))objc_msgSend)(v.web, once_told, stop);
+    return;
+  }
+#endif
+  stop();
+}
+
 // A page the app has put away (not placed yet, placed not shown, or its window closed) is muted, its media and its own
 // audio stopped, unless it asked to play on (`background_playback`). One only out of sight with its window (minimized,
 // hidden, covered, the app hidden) plays on, as a browser's does: WebKit sees by itself that its view is not on the
@@ -1659,12 +1689,17 @@ static void sync_page_media(MBNative *v) {
   }
   if (v.mediaSuspended == suspend) return;
   v.mediaSuspended = suspend;
+  if (suspend) {
+    stop_page_media(v);
+    return;
+  }
+  // (shown again before it was stopped: nothing to take back)
+  if (!v.mediaStopped) return;
+  v.mediaStopped = NO;
   if (@available(macOS 12.0, iOS 15.0, *)) {
-    [v.web setAllMediaPlaybackSuspended:suspend completionHandler:nil];
+    [v.web setAllMediaPlaybackSuspended:NO completionHandler:nil];
   }
-  if (v.there) {
-    eval_page_audio(v, suspend ? @"suspend" : v.needsTap && !v.hasInput ? @"unheard" : @"resume");
-  }
+  if (v.there) eval_page_audio(v, v.needsTap && !v.hasInput ? @"unheard" : @"resume");
 }
 
 // The web view of a view closed (`closed` set already) silenced, stopped and let go of: nothing asked of it after.

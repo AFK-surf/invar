@@ -564,6 +564,75 @@ static void check_kind11_linear_gradient(void) {
   free(px);
 }
 
+// What the GPU makes of a frame is no part of these checks: the outcome of window 0's next frame is held back, in its
+// completed handler, until frames_over().
+static dispatch_semaphore_t outcome_at, outcome_go;
+static atomic_int outcome_hold;
+static int outcome_gate(int wid, int done) {
+  if (wid != 0 || done || !atomic_exchange(&outcome_hold, 0)) return 0;
+  dispatch_semaphore_signal(outcome_at);
+  dispatch_semaphore_wait(outcome_go, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+  return 0;
+}
+static void hold_outcome(void) {
+  outcome_at = dispatch_semaphore_create(0);
+  outcome_go = dispatch_semaphore_create(0);
+  atomic_store(&outcome_hold, 1);
+  atomic_store_explicit(&cb_record_test_gate, outcome_gate, memory_order_release);
+}
+
+// The GPU is done with window 0's frames so far and, where it failed one, the back-off after it is over: a frame asked
+// for sooner is dropped, to be asked for again (gpu_record_frame). What the renderer said of them is told where one was
+// not shown and the test did not ask for that (its commands failed, it had no drawable) or a check failed.
+static void frames_over(const char *frames) {
+  static int told;
+  atomic_store(&outcome_hold, 0);
+  if (outcome_go) dispatch_semaphore_signal(outcome_go);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 10000));
+  while (atomic_load(&rw->gpu_backoff_until_us) > (uint64_t)(CACurrentMediaTime() * 1e6)) usleep(1000);
+  os_unfair_lock_lock(&mb_test_why_mu);
+  if (failed > told || strstr(mb_test_why, "commands failed,") || strstr(mb_test_why, "no drawable"))
+    fprintf(stderr, "apple_render_atlas_test: %s:\n%s", frames, mb_test_why_n ? mb_test_why : "  nothing said\n");
+  told = failed;
+  mb_test_why_n = 0;
+  mb_test_why[0] = 0;
+  os_unfair_lock_unlock(&mb_test_why_mu);
+}
+
+// A frame whose upload overwrites texels waits for the frame before it, which the GPU ends well or, `fails`, does not:
+// either way this one is shown, drawn whole after a failure.
+static void check_waited_for(int fails) {
+  uint8_t px[16 * 16];
+  memset(px, 255, sizeof px);
+  float one[MB_INST], two[MB_INST];
+  glyph_at(one, 20.0f, 60.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+  glyph_at(two, 60.0f, 60.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+  hold_outcome();
+  atomic_store(&mb_test_cb_fail, fails);
+  mb_render_present(one, 1, 0.0, 0.0, 0.0);
+  CHECK(dispatch_semaphore_wait(outcome_at, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
+  CHECK(atomic_load(&rw->gpu_failed) == 0);
+  // (two uploads: the frame has begun, and waits, once the first is written and the second, over texels in use, is not)
+  mb_atlas_upload(0, 224, fails * 16, 16, 16, px);
+  mb_atlas_upload(0, 0, 0, 16, 16, px);
+  mb_render_present(two, 1, 0.0, 0.0, 0.0);
+  int waits = 0;
+  for (double t0 = CACurrentMediaTime(); !waits && CACurrentMediaTime() - t0 < 10.0; usleep(200)) {
+    os_unfair_lock_lock(&present_mu);
+    waits = atlas_puts_head < atlas_puts_n && atlas_puts[atlas_puts_head].overwrite;
+    os_unfair_lock_unlock(&present_mu);
+  }
+  CHECK(waits);
+  atomic_store(&outcome_hold, 1);  // (its own, once the first is let go of)
+  dispatch_semaphore_signal(outcome_go);
+  present_drain();
+  CHECK(atomic_load(&rw->gpu_failed) == 0);
+  CHECK(atomic_load(&rw->missed) == 0);
+  CHECK(same_as_shown(two, 1, 0.0, 0.0, 0.0) == 1);
+  frames_over(fails ? "a frame waited for, which failed" : "a frame waited for");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -608,6 +677,7 @@ int main(void) {
 
     float inst[MB_INST];
     glyph_at(inst, 20.0f, 20.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+    hold_outcome();
     mb_render_present(inst, 1, 0.0, 0.0, 0.0);
     present_drain();
     CHECK(shown_ok == 1);
@@ -623,6 +693,7 @@ int main(void) {
     mb_atlas_upload(1, 0, 0, 16, 16, px_c_col);
     CHECK(atomic_load(&atlas_overwrite_seq) == 0);
     CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+    frames_over("fresh uploads");
 
     // 2. Overlapping upload (evicted shelf reuse) bumps atlas_overwrite_seq, breaks same_as_shown,
     // invalidates glass slots, and forces whole redraw in mb_render_present.
@@ -636,6 +707,7 @@ int main(void) {
 
     // Present identical instances with only a tiny partial dirty rect outside (20,20):
     // mb_render_present must upgrade to whole redraw and update shown_atlas_overwrite_seq.
+    hold_outcome();
     mb_host_render_dirty(0.0, 0.0, 4.0, 4.0);
     mb_render_present(inst, 1, 0.0, 0.0, 0.0);
     present_drain();
@@ -644,6 +716,7 @@ int main(void) {
     CHECK(slots[0].valid == 0);
     CHECK(kept_ok == 0);
     CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+    frames_over("an overlapping upload");
 
     // 2b. If an overwrite drain times out and drops a frame, drop_frame() must still invalidate
     //     glass slots/kept_ok and mark missed so same_as_shown() returns 0 (retry will redraw).
@@ -664,11 +737,16 @@ int main(void) {
       CHECK(kept_ok == 0);
       CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 0);
       // Subsequent present clears missed and restores normal same_as_shown once flushed.
+      hold_outcome();
       mb_render_present(inst, 1, 0.0, 0.0, 0.0);
       present_drain();
       CHECK(atomic_load(&rw->missed) == 0);
       CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+      frames_over("a drain that timed out, and the frame after");
     }
+
+    // 2c. The frame an overwrite drain waits for ends meanwhile, well or not.
+    for (int fails = 0; fails <= 1; fails++) check_waited_for(fails);
 
     // End-to-end GPU pixel proof via offscreen timed canvas (draw_parts + off_ok) on window 1
     // (leaving window 0's CAMetalLayer intact):
@@ -853,6 +931,7 @@ int main(void) {
       dispatch_semaphore_signal(hold_q);
       present_drain();
       CHECK(whole_set == 1);
+      frames_over("overlapping uploads and settling");
     }
 
     // 7. mb_render_atlas_reset clears occupied-texel tracking so post-reset disjoint appends stay non-blocking,
@@ -860,9 +939,11 @@ int main(void) {
     {
       mb_atlas_upload(0, 128, 0, 16, 16, px_a);
       mb_atlas_upload(0, 160, 0, 16, 16, px_b);
+      hold_outcome();
       mb_render_present(inst, 1, 0.0, 0.0, 0.0);
       present_drain();
       CHECK(same_as_shown(inst, 1, 0.0, 0.0, 0.0) == 1);
+      frames_over("the frame before an atlas reset");
 
       uint64_t ow_pre = atomic_load(&atlas_overwrite_seq);
       mb_render_atlas_reset();

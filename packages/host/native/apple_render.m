@@ -2509,7 +2509,17 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (inflight) dispatch_semaphore_signal(inflight);
     return 0;
   }
-  if (atomic_exchange(&w->gpu_failed, 0)) {
+  double p1 = CACurrentMediaTime();
+  if (!atlas_flush_budget(fr->atlas_seq, 1, tx ? inflight_wait_tx_ms : inflight_wait_atlas_ms))
+    return drop_frame(w, 1, 0, DROP_BUSY);
+  // Whether a frame before this one failed on the GPU: looked at after the waits above, as a frame they wait for may be
+  // the one. This one, drawn whole, makes up for it, so both marks of it are taken back in one hold of present_mu, as
+  // they were made (gpu_record_frame): `missed` left on would say that this frame was not shown.
+  os_unfair_lock_lock(&present_mu);
+  int failed_before = atomic_exchange(&w->gpu_failed, 0);
+  if (failed_before) atomic_store(&w->missed, 0);
+  os_unfair_lock_unlock(&present_mu);
+  if (failed_before) {
     slots_invalidate();
     slots_drop_textures();
     ad_forget(w);
@@ -2517,9 +2527,6 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     fr->parts.told = 1;
     fr->parts.whole = 1;
   }
-  double p1 = CACurrentMediaTime();
-  if (!atlas_flush_budget(fr->atlas_seq, 1, tx ? inflight_wait_tx_ms : inflight_wait_atlas_ms))
-    return drop_frame(w, 1, 0, DROP_BUSY);
   at_w = fr->w;
   at_h = fr->h;
   at_scale = fr->scale;
