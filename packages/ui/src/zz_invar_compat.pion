@@ -166,6 +166,9 @@ let before_frame_depth : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_wid : signals::Ref[Int] = signals::ref_new(-1)
 
+/// `cb` run at the start of every frame, before the tree is laid out and drawn, till `remove_before_frame` of what this
+/// returns. It is an event handler at the frame's moment: what was due by then (a `View::at_moment`, a leaving's end) is
+/// done already, and what it sets going (a `View::holds_for`, a note's time) counts from that moment.
 pub fn on_before_frame(cb : () -> Unit, owner~ : String = "", loc~ : String = "") -> Int {
   let id = before_frame_next_id.v
   before_frame_next_id.v = id + 1
@@ -204,6 +207,17 @@ fn clear_before_frame_hooks() -> Unit {
 fn run_before_frame_hooks() -> Unit {
   if before_frame_hooks.is_empty() {
     return
+  }
+  // (handled at this frame's moment, as any event from outside is: the tree advanced to it first. What was due by then
+  // is over before a hook looks at it, and what a hook sets going starts now, not at the frame before, which may be
+  // long past)
+  match view_app.v {
+    Some(tree) => {
+      let tracking = signals::start_untracked()
+      tree.settle(view_logic_at.v)
+      signals::end_untracked(tracking)
+    }
+    None => ()
   }
   let snap = before_frame_hooks.copy()
   let prev_wid = before_frame_wid.v
