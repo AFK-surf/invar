@@ -592,6 +592,12 @@ pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
 }
 
 ///|
+/// Whether what node `id` says is a part of the words of what holds it (View::says_part; no live node, not).
+pub fn Tree::said_is_part(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_said_part)
+}
+
+///|
 /// Whether node `id` says it is a picture (View::says: Role Image; no live node, not).
 pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
   self.alive_id(id) && (match self.nodes[id.at].interact.input.said { Option::Some(payload) if ((match payload.role { Role::Image => true, _ => false })) => true, _ => false })
